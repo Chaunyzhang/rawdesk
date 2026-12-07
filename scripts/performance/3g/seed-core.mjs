@@ -225,11 +225,29 @@ export async function buildWorld({
   }
 
   // 1. Create world + preset roles
-  runCmd('organization.create', instance, { presetId: 'default', workspace: office }, ownerCaller, undefined, createCmdId);
+  const createReceipt = runCmd('organization.create', instance, { presetId: 'default', workspace: office }, ownerCaller, undefined, createCmdId);
+  const createdRoles = createReceipt.result?.roles ?? [];
+  const roleIdByName = displayName => {
+    const matched = createdRoles.find(r => r.displayName === displayName);
+    if (matched) return matched.address.roleId;
+    const rows = db.prepare("SELECT id, value_json FROM current_rows WHERE domain='organization.role'").all();
+    for (const r of rows) {
+      const val = JSON.parse(String(r.value_json));
+      if ((val.organization?.values?.displayName ?? val.displayName) === displayName) return String(r.id);
+    }
+    throw new Error(`Missing created preset role: ${displayName}`);
+  };
+  const rawId = roleIdByName('RAW');
+  const leaderId = roleIdByName('Leader');
+  const pmId = roleIdByName('PM');
+  const workerId = roleIdByName('Worker');
+  const bizRow = db.prepare("SELECT id FROM current_rows WHERE domain='organization.business' ORDER BY id LIMIT 1").get();
+  if (!bizRow) throw new Error('Missing created business node');
+  const businessId = String(bizRow.id);
 
-  const bizObj = writeTx('readBiz', tx => tx.readRow({ domain: 'organization.business', id: 'business' }));
+  const bizObj = writeTx('readBiz', tx => tx.readRow({ domain: 'organization.business', id: businessId }));
   runCmd('organization.update', world, {
-    subject: { kind: 'node', id: 'business' },
+    subject: { kind: 'node', id: businessId },
     changes: {
       roots: {
         preferredRoot: office,
@@ -239,8 +257,8 @@ export async function buildWorld({
   }, ownerCaller, bizObj.version);
 
   // 2. Add roles up to rolesCount
-  const roleIds = ['ceo', 'leader', 'pm', 'worker'];
-  const bizScope = { scope: 'business', worldId: world.worldId, businessId: 'business' };
+  const roleIds = [rawId, leaderId, pmId, workerId];
+  const bizScope = { scope: 'business', worldId: world.worldId, businessId };
   const worldScope = { scope: 'world', worldId: world.worldId };
   for (let i = 4; i < rolesCount; i += 1) {
     const id = `role-${String(i).padStart(3, '0')}`;
@@ -271,7 +289,7 @@ export async function buildWorld({
       selection,
     }, ownerCaller, 0);
   }
-  runCmd('occupancy.bindAccount', { ...world, roleId: 'ceo' }, {
+  runCmd('occupancy.bindAccount', { ...world, roleId: rawId }, {
     scope: worldScope,
     occupancyGeneration: 0,
     selection,
@@ -541,7 +559,7 @@ export async function buildWorld({
   runCmd('conversation.open', world, {
     conversationId: 'blind-0',
     members: coreMembers.map(roleAuthor),
-    collector: roleAuthor('ceo'),
+    collector: roleAuthor(rawId),
   });
 
   const pendingByRoleAndWs = new Map();
@@ -613,12 +631,12 @@ export async function buildWorld({
     replyId: 'blind-0',
     memberVersion: 1,
     messageId: 'msg-reveal-0',
-    recipients: [roleAddr('leader')],
-  }, roleCaller('ceo'));
+    recipients: [roleAddr(leaderId)],
+  }, roleCaller(rawId));
   {
     const msg = writeTx('readMsg', tx => tx.readRow({ domain: 'conversations.message', id: 'msg-reveal-0' }).value);
-    trackDelivery('leader', msg, office);
-    flushRoleBatch('leader', office);
+    trackDelivery(leaderId, msg, office);
+    flushRoleBatch(leaderId, office);
   }
   sentCount += 1;
 
@@ -652,7 +670,7 @@ export async function buildWorld({
     if (kind === 'ask') {
       const i = askDone;
       askDone += 1;
-      const rid = i % 3 === 0 ? 'ceo' : roleIds[i % roleIds.length];
+      const rid = i % 3 === 0 ? rawId : roleIds[i % roleIds.length];
       const itemId = `ask-${i}`;
       const msgId = `msg-ask-${i}`;
       const convId = `owner/${rid}`;
@@ -688,23 +706,23 @@ export async function buildWorld({
       runCmd('conversation.send', world, {
         ...bizScope,
         workspace: office,
-        recipients: [roleAddr('ceo')],
-        mentions: [roleAddr('ceo')],
+        recipients: [roleAddr(rawId)],
+        mentions: [roleAddr(rawId)],
         messageId: id,
-        conversationId: 'owner/ceo',
+        conversationId: `owner/${rawId}`,
         body: `Owner to CEO message #${i}`,
       }, ownerCaller);
       sentCount += 1;
       const msg = writeTx('readMsg', tx => tx.readRow({ domain: 'conversations.message', id }).value);
-      trackDelivery('ceo', msg, office);
-      flushRoleBatch('ceo', office);
+      trackDelivery(rawId, msg, office);
+      flushRoleBatch(rawId, office);
       maybeCheckpoint();
     } else if (kind === 'ceoPeer') {
       const i = ceoPeerDone;
       ceoPeerDone += 1;
       const fromCeo = i % 2 === 0;
-      const sender = fromCeo ? 'ceo' : 'leader';
-      const recipient = fromCeo ? 'leader' : 'ceo';
+      const sender = fromCeo ? rawId : leaderId;
+      const recipient = fromCeo ? leaderId : rawId;
       const id = `msg-peer-${i}`;
       runCmd('conversation.send', world, {
         ...bizScope,
@@ -776,7 +794,7 @@ export async function buildWorld({
         const aIdx = 1 + (i % Math.max(1, roleIds.length - 1));
         const bIdx = 1 + ((i + 1) % Math.max(1, roleIds.length - 1));
         const sender = roleIds[aIdx];
-        const recipient = aIdx === bIdx ? 'leader' : roleIds[bIdx];
+        const recipient = aIdx === bIdx ? leaderId : roleIds[bIdx];
         if (sender !== recipient) {
           runCmd('conversation.send', world, {
             ...bizScope,

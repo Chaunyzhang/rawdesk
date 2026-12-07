@@ -13,6 +13,7 @@ import type { RoundRef } from '@rawdesk/contracts/round';
 import { grantRef } from '@rawdesk/privacy/grant';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
+import { defaultWorldPreset } from '@rawdesk/organization/world-preset';
 import { takeOpen, consumeOpenPermit, confirmTree } from '../../../src/execution/dispatch.js';
 import { interventionMailHandler, ingestInterventionReport } from '../../../src/execution/intervene.js';
 import { prepareRoleSession, settingsFor } from '../../../src/execution/role-input.js';
@@ -65,12 +66,23 @@ export function fixture(db = openWorldDatabase({ path: ':memory:', world })) {
         values: { executionScope: scope, displayName: role.roleId, relations: edges } } });
   }
   write(tx => {
-    put(tx, { domain: 'organization.world', id: world.worldId }, { roleIds: ['ceo', 'editor'], businessId: 'a', office,
-      organization: { archived: false, values: { executionScope: global, office, relations: [] } } });
+    put(tx, { domain: 'organization.world', id: world.worldId }, {
+      office,
+      installedPresets: [{ presetId: defaultWorldPreset.id, version: defaultWorldPreset.version, manifest: defaultWorldPreset }],
+      organization: { archived: false, values: { executionScope: global, office, relations: [] } },
+    });
     const roots = { preferredRoot: studio, roots: [{ kind: 'folder', workspace: studio }, { kind: 'repository', workspace: repo }] };
-    put(tx, { domain: 'organization.business', id: 'a' }, { workspace: studio, roots, organization: { archived: false,
-      settingsVersion: 1, settings: { businessRules: '制作规则' }, values: { executionScope: business('a'), roots } } });
-    put(tx, { domain: 'organization.business', id: 'b' }, { workspace: shop });
+    put(tx, { domain: 'organization.business', id: 'a' }, {
+      origin: 'custom', presetId: defaultWorldPreset.id, presetVersion: defaultWorldPreset.version, nodeKind: 'business',
+      workspace: studio, roots,
+      organization: { archived: false, settingsVersion: 1, settings: { businessRules: '制作规则' }, values: { executionScope: business('a'), roots } },
+    });
+    const shopRoots = { preferredRoot: shop, roots: [{ kind: 'folder', workspace: shop }] };
+    put(tx, { domain: 'organization.business', id: 'b' }, {
+      origin: 'custom', presetId: defaultWorldPreset.id, presetVersion: defaultWorldPreset.version, nodeKind: 'business',
+      workspace: shop, roots: shopRoots,
+      organization: { archived: false, values: { executionScope: business('b'), roots: shopRoots } },
+    });
     configure(tx, ceo, global, '总办', 1);
     configure(tx, editor, business('a'), '编辑', 1);
     put(tx, skillVersionRef(roleSettings.skills[0]!), { ...roleSettings.skills[0], name: '笔记', purpose: '记录结果',

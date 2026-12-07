@@ -27,7 +27,7 @@ it('RAW builds Skill实验室 and its reporting lines, appoints an Agent and del
     const presets = fileURLToPath(new URL('../../../../../presets/', import.meta.url));
     const mail = mailHandlers(presets, world);
     expect(execute(writer, seed, owner, mail('organization.create')).status).toBe('applied');
-    const raw = issueSessionToken({ role: role('ceo'), execution: instance, sessionId: 'raw', occupancyGeneration: 1,
+    const raw = issueSessionToken({ role: role('raw'), execution: instance, sessionId: 'raw', occupancyGeneration: 1,
       scope: 'world', worldId: world.worldId, tree: { treeId: 'raw', launchId: 'launch', treeGeneration: 1 } });
     writer.commit({ ...seed, commandId: 'session' }, owner, tx => {
       tx.apply(raw.changes);
@@ -72,7 +72,9 @@ it('RAW builds Skill实验室 and its reporting lines, appoints an Agent and del
     expect(create.description).toContain('新建业务时 id 与 executionScope.businessId 填同一值');
     expect(create.inputSchema).toMatchObject({ required: expect.arrayContaining(['expectedVersion']),
       properties: { expectedVersion: { const: 0 }, params: { properties: { kind: { enum: ['node', 'role'] } } } } });
-    expect(JSON.stringify(create)).not.toMatch(/presetId|CreateOrganizationParams/);
+    expect(create.inputSchema.properties.params.required).not.toContain('presetId');
+    expect(create.inputSchema.properties.params.properties).not.toHaveProperty('workspace');
+    expect(JSON.stringify(create)).not.toMatch(/CreateOrganizationParams/);
 
     const scope = { scope: 'business', worldId: world.worldId, businessId: 'lab' };
     const node = { kind: 'node', id: 'lab' };
@@ -107,7 +109,7 @@ it('RAW builds Skill实验室 and its reporting lines, appoints an Agent and del
         status: 'applied', result: { kind: 'role', id: params.id, version: 1 },
       });
     }
-    const relations = [['ceo', 'lab-leader'], ['lab-leader', 'lab-pm'], ['lab-pm', 'lab-worker']].map(([from, to]) =>
+    const relations = [['raw', 'lab-leader'], ['lab-leader', 'lab-pm'], ['lab-pm', 'lab-worker']].map(([from, to]) =>
       ({ relationId: from + '/' + to, kind: 'supervises', from: { kind: 'role', id: from }, to: { kind: 'role', id: to } }));
     expect(await call('organization_update', { target: world, expectedVersion: directory.result.version,
       params: { subject: node, changes: { relations } } })).toMatchObject({ status: 'applied', result: { version: 3 } });
@@ -127,7 +129,7 @@ it('RAW builds Skill实验室 and its reporting lines, appoints an Agent and del
       status: 'received', result: { deliveries: [{ recipient: leader, messageId: letter.messageId }] },
     });
     expect(await call('conversation_read', { target: leader, params: { conversationId: sent.result.conversationId } })).toMatchObject({
-      messages: [{ ...letter, conversationId: 'direct/["ceo","lab-leader"]', sender: { kind: 'role', subjectId: 'ceo' } }],
+      messages: [{ ...letter, conversationId: 'direct/["lab-leader","raw"]', sender: { kind: 'role', subjectId: 'raw' } }],
       deliveries: [{ recipient: leader, messageId: letter.messageId }],
     });
   } finally {

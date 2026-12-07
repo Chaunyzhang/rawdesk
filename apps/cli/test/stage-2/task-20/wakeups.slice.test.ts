@@ -134,12 +134,17 @@ it.skipIf(process.platform !== 'darwin')('configures and reads wakeups through t
       expect(receipt).toMatchObject({ status: expect.stringMatching(/^(applied|received)$/) });
       return { result: receipt.result as T, commitSequence: receipt.commitSequence };
     }
-    const { result: { world } } = await setup<{ world: WorldAddress }>('organization.create', instance, { presetId: 'default', workspace });
+    const { result: { world, roles } } = await setup<{ world: WorldAddress; roles: { address: RoleAddress; displayName: string }[] }>(
+      'organization.create', instance, { presetId: 'default', workspace });
+    const roleBy = (displayName: string) => roles.find(entry => entry.displayName === displayName)!.address;
+    const pm = roleBy('PM');
+    const leader = roleBy('Leader');
+    const bindings = await client.query({ protocolMajor: 1, commandId: randomUUID(), method: 'agents.bindings', target: world, params: {} }) as {
+      roles: { role: RoleAddress; scope: { scope: 'business'; worldId: string; businessId: string } }[];
+    };
+    const scope = bindings.roles.find(entry => entry.role.roleId === pm.roleId)!.scope;
     const { result: { accountRef } } = await setup<{ accountRef: string }>('occupancy.registerAccount', world,
       { execution: instance, driverId: 'codex', configRef: 'fixture', authMode: 'subscription' });
-    const scope = { scope: 'business', worldId: world.worldId, businessId: 'business' } as const;
-    const pm = { ...world, roleId: 'pm' };
-    const leader = { ...world, roleId: 'leader' };
     for (const role of [pm, leader]) await setup('occupancy.bindAccount', role,
       { scope, occupancyGeneration: 0, selection: { accountRef, driverId: 'codex', model: 'fixture-model' } }, 0);
 

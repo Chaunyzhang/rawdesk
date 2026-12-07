@@ -80,8 +80,11 @@ beforeEach(() => {
   nowMs = 10_000;
   live = structuredClone(original);
   transaction(tx => {
+    put(tx, 'organization.world', world.worldId, { office: workspace });
     put(tx, 'organization.role', role.roleId, { businessId: scope.businessId });
-    put(tx, 'organization.business', scope.businessId, { workspace });
+    put(tx, 'organization.business', scope.businessId, {
+      roots: { preferredRoot: workspace, roots: [{ kind: 'folder', workspace }] },
+    });
     put(tx, 'occupancy.current', role.roleId, { role, sessionId: round.sessionId, occupancyGeneration: 3, attemptId: round.attemptId });
     put(tx, 'occupancy.attempt', round.attemptId, { binding: roundBinding, state: 'waitingOwner' });
     put(tx, 'privacy.grant', grantRef(scope).id, { ...scope, granted: true }, 4);
@@ -196,8 +199,8 @@ it('reads cards and rules from the declared snapshot domains and distinguishes a
   setRules([rule], 0);
   const approval = requestApproval();
   transaction(tx => {
-    put(tx, 'organization.role', role.roleId, { address: role }, 2);
-    put(tx, 'organization.world', world.worldId, { businessId: scope.businessId });
+    put(tx, 'organization.role', role.roleId, { address: role, businessId: scope.businessId }, 2);
+    put(tx, 'organization.world', world.worldId, { office: workspace });
   });
   expect(readCard({ itemId: approval.itemId }, worker)).toEqual(readCard({ approvalId: approval.approvalId }));
   const reader = snapshotReader('approvals.readRules');

@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -10,14 +11,15 @@ import type { Host } from '../../../src/host-session.js';
 import { expect, vi } from 'vitest';
 
 export async function proveWakeups(f: {
-  world: WorldAddress; scope: object; workspace: WorkspaceRef; root: string; home: string;
+  world: WorldAddress; scope: { scope: string; worldId: string; businessId: string }; workspace: WorkspaceRef; root: string; home: string;
   hosts: Map<string, Host>; db: DatabaseSync; accountRef: string;
   cmd(method: string, target: WorldAddress, params: object, version?: number): Promise<any>;
   authorise(method: string, target: string, params: Record<string, unknown>, version: number): Promise<void>;
   restart(): Promise<void>;
 }) {
   const { world, scope, workspace, root, db } = f;
-  const role = (roleId: string) => ({ ...world, roleId });
+  const role = (key: string) => ({ ...world, roleId: key === 'raw' ? 'raw'
+    : createHash('sha256').update(JSON.stringify([world.worldId, 'default', 'role', key])).digest('hex') });
   const pm = role('pm'), lead = role('leader');
   for (const target of [pm, lead]) await f.cmd('occupancy.bindAccount', target,
     { scope, occupancyGeneration: 0, selection: { accountRef: f.accountRef, driverId: 'codex', model: 'fixture-model' } }, 0);
@@ -37,8 +39,8 @@ export async function proveWakeups(f: {
   const row = (domain: string, id: string) => JSON.parse(String(db.prepare('SELECT value_json FROM current_rows WHERE domain=? AND id=?')
     .get(domain, id)?.value_json ?? 'null'));
   const until = (check: () => unknown) => vi.waitFor(check, { interval: 50, timeout: 8000 });
-  const budget = (limit: number, version: number) => f.authorise('budget.setLimit', 'budget.limit:business:business',
-    { limit: { scope: { kind: 'business', scopeId: 'business', currency: 'USD' }, limit } }, version);
+  const budget = (limit: number, version: number) => f.authorise('budget.setLimit', `budget.limit:business:${scope.businessId}`,
+    { limit: { scope: { kind: 'business', scopeId: scope.businessId, currency: 'USD' }, limit } }, version);
   await budget(0, 0);
 
   // The command emits a complete JSON page before the first engine dies, but does not exit.
@@ -53,8 +55,8 @@ export async function proveWakeups(f: {
     process.stdout.write(JSON.stringify({ events: [{ eventId:'same', occurredAt:1, payload:{ file:'brief' } }], nextCursor:'p1' }));
     if (first) { fs.writeFileSync('page-ready',''); setInterval(() => {}, 1000); }`] };
   const execution = { deviceId: world.deviceId, instanceId: world.instanceId };
-  await f.authorise('privacy.setGrant', ['privacy.grant','business',execution.deviceId,execution.instanceId,'allowed'].join(':'),
-    { grant: { businessId: 'business', execution, credentialRef: 'allowed', granted: true } }, 0);
+  await f.authorise('privacy.setGrant', ['privacy.grant', scope.businessId, execution.deviceId, execution.instanceId, 'allowed'].join(':'),
+    { grant: { businessId: scope.businessId, execution, credentialRef: 'allowed', granted: true } }, 0);
   expect(await cli('subscribe-source', pm, source)).toMatchObject({ result: { cursor: null } });
   await until(() => expect(existsSync(join(root, 'page-ready'))).toBe(true));
   expect((await status(pm, { sourceId: 'files' })).occurrences).toHaveLength(0);
@@ -108,7 +110,7 @@ export async function proveWakeups(f: {
   writeFileSync(join(root, 'meter-wait'), '');
   await mail('first', 'source-a');
   await until(() => expect(inputs().some(i => i.messageId === 'first')).toBe(true));
-  const host = [...f.hosts.values()].find(h => h.seat.role.roleId === 'leader')!;
+  const host = [...f.hosts.values()].find(h => h.seat.role.roleId === lead.roleId)!;
   const token = host.environment.RAWDESK_SESSION_TOKEN!;
   expect(token).toBeTruthy();
   const original = host.open.permit.binding.round;
@@ -149,7 +151,7 @@ export async function proveWakeups(f: {
     expect(new Set(inputs().filter(i => i.messageId === 'duplicate' || i.messageId === 'second').map(i => i.pid))).toEqual(new Set([next[0].pid]));
   });
 
-  const pmHost = [...f.hosts.values()].find(h => h.seat.role.roleId === 'pm')!;
+  const pmHost = [...f.hosts.values()].find(h => h.seat.role.roleId === pm.roleId)!;
   await cli('set-loop', pm, { scope, loopId: 'follow', prompt: 'one loop', active: true }, pmHost.environment.RAWDESK_SESSION_TOKEN);
   await f.cmd('conversation.send', world, { ...scope, workspace, recipients: [pm], mentions: [pm],
     messageId: 'start-loop', conversationId: 'routine', body: 'start routine' });
@@ -177,7 +179,8 @@ export async function proveWaitRecovery(scenario: string, f: {
   cmd(method: string, target: WorldAddress, params: object, version?: number): Promise<any>;
 }) {
   const { world, scope, workspace, root, hosts, db, cmd, accountRef, driver, unblock } = f;
-  const role = { ...world, roleId: 'leader' }, pm = { ...world, roleId: 'pm' };
+  const presetRole = (key: string) => ({ ...world, roleId: createHash('sha256').update(JSON.stringify([world.worldId, 'default', 'role', key])).digest('hex') });
+  const role = presetRole('leader'), pm = presetRole('pm');
   for (const target of [pm, role]) await cmd('occupancy.bindAccount', target, { scope, occupancyGeneration: 0,
     selection: { accountRef, driverId: driver, model: 'fixture-model' } }, 0);
   if (scenario === 'agy-load') writeFileSync(join(root, 'load-only'), '');
@@ -188,12 +191,12 @@ export async function proveWaitRecovery(scenario: string, f: {
     messageId: 'open', conversationId: 'collect', body });
   if (scenario === 'concurrent' || scenario === 'clock-race') {
     try {
-      if (scenario === 'concurrent') await vi.waitFor(() => expect([...hosts.values()].some(h => h.seat.role.roleId === 'leader' && !h.verified)).toBe(true), { timeout: 8000 });
+      if (scenario === 'concurrent') await vi.waitFor(() => expect([...hosts.values()].some(h => h.seat.role.roleId === role.roleId && !h.verified)).toBe(true), { timeout: 8000 });
       await cmd('wakeups.subscribeSource', pm, { sourceId: 'concurrent', scope, workspace, executable: process.execPath,
         argv: ['-e', 'console.log(JSON.stringify({events:[{eventId:"first",occurredAt:1,payload:{}}],nextCursor:1}))'], credentialRefs: [] });
       await vi.waitFor(() => expect(rows('vendor-inputs').filter(r => r.body.inputs[0].kind === 'occurrence')).toHaveLength(1), { timeout: 8000 });
       if (scenario === 'concurrent') {
-        expect([...hosts.values()].find(h => h.seat.role.roleId === 'leader')?.verified).toBe(false);
+        expect([...hosts.values()].find(h => h.seat.role.roleId === role.roleId)?.verified).toBe(false);
       } else {
         const attempts = db.prepare("SELECT value_json FROM current_rows WHERE domain='occupancy.attempt'").all()
           .map(row => JSON.parse(String(row.value_json)));
@@ -203,7 +206,7 @@ export async function proveWaitRecovery(scenario: string, f: {
       }
     } finally { unblock(); }
     if (scenario === 'concurrent') {
-      const ready = () => db.prepare("SELECT value_json FROM current_rows WHERE domain='execution.cancelReady' AND value_json->>'$.target.round.role.roleId'='leader'").get();
+      const ready = () => db.prepare("SELECT value_json FROM current_rows WHERE domain='execution.cancelReady' AND value_json->>'$.target.round.role.roleId'=?").get(role.roleId);
       await vi.waitFor(() => expect(ready()).toBeDefined(), { timeout: 8000 });
       const { target } = JSON.parse(String(ready()!.value_json));
       await cmd('occupancy.interrupt', role, { round: target.round });

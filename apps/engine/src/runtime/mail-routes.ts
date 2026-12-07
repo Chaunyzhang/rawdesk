@@ -1,7 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { roleAvatars } from '@rawdesk/artifact-store/role-avatars';
 import { registered } from '@rawdesk/artifact-store/delivery';
@@ -18,7 +16,6 @@ import { directConversation } from '@rawdesk/conversations/members';
 import { localFailure } from '@rawdesk/device-transport/local';
 import { controlClockMs } from '@rawdesk/diagnostics/control-timing';
 import { deliveryTiming } from '@rawdesk/diagnostics/delivery-timing';
-import type { PresetRole } from '@rawdesk/organization/preset';
 import { validateGroupSelection } from '@rawdesk/organization/relations';
 import { hasRole } from '@rawdesk/organization/workers';
 import { mailWakeupRef, markMailPending } from '@rawdesk/wakeups/mail';
@@ -27,9 +24,7 @@ import { presetManifest, type ReadContext } from './world-runtime.js';
 export function mailHandlers(directory: string, world: WorldAddress, worldDirectory?: string,
   creatorSelection?: CreatorAgent) {
   const preset = presetManifest(directory);
-  const roles: PresetRole[] = preset.roles.map(key =>
-    JSON.parse(readFileSync(join(directory, 'default', 'roles', key + '.json'), 'utf8')));
-  const organization = organizationHandlers(preset, roles, worldDirectory === undefined ? undefined : roleAvatars(worldDirectory).prepare, creatorSelection);
+  const organization = organizationHandlers(preset, worldDirectory === undefined ? undefined : roleAvatars(worldDirectory).prepare, creatorSelection);
   type OriginalSend = CommandEnvelope<'conversation.send', 'wire'>;
   type LocalSend = Omit<OriginalSend, 'params'> & { params: OriginalSend['params'] | (DirectMessageParams<'wire'> & { conversationId?: never }) };
   function mailConversation(wire: WireCommandEnvelope, caller: AuthenticatedCaller, tx: Parameters<CommandHandler['decide']>[0], systemNotice: boolean) {

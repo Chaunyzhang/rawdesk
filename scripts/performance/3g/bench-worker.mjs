@@ -76,7 +76,27 @@ export async function runBenchWorker(options) {
   const { world, instance, office, finalWatermark } = meta;
   const ownerCaller = { source: instance, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 };
   const roleAddr = rid => ({ ...world, roleId: rid });
-  const bizScope = { scope: 'business', worldId: world.worldId, businessId: 'business' };
+  function resolveOrgIds(db) {
+    const bizRow = db.prepare("SELECT id FROM current_rows WHERE domain='organization.business' ORDER BY id LIMIT 1").get();
+    if (!bizRow) throw new Error('Missing organization.business row');
+    const businessId = String(bizRow.id);
+    const roles = db.prepare("SELECT id, value_json FROM current_rows WHERE domain='organization.role'").all();
+    const roleByKey = key => {
+      for (const r of roles) {
+        const val = JSON.parse(String(r.value_json));
+        const orgKey = val?.organization?.values?.presetRoleKey;
+        const displayName = val?.organization?.values?.displayName ?? val?.displayName;
+        if (r.id === key || orgKey === key || displayName?.toLowerCase() === key) return String(r.id);
+      }
+      throw new Error(`Missing role for preset key ${key}`);
+    };
+    return {
+      businessId,
+      bizScope: { scope: 'business', worldId: world.worldId, businessId },
+      rawId: roleByKey('raw'),
+      leaderId: roleByKey('leader'),
+    };
+  }
 
   const mods = await loadEngineModules(artifactRoot);
   const presetsDir = resolvePresetsDir(artifactRoot, repoRoot);
@@ -203,6 +223,7 @@ export async function runBenchWorker(options) {
       const { workDir, workRoot, workDb } = makeWorkCopy();
       workDirToCleanup = workDir;
       const db = mods.worldDb.openWorldDatabase({ path: workDb, world });
+      const { bizScope, rawId } = resolveOrgIds(db);
       const writerInst = instrumentWriterDatabase(db);
       const createWakeWiring = () => {
         const baseWriter = mods.writerMod.worldTransactions(db, world, mods.sessionCaller.checkSessionWrite);
@@ -242,7 +263,7 @@ export async function runBenchWorker(options) {
         return out;
       };
 
-      const ceo = roleAddr('ceo');
+      const ceo = roleAddr(rawId);
 
       const executeWakeIteration = async (i, recordMetrics) => {
         const msgId = `bench-wake-msg-${i}`;
@@ -261,7 +282,7 @@ export async function runBenchWorker(options) {
             recipients: [ceo],
             mentions: [ceo],
             messageId: msgId,
-            conversationId: 'owner/ceo',
+            conversationId: `owner/${rawId}`,
             body: `Wake ping #${i}`,
           },
         }, ownerCaller, wiring.sendHandler));
@@ -272,8 +293,8 @@ export async function runBenchWorker(options) {
         const tr0 = performance.now();
         const wakeWork = mods.triggersMod.recoverWakeWork(db, Date.now());
         const tr1 = performance.now();
-        if (!wakeWork.mail.some(r => r.roleId === 'ceo')) {
-          throw new Error('Expected pending mail wakeup for ceo');
+        if (!wakeWork.mail.some(r => r.roleId === rawId)) {
+          throw new Error(`Expected pending mail wakeup for ${rawId}`);
         }
 
         const peerRes = await mods.roundAdmission.drivePeerRound({ world, db, commit: (m, fn) => writeTx(m, fn) }, ceo);
@@ -433,13 +454,14 @@ export async function runBenchWorker(options) {
         return { baseWriter, colPort, sendHandler, readCtx };
       };
       let wiring = createPushWiring();
-      const ceo = roleAddr('ceo');
-      const leader = roleAddr('leader');
+      const { bizScope, rawId, leaderId } = resolveOrgIds(readDb);
+      const ceo = roleAddr(rawId);
+      const leader = roleAddr(leaderId);
       const recipient = op === 'subscribe_push_unrelated' ? leader : ceo;
-      const sendConv = op === 'subscribe_push_unrelated' ? 'owner/leader' : 'owner/ceo';
+      const sendConv = op === 'subscribe_push_unrelated' ? `owner/${leaderId}` : `owner/${rawId}`;
       const subParamsFn = after => (op === 'subscribe_push_whole'
         ? { afterSequence: after }
-        : { conversationId: 'owner/ceo', afterSequence: after });
+        : { conversationId: `owner/${rawId}`, afterSequence: after });
 
       const tx_conversation_send = [];
       let emptyPacketCount = 0;
@@ -544,14 +566,16 @@ export async function runBenchWorker(options) {
     } else {
       const db = new DatabaseSync(join(tierDir, 'world.sqlite'), { readOnly: true });
       const ctx = makeReadCtx(db);
-      const ceo = roleAddr('ceo');
+      const { rawId } = resolveOrgIds(db);
+      const ceo = roleAddr(rawId);
+      const ownerConv = `owner/${rawId}`;
       const gap50Row = db.prepare("SELECT commit_sequence AS seq FROM current_rows WHERE domain='conversations.message' ORDER BY commit_sequence DESC LIMIT 1 OFFSET 50").get();
       const gap50After = gap50Row ? Math.max(0, Number(gap50Row.seq) - 1) : Math.max(0, finalWatermark - 50);
 
       const runOnce = (i, activeCtx = ctx) => {
         if (op === 'read_owner_ceo') {
           const res = runPublicView(db, activeCtx, {
-            request: { protocolMajor: 1, method: 'conversation.read', commandId: `r-${i}`, target: ceo, params: { conversationId: 'owner/ceo' } },
+            request: { protocolMajor: 1, method: 'conversation.read', commandId: `r-${i}`, target: ceo, params: { conversationId: ownerConv } },
             caller: ownerCaller,
             trustedOwner: true,
           });
@@ -576,7 +600,7 @@ export async function runBenchWorker(options) {
         if (op === 'catchup_gap50_scoped') {
           const after = gap50After;
           const res = runPublicView(db, activeCtx, {
-            request: { protocolMajor: 1, method: 'conversation.subscribe', commandId: `r-${i}`, target: ceo, params: { conversationId: 'owner/ceo', afterSequence: after } },
+            request: { protocolMajor: 1, method: 'conversation.subscribe', commandId: `r-${i}`, target: ceo, params: { conversationId: ownerConv, afterSequence: after } },
             caller: ownerCaller,
             trustedOwner: true,
             after,
@@ -595,7 +619,7 @@ export async function runBenchWorker(options) {
         }
         if (op === 'catchup_cold_subscribe') {
           const res = runPublicView(db, activeCtx, {
-            request: { protocolMajor: 1, method: 'conversation.subscribe', commandId: `r-${i}`, target: ceo, params: { conversationId: 'owner/ceo', afterSequence: 0 } },
+            request: { protocolMajor: 1, method: 'conversation.subscribe', commandId: `r-${i}`, target: ceo, params: { conversationId: ownerConv, afterSequence: 0 } },
             caller: ownerCaller,
             trustedOwner: true,
             after: 0,
@@ -631,7 +655,7 @@ export async function runBenchWorker(options) {
         }
         if (op === 'activity_ceo') {
           const res = runActivityQuery(db, activeCtx, {
-            request: { protocolMajor: 1, method: 'activity.query', commandId: `r-${i}`, target: world, params: { roleId: 'ceo' } },
+            request: { protocolMajor: 1, method: 'activity.query', commandId: `r-${i}`, target: world, params: { roleId: rawId } },
             caller: ownerCaller,
             trustedOwner: true,
           });

@@ -14,7 +14,7 @@ const query = (client: Client, method: string, target: InstanceAddress, commandI
 const lines = (file: string) => readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map(s => JSON.parse(s));
 
 export async function measureFirstPage(client: Client, world: WorldAddress, root: string, started: number, written: number) {
-  const role = { ...world, roleId: 'ceo' };
+  const role = { ...world, roleId: 'raw' };
   const reads: { method: string; commandId: string; returnedMs: number }[] = [];
   async function first(method: string, target: InstanceAddress) {
     const commandId = randomUUID();
@@ -54,7 +54,8 @@ export async function firstWorldPage(...args: Parameters<typeof measureFirstPage
 }
 
 export async function measureDeliveries(client: Client, world: WorldAddress, workspace: WorkspaceRef, db: DatabaseSync, root: string, hotCount: number) {
-  const role = { ...world, roleId: 'ceo' }, cfg = join(root, 'account');
+  const role = { ...world, roleId: 'raw' }, cfg = join(root, 'account');
+  const businessId = createHash('sha256').update(JSON.stringify([world.worldId, 'default', 'node', 'business'])).digest('hex');
   const completed = db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='occupancy.attempt' AND value_json->>'$.terminalSourceId' IS NOT NULL");
   const samples: Record<string, number>[] = [];
   const evidence = [];
@@ -65,14 +66,14 @@ export async function measureDeliveries(client: Client, world: WorldAddress, wor
   for (let i = 0; i <= hotCount; i++) {
     const messageId = randomUUID();
     const command: CommandEnvelope<'conversation.send'> = { protocolMajor: 1, method: 'conversation.send', commandId: randomUUID(), target: world,
-      params: { scope: 'business', businessId: 'business', worldId: world.worldId, workspace, recipients: [role], mentions: [role],
+      params: { scope: 'business', businessId, worldId: world.worldId, workspace, recipients: [role], mentions: [role],
         messageId, conversationId: 'timing', body: '计时样本' } };
     const startedMs = controlClockMs();
     const receipt = await client.command(command);
     expect(receipt).toMatchObject({ commandId: command.commandId, status: 'received', result: { messageId,
       deliveries: [expect.objectContaining({ messageId, recipient: role })] } });
     const prompt = await vi.waitFor(() => {
-      const prompts = lines(join(cfg, 'ceo.ndjson')).filter(row => row.prompt);
+      const prompts = lines(join(cfg, 'raw.ndjson')).filter(row => row.prompt);
       expect(prompts).toHaveLength(i + 1);
       return prompts[i]!;
     }, { timeout: 6000, interval: 10 });

@@ -74,9 +74,10 @@ function mailboxKeysSql(scoped, incremental) {
     ORDER BY seq, domain, id`;
 }
 
-export function buildHotExplainQueries({ meta, sampleMsg, after }) {
+export function buildHotExplainQueries({ meta, sampleMsg, after, rawId = 'raw' }) {
   const sampleMsgJson = JSON.parse(String(sampleMsg.value_json));
-  const roleAddr = ['ceo', meta.world.worldId, meta.world.deviceId, meta.world.instanceId];
+  const ownerConv = `owner/${rawId}`;
+  const roleAddr = [rawId, meta.world.worldId, meta.world.deviceId, meta.world.instanceId];
   return [
     {
       name: '1. [wake] wake.ts available(db, role)',
@@ -101,7 +102,7 @@ export function buildHotExplainQueries({ meta, sampleMsg, after }) {
         AND (r.value ->> '$.roleId', r.value ->> '$.worldId',
           r.value ->> '$.deviceId', r.value ->> '$.instanceId')=(?,?,?,?)
           AND d.value_json ->> '$.status' IS NOT 'consumed'`,
-      params: ['ceo', ...roleAddr],
+      params: [rawId, ...roleAddr],
     },
     {
       name: '3. [wake] wake.ts advanceMailPosition() last query',
@@ -142,13 +143,13 @@ export function buildHotExplainQueries({ meta, sampleMsg, after }) {
       name: '8. [wake] wake.ts seatWorkspace() worktrees',
       sql: `SELECT value_json FROM current_rows WHERE domain='workspaces.worktree'
         AND value_json ->> '$.worker.roleId'=? AND value_json ->> '$.state'='active' ORDER BY commit_sequence DESC, id`,
-      params: ['ceo'],
+      params: [rawId],
     },
     {
       name: '9. [wake] role-input.ts prepareRoleSession() session.token revoke lookup',
       sql: `SELECT id FROM current_rows WHERE domain='session.token' AND value_json ->> '$.role.roleId'=?
         AND value_json ->> '$.occupancyGeneration'=? AND value_json ->> '$.sessionId'=? AND value_json ->> '$.revoked'=0`,
-      params: ['ceo', 1, 'sess-1'],
+      params: [rawId, 1, 'sess-1'],
     },
     {
       name: '10. [wake] round-config.ts budgetHistory()',
@@ -165,7 +166,7 @@ export function buildHotExplainQueries({ meta, sampleMsg, after }) {
           JOIN current_rows changed ON changed.domain='conversations.delivery'
             AND changed.id=json_array(m.id, r.value ->> '$.roleId') AND changed.commit_sequence>?))
         ORDER BY m.commit_sequence, m.id`,
-      params: ['ceo', 'owner/ceo', 'ceo', 0, 0],
+      params: [rawId, ownerConv, rawId, 0, 0],
     },
     {
       name: '12. [read] group-read.ts readGroupMailbox() letters (unscoped mailbox, after=0)',
@@ -177,7 +178,7 @@ export function buildHotExplainQueries({ meta, sampleMsg, after }) {
           JOIN current_rows changed ON changed.domain='conversations.delivery'
             AND changed.id=json_array(m.id, r.value ->> '$.roleId') AND changed.commit_sequence>?))
         ORDER BY m.commit_sequence, m.id`,
-      params: ['ceo', 'ceo', 0, 0],
+      params: [rawId, rawId, 0, 0],
     },
     {
       name: '13. [read] group-read.ts readGroupMailbox() letters (scoped owner/ceo, after=watermark-10)',
@@ -189,7 +190,7 @@ export function buildHotExplainQueries({ meta, sampleMsg, after }) {
           JOIN current_rows changed ON changed.domain='conversations.delivery'
             AND changed.id=json_array(m.id, r.value ->> '$.roleId') AND changed.commit_sequence>?))
         ORDER BY m.commit_sequence, m.id`,
-      params: ['ceo', 'owner/ceo', 'ceo', after, after],
+      params: [rawId, ownerConv, rawId, after, after],
     },
     {
       name: '14. [read] group-read.ts readGroupMailbox() letters (unscoped mailbox, after=watermark-10)',
@@ -201,7 +202,7 @@ export function buildHotExplainQueries({ meta, sampleMsg, after }) {
           JOIN current_rows changed ON changed.domain='conversations.delivery'
             AND changed.id=json_array(m.id, r.value ->> '$.roleId') AND changed.commit_sequence>?))
         ORDER BY m.commit_sequence, m.id`,
-      params: ['ceo', 'ceo', after, after],
+      params: [rawId, rawId, after, after],
     },
     {
       name: '15. [read] group-read.ts readGroupMailbox() receipts (per message N+1)',
@@ -216,7 +217,7 @@ export function buildHotExplainQueries({ meta, sampleMsg, after }) {
       name: '16. [read] group-read.ts blindReplies() (scoped)',
       sql: `SELECT * FROM conversations_blind_reply WHERE commit_sequence > ?
         AND conversation_id = ? ORDER BY commit_sequence, conversation_id, reply_id`,
-      params: [0, 'owner/ceo'],
+      params: [0, ownerConv],
     },
     {
       name: '17. [read] group-read.ts directMailSource() (conversations_blind_reply)',
@@ -233,7 +234,7 @@ export function buildHotExplainQueries({ meta, sampleMsg, after }) {
         WHERE domain='execution.finalEvidence' AND value_json ->> '$.kind'='reply'
         AND value_json ->> '$.round.role.roleId'=? AND value_json ->> '$.conversationId'=? AND commit_sequence>?
         ORDER BY commit_sequence,id`,
-      params: ['ceo', 'owner/ceo', 0],
+      params: [rawId, ownerConv, 0],
     },
     {
       name: '19. [read] world-views.ts itemRows(after) owner-inbox.item scan',
@@ -247,17 +248,17 @@ export function buildHotExplainQueries({ meta, sampleMsg, after }) {
         UNION ALL SELECT id,domain,value_json,commit_sequence FROM current_rows
         WHERE domain IN ('execution.finalEvidence','execution.mailSource','execution.toolProgress','memory.original')
           AND commit_sequence>? AND commit_sequence<=? AND value_json->>'$.round.role.roleId'=? ORDER BY commit_sequence`,
-      params: [after, meta.finalWatermark, 'ceo', after, meta.finalWatermark, 'ceo'],
+      params: [after, meta.finalWatermark, rawId, after, meta.finalWatermark, rawId],
     },
     {
       name: '21. [read-worker] read-worker.ts mailboxKeys(scoped=true, incremental=true)',
       sql: mailboxKeysSql(true, true),
-      params: { $role: 'ceo', $after: after, $conversation: 'owner/ceo' },
+      params: { $role: rawId, $after: after, $conversation: ownerConv },
     },
     {
       name: '22. [read-worker] read-worker.ts mailboxKeys(scoped=false, incremental=true)',
       sql: mailboxKeysSql(false, true),
-      params: { $role: 'ceo', $after: after },
+      params: { $role: rawId, $after: after },
     },
     {
       name: '23. [activity] role-activity-read.ts events() (world scope roleId=NULL)',
@@ -331,7 +332,7 @@ export function buildHotExplainQueries({ meta, sampleMsg, after }) {
           WHERE m.domain='conversations.message' AND m.id=coalesce(event_json ->> '$.data.messageId',event_json ->> '$.causeId')
           AND m.value_json ->> '$.causeKind'='assignment' AND m.value_json ->> '$.causeId'=?))
         ORDER BY commit_sequence DESC,event_id DESC`,
-      params: [0, meta.finalWatermark, meta.finalWatermark, null, null, 'ceo', 'ceo', 'ceo', 'ceo', 'ceo', 'ceo', 'ceo', 'ceo', 'ceo', null, null, null],
+      params: [0, meta.finalWatermark, meta.finalWatermark, null, null, rawId, rawId, rawId, rawId, rawId, rawId, rawId, rawId, rawId, null, null, null],
     },
     {
       name: '25. [activity] role-activity-read.ts roleIds()',
@@ -342,21 +343,21 @@ export function buildHotExplainQueries({ meta, sampleMsg, after }) {
       name: '26. [activity] role-activity-read.ts readRole() waits per role (N+1 x R)',
       sql: `SELECT value_json FROM current_rows WHERE domain='wakeups.wait'
         AND value_json ->> '$.role.roleId'=? AND value_json ->> '$.status'='pending' ORDER BY commit_sequence,id`,
-      params: ['ceo'],
+      params: [rawId],
     },
     {
       name: '27. [activity] role-activity-read.ts readRole() occurrences per role (N+1 x R)',
       sql: `SELECT value_json FROM current_rows WHERE domain='wakeups.occurrence'
         AND value_json ->> '$.role.roleId'=? AND value_json ->> '$.status'='pending'
         ORDER BY commit_sequence,id`,
-      params: ['ceo'],
+      params: [rawId],
     },
     {
       name: '28. [activity] role-activity-read.ts readRole() liveResource per role (N+1 x R)',
       sql: `SELECT value_json FROM current_rows WHERE domain='occupancy.liveResource'
         AND value_json ->> '$.resource.target.round.role.roleId'=? AND value_json ->> '$.resource.target.round.occupancyGeneration'=?
         ORDER BY commit_sequence,id`,
-      params: ['ceo', null],
+      params: [rawId, null],
     },
     {
       name: '29. [activity] role-activity-read.ts readRole() currentWork per role (N+1 x R)',
@@ -372,7 +373,7 @@ export function buildHotExplainQueries({ meta, sampleMsg, after }) {
             AND x.value_json ->> '$.assignmentId'=a.id AND ? IN
               (x.value_json ->> '$.fromRole.roleId', x.value_json ->> '$.toRole.roleId')))
         ORDER BY a.commit_sequence,a.id`,
-      params: [null, null, 'ceo', 'ceo', 'ceo', 'ceo', 'ceo', 'ceo'],
+      params: [null, null, rawId, rawId, rawId, rawId, rawId, rawId],
     },
     {
       name: '30. [inbox] inbox-page.ts inboxPage() owner-inbox.item scan',
@@ -415,7 +416,7 @@ export function buildHotExplainQueries({ meta, sampleMsg, after }) {
     {
       name: '36. [wake/read] group-read.ts stored() point lookup',
       sql: 'SELECT value_json FROM current_rows WHERE domain=? AND id=?',
-      params: ['conversations.delivery', JSON.stringify([sampleMsg.id, 'ceo'])],
+      params: ['conversations.delivery', JSON.stringify([sampleMsg.id, rawId])],
     },
   ];
 }
@@ -449,7 +450,9 @@ export function collectExplainPlans(options) {
         throw new Error(`No message rows found in tier ${tier} at ${dir}`);
       }
       const after = Math.max(0, meta.finalWatermark - 10);
-      const queries = buildHotExplainQueries({ meta, sampleMsg, after });
+      const rawRoleRow = db.prepare("SELECT id FROM current_rows WHERE domain='organization.role' AND id IN ('raw','ceo') ORDER BY CASE id WHEN 'raw' THEN 0 ELSE 1 END LIMIT 1").get();
+      const rawId = rawRoleRow ? String(rawRoleRow.id) : 'raw';
+      const queries = buildHotExplainQueries({ meta, sampleMsg, after, rawId });
 
       textLines.push('====================================================================');
       textLines.push(`TIER: ${tier} | counts=${JSON.stringify(meta.counts)} | watermark=${meta.finalWatermark}`);

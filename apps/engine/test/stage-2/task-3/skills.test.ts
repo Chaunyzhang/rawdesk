@@ -16,13 +16,14 @@ import type { InstalledSkillVersion, SharedSkill } from '@rawdesk/contracts/orga
 import { getValidator } from '@rawdesk/contracts/organization/validate';
 import type { SessionToken } from '@rawdesk/contracts/work';
 import { currentSkillVersion } from '@rawdesk/extensions/skills';
-import { applyPreset, worldAddressFor, type WorldPreset, type PresetRole } from '@rawdesk/organization/preset';
+import { applyWorldPreset, loadWorldPresetDirectory, worldAddressFor, type WorldPreset } from '@rawdesk/organization/preset';
+import { BUILTIN_RAW_ROLE_ID } from '@rawdesk/organization/world-preset';
 import { openWorldDatabase, watermark } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { localSkillPackages } from '@rawdesk/system-integrations/skills/local-package';
 
 const validate = getValidator('#');
-const presets = fileURLToPath(new URL('../../../../../presets/default/', import.meta.url));
+const presets = fileURLToPath(new URL('../../../../../presets/', import.meta.url));
 const instance = { deviceId: 'mac', instanceId: 'proof' };
 const owner = { source: instance, principal: 'owner' as const, subjectId: 'owner', sourceGeneration: 1 };
 const packageId = 'studio/中文';
@@ -69,7 +70,7 @@ async function makePackage(path: string, version: string, content: string) {
 }
 
 function setup(
-  path: string, commandId: string, preset: WorldPreset, definitions: PresetRole[],
+  path: string, commandId: string, preset: WorldPreset,
   resolver: (workspace: WorkspaceRef) => Promise<string>,
 ) {
   const creation: CreateWorldRequest = { protocolMajor: 1, commandId, method: 'organization.create', target: instance,
@@ -80,7 +81,7 @@ function setup(
   try {
     const writer = worldTransactions(db, world, checkSessionWrite);
     const seeded = execute(writer, creation, owner, {
-      decide: () => ({ ...applyPreset(creation, owner, preset, definitions), status: 'applied' }),
+      decide: () => ({ ...applyWorldPreset(creation, owner, preset), status: 'applied' }),
     });
     assert.equal(seeded.status, 'applied');
     const commands = skillCommands(writer, localSkillPackages(path, resolver));
@@ -125,11 +126,10 @@ async function withWorkspace(run: (workspace: { firstRoot: string; input: string
       assert.ok(root);
       return realpath(join(root, relativePath));
     };
-    const preset = await json<WorldPreset>(join(presets, 'world.json'));
-    const definitions = await Promise.all(preset.roles.map(key => json<PresetRole>(join(presets, 'roles', key + '.json'))));
-    const a = setup(firstRoot, 'create-a', preset, definitions, resolver);
+    const preset = loadWorldPresetDirectory(presets, 'default');
+    const a = setup(firstRoot, 'create-a', preset, resolver);
     databases.push(a.db);
-    const b = setup(secondRoot, 'create-b', preset, definitions, resolver);
+    const b = setup(secondRoot, 'create-b', preset, resolver);
     databases.push(b.db);
     await run({ firstRoot, input, output, a, b });
   } finally {
@@ -142,7 +142,7 @@ it('installs, updates, shares, and reimports pinned versions with durable comman
   withWorkspace(async ({ firstRoot, input, output, a, b }) => {
     const firstDigest = await makePackage(join(input, 'v1'), '1.0.0', '我是第一版');
     const secondDigest = await makePackage(join(input, 'v2'), '2.0.0', '我是第二版');
-    const install = a.command('extensions.installSkill', 'install', { source: ref('source', 'v1'), roleIds: ['ceo'] });
+    const install = a.command('extensions.installSkill', 'install', { source: ref('source', 'v1'), roleIds: [BUILTIN_RAW_ROLE_ID] });
     const installed = await a.run(install);
     const version1 = applied<InstalledSkillVersion>(installed);
     assert.equal(version1.digest, firstDigest);
@@ -155,7 +155,7 @@ it('installs, updates, shares, and reimports pinned versions with durable comman
     assert.deepEqual(readOldRoleVersion(), version1);
     assert.deepEqual(await readdir(version1.installedPath), ['SKILL.md', 'manifest.json', 'scripts']);
 
-    const token: SessionToken = { role: { ...a.world, roleId: 'ceo' }, execution: instance, occupancyGeneration: 1,
+    const token: SessionToken = { role: { ...a.world, roleId: BUILTIN_RAW_ROLE_ID }, execution: instance, occupancyGeneration: 1,
       businessId: 'business', sessionId: 'proof', tree: { launchId: 'test', treeGeneration: 1, treeId: 'test' },
       tokenDigest: 'test-session', revoked: false };
     const caller = sessionCaller(token);
@@ -183,7 +183,7 @@ it('installs, updates, shares, and reimports pinned versions with durable comman
     const version2 = applied<InstalledSkillVersion>(updated);
     assert.deepEqual(replay, updated);
     assert.equal(watermark(a.db), before + 1);
-    assert.deepEqual(version2.roleIds, ['ceo']);
+    assert.deepEqual(version2.roleIds, [BUILTIN_RAW_ROLE_ID]);
     assert.equal(version2.digest, secondDigest);
     assert.deepEqual(a.read(tx => currentSkillVersion(tx, packageId)), skill('2.0.0'));
     assert.deepEqual(readOldRoleVersion(), version1);

@@ -359,7 +359,7 @@ it('enforces U07c speech attribution and dedup, unavailable fields, visibility s
     const presets = fileURLToPath(new URL('../../../../../presets/', import.meta.url));
     const mail = mailHandlers(presets, createdWorld);
     expect(execute(writer, createCmd, owner, mail('organization.create')).status).toBe('applied');
-    const rawRole = { ...createdWorld, roleId: 'ceo' };
+    const rawRole = { ...createdWorld, roleId: 'raw' };
     const raw = issueSessionToken({ role: rawRole, execution: host, sessionId: 'raw', occupancyGeneration: 1,
       scope: 'world', worldId: createdWorld.worldId, tree: { treeId: 'raw', launchId: 'launch', treeGeneration: 1 } });
     writer.commit({ ...createCmd, commandId: 'tok' }, owner, tx => { tx.apply(raw.changes);
@@ -378,7 +378,7 @@ it('enforces U07c speech attribution and dedup, unavailable fields, visibility s
       expect(JSON.parse(Buffer.from(rep, 'base64').toString().split('\r\n\r\n')[1]!).result.isError).toBe(isError);
       return payload;
     }
-    const beforeRole = db.prepare("SELECT value_json FROM current_rows WHERE domain='organization.role' AND id='ceo'").get();
+    const beforeRole = db.prepare("SELECT value_json FROM current_rows WHERE domain='organization.role' AND id='raw'").get();
     const badSelection = await callMcp('organization_create', {
       target: createdWorld, expectedVersion: 0,
       params: { kind: 'node', id: 'lab', displayName: 'Skill实验室', executionScope: { scope: 'business', worldId: createdWorld.worldId, businessId: 'lab' }, selection: { accountRef: 'a' } },
@@ -394,6 +394,6 @@ it('enforces U07c speech attribution and dedup, unavailable fields, visibility s
       params: { kind: 'node', id: 'lab', displayName: 'Skill实验室', executionScope: { scope: 'business', worldId: createdWorld.worldId, businessId: 'lab' } },
     });
     expect(created).toMatchObject({ status: 'applied', result: { kind: 'node', id: 'lab', version: 1 } });
-    expect(db.prepare("SELECT value_json FROM current_rows WHERE domain='organization.role' AND id='ceo'").get()).toEqual(beforeRole);
+    expect(db.prepare("SELECT value_json FROM current_rows WHERE domain='organization.role' AND id='raw'").get()).toEqual(beforeRole);
   } finally { db.close(); }
 });

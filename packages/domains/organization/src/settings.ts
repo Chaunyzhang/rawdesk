@@ -10,8 +10,3 @@ export function validateSettings(settings: RoleSettings, hasSkill: (skill: Skill
   if (settings.selectedConfiguration !== undefined && !names.has(settings.selectedConfiguration)) return 'selectedConfiguration';
   if (settings.skills?.some(skill => !hasSkill(skill))) return 'skills';
 }
-
-export function presetSettings(role: Record<string, unknown>): RoleSettings | undefined {
-  const prompt = [role.contextHint, role.escalationHint].filter(value => typeof value === 'string' && value).join('\n');
-  return prompt ? { prompt } : undefined;
-}

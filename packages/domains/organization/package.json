@@ -19,6 +19,10 @@
     "./settings": {
       "types": "./target/src/settings.d.ts",
       "default": "./target/src/settings.js"
+    },
+    "./world-preset": {
+      "types": "./target/src/world-preset.d.ts",
+      "default": "./target/src/world-preset.js"
     }
   },
   "dependencies": {

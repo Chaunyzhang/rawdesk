@@ -14,6 +14,7 @@ import type { RoleAvatarImage, RoleAvatarRef } from '@rawdesk/contracts/organiza
 import type { InboxSnapshot, InboxUpdate, SystemMessagePage, SystemMessageUpdate } from '@rawdesk/contracts/owner';
 import { engineAt, socketDirectory, type LocalEndpoint } from '@rawdesk/device-transport/local';
 import { worldAddressFor } from '@rawdesk/organization/preset';
+import { BUILTIN_RAW_ROLE_ID, stablePresetObjectId } from '@rawdesk/organization/world-preset';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { mailHandlers } from '../../src/runtime/mail-routes.js';
@@ -75,7 +76,9 @@ it('serves default queries, concise org summaries with revisions, avatars, notif
   };
   const owner = { source: instance, principal: 'owner' as const, subjectId: 'owner', sourceGeneration: 1 };
   const world: WorldAddress = worldAddressFor(createCmd, owner);
-  const pmRole = { ...world, roleId: 'pm' };
+  const pmId = stablePresetObjectId(world.worldId, 'default', 'role', 'pm');
+  const workerId = stablePresetObjectId(world.worldId, 'default', 'role', 'worker');
+  const pmRole = { ...world, roleId: pmId };
   const dbPath = platformLayout().worldDatabase(root, world.worldId);
   mkdirSync(dirname(dbPath), { recursive: true });
 
@@ -147,8 +150,8 @@ it('serves default queries, concise org summaries with revisions, avatars, notif
       void pendingInboxAlert.catch(() => {});
 
       // U08 + U04a/b/U22: upload role avatar and revise large settings prompt.
-      const pmSubject = { kind: 'role' as const, id: 'pm' };
-      const pmObj = roster.worlds[0]!.structure!.objects.find(o => o.subject.kind === 'role' && o.subject.id === 'pm')!;
+      const pmSubject = { kind: 'role' as const, id: pmId };
+      const pmObj = roster.worlds[0]!.structure!.objects.find(o => o.subject.kind === 'role' && o.subject.id === pmId)!;
       const avatarUpdate = await client.command(req('organization.update', {
         subject: pmSubject, changes: { displayName: 'PM-更新' }, avatar: { bytesBase64: png },
       }, world, { expectedVersion: pmObj.version }) as Parameters<typeof client.command>[0]) as {
@@ -158,7 +161,7 @@ it('serves default queries, concise org summaries with revisions, avatars, notif
       const rosterAfterAvatar = await client.query(req('organization.read', {}, instance) as Parameters<typeof client.query>[0]) as {
         worlds: CreatedOrganization[];
       };
-      const pmAfterAvatar = rosterAfterAvatar.worlds[0]!.structure!.objects.find(o => o.subject.kind === 'role' && o.subject.id === 'pm')!;
+      const pmAfterAvatar = rosterAfterAvatar.worlds[0]!.structure!.objects.find(o => o.subject.kind === 'role' && o.subject.id === pmId)!;
       avatarRef = pmAfterAvatar.avatar;
       expect(avatarRef).toMatchObject({ mediaType: 'image/png' });
 
@@ -195,7 +198,7 @@ it('serves default queries, concise org summaries with revisions, avatars, notif
       // Gi10: owner-authored inbox.ask directly via client.command must not appear as an agentCard.
       const ownerAuthor = { ...world, kind: 'owner', subjectId: 'owner' };
       await client.command(req('inbox.ask', {
-        itemId: 'owner-echo', conversationId: 'owner/pm', messageId: 'owner-ask-msg',
+        itemId: 'owner-echo', conversationId: 'owner/' + pmId, messageId: 'owner-ask-msg',
         body: '老板自己发的提问不进收件箱', recipient: ownerAuthor,
       }, pmRole) as Parameters<typeof client.command>[0]);
       expect((await client.query(req('inbox.list', {}) as Parameters<typeof client.query>[0])).items).toEqual([]);
@@ -209,7 +212,7 @@ it('serves default queries, concise org summaries with revisions, avatars, notif
           command: {
             protocolMajor: 1, commandId: pmAskCmdId, method: 'inbox.ask', target: pmRole,
             params: {
-              itemId: 'ask-pm-1', conversationId: 'owner/pm', messageId: 'ask-msg-1',
+              itemId: 'ask-pm-1', conversationId: 'owner/' + pmId, messageId: 'ask-msg-1',
               body: '请老板确认方案', recipient: ownerAuthor,
             },
           },
@@ -226,10 +229,10 @@ it('serves default queries, concise org summaries with revisions, avatars, notif
       expect(recordedCreatedAtMs).toBeGreaterThan(0);
 
       // U09: create group conversation and post initial message before restart.
-      const ceoAuthor = { ...world, kind: 'role', subjectId: 'ceo' };
-      const pmAuthor = { ...world, kind: 'role', subjectId: 'pm' };
+      const rawAuthor = { ...world, kind: 'role', subjectId: BUILTIN_RAW_ROLE_ID };
+      const pmAuthor = { ...world, kind: 'role', subjectId: pmId };
       await client.command(req('conversation.open', {
-        conversationId: 'team-sync', members: [ownerAuthor, ceoAuthor, pmAuthor],
+        conversationId: 'team-sync', members: [ownerAuthor, rawAuthor, pmAuthor],
       }) as Parameters<typeof client.command>[0]);
       await client.command(req('conversation.send', {
         conversationId: 'team-sync', kind: 'post', mentions: [pmRole],
@@ -265,16 +268,16 @@ it('serves default queries, concise org summaries with revisions, avatars, notif
     const roster2 = await client2.query(req('organization.read', {}, instance) as Parameters<typeof client2.query>[0]) as {
       worlds: CreatedOrganization[];
     };
-    const pmAfter = roster2.worlds[0]!.structure!.objects.find(o => o.subject.kind === 'role' && o.subject.id === 'pm')!;
+    const pmAfter = roster2.worlds[0]!.structure!.objects.find(o => o.subject.kind === 'role' && o.subject.id === pmId)!;
     expect(pmAfter.avatar).toEqual(avatarRef);
     const avatarImage = await client2.query(req('organization.readAvatar', { ref: pmAfter.avatar! }) as Parameters<typeof client2.query>[0]) as RoleAvatarImage;
     expect(avatarImage.bytesBase64).toBe(png);
 
     // U09: inspect conversation.members after restart and add/remove members at public version.
     const ownerAuthor = { ...world, kind: 'owner', subjectId: 'owner' };
-    const ceoAuthor = { ...world, kind: 'role', subjectId: 'ceo' };
-    const pmAuthor = { ...world, kind: 'role', subjectId: 'pm' };
-    const workerAuthor = { ...world, kind: 'role', subjectId: 'worker' };
+    const rawAuthor = { ...world, kind: 'role', subjectId: BUILTIN_RAW_ROLE_ID };
+    const pmAuthor = { ...world, kind: 'role', subjectId: pmId };
+    const workerAuthor = { ...world, kind: 'role', subjectId: workerId };
     const membersBefore = await client2.query(req('conversation.members', { conversationId: 'team-sync' }) as Parameters<typeof client2.query>[0]) as {
       memberVersion: number; members: unknown[];
     };
@@ -282,14 +285,14 @@ it('serves default queries, concise org summaries with revisions, avatars, notif
     expect(membersBefore.members).toHaveLength(3);
     // Reject stale memberVersion then remove PM and add Worker across sequential public versions.
     await expect(client2.command(req('conversation.setMembers', {
-      conversationId: 'team-sync', members: [ownerAuthor, ceoAuthor],
+      conversationId: 'team-sync', members: [ownerAuthor, rawAuthor],
     }, world, { expectedVersion: 9 }) as Parameters<typeof client2.command>[0])).rejects.toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
     expect(await client2.command(req('conversation.setMembers', {
-      conversationId: 'team-sync', members: [ownerAuthor, ceoAuthor],
+      conversationId: 'team-sync', members: [ownerAuthor, rawAuthor],
     }, world, { expectedVersion: membersBefore.memberVersion }) as Parameters<typeof client2.command>[0]))
       .toMatchObject({ status: 'applied', result: { memberVersion: 2 } });
     expect(await client2.command(req('conversation.setMembers', {
-      conversationId: 'team-sync', members: [ownerAuthor, ceoAuthor, pmAuthor, workerAuthor],
+      conversationId: 'team-sync', members: [ownerAuthor, rawAuthor, pmAuthor, workerAuthor],
     }, world, { expectedVersion: 2 }) as Parameters<typeof client2.command>[0]))
       .toMatchObject({ status: 'applied', result: { memberVersion: 3 } });
     expect(await client2.query(req('conversation.members', { conversationId: 'team-sync' }) as Parameters<typeof client2.query>[0])).toMatchObject({
@@ -298,11 +301,11 @@ it('serves default queries, concise org summaries with revisions, avatars, notif
 
     // U15 + U04b + U10: subscribe activity.subscribe & inbox/system after restart, prime each before writes
     // so live wakeups are exercised, then disconnect & catch up by watermark.
-    const actBefore = await client2.query(req('activity.query', { roleId: 'pm' }) as Parameters<typeof client2.query>[0]) as {
+    const actBefore = await client2.query(req('activity.query', { roleId: pmId }) as Parameters<typeof client2.query>[0]) as {
       position: { watermark: number };
     };
     const actSub = client2.subscribe(req('activity.subscribe', {
-      roleId: 'pm', afterSequence: Math.max(0, actBefore.position.watermark - 1),
+      roleId: pmId, afterSequence: Math.max(0, actBefore.position.watermark - 1),
     }) as Parameters<typeof client2.subscribe>[0])[Symbol.asyncIterator]();
     const reconnectedSys = client2.subscribe(req('system.subscribe', {
       afterSequence: Math.max(0, beforeRestartSysWatermark - 1),
@@ -346,7 +349,7 @@ it('serves default queries, concise org summaries with revisions, avatars, notif
       }));
       expect((await client2.query(req('inbox.list', {}) as Parameters<typeof client2.query>[0]) as InboxSnapshot<'wire'>).items.filter(i => i.status === 'open')).toEqual([]);
 
-      const pmSubject = { kind: 'role' as const, id: 'pm' };
+      const pmSubject = { kind: 'role' as const, id: pmId };
       const postRestartEdit = await client2.command(req('organization.reviseSettings',
         { subject: pmSubject, settings: { prompt: '恢复正常' } }, world, { expectedVersion: settingsVersion + 1 }) as Parameters<typeof client2.command>[0]) as {
         result: { itemId: string };
@@ -383,7 +386,7 @@ it('serves default queries, concise org summaries with revisions, avatars, notif
       }) as Parameters<typeof client2.command>[0]) as { commitSequence: number };
 
       const actResumed = client2.subscribe(req('activity.subscribe', {
-        roleId: 'pm', afterSequence: midActWatermark,
+        roleId: pmId, afterSequence: midActWatermark,
       }) as Parameters<typeof client2.subscribe>[0])[Symbol.asyncIterator]();
       try {
         const caught: ActivityEvent[] = [];

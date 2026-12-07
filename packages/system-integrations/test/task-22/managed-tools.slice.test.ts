@@ -209,8 +209,9 @@ beforeEach(async () => {
   writer.commit(fixture, owner, tx => {
     const put = (domain: string, id: string, value: Record<string, unknown>) =>
       tx.apply({ rows: [{ ref: { domain, id }, next: { value, version: 1 } }] });
+    const repoWorkspace = { ownerDeviceId: 'mac', rootId: 'repo', relativePath: '.' };
     put('organization.role', role.roleId, { businessId: 'business' });
-    put('organization.business', 'business', { workspace: { ownerDeviceId: 'mac', rootId: 'repo', relativePath: '.' } });
+    put('organization.business', 'business', { roots: { preferredRoot: repoWorkspace, roots: [{ kind: 'folder', workspace: repoWorkspace }] } });
     put('occupancy.current', role.roleId, { role, sessionId: round.sessionId, occupancyGeneration: 1, attemptId: round.attemptId });
     put('occupancy.attempt', round.attemptId, { state: 'waitingOwner', binding: {
       round, execution: instance, businessId: 'business', settingsVersion: '1' } });

@@ -55,7 +55,7 @@ export async function proveRound({ client, command, wire, mcp, prompt, finish, t
   assert.equal(JSON.parse(progress.body).elapsed_time_seconds, 2);
   const up = await mcp(worker, 'conversation_read_rounds', leader, {});
   assert.ok(up.rounds.some(r => r.round.role.roleId === leader.roleId && r.items.length), JSON.stringify(up));
-  const ceoRounds = await query('conversation.readRounds', { ...world, roleId: 'ceo' });
+  const ceoRounds = await query('conversation.readRounds', { ...world, roleId: 'raw' });
   const ceoTerminal = ceoRounds.rounds[0].items.find(i => i.activity.kind === 'terminal');
   const ceoGraph = await mcp(worker, 'memory_graph', world, { recordId: ceoTerminal.recordId });
   assert.ok(ceoGraph.items.some(i => i.sourceId === ceoTerminal.sourceId && i.body === ceoTerminal.body));

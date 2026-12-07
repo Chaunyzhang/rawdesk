@@ -89,7 +89,7 @@ mod tests {
 
     #[test]
     fn correlates_opening_messages_for_all_three_protocols_and_ignores_other_stdin() {
-        let role = json!({"deviceId":"d","instanceId":"i","worldId":"c","roleId":"ceo"});
+        let role = json!({"deviceId":"d","instanceId":"i","worldId":"c","roleId":"raw"});
         let round = serde_json::from_value(json!({"role":role,"sessionId":"s","roundId":"r","attemptId":"a","occupancyGeneration":1})).unwrap();
         let text = json!({"self":role,"inputs":[{"messageId":"one","body":"private"},{"messageId":"two"}]}).to_string();
         let mut output = Vec::new();

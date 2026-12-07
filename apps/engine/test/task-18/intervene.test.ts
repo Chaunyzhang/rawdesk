@@ -86,9 +86,11 @@ function fixture() {
     for await (const result of stream) return result;
   }
   write(tx => {
-    put(tx, { domain: 'organization.world', id: world.worldId }, { businessId: 'biz' });
-    put(tx, { domain: 'organization.business', id: 'biz' }, { workspace });
-    put(tx, { domain: 'organization.role', id: role.roleId }, { address: role });
+    put(tx, { domain: 'organization.world', id: world.worldId }, { office: workspace });
+    put(tx, { domain: 'organization.business', id: 'biz' }, {
+      roots: { preferredRoot: workspace, roots: [{ kind: 'folder', workspace }] },
+    });
+    put(tx, { domain: 'organization.role', id: role.roleId }, { address: role, businessId: 'biz' });
     tx.apply(assignOccupant(tx, role, { execution: local, sessionId: round.sessionId, driverVersion: 'sdk', settingsVersion: 'settings',
       grantVersion: 0, relationVersion: 1, ruleVersion: 1, accountConfigVersion: 'cfg', accountRef: 'account',
       businessId: 'biz', model: 'model', accountWindowIds: ['week'] }, 0));

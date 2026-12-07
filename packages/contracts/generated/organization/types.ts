@@ -4,12 +4,27 @@
  * Create at version zero. The receiver checks the scope against the addressed world.
  */
 export type CreateMemberParams = {
+    defaultRoot?:    WorkspaceRef;
     displayName:     string;
     executionScope:  ExecutionScope;
     id:              string;
     kind:            CreateMemberParamsKind;
+    nodeKind?:       string;
+    permissionTags?: string[];
+    presetId?:       string;
+    presetRoleKey?:  string;
     responsibility?: string;
+    roots?:          WorkspaceRoots;
     selection?:      HarnessSelection;
+}
+
+export type WorkspaceRef = {
+    ownerDeviceId: string;
+    /**
+     * POSIX path under the registered root. Use . for the root itself.
+     */
+    relativePath: string;
+    rootId:       string;
 }
 
 /**
@@ -28,6 +43,21 @@ export type ExecutionScope = {
 export type ScopeKind = "world" | "business";
 
 export type CreateMemberParamsKind = "node" | "role";
+
+/**
+ * The organization transaction keeps the legacy business.workspace equal to preferredRoot.
+ */
+export type WorkspaceRoots = {
+    preferredRoot: WorkspaceRef;
+    roots:         [WorkspaceRoot, ...WorkspaceRoot[]];
+}
+
+export type WorkspaceRoot = {
+    kind:      WorkspaceRootKind;
+    workspace: WorkspaceRef;
+}
+
+export type WorkspaceRootKind = "folder" | "repository";
 
 /**
  * An omitted model preserves the previous selection, null selects the official default, and
@@ -63,20 +93,19 @@ export type InstalledSkillVersion = {
     version:       string;
 }
 
-export type WorkspaceRef = {
-    ownerDeviceId: string;
-    /**
-     * POSIX path under the registered root. Use . for the root itself.
-     */
-    relativePath: string;
-    rootId:       string;
-}
-
 /**
  * The current objects of the world next to the Stage-1 role list and preferred workspace.
  */
 export type OrganizationStructure = {
-    objects: OrganizationObject[];
+    installedPresets?:    InstalledPreset[];
+    objects:              OrganizationObject[];
+    relationProvenances?: RelationProvenance[];
+}
+
+export type InstalledPreset = {
+    manifest?: { [key: string]: unknown };
+    presetId:  string;
+    version:   number;
 }
 
 /**
@@ -86,6 +115,7 @@ export type OrganizationStructure = {
 export type OrganizationObject = {
     archived:         boolean;
     avatar?:          RoleAvatarRef;
+    provenance?:      ObjectProvenance;
     settings?:        RoleSettings;
     settingsVersion?: number;
     subject:          OrganizationSubject;
@@ -103,6 +133,46 @@ export type RoleAvatarRef = {
 }
 
 export type MediaType = "image/png" | "image/jpeg" | "image/webp";
+
+/**
+ * Origin provenance recorded on the world, built-in RAW, preset, or custom member.
+ */
+export type ObjectProvenance = {
+    builtinRawRoleId?: string;
+    installedPresets?: InstalledPresetSummary[];
+    kind:              OrganizationSubjectKind;
+    nodeId?:           string;
+    nodeKey?:          string;
+    nodeKind?:         string;
+    origin?:           ObjectProvenanceOrigin;
+    owner?:            Owner;
+    presetId?:         string;
+    presetVersion?:    number;
+    rawOverlay?:       RawOverlayProvenance;
+    roleId?:           string;
+    roleKey?:          string;
+    worldId?:          string;
+}
+
+export type InstalledPresetSummary = {
+    presetId: string;
+    version:  number;
+}
+
+export type OrganizationSubjectKind = "world" | "node" | "role";
+
+export type ObjectProvenanceOrigin = "builtin" | "preset" | "custom";
+
+export type Owner = "world";
+
+export type RawOverlayProvenance = {
+    origin:        RawOverlayProvenanceOrigin;
+    presetId:      string;
+    presetVersion: number;
+    prompt:        string;
+}
+
+export type RawOverlayProvenanceOrigin = "preset";
 
 /**
  * Desired settings. The occupancy records their observed application independently.
@@ -140,8 +210,6 @@ export type OrganizationSubject = {
     kind: OrganizationSubjectKind;
 }
 
-export type OrganizationSubjectKind = "world" | "node" | "role";
-
 /**
  * Editable fields. A supplied roots or relations collection replaces the collection for
  * this object.
@@ -169,19 +237,17 @@ export type OrganizationRelation = {
 }
 
 /**
- * The organization transaction keeps the legacy business.workspace equal to preferredRoot.
+ * Origin provenance recorded on a world relation.
  */
-export type WorkspaceRoots = {
-    preferredRoot: WorkspaceRef;
-    roots:         [WorkspaceRoot, ...WorkspaceRoot[]];
+export type RelationProvenance = {
+    origin:         RelationProvenanceOrigin;
+    presetId?:      string;
+    presetVersion?: number;
+    relation:       OrganizationRelation;
+    relationKey?:   string;
 }
 
-export type WorkspaceRoot = {
-    kind:      WorkspaceRootKind;
-    workspace: WorkspaceRef;
-}
-
-export type WorkspaceRootKind = "folder" | "repository";
+export type RelationProvenanceOrigin = "preset" | "custom";
 
 /**
  * Update fields, the role avatar, or both in one revision. Alternatively restore a

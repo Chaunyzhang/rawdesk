@@ -1,8 +1,10 @@
 const { createInterface } = require('node:readline');
-const { randomUUID } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const { appendFileSync, existsSync, readFileSync } = require('node:fs');
 const { join } = require('node:path');
 let thread = randomUUID();
+const roleIdFor = (worldId, key) => createHash('sha256').update(JSON.stringify([worldId, 'default', 'role', key])).digest('hex');
+const isLeaderRole = self => self.roleId === 'leader' || self.roleId === roleIdFor(self.worldId, 'leader');
 const grants = () => [process.env.SOURCE_ALLOWED === 'fixture-allowed', process.env.SOURCE_DENIED !== undefined];
 const codex = process.argv[2] === 'app-server';
 const send = frame => process.stdout.write(JSON.stringify(codex ? frame : { jsonrpc: '2.0', ...frame }) + '\n');
@@ -114,7 +116,7 @@ createInterface({ input: process.stdin }).on('line', line => {
     const turn = { id: randomUUID(), status: 'inProgress', items: [] };
     response({ turn });
     if (existsSync(join(process.env.CODEX_HOME, 'meter-recycle')) ||
-        body.self.roleId === 'leader' && existsSync(join(process.cwd(), 'meter-wait'))) {
+        isLeaderRole(body.self) && existsSync(join(process.cwd(), 'meter-wait'))) {
       const outputTokens = body.inputs.some(input => input.body === 'same-binding' || input.messageId === 'first') ? 3 : 7;
       send({ method: 'thread/tokenUsage/updated', params: { threadId: thread, turnId: turn.id,
         tokenUsage: { total: { totalTokens: 5 + outputTokens, inputTokens: 5, cachedInputTokens: 2, outputTokens } } } });
@@ -123,7 +125,9 @@ createInterface({ input: process.stdin }).on('line', line => {
       require('node:fs').renameSync(join(process.env.CODEX_HOME, 'fixture-next-status'), join(process.env.CODEX_HOME, 'fixture-status'));
       send({ method: 'account/rateLimits/updated', params: { rateLimits: {} } });
     }
-    const item = body.inputs[0].body === 'mail-leader' ? { type: 'userMessage', id: randomUUID(), content: params.input }
+    const item = body.inputs[0].body === 'mail-leader' ||
+        isLeaderRole(body.self) && body.inputs[0].body === 'mail-' + body.self.roleId
+      ? { type: 'userMessage', id: randomUUID(), content: params.input }
       : { type: 'agentMessage', id: randomUUID(), text: 'reviewed' };
     // #18: Codex includes a completed final_answer in the terminal turn for these wakeups.
     if (body.inputs[0].kind === 'occurrence') {
@@ -181,7 +185,7 @@ createInterface({ input: process.stdin }).on('line', line => {
       }
       const timer = setInterval(() => { if (!existsSync(gate)) { clearInterval(timer); finish('completed'); } }, 10);
     } else if (body.inputs[0].body === 'callbacks') callbacks(turn.id, () => finish('completed'));
-    else if (body.self.roleId === 'leader' && body.inputs[0].kind !== 'occurrence') interrupt = (p, acknowledge) => {
+    else if (isLeaderRole(body.self) && body.inputs[0].kind !== 'occurrence') interrupt = (p, acknowledge) => {
       if (p.threadId !== thread || p.turnId !== turn.id) throw Error('Wrong original Codex turn');
       acknowledge({});
       log('interrupts', { thread, status: 'interrupted' });
@@ -226,7 +230,7 @@ createInterface({ input: process.stdin }).on('line', line => {
     else if (body.inputs[0].body === 'agy-exhausted') send({ id, error: { code: 429, message: 'quota exhausted' } });
     else if (body.inputs[0].body === 'provider error') send({ id, error: { code: 400, message: 'Invalid argument at fixture.field' } });
     else if (body.inputs[0].body === 'callbacks') callbacks(undefined, () => response({ stopReason: 'end_turn' }));
-    else if (body.self.roleId === 'leader' && body.inputs[0].messageId !== 'resume-mail' && body.inputs[0].kind !== 'occurrence') interrupt = p => {
+    else if (isLeaderRole(body.self) && body.inputs[0].messageId !== 'resume-mail' && body.inputs[0].kind !== 'occurrence') interrupt = p => {
       if (p.sessionId !== thread) throw Error('Wrong original ACP session');
       log('interrupts', { thread, status: 'cancelled' });
       response({ stopReason: 'cancelled' });

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { it } from 'vitest';
 import { operations as baseOperations, type CommandError, type Receipt, type TargetAddress, type WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { getValidator as validateBase } from '@rawdesk/contracts/base/validate';
@@ -17,7 +18,8 @@ import type { AuthenticatedCaller, DomainChanges, RowRef } from '@rawdesk/comman
 import { checkSessionWrite, registerSessionToken, sessionCaller } from '@rawdesk/command-runtime/session-caller';
 import { readAssignment } from '@rawdesk/assignments/work';
 import { assignOccupant, type OccupantSettings } from '@rawdesk/occupancy/attempt';
-import { worldAddressFor, type WorldPreset, type PresetRole } from '@rawdesk/organization/preset';
+import { loadWorldPresetDirectory, worldAddressFor, type WorldPreset } from '@rawdesk/organization/preset';
+import { BUILTIN_RAW_ROLE_ID, stablePresetObjectId } from '@rawdesk/organization/world-preset';
 import { organizationObject, roleRelations } from '@rawdesk/organization/relations';
 import { businessWorkspace, canAppointRole, hasRole } from '@rawdesk/organization/workers';
 import { openWorldDatabase, watermark } from '@rawdesk/sqlite-store/world-db';
@@ -27,12 +29,24 @@ import { worldTransactions, startWorldWriter } from '@rawdesk/sqlite-store/write
 const instance = { deviceId: 'host', instanceId: 'proof' };
 const owner: AuthenticatedCaller = { source: instance, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 };
 const workspace = { ownerDeviceId: instance.deviceId, rootId: 'work', relativePath: '.' };
-const readPreset = <T>(path: string): T => JSON.parse(readFileSync(new URL(path, new URL(
-  '../../../../../presets/default/', import.meta.url)), 'utf8'));
-const defaultPreset = readPreset<WorldPreset>('world.json');
-const presets = [
-  { preset: { ...defaultPreset, id: 'flat', roles: ['editor', 'reviewer'], relations: [] } },
-];
+const presetsRoot = fileURLToPath(new URL('../../../../../presets/', import.meta.url));
+const defaultPreset = loadWorldPresetDirectory(presetsRoot, 'default');
+const flatPreset: WorldPreset = {
+  id: 'flat',
+  version: 1,
+  nodeKinds: ['business'],
+  budgetNodeKinds: ['business'],
+  credentialNodeKinds: ['business'],
+  nodes: [{
+    key: 'business', nodeKind: 'business', displayName: '默认业务', executionScope: { kind: 'node', nodeKey: 'business' },
+  }],
+  roles: [
+    { key: 'editor', displayName: 'editor', executionScope: { kind: 'node', nodeKey: 'business' }, contextHint: '按需要工作。' },
+    { key: 'reviewer', displayName: 'reviewer', executionScope: { kind: 'node', nodeKey: 'business' }, contextHint: '按需要工作。' },
+  ],
+  relations: [],
+};
+const presets = [{ preset: flatPreset }];
 function makeRequest<M extends string, T extends TargetAddress, P extends object>(
   method: M, target: T, commandId: string, params: P, expectedVersion?: number,
 ) {
@@ -66,13 +80,15 @@ for (const { preset } of presets) {
   it(`preserves organization revisions, work and mail for the ${preset.id} organization`, async () => {
     const directory = mkdtempSync(join(tmpdir(), 'organization-proof-'));
     try {
-      const definitions = preset.roles.map(key => ({ key, displayName: key, responsibility: key, scope: 'world',
-        contextHint: '按需要工作。', escalationHint: '', permissionTags: [], terminal: false }));
       const create = makeRequest('organization.create', instance, 'world-' + preset.id, { presetId: preset.id, workspace });
       const world = worldAddressFor(create, owner);
+      const businessId = stablePresetObjectId(world.worldId, preset.id, 'node', 'business');
+      const roleIdFor = (key: string) => key === BUILTIN_RAW_ROLE_ID
+        ? BUILTIN_RAW_ROLE_ID
+        : stablePresetObjectId(world.worldId, preset.id, 'role', key);
       const worldSubject = { kind: 'world' as const, id: world.worldId };
       const worldScope = { scope: 'world' as const, worldId: world.worldId };
-      const businessScope = { scope: 'business' as const, worldId: world.worldId, businessId: preset.businessKey };
+      const businessScope = { scope: 'business' as const, worldId: world.worldId, businessId };
       const role = (id: string) => ({ ...world, roleId: id });
       const dbOptions = { world, path: join(directory, preset.id + '.sqlite'), testSkipFullfsync: true as const };
       const db = openWorldDatabase(dbOptions);
@@ -87,7 +103,7 @@ for (const { preset } of presets) {
           tx.apply(changes);
           return { status: 'applied', commandId: 'seed', commitSequence: tx.commitSequence, result: {} };
         });
-        const handlers = organizationHandlers(preset, definitions);
+        const handlers = organizationHandlers(preset);
         const run = (request: WireCommandEnvelope & { method: Mutation }, caller = owner) => {
           const check = request.method === 'organization.create' ? validateBase() : validateOrganization();
           assert.ok(check(request), JSON.stringify(check.errors));
@@ -113,8 +129,8 @@ for (const { preset } of presets) {
         assert.deepEqual(organizationReadPort.office(reader)!.value, workspace);
         assert.deepEqual(organizationReadPort.roots(reader, businessScope)!.value.preferredRoot, workspace);
 
-        const lead = role(preset.roles[0]!);
-        const session = { role: lead, execution: instance, businessId: preset.businessKey, sessionId: 'chat',
+        const lead = role(roleIdFor(preset.roles[0]!.key));
+        const session = { role: lead, execution: instance, businessId, sessionId: 'chat',
           tree: { treeId: 'tree', launchId: 'launch', treeGeneration: 1 }, occupancyGeneration: 1 };
         const tokenDigest = 'a'.repeat(64);
         const leadCaller = sessionCaller({ ...session, tokenDigest, revoked: false });
@@ -132,14 +148,15 @@ for (const { preset } of presets) {
           { ...project, displayName: '项目', executionScope: projectScope }, 0), leadCaller)).version, 1);
         assert.equal(revision(project, 1).state.values.executionScope!.businessId, project.id);
         assert.equal(success(run(add, leadCaller)).version, 1);
-        assert.ok((read('organization.world', world.worldId)!.roleIds as string[]).includes(subject.id));
+        assert.ok(read('organization.role', subject.id));
+        assert.equal(read('organization.world', world.worldId)!.roleIds, undefined);
 
         const edges: OrganizationRelation[] = ['group-a', 'group-b'].map((relationId, index) => ({ relationId, kind: 'collaborates',
-          from: roleSubject(preset.roles[index]!), to: subject, responsibility: index === 0 ? '写稿' : '验证' }));
+          from: roleSubject(roleIdFor(preset.roles[index]!.key)), to: subject, responsibility: index === 0 ? '写稿' : '验证' }));
         const update = makeRequest('organization.update', world, 'add-edges', { subject, changes: { relations: edges } }, 1);
         const conflict = makeRequest('organization.update', world, 'other-edit', { subject, changes: { displayName: '其他编辑' } }, 1);
         // Queue both writes before receiving either reply from the world writer.
-        const thread = startWorldWriter({ ...dbOptions, preset, definitions }, workerEntry);
+        const thread = startWorldWriter({ ...dbOptions, preset }, workerEntry);
         const [won, lost] = await Promise.all([thread.request({ command: update, caller: leadCaller }),
           thread.request({ command: conflict, caller: owner })]).finally(() => thread.close());
         const change = success(won) as RevisionSummary;
@@ -184,7 +201,7 @@ for (const { preset } of presets) {
         const dispatch = makeRequest('assignments.dispatch', lead, 'dispatch',
           { offeredTo: role(subject.id), workspace, messageId: 'offer', conversationId: 'proof-chat', body: '旧的派单' });
         const assigned = success(execute(writer, dispatch, owner, ops[dispatch.method])).assignment as Assignment;
-        privateWrite(assignOccupant(reader, role(subject.id), occupantSettings(preset.businessKey), 0));
+        privateWrite(assignOccupant(reader, role(subject.id), occupantSettings(businessId), 0));
         const delivered = success(execute(writer, makeRequest('assignments.deliver', role(subject.id), 'deliver',
           { assignmentId: assigned.assignmentId, messageId: 'delivery', artifacts: [], body: '交货原文' }),
         owner, ops['assignments.deliver'])) as Delivery;
@@ -217,7 +234,7 @@ for (const { preset } of presets) {
 
         const second = { ...workspace, rootId: 'second' };
         const third = { ...workspace, rootId: 'repo' };
-        const node = { kind: 'node' as const, id: preset.businessKey };
+        const node = { kind: 'node' as const, id: businessId };
         const roots: WorkspaceRoots = { preferredRoot: second, roots: [{ kind: 'folder', workspace }, { kind: 'folder', workspace: second },
           { kind: 'repository', workspace: third }] };
         const officeEdit = makeRequest('organization.update', world, 'office', { subject: worldSubject, changes: { office: third } }, 1);
@@ -257,12 +274,15 @@ function withDefaultWorld(use: (fixture: ReturnType<typeof organizationFixture>)
 }
 
 function organizationFixture(path: string) {
-  const definitions = defaultPreset.roles.map(id => readPreset<PresetRole>('roles/' + id + '.json'));
   const start = makeRequest('organization.create', instance, 'create-default', { presetId: defaultPreset.id, workspace });
   const world = worldAddressFor(start, owner);
+  const businessId = stablePresetObjectId(world.worldId, defaultPreset.id, 'node', 'business');
+  const roleId = (key: string) => key === BUILTIN_RAW_ROLE_ID
+    ? BUILTIN_RAW_ROLE_ID
+    : stablePresetObjectId(world.worldId, defaultPreset.id, 'role', key);
   const db = openWorldDatabase({ world, path, testSkipFullfsync: true });
   const tx = worldTransactions(db, world);
-  const handlers = organizationHandlers(defaultPreset, definitions);
+  const handlers = organizationHandlers(defaultPreset);
   const readRow = db.prepare('SELECT version, value_json FROM current_rows WHERE domain=? AND id=?');
   const reader = { world, readRow({ domain, id }: RowRef) {
     const row = readRow.get(domain, id);
@@ -282,10 +302,11 @@ function organizationFixture(path: string) {
       { subject, version }), owner);
   }
   return { db, tx, run, seed, revision, reader, start, world,
-    role: (id: string) => ({ ...world, roleId: id }),
+    roleId,
+    role: (key: string) => ({ ...world, roleId: roleId(key) }),
     worldSubject: { kind: 'world' as const, id: world.worldId },
-    nodeSubject: { kind: 'node' as const, id: defaultPreset.businessKey },
-    businessScope: { scope: 'business' as const, worldId: world.worldId, businessId: defaultPreset.businessKey },
+    nodeSubject: { kind: 'node' as const, id: businessId },
+    businessScope: { scope: 'business' as const, worldId: world.worldId, businessId },
     notice(result: Record<string, unknown>) {
       return (reader.readRow({ domain: 'owner-inbox.item', id: String(result.itemId) })!.value as InboxItem).body;
     },
@@ -293,17 +314,20 @@ function organizationFixture(path: string) {
 }
 
 it('1. creates the default world with initial revisions and preserves credential grants when tags change', () => {
-  withDefaultWorld(({ db, run, seed, revision, start, world, worldSubject, nodeSubject, businessScope, reader }) => {
+  withDefaultWorld(({ db, run, seed, revision, start, world, worldSubject, nodeSubject, businessScope, reader, roleId }) => {
     const created = success(run(start));
     assert.ok(validateBase(baseOperations['organization.create'].result)(created));
-    assert.deepEqual(revision(worldSubject, 1).state.values.relations?.map(edge => [edge.from.id, edge.to.id]),
-      [['ceo', 'leader'], ['leader', 'pm'], ['pm', 'worker']]);
+    assert.deepEqual(revision(worldSubject, 1).state.values.relations?.map(edge => [edge.from.id, edge.to.id]), [
+      [roleId('raw'), roleId('leader')],
+      [roleId('leader'), roleId('pm')],
+      [roleId('pm'), roleId('worker')],
+    ]);
     const initialItem = revision(worldSubject, 1).summary.itemId;
     assert.equal(revision(nodeSubject, 1).summary.itemId, initialItem);
-    for (const id of defaultPreset.roles) {
+    for (const id of [BUILTIN_RAW_ROLE_ID, ...defaultPreset.roles.map(role => roleId(role.key))]) {
       const state = revision(roleSubject(id), 1);
       assert.equal(state.summary.itemId, initialItem);
-      assert.match(state.state.settings!.prompt!, /子代理/);
+      assert.match(state.state.settings!.prompt!, /子代理|贴身管家/);
     }
     assert.equal(db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='owner-inbox.item'").get()?.n, 1);
     const notice = reader.readRow({ domain: 'owner-inbox.item', id: initialItem })?.value;
@@ -313,7 +337,7 @@ it('1. creates the default world with initial revisions and preserves credential
     const ref = { domain: 'privacy.grant', id: 'existing-grant' };
     const grant = { businessId: businessScope.businessId, execution: instance, credentialRef: 'credential', granted: false };
     seed({ rows: [{ ref, expectedVersion: 0, next: { version: 1, value: grant } }] });
-    const subject = roleSubject('pm');
+    const subject = roleSubject(roleId('pm'));
     const result = success(run(makeRequest('organization.update', world, 'tags', { subject,
       changes: { permissionTags: ['credential', 'read-direct-report-chat'] } }, 1)));
     assert.deepEqual(result.changedFields, ['permissionTags']);
@@ -324,15 +348,15 @@ it('1. creates the default world with initial revisions and preserves credential
 });
 
 it('1. allows any authenticated role in the world to page and read revisions and rejects foreign roles', () => {
-  withDefaultWorld(({ db, run, reader, start, world, role }) => {
+  withDefaultWorld(({ db, run, reader, start, world, role, roleId, businessScope }) => {
     success(run(start));
-    const subject = roleSubject('worker');
+    const subject = roleSubject(roleId('worker'));
     for (let version = 1; version <= 21; version++) {
       success(run(makeRequest('organization.update', world, 'rename-' + version, { subject,
         changes: { displayName: 'Worker ' + version } }, version)));
     }
-    const caller = sessionCaller({ role: role('ceo'), execution: instance, businessId: defaultPreset.businessKey,
-      sessionId: 'ceo-chat', tree: { treeId: 'tree', launchId: 'launch', treeGeneration: 1 },
+    const caller = sessionCaller({ role: role('raw'), execution: instance, businessId: businessScope.businessId,
+      sessionId: 'raw-chat', tree: { treeId: 'tree', launchId: 'launch', treeGeneration: 1 },
       occupancyGeneration: 1, tokenDigest: 'a'.repeat(64), revoked: false });
     const foreign = sessionCaller({ ...caller.session, role: { ...caller.session.role, worldId: 'foreign' } });
     const list = makeRequest('revisions.list', world, 'list', { subject });
@@ -366,83 +390,71 @@ const workerCommands = assignmentHandlers({
   artifacts: { registered: () => undefined },
 });
 
-function spawn(fixture: ReturnType<typeof organizationFixture>, parentId: string, presetRoleKey: string, commandId: string) {
-  return execute(fixture.tx, makeRequest('organization.spawnWorker', fixture.role(parentId), commandId,
+function spawn(fixture: ReturnType<typeof organizationFixture>, parentKey: string, presetRoleKey: string, commandId: string) {
+  return execute(fixture.tx, makeRequest('organization.spawnWorker', fixture.role(parentKey), commandId,
     { presetRoleKey, displayName: '临时执行岗' }), owner, workerCommands['organization.spawnWorker']);
 }
 
-it('2. projects closed Workers as archived for both stored formats and keeps their historical revisions intact', () => {
+it('2. projects closed Workers as archived and keeps their historical revisions intact without parent-synthesized relations', () => {
   withDefaultWorld(fixture => {
     const { db, tx, run, revision, start, world, reader } = fixture;
     success(run(start));
-    for (const legacy of [false, true]) {
-      const worker = success(spawn(fixture, 'pm', 'worker', 'spawn-' + legacy)) as Worker;
-      const subject = roleSubject(worker.role.roleId);
-      if (legacy) {
-        const row = reader.readRow({ domain: 'organization.role', id: subject.id })!;
-        delete row.value.organization;
-        delete row.value.archived;
-        db.prepare("UPDATE current_rows SET value_json=? WHERE domain='organization.role' AND id=?")
-          .run(JSON.stringify(row.value), subject.id);
-      } else {
-        // This edit captures a persisted active revision before the runtime closes the Worker.
-        success(run(makeRequest('organization.update', world, 'rename-active', { subject, changes: { displayName: '活跃执行岗' } }, 1)));
-      }
-      const relation = organizationObject(reader, subject)!.values.relations;
-      assert.deepEqual(relation, [{ relationId: JSON.stringify(['supervises', 'pm', subject.id]), kind: 'supervises',
-        from: roleSubject('pm'), to: subject }]);
-      assert.equal(organizationObject(reader, subject)!.archived, false);
-      assert.ok(canAppointRole(reader, worker.role));
-      const closed = execute(tx, makeRequest('occupancy.close', worker.role, 'close-' + legacy,
-        { occupancyGeneration: 1 }, 1), owner, workerCommands['occupancy.close']);
-      assert.equal(success(closed).archived, true);
-      assert.equal(organizationObject(reader, subject)!.archived, true);
-      assert.deepEqual(organizationObject(reader, subject)!.values.relations, relation);
-      assert.equal(canAppointRole(reader, worker.role), false);
-      assert.equal(hasRole(reader, worker.role), true);
-      const currentVersion = legacy ? 1 : 2;
-      if (!legacy) assert.equal(revision(subject, currentVersion).state.archived, false);
-      const restore = makeRequest('organization.update', world, 'restore-closed-' + legacy, { subject, restoreVersion: 1 }, currentVersion);
-      const before = watermark(db);
-      const error = failure(run(restore));
-      assert.equal(error.code, 'INVALID_ARGUMENT');
-      assert.equal(error.location, 'params.restoreVersion.archived');
-      assert.equal(watermark(db), before);
-      assert.equal(organizationObject(reader, subject)!.version, currentVersion);
-      assert.equal(organizationObject(reader, subject)!.archived, true);
-      assert.equal(canAppointRole(reader, worker.role), false);
-    }
+    const worker = success(spawn(fixture, 'pm', 'worker', 'spawn-active')) as Worker;
+    const subject = roleSubject(worker.role.roleId);
+    // This edit captures a persisted active revision before the runtime closes the Worker.
+    success(run(makeRequest('organization.update', world, 'rename-active', { subject, changes: { displayName: '活跃执行岗' } }, 1)));
+    assert.equal(organizationObject(reader, subject)!.values.relations, undefined);
+    assert.equal(organizationObject(reader, subject)!.archived, false);
+    assert.ok(canAppointRole(reader, worker.role));
+    const closed = execute(tx, makeRequest('occupancy.close', worker.role, 'close-active',
+      { occupancyGeneration: 1 }, 1), owner, workerCommands['occupancy.close']);
+    assert.equal(success(closed).archived, true);
+    assert.equal(organizationObject(reader, subject)!.archived, true);
+    assert.equal(organizationObject(reader, subject)!.values.relations, undefined);
+    assert.equal(canAppointRole(reader, worker.role), false);
+    assert.equal(hasRole(reader, worker.role), true);
+    assert.equal(revision(subject, 2).state.archived, false);
+    const restore = makeRequest('organization.update', world, 'restore-closed', { subject, restoreVersion: 1 }, 2);
+    const before = watermark(db);
+    const error = failure(run(restore));
+    assert.equal(error.code, 'INVALID_ARGUMENT');
+    assert.equal(error.location, 'params.restoreVersion.archived');
+    assert.equal(watermark(db), before);
+    assert.equal(organizationObject(reader, subject)!.version, 2);
+    assert.equal(organizationObject(reader, subject)!.archived, true);
+    assert.equal(canAppointRole(reader, worker.role), false);
   });
 });
 
 it('3. spawns Workers with a consistent business scope and rejects withdrawn templates and parents', () => {
   withDefaultWorld(fixture => {
-    const { db, run, start, reader, world, businessScope } = fixture;
+    const { db, run, start, reader, world, businessScope, roleId } = fixture;
     success(run(start));
     success(run(makeRequest('organization.create', world, 'new-world-role', { ...roleSubject('assistant'),
       displayName: '助手', executionScope: { scope: 'world', worldId: world.worldId } }, 0)));
-    for (const [template, scope] of [['worker', 'worker'], ['ceo', 'business'], ['assistant', 'business']] as const) {
+    for (const template of ['worker', 'assistant'] as const) {
       const worker = success(spawn(fixture, 'pm', template, 'spawn-' + template)) as Worker;
       const seat = reader.readRow({ domain: 'organization.role', id: worker.role.roleId })!.value;
-      assert.equal(seat.scope, scope);
+      assert.equal(seat.scope, 'business');
       assert.equal(seat.businessId, businessScope.businessId);
       assert.deepEqual(organizationObject(reader, roleSubject(worker.role.roleId))!.values.executionScope, businessScope);
     }
-    success(run(makeRequest('organization.archive', world, 'archive-template', { subject: roleSubject('worker') }, 1)));
+    assert.equal(failure(spawn(fixture, 'pm', BUILTIN_RAW_ROLE_ID, 'blocked-raw')).location, 'params.presetRoleKey');
+    success(run(makeRequest('organization.archive', world, 'archive-template', { subject: roleSubject(roleId('worker')) }, 1)));
     const before = db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='organization.worker'").get()?.n;
     assert.equal(failure(spawn(fixture, 'pm', 'worker', 'blocked-template')).location, 'params.presetRoleKey');
-    success(run(makeRequest('organization.archive', world, 'archive-parent', { subject: roleSubject('pm') }, 1)));
+    success(run(makeRequest('organization.archive', world, 'archive-parent', { subject: roleSubject(roleId('pm')) }, 1)));
     assert.equal(failure(spawn(fixture, 'pm', 'assistant', 'blocked-parent')).location, 'target.roleId');
     assert.equal(db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='organization.worker'").get()?.n, before);
   });
 });
 
 it('4. summarizes owner changes in a resolved item and links to the complete revisions', () => {
-  withDefaultWorld(({ db, run, notice, start, world, worldSubject, nodeSubject, revision, reader }) => {
+  withDefaultWorld(({ db, run, notice, start, world, worldSubject, nodeSubject, revision, reader, roleId }) => {
     success(run(start));
-    const subject = roleSubject('worker');
+    const subject = roleSubject(roleId('worker'));
     const retained: OrganizationRelation = { relationId: 'editing', kind: 'collaborates',
-      from: roleSubject('pm'), to: subject, responsibility: '旧职责' };
+      from: roleSubject(roleId('pm')), to: subject, responsibility: '旧职责' };
     const removed = { ...retained, relationId: 'removed' };
     const added = { ...retained, relationId: 'added', responsibility: '新关系' };
     const relations = { subject, changes: { relations: [retained, removed] } };
@@ -466,7 +478,7 @@ it('4. summarizes owner changes in a resolved item and links to the complete rev
     const roots = { preferredRoot: second, roots: [{ kind: 'folder', workspace: second }] };
     const rootChange = notice(success(run(makeRequest('organization.update', world, 'roots', { subject: nodeSubject,
       changes: { roots } }, 1))));
-    assert.equal(rootChange, '老板更新了组织单元的工作目录。');
+    assert.equal(rootChange, '老板更新了组织单元「默认业务」的工作目录。');
     assert.deepEqual(revision(nodeSubject, 2).state.values.roots, roots);
     const archived = notice(success(run(makeRequest('organization.archive', world, 'archive', { subject }, 3))));
     assert.equal(archived, '老板撤回了岗位「审稿员」。');
@@ -478,7 +490,7 @@ it('4. summarizes owner changes in a resolved item and links to the complete rev
 });
 
 it('5. accepts defaultRoot only on roles and retains it as a role revision', () => {
-  withDefaultWorld(({ db, run, revision, start, world, worldSubject, nodeSubject }) => {
+  withDefaultWorld(({ db, run, revision, start, world, worldSubject, nodeSubject, roleId }) => {
     success(run(start));
     const changes = { defaultRoot: { ...workspace, rootId: 'role-default' } };
     const before = watermark(db);
@@ -488,18 +500,18 @@ it('5. accepts defaultRoot only on roles and retains it as a role revision', () 
       assert.equal(error.location, 'params.changes.defaultRoot');
     }
     assert.equal(watermark(db), before);
-    const subject = roleSubject('pm');
+    const subject = roleSubject(roleId('pm'));
     assert.equal(success(run(makeRequest('organization.update', world, 'role-root', { subject, changes }, 1))).version, 2);
     assert.deepEqual(revision(subject, 2).state.values.defaultRoot, changes.defaultRoot);
   });
 });
 
-it('6. rejects an empty preset before committing any world rows, revisions or inbox items', () => {
+it('6. rejects an invalid preset before committing any world rows, revisions or inbox items', () => {
   withDefaultWorld(({ db, tx, start }) => {
-    const handler = organizationHandlers({ ...defaultPreset, roles: [], relations: [] }, [])['organization.create'];
+    const handler = organizationHandlers({ ...defaultPreset, version: 0, roles: [], relations: [] })['organization.create'];
     const error = failure(execute(tx, start, owner, handler));
     assert.equal(error.code, 'INVALID_ARGUMENT');
-    assert.equal(error.location, 'preset.roles');
+    assert.equal(error.location, 'preset.version');
     assert.equal(watermark(db), 0);
     assert.equal(db.prepare('SELECT count(*) AS n FROM current_rows').get()?.n, 0);
     assert.equal(db.prepare('SELECT count(*) AS n FROM command_receipts').get()?.n, 0);
@@ -507,7 +519,7 @@ it('6. rejects an empty preset before committing any world rows, revisions or in
 });
 
 it('7. points restore failures at the historical revision field and leaves the current version in place', () => {
-  withDefaultWorld(({ db, run, seed, revision, start, world, worldSubject }) => {
+  withDefaultWorld(({ db, run, seed, revision, start, world, worldSubject, roleId }) => {
     success(run(start));
     const current = revision(worldSubject, 1);
     const old = { ...current, state: { ...current.state, values: { ...current.state.values, defaultRoot: workspace } } };
@@ -518,7 +530,7 @@ it('7. points restore failures at the historical revision field and leaves the c
     assert.equal(error.code, 'INVALID_ARGUMENT');
     assert.equal(error.location, 'params.restoreVersion.defaultRoot');
 
-    const subject = roleSubject('pm');
+    const subject = roleSubject(roleId('pm'));
     const skill = { packageId: 'removed', version: '1' };
     const skillId = JSON.stringify([skill.packageId, skill.version]);
     seed({ rows: [{ ref: { domain: 'extensions.skillVersion', id: skillId }, next: { version: 1, value: skill } }] });

@@ -17,12 +17,13 @@ async function sampleOneDelivery(artifactRoot?: string) {
   const result = await sampleDeliveryTiming({
     firstPage: firstWorldPage,
     async deliveries(client, world, workspace, db, root) {
-      const role = { ...world, roleId: 'ceo' };
+      const role = { ...world, roleId: 'raw' };
+      const businessId = createHash('sha256').update(JSON.stringify([world.worldId, 'default', 'node', 'business'])).digest('hex');
       const commandId = randomUUID(), messageId = randomUUID();
       const correlationId = createHash('sha256').update(JSON.stringify([world.worldId, messageId])).digest('hex');
       const before = controlClockMs();
       const receipt = await client.command({ protocolMajor: 1, method: 'conversation.send', target: world, commandId,
-        params: { scope: 'business', businessId: 'business', worldId: world.worldId, workspace, recipients: [role], mentions: [role],
+        params: { scope: 'business', businessId, worldId: world.worldId, workspace, recipients: [role], mentions: [role],
           messageId, conversationId: 'timing', body: '单次投递取样' } });
       expect(receipt).toMatchObject({ commandId, status: 'received' });
       const sample = await vi.waitFor(() => {
@@ -34,7 +35,7 @@ async function sampleOneDelivery(artifactRoot?: string) {
       expect(sample.stdinWrittenMs).toBeLessThanOrEqual(controlClockMs());
       const cfg = join(root, 'account');
       const prompt = await vi.waitFor(() => {
-        const prompts = readFileSync(join(cfg, 'ceo.ndjson'), 'utf8').trim().split('\n').map(line => JSON.parse(line)).filter(row => row.prompt);
+        const prompts = readFileSync(join(cfg, 'raw.ndjson'), 'utf8').trim().split('\n').map(line => JSON.parse(line)).filter(row => row.prompt);
         expect(prompts).toHaveLength(1);
         return prompts[0].prompt;
       }, { timeout: 6000 });

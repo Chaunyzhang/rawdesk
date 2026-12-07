@@ -911,4 +911,4 @@ BEGIN
   WHERE domain='owner-inbox.item' AND id IN (SELECT reminder_id FROM inbox_recovered_account_reminders WHERE account_ref=NEW.id);
 END;
 
-PRAGMA user_version = 17;
+PRAGMA user_version = 18;

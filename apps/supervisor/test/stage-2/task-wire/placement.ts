@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
@@ -7,7 +7,7 @@ import type { WorldAddress, InstanceAddress, RoleAddress, WorkspaceRef } from '@
 import type { Host } from '../../../src/host-session.js';
 
 interface Fixture {
-  world: WorldAddress; local: InstanceAddress; root: string; db: DatabaseSync; scope: object; workspace: WorkspaceRef;
+  world: WorldAddress; local: InstanceAddress; root: string; db: DatabaseSync; scope: { scope: string; worldId: string; businessId: string }; workspace: WorkspaceRef;
   accountRef: string; hosts: Map<string, Host>;
   cmd(method: string, target: WorldAddress, params: object, version?: number): Promise<any>;
   query(method: string, target: WorldAddress, params: object): Promise<any>;
@@ -16,7 +16,10 @@ interface Fixture {
 }
 const until = (assertion: () => unknown) => vi.waitFor(assertion, { timeout: 12000 });
 function publicFixture(f: Fixture) {
-  const role = (roleId: string) => ({ ...f.world, roleId });
+  const roleIdFor = (key: string) => key === 'raw' ? 'raw'
+    : key === 'missing' ? 'missing'
+    : createHash('sha256').update(JSON.stringify([f.world.worldId, 'default', 'role', key])).digest('hex');
+  const role = (roleId: string) => ({ ...f.world, roleId: roleIdFor(roleId) });
   const lines = (file: string): any[] => existsSync(join(f.root, file))
     ? readFileSync(join(f.root, file), 'utf8').trim().split('\n').map(l => JSON.parse(l)) : [];
   const row = (domain: string, id: string) => JSON.parse(String(f.db.prepare('SELECT value_json FROM current_rows WHERE domain=? AND id=?').get(domain, id)?.value_json ?? 'null'));
@@ -38,7 +41,7 @@ function publicFixture(f: Fixture) {
 
 export async function provePlacement(f: Fixture) {
   const { role, register, select, bind, mail, done, lines, token, row } = publicFixture(f);
-  const pm = role('pm'), parent = role('ceo');
+  const pm = role('pm'), parent = role('raw');
   await bind(parent, f.accountRef);
   await mail(parent, 'start-manager');
   await done(parent, 'start-manager');
@@ -54,9 +57,9 @@ export async function provePlacement(f: Fixture) {
     return receipt.result.assignment.assignmentId as string;
   }
   const first = await offer('assignment-carry');
-  await until(() => expect(lines('claude/pm.ndjson').some(x => x.prompt)).toBe(true));
+  await until(() => expect(lines(`claude/${pm.roleId}.ndjson`).some(x => x.prompt)).toBe(true));
   const oldToken = token(pm);
-  const prompt = lines('claude/pm.ndjson').find(x => x.prompt).prompt;
+  const prompt = lines(`claude/${pm.roleId}.ndjson`).find(x => x.prompt).prompt;
   writeFileSync(join(f.root, 'claude', 'finish-' + prompt), '');
   await done(pm, 'assignment-carry');
   expect(await f.roleCall(oldToken, 'assignments.claim', pm, { assignmentId: first }, 1)).toMatchObject({ status: 'applied' });
@@ -114,7 +117,7 @@ export async function provePlacement(f: Fixture) {
 
 export async function proveAccountAdmission(f: Fixture, release: (host: Host) => Promise<void>) {
   const { role, register, select, bind, mail, done, row } = publicFixture(f);
-  const a = role('pm'), b = role('ceo'), other = await register('codex');
+  const a = role('pm'), b = role('raw'), other = await register('codex');
   const status = (target: RoleAddress) => f.query('occupancy.recoveryStatus', target, {});
   const dir = join(f.root, 'account');
   const registration = { driverId: 'codex', authMode: 'subscription', execution: f.local, configRef: 'official' };
@@ -170,8 +173,8 @@ export async function proveAccountAdmission(f: Fixture, release: (host: Host) =>
   const reminder = row('owner-inbox.item', loginItem);
   expect(reminder).toMatchObject({ status: 'open', sourceRole: a, body: 'PM 用的 Codex 需要重新登录，登录后自动恢复。' });
   expect(row('owner-inbox.systemDetails', loginItem)).toMatchObject({ accountRef: f.accountRef });
-  const businessBudget = (amount: number, version: number) => f.authorise('budget.setLimit', 'budget.limit:business:business',
-    { limit: { scope: { kind: 'business', scopeId: 'business', currency: 'USD' }, limit: amount } }, version);
+  const businessBudget = (amount: number, version: number) => f.authorise('budget.setLimit', `budget.limit:business:${f.scope.businessId}`,
+    { limit: { scope: { kind: 'business', scopeId: f.scope.businessId, currency: 'USD' }, limit: amount } }, version);
   await businessBudget(0, 0);
   unlinkSync(join(dir, 'fixture-login'));
   writeFileSync(join(dir, 'fixture-status'), JSON.stringify({ rateLimits: {} }));

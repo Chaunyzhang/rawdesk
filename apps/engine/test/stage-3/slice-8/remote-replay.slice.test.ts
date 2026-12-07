@@ -143,7 +143,7 @@ it.each(['network', 'writer', 'interrupt', 'handshake-exit', 'tree-interrupt'])(
     const windows = process.platform === 'win32';
     const executable = join(bin, windows ? 'vendor.exe' : 'vendor');
     const script = readFileSync(join(source, 'vendor.cjs'), 'utf8');
-    const vendor = scenario === 'interrupt' ? script.replace("body.self.roleId === 'leader' && body.inputs[0].kind !== 'occurrence'", "body.inputs[0].body === 'one input'") : script.replace("else finish('completed');", `else {
+    const vendor = scenario === 'interrupt' ? script.replace("isLeaderRole(body.self) && body.inputs[0].kind !== 'occurrence'", "body.inputs[0].body === 'one input'") : script.replace("else finish('completed');", `else {
       const gate = join(process.cwd(), 'finish-replay');
       const finishReplay = () => {
         if (!existsSync(gate)) return;

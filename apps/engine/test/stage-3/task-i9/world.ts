@@ -9,6 +9,7 @@ import type { AuthenticatedCaller, DomainChanges, RowRef } from '@rawdesk/comman
 import { checkSessionWrite, registerSessionToken, sessionCaller } from '@rawdesk/command-runtime/session-caller';
 import type { MessageAuthor, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { worldAddressFor } from '@rawdesk/organization/preset';
+import { BUILTIN_RAW_ROLE_ID, stablePresetObjectId } from '@rawdesk/organization/world-preset';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
@@ -26,6 +27,14 @@ export function worldProof() {
   const create = { method: 'organization.create', protocolMajor: 1, commandId: 'create', target: instance,
     params: { workspace, presetId: 'default' } } as const;
   const world = worldAddressFor(create, owner);
+  const businessId = stablePresetObjectId(world.worldId, 'default', 'node', 'business');
+  const presetRoleIds: Record<string, string> = {
+    raw: BUILTIN_RAW_ROLE_ID,
+    leader: stablePresetObjectId(world.worldId, 'default', 'role', 'leader'),
+    pm: stablePresetObjectId(world.worldId, 'default', 'role', 'pm'),
+    worker: stablePresetObjectId(world.worldId, 'default', 'role', 'worker'),
+  };
+  const roleIdOf = (key: string) => presetRoleIds[key] ?? key;
   const directory = mkdtempSync(join(tmpdir(), 'rd-i9-'));
   let db: ReturnType<typeof openWorldDatabase> | undefined;
   onTestFinished(() => {
@@ -47,10 +56,11 @@ export function worldProof() {
       return { commandId, status: 'applied', commitSequence: tx.commitSequence, result: {} };
     });
   };
-  const author = (subjectId: string): MessageAuthor => ({ ...world, kind: 'role', subjectId });
-  const caller = (roleId: string) => {
+  const author = (subjectId: string): MessageAuthor => ({ ...world, kind: 'role', subjectId: roleIdOf(subjectId) });
+  const caller = (key: string) => {
+    const roleId = roleIdOf(key);
     const token = { role: { ...world, roleId }, execution: instance, tree: { treeId: roleId, launchId: 'i9', treeGeneration: 1 },
-      occupancyGeneration: 1, sessionId: roleId, businessId: 'business' };
+      occupancyGeneration: 1, sessionId: roleId, businessId };
     const digest = roleId.padEnd(64, '0');
     apply(registerSessionToken(token, digest));
     return sessionCaller({ ...token, tokenDigest: digest, revoked: false });
@@ -77,7 +87,7 @@ export function worldProof() {
   });
   const tools = createSessionTools(groups, readTools(readers, context));
 
-  return { database, directory, world, owner, author, caller, apply, request, handler, writer, tools,
+  return { database, directory, world, businessId, roleIdOf, owner, author, caller, apply, request, handler, writer, tools,
     roster: () => readRoster(world, context.world(world.worldId)),
     write: (wire: WireCommandEnvelope, actor: AuthenticatedCaller = owner, command: CommandHandler = handler(wire.method)) =>
       execute(writer, wire, actor, command),

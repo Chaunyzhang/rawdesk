@@ -46,7 +46,7 @@ test('creates a world in a cold writer and reads it from a cold reader', async (
     expect(receipt.status).toBe('applied');
     expect(roster.worlds).toHaveLength(1);
     expect(roster.worlds[0]).toMatchObject({ world: receipt.result!.world, roles: expect.arrayContaining([
-      expect.objectContaining({ address: expect.objectContaining({ roleId: 'ceo' }) }),
+      expect.objectContaining({ address: expect.objectContaining({ roleId: 'raw' }) }),
     ]) });
     console.info(`organization.create ${(written - start).toFixed(1)} ms, first organization.read ${(read - written).toFixed(1)} ms`);
   } finally {

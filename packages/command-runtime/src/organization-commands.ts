@@ -8,11 +8,21 @@ import type {
 } from '@rawdesk/contracts/organization';
 import type { InboxItem } from '@rawdesk/contracts/owner';
 import type { SessionToken } from '@rawdesk/contracts/work';
-import { applyPreset, worldAddressFor, type WorldPreset, type PresetRole } from '@rawdesk/organization/preset';
+import { applyWorldPreset, worldAddressFor, type WorldPreset } from '@rawdesk/organization/preset';
 import {
   organizationObject, organizationRef, organizationValue, organizationWorker, validateOrganizationValues, type OrganizationReader,
 } from '@rawdesk/organization/relations';
 import { roleAvatarRef, validateSettings } from '@rawdesk/organization/settings';
+import {
+  assertBuiltinRawIntact,
+  assertInstalledPresetsPreserved,
+  BUILTIN_RAW_ROLE_ID,
+  isBuiltinRawSubject,
+  readInstalledPresets,
+  readPresetProvenance,
+  stampCreatedMember,
+  toContractProvenance,
+} from '@rawdesk/organization/world-preset';
 import { hasRole } from '@rawdesk/organization/workers';
 import { record } from '@rawdesk/owner-inbox/item';
 import { organizationName } from '@rawdesk/owner-inbox/system-messages';
@@ -121,6 +131,51 @@ export function readOrganizationRevision(tx: OrganizationReader, subject: Organi
   return tx.readRow(revisionRef(subject, version))?.value as OrganizationRevision | undefined;
 }
 
+function commandErrorFailure(commandId: string, reason: unknown): FailedReceipt {
+  const error = reason as Partial<CommandError> | null;
+  if ((error?.code !== 'INVALID_ARGUMENT' && error?.code !== 'WRITE_CONFLICT' && error?.code !== 'NOT_FOUND') ||
+      typeof error.location !== 'string') {
+    throw reason;
+  }
+  return failure(commandId, error.code, error.location);
+}
+
+function withProvenance(tx: OrganizationReader, state: OrganizationObject): OrganizationObject {
+  const provenance = readPresetProvenance(tx, state.subject);
+  if (provenance) return { ...state, provenance: toContractProvenance(provenance) };
+  return state.provenance ? state : state;
+}
+
+function assertWorldPresetsRestorable(tx: OrganizationReader, restored: OrganizationObject | undefined) {
+  const before = readInstalledPresets(tx);
+  if (before.length === 0) return;
+  const restoredProvenance = restored?.provenance;
+  if (!restoredProvenance || restoredProvenance.kind !== 'world' || !Array.isArray(restoredProvenance.installedPresets)) {
+    throw Object.assign(new Error('Restoring a world revision without installedPresets is not allowed'), {
+      code: 'INVALID_ARGUMENT', location: 'params.restoreVersion.installedPresets', retry: 'correctInput',
+    });
+  }
+  const byKey = new Map(before.map(entry => [`${entry.presetId}\0${entry.version}`, entry]));
+  const after = restoredProvenance.installedPresets.map(entry => {
+    const matched = byKey.get(`${entry.presetId}\0${entry.version}`);
+    if (matched) return matched;
+    throw Object.assign(new Error(`Restoring unknown or modified preset ${entry.presetId}`), {
+      code: 'INVALID_ARGUMENT', location: 'params.restoreVersion.installedPresets', retry: 'correctInput',
+    });
+  });
+  try {
+    assertInstalledPresetsPreserved(before, after);
+  } catch (reason) {
+    const error = reason as Partial<CommandError> | null;
+    if (error?.code === 'INVALID_ARGUMENT') {
+      throw Object.assign(new Error(error.location ?? 'installedPresets'), {
+        code: 'INVALID_ARGUMENT', location: 'params.restoreVersion.installedPresets', retry: 'correctInput',
+      });
+    }
+    throw reason;
+  }
+}
+
 function describeRevision(state: OrganizationObject, author: MessageAuthor, itemId: string, fields: string[],
   previous?: OrganizationObject, restoredFrom?: number): OrganizationRevision {
   return { state, summary: { subject: state.subject, version: state.version, author, itemId, changedFields: fields,
@@ -135,10 +190,9 @@ function recordChange(tx: WriteReader, request: { commandId: string }, caller: O
     caller.sourceGeneration, request.commandId]);
   const revisions = states.map(state => describeRevision(state, author, itemId, changedFields(prior, state), prior, restoredFrom));
   const subject = states[0]!.subject;
-  const organization = tx.readRow(organizationRef({ kind: 'world', id: world.worldId }));
-  const roleIds = organization?.value.roleIds as string[] | undefined;
   const sourceId = caller.session?.role.roleId ?? (subject.kind === 'role' ? subject.id : undefined) ??
-    roleIds?.[0] ?? states.find(state => state.subject.kind === 'role')?.subject.id;
+    states.find(state => state.subject.kind === 'role')?.subject.id ??
+    (hasRole(tx, { ...world, roleId: BUILTIN_RAW_ROLE_ID }) ? BUILTIN_RAW_ROLE_ID : undefined);
   if (!sourceId) return undefined;
   const sourceRole = { ...world, roleId: sourceId };
   // A pre-Stage-2 row has no revision audit. Record who captured its baseline with
@@ -147,9 +201,11 @@ function recordChange(tx: WriteReader, request: { commandId: string }, caller: O
     ? describeRevision(prior, author, itemId, []) : undefined;
   const actor = caller.principal === 'owner' ? '老板' : organizationName(tx, 'role', sourceId) ?? '来源岗位';
   const body = actor + changeSummary(revisions, prior);
-  const businessId = states[0]!.values.executionScope?.businessId ?? organization?.value.businessId;
-  if (typeof businessId !== 'string') return undefined;
-  const item: InboxItem = { businessId, visibility: 'business', itemId, sourceId: itemId, kind: 'organization.changed',
+  const businessId = states[0]!.values.executionScope?.businessId;
+  const scopeFields = typeof businessId === 'string'
+    ? { scope: 'business' as const, worldId: world.worldId, businessId, visibility: 'business' as const }
+    : { scope: 'world' as const, worldId: world.worldId, visibility: 'world' as const };
+  const item: InboxItem<'wire'> = { ...scopeFields, itemId, sourceId: itemId, kind: 'organization.changed',
     sourceRole, conversationId: 'owner/' + sourceId, body, status: 'resolved' };
   return {
     summary: revisions[0]!.summary,
@@ -169,7 +225,7 @@ function changeObject(tx: WriteReader, request: Mutation, caller: OrganizationCa
   if (!previous) return failure(commandId, 'NOT_FOUND', 'params.subject');
   if (previous.version !== expectedVersion) return failure(commandId, 'WRITE_CONFLICT', 'expectedVersion');
 
-  const state = { ...previous, version: previous.version + 1 };
+  const state: OrganizationObject = { ...previous, version: previous.version + 1 };
   let prepared: ReturnType<PrepareAvatar> | undefined;
   const restoredFrom = 'restoreVersion' in params ? params.restoreVersion : undefined;
   let restored: OrganizationObject | undefined;
@@ -179,10 +235,19 @@ function changeObject(tx: WriteReader, request: Mutation, caller: OrganizationCa
       restored = organizationObject(tx, subject, { includeWorkerClosure: false });
     }
     if (!restored) return failure(commandId, 'NOT_FOUND', 'params.restoreVersion');
+    if (subject.kind === 'world') {
+      try { assertWorldPresetsRestorable(tx, restored); }
+      catch (reason) { return commandErrorFailure(commandId, reason); }
+    }
   }
   if (request.method === 'organization.archive') {
+    if (subject.kind === 'world') return failure(commandId, 'INVALID_ARGUMENT', 'params.subject');
     state.archived = true;
   } else if (request.method === 'organization.update') {
+    const incoming = request.params.changes as Record<string, unknown> | undefined;
+    if (incoming && Object.hasOwn(incoming, 'installedPresets')) {
+      return failure(commandId, 'INVALID_ARGUMENT', 'params.changes.installedPresets');
+    }
     const { avatar } = request.params;
     const restoredAvatar = restored?.avatar;
     if ((avatar || restoredAvatar) && subject.kind !== 'role') {
@@ -226,7 +291,21 @@ function changeObject(tx: WriteReader, request: Mutation, caller: OrganizationCa
       delete state.settingsVersion;
     }
   }
-  const change = recordChange(tx, request, caller, [state], previous, restoredFrom);
+  if (isBuiltinRawSubject(subject)) {
+    try { assertBuiltinRawIntact(state, tx.world.worldId); }
+    catch (reason) {
+      if (restoredFrom !== undefined) {
+        const error = reason as Partial<CommandError> | null;
+        if (error?.code === 'INVALID_ARGUMENT' && typeof error.location === 'string') {
+          return failure(commandId, error.code, error.location.replace('params.changes.', 'params.restoreVersion.'));
+        }
+      }
+      return commandErrorFailure(commandId, reason);
+    }
+  }
+  const recordedState = withProvenance(tx, state);
+  const recordedPrevious = withProvenance(tx, previous);
+  const change = recordChange(tx, request, caller, [recordedState], recordedPrevious, restoredFrom);
   if (!change) return failure(commandId, 'INVALID_ARGUMENT', 'organization.sourceRole');
   const rows = [{ ref: organizationRef(subject), expectedVersion, next: { version: state.version, value: organizationValue(tx, state) } },
     ...change.changes.rows];
@@ -245,7 +324,7 @@ function changeObject(tx: WriteReader, request: Mutation, caller: OrganizationCa
 
 // Install these handlers with execute() in the world writer. The caller is the
 // authenticated connection or current token, and the preset is loaded before the transaction.
-export function organizationHandlers(preset: WorldPreset, definitions: readonly PresetRole[], prepareAvatar?: PrepareAvatar,
+export function organizationHandlers(preset: WorldPreset, prepareAvatar?: PrepareAvatar,
   creatorSelection: CreatorAgent = (tx, role, scope) => readAccountBinding(tx, role, scope)?.selection) {
   const create: CommandHandler = {
     versionedRow(wire) {
@@ -266,19 +345,22 @@ export function organizationHandlers(preset: WorldPreset, definitions: readonly 
         if (request.params.presetId !== preset.id || request.params.workspace.ownerDeviceId !== caller.source.deviceId) {
           return failure(wire.commandId, 'INVALID_ARGUMENT', 'params');
         }
-        let applied: ReturnType<typeof applyPreset>;
+        let applied: ReturnType<typeof applyWorldPreset>;
         try {
-          applied = applyPreset(request, caller, preset, definitions);
+          applied = applyWorldPreset(request, caller, preset);
         } catch (reason) {
-          const error = reason as Partial<CommandError> | null;
-          if (error?.code !== 'INVALID_ARGUMENT' || !error.location) throw reason;
-          return failure(wire.commandId, error.code, error.location);
+          return commandErrorFailure(wire.commandId, reason);
         }
         const byRef = new Map(applied.changes.rows.map(row => [JSON.stringify(row.ref), row.next]));
         const seeded = { ...tx, readRow: (ref: RowChange['ref']) => byRef.get(JSON.stringify(ref)) ?? tx.readRow(ref) };
-        const subjects: OrganizationSubject[] = [{ kind: 'world', id: world.worldId }, { kind: 'node', id: preset.businessKey },
-          ...applied.result.roles.map(({ address }) => ({ kind: 'role' as const, id: address.roleId }))];
-        const change = recordChange(seeded, request, caller, subjects.map(subject => organizationObject(seeded, subject)!));
+        const subjects: OrganizationSubject[] = [
+          { kind: 'world', id: world.worldId },
+          { kind: 'role', id: BUILTIN_RAW_ROLE_ID },
+          ...applied.instantiated.nodes.map(node => node.subject),
+          ...applied.instantiated.roles.map(role => role.subject),
+        ];
+        const states = subjects.map(subject => withProvenance(seeded, organizationObject(seeded, subject)!));
+        const change = recordChange(seeded, request, caller, states);
         if (!change) return failure(wire.commandId, 'INVALID_ARGUMENT', 'organization.sourceRole');
         return { status: 'applied', result: applied.result, changes: {
           rows: [...applied.changes.rows, ...change.changes.rows],
@@ -289,17 +371,22 @@ export function organizationHandlers(preset: WorldPreset, definitions: readonly 
       const worldRef = organizationRef({ kind: 'world', id: tx.world.worldId });
       const world = tx.readRow(worldRef);
       if (!world) return failure(wire.commandId, 'NOT_FOUND', 'organization.world');
-      const { kind, id, displayName, executionScope, responsibility } = request.params;
-      const subject = { kind, id };
-      const ref = organizationRef(subject);
-      if (tx.readRow(ref)) return failure(wire.commandId, 'WRITE_CONFLICT', 'params.id');
-      const values = { displayName, executionScope, ...(responsibility !== undefined && { responsibility }) };
-      const invalid = validateOrganizationValues(tx, subject, values);
+      let stamped;
+      try {
+        stamped = stampCreatedMember(tx, {
+          ...request.params,
+          executionScope: readExecutionScope(tx.world.worldId, request.params.executionScope),
+        });
+      } catch (reason) {
+        return commandErrorFailure(wire.commandId, reason);
+      }
+      const { kind, id, executionScope } = request.params;
+      const invalid = validateOrganizationValues(tx, stamped.subject, stamped.organization.values);
       if (invalid) return failure(wire.commandId, 'INVALID_ARGUMENT', 'params.' + invalid);
-      const state = { subject, version: 1, archived: false, values };
+      const state: OrganizationObject = { ...stamped.organization, provenance: toContractProvenance(stamped.provenance) };
       const change = recordChange(tx, request, caller, [state]);
       if (!change) return failure(wire.commandId, 'INVALID_ARGUMENT', 'organization.sourceRole');
-      const rows: RowChange[] = [{ ref, expectedVersion: 0, next: { version: 1, value: organizationValue(tx, state) } }];
+      const rows: RowChange[] = [stamped.row];
       if (kind === 'role') {
         const requested = request.params.selection;
         const inherited = caller.session && creatorSelection(tx, caller.session.role, readExecutionScope(tx.world.worldId, caller.session));
@@ -313,9 +400,6 @@ export function organizationHandlers(preset: WorldPreset, definitions: readonly 
           if (!requested && readRegisteredAccount(tx, selection.accountRef))
             rows.push(inheritedBindingChange({ ...tx.world, roleId: id }, readExecutionScope(tx.world.worldId, executionScope)));
         }
-        // This is the legacy roster projection. The authoritative new object has its own version.
-        rows.push({ ref: worldRef, expectedVersion: world.version, next: { version: world.version,
-          value: { ...world.value, roleIds: [...world.value.roleIds as string[], id] } } });
       }
       return { status: 'applied', result: { kind, id, version: state.version },
         changes: { rows: [...rows, ...change.changes.rows], events: change.changes.events } };
@@ -353,9 +437,7 @@ export const organizationReadPort: OrganizationReadPort = {
     const row = tx.readRow(organizationRef(subject));
     if (!row) return;
     if (!row.value.organization && (version === undefined || version === row.version)) {
-      const businessId = row.value.businessId;
-      const office = row.value.office ?? (typeof businessId === 'string' ?
-        tx.readRow(organizationRef({ kind: 'node', id: businessId }))?.value.workspace : undefined);
+      const office = row.value.office;
       return office ? { version: row.version, value: office as WorkspaceRef } : undefined;
     }
     const state = atVersion(tx, subject, version);

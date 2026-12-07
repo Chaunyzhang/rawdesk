@@ -1,15 +1,18 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
 import {
   isCreateWorldRequest, platformLayout, type CommandEnvelope, type CreatedOrganization, type Receipt,
   type WireCommandEnvelope, type WorldAddress, type WorkspaceRef,
 } from '@rawdesk/contracts/base';
-import type { OrganizationSubject } from '@rawdesk/contracts/organization';
+import type { OrganizationObject, OrganizationSubject } from '@rawdesk/contracts/organization';
 import { isWorkspaceOperation, localFailure } from '@rawdesk/device-transport/local';
 import { markCommand } from '@rawdesk/diagnostics/control-timing';
-import { worldAddressFor, type WorldPreset } from '@rawdesk/organization/preset';
+import { loadWorldPresetDirectory, worldAddressFor, type WorldPreset } from '@rawdesk/organization/preset';
 import { organizationObject } from '@rawdesk/organization/relations';
+import {
+  BUILTIN_RAW_ROLE_ID, readInstalledPresets, readPresetProvenance, readWorldRelationsProvenance, toContractProvenance,
+} from '@rawdesk/organization/world-preset';
 import { startWorldReader, type WorldRead, type WorldSnapshot } from '@rawdesk/sqlite-store/read-worker';
 import { incompleteWorldInstall } from '@rawdesk/sqlite-store/world-db';
 import { startWorldWriter } from '@rawdesk/sqlite-store/writer';
@@ -32,7 +35,7 @@ export interface ReadContext {
 }
 
 export function presetManifest(directory: string): WorldPreset {
-  return JSON.parse(readFileSync(join(directory, 'default', 'world.json'), 'utf8'));
+  return loadWorldPresetDirectory(directory, 'default');
 }
 
 function worldRuntime(world: WorldAddress, path: string, presets: string, assembly: EngineAssembly, defaultWriter: URL, ready: boolean): WorldRuntime {
@@ -70,30 +73,52 @@ function worldRuntime(world: WorldAddress, path: string, presets: string, assemb
   };
 }
 
-// Rebuild the roster from the current organization, business and role rows at one committed watermark.
+// Rebuild the roster from current organization world, node, role and relation rows at one watermark.
 function roster(world: WorldAddress, snapshot: WorldSnapshot): CreatedOrganization | undefined {
   const organization = snapshot.rows.find(({ ref }) => ref.domain === 'organization.world' && ref.id === world.worldId);
   if (!organization) return undefined;
-  const { businessId, roleIds } = organization.row.value;
-  const business = snapshot.rows.find(({ ref }) => ref.domain === 'organization.business' && ref.id === businessId);
-  if (!business) throw new Error('Missing organization business');
   const reader = { world, readRow: (ref: { domain: string; id: string }) =>
     snapshot.rows.find(item => item.ref.domain === ref.domain && item.ref.id === ref.id)?.row };
   const kinds: Readonly<Record<string, OrganizationSubject['kind']>> = {
     'organization.world': 'world', 'organization.business': 'node', 'organization.role': 'role',
   };
-  const objects = snapshot.rows.flatMap(({ ref }) => {
+  const objects: OrganizationObject[] = snapshot.rows.flatMap(({ ref }) => {
     const kind = kinds[ref.domain];
-    const object = kind && organizationObject(reader, { kind, id: ref.id });
-    return object ? [object] : [];
+    if (!kind) return [];
+    const subject = { kind, id: ref.id } as const;
+    const object = organizationObject(reader, subject);
+    if (!object) return [];
+    const provenance = readPresetProvenance(reader, subject);
+    return [provenance ? { ...object, provenance: toContractProvenance(provenance) } : object];
   });
-  const roles = (roleIds as string[]).flatMap(id => {
-    const object = objects.find(item => item.subject.kind === 'role' && item.subject.id === id);
-    if (!object) throw new Error('Missing organization role');
-    return object.archived ? [] : [{ address: { ...world, roleId: id }, displayName: object.values.displayName! }];
-  });
-  const workspace = objects.find(item => item.subject.kind === 'world')?.values.office ?? business.row.value.workspace as WorkspaceRef;
-  return { world, version: organization.row.version, roles, workspace, structure: { objects } };
+  const roles = objects
+    .filter(object => object.subject.kind === 'role' && !object.archived)
+    .sort((a, b) => (
+      a.subject.id === BUILTIN_RAW_ROLE_ID ? -1 :
+        b.subject.id === BUILTIN_RAW_ROLE_ID ? 1 :
+          a.subject.id.localeCompare(b.subject.id)
+    ))
+    .map(object => ({ address: { ...world, roleId: object.subject.id }, displayName: object.values.displayName! }));
+  const worldObject = objects.find(item => item.subject.kind === 'world');
+  const workspace = (worldObject?.values.office ?? organization.row.value.office) as WorkspaceRef | undefined;
+  if (!workspace) throw new Error('Missing organization workspace');
+  const installedPresets = readInstalledPresets(reader).map(entry => ({
+    presetId: entry.presetId,
+    version: entry.version,
+    manifest: entry.manifest,
+  }));
+  const relationProvenances = readWorldRelationsProvenance(reader);
+  return {
+    world,
+    version: organization.row.version,
+    roles,
+    workspace,
+    structure: {
+      objects,
+      ...(installedPresets.length > 0 && { installedPresets }),
+      ...(relationProvenances.length > 0 && { relationProvenances }),
+    },
+  };
 }
 
 export async function readRoster(world: WorldAddress, runtime: Pick<ReadWorld, 'read'>) {

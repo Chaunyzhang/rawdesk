@@ -12,6 +12,7 @@ import { issueSessionToken, sessionCaller, sessionDigest } from '@rawdesk/comman
 import type { WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { assignOccupant } from '@rawdesk/occupancy/attempt';
 import { worldAddressFor } from '@rawdesk/organization/preset';
+import { BUILTIN_RAW_ROLE_ID, stablePresetObjectId } from '@rawdesk/organization/world-preset';
 import * as groupRead from '@rawdesk/sqlite-store/group-read';
 import * as readWorker from '@rawdesk/sqlite-store/read-worker';
 import * as sourceVisibility from '@rawdesk/sqlite-store/source-visibility';
@@ -54,8 +55,14 @@ function seedWorld() {
     params: { presetId: 'default', workspace },
   };
   const world = worldAddressFor(createCmd as Parameters<typeof worldAddressFor>[0], owner);
-  const role = (roleId: string) => ({ ...world, roleId });
-  const author = (kind: 'owner' | 'role', subjectId: string) => ({ ...world, kind, subjectId });
+  const businessId = stablePresetObjectId(world.worldId, 'default', 'node', 'business');
+  const roleIdFor = (key: string) => key === BUILTIN_RAW_ROLE_ID
+    ? BUILTIN_RAW_ROLE_ID
+    : stablePresetObjectId(world.worldId, 'default', 'role', key);
+  const role = (roleId: string) => ({ ...world, roleId: roleIdFor(roleId) });
+  const author = (kind: 'owner' | 'role', subjectId: string) => ({
+    ...world, kind, subjectId: kind === 'role' ? roleIdFor(subjectId) : subjectId,
+  });
 
   const db = openWorldDatabase({ path: join(dir, 'world.sqlite'), world, testSkipFullfsync: true });
   dbs.push(db);
@@ -88,16 +95,16 @@ function seedWorld() {
 
   const secrets: Record<string, string> = {};
   const callers: Record<string, AuthenticatedCaller> = {};
-  for (const id of ['ceo', 'pm', 'leader', 'worker']) {
+  for (const id of ['raw', 'pm', 'leader', 'worker']) {
     const issued = issueSessionToken({
-      role: role(id), execution: instance, businessId: 'business', occupancyGeneration: 1,
+      role: role(id), execution: instance, businessId, occupancyGeneration: 1,
       sessionId: 'sess-' + id, tree: { treeId: 'tree-' + id, launchId: 'launch-' + id, treeGeneration: 1 },
     });
     secrets[id] = issued.secret;
     const digest = sessionDigest(issued.secret);
     writer.commit({ protocolMajor: 1, commandId: 'tok-' + id, method: 'fixture.token', target: world, params: {} }, owner, tx => {
       tx.apply(assignOccupant(tx, role(id), {
-        execution: instance, businessId: 'business', accountRef: 'acc-1', accountConfigVersion: '1',
+        execution: instance, businessId, accountRef: 'acc-1', accountConfigVersion: '1',
         accountWindowIds: [], grantVersion: 0, ruleVersion: 0, relationVersion: 1, settingsVersion: '1',
         driverVersion: 'test', model: 'test', sessionId: 'sess-' + id,
       }, 0));
@@ -109,18 +116,18 @@ function seedWorld() {
   }
 
   exec('open-jury', 'conversation.open', world, {
-    conversationId: 'jury', members: ['ceo', 'pm', 'leader'].map(s => author('role', s)), collector: author('role', 'pm'),
+    conversationId: 'jury', members: ['raw', 'pm', 'leader'].map(s => author('role', s)), collector: author('role', 'pm'),
   });
-  exec('send-plain', 'conversation.send', world, { messageId: 'm-plain', recipients: [role('pm')], body: '直聊消息' }, callers.ceo!);
-  exec('send-group', 'conversation.send', world, { kind: 'post', conversationId: 'jury', messageId: 'm-group', mentions: [role('pm')], body: '群消息' }, callers.ceo!);
-  exec('disp-1', 'assignments.dispatch', role('ceo'), {
-    workspace, businessId: 'business', conversationId: 'jury', messageId: 'm-disp', offeredTo: role('pm'), body: '派单正文',
-  }, callers.ceo!);
+  exec('send-plain', 'conversation.send', world, { messageId: 'm-plain', recipients: [role('pm')], body: '直聊消息' }, callers.raw!);
+  exec('send-group', 'conversation.send', world, { kind: 'post', conversationId: 'jury', messageId: 'm-group', mentions: [role('pm')], body: '群消息' }, callers.raw!);
+  exec('disp-1', 'assignments.dispatch', role('raw'), {
+    workspace, businessId, conversationId: 'jury', messageId: 'm-disp', offeredTo: role('pm'), body: '派单正文',
+  }, callers.raw!);
 
   const assnRow = db.prepare("SELECT id FROM current_rows WHERE domain='assignments.assignment' LIMIT 1").get()!;
   const assignmentId = String(assnRow.id);
   exec('claim-1', 'assignments.claim', role('pm'), { assignmentId }, callers.pm!, { expectedVersion: 1 });
-  exec('send-blind', 'conversation.send', world, { kind: 'blindReply', conversationId: 'jury', replyId: 'blind-1', body: '私密打分' }, callers.ceo!);
+  exec('send-blind', 'conversation.send', world, { kind: 'blindReply', conversationId: 'jury', replyId: 'blind-1', body: '私密打分' }, callers.raw!);
   exec('send-reveal', 'conversation.send', world, {
     kind: 'reveal', conversationId: 'jury', replyId: 'blind-1', memberVersion: 1, messageId: 'm-reveal', recipients: [role('leader')],
   }, callers.pm!);
@@ -137,7 +144,7 @@ function seedWorld() {
     put(tx, { domain: 'assignments.delivery', id: 'deliv-1' }, {
       assignmentId, deliveryId: 'deliv-1', commandId: 'deliv-cmd',
       sender: { role: role('pm'), sessionId: 'sess-pm', occupancyGeneration: 1 },
-      mail: { role: role('ceo'), conversationId: 'direct/["ceo","pm"]', messageId: 'm-plain' },
+      mail: { role: role('raw'), conversationId: `direct/${JSON.stringify([roleIdFor('raw'), roleIdFor('pm')].sort())}`, messageId: 'm-plain' },
       artifacts: [artRef],
     });
     put(tx, { domain: 'conversations.correction', id: 'm-group' }, {
@@ -148,7 +155,7 @@ function seedWorld() {
     });
     put(tx, { domain: 'conversations.blindReply', id: 'blind-2-ref' }, {
       conversationId: 'jury', replyId: 'blind-2', memberVersion: 1,
-      author: author('role', 'ceo'), collector: author('role', 'pm'),
+      author: author('role', 'raw'), collector: author('role', 'pm'),
       body: '关联派单盲评', sourceRefs: [{ holder: instance, sourceId: 'm-disp' }],
       receipt: { commandId: 'blind-2-cmd', commitSequence: tx.commitSequence },
     });
@@ -184,13 +191,13 @@ describe('Task-G01 read/write separation unit proofs', () => {
 
   it('enforces blind source visibility and serves split snapshotReader queries consistently', () => {
     const { db, instance, world, owner, role, author, callers, secrets, artRef } = seedWorld();
-    const ceoViewer = { author: author('role', 'ceo'), trustedOwner: false };
+    const rawViewer = { author: author('role', 'raw'), trustedOwner: false };
     const pmViewer = { author: author('role', 'pm'), trustedOwner: false };
     const leaderViewer = { author: author('role', 'leader'), trustedOwner: false };
     const outsiderViewer = { author: author('role', 'worker'), trustedOwner: false };
     const ownerViewer = { author: author('owner', 'owner'), trustedOwner: true };
 
-    expect(sourceVisibility.readBlindReply(db, ceoViewer, 'jury', 'blind-1')?.body).toBe('私密打分');
+    expect(sourceVisibility.readBlindReply(db, rawViewer, 'jury', 'blind-1')?.body).toBe('私密打分');
     expect(sourceVisibility.readBlindReply(db, pmViewer, 'jury', 'blind-1')?.body).toBe('私密打分');
     expect(sourceVisibility.readBlindReply(db, ownerViewer, 'jury', 'blind-1')?.body).toBe('私密打分');
     expect(sourceVisibility.readBlindReply(db, leaderViewer, 'jury', 'blind-1')).toBeUndefined();
@@ -203,22 +210,22 @@ describe('Task-G01 read/write separation unit proofs', () => {
     expect(sourceVisibility.readMailOriginal(db, outsiderViewer, 'orig-reveal')).toBeUndefined();
 
     const snap = readWorker.snapshotReader(db);
-    const wholeMailbox = snap({ mailbox: { roleId: 'pm', after: 0 } });
-    const convMailbox = snap({ mailbox: { roleId: 'pm', conversationId: 'jury', after: 0 } });
+    const wholeMailbox = snap({ mailbox: { roleId: role('pm').roleId, after: 0 } });
+    const convMailbox = snap({ mailbox: { roleId: role('pm').roleId, conversationId: 'jury', after: 0 } });
     expect(wholeMailbox.rows.length).toBeGreaterThan(convMailbox.rows.length);
     expect(convMailbox.rows.some(r => r.ref.domain === 'conversations.message' && r.ref.id === 'm-group')).toBe(true);
 
-    const incEmpty = snap({ mailbox: { roleId: 'pm', conversationId: 'jury', after: wholeMailbox.watermark } });
+    const incEmpty = snap({ mailbox: { roleId: role('pm').roleId, conversationId: 'jury', after: wholeMailbox.watermark } });
     expect(incEmpty.rows).toEqual([]);
 
     const delivConv = snap({ deliveryStatus: { role: role('pm'), lookup: { conversationId: 'jury' } } });
     const delivCmd = snap({ deliveryStatus: { role: role('pm'), lookup: { commandId: 'send-group' } } });
     expect(delivConv.rows.map(r => r.ref)).toEqual([
-      { domain: 'conversations.roundDelivery', id: '["m-group","pm"]' },
+      { domain: 'conversations.roundDelivery', id: JSON.stringify(['m-group', role('pm').roleId]) },
       { domain: 'conversations.correction', id: 'm-group' },
     ]);
     expect(delivCmd.rows).toEqual(delivConv.rows);
-    expect(snap({ deliveryStatus: { role: role('ceo'), lookup: { conversationId: 'jury' } } }).rows).toEqual([]);
+    expect(snap({ deliveryStatus: { role: role('raw'), lookup: { conversationId: 'jury' } } }).rows).toEqual([]);
 
     const artPm = snap({ artifact: { world, ref: artRef, viewer: pmViewer, tokenDigest: sessionDigest(secrets.pm!) } });
     const artLeader = snap({ artifact: { world, ref: artRef, viewer: leaderViewer, tokenDigest: sessionDigest(secrets.leader!) } });
@@ -233,11 +240,11 @@ describe('Task-G01 read/write separation unit proofs', () => {
     }, { connectionGeneration: 1 });
     expect('events' in actOwner && actOwner.events.length).toBeGreaterThan(0);
 
-    const actLeaderCeo = worldViews.readWorldActivity(db, world, {
-      request: { protocolMajor: 1, commandId: 'act-s', method: 'activity.subscribe', target: world, params: { roleId: 'ceo', afterSequence: 0 } },
+    const actLeaderRaw = worldViews.readWorldActivity(db, world, {
+      request: { protocolMajor: 1, commandId: 'act-s', method: 'activity.subscribe', target: world, params: { roleId: role('raw').roleId, afterSequence: 0 } },
       caller: callers.leader!, trustedOwner: false, after: 0,
     }, { connectionGeneration: 1 });
-    expect(actLeaderCeo.events.length).toBeGreaterThan(0);
+    expect(actLeaderRaw.events.length).toBeGreaterThan(0);
 
     const tx = {
       world,
@@ -270,12 +277,12 @@ describe('Task-G01 read/write separation unit proofs', () => {
       position: { ...directDelivPm.position, snapshotId: '' },
     });
 
-    const delivViewCeo = worldViews.readWorldView(db, tx, {
-      request: { protocolMajor: 1, commandId: 'wv-deliv-ceo', method: 'conversation.deliveryStatus', target: role('ceo'), params: { conversationId: 'jury' } },
-      caller: callers.ceo!, trustedOwner: false,
+    const delivViewRaw = worldViews.readWorldView(db, tx, {
+      request: { protocolMajor: 1, commandId: 'wv-deliv-raw', method: 'conversation.deliveryStatus', target: role('raw'), params: { conversationId: 'jury' } },
+      caller: callers.raw!, trustedOwner: false,
     }) as ReturnType<typeof groupRead.readGroupDeliveryStatus>;
-    expect(delivViewCeo.messages).toEqual([]);
-    expect(delivViewCeo.corrections).toEqual([]);
+    expect(delivViewRaw.messages).toEqual([]);
+    expect(delivViewRaw.corrections).toEqual([]);
 
     const delivPmDisp = worldViews.readWorldView(db, tx, {
       request: { protocolMajor: 1, commandId: 'wv-deliv-pm-disp', method: 'conversation.deliveryStatus', target: role('pm'), params: { commandId: 'disp-1' } },
@@ -292,7 +299,7 @@ describe('Task-G01 read/write separation unit proofs', () => {
   it('wakes activityReaders only on matching roundChanged broadcasts and ignores speechDraft', async () => {
     const instance = { deviceId: 'dev-3g01', instanceId: 'inst-3g01' };
     const world = { ...instance, worldId: 'w-act-' + randomUUID() };
-    const ceo = { ...world, roleId: 'ceo' };
+    const raw = { ...world, roleId: BUILTIN_RAW_ROLE_ID };
     const pm = { ...world, roleId: 'pm' };
     const owner = { source: instance, principal: 'owner' as const, subjectId: 'owner', sourceGeneration: 1 };
     const launch = 'g01-act-' + randomUUID();
@@ -322,7 +329,7 @@ describe('Task-G01 read/write separation unit proofs', () => {
 
       // speechDraft and another role's roundChanged must both be ignored without issuing a second finalReader request.
       channel.postMessage({ kind: 'speechDraft', roleId: pm.roleId });
-      channel.postMessage({ kind: 'roundChanged', roleId: ceo.roleId });
+      channel.postMessage({ kind: 'roundChanged', roleId: raw.roleId });
       await new Promise<void>(resolve => setImmediate(resolve));
       expect(calls).toBe(1);
 
@@ -337,7 +344,7 @@ describe('Task-G01 read/write separation unit proofs', () => {
     // Omitting roleId wakes activity.subscribe on any role's roundChanged while still ignoring speechDraft.
     const allChannel = new BroadcastChannel(launch + '/' + world.worldId);
     let allCalls = 0;
-    const eventAll = { eventId: 'e-all', kind: 'round.test', commandId: 'c-all', commitSequence: 7, target: ceo, data: {} };
+    const eventAll = { eventId: 'e-all', kind: 'round.test', commandId: 'c-all', commitSequence: 7, target: raw, data: {} };
     const worldReaderMap = worldReaders({ instance, launch } as never, { localOwner: () => true } as never, {
       finalReader: () => ({
         request({ after, request }: { after?: number; request: { commandId: string } }) {
@@ -370,11 +377,11 @@ describe('Task-G01 read/write separation unit proofs', () => {
       await Promise.resolve();
       expect(allCalls).toBe(1);
 
-      allChannel.postMessage({ kind: 'speechDraft', roleId: ceo.roleId });
+      allChannel.postMessage({ kind: 'speechDraft', roleId: raw.roleId });
       await new Promise<void>(resolve => setImmediate(resolve));
       expect(allCalls).toBe(1);
 
-      allChannel.postMessage({ kind: 'roundChanged', roleId: ceo.roleId });
+      allChannel.postMessage({ kind: 'roundChanged', roleId: raw.roleId });
       await expect(nextAny).resolves.toMatchObject({ done: false, value: eventAll });
       expect(allCalls).toBe(2);
     } finally {

@@ -14,6 +14,7 @@ import { getValidator as round } from '@rawdesk/contracts/round/validate';
 import { getValidator as work } from '@rawdesk/contracts/work/validate';
 import { engineAt, socketDirectory } from '@rawdesk/device-transport/local';
 import { worldAddressFor } from '@rawdesk/organization/preset';
+import { BUILTIN_RAW_ROLE_ID, stablePresetObjectId } from '@rawdesk/organization/world-preset';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { expect, it } from 'vitest';
@@ -28,7 +29,8 @@ it('rejects foreign ownership without writes and accepts world and legacy busine
   const create: CreateWorldRequest = { method: 'organization.create', protocolMajor: 1,
     commandId: 'create', target: instance, params: { presetId: 'default', workspace } };
   const world = worldAddressFor(create, caller);
-  const role = { ...world, roleId: 'ceo' };
+  const role = { ...world, roleId: BUILTIN_RAW_ROLE_ID };
+  const defaultBusinessId = stablePresetObjectId(world.worldId, 'default', 'node', 'business');
   const path = platformLayout().worldDatabase(root, world.worldId);
   const presets = fileURLToPath(new URL('../../../../../presets/', import.meta.url));
   mkdirSync(dirname(path), { recursive: true });
@@ -86,7 +88,7 @@ it('rejects foreign ownership without writes and accepts world and legacy busine
           error: { code: 'WRITE_CONFLICT', correlationId: cmd.commandId, location: 'expectedVersion' },
         });
       }
-      for (const fields of [{ scope: 'world', worldId: world.worldId }, { businessId: 'business' }] as const) {
+      for (const fields of [{ scope: 'world', worldId: world.worldId }, { businessId: defaultBusinessId }] as const) {
         const send = request('conversation.send', { ...letter, messageId: randomUUID(), workspace, ...fields });
         const assign = request('assignments.dispatch', { ...offer, messageId: randomUUID(), ...fields });
         expect(base()(send)).toBe(true);
