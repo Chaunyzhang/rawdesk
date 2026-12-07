@@ -7,7 +7,7 @@ import { interrupt } from '@rawdesk/occupancy/interrupt';
 import { sessionBoundaryBlockers } from './round-boundary.js';
 import type { Commit } from '../runtime/writer-commands.js';
 import { releaseExitedResources } from './subagent-reports.js';
-import { attemptRef, put } from './wake.js';
+import { attemptRef, currentWaitRelease, pendingWaitRelease, put } from './wake.js';
 
 export function safeWakeBoundary(db: DatabaseSync, tx: TransactionReader, round: RoundRef) {
   const attempt = tx.readRow(attemptRef(round.attemptId))?.value;
@@ -52,16 +52,17 @@ export async function releaseWaitRounds(db: DatabaseSync, commit: Commit, ports:
       const session = tx.readRow({ domain: 'execution.hostSession', id })?.value as HostSession | undefined;
       if (target && safeWakeBoundary(db, tx, target.round)) {
         // An old driver can finish a wait but supplies no recoverable native handle.
-        if (!session) put(tx, ref, { ...tx.readRow(ref)!.value, disposition: 'retained' });
-        else return { target, session };
+        if (session) return pendingWaitRelease(tx, target, session);
+        if (pendingWaitRelease(tx, target, session)) put(tx, ref, { ...tx.readRow(ref)!.value, disposition: 'retained' });
       }
     });
     if (!original) continue;
-    const { target, session } = original;
+    const { target, session } = original.identity;
     const evidence = await ports.release(target, session);
     if (!ports.active()) break;
     if (evidence.disposition === 'blocked') { draining = true; continue; }
-    commit('wakeups.waitBoundaryReceipt', tx => {
+    const applied = commit('wakeups.waitBoundaryReceipt', tx => {
+      if (!currentWaitRelease(tx, original)) return false;
       const wait = tx.readRow(ref)!.value;
       if (!equal(target.round, wait.round)) throw Error('Wait boundary changed');
       if (evidence.disposition === 'released') {
@@ -71,8 +72,9 @@ export async function releaseWaitRounds(db: DatabaseSync, commit: Commit, ports:
         tx.apply(revokeSessionTokens(tx, tokens.map(token => String(token.id)), target.round.sessionId));
       }
       put(tx, ref, evidence.disposition === 'released' ? { ...wait, ...evidence } : { ...wait, disposition: 'retained' });
+      return true;
     });
-    if (evidence.disposition === 'released' || evidence.forgetTree) ports.forget(target.round.role.roleId, session.tree.launchId);
+    if (applied && (evidence.disposition === 'released' || evidence.forgetTree)) ports.forget(target.round.role.roleId, session.tree.launchId);
   }
   return draining;
 }
