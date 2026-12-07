@@ -46,8 +46,7 @@ export function roleScope(tx: OrganizationReader, role: RoleAddress, inheritedSc
       : undefined;
   if (inheritedScope) {
     if (inheritedScope.worldId !== tx.world.worldId) throw invalid('organization.scope');
-    const normalized = readExecutionScope(tx.world.worldId, inheritedScope);
-    if (normalized.scope === 'node' || !appointed) return normalized;
+    return readExecutionScope(tx.world.worldId, inheritedScope);
   }
   if (appointed) return appointed;
   throw invalid('organization.scope');

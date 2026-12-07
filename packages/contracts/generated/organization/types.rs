@@ -82,7 +82,7 @@ pub enum CreateMemberParamsKind {
     Role,
 }
 
-/// The organization transaction keeps the legacy business.workspace equal to preferredRoot.
+/// The organization transaction keeps the node workspace equal to preferredRoot.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceRoots {

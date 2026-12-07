@@ -57,7 +57,7 @@
           "x-result": {"$ref": "#/definitions/OwnerChangeReceipt"}
         },
         {
-          "description": "Read credential grant states and their individual versions for one business from a trusted owner control.",
+          "description": "Read credential grant states and their individual versions for one scope from a trusted owner control.",
           "properties": {
             "method": {"const": "privacy.listGrants"},
             "target": {"$ref": "base.json#/definitions/WorldAddress"},
@@ -81,7 +81,7 @@
           "x-result": {"$ref": "#/definitions/InboxSnapshot"}
         },
         {
-          "description": "Read the same item as its source chat within the authenticated business or trusted owner scope.",
+          "description": "Read the same item as its source chat within the authenticated scope or trusted owner scope.",
           "properties": {
             "method": {"const": "inbox.read"},
             "target": {"$ref": "base.json#/definitions/WorldAddress"},
@@ -382,7 +382,7 @@
       }, "required": ["versions"]
     },
     "SetLimitParams": {
-      "description": "Original handler for business, world and subscription window rules. The accounting handler also checks the established unit of account money and credits.",
+      "description": "Original handler for node, world and subscription window rules. The accounting handler also checks the established unit of account money and credits.",
       "type": "object",
       "additionalProperties": false,
       "properties": {

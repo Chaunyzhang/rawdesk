@@ -167,7 +167,9 @@ if (wrapper) {
   else {
     const id = values.instance;
     if (!id || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(id)) throw localFailure('INSTANCE_MISMATCH');
-    if (values.node !== undefined && values.scope === 'world') throw localFailure('INVALID_ARGUMENT');
+    if ((values.node !== undefined && (values.node === '' || (values.scope !== undefined && values.scope !== 'node'))) ||
+        (values.scope !== undefined && values.scope !== 'world' && values.scope !== 'node') ||
+        (values.scope === 'node' && values.node === undefined)) throw localFailure('INVALID_ARGUMENT');
     const client = await connectLocal({ instanceId: id, instanceRoot: localInstanceRoot(homedir(), id) });
     const base = { protocolMajor: 1, commandId: randomUUID() };
     let worldId = values.world;

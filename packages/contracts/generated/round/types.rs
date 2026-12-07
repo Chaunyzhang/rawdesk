@@ -101,10 +101,11 @@ pub enum SpeechSource {
     Reply,
 }
 
-/// The business and world share this monetary reservation. An applicable accountMoney ledger
-/// shares the same reservation. A world-only round has no business ledger. The reservation
-/// records the estimate made at admission. Its optional token vector, priced model and
-/// version identify the original quote. Subscription windows reserve basis points.
+/// The node and world share this monetary reservation when the node kind carries budget. An
+/// applicable accountMoney ledger shares the same reservation. A world-only round has no
+/// node ledger. The reservation records the estimate made at admission. Its optional token
+/// vector, priced model and version identify the original quote. Subscription windows
+/// reserve basis points.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BudgetReservation {
@@ -311,7 +312,7 @@ pub struct PermitUse {
 }
 
 /// One posting per consumption, ledger and source. A correction is a signed delta. All
-/// applicable token-priced ledgers (business, world and accountMoney) share the original
+/// applicable token-priced ledgers (node, world and accountMoney) share the original
 /// consumption ID.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -391,7 +392,7 @@ pub struct WindowReading {
 
 /// previousNetMicros is the sum of all signed posting amounts for this consumption ID in
 /// this ledger. The signed price correction equals recalculatedMicros minus
-/// previousNetMicros. Each price version applies once to each applicable business, world or
+/// previousNetMicros. Each price version applies once to each applicable node, world or
 /// accountMoney ledger. Account credits track official balance changes and subscription
 /// windows track basis points.
 #[derive(Debug, Clone, Serialize, Deserialize)]

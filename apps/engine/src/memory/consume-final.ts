@@ -46,11 +46,10 @@ function verifyMail(ref: MailboxRef, message: Message, commandId: string) {
 // that owns it. Do not also collect the mailbox projection as a second message.
 export function finalMail(message: Message, origin: MailOrigin, context: Context &
   Pick<OriginalRecord, 'round' | 'settingsVersion'>): FinalEntry {
-  const { scope, worldId, scopeId, ...facts } = context;
-  const owner = message.scope ? message : ({ scope, worldId, ...(scopeId !== undefined && { scopeId }) } as OwnerFields);
+  const { scope: _scope, worldId: _world, scopeId: _scopeId, ...facts } = context;
   const role = origin.kind === 'assignment' ? origin.assignment.origin.role : origin.kind === 'delivery' ? origin.delivery.mail.role :
     origin.kind === 'correction' ? origin.correction.message.role : origin.role;
-  const mail = { ...facts, ...originalOwnership(role.worldId, origin.kind === 'assignment' ? origin.assignment : owner),
+  const mail = { ...facts, ...originalOwnership(role.worldId, origin.kind === 'assignment' ? origin.assignment : message),
     body: message.body, author: message.sender, conversationId: message.conversationId,
     commandId: message.commandId, ...(message.causeId !== undefined && { causeId: message.causeId }) };
   switch (origin.kind) {
@@ -126,7 +125,7 @@ function instance({ deviceId, instanceId }: OriginalRecord['holder']) {
 export function finalRoundSource(kind: 'action' | 'result' | 'reply', source: OriginalSource,
   context: Context & Pick<OriginalRecord, 'author' | 'body' | 'conversationId'>, replyTo?: SourceKey, approvalAction?: SourceKey): FinalEntry {
   const { scope: _scope, worldId: _world, scopeId: _scopeId, ...facts } = context;
-  return entry({ ...facts, ...source, ...originalOwnership(source.round.role.worldId, source.scope ? source : context),
+  return entry({ ...facts, ...source, ...originalOwnership(source.round.role.worldId, source),
     kind, role: source.round.role },
     approvalAction ? { kind: 'approvalAction', target: approvalAction } : replyTo && { kind: 'reply', target: replyTo });
 }

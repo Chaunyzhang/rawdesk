@@ -59,7 +59,7 @@ export const operations = {
     "mcp": null
   },
   "privacy.listGrants": {
-    "description": "Read credential grant states and their individual versions for one business from a trusted owner control.",
+    "description": "Read credential grant states and their individual versions for one scope from a trusted owner control.",
     "kind": "query",
     "owner": "privacy",
     "callers": [
@@ -91,7 +91,7 @@ export const operations = {
     "mcp": "inbox_list"
   },
   "inbox.read": {
-    "description": "Read the same item as its source chat within the authenticated business or trusted owner scope.",
+    "description": "Read the same item as its source chat within the authenticated scope or trusted owner scope.",
     "kind": "query",
     "owner": "owner-inbox",
     "callers": [

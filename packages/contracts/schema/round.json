@@ -227,7 +227,7 @@
       "required": ["accountRef", "windowId", "usedBps", "basis"]
     },
     "BudgetReservation": {
-      "description": "The business and world share this monetary reservation. An applicable accountMoney ledger shares the same reservation. A world-only round has no business ledger. The reservation records the estimate made at admission. Its optional token vector, priced model and version identify the original quote. Subscription windows reserve basis points.",
+      "description": "The node and world share this monetary reservation when the node kind carries budget. An applicable accountMoney ledger shares the same reservation. A world-only round has no node ledger. The reservation records the estimate made at admission. Its optional token vector, priced model and version identify the original quote. Subscription windows reserve basis points.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -265,7 +265,7 @@
       "required": ["windowId", "reservedBps"]
     },
     "BudgetPosting": {
-      "description": "One posting per consumption, ledger and source. A correction is a signed delta. All applicable token-priced ledgers (business, world and accountMoney) share the original consumption ID.",
+      "description": "One posting per consumption, ledger and source. A correction is a signed delta. All applicable token-priced ledgers (node, world and accountMoney) share the original consumption ID.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -295,7 +295,7 @@
       }
     },
     "Repricing": {
-      "description": "previousNetMicros is the sum of all signed posting amounts for this consumption ID in this ledger. The signed price correction equals recalculatedMicros minus previousNetMicros. Each price version applies once to each applicable business, world or accountMoney ledger. Account credits track official balance changes and subscription windows track basis points.",
+      "description": "previousNetMicros is the sum of all signed posting amounts for this consumption ID in this ledger. The signed price correction equals recalculatedMicros minus previousNetMicros. Each price version applies once to each applicable node, world or accountMoney ledger. Account credits track official balance changes and subscription windows track basis points.",
       "type": "object", "additionalProperties": false,
       "properties": {
         "previousNetMicros": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},

@@ -522,8 +522,8 @@ pub struct SettingsReceipt {
     pub versions: Vec<i64>,
 }
 
-/// Original handler for business, world and subscription window rules. The accounting
-/// handler also checks the established unit of account money and credits.
+/// Original handler for node, world and subscription window rules. The accounting handler
+/// also checks the established unit of account money and credits.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SetLimitParams {
     pub limit: BudgetLimit,

@@ -41,7 +41,7 @@ export function mailEvidence(db: DatabaseSync, worldId: string): FinalEvidence['
         replyTo = { ...target, ...(replyTo?.recordId === originalId(target) && { recordId: replyTo.recordId }) };
       }
     }
-    return { ...originalOwnership(worldId, mail.scope ? mail : context), occurredAtMs: context.occurredAtMs, role,
+    return { ...originalOwnership(worldId, mail), occurredAtMs: context.occurredAtMs, role,
       ...(source ? { round: source.round, settingsVersion: source.settingsVersion } :
         context.round && { round: context.round, settingsVersion: context.settingsVersion }),
       ...(replyTo && { replyTo }) };

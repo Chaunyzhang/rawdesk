@@ -66,8 +66,10 @@ export function validateOrganizationValues(tx: OrganizationReader, subject: Orga
     const scopeId = executionScope.scope === 'node' ? executionScope.scopeId : undefined;
     if (worldId !== tx.world.worldId || (subject.kind === 'world' && scope !== 'world') ||
         (scope === 'world' ? 'scopeId' in executionScope && executionScope.scopeId !== undefined : !scopeId)) return 'executionScope';
-    if (scopeId !== undefined && !(subject.kind === 'node' && subject.id === scopeId) &&
-        !tx.readRow(organizationRef({ kind: 'node', id: scopeId }))) return 'executionScope.scopeId';
+    if (scopeId !== undefined && !(subject.kind === 'node' && subject.id === scopeId)) {
+      const target = organizationObject(tx, { kind: 'node', id: scopeId });
+      if (!target || target.archived) return 'executionScope.scopeId';
+    }
   }
   if (office && subject.kind !== 'world') return 'office';
   if (roots && subject.kind !== 'node') return 'roots';

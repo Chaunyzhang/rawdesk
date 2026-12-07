@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { isDeepStrictEqual } from 'node:util';
 import { roleAvatars } from '@rawdesk/artifact-store/role-avatars';
 import { registered } from '@rawdesk/artifact-store/delivery';
-import { assignmentHandlers, workScope, workDirectory } from '@rawdesk/command-runtime/assignment-commands';
+import { assertSelectableExecutionScope, assignmentHandlers, workScope, workDirectory } from '@rawdesk/command-runtime/assignment-commands';
 import type { CommandHandler } from '@rawdesk/command-runtime/execute';
 import { organizationHandlers, type CreatorAgent } from '@rawdesk/command-runtime/organization-commands';
 import { cancelPeerMailHandler } from '@rawdesk/command-runtime/peer-outbox';
@@ -50,7 +50,8 @@ export function mailHandlers(directory: string, world: WorldAddress, worldDirect
       const role = request.params.recipients[0];
       const raw = request.params as Record<string, unknown>;
       const explicit = raw.scope !== undefined || raw.scopeId !== undefined || raw.worldId !== undefined || raw.businessId !== undefined;
-      const owner = workScope(tx, explicit ? request.params : session ?? {}, role);
+      const rawOwner = workScope(tx, explicit ? request.params : session ?? {}, role);
+      const owner = systemNotice ? rawOwner : assertSelectableExecutionScope(tx, rawOwner);
       const directory = workDirectory(tx, owner, role, request.params.workspace);
       const membership = tx.readRow(membershipRef(conversationId));
       const params = { ...request.params, ...owner, conversationId };

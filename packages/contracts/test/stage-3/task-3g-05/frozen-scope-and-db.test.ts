@@ -1,5 +1,5 @@
-import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,21 +14,14 @@ const engineRequire = createRequire(new URL('../../../../../apps/engine/package.
 const { execute } = engineRequire('@rawdesk/command-runtime/execute') as {
   execute: (writer: unknown, command: unknown, caller: unknown, handler: unknown) => { status: string; result?: Record<string, unknown>; error?: Record<string, unknown> };
 };
-const { assignmentHandlers, workViews } = engineRequire('@rawdesk/command-runtime/assignment-commands') as {
+const { assignmentHandlers } = engineRequire('@rawdesk/command-runtime/assignment-commands') as {
   assignmentHandlers: (services: unknown) => Record<string, unknown>;
-  workViews: (snap: unknown) => Record<string, (req: unknown) => Record<string, unknown>>;
 };
 const { organizationHandlers } = engineRequire('@rawdesk/command-runtime/organization-commands') as {
   organizationHandlers: (preset: unknown) => Record<string, unknown>;
 };
 const { accountHandlers } = engineRequire('@rawdesk/command-runtime/account-commands') as {
   accountHandlers: (ports: unknown) => Record<string, unknown>;
-};
-const { issueOwnerChallenge, ownerAuthorization } = engineRequire('@rawdesk/command-runtime/owner-authorize') as {
-  issueOwnerChallenge: (writer: unknown, cmd: unknown, caller: unknown, ctrl: unknown, now?: () => number) => { status: string; result?: Record<string, unknown> };
-  ownerAuthorization: (cmd: unknown, caller: unknown, ctrl: unknown, target: unknown, now?: () => number) => {
-    consume: (tx: unknown, peer: unknown, expected: unknown, proof: unknown) => unknown;
-  };
 };
 const { createBudgetPort } = engineRequire('@rawdesk/command-runtime/admit-round') as {
   createBudgetPort: () => {
@@ -38,10 +31,19 @@ const { createBudgetPort } = engineRequire('@rawdesk/command-runtime/admit-round
     correct: (tx: unknown, reading: unknown) => { rows: unknown[] };
   };
 };
+const { priceTableRef } = engineRequire('@rawdesk/command-runtime/pricing-ports') as {
+  priceTableRef: (table: { vendor: string; currency: string; version: string }) => { domain: string; id: string };
+};
+const { accountingReadDomains } = engineRequire('@rawdesk/command-runtime/pricing-commands') as {
+  accountingReadDomains: (params: Record<string, unknown>) => string[];
+};
 const { ledgerId, readBudget, readLedger } = engineRequire('@rawdesk/budget/limits') as {
   ledgerId: (scope: Record<string, unknown>) => string;
   readBudget: (world: unknown, currency: string, params: Record<string, unknown>, snapshot: { watermark: number; rows: unknown[] }) => Record<string, unknown>;
   readLedger: (tx: unknown, scope: Record<string, unknown>) => { value: Record<string, unknown> };
+};
+const { priceCatalog } = engineRequire('@rawdesk/budget/prices') as {
+  priceCatalog: (vendor: string, currency: string) => { domain: string; id: string };
 };
 const { assignOccupant } = engineRequire('@rawdesk/occupancy/attempt') as {
   assignOccupant: (tx: unknown, role: unknown, settings: Record<string, unknown>, version: number) => { rows: unknown[] };
@@ -71,6 +73,12 @@ const { mailHandlers } = engineRequire(join(repoRoot, 'apps/engine/target/src/ru
 const { readWorldView } = engineRequire(join(repoRoot, 'apps/engine/target/src/runtime/world-views.js')) as {
   readWorldView: (db: DatabaseSync, tx: unknown, opts: { caller: unknown; trustedOwner: boolean; request: Record<string, unknown> }) => Record<string, unknown>;
 };
+const { worldReaders } = engineRequire(join(repoRoot, 'apps/engine/target/src/runtime/readers.js')) as {
+  worldReaders: (options: unknown, control: unknown, finalReaders: unknown) => Record<string, (wire: unknown, ctx: unknown) => AsyncIterableIterator<Record<string, unknown>>>;
+};
+const { assignmentSettings } = engineRequire(join(repoRoot, 'apps/engine/target/src/execution/round-config.js')) as {
+  assignmentSettings: (options: unknown, world: unknown, db?: DatabaseSync) => unknown;
+};
 const { nextMailSelection } = engineRequire(join(repoRoot, 'apps/engine/target/src/execution/wake.js')) as {
   nextMailSelection: (db: DatabaseSync, tx: unknown, role: unknown) => { scope: Record<string, unknown>; workspace: Record<string, unknown> } | undefined;
 };
@@ -83,9 +91,10 @@ const { reviewOperation } = engineRequire(join(repoRoot, 'packages/system-integr
 
 const presetsDir = join(repoRoot, 'presets');
 
-it('supports no-arg seat reads, rejects invalid scopes without writes, handles world mail to node roles and worker provenance', () => {
+it('supports no-arg seat reads, rejects invalid scopes without writes, handles world mail to node roles and worker provenance', async () => {
   const source = { deviceId: 'mac', instanceId: 'g05-flow' };
   const caller = { source, principal: 'owner' as const, subjectId: 'owner', sourceGeneration: 1 };
+  const cfgDir = mkdtempSync(join(tmpdir(), 'g05-cfg-'));
   const office = { ownerDeviceId: source.deviceId, rootId: 'office', relativePath: '.' };
   const rootA = { ownerDeviceId: source.deviceId, rootId: 'root-a', relativePath: '.' };
   const rootB = { ownerDeviceId: source.deviceId, rootId: 'root-b', relativePath: '.' };
@@ -176,6 +185,114 @@ it('supports no-arg seat reads, rejects invalid scopes without writes, handles w
     expect(Number(db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='owner-inbox.item' AND value_json ->> '$.kind'='organization.changed'").get()?.n))
       .toBe(noticeCountBefore);
 
+    // Bidirectional session inheritance + cross-role U20 + real assignmentSettings ignoring stale occupancy without session
+    const seenCreators: unknown[] = [];
+    const assignWithCreator = assignmentHandlers({
+      settingsFor: (_tx: unknown, _w: unknown, deviceId: string, _req: unknown, creator: unknown) => {
+        seenCreators.push(creator);
+        return {
+          execution: { deviceId, instanceId: source.instanceId }, accountRef: 'acc-1', accountConfigVersion: '1',
+          accountWindowIds: [], model: 'm1', driverVersion: '1', settingsVersion: '1', relationVersion: 1, grantVersion: 0, ruleVersion: 0,
+        };
+      },
+      sessions: { revoke: () => ({ rows: [] }) },
+      artifacts: { registered: () => [] },
+    });
+    const worldScopeObj = { scope: 'world' as const, worldId: world.worldId };
+    const ceo = { ...world, roleId: 'ceo-spawn' };
+    const editorSpawn = { ...world, roleId: 'editor-spawn' };
+    expect(execute(writer, {
+      protocolMajor: 1, commandId: 'c-ceo', method: 'organization.create', target: world, expectedVersion: 0,
+      params: { kind: 'role', id: ceo.roleId, displayName: 'CEO', executionScope: worldScopeObj },
+    }, caller, mail('organization.create')).status).toBe('applied');
+    expect(execute(writer, {
+      protocolMajor: 1, commandId: 'c-eds', method: 'organization.create', target: world, expectedVersion: 0,
+      params: { kind: 'role', id: editorSpawn.roleId, displayName: 'EdSpawn', executionScope: nodeA },
+    }, caller, mail('organization.create')).status).toBe('applied');
+
+    const edWorldSession = {
+      role: editor, occupancyGeneration: 1, sessionId: 'ed-world', issuedAtMs: 1,
+      tree: { root: office }, ...worldScopeObj,
+    };
+    const fromEdWorld = execute(writer, {
+      protocolMajor: 1, commandId: 'sp-ed-world', method: 'organization.spawnWorker', target: editor,
+      params: { presetRoleKey: 'pm', displayName: 'EdWorldWorker' },
+    }, { source, principal: 'role', subjectId: editor.roleId, sourceGeneration: 1, session: edWorldSession }, assignWithCreator['organization.spawnWorker']);
+    expect(fromEdWorld.status).toBe('applied');
+    expect(fromEdWorld.result).toMatchObject(worldScopeObj);
+    expect(fromEdWorld.result).not.toHaveProperty('scopeId');
+
+    const ceoNodeSession = {
+      role: ceo, occupancyGeneration: 1, sessionId: 'ceo-node', issuedAtMs: 1,
+      tree: { root: rootA }, ...nodeA,
+    };
+    const fromCeoNode = execute(writer, {
+      protocolMajor: 1, commandId: 'sp-ceo-node', method: 'organization.spawnWorker', target: ceo,
+      params: { presetRoleKey: 'pm', displayName: 'CeoNodeWorker' },
+    }, { source, principal: 'role', subjectId: ceo.roleId, sourceGeneration: 1, session: ceoNodeSession }, assignWithCreator['organization.spawnWorker']);
+    expect(fromCeoNode.status).toBe('applied');
+    expect(fromCeoNode.result).toMatchObject(nodeA);
+
+    // Cross-role U20: ceo running in 'world' session spawns under node-appointed editor -> keeps editor's nodeA while creator is ceo's world session
+    const ceoWorldSession = {
+      role: ceo, occupancyGeneration: 1, sessionId: 'ceo-world', issuedAtMs: 1,
+      tree: { root: office }, ...worldScopeObj,
+    };
+    const crossRole = execute(writer, {
+      protocolMajor: 1, commandId: 'sp-cross', method: 'organization.spawnWorker', target: editor,
+      params: { presetRoleKey: 'pm', displayName: 'CrossRoleWorker' },
+    }, { source, principal: 'role', subjectId: ceo.roleId, sourceGeneration: 1, session: ceoWorldSession }, assignWithCreator['organization.spawnWorker']);
+    expect(crossRole.status).toBe('applied');
+    expect(crossRole.result).toMatchObject(nodeA);
+    expect(seenCreators.at(-1)).toEqual(ceoWorldSession);
+
+    // Real assignmentSettings without caller.session ignores stale 'world' occupancy on editorSpawn and uses appointed nodeA account
+    let accNodeRef = '';
+    let accWorldRef = '';
+    writer.commit({ protocolMajor: 1, method: 'test.seedAccounts', commandId: 'seed-sp-reg', target: world, params: {} }, caller, tx => {
+      const regNode = registerAccount(tx, { execution: source, driverId: 'codex', configRef: 'cfg-node', authMode: 'apiKey' });
+      const regWorld = registerAccount(tx, { execution: source, driverId: 'codex', configRef: 'cfg-world', authMode: 'apiKey' });
+      accNodeRef = regNode.result.accountRef;
+      accWorldRef = regWorld.result.accountRef;
+      tx.apply(regNode.changes);
+      tx.apply(regWorld.changes);
+      return { status: 'applied', commandId: 'seed-sp-reg', commitSequence: tx.commitSequence, result: {} };
+    });
+    expect(execute(writer, {
+      protocolMajor: 1, commandId: 'bind-edspawn-node', method: 'occupancy.bindAccount', target: editorSpawn, expectedVersion: 0,
+      params: { scope: nodeA, occupancyGeneration: 0, mode: 'carry', selection: { accountRef: accNodeRef, driverId: 'codex', model: 'm-node' } },
+    }, caller, accountHandlers({})['occupancy.bindAccount']).status).toBe('applied');
+    writer.commit({ protocolMajor: 1, method: 'test.seedOcc', commandId: 'seed-sp-occ', target: world, params: {} }, caller, tx => {
+      tx.apply(assignOccupant(tx, editorSpawn, {
+        execution: source, ...worldScopeObj, accountRef: accWorldRef, accountConfigVersion: '1',
+        accountWindowIds: [], model: 'm-world', driverVersion: '1', settingsVersion: '1', relationVersion: 1,
+        grantVersion: 0, ruleVersion: 0, sessionId: 'stale-world',
+      }, 0));
+      return { status: 'applied', commandId: 'seed-sp-occ', commitSequence: tx.commitSequence, result: {} };
+    });
+    writeFileSync(join(cfgDir, 'execution.json'), JSON.stringify({
+      accounts: {
+        'cfg-node': { driverId: 'codex', executable: 'echo', configDir: cfgDir, model: 'm-node', accountRef: accNodeRef, accountConfigVersion: '1',
+          driverVersion: '1', currency: 'USD', estimatedMicros: 10, estimateSource: 'e', windows: [] },
+        'cfg-world': { driverId: 'codex', executable: 'echo', configDir: cfgDir, model: 'm-world', accountRef: accWorldRef, accountConfigVersion: '1',
+          driverVersion: '1', currency: 'USD', estimatedMicros: 10, estimateSource: 'e', windows: [] },
+      },
+    }));
+    const assignReal = assignmentHandlers({
+      settingsFor: assignmentSettings({ endpoint: { instanceId: source.instanceId, instanceRoot: cfgDir }, instance: source }, world, db),
+      sessions: { revoke: () => ({ rows: [] }) },
+      artifacts: { registered: () => [] },
+    });
+    const appointedWorker = execute(writer, {
+      protocolMajor: 1, commandId: 'sp-appointed', method: 'organization.spawnWorker', target: editorSpawn,
+      params: { presetRoleKey: 'pm', displayName: 'AppointedWorker' },
+    }, caller, assignReal['organization.spawnWorker']);
+    expect(appointedWorker).toMatchObject({ status: 'applied' });
+    expect(appointedWorker.result).toMatchObject(nodeA);
+    const appointedOcc = JSON.parse(String(db.prepare("SELECT value_json FROM current_rows WHERE domain='occupancy.current' AND id=?")
+      .get((appointedWorker.result!.role as { roleId: string }).roleId)!.value_json));
+    expect(appointedOcc).toMatchObject({ ...nodeA, accountRef: accNodeRef, model: 'm-node' });
+
     // World mail sent to node-appointed editor wakes in 'world' scope (office workspace), with no node credentials
     expect(execute(writer, {
       protocolMajor: 1, commandId: 'world-mail', method: 'conversation.send', target: world,
@@ -195,6 +312,18 @@ it('supports no-arg seat reads, rejects invalid scopes without writes, handles w
     writer.commit({ protocolMajor: 1, method: 'test.seed', commandId: 'seed-a', target: world, params: {} }, caller, tx => {
       const reg = registerAccount(tx, { execution: source, driverId: 'codex', configRef: 'c1', authMode: 'apiKey' });
       tx.apply(reg.changes);
+      const table = {
+        vendor: 'codex', currency: 'USD', version: 'v1', sourceRef: 'src', effectiveFromMs: 0, tokensPerUnit: 1_000_000,
+        models: [{ model: 'm1', rates: { input: 45, output: 0, cacheRead: 0, cacheCreation: 0 } }],
+      };
+      const tRef = priceTableRef(table);
+      const cRef = priceCatalog('codex', 'USD');
+      tx.apply({
+        rows: [
+          { ref: tRef, expectedVersion: 0, next: { version: 1, value: table } },
+          { ref: cRef, expectedVersion: 0, next: { version: 1, value: { tableIds: [tRef.id] } } },
+        ],
+      });
       tx.apply(assignOccupant(tx, editor, {
         execution: source, ...nodeA, accountRef: reg.result.accountRef, accountConfigVersion: '1',
         accountWindowIds: [], model: 'm1', driverVersion: '1', settingsVersion: '1', relationVersion: 1,
@@ -208,15 +337,16 @@ it('supports no-arg seat reads, rejects invalid scopes without writes, handles w
     }, caller, assign['assignments.dispatch']);
     expect(dispatched.status).toBe('applied');
     const assignmentId = (dispatched.result!.assignment as { assignmentId: string }).assignmentId;
+    const roundA = { role: editor, occupancyGeneration: 1, sessionId: 'sess-a', roundId: 'r-a', attemptId: 'att-a' };
+    let consumptionIdA = '';
     writer.commit({ protocolMajor: 1, method: 'test.tree', commandId: 'tree-a', target: world, params: {} }, caller, tx => {
       tx.apply({ rows: [{ ref: { domain: 'workspaces.worktree', id: 'wt-a' }, expectedVersion: 0, next: { version: 1, value: {
         worktreeId: 'wt-a', assignmentId, worker: editor, state: 'active', version: 1, baseCommit: '1'.repeat(40),
         holder: world, repository: { workspace: rootA, volumeId: 'v', fileId: 'f' }, checkout: { workspace: rootA, volumeId: 'v', fileId: 'f2' },
       } } }] });
       const regAcc = String((tx.readRow({ domain: 'occupancy.current', id: editor.roleId })!.value as { accountRef: string }).accountRef);
-      const round = { role: editor, occupancyGeneration: 1, sessionId: 'sess-a', roundId: 'r-a', attemptId: 'att-a' };
       const binding = {
-        round, ...nodeA, relationVersion: 1, execution: source, accountRef: regAcc, accountConfigVersion: '1',
+        round: roundA, ...nodeA, relationVersion: 1, execution: source, accountRef: regAcc, accountConfigVersion: '1',
         accountWindowIds: [], model: 'm1', driverVersion: '1', settingsVersion: '1', ruleVersion: 0, grantVersion: 0,
       };
       const res = budget.reserve(tx, {
@@ -224,15 +354,9 @@ it('supports no-arg seat reads, rejects invalid scopes without writes, handles w
         basis: { kind: 'estimated', sourceRef: 'e', observedAtMs: 1 },
       });
       expect(res.admitted).toBe(true);
+      consumptionIdA = res.permit.consumptionId;
       tx.apply(res.changes);
       tx.apply(budget.consumePermit(tx, res.permit));
-      tx.apply(budget.settle(tx, res.permit.consumptionId, {
-        kind: 'driver.terminal', state: 'completed', sourceRef: 'term-a',
-        header: { protocolMajor: 1, sender: source, receiver: source, engineLaunchId: 'e', connectionGeneration: 1, requestId: 'q1' },
-        target: { round, vendorSessionId: 'v1', vendorConnectionGeneration: 1 },
-        reading: { consumptionId: res.permit.consumptionId, sourceId: 'term-a', model: 'm1', tokens: { input: 10 },
-          basis: { kind: 'reported', sourceRef: 'term-a', observedAtMs: 2 } },
-      }));
       return { status: 'applied', commandId: 'tree-a', commitSequence: tx.commitSequence, result: {} };
     });
 
@@ -245,17 +369,26 @@ it('supports no-arg seat reads, rejects invalid scopes without writes, handles w
     // Physically clear conversation envelopes for that assignment (simulate mail deletion)
     db.prepare("DELETE FROM current_rows WHERE domain IN ('conversations.message', 'conversations.delivery')").run();
 
-    // Late usage correction and read on cleared assignment still settle to frozen nodeA + world (not world-only!)
+    // Settlement AND late usage correction after mail deletion & cross-node move still post non-zero deltas to frozen nodeA + world, never nodeB
     writer.commit({ protocolMajor: 1, method: 'test.afterClear', commandId: 'clear-chk', target: world, params: {} }, caller, tx => {
+      tx.apply(budget.settle(tx, consumptionIdA, {
+        kind: 'driver.terminal', state: 'completed', sourceRef: 'term-a',
+        header: { protocolMajor: 1, sender: source, receiver: source, engineLaunchId: 'e', connectionGeneration: 1, requestId: 'q1' },
+        target: { round: roundA, vendorSessionId: 'v1', vendorConnectionGeneration: 1 },
+        reading: { consumptionId: consumptionIdA, sourceId: 'term-a', model: 'm1', tokens: { input: 1_000_000, output: 0 },
+          basis: { kind: 'reported', sourceRef: 'term-a', observedAtMs: 2 } },
+      }));
+      expect(readLedger(tx, { kind: 'node', scopeId: 'nodeA', currency: 'USD' }).value).toMatchObject({ used: 45, reserved: 0, correction: 0 });
+      expect(readLedger(tx, { kind: 'world', scopeId: world.worldId, currency: 'USD' }).value).toMatchObject({ used: 45, reserved: 0, correction: 0 });
       tx.apply(budget.correct(tx, {
-        consumptionId: String((tx.readRow({ domain: 'budget.reservation', id: 'int-a' })!.value as { permit: { consumptionId: string } }).permit.consumptionId),
-        sourceId: 'late-amend', model: 'm1', tokens: { input: 20 }, basis: { kind: 'reported', sourceRef: 'late-amend', observedAtMs: 9 },
+        consumptionId: consumptionIdA, sourceId: 'term-a', model: 'm1', tokens: { input: 2_000_000, output: 0 },
+        basis: { kind: 'reported', sourceRef: 'late-amend', observedAtMs: 9 },
       }));
       const nodeVal = readLedger(tx, { kind: 'node', scopeId: 'nodeA', currency: 'USD' }).value;
       const worldVal = readLedger(tx, { kind: 'world', scopeId: world.worldId, currency: 'USD' }).value;
-      expect(nodeVal.used).toBe(30);
-      expect(nodeVal.correction).toBe(0);
-      expect(worldVal.used).toBe(30);
+      expect(nodeVal).toMatchObject({ used: 90, reserved: 0, correction: 45 });
+      expect(worldVal).toMatchObject({ used: 90, reserved: 0, correction: 45 });
+      expect(tx.readRow({ domain: 'budget.ledger', id: ledgerId({ kind: 'node', scopeId: 'nodeB', currency: 'USD' }) })).toBeUndefined();
       const order = JSON.parse(String(db.prepare("SELECT value_json FROM current_rows WHERE domain='assignments.assignment' AND id=?").get(assignmentId)!.value_json));
       expect(order).toMatchObject({ ...nodeA, workspace: rootA });
       const wt = JSON.parse(String(db.prepare("SELECT value_json FROM current_rows WHERE domain='workspaces.worktree' AND id='wt-a'").get()!.value_json));
@@ -264,12 +397,42 @@ it('supports no-arg seat reads, rejects invalid scopes without writes, handles w
       return { status: 'applied', commandId: 'clear-chk', commitSequence: tx.commitSequence, result: {} };
     });
 
-    void readBudget;
-    void watermark;
-    void workViews;
-    void accountHandlers;
+    // Archiving nodeA still preserves nodeA historical budget readings through worldReaders()['budget.read']
+    expect(execute(writer, {
+      protocolMajor: 1, commandId: 'arch-a', method: 'organization.archive', target: world, expectedVersion: 2,
+      params: { subject: { kind: 'node', id: 'nodeA' } },
+    }, caller, mail('organization.archive')).status).toBe('applied');
+    const readers = worldReaders({}, { localOwner: () => true }, { finalReader: () => { throw new Error('unused'); } });
+    const params = { scope: 'node', worldId: world.worldId, scopeId: 'nodeA' };
+    const ctx = {
+      caller,
+      signal: new AbortController().signal,
+      world: () => ({
+        changed: new AbortController().signal,
+        read: async () => {
+          const domains = [...accountingReadDomains(params), 'organization.world', 'organization.business'];
+          const rows = db.prepare(`SELECT domain, id, version, value_json FROM current_rows WHERE domain IN (${domains.map(() => '?').join(',')})`)
+            .all(...domains).map(r => ({
+              ref: { domain: String(r.domain), id: String(r.id) },
+              row: { version: Number(r.version), value: JSON.parse(String(r.value_json)) },
+            }));
+          return { watermark: watermark(db), rows };
+        },
+      }),
+    };
+    let budgetRead: Record<string, unknown> | undefined;
+    for await (const page of readers['budget.read']!({
+      protocolMajor: 1, commandId: randomUUID(), method: 'budget.read', target: world, params,
+    }, ctx)) {
+      budgetRead = page;
+    }
+    expect(budgetRead).toMatchObject({
+      world: { used: 90, reserved: 0, correction: 45 },
+      node: { scope: { kind: 'node', scopeId: 'nodeA', currency: 'USD' }, used: 90, reserved: 0, correction: 45 },
+    });
   } finally {
     db.close();
+    rmSync(cfgDir, { recursive: true, force: true });
   }
 });
 
@@ -317,8 +480,6 @@ it('keeps non-empty old v17 DB bytes unchanged, validates fresh empty path, and 
     }
 
     // Legacy owner challenge targets & signatures are rejected across both JS & review layers.
-    const { publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
-    const control = { address: source, controlId: 'ctrl', publicKey };
     const cfg = JSON.stringify({ address: source, mode: 'world', kind: 'test' });
     for (const [op, targetId, params, binding] of [
       ['approvals.approve', 'card', { approvalId: 'card', actionId: 'act', bindingDigest: createHash('sha256').update('{}').digest('hex') }, canonicalJson({ actionId: 'act', execution: source, mailbox: { role: { ...world, roleId: 'ed' }, conversationId: 'c', messageId: 'm' }, originalAction: { round: { role: { ...world, roleId: 'ed' }, occupancyGeneration: 1, sessionId: 's', roundId: 'r', attemptId: 'a' }, holder: source, sourceId: 'x', commandId: 'y', causeId: 'z', settingsVersion: '1', originalRef: 'o' }, businessId: 'legacy' })],
@@ -334,11 +495,6 @@ it('keeps non-empty old v17 DB bytes unchanged, validates fresh empty path, and 
         request: { operation: op, targetId, targetVersion: 0, operationDigest: dHash } };
       expect(() => reviewOperation(cfg, 'ctrl', JSON.stringify(challenge), finalDetails, dHash, binding, bHash)).toThrow();
     }
-    void ownerAuthorization;
-    void issueOwnerChallenge;
-    void ledgerId;
-    void execute;
-    void sign;
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

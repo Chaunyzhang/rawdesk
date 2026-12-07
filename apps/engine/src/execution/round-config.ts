@@ -53,7 +53,7 @@ export function assignmentSettings(options: Start, world: WorldAddress, db?: Dat
   return (tx, worker, deviceId, request, creator) => {
     const root = options.endpoint.instanceRoot;
     const role = creator?.role ?? worker.initiatorRole;
-    const scope = creator && readExecutionScope(world.worldId, creator);
+    const scope = readExecutionScope(world.worldId, creator ?? worker);
     const params = request?.params;
     const qualified = params && 'instanceId' in params ? params : undefined;
     // Remote placement resolves its Agent on the execution device. Reading a

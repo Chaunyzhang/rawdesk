@@ -30,12 +30,13 @@ const { openWorldDatabase, worldSchemaVersion } = engineRequire('@rawdesk/sqlite
 const { worldTransactions } = engineRequire('@rawdesk/sqlite-store/writer') as {
   worldTransactions: (db: DatabaseSync, world: unknown) => unknown;
 };
-const { engineAt, listenLocal, socketDirectory } = engineRequire('@rawdesk/device-transport/local') as {
+const { engineAt, listenLocal, localInstanceRoot, socketDirectory } = engineRequire('@rawdesk/device-transport/local') as {
   engineAt: (endpoint: { instanceId: string; instanceRoot: string }, launch: string) => {
     command: (req: unknown) => Promise<unknown>;
     query: (req: unknown) => Promise<unknown>;
   };
   listenLocal: (endpoint: { instanceId: string; instanceRoot: string }, role: string, fn: () => AsyncIterable<unknown>) => Promise<{ close: () => Promise<void> }>;
+  localInstanceRoot: (home: string, instanceId: string) => string;
   socketDirectory: (endpoint: { instanceId: string; instanceRoot: string }) => string;
 };
 const { mailHandlers } = engineRequire(join(repoRoot, 'apps/engine/target/src/runtime/mail-routes.js')) as {
@@ -57,20 +58,37 @@ const { reviewOperation } = engineRequire(join(repoRoot, 'packages/system-integr
   reviewOperation: (config: string, controlId: string, raw: string, details: string, dHash: string, binding: string, bHash: string) => { expiry: number; prompt: string };
 };
 
-const macLayoutDir = (home: string, id: string) => join(home, 'Library/Application Support/RawDesk/instances', id);
+function childEnv(home: string): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home, TMPDIR: tmpdir(), TEMP: tmpdir(), TMP: tmpdir() };
+  delete env.LOCALAPPDATA;
+  delete env.XDG_DATA_HOME;
+  delete env.RAWDESK_INSTANCE_ROOT;
+  delete env.RAWDESK_INSTANCE_ID;
+  delete env.RAWDESK_INSTANCE;
+  return env;
+}
+
+function cleanInstanceRoot(home: string, id: string): string {
+  const savedLocal = process.env.LOCALAPPDATA;
+  const savedXdg = process.env.XDG_DATA_HOME;
+  delete process.env.LOCALAPPDATA;
+  delete process.env.XDG_DATA_HOME;
+  try {
+    return localInstanceRoot(home, id);
+  } finally {
+    if (savedLocal !== undefined) process.env.LOCALAPPDATA = savedLocal;
+    if (savedXdg !== undefined) process.env.XDG_DATA_HOME = savedXdg;
+  }
+}
+
 const worldDbPath = (root: string, worldId: string) => join(root, `worlds/world-${encodeURIComponent(worldId)}/world.sqlite`);
 const digest = (s: string | Buffer) => createHash('sha256').update(s).digest('hex');
 
 function runCli(args: string[], home: string): Promise<{ code: number; stdout: string; stderr: string }> {
-  const env: NodeJS.ProcessEnv = { ...process.env, HOME: home };
-  delete env.RAWDESK_INSTANCE_ROOT;
-  delete env.RAWDESK_INSTANCE_ID;
-  delete env.RAWDESK_INSTANCE;
-  delete env.XDG_DATA_HOME;
   return new Promise(resolve => {
     execFile(process.execPath, [join(repoRoot, 'apps/cli/target/src/main.js'), ...args], {
       cwd: home,
-      env,
+      env: childEnv(home),
       timeout: 10_000,
     }, (error, stdout, stderr) => {
       resolve({ code: error ? (typeof error.code === 'number' ? error.code : 1) : 0, stdout, stderr });
@@ -81,7 +99,7 @@ function runCli(args: string[], home: string): Promise<{ code: number; stdout: s
 it('handles real CLI --node/world/no-arg queries against a live engine, refuses v17 DB startup untouched, and passes native owner review smoke', async () => {
   const home = mkdtempSync(join(tmpdir(), 'rd-s3-g05-slice-'));
   const instanceId = 'g05-cli-test';
-  const root = macLayoutDir(home, instanceId);
+  const root = cleanInstanceRoot(home, instanceId);
   const instance = { deviceId: 'mac', instanceId };
   const endpoint = { instanceId, instanceRoot: root };
   const workspace = { ownerDeviceId: instance.deviceId, rootId: 'office', relativePath: '.' };
@@ -110,7 +128,7 @@ it('handles real CLI --node/world/no-arg queries against a live engine, refuses 
     const launch = randomUUID();
     child = fork(join(repoRoot, 'apps/engine/target/src/main.js'), ['--instance=' + instanceId], {
       cwd: root, execArgv: [], stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
-      env: { HOME: home, PATH: process.env.PATH, TMPDIR: tmpdir(), TEMP: tmpdir(), TMP: tmpdir() },
+      env: childEnv(home),
     });
     exited = once(child, 'exit');
     const ready = Promise.race([
@@ -144,6 +162,14 @@ it('handles real CLI --node/world/no-arg queries against a live engine, refuses 
 
     const cliConflicting = await runCli(['budget', 'read', '--instance', instanceId, '--node', alphaId, '--scope', 'world'], home);
     expect(cliConflicting.code).not.toBe(0);
+    for (const badArgs of [
+      ['budget', 'read', '--instance', instanceId, '--node', ''],
+      ['budget', 'read', '--instance', instanceId, '--node', alphaId, '--scope', 'business'],
+      ['budget', 'read', '--instance', instanceId, '--scope', 'node'],
+    ]) {
+      const bad = await runCli(badArgs, home);
+      expect(bad.code).not.toBe(0);
+    }
   } finally {
     await supervisorListener?.close();
     if (child && child.exitCode === null && child.signalCode === null) child.kill();
@@ -153,7 +179,7 @@ it('handles real CLI --node/world/no-arg queries against a live engine, refuses 
 
   // Real engine rejects non-empty old v17 database without altering its bytes.
   const v17Id = 'g05-v17-engine';
-  const v17Root = macLayoutDir(home, v17Id);
+  const v17Root = cleanInstanceRoot(home, v17Id);
   const v17Endpoint = { instanceId: v17Id, instanceRoot: v17Root };
   const v17World = { deviceId: 'mac', instanceId: v17Id, worldId: 'v17-w' };
   const v17Path = worldDbPath(v17Root, v17World.worldId);
@@ -166,7 +192,7 @@ it('handles real CLI --node/world/no-arg queries against a live engine, refuses 
   const v17Launch = randomUUID();
   const v17Child = fork(join(repoRoot, 'apps/engine/target/src/main.js'), ['--instance=' + v17Id], {
     cwd: v17Root, execArgv: [], stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
-    env: { HOME: home, PATH: process.env.PATH, TMPDIR: tmpdir(), TEMP: tmpdir(), TMP: tmpdir() },
+    env: childEnv(home),
   });
   let v17Stderr = '';
   v17Child.stderr?.on('data', chunk => { v17Stderr += String(chunk); });
@@ -200,7 +226,6 @@ it('handles real CLI --node/world/no-arg queries against a live engine, refuses 
   // Real native owner client + reviewOperation smoke test
   const prompts: string[] = [];
   const kp = generateKeyPairSync('ec', { namedCurve: 'P-256' });
-  const derKey = kp.privateKey.export({ type: 'pkcs8', format: 'der' });
   const jwk = kp.publicKey.export({ format: 'jwk' });
   const uncompressed = Buffer.concat([Buffer.from([4]), Buffer.from(jwk.x!, 'base64url'), Buffer.from(jwk.y!, 'base64url')]);
   const sysKeys = createSystemKeys({
@@ -227,7 +252,6 @@ it('handles real CLI --node/world/no-arg queries against a live engine, refuses 
   const signed = await client.confirm(challenge, details);
   expect(verify('sha256', ownerChallengeBytes(challenge as never), kp.publicKey, Buffer.from(signed.signature, 'base64'))).toBe(true);
   expect(prompts.at(-1)).toContain(alphaId);
-  void derKey;
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

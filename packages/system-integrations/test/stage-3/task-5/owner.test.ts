@@ -258,8 +258,11 @@ it.each(['approvals.approve', 'approvals.reject'] as const)('%s signs world and 
     const { scopeId: _drop, ...nodeWithoutId } = nodeAction;
     for (const binding of [
       { ...baseAction, businessId: 'news' },
+      { ...worldAction, businessId: 'news' },
       { ...baseAction, scope: 'business', worldId: world.worldId },
       { ...worldAction, scopeId: 'news' },
+      { ...worldAction, originalAction: { ...worldAction.originalAction, businessId: 'news' } },
+      { ...worldAction, originalAction: { ...worldAction.originalAction, scopeId: 'extra' } },
       nodeWithoutId,
     ]) {
       await expect(decide(binding)).rejects.toThrow('INVALID_ARGUMENT');
@@ -267,17 +270,22 @@ it.each(['approvals.approve', 'approvals.reject'] as const)('%s signs world and 
     for (const binding of [
       { ...worldAction, mailbox: { ...worldAction.mailbox, role: foreign } },
       { ...worldAction, originalAction: { ...worldAction.originalAction, round: { ...round, role: foreign } } },
+      { ...worldAction, originalAction: { ...worldAction.originalAction, worldId: foreign.worldId } },
       { ...worldAction, worldId: foreign.worldId },
     ]) {
       await expect(decide(binding)).rejects.toThrow('OWNER_DIGEST_MISMATCH');
     }
     for (const binding of [
       { ...baseAction, businessId: 'news' },
+      { ...worldAction, businessId: 'news' },
       { ...baseAction, scope: 'business', worldId: world.worldId },
       { ...worldAction, scopeId: 'news' },
       nodeWithoutId,
       { ...worldAction, mailbox: { ...worldAction.mailbox, role: foreign } },
       { ...worldAction, originalAction: { ...worldAction.originalAction, round: { ...round, role: foreign } } },
+      { ...worldAction, originalAction: { ...worldAction.originalAction, businessId: 'news' } },
+      { ...worldAction, originalAction: { ...worldAction.originalAction, worldId: foreign.worldId } },
+      { ...worldAction, originalAction: { ...worldAction.originalAction, scopeId: 'extra' } },
       { ...worldAction, worldId: foreign.worldId },
     ]) {
       const encoded = canonicalJson(binding);
@@ -314,5 +322,31 @@ it.each(settings)('signs $operation for $target and shows its effect', async ({ 
     const request = worldRequest(record.controlId, operation, target, params);
     expect((await client.confirm(request.challenge, request.details)).challenge).toEqual(request.challenge);
     for (const part of [operation === 'budget.setLimit' ? '世界「studio」的预算设置' : operation, ...shown]) expect(f.vault.prompts.at(-1)).toContain(part);
+  } finally { f.close(); }
+});
+
+it('rejects standalone privacy.setGrant challenges with legacy businessId, bad scope/worldId, or mismatched targetId', async () => {
+  const f = fixture('linux');
+  try {
+    const { client, record } = await f.enroll(local, f.root);
+    const before = f.vault.prompts.length;
+    const credTarget = 'privacy.grant:node:studio:news:second:test:editor-ref';
+    const worldTarget = 'privacy.grant:world:studio:second:test:editor-ref';
+    const browserTarget = 'privacy.browserIdentityGrant:["node","studio","news","second","test","editor-ref"]';
+    for (const [targetId, badGrant, clientCode] of [
+      [credTarget, { ...grant, businessId: 'news' }, 'INVALID_ARGUMENT'],
+      [credTarget, { scope: 'node', worldId: 'studio', execution: local.address, credentialRef: 'editor-ref', granted: true }, 'INVALID_ARGUMENT'],
+      [worldTarget, { scope: 'world', worldId: 'studio', scopeId: 'extra', execution: local.address, credentialRef: 'editor-ref', granted: true }, 'INVALID_ARGUMENT'],
+      [credTarget, { ...grant, worldId: 'another-world' }, 'OWNER_DIGEST_MISMATCH'],
+      [browserTarget, { ...grant, resourceKind: 'credential' }, 'OWNER_DIGEST_MISMATCH'],
+      [credTarget, { ...grant, resourceKind: 'browserIdentity' }, 'OWNER_DIGEST_MISMATCH'],
+      ['privacy.grant:node:studio:other:second:test:editor-ref', grant, 'OWNER_DIGEST_MISMATCH'],
+    ] as const) {
+      const request = worldRequest(record.controlId, 'privacy.setGrant', targetId, { grant: badGrant });
+      expect(() => reviewOperation(canonicalJson(local), record.controlId, JSON.stringify(request.challenge),
+        request.details, digest(request.details), '', digest(''))).toThrow('OWNER_DIGEST_MISMATCH');
+      await expect(client.confirm(request.challenge, request.details)).rejects.toThrow(clientCode);
+    }
+    expect(f.vault.prompts).toHaveLength(before);
   } finally { f.close(); }
 });

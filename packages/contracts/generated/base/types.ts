@@ -335,7 +335,7 @@ export type OrganizationRelation = {
 }
 
 /**
- * The organization transaction keeps the legacy business.workspace equal to preferredRoot.
+ * The organization transaction keeps the node workspace equal to preferredRoot.
  */
 export type WorkspaceRoots = {
     preferredRoot: DefaultRootClass;

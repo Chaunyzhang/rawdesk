@@ -44,7 +44,7 @@ export type ScopeKind = "world" | "node";
 export type CreateMemberParamsKind = "node" | "role";
 
 /**
- * The organization transaction keeps the legacy business.workspace equal to preferredRoot.
+ * The organization transaction keeps the node workspace equal to preferredRoot.
  */
 export type WorkspaceRoots = {
     preferredRoot: WorkspaceRef;

@@ -18,7 +18,7 @@ import { record } from '@rawdesk/owner-inbox/item';
 import { configureNotifications, notificationSettingsRef, notificationStatus, registerNotification } from '@rawdesk/owner-inbox/notifications';
 import { appendResponse, inboxItemRef, isQuestion, openQuestion } from '@rawdesk/owner-inbox/questions';
 import { mailWakeupRef, markMailPending } from '@rawdesk/wakeups/mail';
-import { workDirectory, workScope } from './assignment-commands.js';
+import { assertSelectableExecutionScope, workDirectory, workScope } from './assignment-commands.js';
 import { membershipVersionRef, type CollaborationRequest } from './collaboration-ports.js';
 import type { CommandDecision, CommandHandler } from './execute.js';
 import type { AuthenticatedCaller, DomainChanges, TransactionPort, TransactionReader } from './ports.js';
@@ -179,7 +179,7 @@ function open(tx: TransactionReader, request: Open, caller: SessionCaller, actor
   if (chat?.kind && !chat.members.some(member => memberKey(member) === memberKey(actor))) fail('ACCESS_DENIED', 'params.conversationId');
   const replyTo = checkPublication(tx, params, services);
   const session = actor.kind === 'role' ? caller.session : undefined;
-  const scope = workScope(tx, session ?? {}, target);
+  const scope = assertSelectableExecutionScope(tx, workScope(tx, session ?? {}, target));
   const directory = workDirectory(tx, scope, target);
   const item = openQuestion(params, { role: target, conversationId, messageId }, scope, { commandId, commitSequence: tx.commitSequence });
   if (tx.readRow(inboxItemRef(item.itemId))) fail('WRITE_CONFLICT', 'params.itemId');

@@ -2,11 +2,10 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { BroadcastChannel } from 'node:worker_threads';
-import { workScope } from '@rawdesk/command-runtime/assignment-commands';
 import type { AuthenticatedCaller, WriteTransaction, TransactionPort } from '@rawdesk/command-runtime/ports';
 import type { sessionCaller } from '@rawdesk/command-runtime/session-caller';
 import type { ManagedAction } from '@rawdesk/contracts/approval';
-import type { WorldAddress, Message, RoleAddress } from '@rawdesk/contracts/base';
+import { readExecutionScope, type WorldAddress, type Message, type RoleAddress } from '@rawdesk/contracts/base';
 import { sameWorld } from '@rawdesk/contracts/devices';
 import type { CollectionPosition } from '@rawdesk/contracts/original';
 import type { RoundAttempt } from '@rawdesk/contracts/round';
@@ -79,7 +78,7 @@ export function startCollection({ finalReader, closeFinalReaders }: FinalReaders
             ? { ...world, roleId: mail.sender.subjectId } : localRecipient);
           if (role) {
             const session = (caller as ReturnType<typeof sessionCaller>).session;
-            const scope = workScope(tx, mail.scope ? mail : session ?? {}, localRecipient ?? role);
+            const scope = readExecutionScope(world.worldId, mail);
             const attemptId = session && tx.readRow({ domain: 'occupancy.current', id: session.role.roleId })?.value.attemptId;
             const attempt = typeof attemptId === 'string' && tx.readRow(attemptRef(attemptId))?.value as RoundAttempt | undefined;
             const own = attempt && !attempt.terminalSourceId && isDeepStrictEqual(attempt.tree, session.tree) &&

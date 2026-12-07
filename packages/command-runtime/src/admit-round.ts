@@ -52,11 +52,13 @@ export function createBudgetPort(readState: ReadBudgetAccountState = committedAc
           ...(quote.pricingVersion && { pricingVersion: quote.pricingVersion }),
           ...(quote.pricedModel && { pricedModel: quote.pricedModel }) };
       }
-      const installed = estimate.nodeBudget === undefined && binding.scope === 'node'
-        ? readInstalledPresets(tx) : [];
+      const installed = binding.scope === 'node' ? readInstalledPresets(tx) : [];
       if (installed.length > 0 && binding.scope === 'node') {
         const caps = typeof binding.scopeId === 'string' ? readNodeScopeCapabilities(tx, binding.scopeId) : undefined;
-        estimate = { ...estimate, nodeBudget: caps?.canCarryBudget ?? false };
+        if (!caps?.canCarryExecutionScope) {
+          throw Object.assign(new Error('binding.scopeId'), { code: 'INVALID_ARGUMENT', retry: 'correctInput', location: 'binding.scopeId' });
+        }
+        estimate = { ...estimate, nodeBudget: caps.canCarryBudget };
       }
       const vendor = registration?.driverId ?? table?.vendor;
       const decision = reserve(tx, estimate, { ...(vendor && { vendor }), ...(registration && { authMode: registration.authMode }),

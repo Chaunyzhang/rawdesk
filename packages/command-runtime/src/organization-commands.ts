@@ -17,8 +17,10 @@ import {
   assertBuiltinRawIntact,
   assertInstalledPresetsPreserved,
   BUILTIN_RAW_ROLE_ID,
+  canNodeCarryExecutionScope,
   isBuiltinRawSubject,
   readInstalledPresets,
+  readNodeScopeCapabilities,
   readPresetProvenance,
   stampCreatedMember,
   toContractProvenance,
@@ -269,6 +271,20 @@ function changeObject(tx: WriteReader, request: Mutation, caller: OrganizationCa
     }
     const invalid = validateOrganizationValues(tx, subject, state.values);
     if (invalid) return failure(commandId, 'INVALID_ARGUMENT', (restored ? 'params.restoreVersion.' : 'params.changes.') + invalid);
+    if (state.values.executionScope?.scope === 'node' && state.values.executionScope.scopeId !== undefined) {
+      const installed = readInstalledPresets(tx);
+      if (installed.length > 0) {
+        const scopeId = state.values.executionScope.scopeId;
+        const selfNode = subject.kind === 'node' && subject.id === scopeId;
+        const provenance = selfNode ? readPresetProvenance(tx, subject) : undefined;
+        const allowed = provenance?.kind === 'node' && !(state.archived && !restored && request.params.changes?.executionScope)
+          ? canNodeCarryExecutionScope(installed, provenance.presetId, provenance.nodeKind)
+          : readNodeScopeCapabilities(tx, scopeId)?.canCarryExecutionScope === true;
+        if (!allowed) {
+          return failure(commandId, 'INVALID_ARGUMENT', (restored ? 'params.restoreVersion.' : 'params.changes.') + 'executionScope.scopeId');
+        }
+      }
+    }
   } else {
     const settings = restored ? restored.settings : request.params.settings;
     if (settings) {

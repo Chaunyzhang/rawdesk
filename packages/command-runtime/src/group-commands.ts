@@ -12,7 +12,7 @@ import { markMailPending, mailWakeupRef } from '@rawdesk/wakeups/mail';
 import { fileBlindReply, membershipVersionRef, revealDeliveryRef, revealRecipients, type CollaborationRequest } from './collaboration-ports.js';
 import type { CommandHandler } from './execute.js';
 import type { AuthenticatedCaller, DomainChanges, TransactionReader } from './ports.js';
-import { workDirectory, workScope } from './assignment-commands.js';
+import { assertSelectableExecutionScope, workDirectory, workScope } from './assignment-commands.js';
 import type { SessionToken } from '@rawdesk/contracts/work';
 
 interface GroupServices {
@@ -65,12 +65,14 @@ function setMembership(tx: TransactionReader, request: CollaborationRequest<'con
 
 function publicMail(tx: TransactionReader, caller: AuthenticatedCaller, commandId: string,
   membership: MembershipSnapshot, sender: MessageAuthor, params: Pick<Message,
-    'groupId' | 'relationId' | 'messageId' | 'body' | 'recipients' | 'mentions' | 'causeKind' | 'causeId'>, now: () => number, causeRecordId?: string) {
+    'groupId' | 'relationId' | 'messageId' | 'body' | 'recipients' | 'mentions' | 'causeKind' | 'causeId'>,
+  now: () => number, causeRecordId?: string, checkSelectable = true) {
   const callerSession = (caller as AuthenticatedCaller & { session?: SessionToken }).session;
   const session = callerSession && memberKey(asMember(callerSession.role)) === memberKey(sender) ? callerSession : undefined;
   const role = sender.kind === 'role' ? { ...tx.world, roleId: sender.subjectId } : params.recipients[0];
   if (!role) throw Object.assign(new Error('No role can own this mail'), { code: 'INVALID_ARGUMENT', location: 'params.conversationId' });
-  const scope = workScope(tx, session ?? {}, role);
+  const rawScope = workScope(tx, session ?? {}, role);
+  const scope = checkSelectable ? assertSelectableExecutionScope(tx, rawScope) : rawScope;
   const { workspace, roots } = workDirectory(tx, scope, role);
   const sent = sendMessage({ protocolMajor: 1, method: 'conversation.send', commandId, target: tx.world,
     params: { ...params, ...scope, workspace, conversationId: membership.conversationId } }, {
@@ -127,7 +129,7 @@ function sendGroup(tx: TransactionReader, request: CollaborationRequest<'convers
     const result = { conversationId: params.conversationId, replyId: params.replyId, deliveries: recorded };
     if (!pending.length) return { status: 'applied' as const, result, changes: {} };
     const mail = publicMail(tx, caller, commandId, membership, reply.author,
-      { messageId: params.messageId, body: reply.body, recipients: pending }, now);
+      { messageId: params.messageId, body: reply.body, recipients: pending }, now, undefined, false);
     for (const role of pending) {
       const value: RevealDelivery = { conversationId: params.conversationId, replyId: params.replyId, memberVersion: params.memberVersion,
         receipt: { commandId, commitSequence: tx.commitSequence }, mail: { conversationId: params.conversationId, messageId: params.messageId, role } };

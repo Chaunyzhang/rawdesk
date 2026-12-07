@@ -55,15 +55,43 @@ export function reviewOperation(config: string, controlId: string, raw: string, 
   } else if (operation === 'approvals.approve' || operation === 'approvals.reject') {
     if (!binding || bindingHash !== params.bindingDigest || params.approvalId !== targetId) reject('OWNER_DIGEST_MISMATCH');
     const action = JSON.parse(binding);
+    const original = action.originalAction;
     if (action.actionId !== params.actionId || !world || action.mailbox?.role?.worldId !== challenge.world.worldId ||
-        action.originalAction?.round?.role?.worldId !== challenge.world.worldId ||
+        original?.round?.role?.worldId !== challenge.world.worldId ||
+        'businessId' in action ||
+        original?.businessId !== undefined ||
         (action.scope !== 'world' && action.scope !== 'node') ||
         action.worldId !== challenge.world.worldId ||
-        (action.scope === 'world' ? 'scopeId' in action : typeof action.scopeId !== 'string' || !action.scopeId.length))
+        (action.scope === 'world' ? 'scopeId' in action : typeof action.scopeId !== 'string' || !action.scopeId.length) ||
+        !original || typeof original !== 'object' || Array.isArray(original) ||
+        (original.scope !== 'world' && original.scope !== 'node') ||
+        original.worldId !== challenge.world.worldId ||
+        (original.scope === 'world' ? 'scopeId' in original : typeof original.scopeId !== 'string' || !original.scopeId.length))
       reject('OWNER_DIGEST_MISMATCH');
     effect = JSON.stringify(action.operation) + '\n' + JSON.stringify(action.target);
     if (operation === 'approvals.reject') effect += '\n驳回原因 ' + JSON.stringify(params.reason);
-  } else if (operation === 'privacy.setGrant' || operation === 'approvals.setRules') {
+  } else if (operation === 'privacy.setGrant') {
+    if (!('world' in challenge)) return reject('INSTANCE_MISMATCH');
+    const grant = params?.grant;
+    if (!grant || typeof grant !== 'object' || Array.isArray(grant) || grant.businessId !== undefined ||
+        (grant.scope !== 'world' && grant.scope !== 'node') ||
+        grant.worldId !== challenge.world.worldId ||
+        (grant.scope === 'world' ? 'scopeId' in grant : typeof grant.scopeId !== 'string' || !grant.scopeId.length) ||
+        !isAddress(grant.execution, false) ||
+        typeof grant.credentialRef !== 'string' || !grant.credentialRef.length ||
+        typeof grant.granted !== 'boolean' ||
+        (grant.resourceKind !== undefined && grant.resourceKind !== 'credential' && grant.resourceKind !== 'browserIdentity'))
+      reject('OWNER_DIGEST_MISMATCH');
+    const domain = grant.resourceKind === 'browserIdentity' ? 'privacy.browserIdentityGrant' : 'privacy.grant';
+    const expectedTargetId = domain + ':' + (grant.resourceKind === 'browserIdentity'
+      ? JSON.stringify([grant.scope, grant.worldId, grant.scope === 'node' ? grant.scopeId : null,
+          grant.execution.deviceId, grant.execution.instanceId, grant.credentialRef])
+      : (grant.scope === 'node'
+          ? [grant.scope, grant.worldId, grant.scopeId, grant.execution.deviceId, grant.execution.instanceId, grant.credentialRef]
+          : [grant.scope, grant.worldId, grant.execution.deviceId, grant.execution.instanceId, grant.credentialRef]).join(':'));
+    if (targetId !== expectedTargetId) reject('OWNER_DIGEST_MISMATCH');
+    effect = JSON.stringify(params);
+  } else if (operation === 'approvals.setRules') {
     effect = JSON.stringify(params);
   } else { return reject('INVALID_ARGUMENT'); }
   if (effect.includes('\0')) reject('INVALID_ARGUMENT');

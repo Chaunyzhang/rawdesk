@@ -18,6 +18,13 @@ const { createBudgetPort } = engineRequire('@rawdesk/command-runtime/admit-round
 const { execute } = engineRequire('@rawdesk/command-runtime/execute') as {
   execute: (writer: unknown, command: unknown, caller: unknown, handler: unknown) => { status: string; result?: Record<string, unknown>; error?: Record<string, unknown> };
 };
+const { admitWorkRound, assignmentHandlers } = engineRequire('@rawdesk/command-runtime/assignment-commands') as {
+  admitWorkRound: (tx: unknown, budget: unknown, target: unknown, input: unknown) => unknown;
+  assignmentHandlers: (services: unknown) => Record<string, unknown>;
+};
+const { accountHandlers } = engineRequire('@rawdesk/command-runtime/account-commands') as {
+  accountHandlers: (ports: unknown) => Record<string, unknown>;
+};
 const { organizationHandlers } = engineRequire('@rawdesk/command-runtime/organization-commands') as {
   organizationHandlers: (preset: unknown) => Record<string, unknown>;
 };
@@ -25,13 +32,11 @@ const { executeSetGrant, issueOwnerChallenge } = engineRequire('@rawdesk/command
   issueOwnerChallenge: (writer: unknown, command: unknown, caller: unknown, control: unknown, now?: () => number) => { status: string; result?: Record<string, unknown> };
   executeSetGrant: (writer: unknown, command: unknown, caller: unknown, control: unknown, now?: () => number) => { status: string; result?: Record<string, unknown>; error?: Record<string, unknown> };
 };
-const { accountingLimitChanges, executeAccountingLimit } = engineRequire('@rawdesk/command-runtime/pricing-ports') as {
-  accountingLimitChanges: unknown;
+const { executeAccountingLimit } = engineRequire('@rawdesk/command-runtime/pricing-ports') as {
   executeAccountingLimit: (writer: unknown, command: unknown, caller: unknown, control: unknown, budget: unknown, units: unknown) => { status: string; result?: Record<string, unknown>; error?: Record<string, unknown> };
 };
-const { ledgerId, readBudget, readLedger } = engineRequire('@rawdesk/budget/limits') as {
+const { ledgerId, readLedger } = engineRequire('@rawdesk/budget/limits') as {
   ledgerId: (scope: Record<string, unknown>) => string;
-  readBudget: (world: unknown, currency: string, params: Record<string, unknown>, snapshot: { watermark: number; rows: unknown[] }) => Record<string, unknown>;
   readLedger: (tx: unknown, scope: Record<string, unknown>) => { value: Record<string, unknown> };
 };
 const { assignOccupant } = engineRequire('@rawdesk/occupancy/attempt') as {
@@ -52,12 +57,11 @@ const { grantRef, grantTargetId } = engineRequire('@rawdesk/privacy/grant') as {
   grantRef: (scope: Record<string, unknown>) => { domain: string; id: string };
   grantTargetId: (scope: Record<string, unknown>) => string;
 };
-const { openWorldDatabase, watermark } = engineRequire('@rawdesk/sqlite-store/world-db') as {
+const { openWorldDatabase } = engineRequire('@rawdesk/sqlite-store/world-db') as {
   openWorldDatabase: (opts: { path: string; world: unknown }) => {
     prepare: (sql: string) => { all: (...args: unknown[]) => Array<Record<string, unknown>>; get: (...args: unknown[]) => Record<string, unknown> | undefined };
     close: () => void;
   };
-  watermark: (db: unknown) => number;
 };
 const { worldTransactions } = engineRequire('@rawdesk/sqlite-store/writer') as {
   worldTransactions: (db: unknown, world: unknown) => {
@@ -66,6 +70,12 @@ const { worldTransactions } = engineRequire('@rawdesk/sqlite-store/writer') as {
 };
 const { canCarryScopeCredentials } = engineRequire(join(repoRoot, 'apps/engine/target/src/execution/peer-grants.js')) as {
   canCarryScopeCredentials: (tx: unknown, scope: Record<string, unknown>) => boolean;
+};
+const { mailHandlers } = engineRequire(join(repoRoot, 'apps/engine/target/src/runtime/mail-routes.js')) as {
+  mailHandlers: (presets: string, world: unknown) => (method: string) => unknown;
+};
+const { triggerHandlers } = engineRequire(join(repoRoot, 'apps/engine/target/src/execution/triggers.js')) as {
+  triggerHandlers: (now: () => number) => Record<string, unknown>;
 };
 
 function walkTsFiles(dir: string, out: string[] = []): string[] {
@@ -146,14 +156,6 @@ it.each([
   const orgHandlers = organizationHandlers(preset);
   const units = () => ({ worldCurrency: 'USD', creditsCurrency: 'CREDIT' });
   const budget = createBudgetPort();
-  const signProof = (method: string, params: Record<string, unknown>, targetId: string, expectedVersion: number) => {
-    const ch = issueOwnerChallenge(writer, {
-      protocolMajor: 1, commandId: randomUUID(), method: 'owner.challenge', target: actualWorld,
-      params: { operation: method, targetId, targetVersion: expectedVersion,
-        operationDigest: createHash('sha256').update(canonicalJson({ method, target: actualWorld, expectedVersion, params })).digest('hex') },
-    }, caller, control, Date.now).result!;
-    return { challenge: ch, signature: sign('sha256', Buffer.from(canonicalJson(ch)), privateKey).toString('base64') };
-  };
 
   try {
     expect(execute(writer, createWorldCmd, caller, orgHandlers['organization.create']).status).toBe('applied');
@@ -259,7 +261,7 @@ it.each([
       expect(db.prepare("SELECT value_json FROM current_rows WHERE domain='budget.limit' AND id=?").get(ledgerId(nodeLimit.scope))).toBeUndefined();
     }
 
-    // 4. Round admission charges ONLY applicable ledger buckets.
+    // 4. Round admission charges ONLY applicable ledger buckets (and neither refuses all non-selectable node usage).
     if (ctx.budget || ctx.cred) {
       writer.commit({ protocolMajor: 1, method: 'test.round', commandId: 'r-1', target: actualWorld, params: {} }, caller, tx => {
         const reg = registerAccount(tx, { execution: source, driverId: 'codex', configRef: 'c1', authMode: 'apiKey' });
@@ -297,11 +299,103 @@ it.each([
         else expect(nodeLedgerRow).toBeUndefined();
         return { status: 'applied', commandId: 'r-1', commitSequence: tx.commitSequence, result: {} };
       });
+    } else {
+      const rWorld = { ...actualWorld, roleId: 'r-world' };
+      expect(execute(writer, {
+        protocolMajor: 1, commandId: 'create-r-world', method: 'organization.create', target: actualWorld, expectedVersion: 0,
+        params: { kind: 'role', id: rWorld.roleId, displayName: 'WorldRole', executionScope: { scope: 'world', worldId: actualWorldId } },
+      }, caller, orgHandlers['organization.create']).status).toBe('applied');
+      const accPort = accountHandlers({});
+      const registeredAcc = execute(writer, {
+        protocolMajor: 1, commandId: 'reg-acc', method: 'occupancy.registerAccount', target: actualWorld,
+        params: { execution: source, driverId: 'codex', configRef: 'c1', authMode: 'apiKey' },
+      }, caller, accPort['occupancy.registerAccount']);
+      expect(registeredAcc.status).toBe('applied');
+      const accountRef = String(registeredAcc.result!.accountRef);
+
+      const assign = assignmentHandlers({
+        settingsFor: () => ({ execution: source, accountRef, accountConfigVersion: '1', accountWindowIds: [],
+          model: 'm1', driverVersion: '1', settingsVersion: '1', relationVersion: 1, grantVersion: 0, ruleVersion: 0 }),
+        sessions: { revoke: () => ({ rows: [] }) },
+        artifacts: { registered: () => [] },
+      });
+      const mail = mailHandlers(join(repoRoot, 'presets'), actualWorld);
+      const triggers = triggerHandlers(() => 1_000);
+      const counts = () => db.prepare(`SELECT domain, count(*) AS n FROM current_rows
+        WHERE domain IN ('budget.reservation','budget.ledger','occupancy.current','occupancy.accountBinding',
+          'conversations.message','assignments.assignment','wakeups.schedule','wakeups.source','wakeups.loop')
+        GROUP BY domain ORDER BY domain`).all();
+      const baseline = counts();
+
+      expect(execute(writer, {
+        protocolMajor: 1, commandId: 'upd-role-u1', method: 'organization.update', target: actualWorld, expectedVersion: 1,
+        params: { subject: { kind: 'role', id: rWorld.roleId }, changes: { executionScope: nodeScope } },
+      }, caller, orgHandlers['organization.update'])).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.changes.executionScope.scopeId' } });
+      expect(execute(writer, {
+        protocolMajor: 1, commandId: 'upd-node-u1', method: 'organization.update', target: actualWorld, expectedVersion: 1,
+        params: { subject: { kind: 'node', id: 'u1' }, changes: { executionScope: nodeScope } },
+      }, caller, orgHandlers['organization.update'])).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.changes.executionScope.scopeId' } });
+
+      expect(execute(writer, {
+        protocolMajor: 1, commandId: 'bind-u1', method: 'occupancy.bindAccount', target: rWorld, expectedVersion: 0,
+        params: { scope: nodeScope, occupancyGeneration: 0, mode: 'carry', selection: { accountRef, driverId: 'codex', model: 'm1' } },
+      }, caller, accPort['occupancy.bindAccount'])).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.scope.scopeId' } });
+
+      expect(execute(writer, {
+        protocolMajor: 1, commandId: 'send-u1', method: 'conversation.send', target: actualWorld,
+        params: { ...nodeScope, conversationId: 'owner/' + rWorld.roleId, messageId: 'm-u1', body: 'hi', recipients: [rWorld], workspace },
+      }, caller, mail('conversation.send'))).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.scope.scopeId' } });
+      expect(execute(writer, {
+        protocolMajor: 1, commandId: 'disp-u1', method: 'assignments.dispatch', target: rWorld,
+        params: { ...nodeScope, offeredTo: rWorld, conversationId: 'd-u1', messageId: 'md-u1', body: 'do', workspace },
+      }, caller, assign['assignments.dispatch'])).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.scope.scopeId' } });
+
+      expect(execute(writer, {
+        protocolMajor: 1, commandId: 'sch-u1', method: 'wakeups.schedule', target: rWorld, expectedVersion: 0,
+        params: { ruleId: 'rule-u1', localTime: '09:00', timeZone: 'UTC', missed: 'skip', overlap: 'later', gap: 'skip', prompt: 'go', scope: nodeScope },
+      }, caller, triggers['wakeups.schedule'])).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.scope.scopeId' } });
+      expect(execute(writer, {
+        protocolMajor: 1, commandId: 'src-u1', method: 'wakeups.subscribeSource', target: rWorld, expectedVersion: 0,
+        params: { sourceId: 'src-u1', executable: 'echo', argv: ['hi'], credentialRefs: [], workspace, scope: nodeScope },
+      }, caller, triggers['wakeups.subscribeSource'])).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.scope.scopeId' } });
+      expect(execute(writer, {
+        protocolMajor: 1, commandId: 'loop-u1', method: 'wakeups.setLoop', target: rWorld, expectedVersion: 0,
+        params: { loopId: 'loop-u1', active: true, scope: nodeScope },
+      }, caller, triggers['wakeups.setLoop'])).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.scope.scopeId' } });
+
+      const round = { role: rWorld, occupancyGeneration: 1, sessionId: 's1', roundId: 'rd1', attemptId: 'att1' };
+      const binding = {
+        round, ...nodeScope, relationVersion: 1, execution: source, accountRef,
+        accountConfigVersion: '1', accountWindowIds: [], model: 'm1', driverVersion: '1', settingsVersion: '1',
+        ruleVersion: 0, grantVersion: 0,
+      };
+      expect(() => writer.commit({ protocolMajor: 1, method: 'test.res', commandId: 'res-u1', target: actualWorld, params: {} }, caller, tx => {
+        tx.apply(assignOccupant(tx, rWorld, {
+          execution: source, ...nodeScope, accountRef, accountConfigVersion: '1',
+          accountWindowIds: [], model: 'm1', driverVersion: '1', settingsVersion: '1', relationVersion: 1,
+          grantVersion: 0, ruleVersion: 0, sessionId: 's1',
+        }, 0));
+        budget.reserve(tx, {
+          binding, intentId: 'int-u1', currency: 'USD', estimatedMicros: 50, windows: [],
+          basis: { kind: 'estimated', sourceRef: 'est', observedAtMs: 5 },
+        });
+        return { status: 'applied', commandId: 'res-u1', commitSequence: tx.commitSequence, result: {} };
+      })).toThrow('binding.scopeId');
+      expect(() => writer.commit({ protocolMajor: 1, method: 'test.admit', commandId: 'admit-u1', target: actualWorld, params: {} }, caller, tx => {
+        tx.apply(assignOccupant(tx, rWorld, {
+          execution: source, ...nodeScope, accountRef, accountConfigVersion: '1',
+          accountWindowIds: [], model: 'm1', driverVersion: '1', settingsVersion: '1', relationVersion: 1,
+          grantVersion: 0, ruleVersion: 0, sessionId: 's1',
+        }, 0));
+        admitWorkRound(tx, budget, round, {
+          intentId: 'int-admit-u1', currency: 'USD', estimatedMicros: 50, windows: [],
+          basis: { kind: 'estimated', sourceRef: 'est', observedAtMs: 5 },
+        });
+        return { status: 'applied', commandId: 'admit-u1', commitSequence: tx.commitSequence, result: {} };
+      })).toThrow('binding.scopeId');
+      expect(counts()).toEqual(baseline);
+      expect(db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain IN ('budget.reservation','budget.ledger')").get()?.n).toBe(0);
     }
-    void accountingLimitChanges;
-    void readBudget;
-    void watermark;
-    void signProof;
   } finally {
     db.close();
   }

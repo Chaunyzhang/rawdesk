@@ -257,7 +257,7 @@ export type TokenUsage = {
 
 /**
  * One posting per consumption, ledger and source. A correction is a signed delta. All
- * applicable token-priced ledgers (business, world and accountMoney) share the original
+ * applicable token-priced ledgers (node, world and accountMoney) share the original
  * consumption ID.
  */
 export type BudgetPosting = {
@@ -301,7 +301,7 @@ export type WindowReading = {
 /**
  * previousNetMicros is the sum of all signed posting amounts for this consumption ID in
  * this ledger. The signed price correction equals recalculatedMicros minus
- * previousNetMicros. Each price version applies once to each applicable business, world or
+ * previousNetMicros. Each price version applies once to each applicable node, world or
  * accountMoney ledger. Account credits track official balance changes and subscription
  * windows track basis points.
  */

@@ -920,8 +920,8 @@ pub enum UpdateSourceParamsKind {
     Source,
 }
 
-/// The target role owns this local command in the named world and workspace. Only business
-/// grants can be requested. Credentials are references.
+/// The target role owns this local command in the named scope and workspace. Only grants
+/// valid for that scope can be requested. Credentials are references.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceDefinition {

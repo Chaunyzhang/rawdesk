@@ -372,10 +372,8 @@ export function readOriginalAccountSnapshot(tx: TransactionReader, round: MailIn
   const binding = attempt?.binding;
   if (!intent || !binding || !equal(intent.round, round) || !equal(binding.round, round) ||
       !equal(binding.execution, intent.execution) || attempt?.tree && !equal(attempt.tree, intent.tree)) return;
-  const recordedScope = binding.scope ? binding : intent.scope ?? intent.roleInput?.scope;
-  if (!recordedScope) return;
   let scope: ExecutionScope;
-  try { scope = readExecutionScope(tx.world.worldId, recordedScope); } catch { return; }
+  try { scope = readExecutionScope(tx.world.worldId, binding); } catch { return; }
   if (intent.scope && !equal(intent.scope, scope) || intent.roleInput &&
       (!equal(intent.roleInput.scope, scope) || !equal(intent.roleInput.workspace, intent.workspace))) return;
   const contents = !intent.launchProfile && tx.readRow(accountProfileSnapshotRef(binding))?.value.contents;

@@ -209,7 +209,10 @@ function mailAssignment(tx: TransactionReader, mail: Message) {
 // Older delivery and approval letters also stored a directory, but it belonged to their source.
 export function dispatchWorkspace(tx: TransactionReader, role: RoleAddress, mail: Message, db?: DatabaseSync): WorkspaceRef | undefined {
   if (mail.causeKind === 'action') return;
-  if (mail.causeKind !== 'assignment') return mail.scope ? mail.workspace : undefined;
+  if (mail.causeKind !== 'assignment') {
+    readExecutionScope(tx.world.worldId, mail);
+    return mail.workspace;
+  }
   const assignment = mailAssignment(tx, mail);
   if (!assignment) return;
   if (assignment.origin.messageId === mail.messageId) {
@@ -230,14 +233,9 @@ export function dispatchWorkspace(tx: TransactionReader, role: RoleAddress, mail
   return rework ? assignment.workspace : undefined;
 }
 
-export function mailScope(tx: TransactionReader, role: RoleAddress, mail: Message, legacy?: ExecutionScope) {
+export function mailScope(tx: TransactionReader, _role: RoleAddress, mail: Message): ExecutionScope {
   const source = mailAssignment(tx, mail) ?? mail;
-  if (source.scope) return readExecutionScope(tx.world.worldId, source);
-  const context = tx.readRow({ domain: 'execution.mailContext', id: mail.messageId })?.value as Message | undefined;
-  if (context && context.scope) return readExecutionScope(tx.world.worldId, context);
-  if (legacy) return legacy;
-  const current = tx.readRow({ domain: 'occupancy.current', id: role.roleId })?.value as RoundAttempt['binding'] | undefined;
-  return current && current.scope ? readExecutionScope(tx.world.worldId, current) : workScope(tx, {}, role);
+  return readExecutionScope(tx.world.worldId, source);
 }
 
 function seatWorkspace(db: DatabaseSync, tx: TransactionReader, role: RoleAddress, scope: ExecutionScope): WorkspaceRef {

@@ -17,6 +17,7 @@ import { closeOccupant, dispatchRef, dispatchStatus, executionScope, occupancyOf
 import { archiveWorker, canReceiveOffer, hasRole, roleScope, spawnWorker } from '@rawdesk/organization/workers';
 import { mailWakeupRef, markMailPending } from '@rawdesk/wakeups/mail';
 import { groupFields, organizationObject, roleAssignmentRelations, validateGroupSelection } from '@rawdesk/organization/relations';
+import { readInstalledPresets, readNodeScopeCapabilities } from '@rawdesk/organization/world-preset';
 import { appointCreatedRole, organizationReadPort } from './organization-commands.js';
 import { admitRound } from './admit-round.js';
 import { recordedAssignmentAction, type CollaborationRequest } from './collaboration-ports.js';
@@ -64,6 +65,15 @@ export function workScope(tx: TransactionReader, fields: OwnerFields & { busines
   }
   try { return readExecutionScope(worldId, fields); }
   catch { throw invalid('params.scope'); }
+}
+
+export function assertSelectableExecutionScope(tx: TransactionReader, owner: ExecutionScope, location = 'params.scope.scopeId') {
+  if (owner.scope !== 'node') return owner;
+  const installed = readInstalledPresets(tx);
+  if (installed.length > 0 && !readNodeScopeCapabilities(tx, owner.scopeId)?.canCarryExecutionScope) {
+    throw invalid(location);
+  }
+  return owner;
 }
 
 export function workDirectory(tx: TransactionReader, owner: ExecutionScope, role?: RoleAddress, selected?: WorkspaceRef) {
@@ -128,7 +138,9 @@ function workerPort(services: AssignmentServices) {
   return {
     spawn(tx, request, caller?: AuthenticatedCaller & { session?: SessionToken }) {
       const initiatorRole = request.target;
-      const scope = roleScope(tx, initiatorRole, executionScope(tx, initiatorRole));
+      const sessionScope = caller?.session && isDeepStrictEqual(caller.session.role, initiatorRole)
+        ? readExecutionScope(tx.world.worldId, caller.session) : undefined;
+      const scope = roleScope(tx, initiatorRole, sessionScope);
       const spawnAuthor = caller ? author(tx, caller) : undefined;
       const worker = spawnWorker(tx, initiatorRole, request.params, scope, {
         commandId: request.commandId,
@@ -194,7 +206,7 @@ function hasOwnership(fields: OwnerFields & { businessId?: unknown }) {
 }
 
 function dispatchOwnership(tx: TransactionReader, target: RoleAddress, fields: OwnerFields) {
-  const owner = workScope(tx, fields, target);
+  const owner = assertSelectableExecutionScope(tx, workScope(tx, fields, target));
   return { owner, ownership: owner };
 }
 
@@ -423,7 +435,7 @@ export function peerSendHandler(services: PeerMailServices): CommandHandler {
     const { route } = pairedRoute(tx, services, destination);
     const role = caller.principal === 'role' ? { ...tx.world, roleId: caller.subjectId } : undefined;
     if (role) requireRole(tx, caller, role);
-    const owner = workScope(tx, hasOwnership(message) ? message : sessionOwnerFields(caller), role);
+    const owner = assertSelectableExecutionScope(tx, workScope(tx, hasOwnership(message) ? message : sessionOwnerFields(caller), role));
     const directory = workDirectory(tx, owner, role, message.workspace);
     validateGroupSelection(tx, owner, message, (message.mentions ?? []).filter(r => sameWorld(tx.world, r)));
     const letter = peerLetter(tx, wire.commandId, author(tx, caller), { ...message, ...owner }, directory, { address: route.target });

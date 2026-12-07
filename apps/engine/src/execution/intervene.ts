@@ -147,7 +147,7 @@ export function takeInterventionMail(db: DatabaseSync, tx: WriteTransaction, rou
     const queued = queuedDelivery(mail, round.role);
     const selected = dispatchWorkspace(tx, round.role, mail, db);
     if (mode === 'nextRound' || (selected && !isDeepStrictEqual(selected, intent?.workspace)) ||
-        !isDeepStrictEqual(mailScope(tx, round.role, mail, owner), owner) || !matchesMailGroup(tx, round.role, owner, mail, intent?.roleInput)) {
+        !isDeepStrictEqual(mailScope(tx, round.role, mail), owner) || !matchesMailGroup(tx, round.role, owner, mail, intent?.roleInput)) {
       tx.apply(recordDelivery(tx, { ...queued, state: 'nextRound' }));
     } else {
       tx.apply(recordDelivery(tx, { ...queued, round, state: 'dispatching' }));

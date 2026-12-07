@@ -341,8 +341,8 @@ export type SettingsReceipt = {
 }
 
 /**
- * Original handler for business, world and subscription window rules. The accounting
- * handler also checks the established unit of account money and credits.
+ * Original handler for node, world and subscription window rules. The accounting handler
+ * also checks the established unit of account money and credits.
  */
 export type SetLimitParams = {
     limit: BudgetLimit;
