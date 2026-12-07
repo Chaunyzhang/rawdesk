@@ -67,6 +67,7 @@ export function pendingWaitRelease<S extends HostSession | undefined>(tx: Transa
   const wait = tx.readRow({ domain: 'wakeups.finishRound', id });
   const seat = tx.readRow({ domain: 'occupancy.current', id: round.role.roleId })?.value;
   if (!wait || wait.value.disposition || !isDeepStrictEqual(wait.value.round, round) ||
+      tx.readRow({ domain: 'occupancy.placement', id: round.role.roleId })?.value.sessionBoundaryId ||
       seat?.attemptId !== id || seat.sessionId !== round.sessionId || seat.occupancyGeneration !== round.occupancyGeneration ||
       !isDeepStrictEqual(tx.readRow({ domain: 'execution.vendorRound', id })?.value, target) ||
       !isDeepStrictEqual(tx.readRow({ domain: 'execution.hostSession', id })?.value, session)) return;

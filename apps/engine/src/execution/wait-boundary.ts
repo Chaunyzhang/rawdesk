@@ -48,7 +48,6 @@ export async function releaseWaitRounds(db: DatabaseSync, commit: Commit, ports:
     const id = String(row.id), ref = { domain: 'wakeups.finishRound', id };
     const original = commit('wakeups.waitBoundary', tx => {
       const target = tx.readRow({ domain: 'execution.vendorRound', id })?.value as VendorRoundRef | undefined;
-      if (target && tx.readRow({ domain: 'occupancy.placement', id: target.round.role.roleId })?.value.sessionBoundaryId) return;
       const session = tx.readRow({ domain: 'execution.hostSession', id })?.value as HostSession | undefined;
       if (target && safeWakeBoundary(db, tx, target.round)) {
         // An old driver can finish a wait but supplies no recoverable native handle.

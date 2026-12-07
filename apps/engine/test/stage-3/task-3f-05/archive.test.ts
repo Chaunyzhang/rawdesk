@@ -1,5 +1,7 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { originalId } from '@rawdesk/memory/originals';
+import { startCollection } from '../../../src/runtime/final-collection.js';
+import type { FinalReaders } from '../../../src/runtime/final-reader.js';
 import { watermark } from '@rawdesk/sqlite-store/world-db';
 import { put } from '../../../src/execution/wake.js';
 import { applyFinalCollection, consumeFinal, readFinalChanges, readFinalPosition, resolveFinalChange } from '../../../src/memory/consume-final.js';
@@ -64,4 +66,56 @@ it('a technical failure reading one original leaves the durable collection posit
     await expect(run).rejects.toBe(failed);
     expect(readFinalPosition(f.db)).toEqual(previous);
   } finally { stop.abort(); f.db.close(); }
+});
+
+it.each(['recover', 'close'] as const)('startCollection can %s after an in-flight read fails without another commit', async outcome => {
+  const f = fixture();
+  const options = { instance: host, launch: 'engine', endpoint: { instanceRoot: '', instanceId: host.instanceId },
+    buildId: 'build', previous: [], presets: '', build: { buildId: 'build', artifactDigest: '1'.repeat(64) } };
+  const scope = business('a');
+  const unexpected = (): never => { throw Error('Unexpected original source'); };
+  const evidence = { mail: mailEvidence(f.db, world.worldId), round: unexpected, approval: unexpected, owner: unexpected, event: () => [] };
+  const interrupt = Promise.withResolvers<void>();
+  let resolves = 0;
+  const readers: FinalReaders = { worldReader: unexpected, async closeFinalReaders() { return []; }, finalReader: () => ({
+    async close() {}, async request(query) {
+      if (query.kind === 'position') return readFinalPosition(f.db);
+      if (query.kind === 'changes') return readFinalChanges(f.db, query.after);
+      if (query.kind !== 'resolve') throw Error('Unexpected archive query');
+      if (query.change.sourceId === 'original-letter' && ++resolves === 1) {
+        await interrupt.promise;
+        throw Error('SQLITE_BUSY');
+      }
+      return resolveFinalChange(f.db, query.change, evidence);
+    },
+  }) };
+  const closed = vi.spyOn(readers, 'closeFinalReaders');
+  const collection = startCollection(readers, options, world, f.db, f.writer);
+  vi.useFakeTimers();
+  try {
+    const receipt = f.post(scope, 'original-letter', repo, editor);
+    if ('error' in receipt) throw receipt.error;
+    const sequence = receipt.commitSequence;
+    f.write(tx => put(tx, { domain: 'execution.mailContext', id: 'original-letter' }, { ...scope, role: editor, occurredAtMs: 100 }));
+    collection.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(resolves).toBe(1);
+    interrupt.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(readFinalPosition(f.db)).toEqual({ throughSequence: 0 });
+    if (outcome === 'recover') {
+      await vi.advanceTimersToNextTimerAsync();
+      expect(readFinalPosition(f.db)).toEqual({ throughSequence: sequence });
+      const key = { domain: 'memory.original', id: originalId({ holder: host, sourceId: 'original-letter' }) };
+      expect(f.write(tx => tx.readRow(key)?.value.body)).toBe('original-letter');
+      expect(resolves).toBe(2);
+    }
+    await collection.close();
+    expect(closed).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    interrupt.resolve();
+    if (!closed.mock.calls.length) await collection.close();
+    vi.useRealTimers(); f.db.close();
+  }
 });

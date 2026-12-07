@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { execute } from '@rawdesk/command-runtime/execute';
 import { waitHandlers } from '@rawdesk/command-runtime/wait-commands';
+import { put } from '../../../src/execution/wake.js';
 import { waitServices } from '../../../src/execution/world-commands.js';
 import { releaseWaitRounds } from '../../../src/execution/wait-boundary.js';
 import { worldCommit } from '../../../src/runtime/writer-commands.js';
@@ -74,4 +75,21 @@ it('K195d a late release cannot forget the retained tree after the owner’s nex
     expect(f.row('occupancy.current', editor.roleId)?.attemptId).toBe(replacement.round.attemptId);
     expect(forget).not.toHaveBeenCalled();
   } finally { held.resolve(); await old; }
+});
+
+it('K195d a version handoff registered during a release keeps control of the tree', async () => {
+  const f = terminalWait();
+  const ref = { domain: 'wakeups.finishRound', id: f.round.attemptId };
+  const original = f.write(tx => tx.readRow(ref));
+  const forget = vi.fn();
+  const release = vi.fn(async () => {
+    const placement = { domain: 'occupancy.placement', id: editor.roleId };
+    f.write(tx => put(tx, placement, { ...tx.readRow(placement)?.value, sessionBoundaryId: 'handoff' }));
+    return { disposition: 'released' as const, sourceRef: 'wait-release', resume: {
+      vendorSessionId: f.target.vendorSessionId, generation: f.target.vendorConnectionGeneration + 1, sourceTree: f.session.tree } };
+  });
+  await releaseWaitRounds(f.db, worldCommit(f.writer, world, owner), { active: () => true, release, forget });
+  expect(release).toHaveBeenCalledOnce();
+  expect(f.write(tx => tx.readRow(ref))).toEqual(original);
+  expect(forget).not.toHaveBeenCalled();
 });

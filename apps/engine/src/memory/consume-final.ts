@@ -153,9 +153,7 @@ export function originalPort(graph: OriginalPort['graph']): OriginalPort {
   return { append: appendOriginal, advance: advanceCollection, graph };
 }
 
-export type CollectionWrite = { after: number; sequence: number } & (
-  { entries: FinalEntry[]; gapSourceId?: string } | { gapSourceId: string; entries?: never }
-);
+export type CollectionWrite = { after: number; sequence: number; entries: FinalEntry[]; gapSourceId?: string };
 
 // Called inside a separate transaction on the world's existing writer. Throwing
 // rolls back the whole batch; an earlier source commit never participates.
@@ -185,7 +183,7 @@ export function applyFinalCollection(tx: WriteTransaction, batch: CollectionWrit
       put({ rows: changes.rows.filter(row => row.ref.domain === 'memory.original') });
     } else put(changes);
   }
-  for (const item of batch.entries ?? []) append(item, true);
+  for (const item of batch.entries) append(item, true);
   for (const item of linked) append(item, false);
   if (gapSourceId !== undefined) {
     if (current.gapSequence !== undefined && current.gapSequence < batch.sequence) return current;
@@ -245,8 +243,8 @@ export interface FinalEvidence {
 export function resolveFinalChange(db: DatabaseSync, change: FinalChange, evidence: FinalEvidence): readonly FinalEntry[] {
   try { return readFinalChange(db, change, evidence); }
   catch (error) {
-    if (!sourceMissing(error, change) && !(error instanceof SyntaxError)) throw error;
-    throw new Error(error instanceof Error ? error.message : 'Missing final source',
+    if (!(error instanceof Error) || !(error instanceof SyntaxError || missingSourceEvidence(error, change.sourceId))) throw error;
+    throw new Error(error.message,
       { cause: { kind: 'missingFinalSource', sourceId: change.sourceId } });
   }
 }
@@ -300,12 +298,8 @@ export interface FinalConsumer {
   write(batch: CollectionWrite): Promise<CollectionPosition>;
 }
 
-function sourceMissing(error: unknown, change: FinalChange) {
-  if (!(error instanceof Error)) return false;
-  const cause = error.cause as { kind?: string; sourceId?: string } | undefined;
-  if (cause?.kind === 'missingFinalSource') return cause.sourceId === change.sourceId;
-  // Old read workers report source validation without a structured cause.
-  const message = error.message, id = change.sourceId;
+function missingSourceEvidence(error: Error, id: string) {
+  const message = error.message;
   return message === 'Missing committed mail: ' + id || message === 'Missing original mail time: ' + id ||
     message === 'Missing original mail role: ' + id || message === 'Missing approval for action ' + id ||
     message === 'Missing assignment for rework message ' + id || message === 'Missing committed message' ||
@@ -331,7 +325,8 @@ export async function consumeFinal(host: FinalConsumer & { readonly sourceChange
       for (const change of group) {
         try { entries.push(...await host.resolve(change)); }
         catch (error) {
-          if (!sourceMissing(error, change)) throw error;
+          const cause = error instanceof Error ? error.cause as { kind?: string; sourceId?: string } | undefined : undefined;
+          if (cause?.kind !== 'missingFinalSource' || cause.sourceId !== change.sourceId) throw error;
           gapSourceId ??= change.sourceId;
         }
       }

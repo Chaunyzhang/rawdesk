@@ -1,5 +1,6 @@
 import { BroadcastChannel } from 'node:worker_threads';
 import { expect, it } from 'vitest';
+import { markUnconfirmed } from '../../../src/execution/dispatch.js';
 import { roundWriterActions } from '../../../src/execution/reconnect-actions.js';
 import { worldCommit } from '../../../src/runtime/writer-commands.js';
 import { owner, world } from '../../stage-2/task-4/fixture.js';
@@ -30,4 +31,20 @@ it('K056 K300c a delayed host exit leaves an explicitly abandoned original settl
     expect(read('budget.reservation', permit.intentId)).toEqual(reserve);
     expect(read('owner-inbox.item', noticeId)).toEqual(notice);
   } finally { committed.close(); }
+});
+
+it('K300c the original dispatch disconnect after abandonment leaves the round and its notice settled', () => {
+  const f = running();
+  const disconnected = () => f.write(tx => markUnconfirmed(tx, { attemptId: f.round.attemptId, reason: 'Dispatch socket closed' }));
+  disconnected();
+  expect(f.check(f.frame.permit.intentId, 'abandon')).toMatchObject({ result: { state: 'abandoned' } });
+  const original = () => f.write(tx => [
+    tx.readRow({ domain: 'occupancy.attempt', id: f.round.attemptId }),
+    tx.readRow({ domain: 'budget.reservation', id: f.frame.permit.intentId }),
+    tx.readRow({ domain: 'owner-inbox.item', id: JSON.stringify(['execution.invalidReport', f.round.attemptId]) }),
+  ]);
+  const settled = original();
+  expect(settled.map(row => row?.value.state ?? row?.value.status)).toEqual(['terminated', 'settled', 'resolved']);
+  disconnected();
+  expect(original()).toEqual(settled);
 });

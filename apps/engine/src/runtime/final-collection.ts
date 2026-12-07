@@ -121,6 +121,7 @@ export function startCollection({ finalReader, closeFinalReaders }: FinalReaders
   const internal = (method: string) => ({ protocolMajor: 1, commandId: randomUUID(), method, target: world, params: {} });
   let finished: Promise<void> | undefined;
   let started = false;
+  let retry: NodeJS.Timeout | undefined;
   function start() {
     if (started || stopped.signal.aborted) return;
     const upgrade = internal('execution.indexMailCommands');
@@ -140,7 +141,7 @@ export function startCollection({ finalReader, closeFinalReaders }: FinalReaders
   }
   function collect() {
     if (stopped.signal.aborted) return;
-    const source = changed.signal;
+    clearTimeout(retry);
     finished = consumeFinal({
       get sourceChanged() { return changed.signal; },
       position: () => reader().request({ kind: 'position' }) as Promise<CollectionPosition>,
@@ -159,12 +160,16 @@ export function startCollection({ finalReader, closeFinalReaders }: FinalReaders
       finished = undefined;
       if (stopped.signal.aborted) return;
       console.error('Final collection', world.worldId, error);
-      // Replay from the durable position if a source committed during this scan.
-      if (source.aborted) collect();
+      // Replay from the durable position even if no more source commits arrive.
+      retry = setTimeout(collect, 1000).unref();
     });
   }
-  return { writer, drafts, start, register: (writer: WriterIdentity) => publications.postMessage({ writer }), stop: () => stopped.abort(), async close() {
+  function stop() {
     stopped.abort();
+    clearTimeout(retry);
+  }
+  return { writer, drafts, start, register: (writer: WriterIdentity) => publications.postMessage({ writer }), stop, async close() {
+    stop();
     try { await finished; } finally { publications.close(); roundCommits.close(); await closeFinalReaders(); }
   } };
 }
