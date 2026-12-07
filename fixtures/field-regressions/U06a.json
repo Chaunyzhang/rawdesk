@@ -3,9 +3,12 @@
   "source": "真实使用 · #6",
   "operation": "慢机首装，观察更新器实际启动哪些检查。",
   "observed": "慢机五次首装都被全套研发测试挡住。",
-  "status": "pendingOwner",
+  "status": "enforced",
   "owner": "F09",
-  "b": null,
+  "b": {
+    "path": "packages/system-integrations/test/stage-3/task-3f-09/field.test.ts",
+    "name": "U06a first install runs only the compatibility check"
+  },
   "assertion": "新增，正式首装计划只调用兼容自检，整仓研发测试调用数为零。",
   "d": "安装，记录更新器实际子进程参数并完成首装。",
   "f": {
@@ -13,5 +16,9 @@
     "evidence": null,
     "required": "慢机首装实际调用的自检命令和完成回执。"
   },
-  "applicableFrom": "184d375"
+  "applicableFrom": "184d375",
+  "proof": {
+    "red": "0bb12f6 的上一版调用。恢复 pnpm test，用首装命令记录器复现失败，见 Task-F09 U06a-red.log。",
+    "green": "2fa6f7f 上的 F09 交付工作树。同一具名回归通过，见 Task-F09 field-green.log。"
+  }
 }

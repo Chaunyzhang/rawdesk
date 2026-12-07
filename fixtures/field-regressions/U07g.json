@@ -5,7 +5,10 @@
   "observed": "开发桌面打包前缺少生成的界面设计变量。",
   "status": "externalProductPending",
   "owner": "F09",
-  "b": null,
+  "b": {
+    "path": "packages/system-integrations/test/stage-3/task-3f-09/field.test.ts",
+    "name": "U07g requires the generated style inputs declared by the desktop component"
+  },
   "assertion": "新增公开边界，检查产品交付的组件清单具备声明的样式输入。",
   "d": "产品，锁定产品版本完成资源生成和打包，启动后核样式。",
   "f": {
@@ -19,5 +22,9 @@
     "revision": null,
     "caseName": null,
     "result": null
+  },
+  "proof": {
+    "red": "2fa6f7f 未校验产品声明的生成资源。公开边界关闭校验后放行缺失输入，见 Task-F09 U07g-red.log。",
+    "green": "2fa6f7f 上的 F09 交付工作树。同一具名回归通过，见 Task-F09 field-green.log。"
   }
 }

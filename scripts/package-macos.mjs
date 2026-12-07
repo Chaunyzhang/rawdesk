@@ -1,20 +1,17 @@
-// Run by RawDeskUpdater in its clean checkout after pnpm build and pnpm test.
+// Run by RawDeskUpdater in its clean checkout after pnpm build.
 // All outputs are unsigned inputs in target/version. The updater owns the install.
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { FuseState, FuseV1Options, FuseVersion, flipFuses, getCurrentFuseWire } from '@electron/fuses';
 import { macOSLayout } from '@rawdesk/contracts/base';
 import { root } from './build.mjs';
 
-const version = join(root, 'target/version');
+const defaultVersion = join(root, 'target/version');
 const files = macOSLayout.versionFiles;
-const bin = join(version, files.binaries);
-const desktop = join(version, files.desktop);
+const desktopSource = 'apps/desktop';
 const owner = join(root, 'packages/system-integrations/native/macos/owner');
-// The open-source checkout has no desktop. Same test as build.mjs uses to package it.
-const withDesktop = existsSync(join(root, 'apps/desktop/src/main.ts'));
 const updater = join(root, 'packages/system-integrations/native/macos/updater');
 const run = (program, args, cwd = root) => execFileSync(program, args, { cwd, stdio: 'inherit' });
 const copy = (source, destination) => {
@@ -22,7 +19,34 @@ const copy = (source, destination) => {
   copyFileSync(source, destination);
 };
 
-function stageNativePrograms(instanceId, instanceRoot) {
+export function macDesktopInputs(checkout, output) {
+  const source = join(checkout, desktopSource);
+  if (!existsSync(join(source, 'src/main.ts'))) return;
+  return { manifest: join(source, 'package.json'), app: join(output, files.desktop) };
+}
+
+// The product build calls this after generating its declared stylesheet inputs.
+export function validateDesktopStyleInputs(componentRoot, manifest) {
+  if (!Array.isArray(manifest?.styleInputs) || !manifest.styleInputs.length)
+    throw Error('Desktop component manifest must declare styleInputs');
+  const root = realpathSync(componentRoot);
+  for (const input of manifest.styleInputs) {
+    if (typeof input !== 'string' || !input || isAbsolute(input) ||
+        input.split(/[\\/]/).some(part => !part || part === '.' || part === '..'))
+      throw Error('Invalid desktop style input: ' + input);
+    try {
+      const path = realpathSync(join(root, input));
+      if (!path.startsWith(root + sep)) throw Error('Style input leaves the component root');
+      const info = statSync(path);
+      if (!info.isFile() || info.size === 0) throw Error('Expected a nonempty style file');
+    } catch (error) {
+      throw Error('Desktop style input is unavailable: ' + input, { cause: error });
+    }
+  }
+}
+
+function stageNativePrograms(instanceId, instanceRoot, version, desktop, swift) {
+  const bin = join(version, files.binaries);
   mkdirSync(bin, { recursive: true });
   run('pnpm', ['--filter', '@rawdesk/system-integrations', 'run', 'build:owner-cli', join(bin, 'rawdesk-owner')]);
   buildMacDeviceAddon(join(bin, 'rawdesk_owner.node'));
@@ -44,16 +68,16 @@ function stageNativePrograms(instanceId, instanceRoot) {
   try {
     const swiftArgs = ['build', '--package-path', updater, '--scratch-path', join(root, 'target/swift-updater'),
       '-c', 'release', '--product', 'RawDeskUpdater', '-Xswiftc', '-DRAWDESK_EMBEDDED_INSTANCE'];
-    run('/usr/bin/swift', swiftArgs);
-    const swiftBin = execFileSync('/usr/bin/swift', [...swiftArgs, '--show-bin-path'], { encoding: 'utf8' }).trim();
+    swift(swiftArgs);
+    const swiftBin = swift([...swiftArgs, '--show-bin-path'], true).trim();
     copy(join(swiftBin, 'RawDeskUpdater'), join(version, files.updater));
   } finally {
     unlinkSync(embedded);
   }
 
-  if (!withDesktop) return;
-  const addon = buildOwnerProof(owner, join(root, 'target/electron-headers'));
-  copy(addon, join(desktop, 'Contents/Resources/native/owner-proof.node'));
+  if (!desktop) return;
+  const addon = buildOwnerProof(owner, join(root, 'target/electron-headers'), desktop.manifest);
+  copy(addon, join(desktop.app, 'Contents/Resources/native/owner-proof.node'));
 }
 
 export function buildMacDeviceAddon(destination) {
@@ -66,8 +90,8 @@ export function buildMacDeviceAddon(destination) {
     '-framework', 'CoreFoundation', '-o', destination]);
 }
 
-export function buildOwnerProof(ownerDirectory, headers) {
-  const electron = JSON.parse(readFileSync(join(root, 'apps/desktop/package.json'))).devDependencies.electron;
+export function buildOwnerProof(ownerDirectory, headers, manifest = join(root, desktopSource, 'package.json')) {
+  const electron = JSON.parse(readFileSync(manifest)).devDependencies.electron;
   run('pnpm', ['exec', 'node-gyp', 'install', '--ensure', '--target=' + electron, '--devdir=' + headers,
     '--dist-url=https://www.electronjs.org/headers']);
   // node-gyp changes to the addon directory before resolving --nodedir. Its Makefile
@@ -94,7 +118,8 @@ export async function configureDesktop(app) {
   }
 }
 
-export function stageRuntime(target) {
+export function stageRuntime(target, version = defaultVersion) {
+  const bin = join(version, files.binaries);
   // Keep package boundaries, Worker URLs, migrations and schema imports intact.
   // A production-only install makes the pnpm links point inside this version.
   for (const file of ['package.json', 'pnpm-workspace.yaml', 'pnpm-lock.yaml']) copy(join(root, file), join(version, file));
@@ -125,15 +150,18 @@ export function stageRuntime(target) {
   writeFileSync(join(version, 'runtime/compatibility.json'), JSON.stringify({ engineVersion, defaultRollbackWindow }));
 }
 
-if (import.meta.main) {
-  // Earlier installed updaters prefix the instance ID and root with their certificate fingerprint.
-  const [instanceId, instanceRoot] = process.argv.slice(2).slice(-2);
+export async function packageMac(instanceId, instanceRoot, output = defaultVersion,
+  swift = (args, capture) => execFileSync('/usr/bin/swift', args, { encoding: 'utf8', stdio: capture ? 'pipe' : 'inherit' })) {
   if (process.platform !== 'darwin' || process.versions.node.split('.')[0] !== '24' ||
       !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(instanceId ?? '') ||
       !instanceRoot || !isAbsolute(instanceRoot) || realpathSync.native(instanceRoot) !== instanceRoot) {
     throw new Error('Expected macOS Node 24, the instance ID and canonical absolute root');
   }
-  stageNativePrograms(instanceId, instanceRoot);
-  if (withDesktop) await configureDesktop(desktop);
-  stageRuntime();
+  const desktop = macDesktopInputs(root, output);
+  stageNativePrograms(instanceId, instanceRoot, output, desktop, swift);
+  if (desktop) await configureDesktop(desktop.app);
+  stageRuntime(undefined, output);
 }
+
+// Earlier installed updaters prefix the instance ID and root with their certificate fingerprint.
+if (import.meta.main) await packageMac(...process.argv.slice(2).slice(-2));

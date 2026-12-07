@@ -310,7 +310,8 @@ func publishedEnvelope(_ directory: URL) throws -> Object {
 }
 
 func publish(_ version: URL, in versions: URL, envelope: Object, installation: Installation, fingerprint: String,
-             target: PackageTarget? = nil) throws {
+             target: PackageTarget? = nil, renameVersion: (URL, URL) throws -> Void = renamePublishedVersion,
+             sealPath: (URL) throws -> Void = seal) throws {
     let verified = try verifyArtifact(version, envelope, installation: installation, fingerprint: fingerprint, target: target)
     let ref = try object(verified["build"])
     let destination = versions.appendingPathComponent(try runtimeBuildId(ref))
@@ -318,17 +319,21 @@ func publish(_ version: URL, in versions: URL, envelope: Object, installation: I
         let stored = try publishedEnvelope(destination)
         let prior = try verifyArtifact(destination, stored, installation: installation, fingerprint: fingerprint, target: target)
         try require(try same(verified, prior), "Conflicting published target package")
-        try seal(destination)
+        try sealPath(destination)
         return
     }
     try canonical(envelope).write(to: version.appendingPathComponent(manifestFile), options: .withoutOverwriting)
-    for file in try payload(version).reversed() + [version.appendingPathComponent(manifestFile)] { try seal(file) }
+    for file in try payload(version).reversed() + [version.appendingPathComponent(manifestFile)] { try sealPath(file) }
     // macOS 26.3 refuses to rename a read-only directory even among siblings
     // (EACCES), so the top directory is sealed only after it has its final name.
+    try renameVersion(version, destination)
+    try sealPath(destination)
+}
+
+func renamePublishedVersion(_ version: URL, _ destination: URL) throws {
     guard renamex_np(version.path, destination.path, UInt32(RENAME_EXCL)) == 0 else {
         throw Failure("Publish version: " + String(cString: strerror(errno)))
     }
-    try seal(destination)
 }
 
 func seal(_ file: URL) throws {
@@ -381,6 +386,11 @@ func firstInstallCompatibility(target: PackageTarget?, instanceRoot: URL, hasVer
     return ["test:compat", "--instance-root", instanceRoot.path, "--first-install"]
 }
 
+func checkPackageCompatibility(_ args: [String], target: PackageTarget?, staged: URL, checkout: URL,
+                               run: (String, [String], URL, Bool) throws -> String) throws {
+    _ = try run("pnpm", target == nil ? args + ["--candidate", staged.path] : args, checkout, false)
+}
+
 func checkFirstSource(_ manifest: Object, repository: String, commit: String, tree: String, directory: URL) throws {
     let ref = try object(manifest["build"])
     try require(try manifest["update"] == nil && string(manifest, "sourceRepository") == repository &&
@@ -389,7 +399,8 @@ func checkFirstSource(_ manifest: Object, repository: String, commit: String, tr
                 "Conflicting first version")
 }
 
-func firstTargetPackage(in candidates: [URL], target: PackageTarget, installation: Installation, fingerprint: String) throws -> Object? {
+func firstTargetPackage(in candidates: [URL], target: PackageTarget, installation: Installation, fingerprint: String,
+                        sealPath: (URL) throws -> Void = seal) throws -> Object? {
     for directory in candidates {
         let stored = try publishedEnvelope(directory)
         guard let manifest = stored["manifest"] as? Object, manifest["update"] == nil,
@@ -397,7 +408,7 @@ func firstTargetPackage(in candidates: [URL], target: PackageTarget, installatio
         let verified = try verifyArtifact(directory, stored, installation: installation, fingerprint: fingerprint, target: target)
         try checkFirstSource(verified, repository: installation.repository, commit: installation.commit,
                              tree: installation.tree, directory: directory)
-        try seal(directory)
+        try sealPath(directory)
         return ["directory": directory.path, "signed": stored]
     }
     return nil
@@ -485,7 +496,7 @@ func build(instance: Instance, program: ProgramIdentity, installation: Installat
     }
     // The candidate JS runs on the Mac's Node for the compatibility window.
     // The cross-compiled runtime itself is exercised on the target host.
-    try tools.run("pnpm", target == nil ? compat + ["--candidate", staged.path] : compat, at: checkout)
+    try checkPackageCompatibility(compat, target: target, staged: staged, checkout: checkout, run: tools.run)
     try require(try tools.run("/usr/bin/git", ["rev-parse", "HEAD"], at: checkout, capture: true) == commit &&
                 tools.run("/usr/bin/git", ["rev-parse", "HEAD^{tree}"], at: checkout, capture: true) == tree &&
                 tools.run("/usr/bin/git", ["status", "--porcelain", "--untracked-files=no"], at: checkout, capture: true).isEmpty,
@@ -550,18 +561,22 @@ func firstInstall(instance: Instance, program: ProgramIdentity, installation: In
                              tree: installation.tree, directory: builds[0])
         try discardBuildDirectory(instance.staged)
     }
+    try finishFirstSelection(envelope, root: instance.root, current: instance.current, bootstrap: instance.bootstrap)
+    return envelope
+}
+
+func finishFirstSelection(_ envelope: Object, root: URL, current: URL, bootstrap: URL) throws {
     let selected = try "versions/" + runtimeBuildId(object(object(envelope["manifest"])["build"]))
-    if symlink(selected, instance.current.path) != 0 {
-        try require(try errno == EEXIST && kind(instance.current) == .typeSymbolicLink &&
-                    resolvedPath(instance.current) == instance.root.appendingPathComponent(selected).path,
+    if symlink(selected, current.path) != 0 {
+        try require(try errno == EEXIST && kind(current) == .typeSymbolicLink &&
+                    resolvedPath(current) == root.appendingPathComponent(selected).path,
                     "First version selection failed")
     }
-    let directory = open(instance.root.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+    let directory = open(root.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
     guard directory >= 0 else { throw Failure("Open first version selection directory") }
     defer { close(directory) }
     try require(fsync(directory) == 0, "Persist first version selection")
-    try fm.removeItem(at: instance.bootstrap)
-    return envelope
+    try fm.removeItem(at: bootstrap)
 }
 
 func execute(_ args: [String]) throws -> Object {
