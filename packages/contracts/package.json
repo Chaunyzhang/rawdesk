@@ -3,7 +3,21 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "imports": {
+    "#validator-compiler": {
+      "node": "./target/src/node-validators.js",
+      "default": "./target/src/ajv.js"
+    },
+    "#validator-group/*": {
+      "node": "./target/src/node-validators.js",
+      "default": "./target/generated/*/schemas.js"
+    }
+  },
   "exports": {
+    "./session-resume": {
+      "types": "./target/src/session-resume.d.ts",
+      "default": "./target/src/session-resume.js"
+    },
     "./validation": {
       "types": "./target/src/validation.d.ts",
       "default": "./target/src/validation.js"
