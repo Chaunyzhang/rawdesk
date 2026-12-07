@@ -4,7 +4,7 @@ import type {
   BudgetPosting, LedgerScope, TokenUsage, UsageBasis, UsageReading, WindowReading,
 } from '@rawdesk/contracts/round';
 import {
-  budgetConflict, estimated, forgetWindowIntent, isPriorWindow, ledgerId, quantity, readLedger, releasePriorWindow, resetWindow, rowChange, saveLedger, updateWindowReading,
+  budgetConflict, estimated, isPriorWindow, ledgerId, quantity, readLedger, resetWindow, rowChange, saveLedger, updateWindowReading,
   type BudgetChanges, type BudgetReader,
 } from './limits.js';
 import { budgetSource, closeCreditHold, moneyHold, moneyScopes, releaseReservationHolds, reservationFor, settlementEstimate,
@@ -54,11 +54,11 @@ function accountWindows(
       readings.set(sample.windowId, sample);
     }
   }
-  for (const window of [...reservation.windows, ...reservation.retiredWindows ?? []]) {
+  for (const window of reservation.windows) {
     const sample = readings.get(window.windowId);
     if (!sample && !closingSource) continue;
     const scope = windowScope(permit.binding, window.windowId);
-    const ledger = readLedger(tx, scope, permit.intentId);
+    const ledger = readLedger(tx, scope);
     const balance = ledger.value;
     let remaining = window.remainingBps ?? window.reservedBps;
     if (isPriorWindow(balance, window.cycle, reservation.basis.observedAtMs)) {
@@ -70,9 +70,7 @@ function accountWindows(
         window.observed = true;
       }
       if (closingSource && remaining && reservation.state === 'reserved') {
-        releasePriorWindow(balance, remaining);
         window.remainingBps = 0;
-        saveLedger(changes, ledger);
       }
       continue;
     }
@@ -112,11 +110,10 @@ function accountWindows(
         posting(changes, scope, permit.consumptionId, closingSource, 'used', remaining, balance.basis);
       }
       window.remainingBps = 0;
-      forgetWindowIntent(balance, permit.intentId);
       changed = true;
     }
     if (changed) {
-      if (resetAtMs !== undefined) resetWindow(tx, changes, balance, resetAtMs, reservation);
+      if (resetAtMs !== undefined) resetWindow(balance, resetAtMs);
       saveLedger(changes, ledger, budgetSource(permit, reading?.sourceId ?? closingSource!));
     }
   }

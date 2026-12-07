@@ -1,20 +1,15 @@
-import { createHash } from 'node:crypto';
-import { readdirSync, readFileSync } from 'node:fs';
-import { findPackageJSON } from 'node:module';
-import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual as same } from 'node:util';
 import type { ManagedAction } from '@rawdesk/contracts/approval';
 import type { CommandError } from '@rawdesk/contracts/base';
-import type { Activation, DatabaseCompatibility, ExecutionState, HandoffTicket, ProxyWatermark, VersionSelection,
+import type { Activation, ExecutionState, HandoffTicket, ProxyWatermark, VersionSelection,
   WriterIdentity } from '@rawdesk/contracts/update';
 import { acquireWriter, activateWriter, currentWriter, recordPreparation, releaseWriter, startInstalledWriter, writerPhase,
   type HandoffRequest, type PreparedLaunch } from '@rawdesk/command-runtime/activation';
 import type { AuthenticatedCaller, CheckWriteAuthority, TransactionReader, WriteTransaction } from '@rawdesk/command-runtime/ports';
 import { checkPlacementWrite } from '@rawdesk/command-runtime/occupancy-commands';
-import { engineVersion } from '@rawdesk/command-runtime/update-ports';
-import { emptyWorldSchema, openWorldDatabase, verifyWorld, type WorldDatabase } from './world-db.js';
+import { emptyWorldSchema, openWorldDatabase, verifyWorld, verifyWorldSchema, worldSchemaVersion, type WorldDatabase } from './world-db.js';
 import { worldTransactions } from './writer.js';
 
 function vendorApproval(tx: TransactionReader, approvalId: unknown) {
@@ -82,15 +77,15 @@ export function checkWriterEpoch(identity: WriterIdentity): CheckWriteAuthority 
   };
 }
 
-// Opening an existing live database must not run the candidate's pending DDL.
-// First installation uses openWorldDatabase; takeover applies DDL inside acquire.
+// Opening an existing live database verifies the current schema without running DDL.
+// First installation uses openWorldDatabase.
 export function openRuntimeDatabase(options: WorldDatabase, { initializeEmpty = false } = {}) {
   const { path, world } = options;
   const db = new DatabaseSync(pathToFileURL(path).href + '?mode=rw');
   try {
     db.exec('PRAGMA busy_timeout=500');
     // SQLite can leave an empty file if the process exits during first installation.
-    // Never run the installer on a published schema; takeover owns its migrations.
+    // Never run the installer on a published schema.
     if (initializeEmpty && emptyWorldSchema(db)) {
       db.close();
       return openWorldDatabase(options);
@@ -105,49 +100,8 @@ export function openRuntimeDatabase(options: WorldDatabase, { initializeEmpty = 
   }
 }
 
-function compatibility(db: DatabaseSync): DatabaseCompatibility {
-  return { schemaVersion: Number(db.prepare('PRAGMA user_version').get()!.user_version),
-    minimumEngineVersion: Number(db.prepare('SELECT minimum_engine_version FROM world_state').get()!.minimum_engine_version) };
-}
-
-function migrationsAfter(version: number) {
-  const directory = join(dirname(findPackageJSON('./', import.meta.url)!), 'migrations');
-  const migrations = readdirSync(directory).flatMap(file => {
-    const match = /^(\d+)-.*\.sql$/.exec(file);
-    return match && Number(match[1]) > version
-      ? [{ version: Number(match[1]), sql: readFileSync(join(directory, file), 'utf8') }] : [];
-  }).sort((a, b) => a.version - b.version);
-  const digest = createHash('sha256').update(JSON.stringify(migrations)).digest('hex');
-  return { migrations, digest };
-}
-
-function applyCompatible(db: DatabaseSync, before: DatabaseCompatibility, plan: ReturnType<typeof migrationsAfter>) {
-  if (before.minimumEngineVersion > engineVersion || !same(compatibility(db), before)) {
-    throw new Error('Current database differs from the tested compatibility window');
-  }
-  for (const step of plan.migrations) {
-    db.exec(step.sql);
-    db.exec('PRAGMA user_version=' + step.version);
-  }
-  const after = compatibility(db);
-  if (after.minimumEngineVersion !== before.minimumEngineVersion) throw new Error('Migration changes the rollback window');
-  return after;
-}
-
-// Called on the disposable copy with its own writer transaction. Both paths use
-// this signed build's installed migration bytes, never SQL from a ticket.
-export function rehearseMigration(db: DatabaseSync) {
-  const before = compatibility(db);
-  const plan = migrationsAfter(before.schemaVersion);
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const after = applyCompatible(db, before, plan);
-    db.exec('COMMIT');
-    return { before, after, migrationDigest: plan.digest };
-  } catch (error) {
-    db.exec('ROLLBACK');
-    throw error;
-  }
+export function checkWorldSchema(db: DatabaseSync) {
+  return { schemaVersion: verifyWorldSchema(db) };
 }
 
 // Construct in the engine's dedicated world writer. Control calls are private
@@ -175,9 +129,8 @@ export function worldEpochWriter(db: DatabaseSync, identity: WriterIdentity) {
       change('runtime.handoff', request.updateId, identity, tx => releaseWriter(tx, identity, request, positions, Date.now(), lifetimeMs)),
     acquire(ticket: HandoffTicket) {
       return change('runtime.acquire', ticket.updateId, ticket.previousWriter, tx => acquireWriter(tx, identity, ticket, Date.now(), prepared => {
-        const plan = migrationsAfter(prepared.before.schemaVersion);
-        if (plan.digest !== prepared.migrationDigest || !same(applyCompatible(db, prepared.before, plan), prepared.after)) {
-          throw new Error('Candidate migration differs from the prepared copy');
+        if (prepared.schemaVersion !== worldSchemaVersion || verifyWorldSchema(db) !== worldSchemaVersion) {
+          throw new Error('Candidate schema differs from the prepared copy');
         }
       }));
     },

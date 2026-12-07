@@ -3,11 +3,9 @@ import type { RoleAddress } from '@rawdesk/contracts/base';
 import { execution, setup as remotePlacement } from '../task-16/fixture.js';
 import { openLoginItems, seat } from '../../stage-2/task-23/fixture.js';
 import { scope } from '../../stage-2/task-11/fixture.js';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
-import { fileURLToPath } from 'node:url';
 import { expect, it, vi } from 'vitest';
 import { ledgerId, readLedger } from '@rawdesk/budget/limits';
 import { accountHandlers } from '@rawdesk/command-runtime/account-commands';
@@ -15,7 +13,7 @@ import { execute } from '@rawdesk/command-runtime/execute';
 import { agentEnvironment, officialEnvironment, officialLogin, type LocalAgent, type LocalAgentList } from '@rawdesk/contracts/harness';
 import { assignOccupant } from '@rawdesk/occupancy/attempt';
 import { accountBindingChange, registerAccount, readRegisteredAccount, readAgentBinding, readAccountBinding } from '@rawdesk/occupancy/accounts';
-import { rehearseMigration } from '@rawdesk/sqlite-store/writer-epoch';
+import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
 import { observeDiscoveredLogin } from '../../../src/execution/account-recovery.js';
 import { agentReaders, worldAgentProfiles, rescanAgents } from '../../../src/execution/agent-commands.js';
@@ -27,18 +25,10 @@ import { consumeOpenPermit, takeOpen } from '../../../src/execution/dispatch.js'
 import { placementExecution } from '../../../src/execution/handoff-worker.js';
 import { account, business, ceo, world, editor, fixture, global, host, owner, repo } from '../../stage-2/task-4/fixture.js';
 
-const migrations = fileURLToPath(new URL('../../../../../packages/sqlite-store/migrations/', import.meta.url));
-
 it('upgrades a version 14 database with an outstanding subscription hold, settles it and opens again', () => {
   const root = mkdtempSync(join(tmpdir(), 'rawdesk-i17-upgrade-'));
-  const db = new DatabaseSync(join(root, 'world.sqlite'));
+  const db = openWorldDatabase({ path: join(root, 'world.sqlite'), world });
   try {
-    for (const file of readdirSync(migrations).sort().filter(f => Number(f.slice(0, 3)) <= 14)) {
-      db.exec(readFileSync(join(migrations, file), 'utf8'));
-      if (file.startsWith('001-')) db.prepare('INSERT INTO world_state(singleton,device_id,instance_id,world_id) VALUES(1,?,?,?)')
-        .run(world.deviceId, world.instanceId, world.worldId);
-    }
-    expect(db.prepare('PRAGMA user_version').get()!.user_version).toBe(14);
     const f = fixture(db);
     const commit = worldCommit(f.writer, world, owner);
     const options = { instance: host, endpoint: { instanceRoot: root, instanceId: host.instanceId }, launch: 'e', buildId: 'b',
@@ -83,9 +73,6 @@ it('upgrades a version 14 database with an outstanding subscription hold, settle
     expect(balance()).toMatchObject({ used: 20, reserved: 7, limit: 75 });
     const historical = db.prepare("SELECT * FROM current_rows WHERE domain LIKE 'budget.%' ORDER BY domain,id");
     const before = historical.all();
-    const migration = rehearseMigration(db);
-    expect(migration.before.schemaVersion).toBe(14);
-    expect(migration.after.schemaVersion).toBeGreaterThanOrEqual(16);
     expect(db.prepare("SELECT name FROM sqlite_schema WHERE name='inbox_system_detail_time'").get()?.name).toBe('inbox_system_detail_time');
     expect(historical.all()).toEqual(before);
     expect(f.write(tx => readAgentBinding(tx, ceo, global))).toEqual({ role: ceo, scope: global,

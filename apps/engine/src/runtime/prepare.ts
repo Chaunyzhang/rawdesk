@@ -12,7 +12,7 @@ import { engineVersion, runtimeBuildId } from '@rawdesk/command-runtime/update-p
 import { engineAt, listenLocal, localFailure } from '@rawdesk/device-transport/local';
 import { verifyBaseline } from '@rawdesk/sqlite-store/backup/verify';
 import { verifyWorld, watermark, type WorldDatabase } from '@rawdesk/sqlite-store/world-db';
-import { openRuntimeDatabase, rehearseMigration } from '@rawdesk/sqlite-store/writer-epoch';
+import { checkWorldSchema, openRuntimeDatabase } from '@rawdesk/sqlite-store/writer-epoch';
 
 type SpaceClaim = { directory: string; additionalBytes: number };
 export interface PreparationSpace {
@@ -118,7 +118,7 @@ export async function prepareCandidate(running: Pick<RuntimeStatus, 'instance' |
         await verifyBaseline(instanceRoot, world, updateId, baseline);
       }
       prepared = { previousWriter, updateId, nextBuild, nextEngineLaunchId, firstBaselineDigest: baseline.proof.manifestDigest,
-        ...rehearseMigration(isolated) };
+        ...checkWorldSchema(isolated) };
       // Commit a write only on the disposable database and read it on a fresh connection.
       sequence = watermark(isolated) + 1;
       isolated.prepare('UPDATE world_state SET commit_sequence=? WHERE singleton=1').run(sequence);

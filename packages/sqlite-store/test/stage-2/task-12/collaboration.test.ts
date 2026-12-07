@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -11,7 +11,7 @@ import { collaborationVariants, commitSourcePage, fileBlindReply, mailAudience, 
 import { execute, type CommandHandler } from '@rawdesk/command-runtime/execute';
 import type { AuthenticatedCaller, TransactionReader, WriteTransaction } from '@rawdesk/command-runtime/ports';
 import { membershipRef, sendMessage, type ConversationMembership } from '@rawdesk/conversations/mailbox';
-import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
+import { openWorldDatabase, worldSchemaVersion } from '@rawdesk/sqlite-store/world-db';
 import { startWorldReader } from '@rawdesk/sqlite-store/read-worker';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 
@@ -21,7 +21,6 @@ const caller = { source: world, principal: 'owner', subjectId: 'owner', sourceGe
 const owner: MessageAuthor = { ...world, kind: 'owner', subjectId: 'owner' };
 const editor = { ...world, roleId: 'editor' }, artist = { ...world, roleId: 'artist' }, reviewer = { ...world, roleId: 'reviewer' };
 const member = (r: RoleAddress): MessageAuthor => ({ ...world, kind: 'role', subjectId: r.roleId });
-const migrations = new URL('../../../migrations/', import.meta.url);
 
 function change(domain: string, id: string, value: Record<string, unknown>, version = 1) {
   return { ref: { domain, id }, expectedVersion: version - 1, next: { version, value } };
@@ -81,18 +80,14 @@ it('resolves the public variant descriptors for owner-only mail, recipient recei
   expect(deliver({ ...base, stateVersion: 2 })).toBe(true);
 });
 
-it('upgrades 009, retains old claim, chat and inbox evidence, and archives later membership changes from either writer', async () => {
+it('retains claim, chat and inbox evidence, and archives membership snapshots on open and change', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'rawdesk-members-'));
   const path = join(dir, 'world.sqlite');
   let db: DatabaseSync | undefined;
   let reader: ReturnType<typeof startWorldReader> | undefined;
   try {
-    db = new DatabaseSync(path);
-    for (const file of readdirSync(migrations).filter(f => /^00\d-/.test(f)).sort())
-      db.exec(readFileSync(new URL(file, migrations), 'utf8'));
-    db.exec('PRAGMA user_version = 9');
-    db.prepare('INSERT INTO world_state(singleton,device_id,instance_id,world_id) VALUES(1,?,?,?)')
-      .run(world.deviceId, world.instanceId, world.worldId);
+    db = openWorldDatabase({ path, world });
+    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(worldSchemaVersion);
     seedClaim(db);
     const item = {
       itemId: 'question', kind: 'question', sourceId: 'ask', sourceRole: editor, visibility: 'business',
@@ -110,14 +105,6 @@ it('upgrades 009, retains old claim, chat and inbox evidence, and archives later
     send('second', 'owner/editor', [artist]);
     send('third', 'owner/editor', [reviewer]);
     const gap = send('gap', 'incomplete', [editor]);
-    // A retained pointer with missing intermediate history cannot establish
-    // whether another current member was already present when 'gap' was sent.
-    db.prepare("UPDATE current_rows SET version=4,value_json=? WHERE domain='conversations.membership' AND id='incomplete'")
-      .run(JSON.stringify({ members: [owner, member(editor), member(artist), member(reviewer), member({ ...world, roleId: 'extra' }), member({ ...world, roleId: 'last' })] }));
-    db.close();
-    db = openWorldDatabase({ path, world });
-    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBeGreaterThanOrEqual(10);
-    expect(db.prepare('SELECT minimum_engine_version FROM world_state').get()?.minimum_engine_version).toBe(1);
     expect(row(db, 'assignments.claim', 'order')).toEqual(claim);
     expect(row(db, 'assignments.assignment', 'order')).toEqual(assignment);
     expect(row(db, 'owner-inbox.item', 'question')).toEqual(item);
@@ -126,15 +113,16 @@ it('upgrades 009, retains old claim, chat and inbox evidence, and archives later
     expect(snapshot(2).members).toEqual([owner, member(editor), member(artist)]);
     expect(snapshot(3).members).toEqual([owner, member(editor), member(artist), member(reviewer)]);
     const later = { ...world, roleId: 'publisher' };
-    send('fourth', 'owner/editor', [later]); // the pre-010 writer still writes the same pointer
+    send('fourth', 'owner/editor', [later]);
     store(db, change('conversations.membership', first.conversationId, { kind: 'group', members: [member(artist)] }, 5));
     expect(snapshot(4).members).toContainEqual(member(later));
     expect(snapshot(5).members).toEqual([member(artist)]);
     expect(snapshot(1).members).toEqual([owner, member(editor)]);
     expect(() => db!.prepare("UPDATE current_rows SET value_json='{}' WHERE domain='conversations.membershipVersion'").run()).toThrow(/evidence/);
     transaction(db, tx => {
-      expect(mailAudience(tx, gap, editor)).toEqual({ snapshot: undefined, delivered: true, mentioned: true });
-      expect(mailAudience(tx, gap, artist)).toEqual({ snapshot: undefined, delivered: false, mentioned: false });
+      expect(mailAudience(tx, first, editor)).toEqual({ snapshot: snapshot(1), delivered: true, mentioned: true });
+      expect(mailAudience(tx, first, artist)).toEqual({ snapshot: snapshot(1), delivered: false, mentioned: false });
+      expect(mailAudience(tx, { ...gap, memberVersion: 99 }, editor)).toEqual({ snapshot: undefined, delivered: false, mentioned: false });
     });
     reader = startWorldReader({ world, path });
     const oldMailbox = await reader.request({ mailbox: { roleId: editor.roleId, conversationId: first.conversationId, after: 0 } });

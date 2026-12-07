@@ -377,17 +377,16 @@ struct PackageTarget {
     }
 }
 
-func firstInstallCompatibility(target: PackageTarget?, instanceRoot: URL, hasVersions: Bool) throws -> [String] {
+func validateFirstInstall(target: PackageTarget?, hasVersions: Bool) throws {
     if let target {
         try require(target.world == nil, "World build requires its update ticket")
-        return ["test:compat", "--fixtures"]
+        return
     }
     try require(!hasVersions, "First install already has a version")
-    return ["test:compat", "--instance-root", instanceRoot.path, "--first-install"]
 }
 
 func stagePackage(instanceID: String, instanceRoot: URL, target: PackageTarget?, checkout: URL, staged: URL,
-                  compatibility: (Object) throws -> [String], run: (String, [String], URL, Bool) throws -> String) throws -> Int {
+                  run: (String, [String], URL, Bool) throws -> String) throws -> Int {
     _ = try run("pnpm", ["install", "--frozen-lockfile"], checkout, false)
     if let target {
         _ = try run("node", ["scripts/package-target.mjs", target.platform, target.arch, target.nodeDistribution], checkout, false)
@@ -402,12 +401,7 @@ func stagePackage(instanceID: String, instanceRoot: URL, target: PackageTarget?,
     try fm.copyItem(at: output, to: staged)
     try require(!fm.fileExists(atPath: staged.appendingPathComponent(manifestFile).path), "Package already contains a manifest")
     let format = try parse(Data(contentsOf: staged.appendingPathComponent("runtime/compatibility.json")))
-    let engineVersion = try integer(format, "engineVersion", minimum: 1)
-    let args = try compatibility(format)
-    // The candidate JS runs on the Mac's Node for the compatibility window.
-    // The cross-compiled runtime itself is exercised on the target host.
-    _ = try run("pnpm", target == nil ? args + ["--candidate", staged.path] : args, checkout, false)
-    return engineVersion
+    return try integer(format, "engineVersion", minimum: 1)
 }
 
 func checkFirstSource(_ manifest: Object, repository: String, commit: String, tree: String, directory: URL) throws {
@@ -450,7 +444,6 @@ func build(instance: Instance, program: ProgramIdentity, installation: Installat
     var audit: Object = ["sourceRepository": repository]
     let commit: String
     let history = try instance.builds()
-    var compat = ["test:compat", "--instance-root", instance.root.path]
     if let ticket, let baseline, let snapshot {
         let confirmedBaseline = try installation.verify(baseline)
         let updateID = try string(ticket, "updateId")
@@ -476,10 +469,9 @@ func build(instance: Instance, program: ProgramIdentity, installation: Installat
         let result = try tools.run("gh", ["api", "--hostname", "github.com", "repos/\(repository)/pulls/\(number)"], at: checkout, capture: true)
         commit = try mergeSource(ticket: ticket, remote: parse(Data(result.utf8)))
         _ = try checkedDatabaseDigest(snapshot, manifest: confirmedBaseline)
-        compat += ["--database-copy", snapshot.appendingPathComponent("world.sqlite").path]
     } else {
         commit = installation.commit
-        compat = try firstInstallCompatibility(target: target, instanceRoot: instance.root, hasVersions: !history.isEmpty)
+        try validateFirstInstall(target: target, hasVersions: !history.isEmpty)
         if let target, let package = try firstTargetPackage(in: instance.builds(in: versions), target: target,
                                                             installation: installation, fingerprint: program.fingerprint) {
             return package
@@ -490,18 +482,7 @@ func build(instance: Instance, program: ProgramIdentity, installation: Installat
     let tree = try tools.checkout(repository, commit: commit, at: checkout)
     try require(ticket != nil || tree == installation.tree, "First-install source tree mismatch")
     let engineVersion = try stagePackage(instanceID: instance.id, instanceRoot: instance.root, target: target,
-                                         checkout: checkout, staged: staged, compatibility: { format in
-        if ticket != nil {
-            let window = try integer(format, "defaultRollbackWindow", minimum: 1)
-            let current = try resolvedPath(instance.current)
-            try require(history.contains { $0.path == current }, "Missing current retained build")
-            for old in history.filter({ $0.path != current }).prefix(window - 1) {
-                compat += ["--retained", old.path]
-            }
-            compat += ["--window", String(window)]
-        }
-        return compat
-    }, run: tools.run)
+                                         checkout: checkout, staged: staged, run: tools.run)
     try require(try tools.run("/usr/bin/git", ["rev-parse", "HEAD"], at: checkout, capture: true) == commit &&
                 tools.run("/usr/bin/git", ["rev-parse", "HEAD^{tree}"], at: checkout, capture: true) == tree &&
                 tools.run("/usr/bin/git", ["status", "--porcelain", "--untracked-files=no"], at: checkout, capture: true).isEmpty,

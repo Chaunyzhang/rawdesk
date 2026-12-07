@@ -1,9 +1,9 @@
 import { generateKeyPairSync, sign } from 'node:crypto';
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from 'node:sqlite';
 import { expect, it } from 'vitest';
 import { ledgerId, limitTarget, readBudget, readLedger, rowChange, saveLedger, type BudgetChanges } from '@rawdesk/budget/limits';
 import { consumePermit, reserve } from '@rawdesk/budget/reserve';
@@ -20,8 +20,9 @@ import { accountingVariants, checkPricePublication, executeAccountingLimit, prep
 
 // Use the engine's installed world writer, as in the owner authorization tests.
 const engine = createRequire(new URL('../../../../../apps/engine/package.json', import.meta.url));
-const { openWorldDatabase } = engine('@rawdesk/sqlite-store/world-db') as {
+const { openWorldDatabase, worldSchemaVersion } = engine('@rawdesk/sqlite-store/world-db') as {
   openWorldDatabase(options: { path: string; world: WorldAddress; testSkipFullfsync?: true }): DatabaseSync;
+  worldSchemaVersion: number;
 };
 const { worldTransactions } = engine('@rawdesk/sqlite-store/writer') as {
   worldTransactions(db: DatabaseSync, world: WorldAddress): TransactionPort;
@@ -58,23 +59,13 @@ function transaction<T>(writer: TransactionPort, run: (tx: WriteTransaction) => 
   return result;
 }
 
-it('upgrades a 010 world and keeps its business and two window ledgers writable alongside both account limits', () => {
+it('keeps business and two window ledgers writable alongside both account limits', () => {
   const directory = mkdtempSync(join(tmpdir(), 'rawdesk-accounting-'));
   const path = join(directory, 'world.sqlite');
   let db: DatabaseSync | undefined;
   try {
-    db = new DatabaseSync(path);
-    const migrations = new URL('../../../../sqlite-store/migrations/', import.meta.url);
-    db.exec('BEGIN IMMEDIATE');
-    for (const file of readdirSync(migrations).filter(file => Number(file.split('-')[0]) <= 10).sort()) {
-      db.exec(readFileSync(new URL(file, migrations), 'utf8'));
-    }
-    expect(db.prepare('PRAGMA user_version').get()!.user_version).toBe(10);
-    db.prepare('INSERT INTO world_state(singleton,device_id,instance_id,world_id) VALUES(1,?,?,?)')
-      .run(world.deviceId, world.instanceId, world.worldId);
-    db.exec('COMMIT');
-    const minimum = () => db!.prepare('SELECT minimum_engine_version FROM world_state').get()!.minimum_engine_version;
-    const previousMinimum = minimum();
+    db = openWorldDatabase({ path, world, testSkipFullfsync: true });
+    expect(Number(db.prepare('PRAGMA user_version').get()!.user_version)).toBe(worldSchemaVersion);
     const windows: LedgerScope[] = ['short', 'weekly'].map(windowId => ({ kind: 'accountWindow', scopeId: 'account', windowId }));
     const oldScopes = [business, global, ...windows];
     const oldLimit = (writer: TransactionPort, scope: LedgerScope, version: number, limit: number) => {
@@ -82,14 +73,8 @@ it('upgrades a 010 world and keeps its business and two window ledgers writable 
       return executeOwnerChange(writer, command, owner, control, limitTarget(scope),
         (tx, decision) => budget.setLimit(tx, command.params.limit, decision));
     };
-    const oldWriter = worldTransactions(db, world);
-    for (const [i, scope] of oldScopes.entries()) expect(oldLimit(oldWriter, scope, 0, 100 + i)).toMatchObject({ status: 'applied' });
-    db.close();
-    db = undefined;
-    db = openWorldDatabase({ path, world, testSkipFullfsync: true });
-    expect(Number(db.prepare('PRAGMA user_version').get()!.user_version)).toBeGreaterThanOrEqual(11);
-    expect(minimum()).toBe(previousMinimum);
     const writer = worldTransactions(db, world);
+    for (const [i, scope] of oldScopes.entries()) expect(oldLimit(writer, scope, 0, 100 + i)).toMatchObject({ status: 'applied' });
     for (const scope of [money, credits]) {
       const command = signedLimit(writer, { scope, limit: 2_000_000 }, 0, scope.kind);
       expect(executeAccountingLimit(writer, command, owner, control, budget, units)).toMatchObject({ status: 'applied' });

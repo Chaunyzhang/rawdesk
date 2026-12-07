@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { findPackageJSON } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { it, vi } from 'vitest';
@@ -23,7 +23,7 @@ import { baselinePaths, buildPublicKeyFile, engineVersion, runtimeBuildId, type 
 import { connectLocal, listenLocal, socketDirectory } from '@rawdesk/device-transport/local';
 import { assignOccupant } from '@rawdesk/occupancy/attempt';
 import { applyBaselineMutation, prepareBaseline } from '@rawdesk/sqlite-store/backup/snapshot';
-import { watermark, type WorldDatabase } from '@rawdesk/sqlite-store/world-db';
+import { openWorldDatabase, watermark, worldSchemaVersion, type WorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { openRuntimeDatabase } from '@rawdesk/sqlite-store/writer-epoch';
 import { ingestReport } from '../../src/execution/ingest.js';
 import { put } from '../../src/execution/wake.js';
@@ -70,22 +70,6 @@ function transaction<T>(writer: TransactionPort, method: string, run: (tx: Write
     return { commandId, status: 'applied', commitSequence: tx.commitSequence, result: {} };
   }));
   return value;
-}
-
-const migrations = join(dirname(findPackageJSON('@rawdesk/sqlite-store', import.meta.url)!), 'migrations');
-const migrationFiles = readdirSync(migrations).filter(file => /^\d+-.*\.sql$/.test(file));
-const candidateSchemaVersion = Math.max(...migrationFiles.map(file => Number.parseInt(file, 10)));
-
-function versionFour(path: string) {
-  const db = new DatabaseSync(path);
-  try {
-    db.exec('PRAGMA journal_mode=WAL');
-    for (const file of migrationFiles.filter(name => /^00[1-4]-/.test(name)).sort()) {
-      db.exec(readFileSync(join(migrations, file), 'utf8'));
-    }
-    db.prepare('INSERT INTO world_state(singleton,device_id,instance_id,world_id) VALUES(1,?,?,?)')
-      .run(world.deviceId, world.instanceId, world.worldId);
-  } finally { db.close(); }
 }
 
 async function publishUpdate(instanceRoot: string, database: WorldDatabase, writer: TransactionPort) {
@@ -197,7 +181,7 @@ it.each(rollbackCuts)('keeps original requests across same-build restart and ret
   const instanceRoot = platformLayout().instanceRoot(temp, instance.instanceId, dataHome);
   mkdirSync(instanceRoot, { recursive: true });
   const database = { path: join(instanceRoot, 'world.sqlite'), world };
-  versionFour(database.path);
+  openWorldDatabase(database).close();
   const connections: DatabaseSync[] = [];
   const listeners: Awaited<ReturnType<typeof listenLocal>>[] = [];
   const local = { instanceId: instance.instanceId, instanceRoot };
@@ -296,7 +280,7 @@ it.each(rollbackCuts)('keeps original requests across same-build restart and ret
       verifyInstalled: async () => signedBuild,
       async probe(copy) {
         const isolated = openRuntimeDatabase(copy);
-        try { assert.equal(isolated.prepare('PRAGMA user_version').get()?.user_version, candidateSchemaVersion); }
+        try { assert.equal(isolated.prepare('PRAGMA user_version').get()?.user_version, worldSchemaVersion); }
         finally { isolated.close(); }
         return (await connectLocal(local)).query({ ...header, method: 'runtime.status', commandId: 'probe', target: instance, params: {} });
       },
@@ -310,7 +294,7 @@ it.each(rollbackCuts)('keeps original requests across same-build restart and ret
     renameSync(archive + '.offline', archive);
     await assert.rejects(port.handoff(request), /No matching prepared/);
     const prepared = await prepareCandidate(running(next), preflight);
-    assert.equal(prepared.before.schemaVersion, 4);
+    assert.equal(prepared.schemaVersion, worldSchemaVersion);
     blocked(() => openNext(candidate.transactions), 'runtime.writer');
     const ticket = await port.handoff(request);
     assert.deepEqual(await port.handoff(request), ticket);
@@ -318,13 +302,13 @@ it.each(rollbackCuts)('keeps original requests across same-build restart and ret
     assert.equal(ticket.commitSequence, watermark(incumbent.db));
     blocked(() => openNext(incumbent.transactions), 'runtime.writer');
     await assert.rejects(port.acquire({ ...ticket, commitSequence: ticket.commitSequence - 1 }), /Handoff ticket/);
-    assert.equal(incumbent.db.prepare('PRAGMA user_version').get()?.user_version, 4);
+    assert.equal(incumbent.db.prepare('PRAGMA user_version').get()?.user_version, worldSchemaVersion);
     const finishUpgradeMail = await sendDuringCut('mail-during-upgrade', true);
     const acquired = await port.acquire(ticket);
     await finishUpgradeMail(acquired.writer, candidate.db, candidate.transactions);
     assert.deepEqual(acquired.writer, next);
     assert.deepEqual(await port.acquire(ticket), acquired);
-    assert.equal(candidate.db.prepare('PRAGMA user_version').get()?.user_version, candidateSchemaVersion);
+    assert.equal(candidate.db.prepare('PRAGMA user_version').get()?.user_version, worldSchemaVersion);
     assert.deepEqual(await port.readExecution(world, updateId), { updateId, writer: next });
     for (const method of ['execution.prepare', 'execution.dispatch', 'execution.consume', 'outbox.claim', 'approvals.setRules']) {
       blocked(() => transaction(candidate.transactions, method, unused), 'runtime.activation');
@@ -425,7 +409,7 @@ it.each(rollbackCuts)('keeps original requests across same-build restart and ret
         commands: [{ updateId, key: JSON.stringify(['mac', 'owner', 'owner', 1, 'rollback-command']) }] }));
       const proof = await prepareCandidate(running(writer), { ...preflight, ...back, verifyInstalled: async () => retained,
         async recordPrepared(previous, prepared) { assert.deepEqual(previous, previousWriter); stopped.prepared(prepared); } });
-      assert.equal(proof.before.schemaVersion, candidateSchemaVersion);
+      assert.equal(proof.schemaVersion, worldSchemaVersion);
       assert.equal(proof.firstBaselineDigest, prepared.firstBaselineDigest);
       const ticket = await port.handoff(back);
       const head = engine.db.prepare("SELECT value_json FROM current_rows WHERE domain='runtime.handoffHead' AND id='current'").get()!;
