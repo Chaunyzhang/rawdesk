@@ -214,19 +214,7 @@ class SessionEndpoint {
       if (error) throw new Error(error);
       if (!this.protocol.occurrenceInputs && frame.inputs.some(item => 'kind' in item)) throw new Error('Unsupported occurrence input');
 
-      // A Stage-1 checkpoint already contains the original request and consumption.
-      // Recover its receipt only after matching the independently issued whole open.
       const state = this.store.snapshot();
-      if (!state.admission && state.active?.openRequestId === frame.header.requestId &&
-          state.active.live.consumptionId === frame.permit.consumptionId && equal(state.active.live.target.round, frame.permit.binding.round)) {
-        const receipt: SendEvidence = { state: 'possiblySent', sourceRef: state.active.openRequestId };
-        await this.store.update(next => {
-          current();
-          if (next.active?.openRequestId !== frame.header.requestId) throw new Error('Original round ended');
-          next.admission = { requestId: frame.header.requestId, permit: frame.permit, digest: v2.parameterDigest, receipt };
-        });
-        return receipt;
-      }
       const receipt = await openOnce(this.store, frame, current, permit => this.authority.consumePermit(permit),
         () => this.protocol.prepareOpen(frame, current));
       if (state.admission?.requestId === frame.header.requestId) await this.protocol.engine.replayOpened(connection, frame.header);

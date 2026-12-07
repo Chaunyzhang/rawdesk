@@ -192,7 +192,7 @@ macTest('recovers an initializing holder across supervisor processes and only un
         const supervisor = { pid: process.pid, startedAtUnixMicros: 8, processGroupId: process.pid, parentPid: 1 };
         const processes = async () => new Map([supervisor, options.proxy, options.agent].map(p => [p.pid, p]));
         const cold = new ColdStarts({ ...options, processes });
-        const claim = await cold.claim(options.first, options.official);
+        const claim = await cold.claim(options.first, options.official, 'agy');
         if (claim.kind !== 'start') throw Error('Expected a fresh reservation');
         const { first: tree, execution, proxy, agent, controlSocket, controller, bootId } = options;
         await saveEntry(options.instanceRoot, { tree, execution, proxy, agent, controlSocket, controller, bootId, executableDigest: 'digest' }, true);
@@ -203,30 +203,30 @@ macTest('recovers an initializing holder across supervisor processes and only un
       await promisify(execFile)(process.execPath, ['--input-type=module', '-e', script, input, module, inventory]);
       const other = new ColdStarts(b);
       const restarted = new ColdStarts(a);
-      const queued = await other.claim(second, alias);
+      const queued = await other.claim(second, alias, 'agy');
       expect(queued).toMatchObject({ kind: 'queued', holder: { tree: first, phase: 'initialized' } });
-      expect(await restarted.claim(first, alias)).toMatchObject({ kind: 'existing', launch: { phase: 'initialized' } });
-      await expect(restarted.claim({ ...first, treeGeneration: 2 }, official)).rejects.toThrow('identity differs');
+      expect(await restarted.claim(first, alias, 'agy')).toMatchObject({ kind: 'existing', launch: { phase: 'initialized' } });
+      await expect(restarted.claim({ ...first, treeGeneration: 2 }, official, 'agy')).rejects.toThrow('identity differs');
 
       wrongChallenge = true;
       await expect(restarted.recover(first.launchId, proof)).rejects.toThrow('does not match the challenge');
       wrongChallenge = false;
       processes.set(proxy.pid, { ...proxy, startedAtUnixMicros: proxy.startedAtUnixMicros + 1 });
       await expect(restarted.recover(first.launchId, proof)).rejects.toThrow('Original proxy is offline');
-      expect((await other.claim(second, official)).kind).toBe('queued'); // The original agent is still alive.
+      expect((await other.claim(second, official, 'agy')).kind).toBe('queued'); // The original agent is still alive.
       processes.set(proxy.pid, proxy);
       expect(await restarted.recover(first.launchId, proof)).toMatchObject({ proxy, agent });
       await expect(restarted.advance(first.launchId, { phase: 'ready', sourceRef: 'cache' }, proof)).rejects.toThrow('milestone');
       await restarted.advance(first.launchId, { phase: 'sessionReady', sourceRef: 'response-2', vendorSessionId: 'session-one' }, proof);
-      expect((await other.claim(second, official)).kind).toBe('queued');
+      expect((await other.claim(second, official, 'agy')).kind).toBe('queued');
       await restarted.advance(first.launchId, { phase: 'ready', sourceRef: 'verified-cache' }, proof);
       expect(await restarted.read(first.launchId)).toMatchObject({ phase: 'ready', evidence: [
         { phase: 'created' }, { phase: 'initialized', sourceRef: 'response-1' },
         { phase: 'sessionReady', sourceRef: 'response-2', vendorSessionId: 'session-one' },
         { phase: 'ready', sourceRef: 'verified-cache' },
       ] });
-      expect((await other.claim(second, alias)).kind).toBe('start'); // The first agent remains live.
-      expect((await restarted.claim(first, official)).kind).toBe('existing');
+      expect((await other.claim(second, alias, 'agy')).kind).toBe('start'); // The first agent remains live.
+      expect((await restarted.claim(first, official, 'agy')).kind).toBe('existing');
       expect(challenges).toBeGreaterThan(4);
     } finally {
       if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()));
@@ -347,7 +347,7 @@ macTest.each(['start failure', 'recover after restart'] as const)('authenticates
       await expect(pool.start(p1.request, p1.request.header, p1.host, options)).rejects.toThrow('Proxy challenge or kernel');
       expect((await pool.read(one.tree.launchId))?.state).toBe('reserved'); // The proxy is still alive.
     } else {
-      expect((await pool.cold.claim(one.tree, root)).kind).toBe('start');
+      expect((await pool.cold.claim(one.tree, root, 'agy')).kind).toBe('start');
       // Model a supervisor stopping before its post-start error handler ran.
       const { startTree } = await import('../../../src/start-tree.js');
       await expect(startTree(p1.request, p1.request.header, { ...p1.host, instanceRoot: local.instanceRoot,

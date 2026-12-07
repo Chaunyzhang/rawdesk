@@ -29,7 +29,7 @@ export function installedDriver(driver: string) {
     // Before sharedHost was declared, these two native hosts always used the pool.
     legacySharedHost: driver === 'agy' || driver === 'codex',
     sharedHost: !!version, coldStartSerialization: driver === 'agy', singleDeviceSubscription: driver === 'agy',
-    boundUsageProbe: driver === 'agy', legacyConfig: driver === 'claude',
+    boundUsageProbe: driver === 'agy',
     scriptEntryWithNode: driver === 'claude' && scriptEntryWithNode,
     environment: driver === 'claude' ? sessionEnvironment : {}, nativeResumeSetup: !!version, readOnlyMcpAddress: !!version };
 }

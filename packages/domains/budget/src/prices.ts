@@ -30,19 +30,16 @@ export function publishedPrice(tx: BudgetReader, vendor: string, currency: strin
   return latest && earlier.length ? { ...latest, comparableTables: earlier } : latest;
 }
 
-export function localPrices(tx: BudgetReader, vendor: string | undefined, legacy: PriceLookup): PriceLookup {
-  return (binding, currency, version, atMs, model = binding.model) => {
-    const fallback = legacy(binding, currency, version, atMs, model);
-    const provider = vendor ?? fallback?.vendor;
-    if (!provider) return;
-    const published = publishedPrice(tx, provider, currency, version, atMs, model);
+export function localPrices(tx: BudgetReader, vendor: string | undefined): PriceLookup {
+  return (_binding, currency, version, atMs, model = _binding.model) => {
+    if (!vendor) return;
+    const published = publishedPrice(tx, vendor, currency, version, atMs, model);
     if (published?.models.some(entry => entry.model === model)) return published;
-    if (fallback?.vendor === provider && fallback.models.some(entry => entry.model === model)) return fallback;
     if (version !== undefined) {
-      const known = publishedPrice(tx, provider, currency, undefined, atMs, model);
+      const known = publishedPrice(tx, vendor, currency, undefined, atMs, model);
       if (known) return known;
     }
-    return published ?? (fallback?.vendor === provider ? fallback : undefined);
+    return published;
   };
 }
 

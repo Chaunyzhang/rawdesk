@@ -14,9 +14,9 @@ export function prepareRound(deps: LocalRoundDeps, role: RoleAddress, unsent?: M
   return commit('execution.prepare', tx => {
     const placed = currentPlacement(tx, role);
     if (placed && !sameInstance(placed.execution, options.instance)) return;
-    const local = executionConfig(options.endpoint.instanceRoot);
     const source = selectLocalMail(db, tx, role, unsent, occurrence);
     if (!source) return;
+    const local = executionConfig(options.endpoint.instanceRoot);
     const input = prepareLocalInput(deps, tx, role, source, local, unsent);
     if (!input) return;
     const intent = admitLocalRound(deps, tx, source, input, unsent);

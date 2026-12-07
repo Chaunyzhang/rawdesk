@@ -9,7 +9,6 @@ import type { WorldPreset } from '@rawdesk/organization/preset';
 import type { ConfigurationVersion } from '@rawdesk/sqlite-store/backup/verify';
 import { openWorldDatabase, type WorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { openRuntimeDatabase } from '@rawdesk/sqlite-store/writer-epoch';
-import { executionConfig } from '../execution/round-config.js';
 import type { startEngine } from '../server.js';
 import { bindRuntimeWriter } from './handoff.js';
 import type { PreparationSpace } from './prepare.js';
@@ -87,11 +86,8 @@ export function configurationBytes(tx: WriteTransaction, options: Start, version
     }
   }
   let contents: string;
-  if (kind === 'account') {
-    const config = executionConfig(options.endpoint.instanceRoot);
-    if (!config || config.accountRef !== ownerId || config.accountConfigVersion !== version.version) return;
-    contents = canonicalOwnerJSON(config);
-  } else if (kind === 'settings') {
+  if (kind === 'account') return;
+  if (kind === 'settings') {
     const role = tx.readRow({ domain: 'organization.role', id: ownerId });
     if (!role || String(role.version) !== version.version) return;
     contents = canonicalOwnerJSON(role.value);

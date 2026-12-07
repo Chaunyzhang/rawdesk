@@ -200,11 +200,6 @@ export function ingestReport(db: DatabaseSync, tx: WriteTransaction, budget: Bud
         (Object.keys(extra).length && Object.keys(savedExtra).length && !isDeepStrictEqual(extra, savedExtra))) {
       throw new InvalidDriverReport('Conflicting replayed report');
     }
-    // An in-flight host can replay a receipt written before the request indexes existed.
-    if ((report.kind === 'driver.accepted' || report.kind === 'driver.consumed') &&
-        !tx.readRow(batchRef(report.vendorRequestId)) && !tx.readRow({ domain: 'execution.openInput', id }) &&
-        report.messageIds.every(messageId => intent.messageIds.includes(messageId)))
-      put(tx, { domain: 'execution.openInput', id }, { vendorRequestId: report.vendorRequestId });
     if (report.kind === 'driver.approvalPending')
       observeProviderRequest(tx, intent, report, JSON.stringify([id, 'action', report.sourceRef, report.toolCallId]));
     return ack(Number(previous.value.commitSequence));

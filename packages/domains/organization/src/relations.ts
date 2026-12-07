@@ -35,17 +35,6 @@ export function supervision(from: string, to: string): OrganizationRelation {
     from: { kind: 'role', id: from }, to: { kind: 'role', id: to } };
 }
 
-function legacyRelations(tx: OrganizationReader, roleIds: string[]): OrganizationRelation[] {
-  const relations: OrganizationRelation[] = [];
-  for (const from of roleIds) {
-    for (const to of roleIds) {
-      const relation = supervision(from, to);
-      if (tx.readRow({ domain: 'organization.relation', id: relation.relationId })) relations.push(relation);
-    }
-  }
-  return relations;
-}
-
 export function organizationObject(tx: OrganizationReader, subject: OrganizationSubject,
   { includeWorkerClosure = true } = {}): OrganizationObject | undefined {
   if (subject.kind === 'world' && subject.id !== tx.world.worldId) return undefined;
@@ -59,12 +48,8 @@ export function organizationObject(tx: OrganizationReader, subject: Organization
 
   let values: OrganizationChanges;
   const worldId = tx.world.worldId;
-  if (subject.kind === 'world') {
-    const business = tx.readRow(organizationRef({ kind: 'node', id: String(value.businessId) }));
-    const office = (value.office ?? business?.value.workspace) as WorkspaceRef | undefined;
-    values = { executionScope: { scope: 'world', worldId }, ...(office && { office }),
-      relations: legacyRelations(tx, (value.roleIds ?? []) as string[]) };
-  } else if (subject.kind === 'node') {
+  if (subject.kind === 'world') return;
+  if (subject.kind === 'node') {
     const workspace = value.workspace as WorkspaceRef;
     values = { executionScope: { scope: 'business', worldId, businessId: subject.id },
       roots: (value.roots as WorkspaceRoots | undefined) ?? legacyRoots(workspace) };

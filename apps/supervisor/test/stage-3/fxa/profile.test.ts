@@ -6,13 +6,13 @@ import { driverDeclaration } from '../../../src/driver-declaration.js';
 import { originalRound } from '../task-17/fixture.js';
 import { withRoot } from '../task-6/fixture.js';
 
-it('selects the legacy account and pins Node according to the installed driver declaration', () => withRoot(async root => {
+it('selects the configured account and pins Node according to the installed driver declaration', () => withRoot(async root => {
   const { context: { account }, link } = originalRound();
   const bin = join(root, 'bin');
   await mkdir(bin);
-  await writeFile(join(bin, 'driver-host.js'), "const declared = process.argv[3] === 'fixture'; process.stdout.write(JSON.stringify({sharedHost:true,legacyConfig:declared,scriptEntryWithNode:declared}));");
-  const config = { executable: 'driver.mjs', configDir: 'legacy', accountRef: account.accountRef, driverVersion: 'fixture-1', windows: [], estimatedMicros: 1 };
-  await writeFile(join(root, 'execution.json'), JSON.stringify(config));
+  await writeFile(join(bin, 'driver-host.js'), "const declared = process.argv[3] === 'fixture'; process.stdout.write(JSON.stringify({sharedHost:true,scriptEntryWithNode:declared}));");
+  const config = { driverId: 'fixture', executable: 'driver.mjs', configDir: 'legacy', accountRef: account.accountRef, driverVersion: 'fixture-1', windows: [], estimatedMicros: 1 };
+  await writeFile(join(root, 'execution.json'), JSON.stringify({ accounts: { legacy: config } }));
   const host = officialPeerHost(root, link.execution, root, root);
   try {
     const registration = { ...account.registration, authMode: 'subscription' as const, driverId: 'fixture', configRef: 'legacy' };

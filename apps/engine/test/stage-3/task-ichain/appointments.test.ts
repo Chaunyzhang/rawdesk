@@ -40,52 +40,18 @@ const actor = sessionCaller({ ...global, role: ceo, tokenDigest: '1'.repeat(64),
 function setup() {
   const f = fixture(), root = mkdtempSync(join(tmpdir(), 'rd-ichain-'));
   onTestFinished(() => { f.db.close(); rmSync(root, { recursive: true, force: true }); });
-  const profile = { executable: 'fixture', configDir: root, model: 'fixture-model', accountRef: 'legacy-agent',
-    accountConfigVersion: '1', driverVersion: 'sdk', currency: 'USD', estimatedMicros: 0, estimateSource: 'fixture', windows: [] };
-  writeFileSync(join(root, 'execution.json'), JSON.stringify(profile));
+  const profile = { driverId: 'claude', executable: 'fixture', configDir: root, model: 'fixture-model',
+    driverVersion: 'sdk', currency: 'USD', estimatedMicros: 0, estimateSource: 'fixture', windows: [] };
+  writeFileSync(join(root, 'execution.json'), JSON.stringify({ accounts: { [root]: profile } }));
   const deps: Parameters<typeof prepareRound>[0] = { world, db: f.db, idle: new Map(), prepareWake: prepareMailWake,
     commit: worldCommit(f.writer, world, owner),
     options: { instance: host, endpoint: { instanceRoot: root } } as Parameters<typeof prepareRound>[0]['options'] };
   return { ...f, root, profile, deps };
 }
 
-it('redeems an existing queued Stage-1 dispatch in owner/ceo using the preset PM’s Agent and the original scope', () => {
-  const f = setup();
-  const commandId = 'old-dispatch';
-  const dispatch = { conversationId: 'owner/ceo', messageId: 'old-offer', workspace: office, offeredTo: editor, body: '旧派单正文' };
-  f.write(tx => {
-    for (const [domain, id] of [['organization.world', world.worldId], ['organization.role', editor.roleId]] as const) {
-      const ref = { domain, id };
-      put(tx, ref, { ...tx.readRow(ref)!.value, presetId: 'default' });
-    }
-    // Persist the original wire shape with the same mailbox and assignment
-    // domain writers used before automatic direct routing was introduced.
-    const original = dispatchOwned(ceo, global, commandId, dispatch);
-    tx.apply(original.changes);
-    const mail = sendMessage({ method: 'conversation.send', protocolMajor: 1, target: world, commandId, params: {
-      ...global, conversationId: dispatch.conversationId, messageId: dispatch.messageId, workspace: office, body: dispatch.body,
-      recipients: [editor], mentions: [editor], causeKind: 'assignment', causeId: original.result.assignmentId,
-    } }, { sender: asMember(ceo), workspace: office, hasRole: () => true, commitSequence: tx.commitSequence });
-    tx.apply(mail.changes);
-    tx.apply(markMailPending(mail.message, editor, 0));
-    tx.apply(recordDelivery(tx, queuedDelivery(mail.message, editor)));
-    expect(tx.readRow(roundDeliveryRef(dispatch.messageId, editor))?.value.state).toBe('queued');
-    expect(nextMailSelection(f.db, tx, editor)).toMatchObject({ scope: global, workspace: office });
-  });
-  const prepared = prepareRound(f.deps, editor);
-  expect(prepared).toMatchObject({ scope: global, config: { accountRef: f.profile.accountRef },
-    intent: { conversationId: dispatch.conversationId, messageIds: [dispatch.messageId], workspace: office } });
-  // Older writers persisted the intent without a launch profile or a configuration snapshot.
-  expect(prepared!.intent.launchProfile).toBeUndefined();
-  f.db.prepare("DELETE FROM current_rows WHERE domain='backups.configuration'").run();
-  expect(prepareRound(f.deps, editor, prepared!.intent)?.intent).toEqual(prepared!.intent);
-});
-
-it('shows the world binding RAW used in the default business even when a handwritten profile is available', async () => {
+it('uses the world binding on business mail and shows explicit vs missing per queried scope', async () => {
   const f = setup(), scope = business('a');
   const selection = f.write(tx => {
-    for (const ref of [{ domain: 'organization.world', id: world.worldId }, { domain: 'organization.role', id: ceo.roleId }])
-      put(tx, ref, { ...tx.readRow(ref)!.value, presetId: 'default' });
     const registered = registerAccount(tx, { driverId: 'claude', configRef: f.root, execution: host, authMode: 'subscription' });
     tx.apply(registered.changes);
     const selection = { accountRef: registered.result.accountRef, driverId: 'claude', model: 'world-model' };
@@ -105,8 +71,7 @@ it('shows the world binding RAW used in the default business even when a handwri
     expect(pages).toHaveLength(1);
     return pages[0]!.roles.find(entry => entry.role.roleId === ceo.roleId);
   }
-  expect(await forRaw({ scope })).toMatchObject({ scope, source: 'legacy', bindingVersion: 0,
-    selection: { accountRef: f.profile.accountRef } });
+  expect(await forRaw({ scope })).toMatchObject({ scope, source: 'missing', bindingVersion: 0 });
   expect(await forRaw({})).toMatchObject({ scope: global, source: 'explicit', bindingVersion: 1, selection });
 });
 
@@ -136,7 +101,7 @@ it('copies the creator’s registered selection, accepts an explicit replacement
   // default Agent, even when that role and the worker template use another one.
   const workerScope = business('a');
   f.write(tx => tx.apply(accountBindingChange({ role: editor, scope: workerScope, selection: override, version: 1, occupancyGeneration: 0 })));
-  writeFileSync(join(f.root, 'execution.json'), JSON.stringify({ ...f.profile,
+  writeFileSync(join(f.root, 'execution.json'), JSON.stringify({
     accounts: { claude: { ...f.profile, driverId: 'claude' }, codex: { ...f.profile, driverId: 'codex' } } }));
   refreshExecutionConfig(f.root);
   const spawn = assignmentHandlers({ settingsFor: assignmentSettings({ instance: host, endpoint: { instanceRoot: f.root } } as never, world),
@@ -151,35 +116,6 @@ it('copies the creator’s registered selection, accepts an explicit replacement
       expect(tx.readRow({ domain: 'occupancy.current', id: worker.roleId })?.value).toMatchObject({ accountRef: expected.accountRef, model: expected.model });
     });
   }
-});
-
-it.each(['business', 'world'] as const)('replaces an inherited handwritten Agent through placement in %s scope', async bindingScope => {
-  const f = setup();
-  const role = { ...world, roleId: 'business-pm' }, scope = business('b'), lookup = creatorAgent(f.root);
-  const selected = f.write(tx => {
-    for (const ref of [{ domain: 'organization.world', id: world.worldId }, { domain: 'organization.role', id: ceo.roleId }])
-      put(tx, ref, { ...tx.readRow(ref)!.value, presetId: 'default' });
-    const driverId = bindingScope === 'business' ? 'codex' : 'claude';
-    const agent = registerAccount(tx, { driverId, configRef: f.root, execution: host, authMode: 'subscription' });
-    tx.apply(agent.changes);
-    return { accountRef: agent.result.accountRef, driverId };
-  });
-  const create = mailHandlers(presets, world, f.root, lookup)('organization.create');
-  expect(execute(f.writer, { protocolMajor: 1, commandId: 'create', method: 'organization.create', target: world,
-    expectedVersion: 0, params: { kind: 'role', id: role.roleId, displayName: 'PM', executionScope: scope } }, actor, create).status).toBe('applied');
-  f.write(tx => {
-    expect(readAccountBinding(tx, role, scope)).toBeUndefined();
-    expect(lookup(tx, role, global)).toMatchObject({ accountRef: f.profile.accountRef, driverId: 'claude' });
-  });
-  const placement = worldPlacement({ ...f.deps, writer: f.writer, liveControls: new Map(), profilesChanged() {},
-    closeWorker: f.assignments['occupancy.close'], committed: { postMessage() {} }, schedule() {}, toolDescriptions: () => '' });
-  const targetScope = bindingScope === 'business' ? scope : global;
-  const expected = bindingScope === 'business' ? selected : { ...selected, model: f.profile.model };
-  const bound = await placement.handlers.get('occupancy.bindAccount')!({ protocolMajor: 1, commandId: 'replace',
-    method: 'occupancy.bindAccount', target: role, expectedVersion: 0,
-    params: { scope: targetScope, selection: selected, occupancyGeneration: 0 } }, owner);
-  expect(bound).toMatchObject({ result: { scope: targetScope, selection: expected, version: 1 } });
-  f.write(tx => expect(lookup(tx, role, global)).toEqual(expected));
 });
 
 it('returns the same conversationId error with and without a membership version', () => {

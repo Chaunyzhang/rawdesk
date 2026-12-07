@@ -33,7 +33,7 @@ function applied(receipt: Receipt) {
   return receipt.result;
 }
 
-it('opens legacy local work and explicitly replaces an offline remote seat before its first send', async () => {
+it('opens local work and explicitly replaces an offline remote seat before its first send', async () => {
   const f = setup();
   f.localConfig();
   const worker = applied(await f.run('organization.spawnWorker', editor, f.spawn)).role as RoleAddress;

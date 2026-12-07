@@ -35,7 +35,6 @@ const peer = { ...world, roleId: 'peer' };
 const token: SessionToken<'wire'> = { ...scope, role: peer, execution: host, occupancyGeneration: 1,
   sessionId: 'peer-session', tree: { launchId: 'peer', treeId: 'peer', treeGeneration: 1 },
   tokenDigest: 'peer-key', revoked: false };
-const legacy = { accountRef: account.accountRef, driverId: 'fixture', model: account.model };
 const unused = (): never => { throw new Error('Unexpected external operation'); };
 const capacity = { configurationDigest: 'config-target', contextTokens: 16000, outputReserveTokens: 256,
   estimateMarginTokens: 256, toolDescriptions: 'memory.graph' };
@@ -50,9 +49,9 @@ function proof(db: ReturnType<typeof openWorldDatabase>, release: Parameters<typ
       return revokeSessionTokens(tx, keys.map(row => String(row.id)));
     },
   } });
-  const services: Parameters<typeof placementCommands>[1] = { closeWorker: old['occupancy.close'], legacySelection: () => legacy,
+  const services: Parameters<typeof placementCommands>[1] = { closeWorker: old['occupancy.close'],
     resolveTarget(_tx, target) {
-      const driverId = target.account?.registration.driverId ?? legacy.driverId;
+      const driverId = target.account?.registration.driverId ?? 'fixture';
       const model = target.selection.model ?? driverId + '-default';
       if (model !== account.model && !model.startsWith(driverId + '-')) return;
       return { ...account, accountRef: target.selection.accountRef, driverId, model, carry: capacity };
@@ -112,15 +111,17 @@ it('keeps the selected model and session when the next round sees an inherited m
   });
 });
 
-it('rejects an unregistered legacy account on start and replace once H-39 has selected an account', () => {
+it('rejects an unregistered account on start and replace before and after H-39 selection', () => {
   const f = fixture();
   onTestFinished(() => f.db.close());
   const p = proof(f.db);
+  const unregistered = { accountRef: 'unregistered', driverId: 'fixture', model: account.model };
+  expect(p.command('occupancy.start', editor, { occupancyGeneration: 0, selection: unregistered })).toMatchObject({ error: { code: 'NOT_FOUND' } });
   const accountRef = p.registered('selected', 'selected-root');
   result(p.command('occupancy.bindAccount', editor, { scope, occupancyGeneration: 0, selection: { accountRef } }, { version: 0 }));
-  expect(p.command('occupancy.start', editor, { occupancyGeneration: 0, selection: legacy })).toMatchObject({ error: { code: 'NOT_FOUND' } });
+  expect(p.command('occupancy.start', editor, { occupancyGeneration: 0, selection: unregistered })).toMatchObject({ error: { code: 'NOT_FOUND' } });
   const active = result(p.command('occupancy.start', editor, { occupancyGeneration: 0 }));
-  expect(p.command('occupancy.replace', editor, { occupancyGeneration: 1, selection: legacy, mode: 'clear' }))
+  expect(p.command('occupancy.replace', editor, { occupancyGeneration: 1, selection: unregistered, mode: 'clear' }))
     .toMatchObject({ error: { code: 'NOT_FOUND' } });
   expect(p.worker.pending()).toEqual([]);
   expect(p.read('occupancy.current', editor.roleId)).toMatchObject({ sessionId: active.sessionId, occupancyGeneration: 1, accountRef });
@@ -154,6 +155,8 @@ it('allows an authenticated peer to start and reset a permanent seat, rejects st
     tx.apply(registerSessionToken(token, token.tokenDigest));
   });
   const caller = sessionCaller(token);
+  const accountRef = p.registered('fixture', 'editor-slot');
+  result(p.command('occupancy.bindAccount', editor, { scope, occupancyGeneration: 0, selection: { accountRef } }, { version: 0 }));
   const start = p.command('occupancy.start', editor, { occupancyGeneration: 0 }, { caller });
   expect(result(start)).toMatchObject({ role: editor, state: 'active', occupancyGeneration: 1 });
   f.post(scope, 'letter', studio, editor);
@@ -312,7 +315,8 @@ it.each(['reserved', 'handed to host'])('withdraws an unused permit (%s) and let
   const f = fixture();
   onTestFinished(() => f.db.close());
   const p = proof(f.db);
-  const original = result(p.command('occupancy.start', editor, { occupancyGeneration: 0 }));
+  const accountRef = p.registered('fixture', 'editor-slot');
+  const original = result(p.command('occupancy.start', editor, { occupancyGeneration: 0, selection: { accountRef } }));
   f.post(scope, 'pending', studio, editor);
   const round = { role: editor, sessionId: String(original.sessionId), occupancyGeneration: 1, roundId: 'first', attemptId: 'first' };
   const tree = { treeId: 'tree', launchId: 'launch', treeGeneration: 1 };
@@ -346,7 +350,8 @@ it('withdraws an unused non-mail wake without a mailbox marker or an interrupt r
   const f = fixture();
   onTestFinished(() => f.db.close());
   const p = proof(f.db);
-  const seat = result(p.command('occupancy.start', editor, { occupancyGeneration: 0 }));
+  const accountRef = p.registered('fixture', 'editor-slot');
+  const seat = result(p.command('occupancy.start', editor, { occupancyGeneration: 0, selection: { accountRef } }));
   const round = { role: editor, occupancyGeneration: 1, sessionId: String(seat.sessionId), roundId: 'scheduled', attemptId: 'scheduled' };
   const request = wakeRequest(round);
   f.write(tx => {
@@ -370,7 +375,8 @@ it('returns the first input to the next attempt, preserving a peer’s genuine i
   const f = fixture();
   onTestFinished(() => f.db.close());
   const p = proof(f.db);
-  const seat = result(p.command('occupancy.start', editor, { occupancyGeneration: 0 }));
+  const accountRef = p.registered('fixture', 'editor-slot');
+  const seat = result(p.command('occupancy.start', editor, { occupancyGeneration: 0, selection: { accountRef } }));
   const first = { role: editor, occupancyGeneration: 1, sessionId: String(seat.sessionId), roundId: 'first', attemptId: 'first' };
   const next = { ...first, roundId: 'retry', attemptId: 'retry' };
   f.post(scope, 'letter', studio, editor);
@@ -408,7 +414,8 @@ it('retains each letter’s best evidence when the vendor acknowledges only part
     messageIds: ['accepted'], evidenceRef: 'vendor/accept' });
   const receipt = (id: string) => f.row('conversations.roundDelivery', roundDeliveryRef(id, editor).id);
   expect(receipt('accepted')).toMatchObject({ state: 'vendorAccepted', evidenceRef: 'vendor/accept' });
-  await p.worker.resume(idOf(p.command('occupancy.replace', editor, { occupancyGeneration: 1, selection: legacy, mode: 'clear' })));
+  const replacement = p.registered('fixture', 'replacement');
+  await p.worker.resume(idOf(p.command('occupancy.replace', editor, { occupancyGeneration: 1, selection: { accountRef: replacement }, mode: 'clear' })));
   expect(receipt('accepted')).toMatchObject({ round: f.round, state: 'needsReconciliation', evidenceRef: 'vendor/accept' });
   expect(receipt('unconfirmed')).toMatchObject({ round: f.round, state: 'needsReconciliation', evidenceRef: 'host/write' });
   expect(available(f.db, editor)).toEqual([]);
@@ -420,7 +427,8 @@ it('returns deliveries on the original assignment through replacement, pause, ac
   const p = proof(f.db);
   const parentAccount = p.registered('office', 'manager');
   const manager = result(p.command('occupancy.start', ceo, { occupancyGeneration: 0, selection: { accountRef: parentAccount } }));
-  result(p.command('occupancy.start', editor, { occupancyGeneration: 0 }));
+  const editorAccount = p.registered('fixture', 'editor-slot');
+  result(p.command('occupancy.start', editor, { occupancyGeneration: 0, selection: { accountRef: editorAccount } }));
   const offered = result(f.offer(scope, 'offer', repo)) as { assignment: { assignmentId: string } };
   const { assignmentId } = offered.assignment;
   const work = (method: 'assignments.claim' | 'assignments.putTodo' | 'assignments.deliver' | 'occupancy.pause', role: RoleAddress,
@@ -494,7 +502,8 @@ it('F-12 records verified resource exit on replacement and excludes previous gen
   const { observeBackgroundTool, sessionResources } = await import('../../../src/execution/subagent-reports.js');
   const { openRoleActivityRead } = await import('@rawdesk/sqlite-store/role-activity-read');
   f.write(tx => observeBackgroundTool(tx, { kind: 'tool', target: f.target, requestId: 'background', state: 'live', sourceRef: 'raw/start' }));
-  await p.worker.resume(idOf(p.command('occupancy.replace', editor, { occupancyGeneration: 1, selection: legacy, mode: 'clear' })));
+  const replacement = p.registered('fixture', 'replacement');
+  await p.worker.resume(idOf(p.command('occupancy.replace', editor, { occupancyGeneration: 1, selection: { accountRef: replacement }, mode: 'clear' })));
   expect(sessionResources(f.db, f.round.sessionId)).toEqual([]);
   const reader = openRoleActivityRead(f.db, { world, roleId: editor.roleId }, { trustedOwner: true, author: { ...world, kind: 'owner', subjectId: 'owner' } });
   expect(reader.readRole(editor.roleId).resources).toEqual([]);

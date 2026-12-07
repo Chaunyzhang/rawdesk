@@ -2,7 +2,6 @@ import { remoteProfile, seatChange } from './peer-placement.js';
 import { placementFailure } from '@rawdesk/command-runtime/occupancy-commands';
 import type { DatabaseSync } from 'node:sqlite';
 import type { PricingHistory } from '@rawdesk/budget/prices';
-import type { PriceLookup } from '@rawdesk/budget/settle';
 import { pricingHandlers } from '@rawdesk/command-runtime/pricing-commands';
 import { ledgerId } from '@rawdesk/budget/limits';
 import { inheritedBindingChange, readRegisteredAccount, selectAccount } from '@rawdesk/occupancy/accounts';
@@ -20,12 +19,13 @@ import type { Start } from '../runtime/writer-config.js';
 import { explicitProfile, readLegacyExecutionConfig as executionConfig, type LegacyExecutionConfig } from './account-config.js';
 import { roleAgent } from './role-agent.js';
 
+// Retain executionConfig re-export for F05 in-flight callers and frozen field regression U17.
 export { executionConfig };
 
-export function creatorAgent(root: string): CreatorAgent {
+export function creatorAgent(_root?: string): CreatorAgent {
   return (tx, role, scope) => {
-    const agent = roleAgent(tx, role, scope, executionConfig(root), true);
-    return agent.source === 'legacy' || agent.source === 'explicit' ? agent.selection : undefined;
+    const agent = roleAgent(tx, role, scope, undefined, true);
+    return agent.source === 'explicit' ? agent.selection : undefined;
   };
 }
 
@@ -33,14 +33,6 @@ export function settingsFor(execution: InstanceAddress, config: LegacyExecutionC
   return { execution, accountRef: config.accountRef, accountConfigVersion: config.accountConfigVersion,
     accountWindowIds: config.windows.map(w => w.windowId), model: config.model, driverVersion: config.driverVersion,
     relationVersion, settingsVersion: String(roleVersion), grantVersion: 0, ruleVersion: 0 };
-}
-
-function configuredPrices(config: LegacyExecutionConfig | undefined): PriceLookup {
-  return (binding, currency, version) => {
-    const table = config?.priceTable;
-    if (config && table?.currency === currency && (!version || table.version === version) &&
-      binding.accountRef === config.accountRef && binding.accountConfigVersion === config.accountConfigVersion) return table;
-  };
 }
 
 function budgetHistory(db: DatabaseSync): PricingHistory {
@@ -52,12 +44,12 @@ function budgetHistory(db: DatabaseSync): PricingHistory {
   };
 }
 
-export function budgetFor(config: LegacyExecutionConfig | undefined, db?: DatabaseSync) {
-  return createBudgetPort(configuredPrices(config), undefined, db && budgetHistory(db));
+export function budgetFor(_config: LegacyExecutionConfig | undefined, db?: DatabaseSync) {
+  return createBudgetPort(() => undefined, undefined, db && budgetHistory(db));
 }
 
-export function worldPricing(db: DatabaseSync, root: string) {
-  return pricingHandlers(budgetHistory(db), undefined, (...args) => configuredPrices(executionConfig(root))(...args));
+export function worldPricing(db: DatabaseSync, _root?: string) {
+  return pricingHandlers(budgetHistory(db));
 }
 
 export function assignmentSettings(options: Start, world: WorldAddress, db?: DatabaseSync): Parameters<typeof assignmentHandlers>[0]['settingsFor'] {
@@ -70,8 +62,7 @@ export function assignmentSettings(options: Start, world: WorldAddress, db?: Dat
     // Remote placement resolves its Agent on the execution device. Reading a
     // local launch profile here would make an unrelated local error block it.
     const remote = qualified && !sameInstance(qualified, options.instance);
-    const legacy = remote ? undefined : executionConfig(root);
-    const parent = roleAgent(tx, role, scope, legacy, true);
+    const parent = roleAgent(tx, role, scope, undefined, true);
     const inherited = parent.selection;
     const requested = qualified?.selection ?? inherited;
     const registered = requested && readRegisteredAccount(tx, requested.accountRef);
@@ -95,18 +86,13 @@ export function assignmentSettings(options: Start, world: WorldAddress, db?: Dat
     }
     if (request && qualified?.workspace && qualified.workspace.ownerDeviceId !== deviceId)
       return placementFailure(request.commandId, 'PEER_IDENTITY_MISMATCH', 'params.workspace');
-    const useLegacy = parent.source === 'legacy' && selection?.accountRef === parent.selection.accountRef;
-    if (request && useLegacy && qualified?.selection?.model === null)
-      return placementFailure(request.commandId, 'INVALID_ARGUMENT', 'params.selection.model');
-    if (request && qualified?.selection && !useLegacy) {
+    if (request && qualified?.selection) {
       if (!registered) return placementFailure(request.commandId, 'NOT_FOUND', 'params.selection.accountRef');
       if (!sameInstance(registered.account.registration.execution, options.instance))
         return placementFailure(request.commandId, 'PEER_IDENTITY_MISMATCH', 'params.selection.accountRef');
     }
-    const config = qualified?.selection && registered && selection ? explicitProfile(root, registered.account, selection, legacy) : parent.source === 'explicit'
-      ? sameInstance(parent.account.registration.execution, options.instance) && explicitProfile(root, parent.account, parent.binding.selection, legacy)
-      : useLegacy ? { ...parent.config, model: selection?.model ?? parent.config.model }
-      : !creator && !requested && parent.source === 'missing' ? legacy : undefined;
+    const config = qualified?.selection && registered && selection ? explicitProfile(root, registered.account, selection) : parent.source === 'explicit'
+      ? sameInstance(parent.account.registration.execution, options.instance) && explicitProfile(root, parent.account, parent.binding.selection) : undefined;
     if (!config || deviceId !== options.instance.deviceId)
       throw Object.assign(new Error('Missing local execution configuration'), { code: 'INVALID_ARGUMENT', location: 'execution', retry: 'correctInput' });
     const organization = tx.readRow({ domain: 'organization.world', id: world.worldId })!;
@@ -119,16 +105,15 @@ export function assignmentSettings(options: Start, world: WorldAddress, db?: Dat
 export function budgetCommands(root: string, writer: TransactionPort, schedule: () => void, db: DatabaseSync,
   decisionsChanged: () => void): Record<string, WorldCommand> {
   function services() {
-    const config = executionConfig(root);
     const units: AccountUnits = (tx, id) => {
       const state = tx.readRow({ domain: 'occupancy.accountStatus', id })?.value as AccountBudgetState | undefined;
       const ledger = tx.readRow({ domain: 'budget.ledger', id: ledgerId({ kind: 'world', scopeId: tx.world.worldId }) })?.value.scope;
       const account = readRegisteredAccount(tx, id)?.account;
-      const profile = account && explicitProfile(root, account, { accountRef: id }, config);
-      return { worldCurrency: config?.currency ?? (ledger as { currency?: string } | undefined)?.currency ?? profile?.currency ?? 'USD',
+      const profile = account && explicitProfile(root, account, { accountRef: id });
+      return { worldCurrency: (ledger as { currency?: string } | undefined)?.currency ?? profile?.currency ?? 'USD',
         ...(state?.credits && { creditsCurrency: state.credits.currency }) };
     };
-    return [budgetFor(config, db), units] as const;
+    return [budgetFor(undefined, db), units] as const;
   }
   return {
     'budget.setLimit'(command, caller, registered) {

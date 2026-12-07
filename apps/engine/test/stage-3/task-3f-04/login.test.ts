@@ -6,7 +6,7 @@ import { execute } from '@rawdesk/command-runtime/execute';
 import { createBudgetPort } from '@rawdesk/command-runtime/admit-round';
 import type { LocalAgent, LocalAgentList, LoginObservationCapabilities } from '@rawdesk/contracts/harness';
 import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
-import { defaultLogin, discoveredLogin, explicitProfile, refreshExecutionConfig, readLegacyExecutionConfig } from '../../../src/execution/account-config.js';
+import { discoveredLogin, refreshExecutionConfig } from '../../../src/execution/account-config.js';
 import { accountProfileSnapshotRef, applyAccountBalance, captureAccountSample, observeDiscoveredLogin, resumeAccountCommand } from '../../../src/execution/account-recovery.js';
 import { intentRef, put, type MailIntent } from '../../../src/execution/wake.js';
 import { agentReaders } from '../../../src/execution/agent-commands.js';
@@ -49,31 +49,6 @@ it('R-i17-r2-01 retains the signed-in badge after a newer official report on the
   expect(shown.logins[0]!.state).toMatchObject({ state: 'available', sourceRef: 'round/limits' });
   expect(shown.authenticated).toBe(true);
   expect(shown.logins[0]!.authenticated).toBe(true);
-});
-
-it('R-i17-r2-02 recognizes a Windows handwritten login across path case and a trailing separator', async () => {
-  const { root, f, list } = setup();
-  const configDir = 'C:\\Users\\Fixture\\Claude';
-  const legacy = { configDir, executable: 'fixture', accountRef: 'original-login', accountConfigVersion: 'original-version',
-    model: 'chosen', driverVersion: 'fixture', currency: 'USD', estimatedMicros: 1, estimateSource: 'fixture', windows: [] };
-  const installed: LocalAgent = { name: 'Claude Code', executable: 'fixture', configDir: configDir.toLowerCase() + '\\',
-    registration: { driverId: 'claude', execution: host, configRef: 'discovered-slot', authMode: 'subscription' }, state: 'unknown' };
-  writeFileSync(join(root, 'execution.json'), JSON.stringify({ ...legacy, localAgents: [installed] }));
-  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
-  try {
-    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
-    const chosen = defaultLogin(root, installed);
-    expect(chosen.legacyLoginRef).toBe('original-login');
-    const account = { accountRef: 'original-login', version: 1, registration: { ...installed.registration, configRef: installed.configDir } };
-    expect(discoveredLogin(root, account)?.agent).toEqual(installed);
-    expect(explicitProfile(root, account, { accountRef: account.accountRef }, readLegacyExecutionConfig(root)))
-      .toMatchObject({ configDir, accountRef: 'original-login', accountConfigVersion: 'original-version' });
-    f.write(tx => tx.apply(registerAccount(tx, account.registration, undefined, account.accountRef).changes));
-    broker.mockResolvedValue({ scannedAtMs: 100, agents: [installed] });
-    const catalog = (await list()).find(a => a.agent.driverId === 'claude')!;
-    expect(catalog.defaultLoginRef).toBe('original-login');
-    expect(catalog.logins.map(login => login.loginRef)).toEqual(['original-login']);
-  } finally { Object.defineProperty(process, 'platform', platform); }
 });
 
 it('clears a verified live quota stop while the login reminder stays open until the same subject signs in', async () => {

@@ -19,7 +19,7 @@ import type { WorldSnapshot } from '@rawdesk/sqlite-store/read-worker';
 import type { EngineAssembly } from '../server.js';
 import type { Start } from '../runtime/writer-config.js';
 import type { Commit } from '../runtime/writer-commands.js';
-import { installedAgent, discoveredLogin, refreshExecutionConfig, defaultLogin, explicitProfile, legacyLogin, readLegacyExecutionConfig, watchRoundProfiles } from './account-config.js';
+import { installedAgent, discoveredLogin, refreshExecutionConfig, defaultLogin, explicitProfile, watchRoundProfiles } from './account-config.js';
 import { roleAgent } from './role-agent.js';
 import { nextMailSelection } from './wake.js';
 import { broker, BrokerNotConnected } from './broker.js';
@@ -36,10 +36,9 @@ export function worldAgentProfiles(options: Start, db: DatabaseSync, commit: Com
       commit('agents.refreshLogins', tx => {
         const placements = new Map<string, Pick<AccountBinding, 'role' | 'scope'>>();
         const roles = new Map<string, AccountBinding['role']>();
-        const legacy = readLegacyExecutionConfig(root);
         for (const row of bindings.iterate()) {
           const binding = JSON.parse(String(row.value_json)) as AccountBinding;
-          const appointed = roleAgent(tx, binding.role, readExecutionScope(tx.world.worldId, binding.scope), legacy);
+          const appointed = roleAgent(tx, binding.role, readExecutionScope(tx.world.worldId, binding.scope));
           if (appointed.source === 'explicit') placements.set(appointed.account.accountRef, binding);
           roles.set(binding.role.roleId, binding.role);
         }
@@ -48,7 +47,7 @@ export function worldAgentProfiles(options: Start, db: DatabaseSync, commit: Com
         for (const role of roles.values()) {
           const mail = nextMailSelection(db, tx, role);
           if (!mail) continue;
-          const agent = roleAgent(tx, role, mail.scope, legacy, true);
+          const agent = roleAgent(tx, role, mail.scope, undefined, true);
           if (agent.source === 'explicit') placements.set(agent.account.accountRef, { role, scope: mail.scope });
         }
         for (const { id } of accounts.all()) {
@@ -94,7 +93,7 @@ export function rescanAgents(options: Start, writer: TransactionPort, commit: Co
 }
 
 const bindingDomains = ['organization.role', 'organization.worker', 'organization.world', 'occupancy.current',
-  'organization.inheritedLegacyAgent', 'organization.inheritedAgent', 'occupancy.agentBinding', 'occupancy.agentLoginRoute', 'occupancy.accountBinding', 'occupancy.account', 'occupancy.accountConfig'];
+  'organization.inheritedAgent', 'occupancy.agentBinding', 'occupancy.agentLoginRoute', 'occupancy.accountBinding', 'occupancy.account', 'occupancy.accountConfig'];
 
 function snapshotTx(world: WorldAddress, page: WorldSnapshot): TransactionReader {
   const byKey = new Map(page.rows.map(({ ref, row }) => [JSON.stringify([ref.domain, ref.id]), row]));
@@ -102,10 +101,9 @@ function snapshotTx(world: WorldAddress, page: WorldSnapshot): TransactionReader
     readRow: ref => byKey.get(JSON.stringify([ref.domain, ref.id])) };
 }
 
-export function roleAgentBindings(root: string, world: WorldAddress, page: WorldSnapshot,
+export function roleAgentBindings(_root: string, world: WorldAddress, page: WorldSnapshot,
   requestedScope?: HarnessRequest<'agents.bindings'>['params']['scope'], agentView = false): AgentBindings {
   const tx = snapshotTx(world, page);
-  const legacy = readLegacyExecutionConfig(root);
   const roles: AgentBindings['roles'] = [];
   for (const { ref } of page.rows) {
     if (ref.domain !== 'organization.role') continue;
@@ -114,7 +112,7 @@ export function roleAgentBindings(root: string, world: WorldAddress, page: World
     if (!info || info.archived) continue;
     const { current } = occupancyOf(tx, role, false);
     const scope = requestedScope && readExecutionScope(world.worldId, requestedScope);
-    const effective = roleAgent(tx, role, scope, legacy);
+    const effective = roleAgent(tx, role, scope);
     const { agent, model, selection } = effective;
     roles.push({ ...(agentView && agent && { agent, ...(model !== undefined && { model }) }), role, scope: effective.selectionScope,
       displayName: info.values.displayName ?? '未命名岗位', source: effective.source,
@@ -130,11 +128,8 @@ function catalog(root: string, tx: TransactionReader, agents: LocalAgent[], regi
     const agent: AgentRef = { driverId, execution: { deviceId, instanceId } };
     const installed = agents.find(a => sameAgent(a.registration, agent));
     const accounts = registered.filter(login => sameAgent(login.registration, agent));
-    const selected = installed && defaultLogin(root, installed);
-    const primary = selected && registerAccount(tx, selected.registration, undefined, selected.legacyLoginRef).result;
-    const legacy = installed && legacyLogin(root, installed);
-    const alias = legacy && registerAccount(tx, legacy.registration, undefined, legacy.legacyLoginRef).result;
-    if (alias && !accounts.some(a => a.accountRef === alias.accountRef)) accounts.push(alias);
+    const selected = installed && defaultLogin(installed);
+    const primary = selected && registerAccount(tx, selected.registration).result;
     if (primary && !accounts.some(a => a.accountRef === primary.accountRef)) accounts.unshift(primary);
     let state: AgentStatus['state'] = installed?.state ?? 'unavailable';
     const logins = accounts.map(account => {
@@ -218,12 +213,10 @@ export function agentReaders(options: Start): NonNullable<EngineAssembly['reader
         refreshExecutionConfig(root);
         const page = await ctx.world(request.target.worldId).read({ domains: ['occupancy.account', 'occupancy.accountConfig'] });
         const tx = snapshotTx(request.target, page);
-        const selected = defaultLogin(root, installed);
-        if (loginRef !== registerAccount(tx, selected.registration, undefined, selected.legacyLoginRef).result.accountRef) {
-          const legacy = legacyLogin(root, installed);
-          const saved = tx.readRow({ domain: 'occupancy.account', id: loginRef })?.value as RegisteredAccount | undefined;
-          const account = saved ?? (legacy?.legacyLoginRef === loginRef ? registerAccount(tx, legacy.registration, undefined, loginRef).result : undefined);
-          const known = account && sameAgent(account.registration, agent) && explicitProfile(root, account, { accountRef: loginRef }, readLegacyExecutionConfig(root));
+        const selected = defaultLogin(installed);
+        if (loginRef !== registerAccount(tx, selected.registration).result.accountRef) {
+          const account = tx.readRow({ domain: 'occupancy.account', id: loginRef })?.value as RegisteredAccount | undefined;
+          const known = account && sameAgent(account.registration, agent) && explicitProfile(root, account, { accountRef: loginRef });
           if (!known || !account) throw localFailure('NOT_FOUND', wire.commandId);
           profile = { ...installed, executable: known.executable, configDir: known.configDir, registration: account.registration };
         }

@@ -20,8 +20,9 @@ type AccountMethod = 'occupancy.registerAccount' | 'occupancy.bindAccount';
 export interface AccountCommandPorts {
   agentLogin?(tx: TransactionReader, agent: AgentRef, previous?: HarnessSelection):
     { registration: AccountRegistration; legacyLoginRef?: string } | undefined;
-  identityEvidence?(tx: TransactionReader, sourceRef: string): AccountIdentityEvidence | undefined;
+  // Retained solely while frozen field regression U17 pins handwritten Stage-1 profile inheritance.
   legacySelection?(tx: TransactionReader, role: RoleAddress, scope: ExecutionScope): HarnessSelection | undefined;
+  identityEvidence?(tx: TransactionReader, sourceRef: string): AccountIdentityEvidence | undefined;
   // Task-25 durably starts the handoff in the same command transaction and
   // publishes the new binding only when it publishes the new occupancy generation.
   handoff?(tx: TransactionReader, intent: {

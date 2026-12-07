@@ -46,7 +46,6 @@ import { observeTool, observationError } from '../execution/approval-commands.js
 import { type ReadWorld, failure, broker, BrokerNotConnected, deliveryStore } from '../execution/broker.js';
 import type { AssignmentRead } from '../execution/peer-mail-read.js';
 import { interventionAssembly } from '../execution/intervene.js';
-import { executionConfig } from '../execution/round-config.js';
 import { occupancyAssembly } from '../execution/wake.js';
 import { workspaceReaders } from '../execution/peer-workspaces.js';
 import { createSessionIdentity } from '../mcp/identity.js';
@@ -335,9 +334,8 @@ export function worldReaders(options: Start, control: ReturnType<typeof controls
       const world = wire.target as WorldAddress;
       const params = wire.params as Parameters<typeof readBudget>[2];
       const snapshot = await context.world(world.worldId).read({ domains: accountingReadDomains(params) });
-      const config = executionConfig(options.endpoint.instanceRoot);
       if (params.worldId !== undefined && params.worldId !== world.worldId) throw localFailure('INVALID_ARGUMENT', wire.commandId);
-      const currency = config?.currency ?? snapshot.rows.filter(row => row.ref.domain === 'budget.ledger' || row.ref.domain === 'budget.limit').map(row => row.row.value.scope as LedgerScope)
+      const currency = snapshot.rows.filter(row => row.ref.domain === 'budget.ledger' || row.ref.domain === 'budget.limit').map(row => row.row.value.scope as LedgerScope)
         .find(scope => (scope.kind === 'world' && scope.scopeId === world.worldId) ||
           (scope.kind === 'business' && scope.scopeId === params.businessId))?.currency ?? 'USD';
       yield readBudget(world, currency, params, snapshot);

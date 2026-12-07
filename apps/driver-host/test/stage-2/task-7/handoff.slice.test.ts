@@ -213,10 +213,6 @@ macTest('hands off each SDK session at its own safe point and resumes the same C
     const whilePending = old.call<SessionCheckpoint>('A', 'release');
     void whilePending.catch(() => {});
     const bState = await old.call<SessionCheckpoint>('B', 'release');
-    // Import B in the exact single-session checkpoint shape used before Task-7.
-    const { tree, vendorSessionId, vendorConnectionGeneration, contiguousThrough, partialLine, active, previousResultUsage, reports } = bState;
-    await writeFile(join(root, 'B/state'), JSON.stringify({ tree, vendorSessionId, vendorConnectionGeneration,
-      contiguousThrough, partialLine, active, previousResultUsage, reports: reports.map(({ id, report }) => ({ id, report })) }));
     const originalAgent = b.identity.agent!;
     await writeFile(join(root, 'B/tree.json'), JSON.stringify({ ...b.identity, agent: {
       ...originalAgent, startedAtUnixMicros: originalAgent.startedAtUnixMicros + 1,

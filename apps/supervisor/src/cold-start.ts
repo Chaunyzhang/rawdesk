@@ -75,11 +75,8 @@ export type ColdMilestone =
 type ColdPhase = 'queued' | 'reserved' | ColdMilestone['phase'] | 'exited';
 type Holder = Pick<ColdLaunch, 'execution' | 'tree'>;
 
-// Records written before driver declarations belonged to this on-disk namespace.
-const legacyColdDriver = 'agy';
-
 export type ColdLaunch = {
-  driverId?: string;
+  driverId: string;
   tree: TreeRef;
   execution: InstanceAddress;
   rootIdentity: readonly [string, string];
@@ -106,7 +103,7 @@ export class ColdStarts {
   }
 
   private rootDirectory(launch: ColdLaunch) {
-    return join(this.directory, inventoryKey([launch.execution.deviceId, launch.driverId ?? legacyColdDriver, ...launch.rootIdentity]));
+    return join(this.directory, inventoryKey([launch.execution.deviceId, launch.driverId, ...launch.rootIdentity]));
   }
 
   private instanceRoot(execution: InstanceAddress) {
@@ -117,13 +114,13 @@ export class ColdStarts {
     return readRecord<ColdLaunch>(this.launchFile(this.local.execution, launchId));
   }
 
-  async claim(tree: TreeRef, sharedRoot: string, driverId = legacyColdDriver) {
+  async claim(tree: TreeRef, sharedRoot: string, driverId: string) {
     const { execution, bootId } = this.local;
     const rootIdentity = await directoryIdentity(sharedRoot);
     const launchFile = this.launchFile(execution, tree.launchId);
     const { entry } = await publishRecord<ColdLaunch>(launchFile,
       { tree, execution, driverId, rootIdentity, phase: 'queued', bootId, evidence: [] }, true);
-    if ((entry.driverId ?? legacyColdDriver) !== driverId || !isDeepStrictEqual(entry.tree, tree) || !isDeepStrictEqual(entry.rootIdentity, rootIdentity)) {
+    if (entry.driverId !== driverId || !isDeepStrictEqual(entry.tree, tree) || !isDeepStrictEqual(entry.rootIdentity, rootIdentity)) {
       throw new Error('Cold-start launch identity differs');
     }
     const directory = this.rootDirectory(entry);
