@@ -46,6 +46,18 @@ async function checkEdit(byOwner: boolean) {
     expect(execute(f.writer, question, asRole(chatRole), ask).status).toBe('applied');
 
     const { position } = read('inbox.list') as InboxSnapshot<'wire'>;
+    if (!byOwner) {
+      const peerChat = 'ceo-pm';
+      const itemId = 'question-for-pm';
+      const peerQuestion = { ...envelope('inbox.ask', { itemId, messageId: 'ask-pm', conversationId: peerChat,
+        body: '访谈什么时候开始？', recipient: { ...world, kind: 'role', subjectId: editor.roleId } }, ceo), commandId: 'ask-pm' };
+      expect(execute(f.writer, peerQuestion, asRole(ceo), ask).status).toBe('applied');
+      expect.soft(read('conversation.read', { conversationId: peerChat }, editor)).toMatchObject({ itemIds: [itemId] });
+      expect.soft(read('conversation.subscribe', { conversationId: peerChat, afterSequence: position.watermark },
+        editor, position.watermark)).toMatchObject({ itemIds: [itemId] });
+      expect(read('inbox.read', { itemId })).toMatchObject({ itemId, body: '访谈什么时候开始？',
+        sourceRole: ceo, recipient: { kind: 'role', subjectId: editor.roleId } });
+    }
     const revise = organizationHandlers({ id: 'flat', version: 1, businessKey: 'a', roles: [], relations: [] }, [])['organization.reviseSettings'];
     const edit = { ...envelope('organization.reviseSettings', { subject, settings }), expectedVersion: 2 };
     const tools = createSessionTools(groups, new Map([[edit.method,

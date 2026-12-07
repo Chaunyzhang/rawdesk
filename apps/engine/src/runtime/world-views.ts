@@ -139,7 +139,7 @@ export function readWorldView(db: DatabaseSync, tx: Pick<TransactionReader, 'wor
     return inboxPage(db, world, request, inboxViews(tx, [], viewer, canRead), after);
   if (method === 'inbox.read') {
     const [row] = itemRows(0, String(params.itemId));
-    const item = row && inboxViews(tx, [], viewer, canRead).agent(row);
+    const item = row && inboxViews(tx, [], viewer, canRead).card(row);
     if (!item) throw localFailure('ACCESS_DENIED', commandId);
     return item;
   }
