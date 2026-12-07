@@ -93,7 +93,10 @@ it('#18 keeps the Leader and temporary Worker reports with their owners and wake
   expect.soft(chat(leader, 'owner/leader')).toMatchObject({ replies: expect.arrayContaining([
     expect.objectContaining({ body: '小伙伴回复了：你好' }),
   ]) });
-  expect.soft(chat(worker, direct).messages.map(m => m.messageId)).toEqual(['request', 'notify']);
+  expect.soft(chat(worker, direct).messages).toMatchObject([
+    { messageId: 'request', sender: asMember(leader), recipients: [worker], conversationId: direct, body: '请回复你好' },
+    { messageId: 'notify', sender: asMember(worker), recipients: [leader], conversationId: direct, body: '给 Leader 的结果：你好' },
+  ]);
   expect.soft(chat(worker, 'owner/' + worker.roleId).messages).toEqual([]);
   expect(f.write(tx => readWorldView(f.db, tx, { caller: owner, trustedOwner: true,
     request: { method: 'inbox.list', protocolMajor: 1, commandId: 'items', target: world, params: {} } })))
