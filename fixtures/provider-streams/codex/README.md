@@ -17,4 +17,4 @@
 
 CLI 类型声明里有 collabAgentToolCall，现有录制没有真实父子调用。子项启动、输出、终态、审批覆盖、单独停止和与父轮用量的关系均待 Slice-8 实测。
 
-late-item.jsonl 第 4 帧是第二轮工具的 declined 结果，第 5 帧才是该轮的 completed 终态。第一轮的 interrupted 和迟到的工具退出各自保留原轮号。F10 回放用生产解码器分别核这三件事。公共信箱中的 CLI 是合成对端，故意把 interrupted 改成 completed 用于验证回归能报错。管道丢失后的厂商终态没有录制，保持未知。
+late-item.jsonl 第 4 帧是第二轮工具的 declined 结果，第 5 帧才是该轮的 completed 终态。第一轮的 interrupted 和迟到的工具退出各自保留原轮号。F10 回放用生产解码器分别核这三件事。公共信箱中的合成 CLI 在打断时返回 `interrupted`。回归负例临时将它改为 `completed`，验证断言能识别误报。管道丢失后的厂商终态没有录制，保持未知。

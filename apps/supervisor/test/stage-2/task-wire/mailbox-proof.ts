@@ -1,14 +1,14 @@
 import { firstWorldPage, idleDeliveries } from '../../stage-3/slice-i14/performance.js';
 import { controlClockMs } from '@rawdesk/diagnostics/control-timing';
 import { mailboxPlatform } from './mailbox-platform.js';
-import { installApprovalPrograms } from '../../stage-3/slice-7/approval-programs.js';
+import { cachedProgram, proxyName } from '../../stage-3/slice-7/approval-programs.js';
 import { execFile, execFileSync, fork, type ChildProcess } from 'node:child_process';
 import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import { once } from 'node:events';
-import { cpSync, existsSync, mkdirSync, renameSync, symlinkSync, unlinkSync, mkdtempSync, readFileSync, readdirSync, rmSync, unwatchFile, watchFile, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, renameSync, symlinkSync, unlinkSync, mkdtempSync, readFileSync, readdirSync, rmSync, unwatchFile, watchFile, writeFileSync } from 'node:fs';
 import { createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createRequire } from 'node:module';
 import type { FrameHeader } from '@rawdesk/contracts/driver';
@@ -30,7 +30,19 @@ import { hostSessions, type Host } from '../../../src/host-session.js';
 
 const spawnedTrees = vi.hoisted(() => new Map<string, Map<ChildProcess, Promise<void>>>());
 
-const checkout = fileURLToPath(new URL('../../../../../', import.meta.url));
+const fixtureRoot = fileURLToPath(new URL('../../../../../', import.meta.url));
+
+// Keep the test peer and timing probe fixed while executing the selected build.
+async function timingSupervisor(root: string) {
+  const load = (name: string) => import(pathToFileURL(join(root, 'apps/supervisor/target/src', name + '.js')).href);
+  const [trees, dispatch, messages, session] = await Promise.all([
+    load('host-trees'), load('host-dispatch'), load('host-messages'), load('host-session'),
+  ]);
+  return { hostTrees: trees.hostTrees, hostDispatch: dispatch.hostDispatch, dispatchControls: dispatch.dispatchControls,
+    launchMessages: messages.launchMessages, reportMessages: messages.reportMessages, hostSessions: session.hostSessions
+  } as typeof localSupervisor;
+}
+const localSupervisor = { hostTrees, hostDispatch, dispatchControls, launchMessages, reportMessages, hostSessions };
 
 const versionStallMs = 60_000;
 class VersionStall extends Error {}
@@ -142,20 +154,25 @@ type TimingProbes = { firstPage: typeof firstWorldPage; deliveries: typeof idleD
 export async function sampleDeliveryTiming<Page, Deliveries>(probes: {
   firstPage(...args: Parameters<TimingProbes['firstPage']>): Promise<Page>;
   deliveries(...args: Parameters<TimingProbes['deliveries']>): Promise<Deliveries>;
-}) {
+}, artifactRoot?: string) {
   let page!: Page, deliveries!: Deliveries;
   await runMailbox('delivery-timing', undefined, {
     async firstPage(...args) { page = await probes.firstPage(...args); },
     async deliveries(...args) { deliveries = await probes.deliveries(...args); },
-  });
+  }, artifactRoot);
   return { page, deliveries };
 }
 
 export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExercise | ((fixture: ChainFixture) => Promise<void>),
-  probes: TimingProbes = { firstPage: firstWorldPage, deliveries: idleDeliveries }) {
+  probes: TimingProbes = { firstPage: firstWorldPage, deliveries: idleDeliveries }, artifactRoot = fixtureRoot) {
+  const checkout = resolve(artifactRoot);
   const chain = typeof exerciseOrChain === 'function' ? exerciseOrChain : undefined;
   const exercise = typeof exerciseOrChain === 'object' ? exerciseOrChain : undefined;
   const timing = scenario === 'delivery-timing';
+  const supervisorRuntime = timing ? await timingSupervisor(checkout) : localSupervisor;
+  const packaged = timing && existsSync(join(checkout, 'bin/engine.js'));
+  const engineEntry = join(checkout, packaged ? 'bin/engine.js' : 'apps/engine/target/src/main.js');
+  const hostEntry = join(checkout, packaged ? 'bin/driver-host.js' : 'apps/driver-host/target/src/main.js');
   const versions = scenario.startsWith('versions');
   const claudeBoundary = scenario === 'claude-upgrade' || scenario === 'claude-rollback';
   const firstVersion = scenario === 'claude-rollback' ? 2 : 1;
@@ -208,7 +225,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
   const services = { instanceRoot: root, local, sockets, hosts, stopping, onError, writers: new Map(), transfers: new Map(),
     development: undefined, retire() {}, writerCall: async () => { throw Error('Unexpected handoff'); },
     releaseSeatTree: async () => {}, tools: { forgetHost() {}, adopt() {}, closeToolReports() {} } };
-  const messages = new Map(Object.entries({ ...launchMessages(services), ...reportMessages({ ...services, closeToolReports: services.tools.closeToolReports } as any) }));
+  const messages = new Map(Object.entries({ ...supervisorRuntime.launchMessages(services), ...supervisorRuntime.reportMessages({ ...services, closeToolReports: services.tools.closeToolReports } as any) }));
   const originalV2 = Promise.withResolvers<Host>();
   const waitingLookup = Promise.withResolvers<string>();
   const terminal = Promise.withResolvers<void>();
@@ -261,7 +278,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
     return JSON.parse(readFileSync(join(root, 'trees', host.tree.launchId, 'driver.json'), 'utf8'));
   }
   const supervisor = { endpointFor: () => registration, children: new Map() };
-  const { releaseSeatTree: releaseTree, treeControl, holder } = hostTrees({ ...services, versionRoot: root, resolvingSeats, supervisor } as any);
+  const { releaseSeatTree: releaseTree, treeControl, holder } = supervisorRuntime.hostTrees({ ...services, versionRoot: root, resolvingSeats, supervisor } as any);
   const launchGate = Promise.withResolvers<void>();
   if (scenario === 'concurrent') {
     const launchTree = messages.get('launch')!;
@@ -270,8 +287,8 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
       return launchTree(session, msg);
     });
   }
-  const serveHost = hostSessions({ ...services, messages } as any);
-  const serve = hostDispatch({ ...services, releaseSeatTree: releaseTree, key, resolvingSeats, recordHost, serveHost, handlers: new Map(Object.entries({ ...dispatchControls(services as any), treeControl, holder,
+  const serveHost = supervisorRuntime.hostSessions({ ...services, messages } as any);
+  const serve = supervisorRuntime.hostDispatch({ ...services, releaseSeatTree: releaseTree, key, resolvingSeats, recordHost, serveHost, handlers: new Map(Object.entries({ ...supervisorRuntime.dispatchControls(services as any), treeControl, holder,
       approval: (_notification: unknown, socket: Socket) => { socket.end(JSON.stringify({ value: null }) + '\n'); } })),
     ...(['claude-upgrade','claude-rollback','versions','versions-refused','versions-credentials','versions-settings','agy-child','agy-resume','agy-carry','agy-carry-settings','agy-carry-revoke'].includes(scenario) && { verifyBuild(build: { buildId: string; artifactDigest: string }) {
       const n = Number(build.buildId.slice(1));
@@ -338,13 +355,16 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
       writeFileSync(deliveryLog(root), '', { mode: 0o600 });
     }
     mkdirSync(cfg); mkdirSync(bin); mkdirSync(sockets, { recursive: true });
-    writeFileSync(join(bin, 'driver-host.js'), 'import(' + JSON.stringify(pathToFileURL(join(checkout, 'apps/driver-host/target/src/main.js')).href) + ');');
+    writeFileSync(join(bin, 'driver-host.js'), 'import(' + JSON.stringify(pathToFileURL(hostEntry).href) + ');');
     const program = chain ? 'apps/supervisor/test/slice-ichain/vendor.cjs'
       : scenario === 'claude-account' ? 'apps/supervisor/test/stage-2/task-wire/claude-account.cjs'
       : ['waiting-tool','claude-child'].includes(scenario) ? 'apps/supervisor/test/stage-2/task-wire/background.cjs'
       : driver === 'claude' ? 'apps/supervisor/test/s1fix/fixture-cli.cjs' : 'apps/supervisor/test/stage-2/task-wire/vendor.cjs';
-    installed(vendorScript, exercise?.program ?? join(checkout, program));
-    installApprovalPrograms(checkout, bin);
+    installed(vendorScript, exercise?.program ?? join(fixtureRoot, program));
+    copyFileSync(join(checkout, packaged ? 'bin' : 'apps/tree-proxy/target/release', proxyName), join(bin, proxyName));
+    const helpers = process.platform === 'darwin' ? ['process-identity', 'boot-probe.dylib'] as const
+      : process.platform === 'win32' ? ['vendor.exe'] as const : [];
+    for (const name of helpers) copyFileSync(cachedProgram(fixtureRoot, name), join(bin, name));
     if (['claude-upgrade','claude-rollback','versions','versions-refused','versions-credentials','versions-settings','agy-child','agy-resume','agy-carry','agy-carry-settings','agy-carry-revoke'].includes(scenario)) {
       for (const n of [1,2]) {
         const directory = versionRoot(n);
@@ -424,7 +444,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
         const hash = createHash('sha256').update(JSON.stringify([world.worldId,'business',local.deviceId,local.instanceId,ref])).digest('hex');
         sourceEnvironment['RAWDESK_CREDENTIAL_' + hash] = 'fixture-' + ref;
       }
-      engine = fork(join(checkout, 'apps/engine/target/src/main.js'), ['--instance=' + local.instanceId], { cwd: root, execArgv: timing ? ['--require', join(checkout, 'apps/supervisor/test/stage-3/slice-i14/profile.cjs')] : scenario === 'wakeups' ? ['--require', clockModule] : [],
+      engine = fork(engineEntry, ['--instance=' + local.instanceId], { cwd: root, execArgv: timing ? ['--require', join(fixtureRoot, 'apps/supervisor/test/stage-3/slice-i14/profile.cjs')] : scenario === 'wakeups' ? ['--require', clockModule] : [],
         env: { PATH: process.env.PATH, HOME: root, RAWDESK_EXECUTION_LINK: key, ...sourceEnvironment,
           ...(process.platform === 'win32' && { USERPROFILE: root, LOCALAPPDATA: join(root, 'AppData', 'Local'),
             APPDATA: join(root, 'AppData', 'Roaming'), SystemRoot: process.env.SystemRoot, ComSpec: process.env.ComSpec, TEMP: tmpdir(), TMP: tmpdir() }) },
@@ -483,6 +503,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
     if (timing) {
       await cmd('occupancy.bindAccount', { ...world, roleId: 'ceo' }, { scope, occupancyGeneration: 0, selection: { accountRef, driverId: driver, model: 'fixture-model' } }, 0);
       await probes.deliveries(client, world, workspace, db, root);
+      expect(errors, errors.join('\n')).toEqual([]);
       return;
     }
     privateCall = async (action, value) => {
@@ -1099,7 +1120,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
     const operation = driver === 'codex' ? 'item/commandExecution/requestApproval' : 'shell';
     await authorise('approvals.setRules', 'approvals.rules:' + world.worldId,
       { rules: [{ ruleId: 'publish', operation, parameters: { command: 'publish' } }] }, 0);
-    const release = hostTrees({ ...services, versionRoot: root, resolvingSeats } as any).releaseSeatTree;
+    const release = supervisorRuntime.hostTrees({ ...services, versionRoot: root, resolvingSeats } as any).releaseSeatTree;
     const leadHost = shared.find(h => h.seat.role.roleId === 'leader')!;
     const pmHost = shared.find(h => h.seat.role.roleId === 'pm')!;
     await release({ ...leadHost.seat, tree: leadHost.tree });

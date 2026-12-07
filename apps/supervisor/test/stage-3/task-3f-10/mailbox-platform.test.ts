@@ -20,3 +20,19 @@ it.each([
   expect(fixture.layout.instanceRoot(home, 'blue')).toBe(root);
   expect(fixture.layout.worldDatabase(root, 'a/b')).toBe(root + (platform === 'win32' ? '\\' : '/') + relative);
 });
+
+it('waits for both delivery marks and rejects ambiguous or invalid measurements', () => {
+  const received = { correlationId: 'one', stage: 'received', atMs: 10 };
+  const written = { correlationId: 'one', stage: 'stdinWritten', atMs: 12, attemptId: 'turn' };
+  const sample = (...marks: object[]) => deliverySample(marks.map(mark => JSON.stringify(mark)).join('\n'), 'one');
+  expect(sample(received)).toBeUndefined();
+  expect(sample(written)).toBeUndefined();
+  for (const marks of [
+    [received, received, written], [received, written, written],
+    [received, { ...written, attemptId: undefined }], [received, { ...written, attemptId: '' }],
+    [{ ...received, atMs: null }, written], [received, { ...written, atMs: '12' }],
+    [received, { ...written, atMs: 9 }],
+  ]) expect(() => sample(...marks)).toThrow('Invalid delivery marks for one');
+  const overflow = JSON.stringify(written).replace('"atMs":12', '"atMs":1e999');
+  expect(() => deliverySample(JSON.stringify(received) + '\n' + overflow, 'one')).toThrow('Invalid delivery marks for one');
+});
