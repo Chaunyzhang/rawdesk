@@ -52,7 +52,7 @@ export function worldPricing(db: DatabaseSync, _root?: string) {
 export function assignmentSettings(options: Start, world: WorldAddress, db?: DatabaseSync): Parameters<typeof assignmentHandlers>[0]['settingsFor'] {
   return (tx, worker, deviceId, request, creator) => {
     const root = options.endpoint.instanceRoot;
-    const role = creator?.role ?? worker.parent;
+    const role = creator?.role ?? worker.initiatorRole;
     const scope = creator && readExecutionScope(world.worldId, creator);
     const params = request?.params;
     const qualified = params && 'instanceId' in params ? params : undefined;
@@ -69,11 +69,11 @@ export function assignmentSettings(options: Start, world: WorldAddress, db?: Dat
     const selection = requested && selectAccount({ ...requested, ...(driverId && { driverId }) },
       inherited?.accountRef === requested.accountRef ? inherited : undefined);
     const inheritedRows = inherited && !qualified?.selection && registered ? [inheritedBindingChange(worker.role,
-      { scope: 'business', worldId: world.worldId, businessId: worker.businessId })] : [];
+      readExecutionScope(world.worldId, worker))] : [];
     if (registered?.suspectedIdentitySourceRef && request) return placementFailure(request.commandId, 'EFFECT_UNKNOWN', 'account.identity');
     if (request && remote) {
       if (!selection) return placementFailure(request.commandId, 'INVALID_ARGUMENT', 'params.selection');
-      const profile = remoteProfile(db, tx, worker.parent, request.commandId, { deviceId, instanceId: qualified.instanceId },
+      const profile = remoteProfile(db, tx, worker.initiatorRole, request.commandId, { deviceId, instanceId: qualified.instanceId },
         selection, registered?.account, qualified.workspace);
       if ('error' in profile) return profile;
       const { execution, workspace, accountWindowIds, accountRef, accountConfigVersion, model, driverVersion } = profile;
@@ -114,7 +114,7 @@ export function budgetCommands(root: string, writer: TransactionPort, schedule: 
   }
   return {
     'budget.setLimit'(command, caller, registered) {
-      const receipt = executeAccountingLimit(writer, command as AccountingRequest<'budget.setLimit', 'wire'>, caller, registered, ...services());
+      const receipt = executeAccountingLimit(writer, command as AccountingRequest<'budget.setLimit'>, caller, registered, ...services());
       if (!('error' in receipt)) setImmediate(schedule);
       return receipt;
     },

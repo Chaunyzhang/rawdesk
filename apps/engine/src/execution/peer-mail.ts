@@ -160,7 +160,7 @@ export function peerMailWriter({ db, world, sourceGeneration, mailbox, commit, t
         ?? { unknown: mail, connectionGeneration };
     }
     if (method !== receiveMail) throw localFailure('PROTOCOL_UNSUPPORTED');
-    const envelope = payload as PeerMailEnvelope<'wire'>;
+    const envelope = payload as PeerMailEnvelope;
     const before = watermark(db);
     const result = await mailbox.receive({ source, target, sourceGeneration: hello.sourceGeneration, connectionGeneration }, envelope);
     if (active() && result.mail.targetCommitSequence > before) {

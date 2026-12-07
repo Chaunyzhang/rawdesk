@@ -139,7 +139,7 @@ it('requires the original login and resumed session, and Continue still checks a
     expect(await a.recheck(a.request(), async () => ({ ...probe, session: { ...probe.session, vendorSessionId: 'other-thread' } }))).toBeUndefined();
     expect(a.state().state).toBe('loginRequired');
     for (const scope of [
-      { kind: 'business', scopeId: 'a', currency: 'USD' },
+      { kind: 'node', scopeId: 'a', currency: 'USD' },
       { kind: 'world', scopeId: world.worldId, currency: 'USD' },
       { kind: 'accountWindow', scopeId: a.accountRef, windowId: 'w' },
     ] satisfies LedgerScope[]) {
@@ -380,8 +380,8 @@ it('creates one login reminder without a signed-in identity and reopens it under
     current.mail('resume-editor');
     expect(await current.recheck(current.request(), expired(current, 3000))).toBeUndefined();
     expect(await current.recheck(current.request(), expired(current, 3000))).toBeUndefined();
-    expect(openLoginItems(f)).toMatchObject([{ itemId: first.itemId, sourceRole: editor, scope: 'business',
-      businessId: scope.businessId, conversationId: 'desk/editor', sourceId: 'login/3000' }]);
+    expect(openLoginItems(f)).toMatchObject([{ itemId: first.itemId, sourceRole: editor, scope: 'node',
+      worldId: scope.worldId, scopeId: scope.scopeId, conversationId: 'desk/editor', sourceId: 'login/3000' }]);
     expect(count(f, 'budget.reservation')).toBe(3);
   } finally { f.db.close(); }
 });

@@ -151,7 +151,7 @@
           "allOf": [{"$ref": "work.json#/definitions/MailboxRef"}]
         },
         "execution": {"$ref": "base.json#/definitions/InstanceAddress"},
-        "businessId": {"type": "string", "minLength": 1},
+        "scopeId": {"type": "string", "minLength": 1},
         "request": {"$ref": "#/definitions/LiveInvocation"},
         "operation": {"type": "string", "minLength": 1},
         "parameterDigest": {"$ref": "driver.json#/definitions/ApprovalPending/properties/parameterDigest"},
@@ -245,8 +245,8 @@
       },
       "required": ["rules", "proof"]
     },
-    "ApprovalRequestInput": {"x-legacy": "RequestApprovalParams", "oneOf": [{"$ref": "#/definitions/RequestApprovalParams"}, {"$ref": "#/definitions/RoundReportParams"}]},
-    "ApprovalRequestResult": {"x-legacy": "Approval", "oneOf": [{"$ref": "#/definitions/Approval"}, {"$ref": "#/definitions/RegisteredReport"}]},
+    "ApprovalRequestInput": {"oneOf": [{"$ref": "#/definitions/RequestApprovalParams"}, {"$ref": "#/definitions/RoundReportParams"}]},
+    "ApprovalRequestResult": {"oneOf": [{"$ref": "#/definitions/Approval"}, {"$ref": "#/definitions/RegisteredReport"}]},
     "RegisteredReport": {
       "type": "object", "additionalProperties": false,
       "properties": {

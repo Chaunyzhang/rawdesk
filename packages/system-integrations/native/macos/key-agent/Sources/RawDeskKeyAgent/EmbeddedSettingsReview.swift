@@ -19,7 +19,9 @@ function sameSettingsTarget(item, worldId) {
     }
     if (item.method === 'privacy.setGrant') {
         const from = item.before.grant, to = item.params.grant;
-        return from.businessId === to.businessId && from.credentialRef === to.credentialRef &&
+        return from.scope === to.scope && from.worldId === to.worldId && from.worldId === worldId &&
+            (from.scope !== 'node' || from.scopeId === to.scopeId) &&
+            from.credentialRef === to.credentialRef &&
             from.execution.deviceId === to.execution.deviceId && from.execution.instanceId === to.execution.instanceId &&
             (from.resourceKind ?? 'credential') === (to.resourceKind ?? 'credential');
     }
@@ -75,9 +77,15 @@ function settingsReview(raw, details, detailsHash) {
         }).join('；') || '无';
     }
     function grantState(grant) {
-        fields(grant, ['businessId', 'execution', 'credentialRef', 'granted'], ['resourceKind']);
+        check(grant?.scope === 'world' || grant?.scope === 'node');
+        fields(grant, grant.scope === 'node'
+            ? ['scope', 'worldId', 'scopeId', 'execution', 'credentialRef', 'granted']
+            : ['scope', 'worldId', 'execution', 'credentialRef', 'granted'], ['resourceKind']);
         fields(grant.execution, ['deviceId', 'instanceId']);
-        name(grant.businessId);
+        name(grant.worldId);
+        check(grant.worldId === issuer.worldId);
+        if (grant.scope === 'node')
+            name(grant.scopeId);
         name(grant.execution.deviceId);
         name(grant.execution.instanceId);
         name(grant.credentialRef);
@@ -97,8 +105,8 @@ function settingsReview(raw, details, detailsHash) {
                 check(scope.scopeId === issuer.worldId);
                 subject = '世界预算';
                 break;
-            case 'business':
-                subject = '业务「' + id + '」预算';
+            case 'node':
+                subject = '节点「' + id + '」预算';
                 break;
             case 'accountWindow':
                 subject = 'Agent「' + id + '」的「' + name(scope.windowId) + '」额度';
@@ -116,7 +124,7 @@ function settingsReview(raw, details, detailsHash) {
             on(edit.creditsEnabled);
         }
         if (limit === null || limit === 'unlimited') {
-            check(previous || scope.kind === 'world' || scope.kind === 'business' || window);
+            check(previous || scope.kind === 'world' || scope.kind === 'node' || window);
             return { subject, amount: '不限' };
         }
         version(limit);
@@ -147,7 +155,8 @@ function settingsReview(raw, details, detailsHash) {
                 fields(params, ['grant']);
                 const grant = params.grant, from = grantState(before.grant), to = grantState(grant);
                 check(sameSettingsTarget(item, issuer.worldId));
-                return '业务「' + name(grant.businessId) + '」在设备「' + name(grant.execution.deviceId) + '」的实例「' +
+                return (grant.scope === 'node' ? '节点「' + name(grant.scopeId) + '」' : '世界「' + name(grant.worldId) + '」') +
+                    '在设备「' + name(grant.execution.deviceId) + '」的实例「' +
                     name(grant.execution.instanceId) + '」使用' + (grant.resourceKind === 'browserIdentity' ? '浏览身份' : '凭据') +
                     '「' + name(grant.credentialRef) + '」从' + from + '改为' + to;
             }

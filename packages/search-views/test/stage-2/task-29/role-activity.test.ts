@@ -61,7 +61,7 @@ function setup(db: DatabaseSync, reader: DatabaseSync) {
   commit('organization', tx => tx.apply({ rows: [
     change('organization.world', world.worldId, { roleIds: ['lead', 'worker', 'reviewer'] }),
     ...[lead, worker, reviewer].map(role => change('organization.role', role.roleId, { displayName: role.roleId })),
-    change('organization.worker', worker.roleId, { role: worker, parent: lead, businessId: 'film', version: 1, archived: false }),
+    change('organization.worker', worker.roleId, { role: worker, scope: 'node', worldId: world.worldId, scopeId: 'film', version: 1, archived: false }),
     change('workspaces.worktree', 'checkout', { worktreeId: 'checkout', worker, state: 'active', version: 1,
       holder: world, repository: { workspace }, checkout: { workspace, volumeId: 'volume', fileId: 'directory' } }),
   ] }));
@@ -92,8 +92,9 @@ function setup(db: DatabaseSync, reader: DatabaseSync) {
 type Transaction = Parameters<Parameters<ReturnType<typeof setup>['commit']>[1]>[0];
 
 function letter(tx: Transaction, messageId: string, sender: RoleAddress, recipient: RoleAddress, causeId: string,
-  delivery?: string, causeKind: Message<'wire'>['causeKind'] = 'assignment', oldRecordId?: string) {
-  const mail: Message<'wire'> = { messageId, sender: author(sender), conversationId, recipients: [recipient], memberVersion: 1,
+  delivery?: string, causeKind: Message['causeKind'] = 'assignment', oldRecordId?: string) {
+  const mail: Message = { messageId, sender: author(sender), conversationId, recipients: [recipient], memberVersion: 1,
+    scope: 'node', worldId: sender.worldId, scopeId: 'film',
     body: 'work: ' + messageId, commandId: 'command-' + messageId, causeKind, causeId, commitSequence: tx.commitSequence,
     ...(oldRecordId && { recordId: oldRecordId }) };
   const receipt: RecipientReceipt = { messageId, recipient, memberVersion: 1, commitSequence: tx.commitSequence, status: 'pending' };
@@ -107,7 +108,7 @@ function seedAssignment(tx: Transaction, assignmentId: string) {
   const messageId = 'dispatch-' + assignmentId;
   letter(tx, messageId, lead, worker, assignmentId);
   tx.apply({ rows: [change('assignments.assignment', assignmentId, { assignmentId, dispatchCommandId: 'command-' + messageId,
-    origin: { role: lead, conversationId, messageId }, offeredTo: worker, workspace, businessId: 'film' })] });
+    origin: { role: lead, conversationId, messageId }, offeredTo: worker, workspace, scope: 'node', worldId: lead.worldId, scopeId: 'film' })] });
 }
 
 function seedDelivery(tx: Transaction, assignmentId: string, messageId: string, oldRecordId?: string) {
@@ -223,7 +224,7 @@ it('filters exact blind sources before collecting unread counts and preserves th
   f.commit('work-and-private-sources', tx => {
     letter(tx, 'dispatch', lead, worker, 'job');
     tx.apply({ rows: [change('assignments.assignment', 'job', { assignmentId: 'job', dispatchCommandId: 'command-dispatch',
-      origin: { role: lead, conversationId, messageId: 'dispatch' }, offeredTo: worker, workspace, businessId: 'film' })] });
+      origin: { role: lead, conversationId, messageId: 'dispatch' }, offeredTo: worker, workspace, scope: 'node', worldId: world.worldId, scopeId: 'film' })] });
     for (const id of ['visible', 'hidden']) {
       letter(tx, id, worker, lead, 'job', 'delivery-' + id);
       tx.apply({ rows: [change('assignments.delivery', 'delivery-' + id, { deliveryId: 'delivery-' + id,
@@ -539,11 +540,11 @@ it('shows original subagent ancestry and stop evidence without exposing the priv
 }));
 
 it('reads an unoccupied role’s account in its registered execution scope', () => fixture(f => {
-  const executionScope = { scope: 'business', worldId: world.worldId, businessId: 'news' };
+  const executionScope = { scope: 'node', worldId: world.worldId, scopeId: 'news' };
   f.commit('bind-idle-account', tx => tx.apply({ rows: [
-    change('organization.role', lead.roleId, { businessId: 'old-business', organization: { archived: false,
+    change('organization.role', lead.roleId, { organization: { archived: false,
       values: { displayName: 'Lead', executionScope } } }, 2),
-    change('occupancy.accountBinding', JSON.stringify([lead.roleId, 'business', 'news']), { role: lead, scope: executionScope,
+    change('occupancy.accountBinding', JSON.stringify([lead.roleId, 'node', 'news']), { role: lead, scope: executionScope,
       selection: { accountRef: 'selected-account' }, version: 1, occupancyGeneration: 0 }),
     change('occupancy.accountBinding', JSON.stringify([lead.roleId, 'world', null]), { role: lead,
       scope: { scope: 'world', worldId: world.worldId }, selection: { accountRef: 'other-account' }, version: 1, occupancyGeneration: 0 }),

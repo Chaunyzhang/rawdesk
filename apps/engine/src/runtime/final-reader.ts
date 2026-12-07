@@ -124,15 +124,15 @@ export function serveFinalReader(options: WorldDatabase & { channel?: string }) 
   const evidence: FinalEvidence = {
     mail: mailEvidence(db, world.worldId),
     round(source) {
-      const { kind, body, businessId, worldId, scope, occurredAtMs, conversationId, author, approvalAction } =
-        required<OriginalRecord<'wire'> & { approvalAction?: OriginalSource }>('execution.finalEvidence', source.sourceId);
+      const { kind, body, scopeId, worldId, scope, occurredAtMs, conversationId, author, approvalAction } =
+        required<OriginalRecord & { approvalAction?: OriginalSource }>('execution.finalEvidence', source.sourceId);
       if (kind !== 'result' && kind !== 'action') throw new Error('Invalid round source');
-      return { kind, ...(approvalAction && { approvalAction }), context: { body, ...(businessId && { businessId }), ...(scope && { scope }), ...(worldId && { worldId }), occurredAtMs, ...(conversationId !== undefined && { conversationId }),
+      return { kind, ...(approvalAction && { approvalAction }), context: { body, ...(scopeId !== undefined && { scopeId }), scope, worldId, occurredAtMs, ...(conversationId !== undefined && { conversationId }),
         author: author ?? { ...world, kind: 'role', subjectId: source.round.role.roleId } } };
     },
     approval(approval) {
       const { binding } = required<ManagedAction>('approvals.action', approval.actionId);
-      const mail = required<Message<'wire'>>('conversations.message', binding.mailbox.messageId);
+      const mail = required<Message>('conversations.message', binding.mailbox.messageId);
       const { occurredAtMs } = required<SourceContext>('execution.mailContext', mail.messageId);
       return { author: mail.sender, body: mail.body, occurredAtMs, commandId: mail.commandId };
     },
@@ -141,11 +141,11 @@ export function serveFinalReader(options: WorldDatabase & { channel?: string }) 
   };
   function access(caller: AuthenticatedCaller, trustedOwner: boolean): GraphAccess {
     const viewer = conversationViewer(world, caller, trustedOwner);
-    function visible(record: OriginalRecord<'wire'>) {
+    function visible(record: OriginalRecord) {
       return canReadEvidence(db, viewer, { ...record, recordId: originalId(record) });
     }
     return { canFollow: edge => [edge.fromRecordId, edge.toRecordId].every(id => {
-      const record = row<OriginalRecord<'wire'>>('memory.original', id);
+      const record = row<OriginalRecord>('memory.original', id);
       return !!record && visible(record);
     }), canRead(record) {
       if (!visible(record)) return false;
@@ -369,7 +369,7 @@ export function serveFinalReader(options: WorldDatabase & { channel?: string }) 
             const visibility = openRoleActivityRead(db, { world }, viewer);
             const session = (query.caller as ReturnType<typeof sessionCaller>).session;
             const canReadSource = query.trustedOwner || (session && !session.revoked &&
-              (!session.businessId || session.businessId === assignment?.businessId) &&
+              (session.scope === 'world' || (assignment?.scope === 'node' && session.scopeId === assignment.scopeId)) &&
               isDeepStrictEqual(row<SessionToken>('session.token', session.tokenDigest), session));
             for (const item of page.rows.filter(item => item.ref.domain === 'assignments.delivery')) {
               const delivery = item.row.value as Delivery;

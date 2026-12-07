@@ -14,6 +14,7 @@ import { lookupIssuedIntervention } from './intervene.js';
 import { confirmRoundReconnect, confirmTree, consumeOpenPermit, markUnconfirmed } from './dispatch.js';
 import { budgetFor } from './round-config.js';
 import { resolveInvalidReport } from './ingest.js';
+import { readExecutionScope } from '@rawdesk/contracts/base';
 import { authenticated, launchRef, type Launch, type PeerLink, type PeerOpenContext } from './peer-placement.js';
 import { readRegisteredAccount } from '@rawdesk/occupancy/accounts';
 import { grantRef as resourceGrant } from '@rawdesk/privacy/grant';
@@ -28,10 +29,11 @@ const validDriverFrame = getValidator() as (value: unknown) => value is {
 export function peerRoundAction(tx: WriteTransaction, db: DatabaseSync, peer: PeerLink, launch: Launch,
   method: string, params: any) {
   const { header, permit, tree } = launch;
-  const { round, execution, businessId } = permit.binding;
+  const { round, execution } = permit.binding;
   const id = round.attemptId;
   const invalid = () => { throw Error('Remote round or live connection mismatch'); };
   if (!equal(tx.readRow(launchRef(id))?.value, launch) || !authenticated(tx, execution, peer)) return invalid();
+  const scope = readExecutionScope(tx.world.worldId, permit.binding);
   const link = { local: header.sender, peer: execution, engineLaunchId: peer.engineLaunchId, connectionGeneration: peer.connectionGeneration };
   const ref = { domain: 'execution.peerHandshake', id };
   const stored = tx.readRow({ domain: 'execution.peerOpenContext', id })?.value as (PeerOpenContext & { open: OpenRound }) | undefined;
@@ -152,7 +154,7 @@ export function peerRoundAction(tx: WriteTransaction, db: DatabaseSync, peer: Pe
     const environment: Record<string, string> = Object.create(null);
     const audits: Record<string, string> = Object.create(null);
     const held: { credentialRef: string; version: number }[] = [];
-    const result = injectPeerGrants(tx, { world: tx.world, round, tree, execution, ...(businessId !== undefined && { businessId }),
+    const result = injectPeerGrants(tx, { world: tx.world, round, tree, execution, ...scope,
       trustVersion: peer.trustVersion, subject: peer.subject, connectionGeneration: peer.connectionGeneration,
       signal: new AbortController().signal, processKind: 'root', encrypted: true, resident: params.resident,
       inject(name, value, version) { environment[credentialNames[name]!] = value; held.push({ credentialRef: name, version }); },
@@ -186,8 +188,7 @@ export function peerRoundAction(tx: WriteTransaction, db: DatabaseSync, peer: Pe
     const delivery = tx.readRow(grantRef)?.value;
     if (!delivery?.confirmed || !equal(params, permit) || !tx.readRow({ domain: 'execution.send', id })?.value.identity) return invalid();
     if (!(delivery.held as { credentialRef: string; version: number }[]).every(({ credentialRef, version }) => {
-      if (!businessId) return false;
-      const row = tx.readRow(resourceGrant({ businessId, execution, credentialRef }));
+      const row = tx.readRow(resourceGrant({ ...scope, execution, credentialRef }));
       return row?.version === version && row.value.granted === true;
     })) return 'notSent';
     const result = consumeOpenPermit(tx, budgetFor(), permit);

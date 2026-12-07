@@ -18,6 +18,7 @@ import type { BudgetPort } from '@rawdesk/command-runtime/round-ports';
 import { dispatchStatus, occupancyOf } from '@rawdesk/occupancy/close-worker';
 import { bind } from '@rawdesk/occupancy/attempt';
 import { grantRef } from '@rawdesk/privacy/grant';
+import { canCarryCredentialGrant, readInstalledPresets, readNodeScopeCapabilities } from '@rawdesk/organization/world-preset';
 import { withinWorkspace } from '@rawdesk/conversations/mailbox';
 import { requestsWake } from '@rawdesk/conversations/members';
 import { membershipVersionRef } from '@rawdesk/command-runtime/collaboration-ports';
@@ -79,7 +80,7 @@ export function currentWaitRelease(tx: TransactionReader, original: WaitRelease<
   return isDeepStrictEqual(pendingWaitRelease(tx, target, session), original);
 }
 
-export function lostRoundHost(tx: TransactionReader, attempt: Pick<RoundAttempt<'wire'>, 'state' | 'binding'>) {
+export function lostRoundHost(tx: TransactionReader, attempt: Pick<RoundAttempt, 'state' | 'binding'>) {
   return sameInstance(tx.world, attempt.binding.execution) && attempt.state === 'needsReconciliation' &&
     tx.readRow(reconnectRef(attempt.binding.round.attemptId))?.value.hostLost === true;
 }
@@ -107,7 +108,7 @@ export function requeueUnsentMail(tx: WriteTransaction, intent: MailIntent) {
     const ref = inputRef(deliveryRef(messageId, role.roleId));
     if (tx.readRow(ref)?.value.attemptId !== attemptId) continue;
     put(tx, ref, { attemptId: null });
-    const mail = tx.readRow({ domain: 'conversations.message', id: messageId })?.value as Message<'wire'> | undefined;
+    const mail = tx.readRow({ domain: 'conversations.message', id: messageId })?.value as Message | undefined;
     if (mail && !tx.readRow({ domain: 'execution.mailSource', id: messageId })) {
       const membership = tx.readRow(membershipVersionRef(mail.conversationId, mail.memberVersion))?.value as MembershipSnapshot | undefined;
       returned ||= requestsWake(mail, role, membership);
@@ -158,7 +159,7 @@ export function advanceMailPosition(db: DatabaseSync, tx: WriteTransaction, role
   if (last?.seq != null) put(tx, ref, { throughSequence: Number(last.seq) });
 }
 
-export function available(db: DatabaseSync, role: RoleAddress): Message<'wire'>[] {
+export function available(db: DatabaseSync, role: RoleAddress): Message[] {
   // Per-letter evidence also covers non-contiguous consumption and older
   // cursors that were advanced past mail that did not itself request a wake.
   const rows = db.prepare(`SELECT m.value_json AS mail ${mailRows}
@@ -166,7 +167,7 @@ export function available(db: DatabaseSync, role: RoleAddress): Message<'wire'>[
     AND NOT EXISTS (SELECT 1 FROM current_rows i WHERE i.domain='execution.mailInput' AND i.id=d.id
       AND i.value_json ->> '$.attemptId' IS NOT NULL)
     ORDER BY m.commit_sequence, m.id`).all(...mailboxAddress(role));
-  return rows.map(row => JSON.parse(String(row.mail)) as Message<'wire'>);
+  return rows.map(row => JSON.parse(String(row.mail)) as Message);
 }
 
 // Unconfirmed input stays bound to its original attempt for reconciliation.
@@ -187,7 +188,7 @@ export type WakeRequest = {
   workspace: WorkspaceRef;
   estimate: Parameters<typeof admitWorkRound>[3];
   credentialRefs: readonly string[];
-  credentialBusinessId?: string;
+  credentialScope?: ExecutionScope;
   roleInput?: RoleInput;
   resume?: { vendorSessionId: string; generation: number; sourceTree?: TreeRef };
   launchProfile?: import('./account-config.js').LaunchProfile;
@@ -199,16 +200,16 @@ export type WakeRequest = {
   };
 };
 
-function mailAssignment(tx: TransactionReader, mail: Message<'wire'>) {
+function mailAssignment(tx: TransactionReader, mail: Message) {
   if (mail.causeKind === 'assignment' && mail.causeId)
-    return tx.readRow({ domain: 'assignments.assignment', id: mail.causeId })?.value as Assignment<'wire'> | undefined;
+    return tx.readRow({ domain: 'assignments.assignment', id: mail.causeId })?.value as Assignment | undefined;
 }
 
 // Only an addressed dispatch or return for rework carries the assignment's checkout.
 // Older delivery and approval letters also stored a directory, but it belonged to their source.
-export function dispatchWorkspace(tx: TransactionReader, role: RoleAddress, mail: Message<'wire'>, db?: DatabaseSync): WorkspaceRef | undefined {
+export function dispatchWorkspace(tx: TransactionReader, role: RoleAddress, mail: Message, db?: DatabaseSync): WorkspaceRef | undefined {
   if (mail.causeKind === 'action') return;
-  if (mail.causeKind !== 'assignment') return mail.scope || mail.businessId ? mail.workspace : undefined;
+  if (mail.causeKind !== 'assignment') return mail.scope ? mail.workspace : undefined;
   const assignment = mailAssignment(tx, mail);
   if (!assignment) return;
   if (assignment.origin.messageId === mail.messageId) {
@@ -229,14 +230,14 @@ export function dispatchWorkspace(tx: TransactionReader, role: RoleAddress, mail
   return rework ? assignment.workspace : undefined;
 }
 
-export function mailScope(tx: TransactionReader, role: RoleAddress, mail: Message<'wire'>, legacy?: ExecutionScope) {
+export function mailScope(tx: TransactionReader, role: RoleAddress, mail: Message, legacy?: ExecutionScope) {
   const source = mailAssignment(tx, mail) ?? mail;
-  if (source.scope || source.businessId) return readExecutionScope(tx.world.worldId, source);
-  const context = tx.readRow({ domain: 'execution.mailContext', id: mail.messageId })?.value as Message<'wire'> | undefined;
-  if (context && (context.scope || context.businessId)) return readExecutionScope(tx.world.worldId, context);
+  if (source.scope) return readExecutionScope(tx.world.worldId, source);
+  const context = tx.readRow({ domain: 'execution.mailContext', id: mail.messageId })?.value as Message | undefined;
+  if (context && context.scope) return readExecutionScope(tx.world.worldId, context);
   if (legacy) return legacy;
-  const current = tx.readRow({ domain: 'occupancy.current', id: role.roleId })?.value as RoundAttempt<'wire'>['binding'] | undefined;
-  return current && (current.scope || current.businessId) ? readExecutionScope(tx.world.worldId, current) : workScope(tx, {}, role);
+  const current = tx.readRow({ domain: 'occupancy.current', id: role.roleId })?.value as RoundAttempt['binding'] | undefined;
+  return current && current.scope ? readExecutionScope(tx.world.worldId, current) : workScope(tx, {}, role);
 }
 
 function seatWorkspace(db: DatabaseSync, tx: TransactionReader, role: RoleAddress, scope: ExecutionScope): WorkspaceRef {
@@ -244,8 +245,8 @@ function seatWorkspace(db: DatabaseSync, tx: TransactionReader, role: RoleAddres
     const last = db.prepare(`SELECT a.value_json -> '$.workspace' AS workspace FROM current_rows a
       JOIN current_rows i ON i.domain='execution.mailInput' AND i.id=json_array(a.value_json ->> '$.origin.messageId', ?)
       WHERE a.domain='assignments.assignment' AND a.value_json ->> '$.offeredTo.roleId'=? AND i.value_json ->> '$.attemptId' IS NOT NULL
-      AND a.value_json ->> '$.businessId' IS ?
-      ORDER BY i.commit_sequence DESC, i.id DESC LIMIT 1`).get(role.roleId, role.roleId, scope.businessId ?? null);
+      AND a.value_json ->> '$.scope' = ? AND a.value_json ->> '$.scopeId' IS ?
+      ORDER BY i.commit_sequence DESC, i.id DESC LIMIT 1`).get(role.roleId, role.roleId, scope.scope, scope.scope === 'node' ? scope.scopeId : null);
     if (last) return JSON.parse(String(last.workspace));
   }
   const directory = workDirectory(tx, scope, role);
@@ -256,7 +257,7 @@ function seatWorkspace(db: DatabaseSync, tx: TransactionReader, role: RoleAddres
     const tree: Worktree = JSON.parse(String(row.value_json));
     if (tree.assignmentId) {
       const assignment = tx.readRow({ domain: 'assignments.assignment', id: tree.assignmentId })?.value;
-      if (assignment?.businessId !== scope.businessId) continue;
+      if (assignment?.scope !== 'node' || assignment?.scopeId !== scope.scopeId) continue;
     }
     if (directory.roots.some(root => withinWorkspace(root, tree.repository.workspace) || withinWorkspace(root, tree.checkout.workspace)))
       return tree.checkout.workspace;
@@ -264,7 +265,7 @@ function seatWorkspace(db: DatabaseSync, tx: TransactionReader, role: RoleAddres
   return directory.workspace;
 }
 
-function placedMailWorkspace(db: DatabaseSync, tx: TransactionReader, role: RoleAddress, mail: Message<'wire'>) {
+function placedMailWorkspace(db: DatabaseSync, tx: TransactionReader, role: RoleAddress, mail: Message) {
   const placed = currentPlacement(tx, role);
   const selected = dispatchWorkspace(tx, role, mail, db);
   if (!placed || selected?.ownerDeviceId === placed.execution.deviceId) return selected;
@@ -281,7 +282,7 @@ export function nextMail(db: DatabaseSync, tx: TransactionReader, role: RoleAddr
   return { first, selection: { scope, workspace, ...groupFields(selection) } };
 }
 
-export function matchesMailGroup(tx: TransactionReader, role: RoleAddress, scope: ExecutionScope, mail: Message<'wire'>, frozen?: RoleInput) {
+export function matchesMailGroup(tx: TransactionReader, role: RoleAddress, scope: ExecutionScope, mail: Message, frozen?: RoleInput) {
   if (!mail.groupId && !mail.relationId) return !frozen?.groupId && !frozen?.relationId;
   const selected = roleAssignmentRelations(tx, role, scope, mail, 'mail');
   if (selected.unresolved) return false;
@@ -292,8 +293,8 @@ export function nextMailSelection(db: DatabaseSync, tx: TransactionReader, role:
   return nextMail(db, tx, role)?.selection;
 }
 
-export function roleWorkspace(db: DatabaseSync, tx: TransactionReader, role: RoleAddress, businessId: string): WorkspaceRef {
-  return nextMailSelection(db, tx, role)?.workspace ?? currentPlacement(tx, role)?.workspace ?? seatWorkspace(db, tx, role, readExecutionScope(tx.world.worldId, { businessId }));
+export function roleWorkspace(db: DatabaseSync, tx: TransactionReader, role: RoleAddress, scope: ExecutionScope): WorkspaceRef {
+  return nextMailSelection(db, tx, role)?.workspace ?? currentPlacement(tx, role)?.workspace ?? seatWorkspace(db, tx, role, scope);
 }
 
 export function occurrenceSelection(db: DatabaseSync, tx: TransactionReader, role: RoleAddress,
@@ -345,7 +346,7 @@ export function prepareMailWake(db: DatabaseSync, tx: WriteTransaction, budget: 
   const currentRef = { domain: 'occupancy.current', id: round.role.roleId };
   const current = tx.readRow(currentRef)!;
   const previousId = current.value.attemptId;
-  const active = typeof previousId === 'string' ? tx.readRow(attemptRef(previousId))?.value as RoundAttempt<'wire'> : undefined;
+  const active = typeof previousId === 'string' ? tx.readRow(attemptRef(previousId))?.value as RoundAttempt : undefined;
   // A lost host cannot receive fresh mail. Its original inputs remain claimed.
   if (active && !active.terminalSourceId && active.state !== 'released' && active.state !== 'terminated' &&
       !lostRoundHost(tx, active)) return;
@@ -353,18 +354,21 @@ export function prepareMailWake(db: DatabaseSync, tx: WriteTransaction, budget: 
   if (workspace.ownerDeviceId !== execution.deviceId) throw new Error('Workspace differs from the execution device');
   const versions = new Map<string, number>();
   let grantVersion = 0;
-  const credentialOwner = request.credentialBusinessId ?? binding.businessId;
-  for (const credentialRef of new Set(scope.scope === 'business' && scope.businessId === credentialOwner ? request.credentialRefs : [])) {
-    const grant = tx.readRow(grantRef({ businessId: scope.businessId!, execution, credentialRef }));
+  const installed = readInstalledPresets(tx);
+  const canCarryCredentials = installed.length > 0
+    ? (scope.scope === 'world' ? canCarryCredentialGrant(installed, { kind: 'world' }) : readNodeScopeCapabilities(tx, scope.scopeId)?.canCarryCredential ?? false)
+    : scope.scope === 'node';
+  const credentialOwner = request.credentialScope ?? readExecutionScope(tx.world.worldId, binding);
+  for (const credentialRef of new Set(canCarryCredentials && isDeepStrictEqual(scope, credentialOwner) ? request.credentialRefs : [])) {
+    const grant = tx.readRow(grantRef({ ...scope, execution, credentialRef }));
     versions.set(credentialRef, grant?.version ?? 0);
     // The wire binding has one target. Injection also receives every frozen row version.
     if (!grantVersion && grant?.value.granted === true) grantVersion = grant.version;
   }
   // Occupancy.start includes the binding update in its admitted changes. A denied
   // reservation can still publish budget notices without changing the holder row.
-  const { scope: oldKind, worldId: _world, businessId: _business, ...holder } = current.value;
-  const ownership = oldKind === undefined && mailWake && !mailWake.first.scope && scope.scope === 'business' ? { businessId: scope.businessId } : scope;
-  const value = { ...holder, ...ownership, grantVersion, ...(roleInput && {
+  const { scope: _oldScope, worldId: _oldWorld, scopeId: _oldScopeId, ...holder } = current.value;
+  const value = { ...holder, ...scope, grantVersion, ...(roleInput && {
     relationVersion: roleInput.relationVersion, settingsVersion: roleInput.settingsVersion }) };
   const admission: TransactionReader = {
     world: tx.world, commitSequence: tx.commitSequence, findReceipt: key => tx.findReceipt(key),
@@ -403,11 +407,11 @@ export function prepareMailWake(db: DatabaseSync, tx: WriteTransaction, budget: 
   return intent;
 }
 
-export function occupancyStatus(snapshot: WorldSnapshot, role: RoleAddress): OccupancyStatus<'wire'> {
+export function occupancyStatus(snapshot: WorldSnapshot, role: RoleAddress): OccupancyStatus {
   const reader = { readRow: (ref: RowRef) => snapshot.rows.find(item => item.ref.domain === ref.domain && item.ref.id === ref.id)?.row };
   const { current } = occupancyOf(reader, role, false);
   const attempt = typeof current?.attemptId === 'string'
-    ? reader.readRow(attemptRef(current.attemptId))?.value as RoundAttempt<'wire'> | undefined : undefined;
+    ? reader.readRow(attemptRef(current.attemptId))?.value as RoundAttempt | undefined : undefined;
   const { paused } = dispatchStatus(reader, role);
   return placementStatus(reader, { commitSequence: snapshot.watermark, role, paused, ...(attempt && { attempt }) });
 }

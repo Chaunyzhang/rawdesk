@@ -17,7 +17,7 @@ vi.mock('node:worker_threads', async original => ({
 it('reports the first worker error if exit follows between sealed inputs', async () => {
   const failure = Error('archive worker original error');
   const tree = { treeId: 'tree', launchId: 'launch', treeGeneration: 1 };
-  const first: SealedSegment = { tree, attemptId: 'attempt', businessId: 'business',
+  const first: SealedSegment = { tree, attemptId: 'attempt', scope: 'node', worldId: 'world', scopeId: 'business',
     sourceFile: 'first', stream: 'rawOutput', first: 1, last: 1 };
   const local = { deviceId: 'device', instanceId: 'prod' };
   async function* inputs() {

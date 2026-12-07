@@ -93,16 +93,16 @@
       "properties": {
         "scope": {"$ref": "base.json#/definitions/ScopeKind"},
         "worldId": {"$ref": "round.json#/definitions/ReadBudgetParams/properties/worldId"},
-        "businessId": {"$ref": "round.json#/definitions/ReadBudgetParams/properties/businessId"},
+        "scopeId": {"$ref": "round.json#/definitions/ReadBudgetParams/properties/scopeId"},
         "accountRef": {"$ref": "round.json#/definitions/ReadBudgetParams/properties/accountRef"},
         "includeAccountLimits": {"type": "boolean"},
         "consumptionId": {"$ref": "round.json#/definitions/UsageReading/properties/consumptionId"}
       },
       "dependencies": {"includeAccountLimits": ["accountRef"]},
-      "allOf": [{"$ref": "base.json#/definitions/ScopeOwnership"}]
+      "if": {"anyOf": [{"required": ["scope"]}, {"required": ["worldId"]}, {"required": ["scopeId"]}]},
+      "then": {"$ref": "base.json#/definitions/ScopeOwnership"}
     },
     "SaveAccountingLimitParams": {
-      "x-legacy": "SetAccountingLimitParams",
       "type": "object", "additionalProperties": false,
       "properties": {
         "limit": {"$ref": "owner.json#/definitions/BudgetLimitEdit"},
@@ -110,19 +110,11 @@
       },
       "required": ["limit"], "oneOf": [{"required": ["proof"]}, {"required": ["desktop"]}]
     },
-    "SetAccountingLimitParams": {
-      "type": "object", "additionalProperties": false,
-      "properties": {
-        "limit": {"$ref": "round.json#/definitions/BudgetLimit"},
-        "proof": {"$ref": "owner.json#/definitions/SignedProof"}
-      },
-      "required": ["limit", "proof"]
-    },
     "AccountingSnapshot": {
       "description": "Account limits and consumption detail are returned only when requested. Each balance and its rule version come from this commit sequence.",
       "type": "object", "additionalProperties": false,
       "properties": {
-        "business": {"$ref": "round.json#/definitions/LedgerBalance"},
+        "node": {"$ref": "round.json#/definitions/LedgerBalance"},
         "world": {"$ref": "round.json#/definitions/LedgerBalance"},
         "accountWindows": {"$ref": "round.json#/definitions/BudgetSnapshot/properties/accountWindows"},
         "commitSequence": {"$ref": "round.json#/definitions/BudgetSnapshot/properties/commitSequence"},
@@ -132,7 +124,7 @@
       },
       "required": ["world", "accountWindows", "commitSequence"],
       "dependencies": {
-        "business": {"properties": {"business": {"properties": {"scope": {"properties": {"kind": {"const": "business"}}}}}}},
+        "node": {"properties": {"node": {"properties": {"scope": {"properties": {"kind": {"const": "node"}}}}}}},
         "world": {"properties": {"world": {"properties": {"scope": {"properties": {"kind": {"const": "world"}}}}}}},
         "accountWindows": {"properties": {"accountWindows": {"items": {"properties": {"scope": {"properties": {"kind": {"const": "accountWindow"}}}}}}}},
         "accountMoney": {"properties": {"accountMoney": {"properties": {"scope": {"properties": {"kind": {"const": "accountMoney"}}}}}}},

@@ -38,10 +38,10 @@ export interface SessionCheckpoint {
   seat?: SeatBinding;
   host?: Pick<HostSession, 'driverLaunchId'> & { generation: number };
   engine?: { engineLaunchId: string; generation: number };
-  admission?: { requestId: string; digest: string; permit: RoundPermit<'wire'>; receipt: SendEvidence; platformBudgetPending?: true;
+  admission?: { requestId: string; digest: string; permit: RoundPermit; receipt: SendEvidence; platformBudgetPending?: true;
     opened?: Omit<RoundOpenedV2, 'header'> };
   // Claude's existing active.live and its SDK mappings stay in their original location.
-  childPermissions?: Record<string, { child: import('@rawdesk/contracts/driver').SubagentRef; target: LiveRound['target']; permit: RoundPermit<'wire'>;
+  childPermissions?: Record<string, { child: import('@rawdesk/contracts/driver').SubagentRef; target: LiveRound['target']; permit: RoundPermit;
     toolCallId: string; parameterDigest: string }>;
   runningOpening?: Omit<RoundOpenedV2, 'header'>;
   protocolRound?: LiveRound;

@@ -10,8 +10,8 @@ it('injects each business marker only into its authenticated process and retains
   const rows = new Map<string, { version: number; value: Record<string, unknown> }>();
   const key = (ref: { domain: string; id: string }) => JSON.stringify([ref.domain, ref.id]);
   const tx: PrivacyReader = { world, readRow: ref => rows.get(key(ref)) };
-  function grantFor(businessId: string, granted = true): ScopeGrant {
-    return { businessId, execution: peer, credentialRef: 'publishing', granted };
+  function grantFor(scopeId: string, granted = true): ScopeGrant {
+    return { scope: 'node', worldId: world.worldId, scopeId, execution: peer, credentialRef: 'publishing', granted };
   }
   function commitGrant(grant: ScopeGrant, sequence: number) {
     const decision: OwnerDecision = {
@@ -24,37 +24,38 @@ it('injects each business marker only into its authenticated process and retains
   const environments = new Map<string, Map<string, string>>();
   const attempts = new Map<string, RoundAttempt>();
   const selections = new Map<string, Map<string, number>>();
-  function live(businessId: string): AuthenticatedExecution {
+  function live(scopeId: string): AuthenticatedExecution {
+    const scope = { scope: 'node' as const, worldId: world.worldId, scopeId };
     const round: RoundRef = {
-      role: { ...world, roleId: 'worker-' + businessId }, roundId: 'round-' + businessId,
-      attemptId: 'attempt-' + businessId, sessionId: 'session-' + businessId, occupancyGeneration: 1,
+      role: { ...world, roleId: 'worker-' + scopeId }, roundId: 'round-' + scopeId,
+      attemptId: 'attempt-' + scopeId, sessionId: 'session-' + scopeId, occupancyGeneration: 1,
     };
     const snapshot = listGrants({
       watermark: 40, rows: Array.from(rows.values(), row => ({ ref: { domain: 'privacy.grant' }, row })),
-    }, world, businessId, 1);
+    }, world, scope, 1);
     const selected = new Map(snapshot.grants.map(({ grant, version }) => [grant.credentialRef, version]));
     selections.set(round.attemptId, selected);
     const attempt: RoundAttempt = { state: 'starting', binding: {
-      round, businessId, execution: peer, grantVersion: selected.get('publishing')!, accountRef: 'account', accountConfigVersion: '1',
+      round, ...scope, execution: peer, grantVersion: selected.get('publishing')!, accountRef: 'account', accountConfigVersion: '1',
       accountWindowIds: [], model: 'model', relationVersion: 1, driverVersion: '1', settingsVersion: '1', ruleVersion: 1,
     } };
     attempts.set(round.attemptId, attempt);
     const env = new Map<string, string>();
-    environments.set(businessId, env);
-    return { round, peer, businessId, inject: (ref, secret) => env.set(ref, secret) };
+    environments.set(scopeId, env);
+    return { round, peer, scope, inject: (ref, secret) => env.set(ref, secret) };
   }
   commitGrant(grantFor('a'), 2);
   commitGrant(grantFor('b'), 3);
   commitGrant({ ...grantFor('b'), credentialRef: 'b-only' }, 4);
   const a = live('a'), b = live('b');
   const resolved: CredentialScope[] = [], audits: InjectionAudit[] = [];
-  const marker = (business: string) => 'synthetic-marker-' + business;
+  const marker = (scopeId: string) => 'synthetic-marker-' + scopeId;
   function inject(connection: AuthenticatedExecution, refs = ['publishing']) {
     const selection = selections.get(connection.round.attemptId)!;
     const requested = new Map(refs.map(ref => [ref, selection.get(ref) ?? 0]));
     const { outcomes, changes } = injectCredentials(tx, attempts.get(connection.round.attemptId), connection, requested, scope => {
       resolved.push(scope);
-      return marker(scope.businessId);
+      return marker(scope.scope === 'node' ? (scope.scopeId ?? scope.worldId) : scope.worldId);
     });
     expect(changes.rows).toHaveLength(outcomes.length);
     for (const row of changes.rows) {
@@ -74,7 +75,7 @@ it('injects each business marker only into its authenticated process and retains
   commitGrant({ ...grantFor('a'), credentialRef: 'late' }, 41);
   expect(inject(a, ['late'])).toEqual([{ credentialRef: 'late', result: 'notGranted' }]);
   for (const wrong of [
-    { ...a, businessId: 'b' }, { ...a, round: { ...a.round, sessionId: b.round.sessionId } },
+    { ...a, scope: { scope: 'node' as const, worldId: world.worldId, scopeId: 'b' } }, { ...a, round: { ...a.round, sessionId: b.round.sessionId } },
     { ...a, peer: { ...peer, deviceId: 'other' } }, { ...a, peer: { ...peer, instanceId: 'dev' } },
   ]) expect(inject(wrong)).toEqual([{ credentialRef: 'publishing', result: 'executionMismatch' }]);
   commitGrant(grantFor('a', false), 5);
@@ -82,9 +83,9 @@ it('injects each business marker only into its authenticated process and retains
   commitGrant(grantFor('a'), 6);
   expect(inject(a)[0]?.result).toBe('notGranted');
   expect(resolved).toEqual([
-    { businessId: 'a', execution: peer, credentialRef: 'publishing' },
-    { businessId: 'b', execution: peer, credentialRef: 'publishing' },
-    { businessId: 'b', execution: peer, credentialRef: 'b-only' },
+    { scope: 'node', worldId: world.worldId, scopeId: 'a', execution: peer, credentialRef: 'publishing' },
+    { scope: 'node', worldId: world.worldId, scopeId: 'b', execution: peer, credentialRef: 'publishing' },
+    { scope: 'node', worldId: world.worldId, scopeId: 'b', execution: peer, credentialRef: 'b-only' },
   ]);
   expect(audits[0]).toMatchObject({
     identityKind: 'role', subjectId: 'worker-a', operation: 'privacy.inject', result: 'injected',
@@ -108,24 +109,24 @@ it('injects each business marker only into its authenticated process and retains
 it('checks each credential against its own frozen row version in the same attempt', () => {
   const world = { deviceId: 'host', instanceId: 'prod', worldId: 'world' };
   const peer = { deviceId: 'executor', instanceId: 'prod' };
-  const businessId = 'biz';
+  const scope = { scope: 'node' as const, worldId: world.worldId, scopeId: 'biz' };
   const round: RoundRef = {
     role: { ...world, roleId: 'worker' }, roundId: 'round', attemptId: 'attempt', sessionId: 'session', occupancyGeneration: 1,
   };
   const attempt: RoundAttempt = { state: 'inRound', binding: {
-    round, execution: peer, businessId, grantVersion: 1, accountRef: 'account', accountConfigVersion: '1',
+    round, execution: peer, ...scope, grantVersion: 1, accountRef: 'account', accountConfigVersion: '1',
     accountWindowIds: [], model: 'model', relationVersion: 1, driverVersion: '1', settingsVersion: '1', ruleVersion: 1,
   } };
   const frozen = new Map([['absent', 0], ['allowed', 1], ['changed', 1], ['second-version', 2]]);
   function grantRow(credentialRef: string, version: number) {
-    const value = { businessId, execution: peer, credentialRef, granted: true };
+    const value = { ...scope, execution: peer, credentialRef, granted: true };
     return [grantRef(value).id, { value, version }] as const;
   }
   const rows = new Map([grantRow('absent', 1), grantRow('allowed', 1), grantRow('changed', 2), grantRow('second-version', 2)]);
   const tx: PrivacyReader = { world, readRow: ({ domain, id }) => domain === 'privacy.grant' ? rows.get(id) : undefined };
   const resolved: string[] = [], injected: string[] = [];
   const { outcomes, changes } = injectCredentials(tx, attempt, {
-    round, peer, businessId, inject: ref => injected.push(ref),
+    round, peer, scope, inject: ref => injected.push(ref),
   }, frozen, ({ credentialRef }) => {
     resolved.push(credentialRef);
     return 'synthetic-marker';
@@ -142,17 +143,18 @@ it('checks each credential against its own frozen row version in the same attemp
 
 it('projects only wire fields and real row versions, including revoked and legacy grants', () => {
   const world = { deviceId: 'host', instanceId: 'prod', worldId: 'world' };
-  const grant = { businessId: 'a', execution: { deviceId: 'mac', instanceId: 'prod' }, credentialRef: 'ref', granted: true };
+  const filter = { scope: 'node' as const, worldId: world.worldId, scopeId: 'a' };
+  const grant = { ...filter, execution: { deviceId: 'mac', instanceId: 'prod' }, credentialRef: 'ref', granted: true };
   const oldValue = { ...grant, decisionId: 'private-decision', authorizedAt: 281, version: 99,
     execution: { ...grant.execution, internal: 'local-only' } };
   const row = (domain: string, value: Record<string, unknown>, version: number) => ({ ref: { domain }, row: { value, version } });
   const revoked = { ...grant, credentialRef: 'aaa', granted: false };
   const result = listGrants({ watermark: 512, rows: [
-    row('privacy.grant', oldValue, 1), row('privacy.grant', { ...oldValue, businessId: 'b' }, 7),
+    row('privacy.grant', oldValue, 1), row('privacy.grant', { ...oldValue, scopeId: 'b' }, 7),
     row('other', oldValue, 8), row('privacy.grant', revoked, 4),
-  ] }, world, 'a', 7);
+  ] }, world, filter, 7);
   expect(result).toEqual({ grants: [{ grant: revoked, version: 4 }, { grant, version: 1 }], position: {
-    snapshotId: expect.any(String), target: world, filter: { businessId: 'a' }, watermark: 512, connectionGeneration: 7, complete: true,
+    snapshotId: expect.any(String), target: world, filter, watermark: 512, connectionGeneration: 7, complete: true,
   } });
 });
 

@@ -10,6 +10,7 @@ import type { SessionToken } from '@rawdesk/contracts/work';
 import { membershipRef, sendMessage, type ConversationMembership } from '@rawdesk/conversations/mailbox';
 import { occupancyOf } from '@rawdesk/occupancy/close-worker';
 import { hasRole } from '@rawdesk/organization/workers';
+import { canCarryCredentialGrant, readInstalledPresets, readNodeScopeCapabilities } from '@rawdesk/organization/world-preset';
 import { approvalItem, setApprovalItemStatus } from '@rawdesk/owner-inbox/approval-item';
 import { record as recordInboxItem } from '@rawdesk/owner-inbox/item';
 import { grantRef } from '@rawdesk/privacy/grant';
@@ -19,10 +20,7 @@ import { execute, type CommandHandler } from './execute.js';
 import { canonicalOwnerJSON, executeOwnerChange, type RegisteredOwnerControl } from './owner-authorize.js';
 import type { AuthenticatedCaller, DomainChanges, TransactionPort, TransactionReader } from './ports.js';
 import { sameInstance } from './session-caller.js';
-import type { ActionBinding as Binding, ApprovalPort, ManagedAction as StoredAction, WorkRequest } from './work-ports.js';
-
-type ActionBinding = Binding<'wire'>;
-type ManagedAction = StoredAction<'wire'>;
+import type { ActionBinding, ApprovalPort, ManagedAction, WorkRequest } from './work-ports.js';
 
 // The authenticated receiver resolves the *original* invocation for all three entry points.
 // parameterDigest identifies its actual tool and arguments. parameters are the resolved
@@ -30,7 +28,7 @@ type ManagedAction = StoredAction<'wire'>;
 export interface LiveManagedAction {
   // Supplied in-process by the authenticated native callback resolver only. It
   // rechecks the child, original request, session and current seat in this transaction.
-  childAttempt?(reader: ApprovalReader): import('@rawdesk/contracts/round').RoundAttempt<'wire'> | undefined;
+  childAttempt?(reader: ApprovalReader): import('@rawdesk/contracts/round').RoundAttempt | undefined;
   binding: Omit<ActionBinding, 'ruleVersion' | 'grantVersion'>;
   parameters: Record<string, unknown>;
   // Selected reference and its privacy.grant row version frozen by the original attempt.
@@ -94,8 +92,20 @@ function bindingNow(tx: ApprovalReader, live: LiveManagedAction, ruleVersion: nu
 
   let grantVersion = 0;
   if (credential) {
-    if (!binding.businessId) return { state: 'targetChanged', reason: '这项工作属于整个世界，没有对应业务的凭据授权。' };
-    const grant = tx.readRow(grantRef({ businessId: binding.businessId, execution: binding.execution, credentialRef: credential.credentialRef }));
+    const scope = readExecutionScope(tx.world.worldId, binding);
+    const installed = readInstalledPresets(tx);
+    if (installed.length > 0) {
+      if (scope.scope === 'world' && !canCarryCredentialGrant(installed, { kind: 'world' })) {
+        return { state: 'targetChanged', reason: '这项工作所属世界不支持世界级凭据授权。' };
+      }
+      if (scope.scope === 'node') {
+        const caps = readNodeScopeCapabilities(tx, scope.scopeId);
+        if (!caps || !caps.canCarryCredential) {
+          return { state: 'targetChanged', reason: '这项工作所属节点不支持凭据授权。' };
+        }
+      }
+    }
+    const grant = tx.readRow(grantRef({ ...scope, execution: binding.execution, credentialRef: credential.credentialRef }));
     if (!grant || grant.value.granted !== true) return { state: 'targetChanged', reason: '所用凭据已失去授权。' };
     if (grant.version !== credential.version) return { state: 'targetChanged', reason: '凭据授权版本已改变。' };
     grantVersion = grant.version;
@@ -103,12 +113,18 @@ function bindingNow(tx: ApprovalReader, live: LiveManagedAction, ruleVersion: nu
   return { ...binding, grantVersion, ruleVersion };
 }
 
-function requireExecutor(caller: AuthenticatedCaller, binding: Pick<ActionBinding, 'execution' | 'businessId'> & { originalAction: Pick<ActionBinding['originalAction'], 'round'> }) {
+function requireExecutor(
+  caller: AuthenticatedCaller,
+  binding: Pick<ActionBinding, 'execution' | 'scope' | 'worldId' | 'scopeId'> & { originalAction: Pick<ActionBinding['originalAction'], 'round'> },
+) {
   const { round } = binding.originalAction;
-  const token = 'session' in caller ? caller.session as SessionToken<'wire'> : undefined;
+  const token = 'session' in caller ? caller.session as SessionToken : undefined;
+  const sameScope = token
+    ? isDeepStrictEqual(readExecutionScope(round.role.worldId, token), readExecutionScope(round.role.worldId, binding))
+    : true;
   if (caller.principal !== 'role' || !sameInstance(caller.source, binding.execution) || caller.subjectId !== round.role.roleId ||
       caller.sourceGeneration !== round.occupancyGeneration || (token && (token.sessionId !== round.sessionId ||
-      token.businessId !== binding.businessId || !isDeepStrictEqual(token.role, round.role)))) {
+      !sameScope || !isDeepStrictEqual(token.role, round.role)))) {
     throw new decisions.ApprovalError('ACCESS_DENIED', 'approvals.source');
   }
 }
@@ -116,7 +132,7 @@ function requireExecutor(caller: AuthenticatedCaller, binding: Pick<ActionBindin
 type MailCommand = Pick<WorkRequest<'approvals.request'>, 'commandId' | 'protocolMajor'>;
 
 function sendApprovalMail(tx: TransactionReader, { commandId, protocolMajor }: MailCommand,
-  binding: Pick<ActionBinding, 'actionId' | 'scope' | 'worldId' | 'businessId' | 'mailbox'>, sender: Pick<MessageAuthor, 'kind' | 'subjectId'>,
+  binding: Pick<ActionBinding, 'actionId' | 'scope' | 'worldId' | 'scopeId' | 'mailbox'>, sender: Pick<MessageAuthor, 'kind' | 'subjectId'>,
   message: Pick<SendMessageParams, 'messageId' | 'body' | 'recipients' | 'mentions'>) {
   const { conversationId } = binding.mailbox;
   const owner = readExecutionScope(tx.world.worldId, binding);
@@ -151,8 +167,8 @@ export const registerRoundReport: CommandHandler<RegisteredReport> = { decide(tx
     const { current, attempt } = occupancyOf(tx, role);
     if (!attempt || !current || attempt.terminalSourceId || !['inRound', 'waitingOwner'].includes(attempt.state))
       throw new decisions.ApprovalError('WRITE_CONFLICT', 'round');
-    const { round, execution, businessId } = attempt.binding;
-    requireExecutor(caller, { originalAction: { round }, execution, businessId });
+    const { round, execution, scope, worldId, scopeId } = attempt.binding;
+    requireExecutor(caller, { originalAction: { round }, execution, scope, worldId, ...(scopeId !== undefined && { scopeId }) });
     const ref = roundReportRef(round.attemptId, params.operation, params.target);
     const version = tx.readRow(ref)?.version ?? 0;
     return { status: 'applied', result: { attemptId: round.attemptId, reportId: wire.commandId },
@@ -215,7 +231,7 @@ export function interceptManagedAction(tx: TransactionReader, live: LiveManagedA
 
 export function requestApprovalHandler(lookup: LookupManagedAction, now = Date.now, matchedId?: string): CommandHandler<Approval> {
   return { decide(tx, wire, caller) {
-    const request = wire as WorkRequest<'approvals.request', 'wire'>;
+    const request = wire as WorkRequest<'approvals.request'>;
     const { operation, parameters, target, report, options } = request.params;
     try {
       const actionId = 'actionId' in request.params ? request.params.actionId : matchedId;
@@ -433,7 +449,7 @@ const stateReasons: Partial<Record<Approval['state'], string>> = {
 
 // Both UI entries supply a key into the same committed world snapshot.
 export function readApprovalCard(tx: ApprovalReader, params: ReadApprovalParams, caller: AuthenticatedCaller,
-  lookup?: LookupManagedAction, nowMs = Date.now()): ApprovalCard<'wire'> {
+  lookup?: LookupManagedAction, nowMs = Date.now()): ApprovalCard {
   const item = params.itemId !== undefined ? tx.readRow({ domain: 'owner-inbox.item', id: params.itemId })?.value : undefined;
   const actionId = params.actionId ?? (item?.kind === 'approval' && typeof item.sourceId === 'string' ? item.sourceId : undefined);
   const id = params.approvalId ?? (actionId !== undefined ? decisions.approvalIdFor(actionId) : undefined);

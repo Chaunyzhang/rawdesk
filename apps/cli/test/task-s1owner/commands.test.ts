@@ -74,11 +74,11 @@ it.runIf(process.platform === 'darwin')('runs owner commands through the CLI ent
       expect(reply.code, reply.output).toBe(code);
       return JSON.parse(reply.output);
     };
-    const grant = { businessId: 'sales', execution: instance, credentialRef: 'sales-key', granted: true };
+    const grant = { scope: 'node', worldId: 'sample', scopeId: 'sales', execution: instance, credentialRef: 'sales-key', granted: true };
     const set = (name: string, params: object, version = 0) => [name, '--params', JSON.stringify(params), '--expected-version', String(version)];
     const grantArgs = set('set-grant', { grant });
     const list = async () => (await engineAt(endpoint, launch).query({ protocolMajor: 1, commandId: randomUUID(),
-      method: 'privacy.listGrants', target, params: { businessId: 'sales' } })).grants;
+      method: 'privacy.listGrants', target, params: { scope: 'node', worldId: 'sample', scopeId: 'sales' } })).grants;
     mode('cancel');
     expect(await result(grantArgs, 1)).toEqual({ status: 'cancelled' });
     expect(existsSync(join(root, 'owner-control.json'))).toBe(false);

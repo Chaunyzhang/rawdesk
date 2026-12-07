@@ -22,18 +22,17 @@ pub struct ScopedArtifactRef {
     pub version: ArtifactVersionRef,
 }
 
-/// A workspace is selected separately. World work omits businessId, business work identifies
-/// both owners.
+/// A workspace is selected separately. World work omits scopeId; node work identifies the
+/// world and node.
 ///
-/// Existing business records may omit scope and worldId together. An explicit scope always
-/// identifies its world.
+/// Every scoped record carries an explicit world or node scope in this world.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExecutionScope {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub business_id: Option<String>,
-
     pub scope: ScopeKind,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope_id: Option<String>,
 
     pub world_id: String,
 }
@@ -41,7 +40,7 @@ pub struct ExecutionScope {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScopeKind {
-    Business,
+    Node,
 
     World,
 }
@@ -67,14 +66,10 @@ pub struct InstanceAddress {
     pub instance_id: String,
 }
 
-/// Some Stage-1 messages and original source references had no ownership fields at all.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DispatchClass {
     pub body: String,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub business_id: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cause_id: Option<String>,
@@ -93,6 +88,9 @@ pub struct DispatchClass {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<ScopeKind>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope_id: Option<String>,
 
     pub workspace: WorkspaceRef,
 
@@ -461,8 +459,7 @@ pub struct RoundAttempt {
 /// The writer fixes these facts for this attempt. An empty window list means the optional
 /// account brake does not apply.
 ///
-/// Existing business records may omit scope and worldId together. An explicit scope always
-/// identifies its world.
+/// Every scoped record carries an explicit world or node scope in this world.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoundBinding {
@@ -471,9 +468,6 @@ pub struct RoundBinding {
     pub account_ref: String,
 
     pub account_window_ids: Vec<String>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub business_id: Option<String>,
 
     pub driver_version: String,
 
@@ -489,13 +483,14 @@ pub struct RoundBinding {
 
     pub rule_version: i64,
 
+    pub scope: ScopeKind,
+
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub scope: Option<ScopeKind>,
+    pub scope_id: Option<String>,
 
     pub settings_version: String,
 
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub world_id: Option<String>,
+    pub world_id: String,
 }
 
 /// Original RawDesk round attempt. The role address names the holding world. The execution
@@ -724,29 +719,28 @@ pub enum HandoffState {
     Released,
 }
 
-/// Existing business records may omit scope and worldId together. An explicit scope always
-/// identifies its world.
+/// Every scoped record carries an explicit world or node scope in this world.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Worker {
     pub archived: bool,
 
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub business_id: Option<String>,
+    pub command_id: String,
 
-    pub parent: RoleAddress,
+    pub initiator_role: RoleAddress,
 
     pub preset_role_key: String,
 
     pub role: RoleAddress,
 
+    pub scope: ScopeKind,
+
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub scope: Option<ScopeKind>,
+    pub scope_id: Option<String>,
 
     pub version: i64,
 
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub world_id: Option<String>,
+    pub world_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -792,15 +786,11 @@ pub struct AssignmentList {
 /// conditional changes. Memory identifies this dispatch by the origin role’s holding
 /// instance and assignmentId.
 ///
-/// Existing business records may omit scope and worldId together. An explicit scope always
-/// identifies its world.
+/// Every scoped record carries an explicit world or node scope in this world.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Assignment {
     pub assignment_id: String,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub business_id: Option<String>,
 
     pub dispatch_command_id: String,
 
@@ -815,13 +805,14 @@ pub struct Assignment {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub relation_id: Option<String>,
 
+    pub scope: ScopeKind,
+
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub scope: Option<ScopeKind>,
+    pub scope_id: Option<String>,
 
     pub workspace: WorkspaceRef,
 
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub world_id: Option<String>,
+    pub world_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1031,14 +1022,11 @@ pub struct Delivery {
 /// Sender comes from the authenticated connection. Recipients and membership version are
 /// fixed on commit.
 ///
-/// Some Stage-1 messages and original source references had no ownership fields at all.
+/// Every scoped record carries an explicit world or node scope in this world.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Message {
     pub body: String,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub business_id: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cause_id: Option<String>,
@@ -1072,16 +1060,17 @@ pub struct Message {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub relation_id: Option<String>,
 
+    pub scope: ScopeKind,
+
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub scope: Option<ScopeKind>,
+    pub scope_id: Option<String>,
 
     pub sender: MessageAuthor,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace: Option<WorkspaceRef>,
 
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub world_id: Option<String>,
+    pub world_id: String,
 }
 
 /// Meaning of causeId: a replied-to message, a related assignment, the original source being
@@ -1142,14 +1131,10 @@ pub struct TodoDependency {
     pub prerequisite_id: String,
 }
 
-/// Some Stage-1 messages and original source references had no ownership fields at all.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DispatchParams {
     pub body: String,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub business_id: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cause_id: Option<String>,
@@ -1169,6 +1154,9 @@ pub struct DispatchParams {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<ScopeKind>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope_id: Option<String>,
 
     pub workspace: WorkspaceRef,
 
@@ -1365,14 +1353,10 @@ pub struct ArtifactChunk {
 /// Receiver-side binding of a role credential to its session, executing device and proxy.
 /// Only the digest is stored.
 ///
-/// Existing business records may omit scope and worldId together. An explicit scope always
-/// identifies its world.
+/// Every scoped record carries an explicit world or node scope in this world.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionToken {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub business_id: Option<String>,
-
     pub execution: InstanceAddress,
 
     pub occupancy_generation: i64,
@@ -1381,8 +1365,10 @@ pub struct SessionToken {
 
     pub role: RoleAddress,
 
+    pub scope: ScopeKind,
+
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub scope: Option<ScopeKind>,
+    pub scope_id: Option<String>,
 
     pub session_id: String,
 
@@ -1390,8 +1376,7 @@ pub struct SessionToken {
 
     pub tree: TreeRef,
 
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub world_id: Option<String>,
+    pub world_id: String,
 }
 
 /// directory identifies the opened list target or find root, including an empty directory.

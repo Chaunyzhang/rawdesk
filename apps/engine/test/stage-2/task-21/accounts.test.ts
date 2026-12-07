@@ -30,7 +30,7 @@ const local = { deviceId: 'test-mac', instanceId: 'account-test' };
 const world = { ...local, worldId: 'studio' };
 const owner: AuthenticatedCaller = { source: local, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 };
 const role = { ...world, roleId: 'pm' };
-const scope = { worldId: world.worldId, scope: 'business', businessId: 'original' } satisfies ExecutionScope;
+const scope = { worldId: world.worldId, scope: 'node', scopeId: 'original' } satisfies ExecutionScope;
 const workspace = { ownerDeviceId: local.deviceId, rootId: 'workspace', relativePath: '.' };
 const conversationId = 'owner/' + role.roleId;
 
@@ -69,7 +69,7 @@ function fixture(directory: string, overrides?: AccountCommandPorts) {
   }
   function place(accountRef: string, sessionId: string) {
     write(tx => tx.apply(assignOccupant(tx, role, {
-      execution: local, businessId: scope.businessId, accountRef, accountConfigVersion: '1', model: 'same-model',
+      execution: local, ...scope, accountRef, accountConfigVersion: '1', model: 'same-model',
       accountWindowIds: [], relationVersion: 1, settingsVersion: '1', ruleVersion: 0, grantVersion: 0,
       driverVersion: 'sdk', sessionId,
     }, 0)));
@@ -83,11 +83,11 @@ function fixture(directory: string, overrides?: AccountCommandPorts) {
     write(tx => {
       put(tx, { domain: 'organization.world', id: world.worldId }, { office: workspace, presetId: 'default' });
       const roots = { preferredRoot: workspace, roots: [{ kind: 'folder', workspace }] };
-      put(tx, { domain: 'organization.business', id: scope.businessId }, { roots });
+      put(tx, { domain: 'organization.business', id: scope.scopeId }, { roots });
       put(tx, { domain: 'organization.business', id: 'new-business' }, { roots });
       put(tx, { domain: 'organization.role', id: role.roleId },
-        { address: role, businessId: scope.businessId, presetId: 'default' });
-      put(tx, { domain: 'organization.role', id: 'new-role' }, { businessId: scope.businessId });
+        { address: role, ...scope, presetId: 'default' });
+      put(tx, { domain: 'organization.role', id: 'new-role' }, { ...scope });
     });
     return { db, write, register, bind, route, place, send, resolve: () => write(tx => resolveAccountConfig(tx, role, scope)) };
   } catch (error) {
@@ -138,7 +138,7 @@ it('requires explicit registered selections per scope and strips credential secr
     expect(f.bind('bind-a', { accountRef: a, model: 'old-model' }, 0)).toEqual(firstBinding);
     expect(f.bind('stale', { accountRef: b }, 0)).toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
     f.write(tx => {
-      expect(resolveAccountConfig(tx, role, { ...scope, businessId: 'new-business' }).source).toBe('missing');
+      expect(resolveAccountConfig(tx, role, { ...scope, scopeId: 'new-business' }).source).toBe('missing');
       expect(resolveAccountConfig(tx, { ...role, roleId: 'new-role' }, scope).source).toBe('missing');
     });
 
@@ -201,14 +201,14 @@ it('preserves mailbox and budget reads when no config exists and files one notic
       expect(f.write(tx => tx.readRow(deliveryRef(id, role.roleId)))?.value.status).toBe('pending');
     }
     expect(f.db.prepare("SELECT count(*) AS total FROM current_rows WHERE domain='owner-inbox.item'").get()?.total).toBe(1);
-    const id = JSON.stringify(['execution.accountMissing', scope.businessId, role.roleId]);
+    const id = JSON.stringify(['execution.accountMissing', scope.scopeId, role.roleId]);
     const { accountRef } = outcome(f.register('register-for-missing', registration('profile')));
     expect(f.bind('stale', { accountRef }, 1).status).toBe('failed');
     expect(f.write(tx => tx.readRow({ domain: 'owner-inbox.item', id }))?.value.status).toBe('open');
     expect(f.bind('bind', { accountRef }, 0).status).toBe('applied');
     expect(f.write(tx => tx.readRow({ domain: 'owner-inbox.item', id }))?.value.status).toBe('resolved');
-    const budget = readBudget(world, 'USD', { businessId: scope.businessId }, { watermark: watermark(f.db), rows: [] });
-    expect(budget).toMatchObject({ business: { used: 0 }, world: { used: 0 }, accountWindows: [] });
+    const budget = readBudget(world, 'USD', scope, { watermark: watermark(f.db), rows: [] });
+    expect(budget).toMatchObject({ node: { used: 0 }, world: { used: 0 }, accountWindows: [] });
   });
 });
 
@@ -268,8 +268,8 @@ it('treats proxy-quota-only configuration as missing account and leaves the prox
     expect(f.send('quota-only-mail').status).toBe('received');
     f.write(tx => tx.apply(missingAccountNotice(tx, role, scope)));
     expect(f.write(tx => tx.readRow(mailWakeupRef(role)))?.value.status).toBe('pending');
-    expect(readBudget(world, 'USD', { businessId: scope.businessId }, { watermark: watermark(f.db), rows: [] }))
-      .toMatchObject({ business: { used: 0 }, world: { used: 0 } });
+    expect(readBudget(world, 'USD', scope, { watermark: watermark(f.db), rows: [] }))
+      .toMatchObject({ node: { used: 0 }, world: { used: 0 } });
     expect(JSON.parse(readFileSync(join(directory, 'execution.json'), 'utf8'))).toEqual(proxyConfig);
   }, { config: proxyConfig });
 });
@@ -349,7 +349,7 @@ it('drops a previous driver model on a switch while honoring an explicitly reque
 
 it('checks the entry method, accepts a same-world session and rejects foreign or revoked tokens', () => {
   withWorld(f => {
-    const session = { role: { ...world, roleId: 'peer' }, execution: local, businessId: scope.businessId,
+    const session = { role: { ...world, roleId: 'peer' }, execution: local, ...scope,
       sessionId: 'peer-session', occupancyGeneration: 1, tree: { treeId: 'peer-tree', launchId: 'peer-launch', treeGeneration: 1 } };
     const foreign = { ...session, role: { ...session.role, worldId: 'other' } };
     f.write(tx => {

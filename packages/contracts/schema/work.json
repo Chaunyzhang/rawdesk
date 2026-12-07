@@ -346,12 +346,13 @@
         "worldId": {"type": "string", "minLength": 1},
         "role": {"$ref": "base.json#/definitions/RoleAddress"},
         "version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
-        "parent": {"$ref": "base.json#/definitions/RoleAddress"},
-        "businessId": {"type": "string", "minLength": 1},
+        "commandId": {"type": "string", "minLength": 1},
+        "initiatorRole": {"$ref": "base.json#/definitions/RoleAddress"},
+        "scopeId": {"type": "string", "minLength": 1},
         "presetRoleKey": {"type": "string", "minLength": 1},
         "archived": {"type": "boolean"}
       },
-      "required": ["role", "version", "parent", "presetRoleKey", "archived"],
+      "required": ["scope", "worldId", "role", "version", "commandId", "initiatorRole", "presetRoleKey", "archived"],
       "allOf": [{"$ref": "base.json#/definitions/ScopeOwnership"}]
     },
     "KindEnum": {"$ref": "driver.json#/definitions/LiveResource/properties/kind"},
@@ -423,7 +424,7 @@
         "scope": {"$ref": "base.json#/definitions/ScopeKind"},
         "worldId": {"type": "string", "minLength": 1},
         "assignmentId": {"type": "string", "minLength": 1},
-        "businessId": {"type": "string", "minLength": 1},
+        "scopeId": {"type": "string", "minLength": 1},
         "dispatchCommandId": {"type": "string", "minLength": 1},
         "origin": {"$ref": "#/definitions/MailboxRef"},
         "workspace": {"$ref": "base.json#/definitions/WorkspaceRef"},
@@ -610,7 +611,7 @@
         "relationId": {"type": "string", "minLength": 1},
         "scope": {"$ref": "base.json#/definitions/ScopeKind"},
         "worldId": {"type": "string", "minLength": 1},
-        "businessId": {"type": "string", "minLength": 1},
+        "scopeId": {"type": "string", "minLength": 1},
         "conversationId": {"type": "string", "minLength": 1},
         "messageId": {"type": "string", "minLength": 1},
         "body": {"type": "string", "minLength": 1},
@@ -619,7 +620,8 @@
         "causeId": {"type": "string", "minLength": 1}
       },
       "required": ["conversationId", "messageId", "body", "workspace"],
-      "allOf": [{"$ref": "base.json#/definitions/OptionalScopeOwnership"}]
+      "if": {"anyOf": [{"required": ["scope"]}, {"required": ["worldId"]}, {"required": ["scopeId"]}]},
+      "then": {"$ref": "base.json#/definitions/ScopeOwnership"}
     },
     "AssignmentKey": {
       "type": "object",
@@ -716,7 +718,7 @@
         "tokenDigest": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
         "role": {"$ref": "base.json#/definitions/RoleAddress"},
         "execution": {"$ref": "base.json#/definitions/InstanceAddress"},
-        "businessId": {"type": "string", "minLength": 1},
+        "scopeId": {"type": "string", "minLength": 1},
         "occupancyGeneration": {"$ref": "round.json#/definitions/RoundRef/properties/occupancyGeneration"},
         "sessionId": {"type": "string", "minLength": 1},
         "tree": {"$ref": "round.json#/definitions/TreeRef"},

@@ -20,7 +20,7 @@ import type { startPairing } from './pairing.js';
 import type { workspaceFilesHost } from './workspace-files.js';
 import { hash, manifest, problem } from './workspace-transport.js';
 
-type Launch = RemoteLaunchPermit<'wire'>;
+type Launch = RemoteLaunchPermit;
 type Request = { world: WorldAddress; launch: Launch; assignmentId: string; commandId: string; scope: ExecutionScope;
   file?: RegisterExecutionFileParams['executionFile']; destination?: WorkspaceLocation; commit?: string; pullRequest?: PullRequestRef };
 type Remote = Pick<LanPorts, 'operations' | 'deliver'>;

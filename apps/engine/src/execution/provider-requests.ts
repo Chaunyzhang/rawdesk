@@ -5,7 +5,7 @@ import { closeOccupant } from '@rawdesk/occupancy/close-worker';
 import { placementRef } from '@rawdesk/occupancy/attempt';
 import { peerId } from '@rawdesk/devices/routes';
 import { readWorldTrust } from '@rawdesk/privacy/device-trust';
-import { scopedCredentialValue } from './peer-grants.js';
+import { canCarryScopeCredentials, scopedCredentialValue } from './peer-grants.js';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual as equal } from 'node:util';
@@ -195,7 +195,7 @@ export function observeProviderRequest(tx: WriteTransaction, intent: MailIntent,
       if (entry.actionId || entry.child || (entry.form && !sameForm(entry.form, form)))
         throw new Error('Conflicting form request');
       entry.form ??= form;
-      const attempt = tx.readRow(attemptRef(attemptId))!.value as RoundAttempt<'wire'>;
+      const attempt = tx.readRow(attemptRef(attemptId))!.value as RoundAttempt;
       if (!previous?.form && !entry.closed && !attempt.terminalSourceId && attempt.state !== 'terminated') {
         const body = form.fields.map(field => field.kind === 'secret' ? field.fieldId + '（待处理）' :
           field.label + ' [' + field.fieldId + ']' + (field.options ? '（' + field.options.map(o => o.label + ' [' + o.optionId + ']').join('、') + '）' : '')).join('\n');
@@ -236,7 +236,7 @@ function originalRequest(tx: TransactionReader, link: AuthenticatedRoundLink, se
   const ref = requestRef(round.attemptId, vendorRequestId);
   const entry = tx.readRow(ref)?.value as RequestRow | undefined;
   const intent = tx.readRow(intentRef(round.attemptId))?.value as MailIntent | undefined;
-  const attempt = tx.readRow(attemptRef(round.attemptId))?.value as RoundAttempt<'wire'> | undefined;
+  const attempt = tx.readRow(attemptRef(round.attemptId))?.value as RoundAttempt | undefined;
   const holder = tx.readRow({ domain: 'occupancy.current', id: round.role.roleId })?.value;
   const childHolder = childCallback(tx, target, vendorRequestId, entry);
   if (!entry || entry.closed || !intent || !attempt || !equal(attempt.binding.round, round) || (!childHolder &&
@@ -248,7 +248,7 @@ function originalRequest(tx: TransactionReader, link: AuthenticatedRoundLink, se
       !equal(link.peer, intent.execution) || !equal(session, currentProviderSession(tx, round.attemptId)) ||
       !equal(target, tx.readRow({ domain: 'execution.vendorRound', id: round.attemptId })?.value))
     throw new Error('Provider request is no longer live on this round');
-  const permit = tx.readRow({ domain: 'budget.reservation', id: intent.intentId })!.value.permit as D.RoundPermit<'wire'>;
+  const permit = tx.readRow({ domain: 'budget.reservation', id: intent.intentId })!.value.permit as D.RoundPermit;
   return { ref, entry, intent, permit };
 }
 
@@ -262,15 +262,16 @@ function checkedReply(link: AuthenticatedRoundLink, requestId: string, live: Liv
   return { frame, live };
 }
 
-function authorizedFormFields(tx: TransactionReader, intent: MailIntent, permit: D.RoundPermit<'wire'>, answers: FormAnswer[]) {
+function authorizedFormFields(tx: TransactionReader, intent: MailIntent, permit: D.RoundPermit, answers: FormAnswer[]) {
   const fields = new Set<string>();
   const selected = new Map(intent.credentials);
   for (const answer of answers) {
     if (fields.has(answer.fieldId)) return;
     fields.add(answer.fieldId);
     if (answer.credentialRef !== undefined) {
-      const { businessId, execution } = permit.binding;
-      const grant = businessId && tx.readRow(grantRef({ businessId, execution, credentialRef: answer.credentialRef }));
+      const scope = readExecutionScope(tx.world.worldId, permit.binding);
+      if (!scope || !canCarryScopeCredentials(tx, scope)) return;
+      const grant = tx.readRow(grantRef({ ...scope, execution: permit.binding.execution, credentialRef: answer.credentialRef }));
       if (!grant || !isCredentialKind(grant.value.resourceKind) || grant.value.granted !== true || grant.version !== selected.get(answer.credentialRef)) return;
     }
   }
@@ -389,7 +390,7 @@ export function takePermissionReply(tx: WriteTransaction, link: AuthenticatedRou
   if (value.state === 'expired') return fromRequest('expired');
   if (!value.decisionId || (value.state !== 'approved' && value.state !== 'rejected')) return fromRequest('invalid');
   const decision = tx.readRow({ domain: 'approvals.decision', id: value.decisionId })!.value as ApprovalDecision;
-  const action = tx.readRow({ domain: 'approvals.action', id: actionId })!.value as ManagedAction<'wire'>;
+  const action = tx.readRow({ domain: 'approvals.action', id: actionId })!.value as ManagedAction;
   const permission = { basis: 'ownerDecision' as const, binding: action.binding, decision, nowMs, ...(child && { child }) };
   if (decision.outcome === 'rejected') return claim({ ...live, permission,
     intent: { ...tool, basis: permission.basis, decision: 'deny', decisionId: decision.decisionId } });
@@ -414,7 +415,7 @@ export function nativePermission(tx: Pick<TransactionReader, 'world' | 'readRow'
   if (!entry?.permissionHeader || entry.closed || entry.actionId !== actionId) return;
   const original = tx.readRow({ domain: 'memory.roundSource', id: actionId })!.value as
     LiveManagedAction['binding']['originalAction'];
-  const attempt = tx.readRow(attemptRef(round.attemptId))!.value as RoundAttempt<'wire'>;
+  const attempt = tx.readRow(attemptRef(round.attemptId))!.value as RoundAttempt;
   const reconnect = tx.readRow(reconnectRef(round.attemptId))?.value;
   if (reconnect?.hostLost || ((attempt.terminalSourceId || !['inRound', 'waitingOwner'].includes(attempt.state)) &&
       !childCallback(tx, fact.target, fact.vendorRequestId, entry))) return;
@@ -430,7 +431,7 @@ export function nativePermission(tx: Pick<TransactionReader, 'world' | 'readRow'
     parameters, coverage: [], ...(entry.child && { childAttempt(reader: Pick<TransactionReader, 'world' | 'readRow'>) {
       const current = reader.readRow(requestRef(round.attemptId, fact.vendorRequestId))?.value as RequestRow | undefined;
       if (current?.actionId === actionId && !current.closed && childCallback(reader, fact.target, fact.vendorRequestId, current))
-        return reader.readRow(attemptRef(round.attemptId))?.value as RoundAttempt<'wire'> | undefined;
+        return reader.readRow(attemptRef(round.attemptId))?.value as RoundAttempt | undefined;
     } }) };
   return { request, action, child: entry.child };
 }
@@ -483,11 +484,12 @@ export function resolveIssuedForm(tx: TransactionReader, id: string, round: D.Ro
   const authority = issuedPermission(tx, id, round, link);
   if (!authority && credentialRef !== undefined) return;
   if (authority?.intent.kind !== 'formReply') throw new Error('No issued form on this connection');
-  const { businessId, execution } = authority.permit.binding;
+  const scope = readExecutionScope(tx.world.worldId, authority.permit.binding);
+  const { execution } = authority.permit.binding;
   const credentials: [string, string][] = [];
-  if (businessId) for (const ref of new Set(authority.intent.answers.map(answer => answer.credentialRef))) {
+  if (scope && canCarryScopeCredentials(tx, scope)) for (const ref of new Set(authority.intent.answers.map(answer => answer.credentialRef))) {
     if (!ref || (credentialRef !== undefined && ref !== credentialRef)) continue;
-    const value = scopedCredentialValue(tx.world.worldId, { businessId, execution, credentialRef: ref });
+    const value = scopedCredentialValue(tx.world.worldId, { ...scope, execution, credentialRef: ref });
     if (value !== undefined) credentials.push([ref, value]);
   }
   return { authority, credentials };
@@ -501,11 +503,11 @@ export const resultEvidence = (actionId: string, result: ActionResult) =>
   result.evidenceRef ?? JSON.stringify(['approvals.result', actionId]);
 
 function requestFinding(db: DatabaseSync, tx: TransactionReader, params: HarnessRequest<'actions.reconcile'>['params'],
-  attempt: RoundAttempt<'wire'>, intent: MailIntent): Finding | undefined {
+  attempt: RoundAttempt, intent: MailIntent): Finding | undefined {
   const { round, originalRequestId, actionId } = params;
   const entry = tx.readRow(requestRef(round.attemptId, originalRequestId))?.value as RequestRow | undefined;
   if (actionId) {
-    const action = tx.readRow({ domain: 'approvals.action', id: actionId })?.value as ManagedAction<'wire'> | undefined;
+    const action = tx.readRow({ domain: 'approvals.action', id: actionId })?.value as ManagedAction | undefined;
     if (!action || !equal(action.binding.originalAction.round, round)) return;
     const request = action.binding.request;
     if ((request.kind === 'session' ? request.requestId : request.vendorRequestId) !== originalRequestId ||
@@ -599,7 +601,7 @@ export const reconcileAction = (db: DatabaseSync, settle = reconcileReservation)
   const { round, originalRequestId, actionId, disposition, sourceRef } = request.params;
   const ref = attemptRef(round.attemptId);
   const row = tx.readRow(ref);
-  const attempt = row?.value as RoundAttempt<'wire'> | undefined;
+  const attempt = row?.value as RoundAttempt | undefined;
   const intent = tx.readRow(intentRef(round.attemptId))?.value as MailIntent | undefined;
   if (!row || !attempt || !intent || !equal(attempt.binding.round, round) || !equal(intent.round, round))
     return failed('INVALID_ARGUMENT', 'params.round');
@@ -631,7 +633,7 @@ export const reconcileAction = (db: DatabaseSync, settle = reconcileReservation)
           .all(round.role.roleId, round.occupancyGeneration);
         rows.push(...revokeSessionTokens(tx, tokens.map(token => String(token.id))).rows ?? []);
       }
-      const reservation = tx.readRow({ domain: 'budget.reservation', id: intent.intentId })?.value.permit as D.RoundPermit<'wire'> | undefined;
+      const reservation = tx.readRow({ domain: 'budget.reservation', id: intent.intentId })?.value.permit as D.RoundPermit | undefined;
       if (!reservation || !equal(reservation.binding.round, round)) return failed('WRITE_CONFLICT', 'budget.reservation');
       const changes = settle(tx, reservation.consumptionId, decision.sourceRef!, 'abandoned').changes;
       rows.push(...changes.rows);

@@ -12,13 +12,13 @@ type GraphRequest = RequestEnvelope<'memory.graph', WorldAddress, GraphParams>;
 export interface GraphAccess {
   // true/false for an ordinary source grant; for the supervisor entry, the
   // authority supplies the authenticated role and the historical organization facts.
-  canRead(record: OriginalRecord<'wire'>): boolean | {
+  canRead(record: OriginalRecord): boolean | {
     reader: RoleAddress; permissionTags: readonly string[]; supervisorAtSource: RoleAddress | undefined;
   };
   canFollow(edge: OriginalRelation): boolean;
 }
 
-function readable(record: OriginalRecord<'wire'>, access: GraphAccess): boolean {
+function readable(record: OriginalRecord, access: GraphAccess): boolean {
   const grant = access.canRead(record);
   if (typeof grant === 'boolean') return grant;
   const { reader, permissionTags, supervisorAtSource } = grant;
@@ -29,14 +29,14 @@ function readable(record: OriginalRecord<'wire'>, access: GraphAccess): boolean 
     supervisorAtSource.roleId === reader.roleId;
 }
 
-function original(db: DatabaseSync, recordId: string): OriginalRecord<'wire'> | undefined {
+function original(db: DatabaseSync, recordId: string): OriginalRecord | undefined {
   const row = db.prepare("SELECT value_json FROM current_rows WHERE domain='memory.original' AND id=?").get(recordId);
   return row && JSON.parse(String(row.value_json));
 }
 
 // Both the dispatch view and its role-mailbox delivery line use the same
 // source lookup. A pending collection or unreadable original has no link yet.
-export function workRecordId(db: DatabaseSync, source: Assignment<'wire'> | Delivery, access: GraphAccess): string | undefined {
+export function workRecordId(db: DatabaseSync, source: Assignment | Delivery, access: GraphAccess): string | undefined {
   const mail = 'deliveryId' in source ? source.mail : source.origin;
   const sourceId = 'deliveryId' in source ? source.deliveryId : source.assignmentId;
   const record = original(db, originalId({ holder: mail.role, sourceId }));
@@ -57,9 +57,9 @@ export function mailboxDeliveryRecordId(db: DatabaseSync, message: MailboxRef, a
 // Run on the world's read worker. Read the watermark, edges and original bodies in
 // one SQLite snapshot. The adjacency indexes contain IDs, never a second copy of text.
 export function readOriginalGraph(db: DatabaseSync, request: GraphRequest, access: GraphAccess,
-  connectionGeneration: number): GraphResult<'wire'> {
+  connectionGeneration: number): GraphResult {
   const { target, params } = request;
-  const result: GraphResult<'wire'> = { retrievalType: 'graph', status: 'empty', items: [], edges: [],
+  const result: GraphResult = { retrievalType: 'graph', status: 'empty', items: [], edges: [],
     position: { snapshotId: request.commandId, target, filter: params, connectionGeneration, watermark: 0, complete: true } };
   db.exec('BEGIN');
   try {

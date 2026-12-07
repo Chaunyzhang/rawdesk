@@ -28,18 +28,14 @@ export function withinWorkspace(root: WorkspaceRef, selected: WorkspaceRef): boo
 
 // The writer supplies the authenticated sender, business binding, allocated
 // commit sequence and current membership from the same transaction.
-export function sendMessage(command: CommandEnvelope<'conversation.send', 'wire'>, context: MailContext) {
+export function sendMessage(command: CommandEnvelope<'conversation.send'>, context: MailContext) {
   const { sender, workspace, commitSequence, membership } = context;
   const params = command.params;
   const invalidArgument = (location: string, message: string) => Object.assign(new Error(message), {
     code: 'INVALID_ARGUMENT', location, retry: 'correctInput', correlationId: command.commandId,
   } satisfies CommandError);
-  if (params.scope !== undefined || params.worldId !== undefined || params.businessId !== undefined) {
-    try { readExecutionScope(command.target.worldId, params); }
-    catch { throw invalidArgument('params.scope', 'Message ownership differs from the addressed world'); }
-  }
-  const { workspace: requestedWorkspace, ...fields } = params;
-  const selected = requestedWorkspace ?? workspace;
+  const { workspace: _requestedWorkspace, ...fields } = params;
+  const selected = params.workspace ?? workspace;
   const peer = context.peer;
   const peerWorkspace = peer?.workspace && withinWorkspace(peer.workspace, selected);
   if (!peerWorkspace && !(context.roots ?? [workspace]).some(root => withinWorkspace(root, selected))) {
@@ -70,13 +66,20 @@ export function sendMessage(command: CommandEnvelope<'conversation.send', 'wire'
   const previousVersion = membership?.version ?? 0;
   const expanded = members.size > previousSize;
   const memberVersion = expanded ? previousVersion + 1 : previousVersion;
-  // A scoped local message can leave execution on the recipient's current workspace.
-  // Only the legacy message shape requires a directory even without a local selection.
-  const localWorkspace = (peerWorkspace ? undefined : requestedWorkspace) ?? (params.scope === undefined ? workspace : undefined);
+  let owner: ReturnType<typeof readExecutionScope>;
+  try {
+    owner = params.scope !== undefined || params.worldId !== undefined || params.scopeId !== undefined ||
+        ('businessId' in params && (params as { businessId?: unknown }).businessId !== undefined)
+      ? readExecutionScope(command.target.worldId, params)
+      : { scope: 'world', worldId: command.target.worldId };
+  } catch {
+    throw invalidArgument('params.scope', 'Message ownership differs from the addressed world');
+  }
+  const localWorkspace = peerWorkspace ? undefined : params.workspace;
   const message = {
-    ...fields, ...(localWorkspace && { workspace: localWorkspace }),
+    ...fields, ...owner, ...(localWorkspace && { workspace: localWorkspace }),
     sender, commandId: command.commandId, commitSequence, memberVersion,
-  } satisfies Message<'wire'>;
+  } satisfies Message;
   const deliveries: RecipientReceipt[] = localRecipients.map(recipient => ({
     messageId: message.messageId, memberVersion, recipient, commitSequence, status: 'pending',
   }));

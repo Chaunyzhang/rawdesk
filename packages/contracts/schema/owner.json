@@ -143,7 +143,7 @@
         "operationDigest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
         "settingsBytes": {"description": "Only for owner.applySettings. The entire canonical unsigned operation, shown by the signer.", "type": "string", "minLength": 1},
         "targetId": {
-          "description": "For budget.setLimit use budget.limit:<kind>:<scopeId>, appending :<windowId> only for accountWindow. accountMoney and accountCredits each use the accountRef as scopeId. The operation digest binds the limit, unit, creditsEnabled and expectedVersion. For a credential grant use privacy.grant:<businessId>:<deviceId>:<instanceId>:<credentialRef>. For a browser identity use privacy.browserIdentityGrant: followed by the compact JSON array of the same four strings. Pairing and revocation use devices.trust: followed by the compact JSON array [peerDeviceId,peerInstanceId].",
+          "description": "For budget.setLimit use budget.limit:<kind>:<scopeId>, appending :<windowId> only for accountWindow. accountMoney and accountCredits each use the accountRef as scopeId. The operation digest binds the limit, unit, creditsEnabled and expectedVersion. For a credential grant use privacy.grant:world:<worldId>:<deviceId>:<instanceId>:<credentialRef> or privacy.grant:node:<worldId>:<scopeId>:<deviceId>:<instanceId>:<credentialRef>. For a browser identity use privacy.browserIdentityGrant: followed by the compact JSON array [scope,worldId,scopeIdOrNull,deviceId,instanceId,credentialRef]. Pairing and revocation use devices.trust: followed by the compact JSON array [peerDeviceId,peerInstanceId].",
           "type": "string", "minLength": 1
         },
         "targetVersion": {
@@ -238,26 +238,32 @@
       ]
     },
     "ScopeGrant": {
-      "description": "credentialRef names one resource in the selected kind on this business and execution instance. An absent kind means credential and retains the original row, target and signed bytes. A browser identity has its own row and challenge target. Only references travel in this command.",
+      "description": "credentialRef names one resource in the selected kind on this world or node and execution instance. An absent kind means credential. A browser identity has its own row and challenge target. Only references travel in this command.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "businessId": {"type": "string", "minLength": 1},
+        "scope": {"$ref": "base.json#/definitions/ScopeKind"},
+        "worldId": {"type": "string", "minLength": 1},
+        "scopeId": {"type": "string", "minLength": 1},
         "execution": {"$ref": "base.json#/definitions/InstanceAddress"},
         "credentialRef": {"type": "string", "minLength": 1},
         "resourceKind": {"type": "string", "enum": ["credential", "browserIdentity"]},
         "granted": {"type": "boolean"}
       },
-      "required": ["businessId", "execution", "credentialRef", "granted"]
+      "required": ["scope", "worldId", "execution", "credentialRef", "granted"],
+      "allOf": [{"$ref": "base.json#/definitions/ScopeOwnership"}]
     },
     "ListGrantsParams": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "businessId": {"type": "string", "minLength": 1},
+        "scope": {"$ref": "base.json#/definitions/ScopeKind"},
+        "worldId": {"type": "string", "minLength": 1},
+        "scopeId": {"type": "string", "minLength": 1},
         "cursor": {"type": "string", "minLength": 1}
       },
-      "required": ["businessId"]
+      "if": {"anyOf": [{"required": ["scope"]}, {"required": ["worldId"]}, {"required": ["scopeId"]}]},
+      "then": {"$ref": "base.json#/definitions/ScopeOwnership"}
     },
     "VersionedGrant": {
       "type": "object",
@@ -271,7 +277,7 @@
           "required": ["available"]
         },
         "version": {
-          "description": "Committed privacy.grant row version for this exact business, device, instance and credential reference. Each committed grant change increments it by one.",
+          "description": "Committed grant row version for this exact scope, device, instance and credential reference. Each committed grant change increments it by one.",
           "type": "integer", "minimum": 1, "maximum": 9007199254740991
         }
       },
@@ -280,7 +286,7 @@
       "then": {"properties": {"grant": {"required": ["resourceKind"], "properties": {"resourceKind": {"const": "browserIdentity"}}}}}
     },
     "GrantSnapshot": {
-      "description": "Grants for one business, ordered by execution device, instance and credential reference. Include revoked grants with their current version. A target absent from the complete snapshot has granted=false and version zero.",
+      "description": "Grants in this world (optionally filtered to one scope), ordered by scope, execution device, instance and credential reference. Include revoked grants with their current version. A target absent from the complete snapshot has granted=false and version zero.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -300,7 +306,7 @@
       "allOf": [
         {"if": {"properties": {"limit": {"type": "integer"}}}, "then": {"$ref": "round.json#/definitions/BudgetLimit"}},
         {"if": {"properties": {"limit": {"not": {"type": "integer"}}}}, "then": {
-          "properties": {"scope": {"properties": {"kind": {"enum": ["world", "business", "accountWindow"]}}}},
+          "properties": {"scope": {"properties": {"kind": {"enum": ["world", "node", "accountWindow"]}}}},
           "not": {"required": ["creditsEnabled"]}
         }}
       ]
@@ -488,8 +494,8 @@
             "question", "runtime.failed"
           ]
         },
-        "visibility": {"type": "string", "enum": ["business", "world", "owner"]},
-        "businessId": {"type": "string", "minLength": 1},
+        "visibility": {"type": "string", "enum": ["node", "world", "owner"]},
+        "scopeId": {"type": "string", "minLength": 1},
         "sourceRole": {"$ref": "base.json#/definitions/RoleAddress"},
         "conversationId": {"type": "string", "minLength": 1},
         "sourceId": {
@@ -499,7 +505,7 @@
         },
         "body": {"type": "string"},
         "createdAtMs": {
-          "description": "Unix time in milliseconds at the engine write. Zero means the legacy item has no recorded creation time.",
+          "description": "Unix time in milliseconds at the engine write.",
           "type": "integer", "minimum": 0, "maximum": 9007199254740991
         },
         "updatedAtMs": {
@@ -528,10 +534,11 @@
       "properties": {
         "scope": {"$ref": "base.json#/definitions/ScopeKind"},
         "worldId": {"type": "string", "minLength": 1},
-        "businessId": {"type": "string", "minLength": 1},
+        "scopeId": {"type": "string", "minLength": 1},
         "cursor": {"type": "string", "minLength": 1}
       },
-      "allOf": [{"$ref": "base.json#/definitions/OptionalScopeOwnership"}]
+      "if": {"anyOf": [{"required": ["scope"]}, {"required": ["worldId"]}, {"required": ["scopeId"]}]},
+      "then": {"$ref": "base.json#/definitions/ScopeOwnership"}
     },
     "ReadInboxParams": {
       "type": "object",
@@ -609,15 +616,22 @@
         "body": {"type": "string"},
         "details": {"type": "object", "additionalProperties": true},
         "sourceRole": {"$ref": "base.json#/definitions/RoleAddress"},
-        "businessId": {"type": "string"},
+        "scope": {"$ref": "base.json#/definitions/ScopeKind"},
+        "worldId": {"type": "string", "minLength": 1},
+        "scopeId": {"type": "string", "minLength": 1},
         "createdAtMs": {"$ref": "#/definitions/InboxItem/properties/createdAtMs"},
         "updatedAtMs": {"$ref": "#/definitions/InboxItem/properties/updatedAtMs"},
         "state": {"type": "string", "enum": ["active", "cleared"]}
       },
-      "required": ["itemId", "category", "kind", "body", "details", "createdAtMs", "updatedAtMs"],
-      "if": {"properties": {"category": {"const": "reminder"}}},
-      "then": {"required": ["state"]},
-      "else": {"not": {"required": ["state"]}}
+      "required": ["itemId", "category", "kind", "body", "details", "scope", "worldId", "createdAtMs", "updatedAtMs"],
+      "allOf": [
+        {"$ref": "base.json#/definitions/ScopeOwnership"},
+        {
+          "if": {"properties": {"category": {"const": "reminder"}}},
+          "then": {"required": ["state"]},
+          "else": {"not": {"required": ["state"]}}
+        }
+      ]
     },
     "SystemMessagePage": {
       "type": "object", "additionalProperties": false,
@@ -632,10 +646,11 @@
       "properties": {
         "afterSequence": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
         "worldId": {"type": "string", "minLength": 1},
-        "businessId": {"type": "string", "minLength": 1},
+        "scopeId": {"type": "string", "minLength": 1},
         "scope": {"$ref": "base.json#/definitions/ScopeKind"}
       }, "required": ["afterSequence"],
-      "allOf": [{"$ref": "base.json#/definitions/OptionalScopeOwnership"}]
+      "if": {"anyOf": [{"required": ["scope"]}, {"required": ["worldId"]}, {"required": ["scopeId"]}]},
+      "then": {"$ref": "base.json#/definitions/ScopeOwnership"}
     },
     "SystemMessageUpdate": {
       "type": "object", "additionalProperties": false,

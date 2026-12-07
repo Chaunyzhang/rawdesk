@@ -26,7 +26,7 @@ export const ceo = { ...world, roleId: 'ceo' };
 export const editor = { ...world, roleId: 'editor' };
 export const owner = { source: host, subjectId: 'owner', principal: 'owner' as const, sourceGeneration: 1 };
 export const global: ExecutionScope = { scope: 'world', worldId: world.worldId };
-export const business = (businessId: string): ExecutionScope => ({ scope: 'business', worldId: world.worldId, businessId });
+export const business = (scopeId: string): ExecutionScope => ({ scope: 'node', worldId: world.worldId, scopeId });
 const root = (rootId: string): WorkspaceRef => ({ ownerDeviceId: host.deviceId, rootId, relativePath: '.' });
 export const [office, studio, repo, shop] = ['office', 'studio', 'repo', 'shop'].map(root) as [WorkspaceRef, WorkspaceRef, WorkspaceRef, WorkspaceRef];
 const roleSettings = { soul: '岗位人设', prompt: '岗位提示', skills: [{ packageId: 'notes', version: 'v1' }],
@@ -61,7 +61,7 @@ export function fixture(db = openWorldDatabase({ path: ':memory:', world })) {
       params: { ...scope, conversationId: 'offers', offeredTo, messageId, body: messageId, workspace } }, owner, assignments['assignments.dispatch']);
   }
   function configure(tx: WriteTransaction, role: RoleAddress, scope: ExecutionScope, prompt: string, version: number, edges: OrganizationRelation[] = []) {
-    put(tx, { domain: 'organization.role', id: role.roleId }, { address: role, scope: scope.scope, ...(scope.businessId && { businessId: scope.businessId }),
+    put(tx, { domain: 'organization.role', id: role.roleId }, { address: role, ...scope,
       organization: { archived: false, settingsVersion: version, settings: { ...roleSettings, prompt },
         values: { executionScope: scope, displayName: role.roleId, relations: edges } } });
   }
@@ -87,8 +87,8 @@ export function fixture(db = openWorldDatabase({ path: ':memory:', world })) {
     configure(tx, editor, business('a'), '编辑', 1);
     put(tx, skillVersionRef(roleSettings.skills[0]!), { ...roleSettings.skills[0], name: '笔记', purpose: '记录结果',
       installedPath: '/installed/notes/v1', digest: 'a'.repeat(64), source: studio, roleIds: [] });
-    for (const businessId of ['a', 'b']) put(tx, grantRef({ businessId, execution: host, credentialRef: 'ref' }),
-      { businessId, execution: host, credentialRef: 'ref', granted: true, decisionId: 'grant/' + businessId });
+    for (const scopeId of ['a', 'b']) put(tx, grantRef({ scope: 'node', worldId: world.worldId, scopeId, execution: host, credentialRef: 'ref' }),
+      { scope: 'node', worldId: world.worldId, scopeId, execution: host, credentialRef: 'ref', granted: true, decisionId: 'grant/' + scopeId });
   });
   function open(role: RoleAddress, scope: ExecutionScope, workspace: WorkspaceRef, hotReload = true, openAccount = account) {
     return write(tx => {
@@ -108,7 +108,7 @@ export function fixture(db = openWorldDatabase({ path: ':memory:', world })) {
       return { input, intent, frame, round, session };
     });
   }
-  function accept(frame: NonNullable<ReturnType<typeof takeOpen>> | OpenRoundV2<'wire'>, opened = true) {
+  function accept(frame: NonNullable<ReturnType<typeof takeOpen>> | OpenRoundV2, opened = true) {
     const { header, tree, workspace, permit: { binding } } = frame;
     const { round } = binding;
     const link = { local: host, peer: host, ...header };
@@ -133,7 +133,7 @@ export function fixture(db = openWorldDatabase({ path: ':memory:', world })) {
         vendorRequestId: 'input/' + round.attemptId, evidenceRef: 'echo/' + round.attemptId });
     });
   }
-  function finish(frame: NonNullable<ReturnType<typeof takeOpen>> | OpenRoundV2<'wire'>) {
+  function finish(frame: NonNullable<ReturnType<typeof takeOpen>> | OpenRoundV2) {
     write(tx => {
       const { round } = frame.permit.binding;
       tx.apply(settleRound(tx, budget, frame.permit.consumptionId, { header: frame.header, kind: 'driver.terminal',

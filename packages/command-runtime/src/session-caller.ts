@@ -6,10 +6,10 @@ import type { AuthenticatedCaller, DomainChanges, TransactionReader } from './po
 export const tokenRef = (id: string) => ({ domain: 'session.token', id });
 export const sessionDigest = (secret: string) => createHash('sha256').update(secret).digest('hex');
 
-type TokenBinding = Omit<SessionToken<'wire'>, 'tokenDigest' | 'revoked'>;
+type TokenBinding = Omit<SessionToken, 'tokenDigest' | 'revoked'>;
 
 export function registerSessionToken(binding: TokenBinding, tokenDigest: string): DomainChanges {
-  const value: SessionToken<'wire'> = { ...binding, tokenDigest, revoked: false };
+  const value: SessionToken = { ...binding, tokenDigest, revoked: false };
   return { rows: [{ ref: tokenRef(tokenDigest), expectedVersion: 0, next: { version: 1, value } }] };
 }
 
@@ -38,18 +38,18 @@ export function revokeSessionTokens(tx: TransactionReader, digests: Iterable<str
   return { rows };
 }
 
-export function sessionCaller<Token extends SessionToken<'wire'>>(session: Token) {
+export function sessionCaller<Token extends SessionToken>(session: Token) {
   return {
     source: session.execution, principal: 'role' as const, subjectId: session.role.roleId,
     sourceGeneration: session.occupancyGeneration, session,
-  } satisfies AuthenticatedCaller & { session: SessionToken<'wire'> };
+  } satisfies AuthenticatedCaller & { session: SessionToken };
 }
 
 // Install on the writer so a queued command cannot overtake a committed generation revocation.
 export function checkSessionWrite(tx: TransactionReader, command: WireCommandEnvelope, caller: AuthenticatedCaller) {
   if (!('session' in caller)) return;
-  const binding = caller.session as SessionToken<'wire'>;
-  const current = tx.readRow(tokenRef(binding.tokenDigest))?.value as SessionToken<'wire'> | undefined;
+  const binding = caller.session as SessionToken;
+  const current = tx.readRow(tokenRef(binding.tokenDigest))?.value as SessionToken | undefined;
   if (!current || current.revoked || !sameInstance(current.role, tx.world) ||
       current.role.worldId !== tx.world.worldId) {
     const error: CommandError = { code: 'ACCESS_DENIED', location: 'session', correlationId: command.commandId, retry: 'none' };

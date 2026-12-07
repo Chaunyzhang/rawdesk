@@ -13,7 +13,7 @@ import { getValidator as tree } from '../generated/tree/validate.js';
 
 export type { RemoteLaunchPermit, RemoteRoundRef, RemoteArchiveACK, RemoteStream, RemoteStreamSegment, TreeOwnership };
 export type { RemoteSessionRPC, RemoteSessionRPCLookup, RemoteSessionRPCReply, RemoteRPCOutcome } from '../generated/harness/types.js';
-export type RemoteOpenRound = Omit<Harness.RemoteOpenRound<'wire'>, 'inputs'> & { inputs: InputBatch };
+export type RemoteOpenRound = Omit<Harness.RemoteOpenRound, 'inputs'> & { inputs: InputBatch };
 
 // Supplied by the paired transport after checking the executor's grant to this
 // world. A reconnect changes the link, never the original round or tree.
@@ -70,7 +70,7 @@ export function checkTreeOwnership(world: WorldAddress, execution: InstanceAddre
 
 // On first receipt the paired host supplies the permit. On replay the executor
 // also binds the frame to its original durable launch registration.
-export function checkRemoteOpenRound(link: AuthenticatedExecutionLink, issued: RemoteLaunchPermit<'wire'> | undefined,
+export function checkRemoteOpenRound(link: AuthenticatedExecutionLink, issued: RemoteLaunchPermit | undefined,
   input: unknown): ErrorCode | undefined {
   if (!validOpen(input)) return invalidFrame(input);
   const { launch, inputs } = input;
@@ -93,7 +93,7 @@ function checkOrigin(link: AuthenticatedExecutionLink, expected: RemoteRoundRef,
   if (!equal(actual, expected)) return 'WRITE_CONFLICT';
 }
 
-type AuthenticateSession = (digest: string, peer: InstanceAddress) => SessionToken<'wire'> | undefined;
+type AuthenticateSession = (digest: string, peer: InstanceAddress) => SessionToken | undefined;
 
 export function checkRemoteSessionRpc(link: AuthenticatedExecutionLink, registered: RemoteRoundRef, input: unknown,
   authenticate?: AuthenticateSession): ErrorCode | undefined {

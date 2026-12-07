@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual as equal } from 'node:util';
-import type { WriteTransaction } from '@rawdesk/command-runtime/ports';
-import { readExecutionScope, type WorldAddress, type InstanceAddress } from '@rawdesk/contracts/base';
+import type { TransactionReader, WriteTransaction } from '@rawdesk/command-runtime/ports';
+import { readExecutionScope, type ExecutionScope, type WorldAddress, type InstanceAddress, type ScopeKind } from '@rawdesk/contracts/base';
 import type { TrustSubject } from '@rawdesk/contracts/devices';
 import type { RoundAttempt, RoundRef, TreeRef } from '@rawdesk/contracts/round';
+import { canCarryCredentialGrant, readInstalledPresets, readNodeScopeCapabilities } from '@rawdesk/organization/world-preset';
 import { requestGrantItem } from '@rawdesk/owner-inbox/item';
 import { requireWorldPeer } from '@rawdesk/privacy/device-trust';
 import { browserRuntimeReason, grantRef, isCredentialKind, type CredentialScope } from '@rawdesk/privacy/grant';
@@ -13,16 +14,25 @@ import { attemptRef, intentRef, put, type MailIntent } from './wake.js';
 // Callers first validate the frozen grant on the authenticated execution.
 export function scopedCredentialValue(worldId: string, scope: CredentialScope) {
   if (!isCredentialKind(scope.resourceKind)) return;
-  const { businessId, execution, credentialRef } = scope;
+  const { execution, credentialRef } = scope;
+  const scopeId = scope.scope === 'node' ? scope.scopeId ?? null : null;
   const key = createHash('sha256').update(JSON.stringify([
-    worldId, businessId, execution.deviceId, execution.instanceId, credentialRef,
+    scope.scope, worldId, scopeId, execution.deviceId, execution.instanceId, credentialRef,
   ])).digest('hex');
   return process.env['RAWDESK_CREDENTIAL_' + key];
 }
 
+export function canCarryScopeCredentials(tx: TransactionReader, scope: ExecutionScope) {
+  const installed = readInstalledPresets(tx);
+  if (installed.length === 0) return scope.scope === 'node';
+  return scope.scope === 'world'
+    ? canCarryCredentialGrant(installed, { kind: 'world' })
+    : readNodeScopeCapabilities(tx, scope.scopeId)?.canCarryCredential ?? false;
+}
+
 type NamedResource = Pick<CredentialScope, 'credentialRef' | 'resourceKind'>;
 type FrozenResource = Required<NamedResource> & { version: number };
-type Placement = { world: WorldAddress; businessId?: string; execution: InstanceAddress; round: RoundRef; tree: TreeRef };
+type Placement = { world: WorldAddress; scope: ScopeKind; worldId: string; scopeId?: string; execution: InstanceAddress; round: RoundRef; tree: TreeRef };
 type Selection = Omit<Placement, 'tree'> & { resources: FrozenResource[] };
 const selectionRef = (id: string) => ({ domain: 'execution.peerGrantSelection', id });
 
@@ -31,7 +41,7 @@ function mismatch(): never {
 }
 
 function roundPlacement(tx: WriteTransaction, round: RoundRef) {
-  const attempt = tx.readRow(attemptRef(round.attemptId))?.value as RoundAttempt<'wire'> | undefined;
+  const attempt = tx.readRow(attemptRef(round.attemptId))?.value as RoundAttempt | undefined;
   const intent = tx.readRow(intentRef(round.attemptId))?.value as MailIntent | undefined;
   const { roleId: _roleId, ...world } = round.role;
   if (!attempt || !intent || !equal(tx.world, world) || !equal(round, attempt.binding.round) ||
@@ -39,7 +49,7 @@ function roundPlacement(tx: WriteTransaction, round: RoundRef) {
       (attempt.tree && !equal(attempt.tree, intent.tree))) mismatch();
   const scope = readExecutionScope(world.worldId, attempt.binding);
   if (!equal(scope, intent.scope)) mismatch();
-  return { attempt, intent, world, businessId: attempt.binding.businessId, execution: attempt.binding.execution };
+  return { attempt, intent, world, scope, execution: attempt.binding.execution };
 }
 
 // Called in the transaction that creates the attempt and its mail intent. Reuse
@@ -48,17 +58,19 @@ export function freezePeerGrants(tx: WriteTransaction, round: RoundRef, requeste
   const ref = selectionRef(round.attemptId);
   const previous = tx.readRow(ref)?.value as Selection | undefined;
   if (previous && !equal(previous.round, round)) mismatch();
-  const { world, businessId, execution } = previous ?? roundPlacement(tx, round);
-  if (businessId === undefined && requested.length) {
+  const bound = previous ? { world: previous.world, scope: readExecutionScope(previous.world.worldId, previous), execution: previous.execution }
+    : roundPlacement(tx, round);
+  const { world, scope, execution } = bound;
+  if (requested.length && !canCarryScopeCredentials(tx, scope)) {
     throw Object.assign(new Error('execution.peerGrants.worldResources'), { code: 'INVALID_ARGUMENT' });
   }
   if (previous) return previous;
   const resources = new Map<string, FrozenResource>();
   for (const { credentialRef, resourceKind = 'credential' } of requested) {
-    const row = grantRef({ businessId: businessId!, execution, credentialRef, resourceKind });
+    const row = grantRef({ ...scope, execution, credentialRef, resourceKind });
     resources.set(row.domain + row.id, { credentialRef, resourceKind, version: tx.readRow(row)?.version ?? 0 });
   }
-  const selection = { world, round, execution, ...(businessId !== undefined && { businessId }), resources: [...resources.values()] };
+  const selection: Selection = { world, round, execution, ...scope, resources: [...resources.values()] };
   put(tx, ref, selection);
   return selection;
 }
@@ -85,13 +97,14 @@ type Delivery = { status: 'ready' | 'replaceProcess'; missing: Missing[] };
 
 export function injectPeerGrants(tx: WriteTransaction, port: PeerGrantPort,
   resolve: (scope: CredentialScope) => string | undefined = scope => scopedCredentialValue(tx.world.worldId, scope)): Delivery {
-  const { world, round, tree, businessId, execution } = port;
+  const { world, round, tree, execution } = port;
+  const portScope = readExecutionScope(world.worldId, port);
   const selection = tx.readRow(selectionRef(round.attemptId))?.value as Selection | undefined;
   const bound = roundPlacement(tx, round);
   const { attempt, intent } = bound;
   if (!selection || !equal(selection.round, round) || !equal(world, selection.world) || !equal(world, bound.world) ||
       !equal(execution, selection.execution) || !equal(execution, bound.execution) || !equal(execution, port.subject.peer.address) ||
-      businessId !== selection.businessId || businessId !== bound.businessId || !equal(tree, intent.tree) ||
+      !equal(portScope, readExecutionScope(world.worldId, selection)) || !equal(portScope, bound.scope) || !equal(tree, intent.tree) ||
       !['starting', 'inRound', 'waitingOwner'].includes(attempt.state) || port.processKind !== 'root' ||
       port.subject.peer.mode !== 'executor' || !port.encrypted || port.signal.aborted) mismatch();
   requireWorldPeer(tx, port.subject, world, port);
@@ -99,15 +112,19 @@ export function injectPeerGrants(tx: WriteTransaction, port: PeerGrantPort,
   const missing: Missing[] = [];
   const resident = port.resident;
   if (resident === 'unknown') return { status: 'replaceProcess', missing };
-  if (businessId === undefined) return { status: resident.credentials.length ? 'replaceProcess' : 'ready', missing };
+  if (!canCarryScopeCredentials(tx, portScope)) {
+    return { status: resident.credentials.length ? 'replaceProcess' : 'ready', missing };
+  }
   const held = new Set<string>();
   if (resident.credentials.length) {
     const origin = resident.placement;
     if (!equal(origin.world, world) || !equal(origin.execution, execution) || !equal(origin.tree, tree) ||
-        origin.businessId !== businessId || !equal(origin.round.role, round.role) || origin.round.sessionId !== round.sessionId ||
-        origin.round.occupancyGeneration !== round.occupancyGeneration) return { status: 'replaceProcess', missing };
+        !equal(readExecutionScope(world.worldId, origin), portScope) || !equal(origin.round.role, round.role) ||
+        origin.round.sessionId !== round.sessionId || origin.round.occupancyGeneration !== round.occupancyGeneration) {
+      return { status: 'replaceProcess', missing };
+    }
     for (const { credentialRef, version } of resident.credentials) {
-      const grant = tx.readRow(grantRef({ businessId, execution, credentialRef }));
+      const grant = tx.readRow(grantRef({ ...portScope, execution, credentialRef }));
       if (grant?.value.granted !== true || !isCredentialKind(grant.value.resourceKind) || grant.version !== version ||
           !selection.resources.some(r => r.resourceKind === 'credential' && r.credentialRef === credentialRef && r.version === version))
         return { status: 'replaceProcess', missing };
@@ -115,7 +132,7 @@ export function injectPeerGrants(tx: WriteTransaction, port: PeerGrantPort,
     }
   }
   for (const { resourceKind, credentialRef, version } of selection.resources) {
-    const scope = { businessId, execution, resourceKind, credentialRef };
+    const scope: CredentialScope = { ...portScope, execution, resourceKind, credentialRef };
     const grant = tx.readRow(grantRef(scope));
     let reason: Missing['reason'];
     const changed = (grant?.version ?? 0) !== version;
@@ -124,7 +141,7 @@ export function injectPeerGrants(tx: WriteTransaction, port: PeerGrantPort,
     } else {
       if (port.signal.aborted) return { status: 'replaceProcess', missing };
       if (held.has(credentialRef)) continue;
-      const delivery = injectNamedCredential(tx, attempt, { peer: execution, businessId, round,
+      const delivery = injectNamedCredential(tx, attempt, { peer: execution, scope: portScope, round,
         inject(name, value) {
           if (port.signal.aborted) throw Error('closed');
           port.inject(name, value, version);

@@ -16,7 +16,7 @@ import type { CommandHandler } from './execute.js';
 import type { AuthenticatedCaller, DomainChanges, TransactionReader, VersionedRow, WriteTransaction } from './ports.js';
 
 export type PeerRoute = Omit<AuthenticatedMailLink, 'connectionGeneration'>;
-type MailContent = PeerMailContent<'wire'>;
+type MailContent = PeerMailContent;
 export type PeerIntent = { mail: PeerMailRecord; content: MailContent };
 
 // Bound to the world writer's connection. The position and gap reads use migration 013.
@@ -64,7 +64,7 @@ export function peerManifests(tx: TransactionReader, caller: AuthenticatedCaller
   });
 }
 
-export function peerLetter(tx: TransactionReader, commandId: string, sender: MessageAuthor, params: SendMessageParams<'wire'>,
+export function peerLetter(tx: TransactionReader, commandId: string, sender: MessageAuthor, params: SendMessageParams,
   directory: { workspace: WorkspaceRef; roots?: readonly WorkspaceRef[] }, peer: { address: WorldAddress; workspace?: WorkspaceRef },
   frozenVersion?: number) {
   const ref = frozenVersion === undefined ? membershipRef(params.conversationId) : membershipVersionRef(params.conversationId, frozenVersion);
@@ -133,7 +133,7 @@ function sendState(tx: TransactionReader, id: string) {
 
 // Commit this transition before the transport writes bytes. Reconciliation presents
 // precisely the original occurrence on the current connection.
-export function preparePeerSend(tx: WriteTransaction, index: PeerMailIndex, link: AuthenticatedMailLink, id: string): PeerMailEnvelope<'wire'> | undefined {
+export function preparePeerSend(tx: WriteTransaction, index: PeerMailIndex, link: AuthenticatedMailLink, id: string): PeerMailEnvelope | undefined {
   const intent = index.intent(id);
   if (!intent || !sameWorld(tx.world, link.source) || !sameWorld(intent.mail.source, link.source) ||
       !sameWorld(intent.mail.target, link.target)) throw peerFailure('PEER_IDENTITY_MISMATCH', 'peer.route');

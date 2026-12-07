@@ -132,7 +132,7 @@
             "rejection"
           ]
         },
-        "businessId": {"type": "string", "minLength": 1},
+        "scopeId": {"type": "string", "minLength": 1},
         "role": {"$ref": "base.json#/definitions/RoleAddress"},
         "author": {"$ref": "base.json#/definitions/MessageAuthor"},
         "commandId": {"$ref": "round.json#/definitions/OriginalSource/properties/commandId"},
@@ -235,13 +235,13 @@
       ]
     },
     "MailContext": {
-      "description": "execution.mailContext is keyed by messageId. Capture the first authoritative commit time, source role and ownership. Include the original round, effective settings and replied-to source only when evidenced. Existing business-only rows use businessId.",
+      "description": "execution.mailContext is keyed by messageId. Capture the first authoritative commit time, source role and ownership. Include the original round, effective settings and replied-to source only when evidenced.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "scope": {"$ref": "base.json#/definitions/ScopeKind"},
         "worldId": {"type": "string", "minLength": 1},
-        "businessId": {"type": "string", "minLength": 1},
+        "scopeId": {"type": "string", "minLength": 1},
         "role": {"$ref": "base.json#/definitions/RoleAddress"},
         "occurredAtMs": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
         "workspace": {"$ref": "base.json#/definitions/WorkspaceRef"},

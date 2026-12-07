@@ -58,7 +58,7 @@ export function letters(store: ReturnType<typeof proofWorld>, peer: PeerIdentity
       const caller = { source: owner.source, principal: 'role' as const, subjectId: 'editor', sourceGeneration: 1, session };
       const result = await handlers.get(command.method)!(command, caller);
       if ('error' in result) throw result;
-      return (result.result as AssignmentView<'wire'>).remoteOriginal!;
+      return (result.result as AssignmentView).remoteOriginal!;
     },
     bodies() {
       return db.prepare(`SELECT json_extract(value_json, '$.body') AS body FROM current_rows WHERE domain='conversations.message'`).all();

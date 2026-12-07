@@ -1,7 +1,5 @@
 // Generated from packages/contracts/schema/base.json by scripts/gen-contracts.mjs. Do not edit.
 
-type OptionalScopeOwnership = unknown;
-
 /**
  * An omitted model preserves the previous selection, null selects the official default, and
  * a string explicitly selects a model.
@@ -13,19 +11,28 @@ export type HarnessSelection = {
 }
 
 /**
- * A workspace is selected separately. World work omits businessId, business work identifies
- * both owners.
+ * A workspace is selected separately. World work omits scopeId; node work identifies the
+ * world and node.
  *
- * Existing business records may omit scope and worldId together. An explicit scope always
- * identifies its world.
+ * Every scoped record carries an explicit world or node scope in this world.
  */
 export type ExecutionScope = {
-    businessId?: string;
-    scope:       ScopeKind;
-    worldId:     string;
+    scope:    ScopeKind;
+    scopeId?: string;
+    worldId:  string;
 }
 
-export type ScopeKind = "world" | "business";
+export type ScopeKind = "world" | "node";
+
+/**
+ * Every scoped record carries an explicit world or node scope in this world.
+ */
+export type ScopeOwnership = {
+    scope:    ScopeKind;
+    worldId:  string;
+    scopeId?: string;
+    [property: string]: unknown;
+}
 
 export type DeviceAddress = {
     deviceId: string;
@@ -305,16 +312,15 @@ export type DefaultRootClass = {
 }
 
 /**
- * A workspace is selected separately. World work omits businessId, business work identifies
- * both owners.
+ * A workspace is selected separately. World work omits scopeId; node work identifies the
+ * world and node.
  *
- * Existing business records may omit scope and worldId together. An explicit scope always
- * identifies its world.
+ * Every scoped record carries an explicit world or node scope in this world.
  */
 export type ExecutionScopeClass = {
-    businessId?: string;
-    scope:       ScopeKind;
-    worldId:     string;
+    scope:    ScopeKind;
+    scopeId?: string;
+    worldId:  string;
 }
 
 /**
@@ -362,12 +368,8 @@ export type WorldAddress = {
     worldId:    string;
 }
 
-/**
- * Some Stage-1 messages and original source references had no ownership fields at all.
- */
-export type SendMessageParams<View extends "legacy" | "wire" = "legacy"> = {
+export type SendMessageParams = {
     body:           string;
-    businessId?:    string;
     causeId?:       string;
     causeKind?:     MessageCauseKind;
     conversationId: string;
@@ -380,9 +382,10 @@ export type SendMessageParams<View extends "legacy" | "wire" = "legacy"> = {
     recipients:  RoleAddress[];
     relationId?: string;
     scope?:      ScopeKind;
+    scopeId?:    string;
     workspace?:  WorkspaceRef;
     worldId?:    string;
-} & (View extends "legacy" ? { workspace: WorkspaceRef; scope?: "business" } : {})
+}
 
 /**
  * Meaning of causeId: a replied-to message, a related assignment, the original source being
@@ -429,11 +432,11 @@ export type SubscribeConversationParams = {
     includeTiming?: boolean;
 }
 
-export type ConversationSnapshot<View extends "legacy" | "wire" = "legacy"> = {
+export type ConversationSnapshot = {
     blindReplies?: BlindReplyView[];
     deliveries:    RecipientReceipt[];
     itemIds?:      string[];
-    messages:      Message<View>[];
+    messages:      Message[];
     position:      SnapshotPosition;
     replies?:      RoundReply[];
     speechDraft?:  SpeechDraft;
@@ -490,11 +493,10 @@ export type RecordSourceRef = {
  * Sender comes from the authenticated connection. Recipients and membership version are
  * fixed on commit.
  *
- * Some Stage-1 messages and original source references had no ownership fields at all.
+ * Every scoped record carries an explicit world or node scope in this world.
  */
-export type Message<View extends "legacy" | "wire" = "legacy"> = {
+export type Message = {
     body:           string;
-    businessId?:    string;
     causeId?:       string;
     causeKind?:     MessageCauseKind;
     commandId:      string;
@@ -513,11 +515,12 @@ export type Message<View extends "legacy" | "wire" = "legacy"> = {
      */
     recordId?:   string;
     relationId?: string;
-    scope?:      ScopeKind;
+    scope:       ScopeKind;
+    scopeId?:    string;
     sender:      MessageAuthor;
     workspace?:  WorkspaceRef;
-    worldId?:    string;
-} & (View extends "legacy" ? { workspace: WorkspaceRef; scope?: "business" } : {})
+    worldId:     string;
+}
 
 export type SnapshotPosition = {
     complete:             boolean;
@@ -562,7 +565,7 @@ export type SpeechDraft = {
     text:     string;
 }
 
-export type ConversationUpdate<View extends "legacy" | "wire" = "legacy"> = {
+export type ConversationUpdate = {
     blindReplies?:  BlindReplyView[];
     commitSequence: number;
     deliveries:     RecipientReceipt[];
@@ -571,7 +574,7 @@ export type ConversationUpdate<View extends "legacy" | "wire" = "legacy"> = {
      */
     draftCleared?: boolean;
     itemIds?:      string[];
-    messages:      Message<View>[];
+    messages:      Message[];
     replies?:      RoundReply[];
     roundChanges?: RoundChange[];
     speechDraft?:  SpeechDraft;

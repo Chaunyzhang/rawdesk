@@ -64,9 +64,9 @@ function setMembership(tx: TransactionReader, request: CollaborationRequest<'con
 }
 
 function publicMail(tx: TransactionReader, caller: AuthenticatedCaller, commandId: string,
-  membership: MembershipSnapshot, sender: MessageAuthor, params: Pick<Message<'wire'>,
+  membership: MembershipSnapshot, sender: MessageAuthor, params: Pick<Message,
     'groupId' | 'relationId' | 'messageId' | 'body' | 'recipients' | 'mentions' | 'causeKind' | 'causeId'>, now: () => number, causeRecordId?: string) {
-  const callerSession = (caller as AuthenticatedCaller & { session?: SessionToken<'wire'> }).session;
+  const callerSession = (caller as AuthenticatedCaller & { session?: SessionToken }).session;
   const session = callerSession && memberKey(asMember(callerSession.role)) === memberKey(sender) ? callerSession : undefined;
   const role = sender.kind === 'role' ? { ...tx.world, roleId: sender.subjectId } : params.recipients[0];
   if (!role) throw Object.assign(new Error('No role can own this mail'), { code: 'INVALID_ARGUMENT', location: 'params.conversationId' });
@@ -79,17 +79,17 @@ function publicMail(tx: TransactionReader, caller: AuthenticatedCaller, commandI
   });
   const attemptId = session && tx.readRow({ domain: 'occupancy.current', id: session.role.roleId })?.value.attemptId;
   const attempt = typeof attemptId === 'string' ? tx.readRow({ domain: 'occupancy.attempt', id: attemptId })?.value as
-    RoundAttempt<'wire'> | undefined : undefined;
+    RoundAttempt | undefined : undefined;
   const round = attempt && !attempt.terminalSourceId && isDeepStrictEqual(attempt.tree, session?.tree) &&
     isDeepStrictEqual(attempt.binding.round.role, role) ? attempt.binding.round : undefined;
   const origin = params.causeKind === 'message' && params.causeId
-    ? tx.readRow({ domain: 'conversations.message', id: params.causeId })?.value as Message<'wire'> | undefined
+    ? tx.readRow({ domain: 'conversations.message', id: params.causeId })?.value as Message | undefined
     : undefined;
   const replyTo = origin && { holder: { deviceId: tx.world.deviceId, instanceId: tx.world.instanceId }, sourceId: origin.messageId };
   const causeRecord = causeRecordId && replyTo && originalId(replyTo) === causeRecordId
-    ? tx.readRow({ domain: 'memory.original', id: causeRecordId })?.value as OriginalRecord<'wire'> | undefined
+    ? tx.readRow({ domain: 'memory.original', id: causeRecordId })?.value as OriginalRecord | undefined
     : undefined;
-  const context: MailContext<'wire'> = { ...scope, workspace, occurredAtMs: now(), role,
+  const context: MailContext = { ...scope, workspace, occurredAtMs: now(), role,
     ...(round && attempt && { round, settingsVersion: attempt.binding.settingsVersion }),
     ...(replyTo && { replyTo: { ...replyTo, ...(causeRecord && originalId(causeRecord) === causeRecordId && { recordId: causeRecordId }) } }) };
   validateGroupSelection(tx, scope, params, sent.message.mentions ?? []);
@@ -103,10 +103,10 @@ function publicMail(tx: TransactionReader, caller: AuthenticatedCaller, commandI
 function authoredEvidence(tx: TransactionReader, sender: MessageAuthor, ref: RecordSourceRef) {
   const id = originalId(ref);
   if (ref.recordId !== undefined && ref.recordId !== id) return false;
-  const original = tx.readRow({ domain: 'memory.original', id })?.value as OriginalRecord<'wire'> | undefined;
+  const original = tx.readRow({ domain: 'memory.original', id })?.value as OriginalRecord | undefined;
   if (original) return originalId(original) === id && memberKey(original.author) === memberKey(sender);
   const live = (tx.readRow({ domain: 'memory.roundSource', id: ref.sourceId })?.value ??
-    tx.readRow({ domain: 'execution.finalEvidence', id: ref.sourceId })?.value ?? tx.readRow({ domain: 'execution.mailSource', id: ref.sourceId })?.value) as OriginalSource<'wire'> | undefined;
+    tx.readRow({ domain: 'execution.finalEvidence', id: ref.sourceId })?.value ?? tx.readRow({ domain: 'execution.mailSource', id: ref.sourceId })?.value) as OriginalSource | undefined;
   return !!live && originalId(live) === id && memberKey(asMember(live.round.role)) === memberKey(sender);
 }
 

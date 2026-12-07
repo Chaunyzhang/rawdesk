@@ -57,11 +57,11 @@ it('freezes a measured carry for the target role and keeps clear free of old inp
     sourceId: JSON.stringify([round.attemptId, 'result', 'old-result', 'old-tool']) } as const;
   f.write(tx => put(tx, { domain: 'execution.finalEvidence', id: legacyTool.sourceId }, {
     kind: 'result', holder: host, round, sourceId: legacyTool.sourceId, originalRef: 'old-result',
-    commandId: 'new-assignment', causeId: 'new-assignment', businessId: 'a', body: '升级前保存的工具结果',
+    commandId: 'new-assignment', causeId: 'new-assignment', ...business('a'), body: '升级前保存的工具结果',
   }));
 
   function original(sourceId: string, body: string, kind: 'correction' | 'message' = 'message') {
-    const record = originalRecord({ holder: host, sourceId, role: editor, author: author(), body, kind,
+    const record = originalRecord({ holder: host, sourceId, role: editor, author: author(), ...business('a'), body, kind,
       ...(kind === 'correction' && { causeId: 'corrected-action' }), commandId: sourceId, occurredAtMs: 42 });
     f.write(tx => put(tx, { domain: 'memory.original', id: record.recordId }, record));
     return source(sourceId);
@@ -202,7 +202,7 @@ function prepare(f: Fixture, blocks?: Parameters<typeof prepareHandoffMaterial>[
 }
 
 function offered(f: Fixture, message: string) {
-  return (applied(f.offer(business('a'), message, studio)) as AssignmentView<'wire'>).assignment;
+  return (applied(f.offer(business('a'), message, studio)) as AssignmentView).assignment;
 }
 
 function delivered(f: Fixture, assignmentId: string, role = editor) {
@@ -251,9 +251,9 @@ it('automatically collects scoped assignments, related originals, constraints, c
     expectedVersion: 0, params: { assignmentId: job.assignmentId, todoId: 'todo', title: '待补一份校验报告',
       status: 'next', acceptance: '必须保留校验报告' } }, owner, f.assignments['assignments.putTodo']));
   const jobOriginal = originalRecord({ holder: host, sourceId: job.assignmentId, role: ceo, author: author(),
-    businessId: 'a', commandId: job.dispatchCommandId, kind: 'assignment', body: '当前业务的目标', occurredAtMs: 1 });
+    ...business('a'), commandId: job.dispatchCommandId, kind: 'assignment', body: '当前业务的目标', occurredAtMs: 1 });
   const revision = originalRecord({ holder: host, sourceId: 'linked-revision', role: ceo, author: author(),
-    businessId: 'a', commandId: 'revision', kind: 'message', body: '显式关联的修订', occurredAtMs: 2 });
+    ...business('a'), commandId: 'revision', kind: 'message', body: '显式关联的修订', occurredAtMs: 2 });
   f.write(tx => {
     tx.apply(appendOriginal(tx, jobOriginal, []));
     tx.apply(appendOriginal(tx, revision, [explicitRelation(revision.recordId, 'supplements', jobOriginal.recordId)]));
@@ -338,7 +338,7 @@ it('keeps identical fixed-cut assignment text, file and digest across claim, del
     params: { assignmentId: job.assignmentId, messageId: 'late-rework-mail', body: '水位后退回' } },
   owner, f.assignments['assignments.returnForRework']));
   f.write(tx => tx.apply(appendOriginal(tx, originalRecord({ holder: host, sourceId: job.assignmentId, role: ceo,
-    author: author(), businessId: 'a', commandId: job.dispatchCommandId, kind: 'assignment', body: '固定水位前的目标',
+    author: author(), ...business('a'), commandId: job.dispatchCommandId, kind: 'assignment', body: '固定水位前的目标',
     occurredAtMs: 1 }), [])));
   expect(prepare(f, blocks, cut)).toEqual(first);
   expect(prepare(f, undefined, cut)).toEqual(automatic);
@@ -361,13 +361,13 @@ it('does not turn another role’s reply chain and acceptance criteria into requ
   }
   send('shared-message', [editor, ceo]);
   send('ceo-reply', [ceo], 'shared-message');
-  const foreignJob = (applied(f.offer(business('a'), 'ceo-job', studio, ceo, ceo)) as AssignmentView<'wire'>).assignment;
+  const foreignJob = (applied(f.offer(business('a'), 'ceo-job', studio, ceo, ceo)) as AssignmentView).assignment;
   const delivery = delivered(f, foreignJob.assignmentId, ceo);
   applied(execute(f.writer, { ...header, target: ceo, method: 'assignments.putTodo', commandId: 'ceo-todo',
     expectedVersion: 0, params: { assignmentId: foreignJob.assignmentId, todoId: 'ceo-todo', title: 'CEO 的待办',
       status: 'next', acceptance: 'CEO 的验收约束' } }, owner, f.assignments['assignments.putTodo']));
 
-  const base = { holder: host, role: ceo, author: author(), businessId: 'a', occurredAtMs: 7 };
+  const base = { holder: host, role: ceo, author: author(), ...business('a'), occurredAtMs: 7 };
   const shared = originalRecord({ ...base, role: editor, sourceId: 'shared-message', kind: 'message',
     body: 'shared-message', commandId: 'shared-message' });
   const reply = originalRecord({ ...base, sourceId: 'ceo-reply', kind: 'reply', body: 'ceo-reply', commandId: 'ceo-reply' });
@@ -444,7 +444,7 @@ it('keeps signed rejection and approval-card replies as full corrections while t
     vendorRequestId: 'request', parameterDigest: 'a'.repeat(64),
   }, 700));
   const live: LiveManagedAction = { binding: { ...business('a'), actionId, operation: 'git.merge', target, execution: host,
-    originalAction: { sourceId, originalRef: 'tool', commandId: 'tool-command', causeId: 'start', holder: host,
+    originalAction: { ...business('a'), sourceId, originalRef: 'tool', commandId: 'tool-command', causeId: 'start', holder: host,
       round, settingsVersion: input.settingsVersion },
     mailbox: { role: editor, conversationId: 'owner/editor', messageId: 'approval-opening' }, parameterDigest: 'tool-digest',
     request: { kind: 'vendor', target: vendorTarget,

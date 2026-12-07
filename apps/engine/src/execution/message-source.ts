@@ -2,7 +2,7 @@ import type { OriginalSource } from '@rawdesk/contracts/round';
 import type { SourceKey } from '@rawdesk/memory/originals';
 import { finalRoundSource } from '../memory/consume-final.js';
 import type { DatabaseSync } from 'node:sqlite';
-import type { WorldAddress } from '@rawdesk/contracts/base';
+import { readExecutionScope, type WorldAddress } from '@rawdesk/contracts/base';
 
 // Dispatch and delivery letters are indexed under their work records' original IDs.
 export function messageSource(db: DatabaseSync, world: WorldAddress, messageId: string) {
@@ -27,7 +27,7 @@ export function roundReplyEntry(db: DatabaseSync, world: WorldAddress, sourceId:
     AND value_json ->> '$.kind'='reply'`).get(sourceId);
   if (!row) return;
   const { kind, body, conversationId, occurredAtMs, replyTo, ...source } = JSON.parse(String(row.value_json)) as
-    OriginalSource<'wire'> & { kind: 'reply'; body: string; conversationId: string; occurredAtMs: number; replyTo?: SourceKey };
-  return finalRoundSource(kind, source, { body, conversationId, occurredAtMs,
+    OriginalSource & { kind: 'reply'; body: string; conversationId: string; occurredAtMs: number; replyTo?: SourceKey };
+  return finalRoundSource(kind, source, { ...readExecutionScope(world.worldId, source), body, conversationId, occurredAtMs,
     author: { ...world, kind: 'role', subjectId: source.round.role.roleId } }, replyTo);
 }

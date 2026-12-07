@@ -57,13 +57,10 @@ pub struct RoleAddress {
 /// The immutable original or its durable content reference, the holder and the settings
 /// actually in force.
 ///
-/// Some Stage-1 messages and original source references had no ownership fields at all.
+/// Every scoped record carries an explicit world or node scope in this world.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OriginalSource {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub business_id: Option<String>,
-
     pub cause_id: String,
 
     pub command_id: String,
@@ -74,15 +71,16 @@ pub struct OriginalSource {
 
     pub round: RoundRef,
 
+    pub scope: ScopeKind,
+
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub scope: Option<ScopeKind>,
+    pub scope_id: Option<String>,
 
     pub settings_version: String,
 
     pub source_id: String,
 
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub world_id: Option<String>,
+    pub world_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -112,7 +110,7 @@ pub struct RoundRef {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScopeKind {
-    Business,
+    Node,
 
     World,
 }
@@ -206,18 +204,17 @@ pub struct ScopedArtifactRef {
     pub version: ArtifactVersionRef,
 }
 
-/// A workspace is selected separately. World work omits businessId, business work identifies
-/// both owners.
+/// A workspace is selected separately. World work omits scopeId; node work identifies the
+/// world and node.
 ///
-/// Existing business records may omit scope and worldId together. An explicit scope always
-/// identifies its world.
+/// Every scoped record carries an explicit world or node scope in this world.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExecutionScope {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub business_id: Option<String>,
-
     pub scope: ScopeKind,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope_id: Option<String>,
 
     pub world_id: String,
 }

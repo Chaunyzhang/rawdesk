@@ -49,48 +49,49 @@ export type TreeMcpFrame = Tree.MCPRequest | Tree.MCPReply;
 
 // Domain row names and value types consumed by the world writer and migration 002.
 export interface RoundRows {
-  'occupancy.attempt': Round.RoundAttempt<'wire'>;
-  'budget.reservation': Round.BudgetReservation<'wire'>;
+  'occupancy.attempt': Round.RoundAttempt;
+  'budget.reservation': Round.BudgetReservation;
   'budget.permitUse': Round.PermitUse;
   'budget.ledger': Round.LedgerBalance;
   // budget.setLimit uses this row for expectedVersion: id = JSON.stringify([kind, scopeId, windowId ?? null]).
   // Its row version is the limitVersion returned by budget.read.
   'budget.limit': Round.BudgetLimit;
   'budget.posting': Round.BudgetPosting;
-  'memory.roundSource': Round.OriginalSource<'wire'>;
+  'memory.roundSource': Round.OriginalSource;
   'privacy.grant': Owner.ScopeGrant;
   'owner.challenge': Owner.OwnerChallenge;
   'owner.decision': Owner.OwnerDecision;
   'owner.audit': Owner.OwnerAudit;
-  'owner-inbox.item': Owner.InboxItem<'wire'>;
+  'owner-inbox.item': Owner.InboxItem;
 }
 
 export interface ReserveRoundInput {
   intentId: string;
-  binding: Round.RoundBinding<'wire'>;
+  binding: Round.RoundBinding;
   currency: string;
   estimatedMicros: number;
   windows: Round.WindowReservation[];
   basis: Round.UsageBasis;
   pricingVersion?: string;
+  nodeBudget?: boolean;
 }
 
 export type ReservationDecision =
-  | { admitted: true; permit: Round.RoundPermit<'wire'>; changes: DomainChanges }
+  | { admitted: true; permit: Round.RoundPermit; changes: DomainChanges }
   | { admitted: false; exhausted: Round.LedgerScope[]; changes: DomainChanges };
 
 // Each domain computes its changes synchronously from the world's current transaction.
 export interface BudgetPort {
   reserve(tx: TransactionReader, input: ReserveRoundInput): ReservationDecision;
-  consumePermit(tx: TransactionReader, permit: Round.RoundPermit<'wire'>): DomainChanges;
+  consumePermit(tx: TransactionReader, permit: Round.RoundPermit): DomainChanges;
   settle(tx: TransactionReader, consumptionId: string, terminal: Driver.RoundTerminal): DomainChanges;
   correct(tx: TransactionReader, reading: Round.UsageReading): DomainChanges;
   setLimit(tx: TransactionReader, limit: Owner.BudgetLimitEdit, decision: Owner.SettingDecision): DomainChanges;
 }
 
 export interface RoundOccupancyPort {
-  bind(tx: TransactionReader, target: Round.RoundRef): Round.RoundBinding<'wire'>;
-  start(tx: TransactionReader, permit: Round.RoundPermit<'wire'>): DomainChanges;
+  bind(tx: TransactionReader, target: Round.RoundRef): Round.RoundBinding;
+  start(tx: TransactionReader, permit: Round.RoundPermit): DomainChanges;
 }
 
 // The trustedOwner catalog entry requires this authenticated control connection,
@@ -110,5 +111,5 @@ export interface ScopeGrantPort {
 }
 
 export interface OwnerInboxPort {
-  record(tx: TransactionReader, item: Owner.InboxItem<'wire'>): DomainChanges;
+  record(tx: TransactionReader, item: Owner.InboxItem): DomainChanges;
 }

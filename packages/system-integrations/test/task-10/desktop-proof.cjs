@@ -17,7 +17,7 @@ assert.ok(version >= 0);
 const execution = { deviceId: 'proof-mac', instanceId };
 const change = {
   operation: 'privacy.setGrant', commandId: randomUUID(), world: { ...execution, worldId: 'sample' },
-  expectedVersion: version, params: { grant: { businessId: 'sample', credentialRef: 'marker', execution, granted: step !== 'revoke' } },
+  expectedVersion: version, params: { grant: { scope: 'node', worldId: 'sample', scopeId: 'sample', credentialRef: 'marker', execution, granted: step !== 'revoke' } },
 };
 
 async function drive(contents) {
@@ -28,7 +28,7 @@ async function drive(contents) {
   if (systemPresence && step === 'grant') console.log('0.1.0 请接受首次登记「' + enrollment + '」。');
   if (systemPresence && step === 'revoke') console.log('已换到 0.1.1。请记录是否再次出现登记框，以及另外出现的钥匙串访问授权框次数。');
   const read = await contents.executeJavaScript(
-    'window.rawdeskOwner.grants(' + JSON.stringify(change.world) + ', {"businessId":"sample"})');
+    'window.rawdeskOwner.grants(' + JSON.stringify(change.world) + ', {"scope":"node","worldId":"sample","scopeId":"sample"})');
   assert.equal(read.ok, true, JSON.stringify(read));
   if (!systemPresence) {
     if (step === 'grant') {

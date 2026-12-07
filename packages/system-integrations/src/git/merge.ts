@@ -86,7 +86,7 @@ export async function sendManagedMerge(dispatch: Dispatch, parameters: Record<st
 
 // Recovery takes a committed Task-21 card, even when the original process no longer
 // exists. Never use the branch tip or the PR's pre-merge test commit as the result.
-export async function reconcileManagedMerge(card: ApprovalCard<'wire'>, tools: GitTools, cwd: string,
+export async function reconcileManagedMerge(card: ApprovalCard, tools: GitTools, cwd: string,
   env: NodeJS.ProcessEnv): Promise<ActionResult> {
   const { action, consumption, result } = card;
   const { actionId, target } = action.binding;

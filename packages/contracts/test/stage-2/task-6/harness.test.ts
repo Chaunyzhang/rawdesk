@@ -15,14 +15,14 @@ const sample = current[0]!;
 const { target, session: { tree }, workspaceIdentity: { workspace } } = sample;
 const { role } = target.round;
 const header = { ...sample.header, sender: sample.header.receiver, receiver: sample.header.sender, requestId: 'open' };
-const occurrence = { kind: 'occurrence', occurrenceId: 'due-17', scope: { scope: 'business', worldId: role.worldId, businessId: 'books' },
+const occurrence = { kind: 'occurrence', occurrenceId: 'due-17', scope: { scope: 'node', worldId: role.worldId, scopeId: 'books' },
   prompt: 'Check the latest delivery' } as const;
 const mail: D.RoundInput = { messageId: 'letter', conversationId: 'office', sender: {
   deviceId: role.deviceId, instanceId: role.instanceId, worldId: role.worldId, kind: 'role', subjectId: role.roleId },
   recipients: [role], workspace, body: 'Follow up' };
 const baseOpen = { header, workspace, tree,
   permit: { permitId: 'permit', intentId: 'intent', reservationId: 'reservation', consumptionId: 'usage',
-    binding: { round: target.round, businessId: 'books', relationVersion: 1, execution: header.receiver,
+    binding: { round: target.round, scope: 'node' as const, worldId: role.worldId, scopeId: 'books', relationVersion: 1, execution: header.receiver,
       accountRef: 'account', accountConfigVersion: 'config', accountWindowIds: [], model: 'model',
       driverVersion: 'sdk', settingsVersion: 'settings', ruleVersion: 2, grantVersion: 0 } } };
 const open: OpenRoundV2 = { ...baseOpen, kind: 'driver.openRoundV2', inputs: [mail, occurrence],
@@ -53,13 +53,13 @@ it('validates OpenRoundV2 occurrence, mixed and explicit-scope batches', () => {
     expect(driver()(frame)).toBe(true);
   }
   for (const inputs of [[], [{ ...occurrence, prompt: '' }], [{ ...occurrence, prompt: undefined }],
-    [{ ...occurrence, scope: { scope: 'world', worldId: role.worldId, businessId: 'books' } }]]) {
+    [{ ...occurrence, scope: { scope: 'world', worldId: role.worldId, scopeId: 'books' } }]]) {
     expect(driver()({ ...open, inputs })).toBe(false);
   }
-  const { businessId, ...common } = open.permit.binding;
+  const { scope: _scope, scopeId, ...common } = open.permit.binding;
   for (const binding of [
     { ...common, scope: 'world', worldId: role.worldId },
-    { ...common, scope: 'business', worldId: role.worldId, businessId: businessId! },
+    { ...common, scope: 'node', worldId: role.worldId, scopeId: scopeId! },
   ] as const) {
     const scoped: OpenRoundV2 = { ...open, permit: { ...open.permit, binding }, inputs: [mail] };
     expect(driver()(scoped)).toBe(true);

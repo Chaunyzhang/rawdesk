@@ -13,7 +13,7 @@ import type { AuthenticatedCaller, DomainChanges, TransactionReader, VersionedRo
 import { checkPricePublication, prepareRepricing, priceTableRef, type AccountingRequest, type PricingPort } from './pricing-ports.js';
 import { isLocalOwner, sameInstance } from './session-caller.js';
 
-export function accountingReadDomains(params: ReadAccountingParams<'wire'>) {
+export function accountingReadDomains(params: ReadAccountingParams) {
   const domains = ['budget.ledger', 'budget.limit'];
   if (params.includeAccountLimits) domains.push('occupancy.accountStatus');
   if (params.accountRef || params.consumptionId) domains.push('budget.reservation');

@@ -75,7 +75,7 @@ export function peerOutboxKey(mail: CommandOrigin & Pick<PeerMailRecord, 'target
   return JSON.stringify([...originParts(mail), target.deviceId, target.instanceId, target.worldId]);
 }
 
-export function peerParamsDigest(content: PeerMailContent<'wire'>): string {
+export function peerParamsDigest(content: PeerMailContent): string {
   return createHash('sha256').update(canonicalJson(content)).digest('hex');
 }
 
@@ -84,7 +84,7 @@ const validMail = getValidator('#/definitions/PeerMailEnvelope');
 export function checkInboundPeerMail(link: AuthenticatedMailLink, input: unknown): ErrorCode | undefined {
   if (unsupportedProtocol(input)) return 'PROTOCOL_UNSUPPORTED';
   if (!validMail(input)) return 'INVALID_ARGUMENT';
-  const { connectionGeneration, mail, content } = input as PeerMailEnvelope<'wire'>;
+  const { connectionGeneration, mail, content } = input as PeerMailEnvelope;
   if (!sameWorld(mail.source, link.source) || !sameWorld(mail.target, link.target) ||
       !sameWorld(content.message.sender, link.source)) return 'PEER_IDENTITY_MISMATCH';
   if (mail.sourceGeneration !== link.sourceGeneration || connectionGeneration !== link.connectionGeneration) return 'WRITE_CONFLICT';

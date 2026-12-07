@@ -39,7 +39,7 @@ const vendorRound = (tx: TransactionReader, id: string) =>
 type Origin = { role: RoleAddress; scope: ExecutionScope; conversationId: string; attemptId?: string };
 
 export const accountRecheckRef = (role: RoleAddress, sessionId: string, scope: ExecutionScope, accountRef: string) =>
-  ({ domain: 'execution.pendingAccountRecheck', id: JSON.stringify([role.roleId, sessionId, scope.businessId ?? null, accountRef]) });
+  ({ domain: 'execution.pendingAccountRecheck', id: JSON.stringify([role.roleId, sessionId, scope.scope === 'node' ? scope.scopeId : null, accountRef]) });
 
 const manualRef = (role: RoleAddress) => ({ domain: 'execution.accountResume', id: role.roleId });
 export function ownerRequestedRecheck(tx: TransactionReader, role: RoleAddress, status: Pick<AccountState, 'accountRef' | 'sourceRef'>) {
@@ -152,7 +152,7 @@ export function observeDiscoveredLogin(tx: WriteTransaction, root: string, accou
 // Releasing an account stop does not itself authorize new mail on the original session.
 function requireOriginalSessionRecheck(tx: WriteTransaction, accountRef: string) {
   const stop = tx.readRow({ domain: 'execution.accountStop', id: accountRef })?.value;
-  const attempt = typeof stop?.attemptId === 'string' && tx.readRow(attemptRef(stop.attemptId))?.value as RoundAttempt<'wire'> | undefined;
+  const attempt = typeof stop?.attemptId === 'string' && tx.readRow(attemptRef(stop.attemptId))?.value as RoundAttempt | undefined;
   if (!attempt || attempt.binding.accountRef !== accountRef) return;
   const { round } = attempt.binding;
   const scope = readOriginalAccountSnapshot(tx, round)?.scope;
@@ -175,7 +175,7 @@ export function recordTerminalAccountState(tx: WriteTransaction, report: RoundTe
       error?.evidenceLevel !== 'direct') return;
   const states = { ACCOUNT_LOGIN_REQUIRED: 'loginRequired', ACCOUNT_QUOTA_EXHAUSTED: 'exhausted' } as const;
   if (error.code === 'VENDOR_ERROR') return;
-  const attempt = tx.readRow(attemptRef(attemptId))?.value as RoundAttempt<'wire'> | undefined;
+  const attempt = tx.readRow(attemptRef(attemptId))?.value as RoundAttempt | undefined;
   const intent = tx.readRow(intentRef(attemptId))?.value as MailIntent | undefined;
   const original = tx.readRow({ domain: 'execution.finalEvidence', id: JSON.stringify([attemptId, 'result', fact.sourceRef, null]) })?.value;
   if (!attempt || !intent || attempt.terminalSourceId !== fact.sourceRef || typeof original?.occurredAtMs !== 'number') return;
@@ -201,7 +201,7 @@ export function recordDriverAccountState(tx: WriteTransaction, link: Authenticat
       link.local.deviceId !== tx.world.deviceId || link.local.instanceId !== tx.world.instanceId)
     throw new Error('Invalid account report');
   const { attemptId, role } = report.target.round;
-  const attempt = tx.readRow(attemptRef(attemptId))?.value as RoundAttempt<'wire'> | undefined;
+  const attempt = tx.readRow(attemptRef(attemptId))?.value as RoundAttempt | undefined;
   const intent = tx.readRow(intentRef(attemptId))?.value as MailIntent | undefined;
   let original = vendorRound(tx, attemptId);
   const hostRef = { domain: 'execution.hostSession', id: attemptId };
@@ -215,7 +215,7 @@ export function recordDriverAccountState(tx: WriteTransaction, link: Authenticat
       AND v.value_json->>'$.vendorSessionId'=? ORDER BY h.commit_sequence DESC LIMIT 1`)
       .get(tree.launchId, intent.round.sessionId, report.target.vendorSessionId);
     const prior = previous && JSON.parse(String(previous.value_json)) as VendorRoundRef | undefined;
-    const old = prior && tx.readRow(attemptRef(prior.round.attemptId))?.value as RoundAttempt<'wire'> | undefined;
+    const old = prior && tx.readRow(attemptRef(prior.round.attemptId))?.value as RoundAttempt | undefined;
     const priorHost = prior && tx.readRow({ ...hostRef, id: prior.round.attemptId })?.value;
     if (prior && old && priorHost && equal(prior.round.role, role) && prior.round.occupancyGeneration === intent.round.occupancyGeneration &&
         prior.vendorConnectionGeneration === report.target.vendorConnectionGeneration && old.binding.accountRef === report.account.accountRef &&
@@ -358,7 +358,7 @@ export const accountProfileSnapshotRef = (binding: Pick<LaunchProfile, 'accountR
 
 export interface OriginalAccountSnapshot {
   intent: MailIntent;
-  binding: RoundAttempt<'wire'>['binding'];
+  binding: RoundAttempt['binding'];
   scope: ExecutionScope;
   appointment?: RoundAppointment;
   profile?: LaunchProfile;
@@ -368,11 +368,11 @@ export interface OriginalAccountSnapshot {
 // Re-read by original round ID. A new appointment cannot supply any part of an old admission.
 export function readOriginalAccountSnapshot(tx: TransactionReader, round: MailIntent['round']): OriginalAccountSnapshot | undefined {
   const intent = tx.readRow(intentRef(round.attemptId))?.value as MailIntent | undefined;
-  const attempt = tx.readRow(attemptRef(round.attemptId))?.value as RoundAttempt<'wire'> | undefined;
+  const attempt = tx.readRow(attemptRef(round.attemptId))?.value as RoundAttempt | undefined;
   const binding = attempt?.binding;
   if (!intent || !binding || !equal(intent.round, round) || !equal(binding.round, round) ||
       !equal(binding.execution, intent.execution) || attempt?.tree && !equal(attempt.tree, intent.tree)) return;
-  const recordedScope = binding.scope || binding.businessId ? binding : intent.scope ?? intent.roleInput?.scope;
+  const recordedScope = binding.scope ? binding : intent.scope ?? intent.roleInput?.scope;
   if (!recordedScope) return;
   let scope: ExecutionScope;
   try { scope = readExecutionScope(tx.world.worldId, recordedScope); } catch { return; }

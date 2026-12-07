@@ -34,7 +34,7 @@ function setup() {
 
 type Fixture = ReturnType<typeof setup>;
 
-function observeOpen(f: Fixture, frame: NonNullable<ReturnType<typeof import('../../../src/execution/dispatch.js').takeOpen>> | D.OpenRoundV2<'wire'>, target: D.VendorRoundRef, id: string) {
+function observeOpen(f: Fixture, frame: NonNullable<ReturnType<typeof import('../../../src/execution/dispatch.js').takeOpen>> | D.OpenRoundV2, target: D.VendorRoundRef, id: string) {
   const runtime: D.RuntimeIdentity = { driverId: 'fixture', platform: process.platform, execution: host, authMode: 'subscription',
     accountRef: frame.permit.binding.accountRef, accountConfigVersion: frame.permit.binding.accountConfigVersion,
     configurationDigest: 'cfg', actualHostBuild: 'host', actualDriverVersion: 'driver', actualExecutableVersion: 'vendor' };
@@ -131,7 +131,7 @@ it('stops only a measured child on its original host, and keeps a rejected stop 
   const { request, subagentId, bound, measured, prepare } = stopFixture(f);
   expect(prepare(bound)).toEqual({ receipt: { ...request.params, state: 'cannotStopIndependently', impact: 'unknown' } });
   const supervisor = { source: host, principal: 'role' as const, subjectId: ceo.roleId, sourceGeneration: 1, session: {
-    execution: host, role: ceo, occupancyGeneration: 1, sessionId: 'ceo-session', tokenDigest: 'digest', tree: f.session.tree, revoked: false,
+    execution: host, role: ceo, scope: 'world' as const, worldId: ceo.worldId, occupancyGeneration: 1, sessionId: 'ceo-session', tokenDigest: 'digest', tree: f.session.tree, revoked: false,
   } };
   expect(() => f.write(tx => takeSubagentStop(tx, request, supervisor, () => false, measured))).toThrow('ACCESS_DENIED');
   const issued = f.write(tx => takeSubagentStop(tx, request, supervisor, (_, target) => target.roleId === editor.roleId, measured));

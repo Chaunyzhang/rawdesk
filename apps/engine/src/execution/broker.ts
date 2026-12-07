@@ -61,7 +61,8 @@ export function deliveryStore(options: Start, worldId: string, read: ReadWorld) 
     canRead(tx, caller, assignment) {
       if (caller.principal === 'owner') return isLocalOwner(caller, tx.world);
       const session = (caller as ReturnType<typeof sessionCaller>).session;
-      return session?.role.worldId === tx.world.worldId && (session.businessId === undefined || session.businessId === assignment.businessId) &&
+      return session?.role.worldId === tx.world.worldId &&
+        (session.scope === 'world' || (assignment.scope === 'node' && session.scopeId === assignment.scopeId)) &&
         tx.readRow({ domain: 'session.token', id: session.tokenDigest })?.value.revoked === false;
     },
   };

@@ -24,7 +24,7 @@ it('passes the default world and its first mail through the synchronous domain i
   const sender: MessageAuthor = { ...world, kind: caller.principal, subjectId: caller.subjectId };
   const send: CommandEnvelope<'conversation.send'> = {
     target: world, protocolMajor: 1, commandId: 'post-letter', method: 'conversation.send',
-    params: { recipients: [raw], workspace, conversationId, messageId: 'letter', body: '请读业务目录的材料。' },
+    params: { scope: 'world', worldId: world.worldId, recipients: [raw], workspace, conversationId, messageId: 'letter', body: '请读业务目录的材料。' },
   };
   const mail = sendMessage(send, { sender, workspace, commitSequence: 2, hasRole: address =>
     roles.some(role => role.address.roleId === address.roleId) });

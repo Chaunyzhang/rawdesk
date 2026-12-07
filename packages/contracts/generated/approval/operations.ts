@@ -96,16 +96,16 @@ export const operations = {
   }
 } as const;
 
-export interface OperationTypes<View extends "legacy" | "wire" = "legacy"> {
+export interface OperationTypes {
   "approvals.request": {
     target: import("../base/types.js").WorldAddress;
-    params: View extends "legacy" ? import("./types.js").RequestApprovalParams : import("./types.js").ApprovalRequestInput;
-    result: View extends "legacy" ? import("./types.js").Approval : import("./types.js").ApprovalRequestResult;
+    params: import("./types.js").ApprovalRequestInput;
+    result: import("./types.js").ApprovalRequestResult;
   };
   "approvals.read": {
     target: import("../base/types.js").WorldAddress;
     params: import("./types.js").ReadApprovalParams;
-    result: import("./types.js").ApprovalCard<View>;
+    result: import("./types.js").ApprovalCard;
   };
   "approvals.readRules": {
     target: import("../base/types.js").WorldAddress;

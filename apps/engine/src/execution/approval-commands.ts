@@ -44,7 +44,7 @@ export type ApprovalReader = Parameters<LookupManagedAction>[0];
 function originalTool(tx: ApprovalReader, source: ManagedToolSource, id: string): OriginalToolRequest | undefined {
   const { round, tree, binding } = source;
   const intent = tx.readRow(intentRef(round.attemptId))?.value as MailIntent | undefined;
-  const attempt = tx.readRow(attemptRef(round.attemptId))?.value as RoundAttempt<'wire'> | undefined;
+  const attempt = tx.readRow(attemptRef(round.attemptId))?.value as RoundAttempt | undefined;
   if (!intent || !attempt || id !== binding.actionId || !isDeepStrictEqual(intent.round, round) ||
       !isDeepStrictEqual(intent.tree, tree) || !isDeepStrictEqual(attempt.binding.round, round)) return;
   if (!validOriginalRequest(binding, source)) return;
@@ -64,8 +64,7 @@ function originalTool(tx: ApprovalReader, source: ManagedToolSource, id: string)
   const frozen = source.credentialRef && intent.credentials.find(([ref]) => ref === source.credentialRef);
   if (source.credentialRef && !frozen) return;
   const owner = readExecutionScope(tx.world.worldId, attempt.binding);
-  const fields = owner.scope === 'business' && !attempt.binding.scope ? { businessId: owner.businessId } : owner;
-  return { binding: { ...binding, ...fields, originalAction: { ...(attempt.binding.scope && fields), sourceId: id, originalRef, round, holder: intent.execution,
+  return { binding: { ...binding, ...owner, originalAction: { ...owner, sourceId: id, originalRef, round, holder: intent.execution,
     commandId: intent.commandId, causeId: intent.causeId, settingsVersion: attempt.binding.settingsVersion },
     execution: intent.execution,
     mailbox: { role: round.role, conversationId: intent.conversationId, messageId: 'approval.mail/' + id } },
@@ -197,7 +196,7 @@ export function approvalRequestCommand(deps: {
 }) {
   const { options, world, db, writer, committed, decisionsChanged } = deps;
   return async (command: WireCommandEnvelope, caller: AuthenticatedCaller) => {
-    const request = command as WorkRequest<'approvals.request', 'wire'>;
+    const request = command as WorkRequest<'approvals.request'>;
     const receipt = await submitApprovalReport(db, writer, request, caller,
       async (id, pin) => lookupTool(await observeTool(options, world, id, pin, 'fresh', actionExecution(db, id) ?? caller.source)));
     if (!('error' in receipt)) {
@@ -297,8 +296,9 @@ export function managedToolActions(deps: {
         const pinned = tx.readRow({ domain: 'execution.peerMergeCredential', id: actionId });
         if (!pinned || pinned.value.credentialRef !== (source.credentialRef ?? null)) throw localFailure('ACCESS_DENIED');
         if (binding.grantVersion || source.credentialRef) {
-          if (!source.credentialRef || !binding.businessId) throw localFailure('ACCESS_DENIED');
-          const grant = tx.readRow(grantRef({ businessId: binding.businessId, execution: binding.execution, credentialRef: source.credentialRef }));
+          const owner = readExecutionScope(tx.world.worldId, binding);
+          if (!source.credentialRef) throw localFailure('ACCESS_DENIED');
+          const grant = tx.readRow(grantRef({ ...owner, execution: binding.execution, credentialRef: source.credentialRef }));
           if (grant?.value.granted !== true || grant.version !== binding.grantVersion) throw localFailure('ACCESS_DENIED');
         }
         return { card };

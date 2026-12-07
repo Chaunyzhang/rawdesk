@@ -13,6 +13,7 @@ import type {
 } from '@rawdesk/contracts/owner';
 import { changeWorldTrust, trustRef, type worldPairings } from '@rawdesk/privacy/device-trust';
 import { resolveGrantItems } from '@rawdesk/owner-inbox/item';
+import { canCarryCredentialGrant, readInstalledPresets, readNodeScopeCapabilities } from '@rawdesk/organization/world-preset';
 import { grantDomains, grantRef, grantTargetId, listGrants, setGrant, type GrantRowsSnapshot } from '@rawdesk/privacy/grant';
 import { execute } from './execute.js';
 import type { AuthenticatedCaller, DomainChanges, RowRef, TransactionPort, TransactionReader, WriteTransaction } from './ports.js';
@@ -330,6 +331,22 @@ function applyOwnerChange(writer: TransactionPort, command: WireCommandEnvelope,
 }
 
 export function grantChanges(tx: TransactionReader, grant: SetResourceGrantParams['grant'], decision: SettingDecision) {
+  if (grant.worldId !== tx.world.worldId) {
+    throw new OwnerDenial('INVALID_ARGUMENT', 'grant.worldId');
+  }
+  const installed = readInstalledPresets(tx);
+  if (installed.length > 0) {
+    if (grant.scope === 'world') {
+      if (!canCarryCredentialGrant(installed, { kind: 'world' })) {
+        throw new OwnerDenial('INVALID_ARGUMENT', 'grant.scope');
+      }
+    } else {
+      const caps = typeof grant.scopeId === 'string' ? readNodeScopeCapabilities(tx, grant.scopeId) : undefined;
+      if (!caps || !caps.canCarryCredential) {
+        throw new OwnerDenial('INVALID_ARGUMENT', 'grant.scopeId');
+      }
+    }
+  }
   return { rows: [...setGrant(tx, grant, decision).rows,
     ...resolveGrantItems(tx, grant, tx.readRow(grantRef(grant))?.value.granted === true)] };
 }
@@ -405,5 +422,7 @@ export async function readOwnerGrants(
   if (!sameInstance(caller.source, world) || !sameInstance(command.target, world) || command.target.worldId !== world.worldId)
     throw failed(command.commandId, 'INSTANCE_MISMATCH', 'owner.instance');
   if (command.params.cursor !== undefined) throw failed(command.commandId, 'INVALID_ARGUMENT', 'privacy.listGrants.cursor');
-  return listGrants(await read({ domains: [...grantDomains] }), world, command.params.businessId, connectionGeneration);
+  if (command.params.worldId !== undefined && command.params.worldId !== world.worldId)
+    throw failed(command.commandId, 'INVALID_ARGUMENT', 'privacy.listGrants.worldId');
+  return listGrants(await read({ domains: [...grantDomains] }), world, command.params, connectionGeneration);
 }

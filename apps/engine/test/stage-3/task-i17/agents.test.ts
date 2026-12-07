@@ -97,7 +97,7 @@ it('upgrades a version 14 database with an outstanding subscription hold, settle
     expect(balance()).toMatchObject({ used: 34, reserved: 0, limit: 75 });
     expect(db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='budget.ledger' AND value_json->>'$.scope.kind'='accountWindow'").get()?.n).toBe(1);
     // A legacy writer can recreate a binding while its Agent projection still exists.
-    const idBefore = JSON.stringify([editor.roleId, 'business', 'a']);
+    const idBefore = JSON.stringify([editor.roleId, 'node', 'a']);
     const binding = db.prepare("SELECT * FROM current_rows WHERE domain='occupancy.accountBinding' AND id=?").get(idBefore)!;
     db.prepare('DELETE FROM current_rows WHERE domain=? AND id=?').run(binding.domain!, idBefore);
     db.prepare('INSERT INTO current_rows(domain,id,version,value_json,commit_sequence) VALUES(?,?,?,?,?)')
@@ -407,7 +407,7 @@ it('selects the unique remote login, probes carry capacity, and rejects ambiguou
   expect(await select(editor, { occupancyGeneration: 0 }, 0)).toMatchObject({ status: 'applied', result: { state: 'selected' } });
   expect(await f.run('occupancy.start', editor, { ...f.params, occupancyGeneration: 0 })).toMatchObject({ status: 'applied' });
   f.link.contextCapacity = { model: 'carry-model', contextTokens: 20000, outputReserveTokens: 1000, estimateMarginTokens: 1000 };
-  const binding = f.row('occupancy.agentBinding', JSON.stringify([editor.roleId, 'business', 'a']));
+  const binding = f.row('occupancy.agentBinding', JSON.stringify([editor.roleId, 'node', 'a']));
   const carried = await select(editor, { model: 'carry-model', occupancyGeneration: 1, mode: 'carry' }, binding.version);
   expect(f.connects.at(-1)).toBe('carry-model');
   expect(carried, JSON.stringify(carried)).toMatchObject({ status: 'applied', result: { state: 'active', occupancyGeneration: 2 } });

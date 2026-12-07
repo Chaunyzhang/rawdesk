@@ -237,10 +237,12 @@ pub struct ChallengeRequest {
     /// For budget.setLimit use budget.limit:<kind>:<scopeId>, appending :<windowId> only for
     /// accountWindow. accountMoney and accountCredits each use the accountRef as scopeId. The
     /// operation digest binds the limit, unit, creditsEnabled and expectedVersion. For a
-    /// credential grant use privacy.grant:<businessId>:<deviceId>:<instanceId>:<credentialRef>.
-    /// For a browser identity use privacy.browserIdentityGrant: followed by the compact JSON
-    /// array of the same four strings. Pairing and revocation use devices.trust: followed by the
-    /// compact JSON array [peerDeviceId,peerInstanceId].
+    /// credential grant use
+    /// privacy.grant:world:<worldId>:<deviceId>:<instanceId>:<credentialRef> or
+    /// privacy.grant:node:<worldId>:<scopeId>:<deviceId>:<instanceId>:<credentialRef>. For a
+    /// browser identity use privacy.browserIdentityGrant: followed by the compact JSON array
+    /// [scope,worldId,scopeIdOrNull,deviceId,instanceId,credentialRef]. Pairing and revocation
+    /// use devices.trust: followed by the compact JSON array [peerDeviceId,peerInstanceId].
     pub target_id: String,
 
     /// Use the target's limitVersion from budget.read or its grant version from
@@ -423,15 +425,11 @@ pub struct ManagedAction {
 /// session, attempt and settings. A vendor invocation must belong to that same round. All
 /// managed entry points resolve the same action.
 ///
-/// Existing business records may omit scope and worldId together. An explicit scope always
-/// identifies its world.
+/// Every scoped record carries an explicit world or node scope in this world.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActionBinding {
     pub action_id: String,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub business_id: Option<String>,
 
     pub execution: InstanceAddress,
 
@@ -453,13 +451,14 @@ pub struct ActionBinding {
 
     pub rule_version: i64,
 
+    pub scope: ScopeKind,
+
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub scope: Option<ScopeKind>,
+    pub scope_id: Option<String>,
 
     pub target: ApprovalTarget,
 
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub world_id: Option<String>,
+    pub world_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -488,13 +487,10 @@ pub struct MailboxRef {
 /// The immutable original or its durable content reference, the holder and the settings
 /// actually in force.
 ///
-/// Some Stage-1 messages and original source references had no ownership fields at all.
+/// Every scoped record carries an explicit world or node scope in this world.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OriginalSource {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub business_id: Option<String>,
-
     pub cause_id: String,
 
     pub command_id: String,
@@ -505,21 +501,22 @@ pub struct OriginalSource {
 
     pub round: RoundRef,
 
+    pub scope: ScopeKind,
+
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub scope: Option<ScopeKind>,
+    pub scope_id: Option<String>,
 
     pub settings_version: String,
 
     pub source_id: String,
 
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub world_id: Option<String>,
+    pub world_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScopeKind {
-    Business,
+    Node,
 
     World,
 }

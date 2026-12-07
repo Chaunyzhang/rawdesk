@@ -510,25 +510,24 @@ export type OccurrenceInput = {
 export type OccurrenceInputKind = "occurrence";
 
 /**
- * A workspace is selected separately. World work omits businessId, business work identifies
- * both owners.
+ * A workspace is selected separately. World work omits scopeId; node work identifies the
+ * world and node.
  *
- * Existing business records may omit scope and worldId together. An explicit scope always
- * identifies its world.
+ * Every scoped record carries an explicit world or node scope in this world.
  */
 export type ExecutionScope = {
-    businessId?: string;
-    scope:       ScopeKind;
-    worldId:     string;
+    scope:    ScopeKind;
+    scopeId?: string;
+    worldId:  string;
 }
 
-export type ScopeKind = "world" | "business";
+export type ScopeKind = "world" | "node";
 
 /**
  * Negotiated open for a batch that can include an occurrence. A peer with no occurrence
  * input support retains the occurrence for a later dispatch.
  */
-export type OpenRoundV2<View extends "legacy" | "wire" = "legacy"> = {
+export type OpenRoundV2 = {
     header: FrameHeader;
     inputs: [HarnessInput, ...HarnessInput[]];
     kind:   OpenRoundV2Kind;
@@ -537,7 +536,7 @@ export type OpenRoundV2<View extends "legacy" | "wire" = "legacy"> = {
      * inputs}. Input order is significant. Both endpoints use openRoundDigest.
      */
     parameterDigest: string;
-    permit:          RoundPermit<View>;
+    permit:          RoundPermit;
     tree:            TreeRef;
     workspace:       WorkspaceRef;
 }
@@ -568,8 +567,8 @@ export type OpenRoundV2Kind = "driver.openRoundV2";
  * Single-use credential issued with the reservation. Reattach reports the original attempt
  * and consumption without presenting a new permit.
  */
-export type RoundPermit<View extends "legacy" | "wire" = "legacy"> = {
-    binding:       RoundBinding<View>;
+export type RoundPermit = {
+    binding:       RoundBinding;
     consumptionId: string;
     intentId:      string;
     permitId:      string;
@@ -580,14 +579,12 @@ export type RoundPermit<View extends "legacy" | "wire" = "legacy"> = {
  * The writer fixes these facts for this attempt. An empty window list means the optional
  * account brake does not apply.
  *
- * Existing business records may omit scope and worldId together. An explicit scope always
- * identifies its world.
+ * Every scoped record carries an explicit world or node scope in this world.
  */
-export type RoundBinding<View extends "legacy" | "wire" = "legacy"> = {
+export type RoundBinding = {
     accountConfigVersion: string;
     accountRef:           string;
     accountWindowIds:     string[];
-    businessId?:          string;
     driverVersion:        string;
     execution:            InstanceAddress;
     grantVersion:         number;
@@ -595,10 +592,11 @@ export type RoundBinding<View extends "legacy" | "wire" = "legacy"> = {
     relationVersion:      number;
     round:                RoundRef;
     ruleVersion:          number;
-    scope?:               ScopeKind;
+    scope:                ScopeKind;
+    scopeId?:             string;
     settingsVersion:      string;
-    worldId?:             string;
-} & (View extends "legacy" ? { businessId: string; scope?: "business" } : {})
+    worldId:              string;
+}
 
 /**
  * The original request, observed runtime and directory are independently addressable.

@@ -13,6 +13,7 @@ import type { WriteTransaction } from '@rawdesk/command-runtime/ports';
 import { checkInboundHeader, type AuthenticatedRoundLink, type BudgetPort, type DriverReport } from '@rawdesk/command-runtime/round-ports';
 import { injectCredentials, type AuthenticatedExecution } from '@rawdesk/privacy/injection';
 import { releaseUnsentAttempt } from '@rawdesk/occupancy/attempt';
+import { canCarryCredentialGrant, readInstalledPresets, readNodeScopeCapabilities } from '@rawdesk/organization/world-preset';
 import { detailsRef, organizationName } from '@rawdesk/owner-inbox/system-messages';
 import { record } from '@rawdesk/owner-inbox/item';
 import { reconcileReservation } from '@rawdesk/budget/settle';
@@ -21,7 +22,7 @@ import { InvalidDriverReport, invalidReportItemId } from './ingest.js';
 import { rememberProviderHost } from './provider-requests.js';
 import { attemptRef, intentRef, put, reconnectRef, requeueUnsentMail, type MailIntent } from './wake.js';
 
-export function consumeOpenPermit(tx: WriteTransaction, budget: BudgetPort, permit: RoundPermit<'wire'>) {
+export function consumeOpenPermit(tx: WriteTransaction, budget: BudgetPort, permit: RoundPermit) {
   const use = tx.readRow({ domain: 'budget.permitUse', id: permit.permitId });
   if (use) return 'alreadyUsed' as const;
   const attempt = tx.readRow(attemptRef(permit.binding.round.attemptId))?.value;
@@ -34,10 +35,16 @@ export function consumeOpenPermit(tx: WriteTransaction, budget: BudgetPort, perm
 export function injectForOpen(tx: WriteTransaction, connection: AuthenticatedExecution,
   resolve: Parameters<typeof injectCredentials>[4]) {
   const id = connection.round.attemptId;
-  const attempt = tx.readRow(attemptRef(id))?.value as RoundAttempt<'wire'> | undefined;
+  const attempt = tx.readRow(attemptRef(id))?.value as RoundAttempt | undefined;
   const intent = tx.readRow(intentRef(id))?.value as MailIntent | undefined;
   if (!intent) throw new Error('Missing credential binding');
-  if (!attempt || attempt.binding.scope === 'world' || !attempt.binding.businessId) return [];
+  if (!attempt) return [];
+  const scope = readExecutionScope(tx.world.worldId, attempt.binding);
+  const installed = readInstalledPresets(tx);
+  const allowed = installed.length > 0
+    ? (scope.scope === 'world' ? canCarryCredentialGrant(installed, { kind: 'world' }) : readNodeScopeCapabilities(tx, scope.scopeId)?.canCarryCredential ?? false)
+    : scope.scope === 'node';
+  if (!allowed) return [];
   const result = injectCredentials(tx, attempt, connection, new Map(intent.credentials), resolve);
   if (result.changes.rows.length) tx.apply(result.changes);
   return result.outcomes;
@@ -48,7 +55,7 @@ export function injectForOpen(tx: WriteTransaction, connection: AuthenticatedExe
 export function takeOpen(tx: WriteTransaction, attemptId: string, link: AuthenticatedRoundLink,
   request: TreeChallenge, buildId: string): HarnessOpen | undefined {
   const intent = tx.readRow(intentRef(attemptId))?.value as MailIntent | undefined;
-  const attempt = tx.readRow(attemptRef(attemptId))?.value as RoundAttempt<'wire'> | undefined;
+  const attempt = tx.readRow(attemptRef(attemptId))?.value as RoundAttempt | undefined;
   if (!intent || !attempt) throw new Error('Missing committed round');
   if (attempt.inputState !== 'intentRecorded' || attempt.state !== 'starting') return;
   const { binding } = attempt;
@@ -59,9 +66,9 @@ export function takeOpen(tx: WriteTransaction, attemptId: string, link: Authenti
       !isDeepStrictEqual(request.tree, intent.tree)) {
     throw new Error('Tree identity does not match this execution');
   }
-  const permit = tx.readRow({ domain: 'budget.reservation', id: intent.intentId })!.value.permit as RoundPermit<'wire'>;
+  const permit = tx.readRow({ domain: 'budget.reservation', id: intent.intentId })!.value.permit as RoundPermit;
   const inputs = intent.messageIds.map(messageId => {
-    const mail = tx.readRow({ domain: 'conversations.message', id: messageId })?.value as Message<'wire'> | undefined;
+    const mail = tx.readRow({ domain: 'conversations.message', id: messageId })?.value as Message | undefined;
     if (typeof mail?.body !== 'string') throw new Error('Missing original input');
     const { conversationId, sender, recipients, workspace, causeKind, causeId, body } = mail;
     return { messageId, conversationId, sender, recipients, workspace: workspace ?? intent.workspace, ...(causeKind && { causeKind }), ...(causeId && { causeId }), body };
@@ -101,7 +108,7 @@ export function confirmTree(tx: WriteTransaction, attemptId: string, link: Authe
   const ref = { domain: 'execution.send', id: attemptId };
   const send = tx.readRow(ref)?.value;
   const request = send?.challenge as TreeChallenge | undefined;
-  const attempt = tx.readRow(attemptRef(attemptId))?.value as RoundAttempt<'wire'> | undefined;
+  const attempt = tx.readRow(attemptRef(attemptId))?.value as RoundAttempt | undefined;
   if (!send || !request || !attempt || attempt.state !== 'starting' ||
       checkInboundHeader(link, identity.header) || !identity.agent ||
       !isDeepStrictEqual(identity.header, { ...request.header, sender: request.header.receiver, receiver: request.header.sender }) ||
@@ -122,7 +129,7 @@ function originalSend(tx: WriteTransaction, id: string) {
   const intent = tx.readRow(intentRef(id))?.value as MailIntent | undefined;
   const identity = tx.readRow({ domain: 'execution.send', id })?.value.identity as TreeIdentityReport | undefined;
   const holder = intent && tx.readRow({ domain: 'occupancy.current', id: intent.round.role.roleId })?.value;
-  const permit = intent && tx.readRow({ domain: 'budget.reservation', id: intent.intentId })?.value.permit as RoundPermit<'wire'> | undefined;
+  const permit = intent && tx.readRow({ domain: 'budget.reservation', id: intent.intentId })?.value.permit as RoundPermit | undefined;
   if (!intent || !identity?.agent || !permit || holder?.attemptId !== id ||
       holder.sessionId !== intent.round.sessionId || holder.occupancyGeneration !== intent.round.occupancyGeneration ||
       !isDeepStrictEqual(permit.binding.round, intent.round) || !tx.readRow({ domain: 'budget.permitUse', id: permit.permitId }))
@@ -172,7 +179,7 @@ export function confirmRoundReconnect(tx: WriteTransaction, id: string, link: Au
        vendor.vendorConnectionGeneration !== live.target.vendorConnectionGeneration ||
        (vendor.vendorRoundId && vendor.vendorRoundId !== live.target.vendorRoundId)))))
     throw new Error('Checkpoint differs from original vendor round');
-  const attempt = tx.readRow(attemptRef(id))?.value as RoundAttempt<'wire'> | undefined;
+  const attempt = tx.readRow(attemptRef(id))?.value as RoundAttempt | undefined;
   if (live && attempt?.state === 'needsReconciliation' && !attempt.terminalSourceId)
     put(tx, attemptRef(id), { ...attempt, state: 'inRound' });
   rememberProviderHost(tx, id, checkpoint.driverLaunchId, intent.tree);
@@ -203,10 +210,10 @@ export function requireReconnectedReport(tx: WriteTransaction, id: string, link:
 export function markUnconfirmed(tx: WriteTransaction, send: UnconfirmedSend & { hostLost?: boolean }) {
   const { attemptId, reason } = send;
   const ref = attemptRef(attemptId);
-  const attempt = tx.readRow(ref)?.value as RoundAttempt<'wire'> | undefined;
+  const attempt = tx.readRow(ref)?.value as RoundAttempt | undefined;
   if (!attempt || attempt.terminalSourceId || attempt.state === 'released' || attempt.state === 'terminated') return;
   const intent = tx.readRow(intentRef(attemptId))!.value as MailIntent;
-  const permit = tx.readRow({ domain: 'budget.reservation', id: intent.intentId })!.value.permit as RoundPermit<'wire'>;
+  const permit = tx.readRow({ domain: 'budget.reservation', id: intent.intentId })!.value.permit as RoundPermit;
   const itemId = invalidReportItemId(attemptId);
   const remote = !!tx.readRow(launchRef(attemptId)) ||
     (!sameInstance(attempt.binding.execution, tx.world) && attempt.inputState === 'possiblySent');

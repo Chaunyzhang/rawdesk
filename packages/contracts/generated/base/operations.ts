@@ -148,7 +148,7 @@ export const operations = {
   }
 } as const;
 
-export interface OperationTypes<View extends "legacy" | "wire" = "legacy"> {
+export interface OperationTypes {
   "organization.create": {
     target: import("./types.js").OrganizationCreateTarget;
     params: import("./types.js").OrganizationCreateParams;
@@ -161,18 +161,18 @@ export interface OperationTypes<View extends "legacy" | "wire" = "legacy"> {
   };
   "conversation.send": {
     target: import("./types.js").WorldAddress;
-    params: import("./types.js").SendMessageParams<View>;
+    params: import("./types.js").SendMessageParams;
     result: import("./types.js").SentMessage;
   };
   "conversation.read": {
     target: import("./types.js").RoleAddress;
     params: import("./types.js").ReadConversationParams;
-    result: import("./types.js").ConversationSnapshot<View>;
+    result: import("./types.js").ConversationSnapshot;
   };
   "conversation.subscribe": {
     target: import("./types.js").RoleAddress;
     params: import("./types.js").SubscribeConversationParams;
-    result: import("./types.js").ConversationUpdate<View>;
+    result: import("./types.js").ConversationUpdate;
   };
   "activity.query": {
     target: import("./types.js").WorldAddress;

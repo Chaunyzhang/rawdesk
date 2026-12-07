@@ -85,7 +85,7 @@ it.each([{ instanceId: 'other' }, { deviceId: 'other' }])('F-05 rejects a form r
 
 it.each([false, true])('F-05 answers through the original host and verifies the live grant (revoked=%s)', async revoked => {
   const f = formFixture();
-  const key = createHash('sha256').update(JSON.stringify([world.worldId, 'a', host.deviceId, host.instanceId, 'ref'])).digest('hex');
+  const key = createHash('sha256').update(JSON.stringify(['node', world.worldId, 'a', host.deviceId, host.instanceId, 'ref'])).digest('hex');
   vi.stubEnv('RAWDESK_CREDENTIAL_' + key, 'fixture-only-value');
   onTestFinished(() => { vi.unstubAllEnvs(); });
   const command = formAnswer(f);
@@ -94,7 +94,7 @@ it.each([false, true])('F-05 answers through the original host and verifies the 
   const send = vi.mocked(transport.broker).mockReset().mockImplementation(async (_o, payload: any) => {
     const { frame } = payload.control.message;
     intent = f.write(tx => issuedIntervention(tx, frame.header.requestId, f.round, link))?.intent;
-    if (revoked) f.write(tx => put(tx, grantRef({ execution: host, businessId: 'a', credentialRef: 'ref' }), { granted: false }));
+    if (revoked) f.write(tx => put(tx, grantRef({ execution: host, scope: 'node', worldId: world.worldId, scopeId: 'a', credentialRef: 'ref' }), { granted: false }));
     const query = { requestId: frame.header.requestId, resolveFormCredentials: true as const };
     try { protectedResult = f.write(tx => lookupIssuedIntervention(tx, query, f.round, link)); }
     catch (error) { refused = error; return { state: 'notSent', sourceRef: frame.header.requestId }; }

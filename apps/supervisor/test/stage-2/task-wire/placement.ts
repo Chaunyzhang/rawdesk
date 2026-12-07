@@ -7,7 +7,7 @@ import type { WorldAddress, InstanceAddress, RoleAddress, WorkspaceRef } from '@
 import type { Host } from '../../../src/host-session.js';
 
 interface Fixture {
-  world: WorldAddress; local: InstanceAddress; root: string; db: DatabaseSync; scope: { scope: string; worldId: string; businessId: string }; workspace: WorkspaceRef;
+  world: WorldAddress; local: InstanceAddress; root: string; db: DatabaseSync; scope: { scope: string; worldId: string; scopeId: string }; workspace: WorkspaceRef;
   accountRef: string; hosts: Map<string, Host>;
   cmd(method: string, target: WorldAddress, params: object, version?: number): Promise<any>;
   query(method: string, target: WorldAddress, params: object): Promise<any>;
@@ -173,8 +173,8 @@ export async function proveAccountAdmission(f: Fixture, release: (host: Host) =>
   const reminder = row('owner-inbox.item', loginItem);
   expect(reminder).toMatchObject({ status: 'open', sourceRole: a, body: 'PM 用的 Codex 需要重新登录，登录后自动恢复。' });
   expect(row('owner-inbox.systemDetails', loginItem)).toMatchObject({ accountRef: f.accountRef });
-  const businessBudget = (amount: number, version: number) => f.authorise('budget.setLimit', `budget.limit:business:${f.scope.businessId}`,
-    { limit: { scope: { kind: 'business', scopeId: f.scope.businessId, currency: 'USD' }, limit: amount } }, version);
+  const businessBudget = (amount: number, version: number) => f.authorise('budget.setLimit', `budget.limit:node:${f.scope.scopeId}`,
+    { limit: { scope: { kind: 'node', scopeId: f.scope.scopeId, currency: 'USD' }, limit: amount } }, version);
   await businessBudget(0, 0);
   unlinkSync(join(dir, 'fixture-login'));
   writeFileSync(join(dir, 'fixture-status'), JSON.stringify({ rateLimits: {} }));

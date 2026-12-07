@@ -224,8 +224,8 @@ function worldRequest(controlId: string, operation: OwnerChallenge['request']['o
 
 const role = { ...world, roleId: 'editor' };
 const round = { role, occupancyGeneration: 2, sessionId: 'session', roundId: 'round', attemptId: 'attempt' };
-const legacy = {
-  actionId: 'publish-action', businessId: 'news', execution: local.address,
+const baseAction = {
+  actionId: 'publish-action', execution: local.address,
   mailbox: { role, conversationId: 'editor-mail', messageId: 'review' },
   originalAction: { round, holder: local.address, sourceId: 'tool', commandId: 'start', causeId: 'job',
     settingsVersion: '1', originalRef: 'archive/tool' },
@@ -233,19 +233,21 @@ const legacy = {
   target: { kind: 'object', objectId: 'article', version: '2' }, grantVersion: 1, ruleVersion: 2, expiresAtMs: clockExpiry,
 };
 
-it.each(['approvals.approve', 'approvals.reject'] as const)('%s signs legacy and explicit ownership only for the issuing world', async method => {
+it.each(['approvals.approve', 'approvals.reject'] as const)('%s signs world and node ownership only for the issuing world', async method => {
   const f = fixture('win32');
   try {
     const { client, record } = await f.enroll(local, f.root);
     function decide(action: object) {
       const binding = canonicalJson(action);
-      const { challenge, details } = worldRequest(record.controlId, method, 'card', { actionId: legacy.actionId,
+      const { challenge, details } = worldRequest(record.controlId, method, 'card', { actionId: baseAction.actionId,
         approvalId: 'card', bindingDigest: digest(binding), ...(method === 'approvals.reject' && { reason: 'needs revision' }) });
       return client.confirm(challenge, details, binding);
     }
-    const scoped = { ...legacy, scope: 'business', worldId: world.worldId };
-    const { businessId, ...worldAction } = legacy;
-    for (const binding of [legacy, scoped, { ...worldAction, scope: 'world', worldId: world.worldId }]) {
+    const worldAction = { ...baseAction, scope: 'world', worldId: world.worldId,
+      originalAction: { ...baseAction.originalAction, scope: 'world', worldId: world.worldId } };
+    const nodeAction = { ...baseAction, scope: 'node', worldId: world.worldId, scopeId: 'news',
+      originalAction: { ...baseAction.originalAction, scope: 'node', worldId: world.worldId, scopeId: 'news' } };
+    for (const binding of [worldAction, nodeAction]) {
       expect((await decide(binding)).challenge.request.operation).toBe(method);
       const prompt = f.vault.prompts.at(-1)!;
       for (const shown of [method, 'publish', 'article', ...(method === 'approvals.reject' ? ['needs revision'] : [])])
@@ -253,16 +255,42 @@ it.each(['approvals.approve', 'approvals.reject'] as const)('%s signs legacy and
     }
     const before = f.vault.prompts.length;
     const foreign = { ...role, worldId: 'another-world' };
-    for (const binding of [{ ...legacy, mailbox: { ...legacy.mailbox, role: foreign } },
-      { ...legacy, originalAction: { ...legacy.originalAction, round: { ...round, role: foreign } } },
-      { ...scoped, worldId: foreign.worldId }]) {
+    const { scopeId: _drop, ...nodeWithoutId } = nodeAction;
+    for (const binding of [
+      { ...baseAction, businessId: 'news' },
+      { ...baseAction, scope: 'business', worldId: world.worldId },
+      { ...worldAction, scopeId: 'news' },
+      nodeWithoutId,
+    ]) {
+      await expect(decide(binding)).rejects.toThrow('INVALID_ARGUMENT');
+    }
+    for (const binding of [
+      { ...worldAction, mailbox: { ...worldAction.mailbox, role: foreign } },
+      { ...worldAction, originalAction: { ...worldAction.originalAction, round: { ...round, role: foreign } } },
+      { ...worldAction, worldId: foreign.worldId },
+    ]) {
       await expect(decide(binding)).rejects.toThrow('OWNER_DIGEST_MISMATCH');
+    }
+    for (const binding of [
+      { ...baseAction, businessId: 'news' },
+      { ...baseAction, scope: 'business', worldId: world.worldId },
+      { ...worldAction, scopeId: 'news' },
+      nodeWithoutId,
+      { ...worldAction, mailbox: { ...worldAction.mailbox, role: foreign } },
+      { ...worldAction, originalAction: { ...worldAction.originalAction, round: { ...round, role: foreign } } },
+      { ...worldAction, worldId: foreign.worldId },
+    ]) {
+      const encoded = canonicalJson(binding);
+      const { challenge, details } = worldRequest(record.controlId, method, 'card', { actionId: baseAction.actionId,
+        approvalId: 'card', bindingDigest: digest(encoded), ...(method === 'approvals.reject' && { reason: 'needs revision' }) });
+      expect(() => reviewOperation(canonicalJson(local), record.controlId, JSON.stringify(challenge),
+        details, digest(details), encoded, digest(encoded))).toThrow('OWNER_DIGEST_MISMATCH');
     }
     expect(f.vault.prompts).toHaveLength(before);
   } finally { f.close(); }
 });
 
-const grant = { businessId: 'news', execution: local.address, credentialRef: 'editor-ref', granted: true };
+const grant = { scope: 'node', worldId: 'studio', scopeId: 'news', execution: local.address, credentialRef: 'editor-ref', granted: true };
 const settings = [
   { operation: 'budget.setLimit', target: 'budget.limit:world:studio',
     params: { limit: { scope: { kind: 'world', scopeId: 'studio', currency: 'USD' }, limit: 1250000 } }, shown: ['1.25 USD'] },
@@ -271,9 +299,9 @@ const settings = [
   { operation: 'budget.setLimit', target: 'budget.limit:accountCredits:account',
     params: { limit: { scope: { kind: 'accountCredits', scopeId: 'account', currency: 'CREDIT' }, limit: 2500000, creditsEnabled: true } },
     shown: ['2.5 CREDIT', '开启'] },
-  { operation: 'privacy.setGrant', target: 'privacy.grant:news:second:test:editor-ref',
+  { operation: 'privacy.setGrant', target: 'privacy.grant:node:studio:news:second:test:editor-ref',
     params: { grant: { ...grant, resourceKind: 'credential' } }, shown: ['credential', '"granted":true', 'editor-ref'] },
-  { operation: 'privacy.setGrant', target: 'privacy.browserIdentityGrant:["news","second","test","editor-ref"]',
+  { operation: 'privacy.setGrant', target: 'privacy.browserIdentityGrant:["node","studio","news","second","test","editor-ref"]',
     params: { grant: { ...grant, resourceKind: 'browserIdentity', granted: false } }, shown: ['browserIdentity', '"granted":false', 'editor-ref'] },
   { operation: 'approvals.setRules', target: 'approvals.rules:studio',
     params: { rules: [{ ruleId: 'release', operation: 'publish' }] }, shown: ['release', 'publish'] },

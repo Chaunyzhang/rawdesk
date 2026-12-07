@@ -11,7 +11,7 @@ import type { Host } from '../../../src/host-session.js';
 import { expect, vi } from 'vitest';
 
 export async function proveWakeups(f: {
-  world: WorldAddress; scope: { scope: string; worldId: string; businessId: string }; workspace: WorkspaceRef; root: string; home: string;
+  world: WorldAddress; scope: { scope: string; worldId: string; scopeId: string }; workspace: WorkspaceRef; root: string; home: string;
   hosts: Map<string, Host>; db: DatabaseSync; accountRef: string;
   cmd(method: string, target: WorldAddress, params: object, version?: number): Promise<any>;
   authorise(method: string, target: string, params: Record<string, unknown>, version: number): Promise<void>;
@@ -39,8 +39,8 @@ export async function proveWakeups(f: {
   const row = (domain: string, id: string) => JSON.parse(String(db.prepare('SELECT value_json FROM current_rows WHERE domain=? AND id=?')
     .get(domain, id)?.value_json ?? 'null'));
   const until = (check: () => unknown) => vi.waitFor(check, { interval: 50, timeout: 8000 });
-  const budget = (limit: number, version: number) => f.authorise('budget.setLimit', `budget.limit:business:${scope.businessId}`,
-    { limit: { scope: { kind: 'business', scopeId: scope.businessId, currency: 'USD' }, limit } }, version);
+  const budget = (limit: number, version: number) => f.authorise('budget.setLimit', `budget.limit:node:${scope.scopeId}`,
+    { limit: { scope: { kind: 'node', scopeId: scope.scopeId, currency: 'USD' }, limit } }, version);
   await budget(0, 0);
 
   // The command emits a complete JSON page before the first engine dies, but does not exit.
@@ -55,8 +55,8 @@ export async function proveWakeups(f: {
     process.stdout.write(JSON.stringify({ events: [{ eventId:'same', occurredAt:1, payload:{ file:'brief' } }], nextCursor:'p1' }));
     if (first) { fs.writeFileSync('page-ready',''); setInterval(() => {}, 1000); }`] };
   const execution = { deviceId: world.deviceId, instanceId: world.instanceId };
-  await f.authorise('privacy.setGrant', ['privacy.grant', scope.businessId, execution.deviceId, execution.instanceId, 'allowed'].join(':'),
-    { grant: { businessId: scope.businessId, execution, credentialRef: 'allowed', granted: true } }, 0);
+  await f.authorise('privacy.setGrant', ['privacy.grant', 'node', world.worldId, scope.scopeId, execution.deviceId, execution.instanceId, 'allowed'].join(':'),
+    { grant: { scope: 'node', worldId: world.worldId, scopeId: scope.scopeId, execution, credentialRef: 'allowed', granted: true } }, 0);
   expect(await cli('subscribe-source', pm, source)).toMatchObject({ result: { cursor: null } });
   await until(() => expect(existsSync(join(root, 'page-ready'))).toBe(true));
   expect((await status(pm, { sourceId: 'files' })).occurrences).toHaveLength(0);

@@ -41,9 +41,9 @@ export function sendWaitingReason(tx: PrivacyReader, mail: PeerMailRecord, statu
 }
 
 export function peerDeliveryStatus(db: DatabaseSync, viewer: ConversationViewer, role: RoleAddress,
-  lookup: DeliveryLookup | PeerDeliveryLookup, mailIsVisible: (id: string) => boolean): DeliveryStatus<'wire'> {
+  lookup: DeliveryLookup | PeerDeliveryLookup, mailIsVisible: (id: string) => boolean): DeliveryStatus {
   const qualified = 'source' in lookup;
-  const base: DeliveryStatus<'wire'> = qualified ? { messages: [], corrections: [], position: { target: role,
+  const base: DeliveryStatus = qualified ? { messages: [], corrections: [], position: { target: role,
     filter: lookup, watermark: watermark(db), connectionGeneration: 1, complete: true, snapshotId: peerCommandKey(lookup) } }
     : readGroupDeliveryStatus(db, viewer, role, lookup);
   if (!sameWorld(viewer.author, role)) return base;
@@ -68,10 +68,10 @@ export function peerDeliveryStatus(db: DatabaseSync, viewer: ConversationViewer,
     const copy = sent ? undefined : readRow<FiledLetter>(db, 'devices.peerLetter', id);
     if (!sameWorld(sent ? mail.source : mail.target, role)) continue;
     const stored = sent ? outgoing.get(id) : undefined;
-    const content = stored && (JSON.parse(String(stored.payload_json)) as { content: PeerMailContent<'wire'> }).content;
+    const content = stored && (JSON.parse(String(stored.payload_json)) as { content: PeerMailContent }).content;
     const messageId = content?.message.messageId ?? copy?.messageId;
     if (!messageId) continue;
-    const message = readRow<Message<'wire'>>(db, 'conversations.message', messageId);
+    const message = readRow<Message>(db, 'conversations.message', messageId);
     if (!message || ('conversationId' in lookup && lookup.conversationId !== message.conversationId) ||
         !mailIsVisible(messageId)) continue;
     const authored = sameWorld(role, message.sender) && (message.sender.kind === 'role' && message.sender.subjectId === role.roleId ||
@@ -96,12 +96,12 @@ export function peerDeliveryStatus(db: DatabaseSync, viewer: ConversationViewer,
 }
 
 export function peerAssignment(db: DatabaseSync, viewer: ConversationViewer, request: AssignmentRead,
-  world: WorldAddress, caller?: AuthenticatedCaller): { id: string; original?: RemoteAssignmentRef; received?: AssignmentView<'wire'> } {
+  world: WorldAddress, caller?: AuthenticatedCaller): { id: string; original?: RemoteAssignmentRef; received?: AssignmentView } {
   const { params, target, commandId } = request;
   if (!sameWorld(target, world) || !sameWorld(viewer.author, world)) throw localFailure('ACCESS_DENIED', commandId);
   const supplied = 'original' in params ? params.original : undefined;
   const id = 'assignmentId' in params ? params.assignmentId : remoteAssignmentKey(params.original);
-  const own = readRow<Assignment<'wire'>>(db, 'assignments.assignment', supplied?.assignmentId ?? id);
+  const own = readRow<Assignment>(db, 'assignments.assignment', supplied?.assignmentId ?? id);
   if (own && (!supplied || sameWorld(supplied.origin.role, world))) {
     const { deviceId, instanceId, worldId } = own.origin.role;
     const key = supplied ? remoteAssignmentKey(supplied) : JSON.stringify([deviceId, instanceId, worldId, own.assignmentId]);
@@ -122,15 +122,15 @@ export function peerAssignment(db: DatabaseSync, viewer: ConversationViewer, req
   const reader = openRoleActivityRead(db, { world, roleId: row.original.assignee.roleId }, viewer);
   for (const item of linked) {
     const letter = JSON.parse(String(item.letter)) as FiledLetter;
-    const message = readRow<Message<'wire'>>(db, 'conversations.message', letter.messageId);
+    const message = readRow<Message>(db, 'conversations.message', letter.messageId);
     if (message?.causeId !== id || !roleDelivery(db, row.original.assignee, message)) continue;
     const original = reader.messageLink(message);
     if (!original) continue;
-    const deliveries: AssignmentView<'wire'>['deliveries'] = [];
+    const deliveries: AssignmentView['deliveries'] = [];
     for (const filed of db.prepare("SELECT value_json FROM current_rows WHERE domain='assignments.peerDelivery' AND value_json->>'$.original.assignmentId'=? ORDER BY commit_sequence,id").iterate(row.original.assignmentId)) {
       const entry = JSON.parse(String(filed.value_json)) as { original: RemoteAssignmentRef; delivery: Delivery; messageId: string };
       if (!isDeepStrictEqual(entry.original, row.original) || !reader.mailIsVisible(entry.messageId)) continue;
-      const reply = readRow<Message<'wire'>>(db, 'conversations.message', entry.messageId);
+      const reply = readRow<Message>(db, 'conversations.message', entry.messageId);
       const artifacts = entry.delivery.artifacts.flatMap(ref => {
         const key = JSON.stringify([ref.holder.deviceId, ref.holder.instanceId, ref.artifactId, ref.version]);
         const item = readRow<ArtifactVersion>(db, 'artifacts.version', key);

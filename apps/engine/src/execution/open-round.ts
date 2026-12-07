@@ -261,7 +261,7 @@ export async function wake(deps: {
           if (!Number.isSafeInteger(sequence) || sequence < 1) throw new Error('Invalid MCP archive sequence');
           const active = db.prepare("SELECT value_json FROM current_rows WHERE domain='occupancy.attempt' AND value_json->>'$.tree.launchId'=? ORDER BY commit_sequence DESC LIMIT 1")
             .get(intent.tree.launchId);
-          const binding = active ? (JSON.parse(String(active.value_json)) as RoundAttempt<'wire'>).binding : frame.permit.binding;
+          const binding = active ? (JSON.parse(String(active.value_json)) as RoundAttempt).binding : frame.permit.binding;
           yield { first: sequence, last: sequence, stream: 'mcpRequest', ...archiveBinding(binding, intent.tree),
             sourceFile: join(spool, 'mcp', sequence.toString(16).padStart(16, '0') + '.seg') };
         }

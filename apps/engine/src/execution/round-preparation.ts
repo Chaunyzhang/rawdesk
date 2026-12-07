@@ -8,6 +8,7 @@ import type { OpenRoundV2 } from '@rawdesk/contracts/driver';
 import { readRegisteredAccount } from '@rawdesk/occupancy/accounts';
 import type { Occupant } from '@rawdesk/occupancy/attempt';
 import { claimHandoffInput } from '@rawdesk/occupancy/handoff';
+import { canCarryCredentialGrant, readInstalledPresets, readNodeScopeCapabilities } from '@rawdesk/organization/world-preset';
 import { clearAgentMissing } from '@rawdesk/owner-inbox/system-messages';
 import { grantRef } from '@rawdesk/privacy/grant';
 import { explicitProfile, missingAccountNotice, type LaunchProfile } from './account-config.js';
@@ -48,7 +49,8 @@ export function prepareLocalInput({ options, db, idle }: Pick<LocalRoundDeps, 'o
     return;
   }
   if (configured) {
-    const id = JSON.stringify(['execution.accountMissing', scope.businessId ?? null, role.roleId]);
+    const scopeId = scope.scope === 'node' ? scope.scopeId : null;
+    const id = JSON.stringify(['execution.accountMissing', scopeId, role.roleId]);
     const version = tx.readRow({ domain: 'owner-inbox.item', id })?.version;
     const rows = clearAgentMissing(tx, role, scope, version);
     if (rows.length) tx.apply({ rows });
@@ -79,10 +81,14 @@ export function prepareLocalInput({ options, db, idle }: Pick<LocalRoundDeps, 'o
   if (!bound || typeof bound.model !== 'string' || bound.accountRef !== config.accountRef || bound.accountConfigVersion !== config.accountConfigVersion ||
     bound.driverVersion !== config.driverVersion) return;
   const boundModel = bound.model;
-  const businessId = scope.businessId;
-  const credentials = businessId === undefined ? {} : config.credentials?.[businessId] ?? {};
-  const grants = businessId === undefined ? [] : Object.keys(credentials).map(credentialRef =>
-    tx.readRow(grantRef({ businessId, execution: options.instance, credentialRef }))?.version ?? 0);
+  const installed = readInstalledPresets(tx);
+  const canCarryCredentials = installed.length > 0
+    ? (scope.scope === 'world' ? canCarryCredentialGrant(installed, { kind: 'world' }) : readNodeScopeCapabilities(tx, scope.scopeId)?.canCarryCredential ?? false)
+    : scope.scope === 'node';
+  const scopeKey = scope.scope === 'world' ? 'world' : scope.scopeId;
+  const credentials = canCarryCredentials ? config.credentials?.[scopeKey] ?? {} : {};
+  const grants = canCarryCredentials ? Object.keys(credentials).map(credentialRef =>
+    tx.readRow(grantRef({ ...scope, execution: options.instance, credentialRef }))?.version ?? 0) : [];
   const configuration = JSON.stringify([round.sessionId, round.occupancyGeneration, scope, bound.settingsVersion,
     workspace, bound.model, config.executable, config.configDir, config.accountConfigVersion,
     config.accountRef, config.driverVersion, config.sharedRoot, config.officialDefaultModel, config.authMode, credentials, grants]);

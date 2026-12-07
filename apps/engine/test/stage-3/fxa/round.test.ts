@@ -87,12 +87,12 @@ it('waits for the new capability handshake, sends on the remote tree and defers 
 it('sends the remote form and resolves only its selected credential while the original grant is live', async () => {
   const { f, round, session, target, peer, header, launch, commands, report, broker, deps } = remoteRound();
   commands({ formReply: true });
-  const grant = grantRef({ businessId: 'a', execution, credentialRef: 'form-key' });
+  const grant = grantRef({ scope: 'node', worldId: world.worldId, scopeId: 'a', execution, credentialRef: 'form-key' });
   f.write(tx => {
     put(tx, grant, { granted: true, resourceKind: 'credential' });
     put(tx, intentRef(round.attemptId), { ...tx.readRow(intentRef(round.attemptId))!.value, credentials: [['form-key', 1]] });
   });
-  const key = createHash('sha256').update(JSON.stringify([world.worldId, 'a', execution.deviceId, execution.instanceId, 'form-key'])).digest('hex');
+  const key = createHash('sha256').update(JSON.stringify(['node', world.worldId, 'a', execution.deviceId, execution.instanceId, 'form-key'])).digest('hex');
   vi.stubEnv('RAWDESK_CREDENTIAL_' + key, 'fxa-test-secret');
   onTestFinished(() => { vi.unstubAllEnvs(); });
   report({ kind: 'driver.formPending', header: header('form'), session, target, vendorRequestId: 'original-form',

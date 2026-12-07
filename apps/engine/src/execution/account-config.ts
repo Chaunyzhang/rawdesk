@@ -185,16 +185,17 @@ export function resolveAccountConfig(tx: TransactionReader, role: RoleAddress, s
 // Reuse the Stage-1 item identity so repeated wakes and upgrade do not file a
 // second notice. The wake remains pending and the mailbox is untouched.
 export function missingAccountNotice(tx: TransactionReader, role: RoleAddress, scope: ExecutionScope, connectedProfileMissing = false) {
-  const { businessId } = scope;
+  const scopeId = scope.scope === 'node' ? scope.scopeId : undefined;
   const kind = 'execution.accountMissing';
-  const itemId = JSON.stringify([kind, businessId ?? null, role.roleId]);
+  const itemId = JSON.stringify([kind, scopeId ?? null, role.roleId]);
   const ref = { domain: 'owner-inbox.item', id: itemId };
   if (tx.readRow(ref)?.value.status === 'open') return { rows: [] };
   const name = organizationName(tx, 'role', role.roleId) ?? '这个岗位';
   const body = connectedProfileMissing ? name + ' 还没连上 Agent，暂时不能开始工作。' : name + '还没选 Agent。选好后就能开工。';
-  const notice = { itemId, sourceId: itemId, kind, body, status: 'open' as const,
-    sourceRole: role, conversationId: 'owner/' + role.roleId };
-  const item: InboxItem<'wire'> = businessId !== undefined ? { ...notice, businessId, visibility: 'business' } :
-    { ...notice, scope: 'world', worldId: role.worldId, visibility: 'world' };
+  const item: InboxItem = {
+    itemId, sourceId: itemId, kind, body, status: 'open',
+    sourceRole: role, conversationId: 'owner/' + role.roleId,
+    ...scope, visibility: scope.scope,
+  };
   return openReminder(tx, item, { roleId: role.roleId, ...scope });
 }

@@ -104,7 +104,7 @@ it.runIf(process.platform === 'darwin')('carries enrollment, approval bindings, 
     expect(ordinaryReply).toMatchObject({ signed: false, record: { controlId: expect.any(String), publicKey: expect.any(String) } });
     expect(ordinaryReply.record).not.toHaveProperty('endorsement');
 
-    const scope = { kind: 'business', scopeId: '销售', currency: 'USD' };
+    const scope = { kind: 'node', scopeId: '销售', currency: 'USD' };
     const settings = canonicalJson({ method: 'owner.applySettings', target: world, params: { changes: [
       { method: 'budget.setLimit', expectedVersion: 3, before: { limit: { scope, limit: 2500000 } }, params: { limit: { scope, limit: null } } },
       { method: 'approvals.setRules', expectedVersion: 0, before: { rules: [] }, params: { rules: [{ ruleId: 'r', operation: 'git.merge' }] } },
@@ -113,7 +113,7 @@ it.runIf(process.platform === 'darwin')('carries enrollment, approval bindings, 
       operationDigest: hash(settings), settingsBytes: settings, targetId: 'owner.settings:C', targetVersion: 0 } });
     const batchWire = invoke(program, { instance: world.instanceId, challenge: batch, digest: hash(settings), details: settings });
     expect(invoke(verifier, { challenge: batch, packet: batchWire.packet })).toEqual({ signed: true, bytes: Buffer.from(batch).toString('base64'),
-      prompt: '保存世界「C」的设置\n业务「销售」预算上限从2.5 USD改为不限\n需要本人批准的操作从「无」改为「合并代码」' });
+      prompt: '保存世界「C」的设置\n节点「销售」预算上限从2.5 USD改为不限\n需要本人批准的操作从「无」改为「合并代码」' });
     const changed = invoke(program, { instance: world.instanceId, challenge: batch, digest: hash(settings), details: settings.replace('2500000', '3500000') });
     expect(invoke(verifier, { challenge: batch, packet: changed.packet })).toEqual({ signed: false, error: 'OWNER_DIGEST_MISMATCH' });
   } finally { rmSync(temp, { recursive: true, force: true }); }

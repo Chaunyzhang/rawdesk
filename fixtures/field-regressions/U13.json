@@ -7,7 +7,7 @@
   "owner": "F09",
   "b": {
     "path": "packages/command-runtime/test/stage-3/task-i13/settings.test.ts",
-    "name": "clears 'business' without losing the rule version or used balance"
+    "name": "clears node without losing the rule version or used balance"
   },
   "assertion": "已有，用同一授权做单项清上限，读回不限。",
   "d": "安装与设置（packages/system-integrations/test/stage-3/slice-i13/review.slice.test.ts、packages/system-integrations/test/slice-3f-09/budget.slice.test.ts），正式本人确认端口接测试身份后提交清限，核预算生效。",

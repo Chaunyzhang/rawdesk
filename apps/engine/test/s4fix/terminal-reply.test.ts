@@ -78,7 +78,7 @@ function fixture() {
   }
   const treeFor = (round: RoundRef) => ({ treeId: round.role.roleId, launchId: round.role.roleId, treeGeneration: 1 });
   function prepare(round: RoundRef) {
-    return write(tx => prepareMailWake(db, tx, budget, { round, tree: treeFor(round), workspace: roleWorkspace(db, tx, round.role, 'biz'), credentialRefs: [],
+    return write(tx => prepareMailWake(db, tx, budget, { round, tree: treeFor(round), workspace: roleWorkspace(db, tx, round.role, { scope: 'node', worldId: world.worldId, scopeId: 'biz' }), credentialRefs: [],
       estimate: { intentId: round.attemptId, currency: 'USD', estimatedMicros: 700, windows: [],
         basis: { kind: 'estimated', sourceRef: 'estimate', observedAtMs: 1 } } }));
   }
@@ -114,7 +114,7 @@ function fixture() {
       put(tx, { domain: 'organization.role', id: role.roleId }, { address: role });
       tx.apply(assignOccupant(tx, role, { execution: local, sessionId: role.roleId, driverVersion: 'sdk', settingsVersion: 'settings',
         grantVersion: 0, relationVersion: 1, ruleVersion: 1, accountConfigVersion: 'cfg', accountRef: 'account',
-        businessId: 'biz', model: 'model', accountWindowIds: [] }, 0));
+        scope: 'node', worldId: world.worldId, scopeId: 'biz', model: 'model', accountWindowIds: [] }, 0));
     }
   });
   function startPm() {

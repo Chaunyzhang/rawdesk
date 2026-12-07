@@ -68,7 +68,7 @@ it('rejects incomplete baselines and reuses the first verified publication after
     });
     const streamKey = ['launch', 'tree', 1, 'rawOutput'];
     const segment = files.get('sealed.zst')!;
-    put('artifacts.rawSegment', JSON.stringify([...streamKey, 1]), { businessId: 'b', attemptId: 'r1',
+    put('artifacts.rawSegment', JSON.stringify([...streamKey, 1]), { scope: 'node', worldId: world.worldId, scopeId: 'b', attemptId: 'r1',
       tree: { launchId: 'launch', treeId: 'tree', treeGeneration: 1 }, stream: 'rawOutput', first: 1, last: 1,
       file: 'sealed.zst', bytes: segment.length, sha256: sha256(segment) });
     put('artifacts.archivePosition', JSON.stringify(streamKey), {

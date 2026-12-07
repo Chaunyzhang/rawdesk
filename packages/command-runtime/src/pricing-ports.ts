@@ -1,5 +1,5 @@
 import type { FailedReceipt, RequestEnvelope } from '@rawdesk/contracts/base';
-import type { AccountingSnapshot, PublishedPriceTable, ReadAccountingParams, SaveAccountingLimitParams, SetAccountingLimitParams } from '@rawdesk/contracts/accounting';
+import type { AccountingSnapshot, PublishedPriceTable, ReadAccountingParams, SaveAccountingLimitParams } from '@rawdesk/contracts/accounting';
 import type { OperationTypes as PricingOperations } from '@rawdesk/contracts/accounting/operations';
 import type { MeterReading } from '@rawdesk/contracts/driver';
 import { operations as owner, type OperationTypes as OwnerOperations } from '@rawdesk/contracts/owner/operations';
@@ -7,6 +7,7 @@ import type { BudgetLimit, BudgetPosting, LedgerBalance, Repricing, TokenUsage }
 import { operations as round, type OperationTypes as RoundOperations } from '@rawdesk/contracts/round/operations';
 import { budgetConflict, ledgerId, limitTarget, quantity } from '@rawdesk/budget/limits';
 import type { PriceLookup } from '@rawdesk/budget/settle';
+import { canCarryBudgetLimit, readInstalledPresets, readNodeScopeCapabilities } from '@rawdesk/organization/world-preset';
 import { OwnerDenial, settingsWrite, type SettingDecision, type RegisteredOwnerControl } from './owner-authorize.js';
 import type { AuthenticatedCaller, DomainChanges, TransactionPort, TransactionReader } from './ports.js';
 import type { BudgetPort } from './round-ports.js';
@@ -21,12 +22,12 @@ export const accountingVariants = {
     result: 'owner.json#/definitions/OwnerChangeReceipt', error: 'base.json#/definitions/CommandError' },
 } as const;
 
-export type AccountingOperations<View extends 'legacy' | 'wire' = 'legacy'> = PricingOperations & {
-  'budget.read': { target: RoundOperations<'wire'>['budget.read']['target']; params: ReadAccountingParams<'wire'>; result: AccountingSnapshot };
-  'budget.setLimit': Omit<OwnerOperations['budget.setLimit'], 'params'> & { params: View extends 'wire' ? SaveAccountingLimitParams : SetAccountingLimitParams };
+export type AccountingOperations = PricingOperations & {
+  'budget.read': { target: RoundOperations['budget.read']['target']; params: ReadAccountingParams; result: AccountingSnapshot };
+  'budget.setLimit': Omit<OwnerOperations['budget.setLimit'], 'params'> & { params: SaveAccountingLimitParams };
 };
-export type AccountingRequest<M extends keyof AccountingOperations, View extends 'legacy' | 'wire' = 'legacy'> =
-  RequestEnvelope<M, AccountingOperations<View>[M]['target'], AccountingOperations<View>[M]['params']>
+export type AccountingRequest<M extends keyof AccountingOperations> =
+  RequestEnvelope<M, AccountingOperations[M]['target'], AccountingOperations[M]['params']>
   & (M extends 'budget.setLimit' ? { expectedVersion: number } : unknown);
 
 // Drivers submit normalized deltas under their original source IDs. Budget owns
@@ -92,6 +93,18 @@ export function accountingLimitChanges(tx: TransactionReader, limit: SaveAccount
   const target = limitTarget(scope);
   if (scope.kind === 'world' && scope.scopeId !== tx.world.worldId)
     throw new OwnerDenial('INSTANCE_MISMATCH', 'budget.limit.world');
+  const installed = readInstalledPresets(tx);
+  if (installed.length > 0) {
+    if (scope.kind === 'world' && !canCarryBudgetLimit(installed, { kind: 'world' })) {
+      throw new OwnerDenial('INVALID_ARGUMENT', 'budget.limit.world');
+    }
+    if (scope.kind === 'node') {
+      const caps = readNodeScopeCapabilities(tx, scope.scopeId);
+      if (!caps || !caps.canCarryBudget) {
+        throw new OwnerDenial('INVALID_ARGUMENT', 'budget.limit.node');
+      }
+    }
+  }
   if (scope.kind === 'accountMoney' || scope.kind === 'accountCredits') {
     const units = accountUnits(tx, scope.scopeId);
     const currency = scope.kind === 'accountMoney' ? units.worldCurrency : units.creditsCurrency
@@ -103,7 +116,7 @@ export function accountingLimitChanges(tx: TransactionReader, limit: SaveAccount
   return budget.setLimit(tx, rule, decision);
 }
 
-export function executeAccountingLimit(writer: TransactionPort, command: AccountingRequest<'budget.setLimit', 'wire'>,
+export function executeAccountingLimit(writer: TransactionPort, command: AccountingRequest<'budget.setLimit'>,
   caller: AuthenticatedCaller, control: RegisteredOwnerControl | undefined, budget: Pick<BudgetPort, 'setLimit'>,
   accountUnits: AccountUnits) {
   const { limit, desktop } = command.params;

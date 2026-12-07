@@ -15,7 +15,7 @@ import { blindReplies, canReadMailSource, roleDelivery, stored } from './source-
 
 export { canReadMailSource, readBlindReply, readMailOriginal, roleDelivery } from './source-visibility.js';
 
-export function mailWakesRole(db: DatabaseSync, role: RoleAddress, mail: Message<'wire'>) {
+export function mailWakesRole(db: DatabaseSync, role: RoleAddress, mail: Message) {
   if (!roleDelivery(db, role, mail) || stored(db, 'execution.mailSource', mail.messageId)) return false;
   const ref = membershipVersionRef(mail.conversationId, mail.memberVersion);
   const snapshot = stored<MembershipSnapshot>(db, ref.domain, ref.id);
@@ -29,9 +29,9 @@ function position(db: DatabaseSync, target: WorldAddress, filter: Record<string,
 type MailboxLookup = { conversationId?: string; afterSequence: number; role: RoleAddress };
 
 // Queries and subscriptions use the same projection, each in its caller's read transaction.
-export function readGroupMailbox(db: DatabaseSync, viewer: ConversationViewer, lookup: MailboxLookup): ConversationSnapshot<'wire'> {
+export function readGroupMailbox(db: DatabaseSync, viewer: ConversationViewer, lookup: MailboxLookup): ConversationSnapshot {
   const { role, conversationId, afterSequence } = lookup;
-  const messages: Message<'wire'>[] = [];
+  const messages: Message[] = [];
   const deliveries: RecipientReceipt[] = [];
   if (sameWorld(viewer.author, role)) {
     const letters = db.prepare(`SELECT m.value_json AS mail, m.commit_sequence AS seq, d.value_json AS delivery
@@ -48,7 +48,7 @@ export function readGroupMailbox(db: DatabaseSync, viewer: ConversationViewer, l
         = (r.value ->> '$.deviceId', r.value ->> '$.instanceId', r.value ->> '$.worldId')
       WHERE d.commit_sequence>? ORDER BY d.commit_sequence, d.id`);
     for (const row of letters.iterate(role.roleId, ...(conversationId === undefined ? [] : [conversationId]), role.roleId, afterSequence, afterSequence)) {
-      const mail = JSON.parse(String(row.mail)) as Message<'wire'>;
+      const mail = JSON.parse(String(row.mail)) as Message;
       const delivery = row.delivery === null ? undefined : JSON.parse(String(row.delivery)) as RecipientReceipt;
       const own = delivery?.memberVersion === mail.memberVersion && isDeepStrictEqual(delivery.recipient, role);
       const authored = memberKey(mail.sender) === memberKey(asMember(role));
@@ -78,9 +78,9 @@ export function readGroupMailbox(db: DatabaseSync, viewer: ConversationViewer, l
     position: position(db, role, { afterSequence, ...(conversationId !== undefined && { conversationId }) }) };
 }
 
-export function readGroupDeliveryStatus(db: DatabaseSync, viewer: ConversationViewer, role: RoleAddress, lookup: DeliveryLookup): DeliveryStatus<'wire'> {
+export function readGroupDeliveryStatus(db: DatabaseSync, viewer: ConversationViewer, role: RoleAddress, lookup: DeliveryLookup): DeliveryStatus {
   const messages: MessageDelivery[] = [];
-  const corrections: Correction<'wire'>[] = [];
+  const corrections: Correction[] = [];
   if (sameWorld(viewer.author, role)) {
     const key = lookup.commandId === undefined ? 'conversationId' : 'commandId';
     const letters = db.prepare(`SELECT m.value_json AS mail, d.value_json AS delivery,
@@ -92,7 +92,7 @@ export function readGroupDeliveryStatus(db: DatabaseSync, viewer: ConversationVi
         AND a.value_json ->> '$.origin.messageId'=m.id
       WHERE m.domain='conversations.message' AND m.value_json ->> '$.${key}'=? ORDER BY m.commit_sequence, m.id`);
     for (const row of letters.iterate(role.roleId, lookup.commandId ?? lookup.conversationId!)) {
-      const mail = JSON.parse(String(row.mail)) as Message<'wire'>;
+      const mail = JSON.parse(String(row.mail)) as Message;
       const delivery = JSON.parse(String(row.delivery)) as RecipientReceipt;
       if (!isDeepStrictEqual(delivery.recipient, role) || delivery.memberVersion !== mail.memberVersion || !canReadMailSource(db, viewer, { holder: mail.sender, sourceId: mail.messageId })) continue;
       if (row.evidence) messages.push(JSON.parse(String(row.evidence)));
@@ -101,7 +101,7 @@ export function readGroupDeliveryStatus(db: DatabaseSync, viewer: ConversationVi
         messages.push(mailWakesRole(db, role, mail) ? evidence : { ...evidence, state: 'nextRound' });
       }
       if (row.correction) {
-        const correction = JSON.parse(String(row.correction)) as Correction<'wire'>;
+        const correction = JSON.parse(String(row.correction)) as Correction;
         if (isDeepStrictEqual(correction.message.role, role)) corrections.push(correction);
       }
     }

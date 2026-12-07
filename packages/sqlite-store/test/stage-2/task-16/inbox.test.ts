@@ -86,7 +86,7 @@ function setup(db: ReturnType<typeof openWorldDatabase>, path: string) {
   tx(tx => tx.apply({ rows: [
     change('organization.world', world.worldId, { office: workspace }),
     change('organization.business', 'press', { workspace }),
-    change('organization.role', editor.roleId, { displayName: editor.roleId, scope: 'business', businessId: 'press' }),
+    change('organization.role', editor.roleId, { displayName: editor.roleId, scope: 'node', worldId: world.worldId, scopeId: 'press' }),
     ...[lead, reviewer].map(role => change('organization.role', role.roleId, { displayName: role.roleId, scope: 'world' })),
   ] }));
   function stored(domain: string) {
@@ -102,7 +102,7 @@ function setup(db: ReturnType<typeof openWorldDatabase>, path: string) {
       return read(inboxViews({ world, readRow: ({ domain, id }) => {
         const row = domains.get(domain as typeof inboxReadDomains[number])?.find(row => row.id === id);
         return row && { value: row.value, version: row.version };
-      } }, (domains.get('owner-inbox.item') ?? []).map(row => row.value as InboxItem<'wire'>),
+      } }, (domains.get('owner-inbox.item') ?? []).map(row => row.value as InboxItem),
       { author: actor, trustedOwner }, (viewer, source) => canReadMailSource(db, viewer, source)));
     });
   }
@@ -129,7 +129,7 @@ it('answers a material request in the original chat with one mail, one wake and 
   expect(item.createdAtMs).toBeGreaterThanOrEqual(before);
   expect(item.createdAtMs).toBeLessThanOrEqual(Date.now());
   expect(item.updatedAtMs).toBeUndefined();
-  expect(item).toMatchObject({ version: 1, kind: 'material', materials, businessId: 'press', sourceRole: editor, sourceId: 'need',
+  expect(item).toMatchObject({ version: 1, kind: 'material', materials, scope: 'node', worldId: world.worldId, scopeId: 'press', sourceRole: editor, sourceId: 'need',
     origin: { role: editor, conversationId: chat, messageId: 'need' } });
   expect(views(boss, read => read.list())).toEqual([item]);
   expect(views(boss, read => read.inConversation(chat))).toEqual([item]);
@@ -223,7 +223,7 @@ it.each(['decision', 'question', 'material'] as const)('keeps an invited opinion
       const token = issueSessionToken({ role: reviewer, execution: world, scope: 'world', worldId: world.worldId,
         sessionId: 'consultation', occupancyGeneration: 1, tree: { treeId: 'reviewer', treeGeneration: 1, launchId: 'reviewer-1' } });
       tx.apply(token.changes);
-      return sessionCaller(tx.readRow(tokenRef(sessionDigest(token.secret)))!.value as SessionToken<'wire'>);
+      return sessionCaller(tx.readRow(tokenRef(sessionDigest(token.secret)))!.value as SessionToken);
     });
     const opinion = wire('inbox.reply', 'opinion', { ...origin, causeId: 'invitation', kind: 'opinion', messageId: 'opinion', body: 'B 更清楚' }, world, 2);
     expect(command('inbox.reply', opinion, leadAuthor)).toMatchObject({ error: { code: 'ACCESS_DENIED' } });
@@ -276,8 +276,9 @@ it('withdraws a question addressed to a role once and keeps the original history
     expect(stored('wakeups.mail')).toMatchObject([{ id: lead.roleId, version: 2, value: { messageId: 'withdrawal' } }]);
     expect(views(leadAuthor, read => read.list().filter(item => item.status === 'open'))).toEqual([]);
 
-    const approval: InboxItem = { itemId: 'approval.item/action', kind: 'approval', sourceId: 'action', businessId: 'press',
-      conversationId: chat, visibility: 'business', sourceRole: editor, body: '申请批准', status: 'open' };
+    const approval: InboxItem = { itemId: 'approval.item/action', kind: 'approval', sourceId: 'action',
+      scope: 'node', worldId: world.worldId, scopeId: 'press',
+      conversationId: chat, visibility: 'node', sourceRole: editor, body: '申请批准', status: 'open' };
     tx(tx => tx.apply({ rows: [change('owner-inbox.item', approval.itemId, approval)] }));
     const ordinary = { ...answer, params: { ...answer.params, itemId: approval.itemId }, expectedVersion: 1 };
     expect(command('inbox.reply', ordinary, boss, true)).toMatchObject({ error: { code: 'INVALID_ARGUMENT' } });
@@ -321,7 +322,7 @@ function original(sourceId: string, kind: OriginalRecord['kind'] = 'message') {
   const holder = { deviceId: world.deviceId, instanceId: world.instanceId };
   const recordId = JSON.stringify([holder.deviceId, holder.instanceId, sourceId]);
   const value: OriginalRecord = { holder, sourceId, recordId, kind, role: editor, author: editorAuthor,
-    businessId: 'press', commandId: sourceId, occurredAtMs: 42, body: '原文', conversationId: chat };
+    scope: 'node', worldId: world.worldId, scopeId: 'press', commandId: sourceId, occurredAtMs: 42, body: '原文', conversationId: chat };
   return change('memory.original', recordId, value);
 }
 
@@ -369,7 +370,7 @@ it('checks causal mail and canonical original records before writing a question,
     result(ask('delivery-mail', { causeKind: 'assignment', causeId: assignmentId }));
     const dispatch = original(assignmentId, 'assignment'), delivery = original(deliveryId, 'delivery');
     tx(tx => tx.apply({ rows: [
-      change('assignments.assignment', assignmentId, { assignmentId, businessId: 'press', dispatchCommandId: 'dispatch-mail',
+      change('assignments.assignment', assignmentId, { assignmentId, scope: 'node', worldId: world.worldId, scopeId: 'press', dispatchCommandId: 'dispatch-mail',
         workspace, origin: { role: editor, conversationId: chat, messageId: 'dispatch-mail' } }),
       change('assignments.delivery', deliveryId, { assignmentId, deliveryId, commandId: 'delivery-mail',
         mail: { role: editor, conversationId: chat, messageId: 'delivery-mail' }, artifacts: [] }),

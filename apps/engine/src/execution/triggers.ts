@@ -213,7 +213,7 @@ const currentOccurrence = `CASE o.value_json ->> '$.kind'
       AND l.value_json ->> '$.loop.active'=1
       AND l.value_json ->> '$.loop.scope.scope'=o.value_json ->> '$.scope.scope'
       AND l.value_json ->> '$.loop.scope.worldId'=o.value_json ->> '$.scope.worldId'
-      AND l.value_json ->> '$.loop.scope.businessId' IS o.value_json ->> '$.scope.businessId'
+      AND l.value_json ->> '$.loop.scope.scopeId' IS o.value_json ->> '$.scope.scopeId'
       AND l.commit_sequence < o.value_json ->> '$.receipt.commitSequence')
     AND NOT EXISTS (
       SELECT 1 FROM current_rows newer WHERE newer.domain='wakeups.occurrence'

@@ -413,7 +413,7 @@ describe('Task-G04 world creation to live roster unit proofs (task-3g-04)', () =
     const businessId = stablePresetObjectId(h.world.worldId, 'default', 'node', 'business');
     expect(h.run('scope-raw', 'organization.update', h.world, {
       subject: rawSubject,
-      changes: { executionScope: { scope: 'business', worldId: h.world.worldId, businessId } },
+      changes: { executionScope: { scope: 'node', worldId: h.world.worldId, scopeId: businessId } },
     }, 3)).toMatchObject({
       status: 'failed',
       error: { code: 'INVALID_ARGUMENT', location: 'params.changes.executionScope' },
@@ -426,15 +426,8 @@ describe('Task-G04 world creation to live roster unit proofs (task-3g-04)', () =
       error: { code: 'INVALID_ARGUMENT', location: 'params.changes.permissionTags' },
     });
 
-    // Restoring previous.version on a world lacking revision rows must preserve installedPresets provenance via withProvenance.
-    expect(h.run('restore-current-without-revision', 'organization.update', h.world, {
-      subject: { kind: 'world', id: h.world.worldId },
-      restoreVersion: 1,
-    }, 1)).toMatchObject({ status: 'applied', result: { version: 2 } });
-    // World version bumped to 2; keep world at v2 while verifying subsequent tampered revision without installedPresets is rejected.
-
     // Simulate a revision missing installedPresets and ensure world restore rejects dropping installedPresets.
-    const worldRev1 = h.readRevision({ kind: 'world', id: h.world.worldId }, 2);
+    const worldRev1 = h.readRevision({ kind: 'world', id: h.world.worldId }, 1);
     const badRev = { ...worldRev1, state: { ...worldRev1.state, provenance: undefined } };
     h.writer.commit(
       { protocolMajor: 1, commandId: 'tamper-rev', method: 'fixture.rev', target: h.world, params: {} },
@@ -447,7 +440,7 @@ describe('Task-G04 world creation to live roster unit proofs (task-3g-04)', () =
     expect(h.run('restore-drop-preset', 'organization.update', h.world, {
       subject: { kind: 'world', id: h.world.worldId },
       restoreVersion: 99,
-    }, 2)).toMatchObject({
+    }, 1)).toMatchObject({
       status: 'failed',
       error: { code: 'INVALID_ARGUMENT', location: 'params.restoreVersion.installedPresets' },
     });

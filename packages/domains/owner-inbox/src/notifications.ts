@@ -30,7 +30,7 @@ export function configureNotifications(tx: Reader, settings: NotificationSetting
   return { result: { version, settings }, rows: [{ ref, expectedVersion: previous.version, next: { version, value: settings } }] };
 }
 
-export function registerNotification(tx: Reader, item: InboxItem<'wire'>, itemVersion: number, target: MessageAuthor) {
+export function registerNotification(tx: Reader, item: InboxItem, itemVersion: number, target: MessageAuthor) {
   const { settings } = notificationStatus(tx);
   if (!settings.enabled && !settings.sound) return [];
   const { itemId, conversationId, sourceRole } = item;

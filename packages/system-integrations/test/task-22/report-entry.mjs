@@ -26,7 +26,7 @@ export async function withReportEntries({ dir, world, role, round, owner, db, wr
   const secret = randomUUID();
   const tree = { treeId: 'tree', launchId: 'launch', treeGeneration: 1 };
   const session = { role, sessionId: round.sessionId, tokenDigest: sessionDigest(secret), tree, execution: instance,
-    occupancyGeneration: round.occupancyGeneration, businessId: 'business', revoked: false };
+    occupancyGeneration: round.occupancyGeneration, scope: 'node', worldId: world.worldId, scopeId: 'business', revoked: false };
   const identity = createSessionIdentity(digest => digest === session.tokenDigest ? session : undefined, () => []);
   const submit = (wire, caller) => submitApprovalReport(db, writer, wire, caller, observe);
   const tools = createSessionTools([{ operations, getValidator }, { operations: work, getValidator: workValidator },

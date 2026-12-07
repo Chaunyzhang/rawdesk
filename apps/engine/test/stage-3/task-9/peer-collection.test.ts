@@ -17,7 +17,7 @@ it.each(['incoming', 'owner-outgoing', 'empty-incoming', 'empty-owner-outgoing',
     const other: WorldAddress = B;
     const sequence = holder.commit('fixture.mail', tx => {
       const incoming = direction.endsWith('incoming');
-      const mail: Message<'wire'> = { conversationId: 'thread', messageId: 'letter', commandId: 'command', body: '正文',
+      const mail: Message = { conversationId: 'thread', messageId: 'letter', commandId: 'command', body: '正文',
         scope: 'world', worldId: A.worldId, memberVersion: 1, commitSequence: tx.commitSequence,
         sender: { ...(incoming ? other : A), kind: incoming ? 'role' : 'owner', subjectId: incoming ? 'foreign-role' : 'owner' },
         recipients: direction.includes('empty-') ? [] : [editor(incoming ? A : other)], workspace };

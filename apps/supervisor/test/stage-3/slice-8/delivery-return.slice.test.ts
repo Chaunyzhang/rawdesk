@@ -104,7 +104,7 @@ it('returns a version and commit on the paired execution link and opens both fro
     if (!('result' in first)) throw Error('Registration failed');
     expect(copy).toEqual(first);
     const asset = first.result;
-    expect(asset.scope).toEqual({ scope: 'business', worldId: world.worldId, businessId: 'a' });
+    expect(asset.scope).toEqual({ scope: 'node', worldId: world.worldId, scopeId: 'a' });
     expect(asset.version.digest).toBe(executionFile.digest);
     expect(await run({ ...register, commandId: 'same-version' }, caller)).toMatchObject({ status: 'applied', result: asset });
     expect(f.db.prepare("SELECT id FROM current_rows WHERE domain='artifacts.executionFile'").all()).toHaveLength(1);

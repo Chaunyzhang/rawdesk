@@ -39,7 +39,7 @@ it('reads ordered mailbox pages and later group receipts at the same world water
       const seq = Math.ceil(i / 7);
       const messageId = '信/"' + i;
       const recipients = [[role, peer], [peer], [], [role]][i % 4]!;
-      const message: Message = { conversationId: 'chat/' + (i % 3), messageId, recipients,
+      const message: Message = { conversationId: 'chat/' + (i % 3), messageId, recipients, scope: 'world', worldId: world.worldId,
         sender: { ...world, kind: i % 4 === 1 || i % 8 === 0 ? 'owner' : 'role', subjectId: roleId },
         memberVersion: 1, workspace, body: '正文\n' + i, commandId: 'cmd/' + i, commitSequence: seq };
       put.run('conversations.message', messageId, JSON.stringify(message), seq);

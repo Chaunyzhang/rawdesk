@@ -48,7 +48,7 @@ export function placementFailure(commandId: string, code: ErrorCode, location: s
 export const checkPlacementWrite: typeof checkSessionWrite = (tx, command, caller) => {
   checkSessionWrite(tx, command, caller);
   if (!('session' in caller)) return;
-  const session = caller.session as SessionToken<'wire'>;
+  const session = caller.session as SessionToken;
   const placement = tx.readRow(placementRef(session.role))?.value;
   if (!placement) return;
   const seat = tx.readRow(currentRef(session.role))?.value;

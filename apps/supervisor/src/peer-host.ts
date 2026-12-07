@@ -120,7 +120,8 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
     const { launch } = frame, { tree, permit, header, workspace } = launch;
     const { round } = permit.binding, { challenge, account } = context;
     const selected = await profile(account, permit.binding.model);
-    const names = permit.binding.businessId ? selected.credentials?.[permit.binding.businessId] ?? {} : {};
+    const scopeKey = permit.binding.scope === 'world' ? 'world' : permit.binding.scopeId;
+    const names = scopeKey ? selected.credentials?.[scopeKey] ?? {} : {};
     if (!equal(names, context.credentialNames) || selected.driverVersion !== permit.binding.driverVersion) throw localFailure('WRITE_CONFLICT');
     const config = { executable: selected.executable, configDir: selected.configDir, account, driverVersion: selected.driverVersion,
       model: permit.binding.model, accountRef: account.accountRef, accountConfigVersion: String(account.version), authMode: selected.authMode,

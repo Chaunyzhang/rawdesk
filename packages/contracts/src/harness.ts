@@ -23,9 +23,9 @@ export { loginObservationFor, type AccountProbeResult, type LoginObservationCapa
 export { schemaFile } from '../generated/harness/operations.js';
 export type { HarnessCapabilities, RuntimeIdentity, RoundOpenedV2, HostSession, HandoffStatus } from '../generated/driver/types.js';
 type WithoutOtherFields<T, Other> = T & Partial<Record<Exclude<keyof Other, keyof T>, never>>;
-export type CloseOccupancyResult<View extends 'legacy' | 'wire' = 'legacy'> =
-  | WithoutOtherFields<Worker<View>, H.PlacementReceipt>
-  | WithoutOtherFields<H.PlacementReceipt, Worker<View>>;
+export type CloseOccupancyResult =
+  | WithoutOtherFields<Worker, H.PlacementReceipt>
+  | WithoutOtherFields<H.PlacementReceipt, Worker>;
 export type InterruptStatusLookup = (CommandLookup & { attemptId?: never }) | (AttemptLookup & { commandId?: never });
 
 // The existing catalogs continue to describe exactly what their existing handlers
@@ -45,7 +45,7 @@ export type OccurrenceInput = Omit<D.OccurrenceInput, 'scope'> & { scope: Execut
   & ({ prompt: string } | { reason: string });
 export type HarnessInput = D.RoundInput | OccurrenceInput;
 export type InputBatch = [HarnessInput, ...HarnessInput[]];
-export type OpenRoundV2 = Omit<D.OpenRoundV2<'wire'>, 'inputs'> & { inputs: InputBatch };
+export type OpenRoundV2 = Omit<D.OpenRoundV2, 'inputs'> & { inputs: InputBatch };
 export type OpenRound = OpenRoundV2;
 export type OpenedReport = D.RoundOpenedV2;
 export type HarnessReport = OpenedReport | D.SubagentReport | D.AccountReport | D.UsageReport | D.FormPending | SpeechDraftReport;
@@ -68,7 +68,7 @@ export type ExecutionIntent =
   | (Omit<H.SubmitInputIntent, 'inputs'> & { inputs: InputBatch })
   | H.InterveneIntent | H.InterruptIntent | H.StopChildIntent | H.CloseIntent
   | (Omit<H.FormReplyIntent, 'answers'> & { answers: FormAnswer[] }) | H.PermissionReplyIntent;
-export type ExecutionFrame = Omit<H.ExecutionFrame<'wire'>, 'intent'> & { intent: ExecutionIntent };
+export type ExecutionFrame = Omit<H.ExecutionFrame, 'intent'> & { intent: ExecutionIntent };
 
 const validFrame = getValidator('#/definitions/ExecutionFrame');
 const validOpen = driverValidator('#/definitions/OpenRoundV2');
@@ -79,7 +79,7 @@ export type LiveExecution = Omit<ExecutionFrame, 'kind' | 'header' | 'intent'> &
   header: Pick<D.FrameHeader, 'requestId'>;
   intent: ExecutionIntent;
   form?: D.FormPending;
-  permission?: { basis: 'ownerDecision'; binding: ActionBinding<'wire'>; decision: ApprovalDecision;
+  permission?: { basis: 'ownerDecision'; binding: ActionBinding; decision: ApprovalDecision;
     child?: D.SubagentRef; consumption?: ApprovalConsumption; nowMs: number }
     | { basis: 'notListed' | 'expired' | 'cancelled' | 'invalid'; request: D.ApprovalPending; child?: D.SubagentRef };
 };
@@ -95,16 +95,16 @@ function sameInstance(left: InstanceAddress, right: InstanceAddress): boolean {
 }
 
 function checkBinding(link: AuthenticatedRoundLink, header: D.FrameHeader,
-  permit: D.RoundPermit<'wire'>, expected: D.RoundPermit<'wire'>): ErrorCode | undefined {
+  permit: D.RoundPermit, expected: D.RoundPermit): ErrorCode | undefined {
   if (!sameInstance(header.sender, link.peer) || !sameInstance(header.receiver, link.local)) return 'INSTANCE_MISMATCH';
   if (header.engineLaunchId !== link.engineLaunchId || header.connectionGeneration !== link.connectionGeneration) return 'WRITE_CONFLICT';
   const { execution, round } = permit.binding;
   if (!sameInstance(execution, link.local) || !sameInstance(round.role, link.peer)) return 'INSTANCE_MISMATCH';
-  if (permit.binding.worldId !== undefined && permit.binding.worldId !== round.role.worldId) return 'INVALID_ARGUMENT';
+  if (permit.binding.worldId !== round.role.worldId) return 'INVALID_ARGUMENT';
   if (!equal(permit, expected)) return 'ACCESS_DENIED';
 }
 
-function scopedInputs(permit: D.RoundPermit<'wire'>, inputs: HarnessInput[]) {
+function scopedInputs(permit: D.RoundPermit, inputs: HarnessInput[]) {
   const scope = readExecutionScope(permit.binding.round.role.worldId, permit.binding);
   return inputs.every(input => !('kind' in input) || equal(input.scope, scope));
 }

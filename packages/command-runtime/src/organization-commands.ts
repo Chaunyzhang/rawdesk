@@ -34,7 +34,7 @@ import {
 import type { AuthenticatedCaller, DomainChanges } from './ports.js';
 import { sameInstance } from './session-caller.js';
 
-type OrganizationCaller = AuthenticatedCaller & { session?: SessionToken<'wire'> };
+type OrganizationCaller = AuthenticatedCaller & { session?: SessionToken };
 type Mutation = OrganizationRequest<'organization.update' | 'organization.archive' | 'organization.reviseSettings'>;
 type RowChange = NonNullable<DomainChanges['rows']>[number];
 type WriteReader = Parameters<CommandHandler['decide']>[0];
@@ -195,22 +195,15 @@ function recordChange(tx: WriteReader, request: { commandId: string }, caller: O
     (hasRole(tx, { ...world, roleId: BUILTIN_RAW_ROLE_ID }) ? BUILTIN_RAW_ROLE_ID : undefined);
   if (!sourceId) return undefined;
   const sourceRole = { ...world, roleId: sourceId };
-  // A pre-Stage-2 row has no revision audit. Record who captured its baseline with
-  // this edit, and leave the historical author's identity unclaimed.
-  const baseline = prior && !readOrganizationRevision(tx, prior.subject, prior.version)
-    ? describeRevision(prior, author, itemId, []) : undefined;
   const actor = caller.principal === 'owner' ? '老板' : organizationName(tx, 'role', sourceId) ?? '来源岗位';
   const body = actor + changeSummary(revisions, prior);
-  const businessId = states[0]!.values.executionScope?.businessId;
-  const scopeFields = typeof businessId === 'string'
-    ? { scope: 'business' as const, worldId: world.worldId, businessId, visibility: 'business' as const }
-    : { scope: 'world' as const, worldId: world.worldId, visibility: 'world' as const };
-  const item: InboxItem<'wire'> = { ...scopeFields, itemId, sourceId: itemId, kind: 'organization.changed',
+  const scopeFields = readExecutionScope(world.worldId, states[0]!.values.executionScope ?? { scope: 'world', worldId: world.worldId });
+  const item: InboxItem = { ...scopeFields, visibility: scopeFields.scope, itemId, sourceId: itemId, kind: 'organization.changed',
     sourceRole, conversationId: 'owner/' + sourceId, body, status: 'resolved' };
   return {
     summary: revisions[0]!.summary,
     changes: {
-      rows: [...(baseline ? [revisionRow(baseline)] : []), ...revisions.map(revisionRow), ...record(tx, item).rows],
+      rows: [...revisions.map(revisionRow), ...record(tx, item).rows],
       events: [{ eventId: itemId, commandId: request.commandId, kind: 'organization.changed', target: world,
         data: { revisions: revisions.map(({ summary }) => summary) } }],
     },
@@ -231,10 +224,6 @@ function changeObject(tx: WriteReader, request: Mutation, caller: OrganizationCa
   let restored: OrganizationObject | undefined;
   if (restoredFrom !== undefined) {
     restored = readOrganizationRevision(tx, subject, restoredFrom)?.state;
-    if (!restored && restoredFrom === previous.version) {
-      const fallback = organizationObject(tx, subject, { includeWorkerClosure: false });
-      if (fallback) restored = withProvenance(tx, fallback);
-    }
     if (!restored) return failure(commandId, 'NOT_FOUND', 'params.restoreVersion');
     if (subject.kind === 'world') {
       try { assertWorldPresetsRestorable(tx, restored); }
@@ -445,8 +434,8 @@ export const organizationReadPort: OrganizationReadPort = {
     return state?.values.office && { version: state.version, value: state.values.office };
   },
   roots(tx, scope, version) {
-    if (scope.worldId !== tx.world.worldId || scope.scope !== 'business' || !scope.businessId) return;
-    const state = atVersion(tx, { kind: 'node', id: scope.businessId }, version);
+    if (scope.worldId !== tx.world.worldId || scope.scope !== 'node' || !scope.scopeId) return;
+    const state = atVersion(tx, { kind: 'node', id: scope.scopeId }, version);
     return state?.values.roots && { version: state.version, value: state.values.roots };
   },
   settings(tx, role, scope, _relationId, version) {

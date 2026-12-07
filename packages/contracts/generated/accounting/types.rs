@@ -67,17 +67,11 @@ pub struct TokenRates {
 /// Only an explicit consumptionId requests consumption detail. With accountRef,
 /// includeAccountLimits requests the money and credits balances and rule versions. Other
 /// requests retain the original snapshot shape.
-///
-/// Existing business records may omit scope and worldId together. An explicit scope always
-/// identifies its world.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReadAccountingParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account_ref: Option<String>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub business_id: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub consumption_id: Option<String>,
@@ -89,13 +83,16 @@ pub struct ReadAccountingParams {
     pub scope: Option<ScopeKind>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub world_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScopeKind {
-    Business,
+    Node,
 
     World,
 }
@@ -147,9 +144,9 @@ pub enum BudgetLimitValueEnum {
     Unlimited,
 }
 
-/// scopeId is the business, world or verified account reference. All money uses millionths
-/// of the world currency. Account credits use millionths of the official balance unit
-/// (CREDIT for pure credits). Only subscription windows have a windowId and use basis points.
+/// scopeId is the node, world or verified account reference. All money uses millionths of
+/// the world currency. Account credits use millionths of the official balance unit (CREDIT
+/// for pure credits). Only subscription windows have a windowId and use basis points.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LedgerScope {
@@ -176,7 +173,7 @@ pub enum LedgerScopeKind {
     #[serde(rename = "accountWindow")]
     AccountWindow,
 
-    Business,
+    Node,
 
     World,
 }
@@ -235,10 +232,12 @@ pub struct ChallengeRequest {
     /// For budget.setLimit use budget.limit:<kind>:<scopeId>, appending :<windowId> only for
     /// accountWindow. accountMoney and accountCredits each use the accountRef as scopeId. The
     /// operation digest binds the limit, unit, creditsEnabled and expectedVersion. For a
-    /// credential grant use privacy.grant:<businessId>:<deviceId>:<instanceId>:<credentialRef>.
-    /// For a browser identity use privacy.browserIdentityGrant: followed by the compact JSON
-    /// array of the same four strings. Pairing and revocation use devices.trust: followed by the
-    /// compact JSON array [peerDeviceId,peerInstanceId].
+    /// credential grant use
+    /// privacy.grant:world:<worldId>:<deviceId>:<instanceId>:<credentialRef> or
+    /// privacy.grant:node:<worldId>:<scopeId>:<deviceId>:<instanceId>:<credentialRef>. For a
+    /// browser identity use privacy.browserIdentityGrant: followed by the compact JSON array
+    /// [scope,worldId,scopeIdOrNull,deviceId,instanceId,credentialRef]. Pairing and revocation
+    /// use devices.trust: followed by the compact JSON array [peerDeviceId,peerInstanceId].
     pub target_id: String,
 
     /// Use the target's limitVersion from budget.read or its grant version from
@@ -257,26 +256,6 @@ pub struct WorldAddress {
     pub world_id: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SetAccountingLimitParams {
-    pub limit: BudgetLimit,
-
-    pub proof: SignedProof,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BudgetLimit {
-    /// Only on the accountCredits rule. Absent means disabled. Its limit is independent of the
-    /// account money limit.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub credits_enabled: Option<bool>,
-
-    pub limit: i64,
-
-    pub scope: LedgerScope,
-}
-
 /// Account limits and consumption detail are returned only when requested. Each balance and
 /// its rule version come from this commit sequence.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -290,13 +269,13 @@ pub struct AccountingSnapshot {
 
     pub account_windows: Vec<LedgerBalance>,
 
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub business: Option<LedgerBalance>,
-
     pub commit_sequence: i64,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub consumption: Option<ConsumptionDetail>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node: Option<LedgerBalance>,
 
     pub world: LedgerBalance,
 }

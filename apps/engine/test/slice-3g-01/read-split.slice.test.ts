@@ -152,7 +152,7 @@ describe('Stage-3G read/write separation end-to-end slice', () => {
       expect(createdReceipt.status).toBe('applied');
       expect((firstConv as { position: { watermark: number } }).position.watermark).toBeGreaterThanOrEqual(createdReceipt.commitSequence);
       expect((firstAct as { position: { watermark: number } }).position.watermark).toBeGreaterThanOrEqual(createdReceipt.commitSequence);
-      expect((firstDeliv as DeliveryStatus<'wire'>).position.watermark).toBeGreaterThanOrEqual(createdReceipt.commitSequence);
+      expect((firstDeliv as DeliveryStatus).position.watermark).toBeGreaterThanOrEqual(createdReceipt.commitSequence);
       expect(readerStarts).toBe(1);
 
       await engine.close();
@@ -166,13 +166,13 @@ describe('Stage-3G read/write separation end-to-end slice', () => {
       const tokens: Record<string, { secret: string; digest: string }> = {};
       for (const id of ['raw', 'pm', 'leader', 'worker']) {
         const issued = issueSessionToken({
-          role: role(id), execution: instance, businessId, occupancyGeneration: 1,
+          role: role(id), execution: instance, scope: 'node', worldId: world.worldId, scopeId: businessId, occupancyGeneration: 1,
           sessionId: 'sess-' + id, tree: { treeId: 'tree-' + id, launchId: 'launch-' + id, treeGeneration: 1 },
         });
         tokens[id] = { secret: issued.secret, digest: sessionDigest(issued.secret) };
         writer.commit({ protocolMajor: 1, commandId: 'tok-' + id, method: 'fixture.token', target: world, params: {} }, owner, tx => {
           tx.apply(assignOccupant(tx, role(id), {
-            execution: instance, businessId, accountRef: 'acc-1', accountConfigVersion: '1',
+            execution: instance, scope: 'node', worldId: world.worldId, scopeId: businessId, accountRef: 'acc-1', accountConfigVersion: '1',
             accountWindowIds: [], grantVersion: 0, ruleVersion: 0, relationVersion: 1, settingsVersion: '1',
             driverVersion: 'test', model: 'test', sessionId: 'sess-' + id,
           }, 0));
@@ -228,7 +228,7 @@ describe('Stage-3G read/write separation end-to-end slice', () => {
       await asRole('raw', 'conversation.send', world, { messageId: 'm-plain', recipients: [role('pm')], body: '直聊' }, 'send-plain');
       await asRole('raw', 'conversation.send', world, { kind: 'post', conversationId: 'jury', messageId: 'm-group', mentions: [role('pm')], body: '群讨论' }, 'send-group');
       await asRole('raw', 'assignments.dispatch', role('raw'), {
-        workspace, businessId, conversationId: 'jury', messageId: 'm-disp', offeredTo: role('pm'), body: '派单',
+        workspace, scope: 'node', worldId: world.worldId, scopeId: businessId, conversationId: 'jury', messageId: 'm-disp', offeredTo: role('pm'), body: '派单',
       }, 'disp-1');
       const assignList = await client2.query({ protocolMajor: 1, commandId: 'list-a', method: 'assignments.list', target: role('raw'), params: {} }) as { assignments: { assignmentId: string }[] };
       const assignmentId = assignList.assignments[0]!.assignmentId;
@@ -346,11 +346,11 @@ describe('Stage-3G read/write separation end-to-end slice', () => {
       expect(revealMessage).toBeDefined();
       expect(convOutsider.messages).toEqual([]);
 
-      const delivPm = await qRole('pm', 'conversation.deliveryStatus', role('pm'), { conversationId: 'jury' }, 'q-deliv-pm') as DeliveryStatus<'wire'>;
-      const delivPmCmd = await qRole('pm', 'conversation.deliveryStatus', role('pm'), { commandId: 'send-group' }, 'q-deliv-pm-cmd') as DeliveryStatus<'wire'>;
-      const delivRaw = await qRole('raw', 'conversation.deliveryStatus', role('raw'), { conversationId: 'jury' }, 'q-deliv-raw') as DeliveryStatus<'wire'>;
-      const delivPmDisp = await qRole('pm', 'conversation.deliveryStatus', role('pm'), { commandId: 'disp-1' }, 'q-deliv-disp-pm') as DeliveryStatus<'wire'>;
-      const delivLeaderDisp = await qRole('leader', 'conversation.deliveryStatus', role('pm'), { commandId: 'disp-1' }, 'q-deliv-disp-leader') as DeliveryStatus<'wire'>;
+      const delivPm = await qRole('pm', 'conversation.deliveryStatus', role('pm'), { conversationId: 'jury' }, 'q-deliv-pm') as DeliveryStatus;
+      const delivPmCmd = await qRole('pm', 'conversation.deliveryStatus', role('pm'), { commandId: 'send-group' }, 'q-deliv-pm-cmd') as DeliveryStatus;
+      const delivRaw = await qRole('raw', 'conversation.deliveryStatus', role('raw'), { conversationId: 'jury' }, 'q-deliv-raw') as DeliveryStatus;
+      const delivPmDisp = await qRole('pm', 'conversation.deliveryStatus', role('pm'), { commandId: 'disp-1' }, 'q-deliv-disp-pm') as DeliveryStatus;
+      const delivLeaderDisp = await qRole('leader', 'conversation.deliveryStatus', role('pm'), { commandId: 'disp-1' }, 'q-deliv-disp-leader') as DeliveryStatus;
       expect(delivPm.messages.map(m => m.message.messageId)).toEqual(['m-group']);
       expect(delivPm.corrections.map(c => c.message.messageId)).toEqual(['m-group']);
       expect(delivPm.position.watermark).toBeGreaterThanOrEqual(snapDelivery.watermark);
@@ -361,8 +361,8 @@ describe('Stage-3G read/write separation end-to-end slice', () => {
       expect(delivPmDisp.messages.map(m => m.message.messageId)).toEqual(['m-disp']);
       expect(delivLeaderDisp.messages).toEqual([]);
 
-      const assnPm = await qRole('pm', 'assignments.read', world, { assignmentId }, 'q-assn-pm') as AssignmentView<'wire'>;
-      const assnLeader = await qRole('leader', 'assignments.read', world, { assignmentId }, 'q-assn-leader') as AssignmentView<'wire'>;
+      const assnPm = await qRole('pm', 'assignments.read', world, { assignmentId }, 'q-assn-pm') as AssignmentView;
+      const assnLeader = await qRole('leader', 'assignments.read', world, { assignmentId }, 'q-assn-leader') as AssignmentView;
       expect(assnPm.assignment.assignmentId).toBe(assignmentId);
       expect(assnPm.state?.status).toBe('claimed');
       expect(assnPm.deliveries.length).toBe(1);
@@ -392,7 +392,7 @@ describe('Stage-3G read/write separation end-to-end slice', () => {
 
       const convPrime = await convIter.next();
       expect(convPrime.done).toBe(false);
-      expect((convPrime.value as ConversationUpdate<'wire'>).messages.some(m => m.messageId === 'm-reveal')).toBe(true);
+      expect((convPrime.value as ConversationUpdate).messages.some(m => m.messageId === 'm-reveal')).toBe(true);
 
       let sawRevealEvent = false;
       const snapshotRoles = new Set<string>();
@@ -424,7 +424,7 @@ describe('Stage-3G read/write separation end-to-end slice', () => {
 
       const convNext = await pendingConv;
       expect(convNext.done).toBe(false);
-      const convUpdate = convNext.value as ConversationUpdate<'wire'>;
+      const convUpdate = convNext.value as ConversationUpdate;
       expect(convUpdate.messages.some(m => m.messageId === 'm-follow')).toBe(true);
       expect(convUpdate.commitSequence).toBeGreaterThan(actOwner.position.watermark);
     } finally {

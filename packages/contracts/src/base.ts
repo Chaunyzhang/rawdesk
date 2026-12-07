@@ -25,9 +25,9 @@ export type CreateWorldRequest = RequestEnvelope<'organization.create',
 export type CreateMemberRequest = RequestEnvelope<'organization.create', Wire.WorldAddress, CreateMemberParams>
   & { expectedVersion: 0 };
 
-export type CommandEnvelope<M extends BaseMethod = BaseMethod, View extends 'legacy' | 'wire' = 'legacy'> = {
+export type CommandEnvelope<M extends BaseMethod = BaseMethod> = {
   [K in M]: K extends 'organization.create' ? CreateWorldRequest | CreateMemberRequest
-    : RequestEnvelope<K, OperationTypes<View>[K]['target'], OperationTypes<View>[K]['params']>;
+    : RequestEnvelope<K, OperationTypes[K]['target'], OperationTypes[K]['params']>;
 }[M];
 
 export function isCreateWorldRequest(request: CommandEnvelope<'organization.create'>): request is CreateWorldRequest {
@@ -35,16 +35,16 @@ export function isCreateWorldRequest(request: CommandEnvelope<'organization.crea
 }
 
 export type ExecutionScope =
-  | { scope: 'world'; worldId: string; businessId?: never }
-  | { scope: 'business'; worldId: string; businessId: string };
+  | { scope: 'world'; worldId: string; scopeId?: never }
+  | { scope: 'node'; worldId: string; scopeId: string };
 
-// Read already validated wire fields in the world that owns the record. A legacy
-// business record borrows only its world ID from that address, never from its cwd.
-export function readExecutionScope(worldId: string, record: Partial<Wire.ExecutionScope>): ExecutionScope {
-  if (worldId && (record.scope === undefined ? record.worldId === undefined : record.worldId === worldId)) {
-    if (record.scope === 'world' && record.businessId === undefined) return { scope: 'world', worldId };
-    if ((record.scope === 'business' || record.scope === undefined) && record.businessId) {
-      return { scope: 'business', worldId, businessId: record.businessId };
+// Read already validated wire fields in the world that owns the record.
+// Missing scope, mixed legacy fields, or cross-world scopes are always rejected.
+export function readExecutionScope(worldId: string, record: Partial<Wire.ExecutionScope> & { businessId?: unknown }): ExecutionScope {
+  if (worldId && record.worldId === worldId && record.businessId === undefined) {
+    if (record.scope === 'world' && record.scopeId === undefined) return { scope: 'world', worldId };
+    if (record.scope === 'node' && typeof record.scopeId === 'string' && record.scopeId.length > 0) {
+      return { scope: 'node', worldId, scopeId: record.scopeId };
     }
   }
   throw new Error('Execution scope does not identify an owner in this world');

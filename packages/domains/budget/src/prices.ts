@@ -52,7 +52,7 @@ export type PriceTable = {
   models: readonly { model: string; rates: Required<TokenUsage> }[];
 };
 export type PriceLookup = (
-  binding: RoundBinding<'wire'>, currency: string, version: string | undefined, observedAtMs: number, model?: string,
+  binding: RoundBinding, currency: string, version: string | undefined, observedAtMs: number, model?: string,
 ) => PriceTable | undefined;
 
 export type Quote = { amount: number; basis: UsageBasis; pricingVersion?: string; pricedModel?: string };
@@ -192,7 +192,7 @@ export function repriceConsumption(tx: BudgetReader, consumptionId: string, tabl
     changes.rows.push(rowChange('budget.reservation', permit.intentId, version, reservation));
     return changes;
   }
-  const scopes = moneyScopes(permit.binding, currency, reservation.accountMoney);
+  const scopes = moneyScopes(permit.binding, currency, reservation.accountMoney, reservation.nodeBudget ?? true);
   const source = budgetSource(permit, table.sourceRef);
   if (reservation.state === 'reserved') {
     const holdDelta = moneyHold(reservation) - previousHold;

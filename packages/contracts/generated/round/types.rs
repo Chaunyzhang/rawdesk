@@ -185,8 +185,7 @@ pub struct RoundPermit {
 /// The writer fixes these facts for this attempt. An empty window list means the optional
 /// account brake does not apply.
 ///
-/// Existing business records may omit scope and worldId together. An explicit scope always
-/// identifies its world.
+/// Every scoped record carries an explicit world or node scope in this world.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoundBinding {
@@ -195,9 +194,6 @@ pub struct RoundBinding {
     pub account_ref: String,
 
     pub account_window_ids: Vec<String>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub business_id: Option<String>,
 
     pub driver_version: String,
 
@@ -213,13 +209,14 @@ pub struct RoundBinding {
 
     pub rule_version: i64,
 
+    pub scope: ScopeKind,
+
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub scope: Option<ScopeKind>,
+    pub scope_id: Option<String>,
 
     pub settings_version: String,
 
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub world_id: Option<String>,
+    pub world_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -261,7 +258,7 @@ pub struct RoleAddress {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScopeKind {
-    Business,
+    Node,
 
     World,
 }
@@ -405,9 +402,9 @@ pub struct Repricing {
     pub recalculated_micros: i64,
 }
 
-/// scopeId is the business, world or verified account reference. All money uses millionths
-/// of the world currency. Account credits use millionths of the official balance unit
-/// (CREDIT for pure credits). Only subscription windows have a windowId and use basis points.
+/// scopeId is the node, world or verified account reference. All money uses millionths of
+/// the world currency. Account credits use millionths of the official balance unit (CREDIT
+/// for pure credits). Only subscription windows have a windowId and use basis points.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LedgerScope {
@@ -434,7 +431,7 @@ pub enum LedgerScopeKind {
     #[serde(rename = "accountWindow")]
     AccountWindow,
 
-    Business,
+    Node,
 
     World,
 }
@@ -455,13 +452,10 @@ pub struct BudgetLimit {
 /// The immutable original or its durable content reference, the holder and the settings
 /// actually in force.
 ///
-/// Some Stage-1 messages and original source references had no ownership fields at all.
+/// Every scoped record carries an explicit world or node scope in this world.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OriginalSource {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub business_id: Option<String>,
-
     pub cause_id: String,
 
     pub command_id: String,
@@ -472,19 +466,18 @@ pub struct OriginalSource {
 
     pub round: RoundRef,
 
+    pub scope: ScopeKind,
+
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub scope: Option<ScopeKind>,
+    pub scope_id: Option<String>,
 
     pub settings_version: String,
 
     pub source_id: String,
 
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub world_id: Option<String>,
+    pub world_id: String,
 }
 
-/// Existing business records may omit scope and worldId together. An explicit scope always
-/// identifies its world.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReadBudgetParams {
@@ -492,10 +485,10 @@ pub struct ReadBudgetParams {
     pub account_ref: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub business_id: Option<String>,
+    pub scope: Option<ScopeKind>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub scope: Option<ScopeKind>,
+    pub scope_id: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub world_id: Option<String>,
@@ -506,10 +499,10 @@ pub struct ReadBudgetParams {
 pub struct BudgetSnapshot {
     pub account_windows: Vec<LedgerBalance>,
 
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub business: Option<LedgerBalance>,
-
     pub commit_sequence: i64,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node: Option<LedgerBalance>,
 
     pub world: LedgerBalance,
 }

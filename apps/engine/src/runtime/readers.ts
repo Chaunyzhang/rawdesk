@@ -32,6 +32,7 @@ import { operations as originalOps } from '@rawdesk/contracts/original/operation
 import { getValidator as originalValidator } from '@rawdesk/contracts/original/validate';
 import { checkHarnessCaller, type HarnessRequest } from '@rawdesk/command-runtime/harness-ports';
 import type { CollaborationRequest } from '@rawdesk/command-runtime/collaboration-ports';
+import { readInstalledPresets, readNodeScopeCapabilities } from '@rawdesk/organization/world-preset';
 import { wakeReadDomains, wakeStatus } from '../execution/triggers.js';
 import { operations as allOwnerOps } from '@rawdesk/contracts/owner/operations';
 import { getValidator as ownerValidator } from '@rawdesk/contracts/owner/validate';
@@ -69,7 +70,7 @@ export const groups = [
   { operations: roundOps, getValidator: roundValidator }, { operations: ownerOps, getValidator: ownerValidator },
 ];
 type ViewMethod = keyof typeof workReadDomains;
-type ApprovalView = { card: ApprovalCard<'wire'> } | { observe: string; pinBase: boolean; execution: import('@rawdesk/contracts/base').InstanceAddress };
+type ApprovalView = { card: ApprovalCard } | { observe: string; pinBase: boolean; execution: import('@rawdesk/contracts/base').InstanceAddress };
 type RoundControlView = { tree?: TreeRef; lastControl?: InterruptReceipt };
 
 function controlReaders(options: Start, control: ReturnType<typeof controls>, finalReader: FinalReaders['finalReader']): Record<string, Reader> {
@@ -238,7 +239,7 @@ export function worldReaders(options: Start, control: ReturnType<typeof controls
     try {
       while (!context.signal.aborted) {
         const wake = AbortSignal.any([context.signal, world.changed, committed.signal]);
-        const page = await projection(wire, context, after) as (ConversationSnapshot<'wire'> & Partial<ConversationUpdate<'wire'>>) | InboxSnapshot<'wire'> | SystemMessagePage;
+        const page = await projection(wire, context, after) as (ConversationSnapshot & Partial<ConversationUpdate>) | InboxSnapshot | SystemMessagePage;
         after = Math.max(after, page.position.watermark);
         if ('items' in page) {
           if (page.items.length) yield { items: page.items, commitSequence: after };
@@ -275,12 +276,12 @@ export function worldReaders(options: Start, control: ReturnType<typeof controls
         let source: Awaited<ReturnType<typeof observeTool>>;
         try { source = await observeTool(options, request.target, view.observe, view.pinBase, 'read', view.execution); }
         catch (error) {
-          const { card } = await reader.request({ ...query, stored: true }) as { card: ApprovalCard<'wire'> };
+          const { card } = await reader.request({ ...query, stored: true }) as { card: ApprovalCard };
           const pending = !card.result && !card.consumption && (card.approval.state === 'pending' || card.approval.state === 'approved');
           yield pending ? { ...card, reason: [card.reason, observationError(error, request.commandId).location].filter(Boolean).join(' ') } : card;
           return;
         }
-        view = await reader.request({ ...query, source }) as { card: ApprovalCard<'wire'> };
+        view = await reader.request({ ...query, source }) as { card: ApprovalCard };
       }
       yield view.card;
     },
@@ -328,12 +329,20 @@ export function worldReaders(options: Start, control: ReturnType<typeof controls
     async *'budget.read'(wire, context) {
       const world = wire.target as WorldAddress;
       const params = wire.params as Parameters<typeof readBudget>[2];
-      const snapshot = await context.world(world.worldId).read({ domains: accountingReadDomains(params) });
+      const snapshot = await context.world(world.worldId).read({
+        domains: [...accountingReadDomains(params), 'organization.world', 'organization.business'],
+      });
       if (params.worldId !== undefined && params.worldId !== world.worldId) throw localFailure('INVALID_ARGUMENT', wire.commandId);
+      const rowMap = new Map(snapshot.rows.map(item => [JSON.stringify([item.ref.domain, item.ref.id]), item.row]));
+      const reader = { world, readRow: (ref: { domain: string; id: string }) => rowMap.get(JSON.stringify([ref.domain, ref.id])) };
+      const installed = readInstalledPresets(reader);
+      const carryNodeBudget = params.scope !== 'node' || installed.length === 0
+        ? true
+        : (typeof params.scopeId === 'string' && readNodeScopeCapabilities(reader, params.scopeId)?.canCarryBudget === true);
       const currency = snapshot.rows.filter(row => row.ref.domain === 'budget.ledger' || row.ref.domain === 'budget.limit').map(row => row.row.value.scope as LedgerScope)
         .find(scope => (scope.kind === 'world' && scope.scopeId === world.worldId) ||
-          (scope.kind === 'business' && scope.scopeId === params.businessId))?.currency ?? 'USD';
-      yield readBudget(world, currency, params, snapshot);
+          (params.scope === 'node' && scope.kind === 'node' && scope.scopeId === params.scopeId))?.currency ?? 'USD';
+      yield readBudget(world, currency, params, snapshot, undefined, carryNodeBudget);
     },
     async *'privacy.listGrants'(wire, context) {
       const request = wire as OwnerCommand<'privacy.listGrants'>;

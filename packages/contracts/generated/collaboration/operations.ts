@@ -382,7 +382,7 @@ export const operations = {
   }
 } as const;
 
-export interface OperationTypes<View extends "legacy" | "wire" = "legacy"> {
+export interface OperationTypes {
   "conversation.open": {
     target: import("../base/types.js").WorldAddress;
     params: import("./types.js").OpenConversationParams;
@@ -410,28 +410,28 @@ export interface OperationTypes<View extends "legacy" | "wire" = "legacy"> {
   };
   "assignments.setGraph": {
     target: import("../base/types.js").RoleAddress;
-    params: import("./types.js").TodoGraph<View>;
-    result: import("./types.js").TodoGraph<View>;
+    params: import("./types.js").TodoGraph;
+    result: import("./types.js").TodoGraph;
   };
   "inbox.requestMaterial": {
     target: import("../base/types.js").RoleAddress;
     params: import("./types.js").RequestMaterialParams;
-    result: import("./types.js").InboxItem<View>;
+    result: import("./types.js").InboxItem;
   };
   "inbox.ask": {
     target: import("../base/types.js").RoleAddress;
     params: import("./types.js").AskParams;
-    result: import("./types.js").InboxItem<View>;
+    result: import("./types.js").InboxItem;
   };
   "inbox.reply": {
     target: import("../base/types.js").WorldAddress;
     params: import("./types.js").ReplyItemParams;
-    result: import("./types.js").InboxItem<View>;
+    result: import("./types.js").InboxItem;
   };
   "inbox.withdraw": {
     target: import("../base/types.js").WorldAddress;
     params: import("./types.js").WithdrawItemParams;
-    result: import("./types.js").InboxItem<View>;
+    result: import("./types.js").InboxItem;
   };
   "wakeups.wait": {
     target: import("../base/types.js").RoleAddress;

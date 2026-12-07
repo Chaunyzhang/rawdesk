@@ -17,16 +17,16 @@ import type { CommandDecision } from './execute.js';
 import type { AuthenticatedCaller, DomainChanges, TransactionReader } from './ports.js';
 import type { AuthenticatedOwnerControl } from './round-ports.js';
 
-export type WorkOperationTypes<View extends 'legacy' | 'wire' = 'legacy'> =
-  Omit<WorkOperations<View>, 'organization.spawnWorker'> & {
-    'organization.spawnWorker': Omit<WorkOperations<View>['organization.spawnWorker'], 'params'> & Pick<Devices['organization.spawnWorker'], 'params'>;
-  } & InterventionOperations<View> & OriginalOperations<View> & ApprovalOperations<View>;
+export type WorkOperationTypes =
+  Omit<WorkOperations, 'organization.spawnWorker'> & {
+    'organization.spawnWorker': Omit<WorkOperations['organization.spawnWorker'], 'params'> & Pick<Devices['organization.spawnWorker'], 'params'>;
+  } & InterventionOperations & OriginalOperations & ApprovalOperations;
 export type WorkMethod = keyof WorkOperationTypes;
 type ConditionalMethod = 'occupancy.close' | 'occupancy.pause' | 'occupancy.resume'
   | 'assignments.claim' | 'workspaces.releaseWorktree'
   | 'approvals.approve' | 'approvals.reject' | 'approvals.setRules';
-export type WorkRequest<M extends WorkMethod, View extends 'legacy' | 'wire' = 'legacy'> = {
-  [K in M]: RequestEnvelope<K, WorkOperationTypes<View>[K]['target'], WorkOperationTypes<View>[K]['params']>
+export type WorkRequest<M extends WorkMethod> = {
+  [K in M]: RequestEnvelope<K, WorkOperationTypes[K]['target'], WorkOperationTypes[K]['params']>
     & (K extends ConditionalMethod ? { expectedVersion: number } : unknown);
 }[M];
 
@@ -45,13 +45,13 @@ export function sessionOperations<M extends string, E extends {
 }
 
 // Discriminated branches of the wire schema for the writer and the external executor.
-export type ActionBinding<View extends 'legacy' | 'wire' = 'legacy'> = Omit<Approval.ActionBinding<View>, 'target' | 'request'> & {
+export type ActionBinding = Omit<Approval.ActionBinding, 'target' | 'request'> & {
   target: Approval.MergeTarget | Approval.ObjectTarget;
   request: Approval.VendorInvocation | Approval.SessionInvocation;
 };
-export type ManagedAction<View extends 'legacy' | 'wire' = 'legacy'> = Omit<Approval.ManagedAction<View>, 'binding'> & { binding: ActionBinding<View> };
+export type ManagedAction = Omit<Approval.ManagedAction, 'binding'> & { binding: ActionBinding };
 // The shared owner-inbox item uses the actionId as sourceId and the original role chat.
-export type ApprovalInboxItem<View extends 'legacy' | 'wire' = 'legacy'> = InboxItem<View> & { kind: 'approval' };
+export type ApprovalInboxItem = InboxItem & { kind: 'approval' };
 
 // Domain and value names for the existing world writer's current_rows. Migration 003
 // fixes their keys. Row versions used in commands are the writer's version column.
@@ -96,14 +96,14 @@ export interface WorkerPort {
 }
 
 export interface AssignmentPort {
-  dispatch(tx: TransactionReader, request: WorkRequest<'assignments.dispatch', 'wire'>): Change<Work.Assignment<'wire'>>;
+  dispatch(tx: TransactionReader, request: WorkRequest<'assignments.dispatch'>): Change<Work.Assignment>;
   claim(tx: TransactionReader, request: WorkRequest<'assignments.claim'>, claimant: Work.AssignmentParticipant):
     Change<Work.AssignmentClaim>;
-  deliver(tx: TransactionReader, request: WorkRequest<'assignments.deliver'>, assignment: Work.Assignment<'wire'>,
+  deliver(tx: TransactionReader, request: WorkRequest<'assignments.deliver'>, assignment: Work.Assignment,
     claim: Work.AssignmentClaim | undefined, sender: Work.AssignmentParticipant, initiator: MessageAuthor,
     artifacts: readonly Work.ArtifactVersion[]): Change<Work.Delivery>;
   returnForRework(tx: TransactionReader, request: WorkRequest<'assignments.returnForRework'>,
-    assignment: Work.Assignment<'wire'>): Change<Work.MailboxRef>;
+    assignment: Work.Assignment): Change<Work.MailboxRef>;
 }
 
 // Git and filesystem operations run on the holder outside the world transaction.
@@ -144,7 +144,7 @@ export interface InterventionPort {
 }
 
 export interface OriginalPort {
-  append(tx: TransactionReader, record: Original.OriginalRecord<'wire'>, relations: readonly Original.OriginalRelation[]): DomainChanges;
+  append(tx: TransactionReader, record: Original.OriginalRecord, relations: readonly Original.OriginalRelation[]): DomainChanges;
   advance(tx: TransactionReader, position: Original.CollectionPosition): DomainChanges;
   graph(request: WorkRequest<'memory.graph'>, caller: AuthenticatedCaller): Promise<Original.GraphResult>;
 }

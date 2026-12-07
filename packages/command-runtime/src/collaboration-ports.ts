@@ -25,15 +25,15 @@ export const collaborationVariants = {
     result: 'work.json#/definitions/Delivery' },
 } as const;
 
-type GroupSend = Base<'wire'>['conversation.send']['params'] | C.GroupPostParams | C.BlindReplyParams | C.RevealParams;
-export type CollaborationOperations = Added<'wire'>
-  & Pick<Base<'wire'>, 'conversation.read' | 'conversation.subscribe' | 'activity.query' | 'activity.subscribe'>
-  & Pick<WorkOperations<'wire'>, 'assignments.dispatch' | 'assignments.claim' | 'assignments.returnForRework' | 'assignments.read'>
-  & Pick<Intervention, 'conversation.deliveryStatus'> & Pick<Owner<'wire'>, 'inbox.list' | 'inbox.read'> & {
-    'conversation.send': Omit<Base<'wire'>['conversation.send'], 'params' | 'result'> & {
+type GroupSend = Base['conversation.send']['params'] | C.GroupPostParams | C.BlindReplyParams | C.RevealParams;
+export type CollaborationOperations = Added
+  & Pick<Base, 'conversation.read' | 'conversation.subscribe' | 'activity.query' | 'activity.subscribe'>
+  & Pick<WorkOperations, 'assignments.dispatch' | 'assignments.claim' | 'assignments.returnForRework' | 'assignments.read'>
+  & Pick<Intervention, 'conversation.deliveryStatus'> & Pick<Owner, 'inbox.list' | 'inbox.read'> & {
+    'conversation.send': Omit<Base['conversation.send'], 'params' | 'result'> & {
       params: GroupSend; result: SentMessage | C.BlindReplyReceipt | C.RevealReceipt;
     };
-    'assignments.deliver': Omit<WorkOperations<'wire'>['assignments.deliver'], 'params'> & {
+    'assignments.deliver': Omit<WorkOperations['assignments.deliver'], 'params'> & {
       params: Work.DeliverParams | C.VersionedDeliveryParams;
     };
   };
@@ -50,11 +50,11 @@ export interface CollaborationRows {
   // Read-only to handlers. Migration 010 writes this snapshot when the membership pointer changes.
   'conversations.membershipVersion': C.MembershipSnapshot;
   'conversations.revealDelivery': C.RevealDelivery;
-  'execution.mailContext': MailContext<'wire'>;
+  'execution.mailContext': MailContext;
   'assignments.state': Work.AssignmentState;
   'assignments.action': Work.AssignmentAction;
   'assignments.todo': Work.Todo;
-  'assignments.graph': Work.TodoGraph<'wire'>;
+  'assignments.graph': Work.TodoGraph;
   'wakeups.wait': C.WaitRegistration;
   'wakeups.schedule': C.ScheduleRegistration;
   'wakeups.source': C.SourceRegistration;
@@ -72,7 +72,7 @@ export function revealDeliveryRef(conversationId: string, replyId: string, membe
 
 // When an older membership version cannot be proved, a receipt is still a
 // positive delivery fact for that one role. A mention alone never proves delivery.
-export function mailAudience(tx: TransactionReader, mail: Message<'wire'>, recipient: RoleAddress) {
+export function mailAudience(tx: TransactionReader, mail: Message, recipient: RoleAddress) {
   const snapshot = tx.readRow(membershipVersionRef(mail.conversationId, mail.memberVersion))?.value as C.MembershipSnapshot | undefined;
   const delivery = tx.readRow({ domain: 'conversations.delivery', id: JSON.stringify([mail.messageId, recipient.roleId]) })?.value as
     RecipientReceipt | undefined;

@@ -155,7 +155,7 @@ it('selects each discovered Agent, opens its official login, rescans and admits 
           expect(f.post(business('a'), 'neighbor-waiting', repo, editor).status).toBe('received');
           expect(prepareRound({ options, world, db: f.db, commit, idle: new Map(), prepareWake: prepareMailWake }, editor)).toBeUndefined();
           expect((await refresh('neighbor')).status).toBe('applied');
-          expect(notices()).toContainEqual(expect.objectContaining({ kind: 'execution.accountMissing', sourceRole: editor, businessId: 'a', status: 'open' }));
+          expect(notices()).toContainEqual(expect.objectContaining({ kind: 'execution.accountMissing', sourceRole: editor, scope: 'node', scopeId: 'a', status: 'open' }));
           expect(notices()).toContainEqual(expect.objectContaining({ kind: 'execution.accountMissing', sourceRole: ceo, scope: 'world', status: 'resolved' }));
         }
       } finally { profiles.close(); f.db.close(); }

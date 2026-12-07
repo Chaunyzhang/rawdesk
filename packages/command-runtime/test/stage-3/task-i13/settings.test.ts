@@ -24,7 +24,7 @@ const desktop = { credential: credential.toString('hex'), endorsement: sig(deskt
 const budget = createBudgetPort();
 const units = () => ({ worldCurrency: 'USD' });
 const scope: BudgetLimitEdit['scope'] = { kind: 'world', scopeId: 'studio', currency: 'USD' };
-const grant = { businessId: '销售', execution: source, credentialRef: '报价', granted: true };
+const grant = { scope: 'node' as const, worldId: target.worldId, scopeId: '销售', execution: source, credentialRef: '报价', granted: true };
 const limitEdit: SettingsChange = { method: 'budget.setLimit', expectedVersion: 0,
   before: { limit: { scope, limit: null } }, params: { limit: { scope, limit: 1000000 } } };
 const grantEdit: SettingsChange = { method: 'privacy.setGrant', expectedVersion: 0,
@@ -112,7 +112,7 @@ it('accepts only the enrolled desktop credential for budget and keeps it out of 
   }
 });
 
-it.each<BudgetLimitEdit['scope']>([scope, { kind: 'business', scopeId: 'sales', currency: 'USD' },
+it.each<BudgetLimitEdit['scope']>([scope, { kind: 'node', scopeId: 'sales', currency: 'USD' },
   { kind: 'accountWindow', scopeId: 'writer', windowId: 'weekly' }])('clears $kind without losing the rule version or used balance', budgetScope => {
   function save(limit: BudgetLimitEdit['limit'], expectedVersion: number) {
     const command = { protocolMajor: 1, commandId: 'limit/' + expectedVersion, target, method: 'budget.setLimit' as const,
@@ -124,7 +124,7 @@ it.each<BudgetLimitEdit['scope']>([scope, { kind: 'business', scopeId: 'sales', 
   expect(save(0, 0)).toMatchObject({ status: 'applied' });
   const id = ledgerId(budgetScope);
   db.prepare("UPDATE current_rows SET value_json=json_set(value_json,'$.used',12,'$.reserved',3,'$.notified',100) WHERE domain='budget.ledger' AND id=?").run(id);
-  expect(save(budgetScope.kind === 'business' ? 'unlimited' : null, 1)).toMatchObject({ result: { version: 2 } });
+  expect(save(budgetScope.kind === 'node' ? 'unlimited' : null, 1)).toMatchObject({ result: { version: 2 } });
   expect(rows('budget.limit')).toEqual([{ scope: budgetScope }]);
   const event = db.prepare("SELECT event_json FROM events WHERE event_json->>'$.kind'='budget.limitChanged' ORDER BY commit_sequence DESC LIMIT 1").get();
   expect(JSON.parse(String(event?.event_json))).toMatchObject({ commandId: 'limit/1',

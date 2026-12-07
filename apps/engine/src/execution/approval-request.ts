@@ -26,7 +26,7 @@ function pushTarget(objectId: string | undefined) {
 }
 
 export async function submitApprovalReport(db: DatabaseSync, writer: TransactionPort,
-  command: WorkRequest<'approvals.request', 'wire'>, caller: AuthenticatedCaller,
+  command: WorkRequest<'approvals.request'>, caller: AuthenticatedCaller,
   observe: (id: string, pinBase: boolean) => Promise<LookupManagedAction>): Promise<Receipt> {
   let { params } = command;
   const invalid = (location: string): Receipt => ({ status: 'failed', commandId: command.commandId,

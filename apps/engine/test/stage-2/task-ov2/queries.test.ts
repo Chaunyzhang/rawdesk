@@ -12,7 +12,7 @@ vi.mock('../../../src/execution/broker.js', async original => ({ ...await origin
 it('F-09 dispatches the MCP queries to the original role observation and execution holder', async () => {
   const f = running();
   f.report({ ...f.permission, toolName: 'publish' });
-  const token = { ...f.round, role: editor, execution: host, tokenDigest: 'fixture', tree: f.session.tree, revoked: false, businessId: 'a' };
+  const token = { ...f.round, role: editor, execution: host, tokenDigest: 'fixture', tree: f.session.tree, revoked: false, ...business('a') };
   const readers = worldReaders({ instance: host } as never, { localOwner: () => false } as never, { finalReader: () => ({
     request: ({ request }: { request: HarnessRequest<'occupancy.capabilities'> }) => observedCapabilities(f.db, request, () => true),
   }) } as never);

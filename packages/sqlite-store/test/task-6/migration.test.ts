@@ -42,17 +42,17 @@ it('opens an existing world with its first letter, and enforces round identities
       const execution = { deviceId: 'executor-39', instanceId: 'dev-copper' };
       const round = { role: { ...world, roleId: 'role-47' }, occupancyGeneration: 3, sessionId: 'session-89', roundId: 'round-73', attemptId: 'attempt-59' };
       const binding = {
-        round, businessId: 'b', relationVersion: 5, execution, accountRef: 'account-113', accountConfigVersion: 'cfg-9',
+        round, scope: 'node', worldId: world.worldId, scopeId: 'b', relationVersion: 5, execution, accountRef: 'account-113', accountConfigVersion: 'cfg-9',
         accountWindowIds: ['w1'], model: 'model-test', driverVersion: 'driver-7', settingsVersion: 'settings-2', ruleVersion: 8, grantVersion: 15,
       };
       const permit = { permitId: 'p1', intentId: 'intent', reservationId: 'reserve', consumptionId: 'usage', binding };
       const basis = { kind: 'estimated', sourceRef: 'usage-ref', observedAtMs: 1000, confidence: 'high', reason: 'test-tokens' };
       const reservation = { permit, state: 'reserved', currency: 'USD', reservedMicros: 123, windows: [{ windowId: 'w1', reservedBps: 11 }], basis };
       const use = { permitId: 'p1', intentId: 'intent', consumptionId: 'usage', attemptId: round.attemptId };
-      const business = { kind: 'business', scopeId: 'b', currency: 'USD' };
+      const node = { kind: 'node', scopeId: 'b', currency: 'USD' };
       const global = { kind: 'world', scopeId: world.worldId, currency: 'USD' };
       const window = { kind: 'accountWindow', scopeId: 'account-113', windowId: 'w1' };
-      const ledgers = [business, global, window].map((scope, i): FixtureRow => [
+      const ledgers = [node, global, window].map((scope, i): FixtureRow => [
         'budget.ledger', 'ledger-' + i, { scope, used: 0, reserved: 5, correction: 0, limitVersion: 0 },
       ]);
       await put(
@@ -64,15 +64,16 @@ it('opens an existing world with its first letter, and enforces round identities
       await put(['budget.reservation', 'intent', { ...reservation, permit: Object.fromEntries(Object.entries(permit).reverse()) }]);
       await expect(put(['occupancy.attempt', 'other', { binding: { ...binding, round: { ...round, attemptId: 'other' } }, state: 'starting' }])).rejects.toThrow(/UNIQUE/);
 
-      const posting = { scope: business, consumptionId: 'usage', sourceId: 'receipt1', kind: 'used', amount: 10, basis };
+      const posting = { scope: node, consumptionId: 'usage', sourceId: 'receipt1', kind: 'used', amount: 10, basis };
       const correction = { ...posting, kind: 'correction', sourceId: 'pricing2', amount: -2 };
-      await put(['budget.posting', 'business', posting], ['budget.posting', 'world', { ...posting, scope: global }], ['budget.posting', 'adjust', correction]);
+      await put(['budget.posting', 'node', posting], ['budget.posting', 'world', { ...posting, scope: global }], ['budget.posting', 'adjust', correction]);
       await expect(put(['budget.posting', 'same-evidence', correction])).rejects.toThrow(/UNIQUE/);
 
-      const request = { operation: 'privacy.setGrant', operationDigest: 'a'.repeat(64), targetId: 'privacy.grant:b:executor-39:dev-copper:credential-ref', targetVersion: 0 };
+      const request = { operation: 'privacy.setGrant', operationDigest: 'a'.repeat(64),
+        targetId: 'privacy.grant:node:' + world.worldId + ':b:executor-39:dev-copper:credential-ref', targetVersion: 0 };
       const challenge = { challengeId: 'nonce1', world, controlId: 'trusted-control', expiresAtMs: 2000, request };
       const decision = { decisionId: 'decision1', challengeId: 'nonce1', controlId: 'trusted-control', commandId: 'change-grant', decidedAtMs: 1800, ...request };
-      const grant = { businessId: 'b', execution, credentialRef: 'credential-ref', granted: true };
+      const grant = { scope: 'node', worldId: world.worldId, scopeId: 'b', execution, credentialRef: 'credential-ref', granted: true };
       const audit = {
         auditId: 'audit1', decisionId: 'decision1', commandId: 'change-grant', identityKind: 'owner', subjectId: 'person1',
         controlId: 'trusted-control', operation: 'privacy.setGrant', targetRef: 'credential-ref', authorizationVersion: 1, result: 'applied',

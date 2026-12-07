@@ -12,7 +12,7 @@ type Reader = {
 export const roundDeliveryRef = (messageId: string, role: RoleAddress) =>
   ({ domain: 'conversations.roundDelivery', id: JSON.stringify([messageId, role.roleId]) });
 
-export function queuedDelivery(mail: Message<'wire'>, role: RoleAddress): MessageDelivery {
+export function queuedDelivery(mail: Message, role: RoleAddress): MessageDelivery {
   const message: MailboxRef = { messageId: mail.messageId, conversationId: mail.conversationId, role };
   return { commandId: mail.commandId, message, state: 'queued' };
 }
@@ -30,11 +30,12 @@ export function correctionSource(tx: Reader, id: string, recordId?: string): Ori
     { settingsVersion: string } | undefined)?.settingsVersion;
   if (!settingsVersion) return;
   return { sourceId, holder, commandId, round, settingsVersion,
-    originalRef: record.originalRef ?? sourceId, causeId: record.causeId ?? commandId };
+    originalRef: record.originalRef ?? sourceId, causeId: record.causeId ?? commandId,
+    scope: record.scope, worldId: record.worldId, ...(record.scope === 'node' && record.scopeId !== undefined && { scopeId: record.scopeId }) };
 }
 
 // The writer appends these changes after the original mail and its per-role receipts.
-export function correct(tx: Reader, mail: Message<'wire'>, delivery: RecipientReceipt, originalAction: OriginalSource, recordId?: string) {
+export function correct(tx: Reader, mail: Message, delivery: RecipientReceipt, originalAction: OriginalSource, recordId?: string) {
   const role = delivery.recipient;
   if (mail.sender.kind !== 'owner' || mail.messageId !== delivery.messageId ||
       mail.memberVersion !== delivery.memberVersion || !mail.recipients.some(r => isDeepStrictEqual(r, role)) ||

@@ -76,11 +76,11 @@ export const operations = {
   }
 } as const;
 
-export interface OperationTypes<View extends "legacy" | "wire" = "legacy"> {
+export interface OperationTypes {
   "conversation.deliveryStatus": {
     target: import("../base/types.js").RoleAddress;
     params: import("./types.js").DeliveryLookup;
-    result: import("./types.js").DeliveryStatus<View>;
+    result: import("./types.js").DeliveryStatus;
   };
   "occupancy.interrupt": {
     target: import("../base/types.js").RoleAddress;

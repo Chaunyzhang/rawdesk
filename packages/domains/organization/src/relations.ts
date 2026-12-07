@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { readExecutionScope } from '@rawdesk/contracts/base';
 import type { WorldAddress, RoleAddress, WorkspaceRef } from '@rawdesk/contracts/base';
 import type {
   OrganizationChanges, OrganizationObject, OrganizationRelation, OrganizationSubject, WorkspaceRoots,
@@ -40,12 +41,12 @@ export function organizationObject(tx: OrganizationReader, subject: Organization
   if (subject.kind === 'world') return;
   let values: OrganizationChanges;
   if (subject.kind === 'node') {
-    values = { executionScope: { scope: 'business', worldId, businessId: subject.id },
+    values = { executionScope: { scope: 'node', worldId, scopeId: subject.id },
       ...(value.roots ? { roots: value.roots as WorkspaceRoots } : {}) };
   } else {
-    const businessId = value.businessId as string | undefined;
-    values = { executionScope: businessId === undefined ? { scope: 'world', worldId } :
-      { scope: 'business', worldId, businessId },
+    const scopeId = typeof value.scopeId === 'string' ? value.scopeId : undefined;
+    values = { executionScope: scopeId === undefined ? { scope: 'world', worldId } :
+      { scope: 'node', worldId, scopeId },
       ...(typeof value.displayName === 'string' && { displayName: value.displayName }),
       ...(typeof value.responsibility === 'string' && { responsibility: value.responsibility }),
       ...(Array.isArray(value.permissionTags) && { permissionTags: value.permissionTags as string[] }) };
@@ -61,11 +62,12 @@ export function roleRelations(relations: readonly OrganizationRelation[], roleId
 export function validateOrganizationValues(tx: OrganizationReader, subject: OrganizationSubject, values: OrganizationChanges) {
   const { executionScope, office, roots, defaultRoot, relations } = values;
   if (executionScope) {
-    const { worldId, scope, businessId } = executionScope;
+    const { worldId, scope } = executionScope;
+    const scopeId = executionScope.scope === 'node' ? executionScope.scopeId : undefined;
     if (worldId !== tx.world.worldId || (subject.kind === 'world' && scope !== 'world') ||
-        (scope === 'world' ? businessId !== undefined : !businessId)) return 'executionScope';
-    if (businessId !== undefined && !(subject.kind === 'node' && subject.id === businessId) &&
-        !tx.readRow(organizationRef({ kind: 'node', id: businessId }))) return 'executionScope.businessId';
+        (scope === 'world' ? 'scopeId' in executionScope && executionScope.scopeId !== undefined : !scopeId)) return 'executionScope';
+    if (scopeId !== undefined && !(subject.kind === 'node' && subject.id === scopeId) &&
+        !tx.readRow(organizationRef({ kind: 'node', id: scopeId }))) return 'executionScope.scopeId';
   }
   if (office && subject.kind !== 'world') return 'office';
   if (roots && subject.kind !== 'node') return 'roots';
@@ -92,11 +94,11 @@ export function organizationValue(tx: OrganizationReader, state: OrganizationObj
     const { roots: _roots, workspace: _workspace, ...node } = prior ?? {};
     return { ...node, organization, world: tx.world, ...(roots && { roots, workspace: roots.preferredRoot }) };
   }
-  const { businessId: _businessId, responsibility: _responsibility, permissionTags: _permissionTags, ...role } = prior ?? {};
+  const { scope: _scope, worldId: _worldId, scopeId: _scopeId, responsibility: _responsibility, permissionTags: _permissionTags, ...role } = prior ?? {};
   return { ...role, address: { ...tx.world, roleId: subject.id }, organization, archived: state.archived,
     displayName, ...(responsibility !== undefined && { responsibility }), ...(permissionTags && { permissionTags }),
-    ...(executionScope && { scope: executionScope.scope }),
-    ...(executionScope?.businessId !== undefined && { businessId: executionScope.businessId }) };
+    ...(executionScope && { scope: executionScope.scope, worldId: executionScope.worldId }),
+    ...(executionScope?.scope === 'node' && { scopeId: executionScope.scopeId }) };
 }
 
 
@@ -114,27 +116,29 @@ export function roleAssignmentRelations(tx: OrganizationReader, role: RoleAddres
   const { groupId, relationId } = selection;
   const roleSubject = { kind: 'role' as const, id: role.roleId };
   const world = { kind: 'world' as const, id: tx.world.worldId };
-  const business = scope.businessId && { kind: 'node' as const, id: scope.businessId };
+  const normalizedScope = readExecutionScope(tx.world.worldId, scope);
+  const scopeNodeId = normalizedScope.scope === 'node' ? normalizedScope.scopeId : undefined;
+  const business = scopeNodeId ? { kind: 'node' as const, id: scopeNodeId } : undefined;
   const subjects = [world, roleSubject, ...(business ? [business] : [])];
   const includeGroups = !!(groupId || relationId) || mode === 'assignment';
   const nodes = groupId ? [groupId] : includeGroups ? tx.roleRelationNodes?.(role.roleId) ?? [] : [];
   for (const id of nodes) {
-    if (id !== scope.businessId) subjects.push({ kind: 'node', id });
+    if (id !== scopeNodeId) subjects.push({ kind: 'node', id });
   }
   const edges = new Map<string, OrganizationRelation>();
   const groups = new Set<string>();
   for (const subject of subjects) {
     const state = organizationObject(tx, subject);
-    if (subject.kind === 'node' && (!state || state.archived || !isDeepStrictEqual(state.values.executionScope, scope))) continue;
+    if (subject.kind === 'node' && (!state || state.archived || !isDeepStrictEqual(state.values.executionScope, normalizedScope))) continue;
     for (const edge of roleRelations(state?.values.relations ?? [], role.roleId)) {
       if (relationId && relationId !== edge.relationId) continue;
       const node = [edge.from, edge.to].find(end => end.kind === 'node') ??
-        (subject.kind === 'node' && subject.id !== scope.businessId ? subject : undefined);
+        (subject.kind === 'node' && subject.id !== scopeNodeId ? subject : undefined);
       if (groupId && node?.id !== groupId) continue;
-      if (node && node.id !== scope.businessId) {
+      if (node && node.id !== scopeNodeId) {
         if (!includeGroups) continue;
         const group = organizationObject(tx, node);
-        if (!group || group.archived || !isDeepStrictEqual(group.values.executionScope, scope)) continue;
+        if (!group || group.archived || !isDeepStrictEqual(group.values.executionScope, normalizedScope)) continue;
         groups.add(node.id);
       }
       edges.set(edge.relationId, edge);

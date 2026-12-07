@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import type { RoleAddress, WorkspaceRef } from '@rawdesk/contracts/base';
+import { readExecutionScope, type ExecutionScope, type MessageAuthor, type RoleAddress, type WorkspaceRef } from '@rawdesk/contracts/base';
+import type { OrganizationObject, OrganizationRevision } from '@rawdesk/contracts/organization';
 import type { SpawnWorkerParams, Worker } from '@rawdesk/contracts/work';
 import { organizationObject, organizationValue, organizationWorker, type OrganizationReader } from './relations.js';
-import { BUILTIN_RAW_ROLE_ID, readInstalledPresets, stablePresetObjectId } from './world-preset.js';
+import { BUILTIN_RAW_ROLE_ID, readInstalledPresets, stablePresetObjectId, toContractProvenance } from './world-preset.js';
 
 function invalid(location: string) {
   return Object.assign(new Error(location), { code: 'INVALID_ARGUMENT', location, retry: 'correctInput' });
@@ -34,29 +35,47 @@ export function canAppointRole(tx: OrganizationReader, role: RoleAddress) {
   return saved?.archived !== true && organizationWorker(tx, role.roleId)?.archived !== true;
 }
 
-export function roleBusiness(tx: OrganizationReader, role: RoleAddress, executionBusiness?: string) {
+export function roleScope(tx: OrganizationReader, role: RoleAddress, inheritedScope?: ExecutionScope): ExecutionScope {
   const seat = roleRow(tx, role);
   if (!seat) throw invalid('target.roleId');
-  const savedScope = (seat.value.organization as { values?: { executionScope?: { businessId?: string } } } | undefined)?.values?.executionScope;
-  const businessId = executionBusiness ?? savedScope?.businessId ?? seat.value.businessId;
-  if (typeof businessId !== 'string') throw invalid('organization.business');
-  return businessId;
+  const savedScope = (seat.value.organization as { values?: { executionScope?: Partial<ExecutionScope> } } | undefined)?.values?.executionScope;
+  const appointed = savedScope && (savedScope.scope === 'world' || savedScope.scope === 'node')
+    ? readExecutionScope(tx.world.worldId, savedScope)
+    : seat.value.scope === 'world' || seat.value.scope === 'node'
+      ? readExecutionScope(tx.world.worldId, seat.value as Partial<ExecutionScope>)
+      : undefined;
+  if (inheritedScope) {
+    if (inheritedScope.worldId !== tx.world.worldId) throw invalid('organization.scope');
+    const normalized = readExecutionScope(tx.world.worldId, inheritedScope);
+    if (normalized.scope === 'node' || !appointed) return normalized;
+  }
+  if (appointed) return appointed;
+  throw invalid('organization.scope');
 }
 
-export function businessWorkspace(tx: OrganizationReader, businessId: string): WorkspaceRef {
-  const preferred = organizationObject(tx, { kind: 'node', id: businessId })?.values.roots?.preferredRoot;
-  if (!preferred) throw invalid('organization.business');
+export function nodeWorkspace(tx: OrganizationReader, scopeId: string): WorkspaceRef {
+  const preferred = organizationObject(tx, { kind: 'node', id: scopeId })?.values.roots?.preferredRoot;
+  if (!preferred) throw invalid('organization.node');
   return preferred;
 }
 
-function resolveTemplateRoleId(tx: OrganizationReader, presetRoleKey: string, businessId: string): string | undefined {
+export function scopeWorkspace(tx: OrganizationReader, scope: ExecutionScope): WorkspaceRef {
+  if (scope.scope === 'node') return nodeWorkspace(tx, scope.scopeId);
+  const workspace = organizationObject(tx, { kind: 'world', id: scope.worldId })?.values.office;
+  if (!workspace) throw invalid('organization.world');
+  return workspace;
+}
+
+function resolveTemplateRoleId(tx: OrganizationReader, presetRoleKey: string, scope: ExecutionScope): string | undefined {
   if (!presetRoleKey || presetRoleKey === BUILTIN_RAW_ROLE_ID) return undefined;
   const direct = tx.readRow({ domain: 'organization.role', id: presetRoleKey });
   if (direct) return direct.value.builtin === true ? undefined : presetRoleKey;
   const installed = readInstalledPresets(tx);
-  const businessPresetId = tx.readRow({ domain: 'organization.business', id: businessId })?.value.presetId;
-  const ordered = typeof businessPresetId === 'string'
-    ? [...installed].sort((a, b) => Number(b.presetId === businessPresetId) - Number(a.presetId === businessPresetId))
+  const nodePresetId = scope.scope === 'node'
+    ? tx.readRow({ domain: 'organization.business', id: scope.scopeId })?.value.presetId
+    : undefined;
+  const ordered = typeof nodePresetId === 'string'
+    ? [...installed].sort((a, b) => Number(b.presetId === nodePresetId) - Number(a.presetId === nodePresetId))
     : installed;
   for (const entry of ordered) {
     if (!entry.manifest.roles.some(role => role.key === presetRoleKey)) continue;
@@ -67,28 +86,34 @@ function resolveTemplateRoleId(tx: OrganizationReader, presetRoleKey: string, bu
   return undefined;
 }
 
-export function spawnWorker(tx: OrganizationReader, parent: RoleAddress, params: SpawnWorkerParams, businessId: string) {
-  if (!canAppointRole(tx, parent)) throw invalid('target.roleId');
-  const templateId = resolveTemplateRoleId(tx, params.presetRoleKey, businessId);
+export function spawnWorker(
+  tx: OrganizationReader,
+  initiatorRole: RoleAddress,
+  params: SpawnWorkerParams,
+  scope: ExecutionScope,
+  origin?: { commandId?: string; author?: MessageAuthor },
+) {
+  if (!canAppointRole(tx, initiatorRole)) throw invalid('target.roleId');
+  const normalizedScope = readExecutionScope(tx.world.worldId, scope);
+  if (normalizedScope.worldId !== tx.world.worldId) throw invalid('organization.scope');
+  const templateId = resolveTemplateRoleId(tx, params.presetRoleKey, normalizedScope);
   const template = templateId ? organizationObject(tx, { kind: 'role', id: templateId }) : undefined;
   if (!templateId || !template || !canAppointRole(tx, { ...tx.world, roleId: templateId })) {
     throw invalid('params.presetRoleKey');
   }
   const templateRow = roleRow(tx, { ...tx.world, roleId: templateId })!;
   const role: RoleAddress = { ...tx.world, roleId: randomUUID() };
-  const result: Worker = { role, parent, businessId, presetRoleKey: params.presetRoleKey, archived: false, version: 1 };
-  const { defaultRoot: _defaultRoot, relations: _relations, ...values } = template.values;
-  const workerValue = organizationValue(tx, {
-    subject: { kind: 'role', id: role.roleId },
-    version: 1,
+  const commandId = origin?.commandId ?? role.roleId;
+  const result: Worker = {
+    role,
+    initiatorRole,
+    commandId,
+    ...normalizedScope,
+    presetRoleKey: params.presetRoleKey,
     archived: false,
-    values: {
-      ...values,
-      displayName: params.displayName,
-      executionScope: { scope: 'business', worldId: tx.world.worldId, businessId },
-    },
-    ...(template.settings && { settings: template.settings, settingsVersion: 1 }),
-  });
+    version: 1,
+  };
+  const { defaultRoot: _defaultRoot, relations: _relations, ...values } = template.values;
   const provenance: Record<string, unknown> = templateRow.value.origin === 'preset'
     ? {
         origin: 'preset',
@@ -99,9 +124,69 @@ export function spawnWorker(tx: OrganizationReader, parent: RoleAddress, params:
     : templateRow.value.origin === 'custom' && templateRow.value.source
       ? { origin: 'custom', source: templateRow.value.source }
       : {};
+  const customSource = provenance.source as { presetId?: unknown; presetVersion?: unknown } | undefined;
+  const contractProvenance = provenance.origin === 'preset' &&
+    typeof provenance.presetId === 'string' &&
+    typeof provenance.presetVersion === 'number' &&
+    typeof provenance.key === 'string'
+    ? toContractProvenance({
+        kind: 'role',
+        roleId: role.roleId,
+        origin: 'preset',
+        presetId: provenance.presetId,
+        presetVersion: provenance.presetVersion,
+        roleKey: provenance.key,
+      })
+    : provenance.origin === 'custom' &&
+      customSource &&
+      typeof customSource.presetId === 'string' &&
+      typeof customSource.presetVersion === 'number'
+      ? toContractProvenance({
+          kind: 'role',
+          roleId: role.roleId,
+          origin: 'custom',
+          presetId: customSource.presetId,
+          presetVersion: customSource.presetVersion,
+        })
+      : undefined;
+  const roleState: OrganizationObject = {
+    subject: { kind: 'role', id: role.roleId },
+    version: 1,
+    archived: false,
+    values: {
+      ...values,
+      displayName: params.displayName,
+      executionScope: normalizedScope,
+    },
+    ...(template.settings && { settings: template.settings, settingsVersion: 1 }),
+    ...(contractProvenance && { provenance: contractProvenance }),
+  };
+  const workerValue = organizationValue(tx, {
+    subject: roleState.subject,
+    version: 1,
+    archived: false,
+    values: roleState.values,
+    ...(template.settings && { settings: template.settings, settingsVersion: 1 }),
+  });
+  const author: MessageAuthor = origin?.author ?? {
+    ...initiatorRole,
+    kind: 'role',
+    subjectId: initiatorRole.roleId,
+  };
+  const revision: OrganizationRevision = {
+    state: roleState,
+    summary: {
+      subject: roleState.subject,
+      version: 1,
+      author,
+      itemId: JSON.stringify(['organization.spawnWorker', commandId]),
+      changedFields: [],
+    },
+  };
   const rows = [
     initial('organization.role', role.roleId, { ...workerValue, ...provenance }),
     initial('organization.worker', role.roleId, result),
+    initial('organization.revision', JSON.stringify(['role', role.roleId, 1]), revision),
   ];
   return { result, changes: { rows } };
 }

@@ -25,7 +25,7 @@ function invalid(location: string) {
 export function readAssignment(tx: Reader, id: string) {
   const row = tx.readRow(assignmentRef(id));
   if (!row) throw invalid('params.assignmentId');
-  return { assignment: row.value as Assignment<'wire'>, version: row.version };
+  return { assignment: row.value as Assignment, version: row.version };
 }
 
 export function readClaim(tx: Reader, assignmentId: string) {
@@ -40,7 +40,7 @@ export function assignee(state: AssignmentState | undefined, firstClaim: Assignm
   return state ? state.assignee : firstClaim?.claimant.role;
 }
 
-function advance<T extends Assignment<'wire'>>(assignment: T, expectedVersion: number) {
+function advance<T extends Assignment>(assignment: T, expectedVersion: number) {
   return { ref: assignmentRef(assignment.assignmentId), expectedVersion, next: { version: expectedVersion + 1, value: assignment } };
 }
 
@@ -48,16 +48,16 @@ function stateChange(state: AssignmentState, expectedVersion: number) {
   return { ref: stateRef(state.assignmentId), expectedVersion, next: { version: state.version, value: state } };
 }
 
-export function dispatch(role: RoleAddress, businessId: string, commandId: string, params: DispatchParams) {
-  return dispatchOwned(role, { businessId }, commandId, params);
+export function dispatch(role: RoleAddress, scopeId: string, commandId: string, params: DispatchParams) {
+  return dispatchOwned(role, { scope: 'node', worldId: role.worldId, scopeId }, commandId, params);
 }
 
-export function dispatchOwned<T extends ExecutionScope | { businessId: string }>(role: RoleAddress, owner: T,
-  commandId: string, params: DispatchParams<'wire'>) {
+export function dispatchOwned<T extends ExecutionScope>(role: RoleAddress, owner: T,
+  commandId: string, params: DispatchParams) {
   const { messageId, conversationId, offeredTo, workspace } = params;
   const assignmentId = randomUUID();
   const result = { ...owner, ...(params.groupId && { groupId: params.groupId }), ...(params.relationId && { relationId: params.relationId }), assignmentId, dispatchCommandId: commandId, workspace,
-    origin: { role, conversationId, messageId }, ...(offeredTo && { offeredTo }) } satisfies Assignment<'wire'>;
+    origin: { role, conversationId, messageId }, ...(offeredTo && { offeredTo }) } satisfies Assignment;
   return { result, changes: { rows: [advance(result, 0)], events: [{
     kind: 'assignments.dispatched', eventId: assignmentId, target: role, commandId,
     ...(params.causeId && { causeId: params.causeId }), data: { assignmentId, messageId },
@@ -95,7 +95,7 @@ export function recordAction(tx: Reader, action: Pick<AssignmentAction, 'actionI
   ] } };
 }
 
-export function deliver(assignment: Assignment<'wire'>, claim: AssignmentClaim | undefined, sender: AssignmentParticipant,
+export function deliver(assignment: Assignment, claim: AssignmentClaim | undefined, sender: AssignmentParticipant,
   initiator: MessageAuthor, commandId: string, expectedVersion: number, params: DeliverParams & { stateVersion?: number },
   artifacts: readonly ArtifactVersion[], state?: AssignmentState) {
   if (params.stateVersion !== undefined && params.stateVersion !== state?.version) throw conflict('params.stateVersion');
@@ -114,7 +114,7 @@ export function deliver(assignment: Assignment<'wire'>, claim: AssignmentClaim |
       causeId: assignmentId, data: { deliveryId: result.deliveryId, assignmentId, messageId: mail.messageId } }] } };
 }
 
-export function returnForRework(assignment: Assignment<'wire'>, role: RoleAddress, origin: RoleAddress,
+export function returnForRework(assignment: Assignment, role: RoleAddress, origin: RoleAddress,
   expectedVersion: number, messageId: string) {
   if (!isDeepStrictEqual(origin, assignment.origin.role)) throw conflict('assignment.origin.role');
   const result: MailboxRef = { role, conversationId: assignment.origin.conversationId, messageId };

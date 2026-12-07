@@ -3,7 +3,6 @@ import { basename, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { InputData, JSONSchemaInput, JSONSchemaStore, quicktype } from 'quicktype-core';
-import ts from 'typescript';
 
 const contracts = fileURLToPath(new URL('../packages/contracts/', import.meta.url));
 const schemaDir = join(contracts, 'schema');
@@ -119,63 +118,9 @@ function renderUnion(name, refs, lang) {
   return `#[derive(Debug, Clone, Serialize, Deserialize)]\n#[serde(untagged)]\npub enum ${name} {\n${members.join('\n')}\n}\n`;
 }
 
-// These fields were required on the business-only protocol. Its consumers keep
-// that projection by default. <'wire'> includes the new world-scoped records.
-const legacyFields = {
-  RoundBinding: 'businessId', ReadBudgetParams: 'businessId', BudgetSnapshot: 'business',
-  Worker: 'businessId', Assignment: 'businessId', SessionToken: 'businessId',
-  OriginalRecord: 'businessId', InboxItem: 'businessId', ActionBinding: 'businessId',
-  SendMessageParams: 'workspace', Message: 'workspace',
-};
-const projection = 'View extends "legacy" | "wire" = "legacy"';
-
-function projectTypes(source) {
-  const file = ts.createSourceFile('types.ts', source, ts.ScriptTarget.Latest, true);
-  const records = file.statements.filter(ts.isTypeAliasDeclaration).map(node => {
-    const name = node.name.text;
-    const field = ts.isTypeLiteralNode(node.type) && node.type.members.find(member =>
-      member.questionToken && member.name?.getText(file) === legacyFields[name]);
-    const scope = ts.isTypeLiteralNode(node.type) && node.type.members.some(member =>
-      member.questionToken && member.name?.getText(file) === 'scope' && member.type.getText(file) === 'ScopeKind');
-    const refs = [];
-    function visit(child) {
-      if (ts.isTypeReferenceNode(child)) refs.push(child.typeName);
-      ts.forEachChild(child, visit);
-    }
-    visit(node.type);
-    return { node, name, field, scope, refs };
-  });
-  const projected = new Set(records.filter(record => record.field || record.scope).map(record => record.name));
-  // Containers such as RoundPermit and WorkerView must carry the same view as their fields.
-  let previousSize;
-  do {
-    previousSize = projected.size;
-    for (const { name, refs } of records) {
-      if (refs.some(ref => projected.has(ref.getText(file)))) projected.add(name);
-    }
-  } while (previousSize !== projected.size);
-  const edits = [];
-  for (const { node, name, field, scope, refs } of records) {
-    if (!projected.has(name)) continue;
-    edits.push([node.name.end, '<' + projection + '>']);
-    for (const ref of refs) {
-      if (projected.has(ref.getText(file))) edits.push([ref.end, '<View>']);
-    }
-    if (field || scope) {
-      const fields = [];
-      if (field) fields.push(field.name.getText(file) + ': ' + field.type.getText(file));
-      if (scope) fields.push('scope?: "business"');
-      edits.push([node.type.end, ' & (View extends "legacy" ? { ' + fields.join('; ') + ' } : {})']);
-    }
-  }
-  for (const [at, value] of edits.sort(([a], [b]) => b - a)) source = source.slice(0, at) + value + source.slice(at);
-  return { source, projected };
-}
-
-function renderOperations(schema, filename, header, projected) {
+function renderOperations(schema, filename, header) {
   const catalog = {};
   const typeRows = [];
-  let usesProjection = false;
   function typeName(ref) {
     const [file, pointer] = ref.split('#');
     const type = pointer.split('/').at(-1);
@@ -184,16 +129,7 @@ function renderOperations(schema, filename, header, projected) {
         Object.keys(schema.definitions[type].properties ?? {}).length === 0) {
       return 'Record<string, never>';
     }
-    // Preserve the original caller's result/parameter types. The wire view
-    // additionally carries reports registered before an action exists.
-    const legacy = !file && schema.definitions[type]['x-legacy'];
-    if (legacy) {
-      usesProjection = true;
-      return `View extends "legacy" ? import("./types.js").${legacy} : import("./types.js").${type}`;
-    }
-    const localProjection = !file && projected.has(type);
-    if (localProjection) usesProjection = true;
-    return 'import(' + JSON.stringify(module) + ').' + type + (localProjection ? '<View>' : '');
+    return 'import(' + JSON.stringify(module) + ').' + type;
   }
   for (const branch of operationBranches(schema)) {
     const { method, params, target } = branch.properties;
@@ -227,7 +163,7 @@ function renderOperations(schema, filename, header, projected) {
     'export const schemaFile = ' + JSON.stringify('@rawdesk/contracts/schema/' + filename) + ';',
     'export const operations = ' + JSON.stringify(catalog, null, 2) + ' as const;',
     '',
-    'export interface OperationTypes' + (usesProjection ? '<' + projection + '>' : '') + ' {',
+    'export interface OperationTypes {',
     ...typeRows,
     '}',
     '',
@@ -303,7 +239,6 @@ for (const filename of group === undefined ? available : [group + '.json']) {
   const header = 'Generated from packages/contracts/schema/' + filename +
     ' by scripts/gen-contracts.mjs. Do not edit.';
   if (!check) await mkdir(output, { recursive: true });
-  let projected;
   for (const [lang, file, rendererOptions] of [
     ['typescript', 'types.ts', { 'just-types': 'true', 'prefer-types': 'true', 'explicit-unions': 'true' }],
     ['rust', 'types.rs', { 'skip-serializing-none': 'true' }],
@@ -318,11 +253,10 @@ for (const filename of group === undefined ? available : [group + '.json']) {
     });
     const runtime = name === 'round' && lang === 'typescript' ? roundUsage : '';
     const unionTypes = [...unions].map(([type, refs]) => '\n' + renderUnion(type, refs, lang)).join('');
-    let source = lines.join('\n').trimEnd() + '\n';
-    if (lang === 'typescript') ({ source, projected } = projectTypes(source));
+    const source = lines.join('\n').trimEnd() + '\n';
     await emit(join(output, file), source + unionTypes + runtime);
   }
-  await emit(join(output, 'operations.ts'), renderOperations(schema, filename, header, projected));
+  await emit(join(output, 'operations.ts'), renderOperations(schema, filename, header));
   await emit(join(output, 'validate.ts'), renderValidation(schema, filename, files, header));
   await emit(join(output, 'schemas.ts'), renderSchemas(files, header));
 }

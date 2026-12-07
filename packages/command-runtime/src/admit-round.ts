@@ -10,6 +10,7 @@ import { localPrices } from '@rawdesk/budget/prices';
 import { correct, priceUsage, recordMeter, settle, type BudgetMeter, type PriceLookup } from '@rawdesk/budget/settle';
 import { readRegisteredAccount } from '@rawdesk/occupancy/accounts';
 import { bind, checkHolder, finishAttempt, releaseUnsentAttempt, start } from '@rawdesk/occupancy/attempt';
+import { readInstalledPresets, readNodeScopeCapabilities } from '@rawdesk/organization/world-preset';
 import { budgetAlert } from '@rawdesk/owner-inbox/budget-alert';
 import { record } from '@rawdesk/owner-inbox/item';
 import type { DomainChanges, TransactionReader } from './ports.js';
@@ -51,12 +52,18 @@ export function createBudgetPort(readState: ReadBudgetAccountState = committedAc
           ...(quote.pricingVersion && { pricingVersion: quote.pricingVersion }),
           ...(quote.pricedModel && { pricedModel: quote.pricedModel }) };
       }
+      const installed = estimate.nodeBudget === undefined && binding.scope === 'node'
+        ? readInstalledPresets(tx) : [];
+      if (installed.length > 0 && binding.scope === 'node') {
+        const caps = typeof binding.scopeId === 'string' ? readNodeScopeCapabilities(tx, binding.scopeId) : undefined;
+        estimate = { ...estimate, nodeBudget: caps?.canCarryBudget ?? false };
+      }
       const vendor = registration?.driverId ?? table?.vendor;
       const decision = reserve(tx, estimate, { ...(vendor && { vendor }), ...(registration && { authMode: registration.authMode }),
         ...(status && { status }) });
       return { ...decision, changes: withBudgetAlerts(tx, decision.changes) };
     },
-    consumePermit(tx: TransactionReader, permit: RoundPermit<'wire'>) {
+    consumePermit(tx: TransactionReader, permit: RoundPermit) {
       checkHolder(tx, permit.binding);
       return consumePermit(tx, permit);
     },
@@ -100,7 +107,7 @@ export function settleRound(tx: TransactionReader, budget: BudgetPort, consumpti
 
 // Ingest supplies the original open from the committed send intent, and a report
 // from the authenticated driver. A reportAck is sent by ingest only after commit.
-export function rejectRound(tx: TransactionReader, open: Pick<OpenRoundV2<'wire'>, 'header' | 'permit'>, report: OpenRoundRejected) {
+export function rejectRound(tx: TransactionReader, open: Pick<OpenRoundV2, 'header' | 'permit'>, report: OpenRoundRejected) {
   const { header, permit } = open;
   const role = permit.binding.round.role;
   if (report.kind !== 'driver.openRejected' || report.header.requestId !== header.requestId ||

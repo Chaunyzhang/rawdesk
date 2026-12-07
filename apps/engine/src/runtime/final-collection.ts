@@ -19,7 +19,7 @@ import type { FinalReaders } from './final-reader.js';
 import { type Start, configurationBytes } from './writer-config.js';
 import { collectRoundNotice, type DraftSink, type RoundNotice } from './round-updates.js';
 
-function indexMail(tx: WriteTransaction, mail: Message<'wire'>) {
+function indexMail(tx: WriteTransaction, mail: Message) {
   const key = { domain: 'execution.mailCommand', id: mail.commandId };
   const prior = tx.readRow(key)?.value.messageIds as string[] | undefined;
   put(tx, key, { messageIds: [...prior ?? [], mail.messageId] });
@@ -70,23 +70,22 @@ export function startCollection({ finalReader, closeFinalReaders }: FinalReaders
             version: String(next.value.presetVersion), ...(ref.domain === 'organization.role' && { roleKey: String(next.value.key) }) });
         }
         if (ref.domain === 'conversations.message') {
-          const mail = next.value as Message<'wire'>;
+          const mail = next.value as Message;
           const approval = mail.causeKind === 'action' && mail.causeId && !mail.recipients.length
-            ? tx.readRow({ domain: 'approvals.action', id: mail.causeId })?.value as ManagedAction<'wire'> | undefined : undefined;
+            ? tx.readRow({ domain: 'approvals.action', id: mail.causeId })?.value as ManagedAction | undefined : undefined;
           const original = approval?.binding.mailbox.conversationId === mail.conversationId ? approval.binding.originalAction : undefined;
           const localRecipient = mail.recipients.find(role => sameWorld(role, world));
           const role = original?.round.role ?? (mail.sender.kind === 'role' && sameWorld(mail.sender, world)
             ? { ...world, roleId: mail.sender.subjectId } : localRecipient);
           if (role) {
             const session = (caller as ReturnType<typeof sessionCaller>).session;
-            const scope = workScope(tx, mail.scope || mail.businessId ? mail : session ?? {}, localRecipient ?? role);
-            const owner = !mail.scope && scope.scope === 'business' ? { businessId: scope.businessId } : scope;
+            const scope = workScope(tx, mail.scope ? mail : session ?? {}, localRecipient ?? role);
             const attemptId = session && tx.readRow({ domain: 'occupancy.current', id: session.role.roleId })?.value.attemptId;
-            const attempt = typeof attemptId === 'string' && tx.readRow(attemptRef(attemptId))?.value as RoundAttempt<'wire'> | undefined;
+            const attempt = typeof attemptId === 'string' && tx.readRow(attemptRef(attemptId))?.value as RoundAttempt | undefined;
             const own = attempt && !attempt.terminalSourceId && isDeepStrictEqual(attempt.tree, session.tree) &&
               isDeepStrictEqual(attempt.binding.round.role, role);
             const context = { domain: 'execution.mailContext', id: ref.id };
-            if (!tx.readRow(context)) put(tx, context, { occurredAtMs: Date.now(), ...owner, role,
+            if (!tx.readRow(context)) put(tx, context, { occurredAtMs: Date.now(), ...scope, role,
               ...(original ? { round: original.round, settingsVersion: original.settingsVersion } : own && { round: attempt.binding.round, settingsVersion: attempt.binding.settingsVersion }) });
           } else {
             const skipped = { domain: 'execution.mailSkipped', id: ref.id };

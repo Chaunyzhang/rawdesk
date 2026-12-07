@@ -19,7 +19,7 @@ type FactRows = { 'conversations.revealDelivery': RevealDelivery; 'assignments.d
 export interface WaitServices {
   // Reads use the active world writer connection, including changes made in this transaction.
   readMailbox(viewer: ConversationViewer, lookup: { role: RoleAddress; conversationId?: string; afterSequence: number }):
-    ConversationSnapshot<'wire'>;
+    ConversationSnapshot;
   readRows<K extends keyof FactRows>(domain: K): Iterable<{ value: FactRows[K]; commitSequence: number }>;
   canReadMailSource(viewer: ConversationViewer, source: RecordSourceRef): boolean;
   now?: () => number;
@@ -68,7 +68,7 @@ function readFacts(tx: TransactionReader, services: WaitServices, role: RoleAddr
       continue;
     }
     if (mail.causeKind === 'assignment' && causeId) {
-      const assignment = tx.readRow({ domain: 'assignments.assignment', id: causeId })?.value as Assignment<'wire'> | undefined;
+      const assignment = tx.readRow({ domain: 'assignments.assignment', id: causeId })?.value as Assignment | undefined;
       if (assignment?.origin.messageId === messageId) continue;
     }
     facts.push({ sequence, sources: causeId ? [authorId, causeId] : [authorId],
@@ -77,7 +77,7 @@ function readFacts(tx: TransactionReader, services: WaitServices, role: RoleAddr
   for (const { value: todo, commitSequence: sequence } of services.readRows('assignments.todo')) {
     const { assignmentId, todoId, status } = todo;
     if (conversationId !== undefined) {
-      const assignment = tx.readRow({ domain: 'assignments.assignment', id: assignmentId })?.value as Assignment<'wire'> | undefined;
+      const assignment = tx.readRow({ domain: 'assignments.assignment', id: assignmentId })?.value as Assignment | undefined;
       if ((todo.source?.conversationId ?? assignment?.origin.conversationId) !== conversationId) continue;
     }
     if (todo.source && !services.canReadMailSource(viewer, { holder: tx.world, sourceId: todo.source.messageId })) continue;
@@ -121,7 +121,7 @@ export function waitHandlers(services: WaitServices) {
 
       const { current, attempt } = occupancyOf(tx, role);
       const round = attempt?.binding.round;
-      const session = (caller as AuthenticatedCaller & { session?: SessionToken<'wire'> }).session;
+      const session = (caller as AuthenticatedCaller & { session?: SessionToken }).session;
       const active = attempt?.state === 'inRound' || attempt?.state === 'waitingOwner' ||
         (attempt?.state === 'starting' && attempt.tree !== undefined);
       if (!round || !isDeepStrictEqual(round.role, role) || round.occupancyGeneration !== current?.occupancyGeneration ||
@@ -185,6 +185,6 @@ export function readyWaitOccurrence(tx: RowReader, occurrenceId: string, safeBou
   const wait = readWait(tx, occurrence.waitId);
   if (wait?.occurrenceId !== occurrenceId) return;
   const round = wait.round;
-  const attempt = tx.readRow({ domain: 'occupancy.attempt', id: round.attemptId })?.value as RoundAttempt<'wire'> | undefined;
+  const attempt = tx.readRow({ domain: 'occupancy.attempt', id: round.attemptId })?.value as RoundAttempt | undefined;
   if (attempt?.terminalSourceId && isDeepStrictEqual(attempt.binding.round, round) && safeBoundary(round)) return occurrence;
 }

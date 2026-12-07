@@ -10,7 +10,7 @@ it('opens the authorized original by the chat source and its exact holder', () =
   const target = { ...holder, worldId: 'studio' };
   const source = { holder, sourceId: 'mail-1' };
   const record = originalRecord({ ...source, role: { ...target, roleId: 'worker' }, kind: 'message',
-    author: { ...target, kind: 'owner', subjectId: 'owner' }, body: '原话。', businessId: 'biz',
+    author: { ...target, kind: 'owner', subjectId: 'owner' }, body: '原话。', scope: 'node', worldId: target.worldId, scopeId: 'biz',
     occurredAtMs: 1, commandId: 'send-1', conversationId: 'owner/worker' });
   const request = { protocolMajor: 1, method: 'memory.graph' as const, target, commandId: 'read' };
   const valid = getValidator();

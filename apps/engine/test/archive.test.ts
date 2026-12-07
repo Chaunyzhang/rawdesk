@@ -24,7 +24,7 @@ function record(sequence: number, text: string) {
   return Buffer.concat([prefix, bytes]);
 }
 
-it.each([{ businessId: 'b' }, { scope: 'world', worldId: 'c' }] as const)(
+it.each([{ scope: 'node', worldId: 'c', scopeId: 'b' }, { scope: 'world', worldId: 'c' }] as const)(
   'archives retained records across a gap and retries durable ACKs for %j', async owner => {
   const temp = mkdtempSync(join(tmpdir(), 'archive-gap-'));
   const instance = { deviceId: 'd', instanceId: 'i' };
@@ -79,12 +79,13 @@ it.each([{ businessId: 'b' }, { scope: 'world', worldId: 'c' }] as const)(
     expect(await archive()).toEqual({ through: 1, gaps: [{ first: 2, last: 2 }] });
     const rows = (domain: string) => db.prepare('SELECT value_json, version FROM current_rows WHERE domain=? ORDER BY id')
       .all(domain).map(row => ({ value: JSON.parse(String(row.value_json)), version: row.version }));
-    const directory = 'worldId' in owner ? 'world-' + createHash('sha256').update(owner.worldId).digest('hex') :
-      createHash('sha256').update(owner.businessId).digest('hex');
+    const directory = owner.scope === 'world' ? 'world-' + createHash('sha256').update(owner.worldId).digest('hex') :
+      createHash('sha256').update(owner.scopeId).digest('hex');
     for (const { value } of rows('artifacts.rawSegment')) {
       expect(value).toMatchObject(owner);
       expect(value.file).toBe(join(directory, value.sha256 + '.zst'));
-      if ('worldId' in owner) expect(value).not.toHaveProperty('businessId');
+      if (owner.scope === 'world') expect(value).not.toHaveProperty('scopeId');
+      expect(value).not.toHaveProperty('businessId');
     }
     expect(rows('artifacts.rawSegment').map(({ value }) => zstdDecompressSync(readFileSync(join(root, value.file)))))
       .toEqual([first, last]);

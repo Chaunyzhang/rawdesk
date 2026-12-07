@@ -21,11 +21,11 @@ it('reads legacy inbox rows and timestamps changes even when written in the old 
     db = openWorldDatabase({ path, world, testSkipFullfsync: true });
     expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(worldSchemaVersion);
 
-    const untimed: InboxItem<'wire'> = { itemId: 'new', kind: 'runtime.failed', sourceId: 'new',
-      body: '历史变更', businessId: 'print', visibility: 'business', status: 'open', sourceRole, conversationId: 'owner/ceo' };
-    const dated: InboxItem<'wire'> = { ...untimed, itemId: 'dated', sourceId: 'dated',
+    const untimed: InboxItem = { itemId: 'new', kind: 'runtime.failed', sourceId: 'new',
+      body: '历史变更', scope: 'node', worldId: world.worldId, scopeId: 'print', visibility: 'node', status: 'open', sourceRole, conversationId: 'owner/ceo' };
+    const dated: InboxItem = { ...untimed, itemId: 'dated', sourceId: 'dated',
       createdAtMs: 1_700_000_000_000, updatedAtMs: 1_700_000_000_100 };
-    function put(item: InboxItem<'wire'>, sequence: number) {
+    function put(item: InboxItem, sequence: number) {
       db!.prepare(`INSERT INTO current_rows(domain, id, version, value_json, commit_sequence)
         VALUES ('owner-inbox.item', ?, 1, ?, ?)
         ON CONFLICT(domain, id) DO UPDATE SET value_json=excluded.value_json, version=version+1, commit_sequence=excluded.commit_sequence`)

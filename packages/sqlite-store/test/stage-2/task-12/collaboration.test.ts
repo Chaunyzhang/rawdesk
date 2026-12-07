@@ -54,7 +54,7 @@ function mail(tx: TransactionReader, command: CommandEnvelope<'conversation.send
 
 const assignment = {
   assignmentId: 'order', origin: { role: editor, conversationId: 'order-chat', messageId: 'offer' },
-  businessId: 'books', dispatchCommandId: 'dispatch', workspace
+  scope: 'node', worldId: world.worldId, scopeId: 'books', dispatchCommandId: 'dispatch', workspace
 };
 const claim = { assignmentId: 'order', commandId: 'claim', claimVersion: 2, claimant: { role: artist, occupancyGeneration: 1 } };
 function seedClaim(db: DatabaseSync) {
@@ -90,8 +90,8 @@ it('retains claim, chat and inbox evidence, and archives membership snapshots on
     expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(worldSchemaVersion);
     seedClaim(db);
     const item = {
-      itemId: 'question', kind: 'question', sourceId: 'ask', sourceRole: editor, visibility: 'business',
-      businessId: 'books', conversationId: 'owner/editor', status: 'open', body: 'Which proof?'
+      itemId: 'question', kind: 'question', sourceId: 'ask', sourceRole: editor, visibility: 'node',
+      scope: 'node', worldId: world.worldId, scopeId: 'books', conversationId: 'owner/editor', status: 'open', body: 'Which proof?'
     };
     store(db, change('owner-inbox.item', item.itemId, item));
     const send = (id: string, conversationId: string, recipients: RoleAddress[]) => {
@@ -388,7 +388,7 @@ it('advances one source cursor with its uniquely receipted events and outbox, in
   try {
     const registration: SourceRegistration = {
       source: {
-        sourceId: 'orders', scope: { scope: 'business', worldId: 'studio', businessId: 'books' },
+        sourceId: 'orders', scope: { scope: 'node', worldId: 'studio', scopeId: 'books' },
         workspace, executable: '/read-orders', argv: [], credentialRefs: []
       }, role: editor, active: true, version: 1, cursor: null
     };

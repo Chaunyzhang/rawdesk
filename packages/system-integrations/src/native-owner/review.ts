@@ -57,8 +57,9 @@ export function reviewOperation(config: string, controlId: string, raw: string, 
     const action = JSON.parse(binding);
     if (action.actionId !== params.actionId || !world || action.mailbox?.role?.worldId !== challenge.world.worldId ||
         action.originalAction?.round?.role?.worldId !== challenge.world.worldId ||
-        (action.scope === undefined) !== (action.worldId === undefined) ||
-        (action.worldId !== undefined && action.worldId !== challenge.world.worldId))
+        (action.scope !== 'world' && action.scope !== 'node') ||
+        action.worldId !== challenge.world.worldId ||
+        (action.scope === 'world' ? 'scopeId' in action : typeof action.scopeId !== 'string' || !action.scopeId.length))
       reject('OWNER_DIGEST_MISMATCH');
     effect = JSON.stringify(action.operation) + '\n' + JSON.stringify(action.target);
     if (operation === 'approvals.reject') effect += '\n驳回原因 ' + JSON.stringify(params.reason);

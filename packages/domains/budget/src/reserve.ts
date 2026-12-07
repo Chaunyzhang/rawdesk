@@ -11,22 +11,23 @@ import {
 } from './limits.js';
 
 export type ReservationInput = {
-  intentId: string; binding: RoundBinding<'wire'>; currency: string; estimatedMicros: number;
+  intentId: string; binding: RoundBinding; currency: string; estimatedMicros: number;
   windows: WindowReservation[]; basis: UsageBasis; pricingVersion?: string; tokens?: TokenUsage; pricedModel?: string;
-  estimatedCredits?: { currency: string; amount: number };
+  estimatedCredits?: { currency: string; amount: number }; nodeBudget?: boolean;
 };
 
 export type CreditBalance = { currency: string; balanceMicros: number; basis: UsageBasis };
 export type AccountBudgetState = AccountState & { ordinaryUsageAllowed?: boolean | null; credits?: CreditBalance };
 export type AdmissionAccount = { vendor?: string; authMode?: AuthMode; status?: AccountBudgetState };
 type ReservedWindow = WindowReservation & { remainingBps?: number; observed?: boolean; cycle: number };
-export type StoredReservation = Omit<BudgetReservation<'wire'>, 'windows'> & {
+export type StoredReservation = Omit<BudgetReservation, 'windows'> & {
   limits: BudgetLimit[];
   windows: ReservedWindow[];
   tokens?: TokenUsage;
   pricedModel?: string;
   vendor?: string;
   accountMoney?: boolean;
+  nodeBudget?: boolean;
   creditsHold?: { scope: LedgerScope; amount: number; baselineObservedAtMs?: number };
   repricedEstimate?: { amount: number; basis: UsageBasis; pricingVersion?: string; pricedModel?: string };
   repricedVersions?: string[];
@@ -43,10 +44,10 @@ export type StoredReservation = Omit<BudgetReservation<'wire'>, 'windows'> & {
   lastTotal?: { sourceId: string; observedAtMs: number; sequence?: number };
 };
 
-export function moneyScopes(binding: RoundBinding<'wire'>, currency: string, accountMoney = false): LedgerScope[] {
+export function moneyScopes(binding: RoundBinding, currency: string, accountMoney = false, carryNodeBudget = true): LedgerScope[] {
   const owner = readExecutionScope(binding.round.role.worldId, binding);
   const world: LedgerScope = { kind: 'world', scopeId: owner.worldId, currency };
-  const scopes: LedgerScope[] = owner.scope === 'business' ? [{ kind: 'business', scopeId: owner.businessId, currency }, world] : [world];
+  const scopes: LedgerScope[] = owner.scope === 'node' && carryNodeBudget ? [{ kind: 'node', scopeId: owner.scopeId, currency }, world] : [world];
   if (accountMoney) scopes.push({ kind: 'accountMoney', scopeId: binding.accountRef, currency });
   return scopes;
 }
@@ -61,14 +62,14 @@ export function settlementEstimate(reservation: StoredReservation) {
   return Math.max(reservation.repricedEstimate?.amount ?? reservation.reservedMicros, reservation.meteredMicros);
 }
 
-export function windowScope(binding: RoundBinding<'wire'>, windowId: string): LedgerScope {
+export function windowScope(binding: RoundBinding, windowId: string): LedgerScope {
   return { kind: 'accountWindow', scopeId: binding.accountRef, windowId };
 }
 
-export function budgetSource(permit: Pick<RoundPermit<'wire'>, 'binding' | 'intentId' | 'consumptionId'>, sourceId: string): BudgetSource {
+export function budgetSource(permit: Pick<RoundPermit, 'binding' | 'intentId' | 'consumptionId'>, sourceId: string): BudgetSource {
   const { binding } = permit;
   const owner = readExecutionScope(binding.round.role.worldId, binding);
-  return { role: binding.round.role, ...(owner.scope === 'business' && !binding.scope ? { businessId: owner.businessId } : owner),
+  return { role: binding.round.role, ...owner,
     intentId: permit.intentId, consumptionId: permit.consumptionId, sourceId };
 }
 
@@ -175,7 +176,7 @@ export function reserve(tx: BudgetReader, input: ReservationInput, account: Admi
   }
   const reservedWindows = accountMoney || useCredits ? [] : windows;
   const commitments = [
-    ...moneyScopes(binding, currency, accountMoney).map(scope => ({ scope, amount: reservedMicros, basis })),
+    ...moneyScopes(binding, currency, accountMoney, input.nodeBudget ?? true).map(scope => ({ scope, amount: reservedMicros, basis })),
     ...reservedWindows.map(w => ({ scope: windowScope(binding, w.windowId), amount: quantity(w.reservedBps),
       basis: estimated(basis, '按本轮预计窗口用量预留') })),
   ].map(entry => {
@@ -198,10 +199,11 @@ export function reserve(tx: BudgetReader, input: ReservationInput, account: Admi
   const limits = commitments.flatMap(({ scope, ledger }) =>
     ledger.value.limit === undefined ? [] : [{ scope, limit: ledger.value.limit }]);
   const ruleRevision = commitments.reduce((latest, { ledger }) => Math.max(latest, ledger.value.limitChangedAt ?? 0), 0);
-  const permit: RoundPermit<'wire'> = { binding: { ...binding, ruleVersion: ruleRevision || binding.ruleVersion },
+  const permit: RoundPermit = { binding: { ...binding, ruleVersion: ruleRevision || binding.ruleVersion },
     consumptionId, intentId, permitId: randomUUID(), reservationId: randomUUID() };
   const reservation: StoredReservation = {
     permit, limits, state: 'reserved', currency, reservedMicros, basis, meteredMicros: 0,
+    ...(input.nodeBudget === false && { nodeBudget: false }),
     windows: reservedWindows.map(w => {
       const cycle = commitments.find(c => c.scope.windowId === w.windowId)?.ledger.value.windowCycle;
       return { ...w, cycle: cycle ?? 0 };
@@ -223,7 +225,7 @@ export function reserve(tx: BudgetReader, input: ReservationInput, account: Admi
   return { admitted: true as const, permit, changes };
 }
 
-export function consumePermit(tx: BudgetReader, permit: RoundPermit<'wire'>): BudgetChanges {
+export function consumePermit(tx: BudgetReader, permit: RoundPermit): BudgetChanges {
   const reservation = tx.readRow({ domain: 'budget.reservation', id: permit.intentId })?.value as StoredReservation | undefined;
   if (reservation?.state !== 'reserved' || !isDeepStrictEqual(permit, reservation.permit) ||
       tx.readRow({ domain: 'budget.permitUse', id: permit.permitId })) throw budgetConflict('budget.permitUse');
@@ -236,7 +238,7 @@ export function consumePermit(tx: BudgetReader, permit: RoundPermit<'wire'>): Bu
 export function releaseReservationHolds(tx: BudgetReader, changes: BudgetChanges, value: StoredReservation, sourceId: string) {
   const { permit } = value;
   const holds: { scope: LedgerScope; amount: number; cycle?: number }[] = [
-    ...moneyScopes(permit.binding, value.currency, value.accountMoney).map(scope => ({ scope, amount: moneyHold(value) })),
+    ...moneyScopes(permit.binding, value.currency, value.accountMoney, value.nodeBudget ?? true).map(scope => ({ scope, amount: moneyHold(value) })),
     ...value.windows.map(w => ({ scope: windowScope(permit.binding, w.windowId), cycle: w.cycle, amount: w.remainingBps ?? w.reservedBps })),
     ...(value.creditsHold ? [value.creditsHold] : [])];
   for (const hold of holds) {
@@ -250,7 +252,7 @@ export function releaseReservationHolds(tx: BudgetReader, changes: BudgetChanges
 
 // Called with the matched original open. The driver's notSent evidence releases the
 // outstanding commitments without creating vendor usage or a zero-cost posting.
-export function releaseUnsent(tx: BudgetReader, permit: RoundPermit<'wire'>, rejection: OpenRoundRejected): BudgetChanges {
+export function releaseUnsent(tx: BudgetReader, permit: RoundPermit, rejection: OpenRoundRejected): BudgetChanges {
   if (rejection.kind !== 'driver.openRejected' || rejection.dispatch !== 'notSent' ||
       rejection.permitId !== permit.permitId || rejection.attemptId !== permit.binding.round.attemptId) {
     throw budgetConflict('budget.openRejected');
@@ -258,7 +260,7 @@ export function releaseUnsent(tx: BudgetReader, permit: RoundPermit<'wire'>, rej
   return releaseUnsentPermit(tx, permit, { rejectedRequestId: rejection.header.requestId, error: rejection.error });
 }
 
-export function releaseUnsentPermit(tx: BudgetReader, permit: RoundPermit<'wire'>,
+export function releaseUnsentPermit(tx: BudgetReader, permit: RoundPermit,
   evidence: { interruptCommandId: string } | { rejectedRequestId: string; error: OpenRoundRejected['error'] }): BudgetChanges {
   const { value, version } = reservationFor(tx, permit.consumptionId);
   if (!isDeepStrictEqual(value.permit, permit)) throw budgetConflict('budget.reservation.permit');

@@ -173,9 +173,11 @@ CREATE UNIQUE INDEX round_posting_source ON current_rows(
 ) WHERE domain = 'budget.posting';
 
 CREATE UNIQUE INDEX round_scope_grant ON current_rows(
-  json_extract(value_json, '$.businessId'), json_extract(value_json, '$.execution.deviceId'),
+  domain,
+  json_extract(value_json, '$.scope'), json_extract(value_json, '$.worldId'),
+  coalesce(json_extract(value_json, '$.scopeId'), ''), json_extract(value_json, '$.execution.deviceId'),
   json_extract(value_json, '$.execution.instanceId'), json_extract(value_json, '$.credentialRef')
-) WHERE domain = 'privacy.grant';
+) WHERE domain IN ('privacy.grant', 'privacy.browserIdentityGrant');
 CREATE UNIQUE INDEX round_decision_challenge ON current_rows(json_extract(value_json, '$.challengeId'))
   WHERE domain = 'owner.decision';
 
@@ -381,22 +383,21 @@ WHEN NEW.domain = 'approvals.approval' AND NOT EXISTS (
         (a.value_json ->> '$.binding.mailbox.role.deviceId', a.value_json ->> '$.binding.mailbox.role.instanceId',
          a.value_json ->> '$.binding.mailbox.role.worldId', a.value_json ->> '$.binding.mailbox.role.roleId')
     AND (i.value_json ->> '$.conversationId') = (a.value_json ->> '$.binding.mailbox.conversationId')
-    AND CASE WHEN json_type(i.value_json, '$.scope') IS NULL
-        THEN json_type(i.value_json, '$.worldId') IS NULL
-        ELSE (i.value_json ->> '$.worldId') = (i.value_json ->> '$.sourceRole.worldId')
-          AND (i.value_json ->> '$.worldId') = (SELECT world_id FROM world_state) END
-    AND CASE WHEN json_type(a.value_json, '$.binding.scope') IS NULL
-        THEN json_type(a.value_json, '$.binding.worldId') IS NULL
-        ELSE (a.value_json ->> '$.binding.worldId') = (a.value_json ->> '$.binding.mailbox.role.worldId')
-          AND (a.value_json ->> '$.binding.worldId') = (SELECT world_id FROM world_state) END
+    AND json_type(i.value_json, '$.worldId') = 'text'
+    AND (i.value_json ->> '$.worldId') = (i.value_json ->> '$.sourceRole.worldId')
+    AND (i.value_json ->> '$.worldId') = (SELECT world_id FROM world_state)
+    AND json_type(i.value_json, '$.businessId') IS NULL
+    AND json_type(a.value_json, '$.binding.worldId') = 'text'
+    AND (a.value_json ->> '$.binding.worldId') = (a.value_json ->> '$.binding.mailbox.role.worldId')
+    AND (a.value_json ->> '$.binding.worldId') = (SELECT world_id FROM world_state)
+    AND json_type(a.value_json, '$.binding.businessId') IS NULL
     AND (
       ((i.value_json ->> '$.scope') = 'world' AND (a.value_json ->> '$.binding.scope') = 'world'
-        AND json_type(i.value_json, '$.businessId') IS NULL AND json_type(a.value_json, '$.binding.businessId') IS NULL)
+        AND json_type(i.value_json, '$.scopeId') IS NULL AND json_type(a.value_json, '$.binding.scopeId') IS NULL)
       OR
-      ((json_type(i.value_json, '$.scope') IS NULL OR (i.value_json ->> '$.scope') = 'business')
-        AND (json_type(a.value_json, '$.binding.scope') IS NULL OR (a.value_json ->> '$.binding.scope') = 'business')
-        AND json_type(i.value_json, '$.businessId') = 'text' AND length(i.value_json ->> '$.businessId') > 0
-        AND (i.value_json ->> '$.businessId') = (a.value_json ->> '$.binding.businessId'))
+      ((i.value_json ->> '$.scope') = 'node' AND (a.value_json ->> '$.binding.scope') = 'node'
+        AND json_type(i.value_json, '$.scopeId') = 'text' AND length(i.value_json ->> '$.scopeId') > 0
+        AND (i.value_json ->> '$.scopeId') = (a.value_json ->> '$.binding.scopeId'))
     )
 )
 BEGIN
@@ -833,14 +834,14 @@ WHEN NEW.domain='occupancy.accountBinding'
 BEGIN
   UPDATE current_rows SET version=version+1,value_json=json_set(value_json,'$.status','resolved'),commit_sequence=NEW.commit_sequence
   WHERE domain='owner-inbox.item' AND value_json ->> '$.kind'='execution.accountMissing' AND value_json ->> '$.status'='open'
-    AND id=json_array('execution.accountMissing',NEW.value_json ->> '$.scope.businessId',NEW.value_json ->> '$.role.roleId');
+    AND id=json_array('execution.accountMissing',NEW.value_json ->> '$.scope.scopeId',NEW.value_json ->> '$.role.roleId');
 END;
 CREATE TRIGGER inbox_binding_replaced AFTER UPDATE ON current_rows
 WHEN NEW.domain='occupancy.accountBinding'
 BEGIN
   UPDATE current_rows SET version=version+1,value_json=json_set(value_json,'$.status','resolved'),commit_sequence=NEW.commit_sequence
   WHERE domain='owner-inbox.item' AND value_json ->> '$.kind'='execution.accountMissing' AND value_json ->> '$.status'='open'
-    AND id=json_array('execution.accountMissing',NEW.value_json ->> '$.scope.businessId',NEW.value_json ->> '$.role.roleId');
+    AND id=json_array('execution.accountMissing',NEW.value_json ->> '$.scope.scopeId',NEW.value_json ->> '$.role.roleId');
 END;
 
 CREATE TRIGGER inbox_system_detail_time AFTER UPDATE OF value_json ON current_rows

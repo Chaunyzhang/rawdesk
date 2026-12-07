@@ -13,7 +13,7 @@ const workspace = { ownerDeviceId: 'd', rootId: 'repo', relativePath: '.' };
 const ref = { holder: instance, artifactId: 'artifact', version: 1, digest: 'a'.repeat(64) };
 const dispatch = { workspace, ...scope, body: 'task', conversationId: 'chat', messageId: 'letter' };
 const subject = { kind: 'role', id: 'raw' };
-const session: SessionToken = { role, execution: instance, businessId: 'business', tokenDigest: 'digest',
+const session: SessionToken = { role, execution: instance, scope: 'node', worldId: world.worldId, scopeId: 'business', tokenDigest: 'digest',
   sessionId: 'raw', occupancyGeneration: 1, tree: { treeId: 't', launchId: 'l', treeGeneration: 1 }, revoked: false };
 
 // Each example starts valid. Change one field (including adding a forbidden one)

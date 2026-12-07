@@ -169,7 +169,7 @@
         "recipients": {"type": "array", "uniqueItems": true, "items": {"$ref": "base.json#/definitions/RoleAddress"}},
         "messageId": {"$ref": "#/definitions/Id"}, "body": {"type": "string"},
         "workspace": {"$ref": "base.json#/definitions/WorkspaceRef"},
-        "scope": {"$ref": "base.json#/definitions/ScopeKind"}, "worldId": {"$ref": "#/definitions/Id"}, "businessId": {"$ref": "#/definitions/Id"},
+        "scope": {"$ref": "base.json#/definitions/ScopeKind"}, "worldId": {"$ref": "#/definitions/Id"}, "scopeId": {"$ref": "#/definitions/Id"},
         "groupId": {"$ref": "#/definitions/Id"}, "relationId": {"$ref": "#/definitions/Id"},
         "mentions": {"$ref": "base.json#/definitions/SendMessageParams/properties/mentions"},
         "causeKind": {"$ref": "base.json#/definitions/MessageCauseKind"}, "causeId": {"$ref": "#/definitions/Id"}
@@ -177,7 +177,10 @@
       "required": ["messageId", "body", "recipients"],
       "dependencies": {"causeKind": ["causeId"]},
       "allOf": [
-        {"$ref": "base.json#/definitions/OptionalScopeOwnership"},
+        {
+          "if": {"anyOf": [{"required": ["scope"]}, {"required": ["worldId"]}, {"required": ["scopeId"]}]},
+          "then": {"$ref": "base.json#/definitions/ScopeOwnership"}
+        },
         {"if": {"required": ["conversationId"]}, "then": {"not": {"anyOf": [{"required": ["workspace"]}, {"required": ["scope"]}]}}}
       ]
     },
@@ -216,11 +219,12 @@
       "properties": {
         "offeredTo": {"$ref": "base.json#/definitions/RoleAddress"}, "workspace": {"$ref": "base.json#/definitions/WorkspaceRef"},
         "messageId": {"$ref": "#/definitions/Id"}, "body": {"$ref": "work.json#/definitions/DispatchParams/properties/body"},
-        "scope": {"$ref": "base.json#/definitions/ScopeKind"}, "worldId": {"$ref": "#/definitions/Id"}, "businessId": {"$ref": "#/definitions/Id"},
+        "scope": {"$ref": "base.json#/definitions/ScopeKind"}, "worldId": {"$ref": "#/definitions/Id"}, "scopeId": {"$ref": "#/definitions/Id"},
         "groupId": {"$ref": "#/definitions/Id"}, "relationId": {"$ref": "#/definitions/Id"}, "causeId": {"$ref": "#/definitions/Id"}
       },
       "required": ["offeredTo", "workspace", "messageId", "body"],
-      "allOf": [{"$ref": "base.json#/definitions/OptionalScopeOwnership"}]
+      "if": {"anyOf": [{"required": ["scope"]}, {"required": ["worldId"]}, {"required": ["scopeId"]}]},
+      "then": {"$ref": "base.json#/definitions/ScopeOwnership"}
     },
     "DeliverAssignmentParams": {"oneOf": [
       {"$ref": "work.json#/definitions/PeerDeliverParams"},

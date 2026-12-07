@@ -2,10 +2,11 @@ import { expect, it } from 'vitest';
 import { execute } from '@rawdesk/command-runtime/execute';
 import { inboxHandlers } from '@rawdesk/command-runtime/inbox-commands';
 import { organizationHandlers } from '@rawdesk/command-runtime/organization-commands';
+import { revisionRef } from '@rawdesk/command-runtime/organization-ports';
 import { sessionCaller } from '@rawdesk/command-runtime/session-caller';
 import type { Receipt, RoleAddress } from '@rawdesk/contracts/base';
 import type { InboxSnapshot, SystemMessagePage } from '@rawdesk/contracts/owner';
-import { organizationRef } from '@rawdesk/organization/relations';
+import { organizationObject, organizationRef } from '@rawdesk/organization/relations';
 import { createSessionTools } from '../../../src/mcp/server.js';
 import { groups } from '../../../src/runtime/readers.js';
 import { readWorldView } from '../../../src/runtime/world-views.js';
@@ -20,15 +21,18 @@ async function checkEdit(byOwner: boolean) {
     const settings = { prompt: '安排访谈', configurations: [{ name: '日常', harness: 'codex', model: '新模型' }] };
     f.write(tx => {
       for (const [role, name] of [[ceo, 'CEO'], [editor, 'PM']] as const) {
-        const ref = organizationRef({ kind: 'role', id: role.roleId });
+        const key = { kind: 'role' as const, id: role.roleId };
+        const ref = organizationRef(key);
         const row = tx.readRow(ref)!;
         const organization = row.value.organization as { values: Record<string, unknown> };
         put(tx, ref, { ...row.value, organization: { ...organization, values: { ...organization.values, displayName: name },
           settingsVersion: 2, settings: before } });
+        put(tx, revisionRef(key, 2), { state: organizationObject(tx, key), summary: { subject: key, version: 2,
+          author: { ...world, kind: 'owner', subjectId: owner.subjectId }, itemId: 'seed-' + role.roleId, changedFields: [] } });
       }
       put(tx, { domain: 'notifications.settings', id: world.worldId }, { enabled: true, sound: true });
     });
-    const asRole = (role: RoleAddress) => sessionCaller({ role, execution: host, businessId: 'a', sessionId: 'work',
+    const asRole = (role: RoleAddress) => sessionCaller({ role, execution: host, scope: 'node', worldId: world.worldId, scopeId: 'a', sessionId: 'work',
       occupancyGeneration: 1, tree: { treeId: 'tree', launchId: 'launch', treeGeneration: 1 },
       tokenDigest: 'a'.repeat(64), revoked: false });
     const caller = byOwner ? owner : asRole(ceo);
@@ -45,7 +49,7 @@ async function checkEdit(byOwner: boolean) {
       recipient: { ...world, subjectId: owner.subjectId, kind: 'owner' } }, chatRole);
     expect(execute(f.writer, question, asRole(chatRole), ask).status).toBe('applied');
 
-    const { position } = read('inbox.list') as InboxSnapshot<'wire'>;
+    const { position } = read('inbox.list') as InboxSnapshot;
     if (!byOwner) {
       const peerChat = 'ceo-pm';
       const itemId = 'question-for-pm';

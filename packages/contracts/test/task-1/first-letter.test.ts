@@ -59,7 +59,7 @@ it('validates an owner-only reply and locates an invalid field in the original s
   const reply = sendLetter(world, recipient, workspace);
   reply.params = { ...reply.params, conversationId: 'owner/role-1', recipients: [] };
   const stored: Message = {
-    ...reply.params, commandId: reply.commandId, commitSequence: 7, memberVersion: 1,
+    ...reply.params, scope: 'world', worldId: world.worldId, commandId: reply.commandId, commitSequence: 7, memberVersion: 1,
     sender: { ...world, kind: 'role', subjectId: recipient.roleId },
   };
   expect(getValidator()(reply)).toBe(true);
@@ -75,7 +75,7 @@ it('validates an owner-only reply and locates an invalid field in the original s
 
 it('reads legacy causes and requires an ID and a known kind for typed causes', () => {
   const { params, commandId } = sendLetter(world, recipient, workspace);
-  const message: Message = { ...params, commandId, commitSequence: 1, memberVersion: 1,
+  const message: Message = { ...params, scope: 'world', worldId: world.worldId, commandId, commitSequence: 1, memberVersion: 1,
     sender: { ...world, kind: 'owner', subjectId: 'owner' } };
   for (const [definition, fields] of [['SendMessageParams', params], ['Message', message]] as const) {
     const valid = getValidator('#/definitions/' + definition);
@@ -105,14 +105,13 @@ it('distinguishes system and role authors with the same subject, and preserves b
   expect(author({ ...sameSubject, kind: 'other' })).toBe(false);
 
   type Views = import('@rawdesk/contracts/approval/operations').OperationTypes;
-  type Wire = import('@rawdesk/contracts/approval/operations').OperationTypes<'wire'>;
   const legacy: Views['approvals.request']['params'] = { operation: 'Read', actionId: 'action',
     target: { kind: 'object', objectId: 'file', version: '1' }, parameters: {} };
-  const draft: Wire['approvals.request']['params'] = { operation: 'Read', target: { kind: 'object', objectId: 'file' }, report: 'ready' };
+  const draft: Views['approvals.request']['params'] = { operation: 'Read', target: { kind: 'object', objectId: 'file' }, report: 'ready' };
   const { getValidator: approval } = await import('@rawdesk/contracts/approval/validate');
   for (const params of [legacy, draft]) expect(approval('#/definitions/ApprovalRequestInput')(params)).toBe(true);
-  const legacyResult = (result: Views['approvals.request']['result']) => result.approvalId;
-  expect(legacyResult({ approvalId: 'approved', actionId: 'action', itemId: 'item', state: 'pending' })).toBe('approved');
-  const registered: Wire['approvals.request']['result'] = { attemptId: 'round', reportId: 'report' };
+  const approvalResult: Views['approvals.request']['result'] = { approvalId: 'approved', actionId: 'action', itemId: 'item', state: 'pending' };
+  expect('approvalId' in approvalResult && approvalResult.approvalId).toBe('approved');
+  const registered: Views['approvals.request']['result'] = { attemptId: 'round', reportId: 'report' };
   expect(approval('#/definitions/ApprovalRequestResult')(registered)).toBe(true);
 });

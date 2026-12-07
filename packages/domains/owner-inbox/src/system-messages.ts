@@ -1,9 +1,9 @@
-import type { RoleAddress } from '@rawdesk/contracts/base';
+import type { ExecutionScope, RoleAddress } from '@rawdesk/contracts/base';
 import type { RegisteredAccount } from '@rawdesk/contracts/harness';
 import type { InboxItem, SystemMessage } from '@rawdesk/contracts/owner';
 import type { LedgerScope } from '@rawdesk/contracts/round';
 
-type Item = InboxItem<'wire'>;
+type Item = InboxItem;
 type Details = Record<string, unknown>;
 type Reader = { readRow(ref: { domain: string; id: string }): { version: number; value: Details } | undefined };
 
@@ -28,8 +28,8 @@ export function agentName(tx: Reader, accountRef: string | undefined, driverId?:
 }
 
 export function budgetBody(scope: LedgerScope, threshold: number, name?: string) {
-  const label = scope.kind === 'world' ? '这个世界的预算' : scope.kind === 'business' ?
-    (name ? '业务「' + name + '」的预算' : '这项业务的预算') : (name ?? '这个 Agent') + ' 的额度';
+  const label = scope.kind === 'world' ? '这个世界的预算' : scope.kind === 'node' ?
+    (name ? '节点「' + name + '」的预算' : '这个节点的预算') : (name ?? '这个 Agent') + ' 的额度';
   return threshold === 80 ? label + '已用到 80%。' : label + '已用满，新的活已暂停。调高上限或等额度恢复后自动继续。';
 }
 
@@ -50,8 +50,9 @@ export function clearReminder(tx: Reader, id: string, kind: SystemMessage['kind'
     next: { version: row.version + 1, value: { ...row.value, status: 'resolved' } } }] : [];
 }
 
-export function clearAgentMissing(tx: Reader, role: RoleAddress, scope: { businessId?: string }, version?: number) {
-  return clearReminder(tx, JSON.stringify(['execution.accountMissing', scope.businessId ?? null, role.roleId]), 'execution.accountMissing', version);
+export function clearAgentMissing(tx: Reader, role: RoleAddress, scope: Partial<ExecutionScope>, version?: number) {
+  const scopeId = scope.scope === 'node' ? scope.scopeId ?? null : null;
+  return clearReminder(tx, JSON.stringify(['execution.accountMissing', scopeId, role.roleId]), 'execution.accountMissing', version);
 }
 
 // Use the original threshold event's identity when the ledger's brake is lifted.
@@ -83,7 +84,7 @@ export function systemMessage(tx: Reader, item: Item, eventData?: Details): Syst
       details.threshold = threshold;
       if (!stored) {
         details.originalBody = body;
-        body = scope ? budgetBody(scope, Number(threshold), scope.kind === 'business' ?
+        body = scope ? budgetBody(scope, Number(threshold), scope.kind === 'node' ?
           organizationName(tx, 'business', scope.scopeId) : agentName(tx, scope.scopeId)) :
           threshold === 80 ? '预算已用到 80%。' : '预算已用满，新的活已暂停。调高上限或等额度恢复后自动继续。';
       }
@@ -129,7 +130,8 @@ export function systemMessage(tx: Reader, item: Item, eventData?: Details): Syst
     default: return;
   }
   const createdAtMs = item.createdAtMs ?? 0;
-  return { itemId: item.itemId, sourceRole: item.sourceRole, ...(item.businessId && { businessId: item.businessId }),
+  return { itemId: item.itemId, sourceRole: item.sourceRole, scope: item.scope, worldId: item.worldId,
+    ...(item.scopeId !== undefined && { scopeId: item.scopeId }),
     category, kind,
     body, details, createdAtMs, updatedAtMs: item.updatedAtMs ?? createdAtMs,
     ...(category === 'reminder' && { state: item.status === 'open' ? 'active' : 'cleared' }) };

@@ -73,7 +73,7 @@ export function opened(f: ReturnType<typeof fixture>, roundScope = scope) {
     put(tx, attemptRef(round.attemptId), { ...tx.readRow(attemptRef(round.attemptId))!.value, state: 'inRound' });
     const issued = issueSessionToken({ ...roundScope, execution, tree, role: editor, occupancyGeneration: round.occupancyGeneration, sessionId: round.sessionId });
     tx.apply(issued.changes);
-    const caller = sessionCaller(tx.readRow(tokenRef(sessionDigest(issued.secret)))!.value as import('@rawdesk/contracts/work').SessionToken<'wire'>);
+    const caller = sessionCaller(tx.readRow(tokenRef(sessionDigest(issued.secret)))!.value as import('@rawdesk/contracts/work').SessionToken);
     return { round, tree, permit: frame.permit, caller, launch };
   });
   if (!('result' in offered)) throw Error('Fixture assignment was rejected');

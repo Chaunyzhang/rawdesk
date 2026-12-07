@@ -164,7 +164,7 @@ export const operations = {
   }
 } as const;
 
-export interface OperationTypes<View extends "legacy" | "wire" = "legacy"> {
+export interface OperationTypes {
   "owner.challenge": {
     target: import("../base/types.js").WorldAddress;
     params: import("./types.js").ChallengeRequest;
@@ -192,27 +192,27 @@ export interface OperationTypes<View extends "legacy" | "wire" = "legacy"> {
   };
   "inbox.list": {
     target: import("../base/types.js").WorldAddress;
-    params: import("./types.js").ListInboxParams<View>;
-    result: import("./types.js").InboxSnapshot<View>;
+    params: import("./types.js").ListInboxParams;
+    result: import("./types.js").InboxSnapshot;
   };
   "inbox.read": {
     target: import("../base/types.js").WorldAddress;
     params: import("./types.js").ReadInboxParams;
-    result: import("./types.js").InboxItem<View>;
+    result: import("./types.js").InboxItem;
   };
   "system.messages": {
     target: import("../base/types.js").WorldAddress;
-    params: import("./types.js").ListInboxParams<View>;
+    params: import("./types.js").ListInboxParams;
     result: import("./types.js").SystemMessagePage;
   };
   "system.subscribe": {
     target: import("../base/types.js").WorldAddress;
-    params: import("./types.js").SubscribeSystemParams<View>;
+    params: import("./types.js").SubscribeSystemParams;
     result: import("./types.js").SystemMessageUpdate;
   };
   "inbox.subscribe": {
     target: import("../base/types.js").WorldAddress;
-    params: import("./types.js").SubscribeSystemParams<View>;
-    result: import("./types.js").InboxUpdate<View>;
+    params: import("./types.js").SubscribeSystemParams;
+    result: import("./types.js").InboxUpdate;
   };
 }

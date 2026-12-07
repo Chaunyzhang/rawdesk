@@ -32,7 +32,7 @@ export function collectControlEvent(db: DatabaseSync, tx: WriteTransaction, even
   if (!round) return;
   const ref = { domain: 'memory.roundSource', id: event.eventId };
   if (tx.readRow(ref)) return;
-  const attempt = tx.readRow(attemptRef(round.attemptId))?.value as RoundAttempt<'wire'> | undefined;
+  const attempt = tx.readRow(attemptRef(round.attemptId))?.value as RoundAttempt | undefined;
   if (!attempt) return;
   const conversationId = mail?.conversationId ?? tx.readRow(intentRef(round.attemptId))?.value.conversationId as string | undefined;
   // Later vendor acknowledgements carry the original interrupt command ID.
@@ -42,7 +42,7 @@ export function collectControlEvent(db: DatabaseSync, tx: WriteTransaction, even
   const author = mail?.sender ?? { ...tx.world, kind: initiating ? initiating.principal as Message['sender']['kind'] : caller.principal,
     subjectId: initiating ? String(initiating.subject_id) : caller.subjectId };
   const owner = originalOwnership(tx.world.worldId, attempt.binding);
-  const source: OriginalSource<'wire'> = { ...(attempt.binding.scope && owner), holder: { deviceId: tx.world.deviceId, instanceId: tx.world.instanceId },
+  const source: OriginalSource = { ...owner, holder: { deviceId: tx.world.deviceId, instanceId: tx.world.instanceId },
     sourceId: event.eventId, originalRef: event.eventId, round, settingsVersion: attempt.binding.settingsVersion,
     commandId: event.commandId, causeId: event.causeId ?? event.commandId };
   put(tx, { domain: 'execution.finalEvidence', id: source.sourceId }, { ...source, kind: 'result', author,

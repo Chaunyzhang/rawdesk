@@ -505,17 +505,13 @@ pub enum Retry {
 /// verbatim final body and the context known at commit, including messages written before a
 /// round.
 ///
-/// Existing business records may omit scope and worldId together. An explicit scope always
-/// identifies its world.
+/// Every scoped record carries an explicit world or node scope in this world.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OriginalRecord {
     pub author: MessageAuthor,
 
     pub body: String,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub business_id: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cause_id: Option<String>,
@@ -541,16 +537,17 @@ pub struct OriginalRecord {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub round: Option<RoundRef>,
 
+    pub scope: ScopeKind,
+
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub scope: Option<ScopeKind>,
+    pub scope_id: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub settings_version: Option<String>,
 
     pub source_id: String,
 
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub world_id: Option<String>,
+    pub world_id: String,
 }
 
 /// The owner, role or system that sent the message. For a role, subjectId is its stable
@@ -605,7 +602,7 @@ pub enum OriginalRecordKind {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScopeKind {
-    Business,
+    Node,
 
     World,
 }
@@ -629,16 +626,12 @@ pub enum Status {
 
 /// execution.mailContext is keyed by messageId. Capture the first authoritative commit time,
 /// source role and ownership. Include the original round, effective settings and replied-to
-/// source only when evidenced. Existing business-only rows use businessId.
+/// source only when evidenced.
 ///
-/// Existing business records may omit scope and worldId together. An explicit scope always
-/// identifies its world.
+/// Every scoped record carries an explicit world or node scope in this world.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MailContext {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub business_id: Option<String>,
-
     pub occurred_at_ms: i64,
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -649,8 +642,10 @@ pub struct MailContext {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub round: Option<RoundRef>,
 
+    pub scope: ScopeKind,
+
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub scope: Option<ScopeKind>,
+    pub scope_id: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub settings_version: Option<String>,
@@ -658,8 +653,7 @@ pub struct MailContext {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace: Option<WorkspaceRef>,
 
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub world_id: Option<String>,
+    pub world_id: String,
 }
 
 /// Use holder and sourceId before the original collector has assigned a recordId.

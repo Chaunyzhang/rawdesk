@@ -12,12 +12,11 @@ import type { RoundBinding } from '@rawdesk/contracts/round';
 import type { FrameHeader, StreamACK, StreamPosition, TreeRef } from '@rawdesk/contracts/tree';
 import type { WriteTransaction } from '@rawdesk/command-runtime/ports';
 
-type ArchiveOwner = { scope?: never; worldId?: never; businessId: string } | ExecutionScope;
-export type ArchiveBinding = ArchiveOwner & { attemptId: string; tree: TreeRef };
+export type ArchiveBinding = ExecutionScope & { attemptId: string; tree: TreeRef };
 
-export function archiveBinding(binding: RoundBinding<'wire'>, tree: TreeRef): ArchiveBinding {
+export function archiveBinding(binding: RoundBinding, tree: TreeRef): ArchiveBinding {
   const owner = readExecutionScope(binding.round.role.worldId, binding);
-  return { ...(owner.scope === 'world' ? owner : { businessId: owner.businessId }), attemptId: binding.round.attemptId, tree };
+  return { ...owner, attemptId: binding.round.attemptId, tree };
 }
 
 type Segment = ArchiveBinding & { stream: StreamPosition['stream']; first: number; last: number };
@@ -59,7 +58,7 @@ async function archive(root: string, input: SealedSegment): Promise<ArchivedSegm
   if (!Number.isSafeInteger(input.first) || !Number.isSafeInteger(input.last) || input.first < 1 || input.last < input.first)
     throw new Error('Invalid segment range');
   const directory = input.scope === 'world' ? 'world-' + createHash('sha256').update(input.worldId).digest('hex') :
-    createHash('sha256').update(input.businessId).digest('hex');
+    createHash('sha256').update(input.scopeId).digest('hex');
   const dir = join(root, directory);
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const temp = join(dir, randomUUID() + '.tmp');
@@ -100,7 +99,7 @@ export function readArchiveAttempt(tx: WriteTransaction, binding: ArchiveBinding
   const attempt = tx.readRow({ domain: 'occupancy.attempt', id: binding.attemptId })?.value;
   const worldId = tx.world.worldId;
   if (!attempt || !isDeepStrictEqual(attempt.tree, binding.tree) ||
-      !isDeepStrictEqual(readExecutionScope(worldId, attempt.binding as RoundBinding<'wire'>), readExecutionScope(worldId, binding))) {
+      !isDeepStrictEqual(readExecutionScope(worldId, attempt.binding as RoundBinding), readExecutionScope(worldId, binding))) {
     throw new Error('Segment belongs to another binding');
   }
   return attempt;

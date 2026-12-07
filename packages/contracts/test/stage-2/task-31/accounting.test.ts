@@ -24,7 +24,7 @@ it('keeps one entry per operation and routes account limits and detailed reads o
   expect(owner['budget.setLimit'].callers).toEqual(['trustedOwner']);
   expect(round['budget.read'].kind).toBe('query');
 
-  const read = { ...envelope, method: 'budget.read', params: { businessId: 'b', accountRef: 'account' } };
+  const read = { ...envelope, method: 'budget.read', params: { scope: 'node', worldId: 'studio', scopeId: 'b', accountRef: 'account' } };
   expect(legacyRound()(read)).toBe(true);
   expect(getValidator()(read)).toBe(true);
   for (const fields of [{ consumptionId: 'c' }, { includeAccountLimits: true }]) {
@@ -35,7 +35,7 @@ it('keeps one entry per operation and routes account limits and detailed reads o
   expect(getValidator()({ ...read, params: { scope: 'world', worldId: 'studio', consumptionId: 'c' } })).toBe(true);
 
   const set = (limit: object) => ({ ...envelope, method: 'budget.setLimit', expectedVersion: 0, params: { limit, proof } });
-  for (const rule of [{ scope: window, limit: 10000 }, { scope: { ...money, kind: 'business' }, limit: 0 }]) {
+  for (const rule of [{ scope: window, limit: 10000 }, { scope: { ...money, kind: 'node' }, limit: 0 }]) {
     expect(legacyOwner()(set(rule))).toBe(true);
     expect(getValidator()(set(rule))).toBe(true);
   }
@@ -91,7 +91,7 @@ it('shares the original consumption ID across token-priced ledgers and keeps cre
   const posting = { consumptionId: 'round/one', sourceId: 'catalog-v2', kind: 'correction', amount: -2,
     basis: { kind: 'reported', observedAtMs: 120, sourceRef: 'frame' }, pricingVersion: 'v2' };
   const repricing = { previousNetMicros: 8, recalculatedMicros: 6 };
-  for (const scope of [{ ...money, kind: 'business', scopeId: 'books' }, { ...money, kind: 'world', scopeId: 'studio' }, money]) {
+  for (const scope of [{ ...money, kind: 'node', scopeId: 'books' }, { ...money, kind: 'world', scopeId: 'studio' }, money]) {
     expect(validate({ ...posting, scope, repricing })).toBe(true);
   }
   for (const scope of [credits, { ...credits, currency: 'USD' }, window]) {

@@ -68,7 +68,7 @@ export async function openPressureGroup({ trees: size, hotPercent }, { recyclePr
   const directory = recycleProbe ? join(root, macOSLayout.versionDirectory(build.buildId, build.artifactDigest)) : root;
   const registration = { ...local, engineLaunchId: launch }, updateId = randomUUID();
   const workspaceRef = { ownerDeviceId: local.deviceId, rootId: 'office', relativePath: '.' };
-  let scope = { scope: 'business', businessId: 'business' };
+  let scope = { scope: 'node', scopeId: 'business' };
   const roleIdFor = name => hash(JSON.stringify([world.worldId, 'default', 'role', name]));
   let client;
   let engine, db, server, discovery, world, writer, database, stopTiming, startedMs;
@@ -271,7 +271,7 @@ export async function openPressureGroup({ trees: size, hotPercent }, { recyclePr
     }
     await boot([]);
     ({ result: { world } } = await cmd('organization.create', local, { presetId: 'default', workspace: workspaceRef }));
-    scope = { scope: 'business', businessId: hash(JSON.stringify([world.worldId, 'default', 'node', 'business'])) };
+    scope = { scope: 'node', worldId: world.worldId, scopeId: hash(JSON.stringify([world.worldId, 'default', 'node', 'business'])) };
     writer = { world, engineLaunchId: launch, writerEpoch: 1, build };
     database = { world, path: macOSLayout.worldDatabase(root, world.worldId) };
     // Seed only the unpublished update ticket, with the world writer stopped.

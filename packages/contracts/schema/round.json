@@ -107,7 +107,7 @@
         "scope": {"$ref": "base.json#/definitions/ScopeKind"},
         "worldId": {"type": "string", "minLength": 1},
         "round": {"$ref": "#/definitions/RoundRef"},
-        "businessId": {"type": "string", "minLength": 1},
+        "scopeId": {"type": "string", "minLength": 1},
         "relationVersion": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
         "execution": {"$ref": "base.json#/definitions/InstanceAddress"},
         "accountRef": {"type": "string", "minLength": 1},
@@ -148,11 +148,11 @@
       "required": ["permitId", "intentId", "reservationId", "consumptionId", "binding"]
     },
     "LedgerScope": {
-      "description": "scopeId is the business, world or verified account reference. All money uses millionths of the world currency. Account credits use millionths of the official balance unit (CREDIT for pure credits). Only subscription windows have a windowId and use basis points.",
+      "description": "scopeId is the node, world or verified account reference. All money uses millionths of the world currency. Account credits use millionths of the official balance unit (CREDIT for pure credits). Only subscription windows have a windowId and use basis points.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "kind": {"type": "string", "enum": ["business", "world", "accountWindow", "accountMoney", "accountCredits"]},
+        "kind": {"type": "string", "enum": ["node", "world", "accountWindow", "accountMoney", "accountCredits"]},
         "scopeId": {"type": "string", "minLength": 1},
         "currency": {"type": "string", "minLength": 1},
         "windowId": {"type": "string", "minLength": 1}
@@ -160,7 +160,7 @@
       "required": ["kind", "scopeId"],
       "oneOf": [
         {
-          "properties": {"kind": {"type": "string", "enum": ["business", "world", "accountMoney", "accountCredits"]}},
+          "properties": {"kind": {"type": "string", "enum": ["node", "world", "accountMoney", "accountCredits"]}},
           "required": ["currency"],
           "not": {"required": ["windowId"]}
         },
@@ -290,7 +290,7 @@
       "dependencies": {
         "repricing": {
           "required": ["pricingVersion"],
-          "properties": {"kind": {"const": "correction"}, "scope": {"properties": {"kind": {"enum": ["business", "world", "accountMoney"]}}, "required": ["currency"]}}
+          "properties": {"kind": {"const": "correction"}, "scope": {"properties": {"kind": {"enum": ["node", "world", "accountMoney"]}}, "required": ["currency"]}}
         }
       }
     },
@@ -372,7 +372,7 @@
       "properties": {
         "scope": {"$ref": "base.json#/definitions/ScopeKind"},
         "worldId": {"type": "string", "minLength": 1},
-        "businessId": {"type": "string", "minLength": 1},
+        "scopeId": {"type": "string", "minLength": 1},
         "sourceId": {"type": "string", "minLength": 1},
         "commandId": {"type": "string", "minLength": 1},
         "round": {"$ref": "#/definitions/RoundRef"},
@@ -382,7 +382,7 @@
         "originalRef": {"type": "string", "minLength": 1}
       },
       "required": ["sourceId", "commandId", "round", "holder", "causeId", "settingsVersion", "originalRef"],
-      "allOf": [{"$ref": "base.json#/definitions/OptionalScopeOwnership"}]
+      "allOf": [{"$ref": "base.json#/definitions/ScopeOwnership"}]
     },
     "ReadBudgetParams": {
       "type": "object",
@@ -390,16 +390,17 @@
       "properties": {
         "scope": {"$ref": "base.json#/definitions/ScopeKind"},
         "worldId": {"type": "string", "minLength": 1},
-        "businessId": {"type": "string", "minLength": 1},
+        "scopeId": {"type": "string", "minLength": 1},
         "accountRef": {"type": "string", "minLength": 1}
       },
-      "allOf": [{"$ref": "base.json#/definitions/ScopeOwnership"}]
+      "if": {"anyOf": [{"required": ["scope"]}, {"required": ["worldId"]}, {"required": ["scopeId"]}]},
+      "then": {"$ref": "base.json#/definitions/ScopeOwnership"}
     },
     "BudgetSnapshot": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "business": {"$ref": "#/definitions/LedgerBalance"},
+        "node": {"$ref": "#/definitions/LedgerBalance"},
         "world": {"$ref": "#/definitions/LedgerBalance"},
         "accountWindows": {"type": "array", "items": {"$ref": "#/definitions/LedgerBalance"}},
         "commitSequence": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}

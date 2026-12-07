@@ -14,7 +14,7 @@ import { getValidator as legacyWork } from '@rawdesk/contracts/work/validate';
 const world = { deviceId: 'mac', instanceId: 'dev', worldId: 'studio' };
 const role = { ...world, roleId: 'editor' };
 const workspace = { ownerDeviceId: 'mac', rootId: 'books', relativePath: '.' };
-const business = { scope: 'business', worldId: 'studio', businessId: 'books' };
+const node = { scope: 'node', worldId: 'studio', scopeId: 'books' };
 const envelope = (method: string, params: object, target = world) => ({ protocolMajor: 1, commandId: 'cmd', method, target, params });
 const validate = getValidator();
 
@@ -89,7 +89,7 @@ it('preserves a card’s authored report, individual materials, choices, typed r
   }
   expect(validate({ ...envelope('inbox.reply', { ...origin, kind: 'decision', invitee: role }), expectedVersion: 2 })).toBe(false);
   expect(getValidator('owner.json#/definitions/InboxItem')({
-    ...business, kind: 'question', status: 'resolved', resolution: 'answered', visibility: 'business', itemId: 'item', createdAtMs: 1000,
+    ...node, kind: 'question', status: 'resolved', resolution: 'answered', visibility: 'node', itemId: 'item', createdAtMs: 1000,
     conversationId: 'press', sourceRole: role, sourceId: 'ask', body: question.body, options: question.options,
     responses: [{
       kind: 'decision', author: recipient, option: 'Print B', mail: { role, conversationId: 'press', messageId: 'response' },
@@ -99,17 +99,17 @@ it('preserves a card’s authored report, individual materials, choices, typed r
 });
 
 it('carries nested wait conditions, local calendar policies and a single overlapping-page protocol', () => {
-  const wait = (condition: object) => validate(envelope('wakeups.wait', { waitId: 'wait', scope: business, condition }, role));
+  const wait = (condition: object) => validate(envelope('wakeups.wait', { waitId: 'wait', scope: node, condition }, role));
   const quorum = { kind: 'quorum', sources: ['editor', 'artist'], dedupeKey: 'sourceId', count: 2 };
   expect(wait({ kind: 'anyOf', conditions: [{ kind: 'allOf', conditions: [quorum] }, { kind: 'deadline', atMs: 42000 }] })).toBe(true);
   expect(wait({ ...quorum, sources: ['editor', 'editor'] })).toBe(false);
   expect(wait({ kind: 'deadline', conditions: [quorum] })).toBe(false);
   const rule = {
-    ruleId: 'first', scope: business, localTime: '2026-11-01T01:30', timeZone: 'America/Los_Angeles',
+    ruleId: 'first', scope: node, localTime: '2026-11-01T01:30', timeZone: 'America/Los_Angeles',
     recurrence: 'FREQ=MONTHLY', overlap: 'both', gap: 'skip', missed: 'coalesce', prompt: 'Check proofs.'
   };
   expect(validate(envelope('wakeups.schedule', rule, role))).toBe(true);
-  const source = { sourceId: 'books', scope: business, workspace, executable: '/opt/read-orders', argv: ['--page'], credentialRefs: ['orders'] };
+  const source = { sourceId: 'books', scope: node, workspace, executable: '/opt/read-orders', argv: ['--page'], credentialRefs: ['orders'] };
   expect(validate(envelope('wakeups.subscribeSource', source, role))).toBe(true);
   expect(validate(envelope('wakeups.subscribeSource', { ...source, scope: { scope: 'world', worldId: 'studio' } }, role))).toBe(false);
   expect(validate({ ...envelope('wakeups.remove', { sourceId: 'books' }, role), expectedVersion: 3 })).toBe(true);

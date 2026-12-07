@@ -32,7 +32,7 @@ import { decide, header, link, requested, running } from '../task-11/fixture.js'
 
 const scope = business('a');
 const peer = { ...world, roleId: 'peer' };
-const token: SessionToken<'wire'> = { ...scope, role: peer, execution: host, occupancyGeneration: 1,
+const token: SessionToken = { ...scope, role: peer, execution: host, occupancyGeneration: 1,
   sessionId: 'peer-session', tree: { launchId: 'peer', treeId: 'peer', treeGeneration: 1 },
   tokenDigest: 'peer-key', revoked: false };
 const unused = (): never => { throw new Error('Unexpected external operation'); };
@@ -196,7 +196,7 @@ it('resumes the original handoff from disk after release loses its reply, and pu
       put(tx, { domain: 'organization.business', id: 'a' }, {
         roots: { preferredRoot: studio, roots: [{ kind: 'folder', workspace: studio }] },
       });
-      put(tx, { domain: 'organization.role', id: editor.roleId }, { address: editor, displayName: '编辑', businessId: 'a' });
+      put(tx, { domain: 'organization.role', id: editor.roleId }, { address: editor, displayName: '编辑', ...scope });
     });
     const a = p.registered('source', 'source-login'), b = p.registered('target', 'other-login');
     const first = result(p.command('occupancy.start', editor, { occupancyGeneration: 0, selection: { accountRef: a, model: 'source-primary' } }));

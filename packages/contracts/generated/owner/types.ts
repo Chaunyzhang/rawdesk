@@ -47,10 +47,12 @@ export type DeviceChallengeRequest = {
      * For budget.setLimit use budget.limit:<kind>:<scopeId>, appending :<windowId> only for
      * accountWindow. accountMoney and accountCredits each use the accountRef as scopeId. The
      * operation digest binds the limit, unit, creditsEnabled and expectedVersion. For a
-     * credential grant use privacy.grant:<businessId>:<deviceId>:<instanceId>:<credentialRef>.
-     * For a browser identity use privacy.browserIdentityGrant: followed by the compact JSON
-     * array of the same four strings. Pairing and revocation use devices.trust: followed by the
-     * compact JSON array [peerDeviceId,peerInstanceId].
+     * credential grant use
+     * privacy.grant:world:<worldId>:<deviceId>:<instanceId>:<credentialRef> or
+     * privacy.grant:node:<worldId>:<scopeId>:<deviceId>:<instanceId>:<credentialRef>. For a
+     * browser identity use privacy.browserIdentityGrant: followed by the compact JSON array
+     * [scope,worldId,scopeIdOrNull,deviceId,instanceId,credentialRef]. Pairing and revocation
+     * use devices.trust: followed by the compact JSON array [peerDeviceId,peerInstanceId].
      */
     targetId: string;
     /**
@@ -79,14 +81,18 @@ export type OwnerDecision = {
 }
 
 export type ListGrantsParams = {
-    businessId: string;
-    cursor?:    string;
+    cursor?:  string;
+    scope?:   ScopeKind;
+    scopeId?: string;
+    worldId?: string;
 }
 
+export type ScopeKind = "world" | "node";
+
 /**
- * Grants for one business, ordered by execution device, instance and credential reference.
- * Include revoked grants with their current version. A target absent from the complete
- * snapshot has granted=false and version zero.
+ * Grants in this world (optionally filtered to one scope), ordered by scope, execution
+ * device, instance and credential reference. Include revoked grants with their current
+ * version. A target absent from the complete snapshot has granted=false and version zero.
  */
 export type GrantSnapshot = {
     grants:   VersionedGrant[];
@@ -101,24 +107,27 @@ export type VersionedGrant = {
      */
     runtimeAvailability?: RuntimeAvailability;
     /**
-     * Committed privacy.grant row version for this exact business, device, instance and
-     * credential reference. Each committed grant change increments it by one.
+     * Committed grant row version for this exact scope, device, instance and credential
+     * reference. Each committed grant change increments it by one.
      */
     version: number;
 }
 
 /**
- * credentialRef names one resource in the selected kind on this business and execution
- * instance. An absent kind means credential and retains the original row, target and signed
- * bytes. A browser identity has its own row and challenge target. Only references travel in
- * this command.
+ * credentialRef names one resource in the selected kind on this world or node and execution
+ * instance. An absent kind means credential. A browser identity has its own row and
+ * challenge target. Only references travel in this command.
+ *
+ * Every scoped record carries an explicit world or node scope in this world.
  */
 export type ScopeGrant = {
-    businessId:    string;
     credentialRef: string;
     execution:     InstanceAddress;
     granted:       boolean;
     resourceKind?: ResourceKind;
+    scope:         ScopeKind;
+    scopeId?:      string;
+    worldId:       string;
 }
 
 export type ResourceKind = "credential" | "browserIdentity";
@@ -170,9 +179,9 @@ export type BudgetLimitValue = BudgetLimitValueEnum | number | null;
 export type BudgetLimitValueEnum = "unlimited";
 
 /**
- * scopeId is the business, world or verified account reference. All money uses millionths
- * of the world currency. Account credits use millionths of the official balance unit
- * (CREDIT for pure credits). Only subscription windows have a windowId and use basis points.
+ * scopeId is the node, world or verified account reference. All money uses millionths of
+ * the world currency. Account credits use millionths of the official balance unit (CREDIT
+ * for pure credits). Only subscription windows have a windowId and use basis points.
  */
 export type LedgerScope = {
     currency?: string;
@@ -181,7 +190,7 @@ export type LedgerScope = {
     windowId?: string;
 }
 
-export type Kind = "business" | "world" | "accountWindow" | "accountMoney" | "accountCredits";
+export type Kind = "node" | "world" | "accountWindow" | "accountMoney" | "accountCredits";
 
 export type PreviousBudgetSetting = {
     limit: Limit;
@@ -301,10 +310,12 @@ export type ChallengeRequest = {
      * For budget.setLimit use budget.limit:<kind>:<scopeId>, appending :<windowId> only for
      * accountWindow. accountMoney and accountCredits each use the accountRef as scopeId. The
      * operation digest binds the limit, unit, creditsEnabled and expectedVersion. For a
-     * credential grant use privacy.grant:<businessId>:<deviceId>:<instanceId>:<credentialRef>.
-     * For a browser identity use privacy.browserIdentityGrant: followed by the compact JSON
-     * array of the same four strings. Pairing and revocation use devices.trust: followed by the
-     * compact JSON array [peerDeviceId,peerInstanceId].
+     * credential grant use
+     * privacy.grant:world:<worldId>:<deviceId>:<instanceId>:<credentialRef> or
+     * privacy.grant:node:<worldId>:<scopeId>:<deviceId>:<instanceId>:<credentialRef>. For a
+     * browser identity use privacy.browserIdentityGrant: followed by the compact JSON array
+     * [scope,worldId,scopeIdOrNull,deviceId,instanceId,credentialRef]. Pairing and revocation
+     * use devices.trust: followed by the compact JSON array [peerDeviceId,peerInstanceId].
      */
     targetId: string;
     /**
@@ -395,24 +406,19 @@ export type IdentityKind = "owner" | "role";
 
 export type Result = "applied" | "denied";
 
-/**
- * Some Stage-1 messages and original source references had no ownership fields at all.
- */
-export type ListInboxParams<View extends "legacy" | "wire" = "legacy"> = {
-    businessId?: string;
-    cursor?:     string;
-    scope?:      ScopeKind;
-    worldId?:    string;
-} & (View extends "legacy" ? { scope?: "business" } : {})
-
-export type ScopeKind = "world" | "business";
+export type ListInboxParams = {
+    cursor?:  string;
+    scope?:   ScopeKind;
+    scopeId?: string;
+    worldId?: string;
+}
 
 export type ReadInboxParams = {
     itemId: string;
 }
 
-export type InboxSnapshot<View extends "legacy" | "wire" = "legacy"> = {
-    items:    InboxItem<View>[];
+export type InboxSnapshot = {
+    items:    InboxItem[];
     position: SnapshotPosition;
 }
 
@@ -420,16 +426,13 @@ export type InboxSnapshot<View extends "legacy" | "wire" = "legacy"> = {
  * The role chat and the unified inbox display this same item ID. Owner-private items
  * require the trusted control connection.
  *
- * Existing business records may omit scope and worldId together. An explicit scope always
- * identifies its world.
+ * Every scoped record carries an explicit world or node scope in this world.
  */
-export type InboxItem<View extends "legacy" | "wire" = "legacy"> = {
+export type InboxItem = {
     body:           string;
-    businessId?:    string;
     conversationId: string;
     /**
-     * Unix time in milliseconds at the engine write. Zero means the legacy item has no recorded
-     * creation time.
+     * Unix time in milliseconds at the engine write.
      */
     createdAtMs?: number;
     itemId:       string;
@@ -446,7 +449,8 @@ export type InboxItem<View extends "legacy" | "wire" = "legacy"> = {
     recordId?:   string;
     resolution?: Resolution;
     responses?:  ItemResponse[];
-    scope?:      ScopeKind;
+    scope:       ScopeKind;
+    scopeId?:    string;
     /**
      * For organization.changed this is the activity event ID. Its data.revisions lists the
      * changed subjects, their new and previous versions and the author. Use revisions.read for
@@ -461,8 +465,8 @@ export type InboxItem<View extends "legacy" | "wire" = "legacy"> = {
     updatedAtMs?: number;
     version?:     number;
     visibility:   Visibility;
-    worldId?:     string;
-} & (View extends "legacy" ? { businessId: string; scope?: "business" } : {})
+    worldId:      string;
+}
 
 export type MaterialRequest = {
     content: string;
@@ -537,24 +541,29 @@ export type ItemResponseKind = "forward" | "opinion" | "answer" | "decision" | "
 
 export type Status = "open" | "resolved";
 
-export type Visibility = "business" | "world" | "owner";
+export type Visibility = "node" | "world" | "owner";
 
 export type SystemMessagePage = {
     messages: SystemMessage[];
     position: SnapshotPosition;
 }
 
+/**
+ * Every scoped record carries an explicit world or node scope in this world.
+ */
 export type SystemMessage = {
     body:        string;
-    businessId?: string;
     category:    Category;
     createdAtMs: number;
     details:     { [key: string]: unknown };
     itemId:      string;
     kind:        SystemMessageKind;
+    scope:       ScopeKind;
+    scopeId?:    string;
     sourceRole?: RoleAddress;
     state?:      State;
     updatedAtMs: number;
+    worldId:     string;
 }
 
 export type Category = "error" | "reminder" | "notification";
@@ -563,22 +572,19 @@ export type SystemMessageKind = "runtime.failed" | "runtime.buildFailed" | "exec
 
 export type State = "active" | "cleared";
 
-/**
- * Some Stage-1 messages and original source references had no ownership fields at all.
- */
-export type SubscribeSystemParams<View extends "legacy" | "wire" = "legacy"> = {
+export type SubscribeSystemParams = {
     afterSequence: number;
-    businessId?:   string;
     scope?:        ScopeKind;
+    scopeId?:      string;
     worldId?:      string;
-} & (View extends "legacy" ? { scope?: "business" } : {})
+}
 
 export type SystemMessageUpdate = {
     commitSequence: number;
     messages:       SystemMessage[];
 }
 
-export type InboxUpdate<View extends "legacy" | "wire" = "legacy"> = {
+export type InboxUpdate = {
     commitSequence: number;
-    items:          InboxItem<View>[];
+    items:          InboxItem[];
 }

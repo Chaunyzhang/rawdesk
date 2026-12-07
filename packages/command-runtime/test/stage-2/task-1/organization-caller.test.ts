@@ -7,7 +7,7 @@ import { sessionCaller } from '@rawdesk/command-runtime/session-caller';
 const instance = { deviceId: 'host', instanceId: 'dev' };
 const world = { ...instance, worldId: 'studio' };
 const owner = { source: instance, principal: 'owner' as const, subjectId: 'owner', sourceGeneration: 1 };
-const session: SessionToken = { role: { ...world, roleId: 'editor' }, execution: instance, businessId: 'project',
+const session: SessionToken = { role: { ...world, roleId: 'editor' }, execution: instance, scope: 'node', worldId: world.worldId, scopeId: 'project',
   tokenDigest: 'a'.repeat(64), sessionId: 'chat', tree: { treeId: 'tree', launchId: 'launch', treeGeneration: 1 },
   occupancyGeneration: 1, revoked: false };
 const create: CreateWorldRequest = { protocolMajor: 1, method: 'organization.create', commandId: 'world', target: instance,

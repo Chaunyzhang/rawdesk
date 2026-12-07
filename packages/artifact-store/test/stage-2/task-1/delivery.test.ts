@@ -5,9 +5,10 @@ import { dirname, join } from 'node:path';
 import { expect, it } from 'vitest';
 import { createDeliveryStore } from '@rawdesk/artifact-store/delivery';
 import type { TransactionReader, VersionedRow } from '@rawdesk/command-runtime/ports';
+import type { ExecutionScope } from '@rawdesk/contracts/base';
 import type { Assignment, Worktree } from '@rawdesk/contracts/work';
 
-it('publishes and registers world and business artifacts in separate directories', async () => {
+it('publishes and registers world and node artifacts in separate directories', async () => {
   const scratch = await mkdtemp(join(tmpdir(), 'rawdesk-artifact-scope-'));
   try {
     const checkout = join(await realpath(scratch), 'checkout');
@@ -18,10 +19,10 @@ it('publishes and registers world and business artifacts in separate directories
     const workspace = { ownerDeviceId: holder.deviceId, rootId: 'root', relativePath: 'checkout' };
     const identity = { workspace, volumeId: 'volume', fileId: 'file' };
     const commit = 'a'.repeat(40);
-    async function publish(worldId: string, ownership: Pick<Assignment<'wire'>, 'scope' | 'worldId' | 'businessId'>) {
+    async function publish(worldId: string, ownership: ExecutionScope) {
       const world = { ...holder, worldId };
       const worker = { ...world, roleId: 'worker' };
-      const assignment: Assignment<'wire'> = { assignmentId: 'a', dispatchCommandId: 'd', workspace, ...ownership,
+      const assignment: Assignment = { assignmentId: 'a', dispatchCommandId: 'd', workspace, ...ownership,
         origin: { role: worker, messageId: 'm', conversationId: 'c' } };
       const tree: Worktree = { worktreeId: 't', assignmentId: 'a', worker, checkout: identity, repository: identity,
         holder, state: 'active', version: 1, baseCommit: commit };
@@ -42,11 +43,10 @@ it('publishes and registers world and business artifacts in separate directories
     const id = '工作室 A/乙';
     const directory = await publish(id, { scope: 'world', worldId: id });
     expect(directory).not.toBe(await publish('另一个世界', { scope: 'world', worldId: '另一个世界' }));
-    for (const businessId of [id, 'world\0' + id]) {
-      const legacy = createHash('sha256').update(businessId).digest('hex');
-      expect(await publish(id, { businessId })).toBe(legacy);
-      expect(await publish(id, { scope: 'business', worldId: id, businessId })).toBe(legacy);
-      expect(directory).not.toBe(legacy);
+    for (const scopeId of [id, 'world\0' + id]) {
+      const nodeDir = createHash('sha256').update(scopeId).digest('hex');
+      expect(await publish(id, { scope: 'node', worldId: id, scopeId })).toBe(nodeDir);
+      expect(directory).not.toBe(nodeDir);
     }
   } finally { await rm(scratch, { recursive: true, force: true }); }
 });

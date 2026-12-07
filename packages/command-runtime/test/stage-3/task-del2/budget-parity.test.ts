@@ -39,7 +39,7 @@ const expectedBaseline = {
       { used: 40, reserved: 50, notified: 80 },
     ],
     thresholds: [
-      { kind: 'business', threshold: 80 },
+      { kind: 'node', threshold: 80 },
       { kind: 'accountMoney', threshold: 80 },
     ],
   },
@@ -98,7 +98,7 @@ it('produces bit-for-bit identical reserve, in-flight meter, reprice, settle, re
 
     const mkBinding = (accountRef: string, id: string, windows: string[] = []) => ({
       round: { role: { ...world, roleId: 'worker-' + id }, occupancyGeneration: 1, sessionId: 's/' + id, roundId: id, attemptId: id },
-      businessId: 'books', execution: device, accountRef, accountConfigVersion: '1', accountWindowIds: windows,
+      scope: 'node' as const, worldId: world.worldId, scopeId: 'books', execution: device, accountRef, accountConfigVersion: '1', accountWindowIds: windows,
       model: 'new', driverVersion: '1', settingsVersion: '1', relationVersion: 1, ruleVersion: 0, grantVersion: 0,
     });
 

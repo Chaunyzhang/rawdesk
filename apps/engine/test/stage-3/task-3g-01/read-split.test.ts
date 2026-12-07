@@ -97,14 +97,14 @@ function seedWorld() {
   const callers: Record<string, AuthenticatedCaller> = {};
   for (const id of ['raw', 'pm', 'leader', 'worker']) {
     const issued = issueSessionToken({
-      role: role(id), execution: instance, businessId, occupancyGeneration: 1,
+      role: role(id), execution: instance, scope: 'node', worldId: world.worldId, scopeId: businessId, occupancyGeneration: 1,
       sessionId: 'sess-' + id, tree: { treeId: 'tree-' + id, launchId: 'launch-' + id, treeGeneration: 1 },
     });
     secrets[id] = issued.secret;
     const digest = sessionDigest(issued.secret);
     writer.commit({ protocolMajor: 1, commandId: 'tok-' + id, method: 'fixture.token', target: world, params: {} }, owner, tx => {
       tx.apply(assignOccupant(tx, role(id), {
-        execution: instance, businessId, accountRef: 'acc-1', accountConfigVersion: '1',
+        execution: instance, scope: 'node', worldId: world.worldId, scopeId: businessId, accountRef: 'acc-1', accountConfigVersion: '1',
         accountWindowIds: [], grantVersion: 0, ruleVersion: 0, relationVersion: 1, settingsVersion: '1',
         driverVersion: 'test', model: 'test', sessionId: 'sess-' + id,
       }, 0));
@@ -121,7 +121,7 @@ function seedWorld() {
   exec('send-plain', 'conversation.send', world, { messageId: 'm-plain', recipients: [role('pm')], body: '直聊消息' }, callers.raw!);
   exec('send-group', 'conversation.send', world, { kind: 'post', conversationId: 'jury', messageId: 'm-group', mentions: [role('pm')], body: '群消息' }, callers.raw!);
   exec('disp-1', 'assignments.dispatch', role('raw'), {
-    workspace, businessId, conversationId: 'jury', messageId: 'm-disp', offeredTo: role('pm'), body: '派单正文',
+    workspace, scope: 'node', worldId: world.worldId, scopeId: businessId, conversationId: 'jury', messageId: 'm-disp', offeredTo: role('pm'), body: '派单正文',
   }, callers.raw!);
 
   const assnRow = db.prepare("SELECT id FROM current_rows WHERE domain='assignments.assignment' LIMIT 1").get()!;

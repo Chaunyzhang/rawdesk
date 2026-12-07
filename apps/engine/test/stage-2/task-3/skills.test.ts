@@ -156,7 +156,7 @@ it('installs, updates, shares, and reimports pinned versions with durable comman
     assert.deepEqual(await readdir(version1.installedPath), ['SKILL.md', 'manifest.json', 'scripts']);
 
     const token: SessionToken = { role: { ...a.world, roleId: BUILTIN_RAW_ROLE_ID }, execution: instance, occupancyGeneration: 1,
-      businessId: 'business', sessionId: 'proof', tree: { launchId: 'test', treeGeneration: 1, treeId: 'test' },
+      scope: 'node', worldId: a.world.worldId, scopeId: 'business', sessionId: 'proof', tree: { launchId: 'test', treeGeneration: 1, treeId: 'test' },
       tokenDigest: 'test-session', revoked: false };
     const caller = sessionCaller(token);
     a.writer.commit(install, owner, tx => {

@@ -24,7 +24,7 @@ const world = { ...source, worldId: 'world-a' };
 const caller: AuthenticatedCaller = { source, principal: 'owner', subjectId: 'boss', sourceGeneration: 1 };
 const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
 const control: RegisteredOwnerControl = { address: source, controlId: 'control-a', publicKey };
-const grant: ScopeGrant = { businessId: 'a', execution: source, credentialRef: 'sample/ref', granted: true };
+const grant: ScopeGrant = { scope: 'node', worldId: world.worldId, scopeId: 'a', execution: source, credentialRef: 'sample/ref', granted: true };
 const change = {
   protocolMajor: 1, commandId: 'grant', target: world, method: 'privacy.setGrant' as const,
   expectedVersion: 0, params: { grant },
@@ -43,7 +43,7 @@ function rows(domain: string) {
     .map(row => JSON.parse(String(row.value_json)) as Record<string, unknown>);
 }
 
-function issue(targetId = 'privacy.grant:a:mac-a:test-10:sample/ref') {
+function issue(targetId = grantTargetId(grant)) {
   const result = issueOwnerChallenge(writer, {
     protocolMajor: 1, method: 'owner.challenge', commandId: 'challenge', target: world,
     params: challengeRequest(change, targetId),
@@ -115,7 +115,7 @@ it('commits only a denial audit on a returned or thrown business refusal and lea
   const run = (business: Parameters<typeof executeOwnerChange>[5]) =>
     executeOwnerChange(writer, command, caller, control, target, business, now);
   expect(run(() => refused)).toEqual(refused);
-  expect(run((tx, decision) => setGrant(tx, { ...grant, businessId: 'other' }, decision))).toMatchObject({
+  expect(run((tx, decision) => setGrant(tx, { ...grant, scopeId: 'other' }, decision))).toMatchObject({
     status: 'failed', error: { code: 'ACCESS_DENIED', location: 'owner.proof.target' },
   });
   expect(() => run(() => { throw new Error('storage failure'); })).toThrow('storage failure');
@@ -129,7 +129,8 @@ it('commits only a denial audit on a returned or thrown business refusal and lea
 it('returns only the wire grant and its SQLite row version to the trusted reader', async () => {
   const command = { ...change, params: { grant, proof: proofFor(issue()) } };
   executeSetGrant(writer, command, caller, control, now);
-  const query = { protocolMajor: 1, commandId: 'read', method: 'privacy.listGrants' as const, target: world, params: { businessId: 'a' } };
+  const query = { protocolMajor: 1, commandId: 'read', method: 'privacy.listGrants' as const, target: world,
+    params: { scope: 'node' as const, worldId: world.worldId, scopeId: 'a' } };
   const read = async ({ domains }: { domains: string[] }) => {
     expect(domains).toEqual(['privacy.grant', 'privacy.browserIdentityGrant']);
     const rows = db.prepare('SELECT domain, version, value_json FROM current_rows WHERE domain IN (SELECT value FROM json_each(?))').all(JSON.stringify(domains));
@@ -140,11 +141,12 @@ it('returns only the wire grant and its SQLite row version to the trusted reader
   };
   const snapshot = await readOwnerGrants(world, query, caller, control, 3, read);
   expect(snapshot.grants).toEqual([{ grant, version: 1 }]);
-  expect(snapshot.position).toMatchObject({ target: world, filter: { businessId: 'a' }, watermark: 2, connectionGeneration: 3, complete: true });
+  expect(snapshot.position).toMatchObject({ target: world, filter: { scope: 'node', worldId: world.worldId, scopeId: 'a' },
+    watermark: 2, connectionGeneration: 3, complete: true });
   await expect(readOwnerGrants(world, query, { ...caller, principal: 'role' }, undefined, 3, () => { throw new Error('entered reader'); }))
     .rejects.toMatchObject({ error: { code: 'ACCESS_DENIED' } });
-  await expect(readOwnerGrants(world, { ...query, params: { businessId: 'a', cursor: 'unknown' } }, caller, control, 3,
-    () => { throw new Error('entered reader'); })).rejects.toMatchObject({ error: { code: 'INVALID_ARGUMENT' } });
+  await expect(readOwnerGrants(world, { ...query, params: { scope: 'node' as const, worldId: world.worldId, scopeId: 'a', cursor: 'unknown' } },
+    caller, control, 3, () => { throw new Error('entered reader'); })).rejects.toMatchObject({ error: { code: 'INVALID_ARGUMENT' } });
 });
 
 it('leaves the grant and decision untouched for expired, wrong-target, changed-operation or invalid proofs', () => {
@@ -154,7 +156,7 @@ it('leaves the grant and decision untouched for expired, wrong-target, changed-o
     executeSetGrant(writer, { ...change, params }, caller, registered, clock);
   const cases = [
     [submit({ grant, proof }, () => challenge.expiresAtMs), 'owner.challenge.expired'],
-    [submit({ grant: { ...grant, businessId: 'b' }, proof }), 'owner.challenge.operation'],
+    [submit({ grant: { ...grant, scopeId: 'b' }, proof }), 'owner.challenge.operation'],
     [submit({ grant: { ...grant, granted: false }, proof }), 'owner.challenge.operation'],
     [submit({ grant, proof: proofFor({ ...challenge, world: { ...world, instanceId: 'other' } }) }), 'owner.challenge.binding'],
     [submit({ grant, proof }, now, { ...control, controlId: 'control-b' }), 'owner.challenge.binding'],

@@ -87,7 +87,7 @@ it('checks a registered encoder against the live request and keeps committed rep
     const session = { tree, driverLaunchId: 'host', vendorInstanceId: seat.vendorInstanceId };
     const authority = new Map<string, LiveExecution>();
     const v2: OpenRoundV2 = { ...open, kind: 'driver.openRoundV2', parameterDigest: '', inputs: [
-      { kind: 'occurrence', occurrenceId: 'tick', scope: { scope: 'business', worldId: 'studio', businessId: 'A' }, reason: 'scheduled' },
+      { kind: 'occurrence', occurrenceId: 'tick', scope: { scope: 'node', worldId: 'studio', scopeId: 'A' }, reason: 'scheduled' },
     ] };
     v2.parameterDigest = openRoundDigest(v2);
     let outputs: SessionObservation[] = [];
@@ -211,8 +211,8 @@ it('checks a registered encoder against the live request and keeps committed rep
     const allow = { ...f, header: header('decide', 3), originalRequestId: 'permission', parameterDigest: 'tool-digest',
       intent: { kind: 'permissionReply', basis: 'ownerDecision', actionId: 'action', toolCallId: 'tool', decision: 'allow', decisionId: 'owner' } } as const;
     const expiresAtMs = Date.now() + 60_000;
-    const permission = { basis: 'ownerDecision', binding: { actionId: 'action', businessId: 'A', execution: device, operation: 'apply',
-      originalAction: { commandId: 'open-A', sourceId: 'mail-A', causeId: 'mail-A', holder: device, round, settingsVersion: 'config', originalRef: 'raw/3' },
+    const permission = { basis: 'ownerDecision', binding: { actionId: 'action', scope: 'node', worldId: round.role.worldId, scopeId: 'A', execution: device, operation: 'apply',
+      originalAction: { commandId: 'open-A', sourceId: 'mail-A', scope: 'node', worldId: round.role.worldId, scopeId: 'A', causeId: 'mail-A', holder: device, round, settingsVersion: 'config', originalRef: 'raw/3' },
       mailbox: { role: round.role, messageId: 'mail-A', conversationId: 'A' }, request: { kind: 'vendor', target, vendorRequestId: 'permission', toolCallId: 'tool' },
       target: { kind: 'object', objectId: 'object', version: '1' }, parameterDigest: 'tool-digest', expiresAtMs, ruleVersion: 1, grantVersion: 1 },
       decision: { actionId: 'action', decisionId: 'owner', approvalId: 'approval', outcome: 'approved' },
