@@ -213,3 +213,13 @@ it('accepts a plain root user echo and distinguishes retried root streams from c
   stream({ type: 'message_start', message: { id: 'retry' } });
   expect(stream(delta)).toMatchObject([{ segmentId: 'retry:0' }]);
 });
+
+it('keeps the original Claude prompt live after its interrupt reply until the aborted result arrives', () => {
+  const h = host();
+  h.output(fixture[0]);
+  const ack = h.output(fixture[2]);
+  expect(ack.some(r => r.kind === 'driver.terminal')).toBe(false);
+  expect(h.state.active?.promptId).toBe(promptId);
+  const terminal = h.output(fixture[3]).filter(r => r.kind === 'driver.terminal');
+  expect(terminal).toMatchObject([{ target, state: 'interrupted', sourceRef: 'claude-session/interrupted' }]);
+});

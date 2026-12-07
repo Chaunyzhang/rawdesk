@@ -10,7 +10,13 @@ import { caller, world, letter, letterHandler } from './letter.js';
 it('preserves each committed letter and its receipt across 200 fixed-seed faults and retries', () => {
   const dir = mkdtempSync(join(tmpdir(), 'rawdesk-fault-replay-'));
   const options = { world, path: join(dir, 'world.sqlite'), testSkipFullfsync: true as const };
-  const open = () => openWorldDatabase(options);
+  let db: ReturnType<typeof openWorldDatabase> | undefined;
+  function open() {
+    db?.close();
+    db = undefined;
+    db = openWorldDatabase(options);
+    return { db, writer: worldTransactions(db, world) };
+  }
   const receipts = new Map<number, unknown>();
   let seed = 0x54524157;
   const next = () => {
@@ -19,28 +25,23 @@ it('preserves each committed letter and its receipt across 200 fixed-seed faults
     seed ^= seed << 5;
     return seed >>> 0;
   };
-  let db: ReturnType<typeof open> | undefined;
   try {
-    db = open();
+    let connection = open();
     for (let i = 0; i < 200; i++) {
       const id = next() % 48;
       const fault = next() % 4;
       const command = letter(id);
       const first = !receipts.has(id);
-      const send = () => execute(worldTransactions(db!, world), command, caller, letterHandler);
-      if (fault === 0) {
-        db.close();
-        db = undefined;
-        db = open();
-      }
+      const send = () => execute(connection.writer, command, caller, letterHandler);
+      if (fault === 0) connection = open();
       if (first && fault === 1) {
-        db.exec(`CREATE TEMP TABLE fixture_parent(id PRIMARY KEY);
+        connection.db.exec(`CREATE TEMP TABLE fixture_parent(id PRIMARY KEY);
           CREATE TEMP TABLE fixture_child(id REFERENCES fixture_parent(id) DEFERRABLE INITIALLY DEFERRED);
           CREATE TEMP TRIGGER fixture_fail_commit AFTER INSERT ON main.command_receipts
           BEGIN INSERT INTO fixture_child VALUES (1); END`);
         expect(send).toThrow('FOREIGN KEY constraint failed');
-        db.exec('DROP TRIGGER fixture_fail_commit; DROP TABLE fixture_child; DROP TABLE fixture_parent');
-        expect(db.prepare('SELECT 1 FROM events WHERE event_id=?').get(command.params.messageId)).toBeUndefined();
+        connection.db.exec('DROP TRIGGER fixture_fail_commit; DROP TABLE fixture_child; DROP TABLE fixture_parent');
+        expect(connection.db.prepare('SELECT 1 FROM events WHERE event_id=?').get(command.params.messageId)).toBeUndefined();
       }
       const receipt = send();
       if (first) {
@@ -49,14 +50,12 @@ it('preserves each committed letter and its receipt across 200 fixed-seed faults
       }
       if (fault === 2) {
         // The sender lost the acknowledgement and retries on a fresh connection.
-        db.close();
-        db = undefined;
-        db = open();
+        connection = open();
         expect(send()).toEqual(receipt);
       }
       expect(receipt).toEqual(receipts.get(id));
       for (const table of ['events', 'outbox', 'command_receipts']) {
-        expect(db.prepare(`SELECT count(*) AS n FROM ${table}`).get()?.n).toBe(receipts.size);
+        expect(connection.db.prepare(`SELECT count(*) AS n FROM ${table}`).get()?.n).toBe(receipts.size);
       }
     }
   } finally {

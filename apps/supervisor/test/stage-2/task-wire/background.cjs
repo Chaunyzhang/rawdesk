@@ -5,12 +5,19 @@ const { randomUUID } = require('node:crypto');
 const fs = require('node:fs');
 const { createInterface } = require('node:readline');
 const send = msg => process.stdout.write(JSON.stringify(msg) + '\n');
-let child;
+let child, interrupt;
 process.once('exit', () => child?.kill());
 process.once('SIGTERM', () => process.exit());
 createInterface({ input: process.stdin }).on('line', line => {
   const msg = JSON.parse(line);
   if (msg.type === 'control_request') {
+    if (msg.request.subtype === 'interrupt') {
+      if (!msg.request_id || !interrupt) throw Error('No active Claude prompt to interrupt');
+      send({ type: 'control_response', response: { subtype: 'success', request_id: msg.request_id, response: { still_queued: [] } } });
+      interrupt();
+      interrupt = undefined;
+      return;
+    }
     const response = msg.request.subtype === 'initialize'
       ? { commands: [], agents: [], models: [], account: {}, output_style: 'default', available_output_styles: ['default'] }
       : msg.request.subtype === 'mcp_set_servers' ? { added: ['rawdesk'], removed: [], errors: {} } : {};
@@ -35,10 +42,11 @@ createInterface({ input: process.stdin }).on('line', line => {
     return finish();
   }
   if (child || fs.existsSync('tool-done')) return finish();
-  process.once('SIGINT', () => {
+  interrupt = () => {
     fs.writeFileSync('parent-interrupted', msg.uuid);
-    finish();
-  });
+    frame('result', { subtype: 'error_during_execution', terminal_reason: 'aborted_tools',
+      user_message_uuid: msg.uuid, num_turns: 1, is_error: true, errors: [], modelUsage: {} });
+  };
   child = spawn(process.execPath, ['-e', 'process.stdin.resume()'], { stdio: ['pipe', 'ignore', 'ignore'] });
   fs.writeFileSync('tool-pid', String(child.pid));
   const task = { task_id: 'shell-1', task_type: 'local_bash' };

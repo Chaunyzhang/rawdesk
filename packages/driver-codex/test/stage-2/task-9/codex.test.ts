@@ -424,3 +424,13 @@ it('advertises approval as observed only for the measured reference runtime', ()
     .toEqual({ state: 'observedOnly', sourceRef: 'fixtures/provider-streams/codex/README.md' });
   expect(codexCapabilities({ ...runtime, actualExecutableVersion: 'unmeasured' }, 'init').features.preExecutionApproval).toBeUndefined();
 });
+
+it('keeps a declined Codex tool separate from the terminals of the two recorded turns', () => {
+  const { driver } = rig('sample-2');
+  const frames = stream('late-item');
+  const reports = frames.map((f, i) => driver.observe(f, { ...evidence, sequence: i + 1 }));
+  expect(reports[1]).toMatchObject([{ kind: 'driver.terminal', state: 'interrupted', target: { vendorRoundId: 'sample-3' } }]);
+  expect(reports[3]).toMatchObject([{ kind: 'driver.toolResult', toolCallId: 'sample-4', target: { vendorRoundId: 'sample-5' } }]);
+  expect(JSON.parse((reports[3]![0] as { body: string }).body)).toMatchObject({ status: 'declined' });
+  expect(reports[4]).toMatchObject([{ kind: 'driver.terminal', state: 'completed', target: { vendorRoundId: 'sample-5' } }]);
+});

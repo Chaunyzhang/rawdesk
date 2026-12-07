@@ -398,3 +398,15 @@ it.each(['permission', 'end_turn', 'cancelled', 'error'])('binds first ACP %s ev
     if (first === 'permission') expect(p.input({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } })).toMatchObject([{ kind: 'terminal' }]);
   } else expect(reports).toMatchObject([{ kind: 'terminal' }]);
 });
+
+it('keeps ACP cancellation on the original prompt ID and reports EOF with its terminal missing', async () => {
+  const p = pipe();
+  p.open();
+  await p.execute(submit());
+  const id = p.written.at(-1)!.id;
+  p.input(samples.tool);
+  await p.execute(interrupt());
+  // Synthetic misaddressed reply followed by EOF on this pipe.
+  expect(p.input({ ...samples.cancelled, id: String(id) + '-other' })).toEqual([]);
+  expect(p.acp.disconnect('EOF')).toContainEqual(expect.objectContaining({ kind: 'missingTerminal', target }));
+});
