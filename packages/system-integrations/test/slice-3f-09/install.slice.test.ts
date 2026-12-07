@@ -40,7 +40,7 @@ it.runIf(process.platform === 'darwin')('runs the full native first-install comm
       COREPACK_ENABLE_NETWORK: '0',
       ...(statSync(corepackHome, { throwIfNoEntry: false })?.isDirectory() && { COREPACK_HOME: corepackHome }),
     };
-    writeFileSync(join(tools, 'fixture.json'), JSON.stringify({ repo, pnpm, receipt, scratch, instance, staged, path, packageEnv }));
+    writeFileSync(join(tools, 'fixture.json'), JSON.stringify({ repo, receipt, scratch, instance, staged, path, packageEnv }));
     await testUpdater('testFirstInstallCompatibilityThroughToolchain', { ...env, RAWDESK_TEST_OPEN_SOURCE_PACKAGE: staged,
       RAWDESK_TEST_FIRST_INSTALL_PATH: tools + ':' + path, RAWDESK_TEST_FIRST_INSTALL_ROOT: instance }, 27_000);
     expect(readFileSync(receipt, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line))).toEqual([

@@ -44,7 +44,7 @@ export function incompleteWorldInstall(path: string) {
 export function verifyWorldSchema(db: DatabaseSync): number {
   const version = Number(db.prepare('PRAGMA user_version').get()!.user_version);
   if (version !== worldSchemaVersion) {
-    throw new Error(`这不是当前版本建的库（schema version ${version}，当前需要 ${worldSchemaVersion}）`);
+    throw new Error(`这不是当前版本建的库（数据库版本 ${version}，当前需要 ${worldSchemaVersion}）`);
   }
   return version;
 }
