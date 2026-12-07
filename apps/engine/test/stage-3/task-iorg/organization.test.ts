@@ -69,6 +69,7 @@ it('RAW builds Skill实验室 and its reporting lines, appoints an Agent and del
     }
     const { tools: advertised } = await rpc('tools/list', {});
     const create = advertised.find((tool: { name: string }) => tool.name === 'organization_create');
+    expect(create.description).toContain('新建业务时 id 与 executionScope.businessId 填同一值');
     expect(create.inputSchema).toMatchObject({ required: expect.arrayContaining(['expectedVersion']),
       properties: { expectedVersion: { const: 0 }, params: { properties: { kind: { enum: ['node', 'role'] } } } } });
     expect(JSON.stringify(create)).not.toMatch(/presetId|CreateOrganizationParams/);

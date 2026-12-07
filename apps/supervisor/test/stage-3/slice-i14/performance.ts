@@ -21,8 +21,11 @@ export async function firstCompanyPage(client: Client, company: CompanyAddress, 
   const read = controlClockMs();
   expect(roster.companies[0].company).toEqual(company);
   expect([workers.workers, chat.messages]).toEqual([[], []]);
-  expect(inbox.items).toContainEqual(expect.objectContaining({ kind: 'organization.changed' }));
+  expect(inbox.items).toEqual([]);
   expect(occupancy.commitSequence).toBeGreaterThan(0);
+  // i10 routes the creation notice to system messages. Verify it outside the five-read timing window.
+  const notices = await query(client, 'system.messages', company);
+  expect(notices.messages).toContainEqual(expect.objectContaining({ kind: 'organization.changed', category: 'notification' }));
   const profile = lines(join(root, 'profile.jsonl'));
   const stamp = (stage: string) => Number(profile.find(p => p.stage === stage)?.at);
   const load = (stage: string) => {

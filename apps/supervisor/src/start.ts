@@ -201,10 +201,12 @@ export async function startSupervisor(endpoint: LocalEndpoint, versionRoot: stri
     if (!children.get(launch)?.connected) throw localFailure('HOST_OFFLINE');
     companyLaunches.set(companyId, launch);
   }
+  const shutdown = new AbortController();
   let stopping = false;
   async function close() {
     if (stopping) return exited.promise;
     stopping = true;
+    shutdown.abort();
     firstWriter.resolve();
     process.off('SIGTERM', stop).off('SIGINT', stop);
     await pairing.close();
@@ -218,7 +220,7 @@ export async function startSupervisor(endpoint: LocalEndpoint, versionRoot: stri
   const stop = () => { void close(); };
   process.once('SIGTERM', stop);
   process.once('SIGINT', stop);
-  return { instance, config, pairing, launch, register, registerCompany, endpointFor, children, get writer() { return published; }, close, exited: exited.promise,
+  return { instance, config, pairing, shutdown: shutdown.signal as AbortSignal, launch, register, registerCompany, endpointFor, children, get writer() { return published; }, close, exited: exited.promise,
     finishStartup: firstWriter.resolve,
     publish(status: UpdateStatus) { for (const deliver of changes) deliver(status); } };
 }

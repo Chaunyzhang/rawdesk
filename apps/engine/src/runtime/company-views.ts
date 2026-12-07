@@ -1,18 +1,26 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { dirname } from 'node:path';
+import { roleAvatars } from '@rawdesk/artifact-store/role-avatars';
 import { inboxViews } from '@rawdesk/command-runtime/inbox-commands';
-import { organizationRevisionReaders } from '@rawdesk/command-runtime/organization-commands';
+import { organizationRevisionReaders, readOrganizationAvatar } from '@rawdesk/command-runtime/organization-commands';
 import type { OrganizationRequest } from '@rawdesk/command-runtime/organization-ports';
 import type { AuthenticatedCaller, TransactionReader } from '@rawdesk/command-runtime/ports';
+import type { CollaborationRequest } from '@rawdesk/command-runtime/collaboration-ports';
 import type { OperationTypes as Devices } from '@rawdesk/contracts/devices/operations';
 import { peerDeliveryStatus } from '../execution/peer-mail-read.js';
 import type { CommandEnvelope, CompanyAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
-import type { InboxItem, ListInboxParams } from '@rawdesk/contracts/owner';
+import type { InboxItem } from '@rawdesk/contracts/owner';
 import { localFailure } from '@rawdesk/device-transport/local';
 import { openRoleActivityRead } from '@rawdesk/sqlite-store/role-activity-read';
 import { watermark } from '@rawdesk/sqlite-store/company-db';
 import { canReadMailSource as canReadEvidence, readGroupMailbox } from '@rawdesk/sqlite-store/group-read';
+import { sameCompany } from '@rawdesk/conversations/members';
+import { canReadBlindReply, canReadGroup, isTrustedOwner } from '@rawdesk/conversations/visibility';
+import { conversationGroups } from '@rawdesk/search-views/conversation-groups';
+import { inboxPage } from '@rawdesk/search-views/inbox-page';
 import { activitySnapshot, activityUpdates, readRoleActivity, type ActivityRead } from '@rawdesk/search-views/role-activity';
 import { remoteActivity } from '../execution/remote-evidence.js';
+import { changedRounds, followsRounds, type RoundUpdates } from './round-updates.js';
 
 export function conversationViewer(company: CompanyAddress, caller: AuthenticatedCaller, trustedOwner: boolean) {
   return { author: { ...company, kind: caller.principal, subjectId: caller.subjectId }, trustedOwner };
@@ -22,6 +30,28 @@ export { canReadEvidence };
 
 export interface PublicRead {
   request: WireCommandEnvelope; caller: AuthenticatedCaller; trustedOwner: boolean; after?: number;
+}
+
+function readConversationGroups(db: DatabaseSync, company: CompanyAddress, query: PublicRead) {
+  const request = query.request as CollaborationRequest<'conversation.list' | 'conversation.members'>;
+  const viewer = conversationViewer(company, query.caller, query.trustedOwner);
+  if (!sameCompany(company, request.target) || (viewer.author.kind === 'owner' && !isTrustedOwner(viewer))) {
+    throw localFailure('ACCESS_DENIED', request.commandId);
+  }
+  const activity = openRoleActivityRead(db, { company }, viewer);
+  const groups = conversationGroups(db, company, {
+    group: membership => canReadGroup(viewer, membership),
+    mail: activity.mailIsVisible,
+    blindReply: reply => canReadBlindReply(viewer, reply),
+  });
+  if (request.method === 'conversation.members') {
+    const snapshot = groups.members(request.params.conversationId);
+    if (!snapshot) throw localFailure('NOT_FOUND', request.commandId);
+    return snapshot;
+  }
+  const list = groups.list(request.params, request.commandId);
+  if (!list) throw { error: { ...localFailure('INVALID_ARGUMENT', request.commandId).error, location: 'params.cursor' } };
+  return list;
 }
 
 export function readCompanyActivity(db: DatabaseSync, company: CompanyAddress, query: PublicRead,
@@ -40,7 +70,7 @@ export function readCompanyActivity(db: DatabaseSync, company: CompanyAddress, q
 }
 
 // Called inside one company read transaction so both views refer to the same item version.
-export function readCompanyView(db: DatabaseSync, tx: Pick<TransactionReader, 'company' | 'readRow'>, query: PublicRead) {
+export function readCompanyView(db: DatabaseSync, tx: Pick<TransactionReader, 'company' | 'readRow'>, query: PublicRead, live?: RoundUpdates) {
   const { request, caller, after = 0 } = query;
   const { method, params, commandId } = request;
   const { company } = tx;
@@ -49,6 +79,14 @@ export function readCompanyView(db: DatabaseSync, tx: Pick<TransactionReader, 'c
     return organizationRevisionReaders[method](tx, request as OrganizationRequest<typeof method>, caller);
   if (method === 'revisions.list')
     return organizationRevisionReaders[method](tx, request as OrganizationRequest<typeof method>, caller, watermark(db), 1);
+  if (method === 'conversation.list' || method === 'conversation.members')
+    return readConversationGroups(db, company, query);
+  if (method === 'organization.readAvatar') {
+    const ref = readOrganizationAvatar(tx, request as OrganizationRequest<typeof method>, caller);
+    const path = db.location();
+    if (!path) throw localFailure('HOST_OFFLINE', commandId);
+    return roleAvatars(dirname(path)).read(ref);
+  }
   if (method === 'conversation.deliveryStatus') {
     const { target, params } = request as unknown as Pick<Devices[typeof method], 'target' | 'params'>;
     const reader = openRoleActivityRead(db, { company, roleId: target.roleId }, viewer);
@@ -80,14 +118,27 @@ export function readCompanyView(db: DatabaseSync, tx: Pick<TransactionReader, 'c
       const items = inboxViews(tx, itemRows(after), viewer, canRead).inConversation(conversationId);
       if (items.length) page.itemIds = items.map(item => item.itemId);
     }
+    if (params.includeRoundActivity && followsRounds(db, caller, target, conversationId)) {
+      const follow = method === 'conversation.subscribe';
+      const drafts = live?.read(db, target, viewer, follow, params.includeTiming === true);
+      if (drafts?.speechDraft) page.speechDraft = drafts.speechDraft;
+      if (follow) {
+        const roundChanges = changedRounds(db, target, after, page.position.watermark, viewer);
+        const commit = drafts?.commit;
+        const timing = params.includeTiming === true && {
+          ...(commit && roundChanges.some(change => change.commitSequence === commit.commitSequence) && commit),
+          ...(drafts?.firstDeltaAtMs !== undefined && { firstDeltaAtMs: drafts.firstDeltaAtMs }),
+        };
+        return { ...page, ...(roundChanges.length && { roundChanges }), ...(timing && Object.keys(timing).length && { timing }) };
+      }
+    }
     return page;
   }
   if (params.companyId !== undefined && params.companyId !== company.companyId) throw localFailure('INVALID_ARGUMENT', commandId);
-  const items = inboxViews(tx, itemRows(0, method === 'inbox.read' ? String(params.itemId) : undefined), viewer, canRead);
-  if (method === 'inbox.list') return { items: items.list(params as ListInboxParams), position: {
-    target: company, filter: params, watermark: watermark(db), connectionGeneration: 1, complete: true, snapshotId: commandId,
-  } };
+  if (['inbox.list', 'inbox.subscribe', 'system.messages', 'system.subscribe'].includes(method))
+    return inboxPage(db, company, request, inboxViews(tx, [], viewer, canRead), after);
   if (method === 'inbox.read') {
+    const items = inboxViews(tx, itemRows(0, String(params.itemId)), viewer, canRead);
     const item = items.read(String(params.itemId));
     if (!item) throw localFailure('ACCESS_DENIED', commandId);
     return item;

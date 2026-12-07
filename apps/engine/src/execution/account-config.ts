@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, unwatchFile, watchFile } from 'node:fs';
+import type { BroadcastChannel } from 'node:worker_threads';
 import { join } from 'node:path';
 import type { PriceTable } from '@rawdesk/budget/settle';
 import type { ExecutionScope, RoleAddress } from '@rawdesk/contracts/base';
@@ -9,7 +10,7 @@ import type { TransactionReader } from '@rawdesk/command-runtime/ports';
 import { readAccountBinding, readRegisteredAccount } from '@rawdesk/occupancy/accounts';
 import { occupancyOf } from '@rawdesk/occupancy/close-worker';
 import { canAppointRole } from '@rawdesk/organization/workers';
-import { record } from '@rawdesk/owner-inbox/item';
+import { openReminder, organizationName } from '@rawdesk/owner-inbox/system-messages';
 
 export interface LegacyExecutionConfig {
   executable: string;
@@ -30,16 +31,50 @@ export interface LegacyExecutionConfig {
   credentials?: Record<string, Record<string, string>>;
 }
 
-// Stage-1's instance-owned input. The public assembly can use this same
-// reader for account-specific budget data even when there is no wake to run.
-export function readLegacyExecutionConfig(root: string): LegacyExecutionConfig | undefined {
+type ExecutionDocument = Record<string, unknown> & {
+  accounts?: Record<string, Partial<LegacyExecutionConfig> & { driverId?: string; authMode?: string; sharedRoot?: string }>;
+};
+type Cached = { document?: ExecutionDocument; legacy?: LegacyExecutionConfig; error?: unknown };
+const configurations = new Map<string, Cached>();
+
+export function refreshExecutionConfig(root: string) {
+  const value: Cached = {};
   try {
-    const document: unknown = JSON.parse(readFileSync(join(root, 'execution.json'), 'utf8'));
-    if (!document || typeof document !== 'object' || Array.isArray(document)) return;
-    return parseProfile(document);
+    const document = JSON.parse(readFileSync(join(root, 'execution.json'), 'utf8'));
+    if (document && typeof document === 'object' && !Array.isArray(document)) {
+      value.document = document;
+      const legacy = parseProfile(document);
+      if (legacy) value.legacy = legacy;
+    }
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') value.error = error;
   }
+  configurations.set(root, value);
+  return value;
+}
+
+// The main thread watches for external edits. Each writer subscribes before loading its cache.
+export function watchExecutionConfig(root: string, channel: BroadcastChannel, pollInterval?: number) {
+  const path = join(root, 'execution.json');
+  const refresh = () => { refreshExecutionConfig(root); };
+  const publish = () => { refresh(); channel.postMessage('changed'); };
+  channel.onmessage = refresh;
+  if (pollInterval !== undefined) watchFile(path, { persistent: false, interval: pollInterval }, publish);
+  refresh();
+  return { publish, close() {
+    if (pollInterval !== undefined) unwatchFile(path, publish);
+    channel.close();
+  } };
+}
+
+function cachedConfig(root: string) {
+  const cached = configurations.get(root) ?? refreshExecutionConfig(root);
+  if (cached.error) throw cached.error;
+  return cached;
+}
+
+export function readLegacyExecutionConfig(root: string): LegacyExecutionConfig | undefined {
+  return cachedConfig(root).legacy;
 }
 
 function parseProfile(document: object): LegacyExecutionConfig | undefined {
@@ -61,11 +96,9 @@ export type LaunchProfile = LegacyExecutionConfig & { authMode?: RegisteredAccou
 export function explicitProfile(root: string, account: RegisteredAccount, selection: HarnessSelection,
   local?: LegacyExecutionConfig): LaunchProfile | undefined {
   const { configRef, driverId, authMode } = account.registration;
-  let document;
-  try { document = JSON.parse(readFileSync(join(root, 'execution.json'), 'utf8')); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
-  if (!document || typeof document !== 'object' || Array.isArray(document)) return;
-  const entry = Object.hasOwn(document.accounts ?? {}, configRef) ? document.accounts[configRef] : undefined;
+  const { document } = cachedConfig(root);
+  if (!document) return;
+  const entry = Object.hasOwn(document.accounts ?? {}, configRef) ? document.accounts?.[configRef] : undefined;
   if (entry?.authMode !== undefined && entry.authMode !== authMode) return;
   const identity = { accountRef: account.accountRef, accountConfigVersion: String(account.version) };
   // Stage-1 execution.json stored the single subscription at the document root.
@@ -73,7 +106,7 @@ export function explicitProfile(root: string, account: RegisteredAccount, select
     driverId === 'claude' && authMode === 'subscription' && local?.configDir === configRef ? local : undefined;
   if (!profile) return;
   return { ...profile, ...identity, account, authMode, model: selection.model ?? profile.model,
-    ...(selection.model === null && { officialDefaultModel: true }), ...(entry?.sharedRoot && { sharedRoot: entry.sharedRoot }) };
+    ...((selection.model === null || selection.model === undefined && profile.model === 'official-default') && { officialDefaultModel: true }), ...(entry?.sharedRoot && { sharedRoot: entry.sharedRoot }) };
 }
 
 function sameCompany(tx: TransactionReader, role: RoleAddress, scope: ExecutionScope) {
@@ -125,10 +158,11 @@ export function missingAccountNotice(tx: TransactionReader, role: RoleAddress, s
   const kind = 'execution.accountMissing';
   const itemId = JSON.stringify([kind, businessId ?? null, role.roleId]);
   const ref = { domain: 'owner-inbox.item', id: itemId };
-  if (tx.readRow(ref)) return { rows: [] };
-  const notice = { itemId, sourceId: itemId, kind, body: '未配置执行账号', status: 'open' as const,
+  if (tx.readRow(ref)?.value.status === 'open') return { rows: [] };
+  const name = organizationName(tx, 'role', role.roleId) ?? '这个岗位';
+  const notice = { itemId, sourceId: itemId, kind, body: name + ' 还没连上 Agent，暂时不能开始工作。', status: 'open' as const,
     sourceRole: role, conversationId: 'owner/' + role.roleId };
-  if (businessId !== undefined) return record(tx, { ...notice, businessId, visibility: 'business' });
-  const item: InboxItem<'wire'> = { ...notice, scope: 'company', companyId: role.companyId, visibility: 'company' };
-  return { rows: [{ ref, expectedVersion: 0, next: { version: 1, value: item } }] };
+  const item: InboxItem<'wire'> = businessId !== undefined ? { ...notice, businessId, visibility: 'business' } :
+    { ...notice, scope: 'company', companyId: role.companyId, visibility: 'company' };
+  return openReminder(tx, item, { roleId: role.roleId, ...scope });
 }

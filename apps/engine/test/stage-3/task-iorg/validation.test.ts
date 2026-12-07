@@ -77,3 +77,27 @@ it('only offers a role the reply kinds it can send', async () => {
       });
   }
 });
+
+it.each([
+  { method: 'assignments.dispatch', target: role, params: {}, choices: ['dispatch', 'conversationId, messageId, body, workspace'] },
+  { method: 'conversation.send', target: company, params: { typo: 'letter' }, choices: ['destination, message', 'body, recipients'] },
+  { method: 'conversation.deliveryStatus', target: role, params: {}, choices: ['source, sourceGeneration, commandId', 'conversationId'] },
+])('$method lists the candidate shapes when params identifies none', async ({ method, target, params, choices }) => {
+  const result = tools.call({ commandId: 'lookup', protocolMajor: 1, method, target, params }, session);
+  for (const choice of choices) {
+    await expect(result).rejects.toMatchObject({
+      error: { code: 'INVALID_ARGUMENT', location: '/params' }, hint: expect.stringContaining(choice),
+    });
+  }
+});
+
+it('still identifies a required field shared by all placement shapes', async () => {
+  await expect(tools.call({ commandId: 'start', protocolMajor: 1, method: 'occupancy.start', target: role, params: {} }, session))
+    .rejects.toMatchObject({ error: { location: '/params/occupancyGeneration' }, hint: expect.stringContaining('occupancyGeneration') });
+});
+
+it('reports the object type at the wait condition when given an array', async () => {
+  const params = { waitId: 'w', scope, condition: [] };
+  await expect(tools.call({ commandId: 'wait', protocolMajor: 1, method: 'wakeups.wait', target: role, params }, session))
+    .rejects.toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: '/params/condition' }, hint: 'must be object' });
+});

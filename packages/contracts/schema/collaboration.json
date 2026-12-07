@@ -278,6 +278,30 @@
           "x-owner": "owner-inbox",
           "x-callers": ["owner", "role"],
           "x-result": {"$ref": "#/definitions/NotificationStatus"}
+        },
+        {
+          "description": "List the explicit group and blind conversations visible to the caller.",
+          "properties": {
+            "method": {"const": "conversation.list"},
+            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "params": {"$ref": "#/definitions/ListConversationsParams"}
+          },
+          "x-kind": "query",
+          "x-owner": "conversations",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/ConversationList"}
+        },
+        {
+          "description": "Read the current members and version of a visible group.",
+          "properties": {
+            "method": {"const": "conversation.members"},
+            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "params": {"$ref": "#/definitions/ConversationMembersParams"}
+          },
+          "x-kind": "query",
+          "x-owner": "conversations",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/MembershipSnapshot"}
         }
       ]
     }
@@ -348,6 +372,44 @@
       "else": {
         "not": {"required": ["collector"]}
       }
+    },
+    "ListConversationsParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"cursor": {"type": "string", "minLength": 1}}
+    },
+    "ConversationMembersParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"conversationId": {"$ref": "#/definitions/MembershipSnapshot/properties/conversationId"}},
+      "required": ["conversationId"]
+    },
+    "ConversationSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "conversationId": {"$ref": "#/definitions/MembershipSnapshot/properties/conversationId"},
+        "kind": {"$ref": "#/definitions/MembershipSnapshot/properties/kind"},
+        "members": {"$ref": "#/definitions/MembershipSnapshot/properties/members"},
+        "memberVersion": {"$ref": "#/definitions/MembershipSnapshot/properties/memberVersion"},
+        "collector": {"$ref": "#/definitions/MembershipSnapshot/properties/collector"},
+        "createdAtMs": {"description": "Absent if the creation time was not recorded.", "type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "lastMessageAtMs": {"description": "Null if there are no visible messages. Absent if the latest visible message has no recorded time.",
+          "type": ["integer", "null"], "minimum": 0, "maximum": 9007199254740991}
+      },
+      "required": ["conversationId", "kind", "members", "memberVersion"],
+      "allOf": [
+        {"if": {"properties": {"kind": {"const": "blind"}}}, "then": {"required": ["collector"]}, "else": {"not": {"required": ["collector"]}}}
+      ]
+    },
+    "ConversationList": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "items": {"type": "array", "items": {"$ref": "#/definitions/ConversationSummary"}},
+        "position": {"$ref": "base.json#/definitions/SnapshotPosition"}
+      },
+      "required": ["items", "position"]
     },
     "GroupPostParams": {
       "description": "Post to the frozen group membership. Only mentions request a wake.",

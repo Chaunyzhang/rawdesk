@@ -1,3 +1,4 @@
+import { startAgentInventory } from './agent-inventory.js';
 import { randomBytes } from 'node:crypto';
 import { existsSync, realpathSync, unwatchFile, watchFile } from 'node:fs';
 import { homedir } from 'node:os';
@@ -68,6 +69,7 @@ await workspaceFiles.close();
 async function startCompany() {
   const sockets = socketDirectory(endpoint);
   const local = supervisor.instance;
+  const localAgents = startAgentInventory(instanceRoot, versionRoot, local, supervisor.shutdown);
   const instanceId = local.instanceId;
   const development = instanceId === 'prod' ? undefined : openDevInstance(instanceId);
   const hosts = new Map<string, Host>();
@@ -108,6 +110,7 @@ async function startCompany() {
     key, local, supervisor, instanceRoot, sockets, hosts, resolvingSeats, stopping, releaseSeatTree, serveHost, recordHost: development?.recordHost,
     handlers: new Map(Object.entries({
       peerArtifacts: peerArtifacts.bind(supervisor.pairing, writers, transfers, writerCall, supervisor.endpointFor),
+      localAgents: localAgents.dispatch,
       devices, peerMail: peerMail.bind(supervisor.pairing, writers, transfers, writerCall, supervisor.endpointFor), approval: tools.approval,
       peerDelivery: delivery.dispatch(supervisor.endpointFor),
       workspaces: workspaceFiles.dispatch(supervisor.endpointFor),

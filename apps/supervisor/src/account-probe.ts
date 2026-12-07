@@ -1,8 +1,8 @@
 import { hostSystemEnvironment, vendorDescendants } from './host-platform.js';
 import { driverDeclaration } from './driver-declaration.js';
-import { execFile } from 'node:child_process';
+import { probeOutput } from './probe-process.js';
 import { join } from 'node:path';
-import { isDeepStrictEqual as equal, promisify } from 'node:util';
+import { isDeepStrictEqual as equal } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { sameCompany, sameInstance } from '@rawdesk/contracts/devices';
 import type { CompanyAddress } from '@rawdesk/contracts/base';
@@ -13,6 +13,16 @@ import { challengeTree } from './control.js';
 import type { Host } from './host-session.js';
 import { directoryIdentity, subscriptionDirectory } from './cold-start.js';
 import { readRecord, readLaunch, recordedIdentity } from './inventory.js';
+
+export async function installedAccountStatus(instanceRoot: string, versionRoot: string, config: {
+  driverId: string; accountRef: string; executable: string; configDir: string;
+}, signal?: AbortSignal) {
+  const stdout = await probeOutput(process.execPath,
+    [join(versionRoot, 'bin/driver-host.js'), '--account-status', JSON.stringify(config)],
+    { cwd: instanceRoot, env: { ...hostSystemEnvironment(), PATH: process.env.PATH }, signal, timeout: 7500 });
+  return JSON.parse(stdout) as { authenticated?: boolean; state?: { state: string; windows?: { windowId: string }[] };
+    subjectId?: string; identitySource?: string; boundUsage?: boolean } | null;
+}
 
 type Probe = { account: RegisteredAccount; tree: TreeRef; session: VendorRoundRef; recovery?: boolean; liveProbe?: boolean };
 export async function probeHostAccount(instanceRoot: string, versionRoot: string, hosts: Map<string, Host>, probe: Probe, signal: AbortSignal, remote?: CompanyAddress) {
@@ -51,9 +61,7 @@ export async function probeHostAccount(instanceRoot: string, versionRoot: string
         checkpoint.vendorConnectionGeneration !== session.vendorConnectionGeneration ||
         vendorDescendants(processes, entry.proxy, entry.agent).length) return;
     const cfg = { driverId, accountRef: account.accountRef, executable: profile.executable, configDir: profile.configDir };
-    const { stdout } = await promisify(execFile)(process.execPath, [join(versionRoot, 'bin/driver-host.js'), '--account-status', JSON.stringify(cfg)],
-      { cwd: instanceRoot, env: { ...hostSystemEnvironment(), PATH: process.env.PATH }, windowsHide: true, signal, timeout: 7500 });
-    const reading = JSON.parse(stdout);
+    const reading = await installedAccountStatus(instanceRoot, versionRoot, cfg, signal);
     if (!reading) return;
     sample = { ...reading as Record<string, unknown>, resumable: checkpoint.resumableSession === session.vendorSessionId };
   } else {

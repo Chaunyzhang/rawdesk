@@ -195,3 +195,21 @@ it('keeps a window outside the normalized range visible as its original vendor r
   });
   expect(getValidator('#/definitions/RoundActivity')({ ...report, header })).toBe(true);
 });
+
+it('accepts a plain root user echo and distinguishes retried root streams from child text', () => {
+  const h = host();
+  const echo = { type: 'user', uuid: promptId, message: { role: 'user', content: [{ type: 'text', text: 'hello' }] } };
+  expect(h.output({ ...echo, parent_tool_use_id: 'child' })).toEqual([]);
+  expect(h.output(echo)).toContainEqual(expect.objectContaining({ kind: 'driver.accepted', messageIds: ['mail-1'] }));
+  expect(h.output(echo)).toEqual([]);
+  const stream = (event: object, child: string | null = null) => h.output({ type: 'stream_event', uuid: 'event',
+    parent_tool_use_id: child, event });
+  const delta = { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'text' } };
+  stream({ type: 'message_start', message: { id: 'first' } });
+  expect(stream(delta)).toMatchObject([{ kind: 'driver.speechDraft', segmentId: 'first:0', delta: 'text' }]);
+  stream({ type: 'message_start', message: { id: 'child-message' } }, 'child');
+  expect(stream(delta, 'child')).toEqual([]);
+  expect(stream(delta)).toMatchObject([{ segmentId: 'first:0' }]);
+  stream({ type: 'message_start', message: { id: 'retry' } });
+  expect(stream(delta)).toMatchObject([{ segmentId: 'retry:0' }]);
+});

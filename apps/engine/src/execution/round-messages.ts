@@ -14,6 +14,7 @@ import type { CommandCapabilities, ControlResponse, DriverCheckpoint } from '@ra
 import { getValidator as driverValidator } from '@rawdesk/contracts/driver/validate';
 import type { TreeChallenge } from '@rawdesk/contracts/tree';
 import type { Commit, WriterState } from '../runtime/writer-commands.js';
+import type { DraftSink } from '../runtime/round-updates.js';
 import { reportWithApprovals } from './approval-commands.js';
 import { confirmTree, consumeOpenPermit, injectForOpen } from './dispatch.js';
 import { harnessHandshakeAck, hostCommandVersions, InvalidDriverReport } from './ingest.js';
@@ -204,3 +205,14 @@ export const roundReportMessages: Record<string, RoundMessageHandler> = {
     return { id, result };
   },
 };
+
+export function liveRoundReportMessages(drafts: DraftSink): Record<string, RoundMessageHandler> {
+  return { async report(context, message) {
+    if (message.params?.kind !== 'driver.speechDraft') return roundReportMessages.report!(context, message);
+    requireRoundHandshake(context);
+    const state = 'state' in context ? context.state : context.writer;
+    if (state.relinquished) return { id: message.id, error: 'Writer handed off' };
+    await drafts({ report: message.params, tree: context.intent.tree, link: context.link, attemptId: context.intent.round.attemptId });
+    return { id: message.id, result: {} };
+  } };
+}

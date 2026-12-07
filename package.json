@@ -8,6 +8,7 @@
   },
   "scripts": {
     "gen:contracts": "node scripts/gen-contracts.mjs",
+    "build:owner-proof": "node scripts/build-owner-proof.mjs",
     "build": "node scripts/build.mjs",
     "test": "node scripts/test.mjs",
     "test:compat": "node scripts/test-compat.mjs"
