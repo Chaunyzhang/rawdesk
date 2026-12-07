@@ -47,20 +47,38 @@ async function loadGroup(filename) {
   return { schema, files };
 }
 
-function renderValidation(filename, files, header) {
+function renderValidation(schema, filename, files, header) {
+  const group = basename(filename, '.json');
+  const definitions = Object.keys(schema.definitions).filter(name => {
+    const definition = schema.definitions[name];
+    return !definition.$ref && !definition.$async;
+  });
+  return [
+    '// ' + header,
+    "import type { ValidateFunction } from 'ajv';",
+    `import { createGroupValidators } from '#validator-group/${group}';`,
+    '',
+    `export const schemaFiles = ${JSON.stringify([...files].sort())} as const;`,
+    `const validate = createGroupValidators('${filename}', schemaFiles, ${JSON.stringify(definitions)});`,
+    "export function getValidator(ref = '#'): ValidateFunction {",
+    '  return validate(ref);',
+    '}',
+    '',
+  ].join('\n');
+}
+
+// Non-Node consumers keep synchronous ESM validators with ordinary JSON
+// imports. Node resolves the same private import to its on-demand loader.
+function renderSchemas(files, header) {
   const name = file => basename(file, '.json') + 'Schema';
   const inputs = [...files].sort();
   return [
     '// ' + header,
-    "import type { ValidateFunction } from 'ajv';",
     "import { createValidators } from '../../src/validation.js';",
     ...inputs.map(file => `import ${name(file)} from '../../schema/${file}' with { type: 'json' };`),
     '',
-    `const validator = createValidators(${name(filename)}.$id, [${inputs.map(name).join(', ')}]);`,
-    '',
-    '// Omit ref for a complete wire request or frame. Catalog entries also name individual schemas.',
-    "export function getValidator(ref = '#'): ValidateFunction {",
-    '  return validator(ref);',
+    'export function createGroupValidators(rootId: string, _files: readonly string[], _definitions: readonly string[]) {',
+    `  return createValidators(rootId, [${inputs.map(name).join(', ')}]);`,
     '}',
     '',
   ].join('\n');
@@ -305,5 +323,6 @@ for (const filename of group === undefined ? available : [group + '.json']) {
     await emit(join(output, file), source + unionTypes + runtime);
   }
   await emit(join(output, 'operations.ts'), renderOperations(schema, filename, header, projected));
-  await emit(join(output, 'validate.ts'), renderValidation(filename, files, header));
+  await emit(join(output, 'validate.ts'), renderValidation(schema, filename, files, header));
+  await emit(join(output, 'schemas.ts'), renderSchemas(files, header));
 }

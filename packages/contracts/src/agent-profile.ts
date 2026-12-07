@@ -1,7 +1,38 @@
 import { mkdir } from 'node:fs/promises';
 import { homedir, tmpdir, userInfo } from 'node:os';
 import { posix, win32 } from 'node:path';
+import type { AccountState } from '../generated/driver/types.js';
 import type { AgentLoginLaunch, LocalAgent } from '../generated/harness/types.js';
+import type { UsageBasis } from '../generated/round/types.js';
+
+// Private probe IPC. A bound usage sample can identify a verified local login
+// slot without providing a vendor subject. Login-only recovery says nothing about quota.
+export interface LoginObservationCapabilities {
+  boundUsageProbe?: boolean;
+  loginOnlyRecovery?: boolean;
+}
+
+export interface AccountProbeResult {
+  state?: AccountState;
+  authenticated?: boolean;
+  subjectId?: string;
+  identitySource?: string;
+  boundUsage?: boolean;
+  ordinaryUsageAllowed?: boolean | null;
+  credits?: { currency: string; balanceMicros: number; basis: UsageBasis };
+  loginObservation?: LoginObservationCapabilities;
+}
+
+// Attach the result to this private sample, alongside the original evidence.
+// Callers check the registration, subject, generation and observation time before recovery.
+export function loginObservationFor(sample: AccountProbeResult, declaration = sample.loginObservation):
+  LoginObservationCapabilities | undefined {
+  if (!declaration || sample.authenticated !== true || !sample.state?.sourceRef ||
+      sample.state.observedAtMs === undefined || sample.state.state === 'loginRequired') return;
+  const bound = declaration.boundUsageProbe === true && sample.boundUsage === true;
+  const login = declaration.loginOnlyRecovery === true && (bound || !!(sample.subjectId && sample.identitySource));
+  if (bound || login) return { ...(bound && { boundUsageProbe: true }), ...(login && { loginOnlyRecovery: true }) };
+}
 
 export const localAgentNames = { claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity' } as const;
 

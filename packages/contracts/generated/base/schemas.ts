@@ -1,0 +1,12 @@
+// Generated from packages/contracts/schema/base.json by scripts/gen-contracts.mjs. Do not edit.
+import { createValidators } from '../../src/validation.js';
+import baseSchema from '../../schema/base.json' with { type: 'json' };
+import driverSchema from '../../schema/driver.json' with { type: 'json' };
+import organizationSchema from '../../schema/organization.json' with { type: 'json' };
+import originalSchema from '../../schema/original.json' with { type: 'json' };
+import roundSchema from '../../schema/round.json' with { type: 'json' };
+import treeSchema from '../../schema/tree.json' with { type: 'json' };
+
+export function createGroupValidators(rootId: string, _files: readonly string[], _definitions: readonly string[]) {
+  return createValidators(rootId, [baseSchema, driverSchema, organizationSchema, originalSchema, roundSchema, treeSchema]);
+}
