@@ -111,7 +111,7 @@ it('runs a new business from the owner through RAW, PM and a temporary worker an
     for (const [kind, id, displayName] of [['node', 'studio', '工作室'], ['role', leader.roleId, 'Leader'], ['role', pm.roleId, 'PM']]) {
       await ceo.tool('organization_create', world, { kind, id, displayName, executionScope: scope }, 0);
     }
-    const parent = (await ceo.tool('assignments_dispatch', raw, { ...offer, workspace, offeredTo: pm })).result.assignment;
+    const parent = (await ceo.tool('assignments_dispatch', raw, { ...offer, ...scope, workspace, offeredTo: pm })).result.assignment;
     const offered = await query('conversation.read', pm);
     expect(offered.messages).toContainEqual(expect.objectContaining({ ...offer, conversationId: parent.origin.conversationId }));
     expect(offered.deliveries).toContainEqual(expect.objectContaining({ messageId: offer.messageId, status: 'pending' }));
