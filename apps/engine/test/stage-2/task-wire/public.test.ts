@@ -122,8 +122,17 @@ it('uses authenticated role tools and the public engine for group mail, revision
         expect(JSON.stringify(round).includes('secret score')).toBe(id !== 'leader');
       }
       const subject = { kind: 'role', id: 'ceo' };
-      expect(await call('organization.update', company, { subject, changes: { displayName: '总编' } }, { role: 'ceo', version: 1 }))
-        .toMatchObject({ status: 'applied' });
+      const filter = { scope: 'business', companyId: company.companyId, businessId: 'business' };
+      const snapshot = await call('system.messages', company, filter, { query: true }) as { position: { watermark: number } };
+      const changes = client.subscribe({ protocolMajor: 1, commandId: 'watch-system', target: company,
+        method: 'system.subscribe', params: { ...filter, afterSequence: snapshot.position.watermark } })[Symbol.asyncIterator]();
+      try {
+        const pushed = changes.next();
+        expect(await call('organization.update', company, { subject, changes: { displayName: '总编' } }, { role: 'ceo', version: 1 }))
+          .toMatchObject({ status: 'applied' });
+        expect(await pushed).toMatchObject({ value: { messages: [expect.objectContaining({ kind: 'organization.changed',
+          category: 'notification' })], commitSequence: expect.any(Number) } });
+      } finally { await changes.return(); }
       expect(await call('revisions.read', company, { subject, version: 2 }, { role: 'pm', query: true }))
         .toMatchObject({ state: { values: { displayName: '总编' } } });
       expect(await call('revisions.list', company, { subject }, { query: true }))
@@ -135,11 +144,12 @@ it('uses authenticated role tools and the public engine for group mail, revision
       const activity = await call('activity.query', company, { roleId: 'ceo' }, { role: 'leader', query: true });
       expect(activity).toMatchObject({ events: expect.arrayContaining([expect.objectContaining({ kind: 'organization.changed' })]) });
       expect(JSON.stringify(activity)).not.toContain('secret score');
-      const notices = await call('inbox.list', company, {}, { query: true });
-      expect(notices).toMatchObject({ items: expect.arrayContaining([
-        expect.objectContaining({ kind: 'organization.changed', status: 'resolved', createdAtMs: expect.any(Number),
+      expect(await call('inbox.list', company, {}, { query: true })).toMatchObject({ items: [] });
+      const notices = await call('system.messages', company, {}, { query: true });
+      expect(notices).toMatchObject({ messages: expect.arrayContaining([
+        expect.objectContaining({ kind: 'organization.changed', category: 'notification', details: expect.objectContaining({ handled: true }), createdAtMs: expect.any(Number),
           body: '公司建好了，包含 1 个业务和 4 个岗位（RAW、Leader、PM、Worker）。无需你处理。' }),
-        expect.objectContaining({ kind: 'organization.changed', status: 'open', createdAtMs: expect.any(Number),
+        expect.objectContaining({ kind: 'organization.changed', category: 'notification', details: expect.objectContaining({ handled: false }), createdAtMs: expect.any(Number),
           body: '将岗位「RAW」改名为「总编」。请查看这项变更。' }),
       ]) });
       const reveal = { kind: 'reveal', conversationId: 'jury', replyId: 'r', memberVersion: 1,

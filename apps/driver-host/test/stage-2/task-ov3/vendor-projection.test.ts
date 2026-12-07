@@ -193,3 +193,44 @@ it('F-20 reports the observed disposition of an orphaned Claude callback', () =>
   expect(claudePreToolCoverage).toContainEqual(expect.objectContaining({ outcome: 'intercepted',
     scope: expect.stringMatching(/control_cancel_request.*is_error.*工具不执行/) }));
 });
+
+it('publishes only Codex message deltas and completed nonempty speech', async () => {
+  const h = replay('codex');
+  await h.ready();
+  await h.submit();
+  const params = { threadId: 'session-A', turnId: 'parent-turn' };
+  const item = { type: 'agentMessage', id: 'answer', text: '' };
+  const count = h.reports.length;
+  h.receive({ method: 'item/started', params: { ...params, item: { ...item, text: 'provisional' } } });
+  h.receive({ method: 'item/completed', params: { ...params, item } });
+  expect(h.reports).toHaveLength(count);
+  h.receive({ method: 'item/agentMessage/delta', params: { ...params, itemId: item.id, delta: 'heard' } });
+  h.receive({ method: 'item/completed', params: { ...params, item: { ...item, text: 'heard' } } });
+  expect(h.reports.slice(count)).toMatchObject([{ kind: 'driver.speechDraft', segmentId: 'answer', delta: 'heard' },
+    { kind: 'driver.activity', activity: { kind: 'speech' }, body: 'heard' }]);
+});
+
+it.each(['end_turn', 'cancelled', 'error'])('records every spoken ACP paragraph before the %s terminal', async reason => {
+  const h = replay('agy');
+  await h.ready();
+  const id = await h.submit();
+  const chunk = (messageId: string, text: string) => h.receive({ jsonrpc: '2.0', method: 'session/update',
+    params: { sessionId: 'session-A', update: { sessionUpdate: 'agent_message_chunk', messageId, content: { type: 'text', text } } } });
+  chunk('one', 'before permission');
+  h.receive({ jsonrpc: '2.0', id: 'approval', method: 'session/request_permission', params: { sessionId: 'session-A',
+    toolCall: { toolCallId: 'call', name: 'Read', rawInput: {} }, options: [{ optionId: 'yes', kind: 'allow_once' }] } });
+  chunk('two', 'before next');
+  chunk('three', 'last');
+  chunk('three', ' words');
+  h.receive({ jsonrpc: '2.0', id, ...(reason === 'error' ? { error: { code: -32000, message: 'provider failed' } } : { result: { stopReason: reason } }) });
+  expect(h.reports.filter(r => r.kind === 'driver.activity')).toMatchObject([
+    { activity: { kind: 'speech' }, body: 'before permission' }, { activity: { kind: 'speech' }, body: 'before next' },
+    { activity: { kind: 'speech' }, body: 'last words' },
+  ]);
+  const terminal = h.reports.at(-1);
+  if (reason === 'end_turn') expect(terminal).toMatchObject({ kind: 'driver.terminal', state: 'completed', finalText: 'before permissionbefore nextlast words' });
+  else {
+    expect(terminal).toMatchObject({ kind: 'driver.terminal', state: reason === 'error' ? 'failed' : 'interrupted' });
+    expect(terminal).not.toHaveProperty('finalText');
+  }
+});

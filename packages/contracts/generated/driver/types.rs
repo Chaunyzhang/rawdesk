@@ -797,6 +797,10 @@ pub struct ActivityDetail {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent_tool_call_id: Option<String>,
 
+    /// Provenance in the round read view. A reply is the copy delivered to the conversation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speech_source: Option<SpeechSource>,
+
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task_id: Option<String>,
 
@@ -843,6 +847,17 @@ pub enum ActivityKind {
 
     #[serde(rename = "vendorEvent")]
     VendorEvent,
+}
+
+/// Provenance in the round read view. A reply is the copy delivered to the conversation.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpeechSource {
+    Action,
+
+    Message,
+
+    Reply,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

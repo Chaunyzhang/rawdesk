@@ -853,3 +853,117 @@ pub enum Visibility {
 
     Owner,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SystemMessagePage {
+    pub messages: Vec<SystemMessage>,
+
+    pub position: SnapshotPosition,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemMessage {
+    pub body: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub business_id: Option<String>,
+
+    pub category: Category,
+
+    pub created_at_ms: i64,
+
+    pub details: HashMap<String, Option<serde_json::Value>>,
+
+    pub item_id: String,
+
+    pub kind: SystemMessageKind,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_role: Option<RoleAddress>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<State>,
+
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Category {
+    Error,
+
+    Notification,
+
+    Reminder,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum SystemMessageKind {
+    #[serde(rename = "budget.alert")]
+    BudgetAlert,
+
+    #[serde(rename = "execution.ACCOUNT_LOGIN_REQUIRED")]
+    ExecutionAccountLoginRequired,
+
+    #[serde(rename = "execution.accountMissing")]
+    ExecutionAccountMissing,
+
+    #[serde(rename = "execution.ACCOUNT_QUOTA_EXHAUSTED")]
+    ExecutionAccountQuotaExhausted,
+
+    #[serde(rename = "execution.invalidReport")]
+    ExecutionInvalidReport,
+
+    #[serde(rename = "execution.VENDOR_ERROR")]
+    ExecutionVendorError,
+
+    #[serde(rename = "organization.changed")]
+    OrganizationChanged,
+
+    #[serde(rename = "runtime.buildFailed")]
+    RuntimeBuildFailed,
+
+    #[serde(rename = "runtime.failed")]
+    RuntimeFailed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    Active,
+
+    Cleared,
+}
+
+/// Some Stage-1 messages and original source references had no ownership fields at all.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubscribeSystemParams {
+    pub after_sequence: i64,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub business_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub company_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<ScopeKind>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemMessageUpdate {
+    pub commit_sequence: i64,
+
+    pub messages: Vec<SystemMessage>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InboxUpdate {
+    pub commit_sequence: i64,
+
+    pub items: Vec<InboxItem>,
+}

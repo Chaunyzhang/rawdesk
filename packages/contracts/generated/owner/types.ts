@@ -538,3 +538,47 @@ export type ItemResponseKind = "forward" | "opinion" | "answer" | "decision" | "
 export type Status = "open" | "resolved";
 
 export type Visibility = "business" | "company" | "owner";
+
+export type SystemMessagePage = {
+    messages: SystemMessage[];
+    position: SnapshotPosition;
+}
+
+export type SystemMessage = {
+    body:        string;
+    businessId?: string;
+    category:    Category;
+    createdAtMs: number;
+    details:     { [key: string]: unknown };
+    itemId:      string;
+    kind:        SystemMessageKind;
+    sourceRole?: RoleAddress;
+    state?:      State;
+    updatedAtMs: number;
+}
+
+export type Category = "error" | "reminder" | "notification";
+
+export type SystemMessageKind = "runtime.failed" | "runtime.buildFailed" | "execution.VENDOR_ERROR" | "execution.invalidReport" | "execution.accountMissing" | "execution.ACCOUNT_LOGIN_REQUIRED" | "execution.ACCOUNT_QUOTA_EXHAUSTED" | "budget.alert" | "organization.changed";
+
+export type State = "active" | "cleared";
+
+/**
+ * Some Stage-1 messages and original source references had no ownership fields at all.
+ */
+export type SubscribeSystemParams<View extends "legacy" | "wire" = "legacy"> = {
+    afterSequence: number;
+    businessId?:   string;
+    companyId?:    string;
+    scope?:        ScopeKind;
+} & (View extends "legacy" ? { scope?: "business" } : {})
+
+export type SystemMessageUpdate = {
+    commitSequence: number;
+    messages:       SystemMessage[];
+}
+
+export type InboxUpdate<View extends "legacy" | "wire" = "legacy"> = {
+    commitSequence: number;
+    items:          InboxItem<View>[];
+}

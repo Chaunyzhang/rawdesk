@@ -1,5 +1,6 @@
 import { agentReaders } from '../execution/agent-commands.js';
 import { measureChildStop } from '../execution/host-control.js';
+import type { InboxSnapshot, SystemMessagePage } from '@rawdesk/contracts/owner';
 import type { PeerRoute } from '../execution/peer-placement.js';
 import { readPeerArtifact, type peerArtifactAccess } from '../execution/peer-artifacts.js';
 import type { ReadPeerArtifactParams } from '@rawdesk/contracts/work';
@@ -19,7 +20,7 @@ import type { ApprovalCard } from '@rawdesk/contracts/approval';
 import { operations as approvalOps } from '@rawdesk/contracts/approval/operations';
 import { getValidator as approvalValidator } from '@rawdesk/contracts/approval/validate';
 import {
-  type ActivitySnapshot, type CommandEnvelope, type CompanyAddress, type ConversationSnapshot,
+  type ActivitySnapshot, type CommandEnvelope, type CompanyAddress, type ConversationSnapshot, type ConversationUpdate,
   type WireCommandEnvelope,
 } from '@rawdesk/contracts/base';
 import { getValidator as harnessValidator } from '@rawdesk/contracts/harness/validate';
@@ -226,18 +227,36 @@ export function companyReaders(options: Start, control: ReturnType<typeof contro
     const company = context.company(target.companyId);
     const channel = new BroadcastChannel(options.launch + '/' + target.companyId);
     let committed = new AbortController();
-    channel.onmessage = () => { committed.abort(); committed = new AbortController(); };
+    const rounds = wire.method === 'conversation.subscribe' && wire.params.includeRoundActivity === true;
+    let lastDraft: string | undefined;
+    channel.onmessage = ({ data }) => {
+      if ((data?.kind === 'speechDraft' || data?.kind === 'roundChanged') && (!rounds || data.roleId !== wire.target.roleId)) return;
+      committed.abort(); committed = new AbortController();
+    };
     let after = params.afterSequence;
     try {
       while (!context.signal.aborted) {
         const wake = AbortSignal.any([context.signal, company.changed, committed.signal]);
-        const page = await projection(wire, context, after) as ConversationSnapshot<'wire'> | ActivitySnapshot;
+        const page = await projection(wire, context, after) as (ConversationSnapshot<'wire'> & Partial<ConversationUpdate<'wire'>>) | ActivitySnapshot | InboxSnapshot<'wire'> | SystemMessagePage;
         after = Math.max(after, page.position.watermark);
         if ('events' in page) yield* page.events;
+        else if ('items' in page) {
+          if (page.items.length) yield { items: page.items, commitSequence: after };
+        } else if (!('deliveries' in page)) {
+          if (page.messages.length) yield { messages: page.messages, commitSequence: after };
+        }
         else {
-          const { position, ...changes } = page;
-          if (changes.messages.length || changes.deliveries.length || changes.blindReplies?.length || changes.itemIds?.length)
-            yield { ...changes, commitSequence: position.watermark };
+          const { position, speechDraft, ...changes } = page;
+          const revision = speechDraft ? JSON.stringify([speechDraft.roundId, speechDraft.sequence]) : '';
+          const draftChanged = rounds && lastDraft !== revision;
+          if (changes.timing && !(draftChanged && speechDraft)) {
+            delete changes.timing.firstDeltaAtMs;
+            if (!Object.keys(changes.timing).length) delete changes.timing;
+          }
+          lastDraft = revision;
+          if (changes.messages.length || changes.deliveries.length || changes.blindReplies?.length || changes.itemIds?.length ||
+              changes.roundChanges?.length || draftChanged)
+            yield { ...changes, ...(draftChanged && (speechDraft ? { speechDraft } : { draftCleared: true })), commitSequence: position.watermark };
         }
         if (!wake.aborted) await once(wake, 'abort');
       }
@@ -290,6 +309,7 @@ export function companyReaders(options: Start, control: ReturnType<typeof contro
       });
     },
     'occupancy.status': view, 'conversation.read': view, 'conversation.deliveryStatus': view, 'activity.query': view,
+    'system.messages': view, 'system.subscribe': subscribe, 'inbox.subscribe': subscribe,
     'inbox.list': view, 'inbox.read': view, 'notifications.status': view,
     'revisions.read': view, 'revisions.list': view, 'organization.readAvatar': view,
     'conversation.list': view, 'conversation.members': view,

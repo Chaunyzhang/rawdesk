@@ -69,7 +69,7 @@
           "x-result": {"$ref": "#/definitions/GrantSnapshot"}
         },
         {
-          "description": "List visible business items. Only a trusted owner connection may also see owner-private items.",
+          "description": "List visible Agent cards. Only a trusted owner connection may also see owner-private items.",
           "properties": {
             "method": {"const": "inbox.list"},
             "target": {"$ref": "base.json#/definitions/CompanyAddress"},
@@ -91,6 +91,42 @@
           "x-owner": "owner-inbox",
           "x-callers": ["owner", "role"],
           "x-result": {"$ref": "#/definitions/InboxItem"}
+        },
+        {
+          "description": "Page through visible system messages by cursor.",
+          "properties": {
+            "method": {"const": "system.messages"},
+            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "params": {"$ref": "#/definitions/ListInboxParams"}
+          },
+          "x-kind": "query",
+          "x-owner": "owner-inbox",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/SystemMessagePage"}
+        },
+        {
+          "description": "Follow committed changes after the snapshot watermark.",
+          "properties": {
+            "method": {"const": "system.subscribe"},
+            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "params": {"$ref": "#/definitions/SubscribeSystemParams"}
+          },
+          "x-kind": "subscription",
+          "x-owner": "owner-inbox",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/SystemMessageUpdate"}
+        },
+        {
+          "description": "Follow committed changes after the snapshot watermark.",
+          "properties": {
+            "method": {"const": "inbox.subscribe"},
+            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "params": {"$ref": "#/definitions/SubscribeSystemParams"}
+          },
+          "x-kind": "subscription",
+          "x-owner": "owner-inbox",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/InboxUpdate"}
         }
       ]
     }
@@ -559,6 +595,61 @@
           "not": {"required": ["invitee"]}
         }
       ]
+    },
+    "SystemMessageKind": {
+      "type": "string", "enum": ["runtime.failed", "runtime.buildFailed", "execution.VENDOR_ERROR", "execution.invalidReport",
+        "execution.accountMissing", "execution.ACCOUNT_LOGIN_REQUIRED", "execution.ACCOUNT_QUOTA_EXHAUSTED", "budget.alert", "organization.changed"]
+    },
+    "SystemMessage": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "itemId": {"type": "string"},
+        "category": {"type": "string", "enum": ["error", "reminder", "notification"]},
+        "kind": {"$ref": "#/definitions/SystemMessageKind"},
+        "body": {"type": "string"},
+        "details": {"type": "object", "additionalProperties": true},
+        "sourceRole": {"$ref": "base.json#/definitions/RoleAddress"},
+        "businessId": {"type": "string"},
+        "createdAtMs": {"$ref": "#/definitions/InboxItem/properties/createdAtMs"},
+        "updatedAtMs": {"$ref": "#/definitions/InboxItem/properties/updatedAtMs"},
+        "state": {"type": "string", "enum": ["active", "cleared"]}
+      },
+      "required": ["itemId", "category", "kind", "body", "details", "createdAtMs", "updatedAtMs"],
+      "if": {"properties": {"category": {"const": "reminder"}}},
+      "then": {"required": ["state"]},
+      "else": {"not": {"required": ["state"]}}
+    },
+    "SystemMessagePage": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "messages": {"type": "array", "items": {"$ref": "#/definitions/SystemMessage"}},
+        "position": {"$ref": "base.json#/definitions/SnapshotPosition"}
+      },
+      "required": ["messages", "position"]
+    },
+    "SubscribeSystemParams": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "afterSequence": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "companyId": {"type": "string", "minLength": 1},
+        "businessId": {"type": "string", "minLength": 1},
+        "scope": {"$ref": "base.json#/definitions/ScopeKind"}
+      }, "required": ["afterSequence"],
+      "allOf": [{"$ref": "base.json#/definitions/OptionalScopeOwnership"}]
+    },
+    "SystemMessageUpdate": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "messages": {"type": "array", "items": {"$ref": "#/definitions/SystemMessage"}},
+        "commitSequence": {"type": "integer", "minimum": 0}
+      }, "required": ["messages", "commitSequence"]
+    },
+    "InboxUpdate": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "items": {"type": "array", "items": {"$ref": "#/definitions/InboxItem"}},
+        "commitSequence": {"type": "integer", "minimum": 0}
+      }, "required": ["items", "commitSequence"]
     }
   }
 }

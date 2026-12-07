@@ -5,7 +5,7 @@ import type { Message } from '@rawdesk/contracts/base';
 import type * as D from '@rawdesk/contracts/driver';
 import { modelSourceId } from '@rawdesk/contracts/round';
 import { activityOwner, observeActivity, type ActivityOwners } from './activity.js';
-import { assistantUsage, claudeInputEcho, translateLine, translateMessage, type ClaudeOutputRecord, type ClaudeRound, type RoundReport } from './events.js';
+import { assistantUsage, claudeInputEcho, claudeReceivedPrompt, translateLine, translateMessage, type ClaudeOutputRecord, type ClaudeRound, type RoundReport } from './events.js';
 import type { startClaude } from './sdk.js';
 
 // Bind HostedSession.handle(connection, header, target) at the authenticated endpoint.
@@ -37,7 +37,7 @@ export function claudeMailEvidence(target: D.VendorRoundRef, batch: Pick<InputBa
   if (!isDeepStrictEqual(target, batch.target) || msg.session_id !== target.vendorSessionId || !msg.uuid) return;
   const fields = { target, vendorRequestId: batch.promptId, evidenceRef: target.vendorSessionId + '/' + msg.uuid,
     messageIds: batch.messageIds };
-  if (msg.type === 'user' && 'isReplay' in msg && msg.isReplay && msg.uuid === batch.promptId)
+  if (claudeReceivedPrompt(msg, batch.promptId))
     return { ...fields, kind: 'driver.accepted' };
   if (claudeInputEcho(msg, batch.promptId))
     return { ...fields, kind: 'driver.consumed' };

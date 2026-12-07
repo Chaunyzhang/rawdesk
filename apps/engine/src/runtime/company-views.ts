@@ -9,7 +9,7 @@ import type { CollaborationRequest } from '@rawdesk/command-runtime/collaboratio
 import type { OperationTypes as Devices } from '@rawdesk/contracts/devices/operations';
 import { peerDeliveryStatus } from '../execution/peer-mail-read.js';
 import type { CommandEnvelope, CompanyAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
-import type { InboxItem, ListInboxParams } from '@rawdesk/contracts/owner';
+import type { InboxItem } from '@rawdesk/contracts/owner';
 import { localFailure } from '@rawdesk/device-transport/local';
 import { openRoleActivityRead } from '@rawdesk/sqlite-store/role-activity-read';
 import { watermark } from '@rawdesk/sqlite-store/company-db';
@@ -17,8 +17,10 @@ import { canReadMailSource as canReadEvidence, readGroupMailbox } from '@rawdesk
 import { sameCompany } from '@rawdesk/conversations/members';
 import { canReadBlindReply, canReadGroup, isTrustedOwner } from '@rawdesk/conversations/visibility';
 import { conversationGroups } from '@rawdesk/search-views/conversation-groups';
+import { inboxPage } from '@rawdesk/search-views/inbox-page';
 import { activitySnapshot, activityUpdates, readRoleActivity, type ActivityRead } from '@rawdesk/search-views/role-activity';
 import { remoteActivity } from '../execution/remote-evidence.js';
+import { changedRounds, followsRounds, type RoundUpdates } from './round-updates.js';
 
 export function conversationViewer(company: CompanyAddress, caller: AuthenticatedCaller, trustedOwner: boolean) {
   return { author: { ...company, kind: caller.principal, subjectId: caller.subjectId }, trustedOwner };
@@ -68,7 +70,7 @@ export function readCompanyActivity(db: DatabaseSync, company: CompanyAddress, q
 }
 
 // Called inside one company read transaction so both views refer to the same item version.
-export function readCompanyView(db: DatabaseSync, tx: Pick<TransactionReader, 'company' | 'readRow'>, query: PublicRead) {
+export function readCompanyView(db: DatabaseSync, tx: Pick<TransactionReader, 'company' | 'readRow'>, query: PublicRead, live?: RoundUpdates) {
   const { request, caller, after = 0 } = query;
   const { method, params, commandId } = request;
   const { company } = tx;
@@ -116,14 +118,27 @@ export function readCompanyView(db: DatabaseSync, tx: Pick<TransactionReader, 'c
       const items = inboxViews(tx, itemRows(after), viewer, canRead).inConversation(conversationId);
       if (items.length) page.itemIds = items.map(item => item.itemId);
     }
+    if (params.includeRoundActivity && followsRounds(db, caller, target, conversationId)) {
+      const follow = method === 'conversation.subscribe';
+      const drafts = live?.read(db, target, viewer, follow, params.includeTiming === true);
+      if (drafts?.speechDraft) page.speechDraft = drafts.speechDraft;
+      if (follow) {
+        const roundChanges = changedRounds(db, target, after, page.position.watermark, viewer);
+        const commit = drafts?.commit;
+        const timing = params.includeTiming === true && {
+          ...(commit && roundChanges.some(change => change.commitSequence === commit.commitSequence) && commit),
+          ...(drafts?.firstDeltaAtMs !== undefined && { firstDeltaAtMs: drafts.firstDeltaAtMs }),
+        };
+        return { ...page, ...(roundChanges.length && { roundChanges }), ...(timing && Object.keys(timing).length && { timing }) };
+      }
+    }
     return page;
   }
   if (params.companyId !== undefined && params.companyId !== company.companyId) throw localFailure('INVALID_ARGUMENT', commandId);
-  const items = inboxViews(tx, itemRows(0, method === 'inbox.read' ? String(params.itemId) : undefined), viewer, canRead);
-  if (method === 'inbox.list') return { items: items.list(params as ListInboxParams), position: {
-    target: company, filter: params, watermark: watermark(db), connectionGeneration: 1, complete: true, snapshotId: commandId,
-  } };
+  if (['inbox.list', 'inbox.subscribe', 'system.messages', 'system.subscribe'].includes(method))
+    return inboxPage(db, company, request, inboxViews(tx, [], viewer, canRead), after);
   if (method === 'inbox.read') {
+    const items = inboxViews(tx, itemRows(0, String(params.itemId)), viewer, canRead);
     const item = items.read(String(params.itemId));
     if (!item) throw localFailure('ACCESS_DENIED', commandId);
     return item;
