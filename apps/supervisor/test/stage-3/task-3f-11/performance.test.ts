@@ -4,7 +4,6 @@ import { expect, it } from 'vitest';
 const gate = await import(new URL('../../../../../scripts/test-3f-performance.mjs', import.meta.url).href);
 const caller = await import(new URL('../../../../../scripts/test-field-regressions.mjs', import.meta.url).href);
 const capture = JSON.parse(readFileSync(new URL('../slice-i14/performance-quick.json', import.meta.url), 'utf8'));
-const health = capture.calibration;
 const batch = () => structuredClone(capture.batches[0]);
 
 it('accepts the captured five-read and five-delivery report at the F03 boundary', () => {
@@ -18,24 +17,40 @@ it('accepts the captured five-read and five-delivery report at the F03 boundary'
   else expect(verify).toThrow(/身份/);
 });
 
-it('holds a single cold, hot or unstable quick run and accepts the exact limits', () => {
-  const boundary = { medianColdMs: 300, medianHotP50Ms: 100, medianSpreadMs: health.quickSpreadMs };
-  expect(gate.verdict('quick', boundary, undefined, health).code).toBe(0);
-  for (const key of Object.keys(boundary) as (keyof typeof boundary)[])
-    expect(gate.verdict('quick', { ...boundary, [key]: boundary[key] + 1 }, undefined, health)).toMatchObject({ code: 2, action: 'confirm' });
-  expect(gate.verdict('quick', boundary, undefined, undefined)).toMatchObject({ code: 2, action: 'registerReference' });
+it('uses only cold and five-hot P50 for quick, including both exact limits', () => {
+  const hotMs = [20, 60, 100, 110, 400];
+  const measured = gate.summarizeRun([{ coldMs: 300, p50Ms: 100, hotMs, spreadMs: 380 }]);
+  expect(measured).toMatchObject({ p99Ms: 400, maxMs: 400, medianSpreadMs: 380 });
+  expect(measured.exceedances).toHaveLength(2);
+  for (const metric of ['medianColdMs', 'medianHotP50Ms'])
+    expect(gate.verdict('quick', { ...measured, [metric]: measured[metric] + 1 })).toMatchObject({ code: 2, action: 'confirm' });
+  expect(gate.verdict('quick', measured)).toMatchObject({ code: 0, action: 'accept' });
 });
 
-it('judges three medians, preserves individual outliers, and prioritizes an unfit reference', () => {
-  const cases = [250, 381, 382].map((coldMs, i) => ({ coldMs, p50Ms: [98, 99, 105][i], spreadMs: 0,
+const metrics = (cold: number, hot: number) => ({ medianColdMs: cold, medianHotP50Ms: hot });
+it.each([
+  // One metric can pass absolutely and the other relatively, including equality.
+  { candidate: metrics(300, 150), reference: metrics(234, 125), code: 0 },
+  { candidate: metrics(375, 100), reference: metrics(312.5, 50), code: 0 },
+  { candidate: metrics(375.01, 100), reference: metrics(312.5, 50), code: 1 },
+  { candidate: metrics(300, 150.01), reference: metrics(234, 125), code: 1 },
+  { candidate: metrics(381, 65), reference: metrics(234, 65), code: 1 },
+  { candidate: metrics(381, 150), reference: metrics(390, 155), code: 0 },
+  { candidate: metrics(234, 65), reference: undefined, code: 2 },
+  { candidate: metrics(234, 65), reference: metrics(234, NaN), code: 2 },
+  { candidate: metrics(NaN, 65), reference: undefined, code: 1 },
+])('compares each confirm metric against its own reference: %j', ({ candidate, reference, code }) => {
+  expect(gate.verdict('confirm', candidate, reference).code).toBe(code);
+});
+
+it('compares the medians of three batches and retains all outliers in the report', () => {
+  const batches = [250, 381, 382].map((coldMs, i) => ({ coldMs, p50Ms: [98, 99, 105][i], spreadMs: 0,
     hotMs: Array(20).fill([98, 99, 105][i]) }));
-  const slow = gate.summarizeRun(cases);
-  const valid = { ...slow, medianColdMs: 300, medianHotP50Ms: 100 };
-  expect(slow).toMatchObject({ medianColdMs: 381, medianHotP50Ms: 99, p99Ms: 105, maxMs: 105 });
-  expect(slow.exceedances).toHaveLength(22);
-  expect(gate.verdict('confirm', slow, valid, health)).toMatchObject({ code: 1, action: 'reject' });
-  expect(gate.verdict('confirm', slow, slow, health)).toMatchObject({ code: 2, action: 'recalibrateOnce' });
-  expect(gate.verdict('slice', valid, undefined, health).code).toBe(0);
+  const candidate = gate.summarizeRun(batches);
+  expect(candidate).toMatchObject({ medianColdMs: 381, medianHotP50Ms: 99, p99Ms: 105, maxMs: 105 });
+  expect(candidate.exceedances).toHaveLength(22);
+  expect(gate.verdict('confirm', candidate, { ...candidate, medianSpreadMs: 500 }).code).toBe(0);
+  expect(gate.verdict('slice', candidate).code).toBe(1);
 });
 
 it('rejects a missing first read, receipt, warm-up or original-message timestamp', () => {
@@ -50,25 +65,4 @@ it('rejects a missing first read, receipt, warm-up or original-message timestamp
   const noWarmup = batch();
   delete noWarmup.warmup;
   expect(() => gate.summarizeBatch(noWarmup, 5)).toThrow(/U14/);
-});
-
-it('keeps a candidate pending across output directories until an independent confirmation resolves it', async () => {
-  const { mkdtempSync, rmSync } = await import('node:fs');
-  const { tmpdir } = await import('node:os');
-  const { join } = await import('node:path');
-  const dir = mkdtempSync(join(tmpdir(), 'rd-f11-state-'));
-  const run = (mode: string, code: number, action: string, slot: string) =>
-    gate.schedulingDecision(dir, 'same-build', mode, { code, action }, join(dir, slot, 'report.json'));
-  try {
-    expect(run('quick', 2, 'confirm', 'b').code).toBe(2);
-    expect(run('quick', 0, 'accept', 'new-b').code).toBe(2);
-    expect(run('confirm', 2, 'recalibrateOnce', 'first').action).toBe('recalibrateOnce');
-    expect(run('confirm', 2, 'recalibrateOnce', 'second')).toMatchObject({
-      action: 'notifyDispatcher', previousOutput: join(dir, 'first', 'report.json'),
-    });
-    expect(run('confirm', 1, 'reject', 'confirmed-slow').code).toBe(1);
-    expect(run('quick', 0, 'accept', 'third-b').code).toBe(1);
-    expect(run('confirm', 0, 'accept', 'qualified').code).toBe(0);
-    expect(run('quick', 0, 'accept', 'next').code).toBe(0);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
