@@ -5,12 +5,12 @@ import type { PricingHistory } from '@rawdesk/budget/prices';
 import type { PriceLookup } from '@rawdesk/budget/settle';
 import { pricingHandlers } from '@rawdesk/command-runtime/pricing-commands';
 import { ledgerId } from '@rawdesk/budget/limits';
-import { readRegisteredAccount, selectAccount } from '@rawdesk/occupancy/accounts';
+import { inheritedBindingChange, readRegisteredAccount, selectAccount } from '@rawdesk/occupancy/accounts';
 import type { AccountBudgetState } from '@rawdesk/budget/reserve';
 import { createBudgetPort } from '@rawdesk/command-runtime/admit-round';
 import type { CreatorAgent } from '@rawdesk/command-runtime/organization-commands';
 import { sameInstance } from '@rawdesk/command-runtime/session-caller';
-import { workScope, type assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
+import { type assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
 import { executeSettings } from '@rawdesk/command-runtime/owner-settings';
 import { executeAccountingLimit, type AccountUnits, type AccountingRequest } from '@rawdesk/command-runtime/pricing-ports';
 import type { TransactionPort } from '@rawdesk/command-runtime/ports';
@@ -25,7 +25,7 @@ export { executionConfig };
 export function creatorAgent(root: string): CreatorAgent {
   return (tx, role, scope) => {
     const agent = roleAgent(tx, role, scope, executionConfig(root), true);
-    return agent.source === 'legacy' ? agent.selection : agent.source === 'explicit' ? agent.binding.selection : undefined;
+    return agent.source === 'legacy' || agent.source === 'explicit' ? agent.selection : undefined;
   };
 }
 
@@ -64,9 +64,7 @@ export function assignmentSettings(options: Start, world: WorldAddress, db?: Dat
   return (tx, worker, deviceId, request, creator) => {
     const root = options.endpoint.instanceRoot;
     const role = creator?.role ?? worker.parent;
-    const seat = tx.readRow({ domain: 'occupancy.current', id: role.roleId })?.value;
-    const scope = creator ? readExecutionScope(world.worldId, creator) : seat?.sessionId && (seat.scope || seat.businessId)
-      ? readExecutionScope(world.worldId, seat) : workScope(tx, {}, role);
+    const scope = creator && readExecutionScope(world.worldId, creator);
     const params = request?.params;
     const qualified = params && 'instanceId' in params ? params : undefined;
     // Remote placement resolves its Agent on the execution device. Reading a
@@ -74,7 +72,7 @@ export function assignmentSettings(options: Start, world: WorldAddress, db?: Dat
     const remote = qualified && !sameInstance(qualified, options.instance);
     const legacy = remote ? undefined : executionConfig(root);
     const parent = roleAgent(tx, role, scope, legacy, true);
-    const inherited = parent.source === 'legacy' ? parent.selection : parent.source === 'missing' ? undefined : parent.binding.selection;
+    const inherited = parent.selection;
     const requested = qualified?.selection ?? inherited;
     const registered = requested && readRegisteredAccount(tx, requested.accountRef);
     const driverId = registered?.account.registration.driverId ?? (requested?.accountRef === inherited?.accountRef ? inherited?.driverId : undefined);
@@ -82,6 +80,8 @@ export function assignmentSettings(options: Start, world: WorldAddress, db?: Dat
       return placementFailure(request.commandId, 'INVALID_ARGUMENT', 'params.selection.driverId');
     const selection = requested && selectAccount({ ...requested, ...(driverId && { driverId }) },
       inherited?.accountRef === requested.accountRef ? inherited : undefined);
+    const inheritedRows = inherited && !qualified?.selection && registered ? [inheritedBindingChange(worker.role,
+      { scope: 'business', worldId: world.worldId, businessId: worker.businessId })] : [];
     if (registered?.suspectedIdentitySourceRef && request) return placementFailure(request.commandId, 'EFFECT_UNKNOWN', 'account.identity');
     if (request && remote) {
       if (!selection) return placementFailure(request.commandId, 'INVALID_ARGUMENT', 'params.selection');
@@ -91,7 +91,7 @@ export function assignmentSettings(options: Start, world: WorldAddress, db?: Dat
       const { execution, workspace, accountWindowIds, accountRef, accountConfigVersion, model, driverVersion } = profile;
       return { execution, accountWindowIds, accountRef, accountConfigVersion, model, driverVersion, selection,
         relationVersion: tx.readRow({ domain: 'organization.world', id: world.worldId })!.version,
-        settingsVersion: '1', grantVersion: 0, ruleVersion: 0, changes: seatChange(tx, worker.role, 1, execution, workspace) };
+        settingsVersion: '1', grantVersion: 0, ruleVersion: 0, changes: { rows: [...seatChange(tx, worker.role, 1, execution, workspace).rows, ...inheritedRows] } };
     }
     if (request && qualified?.workspace && qualified.workspace.ownerDeviceId !== deviceId)
       return placementFailure(request.commandId, 'PEER_IDENTITY_MISMATCH', 'params.workspace');
@@ -111,7 +111,7 @@ export function assignmentSettings(options: Start, world: WorldAddress, db?: Dat
       throw Object.assign(new Error('Missing local execution configuration'), { code: 'INVALID_ARGUMENT', location: 'execution', retry: 'correctInput' });
     const organization = tx.readRow({ domain: 'organization.world', id: world.worldId })!;
     return { ...settingsFor(options.instance, config, organization.version, 1),
-      ...(qualified?.workspace && { changes: seatChange(tx, worker.role, 1, options.instance, qualified.workspace) }),
+      changes: { rows: [...(qualified?.workspace ? seatChange(tx, worker.role, 1, options.instance, qualified.workspace).rows : []), ...inheritedRows] },
       ...(selection && { selection }) };
   };
 }
