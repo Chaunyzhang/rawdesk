@@ -165,6 +165,86 @@ it('preserves rowid insert order in roundClosure when IDs sort inverted against 
   } finally { updates2.close(); vi.useRealTimers(); }
 });
 
+it('ignores late committed speechBodies at or below speechWatermark when superseded text matches', () => {
+  const f = running();
+  f.write(tx => put(tx, { domain: 'execution.hostCommands', id: f.frame.tree.launchId }, { link, tree: f.frame.tree }));
+  const viewer = conversationViewer(world, owner, true);
+  const updates = new RoundUpdates(() => {});
+  vi.useFakeTimers();
+  const draft = (segmentId: string, sequence: number, text: string) => f.write(tx => updates.receive({ ...tx, commitSequence: watermark(f.db) }, {
+    attemptId: f.round.attemptId, tree: f.frame.tree, link,
+    report: { kind: 'driver.speechDraft', target: f.target, header: header('late-same-' + sequence), segmentId, sequence, delta: text, observedAtMs: 100 + sequence },
+  }));
+  try {
+    draft('seg-1', 1, '同文段落');
+    vi.advanceTimersByTime(0);
+    const seg1Row = { ref: { domain: 'execution.finalEvidence', id: JSON.stringify([f.round.attemptId, 'action', 'seg-1/speech', null]) },
+      expectedVersion: 0, next: { version: 1, value: { round: f.round, activity: { kind: 'speech' }, body: '同文段落' } } };
+    const lateNotices = new Map<string, RoundNotice>();
+    collectRoundNotice(lateNotices, seg1Row);
+    f.report({ kind: 'driver.activity', target: f.target, header: header('late-seg-1'), sourceRef: 'seg-1/speech',
+      activity: { kind: 'speech' }, body: '同文段落' });
+    const seq1 = watermark(f.db);
+
+    // read() clears seg-1 via roundClosure before its committed() wake-up arrives.
+    expect(updates.read(f.db, editor, viewer, true, false).speechDraft).toBeUndefined();
+
+    // Two new drafts start after seq1; speechWatermark is seq1 and superseded holds seg-2 ('同文段落').
+    draft('seg-2', 2, '同文段落');
+    vi.advanceTimersByTime(0);
+    draft('seg-3', 3, '第三段');
+
+    // Late committed(seq1 <= speechWatermark) for seg-1 must not consume seg-2's superseded entry.
+    updates.committed({ changes: [...lateNotices.values()], commitSequence: seq1, committedAtMs: 200 });
+
+    // When seg-2 later commits, seg-3 must stay live rather than being cleared.
+    const seg2Notices = new Map<string, RoundNotice>();
+    collectRoundNotice(seg2Notices, { ref: { domain: 'execution.finalEvidence', id: JSON.stringify([f.round.attemptId, 'action', 'seg-2/speech', null]) },
+      expectedVersion: 0, next: { version: 1, value: { round: f.round, activity: { kind: 'speech' }, body: '同文段落' } } });
+    f.report({ kind: 'driver.activity', target: f.target, header: header('late-seg-2'), sourceRef: 'seg-2/speech',
+      activity: { kind: 'speech' }, body: '同文段落' });
+    updates.committed({ changes: [...seg2Notices.values()], commitSequence: watermark(f.db), committedAtMs: 300 });
+    expect(updates.read(f.db, editor, viewer, true, false).speechDraft).toEqual({ roundId: f.round.roundId, sequence: 3, text: '第三段' });
+  } finally { updates.close(); vi.useRealTimers(); }
+});
+
+it('ignores late committed speechBodies at or below speechWatermark when superseded text differs without publishing early', () => {
+  const f = running();
+  f.write(tx => put(tx, { domain: 'execution.hostCommands', id: f.frame.tree.launchId }, { link, tree: f.frame.tree }));
+  const viewer = conversationViewer(world, owner, true);
+  const updates = new RoundUpdates(() => {});
+  vi.useFakeTimers();
+  const draft = (segmentId: string, sequence: number, text: string) => f.write(tx => updates.receive({ ...tx, commitSequence: watermark(f.db) }, {
+    attemptId: f.round.attemptId, tree: f.frame.tree, link,
+    report: { kind: 'driver.speechDraft', target: f.target, header: header('late-diff-' + sequence), segmentId, sequence, delta: text, observedAtMs: 100 + sequence },
+  }));
+  try {
+    draft('seg-1', 1, '第一段');
+    vi.advanceTimersByTime(0);
+    const seg1Row = { ref: { domain: 'execution.finalEvidence', id: JSON.stringify([f.round.attemptId, 'action', 'seg-1/speech', null]) },
+      expectedVersion: 0, next: { version: 1, value: { round: f.round, activity: { kind: 'speech' }, body: '第一段' } } };
+    const lateNotices = new Map<string, RoundNotice>();
+    collectRoundNotice(lateNotices, seg1Row);
+    f.report({ kind: 'driver.activity', target: f.target, header: header('late-diff-seg-1'), sourceRef: 'seg-1/speech',
+      activity: { kind: 'speech' }, body: '第一段' });
+    const seq1 = watermark(f.db);
+
+    expect(updates.read(f.db, editor, viewer, true, false).speechDraft).toBeUndefined();
+
+    // Publish seg-2, then start seg-3 within the 35ms throttle window before seg-2 commits.
+    draft('seg-2', 2, '第二段');
+    vi.advanceTimersByTime(0);
+    draft('seg-3', 3, '第三段');
+
+    // Late committed(seq1 <= speechWatermark) with different body '第一段' must not switch published draft early to seg-3.
+    updates.committed({ changes: [...lateNotices.values()], commitSequence: seq1, committedAtMs: 200 });
+    expect(updates.read(f.db, editor, viewer, true, false).speechDraft).toEqual({ roundId: f.round.roundId, sequence: 2, text: '第二段' });
+
+    vi.advanceTimersByTime(35);
+    expect(updates.read(f.db, editor, viewer, true, false).speechDraft).toEqual({ roundId: f.round.roundId, sequence: 3, text: '第三段' });
+  } finally { updates.close(); vi.useRealTimers(); }
+});
+
 it('wakes activity.subscribe on matching roundChanged broadcasts and preserves catch-up watermarks', async () => {
   const launch = 'f08-activity-' + randomUUID();
   const channel = new BroadcastChannel(launch + '/' + world.worldId);

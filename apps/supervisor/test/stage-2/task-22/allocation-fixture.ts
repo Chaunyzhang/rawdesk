@@ -1,4 +1,4 @@
-import { copyFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { copyFile, link, mkdir, mkdtemp, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { RegisteredAccount } from '@rawdesk/contracts/harness';
@@ -22,7 +22,14 @@ export async function fixture(run: (root: string, a: LocalInventory, b: LocalInv
   try {
     // The inventory lock runs the installed tree proxy from the version root.
     await mkdir(join(root, 'bin'));
-    await copyFile(nativeProgram(), nativeProgram(root));
+    const source = nativeProgram();
+    const target = nativeProgram(root);
+    if (process.platform === 'win32') {
+      await link(source, target).catch(error =>
+        error.code === 'EXDEV' ? copyFile(source, target) : Promise.reject(error));
+    } else {
+      await symlink(source, target);
+    }
     await run(root, local('a'), local('b'), processes);
   } finally { await rm(root, { recursive: true, force: true }); }
 }
