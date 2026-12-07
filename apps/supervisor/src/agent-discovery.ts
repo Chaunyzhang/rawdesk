@@ -8,7 +8,7 @@ import { readRecord } from './inventory.js';
 import { homedir } from 'node:os';
 import { join, posix, win32 } from 'node:path';
 import type { InstanceAddress } from '@rawdesk/contracts/base';
-import { agentEnvironment, localAgentNames as names, type LocalAgent } from '@rawdesk/contracts/harness';
+import { prepareAgentEnvironment, localAgentNames as names, type LocalAgent } from '@rawdesk/contracts/harness';
 import { installedAccountStatus } from './account-probe.js';
 import { driverDeclaration } from './driver-declaration.js';
 import { hostSystemEnvironment } from './host-platform.js';
@@ -91,7 +91,6 @@ export async function discoverAgents(root: string, versionRoot: string, executio
     const selected = driverId === 'agy' ? await existingAgyDirectory(root, execution, managed, personal) : managed;
     const configDir = selected ?? managed;
     if (selected && driverId !== 'claude') {
-      await mkdir(privateHome, { recursive: true, mode: 0o700 });
       await mkdir(configDir, { recursive: true, mode: 0o700 });
     }
     const configRef = 'local-agent-' + createHash('sha256').update(JSON.stringify([driverId, configDir])).digest('hex');
@@ -100,7 +99,7 @@ export async function discoverAgents(root: string, versionRoot: string, executio
     const pathEnv = location.env.PATH ?? location.env.Path;
     const env = { ...hostSystemEnvironment(location.platform, location.env), HOME: location.home,
       ...(location.platform === 'win32' && { USERPROFILE: location.env.USERPROFILE ?? location.home }),
-      ...(pathEnv !== undefined && { PATH: pathEnv }), ...agentEnvironment(driverId, configDir, location.home, root, location.platform) };
+      ...(pathEnv !== undefined && { PATH: pathEnv }), ...await prepareAgentEnvironment(driverId, configDir, location.home, root, location.platform) };
     const [version, declaration] = await Promise.all([
       probeOutput(executable, ['--version'], { cwd: root, timeout: 3000, env, signal })
         .then(stdout => /\b\d+\.\d+\.\d+(?:[-+][\w.-]+)?\b/.exec(stdout)?.[0]).catch(() => undefined),

@@ -1,5 +1,6 @@
 import { readFileSync, unwatchFile, watchFile } from 'node:fs';
 import type { BroadcastChannel } from 'node:worker_threads';
+import { isDeepStrictEqual } from 'node:util';
 import { join } from 'node:path';
 import type { AccountBudgetState } from '@rawdesk/budget/reserve';
 import type { PriceTable } from '@rawdesk/budget/settle';
@@ -58,14 +59,25 @@ export function refreshExecutionConfig(root: string) {
 }
 
 // The main thread watches for external edits. Each writer subscribes before loading its cache.
-export function watchExecutionConfig(root: string, channel: BroadcastChannel, pollInterval?: number, updated?: () => void) {
+export function watchExecutionConfig(root: string, channel: BroadcastChannel, pollInterval?: number, updated?: (configChanged: boolean) => void) {
   const path = join(root, 'execution.json');
-  const refresh = () => { if (!refreshExecutionConfig(root).error) updated?.(); };
+  const installations = (cached: Cached) => Array.isArray(cached.document?.localAgents) && cached.document.localAgents.map(agent => ({
+    registration: agent?.registration, executable: agent?.executable, configDir: agent?.configDir, available: agent?.state !== 'unavailable',
+  }));
+  let previous = refreshExecutionConfig(root);
+  const refresh = () => {
+    const next = refreshExecutionConfig(root);
+    if (next.error) return;
+    const configChanged = !isDeepStrictEqual(previous.legacy, next.legacy) ||
+      !isDeepStrictEqual(previous.document?.accounts, next.document?.accounts) ||
+      !isDeepStrictEqual(installations(previous), installations(next));
+    previous = next;
+    updated?.(configChanged);
+  };
   const publish = () => { refresh(); channel.postMessage('changed'); };
   channel.onmessage = refresh;
   if (pollInterval !== undefined) watchFile(path, { persistent: false, interval: pollInterval }, publish);
-  const initial = refreshExecutionConfig(root);
-  const startup = updated && !initial.error ? setImmediate(updated) : undefined;
+  const startup = updated && !previous.error ? setImmediate(updated, false) : undefined;
   return { publish, close() {
     if (startup) clearImmediate(startup);
     if (pollInterval !== undefined) unwatchFile(path, publish);
@@ -101,7 +113,7 @@ export function defaultLogin(root: string, installed: LocalAgent): { registratio
 
 export function discoveredLogin(root: string, login: RegisteredAccount) {
   const agent = installedAgent(root, login.registration);
-  if (!agent || agent.registration.configRef !== login.registration.configRef &&
+  if (!agent || agent.registration.authMode !== login.registration.authMode || agent.registration.configRef !== login.registration.configRef &&
       defaultLogin(root, agent).registration.configRef !== login.registration.configRef) return;
   const key = agent.registration.configRef;
   const document = cachedConfig(root).document;

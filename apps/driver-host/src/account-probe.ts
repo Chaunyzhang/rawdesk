@@ -43,7 +43,7 @@ export async function codexAccountStatus(accountRef: string, identity: IdentityR
 }
 
 export async function claudeAccountStatus(config: Config, cwd: string) {
-  const env = officialEnvironment('claude', config.configDir, cwd);
+  const env = await officialEnvironment('claude', config.configDir, cwd);
   let stdout: string;
   try { ({ stdout } = await run(config.executable, ['auth', 'status', '--json'], { cwd, env, timeout: 5000 })); }
   catch (error) {
@@ -64,7 +64,7 @@ export async function agyAccountStatus(config: Config, cwd: string, version: str
   let stdout: string;
   try {
     ({ stdout } = await run(config.executable, [...args, '--app-data-dir', config.configDir],
-      { cwd, env: officialEnvironment('agy', config.configDir, instanceRoot), timeout: 5000 }));
+      { cwd, env: await officialEnvironment('agy', config.configDir, instanceRoot), timeout: 5000 }));
   } catch (reason) {
     // Generic network failures and an unavailable credential service give no login evidence.
     const result = reason as { code?: number; stdout?: string; stderr?: string };
@@ -82,8 +82,9 @@ export async function agyAccountStatus(config: Config, cwd: string, version: str
 
 // This process has no thread or tool session. Only initialization and the two account reads are sent.
 async function coldCodex(config: Config, cwd: string) {
+  const env = await officialEnvironment('codex', config.configDir, cwd);
   const args = await codexLaunchArgs(config.configDir, []);
-  const child = spawn(config.executable, args, { cwd, env: officialEnvironment('codex', config.configDir, cwd), stdio: ['pipe','pipe','ignore'] });
+  const child = spawn(config.executable, args, { cwd, env, stdio: ['pipe','pipe','ignore'] });
   const lines = createInterface({ input: child.stdout });
   const iter = lines[Symbol.asyncIterator]();
   child.on('error', () => lines.close());
@@ -120,7 +121,7 @@ export async function queryInstalledAccount(input: string) {
   if (cfg.driverId === 'claude') sample = await claudeAccountStatus(cfg, cwd);
   else if (cfg.driverId === 'codex') sample = await coldCodex(cfg, cwd);
   else if (cfg.driverId === 'agy') {
-    const { stdout } = await run(cfg.executable, ['--version'], { cwd, env: officialEnvironment('agy', cfg.configDir, cwd), timeout: 3000 });
+    const { stdout } = await run(cfg.executable, ['--version'], { cwd, env: await officialEnvironment('agy', cfg.configDir, cwd), timeout: 3000 });
     const version = /\b(\d+\.\d+\.\d+)\b/.exec(stdout)?.[1];
     if (version) sample = await agyAccountStatus(cfg, cwd, version);
   }

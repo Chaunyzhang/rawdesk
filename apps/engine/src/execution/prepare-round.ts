@@ -92,8 +92,12 @@ export function prepareRound(deps: {
     if (!profile) return;
     if (!unsent && profile.account) {
       const state = observeDiscoveredLogin(tx, options.endpoint.instanceRoot, profile.account, role, scope);
-      if (state === 'loginRequired' || state === 'identityChanged' || state === 'exhausted' &&
-          tx.readRow({ domain: 'occupancy.accountStatus', id: profile.account.accountRef })?.value.ordinaryUsageAllowed !== false) return;
+      if (state === 'identityChanged') return;
+      // A stopped vendor session reaches the original-session probe below. Before
+      // the first round, discovery is the only source that can clear this stop.
+      if (!tx.readRow({ domain: 'execution.accountStop', id: profile.account.accountRef }) &&
+          (state === 'loginRequired' || state === 'exhausted' &&
+          tx.readRow({ domain: 'occupancy.accountStatus', id: profile.account.accountRef })?.value.ordinaryUsageAllowed !== false)) return;
     }
     const currentSession = tx.readRow({ domain: 'occupancy.current', id: role.roleId })?.value.sessionId;
     const restored = typeof currentSession === 'string' ? restoredRound(tx, role.roleId, currentSession) : undefined;

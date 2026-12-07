@@ -33,7 +33,7 @@ it.each([
   onTestFinished(() => { vi.unstubAllEnvs(); rmSync(cwd, { recursive: true, force: true }); });
   const prompt = 'This local test prompt must be absent from launch evidence.';
   let sequence = 0;
-  const launch = vi.fn(() => ({ events: new EventEmitter(), output: output as AsyncIterable<TreeOutput>,
+  const launch = vi.fn((options: { args: string[] }) => ({ events: new EventEmitter(), output: output as AsyncIterable<TreeOutput>,
     killed: false, exitCode: null, kill: () => true, endInput: async () => {} }));
   const session = startClaude({ cwd, configDir: cwd, executable: process.execPath, model: 'model',
     environment: {}, systemPrompt: prompt, ...(apiBudget && { apiBudget }) }, '00000000-0000-4000-8000-000000000009', {
@@ -56,11 +56,11 @@ it.each([
     await session.publishRawdeskMcp('http://127.0.0.1:1234/mcp');
     const launchArgs = session.launchEvidence()?.args;
     expect(launch).toHaveBeenCalledTimes(1);
-    expect(launchArgs).toEqual(expect.arrayContaining([
-      '--safe-mode', '--setting-sources=', '--strict-mcp-config', '--system-prompt-snapshot', 'off', '--settings', '{"autoMemoryEnabled":false}',
-    ]));
-    expect(launchArgs?.filter(arg => arg.startsWith('--max-budget-usd'))).toEqual(
-      apiBudget ? ['--max-budget-usd=' + apiBudget.remainingUsd] : []);
+    expect(launch.mock.calls[0]![0].args).not.toContain('--safe-mode');
+    expect(launchArgs).toEqual([
+      ...(apiBudget ? ['--max-budget-usd=' + apiBudget.remainingUsd] : []), '--setting-sources=', '--strict-mcp-config',
+      '--system-prompt-snapshot', 'off', '--replay-user-messages', '--settings', '{"autoMemoryEnabled":false}',
+    ]);
     expect(JSON.stringify(launchArgs)).not.toContain(prompt);
   } finally {
     queries.pop()!.close();

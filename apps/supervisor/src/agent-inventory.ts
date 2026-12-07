@@ -16,7 +16,7 @@ type Defaults = { models: Record<string, string>; currency: string; estimatedMic
 async function publishProfiles(root: string, versionRoot: string, found: Found) {
   const path = join(root, 'execution.json');
   const [prior, defaults] = await Promise.all([
-    readRecord<{ accounts?: Record<string, Profile>; localAgents?: Inventory['agents'] }>(path),
+    readRecord<{ accounts?: Record<string, Profile>; localAgents?: Inventory['agents']; agentSubjects?: unknown; agentBalances?: unknown }>(path),
     readRecord<Defaults>(join(versionRoot, 'presets/default/agent-profiles.json')),
   ]);
   if (!found.length && !prior?.localAgents?.length) return;
@@ -28,7 +28,7 @@ async function publishProfiles(root: string, versionRoot: string, found: Found) 
   const accounts = { ...prior?.accounts };
   for (const { agent, windowIds } of found) {
     const { configRef, driverId, authMode } = agent.registration;
-    if (!agent.version || !agent.driverVersion) continue;
+    if (agent.state === 'unavailable' || !agent.version || !agent.driverVersion) continue;
     // Retain existing registration keys, pricing, and model choices for this installation.
     const manual = Object.entries(accounts).filter(([, profile]) => profile && !profile.discovered &&
       profile.driverId === driverId && (profile.authMode ?? 'subscription') === authMode &&
@@ -55,7 +55,8 @@ async function publishProfiles(root: string, versionRoot: string, found: Found) 
   const localAgents = found.map(({ agent }) => agent);
   const agentSubjects = Object.fromEntries(found.flatMap(({ agent, subject }) => subject ? [[agent.registration.configRef, subject]] : []));
   const agentBalances = Object.fromEntries(found.flatMap(({ agent, balance }) => balance ? [[agent.registration.configRef, balance]] : []));
-  if (!isDeepStrictEqual(accounts, prior?.accounts) || !isDeepStrictEqual(localAgents, prior?.localAgents))
+  if (!isDeepStrictEqual(accounts, prior?.accounts) || !isDeepStrictEqual(localAgents, prior?.localAgents) ||
+      !isDeepStrictEqual(agentSubjects, prior?.agentSubjects) || !isDeepStrictEqual(agentBalances, prior?.agentBalances))
     await publishRecord(path, { ...prior, accounts, localAgents, agentSubjects, agentBalances });
 }
 

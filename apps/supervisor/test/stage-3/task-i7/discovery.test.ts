@@ -1,5 +1,10 @@
 import { expect, it, vi } from 'vitest';
-import { agentPaths } from '../../../src/agent-discovery.js';
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { directoryIdentity, subscriptionDirectory } from '../../../src/cold-start.js';
+import { installedAccountStatus } from '../../../src/account-probe.js';
+import { agentPaths, discoverAgents } from '../../../src/agent-discovery.js';
 import { startAgentInventory } from '../../../src/agent-inventory.js';
 
 it('keeps drive letters, quoted Path entries and the official Windows native payloads', () => {
@@ -32,4 +37,46 @@ it('retries an unsuccessful initial scan on the next list and logs its original 
     await expect(inventory.list()).resolves.toMatchObject({ agents: [] });
     expect(log).toHaveBeenCalledWith('Local agent inventory', error);
   } finally { log.mockRestore(); }
+});
+
+vi.mock('../../../src/probe-process.js', () => ({ probeOutput: async () => '1.5.22' }));
+vi.mock('../../../src/driver-declaration.js', () => ({ driverDeclaration: async () => ({ actualDriverVersion: '1' }) }));
+vi.mock('../../../src/account-probe.js', () => ({ installedAccountStatus: vi.fn() }));
+
+it('retains the pinned agy directory, publishes subject and balance changes, and reports a lost pin', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rawdesk-i17-pin-'));
+  const root = join(dir, 'instances', 'main');
+  const execution = { deviceId: 'device', instanceId: 'main' };
+  const bin = join(dir, 'bin'), original = join(dir, 'old-data');
+  const signal = new AbortController().signal;
+  const record = () => JSON.parse(readFileSync(join(root, 'execution.json'), 'utf8'));
+  try {
+    for (const path of [root, bin, original, join(dir, 'presets', 'default')]) mkdirSync(path, { recursive: true });
+    copyFileSync(new URL('../../../../../presets/default/agent-profiles.json', import.meta.url), join(dir, 'presets/default/agent-profiles.json'));
+    for (const driver of ['claude', 'codex', 'agy']) {
+      const file = join(bin, driver + (process.platform === 'win32' ? '.exe' : ''));
+      writeFileSync(file, ''); chmodSync(file, 0o700);
+    }
+    const pin = subscriptionDirectory(root, execution, 'agy');
+    mkdirSync(pin, { recursive: true });
+    writeFileSync(join(pin, 'source.json'), JSON.stringify(await directoryIdentity(original)));
+    writeFileSync(join(root, 'execution.json'), JSON.stringify({ accounts: { manual: { driverId: 'agy', configDir: original } } }));
+    const discover = () => discoverAgents(root, dir, execution, signal, { platform: process.platform, home: dir, env: { PATH: bin } });
+    vi.mocked(installedAccountStatus).mockResolvedValue({ authenticated: true, subjectId: 'first', identitySource: 'one', ordinaryUsageAllowed: true });
+    const inventory = startAgentInventory(root, dir, execution, signal, discover);
+    const agy = (await inventory.list()).agents.find(a => a.registration.driverId === 'agy')!;
+    expect(agy.configDir).toBe(original);
+    const ref = agy.registration.configRef;
+    vi.mocked(installedAccountStatus).mockResolvedValue({ authenticated: true, subjectId: 'second', identitySource: 'two', ordinaryUsageAllowed: true });
+    await inventory.rescan();
+    expect(record().agentSubjects[ref].subjectId).toBe('second');
+    vi.mocked(installedAccountStatus).mockResolvedValue({ authenticated: true, subjectId: 'second', identitySource: 'two', ordinaryUsageAllowed: false });
+    await inventory.rescan();
+    expect(record().agentBalances[ref].ordinaryUsageAllowed).toBe(false);
+    rmSync(original, { recursive: true });
+    const missing = (await inventory.rescan()).agents.find(a => a.registration.driverId === 'agy')!;
+    expect(missing).toMatchObject({ state: 'unavailable', version: '1.5.22', driverVersion: '1' });
+    expect(record().accounts[missing.registration.configRef]).toBeUndefined();
+    expect(record().accounts[ref].configDir).toBe(original);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

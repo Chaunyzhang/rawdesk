@@ -1,23 +1,31 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import type { RoleAddress } from '@rawdesk/contracts/base';
+import { execution, setup as remotePlacement } from '../task-16/fixture.js';
+import { openLoginItems, seat } from '../../stage-2/task-23/fixture.js';
+import { scope } from '../../stage-2/task-11/fixture.js';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { ledgerId, readLedger } from '@rawdesk/budget/limits';
 import { accountHandlers } from '@rawdesk/command-runtime/account-commands';
 import { execute } from '@rawdesk/command-runtime/execute';
-import { agentEnvironment } from '@rawdesk/contracts/harness';
+import { agentEnvironment, officialEnvironment, officialLogin, type LocalAgent, type LocalAgentList } from '@rawdesk/contracts/harness';
 import { assignOccupant } from '@rawdesk/occupancy/attempt';
-import { readAgentBinding, readAccountBinding } from '@rawdesk/occupancy/accounts';
+import { accountBindingChange, registerAccount, readRegisteredAccount, readAgentBinding, readAccountBinding } from '@rawdesk/occupancy/accounts';
 import { rehearseMigration } from '@rawdesk/sqlite-store/writer-epoch';
+import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
+import { observeDiscoveredLogin } from '../../../src/execution/account-recovery.js';
+import { agentReaders, companyAgentProfiles, rescanAgents } from '../../../src/execution/agent-commands.js';
 import { explicitProfile, legacyAccountSelection, readLegacyExecutionConfig, selectLocalLogin } from '../../../src/execution/account-config.js';
 import { companyCommit } from '../../../src/runtime/writer-commands.js';
 import { prepareRound } from '../../../src/execution/prepare-round.js';
-import { prepareMailWake, put } from '../../../src/execution/wake.js';
+import { nextMailSelection, prepareMailWake, put } from '../../../src/execution/wake.js';
 import { consumeOpenPermit, takeOpen } from '../../../src/execution/dispatch.js';
 import { placementExecution } from '../../../src/execution/handoff-worker.js';
-import { account, business, ceo, company, editor, fixture, global, host, owner } from '../../stage-2/task-4/fixture.js';
+import { account, business, ceo, company, editor, fixture, global, host, owner, repo } from '../../stage-2/task-4/fixture.js';
 
 const migrations = fileURLToPath(new URL('../../../../../packages/sqlite-store/migrations/', import.meta.url));
 
@@ -78,6 +86,9 @@ it('upgrades a version 14 database with an outstanding subscription hold, settle
     const migration = rehearseMigration(db);
     expect(migration.before.schemaVersion).toBe(14);
     expect(migration.after.schemaVersion).toBeGreaterThanOrEqual(16);
+    // Once the branches are integrated, both migrations must have run along this upgrade path.
+    if (existsSync(join(migrations, '015-system-messages.sql')))
+      expect(db.prepare("SELECT name FROM sqlite_schema WHERE name='inbox_system_detail_time'").get()?.name).toBe('inbox_system_detail_time');
     expect(historical.all()).toEqual(before);
     expect(f.write(tx => readAgentBinding(tx, ceo, global))).toEqual({ role: ceo, scope: global,
       agent: { execution: host, driverId: 'codex' }, model: 'old-model', version: 1, occupancyGeneration: 0 });
@@ -100,10 +111,17 @@ it('upgrades a version 14 database with an outstanding subscription hold, settle
     f.finish(second);
     expect(balance()).toMatchObject({ used: 34, reserved: 0, limit: 75 });
     expect(db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='budget.ledger' AND value_json->>'$.scope.kind'='accountWindow'").get()?.n).toBe(1);
+    // A legacy writer can recreate a binding while its Agent projection still exists.
+    const idBefore = JSON.stringify([editor.roleId, 'business', 'a']);
+    const binding = db.prepare("SELECT * FROM current_rows WHERE domain='occupancy.accountBinding' AND id=?").get(idBefore)!;
+    db.prepare('DELETE FROM current_rows WHERE domain=? AND id=?').run(binding.domain!, idBefore);
+    db.prepare('INSERT INTO current_rows(domain,id,version,value_json,commit_sequence) VALUES(?,?,?,?,?)')
+      .run(binding.domain!, idBefore, binding.version!, binding.value_json!, binding.commit_sequence!);
+    expect(f.write(tx => readAgentBinding(tx, editor, business('a')))?.version).toBe(2);
   } finally { db.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
-it.each(['win32', 'darwin', 'linux'] as const)('selects the same customization home for login and execution on %s', platform => {
+it.each(['win32', 'darwin', 'linux'] as const)('selects the native work customization directories on %s', platform => {
   const root = platform === 'win32' ? 'D:\\Raw Desk' : '/tmp/raw desk';
   const user = platform === 'win32' ? 'C:\\Users\\Owner' : '/home/owner';
   for (const driver of ['codex', 'agy'] as const) {
@@ -113,6 +131,8 @@ it.each(['win32', 'darwin', 'linux'] as const)('selects the same customization h
     if (platform === 'win32') expect(env.USERPROFILE).toBe(env.HOME);
     if (driver === 'codex') expect(env.CODEX_HOME).toBe(dir);
   }
+  if (platform === 'win32')
+    expect(agentEnvironment('claude', user.toUpperCase() + '\\.CLAUDE', user, root, platform)).toEqual({});
   expect(agentEnvironment('claude', root, user, root, platform)).toEqual({ CLAUDE_CONFIG_DIR: root });
 });
 
@@ -179,4 +199,192 @@ it('keeps the ledger ID and configuration revision of a handwritten single-login
     expect(wake?.config).toMatchObject(legacy);
     expect(explicitProfile(root, wake!.config.account!, { accountRef: 'original-ledger' }, legacy)?.configDir).toBe(legacy.configDir);
   } finally { f.db.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
+const scan = vi.hoisted(() => vi.fn());
+vi.mock('../../../src/execution/broker.js', async original => ({ ...await original<object>(), broker: scan }));
+
+function publicReaders(root: string, f: ReturnType<typeof fixture>) {
+  const options = { instance: host, endpoint: { instanceRoot: root, instanceId: host.instanceId }, launch: root,
+    presets: '', previous: [], build: { buildId: 'b', artifactDigest: 'a'.repeat(64) }, buildId: 'b' };
+  const readers = agentReaders(options), reader = snapshotReader(f.db);
+  const signal = new AbortController().signal;
+  const ctx = { signal, caller: owner, company: () => ({ changed: signal, read: async (q = {}) => reader(q) }) };
+  return { options, async read(method: 'agents.list' | 'agents.login', params: Record<string, unknown>) {
+    const request = { protocolMajor: 1, method, target: company, commandId: method, params };
+    for await (const value of readers[method]!(request, ctx)) return value;
+  } };
+}
+
+it('opens the specified legacy or alternate login on a cold cache and refuses keys and foreign references', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'rawdesk-i17-login-')), f = fixture();
+  try {
+    vi.stubEnv('HOME', root); vi.stubEnv('USERPROFILE', root);
+    const { read } = publicReaders(root, f);
+    const agent = { execution: host, driverId: 'claude' };
+    const reg = { ...agent, configRef: 'default', authMode: 'subscription' as const };
+    const profile = { configDir: join(root, 'legacy'), executable: join(root, 'legacy-cli'), model: 'manual',
+      windows: [], driverVersion: '1', currency: 'USD', estimatedMicros: 1, estimateSource: 'fixture' };
+    const installed = { registration: reg, state: 'available', name: 'Claude Code', configDir: join(root, 'default'), executable: join(root, 'claude') };
+    scan.mockResolvedValue({ scannedAtMs: 1, agents: [installed] });
+    const known = (cfg: typeof reg | Omit<typeof reg, 'authMode'> & { authMode: 'apiKey' }) => f.write(tx => {
+      const saved = registerAccount(tx, cfg);
+      tx.apply(saved.changes); return saved.result.accountRef;
+    });
+    const alt = known({ ...reg, configRef: 'alternate' }), key = known({ ...reg, configRef: 'key', authMode: 'apiKey' });
+    const foreign = known({ ...reg, driverId: 'codex' });
+    expect(readLegacyExecutionConfig(root)).toBeUndefined();
+    const doc = { ...profile, accountRef: 'old', accountConfigVersion: '5', localAgents: [installed], accounts: {
+      alternate: { ...profile, driverId: 'claude', configDir: join(root, 'alternate') },
+      key: { ...profile, driverId: 'claude', authMode: 'apiKey' } } };
+    writeFileSync(join(root, 'execution.json'), JSON.stringify(doc));
+    const login = (loginRef: string) => read('agents.login', { agent, loginRef });
+    expect(await login('old')).toMatchObject({ executable: profile.executable, env: { CLAUDE_CONFIG_DIR: profile.configDir } });
+    expect(await login(alt)).toMatchObject({ env: { CLAUDE_CONFIG_DIR: doc.accounts.alternate.configDir } });
+    await expect(login(key)).rejects.toMatchObject({ error: { code: 'PROTOCOL_UNSUPPORTED' } });
+    for (const ref of [foreign, 'absent']) await expect(login(ref)).rejects.toMatchObject({ error: { code: 'NOT_FOUND' } });
+    const alias = known({ ...reg, configRef: profile.configDir });
+    const list = await read('agents.list', { view: 'agents' }) as LocalAgentList;
+    expect(list.catalog![0]!.logins.filter(l => l.loginRef === alias)).toHaveLength(1);
+  } finally { vi.unstubAllEnvs(); f.db.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
+it('projects a verified Claude login before writer refresh and blocks a changed official subject before reservation', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'rawdesk-i17-identity-')), f = fixture();
+  try {
+    const { options, read } = publicReaders(root, f);
+    const configRef = 'claude', reg = { execution: host, driverId: 'claude', configRef, authMode: 'subscription' as const };
+    const account = f.write(tx => {
+      const a = registerAccount(tx, reg);
+      tx.apply(a.changes);
+      tx.apply(accountBindingChange({ role: ceo, scope: global, occupancyGeneration: 0, version: 1, selection: { accountRef: a.result.accountRef } }));
+      put(tx, { domain: 'occupancy.accountStatus', id: a.result.accountRef }, { accountRef: a.result.accountRef, state: 'loginRequired', observedAtMs: 1, sourceRef: 'failed' });
+      return a.result;
+    });
+    const profile = { driverId: 'claude', configDir: root, executable: join(root, 'claude'), model: 'manual', windows: [],
+      driverVersion: '1', currency: 'USD', estimatedMicros: 1, estimateSource: 'fixture' };
+    function sample(subjectId: string, time: number) {
+      const sourceRef = 'scan/' + time;
+      const agent: LocalAgent = { ...profile, name: 'Claude Code', state: 'available', registration: reg, authenticated: true,
+        observation: { accountRef: configRef, state: 'unknown', observedAtMs: time, sourceRef } };
+      writeFileSync(join(root, 'execution.json'), JSON.stringify({ localAgents: [agent], accounts: { claude: profile },
+        agentSubjects: { claude: { subjectId, sourceRef } } }));
+      scan.mockResolvedValue({ scannedAtMs: time, agents: [agent] });
+    }
+    const status = async () => ((await read('agents.list', { view: 'agents' })) as LocalAgentList).catalog![0];
+    sample('first', 2);
+    expect(await status()).toMatchObject({ state: 'available', authenticated: true });
+    expect(f.write(tx => observeDiscoveredLogin(tx, root, account, ceo, global))).toBe('available');
+    sample('other', 3);
+    expect(await status()).toMatchObject({ state: 'unknown' });
+    f.post(global, 'pending');
+    const commit = companyCommit(f.writer, company, owner);
+    expect(prepareRound({ options, company, db: f.db, commit, idle: new Map(), prepareWake: prepareMailWake }, ceo)).toBeUndefined();
+    expect(f.write(tx => readRegisteredAccount(tx, account.accountRef)?.suspectedIdentitySourceRef)).toBe('scan/3');
+    expect(f.db.prepare("SELECT COUNT(*) AS n FROM current_rows WHERE domain='budget.reservation'").get()!.n).toBe(0);
+  } finally { f.db.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
+it.each(['codex', 'agy'])('prepares work directories before first use and retains host browser paths for %s login', async driver => {
+  const root = mkdtempSync(join(tmpdir(), 'rawdesk-i17-env-'));
+  try {
+    vi.stubEnv('HOME', root); vi.stubEnv('USERPROFILE', root);
+    for (const key of ['XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'APPDATA', 'LOCALAPPDATA']) vi.stubEnv(key, join(root, 'browser', key));
+    const dir = join(root, 'vendor');
+    const home = join(root, 'agent-homes', driver);
+    expect(existsSync(home)).toBe(false);
+    const launch = await officialLogin({ executable: driver, configDir: dir, registration: { execution: host, driverId: driver,
+      configRef: 'vendor', authMode: 'subscription' } }, root);
+    expect(launch?.env).toMatchObject({ HOME: root, USERPROFILE: root, APPDATA: join(root, 'browser', 'APPDATA'),
+      LOCALAPPDATA: join(root, 'browser', 'LOCALAPPDATA'), XDG_CONFIG_HOME: join(root, 'browser', 'XDG_CONFIG_HOME'), XDG_DATA_HOME: join(root, 'browser', 'XDG_DATA_HOME') });
+    const subdirs = process.platform === 'win32' ? ['AppData/Roaming', 'AppData/Local'] : ['.config', '.local/share'];
+    for (const path of subdirs) expect(existsSync(join(home, path))).toBe(true);
+    rmSync(home, { recursive: true });
+    const work = await officialEnvironment(driver, dir, root);
+    expect(work.HOME).toBe(home);
+    for (const path of subdirs) expect(existsSync(join(home, path))).toBe(true);
+  } finally { vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }); }
+});
+
+it('keeps the writer alive when a login refresh races its handoff', () => {
+  const root = mkdtempSync(join(tmpdir(), 'rawdesk-i17-handoff-')), f = fixture();
+  const { options } = publicReaders(root, f), changed = vi.fn();
+  const profiles = companyAgentProfiles(options, f.db, () => { throw { code: 'WRITE_CONFLICT' }; }, () => true, changed);
+  try {
+    expect(() => profiles.publish()).not.toThrow();
+    expect(changed).not.toHaveBeenCalled();
+  } finally { profiles.close(); f.db.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
+it.each([
+  { reassigned: false, code: 'ACCOUNT_LOGIN_REQUIRED' as const, quotaUnknown: false },
+  { reassigned: false, code: 'ACCOUNT_LOGIN_REQUIRED' as const, quotaUnknown: true },
+  { reassigned: true, code: 'ACCOUNT_LOGIN_REQUIRED' as const, quotaUnknown: false },
+  { reassigned: true, code: 'ACCOUNT_QUOTA_EXHAUSTED' as const, quotaUnknown: false },
+])('rescans a terminal stop without pending mail ($code, reassigned=$reassigned, unknown quota=$quotaUnknown)', async ({ reassigned, code, quotaUnknown }) => {
+  const f = fixture();
+  const root = mkdtempSync(join(tmpdir(), 'rawdesk-i17-terminal-'));
+  const options = { instance: host, endpoint: { instanceRoot: root, instanceId: host.instanceId },
+    launch: root, buildId: 'b', presets: '', build: { buildId: 'b', artifactDigest: 'b'.repeat(64) }, previous: [] };
+  const changed = vi.fn();
+  const broker = scan.mockResolvedValue({ scannedAtMs: 2000 });
+  const profiles = companyAgentProfiles(options, f.db, companyCommit(f.writer, company, owner), () => true, changed);
+  try {
+    const a = seat(f, editor, scope, repo);
+    a.terminal(code);
+    const lostLogin = code === 'ACCOUNT_LOGIN_REQUIRED';
+    expect(a.state().state).toBe(lostLogin ? 'loginRequired' : 'exhausted');
+    expect(openLoginItems(f)).toHaveLength(lostLogin ? 1 : 0);
+    expect(f.write(tx => nextMailSelection(f.db, tx, editor))).toBeUndefined();
+    if (reassigned) f.write(tx => {
+      const replacement = registerAccount(tx, { driverId: 'agy', execution: host, authMode: 'subscription', configRef: 'agy' });
+      tx.apply(replacement.changes);
+      const accountRef = replacement.result.accountRef;
+      tx.apply(assignOccupant(tx, editor, { ...account, ...scope, accountRef, relationVersion: 1,
+        settingsVersion: '1', sessionId: 'replacement' }, 1));
+      tx.apply(accountBindingChange({ role: editor, scope, version: 2, occupancyGeneration: 2,
+        selection: { accountRef, driverId: 'agy' } }));
+    });
+    const { identity, state } = a.official(2000);
+    const expectedState = quotaUnknown ? 'unknown' : 'available';
+    const localAgents = [{ name: 'Codex', executable: 'codex', configDir: root, registration: identity.registration,
+      authenticated: true, state: expectedState, observation: { ...state, state: expectedState } }];
+    writeFileSync(join(root, 'execution.json'), JSON.stringify({ localAgents, agentSubjects: { [identity.registration.configRef]: identity } }));
+    broker.mockResolvedValue({ scannedAtMs: 2000, agents: localAgents });
+    const rescan = rescanAgents(options, f.writer, companyCommit(f.writer, company, owner), profiles.publish);
+    const receipt = await rescan({ protocolMajor: 1, target: company, commandId: 'rescan', method: 'agents.rescan', params: {} }, owner);
+    expect(receipt.status).toBe('applied');
+    expect(a.state().state).toBe(expectedState);
+    expect(openLoginItems(f)).toHaveLength(0);
+    const signal = new AbortController().signal;
+    const reader = snapshotReader(f.db);
+    const ctx = { signal, caller: owner, company: () => ({ changed: signal, read: async (q = {}) => reader(q) }) };
+    const list = agentReaders(options)['agents.list']!({ protocolMajor: 1, target: company, commandId: 'list',
+      method: 'agents.list', params: { view: 'agents' } }, ctx);
+    const { value } = await list[Symbol.asyncIterator]().next();
+    const agent = (value as LocalAgentList).catalog!.find(entry => entry.agent.driverId === 'codex');
+    expect(agent).toMatchObject({ state: expectedState, authenticated: true, defaultLoginRef: a.accountRef });
+    if (reassigned) expect(agent!.logins[0]!.placements).toBeUndefined();
+    else expect(a.recovery().state).toBe('rechecking');
+    changed.mockClear();
+    profiles.publish();
+    expect(changed).not.toHaveBeenCalled();
+  } finally { profiles.close(); f.db.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
+it('selects the unique remote login, probes carry capacity, and rejects ambiguous new bindings', async () => {
+  const f = remotePlacement();
+  const agent = { execution, driverId: 'codex' };
+  const select = (target: RoleAddress, params: Record<string, unknown>, version: number) =>
+    f.run('occupancy.selectAgent', target, { agent, scope: business('a'), ...params }, randomUUID(), version);
+  expect(await select(editor, { occupancyGeneration: 0 }, 0)).toMatchObject({ status: 'applied', result: { state: 'selected' } });
+  expect(await f.run('occupancy.start', editor, { ...f.params, occupancyGeneration: 0 })).toMatchObject({ status: 'applied' });
+  f.link.contextCapacity = { model: 'carry-model', contextTokens: 20000, outputReserveTokens: 1000, estimateMarginTokens: 1000 };
+  const binding = f.row('occupancy.agentBinding', JSON.stringify([editor.roleId, 'business', 'a']));
+  const carried = await select(editor, { model: 'carry-model', occupancyGeneration: 1, mode: 'carry' }, binding.version);
+  expect(f.connects.at(-1)).toBe('carry-model');
+  expect(carried, JSON.stringify(carried)).toMatchObject({ status: 'applied', result: { state: 'active', occupancyGeneration: 2 } });
+  f.commit('registerAlt', tx => tx.apply(registerAccount(tx, { execution, driverId: 'codex', authMode: 'subscription',
+    configRef: 'another' }).changes));
+  expect(await select(ceo, { occupancyGeneration: 0 }, 0)).toMatchObject({ error: { code: 'NOT_FOUND' } });
 });

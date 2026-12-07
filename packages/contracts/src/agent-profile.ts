@@ -1,3 +1,4 @@
+import { mkdir } from 'node:fs/promises';
 import { homedir, tmpdir, userInfo } from 'node:os';
 import { posix, win32 } from 'node:path';
 import type { AgentLoginLaunch, LocalAgent } from '../generated/harness/types.js';
@@ -9,14 +10,27 @@ export function agentEnvironment(driver: string, configDir: string, personalHome
   platform = process.platform): Record<string, string> {
   const path = platform === 'win32' ? win32 : posix;
   if (driver === 'claude')
-    return path.resolve(configDir) === path.resolve(personalHome, '.claude') ? {} : { CLAUDE_CONFIG_DIR: configDir };
+    return path.relative(configDir, path.join(personalHome, '.claude')) === '' ? {} : { CLAUDE_CONFIG_DIR: configDir };
   const home = path.join(root, 'agent-homes', driver);
   return { HOME: home, ...(driver === 'codex' && { CODEX_HOME: configDir }),
     ...(platform === 'win32' ? { USERPROFILE: home, APPDATA: path.join(home, 'AppData', 'Roaming'),
       LOCALAPPDATA: path.join(home, 'AppData', 'Local') } : { XDG_CONFIG_HOME: path.join(home, '.config'), XDG_DATA_HOME: path.join(home, '.local', 'share') }) };
 }
 
-export function officialEnvironment(driver: string, configDir: string, instanceRoot: string) {
+export async function prepareAgentEnvironment(driver: string, configDir: string, personalHome: string, root: string,
+  platform = process.platform) {
+  const env = agentEnvironment(driver, configDir, personalHome, root, platform);
+  if (driver !== 'claude') {
+    const path = platform === 'win32' ? win32 : posix;
+    const managedCodex = driver === 'codex' && path.relative(configDir, path.join(env.HOME!, '.codex')) === '';
+    for (const dir of [env.HOME, env.APPDATA, env.LOCALAPPDATA, env.XDG_CONFIG_HOME, env.XDG_DATA_HOME, managedCodex && configDir]) {
+      if (dir) await mkdir(dir, { recursive: true, mode: 0o700 });
+    }
+  }
+  return env;
+}
+
+export async function officialEnvironment(driver: string, configDir: string, instanceRoot: string, login = false) {
   const personalHome = homedir();
   const { username } = userInfo();
   const env: Record<string, string> = { HOME: personalHome, USER: username, LOGNAME: username, TMPDIR: tmpdir() };
@@ -25,13 +39,21 @@ export function officialEnvironment(driver: string, configDir: string, instanceR
     const value = process.env[key];
     if (value !== undefined) env[key] = value;
   }
-  return { ...env, ...agentEnvironment(driver, configDir, personalHome, instanceRoot) };
+  const work = await prepareAgentEnvironment(driver, configDir, personalHome, instanceRoot);
+  if (!login) return { ...env, ...work };
+  for (const key of ['XDG_CONFIG_HOME', 'XDG_CONFIG_DIRS', 'XDG_DATA_HOME', 'XDG_DATA_DIRS', 'XDG_CACHE_HOME', 'XDG_STATE_HOME',
+    'XDG_CURRENT_DESKTOP', 'XDG_SESSION_DESKTOP', 'XDG_SESSION_TYPE', 'BROWSER']) {
+    if (process.env[key] !== undefined) env[key] = process.env[key];
+  }
+  if (driver === 'codex') env.CODEX_HOME = configDir;
+  if (work.CLAUDE_CONFIG_DIR) env.CLAUDE_CONFIG_DIR = work.CLAUDE_CONFIG_DIR;
+  return env;
 }
 
-export function officialLogin(agent: Pick<LocalAgent, 'registration' | 'executable' | 'configDir'>,
-  cwd: string): AgentLoginLaunch | undefined {
+export async function officialLogin(agent: Pick<LocalAgent, 'registration' | 'executable' | 'configDir'>,
+  cwd: string): Promise<AgentLoginLaunch | undefined> {
   const { execution, driverId, authMode } = agent.registration;
   if (authMode !== 'subscription' || !Object.hasOwn(localAgentNames, driverId)) return;
   const args = driverId === 'claude' ? ['auth', 'login'] : driverId === 'codex' ? ['login'] : ['acp', '--login', '--app-data-dir', agent.configDir];
-  return { execution, executable: agent.executable, args, cwd, env: officialEnvironment(driverId, agent.configDir, cwd) };
+  return { execution, executable: agent.executable, args, cwd, env: await officialEnvironment(driverId, agent.configDir, cwd, true) };
 }

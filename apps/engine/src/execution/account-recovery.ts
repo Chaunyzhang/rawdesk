@@ -13,7 +13,7 @@ import { isDeepStrictEqual as equal } from 'node:util';
 import { readExecutionScope, type ExecutionScope, type RoleAddress } from '@rawdesk/contracts/base';
 import type { AccountReport, AccountState, RoundTerminal, TreeRef, VendorRoundRef } from '@rawdesk/contracts/driver';
 import { getValidator } from '@rawdesk/contracts/driver/validate';
-import type { RecoveryStatus, RegisteredAccount } from '@rawdesk/contracts/harness';
+import type { LocalAgent, RecoveryStatus, RegisteredAccount } from '@rawdesk/contracts/harness';
 import type { RoundAttempt } from '@rawdesk/contracts/round';
 import type { TransactionReader, WriteTransaction } from '@rawdesk/command-runtime/ports';
 import { checkInboundHeader, type AuthenticatedRoundLink, type BudgetPort } from '@rawdesk/command-runtime/round-ports';
@@ -60,15 +60,15 @@ export function resumeAccountCommand(base: CommandHandler): CommandHandler {
   } };
 }
 
-function writeObservation(tx: WriteTransaction, observed: AccountState, origin: Origin, verifiedRecovery = false) {
+function writeObservation(tx: WriteTransaction, observed: AccountState, origin: Origin | undefined, verifiedRecovery = false) {
   const { account, changes } = observeAccountStatus(tx, observed, verifiedRecovery);
-  tx.apply(changes);
-  if (origin.attemptId && account.sourceRef === observed.sourceRef &&
+  if (changes.rows.length) tx.apply(changes);
+  if (origin?.attemptId && account.sourceRef === observed.sourceRef &&
       ['loginRequired', 'cooldown', 'exhausted'].includes(account.state))
     put(tx, { domain: 'execution.accountStop', id: account.accountRef }, { sourceRef: account.sourceRef, attemptId: origin.attemptId });
   const ref = loginItem(account.accountRef);
   const item = tx.readRow(ref);
-  if (account.state === 'loginRequired' && item?.value.status !== 'open') {
+  if (origin && account.state === 'loginRequired' && item?.value.status !== 'open') {
     const location = { ...origin.scope, sourceRole: origin.role, conversationId: origin.conversationId,
       sourceId: account.sourceRef!, status: 'open' as const };
     if (item) {
@@ -76,44 +76,64 @@ function writeObservation(tx: WriteTransaction, observed: AccountState, origin: 
       put(tx, ref, { ...history, ...location });
     } else tx.apply(record(tx, { ...location, itemId: ref.id, kind: loginKind, visibility: 'owner',
       body: 'Agent 没登录。请打开官方程序登录。' }));
-  } else if ((account.state === 'available' || verifiedRecovery && account.state === 'exhausted') && item?.value.status === 'open') {
+  } else if ((account.state === 'available' || verifiedRecovery && account.state !== 'loginRequired') && item?.value.status === 'open') {
     put(tx, ref, { ...item.value, status: 'resolved' });
   }
   return account;
 }
 
-// Discovery can establish the first login before a session or tree exists.
-// An existing stopped round still follows its original, generation-bound recovery.
-export function observeDiscoveredLogin(tx: WriteTransaction, root: string, account: RegisteredAccount,
-  role: RoleAddress, scope: ExecutionScope) {
-  const found = discoveredLogin(root, account);
-  const sample = found?.agent.observation;
-  if (!found || !sample?.observedAtMs || !sample.sourceRef) return;
+// Reads and writes compare the same official sample with the registered login.
+export function discoveryObservation(tx: TransactionReader, account: RegisteredAccount,
+  agent: LocalAgent, subject?: { subjectId: string; sourceRef: string }) {
+  const { observation: sample, authenticated } = agent;
+  if (agent.state === 'unavailable' || !sample?.sourceRef || sample.observedAtMs === undefined) return;
   const { accountRef, registration } = account;
   const prior = readAccountStatus(tx, accountRef);
-  const stopped = tx.readRow({ domain: 'execution.accountStop', id: accountRef })?.value;
-  if (stopped && stopped.sourceRef === prior.sourceRef) return;
   if ((prior.observedAtMs ?? -1) > sample.observedAtMs) return;
-  if (prior.sourceRef === sample.sourceRef) return prior.state;
   const { identityEvidenceRef, ...config } = registration;
   const anchor = { domain: 'execution.accountAnchor', id: accountRef };
   const previous = tx.readRow(anchor)?.value as AccountIdentityEvidence | undefined;
-  if (found.subject) {
-    const identity = { ...found.subject, registration: config };
-    if (previous || identityEvidenceRef) {
-      if (!sameAccount(tx, account, identity)) {
-        if (previous && !identityEvidenceRef)
-          tx.apply(registerAccount(tx, { ...config, identityEvidenceRef: previous.sourceRef }, previous).changes);
-        tx.apply(registerAccount(tx, { ...config, identityEvidenceRef: identity.sourceRef }, identity).changes);
-        return 'identityChanged';
-      }
-    } else put(tx, anchor, identity);
-  }
-  const verified = !!found.subject || registration.driverId === 'agy' && found.agent.authenticated === true;
-  const state = sample.state === 'unknown' && prior.state === 'loginRequired' && verified ? 'available' : sample.state;
+  const identity = subject && { ...subject, registration: config };
+  const mismatch = !!(identity && (previous || identityEvidenceRef) && !sameAccount(tx, account, identity));
+  const verified = authenticated === true && !mismatch && (!!identity || registration.driverId === 'agy');
+  const state = registration.driverId === 'claude' && verified && sample.state === 'unknown' && prior.state === 'loginRequired'
+    ? 'available' : sample.state;
   const observed = { ...sample, state, accountRef,
     ...(sample.windows && { windows: sample.windows.map(w => ({ ...w, accountRef })) }) };
-  const status = writeObservation(tx, observed, { role, scope, conversationId: 'owner/' + role.roleId }, verified).state;
+  return { identity, anchor, previous, mismatch, verified, observed, prior };
+}
+
+export function observeDiscoveredLogin(tx: WriteTransaction, root: string, account: RegisteredAccount,
+  role?: RoleAddress, scope?: ExecutionScope) {
+  const found = discoveredLogin(root, account);
+  const reading = found && discoveryObservation(tx, account, found.agent, found.subject);
+  if (!reading) return;
+  const { identity, previous, anchor, mismatch, verified, observed, prior } = reading;
+  const { accountRef, registration } = account;
+  if (identity && mismatch) {
+    if (previous && !registration.identityEvidenceRef)
+      tx.apply(registerAccount(tx, { ...registration, identityEvidenceRef: previous.sourceRef }, previous).changes);
+    tx.apply(registerAccount(tx, { ...registration, identityEvidenceRef: identity.sourceRef }, identity).changes);
+    return 'identityChanged';
+  }
+  if (identity && !previous && !registration.identityEvidenceRef) put(tx, anchor, identity);
+  const origin = role && scope ? { role, scope, conversationId: 'owner/' + role.roleId } : undefined;
+  const status = writeObservation(tx, observed, origin, verified).state;
+  // Publishing account recovery cannot authorize the old vendor session to consume new mail.
+  if (verified && prior.state !== status && ['loginRequired', 'cooldown', 'exhausted'].includes(prior.state)) {
+    const stop = tx.readRow({ domain: 'execution.accountStop', id: accountRef })?.value;
+    const attempt = typeof stop?.attemptId === 'string' && tx.readRow(attemptRef(stop.attemptId))?.value as RoundAttempt<'wire'> | undefined;
+    if (attempt && attempt.binding.accountRef === accountRef) {
+      const { round } = attempt.binding;
+      const originalScope = readExecutionScope(tx.company.companyId, attempt.binding);
+      const current = occupancyOf(tx, round.role, false).current;
+      if (current?.sessionId === round.sessionId && current.accountRef === accountRef && current.occupancyGeneration === round.occupancyGeneration &&
+          readAccountBinding(tx, round.role, originalScope)?.selection.accountRef === accountRef) {
+        const ref = accountRecheckRef(round.role, round.sessionId, originalScope, accountRef);
+        if (!tx.readRow(ref)?.value.pending) put(tx, ref, { pending: true });
+      }
+    }
+  }
   if (found.balance && verified) applyAccountBalance(tx, accountRef, { ...found.balance, state: observed },
     createBudgetPort(() => undefined));
   return status;

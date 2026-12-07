@@ -15,8 +15,13 @@ const config = driver === 'claude' ? join(process.cwd(), '.claude') :
   driver === 'codex' ? join(privateHome, '.codex') : (dataArg && basename(dataArg) === 'official-data' && basename(dirname(dirname(dataArg))) === 'agy-subscription' ? dataArg : privateHome);
 const marker = join(config, 'fixture-signed-in');
 
+const interactive = matches('auth', 'login') || matches('login') || args.includes('--login');
 if (loginTest) {
-  if (process.env.HOME !== (driver === 'claude' ? process.cwd() : privateHome)) throw Error('Unexpected user home');
+  if (process.env.HOME !== (driver === 'claude' || interactive ? process.cwd() : privateHome)) throw Error('Unexpected user home');
+  if (driver !== 'claude') {
+    const dirs = process.platform === 'win32' ? ['AppData/Roaming', 'AppData/Local'] : ['.config', '.local/share'];
+    for (const dir of dirs) if (!existsSync(join(privateHome, dir))) throw Error('Missing work directory: ' + dir);
+  }
   if (driver === 'codex' && process.env.CODEX_HOME !== config) throw Error('Unexpected Codex home');
 }
 if (loginTest && (driver === 'claude' && matches('auth', 'login') || driver === 'codex' && matches('login') ||

@@ -23,7 +23,8 @@ SELECT domain,id,version,value_json,commit_sequence FROM occupancy_agent_rows;
 CREATE TRIGGER occupancy_agent_binding_created AFTER INSERT ON current_rows WHEN NEW.domain='occupancy.accountBinding'
 BEGIN
   INSERT INTO current_rows(domain,id,version,value_json,commit_sequence)
-  SELECT domain,id,version,value_json,commit_sequence FROM occupancy_agent_rows WHERE binding_id=NEW.id;
+  SELECT domain,id,version,value_json,commit_sequence FROM occupancy_agent_rows WHERE binding_id=NEW.id
+  ON CONFLICT(domain,id) DO UPDATE SET version=excluded.version,value_json=excluded.value_json,commit_sequence=excluded.commit_sequence;
 END;
 
 CREATE TRIGGER occupancy_agent_binding_updated AFTER UPDATE ON current_rows WHEN NEW.domain='occupancy.accountBinding'

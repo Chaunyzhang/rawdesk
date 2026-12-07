@@ -154,10 +154,11 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
   const readCredentials = rootCredentialReader(hosts.driverLaunchId, call);
   async function start() {
     const { environment: credentials, systemPrompt } = await readCredentials(boot.open, !!input || !!boot.boundary, config.systemPrompt);
+    const env = await officialEnvironment(driver, config.configDir, instanceRoot);
     const args = driver === 'codex' ? await codexLaunchArgs(config.configDir, ['rawdesk']) :
       [...agyArguments, '--app-data-dir', config.configDir];
     const url = await call<string>('launch', { command: config.executable, args, cwd: boot.cwd,
-      env: { ...credentials, ...officialEnvironment(driver, config.configDir, instanceRoot) } });
+      env: { ...credentials, ...env } });
     input = createConnection(localIpcPath(boot.sockets, 'input-ack.sock'));
     input.on('error', fail);
     await once(input, 'connect');

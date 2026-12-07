@@ -1,6 +1,7 @@
 import { BroadcastChannel } from 'node:worker_threads';
 import type { DatabaseSync } from 'node:sqlite';
-import { observeDiscoveredLogin } from './account-recovery.js';
+import { watermark } from '@rawdesk/sqlite-store/company-db';
+import { discoveryObservation, observeDiscoveredLogin } from './account-recovery.js';
 import { execute } from '@rawdesk/command-runtime/execute';
 import { checkHarnessCaller, type HarnessRequest } from '@rawdesk/command-runtime/harness-ports';
 import { workScope } from '@rawdesk/command-runtime/assignment-commands';
@@ -18,24 +19,36 @@ import type { CompanySnapshot } from '@rawdesk/sqlite-store/read-worker';
 import type { EngineAssembly } from '../server.js';
 import type { Start } from '../runtime/writer-config.js';
 import type { Commit } from '../runtime/writer-commands.js';
-import { defaultLogin, explicitProfile, legacyLogin, readLegacyExecutionConfig, resolveAccountConfig, watchExecutionConfig } from './account-config.js';
+import { installedAgent, discoveredLogin, refreshExecutionConfig, defaultLogin, explicitProfile, legacyLogin, readLegacyExecutionConfig, resolveAccountConfig, watchExecutionConfig } from './account-config.js';
 import { broker, BrokerNotConnected } from './broker.js';
 
 export function companyAgentProfiles(options: Start, db: DatabaseSync, commit: Commit,
   active: () => boolean, changed: () => void) {
   const root = options.endpoint.instanceRoot;
   const bindings = db.prepare("SELECT value_json FROM current_rows WHERE domain='occupancy.accountBinding'");
-  function update() {
+  const accounts = db.prepare("SELECT id FROM current_rows WHERE domain='occupancy.account'");
+  function update(configChanged: boolean) {
     if (!active()) return;
-    commit('agents.refreshLogins', tx => {
-      for (const row of bindings.iterate()) {
-        const binding = JSON.parse(String(row.value_json)) as AccountBinding;
-        const login = readRegisteredAccount(tx, binding.selection.accountRef);
-        if (login && !login.suspectedIdentitySourceRef)
-          observeDiscoveredLogin(tx, root, login.account, binding.role, readExecutionScope(tx.company.companyId, binding.scope));
-      }
-    });
-    changed();
+    try {
+      const before = watermark(db);
+      commit('agents.refreshLogins', tx => {
+        const placements = new Map<string, AccountBinding>();
+        for (const row of bindings.iterate()) {
+          const binding = JSON.parse(String(row.value_json)) as AccountBinding;
+          placements.set(binding.selection.accountRef, binding);
+        }
+        for (const { id } of accounts.all()) {
+          const login = readRegisteredAccount(tx, String(id));
+          if (!login || login.suspectedIdentitySourceRef) continue;
+          const binding = placements.get(String(id));
+          observeDiscoveredLogin(tx, root, login.account, binding?.role,
+            binding && readExecutionScope(tx.company.companyId, binding.scope));
+        }
+      });
+      if (configChanged || watermark(db) !== before) changed();
+    } catch (error) {
+      if ((error as { code?: string })?.code !== 'WRITE_CONFLICT') console.error('Agent login refresh', error);
+    }
   }
   return watchExecutionConfig(root, new BroadcastChannel('execution-config/' + options.launch), undefined, update);
 }
@@ -111,22 +124,28 @@ function catalog(root: string, tx: TransactionReader, agents: LocalAgent[], regi
     const selected = installed && defaultLogin(root, installed);
     const primary = selected && registerAccount(tx, selected.registration, undefined, selected.legacyLoginRef).result;
     const legacy = installed && legacyLogin(root, installed);
-    if (legacy && !accounts.some(a => a.accountRef === legacy.legacyLoginRef))
-      accounts.push(registerAccount(tx, legacy.registration, undefined, legacy.legacyLoginRef).result);
+    const alias = legacy && registerAccount(tx, legacy.registration, undefined, legacy.legacyLoginRef).result;
+    if (alias && !accounts.some(a => a.accountRef === alias.accountRef)) accounts.push(alias);
     if (primary && !accounts.some(a => a.accountRef === primary.accountRef)) accounts.unshift(primary);
-    const logins = accounts.map(({ accountRef: loginRef, registration: { authMode } }) => {
+    let state: AgentStatus['state'] = installed?.state ?? 'unavailable';
+    const logins = accounts.map(account => {
+      const { accountRef: loginRef, registration: { authMode } } = account;
       const scanned = primary?.accountRef === loginRef ? installed : undefined;
+      const found = scanned && discoveredLogin(root, account);
       const sample = scanned?.observation;
-      const state = sample ? observeAccountStatus(tx, { ...sample, accountRef: loginRef,
-        ...(sample.windows && { windows: sample.windows.map(w => ({ ...w, accountRef: loginRef })) }) }).account : readAccountStatus(tx, loginRef);
-      const authenticated = state.state === 'loginRequired' ? false :
-        scanned?.authenticated;
+      const subject = found?.agent.observation?.sourceRef === sample?.sourceRef ? found?.subject : undefined;
+      const reading = scanned && discoveryObservation(tx, account, scanned, subject);
+      const suspect = reading?.mismatch || readRegisteredAccount(tx, loginRef)?.suspectedIdentitySourceRef;
+      const status = suspect ? { accountRef: loginRef, state: 'unknown' as const } :
+        reading ? observeAccountStatus(tx, reading.observed, reading.verified).account : readAccountStatus(tx, loginRef);
+      if (scanned && scanned.state !== 'unavailable' && (suspect || status.state !== 'unknown' || sample && !reading))
+        state = status.state;
+      const authenticated = suspect ? undefined : status.state === 'loginRequired' ? false :
+        (!sample || reading) ? scanned?.authenticated : undefined;
       const placements = bindings.filter(b => b.selection.accountRef === loginRef).map(({ role, scope }) => ({ role, scope }));
-      return { loginRef, authMode, state, ...(placements.length && { placements }), ...(authenticated !== undefined && { authenticated }) };
+      return { loginRef, authMode, state: status, ...(placements.length && { placements }), ...(authenticated !== undefined && { authenticated }) };
     });
     const login = primary && logins.find(l => l.loginRef === primary.accountRef);
-    const state = !installed || installed.state === 'unavailable' ? 'unavailable' :
-      login && login.state.state !== 'unknown' ? login.state.state : installed.state;
     return { agent, name, installed: !!installed, state, logins, ...(primary && { defaultLoginRef: primary.accountRef }), ...(installed?.version && { version: installed.version }),
       ...(login?.authenticated !== undefined && { authenticated: login.authenticated }),
       ...(!installed ? { reason: '这台设备上没找到这个 Agent。' } : installed.state === state && installed.reason ? { reason: installed.reason } : {}) };
@@ -153,8 +172,11 @@ export function agentReaders(options: Start): NonNullable<EngineAssembly['reader
       const company = ctx.company(request.target.companyId);
       const [inventory, page] = await Promise.all([
         localInventory(options, ctx.signal, !!request.params.view),
-        company.read({ domains: request.params.view ? ['occupancy.account', 'occupancy.accountConfig', 'occupancy.accountStatus', 'occupancy.accountBinding'] : ['occupancy.account'] }),
+        company.read({ domains: request.params.view ? ['occupancy.account', 'occupancy.accountConfig', 'occupancy.accountStatus', 'occupancy.accountBinding', 'occupancy.accountIdentity', 'execution.accountAnchor'] : ['occupancy.account'] }),
       ]);
+      if (request.params.view && inventory.agents.some(a => a.observation &&
+          installedAgent(options.endpoint.instanceRoot, a.registration)?.observation?.sourceRef !== a.observation.sourceRef))
+        refreshExecutionConfig(options.endpoint.instanceRoot);
       const registered = page.rows.filter(r => r.ref.domain === 'occupancy.account').map(({ row }) => row.value as RegisteredAccount);
       const agents = inventory.agents.map(({ observation, ...prior }) => prior);
       yield { scannedAtMs: inventory.scannedAtMs, agents, registered,
@@ -173,6 +195,7 @@ export function agentReaders(options: Start): NonNullable<EngineAssembly['reader
       const root = options.endpoint.instanceRoot;
       let profile = installed;
       if (loginRef !== undefined) {
+        refreshExecutionConfig(root);
         const page = await ctx.company(request.target.companyId).read({ domains: ['occupancy.account', 'occupancy.accountConfig'] });
         const tx = snapshotTx(request.target, page);
         const selected = defaultLogin(root, installed);
@@ -185,7 +208,7 @@ export function agentReaders(options: Start): NonNullable<EngineAssembly['reader
           profile = { ...installed, executable: known.executable, configDir: known.configDir, registration: account.registration };
         }
       }
-      const launch = officialLogin(profile, root);
+      const launch = await officialLogin(profile, root);
       if (!launch) throw localFailure('PROTOCOL_UNSUPPORTED', wire.commandId);
       yield launch;
     },

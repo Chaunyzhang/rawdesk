@@ -15,7 +15,7 @@ import { operations as workOperations } from '../generated/work/operations.js';
 import { operations as interventionOperations } from '../generated/intervention/operations.js';
 
 export type * from '../generated/harness/types.js';
-export { agentEnvironment, localAgentNames, officialEnvironment, officialLogin } from './agent-profile.js';
+export { agentEnvironment, prepareAgentEnvironment, localAgentNames, officialEnvironment, officialLogin } from './agent-profile.js';
 export { schemaFile } from '../generated/harness/operations.js';
 export type { HarnessCapabilities, RuntimeIdentity, RoundOpenedV2, HostSession, HandoffStatus } from '../generated/driver/types.js';
 type WithoutOtherFields<T, Other> = T & Partial<Record<Exclude<keyof Other, keyof T>, never>>;

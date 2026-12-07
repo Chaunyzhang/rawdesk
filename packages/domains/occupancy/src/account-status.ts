@@ -49,10 +49,11 @@ export function observeAccountStatus(tx: Reader, observed: AccountState, verifie
     before.state === 'exhausted' && (sample.state === 'cooldown' || sample.state === 'available') ||
     before.state === 'cooldown' && sample.state === 'available';
   const recovering = sample.state === 'available' && verifiedRecovery;
-  // A positive login can expose an already exhausted window.
-  const signedInWithoutQuota = verifiedRecovery && before.state === 'loginRequired' && sample.state === 'exhausted';
+  // An official login can succeed even when the quota is unknown or exhausted.
+  const signedInWithoutQuota = verifiedRecovery && before.state === 'loginRequired' &&
+    (sample.state === 'exhausted' || sample.state === 'unknown');
   const useSample = (activeCooldown ? stricterCooldown : !row || newer || simultaneousStop) &&
-    (sample.state !== 'unknown' || before.state === 'unknown') &&
+    (sample.state !== 'unknown' || before.state === 'unknown' || signedInWithoutQuota) &&
     (!keepsStop || recovering || signedInWithoutQuota);
   const windows = new Map(history?.map(window => [window.windowId, window]));
   for (const window of samples ?? []) {
