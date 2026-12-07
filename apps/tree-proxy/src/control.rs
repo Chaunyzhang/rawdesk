@@ -14,7 +14,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
     net::Shutdown,
-    path::Path,
+    path::{Path, PathBuf},
     process::Command,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -63,6 +63,8 @@ pub struct Proxy {
     pub output: Arc<RawOutput>,
     tree: TreeRef,
     round: RwLock<Option<RoundRef>>,
+    timing_log: PathBuf,
+    trace_stdin: AtomicBool,
     links: Links,
 }
 
@@ -213,6 +215,10 @@ impl Proxy {
             output,
             tree,
             round: RwLock::new(None),
+            timing_log: config_file
+                .with_file_name("logs")
+                .join("delivery-timing.jsonl"),
+            trace_stdin: AtomicBool::new(false),
             links: Links {
                 local,
                 peers: Default::default(),
@@ -227,6 +233,10 @@ impl Proxy {
 
     pub fn set_active_round(&self, round: Option<RoundRef>) -> io::Result<()> {
         let sealed = self.output.seal();
+        self.trace_stdin.store(
+            round.is_some() && self.timing_log.is_file(),
+            Ordering::Relaxed,
+        );
         *self.round.write().unwrap() = round;
         sealed
     }
@@ -358,20 +368,34 @@ impl Proxy {
         let bytes = STANDARD
             .decode(&input.bytes_base64)
             .map_err(|e| invalid(e.to_string()))?;
-        self.links
+        let delivery = self
+            .links
             .checked(peer, &input.header, &input.tree, &self.tree, || {
                 if input.continued == Some(true) {
                     partial.extend_from_slice(&bytes);
-                    return Ok(());
+                    return Ok(None);
                 }
                 // An incomplete host record owns no pipe lock. If that host stops, the
                 // independent control writer can still write a complete interrupt line.
+                let prefix = std::mem::take(partial);
+                let round = if self.trace_stdin.load(Ordering::Relaxed) {
+                    self.round.read().unwrap().clone()
+                } else {
+                    None
+                };
                 let mut pipe = self.pipes.stdin.lock().unwrap();
-                if !partial.is_empty() {
-                    pipe.write_all(&std::mem::take(partial))?;
+                if !prefix.is_empty() {
+                    pipe.write_all(&prefix)?;
                 }
-                pipe.write_all(&bytes)
-            })
+                pipe.write_all(&bytes)?;
+                Ok(round.and_then(|round| {
+                    crate::delivery_timing::monotonic_ms().map(|at| (round, at, prefix))
+                }))
+            })?;
+        if let Some((round, at, prefix)) = delivery {
+            crate::delivery_timing::written(&self.timing_log, &round, at, &prefix, &bytes);
+        }
+        Ok(())
     }
 
     /// A challenge on the authenticated output socket subscribes from the role's durable cursor.

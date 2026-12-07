@@ -1,3 +1,5 @@
+import { firstCompanyPage, idleDeliveries } from '../../stage-3/slice-i14/performance.js';
+import { controlClockMs } from '@rawdesk/diagnostics/control-timing';
 import { cachedProgram } from '../../stage-3/slice-7/approval-programs.js';
 import { execFile, execFileSync, fork, type ChildProcess } from 'node:child_process';
 import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
@@ -129,6 +131,7 @@ type MailboxExercise = {
 };
 export async function proveMailbox(scenario: string) { return runMailbox(scenario); }
 export async function runMailbox(scenario: string, exercise?: MailboxExercise) {
+  const timing = scenario === 'delivery-timing';
   const versions = scenario.startsWith('versions');
   const claudeBoundary = scenario === 'claude-upgrade' || scenario === 'claude-rollback';
   const firstVersion = scenario === 'claude-rollback' ? 2 : 1;
@@ -143,7 +146,7 @@ export async function runMailbox(scenario: string, exercise?: MailboxExercise) {
       })]);
     } finally { clearTimeout(timer); }
   }
-  const driver = exercise ? exercise.driver : secretForm ? 'codex' : claudeBoundary ? 'claude' : (scenario.endsWith('-account') || scenario.endsWith('-child')) ? scenario.split('-')[0]! : scenario === 'waiting-tool' ? 'claude' : ['pricing','versions','versions-refused','versions-credentials','versions-settings','placement','accounts','wakeups','concurrent','clock-race'].includes(scenario) ? 'codex'
+  const driver = exercise ? exercise.driver : secretForm ? 'codex' : (claudeBoundary || timing) ? 'claude' : (scenario.endsWith('-account') || scenario.endsWith('-child')) ? scenario.split('-')[0]! : scenario === 'waiting-tool' ? 'claude' : ['pricing','versions','versions-refused','versions-credentials','versions-settings','placement','accounts','wakeups','concurrent','clock-race'].includes(scenario) ? 'codex'
     : ['agy-resume','agy-carry','agy-carry-settings','agy-carry-revoke','agy-load','wait-exited','wait-resident'].includes(scenario) ? 'agy' : scenario;
   const { claudeDriverVersion } = createRequire(join(checkout, 'apps/driver-host/package.json'))('@rawdesk/driver-claude/sdk');
   const home = mkdtempSync(join(tmpdir(), 'rd-'));
@@ -303,11 +306,16 @@ export async function runMailbox(scenario: string, exercise?: MailboxExercise) {
     const { x, y } = keys.publicKey.export({ format: 'jwk' });
     writeFileSync(join(root, 'owner-control.json'), JSON.stringify({ controlId: 'fixture-owner',
       publicKey: Buffer.concat([Buffer.from([4]), Buffer.from(x!, 'base64url'), Buffer.from(y!, 'base64url')]).toString('base64') }));
+    if (timing) {
+      console.info('I14 instance', root);
+      mkdirSync(join(root, 'logs'));
+      writeFileSync(join(root, 'logs/delivery-timing.jsonl'), '', { mode: 0o600 });
+    }
     mkdirSync(cfg); mkdirSync(bin); mkdirSync(sockets, { recursive: true });
     writeFileSync(join(bin, 'driver-host.js'), 'import(' + JSON.stringify(pathToFileURL(join(checkout, 'apps/driver-host/target/src/main.js')).href) + ');');
     installed('vendor', exercise?.program ?? join(checkout, scenario === 'claude-account' ? 'apps/supervisor/test/stage-2/task-wire/claude-account.cjs' : ['waiting-tool','claude-child'].includes(scenario) ? 'apps/supervisor/test/stage-2/task-wire/background.cjs' : driver === 'claude' ? 'apps/supervisor/test/s1fix/fixture-cli.cjs' : 'apps/supervisor/test/stage-2/task-wire/vendor.cjs'));
     const nativeProxy = join(checkout, 'apps/tree-proxy/target/release/rawdesk-tree-proxy');
-    if (exercise || secretForm || scenario === 'versions' || claudeBoundary) {
+    if (exercise || timing || secretForm || scenario === 'versions' || claudeBoundary) {
       cpSync(nativeProxy, join(bin, 'rawdesk-tree-proxy'));
       copyFileSync(cachedProgram(checkout, 'boot-probe.dylib'), join(bin, 'boot-probe.dylib'));
     } else {
@@ -390,7 +398,7 @@ export async function runMailbox(scenario: string, exercise?: MailboxExercise) {
         const hash = createHash('sha256').update(JSON.stringify([company.companyId,'business',local.deviceId,local.instanceId,ref])).digest('hex');
         sourceEnvironment['RAWDESK_CREDENTIAL_' + hash] = 'fixture-' + ref;
       }
-      engine = fork(join(checkout, 'apps/engine/target/src/main.js'), ['--instance=' + local.instanceId], { cwd: root, execArgv: scenario === 'wakeups' ? ['--require', clockModule] : [],
+      engine = fork(join(checkout, 'apps/engine/target/src/main.js'), ['--instance=' + local.instanceId], { cwd: root, execArgv: timing ? ['--require', join(checkout, 'apps/supervisor/test/stage-3/slice-i14/profile.cjs')] : scenario === 'wakeups' ? ['--require', clockModule] : [],
         env: { PATH: process.env.PATH, HOME: root, RAWDESK_EXECUTION_LINK: key, ...sourceEnvironment }, stdio: ['ignore','ignore','inherit','ipc'] });
       const startingEngine = engine;
       const abort = new AbortController();
@@ -420,11 +428,20 @@ export async function runMailbox(scenario: string, exercise?: MailboxExercise) {
     const cmd = (method: string, target: any, params: object, version?: number) => client.command({ protocolMajor: 1,
       commandId: randomUUID(), method, target, params, ...(version !== undefined && { expectedVersion: version }) } as any)
       .catch(commandFailure(method)) as Promise<any>;
-    const { result: { company } } = await cmd('organization.create', local, { presetId: 'default', workspace });
+    const createStarted = controlClockMs();
+    const creation = await cmd('organization.create', local, { presetId: 'default', workspace });
+    expect(creation.error).toBeUndefined();
+    const { company } = creation.result;
+    if (timing) await firstCompanyPage(client, company, root, createStarted, controlClockMs());
     db = new DatabaseSync(macOSLayout.companyDatabase(root, company.companyId), { readOnly: true });
     const { result: { accountRef } } = await cmd('occupancy.registerAccount', company, { execution: local, driverId: driver,
       configRef: 'official', authMode: scenario === 'pricing' ? 'apiKey' : 'subscription' });
     const scope = { scope: 'business', companyId: company.companyId, businessId: 'business' };
+    if (timing) {
+      await cmd('occupancy.bindAccount', { ...company, roleId: 'ceo' }, { scope, occupancyGeneration: 0, selection: { accountRef, driverId: driver, model: 'fixture-model' } }, 0);
+      await idleDeliveries(client, company, workspace, db, root);
+      return;
+    }
     privateCall = async (action, value) => {
       const writer = { company, engineLaunchId: launch, writerEpoch: 1, build: { buildId: 'test', artifactDigest: '1'.repeat(64) } };
       const receipt = await cmd('runtime.writerControl', company, { key, writer, action, value });

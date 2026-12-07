@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { workerData } from 'node:worker_threads';
+import { workerData, type Worker } from 'node:worker_threads';
 import type { CompanyAddress, Receipt, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { execute, RowVersionConflict, type CommandHandler } from '@rawdesk/command-runtime/execute';
 import type {
@@ -127,8 +127,9 @@ export function companyTransactions(
 interface WriteRequest { command: WireCommandEnvelope; caller: AuthenticatedCaller }
 
 // The engine's trusted worker entry statically imports the domain and authority implementations.
-export function startCompanyWriter<Options extends CompanyDatabase = CompanyDatabase>(options: Options, workerEntry: URL) {
-  return startCompanyThread<WriteRequest, Receipt, Options>(workerEntry, options);
+export function startCompanyWriter<Options extends CompanyDatabase = CompanyDatabase>(options: Options, workerEntry: URL,
+  takePreloaded?: (data: Options) => Worker | undefined) {
+  return startCompanyThread<WriteRequest, Receipt, Options>(workerEntry, options, takePreloaded);
 }
 
 export function serveCompanyWriter(

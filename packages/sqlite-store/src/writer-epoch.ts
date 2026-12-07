@@ -14,7 +14,7 @@ import { acquireWriter, activateWriter, currentWriter, recordPreparation, releas
 import type { AuthenticatedCaller, CheckWriteAuthority, TransactionReader, WriteTransaction } from '@rawdesk/command-runtime/ports';
 import { checkPlacementWrite } from '@rawdesk/command-runtime/occupancy-commands';
 import { engineVersion } from '@rawdesk/command-runtime/update-ports';
-import { verifyCompany, type CompanyDatabase } from './company-db.js';
+import { emptyCompanySchema, openCompanyDatabase, verifyCompany, type CompanyDatabase } from './company-db.js';
 import { companyTransactions } from './writer.js';
 
 function vendorApproval(tx: TransactionReader, approvalId: unknown) {
@@ -84,16 +84,23 @@ export function checkWriterEpoch(identity: WriterIdentity): CheckWriteAuthority 
 
 // Opening an existing live database must not run the candidate's pending DDL.
 // First installation uses openCompanyDatabase; takeover applies DDL inside acquire.
-export function openRuntimeDatabase({ path, company }: CompanyDatabase) {
+export function openRuntimeDatabase(options: CompanyDatabase, { initializeEmpty = false } = {}) {
+  const { path, company } = options;
   const db = new DatabaseSync(pathToFileURL(path).href + '?mode=rw');
   try {
     db.exec('PRAGMA busy_timeout=500');
+    // SQLite can leave an empty file if the process exits during first installation.
+    // Never run the installer on a published schema; takeover owns its migrations.
+    if (initializeEmpty && emptyCompanySchema(db)) {
+      db.close();
+      return openCompanyDatabase(options);
+    }
     verifyCompany(db, company);
     db.exec('PRAGMA synchronous=FULL; PRAGMA fullfsync=ON;' +
       'PRAGMA secure_delete=ON; PRAGMA wal_autocheckpoint=0');
     return db;
   } catch (error) {
-    db.close();
+    if (db.isOpen) db.close();
     throw error;
   }
 }

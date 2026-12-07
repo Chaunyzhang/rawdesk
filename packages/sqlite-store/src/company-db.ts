@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { findPackageJSON } from 'node:module';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -16,6 +16,21 @@ export interface CompanyDatabase {
 export type PageSize = 4096 | 16384;
 // Lower P99 across 500 measured commits after warmup on macOS, Node 24.22.1 / SQLite 3.53.4.
 export const companyPageSize: PageSize = 4096;
+
+export function emptyCompanySchema(db: DatabaseSync) {
+  return db.prepare('PRAGMA user_version').get()?.user_version === 0 &&
+    !db.prepare('SELECT 1 FROM sqlite_schema LIMIT 1').get();
+}
+
+// A killed first installer can leave only SQLite's header. A live WAL can
+// also have a one-page main file, so consult SQLite before omitting it from discovery.
+export function incompleteCompanyInstall(path: string) {
+  try {
+    if (statSync(path).size > companyPageSize) return false;
+    const db = new DatabaseSync(path, { readOnly: true });
+    try { return emptyCompanySchema(db); } finally { db.close(); }
+  } catch { return false; } // Surface existing database errors through the ordinary reader.
+}
 
 export function verifyCompany(db: DatabaseSync, company: CompanyAddress): void {
   const row = db.prepare('SELECT device_id, instance_id, company_id FROM company_state').get();
@@ -38,18 +53,24 @@ export function openCompanyDatabase({ path, company, testSkipFullfsync }: Compan
       const version = match ? Number(match[1]) : 0;
       return version > currentVersion ? [{ file, version }] : [];
     }).sort((a, b) => a.version - b.version);
+    // A new database has no intermediate schema to publish. Make its installation
+    // atomic with one FULL commit. Existing companies retain their migration boundaries.
+    if (currentVersion === 0) db.exec('BEGIN IMMEDIATE');
     for (const { file, version } of pending) {
       const migration = readFileSync(join(directory, file), 'utf8');
-      db.exec('BEGIN IMMEDIATE');
+      if (currentVersion !== 0) db.exec('BEGIN IMMEDIATE');
       db.exec(migration);
       if (version === 1) {
         db.prepare('INSERT INTO company_state(singleton, device_id, instance_id, company_id) VALUES(1, ?, ?, ?)')
           .run(company.deviceId, company.instanceId, company.companyId);
       }
       db.exec(`PRAGMA user_version=${version}`);
+      if (currentVersion !== 0) db.exec('COMMIT');
+    }
+    if (currentVersion === 0) {
+      verifyCompany(db, company);
       db.exec('COMMIT');
     }
-    if (currentVersion === 0) verifyCompany(db, company);
     return db;
   } catch (error) {
     db.close();
@@ -73,8 +94,9 @@ export function checkpointCompany(path: string, mode: 'PASSIVE' | 'TRUNCATE' = '
 }
 
 // Worker entries install their trusted handlers locally. Only data crosses a thread boundary.
-export function startCompanyThread<Input, Output, Options extends CompanyDatabase = CompanyDatabase>(entry: URL, options: Options) {
-  const worker = new Worker(entry, { workerData: options, transferList: options.readerPort ? [options.readerPort] : [] });
+export function startCompanyThread<Input, Output, Options extends CompanyDatabase = CompanyDatabase>(entry: URL, options: Options,
+  takePreloaded?: (data: Options) => Worker | undefined) {
+  const worker = takePreloaded?.(options) ?? new Worker(entry, { workerData: options, transferList: options.readerPort ? [options.readerPort] : [] });
   return companyThreadClient<Input, Output>(worker);
 }
 

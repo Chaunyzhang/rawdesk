@@ -13,7 +13,9 @@ export interface DiagnosticRecord {
 export function localLog(instanceRoot: string, build: string, component: 'engine' | 'supervisor', launchId: string) {
   const dir = join(instanceRoot, 'logs');
   const file = join(dir, component + '.jsonl');
+  let reads = 0;
   return ({ commandId, result, durationMs }: DiagnosticRecord) => {
+    if (component === 'engine' && result === 'read' && reads++ % 128 !== 0) return;
     const line = JSON.stringify({ time: new Date().toISOString(), build, component, launchId,
       commandId, result, durationMs: Math.round(durationMs) }) + '\n';
     try {
