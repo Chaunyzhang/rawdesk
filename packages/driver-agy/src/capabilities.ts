@@ -60,7 +60,10 @@ export function agyResumeEvidence(work: object, args: readonly string[], observe
   const options = Array.isArray(observed.configOptions) ? observed.configOptions.map(option => {
     const entry = object(option);
     return [entry?.id, entry?.currentValue];
-  }).sort((a, b) => String(a[0]).localeCompare(String(b[0]))) : undefined;
+  }).sort(([a], [b]) => {
+    const x = String(a), y = String(b);
+    return x < y ? -1 : x > y ? 1 : 0;
+  }) : undefined;
   return { version: 1, sourceRef: observed.sourceRef,
     executionDigest: digest({ work, model: observed.model, append: observed.handshake.append,
       options: args.filter(arg => !['--stdio', '--disable-telemetry'].includes(arg) && !arg.startsWith('--include-default-customizations')) }),

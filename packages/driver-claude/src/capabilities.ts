@@ -24,15 +24,23 @@ export function claudeLaunchSemantics(config: { executable: string; configDir: s
   workspace: D.ResolvedWorkspace, cwd: string, args: string[], hooks: import('./pre-tool.js').PreToolUseHooks) {
   const execution: string[][] = [], authorization: string[][] = [];
   for (let i = 0; i < args.length; i++) {
-    const option = args[i]!, key = option.split('=', 1)[0]!;
-    const group = [option];
-    while (i + 1 < args.length && !args[i + 1]!.startsWith('--')) group.push(args[++i]!);
+    const option = args[i]!, separator = option.indexOf('=');
+    const key = separator < 0 ? option : option.slice(0, separator);
+    if (key === '--append-system-prompt') {
+      // A split prompt consumes exactly one value, even when the text begins with '-'.
+      if (separator < 0) i++;
+      continue;
+    }
+    const group = separator < 0 ? [key] : [key, option.slice(separator + 1)];
+    while (i + 1 < args.length && !args[i + 1]!.startsWith('-')) group.push(args[++i]!);
     if (['--session-id', '--resume', '--input-format', '--output-format', '--include-partial-messages',
       '--verbose', '--replay-user-messages'].includes(key)) continue;
     if (['--permission-mode', '--permission-prompt-tool', '--allowedTools', '--disallowedTools', '--tools',
       '--strict-mcp-config', '--mcp-config', '--dangerously-skip-permissions'].includes(key)) authorization.push(group);
     else execution.push(group);
   }
+  // Distinct switches commute. Keep the SDK's precedence for repeated switches and their values.
+  for (const options of [execution, authorization]) options.sort(([a], [b]) => a! < b! ? -1 : a! > b! ? 1 : 0);
   const work = { executable: config.executable, profile: config.configDir, workspace, cwd, options: execution };
   const policy = { options: authorization, hooks: Object.keys(hooks).sort(),
     matchers: hooks.PreToolUse.map(hook => hook.matcher ?? ''), permission: 'canUseTool', mcp: 'rawdesk' };
@@ -40,12 +48,13 @@ export function claudeLaunchSemantics(config: { executable: string; configDir: s
     authorizationDigest: claudePromptDigest(canonicalJson(policy)) };
 }
 
-export function claudeResumeEvidence(context: ClaudeOpeningContext, model: string | undefined, sourceRef: string): ResumeEvidence | undefined {
+// Native preparation has no system/init model. Both receipts attest the selected launch model.
+export function claudeResumeEvidence(context: ClaudeOpeningContext, _model: string | undefined, sourceRef: string): ResumeEvidence | undefined {
   const launch = context.launch.resume;
   if (!launch) return;
   const digest = (value: unknown) => createHash('sha256').update(canonicalJson(value)).digest('hex');
   return { version: 1, sourceRef,
-    executionDigest: digest([launch.executionDigest, model ?? launch.model]),
+    executionDigest: digest([launch.executionDigest, launch.model]),
     authorizationDigest: launch.authorizationDigest };
 }
 
@@ -72,7 +81,7 @@ export function claudeOpened(context: ClaudeOpeningContext, config: {
   const { resume: _resume, ...recordedLaunch } = launch;
   const { accountRef, accountConfigVersion, settingsVersion, workspaceIdentity } = config;
   const sourceRef = target.vendorSessionId + '/' + init.uuid;
-  const resumeEvidence = claudeResumeEvidence(context, init.model, sourceRef);
+  const resumeEvidence = claudeResumeEvidence(context, undefined, sourceRef);
   const first = appliedSettings?.firstEffectiveRound;
   const effective = first && first.sessionId === target.round.sessionId &&
     first.occupancyGeneration === target.round.occupancyGeneration && isDeepStrictEqual(first.role, target.round.role) &&

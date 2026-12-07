@@ -2,9 +2,10 @@ import { sign, randomUUID, type KeyObject } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { expect, vi } from 'vitest';
+import { expect, onTestFinished, vi } from 'vitest';
 import { canonicalOwnerJSON, challengeRequest } from '../../../../packages/command-runtime/src/owner-authorize.js';
 import { runMailbox } from '../stage-2/task-wire/mailbox-proof.js';
+import * as platform from '../../src/host-platform.js';
 import { installPreviousHost } from './previous-host.js';
 
 // Only the fixture's selected installation and temporary owner key are supplied
@@ -50,9 +51,23 @@ export async function mailboxChain(builds: number[], previousHost: boolean, chan
         expect(source).toContain(fields);
         source = source.replace(fields, fields + ', approvalsReviewer: ' + JSON.stringify(n === 1 ? 'user' : 'guardian'));
       } else if (!previousHost && n === 2) {
-        // Change only whitespace on the app-server output stream.
-        expect(source).toContain('process.stdout.write(JSON.stringify(codex');
-        source = source.replace('process.stdout.write(JSON.stringify(codex', "process.stdout.write('  ' + JSON.stringify(codex");
+        // Encode the same launch configuration in lexical JSON member order on v2's IPC link.
+        const fork = platform.forkDriverHost;
+        const codec = vi.spyOn(platform, 'forkDriverHost').mockImplementation((...args) => {
+          const child = fork(...args);
+          if (args[0] === join(directory(n), 'bin/driver-host.js')) {
+            const send = child.send;
+            vi.spyOn(child, 'send').mockImplementation((message, ...rest) => {
+              const envelope = message as { message?: { config?: Record<string, unknown> } };
+              const config = envelope.message?.config;
+              if (config) message = { ...envelope, message: { ...envelope.message,
+                config: Object.fromEntries(Object.keys(config).sort().map(key => [key, config[key]])) } };
+              return Reflect.apply(send, child, [message, ...rest]);
+            });
+          }
+          return child;
+        });
+        onTestFinished(() => codec.mockRestore());
       }
       writeFileSync(vendor, source);
     }
@@ -111,6 +126,7 @@ export async function mailboxChain(builds: number[], previousHost: boolean, chan
     const second = await serving(changeReviewer ? builds[0]! : builds[1]!, 2);
     await event(() => expect(journal('vendor-inputs').filter(i => i.body.inputs.some((p: any) => p.messageId === 'second'))).toHaveLength(1));
     const reports = [original, second];
+    if (!previousHost && !changeReviewer) expect(second.runtime.configurationDigest).not.toBe(original.runtime.configurationDigest);
     if (!previousHost) {
       expect(second.resumeEvidence.executionDigest).toBe(original.resumeEvidence.executionDigest);
       expect(second.resumeEvidence.authorizationDigest).toBe(original.resumeEvidence.authorizationDigest);
@@ -149,11 +165,13 @@ export async function mailboxChain(builds: number[], previousHost: boolean, chan
     const handoffs = rows('occupancy.sessionHandoff').filter(h => h.phase === 'committed');
     for (let i = 1; i < reports.length; i++) {
       const report = reports[i];
-      expect(handoffs).toContainEqual(expect.objectContaining({ restored: expect.objectContaining({ session: report.session,
-        vendorSessionId: report.target.vendorSessionId, generation: report.target.vendorConnectionGeneration }) }));
+      const restored = handoffs.find(h => h.restored?.generation === report.target.vendorConnectionGeneration)?.restored;
+      expect(restored).toMatchObject({ session: report.session, vendorSessionId: report.target.vendorSessionId });
+      expect(restored.resumeEvidence).toEqual(report.resumeEvidence);
     }
     console.info('F06', JSON.stringify({ builds, originalTree: original.session.tree.launchId, native: inputs[0].thread,
       approval: [approvalId, action.binding.request.vendorRequestId, journal('old-effect')[0]], receipts,
+      digests: reports.map(r => [r.runtime.configurationDigest, r.resumeEvidence?.executionDigest, r.resumeEvidence?.authorizationDigest]),
       rounds: reports.map(r => [r.openRequestId, r.target.vendorConnectionGeneration, r.runtime.actualHostBuild,
         r.runtime.actualDriverVersion, r.runtime.actualExecutableVersion, !!r.resumeEvidence]) }));
   } });
