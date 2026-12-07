@@ -163,8 +163,8 @@ for (const { preset, legacy } of presets) {
         assert.deepEqual(run(update, leadCaller), won);
         assert.equal(count('owner-inbox.item'), items);
         const notice = read('owner-inbox.item', change.itemId) as InboxItem;
-        assert.match(notice.body, /组织关系。请查看这项变更。$/);
-        assert.equal(notice.status, 'open');
+        assert.equal(notice.body, (legacy ? 'RAW' : 'editor') + '更新了岗位「助手」的组织关系。');
+        assert.equal(notice.status, 'resolved');
         assert.equal(notice.sourceRole.roleId, lead.roleId);
         assert.equal(notice.conversationId, 'owner/' + lead.roleId);
         assert.equal(revision(subject, 2).summary.previousVersion, 1);
@@ -320,7 +320,7 @@ it('1. creates the default world with initial revisions and preserves credential
     }
     assert.equal(db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='owner-inbox.item'").get()?.n, 1);
     const notice = reader.readRow({ domain: 'owner-inbox.item', id: initialItem })?.value;
-    assert.equal(notice?.body, '世界建好了，包含 1 个业务和 4 个岗位（RAW、Leader、PM、Worker）。无需你处理。');
+    assert.equal(notice?.body, '老板创建了世界，包含 1 个业务和 4 个岗位（RAW、Leader、PM、Worker）。');
     assert.equal(notice.status, 'resolved');
 
     const ref = { domain: 'privacy.grant', id: 'existing-grant' };
@@ -463,7 +463,7 @@ it('4. summarizes owner changes in a resolved item and links to the complete rev
     const updated = [{ ...retained, responsibility: '新职责' }, added];
     const edit = success(run(makeRequest('organization.update', world, 'relations-edit', { subject,
       changes: { relations: updated, displayName: '审稿员' } }, 2)));
-    assert.equal(notice(edit), '将岗位「Worker」改名为「审稿员」，并更新了组织关系。无需你处理。');
+    assert.equal(notice(edit), '老板将岗位「Worker」改名为「审稿员」，并更新了组织关系。');
     const item = reader.readRow({ domain: 'owner-inbox.item', id: String(edit.itemId) })?.value;
     assert.equal(item?.status, 'resolved');
     const event = db.prepare('SELECT event_json FROM events WHERE event_id=?').get(String(item.sourceId));
@@ -474,18 +474,18 @@ it('4. summarizes owner changes in a resolved item and links to the complete rev
     const second = { ...workspace, rootId: 'second', relativePath: 'drafts' };
     const office = notice(success(run(makeRequest('organization.update', world, 'office', { subject: worldSubject,
       changes: { office: second } }, 1))));
-    assert.equal(office, '更新了世界的办公室。无需你处理。');
+    assert.equal(office, '老板更新了世界的办公室。');
     assert.deepEqual(revision(worldSubject, 2).state.values.office, second);
     const roots = { preferredRoot: second, roots: [{ kind: 'folder', workspace: second }] };
     const rootChange = notice(success(run(makeRequest('organization.update', world, 'roots', { subject: nodeSubject,
       changes: { roots } }, 1))));
-    assert.equal(rootChange, '更新了组织单元的工作目录。无需你处理。');
+    assert.equal(rootChange, '老板更新了组织单元的工作目录。');
     assert.deepEqual(revision(nodeSubject, 2).state.values.roots, roots);
     const archived = notice(success(run(makeRequest('organization.archive', world, 'archive', { subject }, 3))));
-    assert.equal(archived, '撤回了岗位「审稿员」。无需你处理。');
+    assert.equal(archived, '老板撤回了岗位「审稿员」。');
     assert.equal(revision(subject, 4).state.archived, true);
     const restored = notice(success(run(makeRequest('organization.update', world, 'restore', { subject, restoreVersion: 3 }, 4))));
-    assert.equal(restored, '恢复了岗位「审稿员」。无需你处理。');
+    assert.equal(restored, '老板恢复了岗位「审稿员」。');
     assert.equal(revision(subject, 5).state.archived, false);
   });
 });
