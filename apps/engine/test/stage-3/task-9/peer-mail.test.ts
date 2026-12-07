@@ -44,7 +44,8 @@ const digest = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
 const manifest: ChunkManifest = { uploadId: 'upload-brief', byteLength: 3, chunks: [{ offset: 0, length: 3, digest }],
   asset: { scope: { scope: 'world', worldId: A.worldId }, version: { artifactId: 'brief', version: 1, holder: authorA.peer.address, digest } } };
 const presets = resolve(import.meta.dirname, '../../../../../presets');
-const operations = { 'devices.receiveMail': { kind: 'command', version: 1 }, 'devices.acknowledgeMail': { kind: 'command', version: 1 } } as const;
+const { peerMailRoutes } = await import(new URL('../../../../supervisor/src/peer-mail.ts', import.meta.url).href);
+const withoutWriter: Pick<LanPorts, 'operations' | 'deliver'> = peerMailRoutes().remote;
 
 function open(root: string, local: ReturnType<typeof identity>, remote: ReturnType<typeof identity>,
   world: WorldAddress, sourceGeneration: number, dial?: Parameters<typeof createLanNode>[3]) {
@@ -91,7 +92,7 @@ function open(root: string, local: ReturnType<typeof identity>, remote: ReturnTy
     retries.set(run, delay);
     return () => { retries.delete(run); };
   }
-  const routed: string[] = [];
+  const routed: { commandId: string; method: string }[] = [];
   let wakes = 0;
   const publications: number[] = [];
   const transport: PeerMailTransport = { async control(target, signal) {
@@ -126,12 +127,16 @@ function open(root: string, local: ReturnType<typeof identity>, remote: ReturnTy
       lastOnline = mailbox.trust(async () => undefined)({ action: 'changed', observation: { ...binding, peer: subject.peer,
         state: online ? 'online' : 'offline' } });
     },
-    operations,
-    async *deliver(_kind, wire, hello) {
-      routed.push(wire.commandId);
+    operations: withoutWriter.operations,
+    async *deliver(kind, wire, hello, signal) {
+      routed.push({ commandId: wire.commandId, method: wire.method });
       if (wire.commandId === failedCommand?.id) {
         const { code } = failedCommand;
         failedCommand = undefined;
+        if (code === 'HOST_OFFLINE') {
+          yield* withoutWriter.deliver(kind, wire, hello, signal);
+          return;
+        }
         throw localFailure(code, wire.commandId);
       }
       const result = await mailbox.incoming({ method: wire.method, hello, payload: wire.params.payload });
@@ -162,7 +167,9 @@ function open(root: string, local: ReturnType<typeof identity>, remote: ReturnTy
     return callCli(cli, sessions, override ?? secret, local.peer.address, local.peer.address, { method, commandId,
       params, target: method === 'conversation.send' ? world : role, protocolMajor: 1, ...(expectedVersion !== undefined && { expectedVersion }) });
   }
-  return { ...store, commit, role, node, call, read, tx, routed, publications,
+  return { ...store, commit, role, node, call, read, tx, publications,
+    get routed() { return routed.map(call => call.commandId); },
+    methodsFor(id: string) { return routed.filter(call => call.commandId === id).map(call => call.method); },
     get wakes() { return wakes; }, get token() { return secret; }, get controls() { return controls; },
     mail: () => readWorldView(db, tx, { request: { method: 'conversation.read', commandId: 'mail', params: {}, target: role,
       protocolMajor: 1 }, caller: owner, trustedOwner: true }) as ConversationSnapshot<'wire'>,
@@ -264,6 +271,8 @@ it('dispatches from a local role, returns while offline, and replays the origina
 
     const left = a.node.control(authorB.peer)!;
     a.node.disconnect(authorB.peer);
+    b.node.disconnect(authorA.peer);
+    expect(b.node.control(authorA.peer)).toBeUndefined();
     const original = read.remoteOriginal!;
     const delivery = result<PeerMailRecord>(await b.call('assignments.deliver', 'return', { original, delivery: {
       assignmentId: original.assignmentId, messageId: 'revised', body: '修订完成', artifacts: [],
@@ -282,7 +291,7 @@ it('dispatches from a local role, returns while offline, and replays the origina
     });
     await link(4);
     await b.settle();
-    expect(a.routed.filter(id => id === 'return')).toHaveLength(2);
+    expect(a.methodsFor('return')).toEqual(['devices.receiveMail', 'devices.lookupMail']);
     await expect(a.node.requestOnControl(authorB.peer, left.connectionGeneration, 'command', {
       target: B, protocolMajor: 1, method: 'devices.receiveMail', commandId: 'old-link', params: {},
     })).rejects.toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
@@ -371,6 +380,9 @@ it('resumes delivery and the role receipt after single RPC failures without chan
     await a.call('conversation.send', 'retry', note);
     await a.settle();
     expect(b.mail().messages).toEqual([]);
+    expect(await a.call('conversation.deliveryStatus', 'before-writer', { commandId: 'retry' })).toMatchObject({
+      peerDeliveries: [{ sendStatus: 'queued' }],
+    });
     expect(a.node.control(authorB.peer)?.connectionGeneration).toBe(2);
     await a.retry();
     expect(b.mail().messages).toMatchObject([{ messageId: 'retry-letter' }]);

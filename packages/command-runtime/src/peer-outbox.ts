@@ -155,6 +155,14 @@ function cancelDecision(tx: TransactionReader, id: string, row: VersionedRow): {
     events: [deliveryChanged(tx, id, mail, { sendStatus: status, waitingForPeer: status !== 'cancelled' })] } };
 }
 
+export function retainUnsentPeerMail(tx: WriteTransaction, mail: PeerMailRecord, expectedVersion: number) {
+  const id = peerOutboxKey(mail), state = sendState(tx, id);
+  if (state.value.status !== 'possiblySent' || state.version !== expectedVersion) return false;
+  tx.apply({ rows: [peerChange('devices.peerSendState', id, { status: 'queued' }, state.version)],
+    events: [deliveryChanged(tx, id, mail, { sendStatus: 'queued', waitingForPeer: true })] });
+  return true;
+}
+
 export function confirmPeerCancel(tx: WriteTransaction, mail: PeerMailRecord) {
   const id = peerOutboxKey(mail);
   if (!isDeepStrictEqual(tx.readRow({ domain: 'devices.peerOutbox', id })?.value, mail)) throw peerFailure('WRITE_CONFLICT', 'peer.occurrence');

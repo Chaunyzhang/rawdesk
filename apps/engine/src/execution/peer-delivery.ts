@@ -18,6 +18,7 @@ import { openRoleActivityRead } from '@rawdesk/sqlite-store/role-activity-read';
 import type { Commit } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
 import { broker } from './broker.js';
+import { hasOriginalPermitUse } from './peer-approval.js';
 import { launchRef, placementTrustError } from './peer-placement.js';
 import { abandonedRequest } from './provider-requests.js';
 import { put } from './wake.js';
@@ -58,7 +59,7 @@ export function executionDeliveries(options: Start, world: WorldAddress, db: Dat
     if (!equal(round.role, role) || scope.worldId !== world.worldId ||
         (permitScope.scope === 'business' && !equal(permitScope, scope)) ||
         !equal(seat?.sessionId, round.sessionId) || seat?.occupancyGeneration !== round.occupancyGeneration ||
-        !tx.readRow({ domain: 'budget.permitUse', id: permit.permitId }) || sameInstance(execution, host) ||
+        !hasOriginalPermitUse(tx, launch) || sameInstance(execution, host) ||
         placementTrustError(tx, execution) || abandonedRequest(tx, round, permit.intentId)) return denied();
     if (!isLocalOwner(caller, world)) {
       const token = caller.session;

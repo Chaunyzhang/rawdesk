@@ -201,6 +201,14 @@ function cancelledSequence(mail: PeerMailRecord) {
   return { domain: 'devices.peerCancelledSequence', id: peerCommandKey({ ...mail, commandId: String(mail.sourceSequence) }) };
 }
 
+export function inspectPeerMail(tx: TransactionReader, index: PeerMailIndex, link: AuthenticatedMailLink, mail: PeerMailRecord) {
+  const received = lookupPeerAcknowledgement(tx, index, link, mail);
+  if (!received && (tx.readRow({ domain: 'devices.peerCancelled', id: peerCommandKey(mail) }) ||
+      tx.readRow(cancelledSequence(mail)) || index.receivedCommand(mail) !== undefined))
+    throw peerFailure('WRITE_CONFLICT', 'peer.occurrence');
+  return received;
+}
+
 const validRecord = getValidator('#/definitions/PeerMailRecord');
 
 export function reconcilePeerMail(writer: TransactionPort, world: WorldAddress, index: PeerMailIndex,
