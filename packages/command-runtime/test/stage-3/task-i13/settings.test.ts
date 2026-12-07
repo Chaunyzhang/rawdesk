@@ -21,7 +21,7 @@ const credential = randomBytes(32);
 const credentialDigest = createHash('sha256').update(credential).digest('hex');
 const sig = (bytes: string | Uint8Array) => sign('sha256', Buffer.from(bytes), ownerKey.privateKey).toString('base64');
 const desktop = { credential: credential.toString('hex'), endorsement: sig(desktopEnrollmentBytes(control.controlId, credentialDigest)) };
-const budget = createBudgetPort(() => undefined);
+const budget = createBudgetPort();
 const units = () => ({ worldCurrency: 'USD' });
 const scope: BudgetLimitEdit['scope'] = { kind: 'world', scopeId: 'studio', currency: 'USD' };
 const grant = { businessId: '销售', execution: source, credentialRef: '报价', granted: true };

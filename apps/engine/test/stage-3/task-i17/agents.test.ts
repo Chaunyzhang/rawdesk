@@ -17,7 +17,7 @@ import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
 import { observeDiscoveredLogin } from '../../../src/execution/account-recovery.js';
 import { agentReaders, worldAgentProfiles, rescanAgents } from '../../../src/execution/agent-commands.js';
-import { refreshExecutionConfig, explicitProfile, legacyAccountSelection, readLegacyExecutionConfig, selectLocalLogin } from '../../../src/execution/account-config.js';
+import { refreshExecutionConfig, explicitProfile, selectLocalLogin } from '../../../src/execution/account-config.js';
 import { worldCommit } from '../../../src/runtime/writer-commands.js';
 import { prepareRound } from '../../../src/execution/prepare-round.js';
 import { nextMailSelection, prepareMailWake, put } from '../../../src/execution/wake.js';
@@ -160,29 +160,35 @@ it('keeps the ledger ID and configuration revision of a handwritten single-login
   const root = mkdtempSync(join(tmpdir(), 'rawdesk-i17-handwritten-'));
   const f = fixture();
   try {
-    const legacy = { executable: join(root, 'claude'), configDir: join(root, '.claude'), accountRef: 'original-ledger',
-      accountConfigVersion: 'original-rev', model: 'manual', currency: 'USD', estimatedMicros: 10, estimateSource: 'original',
+    const profile = { executable: join(root, 'claude'), configDir: join(root, '.claude'),
+      model: 'manual', currency: 'USD', estimatedMicros: 10, estimateSource: 'original',
       driverVersion: 'original-sdk', windows: [{ windowId: 'week', reservedBps: 1 }] };
     const agent = { execution: host, driverId: 'claude' };
-    writeFileSync(join(root, 'execution.json'), JSON.stringify({ ...legacy, localAgents: [{ name: 'Claude Code', ...legacy, state: 'available',
-      registration: { ...agent, configRef: 'discovery-key', authMode: 'subscription' } }] }));
-    f.write(tx => {
-      for (const ref of [{ domain: 'organization.world', id: world.worldId }, { domain: 'organization.role', id: ceo.roleId }])
-        put(tx, ref, { ...tx.readRow(ref)!.value, presetId: 'default' });
-      expect(legacyAccountSelection(tx, ceo, global, readLegacyExecutionConfig(root))).toMatchObject({ accountRef: 'original-ledger' });
-    });
-    const h = accountHandlers({ agentLogin: (tx, agent, prior) => selectLocalLogin(root, tx, agent, prior),
-      legacySelection: (tx, role, scope) => legacyAccountSelection(tx, role, scope, readLegacyExecutionConfig(root)) });
-    const receipt = execute(f.writer, { method: 'occupancy.selectAgent', target: ceo, commandId: 'select', protocolMajor: 1, expectedVersion: 0,
-      params: { agent, scope: global, occupancyGeneration: 0 } }, owner, h['occupancy.selectAgent']);
-    expect(receipt.status).toBe('applied');
+    const registration = { ...agent, configRef: profile.configDir, authMode: 'subscription' as const };
+    writeFileSync(join(root, 'execution.json'), JSON.stringify({
+      accounts: { [profile.configDir]: { ...profile, ...registration } },
+      localAgents: [{ name: 'Claude Code', ...profile, state: 'available', registration }],
+    }));
+    const h = accountHandlers({ agentLogin: (tx, req, prior) => selectLocalLogin(root, tx, req, prior) });
+    const first = execute(f.writer, { method: 'occupancy.selectAgent', target: ceo, commandId: 'select-1', protocolMajor: 1,
+      expectedVersion: 0, params: { agent, scope: global, occupancyGeneration: 0 } }, owner, h['occupancy.selectAgent']);
+    expect(first.status).toBe('applied');
+    const bound = f.write(tx => readAccountBinding(tx, ceo, global)!);
+    f.write(tx => tx.apply(registerAccount(tx, { ...registration, identityEvidenceRef: 'verified-login' },
+      { registration, sourceRef: 'verified-login', subjectId: 'claude-user' }).changes));
+    const updated = f.write(tx => readRegisteredAccount(tx, bound.selection.accountRef)!.account);
+    expect(updated.version).toBe(2);
+    const second = execute(f.writer, { method: 'occupancy.selectAgent', target: ceo, commandId: 'select-2', protocolMajor: 1,
+      expectedVersion: 1, params: { agent, scope: global, occupancyGeneration: 0 } }, owner, h['occupancy.selectAgent']);
+    expect(second.status).toBe('applied');
+    expect(f.write(tx => readAccountBinding(tx, ceo, global)?.selection.accountRef)).toBe(updated.accountRef);
     const commit = worldCommit(f.writer, world, owner);
     const options = { instance: host, endpoint: { instanceRoot: root, instanceId: host.instanceId }, launch: 'l', buildId: 'b',
       presets: '', build: { buildId: 'b', artifactDigest: 'a'.repeat(64) }, previous: [] };
     f.post(global, 'original-mail');
     const wake = prepareRound({ options, world, db: f.db, commit, idle: new Map(), prepareWake: prepareMailWake }, ceo);
-    expect(wake?.config).toMatchObject(legacy);
-    expect(explicitProfile(root, wake!.config.account!, { accountRef: 'original-ledger' }, legacy)?.configDir).toBe(legacy.configDir);
+    expect(wake?.config).toMatchObject({ ...profile, accountRef: updated.accountRef, accountConfigVersion: '2' });
+    expect(explicitProfile(root, wake!.config.account!, { accountRef: updated.accountRef })?.configDir).toBe(profile.configDir);
   } finally { f.db.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -292,20 +298,13 @@ it('keeps a Claude quota reminder through sign-in until an official quota recove
       refreshExecutionConfig(root);
       f.write(tx => observeDiscoveredLogin(tx, root, account, ceo, global));
     }
-    const legacy = (kind: string) => JSON.stringify(['execution.ACCOUNT_' + kind, 'old-attempt']);
-    const legacyStatus = (kind: string) => f.write(tx => tx.readRow({ domain: 'owner-inbox.item', id: legacy(kind) })?.value.status);
-    const oldRow = f.db.prepare('INSERT INTO current_rows(domain,id,version,value_json,commit_sequence) VALUES(?,?,1,?,1)');
-    oldRow.run('occupancy.attempt', 'old-attempt', JSON.stringify({ binding: { accountRef: account.accountRef, round: { attemptId: 'old-attempt' } } }));
-    for (const kind of ['LOGIN_REQUIRED', 'QUOTA_EXHAUSTED'])
-      oldRow.run('owner-inbox.item', legacy(kind), JSON.stringify({ itemId: legacy(kind), kind: 'execution.ACCOUNT_' + kind, status: 'open' }));
     sample('exhausted', 1);
     sample('loginRequired', 2);
     expect([status('LOGIN_REQUIRED'), status('QUOTA_EXHAUSTED')]).toEqual(['open', 'open']);
     sample('unknown', 3);
     expect([status('LOGIN_REQUIRED'), status('QUOTA_EXHAUSTED')]).toEqual(['resolved', 'open']);
-    expect([legacyStatus('LOGIN_REQUIRED'), legacyStatus('QUOTA_EXHAUSTED')]).toEqual(['resolved', 'open']);
     sample('available', 4);
-    expect([status('LOGIN_REQUIRED'), status('QUOTA_EXHAUSTED'), legacyStatus('QUOTA_EXHAUSTED')]).toEqual(['resolved', 'resolved', 'resolved']);
+    expect([status('LOGIN_REQUIRED'), status('QUOTA_EXHAUSTED')]).toEqual(['resolved', 'resolved']);
   } finally { f.db.close(); rmSync(root, { recursive: true, force: true }); }
 });
 

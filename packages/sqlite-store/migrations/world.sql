@@ -722,7 +722,7 @@ BEGIN
     json_object('updatedAtMs', CAST(ROUND(unixepoch('subsec') * 1000) AS INTEGER)),
     NEW.commit_sequence)
   ON CONFLICT(domain, id) DO UPDATE SET version=version+1,
-    value_json=json_remove(json_set(value_json, '$.updatedAtMs', excluded.value_json ->> '$.updatedAtMs'), '$.legacyResolved'),
+    value_json=json_set(value_json, '$.updatedAtMs', excluded.value_json ->> '$.updatedAtMs'),
     commit_sequence=excluded.commit_sequence;
 END;
 
@@ -882,19 +882,10 @@ BEGIN
   ON CONFLICT(domain,id) DO UPDATE SET version=excluded.version,value_json=excluded.value_json,commit_sequence=excluded.commit_sequence;
 END;
 
-CREATE VIEW inbox_legacy_account_reminders AS
-SELECT i.id,i.commit_sequence,a.value_json ->> '$.binding.accountRef' AS account_ref
-FROM current_rows i JOIN current_rows a ON a.domain='occupancy.attempt'
-  AND a.id=CASE WHEN json_valid(i.id) THEN json_extract(i.id,'$[1]') END
-WHERE i.domain='owner-inbox.item' AND i.value_json ->> '$.status'='open'
-  AND i.value_json ->> '$.kind' IN ('execution.ACCOUNT_LOGIN_REQUIRED','execution.ACCOUNT_QUOTA_EXHAUSTED')
-  AND CASE WHEN json_valid(i.id) THEN json_array_length(i.id)=2 END;
-
 CREATE VIEW inbox_recovered_account_reminders AS
 SELECT s.id AS account_ref,i.id AS reminder_id
 FROM current_rows s JOIN current_rows i ON i.domain='owner-inbox.item' AND i.id IN (
-  SELECT id FROM inbox_legacy_account_reminders WHERE account_ref=s.id
-  UNION ALL SELECT json_array('execution.ACCOUNT_LOGIN_REQUIRED','account',s.id)
+  SELECT json_array('execution.ACCOUNT_LOGIN_REQUIRED','account',s.id)
   UNION ALL SELECT json_array('execution.ACCOUNT_QUOTA_EXHAUSTED','account',s.id))
 WHERE s.domain='occupancy.accountStatus' AND i.value_json ->> '$.status'='open'
   AND CASE WHEN s.value_json ->> '$.loginOnlySourceRef' IS NOT NULL

@@ -1,4 +1,3 @@
-import { resumeEvidenceReportVersion } from '@rawdesk/contracts/session-resume';
 import { posix } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
@@ -25,48 +24,14 @@ export function sameVendorRound(a: D.VendorRoundRef, b: D.VendorRoundRef) {
     a.vendorConnectionGeneration === b.vendorConnectionGeneration &&
     (!a.vendorRoundId || !b.vendorRoundId || a.vendorRoundId === b.vendorRoundId);
 }
-const legacySchemas = {
-  'driver.roundOpened': 'RoundOpened', 'driver.openRejected': 'OpenRoundRejected',
+const reportSchemas = {
+  'driver.roundOpenedV2': 'RoundOpenedV2', 'driver.openRejected': 'OpenRoundRejected',
   'driver.accepted': 'VendorAccepted', 'driver.consumed': 'InputConsumed',
   'driver.cancelReady': 'CancelReady', 'driver.vendorReply': 'VendorReply',
   'driver.activity': 'RoundActivity', 'driver.toolProgress': 'ToolProgress', 'driver.usage': 'DriverUsage', 'driver.toolResult': 'ToolResult',
-  'driver.approvalPending': 'ApprovalPending', 'driver.terminal': 'RoundTerminal',
-};
-const reportSchemas = { ...legacySchemas, 'driver.roundOpenedV2': 'RoundOpenedV2', 'driver.formPending': 'FormPending',
-  'driver.meterReading': 'UsageReport', 'driver.subagent': 'SubagentReport' } satisfies Record<Report['kind'], string>;
-
-export const driverHandshakeAck: D.DriverHandshakeACK = { kind: 'driver.handshakeAck', reportVersions: {
-  ...Object.fromEntries(Object.keys(legacySchemas).map(kind => [kind, 1])), 'driver.controlResponse': 1,
-  'driver.checkpoint': 1, 'driver.approvalPending': 2, 'driver.toolResult': 2, 'driver.terminal': 2,
-} };
-
-// The legacy control loop installs its live handle on driver.roundOpened.
-// Register this advertisement with the typed session/control path.
-export const harnessHandshakeAck: D.DriverHandshakeACK = { kind: 'driver.handshakeAck', reportVersions: {
-  ...driverHandshakeAck.reportVersions, 'driver.roundOpenedV2': resumeEvidenceReportVersion, 'driver.formPending': 1, 'driver.subagent': 1,
-  'driver.commandCapabilities': 1, 'driver.accountState': 1, 'driver.meterReading': 1, 'driver.speechDraft': 1,
-} };
-
-// The command versions belong to the connection that supplied the checkpoint.
-export function hostCommandVersions(link: AuthenticatedRoundLink, checkpoint: D.DriverCheckpoint, report: D.CommandCapabilities) {
-  if (!getValidator('#/definitions/CommandCapabilities')(report) || checkInboundHeader(link, report.header) ||
-      checkInboundHeader(link, checkpoint.header) || report.driverLaunchId !== checkpoint.driverLaunchId ||
-      !isDeepStrictEqual(report.tree, checkpoint.tree)) throw new InvalidDriverReport('Wrong host command capabilities');
-  return report.commandVersions;
-}
-
-// Keep the common receipt readable on a downgrade, including an ACK lost during handoff.
-function receiptParts(fact: { kind: string }) {
-  const base = { ...fact } as Record<string, unknown>;
-  const extra: Record<string, unknown> = {};
-  const fields = fact.kind === 'driver.toolRequest' ? ['toolName', 'input'] : fact.kind === 'driver.toolResult' ? ['activity'] :
-    fact.kind === 'driver.terminal' ? ['activityVersion'] : [];
-  for (const field of fields) if (Object.hasOwn(base, field)) {
-    extra[field] = base[field];
-    delete base[field];
-  }
-  return { base, extra };
-}
+  'driver.approvalPending': 'ApprovalPending', 'driver.formPending': 'FormPending',
+  'driver.meterReading': 'UsageReport', 'driver.subagent': 'SubagentReport', 'driver.terminal': 'RoundTerminal',
+} satisfies Record<Report['kind'], string>;
 
 export class InvalidDriverReport extends Error {}
 export const invalidReportItemId = (attemptId: string) => JSON.stringify(['execution.invalidReport', attemptId]);
@@ -192,12 +157,8 @@ export function ingestReport(db: DatabaseSync, tx: WriteTransaction, budget: Bud
   const previous = tx.readRow(receipt);
   const ack = (commitSequence: number): D.ReportACK => ({ kind: 'driver.reportAck', commitSequence,
     header: { ...header, sender: link.local, receiver: link.peer } });
-  const { base, extra } = receiptParts(fact);
   if (previous) {
-    const saved = receiptParts(previous.value.fact as typeof fact);
-    const savedExtra = previous.value.extra as typeof extra | undefined ?? saved.extra;
-    if (!isDeepStrictEqual(base, saved.base) ||
-        (Object.keys(extra).length && Object.keys(savedExtra).length && !isDeepStrictEqual(extra, savedExtra))) {
+    if (!isDeepStrictEqual(fact, previous.value.fact)) {
       throw new InvalidDriverReport('Conflicting replayed report');
     }
     if (report.kind === 'driver.approvalPending')
@@ -221,10 +182,6 @@ export function ingestReport(db: DatabaseSync, tx: WriteTransaction, budget: Bud
     case 'driver.openRejected':
       tx.apply(rejectRound(tx, { permit, header: send.header as D.FrameHeader }, report));
       requeueUnsentMail(tx, intent);
-      break;
-    case 'driver.roundOpened':
-      if (header.requestId !== intent.intentId || !isDeepStrictEqual(report.tree, tree)) throw new InvalidDriverReport('Wrong open response');
-      confirmWorkspaceIdentity(tx, intent.workspace, report.workspaceIdentity);
       break;
     case 'driver.roundOpenedV2':
       if (report.openRequestId !== intent.intentId || header.requestId === intent.intentId ||
@@ -289,7 +246,7 @@ export function ingestReport(db: DatabaseSync, tx: WriteTransaction, budget: Bud
       if (report.reading && report.reading.consumptionId !== permit.consumptionId) throw new InvalidDriverReport('Wrong usage consumption');
       if (attempt.terminalSourceId) {
         const source = tx.readRow({ domain: 'execution.finalEvidence', id: JSON.stringify([id, 'result', report.sourceRef, null]) });
-        if (source && !isDeepStrictEqual(receiptParts(JSON.parse(String(source.value.body))).base, base))
+        if (source && !isDeepStrictEqual(JSON.parse(String(source.value.body)), fact))
           throw new InvalidDriverReport('Conflicting terminal evidence');
       }
       if (!attempt.terminalSourceId) {
@@ -320,6 +277,6 @@ export function ingestReport(db: DatabaseSync, tx: WriteTransaction, budget: Bud
     if (state !== attempt.state || inputState !== attempt.inputState)
       put(tx, attemptRef(id), { ...attempt, state, ...(inputState !== undefined && { inputState }) });
   }
-  put(tx, receipt, { fact: base, header, ...(Object.keys(extra).length && { extra }), occurredAtMs, commitSequence: tx.commitSequence });
+  put(tx, receipt, { fact, header, occurredAtMs, commitSequence: tx.commitSequence });
   return ack(tx.commitSequence);
 }

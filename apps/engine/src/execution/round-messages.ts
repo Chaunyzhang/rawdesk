@@ -1,23 +1,20 @@
 import { replaceProviderHost } from './provider-requests.js';
-import { currentBoundaryCredentials, scopedCredentialValue } from './boundary-credentials.js';
-import { reconcileReservation } from '@rawdesk/budget/settle';
+import { scopedCredentialValue } from './peer-grants.js';
 import { releaseUnsentAttempt } from '@rawdesk/occupancy/attempt';
-import { revokeSessionTokens } from '@rawdesk/command-runtime/session-caller';
-import { requeueUnsentMail } from './wake.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import type { BroadcastChannel } from 'node:worker_threads';
 import type { AuthenticatedRoundLink } from '@rawdesk/command-runtime/round-ports';
 import type { WorldAddress, RoleAddress } from '@rawdesk/contracts/base';
 import { openRoundDigest, type OpenRound, type OpenRoundV2 } from '@rawdesk/contracts/harness';
-import type { CommandCapabilities, ControlResponse, DriverCheckpoint } from '@rawdesk/contracts/driver';
+import type { ControlResponse, DriverCheckpoint } from '@rawdesk/contracts/driver';
 import { getValidator as driverValidator } from '@rawdesk/contracts/driver/validate';
 import type { TreeChallenge } from '@rawdesk/contracts/tree';
 import type { Commit, WriterState } from '../runtime/writer-commands.js';
 import type { DraftSink } from '../runtime/round-updates.js';
 import { reportWithApprovals } from './approval-commands.js';
 import { confirmTree, consumeOpenPermit, injectForOpen } from './dispatch.js';
-import { harnessHandshakeAck, hostCommandVersions, InvalidDriverReport } from './ingest.js';
+import { InvalidDriverReport } from './ingest.js';
 import { ingestControlResponse, lookupIssuedIntervention } from './intervene.js';
 import type { LiveControl } from './round-control.js';
 import { put, type MailIntent } from './wake.js';
@@ -103,24 +100,9 @@ export const roundPermitMessages: Record<string, RoundMessageHandler> = {
     return { ...environment, RAWDESK_SESSION_TOKEN: cliSecret, RAWDESK_INSTANCE: world.instanceId, RAWDESK_INSTANCE_ROOT: root,
       RAWDESK_ROLE: JSON.stringify(role), RAWDESK_WORKSPACE: JSON.stringify(intent.workspace) };
   }),
-  consume: roundRequest(({ frame, commit, budget, intent, credentials, db, schedule }, permit) => {
+  consume: roundRequest(({ frame, commit, budget }, permit) => {
     if (!isDeepStrictEqual(permit, frame.permit)) throw new Error('Wrong open permit');
-    const result = commit('execution.consume', tx => {
-      const selection = tx.readRow({ domain: 'execution.sessionVersion', id: intent.round.attemptId })?.value;
-      if (selection && !selection.replacementTree && !tx.readRow({ domain: 'budget.permitUse', id: permit.permitId }) &&
-          !currentBoundaryCredentials(tx, intent.tree.launchId, permit.binding.businessId, intent.execution, credentials)) {
-        // The host is blocked here before its checkpoint or first business input.
-        tx.apply(reconcileReservation(tx, permit.consumptionId, 'grantChanged/' + permit.permitId).changes);
-        tx.apply(releaseUnsentAttempt(tx, intent.round));
-        requeueUnsentMail(tx, intent);
-        const tokens = db.prepare("SELECT id FROM current_rows WHERE domain='session.token' AND value_json->>'$.tree.launchId'=? AND value_json->>'$.revoked'=0").all(intent.tree.launchId);
-        if (tokens.length) tx.apply(revokeSessionTokens(tx, tokens.map(r => String(r.id)), intent.round.sessionId));
-        return 'grantChanged';
-      }
-      return consumeOpenPermit(tx, budget, frame.permit);
-    });
-    if (result === 'grantChanged') schedule?.();
-    return result;
+    return commit('execution.consume', tx => consumeOpenPermit(tx, budget, frame.permit));
   }),
   confirm: roundRequest(async ({ intent, link, commit, publishEndpoint, startWatching }, identity) => {
     commit('execution.identity', tx => confirmTree(tx, intent.round.attemptId, link, identity));
@@ -144,33 +126,23 @@ export const roundReportMessages: Record<string, RoundMessageHandler> = {
         throw new InvalidDriverReport('Wrong driver checkpoint');
       context.handshaken = true;
       context.checkpoint = checkpoint;
-      return { id, result: { handshake: harnessHandshakeAck } };
-    }
-    requireRoundHandshake(context);
-    if (params?.kind === 'driver.commandCapabilities') {
-      const report = params as CommandCapabilities;
-      const versions = hostCommandVersions(link, context.checkpoint!, report);
       const frame = context.frame;
-      if (frame.kind === 'driver.openRoundV2' && !versions['driver.openRoundV2'])
-        throw new InvalidDriverReport('Host does not accept the issued occurrence input');
       const parameterDigest = openRoundDigest(frame);
       const issued = commit('execution.hostCommands', tx => {
         const sent = tx.readRow({ domain: 'execution.send', id: intent.round.attemptId })?.value;
         if (!sent || !isDeepStrictEqual(sent.header, frame.header) || sent.parameterDigest !== parameterDigest)
           throw new InvalidDriverReport('Missing issued command');
-        replaceProviderHost(tx, intent.round.attemptId, intent.tree, report.driverLaunchId);
+        replaceProviderHost(tx, intent.round.attemptId, intent.tree, checkpoint.driverLaunchId);
         put(tx, { domain: 'execution.hostCommands', id: intent.tree.launchId }, {
-          tree: intent.tree, driverLaunchId: report.driverLaunchId, link, commandVersions: versions,
+          tree: intent.tree, driverLaunchId: checkpoint.driverLaunchId, link,
         });
         const v2: OpenRoundV2 = { ...frame, kind: 'driver.openRoundV2', parameterDigest };
         return { originalRequestId: frame.header.requestId, parameterDigest, kind: v2.kind, permit: v2.permit,
           tree: v2.tree, workspace: v2.workspace, inputs: v2.inputs };
       });
-      // The original dispatch is an ordinary mail open. V2-capable peers can
-      // take that same issued batch with its digest and original request ID.
-      return { id, result: { issued, open: (versions['driver.openRoundV2'] ?? 0) >= 1
-        ? { ...frame, kind: 'driver.openRoundV2', parameterDigest } : frame } };
+      return { id, result: { issued, open: { ...frame, kind: 'driver.openRoundV2', parameterDigest } } };
     }
+    requireRoundHandshake(context);
     if (!params || !driverValidator()(params)) throw new InvalidDriverReport('Invalid driver report');
     const report = params as RoundReport;
     const { roleId } = context.role;
@@ -190,8 +162,8 @@ export const roundReportMessages: Record<string, RoundMessageHandler> = {
     if (report.kind === 'driver.roundOpenedV2' || report.kind === 'driver.accountState') context.observeAccount?.(report.target);
     if (report.kind === 'driver.vendorReply' || report.kind === 'driver.subagent' || (report.kind === 'driver.activity' && report.activity.kind === 'backgroundTask'))
       context.schedule?.();
-    if (report.kind === 'driver.roundOpened' || report.kind === 'driver.roundOpenedV2') liveControls.set(roleId, controls);
-    if (report.kind === 'driver.roundOpened' || report.kind === 'driver.roundOpenedV2' || report.kind === 'driver.cancelReady' || report.kind === 'driver.toolResult')
+    if (report.kind === 'driver.roundOpenedV2') liveControls.set(roleId, controls);
+    if (report.kind === 'driver.roundOpenedV2' || report.kind === 'driver.cancelReady' || report.kind === 'driver.toolResult')
       controls.drive();
     if (report.kind === 'driver.approvalPending') {
       controls.permissions?.();

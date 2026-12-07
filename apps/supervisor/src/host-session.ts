@@ -1,22 +1,27 @@
 import { transferLiveTree } from './host-recycle.js';
 import { ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { type EventEmitter, once } from 'node:events';
 import { rmSync } from 'node:fs';
+import { realpath } from 'node:fs/promises';
 import { createServer, type Socket } from 'node:net';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import type { EngineEndpointRegistration, InstanceAddress } from '@rawdesk/contracts/base';
-import type { DriverHandshake } from '@rawdesk/contracts/driver';
+import type { EngineEndpointRegistration, InstanceAddress, WorldAddress } from '@rawdesk/contracts/base';
+import { sameWorld } from '@rawdesk/contracts/devices';
+import type { DriverHandshake, HostSession as DriverHostSession, RoundOpenedV2 } from '@rawdesk/contracts/driver';
 import type { OpenRound } from '@rawdesk/contracts/harness';
 import type { TreeChallenge, TreeIdentityReport } from '@rawdesk/contracts/tree';
-import type { ProxyWatermark, WriterIdentity } from '@rawdesk/contracts/update';
+import type { BuildRef, ProxyWatermark, WriterIdentity } from '@rawdesk/contracts/update';
 import { localIpcPath, localFailure } from '@rawdesk/device-transport/local';
 import type { openDevInstance } from './dev-instance.js';
 import { attachDriver } from './host-reconnect.js';
 import { hostStreams } from './host-streams.js';
 import type { hostTools } from './host-tools.js';
 import type { hostTrees } from './host-trees.js';
+import { readRecord } from './inventory.js';
 import type { WriterCall } from './runtime/engine-control.js';
+import { versionDirectory } from './runtime/launcher.js';
 import type { resolveWorkspace } from './start-tree.js';
 
 export type { OpenRound };
@@ -32,7 +37,6 @@ export interface HostPeer extends EventEmitter {
 export interface Host {
   versionRoot?: string;
   pinnedProgram?: { requested: string; path: string };
-  boundaryPrepared?: boolean;
   vendor?: import('./vendor-hosts.js').VendorAllocation;
   child: HostPeer; socket?: Socket; header: OpenRound['header']; seat: WorkerSeat;
   tree: OpenRound['tree']; registration: EngineEndpointRegistration; generation: number; verified: boolean;
@@ -44,7 +48,6 @@ export interface Host {
 }
 
 export type OriginalDispatch = {
-  legacySettings?: { settingsVersion: string; systemPrompt: string };
   meterSource?: { tree: OpenRound['tree']; checkpoint: string };
   resume?: { vendorSessionId: string; generation: number };
   lines: AsyncIterator<string>; workspace: Awaited<ReturnType<typeof resolveWorkspace>>; config: object;
@@ -135,7 +138,7 @@ export function hostSessions(deps: {
     if (previous && isDeepStrictEqual(previous.open.permit.binding.round, open.permit.binding.round)) {
       tools.adopt(previous, current);
     }
-    if (!previous || previous.boundaryPrepared) {
+    if (!previous) {
       const bridge = createServer(peer => {
         peer.on('error', () => peer.destroy());
         const active = hosts.get(launchId);
@@ -192,8 +195,7 @@ export function hostSessions(deps: {
       const { challenge, config, workspace, lines, wrapperPath } = original;
       host.send({
         method: 'open', open, challenge, registration, config, wrapperPath, credentialNames: current.credentialNames,
-        ...(original.meterSource && { meterSource: original.meterSource }),
-        ...(original.legacySettings && { legacySettings: original.legacySettings }), ...(original.resume && { resume: original.resume }),
+        ...(original.meterSource && { meterSource: original.meterSource }), ...(original.resume && { resume: original.resume }),
         ...workspace, sockets: dir, checkpoint: join(instanceRoot, 'trees', launchId, 'driver.json')
       });
       for (; ;) {
@@ -217,4 +219,47 @@ export function hostSessions(deps: {
     host.unref?.();
     host.channel?.unref();
   };
+}
+
+export function hostRequest<T>(peer: HostPeer, method: string, reply: string, fields: object): Promise<T> {
+  const id = randomUUID();
+  return new Promise((resolve, reject) => {
+    function clear() {
+      peer.off('message', receive); peer.off('exit', lost).off('carrierChanged', lost); peer.off('disconnect', lost);
+    }
+    function lost() { clear(); reject(Error('Host disconnected during ' + method)); }
+    function receive(packet: { method?: string; id?: string; error?: string; result?: T }) {
+      if (packet.method !== reply || packet.id !== id) return;
+      clear();
+      if (packet.error) reject(Error(packet.error)); else resolve(packet.result!);
+    }
+    peer.on('message', receive); peer.once('disconnect', lost); peer.once('exit', lost).once('carrierChanged', lost);
+    if (!peer.connected) return lost();
+    peer.send({ ...fields, method, id }, error => { if (error) lost(); });
+  });
+}
+
+// Released measurements are part of the verified payload. Absence of an exact
+// tested combination leaves the feature unknown.
+export async function readChildStopMeasurement(root: string, hosts: ReadonlyMap<string, Host>,
+  verify: (build: BuildRef) => Promise<unknown>, directory: string, world: WorldAddress,
+  session: DriverHostSession, runtime: RoundOpenedV2['runtime']) {
+  const host = hosts.get(session.tree.launchId);
+  if (!host?.verified || host.closing || !isDeepStrictEqual(host.tree, session.tree) || !sameWorld(host.seat.role, world)) return;
+  directory = host.versionRoot ?? directory;
+  type Checkpoint = { host?: { driverLaunchId: string }; admission?: { opened?: Omit<RoundOpenedV2, 'header'> } };
+  const saved = await readRecord<Checkpoint>(join(root, 'trees', host.tree.launchId, 'driver.json'));
+  const raw = saved?.admission?.opened;
+  const opened = raw?.kind === 'driver.roundOpenedV2'
+    ? { ...raw, ...(saved?.host && { session: { ...raw.session, driverLaunchId: saved.host.driverLaunchId } }) }
+    : undefined;
+  if (!opened || !isDeepStrictEqual(opened.session, session) || !isDeepStrictEqual(opened.runtime, runtime)) return;
+  const manifest = await readRecord<{ manifest: { build: BuildRef } }>(join(directory, 'build-manifest.json'));
+  const build = manifest?.manifest.build;
+  if (!build || runtime.actualHostBuild !== build.buildId || (await realpath(join(root, versionDirectory(build)))) !== await realpath(directory)) return;
+  await verify(build);
+  type Sample = { runtime: typeof runtime; feature: string; state: string; sourceRef: string };
+  const samples = await readRecord<Sample[]>(join(directory, 'subagent-stop-measurements.json'));
+  return samples?.find(s => isDeepStrictEqual(s.runtime, runtime) && s.feature === 'subagent.independentStop' &&
+    ['supported', 'unsupported'].includes(s.state) && typeof s.sourceRef === 'string' && s.sourceRef.length);
 }

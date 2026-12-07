@@ -27,7 +27,7 @@ it('batches only the same scope and directory, charges its ledgers and collects 
     for (const [scope, id, workspace] of [[global, 'office', office], [business('a'), 'folder', studio],
       [business('a'), 'repository', repo], [business('b'), 'at-office', office]] as const) {
       const { frame, intent, input, round } = f.open(ceo, scope, workspace);
-      expect(frame.inputs.map(mail => mail.messageId)).toEqual([id]);
+      expect(frame.inputs.map(mail => 'messageId' in mail ? mail.messageId : mail.occurrenceId)).toEqual([id]);
       expect(frame.workspace).toEqual(workspace);
       expect(frame.permit.binding).toMatchObject(scope);
       expect(intent.scope).toEqual(scope);
@@ -76,7 +76,7 @@ it('freezes the dispatched business and root through the receiving seat’s open
     for (const [scope, id, where] of [[business('a'), 'repo-offer', repo], [business('b'), 'office-offer', office]] as const) {
       expect(f.offer(scope, id, where)).toMatchObject({ status: 'applied', result: { assignment: { businessId: scope.businessId, workspace: where } } });
       const { frame } = f.open(editor, scope, where);
-      expect(frame.inputs.map(input => input.messageId)).toEqual([id]);
+      expect(frame.inputs.map(input => 'messageId' in input ? input.messageId : input.occurrenceId)).toEqual([id]);
       expect(frame.permit.binding.businessId).toEqual(scope.businessId);
       expect(frame.workspace).toEqual(where);
       f.finish(frame);
@@ -90,7 +90,7 @@ it('dispatches world work in the office and keeps world ownership through open',
     const receipt = f.offer(global, 'world-offer', office);
     expect(receipt).toMatchObject({ status: 'applied', result: { assignment: { ...global, workspace: office } } });
     const { frame } = f.open(editor, global, office);
-    expect(frame.inputs.map(input => input.messageId)).toEqual(['world-offer']);
+    expect(frame.inputs.map(input => 'messageId' in input ? input.messageId : input.occurrenceId)).toEqual(['world-offer']);
     expect(frame.permit.binding).toMatchObject(global);
     expect(frame.permit.binding).not.toHaveProperty('businessId');
     expect(frame.workspace).toEqual(office);

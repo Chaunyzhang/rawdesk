@@ -13,12 +13,11 @@ import { holdsRound } from './round-control.js';
 import { lookupIssuedIntervention } from './intervene.js';
 import { confirmRoundReconnect, confirmTree, consumeOpenPermit, markUnconfirmed } from './dispatch.js';
 import { budgetFor } from './round-config.js';
-import { harnessHandshakeAck, hostCommandVersions, resolveInvalidReport } from './ingest.js';
+import { resolveInvalidReport } from './ingest.js';
 import { authenticated, launchRef, type Launch, type PeerLink, type PeerOpenContext } from './peer-placement.js';
 import { readRegisteredAccount } from '@rawdesk/occupancy/accounts';
 import { grantRef as resourceGrant } from '@rawdesk/privacy/grant';
-import { injectPeerGrants } from './peer-grants.js';
-import { scopedCredentialValue } from './boundary-credentials.js';
+import { injectPeerGrants, scopedCredentialValue } from './peer-grants.js';
 import { replaceProviderHost } from './provider-requests.js';
 import { intentRef, put, reconnectRef, requeueUnsentMail, type MailIntent } from './wake.js';
 
@@ -60,7 +59,7 @@ export function peerRoundAction(tx: WriteTransaction, db: DatabaseSync, peer: Pe
     if (!params.checkpoint.liveRound && attempt && !attempt.terminalSourceId && attempt.state !== 'terminated')
       markUnconfirmed(tx, { attemptId: id, reason: '原宿主未报告进行中的轮次，等待原轮终态' });
     put(tx, ref, { checkpoint: params.checkpoint });
-    return { handshake: harnessHandshakeAck };
+    return {};
   }
   if (method === 'retainedReport') {
     const request = tx.readRow(reconnectRef(id))?.value.request as import('@rawdesk/contracts/tree').TreeChallenge | undefined;
@@ -86,11 +85,6 @@ export function peerRoundAction(tx: WriteTransaction, db: DatabaseSync, peer: Pe
   }
   if (method === 'reconnectReport') {
     if (!resumed || !checkpoint) return invalid();
-    if (params.kind === 'driver.commandCapabilities') {
-      const versions = hostCommandVersions(link, checkpoint, params);
-      put(tx, { domain: 'execution.hostCommands', id: tree.launchId }, { tree, driverLaunchId: checkpoint.driverLaunchId, link, commandVersions: versions });
-      return {};
-    }
     if (!validDriverFrame(params) || (params.kind !== 'driver.controlResponse' && (params.target?.round?.attemptId ?? params.attemptId) !== id)) return invalid();
     return { forward: true as const, link, tree, attemptId: id, report: params };
   }
@@ -120,7 +114,7 @@ export function peerRoundAction(tx: WriteTransaction, db: DatabaseSync, peer: Pe
     return true;
   }
   const beforeInput = method === 'credentials' || method === 'confirm' || method === 'consume' ||
-    (method === 'report' && ['driver.checkpoint','driver.commandCapabilities'].includes(params?.kind));
+    (method === 'report' && params?.kind === 'driver.checkpoint');
   if (beforeInput) {
     const seat = tx.readRow({ domain: 'occupancy.current', id: round.role.roleId })?.value;
     const attemptRef = { domain: 'occupancy.attempt', id };
@@ -140,21 +134,16 @@ export function peerRoundAction(tx: WriteTransaction, db: DatabaseSync, peer: Pe
     if (!getValidator('#/definitions/DriverCheckpoint')(params) || !equal(checked.tree, tree) ||
         checked.challenge !== challenge.challenge || !equal(checked.header, { ...challenge.header, sender: execution, receiver: header.sender }) ||
         (checkpoint && !equal(checkpoint, params))) return invalid();
-    put(tx, ref, { checkpoint: params });
-    return { handshake: harnessHandshakeAck };
-  }
-  if (!checkpoint) return invalid();
-  if (method === 'report' && params?.kind === 'driver.commandCapabilities') {
-    const versions = hostCommandVersions(link, checkpoint, params);
-    if (open.kind === 'driver.openRoundV2' && !versions['driver.openRoundV2']) return invalid();
     const parameterDigest = openRoundDigest(open);
     if (parameterDigest !== launch.parameterDigest) return invalid();
-    replaceProviderHost(tx, id, tree, params.driverLaunchId);
-    put(tx, { domain: 'execution.hostCommands', id: tree.launchId }, { tree, driverLaunchId: params.driverLaunchId, link, commandVersions: versions });
-    const negotiated = { ...open, kind: 'driver.openRoundV2', parameterDigest };
-    return { open: versions['driver.openRoundV2'] ? negotiated : open, issued: { kind: negotiated.kind, parameterDigest,
+    put(tx, ref, { checkpoint: params });
+    replaceProviderHost(tx, id, tree, checked.driverLaunchId);
+    put(tx, { domain: 'execution.hostCommands', id: tree.launchId }, { tree, driverLaunchId: checked.driverLaunchId, link });
+    const issuedOpen = { ...open, kind: 'driver.openRoundV2' as const, parameterDigest };
+    return { open: issuedOpen, issued: { kind: issuedOpen.kind, parameterDigest,
       originalRequestId: header.requestId, tree, permit, workspace: open.workspace, inputs: open.inputs } };
   }
+  if (!checkpoint) return invalid();
   const grantRef = { domain: 'execution.peerGrantDelivery', id };
   if (method === 'credentials') {
     if (params.driverLaunchId !== checkpoint.driverLaunchId || tx.readRow(grantRef)) return invalid();
@@ -199,7 +188,7 @@ export function peerRoundAction(tx: WriteTransaction, db: DatabaseSync, peer: Pe
       const row = tx.readRow(resourceGrant({ businessId, execution, credentialRef }));
       return row?.version === version && row.value.granted === true;
     })) return 'notSent';
-    const result = consumeOpenPermit(tx, budgetFor(undefined, db), permit);
+    const result = consumeOpenPermit(tx, budgetFor(), permit);
     if (result === 'consumed') {
       resolveInvalidReport(tx, id, '执行机原尝试已消费开轮凭证。');
       put(tx, { domain: 'execution.peerReceipt', id }, { state: 'accepted', requestId: header.requestId });

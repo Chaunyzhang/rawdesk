@@ -122,11 +122,6 @@ export async function runRemoteApproval(scenario: string) {
       // The issued decision and binding are intact. The receiving session checks its latest clock before the send claim.
       return { ...result, permission: { ...result.permission, nowMs: result.permission.binding.expiresAtMs } };
     }
-    if (scenario.endsWith(' old host') && value.params?.kind === 'driver.commandCapabilities') {
-      const { remoteApprovalVersion, ...previousReply } = result;
-      expect(remoteApprovalVersion).toBe(1);
-      return previousReply;
-    }
     if (native && value.method === 'report' && value.params.kind === 'driver.approvalPending')
       pending.resolve(JSON.stringify([value.params.target.round.attemptId, 'action', value.params.sourceRef, value.params.toolCallId]));
     if (value.method === 'report' && value.params.kind === 'driver.terminal') ended.resolve();
@@ -239,7 +234,7 @@ export async function runRemoteApproval(scenario: string) {
     const wait = <T>(promise: Promise<T>) => Promise.race([promise, overdue, failed.promise]);
     const id = await wait(pending.promise);
     const launch = launches[0]!;
-    if (!scenario.endsWith(' old host')) expect(home.card(id).approval.state).toBe('pending');
+    expect(home.card(id).approval.state).toBe('pending');
     if (scenario === 'approved') {
       await expect(right.request(owner, 'command', { protocolMajor: 1, commandId: 'bad-shape', method: 'execution.managedTool',
         target: world, params: { method: 'managedTool', launch, params: { method: 'admit' } } })).rejects.toMatchObject({ error: { code: 'INVALID_ARGUMENT' } });
@@ -261,7 +256,7 @@ export async function runRemoteApproval(scenario: string) {
       left.disconnect(executor); right.disconnect(owner); await wait(disconnected.promise);
       expect(await home.send(signedBeforeLoss)).toMatchObject({ status: 'failed' });
     }
-    else if (!scenario.endsWith(' old host')) {
+    else {
       const command = home.decision(id, scenario === 'rejected' ? '这次提交先留在工作区' : undefined);
       expect(await home.send(command)).toMatchObject({ status: 'applied' });
       if (scenario === 'approved') { await home.send(command); await notify(); }
@@ -298,7 +293,6 @@ export async function runRemoteApproval(scenario: string) {
       expect((await home.check(id)).state).toBe('unknown');
       expect(fixture.row('owner-inbox.item', home.card(id).approval.itemId).status).toBe('open');
     }
-    if (scenario.endsWith(' old host')) expect(home.card(id).approval.state).toBe('requestClosed');
     if (scenario === 'expired') expect(home.card(id).approval.state).toBe('expired');
     if (scenario === 'rejected') {
       expect(response.reason).toBe('这次提交先留在工作区');

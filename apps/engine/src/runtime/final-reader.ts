@@ -31,8 +31,6 @@ import { localFailure } from '@rawdesk/device-transport/local';
 import { originalId } from '@rawdesk/memory/originals';
 import { interruptCommandRef } from '@rawdesk/occupancy/interrupt';
 import { readOriginalGraph, workRecordId, type GraphAccess } from '@rawdesk/search-views/original-links';
-import { sessionBoundaryStatus } from '@rawdesk/occupancy/session-handoff';
-import { boundaryRoundVersion } from '../execution/round-boundary.js';
 import {
   worldThreadClient, serveWorldThread, verifyWorld, watermark, type WorldDatabase,
 } from '@rawdesk/sqlite-store/world-db';
@@ -189,8 +187,6 @@ export function serveFinalReader(options: WorldDatabase & { channel?: string }) 
       try {
         return readWorldActivity(db, world, query, {
           connectionGeneration: () => row<{ writerEpoch: number }>('runtime.writer', 'current')?.writerEpoch ?? 1,
-          readVersion: round => boundaryRoundVersion(db, { ...tx, commitSequence: watermark(db), findReceipt: () => undefined }, round),
-          readHandoff: round => sessionBoundaryStatus(tx, round.role),
         });
       } catch (reason) { throw failure(reason, query.request.commandId); }
     }
@@ -263,11 +259,6 @@ export function serveFinalReader(options: WorldDatabase & { channel?: string }) 
               if (typeof id === 'string') append(page, byKey.get('occupancy.attempt', id));
               append(page, byKey.get('occupancy.dispatch', role.roleId));
               const result = occupancyStatus(page, role);
-              const handoff = sessionBoundaryStatus(tx, role);
-              if (handoff && isDeepStrictEqual(handoff.target.round, result.attempt?.binding.round)) {
-                const reader = openRoleActivityRead(db, { world, roleId: role.roleId }, conversationViewer(world, query.caller, query.trustedOwner));
-                result.handoff = { ...handoff, blockers: visibleBlockers(reader, handoff.blockers) };
-              }
               return result;
             }
             return readWorldView(db, tx, query, roundUpdates);

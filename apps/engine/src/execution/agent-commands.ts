@@ -47,7 +47,7 @@ export function worldAgentProfiles(options: Start, db: DatabaseSync, commit: Com
         for (const role of roles.values()) {
           const mail = nextMailSelection(db, tx, role);
           if (!mail) continue;
-          const agent = roleAgent(tx, role, mail.scope, undefined, true);
+          const agent = roleAgent(tx, role, mail.scope, true);
           if (agent.source === 'explicit') placements.set(agent.account.accountRef, { role, scope: mail.scope });
         }
         for (const { id } of accounts.all()) {
@@ -139,7 +139,7 @@ function catalog(root: string, tx: TransactionReader, agents: LocalAgent[], regi
       const sample = scanned?.observation;
       const paired = sample && found && isDeepStrictEqual(found.agent.registration, scanned.registration) &&
         isDeepStrictEqual(found.agent.observation, sample) ? found : undefined;
-      const reading = scanned && discoveryObservation(tx, account, scanned, paired?.subject, paired?.capabilities, paired?.legacyReady);
+      const reading = scanned && discoveryObservation(tx, account, scanned, paired?.subject, paired?.capabilities);
       const suspect = reading?.mismatch || readRegisteredAccount(tx, loginRef)?.suspectedIdentitySourceRef;
       const merged = reading && !suspect ? observeAccountStatus(tx, reading.observed, reading.verified, reading.reportedState,
         reading.verified ? true : undefined) : undefined;

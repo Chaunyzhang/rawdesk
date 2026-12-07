@@ -35,7 +35,7 @@ it.runIf(process.platform === 'darwin')('U13 clears one budget through the nativ
     const source = { deviceId: 'mac', instanceId: 'test' };
     const world = { ...source, worldId: 'studio' };
     const caller = { source, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 };
-    const budget = createBudgetPort(() => undefined);
+    const budget = createBudgetPort();
     const scope = { kind: 'world', scopeId: world.worldId, currency: 'USD' };
     const instance = join(root, source.instanceId);
     mkdirSync(instance);

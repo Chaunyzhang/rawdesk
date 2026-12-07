@@ -9,7 +9,7 @@
     "path": "apps/engine/test/stage-3/task-i17/agents.test.ts",
     "name": "keeps the ledger ID and configuration revision of a handwritten single-login installation when its role selects Claude"
   },
-  "assertion": "已有，直接选 Agent 能取得登录去向并任命，旧绑定兼容。",
+  "assertion": "已有，直接选 Agent 能取得登录去向并任命，重选保留既有账号账本 ID 与配置版本。",
   "proof": {
     "red": "关联末审 R-i17-r2-01、02 在 cbab3fa 复现。原轮上报后登录徽标为 undefined，Windows 同一旧目录变体丢失 original-login。",
     "green": "cbab3fa 加 F04 工作树。apps/engine/test/stage-3/task-3f-04/login.test.ts 中两条 R-i17-r2 用例以相同输入通过，分别核对原登录徽标及旧账本与配置版本。"

@@ -6,21 +6,18 @@ import type { WriteTransaction } from '@rawdesk/command-runtime/ports';
 import type { RoleAddress, WorkspaceRef } from '@rawdesk/contracts/base';
 import type { OpenRound } from '@rawdesk/contracts/driver';
 import { readRegisteredAccount } from '@rawdesk/occupancy/accounts';
-import { handoffInputRef, type Occupant } from '@rawdesk/occupancy/attempt';
+import type { Occupant } from '@rawdesk/occupancy/attempt';
 import { claimHandoffInput } from '@rawdesk/occupancy/handoff';
 import { clearAgentMissing } from '@rawdesk/owner-inbox/system-messages';
 import { grantRef } from '@rawdesk/privacy/grant';
-import { explicitProfile, missingAccountNotice, type LaunchProfile, type LegacyExecutionConfig } from './account-config.js';
+import { explicitProfile, missingAccountNotice, type LaunchProfile } from './account-config.js';
 import { accountProfileSnapshotRef, observeDiscoveredLogin, readOriginalAccountSnapshot } from './account-recovery.js';
-import { currentBoundaryCredentials } from './boundary-credentials.js';
 import { handoffPrompt } from './handoff-material.js';
 import { remoteProfile, type PeerLink } from './peer-placement.js';
 import { appointedInput, roleAgent } from './role-agent.js';
 import { prepareRoleSession, settingsFor, type RoleSelection } from './role-input.js';
 import type { LocalMail, LocalRoundDeps } from './round-admission.js';
-import { boundaryServed } from './round-boundary.js';
 import { budgetFor } from './round-config.js';
-import { restoredRound } from './version-schedule.js';
 import { attemptRef, type MailIntent, type WakeRequest } from './wake.js';
 
 export interface IdleRound {
@@ -31,19 +28,17 @@ export interface IdleRound {
 // Both phases run in the caller's writer transaction. Only an admitted intent freezes the profile and claims a handoff input.
 export function prepareLocalInput({ options, db, idle }: Pick<LocalRoundDeps, 'options' | 'db' | 'idle'>,
   tx: WriteTransaction, role: RoleAddress, { selected, prior, currentId, wait, trigger }: LocalMail,
-  local: LegacyExecutionConfig | undefined, unsent?: MailIntent) {
+  unsent?: MailIntent) {
   const { scope, workspace } = selected;
   const original = unsent && readOriginalAccountSnapshot(tx, unsent.round);
   if (unsent && (!original || original.intent.intentId !== unsent.intentId || !isDeepStrictEqual(unsent.tree, original.intent.tree) ||
       !isDeepStrictEqual(selected.scope, original.scope) || !isDeepStrictEqual(selected.workspace, original.intent.workspace))) return;
   if (original) unsent = original.intent;
-  // Early Stage-1 writers only recorded the local profile ID and version.
-  const frozen = original?.profile ?? (original && local?.accountRef === original.binding.accountRef &&
-    local.accountConfigVersion === original.binding.accountConfigVersion ? local : undefined);
-  const account = !unsent ? roleAgent(tx, role, scope, undefined, true) : undefined;
+  const frozen = original?.profile;
+  const account = !unsent ? roleAgent(tx, role, scope, true) : undefined;
   const localBinding = account?.source === 'explicit' && isDeepStrictEqual(account.execution, options.instance);
   const configured = localBinding
-    ? explicitProfile(options.endpoint.instanceRoot, account.account, account.binding.selection, local) : undefined;
+    ? explicitProfile(options.endpoint.instanceRoot, account.account, account.binding.selection) : undefined;
   const profile: LaunchProfile | undefined = unsent ? frozen : configured;
   if (!profile) {
     if (account?.source === 'missing' || account?.source === 'unavailable' || localBinding) {
@@ -68,22 +63,15 @@ export function prepareLocalInput({ options, db, idle }: Pick<LocalRoundDeps, 'o
         tx.readRow({ domain: 'occupancy.accountStatus', id: profile.account.accountRef })?.value.ordinaryUsageAllowed !== false)) return;
   }
   const currentSession = tx.readRow({ domain: 'occupancy.current', id: role.roleId })?.value.sessionId;
-  const restored = typeof currentSession === 'string' ? restoredRound(tx, role.roleId, currentSession) : undefined;
-  const config = !unsent && restored && restored.runtime.accountRef === profile.accountRef && restored.runtime.accountConfigVersion === profile.accountConfigVersion
-    ? { ...profile, driverVersion: restored.version.driverVersion } : profile;
+  const config = profile;
   const model = account?.source === 'explicit' ? account.binding.selection.model ?? config.model : config.model;
   const appointed = config.account || account?.provenance === 'inherited' || unsent?.launchProfile;
   const input = unsent?.roleInput ?? appointedInput(settingsFor(tx, role, selected), account);
-  const pendingTree = restored && !boundaryServed(db, restored.handoffId) ? restored.session.tree : undefined;
-  const immutableSeat = tx.readRow({ domain: 'occupancy.current', id: role.roleId })?.value;
-  const sameBoundary = !!pendingTree && !!immutableSeat && immutableSeat.model === model &&
-    immutableSeat.accountRef === config.accountRef && immutableSeat.accountConfigVersion === config.accountConfigVersion &&
-    immutableSeat.businessId === scope.businessId && isDeepStrictEqual(immutableSeat.execution, options.instance);
   const holder = unsent ? unsent.round : prepareRoleSession(db, tx, role, input, {
     execution: options.instance, accountRef: config.accountRef, accountConfigVersion: config.accountConfigVersion,
     accountWindowIds: config.windows.map(window => window.windowId), model,
     driverVersion: config.driverVersion, grantVersion: 0, ruleVersion: 0,
-  }, { hotReload: sameBoundary, ...(appointed && !config.officialDefaultModel && { selectedModel: model }) });
+  }, { hotReload: false, ...(appointed && !config.officialDefaultModel && { selectedModel: model }) });
   if (!holder) return;
   const round = unsent?.round ?? { role, attemptId: randomUUID(), roundId: randomUUID(),
     sessionId: holder.sessionId, occupancyGeneration: holder.occupancyGeneration };
@@ -101,24 +89,15 @@ export function prepareLocalInput({ options, db, idle }: Pick<LocalRoundDeps, 'o
   const previous = idle.get(role.roleId);
   const priorIntent = typeof currentId === 'string' ? tx.readRow({ domain: 'execution.mailIntent', id: currentId })?.value as MailIntent | undefined : undefined;
   const sameSession = priorIntent?.round.sessionId === round.sessionId;
-  // A prewarmed process already inherited its OS environment. Retire it before
-  // sending any new input when the live grant, scope or frozen role prompt changed.
-  const originalInput = pendingTree ? (tx.readRow({ domain: 'execution.mailIntent', id: restored!.originalAttempt })?.value as MailIntent)?.roleInput : undefined;
-  const settingsChanged = originalInput && (originalInput.settingsVersion !== input.settingsVersion || originalInput.prompt !== input.prompt);
-  const carry = pendingTree && restored?.carry && tx.readRow(handoffInputRef(restored.handoffId))?.value.input;
-  const replacePrepared = !!pendingTree && sameBoundary && round.sessionId === currentSession && ((settingsChanged && !carry) ||
-    !currentBoundaryCredentials(tx, pendingTree.launchId, businessId, options.instance, credentials));
-  const selectedTree = sameBoundary && round.sessionId === currentSession && !replacePrepared ? pendingTree : undefined;
-  const resume = replacePrepared && carry ? undefined : unsent?.resume ?? (replacePrepared ? { vendorSessionId: restored!.vendorSessionId, generation: restored!.generation + 1 } : undefined) ?? (sameSession && wait?.disposition === 'released' ? wait.resume as MailIntent['resume'] :
+  const resume = unsent?.resume ?? (sameSession && wait?.disposition === 'released' ? wait.resume as MailIntent['resume'] :
     sameSession && typeof currentId === 'string' && tx.readRow(attemptRef(currentId))?.value.state === 'released' ? priorIntent?.resume : undefined);
-  const reuse = !replacePrepared && !resume && previous?.configuration === configuration ? previous : undefined;
+  const reuse = !resume && previous?.configuration === configuration ? previous : undefined;
   if (trigger && reuse) {
     const peer = tx.readRow({ domain: 'execution.hostCommands', id: reuse.tree.launchId })?.value;
-    const versions = peer?.commandVersions as Record<string, number> | undefined;
-    if (!isDeepStrictEqual(peer?.tree, reuse.tree) || (versions?.['driver.openRoundV2'] ?? 0) < 1) return;
+    if (!isDeepStrictEqual(peer?.tree, reuse.tree)) return;
   }
   const request: WakeRequest = {
-    round, ...(replacePrepared && (!unsent || !isDeepStrictEqual(unsent.tree, pendingTree)) && { replacesPrepared: pendingTree }), ...(resume && { resume }), ...(trigger && { occurrence: trigger }), tree: unsent?.tree ?? selectedTree ?? reuse?.tree ?? { treeId: randomUUID(), launchId: randomUUID(), treeGeneration: 1 },
+    round, ...(resume && { resume }), ...(trigger && { occurrence: trigger }), tree: unsent?.tree ?? reuse?.tree ?? { treeId: randomUUID(), launchId: randomUUID(), treeGeneration: 1 },
     workspace, roleInput: input, ...(appointed && { launchProfile: config }), credentialRefs: Object.keys(credentials), estimate: {
       intentId: unsent?.intentId ?? randomUUID(), currency: config.currency,
       estimatedMicros: config.estimatedMicros, ...(config.estimatedCredits && { estimatedCredits: config.estimatedCredits }), windows: config.windows, basis: {
@@ -127,7 +106,7 @@ export function prepareLocalInput({ options, db, idle }: Pick<LocalRoundDeps, 'o
       },
     },
   };
-  const budget = budgetFor(config, db);
+  const budget = budgetFor();
   const finish = (intent: MailIntent) => {
     const ref = accountProfileSnapshotRef(config);
     if (!tx.readRow(ref)) tx.apply({ rows: [{ ref, expectedVersion: 0, next: { version: 1,
@@ -135,10 +114,9 @@ export function prepareLocalInput({ options, db, idle }: Pick<LocalRoundDeps, 'o
     const first = claimHandoffInput(tx, round)?.input;
     const systemPrompt = reuse?.systemPrompt ?? (first ? handoffPrompt(first) : input.prompt);
     const recoveryTree = unsent?.resume && tx.readRow({ domain: 'execution.accountRecovery', id: round.attemptId })?.value.tree as OpenRound['tree'] | undefined;
-    const retiringTree = pendingTree && !isDeepStrictEqual(pendingTree, intent.tree)
-      ? { tree: pendingTree, occupancyGeneration: round.occupancyGeneration } : previous ?? (recoveryTree && !isDeepStrictEqual(recoveryTree, intent.tree)
+    const retiringTree = previous ?? (recoveryTree && !isDeepStrictEqual(recoveryTree, intent.tree)
       ? { tree: recoveryTree, occupancyGeneration: round.occupancyGeneration } : undefined);
-    return { intent, scope, request, credentials, configuration, reuse, boundaryTree: selectedTree, previous: retiringTree, systemPrompt,
+    return { intent, scope, request, credentials, configuration, reuse, previous: retiringTree, systemPrompt,
       config: { ...config, model: boundModel }, budget };
   };
   return { request, budget, accountRef: config.accountRef, finish };
@@ -150,7 +128,7 @@ export function preparePeerInput(db: DatabaseSync, tx: WriteTransaction, role: R
   if (unsent && (!original?.account || original.intent.intentId !== unsent.intentId || !isDeepStrictEqual(unsent.tree, original.intent.tree) ||
       !isDeepStrictEqual(selected.scope, original.scope) || !isDeepStrictEqual(selected.workspace, original.intent.workspace))) return;
   if (original) unsent = original.intent;
-  const appointed = !unsent ? roleAgent(tx, role, selected.scope, undefined, true) : undefined;
+  const appointed = !unsent ? roleAgent(tx, role, selected.scope, true) : undefined;
   if (appointed && appointed.source !== 'missing' && appointed.source !== 'explicit') return;
   const account = original?.account ?? readRegisteredAccount(tx, seat.accountRef)?.account;
   const selection = appointed?.selection ?? { accountRef: seat.accountRef, model: seat.model };

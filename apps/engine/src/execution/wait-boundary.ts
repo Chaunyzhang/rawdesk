@@ -1,18 +1,61 @@
 import { isDeepStrictEqual as equal } from 'node:util';
 import type { DatabaseSync } from 'node:sqlite';
 import type { TransactionReader, WriteTransaction } from '@rawdesk/command-runtime/ports';
-import type { HostSession, RoundRef, VendorRoundRef } from '@rawdesk/contracts/driver';
+import type { HostSession, LiveResource, RoundRef, VendorRoundRef } from '@rawdesk/contracts/driver';
+import type { MessageDelivery } from '@rawdesk/contracts/intervention';
 import { revokeSessionTokens } from '@rawdesk/command-runtime/session-caller';
 import { interrupt } from '@rawdesk/occupancy/interrupt';
-import { sessionBoundaryBlockers } from './round-boundary.js';
 import type { Commit } from '../runtime/writer-commands.js';
-import { releaseExitedResources } from './subagent-reports.js';
-import { attemptRef, currentWaitRelease, pendingWaitRelease, put } from './wake.js';
+import { abandonedRequest } from './provider-requests.js';
+import { releaseExitedResources, sessionResources } from './subagent-reports.js';
+import { attemptRef, currentWaitRelease, deliveryRef, inputRef, intentRef, pendingWaitRelease, put, type MailIntent } from './wake.js';
+
+function liveBoundaryBlockers(db: DatabaseSync, tx: TransactionReader, target: VendorRoundRef): LiveResource[] {
+  const { sessionId } = target.round;
+  const resources = sessionResources(db, sessionId);
+  function vendor(round: RoundRef): VendorRoundRef {
+    const observed = tx.readRow({ domain: 'execution.vendorRound', id: round.attemptId })?.value as VendorRoundRef | undefined;
+    return observed ?? { round, vendorSessionId: target.vendorSessionId, vendorConnectionGeneration: target.vendorConnectionGeneration };
+  }
+  function abandonedRound(round: RoundRef) {
+    const intent = tx.readRow(intentRef(round.attemptId))?.value as MailIntent | undefined;
+    return intent && abandonedRequest(tx, round, intent.intentId);
+  }
+  const inputs = db.prepare(`SELECT value_json FROM current_rows WHERE domain='conversations.roundDelivery'
+    AND value_json ->> '$.round.sessionId'=? AND value_json ->> '$.state' IN ('dispatching','vendorAccepted','needsReconciliation')`);
+  for (const row of inputs.iterate(sessionId)) {
+    const m = JSON.parse(String(row.value_json)) as MessageDelivery;
+    const round = m.round!;
+    const binding = tx.readRow(inputRef(deliveryRef(m.message.messageId, round.role.roleId)))?.value;
+    const intent = tx.readRow(intentRef(round.attemptId))?.value as MailIntent | undefined;
+    const prompt = binding?.attemptId === round.attemptId ? binding.promptId : undefined;
+    const initial = !prompt && intent?.messageIds.includes(m.message.messageId);
+    const request = initial ? tx.readRow({ domain: 'execution.openInput', id: round.attemptId })?.value.vendorRequestId : prompt;
+    if (abandonedRound(round) || (typeof request === 'string' && abandonedRequest(tx, round, request))) continue;
+    resources.push({ target: vendor(round), kind: 'queuedInput', state: 'unconfirmed',
+      requestId: m.message.messageId, sourceRef: m.evidenceRef ?? m.commandId });
+  }
+  const approvals = db.prepare(`SELECT a.id, a.value_json -> '$.binding.originalAction.round' AS round,
+    COALESCE(a.value_json ->> '$.binding.request.vendorRequestId', a.value_json ->> '$.binding.request.requestId') AS request,
+    a.value_json ->> '$.binding.originalAction.originalRef' AS source, p.value_json ->> '$.consumptionId' AS used
+    FROM current_rows a JOIN current_rows p ON p.domain='approvals.approval' AND p.value_json ->> '$.actionId'=a.id
+    LEFT JOIN current_rows r ON r.domain='approvals.result' AND r.id=a.id
+    WHERE a.domain='approvals.action' AND a.value_json ->> '$.binding.originalAction.round.sessionId'=?
+    AND (p.value_json ->> '$.state' IN ('pending','approved') OR p.value_json ->> '$.consumptionId' IS NOT NULL)
+    AND COALESCE(r.value_json ->> '$.state','unknown')='unknown'`);
+  for (const action of approvals.iterate(sessionId)) {
+    const round = JSON.parse(String(action.round)) as RoundRef;
+    if (abandonedRound(round) || abandonedRequest(tx, round, String(action.request), String(action.id))) continue;
+    resources.push({ target: vendor(round), kind: action.used ? 'unknownWrite' : 'approval',
+      state: action.used ? 'unconfirmed' : 'live', requestId: String(action.id), sourceRef: String(action.source) });
+  }
+  return resources;
+}
 
 export function safeWakeBoundary(db: DatabaseSync, tx: TransactionReader, round: RoundRef) {
   const attempt = tx.readRow(attemptRef(round.attemptId))?.value;
   const vendor = tx.readRow({ domain: 'execution.vendorRound', id: round.attemptId })?.value as VendorRoundRef | undefined;
-  return !!attempt?.terminalSourceId && !!vendor && equal(vendor.round, round) && !sessionBoundaryBlockers(db, tx, vendor).length;
+  return !!attempt?.terminalSourceId && !!vendor && equal(vendor.round, round) && !liveBoundaryBlockers(db, tx, vendor).length;
 }
 
 // Registration returns immediately. The ordinary cancel path waits for the original
@@ -48,7 +91,6 @@ export async function releaseWaitRounds(db: DatabaseSync, commit: Commit, ports:
     const id = String(row.id), ref = { domain: 'wakeups.finishRound', id };
     const original = commit('wakeups.waitBoundary', tx => {
       const target = tx.readRow({ domain: 'execution.vendorRound', id })?.value as VendorRoundRef | undefined;
-      if (target && tx.readRow({ domain: 'occupancy.placement', id: target.round.role.roleId })?.value.sessionBoundaryId) return;
       const session = tx.readRow({ domain: 'execution.hostSession', id })?.value as HostSession | undefined;
       if (target && safeWakeBoundary(db, tx, target.round)) {
         // An old driver can finish a wait but supplies no recoverable native handle.

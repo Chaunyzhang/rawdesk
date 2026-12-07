@@ -38,7 +38,7 @@ const service = () => { throw new Error('No external service expected'); };
 
 export function fixture(db = openWorldDatabase({ path: ':memory:', world })) {
   const writer = worldTransactions(db, world);
-  const budget = createBudgetPort(() => undefined);
+  const budget = createBudgetPort();
   function write<T>(fn: (tx: WriteTransaction) => T): T {
     let value!: T;
     const commandId = randomUUID();
@@ -78,12 +78,12 @@ export function fixture(db = openWorldDatabase({ path: ':memory:', world })) {
     for (const businessId of ['a', 'b']) put(tx, grantRef({ businessId, execution: host, credentialRef: 'ref' }),
       { businessId, execution: host, credentialRef: 'ref', granted: true, decisionId: 'grant/' + businessId });
   });
-  function open(role: RoleAddress, scope: ExecutionScope, workspace: WorkspaceRef, hotReload = true) {
+  function open(role: RoleAddress, scope: ExecutionScope, workspace: WorkspaceRef, hotReload = true, openAccount = account) {
     return write(tx => {
       const selection = nextMailSelection(db, tx, role);
       expect(selection).toEqual({ scope, workspace });
       const input = settingsFor(tx, role, selection!);
-      const session = prepareRoleSession(db, tx, role, input, account, { hotReload })!;
+      const session = prepareRoleSession(db, tx, role, input, openAccount, { hotReload })!;
       const round: RoundRef = { role, sessionId: session.sessionId, occupancyGeneration: session.occupancyGeneration,
         attemptId: randomUUID(), roundId: randomUUID() };
       const tree = { launchId: round.sessionId, treeId: round.sessionId, treeGeneration: 1 };
@@ -96,7 +96,7 @@ export function fixture(db = openWorldDatabase({ path: ':memory:', world })) {
       return { input, intent, frame, round, session };
     });
   }
-  function accept(frame: OpenRound<'wire'>) {
+  function accept(frame: NonNullable<ReturnType<typeof takeOpen>> | OpenRound<'wire'>, opened = true) {
     const { header, tree, workspace, permit: { binding } } = frame;
     const { round } = binding;
     const link = { local: host, peer: host, ...header };
@@ -106,17 +106,22 @@ export function fixture(db = openWorldDatabase({ path: ':memory:', world })) {
         bootId: 'boot', executableDigest: 'a'.repeat(64), fileDescriptorLimit: 1024, unconfirmedBytes: 0, positions: [],
         agent: { pid: 22, parentPid: 21, processGroupId: 21, startedAtUnixMicros: 2 },
         proxy: { pid: 21, parentPid: 1, processGroupId: 21, startedAtUnixMicros: 1 } });
-      ingestInterventionReport(db, tx, budget, link, tree, { kind: 'driver.roundOpened', header, tree, target,
-        workspaceIdentity: { workspace, volumeId: 'volume', fileId: workspace.relativePath }, actualModel: binding.model,
-        actualSettingsVersion: binding.settingsVersion, actualAccountConfigVersion: binding.accountConfigVersion,
-        actualDriverVersion: binding.driverVersion, actualAccountRef: binding.accountRef });
-      ingestInterventionReport(db, tx, budget, link, tree, { kind: 'driver.consumed',
+      if (opened) ingestInterventionReport(db, tx, budget, link, tree, { kind: 'driver.roundOpenedV2',
+        header: { ...header, requestId: 'open/' + round.attemptId }, target, openRequestId: header.requestId,
+        sourceRef: 'open/' + round.attemptId, workspaceIdentity: { workspace, volumeId: 'volume', fileId: workspace.relativePath },
+        session: { tree, driverLaunchId: 'host-1', vendorInstanceId: 'vendor-1' },
+        runtime: { execution: host, driverId: 'claude', platform: process.platform, authMode: 'subscription',
+          accountRef: binding.accountRef, accountConfigVersion: binding.accountConfigVersion,
+          actualDriverVersion: binding.driverVersion, configurationDigest: 'cfg' },
+        actualModel: binding.model });
+      const messageIds = frame.inputs.flatMap(i => 'messageId' in i ? [i.messageId] : []);
+      if (messageIds.length) ingestInterventionReport(db, tx, budget, link, tree, { kind: 'driver.consumed',
         header: { ...header, requestId: 'echo/' + round.attemptId }, target,
-        messageIds: [frame.inputs[0].messageId, ...frame.inputs.slice(1).map(i => i.messageId)],
+        messageIds: messageIds as [string, ...string[]],
         vendorRequestId: 'input/' + round.attemptId, evidenceRef: 'echo/' + round.attemptId });
     });
   }
-  function finish(frame: OpenRound<'wire'>) {
+  function finish(frame: NonNullable<ReturnType<typeof takeOpen>> | OpenRound<'wire'>) {
     write(tx => {
       const { round } = frame.permit.binding;
       tx.apply(settleRound(tx, budget, frame.permit.consumptionId, { header: frame.header, kind: 'driver.terminal',

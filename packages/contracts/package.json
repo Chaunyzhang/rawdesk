@@ -14,10 +14,6 @@
     }
   },
   "exports": {
-    "./session-resume": {
-      "types": "./target/src/session-resume.d.ts",
-      "default": "./target/src/session-resume.js"
-    },
     "./validation": {
       "types": "./target/src/validation.d.ts",
       "default": "./target/src/validation.js"

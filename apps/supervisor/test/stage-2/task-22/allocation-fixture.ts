@@ -1,4 +1,4 @@
-import { copyFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { RegisteredAccount } from '@rawdesk/contracts/harness';
@@ -23,6 +23,10 @@ export async function fixture(run: (root: string, a: LocalInventory, b: LocalInv
     // The inventory lock runs the installed tree proxy from the version root.
     await mkdir(join(root, 'bin'));
     await copyFile(nativeProgram(), nativeProgram(root));
+    await writeFile(
+      join(root, 'bin/driver-host.js'),
+      `import(${JSON.stringify(new URL('../../../../../apps/driver-host/target/src/main.js', import.meta.url).href)});\n`,
+    );
     await run(root, local('a'), local('b'), processes);
   } finally { await rm(root, { recursive: true, force: true }); }
 }

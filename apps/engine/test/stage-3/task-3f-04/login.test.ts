@@ -133,7 +133,7 @@ it('captures only the original registration, tree and connection generation and 
   const binding = live.frame.permit.binding;
   f.write(tx => put(tx, accountProfileSnapshotRef(binding), { contents: JSON.stringify({ account,
     accountRef: live.accountRef, accountConfigVersion: binding.accountConfigVersion, configDir: root }) }));
-  const budget = createBudgetPort(() => undefined);
+  const budget = createBudgetPort();
   const sample = { ...live.official(100), authenticated: true, ordinaryUsageAllowed: false,
     credits: { currency: 'CREDIT', balanceMicros: 80, basis: { kind: 'reported' as const, observedAtMs: 99, sourceRef: 'credits' } } };
   const read = () => f.write(tx => tx.readRow(accountStatusRef(live.accountRef))?.value);
@@ -192,7 +192,7 @@ it.each([
 
 it('R1-balance clears absent credits on a newer full limits read and ignores stale balance replay', () => {
   const { f } = setup(), live = seat(f, editor, business('a'), repo);
-  const budget = createBudgetPort(() => undefined);
+  const budget = createBudgetPort();
   const credits = { currency: 'CREDIT', balanceMicros: 70, basis: { kind: 'reported' as const, observedAtMs: 100, sourceRef: 'credits' } };
   const apply = (time: number, allowed: boolean, reported?: typeof credits) => f.write(tx =>
     applyAccountBalance(tx, live.accountRef, { state: { ...live.official(time).state, state: allowed ? 'available' : 'exhausted',

@@ -380,17 +380,6 @@ export type VendorReplyKind = "driver.vendorReply";
 
 export type Outcome = "acknowledged" | "rejected" | "cancelled" | "timedOut" | "disconnected";
 
-/**
- * The registered engine advertises the report kinds and field versions it accepts in the
- * reply to the authenticated checkpoint.
- */
-export type DriverHandshakeACK = {
-    kind:           DriverHandshakeACKKind;
-    reportVersions: { [key: string]: number };
-}
-
-export type DriverHandshakeACKKind = "driver.handshakeAck";
-
 export type ToolProgress = {
     header:  FrameHeader;
     kind:    ToolProgressKind;
@@ -642,15 +631,10 @@ export type OpenRoundV2Kind = "driver.openRoundV2";
  * Absence of a vendor round ID preserves the original RawDesk attempt.
  */
 export type RoundOpenedV2 = {
-    actualModel?:  string;
-    header:        FrameHeader;
-    kind:          RoundOpenedV2Kind;
-    openRequestId: string;
-    /**
-     * Sent only for driver.roundOpenedV2 report version 2 or later. runtime.configurationDigest
-     * always retains its original byte contract.
-     */
-    resumeEvidence?:   ResumeEvidence;
+    actualModel?:      string;
+    header:            FrameHeader;
+    kind:              RoundOpenedV2Kind;
+    openRequestId:     string;
     runtime:           RuntimeIdentity;
     session:           HostSession;
     settings?:         SettingsEvidence;
@@ -660,21 +644,6 @@ export type RoundOpenedV2 = {
 }
 
 export type RoundOpenedV2Kind = "driver.roundOpenedV2";
-
-/**
- * Version 1 binds observed execution settings and effective tool/approval policy. The
- * driver records the original evidence under sourceRef. Display and transport flags are
- * outside both digests.
- *
- * Sent only for driver.roundOpenedV2 report version 2 or later. runtime.configurationDigest
- * always retains its original byte contract.
- */
-export type ResumeEvidence = {
-    authorizationDigest: string;
-    executionDigest:     string;
-    sourceRef:           string;
-    version:             number;
-}
 
 /**
  * The registered driver and effective configuration select an evidence combination. Only
@@ -870,20 +839,6 @@ export type LiveResourceKind = "tool" | "subagent" | "approval" | "queuedInput" 
 export type LiveResourceState = "live" | "unconfirmed";
 
 export type HandoffStatusState = "active" | "released" | "pendingRecovery" | "blocked";
-
-/**
- * Sent on the authenticated link after the engine advertises this report kind in its
- * handshake ACK. An older peer receives its original checkpoint and mail protocol.
- */
-export type CommandCapabilities = {
-    commandVersions: { [key: string]: number };
-    driverLaunchId:  string;
-    header:          FrameHeader;
-    kind:            CommandCapabilitiesKind;
-    tree:            TreeRef;
-}
-
-export type CommandCapabilitiesKind = "driver.commandCapabilities";
 
 /**
  * An ordinary request for answers from the live vendor session. Secret fields expose their

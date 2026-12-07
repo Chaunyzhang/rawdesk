@@ -50,7 +50,7 @@ const positions: ProxyWatermark['positions'] = [
   { stream: 'rawOutput', consumer: 'engine', contiguousThrough: 8, gaps: [{ first: 9, last: 9 }] },
   { stream: 'mcpRequest', consumer: 'engine', contiguousThrough: 2, gaps: [] },
 ];
-const budget = createBudgetPort(() => undefined);
+const budget = createBudgetPort();
 const estimate = { currency: 'USD', estimatedMicros: 1, windows: [],
   basis: { kind: 'estimated' as const, observedAtMs: 1, sourceRef: 'estimate' } };
 const header = { protocolMajor: 1, target: world };
@@ -347,11 +347,11 @@ it.each(rollbackCuts)('keeps original requests across same-build restart and ret
     const ack = ingest(rich);
     assert.equal(ack.header.requestId, tool.header.requestId);
     assert.deepEqual(ingest(rich), ack);
-    assert.deepEqual(ingest(tool), ack);
+    assert.throws(() => ingest(tool), /Conflicting replayed report/);
     const receipt = candidate.db.prepare("SELECT value_json FROM current_rows WHERE domain='execution.report' AND id=?")
       .get(JSON.stringify([tool.target.round.attemptId, tool.header.requestId]));
-    const { header: _transport, ...oldFact } = tool;
-    assert.deepEqual(JSON.parse(String(receipt!.value_json)).fact, oldFact);
+    const { header: _transport, ...richFact } = rich;
+    assert.deepEqual(JSON.parse(String(receipt!.value_json)).fact, richFact);
     assert.throws(() => ingest({ ...rich, activity: { ...rich.activity!, toolName: 'Write' } }), /Conflicting replayed report/);
     finishCallback(candidate.transactions, work);
     const letter = { ...header, method: 'conversation.send', commandId: 'in-flight-letter', params: {

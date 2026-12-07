@@ -123,7 +123,7 @@ it('acknowledges a late report on the confirmed reconnect without opening a form
     expect(call('reconnectCheckpoint', {
       identity: { ...original, ...common, activeRound: round },
       checkpoint: { ...common, kind: 'driver.checkpoint', driverLaunchId: 'fixture-driver', tree, positions: [] },
-    })).toMatchObject({ handshake: { kind: 'driver.handshakeAck' } });
+    })).toEqual({});
     f.write(tx => put(tx, { domain: 'devices.observation', id: JSON.stringify([execution.deviceId, execution.instanceId]) },
       { state: 'offline', connectionGeneration: 2, trustVersion: 1 }));
     expect(execute(f.writer, { method: 'actions.reconcile', target: editor, protocolMajor: 1, commandId: 'abandon',

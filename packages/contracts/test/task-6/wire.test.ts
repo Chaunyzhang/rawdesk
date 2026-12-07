@@ -9,6 +9,7 @@ import { getValidator as driverValidator } from '@rawdesk/contracts/driver/valid
 import { getValidator as treeValidator } from '@rawdesk/contracts/tree/validate';
 import { getValidator as roundValidator } from '@rawdesk/contracts/round/validate';
 import { getValidator as ownerValidator } from '@rawdesk/contracts/owner/validate';
+import { openRoundDigest, type InputBatch } from '@rawdesk/contracts/harness';
 import { operations as roundOps } from '@rawdesk/contracts/round/operations';
 import { operations as ownerOps } from '@rawdesk/contracts/owner/operations';
 
@@ -61,10 +62,10 @@ it('exchanges addressed tree and driver frames with a Rust peer and preserves or
     positions: [{ stream: 'rawOutput', consumer: 'archive', contiguousThrough: 4, gaps: [{ first: 5, last: 5 }] }],
   });
 
-  const open: Driver.OpenRound = {
-    kind: 'driver.openRound', header: { ...header, requestId: 'open-43' }, tree, workspace,
+  const baseOpen = {
+    header: { ...header, requestId: 'open-43' }, tree, workspace,
     inputs: [{ messageId: 'msg-41', conversationId: 'conversation-41', sender: { ...world, kind: 'owner', subjectId: 'owner' },
-      recipients: [round.role], workspace, body: '本轮读取这份材料。' }],
+      recipients: [round.role], workspace, body: '本轮读取这份材料。' }] as InputBatch,
     permit: {
       permitId: 'permit-149', intentId: 'intent-131', reservationId: 'reservation-107', consumptionId: 'consume-137',
       binding: {
@@ -74,8 +75,13 @@ it('exchanges addressed tree and driver frames with a Rust peer and preserves or
       },
     },
   };
-  const opened = exchange<Driver.RoundOpened>(open, driverValidator, 'RoundOpened');
-  expect(opened).toMatchObject({ target, tree, workspaceIdentity: { workspace, volumeId: 'volume-92', fileId: '18446744073709551614' } });
+  const open: Driver.OpenRoundV2<'wire'> = {
+    kind: 'driver.openRoundV2',
+    ...baseOpen,
+    parameterDigest: openRoundDigest(baseOpen),
+  };
+  const opened = exchange<Driver.RoundOpenedV2>(open, driverValidator, 'RoundOpenedV2');
+  expect(opened).toMatchObject({ target, session: { tree }, workspaceIdentity: { workspace, volumeId: 'volume-92', fileId: '18446744073709551614' } });
   expect(driverValidator()({ ...open, cwd: '/private/test' })).toBe(false);
   expect(driverValidator()({ ...open, workspace: { ...workspace, relativePath: '/private/test' } })).toBe(false);
 

@@ -97,7 +97,7 @@ it('freezes each post’s recipients and reads an unmentioned group post once on
   expect(f.post(business('a'), 'wake', studio, editor).status).toBe('received');
   const first = f.open(editor, business('a'), studio);
   expect(first.intent).toMatchObject({ conversationId: 'desk/editor', causeId: 'wake', messageIds: ['while-member', 'wake'] });
-  expect(first.frame.inputs.map(input => ({ id: input.messageId, conversation: input.conversationId }))).toEqual([
+  expect(first.frame.inputs.map(input => 'messageId' in input ? { id: input.messageId, conversation: input.conversationId } : null)).toEqual([
     { id: 'while-member', conversation: phase }, { id: 'wake', conversation: 'desk/editor' },
   ]);
   f.accept(first.frame);

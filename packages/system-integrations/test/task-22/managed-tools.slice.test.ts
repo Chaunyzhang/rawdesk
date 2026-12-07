@@ -312,10 +312,10 @@ macTest('returns the claim conflict through MCP and CLI, and bounds both MCP rou
   await proveReadEntries({ dir, world, role, round, owner, db, writer });
 });
 
-macTest.each([false, true])('keeps the PreToolUse callback bound across MCP base supplementation (legacy observation %s)', async legacy => {
+macTest('keeps the PreToolUse callback bound across MCP base supplementation', async () => {
   const { proveVendorReport } = await import(new URL('vendor-report.mjs', import.meta.url).href);
   await proveVendorReport({ db, dir, writer, world, role, owner, worker, round, original, tools, invocation, env, base,
-    approve: (card: Parameters<typeof approve>[0], current: LookupManagedAction) => { lookup = current; approve(card); } }, legacy);
+    approve: (card: Parameters<typeof approve>[0], current: LookupManagedAction) => { lookup = current; approve(card); } });
   expect(rows('approvals.decision')).toHaveLength(1);
   expect(rows('approvals.consumption')).toHaveLength(0);
   expect(puts()).toHaveLength(0);

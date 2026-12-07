@@ -47,7 +47,7 @@ function fixture() {
     db.close();
     rmSync(directory, { recursive: true });
   });
-  const budget = createBudgetPort(() => undefined);
+  const budget = createBudgetPort();
   function write<T>(run: (tx: WriteTransaction) => T): T {
     let result: T;
     writer.commit({ method: 'execution.test', commandId: 'internal', protocolMajor: 1, target: world, params: {} }, owner, tx => {
@@ -94,7 +94,7 @@ function fixture() {
         proxy: { pid: 21, parentPid: 1, processGroupId: 21, startedAtUnixMicros: 1 } });
       ingestInterventionReport(db, tx, budget, link, tree, {
         kind: 'driver.consumed', header: header('consumed'), target: vendorTarget(round),
-        messageIds: [frame.inputs[0].messageId, ...frame.inputs.slice(1).map(input => input.messageId)],
+        messageIds: frame.inputs.flatMap(input => 'messageId' in input ? [input.messageId] : []) as [string, ...string[]],
         vendorRequestId: 'open/' + round.attemptId, evidenceRef: 'echo' });
     });
   }

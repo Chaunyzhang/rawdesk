@@ -26,8 +26,8 @@ it('rejects a failed launch before claiming the permit or recording possiblySent
       if (method === 'launch') throw Error('Executable unavailable');
       if (method === 'credentials') return {} as T;
       if ((params as { kind?: string })?.kind === 'driver.checkpoint')
-        return { handshake: { kind: 'driver.handshakeAck', reportVersions: { 'driver.commandCapabilities': 1 } } } as T;
-      return { open: negotiated, issued: { ...negotiated, originalRequestId: open.header.requestId } } as T;
+        return { open: negotiated, issued: { ...negotiated, originalRequestId: open.header.requestId } } as T;
+      return {} as T;
     }, reason => { throw reason; });
     await expect(session.open(boot)).rejects.toThrow('Executable unavailable');
     expect(calls).toContain('launch');

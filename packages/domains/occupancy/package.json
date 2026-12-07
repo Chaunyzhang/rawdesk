@@ -43,10 +43,6 @@
     "./live-resources": {
       "types": "./target/src/live-resources.d.ts",
       "default": "./target/src/live-resources.js"
-    },
-    "./session-handoff": {
-      "types": "./target/src/session-handoff.d.ts",
-      "default": "./target/src/session-handoff.js"
     }
   },
   "dependencies": {

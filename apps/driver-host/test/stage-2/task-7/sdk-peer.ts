@@ -13,7 +13,7 @@ import { readProcessSnapshot } from '@rawdesk/process-platform/darwin/process-id
 import { CheckpointFile } from '../../../src/checkpoint.js';
 import type { EngineConnection } from '../../../src/engine-link.js';
 import { openAttachedPipe } from '../../../src/reattach.js';
-import { HostedSession, type MailOpen } from '../../../src/session.js';
+import { HostedSession } from '../../../src/session.js';
 import { HostedSessions, claudeProtocol, type SessionEndpoint } from '../../../src/sessions.js';
 import { device, header, setup } from './fixtures.js';
 
@@ -47,12 +47,14 @@ if (import.meta.main) {
         await appendFile(join(dir, 'consumed'), permit.permitId + '\n');
         return 'consumed' as const;
       }
-      const hosted = new HostedSession<MailOpen>(store, {
+      const hosted = new HostedSession(store, {
         proxy: { ...pipe, launch: options => {
           if (options.args.some(arg => arg.startsWith('--max-budget-usd'))) throw new Error('Per-open limit was applied to a shared query');
           return { events: new EventEmitter(), output: pipe.output, killed: false, exitCode: null, kill: () => false, endInput: () => pipe.detach() };
         } }, pipe,
         registration: async () => ({ ...device, engineLaunchId: 'engine' }), resolve: async () => config,
+        opening: launchEvidence => ({ session: { tree, driverLaunchId: launch, vendorInstanceId: seat.vendorInstanceId }, launch: launchEvidence,
+          runtime: { execution: device, driverId: 'claude', platform: process.platform + '-' + process.arch, authMode: 'subscription', configurationDigest: 'cfg' } }),
         rawdeskMcpUrl: async () => 'http://127.0.0.1/' + (await readFile(join(dir, 'token'), 'utf8')),
         consumePermit: consume, modelUsageDifferences, bindWrapperDispatch: undefined,
         async decide(_target, call) {
@@ -117,9 +119,7 @@ if (import.meta.main) {
             } finally { db.close(); }
           }
           c.logs.push(fact.kind + ' ' + header.requestId);
-          if (fact.kind === 'driver.checkpoint' && name === 'A') return { kind: 'driver.handshakeAck', reportVersions: {
-            'driver.roundOpened': 1, 'driver.activity': 1, 'driver.approvalPending': 1, 'driver.consumed': 1, 'driver.accepted': 1, 'driver.vendorReply': 1,
-          } };
+          if (fact.kind === 'driver.checkpoint' && name === 'A') return {};
         } };
       return c.endpoint.handshake(c.link, { kind: 'driver.handshake', header: header(randomUUID(), generation), tree, challenge: randomUUID() });
     }

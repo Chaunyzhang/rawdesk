@@ -716,22 +716,6 @@ pub enum Outcome {
     TimedOut,
 }
 
-/// The registered engine advertises the report kinds and field versions it accepts in the
-/// reply to the authenticated checkpoint.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DriverHandshakeAck {
-    pub kind: DriverHandshakeAckKind,
-
-    pub report_versions: HashMap<String, i64>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub enum DriverHandshakeAckKind {
-    #[serde(rename = "driver.handshakeAck")]
-    DriverHandshakeAck,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolProgress {
     pub header: FrameHeader,
@@ -1231,11 +1215,6 @@ pub struct RoundOpenedV2 {
 
     pub open_request_id: String,
 
-    /// Sent only for driver.roundOpenedV2 report version 2 or later. runtime.configurationDigest
-    /// always retains its original byte contract.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub resume_evidence: Option<ResumeEvidence>,
-
     pub runtime: RuntimeIdentity,
 
     pub session: HostSession,
@@ -1254,24 +1233,6 @@ pub struct RoundOpenedV2 {
 pub enum RoundOpenedV2Kind {
     #[serde(rename = "driver.roundOpenedV2")]
     DriverRoundOpenedV2,
-}
-
-/// Version 1 binds observed execution settings and effective tool/approval policy. The
-/// driver records the original evidence under sourceRef. Display and transport flags are
-/// outside both digests.
-///
-/// Sent only for driver.roundOpenedV2 report version 2 or later. runtime.configurationDigest
-/// always retains its original byte contract.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ResumeEvidence {
-    pub authorization_digest: String,
-
-    pub execution_digest: String,
-
-    pub source_ref: String,
-
-    pub version: i64,
 }
 
 /// The registered driver and effective configuration select an evidence combination. Only
@@ -1703,28 +1664,6 @@ pub enum HandoffStatusState {
     PendingRecovery,
 
     Released,
-}
-
-/// Sent on the authenticated link after the engine advertises this report kind in its
-/// handshake ACK. An older peer receives its original checkpoint and mail protocol.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CommandCapabilities {
-    pub command_versions: HashMap<String, i64>,
-
-    pub driver_launch_id: String,
-
-    pub header: FrameHeader,
-
-    pub kind: CommandCapabilitiesKind,
-
-    pub tree: TreeRef,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub enum CommandCapabilitiesKind {
-    #[serde(rename = "driver.commandCapabilities")]
-    DriverCommandCapabilities,
 }
 
 /// An ordinary request for answers from the live vendor session. Secret fields expose their

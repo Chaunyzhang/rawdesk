@@ -5,8 +5,6 @@ import type { RoundRef } from '@rawdesk/contracts/driver';
 import type { Launch } from './peer-placement.js';
 import type { AuthenticatedRoundLink, SendEvidence } from '@rawdesk/contracts/harness';
 import { takeNativePermissions, recordProviderReply } from './provider-requests.js';
-import { versionSchedule } from './version-schedule.js';
-import type { BoundaryIntent } from '@rawdesk/occupancy/session-handoff';
 import { createHash, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { BroadcastChannel } from 'node:worker_threads';
@@ -21,14 +19,13 @@ import { reconcileInterruptedOpens } from './round-admission.js';
 import { roleAgent } from './role-agent.js';
 import { broker, BrokerNotConnected } from './broker.js';
 import { waitServices } from './world-commands.js';
-import { executionConfig } from './round-config.js';
 import type { LiveControl } from './round-control.js';
 import { pollSource, recoverWakeWork, registeredSources, scanSchedules, startTriggerPolling } from './triggers.js';
 import { finishWaitRounds, releaseWaitRounds } from './wait-boundary.js';
 import type { MailIntent, WakeRequest } from './wake.js';
 
 type Occurrence = Omit<NonNullable<WakeRequest['occurrence']>, 'boundary'>;
-type Observation = { boundaries?: BoundaryIntent[]; ready: boolean; generation: string; commandVersions?: Record<string, number> };
+type Observation = { ready: boolean; generation: string };
 
 export function mailSchedule(deps: {
   options: Start; world: WorldAddress; db: DatabaseSync; state: WriterState; commit: Commit;
@@ -54,7 +51,6 @@ export function mailSchedule(deps: {
   const pendingSource = new Map<string, { version: number; at: number }>();
   const lifetime = new AbortController();
   const read = <T>(fields: object) => broker<T>(options, { wakeHost: { world, ...fields } }, lifetime.signal);
-  const versions = versionSchedule(db, change, read, deps.forget, deps.toolDescriptions ?? (() => ''), schedule);
   let observation: Observation | undefined;
   let polling: ReturnType<typeof startTriggerPolling> | undefined;
   const pendingPeers = new Set<string>();
@@ -89,9 +85,9 @@ export function mailSchedule(deps: {
       if (result === 'retry') retry(key);
     }).catch(error => report(error, role.roleId)).finally(() => pendingPeers.delete(role.roleId));
   }
-  function drive(work: ReturnType<typeof recoverWakeWork>, commands: Record<string, number> = {}) {
+  function drive(work: ReturnType<typeof recoverWakeWork>, localOccurrences = false) {
     if (!active()) return;
-    const trigger = (id: string) => ({ id, nowMs: now(), ...(observation && { generation: observation.generation }), commandVersions: commands });
+    const trigger = (id: string) => ({ id, nowMs: now(), ...(observation && { generation: observation.generation }) });
     for (const row of db.prepare(`SELECT c.id FROM current_rows c JOIN current_rows l ON l.domain='execution.remoteLaunch'
       AND l.id=c.value_json->>'$.attemptId' JOIN current_rows a ON a.domain='occupancy.attempt' AND a.id=l.id
       WHERE c.domain='occupancy.current' AND a.value_json->>'$.state' IN ('starting','needsReconciliation')
@@ -117,10 +113,10 @@ export function mailSchedule(deps: {
       const saved = db.prepare("SELECT value_json FROM current_rows WHERE domain='execution.mailIntent' AND id=?").get(id);
       if (!saved) continue;
       const intent = JSON.parse(String(saved.value_json)) as MailIntent;
-      if (!intent.occurrence || onPeer(intent.round.role) || commands['driver.openRoundV2']) launch(intent.round.role, intent, intent.occurrence && trigger(intent.occurrence.occurrenceId));
+      if (!intent.occurrence || onPeer(intent.round.role) || localOccurrences) launch(intent.round.role, intent, intent.occurrence && trigger(intent.occurrence.occurrenceId));
     }
     for (const occurrence of work.occurrences) {
-      if (!liveControls.has(occurrence.role.roleId) && (onPeer(occurrence.role) || commands['driver.openRoundV2'])) launch(occurrence.role, undefined, trigger(occurrence.occurrenceId));
+      if (!liveControls.has(occurrence.role.roleId) && (onPeer(occurrence.role) || localOccurrences)) launch(occurrence.role, undefined, trigger(occurrence.occurrenceId));
     }
     for (const role of work.mail) {
       const control = liveControls.get(role.roleId);
@@ -150,17 +146,7 @@ export function mailSchedule(deps: {
       },
       async observeHost() {
         if (!active()) return { ready: false, generation: options.launch };
-        try {
-          const roles = db.prepare(`SELECT DISTINCT value_json->>'$.role.roleId' AS role FROM current_rows
-            WHERE (domain='wakeups.loop' AND value_json->>'$.loop.active'=1) OR (domain='wakeups.wait' AND value_json->>'$.status'='pending')
-            UNION SELECT value_json->>'$.round.role.roleId' FROM current_rows WHERE domain='wakeups.finishRound'
-            AND value_json->>'$.disposition' IS NULL`).all().map(row => row.role).filter(Boolean);
-          observation = await read<Observation>({ boundaryRoles: roles });
-        } catch (error) {
-          // An older holder can still deliver ordinary mail through its original transport.
-          driveWithoutLocalHost();
-          throw error;
-        }
+        observation = await read<Observation>({});
         return observation;
       },
       async scan(time, since) {
@@ -172,7 +158,6 @@ export function mailSchedule(deps: {
           for (const row of pendingWaits.all()) recheckWait(tx, waits, String(row.id), id);
           finishWaitRounds(db, tx);
         });
-        const versionDraining = versions.scan(observation?.boundaries ?? [], active, time);
         const draining = await releaseWaitRounds(db, change, { active, forget: deps.forget,
           release: (target, session) => read({ wait: { target, session } }) });
         const work = recoverWakeWork(db, time);
@@ -182,7 +167,7 @@ export function mailSchedule(deps: {
         const reset = db.prepare(`SELECT min(value_json->>'$.retryAtMs') AS at FROM current_rows
           WHERE domain='occupancy.accountStatus' AND value_json->>'$.state'='cooldown' AND value_json->>'$.retryAtMs'>?`).get(time)?.at;
         if (typeof reset === 'number') work.nextSchedule = Math.min(work.nextSchedule ?? reset, reset);
-        if (draining || versionDraining) work.nextSchedule = Math.min(work.nextSchedule ?? Infinity, now() + 250);
+        if (draining) work.nextSchedule = Math.min(work.nextSchedule ?? Infinity, now() + 250);
         const sources = registeredSources(db).filter(source => {
           const prior = pendingSource.get(source.source.sourceId);
           return !prior || prior.version !== source.version || time < prior.at || time - prior.at >= 60_000;
@@ -196,13 +181,12 @@ export function mailSchedule(deps: {
           resolveWorkspace: resolve => read({ resolve }),
           resolveCredential(target, tx) {
             const root = options.endpoint.instanceRoot;
-            const local = executionConfig(root);
             const scope = { scope: 'business' as const, worldId: world.worldId, businessId: target.businessId };
-            const account = roleAgent(tx, registration.role, scope, local);
+            const account = roleAgent(tx, registration.role, scope);
             if (account.source === 'explicit' && (account.account.registration.execution.deviceId !== target.execution.deviceId ||
                 account.account.registration.execution.instanceId !== target.execution.instanceId)) return;
             const profile = account.source === 'explicit'
-              ? explicitProfile(root, account.account, account.binding.selection, local) : account.source === 'legacy' ? account.config : undefined;
+              ? explicitProfile(root, account.account, account.binding.selection) : undefined;
             const credentials = profile?.credentials;
             const business = credentials && Object.hasOwn(credentials, target.businessId) && credentials[target.businessId];
             if (!business || !Object.hasOwn(business, target.credentialRef)) return;
@@ -226,7 +210,7 @@ export function mailSchedule(deps: {
       async dispatch(work, host) {
         if (active() && host.generation === observation?.generation) {
           for (const controls of liveControls.values()) controls.drive();
-          drive(work, observation.commandVersions);
+          drive(work, observation.ready);
         }
       },
       report,
@@ -294,7 +278,7 @@ export function mailSchedule(deps: {
     if (pendingRemoteHandoff.get(world.deviceId, world.instanceId)) retry();
     childPermissions(attemptId);
     const configured = db.prepare(`SELECT 1 FROM current_rows WHERE domain IN
-      ('wakeups.schedule','wakeups.wait','wakeups.loop','wakeups.source','wakeups.occurrence','occupancy.sessionHandoff')
+      ('wakeups.schedule','wakeups.wait','wakeups.loop','wakeups.source','wakeups.occurrence')
       OR domain='execution.pendingAccountRecheck' AND value_json->>'$.pending'=1
       OR domain='occupancy.accountStatus' AND value_json->>'$.state' IN ('loginRequired','exhausted','cooldown') LIMIT 1`).get();
     if (configured) {

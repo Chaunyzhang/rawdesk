@@ -55,14 +55,14 @@ export function opened(f: ReturnType<typeof fixture>, roundScope = scope) {
         basis: { kind: 'estimated', observedAtMs: 1, sourceRef: 'estimate' } } });
     const header = { protocolMajor: 1, requestId: round.attemptId, engineLaunchId: link.engineLaunchId, connectionGeneration: 1, sender: host, receiver: execution };
     const challenge = { kind: 'tree.challenge' as const, tree, challenge: 'nonce', header };
-    const frame = takeOpen(tx, round.attemptId, link, challenge, 'build', { 'execution.openRound': 1 })!;
+    const frame = takeOpen(tx, round.attemptId, link, challenge, 'build')!;
     const launch = { tree, header, permit: frame.permit, parameterDigest: openRoundDigest(frame), workspace: frame.workspace };
     put(tx, { domain: 'execution.remoteLaunch', id: round.attemptId }, launch);
     put(tx, { domain: 'execution.peerOpenContext', id: round.attemptId }, { open: frame, account: registered.result, challenge, credentialNames: {} });
     const peerRoute = route(1, link.engineLaunchId, registered.result.accountRef);
     const checkpoint = { kind: 'driver.checkpoint', driverLaunchId: 'fixture-driver', tree, positions: [],
       challenge: challenge.challenge, header: { ...header, sender: execution, receiver: host } };
-    expect(peerRoundAction(tx, f.db, peerRoute, launch, 'report', checkpoint)).toMatchObject({ handshake: { kind: 'driver.handshakeAck' } });
+    expect(peerRoundAction(tx, f.db, peerRoute, launch, 'report', checkpoint)).toMatchObject({ issued: { kind: 'driver.openRoundV2' } });
     confirmTree(tx, round.attemptId, link, { kind: 'tree.identity', tree, challenge: 'nonce',
       header: { ...header, sender: execution, receiver: host }, bootId: 'boot', executableDigest: 'a'.repeat(64),
       fileDescriptorLimit: 1024, unconfirmedBytes: 0, positions: [],

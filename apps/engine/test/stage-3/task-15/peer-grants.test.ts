@@ -21,8 +21,7 @@ import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { canReadEvidence, readWorldView } from '../../../src/runtime/world-views.js';
-import { scopedCredentialValue } from '../../../src/execution/boundary-credentials.js';
-import { freezePeerGrants, injectPeerGrants, type PeerGrantPort } from '../../../src/execution/peer-grants.js';
+import { freezePeerGrants, injectPeerGrants, scopedCredentialValue, type PeerGrantPort } from '../../../src/execution/peer-grants.js';
 import { attemptRef, intentRef, put, type MailIntent } from '../../../src/execution/wake.js';
 
 const source = { deviceId: 'A', instanceId: 'host' };

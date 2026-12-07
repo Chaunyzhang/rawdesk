@@ -1,24 +1,16 @@
 import type { TransactionReader } from '@rawdesk/command-runtime/ports';
-import type { AgentRef, HarnessSelection } from '@rawdesk/contracts/harness';
+import type { AgentRef } from '@rawdesk/contracts/harness';
 import type { RoleInput } from './role-input.js';
-import { readExecutionScope, type ExecutionScope, type InstanceAddress, type RoleAddress } from '@rawdesk/contracts/base';
+import { readExecutionScope, type ExecutionScope, type RoleAddress } from '@rawdesk/contracts/base';
 import { workScope } from '@rawdesk/command-runtime/assignment-commands';
 import { inheritedBindingRef } from '@rawdesk/occupancy/accounts';
 import { occupancyOf } from '@rawdesk/occupancy/close-worker';
 import { organizationObject } from '@rawdesk/organization/relations';
-import { resolveAccountConfig, type LegacyExecutionConfig } from './account-config.js';
-
-// Retain the legacy variant solely in the type union until F05 in-flight callers (schedule.ts, account-recovery.ts) drop it.
-type LegacyRoleSelection = {
-  source: 'legacy'; inherited?: true; selection: HarnessSelection; version: 0;
-  execution: InstanceAddress; config: LegacyExecutionConfig; binding?: undefined;
-  agent: AgentRef; provenance: RoundAppointment['provenance']; selectionScope: ExecutionScope; model?: string;
-};
+import { resolveAccountConfig } from './account-config.js';
 
 // A supplied query scope is exact. Opening work may use a home appointment,
 // but the work itself always keeps the scope from its mail or occurrence.
-export function roleAgent(tx: TransactionReader, role: RoleAddress, scope?: ExecutionScope,
-  _legacy?: LegacyExecutionConfig, useHomeScope = false) {
+export function roleAgent(tx: TransactionReader, role: RoleAddress, scope?: ExecutionScope, useHomeScope = false) {
   function at(selectionScope: ExecutionScope) {
     const result = resolveAccountConfig(tx, role, selectionScope);
     const binding = 'binding' in result ? result.binding : undefined;
@@ -38,20 +30,20 @@ export function roleAgent(tx: TransactionReader, role: RoleAddress, scope?: Exec
     ? readExecutionScope(tx.world.worldId, current) : workScope(tx, {}, role));
   const selected = at(work);
   if (scope && !useHomeScope || selected.provenance === 'explicit' || selected.provenance === 'inherited') {
-    return selected as typeof selected | LegacyRoleSelection;
+    return selected;
   }
   const home = organizationObject(tx, { kind: 'role', id: role.roleId })?.values.executionScope;
   if (!home || home.scope === work.scope && home.businessId === work.businessId) {
-    return selected as typeof selected | LegacyRoleSelection;
+    return selected;
   }
   const appointed = at(readExecutionScope(tx.world.worldId, home));
-  return (appointed.provenance === undefined ? selected : appointed) as typeof selected | LegacyRoleSelection;
+  return appointed.provenance === undefined ? selected : appointed;
 }
 
 export interface RoundAppointment {
   scope: ExecutionScope;
   version: number;
-  provenance: 'explicit' | 'inherited' | 'legacy';
+  provenance: 'explicit' | 'inherited';
   agent: AgentRef;
   accountRef: string;
 }

@@ -42,7 +42,7 @@ it.each(['revoked', 'pendingHandoff', 'disconnect', 'restart'])('closes the orig
     prepareMailWake(f.db, tx, f.budget, { round: original, tree, roleInput: input, workspace, credentialRefs: [],
       estimate: { intentId: original.attemptId, currency: 'USD', estimatedMicros: 20, windows: [{ windowId: 'w', reservedBps: 1 }], basis: { kind: 'estimated', observedAtMs: 1, sourceRef: 'estimate' } } });
     const header = { sender: host, receiver: execution, protocolMajor: 1, requestId: original.attemptId, connectionGeneration: 1, engineLaunchId: 'engine' };
-    const frame = takeOpen(tx, original.attemptId, { ...header, local: host, peer: execution }, { kind: 'tree.challenge', tree, header, challenge: 'nonce' }, 'build', { 'execution.openRound': 1 })!;
+    const frame = takeOpen(tx, original.attemptId, { ...header, local: host, peer: execution }, { kind: 'tree.challenge', tree, header, challenge: 'nonce' }, 'build')!;
     consumeOpenPermit(tx, f.budget, frame.permit);
     put(tx, attemptRef(original.attemptId), { ...tx.readRow(attemptRef(original.attemptId))!.value, state: 'inRound' });
     return { original, tree, permit: frame.permit };
@@ -150,7 +150,7 @@ it('leaves a terminal-triggered loop pending across repeated offline scheduler s
   for (let pass = 0; pass < 2; pass++) {
     expect(await drivePeerRound({ db: f.db, world, commit: worldCommit(f.writer, world, owner), options: { buildId: 'build' },
       state: { active: true, closing: false, relinquished: false }, prepareWake: prepareMailWake, peer }, editor, undefined,
-      { id: loop!.occurrenceId, nowMs, commandVersions: { 'driver.openRoundV2': 1 } })).toBe('retry');
+      { id: loop!.occurrenceId, nowMs })).toBe('retry');
   }
   expect(peer.connect).toHaveBeenCalledTimes(2);
   expect(peer.open).not.toHaveBeenCalled();

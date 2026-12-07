@@ -40,7 +40,7 @@ async function withOwnerCli(test: (run: (args: string[]) => ReturnType<typeof ru
     const record = { publicKey: point.toString('base64'), controlId: 'control-' + createHash('sha256').update(point).digest('hex') };
     const registered = { controlId: record.controlId, address, publicKey: createPublicKey(keys.privateKey) };
     const writer = worldTransactions(db, world);
-    const budget = createBudgetPort(() => undefined);
+    const budget = createBudgetPort();
     const methods: string[] = [];
     const reviews: string[] = [];
     const owner = { source: address, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 };

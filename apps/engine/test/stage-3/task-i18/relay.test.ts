@@ -58,7 +58,7 @@ it('#18 keeps the Leader and temporary Worker reports with their owners and wake
   expect.soft(dispatch).toMatchObject({ status: 'received', result: { conversationId: direct } });
   finish(first, '已请小伙伴回复。');
   const run = open(worker);
-  expect.soft(run.inputs[0].conversationId).toBe(direct);
+  expect.soft(run.inputs[0]).toMatchObject({ conversationId: direct });
   // i16: a role-to-role wake still streams the Worker's draft to the owner chat.
   const live = new RoundUpdates(() => {});
   onTestFinished(() => live.close());
@@ -87,7 +87,7 @@ it('#18 keeps the Leader and temporary Worker reports with their owners and wake
   expect(send(worker, leader, 'notify', '给 Leader 的结果：你好').status).toBe('received');
   finish(share, '已传话。');
   const follow = open(leader);
-  expect.soft(follow.inputs.map(m => m.messageId)).toEqual(['notify']);
+  expect.soft(follow.inputs.map(m => 'messageId' in m ? m.messageId : m.occurrenceId)).toEqual(['notify']);
   finish(follow, '小伙伴回复了：你好');
   expect.soft(available(f.db, worker).map(m => m.body)).toEqual([]);
   expect.soft(chat(leader, 'owner/leader')).toMatchObject({ replies: expect.arrayContaining([

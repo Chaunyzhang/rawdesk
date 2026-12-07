@@ -21,7 +21,7 @@ import type { LiveControl } from './round-control.js';
 import type { IdleRound } from './prepare-round.js';
 import type { Commit } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
-import { explicitProfile, refreshExecutionConfig, selectLocalLogin, type LegacyExecutionConfig } from './account-config.js';
+import { explicitProfile, refreshExecutionConfig, selectLocalLogin, type ExecutionConfig } from './account-config.js';
 import { placementExecution, supervisorPlacementRelease } from './handoff-worker.js';
 
 export function worldPlacement({ db, writer, commit, options, peer, closeWorker, committed, schedule, toolDescriptions, liveControls, idle, profilesChanged }: {
@@ -32,7 +32,7 @@ export function worldPlacement({ db, writer, commit, options, peer, closeWorker,
   const root = options.endpoint.instanceRoot;
   const observed = new AsyncLocalStorage<PeerLink>();
   function carrySettings(profile: { accountRef: string; accountConfigVersion: string; driverVersion: string; model: string },
-    driverId: string, capacity: LegacyExecutionConfig['contextCapacity']) {
+    driverId: string, capacity: ExecutionConfig['contextCapacity']) {
     if (!capacity || capacity.model !== profile.model || ![capacity.contextTokens, capacity.outputReserveTokens,
       capacity.estimateMarginTokens].every(n => Number.isSafeInteger(n) && n >= 0)) return {};
     const configurationDigest = createHash('sha256').update(canonicalJson([profile.accountRef, profile.accountConfigVersion,

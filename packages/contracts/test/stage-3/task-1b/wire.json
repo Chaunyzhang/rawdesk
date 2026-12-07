@@ -1,6 +1,6 @@
 {
   "localOpen": {
-    "kind": "driver.openRound",
+    "kind": "driver.openRoundV2",
     "header": {
       "protocolMajor": 1,
       "sender": {"deviceId": "desk", "instanceId": "studio"},
@@ -37,6 +37,7 @@
     },
     "tree": {"treeId": "tree-3", "launchId": "launch-3", "treeGeneration": 2},
     "workspace": {"ownerDeviceId": "desk", "rootId": "drafts", "relativePath": "."},
+    "parameterDigest": "78a458beda3d9583924086cda60759668e59df16d3a48756351f6b49eaa97ce3",
     "inputs": [
       {
         "messageId": "mail-1",

@@ -11,7 +11,7 @@ fn round_trip<T: DeserializeOwned + Serialize>(wire: &Value) -> T {
 #[test]
 fn both_readers_keep_the_original_round_file_version_and_contiguous_position() {
     let samples: Value = from_str(include_str!("wire.json")).unwrap();
-    let local = round_trip::<driver::OpenRound>(&samples["localOpen"]);
+    let local = round_trip::<driver::OpenRoundV2>(&samples["localOpen"]);
     assert_eq!(local.permit.binding.execution.instance_id, "studio");
     let remote = round_trip::<harness::RemoteOpenRound>(&samples["remoteOpen"]);
     assert_eq!(remote.launch.tree.launch_id, "launch-3");

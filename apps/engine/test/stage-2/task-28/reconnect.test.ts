@@ -6,7 +6,6 @@ import type { DriverCheckpoint, FormPending, SubagentReport } from '@rawdesk/con
 import type { TreeIdentityReport } from '@rawdesk/contracts/tree';
 import { beginRoundReconnect, confirmRoundReconnect, requireReconnectedReport } from '../../../src/execution/dispatch.js';
 import { ingestInterventionReport } from '../../../src/execution/intervene.js';
-import { harnessHandshakeAck } from '../../../src/execution/ingest.js';
 import { takeFormReply } from '../../../src/execution/provider-requests.js';
 import { ingestSubagentReport, sessionResources } from '../../../src/execution/subagent-reports.js';
 import { header, link, running } from '../task-11/fixture.js';
@@ -61,7 +60,7 @@ it('drains host 2 observations on host 3, retains the original child, and addres
       async deliver(report: DriverCheckpoint | FormPending | SubagentReport) {
         if (report.kind === 'driver.checkpoint') {
           f.write(tx => confirmRoundReconnect(tx, id, third, { ...original, activeRound: round, header: request.header, challenge: request.challenge }, report));
-          return harnessHandshakeAck;
+          return {};
         }
         if (report.kind === 'driver.formPending') { queued = report; drain(report); }
         else { start = report; f.write(tx => ingestSubagentReport(f.db, tx, f.budget, third, tree, report)); }

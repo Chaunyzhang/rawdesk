@@ -1,6 +1,5 @@
 import { expect, it } from 'vitest';
 import type * as D from '@rawdesk/contracts/driver';
-import { reportForPeer } from '@rawdesk/contracts/harness';
 import type { TreeIdentityReport } from '@rawdesk/contracts/tree';
 import { liveResourceRef } from '@rawdesk/occupancy/live-resources';
 import { readSubagent, parentSubagent } from '@rawdesk/occupancy/subagents';
@@ -35,7 +34,7 @@ function setup() {
 
 type Fixture = ReturnType<typeof setup>;
 
-function observeOpen(f: Fixture, frame: D.OpenRound<'wire'>, target: D.VendorRoundRef, id: string) {
+function observeOpen(f: Fixture, frame: NonNullable<ReturnType<typeof import('../../../src/execution/dispatch.js').takeOpen>> | D.OpenRound<'wire'>, target: D.VendorRoundRef, id: string) {
   const runtime: D.RuntimeIdentity = { driverId: 'fixture', platform: process.platform, execution: host, authMode: 'subscription',
     accountRef: frame.permit.binding.accountRef, accountConfigVersion: frame.permit.binding.accountConfigVersion,
     configurationDigest: 'cfg', actualHostBuild: 'host', actualDriverVersion: 'driver', actualExecutableVersion: 'vendor' };
@@ -66,7 +65,7 @@ function stopFixture(f: Fixture, native = child) {
   const capabilities: D.HarnessCapabilities = { runtime, runtimeSourceRef: opened.sourceRef, features: {},
     subagents: { start: unknown, output: unknown, terminal: unknown, preExecutionApproval: unknown,
       independentStop: { state: 'supported', sourceRef: 'measured-stop' } } };
-  const bound = { link, opened, child: native, capabilities, commandVersions: { 'harness.execute': 1 }, evidence: {
+  const bound = { link, opened, child: native, capabilities, evidence: {
     runtime: (sourceRef: string) => sourceRef === opened.sourceRef ? { opened, runtime } : undefined, capability: () => undefined,
   } };
   const measured = { ...bound, evidence: { ...bound.evidence, capability: (sourceRef: string) => sourceRef === 'measured-stop' ?
@@ -76,7 +75,7 @@ function stopFixture(f: Fixture, native = child) {
   return { request, subagentId, bound, measured, prepare };
 }
 
-function reconnectHost(f: Fixture, frame: D.OpenRound<'wire'>, target: D.VendorRoundRef) {
+function reconnectHost(f: Fixture, frame: Parameters<typeof observeOpen>[1], target: D.VendorRoundRef) {
   const id = target.round.attemptId;
   const original = f.row('execution.send', id)!.identity as TreeIdentityReport;
   const { request } = f.write(tx => beginRoundReconnect(tx, id, 'restarted-engine'));
@@ -130,7 +129,6 @@ it('stops only a measured child on its original host, and keeps a rejected stop 
   f.ingest('start', { event: 'start' });
   const { request, subagentId, bound, measured, prepare } = stopFixture(f);
   expect(prepare(bound)).toEqual({ receipt: { ...request.params, state: 'cannotStopIndependently', impact: 'unknown' } });
-  expect(f.write(tx => takeSubagentStop(tx, request, owner, () => false, { ...measured, commandVersions: {} }))).not.toHaveProperty('frame');
   const supervisor = { source: host, principal: 'role' as const, subjectId: ceo.roleId, sourceGeneration: 1, session: {
     execution: host, role: ceo, occupancyGeneration: 1, sessionId: 'ceo-session', tokenDigest: 'digest', tree: f.session.tree, revoked: false,
   } };
@@ -240,7 +238,6 @@ it('shows whole-round impact with verified evidence, and never reuses an unsent 
     independentStop: { state: 'unsupported', sourceRef: 'tested-whole-round-only' } } };
   const unknownReceipt = { receipt: { ...request.params, state: 'cannotStopIndependently', impact: 'unknown' } };
   expect(prepare({ ...bound, capabilities: unsupported })).toEqual(unknownReceipt);
-  expect(prepare({ ...measured, commandVersions: {} })).toEqual(unknownReceipt);
   expect(prepare({ ...bound, capabilities: unsupported, evidence: { ...bound.evidence, capability: sourceRef =>
     sourceRef === 'tested-whole-round-only' ? { runtime: unsupported.runtime, feature: 'subagent.independentStop', state: 'unsupported' } : undefined,
   } })).toEqual({ receipt: { ...request.params, state: 'cannotStopIndependently', impact: 'wholeRound', sourceRef: 'tested-whole-round-only' } });
@@ -309,16 +306,13 @@ it('keeps background tools and unknown child occupancy until their own outcome o
   expect(sessionResources(f.db, f.round.sessionId)).toEqual([]);
 });
 
-it('preserves child meter provenance and only sends supplemental reports to a negotiated reader', () => {
+it('preserves child meter provenance and tracks independent usage separately', () => {
   const f = setup();
   const consumptionId = f.frame.permit.consumptionId;
   const usage: D.MeterReading = { meterSequence: 1, parentInclusion: 'unknown', rawSourceId: 'vendor/usage/1', reading: {
     consumptionId, sourceId: 'child-usage', model: 'base', tokens: { input: 2, output: 3, cacheRead: 0, cacheCreation: 0 },
     basis: { kind: 'reported', sourceRef: 'vendor/usage/1', observedAtMs: 1000 },
   } };
-  const report = f.buildReport('usage', { event: 'usage', usage });
-  expect(reportForPeer(report, { 'driver.roundOpened': 1 }).state).toBe('localOnly');
-  expect(reportForPeer(report, { 'driver.subagent': 1 })).toEqual({ state: 'send', report });
   f.ingest('usage', { event: 'usage', usage });
   f.ingest('usage-again', { event: 'usage', usage });
   expect(f.row('budget.usage', JSON.stringify([consumptionId, 'child-usage']))).toEqual({ ...usage, child: true });

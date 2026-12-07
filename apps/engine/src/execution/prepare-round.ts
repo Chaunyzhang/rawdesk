@@ -1,7 +1,6 @@
 import type { RoleAddress } from '@rawdesk/contracts/base';
 import { sameInstance } from '@rawdesk/contracts/devices';
 import { currentPlacement } from './peer-placement.js';
-import { executionConfig } from './round-config.js';
 import { admitLocalRound, selectLocalMail, type LocalRoundDeps, type OccurrenceRequest } from './round-admission.js';
 import { prepareLocalInput } from './round-preparation.js';
 import type { MailIntent } from './wake.js';
@@ -16,8 +15,7 @@ export function prepareRound(deps: LocalRoundDeps, role: RoleAddress, unsent?: M
     if (placed && !sameInstance(placed.execution, options.instance)) return;
     const source = selectLocalMail(db, tx, role, unsent, occurrence);
     if (!source) return;
-    const local = executionConfig(options.endpoint.instanceRoot);
-    const input = prepareLocalInput(deps, tx, role, source, local, unsent);
+    const input = prepareLocalInput(deps, tx, role, source, unsent);
     if (!input) return;
     const intent = admitLocalRound(deps, tx, source, input, unsent);
     if (intent) return input.finish(intent);

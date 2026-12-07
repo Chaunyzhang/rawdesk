@@ -195,17 +195,17 @@ macTest('hands off each SDK session at its own safe point and resumes the same C
     await vi.waitFor(async () => {
       const status = await old.call<Status>('A', 'status');
       expect(status.pending.map(s => s.tree.treeId)).toEqual(['A']);
-      expect(status.logs.filter(r => r === 'driver.roundOpened open-A')).toHaveLength(1);
+      expect(status.logs.filter(r => r === 'driver.roundOpenedV2 ["driver.roundOpenedV2","open-A"]')).toHaveLength(1);
       expect(status.state.reports.some(r => r.id === 'open-A')).toBe(false);
     }, wait);
     const resumed = await old.call<DriverCheckpoint>('A', 'handshake', 2);
     expect(resumed.liveRound?.consumptionId).toBe('usage-A');
     expect(resumed.liveRound?.pendingRequests).toMatchObject([{ vendorRequestId: 'hook-1', toolCallId: 'tool-1' }]);
     await old.call('A', 'open', 2);
-    expect((await old.call<Status>('A', 'status')).logs.filter(r => r === 'driver.roundOpened open-A')).toHaveLength(2);
+    expect((await old.call<Status>('A', 'status')).logs.filter(r => r === 'driver.roundOpenedV2 ["driver.roundOpenedV2","open-A"]')).toHaveLength(2);
     const db = new DatabaseSync(join(root, 'A/engine.sqlite'), { readOnly: true });
     try {
-      expect(db.prepare("SELECT count(*) AS n FROM receipts WHERE id='open-A'").get()?.n).toBe(1);
+      expect(db.prepare(`SELECT count(*) AS n FROM receipts WHERE id='["driver.roundOpenedV2","open-A"]'`).get()?.n).toBe(1);
       await vi.waitFor(() => expect(db.prepare("SELECT json_extract(fact, '$.body') AS body FROM receipts WHERE json_extract(fact, '$.sourceRef') = ?")
         .get('usage-A/api-budget')?.body).toContain('仅限平台派送'), wait);
     }
@@ -234,11 +234,11 @@ macTest('hands off each SDK session at its own safe point and resumes the same C
     for (const [name, fixture, state, generation] of [['A', a, aState, 3], ['B', b, bState, 2]] as const) {
       expect(after.get(fixture.identity.agent!.pid)).toEqual(fixture.identity.agent);
       await next.call(name, 'open', generation);
-      const { tree, permit, open } = setup(name, claudeDriverVersion);
+      const { tree, permit, mail } = setup(name, claudeDriverVersion);
       const target = state.active!.live.target;
       const session = { tree, driverLaunchId: 'next', vendorInstanceId: 'cli-' + name };
       const body = name === 'B' ? 'continued-' + 'x'.repeat(1024 * 1024) : 'continued-A';
-      const intent: InterveneIntent = { kind: 'intervene', inputs: [{ ...open.inputs[0], messageId: 'next-' + name, body }] };
+      const intent: InterveneIntent = { kind: 'intervene', inputs: [{ ...mail, messageId: 'next-' + name, body }] };
       const command = { originalRequestId: 'open-' + name, permit, session, target, intent };
       const frame: ExecutionFrame = { ...command, kind: 'harness.execute', header: header('intervene-' + name, generation),
         parameterDigest: executionDigest(command) };

@@ -1,10 +1,9 @@
-import { splitOpenedEvidence, type ResumeEvidence } from '@rawdesk/contracts/session-resume';
 import { randomUUID } from 'node:crypto';
 import { mkdir, open, readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { replaceFile } from '@rawdesk/process-platform/files';
 import { isDeepStrictEqual } from 'node:util';
-import type { FormPending, HostSession, LiveRound, RoleAddress, RoundOpened, RoundOpenedV2, RoundPermit, TreeRef, UsageReading } from '@rawdesk/contracts/driver';
+import type { FormPending, HostSession, LiveRound, RoleAddress, RoundOpenedV2, RoundPermit, TreeRef, UsageReading } from '@rawdesk/contracts/driver';
 import type { HarnessReport, SendEvidence } from '@rawdesk/contracts/harness';
 import type { InstanceAddress, TreeOutput } from '@rawdesk/contracts/tree';
 import { usageEpoch, type ClaudeRound, type ModelUsageSnapshot, type ResultUsage, type RoundReport } from '@rawdesk/driver-claude/events';
@@ -21,7 +20,7 @@ export interface SeatBinding {
   driverVersion: string;
 }
 
-export type ExtraReport = Exclude<HarnessReport, RoundOpened | { kind: 'driver.commandCapabilities' }>;
+export type ExtraReport = HarnessReport;
 type WithoutHeader<T> = T extends { header: unknown } ? Omit<T, 'header'> : never;
 type LegacyReport = Exclude<RoundReport, { kind: 'driver.roundOpenedV2' | 'driver.speechDraft' }>;
 
@@ -40,14 +39,10 @@ export interface SessionCheckpoint {
   host?: Pick<HostSession, 'driverLaunchId'> & { generation: number };
   engine?: { engineLaunchId: string; generation: number };
   admission?: { requestId: string; digest: string; permit: RoundPermit<'wire'>; receipt: SendEvidence; platformBudgetPending?: true;
-    resumeEvidence?: ResumeEvidence;
-    opened?: Omit<RoundOpened, 'header'> | Omit<RoundOpenedV2, 'header'> };
+    opened?: Omit<RoundOpenedV2, 'header'> };
   // Claude's existing active.live and its SDK mappings stay in their original location.
   childPermissions?: Record<string, { child: import('@rawdesk/contracts/driver').SubagentRef; target: LiveRound['target']; permit: RoundPermit<'wire'>;
     toolCallId: string; parameterDigest: string }>;
-  sealedCut?: { target: import('@rawdesk/contracts/driver').VendorRoundRef; positions: import('@rawdesk/contracts/driver').StreamPosition[] };
-  previousCut?: import('@rawdesk/contracts/driver').StreamPosition[];
-  runningOpeningEvidence?: ResumeEvidence;
   runningOpening?: Omit<RoundOpenedV2, 'header'>;
   protocolRound?: LiveRound;
   children?: import('./child-observations.js').ChildIndex;
@@ -55,8 +50,7 @@ export interface SessionCheckpoint {
   mapping?: ProtocolMapping;
   forms?: FormPending[];
   commands?: { id: string; key: string; digest: string; receipt: SendEvidence }[];
-  // Old hosts can still drain their original reports array after a rollback.
-  extraReports?: { id: string; report: WithoutHeader<ExtraReport>; resumeEvidence?: ResumeEvidence; order: number; legacyDelivered?: true }[];
+  extraReports?: { id: string; report: WithoutHeader<ExtraReport>; order: number }[];
   reportOrder?: number;
 }
 
@@ -210,7 +204,6 @@ export function enqueue(state: SessionCheckpoint, reports: RoundReport[]) {
     }
     const admission = state.admission;
     if (admission && 'target' in report && isDeepStrictEqual(report.target.round, admission.permit.binding.round)) {
-      if (report.kind === 'driver.roundOpened') admission.opened ??= structuredClone(report);
       if ((report.kind === 'driver.accepted' || report.kind === 'driver.consumed') && report.vendorRequestId === state.active?.promptId) {
         admission.receipt = { state: 'vendorAccepted', sourceRef: report.evidenceRef };
       }
@@ -226,9 +219,7 @@ export function enqueue(state: SessionCheckpoint, reports: RoundReport[]) {
         continue;
       }
     }
-    const id = report.kind === 'driver.roundOpened' ? state.active?.openRequestId ?? state.admission?.requestId : randomUUID();
-    if (!id) throw new Error('Opened report lacks the original request');
-    state.reports.push({ id, report: structuredClone(report), order: nextOrder(state) });
+    state.reports.push({ id: randomUUID(), report: structuredClone(report), order: nextOrder(state) });
   }
   const admission = state.admission;
   const target = liveRound(state)?.target ?? admission?.opened?.target;
@@ -252,14 +243,10 @@ export function enqueueHarnessReport(state: SessionCheckpoint, report: WithoutHe
   const id = report.kind === 'driver.roundOpenedV2' ? report.openRequestId : randomUUID();
   const order = nextOrder(state);
   if (report.kind === 'driver.roundOpenedV2') {
-    const { opened, resumeEvidence } = splitOpenedEvidence(structuredClone(report));
+    const opened = structuredClone(report);
     const admission = state.admission;
-    if (admission?.requestId === id) {
-      if (resumeEvidence !== undefined) admission.resumeEvidence = resumeEvidence;
-      else if (!isDeepStrictEqual(admission.opened, opened)) delete admission.resumeEvidence;
-      admission.opened = opened;
-    }
-    (state.extraReports ??= []).push({ id, order, report: opened, ...(resumeEvidence !== undefined && { resumeEvidence }) });
+    if (admission?.requestId === id) admission.opened = opened;
+    (state.extraReports ??= []).push({ id, order, report: opened });
     return;
   }
   // Several complete JSON lines can arrive in one proxy read. Order each delta,

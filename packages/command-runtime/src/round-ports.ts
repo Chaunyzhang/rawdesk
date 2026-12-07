@@ -36,9 +36,9 @@ export function checkInboundHeader(link: AuthenticatedRoundLink, header: unknown
 }
 
 export type DriverCommand =
-  | Driver.DriverHandshake | Driver.OpenRound | Driver.ApprovalAnswer | Driver.InterruptRound | Driver.ReportACK;
+  | Driver.DriverHandshake | Driver.OpenRoundV2 | Driver.ApprovalAnswer | Driver.InterruptRound | Driver.ReportACK;
 export type DriverReport =
-  | Driver.DriverCheckpoint | Driver.RoundOpened | Driver.OpenRoundRejected | Driver.VendorAccepted | Driver.InputConsumed
+  | Driver.DriverCheckpoint | Driver.RoundOpenedV2 | Driver.OpenRoundRejected | Driver.VendorAccepted | Driver.InputConsumed
   | Driver.ApprovalPending | Driver.CancelReady | Driver.VendorReply | Driver.ToolResult
   | Driver.DriverUsage | Driver.RoundActivity | Driver.ToolProgress | Driver.RoundTerminal;
 

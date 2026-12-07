@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import { expect, it } from 'vitest';
 import { recycleHost } from '../../../src/recycle-host.js';
 import { SharedTreePeer } from '../../../src/shared-tree-peer.js';
-import { hostRequest } from '../../../src/version-host.js';
+import { hostRequest } from '../../../src/host-session.js';
 
 it('U06b completes recycle only on the replacement carrier and original adopt request', async () => {
   function carrier() {

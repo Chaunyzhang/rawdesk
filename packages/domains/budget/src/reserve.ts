@@ -19,7 +19,7 @@ export type ReservationInput = {
 export type CreditBalance = { currency: string; balanceMicros: number; basis: UsageBasis };
 export type AccountBudgetState = AccountState & { ordinaryUsageAllowed?: boolean | null; credits?: CreditBalance };
 export type AdmissionAccount = { vendor?: string; authMode?: AuthMode; status?: AccountBudgetState };
-type ReservedWindow = WindowReservation & { remainingBps?: number; observed?: boolean; cycle?: number };
+type ReservedWindow = WindowReservation & { remainingBps?: number; observed?: boolean; cycle: number };
 export type StoredReservation = Omit<BudgetReservation<'wire'>, 'windows'> & {
   limits: BudgetLimit[];
   windows: ReservedWindow[];
@@ -183,7 +183,7 @@ export function reserve(tx: BudgetReader, input: ReservationInput, account: Admi
     const sample = entry.scope.kind === 'accountWindow' && status?.windows?.find(w =>
       w.accountRef === binding.accountRef && w.windowId === entry.scope.windowId);
     const observed = !!sample && sample.basis.observedAtMs > (ledger.value.windowObservedAtMs ?? -1);
-    if (observed && updateWindowReading(ledger.value, sample)) resetWindow(ledger.value, sample.basis.observedAtMs);
+    if (observed && updateWindowReading(ledger.value, sample)) resetWindow(ledger.value);
     return { ...entry, ledger, observed };
   });
   if (creditCommitment) commitments.push(creditCommitment);
@@ -242,7 +242,7 @@ export function releaseReservationHolds(tx: BudgetReader, changes: BudgetChanges
   for (const hold of holds) {
     const { scope, amount } = hold;
     const ledger = readLedger(tx, scope);
-    if (scope.kind === 'accountWindow' && isPriorWindow(ledger.value, hold.cycle, value.basis.observedAtMs)) continue;
+    if (hold.cycle !== undefined && isPriorWindow(ledger.value, hold.cycle)) continue;
     ledger.value.reserved -= amount;
     saveLedger(changes, ledger, budgetSource(permit, sourceId));
   }

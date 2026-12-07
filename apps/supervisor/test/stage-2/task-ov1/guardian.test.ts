@@ -3,7 +3,7 @@ import { Socket } from 'node:net';
 import { expect, it, vi } from 'vitest';
 import { SharedTreePeer } from '../../../src/shared-tree-peer.js';
 import { dispatchControls } from '../../../src/host-dispatch.js';
-import { hostRequest } from '../../../src/version-host.js';
+import { hostRequest } from '../../../src/host-session.js';
 import { hostTrees } from '../../../src/host-trees.js';
 import { hostReconnect } from '../../../src/host-reconnect.js';
 import { launchMessages } from '../../../src/host-messages.js';
@@ -15,13 +15,13 @@ function carrier() {
 
 it('settles the old request on move and accepts only a successor reply to the next one', async () => {
   const old = carrier(), next = carrier(), peer = new SharedTreePeer(old);
-  const pending = hostRequest(peer, 'sealSession', 'sessionSealed', {}).then(() => 'ok', () => 'lost');
+  const pending = hostRequest(peer, 'adoptLive', 'adopted', {}).then(() => 'ok', () => 'lost');
   peer.move(next);
   expect(await Promise.race([pending, new Promise(resolve => setImmediate(() => resolve('pending')))])).toBe('lost');
-  const answer = hostRequest(peer, 'resumeStatus', 'resumedStatus', {});
+  const answer = hostRequest(peer, 'adoptLive', 'adopted', {});
   const { id } = next.send.mock.lastCall![0] as { id: string };
-  old.emit('message', { id, method: 'resumedStatus', result: 'old' });
-  next.emit('message', { id, method: 'resumedStatus', result: 'new' });
+  old.emit('message', { id, method: 'adopted', result: 'old' });
+  next.emit('message', { id, method: 'adopted', result: 'new' });
   await expect(answer).resolves.toBe('new');
 });
 
@@ -29,7 +29,7 @@ it('closes a dispatched mail on physical IPC disconnect', () => {
   const child = carrier(), socket = new Socket();
   try {
     const { control } = dispatchControls({ hosts: new Map([['tree', { child }]]) } as never);
-    control({ launchId: 'tree', message: { method: 'mail' } }, socket);
+    control({ launchId: 'tree', message: { method: 'execute' } }, socket);
     child.emit('disconnect');
     expect(socket.destroyed).toBe(true);
   } finally { socket.destroy(); }

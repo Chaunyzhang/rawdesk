@@ -148,12 +148,10 @@ export function agyChildren(state: SessionCheckpoint, session: HostSession, repo
 export function recordClaudeReports(state: SessionCheckpoint, reports: Parameters<typeof enqueue>[1], line: string,
   sequence: number, session?: HostSession) {
   const opening = state.runningOpening;
-  if (reports.some(report => report.kind === 'driver.roundOpened' || report.kind === 'driver.roundOpenedV2'))
+  if (reports.some(report => report.kind === 'driver.roundOpenedV2'))
     state.resumableSession = state.vendorSessionId;
   if (opening && reports.some(report => 'target' in report && isDeepStrictEqual(report.target, opening.target))) {
-    if (!reports.some(report => report.kind === 'driver.roundOpenedV2')) enqueueHarnessReport(state, { ...opening,
-      ...(state.runningOpeningEvidence !== undefined && { resumeEvidence: state.runningOpeningEvidence }) });
-    delete state.runningOpeningEvidence;
+    if (!reports.some(report => report.kind === 'driver.roundOpenedV2')) enqueueHarnessReport(state, opening);
     delete state.runningOpening;
   }
   const opened = state.admission?.opened;

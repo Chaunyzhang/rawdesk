@@ -11,7 +11,7 @@ import { readApprovalCard } from '@rawdesk/command-runtime/managed-action';
 import { bindManagedTool, createManagedToolLedger, observeManagedTool, waitingHookCard } from '@rawdesk/system-integrations/git/managed-tools';
 import { withReportEntries } from './report-entry.mjs';
 
-export async function proveVendorReport(context, legacySupervisor) {
+export async function proveVendorReport(context) {
   const { db, writer, world, owner, worker, round, original, tools, invocation, env, base, approve } = context;
   const target = { round, vendorSessionId: 'vendor', vendorConnectionGeneration: 1 };
   const active = { live: { target, pendingRequests: [] } };
@@ -30,16 +30,14 @@ export async function proveVendorReport(context, legacySupervisor) {
     return look;
   }
   async function send(method) {
-    const observed = await observeManagedTool(tools, invocation, env, !legacySupervisor && caller.pinBase);
-    if (legacySupervisor) delete observed.observedBaseSha;
+    const observed = await observeManagedTool(tools, invocation, env, caller.pinBase);
     source = { binding: originalCall.binding, round, coverage: originalCall.coverage, observed };
     const result = await managedToolAdmission(db, ledger, method, source, undefined, async () => {
       observedPins++;
       return { ...source, observed: await observeManagedTool(tools, invocation, env, true) };
     }, () => {});
     if (firstAction && result.card) {
-      if (legacySupervisor) assert.deepEqual(result.card.action, firstAction);
-      else assert.equal(result.card.action.binding.target.baseSha, base);
+      assert.equal(result.card.action.binding.target.baseSha, base);
     }
     return result;
   }
@@ -70,7 +68,7 @@ export async function proveVendorReport(context, legacySupervisor) {
       const second = (await beforeReply(ready[1])).card;
       assert.deepEqual(second.action, first.action);
       assert.equal(second.report, '岗位要求双端校验。');
-      if (!legacySupervisor) assert.equal(caller.pinBase, true);
+      assert.equal(caller.pinBase, true);
 
       await observe(first.action.binding.actionId, true);
       let actual;
@@ -92,7 +90,7 @@ export async function proveVendorReport(context, legacySupervisor) {
       // The prior branch is used on reconnect after the final result.
       const prior = await hookGate(caller, async () => (await send('prior')).card, () => assert.fail('terminal action admitted again'));
       assert.deepEqual(prior.card.action, first.action);
-      assert.equal(observedPins > 0, legacySupervisor);
+      assert.equal(observedPins, 0);
     } finally {
       controller.abort();
       await reply;

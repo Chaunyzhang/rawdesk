@@ -182,7 +182,6 @@ export function refreshWake(db: DatabaseSync, tx: WriteTransaction, role: RoleAd
 }
 
 export type WakeRequest = {
-  replacesPrepared?: TreeRef;
   round: RoundRef;
   tree: TreeRef;
   workspace: WorkspaceRef;
@@ -197,7 +196,6 @@ export type WakeRequest = {
     nowMs: number;
     generation?: string;
     boundary: SafeBoundary;
-    commandVersions: Readonly<Record<string, number>>;
   };
 };
 
@@ -298,14 +296,8 @@ export function roleWorkspace(db: DatabaseSync, tx: TransactionReader, role: Rol
   return nextMailSelection(db, tx, role)?.workspace ?? currentPlacement(tx, role)?.workspace ?? seatWorkspace(db, tx, role, readExecutionScope(tx.world.worldId, { businessId }));
 }
 
-function supportsOccurrence(tx: TransactionReader, role: RoleAddress, versions: Readonly<Record<string, number>>) {
-  const placed = currentPlacement(tx, role);
-  return (versions[placed && !sameInstance(placed.execution, tx.world) ? 'execution.openRound' : 'driver.openRoundV2'] ?? 0) >= 1;
-}
-
 export function occurrenceSelection(db: DatabaseSync, tx: TransactionReader, role: RoleAddress,
   request: NonNullable<WakeRequest['occurrence']>) {
-  if (!supportsOccurrence(tx, role, request.commandVersions)) return;
   return pendingOccurrenceSelection(db, tx, role, request);
 }
 
@@ -336,8 +328,7 @@ export function prepareMailWake(db: DatabaseSync, tx: WriteTransaction, budget: 
     if (!isDeepStrictEqual(original.round, round) || !isDeepStrictEqual(original.tree, tree) ||
         original.intentId !== estimate.intentId)
       throw new Error('Wake intent mismatch');
-    if (original.occurrence && (request.occurrence?.id !== original.occurrence.occurrenceId ||
-        !supportsOccurrence(tx, round.role, request.occurrence.commandVersions))) return;
+    if (original.occurrence && request.occurrence?.id !== original.occurrence.occurrenceId) return;
     const attempt = tx.readRow(attemptRef(round.attemptId))?.value;
     return attempt?.state === 'starting' && attempt.inputState === 'intentRecorded' ? original : undefined;
   }

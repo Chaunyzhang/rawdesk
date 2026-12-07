@@ -53,7 +53,7 @@ it('the scheduler resumes the pending account check after the first probe disapp
       const intent = await current.recheck(current.request(), probe);
       if (intent) opened.push(intent.messageIds);
     } });
-  const broker = vi.spyOn(holder, 'broker').mockResolvedValue({ ready: true, generation: 'engine', commandVersions: {} });
+  const broker = vi.spyOn(holder, 'broker').mockResolvedValue({ ready: true, generation: 'engine' });
   vi.useFakeTimers();
   try {
     const binding = current.frame.permit.binding;

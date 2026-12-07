@@ -1,11 +1,11 @@
 import { readFileSync } from 'node:fs';
-import type { OpenRound } from '@rawdesk/contracts/driver';
+import type { OpenRoundV2 } from '@rawdesk/contracts/harness';
 import type { ChunkProgress, OperationTypes } from '@rawdesk/contracts/devices';
 import type { RemoteArchiveACK, RemoteOpenRound, RemoteSessionRPC, RemoteSessionRPCLookup, RemoteSessionRPCReply,
   RemoteStreamSegment } from '@rawdesk/contracts/devices/execution';
 
 export const samples: {
-  localOpen: OpenRound; remoteOpen: RemoteOpenRound; segment: RemoteStreamSegment; archiveAck: RemoteArchiveACK;
+  localOpen: OpenRoundV2; remoteOpen: RemoteOpenRound; segment: RemoteStreamSegment; archiveAck: RemoteArchiveACK;
   write: Pick<OperationTypes['workspaces.write'], 'target' | 'params'> & { commandId: string };
   chunkProgress: ChunkProgress;
   listing: OperationTypes['workspaces.list']['result']; readFile: OperationTypes['workspaces.read']['result'];

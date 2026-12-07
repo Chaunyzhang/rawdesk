@@ -2,13 +2,12 @@ import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { roundReportRef } from '@rawdesk/command-runtime/managed-action';
 import { localFailure } from '@rawdesk/device-transport/local';
-import { waitingHookCard, type ManagedToolLedger, type ManagedToolSource, type ToolObservation } from '@rawdesk/system-integrations/git/managed-tools';
+import { type ManagedToolLedger, type ManagedToolSource, type ToolObservation } from '@rawdesk/system-integrations/git/managed-tools';
 
 export async function managedToolAdmission(db: DatabaseSync, ledger: ManagedToolLedger, method: 'prior' | 'admit',
   source: ManagedToolSource, beforeWait: ToolObservation | undefined, observePinned: () => Promise<ManagedToolSource | null | undefined>,
   applyVendorRule: () => void) {
   const { actionId } = source.binding;
-  const legacyObservation = !source.observed.observedBaseSha;
   async function admit() {
     // Earlier supervisors can already observe a pinned base on request,
     // but their unpinned observation does not include the observed SHA.
@@ -32,11 +31,5 @@ export async function managedToolAdmission(db: DatabaseSync, ledger: ManagedTool
     applyVendorRule();
     return ledger.admit(actionId, source.observed, beforeWait);
   }
-  const result = method === 'prior' ? { card: await ledger.prior(actionId) } : await admit();
-  if (legacyObservation && source.binding.request.kind === 'vendor' && 'card' in result && result.card?.action.binding.target.baseSha) {
-    const row = db.prepare("SELECT value_json ->> '$.firstBindingDigest' AS digest FROM current_rows WHERE domain='approvals.approval' AND id=?")
-      .get('approval/' + actionId);
-    return { ...result, card: waitingHookCard(result.card, row?.digest) };
-  }
-  return result;
+  return method === 'prior' ? { card: await ledger.prior(actionId) } : await admit();
 }

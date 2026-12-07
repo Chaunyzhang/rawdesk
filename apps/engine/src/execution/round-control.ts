@@ -10,12 +10,13 @@ import { settleUnconfirmedAction, verifyApprovalLink } from './peer-approval.js'
 import { launchRef, type Launch } from './peer-placement.js';
 import { currentProviderSession, recordProviderReply, takeNativePermissions } from './provider-requests.js';
 import type { InterruptRound, OpenRound } from '@rawdesk/contracts/driver';
+import { readRegisteredAccount } from '@rawdesk/occupancy/accounts';
 import type { TreeControlEvidence } from '@rawdesk/contracts/intervention';
 import type { Commit, WriterState } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
 import { broker, BrokerNotConnected } from './broker.js';
 import {
-  dispatchIntervention, finishTreeControl, interruptUnconfirmed, mailNotSent, mailUnconfirmed,
+  dispatchIntervention, finishTreeControl, interruptUnconfirmed, mailUnconfirmed,
   recordTreeControl, recordMailSend, takeHarnessMail, takeHarnessInterrupt, takeInterrupt, takeInterventionMail,
 } from './intervene.js';
 import type { MailIntent } from './wake.js';
@@ -45,17 +46,19 @@ export function roundControls(deps: {
 }) {
   const { options, db, commit, state, committed, liveControls, schedule } = deps;
   return function controlForRound(round: MailIntent['round'], tree: OpenRound['tree'], link: AuthenticatedRoundLink, remote?: import('./peer-placement.js').PeerRoute) {
-    function capabilities(tx: TransactionReader) {
+    function hostDriver(tx: TransactionReader) {
       const peer = tx.readRow({ domain: 'execution.hostCommands', id: tree.launchId })?.value;
-      if (peer && isDeepStrictEqual(peer.tree, tree) && isDeepStrictEqual(peer.link, link))
-        return peer.commandVersions as Record<string, number>;
+      if (!peer || !isDeepStrictEqual(peer.tree, tree) || !isDeepStrictEqual(peer.link, link)) return;
+      const attempt = tx.readRow({ domain: 'occupancy.attempt', id: round.attemptId })?.value as { binding?: { accountRef?: string } } | undefined;
+      return attempt?.binding?.accountRef ? readRegisteredAccount(tx, attempt.binding.accountRef)?.account.registration.driverId : 'claude';
     }
     let expiry: NodeJS.Timeout | undefined;
     function permissions() {
       clearTimeout(expiry);
       if (state.closing || !state.active || liveControls.get(round.role.roleId)?.attemptId !== round.attemptId) return;
       const pending = commit('execution.takePermissions', tx => {
-        if (!capabilities(tx)?.['harness.permissionReply']) return;
+        const driver = hostDriver(tx);
+        if (driver !== 'codex' && driver !== 'agy') return;
         if (remote) {
           const original = tx.readRow(launchRef(round.attemptId))?.value as Launch | undefined;
           if (!original || !remote.commandVersions?.['execution.approval'] || original.header.connectionGeneration !== remote.connectionGeneration ||
@@ -109,11 +112,9 @@ export function roundControls(deps: {
     async function driveInterrupt() {
       if (stopping) return stopping;
       const command = commit('execution.takeInterrupt', tx => {
-        const commands = capabilities(tx);
-        // A host that advertised on the previous link will renegotiate. Legacy
-        // hosts without any advertisement keep their native tree control path.
-        if (remote && !commands && tx.readRow({ domain: 'execution.hostCommands', id: tree.launchId })) return;
-        return commands?.['harness.interrupt'] ? takeHarnessInterrupt(tx, round, link) : takeInterrupt(tx, round, link);
+        const driver = hostDriver(tx);
+        if (remote && !driver) return;
+        return driver === 'codex' || driver === 'agy' ? takeHarnessInterrupt(tx, round, link) : takeInterrupt(tx, round, link);
       });
       if (!command) return;
       stopping = interrupt(command).finally(() => { stopping = undefined; });
@@ -134,40 +135,25 @@ export function roundControls(deps: {
       });
       void dispatchIntervention(
         async () => commit('execution.takeMail', tx => {
-          const commands = capabilities(tx);
-          if (remote && !commands) return;
-          if ((remote || commands?.['harness.interrupt']) && (!commands?.['harness.intervene'] || remote && !commands['harness.execute']))
-            return takeInterventionMail(db, tx, round, 'nextRound');
-          if (commands?.['harness.execute'] && currentProviderSession(tx, round.attemptId))
-            return takeHarnessMail(db, tx, round, link, 'inRound');
-          if (!remote) return takeInterventionMail(db, tx, round, 'inRound');
+          const driver = hostDriver(tx);
+          if (!driver) return;
+          if (driver === 'agy') { takeInterventionMail(db, tx, round, 'nextRound'); return; }
+          if (currentProviderSession(tx, round.attemptId)) return takeHarnessMail(db, tx, round, link, 'inRound');
         }),
         async batch => {
-          if ('kind' in batch) {
-            let evidence: SendEvidence;
-            try { evidence = await broker<SendEvidence>(options, executeOnHost(batch, remote)); }
-            catch (error) {
-              if (!remote || !(error instanceof BrokerNotConnected)) throw error;
-              evidence = { state: 'notSent', sourceRef: batch.header.requestId };
-            }
-            if (!state.closing) {
-              commit('execution.mailEvidence', tx => recordMailSend(tx, batch, evidence));
-              if (evidence.state === 'notSent' && liveControls.get(round.role.roleId)?.attemptId !== round.attemptId)
-                setImmediate(schedule);
-            }
-            return;
+          let evidence: SendEvidence;
+          try { evidence = await broker<SendEvidence>(options, executeOnHost(batch, remote)); }
+          catch (error) {
+            if (!remote || !(error instanceof BrokerNotConnected)) throw error;
+            evidence = { state: 'notSent', sourceRef: batch.header.requestId };
           }
-          const inputs = batch.inputs.toSorted((a, b) => Number(b.sender.kind === 'owner') - Number(a.sender.kind === 'owner'));
-          const message = { method: 'mail', header: { protocolMajor: 1, sender: link.local, receiver: link.peer,
-            engineLaunchId: link.engineLaunchId, connectionGeneration: link.connectionGeneration, requestId: batch.promptId },
-            batch: { ...batch, inputs } };
-          const reply = await broker<{ notSent: true } | undefined>(options, { control: { launchId: tree.launchId, message } });
-          if (reply?.notSent === true && !state.closing) {
-            commit('execution.mailNotSent', tx => mailNotSent(tx, batch.promptId));
-            if (liveControls.get(round.role.roleId)?.attemptId !== round.attemptId) setImmediate(schedule);
+          if (!state.closing) {
+            commit('execution.mailEvidence', tx => recordMailSend(tx, batch, evidence));
+            if (evidence.state === 'notSent' && liveControls.get(round.role.roleId)?.attemptId !== round.attemptId)
+              setImmediate(schedule);
           }
         },
-        async batch => { if (!state.closing) commit('execution.mailUnknown', tx => mailUnconfirmed(tx, 'kind' in batch ? batch.header.requestId : batch.promptId)); }
+        async batch => { if (!state.closing) commit('execution.mailUnknown', tx => mailUnconfirmed(tx, batch.header.requestId)); }
       ).catch(error => console.error('Round mail', round.attemptId, error.message));
       return interrupt;
     }

@@ -132,8 +132,8 @@ it.each(['codex', 'claude-js', 'claude-native'])('opens %s on its original execu
       if ((value.method === 'consume' && result === 'consumed') || (value.method === 'failed' && !value.params.uncertain)) {
         expect.soft(fixture.row('owner-inbox.item', fixture.invalidReportItemId(round.attemptId))?.status).toBe('resolved');
       }
-      if (value.params?.kind === 'driver.roundOpenedV2' || value.params?.kind === 'driver.roundOpened')
-        expect.soft(fixture.liveControls.has(round.role.roleId)).toBe(false);
+      if (value.params?.kind === 'driver.roundOpenedV2')
+        expect.soft(fixture.liveControls.has(round.role.roleId)).toBe(true);
       if (value.params?.kind === 'driver.controlResponse') {
         expect(result.kind).toBe('driver.reportAck');
         controlAcks++;

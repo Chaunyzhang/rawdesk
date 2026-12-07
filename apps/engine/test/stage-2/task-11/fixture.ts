@@ -15,11 +15,12 @@ export const header = (requestId: string): D.FrameHeader => ({ protocolMajor: 1,
   engineLaunchId: link.engineLaunchId, connectionGeneration: link.connectionGeneration, requestId });
 export const scope = business('a');
 
-export function running(accept = true) {
+export function running(accept = true, setupAccount?: (f: ReturnType<typeof fixture>) => Parameters<ReturnType<typeof fixture>['open']>[4]) {
   const f = fixture();
   onTestFinished(() => f.db.close());
+  const openAccount = setupAccount?.(f);
   f.post(scope, 'start', repo, editor);
-  const opened = f.open(editor, scope, repo);
+  const opened = f.open(editor, scope, repo, true, openAccount);
   const { frame, round } = opened;
   const { tree, permit } = frame;
   const target = { round, vendorSessionId: round.sessionId, vendorConnectionGeneration: 1 };
@@ -33,7 +34,7 @@ export function running(accept = true) {
         execution: host, configurationDigest: 'cfg', accountRef: permit.binding.accountRef, accountConfigVersion: permit.binding.accountConfigVersion },
       workspaceIdentity: { workspace: repo, volumeId: 'volume', fileId: repo.relativePath } });
   }
-  if (accept) { f.accept(frame); openV2(); }
+  if (accept) { f.accept(frame, false); openV2(); }
   const row = (domain: string, id: string) => f.write(tx => tx.readRow({ domain, id })?.value);
   const check = (originalRequestId: string, disposition: 'check' | 'abandon' = 'check', params: Partial<ReconcileParams> = {}) =>
     execute(f.writer, { protocolMajor: 1, target: editor, commandId: randomUUID(), method: 'actions.reconcile',

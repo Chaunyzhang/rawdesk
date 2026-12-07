@@ -12,7 +12,7 @@ import type { CollectionPosition } from '@rawdesk/contracts/original';
 import type { RoundAttempt } from '@rawdesk/contracts/round';
 import type { WriterIdentity } from '@rawdesk/contracts/update';
 import { recordDelivery, queuedDelivery, roundDeliveryRef } from '@rawdesk/conversations/delivery';
-import { collectControlEvent, indexRoundControls } from '../execution/round-activity.js';
+import { collectControlEvent } from '../execution/round-activity.js';
 import { attemptRef, put } from '../execution/wake.js';
 import { consumeFinal, applyFinalCollection, type FinalChange, type FinalEntry } from '../memory/consume-final.js';
 import type { FinalReaders } from './final-reader.js';
@@ -126,7 +126,6 @@ export function startCollection({ finalReader, closeFinalReaders }: FinalReaders
     if (started || stopped.signal.aborted) return;
     const upgrade = internal('execution.indexMailCommands');
     observed.commit(upgrade, owner, tx => {
-      indexRoundControls(db, tx, owner);
       const marker = { domain: 'execution.mailIndex', id: 'byCommand' };
       if (!tx.readRow(marker)) {
         for (const r of db.prepare("SELECT value_json FROM current_rows WHERE domain='conversations.message' ORDER BY commit_sequence,id").iterate()) {

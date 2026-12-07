@@ -3,8 +3,8 @@ import { launchRef } from './peer-placement.js';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { readExecutionScope, type Message } from '@rawdesk/contracts/base';
-import type { ControlResponse, DriverCheckpoint, OpenRound, RoundPermit, VendorRoundRef } from '@rawdesk/contracts/driver';
-import { commandForPeer, openRoundDigest, type OccurrenceInput, type OpenRound as HarnessOpen } from '@rawdesk/contracts/harness';
+import type { ControlResponse, DriverCheckpoint, RoundPermit, VendorRoundRef } from '@rawdesk/contracts/driver';
+import { openRoundDigest, type OccurrenceInput, type OpenRound as HarnessOpen } from '@rawdesk/contracts/harness';
 import { getValidator as driverValidator } from '@rawdesk/contracts/driver/validate';
 import type { RoundAttempt } from '@rawdesk/contracts/round';
 import type { TreeChallenge, TreeIdentityReport } from '@rawdesk/contracts/tree';
@@ -46,11 +46,7 @@ export function injectForOpen(tx: WriteTransaction, connection: AuthenticatedExe
 // Only the transaction that moves this original intent to possiblySent can hand it
 // to the driver. Loss anywhere after that commit leaves the original input in doubt.
 export function takeOpen(tx: WriteTransaction, attemptId: string, link: AuthenticatedRoundLink,
-  request: TreeChallenge, buildId: string): OpenRound<'wire'> | undefined;
-export function takeOpen(tx: WriteTransaction, attemptId: string, link: AuthenticatedRoundLink,
-  request: TreeChallenge, buildId: string, commandVersions: Readonly<Record<string, number>>): HarnessOpen | undefined;
-export function takeOpen(tx: WriteTransaction, attemptId: string, link: AuthenticatedRoundLink,
-  request: TreeChallenge, buildId: string, commandVersions?: Readonly<Record<string, number>>): HarnessOpen | undefined {
+  request: TreeChallenge, buildId: string): HarnessOpen | undefined {
   const intent = tx.readRow(intentRef(attemptId))?.value as MailIntent | undefined;
   const attempt = tx.readRow(attemptRef(attemptId))?.value as RoundAttempt<'wire'> | undefined;
   if (!intent || !attempt) throw new Error('Missing committed round');
@@ -72,28 +68,26 @@ export function takeOpen(tx: WriteTransaction, attemptId: string, link: Authenti
   });
   const header = { ...request.header, requestId: permit.intentId };
   const common = { tree: intent.tree, workspace: intent.workspace, header, permit };
-  let open: HarnessOpen;
+  let roundInputs: HarnessOpen['inputs'];
   if (intent.occurrence) {
     const { occurrenceId, scope, prompt, reason, payload, kind } = intent.occurrence;
     const input: OccurrenceInput = { kind: 'occurrence', occurrenceId, scope: readExecutionScope(intent.round.role.worldId, scope),
       ...(prompt ? { prompt, ...(reason && { reason }) } : {
         reason: kind === 'source' ? reason + '\n' + JSON.stringify(payload) : reason!,
       }) };
-    const parameters = { ...common, inputs: [input, ...inputs] as [OccurrenceInput, ...typeof inputs] };
-    const delivery = commandForPeer({ kind: 'driver.openRoundV2', ...parameters,
-      parameterDigest: openRoundDigest(parameters) }, sameInstance(intent.execution, tx.world) ? commandVersions : { 'driver.openRoundV2': commandVersions?.['execution.openRound'] ?? 0 });
-    if (delivery.state === 'pending') return;
     const ref = occurrenceRef(occurrenceId);
     const occurrence = tx.readRow(ref)?.value;
     if (!isDeepStrictEqual(occurrence?.round, intent.round) || occurrence?.status !== 'pending')
       throw new Error('Occurrence does not belong to this send');
     put(tx, ref, { ...occurrence, status: 'dispatched' });
-    open = delivery.frame;
+    roundInputs = [input, ...inputs];
   } else {
     const first = inputs.shift();
     if (!first) throw new Error('Empty mail intent');
-    open = { kind: 'driver.openRound', ...common, inputs: [first, ...inputs] };
+    roundInputs = [first, ...inputs];
   }
+  const open: HarnessOpen = { kind: 'driver.openRoundV2', ...common, inputs: roundInputs,
+    parameterDigest: openRoundDigest({ ...common, inputs: roundInputs }) };
   put(tx, { domain: 'execution.send', id: attemptId }, { header, challenge: request, buildId, parameterDigest: openRoundDigest(open) });
   tx.apply({ events: [{ eventId: JSON.stringify(['round.dispatch', attemptId]), kind: 'round.dispatch',
     target: intent.round.role, commandId: intent.commandId, causeId: intent.causeId, data: { attemptId, buildId } }] });
@@ -182,13 +176,16 @@ export function confirmRoundReconnect(tx: WriteTransaction, id: string, link: Au
   if (live && attempt?.state === 'needsReconciliation' && !attempt.terminalSourceId)
     put(tx, attemptRef(id), { ...attempt, state: 'inRound' });
   rememberProviderHost(tx, id, checkpoint.driverLaunchId, intent.tree);
+  put(tx, { domain: 'execution.hostCommands', id: intent.tree.launchId }, {
+    tree: intent.tree, driverLaunchId: checkpoint.driverLaunchId, link,
+  });
   put(tx, ref, { request, identity, driverLaunchId: checkpoint.driverLaunchId,
     ...(!live && state?.hostLost === true && { hostLost: true }) });
   return { round: intent.round };
 }
 
 export function requireReconnectedReport(tx: WriteTransaction, id: string, link: AuthenticatedRoundLink,
-  tree: OpenRound['tree'], report: Exclude<DriverReport, DriverCheckpoint> | ControlResponse | import('@rawdesk/contracts/driver').SubagentReport) {
+  tree: HarnessOpen['tree'], report: Exclude<DriverReport, DriverCheckpoint> | ControlResponse | import('@rawdesk/contracts/driver').SubagentReport) {
   const identity = tx.readRow(reconnectRef(id))?.value.identity as TreeIdentityReport | undefined;
   // A reattached CLI can still report child work from a completed turn. The
   // receipt must match that turn's original tree and vendor session in ingest.
@@ -243,14 +240,13 @@ export function markUnconfirmed(tx: WriteTransaction, send: UnconfirmedSend & { 
 
 // Build the challenge and consume the original send intention on the sole SQLite writer.
 // External I/O starts only after the caller's transaction commits.
-export function prepareDispatch(tx: WriteTransaction, intent: MailIntent, link: AuthenticatedRoundLink, buildId: string,
-  commandVersions: Readonly<Record<string, number>> = {}) {
+export function prepareDispatch(tx: WriteTransaction, intent: MailIntent, link: AuthenticatedRoundLink, buildId: string) {
   if (!isDeepStrictEqual(intent.execution, link.peer) || link.local.deviceId !== intent.round.role.deviceId ||
       link.local.instanceId !== intent.round.role.instanceId) throw new Error('Wrong execution link for this wake');
   const challenge: TreeChallenge = { kind: 'tree.challenge', tree: intent.tree, challenge: randomUUID(),
     header: { protocolMajor: 1, sender: link.local, receiver: link.peer, requestId: randomUUID(),
       engineLaunchId: link.engineLaunchId, connectionGeneration: link.connectionGeneration } };
-  const frame = takeOpen(tx, intent.round.attemptId, link, challenge, buildId, commandVersions);
+  const frame = takeOpen(tx, intent.round.attemptId, link, challenge, buildId);
   return frame && { frame, challenge };
 }
 

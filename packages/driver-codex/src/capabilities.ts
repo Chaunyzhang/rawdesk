@@ -1,6 +1,3 @@
-import { createHash } from 'node:crypto';
-import { canonicalJson } from '@rawdesk/contracts/base';
-import type { ResumeEvidence } from '@rawdesk/contracts/session-resume';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { HarnessCapabilities, RuntimeIdentity } from '@rawdesk/contracts/driver';
@@ -104,15 +101,3 @@ async function readGlobalMcpNames(configRoot: string): Promise<string[]> {
 }
 
 export const codexThreadPolicy = { sandbox: 'danger-full-access', approvalPolicy: 'untrusted', approvalsReviewer: 'user' } as const;
-
-export function codexResumeEvidence(work: object, args: readonly string[], observed: {
-  sourceRef: string; model: unknown; cwd: unknown; sandbox: unknown; approvalPolicy: unknown; approvalsReviewer: unknown;
-}): ResumeEvidence {
-  const digest = (value: unknown) => createHash('sha256').update(canonicalJson(value)).digest('hex');
-  return { version: 1, sourceRef: observed.sourceRef,
-    executionDigest: digest({ work, model: observed.model, cwd: observed.cwd,
-      options: args.filter((arg, i) => arg !== '--stdio' && arg !== '-c' && args[i - 1] !== '-c') }),
-    authorizationDigest: digest({ config: args.filter((_, i) => args[i - 1] === '-c'), mcp: 'rawdesk',
-      requested: codexThreadPolicy, sandbox: observed.sandbox,
-      approvalPolicy: observed.approvalPolicy, approvalsReviewer: observed.approvalsReviewer }) };
-}

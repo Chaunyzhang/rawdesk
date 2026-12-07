@@ -22,17 +22,15 @@ it('uses the selected driver declaration for a new driver and honors an explicit
   await expect(open('agy')).resolves.toBeUndefined();
 });
 
-it('keeps the prior native resource policy and uses only the retained SDK host’s recovery protocol', async () => {
+it('reads only valid host declarations without legacy field fallbacks', async () => {
   declaration.mockImplementation(async (_program, [file, command, driver]) => {
     expect(command).toBe('--session-version');
-    if (file.startsWith('/retained/')) return { stdout: JSON.stringify({ actualDriverVersion: '1',
-      ...(file.startsWith('/retained/recoverable/') && { sharedSessionRecovery: true }) }) };
-    expect(file).toMatch(/driver-host\/target\/src\/main.js$/);
-    return { stdout: JSON.stringify({ sharedHost: true, legacySharedHost: driver === 'native', coldStartSerialization: driver === 'native',
-      singleDeviceSubscription: driver === 'native', ...(driver === 'sdk' && { sdkVersion: '2', sharedEngineContinuation: true }) }) };
+    if (file.startsWith('/invalid/')) return { stdout: JSON.stringify({ actualDriverVersion: '1' }) };
+    expect(file).toBe('/current/bin/driver-host.js');
+    return { stdout: JSON.stringify({ sharedHost: true, coldStartSerialization: driver === 'native',
+      singleDeviceSubscription: driver === 'native', boundUsageProbe: driver === 'native',
+      ...(driver === 'sdk' && { sdkVersion: '2', sharedEngineContinuation: true }) }) };
   });
-  await expect(driverDeclaration('/retained/old', 'native')).resolves.toMatchObject({
-    sharedHost: true, coldStartSerialization: true, singleDeviceSubscription: true });
-  await expect(driverDeclaration('/retained/old', 'sdk')).resolves.toMatchObject({ sharedHost: false, sharedEngineContinuation: false });
-  await expect(driverDeclaration('/retained/recoverable', 'sdk')).resolves.toMatchObject({ sharedHost: true, sharedEngineContinuation: false });
+  await expect(driverDeclaration('/invalid/old', 'sdk')).rejects.toThrow(/Invalid driver declaration/);
+  await expect(driverDeclaration('/current', 'sdk')).resolves.toMatchObject({ sharedHost: true, sharedEngineContinuation: true });
 });

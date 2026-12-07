@@ -7,12 +7,11 @@ import type { WriterIdentity } from '@rawdesk/contracts/update';
 import { readProcessSnapshot, verifyTreeIdentity } from '@rawdesk/process-platform/process-identity';
 import { challengeTree, replyHeader } from './control.js';
 import { attachDriver } from './host-reconnect.js';
-import type { Host, HostMessage, OriginalDispatch } from './host-session.js';
+import { hostRequest, type Host, type HostMessage, type OriginalDispatch } from './host-session.js';
 import { readLaunch, recordedIdentity } from './inventory.js';
 import { bindReplacementHost } from './recycle-host.js';
 import type { WriterCall } from './runtime/engine-control.js';
 import type { TransferTree } from './vendor-hosts.js';
-import { hostRequest } from './version-host.js';
 
 export function transferLiveTree(current: Host, original: OriginalDispatch, ports: {
   root: string; sockets: string; directory: string; local: InstanceAddress; writerCall: WriterCall;

@@ -31,7 +31,6 @@ it('uses the office, freezes the submitted settings and reopens an unsent intent
       launch: 'e', buildId: 'b', presets: '', build: { buildId: 'b', artifactDigest: 'b'.repeat(64) }, previous: [] };
     const deps = { options, world, db: f.db, commit: worldCommit(f.writer, world, owner), idle: new Map(), prepareWake: prepareMailWake };
     expect(f.post(global, 'office-mail').status).toBe('received');
-    // Task-28 leaves this marker after a successful round-boundary handoff.
     f.write(tx => put(tx, { domain: 'occupancy.placement', id: ceo.roleId }, { state: 'active' }));
     const missing = { domain: 'owner-inbox.item', id: JSON.stringify(['execution.accountMissing', null, ceo.roleId]) };
     expect(prepareRound(deps, ceo)).toBeUndefined();
