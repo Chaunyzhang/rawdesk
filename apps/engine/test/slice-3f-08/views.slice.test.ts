@@ -129,7 +129,7 @@ it('serves default queries, concise org summaries with revisions, avatars, notif
       .toMatchObject({ status: 'applied', result: { version: 1, settings: { enabled: true, sound: false } } });
 
     const inboxSub = client.subscribe(req('inbox.subscribe', { afterSequence: 0 }) as Parameters<typeof client.subscribe>[0])[Symbol.asyncIterator]();
-    const sysSub = client.subscribe(req('system.subscribe', { afterSequence: initialSys.position.watermark }) as Parameters<typeof client.subscribe>[0])[Symbol.asyncIterator]();
+    const sysSub = client.subscribe(req('system.subscribe', { afterSequence: 0 }) as Parameters<typeof client.subscribe>[0])[Symbol.asyncIterator]();
     let noticeItemId = '';
     let largePrompt = '';
     let settingsVersion = 1;
@@ -140,6 +140,12 @@ it('serves default queries, concise org summaries with revisions, avatars, notif
     let beforeRestartInboxWatermark = 0;
 
     try {
+      // Prime system.subscribe by consuming the seeded initial notice so it is parked on live wakeups before writes.
+      const initialSysLive = await nextWithin(sysSub as AsyncIterator<SystemMessageUpdate>, 'system.subscribe initial');
+      expect(initialSysLive.messages).toMatchObject([{ kind: 'organization.changed', body: expect.stringContaining('老板创建了世界') }]);
+      const pendingInboxAlert = nextWithin(inboxSub as AsyncIterator<InboxUpdate<'wire'>>, 'inbox.subscribe pm ask');
+      void pendingInboxAlert.catch(() => {});
+
       // U08 + U04a/b/U22: upload role avatar and revise large settings prompt.
       const pmSubject = { kind: 'role' as const, id: 'pm' };
       const pmObj = roster.worlds[0]!.structure!.objects.find(o => o.subject.kind === 'role' && o.subject.id === 'pm')!;
@@ -167,7 +173,6 @@ it('serves default queries, concise org summaries with revisions, avatars, notif
       let sysNoticeBody = '';
       for (let step = 0; step < 3; step++) {
         const update = await nextWithin(sysSub as AsyncIterator<SystemMessageUpdate>, 'system.subscribe notice ' + step);
-        beforeRestartSysWatermark = update.commitSequence;
         const found = update.messages.find(m => m.itemId === noticeItemId);
         if (found) { sysNoticeBody = found.body; break; }
       }
@@ -178,11 +183,14 @@ it('serves default queries, concise org summaries with revisions, avatars, notif
         state: { settings: { prompt: largePrompt } },
       });
 
-      // U18 default node creation ("Skill实验室").
+      // U18 default node creation ("Skill实验室"). Consume its system notice so beforeRestartSysWatermark sits after 'lab'.
       expect(await client.command(req('organization.create', {
         kind: 'node', id: 'lab', displayName: 'Skill实验室',
         executionScope: { scope: 'business', worldId: world.worldId, businessId: 'lab' },
       }, world, { expectedVersion: 0 }) as Parameters<typeof client.command>[0])).toMatchObject({ status: 'applied', result: { kind: 'node', id: 'lab', version: 1 } });
+      const labSysUpdate = await nextWithin(sysSub as AsyncIterator<SystemMessageUpdate>, 'system.subscribe lab');
+      expect(labSysUpdate.messages.some(m => m.kind === 'organization.changed' && m.body.includes('Skill实验室'))).toBe(true);
+      beforeRestartSysWatermark = labSysUpdate.commitSequence;
 
       // Gi10: owner-authored inbox.ask directly via client.command must not appear as an agentCard.
       const ownerAuthor = { ...world, kind: 'owner', subjectId: 'owner' };
@@ -208,7 +216,7 @@ it('serves default queries, concise org summaries with revisions, avatars, notif
         },
       } as Parameters<typeof client.command>[0])).toMatchObject({ status: 'applied' });
 
-      const inboxAlert = await nextWithin(inboxSub as AsyncIterator<InboxUpdate<'wire'>>, 'inbox.subscribe pm ask');
+      const inboxAlert = await pendingInboxAlert;
       expect(inboxAlert.items).toContainEqual(expect.objectContaining({ itemId: 'ask-pm-1', status: 'open' }));
       const inboxPage = await client.query(req('inbox.list', {}) as Parameters<typeof client.query>[0]) as InboxSnapshot<'wire'>;
       const askedItem = inboxPage.items.find(i => i.itemId === 'ask-pm-1')!;
@@ -288,21 +296,38 @@ it('serves default queries, concise org summaries with revisions, avatars, notif
       memberVersion: 3, members: expect.arrayContaining([workerAuthor, pmAuthor]),
     });
 
-    // U15 + U04b + U10: subscribe activity.subscribe & inbox/system after restart, resolve todo,
-    // verify real committed activity event wakeup, then disconnect & catch up by watermark.
+    // U15 + U04b + U10: subscribe activity.subscribe & inbox/system after restart, prime each before writes
+    // so live wakeups are exercised, then disconnect & catch up by watermark.
     const actBefore = await client2.query(req('activity.query', { roleId: 'pm' }) as Parameters<typeof client2.query>[0]) as {
       position: { watermark: number };
     };
     const actSub = client2.subscribe(req('activity.subscribe', {
-      roleId: 'pm', afterSequence: actBefore.position.watermark,
+      roleId: 'pm', afterSequence: Math.max(0, actBefore.position.watermark - 1),
     }) as Parameters<typeof client2.subscribe>[0])[Symbol.asyncIterator]();
     const reconnectedSys = client2.subscribe(req('system.subscribe', {
-      afterSequence: beforeRestartSysWatermark,
+      afterSequence: Math.max(0, beforeRestartSysWatermark - 1),
     }) as Parameters<typeof client2.subscribe>[0])[Symbol.asyncIterator]();
     const reconnectedInbox = client2.subscribe(req('inbox.subscribe', {
-      afterSequence: beforeRestartInboxWatermark,
+      afterSequence: Math.max(0, beforeRestartInboxWatermark - 1),
     }) as Parameters<typeof client2.subscribe>[0])[Symbol.asyncIterator]();
     try {
+      for (;;) {
+        const primed = await nextWithin(actSub as AsyncIterator<ActivityEvent>, 'activity.subscribe primed');
+        if (primed.kind === 'activity.roleSnapshot' && primed.commitSequence >= actBefore.position.watermark) break;
+      }
+      const primedInbox = await nextWithin(reconnectedInbox as AsyncIterator<InboxUpdate<'wire'>>, 'restarted inbox.subscribe primed');
+      expect(primedInbox.items).toContainEqual(expect.objectContaining({ itemId: 'ask-pm-1', status: 'open' }));
+      const primedSys = await nextWithin(reconnectedSys as AsyncIterator<SystemMessageUpdate>, 'restarted system.subscribe primed');
+      expect(primedSys.messages.some(m => m.body.includes('Skill实验室'))).toBe(true);
+      expect(primedSys.messages.some(m => m.itemId === noticeItemId)).toBe(false);
+
+      const pendingActEvent = nextWithin(actSub as AsyncIterator<ActivityEvent>, 'live activity.subscribe wakeup');
+      const pendingInboxLive = nextWithin(reconnectedInbox as AsyncIterator<InboxUpdate<'wire'>>, 'restarted inbox.subscribe');
+      const pendingSysLive = nextWithin(reconnectedSys as AsyncIterator<SystemMessageUpdate>, 'restarted system.subscribe');
+      void pendingActEvent.catch(() => {});
+      void pendingInboxLive.catch(() => {});
+      void pendingSysLive.catch(() => {});
+
       const replyReceipt = await client2.command(req('inbox.reply', {
         kind: 'answer', itemId: 'ask-pm-1', messageId: 'ans-msg-1',
         causeKind: 'message', causeId: 'ask-msg-1', body: '同意执行',
@@ -310,13 +335,13 @@ it('serves default queries, concise org summaries with revisions, avatars, notif
       expect(replyReceipt).toMatchObject({ status: 'applied' });
 
       // Activity subscription wakes directly on committed inbox.reply / message activity!
-      const liveActEvent = await nextWithin(actSub as AsyncIterator<ActivityEvent>, 'live activity.subscribe wakeup');
+      const liveActEvent = await pendingActEvent;
       expect(liveActEvent.commitSequence).toBeGreaterThanOrEqual(replyReceipt.commitSequence);
       const midActWatermark = liveActEvent.commitSequence;
 
-      // Inbox subscription sees resolved todo while open list empties; system subscription sees post-restart edit.
-      const inboxCatchUp = await nextWithin(reconnectedInbox as AsyncIterator<InboxUpdate<'wire'>>, 'restarted inbox.subscribe');
-      expect(inboxCatchUp.items).toContainEqual(expect.objectContaining({
+      // Inbox subscription wakes online with resolved todo while open list empties; system subscription wakes on post-restart edit.
+      const inboxLiveUpdate = await pendingInboxLive;
+      expect(inboxLiveUpdate.items).toContainEqual(expect.objectContaining({
         itemId: 'ask-pm-1', status: 'resolved', createdAtMs: recordedCreatedAtMs, updatedAtMs: expect.any(Number),
       }));
       expect((await client2.query(req('inbox.list', {}) as Parameters<typeof client2.query>[0]) as InboxSnapshot<'wire'>).items.filter(i => i.status === 'open')).toEqual([]);
@@ -326,9 +351,29 @@ it('serves default queries, concise org summaries with revisions, avatars, notif
         { subject: pmSubject, settings: { prompt: '恢复正常' } }, world, { expectedVersion: settingsVersion + 1 }) as Parameters<typeof client2.command>[0]) as {
         result: { itemId: string };
       };
-      const sysCatchUp = await nextWithin(reconnectedSys as AsyncIterator<SystemMessageUpdate>, 'restarted system.subscribe');
-      expect(sysCatchUp.messages.some(m => m.itemId === postRestartEdit.result.itemId)).toBe(true);
-      expect(sysCatchUp.messages.some(m => m.itemId === noticeItemId)).toBe(false);
+      const sysLiveUpdate = await pendingSysLive;
+      expect(sysLiveUpdate.messages.some(m => m.itemId === postRestartEdit.result.itemId)).toBe(true);
+      expect(sysLiveUpdate.messages.some(m => m.itemId === noticeItemId)).toBe(false);
+
+      // Verify disconnected catch-up from saved before-restart watermarks for inbox & system as well as activity.
+      await reconnectedInbox.return?.();
+      await reconnectedSys.return?.();
+      const inboxResumed = client2.subscribe(req('inbox.subscribe', {
+        afterSequence: beforeRestartInboxWatermark,
+      }) as Parameters<typeof client2.subscribe>[0])[Symbol.asyncIterator]();
+      const sysResumed = client2.subscribe(req('system.subscribe', {
+        afterSequence: beforeRestartSysWatermark,
+      }) as Parameters<typeof client2.subscribe>[0])[Symbol.asyncIterator]();
+      try {
+        const inboxCatchUp = await nextWithin(inboxResumed as AsyncIterator<InboxUpdate<'wire'>>, 'resumed inbox.subscribe catch-up');
+        expect(inboxCatchUp.items).toContainEqual(expect.objectContaining({ itemId: 'ask-pm-1', status: 'resolved' }));
+        const sysCatchUp = await nextWithin(sysResumed as AsyncIterator<SystemMessageUpdate>, 'resumed system.subscribe catch-up');
+        expect(sysCatchUp.messages.some(m => m.itemId === postRestartEdit.result.itemId)).toBe(true);
+        expect(sysCatchUp.messages.some(m => m.itemId === noticeItemId || m.body.includes('Skill实验室'))).toBe(false);
+      } finally {
+        await inboxResumed.return?.();
+        await sysResumed.return?.();
+      }
 
       // Disconnect activity.subscribe, post a group message mentioning PM, then reconnect from midActWatermark to catch up!
       await actSub.return?.();
