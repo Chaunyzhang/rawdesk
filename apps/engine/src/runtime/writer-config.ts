@@ -23,10 +23,6 @@ export const runtimeKey = process.env.RAWDESK_EXECUTION_LINK;
 export const privateMethod = 'runtime.writerControl';
 export type Cut = { proxyWatermarks: ProxyWatermark[] };
 
-export function presetManifest(directory: string): WorldPreset {
-  return JSON.parse(readFileSync(join(directory, 'default', 'world.json'), 'utf8'));
-}
-
 export const privateWriterGroup = {
   operations: { [privateMethod]: { kind: 'command' as const } },
   validate: (request: unknown) => !!runtimeKey && (request as WireCommandEnvelope)?.params?.key === runtimeKey &&

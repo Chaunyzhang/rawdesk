@@ -2,11 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { roleAvatars } from '@rawdesk/artifact-store/role-avatars';
 import { registered } from '@rawdesk/artifact-store/delivery';
-import { assignmentHandlers, workScope, workDirectory, type PeerMailServices } from '@rawdesk/command-runtime/assignment-commands';
+import { assignmentHandlers, workScope, workDirectory } from '@rawdesk/command-runtime/assignment-commands';
 import type { CommandHandler } from '@rawdesk/command-runtime/execute';
 import { organizationHandlers, type CreatorAgent } from '@rawdesk/command-runtime/organization-commands';
 import { cancelPeerMailHandler } from '@rawdesk/command-runtime/peer-outbox';
@@ -23,12 +22,7 @@ import type { PresetRole } from '@rawdesk/organization/preset';
 import { validateGroupSelection } from '@rawdesk/organization/relations';
 import { hasRole } from '@rawdesk/organization/workers';
 import { mailWakeupRef, markMailPending } from '@rawdesk/wakeups/mail';
-import type { executionDeliveries } from '../execution/peer-delivery.js';
-import { assignmentSettings } from '../execution/round-config.js';
-import { worldMutations } from '../execution/world-commands.js';
-import type { worldSessions } from './readers.js';
-import type { ReadContext } from './world-runtime.js';
-import { presetManifest, type Start } from './writer-config.js';
+import { presetManifest, type ReadContext } from './world-runtime.js';
 
 export function mailHandlers(directory: string, world: WorldAddress, worldDirectory?: string,
   creatorSelection?: CreatorAgent) {
@@ -129,12 +123,9 @@ async function* readMailbox(wire: WireCommandEnvelope, { world, signal }: ReadCo
 
 export const mailboxReaders = { 'conversation.read': readMailbox, 'conversation.subscribe': readMailbox };
 
-export function mailCommands(options: Start, world: WorldAddress, db: DatabaseSync, mail: ReturnType<typeof mailHandlers>,
-  trustedOwner: (caller: AuthenticatedCaller) => boolean, sessions: ReturnType<typeof worldSessions>,
-  delivery: ReturnType<typeof executionDeliveries>, peerMail: PeerMailServices) {
-  const assignments = assignmentHandlers({
-    executionDelivery: delivery.record, artifacts: { registered }, sessions, peerMail, settingsFor: assignmentSettings(options, world, db),
-  });
-  const handlers = { ...worldMutations(db, mail, trustedOwner, peerMail), 'devices.cancelMail': cancelPeerMailHandler };
+export function mailCommands(services: Omit<Parameters<typeof assignmentHandlers>[0], 'artifacts'>,
+  createMutations: () => Record<string, CommandHandler>) {
+  const assignments = assignmentHandlers({ ...services, artifacts: { registered } });
+  const handlers = { ...createMutations(), 'devices.cancelMail': cancelPeerMailHandler };
   return { assignments, handlers };
 }

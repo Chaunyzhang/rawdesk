@@ -15,7 +15,7 @@ export interface PendingOriginal<Domain extends string, Identity extends object>
 export type RecoveryObservation<Evidence, Action> =
   | { readonly state: 'received'; readonly evidence: Evidence }
   | { readonly state: 'notSent'; readonly evidence: Evidence }
-  | { readonly state: 'unknown' }
+  | { readonly state: 'unknown'; readonly reason?: string; readonly evidence?: Evidence }
   | { readonly state: 'actionable'; readonly action: Action; readonly evidence: Evidence };
 
 export interface RecoveryDecision<Original, Evidence, Action> {
@@ -27,7 +27,7 @@ export interface PendingRecovery<Original extends PendingOriginal<string, object
   // Register an existing pending row only while its snapshot still matches in the world writer.
   register(tx: TransactionReader, original: Original): Original | undefined;
   // Read the original outcome outside the write transaction. An actionable result names an existing control.
-  lookup(original: Original): Promise<RecoveryDecision<Original, Evidence, Action>>;
+  lookup(original: Original, signal?: AbortSignal): Promise<RecoveryDecision<Original, Evidence, Action>>;
   // Recheck world, original identity, generation and row version in this transaction. Unknown retains the original.
   settle(tx: WriteTransaction, decision: RecoveryDecision<Original, Evidence, Action>): 'applied' | 'unchanged' | 'stale';
 }

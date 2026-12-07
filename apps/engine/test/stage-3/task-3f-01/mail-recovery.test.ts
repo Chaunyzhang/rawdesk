@@ -83,6 +83,8 @@ it('looks up an in-flight letter without sending again and files its late receip
     expect(found.observation.state).toBe('received');
     const settle = () => a.commit('test.settle', tx => adapter.settle(tx, found));
     expect(settle()).toBe('applied');
+    const sent = a.db.prepare("SELECT value_json ->> '$.status' AS status FROM current_rows WHERE domain='devices.peerSendState' AND id=?").get(id);
+    expect(sent?.status).toBe('confirmed');
     const filed = watermark(a.db);
     expect(settle()).toBe('stale');
     expect(watermark(a.db)).toBe(filed);

@@ -1,7 +1,5 @@
-import { existsSync, mkdirSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { BroadcastChannel } from 'node:worker_threads';
-import { publishInboxChanges } from '@rawdesk/command-runtime/inbox-commands';
 import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
 import {
   isCreateWorldRequest, platformLayout, type CommandEnvelope, type CreatedOrganization, type Receipt,
@@ -10,15 +8,12 @@ import {
 import type { OrganizationSubject } from '@rawdesk/contracts/organization';
 import { isWorkspaceOperation, localFailure } from '@rawdesk/device-transport/local';
 import { markCommand } from '@rawdesk/diagnostics/control-timing';
-import { worldAddressFor } from '@rawdesk/organization/preset';
+import { worldAddressFor, type WorldPreset } from '@rawdesk/organization/preset';
 import { organizationObject } from '@rawdesk/organization/relations';
 import { startWorldReader, type WorldRead, type WorldSnapshot } from '@rawdesk/sqlite-store/read-worker';
-import { incompleteWorldInstall, type WorldDatabase } from '@rawdesk/sqlite-store/world-db';
+import { incompleteWorldInstall } from '@rawdesk/sqlite-store/world-db';
 import { startWorldWriter } from '@rawdesk/sqlite-store/writer';
 import type { EngineAssembly, EngineStart } from '../server.js';
-import { startCollection } from './final-collection.js';
-import type { FinalReaders } from './final-reader.js';
-import { bindWorldWriter, presetManifest, type Start } from './writer-config.js';
 
 export interface ReadWorld {
   readonly changed: AbortSignal;
@@ -34,6 +29,10 @@ export interface ReadContext {
   signal: AbortSignal;
   readonly worldIds?: readonly string[];
   world(id: string): ReadWorld;
+}
+
+export function presetManifest(directory: string): WorldPreset {
+  return JSON.parse(readFileSync(join(directory, 'default', 'world.json'), 'utf8'));
 }
 
 function worldRuntime(world: WorldAddress, path: string, presets: string, assembly: EngineAssembly, defaultWriter: URL, ready: boolean): WorldRuntime {
@@ -190,20 +189,4 @@ export function openWorlds(options: EngineStart, assembly: EngineAssembly, defau
     prewarm() { if (coldWorldPage) assembly.firstWorld?.prewarm(); },
     async close() { await Promise.all([assembly.firstWorld?.close(), ...[...worlds.values()].map(world => world.close())]); },
   };
-}
-
-// Runs only on the world's writer thread. All consumers observe the sequence after its transaction commits.
-export function startWorldCommits(options: Start, world: WorldAddress, binding: WorldDatabase & { initializeEmpty?: boolean },
-  readers: FinalReaders) {
-  const runtime = bindWorldWriter(options, world, binding);
-  const { db, identity, previous, candidate, state, bound } = runtime;
-  const collection = startCollection(readers, options, world, db, bound.transactions);
-  if (state.active && !previous) collection.register(identity);
-  if (state.active) collection.start();
-  const committed = new BroadcastChannel(options.launch + '/' + world.worldId);
-  const inboxRows = db.prepare("SELECT 1 FROM current_rows WHERE domain='owner-inbox.item' AND commit_sequence=? LIMIT 1");
-  const publish = (sequence: number) => committed.postMessage(sequence);
-  const writer = publishInboxChanges(collection.writer, sequence => !!inboxRows.get(sequence), publish);
-  const recoverOnOpen = !previous && !candidate && !options.initial?.some(c => c.worldId === world.worldId);
-  return { db, identity, state, bound, cut: runtime.cut, collection, committed, writer, publish, recoverOnOpen };
 }

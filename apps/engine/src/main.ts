@@ -24,7 +24,7 @@ import { reconcileRetiredLaunch } from './execution/prepare-round.js';
 import { supervisorPeerExecution } from './execution/peer-placement.js';
 import { worldPlacement } from './execution/placement.js';
 import { interruptHandler } from './execution/intervene.js';
-import { worldSkillCommands } from './execution/world-commands.js';
+import { worldMutations, worldSkillCommands } from './execution/world-commands.js';
 import { worldPeerMail } from './execution/peer-receive.js';
 import { peerMailCommits, peerMailTransport, peerMailWriter } from './execution/peer-mail.js';
 import { deviceWriter } from './runtime/device-routes.js';
@@ -32,7 +32,7 @@ import { engineOperationGroups } from './runtime/operation-groups.js';
 import { forgetWaitTree, wake } from './execution/open-round.js';
 import type { IdleRound } from './execution/prepare-round.js';
 import { roundWriterActions } from './execution/reconnect-actions.js';
-import { budgetCommands, worldPricing, creatorAgent } from './execution/round-config.js';
+import { assignmentSettings, budgetCommands, worldPricing, creatorAgent } from './execution/round-config.js';
 import { type LiveControl, roundControls } from './execution/round-control.js';
 import { roundLinkMessages, roundPermitMessages, liveRoundReportMessages } from './execution/round-messages.js';
 import { mailSchedule } from './execution/schedule.js';
@@ -49,8 +49,7 @@ import {
   groups, readTools, cliMethods, cliWire, worldReaders, worldSessions, sessionReadContext,
 } from './runtime/readers.js';
 import { runtimeActions } from './runtime/writer-actions.js';
-import { startWorldCommits } from './runtime/world-runtime.js';
-import { type WorldCommand, worldCommit, serveWriterCommands, waitForWriters, writerControl } from './runtime/writer-commands.js';
+import { type WorldCommand, worldCommit, serveWriterCommands, startWorldCommits, waitForWriters, writerControl } from './runtime/writer-commands.js';
 import { type Start, privateMethod, privateWriterGroup } from './runtime/writer-config.js';
 import { startEngine, type EngineAssembly } from './server.js';
 
@@ -96,7 +95,9 @@ function worldWriter(options: Start, world: WorldAddress) {
   const sessions = worldSessions(db);
   const artifactStore = deliveryStore(options, world.worldId, reader.read);
   const delivery = executionDeliveries(options, world, db, commit, writer);
-  const routes = mailCommands(options, world, db, mail, control.localOwner, sessions, delivery, peerMail.services);
+  const routes = mailCommands({
+    executionDelivery: delivery.record, sessions, peerMail: peerMail.services, settingsFor: assignmentSettings(options, world, db),
+  }, () => worldMutations(db, mail, control.localOwner, peerMail.services));
   const mutations = new Map<string, CommandHandler>(Object.entries({
     ...routes.assignments, ...worldPricing(db, root), ...routes.handlers, 'occupancy.interrupt': interruptHandler,
   }));

@@ -76,7 +76,7 @@ docs/                     产品依据、架构文档与公开契约说明
 | 职责 | 所属模块（`apps/engine/src/`） |
 |---|---|
 | 接入请求 | `main.ts` 组装进程和各世界的端口。`server.ts` 的 `startEngine` 核实例身份，按操作表派发本机请求。`runtime/operation-groups.ts` 登记操作及其校验器。`mcp/server.ts` 认证岗位会话，按同一操作的工具分支校验参数并交给登记的处理器。 |
-| 打开、重开和通知 | `runtime/world-runtime.ts` 从实例目录找回已安装的世界，按需启动每个世界的写线程和读线程。首装期间，世界读口和实例名册都等首笔写入完成。写线程使用现有的启动代次和提交后通知端口。`runtime/writer-config.ts` 绑定写身份，`runtime/writer-commands.ts` 处理写请求、就绪应答和关闭。 |
+| 打开、重开和通知 | `runtime/world-runtime.ts` 从实例目录找回已安装的世界，按需启动每个世界的写线程和读线程。首装期间，世界读口和实例名册都等首笔写入完成。`runtime/writer-config.ts` 绑定写身份。`runtime/writer-commands.ts` 在世界写线程启动采集、接通提交后通知，并处理写请求、就绪应答和关闭。 |
 | 普通岗位来信 | `runtime/mail-routes.ts` 登记发信、派单和基础信箱读口。正式进程的查询和订阅由 `runtime/readers.ts` 交给世界读线程，`runtime/world-views.ts` 在同一已提交快照上读取来信、收件回执和水位。订阅沿用世界提交频道。 |
 | 单次开轮 | `execution/prepare-round.ts` 编排本机一笔 `execution.prepare` 事务。`execution/round-preparation.ts` 读取岗位任命、账号和工作范围，准备本机或对端所需的开轮输入。`execution/round-admission.ts` 处理等待、准入和对端原启动号的核对。对端查询在写事务外执行，结果回到原世界复核后提交。 |
 
