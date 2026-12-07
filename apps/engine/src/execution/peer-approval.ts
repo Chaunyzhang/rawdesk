@@ -36,6 +36,11 @@ export function validOriginalRequest(binding: ManagedToolSource['binding'], sour
 }
 export interface PeerObservation { peer: PeerRoute; launch?: Launch; source?: ManagedToolSource; native?: ApprovalPending }
 const lossRef = (id: string) => ({ domain: 'execution.peerApprovalClosed', id });
+export function hasOriginalPermitUse(tx: ApprovalReader, { permit }: Launch) {
+  const use = tx.readRow({ domain: 'budget.permitUse', id: permit.permitId })?.value;
+  return use?.permitId === permit.permitId && use.intentId === permit.intentId &&
+    use.consumptionId === permit.consumptionId && use.attemptId === permit.binding.round.attemptId;
+}
 export function verifyApprovalLink(tx: ApprovalReader, launch: Launch, peer: PeerRoute, original: boolean) {
   const { round, execution } = launch.permit.binding;
   if (!sameWorld(tx.world, round.role) || !sameWorld(tx.world, peer.world) || peer.subject.peer.mode !== 'executor' ||
@@ -52,7 +57,7 @@ export function verifyToolEntry(tx: WriteTransaction, launch: Launch, peer: Peer
   const { binding, round, tree } = source, { actionId, request } = binding;
   const stored = tx.readRow({ domain: 'approvals.action', id: actionId })?.value as ManagedAction<'wire'> | undefined;
   if (!equal(round, launch.permit.binding.round) || !equal(tree, launch.tree) ||
-      !tx.readRow({ domain: 'budget.permitUse', id: launch.permit.permitId }) ||
+      !hasOriginalPermitUse(tx, launch) ||
       (stored && (!equal(stored.binding.originalAction.round, round) || !equal(stored.binding.request, request) ||
         stored.binding.parameterDigest !== binding.parameterDigest || !sameInstance(stored.binding.execution, peer.execution))))
     throw localFailure('ACCESS_DENIED');
@@ -79,6 +84,7 @@ export function checkIssuedPermission(tx: WriteTransaction, launch: Launch, peer
   if (live.intent.kind !== 'permissionReply') return;
   verifyApprovalLink(tx, launch, peer, true);
   if (live.intent.decision !== 'allow') return;
+  if (!hasOriginalPermitUse(tx, launch)) throw localFailure('ACCESS_DENIED');
   const pending = nativePermission(tx, live.intent.actionId);
   if (!pending) throw localFailure('WRITE_CONFLICT');
   if (live.permission?.basis === 'ownerDecision') {

@@ -1,5 +1,5 @@
 import { worldCommit } from '../runtime/writer-commands.js';
-import { actionExecution, settleUnconfirmedAction, recordRemoteToolReport, verifyApprovalLink, validOriginalRequest, verifyToolEntry, type PeerObservation } from './peer-approval.js';
+import { actionExecution, hasOriginalPermitUse, settleUnconfirmedAction, recordRemoteToolReport, verifyApprovalLink, validOriginalRequest, verifyToolEntry, type PeerObservation } from './peer-approval.js';
 import type { InstanceAddress } from '@rawdesk/contracts/base';
 import { sameInstance } from '@rawdesk/contracts/devices';
 import { randomUUID } from 'node:crypto';
@@ -78,7 +78,7 @@ export function lookupTool(observation?: ToolObservation): LookupManagedAction {
     let source = observation;
     if (source && 'peer' in source) {
       const { launch, peer, native } = source;
-      if (!launch) return;
+      if (!launch || !hasOriginalPermitUse(tx, launch)) return;
       try { verifyApprovalLink(tx, launch, peer, true); } catch { return; }
       if (!source.source) {
         const pending = nativePermission(tx, id);
@@ -170,7 +170,15 @@ export function notifyRemoteDecision(options: Start, world: WorldAddress, execut
 }
 export function notifyDecisions(options: Start, world: WorldAddress, controls: ReadonlyMap<string, LiveControl>, db?: DatabaseSync) {
   return function decisionsChanged(actionId?: string, pinBase?: boolean) {
-    for (const control of controls.values()) control.permissions?.();
+    if (actionId === undefined) {
+      for (const control of controls.values()) control.permissions?.();
+    } else {
+      const row = db?.prepare(`SELECT value_json->>'$.binding.originalAction.round.role.roleId' AS role,
+        value_json->>'$.binding.originalAction.round.attemptId' AS attempt FROM current_rows
+        WHERE domain='approvals.action' AND id=?`).get(actionId);
+      const control = row && controls.get(String(row.role));
+      if (control && control.attemptId === row.attempt) control.permissions?.();
+    }
     const rows = db?.prepare(`SELECT DISTINCT value_json->'$.binding.execution' AS address FROM current_rows
       WHERE domain='approvals.action' AND (? IS NULL OR id=?)`).all(actionId ?? null, actionId ?? null) ?? [];
     for (const { address } of rows) {
@@ -205,19 +213,34 @@ export function approvalDecisionCommands(deps: {
   decisionsChanged: ReturnType<typeof notifyDecisions>; schedule(): void;
 }): Record<string, WorldCommand> {
   const { options, world, db, writer, committed, decisionsChanged, schedule } = deps;
+  const receiptExists = db.prepare(`SELECT 1 FROM command_receipts WHERE world_id=? AND source_device_id=?
+    AND principal=? AND subject_id=? AND source_generation=? AND command_id=?`);
   const decideApproval: WorldCommand = async (command, caller, registered) => {
     const request = command as WorkRequest<'approvals.approve' | 'approvals.reject'>;
+    if (caller.principal === 'role') {
+      // The owner writer only needs the role identity for its denial audit.
+      // A revoked session cannot authorize writes and must not prevent that audit.
+      const { source, principal, subjectId, sourceGeneration } = caller;
+      return executeApprovalOwnerChange(writer, request, { source, principal, subjectId, sourceGeneration },
+        undefined, lookupTool());
+    }
     let source: ToolObservation = null;
-    if (command.method === 'approvals.approve') {
+    // The owner writer still authenticates the caller and checks the full request digest on replay.
+    const hasReceipt = () => receiptExists.get(world.worldId, caller.source.deviceId, caller.principal,
+      caller.subjectId, caller.sourceGeneration, command.commandId);
+    if (command.method === 'approvals.approve' && !hasReceipt()) {
       const row = db.prepare("SELECT value_json->>'$.binding.target.baseSha' AS base FROM current_rows WHERE domain='approvals.action' AND id=?")
         .get(request.params.actionId);
       try { source = await observeTool(options, world, request.params.actionId, typeof row?.base === 'string', 'fresh', actionExecution(db, request.params.actionId)); }
-      catch (error) { return { commandId: request.commandId, status: 'failed', error: observationError(error, request.commandId) }; }
+      catch (error) {
+        if (!hasReceipt()) return { commandId: request.commandId, status: 'failed', error: observationError(error, request.commandId) };
+      }
     }
     const lookup = lookupTool(source);
+    const before = watermark(db);
     const receipt = executeApprovalOwnerChange(writer, request, caller, registered,
       command.method === 'approvals.reject' ? { localRejection: lookup } : lookup);
-    if (!('error' in receipt)) {
+    if (!('error' in receipt) && receipt.commitSequence > before) {
       decisionsChanged(request.params.actionId);
       committed.postMessage(receipt.commitSequence);
       setImmediate(schedule);
@@ -226,8 +249,9 @@ export function approvalDecisionCommands(deps: {
   };
   return {
     'approvals.setRules'(command, caller, registered) {
+      const before = watermark(db);
       const receipt = executeApprovalOwnerChange(writer, command as WorkRequest<'approvals.setRules'>, caller, registered, lookupTool());
-      if (!('error' in receipt)) decisionsChanged();
+      if (!('error' in receipt) && receipt.commitSequence > before) decisionsChanged();
       return receipt;
     },
     'approvals.approve': decideApproval,

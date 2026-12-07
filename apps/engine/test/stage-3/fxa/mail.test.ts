@@ -24,7 +24,7 @@ function mailPair() {
   const calls: string[] = [];
   const paired = pairPorts(a, [identity(B)]);
   pairPorts(b, [identity(A)]);
-  const versions = { 'devices.receiveMail': 1, 'devices.reconcileMail': 0 };
+  const versions = { 'devices.receiveMail': 1, 'devices.reconcileMail': 0, 'devices.lookupMail': 1 };
   const scheduleRetry = vi.fn(() => () => {});
   const transport = { async control(target) {
     const trust = paired.read(target);
@@ -112,6 +112,6 @@ it('halts only the conflicting commandId and delivers the following letter to th
   expect(status(late)).toMatchObject({ status: 'needsReconciliation', permanentError: 'WRITE_CONFLICT' });
   expect(status(next).status).toBe('confirmed');
   await sender.kick();
-  expect(calls).toEqual(['late/devices.receiveMail', 'next/devices.receiveMail']);
+  expect(calls).toEqual(['late/devices.lookupMail', 'next/devices.receiveMail']);
   expect(scheduleRetry).not.toHaveBeenCalled();
 });

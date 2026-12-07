@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, watchFile, unwatchFile, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
@@ -35,16 +35,19 @@ it('runs a new business from the owner through RAW, PM and a temporary worker an
       const prompt = await observe(file, who.roleId + ' 未收到「' + input.body + '」', () => {
         if (!existsSync(file)) return;
         const inputs: { id: string; body: string }[] = readFileSync(file, 'utf8').split('\n').slice(0, -1).map(line => JSON.parse(line));
-        return inputs.find(item => item.body.includes(input.body) && item.body.includes(input.messageId))?.id;
+        return inputs.find(item => (item.body.includes(input.body) || item.body.includes(JSON.stringify(input.body))) && item.body.includes(input.messageId))?.id;
       });
-      async function tool(name: string, target: WorldAddress, params: object, expectedVersion?: number) {
+      async function invoke(method: string, params: object) {
         const id = randomUUID(), instruction = join(cfg, 'tool-' + prompt), reply = join(cfg, 'reply-' + id);
-        writeFileSync(instruction + '.tmp', JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name,
-          arguments: { commandId: randomUUID(), target, params, expectedVersion } } }));
+        writeFileSync(instruction + '.tmp', JSON.stringify({ jsonrpc: '2.0', id, method, params }));
         renameSync(instruction + '.tmp', instruction);
-        const response = await observe(reply, who.roleId + ' 未返回 ' + name, () =>
+        const response = await observe(reply, who.roleId + ' 未返回 ' + method, () =>
           existsSync(reply) ? JSON.parse(readFileSync(reply, 'utf8')) : undefined);
-        expect(response.status, name).toBe(200);
+        expect(response.status, JSON.stringify(response.error)).toBe(200);
+        return response;
+      }
+      async function tool(name: string, target: WorldAddress, params: object, expectedVersion?: number, commandId: string = randomUUID()) {
+        const response = await invoke('tools/call', { name, arguments: { commandId, target, params, expectedVersion } });
         const rpc = response.rpc;
         expect(rpc.error, name).toBeUndefined();
         const value = JSON.parse(rpc.result.content[0].text);
@@ -75,12 +78,23 @@ it('runs a new business from the owner through RAW, PM and a temporary worker an
         expect(status.messages).toContainEqual(expect.objectContaining({ state: 'consumed',
           message: expect.objectContaining({ messageId: input.messageId }), evidenceRef: expect.any(String) }));
       }
-      return { tool, finish, received };
+      return { tool, finish, received, document: (body?: string) => invoke('fixture/document', { body }) };
     }
     const start = letter('请建工作室，交付一份验收记录。'), offer = letter('请 PM 核对需求并安排执行。');
     const welcome = letter('请 Leader 确认工作室就绪。'), ready = letter('工作室已就绪。');
     const accepted = letter('PM 已领单并安排执行。'), task = letter('请 Worker 核对样本甲。');
     const product = letter('样本甲核对通过。'), delivery = letter('PM 已验收样本甲。'), report = letter('工作室已交付验收记录。');
+    const budget = () => query('budget.read', world, { scope: 'world', worldId: world.worldId });
+    const openingBalance = (await budget()).world;
+    async function deliverOnce(session: Awaited<ReturnType<typeof open>>, who: RoleAddress, assignmentId: string,
+      claimVersion: number, result: Letter) {
+      const commandId = randomUUID();
+      const params = { assignmentId, claimVersion, ...result, artifacts: [] };
+      const first = await session.tool('assignments_deliver', who, params, undefined, commandId);
+      expect(await session.tool('assignments_deliver', who, params, undefined, commandId)).toEqual(first);
+      expect(first.result).toMatchObject({ commandId, assignmentId, claimVersion, mail: { messageId: result.messageId } });
+      return first;
+    }
     const { deviceId, instanceId } = world;
     const registration = await client.command(wire('occupancy.registerAccount', world,
       { execution: { deviceId, instanceId }, driverId: 'claude', configRef: 'official', authMode: 'subscription' }) as any);
@@ -113,7 +127,9 @@ it('runs a new business from the owner through RAW, PM and a temporary worker an
       const listed = await session.tool('assignments_list', who, {});
       expect(listed.assignments).toContainEqual(expect.objectContaining({ assignmentId }));
       const original = await session.tool('assignments_read', world, { assignmentId });
-      return (await session.tool('assignments_claim', who, { assignmentId }, original.version)).result.claimVersion;
+      const receipt = await session.tool('assignments_claim', who, { assignmentId }, original.version);
+      expect(receipt.result).toMatchObject({ assignmentId, commandId: receipt.commandId, claimant: { role: who } });
+      return receipt;
     };
     const mainClaim = await claim(manager, pm, parent.assignmentId);
     await manager.tool('conversation_send', world, { ...accepted, recipients: [raw] }, manager.received.memberVersion);
@@ -129,16 +145,30 @@ it('runs a new business from the owner through RAW, PM and a temporary worker an
     const executor = await open(worker, task);
     expect(sub.origin.conversationId).not.toBe('owner/ceo');
     const workerClaim = await claim(executor, worker, sub.assignmentId);
-    await executor.tool('assignments_deliver', worker,
-      { assignmentId: sub.assignmentId, claimVersion: workerClaim, ...product, artifacts: [] });
+    expect(executor.received).toMatchObject({ causeId: sub.assignmentId, body: task.body });
+    const sourceRecord = ['# 样本甲验收记录', '核对项目：派单正文、收件人、原单号。', '结论：通过。', '子单 ' + sub.assignmentId].join('\n');
+    const digest = createHash('sha256').update(sourceRecord).digest('hex');
+    const document = await executor.document(sourceRecord);
+    expect(document).toMatchObject({ body: sourceRecord, digest });
+    product.body += '\n验收记录.md · SHA-256 ' + digest + '\n' + document.body;
+    const subReceipt = await deliverOnce(executor, worker, sub.assignmentId, workerClaim.result.claimVersion, product);
     await executor.finish();
     const returned = await open(pm, product);
+    expect(await returned.document()).toMatchObject({ body: sourceRecord, digest });
     expect(returned.received).toMatchObject({ causeId: sub.assignmentId, conversationId: sub.origin.conversationId });
-    await returned.tool('assignments_deliver', pm,
-      { assignmentId: parent.assignmentId, claimVersion: mainClaim, ...delivery, artifacts: [] });
+    const subView = await returned.tool('assignments_read', world, { assignmentId: sub.assignmentId });
+    expect(subView.claim.commandId).toBe(workerClaim.commandId);
+    expect(subView.deliveries).toMatchObject([{ delivery: { deliveryId: subReceipt.result.deliveryId }, message: product }]);
+    delivery.body += '\n子单交货回执 ' + subReceipt.commandId + '\n' + returned.received.body;
+    const parentReceipt = await deliverOnce(returned, pm, parent.assignmentId, mainClaim.result.claimVersion, delivery);
     await returned.finish();
     const final = await open(raw, delivery);
+    expect(await final.document()).toMatchObject({ body: sourceRecord, digest });
     expect(final.received).toMatchObject({ causeId: parent.assignmentId, conversationId: parent.origin.conversationId });
+    const parentView = await final.tool('assignments_read', world, { assignmentId: parent.assignmentId });
+    expect(parentView.claim.commandId).toBe(mainClaim.commandId);
+    expect(parentView.deliveries).toMatchObject([{ delivery: { deliveryId: parentReceipt.result.deliveryId }, message: delivery }]);
+    report.body += '\n原单交货回执 ' + parentReceipt.commandId + '\n' + final.received.body;
     expect(await final.tool('conversation_send', world, { ...report, recipients: [] })).toMatchObject({ result: { deliveries: [] } });
     await final.finish();
     for (const params of [{}, { scope }]) {
@@ -183,6 +213,7 @@ it('runs a new business from the owner through RAW, PM and a temporary worker an
     for (const [original, result] of [[parent, delivery], [sub, product]] as const) {
       const work = await query('assignments.read', world, { assignmentId: original.assignmentId });
       expect(work.claim).toMatchObject({ claimant: { role: original.offeredTo } });
+      expect(work.deliveries).toHaveLength(1);
       expect(work.deliveries).toContainEqual(expect.objectContaining({
         delivery: expect.objectContaining({ assignmentId: original.assignmentId }),
         message: expect.objectContaining(result), recordId: expect.any(String),
@@ -191,5 +222,13 @@ it('runs a new business from the owner through RAW, PM and a temporary worker an
     const owner = await query('conversation.read', raw, { conversationId: 'owner/ceo' });
     expect(owner.messages).toContainEqual(expect.objectContaining({ ...report, recipients: [] }));
     expect(owner.messages.map((item: Letter) => item.messageId)).not.toContain(offer.messageId);
+    const closingBalance = (await budget()).world;
+    expect(closingBalance.reserved).toBe(0);
+    expect(closingBalance.used).toBe(openingBalance.used);
+    if (process.env.RAWDESK_F07_PROOF === '1') console.info(JSON.stringify({ source: 'explicit', parent: parent.assignmentId,
+      mainClaim: mainClaim.commandId, sub: sub.assignmentId, workerClaim: workerClaim.commandId,
+      subReceipt: subReceipt.commandId, parentReceipt: parentReceipt.commandId,
+      ownerMessageId: report.messageId, ownerBody: report.body, pmBody: manager.received.body, workerBody: executor.received.body,
+      openingBalance, closingBalance }));
   });
 }, 29_000);
