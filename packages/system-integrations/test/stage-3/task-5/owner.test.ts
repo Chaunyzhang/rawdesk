@@ -285,6 +285,6 @@ it.each(settings)('signs $operation for $target and shows its effect', async ({ 
     const { client, record } = await f.enroll(local, f.root);
     const request = companyRequest(record.controlId, operation, target, params);
     expect((await client.confirm(request.challenge, request.details)).challenge).toEqual(request.challenge);
-    for (const part of [operation, ...shown]) expect(f.vault.prompts.at(-1)).toContain(part);
+    for (const part of [operation === 'budget.setLimit' ? '公司「studio」的预算设置' : operation, ...shown]) expect(f.vault.prompts.at(-1)).toContain(part);
   } finally { f.close(); }
 });

@@ -7,7 +7,7 @@ import type { SessionToken } from '@rawdesk/contracts/work';
 import type { RoundTerminal } from '@rawdesk/contracts/driver';
 import type { TreeIdentityReport } from '@rawdesk/contracts/tree';
 import { readBlindReply } from '@rawdesk/sqlite-store/group-read';
-import { beginRoundReconnect, confirmRoundReconnect, consumeOpenPermit, dispatchWake,
+import { beginRoundReconnect, confirmRoundReconnect, consumeOpenPermit, dispatchWake, prepareDispatch,
   requireReconnectedReport, takeOpen } from '../../../src/execution/dispatch.js';
 import { invalidReportItemId, InvalidDriverReport } from '../../../src/execution/ingest.js';
 import { ingestInterventionReport, interruptHandler, recordMailSend, recordRoundFailure, takeHarnessMail } from '../../../src/execution/intervene.js';
@@ -43,9 +43,8 @@ it.each([
   const { request, request: { round, tree } } = f;
   const id = round.attemptId;
   let reason = '';
-  await expect(dispatchWake(request, link, {
-    prepare: async input => f.write(tx => prepareMailWake(f.db, tx, f.budget, input)),
-    takeOpen: async (attemptId, peer, challenge) => f.write(tx => takeOpen(tx, attemptId, peer, challenge, 'build')),
+  const dispatch = f.write(tx => prepareDispatch(tx, prepareMailWake(f.db, tx, f.budget, request)!, link, 'build'))!;
+  await expect(dispatchWake(dispatch, {
     open: async frame => {
       if (consumed) expect(f.write(tx => consumeOpenPermit(tx, f.budget, frame.permit))).toBe('consumed');
       if (fault === 'non-JSON') JSON.parse('unframed output');

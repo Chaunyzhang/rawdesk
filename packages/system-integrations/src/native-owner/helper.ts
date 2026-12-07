@@ -6,7 +6,7 @@ import type { InstanceConfiguration } from '@rawdesk/contracts/base';
 import { createSystemKeys, locate, type NativeKeys } from './key-agent.js';
 import { controlPoint, type Registration } from './registration.js';
 
-export type OwnerReply = { registration: Registration } | { signature: string } | { error: string };
+export type OwnerReply = { registration: Registration; endorsement?: string } | { signature: string } | { error: string };
 export function nativeOwnerAddonPath(moduleUrl = import.meta.url) {
   const moduleRoot = resolve(fileURLToPath(new URL('../..', moduleUrl)));
   const pkg = basename(moduleRoot) === 'target' ? dirname(moduleRoot) : moduleRoot;
@@ -25,7 +25,9 @@ export function loadNativeOwnerAddon<T>(path = nativeOwnerAddonPath()): T {
   catch { throw new Error('OWNER_KEY_UNAVAILABLE'); }
 }
 
-export function systemKeys(path?: string) {
+type PlatformKeys = ReturnType<typeof createSystemKeys>;
+type SystemKeys = Omit<PlatformKeys, 'enrollDesktop'> & Partial<Pick<PlatformKeys, 'enrollDesktop'>>;
+export function systemKeys(path?: string): SystemKeys {
   if (process.platform !== 'win32' && process.platform !== 'linux') throw new Error('PROTOCOL_UNSUPPORTED');
   return createSystemKeys(loadNativeOwnerAddon<NativeKeys>(path));
 }
@@ -42,6 +44,13 @@ export function ownerReply(args: string[], input: string, load = systemKeys): Ow
     const instance: InstanceConfiguration = JSON.parse(config);
     const location = locate(instance, root);
     if (op === 'enroll' && !input) return { registration: controlPoint(load().enroll(location)).record };
+    if (op === 'enrollDesktop') {
+      if (!/^[0-9a-f]{64}$/.test(input)) throw new Error('INVALID_ARGUMENT');
+      const keys = load();
+      if (!keys.enrollDesktop) throw new Error('PROTOCOL_UNSUPPORTED');
+      const { point, endorsement } = keys.enrollDesktop(location, input);
+      return { registration: controlPoint(point).record, endorsement };
+    }
     if (op === 'confirm') {
       const packet = JSON.parse(input);
       if (typeof packet?.challenge !== 'string' || typeof packet.details !== 'string' ||

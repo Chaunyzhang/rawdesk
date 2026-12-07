@@ -19,7 +19,7 @@ import { reconcileReservation } from '@rawdesk/budget/settle';
 import { occurrenceRef } from '@rawdesk/wakeups/occurrences';
 import { InvalidDriverReport, invalidReportItemId } from './ingest.js';
 import { rememberProviderHost } from './provider-requests.js';
-import { attemptRef, intentRef, put, reconnectRef, requeueUnsentMail, type MailIntent, type WakeRequest } from './wake.js';
+import { attemptRef, intentRef, put, reconnectRef, requeueUnsentMail, type MailIntent } from './wake.js';
 
 export function consumeOpenPermit(tx: WriteTransaction, budget: BudgetPort, permit: RoundPermit<'wire'>) {
   const use = tx.readRow({ domain: 'budget.permitUse', id: permit.permitId });
@@ -241,28 +241,26 @@ export function markUnconfirmed(tx: WriteTransaction, send: UnconfirmedSend & { 
     status: 'open', visibility: 'owner' }));
 }
 
-// Writer RPCs resolve after the company commit. Both transport functions use
-// the session selected by this authenticated link.
-export async function dispatchWake<Frame extends HarnessOpen>(request: WakeRequest, link: AuthenticatedRoundLink, ports: {
-  prepare(request: WakeRequest): Promise<MailIntent | undefined>;
-  takeOpen(attemptId: string, link: AuthenticatedRoundLink, request: TreeChallenge):
-    Promise<Frame | undefined>;
-  // The SDK supplies CLI launch options on the holder. Its pipe writer awaits confirmTree.
-  open(frame: Frame, challenge: TreeChallenge): Promise<void>;
-  unconfirmed(send: UnconfirmedSend): Promise<void>;
-}) {
-  const intent = await ports.prepare(request);
-  if (!intent) return;
+// Build the challenge and consume the original send intention on the sole SQLite writer.
+// External I/O starts only after the caller's transaction commits.
+export function prepareDispatch(tx: WriteTransaction, intent: MailIntent, link: AuthenticatedRoundLink, buildId: string,
+  commandVersions: Readonly<Record<string, number>> = {}) {
   if (!isDeepStrictEqual(intent.execution, link.peer) || link.local.deviceId !== intent.round.role.deviceId ||
       link.local.instanceId !== intent.round.role.instanceId) throw new Error('Wrong execution link for this wake');
   const challenge: TreeChallenge = { kind: 'tree.challenge', tree: intent.tree, challenge: randomUUID(),
     header: { protocolMajor: 1, sender: link.local, receiver: link.peer, requestId: randomUUID(),
       engineLaunchId: link.engineLaunchId, connectionGeneration: link.connectionGeneration } };
-  const open = await ports.takeOpen(intent.round.attemptId, link, challenge);
-  if (!open) return;
-  try { await ports.open(open, challenge); }
+  const frame = takeOpen(tx, intent.round.attemptId, link, challenge, buildId, commandVersions);
+  return frame && { frame, challenge };
+}
+
+export async function dispatchWake(dispatch: NonNullable<ReturnType<typeof prepareDispatch>>, ports: {
+  open(frame: HarnessOpen, challenge: TreeChallenge): Promise<void>;
+  unconfirmed(send: UnconfirmedSend): Promise<void>;
+}) {
+  try { await ports.open(dispatch.frame, dispatch.challenge); }
   catch (error) {
-    const attemptId = intent.round.attemptId;
+    const attemptId = dispatch.frame.permit.binding.round.attemptId;
     const invalidFormat = error instanceof SyntaxError || (error instanceof InvalidDriverReport && error.message === 'Invalid driver report');
     await ports.unconfirmed({ attemptId, reason: error instanceof Error ? error.message : String(error), ...(invalidFormat && { invalidFormat }) });
     throw error;

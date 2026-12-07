@@ -1,3 +1,4 @@
+import { markHostOpen } from './open-timing.js';
 import { runClaudeHost, type ClaudeBootstrap, type ClaudeChannel } from './claude-host.js';
 import { randomUUID } from 'node:crypto';
 import type { DriverHandshake } from '@rawdesk/contracts/driver';
@@ -23,6 +24,7 @@ export function serveSharedHost(hostLaunchId: string) {
   const claude = new Map<string, { queued: Incoming[]; receive?: Parameters<ClaudeChannel['messages']>[0]; disconnected?: () => void }>();
   async function receive(treeId: string, message: VendorBoot & { method: string; id: string; result?: unknown;
     error?: string; frame: ExecutionFrame; registration: EngineEndpointRegistration; challenge: DriverHandshake | VendorBoot['challenge'] }) {
+    markHostOpen(message);
     const existing = claude.get(treeId);
     if (existing) {
       if (existing.receive) existing.receive(message); else existing.queued.push(message);

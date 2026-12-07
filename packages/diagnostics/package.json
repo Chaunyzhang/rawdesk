@@ -4,6 +4,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./delivery-timing": {
+      "types": "./target/src/delivery-timing.d.ts",
+      "default": "./target/src/delivery-timing.js"
+    },
     "./local-log": {
       "types": "./target/src/local-log.d.ts",
       "default": "./target/src/local-log.js"

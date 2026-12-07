@@ -275,7 +275,16 @@ pub struct OwnerChallenge {
 
     pub expires_at_ms: i64,
 
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<PurpleKind>,
+
     pub request: ChallengeRequest,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PurpleKind {
+    Settings,
 }
 
 /// Lowercase SHA-256 of the UTF-8 JSON object {method, target, params, expectedVersion} with
@@ -288,6 +297,11 @@ pub struct ChallengeRequest {
     pub operation: String,
 
     pub operation_digest: String,
+
+    /// Only for owner.applySettings. The entire canonical unsigned operation, shown by the
+    /// signer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settings_bytes: Option<String>,
 
     /// For budget.setLimit use budget.limit:<kind>:<scopeId>, appending :<windowId> only for
     /// accountWindow. accountMoney and accountCredits each use the accountRef as scopeId. The
@@ -345,14 +359,14 @@ pub struct DeviceOwnerChallenge {
 
     pub expires_at_ms: i64,
 
-    pub kind: ChallengeKind,
+    pub kind: FluffyKind,
 
     pub request: DeviceChallengeRequest,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ChallengeKind {
+pub enum FluffyKind {
     Device,
 }
 
@@ -369,6 +383,11 @@ pub struct DeviceChallengeRequest {
     pub operation: OperationEnum,
 
     pub operation_digest: String,
+
+    /// Only for owner.applySettings. The entire canonical unsigned operation, shown by the
+    /// signer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settings_bytes: Option<String>,
 
     /// For budget.setLimit use budget.limit:<kind>:<scopeId>, appending :<windowId> only for
     /// accountWindow. accountMoney and accountCredits each use the accountRef as scopeId. The

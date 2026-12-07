@@ -734,7 +734,7 @@ def cli_owner(f):
         sig = base64.b64decode(call('confirm', packet=packet)['signature'], validate=True)
         verify(f.root, point, challenge_bytes, sig)
         text = prompt.read_text()
-        assert all(field in text for field in [f.id, 'budget.setLimit', 'budget.limit:company:proof', '1.25 USD'])
+        assert all(field in text for field in [f.id, '公司「proof」', '公司预算上限改为1.25 USD', '版本 7'])
         prompt.unlink()
         changed = details.replace(b'1250000', b'1250001')
         assert changed != details
@@ -761,7 +761,7 @@ def exercise(k, f, password):
     doc, args = sign_challenge(f, control)
     deny(*args, data=message(dict(doc, expiresAtMs=1)), reason='OWNER_CHALLENGE_EXPIRED')
     deny(*args, data=message(dict(doc, controlId='wrong')), reason='OWNER_KEY_UNAVAILABLE')
-    deny(*args, data=message(dict(doc, company={'instanceId': 'another-instance'})), reason='INSTANCE_MISMATCH')
+    deny(*args, data=message(dict(doc, company={**doc['company'], 'instanceId': 'another-instance'})), reason='INSTANCE_MISMATCH')
     deny(*args[:-1], '0' * 64, data=message(doc), reason='OWNER_DIGEST_MISMATCH')
     for p in [f.desktop, other]:
         run(*f.client_args(p, 'owner', 'version', version=2))

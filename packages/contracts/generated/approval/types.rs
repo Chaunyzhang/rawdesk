@@ -206,6 +206,9 @@ pub struct OwnerChallenge {
 
     pub expires_at_ms: i64,
 
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ChallengeKind>,
+
     pub request: ChallengeRequest,
 }
 
@@ -219,6 +222,12 @@ pub struct CompanyAddress {
     pub instance_id: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChallengeKind {
+    Settings,
+}
+
 /// Lowercase SHA-256 of the UTF-8 JSON object {method, target, params, expectedVersion} with
 /// proof omitted from params. Sort object keys recursively by UTF-16 code unit, preserve
 /// array order, use JSON.stringify escaping with no whitespace. Control identity comes from
@@ -229,6 +238,11 @@ pub struct ChallengeRequest {
     pub operation: String,
 
     pub operation_digest: String,
+
+    /// Only for owner.applySettings. The entire canonical unsigned operation, shown by the
+    /// signer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settings_bytes: Option<String>,
 
     /// For budget.setLimit use budget.limit:<kind>:<scopeId>, appending :<windowId> only for
     /// accountWindow. accountMoney and accountCredits each use the accountRef as scopeId. The

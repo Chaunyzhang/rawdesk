@@ -1,3 +1,4 @@
+import type { firstCompanyThreads } from './company-threads.js';
 import { controlRoute } from '../execution/host-control.js';
 import { peerArtifactAccess, assignmentAttachments, executionAttachments } from '../execution/peer-artifacts.js';
 import type { ScopedArtifactRef } from '@rawdesk/contracts/work';
@@ -65,10 +66,10 @@ type FinalQuery =
   | { kind: 'status'; request: WorkRequest<'occupancy.interruptStatus'> };
 
 
-export function createFinalReaders(entry: URL, sharedPort?: MessagePort) {
+export function createFinalReaders(entry: URL, sharedPort?: MessagePort, takePreloaded?: ReturnType<typeof firstCompanyThreads>['take']) {
   const remote = sharedPort && companyThreadClient<FinalQuery, unknown>(sharedPort);
   const startFinalReader = (options: CompanyDatabase & { channel: string }) =>
-    startCompanyThread<FinalQuery, unknown, typeof options & { finalReader: true }>(entry, { ...options, finalReader: true });
+    startCompanyThread<FinalQuery, unknown, typeof options & { finalReader: true }>(entry, { ...options, finalReader: true }, takePreloaded);
   const finalReaders = new Map<string, ReturnType<typeof startFinalReader>>();
   function finalReader(options: Start, companyId: string) {
     if (remote) return remote;

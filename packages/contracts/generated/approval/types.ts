@@ -136,6 +136,7 @@ export type OwnerChallenge = {
     company:     CompanyAddress;
     controlId:   string;
     expiresAtMs: number;
+    kind?:       ChallengeKind;
     request:     ChallengeRequest;
 }
 
@@ -144,6 +145,8 @@ export type CompanyAddress = {
     deviceId:   string;
     instanceId: string;
 }
+
+export type ChallengeKind = "settings";
 
 /**
  * Lowercase SHA-256 of the UTF-8 JSON object {method, target, params, expectedVersion} with
@@ -154,6 +157,11 @@ export type CompanyAddress = {
 export type ChallengeRequest = {
     operation:       string;
     operationDigest: string;
+    /**
+     * Only for owner.applySettings. The entire canonical unsigned operation, shown by the
+     * signer.
+     */
+    settingsBytes?: string;
     /**
      * For budget.setLimit use budget.limit:<kind>:<scopeId>, appending :<windowId> only for
      * accountWindow. accountMoney and accountCredits each use the accountRef as scopeId. The

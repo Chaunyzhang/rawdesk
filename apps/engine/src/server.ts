@@ -1,8 +1,11 @@
-import { markCommand } from '@rawdesk/diagnostics/control-timing';
+import type { firstCompanyThreads } from './runtime/company-threads.js';
+import { deliveryTiming } from '@rawdesk/diagnostics/delivery-timing';
+import { controlClockMs, markCommand } from '@rawdesk/diagnostics/control-timing';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { setImmediate as yieldTurn } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { isMainThread, workerData, type MessagePort } from 'node:worker_threads';
 import {
@@ -10,6 +13,7 @@ import {
   type CreatedOrganization, type Receipt, type RecipientReceipt, type WireCommandEnvelope, type WorkspaceRef,
 } from '@rawdesk/contracts/base';
 import { getValidator } from '@rawdesk/contracts/base/validate';
+import { getValidator as ownerValidator } from '@rawdesk/contracts/owner/validate';
 import type { DirectMessageParams } from '@rawdesk/contracts/devices';
 import { organizationHandlers, type CreatorAgent } from '@rawdesk/command-runtime/organization-commands';
 import { roleAvatars } from '@rawdesk/artifact-store/role-avatars';
@@ -30,6 +34,7 @@ import { localLog } from '@rawdesk/diagnostics/local-log';
 import { companyAddressFor, type CompanyPreset, type PresetRole } from '@rawdesk/organization/preset';
 import { mailWakeupRef, markMailPending } from '@rawdesk/wakeups/mail';
 import { serveCompanyWriter, startCompanyWriter } from '@rawdesk/sqlite-store/writer';
+import { incompleteCompanyInstall } from '@rawdesk/sqlite-store/company-db';
 import { startCompanyReader, type CompanyRead, type CompanySnapshot } from '@rawdesk/sqlite-store/read-worker';
 
 interface EngineStart {
@@ -51,6 +56,7 @@ interface ReadCompany {
   read(query?: CompanyRead): Promise<CompanySnapshot>;
 }
 interface CompanyRuntime extends ReadCompany {
+  readonly firstWrite: Promise<Receipt> | undefined;
   write(command: WireCommandEnvelope, caller: AuthenticatedCaller): Promise<Receipt>;
   close(): Promise<void>;
 }
@@ -66,6 +72,7 @@ export interface EngineAssembly {
   baseGroup?: boolean;
   companyReader?(id: string): { read: ReadCompany['read']; writerPort(): MessagePort };
   writerEntry?: URL;
+  firstCompany?: ReturnType<typeof firstCompanyThreads>;
   writerData?: Record<string, unknown>;
 }
 
@@ -137,18 +144,20 @@ export function mailHandlers(directory: string, company: CompanyAddress, company
 
 if (!isMainThread && workerData?.rawdeskMailWriter) serveCompanyWriter(mailHandlers(workerData.presets, workerData.company, dirname(workerData.path)));
 
-function companyRuntime(company: CompanyAddress, path: string, presets: string, assembly: EngineAssembly): CompanyRuntime {
+function companyRuntime(company: CompanyAddress, path: string, presets: string, assembly: EngineAssembly, ready: boolean): CompanyRuntime {
   const db = { ...assembly.writerData, company, path, presets, rawdeskMailWriter: assembly.writerEntry === undefined };
   const shared = assembly.companyReader?.(company.companyId);
   let writer: ReturnType<typeof startCompanyWriter> | undefined;
   let reader: ReturnType<typeof startCompanyReader> | undefined;
-  let ready = existsSync(path);
   let firstWrite: Promise<Receipt> | undefined;
   let changed = new AbortController();
   return {
     get changed() { return changed.signal; },
+    get firstWrite() { return firstWrite; },
     async write(command: WireCommandEnvelope, caller: AuthenticatedCaller) {
-      writer ??= startCompanyWriter({ ...db, ...(shared && { readerPort: shared.writerPort() }) }, assembly.writerEntry ?? new URL(import.meta.url));
+      writer ??= startCompanyWriter({ ...db, initializeEmpty: command.method === 'organization.create' &&
+        isCreateCompanyRequest(command as CommandEnvelope<'organization.create'>), ...(shared && { readerPort: shared.writerPort() }) },
+        assembly.writerEntry ?? new URL(import.meta.url), assembly.firstCompany?.take);
       markCommand(command, 'queuedMs');
       const pending = writer.request({ command, caller });
       if (!ready) firstWrite ??= pending;
@@ -240,9 +249,10 @@ export async function startEngine(options: EngineStart, assembly: EngineAssembly
     let runtime = companies.get(id);
     if (!runtime) {
       const path = platformLayout().companyDatabase(endpoint.instanceRoot, id);
+      const installed = existsSync(path) && !incompleteCompanyInstall(path);
       if (create) mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-      else if (!existsSync(path)) return undefined;
-      runtime = companyRuntime({ ...instance, companyId: id }, path, options.presets, assembly);
+      else if (!installed) return undefined;
+      runtime = companyRuntime({ ...instance, companyId: id }, path, options.presets, assembly, installed);
       companies.set(id, runtime);
     }
     return runtime;
@@ -278,19 +288,41 @@ export async function startEngine(options: EngineStart, assembly: EngineAssembly
       catalog.set(method, { kind, validate: group.validate });
     }
   }
+  let coldCompanyPage = companies.size === 0;
+  async function warmCompanyPage() {
+    const methods = ['organization.read', 'organization.listWorkers', 'inbox.list', 'conversation.read', 'occupancy.status'];
+    const validators = new Set(methods.map(method => catalog.get(method)?.validate));
+    for (const validate of validators) {
+      if (!validate || !('schemaEnv' in validate)) continue;
+      await yieldTurn();
+      try { void validate.schemaEnv; }
+      catch { /* Surface a validation error through the query that uses this schema. */ }
+    }
+  }
   const readers = new Map(Object.entries({ 'organization.read': readInstance, 'runtime.status': readInstance,
     'conversation.read': readMailbox, 'conversation.subscribe': readMailbox, ...assembly.readers }));
   const log = localLog(endpoint.instanceRoot, buildId, 'engine', launch);
   const listener = await listenLocal(endpoint, launch, async function* ({ kind, request }, source, signal) {
     const start = performance.now();
+    if (request.method === 'conversation.send' && typeof request.params?.messageId === 'string' && typeof request.target?.companyId === 'string') {
+      const at = controlClockMs();
+      deliveryTiming(endpoint.instanceRoot)?.(request.target.companyId, [request.params.messageId], 'received', at);
+    }
     const id = typeof request.commandId === 'string' && request.commandId.length > 0 ? request.commandId : randomUUID();
     const operation = catalog.get(request.method);
     try {
-      if (kind === 'command' && operation?.kind === kind && request.method === 'budget.setLimit' && request.params && !Object.hasOwn(request.params, 'proof'))
+      if (kind === 'command' && operation?.kind === kind && request.method === 'budget.setLimit' && request.params && !Object.hasOwn(request.params, 'proof') && !Object.hasOwn(request.params, 'desktop'))
         throw localFailure('ACCESS_DENIED', id);
       if (kind === 'command' && operation?.kind === kind && request.method === 'assignments.claim' && request.expectedVersion === undefined)
         throw { error: { code: 'WRITE_CONFLICT', location: 'expectedVersion', retry: 'reconcileFirst', correlationId: id } };
-      if (!operation || operation.kind !== kind || !operation.validate(request)) throw localFailure('INVALID_ARGUMENT', id);
+      if (!operation || operation.kind !== kind || !operation.validate(request)) {
+        const failure = localFailure('INVALID_ARGUMENT', id);
+        if (request.method === 'owner.applySettings' && Array.isArray(request.params?.changes)) {
+          const index = request.params.changes.findIndex(item => !ownerValidator('#/definitions/SettingsChange')(item));
+          if (index >= 0) failure.error.location = 'params.changes[' + index + ']';
+        }
+        throw failure;
+      }
       if (request.params.companyId !== undefined && request.params.companyId !== request.target.companyId &&
           ['conversation.send', 'assignments.dispatch', 'budget.read', 'inbox.list'].includes(request.method)) {
         throw localFailure('INVALID_ARGUMENT', id);
@@ -320,13 +352,21 @@ export async function startEngine(options: EngineStart, assembly: EngineAssembly
           }
           runtime = company(companyId);
         }
-        const receipt = await runtime.write(request, caller);
+        const writing = runtime.write(request, caller);
+        if (coldCompanyPage && create && isCreateCompanyRequest(create)) {
+          coldCompanyPage = false;
+          void warmCompanyPage();
+        }
+        const receipt = await writing;
         log({ commandId: id, result: 'error' in receipt ? receipt.error.code : receipt.status, durationMs: performance.now() - start });
         yield receipt;
         return;
       }
       const read = readers.get(request.method);
       if (!read) throw localFailure('PROTOCOL_UNSUPPORTED', id);
+      // Company projections can open the shared reader directly, bypassing runtime.read().
+      const installing = request.target.companyId && companies.get(request.target.companyId)?.firstWrite;
+      if (installing) await installing;
       for await (const value of read(request, { caller, signal, company, companyIds: [...companies.keys()] })) {
         if (operation.kind === 'query') log({ commandId: id, result: 'read', durationMs: performance.now() - start });
         yield value;
@@ -338,9 +378,10 @@ export async function startEngine(options: EngineStart, assembly: EngineAssembly
       throw problem;
     }
   });
+  if (coldCompanyPage) assembly.firstCompany?.prewarm();
   return { registration: { ...instance, engineLaunchId: launch }, async close() {
     await listener.close();
-    await Promise.all([...companies.values()].map(company => company.close()));
+    await Promise.all([assembly.firstCompany?.close(), ...[...companies.values()].map(company => company.close())]);
   } };
 }
 

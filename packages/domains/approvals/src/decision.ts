@@ -50,7 +50,7 @@ export function matchesRule(rule: IrreversibleRule, operation: string, target: A
 }
 
 // Task-10 verifies the full signed operation. Only its decision for this row/version is usable here.
-function checkOwner(request: { method: string; commandId: string; expectedVersion?: number }, owner: OwnerDecision,
+function checkOwner(request: { method: string; commandId: string; expectedVersion?: number }, owner: Pick<OwnerDecision, 'operation' | 'commandId' | 'targetId' | 'targetVersion'>,
   targetId: string, version: number) {
   if (owner.operation !== request.method || owner.commandId !== request.commandId || owner.targetId !== targetId) {
     throw new ApprovalError('ACCESS_DENIED', 'owner.decision');
@@ -60,8 +60,8 @@ function checkOwner(request: { method: string; commandId: string; expectedVersio
   }
 }
 
-export function setRules(tx: Reader, request: RequestEnvelope<'approvals.setRules', CompanyAddress, SetRulesParams>,
-  owner: OwnerDecision) {
+export function setRules(tx: Reader, request: RequestEnvelope<'approvals.setRules', CompanyAddress, Pick<SetRulesParams, 'rules'>>,
+  owner: Pick<OwnerDecision, 'operation' | 'commandId' | 'targetId' | 'targetVersion'>) {
   const version = rules(tx).version;
   checkOwner(request, owner, rulesTargetId(tx.company), version);
   const result: RuleSet = { rules: request.params.rules, version: version + 1 };

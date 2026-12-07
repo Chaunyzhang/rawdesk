@@ -1,4 +1,6 @@
 import { sessionWorkspaceAuthority } from '../mcp/peer-rpc.js';
+import { controlClockMs } from '@rawdesk/diagnostics/control-timing';
+import { deliveryTiming } from '@rawdesk/diagnostics/delivery-timing';
 import { drivePeerRound } from './prepare-round.js';
 import type { PeerExecutionPort } from './peer-placement.js';
 import { readFileSync } from 'node:fs';
@@ -27,7 +29,7 @@ import type { Commit, WriterState } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
 import type { companyAccountProbes } from './account-probes.js';
 import { holder, broker } from './broker.js';
-import { dispatchWake, markUnconfirmed, takeOpen } from './dispatch.js';
+import { dispatchWake, markUnconfirmed, prepareDispatch } from './dispatch.js';
 import { ingestInterventionReport } from './intervene.js';
 import { InvalidDriverReport } from './ingest.js';
 import { type IdleRound, prepareRound } from './prepare-round.js';
@@ -78,35 +80,49 @@ export async function wake(deps: {
   const { options, company, db, commit, state, idle, sockets, liveControls, tools, sessions, committed, controlForRound, schedule } = deps;
   const root = options.endpoint.instanceRoot;
   if (!state.active || state.closing || state.relinquished) return;
+  const timing = deliveryTiming(root);
+  const startedAt = timing && controlClockMs();
   const remote = await drivePeerRound(deps, role, unsent, occurrence);
   if (remote !== 'local') return remote === 'retry' ? remote : undefined;
   const pending = deps.probes.pending(role.roleId);
   if (pending) await pending;
   if (!state.active || state.closing || state.relinquished) return;
   let probe: Parameters<typeof deps.probes.recover> | undefined;
-  let plan = prepareRound({ ...deps, recheck: (...args) => { probe = args; } }, role, unsent, occurrence);
-  if (!plan && probe) {
-    const resumed = await deps.probes.recover(...probe);
-    if (resumed && state.active && !state.closing && !state.relinquished) plan = prepareRound(deps, role, resumed, occurrence);
+  function prepare(input?: MailIntent) {
+    return commit('execution.prepare', tx => {
+      const withinWriter: Commit = (_method, decide) => decide(tx);
+      const plan = prepareRound({ ...deps, commit: withinWriter, recheck: (...args) => { probe = args; } }, role, input, occurrence);
+      if (!plan) return;
+      const link = { local: options.instance, peer: options.instance, engineLaunchId: options.launch,
+        connectionGeneration: (plan.reuse?.generation ?? 0) + 1 };
+      const dispatch = prepareDispatch(tx, plan.intent, link, options.buildId, occurrence?.commandVersions);
+      return dispatch && { ...plan, link, dispatch };
+    });
   }
-  const prepared = plan;
+  let prepared = prepare(unsent);
+  if (!prepared && probe) {
+    const resumed = await deps.probes.recover(...probe);
+    if (resumed && state.active && !state.closing && !state.relinquished) prepared = prepare(resumed);
+  }
   if (!prepared) return;
-  const { intent, request, credentials, configuration, reuse, systemPrompt, config, budget } = prepared;
-  const link = {
-    local: options.instance, peer: options.instance, engineLaunchId: options.launch,
-    connectionGeneration: (reuse?.generation ?? 0) + 1
-  };
+  const committedAt = timing && controlClockMs();
+  const { intent, request, credentials, configuration, reuse, systemPrompt, config, budget, link, dispatch } = prepared;
+  const { previous, boundaryTree } = prepared;
   const id = intent.round.attemptId;
+  const mark = (stage: string, at?: number) => timing?.(company.companyId, intent.messageIds, stage, at, id);
+  mark('openStarted', startedAt);
+  mark('budgetReserved', committedAt);
+  mark('dispatchCommitted', committedAt);
   const tokenBinding = { role, execution: intent.execution, ...prepared.scope,
     occupancyGeneration: intent.round.occupancyGeneration, sessionId: intent.round.sessionId, tree: intent.tree };
   const open = async (frame: OpenRound, challenge: TreeChallenge) => {
     // Only the attempt that committed takeOpen can retire the prior tree or issue the new token.
-    if (prepared.previous && !isDeepStrictEqual(prepared.previous.tree, intent.tree)) {
-      await holder(options, 'releaseTree', { role, occupancyGeneration: prepared.previous.occupancyGeneration, tree: prepared.previous.tree });
+    if (previous && !isDeepStrictEqual(previous.tree, intent.tree)) {
+      await holder(options, 'releaseTree', { role, occupancyGeneration: previous.occupancyGeneration, tree: previous.tree });
     }
     idle.delete(role.roleId);
     const cliSecret = reuse?.cliSecret ?? commit('session.issue', tx => {
-      if (prepared.boundaryTree && isDeepStrictEqual(prepared.boundaryTree, intent.tree)) {
+      if (boundaryTree && isDeepStrictEqual(boundaryTree, intent.tree)) {
         const secret = readFileSync(join(root, 'trees', intent.tree.launchId, 'boundary-cli'), 'utf8');
         tx.apply(registerSessionToken(tokenBinding, sessionDigest(secret)));
         return secret;
@@ -115,6 +131,7 @@ export async function wake(deps: {
       tx.apply(issued.changes);
       return issued.secret;
     });
+    mark(reuse ? 'sessionReused' : 'sessionIssued');
     const socket = createConnection(localIpcPath(socketDirectory(options.endpoint), 'dispatch-' + options.launch + '.sock'));
     sockets.add(socket);
     const treeSockets = join(socketDirectory(options.endpoint), intent.tree.launchId);
@@ -306,7 +323,9 @@ export async function wake(deps: {
     try {
       const lines = createInterface({ input: socket });
       socket.once('close', () => lines.close());
-      socket.write(JSON.stringify({
+      await once(socket, 'connect');
+      const connectedAt = timing && controlClockMs();
+      const packet = JSON.stringify({
         token: process.env.RAWDESK_EXECUTION_LINK, ...(intent.resume && { resume: intent.resume }), ...(request.replacesPrepared && { replacesPrepared: request.replacesPrepared }),
         ...(occurrence?.generation && { wakeGeneration: occurrence.generation }), open: frame, challenge, enginePid: process.pid, credentialNames: credentials,
         config: {
@@ -316,8 +335,11 @@ export async function wake(deps: {
             officialDefaultModel: config.officialDefaultModel }),
           systemPrompt, ...(config.authMode && { authMode: config.authMode })
         }
-      }) + '\n');
-      await once(socket, 'connect');
+      }) + '\n';
+      const sentAt = timing && controlClockMs();
+      socket.write(packet);
+      mark('socketConnected', connectedAt);
+      mark('dispatched', sentAt);
       for await (const line of lines) {
         if (archiveFailed) break;
         let message;
@@ -343,7 +365,14 @@ export async function wake(deps: {
         }
         const pending = handle(context, message);
         const reply = pending instanceof Promise ? await pending : pending;
-        if (reply) socket.write(JSON.stringify(reply) + '\n');
+        if (reply) {
+          const replyAt = timing && controlClockMs();
+          socket.write(JSON.stringify(reply) + '\n');
+          if (timing && !context.terminalHandled) {
+            const stage = message.method === 'report' ? message.params?.kind : message.method;
+            if (['driver.checkpoint', 'driver.commandCapabilities', 'credentials', 'consume', 'confirm'].includes(stage)) mark(stage, replyAt);
+          }
+        }
       }
       if (!state.closing && !context.terminalHandled) throw new Error('Driver connection closed');
     } finally {
@@ -365,9 +394,7 @@ export async function wake(deps: {
       }
     }
   };
-  await dispatchWake(request, link, {
-    prepare: async () => intent, takeOpen: async (attempt, connection, challenge) =>
-      commit('execution.dispatch', tx => takeOpen(tx, attempt, connection, challenge, options.buildId, occurrence?.commandVersions ?? {})), open,
+  await dispatchWake(dispatch, { open,
     unconfirmed: async attempt => { if (!state.closing && !state.relinquished) commit('execution.unconfirmed', tx => markUnconfirmed(tx, attempt)); }
   });
 }
