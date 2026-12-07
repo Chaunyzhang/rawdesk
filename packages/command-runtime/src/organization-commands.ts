@@ -15,6 +15,7 @@ import {
 import { roleAvatarRef, validateSettings } from '@rawdesk/organization/settings';
 import { hasRole } from '@rawdesk/organization/workers';
 import { record } from '@rawdesk/owner-inbox/item';
+import { organizationName } from '@rawdesk/owner-inbox/system-messages';
 import { bindRegisteredAccount } from './account-commands.js';
 import type { CommandHandler } from './execute.js';
 import {
@@ -98,6 +99,12 @@ const fieldLabels: Record<string, string> = {
   defaultRoot: '默认工作目录',
   roots: '工作目录',
   avatar: '头像',
+  'settings.soul': '人设',
+  'settings.prompt': '提示词',
+  'settings.businessRules': '业务规则',
+  'settings.configurations': '模型配置',
+  'settings.selectedConfiguration': '选用的模型配置',
+  'settings.skills': '技能',
 };
 
 function changeSummary(revisions: readonly OrganizationRevision[], prior: OrganizationObject | undefined) {
@@ -106,7 +113,7 @@ function changeSummary(revisions: readonly OrganizationRevision[], prior: Organi
     const roles = revisions.filter(({ state }) => state.subject.kind === 'role');
     const names = roles.flatMap(({ state }) => state.values.displayName ? [state.values.displayName] : []);
     const businesses = revisions.filter(({ state }) => state.subject.kind === 'node').length;
-    return `世界建好了，包含 ${businesses} 个业务和 ${roles.length} 个岗位${names.length ? '（' + names.join('、') + '）' : ''}。`;
+    return `创建了世界，包含 ${businesses} 个业务和 ${roles.length} 个岗位${names.length ? '（' + names.join('、') + '）' : ''}。`;
   }
 
   const label = { world: '世界', node: '组织单元', role: '岗位' }[state.subject.kind];
@@ -116,7 +123,7 @@ function changeSummary(revisions: readonly OrganizationRevision[], prior: Organi
   if (!prior) return `新增了${subject}。`;
   if (state.archived !== prior.archived) return `${state.archived ? '撤回' : '恢复'}了${subject}。`;
   const fields = [...new Set(summary.changedFields.map(field =>
-    field.startsWith('settings.') ? '设定' : fieldLabels[field] ?? '配置'))];
+    fieldLabels[field] ?? '配置'))];
   if (summary.restoredFrom !== undefined) return `将${subject}的${fields.join('、') || '配置'}恢复到了先前的版本。`;
   if (oldName && name && oldName !== name) {
     const otherFields = fields.filter(field => field !== '名称');
@@ -157,14 +164,12 @@ function recordChange(tx: WriteReader, request: { commandId: string }, caller: O
   // this edit, and leave the historical author's identity unclaimed.
   const baseline = prior && !readOrganizationRevision(tx, prior.subject, prior.version)
     ? describeRevision(prior, author, itemId, []) : undefined;
-  const ownerChangedIt = caller.principal === 'owner';
-  const body = changeSummary(revisions, prior) + (ownerChangedIt ? '无需你处理。' : '请查看这项变更。');
-  // File the notice in the existing owner inbox. World and role ownership of
-  // the change itself stays on the subject and its revision, independently of inbox routing.
+  const actor = caller.principal === 'owner' ? '老板' : organizationName(tx, 'role', sourceId) ?? '来源岗位';
+  const body = actor + changeSummary(revisions, prior);
   const businessId = states[0]!.values.executionScope?.businessId ?? organization?.value.businessId;
   if (typeof businessId !== 'string') return undefined;
   const item: InboxItem = { businessId, visibility: 'business', itemId, sourceId: itemId, kind: 'organization.changed',
-    sourceRole, conversationId: 'owner/' + sourceId, body, status: ownerChangedIt ? 'resolved' : 'open' };
+    sourceRole, conversationId: 'owner/' + sourceId, body, status: 'resolved' };
   return {
     summary: revisions[0]!.summary,
     changes: {

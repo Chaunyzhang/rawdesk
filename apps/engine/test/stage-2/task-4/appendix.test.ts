@@ -29,7 +29,7 @@ it('summarizes a flat world in the owner inbox and retains its first empty relat
     const item = db.prepare("SELECT value_json FROM current_rows WHERE domain='owner-inbox.item'").get();
     const notice = JSON.parse(String(item?.value_json));
     expect(notice).toMatchObject({
-      body: '世界建好了，包含 1 个业务和 1 个岗位（总办）。无需你处理。',
+      body: '老板创建了世界，包含 1 个业务和 1 个岗位（总办）。',
       kind: 'organization.changed', status: 'resolved',
     });
     const event = db.prepare('SELECT event_json FROM events WHERE event_id=?').get(String(notice.sourceId));

@@ -1,0 +1,24 @@
+{
+  "id": "U22",
+  "source": "桌面 #19，2026-12-06",
+  "operation": "老板让 CEO 改 PM 的提示词和模型配置，再由老板自己做相同的修改。",
+  "observed": "CEO 的变更存为 open 并要求老板查看。两种来源的组织变更都作为卡片出现在岗位对话里。",
+  "status": "enforced",
+  "owner": "i19",
+  "b": {
+    "path": "apps/engine/test/stage-3/task-i19/organization-notice.test.ts",
+    "name": "#19 keeps CEO and owner edits to the PM prompt and model in notifications and restorable revisions"
+  },
+  "assertion": "老板待办和对话只返回真实问题卡。两种修改各发一条具名系统通知，无待处理状态或待办推送，修订保留作者、字段和上一版本并可恢复。",
+  "proof": {
+    "red": "08800c4：同一 B 用例在两个岗位对话中读到组织变更卡，单卡查询也能读到，CEO 变更为 open，正文要求查看。",
+    "green": "i19 工作树：同一用例覆盖 CEO 和老板，待办、对话、单卡、推送、系统订阅、修订与恢复断言通过。"
+  },
+  "d": "通过公开查询核对岗位对话、系统通知和修订记录，再恢复 PM 的旧提示词和模型配置。",
+  "f": {
+    "status": "待原现场核验",
+    "evidence": null,
+    "required": "桌面待办计数、CEO 对话、具名系统通知和 PM 的修改记录。"
+  },
+  "applicableFrom": "08800c4"
+}
