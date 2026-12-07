@@ -14,12 +14,10 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const stage = 'apps/supervisor/test/stage-3/';
 const trees = stage + 'acceptance/trees.stage.test.ts';
 const attachment = stage + 'acceptance/attachment.stage.test.ts';
-const mixed = 'apps/engine/test/stage-3/task-22/mixed-version.test.ts';
 const usage = [
   'node scripts/test-stage-3.mjs --pressure --machine host|low --native-build <version-directory> [--trees n] [--hot-percent n]',
   'node scripts/test-stage-3.mjs --attachment [--small]',
   'node scripts/test-stage-3.mjs --capacity --native-build <version-directory> [--trees n]',
-  'node scripts/test-stage-3.mjs --compat',
   'node scripts/test-stage-3.mjs --site native|worlds|executor|rollback [--native-build <version-directory>]',
   '  --site also accepts --command-id <marker> --log <local-jsonl> (repeatable), --auth-mode apiKey|subscription and --program-version <observed-version>',
   '  Windows capacity accepts system Node 24 or the candidate runtime/node.exe with --native-build.',
@@ -49,13 +47,13 @@ const site = {
 
 const { values } = parseArgs({ options: {
   list: { type: 'boolean' }, pressure: { type: 'boolean' }, attachment: { type: 'boolean' },
-  capacity: { type: 'boolean' }, compat: { type: 'boolean' }, site: { type: 'string' },
+  capacity: { type: 'boolean' }, site: { type: 'string' },
   machine: { type: 'string' }, trees: { type: 'string' }, 'hot-percent': { type: 'string' },
   small: { type: 'boolean' }, 'native-build': { type: 'string' }, 'peak-basis': { type: 'string' },
   'command-id': { type: 'string' }, log: { type: 'string', multiple: true },
   'auth-mode': { type: 'string' }, 'program-version': { type: 'string' },
 } });
-const selected = ['list', 'pressure', 'attachment', 'capacity', 'compat', 'site'].filter(key => values[key]);
+const selected = ['list', 'pressure', 'attachment', 'capacity', 'site'].filter(key => values[key]);
 if (selected.length !== 1) throw Error(usage.join('\n'));
 const layout = platformLayout();
 const host = { platform: process.platform, os: type(), release: release(), version: version(), arch: arch(),
@@ -119,10 +117,6 @@ switch (selected[0]) {
       commandId: values['command-id'], localTrace: await trace(values.log, values['command-id']), ...site[values.site] }, null, 2));
     break;
   }
-  case 'compat':
-    execFileSync(process.execPath, ['scripts/test-compat.mjs', '--stage-3-fixtures'], { cwd: root, stdio: 'inherit' });
-    await runFiles([mixed]);
-    break;
   default: {
     if (values.machine && !['host', 'low'].includes(values.machine)) throw Error('Choose host or low');
     if (values['peak-basis'] && !['observed', 'stage-limit'].includes(values['peak-basis'])) throw Error('Unknown peak basis');

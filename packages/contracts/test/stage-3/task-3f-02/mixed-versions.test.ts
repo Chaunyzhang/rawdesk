@@ -1,5 +1,4 @@
 import { readFileSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
 import { Ajv, type AnySchemaObject } from 'ajv';
 import { expect, it } from 'vitest';
 import { getValidator as base } from '@rawdesk/contracts/base/validate';
@@ -50,40 +49,8 @@ it('new reader accepts the previous writer without inventing resume evidence or 
   expect(output).toMatchObject({ state: 'send', report: { header: { requestId: JSON.stringify([rich.kind, rich.openRequestId]) } } });
   expect(baseline.getSchema(id)!(output.state === 'send' && output.report)).toBe(true);
   expect(collision.resumeEvidence).toEqual(rich.resumeEvidence);
-});
-
-it('rollback writer reads preserved new evidence, appends an old-format event and leaves both readable', async () => {
-  const { readPrevious, appendEvent } = await import(new URL('previous-reader.ts', upgrades).href);
-  const { writeCurrent, readCurrent } = await import(new URL('current-reader.ts', upgrades).href);
-  const db = new DatabaseSync(':memory:');
-  try {
-    const schema = new URL('../../packages/sqlite-store/migrations/', upgrades);
-    for (const file of ['001-world.sql', '002-round.sql', '003-work.sql', '004-update.sql'])
-      db.exec(readFileSync(new URL(file, schema), 'utf8'));
-    db.exec("INSERT INTO world_state(singleton,device_id,instance_id,world_id) VALUES (1,'d','i','w')");
-    const event = { eventId: 'opened-v2', kind: rich.kind, commitSequence: 1, commandId: rich.openRequestId,
-      target: rich.target.round.role, data: { report: rich }, buildEvidence: { digest: 'e'.repeat(64) } };
-    const action = { actionId: 'next', rawPayload: JSON.stringify(splitOpenedEvidence(rich)) };
-    writeCurrent(db, event, action);
-    const retained = readPrevious(db, event.eventId, action.actionId);
-    expect(retained.event).toEqual(event);
-    expect(retained.action.rawPayload).toBe(action.rawPayload);
-    // The previous host picks only opened when replaying a saved admission.
-    const checkpoint = JSON.parse(retained.action.rawPayload);
-    expect(checkpoint.opened).toEqual(old);
-    expect(baseline.getSchema(id)!(checkpoint.opened)).toBe(true);
-    expect(checkpoint.resumeEvidence).toEqual(rich.resumeEvidence);
-    expect(splitOpenedEvidence(old)).toEqual({ opened: old });
-    const next: RoundOpenedV2 = frames.opened[2];
-    const row = { eventId: 'old-open', kind: next.kind, commandId: next.openRequestId, commitSequence: 2,
-      target: next.target.round.role, data: { report: next } };
-    appendEvent(db, row);
-    expect(readCurrent(db, event.eventId, action.actionId).rawEvent).toBe(JSON.stringify(event));
-    const appended = readCurrent(db, row.eventId, action.actionId);
-    expect(appended.event).toEqual(row);
-    expect(driver()(appended.event.data.report)).toBe(true);
-    expect(db.prepare('SELECT commit_sequence FROM world_state').get()?.commit_sequence).toBe(2);
-  } finally { db.close(); }
+  expect(splitOpenedEvidence(rich)).toEqual({ opened: old, resumeEvidence: rich.resumeEvidence });
+  expect(splitOpenedEvidence(old)).toEqual({ opened: old });
 });
 
 it('keeps the i18 mail, round and reply fields and the previous strict reader boundaries', () => {

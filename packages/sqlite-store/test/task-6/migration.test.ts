@@ -1,30 +1,25 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { expect, it } from 'vitest';
 import { execute } from '@rawdesk/command-runtime/execute';
-import { openWorldDatabase, watermark, type WorldDatabase } from '@rawdesk/sqlite-store/world-db';
+import { openWorldDatabase, watermark, worldSchemaVersion, type WorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions, startWorldWriter } from '@rawdesk/sqlite-store/writer';
 import { caller, world, letter, letterHandler } from '../task-2/letter.js';
 import type { FixtureRow } from './writer-entry.js';
 
 function seedFirstLetter(options: WorldDatabase) {
-  const db = new DatabaseSync(options.path);
+  const db = openWorldDatabase(options);
   try {
-    db.exec('BEGIN IMMEDIATE');
-    db.exec(readFileSync(new URL('../../migrations/001-world.sql', import.meta.url), 'utf8'));
-    db.prepare('INSERT INTO world_state(singleton, device_id, instance_id, world_id) VALUES(1, ?, ?, ?)')
-      .run(world.deviceId, world.instanceId, world.worldId);
-    db.exec('COMMIT');
-    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(1);
+    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(worldSchemaVersion);
     return execute(worldTransactions(db, world), letter(1), caller, letterHandler);
   } finally {
     db.close();
   }
 }
 
-it('upgrades an existing world with its first letter, and enforces round identities in the real writer', async () => {
+it('opens an existing world with its first letter, and enforces round identities in the real writer', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'rawdesk-round-'));
   const options = { path: join(dir, 'world.sqlite'), world };
   try {
@@ -40,7 +35,7 @@ it('upgrades an existing world with its first letter, and enforces round identit
       expect(await writer.request({ command: letter(1), caller })).toEqual(first);
       const db = new DatabaseSync(options.path, { readOnly: true });
       try {
-        expect(db.prepare('PRAGMA user_version').get()?.user_version).toBeGreaterThanOrEqual(2);
+        expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(worldSchemaVersion);
         expect(watermark(db)).toBe(1);
       } finally { db.close(); }
 
@@ -101,7 +96,7 @@ it('upgrades an existing world with its first letter, and enforces round identit
 
     const fresh = openWorldDatabase({ path: join(dir, 'fresh.sqlite'), world });
     try {
-      expect(fresh.prepare('PRAGMA user_version').get()?.user_version).toBeGreaterThanOrEqual(2);
+      expect(fresh.prepare('PRAGMA user_version').get()?.user_version).toBe(worldSchemaVersion);
       expect(fresh.prepare("SELECT name FROM pragma_table_xinfo('current_rows') WHERE name='round_row_valid'").get()?.name).toBe('round_row_valid');
     } finally { fresh.close(); }
   } finally {

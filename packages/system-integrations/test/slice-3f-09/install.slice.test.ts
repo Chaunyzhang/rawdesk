@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,10 +17,8 @@ it.runIf(process.platform === 'darwin')('runs the full native first-install comm
     mkdirSync(join(instance, 'versions'), { recursive: true });
     const env = testEnvironment({ TMPDIR: temp, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', COREPACK_ENABLE_NETWORK: '0' });
     const tools = join(temp, 'tools');
-    const compatTools = join(temp, 'compat-tools');
     const receipt = join(temp, 'compatibility-arguments');
     mkdirSync(tools);
-    mkdirSync(compatTools);
     const pnpm = execFileSync('/usr/bin/which', ['pnpm'], { env, encoding: 'utf8' }).trim();
     const path = (env.PATH ?? '').split(':').filter(isAbsolute).join(':');
     const quote = (text: string) => "'" + text.replaceAll("'", "'\\''") + "'";
@@ -28,7 +26,6 @@ it.runIf(process.platform === 'darwin')('runs the full native first-install comm
     for (const name of ['pnpm', 'node', 'cargo']) {
       writeFileSync(join(tools, name), '#!/bin/sh\nexec ' + quote(process.execPath) + ' ' + quote(tool) + ' "$0" "$@"\n', { mode: 0o700 });
     }
-    symlinkSync(join(tools, 'pnpm'), join(compatTools, 'pnpm'));
     // Resolve the warmed caches before Toolchain replaces HOME with the instance root.
     const home = env.HOME ?? homedir();
     const storeDir = env.PNPM_CONFIG_STORE_DIR || execFileSync(pnpm, ['store', 'path'], { cwd: repo, env, encoding: 'utf8' }).trim();
@@ -43,7 +40,7 @@ it.runIf(process.platform === 'darwin')('runs the full native first-install comm
       COREPACK_ENABLE_NETWORK: '0',
       ...(statSync(corepackHome, { throwIfNoEntry: false })?.isDirectory() && { COREPACK_HOME: corepackHome }),
     };
-    writeFileSync(join(tools, 'fixture.json'), JSON.stringify({ repo, pnpm, compatTools, receipt, scratch, instance, staged, path, packageEnv }));
+    writeFileSync(join(tools, 'fixture.json'), JSON.stringify({ repo, receipt, scratch, instance, staged, path, packageEnv }));
     await testUpdater('testFirstInstallCompatibilityThroughToolchain', { ...env, RAWDESK_TEST_OPEN_SOURCE_PACKAGE: staged,
       RAWDESK_TEST_FIRST_INSTALL_PATH: tools + ':' + path, RAWDESK_TEST_FIRST_INSTALL_ROOT: instance }, 27_000);
     expect(readFileSync(receipt, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line))).toEqual([
@@ -51,7 +48,6 @@ it.runIf(process.platform === 'darwin')('runs the full native first-install comm
       ['cargo', 'build', '--release', '--locked', '--manifest-path', 'apps/tree-proxy/Cargo.toml'],
       ['pnpm', 'build'],
       ['node', 'scripts/package-macos.mjs', 'dev-f09', instance],
-      ['pnpm', 'test:compat', '--instance-root', instance, '--first-install', '--candidate', staged],
     ]);
     expect(existsSync(join(staged, 'RawDesk.app'))).toBe(false);
     await testUpdater('testOpenSourcePackageSigningPlan', { ...env, RAWDESK_TEST_OPEN_SOURCE_PACKAGE: staged });

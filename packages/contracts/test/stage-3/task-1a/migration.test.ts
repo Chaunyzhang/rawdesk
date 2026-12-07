@@ -1,29 +1,23 @@
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { expect, it } from 'vitest';
 import { peerOutboxKey, type PeerMailRecord } from '@rawdesk/contracts/devices';
 import { scopeGrantKeys } from '@rawdesk/contracts/owner';
 
-const migrations = new URL('../../../../sqlite-store/migrations/', import.meta.url);
+const schema = new URL('../../../../sqlite-store/migrations/world.sql', import.meta.url);
 const source = { deviceId: 'A', instanceId: 'a', worldId: 'studio' };
 const target = { deviceId: 'B', instanceId: 'b', worldId: 'studio' };
 
-it('upgrades an occupied v12 world and confirms only continuous receipts in each directed stream', () => {
+it('keeps scope grants distinct and confirms only continuous receipts in each directed stream', () => {
   const db = new DatabaseSync(':memory:');
   try {
-    for (const name of readdirSync(migrations).sort().filter(name => /^\d+-/.test(name) && Number(name.slice(0, 3)) <= 12)) {
-      db.exec(readFileSync(new URL(name, migrations), 'utf8'));
-    }
+    db.exec(readFileSync(schema, 'utf8'));
     db.exec("INSERT INTO world_state(singleton,device_id,instance_id,world_id) VALUES(1,'A','a','studio')");
     const put = db.prepare('INSERT INTO current_rows(domain,id,version,value_json,commit_sequence) VALUES(?,?,1,?,?)');
     const grant = '{"businessId":"office","execution":{"deviceId":"A","instanceId":"a"},"credentialRef":"same","granted":true}';
     const legacyId = '["office","A","a","same"]';
     put.run('privacy.grant', legacyId, grant, 1);
-    const oldMinimum = db.prepare('SELECT minimum_engine_version FROM world_state').get();
-    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(12);
-    db.exec(readFileSync(new URL('013-peer-mail.sql', migrations), 'utf8'));
-    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(13);
-    expect(db.prepare('SELECT minimum_engine_version FROM world_state').get()).toEqual(oldMinimum);
+    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(17);
     const scope = { businessId: 'office', execution: { deviceId: 'A', instanceId: 'a' }, credentialRef: 'same' };
     const credential = scopeGrantKeys(scope).row;
     const browser = scopeGrantKeys({ ...scope, resourceKind: 'browserIdentity' }).row;

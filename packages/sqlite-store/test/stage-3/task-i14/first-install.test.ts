@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { expect, it } from 'vitest';
-import { incompleteWorldInstall, verifyWorld } from '../../../src/world-db.js';
+import { incompleteWorldInstall, verifyWorld, worldSchemaVersion } from '../../../src/world-db.js';
 import { openRuntimeDatabase } from '../../../src/writer-epoch.js';
 import { world } from '../../task-2/letter.js';
 
@@ -19,7 +19,7 @@ it('rediscovers only published schemas and retries an interrupted first creation
     const installed = openRuntimeDatabase(options, { initializeEmpty: true });
     try {
       verifyWorld(installed, world);
-      expect(installed.prepare('PRAGMA user_version').get()?.user_version).toBeGreaterThanOrEqual(14);
+      expect(installed.prepare('PRAGMA user_version').get()?.user_version).toBe(worldSchemaVersion);
       expect(installed.prepare("SELECT name FROM sqlite_schema WHERE name='unpublished'").get()).toBeUndefined();
       expect(incompleteWorldInstall(options.path)).toBe(false);
     } finally { installed.close(); }

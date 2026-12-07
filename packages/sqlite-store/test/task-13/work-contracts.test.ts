@@ -18,7 +18,7 @@ import { sessionOperations, type ApprovalInboxItem, type ApprovalPort, type Assi
   type ManagedAction, type WorkRequest, type WorkRows } from '@rawdesk/command-runtime/work-ports';
 import type { RoundRows } from '@rawdesk/command-runtime/round-ports';
 import type { AuthenticatedCaller, DomainChanges, TransactionReader } from '@rawdesk/command-runtime/ports';
-import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
+import { openWorldDatabase, worldSchemaVersion } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 
 const holder = { deviceId: 'desk', instanceId: 'dev' };
@@ -186,7 +186,7 @@ it('carries the original assignment, action and live request into all three hand
     const fetch = db.prepare('SELECT value_json FROM current_rows WHERE domain = ? AND id = ?');
     const read = <D extends keyof FixtureRows>(domain: D, id: string): FixtureRows[D] =>
       JSON.parse(String(fetch.get(domain, id)?.value_json));
-    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBeGreaterThanOrEqual(3);
+    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(worldSchemaVersion);
     const delivery = read('assignments.delivery', 'delivery/' + deliver.commandId);
     expect(delivery).toMatchObject({ assignmentId: assignment.assignmentId, claimVersion: 2, mail: {
       role: parent, conversationId: assignment.origin.conversationId, messageId: deliver.params.messageId }, artifacts: [versionRef] });

@@ -1,8 +1,8 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from 'node:sqlite';
 import { expect, it, onTestFinished } from 'vitest';
 import { accountHandlers } from '@rawdesk/command-runtime/account-commands';
 import { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
@@ -12,7 +12,7 @@ import { type AgentBindings, type HarnessSelection } from '@rawdesk/contracts/ha
 import type { Worker } from '@rawdesk/contracts/work';
 import { accountBindingChange, accountBindingRef, registerAccount } from '@rawdesk/occupancy/accounts';
 import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
-import { rehearseMigration } from '@rawdesk/sqlite-store/writer-epoch';
+import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { worldCommit } from '../../../src/runtime/writer-commands.js';
 import { missingAccountNotice } from '../../../src/execution/account-config.js';
 import { readOriginalAccountSnapshot } from '../../../src/execution/account-recovery.js';
@@ -108,13 +108,7 @@ it('U11 publishes one clearance with the binding and keeps adjacent roles, cause
 });
 
 it('reads a v15 write through 016 and leaves the original admission intact across a new and then an old binding command', async () => {
-  const db = new DatabaseSync(':memory:');
-  const migrations = new URL('../../../../../packages/sqlite-store/migrations/', import.meta.url);
-  for (const path of readdirSync(migrations).sort().filter(path => Number(path.slice(0, 3)) <= 15)) {
-    db.exec(readFileSync(new URL(path, migrations), 'utf8'));
-    if (path.startsWith('001-')) db.prepare('INSERT INTO world_state(singleton,device_id,instance_id,world_id) VALUES(1,?,?,?)')
-      .run(world.deviceId, world.instanceId, world.worldId);
-  }
+  const db = openWorldDatabase({ path: ':memory:', world });
   const f = setup(db);
   writeFileSync(join(f.root, 'execution.json'), JSON.stringify({ accounts: { installed: { ...f.profile, driverId: 'codex' } } }));
   const original = f.write(tx => {
@@ -132,9 +126,6 @@ it('reads a v15 write through 016 and leaves the original admission intact acros
     profile: { configDir: f.profile.configDir }, intent: { workspace: repo, credentials: [['ref', 1]] } });
   const ledgers = db.prepare("SELECT * FROM current_rows WHERE domain LIKE 'budget.%' ORDER BY domain,id");
   const reserved = ledgers.all();
-  const migration = rehearseMigration(db);
-  expect(migration.before.schemaVersion).toBe(15);
-  expect(migration.after.schemaVersion).toBeGreaterThanOrEqual(16);
   expect(await f.lookup()).toMatchObject({ selection: { accountRef: original, model: 'original' } });
   const alt = { ...f.registration, configRef: 'other' };
   const handlers = accountHandlers({ agentLogin: () => ({ registration: alt }) });

@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { findPackageJSON } from 'node:module';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -16,6 +16,15 @@ export interface WorldDatabase {
 export type PageSize = 4096 | 16384;
 // Lower P99 across 500 measured commits after warmup on macOS, Node 24.22.1 / SQLite 3.53.4.
 export const worldPageSize: PageSize = 4096;
+export const worldSchemaVersion = 17;
+
+let cachedWorldSchema: string | undefined;
+export function worldSchemaSql(): string {
+  return cachedWorldSchema ??= readFileSync(
+    join(dirname(findPackageJSON('./', import.meta.url)!), 'migrations', 'world.sql'),
+    'utf8',
+  );
+}
 
 export function emptyWorldSchema(db: DatabaseSync) {
   return db.prepare('PRAGMA user_version').get()?.user_version === 0 &&
@@ -32,7 +41,16 @@ export function incompleteWorldInstall(path: string) {
   } catch { return false; } // Surface existing database errors through the ordinary reader.
 }
 
+export function verifyWorldSchema(db: DatabaseSync): number {
+  const version = Number(db.prepare('PRAGMA user_version').get()!.user_version);
+  if (version !== worldSchemaVersion) {
+    throw new Error(`这不是当前版本建的库（数据库版本 ${version}，当前需要 ${worldSchemaVersion}）`);
+  }
+  return version;
+}
+
 export function verifyWorld(db: DatabaseSync, world: WorldAddress): void {
+  verifyWorldSchema(db);
   const row = db.prepare('SELECT device_id, instance_id, world_id FROM world_state').get();
   if (row?.device_id !== world.deviceId || row.instance_id !== world.instanceId ||
       row.world_id !== world.worldId) throw new Error('World database address mismatch');
@@ -42,32 +60,17 @@ export function openWorldDatabase({ path, world, testSkipFullfsync }: WorldDatab
   const db = new DatabaseSync(path);
   try {
     db.exec('PRAGMA busy_timeout=500');
-    const currentVersion = Number(db.prepare('PRAGMA user_version').get()!.user_version);
-    if (currentVersion === 0) db.exec(`PRAGMA page_size=${pageSize}; PRAGMA auto_vacuum=INCREMENTAL`);
+    const isEmpty = emptyWorldSchema(db);
+    if (isEmpty) db.exec(`PRAGMA page_size=${pageSize}; PRAGMA auto_vacuum=INCREMENTAL`);
     else verifyWorld(db, world);
     db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA fullfsync=${testSkipFullfsync ? 'OFF' : 'ON'};` +
       'PRAGMA secure_delete=ON; PRAGMA wal_autocheckpoint=0');
-    const directory = join(dirname(findPackageJSON('./', import.meta.url)!), 'migrations');
-    const pending = readdirSync(directory).flatMap(file => {
-      const match = /^(\d+)-.*\.sql$/.exec(file);
-      const version = match ? Number(match[1]) : 0;
-      return version > currentVersion ? [{ file, version }] : [];
-    }).sort((a, b) => a.version - b.version);
-    // A new database has no intermediate schema to publish. Make its installation
-    // atomic with one FULL commit. Existing worlds retain their migration boundaries.
-    if (currentVersion === 0) db.exec('BEGIN IMMEDIATE');
-    for (const { file, version } of pending) {
-      const migration = readFileSync(join(directory, file), 'utf8');
-      if (currentVersion !== 0) db.exec('BEGIN IMMEDIATE');
-      db.exec(migration);
-      if (version === 1) {
-        db.prepare('INSERT INTO world_state(singleton, device_id, instance_id, world_id) VALUES(1, ?, ?, ?)')
-          .run(world.deviceId, world.instanceId, world.worldId);
-      }
-      db.exec(`PRAGMA user_version=${version}`);
-      if (currentVersion !== 0) db.exec('COMMIT');
-    }
-    if (currentVersion === 0) {
+    if (isEmpty) {
+      db.exec('BEGIN IMMEDIATE');
+      db.exec(worldSchemaSql());
+      db.prepare('INSERT INTO world_state(singleton, device_id, instance_id, world_id) VALUES(1, ?, ?, ?)')
+        .run(world.deviceId, world.instanceId, world.worldId);
+      db.exec(`PRAGMA user_version=${worldSchemaVersion}`);
       verifyWorld(db, world);
       db.exec('COMMIT');
     }
