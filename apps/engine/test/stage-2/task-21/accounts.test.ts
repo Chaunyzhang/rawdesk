@@ -202,6 +202,12 @@ it('preserves mailbox and budget reads when no config exists and files one notic
       expect(f.write(tx => tx.readRow(deliveryRef(id, role.roleId)))?.value.status).toBe('pending');
     }
     expect(f.db.prepare("SELECT count(*) AS total FROM current_rows WHERE domain='owner-inbox.item'").get()?.total).toBe(1);
+    const id = JSON.stringify(['execution.accountMissing', scope.businessId, role.roleId]);
+    const { accountRef } = outcome(f.register('register-for-missing', registration('profile')));
+    expect(f.bind('stale', { accountRef }, 1).status).toBe('failed');
+    expect(f.write(tx => tx.readRow({ domain: 'owner-inbox.item', id }))?.value.status).toBe('open');
+    expect(f.bind('bind', { accountRef }, 0).status).toBe('applied');
+    expect(f.write(tx => tx.readRow({ domain: 'owner-inbox.item', id }))?.value.status).toBe('resolved');
     const budget = readBudget(company, 'USD', { businessId: scope.businessId }, { watermark: watermark(f.db), rows: [] });
     expect(budget).toMatchObject({ business: { used: 0 }, company: { used: 0 }, accountWindows: [] });
   });

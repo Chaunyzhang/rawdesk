@@ -8,6 +8,7 @@ import {
   accountBindingChange, accountBindingRef, agentBindingRef, readAccountBinding, readRegisteredAccount, registerAccount, sameAgent, selectAccount,
   type AccountIdentityEvidence,
 } from '@rawdesk/occupancy/accounts';
+import { clearAgentMissing } from '@rawdesk/owner-inbox/system-messages';
 import { occupancyOf } from '@rawdesk/occupancy/close-worker';
 import { organizationObject } from '@rawdesk/organization/relations';
 import { canAppointRole } from '@rawdesk/organization/workers';
@@ -104,7 +105,7 @@ export function accountHandlers(ports: AccountCommandPorts) {
       const binding = { role: target, scope, selection: selectAccount({ ...selection, driverId }, previous),
         version: expectedVersion + 1, occupancyGeneration };
       if (!occupied) {
-        return { result: binding, changes: accountBindingChange(binding), status: 'applied' };
+        return { result: binding, changes: { rows: [...clearAgentMissing(tx, target, scope), ...accountBindingChange(binding).rows] }, status: 'applied' };
       }
 
       if (!mode) return failure(commandId, 'INVALID_ARGUMENT', 'params.mode');

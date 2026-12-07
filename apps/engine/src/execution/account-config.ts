@@ -12,7 +12,7 @@ import type { TransactionReader } from '@rawdesk/command-runtime/ports';
 import { readAccountBinding, readAgentBinding, readRegisteredAccount, sameAgent } from '@rawdesk/occupancy/accounts';
 import { occupancyOf } from '@rawdesk/occupancy/close-worker';
 import { canAppointRole } from '@rawdesk/organization/workers';
-import { record } from '@rawdesk/owner-inbox/item';
+import { openReminder, organizationName } from '@rawdesk/owner-inbox/system-messages';
 
 export interface LegacyExecutionConfig {
   executable: string;
@@ -83,6 +83,15 @@ export function watchExecutionConfig(root: string, channel: BroadcastChannel, po
     if (pollInterval !== undefined) unwatchFile(path, publish);
     channel.close();
   } };
+}
+
+// A single subscription refreshes account evidence and wakes rounds waiting for a local profile.
+export function watchRoundProfiles(root: string, channel: BroadcastChannel, wake: () => void,
+  refresh: (configChanged: boolean) => boolean = changed => changed) {
+  const profiles = watchExecutionConfig(root, channel, undefined, configChanged => {
+    if (refresh(configChanged)) wake();
+  });
+  return { ...profiles, rescanned: profiles.publish };
 }
 
 function cachedConfig(root: string) {
@@ -214,15 +223,17 @@ export function resolveAccountConfig(tx: TransactionReader, role: RoleAddress, s
 
 // Reuse the Stage-1 item identity so repeated wakes and upgrade do not file a
 // second notice. The wake remains pending and the mailbox is untouched.
-export function missingAccountNotice(tx: TransactionReader, role: RoleAddress, scope: ExecutionScope) {
+export function missingAccountNotice(tx: TransactionReader, role: RoleAddress, scope: ExecutionScope, connectedProfileMissing = false) {
   const { businessId } = scope;
   const kind = 'execution.accountMissing';
   const itemId = JSON.stringify([kind, businessId ?? null, role.roleId]);
   const ref = { domain: 'owner-inbox.item', id: itemId };
-  if (tx.readRow(ref)) return { rows: [] };
-  const notice = { itemId, sourceId: itemId, kind, body: '这个岗位还没选 Agent。选好后就能开工。', status: 'open' as const,
+  if (tx.readRow(ref)?.value.status === 'open') return { rows: [] };
+  const name = organizationName(tx, 'role', role.roleId) ?? '这个岗位';
+  const body = connectedProfileMissing ? name + ' 还没连上 Agent，暂时不能开始工作。' : name + '还没选 Agent。选好后就能开工。';
+  const notice = { itemId, sourceId: itemId, kind, body, status: 'open' as const,
     sourceRole: role, conversationId: 'owner/' + role.roleId };
-  if (businessId !== undefined) return record(tx, { ...notice, businessId, visibility: 'business' });
-  const item: InboxItem<'wire'> = { ...notice, scope: 'company', companyId: role.companyId, visibility: 'company' };
-  return { rows: [{ ref, expectedVersion: 0, next: { version: 1, value: item } }] };
+  const item: InboxItem<'wire'> = businessId !== undefined ? { ...notice, businessId, visibility: 'business' } :
+    { ...notice, scope: 'company', companyId: role.companyId, visibility: 'company' };
+  return openReminder(tx, item, { roleId: role.roleId, ...scope });
 }

@@ -24,7 +24,8 @@ export function accountIsStopped(status: AccountState, nowMs: number) {
 
 // A status sample can omit its windows, or report an unknown account state.
 // Either way the last evidence retains its own timestamp.
-export function observeAccountStatus(tx: Reader, observed: AccountState, verifiedRecovery = false) {
+export function observeAccountStatus(tx: Reader, observed: AccountState, verifiedRecovery = false,
+  reportedState = observed.state) {
   if (!getValidator('#/definitions/AccountState')(observed) ||
       observed.windows?.some(window => window.accountRef !== observed.accountRef) ||
       new Set(observed.windows?.map(window => window.windowId)).size !== (observed.windows?.length ?? 0))
@@ -65,8 +66,13 @@ export function observeAccountStatus(tx: Reader, observed: AccountState, verifie
   if (equal(account, previous)) return { account, changes: { rows: [] } };
   // Credits belong to budget. Remove the former ordinary-window denial only
   // when fresh official evidence says that ordinary dispatch is available.
-  const { state, sourceRef, observedAtMs, retryAtMs, windows: _windows, ordinaryUsageAllowed, ...extensions } = row?.value ?? {};
-  const value = { ...extensions, ...account,
+  const { state, sourceRef, observedAtMs, retryAtMs, windows: _windows, ordinaryUsageAllowed, loginOnlySourceRef, ...extensions } = row?.value ?? {};
+  // A verified login permits an original-session retry. Only a quota observation
+  // can clear a quota reminder. Bind this distinction to the evidence so an
+  // older writer that preserves extensions can still publish fresh recovery.
+  const loginConfirmed = verifiedRecovery && reportedState !== 'available' && account.state !== 'loginRequired';
+  const loginOnly = useSample ? (loginConfirmed ? account.sourceRef : undefined) : loginOnlySourceRef;
+  const value = { ...extensions, ...account, ...(loginOnly !== undefined && { loginOnlySourceRef: loginOnly }),
     ...(ordinaryUsageAllowed !== undefined && {
       ordinaryUsageAllowed: useSample && recovering ? true : ordinaryUsageAllowed,
     }) };

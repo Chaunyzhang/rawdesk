@@ -35,6 +35,7 @@ import { dispatchStatus } from '@rawdesk/occupancy/close-worker';
 import { grantRef } from '@rawdesk/privacy/grant';
 import type { Commit } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
+import { clearAgentMissing } from '@rawdesk/owner-inbox/system-messages';
 import { explicitProfile, missingAccountNotice, resolveAccountConfig, type LaunchProfile } from './account-config.js';
 import { accountRecheckRef, latestVendorRound, observeDiscoveredLogin, ownerRequestedRecheck } from './account-recovery.js';
 import { restoredRound } from './version-schedule.js';
@@ -79,17 +80,23 @@ export function prepareRound(deps: {
     const snapshot = prior && tx.readRow(accountSnapshot(prior.binding))?.value.contents;
     const frozen: LaunchConfig | undefined = unsent?.launchProfile ?? (typeof snapshot === 'string' ? JSON.parse(snapshot) : undefined);
     const account = resolveAccountConfig(tx, role, scope, local);
-    if (!frozen && account.source === 'missing') {
-      const notice = missingAccountNotice(tx, role, scope);
-      if (notice.rows.length) tx.apply(notice);
-      return;
-    }
     // The Stage-1 profile describes exactly one local Claude installation. Never
     // use its executable, price, or credentials for a different registration.
-    const profile = frozen ?? (account.source === 'legacy' ? account.config : account.source === 'explicit' &&
-      isDeepStrictEqual(account.account.registration.execution, options.instance)
-      ? explicitProfile(options.endpoint.instanceRoot, account.account, account.binding.selection, local) : undefined) as LaunchConfig | undefined;
-    if (!profile) return;
+    const localBinding = account.source === 'explicit' && isDeepStrictEqual(account.account.registration.execution, options.instance);
+    const configured = account.source === 'legacy' ? account.config : localBinding
+      ? explicitProfile(options.endpoint.instanceRoot, account.account, account.binding.selection, local) : undefined;
+    const profile: LaunchConfig | undefined = frozen ?? configured;
+    if (!profile) {
+      if (account.source === 'missing' || localBinding) {
+        const notice = missingAccountNotice(tx, role, scope, localBinding);
+        if (notice.rows.length) tx.apply(notice);
+      }
+      return;
+    }
+    if (configured) {
+      const rows = clearAgentMissing(tx, role, scope);
+      if (rows.length) tx.apply({ rows });
+    }
     if (!unsent && profile.account) {
       const state = observeDiscoveredLogin(tx, options.endpoint.instanceRoot, profile.account, role, scope);
       if (state === 'identityChanged') return;

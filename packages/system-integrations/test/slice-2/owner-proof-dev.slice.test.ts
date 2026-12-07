@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, createPublicKey, randomUUID, verify as verifySignature } from 'node:crypto';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -27,6 +27,11 @@ it.runIf(process.platform === 'darwin')('loads the development addon only for it
     expect(run('dev-other', root, enroll)).toBe('INSTANCE_MISMATCH');
     expect(run(id, root, 'typeof addon.confirmAndSign')).toBe('function');
     expect(run(id, root, enroll)).toBe('HOST_OFFLINE');
+    expect(run(id, root, 'addon.enrollControl("ab".repeat(32))')).toBe('HOST_OFFLINE');
+    expect(run(id, root, 'addon.enrollControl("g".repeat(64))')).toBe('INVALID_ARGUMENT');
+    expect(run(id, root, 'addon.enrollControl("a".repeat(63))')).toBe('INVALID_ARGUMENT');
+    expect(run(id, root, 'addon.enrollControl("a".repeat(64), "extra")')).toBe('INVALID_ARGUMENT');
+    expect(run(id, root, 'addon.confirmAndSign({ request: { operationDigest: "abc" } }, "abc")')).toBe('INVALID_ARGUMENT');
     expect(run(id, root, 'addon.confirmAndSign({ request: { operationDigest: "abc" } }, "abc", "{}", undefined)'))
       .toBe('HOST_OFFLINE');
     expect(run(id, root, 'addon.confirmAndSign({ request: { operationDigest: "abc" } }, "abc", "{}", "approval binding", "extra")'))
@@ -45,7 +50,7 @@ it.runIf(process.platform === 'darwin')('loads the development addon only for it
   }
 });
 
-it.runIf(process.platform === 'darwin')('the existing owner service accepts the development XPC packet and checks its approval binding', () => {
+it.runIf(process.platform === 'darwin')('carries enrollment, approval bindings, and settings details from development XPC to the owner service', () => {
   const temp = mkdtempSync(join(tmpdir(), 'owner-wire-'));
   try {
     const pkg = resolve(import.meta.dirname, '../..');
@@ -76,5 +81,38 @@ it.runIf(process.platform === 'darwin')('the existing owner service accepts the 
     expect(verify({ presenceError: 'OWNER_CANCELLED' })).toMatchObject({ signed: false, error: 'OWNER_CANCELLED' });
     const altered = invoke(program, { instance: 'test', challenge, digest, details, binding: binding + ' ' });
     expect(verify({ packet: altered.packet })).toMatchObject({ signed: false, error: 'OWNER_DIGEST_MISMATCH' });
+
+    const credentialDigest = 'ab'.repeat(32), instance = 'dev-wire';
+    const enroll = invoke(program, { instance, operation: 'enroll', credentialDigest });
+    expect(enroll).toEqual({ instance, version: 2, operation: 'enroll', packet: credentialDigest });
+    const enrollInput = { instanceId: enroll.instance, enroll: enroll.packet };
+    const { record, signed, prompt } = invoke(verifier, enrollInput);
+    expect(signed).toBe(true);
+    expect(prompt).toContain('为开发实例「dev-wire」登记预算凭据');
+    const point = Buffer.from(record.publicKey, 'base64');
+    const key = createPublicKey({ format: 'jwk', key: { kty: 'EC', crv: 'P-256',
+      x: point.subarray(1, 33).toString('base64url'), y: point.subarray(33).toString('base64url') } });
+    const enrollmentBytes = 'RawDesk/desktop-budget/v1\n' + record.controlId + '\n' + credentialDigest;
+    expect(verifySignature('sha256', Buffer.from(enrollmentBytes), key, Buffer.from(record.endorsement, 'base64'))).toBe(true);
+    expect(invoke(verifier, { ...enrollInput, presenceError: 'OWNER_CANCELLED' })).toMatchObject({ signed: false, error: 'OWNER_CANCELLED' });
+    expect(invoke(verifier, { ...enrollInput, instanceId: 'prod' })).toEqual({ signed: false, error: 'INVALID_ARGUMENT' });
+    const ordinary = invoke(program, { instance, operation: 'enroll' });
+    expect(ordinary.packet).toBe('');
+    const ordinaryReply = invoke(verifier, { instanceId: instance, enroll: ordinary.packet });
+    expect(ordinaryReply).toMatchObject({ signed: false, record: { controlId: expect.any(String), publicKey: expect.any(String) } });
+    expect(ordinaryReply.record).not.toHaveProperty('endorsement');
+
+    const scope = { kind: 'business', scopeId: '销售', currency: 'USD' };
+    const settings = canonicalJson({ method: 'owner.applySettings', target: company, params: { changes: [
+      { method: 'budget.setLimit', expectedVersion: 3, before: { limit: { scope, limit: 2500000 } }, params: { limit: { scope, limit: null } } },
+      { method: 'approvals.setRules', expectedVersion: 0, before: { rules: [] }, params: { rules: [{ ruleId: 'r', operation: 'git.merge' }] } },
+    ] } });
+    const batch = canonicalJson({ ...JSON.parse(challenge), kind: 'settings', request: { operation: 'owner.applySettings',
+      operationDigest: hash(settings), settingsBytes: settings, targetId: 'owner.settings:C', targetVersion: 0 } });
+    const batchWire = invoke(program, { instance: company.instanceId, challenge: batch, digest: hash(settings), details: settings });
+    expect(invoke(verifier, { challenge: batch, packet: batchWire.packet })).toEqual({ signed: true, bytes: Buffer.from(batch).toString('base64'),
+      prompt: '保存公司「C」的设置\n业务「销售」预算上限从2.5 USD改为不限\n需要本人批准的操作从「无」改为「合并代码」' });
+    const changed = invoke(program, { instance: company.instanceId, challenge: batch, digest: hash(settings), details: settings.replace('2500000', '3500000') });
+    expect(invoke(verifier, { challenge: batch, packet: changed.packet })).toEqual({ signed: false, error: 'OWNER_DIGEST_MISMATCH' });
   } finally { rmSync(temp, { recursive: true, force: true }); }
 });

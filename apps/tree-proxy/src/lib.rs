@@ -1,6 +1,7 @@
 //! Stage-1 native pipe owner. The supervisor supplies verified connection bindings;
 //! the SDK and the surviving process identity are owned outside the wire codec.
 pub mod control;
+mod delivery_timing;
 pub mod platform;
 #[cfg(unix)]
 pub mod process;

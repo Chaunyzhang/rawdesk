@@ -133,7 +133,7 @@ NSString *snapshot(napi_env env, napi_value challenge) {
 
 struct Work {
     bool enroll = false, cancelled = false;
-    NSString *json = nil, *digest = nil, *control = nil;
+    NSString *json = nil, *digest = nil, *control = nil, *endorsement = nil;
 #ifdef RAWDESK_DEVELOPMENT_OWNER
     NSString *details = nil, *binding = nil;
 #endif
@@ -182,6 +182,10 @@ void perform(napi_env, void *data) {
                 if (![record isKindOfClass:NSDictionary.class] || !nonempty(record[@"controlId"]) || !nonempty(record[@"publicKey"]))
                     throw Failure{"OWNER_KEY_UNAVAILABLE"};
                 job.control = record[@"controlId"];
+                if (job.json) {
+                    if (!nonempty(record[@"endorsement"])) throw Failure{"PROTOCOL_UNSUPPORTED"};
+                    job.endorsement = record[@"endorsement"];
+                }
                 job.output = [[NSData alloc] initWithBase64EncodedString:record[@"publicKey"] options:0];
                 if (job.output.length != 65 || static_cast<const uint8_t *>(job.output.bytes)[0] != 4)
                     throw Failure{"OWNER_KEY_UNAVAILABLE"};
@@ -203,7 +207,7 @@ void reject(napi_env env, const Work &job, const char *reason) {
     napi_value key, error;
     napi_create_string_utf8(env, reason, NAPI_AUTO_LENGTH, &key);
     napi_create_error(env, key, key, &error);
-    if (job.failure == "PROTOCOL_UNSUPPORTED") {
+    if (job.failure == "PROTOCOL_UNSUPPORTED" && (job.version || job.requiredVersion)) {
         napi_value version, required;
         napi_create_double(env, job.version, &version);
         napi_create_double(env, job.requiredVersion, &required);
@@ -230,6 +234,7 @@ void complete(napi_env env, napi_status status, void *data) {
             check(napi_create_object(env, &result));
             check(napi_set_named_property(env, result, "controlId", jsString(env, job->control)));
             check(napi_set_named_property(env, result, "publicKey", jwk));
+            if (job->endorsement) check(napi_set_named_property(env, result, "endorsement", jsString(env, job->endorsement)));
         } else {
             check(napi_create_object(env, &result));
             check(napi_set_named_property(env, result, "challenge", jsonCall(env, "parse", jsString(env, job->json))));
@@ -245,16 +250,20 @@ napi_value start(napi_env env, napi_callback_info info) {
     napi_value promise;
     if (napi_create_promise(env, &job->deferred, &promise) != napi_ok) return nullptr;
     try {
-#ifdef RAWDESK_DEVELOPMENT_OWNER
-        napi_value args[4];
-#else
-        napi_value args[2];
-#endif
+        napi_value args[5]; // Four supported arguments plus one to detect excess input.
         size_t argc = sizeof(args) / sizeof(args[0]);
         void *mode;
         check(napi_get_cb_info(env, info, &argc, args, nullptr, &mode));
         job->enroll = mode != nullptr;
-        if (!job->enroll) {
+        if (job->enroll) {
+            if (argc > 1) throw Failure{"INVALID_ARGUMENT"};
+            if (argc == 1) {
+                job->json = nativeString(env, args[0]);
+                NSCharacterSet *hex = [NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"];
+                if (job->json.length != 64 || [job->json rangeOfCharacterFromSet:hex.invertedSet].location != NSNotFound)
+                    throw Failure{"INVALID_ARGUMENT"};
+            }
+        } else {
 #ifdef RAWDESK_DEVELOPMENT_OWNER
             if (argc != 3 && argc != 4) throw Failure{"INVALID_ARGUMENT"};
             job->details = nativeString(env, args[2]);

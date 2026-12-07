@@ -149,7 +149,7 @@ export function startClaude(config: SessionConfig, sessionId: string, port: Tree
     // boundary with the new settings and resume the original session.
     model: config.model, systemPrompt: { type: 'preset', preset: 'claude_code', append: config.systemPrompt },
     tools: { type: 'preset', preset: 'claude_code' }, mcpServers: {}, strictMcpConfig: true, settingSources: [],
-    settings: { autoMemoryEnabled: false },
+    settings: { autoMemoryEnabled: false }, includePartialMessages: true,
     ...(maxBudgetUsd !== undefined && { maxBudgetUsd }),
     extraArgs: { 'system-prompt-snapshot': 'off', 'replay-user-messages': null },
     canUseTool: (tool, args, ctx) => callbacks.permission({

@@ -13,14 +13,15 @@ import { isTrustedOwner, type ConversationViewer } from '@rawdesk/conversations/
 import { originalId } from '@rawdesk/memory/originals';
 import { occupancyOf } from '@rawdesk/occupancy/close-worker';
 import { hasRole } from '@rawdesk/organization/workers';
+import { agentItem, systemMessage } from '@rawdesk/owner-inbox/system-messages';
 import { record } from '@rawdesk/owner-inbox/item';
-import { configureNotifications, notificationStatus, registerNotification } from '@rawdesk/owner-inbox/notifications';
+import { configureNotifications, notificationSettingsRef, notificationStatus, registerNotification } from '@rawdesk/owner-inbox/notifications';
 import { appendResponse, inboxItemRef, isQuestion, openQuestion } from '@rawdesk/owner-inbox/questions';
 import { mailWakeupRef, markMailPending } from '@rawdesk/wakeups/mail';
 import { workDirectory, workScope } from './assignment-commands.js';
 import { membershipVersionRef, type CollaborationRequest } from './collaboration-ports.js';
 import type { CommandDecision, CommandHandler } from './execute.js';
-import type { AuthenticatedCaller, DomainChanges, TransactionReader } from './ports.js';
+import type { AuthenticatedCaller, DomainChanges, TransactionPort, TransactionReader } from './ports.js';
 
 type CanReadSource = (viewer: ConversationViewer, source: RecordSourceRef) => boolean;
 
@@ -315,11 +316,26 @@ export function inboxHandlers(services: InboxServices) {
       const { params } = wire as CollaborationRequest<'notifications.configure'>;
       const { result, rows } = configureNotifications(tx, params);
       return { status: 'applied', result, changes: { rows } };
-    }),
+    }, wire => notificationSettingsRef(wire.target.companyId!)),
   };
 }
 
-export const inboxReadDomains = ['owner-inbox.item', 'owner-inbox.time', 'memory.original', 'notifications.settings'] as const;
+// Internal wakes can commit a reminder without returning a public command
+// receipt. Inspect the committed sequence, including rows changed by SQL triggers.
+export function publishInboxChanges(writer: TransactionPort, changedAt: (sequence: number) => boolean,
+  publish: (sequence: number) => void): TransactionPort {
+  return { commit(command, caller, run) {
+    let sequence: number | undefined;
+    const receipt = writer.commit(command, caller, tx => run({ ...tx, apply(changes) {
+      tx.apply(changes);
+      if (changes.rows?.length) sequence = tx.commitSequence;
+    } }));
+    if (sequence !== undefined && changedAt(sequence)) publish(sequence);
+    return receipt;
+  } };
+}
+
+export const inboxReadDomains = ['owner-inbox.item', 'owner-inbox.time', 'memory.original', 'notifications.settings', 'conversations.message'] as const;
 
 // The chat and inbox use the same projection over the same committed item rows.
 export function inboxViews(tx: ReadRows, items: readonly InboxItem<'wire'>[], viewer: ConversationViewer, canRead: CanReadSource) {
@@ -346,6 +362,15 @@ export function inboxViews(tx: ReadRows, items: readonly InboxItem<'wire'>[], vi
     const item = items.find(item => item.itemId === itemId);
     return item && visible(item);
   };
+  function agentOrigin(item: InboxItem<'wire'>) {
+    if (!agentItem(item)) return false;
+    if (viewer.author.kind === 'owner' && item.recipient?.kind === 'role') return false;
+    // A grant decision links to the mail that started the round. Its sender
+    // authored the card only when the same command created both records.
+    if (!item.recipient || !item.origin || !item.receipt) return true;
+    const mail = mailById(tx, item.origin.messageId);
+    return mail?.commandId !== item.receipt.commandId || mail.sender.kind === 'role';
+  }
   function list(params: ListInboxParams = {}) {
     if (params.companyId !== undefined && params.companyId !== tx.company.companyId) fail('INVALID_ARGUMENT', 'params.companyId');
     if (params.cursor !== undefined) fail('INVALID_ARGUMENT', 'params.cursor');
@@ -354,7 +379,13 @@ export function inboxViews(tx: ReadRows, items: readonly InboxItem<'wire'>[], vi
       (params.businessId === undefined || params.businessId === item.businessId)).flatMap(item => visible(item) ?? []);
   }
   return {
-    read, list,
+    read, list: (params?: ListInboxParams) => list(params).filter(agentOrigin),
+    agent(item: InboxItem<'wire'>) { return agentOrigin(item) ? visible(item) : undefined; },
+    system(item: InboxItem<'wire'>, eventData?: Record<string, unknown>) {
+      if (agentItem(item)) return;
+      const projected = visible(item);
+      return projected && systemMessage(tx, projected, eventData);
+    },
     inConversation(conversationId: string) {
       return list().filter(item => item.conversationId === conversationId ||
         item.responses?.some(response => response.mail.conversationId === conversationId));
@@ -364,7 +395,7 @@ export function inboxViews(tx: ReadRows, items: readonly InboxItem<'wire'>[], vi
       if (memberKey(intent.target) !== memberKey(viewer.author)) return;
       const item = read(intent.itemId);
       const { settings } = notificationStatus(tx);
-      if (item && (settings.enabled || settings.sound)) return { intent, item, settings };
+      if (item && agentOrigin(item) && (settings.enabled || settings.sound)) return { intent, item, settings };
     },
   };
 }

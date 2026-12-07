@@ -637,6 +637,10 @@ pub struct ReadConversationParams {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
+
+    /// Include the current speech draft in the role's owner conversation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub include_round_activity: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -646,6 +650,15 @@ pub struct SubscribeConversationParams {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub conversation_id: Option<String>,
+
+    /// Follow changes to the role's rounds as well as mail. A draft is a replaceable snapshot
+    /// independent of the commit watermark.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub include_round_activity: Option<bool>,
+
+    /// Include observed Unix millisecond timestamps for live latency measurements.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub include_timing: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -662,6 +675,9 @@ pub struct ConversationSnapshot {
     pub messages: Vec<Message>,
 
     pub position: SnapshotPosition,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speech_draft: Option<SpeechDraft>,
 }
 
 /// Before reveal, the private reply is readable by its author, the designated collector, and
@@ -811,6 +827,16 @@ pub struct SnapshotPosition {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SpeechDraft {
+    pub round_id: String,
+
+    pub sequence: i64,
+
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ConversationUpdate {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blind_replies: Option<Vec<BlindReplyView>>,
@@ -819,10 +845,74 @@ pub struct ConversationUpdate {
 
     pub deliveries: Vec<RecipientReceipt>,
 
+    /// Remove the previously displayed draft, including when resuming a subscription.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub draft_cleared: Option<bool>,
+
     #[serde(skip_serializing_if = "Option::is_none")]
     pub item_ids: Option<Vec<String>>,
 
     pub messages: Vec<Message>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub round_changes: Option<Vec<RoundChange>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speech_draft: Option<SpeechDraft>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timing: Option<Timing>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoundChange {
+    pub attempt_id: String,
+
+    pub commit_sequence: i64,
+
+    pub round_id: String,
+
+    pub state: State,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum State {
+    Idle,
+
+    #[serde(rename = "inRound")]
+    InRound,
+
+    #[serde(rename = "needsReconciliation")]
+    NeedsReconciliation,
+
+    Paused,
+
+    Released,
+
+    Starting,
+
+    Terminated,
+
+    #[serde(rename = "waitingCondition")]
+    WaitingCondition,
+
+    #[serde(rename = "waitingOwner")]
+    WaitingOwner,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Timing {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit_sequence: Option<i64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub committed_at_ms: Option<i64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_delta_at_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

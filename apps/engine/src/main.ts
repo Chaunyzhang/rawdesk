@@ -1,3 +1,5 @@
+import { companyBinding, firstCompanyThreads } from './runtime/company-threads.js';
+import { publishInboxChanges } from '@rawdesk/command-runtime/inbox-commands';
 import { watchExecutionConfig } from './execution/account-config.js';
 import { companyAgentProfiles, rescanAgents } from './execution/agent-commands.js';
 import { artifactLeaseCommits, artifactTransport, companyArtifacts } from './execution/peer-artifacts.js';
@@ -50,7 +52,7 @@ import type { IdleRound } from './execution/prepare-round.js';
 import { roundWriterActions } from './execution/reconnect-actions.js';
 import { assignmentSettings, budgetCommands, companyPricing } from './execution/round-config.js';
 import { type LiveControl, roundControls } from './execution/round-control.js';
-import { roundLinkMessages, roundPermitMessages, roundReportMessages } from './execution/round-messages.js';
+import { roundLinkMessages, roundPermitMessages, liveRoundReportMessages } from './execution/round-messages.js';
 import { mailSchedule } from './execution/schedule.js';
 import { prepareBoundaryWake } from './execution/round-boundary.js';
 import { workCommands } from './execution/work-commands.js';
@@ -73,7 +75,9 @@ import { mailHandlers, startEngine, type EngineAssembly } from './server.js';
 const { 'budget.read': _roundBudget, ...roundOps } = allRoundOps;
 const { 'budget.setLimit': _ownerBudget, 'privacy.setGrant': _ownerGrant, ...ownerOps } = allOwnerOps;
 const entry = new URL(import.meta.url);
-const finalReaders = createFinalReaders(entry, workerData?.readerPort);
+const binding = workerData?.companyBinding ? await companyBinding(workerData.companyBinding) : workerData;
+const firstCompany = firstCompanyThreads(entry);
+const finalReaders = createFinalReaders(entry, binding?.readerPort, firstCompany.take);
 
 function assemble(options: Start): EngineAssembly {
   const enrollment = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT + maxControlIdBytes + 65);
@@ -81,7 +85,7 @@ function assemble(options: Start): EngineAssembly {
   control.load();
 
   return {
-    baseGroup: false, writerEntry: entry, writerData: { options, enrollment },
+    baseGroup: false, firstCompany, writerEntry: entry, writerData: { options, enrollment },
     groups: [
       { operations: { [privateMethod]: { kind: 'command' } }, validate: wire => !!runtimeKey &&
         (wire as WireCommandEnvelope)?.params?.key === runtimeKey && (wire as WireCommandEnvelope).method === privateMethod },
@@ -99,7 +103,7 @@ function assemble(options: Start): EngineAssembly {
 }
 
 function companyWriter(options: Start, company: CompanyAddress) {
-  const db = existsSync(workerData.path) ? openRuntimeDatabase(workerData) : openCompanyDatabase(workerData);
+  const db = existsSync(binding.path) ? openRuntimeDatabase(binding, { initializeEmpty: binding.initializeEmpty }) : openCompanyDatabase(binding);
   const previous = options.previous.find(w => isDeepStrictEqual(w.company, company));
   const candidate = options.candidate && isDeepStrictEqual(options.candidate.company, company) ? options.candidate : undefined;
   const identity: WriterIdentity = candidate ?? { company, build: options.build, engineLaunchId: options.launch,
@@ -111,17 +115,19 @@ function companyWriter(options: Start, company: CompanyAddress) {
   const collection = startCollection(finalReaders, options, company, db, bound.transactions);
   if (state.active && !previous) collection.register(identity);
   if (state.active) collection.start();
-  const writer = peerMailCommits(artifactLeaseCommits(collection.writer, options, company, (peer): void => peerArtifacts.unpaired(peer)), (): void => peerMail.notify());
-  const control = controls(options, workerData.enrollment);
   const committed = new BroadcastChannel(options.launch + '/' + company.companyId);
-  const mail = mailHandlers(options.presets, company, dirname(workerData.path));
+  const inboxRows = db.prepare("SELECT 1 FROM current_rows WHERE domain='owner-inbox.item' AND commit_sequence=? LIMIT 1");
+  const inboxWriter = publishInboxChanges(collection.writer, sequence => !!inboxRows.get(sequence), sequence => committed.postMessage(sequence));
+  const writer = peerMailCommits(artifactLeaseCommits(inboxWriter, options, company, (peer): void => peerArtifacts.unpaired(peer)), (): void => peerMail.notify());
+  const control = controls(options, binding.enrollment);
+  const mail = mailHandlers(options.presets, company, dirname(binding.path));
   const root = options.endpoint.instanceRoot;
   const idle = new Map<string, IdleRound>();
   const sockets = new Set<Socket>();
   const actor: AuthenticatedCaller = { source: options.instance, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 };
   const commit = companyCommit(writer, company, actor);
   const profiles = companyAgentProfiles(options, db, commit, () => state.active && !state.relinquished && !state.closing,
-    () => { committed.postMessage(watermark(db)); schedule(); });
+    () => { committed.postMessage(watermark(db)); setImmediate(schedule); });
   const reader = finalReaders.companyReader(options, company.companyId);
   const devices = deviceWriter(options, company, db, writer, commit, reader.read, committed);
   const mailTransport = peerMailTransport(options, company);
@@ -160,7 +166,7 @@ function companyWriter(options: Start, company: CompanyAddress) {
   const writeHandlers = new Map([...work.handlers, ...placement.handlers, ...Object.entries(companySkillCommands(options, writer, committed)),
     ...workspaceCommands(options, company, writer, work.pending)]);
   writeHandlers.set('actions.reconcile', peerReconciliation(options, db, commit, mutations.get('actions.reconcile')!, work.handlers.get('actions.reconcile')!));
-  writeHandlers.set('agents.rescan', rescanAgents(options, writer, commit, profiles.publish));
+  writeHandlers.set('agents.rescan', rescanAgents(options, writer, commit, profiles.rescanned));
   writeHandlers.set('devices.attachVm', devices.attach);
   writeHandlers.set('approvals.request', approvalRequestCommand({ options, company, db, writer, committed, decisionsChanged }));
   const cliTools = createSessionTools(groups, writeHandlers);
@@ -172,7 +178,7 @@ function companyWriter(options: Start, company: CompanyAddress) {
     messages: new Map(Object.entries({
       ...roundLinkMessages,
       ...roundPermitMessages,
-      ...roundReportMessages,
+      ...liveRoundReportMessages(collection.drafts),
     })),
   };
   const actions = new Map(Object.entries({
@@ -180,14 +186,14 @@ function companyWriter(options: Start, company: CompanyAddress) {
     deviceTrust: peerMail.trust(devices.trust),
     peerMail: peerMail.incoming, peerArtifact: peerArtifacts.incoming,
     ...runtimeActions({ db, options, company, actor, commit, mail, cut, bound, collection, state, schedule, recover }),
-    ...roundWriterActions({ observeAccount: probes.observe, db, commit, identity, root, liveControls, controlForRound, tools, sessions, committed, schedule }),
+    ...roundWriterActions({ drafts: collection.drafts, observeAccount: probes.observe, db, commit, identity, root, liveControls, controlForRound, tools, sessions, committed, schedule }),
     ...managedToolActions({ options, company, db, writer, commit, committed }),
   }));
   const commands = new Map<string, CompanyCommand>([
     ...writeHandlers,
     ['devices.pair', devices.change], ['devices.unpair', devices.change],
     ...Object.entries(ownerControlCommands(writer, decisionsChanged)),
-    ...Object.entries(budgetCommands(root, writer, schedule, db)),
+    ...Object.entries(budgetCommands(root, writer, schedule, db, decisionsChanged)),
     ...Object.entries(approvalDecisionCommands({ options, company, db, writer, committed, decisionsChanged, schedule })),
   ]);
   commands.set(privateMethod, writerControl(identity, db, actions));
@@ -195,13 +201,13 @@ function companyWriter(options: Start, company: CompanyAddress) {
     options.instance, command.params.command as WireCommandEnvelope, sessionWorkspaceAuthority(commit)));
 
   serveWriterCommands(commands, control.forCaller, { state, sockets, close: () => { profiles.close(); peerMail.close(); mailWork.close(); },
-    pending: work.pending, collection, committed, db });
+    pending: work.pending, collection, committed, db, instanceRoot: root });
   if (!previous && !candidate && !options.initial?.some(c => c.companyId === company.companyId)) setImmediate(recover);
 }
 
-if (!isMainThread && workerData.finalReader) serveFinalReader(workerData);
-else if (!isMainThread && workerData.runtimeControl) serveRuntimeControl(parentPort!, workerData.endpoint, workerData.key, workerData.toolPath);
-else if (!isMainThread) companyWriter(workerData.options, workerData.company);
+if (!isMainThread && binding.finalReader) serveFinalReader(binding);
+else if (!isMainThread && binding.runtimeControl) serveRuntimeControl(parentPort!, binding.endpoint, binding.key, binding.toolPath);
+else if (!isMainThread) companyWriter(binding.options, binding.company);
 else {
   if (!process.send) throw new Error('Engine requires supervisor registration');
   const [options] = await once(process, 'message') as [Start];

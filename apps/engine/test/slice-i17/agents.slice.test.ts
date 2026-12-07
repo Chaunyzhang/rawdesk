@@ -79,18 +79,22 @@ it('selects each discovered Agent, opens its official login, rescans and admits 
           params: { agent, scope: global, model: 'work-model', occupancyGeneration: 0 } };
         const select = handlers.get(cmd.method)!;
         expect((await view('agents.list', { view: 'agents' })).registered).toEqual([]);
+        expect(f.post(global, 'waiting').status).toBe('received');
+        const wake = () => prepareRound({ options, company, db: f.db, commit, idle: new Map(), prepareWake: prepareMailWake }, ceo);
+        const notices = () => read({ domains: ['owner-inbox.item'] }).rows.map(r => r.row.value);
+        expect(wake()).toBeUndefined();
+        expect(notices()).toContainEqual(expect.objectContaining({ kind: 'execution.accountMissing', status: 'open',
+          body: expect.stringContaining('没选 Agent') }));
         const receipt = await select(cmd, owner);
         expect(receipt).toMatchObject({ status: 'applied', result: { role: ceo, state: 'selected' } });
+        expect(notices()).toContainEqual(expect.objectContaining({ kind: 'execution.accountMissing', status: 'resolved' }));
         expect(await select(cmd, owner)).toEqual(receipt);
         expect(await select({ ...cmd, commandId: 'stale' }, owner)).toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
         const role = (await view('agents.bindings', { view: 'agents' })).roles.find(b => b.role.roleId === ceo.roleId);
         expect(role).toMatchObject({ agent, model: 'work-model', bindingVersion: 1 });
         expect(role).not.toHaveProperty('selection');
-        expect(f.post(global, 'waiting').status).toBe('received');
-        const wake = () => prepareRound({ options, company, db: f.db, commit, idle: new Map(), prepareWake: prepareMailWake }, ceo);
         expect(wake()).toBeUndefined();
-        const notices = () => read({ domains: ['owner-inbox.item'] }).rows.map(r => r.row.value);
-        expect(notices()).toContainEqual(expect.objectContaining({ kind: 'execution.ACCOUNT_LOGIN_REQUIRED', status: 'open', body: expect.stringContaining('Agent 没登录') }));
+        expect(notices()).toContainEqual(expect.objectContaining({ kind: 'execution.ACCOUNT_LOGIN_REQUIRED', status: 'open', body: expect.stringContaining(found.name + ' 需要重新登录') }));
         expect(read({ domains: ['budget.reservation'] }).rows).toHaveLength(0);
         const priorList = await view('agents.list', {});
         expect(priorList).not.toHaveProperty('catalog');
@@ -110,6 +114,7 @@ it('selects each discovered Agent, opens its official login, rescans and admits 
           expect((await view('agents.list', { view: 'agents' })).catalog!.find(s => s.agent.driverId === driverId))
             .toMatchObject({ authenticated: true, state: 'exhausted' });
           expect(notices().some(n => n.kind === 'execution.ACCOUNT_LOGIN_REQUIRED' && n.status === 'open')).toBe(false);
+          expect(notices()).toContainEqual(expect.objectContaining({ kind: 'execution.ACCOUNT_QUOTA_EXHAUSTED', status: 'open' }));
           expect(wake()).toBeUndefined();
           rmSync(join(root, 'fixture-exhausted'));
         }
@@ -123,10 +128,12 @@ it('selects each discovered Agent, opens its official login, rescans and admits 
         if (driverId === 'claude') expect(login.state.windows).toBeUndefined();
         else expect(login.state.windows?.[0]?.basis.kind).toBe('reported');
         expect(notices()).toContainEqual(expect.objectContaining({ kind: 'execution.ACCOUNT_LOGIN_REQUIRED', status: 'resolved' }));
+        if (driverId === 'agy')
+          expect(notices()).toContainEqual(expect.objectContaining({ kind: 'execution.ACCOUNT_QUOTA_EXHAUSTED', status: 'resolved' }));
         const started = wake();
         expect(started?.config).toMatchObject({ executable: found.executable, configDir: found.configDir, model: 'work-model', accountRef: login.loginRef });
         expect(started?.intent.messageIds).toEqual(['waiting']);
-        expect(notices().some(n => n.kind === 'execution.accountMissing')).toBe(false);
+        expect(notices().some(n => n.kind === 'execution.accountMissing' && n.status === 'open')).toBe(false);
       } finally { profiles.close(); f.db.close(); }
     }
   } finally {

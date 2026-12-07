@@ -39,6 +39,11 @@ export type DeviceChallengeRequest = {
     operation:       Operation;
     operationDigest: string;
     /**
+     * Only for owner.applySettings. The entire canonical unsigned operation, shown by the
+     * signer.
+     */
+    settingsBytes?: string;
+    /**
      * For budget.setLimit use budget.limit:<kind>:<scopeId>, appending :<windowId> only for
      * accountWindow. accountMoney and accountCredits each use the accountRef as scopeId. The
      * operation digest binds the limit, unit, creditsEnabled and expectedVersion. For a
@@ -147,24 +152,22 @@ export type TargetAddress = {
     roleId?:    string;
 }
 
-/**
- * Original handler for business, company and subscription window rules. The accounting
- * handler also checks the established unit of account money and credits.
- */
-export type SetLimitParams = {
-    limit: BudgetLimit;
-    proof: SignedProof;
+export type BudgetSetting = {
+    limit: BudgetLimitEdit;
 }
 
-export type BudgetLimit = {
-    /**
-     * Only on the accountCredits rule. Absent means disabled. Its limit is independent of the
-     * account money limit.
-     */
+export type BudgetLimitEdit = {
     creditsEnabled?: boolean;
-    limit:           number;
+    limit:           BudgetLimitValue;
     scope:           LedgerScope;
 }
+
+/**
+ * An amount in the scope unit. null and the explicit unlimited value both remove the limit.
+ */
+export type BudgetLimitValue = BudgetLimitValueEnum | number | null;
+
+export type BudgetLimitValueEnum = "unlimited";
 
 /**
  * scopeId is the business, company or verified account reference. All money uses millionths
@@ -179,6 +182,81 @@ export type LedgerScope = {
 }
 
 export type Kind = "business" | "company" | "accountWindow" | "accountMoney" | "accountCredits";
+
+export type PreviousBudgetSetting = {
+    limit: Limit;
+}
+
+export type Limit = {
+    creditsEnabled?: boolean;
+    limit:           BudgetLimitValue;
+    scope:           LedgerScope;
+}
+
+export type RulesSetting = {
+    rules: IrreversibleRule[];
+}
+
+/**
+ * Match the resolved operation and any specified repository, target branch and canonical
+ * parameter fields.
+ */
+export type IrreversibleRule = {
+    operation:     string;
+    parameters?:   { [key: string]: unknown };
+    repository?:   string;
+    ruleId:        string;
+    targetBranch?: string;
+}
+
+export type GrantSetting = {
+    grant: ScopeGrant;
+}
+
+export type ApplySettingsParams = {
+    changes:  [SettingsChange, ...SettingsChange[]];
+    desktop?: DesktopBudgetAuth;
+    proof?:   SignedProof;
+}
+
+/**
+ * before and params are settings in the same domain format for the same target. The writer
+ * checks before against the committed values.
+ */
+export type SettingsChange = {
+    before:          BeforeClass;
+    expectedVersion: number;
+    method:          Method;
+    params:          ParamsClass;
+}
+
+export type BeforeClass = {
+    limit?:   Limit;
+    rules?:   IrreversibleRule[];
+    grant?:   ScopeGrant;
+    enabled?: boolean;
+    sound?:   boolean;
+}
+
+export type Method = "budget.setLimit" | "approvals.setRules" | "privacy.setGrant" | "notifications.configure";
+
+export type ParamsClass = {
+    limit?:   BudgetLimitEdit;
+    rules?:   IrreversibleRule[];
+    grant?:   ScopeGrant;
+    enabled?: boolean;
+    sound?:   boolean;
+}
+
+/**
+ * The desktop generates a private 32-byte random credential. During enrollment the owner
+ * service endorses its SHA-256 digest for this installation. Present the credential and
+ * that same endorsement on the authenticated local connection for budget saves.
+ */
+export type DesktopBudgetAuth = {
+    credential:  string;
+    endorsement: string;
+}
 
 /**
  * Base64 signature of the complete challenge serialized as UTF-8 JSON with the same
@@ -199,6 +277,7 @@ export type OwnerChallenge = {
     company:     CompanyAddress;
     controlId:   string;
     expiresAtMs: number;
+    kind?:       OwnerChallengeKind;
     request:     ChallengeRequest;
 }
 
@@ -207,6 +286,8 @@ export type CompanyAddress = {
     deviceId:   string;
     instanceId: string;
 }
+
+export type OwnerChallengeKind = "settings";
 
 /**
  * Lowercase SHA-256 of the UTF-8 JSON object {method, target, params, expectedVersion} with
@@ -217,6 +298,11 @@ export type CompanyAddress = {
 export type ChallengeRequest = {
     operation:       string;
     operationDigest: string;
+    /**
+     * Only for owner.applySettings. The entire canonical unsigned operation, shown by the
+     * signer.
+     */
+    settingsBytes?: string;
     /**
      * For budget.setLimit use budget.limit:<kind>:<scopeId>, appending :<windowId> only for
      * accountWindow. accountMoney and accountCredits each use the accountRef as scopeId. The
@@ -233,6 +319,33 @@ export type ChallengeRequest = {
      * expectedVersion.
      */
     targetVersion: number;
+}
+
+export type SettingsReceipt = {
+    decisionId?: string;
+    /**
+     * Committed version for each change, in request order.
+     */
+    versions: number[];
+}
+
+/**
+ * Original handler for business, company and subscription window rules. The accounting
+ * handler also checks the established unit of account money and credits.
+ */
+export type SetLimitParams = {
+    limit: BudgetLimit;
+    proof: SignedProof;
+}
+
+export type BudgetLimit = {
+    /**
+     * Only on the accountCredits rule. Absent means disabled. Its limit is independent of the
+     * account money limit.
+     */
+    creditsEnabled?: boolean;
+    limit:           number;
+    scope:           LedgerScope;
 }
 
 /**
@@ -425,3 +538,47 @@ export type ItemResponseKind = "forward" | "opinion" | "answer" | "decision" | "
 export type Status = "open" | "resolved";
 
 export type Visibility = "business" | "company" | "owner";
+
+export type SystemMessagePage = {
+    messages: SystemMessage[];
+    position: SnapshotPosition;
+}
+
+export type SystemMessage = {
+    body:        string;
+    businessId?: string;
+    category:    Category;
+    createdAtMs: number;
+    details:     { [key: string]: unknown };
+    itemId:      string;
+    kind:        SystemMessageKind;
+    sourceRole?: RoleAddress;
+    state?:      State;
+    updatedAtMs: number;
+}
+
+export type Category = "error" | "reminder" | "notification";
+
+export type SystemMessageKind = "runtime.failed" | "runtime.buildFailed" | "execution.VENDOR_ERROR" | "execution.invalidReport" | "execution.accountMissing" | "execution.ACCOUNT_LOGIN_REQUIRED" | "execution.ACCOUNT_QUOTA_EXHAUSTED" | "budget.alert" | "organization.changed";
+
+export type State = "active" | "cleared";
+
+/**
+ * Some Stage-1 messages and original source references had no ownership fields at all.
+ */
+export type SubscribeSystemParams<View extends "legacy" | "wire" = "legacy"> = {
+    afterSequence: number;
+    businessId?:   string;
+    companyId?:    string;
+    scope?:        ScopeKind;
+} & (View extends "legacy" ? { scope?: "business" } : {})
+
+export type SystemMessageUpdate = {
+    commitSequence: number;
+    messages:       SystemMessage[];
+}
+
+export type InboxUpdate<View extends "legacy" | "wire" = "legacy"> = {
+    commitSequence: number;
+    items:          InboxItem<View>[];
+}

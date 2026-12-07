@@ -127,6 +127,8 @@ export class AgyConnection implements TrustedExecutionPort {
       if (s.active || s.recovery || s.changing || s.ambiguousTail) return notSent;
       const prompt: Prompt = { id: this.nextId + 1, target, seenUpdate: false, cancelled: false,
         consumptionId: frame.permit.consumptionId, originalRequestId: frame.originalRequestId };
+      const [first, ...rest] = intent.inputs.flatMap(i => 'messageId' in i ? [i.messageId] : []);
+      if (first) prompt.messageIds = [first, ...rest];
       s.active = prompt;
       this.request({ method: 'session/prompt', prompt }, { sessionId, prompt: [
         { type: 'text', text: JSON.stringify({ self: target.round.role, inputs: intent.inputs }) },
@@ -216,7 +218,8 @@ export class AgyConnection implements TrustedExecutionPort {
       this.permissions.set(req.report.vendorRequestId, req);
       const tracked = s!.tools.get(req.report.toolCallId);
       s!.tools.set(req.report.toolCallId, { ...tracked, target: req.report.target });
-      return [{ kind: 'permission', request: req.report }];
+      const accepted = s?.active && equal(s.active.target, req.report.target) ? this.accept(s.active, sourceRef) : [];
+      return [...accepted, { kind: 'permission', request: req.report }];
     }
     if (!nonEmptyString(id) && typeof id !== 'number') throw new Error('Missing ACP response id');
     const pending = this.requests.get(id);
@@ -230,7 +233,7 @@ export class AgyConnection implements TrustedExecutionPort {
       if (event.outcome === 'outcome_unknown' || (event.reason === 'cancelled' && !prompt.seenUpdate)) s.ambiguousTail = true;
       for (const [key, req] of this.permissions) if (equal(req.report.target, prompt.target) &&
           !equal(this.host.childTarget?.(prompt.target.vendorSessionId, req.report.toolCallId), prompt.target)) this.permissions.delete(key);
-      return [event];
+      return event.outcome === 'protocol_completed' && event.reason !== 'cancelled' ? [...this.accept(prompt, sourceRef), event] : [event];
     }
     const response: Observation = { kind: 'response', method: pending.method, id, frame, sourceRef };
     const result = object(frame.result);
@@ -261,6 +264,13 @@ export class AgyConnection implements TrustedExecutionPort {
     return [response];
   }
 
+  private accept(prompt: Prompt, evidenceRef: string): Observation[] {
+    const { messageIds } = prompt;
+    if (!messageIds) return [];
+    delete prompt.messageIds;
+    return [{ kind: 'driver.accepted', target: prompt.target, messageIds, vendorRequestId: prompt.originalRequestId, evidenceRef }];
+  }
+
   private update(s: Session | undefined, sessionId: string, update: Fields, sourceRef: string): Observation[] {
     const kind = update.sessionUpdate;
     if (kind === 'usage_update') return [{ kind: 'contextUsage', sessionId, update, sourceRef }];
@@ -288,7 +298,7 @@ export class AgyConnection implements TrustedExecutionPort {
       ...(subagentTool && { subagentTool: true as const }) };
     if (active && target === active.target && !active.seenUpdate) {
       active.seenUpdate = true;
-      return [event, { kind: 'driver.cancelReady', target, evidenceRef: sourceRef }];
+      return [...this.accept(active, sourceRef), event, { kind: 'driver.cancelReady', target, evidenceRef: sourceRef }];
     }
     return [event];
   }

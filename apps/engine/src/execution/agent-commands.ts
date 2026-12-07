@@ -19,7 +19,7 @@ import type { CompanySnapshot } from '@rawdesk/sqlite-store/read-worker';
 import type { EngineAssembly } from '../server.js';
 import type { Start } from '../runtime/writer-config.js';
 import type { Commit } from '../runtime/writer-commands.js';
-import { installedAgent, discoveredLogin, refreshExecutionConfig, defaultLogin, explicitProfile, legacyLogin, readLegacyExecutionConfig, resolveAccountConfig, watchExecutionConfig } from './account-config.js';
+import { installedAgent, discoveredLogin, refreshExecutionConfig, defaultLogin, explicitProfile, legacyLogin, readLegacyExecutionConfig, resolveAccountConfig, watchRoundProfiles } from './account-config.js';
 import { broker, BrokerNotConnected } from './broker.js';
 
 export function companyAgentProfiles(options: Start, db: DatabaseSync, commit: Commit,
@@ -28,7 +28,7 @@ export function companyAgentProfiles(options: Start, db: DatabaseSync, commit: C
   const bindings = db.prepare("SELECT value_json FROM current_rows WHERE domain='occupancy.accountBinding'");
   const accounts = db.prepare("SELECT id FROM current_rows WHERE domain='occupancy.account'");
   function update(configChanged: boolean) {
-    if (!active()) return;
+    if (!active()) return false;
     try {
       const before = watermark(db);
       commit('agents.refreshLogins', tx => {
@@ -45,12 +45,13 @@ export function companyAgentProfiles(options: Start, db: DatabaseSync, commit: C
             binding && readExecutionScope(tx.company.companyId, binding.scope));
         }
       });
-      if (configChanged || watermark(db) !== before) changed();
+      return configChanged || watermark(db) !== before;
     } catch (error) {
       if ((error as { code?: string })?.code !== 'WRITE_CONFLICT') console.error('Agent login refresh', error);
+      return false;
     }
   }
-  return watchExecutionConfig(root, new BroadcastChannel('execution-config/' + options.launch), undefined, update);
+  return watchRoundProfiles(root, new BroadcastChannel('execution-config/' + options.launch), changed, update);
 }
 
 export function rescanAgents(options: Start, writer: TransactionPort, commit: Commit, profilesChanged: () => void) {

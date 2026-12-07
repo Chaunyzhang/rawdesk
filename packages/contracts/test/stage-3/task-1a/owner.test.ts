@@ -39,6 +39,9 @@ it('signs the original company bytes and the disjoint instance-only challenge', 
   expect(isChallengeControl(control, instanceOnly, companyChallenge)).toBe(false);
   expect(isChallengeControl(control, company, { ...deviceChallenge, company })).toBe(false);
   expect(isChallengeControl(control, company, companyChallenge)).toBe(true);
+  const { company: _missing, ...withoutCompany } = companyChallenge;
+  expect(isChallengeControl(control, company, withoutCompany as OwnerChallenge)).toBe(false);
+  expect(isChallengeControl(control, company, { ...companyChallenge, kind: 'unknown' } as unknown as OwnerChallenge)).toBe(false);
   expect(isChallengeControl(control, company, deviceChallenge)).toBe(false);
   expect(isChallengeControl({ ...control, principal: 'role' }, instance, deviceChallenge)).toBe(false);
   expect(isChallengeControl({ ...control, controlId: 'another' }, instance, deviceChallenge)).toBe(false);

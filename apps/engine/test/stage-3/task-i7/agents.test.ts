@@ -1,4 +1,4 @@
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { BroadcastChannel } from 'node:worker_threads';
 import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -9,7 +9,7 @@ import { companyPlacement } from '../../../src/execution/placement.js';
 import type { HarnessOperations } from '@rawdesk/command-runtime/harness-ports';
 import { getValidator } from '@rawdesk/contracts/harness/validate';
 import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
-import { explicitProfile, readLegacyExecutionConfig, refreshExecutionConfig, watchExecutionConfig } from '../../../src/execution/account-config.js';
+import { explicitProfile, readLegacyExecutionConfig, refreshExecutionConfig, watchExecutionConfig, watchRoundProfiles } from '../../../src/execution/account-config.js';
 import { agentReaders, rescanAgents, roleAgentBindings } from '../../../src/execution/agent-commands.js';
 import { prepareRound } from '../../../src/execution/prepare-round.js';
 import { prepareMailWake, put } from '../../../src/execution/wake.js';
@@ -23,7 +23,8 @@ vi.mock('../../../src/execution/broker.js', async importOriginal => ({ ...await 
 it('reads a discovered Agent, registers and binds it, and prepares a real round from the cached profile', async () => {
   const root = mkdtempSync(join(tmpdir(), 'rawdesk-i7-engine-'));
   const f = fixture();
-  const profiles = watchExecutionConfig(root, new BroadcastChannel(root));
+  const scheduler = new EventEmitter();
+  const profiles = watchRoundProfiles(root, new BroadcastChannel(root), () => scheduler.emit('wake'));
   const listener = new BroadcastChannel(root);
   const nextChange = () => once(listener, 'message');
   try {
@@ -38,6 +39,9 @@ it('reads a discovered Agent, registers and binds it, and prepares a real round 
       version: '0.171.0', executable: entry.executable, configDir: entry.configDir }] };
     const file = join(root, 'execution.json');
     const commit = companyCommit(f.writer, company, owner);
+    const prepare = () => prepareRound({ options, company, db: f.db, commit, idle: new Map(), prepareWake: prepareMailWake }, ceo);
+    const reminderId = JSON.stringify(['execution.accountMissing', null, ceo.roleId]);
+    const reminder = () => f.db.prepare("SELECT value_json ->> '$.status' AS status, commit_sequence AS seq FROM current_rows WHERE domain='owner-inbox.item' AND id=?").get(reminderId);
     const query = agentReaders(options);
     const reader = snapshotReader(f.db);
     const signal = new AbortController().signal;
@@ -55,15 +59,19 @@ it('reads a discovered Agent, registers and binds it, and prepares a real round 
     }
     const validate = (name: string, result: unknown) => expect(getValidator('#/definitions/' + name)(result)).toBe(true);
     expect(readLegacyExecutionConfig(root)).toBeUndefined();
+    expect(f.post(global, 'first-message').status).toBe('received');
+    expect(prepare()).toBeUndefined();
+    const unbound = reminder();
+    expect(unbound?.status).toBe('open');
     scan.mockImplementation(async (_options, payload) => {
       if (payload.localAgents === 'list') return inventory;
       expect(payload.localAgents).toBe('rescan');
       writeFileSync(file, JSON.stringify({ accounts: { [registration.configRef]: entry } }));
       return { scannedAtMs: 1234 };
     });
-    const rescan = rescanAgents(options, f.writer, commit, profiles.publish);
+    const rescan = rescanAgents(options, f.writer, commit, profiles.rescanned);
     const rescanRequest = request('agents.rescan');
-    const scanned = nextChange();
+    const scanned = Promise.all([nextChange(), once(scheduler, 'wake')]);
     const receipt = await rescan(rescanRequest, owner);
     await scanned;
     expect(receipt).toMatchObject({ status: 'applied', result: { scannedAtMs: 1234 } });
@@ -92,12 +100,16 @@ it('reads a discovered Agent, registers and binds it, and prepares a real round 
     await registered;
     const accounts = (await view('agents.list')).registered;
     expect(accounts).toEqual([reg.result]);
+    expect(reminder()).toEqual(unbound);
     const account = accounts[0]!;
     const selection = { accountRef: account.accountRef };
     const bind = { protocolMajor: 1, commandId: 'bind', method: 'occupancy.bindAccount', target: first.role,
       expectedVersion: first.bindingVersion, params: { selection, scope: first.scope, occupancyGeneration: first.occupancyGeneration } };
     const boundChange = nextChange();
-    expect(await placement.handlers.get('occupancy.bindAccount')!(bind, owner)).toMatchObject({ status: 'applied' });
+    const boundReceipt = await placement.handlers.get('occupancy.bindAccount')!(bind, owner);
+    if ('error' in boundReceipt) throw boundReceipt.error;
+    expect(boundReceipt.status).toBe('applied');
+    expect(reminder()).toEqual({ status: 'resolved', seq: boundReceipt.commitSequence });
     await boundChange;
     const scoped = (await view('agents.bindings', { scope: business('a') })).roles.find(r => r.role.roleId === ceo.roleId);
     expect(scoped).toMatchObject({ scope: business('a'), source: 'missing' });
@@ -106,12 +118,24 @@ it('reads a discovered Agent, registers and binds it, and prepares a real round 
       expect.objectContaining({ role: ceo, source: 'explicit', bindingVersion: 1, selection: { ...selection, driverId: 'codex' } }),
       expect.objectContaining({ source: 'missing', bindingVersion: 0 }),
     ]));
-    // Remove the disk source before preparing a round. Both profile readers must use the loaded document.
-    renameSync(file, file + '.saved');
-    expect(f.post(global, 'first-message').status).toBe('received');
-    const wake = prepareRound({ options, company, db: f.db, commit, idle: new Map(), prepareWake: prepareMailWake }, ceo);
+    // The binding survives a missing local profile. Rescan repairs it for the pending mail.
+    writeFileSync(file, JSON.stringify({ accounts: {} }));
+    const lostProfile = once(scheduler, 'wake').then(prepare);
+    listener.postMessage('changed');
+    expect(await lostProfile).toBeUndefined();
+    expect(reminder()?.status).toBe('open');
+    const reopened = once(scheduler, 'wake').then(() => {
+      // Only the rescanned cache can supply the launch profile at this point.
+      renameSync(file, file + '.saved');
+      return prepare();
+    });
+    expect(await rescan({ ...rescanRequest, commandId: 'restore-profile' }, owner)).toMatchObject({ status: 'applied' });
+    const wake = await reopened;
     expect(wake?.config).toMatchObject({ executable: entry.executable, configDir: entry.configDir, model: entry.model,
       accountRef: selection.accountRef, accountConfigVersion: '1', officialDefaultModel: true, account: reg.result });
+    const intent = f.db.prepare("SELECT commit_sequence AS seq FROM current_rows WHERE domain='execution.mailIntent' AND id=?").get(wake!.intent.round.attemptId);
+    expect(intent).toBeDefined();
+    expect(reminder()).toEqual({ status: 'resolved', seq: intent!.seq });
     refreshExecutionConfig(root);
     expect(explicitProfile(root, account, selection)).toBeUndefined();
     const changed = JSON.parse(readFileSync(file + '.saved', 'utf8'));

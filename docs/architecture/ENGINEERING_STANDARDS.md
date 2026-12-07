@@ -63,7 +63,7 @@ RawDesk 不阻止系统进入空闲睡眠，接电源和用电池都一样（老
 
 ## 本人确认与受管工具
 
-每次修改三个刹车、批准或驳回不可逆操作、配对或撤配对、彻底删除，以及缺销毁介质时的恢复例外，都单独发起系统级本人确认。桌面、手机或 CLI 老板命令这些可信控制端展示规范化操作摘要、目标及影响范围（CLI 由本人服务在系统确认框里展示），由 Touch ID、Windows Hello、系统密码或平台等价认证取得当次本人在场证据。授权绑定摘要、目标版本、控制端身份、短有效期和随机一次性挑战。服务端验证并在事务中消费；目标变化、过期、重放或系统认证不可用一律不得生效。密码只进系统认证界面。手机向目标机提交签名响应，中继和普通桌面输入流不能代签。
+批准或驳回不可逆操作、设备配对及撤销、彻底删除和销毁恢复例外都逐笔确认。CLI 改预算须本人确认。已登记的桌面可以直接改预算。修改批准规则、授权或撤销凭据都须本人确认，一次设置保存可以共用一份覆盖全部改动的授权。桌面、手机或 CLI 老板命令这些可信控制端展示规范化操作摘要、目标及影响范围（CLI 由本人服务在系统确认框里展示），由 Touch ID、Windows Hello、系统密码或平台等价认证取得当次本人在场证据。授权绑定摘要、目标版本、控制端身份、短有效期和随机一次性挑战。服务端验证并在事务中消费；目标变化、过期、重放或系统认证不可用一律不得生效。密码只进系统认证界面。手机向目标机提交签名响应，中继和普通桌面输入流不能代签。
 
 `desktop.act` 的平台适配器在注入输入瞬间核对前台窗口、输入目的窗口及所有者。拒绝 RawDesk 自身窗口、系统认证界面和无法可靠辨认目标的输入。远程图形登录只转发到指定浏览器会话。验收用真实控制端、测试身份和无外部效果的审批，验证 Agent 模拟点击不能签准；老板本人确认只能消费一次。原生焦点实验在隔离显示或 CI 执行。
 
@@ -93,11 +93,11 @@ RawDesk 不阻止系统进入空闲睡眠，接电源和用电池都一样（老
 
 | 服务与用途 | 固定持钥程序负责的判断 |
 |---|---|
-| 本人服务 · 登记或签署挑战 | 登记返回控制端号和公钥。桌面交引擎挑战的规范字节和所展示操作的摘要。持钥程序只读取实例、控制端号、操作、目标、目标版本、有效期及挑战内的操作摘要，核对实例、控制端、两份摘要和有效期，接受附加字段。使用系统本人验证的实例每次独立建立 `LAContext`，禁用认证复用。系统确认框只显示操作 `operation`、目标 `targetId`、目标版本 `targetVersion` 和实例 `instanceId`。金额、PR 或提交明细在桌面展示，确认框不展开 `operationDigest` 绑定的明细。CLI 老板命令发起时，挑战另带规范化的可读明细，持钥程序先核对明细的摘要等于 `operationDigest`，再写进确认框。经 `deviceOwnerAuthentication` 成功并复查有效期后，签署收到的全部原字节。桌面按需关闭库验证，即使其原生模块被同一用户替换，本人服务仍须自行展示该笔操作并逐次验证。取消、过期或认证不可用均无签名。引擎负责业务字段及消费。[Apple 本人验证策略](https://developer.apple.com/documentation/localauthentication/lapolicy/deviceownerauthentication) |
+| 本人服务 · 登记或签署挑战 | 登记返回控制端号和公钥。桌面主进程生成 32 字节随机预算凭据，在同一次登记中提交其 SHA-256 摘要。本人服务在系统提示中说明授权范围，确认后为此实例和摘要签名。普通老板命令交付挑战规范字节及操作摘要，CLI 附上操作明细。设置批次的挑战还包含整批规范字节。三端持钥程序核对摘要、实例和有效期，按提交顺序从原字节生成每一行新旧值，发起一次系统本人确认，复核有效期后签署原挑战。取消或过期均不签署。[Apple 本人验证策略](https://developer.apple.com/documentation/localauthentication/lapolicy/deviceownerauthentication) |
 | 构建服务 · 构建私钥 | 更新器核对首装登记或本次更新的批准、更新号及基线、候选内容，再提交清单的规范字节。持钥程序只按协议限制消息长度，用构建私钥签原字节。持钥程序不读公司库，不解析清单结构。 |
 | 构建服务 · 代码签名私钥 | 更新器交本实例的暂存目录和已排好顺序的签名项，每项带相对路径、程序标识和 entitlements。持钥程序逐项执行三条规则。① 目录及解析后的目标须在本实例固定的候选暂存区 `<实例根>/versions/.RawDeskUpdater-staging/` 内，签名时仍须指向核对过的对象。② `com.rawdesk.updater` 只可签给 `bin/RawDeskUpdater`，`com.rawdesk.desktop` 只可签给 `RawDesk.app`。③ 每项代码签名都强制开启 hardened runtime，拒绝含 `com.apple.security.get-task-allow` 或 `com.apple.security.cs.allow-dyld-environment-variables` 的请求。`com.rawdesk.updater` 必须无 entitlements，引导更新器同样适用，任何非空权限请求均拒签。其他组件由更新器给出结构化权限键值，持钥程序解析并按键校验后自行生成签名块，拒收原始 XML 或 blob。桌面可按需申请 `allow-jit` 和 `disable-library-validation`。包内组件清单、嵌套顺序和 fuse 归更新器，持钥程序在本进程内按所给顺序签署。 |
 
-首次需要可信控制端时，桌面或 CLI 老板命令经本人登记，将 `{controlId, publicKey}` 原子写入 `<实例根>/owner-control.json`（临时文件同步、改名、同步父目录）。公钥为 65 字节 X9.63 公钥点的标准 Base64。已有登记直接沿用。登记后的第一笔操作仍要单独确认。引擎启动时读取，尚未载入时在每个需要可信控制端的入口重读，载入后绑定本实例已认证的老板连接。引擎按实际命令重算操作摘要，验签、挑战消费和业务变更在同一事务内提交。桌面和引擎都只取得公钥或本次响应。
+首次需要可信控制端时，桌面或 CLI 老板命令经本人登记，将 `{controlId, publicKey}` 原子写入 `<实例根>/owner-control.json`（临时文件同步、改名、同步父目录）。公钥为 65 字节 X9.63 公钥点的标准 Base64。已有登记直接沿用。桌面主进程保管预算凭据，通过已认证的本机连接出示凭据和登记背书。引擎重算摘要，用本人公钥核验背书，凭据仅在处理请求期间使用。CLI 只有本机连接和公开登记文件，改预算仍须本人确认。仅涉及通知设置时，本地老板连接可直接保存。引擎启动时读取，尚未载入时在每个需要可信控制端的入口重读，载入后绑定本实例已认证的老板连接。引擎按实际命令重算操作摘要，验签、挑战消费和业务变更在同一事务内提交。本人控制私钥由系统持钥程序保管。
 
 **换版与维护。** 正常升级、退版和版本清理都沿用固定持钥程序的已签字节及分区。在回退窗口内，新旧桌面和更新器用本实例证书及各自的程序标识连接，分别协商所用服务的协议版本。构建关闭钥匙串交互，老板批准后自动签署。钥匙串锁定、服务不可用或验签失败时，更新器报告原因并保留在用构建。
 
@@ -224,12 +224,12 @@ if (app.isPackaged) {
 }
 ```
 
-- **登记与读取。** 首次打开不可逆清单或凭据授权时，主进程调用 `await owner.enrollControl()`。核对系统提示中的开发实例后用 Touch ID 或系统密码确认。成功返回 `{controlId, publicKey}`，其中公钥为 P-256 JWK。沿用桌面已有的登记写入逻辑，将字节 `04 || x || y` 编为标准 Base64，与控制端号一起原子发布至该实例的 `owner-control.json`。取消返回 `'cancelled'`，终止本次请求。已有登记即可用本机老板连接调用 `approvals.readRules` 或 `privacy.listGrants`。
-- **批准、驳回、改清单、改凭据授权或预算。** 主进程保留刚展示的规范化操作原文 `details = canonicalJson({method, target, params, expectedVersion})` 及其 SHA-256 十六进制摘要。取得 `owner.challenge` 后，在开发模块上调用 `await owner.confirmAndSign(challenge, displayedDigest, details)`。批准和驳回另传第四个参数，即与 `params.bindingDigest` 对应的原始规范绑定字符串。持钥程序使用老板 CLI 的完整明细协议，核对挑战、摘要、目标和版本，显示当次操作并发起系统本人确认。仅在得到 `{challenge, signature}` 后随原命令提交 proof。正式 macOS 桌面的两参数调用仍按原协议使用。
-- **现场核验。** 首次登记后打开不可逆清单，选一笔开发公司的预算变更，先取消，刷新核对旧金额；重新取挑战并确认，核对回执为 `applied`、金额为新值。登记和第一笔写操作各需一次本人确认。
+- **登记与读取。** 首次打开不可逆清单或凭据授权时，主进程调用 `await owner.enrollControl()`。核对系统提示中的开发实例后用 Touch ID 或系统密码确认。成功返回 `{controlId, publicKey}`，其中公钥为 P-256 JWK。沿用桌面已有的登记写入逻辑，将字节 `04 || x || y` 编为标准 Base64，与控制端号一起原子发布至该实例的 `owner-control.json`。macOS 的 `enrollControl`（含带摘要登记）和 `confirmAndSign` 在本人取消时都返回字符串 `'cancelled'`。主进程先检查该值，取消就保留编辑内容并结束本次保存。已有登记即可用本机老板连接调用 `approvals.readRules` 或 `privacy.listGrants`。如需桌面直接保存预算，主进程向 `enrollControl(credentialDigest)` 传入预算凭据的 64 位小写十六进制 SHA-256 摘要。本人确认后，返回值附带 `endorsement`，由主进程随私有预算凭据保管。
+- **批准、驳回、改清单、改凭据授权。** 主进程保留刚展示的规范化操作原文 `details = canonicalJson({method, target, params, expectedVersion})` 及其 SHA-256 十六进制摘要。取得 `owner.challenge` 后，在开发模块上调用 `await owner.confirmAndSign(challenge, displayedDigest, details)`。批准和驳回另传第四个参数，即与 `params.bindingDigest` 对应的原始规范绑定字符串。批量设置使用 `ownerOperationBytes(save)` 取得整批原文，作为第三个参数送入开发模块。本人服务逐行展示原值和新值，整批只确认一次。持钥程序使用老板 CLI 的完整明细协议，核对挑战、摘要、目标和版本，显示当次操作并发起系统本人确认。仅在得到 `{challenge, signature}` 后随原命令提交 proof。正式 macOS 桌面用两参数调用确认自带整批原文的设置挑战。正式桌面 v1 的普通单项预算沿用原确认方式，框中显示操作、目标、版本和实例。Agent 点数预算（`accountCredits`）须用带明细的 v2，以便本人核对点数开关。v2 的单项预算和自带原文的设置批次都按规范字节生成详细说明。
+- **现场核验。** 在开发公司同时修改预算和不可逆清单并保存。先取消，刷新核对原值，再取新挑战确认，核对一次确认后两项同时生效。已登记预算凭据的窗口单独改预算时直接保存。
 - **正式实例边界。** 开发模块在加载时核对开发编号、规范根和首装记录，复用原生路径校验拒绝与正式根重叠或指向正式根的链接。每次调用都以该开发实例专属的 Mach 服务名连接，XPC 核验记录中的 CDHash。原正式桌面协议由服务端核验 XPC 消息发送进程的签名标识 `com.rawdesk.desktop` 和该实例的叶证书。引擎按连接归属及登记公钥验签，在同一事务里消费一次性挑战并执行操作。
 
-**Windows 和 Linux 开发机。** Electron 主进程使用已安装开发实例当前版本中的 `@rawdesk/system-integrations/native-owner/service`。从该版本解析包，调用 `bindOwnerClient(config, instanceRoot, {nodeExecutable})`，传入已核对的本地实例配置和该版本自带的 Node 绝对路径（Windows 为 `runtime/node.exe`，Linux 为 `runtime/bin/node`）。先 `await client.ensureRegistration()`，写操作使用 `client.forOperation(details, binding).confirmAndSign(challenge, displayedDigest)`。独立的 Node 辅助进程加载同版本的 `bin/rawdesk_owner.node`，Windows 走 Windows Hello，Linux 走 Secret Service 和已安装的 polkit 策略。开发窗口和打包窗口共用这个入口。若从开源仓源码加载这个服务包，先在目标系统跑 `pnpm build`，再跑 `pnpm exec node-gyp rebuild --directory=packages/system-integrations/native/owner`。源码辅助进程支持的产物位置为 `packages/system-integrations/native/owner/build/Release/rawdesk_owner.node`。Windows 构建需要 MSVC 和 Windows SDK，Linux 需要 libsecret 与 polkit 的开发包，现场交互仍需已安装的实例和系统认证服务。
+**Windows 和 Linux 开发机。** Electron 主进程使用已安装开发实例当前版本中的 `@rawdesk/system-integrations/native-owner/service`。从该版本解析包，调用 `bindOwnerClient(config, instanceRoot, {nodeExecutable})`，传入已核对的本地实例配置和该版本自带的 Node 绝对路径（Windows 为 `runtime/node.exe`，Linux 为 `runtime/bin/node`）。先 `await client.ensureRegistration()`。登记桌面免签预算时，主进程生成并保管随机 32 字节，调用 `await client.enrollDesktop(credentialDigest)` 取得对其 SHA-256 小写十六进制摘要的背书。只改预算和通知时，随 `owner.applySettings` 提交桌面凭据和背书。含受保护项时，用 `ownerOperationBytes(save)` 生成整批原文、向引擎申请设置挑战，调用 `await client.confirm(challenge, details)`，成功后随同一命令提交 proof。直接调用 `enroll()`、`enrollDesktop(digest)`、`confirm(challenge, details, binding?)` 时捕获 `error.message === 'OWNER_CANCELLED'`。已有的 `client.forOperation(details, binding).confirmAndSign(challenge, displayedDigest)` 在取消时返回 `'cancelled'`。桌面共用的保存函数应检查返回的取消字符串，并在异常分支识别取消错误。两种情况均保留编辑内容并结束本次保存，其余错误继续上报。独立的 Node 辅助进程加载同版本的 `bin/rawdesk_owner.node`，Windows 走 Windows Hello，Linux 走 Secret Service 和已安装的 polkit 策略。开发窗口和打包窗口共用这个入口。若从开源仓源码加载这个服务包，先在目标系统跑 `pnpm build`，再跑 `pnpm exec node-gyp rebuild --directory=packages/system-integrations/native/owner`。源码辅助进程支持的产物位置为 `packages/system-integrations/native/owner/build/Release/rawdesk_owner.node`。Windows 构建需要 MSVC 和 Windows SDK，Linux 需要 libsecret 与 polkit 的开发包，现场交互仍需已安装的实例和系统认证服务。
 
 ## 兼容、依赖与发布
 

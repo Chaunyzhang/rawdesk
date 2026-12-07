@@ -21,8 +21,10 @@ static xpc_object_t failure(const char *reason) {
 // reaches XPC. The service checks the full preimage before prompting.
 xpc_object_t devOwnerRequest(NSString *instance, bool enroll, NSString *json, NSString *digest,
                              NSString *details, NSString *binding) {
-    NSData *packet = nil;
-    if (!enroll) {
+    NSData *packet;
+    if (enroll) {
+        packet = [json dataUsingEncoding:NSUTF8StringEncoding];
+    } else {
         NSDictionary *challenge = [NSJSONSerialization JSONObjectWithData:[json dataUsingEncoding:NSUTF8StringEncoding]
             options:0 error:nil];
         if (![challenge isKindOfClass:NSDictionary.class]) return failure("INVALID_ARGUMENT");

@@ -67,7 +67,7 @@ export function listGrants(
 }
 
 // Called by the writer after verification, in the transaction consuming this decision.
-export function setGrant(tx: PrivacyReader, grant: ScopeGrant, decision: OwnerDecision) {
+export function setGrant(tx: PrivacyReader, grant: ScopeGrant, decision: Pick<OwnerDecision, 'operation' | 'decisionId' | 'targetId' | 'targetVersion'>) {
   const ref = grantRef(grant);
   const version = tx.readRow(ref)?.version ?? 0;
   if (decision.operation !== 'privacy.setGrant' || decision.targetId !== grantTargetId(grant)) {

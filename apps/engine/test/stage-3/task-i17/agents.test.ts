@@ -19,7 +19,7 @@ import { rehearseMigration } from '@rawdesk/sqlite-store/writer-epoch';
 import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
 import { observeDiscoveredLogin } from '../../../src/execution/account-recovery.js';
 import { agentReaders, companyAgentProfiles, rescanAgents } from '../../../src/execution/agent-commands.js';
-import { explicitProfile, legacyAccountSelection, readLegacyExecutionConfig, selectLocalLogin } from '../../../src/execution/account-config.js';
+import { refreshExecutionConfig, explicitProfile, legacyAccountSelection, readLegacyExecutionConfig, selectLocalLogin } from '../../../src/execution/account-config.js';
 import { companyCommit } from '../../../src/runtime/writer-commands.js';
 import { prepareRound } from '../../../src/execution/prepare-round.js';
 import { nextMailSelection, prepareMailWake, put } from '../../../src/execution/wake.js';
@@ -86,9 +86,7 @@ it('upgrades a version 14 database with an outstanding subscription hold, settle
     const migration = rehearseMigration(db);
     expect(migration.before.schemaVersion).toBe(14);
     expect(migration.after.schemaVersion).toBeGreaterThanOrEqual(16);
-    // Once the branches are integrated, both migrations must have run along this upgrade path.
-    if (existsSync(join(migrations, '015-system-messages.sql')))
-      expect(db.prepare("SELECT name FROM sqlite_schema WHERE name='inbox_system_detail_time'").get()?.name).toBe('inbox_system_detail_time');
+    expect(db.prepare("SELECT name FROM sqlite_schema WHERE name='inbox_system_detail_time'").get()?.name).toBe('inbox_system_detail_time');
     expect(historical.all()).toEqual(before);
     expect(f.write(tx => readAgentBinding(tx, ceo, global))).toEqual({ role: ceo, scope: global,
       agent: { execution: host, driverId: 'codex' }, model: 'old-model', version: 1, occupancyGeneration: 0 });
@@ -285,6 +283,44 @@ it('projects a verified Claude login before writer refresh and blocks a changed 
   } finally { f.db.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
+it('keeps a Claude quota reminder through sign-in until an official quota recovery', () => {
+  const root = mkdtempSync(join(tmpdir(), 'rawdesk-i17-reminders-')), f = fixture();
+  try {
+    const registration = { execution: host, driverId: 'claude', authMode: 'subscription' as const, configRef: 'claude' };
+    const account = f.write(tx => {
+      const saved = registerAccount(tx, registration);
+      tx.apply(saved.changes);
+      return saved.result;
+    });
+    const status = (suffix: string) => f.write(tx => tx.readRow({ domain: 'owner-inbox.item',
+      id: JSON.stringify(['execution.ACCOUNT_' + suffix, 'account', account.accountRef]) })?.value.status);
+    function sample(state: 'available' | 'exhausted' | 'loginRequired' | 'unknown', time: number) {
+      const sourceRef = 'scan/' + time;
+      const authenticated = state !== 'loginRequired';
+      const agent: LocalAgent = { name: 'Claude Code', executable: 'fixture', configDir: root, registration,
+        state, authenticated, observation: { accountRef: 'claude', state, sourceRef, observedAtMs: time } };
+      writeFileSync(join(root, 'execution.json'), JSON.stringify({ localAgents: [agent],
+        agentSubjects: authenticated ? { claude: { subjectId: 'original', sourceRef } } : {} }));
+      refreshExecutionConfig(root);
+      f.write(tx => observeDiscoveredLogin(tx, root, account, ceo, global));
+    }
+    const legacy = (kind: string) => JSON.stringify(['execution.ACCOUNT_' + kind, 'old-attempt']);
+    const legacyStatus = (kind: string) => f.write(tx => tx.readRow({ domain: 'owner-inbox.item', id: legacy(kind) })?.value.status);
+    const oldRow = f.db.prepare('INSERT INTO current_rows(domain,id,version,value_json,commit_sequence) VALUES(?,?,1,?,1)');
+    oldRow.run('occupancy.attempt', 'old-attempt', JSON.stringify({ binding: { accountRef: account.accountRef, round: { attemptId: 'old-attempt' } } }));
+    for (const kind of ['LOGIN_REQUIRED', 'QUOTA_EXHAUSTED'])
+      oldRow.run('owner-inbox.item', legacy(kind), JSON.stringify({ itemId: legacy(kind), kind: 'execution.ACCOUNT_' + kind, status: 'open' }));
+    sample('exhausted', 1);
+    sample('loginRequired', 2);
+    expect([status('LOGIN_REQUIRED'), status('QUOTA_EXHAUSTED')]).toEqual(['open', 'open']);
+    sample('unknown', 3);
+    expect([status('LOGIN_REQUIRED'), status('QUOTA_EXHAUSTED')]).toEqual(['resolved', 'open']);
+    expect([legacyStatus('LOGIN_REQUIRED'), legacyStatus('QUOTA_EXHAUSTED')]).toEqual(['resolved', 'open']);
+    sample('available', 4);
+    expect([status('LOGIN_REQUIRED'), status('QUOTA_EXHAUSTED'), legacyStatus('QUOTA_EXHAUSTED')]).toEqual(['resolved', 'resolved', 'resolved']);
+  } finally { f.db.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
 it.each(['codex', 'agy'])('prepares work directories before first use and retains host browser paths for %s login', async driver => {
   const root = mkdtempSync(join(tmpdir(), 'rawdesk-i17-env-'));
   try {
@@ -333,7 +369,10 @@ it.each([
     const a = seat(f, editor, scope, repo);
     a.terminal(code);
     const lostLogin = code === 'ACCOUNT_LOGIN_REQUIRED';
+    const quotaItem = () => f.write(tx => tx.readRow({ domain: 'owner-inbox.item',
+      id: JSON.stringify(['execution.ACCOUNT_QUOTA_EXHAUSTED', 'account', a.accountRef]) }))?.value;
     expect(a.state().state).toBe(lostLogin ? 'loginRequired' : 'exhausted');
+    if (!lostLogin) expect(quotaItem()?.status).toBe('open');
     expect(openLoginItems(f)).toHaveLength(lostLogin ? 1 : 0);
     expect(f.write(tx => nextMailSelection(f.db, tx, editor))).toBeUndefined();
     if (reassigned) f.write(tx => {
@@ -355,6 +394,7 @@ it.each([
     const receipt = await rescan({ protocolMajor: 1, target: company, commandId: 'rescan', method: 'agents.rescan', params: {} }, owner);
     expect(receipt.status).toBe('applied');
     expect(a.state().state).toBe(expectedState);
+    if (!lostLogin) expect(quotaItem()?.status).toBe('resolved');
     expect(openLoginItems(f)).toHaveLength(0);
     const signal = new AbortController().signal;
     const reader = snapshotReader(f.db);

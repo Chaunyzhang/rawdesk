@@ -11,7 +11,8 @@ import type { AccountBudgetState } from '@rawdesk/budget/reserve';
 import { createBudgetPort } from '@rawdesk/command-runtime/admit-round';
 import { sameInstance } from '@rawdesk/command-runtime/session-caller';
 import { workScope, type assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
-import { executeAccountingLimit, type AccountingRequest } from '@rawdesk/command-runtime/pricing-ports';
+import { executeSettings } from '@rawdesk/command-runtime/owner-settings';
+import { executeAccountingLimit, type AccountUnits, type AccountingRequest } from '@rawdesk/command-runtime/pricing-ports';
 import type { TransactionPort } from '@rawdesk/command-runtime/ports';
 import { readExecutionScope, type CompanyAddress, type InstanceAddress } from '@rawdesk/contracts/base';
 import type { CompanyCommand } from '../runtime/writer-commands.js';
@@ -95,19 +96,33 @@ export function assignmentSettings(options: Start, company: CompanyAddress, db?:
   };
 }
 
-export function budgetCommands(root: string, writer: TransactionPort, schedule: () => void, db: DatabaseSync): Record<string, CompanyCommand> {
+export function budgetCommands(root: string, writer: TransactionPort, schedule: () => void, db: DatabaseSync,
+  decisionsChanged: () => void): Record<string, CompanyCommand> {
+  function services() {
+    const config = executionConfig(root);
+    const units: AccountUnits = (tx, id) => {
+      const state = tx.readRow({ domain: 'occupancy.accountStatus', id })?.value as AccountBudgetState | undefined;
+      const ledger = tx.readRow({ domain: 'budget.ledger', id: ledgerId({ kind: 'company', scopeId: tx.company.companyId }) })?.value.scope;
+      const account = readRegisteredAccount(tx, id)?.account;
+      const profile = account && explicitProfile(root, account, { accountRef: id }, config);
+      return { companyCurrency: config?.currency ?? (ledger as { currency?: string } | undefined)?.currency ?? profile?.currency ?? 'USD',
+        ...(state?.credits && { creditsCurrency: state.credits.currency }) };
+    };
+    return [budgetFor(config, db), units] as const;
+  }
   return {
     'budget.setLimit'(command, caller, registered) {
-      const config = executionConfig(root);
-      const receipt = executeAccountingLimit(writer, command as AccountingRequest<'budget.setLimit'>, caller, registered,
-        budgetFor(config, db), (tx, id) => {
-          const state = tx.readRow({ domain: 'occupancy.accountStatus', id })?.value as AccountBudgetState | undefined;
-          const ledger = tx.readRow({ domain: 'budget.ledger', id: ledgerId({ kind: 'company', scopeId: tx.company.companyId }) })?.value.scope;
-          const account = readRegisteredAccount(tx, id)?.account;
-          const profile = account && explicitProfile(root, account, { accountRef: id }, config);
-          return { companyCurrency: config?.currency ?? (ledger as { currency?: string } | undefined)?.currency ?? profile?.currency ?? 'USD', ...(state?.credits && { creditsCurrency: state.credits.currency }) };
-        });
+      const receipt = executeAccountingLimit(writer, command as AccountingRequest<'budget.setLimit', 'wire'>, caller, registered, ...services());
       if (!('error' in receipt)) setImmediate(schedule);
+      return receipt;
+    },
+    'owner.applySettings'(wire, caller, registered) {
+      const command = wire as Parameters<typeof executeSettings>[1];
+      const receipt = executeSettings(writer, command, caller, registered, ...services());
+      if (!('error' in receipt)) {
+        if (command.params.changes.some(item => item.method === 'budget.setLimit')) setImmediate(schedule);
+        if (command.params.changes.some(item => item.method === 'privacy.setGrant' || item.method === 'approvals.setRules')) decisionsChanged();
+      }
       return receipt;
     },
   };

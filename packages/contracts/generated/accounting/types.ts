@@ -62,20 +62,34 @@ export type ReadAccountingParams<View extends "legacy" | "wire" = "legacy"> = {
 
 export type ScopeKind = "company" | "business";
 
-export type SetAccountingLimitParams = {
-    limit: BudgetLimit;
-    proof: SignedProof;
+export type SaveAccountingLimitParams = {
+    desktop?: DesktopBudgetAuth;
+    limit:    BudgetLimitEdit;
+    proof?:   SignedProof;
 }
 
-export type BudgetLimit = {
-    /**
-     * Only on the accountCredits rule. Absent means disabled. Its limit is independent of the
-     * account money limit.
-     */
+/**
+ * The desktop generates a private 32-byte random credential. During enrollment the owner
+ * service endorses its SHA-256 digest for this installation. Present the credential and
+ * that same endorsement on the authenticated local connection for budget saves.
+ */
+export type DesktopBudgetAuth = {
+    credential:  string;
+    endorsement: string;
+}
+
+export type BudgetLimitEdit = {
     creditsEnabled?: boolean;
-    limit:           number;
+    limit:           BudgetLimitValue;
     scope:           LedgerScope;
 }
+
+/**
+ * An amount in the scope unit. null and the explicit unlimited value both remove the limit.
+ */
+export type BudgetLimitValue = BudgetLimitValueEnum | number | null;
+
+export type BudgetLimitValueEnum = "unlimited";
 
 /**
  * scopeId is the business, company or verified account reference. All money uses millionths
@@ -110,6 +124,7 @@ export type OwnerChallenge = {
     company:     CompanyAddress;
     controlId:   string;
     expiresAtMs: number;
+    kind?:       ChallengeKind;
     request:     ChallengeRequest;
 }
 
@@ -118,6 +133,8 @@ export type CompanyAddress = {
     deviceId:   string;
     instanceId: string;
 }
+
+export type ChallengeKind = "settings";
 
 /**
  * Lowercase SHA-256 of the UTF-8 JSON object {method, target, params, expectedVersion} with
@@ -128,6 +145,11 @@ export type CompanyAddress = {
 export type ChallengeRequest = {
     operation:       string;
     operationDigest: string;
+    /**
+     * Only for owner.applySettings. The entire canonical unsigned operation, shown by the
+     * signer.
+     */
+    settingsBytes?: string;
     /**
      * For budget.setLimit use budget.limit:<kind>:<scopeId>, appending :<windowId> only for
      * accountWindow. accountMoney and accountCredits each use the accountRef as scopeId. The
@@ -144,6 +166,21 @@ export type ChallengeRequest = {
      * expectedVersion.
      */
     targetVersion: number;
+}
+
+export type SetAccountingLimitParams = {
+    limit: BudgetLimit;
+    proof: SignedProof;
+}
+
+export type BudgetLimit = {
+    /**
+     * Only on the accountCredits rule. Absent means disabled. Its limit is independent of the
+     * account money limit.
+     */
+    creditsEnabled?: boolean;
+    limit:           number;
+    scope:           LedgerScope;
 }
 
 /**

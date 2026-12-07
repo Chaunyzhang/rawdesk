@@ -99,6 +99,8 @@ Codex 的 `thread/resume` 响应在 `thread.turns` 返回历史轮。首个新�
 
 岗位按执行设备、实例和驱动选择 Agent，可另选模型。守护启动时查找本机的 Claude Code、Codex 和 agy，老板也能点「重新查找」。`agents.list` 的 Agent 视图列出安装情况、程序版本以及该 Agent 下各个登录的状态和额度窗口。窗口带厂商来源和观测时间，缺测显示未知。岗位用 `occupancy.selectAgent` 一次选好。在岗换 Agent 沿用带进度或清上下文的交接规则。
 
+岗位工作会话隔开老板个人的规则、记忆、插件和全局 MCP。Claude Code 和 agy 沿用已有官方登录；新发现的 Codex 在 RawDesk 指定的单独目录中完成一次官方登录。各厂商已验证的范围见下文。
+
 每个登录由官方程序维护。额度上限、预留和已用量沿用原登录的账本标识。升级时保留已有岗位的模型、登录源和手写执行档案。老板从 `agents.login` 取得当前执行机的程序、参数、工作目录和环境，在交互终端完成官方登录，再重新查找。密码、令牌和 Cookie 始终由官方程序或浏览器处理。
 
 - **Claude Code** 沿用官方登录。默认目录省略 `CLAUDE_CONFIG_DIR`，自定义官方目录显式传入。SDK 设置 `settingSources: []`、`strictMcpConfig: true`、`mcpServers: {}` 和 `autoMemoryEnabled: false`，工作台通过原有 SDK 接口注入岗位工具与审批回调。实验 03 验证了全局 MCP 的屏蔽。个人规则、技能、插件及强制策略的实际覆盖范围需按厂商版本和平台验证。[Claude Agent SDK 参数](https://code.claude.com/docs/en/agent-sdk/typescript)
