@@ -17,7 +17,7 @@ import type { AuthenticatedCaller, DomainChanges, RowRef } from '@rawdesk/comman
 import { checkSessionWrite, registerSessionToken, sessionCaller } from '@rawdesk/command-runtime/session-caller';
 import { readAssignment } from '@rawdesk/assignments/work';
 import { assignOccupant, type OccupantSettings } from '@rawdesk/occupancy/attempt';
-import { applyPreset, worldAddressFor, type WorldPreset, type PresetRole } from '@rawdesk/organization/preset';
+import { worldAddressFor, type WorldPreset, type PresetRole } from '@rawdesk/organization/preset';
 import { organizationObject, roleRelations } from '@rawdesk/organization/relations';
 import { businessWorkspace, canAppointRole, hasRole } from '@rawdesk/organization/workers';
 import { openWorldDatabase, watermark } from '@rawdesk/sqlite-store/world-db';

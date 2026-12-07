@@ -65,7 +65,7 @@ function previousSelection(tx: TransactionReader, role: RoleAddress, scope: Exec
   const binding = readAccountBinding(tx, role, scope);
   const selected = binding?.selection;
   if (!current) return selected;
-  if (selected?.accountRef === current.accountRef) return binding ? selected : { ...selected, model: current.model };
+  if (selected?.accountRef === current.accountRef) return selected;
   const driverId = readRegisteredAccount(tx, current.accountRef)?.account.registration.driverId;
   return { accountRef: current.accountRef, model: current.model, ...(driverId && { driverId }) };
 }

@@ -13,7 +13,7 @@ vi.mock('../../../src/probe-process.js', () => ({
   probeOutput: async () => JSON.stringify({ state: { accountRef: 'original', state: 'unknown' }, authenticated: true }),
 }));
 
-it('checks the frozen revision of a root handwritten profile and the registration version of a named profile', async () => {
+it('rejects a root handwritten profile and checks the registration version of a named accounts profile', async () => {
   const root = await mkdtemp(join(tmpdir(), 'rd-f04-probe-'));
   onTestFinished(() => rm(root, { recursive: true, force: true }));
   const configDir = join(root, 'profile'), execution = { instanceId: 'engine', deviceId: 'dev' };

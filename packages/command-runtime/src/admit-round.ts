@@ -29,22 +29,21 @@ export type ReadBudgetAccountState = (tx: TransactionReader, accountRef: string)
 const committedAccountState: ReadBudgetAccountState = (tx, id) =>
   tx.readRow({ domain: 'occupancy.accountStatus', id })?.value as AccountBudgetState | undefined;
 
-export function transactionPrices(tx: TransactionReader, prices?: PriceLookup): PriceLookup {
+export function transactionPrices(tx: TransactionReader, _prices?: PriceLookup): PriceLookup {
   return (binding, currency, version, atMs, model) => {
     const vendor = readRegisteredAccount(tx, binding.accountRef)?.account.registration.driverId;
-    return localPrices(tx, vendor)(binding, currency, version, atMs, model) ?? prices?.(binding, currency, version, atMs, model);
+    return localPrices(tx, vendor)(binding, currency, version, atMs, model);
   };
 }
 
-export function createBudgetPort(prices?: PriceLookup, readState: ReadBudgetAccountState = committedAccountState, _history?: PricingHistory) {
+export function createBudgetPort(_prices?: PriceLookup, readState: ReadBudgetAccountState = committedAccountState, _history?: PricingHistory) {
   return {
     reserve(tx: TransactionReader, input: ReservationInput): ReservationDecision {
       if (!isDeepStrictEqual(bind(tx, input.binding.round), input.binding)) throw budgetConflict('occupancy.binding');
       const { binding, currency } = input;
       const registration = readRegisteredAccount(tx, binding.accountRef)?.account.registration;
       const status = readState(tx, binding.accountRef);
-      const table = localPrices(tx, registration?.driverId)(binding, currency, input.pricingVersion, input.basis.observedAtMs)
-        ?? prices?.(binding, currency, input.pricingVersion, input.basis.observedAtMs);
+      const table = localPrices(tx, registration?.driverId)(binding, currency, input.pricingVersion, input.basis.observedAtMs);
       let estimate = input;
       if (input.tokens) {
         const quote = priceUsage(input.binding.model, input.tokens, input.currency, input.basis, input.estimatedMicros, table);
@@ -61,9 +60,9 @@ export function createBudgetPort(prices?: PriceLookup, readState: ReadBudgetAcco
       checkHolder(tx, permit.binding);
       return consumePermit(tx, permit);
     },
-    settle(tx, consumptionId, terminal) { return withBudgetAlerts(tx, settle(tx, consumptionId, terminal, transactionPrices(tx, prices))); },
-    correct(tx, reading) { return withBudgetAlerts(tx, correct(tx, reading, transactionPrices(tx, prices))); },
-    recordMeter(tx, meter: BudgetMeter, rawTokens) { return withBudgetAlerts(tx, recordMeter(tx, meter, transactionPrices(tx, prices), rawTokens)); },
+    settle(tx, consumptionId, terminal) { return withBudgetAlerts(tx, settle(tx, consumptionId, terminal, transactionPrices(tx))); },
+    correct(tx, reading) { return withBudgetAlerts(tx, correct(tx, reading, transactionPrices(tx))); },
+    recordMeter(tx, meter: BudgetMeter, rawTokens) { return withBudgetAlerts(tx, recordMeter(tx, meter, transactionPrices(tx), rawTokens)); },
     observeCredits(tx, accountRef, balance) { return withBudgetAlerts(tx, observeCreditsBalance(tx, accountRef, balance)); },
     setLimit(tx, limit, decision) { return withBudgetAlerts(tx, setLimit(tx, limit, decision)); },
   } satisfies BudgetPort & Pick<PricingPort, 'recordMeter'> & {
