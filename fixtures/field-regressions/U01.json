@@ -3,9 +3,13 @@
   "source": "真实使用 · #1",
   "operation": "在 macOS 26.3 首次安装并打开实例。",
   "observed": "macOS 26.3 首装在发布目录时报没有权限，实例没有当前版本。",
-  "status": "pendingOwner",
+  "status": "enforced",
   "owner": "F09",
-  "b": null,
+  "b": {
+    "path": "packages/system-integrations/test/stage-3/task-3f-09/field.test.ts",
+    "name": "U01 publishes before sealing and reseals at the final path",
+    "fixture": "macos-updater-xctest"
+  },
   "assertion": "新增，给发布及续封的真实文件操作端口注入记录器，断言改名落位后才封顶层。",
   "d": "安装，在临时目录实际发布并续封，已封目录重开可读。",
   "f": {
@@ -13,5 +17,12 @@
     "evidence": null,
     "required": "macOS 26.3 首装回执、发布目录权限及当前版本。"
   },
-  "applicableFrom": "184d375"
+  "applicableFrom": "184d375",
+  "proof": {
+    "red": "5af573f 的上一版顺序。恢复先封顶层再改名，用同一 Swift 断言复现失败，见 Task-F09 U01-red.log。",
+    "green": "2fa6f7f 上的 F09 交付工作树。同一具名回归通过，见 Task-F09 field-green.log。"
+  },
+  "platforms": [
+    "darwin"
+  ]
 }

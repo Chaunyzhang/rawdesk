@@ -78,7 +78,8 @@ async function runB(values) {
     });
     if (!values.built) {
       buildTypeScript(projects);
-      if ([proxy, 'apps/supervisor', 'packages/system-integrations'].some(dir => selected.has(dir))) buildTestFixtures();
+      if (fields.some(row => row.b.fixture === 'macos-updater-xctest') ||
+        [proxy, 'apps/supervisor', 'packages/system-integrations'].some(dir => selected.has(dir))) buildTestFixtures();
     }
 
     const results = new Map();
