@@ -254,7 +254,7 @@ export function worldReaders(options: Start, control: ReturnType<typeof controls
             if (!Object.keys(changes.timing).length) delete changes.timing;
           }
           lastDraft = revision;
-          if (changes.messages.length || changes.deliveries.length || changes.blindReplies?.length || changes.itemIds?.length ||
+          if (changes.messages.length || changes.replies?.length || changes.deliveries.length || changes.blindReplies?.length || changes.itemIds?.length ||
               changes.roundChanges?.length || draftChanged)
             yield { ...changes, ...(draftChanged && (speechDraft ? { speechDraft } : { draftCleared: true })), commitSequence: position.watermark };
         }

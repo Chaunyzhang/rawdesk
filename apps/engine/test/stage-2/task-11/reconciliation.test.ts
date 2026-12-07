@@ -147,7 +147,8 @@ it('preserves unknown external effects on explicit abandonment and attributes a 
   expect(f.row('occupancy.current', editor.roleId)?.attemptId).toBe(next.round.attemptId);
 });
 
-it('delivers a final reply to the originating membership snapshot without waking recipients', () => {
+// #18 keeps a group-triggered reply in the reporting role's owner conversation.
+it('finishes the group-triggered round without delivering its report to group members', () => {
   const f = fixture();
   onTestFinished(() => f.db.close());
   const reviewer = { ...world, roleId: 'reviewer' };
@@ -170,10 +171,9 @@ it('delivers a final reply to the originating membership snapshot without waking
     target: { round, vendorSessionId: round.sessionId, vendorConnectionGeneration: 1 }, sourceRef: 'raw/final', state: 'completed', finalText: 'Reviewed' }));
   const replyId = JSON.stringify([round.attemptId, 'reply', 'raw/final', null]);
   f.write(tx => {
-    expect(tx.readRow({ domain: 'conversations.message', id: replyId })?.value).toMatchObject({ conversationId, memberVersion: 1,
-      recipients: [ceo, reviewer], causeId: 'ask', body: 'Reviewed' });
+    expect(tx.readRow({ domain: 'execution.finalEvidence', id: replyId })?.value).toMatchObject({ conversationId: 'owner/editor', causeId: 'ask', body: 'Reviewed' });
     for (const role of [ceo, reviewer]) {
-      expect(tx.readRow({ domain: 'conversations.delivery', id: JSON.stringify([replyId, role.roleId]) })).toBeDefined();
+      expect(tx.readRow({ domain: 'conversations.delivery', id: JSON.stringify([replyId, role.roleId]) })).toBeUndefined();
       expect(tx.readRow({ domain: 'wakeups.mail', id: role.roleId })).toBeUndefined();
     }
   });

@@ -34,7 +34,9 @@ pub struct ActivityDetail {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent_tool_call_id: Option<String>,
 
-    /// Provenance in the round read view. A reply is the copy delivered to the conversation.
+    /// In the round view, message identifies an explicit outgoing letter. A reply is the final
+    /// text of the round, shown in the reporting role’s owner conversation without mail delivery
+    /// or wakeup.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub speech_source: Option<SpeechSource>,
 
@@ -86,7 +88,9 @@ pub enum ActivityDetailKind {
     VendorEvent,
 }
 
-/// Provenance in the round read view. A reply is the copy delivered to the conversation.
+/// In the round view, message identifies an explicit outgoing letter. A reply is the final
+/// text of the round, shown in the reporting role’s owner conversation without mail delivery
+/// or wakeup.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SpeechSource {

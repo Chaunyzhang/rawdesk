@@ -9,8 +9,8 @@ pub type Sequence = i64;
 pub type PositiveSequence = i64;
 pub type LocalProofBinding = Option<serde_json::Value>;
 
-/// Local direct mail without a conversation ID. A single recipient addresses a role. A role
-/// uses an empty list to address the owner.
+/// Local direct mail. The engine selects a dialogue from the participating roles. An empty
+/// list from a role addresses the owner.
 ///
 /// Some Stage-1 messages and original source references had no ownership fields at all.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -26,6 +26,9 @@ pub struct DirectMessageParams {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cause_kind: Option<MessageCauseKind>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub group_id: Option<String>,

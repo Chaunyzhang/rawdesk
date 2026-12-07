@@ -121,11 +121,13 @@ it('RAW builds Skill实验室 and its reporting lines, appoints an Agent and del
     expect(await call('occupancy_bind_account', { target: leader, expectedVersion: 0, params: { scope, selection, occupancyGeneration: 0 } }))
       .toMatchObject({ status: 'applied', result: { role: leader, selection, scope } });
     const letter = { ...scope, messageId: 'welcome', conversationId: 'lab-chat', body: '请开始第一项实验。', recipients: [leader] };
-    expect(await call('conversation_send', { target: world, params: letter })).toMatchObject({
+    // #18: read the direct conversation returned by the engine.
+    const sent = await call('conversation_send', { target: world, params: letter });
+    expect(sent).toMatchObject({
       status: 'received', result: { deliveries: [{ recipient: leader, messageId: letter.messageId }] },
     });
-    expect(await call('conversation_read', { target: leader, params: { conversationId: letter.conversationId } })).toMatchObject({
-      messages: [{ ...letter, sender: { kind: 'role', subjectId: 'ceo' } }],
+    expect(await call('conversation_read', { target: leader, params: { conversationId: sent.result.conversationId } })).toMatchObject({
+      messages: [{ ...letter, conversationId: 'direct/["ceo","lab-leader"]', sender: { kind: 'role', subjectId: 'ceo' } }],
       deliveries: [{ recipient: leader, messageId: letter.messageId }],
     });
   } finally {

@@ -73,7 +73,7 @@ function directMailSource(db: DatabaseSync, viewer: ConversationViewer, source: 
   return true;
 }
 
-type Evidence = RecordSourceRef & { body?: string; causeId?: string; activity?: ActivityDetail; round?: RoundRef };
+type Evidence = RecordSourceRef & { body?: string; causeId?: string; replyTo?: RecordSourceRef; activity?: ActivityDetail; round?: RoundRef };
 
 // A vendor records the actual tool input separately from the reply's caller-supplied source links.
 // Apply the same reply visibility to that input and to the paired tool output.
@@ -129,6 +129,7 @@ export function canReadMailSource(db: DatabaseSync, viewer: ConversationViewer, 
     AND value_json ->> '$.holder.deviceId'=? AND value_json ->> '$.holder.instanceId'=?`)
     .get(source.sourceId, source.holder.deviceId, source.holder.instanceId);
   const evidence: Evidence = stored ? JSON.parse(String(stored.value_json)) : source;
+  if (evidence.replyTo && !canReadMailSource(db, viewer, evidence.replyTo, visiting)) return false;
   if (evidence.causeId &&
       !canReadMailSource(db, viewer, { holder: evidence.holder, sourceId: evidence.causeId }, visiting)) return false;
   if (!visibleInput(evidence)) return false;
@@ -201,7 +202,21 @@ export function readGroupMailbox(db: DatabaseSync, viewer: ConversationViewer, l
     }
   }
   const visible = sameWorld(viewer.author, role) ? [...blindReplies(db, viewer, afterSequence, conversationId, undefined, role)] : [];
-  return { messages, deliveries, ...(visible.length && { blindReplies: visible }),
+  const replies: NonNullable<ConversationSnapshot['replies']> = [];
+  const ownerChat = 'owner/' + role.roleId;
+  if (sameWorld(viewer.author, role) && (conversationId === undefined || conversationId === ownerChat)) {
+    const sources = db.prepare(`SELECT value_json,commit_sequence FROM current_rows
+      WHERE domain='execution.finalEvidence' AND value_json ->> '$.kind'='reply'
+      AND value_json ->> '$.round.role.roleId'=? AND value_json ->> '$.conversationId'=? AND commit_sequence>?
+      ORDER BY commit_sequence,id`);
+    for (const row of sources.iterate(role.roleId, ownerChat, afterSequence)) {
+      const source = JSON.parse(String(row.value_json)) as OriginalRecord & { round: RoundRef };
+      if (!canReadMailSource(db, viewer, source)) continue;
+      replies.push({ round: source.round, sourceId: source.sourceId, conversationId: ownerChat,
+        body: source.body, commitSequence: Number(row.commit_sequence) });
+    }
+  }
+  return { messages, deliveries, ...(replies.length && { replies }), ...(visible.length && { blindReplies: visible }),
     position: position(db, role, { afterSequence, ...(conversationId !== undefined && { conversationId }) }) };
 }
 

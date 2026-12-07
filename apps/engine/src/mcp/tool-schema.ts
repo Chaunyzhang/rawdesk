@@ -38,8 +38,6 @@ function reject(command: WireCommandEnvelope, { path, hint }: ReturnType<typeof 
     if (path === '/params/offeredTo' || path.startsWith('/params/offeredTo/') || /^\/params\/recipients\/\d+(?:\/|$)/.test(path))
       hint += '；岗位地址要包含 deviceId、instanceId、worldId、roleId。';
     if (path === '/params/workspace') hint += '；workspace 示例 {"ownerDeviceId":"设备ID","rootId":"已登记的根","relativePath":"."}。';
-    if (path === '/params/recipients' && Array.isArray(command.params.recipients) && command.params.recipients.length > 1)
-      hint += '；给多人发信须指定 conversationId，群聊发言用 kind="post"。';
   }
   throw invalid(path || '/', command?.commandId, hint);
 }
@@ -91,10 +89,10 @@ const descriptions: Record<string, string> = {
   'assignments.dispatch': 'target 填自己的完整岗位地址。给当前世界的 PM 派活的 params 示例 ' +
     '{"offeredTo":{"deviceId":"设备ID","instanceId":"实例ID","worldId":"世界ID","roleId":"pm"},' +
     '"workspace":{"ownerDeviceId":"设备ID","rootId":"已登记的根","relativePath":"."},"messageId":"新消息号","body":"核对需求"}。' +
-    '省略 conversationId 会使用双方的专属会话。回执的 result.assignment.assignmentId 用于领单和交货，交货回到原单。公开招领和跨世界派单仍须指定会话。',
+    '本世界定向派单可省略 conversationId，引擎按岗位确定专属会话。给其他岗位（含叫醒你的岗位）传结果用 conversation_send，群里发言用 kind="post"。本轮回复只进你和老板的对话。回执的 result.assignment.assignmentId 用于领单和交货，交货回到原单。公开招领和跨世界派单仍须指定会话。',
   'conversation.send': 'target 填世界地址（deviceId、instanceId、worldId）。给单个岗位发信的 params 示例 ' +
     '{"recipients":[{"deviceId":"设备ID","instanceId":"实例ID","worldId":"世界ID","roleId":"pm"}],"messageId":"新消息号","body":"已接手"}。' +
-    '省略 conversationId 会使用双方的专属会话。给老板发信填 recipients=[]。群聊发言用 kind="post"、conversationId、messageId、body，可用 mentions 点名。其他形式见跨世界发信、盲评回复和揭示的参数分支。',
+    '本世界岗位间传话可省略 conversationId，引擎按发件人和收件人定会话，实际号在 result.conversationId。给老板传话填 recipients=[]。给其他岗位（含叫醒你的岗位）传结果也用这个工具。本轮回复只进你和老板的对话。群聊发言用 kind="post"、conversationId、messageId、body，可用 mentions 点名。其他形式见跨世界发信、盲评回复和揭示的参数分支。',
   'organization.spawnWorker': 'target 填父岗位完整地址。params 示例 {"presetRoleKey":"worker","displayName":"验收员"}。' +
     '默认继承调用岗位的 Agent。要另选已登记的 Agent，params 同时填 deviceId、instanceId 和 selection:{accountRef:"已登记的引用"}。返回 result.role 作为派单的 offeredTo。',
   'organization.create': 'target 用当前世界的地址（deviceId、instanceId、worldId），expectedVersion 填 0。' +

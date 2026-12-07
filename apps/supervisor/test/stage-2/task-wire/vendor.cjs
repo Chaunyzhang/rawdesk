@@ -125,6 +125,11 @@ createInterface({ input: process.stdin }).on('line', line => {
     }
     const item = body.inputs[0].body === 'mail-leader' ? { type: 'userMessage', id: randomUUID(), content: params.input }
       : { type: 'agentMessage', id: randomUUID(), text: 'reviewed' };
+    // #18: Codex includes a completed final_answer in the terminal turn for these wakeups.
+    if (body.inputs[0].kind === 'occurrence') {
+      item.phase = 'final_answer';
+      turn.items.push(item);
+    }
     for (const method of ['item/started', 'item/completed']) send({ method, params: { threadId: thread, turnId: turn.id, item } });
     if (['start-child','finish-child'].includes(body.inputs[0].body)) {
       const start = body.inputs[0].body === 'start-child';

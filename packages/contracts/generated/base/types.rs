@@ -614,6 +614,9 @@ pub enum MessageCauseKind {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SentMessage {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<String>,
+
     pub deliveries: Vec<RecipientReceipt>,
 
     pub message_id: String,
@@ -689,6 +692,9 @@ pub struct ConversationSnapshot {
     pub messages: Vec<Message>,
 
     pub position: SnapshotPosition,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replies: Option<Vec<RoundReply>>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub speech_draft: Option<SpeechDraft>,
@@ -841,6 +847,48 @@ pub struct SnapshotPosition {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct RoundReply {
+    pub body: String,
+
+    pub commit_sequence: i64,
+
+    pub conversation_id: String,
+
+    pub round: RoundRef,
+
+    pub source_id: String,
+}
+
+/// Original RawDesk round attempt. The role address names the holding world. The execution
+/// endpoint is bound independently.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoundRef {
+    pub attempt_id: String,
+
+    pub occupancy_generation: i64,
+
+    pub role: RoleClass,
+
+    pub round_id: String,
+
+    pub session_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoleClass {
+    pub device_id: String,
+
+    pub instance_id: String,
+
+    pub role_id: String,
+
+    pub world_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SpeechDraft {
     pub round_id: String,
 
@@ -867,6 +915,9 @@ pub struct ConversationUpdate {
     pub item_ids: Option<Vec<String>>,
 
     pub messages: Vec<Message>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replies: Option<Vec<RoundReply>>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub round_changes: Option<Vec<RoundChange>>,

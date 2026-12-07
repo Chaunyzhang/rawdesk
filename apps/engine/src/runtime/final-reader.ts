@@ -1,3 +1,4 @@
+import { messageSource, roundReplyEntry } from '../execution/message-source.js';
 import type { firstWorldThreads } from './world-threads.js';
 import { controlRoute } from '../execution/host-control.js';
 import { peerArtifactAccess, assignmentAttachments, executionAttachments } from '../execution/peer-artifacts.js';
@@ -114,18 +115,6 @@ export function serveFinalReader(options: WorldDatabase & { channel?: string }) 
     if (!value) throw new Error('Missing source ' + domain + '/' + id);
     return value;
   }
-  // The message that woke a round can itself be a dispatch or a delivery. Use
-  // its canonical source key for reply edges, as for the assignment projection.
-  function messageSource(messageId: string) {
-    const mail = required<Message<'wire'>>('conversations.message', messageId);
-    if (mail.causeKind === 'assignment' && mail.causeId) {
-      const assignment = row<Assignment>('assignments.assignment', mail.causeId);
-      if (assignment?.origin.messageId === messageId) return { holder: world, sourceId: assignment.assignmentId };
-      const delivery = db.prepare("SELECT id FROM current_rows WHERE domain='assignments.delivery' AND json_extract(value_json,'$.mail.messageId')=?").get(messageId);
-      if (delivery) return { holder: world, sourceId: String(delivery.id) };
-    }
-    return { holder: world, sourceId: messageId };
-  }
   const evidence: FinalEvidence = {
     mail: mailEvidence(db, world.worldId),
     round(source) {
@@ -209,14 +198,14 @@ export function serveFinalReader(options: WorldDatabase & { channel?: string }) 
         let parts;
         try { parts = JSON.parse(recordId); } catch { /* local source ID */ }
         if (Array.isArray(parts) && parts.length === 3 && typeof parts[0] === 'string' && typeof parts[1] === 'string' && typeof parts[2] === 'string' &&
-            ((parts[0] === world.deviceId && parts[1] === world.instanceId) || row<OriginalSource>('memory.roundSource', parts[2]))) {
+            ((parts[0] === world.deviceId && parts[1] === world.instanceId) || byKey.get('execution.finalEvidence', parts[2]) || row<OriginalSource>('memory.roundSource', parts[2]))) {
           localId = parts[2];
           sourceKey = { holder: { deviceId: parts[0], instanceId: parts[1] }, sourceId: parts[2] };
         } else localId = recordId;
       }
       if (localId && (!sourceKey || (sourceKey.holder.deviceId === world.deviceId && sourceKey.holder.instanceId === world.instanceId)) &&
-          row<Message>('conversations.message', localId)) sourceKey = messageSource(localId);
-      if (localId && !sourceKey) sourceKey = row<OriginalSource>('memory.roundSource', localId) ?? { holder: world, sourceId: localId };
+          row<Message>('conversations.message', localId)) sourceKey = messageSource(db, world, localId);
+      if (localId && !sourceKey) sourceKey = row<OriginalSource>('memory.roundSource', localId) ?? row<OriginalSource>('execution.finalEvidence', localId) ?? { holder: world, sourceId: localId };
       const params = sourceKey ? { ...filter, recordId: originalId(sourceKey) } : request.params;
       const grants = access(query.caller, query.trustedOwner);
       const graph = readOriginalGraph(db, { ...request, params }, grants, 1);
@@ -225,7 +214,8 @@ export function serveFinalReader(options: WorldDatabase & { channel?: string }) 
         const reply = byKey.get('execution.mailSource', localId);
         const raw = source && evidence.round(source);
         const pending = raw && source ? finalRoundSource(raw.kind, source, raw.context, raw.replyTo, raw.approvalAction).record :
-          reply ? committedMail(db, localId, Number(reply.commit_sequence), evidence.mail(localId, Number(reply.commit_sequence))).record : undefined;
+          reply ? committedMail(db, localId, Number(reply.commit_sequence), evidence.mail(localId, Number(reply.commit_sequence))).record :
+          roundReplyEntry(db, world, localId)?.record;
         if (pending && originalId(pending) === (params.recordId ?? originalId(request.params.source!)) && grants.canRead(pending)) {
           graph.items.push(pending);
           graph.status = 'ok';
@@ -280,7 +270,16 @@ export function serveFinalReader(options: WorldDatabase & { channel?: string }) 
             { ...source, recordId: originalId(source) }));
         case 'position': return readFinalPosition(db);
         case 'changes': return readFinalChanges(db, query.after);
-        case 'resolve': return resolveFinalChange(db, query.change, evidence);
+        case 'resolve': {
+          const entries = resolveFinalChange(db, query.change, evidence);
+          const record = entries[0]?.record;
+          if (query.change.domain === 'memory.roundSource' && record?.kind === 'result' && record.round &&
+              record.sourceId === JSON.stringify([record.round.attemptId, 'result', record.originalRef, null])) {
+            const reply = roundReplyEntry(db, world, JSON.stringify([record.round.attemptId, 'reply', record.originalRef, null]));
+            if (reply) return [...entries, reply];
+          }
+          return entries;
+        }
         case 'capabilities': {
           const view = openRoleActivityRead(db, { world, roleId: query.request.target.roleId }, conversationViewer(world, query.caller, query.trustedOwner));
           const found = observedCapabilities(db, query.request, view.canReadSourceRef);

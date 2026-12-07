@@ -452,11 +452,21 @@
       },
       "required": ["messageId", "recipient", "memberVersion", "status", "commitSequence"]
     },
+    "RoundReply": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "sourceId": {"type": "string"}, "round": {"$ref": "round.json#/definitions/RoundRef"},
+        "conversationId": {"type": "string"}, "body": {"type": "string"},
+        "commitSequence": {"type": "integer", "minimum": 0}
+      },
+      "required": ["sourceId", "round", "conversationId", "body", "commitSequence"]
+    },
     "SentMessage": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "messageId": {"type": "string", "minLength": 1},
+        "conversationId": {"type": "string", "minLength": 1},
         "deliveries": {"type": "array", "items": {"$ref": "#/definitions/RecipientReceipt"}}
       },
       "required": ["messageId", "deliveries"]
@@ -517,6 +527,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "replies": {"type": "array", "items": {"$ref": "#/definitions/RoundReply"}},
         "speechDraft": {"$ref": "#/definitions/SpeechDraft"},
         "itemIds": {
           "type": "array",
@@ -538,6 +549,7 @@
       "additionalProperties": false,
       "properties": {
         "roundChanges": {"type": "array", "items": {"$ref": "#/definitions/RoundChange"}},
+        "replies": {"type": "array", "items": {"$ref": "#/definitions/RoundReply"}},
         "speechDraft": {"$ref": "#/definitions/SpeechDraft"},
         "draftCleared": {"type": "boolean", "description": "Remove the previously displayed draft, including when resuming a subscription."},
         "timing": {

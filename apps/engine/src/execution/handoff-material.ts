@@ -194,14 +194,14 @@ function materialReader(db: DatabaseSync, tx: TransactionReader, request: CarryR
   }
 
   function readRound(source: RoundRef, kind: HandoffMaterialKind): ReadMaterial {
-    const row = atSource<RoundEvidence>('execution.finalEvidence', source.sourceId)
-      ?? atSource<RoundEvidence>('execution.mailSource', source.sourceId);
+    const currentEvidence = atSource<RoundEvidence>('execution.finalEvidence', source.sourceId);
+    const row = currentEvidence ?? atSource<RoundEvidence>('execution.mailSource', source.sourceId);
     if (!row) return 'unavailable';
     const { value: evidence, sequence } = row;
     if (!sameWorld(source.role, role) || !sameRole(evidence.round.role, source.role) ||
         evidence.round.attemptId !== source.attemptId || originalId(evidence) !== originalId(source) || !canRead(source) ||
         !visibleOriginal(originalSource({ holder: tx.world, sourceId: evidence.causeId })) ||
-        (evidence.kind === 'reply' && !visibleOriginal(originalSource({ holder: tx.world, sourceId: evidence.sourceId }))))
+        (!currentEvidence && evidence.kind === 'reply' && !visibleOriginal(originalSource({ holder: tx.world, sourceId: evidence.sourceId }))))
       return 'unavailable';
     const acquired = roundKind(evidence);
     if (kind === 'approval' && acquired === 'approval') return { item: { source, historicalApproval: true }, sequence };
@@ -380,7 +380,8 @@ function materialReader(db: DatabaseSync, tx: TransactionReader, request: CarryR
         if (edge.kind !== 'supplements') continue;
         const linked = records.get(edge.fromRecordId);
         if (linked?.kind !== 'message' && linked?.kind !== 'reply') continue;
-        if (atSource('execution.mailSource', linked.sourceId)) continue;
+        if (atSource('execution.mailSource', linked.sourceId) ||
+            atSource<RoundEvidence>('execution.finalEvidence', linked.sourceId)?.value.kind === 'reply') continue;
         const source = originalSource(linked);
         if (typeof readOriginal(source, 'revision') === 'string') continue;
         workRoots.add(linked.recordId);
