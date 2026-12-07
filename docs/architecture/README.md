@@ -1,8 +1,8 @@
 # RawDesk 新引擎架构
 
-世界主机运行后台引擎，持有岗位、记忆和信箱。其他设备可以办自己的世界，也可以配为[执行机](ARCHITECTURE.md#执行机)，只贡献 Agent 的运行能力。谁在岗、在哪台机器上运行、用哪家官方 Agent，可以分别改变。本文档描述完整目标形态。**各驱动的版本、登录模式和核实日期见[外部依赖](EXTERNAL_SERVICES.md)。容量、跨机故障恢复与长跑能力仍需用真实运行证明。**
+世界主机运行后台引擎，持有岗位、记忆和信箱。其他设备可以运行自己的世界，也可以配为[执行机](ARCHITECTURE.md#执行机)，只贡献 Agent 的运行能力。谁在岗、在哪台机器上运行、用哪家官方 Agent，可以分别改变。本文档描述完整目标形态。**各驱动的版本、登录模式和核实日期见[外部依赖](EXTERNAL_SERVICES.md)。容量、跨机故障恢复与长跑能力仍需用真实运行证明。**
 
-**当前施工阶段是 [Stage-1 · 在用实例自迭代](stages/Stage-1.md)。** 契约已冻结。Node.js 引擎、Rust 进程树代理和每世界 SQLite 是共用底座，Electron 桌面通过公开契约接入。正式上线第一版的累计范围见[施工路线](ROADMAP.md#首版工程验收)。
+**当前施工阶段是 [Stage-1 · 在用实例自迭代](stages/Stage-1.md)。** 契约已冻结。Node.js 引擎、Rust 进程树代理和每个世界独立的 SQLite 数据库 是共用底座，Electron 桌面通过公开契约接入。正式上线第一版的累计范围见[施工路线](ROADMAP.md#首版工程验收)。
 
 ## 从哪里读
 
@@ -76,14 +76,14 @@
 
 ## 旧 RawDesk 世界功能的承接位置
 
-旧清单同时收录了上游工具和 RawDesk 自己增加的世界能力。下表沿 `rawdesk` 分支的世界提交追溯，有编号的项目可与老板标注的清单（Git 提交 3902df4 的 `research/架构输入/旧RawDesk功能清单.md`）和[旧对齐记录](https://github.com/Chaunyzhang/rawdesk-v1/blob/4bfa45779a0bc3ca9a598b03d8e9051e0bccccce/docs/%E5%AF%B9%E9%BD%90%E8%AE%B0%E5%BD%95.md)互查。
+旧清单同时收录了上游工具和 RawDesk 自己增加的世界能力。下表列出 `rawdesk` 分支实现这些功能的提交，有编号的项目可与老板标注的清单（Git 提交 3902df4 的 `research/架构输入/旧RawDesk功能清单.md`）和[旧对齐记录](https://github.com/Chaunyzhang/rawdesk-v1/blob/4bfa45779a0bc3ca9a598b03d8e9051e0bccccce/docs/%E5%AF%B9%E9%BD%90%E8%AE%B0%E5%BD%95.md)互查。
 
 | 旧世界功能与提交 | 新架构的入口 |
 |---|---|
 | 办公室选址、RAW 和岗位人格（`ffcb13af4`、`03a4b1cc4`），场景设定、Skill 和 SOP（`e0e8f0b38`），岗位待办与交接（`476b8499c`、`4bfa45779`） | 见[世界、岗位与工作台入口](ARCHITECTURE.md#世界岗位与工作台入口)及[携带进度的材料包](ARCHITECTURE.md#携带进度的材料包)。岗位配置、信箱和成果跨换人保留 |
 | 世界模板脱敏导入导出（`d4197e09e`），业务仓库与 PR（`9a0cef6cc`），预算心跳与决策卡（`f02fbe063`、`a2311e99e`） | [组织与扩展](ARCHITECTURE.md#扩展契约)、[工作台](ARCHITECTURE.md#工作台与旧功能的承接)、[唤醒与派送](ARCHITECTURE.md#从消息到交付)和[统一预算](ARCHITECTURE.md#预算的三本账) |
 | 智囊团、多厂商席位、投票及纪要交给 RAW（`af3b6c11c`、`6a6d09a20`） | [多人协作](ARCHITECTURE.md#多方协作的提交与等待)保存发言和答复；[会议插件](ARCHITECTURE.md#一个扩展包如何被两个客户端使用)组织议题、汇总和交接 |
-| 世界原话、分层记忆图与逐层计数（`8bb461b70`、`7d5d8bbbb`、`e6127a05d`） | [记忆检索器](ARCHITECTURE.md#记忆检索器)查证据；[记忆图及行动追溯](ARCHITECTURE.md#世界岗位与工作台入口)按归属字段分组，从单条原文沿显式关系追溯 |
+| 世界内保存的原话、分层记忆图与逐层计数（`8bb461b70`、`7d5d8bbbb`、`e6127a05d`） | [记忆检索器](ARCHITECTURE.md#记忆检索器)查证据；[记忆图及行动追溯](ARCHITECTURE.md#世界岗位与工作台入口)按归属字段分组，从单条原文沿显式关系追溯 |
 | 岗位看板与未读交货（`b620d5c40`、`50d224bc0`），世界算力统计、历任模型和本地分享海报（`6500bb275`、`72cdb6ad1`、`d46a8d7e9`） | [老板看到的事实](OBSERVABILITY.md#老板看到的事实)按岗位、模型、时间查看运行和费用；H-31 处理所选脱敏产物的预览与分享 |
 
 ## 待实验

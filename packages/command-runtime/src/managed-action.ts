@@ -94,7 +94,7 @@ function bindingNow(tx: ApprovalReader, live: LiveManagedAction, ruleVersion: nu
 
   let grantVersion = 0;
   if (credential) {
-    if (!binding.businessId) return { state: 'targetChanged', reason: '世界级工作没有业务凭据授权。' };
+    if (!binding.businessId) return { state: 'targetChanged', reason: '这项工作属于整个世界，没有对应业务的凭据授权。' };
     const grant = tx.readRow(grantRef({ businessId: binding.businessId, execution: binding.execution, credentialRef: credential.credentialRef }));
     if (!grant || grant.value.granted !== true) return { state: 'targetChanged', reason: '所用凭据已失去授权。' };
     if (grant.version !== credential.version) return { state: 'targetChanged', reason: '凭据授权版本已改变。' };

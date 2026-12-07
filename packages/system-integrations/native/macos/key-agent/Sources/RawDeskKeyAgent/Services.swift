@@ -51,7 +51,7 @@ private func trustSummary(_ method: String, _ params: Object, _ request: Object)
     if pair { _ = try nonempty(params["pairingId"]) }
     else { try check(params["pairingId"] == nil, "INVALID_ARGUMENT") }
     return [pair ? "配对设备" : "撤销设备配对", "对端 " + (try displayJSON(remote)), "SHA-256 " + fingerprint,
-            "角色 " + role, "获准世界 " + worlds, "连接代次 " + String(try integer(subject["connectionGeneration"]))].joined(separator: "\n")
+            "角色 " + role, (role == "world" ? "所属世界 " : "获准服务的世界 ") + worlds, "连接代次 " + String(try integer(subject["connectionGeneration"]))].joined(separator: "\n")
 }
 
 private func cliSummary(_ packet: Object, request: Object, issuer: Object) throws -> String {

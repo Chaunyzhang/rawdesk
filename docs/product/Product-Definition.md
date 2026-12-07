@@ -2,7 +2,7 @@
 
 ## 1. Product Core
 
-**RawDesk：AI 原生公司的操作系统。** 一个人用它组建并经营一个由 AI 员工组成的世界：世界有组织、有记忆、有不断沉淀的岗位经验，最终能自己持续运转、自我改进。
+**RawDesk：AI 原生公司的操作系统。** 一个人可以创建自己的世界，让 AI 员工分工协作。岗位经验和记忆留在世界里，让这个组织能持续运转、自我改进。
 
 Audience: External — 完全免费的项目，面向会用 AI 做事的人；以后也不收费。引擎和 CLI 以 MIT 开源，桌面端闭源（Atom-8）。
 
@@ -71,7 +71,7 @@ Not Applicable — 不做开放市场定价和获客决策。已知事实：老�
 | AI 写代码：Vibe Coding、GitHub 工作流 | Supporting | Current | Yes |
 | 插件（高开放度扩展：支持新 Agent、岗位层级预设、底层工具，以及界面功能页面与卡片） | Supporting | Near | Yes |
 | 聊天入口：老板通过聊天界面和 RAW 说话 | Core | Current | Yes |
-| 手机端 App：出门在外经用户自己的服务器直连电脑掌控世界（暂不做网页端） | Expansion | Future | Yes |
+| 手机端 App：出门在外经用户自己的服务器直连电脑管理自己的世界（暂不做网页端） | Expansion | Future | Yes |
 | 云端：用户自己的服务器 24 小时运行；多地区 Agent 经用户自己的服务器串联 | Expansion | Future | Yes |
 
 ## 8. Ideal Product State
@@ -87,7 +87,7 @@ Not Applicable — 不做开放市场定价和获客决策。已知事实：老�
 
 ## 9. Current Minimum Complete Outcome
 
-**Outcome**：在局域网里老板的几台电脑上，Agent 世界真实跑成三件事：
+**Outcome**：在局域网里老板的几台电脑上，世界里的 Agent 能实际完成三件事：
 
 1. **独立做成一个网站**：从 0 到 1，自己写代码、做 SEO、做运营，根据反馈持续迭代，直到网站日活达到 5000。
 2. **独立完成一个 50 万的企业订单**：订单可能是实体行业的，也可能是软件定制、系统定制、AI 嵌入工具定制等。
@@ -198,7 +198,7 @@ Horizon: Near
 Architecture-Shaping: Yes
 
 Requirement-12 永动
-Requirement: Agent 自主行动、全程透明、老板随时纠偏，每次纠偏作为训练数据留存，并用整个世界运行数据反哺决策与进化。
+Requirement: Agent 自主行动、全程透明、老板随时纠偏，每次纠偏作为训练数据留存，并用这个世界的运行数据反哺决策与进化。
 Horizon: Future
 Architecture-Shaping: Yes
 

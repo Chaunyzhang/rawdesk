@@ -17,7 +17,7 @@ const role = { ...target, roleId: 'editor' };
 const letter = { scope: 'world', worldId: 'studio', conversationId: 'chat', messageId: 'msg', body: '稿件', recipients: [role] } as const;
 const link: AuthenticatedMailLink = { source, target, sourceGeneration: 3, connectionGeneration: 8 };
 const mail = { source, target, sourceGeneration: 3, sourceSequence: 1, sourceCommitSequence: 14, commandId: 'send-1',
-  paramsDigest: '282503ba5b5f7d93f840d77d8a740bc19ce32b828da72a65b86be7fcbbc0288b' };
+  paramsDigest: '0b9a4ee203cc229db813aacca08e5fe1feb68a5ff53e90c6cc4ba7c68223e3aa' };
 const envelope: PeerMailEnvelope<'wire'> = { protocolMajor: 1, connectionGeneration: 8, mail,
   content: { kind: 'message', attachments: [], message: { ...letter, recipients: [role],
     sender: { ...source, kind: 'role', subjectId: 'ceo' }, memberVersion: 1, commandId: 'send-1', commitSequence: 14 } } };

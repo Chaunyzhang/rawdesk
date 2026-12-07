@@ -54,8 +54,8 @@ function issue(targetId = 'privacy.grant:a:mac-a:test-10:sample/ref') {
 
 function proofFor(challenge: OwnerChallenge, key = privateKey) {
   // Independent desktop encoding, including the slash in the credential reference.
-  const fields = ['challengeId', 'world', 'worldId', 'controlId', 'deviceId', 'expiresAtMs', 'instanceId',
-    'operation', 'operationDigest', 'request', 'targetId', 'targetVersion'];
+  const fields = ['challengeId', 'controlId', 'deviceId', 'expiresAtMs', 'instanceId',
+    'operation', 'operationDigest', 'request', 'targetId', 'targetVersion', 'world', 'worldId'];
   return { challenge, signature: sign('sha256', Buffer.from(JSON.stringify(challenge, fields)), key).toString('base64') };
 }
 

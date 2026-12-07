@@ -50,7 +50,7 @@ export function reviewOperation(config: string, controlId: string, raw: string, 
       worlds = peer.allowedWorlds;
     } else { return reject('OWNER_DIGEST_MISMATCH'); }
     effect = [operation === 'devices.pair' ? '允许配对' : '撤销配对', JSON.stringify(peer.address),
-      'SHA-256 ' + peer.fingerprint, peer.mode, '世界 ' + JSON.stringify(worlds),
+      'SHA-256 ' + peer.fingerprint, peer.mode, (peer.mode === 'world' ? '所属世界 ' : '获准服务的世界 ') + JSON.stringify(worlds),
       '连接代次 ' + connectionGeneration].join('\n');
   } else if (operation === 'approvals.approve' || operation === 'approvals.reject') {
     if (!binding || bindingHash !== params.bindingDigest || params.approvalId !== targetId) reject('OWNER_DIGEST_MISMATCH');

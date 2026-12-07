@@ -148,7 +148,7 @@ export function serveRuntimeControl(port: MessagePort, endpoint: LocalEndpoint, 
     const directory = join(endpoint.instanceRoot, 'worlds');
     for (const entry of existsSync(directory) ? readdirSync(directory, { withFileTypes: true }) : []) {
       if (!entry.isDirectory() || !entry.name.startsWith('world-')) continue;
-      const world = { ...instance, worldId: decodeURIComponent(entry.name.slice(8)) };
+      const world = { ...instance, worldId: decodeURIComponent(entry.name.slice('world-'.length)) };
       if (!existsSync(path(world))) continue;
       const db = new DatabaseSync(path(world), { readOnly: true });
       try {

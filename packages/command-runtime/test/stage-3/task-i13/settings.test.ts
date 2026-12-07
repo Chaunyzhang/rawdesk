@@ -146,15 +146,15 @@ it('accepts a local notification-only save before owner key enrollment', () => {
 
 it('matches the fixed UTF-8 signing vector and rejects a one-byte setting change', () => {
   const command = batch(notice);
-  const bytes = '{"method":"owner.applySettings","params":{"changes":[{"before":{"enabled":false,"sound":false},"expectedVersion":0,"method":"notifications.configure","params":{"enabled":true,"sound":true}}]},"target":{"worldId":"studio","deviceId":"mac","instanceId":"test"}}';
+  const bytes = '{"method":"owner.applySettings","params":{"changes":[{"before":{"enabled":false,"sound":false},"expectedVersion":0,"method":"notifications.configure","params":{"enabled":true,"sound":true}}]},"target":{"deviceId":"mac","instanceId":"test","worldId":"studio"}}';
   expect(ownerOperationBytes(command)).toBe(bytes);
   const request = challengeRequest(command, 'owner.settings:studio');
-  expect(request.operationDigest).toBe('6bb2608cd6d2bc4ee1a5e97b4dfaa82cdd575d54fe074ab3a163696bdf2b22ff');
+  expect(request.operationDigest).toBe('a2b18fdb075c80a44b133d318ee20396cd20ac9b282c4d46a528cb3bfae67791');
   const challenge: OwnerChallenge = { challengeId: 'n', world: target, controlId: 'o', expiresAtMs: 1700000000000, kind: 'settings', request };
   const signedBytes = ownerChallengeBytes(challenge);
-  expect(createHash('sha256').update(signedBytes).digest('hex')).toBe('7927eee865021806fcedda71a4f7c208bf530fb968153b72fe8d3a47d671f1c0');
-  const key = '-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEsNTRSVyeugKX7w5kGmcIbv0jx6ua\nIgT9+pnScXdsyd39qAyTaymSecH2JpLrdixOzsilduHZUodv+8wtkTQ+rw==\n-----END PUBLIC KEY-----';
-  const signature = Buffer.from('MEYCIQDoevMXPVzChCQkfTdeyGQOnVO72raX2YIsBy+4TWUAGwIhAMA83L05/XNXQFemmkFo1YjWSiIFrijWecotJ32jUvLP', 'base64');
+  expect(createHash('sha256').update(signedBytes).digest('hex')).toBe('cc39d42e0eeabef67bf492d6e7116574a31aadf88ee7d084ee5c28b69eae1940');
+  const key = '-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEMwzmOaILQYi9rVyFcMjnPza2Zopz\nIdIq9b50vcsfHQEoQ7Yyp7CFAuX6BKlm1PLeNMsila35TuvSr5LpfaWHyQ==\n-----END PUBLIC KEY-----';
+  const signature = Buffer.from('MEQCIAOj34j6CnyrvYWb1V/7TDr0zAfrLlq1UCUHuttfPKaLAiBGT/h50toRq8SErd7Alb9w3OzP99TIetqEPh139r3mLg==', 'base64');
   expect(verify('sha256', signedBytes, key, signature)).toBe(true);
   const edited = { ...challenge, request: { ...request, settingsBytes: bytes.replace('"expectedVersion":0', '"expectedVersion":1') } };
   expect(verify('sha256', ownerChallengeBytes(edited), key, signature)).toBe(false);

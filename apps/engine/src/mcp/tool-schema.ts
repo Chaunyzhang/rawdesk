@@ -88,7 +88,7 @@ function inline(input: Schema, file: string, get: Get): Schema {
 }
 
 const descriptions: Record<string, string> = {
-  'assignments.dispatch': 'target 填自己的完整岗位地址。给本世界 PM 派活的 params 示例 ' +
+  'assignments.dispatch': 'target 填自己的完整岗位地址。给当前世界的 PM 派活的 params 示例 ' +
     '{"offeredTo":{"deviceId":"设备ID","instanceId":"实例ID","worldId":"世界ID","roleId":"pm"},' +
     '"workspace":{"ownerDeviceId":"设备ID","rootId":"已登记的根","relativePath":"."},"messageId":"新消息号","body":"核对需求"}。' +
     '省略 conversationId 会使用双方的专属会话。回执的 result.assignment.assignmentId 用于领单和交货，交货回到原单。公开招领和跨世界派单仍须指定会话。',
@@ -97,13 +97,13 @@ const descriptions: Record<string, string> = {
     '省略 conversationId 会使用双方的专属会话。给老板发信填 recipients=[]。群聊发言用 kind="post"、conversationId、messageId、body，可用 mentions 点名。其他形式见跨世界发信、盲评回复和揭示的参数分支。',
   'organization.spawnWorker': 'target 填父岗位完整地址。params 示例 {"presetRoleKey":"worker","displayName":"验收员"}。' +
     '默认继承调用岗位的 Agent。要另选已登记的 Agent，params 同时填 deviceId、instanceId 和 selection:{accountRef:"已登记的引用"}。返回 result.role 作为派单的 offeredTo。',
-  'organization.create': 'target 用本世界地址（deviceId、instanceId、worldId），expectedVersion 填 0。' +
+  'organization.create': 'target 用当前世界的地址（deviceId、instanceId、worldId），expectedVersion 填 0。' +
     '建业务的 params 示例 {"kind":"node","id":"lab","displayName":"Skill实验室","executionScope":{"scope":"business","worldId":"本世界ID","businessId":"lab"}}。' +
     '新建业务时 id 与 executionScope.businessId 填同一值。' +
     '建 Leader、PM、Worker 时沿用这个 executionScope，每次改用 kind="role"、独立 id 和 displayName。新岗位默认继承调用岗位的 Agent，创建时可传 selection:{accountRef:"已登记的引用"}。',
-  'organization.update': 'target 用本世界地址，expectedVersion 填 subject 当前版本（刚建好是 1）。' +
+  'organization.update': 'target 用当前世界的地址，expectedVersion 填 subject 当前版本（刚建好是 1）。' +
     '业务目录示例 params={subject:{kind:"node",id:"lab"},changes:{roots:{preferredRoot:W,roots:[{kind:"folder",workspace:W}]}}}，' +
-    'W={ownerDeviceId:"设备ID",rootId:"已登记的根",relativePath:"."}。世界办公室用 changes.office=W。' +
+    'W={ownerDeviceId:"设备ID",rootId:"已登记的根",relativePath:"."}。设置世界的办公室用 changes.office=W。' +
     '在业务上设置 changes.relations，例如 [{relationId:"leader-pm",kind:"supervises",from:{kind:"role",id:"leader"},to:{kind:"role",id:"pm"}}]。' +
     '传该对象的完整关系列表。要恢复历史版本，传 subject 和 restoreVersion。',
   'occupancy.selectAgent': '给岗位选 Agent。用 agents.list（view=agents）取 catalog 里的 driverId 和 execution，用 agents.bindings（view=agents）取岗位的 scope、bindingVersion 和 occupancyGeneration。' +

@@ -238,8 +238,8 @@ Slice-1 · Requirement-4、16，Decision-2、6、7 · **Reasoning: Medium (7)**
 Slice-1 · Decision-2、6，退出 1，提交耗时与领域事件 · **Reasoning: Medium (7)**
 
 - **目标与写面**　`packages/sqlite-store/src/{world-db,writer,read-worker}.ts`、`packages/sqlite-store/migrations/001-world.sql`、`packages/sqlite-store/test/{page-size,backup-snapshot}.ts`、`packages/command-runtime/src/execute.ts`。复用 Task-1 事务端口。 **新增依据**　信封只描述请求，持久原子提交由存储与写线程实现。
-- **动作**　每世界一库、一专用写线程，在同一事务读权威行、执行业务判断、写当前行、事件、回执、信箱、唤醒及发件箱。用世界、认证来源设备、主体、来源代次、命令号查重，另存规范参数摘要。提交后应答。外部动作留给执行器。写线程入口在 BEGIN 后、任何领域写入前调用同一事务内的写权校验端口，覆盖所有写命令；Task-29 提供代次校验并由 Slice-8 接线注入，writer.ts 只归本 Task。读线程按提交序查询。发布设置含 WAL、FULL、fullfsync、secure_delete、INCREMENTAL，独立连接做 WAL 检查点。保留从首笔起的原文、持有者、因果号和当时设定引用。
-- **本地证明与完成标志**　固定命令同号同参取原回执，同号异参报冲突，预期版本过时报 `WRITE_CONFLICT`，失败提交没有已收回执。页大小实测归 Slice-1，可在本 Task 具备建库入口时先执行。两种页均正确时采用相同工作量下提交尾耗时较低者，耗时同值看 WAL 字节，再同取 4096。写下选定参数及适用 Node/SQLite 版本后才建立首个在用世界库。
+- **动作**　每个世界使用一个数据库和一个专用写线程，在同一事务读权威行、执行业务判断、写当前行、事件、回执、信箱、唤醒及发件箱。用世界、认证来源设备、主体、来源代次、命令号查重，另存规范参数摘要。提交后应答。外部动作留给执行器。写线程入口在 BEGIN 后、任何领域写入前调用同一事务内的写权校验端口，覆盖所有写命令；Task-29 提供代次校验并由 Slice-8 接线注入，writer.ts 只归本 Task。读线程按提交序查询。发布设置含 WAL、FULL、fullfsync、secure_delete、INCREMENTAL，独立连接做 WAL 检查点。保留从首笔起的原文、持有者、因果号和当时设定引用。
+- **本地证明与完成标志**　固定命令同号同参取原回执，同号异参报冲突，预期版本过时报 `WRITE_CONFLICT`，失败提交没有已收回执。页大小实测归 Slice-1，可在本 Task 具备建库入口时先执行。两种页均正确时采用相同工作量下提交尾耗时较低者，耗时同值看 WAL 字节，再同取 4096。写下选定参数及适用 Node/SQLite 版本后才为首个正式使用的世界建库。
 
 ### Task-3 — 默认世界能按岗位持久收下第一封信
 

@@ -260,7 +260,7 @@ export async function startEngine(options: EngineStart, assembly: EngineAssembly
   // Rediscover databases from prior launches. Opening a runtime does not start a reader or writer thread.
   if (existsSync(directory)) {
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
-      if (entry.isDirectory() && entry.name.startsWith('world-')) openWorld(decodeURIComponent(entry.name.slice(8)));
+      if (entry.isDirectory() && entry.name.startsWith('world-')) openWorld(decodeURIComponent(entry.name.slice('world-'.length)));
     }
   }
   async function* readInstance(request: WireCommandEnvelope) {

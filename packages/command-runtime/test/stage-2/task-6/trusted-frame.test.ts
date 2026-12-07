@@ -65,8 +65,8 @@ it('recomputes request digests from independent parameters and preserves ordered
   const params = { inputs, workspace, permit, tree: session.tree };
   const digest = openRoundDigest(params);
   // Independent SHA-256 vectors, including UTF-8 input.
-  expect(digest).toBe('ae680ef2b4b7585319b532912067b4e0f411cfbda0d964cb51e405149b1dfb4a');
-  expect(executionDigest(interrupt)).toBe('86be79741bc1234060d1eb7b851a3206d299662f5757794fef2a0cb3724dd1da');
+  expect(digest).toBe('25d90925b144eb68629dd30aef2a15be050a265a5736987ea34aa9f20eaa5684');
+  expect(executionDigest(interrupt)).toBe('c8f0c45df5390597c133fc0e80b435d58c7ad43b11dfec42c9ffbe6e79ac8016');
   expect(openRoundDigest({ ...params, inputs: [{ scope, reason: first.reason, occurrenceId: 'a', kind: 'occurrence' }, second] })).toBe(digest);
   expect(openRoundDigest({ ...params, inputs: [second, first] })).not.toBe(digest);
   const open = { ...params, header, kind: 'driver.openRoundV2', parameterDigest: 'agreed-but-wrong' } as const;

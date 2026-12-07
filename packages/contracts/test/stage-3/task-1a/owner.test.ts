@@ -24,9 +24,9 @@ const wire = (target: object, method: string, params: object) => ({ protocolMajo
 const resolveEngine = createRequire(new URL('../../../../../apps/engine/package.json', import.meta.url));
 
 it('signs the original world bytes and the disjoint instance-only challenge', () => {
-  expect(worldRequest.operationDigest).toBe('efa27e605a2b6d5595366d69e11d4b63e237ab8c83ca3e2d69c146682c4bcffe');
-  expect(deviceRequest.operationDigest).toBe('ae92e30c6409fb17ff8066ba071bcb77082a878a3ff04561e5fd56e5d33d7c5b');
-  const originalBytes = '{"challengeId":"nonce","world":{"worldId":"studio","deviceId":"A","instanceId":"alpha"},"controlId":"desk","expiresAtMs":90,"request":{"operation":"devices.pair","operationDigest":"efa27e605a2b6d5595366d69e11d4b63e237ab8c83ca3e2d69c146682c4bcffe","targetId":"devices.trust:[\\"B\\",\\"beta\\"]","targetVersion":0}}';
+  expect(worldRequest.operationDigest).toBe('d0628ebdb44af41dcce1058fa901ae1941dad2cf9c73c0d4c952ced2a14eae0c');
+  expect(deviceRequest.operationDigest).toBe('aeb3e3f16e870b4f6c438c6ef62e97ed9c290e378d0e65e017d86fc61c32365c');
+  const originalBytes = '{"challengeId":"nonce","controlId":"desk","expiresAtMs":90,"request":{"operation":"devices.pair","operationDigest":"d0628ebdb44af41dcce1058fa901ae1941dad2cf9c73c0d4c952ced2a14eae0c","targetId":"devices.trust:[\\"B\\",\\"beta\\"]","targetVersion":0},"world":{"deviceId":"A","instanceId":"alpha","worldId":"studio"}}';
   expect(Buffer.from(ownerChallengeBytes(worldChallenge)).toString()).toBe(originalBytes);
   const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
   const deviceBytes = ownerChallengeBytes(deviceChallenge);

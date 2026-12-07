@@ -87,7 +87,7 @@ it('reads world originals and legacy business originals without changing the sto
 
 it('preserves the signed challenge bytes and the selected database path', () => {
   const challenge = { target: world, operation: '测试', params: { '2': [null, '\n'], '10': '值', unused: undefined } };
-  expect(canonicalJson(challenge)).toBe('{"operation":"测试","params":{"10":"值","2":[null,"\\n"]},"target":{"worldId":"甲 / 乙","deviceId":"mac","instanceId":"dev"}}');
+  expect(canonicalJson(challenge)).toBe('{"operation":"测试","params":{"10":"值","2":[null,"\\n"]},"target":{"deviceId":"mac","instanceId":"dev","worldId":"甲 / 乙"}}');
   const path = 'worlds/world-%E7%94%B2%20%2F%20%E4%B9%99/world.sqlite';
   expect(macOSLayout.worldDatabase(world.worldId)).toBe(path);
   expect(macOSLayout.worldDatabase('/instance root', world.worldId)).toBe('/instance root/' + path);
