@@ -151,7 +151,9 @@ export function recordClaudeReports(state: SessionCheckpoint, reports: Parameter
   if (reports.some(report => report.kind === 'driver.roundOpened' || report.kind === 'driver.roundOpenedV2'))
     state.resumableSession = state.vendorSessionId;
   if (opening && reports.some(report => 'target' in report && isDeepStrictEqual(report.target, opening.target))) {
-    if (!reports.some(report => report.kind === 'driver.roundOpenedV2')) enqueueHarnessReport(state, opening);
+    if (!reports.some(report => report.kind === 'driver.roundOpenedV2')) enqueueHarnessReport(state, { ...opening,
+      ...(state.runningOpeningEvidence !== undefined && { resumeEvidence: state.runningOpeningEvidence }) });
+    delete state.runningOpeningEvidence;
     delete state.runningOpening;
   }
   const opened = state.admission?.opened;

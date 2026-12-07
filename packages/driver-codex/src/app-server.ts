@@ -1,3 +1,4 @@
+import { codexThreadPolicy } from './capabilities.js';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual as equal } from 'node:util';
 import { canonicalJson } from '@rawdesk/contracts/base';
@@ -35,7 +36,7 @@ export async function openCodexThread(io: CodexStdio, settings: ThreadSettings, 
   const baseInstructions = [settings.baseInstructions, ...skillPaths].join('\n');
   const { result, evidence } = await io.request(resumeId ? 'thread/resume' : 'thread/start', {
     ...(resumeId && { threadId: resumeId }), cwd: settings.cwd, ...(settings.model && { model: settings.model }),
-    sandbox: 'danger-full-access', approvalPolicy: 'untrusted', approvalsReviewer: 'user', baseInstructions,
+    ...codexThreadPolicy, baseInstructions,
     config: { ['mcp_servers.' + roleMcp.name]: { url: roleMcp.url, enabled: true } },
   });
   const thread = fields(result.thread);

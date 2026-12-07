@@ -1,3 +1,5 @@
+import { compareResumeEvidence, type ResumeComparisonInput, legacyConfigurationDigest, resumeEvidenceReportVersion, type ResumeEvidence } from '@rawdesk/contracts/session-resume';
+import { claudeLaunchSemantics, claudeResumeEvidence } from '@rawdesk/driver-claude/capabilities';
 import { sameInstance } from '@rawdesk/contracts/devices';
 import { rootCredentialReader } from './session.js';
 import { localIpcPath } from '@rawdesk/device-transport/local';
@@ -5,7 +7,7 @@ import { readProcessSnapshot, socketPeerPid } from '@rawdesk/process-platform/pr
 import { readFile } from 'node:fs/promises';
 import { openAttachedPipe } from './reattach.js';
 import { installedDriver } from './installed-runtime.js';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
 import { createConnection, createServer, type Socket } from 'node:net';
 import { dirname } from 'node:path';
@@ -31,7 +33,7 @@ import { claudeActionBinding, type ClaudeAdmission } from './permission.js';
 
 export interface ClaudeBootstrap {
   id?: string;
-  boundary?: { checkpoint: string; target: import('@rawdesk/contracts/driver').VendorRoundRef; sessionId: string; generation: number };
+  boundary?: { original?: ResumeComparisonInput; resumeEvidenceVersion?: number; checkpoint: string; target: import('@rawdesk/contracts/driver').VendorRoundRef; sessionId: string; generation: number };
   positions?: import('@rawdesk/contracts/driver').StreamPosition[];
   resume?: { vendorSessionId: string; generation: number };
   recovery?: {
@@ -163,12 +165,14 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
   let pipe: Awaited<ReturnType<typeof openAttachedPipe>> | undefined;
   let released = false;
   let transferring = false;
+  let resumeLaunch = initial.recovery?.launch?.resume;
   const proxy: TreeProcessPort = {
     tree: open.tree, header,
     async write(frame) { await verified; await pipe!.write(frame); },
     async acknowledge(frame) { await verified; await pipe!.acknowledge(frame); },
     launch({ command, args, cwd, env }) {
       const events = new EventEmitter();
+      resumeLaunch = claudeLaunchSemantics(boot.config, boot.workspaceIdentity, cwd, args, session.permissions.hooks);
       launchEnvironment = { ...env, PATH: boot.wrapperPath };
       verified = call<string>('launch', { command, args, cwd, env }).then(async url => {
         pipe = await openAttachedPipe(boot.sockets, open.tree, header);
@@ -207,9 +211,9 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
       const previous = openings.get(boot);
       if (previous) return previous;
       const { executable, configDir, model, authMode } = boot.config;
-      const configurationDigest = createHash('sha256').update(JSON.stringify([executable, configDir, model, authMode,
-        launch.args])).digest('hex');
-      const opening = { session: { tree: open.tree, driverLaunchId, vendorInstanceId }, launch,
+      const configurationDigest = legacyConfigurationDigest([executable, configDir, model, authMode, launch.args]);
+      const opening = { session: { tree: open.tree, driverLaunchId, vendorInstanceId },
+        launch: resumeLaunch ? { ...launch, resume: resumeLaunch } : launch,
         runtime: { execution: open.permit.binding.execution, driverId: 'claude', ...(installed.actualHostBuild && { actualHostBuild: installed.actualHostBuild }), platform: process.platform + '-' + process.arch, authMode, configurationDigest } };
       openings.set(boot, opening);
       return opening;
@@ -325,8 +329,10 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
       void endpoint.releaseAtSafePoint().then(async state => {
         released = true;
         await new Promise<void>((resolve, reject) => listener.close(error => error ? reject(error) : resolve()));
+        const recovery = session.recoveryConfiguration();
+        if (recovery.launch && resumeLaunch) recovery.launch = { ...recovery.launch, resume: resumeLaunch };
         send({ method: 'safePointReleased', id: message.id, result: { generation: state.host!.generation, session: endpoint.address,
-          vendorConnectionGeneration: state.vendorConnectionGeneration, vendorSessionId: state.vendorSessionId, ...session.recoveryConfiguration() } });
+          vendorConnectionGeneration: state.vendorConnectionGeneration, vendorSessionId: state.vendorSessionId, ...recovery } });
       }).catch(error => { transferring = false; send({ method: 'safePointReleased', id: message.id, error: String(error) }); });
       return;
     }
@@ -495,7 +501,7 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
     await new Promise<void>(done => send({ method, params: { reason, openFailed } }, () => done()));
     close(1);
   }
-  let prepared: { session: import('@rawdesk/contracts/driver').HostSession; runtime: import('@rawdesk/contracts/driver').RuntimeIdentity;
+  let prepared: { resumeEvidence?: ResumeEvidence; session: import('@rawdesk/contracts/driver').HostSession; runtime: import('@rawdesk/contracts/driver').RuntimeIdentity;
     vendorSessionId: string; generation: number; sourceRef: string; positions: NonNullable<ClaudeBootstrap['positions']> } | undefined;
   if (initial.method === 'adoptLive') {
     if (!initial.recovery) { close(1); throw Error('Missing original tree evidence'); }
@@ -513,9 +519,13 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
         throw Error('Claude did not identify the initialized native session and version');
       const opening = openings.get(boot);
       if (!opening) throw Error('Missing SDK launch evidence');
-      prepared = { session: opening.session, vendorSessionId: state.vendorSessionId, generation: state.vendorConnectionGeneration,
+      const resumeEvidence = boundary.resumeEvidenceVersion === resumeEvidenceReportVersion
+        ? claudeResumeEvidence(opening, undefined, native.sourceRef) : undefined;
+      prepared = { ...(resumeEvidence && { resumeEvidence }), session: opening.session, vendorSessionId: state.vendorSessionId, generation: state.vendorConnectionGeneration,
         runtime: { ...opening.runtime, actualDriverVersion: opening.launch.sdkVersion, actualExecutableVersion: native.cliVersion,
           accountRef: initial.config.accountRef, accountConfigVersion: initial.config.accountConfigVersion }, positions, sourceRef: native.sourceRef };
+      if (boundary.original && (!prepared.resumeEvidence || compareResumeEvidence(boundary.original, prepared) !== 'compatible'))
+        throw Error('Original Claude execution or authorization changed');
       await checkpoint.update(next => { next.previousCut = positions; });
       send({ id: initial.id, method: 'preparedResume', result: prepared });
     } catch (error) {
