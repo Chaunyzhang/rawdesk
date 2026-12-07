@@ -11,7 +11,7 @@
           "description": "Update organization fields or restore an earlier version.",
           "properties": {
             "method": {"const": "organization.update"},
-            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "target": {"$ref": "base.json#/definitions/WorldAddress"},
             "params": {"$ref": "#/definitions/UpdateOrganizationParams"}
           },
           "x-kind": "command",
@@ -24,7 +24,7 @@
           "description": "Archive an organization object and retain its history.",
           "properties": {
             "method": {"const": "organization.archive"},
-            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "target": {"$ref": "base.json#/definitions/WorldAddress"},
             "params": {"$ref": "#/definitions/SubjectParams"}
           },
           "x-kind": "command",
@@ -37,7 +37,7 @@
           "description": "Revise desired settings or restore their earlier version.",
           "properties": {
             "method": {"const": "organization.reviseSettings"},
-            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "target": {"$ref": "base.json#/definitions/WorldAddress"},
             "params": {"$ref": "#/definitions/ReviseSettingsParams"}
           },
           "x-kind": "command",
@@ -50,7 +50,7 @@
           "description": "Install a local Skill package.",
           "properties": {
             "method": {"const": "extensions.installSkill"},
-            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "target": {"$ref": "base.json#/definitions/WorldAddress"},
             "params": {"$ref": "#/definitions/InstallSkillParams"}
           },
           "x-kind": "command",
@@ -62,7 +62,7 @@
           "description": "Install a new exact version of a Skill package.",
           "properties": {
             "method": {"const": "extensions.updateSkill"},
-            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "target": {"$ref": "base.json#/definitions/WorldAddress"},
             "params": {"$ref": "#/definitions/UpdateSkillParams"}
           },
           "x-kind": "command",
@@ -74,7 +74,7 @@
           "description": "Export the selected version to a local destination.",
           "properties": {
             "method": {"const": "extensions.shareSkill"},
-            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "target": {"$ref": "base.json#/definitions/WorldAddress"},
             "params": {"$ref": "#/definitions/ShareSkillParams"}
           },
           "x-kind": "command",
@@ -86,7 +86,7 @@
           "description": "List the revisions of an organization object.",
           "properties": {
             "method": {"const": "revisions.list"},
-            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "target": {"$ref": "base.json#/definitions/WorldAddress"},
             "params": {"$ref": "#/definitions/ListRevisionsParams"}
           },
           "x-kind": "query",
@@ -98,7 +98,7 @@
           "description": "Read an organization object at the requested revision.",
           "properties": {
             "method": {"const": "revisions.read"},
-            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "target": {"$ref": "base.json#/definitions/WorldAddress"},
             "params": {"$ref": "#/definitions/ReadRevisionParams"}
           },
           "x-kind": "query",
@@ -107,10 +107,10 @@
           "x-result": {"$ref": "#/definitions/OrganizationRevision"}
         },
         {
-          "description": "Read the copied image bytes for a registered company role avatar.",
+          "description": "Read the copied image bytes for a registered world role avatar.",
           "properties": {
             "method": {"const": "organization.readAvatar"},
-            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "target": {"$ref": "base.json#/definitions/WorldAddress"},
             "params": {"$ref": "#/definitions/ReadRoleAvatarParams"}
           },
           "x-kind": "query",
@@ -123,17 +123,17 @@
   ],
   "definitions": {
     "OrganizationSubject": {
-      "description": "Stable object inside the addressed company.",
+      "description": "Stable object inside the addressed world.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "kind": {"type": "string", "enum": ["company", "node", "role"]},
+        "kind": {"type": "string", "enum": ["world", "node", "role"]},
         "id": {"type": "string", "minLength": 1}
       },
       "required": ["kind", "id"]
     },
     "CreateMemberParams": {
-      "description": "Create at version zero. The receiver checks the scope against the addressed company.",
+      "description": "Create at version zero. The receiver checks the scope against the addressed world.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -277,7 +277,7 @@
       "dependencies": {"settings": ["settingsVersion"], "settingsVersion": ["settings"]}
     },
     "OrganizationStructure": {
-      "description": "The current objects of the company next to the Stage-1 role list and preferred workspace.",
+      "description": "The current objects of the world next to the Stage-1 role list and preferred workspace.",
       "type": "object",
       "additionalProperties": false,
       "properties": {"objects": {"type": "array", "items": {"$ref": "#/definitions/OrganizationObject"}}},
@@ -310,7 +310,7 @@
       "oneOf": [{"required": ["bytesBase64"]}, {"required": ["clear"]}]
     },
     "RoleAvatarRef": {
-      "description": "Immutable reference interpreted within the addressed company.",
+      "description": "Immutable reference interpreted within the addressed world.",
       "type": "object",
       "additionalProperties": false,
       "properties": {

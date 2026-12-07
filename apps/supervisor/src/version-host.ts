@@ -1,4 +1,4 @@
-import { sameCompany } from '@rawdesk/contracts/devices';
+import { sameWorld } from '@rawdesk/contracts/devices';
 import { hostSystemEnvironment, vendorDescendants } from './host-platform.js';
 import { localIpcPath } from '@rawdesk/device-transport/local';
 import { realpath, stat } from 'node:fs/promises';
@@ -6,7 +6,7 @@ import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { isDeepStrictEqual as equal, promisify } from 'node:util';
-import type { CompanyAddress, EngineEndpointRegistration, InstanceAddress } from '@rawdesk/contracts/base';
+import type { WorldAddress, EngineEndpointRegistration, InstanceAddress } from '@rawdesk/contracts/base';
 import type { HostSession, RoundOpenedV2, VendorRoundRef } from '@rawdesk/contracts/driver';
 import type { BuildRef } from '@rawdesk/contracts/update';
 import { bootId, readProcessSnapshot, sameProcess } from '@rawdesk/process-platform/process-identity';
@@ -57,9 +57,9 @@ export function hostRequest<T>(peer: HostPeer, method: string, reply: string, fi
 // Released measurements are part of the verified payload. Absence of an exact
 // tested combination leaves the feature unknown, including on older builds.
 export async function readChildStopMeasurement(root: string, hosts: ReadonlyMap<string, Host>, verify: Ports['verify'],
-  directory: string, company: CompanyAddress, session: HostSession, runtime: RoundOpenedV2['runtime']) {
+  directory: string, world: WorldAddress, session: HostSession, runtime: RoundOpenedV2['runtime']) {
   const host = hosts.get(session.tree.launchId);
-  if (!host?.verified || host.closing || !equal(host.tree, session.tree) || !sameCompany(host.seat.role, company)) return;
+  if (!host?.verified || host.closing || !equal(host.tree, session.tree) || !sameWorld(host.seat.role, world)) return;
   directory = host.versionRoot ?? directory;
   const opened = currentOpening(await readRecord<Checkpoint>(join(root, 'trees', host.tree.launchId, 'driver.json')));
   if (!opened || !equal(opened.session, session) || !equal(opened.runtime, runtime)) return;
@@ -116,10 +116,10 @@ export function versionHost(root: string, local: InstanceAddress, sockets: strin
     }
   }
   const origin = (id: string) => readRecord<Origin>(path(id, 'session-origin.json'));
-  async function offers(company: CompanyAddress, directory: string, roles: readonly string[]) {
+  async function offers(world: WorldAddress, directory: string, roles: readonly string[]) {
     const result = [];
     for (const host of hosts.values()) {
-      if (!roles.includes(host.seat.role.roleId) || host.seat.role.companyId !== company.companyId || !host.verified || host.closing) continue;
+      if (!roles.includes(host.seat.role.roleId) || host.seat.role.worldId !== world.worldId || !host.verified || host.closing) continue;
       const id = host.tree.launchId, saved = await origin(id);
       if (!saved) continue;
       const checkpoint = await readRecord<Checkpoint>(path(id, 'driver.json'));
@@ -138,13 +138,13 @@ export function versionHost(root: string, local: InstanceAddress, sockets: strin
     }
     return result;
   }
-  async function control(directory: string, company: CompanyAddress, enginePid: number, registration: EngineEndpointRegistration, request: {
+  async function control(directory: string, world: WorldAddress, enginePid: number, registration: EngineEndpointRegistration, request: {
     systemPrompt?: string; environment?: Record<string, string>; method: 'probe' | 'observe' | 'release' | 'restore'; original: Running; target: VendorRoundRef; version?: Version;
     release?: Parameters<ReturnType<typeof sessionVersions>['release']>[0];
     restore?: Parameters<ReturnType<typeof sessionVersions>['restore']>[0];
   }) {
     const { original, target } = request, id = original.session.tree.launchId;
-    if (!equal(target.round.role, { ...company, roleId: target.round.role.roleId }) || !equal(original.runtime.execution, local)) throw Error('Wrong version holder');
+    if (!equal(target.round.role, { ...world, roleId: target.round.role.roleId }) || !equal(original.runtime.execution, local)) throw Error('Wrong version holder');
     const saved = await origin(id);
     if (!saved || !equal(saved.open.permit.binding.round.role, target.round.role) || !equal(saved.version, original.version)) throw Error('Missing original launch');
     const { pool } = await allocate.capacityFor(directory);
@@ -222,6 +222,6 @@ export function versionHost(root: string, local: InstanceAddress, sockets: strin
     await verify(saved.version.build);
     return { directory: join(root, versionDirectory(saved.version.build)), executable: saved.version.executable.path, legacySettings: saved.legacySettings };
   }
-  return { register, replacement, offers, control, childStopMeasurement: (directory: string, company: CompanyAddress, session: HostSession, runtime: RoundOpenedV2['runtime']) =>
-    readChildStopMeasurement(root, hosts, verify, directory, company, session, runtime).catch(() => undefined) };
+  return { register, replacement, offers, control, childStopMeasurement: (directory: string, world: WorldAddress, session: HostSession, runtime: RoundOpenedV2['runtime']) =>
+    readChildStopMeasurement(root, hosts, verify, directory, world, session, runtime).catch(() => undefined) };
 }

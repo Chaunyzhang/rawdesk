@@ -38,10 +38,10 @@ export type ActivityDetailKind = "speech" | "toolCall" | "command" | "toolResult
 export type SpeechSource = "action" | "reply" | "message";
 
 /**
- * The business and company share this monetary reservation. An applicable accountMoney
- * ledger shares the same reservation. A company-only round has no business ledger. The
- * reservation records the estimate made at admission. Its optional token vector, priced
- * model and version identify the original quote. Subscription windows reserve basis points.
+ * The business and world share this monetary reservation. An applicable accountMoney ledger
+ * shares the same reservation. A world-only round has no business ledger. The reservation
+ * records the estimate made at admission. Its optional token vector, priced model and
+ * version identify the original quote. Subscription windows reserve basis points.
  */
 export type BudgetReservation<View extends "legacy" | "wire" = "legacy"> = {
     basis:           UsageBasis;
@@ -87,15 +87,14 @@ export type RoundPermit<View extends "legacy" | "wire" = "legacy"> = {
  * The writer fixes these facts for this attempt. An empty window list means the optional
  * account brake does not apply.
  *
- * Existing business records may omit scope and companyId together. An explicit scope always
- * identifies its company.
+ * Existing business records may omit scope and worldId together. An explicit scope always
+ * identifies its world.
  */
 export type RoundBinding<View extends "legacy" | "wire" = "legacy"> = {
     accountConfigVersion: string;
     accountRef:           string;
     accountWindowIds:     string[];
     businessId?:          string;
-    companyId?:           string;
     driverVersion:        string;
     execution:            InstanceAddress;
     grantVersion:         number;
@@ -105,6 +104,7 @@ export type RoundBinding<View extends "legacy" | "wire" = "legacy"> = {
     ruleVersion:          number;
     scope?:               ScopeKind;
     settingsVersion:      string;
+    worldId?:             string;
 } & (View extends "legacy" ? { businessId: string; scope?: "business" } : {})
 
 export type InstanceAddress = {
@@ -113,7 +113,7 @@ export type InstanceAddress = {
 }
 
 /**
- * Original RawDesk round attempt. The role address names the holding company. The execution
+ * Original RawDesk round attempt. The role address names the holding world. The execution
  * endpoint is bound independently.
  */
 export type RoundRef = {
@@ -125,13 +125,13 @@ export type RoundRef = {
 }
 
 export type RoleAddress = {
-    companyId:  string;
     deviceId:   string;
     instanceId: string;
     roleId:     string;
+    worldId:    string;
 }
 
-export type ScopeKind = "company" | "business";
+export type ScopeKind = "world" | "business";
 
 export type BudgetReservationState = "reserved" | "settled" | "released";
 
@@ -159,7 +159,7 @@ export type PermitUse = {
 
 /**
  * One posting per consumption, ledger and source. A correction is a signed delta. All
- * applicable token-priced ledgers (business, company and accountMoney) share the original
+ * applicable token-priced ledgers (business, world and accountMoney) share the original
  * consumption ID.
  */
 export type BudgetPosting = {
@@ -203,8 +203,8 @@ export type WindowReading = {
 /**
  * previousNetMicros is the sum of all signed posting amounts for this consumption ID in
  * this ledger. The signed price correction equals recalculatedMicros minus
- * previousNetMicros. Each price version applies once to each applicable business, company
- * or accountMoney ledger. Account credits track official balance changes and subscription
+ * previousNetMicros. Each price version applies once to each applicable business, world or
+ * accountMoney ledger. Account credits track official balance changes and subscription
  * windows track basis points.
  */
 export type Repricing = {
@@ -213,8 +213,8 @@ export type Repricing = {
 }
 
 /**
- * scopeId is the business, company or verified account reference. All money uses millionths
- * of the company currency. Account credits use millionths of the official balance unit
+ * scopeId is the business, world or verified account reference. All money uses millionths
+ * of the world currency. Account credits use millionths of the official balance unit
  * (CREDIT for pure credits). Only subscription windows have a windowId and use basis points.
  */
 export type LedgerScope = {
@@ -224,7 +224,7 @@ export type LedgerScope = {
     windowId?: string;
 }
 
-export type LedgerScopeKind = "business" | "company" | "accountWindow" | "accountMoney" | "accountCredits";
+export type LedgerScopeKind = "business" | "world" | "accountWindow" | "accountMoney" | "accountCredits";
 
 export type BudgetLimit = {
     /**
@@ -246,31 +246,31 @@ export type OriginalSource<View extends "legacy" | "wire" = "legacy"> = {
     businessId?:     string;
     causeId:         string;
     commandId:       string;
-    companyId?:      string;
     holder:          InstanceAddress;
     originalRef:     string;
     round:           RoundRef;
     scope?:          ScopeKind;
     settingsVersion: string;
     sourceId:        string;
+    worldId?:        string;
 } & (View extends "legacy" ? { scope?: "business" } : {})
 
 /**
- * Existing business records may omit scope and companyId together. An explicit scope always
- * identifies its company.
+ * Existing business records may omit scope and worldId together. An explicit scope always
+ * identifies its world.
  */
 export type ReadBudgetParams<View extends "legacy" | "wire" = "legacy"> = {
     accountRef?: string;
     businessId?: string;
-    companyId?:  string;
     scope?:      ScopeKind;
+    worldId?:    string;
 } & (View extends "legacy" ? { businessId: string; scope?: "business" } : {})
 
 export type BudgetSnapshot<View extends "legacy" | "wire" = "legacy"> = {
     accountWindows: LedgerBalance[];
     business?:      LedgerBalance;
     commitSequence: number;
-    company:        LedgerBalance;
+    world:          LedgerBalance;
 } & (View extends "legacy" ? { business: LedgerBalance } : {})
 
 /**
@@ -376,7 +376,7 @@ export type VendorRoundRef = {
 }
 
 /**
- * Original RawDesk round attempt. The role address names the holding company. The execution
+ * Original RawDesk round attempt. The role address names the holding world. The execution
  * endpoint is bound independently.
  */
 export type RoundClass = {
@@ -429,8 +429,8 @@ export type TreeClass = {
 export type HandoffState = "active" | "released" | "pendingRecovery" | "blocked";
 
 /**
- * Stable across reconnects. The role identifies the owning company, execution identifies
- * the running instance, and tree and round identify this occurrence.
+ * Stable across reconnects. The role identifies the owning world, execution identifies the
+ * running instance, and tree and round identify this occurrence.
  */
 export type RemoteRoundRef = {
     execution: InstanceAddress;

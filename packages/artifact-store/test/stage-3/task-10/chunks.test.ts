@@ -14,7 +14,7 @@ const sha256 = (content: Uint8Array) => createHash('sha256').update(content).dig
 const manifest: ChunkManifest = {
   uploadId: 'upload-1',
   asset: {
-    scope: { scope: 'business', companyId: 'company-a', businessId: 'studio' },
+    scope: { scope: 'business', worldId: 'world-a', businessId: 'studio' },
     version: { holder: { deviceId: 'device-a', instanceId: 'test-a' }, artifactId: 'report',
       version: 3, digest: sha256(bytes) },
   },

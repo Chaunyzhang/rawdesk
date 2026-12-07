@@ -8,7 +8,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import type { BroadcastChannel } from 'node:worker_threads';
 import type { AuthenticatedRoundLink } from '@rawdesk/command-runtime/round-ports';
-import type { CompanyAddress, RoleAddress } from '@rawdesk/contracts/base';
+import type { WorldAddress, RoleAddress } from '@rawdesk/contracts/base';
 import { openRoundDigest, type OpenRound, type OpenRoundV2 } from '@rawdesk/contracts/harness';
 import type { CommandCapabilities, ControlResponse, DriverCheckpoint } from '@rawdesk/contracts/driver';
 import { getValidator as driverValidator } from '@rawdesk/contracts/driver/validate';
@@ -35,7 +35,7 @@ export type RoundMessageContext = ({ state: WriterState } | { writer: WriterStat
   commit: Commit;
   credentials: Record<string, string>;
   cliSecret: string;
-  company: CompanyAddress;
+  world: WorldAddress;
   root: string;
   db: DatabaseSync;
   committed: BroadcastChannel;
@@ -93,14 +93,14 @@ export const roundPermitMessages: Record<string, RoundMessageHandler> = {
       return { id, error: 'Issued intervention lookup failed' };
     }
   },
-  credentials: roundRequest(({ frame, intent, role, link, credentials, commit, company, root, cliSecret }) => {
+  credentials: roundRequest(({ frame, intent, role, link, credentials, commit, world, root, cliSecret }) => {
     const environment: Record<string, string> = Object.create(null);
     const { businessId } = frame.permit.binding;
     if (businessId !== undefined) commit('execution.inject', tx => injectForOpen(tx, {
       peer: link.peer, round: intent.round, businessId, inject(ref, value) { environment[credentials[ref]!] = value; }
     },
-      scope => Object.hasOwn(credentials, scope.credentialRef) ? scopedCredentialValue(company.companyId, scope) : undefined));
-    return { ...environment, RAWDESK_SESSION_TOKEN: cliSecret, RAWDESK_INSTANCE: company.instanceId, RAWDESK_INSTANCE_ROOT: root,
+      scope => Object.hasOwn(credentials, scope.credentialRef) ? scopedCredentialValue(world.worldId, scope) : undefined));
+    return { ...environment, RAWDESK_SESSION_TOKEN: cliSecret, RAWDESK_INSTANCE: world.instanceId, RAWDESK_INSTANCE_ROOT: root,
       RAWDESK_ROLE: JSON.stringify(role), RAWDESK_WORKSPACE: JSON.stringify(intent.workspace) };
   }),
   consume: roundRequest(({ frame, commit, budget, intent, credentials, db, schedule }, permit) => {

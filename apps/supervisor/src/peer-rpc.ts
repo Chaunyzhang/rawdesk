@@ -5,9 +5,9 @@ import { createConnection, type Socket } from 'node:net';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { isDeepStrictEqual as equal } from 'node:util';
-import { canonicalJson, type CommandError, type CompanyAddress, type InstanceAddress, type WireCommandEnvelope } from '@rawdesk/contracts/base';
+import { canonicalJson, type CommandError, type WorldAddress, type InstanceAddress, type WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { getValidator as baseValidator } from '@rawdesk/contracts/base/validate';
-import { sameCompany, sameInstance, type PeerIdentity } from '@rawdesk/contracts/devices';
+import { sameWorld, sameInstance, type PeerIdentity } from '@rawdesk/contracts/devices';
 import { checkRemoteRpcReply, type AuthenticatedExecutionLink, type RemoteRoundRef, type RemoteSessionRPC,
   type RemoteSessionRPCLookup } from '@rawdesk/contracts/devices/execution';
 import { operations as domains } from '@rawdesk/contracts/devices/operations';
@@ -48,15 +48,15 @@ const validCommand = baseValidator('#/definitions/CommandEnvelope') as (value: u
 const validError = baseValidator('#/definitions/CommandError') as (value: unknown) => value is CommandError;
 const validMcp = treeValidator('#/definitions/McpRequest') as (value: unknown) => value is MCPRequest;
 const digest = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
-const companyOf = (origin: RemoteRoundRef): CompanyAddress => {
-  const { deviceId, instanceId, companyId } = origin.round.role;
-  return { deviceId, instanceId, companyId };
+const worldOf = (origin: RemoteRoundRef): WorldAddress => {
+  const { deviceId, instanceId, worldId } = origin.round.role;
+  return { deviceId, instanceId, worldId };
 };
 function originOf({ permit, tree }: PeerLaunch): RemoteRoundRef {
   return { round: permit.binding.round, execution: permit.binding.execution, tree };
 }
-function samePeerCompany(peer: PeerIdentity, company: CompanyAddress) {
-  return peer.mode === 'company' && sameCompany({ ...peer.address, companyId: peer.companyId! }, company);
+function samePeerWorld(peer: PeerIdentity, world: WorldAddress) {
+  return peer.mode === 'world' && sameWorld({ ...peer.address, worldId: peer.worldId! }, world);
 }
 function rpcError(code: CommandError['code'], id: string) {
   const { error } = localFailure(code, id);
@@ -68,21 +68,21 @@ function httpError(error: CommandError) {
   const status = error.code === 'HOST_OFFLINE' || error.code === 'EFFECT_UNKNOWN' ? '503 Service Unavailable' : '403 Forbidden';
   return Buffer.from(`HTTP/1.1 ${status}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`).toString('base64');
 }
-function wire(company: CompanyAddress, frame: RemoteSessionRPC | RemoteSessionRPCLookup): WireCommandEnvelope {
-  return { protocolMajor: 1, target: company, method: frame.kind, commandId: frame.originalRequestId, params: { frame } };
+function wire(world: WorldAddress, frame: RemoteSessionRPC | RemoteSessionRPCLookup): WireCommandEnvelope {
+  return { protocolMajor: 1, target: world, method: frame.kind, commandId: frame.originalRequestId, params: { frame } };
 }
-async function currentLink(route: Route, live: Live, company: CompanyAddress, execution: InstanceAddress, signal: AbortSignal) {
-  if (!samePeerCompany(live.peer, company)) throw localFailure('PEER_IDENTITY_MISMATCH');
+async function currentLink(route: Route, live: Live, world: WorldAddress, execution: InstanceAddress, signal: AbortSignal) {
+  if (!samePeerWorld(live.peer, world)) throw localFailure('PEER_IDENTITY_MISMATCH');
   const info = await route.request(live.peer, live.connectionGeneration, 'query', {
-    protocolMajor: 1, commandId: randomUUID(), method: 'execution.rpcLink', target: company, params: {},
+    protocolMajor: 1, commandId: randomUUID(), method: 'execution.rpcLink', target: world, params: {},
   }, signal) as { engineLaunchId?: unknown };
   if (typeof info?.engineLaunchId !== 'string' || !info.engineLaunchId) throw localFailure('PROTOCOL_UNSUPPORTED');
-  return { company, execution, engineLaunchId: info.engineLaunchId, connectionGeneration: live.connectionGeneration,
+  return { world, execution, engineLaunchId: info.engineLaunchId, connectionGeneration: live.connectionGeneration,
     commandVersions: live.commandVersions };
 }
 function requestHeader(link: AuthenticatedExecutionLink) {
   return { protocolMajor: 1 as const, sender: link.execution,
-    receiver: { deviceId: link.company.deviceId, instanceId: link.company.instanceId },
+    receiver: { deviceId: link.world.deviceId, instanceId: link.world.instanceId },
     engineLaunchId: link.engineLaunchId, connectionGeneration: link.connectionGeneration, requestId: randomUUID() };
 }
 async function records<T extends object>(directory: string): Promise<T[]> {
@@ -131,8 +131,8 @@ export function executorSessionRpc(root: string, local: InstanceAddress, version
   }
 
   async function dispatch<T>(identity: ReceiptIdentity, payload: Payload, signal: AbortSignal, decode: (base64: string) => T) {
-    const id = identity.originalRequestId, company = companyOf(identity.origin);
-    const route = pairing(), live = route.live(company);
+    const id = identity.originalRequestId, world = worldOf(identity.origin);
+    const route = pairing(), live = route.live(world);
     if (!live || live.signal.aborted || signal.aborted) throw rpcError('HOST_OFFLINE', id);
     const callSignal = AbortSignal.any([signal, live.signal, lifetime.signal, AbortSignal.timeout(30_000)]);
     const file = pendingFile(identity);
@@ -142,7 +142,7 @@ export function executorSessionRpc(root: string, local: InstanceAddress, version
     let sent = false;
     let claimed = false;
     try {
-      const link = await currentLink(route, live, company, local, callSignal);
+      const link = await currentLink(route, live, world, local, callSignal);
       if (callSignal.aborted) throw rpcError('HOST_OFFLINE', id);
       const saved = await publishRecord(file, identity, true);
       if (!saved.created) {
@@ -152,7 +152,7 @@ export function executorSessionRpc(root: string, local: InstanceAddress, version
       }
       claimed = true;
       const frame: RemoteSessionRPC = { ...identity, ...payload, kind: 'execution.rpc', header: requestHeader(link) };
-      const raw = await route.request(live.peer, live.connectionGeneration, 'command', wire(company, frame), callSignal, () => { sent = true; });
+      const raw = await route.request(live.peer, live.connectionGeneration, 'command', wire(world, frame), callSignal, () => { sent = true; });
       const problem = checkRemoteRpcReply(link, frame, raw);
       if (problem) throw rpcError('EFFECT_UNKNOWN', id);
       const { outcome } = raw as import('@rawdesk/contracts/devices/execution').RemoteSessionRPCReply;
@@ -169,7 +169,7 @@ export function executorSessionRpc(root: string, local: InstanceAddress, version
       }
       if (claimed) await forget(file);
       const error = (reason as { error?: unknown })?.error;
-      if (callSignal.aborted || !route.live(company) || (validError(error) && error.code === 'HOST_OFFLINE'))
+      if (callSignal.aborted || !route.live(world) || (validError(error) && error.code === 'HOST_OFFLINE'))
         throw rpcError('HOST_OFFLINE', id);
       if (validError(error)) throw { error: { ...error, correlationId: id } };
       throw rpcError('EFFECT_UNKNOWN', id);
@@ -182,11 +182,11 @@ export function executorSessionRpc(root: string, local: InstanceAddress, version
   async function handleProxy(request: MCPRequest, session: Session, generation: number, engineLaunchId: string, signal: AbortSignal) {
     const { saved } = session;
     const { origin } = saved;
-    const company = companyOf(origin);
+    const world = worldOf(origin);
     if (!validMcp(request) || !equal(origin.tree, request.tree) ||
         request.commandId !== `${request.tree.launchId}:${request.sequence}` ||
         request.header.requestId !== request.commandId || request.header.protocolMajor !== 1 ||
-        !sameInstance(request.header.sender, local) || !sameInstance(request.header.receiver, company) ||
+        !sameInstance(request.header.sender, local) || !sameInstance(request.header.receiver, world) ||
         request.header.connectionGeneration !== generation || request.header.engineLaunchId !== engineLaunchId)
       throw localFailure('ACCESS_DENIED');
     let response: string;
@@ -292,16 +292,16 @@ export function executorSessionRpc(root: string, local: InstanceAddress, version
     if (signal.aborted) throw localFailure('HOST_OFFLINE');
   }
 
-  async function recover(live: Live, company: CompanyAddress) {
+  async function recover(live: Live, world: WorldAddress) {
     const route = pairing();
     await restored;
     if (live.signal.aborted || lifetime.signal.aborted) return;
     const signal = AbortSignal.any([live.signal, lifetime.signal]);
-    const link = await currentLink(route, live, company, local, signal);
+    const link = await currentLink(route, live, world, local, signal);
     const entries = await readInventory(root);
     const bindings = await records<SavedBinding>(bindingsDir);
     let snapshot: Promise<[string, Awaited<ReturnType<typeof readProcessSnapshot>>]> | undefined;
-    await Promise.allSettled(bindings.filter(saved => sameCompany(companyOf(saved.origin), company)).map(async saved => {
+    await Promise.allSettled(bindings.filter(saved => sameWorld(worldOf(saved.origin), world)).map(async saved => {
       if (live.signal.aborted || lifetime.signal.aborted) return;
       const { origin } = saved;
       const { launchId } = origin.tree;
@@ -323,33 +323,33 @@ export function executorSessionRpc(root: string, local: InstanceAddress, version
       await attach(session, live);
     }));
     const pending = await records<ReceiptIdentity>(pendingDir);
-    const requests = pending.filter(item => sameCompany(companyOf(item.origin), company) &&
+    const requests = pending.filter(item => sameWorld(worldOf(item.origin), world) &&
       (sending.get(pendingFile(item))?.generation ?? 0) < live.connectionGeneration);
     await Promise.allSettled(requests.map(async identity => {
       const file = pendingFile(identity);
       await sending.get(file)?.done;
       if (!equal(await readRecord<ReceiptIdentity>(file), identity)) return;
       const frame: RemoteSessionRPCLookup = { ...identity, kind: 'execution.rpcLookup', header: requestHeader(link) };
-      const raw = await route.request(live.peer, live.connectionGeneration, 'query', wire(company, frame), signal);
+      const raw = await route.request(live.peer, live.connectionGeneration, 'query', wire(world, frame), signal);
       if (!checkRemoteRpcReply(link, frame, raw)) await forget(pendingFile(identity));
     }));
   }
   function start() {
     const route = pairing();
     function online(peer: PeerIdentity, generation: number, connected: boolean) {
-      if (peer.mode !== 'company' || !peer.companyId) return;
-      const company = { ...peer.address, companyId: peer.companyId };
+      if (peer.mode !== 'world' || !peer.worldId) return;
+      const world = { ...peer.address, worldId: peer.worldId };
       if (!connected) {
         for (const session of sessions.values()) if (session.attachment?.generation === generation &&
-          sameCompany(companyOf(session.saved.origin), company)) detach(session);
+          sameWorld(worldOf(session.saved.origin), world)) detach(session);
         return;
       }
-      const key = inventoryKey([company.deviceId, company.instanceId, company.companyId]);
+      const key = inventoryKey([world.deviceId, world.instanceId, world.worldId]);
       if ((observedGeneration.get(key) ?? 0) >= generation) return;
-      const live = route.live(company);
+      const live = route.live(world);
       if (live?.connectionGeneration !== generation) return;
       observedGeneration.set(key, generation);
-      void recover(live, company).catch(() => {});
+      void recover(live, world).catch(() => {});
     }
     unsubscribe = route.onLink(online);
     // The local listener is already installed. Cover a link accepted during startup.
@@ -358,7 +358,7 @@ export function executorSessionRpc(root: string, local: InstanceAddress, version
         if (sameInstance(saved.origin.execution, local) && !sessions.has(saved.origin.tree.launchId)) listenBinding(saved);
       }
       for (const origin of [...bindings.map(saved => saved.origin), ...pending.map(item => item.origin)]) {
-        const live = route.live(companyOf(origin));
+        const live = route.live(worldOf(origin));
         if (live) online(live.peer, live.connectionGeneration, true);
       }
     }).catch(() => {});
@@ -369,9 +369,9 @@ export function executorSessionRpc(root: string, local: InstanceAddress, version
     async bind({ launch, cli, mcp }: { launch: PeerLaunch; cli: string; mcp: string }) {
       const origin = originOf(launch);
       const saved = { origin, cli, mcp };
-      const company = companyOf(origin);
-      const live = pairing().live(company);
-      if (!live || live.signal.aborted || !samePeerCompany(live.peer, company)) throw localFailure('HOST_OFFLINE');
+      const world = worldOf(origin);
+      const live = pairing().live(world);
+      if (!live || live.signal.aborted || !samePeerWorld(live.peer, world)) throw localFailure('HOST_OFFLINE');
       const { entry } = await publishRecord(bindingFile(launch.tree.launchId), saved, true);
       if (!equal(entry, saved)) throw localFailure('WRITE_CONFLICT');
       await attach(sessions.get(launch.tree.launchId) ?? listenBinding(saved), live);
@@ -388,7 +388,7 @@ export function executorSessionRpc(root: string, local: InstanceAddress, version
     async local(request: WireCommandEnvelope, source: InstanceAddress, signal: AbortSignal) {
       const { command, secret } = request?.params ?? {};
       if (!validCommand(request) || request.method !== executorSessionMethod ||
-          request.target.companyId !== undefined || !sameInstance(source, local) || !sameInstance(request.target, local) ||
+          request.target.worldId !== undefined || !sameInstance(source, local) || !sameInstance(request.target, local) ||
           !validCommand(command) || command.commandId !== request.commandId || typeof secret !== 'string' || !secret)
         throw localFailure('INVALID_ARGUMENT', request?.commandId);
       const id = command.commandId;
@@ -404,10 +404,10 @@ export function executorSessionRpc(root: string, local: InstanceAddress, version
         throw rpcError('HOST_OFFLINE', id);
       }
       const { origin } = session.saved;
-      const company = companyOf(origin);
+      const world = worldOf(origin);
       const target = command.target;
       if (!isWorkspaceTool(command.method) &&
-          (!sameInstance(target, company) || (target.companyId !== undefined && target.companyId !== company.companyId)))
+          (!sameInstance(target, world) || (target.worldId !== undefined && target.worldId !== world.worldId)))
         throw localFailure('INSTANCE_MISMATCH', id);
       if (!session.attachment || !sameInstance(origin.execution, local)) throw rpcError('HOST_OFFLINE', id);
       const response = await dispatch({ origin, originalRequestId: id, parameterDigest: digest(canonicalJson(command)) },

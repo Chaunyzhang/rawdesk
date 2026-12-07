@@ -14,9 +14,9 @@ import type { BaselineManifest, SignedBaseline } from '@rawdesk/contracts/update
 import { applyBaselineMutation, baselineManifestFile, prepareBaseline, retentionRef,
   type BaselinePreparation } from '@rawdesk/sqlite-store/backup/snapshot';
 import { verifyBaseline } from '@rawdesk/sqlite-store/backup/verify';
-import { openCompanyDatabase, watermark } from '@rawdesk/sqlite-store/company-db';
-import { companyTransactions } from '@rawdesk/sqlite-store/writer';
-import { caller, company, letter } from '../task-2/letter.js';
+import { openWorldDatabase, watermark } from '@rawdesk/sqlite-store/world-db';
+import { worldTransactions } from '@rawdesk/sqlite-store/writer';
+import { caller, world, letter } from '../task-2/letter.js';
 
 // Use the engine's installed artifact store, as in production wiring.
 const engine = createRequire(new URL('../../../../apps/engine/package.json', import.meta.url));
@@ -28,9 +28,9 @@ const sha256 = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex
 
 it('rejects incomplete baselines and reuses the first verified publication after later writes', async () => {
   const root = await mkdtemp(join(tmpdir(), 'rawdesk-baseline-'));
-  const database = { company, path: join(root, 'live.sqlite') };
-  const db = openCompanyDatabase(database);
-  const writer = companyTransactions(db, company);
+  const database = { world, path: join(root, 'live.sqlite') };
+  const db = openWorldDatabase(database);
+  const writer = worldTransactions(db, world);
   let command = 0;
   function commit<R extends Record<string, unknown>>(run: (tx: WriteTransaction) => R): R {
     const request = letter(++command);
@@ -56,11 +56,11 @@ it('rejects incomplete baselines and reuses the first verified publication after
     const preset = new URL('../../../../presets/default/', import.meta.url);
     const files = new Map<string, Buffer>([
       ['report', Buffer.from('delivery')], ['sealed.zst', zstdCompressSync(Buffer.from('sealed segment bytes'))],
-      ['preset', await readFile(new URL('company.json', preset))], ['ceo', await readFile(new URL('roles/ceo.json', preset))],
+      ['preset', await readFile(new URL('world.json', preset))], ['ceo', await readFile(new URL('roles/ceo.json', preset))],
       ['settings', Buffer.from('managed role configuration v1')], ['account', Buffer.from('managed account options v2')],
     ]);
     for (const [name, bytes] of files) await writeFile(join(source, name), bytes);
-    const holder = { deviceId: company.deviceId, instanceId: company.instanceId };
+    const holder = { deviceId: world.deviceId, instanceId: world.instanceId };
     const report = files.get('report')!;
     put('artifacts.version', JSON.stringify([holder.deviceId, holder.instanceId, 'report', 1]), {
       ref: { holder, artifactId: 'report', version: 1, digest: sha256(report) }, contentRef: 'report',
@@ -74,14 +74,14 @@ it('rejects incomplete baselines and reuses the first verified publication after
     put('artifacts.archivePosition', JSON.stringify(streamKey), {
       position: { stream: 'rawOutput', consumer: 'archive', contiguousThrough: 1, gaps: [] }, pending: [],
     });
-    const role = { ...company, roleId: 'ceo' };
+    const role = { ...world, roleId: 'ceo' };
     put('occupancy.current', 'ceo', { role, execution: holder, sessionId: 'session',
       accountRef: 'profile', accountConfigVersion: '2', settingsVersion: '1' });
-    put('organization.company', company.companyId, { company, presetId: 'default', presetVersion: 1 });
+    put('organization.world', world.worldId, { world, presetId: 'default', presetVersion: 1 });
     put('organization.role', 'ceo', { address: role, key: 'ceo', presetId: 'default', presetVersion: 1 });
 
     const updateId = 'update-27';
-    put('runtime.updateTicket', 'consumed', { updateId, company, consumption: { consumptionId: 'consumed' } });
+    put('runtime.updateTicket', 'consumed', { updateId, world, consumption: { consumptionId: 'consumed' } });
     const directory = join(root, baselinePaths(updateId).directory);
     const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
     const { x, y } = publicKey.export({ format: 'jwk' });
@@ -118,8 +118,8 @@ it('rejects incomplete baselines and reuses the first verified publication after
         if (fault === 'missing') await unlink(join(directory, manifest.references[0]!.ref));
         if (fault === 'omit') return signed({ ...manifest, references: manifest.references.slice(1) });
         if (fault === 'cut') {
-          const copy = new DatabaseSync(join(directory, 'company.sqlite'));
-          try { copy.exec('UPDATE company_state SET commit_sequence=commit_sequence+1'); }
+          const copy = new DatabaseSync(join(directory, 'world.sqlite'));
+          try { copy.exec('UPDATE world_state SET commit_sequence=commit_sequence+1'); }
           finally { copy.close(); }
         }
         return signed(manifest);
@@ -141,15 +141,15 @@ it('rejects incomplete baselines and reuses the first verified publication after
     assert.deepEqual(envelope, first.baseline);
     assert.deepEqual(getRow('runtime.baseline', updateId), envelope);
     const { manifest } = envelope;
-    const copy = new DatabaseSync(join(directory, 'company.sqlite'), { readOnly: true });
+    const copy = new DatabaseSync(join(directory, 'world.sqlite'), { readOnly: true });
     try {
       assert.equal(copy.prepare('PRAGMA journal_mode').get()?.journal_mode, 'delete');
       assert.equal(watermark(copy), manifest.commitSequence);
     } finally { copy.close(); }
-    assert.deepEqual((await readdir(directory)).sort(), [baselineManifestFile, 'company.sqlite', 'files'].sort());
-    await assert.rejects(verifyBaseline(root, company, updateId, signed({ ...manifest,
+    assert.deepEqual((await readdir(directory)).sort(), [baselineManifestFile, 'world.sqlite', 'files'].sort());
+    await assert.rejects(verifyBaseline(root, world, updateId, signed({ ...manifest,
       references: manifest.references.slice(1) })), /differs from the snapshot/);
-    await assert.rejects(verifyBaseline(root, company, updateId, signed({ ...manifest,
+    await assert.rejects(verifyBaseline(root, world, updateId, signed({ ...manifest,
       commitSequence: manifest.commitSequence + 1 })), /differs from the snapshot/);
 
     await rm(source, { recursive: true });

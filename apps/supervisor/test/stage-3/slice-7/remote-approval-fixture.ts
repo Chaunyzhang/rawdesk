@@ -63,26 +63,26 @@ export async function runRemoteApproval(scenario: string) {
   const native = driverId !== 'claude';
   const lostBefore = scenario === 'disconnected' || scenario.endsWith(' disconnect');
   const checkout = fileURLToPath(new URL('../../../../../', import.meta.url));
-  const { companyForPeer } = await import(pathToFileURL(join(checkout, 'apps/engine/test/stage-3/task-17/company.ts')).href);
-  const root = mkdtempSync(join(tmpdir(), 'rd-ap-')), hostRoot = join(root, 'company-device','instances','instance'), execRoot = join(root, 'executor-device','instances','blue');
+  const { worldForPeer } = await import(pathToFileURL(join(checkout, 'apps/engine/test/stage-3/task-17/world.ts')).href);
+  const root = mkdtempSync(join(tmpdir(), 'rd-ap-')), hostRoot = join(root, 'world-device','instances','instance'), execRoot = join(root, 'executor-device','instances','blue');
   const cwd = join(execRoot, 'workspace'), accountRoot = join(execRoot, 'profile'), bin = join(execRoot, 'bin');
   for (const dir of [hostRoot, cwd, accountRoot, bin]) mkdirSync(dir, { recursive: true });
-  const company = { deviceId: 'mac', instanceId: 'instance', companyId: 'studio' };
+  const world = { deviceId: 'mac', instanceId: 'instance', worldId: 'studio' };
   const local = { deviceId: 'mac', instanceId: 'instance' }, execution = { deviceId: 'worker', instanceId: 'blue' };
   const a = identity(), b = identity();
-  const owner: PeerIdentity = { mode: 'company', address: local, companyId: company.companyId, fingerprint: a.fingerprint };
-  const executor: PeerIdentity = { mode: 'executor', address: execution, allowedCompanies: [company], fingerprint: b.fingerprint };
+  const owner: PeerIdentity = { mode: 'world', address: local, worldId: world.worldId, fingerprint: a.fingerprint };
+  const executor: PeerIdentity = { mode: 'executor', address: execution, allowedWorlds: [world], fingerprint: b.fingerprint };
   const endpoint = { instanceRoot: execRoot, instanceId: execution.instanceId }, hostEndpoint = { instanceRoot: hostRoot, instanceId: local.instanceId };
   const sockets = socketDirectory(endpoint), guardian = createServer(peer => peer.end());
   const hostSockets = socketDirectory(hostEndpoint);
   const secretKey = 'RAWDESK_CREDENTIAL_' + createHash('sha256').update(JSON.stringify(['studio','a','worker','blue','sample'])).digest('hex');
   const originalSecret = process.env[secretKey];
   const launches: PeerLaunch[] = [];
-  let left!: Node, right!: Node, fixture: ReturnType<typeof companyForPeer>;
+  let left!: Node, right!: Node, fixture: ReturnType<typeof worldForPeer>;
   const hostRoute = peerRoundRoute(hostEndpoint, hostRoot, () => route(left)), execRoute = peerRoundRoute(endpoint, execRoot, () => route(right));
 
-  const { approvalCompany } = await import(pathToFileURL(join(checkout, 'apps/engine/test/stage-3/task-19/company.ts')).href);
-  let home: ReturnType<typeof approvalCompany>;
+  const { approvalWorld } = await import(pathToFileURL(join(checkout, 'apps/engine/test/stage-3/task-19/world.ts')).href);
+  let home: ReturnType<typeof approvalWorld>;
   const pending = Promise.withResolvers<string>(), ended = Promise.withResolvers<void>(), disconnected = Promise.withResolvers<void>();
   const answer = Promise.withResolvers<void>();
   const watcher = createServer(socket => { events.push('vendor replied'); socket.end(); answer.resolve(); });
@@ -96,7 +96,7 @@ export async function runRemoteApproval(scenario: string) {
     });
   });
   const holder = execRoute.options({ address: execution, mode: 'executor', kind: 'test' });
-  const dispatch = hostRoute.companyDispatch(async (_company, _engine, value: any) => {
+  const dispatch = hostRoute.worldDispatch(async (_world, _engine, value: any) => {
     if (value.method === 'peerDisconnected') {
       if (!home) return {};
       events.push('link closed');
@@ -137,7 +137,7 @@ export async function runRemoteApproval(scenario: string) {
   let failure: unknown;
   const failed = Promise.withResolvers<never>();
   void failed.promise.catch(() => {});
-  hostRoute.rpcWriter({ current: () => 'host-process', async call(_company, _launch, action, packet: any) {
+  hostRoute.rpcWriter({ current: () => 'host-process', async call(_world, _launch, action, packet: any) {
     events.push(packet?.value?.method ?? action);
     if (action !== 'peerManagedTool') throw Error('Unexpected writer call');
     if (packet.value.method === 'record' && scenario === 'lost receipt' && packet.value.result.state === 'confirmed') {
@@ -216,12 +216,12 @@ export async function runRemoteApproval(scenario: string) {
     process.env[secretKey] = 'fixture-allowed';
     await Promise.all([once(watcher.listen(answerPath), 'listening'), once(guardian.listen(localIpcPath(sockets, 's.sock')),'listening'), once(server.listen(localIpcPath(hostSockets,'dispatch-host-process.sock')),'listening')]);
     right = createLanNode(executor, b, trust(owner, holder.remote!));
-    left = createLanNode(owner, a, trust(executor, hostRoute.options({ address: local, mode: 'company', kind: 'test' }).remote!), () => {
+    left = createLanNode(owner, a, trust(executor, hostRoute.options({ address: local, mode: 'world', kind: 'test' }).remote!), () => {
       const [client, server] = duplexPair(); right.acceptStream(server); return client;
     });
     await left.connect('wss://127.0.0.1', executor);
-    fixture = companyForPeer(hostRoot, executor, 2, {
-      connect: (company: object, execution: object, accountRef: string, model: string, account: object) => call('connect', { company, execution, accountRef, model, account }),
+    fixture = worldForPeer(hostRoot, executor, 2, {
+      connect: (world: object, execution: object, accountRef: string, model: string, account: object) => call('connect', { world, execution, accountRef, model, account }),
       async open(link: { connectionGeneration: number }, frame: RemoteOpenRound, context: PeerOpenContext) {
         launches.push(frame.launch);
         return call('open', { link, frame, context });
@@ -229,7 +229,7 @@ export async function runRemoteApproval(scenario: string) {
       lookup: (link: object, original: PeerLaunch) => call('lookup', { link, original }),
     }, driverId);
 
-    home = approvalCompany(hostRoot, false, fixture.liveControls);
+    home = approvalWorld(hostRoot, false, fixture.liveControls);
     expect(await home.rules(driverId === 'codex' ? 'item/commandExecution/requestApproval' : driverId === 'agy' ? 'shell' : scenario === 'bind denied' ? 'Write' : merge ? 'git.merge' : 'git.commit')).toMatchObject({ status: 'applied' });
     await fixture.wake();
     const timeout = AbortSignal.timeout(8000);
@@ -242,8 +242,8 @@ export async function runRemoteApproval(scenario: string) {
     if (!scenario.endsWith(' old host')) expect(home.card(id).approval.state).toBe('pending');
     if (scenario === 'approved') {
       await expect(right.request(owner, 'command', { protocolMajor: 1, commandId: 'bad-shape', method: 'execution.managedTool',
-        target: company, params: { method: 'managedTool', launch, params: { method: 'admit' } } })).rejects.toMatchObject({ error: { code: 'INVALID_ARGUMENT' } });
-      await expect(call('approval', { company, execution, query: { check: {} } })).rejects.toMatchObject({ error: { code: 'INVALID_ARGUMENT' } });
+        target: world, params: { method: 'managedTool', launch, params: { method: 'admit' } } })).rejects.toMatchObject({ error: { code: 'INVALID_ARGUMENT' } });
+      await expect(call('approval', { world, execution, query: { check: {} } })).rejects.toMatchObject({ error: { code: 'INVALID_ARGUMENT' } });
       expect(await home.publicCard(id, pathToFileURL(join(checkout, 'apps/engine/target/src/main.js'))))
         .toMatchObject({ approval: { state: 'pending' }, action: { binding: { execution } } });
     }
@@ -254,7 +254,7 @@ export async function runRemoteApproval(scenario: string) {
         .toMatchObject({ approval: { state: 'pending' }, reason: expect.stringContaining('GitHub') });
       rmSync(join(cwd, 'gh-offline'));
     }
-    const notify = () => call('approval', { company, execution, query: { actionId: id, changed: true } });
+    const notify = () => call('approval', { world, execution, query: { actionId: id, changed: true } });
     if (scenario === 'expired') { expire = true; await notify(); }
     else if (lostBefore) {
       const signedBeforeLoss = home.decision(id);
@@ -331,7 +331,7 @@ export async function runRemoteApproval(scenario: string) {
     expect(count).toBe(applied ? 1 : 0);
     expect(failure).toBeUndefined();
     const inventory = await readInventory(execRoot);
-    await call('release', { company, execution, seat: { ...launch.permit.binding.round, execution, trees: [launch.tree] } });
+    await call('release', { world, execution, seat: { ...launch.permit.binding.round, execution, trees: [launch.tree] } });
     await expectExited(inventory);
   } finally {
     memory.available = 1024 ** 3;
@@ -339,7 +339,7 @@ export async function runRemoteApproval(scenario: string) {
     if (left && !left.live(execution)) await left.connect('wss://127.0.0.1', executor).catch(() => {});
     const remainingTrees = await readInventory(execRoot);
     for (const launch of launches) {
-      await call('release', { company, execution, seat: { ...launch.permit.binding.round, execution, trees: [launch.tree] } }).catch(() => {});
+      await call('release', { world, execution, seat: { ...launch.permit.binding.round, execution, trees: [launch.tree] } }).catch(() => {});
     }
 
     if (oldPath === undefined) delete process.env.PATH; else process.env.PATH = oldPath;

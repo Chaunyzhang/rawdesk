@@ -38,7 +38,7 @@ function originalSend(tx: TransactionReader, link: AuthenticatedRoundLink, tree:
       !equal(attempt.binding.execution, link.peer) || !equal(tree, intent.tree)) return;
   const permit = tx.readRow({ domain: 'budget.reservation', id: intent.intentId })?.value.permit as D.RoundPermit<'wire'> | undefined;
   if (!permit || !tx.readRow({ domain: 'budget.permitUse', id: permit.permitId })) return;
-  return { permit, scope: readExecutionScope(tx.company.companyId, attempt.binding) };
+  return { permit, scope: readExecutionScope(tx.world.worldId, attempt.binding) };
 }
 
 function sameVendorHost(a: D.HostSession, b: D.HostSession) {
@@ -84,12 +84,12 @@ const permissionResource = (child: Subagent, requestId: string) => ({
 });
 const requestResolved = (outcome: unknown) => outcome === 'acknowledged' || outcome === 'rejected' || outcome === 'cancelled';
 
-// Registers under the Task-11 report dispatcher on the company writer. A late
+// Registers under the Task-11 report dispatcher on the world writer. A late
 // fact can use the original child mapping even if the carrier addresses B.
 export function ingestSubagentReport(db: DatabaseSync, tx: WriteTransaction, budget: ReturnType<typeof createBudgetPort>,
   link: AuthenticatedRoundLink, tree: D.TreeRef, report: D.SubagentReport, occurredAtMs = Date.now(), directChild = false): D.ReportACK {
   if (!validSubagent(report) || checkInboundHeader(link, report.header) || !equal(tree, report.session.tree) ||
-      tx.company.deviceId !== link.local.deviceId || tx.company.instanceId !== link.local.instanceId)
+      tx.world.deviceId !== link.local.deviceId || tx.world.instanceId !== link.local.instanceId)
     throw new InvalidDriverReport('Invalid child report');
   const { header, ...fact } = report;
   const ref = { domain: 'execution.subagentReceipt', id: JSON.stringify([report.target.round.attemptId, header.requestId]) };
@@ -296,7 +296,7 @@ export function takeSubagentStop(tx: WriteTransaction, request: HarnessRequest<'
   if (!context || !sameChild || !sameResourceRound(child.target, opened.target) || !witnessedProviderSession(tx, id, opened.session) ||
       !equal(readOpened(opened, evidence).verifiedRuntime, runtime) || serving === undefined ||
       !equal(currentProviderSession(tx, serving), session) || !currentRoundLink(tx, serving, link) ||
-      link.local.deviceId !== tx.company.deviceId || link.local.instanceId !== tx.company.instanceId ||
+      link.local.deviceId !== tx.world.deviceId || link.local.instanceId !== tx.world.instanceId ||
       !equal(runtime.execution, link.peer) || runtime.accountRef !== context.permit.binding.accountRef ||
       runtime.accountConfigVersion !== context.permit.binding.accountConfigVersion) return { receipt: stopReceipt(child, stop) };
   const unavailable = { parent: target, subagentId: child.subagentId, state: 'cannotStopIndependently' as const };

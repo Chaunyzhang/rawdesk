@@ -1,7 +1,7 @@
 -- user_version tracks structure. The first engine can still read and write after 004.
 -- A migration raising minimum_engine_version must advance engineVersion in
 -- @rawdesk/command-runtime/update-ports in the same change.
-ALTER TABLE company_state ADD COLUMN minimum_engine_version INTEGER NOT NULL DEFAULT 1
+ALTER TABLE world_state ADD COLUMN minimum_engine_version INTEGER NOT NULL DEFAULT 1
   CHECK (minimum_engine_version >= 1);
 
 -- All constraints below apply only to the update domain. The original event and

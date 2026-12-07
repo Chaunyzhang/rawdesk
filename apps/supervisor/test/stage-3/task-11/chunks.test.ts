@@ -14,15 +14,15 @@ import { startPairing } from '../../../src/pairing.js';
 import { peerArtifactRoutes } from '../../../src/peer-artifacts.js';
 import { installLocalIdentity } from '../../../src/start.js';
 import { identity } from '../task-17/lan-fixture.js';
-import { companyKeys, dial, endpoint } from './link.js';
+import { worldKeys, dial, endpoint } from './link.js';
 
-const A = { deviceId: 'a', instanceId: 'left', companyId: 'a' }, B = { deviceId: 'b', instanceId: 'right', companyId: 'b' };
+const A = { deviceId: 'a', instanceId: 'left', worldId: 'a' }, B = { deviceId: 'b', instanceId: 'right', worldId: 'b' };
 it('fences the chosen chunks link, follows writer handoff and returns correlated receiver errors over TLS', async () => {
   const root = mkdtempSync(join(tmpdir(), 'rd-chunk-link-'));
-  const left = companyKeys(A), right = companyKeys(B);
+  const left = worldKeys(A), right = worldKeys(B);
   const calls: string[] = [];
   const receive = async (writer: WriterIdentity, action: string, { progress }: any) => {
-    if (writer !== b.writers.get(B.companyId) || action !== 'peerArtifact') throw Error('retired writer');
+    if (writer !== b.writers.get(B.worldId) || action !== 'peerArtifact') throw Error('retired writer');
     calls.push(writer.engineLaunchId);
     if (progress) expect(progress.uploadId).toBe('stable');
   };
@@ -32,7 +32,7 @@ it('fences the chosen chunks link, follows writer handoff and returns correlated
     a = await endpoint(root, left, right.peer, async () => {}, { dial: dial(b.node) });
     await a.node.connect('wss://right.invalid', right.peer, 2);
     const bytes = Buffer.from('verified'), digest = createHash('sha256').update(bytes).digest('hex');
-    const asset = { version: { holder: left.peer.address, artifactId: 'asset', version: 1, digest }, scope: { scope: 'company', companyId: A.companyId } };
+    const asset = { version: { holder: left.peer.address, artifactId: 'asset', version: 1, digest }, scope: { scope: 'world', worldId: A.worldId } };
     const transfer = { asset, byteLength: bytes.length, uploadId: 'stable' };
     const chunk = { digest, offset: 0, length: bytes.length }, manifest = { ...transfer, chunks: [chunk] };
     async function send(method: string, payload: unknown, generation = 2, data?: Buffer) {
@@ -47,14 +47,14 @@ it('fences the chosen chunks link, follows writer handoff and returns correlated
     expect(await send('open', manifest, 1)).toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
     expect(calls).toHaveLength(0);
     const handoff = Promise.withResolvers<WriterIdentity>(), selected = Promise.withResolvers<void>();
-    b.transfers.set(B.companyId, handoff);
+    b.transfers.set(B.worldId, handoff);
     vi.spyOn(b.transfers, 'get').mockImplementationOnce(() => { selected.resolve(); return handoff; });
     const opening = send('open', manifest);
     try {
       expect(await Promise.race([selected.promise.then(() => 'waiting'), opening.then(() => 'reply')])).toBe('waiting');
       expect(calls).toHaveLength(0);
-      b.writers.set(B.companyId, { ...b.writer, engineLaunchId: 'replacement', writerEpoch: 2 });
-    } finally { b.transfers.delete(B.companyId); handoff.resolve(b.writers.get(B.companyId)!); }
+      b.writers.set(B.worldId, { ...b.writer, engineLaunchId: 'replacement', writerEpoch: 2 });
+    } finally { b.transfers.delete(B.worldId); handoff.resolve(b.writers.get(B.worldId)!); }
     expect(await opening).toMatchObject({ value: { ready: false, received: [] } });
     expect(calls).toEqual(['replacement', 'replacement']);
     expect(await send('write', { transfer, chunk }, 2, Buffer.from('corrupt!'))).toMatchObject({ error: {
@@ -67,14 +67,14 @@ it('fences the chosen chunks link, follows writer handoff and returns correlated
   } finally { try { await a?.pairing.close(); } finally { await b.pairing.close(); rmSync(root, { recursive: true, force: true }); } }
 }, 4900);
 
-it('negotiates mail with an older company that has no chunk operations', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'rd-old-company-')), left = companyKeys(A), right = companyKeys(B);
+it('negotiates mail with an older world that has no chunk operations', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'rd-old-world-')), left = worldKeys(A), right = worldKeys(B);
   const b = await endpoint(root, right, left.peer, async () => ({ accepted: true }), { old: true });
   let a: typeof b | undefined;
   try {
     a = await endpoint(root, left, right.peer, async () => {}, { dial: dial(b.node) });
     await a.node.connect('wss://old.invalid', right.peer, 2);
-    const link = await a.pairing.companyControl(A, B);
+    const link = await a.pairing.worldControl(A, B);
     expect(link.commandVersions).not.toHaveProperty('artifacts.chunk.open');
     const wire = { protocolMajor: 1, target: B, commandId: 'plain', method: 'devices.receiveMail', params: { payload: {} } };
     await expect(a.pairing.requestOnChunks(right.peer, 2, { ...wire, method: 'artifacts.chunk.open' }, Buffer.alloc(0), new AbortController().signal))
@@ -83,15 +83,15 @@ it('negotiates mail with an older company that has no chunk operations', async (
   } finally { try { await a?.pairing.close(); } finally { await b.pairing.close(); rmSync(root, { recursive: true, force: true }); } }
 }, 4900);
 
-it('an executor neither advertises nor accepts company artifact operations after authenticating a company', async () => {
+it('an executor neither advertises nor accepts world artifact operations after authenticating a world', async () => {
   const root = mkdtempSync(join(tmpdir(), 'rd-chunk-executor-'));
-  const left = companyKeys(A);
+  const left = worldKeys(A);
   let pairing: Awaited<ReturnType<typeof startPairing>> | undefined;
   try {
     const endpoint = { instanceId: 'executor', instanceRoot: join(root, 'instances', 'executor') };
     const address = installLocalIdentity(endpoint, 'executor');
     const keys = identity();
-    const executor: PeerIdentity = { address, mode: 'executor', fingerprint: keys.fingerprint, allowedCompanies: [A] };
+    const executor: PeerIdentity = { address, mode: 'executor', fingerprint: keys.fingerprint, allowedWorlds: [A] };
     const trust = deviceTrustLog(endpoint.instanceRoot, address);
     try {
       const decisionId = randomUUID(), challengeId = randomUUID(), commandId = randomUUID();
@@ -105,8 +105,8 @@ it('an executor neither advertises nor accepts company artifact operations after
     const delivered = vi.spyOn(routes.remote, 'deliver');
     let node!: ReturnType<typeof createLanNode>;
     pairing = await startPairing(endpoint, { address, mode: 'executor', kind: 'test' }, {
-      identity: { open: () => keys }, settings: { host: '127.0.0.1', port: 0, loopback: true, allowedCompanies: [A] },
-      companyRemote: routes.remote, bindListener: async instance => { node = instance; return 0; },
+      identity: { open: () => keys }, settings: { host: '127.0.0.1', port: 0, loopback: true, allowedWorlds: [A] },
+      worldRemote: routes.remote, bindListener: async instance => { node = instance; return 0; },
     });
     const wire = { protocolMajor: 1, target: address, commandId: 'forced-command', method: 'artifacts.chunk.open', params: {} };
     const caps = await pairing.engine({ ...wire, method: 'devices.capabilities' });

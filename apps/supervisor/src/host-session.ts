@@ -88,8 +88,8 @@ export function hostSessions(deps: {
     current.superseded = done.resolve;
     hosts.set(launchId, current);
     const handedOver = () => {
-      const writer = writers.get(role.companyId);
-      return !!current.handoff || transfers.has(role.companyId) || (writer !== undefined && writer.engineLaunchId !== registration.engineLaunchId);
+      const writer = writers.get(role.worldId);
+      return !!current.handoff || transfers.has(role.worldId) || (writer !== undefined && writer.engineLaunchId !== registration.engineLaunchId);
     };
     let reportedLoss = false;
     function reportLoss(reason: string) {
@@ -155,8 +155,8 @@ export function hostSessions(deps: {
       });
     }
     async function currentCall<T>(action: string, value: unknown): Promise<T> {
-      const companyId = role.companyId;
-      const writer = await (transfers.get(companyId)?.promise ?? writers.get(companyId));
+      const worldId = role.worldId;
+      const writer = await (transfers.get(worldId)?.promise ?? writers.get(worldId));
       if (!writer) throw localFailure('HOST_OFFLINE');
       return writerCall(writer, action, value) as Promise<T>;
     }
@@ -167,7 +167,7 @@ export function hostSessions(deps: {
         opening = false;
         if (original) current.vendor?.onRecycle(transferLiveTree(current, original, {
           directory: versionRoot, root: instanceRoot, sockets, local, writerCall, reportLoss,
-          writer: () => writers.get(role.companyId), owns: () => hosts.get(launchId) === current && !current.closing && !stopping(),
+          writer: () => writers.get(role.worldId), owns: () => hosts.get(launchId) === current && !current.closing && !stopping(),
         }));
       }, takeReaders: streams.takeReaders, finish: streams.finish,
     };

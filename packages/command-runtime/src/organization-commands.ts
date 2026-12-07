@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
-import { isCreateCompanyRequest, readExecutionScope } from '@rawdesk/contracts/base';
-import type { CommandError, CompanyAddress, ExecutionScope, FailedReceipt, MessageAuthor, RoleAddress, WorkspaceRef } from '@rawdesk/contracts/base';
+import { isCreateWorldRequest, readExecutionScope } from '@rawdesk/contracts/base';
+import type { CommandError, WorldAddress, ExecutionScope, FailedReceipt, MessageAuthor, RoleAddress, WorkspaceRef } from '@rawdesk/contracts/base';
 import type { HarnessSelection } from '@rawdesk/contracts/harness';
 import { accountBindingRef, readAccountBinding, readRegisteredAccount, selectAccount } from '@rawdesk/occupancy/accounts';
 import type {
@@ -8,7 +8,7 @@ import type {
 } from '@rawdesk/contracts/organization';
 import type { InboxItem } from '@rawdesk/contracts/owner';
 import type { SessionToken } from '@rawdesk/contracts/work';
-import { applyPreset, companyAddressFor, type CompanyPreset, type PresetRole } from '@rawdesk/organization/preset';
+import { applyPreset, worldAddressFor, type WorldPreset, type PresetRole } from '@rawdesk/organization/preset';
 import {
   organizationObject, organizationRef, organizationValue, organizationWorker, validateOrganizationValues, type OrganizationReader,
 } from '@rawdesk/organization/relations';
@@ -34,7 +34,7 @@ function inheritedLegacyRef(role: RoleAddress, scope: ExecutionScope) {
 }
 
 export function readInheritedLegacyAgent(tx: WriteReader, role: RoleAddress, scope: ExecutionScope) {
-  if (!sameCompany(tx.company, role) || role.companyId !== scope.companyId) return;
+  if (!sameWorld(tx.world, role) || role.worldId !== scope.worldId) return;
   return tx.readRow(inheritedLegacyRef(role, scope))?.value.selection as HarnessSelection | undefined;
 }
 
@@ -57,13 +57,13 @@ export function appointCreatedRole(tx: WriteReader, commandId: string, role: Rol
 }
 type PrepareAvatar = (bytesBase64: string) => { ref: RoleAvatarRef; publish(): void };
 
-function sameCompany(left: CompanyAddress, right: CompanyAddress) {
-  return sameInstance(left, right) && left.companyId === right.companyId;
+function sameWorld(left: WorldAddress, right: WorldAddress) {
+  return sameInstance(left, right) && left.worldId === right.worldId;
 }
 
-function canAccess(tx: OrganizationReader, target: CompanyAddress, caller: OrganizationCaller) {
-  if (!sameCompany(target, tx.company)) return false;
-  if (caller.principal === 'owner') return sameInstance(caller.source, tx.company);
+function canAccess(tx: OrganizationReader, target: WorldAddress, caller: OrganizationCaller) {
+  if (!sameWorld(target, tx.world)) return false;
+  if (caller.principal === 'owner') return sameInstance(caller.source, tx.world);
   const session = caller.session;
   return !!session && !session.revoked && session.role.roleId === caller.subjectId && hasRole(tx, session.role);
 }
@@ -102,14 +102,14 @@ const fieldLabels: Record<string, string> = {
 
 function changeSummary(revisions: readonly OrganizationRevision[], prior: OrganizationObject | undefined) {
   const { state, summary } = revisions[0]!;
-  if (!prior && state.subject.kind === 'company') {
+  if (!prior && state.subject.kind === 'world') {
     const roles = revisions.filter(({ state }) => state.subject.kind === 'role');
     const names = roles.flatMap(({ state }) => state.values.displayName ? [state.values.displayName] : []);
     const businesses = revisions.filter(({ state }) => state.subject.kind === 'node').length;
-    return `公司建好了，包含 ${businesses} 个业务和 ${roles.length} 个岗位${names.length ? '（' + names.join('、') + '）' : ''}。`;
+    return `世界建好了，包含 ${businesses} 个业务和 ${roles.length} 个岗位${names.length ? '（' + names.join('、') + '）' : ''}。`;
   }
 
-  const label = { company: '公司', node: '组织单元', role: '岗位' }[state.subject.kind];
+  const label = { world: '世界', node: '组织单元', role: '岗位' }[state.subject.kind];
   const name = state.values.displayName;
   const oldName = prior?.values.displayName;
   const subject = name ? `${label}「${name}」` : label;
@@ -141,25 +141,25 @@ function describeRevision(state: OrganizationObject, author: MessageAuthor, item
 
 function recordChange(tx: WriteReader, request: { commandId: string }, caller: OrganizationCaller,
   states: readonly OrganizationObject[], prior?: OrganizationObject, restoredFrom?: number) {
-  const company = tx.company;
-  const author: MessageAuthor = { ...company, kind: caller.principal, subjectId: caller.subjectId };
+  const world = tx.world;
+  const author: MessageAuthor = { ...world, kind: caller.principal, subjectId: caller.subjectId };
   const itemId = JSON.stringify(['organization.changed', caller.source.deviceId, caller.principal, caller.subjectId,
     caller.sourceGeneration, request.commandId]);
   const revisions = states.map(state => describeRevision(state, author, itemId, changedFields(prior, state), prior, restoredFrom));
   const subject = states[0]!.subject;
-  const organization = tx.readRow(organizationRef({ kind: 'company', id: company.companyId }));
+  const organization = tx.readRow(organizationRef({ kind: 'world', id: world.worldId }));
   const roleIds = organization?.value.roleIds as string[] | undefined;
   const sourceId = caller.session?.role.roleId ?? (subject.kind === 'role' ? subject.id : undefined) ??
     roleIds?.[0] ?? states.find(state => state.subject.kind === 'role')?.subject.id;
   if (!sourceId) return undefined;
-  const sourceRole = { ...company, roleId: sourceId };
+  const sourceRole = { ...world, roleId: sourceId };
   // A pre-Stage-2 row has no revision audit. Record who captured its baseline with
   // this edit, and leave the historical author's identity unclaimed.
   const baseline = prior && !readOrganizationRevision(tx, prior.subject, prior.version)
     ? describeRevision(prior, author, itemId, []) : undefined;
   const ownerChangedIt = caller.principal === 'owner';
   const body = changeSummary(revisions, prior) + (ownerChangedIt ? '无需你处理。' : '请查看这项变更。');
-  // File the notice in the existing owner inbox. Company and role ownership of
+  // File the notice in the existing owner inbox. World and role ownership of
   // the change itself stays on the subject and its revision, independently of inbox routing.
   const businessId = states[0]!.values.executionScope?.businessId ?? organization?.value.businessId;
   if (typeof businessId !== 'string') return undefined;
@@ -169,7 +169,7 @@ function recordChange(tx: WriteReader, request: { commandId: string }, caller: O
     summary: revisions[0]!.summary,
     changes: {
       rows: [...(baseline ? [revisionRow(baseline)] : []), ...revisions.map(revisionRow), ...record(tx, item).rows],
-      events: [{ eventId: itemId, commandId: request.commandId, kind: 'organization.changed', target: company,
+      events: [{ eventId: itemId, commandId: request.commandId, kind: 'organization.changed', target: world,
         data: { revisions: revisions.map(({ summary }) => summary) } }],
     },
   };
@@ -257,26 +257,26 @@ function changeObject(tx: WriteReader, request: Mutation, caller: OrganizationCa
   } };
 }
 
-// Install these handlers with execute() in the company writer. The caller is the
+// Install these handlers with execute() in the world writer. The caller is the
 // authenticated connection or current token, and the preset is loaded before the transaction.
-export function organizationHandlers(preset: CompanyPreset, definitions: readonly PresetRole[], prepareAvatar?: PrepareAvatar,
+export function organizationHandlers(preset: WorldPreset, definitions: readonly PresetRole[], prepareAvatar?: PrepareAvatar,
   creatorSelection: CreatorAgent = (tx, role, scope) => readAccountBinding(tx, role, scope)?.selection ?? readInheritedLegacyAgent(tx, role, scope)) {
   const create: CommandHandler = {
     versionedRow(wire) {
       const request = wire as OrganizationRequest<'organization.create'>;
-      // Instance creation has no existing object. decide() checks the company ID
+      // Instance creation has no existing object. decide() checks the world ID
       // derived from the authenticated caller, which is unavailable in this hook.
-      return isCreateCompanyRequest(request) ? { domain: 'organization.company', id: '' } : organizationRef(request.params);
+      return isCreateWorldRequest(request) ? { domain: 'organization.world', id: '' } : organizationRef(request.params);
     },
     decide(tx, wire, caller: OrganizationCaller) {
       const request = wire as OrganizationRequest<'organization.create'>;
       const error = checkOrganizationCreate(request, caller);
       if (error) return { commandId: wire.commandId, status: 'failed', error };
-      if (isCreateCompanyRequest(request)) {
-        const company = companyAddressFor(request, caller);
-        if (!sameCompany(company, tx.company)) return failure(wire.commandId, 'ACCESS_DENIED', 'target');
-        const ref = organizationRef({ kind: 'company', id: company.companyId });
-        if (tx.readRow(ref)) return failure(wire.commandId, 'WRITE_CONFLICT', 'organization.company');
+      if (isCreateWorldRequest(request)) {
+        const world = worldAddressFor(request, caller);
+        if (!sameWorld(world, tx.world)) return failure(wire.commandId, 'ACCESS_DENIED', 'target');
+        const ref = organizationRef({ kind: 'world', id: world.worldId });
+        if (tx.readRow(ref)) return failure(wire.commandId, 'WRITE_CONFLICT', 'organization.world');
         if (request.params.presetId !== preset.id || request.params.workspace.ownerDeviceId !== caller.source.deviceId) {
           return failure(wire.commandId, 'INVALID_ARGUMENT', 'params');
         }
@@ -290,7 +290,7 @@ export function organizationHandlers(preset: CompanyPreset, definitions: readonl
         }
         const byRef = new Map(applied.changes.rows.map(row => [JSON.stringify(row.ref), row.next]));
         const seeded = { ...tx, readRow: (ref: RowChange['ref']) => byRef.get(JSON.stringify(ref)) ?? tx.readRow(ref) };
-        const subjects: OrganizationSubject[] = [{ kind: 'company', id: company.companyId }, { kind: 'node', id: preset.businessKey },
+        const subjects: OrganizationSubject[] = [{ kind: 'world', id: world.worldId }, { kind: 'node', id: preset.businessKey },
           ...applied.result.roles.map(({ address }) => ({ kind: 'role' as const, id: address.roleId }))];
         const change = recordChange(seeded, request, caller, subjects.map(subject => organizationObject(seeded, subject)!));
         if (!change) return failure(wire.commandId, 'INVALID_ARGUMENT', 'organization.sourceRole');
@@ -300,9 +300,9 @@ export function organizationHandlers(preset: CompanyPreset, definitions: readonl
         } };
       }
       if (!canAccess(tx, request.target, caller)) return failure(wire.commandId, 'ACCESS_DENIED', 'organization.caller');
-      const companyRef = organizationRef({ kind: 'company', id: tx.company.companyId });
-      const company = tx.readRow(companyRef);
-      if (!company) return failure(wire.commandId, 'NOT_FOUND', 'organization.company');
+      const worldRef = organizationRef({ kind: 'world', id: tx.world.worldId });
+      const world = tx.readRow(worldRef);
+      if (!world) return failure(wire.commandId, 'NOT_FOUND', 'organization.world');
       const { kind, id, displayName, executionScope, responsibility } = request.params;
       const subject = { kind, id };
       const ref = organizationRef(subject);
@@ -316,18 +316,18 @@ export function organizationHandlers(preset: CompanyPreset, definitions: readonl
       const rows: RowChange[] = [{ ref, expectedVersion: 0, next: { version: 1, value: organizationValue(tx, state) } }];
       if (kind === 'role') {
         const requested = request.params.selection;
-        const inherited = caller.session && creatorSelection(tx, caller.session.role, readExecutionScope(tx.company.companyId, caller.session));
+        const inherited = caller.session && creatorSelection(tx, caller.session.role, readExecutionScope(tx.world.worldId, caller.session));
         const selection = requested ?? inherited;
         if (selection) {
           const previous = inherited?.accountRef === selection.accountRef ? inherited : undefined;
-          const appointment = appointCreatedRole(tx, wire.commandId, { ...tx.company, roleId: id },
-            readExecutionScope(tx.company.companyId, executionScope), selection, 0, previous);
+          const appointment = appointCreatedRole(tx, wire.commandId, { ...tx.world, roleId: id },
+            readExecutionScope(tx.world.worldId, executionScope), selection, 0, previous);
           if ('error' in appointment) return appointment;
           rows.push(...appointment.rows);
         }
         // This is the legacy roster projection. The authoritative new object has its own version.
-        rows.push({ ref: companyRef, expectedVersion: company.version, next: { version: company.version,
-          value: { ...company.value, roleIds: [...company.value.roleIds as string[], id] } } });
+        rows.push({ ref: worldRef, expectedVersion: world.version, next: { version: world.version,
+          value: { ...world.value, roleIds: [...world.value.roleIds as string[], id] } } });
       }
       return { status: 'applied', result: { kind, id, version: state.version },
         changes: { rows: [...rows, ...change.changes.rows], events: change.changes.events } };
@@ -361,7 +361,7 @@ export const organizationReadPort: OrganizationReadPort = {
     return state && { version: state.version, value: state.values.relations ?? [] };
   },
   office(tx, version) {
-    const subject = { kind: 'company' as const, id: tx.company.companyId };
+    const subject = { kind: 'world' as const, id: tx.world.worldId };
     const row = tx.readRow(organizationRef(subject));
     if (!row) return;
     if (!row.value.organization && (version === undefined || version === row.version)) {
@@ -374,12 +374,12 @@ export const organizationReadPort: OrganizationReadPort = {
     return state?.values.office && { version: state.version, value: state.values.office };
   },
   roots(tx, scope, version) {
-    if (scope.companyId !== tx.company.companyId || scope.scope !== 'business' || !scope.businessId) return;
+    if (scope.worldId !== tx.world.worldId || scope.scope !== 'business' || !scope.businessId) return;
     const state = atVersion(tx, { kind: 'node', id: scope.businessId }, version);
     return state?.values.roots && { version: state.version, value: state.values.roots };
   },
   settings(tx, role, scope, _relationId, version) {
-    if (!sameCompany(tx.company, role) || scope.companyId !== tx.company.companyId) return;
+    if (!sameWorld(tx.world, role) || scope.worldId !== tx.world.worldId) return;
     const state = atVersion(tx, { kind: 'role', id: role.roleId }, version);
     return state?.settings && { version: state.settingsVersion!, value: state.settings };
   },

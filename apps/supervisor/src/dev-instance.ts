@@ -508,12 +508,12 @@ export function openDevInstance(instanceId: string, home = homedir()) {
       execFileSync(installer, ['first-install', instanceId, root, repository, commit, 'simulated', ...(source ? [resolve(source)] : [])],
         { env: childEnvironment(process.env, home, instanceId), stdio: 'inherit' });
     },
-    async requestCandidate(companyId: string, reference: string) {
-      if (!companyId || !reference) throw localFailure('INVALID_ARGUMENT');
+    async requestCandidate(worldId: string, reference: string) {
+      if (!worldId || !reference) throw localFailure('INVALID_ARGUMENT');
       const path = join(root, devCandidateFile);
       const temp = path + '.' + randomUUID();
       try {
-        await writeFile(temp, JSON.stringify({ instanceId, companyId, reference }), { flag: 'wx', mode: 0o600, flush: true });
+        await writeFile(temp, JSON.stringify({ instanceId, worldId, reference }), { flag: 'wx', mode: 0o600, flush: true });
         if (process.platform === 'win32') await replaceFile(temp, path);
         else await rename(temp, path);
       } finally { await rm(temp, { force: true }); }
@@ -541,7 +541,7 @@ export function openDevInstance(instanceId: string, home = homedir()) {
         else await rename(temp, file);
       } finally { await rm(temp, { force: true }); }
     },
-    database: (companyId: string) => liveDatabase(instanceRoot, { ...instance, companyId }),
+    database: (worldId: string) => liveDatabase(instanceRoot, { ...instance, worldId }),
     // Task-36 provisions one control key and one build key per instance.
     ownerKeyTag: (_controlId?: string) => keyLabel + '/control',
     buildKeyTag: keyLabel + '/build',
@@ -584,7 +584,7 @@ export function requestedDevCandidate(root: string, instanceId: string) {
   try {
     const choice = JSON.parse(readFileSync(join(root, devCandidateFile), 'utf8'));
     if (choice.instanceId !== instanceId) throw localFailure('INSTANCE_MISMATCH');
-    return choice as { companyId: string; reference: string };
+    return choice as { worldId: string; reference: string };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     throw error;

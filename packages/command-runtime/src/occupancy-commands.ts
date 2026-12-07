@@ -43,7 +43,7 @@ export function placementFailure(commandId: string, code: ErrorCode, location: s
       code === 'INVALID_ARGUMENT' ? 'correctInput' : 'none' } };
 }
 
-// Install on the company writer. A token registration from an already-issued
+// Install on the world writer. A token registration from an already-issued
 // callback can arrive after revocation, but it cannot make the outgoing seat writable.
 export const checkPlacementWrite: typeof checkSessionWrite = (tx, command, caller) => {
   checkSessionWrite(tx, command, caller);
@@ -97,9 +97,9 @@ export function occupancyHandlers(services: OccupancyCommandPorts) {
     let input: FirstInput | undefined;
     let settingsChanges: DomainChanges = {};
     if (method !== 'occupancy.close') {
-      const oldScope = occupied ? readExecutionScope(role.companyId, occupied) : workScope(tx, {}, role);
-      const scope = accountIntent ? readExecutionScope(role.companyId, accountIntent.scope) : oldScope;
-      const qualifiedRemote = 'instanceId' in params && !sameInstance(params, tx.company);
+      const oldScope = occupied ? readExecutionScope(role.worldId, occupied) : workScope(tx, {}, role);
+      const scope = accountIntent ? readExecutionScope(role.worldId, accountIntent.scope) : oldScope;
+      const qualifiedRemote = 'instanceId' in params && !sameInstance(params, tx.world);
       const explicit = qualifiedRemote || ('instanceId' in params && params.selection);
       const previousDriver = occupied && readRegisteredAccount(tx, occupied.accountRef)?.account.registration.driverId;
       const previous = explicit ? readAccountBinding(tx, role, oldScope)?.selection ??

@@ -48,19 +48,19 @@ export type TokenRates = {
  * includeAccountLimits requests the money and credits balances and rule versions. Other
  * requests retain the original snapshot shape.
  *
- * Existing business records may omit scope and companyId together. An explicit scope always
- * identifies its company.
+ * Existing business records may omit scope and worldId together. An explicit scope always
+ * identifies its world.
  */
 export type ReadAccountingParams<View extends "legacy" | "wire" = "legacy"> = {
     accountRef?:           string;
     businessId?:           string;
-    companyId?:            string;
     consumptionId?:        string;
     includeAccountLimits?: boolean;
     scope?:                ScopeKind;
+    worldId?:              string;
 } & (View extends "legacy" ? { scope?: "business" } : {})
 
-export type ScopeKind = "company" | "business";
+export type ScopeKind = "world" | "business";
 
 export type SaveAccountingLimitParams = {
     desktop?: DesktopBudgetAuth;
@@ -92,8 +92,8 @@ export type BudgetLimitValue = BudgetLimitValueEnum | number | null;
 export type BudgetLimitValueEnum = "unlimited";
 
 /**
- * scopeId is the business, company or verified account reference. All money uses millionths
- * of the company currency. Account credits use millionths of the official balance unit
+ * scopeId is the business, world or verified account reference. All money uses millionths
+ * of the world currency. Account credits use millionths of the official balance unit
  * (CREDIT for pure credits). Only subscription windows have a windowId and use basis points.
  */
 export type LedgerScope = {
@@ -103,7 +103,7 @@ export type LedgerScope = {
     windowId?: string;
 }
 
-export type LedgerScopeKind = "business" | "company" | "accountWindow" | "accountMoney" | "accountCredits";
+export type LedgerScopeKind = "business" | "world" | "accountWindow" | "accountMoney" | "accountCredits";
 
 /**
  * Base64 signature of the complete challenge serialized as UTF-8 JSON with the same
@@ -121,17 +121,11 @@ export type SignedProof = {
  */
 export type OwnerChallenge = {
     challengeId: string;
-    company:     CompanyAddress;
     controlId:   string;
     expiresAtMs: number;
     kind?:       ChallengeKind;
     request:     ChallengeRequest;
-}
-
-export type CompanyAddress = {
-    companyId:  string;
-    deviceId:   string;
-    instanceId: string;
+    world:       WorldAddress;
 }
 
 export type ChallengeKind = "settings";
@@ -168,6 +162,12 @@ export type ChallengeRequest = {
     targetVersion: number;
 }
 
+export type WorldAddress = {
+    deviceId:   string;
+    instanceId: string;
+    worldId:    string;
+}
+
 export type SetAccountingLimitParams = {
     limit: BudgetLimit;
     proof: SignedProof;
@@ -193,8 +193,8 @@ export type AccountingSnapshot = {
     accountWindows:  LedgerBalance[];
     business?:       LedgerBalance;
     commitSequence:  number;
-    company:         LedgerBalance;
     consumption?:    ConsumptionDetail;
+    world:           LedgerBalance;
 }
 
 /**
@@ -273,7 +273,7 @@ export type TokenUsage = {
 
 /**
  * One posting per consumption, ledger and source. A correction is a signed delta. All
- * applicable token-priced ledgers (business, company and accountMoney) share the original
+ * applicable token-priced ledgers (business, world and accountMoney) share the original
  * consumption ID.
  */
 export type BudgetPosting = {
@@ -317,8 +317,8 @@ export type WindowReading = {
 /**
  * previousNetMicros is the sum of all signed posting amounts for this consumption ID in
  * this ledger. The signed price correction equals recalculatedMicros minus
- * previousNetMicros. Each price version applies once to each applicable business, company
- * or accountMoney ledger. Account credits track official balance changes and subscription
+ * previousNetMicros. Each price version applies once to each applicable business, world or
+ * accountMoney ledger. Account credits track official balance changes and subscription
  * windows track basis points.
  */
 export type Repricing = {

@@ -87,7 +87,7 @@ it('checks a registered encoder against the live request and keeps committed rep
     const session = { tree, driverLaunchId: 'host', vendorInstanceId: seat.vendorInstanceId };
     const authority = new Map<string, LiveExecution>();
     const v2: OpenRoundV2 = { ...open, kind: 'driver.openRoundV2', parameterDigest: '', inputs: [
-      { kind: 'occurrence', occurrenceId: 'tick', scope: { scope: 'business', companyId: 'studio', businessId: 'A' }, reason: 'scheduled' },
+      { kind: 'occurrence', occurrenceId: 'tick', scope: { scope: 'business', worldId: 'studio', businessId: 'A' }, reason: 'scheduled' },
     ] };
     v2.parameterDigest = openRoundDigest(v2);
     let outputs: SessionObservation[] = [];

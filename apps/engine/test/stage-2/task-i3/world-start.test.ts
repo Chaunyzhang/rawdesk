@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { engineAt, socketDirectory } from '@rawdesk/device-transport/local';
 import { expect, test } from 'vitest';
 
-test('creates a company in a cold writer and reads it from a cold reader', async () => {
+test('creates a world in a cold writer and reads it from a cold reader', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'rd-i3-'));
   const instance = { deviceId: 'fixture-device', instanceId: 'fixture' };
   const endpoint = { instanceId: instance.instanceId, instanceRoot: join(directory, instance.instanceId) };
@@ -44,8 +44,8 @@ test('creates a company in a cold writer and reads it from a cold reader', async
     const read = performance.now();
 
     expect(receipt.status).toBe('applied');
-    expect(roster.companies).toHaveLength(1);
-    expect(roster.companies[0]).toMatchObject({ company: receipt.result!.company, roles: expect.arrayContaining([
+    expect(roster.worlds).toHaveLength(1);
+    expect(roster.worlds[0]).toMatchObject({ world: receipt.result!.world, roles: expect.arrayContaining([
       expect.objectContaining({ address: expect.objectContaining({ roleId: 'ceo' }) }),
     ]) });
     console.info(`organization.create ${(written - start).toFixed(1)} ms, first organization.read ${(read - written).toFixed(1)} ms`);

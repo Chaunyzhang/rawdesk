@@ -5,16 +5,16 @@ import type { ConversationList } from '@rawdesk/contracts/collaboration';
 import { operations } from '@rawdesk/contracts/collaboration/operations';
 import { getValidator } from '@rawdesk/contracts/collaboration/validate';
 import { readBlindReply } from '@rawdesk/sqlite-store/group-read';
-import { companyProof } from './company.js';
+import { worldProof } from './world.js';
 
 it('reads the current group and message times with the caller’s blind visibility', async () => {
-  const f = companyProof();
+  const f = worldProof();
   const leader = f.caller('leader');
   const ceo = f.caller('ceo');
   const pm = f.caller('pm');
   const worker = f.caller('worker');
   expect(f.write(f.request('organization.create', { kind: 'role', id: 'observer', displayName: '旁听岗位',
-    executionScope: { scope: 'company', companyId: f.company.companyId } }, 0)).status).toBe('applied');
+    executionScope: { scope: 'world', worldId: f.world.worldId } }, 0)).status).toBe('applied');
   const observer = f.caller('observer');
   const members = ['leader', 'ceo', 'pm', 'worker'].map(f.author);
   let now = 100;
@@ -43,7 +43,7 @@ it('reads the current group and message times with the caller’s blind visibili
   expect((await f.tools.call(list, observer.session) as ConversationList).items.map(item => item.conversationId)).toEqual(['ordinary']);
   const read = f.request('conversation.members', { conversationId: 'blind' });
   await expect(f.tools.call(read, observer.session)).rejects.toMatchObject({ error: { code: 'NOT_FOUND' } });
-  await expect(f.tools.call({ ...list, target: { ...f.company, companyId: 'other' } }, leader.session))
+  await expect(f.tools.call({ ...list, target: { ...f.world, worldId: 'other' } }, leader.session))
     .rejects.toMatchObject({ error: { code: 'ACCESS_DENIED' } });
   const untrustedOwner = { ...f.owner, source: { ...f.owner.source, deviceId: 'other-device' } };
   for (const request of [list, read]) {
@@ -70,7 +70,7 @@ it('reads the current group and message times with the caller’s blind visibili
 });
 
 it('paginates visible groups by ID and reports unknown times for old records', async () => {
-  const f = companyProof();
+  const f = worldProof();
   const pm = f.caller('pm');
   const ids = Array.from({ length: 51 }, (_, n) => 'group-' + String(n).padStart(2, '0'));
   const rows = ids.map(id => ({ ref: { domain: 'conversations.membership', id }, expectedVersion: 0, next: {

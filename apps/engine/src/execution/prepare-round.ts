@@ -5,7 +5,7 @@ import { openRoundDigest } from '@rawdesk/contracts/harness';
 import { freezePeerGrants } from './peer-grants.js';
 import type { PeerOpenContext } from './peer-placement.js';
 import { type AccountBudgetState } from '@rawdesk/budget/reserve';
-import { watermark } from '@rawdesk/sqlite-store/company-db';
+import { watermark } from '@rawdesk/sqlite-store/world-db';
 import type { LedgerScope } from '@rawdesk/contracts/round';
 import { checkInboundHeader } from '@rawdesk/command-runtime/round-ports';
 import { roundDeliveryRef, returnUnsentDelivery } from '@rawdesk/conversations/delivery';
@@ -25,7 +25,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { workScope } from '@rawdesk/command-runtime/assignment-commands';
 import { canonicalOwnerJSON } from '@rawdesk/command-runtime/owner-authorize';
-import type { CompanyAddress, RoleAddress } from '@rawdesk/contracts/base';
+import type { WorldAddress, RoleAddress } from '@rawdesk/contracts/base';
 import type { OpenRound } from '@rawdesk/contracts/driver';
 import type { RoundAttempt } from '@rawdesk/contracts/round';
 import { handoffInputRef } from '@rawdesk/occupancy/attempt';
@@ -56,7 +56,7 @@ const accountSnapshot = (binding: Pick<LaunchConfig, 'accountRef' | 'accountConf
   ({ domain: 'backups.configuration', id: JSON.stringify(['account', binding.accountRef, binding.accountConfigVersion, null]) });
 
 export function prepareRound(deps: {
-  options: Start; company: CompanyAddress; db: DatabaseSync; commit: Commit;
+  options: Start; world: WorldAddress; db: DatabaseSync; commit: Commit;
   recheck?(request: WakeRequest, budget: ReturnType<typeof budgetFor>): void;
   idle: Map<string, IdleRound>; prepareWake: typeof prepareMailWake;
 }, role: RoleAddress, unsent?: MailIntent, occurrence?: Omit<NonNullable<WakeRequest['occurrence']>, 'boundary'>) {
@@ -206,8 +206,8 @@ export function prepareRound(deps: {
 const validRejection = driverValidator('#/definitions/OpenRoundRejected');
 
 type PeerWake = {
-  company: CompanyAddress; db: DatabaseSync; commit: Commit; peer?: PeerExecutionPort;
-  probes?: Pick<ReturnType<typeof import('./account-probes.js').companyAccountProbes>, 'recover' | 'pending'>;
+  world: WorldAddress; db: DatabaseSync; commit: Commit; peer?: PeerExecutionPort;
+  probes?: Pick<ReturnType<typeof import('./account-probes.js').worldAccountProbes>, 'recover' | 'pending'>;
   options: Pick<Start, 'buildId'>; committed?: { postMessage(watermark: number): void }; schedule?(): void;
   state: { active: boolean; closing: boolean; relinquished: boolean }; prepareWake: typeof prepareMailWake;
 };
@@ -217,7 +217,7 @@ const receiptRef = (id: string) => ({ domain: 'execution.peerReceipt', id });
 const activeWriter = (deps: PeerWake) => deps.state.active && !deps.state.closing && !deps.state.relinquished;
 
 function moneyLedgers(tx: TransactionReader, businessId: string | undefined, accountRef: string, apiKey: boolean) {
-  const scopes: LedgerScope[] = [{ kind: 'company', scopeId: tx.company.companyId }];
+  const scopes: LedgerScope[] = [{ kind: 'world', scopeId: tx.world.worldId }];
   if (businessId) scopes.push({ kind: 'business', scopeId: businessId });
   if (apiKey) scopes.push({ kind: 'accountMoney', scopeId: accountRef });
   let currency = 'USD';
@@ -309,7 +309,7 @@ function prepareRemote(deps: PeerWake, tx: WriteTransaction, role: RoleAddress, 
         sourceRef: profile.accountRef, reason: '执行机轮前用量预估' } } });
   if (!intent) return;
   freezePeerGrants(tx, round, requested);
-  const local = { deviceId: tx.company.deviceId, instanceId: tx.company.instanceId };
+  const local = { deviceId: tx.world.deviceId, instanceId: tx.world.instanceId };
   const header = { sender: local, receiver: link.execution, protocolMajor: 1, requestId: intent.intentId,
     connectionGeneration: link.connectionGeneration, engineLaunchId: link.engineLaunchId };
   const open = takeOpen(tx, round.attemptId, { local, peer: link.execution, ...header },
@@ -360,7 +360,7 @@ async function remoteReceipt(deps: PeerWake, link: PeerRoute | PeerLink, origina
       const report = outcome.rejection;
       if (reservation.state !== 'reserved' || !validRejection(report) || report.attemptId !== id || report.permitId !== original.permit.permitId ||
           report.header.requestId !== original.header.requestId ||
-          checkInboundHeader({ local: deps.company, peer: link.execution, engineLaunchId: link.engineLaunchId,
+          checkInboundHeader({ local: deps.world, peer: link.execution, engineLaunchId: link.engineLaunchId,
             connectionGeneration: link.connectionGeneration }, report.header) ||
           attempt.inputState === 'vendorAccepted' || attempt.inputState === 'consumed' ||
           tx.readRow({ domain: 'budget.permitUse', id: original.permit.permitId })) {
@@ -381,8 +381,8 @@ async function remoteReceipt(deps: PeerWake, link: PeerRoute | PeerLink, origina
     }
     resolveInvalidReport(tx, id, outcome.state === 'accepted' ? '执行机已确认收到原启动号。' : '执行机已确认拒绝原启动，预留已释放。');
     if (outcome.state === 'accepted' && !tx.readRow({ domain: 'budget.permitUse', id: original.permit.permitId })) {
-      const { company, execution, engineLaunchId, connectionGeneration, subject, trustVersion, accountRef } = link;
-      const bound = { company, execution, engineLaunchId, connectionGeneration, subject, trustVersion, accountRef };
+      const { world, execution, engineLaunchId, connectionGeneration, subject, trustVersion, accountRef } = link;
+      const bound = { world, execution, engineLaunchId, connectionGeneration, subject, trustVersion, accountRef };
       if (!isDeepStrictEqual(tx.readRow(admission)?.value.link, bound))
         put(tx, admission, { requestId: original.header.requestId, link: bound });
       return 'retry' as const;
@@ -399,13 +399,13 @@ async function remoteReceipt(deps: PeerWake, link: PeerRoute | PeerLink, origina
 export async function drivePeerRound(deps: PeerWake, role: RoleAddress, unsent?: MailIntent, occurrence?: OccurrenceRequest) {
   const row = deps.db.prepare("SELECT value_json FROM current_rows WHERE domain='occupancy.current' AND id=?").get(role.roleId);
   const seat = row && JSON.parse(String(row.value_json)) as Occupant;
-  if (!seat?.execution || sameInstance(seat.execution, deps.company))
-    return unsent && !sameInstance(unsent.execution, deps.company) ? 'handled' : 'local';
+  if (!seat?.execution || sameInstance(seat.execution, deps.world))
+    return unsent && !sameInstance(unsent.execution, deps.world) ? 'handled' : 'local';
   if (!seat.sessionId || !activeWriter(deps) || !deps.peer) return 'handled';
 
   // Inspect durable work without generating a writer commit on each scheduler sweep.
   const query = deps.db.prepare('SELECT version, value_json FROM current_rows WHERE domain=? AND id=?');
-  const tx: TransactionReader = { company: deps.company, commitSequence: watermark(deps.db), findReceipt: () => undefined,
+  const tx: TransactionReader = { world: deps.world, commitSequence: watermark(deps.db), findReceipt: () => undefined,
     readRow(ref) {
       const row = query.get(ref.domain, ref.id);
       return row && { version: Number(row.version), value: JSON.parse(String(row.value_json)) };
@@ -450,7 +450,7 @@ export async function drivePeerRound(deps: PeerWake, role: RoleAddress, unsent?:
   const queued = original && tx.readRow({ domain: 'execution.peerAdmission', id: original.permit.binding.round.attemptId })?.value.link as PeerRoute | undefined;
   if (original && queued && authenticated(tx, seat.execution, queued))
     return await remoteReceipt(deps, queued, original) ?? 'handled';
-  const link = await deps.peer.connect(deps.company, seat.execution, seat.accountRef, seat.model,
+  const link = await deps.peer.connect(deps.world, seat.execution, seat.accountRef, seat.model,
       original ? undefined : readRegisteredAccount(tx, seat.accountRef)?.account).catch(() => undefined);
   if (!activeWriter(deps)) return 'handled';
   if (!link && !original) return 'retry';
@@ -476,7 +476,7 @@ export async function drivePeerRound(deps: PeerWake, role: RoleAddress, unsent?:
 export async function reconcileRetiredLaunch(deps: PeerWake, launch: Launch) {
   const { execution, accountRef, model } = launch.permit.binding;
   if (!activeWriter(deps) || deps.commit('execution.originalTrust', tx => placementTrustError(tx, execution))) return;
-  const link = await deps.peer?.connect(deps.company, execution, accountRef, model).catch(() => undefined);
+  const link = await deps.peer?.connect(deps.world, execution, accountRef, model).catch(() => undefined);
   if (!activeWriter(deps)) return;
   if (!link) return 'retry' as const;
   if (link.accountRef !== accountRef) return;

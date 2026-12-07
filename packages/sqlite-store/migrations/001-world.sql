@@ -1,14 +1,14 @@
-CREATE TABLE company_state (
+CREATE TABLE world_state (
   singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
   device_id TEXT NOT NULL,
   instance_id TEXT NOT NULL,
-  company_id TEXT NOT NULL,
+  world_id TEXT NOT NULL,
   commit_sequence INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 
 -- The request and authenticated holder are kept with the original receipt.
 CREATE TABLE command_receipts (
-  company_id TEXT NOT NULL,
+  world_id TEXT NOT NULL,
   source_device_id TEXT NOT NULL,
   principal TEXT NOT NULL,
   subject_id TEXT NOT NULL,
@@ -19,7 +19,7 @@ CREATE TABLE command_receipts (
   caller_json TEXT NOT NULL,
   receipt_json TEXT NOT NULL,
   commit_sequence INTEGER NOT NULL UNIQUE,
-  PRIMARY KEY (company_id, source_device_id, principal, subject_id, source_generation, command_id)
+  PRIMARY KEY (world_id, source_device_id, principal, subject_id, source_generation, command_id)
 ) STRICT;
 
 -- Domains own the content and version of each row, including mailboxes and pending wakeups.

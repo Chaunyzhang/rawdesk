@@ -13,7 +13,7 @@ vi.mock('../../../src/peer-host.js', () => ({ officialPeerHost: () => ({ resume:
 it('cancels the previous writer and closes the final stream when the route shuts down', async () => {
   const { frame: { launch }, link } = originalRound();
   const control = new AbortController(), channel = new AbortController();
-  const peer = { mode: 'company' as const, address: launch.header.sender, companyId: link.company.companyId, fingerprint: 'a'.repeat(64) };
+  const peer = { mode: 'world' as const, address: launch.header.sender, worldId: link.world.worldId, fingerprint: 'a'.repeat(64) };
   const subject = { peer, connectionGeneration: link.connectionGeneration };
   const request = vi.fn(async () => ({ request: { header: { ...launch.header, engineLaunchId: engine } }, active: true }));
   const root = mkdtempSync(join(tmpdir(), 'rd-streams20-'));

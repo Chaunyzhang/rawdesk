@@ -4,20 +4,20 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { expect, it } from 'vitest';
-import type { CompanyAddress, ConversationSnapshot, Message, MessageAuthor, Receipt, RoleAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
+import type { WorldAddress, ConversationSnapshot, Message, MessageAuthor, Receipt, RoleAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { peerOutboxKey, peerParamsDigest, type AuthenticatedMailLink, type PeerMailAcknowledgement, type PeerMailEnvelope,
   type PeerMailRecord } from '@rawdesk/contracts/devices';
 import type { ChunkManifest, Delivery, RemoteAssignmentRef } from '@rawdesk/contracts/work';
 import { getValidator } from '@rawdesk/contracts/devices/validate';
-import { sameCompany } from '@rawdesk/conversations/members';
+import { sameWorld } from '@rawdesk/conversations/members';
 import type { PeerMailServices } from '../../../src/assignment-commands.js';
 import type { AuthenticatedCaller, TransactionPort, WriteTransaction } from '../../../src/ports.js';
 
 const engine = createRequire(new URL('../../../../../apps/engine/package.json', import.meta.url));
-const { openCompanyDatabase } = engine('@rawdesk/sqlite-store/company-db') as {
-  openCompanyDatabase(options: { path: string; company: CompanyAddress; testSkipFullfsync: true }): DatabaseSync;
+const { openWorldDatabase } = engine('@rawdesk/sqlite-store/world-db') as {
+  openWorldDatabase(options: { path: string; world: WorldAddress; testSkipFullfsync: true }): DatabaseSync;
 };
-const { companyTransactions } = engine('@rawdesk/sqlite-store/writer') as { companyTransactions(db: DatabaseSync, company: CompanyAddress): TransactionPort };
+const { worldTransactions } = engine('@rawdesk/sqlite-store/writer') as { worldTransactions(db: DatabaseSync, world: WorldAddress): TransactionPort };
 const { readGroupMailbox, mailWakesRole } = engine('@rawdesk/sqlite-store/group-read') as {
   readGroupMailbox(db: DatabaseSync, viewer: { author: MessageAuthor }, query: { role: RoleAddress; afterSequence: number }): ConversationSnapshot<'wire'>;
   mailWakesRole(db: DatabaseSync, role: RoleAddress, mail: Message<'wire'>): boolean;
@@ -25,11 +25,11 @@ const { readGroupMailbox, mailWakesRole } = engine('@rawdesk/sqlite-store/group-
 const { execute } = engine('@rawdesk/command-runtime/execute') as typeof import('../../../src/execute.js');
 const { assignmentHandlers, peerSendHandler } = engine('@rawdesk/command-runtime/assignment-commands') as typeof import('../../../src/assignment-commands.js');
 type Commit = <T>(method: string, run: (tx: WriteTransaction) => T) => T;
-const { companyCommit } = engine('./target/src/runtime/writer-commands.js') as {
-  companyCommit(writer: TransactionPort, company: CompanyAddress, caller: AuthenticatedCaller): Commit;
+const { worldCommit } = engine('./target/src/runtime/writer-commands.js') as {
+  worldCommit(writer: TransactionPort, world: WorldAddress, caller: AuthenticatedCaller): Commit;
 };
-const { companyPeerMail } = engine('./target/src/execution/peer-receive.js') as {
-  companyPeerMail(db: DatabaseSync, company: CompanyAddress, writer: TransactionPort, commit: Commit): {
+const { worldPeerMail } = engine('./target/src/execution/peer-receive.js') as {
+  worldPeerMail(db: DatabaseSync, world: WorldAddress, writer: TransactionPort, commit: Commit): {
     index: PeerMailServices['index'];
     prepare(link: AuthenticatedMailLink, id: string): PeerMailEnvelope<'wire'> | undefined;
     cancel(id: string): string;
@@ -39,8 +39,8 @@ const { companyPeerMail } = engine('./target/src/execution/peer-receive.js') as 
   };
 };
 
-const A = { deviceId: 'mac-a', instanceId: 'instance-a', companyId: 'company-a' };
-const B = { deviceId: 'mac-b', instanceId: 'instance-b', companyId: 'company-b' };
+const A = { deviceId: 'mac-a', instanceId: 'instance-a', worldId: 'world-a' };
+const B = { deviceId: 'mac-b', instanceId: 'instance-b', worldId: 'world-b' };
 const a = { ...A, roleId: 'editor' }, b = { ...B, roleId: 'editor' };
 const observer = { ...B, roleId: 'reader' };
 const ab = { source: A, target: B, sourceGeneration: 4, connectionGeneration: 1 };
@@ -48,7 +48,7 @@ const ba = { source: B, target: A, sourceGeneration: 2, connectionGeneration: 1 
 // SHA-256 of the three bytes "abc", also the digest of this single-chunk version.
 const digest = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad';
 const manifest: ChunkManifest = { uploadId: 'upload', byteLength: 3, chunks: [{ offset: 0, length: 3, digest }], asset: {
-  scope: { scope: 'company', companyId: A.companyId },
+  scope: { scope: 'world', worldId: A.worldId },
   version: { artifactId: 'brief', version: 1, holder: { deviceId: A.deviceId, instanceId: A.instanceId },
     digest } } };
 
@@ -62,37 +62,37 @@ type Actor = Pick<AuthenticatedCaller, 'principal' | 'subjectId'>;
 const boss: Actor = { principal: 'owner', subjectId: 'boss' };
 
 function open(root: string, link: AuthenticatedMailLink, options: FixtureOptions = {}) {
-  const company = link.source;
-  const path = join(root, company.instanceId);
+  const world = link.source;
+  const path = join(root, world.instanceId);
   mkdirSync(path, { recursive: true });
-  const db = openCompanyDatabase({ path: join(path, 'company.sqlite'), company, testSkipFullfsync: true });
-  const writer = companyTransactions(db, company);
-  const office = { ownerDeviceId: company.deviceId, rootId: 'office', relativePath: '.' };
+  const db = openWorldDatabase({ path: join(path, 'world.sqlite'), world, testSkipFullfsync: true });
+  const writer = worldTransactions(db, world);
+  const office = { ownerDeviceId: world.deviceId, rootId: 'office', relativePath: '.' };
   const workspace = options.workspaceDeviceId ? { ...office, ownerDeviceId: options.workspaceDeviceId, rootId: 'execution' } : office;
-  const actor: AuthenticatedCaller = { source: { deviceId: company.deviceId, instanceId: company.instanceId },
+  const actor: AuthenticatedCaller = { source: { deviceId: world.deviceId, instanceId: world.instanceId },
     principal: 'role', subjectId: 'editor', sourceGeneration: 1 };
-  const commit = companyCommit(writer, company, actor);
-  const mailbox = companyPeerMail(db, company, writer, commit);
+  const commit = worldCommit(writer, world, actor);
+  const mailbox = worldPeerMail(db, world, writer, commit);
   const peerMail: PeerMailServices = { index: mailbox.index,
     route: (tx, destination) => [link, ...options.otherRoutes ?? []].find(route =>
-      sameCompany(tx.company, route.source) && sameCompany(destination, route.target)),
-    manifest: (tx, _caller, asset) => sameCompany(tx.company, A) && asset.version.digest === manifest.asset.version.digest ? manifest : undefined };
+      sameWorld(tx.world, route.source) && sameWorld(destination, route.target)),
+    manifest: (tx, _caller, asset) => sameWorld(tx.world, A) && asset.version.digest === manifest.asset.version.digest ? manifest : undefined };
   const handlers = { ...assignmentHandlers({ peerMail,
     settingsFor: () => { throw Error('unexpected placement'); }, artifacts: { registered: () => undefined },
     sessions: { revoke: () => { throw Error('unexpected revocation'); } } }), 'conversation.send': peerSendHandler(peerMail) };
-  if (!rows(db, 'organization.company').length) {
+  if (!rows(db, 'organization.world').length) {
     const put = (domain: string, id: string, value: Record<string, unknown>) => ({ ref: { domain, id }, expectedVersion: 0, next: { version: 1, value } });
     commit('fixture.organization', tx => tx.apply({ rows: [
-      put('organization.company', company.companyId, { office, businessId: 'work', roleIds: ['editor', 'reader'] }),
+      put('organization.world', world.worldId, { office, businessId: 'work', roleIds: ['editor', 'reader'] }),
       put('organization.business', 'work', { workspace }),
       ...['editor', 'reader'].flatMap(id => [put('organization.role', id, { displayName: id, businessId: 'work', scope: 'business' }),
         put('occupancy.current', id, { occupancyGeneration: 1, sessionId: 'session-' + id })]),
     ] }));
   }
   function call(method: 'assignments.dispatch' | 'assignments.deliver' | 'conversation.send', commandId: string,
-    params: Record<string, unknown>, role: RoleAddress = { ...company, roleId: 'editor' },
+    params: Record<string, unknown>, role: RoleAddress = { ...world, roleId: 'editor' },
     caller: Actor = { principal: 'role', subjectId: role.roleId }) {
-    const command: WireCommandEnvelope = { protocolMajor: 1, method, commandId, params, target: method === 'conversation.send' ? company : role };
+    const command: WireCommandEnvelope = { protocolMajor: 1, method, commandId, params, target: method === 'conversation.send' ? world : role };
     return execute(writer, command, { ...actor, ...caller }, handlers[method]);
   }
   return { db, mailbox, workspace, call };
@@ -202,9 +202,9 @@ it('keeps holes, member copies and wakeups independent for 1/3/3/2 and two sourc
     await expect(receiver.mailbox.receive(ab, { ...three, content: changed, mail: { ...three.mail, paramsDigest: peerParamsDigest(changed) } }))
       .rejects.toMatchObject({ code: 'WRITE_CONFLICT' });
     // A second authenticated origin reuses both command and message IDs, and even the device ID.
-    const other = { ...A, instanceId: 'other-instance', companyId: 'other-company' };
+    const other = { ...A, instanceId: 'other-instance', worldId: 'other-world' };
     const otherLink = { ...ab, source: other };
-    const content = { ...one.content, message: { ...one.content.message, companyId: other.companyId,
+    const content = { ...one.content, message: { ...one.content.message, worldId: other.worldId,
       sender: { ...one.content.message.sender, ...other }, body: '独立来稿' } };
     const independent = { ...one, mail: { ...one.mail, source: other, paramsDigest: peerParamsDigest(content) }, content };
     await expect(receiver.mailbox.receive(ab, independent)).rejects.toMatchObject({ code: 'PEER_IDENTITY_MISMATCH' });
@@ -236,11 +236,11 @@ it('keeps holes, member copies and wakeups independent for 1/3/3/2 and two sourc
   } finally { first?.db.close(); second?.db.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
-type Company = ReturnType<typeof open>;
+type World = ReturnType<typeof open>;
 
-async function withCompanies(run: (first: Company, second: Company) => Promise<void> | void, options?: FixtureOptions) {
+async function withWorlds(run: (first: World, second: World) => Promise<void> | void, options?: FixtureOptions) {
   const root = mkdtempSync(join(tmpdir(), 'rawdesk-s3-7-'));
-  let first: Company | undefined, second: Company | undefined;
+  let first: World | undefined, second: World | undefined;
   try {
     first = open(root, ab, options);
     second = open(root, ba);
@@ -248,7 +248,7 @@ async function withCompanies(run: (first: Company, second: Company) => Promise<v
   } finally { first?.db.close(); second?.db.close(); rmSync(root, { recursive: true, force: true }); }
 }
 
-function dispatchLetter(first: Company, caller?: Actor) {
+function dispatchLetter(first: World, caller?: Actor) {
   const dispatch = { conversationId: 'project', messageId: 'brief', body: '修改原稿', offeredTo: b, workspace: first.workspace };
   const sent = first.call('assignments.dispatch', 'assign', { dispatch, attachments: [manifest.asset] }, a, caller);
   const view = result<{ remoteOriginal: RemoteAssignmentRef; attachments?: ChunkManifest['asset'][] }>(sent);
@@ -256,7 +256,7 @@ function dispatchLetter(first: Company, caller?: Actor) {
   return { view, original: view.remoteOriginal, envelope: first.mailbox.prepare(ab, peerOutboxKey(mail!))! };
 }
 
-function deliver(second: Company, original: RemoteAssignmentRef, caller?: Actor) {
+function deliver(second: World, original: RemoteAssignmentRef, caller?: Actor) {
   return second.call('assignments.deliver', 'return', { original, delivery: {
     assignmentId: original.assignmentId, messageId: 'done', body: '改好的正文', artifacts: [],
   } }, b, caller);
@@ -266,11 +266,11 @@ function withContent(envelope: PeerMailEnvelope<'wire'>, content: PeerMailEnvelo
   return { ...envelope, content, mail: { ...envelope.mail, paramsDigest: peerParamsDigest(content) } };
 }
 
-it('returns the authorized scoped attachments on the dispatch receipt', () => withCompanies(first => {
+it('returns the authorized scoped attachments on the dispatch receipt', () => withWorlds(first => {
   expect(dispatchLetter(first).view.attachments).toEqual([manifest.asset]);
 }));
 
-it('rejects another caller addressing the assignee before allocating a return sequence', () => withCompanies(async (first, second) => {
+it('rejects another caller addressing the assignee before allocating a return sequence', () => withWorlds(async (first, second) => {
   const { original, envelope } = dispatchLetter(first);
   await second.mailbox.receive(ab, envelope);
   const wakes = rows(second.db, 'wakeups.mail');
@@ -281,7 +281,7 @@ it('rejects another caller addressing the assignee before allocating a return se
   expect(result<PeerMailRecord>(deliver(second, original)).sourceSequence).toBe(1);
 }));
 
-it('files the owner return for both frozen roles and wakes only the origin', () => withCompanies(async (first, second) => {
+it('files the owner return for both frozen roles and wakes only the origin', () => withWorlds(async (first, second) => {
   const { original, envelope } = dispatchLetter(first);
   await second.mailbox.receive(ab, envelope);
   const wakes = rows(second.db, 'wakeups.mail'), rounds = rows(second.db, 'conversations.roundDelivery');
@@ -299,7 +299,7 @@ it('files the owner return for both frozen roles and wakes only the origin', () 
 }));
 
 it.each(['dispatch', 'message'] as const)('keeps the source execution workspace for %s without binding a local round to it', kind =>
-  withCompanies(async (first, second) => {
+  withWorlds(async (first, second) => {
     let envelope: PeerMailEnvelope<'wire'>;
     if (kind === 'dispatch') {
       envelope = dispatchLetter(first).envelope;
@@ -312,13 +312,13 @@ it.each(['dispatch', 'message'] as const)('keeps the source execution workspace 
     await second.mailbox.receive(ab, envelope);
     expect(rows(second.db, 'devices.peerLetter')).toMatchObject([{ workspace: first.workspace }]);
     const [local] = rows<Message<'wire'>>(second.db, 'conversations.message');
-    expect(local).toMatchObject({ scope: 'business', companyId: B.companyId });
+    expect(local).toMatchObject({ scope: 'business', worldId: B.worldId });
     expect(local).not.toHaveProperty('workspace');
     if (kind === 'dispatch')
       expect(rows(second.db, 'assignments.peerOriginal')).toMatchObject([{ assignment: { workspace: first.workspace } }]);
   }, { workspaceDeviceId: 'win-exec' }));
 
-it('preserves a company-host workspace as source evidence without substituting the receiving office', () => withCompanies(async (first, second) => {
+it('preserves a world-host workspace as source evidence without substituting the receiving office', () => withWorlds(async (first, second) => {
   const { envelope } = dispatchLetter(first);
   await second.mailbox.receive(ab, envelope);
   expect(rows<Message<'wire'>>(second.db, 'conversations.message')[0]).not.toHaveProperty('workspace');
@@ -326,7 +326,7 @@ it('preserves a company-host workspace as source evidence without substituting t
 }));
 
 it.each(['stateVersion', 'round generation', 'round role'] as const)('rejects inconsistent delivery %s before SQLite writes', variant =>
-  withCompanies(async (first, second) => {
+  withWorlds(async (first, second) => {
     const { original, envelope } = dispatchLetter(first);
     await second.mailbox.receive(ab, envelope);
     const mail = result<PeerMailRecord>(deliver(second, original));
@@ -344,13 +344,13 @@ it.each(['stateVersion', 'round generation', 'round role'] as const)('rejects in
     expect((await first.mailbox.receive(ba, corrected)).confirmedThrough).toBe(1);
   }));
 
-it('reports a zero confirmed position and no gaps on an empty incoming stream', () => withCompanies((_first, second) => {
+it('reports a zero confirmed position and no gaps on an empty incoming stream', () => withWorlds((_first, second) => {
   expect(second.mailbox.index.receivedPosition(ab)).toEqual({ confirmedThrough: 0, gaps: [] });
 }));
 
-const C = { deviceId: 'mac-c', instanceId: 'instance-c', companyId: 'company-c' };
+const C = { deviceId: 'mac-c', instanceId: 'instance-c', worldId: 'world-c' };
 const ac = { ...ab, target: C };
-it('freezes only the two addressed companies when a conversation is shared with a third', () => withCompanies(async (first, second) => {
+it('freezes only the two addressed worlds when a conversation is shared with a third', () => withWorlds(async (first, second) => {
   const dispatch = { conversationId: 'project', messageId: 'other-brief', body: '另一份原稿', offeredTo: { ...C, roleId: 'editor' },
     workspace: first.workspace };
   const localReader = { ...A, roleId: 'reader' };
@@ -366,7 +366,7 @@ it('freezes only the two addressed companies when a conversation is shared with 
   expect(rows(second.db, 'assignments.peerOriginal')).toMatchObject([{ original: { participants: [a, b, localReader] } }]);
 }, { otherRoutes: [ac] }));
 
-it('rejects an owner dispatch that omits the original role from the frozen participants', () => withCompanies(async (first, second) => {
+it('rejects an owner dispatch that omits the original role from the frozen participants', () => withWorlds(async (first, second) => {
   const { original, envelope } = dispatchLetter(first, boss);
   const content: typeof envelope.content = { ...envelope.content, original: { ...original, participants: [b] },
     message: { ...envelope.content.message, recipients: [b] } };
@@ -377,7 +377,7 @@ it('rejects an owner dispatch that omits the original role from the frozen parti
   expect(deliver(second, original).status).toBe('received');
 }));
 
-it('retains empty but recorded attachment progress when the initial acknowledgement arrives late', () => withCompanies(async (first, second) => {
+it('retains empty but recorded attachment progress when the initial acknowledgement arrives late', () => withWorlds(async (first, second) => {
   const { envelope } = dispatchLetter(first);
   const ack = await second.mailbox.receive(ab, envelope);
   const progress = { uploadId: manifest.uploadId, asset: manifest.asset, ready: false, received: [], missing: manifest.chunks };
@@ -387,7 +387,7 @@ it('retains empty but recorded attachment progress when the initial acknowledgem
   expect(rows(first.db, 'devices.peerSendState')).toMatchObject([{ status: 'confirmed', attachments }]);
 }));
 
-it('distinguishes a missing acknowledgement version from an unsupported one', () => withCompanies(async first => {
+it('distinguishes a missing acknowledgement version from an unsupported one', () => withWorlds(async first => {
   await expect(first.mailbox.acknowledge(ab, {} as PeerMailAcknowledgement)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
   await expect(first.mailbox.acknowledge(ab, { protocolMajor: 2 } as unknown as PeerMailAcknowledgement))
     .rejects.toMatchObject({ code: 'PROTOCOL_UNSUPPORTED' });

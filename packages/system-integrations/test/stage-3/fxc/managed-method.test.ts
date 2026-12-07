@@ -5,7 +5,7 @@ it('requires a string method before accepting a remote managed-tool request', ()
   const source = {
     tree: { treeId: 'tree', launchId: 'launch', treeGeneration: 1 },
     round: { roundId: 'round', attemptId: 'attempt', occupancyGeneration: 1, sessionId: 'session',
-      role: { deviceId: 'device', instanceId: 'desk', companyId: 'company', roleId: 'editor' } },
+      role: { deviceId: 'device', instanceId: 'desk', worldId: 'world', roleId: 'editor' } },
     binding: { actionId: 'action', request: {}, expiresAtMs: 1 }, coverage: [],
     observed: { operation: 'git.push', target: { kind: 'object', objectId: 'branch', version: '1' }, parameters: {} },
   };

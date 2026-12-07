@@ -25,7 +25,7 @@ test('real Claude accepts an original-ID tree interrupt between host fragments a
   const sockets = mkdtempSync('/tmp/s6ctl-cli-');
   const local = { deviceId: 'local-device', instanceId: 's6ctl-real' };
   const tree = { treeId: randomUUID(), launchId: randomUUID(), treeGeneration: 1 };
-  const round = { role: { ...local, companyId: 'local-company', roleId: 'pm' }, sessionId: randomUUID(),
+  const round = { role: { ...local, worldId: 'local-world', roleId: 'pm' }, sessionId: randomUUID(),
     roundId: randomUUID(), attemptId: randomUUID(), occupancyGeneration: 1 };
   const link = { protocolMajor: 1, engineLaunchId: randomUUID(), connectionGeneration: 1, sender: local, receiver: local };
   const header = (requestId = randomUUID()) => ({ ...link, requestId });

@@ -18,20 +18,20 @@ import { roundDeliveryRef } from '@rawdesk/conversations/delivery';
 import { accountBindingRef, readAccountBinding, registerAccount } from '@rawdesk/occupancy/accounts';
 import { assignOccupant, bind, finishAttempt, prepareOccupant, type Occupant } from '@rawdesk/occupancy/attempt';
 import { claimHandoffInput } from '@rawdesk/occupancy/handoff';
-import { openCompanyDatabase, watermark } from '@rawdesk/sqlite-store/company-db';
-import { companyTransactions } from '@rawdesk/sqlite-store/writer';
+import { openWorldDatabase, watermark } from '@rawdesk/sqlite-store/world-db';
+import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { consumeOpenPermit, takeOpen } from '../../../src/execution/dispatch.js';
 import { missingAccountNotice } from '../../../src/execution/account-config.js';
 import { placementCommands, placementExecution, type placementWorker } from '../../../src/execution/handoff-worker.js';
 import { interruptHandler, recordMailSend, takeHarnessMail } from '../../../src/execution/intervene.js';
 import { prepareRoleSession, settingsFor } from '../../../src/execution/role-input.js';
 import { attemptRef, available, deliveryRef, inputRef, intentRef, prepareMailWake, put } from '../../../src/execution/wake.js';
-import { companyCommit } from '../../../src/runtime/writer-commands.js';
-import { account, business, ceo, company, editor, fixture, host, owner, repo, studio } from '../task-4/fixture.js';
+import { worldCommit } from '../../../src/runtime/writer-commands.js';
+import { account, business, ceo, world, editor, fixture, host, owner, repo, studio } from '../task-4/fixture.js';
 import { decide, header, link, requested, running } from '../task-11/fixture.js';
 
 const scope = business('a');
-const peer = { ...company, roleId: 'peer' };
+const peer = { ...world, roleId: 'peer' };
 const token: SessionToken<'wire'> = { ...scope, role: peer, execution: host, occupancyGeneration: 1,
   sessionId: 'peer-session', tree: { launchId: 'peer', treeId: 'peer', treeGeneration: 1 },
   tokenDigest: 'peer-key', revoked: false };
@@ -40,9 +40,9 @@ const unused = (): never => { throw new Error('Unexpected external operation'); 
 const capacity = { configurationDigest: 'config-target', contextTokens: 16000, outputReserveTokens: 256,
   estimateMarginTokens: 256, toolDescriptions: 'memory.graph' };
 
-function proof(db: ReturnType<typeof openCompanyDatabase>, release: Parameters<typeof placementWorker>[2] = async () => {}) {
-  const writer = companyTransactions(db, company, checkPlacementWrite);
-  const commit = companyCommit(writer, company, owner);
+function proof(db: ReturnType<typeof openWorldDatabase>, release: Parameters<typeof placementWorker>[2] = async () => {}) {
+  const writer = worldTransactions(db, world, checkPlacementWrite);
+  const commit = worldCommit(writer, world, owner);
   const old = assignmentHandlers({ settingsFor: unused, artifacts: { registered: unused }, sessions: {
     revoke(tx, role, generation) {
       const keys = db.prepare(`SELECT id FROM current_rows WHERE domain='session.token' AND value_json->>'$.role.roleId'=?
@@ -173,23 +173,23 @@ it('allows an authenticated peer to start and reset a permanent seat, rejects st
   expect(p.read('occupancy.handoffInput', id)?.input).toEqual({ mode: 'clear', mailbox: editor,
     settings: expect.any(String), settingsVersion: expect.any(String), memoryTools: ['memory.graph'] });
   expect(available(f.db, editor).map(m => m.messageId)).toEqual(['letter']);
-  expect(p.command('occupancy.reset', { ...editor, companyId: 'other' }, { occupancyGeneration: 2 }, { caller }))
+  expect(p.command('occupancy.reset', { ...editor, worldId: 'other' }, { occupancyGeneration: 2 }, { caller }))
     .toMatchObject({ error: { code: 'INSTANCE_MISMATCH' } });
 });
 
 it('resumes the original handoff from disk after release loses its reply, and publishes one selected account and generation', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'rd-placement-'));
-  const path = join(dir, 'company.sqlite');
-  let db: ReturnType<typeof openCompanyDatabase> | undefined;
+  const path = join(dir, 'world.sqlite');
+  let db: ReturnType<typeof openWorldDatabase> | undefined;
   try {
-    const open = () => openCompanyDatabase({ path, company });
+    const open = () => openWorldDatabase({ path, world });
     db = open();
     let p = proof(db, async seat => {
       expect(seat).toEqual({ role: editor, occupancyGeneration: 1, execution: host, trees: [] });
       throw new Error('release acknowledgement lost');
     });
-    p.commit('test.company', tx => {
-      put(tx, { domain: 'organization.company', id: company.companyId }, { roleIds: [editor.roleId], office: studio, businessId: 'a' });
+    p.commit('test.world', tx => {
+      put(tx, { domain: 'organization.world', id: world.worldId }, { roleIds: [editor.roleId], office: studio, businessId: 'a' });
       put(tx, { domain: 'organization.business', id: 'a' }, { workspace: studio });
       put(tx, { domain: 'organization.role', id: editor.roleId }, { address: editor, displayName: '编辑', businessId: 'a' });
     });
@@ -456,7 +456,7 @@ it('returns deliveries on the original assignment through replacement, pause, ac
     ref: { domain: String(row.domain), id: String(row.id) }, row: { version: Number(row.version), value: JSON.parse(String(row.value_json)) },
   }));
   const view = workViews({ watermark: watermark(f.db), rows }, () => undefined)['assignments.read']({
-    protocolMajor: 1, commandId: 'read-offer', target: company, method: 'assignments.read', params: { assignmentId } });
+    protocolMajor: 1, commandId: 'read-offer', target: world, method: 'assignments.read', params: { assignmentId } });
   expect(view).toMatchObject({ assignment: { assignmentId, origin: { role: ceo, messageId: 'offer' } }, todos: [todo], deliveries: [{ delivery }] });
   expect(p.read('occupancy.dispatch', editor.roleId)?.paused).toBe(true);
   const status = p.commit('test.status', tx => placementStatus(tx, { role: editor, commitSequence: tx.commitSequence - 1, paused: true }));
@@ -496,6 +496,6 @@ it('F-12 records verified resource exit on replacement and excludes previous gen
   f.write(tx => observeBackgroundTool(tx, { kind: 'tool', target: f.target, requestId: 'background', state: 'live', sourceRef: 'raw/start' }));
   await p.worker.resume(idOf(p.command('occupancy.replace', editor, { occupancyGeneration: 1, selection: legacy, mode: 'clear' })));
   expect(sessionResources(f.db, f.round.sessionId)).toEqual([]);
-  const reader = openRoleActivityRead(f.db, { company, roleId: editor.roleId }, { trustedOwner: true, author: { ...company, kind: 'owner', subjectId: 'owner' } });
+  const reader = openRoleActivityRead(f.db, { world, roleId: editor.roleId }, { trustedOwner: true, author: { ...world, kind: 'owner', subjectId: 'owner' } });
   expect(reader.readRole(editor.roleId).resources).toEqual([]);
 });

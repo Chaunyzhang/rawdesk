@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { CompanyAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
+import type { WorldAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import type { InboxItem, SystemMessage } from '@rawdesk/contracts/owner';
-import { watermark } from '@rawdesk/sqlite-store/company-db';
+import { watermark } from '@rawdesk/sqlite-store/world-db';
 
 type Item = InboxItem<'wire'>;
 type Views = {
@@ -9,12 +9,12 @@ type Views = {
   system(item: Item, details?: Record<string, unknown>): SystemMessage | undefined;
 };
 
-export function inboxPage(db: DatabaseSync, company: CompanyAddress, request: WireCommandEnvelope, views: Views, after = 0) {
+export function inboxPage(db: DatabaseSync, world: WorldAddress, request: WireCommandEnvelope, views: Views, after = 0) {
   const { cursor, ...filter } = request.params;
   const system = request.method.startsWith('system.');
   const subscription = request.method.endsWith('.subscribe');
   const current = watermark(db);
-  const key = JSON.stringify([request.method, company.deviceId, company.instanceId, company.companyId, filter.scope, filter.businessId]);
+  const key = JSON.stringify([request.method, world.deviceId, world.instanceId, world.worldId, filter.scope, filter.businessId]);
   let through = current, lastSequence = after, lastId = '';
   if (cursor !== undefined) {
     try {
@@ -34,7 +34,7 @@ export function inboxPage(db: DatabaseSync, company: CompanyAddress, request: Wi
   for (const row of rows.iterate(after, through, lastSequence, lastId)) {
     const item = JSON.parse(String(row.value_json)) as Item;
     if ((filter.businessId !== undefined && item.businessId !== filter.businessId) ||
-      (filter.scope !== undefined && filter.scope !== (item.scope ?? (item.businessId === undefined ? 'company' : 'business')))) continue;
+      (filter.scope !== undefined && filter.scope !== (item.scope ?? (item.businessId === undefined ? 'world' : 'business')))) continue;
     let projected: SystemMessage | Item | undefined;
     if (system) {
       const fact = (item.kind === 'budget.alert' || item.kind === 'organization.changed') && event.get(item.sourceId);
@@ -52,7 +52,7 @@ export function inboxPage(db: DatabaseSync, company: CompanyAddress, request: Wi
     lastSequence = Number(row.commit_sequence);
     lastId = item.itemId;
   }
-  const position = { snapshotId: request.commandId, target: company, filter, watermark: through,
+  const position = { snapshotId: request.commandId, target: world, filter, watermark: through,
     connectionGeneration: 1, complete: nextCursor === undefined, ...(nextCursor && { nextCursor }) };
   return system ? { position, messages } : { position, items };
 }

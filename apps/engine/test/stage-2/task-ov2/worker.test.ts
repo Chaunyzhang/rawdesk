@@ -9,7 +9,7 @@ import { assignmentSettings } from '../../../src/execution/round-config.js';
 import { failureNotice } from '../../../src/execution/failure-notice.js';
 import { mailHandlers } from '../../../src/server.js';
 import { put } from '../../../src/execution/wake.js';
-import { business, company, editor, fixture, host, office, owner } from '../task-4/fixture.js';
+import { business, world, editor, fixture, host, office, owner } from '../task-4/fixture.js';
 
 it.each(['codex', 'claude'])('F-08 spawns a Worker with the explicit %s parent account, including migrated subscriptions', driverId => {
   const f = fixture();
@@ -29,7 +29,7 @@ it.each(['codex', 'claude'])('F-08 spawns a Worker with the explicit %s parent a
     const config = driverId === 'claude' ? { ...profile, accountRef: 'legacy', accountConfigVersion: 'v1' }
       : { accounts: { profile: { driverId, ...profile } } };
     writeFileSync(join(root, 'execution.json'), JSON.stringify(config));
-    const spawn = assignmentHandlers({ settingsFor: assignmentSettings({ instance: host, endpoint: { instanceRoot: root } } as never, company),
+    const spawn = assignmentHandlers({ settingsFor: assignmentSettings({ instance: host, endpoint: { instanceRoot: root } } as never, world),
       sessions: {} as never, artifacts: {} as never })['organization.spawnWorker'];
     const receipt = execute(f.writer, { protocolMajor: 1, commandId: 'spawn', method: 'organization.spawnWorker', target: editor,
       params: { presetRoleKey: editor.roleId, displayName: 'Writer' } }, owner, spawn);
@@ -39,10 +39,10 @@ it.each(['codex', 'claude'])('F-08 spawns a Worker with the explicit %s parent a
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-it('F-15 sends the failure message in the company office when the business has no workspace', () => {
+it('F-15 sends the failure message in the world office when the business has no workspace', () => {
   const f = fixture();
   onTestFinished(() => f.db.close());
-  const mail = mailHandlers(new URL('../../../../../presets/', import.meta.url).pathname, company);
+  const mail = mailHandlers(new URL('../../../../../presets/', import.meta.url).pathname, world);
   f.write(tx => {
     put(tx, { domain: 'organization.business', id: 'a' }, { organization: { archived: false, values: { executionScope: business('a') } } });
     failureNotice(tx, mail, owner, 'update', editor, 'failed', '换版失败');

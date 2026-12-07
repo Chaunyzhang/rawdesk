@@ -1,9 +1,9 @@
 import { createHash, randomBytes, randomUUID, verify, type KeyObject } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type {
-  CompanyAddress, ErrorCode, FailedReceipt, InstanceAddress, Receipt, RequestEnvelope, WireCommandEnvelope,
+  WorldAddress, ErrorCode, FailedReceipt, InstanceAddress, Receipt, RequestEnvelope, WireCommandEnvelope,
 } from '@rawdesk/contracts/base';
-import type { CompanyPairParams, CompanyUnpairParams } from '@rawdesk/contracts/devices';
+import type { WorldPairParams, WorldUnpairParams } from '@rawdesk/contracts/devices';
 import { canonicalJson } from '@rawdesk/contracts/base';
 import { desktopEnrollmentBytes, ownerOperationBytes, sameSettingsTarget, settingsChallengeRequest, type DesktopBudgetAuth } from '@rawdesk/contracts/owner';
 import { getValidator as ownerSchema } from '@rawdesk/contracts/owner/validate';
@@ -11,7 +11,7 @@ import { getValidator as deviceSchema } from '@rawdesk/contracts/devices/validat
 import type {
   ChallengeRequest, ListGrantsParams, LocalOwnerControl, OwnerAudit, OwnerChallenge, OwnerChangeReceipt, OwnerDecision, SettingDecision, SettingsChange, SetResourceGrantParams, SignedProof,
 } from '@rawdesk/contracts/owner';
-import { changeCompanyTrust, trustRef, type companyPairings } from '@rawdesk/privacy/device-trust';
+import { changeWorldTrust, trustRef, type worldPairings } from '@rawdesk/privacy/device-trust';
 import { resolveGrantItems } from '@rawdesk/owner-inbox/item';
 import { grantDomains, grantRef, grantTargetId, listGrants, setGrant, type GrantRowsSnapshot } from '@rawdesk/privacy/grant';
 import { execute } from './execute.js';
@@ -51,8 +51,8 @@ export function challengeRequest(command: WireCommandEnvelope, targetId: string)
   const { method, target, expectedVersion } = command;
   const bytes = ownerOperationBytes(command);
   const operationDigest = createHash('sha256').update(bytes).digest('hex');
-  if (method === 'owner.applySettings' && target.companyId && expectedVersion === undefined)
-    return settingsChallengeRequest({ ...target, companyId: target.companyId }, bytes, operationDigest);
+  if (method === 'owner.applySettings' && target.worldId && expectedVersion === undefined)
+    return settingsChallengeRequest({ ...target, worldId: target.worldId }, bytes, operationDigest);
   if (expectedVersion === undefined || !Number.isSafeInteger(expectedVersion) || expectedVersion < 0) {
     throw new OwnerDenial('INVALID_ARGUMENT', 'expectedVersion');
   }
@@ -64,13 +64,13 @@ function sameInstance(a: InstanceAddress, b: InstanceAddress) {
 }
 
 function requireControl(
-  company: CompanyAddress, command: WireCommandEnvelope, caller: AuthenticatedCaller, control?: RegisteredOwnerControl,
+  world: WorldAddress, command: WireCommandEnvelope, caller: AuthenticatedCaller, control?: RegisteredOwnerControl,
 ): asserts control is RegisteredOwnerControl {
   if (caller.principal !== 'owner' || !control || !sameInstance(control.address, caller.source)) {
     throw new OwnerDenial('ACCESS_DENIED', 'owner.control');
   }
-  if (!sameInstance(control.address, company) || !sameInstance(command.target, company) ||
-      command.target.companyId !== company.companyId) {
+  if (!sameInstance(control.address, world) || !sameInstance(command.target, world) ||
+      command.target.worldId !== world.worldId) {
     throw new OwnerDenial('INSTANCE_MISMATCH', 'owner.instance');
   }
 }
@@ -92,7 +92,7 @@ function auditRow(
 }
 
 // Check the control before even returning a cached owner receipt. execute() still owns
-// idempotency and row conflicts. A denial commits only its audit in the same company writer.
+// idempotency and row conflicts. A denial commits only its audit in the same world writer.
 function ownerWriter(
   writer: TransactionPort, control: RegisteredOwnerControl | undefined,
   auditTarget: () => { targetId: string; row?: RowRef }, validate?: () => void, localOnly = false,
@@ -102,16 +102,16 @@ function ownerWriter(
       command: WireCommandEnvelope, caller: AuthenticatedCaller, run: (tx: WriteTransaction) => Receipt<Result>,
     ): Receipt<Result> {
       const { proof, desktop, ...params } = command.params ?? {};
-      // The normal company receipt retains the semantic command. Its digest was calculated
+      // The normal world receipt retains the semantic command. Its digest was calculated
       // over the actual wire command by execute(); presence proofs and private credentials stay out of storage.
       const record = proof === undefined && desktop === undefined ? command : { ...command, params };
       return writer.commit<Result>(record, caller, tx => {
         let receipt: Receipt<Result>;
         try {
           if (localOnly) {
-            if (caller.principal !== 'owner' || !sameInstance(caller.source, tx.company) ||
-                !isDeepStrictEqual(command.target, tx.company)) throw new OwnerDenial('ACCESS_DENIED', 'owner.control');
-          } else requireControl(tx.company, command, caller, control);
+            if (caller.principal !== 'owner' || !sameInstance(caller.source, tx.world) ||
+                !isDeepStrictEqual(command.target, tx.world)) throw new OwnerDenial('ACCESS_DENIED', 'owner.control');
+          } else requireControl(tx.world, command, caller, control);
           validate?.();
           if (proof && (proof as SignedProof).challenge?.controlId !== control?.controlId) {
             throw new OwnerDenial('ACCESS_DENIED', 'owner.challenge.binding');
@@ -137,7 +137,7 @@ function ownerWriter(
   };
 }
 
-type ChallengeCommand = RequestEnvelope<'owner.challenge', CompanyAddress, ChallengeRequest>;
+type ChallengeCommand = RequestEnvelope<'owner.challenge', WorldAddress, ChallengeRequest>;
 
 export function issueOwnerChallenge(
   writer: TransactionPort, command: ChallengeCommand, caller: AuthenticatedCaller,
@@ -156,23 +156,23 @@ export function issueOwnerChallenge(
       const batch = operation === 'owner.applySettings';
       if (batch) {
         if (typeof settingsBytes !== 'string' || createHash('sha256').update(settingsBytes).digest('hex') !== operationDigest ||
-            targetId !== 'owner.settings:' + tx.company.companyId || targetVersion !== 0)
+            targetId !== 'owner.settings:' + tx.world.worldId || targetVersion !== 0)
           throw new OwnerDenial('INVALID_ARGUMENT', 'owner.challenge.settings');
         let details;
         try { details = JSON.parse(settingsBytes); } catch { throw new OwnerDenial('INVALID_ARGUMENT', 'owner.challenge.settings'); }
         if (Array.isArray(details?.params?.changes)) {
           const index = details.params.changes.findIndex((item: unknown) => !ownerSchema('#/definitions/SettingsChange')(item) ||
-            !sameSettingsTarget(item as SettingsChange, tx.company.companyId));
+            !sameSettingsTarget(item as SettingsChange, tx.world.worldId));
           if (index >= 0) throw new OwnerDenial('INVALID_ARGUMENT', 'params.changes[' + index + ']');
         }
-        if (!details || details.method !== operation || !isDeepStrictEqual(details.target, tx.company) ||
+        if (!details || details.method !== operation || !isDeepStrictEqual(details.target, tx.world) ||
             !details.params || Object.keys(details.params).length !== 1 || !ownerSchema('#/definitions/ApplySettingsParams')(details.params) ||
-            ownerOperationBytes({ method: operation, target: tx.company, params: details.params }) !== settingsBytes)
+            ownerOperationBytes({ method: operation, target: tx.world, params: details.params }) !== settingsBytes)
           throw new OwnerDenial('INVALID_ARGUMENT', 'owner.challenge.settings');
       } else if (settingsBytes !== undefined) throw new OwnerDenial('INVALID_ARGUMENT', 'owner.challenge.settings');
       const challenge: OwnerChallenge = {
         ...(batch && { kind: 'settings' as const }),
-        challengeId: randomBytes(32).toString('base64url'), controlId: control!.controlId, company: tx.company,
+        challengeId: randomBytes(32).toString('base64url'), controlId: control!.controlId, world: tx.world,
         request: { operation, operationDigest, targetId, targetVersion, ...(batch && { settingsBytes }) }, expiresAtMs: now() + 60_000,
       };
       return {
@@ -188,7 +188,7 @@ export function ownerAuthorization(
 ): OwnerAuthorizationPort {
   return {
     consume(tx, peer, expected, proof) {
-      requireControl(tx.company, command, caller, control);
+      requireControl(tx.world, command, caller, control);
       if (peer.controlId !== control.controlId || !sameInstance(peer.address, control.address)) {
         throw new OwnerDenial('ACCESS_DENIED', 'owner.control');
       }
@@ -198,7 +198,7 @@ export function ownerAuthorization(
       }
       const stored = tx.readRow({ domain: 'owner.challenge', id: challenge.challengeId });
       if (!isDeepStrictEqual(stored?.value, challenge) || challenge.controlId !== control.controlId ||
-          !isDeepStrictEqual(challenge.company, tx.company)) {
+          !isDeepStrictEqual(challenge.world, tx.world)) {
         throw new OwnerDenial('ACCESS_DENIED', 'owner.challenge.binding');
       }
       const decisionId = createHash('sha256').update('owner.decision/' + challenge.challengeId).digest('hex');
@@ -335,7 +335,7 @@ export function grantChanges(tx: TransactionReader, grant: SetResourceGrantParam
 }
 
 export function executeSetGrant(
-  writer: TransactionPort, command: RequestEnvelope<'privacy.setGrant', CompanyAddress, SetResourceGrantParams>,
+  writer: TransactionPort, command: RequestEnvelope<'privacy.setGrant', WorldAddress, SetResourceGrantParams>,
   caller: AuthenticatedCaller, control: RegisteredOwnerControl | undefined, now = Date.now,
 ) {
   const grant = command.params?.grant;
@@ -349,14 +349,14 @@ export function executeSetGrant(
   return applyOwnerChange(audited, command, caller, control, target, (tx, decision) => grantChanges(tx, grant, decision), now);
 }
 
-type CompanyTrustCommand = (
-  RequestEnvelope<'devices.pair', CompanyAddress, CompanyPairParams> |
-  RequestEnvelope<'devices.unpair', CompanyAddress, CompanyUnpairParams>
+type WorldTrustCommand = (
+  RequestEnvelope<'devices.pair', WorldAddress, WorldPairParams> |
+  RequestEnvelope<'devices.unpair', WorldAddress, WorldUnpairParams>
 ) & { expectedVersion: number };
 const validTrustCommand = deviceSchema();
 
-export function executeCompanyTrustChange(writer: TransactionPort, command: CompanyTrustCommand, caller: AuthenticatedCaller,
-  control: RegisteredOwnerControl | undefined, pairings: ReturnType<typeof companyPairings>, now = Date.now): Receipt<OwnerChangeReceipt> {
+export function executeWorldTrustChange(writer: TransactionPort, command: WorldTrustCommand, caller: AuthenticatedCaller,
+  control: RegisteredOwnerControl | undefined, pairings: ReturnType<typeof worldPairings>, now = Date.now): Receipt<OwnerChangeReceipt> {
   function target() {
     const row = trustRef(command.params.subject.peer.address);
     return { row, targetId: row.domain + ':' + row.id };
@@ -368,7 +368,7 @@ export function executeCompanyTrustChange(writer: TransactionPort, command: Comp
         throw new OwnerDenial('INVALID_ARGUMENT', 'devices.trust');
     });
   const receipt = applyOwnerChange(audited, command, caller, control, target, (tx, decision) =>
-    changeCompanyTrust(tx, command.params.subject, command.method === 'devices.pair' ? command.params.pairingId : undefined, decision, pairings), now);
+    changeWorldTrust(tx, command.params.subject, command.method === 'devices.pair' ? command.params.pairingId : undefined, decision, pairings), now);
   if (receipt.status === 'applied' && command.method === 'devices.pair')
     pairings.disconnect(command.params.subject.peer.address, command.params.pairingId);
   return receipt;
@@ -376,8 +376,8 @@ export function executeCompanyTrustChange(writer: TransactionPort, command: Comp
 
 // Bind the port to an authenticated connection and the key from its local
 // registration. Neither a submitted control ID nor a peer's TLS key selects it.
-export function companyTrustPort(writer: TransactionPort, caller: AuthenticatedCaller,
-  registered: RegisteredOwnerControl | undefined, pairings: ReturnType<typeof companyPairings>, now = Date.now) {
+export function worldTrustPort(writer: TransactionPort, caller: AuthenticatedCaller,
+  registered: RegisteredOwnerControl | undefined, pairings: ReturnType<typeof worldPairings>, now = Date.now) {
   function controlFor(control: LocalOwnerControl) {
     if (control.principal === 'owner' && registered?.controlId === control.controlId &&
         sameInstance(registered.address, control.address)) return registered;
@@ -390,20 +390,20 @@ export function companyTrustPort(writer: TransactionPort, caller: AuthenticatedC
     async issue(control: LocalOwnerControl, command: ChallengeCommand) {
       return result(issueOwnerChallenge(writer, command, caller, controlFor(control), now));
     },
-    async consume(control: LocalOwnerControl, command: CompanyTrustCommand) {
-      return result(executeCompanyTrustChange(writer, command, caller, controlFor(control), pairings, now));
+    async consume(control: LocalOwnerControl, command: WorldTrustCommand) {
+      return result(executeWorldTrustChange(writer, command, caller, controlFor(control), pairings, now));
     },
   };
 }
 
 export async function readOwnerGrants(
-  company: CompanyAddress, command: RequestEnvelope<'privacy.listGrants', CompanyAddress, ListGrantsParams>,
+  world: WorldAddress, command: RequestEnvelope<'privacy.listGrants', WorldAddress, ListGrantsParams>,
   caller: AuthenticatedCaller, control: RegisteredOwnerControl | undefined, connectionGeneration: number,
   read: (query: { domains: string[] }) => Promise<GrantRowsSnapshot>,
 ) {
   if (caller.principal !== 'owner') throw failed(command.commandId, 'ACCESS_DENIED', 'owner.control');
-  if (!sameInstance(caller.source, company) || !sameInstance(command.target, company) || command.target.companyId !== company.companyId)
+  if (!sameInstance(caller.source, world) || !sameInstance(command.target, world) || command.target.worldId !== world.worldId)
     throw failed(command.commandId, 'INSTANCE_MISMATCH', 'owner.instance');
   if (command.params.cursor !== undefined) throw failed(command.commandId, 'INVALID_ARGUMENT', 'privacy.listGrants.cursor');
-  return listGrants(await read({ domains: [...grantDomains] }), company, command.params.businessId, connectionGeneration);
+  return listGrants(await read({ domains: [...grantDomains] }), world, command.params.businessId, connectionGeneration);
 }

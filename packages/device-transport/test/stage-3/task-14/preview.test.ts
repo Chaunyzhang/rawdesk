@@ -24,7 +24,7 @@ function identity(name: string) {
   const publicKey = publicPart.export({ type: 'spki', format: 'der' });
   const fingerprint = spkiFingerprint(publicKey);
   const address = { deviceId: name, instanceId: name };
-  const peer: PeerIdentity = { address, companyId: name, mode: 'company', fingerprint };
+  const peer: PeerIdentity = { address, worldId: name, mode: 'world', fingerprint };
   return { address, peer, key: { key, publicKey, fingerprint } };
 }
 
@@ -34,14 +34,14 @@ function trust(peer: PeerIdentity, remote: Pick<LanPorts, 'operations' | 'delive
   const ports: LanPorts = {
     ...remote,
     read: () => ({ peer, paired, version, connectionGeneration }),
-    reconnect(subject, company) {
-      if (!paired || checkPeerIdentity(peer, subject.peer, company)) throw localFailure('ACCESS_DENIED');
+    reconnect(subject, world) {
+      if (!paired || checkPeerIdentity(peer, subject.peer, world)) throw localFailure('ACCESS_DENIED');
       if (subject.connectionGeneration <= connectionGeneration) throw localFailure('WRITE_CONFLICT');
       connectionGeneration = subject.connectionGeneration;
       return { connectionGeneration, trustVersion: version };
     },
-    require(subject, company, binding) {
-      if (!paired || checkPeerIdentity(peer, subject.peer, company)) throw localFailure('ACCESS_DENIED');
+    require(subject, world, binding) {
+      if (!paired || checkPeerIdentity(peer, subject.peer, world)) throw localFailure('ACCESS_DENIED');
       if (binding.trustVersion !== version || binding.connectionGeneration !== connectionGeneration ||
         subject.connectionGeneration !== connectionGeneration) throw localFailure('WRITE_CONFLICT');
     },

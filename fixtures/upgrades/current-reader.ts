@@ -23,7 +23,7 @@ export function readCurrent(db: DatabaseSync, eventId: string, actionId: string)
   const action = db.prepare('SELECT kind, payload_json FROM outbox WHERE action_id = ?').get(actionId)!;
   const versions: DatabaseCompatibility = {
     schemaVersion: Number(db.prepare('PRAGMA user_version').get()!.user_version),
-    minimumEngineVersion: Number(db.prepare('SELECT minimum_engine_version FROM company_state').get()!.minimum_engine_version),
+    minimumEngineVersion: Number(db.prepare('SELECT minimum_engine_version FROM world_state').get()!.minimum_engine_version),
   };
   return { versions, rawEvent: String(event.event_json), event: JSON.parse(String(event.event_json)) as CurrentEvent,
     actionKind: action.kind, rawPayload: String(action.payload_json) };

@@ -8,7 +8,7 @@ import { ingestInterventionReport } from '../../../src/execution/intervene.js';
 import { canonicalOwnerJSON, challengeRequest, issueOwnerChallenge } from '@rawdesk/command-runtime/owner-authorize';
 import { put } from '../../../src/execution/wake.js';
 import { reconcileAction, takePermissionReply } from '../../../src/execution/provider-requests.js';
-import { business, company, editor, fixture, host, owner, repo } from '../task-4/fixture.js';
+import { business, world, editor, fixture, host, owner, repo } from '../task-4/fixture.js';
 
 export const link = { local: host, peer: host, engineLaunchId: 'engine', connectionGeneration: 1 };
 export const header = (requestId: string): D.FrameHeader => ({ protocolMajor: 1, sender: host, receiver: host,
@@ -55,22 +55,22 @@ export function requested(f: ReturnType<typeof running>, child?: D.SubagentRef) 
   if (child) f.report({ kind: 'driver.subagent', session: f.session, target: f.target, header: header('child'),
     event: 'approvalPending', requestId: f.permission.vendorRequestId, child, sourceRef: 'raw/child' });
   f.write(tx => {
-    put(tx, { domain: 'approvals.rules', id: 'company' }, { version: 1, rules: [{ ruleId: 'publish', operation: f.action.binding.operation }] });
+    put(tx, { domain: 'approvals.rules', id: 'world' }, { version: 1, rules: [{ ruleId: 'publish', operation: f.action.binding.operation }] });
     takePermissionReply(tx, link, f.session, f.permission, f.action, child, 'waiting', 1000);
   });
 }
 
 export function signedDecision(f: ReturnType<typeof running>, outcome: 'approve' | 'reject', now = () => 1000) {
   const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
-  const control = { address: company, controlId: 'test-owner', publicKey };
+  const control = { address: world, controlId: 'test-owner', publicKey };
   const lookup = (_tx: unknown, actionId: string) => actionId === f.action.binding.actionId ? f.action : undefined;
   const approvalId = 'approval/' + f.action.binding.actionId;
   const card = f.write(tx => readApprovalCard(tx, { approvalId }, owner, lookup, now()));
   const params = { approvalId, actionId: f.action.binding.actionId, bindingDigest: card.action.bindingDigest };
-  const base = { protocolMajor: 1, target: company, commandId: 'decision', expectedVersion: card.version };
+  const base = { protocolMajor: 1, target: world, commandId: 'decision', expectedVersion: card.version };
   const command = outcome === 'approve' ? { ...base, method: 'approvals.approve' as const, params } :
     { ...base, method: 'approvals.reject' as const, params: { ...params, reason: '请先核对交付文件' } };
-  const challenge = issueOwnerChallenge(f.writer, { protocolMajor: 1, target: company, commandId: 'challenge', method: 'owner.challenge',
+  const challenge = issueOwnerChallenge(f.writer, { protocolMajor: 1, target: world, commandId: 'challenge', method: 'owner.challenge',
     params: challengeRequest(command, approvalId) }, owner, control, now);
   if ('error' in challenge) throw Error(JSON.stringify(challenge.error));
   const proof = { challenge: challenge.result, signature: sign('sha256', Buffer.from(canonicalOwnerJSON(challenge.result)), privateKey).toString('base64') };

@@ -70,8 +70,8 @@ function syncDirectory(path: string) {
   try { fsyncSync(handle); } finally { closeSync(handle); }
 }
 
-export function roleAvatars(companyDirectory: string) {
-  const artifacts = join(companyDirectory, 'artifacts');
+export function roleAvatars(worldDirectory: string) {
+  const artifacts = join(worldDirectory, 'artifacts');
   const directory = join(artifacts, 'avatars');
   return {
     prepare(bytesBase64: string) {

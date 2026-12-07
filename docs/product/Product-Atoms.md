@@ -84,7 +84,7 @@ Rationale: 固定岗位不必很多，但引擎必须能支撑高并发动态拉
 
 ### Atom-11
 
-Statement: 每个 Agent 的工作对老板透明可见；老板可以随时伸手接管任何一个 Agent，不伸手时公司自己运转。
+Statement: 每个 Agent 的工作对老板透明可见；老板可以随时伸手接管任何一个 Agent，不伸手时世界自己运转。
 Kind: Behavior
 Belongs To: Capability — 掌控
 Status: Confirmed
@@ -111,7 +111,7 @@ Status: Confirmed
 
 ### Atom-14
 
-Statement: RAW 岗位用全公司的运行数据反哺决策，形成「组织 → 记忆 → 本能 → 再组织」的循环。
+Statement: RAW 岗位用整个世界的运行数据反哺决策，形成「组织 → 记忆 → 本能 → 再组织」的循环。
 Kind: Behavior
 Belongs To: Capability — 永动
 Status: Confirmed
@@ -187,7 +187,7 @@ Rationale: 真实网站运营、跨境电商、社媒与 SEO 需要抗风控、�
 
 ### Atom-21
 
-Statement: 云端能力之一：在用户租的服务器上让公司 24 小时运转。
+Statement: 云端能力之一：在用户租的服务器上让世界 24 小时运转。
 Kind: Behavior
 Belongs To: Capability — 云端
 Status: Confirmed
@@ -399,7 +399,7 @@ Related: Atom-14, Atom-31
 
 ### Atom-43
 
-Statement: 老板对 Agent 的每一次纠偏（代表 Agent 的行为或判断与老板不一致），都作为该岗位/公司的训练数据留存下来，用于持续让 AI 更像老板。具体从全量记录中如何抽取训练样本属于算法与强化学习实现问题，不在产品层限定死规则。
+Statement: 老板对 Agent 的每一次纠偏（代表 Agent 的行为或判断与老板不一致），都作为该岗位/世界的训练数据留存下来，用于持续让 AI 更像老板。具体从全量记录中如何抽取训练样本属于算法与强化学习实现问题，不在产品层限定死规则。
 Kind: Behavior
 Belongs To: Requirement-12
 Status: Confirmed
@@ -412,7 +412,7 @@ Rationale: 架构塑形：底座需全量留存 Agent 行动轨迹与老板的�
 
 ### Atom-44
 
-Statement: RawDesk 支持未来存在多家彼此完全独立的公司；当前聚焦在单家公司下的层级发力，但底层对象以「公司」为顶层归属单位，使扩展为多公司自然成立。
+Statement: RawDesk 支持未来存在多个彼此完全独立的世界；当前先做好一个世界内的组织层级，但底层对象以「世界」为顶层归属单位，使扩展为多世界自然成立。
 Kind: Relationship
 Belongs To: Capability — 组织
 Status: Confirmed
@@ -437,13 +437,13 @@ Belongs To: Requirement-12
 Status: Confirmed
 Horizon: Future
 Related: Atom-43, Atom-4
-Rationale: 区别于 Atom-4 隔离的私人生活隐私，工作思考过程、判断标准与说话语气是老板希望公司沉淀的对齐资产；先聚焦 RAW 跑透，底层不写死、方便后续推广到其他岗位。
+Rationale: 区别于 Atom-4 隔离的私人生活隐私，工作思考过程、判断标准与说话语气是老板希望世界沉淀的对齐资产；先聚焦 RAW 跑透，底层不写死、方便后续推广到其他岗位。
 
 ## Product Core — 开放与导出
 
 ### Atom-47
 
-Statement: 开源做到极致可导出、零锁定：数据可导出、单个岗位信息可导出、整套公司模板可一键脱敏导出（剥离私密记忆、客户资料与凭据，保留岗位结构、职责、SOP、Skill）供社区导入复用。
+Statement: 开源做到极致可导出、零锁定：数据可导出、单个岗位信息可导出、整套世界模板可一键脱敏导出（剥离私密记忆、客户资料与凭据，保留岗位结构、职责、SOP、Skill）供社区导入复用。
 Kind: Rule
 Belongs To: Product Core
 Status: Confirmed
@@ -454,7 +454,7 @@ Related: Atom-8, Atom-12, Atom-27
 
 ### Atom-48
 
-Statement: 老板出门在外通过 RawDesk 手机端 App 连接自己的电脑掌控公司；暂不做网页端。RawDesk 不提供连接服务，只提供标准连接接口，由用户用自己的服务器接入。
+Statement: 老板出门在外通过 RawDesk 手机端 App 连接自己的电脑掌控世界；暂不做网页端。RawDesk 不提供连接服务，只提供标准连接接口，由用户用自己的服务器接入。
 Kind: Behavior
 Belongs To: Requirement-15
 Status: Confirmed
@@ -473,22 +473,22 @@ Depends On: Atom-17
 Related: Atom-22, Atom-45
 Rationale: 架构塑形：引擎对业务/部门文件夹的抽象需要带机器归属意识，为未来跨机透明读写文件夹留出边界，避免把路径写死为纯本机路径。
 
-## Requirement-1 — 公司自己运转
+## Requirement-1 — 世界自己运转
 
 ### Atom-51
 
-Statement: 没人叫的时候公司也自己干活。Agent 可以按定时任务醒来，也可以不停地自我循环、没有休息的概念，还可以被外部事件 Hook 触发（例如 GitHub 新 issue、外部 webhook、文件变动等）。这三种唤醒方式平台都提供，用哪种、醒来后怎么做完全由 Agent 和岗位设置决定。
+Statement: 没人叫的时候世界也自己干活。Agent 可以按定时任务醒来，也可以不停地自我循环、没有休息的概念，还可以被外部事件 Hook 触发（例如 GitHub 新 issue、外部 webhook、文件变动等）。这三种唤醒方式平台都提供，用哪种、醒来后怎么做完全由 Agent 和岗位设置决定。
 Kind: Behavior
 Belongs To: Requirement-1
 Status: Confirmed
 Related: Atom-3, Atom-31, Atom-35
-Rationale: 一直运转意味着唯一能让公司停下来的硬性手段是预算刹车；第一阶段即需支持 GitHub 新 issue 等事件唤醒。
+Rationale: 一直运转意味着唯一能让世界停下来的硬性手段是预算刹车；第一阶段即需支持 GitHub 新 issue 等事件唤醒。
 
 ## Requirement-3 — 组织结构
 
 ### Atom-52
 
-Statement: 默认组织按真实人类社会的组织架构来：公司 → 业务 → 部门 → Worker。公司对应 RAW，业务对应 Leader，部门对应 PM，部门下面是干活的 Worker。目前它们之间是上下级关系。
+Statement: 默认组织参照现实公司的层级：世界 → 业务 → 部门 → Worker。世界对应 RAW，业务对应 Leader，部门对应 PM，部门下面是干活的 Worker。目前它们之间是上下级关系。
 Kind: Relationship
 Belongs To: Requirement-3
 Status: Confirmed
@@ -496,16 +496,16 @@ Related: Atom-9, Atom-37
 
 ### Atom-53
 
-Statement: 「公司」是一个真实存在的实体，是全部业务的外壳；但实际属于公司本身的东西很少，东西基本都属于各个业务。将来可以有多家公司。
+Statement: 「世界」是一个真实存在的实体，是全部业务的外壳；但实际属于世界本身的东西很少，东西基本都属于各个业务。将来可以有多个世界。
 Kind: Concept
 Belongs To: Requirement-3
 Status: Confirmed
-Horizon: Current（多家公司为 Future）
+Horizon: Current（多个世界为 Future）
 Related: Atom-44
 
 ### Atom-54
 
-Statement: 分层的目的是让每个 AI 的上下文保持干净：每个岗位只管自己那部分，跟人在公司里一样。平台不做程序化的隔离；希望 Agent 不去读某些内容，用提示词和 Skill 告诉它，不在程序里挡住它。
+Statement: 分层的目的是让每个 AI 的上下文保持干净：每个岗位只管自己那部分，和现实公司里的分工一样。平台不做程序化的隔离；希望 Agent 不去读某些内容，用提示词和 Skill 告诉它，不在程序里挡住它。
 Kind: Rule
 Belongs To: Requirement-3
 Status: Confirmed
@@ -874,7 +874,7 @@ Related: Atom-82
 
 ### Atom-90
 
-Statement: 局域网多机协作的形态：每台电脑各有一套公司（自己的 RAW 和岗位），彼此能互相发消息、互相读写文件；第一阶段没有一个管所有电脑的总入口。
+Statement: 局域网多机协作的形态：每台电脑各自运行一个世界（自己的 RAW 和岗位），彼此能互相发消息、互相读写文件；第一阶段没有一个管所有电脑的总入口。
 Kind: Relationship
 Belongs To: Requirement-13
 Status: Confirmed
@@ -913,17 +913,17 @@ Horizon: Current
 Related: Atom-3, Atom-67, Atom-70, Atom-74
 Rationale: 引擎作为 Agent 之上的稳固上层建筑，岗位停机或换人不应打断或弄丢下属交付的成果。
 
-## Requirement-3 — 一台电脑与公司的关系
+## Requirement-3 — 一台电脑与世界的关系
 
 ### Atom-94
 
-Statement: 当前阶段定为「一台电脑就是一家公司」；多设备之间的多公司管理及单机多公司放到后期演进（底层仍保持「公司」实体标识，不写死成全局唯一，便于后续自然扩展）。
+Statement: 当前阶段定为「一台电脑就是一个世界」；多设备之间的多世界管理及单机多世界放到后期演进（底层仍保持「世界」实体标识，不写死成全局唯一，便于后续自然扩展）。
 Kind: Rule
 Belongs To: Requirement-3
 Status: Confirmed
 Horizon: Current
 Related: Atom-44, Atom-90
-Rationale: 老板收口：当前按一台电脑一家公司最清晰简单，后期再做多设备多公司统一管理。
+Rationale: 老板收口：当前按一台电脑一个世界最清晰简单，后期再做多设备多世界统一管理。
 
 ## Requirement-4 — 交材料
 
@@ -957,7 +957,7 @@ Related: Atom-12, Atom-43, Atom-67
 
 ### Atom-98
 
-Statement: 岗位或部门被撤掉后，其过去积累的岗位记忆、工作记录与纠偏数据全部归档留在公司里继续可查可用，不随撤销一起清空；只有老板主动执行记忆物理删除（Atom-73）才会真正销毁。
+Statement: 岗位或部门被撤掉后，其过去积累的岗位记忆、工作记录与纠偏数据全部归档留在世界里继续可查可用，不随撤销一起清空；只有老板主动执行记忆物理删除（Atom-73）才会真正销毁。
 Kind: Rule
 Belongs To: Requirement-6
 Status: Confirmed
@@ -996,11 +996,11 @@ Status: Confirmed
 Related: Atom-1, Atom-8
 Rationale: 新仓库要用原名，旧仓库要先归档并改名；归档和改名是对外操作，执行前单独跟老板确认。
 
-## Requirement-13 — 跨公司协作
+## Requirement-13 — 跨世界协作
 
 ### Atom-102
 
-Statement: 允许跨公司协作（例如局域网配对后的多台电脑、各自作为一家公司，彼此之间可以直接协作互通）。
+Statement: 允许跨世界协作（例如局域网配对后的多台电脑、各自承载一个世界，彼此之间可以直接协作互通）。
 Kind: Behavior
 Belongs To: Requirement-13
 Status: Confirmed
@@ -1009,13 +1009,13 @@ Related: Atom-90, Atom-91, Atom-94
 
 ### Atom-103
 
-Statement: 多设备与多公司的演进路径为「平等联邦 → 可选总入口」：第一阶段每台电脑即一家公司、配对后平等协作；后期每台设备仍独立持有本机公司与数据（离线暂不可查），老板可在桌面或手机端查看切换所有在线公司，并可指定一台设备（如 24 小时服务器或主力机）作为总 RAW 入口跨公司统一调度；未来如单机需多公司再挂独立公司空间。
+Statement: 多设备与多世界的演进路径为「平等联邦 → 可选总入口」：第一阶段每台电脑各自承载一个世界、配对后平等协作；后期每台设备仍独立持有本机世界与数据（离线暂不可查），老板可在桌面或手机端查看切换所有在线世界，并可指定一台设备（如 24 小时服务器或主力机）作为总 RAW 入口跨世界统一调度；未来如单机需多世界再挂独立世界空间。
 Kind: Relationship
 Belongs To: Requirement-13
 Status: Confirmed
 Horizon: Future
 Related: Atom-17, Atom-24, Atom-44, Atom-48, Atom-94, Atom-102
-Rationale: 架构塑形：核心对象天然携带「公司 + 设备」归属标识，本机与跨公司通信共用统一寻址语义，保证从单机到多机零重写平滑演进。
+Rationale: 架构塑形：核心对象天然携带「世界 + 设备」归属标识，本机与跨世界通信共用统一寻址语义，保证从单机到多机零重写平滑演进。
 
 ## Requirement-8 — 审批驳回流转（续）
 
@@ -1068,7 +1068,7 @@ Kind: Rule
 Belongs To: Requirement-8
 Status: Confirmed
 Related: Atom-65, Atom-99
-Rationale: 老板原话：别人已经做过且成熟的内容，就直接学人家的方法，自己实现。「全局预算」先按「这台电脑上的这家公司」理解（一台电脑就是一家公司，Atom-94）。
+Rationale: 老板原话：别人已经做过且成熟的内容，就直接学人家的方法，自己实现。「全局预算」先按「这台电脑上的这家公司」理解（一台电脑就是一个世界，Atom-94）。
 
 ## Requirement-2 — 消息送达（工程落法）
 
@@ -1191,7 +1191,7 @@ Related: Atom-15, Atom-16, Atom-50, Atom-77, Atom-83, Atom-87
 
 ### Atom-121
 
-Statement: 默认组织预设不自带常驻助手岗位，公司启动时也不自动补建。需要助手的，老板或 Agent 自己建一个普通岗位。老板原话：「不带，自己建。」
+Statement: 默认组织预设不自带常驻助手岗位，世界启动时也不自动补建。需要助手的，老板或 Agent 自己建一个普通岗位。老板原话：「不带，自己建。」
 Kind: Rule
 Belongs To: Requirement-3
 Status: Confirmed
@@ -1231,7 +1231,7 @@ Rationale: 2026-12-02 定。架构文档仍写全部目标形态、不分期（�
 
 ### Atom-125
 
-Statement: 一台机器可以只作为「执行机」给公司贡献 Agent 的运行能力，不承担整个公司的存储和计算：公司的数据库、岗位、信箱、记忆、成果和三个刹车留在公司所在的主机，执行机只跑官方程序、Agent 调用的工具和工作目录，经配对连接接受主机派来的轮次并把输出、用量和交货送回。执行机可以是局域网里的低配电脑，也可以是用户自己的云服务器。局域网低配电脑正式上线第一版要有，调度要在施工的前几个 Stage 实现；云服务器执行机放到第一版发布以后。老板原话：「新的需求有一个让一台机器贡献agent的运行能力，但是不必承担整个公司的储存和计算负担。这个能不能做到，以后在低配电脑和云服务器上让我们的公司可以作为远端的算力中心呢」「放第一版，甚至在前几个stage就要实现调度低配机局域网的功能」。
+Statement: 一台机器可以只作为「执行机」给世界贡献 Agent 的运行能力，不承担整个世界的存储和计算：世界的数据库、岗位、信箱、记忆、成果和三个刹车留在世界所在的主机，执行机只跑官方程序、Agent 调用的工具和工作目录，经配对连接接受主机派来的轮次并把输出、用量和交货送回。执行机可以是局域网里的低配电脑，也可以是用户自己的云服务器。局域网低配电脑正式上线第一版要有，调度要在施工的前几个 Stage 实现；云服务器执行机放到第一版发布以后。老板原话：「新的需求有一个让一台机器贡献agent的运行能力，但是不必承担整个公司的储存和计算负担。这个能不能做到，以后在低配电脑和云服务器上让我们的公司可以作为远端的算力中心呢」「放第一版，甚至在前几个stage就要实现调度低配机局域网的功能」。
 Kind: Capability
 Belongs To: Capability — 多机统一调度
 Status: Confirmed
@@ -1245,4 +1245,13 @@ Kind: Rule
 Belongs To: Requirement-3
 Status: Confirmed
 Related: Atom-4, Atom-9, Atom-17, Atom-37, Atom-121
-Rationale: 2026-12-05 定。名字写作 R.A.W 或 RAW，含义取老板挑定的 Reasoning · Agency · World。RAW 照贾维斯定位的几样做成 RAW 岗位模板里的可选项，老板原话：「都能设置，把这些都做成可选项」。做法：每个开关对应 RAW 系统提示词里的一段或一组 Skill，打开就把原文加进岗位设置，老板看得见、改得了；平台不另往提示词里拼东西（Atom-111）。开关与默认值：说话像贴身管家，主动汇报和提醒（默认开）；不算公司员工、站在老板身边替老板管公司（默认关，默认仍在组织最上面）；也管老板私事（默认关，打开即老板自己放开 Atom-4 的隔离）；一个 RAW 管所有电脑不做开关，总入口仍是 Future（Atom-17）。默认值是研发按现有原则提出的，老板可改。名字首发前要做商标和重名核查。
+Rationale: 2026-12-05 定。名字写作 R.A.W 或 RAW，含义取老板挑定的 Reasoning · Agency · World。RAW 照贾维斯定位的几样做成 RAW 岗位模板里的可选项，老板原话：「都能设置，把这些都做成可选项」。做法：每个开关对应 RAW 系统提示词里的一段或一组 Skill，打开就把原文加进岗位设置，老板看得见、改得了；平台不另往提示词里拼东西（Atom-111）。开关与默认值：说话像贴身管家，主动汇报和提醒（默认开）；以老板助手的身份管理整个世界，不算组织里的员工（默认关，默认仍在组织最上面）；也管老板私事（默认关，打开即老板自己放开 Atom-4 的隔离）；一个 RAW 管所有电脑不做开关，总入口仍是 Future（Atom-17）。默认值是研发按现有原则提出的，老板可改。名字首发前要做商标和重名核查。
+
+### Atom-127
+
+Statement: 装着全部业务的那一层外壳叫「世界」（英文 World，原名公司）。取自 RAW 的 W：每个世界由一个 RAW 主理，R 理解老板的意图，A 调度这个世界里的 Agent 干活，W 是这个世界本身，从数字世界逐步延伸到物理世界。开几个就是几个平行世界，界面上是「新建世界」「切换世界」「世界设置」。老板原话：「我觉得我们不要叫公司，公司有点太土了，有没有换一个叫法？」「就是科幻一点，你那些都还是太幼稚了」「有没有和这个raw能就是结合起来的？我想自洽一点、科幻一点，就是可想象空间大一点。」「就叫世界」。
+Kind: Rule
+Belongs To: Requirement-3
+Status: Confirmed
+Related: Atom-94, Atom-126
+Rationale: 2026-12-06 定。界面、给 Agent 看的说明、系统消息和文档都改叫世界；引擎内部代码名一并改成 world（研发定：开源前改最省事，代码、接口和界面用同一个词，改名时旧的开发和测试数据作废重装）。组织层级仍照真实社会的公司来设计，只是最外层叫世界。「一人公司」作为目标人群的市场说法照用；产品定位那句「AI 原生公司的操作系统」要跟着换，具体说法待老板定。名字首发前和 RAW 一起做商标和重名核查。

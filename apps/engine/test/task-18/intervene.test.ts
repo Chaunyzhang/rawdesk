@@ -14,9 +14,9 @@ import { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands
 import { execute } from '@rawdesk/command-runtime/execute';
 import type { AuthenticatedCaller, WriteTransaction } from '@rawdesk/command-runtime/ports';
 import { assignOccupant } from '@rawdesk/occupancy/attempt';
-import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
-import { startCompanyReader } from '@rawdesk/sqlite-store/read-worker';
-import { companyTransactions } from '@rawdesk/sqlite-store/writer';
+import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
+import { startWorldReader } from '@rawdesk/sqlite-store/read-worker';
+import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { mailHandlers } from '../../src/server.js';
 import { confirmTree, consumeOpenPermit, takeOpen } from '../../src/execution/dispatch.js';
 import { dispatchIntervention, finishTreeControl, ingestControlResponse, ingestInterventionReport, interruptHandler, interruptUnconfirmed, interventionAssembly, interventionMailHandler,
@@ -24,8 +24,8 @@ import { dispatchIntervention, finishTreeControl, ingestControlResponse, ingestI
 import { prepareMailWake, put } from '../../src/execution/wake.js';
 
 const local = { deviceId: 'desk', instanceId: 'test' };
-const company = { ...local, companyId: 'studio' };
-const role = { ...company, roleId: 'worker' };
+const world = { ...local, worldId: 'studio' };
+const role = { ...world, roleId: 'worker' };
 const owner: AuthenticatedCaller = { source: local, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 };
 const leader: AuthenticatedCaller = { ...owner, principal: 'role', subjectId: 'leader' };
 const workspace = { ownerDeviceId: 'desk', rootId: 'repo', relativePath: '.' };
@@ -43,10 +43,10 @@ afterEach(async () => { for (const close of cleanup.splice(0)) await close(); })
 
 function fixture() {
   const dir = mkdtempSync(join(tmpdir(), 'task18-'));
-  const options = { company, path: join(dir, 'company.sqlite') };
-  const db = openCompanyDatabase({ ...options, testSkipFullfsync: true });
-  const writer = companyTransactions(db, company);
-  const reader = startCompanyReader(options);
+  const options = { world, path: join(dir, 'world.sqlite') };
+  const db = openWorldDatabase({ ...options, testSkipFullfsync: true });
+  const writer = worldTransactions(db, world);
+  const reader = startWorldReader(options);
   cleanup.push(async () => { await reader.close(); db.close(); rmSync(dir, { recursive: true }); });
   const read = (domain: string, id: string) => {
     const row = db.prepare('SELECT value_json FROM current_rows WHERE domain=? AND id=?').get(domain, id);
@@ -61,9 +61,9 @@ function fixture() {
     });
     return result!;
   }
-  const send = interventionMailHandler(mailHandlers(fileURLToPath(new URL('../../../../presets', import.meta.url)), company)('conversation.send'));
+  const send = interventionMailHandler(mailHandlers(fileURLToPath(new URL('../../../../presets', import.meta.url)), world)('conversation.send'));
   function mail(id: string, caller = owner, causeId?: string) {
-    const request: CommandEnvelope<'conversation.send'> = { protocolMajor: 1, method: 'conversation.send', target: company,
+    const request: CommandEnvelope<'conversation.send'> = { protocolMajor: 1, method: 'conversation.send', target: world,
       commandId: 'send/' + id, params: { conversationId: caller.principal + '/worker', messageId: id,
         workspace, body: id + ' 原话。\n第二行', recipients: [role], ...(causeId && { causeId }) } };
     const receipt = execute(writer, request, caller, send);
@@ -82,11 +82,11 @@ function fixture() {
     const request = { ...wire, method, target: targetRole, params: typeof lookup === 'string' ? { commandId: lookup } : lookup };
     expect(validRequest(request)).toBe(true);
     const stream = interventionAssembly.readers![method]!(request,
-      { caller: owner, signal, company: () => ({ changed: signal, read: q => reader.request(q ?? {}) }) });
+      { caller: owner, signal, world: () => ({ changed: signal, read: q => reader.request(q ?? {}) }) });
     for await (const result of stream) return result;
   }
   write(tx => {
-    put(tx, { domain: 'organization.company', id: company.companyId }, { businessId: 'biz' });
+    put(tx, { domain: 'organization.world', id: world.worldId }, { businessId: 'biz' });
     put(tx, { domain: 'organization.business', id: 'biz' }, { workspace });
     put(tx, { domain: 'organization.role', id: role.roleId }, { address: role });
     tx.apply(assignOccupant(tx, role, { execution: local, sessionId: round.sessionId, driverVersion: 'sdk', settingsVersion: 'settings',
@@ -127,11 +127,11 @@ function fixture() {
 it('only shows pending legacy letters that wake the recipient at their original membership version', async () => {
   const f = fixture();
   const chat = { conversationId: 'owner/worker' };
-  const other = { ...company, roleId: 'other' };
+  const other = { ...world, roleId: 'other' };
   f.write(tx => put(tx, { domain: 'organization.role', id: other.roleId }, { address: other }));
-  const send = mailHandlers(fileURLToPath(new URL('../../../../presets', import.meta.url)), company)('conversation.send');
+  const send = mailHandlers(fileURLToPath(new URL('../../../../presets', import.meta.url)), world)('conversation.send');
   function legacy(messageId: string, recipients = [role], mentions?: typeof recipients) {
-    const request: CommandEnvelope<'conversation.send'> = { method: 'conversation.send', target: company,
+    const request: CommandEnvelope<'conversation.send'> = { method: 'conversation.send', target: world,
       protocolMajor: 1, commandId: messageId, params: { ...chat, messageId, workspace, body: messageId, recipients,
         ...(mentions && { mentions }) } };
     expect(execute(f.writer, request, owner, send).status).toBe('received');
@@ -198,9 +198,9 @@ it('retains individual evidence across a missing receipt, a later consumed lette
   }, async batch => f.write(tx => mailUnconfirmed(tx, batch.promptId)))).rejects.toThrow('lost reply');
   expect(first.inputs).toEqual([
     { messageId: 'superior', body: 'superior 原话。\n第二行', conversationId: 'role/worker',
-      sender: { ...company, kind: 'role', subjectId: 'leader' } },
+      sender: { ...world, kind: 'role', subjectId: 'leader' } },
     { messageId: 'owner', body: 'owner 原话。\n第二行', conversationId: 'owner/worker',
-      sender: { ...company, kind: 'owner', subjectId: 'owner' } },
+      sender: { ...world, kind: 'owner', subjectId: 'owner' } },
   ]);
   expect(f.batch()).toBeUndefined();
   expect(await f.query('conversation.deliveryStatus', 'send/owner')).toMatchObject({
@@ -306,7 +306,7 @@ it('withdraws the unopened attempt and only its budget holds in the interrupt tr
   expect(f.write(tx => takeOpen(tx, round.attemptId, link, challenge, 'build'))).toBeUndefined();
   expect(f.read('execution.mailInput', JSON.stringify(['first', role.roleId])).attemptId).toBeNull();
   expect(await f.query('conversation.deliveryStatus', 'send/first')).toMatchObject({ messages: [{ state: 'nextRound' }] });
-  for (const key of [['business', 'biz', null], ['company', 'studio', null], ['accountWindow', 'account', 'week']])
+  for (const key of [['business', 'biz', null], ['world', 'studio', null], ['accountWindow', 'account', 'week']])
     expect(f.read('budget.ledger', JSON.stringify(key))).toMatchObject({ used: 0, reserved: 0 });
   const next = { ...round, attemptId: 'retry-attempt', roundId: 'retry-round' };
   expect(f.prepare(next, 'retry-wake')?.messageIds).toEqual(['first']);
@@ -327,7 +327,7 @@ it('resolves a waiting interrupt from the matched notSent open rejection', async
   expect(f.read('budget.reservation', 'wake')).toMatchObject({ state: 'released', rejectedRequestId: refusal.header.requestId });
   expect(f.releasedEvents()).toMatchObject([{ commandId: 'wake', causeId: refusal.header.requestId,
     data: { attemptId: round.attemptId, dispatch: 'notSent', error: refusal.error } }]);
-  for (const key of [['business', 'biz', null], ['company', 'studio', null], ['accountWindow', 'account', 'week']])
+  for (const key of [['business', 'biz', null], ['world', 'studio', null], ['accountWindow', 'account', 'week']])
     expect(f.read('budget.ledger', JSON.stringify(key))).toMatchObject({ used: 0, reserved: 0 });
   expect(await f.query('occupancy.interruptStatus', 'during-open')).toEqual({
     round, commandId: 'during-open', cancelState: 'withdrawnBeforeSend', replyRef: JSON.stringify([round.attemptId, open.header.requestId]),
@@ -338,11 +338,11 @@ it('resolves a waiting interrupt from the matched notSent open rejection', async
 
 it('writes an update failure as system mail without adding the runtime as a member', () => {
   const { write, read } = fixture();
-  const mail = mailHandlers(fileURLToPath(new URL('../../../../presets', import.meta.url)), company);
+  const mail = mailHandlers(fileURLToPath(new URL('../../../../presets', import.meta.url)), world);
   const before = read('conversations.membership', 'owner/worker');
   write(tx => failureNotice(tx, mail, owner, 'update-1', role, 'failure-1', '更新失败，已退回。'));
   expect(read('conversations.message', 'failure-1')).toMatchObject({
-    sender: { ...company, kind: 'system', subjectId: 'runtime' }, causeId: 'update-1', body: '更新失败，已退回。',
+    sender: { ...world, kind: 'system', subjectId: 'runtime' }, causeId: 'update-1', body: '更新失败，已退回。',
   });
   expect(read('conversations.membership', 'owner/worker')).toEqual(before);
   expect(read('owner-inbox.item', 'failure-1').kind).toBe('runtime.failed');

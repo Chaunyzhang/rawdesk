@@ -44,7 +44,7 @@ export function execute<Result extends Record<string, unknown>>(
 ): Receipt<Result> {
   return writer.commit<Result>(command, caller, tx => {
     const key: CommandKey = {
-      companyId: tx.company.companyId, sourceDeviceId: caller.source.deviceId, principal: caller.principal,
+      worldId: tx.world.worldId, sourceDeviceId: caller.source.deviceId, principal: caller.principal,
       subjectId: caller.subjectId, sourceGeneration: caller.sourceGeneration, commandId: command.commandId,
     };
     const digest = requestDigest(command);

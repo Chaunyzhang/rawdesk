@@ -15,7 +15,7 @@ export async function checkRevisionNegotiation() {
     for (const reader of [legacy, current]) {
       const peer = await reader.connect(holder, signal);
       for (const method of ['workspaces.list', 'workspaces.gitGraph']) {
-        const request = route(wire(holder.peer.address, method, location), 'Read', reader.peer.companyId!);
+        const request = route(wire(holder.peer.address, method, location), 'Read', reader.peer.worldId!);
         const result = await peer.client.query(request, signal);
         assert.ok(result && typeof result === 'object' && 'position' in result);
         if (method === 'workspaces.list') assert.ok('entries' in result && Array.isArray(result.entries));

@@ -4,15 +4,15 @@ import type { TransactionReader } from '@rawdesk/command-runtime/ports';
 import type { ReadRoundsParams } from '@rawdesk/contracts/original';
 import type { RoundActivity, ToolResult } from '@rawdesk/contracts/driver';
 import type { ActivityDetail, ToolProgressReading } from '@rawdesk/contracts/round';
-import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
+import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { readRoundActivity } from '../../src/execution/round-activity.js';
 import { ingestReport } from '../../src/execution/ingest.js';
 import { roleWorkspace } from '../../src/execution/wake.js';
 import { ceo, fixture, global, host, office, owner as fixtureOwner } from '../stage-2/task-4/fixture.js';
 
 const holder = { deviceId: 'mac', instanceId: 'instance' };
-const company = { ...holder, companyId: 'company' };
-const role = { ...company, roleId: 'leader' };
+const world = { ...holder, worldId: 'world' };
+const role = { ...world, roleId: 'leader' };
 const owner = { principal: 'owner' as const, source: holder, sourceGeneration: 1, subjectId: 'owner' };
 
 it('returns the original recorded tool input and result for each provider', () => {
@@ -69,7 +69,7 @@ it('returns the original recorded tool input and result for each provider', () =
 });
 
 it('pages stable history while deltas hydrate only the changed rounds, including older attempts', () => {
-  const db = openCompanyDatabase({ path: ':memory:', company });
+  const db = openWorldDatabase({ path: ':memory:', world });
   try {
     const read = (params: ReadRoundsParams = {}) => readRoundActivity(db, { target: role, params, protocolMajor: 1,
       method: 'conversation.readRounds', commandId: 'read' }, owner);
@@ -81,14 +81,14 @@ it('pages stable history while deltas hydrate only the changed rounds, including
       put.run('execution.finalEvidence', 'end' + n, JSON.stringify({ kind: 'result', sourceId: 'end' + n, holder, round: r,
         body: JSON.stringify({ kind: 'driver.terminal', activityVersion: 1, finalText: 'hello' }) }), n);
     }
-    db.exec('UPDATE company_state SET commit_sequence=22');
+    db.exec('UPDATE world_state SET commit_sequence=22');
     const page = read();
     expect(page.rounds.map(v => v.round.attemptId)).toEqual(Array.from({ length: 20 }, (_, i) => 'a' + (i + 3)));
     expect(page.position).toMatchObject({ watermark: 22, complete: false, nextCursor: 'a3' });
     expect(page.rounds.every(v => !v.unavailable.length)).toBe(true);
     const late = round(1);
     put.run('execution.toolProgress', 'task', JSON.stringify({ round: late, reading: { taskId: 'bg', body: 'working', sourceSequence: 7 } }), 23);
-    db.exec('UPDATE company_state SET commit_sequence=23');
+    db.exec('UPDATE world_state SET commit_sequence=23');
     const older = read({ cursor: page.position.nextCursor! });
     expect(older.rounds.map(v => v.round.attemptId)).toEqual(['a1', 'a2']);
     expect(older.position.complete).toBe(true);
@@ -103,7 +103,7 @@ it('pages stable history while deltas hydrate only the changed rounds, including
 });
 
 it('keeps background launch progress until notification and hides tools with final results', () => {
-  const db = openCompanyDatabase({ path: ':memory:', company });
+  const db = openWorldDatabase({ path: ':memory:', world });
   try {
     const round = { role, attemptId: 'a1', sessionId: 's', roundId: 'r1', occupancyGeneration: 1 };
     const read = (params: ReadRoundsParams = {}) => readRoundActivity(db, { target: role, params, protocolMajor: 1,
@@ -123,25 +123,25 @@ it('keeps background launch progress until notification and hides tools with fin
     for (const reading of progress) {
       put.run('execution.toolProgress', reading.toolCallId ?? reading.taskId!, JSON.stringify({ round, reading }), reading.sourceSequence);
     }
-    db.exec('UPDATE company_state SET commit_sequence=5');
+    db.exec('UPDATE world_state SET commit_sequence=5');
     const before = read();
     expect(before.rounds[0]?.latestProgress).toEqual(progress);
 
     evidence(6, 'result', { kind: 'toolResult', toolCallId: 'bash' }, 'command output');
     evidence(7, 'action', { kind: 'backgroundTask', taskId: 'still-running' }, JSON.stringify({ subtype: 'task_updated' }));
-    db.exec('UPDATE company_state SET commit_sequence=7');
+    db.exec('UPDATE world_state SET commit_sequence=7');
     const delta = read({ afterSequence: before.position.watermark });
     expect(delta.rounds[0]?.latestProgress).toEqual([progress[1], progress[2]]);
     expect(delta.rounds[0]?.items.map(item => item.sourceId)).toEqual(['source-2', 'source-6', 'source-7']);
     expect(read().rounds).toEqual(delta.rounds);
 
     evidence(8, 'action', { kind: 'backgroundTask', toolCallId: 'bg-call', taskId: 'bg' }, JSON.stringify({ subtype: 'task_notification', status: 'completed' }));
-    db.exec('UPDATE company_state SET commit_sequence=8');
+    db.exec('UPDATE world_state SET commit_sequence=8');
     const backgroundFinished = read({ afterSequence: delta.position.watermark });
     expect(backgroundFinished.rounds[0]?.latestProgress).toEqual([progress[2]]);
 
     evidence(9, 'action', { kind: 'backgroundTask', taskId: 'still-running' }, JSON.stringify({ subtype: 'task_notification', status: 'completed' }));
-    db.exec('UPDATE company_state SET commit_sequence=9');
+    db.exec('UPDATE world_state SET commit_sequence=9');
     const finished = read({ afterSequence: backgroundFinished.position.watermark });
     expect(finished.rounds).toHaveLength(1);
     expect(finished.rounds[0]).not.toHaveProperty('latestProgress');
@@ -149,7 +149,7 @@ it('keeps background launch progress until notification and hides tools with fin
 });
 
 it('uses a permanent seat’s registered worktree or business root even after it received a dispatch elsewhere', () => {
-  const db = openCompanyDatabase({ path: ':memory:', company });
+  const db = openWorldDatabase({ path: ':memory:', world });
   try {
     const put = db.prepare('INSERT INTO current_rows VALUES(?,?,1,?,1)');
     const workspace = (relativePath: string) => ({ ownerDeviceId: 'mac', rootId: 'root', relativePath });
@@ -158,7 +158,7 @@ it('uses a permanent seat’s registered worktree or business root even after it
     put.run('execution.mailInput', JSON.stringify(['mail', role.roleId]), JSON.stringify({ attemptId: 'taken' }));
     put.run('organization.business', 'business', JSON.stringify({ workspace: workspace('business') }));
     const get = db.prepare('SELECT value_json FROM current_rows WHERE domain=? AND id=?');
-    const tx: TransactionReader = { company, commitSequence: 1, findReceipt: () => undefined, readRow(ref) {
+    const tx: TransactionReader = { world, commitSequence: 1, findReceipt: () => undefined, readRow(ref) {
       const row = get.get(ref.domain, ref.id);
       return row && { version: 1, value: JSON.parse(String(row.value_json)) };
     } };
@@ -171,7 +171,7 @@ it('uses a permanent seat’s registered worktree or business root even after it
 });
 
 it('folds long UTF-8 output, pages the complete view, and reads both originals of one tool call', () => {
-  const db = openCompanyDatabase({ path: ':memory:', company });
+  const db = openWorldDatabase({ path: ':memory:', world });
   try {
     const round = { role, attemptId: 'attempt', sessionId: 's', roundId: 'r', occupancyGeneration: 1 };
     const read = (params: ReadRoundsParams) => readRoundActivity(db, { target: role, params, protocolMajor: 1,
@@ -222,7 +222,7 @@ it('folds long UTF-8 output, pages the complete view, and reads both originals o
 });
 
 it('continues after the last delivered source across unrelated writes and new round activity', () => {
-  const db = openCompanyDatabase({ path: ':memory:', company });
+  const db = openWorldDatabase({ path: ':memory:', world });
   try {
     const round = { role, attemptId: 'active', sessionId: 's', roundId: 'r', occupancyGeneration: 1 };
     const read = (params: ReadRoundsParams) => readRoundActivity(db, { target: role, params, protocolMajor: 1,
@@ -232,18 +232,18 @@ it('continues after the last delivered source across unrelated writes and new ro
     const speech = (sourceId: string, sourceSequence: number, commit: number) => put.run('execution.finalEvidence', sourceId,
       JSON.stringify({ kind: 'action', round, holder, sourceId, sourceSequence, activity: { kind: 'speech' }, body: 'speaking '.repeat(15) }), commit);
     for (let n = 1; n <= 40; n++) speech('speech-' + n, 2 * n, 2 * n);
-    db.exec('UPDATE company_state SET commit_sequence=80');
+    db.exec('UPDATE world_state SET commit_sequence=80');
     const first = read({ maxBytes: 2048 });
     expect(first.nextPart).toBeDefined();
     const items = [...first.rounds[0]!.items];
     put.run('organization.note', 'another-role', '{}', 81);
-    db.exec('UPDATE company_state SET commit_sequence=81');
+    db.exec('UPDATE world_state SET commit_sequence=81');
     const second = read({ maxBytes: 2048, part: first.nextPart! });
     items.push(...second.rounds[0]!.items);
     // A late original lands immediately after the last delivered entry.
     speech('late-original', items.at(-1)!.commitSequence + 1, 82);
     speech('new-speech', 83, 83);
-    db.exec('UPDATE company_state SET commit_sequence=83');
+    db.exec('UPDATE world_state SET commit_sequence=83');
     let part = second.nextPart;
     expect(part).toBeDefined();
     while (part !== undefined) {
@@ -260,7 +260,7 @@ it('continues after the last delivered source across unrelated writes and new ro
     const restart = read({ maxBytes: 2048 });
     const nextId = items[restart.rounds[0]!.items.length]!.sourceId;
     speech('backfilled', 1, 84);
-    db.exec('UPDATE company_state SET commit_sequence=84');
+    db.exec('UPDATE world_state SET commit_sequence=84');
     expect(read({ maxBytes: 2048, part: restart.nextPart! }).rounds[0]!.items[0]!.sourceId).toBe(nextId);
     expect(read({ afterSequence: restart.position.watermark }).rounds[0]!.items[0]!.sourceId).toBe('backfilled');
 
@@ -268,7 +268,7 @@ it('continues after the last delivered source across unrelated writes and new ro
       const newer = { ...round, attemptId: 'new' + n };
       put.run('occupancy.attempt', newer.attemptId, JSON.stringify({ binding: { round: newer }, state: 'idle', terminalSourceId: 'end' + n }), 85 + n);
     }
-    db.exec('UPDATE company_state SET commit_sequence=104');
+    db.exec('UPDATE world_state SET commit_sequence=104');
     expect(() => read({ maxBytes: 2048, part: first.nextPart! })).toThrow(expect.objectContaining({
       error: { code: 'WRITE_CONFLICT', correlationId: 'pages', location: 'part', retry: 'reconcileFirst' },
     }));
@@ -276,7 +276,7 @@ it('continues after the last delivered source across unrelated writes and new ro
 });
 
 it('continues progress chunks until that same reading gets a new sourceSequence', () => {
-  const db = openCompanyDatabase({ path: ':memory:', company });
+  const db = openWorldDatabase({ path: ':memory:', world });
   try {
     const round = { role, attemptId: 'progress', sessionId: 's', roundId: 'r', occupancyGeneration: 1 };
     const sourceId = JSON.stringify([round.attemptId, 'tool', 'running']);
@@ -286,13 +286,13 @@ it('continues progress chunks until that same reading gets a new sourceSequence'
     put.run('occupancy.attempt', round.attemptId, JSON.stringify({ binding: { round }, state: 'inRound' }), 1);
     const reading = { toolCallId: 'running', body: '检查进度📂'.repeat(800), sourceSequence: 7 };
     put.run('execution.toolProgress', sourceId, JSON.stringify({ round, reading }), 48);
-    db.exec('UPDATE company_state SET commit_sequence=50');
+    db.exec('UPDATE world_state SET commit_sequence=50');
     const first = read({});
     expect(first.position.filter.atSourceSequence).toBe(reading.sourceSequence);
     const resume = { part: first.nextPart!, atSourceSequence: Number(first.position.filter.atSourceSequence) };
     const legacy = { part: first.nextPart!, atWatermark: first.position.watermark };
     put.run('execution.toolProgress', 'other', JSON.stringify({ round, reading: { ...reading, toolCallId: 'other' } }), 51);
-    db.exec('UPDATE company_state SET commit_sequence=51');
+    db.exec('UPDATE world_state SET commit_sequence=51');
     for (const guard of [resume, legacy]) {
       let text = first.sourceChunk!.text, part = first.nextPart;
       while (part !== undefined) {
@@ -306,7 +306,7 @@ it('continues progress chunks until that same reading gets a new sourceSequence'
     }
     db.prepare("UPDATE current_rows SET version=2, value_json=?, commit_sequence=52 WHERE domain='execution.toolProgress' AND id=?")
       .run(JSON.stringify({ round, reading: { ...reading, body: 'done', sourceSequence: 8 } }), sourceId);
-    db.exec('UPDATE company_state SET commit_sequence=52');
+    db.exec('UPDATE world_state SET commit_sequence=52');
     for (const [params, location] of [[resume, 'atSourceSequence'], [legacy, 'atWatermark']] as const) {
       expect(() => read(params)).toThrow(expect.objectContaining({
         error: { code: 'WRITE_CONFLICT', correlationId: 'chunks', location, retry: 'reconcileFirst' },

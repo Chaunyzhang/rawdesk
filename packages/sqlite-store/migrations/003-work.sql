@@ -9,19 +9,19 @@ ALTER TABLE current_rows ADD COLUMN work_row_valid INTEGER GENERATED ALWAYS AS (
     WHEN 'assignments.claim' THEN id = value_json ->> '$.assignmentId'
       AND ((value_json -> '$.claimant.round') IS NULL OR
         (value_json ->> '$.claimant.role.deviceId', value_json ->> '$.claimant.role.instanceId',
-         value_json ->> '$.claimant.role.companyId', value_json ->> '$.claimant.role.roleId', value_json ->> '$.claimant.occupancyGeneration') =
+         value_json ->> '$.claimant.role.worldId', value_json ->> '$.claimant.role.roleId', value_json ->> '$.claimant.occupancyGeneration') =
         (value_json ->> '$.claimant.round.role.deviceId', value_json ->> '$.claimant.round.role.instanceId',
-         value_json ->> '$.claimant.round.role.companyId', value_json ->> '$.claimant.round.role.roleId', value_json ->> '$.claimant.round.occupancyGeneration'))
+         value_json ->> '$.claimant.round.role.worldId', value_json ->> '$.claimant.round.role.roleId', value_json ->> '$.claimant.round.occupancyGeneration'))
     WHEN 'assignments.delivery' THEN id = value_json ->> '$.deliveryId' AND (value_json ->> '$.mail.messageId') IS NOT NULL
       AND ((value_json -> '$.sender.round') IS NULL OR (
         (value_json ->> '$.sender.role.deviceId', value_json ->> '$.sender.role.instanceId',
-         value_json ->> '$.sender.role.companyId', value_json ->> '$.sender.role.roleId', value_json ->> '$.sender.occupancyGeneration') =
+         value_json ->> '$.sender.role.worldId', value_json ->> '$.sender.role.roleId', value_json ->> '$.sender.occupancyGeneration') =
         (value_json ->> '$.sender.round.role.deviceId', value_json ->> '$.sender.round.role.instanceId',
-         value_json ->> '$.sender.round.role.companyId', value_json ->> '$.sender.round.role.roleId', value_json ->> '$.sender.round.occupancyGeneration')
+         value_json ->> '$.sender.round.role.worldId', value_json ->> '$.sender.round.role.roleId', value_json ->> '$.sender.round.occupancyGeneration')
         AND (value_json ->> '$.sender.role.deviceId', value_json ->> '$.sender.role.instanceId',
-             value_json ->> '$.sender.role.companyId', value_json ->> '$.sender.role.roleId') =
+             value_json ->> '$.sender.role.worldId', value_json ->> '$.sender.role.roleId') =
             (value_json ->> '$.initiator.deviceId', value_json ->> '$.initiator.instanceId',
-             value_json ->> '$.initiator.companyId', value_json ->> '$.initiator.subjectId')))
+             value_json ->> '$.initiator.worldId', value_json ->> '$.initiator.subjectId')))
     WHEN 'workspaces.worktree' THEN id = value_json ->> '$.worktreeId' AND version = value_json ->> '$.version'
       AND (value_json ->> '$.holder.deviceId') = (value_json ->> '$.checkout.workspace.ownerDeviceId')
       AND (value_json ->> '$.holder.deviceId') = (value_json ->> '$.repository.workspace.ownerDeviceId')
@@ -43,7 +43,7 @@ ALTER TABLE current_rows ADD COLUMN work_row_valid INTEGER GENERATED ALWAYS AS (
       AND (value_json ->> '$.fromRecordId') IS NOT NULL AND (value_json ->> '$.kind') IS NOT NULL
       AND (value_json ->> '$.toRecordId') IS NOT NULL
     WHEN 'memory.collection' THEN id = 'final'
-    WHEN 'approvals.rules' THEN id = 'company' AND version = value_json ->> '$.version'
+    WHEN 'approvals.rules' THEN id = 'world' AND version = value_json ->> '$.version'
     WHEN 'approvals.action' THEN id = value_json ->> '$.binding.actionId'
       AND (value_json ->> '$.binding.execution.deviceId') IS NOT NULL AND (value_json ->> '$.binding.execution.instanceId') IS NOT NULL
       AND (value_json ->> '$.binding.request.kind') IS NOT NULL
@@ -55,11 +55,11 @@ ALTER TABLE current_rows ADD COLUMN work_row_valid INTEGER GENERATED ALWAYS AS (
           AND (value_json ->> '$.binding.request.target.round.attemptId', value_json ->> '$.binding.request.target.round.roundId',
                value_json ->> '$.binding.request.target.round.sessionId', value_json ->> '$.binding.request.target.round.occupancyGeneration',
                value_json ->> '$.binding.request.target.round.role.deviceId', value_json ->> '$.binding.request.target.round.role.instanceId',
-               value_json ->> '$.binding.request.target.round.role.companyId', value_json ->> '$.binding.request.target.round.role.roleId') =
+               value_json ->> '$.binding.request.target.round.role.worldId', value_json ->> '$.binding.request.target.round.role.roleId') =
               (value_json ->> '$.binding.originalAction.round.attemptId', value_json ->> '$.binding.originalAction.round.roundId',
                value_json ->> '$.binding.originalAction.round.sessionId', value_json ->> '$.binding.originalAction.round.occupancyGeneration',
                value_json ->> '$.binding.originalAction.round.role.deviceId', value_json ->> '$.binding.originalAction.round.role.instanceId',
-               value_json ->> '$.binding.originalAction.round.role.companyId', value_json ->> '$.binding.originalAction.round.role.roleId')
+               value_json ->> '$.binding.originalAction.round.role.worldId', value_json ->> '$.binding.originalAction.round.role.roleId')
         WHEN 'session' THEN
           (value_json ->> '$.binding.request.connectionId') IS NOT NULL AND (value_json ->> '$.binding.request.requestId') IS NOT NULL
         ELSE 1 END
@@ -129,14 +129,14 @@ WHEN NEW.domain IN ('conversations.correction', 'conversations.roundDelivery') A
     AND (m.value_json ->> '$.conversationId') = (NEW.value_json ->> '$.message.conversationId')
     AND (m.value_json ->> '$.commandId') = (NEW.value_json ->> '$.commandId')
     AND (d.value_json ->> '$.recipient.deviceId', d.value_json ->> '$.recipient.instanceId',
-         d.value_json ->> '$.recipient.companyId', d.value_json ->> '$.recipient.roleId') =
+         d.value_json ->> '$.recipient.worldId', d.value_json ->> '$.recipient.roleId') =
         (NEW.value_json ->> '$.message.role.deviceId', NEW.value_json ->> '$.message.role.instanceId',
-         NEW.value_json ->> '$.message.role.companyId', NEW.value_json ->> '$.message.role.roleId')
+         NEW.value_json ->> '$.message.role.worldId', NEW.value_json ->> '$.message.role.roleId')
     AND (NEW.domain <> 'conversations.correction' OR
         (d.value_json ->> '$.recipient.deviceId', d.value_json ->> '$.recipient.instanceId',
-         d.value_json ->> '$.recipient.companyId', d.value_json ->> '$.recipient.roleId') =
+         d.value_json ->> '$.recipient.worldId', d.value_json ->> '$.recipient.roleId') =
         (NEW.value_json ->> '$.originalAction.round.role.deviceId', NEW.value_json ->> '$.originalAction.round.role.instanceId',
-         NEW.value_json ->> '$.originalAction.round.role.companyId', NEW.value_json ->> '$.originalAction.round.role.roleId'))
+         NEW.value_json ->> '$.originalAction.round.role.worldId', NEW.value_json ->> '$.originalAction.round.role.roleId'))
 )
 BEGIN
   SELECT RAISE(ABORT, 'intervention does not match a role mailbox delivery');
@@ -179,9 +179,9 @@ WHEN NEW.domain = 'assignments.delivery' AND NOT EXISTS (
   SELECT 1 FROM current_rows a
   WHERE a.domain = 'assignments.assignment' AND a.id = (NEW.value_json ->> '$.assignmentId')
     AND (a.value_json ->> '$.origin.role.deviceId', a.value_json ->> '$.origin.role.instanceId',
-         a.value_json ->> '$.origin.role.companyId', a.value_json ->> '$.origin.role.roleId') =
+         a.value_json ->> '$.origin.role.worldId', a.value_json ->> '$.origin.role.roleId') =
         (NEW.value_json ->> '$.mail.role.deviceId', NEW.value_json ->> '$.mail.role.instanceId',
-         NEW.value_json ->> '$.mail.role.companyId', NEW.value_json ->> '$.mail.role.roleId')
+         NEW.value_json ->> '$.mail.role.worldId', NEW.value_json ->> '$.mail.role.roleId')
     AND (a.value_json ->> '$.origin.conversationId') = (NEW.value_json ->> '$.mail.conversationId')
 )
 BEGIN
@@ -198,7 +198,7 @@ BEGIN
 END;
 
 -- The holder has already registered these versions. Delivery verifies their
--- keys and digests without reading artifact bytes on the company writer.
+-- keys and digests without reading artifact bytes on the world writer.
 CREATE TRIGGER work_delivery_versions BEFORE INSERT ON current_rows
 WHEN NEW.domain = 'assignments.delivery' AND EXISTS (
   SELECT 1 FROM json_each(NEW.value_json, '$.artifacts') ref WHERE NOT EXISTS (
@@ -231,9 +231,9 @@ WHEN NEW.domain = 'approvals.approval' AND NOT EXISTS (
     AND (i.value_json ->> '$.kind') = 'approval' AND (i.value_json ->> '$.sourceId') = a.id
     AND (i.value_json ->> '$.businessId') = (a.value_json ->> '$.binding.businessId')
     AND (i.value_json ->> '$.sourceRole.deviceId', i.value_json ->> '$.sourceRole.instanceId',
-         i.value_json ->> '$.sourceRole.companyId', i.value_json ->> '$.sourceRole.roleId') =
+         i.value_json ->> '$.sourceRole.worldId', i.value_json ->> '$.sourceRole.roleId') =
         (a.value_json ->> '$.binding.mailbox.role.deviceId', a.value_json ->> '$.binding.mailbox.role.instanceId',
-         a.value_json ->> '$.binding.mailbox.role.companyId', a.value_json ->> '$.binding.mailbox.role.roleId')
+         a.value_json ->> '$.binding.mailbox.role.worldId', a.value_json ->> '$.binding.mailbox.role.roleId')
     AND (i.value_json ->> '$.conversationId') = (a.value_json ->> '$.binding.mailbox.conversationId')
 )
 BEGIN

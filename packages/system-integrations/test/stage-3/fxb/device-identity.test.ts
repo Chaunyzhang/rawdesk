@@ -15,7 +15,7 @@ vi.mock('../../../src/native-owner/helper.js', async original => ({
   ...await original<typeof helper>(), loadNativeOwnerAddon: vi.fn(), systemKeys: vi.fn(),
 }));
 
-const instance: InstanceConfiguration = { address: { deviceId: 'machine', instanceId: 'prod' }, kind: 'production', mode: 'company' };
+const instance: InstanceConfiguration = { address: { deviceId: 'machine', instanceId: 'prod' }, kind: 'production', mode: 'world' };
 const generate = () => generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ format: 'der', type: 'pkcs8' });
 
 it.each(['darwin', 'win32', 'linux'] as const)('%s provisions once and reopens the same TLS identity', platform => {

@@ -15,11 +15,11 @@ const { executeSettings } = fromEngine('@rawdesk/command-runtime/owner-settings'
 const { issueOwnerChallenge } = fromEngine('@rawdesk/command-runtime/owner-authorize');
 const { executeAccountingLimit } = fromEngine('@rawdesk/command-runtime/pricing-ports');
 const { createBudgetPort } = fromEngine('@rawdesk/command-runtime/admit-round');
-const { openCompanyDatabase } = fromEngine('@rawdesk/sqlite-store/company-db');
-const { companyTransactions } = fromEngine('@rawdesk/sqlite-store/writer');
+const { openWorldDatabase } = fromEngine('@rawdesk/sqlite-store/world-db');
+const { worldTransactions } = fromEngine('@rawdesk/sqlite-store/writer');
 const address = { deviceId: '笔记本', instanceId: 'test' };
-const company = { ...address, companyId: '工作室' };
-const scope = { kind: 'company', scopeId: company.companyId, currency: 'USD' } as const;
+const world = { ...address, worldId: '工作室' };
+const scope = { kind: 'world', scopeId: world.worldId, currency: 'USD' } as const;
 const changes: SettingsChange[] = [
   { method: 'budget.setLimit', expectedVersion: 0, before: { limit: { scope, limit: null } }, params: { limit: { scope, limit: 2500000 } } },
   { method: 'approvals.setRules', expectedVersion: 0, before: { rules: [] }, params: { rules: [{ ruleId: 'merge', operation: 'git.merge',
@@ -30,16 +30,16 @@ const changes: SettingsChange[] = [
 async function withOwnerCli(test: (run: (args: string[]) => ReturnType<typeof runOwnerCli>, methods: string[], reviews: string[]) => Promise<void>) {
   const dir = mkdtempSync(join(tmpdir(), 'rd-i13-cli-'));
   const root = join(dir, 'test');
-  const db = openCompanyDatabase({ path: ':memory:', company });
+  const db = openWorldDatabase({ path: ':memory:', world });
   try {
     mkdirSync(root);
-    const config = { address, kind: 'test' as const, mode: 'company' as const };
+    const config = { address, kind: 'test' as const, mode: 'world' as const };
     const keys = generateKeyPairSync('ec', { namedCurve: 'P-256' });
     const jwk = keys.publicKey.export({ format: 'jwk' });
     const point = Buffer.concat([Buffer.from([4]), Buffer.from(jwk.x!, 'base64url'), Buffer.from(jwk.y!, 'base64url')]);
     const record = { publicKey: point.toString('base64'), controlId: 'control-' + createHash('sha256').update(point).digest('hex') };
     const registered = { controlId: record.controlId, address, publicKey: createPublicKey(keys.privateKey) };
-    const writer = companyTransactions(db, company);
+    const writer = worldTransactions(db, world);
     const budget = createBudgetPort(() => undefined);
     const methods: string[] = [];
     const reviews: string[] = [];
@@ -49,9 +49,9 @@ async function withOwnerCli(test: (run: (args: string[]) => ReturnType<typeof ru
       command: async (command: WireCommandEnvelope) => {
       methods.push(command.method);
       if (command.method === 'owner.challenge') return issueOwnerChallenge(writer, command, owner, registered);
-      if (command.method === 'budget.setLimit') return executeAccountingLimit(writer, command, owner, registered, budget, () => ({ companyCurrency: 'USD' }));
+      if (command.method === 'budget.setLimit') return executeAccountingLimit(writer, command, owner, registered, budget, () => ({ worldCurrency: 'USD' }));
       if (command.method !== 'owner.applySettings') throw Error(command.method);
-      return executeSettings(writer, command, owner, registered, budget, () => ({ companyCurrency: 'USD' }));
+      return executeSettings(writer, command, owner, registered, budget, () => ({ worldCurrency: 'USD' }));
     } };
     const native = bindOwnerClient(config, root, { invoke: async (_bin, args, input) => {
       expect(args[2]).toBe(canonicalJson(config));
@@ -65,7 +65,7 @@ async function withOwnerCli(test: (run: (args: string[]) => ReturnType<typeof ru
       return { signature: sign('sha256', ownerChallengeBytes(challenge), keys.privateKey).toString('base64') };
     } });
     await native.ensureRegistration();
-    const run = (args: string[]) => runOwnerCli(['owner', ...args, '--instance', 'test', '--company', company.companyId], () => {}, {
+    const run = (args: string[]) => runOwnerCli(['owner', ...args, '--instance', 'test', '--world', world.worldId], () => {}, {
       connectLocal: async () => client, connectSupervisor: async () => { throw Error('Unexpected device command'); },
       ensureOwnerRegistration: async () => { await native.ensureRegistration(); },
       signOwnerChallenge: async (_endpoint, challenge, details) => {
@@ -95,14 +95,14 @@ it('confirms each protected CLI save once, including a budget-only save, and sub
   });
 });
 
-it('clears a single company budget through owner set-limit with a signed null limit', async () => {
+it('clears a single world budget through owner set-limit with a signed null limit', async () => {
   await withOwnerCli(async (run, methods, reviews) => {
     const set = (limit: number | null, version: number) => run(['set-limit', '--expected-version', String(version),
       '--params', JSON.stringify({ limit: { scope, limit } })]);
     expect(await set(1000000, 0)).toMatchObject({ result: { version: 1 } });
     expect(await set(null, 1)).toMatchObject({ result: { version: 2 } });
     expect(methods).toEqual(['owner.challenge', 'budget.setLimit', 'owner.challenge', 'budget.setLimit']);
-    expect(JSON.parse(reviews[1]!)).toEqual({ method: 'budget.setLimit', target: company, expectedVersion: 1,
+    expect(JSON.parse(reviews[1]!)).toEqual({ method: 'budget.setLimit', target: world, expectedVersion: 1,
       params: { limit: { scope, limit: null } } });
   });
 });

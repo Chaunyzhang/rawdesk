@@ -3,13 +3,13 @@
 type SourceCursor = unknown;
 
 /**
- * Submit on the sender's company. destination is the holder of the addressed conversation,
+ * Submit on the sender's world. destination is the holder of the addressed conversation,
  * including when there are no named recipients. The scoped immutable references travel
  * independently of the letter.
  */
 export type PeerSendParams<View extends "legacy" | "wire" = "legacy"> = {
     attachments?: ScopedArtifactRef[];
-    destination:  CompanyAddress;
+    destination:  WorldAddress;
     message:      SendMessageParams<View>;
 }
 
@@ -23,19 +23,19 @@ export type ScopedArtifactRef = {
 }
 
 /**
- * A workspace is selected separately. Company work omits businessId, business work
- * identifies both owners.
+ * A workspace is selected separately. World work omits businessId, business work identifies
+ * both owners.
  *
- * Existing business records may omit scope and companyId together. An explicit scope always
- * identifies its company.
+ * Existing business records may omit scope and worldId together. An explicit scope always
+ * identifies its world.
  */
 export type ExecutionScope = {
     businessId?: string;
-    companyId:   string;
     scope:       ScopeKind;
+    worldId:     string;
 }
 
-export type ScopeKind = "company" | "business";
+export type ScopeKind = "world" | "business";
 
 /**
  * One immutable version. digest is SHA-256 of the artifact bytes.
@@ -52,10 +52,10 @@ export type InstanceAddress = {
     instanceId: string;
 }
 
-export type CompanyAddress = {
-    companyId:  string;
+export type WorldAddress = {
     deviceId:   string;
     instanceId: string;
+    worldId:    string;
 }
 
 /**
@@ -66,18 +66,18 @@ export type SendMessageParams<View extends "legacy" | "wire" = "legacy"> = {
     businessId?:    string;
     causeId?:       string;
     causeKind?:     MessageCauseKind;
-    companyId?:     string;
     conversationId: string;
     groupId?:       string;
     mentions?:      RoleAddress[];
     messageId:      string;
     /**
-     * Recipient roles. An empty list sends only to the company owner in this conversation.
+     * Recipient roles. An empty list sends only to the world owner in this conversation.
      */
     recipients:  RoleAddress[];
     relationId?: string;
     scope?:      ScopeKind;
     workspace?:  WorkspaceRef;
+    worldId?:    string;
 } & (View extends "legacy" ? { workspace: WorkspaceRef; scope?: "business" } : {})
 
 /**
@@ -87,10 +87,10 @@ export type SendMessageParams<View extends "legacy" | "wire" = "legacy"> = {
 export type MessageCauseKind = "message" | "assignment" | "correction" | "action";
 
 export type RoleAddress = {
-    companyId:  string;
     deviceId:   string;
     instanceId: string;
     roleId:     string;
+    worldId:    string;
 }
 
 export type WorkspaceRef = {
@@ -117,11 +117,11 @@ export type OpenConversationParams = {
  * roleId.
  */
 export type MessageAuthor = {
-    companyId:  string;
     deviceId:   string;
     instanceId: string;
     kind:       CollectorKind;
     subjectId:  string;
+    worldId:    string;
 }
 
 export type CollectorKind = "owner" | "role" | "system";
@@ -193,10 +193,10 @@ export type SnapshotPosition = {
  * Each operation specifies the address at which its owner accepts the request.
  */
 export type TargetAddress = {
-    companyId?: string;
     deviceId:   string;
     instanceId: string;
     roleId?:    string;
+    worldId?:   string;
 }
 
 /**
@@ -268,7 +268,7 @@ export type BlindReplyReceipt = {
 }
 
 /**
- * The original command receipt on this company writer.
+ * The original command receipt on this world writer.
  */
 export type ReceiptRef = {
     commandId:      string;
@@ -562,7 +562,7 @@ export type UpdateSourceParams = {
 export type UpdateSourceParamsKind = "source";
 
 /**
- * The target role owns this local command in the named company and workspace. Only business
+ * The target role owns this local command in the named world and workspace. Only business
  * grants can be requested. Credentials are references.
  */
 export type SourceDefinition = {
@@ -657,7 +657,7 @@ export type WakeOccurrence = {
 export type WakeOccurrenceKind = "wait" | "schedule" | "source" | "loop";
 
 /**
- * Original RawDesk round attempt. The role address names the holding company. The execution
+ * Original RawDesk round attempt. The role address names the holding world. The execution
  * endpoint is bound independently.
  */
 export type RoundRef = {
@@ -731,13 +731,12 @@ export type NotificationIntent = {
  * The role chat and the unified inbox display this same item ID. Owner-private items
  * require the trusted control connection.
  *
- * Existing business records may omit scope and companyId together. An explicit scope always
- * identifies its company.
+ * Existing business records may omit scope and worldId together. An explicit scope always
+ * identifies its world.
  */
 export type InboxItem<View extends "legacy" | "wire" = "legacy"> = {
     body:           string;
     businessId?:    string;
-    companyId?:     string;
     conversationId: string;
     /**
      * Unix time in milliseconds at the engine write. Zero means the legacy item has no recorded
@@ -773,6 +772,7 @@ export type InboxItem<View extends "legacy" | "wire" = "legacy"> = {
     updatedAtMs?: number;
     version?:     number;
     visibility:   Visibility;
+    worldId?:     string;
 } & (View extends "legacy" ? { businessId: string; scope?: "business" } : {})
 
 export type Resolution = "answered" | "withdrawn";
@@ -798,7 +798,7 @@ export type ItemResponseKind = "forward" | "opinion" | "answer" | "decision" | "
 
 export type InboxItemStatus = "open" | "resolved";
 
-export type Visibility = "business" | "company" | "owner";
+export type Visibility = "business" | "world" | "owner";
 
 export type TodoGraph<View extends "legacy" | "wire" = "legacy"> = {
     assignmentId: string;
@@ -822,7 +822,6 @@ export type DispatchParams<View extends "legacy" | "wire" = "legacy"> = {
     body:           string;
     businessId?:    string;
     causeId?:       string;
-    companyId?:     string;
     conversationId: string;
     groupId?:       string;
     messageId:      string;
@@ -830,10 +829,11 @@ export type DispatchParams<View extends "legacy" | "wire" = "legacy"> = {
     relationId?:    string;
     scope?:         ScopeKind;
     workspace:      WorkspaceRef;
+    worldId?:       string;
 } & (View extends "legacy" ? { scope?: "business" } : {})
 
 /**
- * Committed with the verified delivery on the owning company. The original delivery carries
+ * Committed with the verified delivery on the owning world. The original delivery carries
  * the mailbox and readable host artifacts.
  */
 export type RemoteDeliveryLink = {
@@ -849,8 +849,8 @@ export type RemoteDeliverySource = {
 }
 
 /**
- * Stable across reconnects. The role identifies the owning company, execution identifies
- * the running instance, and tree and round identify this occurrence.
+ * Stable across reconnects. The role identifies the owning world, execution identifies the
+ * running instance, and tree and round identify this occurrence.
  */
 export type RemoteRoundRef = {
     execution: InstanceAddress;

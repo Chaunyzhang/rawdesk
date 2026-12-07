@@ -18,7 +18,7 @@ import { observeBackgroundTool } from '../../../src/execution/subagent-reports.j
 import { recoverWakeWork, scanSchedules, triggerHandlers } from '../../../src/execution/triggers.js';
 import { deliveryRef, prepareMailWake, put } from '../../../src/execution/wake.js';
 import { header, link, scope } from '../task-11/fixture.js';
-import { account, ceo, company, editor, fixture, global, host, office, owner, repo, studio } from '../task-4/fixture.js';
+import { account, ceo, world, editor, fixture, global, host, office, owner, repo, studio } from '../task-4/fixture.js';
 
 type Fixture = ReturnType<typeof fixture>;
 
@@ -140,7 +140,7 @@ it('requires the original login and resumed session, and Continue still checks a
     expect(a.state().state).toBe('loginRequired');
     for (const scope of [
       { kind: 'business', scopeId: 'a', currency: 'USD' },
-      { kind: 'company', scopeId: company.companyId, currency: 'USD' },
+      { kind: 'world', scopeId: world.worldId, currency: 'USD' },
       { kind: 'accountWindow', scopeId: a.accountRef, windowId: 'w' },
     ] satisfies LedgerScope[]) {
       const ref = { domain: 'budget.limit', id: ledgerId(scope) };
@@ -369,7 +369,7 @@ it('creates one login reminder without a signed-in identity and reopens it under
     expect(await previous.recheck(previous.request(), expired(previous, 1000))).toBeUndefined();
     const [first] = openLoginItems(f);
     expect(openLoginItems(f)).toHaveLength(1);
-    expect(first).toMatchObject({ sourceRole: ceo, scope: 'company', conversationId: 'desk/ceo' });
+    expect(first).toMatchObject({ sourceRole: ceo, scope: 'world', conversationId: 'desk/ceo' });
     expect(previous.state().state).toBe('loginRequired');
     current.terminal('ACCOUNT_LOGIN_REQUIRED', 1500);
     expect(openLoginItems(f)).toMatchObject([{ itemId: first.itemId }]);

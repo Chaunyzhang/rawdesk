@@ -15,7 +15,7 @@ import { hostReconnect, stopDevelopmentHosts } from './host-reconnect.js';
 import { type WorkerSeat, type Host, hostSessions } from './host-session.js';
 import { hostTools } from './host-tools.js';
 import { hostTrees } from './host-trees.js';
-import { companyEngines } from './runtime/company-engines.js';
+import { worldEngines } from './runtime/world-engines.js';
 import { startEngineControl } from './runtime/engine-control.js';
 import type { RuntimeSupervisor } from './runtime/rollback.js';
 import { resolveWorkspace } from './start-tree.js';
@@ -52,21 +52,21 @@ const peerRounds = peerRoundRoute(endpoint, versionRoot, () => {
   if (!pair) throw localFailure('HOST_OFFLINE');
   return pair;
 });
-const supervisor = await startSupervisor(endpoint, versionRoot, runtimeReady.promise, key, companyId => {
-  if (companyId) return transfers.get(companyId)?.promise;
+const supervisor = await startSupervisor(endpoint, versionRoot, runtimeReady.promise, key, worldId => {
+  if (worldId) return transfers.get(worldId)?.promise;
   if (transfers.size) return Promise.any([...transfers.values()].map(transfer => transfer.promise));
 }, config => {
   const options = peerRounds.options(config);
   return { ...options, remote: delivery.remote(config, workspaceFiles.remote(config.address, options.remote)),
-    companyRemote: withArtifactRoutes(peerMail.remote, peerArtifacts.remote) };
+    worldRemote: withArtifactRoutes(peerMail.remote, peerArtifacts.remote) };
 });
 pair = supervisor.pairing;
 peerRounds.start();
-await runInstanceMode(supervisor.config, startCompany, () => supervisor.exited);
+await runInstanceMode(supervisor.config, startWorld, () => supervisor.exited);
 await peerRounds.close();
 await workspaceFiles.close();
 
-async function startCompany() {
+async function startWorld() {
   const sockets = socketDirectory(endpoint);
   const local = supervisor.instance;
   const localAgents = startAgentInventory(instanceRoot, versionRoot, local, supervisor.shutdown);
@@ -114,9 +114,9 @@ async function startCompany() {
       devices, peerMail: peerMail.bind(supervisor.pairing, writers, transfers, writerCall, supervisor.endpointFor), approval: tools.approval,
       peerDelivery: delivery.dispatch(supervisor.endpointFor),
       workspaces: workspaceFiles.dispatch(supervisor.endpointFor),
-      peerExecution: peerRounds.companyDispatch(async (company, launch, value, signal) => {
-        const writer = writers.get(company.companyId);
-        if (transfers.has(company.companyId) || signal.aborted || !writer || writer.engineLaunchId !== launch) throw localFailure('HOST_OFFLINE');
+      peerExecution: peerRounds.worldDispatch(async (world, launch, value, signal) => {
+        const writer = writers.get(world.worldId);
+        if (transfers.has(world.worldId) || signal.aborted || !writer || writer.engineLaunchId !== launch) throw localFailure('HOST_OFFLINE');
         return writerCall(writer, 'peerRound', value, signal);
       }, local, supervisor.endpointFor),
       original,
@@ -126,7 +126,7 @@ async function startCompany() {
     })),
   });
   const reconnect = hostReconnect({ instanceRoot, versionRoot, local, sockets, writers, hosts, writerCall, treePositions: trees.treePositions, stopping, serveHost });
-  const { boot, scanPublications, ready } = companyEngines({
+  const { boot, scanPublications, ready } = worldEngines({
     endpoint, versionRoot, sockets, local, supervisor, development, control, writers, transfers, released, retire, trees, reconnect: peerRounds.reconnect(reconnect, writers, w => writerCall(w, 'reconnectRounds')), serve, onError,
   });
   runtimeReady.resolve(ready);

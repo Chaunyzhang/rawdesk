@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import type { CompanyAddress, RequestEnvelope } from '@rawdesk/contracts/base';
+import type { WorldAddress, RequestEnvelope } from '@rawdesk/contracts/base';
 import type { OpenRound, OpenRoundRejected, RoundTerminal } from '@rawdesk/contracts/driver';
 import type { ChallengeRequest, SetLimitParams } from '@rawdesk/contracts/owner';
 import type { RoundPermit, RoundRef } from '@rawdesk/contracts/round';
@@ -72,7 +72,7 @@ export function createBudgetPort(prices: PriceLookup, readState: ReadBudgetAccou
 
 const occupancy: RoundOccupancyPort = { bind, start };
 
-// Dispatch, timers and mail wakeups all call this in the company write transaction.
+// Dispatch, timers and mail wakeups all call this in the world write transaction.
 // The caller adds its send intent and commits the returned changes before contacting the driver.
 export function admitRound(
   tx: TransactionReader, budget: BudgetPort, target: RoundRef, input: Omit<ReservationInput, 'binding'>,
@@ -114,7 +114,7 @@ export function rejectRound(tx: TransactionReader, open: Pick<OpenRound<'wire'>,
   return withBudgetAlerts(tx, { ...changes, rows: [...changes.rows, ...attempt.rows] });
 }
 
-type LimitCommand = RequestEnvelope<'budget.setLimit', CompanyAddress, SetLimitParams>;
+type LimitCommand = RequestEnvelope<'budget.setLimit', WorldAddress, SetLimitParams>;
 
 // Task-10 supplies challengeRequest and the authorizer bound to this command, its
 // authenticated caller and limitTarget(scope). Its changes contain the decision and audit.

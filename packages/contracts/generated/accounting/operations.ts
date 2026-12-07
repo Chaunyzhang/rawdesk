@@ -10,7 +10,7 @@ export const operations = {
       "owner",
       "role"
     ],
-    "target": "base.json#/definitions/CompanyAddress",
+    "target": "base.json#/definitions/WorldAddress",
     "params": "#/definitions/PublishPricesParams",
     "result": "#/definitions/PriceVersionRef",
     "error": "base.json#/definitions/CommandError",
@@ -24,7 +24,7 @@ export const operations = {
 
 export interface OperationTypes {
   "pricing.publish": {
-    target: import("../base/types.js").CompanyAddress;
+    target: import("../base/types.js").WorldAddress;
     params: import("./types.js").PublishPricesParams;
     result: import("./types.js").PriceVersionRef;
   };

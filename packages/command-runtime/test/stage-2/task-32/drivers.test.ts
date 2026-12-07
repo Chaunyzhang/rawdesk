@@ -95,7 +95,7 @@ it('charges Claude adjacent model readings and agy transcript steps using their 
       input: 2_000_000, output: 4_000_000, cacheRead: 6_000_000, cacheCreation: 8_000_000,
     } }] }).status).toBe('applied');
     expect(f.balance(global).used).toBe(36 + 41_229);
-    expect(f.read({ ...scope, consumptionId: 'round/claude' }).consumption!.postings.filter(p => p.scope.kind === 'company' && p.repricing))
+    expect(f.read({ ...scope, consumptionId: 'round/claude' }).consumption!.postings.filter(p => p.scope.kind === 'world' && p.repricing))
       .toMatchObject([{ amount: 18, basis: { kind: 'reported' } }]);
   } finally { f.db.close(); }
 });

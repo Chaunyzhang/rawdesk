@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { CompanyAddress, InstanceAddress, RoleAddress, WorkspaceRef } from '@rawdesk/contracts/base';
-import { checkPeerIdentity, sameCompany, sameInstance, type TrustSubject } from '@rawdesk/contracts/devices';
+import type { WorldAddress, InstanceAddress, RoleAddress, WorkspaceRef } from '@rawdesk/contracts/base';
+import { checkPeerIdentity, sameWorld, sameInstance, type TrustSubject } from '@rawdesk/contracts/devices';
 import { checkExecutionPlacement, type AuthenticatedExecutionLink, type RemoteOpenRound } from '@rawdesk/contracts/devices/execution';
 import type { HarnessSelection, RegisteredAccount } from '@rawdesk/contracts/harness';
 import type { OpenRoundRejected } from '@rawdesk/contracts/driver';
@@ -8,7 +8,7 @@ import type { TreeChallenge } from '@rawdesk/contracts/tree';
 import type { TreeRef } from '@rawdesk/contracts/round';
 import type { TransactionReader } from '@rawdesk/command-runtime/ports';
 import { placementFailure } from '@rawdesk/command-runtime/occupancy-commands';
-import { readCompanyTrust, requireCompanyPeer } from '@rawdesk/privacy/device-trust';
+import { readWorldTrust, requireWorldPeer } from '@rawdesk/privacy/device-trust';
 import type { ReservationInput } from '@rawdesk/budget/reserve';
 import type { LegacyExecutionConfig } from './account-config.js';
 import type { Start } from '../runtime/writer-config.js';
@@ -33,9 +33,9 @@ export function seatChange(tx: TransactionReader, role: RoleAddress, generation:
 }
 
 export function placementTrustError(tx: TransactionReader, execution: InstanceAddress) {
-  const trust = readCompanyTrust(tx, execution);
+  const trust = readWorldTrust(tx, execution);
   if (!trust?.paired || trust.peer.mode !== 'executor') return 'ACCESS_DENIED' as const;
-  return checkPeerIdentity(trust.peer, trust.peer, tx.company);
+  return checkPeerIdentity(trust.peer, trust.peer, tx.world);
 }
 
 export function remoteProfile(db: DatabaseSync | undefined, tx: TransactionReader, role: RoleAddress, commandId: string,
@@ -70,23 +70,23 @@ type Outcome = { launch: Launch; state: 'accepted' | 'unknown' } |
   { launch: Launch; state: 'rejected'; rejection: OpenRoundRejected };
 export type ReleaseSeat = { role: RoleAddress; execution: InstanceAddress; occupancyGeneration: number; trees: TreeRef[] };
 export interface PeerExecutionPort {
-  connect(company: CompanyAddress, execution: InstanceAddress, accountRef: string, model?: string, account?: RegisteredAccount): Promise<PeerLink | undefined>;
+  connect(world: WorldAddress, execution: InstanceAddress, accountRef: string, model?: string, account?: RegisteredAccount): Promise<PeerLink | undefined>;
   open(link: PeerLink, frame: RemoteOpenRound, context?: PeerOpenContext): Promise<Outcome>;
   lookup(link: PeerRoute, original: Launch): Promise<Outcome>;
   release(link: PeerLink, seat: ReleaseSeat): Promise<{ released: ReleaseSeat }>;
 }
 export function supervisorPeerExecution(options: Start): PeerExecutionPort {
   const call = <T>(method: string, params: object) => broker<T>(options, { peerExecution: { method, ...params } });
-  return { async connect(company, execution, accountRef, model, account) {
-    const link = await call<PeerLink | undefined>('connect', { company, execution, accountRef, model, account });
+  return { async connect(world, execution, accountRef, model, account) {
+    const link = await call<PeerLink | undefined>('connect', { world, execution, accountRef, model, account });
     return link?.engineLaunchId === options.launch ? link : undefined;
   },
     open: (link, frame, context) => call('open', { link, frame, context }), lookup: (link, original) => call('lookup', { link, original }),
     release: (link, seat) => call('release', { link, seat }) };
 }
 export function authenticated(tx: TransactionReader, execution: InstanceAddress, link: PeerRoute) {
-  if (!link.company || !link.execution || !link.subject?.peer?.address || !sameCompany(link.company, tx.company) || !sameInstance(link.execution, execution) ||
+  if (!link.world || !link.execution || !link.subject?.peer?.address || !sameWorld(link.world, tx.world) || !sameInstance(link.execution, execution) ||
       !sameInstance(link.subject.peer.address, execution) || link.subject.peer.mode !== 'executor') return false;
-  try { requireCompanyPeer(tx, link.subject, tx.company, link); return true; }
+  try { requireWorldPeer(tx, link.subject, tx.world, link); return true; }
   catch { return false; }
 }

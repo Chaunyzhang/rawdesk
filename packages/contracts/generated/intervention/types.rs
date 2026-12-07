@@ -10,7 +10,7 @@ pub struct DeliveryStatus {
 
     pub messages: Vec<MessageDelivery>,
 
-    /// Visible cross-company deliveries at this snapshot; older readers and local-only snapshots
+    /// Visible cross-world deliveries at this snapshot; older readers and local-only snapshots
     /// can omit this projection.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub peer_deliveries: Option<Vec<PeerDeliveryEvidence>>,
@@ -45,13 +45,13 @@ pub struct MailboxRef {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoleAddress {
-    pub company_id: String,
-
     pub device_id: String,
 
     pub instance_id: String,
 
     pub role_id: String,
+
+    pub world_id: String,
 }
 
 /// The immutable original or its durable content reference, the holder and the settings
@@ -68,9 +68,6 @@ pub struct OriginalSource {
 
     pub command_id: String,
 
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub company_id: Option<String>,
-
     pub holder: InstanceAddress,
 
     pub original_ref: String,
@@ -83,6 +80,9 @@ pub struct OriginalSource {
     pub settings_version: String,
 
     pub source_id: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub world_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -93,7 +93,7 @@ pub struct InstanceAddress {
     pub instance_id: String,
 }
 
-/// Original RawDesk round attempt. The role address names the holding company. The execution
+/// Original RawDesk round attempt. The role address names the holding world. The execution
 /// endpoint is bound independently.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -114,7 +114,7 @@ pub struct RoundRef {
 pub enum ScopeKind {
     Business,
 
-    Company,
+    World,
 }
 
 /// Each recipient and message keeps its own evidence, including when several messages enter
@@ -206,20 +206,20 @@ pub struct ScopedArtifactRef {
     pub version: ArtifactVersionRef,
 }
 
-/// A workspace is selected separately. Company work omits businessId, business work
-/// identifies both owners.
+/// A workspace is selected separately. World work omits businessId, business work identifies
+/// both owners.
 ///
-/// Existing business records may omit scope and companyId together. An explicit scope always
-/// identifies its company.
+/// Existing business records may omit scope and worldId together. An explicit scope always
+/// identifies its world.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExecutionScope {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub business_id: Option<String>,
 
-    pub company_id: String,
-
     pub scope: ScopeKind,
+
+    pub world_id: String,
 }
 
 /// One immutable version. digest is SHA-256 of the artifact bytes.
@@ -263,7 +263,7 @@ pub struct ChunkRef {
     pub offset: i64,
 }
 
-/// The original command receipt on this company writer.
+/// The original command receipt on this world writer.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReceiptRef {
@@ -298,7 +298,7 @@ pub struct PeerMailRecord {
 
     pub params_digest: String,
 
-    pub source: CompanyAddress,
+    pub source: WorldAddress,
 
     pub source_commit_sequence: i64,
 
@@ -306,7 +306,7 @@ pub struct PeerMailRecord {
 
     pub source_sequence: i64,
 
-    pub target: CompanyAddress,
+    pub target: WorldAddress,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target_commit_sequence: Option<i64>,
@@ -314,12 +314,12 @@ pub struct PeerMailRecord {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CompanyAddress {
-    pub company_id: String,
-
+pub struct WorldAddress {
     pub device_id: String,
 
     pub instance_id: String,
+
+    pub world_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -406,15 +406,15 @@ pub struct SnapshotPosition {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TargetAddress {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub company_id: Option<String>,
-
     pub device_id: String,
 
     pub instance_id: String,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub role_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub world_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -422,7 +422,7 @@ pub struct TargetAddress {
 pub struct PeerDeliveryLookup {
     pub command_id: String,
 
-    pub source: CompanyAddress,
+    pub source: WorldAddress,
 
     pub source_generation: i64,
 }
@@ -560,7 +560,7 @@ pub enum RoundEndState {
 }
 
 /// controlMs runs from opening the independent control connection to the matching OS
-/// response. commitMs is measured through the company writer's commit acknowledgement.
+/// response. commitMs is measured through the world writer's commit acknowledgement.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TreeControlEvidence {

@@ -2,17 +2,17 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { TransactionReader } from '@rawdesk/command-runtime/ports';
 import type { AuthenticatedRoundLink } from '@rawdesk/command-runtime/round-ports';
-import type { CompanyAddress } from '@rawdesk/contracts/base';
+import type { WorldAddress } from '@rawdesk/contracts/base';
 import { sameInstance } from '@rawdesk/contracts/devices';
 import type { HostSession, RoundRef, RuntimeIdentity } from '@rawdesk/contracts/driver';
 import type { ExecutionFrame } from '@rawdesk/contracts/harness';
-import { readCompanyTrust, requireCompanyPeer } from '@rawdesk/privacy/device-trust';
+import { readWorldTrust, requireWorldPeer } from '@rawdesk/privacy/device-trust';
 import { broker, BrokerNotConnected } from './broker.js';
 import { launchRef, type Launch, type PeerRoute } from './peer-placement.js';
 import type { Start } from '../runtime/writer-config.js';
 import type { StopMeasurement } from './subagent-reports.js';
 
-type Reader = Pick<TransactionReader, 'company' | 'readRow'>;
+type Reader = Pick<TransactionReader, 'world' | 'readRow'>;
 
 // Reconstruct only the authenticated route. This also works for a child whose
 // parent is no longer in the live round map, and for pre-upgrade host records.
@@ -22,14 +22,14 @@ export function controlRoute(tx: Reader, round: RoundRef, tree: HostSession['tre
   const host = tx.readRow({ domain: 'execution.hostCommands', id: tree.launchId })?.value;
   const link = host?.link as AuthenticatedRoundLink | undefined;
   const { execution, accountRef } = launch.permit.binding;
-  const trust = readCompanyTrust(tx, execution);
+  const trust = readWorldTrust(tx, execution);
   if (!link || !trust?.paired || trust.peer.mode !== 'executor' || !isDeepStrictEqual(host?.tree, tree) ||
       !isDeepStrictEqual(launch.tree, tree) || !isDeepStrictEqual(launch.permit.binding.round, round) ||
-      !sameInstance(link.local, tx.company) || !sameInstance(link.peer, execution)) throw new BrokerNotConnected('Original host is offline');
+      !sameInstance(link.local, tx.world) || !sameInstance(link.peer, execution)) throw new BrokerNotConnected('Original host is offline');
   const subject = { peer: trust.peer, connectionGeneration: link.connectionGeneration };
-  const route: PeerRoute = { company: tx.company, execution, accountRef, subject, engineLaunchId: link.engineLaunchId,
+  const route: PeerRoute = { world: tx.world, execution, accountRef, subject, engineLaunchId: link.engineLaunchId,
     trustVersion: trust.version, connectionGeneration: link.connectionGeneration };
-  try { requireCompanyPeer(tx, subject, tx.company, route); }
+  try { requireWorldPeer(tx, subject, tx.world, route); }
   catch { throw new BrokerNotConnected('Original host connection changed'); }
   return route;
 }
@@ -42,11 +42,11 @@ export function executeOnHost(frame: ExecutionFrame, remote?: PeerRoute) {
     round: frame.target.round, requestId: frame.header.requestId, frame } };
 }
 
-export async function measureChildStop(options: Start, company: CompanyAddress, session: HostSession, runtime: RuntimeIdentity,
+export async function measureChildStop(options: Start, world: WorldAddress, session: HostSession, runtime: RuntimeIdentity,
   round: RoundRef, remote?: PeerRoute) {
   if (!remote && !sameInstance(runtime.execution, options.instance)) return;
   return broker<StopMeasurement | undefined>(options, remote
     ? { peerExecution: { method: 'control', action: 'childStopMeasurement', link: remote, tree: session.tree,
         round, requestId: randomUUID(), session, runtime } }
-    : { wakeHost: { company, childStopMeasurement: { session, runtime } } }).catch(() => undefined);
+    : { wakeHost: { world, childStopMeasurement: { session, runtime } } }).catch(() => undefined);
 }

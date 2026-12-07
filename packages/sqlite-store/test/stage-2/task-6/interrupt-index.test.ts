@@ -1,6 +1,6 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { companyTransactions } from '@rawdesk/sqlite-store/writer';
+import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { expect, it } from 'vitest';
 
 it('reads original and later interrupt receipts through the existing primary key before and after 008', () => {
@@ -10,14 +10,14 @@ it('reads original and later interrupt receipts through the existing primary key
     for (const sql of readdirSync(migrations).filter(f => /^00[1-7]-/.test(f)).sort()) {
       db.exec(readFileSync(new URL(sql, migrations), 'utf8'));
     }
-    db.exec("INSERT INTO company_state(singleton, device_id, instance_id, company_id) VALUES (1,'mac','dev','company')");
-    const minimum = () => db.prepare('SELECT minimum_engine_version FROM company_state').get();
+    db.exec("INSERT INTO world_state(singleton, device_id, instance_id, world_id) VALUES (1,'mac','dev','world')");
+    const minimum = () => db.prepare('SELECT minimum_engine_version FROM world_state').get();
     const indexes = () => db.prepare("PRAGMA index_list('current_rows')").all();
     const originalMinimum = minimum();
     const originalIndexes = indexes();
     const domain = 'occupancy.interrupt';
     const save = db.prepare('INSERT INTO current_rows VALUES (?, ?, 1, ?, 1)');
-    const receipt = { commandId: 'cmd', round: { role: { deviceId: 'mac', instanceId: 'dev', companyId: 'company', roleId: 'seat' },
+    const receipt = { commandId: 'cmd', round: { role: { deviceId: 'mac', instanceId: 'dev', worldId: 'world', roleId: 'seat' },
       attemptId: 'original', roundId: 'round', sessionId: 'session', occupancyGeneration: 1 }, cancelState: 'unconfirmed' };
     save.run(domain, receipt.round.attemptId, JSON.stringify(receipt));
     const sql = 'SELECT version, value_json FROM current_rows WHERE domain=? AND id=?';
@@ -28,11 +28,11 @@ it('reads original and later interrupt receipts through the existing primary key
       expect(plan.map(row => row.detail).join()).toContain('USING INDEX ' + primaryKey!.name);
       expect(db.prepare(sql).get(domain, 'original')?.value_json).toBe(JSON.stringify(receipt));
       expect(db.prepare(sql).get(domain, 'absent')).toBeUndefined();
-      const company = { deviceId: 'mac', instanceId: 'dev', companyId: 'company' };
+      const world = { deviceId: 'mac', instanceId: 'dev', worldId: 'world' };
       const query = { protocolMajor: 1, commandId: 'lookup', method: 'occupancy.interruptStatus', target: receipt.round.role,
         params: { attemptId: receipt.round.attemptId } };
-      const caller = { principal: 'owner', source: company, subjectId: 'owner', sourceGeneration: 1 } as const;
-      const read = companyTransactions(db, company).commit(query, caller, tx => ({
+      const caller = { principal: 'owner', source: world, subjectId: 'owner', sourceGeneration: 1 } as const;
+      const read = worldTransactions(db, world).commit(query, caller, tx => ({
         commandId: query.commandId, status: 'applied', commitSequence: tx.commitSequence,
         result: { receipt: tx.readRow({ domain, id: receipt.round.attemptId })?.value },
       }));

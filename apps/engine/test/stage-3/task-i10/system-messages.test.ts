@@ -6,17 +6,17 @@ import type { InboxItem, InboxSnapshot, SystemMessagePage } from '@rawdesk/contr
 import { getValidator } from '@rawdesk/contracts/owner/validate';
 import { accountBindingChange } from '@rawdesk/occupancy/accounts';
 import { clearAgentMissing, clearBudgetReminder } from '@rawdesk/owner-inbox/system-messages';
-import { readCompanyView } from '../../../src/runtime/company-views.js';
+import { readWorldView } from '../../../src/runtime/world-views.js';
 import { put } from '../../../src/execution/wake.js';
-import { business, ceo, company, editor, fixture, owner } from '../../stage-2/task-4/fixture.js';
+import { business, ceo, world, editor, fixture, owner } from '../../stage-2/task-4/fixture.js';
 
 function setup() {
   const f = fixture();
   const envelope = (method: string, params: Record<string, unknown> = {}) => ({
-    protocolMajor: 1, commandId: method, target: company, method, params,
+    protocolMajor: 1, commandId: method, target: world, method, params,
   });
   function read(method: string, params: Record<string, unknown> = {}, after?: number, trustedOwner = true) {
-    return f.write(tx => readCompanyView(f.db, tx, { request: envelope(method, params), caller: owner,
+    return f.write(tx => readWorldView(f.db, tx, { request: envelope(method, params), caller: owner,
       trustedOwner, ...(after === undefined ? {} : { after }) }));
   }
   const old = (itemId: string, kind: string, overrides?: Partial<InboxItem<'wire'>>): InboxItem<'wire'> => ({
@@ -33,8 +33,8 @@ it('only lists and streams role-to-owner questions to the owner', () => {
   const f = setup();
   try {
     const ask = inboxHandlers({ trustedOwner: caller => caller.principal === 'owner', canReadSource: () => true })['inbox.ask'];
-    const boss = { ...company, kind: 'owner' as const, subjectId: owner.subjectId };
-    const colleague = { ...company, kind: 'role' as const, subjectId: ceo.roleId };
+    const boss = { ...world, kind: 'owner' as const, subjectId: owner.subjectId };
+    const colleague = { ...world, kind: 'role' as const, subjectId: ceo.roleId };
     const fromEditor = { ...owner, principal: 'role' as const, subjectId: editor.roleId };
     const { position } = f.read('inbox.list') as InboxSnapshot<'wire'>;
     for (const [id, caller, recipient] of [
@@ -58,9 +58,9 @@ it('validates the same scope filter on both lists and their subscriptions', () =
     const validate = getValidator();
     for (const method of ['system.messages', 'system.subscribe', 'inbox.list', 'inbox.subscribe']) {
       const page = method.endsWith('.subscribe') ? { afterSequence: 0 } : {};
-      for (const filter of [{}, { businessId: 'a' }, business('a'), { scope: 'company', companyId: company.companyId }])
+      for (const filter of [{}, { businessId: 'a' }, business('a'), { scope: 'world', worldId: world.worldId }])
         expect(validate(f.envelope(method, { ...filter, ...page })), method).toBe(true);
-      for (const filter of [{ scope: 'business', businessId: 'a' }, { scope: 'company', companyId: company.companyId, businessId: 'a' }])
+      for (const filter of [{ scope: 'business', businessId: 'a' }, { scope: 'world', worldId: world.worldId, businessId: 'a' }])
         expect(validate(f.envelope(method, { ...filter, ...page })), method).toBe(false);
     }
   } finally { f.db.close(); }
@@ -91,7 +91,7 @@ it.each(['business first', 'reminder first'])('commits an effective binding and 
 it.each(['business first', 'reminder first'])('commits a raised budget limit and clears its reminder (%s)', order => {
   const f = setup();
   try {
-    const scope = { kind: 'company' as const, scopeId: company.companyId, currency: 'USD' };
+    const scope = { kind: 'world' as const, scopeId: world.worldId, currency: 'USD' };
     const ledger = ledgerId(scope);
     const id = JSON.stringify(['budget.threshold', ledger, 1, 100]);
     f.write(tx => {

@@ -14,7 +14,7 @@ function generatedRegistration() {
 it('publishes only the enrolled public record and reuses it for later CLI or desktop calls', async () => {
   const root = await mkdtemp(join(tmpdir(), 'rd-2t-owner-'));
   try {
-    const instance = { address: { deviceId: 'fixture', instanceId: basename(root) }, mode: 'company', kind: 'test' } as const;
+    const instance = { address: { deviceId: 'fixture', instanceId: basename(root) }, mode: 'world', kind: 'test' } as const;
     const registration = generatedRegistration();
     const nodeExecutable = join(root, 'pinned-node');
     const invoke = vi.fn(async () => ({ registration }));
@@ -31,7 +31,7 @@ it('publishes only the enrolled public record and reuses it for later CLI or des
 it.each(['same', 'different'])('checks a concurrent owner registration with the %s public key', async keys => {
   const root = await mkdtemp(join(tmpdir(), 'rd-2t-owner-'));
   try {
-    const instance = { address: { deviceId: 'fixture', instanceId: basename(root) }, mode: 'company', kind: 'test' } as const;
+    const instance = { address: { deviceId: 'fixture', instanceId: basename(root) }, mode: 'world', kind: 'test' } as const;
     const registration = generatedRegistration();
     const contender = keys === 'same' ? registration : generatedRegistration();
     const published = bindOwnerClient(instance, root, { invoke: async () => ({ registration }) }).ensureRegistration();

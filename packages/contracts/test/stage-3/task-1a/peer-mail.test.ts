@@ -11,13 +11,13 @@ import {
   type AuthenticatedMailLink, type PeerIdentity, type PeerMailEnvelope,
 } from '@rawdesk/contracts/devices';
 
-const source = { deviceId: 'A', instanceId: 'alpha', companyId: 'studio' };
-const target = { deviceId: 'B', instanceId: 'beta', companyId: 'studio' };
+const source = { deviceId: 'A', instanceId: 'alpha', worldId: 'studio' };
+const target = { deviceId: 'B', instanceId: 'beta', worldId: 'studio' };
 const role = { ...target, roleId: 'editor' };
-const letter = { scope: 'company', companyId: 'studio', conversationId: 'chat', messageId: 'msg', body: '稿件', recipients: [role] } as const;
+const letter = { scope: 'world', worldId: 'studio', conversationId: 'chat', messageId: 'msg', body: '稿件', recipients: [role] } as const;
 const link: AuthenticatedMailLink = { source, target, sourceGeneration: 3, connectionGeneration: 8 };
 const mail = { source, target, sourceGeneration: 3, sourceSequence: 1, sourceCommitSequence: 14, commandId: 'send-1',
-  paramsDigest: '282503ba5b5f7d93f840d77d8a740bc19ce32b828da72a65b86be7fcbbc0288b' };
+  paramsDigest: '0b9a4ee203cc229db813aacca08e5fe1feb68a5ff53e90c6cc4ba7c68223e3aa' };
 const envelope: PeerMailEnvelope<'wire'> = { protocolMajor: 1, connectionGeneration: 8, mail,
   content: { kind: 'message', attachments: [], message: { ...letter, recipients: [role],
     sender: { ...source, kind: 'role', subjectId: 'ceo' }, memberVersion: 1, commandId: 'send-1', commitSequence: 14 } } };
@@ -30,7 +30,7 @@ it('binds the stable occurrence and digest to the authenticated addresses and cu
   expect(checkInboundPeerMail(reconnected, envelope)).toBe('WRITE_CONFLICT');
   expect(checkInboundPeerMail(reconnected, { ...envelope, connectionGeneration: 9 })).toBeUndefined();
   expect(checkInboundPeerMail({ ...link, sourceGeneration: 4 }, envelope)).toBe('WRITE_CONFLICT');
-  for (const field of ['deviceId', 'instanceId', 'companyId'] as const) {
+  for (const field of ['deviceId', 'instanceId', 'worldId'] as const) {
     expect(checkInboundPeerMail(link, { ...envelope, mail: { ...mail, target: { ...target, [field]: 'other' } } })).toBe('PEER_IDENTITY_MISMATCH');
     expect(checkInboundPeerMail(link, { ...envelope, mail: { ...mail, source: { ...source, [field]: 'other' } } })).toBe('PEER_IDENTITY_MISMATCH');
     for (const side of ['source', 'target'] as const) {
@@ -69,14 +69,14 @@ it('requires ordered missing intervals starting at the first unconfirmed sequenc
   expect(check(1, 3, [gap(4, 4)])).toBeUndefined();
 });
 
-it('verifies candidate keys, the intended holding company and executor service scope', () => {
-  const peer: PeerIdentity = { address: { deviceId: 'B', instanceId: 'beta' }, mode: 'company', fingerprint: 'a'.repeat(64), companyId: 'studio' };
+it('verifies candidate keys, the intended holding world and executor service scope', () => {
+  const peer: PeerIdentity = { address: { deviceId: 'B', instanceId: 'beta' }, mode: 'world', fingerprint: 'a'.repeat(64), worldId: 'studio' };
   expect(checkPeerIdentity(peer, peer, target)).toBeUndefined();
   expect(checkPeerIdentity(peer, peer, source)).toBe('PEER_IDENTITY_MISMATCH');
   expect(checkPeerIdentity(peer, { ...peer, fingerprint: 'b'.repeat(64) }, target)).toBe('PEER_IDENTITY_MISMATCH');
-  const executor: PeerIdentity = { address: peer.address, fingerprint: peer.fingerprint, mode: 'executor', allowedCompanies: [source] };
+  const executor: PeerIdentity = { address: peer.address, fingerprint: peer.fingerprint, mode: 'executor', allowedWorlds: [source] };
   expect(checkPeerIdentity(executor, executor, source)).toBeUndefined();
-  expect(checkPeerIdentity(executor, { ...executor, allowedCompanies: [target, source] }, target)).toBe('PEER_IDENTITY_MISMATCH');
+  expect(checkPeerIdentity(executor, { ...executor, allowedWorlds: [target, source] }, target)).toBe('PEER_IDENTITY_MISMATCH');
 });
 
 it('keeps peer variants on the existing operations and out of local-only writers', () => {
@@ -121,7 +121,7 @@ it('keeps peer variants on the existing operations and out of local-only writers
 });
 
 it('keeps durable block positions and attachment readiness separate from receipt of the letter', () => {
-  const asset = { scope: { scope: 'company', companyId: 'studio' },
+  const asset = { scope: { scope: 'world', worldId: 'studio' },
     version: { holder: { deviceId: 'A', instanceId: 'alpha' }, artifactId: 'draft', version: 1, digest: 'd'.repeat(64) } };
   const chunk = { offset: 0, length: 5, digest: asset.version.digest };
   const transfer = { uploadId: 'u', asset, byteLength: 5 };
@@ -143,7 +143,7 @@ it('keeps durable block positions and attachment readiness separate from receipt
 });
 
 it('describes the returned slice and either its session copy or the reason a path is unavailable', () => {
-  const asset = { scope: { scope: 'company', companyId: 'studio' },
+  const asset = { scope: { scope: 'world', worldId: 'studio' },
     version: { holder: { deviceId: 'A', instanceId: 'alpha' }, artifactId: 'draft', version: 1, digest: 'd'.repeat(64) } };
   const read = (mode: string) => request('artifacts.read', target, { asset, offset: 1, length: 1, mode });
   expect(devices()(read('path'))).toBe(true);

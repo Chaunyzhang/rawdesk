@@ -13,13 +13,13 @@ type Question = InboxItem<'wire'> & {
 };
 
 export function openQuestion(params: AskParams | RequestMaterialParams, origin: MailboxRef,
-  scope: Pick<InboxItem<'wire'>, 'scope' | 'companyId' | 'businessId'>, receipt: ReceiptRef): Question {
+  scope: Pick<InboxItem<'wire'>, 'scope' | 'worldId' | 'businessId'>, receipt: ReceiptRef): Question {
   const { itemId, body, recipient, options, recordId } = params;
   return {
     ...scope, itemId, kind: 'materials' in params ? 'material' : params.requestKind ?? 'question',
     sourceRole: origin.role, sourceId: origin.messageId, conversationId: origin.conversationId,
     origin, recipient, body, status: 'open', version: 1, receipt,
-    visibility: scope.scope === 'company' ? 'company' : 'business',
+    visibility: scope.scope === 'world' ? 'world' : 'business',
     ...(options !== undefined && { options }), ...(recordId !== undefined && { recordId }),
     ...('materials' in params && { materials: params.materials }),
   };
@@ -44,12 +44,12 @@ export function appendResponse(item: Question, response: ItemResponse): Question
 export function grantQuestion(grant: Omit<ScopeGrant, 'granted'>, itemId: string, source: MailboxRef, hasMessage: boolean,
   unavailable: boolean): InboxItem<'wire'> {
   const { role, conversationId, messageId } = source;
-  const { deviceId, instanceId, companyId } = role;
+  const { deviceId, instanceId, worldId } = role;
   const resource = grant.resourceKind === 'browserIdentity' ? '浏览身份' : '凭据';
   const target = grant.execution;
-  return { itemId, kind: 'decision', companyId, businessId: grant.businessId, scope: 'business',
+  return { itemId, kind: 'decision', worldId, businessId: grant.businessId, scope: 'business',
     conversationId, sourceRole: role, sourceId: messageId, status: 'open', version: 1, visibility: 'business',
     body: `${grant.businessId} · ${target.deviceId}/${target.instanceId} · ${resource} ${grant.credentialRef}：${unavailable ? '已授权，凭据值不可用' : '请求本人授权'}`,
-    ...(hasMessage && { origin: source, recipient: { deviceId, instanceId, companyId, kind: 'owner', subjectId: 'owner' },
+    ...(hasMessage && { origin: source, recipient: { deviceId, instanceId, worldId, kind: 'owner', subjectId: 'owner' },
       options: ['拒绝'] }) };
 }

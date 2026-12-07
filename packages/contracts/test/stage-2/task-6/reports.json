@@ -2,9 +2,9 @@
   "opened": [
     {
       "kind": "driver.roundOpened",
-      "header": {"protocolMajor": 1, "engineLaunchId": "engine-8", "connectionGeneration": 4, "sender": {"deviceId": "executor", "instanceId": "harness-dev"}, "receiver": {"deviceId": "holder", "instanceId": "company-dev"}, "requestId": "opened-report"},
+      "header": {"protocolMajor": 1, "engineLaunchId": "engine-8", "connectionGeneration": 4, "sender": {"deviceId": "executor", "instanceId": "harness-dev"}, "receiver": {"deviceId": "holder", "instanceId": "world-dev"}, "requestId": "opened-report"},
       "tree": {"treeId": "tree", "launchId": "tree-start", "treeGeneration": 2},
-      "target": {"round": {"role": {"deviceId": "holder", "instanceId": "company-dev", "companyId": "studio", "roleId": "editor"}, "sessionId": "seat-session", "occupancyGeneration": 3, "roundId": "round-2", "attemptId": "attempt-2"}, "vendorSessionId": "native-session", "vendorConnectionGeneration": 6},
+      "target": {"round": {"role": {"deviceId": "holder", "instanceId": "world-dev", "worldId": "studio", "roleId": "editor"}, "sessionId": "seat-session", "occupancyGeneration": 3, "roundId": "round-2", "attemptId": "attempt-2"}, "vendorSessionId": "native-session", "vendorConnectionGeneration": 6},
       "workspaceIdentity": {"workspace": {"ownerDeviceId": "executor", "rootId": "books", "relativePath": "."}, "fileId": "18446744073709551614", "volumeId": "volume-8"},
       "actualDriverVersion": "sdk-test",
       "actualAccountRef": "official-A",
@@ -14,33 +14,33 @@
     },
     {
       "kind": "driver.roundOpenedV2",
-      "header": {"protocolMajor": 1, "engineLaunchId": "engine-8", "connectionGeneration": 4, "sender": {"deviceId": "executor", "instanceId": "harness-dev"}, "receiver": {"deviceId": "holder", "instanceId": "company-dev"}, "requestId": "opened-report"},
+      "header": {"protocolMajor": 1, "engineLaunchId": "engine-8", "connectionGeneration": 4, "sender": {"deviceId": "executor", "instanceId": "harness-dev"}, "receiver": {"deviceId": "holder", "instanceId": "world-dev"}, "requestId": "opened-report"},
       "session": {"tree": {"treeId": "tree", "launchId": "tree-start", "treeGeneration": 2}, "driverLaunchId": "host-start", "vendorInstanceId": "vendor-claude"},
-      "target": {"round": {"role": {"deviceId": "holder", "instanceId": "company-dev", "companyId": "studio", "roleId": "editor"}, "sessionId": "seat-session", "occupancyGeneration": 3, "roundId": "round-2", "attemptId": "attempt-claude"}, "vendorSessionId": "native-session", "vendorConnectionGeneration": 6},
+      "target": {"round": {"role": {"deviceId": "holder", "instanceId": "world-dev", "worldId": "studio", "roleId": "editor"}, "sessionId": "seat-session", "occupancyGeneration": 3, "roundId": "round-2", "attemptId": "attempt-claude"}, "vendorSessionId": "native-session", "vendorConnectionGeneration": 6},
       "openRequestId": "open-claude",
       "workspaceIdentity": {"workspace": {"ownerDeviceId": "executor", "rootId": "books", "relativePath": "."}, "fileId": "18446744073709551614", "volumeId": "volume-8"},
       "runtime": {"execution": {"deviceId": "executor", "instanceId": "harness-dev"}, "driverId": "claude", "authMode": "subscription", "platform": "darwin-arm64-test", "accountRef": "official-A", "accountConfigVersion": "cfg-2", "configurationDigest": "profile-claude", "actualHostBuild": "host-test", "actualDriverVersion": "sdk-test", "actualExecutableVersion": "program-test-claude"},
       "sourceRef": "init-claude",
       "actualModel": "model-test",
-      "settings": {"state": "effective", "sourceRef": "settings-claude", "settingsVersion": "settings-9", "firstEffectiveRound": {"role": {"deviceId": "holder", "instanceId": "company-dev", "companyId": "studio", "roleId": "editor"}, "sessionId": "seat-session", "occupancyGeneration": 3, "roundId": "round-2", "attemptId": "attempt-claude"}}
+      "settings": {"state": "effective", "sourceRef": "settings-claude", "settingsVersion": "settings-9", "firstEffectiveRound": {"role": {"deviceId": "holder", "instanceId": "world-dev", "worldId": "studio", "roleId": "editor"}, "sessionId": "seat-session", "occupancyGeneration": 3, "roundId": "round-2", "attemptId": "attempt-claude"}}
     },
     {
       "kind": "driver.roundOpenedV2",
-      "header": {"protocolMajor": 1, "engineLaunchId": "engine-8", "connectionGeneration": 4, "sender": {"deviceId": "executor", "instanceId": "harness-dev"}, "receiver": {"deviceId": "holder", "instanceId": "company-dev"}, "requestId": "opened-report"},
+      "header": {"protocolMajor": 1, "engineLaunchId": "engine-8", "connectionGeneration": 4, "sender": {"deviceId": "executor", "instanceId": "harness-dev"}, "receiver": {"deviceId": "holder", "instanceId": "world-dev"}, "requestId": "opened-report"},
       "session": {"tree": {"treeId": "tree", "launchId": "tree-start", "treeGeneration": 2}, "driverLaunchId": "host-start", "vendorInstanceId": "vendor-codex"},
-      "target": {"round": {"role": {"deviceId": "holder", "instanceId": "company-dev", "companyId": "studio", "roleId": "editor"}, "sessionId": "seat-session", "occupancyGeneration": 3, "roundId": "round-2", "attemptId": "attempt-codex"}, "vendorSessionId": "native-session", "vendorConnectionGeneration": 6, "vendorRoundId": "native-turn"},
+      "target": {"round": {"role": {"deviceId": "holder", "instanceId": "world-dev", "worldId": "studio", "roleId": "editor"}, "sessionId": "seat-session", "occupancyGeneration": 3, "roundId": "round-2", "attemptId": "attempt-codex"}, "vendorSessionId": "native-session", "vendorConnectionGeneration": 6, "vendorRoundId": "native-turn"},
       "openRequestId": "open-codex",
       "workspaceIdentity": {"workspace": {"ownerDeviceId": "executor", "rootId": "books", "relativePath": "."}, "fileId": "18446744073709551614", "volumeId": "volume-8"},
       "runtime": {"execution": {"deviceId": "executor", "instanceId": "harness-dev"}, "driverId": "codex", "authMode": "apiKey", "platform": "darwin-arm64-test", "accountRef": "official-A", "accountConfigVersion": "cfg-2", "configurationDigest": "profile-codex", "actualHostBuild": "host-test", "actualDriverVersion": "sdk-test", "actualExecutableVersion": "program-test-codex"},
       "sourceRef": "init-codex",
       "actualModel": "model-test",
-      "settings": {"state": "effective", "sourceRef": "settings-codex", "settingsVersion": "settings-9", "firstEffectiveRound": {"role": {"deviceId": "holder", "instanceId": "company-dev", "companyId": "studio", "roleId": "editor"}, "sessionId": "seat-session", "occupancyGeneration": 3, "roundId": "round-2", "attemptId": "attempt-codex"}}
+      "settings": {"state": "effective", "sourceRef": "settings-codex", "settingsVersion": "settings-9", "firstEffectiveRound": {"role": {"deviceId": "holder", "instanceId": "world-dev", "worldId": "studio", "roleId": "editor"}, "sessionId": "seat-session", "occupancyGeneration": 3, "roundId": "round-2", "attemptId": "attempt-codex"}}
     },
     {
       "kind": "driver.roundOpenedV2",
-      "header": {"protocolMajor": 1, "engineLaunchId": "engine-8", "connectionGeneration": 4, "sender": {"deviceId": "executor", "instanceId": "harness-dev"}, "receiver": {"deviceId": "holder", "instanceId": "company-dev"}, "requestId": "opened-report"},
+      "header": {"protocolMajor": 1, "engineLaunchId": "engine-8", "connectionGeneration": 4, "sender": {"deviceId": "executor", "instanceId": "harness-dev"}, "receiver": {"deviceId": "holder", "instanceId": "world-dev"}, "requestId": "opened-report"},
       "session": {"tree": {"treeId": "tree", "launchId": "tree-start", "treeGeneration": 2}, "driverLaunchId": "host-start", "vendorInstanceId": "vendor-agy"},
-      "target": {"round": {"role": {"deviceId": "holder", "instanceId": "company-dev", "companyId": "studio", "roleId": "editor"}, "sessionId": "seat-session", "occupancyGeneration": 3, "roundId": "round-2", "attemptId": "attempt-agy"}, "vendorSessionId": "native-session", "vendorConnectionGeneration": 6},
+      "target": {"round": {"role": {"deviceId": "holder", "instanceId": "world-dev", "worldId": "studio", "roleId": "editor"}, "sessionId": "seat-session", "occupancyGeneration": 3, "roundId": "round-2", "attemptId": "attempt-agy"}, "vendorSessionId": "native-session", "vendorConnectionGeneration": 6},
       "openRequestId": "open-agy",
       "workspaceIdentity": {"workspace": {"ownerDeviceId": "executor", "rootId": "books", "relativePath": "."}, "fileId": "18446744073709551614", "volumeId": "volume-8"},
       "runtime": {"execution": {"deviceId": "executor", "instanceId": "harness-dev"}, "driverId": "agy", "authMode": "subscription", "platform": "darwin-arm64-test", "accountRef": "official-A", "accountConfigVersion": "cfg-2", "configurationDigest": "profile-agy", "actualHostBuild": "host-test", "actualDriverVersion": "sdk-test"},
@@ -52,9 +52,9 @@
   "events": [
     {
       "kind": "driver.subagent",
-      "header": {"protocolMajor": 1, "engineLaunchId": "engine-8", "connectionGeneration": 4, "sender": {"deviceId": "executor", "instanceId": "harness-dev"}, "receiver": {"deviceId": "holder", "instanceId": "company-dev"}, "requestId": "opened-report"},
+      "header": {"protocolMajor": 1, "engineLaunchId": "engine-8", "connectionGeneration": 4, "sender": {"deviceId": "executor", "instanceId": "harness-dev"}, "receiver": {"deviceId": "holder", "instanceId": "world-dev"}, "requestId": "opened-report"},
       "session": {"tree": {"treeId": "tree", "launchId": "tree-start", "treeGeneration": 2}, "driverLaunchId": "host-start", "vendorInstanceId": "vendor-claude"},
-      "target": {"round": {"role": {"deviceId": "holder", "instanceId": "company-dev", "companyId": "studio", "roleId": "editor"}, "sessionId": "seat-session", "occupancyGeneration": 3, "roundId": "round-2", "attemptId": "attempt-claude"}, "vendorSessionId": "native-session", "vendorConnectionGeneration": 6},
+      "target": {"round": {"role": {"deviceId": "holder", "instanceId": "world-dev", "worldId": "studio", "roleId": "editor"}, "sessionId": "seat-session", "occupancyGeneration": 3, "roundId": "round-2", "attemptId": "attempt-claude"}, "vendorSessionId": "native-session", "vendorConnectionGeneration": 6},
       "child": {"taskId": "native-child", "taskGeneration": 1, "parentTaskId": "native-parent", "parentTaskGeneration": 3},
       "event": "output",
       "sourceRef": "child-line-3",
@@ -62,16 +62,16 @@
     },
     {
       "kind": "driver.accountState",
-      "header": {"protocolMajor": 1, "engineLaunchId": "engine-8", "connectionGeneration": 4, "sender": {"deviceId": "executor", "instanceId": "harness-dev"}, "receiver": {"deviceId": "holder", "instanceId": "company-dev"}, "requestId": "opened-report"},
+      "header": {"protocolMajor": 1, "engineLaunchId": "engine-8", "connectionGeneration": 4, "sender": {"deviceId": "executor", "instanceId": "harness-dev"}, "receiver": {"deviceId": "holder", "instanceId": "world-dev"}, "requestId": "opened-report"},
       "session": {"tree": {"treeId": "tree", "launchId": "tree-start", "treeGeneration": 2}, "driverLaunchId": "host-start", "vendorInstanceId": "vendor-codex"},
-      "target": {"round": {"role": {"deviceId": "holder", "instanceId": "company-dev", "companyId": "studio", "roleId": "editor"}, "sessionId": "seat-session", "occupancyGeneration": 3, "roundId": "round-2", "attemptId": "attempt-codex"}, "vendorSessionId": "native-session", "vendorConnectionGeneration": 6, "vendorRoundId": "native-turn"},
+      "target": {"round": {"role": {"deviceId": "holder", "instanceId": "world-dev", "worldId": "studio", "roleId": "editor"}, "sessionId": "seat-session", "occupancyGeneration": 3, "roundId": "round-2", "attemptId": "attempt-codex"}, "vendorSessionId": "native-session", "vendorConnectionGeneration": 6, "vendorRoundId": "native-turn"},
       "account": {"accountRef": "official-A", "state": "cooldown", "observedAtMs": 8, "retryAtMs": 15, "sourceRef": "window-429"}
     },
     {
       "kind": "driver.meterReading",
-      "header": {"protocolMajor": 1, "engineLaunchId": "engine-8", "connectionGeneration": 4, "sender": {"deviceId": "executor", "instanceId": "harness-dev"}, "receiver": {"deviceId": "holder", "instanceId": "company-dev"}, "requestId": "opened-report"},
+      "header": {"protocolMajor": 1, "engineLaunchId": "engine-8", "connectionGeneration": 4, "sender": {"deviceId": "executor", "instanceId": "harness-dev"}, "receiver": {"deviceId": "holder", "instanceId": "world-dev"}, "requestId": "opened-report"},
       "session": {"tree": {"treeId": "tree", "launchId": "tree-start", "treeGeneration": 2}, "driverLaunchId": "host-start", "vendorInstanceId": "vendor-agy"},
-      "target": {"round": {"role": {"deviceId": "holder", "instanceId": "company-dev", "companyId": "studio", "roleId": "editor"}, "sessionId": "seat-session", "occupancyGeneration": 3, "roundId": "round-2", "attemptId": "attempt-agy"}, "vendorSessionId": "native-session", "vendorConnectionGeneration": 6},
+      "target": {"round": {"role": {"deviceId": "holder", "instanceId": "world-dev", "worldId": "studio", "roleId": "editor"}, "sessionId": "seat-session", "occupancyGeneration": 3, "roundId": "round-2", "attemptId": "attempt-agy"}, "vendorSessionId": "native-session", "vendorConnectionGeneration": 6},
       "usage": {"rawSourceId": "stream-19", "meterSequence": 19, "parentInclusion": "unknown", "reading": {"sourceId": "normalized-19", "consumptionId": "usage", "model": "model-test", "basis": {"kind": "reported", "sourceRef": "stream-19", "observedAtMs": 8, "confidence": "high"}, "tokens": {"output": 34}}}
     }
   ]

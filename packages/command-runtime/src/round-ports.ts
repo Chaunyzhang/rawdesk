@@ -47,7 +47,7 @@ export type TreeControlFrame =
 export type TreePipeFrame = Tree.TreeInput | Tree.TreeOutput;
 export type TreeMcpFrame = Tree.MCPRequest | Tree.MCPReply;
 
-// Domain row names and value types consumed by the company writer and migration 002.
+// Domain row names and value types consumed by the world writer and migration 002.
 export interface RoundRows {
   'occupancy.attempt': Round.RoundAttempt<'wire'>;
   'budget.reservation': Round.BudgetReservation<'wire'>;
@@ -79,7 +79,7 @@ export type ReservationDecision =
   | { admitted: true; permit: Round.RoundPermit<'wire'>; changes: DomainChanges }
   | { admitted: false; exhausted: Round.LedgerScope[]; changes: DomainChanges };
 
-// Each domain computes its changes synchronously from the company's current transaction.
+// Each domain computes its changes synchronously from the world's current transaction.
 export interface BudgetPort {
   reserve(tx: TransactionReader, input: ReserveRoundInput): ReservationDecision;
   consumePermit(tx: TransactionReader, permit: Round.RoundPermit<'wire'>): DomainChanges;

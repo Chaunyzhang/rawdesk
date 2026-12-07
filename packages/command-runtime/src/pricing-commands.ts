@@ -26,7 +26,7 @@ function sourceGrantId(sourceRef: string, subjectId: string) {
 }
 
 function isOwnerControl(tx: TransactionReader, caller: AuthenticatedCaller, control?: RegisteredOwnerControl): control is RegisteredOwnerControl {
-  return caller.principal === 'owner' && !!control && sameInstance(control.address, caller.source) && sameInstance(control.address, tx.company);
+  return caller.principal === 'owner' && !!control && sameInstance(control.address, caller.source) && sameInstance(control.address, tx.world);
 }
 
 // Only the authenticated owner's configuration path installs a maintenance
@@ -70,7 +70,7 @@ export function pricingHandlers(history: PricingHistory, _ownerControl?: (caller
       const request = wire as AccountingRequest<'pricing.publish'>;
       const { table } = request.params;
       const rejected = checkPricePublication(tx, request, caller, (reader, actor, source) =>
-        isLocalOwner(actor, reader.company) || (actor.principal === 'role' && reader.readRow({
+        isLocalOwner(actor, reader.world) || (actor.principal === 'role' && reader.readRow({
           domain: 'budget.priceSourceGrant', id: sourceGrantId(source, actor.subjectId),
         })?.value.granted === true));
       if (rejected) return rejected;
@@ -88,7 +88,7 @@ export function pricingHandlers(history: PricingHistory, _ownerControl?: (caller
       const rows: NonNullable<DomainChanges['rows']>[number][] = [rowChange(ref.domain, ref.id, 0, table),
         rowChange(catalog.domain, catalog.id, previous?.version ?? 0, { tableIds: [...tableIds ?? [], ref.id] })];
       const events: NonNullable<DomainChanges['events']>[number][] = [];
-      // Every consumption sees earlier changes to the same company/account
+      // Every consumption sees earlier changes to the same world/account
       // balance. The writer applies the complete publication in one transaction.
       const pending = new Map<string, VersionedRow>();
       const key = (r: { domain: string; id: string }) => JSON.stringify([r.domain, r.id]);

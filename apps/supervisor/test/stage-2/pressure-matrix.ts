@@ -1,5 +1,5 @@
 // Run against a disposable wired build. The assembly owns the authenticated
-// guardian/engine/host connections and the company writer. The matrix is the
+// guardian/engine/host connections and the world writer. The matrix is the
 // external control client and never connects using an invented peer PID.
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
@@ -14,7 +14,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { RejectParams } from '@rawdesk/contracts/approval';
 import { macOSLayout } from '@rawdesk/contracts/base';
 import { reapFixtureProcesses, witnessFixtureFamily } from './task-wire/fixture-processes.js';
-import type { CompanyAddress, Receipt, RequestEnvelope, WorkspaceRef } from '@rawdesk/contracts/base';
+import type { WorldAddress, Receipt, RequestEnvelope, WorkspaceRef } from '@rawdesk/contracts/base';
 import type { InterruptReceipt } from '@rawdesk/contracts/intervention';
 import type { RoundRef, TreeIdentityReport } from '@rawdesk/contracts/tree';
 import { socketDirectory, type LocalEndpoint } from '@rawdesk/device-transport/local';
@@ -43,8 +43,8 @@ export interface PressureGroup {
   approvalRound?: RoundRef;
   pauseVersion?(role: RoundRef['role']): number;
   verifyDecision?(): Promise<unknown>;
-  rejection(): Promise<RequestEnvelope<'approvals.reject', CompanyAddress, RejectParams>>;
-  updateId: string; // An unpublished backup ticket for this disposable company.
+  rejection(): Promise<RequestEnvelope<'approvals.reject', WorldAddress, RejectParams>>;
+  updateId: string; // An unpublished backup ticket for this disposable world.
   holdConsumers(): Promise<void>;
   sample(tree: Tree, signal?: AbortSignal): Promise<Sample>;
   resumeConsumers(): Promise<void>;
@@ -247,8 +247,8 @@ async function collectGroup(size: GroupSize, group: PressureGroup, log: RecordSa
   let copyEnd = 0;
   const copying = Promise.withResolvers<void>();
   const rejection = await stage('original approval ' + group.trees[0]!.identity.tree.launchId, () => group.rejection(), timeoutMs, log);
-  const company = group.baseline.database.company;
-  assert.deepEqual(rejection.target, company);
+  const world = group.baseline.database.world;
+  assert.deepEqual(rejection.target, world);
   assert.equal(rejection.method, 'approvals.reject');
   const controlClient = await stage('start external control client', () => externalPressureClient(group.endpoint), timeoutMs, log);
   const command = controlClient.send;
@@ -270,7 +270,7 @@ async function collectGroup(size: GroupSize, group: PressureGroup, log: RecordSa
     const ancillary = [
       { method: 'occupancy.pause', target: group.trees.at(-1)!.identity.activeRound!.role, expectedVersion: group.pauseVersion?.(group.trees.at(-1)!.identity.activeRound!.role) ?? 0, params: {}, commandId: randomUUID(), protocolMajor: 1 },
       rejection,
-      ...ordinaryIds.map(commandId => ({ method: 'conversation.send', target: company, commandId, protocolMajor: 1,
+      ...ordinaryIds.map(commandId => ({ method: 'conversation.send', target: world, commandId, protocolMajor: 1,
         params: { conversationId: 'pressure-ordinary', messageId: commandId, body: 'pressure sample', recipients: [], workspace: group.workspaceRef } })),
     ];
     const sends: number[] = [];
@@ -398,7 +398,7 @@ async function collectGroup(size: GroupSize, group: PressureGroup, log: RecordSa
   }
 }
 
-// Compete for real synchronous writes on the company database volume. Keep
+// Compete for real synchronous writes on the world database volume. Keep
 // the working set bounded while preserving the disk's measured latency.
 async function withDiskPressure(group: PressureGroup, log: RecordSample, run: () => Promise<void>) {
   const dir = await mkdtemp(join(dirname(group.baseline.database.path), 'pressure-'));

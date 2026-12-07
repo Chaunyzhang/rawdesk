@@ -8,7 +8,7 @@ import { ingestInterventionReport, interruptHandler, takeHarnessInterrupt, takeH
 import { currentRoundLink, takeFormReply, takePermissionReply } from '../../../src/execution/provider-requests.js';
 import { put } from '../../../src/execution/wake.js';
 import { resumeCheckpoint } from '../../../src/runtime/handoff.js';
-import { company, editor, owner, repo } from '../task-4/fixture.js';
+import { world, editor, owner, repo } from '../task-4/fixture.js';
 import { decide, header, link, requested, running, scope } from './fixture.js';
 
 it.each(['replacement host', 'engine handoff'])('keeps original requests live after a confirmed %s without another roundOpened', mode => {
@@ -47,7 +47,7 @@ it.each(['replacement host', 'engine handoff'])('keeps original requests live af
     expect(f.write(tx => ingestInterventionReport(f.db, tx, f.budget, resumed, tree, queued)).kind).toBe('driver.reportAck');
     expect(f.row('execution.providerRequest', JSON.stringify([id, 'queued-form']))?.form).toMatchObject({ session: f.session });
   } else {
-    const old = { company, writerEpoch: 1, engineLaunchId: link.engineLaunchId, build: { buildId: 'v1', artifactDigest: 'a'.repeat(64) } };
+    const old = { world, writerEpoch: 1, engineLaunchId: link.engineLaunchId, build: { buildId: 'v1', artifactDigest: 'a'.repeat(64) } };
     const request = { previousWriter: old, nextBuild: { buildId: 'v2', artifactDigest: 'b'.repeat(64) },
       nextEngineLaunchId: resumed.engineLaunchId, updateId: 'upgrade' };
     const cut = { tree, positions: [] };

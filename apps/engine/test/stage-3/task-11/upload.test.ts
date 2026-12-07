@@ -4,8 +4,8 @@ import { join } from 'node:path';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { expect, it, vi } from 'vitest';
 import { createChunkReceiver } from '@rawdesk/artifact-store/chunks';
-import type { CompanyAddress } from '@rawdesk/contracts/base';
-import { sameCompany, type ChunkProgress, type ChunkWriteHeader, type ChunkTransferRef, type PeerHello, type PeerMailAcknowledgement } from '@rawdesk/contracts/devices';
+import type { WorldAddress } from '@rawdesk/contracts/base';
+import { sameWorld, type ChunkProgress, type ChunkWriteHeader, type ChunkTransferRef, type PeerHello, type PeerMailAcknowledgement } from '@rawdesk/contracts/devices';
 import type { ChunkManifest } from '@rawdesk/contracts/work';
 import { localFailure } from '@rawdesk/device-transport/local';
 import type { ArtifactTransport } from '../../../src/execution/peer-artifacts.js';
@@ -33,14 +33,14 @@ function offices(root: string, sites: Map<string, ReturnType<typeof office>>) {
   const stats = { acknowledgements: 0, ackBytes: 0 };
   let online = false, generation = 1;
   let intercept: Intercept | undefined;
-  const chunkRoot = join(root, B.instanceId, 'companies', 'company-' + B.companyId, 'artifacts', 'chunks');
+  const chunkRoot = join(root, B.instanceId, 'worlds', 'world-' + B.worldId, 'artifacts', 'chunks');
   const receiver = createChunkReceiver(chunkRoot);
-  function open(local: CompanyAddress, remote: CompanyAddress) {
+  function open(local: WorldAddress, remote: WorldAddress) {
     const hello = (channel: 'control' | 'chunks', gen: number): PeerHello => ({ source: peer(local), target: peer(remote),
       protocolMajors: [1], sourceGeneration: 1, connectionGeneration: gen, channel });
-    function check(target: CompanyAddress, gen: number) {
+    function check(target: WorldAddress, gen: number) {
       if (!online) throw localFailure('HOST_OFFLINE');
-      if (!sameCompany(target, remote)) throw localFailure('PEER_IDENTITY_MISMATCH');
+      if (!sameWorld(target, remote)) throw localFailure('PEER_IDENTITY_MISMATCH');
       if (gen !== generation) throw localFailure('WRITE_CONFLICT');
     }
     const site = office(root, local, peer(remote), {
@@ -50,7 +50,7 @@ function offices(root: string, sites: Map<string, ReturnType<typeof office>>) {
       },
       async send(target, gen, w) {
         check(target, gen);
-        const reply = await sites.get(remote.companyId)!.mail.incoming({ method: w.method, hello: hello('control', gen), payload: w.params.payload });
+        const reply = await sites.get(remote.worldId)!.mail.incoming({ method: w.method, hello: hello('control', gen), payload: w.params.payload });
         if (w.method === 'devices.acknowledgeMail') {
           stats.acknowledgements++;
           stats.ackBytes += Buffer.byteLength(JSON.stringify(w.params.payload));
@@ -64,7 +64,7 @@ function offices(root: string, sites: Map<string, ReturnType<typeof office>>) {
         signal.throwIfAborted();
         check(target, gen);
         const input = { wire, hello: hello('chunks', gen) };
-        const engine = sites.get(remote.companyId)!.artifacts;
+        const engine = sites.get(remote.worldId)!.artifacts;
         await engine.incoming(input);
         const payload = wire.params.payload;
         let progress: ChunkProgress;
@@ -79,7 +79,7 @@ function offices(root: string, sites: Map<string, ReturnType<typeof office>>) {
         return progress;
       },
     });
-    sites.set(local.companyId, site);
+    sites.set(local.worldId, site);
     return site;
   }
   const a = open(A, B), b = open(B, A);
@@ -118,7 +118,7 @@ it('fulfils the committed role dispatch after its session is revoked while the r
 function evidence(site: ReturnType<typeof office>) {
   return site.db.prepare("SELECT count(*) AS events, sum(length(CAST(event_json AS BLOB))) AS bytes FROM events WHERE event_json->>'$.kind'='devices.deliveryChanged'").get()!;
 }
-it.each([4, 16])('keeps company evidence linear for %i blocks, including with an older guardian', blocks => withOffices(async link => {
+it.each([4, 16])('keeps world evidence linear for %i blocks, including with an older guardian', blocks => withOffices(async link => {
   await link.submit(blocks);
   await link.connect();
   await link.ready;

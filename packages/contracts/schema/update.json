@@ -7,7 +7,7 @@
     {"$ref": "base.json#/definitions/CommandEnvelope"},
     {"oneOf": [
       {
-        "description": "Read the running build, supervisor selection and company activation for the current or named update.",
+        "description": "Read the running build, supervisor selection and world activation for the current or named update.",
         "properties": {
           "method": {"const": "runtime.updateStatus"},
           "target": {"$ref": "base.json#/definitions/InstanceAddress"},
@@ -17,7 +17,7 @@
         "x-result": {"$ref": "#/definitions/UpdateStatus"}
       },
       {
-        "description": "Follow the supervisor selection and company activation. A desktop identifies its loaded version directory on its lifetime connection.",
+        "description": "Follow the supervisor selection and world activation. A desktop identifies its loaded version directory on its lifetime connection.",
         "properties": {
           "method": {"const": "runtime.watchStatus"},
           "target": {"$ref": "base.json#/definitions/InstanceAddress"},
@@ -27,7 +27,7 @@
         "x-result": {"$ref": "#/definitions/UpdateStatus"}
       },
       {
-        "description": "Ask the supervisor to select the previous healthy build on the current company database.",
+        "description": "Ask the supervisor to select the previous healthy build on the current world database.",
         "properties": {
           "method": {"const": "runtime.rollback"},
           "target": {"$ref": "base.json#/definitions/InstanceAddress"},
@@ -57,13 +57,13 @@
       "type": "object", "additionalProperties": false,
       "properties": {
         "updateId": {"$ref": "#/definitions/Id"},
-        "company": {"$ref": "base.json#/definitions/CompanyAddress"},
+        "world": {"$ref": "base.json#/definitions/WorldAddress"},
         "target": {"$ref": "approval.json#/definitions/MergeTarget"},
         "bindingDigest": {"$ref": "approval.json#/definitions/ManagedAction/properties/bindingDigest"},
         "consumption": {"$ref": "approval.json#/definitions/ApprovalConsumption"},
         "mergeReceipt": {"$ref": "#/definitions/ConfirmedMergeReceipt"}
       },
-      "required": ["updateId", "company", "target", "bindingDigest", "consumption", "mergeReceipt"]
+      "required": ["updateId", "world", "target", "bindingDigest", "consumption", "mergeReceipt"]
     },
     "BaselineReference": {
       "description": "ref is the pinned file's POSIX path relative to this update's baseline directory, under files/. Read the file at that path and verify digest against its bytes. Each component is a name, including the source file/version identity as needed.",
@@ -76,7 +76,7 @@
       "required": ["kind", "ref", "digest"]
     },
     "BaselineManifest": {
-      "description": "The updater resolves the consumed ticket by updateId. At the instance root the baseline directory is baselines/<lowercase hex SHA-256 of the UTF-8 updateId>/. Its company.sqlite supplies commitSequence S and databaseDigest. Each references[].ref resolves relative to that same directory.",
+      "description": "The updater resolves the consumed ticket by updateId. At the instance root the baseline directory is baselines/<lowercase hex SHA-256 of the UTF-8 updateId>/. Its world.sqlite supplies commitSequence S and databaseDigest. Each references[].ref resolves relative to that same directory.",
       "type": "object", "additionalProperties": false,
       "properties": {
         "updateId": {"$ref": "#/definitions/Id"},
@@ -171,7 +171,7 @@
       "required": ["manifest", "proof"]
     },
     "DatabaseCompatibility": {
-      "description": "schemaVersion is PRAGMA user_version. minimumEngineVersion is company_state.minimum_engine_version. Additive migrations leave the minimum in place.",
+      "description": "schemaVersion is PRAGMA user_version. minimumEngineVersion is world_state.minimum_engine_version. Additive migrations leave the minimum in place.",
       "type": "object", "additionalProperties": false,
       "properties": {
         "schemaVersion": {"$ref": "#/definitions/Generation"},
@@ -180,15 +180,15 @@
       "required": ["schemaVersion", "minimumEngineVersion"]
     },
     "WriterIdentity": {
-      "description": "Engine endpoint and epoch of the single writer of the named company database.",
+      "description": "Engine endpoint and epoch of the single writer of the named world database.",
       "type": "object", "additionalProperties": false,
       "properties": {
-        "company": {"$ref": "base.json#/definitions/CompanyAddress"},
+        "world": {"$ref": "base.json#/definitions/WorldAddress"},
         "build": {"$ref": "#/definitions/BuildRef"},
         "engineLaunchId": {"$ref": "base.json#/definitions/RuntimeStatus/properties/engineLaunchId"},
         "writerEpoch": {"$ref": "#/definitions/Generation"}
       },
-      "required": ["company", "build", "engineLaunchId", "writerEpoch"]
+      "required": ["world", "build", "engineLaunchId", "writerEpoch"]
     },
     "ProxyWatermark": {
       "type": "object", "additionalProperties": false,
@@ -214,7 +214,7 @@
       "required": ["ticketId", "updateId", "previousWriter", "nextBuild", "nextEngineLaunchId", "expiresAtMs", "commitSequence", "proxyWatermarks"]
     },
     "WriterAcquired": {
-      "description": "Company writer's durable receipt for taking the lock under a new epoch. Existing requests can complete before activation.",
+      "description": "World writer's durable receipt for taking the lock under a new epoch. Existing requests can complete before activation.",
       "type": "object", "additionalProperties": false,
       "properties": {
         "ticketId": {"$ref": "#/definitions/Id"},
@@ -234,7 +234,7 @@
       "required": ["updateId", "writer", "previousHealthyBuild"]
     },
     "Activation": {
-      "description": "Committed in the current company database after matching the supervisor selection. Rollback creates another epoch for the same update.",
+      "description": "Committed in the current world database after matching the supervisor selection. Rollback creates another epoch for the same update.",
       "type": "object", "additionalProperties": false,
       "properties": {
         "updateId": {"$ref": "#/definitions/Id"},
@@ -244,7 +244,7 @@
       "required": ["updateId", "writer", "commitSequence"]
     },
     "ExecutionState": {
-      "description": "Read the current writer and the latest committed activation for the requested update in one company snapshot.",
+      "description": "Read the current writer and the latest committed activation for the requested update in one world snapshot.",
       "type": "object", "additionalProperties": false,
       "properties": {
         "updateId": {"$ref": "#/definitions/Id"},

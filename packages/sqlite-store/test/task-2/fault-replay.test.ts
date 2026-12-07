@@ -3,14 +3,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { execute } from '@rawdesk/command-runtime/execute';
-import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
-import { companyTransactions } from '@rawdesk/sqlite-store/writer';
-import { caller, company, letter, letterHandler } from './letter.js';
+import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
+import { worldTransactions } from '@rawdesk/sqlite-store/writer';
+import { caller, world, letter, letterHandler } from './letter.js';
 
 it('preserves each committed letter and its receipt across 200 fixed-seed faults and retries', () => {
   const dir = mkdtempSync(join(tmpdir(), 'rawdesk-fault-replay-'));
-  const options = { company, path: join(dir, 'company.sqlite'), testSkipFullfsync: true as const };
-  const open = () => openCompanyDatabase(options);
+  const options = { world, path: join(dir, 'world.sqlite'), testSkipFullfsync: true as const };
+  const open = () => openWorldDatabase(options);
   const receipts = new Map<number, unknown>();
   let seed = 0x54524157;
   const next = () => {
@@ -27,7 +27,7 @@ it('preserves each committed letter and its receipt across 200 fixed-seed faults
       const fault = next() % 4;
       const command = letter(id);
       const first = !receipts.has(id);
-      const send = () => execute(companyTransactions(db!, company), command, caller, letterHandler);
+      const send = () => execute(worldTransactions(db!, world), command, caller, letterHandler);
       if (fault === 0) {
         db.close();
         db = undefined;

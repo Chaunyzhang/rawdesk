@@ -8,7 +8,7 @@ import type { Correction } from '@rawdesk/contracts/intervention';
 import type { ActivityDetail, OriginalRecord, OriginalRelation, Source } from '@rawdesk/contracts/original';
 import type { OriginalSource } from '@rawdesk/contracts/round';
 import type { ArtifactVersion, Assignment, AssignmentAction, AssignmentClaim, Delivery, Todo } from '@rawdesk/contracts/work';
-import { sameCompany } from '@rawdesk/conversations/members';
+import { sameWorld } from '@rawdesk/conversations/members';
 import { originalId } from '@rawdesk/memory/originals';
 import { relationId } from '@rawdesk/memory/relations';
 import type { FirstInput } from '@rawdesk/occupancy/handoff';
@@ -17,7 +17,7 @@ import {
   type HandoffBaseInput, type HandoffMaterial, type HandoffMaterialKind, type HandoffSource,
 } from '@rawdesk/occupancy/handoff-input';
 import { workRecordId } from '@rawdesk/search-views/original-links';
-import { watermark } from '@rawdesk/sqlite-store/company-db';
+import { watermark } from '@rawdesk/sqlite-store/world-db';
 import { canReadMailSource, readBlindReply, readMailOriginal } from '@rawdesk/sqlite-store/group-read';
 import { readWorktree } from '@rawdesk/workspaces/trees';
 import { settingsFor, type RoleSelection } from './role-input.js';
@@ -52,17 +52,17 @@ function roundSource(evidence: RoundEvidence): RoundRef {
 }
 
 function sameRole(a: RoleAddress | undefined, b: RoleAddress) {
-  return a?.roleId === b.roleId && sameCompany(a, b);
+  return a?.roleId === b.roleId && sameWorld(a, b);
 }
 
 function sameHolder(a: InstanceAddress, b: InstanceAddress) {
   return a.deviceId === b.deviceId && a.instanceId === b.instanceId;
 }
 
-function scopeMatches(fields: Pick<OriginalRecord<'wire'>, 'scope' | 'companyId' | 'businessId'>, scope: ExecutionScope) {
-  return (fields.companyId === undefined || fields.companyId === scope.companyId) &&
-    (scope.scope === 'company' ? fields.scope === 'company' && fields.businessId === undefined
-      : fields.scope !== 'company' && fields.businessId === scope.businessId);
+function scopeMatches(fields: Pick<OriginalRecord<'wire'>, 'scope' | 'worldId' | 'businessId'>, scope: ExecutionScope) {
+  return (fields.worldId === undefined || fields.worldId === scope.worldId) &&
+    (scope.scope === 'world' ? fields.scope === 'world' && fields.businessId === undefined
+      : fields.scope !== 'world' && fields.businessId === scope.businessId);
 }
 
 function factKind(evidence: RoundEvidence) {
@@ -81,7 +81,7 @@ function isToolResult(evidence: RoundEvidence) {
 
 function materialReader(db: DatabaseSync, tx: TransactionReader, request: CarryRequest) {
   const { role, sourceWatermark, selection: { scope } } = request;
-  const viewer = { author: { ...tx.company, kind: 'role' as const, subjectId: role.roleId } };
+  const viewer = { author: { ...tx.world, kind: 'role' as const, subjectId: role.roleId } };
   const row = db.prepare('SELECT value_json, commit_sequence FROM current_rows WHERE domain=? AND id=? AND commit_sequence<=?');
   const rows = db.prepare('SELECT id, value_json, commit_sequence FROM current_rows WHERE domain=? AND commit_sequence<=? ORDER BY commit_sequence, id');
   const deliveryByMail = db.prepare(`SELECT value_json FROM current_rows WHERE domain='assignments.delivery'
@@ -125,7 +125,7 @@ function materialReader(db: DatabaseSync, tx: TransactionReader, request: CarryR
       sourceId: 'deliveryId' in work ? work.deliveryId : work.assignmentId }) : source;
     const mail = ref ? mailAt(ref.messageId) : supplied;
     const holder = ref?.role ?? mail?.value.sender;
-    if ((work && !mail) || (holder && (!sameHolder(holder, source.holder) || !sameCompany(holder, role)))) return;
+    if ((work && !mail) || (holder && (!sameHolder(holder, source.holder) || !sameWorld(holder, role)))) return;
     return { source: canonical, work, mail, holder };
   }
 
@@ -147,7 +147,7 @@ function materialReader(db: DatabaseSync, tx: TransactionReader, request: CarryR
     if (!found) return 'unavailable';
     const { source, work, mail } = found;
     const recordId = originalId(source);
-    const linkedId = work && workRecordId(db, work, { canRead: record => sameCompany(record.role, role) && canRead(record),
+    const linkedId = work && workRecordId(db, work, { canRead: record => sameWorld(record.role, role) && canRead(record),
       canFollow: () => true });
     const saved = atSource<OriginalRecord<'wire'>>('memory.original', linkedId ?? recordId);
     const stored = saved && readMailOriginal(db, viewer, linkedId ?? recordId);
@@ -156,7 +156,7 @@ function materialReader(db: DatabaseSync, tx: TransactionReader, request: CarryR
     const actionId = decision?.value.actionId ?? (letter?.causeKind === 'action' ? letter.causeId : undefined);
     const action = actionId && current<ManagedAction<'wire'>>('approvals.action', actionId);
     const decisionRole = action ? action.binding.mailbox.role : undefined;
-    if (decision && (!decisionRole || !sameHolder(decisionRole, source.holder) || !sameCompany(decisionRole, role))) return 'unavailable';
+    if (decision && (!decisionRole || !sameHolder(decisionRole, source.holder) || !sameWorld(decisionRole, role))) return 'unavailable';
     const opening = letter && action && letter.recipients.length === 0;
     const sequence = mail?.sequence ?? decision?.sequence ?? saved?.sequence;
     const correction = letter && atSource<Correction<'wire'>>('conversations.correction', letter.messageId);
@@ -198,10 +198,10 @@ function materialReader(db: DatabaseSync, tx: TransactionReader, request: CarryR
       ?? atSource<RoundEvidence>('execution.mailSource', source.sourceId);
     if (!row) return 'unavailable';
     const { value: evidence, sequence } = row;
-    if (!sameCompany(source.role, role) || !sameRole(evidence.round.role, source.role) ||
+    if (!sameWorld(source.role, role) || !sameRole(evidence.round.role, source.role) ||
         evidence.round.attemptId !== source.attemptId || originalId(evidence) !== originalId(source) || !canRead(source) ||
-        !visibleOriginal(originalSource({ holder: tx.company, sourceId: evidence.causeId })) ||
-        (evidence.kind === 'reply' && !visibleOriginal(originalSource({ holder: tx.company, sourceId: evidence.sourceId }))))
+        !visibleOriginal(originalSource({ holder: tx.world, sourceId: evidence.causeId })) ||
+        (evidence.kind === 'reply' && !visibleOriginal(originalSource({ holder: tx.world, sourceId: evidence.sourceId }))))
       return 'unavailable';
     const acquired = roundKind(evidence);
     if (kind === 'approval' && acquired === 'approval') return { item: { source, historicalApproval: true }, sequence };
@@ -321,7 +321,7 @@ function materialReader(db: DatabaseSync, tx: TransactionReader, request: CarryR
 
     function* messages() {
       for (const { value: mail } of through<Message<'wire'>>('conversations.message')) {
-        if (sameCompany(mail.sender, role)) yield mail;
+        if (sameWorld(mail.sender, role)) yield mail;
       }
     }
     function owned(mail: Message<'wire'>) {
@@ -427,7 +427,7 @@ function materialReader(db: DatabaseSync, tx: TransactionReader, request: CarryR
       if (!output.length) continue;
       const mails = atSource<MailIntent>('execution.mailIntent', attemptId)?.value.messageIds ?? [];
       const inputs = mails.flatMap(sourceId => {
-        const found = visibleOriginal(originalSource({ holder: tx.company, sourceId }));
+        const found = visibleOriginal(originalSource({ holder: tx.world, sourceId }));
         if (!found || indexed.has(originalId(found.source))) return [];
         indexed.add(originalId(found.source));
         return [found.source];
@@ -451,7 +451,7 @@ export function handoffPrompt(first: FirstInput) {
   return [input.settings, mailboxTools(input), first.mode === 'carry' && first.input.body].filter(Boolean).join('\n\n');
 }
 
-// Prepare under the company writer's snapshot. Reuse the saved package on retry.
+// Prepare under the world writer's snapshot. Reuse the saved package on retry.
 export function prepareHandoffMaterial(db: DatabaseSync, tx: TransactionReader, request: ClearRequest): ReturnType<typeof clearHandoffInput>;
 export function prepareHandoffMaterial(db: DatabaseSync, tx: TransactionReader, request: CarryRequest): ReturnType<typeof carryHandoffInput>;
 export function prepareHandoffMaterial(db: DatabaseSync, tx: TransactionReader, request: ClearRequest | CarryRequest) {

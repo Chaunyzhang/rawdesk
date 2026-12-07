@@ -4,26 +4,26 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
-import type { CompanyAddress, WorkspaceRef } from '@rawdesk/contracts/base';
+import type { WorldAddress, WorkspaceRef } from '@rawdesk/contracts/base';
 import type { WakeStatus } from '@rawdesk/contracts/collaboration';
 import type { Host } from '../../../src/host-session.js';
 import { expect, vi } from 'vitest';
 
 export async function proveWakeups(f: {
-  company: CompanyAddress; scope: object; workspace: WorkspaceRef; root: string; home: string;
+  world: WorldAddress; scope: object; workspace: WorkspaceRef; root: string; home: string;
   hosts: Map<string, Host>; db: DatabaseSync; accountRef: string;
-  cmd(method: string, target: CompanyAddress, params: object, version?: number): Promise<any>;
+  cmd(method: string, target: WorldAddress, params: object, version?: number): Promise<any>;
   authorise(method: string, target: string, params: Record<string, unknown>, version: number): Promise<void>;
   restart(): Promise<void>;
 }) {
-  const { company, scope, workspace, root, db } = f;
-  const role = (roleId: string) => ({ ...company, roleId });
+  const { world, scope, workspace, root, db } = f;
+  const role = (roleId: string) => ({ ...world, roleId });
   const pm = role('pm'), lead = role('leader');
   for (const target of [pm, lead]) await f.cmd('occupancy.bindAccount', target,
     { scope, occupancyGeneration: 0, selection: { accountRef: f.accountRef, driverId: 'codex', model: 'fixture-model' } }, 0);
   const cli = async (command: string, target: typeof pm, params: object, token?: string) => {
     const { stdout } = await promisify(execFile)(process.execPath, [fileURLToPath(new URL('../../../../../apps/cli/target/src/main.js', import.meta.url)), 'wakeups', command,
-      '--instance', company.instanceId, '--target', JSON.stringify(target), '--params', JSON.stringify(params)],
+      '--instance', world.instanceId, '--target', JSON.stringify(target), '--params', JSON.stringify(params)],
       { env: { PATH: process.env.PATH, HOME: f.home, RAWDESK_INSTANCE_ROOT: root,
         ...(token && { RAWDESK_SESSION_TOKEN: token, RAWDESK_ROLE: JSON.stringify(target) }) } });
     return JSON.parse(stdout);
@@ -52,7 +52,7 @@ export async function proveWakeups(f: {
     const first = !fs.existsSync('page-ready');
     process.stdout.write(JSON.stringify({ events: [{ eventId:'same', occurredAt:1, payload:{ file:'brief' } }], nextCursor:'p1' }));
     if (first) { fs.writeFileSync('page-ready',''); setInterval(() => {}, 1000); }`] };
-  const execution = { deviceId: company.deviceId, instanceId: company.instanceId };
+  const execution = { deviceId: world.deviceId, instanceId: world.instanceId };
   await f.authorise('privacy.setGrant', ['privacy.grant','business',execution.deviceId,execution.instanceId,'allowed'].join(':'),
     { grant: { businessId: 'business', execution, credentialRef: 'allowed', granted: true } }, 0);
   expect(await cli('subscribe-source', pm, source)).toMatchObject({ result: { cursor: null } });
@@ -98,10 +98,10 @@ export async function proveWakeups(f: {
   });
 
   writeFileSync(join(root, 'clock-offset'), '0');
-  await f.cmd('conversation.open', company, { conversationId: 'replies', members: [
-    { ...company, kind: 'owner', subjectId: 'owner' }, { ...company, kind: 'role', subjectId: lead.roleId },
+  await f.cmd('conversation.open', world, { conversationId: 'replies', members: [
+    { ...world, kind: 'owner', subjectId: 'owner' }, { ...world, kind: 'role', subjectId: lead.roleId },
   ] });
-  const mail = (messageId: string, causeId: string) => f.cmd('conversation.send', company, {
+  const mail = (messageId: string, causeId: string) => f.cmd('conversation.send', world, {
     kind: 'post', messageId, conversationId: 'replies', body: 'collect', causeKind: 'message', causeId,
     ...(messageId === 'first' && { mentions: [lead] }),
   });
@@ -128,7 +128,7 @@ export async function proveWakeups(f: {
   expect(() => process.kill(pid, 0)).toThrow();
   await expect(cli('status', lead, { waitId: 'collect' }, token)).rejects.toThrow();
   expect((await status(lead, { waitId: 'collect' })).occurrences).toHaveLength(0);
-  // Both reply and elapsed fallback are visible on the same company recheck.
+  // Both reply and elapsed fallback are visible on the same world recheck.
   clock(new Date(deadline).toISOString());
   await mail('second', 'source-b');
   await until(async () => {
@@ -151,7 +151,7 @@ export async function proveWakeups(f: {
 
   const pmHost = [...f.hosts.values()].find(h => h.seat.role.roleId === 'pm')!;
   await cli('set-loop', pm, { scope, loopId: 'follow', prompt: 'one loop', active: true }, pmHost.environment.RAWDESK_SESSION_TOKEN);
-  await f.cmd('conversation.send', company, { ...scope, workspace, recipients: [pm], mentions: [pm],
+  await f.cmd('conversation.send', world, { ...scope, workspace, recipients: [pm], mentions: [pm],
     messageId: 'start-loop', conversationId: 'routine', body: 'start routine' });
   await until(() => expect(inputs().some(i => i.messageId === 'start-loop')).toBe(true));
   const delivery = row('execution.mailInput', JSON.stringify(['start-loop', pm.roleId]));
@@ -172,20 +172,20 @@ export async function proveWakeups(f: {
 }
 
 export async function proveWaitRecovery(scenario: string, f: {
-  company: CompanyAddress; scope: object; workspace: WorkspaceRef; root: string; hosts: Map<string, Host>; db: DatabaseSync;
-  holdBudget?(): Promise<void>; changeBoundary?(role: CompanyAddress & { roleId: string }): Promise<void>;
+  world: WorldAddress; scope: object; workspace: WorkspaceRef; root: string; hosts: Map<string, Host>; db: DatabaseSync;
+  holdBudget?(): Promise<void>; changeBoundary?(role: WorldAddress & { roleId: string }): Promise<void>;
   accountRef: string; driver: string; activity(roleId: string): Promise<any>; unblock(): void;
-  cmd(method: string, target: CompanyAddress, params: object, version?: number): Promise<any>;
+  cmd(method: string, target: WorldAddress, params: object, version?: number): Promise<any>;
 }) {
-  const { company, scope, workspace, root, hosts, db, cmd, accountRef, driver, unblock } = f;
-  const role = { ...company, roleId: 'leader' }, pm = { ...company, roleId: 'pm' };
+  const { world, scope, workspace, root, hosts, db, cmd, accountRef, driver, unblock } = f;
+  const role = { ...world, roleId: 'leader' }, pm = { ...world, roleId: 'pm' };
   for (const target of [pm, role]) await cmd('occupancy.bindAccount', target, { scope, occupancyGeneration: 0,
     selection: { accountRef, driverId: driver, model: 'fixture-model' } }, 0);
   if (scenario === 'agy-load') writeFileSync(join(root, 'load-only'), '');
   const body = scenario === 'wait-resident' ? 'resident' : 'collect';
   const rows = (name: string): any[] => existsSync(join(root, name))
     ? readFileSync(join(root, name), 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
-  if (scenario !== 'clock-race') await cmd('conversation.send', company, { ...scope, workspace, recipients: [role], mentions: [role],
+  if (scenario !== 'clock-race') await cmd('conversation.send', world, { ...scope, workspace, recipients: [role], mentions: [role],
     messageId: 'open', conversationId: 'collect', body });
   if (scenario === 'concurrent' || scenario === 'clock-race') {
     try {
@@ -221,7 +221,7 @@ export async function proveWaitRecovery(scenario: string, f: {
       await until(async () => expect((await f.activity(role.roleId)).state).toBe('idleReleased'));
       await f.holdBudget?.();
       if (scenario.startsWith('agy-carry')) writeFileSync(join(root, 'missing-native'), '');
-      await cmd('conversation.send', company, { ...scope, workspace, recipients: [role], mentions: [role],
+      await cmd('conversation.send', world, { ...scope, workspace, recipients: [role], mentions: [role],
         messageId: 'resume-mail', conversationId: 'collect', body: 'wake up' });
       if (f.changeBoundary) {
         prewarmed = await vi.waitFor(() => {

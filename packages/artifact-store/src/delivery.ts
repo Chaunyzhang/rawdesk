@@ -5,7 +5,7 @@ import { constants, existsSync } from 'node:fs';
 import { link, mkdir, open, realpath, unlink } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, posix, relative, sep } from 'node:path';
 import { isDeepStrictEqual, promisify } from 'node:util';
-import { readExecutionScope, type CompanyAddress, type InstanceAddress } from '@rawdesk/contracts/base';
+import { readExecutionScope, type WorldAddress, type InstanceAddress } from '@rawdesk/contracts/base';
 import { getValidator } from '@rawdesk/contracts/base/validate';
 import type { ArtifactVersion, ArtifactVersionRef, Assignment, Worktree } from '@rawdesk/contracts/work';
 import type { AuthenticatedCaller, TransactionReader } from '@rawdesk/command-runtime/ports';
@@ -13,7 +13,7 @@ import type { ArtifactPort, WorktreeHolderPort } from '@rawdesk/command-runtime/
 
 const validRef = getValidator('#/definitions/WorkspaceRef');
 type RowReader = Pick<TransactionReader, 'readRow'>;
-type CompanyReader = Pick<TransactionReader, 'company' | 'readRow'>;
+type WorldReader = Pick<TransactionReader, 'world' | 'readRow'>;
 
 function conflict(location: string): never {
   throw Object.assign(new Error(location), { code: 'WRITE_CONFLICT', location, retry: 'reconcileFirst' });
@@ -58,19 +58,19 @@ function treeFor(tx: RowReader, worktreeId: string, assignmentId: string, holder
   return tree;
 }
 
-function assignmentDirectory(companyId: string, assignment: Assignment<'wire'>) {
-  const owner = readExecutionScope(companyId, assignment);
+function assignmentDirectory(worldId: string, assignment: Assignment<'wire'>) {
+  const owner = readExecutionScope(worldId, assignment);
   const hash = createHash('sha256');
   if (owner.scope === 'business') return hash.update(owner.businessId).digest('hex');
   // Old business IDs can be any string. Their directories are always bare hex.
-  return 'company-' + hash.update('company\0').update(owner.companyId).digest('hex');
+  return 'world-' + hash.update('world\0').update(owner.worldId).digest('hex');
 }
 
 export const register: ArtifactPort['register'] = (tx, verified) => {
   const { holder, artifactId, version, digest } = verified.ref;
   const assignment = assignmentFor(tx, verified.assignmentId);
   treeFor(tx, verified.worktreeId, verified.assignmentId, holder);
-  if (verified.contentRef !== posix.join(assignmentDirectory(tx.company.companyId, assignment), digest)) conflict('artifact.contentRef');
+  if (verified.contentRef !== posix.join(assignmentDirectory(tx.world.worldId, assignment), digest)) conflict('artifact.contentRef');
   const ref = artifactRow(holder, artifactId, version);
   if (version > 1 && !tx.readRow(artifactRow(holder, artifactId, version - 1))) conflict('artifact.version');
   return { rows: [{ ref, expectedVersion: 0, next: { version: 1, value: verified } }] };
@@ -159,9 +159,9 @@ export interface DeliveryServices {
   worktrees: Pick<WorktreeHolderPort, 'resolve'> & {
     identify(tree: Worktree): Promise<{ top: string; head: string }>;
   };
-  // Receiver supplies the addressed company's committed snapshot and current read authority.
-  readCompany<T>(company: CompanyAddress, read: (tx: CompanyReader) => T): Promise<T>;
-  canRead(tx: CompanyReader, caller: AuthenticatedCaller, assignment: Assignment<'wire'>): boolean;
+  // Receiver supplies the addressed world's committed snapshot and current read authority.
+  readWorld<T>(world: WorldAddress, read: (tx: WorldReader) => T): Promise<T>;
+  canRead(tx: WorldReader, caller: AuthenticatedCaller, assignment: Assignment<'wire'>): boolean;
 }
 
 export function createDeliveryStore(services: DeliveryServices): ArtifactPort {
@@ -175,13 +175,13 @@ export function createDeliveryStore(services: DeliveryServices): ArtifactPort {
       if (!isDeepStrictEqual(request.target, tree.worker) || !validRef(file) || file.ownerDeviceId !== holder.deviceId ||
           file.rootId !== checkout.rootId || !inside(posix.join('/', checkout.relativePath), posix.join('/', file.relativePath)))
         conflict('params.file');
-      const { roleId, ...company } = request.target;
-      const { ownerDirectory, version } = await services.readCompany(company, tx => {
+      const { roleId, ...world } = request.target;
+      const { ownerDirectory, version } = await services.readWorld(world, tx => {
         if (!isDeepStrictEqual(treeFor(tx, worktreeId, assignmentId, holder), tree)) conflict('workspaces.worktree');
         const assignment = assignmentFor(tx, assignmentId);
         let version = 1;
         while (tx.readRow(artifactRow(holder, artifactId, version))) version++;
-        return { ownerDirectory: assignmentDirectory(tx.company.companyId, assignment), version };
+        return { ownerDirectory: assignmentDirectory(tx.world.worldId, assignment), version };
       });
       const { top, head } = await worktrees.identify(tree);
       if (commit !== head) conflict('params.commit');
@@ -202,7 +202,7 @@ export function createDeliveryStore(services: DeliveryServices): ArtifactPort {
       if (!isDeepStrictEqual(ref.holder, holder)) throw Object.assign(new Error('Wrong artifact holder'), {
         code: 'INSTANCE_MISMATCH', location: 'params.ref.holder', retry: 'none',
       });
-      const artifact = await services.readCompany(request.target, tx => {
+      const artifact = await services.readWorld(request.target, tx => {
         const version = readVersion(tx, ref);
         if (!version) conflict('params.ref');
         if (services.canRead(tx, caller, assignmentFor(tx, version.assignmentId)) !== true) {

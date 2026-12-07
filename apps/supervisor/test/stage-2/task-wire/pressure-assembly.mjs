@@ -16,8 +16,8 @@ import { macOSLayout } from '@rawdesk/contracts/base';
 import { engineAt, listenLocal, socketDirectory } from '@rawdesk/device-transport/local';
 import { controlClockMs, startProcessTiming } from '@rawdesk/diagnostics/control-timing';
 import { pinReferences } from '@rawdesk/artifact-store/pin-references';
-import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
-import { companyTransactions } from '@rawdesk/sqlite-store/writer';
+import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
+import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { hostDispatch, dispatchControls } from '../../../target/src/host-dispatch.js';
 import { hostSessions } from '../../../target/src/host-session.js';
 import { hostTools } from '../../../target/src/host-tools.js';
@@ -70,19 +70,19 @@ export async function openPressureGroup({ trees: size, hotPercent }, { recyclePr
   const workspaceRef = { ownerDeviceId: local.deviceId, rootId: 'office', relativePath: '.' };
   const scope = { scope: 'business', businessId: 'business' };
   let client;
-  let engine, db, server, discovery, company, writer, database, stopTiming, startedMs;
+  let engine, db, server, discovery, world, writer, database, stopTiming, startedMs;
   let draining = false, closing = false, hostToolsForClose;
   const carriers = new Set(), dispatches = new Set();
   const lateOpened = Promise.withResolvers();
-  const writerCall = async (writer, action, value) => (await cmd('runtime.writerControl', writer.company, { key, writer, action, value })).result;
+  const writerCall = async (writer, action, value) => (await cmd('runtime.writerControl', writer.world, { key, writer, action, value })).result;
   async function cmd(method, target, params, expectedVersion) {
-    const receipt = await bounded(client.command({ protocolMajor: 1, commandId: randomUUID(), method, target, params, ...(expectedVersion !== undefined && { expectedVersion }) }), method + ' ' + (params.action ?? '') + ' ' + (target.roleId ?? target.companyId ?? target.instanceId)).catch(error => { throw Error(method + ' ' + JSON.stringify(error), { cause: error }); });
+    const receipt = await bounded(client.command({ protocolMajor: 1, commandId: randomUUID(), method, target, params, ...(expectedVersion !== undefined && { expectedVersion }) }), method + ' ' + (params.action ?? '') + ' ' + (target.roleId ?? target.worldId ?? target.instanceId)).catch(error => { throw Error(method + ' ' + JSON.stringify(error), { cause: error }); });
     if ('error' in receipt) throw Error(method + ' ' + JSON.stringify(receipt.error));
     return receipt;
   }
   async function signed(method, targetId, params, expectedVersion) {
-    const request = { commandId: randomUUID(), protocolMajor: 1, method, target: company, expectedVersion, params };
-    const { result: challenge } = await cmd('owner.challenge', company, challengeRequest(request, targetId));
+    const request = { commandId: randomUUID(), protocolMajor: 1, method, target: world, expectedVersion, params };
+    const { result: challenge } = await cmd('owner.challenge', world, challengeRequest(request, targetId));
     return { ...request, params: { ...params, proof: { challenge, signature: sign('sha256', Buffer.from(canonicalOwnerJSON(challenge)), owner.privateKey).toString('base64') } } };
   }
   const fixture = import.meta.dirname, proxyExecutable = join(bin, 'rawdesk-tree-proxy');
@@ -104,7 +104,7 @@ export async function openPressureGroup({ trees: size, hotPercent }, { recyclePr
     rmSync(join(sockets, macOSLayout.engineSocket(launch)), { force: true });
   }
   const readCard = approvalId => client.query({ commandId: randomUUID(), protocolMajor: 1, method: 'approvals.read',
-    target: company, params: { approvalId } });
+    target: world, params: { approvalId } });
   async function pendingRejection(expectedRound) {
     const action = db?.prepare("SELECT value_json FROM current_rows WHERE domain='approvals.action'").get();
     if (!action) return;
@@ -216,7 +216,7 @@ export async function openPressureGroup({ trees: size, hotPercent }, { recyclePr
       driverVersion: claudeDriverVersion, model: 'pressure-fixture', currency: 'USD', estimatedMicros: 0, estimateSource: 'fixture', windows: [] } } });
     const presets = join(root, 'presets');
     cpSync(join(checkout, 'presets'), presets, { recursive: true });
-    const presetFile = join(presets, 'default/company.json'), preset = json(presetFile);
+    const presetFile = join(presets, 'default/world.json'), preset = json(presetFile);
     const template = json(join(presets, 'default/roles/pm.json'));
     const names = Array.from({ length: size }, (_, i) => 'pressure-' + i);
     for (const name of names) {
@@ -268,24 +268,24 @@ export async function openPressureGroup({ trees: size, hotPercent }, { recyclePr
       await bounded(Promise.all([recordFixtureProcess(root, engine.pid), ready]), 'engine registration PID ' + engine.pid);
     }
     await boot([]);
-    ({ result: { company } } = await cmd('organization.create', local, { presetId: 'default', workspace: workspaceRef }));
-    writer = { company, engineLaunchId: launch, writerEpoch: 1, build };
-    database = { company, path: macOSLayout.companyDatabase(root, company.companyId) };
-    // Seed only the unpublished update ticket, with the company writer stopped.
+    ({ result: { world } } = await cmd('organization.create', local, { presetId: 'default', workspace: workspaceRef }));
+    writer = { world, engineLaunchId: launch, writerEpoch: 1, build };
+    database = { world, path: macOSLayout.worldDatabase(root, world.worldId) };
+    // Seed only the unpublished update ticket, with the world writer stopped.
     await stopEngine();
-    const seed = openCompanyDatabase(database);
+    const seed = openWorldDatabase(database);
     try {
       const commandId = randomUUID();
-      companyTransactions(seed, company).commit({ commandId, protocolMajor: 1, method: 'runtime.registerMerge', target: company, params: {} },
+      worldTransactions(seed, world).commit({ commandId, protocolMajor: 1, method: 'runtime.registerMerge', target: world, params: {} },
         { source: local, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 }, tx => {
-          tx.apply({ rows: [{ ref: { domain: 'runtime.updateTicket', id: updateId }, next: { version: 1, value: { company, updateId, consumption: { consumptionId: updateId } } } }] });
+          tx.apply({ rows: [{ ref: { domain: 'runtime.updateTicket', id: updateId }, next: { version: 1, value: { world, updateId, consumption: { consumptionId: updateId } } } }] });
           return { status: 'applied', commandId, result: {}, commitSequence: tx.commitSequence };
         });
     } finally { seed.close(); }
-    await boot([company]); writers.set(company.companyId, writer); await writerCall(writer, 'run', {});
+    await boot([world]); writers.set(world.worldId, writer); await writerCall(writer, 'run', {});
     db = new DatabaseSync(database.path, { readOnly: true });
-    const { result: { accountRef } } = await cmd('occupancy.registerAccount', company, { execution: local, driverId: 'claude', configRef: 'official', authMode: 'subscription' });
-    const rule = await signed('approvals.setRules', 'approvals.rules:' + company.companyId, { rules: [{ ruleId: 'publish',
+    const { result: { accountRef } } = await cmd('occupancy.registerAccount', world, { execution: local, driverId: 'claude', configRef: 'official', authMode: 'subscription' });
+    const rule = await signed('approvals.setRules', 'approvals.rules:' + world.worldId, { rules: [{ ruleId: 'publish',
       operation: 'Bash', parameters: { command: 'publish' } }] }, 0);
     assert.equal((await client.command(rule)).status, 'applied');
     const bound = new Map();
@@ -300,9 +300,9 @@ export async function openPressureGroup({ trees: size, hotPercent }, { recyclePr
     async function startTree([i, roleId]) {
       if (closing) throw Error('Fixture closed before opening ' + roleId);
       progress('open ' + roleId);
-      const role = { ...company, roleId }, workspace = { ...workspaceRef, relativePath: roleId };
-      await cmd('occupancy.bindAccount', role, { scope: { ...scope, companyId: company.companyId }, occupancyGeneration: 0, selection: { accountRef, driverId: 'claude', model: 'pressure-fixture' } }, 0);
-      await cmd('conversation.send', company, { ...scope, companyId: company.companyId, workspace, recipients: [role], mentions: [role], messageId: roleId,
+      const role = { ...world, roleId }, workspace = { ...workspaceRef, relativePath: roleId };
+      await cmd('occupancy.bindAccount', role, { scope: { ...scope, worldId: world.worldId }, occupancyGeneration: 0, selection: { accountRef, driverId: 'claude', model: 'pressure-fixture' } }, 0);
+      await cmd('conversation.send', world, { ...scope, worldId: world.worldId, workspace, recipients: [role], mentions: [role], messageId: roleId,
         conversationId: roleId, body: i === 0 ? 'pressure-card' : 'pressure-hold' });
       const work = join(root, 'work', roleId);
       const host = await until(() => existsSync(join(work, 'vendor-inputs')) && [...hosts.values()].find(h => h.verified && h.seat.role.roleId === roleId), roleId);
@@ -368,7 +368,7 @@ export async function openPressureGroup({ trees: size, hotPercent }, { recyclePr
         assert.equal(runtime.actualHostBuild, build.buildId);
         assert.equal(runtime.actualExecutableVersion, '1.0.0');
         const page = await client.query({ commandId: randomUUID(), protocolMajor: 1, method: 'activity.query',
-          target: company, params: { roleId: target.round.role.roleId } });
+          target: world, params: { roleId: target.round.role.roleId } });
         const child = page.events.find(e => e.kind === 'activity.roleSnapshot').data.children.find(c => c.child.taskId === 'child-before-recycle');
         assert.deepEqual(child.target, target);
         const calibration = mkdtempSync(join(root, 'calibration-'));
@@ -412,7 +412,7 @@ export async function openPressureGroup({ trees: size, hotPercent }, { recyclePr
       },
       async nextRound(tree) {
         const { role } = tree.identity.activeRound, messageId = randomUUID();
-        await cmd('conversation.send', company, { ...scope, companyId: company.companyId, workspace: { ...workspaceRef, relativePath: role.roleId },
+        await cmd('conversation.send', world, { ...scope, worldId: world.worldId, workspace: { ...workspaceRef, relativePath: role.roleId },
           recipients: [role], mentions: [role], messageId, conversationId: role.roleId, body: 'continue original session' });
         return messageId;
       },

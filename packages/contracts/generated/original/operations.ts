@@ -28,7 +28,7 @@ export const operations = {
       "owner",
       "role"
     ],
-    "target": "base.json#/definitions/CompanyAddress",
+    "target": "base.json#/definitions/WorldAddress",
     "params": "#/definitions/GraphParams",
     "result": "#/definitions/GraphResult",
     "error": "base.json#/definitions/CommandError",
@@ -47,7 +47,7 @@ export interface OperationTypes<View extends "legacy" | "wire" = "legacy"> {
     result: import("./types.js").RoundActivitySnapshot;
   };
   "memory.graph": {
-    target: import("../base/types.js").CompanyAddress;
+    target: import("../base/types.js").WorldAddress;
     params: import("./types.js").GraphParams;
     result: import("./types.js").GraphResult<View>;
   };

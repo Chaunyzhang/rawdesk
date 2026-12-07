@@ -8,8 +8,8 @@ import { needsExecutionDelivery } from '@rawdesk/command-runtime/assignment-comm
 import { execute, type CommandHandler } from '@rawdesk/command-runtime/execute';
 import type { AuthenticatedCaller, DomainChanges, TransactionPort, TransactionReader } from '@rawdesk/command-runtime/ports';
 import { isLocalOwner } from '@rawdesk/command-runtime/session-caller';
-import { canonicalJson, readExecutionScope, type CompanyAddress, type Receipt, type RoleAddress, type WireCommandEnvelope } from '@rawdesk/contracts/base';
-import { sameCompany, sameInstance } from '@rawdesk/contracts/devices';
+import { canonicalJson, readExecutionScope, type WorldAddress, type Receipt, type RoleAddress, type WireCommandEnvelope } from '@rawdesk/contracts/base';
+import { sameWorld, sameInstance } from '@rawdesk/contracts/devices';
 import { getValidator as deviceValidator } from '@rawdesk/contracts/devices/validate';
 import type { RemoteLaunchPermit } from '@rawdesk/contracts/round';
 import type { Assignment, Delivery, DeliverParams, RegisterExecutionFileParams, ScopedArtifactRef, SessionToken, Worktree } from '@rawdesk/contracts/work';
@@ -35,42 +35,42 @@ const conflict = (): never => { throw localFailure('WRITE_CONFLICT'); };
 const denied = (): never => { throw localFailure('ACCESS_DENIED'); };
 const row = (ref: { domain: string; id: string }, value: Record<string, unknown>) => ({ ref, expectedVersion: 0, next: { version: 1, value } });
 
-export function executionDeliveries(options: Start, company: CompanyAddress, db: DatabaseSync, commit: Commit, writer: TransactionPort,
+export function executionDeliveries(options: Start, world: WorldAddress, db: DatabaseSync, commit: Commit, writer: TransactionPort,
   transfer = (request: object) => broker<Verified | GitReceipt>(options, { peerDelivery: request })) {
-  const root = join(options.endpoint.instanceRoot, 'companies', 'company-' + encodeURIComponent(company.companyId), 'artifacts');
-  const host = { deviceId: company.deviceId, instanceId: company.instanceId };
+  const root = join(options.endpoint.instanceRoot, 'worlds', 'world-' + encodeURIComponent(world.worldId), 'artifacts');
+  const host = { deviceId: world.deviceId, instanceId: world.instanceId };
   function plan(tx: TransactionReader, wire: WireCommandEnvelope, caller: Caller) {
     const p = wire.params as Args, role = wire.target as RoleAddress;
     const assignment = tx.readRow({ domain: 'assignments.assignment', id: p.assignmentId })?.value as Assignment<'wire'> | undefined;
-    if (!sameCompany(role, company)) return denied();
+    if (!sameWorld(role, world)) return denied();
     if (!assignment) {
       if ('executionFile' in p || !sameInstance(caller.source, host) || p.attachments?.length) return denied();
       return;
     }
     if (!('executionFile' in p) && !needsExecutionDelivery(tx, wire, caller, assignment)) return;
     if (!validate(wire)) throw localFailure('INVALID_ARGUMENT');
-    const scope = readExecutionScope(company.companyId, assignment);
+    const scope = readExecutionScope(world.worldId, assignment);
     const seat = tx.readRow({ domain: 'occupancy.current', id: role.roleId })?.value;
     const launch = typeof seat?.attemptId === 'string' ? tx.readRow(launchRef(seat.attemptId))?.value as Launch | undefined : undefined;
     if (!launch) return conflict();
     const { permit, tree } = launch, { round, execution } = permit.binding;
-    const permitScope = readExecutionScope(company.companyId, permit.binding);
-    if (!equal(round.role, role) || scope.companyId !== company.companyId ||
+    const permitScope = readExecutionScope(world.worldId, permit.binding);
+    if (!equal(round.role, role) || scope.worldId !== world.worldId ||
         (permitScope.scope === 'business' && !equal(permitScope, scope)) ||
         !equal(seat?.sessionId, round.sessionId) || seat?.occupancyGeneration !== round.occupancyGeneration ||
         !tx.readRow({ domain: 'budget.permitUse', id: permit.permitId }) || sameInstance(execution, host) ||
         placementTrustError(tx, execution) || abandonedRequest(tx, round, permit.intentId)) return denied();
-    if (!isLocalOwner(caller, company)) {
+    if (!isLocalOwner(caller, world)) {
       const token = caller.session;
       if (caller.principal !== 'role' || !token || token.revoked || !equal(token.role, role) || caller.subjectId !== role.roleId ||
           caller.sourceGeneration !== round.occupancyGeneration || token.occupancyGeneration !== round.occupancyGeneration ||
           token.sessionId !== round.sessionId || !equal(token.tree, tree) || !sameInstance(caller.source, execution) ||
           !sameInstance(token.execution, execution) || !equal(token, tx.readRow({ domain: 'session.token', id: token.tokenDigest })?.value)) return denied();
     }
-    const view = openRoleActivityRead(db, { company }, { author: { ...company, kind: caller.principal, subjectId: caller.subjectId },
-      trustedOwner: isLocalOwner(caller, company) });
+    const view = openRoleActivityRead(db, { world }, { author: { ...world, kind: caller.principal, subjectId: caller.subjectId },
+      trustedOwner: isLocalOwner(caller, world) });
     if (!view.canReadId(assignment.assignmentId) || !view.mailIsVisible(assignment.origin.messageId)) return denied();
-    const request = { company, launch, assignmentId: assignment.assignmentId, commandId: wire.commandId, scope };
+    const request = { world, launch, assignmentId: assignment.assignmentId, commandId: wire.commandId, scope };
     const remoteSource = { origin: { round, execution, tree }, originalRequestId: wire.commandId, consumptionId: permit.consumptionId };
     const key = JSON.stringify([round.attemptId, wire.commandId]);
     const input = digest([wire, caller.principal, caller.subjectId, caller.source, caller.sourceGeneration, remoteSource]);
@@ -89,7 +89,7 @@ export function executionDeliveries(options: Start, company: CompanyAddress, db:
     const legacy = p.artifacts.map(ref => {
       const file = registered(tx, ref);
       if (!file || file.assignmentId !== p.assignmentId || !sameInstance(ref.holder, host) ||
-          !view.canReadId(ref.artifactId) || !/^(?:company-)?[a-f0-9]{64}\/[a-f0-9]{64}$/.test(file.contentRef) ||
+          !view.canReadId(ref.artifactId) || !/^(?:world-)?[a-f0-9]{64}\/[a-f0-9]{64}$/.test(file.contentRef) ||
           !file.contentRef.endsWith('/' + ref.digest)) return conflict();
       return file;
     });
@@ -143,7 +143,7 @@ export function executionDeliveries(options: Start, company: CompanyAddress, db:
   }
   async function prepare(wire: WireCommandEnvelope, caller: Caller, run: () => Receipt) {
     const admitted = commit('execution.prepareDelivery', tx => {
-      if (tx.findReceipt({ companyId: company.companyId, sourceDeviceId: caller.source.deviceId, principal: caller.principal,
+      if (tx.findReceipt({ worldId: world.worldId, sourceDeviceId: caller.source.deviceId, principal: caller.principal,
         subjectId: caller.subjectId, sourceGeneration: caller.sourceGeneration, commandId: wire.commandId })) return;
       const current = plan(tx, wire, caller);
       if (!current) return;
@@ -164,7 +164,7 @@ export function executionDeliveries(options: Start, company: CompanyAddress, db:
         await verifyFile(proof);
       } else if (!('commit' in proof) || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(proof.commit) ||
           r.commit && proof.commit !== r.commit || proof.ref !== 'refs/heads/rawdesk-delivery/' +
-          digest([company, r.assignmentId, current.remoteSource.origin.round.attemptId, wire.commandId])) return conflict();
+          digest([world, r.assignmentId, current.remoteSource.origin.round.attemptId, wire.commandId])) return conflict();
     }
     for (const file of current.legacy) await verifyBytes(file.contentRef, file.byteLength, file.ref.digest);
     for (const file of current.attachments) await verifyFile(file);

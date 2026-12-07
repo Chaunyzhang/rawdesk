@@ -39,7 +39,7 @@ it('registers one launch before acknowledgement and keeps the original input acr
     expect(consumption).toBe(1);
     expect((await readFile(join(cwd, 'inputs'), 'utf8')).trim().split('\n')).toHaveLength(1);
     expect(await readdir(root)).toEqual(expect.arrayContaining(['work', 'peer-launches']));
-    expect((await readdir(root)).some(name => name.includes('company'))).toBe(false);
+    expect((await readdir(root)).some(name => name.includes('world'))).toBe(false);
     const restarted = peerExecutor(root, link.execution, async () => { throw Error('Unexpected relaunch'); });
     expect(await restarted.lookup(next, frame.launch)).toEqual(one);
   } finally { admitted.resolve(); connection.abort(); await rm(root, { recursive: true, force: true }); }

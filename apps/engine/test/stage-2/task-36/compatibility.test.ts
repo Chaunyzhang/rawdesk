@@ -10,7 +10,7 @@ import { expect, it } from 'vitest';
 const root = fileURLToPath(new URL('../../../../../', import.meta.url));
 const fixture = new URL('../../../../../fixtures/upgrades/stage-2.mjs', import.meta.url);
 
-it('keeps the company-office round, private reply, consumed approval and posted charge through writer handoff and rollback', { timeout: 60_000 }, async () => {
+it('keeps the world-office round, private reply, consumed approval and posted charge through writer handoff and rollback', { timeout: 60_000 }, async () => {
   const { verifyOfficeFixture } = await import(fixture.href);
   const temp = await mkdtemp(join(tmpdir(), 'rawdesk-office-compat-'));
   try {
@@ -21,13 +21,13 @@ it('keeps the company-office round, private reply, consumed approval and posted 
 });
 
 it.skipIf(process.platform !== 'darwin')('releases the simulated vendor when its proxy dies before cleanup', { timeout: 60_000 }, async () => {
-  const { createOfficeCompany, withOfficeTree } = await import(fixture.href);
+  const { createOfficeWorld, withOfficeTree } = await import(fixture.href);
   const temp = await mkdtemp(join(tmpdir(), 'rd36-exit-'));
   try {
     await mkdir(join(temp, 'bin'));
     execFileSync('/usr/bin/xcrun', ['clang', join(root, 'packages/process-platform/native/macos/process-identity.c'),
       '-lproc', '-o', join(temp, 'bin/process-identity')]);
-    const sample = createOfficeCompany(root, temp, { deviceId: 'fixture-mac', instanceId: 'fixture' });
+    const sample = createOfficeWorld(root, temp, { deviceId: 'fixture-mac', instanceId: 'fixture' });
     const report: TreeIdentityReport = await withOfficeTree(root, temp, sample, async (identity: TreeIdentityReport) => {
       process.kill(identity.proxy.pid, 'SIGKILL');
       return identity;

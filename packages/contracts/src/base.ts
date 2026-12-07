@@ -20,34 +20,34 @@ export type RequestEnvelope<Method extends string, Target extends Wire.TargetAdd
     params: Params;
   };
 
-export type CreateCompanyRequest = RequestEnvelope<'organization.create',
-  Wire.InstanceAddress & { companyId?: never }, Wire.CreateOrganizationParams>;
-export type CreateMemberRequest = RequestEnvelope<'organization.create', Wire.CompanyAddress, CreateMemberParams>
+export type CreateWorldRequest = RequestEnvelope<'organization.create',
+  Wire.InstanceAddress & { worldId?: never }, Wire.CreateOrganizationParams>;
+export type CreateMemberRequest = RequestEnvelope<'organization.create', Wire.WorldAddress, CreateMemberParams>
   & { expectedVersion: 0 };
 
 export type CommandEnvelope<M extends BaseMethod = BaseMethod, View extends 'legacy' | 'wire' = 'legacy'> = {
-  [K in M]: K extends 'organization.create' ? CreateCompanyRequest | CreateMemberRequest
+  [K in M]: K extends 'organization.create' ? CreateWorldRequest | CreateMemberRequest
     : RequestEnvelope<K, OperationTypes<View>[K]['target'], OperationTypes<View>[K]['params']>;
 }[M];
 
-export function isCreateCompanyRequest(request: CommandEnvelope<'organization.create'>): request is CreateCompanyRequest {
-  return request.target.companyId === undefined && 'presetId' in request.params;
+export function isCreateWorldRequest(request: CommandEnvelope<'organization.create'>): request is CreateWorldRequest {
+  return request.target.worldId === undefined && 'presetId' in request.params;
 }
 
 export type ExecutionScope =
-  | { scope: 'company'; companyId: string; businessId?: never }
-  | { scope: 'business'; companyId: string; businessId: string };
+  | { scope: 'world'; worldId: string; businessId?: never }
+  | { scope: 'business'; worldId: string; businessId: string };
 
-// Read already validated wire fields in the company that owns the record. A legacy
-// business record borrows only its company ID from that address, never from its cwd.
-export function readExecutionScope(companyId: string, record: Partial<Wire.ExecutionScope>): ExecutionScope {
-  if (companyId && (record.scope === undefined ? record.companyId === undefined : record.companyId === companyId)) {
-    if (record.scope === 'company' && record.businessId === undefined) return { scope: 'company', companyId };
+// Read already validated wire fields in the world that owns the record. A legacy
+// business record borrows only its world ID from that address, never from its cwd.
+export function readExecutionScope(worldId: string, record: Partial<Wire.ExecutionScope>): ExecutionScope {
+  if (worldId && (record.scope === undefined ? record.worldId === undefined : record.worldId === worldId)) {
+    if (record.scope === 'world' && record.businessId === undefined) return { scope: 'world', worldId };
     if ((record.scope === 'business' || record.scope === undefined) && record.businessId) {
-      return { scope: 'business', companyId, businessId: record.businessId };
+      return { scope: 'business', worldId, businessId: record.businessId };
     }
   }
-  throw new Error('Execution scope does not identify an owner in this company');
+  throw new Error('Execution scope does not identify an owner in this world');
 }
 
 export type Receipt<Result extends Record<string, unknown> = Wire.CommittedReceipt['result']> =
@@ -72,18 +72,18 @@ export function canonicalJson(value: unknown): string {
   return JSON.stringify(value);
 }
 
-function companyDatabase(companyId: string): string;
-function companyDatabase(instanceRoot: string, companyId: string): string;
-function companyDatabase(rootOrId: string, companyId?: string): string {
-  const relative = `companies/company-${encodeURIComponent(companyId ?? rootOrId)}/company.sqlite`;
-  return companyId === undefined ? relative : rootOrId + '/' + relative;
+function worldDatabase(worldId: string): string;
+function worldDatabase(instanceRoot: string, worldId: string): string;
+function worldDatabase(rootOrId: string, worldId?: string): string {
+  const relative = `worlds/world-${encodeURIComponent(worldId ?? rootOrId)}/world.sqlite`;
+  return worldId === undefined ? relative : rootOrId + '/' + relative;
 }
 
 export const macOSLayout = {
   instancesFromHome: 'Library/Application Support/RawDesk/instances',
   instanceRoot: (home: string, instanceId: string) =>
     `${home}/${macOSLayout.instancesFromHome}/${instanceId}`,
-  companyDatabase,
+  worldDatabase,
   instanceFiles: {
     launcher: 'bin/rawdesk-launcher',
     current: 'current',
@@ -111,9 +111,9 @@ const windowsLayout = {
   instancesFromHome: 'AppData\\Local\\RawDesk\\instances',
   instanceRoot: (home: string, id: string, localAppData?: string) =>
     (localAppData || home + '\\AppData\\Local') + '\\RawDesk\\instances\\' + id,
-  companyDatabase: (rootOrId: string, companyId?: string) => companyId === undefined
-    ? companyDatabase(rootOrId).replaceAll('/', '\\')
-    : rootOrId + '\\' + companyDatabase(companyId).replaceAll('/', '\\'),
+  worldDatabase: (rootOrId: string, worldId?: string) => worldId === undefined
+    ? worldDatabase(rootOrId).replaceAll('/', '\\')
+    : rootOrId + '\\' + worldDatabase(worldId).replaceAll('/', '\\'),
   instanceFiles: { launcher: 'bin\\rawdesk-launcher.exe', current: 'current' },
   versionDirectory: (build: string, digest: string) => 'versions\\' + build + '-' + digest,
   versionFiles: { desktop: 'RawDesk.exe', binaries: 'bin', updater: 'bin\\RawDeskUpdater.exe', node: 'runtime\\node.exe' },

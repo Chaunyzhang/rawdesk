@@ -247,9 +247,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .is_some_and(|owner| matches!(owner.route, Route::Remote));
     if let Some(owner) = &launch.ownership {
         let role = &launch.round.role;
-        if owner.company.company_id != role.company_id
-            || owner.company.device_id != role.device_id
-            || owner.company.instance_id != role.instance_id
+        if owner.world.world_id != role.world_id
+            || owner.world.device_id != role.device_id
+            || owner.world.instance_id != role.instance_id
             || owner.execution.device_id != launch.local.device_id
             || owner.execution.instance_id != launch.local.instance_id
             || !rawdesk_tree_proxy::same_tree(&owner.tree, &launch.tree)

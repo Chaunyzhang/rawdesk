@@ -171,7 +171,7 @@ it('checks the latest link count after staging and keeps the original linked ent
 
 it('rejects an upload bound to a different holder', () => fixture(async ({ wide, openFiles }) => {
   const f = openFiles();
-  const upload = { uploadId: 'test', byteLength: 0, chunks: [], asset: { scope: { scope: 'company', companyId: 'studio' } as const,
+  const upload = { uploadId: 'test', byteLength: 0, chunks: [], asset: { scope: { scope: 'world', worldId: 'studio' } as const,
     version: { holder: { ...holder, deviceId: 'other' }, artifactId: 'draft', version: 1, digest: '0'.repeat(64) } } };
   await expect(f.write('upload', { location: loc('new'), parent: directory(wide), writeMode: 'create', upload }))
     .rejects.toMatchObject({ code: 'PEER_IDENTITY_MISMATCH' });

@@ -45,9 +45,9 @@ export type StoredReservation = Omit<BudgetReservation<'wire'>, 'windows'> & {
 };
 
 export function moneyScopes(binding: RoundBinding<'wire'>, currency: string, accountMoney = false): LedgerScope[] {
-  const owner = readExecutionScope(binding.round.role.companyId, binding);
-  const company: LedgerScope = { kind: 'company', scopeId: owner.companyId, currency };
-  const scopes: LedgerScope[] = owner.scope === 'business' ? [{ kind: 'business', scopeId: owner.businessId, currency }, company] : [company];
+  const owner = readExecutionScope(binding.round.role.worldId, binding);
+  const world: LedgerScope = { kind: 'world', scopeId: owner.worldId, currency };
+  const scopes: LedgerScope[] = owner.scope === 'business' ? [{ kind: 'business', scopeId: owner.businessId, currency }, world] : [world];
   if (accountMoney) scopes.push({ kind: 'accountMoney', scopeId: binding.accountRef, currency });
   return scopes;
 }
@@ -69,7 +69,7 @@ export function windowScope(binding: RoundBinding<'wire'>, windowId: string): Le
 
 export function budgetSource(permit: Pick<RoundPermit<'wire'>, 'binding' | 'intentId' | 'consumptionId'>, sourceId: string): BudgetSource {
   const { binding } = permit;
-  const owner = readExecutionScope(binding.round.role.companyId, binding);
+  const owner = readExecutionScope(binding.round.role.worldId, binding);
   return { role: binding.round.role, ...(owner.scope === 'business' && !binding.scope ? { businessId: owner.businessId } : owner),
     intentId: permit.intentId, consumptionId: permit.consumptionId, sourceId };
 }
@@ -124,8 +124,8 @@ export function reserve(tx: BudgetReader, input: ReservationInput, account: Admi
   const { binding, intentId, basis, currency, windows } = input;
   const { role, attemptId } = binding.round;
   const changes: BudgetChanges = { rows: [], events: [] };
-  if (role.companyId !== tx.company.companyId || role.deviceId !== tx.company.deviceId ||
-      role.instanceId !== tx.company.instanceId) throw budgetConflict('budget.company');
+  if (role.worldId !== tx.world.worldId || role.deviceId !== tx.world.deviceId ||
+      role.instanceId !== tx.world.instanceId) throw budgetConflict('budget.world');
   const prior = tx.readRow({ domain: 'budget.reservation', id: intentId })?.value as StoredReservation | undefined;
   if (prior) {
     const originalRules = { ...binding, ruleVersion: prior.permit.binding.ruleVersion };

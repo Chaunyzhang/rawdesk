@@ -73,15 +73,15 @@ pub struct SnapshotPosition {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TargetAddress {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub company_id: Option<String>,
-
     pub device_id: String,
 
     pub instance_id: String,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub role_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub world_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -213,7 +213,7 @@ pub struct InstanceAddress {
     pub instance_id: String,
 }
 
-/// Original RawDesk round attempt. The role address names the holding company. The execution
+/// Original RawDesk round attempt. The role address names the holding world. The execution
 /// endpoint is bound independently.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -232,13 +232,13 @@ pub struct RoundRef {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoleAddress {
-    pub company_id: String,
-
     pub device_id: String,
 
     pub instance_id: String,
 
     pub role_id: String,
+
+    pub world_id: String,
 }
 
 /// Latest transient progress for this tool or task. sourceSequence is the CLI output
@@ -407,7 +407,7 @@ pub struct GraphResult {
 }
 
 /// Directed from the reply, delivery, approval or correction to the original record. Both
-/// IDs name records in this company.
+/// IDs name records in this world.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OriginalRelation {
@@ -492,8 +492,8 @@ pub enum Retry {
 /// verbatim final body and the context known at commit, including messages written before a
 /// round.
 ///
-/// Existing business records may omit scope and companyId together. An explicit scope always
-/// identifies its company.
+/// Existing business records may omit scope and worldId together. An explicit scope always
+/// identifies its world.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OriginalRecord {
@@ -508,9 +508,6 @@ pub struct OriginalRecord {
     pub cause_id: Option<String>,
 
     pub command_id: String,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub company_id: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub conversation_id: Option<String>,
@@ -538,6 +535,9 @@ pub struct OriginalRecord {
     pub settings_version: Option<String>,
 
     pub source_id: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub world_id: Option<String>,
 }
 
 /// The owner, role or system that sent the message. For a role, subjectId is its stable
@@ -545,8 +545,6 @@ pub struct OriginalRecord {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageAuthor {
-    pub company_id: String,
-
     pub device_id: String,
 
     pub instance_id: String,
@@ -554,6 +552,8 @@ pub struct MessageAuthor {
     pub kind: AuthorKind,
 
     pub subject_id: String,
+
+    pub world_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -594,7 +594,7 @@ pub enum OriginalRecordKind {
 pub enum ScopeKind {
     Business,
 
-    Company,
+    World,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -618,16 +618,13 @@ pub enum Status {
 /// source role and ownership. Include the original round, effective settings and replied-to
 /// source only when evidenced. Existing business-only rows use businessId.
 ///
-/// Existing business records may omit scope and companyId together. An explicit scope always
-/// identifies its company.
+/// Existing business records may omit scope and worldId together. An explicit scope always
+/// identifies its world.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MailContext {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub business_id: Option<String>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub company_id: Option<String>,
 
     pub occurred_at_ms: i64,
 
@@ -647,6 +644,9 @@ pub struct MailContext {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace: Option<WorkspaceRef>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub world_id: Option<String>,
 }
 
 /// Use holder and sourceId before the original collector has assigned a recordId.

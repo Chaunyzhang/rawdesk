@@ -1,5 +1,5 @@
-import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
-import { companyTransactions } from '@rawdesk/sqlite-store/writer';
+import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
+import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import type { WireCommandEnvelope } from '@rawdesk/contracts/base';
 import type { SessionToken } from '@rawdesk/contracts/work';
 import { expect, it, vi } from 'vitest';
@@ -13,10 +13,10 @@ vi.mock('../../../src/execution/broker.js', async original => ({
 
 const local = { deviceId: 'desk', instanceId: 'station' };
 const remote = { deviceId: 'remote', instanceId: 'holder' };
-const company = { ...local, companyId: 'studio' };
+const world = { ...local, worldId: 'studio' };
 const location = { holder: remote, rootId: 'drafts', relativePath: '.' };
 const owner = { principal: 'owner' as const, source: local, sourceGeneration: 1, subjectId: 'owner' };
-const seat = { ...company, roleId: 'editor' };
+const seat = { ...world, roleId: 'editor' };
 const role = { principal: 'role' as const, source: local, sourceGeneration: 4, subjectId: 'editor',
   session: { role: seat, execution: local, occupancyGeneration: 4 } as SessionToken };
 const signal = new AbortController().signal;
@@ -26,7 +26,7 @@ function request(method: string, params: Record<string, unknown>, commandId = 'c
   return { method, params, commandId, target: remote, protocolMajor: 1 };
 }
 
-it('binds Git graph to the unique owner company and an H-26 read to the authenticated role company', async () => {
+it('binds Git graph to the unique owner world and an H-26 read to the authenticated role world', async () => {
   const readers = workspaceReaders(options);
   const selected = vi.fn();
   const position = { snapshotId: 'snapshot', target: remote, filter: {}, watermark: 1, connectionGeneration: 3, complete: true };
@@ -34,23 +34,23 @@ it('binds Git graph to the unique owner company and an H-26 read to the authenti
     .mockResolvedValueOnce({ position, directory: { volumeId: '1', fileId: '2' }, entries: [] });
   const graph = request('workspaces.gitGraph', location);
   const find = request('workspaces.find', { under: location, query: 'draft', match: 'name' });
-  const query = async (wire: WireCommandEnvelope, caller: typeof owner | typeof role, companyIds: string[]) =>
-    (await readers[wire.method]!(wire, { caller, signal, companyIds, company: selected })[Symbol.asyncIterator]().next()).value;
+  const query = async (wire: WireCommandEnvelope, caller: typeof owner | typeof role, worldIds: string[]) =>
+    (await readers[wire.method]!(wire, { caller, signal, worldIds, world: selected })[Symbol.asyncIterator]().next()).value;
   await expect(query(graph, owner, ['studio', 'another']))
-    .rejects.toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: 'workspace.company' } });
+    .rejects.toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: 'workspace.world' } });
   expect(broker).not.toHaveBeenCalled();
   expect(await query(graph, owner, ['studio'])).toMatchObject({ repository: location });
   expect(await query(find, role, ['studio', 'another'])).toMatchObject({ position });
   expect(selected.mock.calls).toEqual([['studio'], ['studio']]);
   expect(vi.mocked(broker).mock.calls.map(([, payload]) => payload)).toEqual([
-    { workspaces: { companyId: 'studio', wire: graph, occurrence: undefined } },
-    { workspaces: { companyId: 'studio', wire: find, occurrence: undefined } },
+    { workspaces: { worldId: 'studio', wire: graph, occurrence: undefined } },
+    { workspaces: { worldId: 'studio', wire: find, occurrence: undefined } },
   ]);
 });
 
 it('records a role write intent before dispatch and reconciles unknown into a durably replayed conflict', async () => {
-  const db = openCompanyDatabase({ path: ':memory:', company });
-  const commands = new Map(workspaceCommands(options, company, companyTransactions(db, company), new Map()));
+  const db = openWorldDatabase({ path: ':memory:', world });
+  const commands = new Map(workspaceCommands(options, world, worldTransactions(db, world), new Map()));
   const identity = { volumeId: '1', fileId: '2' };
   const current = { location: { ...location, relativePath: 'draft.txt' }, identity, version: 2, digest: 'a'.repeat(64) };
   const proposed = { ...current, location: { ...current.location, relativePath: 'draft-conflict.txt' }, version: 3, digest: 'b'.repeat(64) };
@@ -62,9 +62,9 @@ it('records a role write intent before dispatch and reconciles unknown into a du
   const occurrences: string[] = [];
   try {
     vi.mocked(broker).mockReset().mockImplementation(async (_options, payload) => {
-      const route = (payload as { workspaces: { wire: WireCommandEnvelope; companyId: string; occurrence: string } }).workspaces;
+      const route = (payload as { workspaces: { wire: WireCommandEnvelope; worldId: string; occurrence: string } }).workspaces;
       expect(route.wire).toEqual(wire);
-      expect(route.companyId).toBe(company.companyId);
+      expect(route.worldId).toBe(world.worldId);
       expect(action('workspaces.action')).toBeDefined();
       occurrences.push(route.occurrence);
       return (occurrences.length === 1 ? unknown : conflict) as never;

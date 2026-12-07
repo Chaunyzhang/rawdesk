@@ -64,7 +64,7 @@ export const operations = {
       "owner",
       "role"
     ],
-    "target": "base.json#/definitions/CompanyAddress",
+    "target": "base.json#/definitions/WorldAddress",
     "params": "#/definitions/AccountRegistration",
     "result": "#/definitions/RegisteredAccount",
     "error": "base.json#/definitions/CommandError",
@@ -183,14 +183,14 @@ export const operations = {
     "mcp": "occupancy_recovery_status"
   },
   "agents.list": {
-    "description": "List discovered local Agents and the company registrations.",
+    "description": "List discovered local Agents and the world registrations.",
     "kind": "query",
     "owner": "occupancy",
     "callers": [
       "owner",
       "role"
     ],
-    "target": "base.json#/definitions/CompanyAddress",
+    "target": "base.json#/definitions/WorldAddress",
     "params": "#/definitions/AgentListParams",
     "result": "#/definitions/LocalAgentList",
     "error": "base.json#/definitions/CommandError",
@@ -208,7 +208,7 @@ export const operations = {
       "owner",
       "role"
     ],
-    "target": "base.json#/definitions/CompanyAddress",
+    "target": "base.json#/definitions/WorldAddress",
     "params": "#/definitions/CapacityParams",
     "result": "#/definitions/AgentScanTime",
     "error": "base.json#/definitions/CommandError",
@@ -243,7 +243,7 @@ export const operations = {
     "callers": [
       "owner"
     ],
-    "target": "base.json#/definitions/CompanyAddress",
+    "target": "base.json#/definitions/WorldAddress",
     "params": "#/definitions/AgentLoginParams",
     "result": "#/definitions/AgentLoginLaunch",
     "error": "base.json#/definitions/CommandError",
@@ -258,7 +258,7 @@ export const operations = {
       "owner",
       "role"
     ],
-    "target": "base.json#/definitions/CompanyAddress",
+    "target": "base.json#/definitions/WorldAddress",
     "params": "#/definitions/AgentBindingsParams",
     "result": "#/definitions/AgentBindings",
     "error": "base.json#/definitions/CommandError",
@@ -287,7 +287,7 @@ export interface OperationTypes {
     result: import("./types.js").PlacementReceipt;
   };
   "occupancy.registerAccount": {
-    target: import("../base/types.js").CompanyAddress;
+    target: import("../base/types.js").WorldAddress;
     params: import("./types.js").AccountRegistration;
     result: import("./types.js").RegisteredAccount;
   };
@@ -322,12 +322,12 @@ export interface OperationTypes {
     result: import("./types.js").RecoveryStatus;
   };
   "agents.list": {
-    target: import("../base/types.js").CompanyAddress;
+    target: import("../base/types.js").WorldAddress;
     params: import("./types.js").AgentListParams;
     result: import("./types.js").LocalAgentList;
   };
   "agents.rescan": {
-    target: import("../base/types.js").CompanyAddress;
+    target: import("../base/types.js").WorldAddress;
     params: Record<string, never>;
     result: import("./types.js").AgentScanTime;
   };
@@ -337,12 +337,12 @@ export interface OperationTypes {
     result: import("./types.js").AgentSelectionReceipt;
   };
   "agents.login": {
-    target: import("../base/types.js").CompanyAddress;
+    target: import("../base/types.js").WorldAddress;
     params: import("./types.js").AgentLoginParams;
     result: import("./types.js").AgentLoginLaunch;
   };
   "agents.bindings": {
-    target: import("../base/types.js").CompanyAddress;
+    target: import("../base/types.js").WorldAddress;
     params: import("./types.js").AgentBindingsParams;
     result: import("./types.js").AgentBindings;
   };

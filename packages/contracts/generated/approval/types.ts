@@ -58,7 +58,7 @@ export type VendorRoundRef = {
 }
 
 /**
- * Original RawDesk round attempt. The role address names the holding company. The execution
+ * Original RawDesk round attempt. The role address names the holding world. The execution
  * endpoint is bound independently.
  */
 export type RoundRef = {
@@ -70,10 +70,10 @@ export type RoundRef = {
 }
 
 export type RoleAddress = {
-    companyId:  string;
     deviceId:   string;
     instanceId: string;
     roleId:     string;
+    worldId:    string;
 }
 
 /**
@@ -109,8 +109,8 @@ export type RuleListParams = {
 }
 
 /**
- * The owner challenge names approvals.rules:<companyId> and the rule-list version read by
- * the control. An unconfigured list has version zero.
+ * The owner challenge names approvals.rules:<worldId> and the rule-list version read by the
+ * control. An unconfigured list has version zero.
  */
 export type SetRulesParams = {
     proof: SignedProof;
@@ -133,17 +133,11 @@ export type SignedProof = {
  */
 export type OwnerChallenge = {
     challengeId: string;
-    company:     CompanyAddress;
     controlId:   string;
     expiresAtMs: number;
     kind?:       ChallengeKind;
     request:     ChallengeRequest;
-}
-
-export type CompanyAddress = {
-    companyId:  string;
-    deviceId:   string;
-    instanceId: string;
+    world:       WorldAddress;
 }
 
 export type ChallengeKind = "settings";
@@ -178,6 +172,12 @@ export type ChallengeRequest = {
      * expectedVersion.
      */
     targetVersion: number;
+}
+
+export type WorldAddress = {
+    deviceId:   string;
+    instanceId: string;
+    worldId:    string;
 }
 
 export type RegisteredReport = {
@@ -279,13 +279,12 @@ export type ManagedAction<View extends "legacy" | "wire" = "legacy"> = {
  * session, attempt and settings. A vendor invocation must belong to that same round. All
  * managed entry points resolve the same action.
  *
- * Existing business records may omit scope and companyId together. An explicit scope always
- * identifies its company.
+ * Existing business records may omit scope and worldId together. An explicit scope always
+ * identifies its world.
  */
 export type ActionBinding<View extends "legacy" | "wire" = "legacy"> = {
     actionId:     string;
     businessId?:  string;
-    companyId?:   string;
     execution:    InstanceAddress;
     expiresAtMs:  number;
     grantVersion: number;
@@ -301,6 +300,7 @@ export type ActionBinding<View extends "legacy" | "wire" = "legacy"> = {
     ruleVersion:     number;
     scope?:          ScopeKind;
     target:          ApprovalTarget;
+    worldId?:        string;
 } & (View extends "legacy" ? { businessId: string; scope?: "business" } : {})
 
 export type InstanceAddress = {
@@ -331,16 +331,16 @@ export type OriginalSource<View extends "legacy" | "wire" = "legacy"> = {
     businessId?:     string;
     causeId:         string;
     commandId:       string;
-    companyId?:      string;
     holder:          InstanceAddress;
     originalRef:     string;
     round:           RoundRef;
     scope?:          ScopeKind;
     settingsVersion: string;
     sourceId:        string;
+    worldId?:        string;
 } & (View extends "legacy" ? { scope?: "business" } : {})
 
-export type ScopeKind = "company" | "business";
+export type ScopeKind = "world" | "business";
 
 /**
  * The original driver.approvalPending target, vendor request and tool call. The frame

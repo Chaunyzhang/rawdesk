@@ -4,10 +4,10 @@ use serde_json::{json, to_value, from_value, Value};
 #[test]
 fn stage3_pair_and_install_wire_keeps_signed_fields() {
     let instance = json!({"deviceId": "A", "instanceId": "alpha"});
-    let company = json!({"deviceId": "A", "instanceId": "alpha", "companyId": "studio"});
+    let world = json!({"deviceId": "A", "instanceId": "alpha", "worldId": "studio"});
     let subject = json!({"peer": {"address": {"deviceId": "B", "instanceId": "beta"},
-        "mode": "company", "companyId": "studio", "fingerprint": "a".repeat(64)}, "connectionGeneration": 2});
-    for issuer in [json!({"company": company}), json!({"kind": "device", "device": instance})] {
+        "mode": "world", "worldId": "studio", "fingerprint": "a".repeat(64)}, "connectionGeneration": 2});
+    for issuer in [json!({"world": world}), json!({"kind": "device", "device": instance})] {
         let mut challenge = json!({"challengeId": "nonce", "controlId": "desk", "expiresAtMs": 90,
             "request": {"operation": "devices.pair", "operationDigest": "c".repeat(64), "targetId": "peer", "targetVersion": 0}});
         challenge.as_object_mut().unwrap().extend(issuer.as_object().unwrap().clone());
@@ -33,14 +33,14 @@ fn stage3_pair_and_install_wire_keeps_signed_fields() {
 #[test]
 fn stage3_overlapping_operation_variants_preserve_wire_fields() {
     use crate::devices::{AssignmentReadTarget, DeliverAssignmentParams, MailDeliveryLookup};
-    let company = json!({"deviceId": "A", "instanceId": "a", "companyId": "studio"});
-    let role = json!({"deviceId": "A", "instanceId": "a", "companyId": "studio", "roleId": "editor"});
-    for target in [company.clone(), role] {
+    let world = json!({"deviceId": "A", "instanceId": "a", "worldId": "studio"});
+    let role = json!({"deviceId": "A", "instanceId": "a", "worldId": "studio", "roleId": "editor"});
+    for target in [world.clone(), role] {
         let decoded: AssignmentReadTarget = from_value(target.clone()).unwrap();
         assert_eq!(to_value(decoded).unwrap(), target);
     }
     for lookup in [json!({"commandId": "cmd"}), json!({"conversationId": "chat"}),
-        json!({"commandId": "cmd", "source": company, "sourceGeneration": 3})] {
+        json!({"commandId": "cmd", "source": world, "sourceGeneration": 3})] {
         let decoded: MailDeliveryLookup = from_value(lookup.clone()).unwrap();
         assert_eq!(to_value(decoded).unwrap(), lookup);
     }

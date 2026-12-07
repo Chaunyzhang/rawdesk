@@ -6,7 +6,7 @@ import { constants } from 'node:os';
 import { delimiter, join, posix, resolve, win32 } from 'node:path';
 import { isDeepStrictEqual, promisify } from 'node:util';
 import type { ActionResult, ApprovalCard as Card, MergeTarget, Strategy } from '@rawdesk/contracts/approval';
-import type { CommandError, CompanyAddress } from '@rawdesk/contracts/base';
+import type { CommandError, WorldAddress } from '@rawdesk/contracts/base';
 import { getValidator as approvalValidator } from '@rawdesk/contracts/approval/validate';
 import { getValidator as roundValidator } from '@rawdesk/contracts/round/validate';
 import type { TreeRef } from '@rawdesk/contracts/driver';
@@ -51,7 +51,7 @@ export type ToolObservation = {
 export type OriginalToolRequest = Omit<LiveManagedAction, 'binding' | 'parameters'> & {
   binding: Omit<LiveManagedAction['binding'], 'operation' | 'target'>;
 };
-// Private holder-to-writer observation. The company resolves the original mail, settings
+// Private holder-to-writer observation. The world resolves the original mail, settings
 // and frozen grant from its own attempt before using this with the ledger.
 export interface ManagedToolSource {
   tree: TreeRef;
@@ -502,7 +502,7 @@ function listedChanges(tx: WriteTransaction, live: LiveManagedAction, caller: Au
   const matched = branches.some(targetBranch => interceptManagedAction(tx, { ...live, parameters: { ...parameters, targetBranch } }, at));
   if (!matched) return undefined;
   const request = requestApprovalHandler(() => live, () => at).decide(tx, {
-    protocolMajor: 1, commandId: binding.originalAction.commandId, method: 'approvals.request', target: tx.company,
+    protocolMajor: 1, commandId: binding.originalAction.commandId, method: 'approvals.request', target: tx.world,
     params: { actionId: binding.actionId, operation: binding.operation, target: binding.target, parameters },
   }, caller);
   if ('error' in request) throw Object.assign(new Error(request.error.location), request.error);
@@ -542,12 +542,12 @@ function sameInvocation(card: ApprovalCard, observed: ToolObservation, commandId
     (target.baseSha === undefined) === (current.baseSha === undefined);
 }
 
-// Mount in the company writer. An execution host can forward these three calls
+// Mount in the world writer. An execution host can forward these three calls
 // over its authenticated connection; Git/gh and waiting for the owner stay outside it.
-export function createManagedToolLedger(writer: TransactionPort, company: CompanyAddress, caller: AuthenticatedCaller,
+export function createManagedToolLedger(writer: TransactionPort, world: WorldAddress, caller: AuthenticatedCaller,
   original: LookupOriginal, now = Date.now, onOpen?: (tx: WriteTransaction, live: LiveManagedAction) => void): ManagedToolLedger {
   function transaction<T>(method: string, apply: (tx: WriteTransaction) => T): T {
-    const command = { protocolMajor: 1, commandId: randomUUID(), method, target: company, params: {} };
+    const command = { protocolMajor: 1, commandId: randomUUID(), method, target: world, params: {} };
     let value!: T;
     const receipt = writer.commit(command, caller, tx => {
       value = apply(tx);
@@ -615,7 +615,7 @@ export function createManagedToolLedger(writer: TransactionPort, company: Compan
       if (gate.kind !== 'card') return gate;
       const { card } = gate;
       if (card.approval.state !== 'approved' || !card.decision || card.consumption || card.result) return { kind: 'card', card };
-      const claim = consumeManagedAction(writer, { protocolMajor: 1, target: company, commandId,
+      const claim = consumeManagedAction(writer, { protocolMajor: 1, target: world, commandId,
         method: 'approvals.consume', params: { approvalId: card.approval.approvalId, decisionId: card.decision.decisionId } }, caller, lookup, now);
       if ('error' in claim.receipt) throw Object.assign(new Error(claim.receipt.error.location), claim.receipt.error);
       if (claim.dispatch) return { kind: 'dispatch', dispatch: claim.dispatch };

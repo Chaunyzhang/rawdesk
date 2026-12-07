@@ -6,8 +6,8 @@ import { isDeepStrictEqual as equal, promisify } from 'node:util';
 import { replaceFile } from '@rawdesk/process-platform/files';
 import { createChunkReceiver } from '@rawdesk/artifact-store/chunks';
 import { ChunkSendError, sendMissingChunks } from '@rawdesk/artifact-store/chunk-client';
-import { readExecutionScope, type CompanyAddress, type ExecutionScope, type InstanceAddress, type InstanceConfiguration, type WireCommandEnvelope } from '@rawdesk/contracts/base';
-import { sameCompany, sameInstance } from '@rawdesk/contracts/devices';
+import { readExecutionScope, type WorldAddress, type ExecutionScope, type InstanceAddress, type InstanceConfiguration, type WireCommandEnvelope } from '@rawdesk/contracts/base';
+import { sameWorld, sameInstance } from '@rawdesk/contracts/devices';
 import type { RemoteLaunchPermit } from '@rawdesk/contracts/round';
 import { getValidator as roundValidator } from '@rawdesk/contracts/round/validate';
 import type { ChunkManifest, PullRequestRef, RegisterExecutionFileParams, WorkspaceLocation } from '@rawdesk/contracts/work';
@@ -21,7 +21,7 @@ import type { workspaceFilesHost } from './workspace-files.js';
 import { hash, manifest, problem } from './workspace-transport.js';
 
 type Launch = RemoteLaunchPermit<'wire'>;
-type Request = { company: CompanyAddress; launch: Launch; assignmentId: string; commandId: string; scope: ExecutionScope;
+type Request = { world: WorldAddress; launch: Launch; assignmentId: string; commandId: string; scope: ExecutionScope;
   file?: RegisterExecutionFileParams['executionFile']; destination?: WorkspaceLocation; commit?: string; pullRequest?: PullRequestRef };
 type Remote = Pick<LanPorts, 'operations' | 'deliver'>;
 type Adapter = ReturnType<ReturnType<typeof workspaceFilesHost>['deliveryAdapter']>;
@@ -32,11 +32,11 @@ const launchValid: (value: unknown) => boolean = roundValidator('#/definitions/R
 const fileValid: (value: unknown) => boolean = getValidator('#/definitions/RegisterExecutionFileParams');
 const readBlock = promisify(read);
 const manifestValid: (value: unknown) => boolean = getValidator('#/definitions/ChunkManifest');
-const branch = (r: Request) => 'refs/heads/rawdesk-delivery/' + hash([r.company, r.assignmentId, r.launch.permit.binding.round.attemptId, r.commandId]);
+const branch = (r: Request) => 'refs/heads/rawdesk-delivery/' + hash([r.world, r.assignmentId, r.launch.permit.binding.round.attemptId, r.commandId]);
 const validScope = getValidator('base.json#/definitions/ExecutionScope');
 function permitsScope(r: Request) {
-  const permit = readExecutionScope(r.company.companyId, r.launch.permit.binding);
-  return validScope(r.scope) && r.scope.companyId === r.company.companyId && (permit.scope === 'company' || equal(permit, r.scope));
+  const permit = readExecutionScope(r.world.worldId, r.launch.permit.binding);
+  return validScope(r.scope) && r.scope.worldId === r.world.worldId && (permit.scope === 'world' || equal(permit, r.scope));
 }
 function sourceFile(r: Request) {
   const root = r.launch.workspace, source = r.file?.location;
@@ -96,7 +96,7 @@ export function peerDeliveryRoutes(instanceRoot: string, adapter: (holder: Insta
         if (!r.commit) throw localFailure('INVALID_ARGUMENT');
         await copy.exportDelivery({ holder: local, rootId: r.launch.workspace.rootId, relativePath: r.launch.workspace.relativePath }, r.commit, file, signal);
       }
-      const result = await manifest(file, hash(r), 0, local, r.company.companyId);
+      const result = await manifest(file, hash(r), 0, local, r.world.worldId);
       if (r.file && result.asset.version.digest !== r.file.digest) throw localFailure('WRITE_CONFLICT');
       result.asset.scope = r.scope;
       const fd = await open(file, 'r+');
@@ -112,10 +112,10 @@ export function peerDeliveryRoutes(instanceRoot: string, adapter: (holder: Insta
       if (!Object.hasOwn(ops, wire.method)) { yield* next.deliver(kind, wire, hello, signal, bytes); return; }
       try {
         const r = wire.params.request as Request;
-        if (!r || !launchValid(r.launch) || hello.source.mode !== 'company' || !hello.source.companyId ||
-            !sameCompany(r.company, { ...hello.source.address, companyId: hello.source.companyId }) ||
-            !sameCompany(r.company, r.launch.permit.binding.round.role) || !sameInstance(config.address, r.launch.permit.binding.execution) ||
-            !sameInstance(config.address, hello.target.address) || !hello.target.allowedCompanies?.some(c => sameCompany(c, r.company)) ||
+        if (!r || !launchValid(r.launch) || hello.source.mode !== 'world' || !hello.source.worldId ||
+            !sameWorld(r.world, { ...hello.source.address, worldId: hello.source.worldId }) ||
+            !sameWorld(r.world, r.launch.permit.binding.round.role) || !sameInstance(config.address, r.launch.permit.binding.execution) ||
+            !sameInstance(config.address, hello.target.address) || !hello.target.allowedWorlds?.some(c => sameWorld(c, r.world)) ||
             !permitsScope(r) || wire.commandId !== r.commandId) throw localFailure('ACCESS_DENIED');
         const record = await readRecord<{ launch: Launch; phase: string }>(join(instanceRoot, 'peer-launches', inventoryKey([r.launch.tree.launchId]) + '.json'));
         if (!record || !['opened','spending'].includes(record.phase) || !equal(record.launch, r.launch)) throw localFailure('ACCESS_DENIED');
@@ -142,16 +142,16 @@ export function peerDeliveryRoutes(instanceRoot: string, adapter: (holder: Insta
     } };
   }
   async function receive(r: Request, signal: AbortSignal) {
-    const { company, launch, file } = r, holder = launch.permit.binding.execution;
-    const local = { deviceId: company.deviceId, instanceId: company.instanceId };
-    const root = join(instanceRoot, 'companies', 'company-' + encodeURIComponent(company.companyId), 'artifacts', 'chunks');
-    if (!sameCompany(launch.permit.binding.round.role, company) || !permitsScope(r)) throw localFailure('ACCESS_DENIED');
+    const { world, launch, file } = r, holder = launch.permit.binding.execution;
+    const local = { deviceId: world.deviceId, instanceId: world.instanceId };
+    const root = join(instanceRoot, 'worlds', 'world-' + encodeURIComponent(world.worldId), 'artifacts', 'chunks');
+    if (!sameWorld(launch.permit.binding.round.role, world) || !permitsScope(r)) throw localFailure('ACCESS_DENIED');
     sourceFile(r);
     const receiptDir = join(root, 'receipts');
     const receiptPath = join(receiptDir, hash(r) + '.json');
     const gitReceiptPath = join(receiptDir, hash(r) + '.git.json');
     if (!file) {
-      if (!r.destination || !sameInstance(r.destination.holder, company)) throw localFailure('WRITE_CONFLICT');
+      if (!r.destination || !sameInstance(r.destination.holder, world)) throw localFailure('WRITE_CONFLICT');
       const saved = await readRecord<{ commit: string; ref: string }>(gitReceiptPath);
       if (saved) return adapter(local).verifyDelivery(r.destination, saved.commit, branch(r), signal);
       const found = await adapter(local).fetchDelivery(r.destination, r.commit, branch(r), r.pullRequest, signal);
@@ -170,7 +170,7 @@ export function peerDeliveryRoutes(instanceRoot: string, adapter: (holder: Insta
     if (!m || !await receiver.published(transfer(m))) {
       const pair = pairing();
       if (!pair) throw localFailure('HOST_OFFLINE');
-      remote = await pair.workspacePeer(holder, company.companyId);
+      remote = await pair.workspacePeer(holder, world.worldId);
       if (remote.peer.mode !== 'executor') throw localFailure('PEER_IDENTITY_MISMATCH');
       m = await remote.client.query(wire('execution.deliveryManifest'), signal) as ChunkManifest;
       if (!manifestValid(m) || !equal(m.asset.scope, r.scope) || !sameInstance(m.asset.version.holder, holder) ||
@@ -198,7 +198,7 @@ export function peerDeliveryRoutes(instanceRoot: string, adapter: (holder: Insta
       const abort = new AbortController(), close = () => abort.abort();
       socket.once('close', close);
       try {
-        if (endpointFor(r.company.companyId)?.engineLaunchId !== launch) throw localFailure('ACCESS_DENIED');
+        if (endpointFor(r.world.worldId)?.engineLaunchId !== launch) throw localFailure('ACCESS_DENIED');
         const value = await receive(r, abort.signal);
         if (!socket.destroyed) socket.end(JSON.stringify({ value }) + '\n');
       } catch (reason) { if (!socket.destroyed) socket.end(JSON.stringify(problem(reason, r.commandId)) + '\n'); }

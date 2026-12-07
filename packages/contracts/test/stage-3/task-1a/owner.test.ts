@@ -9,50 +9,50 @@ import { isChallengeControl, ownerChallengeBytes, scopeGrantKeys,
 import { getValidator as owner } from '@rawdesk/contracts/owner/validate';
 
 const instance = { deviceId: 'A', instanceId: 'alpha' };
-const company = { ...instance, companyId: 'studio' };
-const subject: TrustSubject = { peer: { address: { deviceId: 'B', instanceId: 'beta' }, mode: 'company',
-  companyId: 'studio', fingerprint: 'a'.repeat(64) }, connectionGeneration: 2 };
+const world = { ...instance, worldId: 'studio' };
+const subject: TrustSubject = { peer: { address: { deviceId: 'B', instanceId: 'beta' }, mode: 'world',
+  worldId: 'studio', fingerprint: 'a'.repeat(64) }, connectionGeneration: 2 };
 const targetId = 'devices.trust:["B","beta"]';
 const pair = { method: 'devices.pair', expectedVersion: 0, params: { subject, pairingId: 'pair-session' } } as const;
 const control = { principal: 'owner', controlId: 'desk', address: instance } as const;
 const challenge = { challengeId: 'nonce', controlId: 'desk', expiresAtMs: 90 };
-const companyRequest = trustChallengeRequest({ ...pair, target: company });
+const worldRequest = trustChallengeRequest({ ...pair, target: world });
 const deviceRequest = trustChallengeRequest({ ...pair, target: instance });
-const companyChallenge: OwnerChallenge = { ...challenge, company, request: companyRequest };
+const worldChallenge: OwnerChallenge = { ...challenge, world, request: worldRequest };
 const deviceChallenge: DeviceOwnerChallenge = { ...challenge, kind: 'device', device: instance, request: deviceRequest };
 const wire = (target: object, method: string, params: object) => ({ protocolMajor: 1, commandId: 'cmd', target, method, params, expectedVersion: 0 });
 const resolveEngine = createRequire(new URL('../../../../../apps/engine/package.json', import.meta.url));
 
-it('signs the original company bytes and the disjoint instance-only challenge', () => {
-  expect(companyRequest.operationDigest).toBe('efa27e605a2b6d5595366d69e11d4b63e237ab8c83ca3e2d69c146682c4bcffe');
-  expect(deviceRequest.operationDigest).toBe('ae92e30c6409fb17ff8066ba071bcb77082a878a3ff04561e5fd56e5d33d7c5b');
-  const originalBytes = '{"challengeId":"nonce","company":{"companyId":"studio","deviceId":"A","instanceId":"alpha"},"controlId":"desk","expiresAtMs":90,"request":{"operation":"devices.pair","operationDigest":"efa27e605a2b6d5595366d69e11d4b63e237ab8c83ca3e2d69c146682c4bcffe","targetId":"devices.trust:[\\"B\\",\\"beta\\"]","targetVersion":0}}';
-  expect(Buffer.from(ownerChallengeBytes(companyChallenge)).toString()).toBe(originalBytes);
+it('signs the original world bytes and the disjoint instance-only challenge', () => {
+  expect(worldRequest.operationDigest).toBe('d0628ebdb44af41dcce1058fa901ae1941dad2cf9c73c0d4c952ced2a14eae0c');
+  expect(deviceRequest.operationDigest).toBe('aeb3e3f16e870b4f6c438c6ef62e97ed9c290e378d0e65e017d86fc61c32365c');
+  const originalBytes = '{"challengeId":"nonce","controlId":"desk","expiresAtMs":90,"request":{"operation":"devices.pair","operationDigest":"d0628ebdb44af41dcce1058fa901ae1941dad2cf9c73c0d4c952ced2a14eae0c","targetId":"devices.trust:[\\"B\\",\\"beta\\"]","targetVersion":0},"world":{"deviceId":"A","instanceId":"alpha","worldId":"studio"}}';
+  expect(Buffer.from(ownerChallengeBytes(worldChallenge)).toString()).toBe(originalBytes);
   const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
   const deviceBytes = ownerChallengeBytes(deviceChallenge);
   const signature = sign('sha256', deviceBytes, privateKey);
   expect(verify('sha256', deviceBytes, publicKey, signature)).toBe(true);
-  expect(verify('sha256', ownerChallengeBytes(companyChallenge), publicKey, signature)).toBe(false);
+  expect(verify('sha256', ownerChallengeBytes(worldChallenge), publicKey, signature)).toBe(false);
   expect(isChallengeControl(control, instance, deviceChallenge)).toBe(true);
-  const instanceOnly = { ...instance, companyId: undefined };
+  const instanceOnly = { ...instance, worldId: undefined };
   expect(isChallengeControl(control, instanceOnly, deviceChallenge)).toBe(true);
-  expect(isChallengeControl(control, instanceOnly, companyChallenge)).toBe(false);
-  expect(isChallengeControl(control, company, { ...deviceChallenge, company })).toBe(false);
-  expect(isChallengeControl(control, company, companyChallenge)).toBe(true);
-  const { company: _missing, ...withoutCompany } = companyChallenge;
-  expect(isChallengeControl(control, company, withoutCompany as OwnerChallenge)).toBe(false);
-  expect(isChallengeControl(control, company, { ...companyChallenge, kind: 'unknown' } as unknown as OwnerChallenge)).toBe(false);
-  expect(isChallengeControl(control, company, deviceChallenge)).toBe(false);
+  expect(isChallengeControl(control, instanceOnly, worldChallenge)).toBe(false);
+  expect(isChallengeControl(control, world, { ...deviceChallenge, world })).toBe(false);
+  expect(isChallengeControl(control, world, worldChallenge)).toBe(true);
+  const { world: _missing, ...withoutWorld } = worldChallenge;
+  expect(isChallengeControl(control, world, withoutWorld as OwnerChallenge)).toBe(false);
+  expect(isChallengeControl(control, world, { ...worldChallenge, kind: 'unknown' } as unknown as OwnerChallenge)).toBe(false);
+  expect(isChallengeControl(control, world, deviceChallenge)).toBe(false);
   expect(isChallengeControl({ ...control, principal: 'role' }, instance, deviceChallenge)).toBe(false);
   expect(isChallengeControl({ ...control, controlId: 'another' }, instance, deviceChallenge)).toBe(false);
   const command = (target: object, challenge: OwnerChallenge | DeviceOwnerChallenge) =>
     wire(target, pair.method, { ...pair.params, proof: { signature: signature.toString('base64'), challenge } });
   expect(devices()(command(instance, deviceChallenge))).toBe(true);
-  expect(devices()(command(company, companyChallenge))).toBe(true);
-  expect(devices()(command(company, deviceChallenge))).toBe(false);
-  expect(devices()(command(instance, companyChallenge))).toBe(false);
-  expect(devices()({ ...command(company, companyChallenge), method: 'devices.unpair', params: {
-    subject, proof: { challenge: companyChallenge, signature: 'reference' },
+  expect(devices()(command(world, worldChallenge))).toBe(true);
+  expect(devices()(command(world, deviceChallenge))).toBe(false);
+  expect(devices()(command(instance, worldChallenge))).toBe(false);
+  expect(devices()({ ...command(world, worldChallenge), method: 'devices.unpair', params: {
+    subject, proof: { challenge: worldChallenge, signature: 'reference' },
   } })).toBe(false);
   expect(owner('#/definitions/OwnerChallenge')(deviceChallenge)).toBe(false);
   expect(operations['devices.pair'].callers).toEqual(['trustedOwner']);
@@ -72,8 +72,8 @@ it('resolves old credentials under the installed row and gives the same browser 
   const { challengeRequest } = resolveEngine('@rawdesk/command-runtime/owner-authorize');
   const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
   const proofs = (g: ScopeGrant, target = scopeGrantKeys(g).targetId) => {
-    const cmd = wire(company, 'privacy.setGrant', { grant: g });
-    const issued = { ...challenge, company, request: challengeRequest(cmd, target) };
+    const cmd = wire(world, 'privacy.setGrant', { grant: g });
+    const issued = { ...challenge, world, request: challengeRequest(cmd, target) };
     const signature = sign('sha256', ownerChallengeBytes(issued), privateKey).toString('base64');
     return { ...cmd, params: { grant: g, proof: { challenge: issued, signature } } };
   };
@@ -96,22 +96,22 @@ it('resolves old credentials under the installed row and gives the same browser 
   expect(owner()(proofs(browser))).toBe(false);
 });
 
-it('maps a peer identity denial through the company writer without consuming the decision', () => {
-  const { openCompanyDatabase } = resolveEngine('@rawdesk/sqlite-store/company-db');
-  const { companyTransactions } = resolveEngine('@rawdesk/sqlite-store/writer');
+it('maps a peer identity denial through the world writer without consuming the decision', () => {
+  const { openWorldDatabase } = resolveEngine('@rawdesk/sqlite-store/world-db');
+  const { worldTransactions } = resolveEngine('@rawdesk/sqlite-store/writer');
   const { executeOwnerChange, issueOwnerChallenge } = resolveEngine('@rawdesk/command-runtime/owner-authorize');
-  const db: DatabaseSync = openCompanyDatabase({ path: ':memory:', company });
+  const db: DatabaseSync = openWorldDatabase({ path: ':memory:', world });
   try {
-    const writer = companyTransactions(db, company);
+    const writer = worldTransactions(db, world);
     const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
     const registered = { ...control, publicKey };
     const caller = { principal: 'owner', subjectId: 'boss', source: instance, sourceGeneration: 1 };
     const now = () => 10;
-    const issued = issueOwnerChallenge(writer, { protocolMajor: 1, commandId: 'challenge', target: company,
-      method: 'owner.challenge', params: companyRequest }, caller, registered, now);
+    const issued = issueOwnerChallenge(writer, { protocolMajor: 1, commandId: 'challenge', target: world,
+      method: 'owner.challenge', params: worldRequest }, caller, registered, now);
     expect(issued.status).toBe('applied');
     const proof = { challenge: issued.result, signature: sign('sha256', ownerChallengeBytes(issued.result), privateKey).toString('base64') };
-    const change = wire(company, pair.method, { ...pair.params, proof });
+    const change = wire(world, pair.method, { ...pair.params, proof });
     for (const [code, retry] of [['PEER_IDENTITY_MISMATCH', 'none'], ['HOST_OFFLINE', 'sameCommand']]) {
       const result = executeOwnerChange(writer, change, caller, registered, { row: { domain: 'devices.trust', id: 'peer' }, targetId },
         () => { throw Object.assign(new Error('devices.peer'), { code, location: 'devices.peer' }); }, now);

@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { delimiter, isAbsolute, join } from 'node:path';
 import { transferableAbortSignal } from 'node:util';
 import { Worker } from 'node:worker_threads';
-import type { CompanyAddress } from '@rawdesk/contracts/base';
+import type { WorldAddress } from '@rawdesk/contracts/base';
 import type { BuildRef, ProxyWatermark, SignedBuild, UpdateTicket, WriterIdentity } from '@rawdesk/contracts/update';
 import type { LocalEndpoint } from '@rawdesk/device-transport/local';
 import { wrapperMarker } from '@rawdesk/system-integrations/git/resolve';
@@ -50,8 +50,8 @@ export function startEngineControl(endpoint: LocalEndpoint, versionRoot: string,
     control.postMessage({ id, action, value, ...options, signal: cancellation }, cancellation ? [cancellation] : []);
     return result.promise;
   }
-  const inspect = () => call<{ writers: WriterIdentity[]; initial: CompanyAddress[];
-    merges: { company: CompanyAddress; actionId: string; repository: string; updateId?: string; retentionOwner?: string }[]; publications: {
+  const inspect = () => call<{ writers: WriterIdentity[]; initial: WorldAddress[];
+    merges: { world: WorldAddress; actionId: string; repository: string; updateId?: string; retentionOwner?: string }[]; publications: {
     ticket: UpdateTicket; candidate: BuildRef; initiatingRoleId: string }[] }>('inspect', {});
   const manifestAt = (directory: string) => call<SignedBuild>('manifest', { directory });
   const verifyBuild = installedBuildVerifier(instanceRoot, build => manifestAt(join(instanceRoot, versionDirectory(build))));

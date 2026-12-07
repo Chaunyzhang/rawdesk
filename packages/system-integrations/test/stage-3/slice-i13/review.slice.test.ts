@@ -15,8 +15,8 @@ import { createSystemKeys } from '../../../src/native-owner/key-agent.js';
 import { registeredControl } from '../../../src/native-owner/registration.js';
 import { bindOwnerClient } from '../../../src/native-owner/service.js';
 
-const config = { address: { deviceId: '笔记本', instanceId: 'test' }, kind: 'test' as const, mode: 'company' as const };
-const target = { ...config.address, companyId: 'studio' };
+const config = { address: { deviceId: '笔记本', instanceId: 'test' }, kind: 'test' as const, mode: 'world' as const };
+const target = { ...config.address, worldId: 'studio' };
 const scope = { kind: 'business', scopeId: '销售', currency: 'USD' };
 const grant = { businessId: '销售', execution: config.address, credentialRef: '报价', granted: true };
 const params = { changes: [
@@ -29,9 +29,9 @@ const params = { changes: [
 const details = canonicalJson({ method: 'owner.applySettings', target, params });
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
 const request = settingsChallengeRequest(target, details, hash(details));
-const challenge = canonicalJson({ request, kind: 'settings', challengeId: 'n', controlId: 'owner', company: target, expiresAtMs: Number.MAX_SAFE_INTEGER });
+const challenge = canonicalJson({ request, kind: 'settings', challengeId: 'n', controlId: 'owner', world: target, expiresAtMs: Number.MAX_SAFE_INTEGER });
 const expected = [
-  '保存公司「studio」的设置',
+  '保存世界「studio」的设置',
   '业务「销售」预算上限从2.5 USD改为不限',
   '需要本人批准的操作从「无」改为「合并代码，仓库 studio/web，分支 main」',
   '业务「销售」在设备「笔记本」的实例「test」使用凭据「报价」从不允许改为允许',
@@ -45,15 +45,15 @@ function reviewCases() {
     const text = canonicalJson({ method: 'owner.applySettings', target, params: { changes, ...extraParams } });
     return { details: text, challenge: canonicalJson({ ...envelope, request: settingsChallengeRequest(target, text, hash(text)) }) };
   };
-  function single(scope: object, targetId: string, limit: unknown = null, company = target) {
-    const method = 'budget.setLimit', details = canonicalJson({ method, target: company, expectedVersion: 3, params: { limit: { scope, limit } } });
-    return { details, challenge: canonicalJson({ company, controlId: 'owner', challengeId: 'n', expiresAtMs: Number.MAX_SAFE_INTEGER,
+  function single(scope: object, targetId: string, limit: unknown = null, world = target) {
+    const method = 'budget.setLimit', details = canonicalJson({ method, target: world, expectedVersion: 3, params: { limit: { scope, limit } } });
+    return { details, challenge: canonicalJson({ world, controlId: 'owner', challengeId: 'n', expiresAtMs: Number.MAX_SAFE_INTEGER,
       request: { operation: method, targetVersion: 3, targetId, operationDigest: hash(details) } }) };
   }
-  const companyScope = { ...scope, kind: 'company', scopeId: 'studio' };
+  const worldScope = { ...scope, kind: 'world', scopeId: 'studio' };
   const window = { kind: 'accountWindow', scopeId: '甲', windowId: '每周' };
-  const one = single(companyScope, 'budget.limit:company:studio');
-  const title = '公司「studio」的预算设置（实例「test」，版本 3）\n';
+  const one = single(worldScope, 'budget.limit:world:studio');
+  const title = '世界「studio」的预算设置（实例「test」，版本 3）\n';
   const edit = { method: 'notifications.configure', expectedVersion: 0, before: { enabled: false, sound: false },
     params: { enabled: true, sound: true } };
   const rule = { ruleId: '条件', operation: 'git.merge', parameters: { '2': 'b', '10': 'a', prefix: '' } };
@@ -63,20 +63,20 @@ function reviewCases() {
   const devGrant = { ...grant, execution: { ...grant.execution, instanceId: 'dev-84a3c0eb-4d55-4ae3-bd9c-ca060927e855' } };
   const uuid = '84a3c0eb-4d55-4ae3-bd9c-ca060927e855';
   const accepted = [
-    { ...single({ ...companyScope, scopeId: uuid }, 'budget.limit:company:' + uuid, null, { ...target, companyId: uuid }),
-      prompt: '所选公司的预算设置（实例「test」，版本 3）\n公司预算上限改为不限' },
-    { ...one, prompt: title + '公司预算上限改为不限' },
+    { ...single({ ...worldScope, scopeId: uuid }, 'budget.limit:world:' + uuid, null, { ...target, worldId: uuid }),
+      prompt: '所选世界的预算设置（实例「test」，版本 3）\n世界预算上限改为不限' },
+    { ...one, prompt: title + '世界预算上限改为不限' },
     { ...single(scope, 'budget.limit:business:销售', 'unlimited'), prompt: title + '业务「销售」预算上限改为不限' },
     { ...single(window, 'budget.limit:accountWindow:甲:每周'), prompt: title + 'Agent「甲」的「每周」额度上限改为不限' },
-    { ...batch([reviewRule]), prompt: '保存公司「studio」的设置\n需要本人批准的操作从「无」改为「合并代码，10为a，2为b，prefix为空文本」' },
+    { ...batch([reviewRule]), prompt: '保存世界「studio」的设置\n需要本人批准的操作从「无」改为「合并代码，10为a，2为b，prefix为空文本」' },
     { ...batch([grantEdit({ ...devGrant, granted: false }, { ...devGrant, resourceKind: 'credential' })]),
-      prompt: '保存公司「studio」的设置\n业务「销售」在设备「笔记本」的实例「开发实例」使用凭据「报价」从不允许改为允许' },
+      prompt: '保存世界「studio」的设置\n业务「销售」在设备「笔记本」的实例「开发实例」使用凭据「报价」从不允许改为允许' },
   ];
   const singleEnvelope = JSON.parse(one.challenge);
-  accepted.push({ ...one, challenge: canonicalJson({ ...singleEnvelope, extra: ['future', 1] }), prompt: title + '公司预算上限改为不限' });
+  accepted.push({ ...one, challenge: canonicalJson({ ...singleEnvelope, extra: ['future', 1] }), prompt: title + '世界预算上限改为不限' });
   const extraDetails = canonicalJson({ ...JSON.parse(details), extra: true });
   const invalid = [
-    single(companyScope, 'budget.limit:company:别家'), single({ ...companyScope, scopeId: '别家' }, 'budget.limit:company:别家'),
+    single(worldScope, 'budget.limit:world:别家'), single({ ...worldScope, scopeId: '别家' }, 'budget.limit:world:别家'),
     single(window, 'budget.limit:accountWindow:甲:每天'), single({ ...scope, kind: 'accountMoney' }, 'budget.limit:accountMoney:销售'),
     single({ ...scope, kind: 'accountCredits' }, 'budget.limit:accountCredits:销售'),
     { ...one, challenge: canonicalJson({ ...JSON.parse(one.challenge), kind: 'settings' }) },
@@ -152,7 +152,7 @@ it.runIf(process.platform === 'darwin')('reviews the same bytes in the macOS sig
   const single = vectors.accepted.find(c => JSON.parse(c.challenge).extra)!;
   expect(review({ challenge: single.challenge, shown: hash(single.details) })).toEqual({
     signed: true, bytes: Buffer.from(single.challenge).toString('base64'),
-    prompt: '确认 budget.setLimit，目标 budget.limit:company:studio，版本 3（实例 test）',
+    prompt: '确认 budget.setLimit，目标 budget.limit:world:studio，版本 3（实例 test）',
   });
   const { kind, ...legacy } = JSON.parse(challenge);
   expect(review({ challenge: canonicalJson(legacy), shown: hash(details) })).toMatchObject({ signed: false });

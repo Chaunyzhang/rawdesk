@@ -64,16 +64,16 @@ it.runIf(process.platform === 'darwin')('carries enrollment, approval bindings, 
       join(native, 'owner/dev-owner.mm'), paths, '-lc++', '-framework', 'Foundation', '-framework', 'Security',
       '-framework', 'CoreFoundation', '-o', program]);
     const hash = (value: string) => createHash('sha256').update(value).digest('hex');
-    const company = { instanceId: 'test', deviceId: 'D', companyId: 'C' };
+    const world = { instanceId: 'test', deviceId: 'D', worldId: 'C' };
     const binding = canonicalJson({ actionId: 'action', operation: 'merge', target: { repository: 'org/example' } });
     const method = 'approvals.approve';
-    const details = canonicalJson({ method, target: company, expectedVersion: 1, params: { actionId: 'action', bindingDigest: hash(binding) } });
+    const details = canonicalJson({ method, target: world, expectedVersion: 1, params: { actionId: 'action', bindingDigest: hash(binding) } });
     const digest = hash(details);
-    const challenge = canonicalJson({ company, controlId: 'owner', challengeId: 'nonce', expiresAtMs: Number.MAX_SAFE_INTEGER,
+    const challenge = canonicalJson({ world, controlId: 'owner', challengeId: 'nonce', expiresAtMs: Number.MAX_SAFE_INTEGER,
       request: { operation: method, operationDigest: digest, targetId: 'row', targetVersion: 1 } });
     const invoke = (exe: string, input: unknown) => JSON.parse(execFileSync(exe, [],
       { input: JSON.stringify(input), encoding: 'utf8' }));
-    const wire = invoke(program, { instance: company.instanceId, challenge, digest, details, binding });
+    const wire = invoke(program, { instance: world.instanceId, challenge, digest, details, binding });
     expect(wire).toEqual({ instance: 'test', version: 2, operation: 'confirm', packet: { challenge, details, binding } });
     const verifier = join(pkg, 'target/test/task-s1owner/confirmation-proof');
     const verify = (extra = {}) => invoke(verifier, { challenge: wire.packet.challenge, packet: wire.packet, ...extra });
@@ -103,16 +103,16 @@ it.runIf(process.platform === 'darwin')('carries enrollment, approval bindings, 
     expect(ordinaryReply.record).not.toHaveProperty('endorsement');
 
     const scope = { kind: 'business', scopeId: '销售', currency: 'USD' };
-    const settings = canonicalJson({ method: 'owner.applySettings', target: company, params: { changes: [
+    const settings = canonicalJson({ method: 'owner.applySettings', target: world, params: { changes: [
       { method: 'budget.setLimit', expectedVersion: 3, before: { limit: { scope, limit: 2500000 } }, params: { limit: { scope, limit: null } } },
       { method: 'approvals.setRules', expectedVersion: 0, before: { rules: [] }, params: { rules: [{ ruleId: 'r', operation: 'git.merge' }] } },
     ] } });
     const batch = canonicalJson({ ...JSON.parse(challenge), kind: 'settings', request: { operation: 'owner.applySettings',
       operationDigest: hash(settings), settingsBytes: settings, targetId: 'owner.settings:C', targetVersion: 0 } });
-    const batchWire = invoke(program, { instance: company.instanceId, challenge: batch, digest: hash(settings), details: settings });
+    const batchWire = invoke(program, { instance: world.instanceId, challenge: batch, digest: hash(settings), details: settings });
     expect(invoke(verifier, { challenge: batch, packet: batchWire.packet })).toEqual({ signed: true, bytes: Buffer.from(batch).toString('base64'),
-      prompt: '保存公司「C」的设置\n业务「销售」预算上限从2.5 USD改为不限\n需要本人批准的操作从「无」改为「合并代码」' });
-    const changed = invoke(program, { instance: company.instanceId, challenge: batch, digest: hash(settings), details: settings.replace('2500000', '3500000') });
+      prompt: '保存世界「C」的设置\n业务「销售」预算上限从2.5 USD改为不限\n需要本人批准的操作从「无」改为「合并代码」' });
+    const changed = invoke(program, { instance: world.instanceId, challenge: batch, digest: hash(settings), details: settings.replace('2500000', '3500000') });
     expect(invoke(verifier, { challenge: batch, packet: changed.packet })).toEqual({ signed: false, error: 'OWNER_DIGEST_MISMATCH' });
   } finally { rmSync(temp, { recursive: true, force: true }); }
 });

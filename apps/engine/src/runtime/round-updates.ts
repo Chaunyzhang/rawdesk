@@ -6,7 +6,7 @@ import type { RoleAddress, RoundChange, SpeechDraft } from '@rawdesk/contracts/b
 import type { TreeRef, VendorRoundRef } from '@rawdesk/contracts/driver';
 import type { RoundRef, SpeechDraftReport } from '@rawdesk/contracts/round';
 import { isSpeechDraft, prepareSpeechDrafts } from '@rawdesk/contracts/harness';
-import { sameCompany, sameInstance } from '@rawdesk/contracts/devices';
+import { sameWorld, sameInstance } from '@rawdesk/contracts/devices';
 import { originalId } from '@rawdesk/memory/originals';
 import { canReadMailSource } from '@rawdesk/sqlite-store/group-read';
 import type { ConversationViewer } from '@rawdesk/conversations/visibility';
@@ -58,7 +58,7 @@ function closedSince(db: DatabaseSync, attemptId: string, after: number) {
       AND value_json->>'$.activity.parentToolCallId' IS NULL LIMIT 1`).get(attemptId, after, attemptId);
 }
 
-// One instance in the company's shared read worker, including when there are no subscribers.
+// One instance in the world's shared read worker, including when there are no subscribers.
 export class RoundUpdates {
   private readonly drafts = new Map<string, LiveDraft>();
   private readonly lastDelta = new Map<string, { attemptId: string; sequence: number; publishedAt?: number }>();
@@ -86,13 +86,13 @@ export class RoundUpdates {
 
   receive(tx: TransactionReader, input: DraftInput) {
     const { report, link, tree, attemptId, peer, launch } = input;
-    if (!isSpeechDraft(report) || checkInboundHeader(link, report.header) || !sameInstance(tx.company, link.local))
+    if (!isSpeechDraft(report) || checkInboundHeader(link, report.header) || !sameInstance(tx.world, link.local))
       throw new InvalidDriverReport('Invalid draft header');
     const { round } = report.target;
     const intent = tx.readRow(intentRef(attemptId))?.value as MailIntent | undefined;
     const vendor = tx.readRow({ domain: 'execution.vendorRound', id: attemptId })?.value as VendorRoundRef | undefined;
     const host = tx.readRow({ domain: 'execution.hostCommands', id: tree.launchId })?.value;
-    if (!intent || !sameCompany(tx.company, round.role) || !equal(intent.round, round) || !equal(intent.tree, tree) ||
+    if (!intent || !sameWorld(tx.world, round.role) || !equal(intent.round, round) || !equal(intent.tree, tree) ||
         !equal(intent.execution, link.peer) || !equal(host?.link, link) ||
         (peer && (!launch || !equal(launch, tx.readRow(launchRef(attemptId))?.value) || !authenticated(tx, intent.execution, peer))))
       throw new InvalidDriverReport('Draft does not address this live send');
@@ -118,7 +118,7 @@ export class RoundUpdates {
     if (!draft || !equal(draft.round, round) || draft.segmentId !== report.segmentId) {
       clearTimeout(draft?.timer);
       draft = { round, segmentId: report.segmentId, text: '', sequence: report.sequence, firstDeltaAtMs: report.observedAtMs,
-        baseWatermark: tx.commitSequence, causeId: intent.causeId, holder: tx.company,
+        baseWatermark: tx.commitSequence, causeId: intent.causeId, holder: tx.world,
         ...(draft?.round.attemptId === attemptId && draft.published && { published: draft.published }) };
       this.drafts.set(roleId, draft);
     }

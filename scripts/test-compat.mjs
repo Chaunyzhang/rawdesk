@@ -10,12 +10,12 @@ import { backup, DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { buildTypeScript, root } from './build.mjs';
-import { addOfficeWork, checkUnknown, createOfficeCompany, engineModules, handoffOffice,
+import { addOfficeWork, checkUnknown, createOfficeWorld, engineModules, handoffOffice,
   legacyMail, prepareOfficeUpdate, preservedFacts, readBack, runWriter, verifyOfficeFixture, verifyOfficeWork, withOfficeTree } from '../fixtures/upgrades/stage-2.mjs';
 import { addPeerAnchor, verifyPeerAnchor, verifyStage3Fixture } from '../fixtures/upgrades/stage-3.mjs';
 
 // --fixtures runs the format proof. The updater passes the real instance root,
-// its current company DB copy and older retained directories, newest first.
+// its current world DB copy and older retained directories, newest first.
 // The candidate defaults to the just-compiled checkout, before signing/installation.
 const { values } = parseArgs({ options: {
   'instance-root': { type: 'string' }, 'database-copy': { type: 'string' },
@@ -71,8 +71,8 @@ function installed(directory) {
     entry: join(directory, layout.versionFiles.binaries, 'engine.js'), presets: join(directory, 'presets') };
 }
 
-async function copyCompany(source, instanceRoot, companyId) {
-  const path = join(instanceRoot, layout.companyDatabase(companyId));
+async function copyWorld(source, instanceRoot, worldId) {
+  const path = join(instanceRoot, layout.worldDatabase(worldId));
   mkdirSync(dirname(path), { recursive: true });
   await backup(source, path);
   return { instanceRoot, path };
@@ -174,14 +174,14 @@ async function duringReconnect(build, options, replace) {
 async function checkOffice(temp, instance, candidate, candidateManifest, retained, active, updateId) {
   const previous = installed(retained.directory);
   const current = candidate.directory;
-  const office = createOfficeCompany(current, temp, instance);
+  const office = createOfficeWorld(current, temp, instance);
   return withOfficeTree(current, retained.directory, office, async (identity, inventory) => {
     const sample = addOfficeWork(current, office, identity, active.sourceRepository, updateId, candidateManifest.sourceCommit);
     const publication = await prepareOfficeUpdate(current, sample, retained.manifest.build, candidateManifest);
     const db = new DatabaseSync(sample.path);
     try {
       await handoffOffice(sample, retained.directory, current, candidateManifest.build, publication);
-      const cut = db.prepare('SELECT commit_sequence FROM company_state').get().commit_sequence;
+      const cut = db.prepare('SELECT commit_sequence FROM world_state').get().commit_sequence;
       const facts = preservedFacts(db, cut);
       const format = addFormatSample(db);
       verifyOfficeWork(current, db, sample);
@@ -217,7 +217,7 @@ async function checkOffice(temp, instance, candidate, candidateManifest, retaine
       assert.deepEqual(preservedFacts(db, cut), facts);
       const accounting = verifyOfficeWork(current, db, sample);
       verifyFormatSample(db, format);
-      return { company: sample.company.companyId, session: sample.round.sessionId, tree: sample.tree.treeId,
+      return { world: sample.world.worldId, session: sample.round.sessionId, tree: sample.tree.treeId,
         reply: reply.params.messageId, writerEpochs, controlGenerations, proxy: first.proxy, agent: first.agent,
         approval: sample.approval.consumptionId,
         usage: sample.permit.consumptionId, chargedConsumption: sample.paid, ...accounting };
@@ -248,11 +248,11 @@ async function checkBuilds(temp, instanceRoot, history, candidateDirectory, sign
   let command, prepared, priorFacts, updateId, originalVersion, cut;
   try {
     command = legacyMail(before);
-    const { deviceId, companyId, instanceId } = command.target;
-    const live = new DatabaseSync(join(instanceRoot, layout.companyDatabase(companyId)), { readOnly: true });
+    const { deviceId, worldId, instanceId } = command.target;
+    const live = new DatabaseSync(join(instanceRoot, layout.worldDatabase(worldId)), { readOnly: true });
     try {
-      const row = live.prepare('SELECT device_id, instance_id, company_id FROM company_state').get();
-      assert.deepEqual([row.device_id, row.instance_id, row.company_id], [deviceId, instanceId, companyId]);
+      const row = live.prepare('SELECT device_id, instance_id, world_id FROM world_state').get();
+      assert.deepEqual([row.device_id, row.instance_id, row.world_id], [deviceId, instanceId, worldId]);
     } finally { live.close(); }
     const envelope = join(dirname(databaseCopy), 'baseline.json');
     if (existsSync(envelope)) {
@@ -266,14 +266,14 @@ async function checkBuilds(temp, instanceRoot, history, candidateDirectory, sign
         assert.equal(digest.digest('hex'), signed.manifest.databaseDigest, 'Database copy differs from its signed baseline');
       }
     } else { updateId = randomUUID(); }
-    cut = before.prepare('SELECT commit_sequence FROM company_state').get().commit_sequence;
+    cut = before.prepare('SELECT commit_sequence FROM world_state').get().commit_sequence;
     priorFacts = preservedFacts(before, cut);
     originalVersion = before.prepare('PRAGMA user_version').get().user_version;
-    prepared = await copyCompany(before, join(temp, 'candidate'), companyId);
+    prepared = await copyWorld(before, join(temp, 'candidate'), worldId);
   } finally { before.close(); }
   const writerEpoch = join(candidateDirectory ?? root, 'packages/sqlite-store/target/src/writer-epoch.js');
   const { openRuntimeDatabase, rehearseMigration } = await import(pathToFileURL(writerEpoch));
-  const db = openRuntimeDatabase({ path: prepared.path, company: command.target });
+  const db = openRuntimeDatabase({ path: prepared.path, world: command.target });
   try {
     const { after: versions } = rehearseMigration(db);
     assert.ok(engineVersion >= versions.minimumEngineVersion);
@@ -286,7 +286,7 @@ async function checkBuilds(temp, instanceRoot, history, candidateDirectory, sign
     const checked = [];
     for (const [index, { directory, manifest }] of retained.entries()) {
       assert.ok(manifest.engineVersion >= versions.minimumEngineVersion, 'Retained engine is below the database minimum');
-      const copy = await copyCompany(db, join(temp, 'rollback-' + index), command.target.companyId);
+      const copy = await copyWorld(db, join(temp, 'rollback-' + index), command.target.worldId);
       const reply = legacyMail(db);
       // Replaying the original command forces the retained reader through its own receipt
       // decoder. Its new command writes mail, per-role delivery and wakeup in the same DB.
@@ -304,7 +304,7 @@ async function checkBuilds(temp, instanceRoot, history, candidateDirectory, sign
       const { deviceId, instanceId } = command.target;
       const office = await checkOffice(join(temp, 'office-' + index), { deviceId, instanceId },
         candidate, candidateManifest, retained[index], active, updateId);
-      checked.push({ build: runtimeBuildId(manifest.build), originalCompany: command.target.companyId,
+      checked.push({ build: runtimeBuildId(manifest.build), originalWorld: command.target.worldId,
         originalReply: reply.params.messageId, office });
     }
     return { checked, updateId, cut, originalVersion, ...versions, previousPostings: priorFacts['budget.posting'].count,
@@ -332,7 +332,7 @@ try {
   if (stage3Only || formatOnly) {
     await verifyRetainedPointer(temp);
     const stage3 = verifyStage3Fixture(temp, join(root, 'packages/sqlite-store/migrations'),
-      engineRequire('@rawdesk/sqlite-store/company-db'), updatePorts);
+      engineRequire('@rawdesk/sqlite-store/world-db'), updatePorts);
     console.log(JSON.stringify({ check: 'stage-3-fixtures', ...stage3 }));
   }
   if (formatOnly) {

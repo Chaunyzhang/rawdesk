@@ -17,16 +17,16 @@ import {
 import { canonicalOwnerJSON, challengeRequest, issueOwnerChallenge } from '../../src/owner-authorize.js';
 import type { AuthenticatedCaller, TransactionPort, TransactionReader, WriteTransaction } from '../../src/ports.js';
 import type { WorkRequest, WorkRows } from '../../src/work-ports.js';
-import { companyTransactions, openCompanyDatabase, startCompanyThread } from './company-writer.js';
+import { worldTransactions, openWorldDatabase, startWorldThread } from './world-writer.js';
 
-const company = { deviceId: 'mac', instanceId: 'test-21', companyId: 'company' };
+const world = { deviceId: 'mac', instanceId: 'test-21', worldId: 'world' };
 const execution = { deviceId: 'executor', instanceId: 'test-21' };
-const role = { ...company, roleId: 'worker' };
+const role = { ...world, roleId: 'worker' };
 const round = { role, occupancyGeneration: 3, sessionId: 'session', roundId: 'round', attemptId: 'attempt' };
-const owner: AuthenticatedCaller = { source: company, principal: 'owner', subjectId: 'boss', sourceGeneration: 1 };
+const owner: AuthenticatedCaller = { source: world, principal: 'owner', subjectId: 'boss', sourceGeneration: 1 };
 const worker: AuthenticatedCaller = { source: execution, principal: 'role', subjectId: role.roleId, sourceGeneration: 3 };
 const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
-const control = { address: company, controlId: 'desktop', publicKey };
+const control = { address: world, controlId: 'desktop', publicKey };
 const scope = { businessId: 'business', execution, credentialRef: 'repo-grant' };
 const workspace = { ownerDeviceId: 'mac', rootId: 'repo', relativePath: '.' };
 const validateOwnerAudit = getValidator('#/definitions/OwnerAudit');
@@ -47,7 +47,7 @@ const original: LiveManagedAction = {
       vendorRequestId: 'callback', toolCallId: 'tool' }, expiresAtMs: 15_000 },
   parameters: { number: 21, strategy: 'squash' }, credential: { credentialRef: scope.credentialRef, version: 4 }, coverage: [],
 };
-const header = { protocolMajor: 1, target: company };
+const header = { protocolMajor: 1, target: world };
 let dir: string, path: string, db: DatabaseSync, writer: TransactionPort;
 let live: LiveManagedAction | undefined, nowMs: number;
 const lookup = (_tx: unknown, id: string) => live?.binding.actionId === id ? live : undefined;
@@ -74,9 +74,9 @@ function put(tx: WriteTransaction, domain: string, id: string, value: Record<str
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'rawdesk-approval-'));
-  path = join(dir, 'company.sqlite');
-  db = openCompanyDatabase({ company, path });
-  writer = companyTransactions(db, company);
+  path = join(dir, 'world.sqlite');
+  db = openWorldDatabase({ world, path });
+  writer = worldTransactions(db, world);
   nowMs = 10_000;
   live = structuredClone(original);
   transaction(tx => {
@@ -107,7 +107,7 @@ function proofFor(command: WireCommandEnvelope, targetId: string) {
 
 function ruleCommand(rules: IrreversibleRule[], expectedVersion: number): WorkRequest<'approvals.setRules'> {
   const command = { ...header, method: 'approvals.setRules' as const, commandId: randomUUID(), expectedVersion, params: { rules } };
-  return { ...command, params: { rules, proof: proofFor(command, 'approvals.rules:' + company.companyId) } };
+  return { ...command, params: { rules, proof: proofFor(command, 'approvals.rules:' + world.worldId) } };
 }
 function setRules(rules: IrreversibleRule[], version: number) {
   return applied(executeApprovalOwnerChange(writer, ruleCommand(rules, version), owner, control, lookup, now));
@@ -126,11 +126,11 @@ function interceptApproval() {
     return pending.result;
   });
 }
-function snapshotReader(method: keyof typeof approvalReadDomains): Pick<TransactionReader, 'company' | 'readRow'> {
+function snapshotReader(method: keyof typeof approvalReadDomains): Pick<TransactionReader, 'world' | 'readRow'> {
   const domains = approvalReadDomains[method];
   const snapshot = db.prepare('SELECT domain, id, version, value_json FROM current_rows WHERE domain IN (SELECT value FROM json_each(?))')
     .all(JSON.stringify(domains));
-  return { company, readRow({ domain, id }) {
+  return { world, readRow({ domain, id }) {
     if (!domains.includes(domain)) throw Error('Missing read domain ' + domain);
     const row = snapshot.find(entry => entry.domain === domain && entry.id === id);
     return row && { version: Number(row.version), value: JSON.parse(String(row.value_json)) };
@@ -197,12 +197,12 @@ it('reads cards and rules from the declared snapshot domains and distinguishes a
   const approval = requestApproval();
   transaction(tx => {
     put(tx, 'organization.role', role.roleId, { address: role }, 2);
-    put(tx, 'organization.company', company.companyId, { businessId: scope.businessId });
+    put(tx, 'organization.world', world.worldId, { businessId: scope.businessId });
   });
   expect(readCard({ itemId: approval.itemId }, worker)).toEqual(readCard({ approvalId: approval.approvalId }));
   const reader = snapshotReader('approvals.readRules');
   expect(readApprovalRules(reader, owner, control)).toEqual({ rules: [rule], version: 1 });
-  const other = { ...company, instanceId: 'other' };
+  const other = { ...world, instanceId: 'other' };
   expect(() => readApprovalRules(reader, { ...owner, source: other }, { ...control, address: other }))
     .toThrowError(expect.objectContaining({ code: 'INSTANCE_MISMATCH', location: 'owner.instance' }));
   expect(readApprovalRules(reader, owner, undefined)).toEqual({ rules: [rule], version: 1 });
@@ -223,7 +223,7 @@ it.each(['request', 'intercept'] as const)('commits the original role message wi
   expect(commitOf.get('conversations.message', mailbox.messageId)?.commit_sequence).toBe(sequence);
   const commandId = first === 'request' ? 'ask' : original.binding.originalAction.commandId;
   expect(rows('conversations.message')).toMatchObject([{ messageId: mailbox.messageId, conversationId: mailbox.conversationId,
-    body: item.body, sender: { ...company, kind: 'system', subjectId: 'approvals' }, recipients: [], workspace,
+    body: item.body, sender: { ...world, kind: 'system', subjectId: 'approvals' }, recipients: [], workspace,
     causeId: approval.actionId, causeKind: 'action', commandId, commitSequence: sequence }]);
   const events = db.prepare("SELECT event_json FROM events WHERE event_json ->> '$.kind' = 'conversation.sent'").all();
   expect(events.map(row => JSON.parse(String(row.event_json)))).toMatchObject([{ commitSequence: sequence, commandId,
@@ -249,8 +249,8 @@ it.each(['vendor', 'session'] as const)('shares the %s action and gives exactly 
   const command = decisionCommand(approval.approvalId);
   const approvalReceipt = executeApprovalOwnerChange(writer, command, owner, control, lookup, now);
   const decision = applied(approvalReceipt);
-  const entry = new URL('../../target/test/task-21/company-writer.js', import.meta.url);
-  const thread = startCompanyThread(entry, { path, company, caller: worker, live: live!, nowMs });
+  const entry = new URL('../../target/test/task-21/world-writer.js', import.meta.url);
+  const thread = startWorldThread(entry, { path, world, caller: worker, live: live!, nowMs });
   let winning!: NonNullable<ReturnType<typeof consumeManagedAction>['dispatch']>;
   try {
     const commands = ['try-a', 'try-b'].map(id => consumeCommand(decision, id));

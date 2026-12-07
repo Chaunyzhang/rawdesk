@@ -3,7 +3,7 @@
 export const schemaFile = "@rawdesk/contracts/schema/base.json";
 export const operations = {
   "organization.create": {
-    "description": "Create a company from a preset on the local owner connection, or a node or role in the authenticated company.",
+    "description": "Create a world from a preset on the local owner connection, or a node or role in the authenticated world.",
     "kind": "command",
     "owner": "organization",
     "callers": [
@@ -21,7 +21,7 @@ export const operations = {
     "mcp": "organization_create"
   },
   "organization.read": {
-    "description": "List the companies on this instance with their current organization version, workspace and role roster.",
+    "description": "List the worlds on this instance with their current organization version, workspace and role roster.",
     "kind": "query",
     "owner": "organization",
     "callers": [
@@ -39,14 +39,14 @@ export const operations = {
     "mcp": "organization_read"
   },
   "conversation.send": {
-    "description": "Commit a message. An empty recipient list sends only to the company owner in this conversation and creates no role delivery.",
+    "description": "Commit a message. An empty recipient list sends only to the world owner in this conversation and creates no role delivery.",
     "kind": "command",
     "owner": "conversations",
     "callers": [
       "owner",
       "role"
     ],
-    "target": "#/definitions/CompanyAddress",
+    "target": "#/definitions/WorldAddress",
     "params": "#/definitions/SendMessageParams",
     "result": "#/definitions/SentMessage",
     "error": "#/definitions/CommandError",
@@ -100,7 +100,7 @@ export const operations = {
       "owner",
       "role"
     ],
-    "target": "#/definitions/CompanyAddress",
+    "target": "#/definitions/WorldAddress",
     "params": "#/definitions/QueryActivityParams",
     "result": "#/definitions/ActivitySnapshot",
     "error": "#/definitions/CommandError",
@@ -118,7 +118,7 @@ export const operations = {
       "owner",
       "role"
     ],
-    "target": "#/definitions/CompanyAddress",
+    "target": "#/definitions/WorldAddress",
     "params": "#/definitions/SubscribeActivityParams",
     "result": "#/definitions/ActivityEvent",
     "error": "#/definitions/CommandError",
@@ -129,7 +129,7 @@ export const operations = {
     "mcp": "activity_subscribe"
   },
   "runtime.status": {
-    "description": "Read the running build and the committed sequence for each company on the instance.",
+    "description": "Read the running build and the committed sequence for each world on the instance.",
     "kind": "query",
     "owner": "engine",
     "callers": [
@@ -160,7 +160,7 @@ export interface OperationTypes<View extends "legacy" | "wire" = "legacy"> {
     result: import("./types.js").OrganizationSnapshot;
   };
   "conversation.send": {
-    target: import("./types.js").CompanyAddress;
+    target: import("./types.js").WorldAddress;
     params: import("./types.js").SendMessageParams<View>;
     result: import("./types.js").SentMessage;
   };
@@ -175,12 +175,12 @@ export interface OperationTypes<View extends "legacy" | "wire" = "legacy"> {
     result: import("./types.js").ConversationUpdate<View>;
   };
   "activity.query": {
-    target: import("./types.js").CompanyAddress;
+    target: import("./types.js").WorldAddress;
     params: import("./types.js").QueryActivityParams;
     result: import("./types.js").ActivitySnapshot;
   };
   "activity.subscribe": {
-    target: import("./types.js").CompanyAddress;
+    target: import("./types.js").WorldAddress;
     params: import("./types.js").SubscribeActivityParams;
     result: import("./types.js").ActivityEvent;
   };

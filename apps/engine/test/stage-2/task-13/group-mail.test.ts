@@ -16,14 +16,14 @@ import { advanceMailPosition, available, deliveryRef, nextMailSelection, put, te
 import { mailEvidence } from '../../../src/memory/mail-evidence.js';
 import { resolveFinalChange } from '../../../src/memory/consume-final.js';
 import { mailHandlers } from '../../../src/server.js';
-import { business, ceo, company, editor, fixture, host, owner, repo, shop, studio } from '../task-4/fixture.js';
+import { business, ceo, world, editor, fixture, host, owner, repo, shop, studio } from '../task-4/fixture.js';
 
-const reviewer = { ...company, roleId: 'reviewer' };
-const artist = { ...company, roleId: 'artist' };
-const author = (role: RoleAddress): MessageAuthor => ({ ...company, kind: 'role', subjectId: role.roleId });
+const reviewer = { ...world, roleId: 'reviewer' };
+const artist = { ...world, roleId: 'artist' };
+const author = (role: RoleAddress): MessageAuthor => ({ ...world, kind: 'role', subjectId: role.roleId });
 const viewer = (role: RoleAddress) => ({ author: author(role) });
 const asCaller = (role: RoleAddress): AuthenticatedCaller => ({ ...owner, principal: 'role', subjectId: role.roleId });
-const boss = { author: { ...company, kind: 'owner', subjectId: 'owner' } as const, trustedOwner: true };
+const boss = { author: { ...world, kind: 'owner', subjectId: 'owner' } as const, trustedOwner: true };
 const phase = 'panel';
 const blindAnswer = { conversationId: phase, kind: 'blindReply', replyId: 'answer', body: 'private answer' };
 
@@ -35,7 +35,7 @@ function groupFixture() {
     trustedOwner: caller => caller === owner, now: () => 1234 });
   function command(method: keyof typeof handlers, id: string, params: Record<string, unknown>, caller: AuthenticatedCaller = owner,
     expectedVersion?: number) {
-    return execute(f.writer, { method, commandId: id, protocolMajor: 1, target: company, params,
+    return execute(f.writer, { method, commandId: id, protocolMajor: 1, target: world, params,
       ...(expectedVersion !== undefined && { expectedVersion }) }, caller, handlers[method]);
   }
   const postGroup = (id: string, mentions: RoleAddress[] = []) => command('conversation.send', id,
@@ -52,8 +52,8 @@ function openBlind(f: ReturnType<typeof groupFixture>, members = [editor, review
 }
 
 function sendLegacy(f: ReturnType<typeof groupFixture>, conversationId: string, id: string, caller: AuthenticatedCaller = owner) {
-  const send = interventionMailHandler(mailHandlers(fileURLToPath(new URL('../../../../../presets', import.meta.url)), company)('conversation.send'));
-  return execute(f.writer, { method: 'conversation.send', target: company, protocolMajor: 1, commandId: id,
+  const send = interventionMailHandler(mailHandlers(fileURLToPath(new URL('../../../../../presets', import.meta.url)), world)('conversation.send'));
+  return execute(f.writer, { method: 'conversation.send', target: world, protocolMajor: 1, commandId: id,
     params: { conversationId, workspace: studio, body: id, messageId: id, recipients: [editor] } }, caller, send);
 }
 
@@ -110,7 +110,7 @@ it('freezes each post’s recipients and reads an unmentioned group post once on
   expect(context).toMatchObject({ occurredAtMs: 1234, role: reviewer, scope: 'business', businessId: 'a', workspace: studio });
   const sequence = f.read(editor).messages[0]!.commitSequence;
   const entries = resolveFinalChange(f.db, { domain: 'conversations.message', sourceId: 'while-member', commitSequence: sequence },
-    { mail: mailEvidence(f.db, company.companyId), round: () => { throw Error('Unexpected round'); },
+    { mail: mailEvidence(f.db, world.worldId), round: () => { throw Error('Unexpected round'); },
       approval: () => { throw Error('Unexpected approval'); }, owner: () => boss.author, event: () => [] });
   expect(entries[0]?.record).toMatchObject({ role: reviewer, occurredAtMs: 1234, sourceId: 'while-member', body: 'while-member' });
 });
@@ -118,12 +118,12 @@ it('freezes each post’s recipients and reads an unmentioned group post once on
 it('keeps the role cursor at 4 while delivery 5 is pending and skips consumed delivery 6', () => {
   const f = groupFixture();
   f.write(tx => put(tx, { domain: 'proof', id: 'start' }, {}));
-  expect(f.db.prepare('SELECT commit_sequence FROM company_state').get()?.commit_sequence).toBe(3);
-  // Seed the three delivery facts in three successive company transactions.
+  expect(f.db.prepare('SELECT commit_sequence FROM world_state').get()?.commit_sequence).toBe(3);
+  // Seed the three delivery facts in three successive world transactions.
   for (const id of ['4', '5', '6']) {
     f.write(tx => {
       const prior = tx.readRow(membershipRef('owner/editor'));
-      const sent = sendMessage({ method: 'conversation.send', protocolMajor: 1, target: company, commandId: id,
+      const sent = sendMessage({ method: 'conversation.send', protocolMajor: 1, target: world, commandId: id,
         params: { conversationId: 'owner/editor', body: id, messageId: id, recipients: [editor], workspace: studio } },
       { sender: boss.author, workspace: studio, commitSequence: tx.commitSequence, hasRole: () => true,
         ...(prior && { membership: { version: prior.version, value: prior.value as ConversationMembership } }) });
@@ -248,7 +248,7 @@ it('keeps the collector’s read, delivery status and original access after reve
   expect(f.command('conversation.send', 'publish', reveal, asCaller(reviewer)).status).toBe('applied');
 
   const shown = f.read(ceo).messages[0]!;
-  const record = originalRecord({ ...mailEvidence(f.db, company.companyId)(shown.messageId, shown.commitSequence),
+  const record = originalRecord({ ...mailEvidence(f.db, world.worldId)(shown.messageId, shown.commitSequence),
     holder: host, sourceId: shown.messageId, author: shown.sender, conversationId: phase, kind: 'message',
     body: shown.body, commandId: shown.commandId });
   f.write(tx => put(tx, { domain: 'memory.original', id: record.recordId }, record));
@@ -283,7 +283,7 @@ it('keeps the cause’s record ID in the reply reference and leaves the new mess
   expect(message).not.toHaveProperty('recordId');
   const replyTo = { holder: host, sourceId: origin.sourceId, recordId: origin.recordId };
   expect(f.row('execution.mailContext', 'response')?.value.replyTo).toEqual(replyTo);
-  expect(mailEvidence(f.db, company.companyId)('response', message.commitSequence).replyTo).toEqual(replyTo);
+  expect(mailEvidence(f.db, world.worldId)('response', message.commitSequence).replyTo).toEqual(replyTo);
 });
 
 it('shows the origin copy of an open assignment without inventing a next-round delivery', () => {
@@ -356,7 +356,7 @@ it('uses the original terminal source time and retains the recorded reply target
   const replyTo = { holder: host, sourceId: 'start', recordId };
   f.write(tx => put(tx, { domain: 'execution.mailContext', id }, { ...business('a'), occurredAtMs: 7890, role: editor, replyTo }));
   const sequence = Number(f.row('conversations.message', id)!.value.commitSequence);
-  expect(mailEvidence(f.db, company.companyId)(id, sequence)).toMatchObject({ occurredAtMs: 4567, role: editor, round: first.round,
+  expect(mailEvidence(f.db, world.worldId)(id, sequence)).toMatchObject({ occurredAtMs: 4567, role: editor, round: first.round,
     settingsVersion: first.frame.permit.binding.settingsVersion, replyTo });
 });
 

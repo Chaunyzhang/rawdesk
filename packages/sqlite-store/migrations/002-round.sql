@@ -1,4 +1,4 @@
--- Run after 001-company.sql, in the writer's migration transaction.
+-- Run after 001-world.sql, in the writer's migration transaction.
 -- The writer addresses these rows by their embedded identifier. JSON field
 -- validation belongs to contracts; the indexes and triggers below bind related rows.
 ALTER TABLE current_rows ADD COLUMN round_row_valid INTEGER GENERATED ALWAYS AS (
@@ -28,7 +28,7 @@ CREATE UNIQUE INDEX round_reservation_permit ON current_rows(json_extract(value_
 CREATE UNIQUE INDEX round_reservation_consumption ON current_rows(json_extract(value_json, '$.permit.consumptionId'))
   WHERE domain = 'budget.reservation';
 
--- Money uses one company accounting currency. Windows on the same account are distinct.
+-- Money uses one world accounting currency. Windows on the same account are distinct.
 CREATE UNIQUE INDEX round_ledger_scope ON current_rows(
   json_extract(value_json, '$.scope.kind'), json_extract(value_json, '$.scope.scopeId'),
   coalesce(json_extract(value_json, '$.scope.windowId'), '')

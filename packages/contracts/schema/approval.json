@@ -11,7 +11,7 @@
           "description": "Report before a tool call by omitting actionId and providing operation, target and report. The report also updates a matching pending card in your current round. With an actionId you can request a decision on the original live action. Put your own account of the work, reasons, tests and risks in report. For git.push the objectId is JSON.stringify([repository, targetBranches]) where repository is the lowercase owner/repo for GitHub (the exact absolute path for a local remote) and targetBranches is the sorted list of destination branches, including a one-element list for a single branch. A reportId means registered for a future intercept; approvalId identifies a card. Supply optional reply choices in options. A choice or free-text reply sends a correction to your role and does not approve the action.",
           "properties": {
             "method": {"const": "approvals.request"},
-            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "target": {"$ref": "base.json#/definitions/WorldAddress"},
             "params": {"$ref": "#/definitions/ApprovalRequestInput"}
           },
           "x-kind": "command",
@@ -23,7 +23,7 @@
           "description": "Read a visible decision by its original action, approval or shared inbox item.",
           "properties": {
             "method": {"const": "approvals.read"},
-            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "target": {"$ref": "base.json#/definitions/WorldAddress"},
             "params": {"$ref": "#/definitions/ReadApprovalParams"}
           },
           "x-kind": "query",
@@ -35,7 +35,7 @@
           "description": "Read the irreversible rule list for the trusted owner control.",
           "properties": {
             "method": {"const": "approvals.readRules"},
-            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "target": {"$ref": "base.json#/definitions/WorldAddress"},
             "params": {"$ref": "#/definitions/RuleListParams"}
           },
           "x-kind": "query",
@@ -47,7 +47,7 @@
           "description": "Replace the observed irreversible rule list with a fresh owner proof.",
           "properties": {
             "method": {"const": "approvals.setRules"},
-            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "target": {"$ref": "base.json#/definitions/WorldAddress"},
             "params": {"$ref": "#/definitions/SetRulesParams"}
           },
           "x-kind": "command",
@@ -60,7 +60,7 @@
           "description": "Approve this action and its frozen target with a fresh owner proof.",
           "properties": {
             "method": {"const": "approvals.approve"},
-            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "target": {"$ref": "base.json#/definitions/WorldAddress"},
             "params": {"$ref": "#/definitions/ApproveParams"}
           },
           "x-kind": "command",
@@ -73,7 +73,7 @@
           "description": "Reject this action with a reason and a fresh owner proof.",
           "properties": {
             "method": {"const": "approvals.reject"},
-            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "target": {"$ref": "base.json#/definitions/WorldAddress"},
             "params": {"$ref": "#/definitions/RejectParams"}
           },
           "x-kind": "command",
@@ -143,7 +143,7 @@
       "additionalProperties": false,
       "properties": {
         "scope": {"$ref": "base.json#/definitions/ScopeKind"},
-        "companyId": {"type": "string", "minLength": 1},
+        "worldId": {"type": "string", "minLength": 1},
         "actionId": {"type": "string", "minLength": 1},
         "originalAction": {"$ref": "round.json#/definitions/OriginalSource"},
         "mailbox": {
@@ -236,7 +236,7 @@
     },
     "RuleListParams": {"type": "object", "additionalProperties": false, "properties": {}},
     "SetRulesParams": {
-      "description": "The owner challenge names approvals.rules:<companyId> and the rule-list version read by the control. An unconfigured list has version zero.",
+      "description": "The owner challenge names approvals.rules:<worldId> and the rule-list version read by the control. An unconfigured list has version zero.",
       "type": "object",
       "additionalProperties": false,
       "properties": {

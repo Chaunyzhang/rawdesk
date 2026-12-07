@@ -3,13 +3,13 @@ import type { Message } from '@rawdesk/contracts/base';
 import { markMailPending } from '../../src/mail.js';
 
 it('marks the receiving role through the mail commit with the same workspace reference', () => {
-  const company = { deviceId: 'installed-mac', instanceId: 'dev', companyId: 'company' };
-  const recipient = { ...company, roleId: 'ceo' };
+  const world = { deviceId: 'installed-mac', instanceId: 'dev', worldId: 'world' };
+  const recipient = { ...world, roleId: 'ceo' };
   const message: Message = {
     messageId: 'letter', conversationId: 'chat', commandId: 'post', body: '第一封信',
-    sender: { ...company, kind: 'owner', subjectId: 'boss' }, recipients: [recipient],
+    sender: { ...world, kind: 'owner', subjectId: 'boss' }, recipients: [recipient],
     memberVersion: 1, commitSequence: 2,
-    workspace: { ownerDeviceId: company.deviceId, rootId: 'selected-root', relativePath: '.' },
+    workspace: { ownerDeviceId: world.deviceId, rootId: 'selected-root', relativePath: '.' },
   };
   const [marker] = markMailPending(message, recipient, 0).rows;
   expect(marker).toEqual({

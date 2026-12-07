@@ -1,5 +1,5 @@
 import type {
-  ActivityEvent, CommandEnvelope, CompanyAddress, InstanceAddress, MethodOfKind,
+  ActivityEvent, CommandEnvelope, WorldAddress, InstanceAddress, MethodOfKind,
   OperationTypes, Receipt, WireCommandEnvelope,
 } from '@rawdesk/contracts/base';
 
@@ -12,7 +12,7 @@ export interface AuthenticatedCaller {
 }
 
 export interface CommandKey extends Pick<AuthenticatedCaller, 'principal' | 'subjectId' | 'sourceGeneration'> {
-  companyId: string;
+  worldId: string;
   sourceDeviceId: string;
   commandId: string;
 }
@@ -52,7 +52,7 @@ export interface DomainChanges {
 export interface TransactionReader {
   roleRelationNodes?(roleId: string): string[];
   relationRoles?(relationId: string): string[];
-  readonly company: CompanyAddress;
+  readonly world: WorldAddress;
   readonly commitSequence: number;
   readRow(ref: RowRef): VersionedRow | undefined;
   findReceipt(key: CommandKey): StoredReceipt | undefined;
@@ -70,7 +70,7 @@ export type CheckWriteAuthority = (
   caller: AuthenticatedCaller,
 ) => void;
 
-// Runs synchronously in the company's writer thread. The caller receives the reply after COMMIT.
+// Runs synchronously in the world's writer thread. The caller receives the reply after COMMIT.
 export interface TransactionPort {
   commit<Result extends Record<string, unknown>>(
     command: WireCommandEnvelope,

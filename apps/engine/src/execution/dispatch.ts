@@ -37,7 +37,7 @@ export function injectForOpen(tx: WriteTransaction, connection: AuthenticatedExe
   const attempt = tx.readRow(attemptRef(id))?.value as RoundAttempt<'wire'> | undefined;
   const intent = tx.readRow(intentRef(id))?.value as MailIntent | undefined;
   if (!intent) throw new Error('Missing credential binding');
-  if (!attempt || attempt.binding.scope === 'company' || !attempt.binding.businessId) return [];
+  if (!attempt || attempt.binding.scope === 'world' || !attempt.binding.businessId) return [];
   const result = injectCredentials(tx, attempt, connection, new Map(intent.credentials), resolve);
   if (result.changes.rows.length) tx.apply(result.changes);
   return result.outcomes;
@@ -56,8 +56,8 @@ export function takeOpen(tx: WriteTransaction, attemptId: string, link: Authenti
   if (!intent || !attempt) throw new Error('Missing committed round');
   if (attempt.inputState !== 'intentRecorded' || attempt.state !== 'starting') return;
   const { binding } = attempt;
-  if (!isDeepStrictEqual(binding.execution, link.peer) || link.local.deviceId !== tx.company.deviceId ||
-      link.local.instanceId !== tx.company.instanceId ||
+  if (!isDeepStrictEqual(binding.execution, link.peer) || link.local.deviceId !== tx.world.deviceId ||
+      link.local.instanceId !== tx.world.instanceId ||
       !isDeepStrictEqual(request.header.sender, link.local) || !isDeepStrictEqual(request.header.receiver, link.peer) ||
       request.header.engineLaunchId !== link.engineLaunchId || request.header.connectionGeneration !== link.connectionGeneration ||
       !isDeepStrictEqual(request.tree, intent.tree)) {
@@ -75,13 +75,13 @@ export function takeOpen(tx: WriteTransaction, attemptId: string, link: Authenti
   let open: HarnessOpen;
   if (intent.occurrence) {
     const { occurrenceId, scope, prompt, reason, payload, kind } = intent.occurrence;
-    const input: OccurrenceInput = { kind: 'occurrence', occurrenceId, scope: readExecutionScope(intent.round.role.companyId, scope),
+    const input: OccurrenceInput = { kind: 'occurrence', occurrenceId, scope: readExecutionScope(intent.round.role.worldId, scope),
       ...(prompt ? { prompt, ...(reason && { reason }) } : {
         reason: kind === 'source' ? reason + '\n' + JSON.stringify(payload) : reason!,
       }) };
     const parameters = { ...common, inputs: [input, ...inputs] as [OccurrenceInput, ...typeof inputs] };
     const delivery = commandForPeer({ kind: 'driver.openRoundV2', ...parameters,
-      parameterDigest: openRoundDigest(parameters) }, sameInstance(intent.execution, tx.company) ? commandVersions : { 'driver.openRoundV2': commandVersions?.['execution.openRound'] ?? 0 });
+      parameterDigest: openRoundDigest(parameters) }, sameInstance(intent.execution, tx.world) ? commandVersions : { 'driver.openRoundV2': commandVersions?.['execution.openRound'] ?? 0 });
     if (delivery.state === 'pending') return;
     const ref = occurrenceRef(occurrenceId);
     const occurrence = tx.readRow(ref)?.value;
@@ -212,7 +212,7 @@ export function markUnconfirmed(tx: WriteTransaction, send: UnconfirmedSend & { 
   const permit = tx.readRow({ domain: 'budget.reservation', id: intent.intentId })!.value.permit as RoundPermit<'wire'>;
   const itemId = invalidReportItemId(attemptId);
   const remote = !!tx.readRow(launchRef(attemptId)) ||
-    (!sameInstance(attempt.binding.execution, tx.company) && attempt.inputState === 'possiblySent');
+    (!sameInstance(attempt.binding.execution, tx.world) && attempt.inputState === 'possiblySent');
   const reservation = remote ? undefined : reconcileReservation(tx, permit.consumptionId, itemId);
   if (reservation) tx.apply(reservation.changes);
   const unsent = reservation?.state === 'released';
@@ -236,7 +236,7 @@ export function markUnconfirmed(tx: WriteTransaction, send: UnconfirmedSend & { 
   if (previous) {
     put(tx, noticeRef, { ...previous.value, body });
     put(tx, detailsRef(itemId), details);
-  } else tx.apply(record(tx, { itemId, sourceId: attemptId, kind: 'execution.invalidReport', ...readExecutionScope(intent.round.role.companyId, attempt.binding),
+  } else tx.apply(record(tx, { itemId, sourceId: attemptId, kind: 'execution.invalidReport', ...readExecutionScope(intent.round.role.worldId, attempt.binding),
     sourceRole: intent.round.role, conversationId: intent.conversationId, body, details,
     status: 'open', visibility: 'owner' }));
 }

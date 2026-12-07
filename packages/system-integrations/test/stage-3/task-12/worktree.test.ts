@@ -23,7 +23,7 @@ it('checks gitfile and common-dir before Git and preserves create/release for a 
     writeFileSync(join(data, 'workspace-roots.json'), JSON.stringify([{ ...reference, localPath: root }]));
     const adapter = createWorktreeHolder(data, holder, { git: 'git', gh: 'gh' }, resolveWorkspace, env, [vault]);
     const request: Parameters<typeof adapter.create>[0] = { protocolMajor: 1, commandId: 'create', method: 'workspaces.createWorktree',
-      target: { ...holder, companyId: 'co', roleId: 'worker' },
+      target: { ...holder, worldId: 'co', roleId: 'worker' },
       params: { repository: { ...reference, relativePath: 'repo' }, checkout: { ...reference, relativePath: 'work' }, baseRevision: 'HEAD' } };
     writeFileSync(join(repo, '.git'), 'gitdir: ' + vault + '\n');
     await expect(adapter.create(request)).rejects.toMatchObject({ code: 'ACCESS_DENIED' });

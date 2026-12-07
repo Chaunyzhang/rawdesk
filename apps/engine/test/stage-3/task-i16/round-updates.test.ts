@@ -2,17 +2,17 @@ import { expect, it, vi } from 'vitest';
 import { readRoundActivity } from '../../../src/execution/round-activity.js';
 import type { ConversationSnapshot, ConversationUpdate } from '@rawdesk/contracts/base';
 import type { ActivityDetail } from '@rawdesk/contracts/round';
-import { watermark } from '@rawdesk/sqlite-store/company-db';
+import { watermark } from '@rawdesk/sqlite-store/world-db';
 import { put } from '../../../src/execution/wake.js';
-import { conversationViewer, readCompanyView } from '../../../src/runtime/company-views.js';
+import { conversationViewer, readWorldView } from '../../../src/runtime/world-views.js';
 import { changedRounds, RoundUpdates, type DraftInput } from '../../../src/runtime/round-updates.js';
-import { ceo, company, editor, owner } from '../../stage-2/task-4/fixture.js';
+import { ceo, world, editor, owner } from '../../stage-2/task-4/fixture.js';
 import { header, link, running } from '../../stage-2/task-11/fixture.js';
 
 it('coalesces bursts, lets reads see the latest text and discards a replay after the complete speech', () => {
   const f = running();
   f.write(tx => put(tx, { domain: 'execution.hostCommands', id: f.frame.tree.launchId }, { link, tree: f.frame.tree }));
-  const viewer = conversationViewer(company, owner, true);
+  const viewer = conversationViewer(world, owner, true);
   const notify = vi.fn();
   const updates = new RoundUpdates(notify);
   vi.useFakeTimers();
@@ -49,7 +49,7 @@ it('coalesces bursts, lets reads see the latest text and discards a replay after
 
 it('finds round-only tool, thought and file changes after the role cursor without a new letter', () => {
   const f = running();
-  const viewer = conversationViewer(company, owner, true);
+  const viewer = conversationViewer(world, owner, true);
   const details: ActivityDetail[] = [{ kind: 'toolCall', toolCallId: 'read-file', toolName: 'Read' },
     { kind: 'vendorEvent' }, { kind: 'fileChange', files: ['notes.txt'] }];
   for (const [index, activity] of details.entries()) {
@@ -72,7 +72,7 @@ it('reads all committed round changes on reconnect even if the new reader missed
     f.openV2();
     f.report({ kind: 'driver.terminal', header: header('old-writer'), sourceRef: 'terminal-old', target: f.target,
       state: 'completed', finalText: 'visible' });
-    const read = (cursor: number) => f.write(tx => readCompanyView(f.db, tx, { caller: owner, trustedOwner: true,
+    const read = (cursor: number) => f.write(tx => readWorldView(f.db, tx, { caller: owner, trustedOwner: true,
       after: cursor, request: { protocolMajor: 1, commandId: 'page', method: 'conversation.subscribe', target: editor,
         params: { includeRoundActivity: true, afterSequence: cursor } } }, live)) as ConversationSnapshot<'wire'> & Partial<ConversationUpdate<'wire'>>;
     const page = read(after);
@@ -89,7 +89,7 @@ it('keeps the published segment until replacement and sends text after a pause o
   const f = running();
   f.write(tx => put(tx, { domain: 'execution.hostCommands', id: f.frame.tree.launchId }, { link, tree: f.frame.tree }));
   const updates = new RoundUpdates(() => {});
-  const viewer = conversationViewer(company, owner, true);
+  const viewer = conversationViewer(world, owner, true);
   vi.useFakeTimers();
   const delta = (segmentId: string, sequence: number, text: string) => f.write(tx => updates.receive({ ...tx, commitSequence: watermark(f.db) }, {
     tree: f.frame.tree, attemptId: f.round.attemptId, link, report: { kind: 'driver.speechDraft', target: f.target,
@@ -130,14 +130,14 @@ it('filters paired blind tool progress exactly as the activity read does', () =>
   const after = watermark(f.db);
   f.report({ kind: 'driver.toolProgress', header: header('progress'), target: f.target,
     reading: { toolCallId: 'private', sourceSequence: 2, body: 'working' } });
-  expect(changedRounds(f.db, editor, after, watermark(f.db), conversationViewer(company, owner, false))).toEqual([]);
-  expect(changedRounds(f.db, editor, after, watermark(f.db), conversationViewer(company, owner, true))).toHaveLength(1);
+  expect(changedRounds(f.db, editor, after, watermark(f.db), conversationViewer(world, owner, false))).toEqual([]);
+  expect(changedRounds(f.db, editor, after, watermark(f.db), conversationViewer(world, owner, true))).toHaveLength(1);
 });
 
 it('identifies a role-authored message as a distinct speech source', () => {
   const f = running();
   f.write(tx => put(tx, { domain: 'execution.mailSource', id: 'own-message' }, { kind: 'message', round: f.round,
-    holder: company, sourceId: 'own-message', author: { ...company, kind: 'role', subjectId: editor.roleId }, body: 'my message' }));
+    holder: world, sourceId: 'own-message', author: { ...world, kind: 'role', subjectId: editor.roleId }, body: 'my message' }));
   const page = readRoundActivity(f.db, { method: 'conversation.readRounds', commandId: 'history', protocolMajor: 1,
     target: editor, params: { attemptId: f.round.attemptId } }, owner);
   expect(page.rounds[0]!.items).toContainEqual(expect.objectContaining({ body: 'my message', activity: { kind: 'speech', speechSource: 'message' } }));

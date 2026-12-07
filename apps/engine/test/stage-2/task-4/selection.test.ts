@@ -8,7 +8,7 @@ import type { AssignmentView, SessionToken, Worktree } from '@rawdesk/contracts/
 import { queuedDelivery, recordDelivery } from '@rawdesk/conversations/delivery';
 import { takeInterventionMail } from '../../../src/execution/intervene.js';
 import { dispatchWorkspace, nextMailSelection, put, roleWorkspace } from '../../../src/execution/wake.js';
-import { business, ceo, company, editor, fixture, global, host, office, owner, repo, shop, studio } from './fixture.js';
+import { business, ceo, world, editor, fixture, global, host, office, owner, repo, shop, studio } from './fixture.js';
 
 const scope = business('a');
 const checkout = { ...repo, relativePath: 'worktrees/w1' };
@@ -79,7 +79,7 @@ it('delivers work to the origin in its own root and returns rework to the claima
   } finally { f.db.close(); }
 });
 
-it('selects the company office and active worktrees in the pending business and leaves the queue untouched', () => {
+it('selects the world office and active worktrees in the pending business and leaves the queue untouched', () => {
   const f = fixture();
   const linkedCheckout = { ...repo, rootId: 'linked-checkout' };
   try {
@@ -90,7 +90,7 @@ it('selects the company office and active worktrees in the pending business and 
         checkout: { workspace, volumeId: 'vol', fileId: 'tree-' + id } } satisfies Worktree));
     tree('a', repo, linkedCheckout);
     tree('b', shop, { ...shop, relativePath: 'worktrees/b' });
-    f.post(global, 'company', undefined, ceo);
+    f.post(global, 'world', undefined, ceo);
     f.post(scope, 'business', undefined, editor);
     f.write(tx => {
       const marker = { domain: 'wakeups.mail', id: editor.roleId };
@@ -128,11 +128,11 @@ it('distinguishes delivery from rework when the same seat dispatched and claimed
   } finally { f.db.close(); }
 });
 
-it('uses the versioned office, accepts a company-only caller and honors a cleared office', () => {
+it('uses the versioned office, accepts a world-only caller and honors a cleared office', () => {
   const f = fixture();
   const currentOffice = { ...office, rootId: 'new-office' };
   try {
-    const changeOffice = (enabled: boolean) => f.write(tx => put(tx, { domain: 'organization.company', id: company.companyId },
+    const changeOffice = (enabled: boolean) => f.write(tx => put(tx, { domain: 'organization.world', id: world.worldId },
       { roleIds: [ceo.roleId, editor.roleId], office, organization: { archived: false, values: { executionScope: global,
         relations: [], ...(enabled && { office: currentOffice }) } } }));
     changeOffice(true);
@@ -142,7 +142,7 @@ it('uses the versioned office, accepts a company-only caller and honors a cleare
       const token: SessionToken<'wire'> = { ...global, role: ceo, tokenDigest: 'a'.repeat(64), revoked: false,
         sessionId: 'session', occupancyGeneration: 1, execution: host, tree: { treeId: 't', launchId: 'l', treeGeneration: 1 } };
       const list = organizationRevisionReaders['revisions.list'](tx, { protocolMajor: 1, commandId: 'revisions', method: 'revisions.list',
-        target: company, params: { subject: { kind: 'company', id: company.companyId } } }, sessionCaller(token), tx.commitSequence, 1);
+        target: world, params: { subject: { kind: 'world', id: world.worldId } } }, sessionCaller(token), tx.commitSequence, 1);
       expect(list.revisions).toEqual([]);
     });
     changeOffice(false);

@@ -4,23 +4,23 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { duplexPair } from 'node:stream';
 import { expect, it } from 'vitest';
-import type { CompanyAddress } from '@rawdesk/contracts/base';
-import { checkPeerIdentity, peerParamsDigest, sameCompany, type PeerIdentity, type PeerMailEnvelope } from '@rawdesk/contracts/devices';
+import type { WorldAddress } from '@rawdesk/contracts/base';
+import { checkPeerIdentity, peerParamsDigest, sameWorld, type PeerIdentity, type PeerMailEnvelope } from '@rawdesk/contracts/devices';
 import { checkRemoteOpenRound, type RemoteOpenRound } from '@rawdesk/contracts/devices/execution';
 import { createLanNode, type LanPorts } from '@rawdesk/device-transport/lan';
 import { localFailure } from '@rawdesk/device-transport/local';
 import { spkiFingerprint } from '@rawdesk/device-transport/pair-channel';
 import { failure } from '../../../src/execution/broker.js';
-import { companyPeerMail } from '../../../src/execution/peer-receive.js';
-import { A, B, editor, proofCompany } from '../task-9/fixture.js';
+import { worldPeerMail } from '../../../src/execution/peer-receive.js';
+import { A, B, editor, proofWorld } from '../task-9/fixture.js';
 import { consumeOpenPermit } from '../../../src/execution/dispatch.js';
 import { fixture, opened, route } from '../task-21/fixture.js';
 
-function device({ companyId, ...address }: CompanyAddress) {
+function device({ worldId, ...address }: WorldAddress) {
   const { privateKey: key, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
   const spki = publicKey.export({ type: 'spki', format: 'der' });
   const fingerprint = spkiFingerprint(spki);
-  const peer: PeerIdentity = { mode: 'company', companyId, address, fingerprint };
+  const peer: PeerIdentity = { mode: 'world', worldId, address, fingerprint };
   return { peer, identity: { key, publicKey: spki, fingerprint } };
 }
 
@@ -28,15 +28,15 @@ function authorized(peer: PeerIdentity, operations: LanPorts['operations'], deli
   let connectionGeneration = 1;
   return {
     operations, deliver, read: () => ({ peer, version: 1, paired: true, connectionGeneration }),
-    reconnect(subject, company) {
-      const error = checkPeerIdentity(peer, subject.peer, company);
+    reconnect(subject, world) {
+      const error = checkPeerIdentity(peer, subject.peer, world);
       if (error) throw localFailure(error);
       if (subject.connectionGeneration <= connectionGeneration) throw localFailure('WRITE_CONFLICT');
       connectionGeneration = subject.connectionGeneration;
       return { connectionGeneration, trustVersion: 1 };
     },
-    require(subject, company, binding) {
-      const error = checkPeerIdentity(peer, subject.peer, company);
+    require(subject, world, binding) {
+      const error = checkPeerIdentity(peer, subject.peer, world);
       if (error) throw localFailure(error);
       if (binding.connectionGeneration !== connectionGeneration || subject.connectionGeneration !== connectionGeneration ||
         binding.trustVersion !== 1) throw localFailure('WRITE_CONFLICT');
@@ -48,13 +48,13 @@ function authorized(peer: PeerIdentity, operations: LanPorts['operations'], deli
 it('uses the negotiated mail intersection and rejects a receipt from an older connection generation', async () => {
   const root = mkdtempSync(join(tmpdir(), 'rd-s3-22-mixed-'));
   const left = device(A), right = device(B);
-  const target = proofCompany(root, B);
-  const mailbox = companyPeerMail(target.db, B, target.writer, target.commit);
+  const target = proofWorld(root, B);
+  const mailbox = worldPeerMail(target.db, B, target.writer, target.commit);
   const mailOnly = { 'devices.receiveMail': { kind: 'command', version: 1 } } as const;
   const older = createLanNode(right.peer, right.identity, authorized(left.peer, mailOnly, async function* (_kind, request, hello) {
-    if (hello.source.mode !== 'company' || hello.target.mode !== 'company' ||
-      !sameCompany(request.target as CompanyAddress, B)) throw localFailure('ACCESS_DENIED');
-    const link = { source: { ...hello.source.address, companyId: hello.source.companyId! },
+    if (hello.source.mode !== 'world' || hello.target.mode !== 'world' ||
+      !sameWorld(request.target as WorldAddress, B)) throw localFailure('ACCESS_DENIED');
+    const link = { source: { ...hello.source.address, worldId: hello.source.worldId! },
       target: B, connectionGeneration: hello.connectionGeneration, sourceGeneration: hello.sourceGeneration };
     try { yield await mailbox.receive(link, request.params.payload as PeerMailEnvelope<'wire'>); }
     catch (error) { throw failure(error, request.commandId); }
@@ -71,7 +71,7 @@ it('uses the negotiated mail intersection and rejects a receipt from an older co
   try {
     const commandId = 'same-mail';
     const content = { kind: 'message' as const, attachments: [], message: {
-      scope: 'company' as const, companyId: A.companyId, conversationId: 'office', messageId: 'marked-message',
+      scope: 'world' as const, worldId: A.worldId, conversationId: 'office', messageId: 'marked-message',
       commandId, commitSequence: 11, memberVersion: 1, recipients: [editor(B)], body: 'compatibility-marker',
       sender: { ...A, kind: 'role' as const, subjectId: editor(A).roleId },
     } };

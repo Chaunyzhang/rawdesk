@@ -31,9 +31,9 @@ const header: FrameHeader = {
   engineLaunchId: 'writer-303', connectionGeneration: 11, requestId: 'identify-11',
 };
 const tree = { treeId: 'proxy-31', launchId: 'tree-launch-70', treeGeneration: 7 };
-const company = { ...engine, companyId: 'company-23' };
+const world = { ...engine, worldId: 'world-23' };
 const round = {
-  role: { ...company, roleId: 'role-47' }, occupancyGeneration: 3,
+  role: { ...world, roleId: 'role-47' }, occupancyGeneration: 3,
   sessionId: 'raw-session-89', roundId: 'round-73', attemptId: 'attempt-59',
 };
 const target = { round, vendorSessionId: 'vendor-session-83', vendorRoundId: 'vendor-round-71', vendorConnectionGeneration: 19 };
@@ -63,7 +63,7 @@ it('exchanges addressed tree and driver frames with a Rust peer and preserves or
 
   const open: Driver.OpenRound = {
     kind: 'driver.openRound', header: { ...header, requestId: 'open-43' }, tree, workspace,
-    inputs: [{ messageId: 'msg-41', conversationId: 'conversation-41', sender: { ...company, kind: 'owner', subjectId: 'owner' },
+    inputs: [{ messageId: 'msg-41', conversationId: 'conversation-41', sender: { ...world, kind: 'owner', subjectId: 'owner' },
       recipients: [round.role], workspace, body: '本轮读取这份材料。' }],
     permit: {
       permitId: 'permit-149', intentId: 'intent-131', reservationId: 'reservation-107', consumptionId: 'consume-137',
@@ -132,7 +132,7 @@ it('exchanges addressed tree and driver frames with a Rust peer and preserves or
 
 it('exposes target versions to trusted controls, with usage evidence only when available', () => {
   const balance: LedgerBalance = { scope: { kind: 'business', scopeId: 'b', currency: 'USD' }, limitVersion: 2, used: 0, reserved: 0, correction: 0 };
-  const budget = { business: balance, company: { ...balance, scope: { kind: 'company', scopeId: company.companyId, currency: 'USD' } }, accountWindows: [], commitSequence: 31 };
+  const budget = { business: balance, world: { ...balance, scope: { kind: 'world', scopeId: world.worldId, currency: 'USD' } }, accountWindows: [], commitSequence: 31 };
   const readBudget = roundValidator(roundOps['budget.read'].result);
   expect(readBudget(budget)).toBe(true);
   const { limitVersion, ...noVersion } = balance;
@@ -141,20 +141,20 @@ it('exposes target versions to trusted controls, with usage evidence only when a
   expect(roundValidator('#/definitions/LedgerScope')({ kind: 'accountWindow', scopeId: 'acct', windowId: 'w', currency: 'USD' })).toBe(false);
 
   const grant = { businessId: 'b', execution, credentialRef: 'ref', granted: false };
-  const position = { snapshotId: 'grants-1', target: company, filter: { businessId: 'b' }, watermark: 31, connectionGeneration: 11, complete: true };
+  const position = { snapshotId: 'grants-1', target: world, filter: { businessId: 'b' }, watermark: 31, connectionGeneration: 11, complete: true };
   const readGrants = ownerValidator(ownerOps['privacy.listGrants'].result);
   const grantRow = { grant, version: 4 };
   expect(readGrants({ grants: [grantRow], position })).toBe(true);
   expect(readGrants({ grants: [{ grant }], position })).toBe(false);
-  expect(ownerValidator()({ protocolMajor: 1, commandId: 'read', method: 'privacy.listGrants', target: company, params: { businessId: 'b' } })).toBe(true);
+  expect(ownerValidator()({ protocolMajor: 1, commandId: 'read', method: 'privacy.listGrants', target: world, params: { businessId: 'b' } })).toBe(true);
   for (const [method, targetId, version, change] of [
     ['budget.setLimit', 'budget.limit:business:b', limitVersion, { limit: { scope: balance.scope, limit: 100 } }],
     ['privacy.setGrant', 'privacy.grant:b:executor-39:dev-copper:ref', grantRow.version, { grant }],
   ] as const) {
     const request = { operation: method, operationDigest: 'a'.repeat(64), targetId, targetVersion: version };
-    const challenge = { challengeId: 'nonce', controlId: 'control', company, request, expiresAtMs: 2000 };
+    const challenge = { challengeId: 'nonce', controlId: 'control', world, request, expiresAtMs: 2000 };
     const withoutExpectedVersion = {
-      protocolMajor: 1, commandId: 'change-41', method, target: company, params: { ...change, proof: { challenge, signature: 'sample' } },
+      protocolMajor: 1, commandId: 'change-41', method, target: world, params: { ...change, proof: { challenge, signature: 'sample' } },
     };
     expect(ownerValidator()({ ...withoutExpectedVersion, expectedVersion: version })).toBe(true);
     expect(ownerValidator()(withoutExpectedVersion)).toBe(false);

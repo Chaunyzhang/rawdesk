@@ -10,16 +10,16 @@ import { trustChallengeRequest, type TrustSubject } from '@rawdesk/contracts/dev
 import { isChallengeControl, ownerChallengeBytes, type DeviceOwnerChallenge,
   type OwnerChallenge } from '@rawdesk/contracts/owner';
 import { getValidator as ownerSchema } from '@rawdesk/contracts/owner/validate';
-import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
-import { companyTransactions } from '@rawdesk/sqlite-store/writer';
+import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
+import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { expect, it, vi } from 'vitest';
 import { openDeviceTrust } from '../../../src/device-trust.js';
 import { installLocalIdentity } from '../../../src/start.js';
 
 const repo = fileURLToPath(new URL('../../../../../', import.meta.url));
 const engine = createRequire(join(repo, 'apps/engine/package.json'));
-const { companyPairings, requireCompanyPeer, reconnectCompanyPeer } = engine('@rawdesk/privacy/device-trust');
-const { companyTrustPort, executeCompanyTrustChange, issueOwnerChallenge } = engine('@rawdesk/command-runtime/owner-authorize');
+const { worldPairings, requireWorldPeer, reconnectWorldPeer } = engine('@rawdesk/privacy/device-trust');
+const { worldTrustPort, executeWorldTrustChange, issueOwnerChallenge } = engine('@rawdesk/command-runtime/owner-authorize');
 const { controls, maxControlIdBytes } = engine('./target/src/runtime/owner-control.js');
 const { runOwnerCli } = engine(join(repo, 'apps/cli/target/src/owner.js'));
 const { ensureOwnerRegistration } = engine(join(repo, 'apps/cli/target/src/owner-service.js'));
@@ -41,41 +41,41 @@ function signed<C extends DeviceOwnerChallenge | OwnerChallenge>(challenge: C, k
 
 function fixture(root: string) {
   const host = setupControl(root, 'host'), executor = setupControl(root, 'executor');
-  const company = { ...host.control.address, companyId: 'studio' };
-  const hostPeer: TrustSubject = { peer: { address: host.control.address, mode: 'company', companyId: company.companyId,
+  const world = { ...host.control.address, worldId: 'studio' };
+  const hostPeer: TrustSubject = { peer: { address: host.control.address, mode: 'world', worldId: world.worldId,
     fingerprint: 'a'.repeat(64) }, connectionGeneration: 7 };
-  const execPeer: TrustSubject = { peer: { address: executor.control.address, mode: 'executor', allowedCompanies: [company],
+  const execPeer: TrustSubject = { peer: { address: executor.control.address, mode: 'executor', allowedWorlds: [world],
     fingerprint: 'b'.repeat(64) }, connectionGeneration: 7 };
   let time = 1000;
   const now = () => time;
-  const path = macOSLayout.companyDatabase(host.endpoint.instanceRoot, company.companyId);
+  const path = macOSLayout.worldDatabase(host.endpoint.instanceRoot, world.worldId);
   mkdirSync(dirname(path), { recursive: true });
-  const db = openCompanyDatabase({ path, company });
-  const writer = companyTransactions(db, company);
+  const db = openWorldDatabase({ path, world });
+  const writer = worldTransactions(db, world);
   const caller = { principal: 'owner' as const, source: host.control.address, sourceGeneration: 1, subjectId: 'boss' };
   const registered = controls({ endpoint: host.endpoint, instance: host.control.address },
     new SharedArrayBuffer(4 + maxControlIdBytes + 65)).forCaller(caller);
-  const pairings = companyPairings(company, now);
+  const pairings = worldPairings(world, now);
   const device = { port: openDeviceTrust(executor.endpoint, now) };
   const captured = device.port.exchange(device.port.issueCode(), hostPeer);
-  const readCompany = { company, readRow(ref: { domain: string; id: string }) {
+  const readWorld = { world, readRow(ref: { domain: string; id: string }) {
     const row = db.prepare('SELECT version, value_json FROM current_rows WHERE domain=? AND id=?').get(ref.domain, ref.id);
     return row && { version: row.version, value: JSON.parse(String(row.value_json)) };
   } };
   // One code exchange; each end records the identity observed on its own end of the link.
-  pairings.observe(readCompany, { ...captured, subject: execPeer });
-  const port = companyTrustPort(writer, caller, registered, pairings, now);
+  pairings.observe(readWorld, { ...captured, subject: execPeer });
+  const port = worldTrustPort(writer, caller, registered, pairings, now);
   const deviceCaller = { principal: 'owner' as const, subjectId: '执行机老板', source: executor.control.address };
   const forDevice = device.port.localControl(deviceCaller)!;
-  const companyCommand = (cmd: WireCommandEnvelope) => {
+  const worldCommand = (cmd: WireCommandEnvelope) => {
     const receipt = cmd.method === 'owner.challenge' ? issueOwnerChallenge(writer, cmd, caller, registered, now)
-      : executeCompanyTrustChange(writer, cmd, caller, registered, pairings, now);
+      : executeWorldTrustChange(writer, cmd, caller, registered, pairings, now);
     if (receipt.status === 'failed') throw { error: receipt.error };
     return receipt;
   };
 
-  return { host, executor, hostPeer, execPeer, company, device, deviceCaller, forDevice, db, writer, caller, registered, port, readCompany,
-    pairings, captured, companyCommand, now, advance: (ms: number) => { time += ms; } };
+  return { host, executor, hostPeer, execPeer, world, device, deviceCaller, forDevice, db, writer, caller, registered, port, readWorld,
+    pairings, captured, worldCommand, now, advance: (ms: number) => { time += ms; } };
 }
 
 async function withRoots(run: (r: ReturnType<typeof fixture>) => Promise<void>) {
@@ -91,13 +91,13 @@ function rows(db: DatabaseSync, domain: string) {
   return db.prepare('SELECT value_json FROM current_rows WHERE domain=?').all(domain).map(row => JSON.parse(String(row.value_json)));
 }
 
-it('pairs both roots through the owner CLI, then revokes on the executor with the company closed', () => withRoots(async r => {
-  const { host, executor, company, hostPeer, execPeer, device, db, forDevice } = r;
+it('pairs both roots through the owner CLI, then revokes on the executor with the world closed', () => withRoots(async r => {
+  const { host, executor, world, hostPeer, execPeer, device, db, forDevice } = r;
   const connected: string[] = [];
   const prompts: { method: string; params: { subject: TrustSubject }; target: object }[] = [];
   const services = {
-    connectLocal: async (endpoint: object) => { expect(endpoint).toEqual(host.endpoint); connected.push('company');
-      return { instance: host.control.address, command: r.companyCommand }; },
+    connectLocal: async (endpoint: object) => { expect(endpoint).toEqual(host.endpoint); connected.push('world');
+      return { instance: host.control.address, command: r.worldCommand }; },
     connectSupervisor: async (endpoint: object) => { expect(endpoint).toEqual(executor.endpoint); connected.push('device');
       return { instance: executor.control.address,
       command: (cmd: Parameters<typeof device.port.command>[1]) => device.port.command(r.deviceCaller, cmd) }; },
@@ -111,48 +111,48 @@ it('pairs both roots through the owner CLI, then revokes on the executor with th
       return signed(challenge, local.keys.privateKey);
     },
   };
-  async function cli(onCompany: boolean, pair: boolean, version: number, generation = 7) {
-    const local = onCompany ? host : executor;
-    const subject = { ...(onCompany ? execPeer : hostPeer), connectionGeneration: generation };
+  async function cli(onWorld: boolean, pair: boolean, version: number, generation = 7) {
+    const local = onWorld ? host : executor;
+    const subject = { ...(onWorld ? execPeer : hostPeer), connectionGeneration: generation };
     vi.stubEnv('RAWDESK_INSTANCE_ROOT', local.endpoint.instanceRoot);
     try {
       return await runOwnerCli(['owner', pair ? 'pair' : 'unpair', '--instance', local.endpoint.instanceId,
-        ...(onCompany ? ['--company', company.companyId] : []),
+        ...(onWorld ? ['--world', world.worldId] : []),
         '--params', JSON.stringify({ subject, ...(pair && { pairingId: r.captured.pairingId }) }), '--expected-version', String(version)],
       (id: string) => expect(id).toBe(local.endpoint.instanceId), services);
     } finally { vi.unstubAllEnvs(); }
   }
   const first = await cli(true, true, 0), second = await cli(false, true, 0);
-  expect(r.pairings.current(company, execPeer.peer.address)).toBeUndefined();
+  expect(r.pairings.current(world, execPeer.peer.address)).toBeUndefined();
   expect([first.result.version, second.result.version]).toEqual([1, 1]);
   expect(prompts.map(p => [p.method, p.target, p.params.subject])).toEqual([
-    ['devices.pair', company, execPeer], ['devices.pair', executor.control.address, hostPeer],
+    ['devices.pair', world, execPeer], ['devices.pair', executor.control.address, hostPeer],
   ]);
   const live = { connectionGeneration: 7, trustVersion: 1 };
-  expect(requireCompanyPeer(r.readCompany, execPeer, company, live)).toBe(1);
-  expect(device.port.requirePeer(hostPeer, company, live)).toBe(1);
+  expect(requireWorldPeer(r.readWorld, execPeer, world, live)).toBe(1);
+  expect(device.port.requirePeer(hostPeer, world, live)).toBe(1);
   const mismatch = expect.objectContaining({ error: expect.objectContaining({ code: 'PEER_IDENTITY_MISMATCH' }) });
-  expect(() => device.port.requirePeer({ ...hostPeer, peer: { ...hostPeer.peer, fingerprint: 'c'.repeat(64) } }, company, live)).toThrow(mismatch);
-  expect(() => requireCompanyPeer(r.readCompany, execPeer, { ...company, companyId: 'other' }, live))
+  expect(() => device.port.requirePeer({ ...hostPeer, peer: { ...hostPeer.peer, fingerprint: 'c'.repeat(64) } }, world, live)).toThrow(mismatch);
+  expect(() => requireWorldPeer(r.readWorld, execPeer, { ...world, worldId: 'other' }, live))
     .toThrow(expect.objectContaining({ code: 'PEER_IDENTITY_MISMATCH' }));
-  expect(() => device.port.requirePeer(hostPeer, company, { ...live, connectionGeneration: 8 })).toThrow();
-  expect(() => requireCompanyPeer(r.readCompany, execPeer, company, { ...live, trustVersion: 0 })).toThrow();
+  expect(() => device.port.requirePeer(hostPeer, world, { ...live, connectionGeneration: 8 })).toThrow();
+  expect(() => requireWorldPeer(r.readWorld, execPeer, world, { ...live, trustVersion: 0 })).toThrow();
   expect(rows(db, 'owner.decision')).toMatchObject([{ decisionId: first.result.decisionId, controlId: host.control.controlId }]);
   expect(rows(db, 'owner.audit')).toMatchObject([{ decisionId: first.result.decisionId, result: 'applied' }]);
   expect(rows(db, 'devices.trust')).toMatchObject([{ decisionId: first.result.decisionId, paired: true, peer: execPeer.peer }]);
   const next = { ...hostPeer, connectionGeneration: 8 };
-  const link = device.port.reconnect(next, company);
-  expect(device.port.requirePeer(next, company, link)).toBe(1);
-  const reconnect = { protocolMajor: 1, commandId: randomUUID(), method: 'reconnect', target: company, params: {} };
+  const link = device.port.reconnect(next, world);
+  expect(device.port.requirePeer(next, world, link)).toBe(1);
+  const reconnect = { protocolMajor: 1, commandId: randomUUID(), method: 'reconnect', target: world, params: {} };
   r.writer.commit(reconnect, r.caller, tx => {
-    tx.apply(reconnectCompanyPeer(tx, { ...execPeer, connectionGeneration: 8 }, company));
+    tx.apply(reconnectWorldPeer(tx, { ...execPeer, connectionGeneration: 8 }, world));
     return { status: 'applied', commandId: reconnect.commandId, commitSequence: tx.commitSequence, result: {} };
   });
   await expect(cli(true, false, 1)).rejects.toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
   await expect(cli(false, false, 1)).rejects.toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
   const revoked = await cli(true, false, 1, 8);
   expect(revoked.result.version).toBe(2);
-  expect(() => requireCompanyPeer(r.readCompany, execPeer, company, live)).toThrow();
+  expect(() => requireWorldPeer(r.readWorld, execPeer, world, live)).toThrow();
   db.close();
   device.port.close();
   const file = join(executor.endpoint.instanceRoot, 'device-trust.jsonl');
@@ -162,16 +162,16 @@ it('pairs both roots through the owner CLI, then revokes on the executor with th
   expect(readFileSync(file)).toEqual(committed);
   expect(device.port.read(host.control.address)).toMatchObject({ paired: true, version: 1, subject: { connectionGeneration: 8 } });
   const offline = await cli(false, false, 1, 8);
-  expect(connected).toEqual(['company', 'device', 'company', 'device', 'company', 'device']);
+  expect(connected).toEqual(['world', 'device', 'world', 'device', 'world', 'device']);
   expect(offline.result.version).toBe(2);
   device.port.close();
   device.port = openDeviceTrust(executor.endpoint, r.now);
   expect(device.port.read(host.control.address)).toMatchObject({ version: 2, paired: false, decisionId: offline.result.decisionId });
   for (const generation of [7, 8]) {
-    expect(() => device.port.requirePeer({ ...hostPeer, connectionGeneration: generation }, company, { ...live, connectionGeneration: generation }))
+    expect(() => device.port.requirePeer({ ...hostPeer, connectionGeneration: generation }, world, { ...live, connectionGeneration: generation }))
       .toThrow(expect.objectContaining({ error: expect.objectContaining({ code: 'ACCESS_DENIED' }) }));
   }
-  expect(() => device.port.reconnect({ ...hostPeer, connectionGeneration: 9 }, company))
+  expect(() => device.port.reconnect({ ...hostPeer, connectionGeneration: 9 }, world))
     .toThrow(expect.objectContaining({ error: expect.objectContaining({ code: 'ACCESS_DENIED' }) }));
   const files = readdirSync(executor.endpoint.instanceRoot).sort();
   expect(files).toEqual(['device-trust.jsonl', 'local-identity.json', 'owner-control.json']);
@@ -184,25 +184,25 @@ it('pairs both roots through the owner CLI, then revokes on the executor with th
 }));
 
 it('requires the issued class, original signed bytes and the actual local control before either side commits', () => withRoots(async r => {
-  const { device: { port }, executor, host, hostPeer, execPeer, company, forDevice } = r;
+  const { device: { port }, executor, host, hostPeer, execPeer, world, forDevice } = r;
   const base = { protocolMajor: 1 as const, expectedVersion: 0, method: 'devices.pair' as const };
   const dev = { ...base, target: executor.control.address, commandId: 'dev-pair', params: { subject: hostPeer, pairingId: r.captured.pairingId } };
-  const co = { ...base, target: company, commandId: 'co-pair', params: { subject: execPeer, pairingId: r.captured.pairingId } };
+  const co = { ...base, target: world, commandId: 'co-pair', params: { subject: execPeer, pairingId: r.captured.pairingId } };
   const issue = { protocolMajor: 1 as const, commandId: 'issue', method: 'owner.challenge' as const };
   const devIssue = { ...issue, target: dev.target, params: trustChallengeRequest(dev) };
   const cd = await port.issue(forDevice, devIssue);
-  const cc: OwnerChallenge = await r.port.issue(host.control, { ...issue, target: company, params: trustChallengeRequest(co) });
+  const cc: OwnerChallenge = await r.port.issue(host.control, { ...issue, target: world, params: trustChallengeRequest(co) });
   const devSigned = { ...dev, params: { ...dev.params, proof: signed(cd, executor.keys.privateKey) } };
   const coSigned = { ...co, params: { ...co.params, proof: signed(cc, host.keys.privateKey) } };
   expect(await port.issue(forDevice, devIssue)).toEqual(cd);
   // Retain the right locally issued challenge, but sign the other class's bytes using the right local key.
   const fail = (code: string) => ({ error: { code } });
-  const deviceCross = { ...devSigned, commandId: 'company-proof-on-device', params: { ...dev.params, proof: coSigned.params.proof } };
-  const companyCross = { ...coSigned, commandId: 'device-proof-on-company', params: { ...co.params, proof: devSigned.params.proof } };
-  // @ts-expect-error The wire can contain a company proof at the device entry.
+  const deviceCross = { ...devSigned, commandId: 'world-proof-on-device', params: { ...dev.params, proof: coSigned.params.proof } };
+  const worldCross = { ...coSigned, commandId: 'device-proof-on-world', params: { ...co.params, proof: devSigned.params.proof } };
+  // @ts-expect-error The wire can contain a world proof at the device entry.
   await expect(port.consume(forDevice, deviceCross)).rejects.toMatchObject(fail('INVALID_ARGUMENT'));
-  await expect(r.port.consume(host.control, companyCross)).rejects.toMatchObject(fail('INVALID_ARGUMENT'));
-  expect(rows(r.db, 'owner.audit')).toContainEqual(expect.objectContaining({ commandId: companyCross.commandId,
+  await expect(r.port.consume(host.control, worldCross)).rejects.toMatchObject(fail('INVALID_ARGUMENT'));
+  expect(rows(r.db, 'owner.audit')).toContainEqual(expect.objectContaining({ commandId: worldCross.commandId,
     result: 'denied', identityKind: 'owner', controlId: host.control.controlId }));
   expect(deviceAudits(executor.endpoint.instanceRoot)).toContainEqual(expect.objectContaining({ commandId: deviceCross.commandId,
     result: 'denied', identityKind: 'owner', controlId: forDevice.controlId }));
@@ -215,9 +215,9 @@ it('requires the issued class, original signed bytes and the actual local contro
   for (const principal of ['role', 'device'] as const) {
     expect(() => port.command({ ...r.deviceCaller, principal }, devSigned)).toThrow(expect.objectContaining({ error: expect.objectContaining({ code: 'ACCESS_DENIED' }) }));
   }
-  const role = companyTrustPort(r.writer, { ...r.caller, principal: 'role', subjectId: 'sales' }, undefined, r.pairings, r.now);
+  const role = worldTrustPort(r.writer, { ...r.caller, principal: 'role', subjectId: 'sales' }, undefined, r.pairings, r.now);
   await expect(role.consume(host.control, { ...co, commandId: 'role-without-proof' })).rejects.toMatchObject(fail('ACCESS_DENIED'));
-  const unregistered = executeCompanyTrustChange(r.writer, { ...co, commandId: 'no-registration' }, r.caller, undefined, r.pairings, r.now);
+  const unregistered = executeWorldTrustChange(r.writer, { ...co, commandId: 'no-registration' }, r.caller, undefined, r.pairings, r.now);
   expect(unregistered.error).toMatchObject({ code: 'ACCESS_DENIED', correlationId: 'no-registration' });
   await expect(r.port.consume(host.control, { ...co, commandId: 'bad-subject', params: { subject: {} } })).rejects.toMatchObject(fail('INVALID_ARGUMENT'));
   expect(rows(r.db, 'owner.audit')).toEqual(expect.arrayContaining([
@@ -232,9 +232,9 @@ it('requires the issued class, original signed bytes and the actual local contro
   expect(port.read(host.control.address)).toBeUndefined();
   expect(rows(r.db, 'devices.trust')).toEqual([]);
   const deviceResult = await port.consume(forDevice, devSigned);
-  const companyResult = await r.port.consume(host.control, coSigned);
+  const worldResult = await r.port.consume(host.control, coSigned);
   expect(await port.consume(forDevice, devSigned)).toEqual(deviceResult);
-  expect(await r.port.consume(host.control, coSigned)).toEqual(companyResult);
+  expect(await r.port.consume(host.control, coSigned)).toEqual(worldResult);
   await expect(port.consume(forDevice, { ...devSigned, commandId: 'replay' })).rejects.toMatchObject(fail('ACCESS_DENIED'));
   await expect(r.port.consume(host.control, { ...coSigned, commandId: 'replay' })).rejects.toMatchObject(fail('WRITE_CONFLICT'));
   expect(rows(r.db, 'owner.decision')).toHaveLength(1);
@@ -320,25 +320,25 @@ it('attributes local denials to the caller and pins the first valid registration
   expect(device.port.localControl(deviceCaller)?.controlId).toBe(host.control.controlId);
 }));
 
-it('checks executor company scope and replaces expired exchanges without reviving their IDs', () => withRoots(async r => {
-  const { pairings, captured, readCompany, execPeer, hostPeer, device: { port } } = r;
-  const companyExchange = { ...captured, subject: execPeer };
-  const wrong = { ...execPeer, peer: { ...execPeer.peer, allowedCompanies: [{ ...r.company, companyId: 'elsewhere' }] } };
-  expect(() => pairings.observe(readCompany, { ...companyExchange, pairingId: 'wrong', subject: wrong }))
+it('checks executor world scope and replaces expired exchanges without reviving their IDs', () => withRoots(async r => {
+  const { pairings, captured, readWorld, execPeer, hostPeer, device: { port } } = r;
+  const worldExchange = { ...captured, subject: execPeer };
+  const wrong = { ...execPeer, peer: { ...execPeer.peer, allowedWorlds: [{ ...r.world, worldId: 'elsewhere' }] } };
+  expect(() => pairings.observe(readWorld, { ...worldExchange, pairingId: 'wrong', subject: wrong }))
     .toThrow(expect.objectContaining({ code: 'PEER_IDENTITY_MISMATCH' }));
-  const wire = { protocolMajor: 1 as const, commandId: 'wrong-scope', method: 'devices.pair' as const, target: r.company,
+  const wire = { protocolMajor: 1 as const, commandId: 'wrong-scope', method: 'devices.pair' as const, target: r.world,
     params: { subject: wrong, pairingId: 'wrong' }, expectedVersion: 0 };
   const cc = await r.port.issue(r.host.control, { protocolMajor: 1, commandId: 'scope-challenge', method: 'owner.challenge',
-    target: r.company, params: trustChallengeRequest(wire) });
+    target: r.world, params: trustChallengeRequest(wire) });
   await expect(r.port.consume(r.host.control, { ...wire, params: { ...wire.params, proof: signed(cc, r.host.keys.privateKey) } }))
     .rejects.toMatchObject({ error: { code: 'PEER_IDENTITY_MISMATCH' } });
   expect(rows(r.db, 'devices.trust')).toEqual([]);
   r.advance(60_000);
   expect(() => port.observe(captured)).toThrow(expect.objectContaining({ error: expect.objectContaining({ code: 'ACCESS_DENIED' }) }));
-  expect(() => pairings.observe(readCompany, companyExchange)).toThrow(expect.objectContaining({ code: 'ACCESS_DENIED' }));
+  expect(() => pairings.observe(readWorld, worldExchange)).toThrow(expect.objectContaining({ code: 'ACCESS_DENIED' }));
   const fresh = port.exchange(port.issueCode(), { ...hostPeer, connectionGeneration: 1 });
-  pairings.observe(readCompany, { pairingId: fresh.pairingId, subject: { ...execPeer, connectionGeneration: 1 } });
-  expect(pairings.current(r.company, execPeer.peer.address)).toMatchObject({ pairingId: fresh.pairingId });
+  pairings.observe(readWorld, { pairingId: fresh.pairingId, subject: { ...execPeer, connectionGeneration: 1 } });
+  expect(pairings.current(r.world, execPeer.peer.address)).toMatchObject({ pairingId: fresh.pairingId });
   const freshPair = { ...wire, commandId: 'fresh-pair', target: r.executor.control.address,
     params: { subject: fresh.subject, pairingId: fresh.pairingId } };
   const dc = await port.issue(r.forDevice, { protocolMajor: 1, commandId: 'fresh-challenge', method: 'owner.challenge',
@@ -363,14 +363,14 @@ it('rejects a different challenge class, target or digest before calling the sig
   try {
     for (const change of ['class', 'target', 'digest']) {
       const command = (wire: WireCommandEnvelope) => {
-        const issued = r.companyCommand(wire);
-        const { company, ...rest } = issued.result;
+        const issued = r.worldCommand(wire);
+        const { world, ...rest } = issued.result;
         const result = change === 'class' ? { ...rest, kind: 'device', device: r.host.control.address }
-          : change === 'target' ? { ...rest, company: { ...company, companyId: 'elsewhere' } }
+          : change === 'target' ? { ...rest, world: { ...world, worldId: 'elsewhere' } }
           : { ...issued.result, request: { ...rest.request, operationDigest: '0'.repeat(64) } };
         return { ...issued, result };
       };
-      await expect(runOwnerCli(['owner', 'pair', '--instance', r.host.endpoint.instanceId, '--company', r.company.companyId,
+      await expect(runOwnerCli(['owner', 'pair', '--instance', r.host.endpoint.instanceId, '--world', r.world.worldId,
         '--params', JSON.stringify({ subject: r.execPeer, pairingId: r.captured.pairingId }), '--expected-version', '0'],
       () => {}, { ensureOwnerRegistration, signOwnerChallenge, connectLocal: async () => ({ instance: r.host.control.address, command }) }))
         .rejects.toMatchObject({ error: { code: 'ACCESS_DENIED' } });

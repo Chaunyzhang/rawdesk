@@ -9,7 +9,7 @@ export const operations = {
     "callers": [
       "trustedOwner"
     ],
-    "target": "base.json#/definitions/CompanyAddress",
+    "target": "base.json#/definitions/WorldAddress",
     "params": "#/definitions/ChallengeRequest",
     "result": "#/definitions/OwnerChallenge",
     "error": "base.json#/definitions/CommandError",
@@ -17,13 +17,13 @@ export const operations = {
     "mcp": null
   },
   "owner.applySettings": {
-    "description": "Save one company's settings atomically from its local owner connection. Budget changes require an enrolled desktop identity or presence. Grant and rule changes require presence. Each change carries its own version and previous value.",
+    "description": "Save one world's settings atomically from its local owner connection. Budget changes require an enrolled desktop identity or presence. Grant and rule changes require presence. Each change carries its own version and previous value.",
     "kind": "command",
     "owner": "owner-control",
     "callers": [
       "owner"
     ],
-    "target": "base.json#/definitions/CompanyAddress",
+    "target": "base.json#/definitions/WorldAddress",
     "params": "#/definitions/ApplySettingsParams",
     "result": "#/definitions/SettingsReceipt",
     "error": "base.json#/definitions/CommandError",
@@ -37,7 +37,7 @@ export const operations = {
     "callers": [
       "trustedOwner"
     ],
-    "target": "base.json#/definitions/CompanyAddress",
+    "target": "base.json#/definitions/WorldAddress",
     "params": "#/definitions/SetLimitParams",
     "result": "#/definitions/OwnerChangeReceipt",
     "error": "base.json#/definitions/CommandError",
@@ -51,7 +51,7 @@ export const operations = {
     "callers": [
       "trustedOwner"
     ],
-    "target": "base.json#/definitions/CompanyAddress",
+    "target": "base.json#/definitions/WorldAddress",
     "params": "#/definitions/SetGrantParams",
     "result": "#/definitions/OwnerChangeReceipt",
     "error": "base.json#/definitions/CommandError",
@@ -65,7 +65,7 @@ export const operations = {
     "callers": [
       "trustedOwner"
     ],
-    "target": "base.json#/definitions/CompanyAddress",
+    "target": "base.json#/definitions/WorldAddress",
     "params": "#/definitions/ListGrantsParams",
     "result": "#/definitions/GrantSnapshot",
     "error": "base.json#/definitions/CommandError",
@@ -80,7 +80,7 @@ export const operations = {
       "owner",
       "role"
     ],
-    "target": "base.json#/definitions/CompanyAddress",
+    "target": "base.json#/definitions/WorldAddress",
     "params": "#/definitions/ListInboxParams",
     "result": "#/definitions/InboxSnapshot",
     "error": "base.json#/definitions/CommandError",
@@ -98,7 +98,7 @@ export const operations = {
       "owner",
       "role"
     ],
-    "target": "base.json#/definitions/CompanyAddress",
+    "target": "base.json#/definitions/WorldAddress",
     "params": "#/definitions/ReadInboxParams",
     "result": "#/definitions/InboxItem",
     "error": "base.json#/definitions/CommandError",
@@ -116,7 +116,7 @@ export const operations = {
       "owner",
       "role"
     ],
-    "target": "base.json#/definitions/CompanyAddress",
+    "target": "base.json#/definitions/WorldAddress",
     "params": "#/definitions/ListInboxParams",
     "result": "#/definitions/SystemMessagePage",
     "error": "base.json#/definitions/CommandError",
@@ -134,7 +134,7 @@ export const operations = {
       "owner",
       "role"
     ],
-    "target": "base.json#/definitions/CompanyAddress",
+    "target": "base.json#/definitions/WorldAddress",
     "params": "#/definitions/SubscribeSystemParams",
     "result": "#/definitions/SystemMessageUpdate",
     "error": "base.json#/definitions/CommandError",
@@ -152,7 +152,7 @@ export const operations = {
       "owner",
       "role"
     ],
-    "target": "base.json#/definitions/CompanyAddress",
+    "target": "base.json#/definitions/WorldAddress",
     "params": "#/definitions/SubscribeSystemParams",
     "result": "#/definitions/InboxUpdate",
     "error": "base.json#/definitions/CommandError",
@@ -166,52 +166,52 @@ export const operations = {
 
 export interface OperationTypes<View extends "legacy" | "wire" = "legacy"> {
   "owner.challenge": {
-    target: import("../base/types.js").CompanyAddress;
+    target: import("../base/types.js").WorldAddress;
     params: import("./types.js").ChallengeRequest;
     result: import("./types.js").OwnerChallenge;
   };
   "owner.applySettings": {
-    target: import("../base/types.js").CompanyAddress;
+    target: import("../base/types.js").WorldAddress;
     params: import("./types.js").ApplySettingsParams;
     result: import("./types.js").SettingsReceipt;
   };
   "budget.setLimit": {
-    target: import("../base/types.js").CompanyAddress;
+    target: import("../base/types.js").WorldAddress;
     params: import("./types.js").SetLimitParams;
     result: import("./types.js").OwnerChangeReceipt;
   };
   "privacy.setGrant": {
-    target: import("../base/types.js").CompanyAddress;
+    target: import("../base/types.js").WorldAddress;
     params: import("./types.js").SetGrantParams;
     result: import("./types.js").OwnerChangeReceipt;
   };
   "privacy.listGrants": {
-    target: import("../base/types.js").CompanyAddress;
+    target: import("../base/types.js").WorldAddress;
     params: import("./types.js").ListGrantsParams;
     result: import("./types.js").GrantSnapshot;
   };
   "inbox.list": {
-    target: import("../base/types.js").CompanyAddress;
+    target: import("../base/types.js").WorldAddress;
     params: import("./types.js").ListInboxParams<View>;
     result: import("./types.js").InboxSnapshot<View>;
   };
   "inbox.read": {
-    target: import("../base/types.js").CompanyAddress;
+    target: import("../base/types.js").WorldAddress;
     params: import("./types.js").ReadInboxParams;
     result: import("./types.js").InboxItem<View>;
   };
   "system.messages": {
-    target: import("../base/types.js").CompanyAddress;
+    target: import("../base/types.js").WorldAddress;
     params: import("./types.js").ListInboxParams<View>;
     result: import("./types.js").SystemMessagePage;
   };
   "system.subscribe": {
-    target: import("../base/types.js").CompanyAddress;
+    target: import("../base/types.js").WorldAddress;
     params: import("./types.js").SubscribeSystemParams<View>;
     result: import("./types.js").SystemMessageUpdate;
   };
   "inbox.subscribe": {
-    target: import("../base/types.js").CompanyAddress;
+    target: import("../base/types.js").WorldAddress;
     params: import("./types.js").SubscribeSystemParams<View>;
     result: import("./types.js").InboxUpdate<View>;
   };

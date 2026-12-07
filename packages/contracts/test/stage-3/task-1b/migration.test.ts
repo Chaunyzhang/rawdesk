@@ -4,17 +4,17 @@ import { DatabaseSync } from 'node:sqlite';
 import { expect, it } from 'vitest';
 import { canonicalJson } from '@rawdesk/contracts/base';
 import type { RemoteDeliveryLink } from '@rawdesk/contracts/collaboration';
-import { company, samples } from './samples.js';
+import { world, samples } from './samples.js';
 
 const migrations = new URL('../../../../sqlite-store/migrations/', import.meta.url);
 
-it('upgrades a populated v13 company, preserves the original order and approval, and joins the same remote attempt to its evidence', () => {
+it('upgrades a populated v13 world, preserves the original order and approval, and joins the same remote attempt to its evidence', () => {
   const db = new DatabaseSync(':memory:');
   try {
     const migrate = (file: string) => db.exec(readFileSync(new URL(file, migrations), 'utf8'));
     for (const file of readdirSync(migrations).filter(f => /^\d+-/.test(f) && f < '014-').sort()) migrate(file);
-    db.prepare('INSERT INTO company_state(singleton,device_id,instance_id,company_id) VALUES(1,?,?,?)')
-      .run(company.deviceId, company.instanceId, company.companyId);
+    db.prepare('INSERT INTO world_state(singleton,device_id,instance_id,world_id) VALUES(1,?,?,?)')
+      .run(world.deviceId, world.instanceId, world.worldId);
     const insert = db.prepare('INSERT INTO current_rows(domain,id,version,value_json,commit_sequence) VALUES(?,?,1,?,?)');
     const put = (domain: string, id: string, value: object, at: number) => insert.run(domain, id, JSON.stringify(value), at);
     const row = db.prepare('SELECT value_json FROM current_rows WHERE domain=? AND id=?');
@@ -39,12 +39,12 @@ it('upgrades a populated v13 company, preserves the original order and approval,
     put('approvals.approval', approvalId, approval, 8);
 
     expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(13);
-    const minimum = db.prepare('SELECT minimum_engine_version FROM company_state').get();
+    const minimum = db.prepare('SELECT minimum_engine_version FROM world_state').get();
     db.exec('BEGIN IMMEDIATE');
     migrate('014-remote-execution.sql');
     db.exec('COMMIT');
     expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(14);
-    expect(db.prepare('SELECT minimum_engine_version FROM company_state').get()).toEqual(minimum);
+    expect(db.prepare('SELECT minimum_engine_version FROM world_state').get()).toEqual(minimum);
     for (const [domain, id, value] of [
       ['assignments.assignment', order.assignmentId, order], ['approvals.action', actionId, action],
       ['approvals.approval', approvalId, approval], ['owner-inbox.item', itemId, item],
@@ -55,7 +55,7 @@ it('upgrades a populated v13 company, preserves the original order and approval,
       .run(approvalId);
     const delivery = { assignmentId: order.assignmentId, deliveryId: 'delivery-1', commandId: 'deliver-1',
       mail: { ...mail, messageId: 'delivery-letter' }, sender: { role: round.role, occupancyGeneration: 4 },
-      initiator: { ...company, kind: 'owner', subjectId: 'owner' }, artifacts: [] };
+      initiator: { ...world, kind: 'owner', subjectId: 'owner' }, artifacts: [] };
     put('assignments.delivery', delivery.deliveryId, delivery, 10);
     expect(JSON.parse(String(row.get('approvals.approval', approvalId)?.value_json))).toEqual({ ...approval, state: 'expired' });
     expect(row.get('assignments.delivery', delivery.deliveryId)?.value_json).toBe(JSON.stringify(delivery));
@@ -68,7 +68,7 @@ it('upgrades a populated v13 company, preserves the original order and approval,
     put('artifacts.remoteArchive', 'archive-raw', samples.archiveAck, 13);
     put('assignments.delivery', link.deliveryId, { ...delivery, deliveryId: link.deliveryId, commandId: source.originalRequestId,
       sender: { role: source.origin.round.role, occupancyGeneration: 4, round: source.origin.round },
-      initiator: { ...company, kind: 'role', subjectId: source.origin.round.role.roleId },
+      initiator: { ...world, kind: 'role', subjectId: source.origin.round.role.roleId },
       mail: { ...mail, messageId: 'remote-letter' } }, 14);
     put('assignments.remoteDelivery', link.deliveryId, link, 14);
     expect(() => put('execution.remoteLaunch', 'another', launch, 15)).toThrow(/UNIQUE/);

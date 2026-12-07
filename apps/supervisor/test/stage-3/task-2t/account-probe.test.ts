@@ -27,7 +27,7 @@ it('probes a recovered account after group reuse and retains a tree with a survi
     const account: RegisteredAccount = { accountRef: 'fixture-account', version: 2,
       registration: { execution, authMode: 'subscription', driverId: 'codex', configRef: 'fixture-account-config' } };
     const session: VendorRoundRef = { vendorSessionId: 'fixture-vendor-session', vendorConnectionGeneration: 3,
-      round: { role: { ...execution, companyId: 'fixture-company', roleId: 'fixture-role' },
+      round: { role: { ...execution, worldId: 'fixture-world', roleId: 'fixture-role' },
         attemptId: 'fixture-attempt', occupancyGeneration: 1, roundId: 'fixture-round', sessionId: 'fixture-session' } };
     const proxy = { pid: 10, parentPid: 5, processGroupId: 10, startedAtUnixMicros: 1000 };
     const agent = { pid: 11, parentPid: 10, processGroupId: 11, startedAtUnixMicros: 2000 };

@@ -26,7 +26,7 @@ export function isLocalOwner(caller: AuthenticatedCaller, instance: InstanceAddr
   return caller.principal === 'owner' && sameInstance(caller.source, instance);
 }
 
-// Supply the generation's digest keys from the same company writer transaction as the release.
+// Supply the generation's digest keys from the same world writer transaction as the release.
 export function revokeSessionTokens(tx: TransactionReader, digests: Iterable<string>, sessionId?: string): DomainChanges {
   const rows = [];
   for (const digest of digests) {
@@ -50,8 +50,8 @@ export function checkSessionWrite(tx: TransactionReader, command: WireCommandEnv
   if (!('session' in caller)) return;
   const binding = caller.session as SessionToken<'wire'>;
   const current = tx.readRow(tokenRef(binding.tokenDigest))?.value as SessionToken<'wire'> | undefined;
-  if (!current || current.revoked || !sameInstance(current.role, tx.company) ||
-      current.role.companyId !== tx.company.companyId) {
+  if (!current || current.revoked || !sameInstance(current.role, tx.world) ||
+      current.role.worldId !== tx.world.worldId) {
     const error: CommandError = { code: 'ACCESS_DENIED', location: 'session', correlationId: command.commandId, retry: 'none' };
     throw { error };
   }

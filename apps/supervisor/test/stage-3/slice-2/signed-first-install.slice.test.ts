@@ -28,7 +28,7 @@ async function verifyPackages(root: string, packages: string, platforms: Platfor
     const target = { platform, arch: 'x64' as const };
     const payloadDirectory = join(packages, platform), instanceRoot = join(root, 'second-' + platform);
     const signed: SignedPlatformBuild = JSON.parse(await readFile(join(payloadDirectory, 'build-manifest.json'), 'utf8'));
-    const instance = { address: { instanceId: 'second-' + platform, deviceId: 'second' }, mode: 'company', kind: 'test' } as const;
+    const instance = { address: { instanceId: 'second-' + platform, deviceId: 'second' }, mode: 'world', kind: 'test' } as const;
     let selected: string | undefined, registered: string | undefined;
     const native: NativeInstallPort = {
       async components() { throw new Error('Unexpected request to rebuild an existing package'); },

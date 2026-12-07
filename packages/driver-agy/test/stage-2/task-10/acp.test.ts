@@ -19,7 +19,7 @@ const peer = { deviceId: 'holder', instanceId: 'prod' };
 const local = { deviceId: 'executor', instanceId: 'dev' };
 const link = { peer, local, engineLaunchId: 'engine', connectionGeneration: 2 };
 const header = { sender: peer, receiver: local, engineLaunchId: 'engine', connectionGeneration: 2, requestId: 'request', protocolMajor: 1 };
-const role = { ...peer, companyId: 'books', roleId: 'editor' };
+const role = { ...peer, worldId: 'books', roleId: 'editor' };
 const round = { role, occupancyGeneration: 2, sessionId: 'seat', roundId: 'round', attemptId: 'attempt' };
 const target = { round, vendorSessionId: 'session-A', vendorConnectionGeneration: 3 };
 const hostSession = { tree: { treeId: 'tree', treeGeneration: 1, launchId: 'launch' }, driverLaunchId: 'host', vendorInstanceId: 'agy' };
@@ -35,7 +35,7 @@ function command(intent: Exclude<ExecutionFrame['intent'], { kind: 'permissionRe
   return { kind: 'harness.execute', header, ...payload, parameterDigest: executionDigest(payload) };
 }
 const mail = { messageId: 'letter', conversationId: 'office', body: 'continue', workspace: { rootId: 'work', relativePath: '.', ownerDeviceId: local.deviceId },
-  recipients: [role], sender: { ...peer, companyId: 'books', subjectId: 'editor', kind: 'role' as const } };
+  recipients: [role], sender: { ...peer, worldId: 'books', subjectId: 'editor', kind: 'role' as const } };
 const submit = (ref = target) => command({ kind: 'submit', inputs: [mail] }, ref);
 const interrupt = (ref = target) => command({ kind: 'interrupt' }, ref);
 

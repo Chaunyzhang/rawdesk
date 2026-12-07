@@ -55,7 +55,7 @@ export function createSessionTools(groups: readonly SessionOperationGroup[], han
       const { target } = command;
       if (!isWorkspaceTool(command.method) && !sameInstance(target, session.role))
         throw localFailure('INSTANCE_MISMATCH', command.commandId);
-      if (target.companyId !== undefined && target.companyId !== session.role.companyId) {
+      if (target.worldId !== undefined && target.worldId !== session.role.worldId) {
         throw localFailure('ACCESS_DENIED', command.commandId);
       }
       if (isWorkspaceTool(command.method)) await verifyWorkspace?.(command, session);

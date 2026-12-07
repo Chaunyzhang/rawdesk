@@ -83,7 +83,7 @@ export function hostReconnect(deps: {
 }) {
   const { instanceRoot, versionRoot, local, sockets, writers, hosts, writerCall, treePositions, stopping, serveHost } = deps;
   async function reattach(writer: WriterIdentity) {
-    const positions = await treePositions(writer.company);
+    const positions = await treePositions(writer.world);
     await Promise.all(positions.map(async proxy => {
       const host = hosts.get(proxy.tree.launchId);
       if (!host || host.registration.engineLaunchId === writer.engineLaunchId) return;
@@ -111,7 +111,7 @@ export function hostReconnect(deps: {
       async binding(controller, tree) {
         const round = rounds.get(tree.launchId);
         if (!round || !isDeepStrictEqual(controller, local) || !isDeepStrictEqual(round.tree, tree))
-          throw new Error('No matching company send');
+          throw new Error('No matching world send');
         const binding = await writerCall(round.writer, 'beginReconnect', { attemptId: round.id }) as {
           request: TreeChallenge; expectedRound: OpenRound['permit']['binding']['round']; permit: OpenRound['permit'] };
         bindings.set(tree.launchId, binding);

@@ -5,14 +5,14 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
-import type { CompanyAddress, InstanceAddress } from '@rawdesk/contracts/base';
+import type { WorldAddress, InstanceAddress } from '@rawdesk/contracts/base';
 import type { OriginalSource, RoundBinding } from '@rawdesk/contracts/round';
 import type { ArtifactVersion } from '@rawdesk/contracts/work';
 import type { BaselineManifest, BaselineReference, SignedBaseline } from '@rawdesk/contracts/update';
 import { getValidator } from '@rawdesk/contracts/update/validate';
 import { canonicalOwnerJSON } from '@rawdesk/command-runtime/owner-authorize';
 import { baselinePaths, buildPublicKeyFile } from '@rawdesk/command-runtime/update-ports';
-import { verifyCompany, watermark } from '../company-db.js';
+import { verifyWorld, watermark } from '../world-db.js';
 
 export type ConfigurationVersion = {
   execution: InstanceAddress;
@@ -64,7 +64,7 @@ function readBaselineSources(db: DatabaseSync): Source[] {
   const rows = db.prepare(`SELECT domain, value_json FROM current_rows WHERE domain IN
     ('artifacts.version', 'artifacts.rawSegment', 'occupancy.current', 'occupancy.attempt', 'budget.reservation',
      'memory.roundSource', 'memory.original', 'approvals.action', 'conversations.correction',
-     'organization.company', 'organization.role')`);
+     'organization.world', 'organization.role')`);
   for (const row of rows.iterate()) {
     const value = JSON.parse(String(row.value_json));
     if (row.domain === 'artifacts.version') {
@@ -75,9 +75,9 @@ function readBaselineSources(db: DatabaseSync): Source[] {
       const segment = value; // artifacts.rawSegment stores the archived file, byte count and SHA-256.
       const file = relativeFile(segment.file);
       add({ kind: 'segment', ref: 'files/segment/' + file, file, digest: segment.sha256, bytes: segment.bytes });
-    } else if (row.domain === 'organization.company') {
+    } else if (row.domain === 'organization.world') {
       if (value.presetId === undefined) continue;
-      config(value.company, 'preset', value.presetId, presetVersion(value.presetVersion));
+      config(value.world, 'preset', value.presetId, presetVersion(value.presetVersion));
     } else if (row.domain === 'organization.role') {
       if (value.presetId === undefined) continue;
       config(value.address, 'preset', value.presetId, presetVersion(value.presetVersion), value.key);
@@ -105,12 +105,12 @@ export function openBaselineCopy(path: string): DatabaseSync {
   return new DatabaseSync(pathToFileURL(path).href + '?immutable=1', { readOnly: true });
 }
 
-export function readCut(db: DatabaseSync, company: CompanyAddress, updateId: string) {
-  verifyCompany(db, company);
+export function readCut(db: DatabaseSync, world: WorldAddress, updateId: string) {
+  verifyWorld(db, world);
   const ticket = db.prepare(`SELECT value_json FROM current_rows WHERE domain='runtime.updateTicket'
     AND json_extract(value_json, '$.updateId')=?`).get(updateId);
-  if (!ticket || !isDeepStrictEqual(JSON.parse(String(ticket.value_json)).company, company)) {
-    throw new Error('Snapshot has no matching company update ticket');
+  if (!ticket || !isDeepStrictEqual(JSON.parse(String(ticket.value_json)).world, world)) {
+    throw new Error('Snapshot has no matching world update ticket');
   }
   return { commitSequence: watermark(db), references: readBaselineSources(db) };
 }
@@ -125,7 +125,7 @@ async function digestFile(path: string) {
 // Rebuild the entire manifest independently of the submitted list. Only the public
 // instance root and the copy are needed, including when the original stores are offline.
 export async function inspectBaseline(
-  instanceRoot: string, company: CompanyAddress, updateId: string,
+  instanceRoot: string, world: WorldAddress, updateId: string,
 ): Promise<BaselineManifest> {
   const paths = baselinePaths(updateId);
   const root = await realpath(instanceRoot);
@@ -134,7 +134,7 @@ export async function inspectBaseline(
   if (await realpath(database) !== database) throw new Error('Redirected baseline database');
   const db = openBaselineCopy(database);
   let cut;
-  try { cut = readCut(db, company, updateId); }
+  try { cut = readCut(db, world, updateId); }
   finally { db.close(); }
   const files: BaselineReference[] = [];
   const validReference = getValidator('#/definitions/BaselineReference');
@@ -153,12 +153,12 @@ export async function inspectBaseline(
 }
 
 export async function verifyBaseline(
-  instanceRoot: string, company: CompanyAddress, updateId: string, baseline: SignedBaseline,
+  instanceRoot: string, world: WorldAddress, updateId: string, baseline: SignedBaseline,
 ): Promise<SignedBaseline> {
   if (!getValidator('#/definitions/SignedBaseline')(baseline) || baseline.manifest.updateId !== updateId) {
     throw new Error('Invalid signed baseline for update');
   }
-  const manifest = await inspectBaseline(instanceRoot, company, updateId);
+  const manifest = await inspectBaseline(instanceRoot, world, updateId);
   if (!isDeepStrictEqual(baseline.manifest, manifest)) throw new Error('Signed manifest differs from the snapshot');
   const point = await readFile(join(instanceRoot, buildPublicKeyFile));
   const message = Buffer.from(canonicalOwnerJSON(manifest), 'utf8');

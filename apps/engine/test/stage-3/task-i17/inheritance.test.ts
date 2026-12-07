@@ -13,11 +13,11 @@ import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
 import { mailHandlers } from '../../../src/server.js';
 import { prepareRound } from '../../../src/execution/prepare-round.js';
 import { accountRecheckRef } from '../../../src/execution/account-recovery.js';
-import { agentReaders, companyAgentProfiles } from '../../../src/execution/agent-commands.js';
+import { agentReaders, worldAgentProfiles } from '../../../src/execution/agent-commands.js';
 import { creatorAgent, assignmentSettings } from '../../../src/execution/round-config.js';
-import { companyCommit } from '../../../src/runtime/writer-commands.js';
+import { worldCommit } from '../../../src/runtime/writer-commands.js';
 import { prepareMailWake, put } from '../../../src/execution/wake.js';
-import { business, ceo, company, editor, fixture, global, host, office, owner } from '../../stage-2/task-4/fixture.js';
+import { business, ceo, world, editor, fixture, global, host, office, owner } from '../../stage-2/task-4/fixture.js';
 import { openLoginItems, seat } from '../../stage-2/task-23/fixture.js';
 
 function setup() {
@@ -34,7 +34,7 @@ it.each(['explicit', 'legacy'] as const)('shows the creator’s %s Agent on both
     driverVersion: 'sdk', currency: 'USD', estimatedMicros: 0, estimateSource: 'fixture', windows: [] };
   writeFileSync(join(root, 'execution.json'), JSON.stringify(profile));
   const accountRef = f.write(tx => {
-    for (const ref of [{ domain: 'organization.company', id: company.companyId }, { domain: 'organization.role', id: ceo.roleId }])
+    for (const ref of [{ domain: 'organization.world', id: world.worldId }, { domain: 'organization.role', id: ceo.roleId }])
       put(tx, ref, { ...tx.readRow(ref)!.value, presetId: 'default' });
     if (source === 'legacy') return profile.accountRef;
     const login = registerAccount(tx, { execution: host, driverId: 'claude', authMode: 'subscription', configRef: root });
@@ -45,20 +45,20 @@ it.each(['explicit', 'legacy'] as const)('shows the creator’s %s Agent on both
   });
   const caller = sessionCaller({ ...global, role: ceo, tokenDigest: '1'.repeat(64), execution: host, revoked: false,
     occupancyGeneration: 1, sessionId: 's', tree: { treeId: 't', launchId: 'l', treeGeneration: 1 } });
-  const role = { ...company, roleId: 'new-editor' };
-  const create = execute(f.writer, { protocolMajor: 1, method: 'organization.create', commandId: 'create', target: company,
+  const role = { ...world, roleId: 'new-editor' };
+  const create = execute(f.writer, { protocolMajor: 1, method: 'organization.create', commandId: 'create', target: world,
     expectedVersion: 0, params: { kind: 'role', id: role.roleId, displayName: '新编辑', executionScope: scope } }, caller,
-  mailHandlers(options.presets, company, root, creatorAgent(root))('organization.create'));
+  mailHandlers(options.presets, world, root, creatorAgent(root))('organization.create'));
   const unused = (): never => { throw Error('Unexpected worker service'); };
   const spawn = execute(f.writer, { protocolMajor: 1, commandId: 'worker', method: 'organization.spawnWorker', target: editor,
     params: { displayName: '临时编辑', presetRoleKey: editor.roleId } }, caller,
-  assignmentHandlers({ settingsFor: assignmentSettings(options, company), sessions: { revoke: unused },
+  assignmentHandlers({ settingsFor: assignmentSettings(options, world), sessions: { revoke: unused },
     artifacts: { registered: unused } })['organization.spawnWorker']);
   if ('error' in create || 'error' in spawn) throw Error(JSON.stringify([create, spawn]));
   const signal = new AbortController().signal, read = snapshotReader(f.db);
-  const ctx = { signal, caller: owner, company: () => ({ changed: signal, read: async (q = {}) => read(q) }) };
+  const ctx = { signal, caller: owner, world: () => ({ changed: signal, read: async (q = {}) => read(q) }) };
   const reader = agentReaders(options)['agents.bindings']!;
-  const result = await reader({ method: 'agents.bindings', protocolMajor: 1, target: company, commandId: 'read',
+  const result = await reader({ method: 'agents.bindings', protocolMajor: 1, target: world, commandId: 'read',
     params: { view: 'agents' } }, ctx)[Symbol.asyncIterator]().next();
   const rows = f.db.prepare('SELECT commit_sequence AS seq,value_json AS value FROM current_rows WHERE domain=? AND id=?');
   for (const [newRole, receipt] of [[role, create], [(spawn.result as Worker).role, spawn]] as const) {
@@ -79,7 +79,7 @@ it.each(['explicit', 'legacy'] as const)('shows the creator’s %s Agent on both
   }
 });
 
-it('rescans the business Agent and rechecks the original company-scope session after login', () => {
+it('rescans the business Agent and rechecks the original world-scope session after login', () => {
   const { f, root, options } = setup(), home = business('a');
   const a = seat(f, editor, global, office, { bindingScope: home });
   a.terminal('ACCOUNT_LOGIN_REQUIRED');
@@ -88,7 +88,7 @@ it('rescans the business Agent and rechecks the original company-scope session a
   const local = { name: 'Codex', executable: 'fixture', configDir: root, registration: identity.registration,
     authenticated: true, state: 'available', observation: state };
   writeFileSync(join(root, 'execution.json'), JSON.stringify({ localAgents: [local], agentSubjects: { [identity.registration.configRef]: identity } }));
-  const profiles = companyAgentProfiles(options, f.db, companyCommit(f.writer, company, owner), () => true, () => {});
+  const profiles = worldAgentProfiles(options, f.db, worldCommit(f.writer, world, owner), () => true, () => {});
   try {
     profiles.rescanned();
     expect(openLoginItems(f)).toHaveLength(0);
@@ -104,8 +104,8 @@ it('rescans the business Agent and rechecks the original company-scope session a
 
 it('files the discovered login and clears the missing Agent for the same queued work scope', () => {
   const { f, root, options } = setup(), home = business('a');
-  const commit = companyCommit(f.writer, company, owner);
-  const open = () => prepareRound({ options, db: f.db, company, commit, idle: new Map(), prepareWake: prepareMailWake }, editor);
+  const commit = worldCommit(f.writer, world, owner);
+  const open = () => prepareRound({ options, db: f.db, world, commit, idle: new Map(), prepareWake: prepareMailWake }, editor);
   expect(f.offer(global, 'unassigned', office, editor).status).toBe('applied');
   expect(open()).toBeUndefined();
   const registration = { execution: host, driverId: 'codex', configRef: 'official', authMode: 'subscription' as const };
@@ -123,7 +123,7 @@ it('files the discovered login and clears the missing Agent for the same queued 
   const missing = f.db.prepare("SELECT value_json ->> '$.status' AS status FROM current_rows WHERE domain='owner-inbox.item' AND id=?");
   const reminder = JSON.stringify(['execution.accountMissing', null, editor.roleId]);
   expect(missing.get(reminder)?.status).toBe('open');
-  const profiles = companyAgentProfiles(options, f.db, commit, () => true, () => {});
+  const profiles = worldAgentProfiles(options, f.db, commit, () => true, () => {});
   try {
     profiles.rescanned();
     expect(open()).toBeUndefined();

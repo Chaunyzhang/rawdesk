@@ -3,11 +3,11 @@ import { findPackageJSON } from 'node:module';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { Worker, parentPort, type MessagePort } from 'node:worker_threads';
-import type { CompanyAddress } from '@rawdesk/contracts/base';
+import type { WorldAddress } from '@rawdesk/contracts/base';
 
-export interface CompanyDatabase {
+export interface WorldDatabase {
   path: string;
-  company: CompanyAddress;
+  world: WorldAddress;
   readerPort?: MessagePort;
   // Logic tests still use SQLite transactions and synchronous=FULL.
   testSkipFullfsync?: true;
@@ -15,36 +15,36 @@ export interface CompanyDatabase {
 
 export type PageSize = 4096 | 16384;
 // Lower P99 across 500 measured commits after warmup on macOS, Node 24.22.1 / SQLite 3.53.4.
-export const companyPageSize: PageSize = 4096;
+export const worldPageSize: PageSize = 4096;
 
-export function emptyCompanySchema(db: DatabaseSync) {
+export function emptyWorldSchema(db: DatabaseSync) {
   return db.prepare('PRAGMA user_version').get()?.user_version === 0 &&
     !db.prepare('SELECT 1 FROM sqlite_schema LIMIT 1').get();
 }
 
 // A killed first installer can leave only SQLite's header. A live WAL can
 // also have a one-page main file, so consult SQLite before omitting it from discovery.
-export function incompleteCompanyInstall(path: string) {
+export function incompleteWorldInstall(path: string) {
   try {
-    if (statSync(path).size > companyPageSize) return false;
+    if (statSync(path).size > worldPageSize) return false;
     const db = new DatabaseSync(path, { readOnly: true });
-    try { return emptyCompanySchema(db); } finally { db.close(); }
+    try { return emptyWorldSchema(db); } finally { db.close(); }
   } catch { return false; } // Surface existing database errors through the ordinary reader.
 }
 
-export function verifyCompany(db: DatabaseSync, company: CompanyAddress): void {
-  const row = db.prepare('SELECT device_id, instance_id, company_id FROM company_state').get();
-  if (row?.device_id !== company.deviceId || row.instance_id !== company.instanceId ||
-      row.company_id !== company.companyId) throw new Error('Company database address mismatch');
+export function verifyWorld(db: DatabaseSync, world: WorldAddress): void {
+  const row = db.prepare('SELECT device_id, instance_id, world_id FROM world_state').get();
+  if (row?.device_id !== world.deviceId || row.instance_id !== world.instanceId ||
+      row.world_id !== world.worldId) throw new Error('World database address mismatch');
 }
 
-export function openCompanyDatabase({ path, company, testSkipFullfsync }: CompanyDatabase, pageSize = companyPageSize): DatabaseSync {
+export function openWorldDatabase({ path, world, testSkipFullfsync }: WorldDatabase, pageSize = worldPageSize): DatabaseSync {
   const db = new DatabaseSync(path);
   try {
     db.exec('PRAGMA busy_timeout=500');
     const currentVersion = Number(db.prepare('PRAGMA user_version').get()!.user_version);
     if (currentVersion === 0) db.exec(`PRAGMA page_size=${pageSize}; PRAGMA auto_vacuum=INCREMENTAL`);
-    else verifyCompany(db, company);
+    else verifyWorld(db, world);
     db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA fullfsync=${testSkipFullfsync ? 'OFF' : 'ON'};` +
       'PRAGMA secure_delete=ON; PRAGMA wal_autocheckpoint=0');
     const directory = join(dirname(findPackageJSON('./', import.meta.url)!), 'migrations');
@@ -54,21 +54,21 @@ export function openCompanyDatabase({ path, company, testSkipFullfsync }: Compan
       return version > currentVersion ? [{ file, version }] : [];
     }).sort((a, b) => a.version - b.version);
     // A new database has no intermediate schema to publish. Make its installation
-    // atomic with one FULL commit. Existing companies retain their migration boundaries.
+    // atomic with one FULL commit. Existing worlds retain their migration boundaries.
     if (currentVersion === 0) db.exec('BEGIN IMMEDIATE');
     for (const { file, version } of pending) {
       const migration = readFileSync(join(directory, file), 'utf8');
       if (currentVersion !== 0) db.exec('BEGIN IMMEDIATE');
       db.exec(migration);
       if (version === 1) {
-        db.prepare('INSERT INTO company_state(singleton, device_id, instance_id, company_id) VALUES(1, ?, ?, ?)')
-          .run(company.deviceId, company.instanceId, company.companyId);
+        db.prepare('INSERT INTO world_state(singleton, device_id, instance_id, world_id) VALUES(1, ?, ?, ?)')
+          .run(world.deviceId, world.instanceId, world.worldId);
       }
       db.exec(`PRAGMA user_version=${version}`);
       if (currentVersion !== 0) db.exec('COMMIT');
     }
     if (currentVersion === 0) {
-      verifyCompany(db, company);
+      verifyWorld(db, world);
       db.exec('COMMIT');
     }
     return db;
@@ -79,11 +79,11 @@ export function openCompanyDatabase({ path, company, testSkipFullfsync }: Compan
 }
 
 export function watermark(db: DatabaseSync): number {
-  return Number(db.prepare('SELECT commit_sequence FROM company_state').get()!.commit_sequence);
+  return Number(db.prepare('SELECT commit_sequence FROM world_state').get()!.commit_sequence);
 }
 
 // Called by maintenance on a separate connection. SQLite reports active readers for TRUNCATE.
-export function checkpointCompany(path: string, mode: 'PASSIVE' | 'TRUNCATE' = 'PASSIVE') {
+export function checkpointWorld(path: string, mode: 'PASSIVE' | 'TRUNCATE' = 'PASSIVE') {
   const db = new DatabaseSync(path);
   try {
     db.exec('PRAGMA synchronous=FULL; PRAGMA fullfsync=ON');
@@ -94,13 +94,13 @@ export function checkpointCompany(path: string, mode: 'PASSIVE' | 'TRUNCATE' = '
 }
 
 // Worker entries install their trusted handlers locally. Only data crosses a thread boundary.
-export function startCompanyThread<Input, Output, Options extends CompanyDatabase = CompanyDatabase>(entry: URL, options: Options,
+export function startWorldThread<Input, Output, Options extends WorldDatabase = WorldDatabase>(entry: URL, options: Options,
   takePreloaded?: (data: Options) => Worker | undefined) {
   const worker = takePreloaded?.(options) ?? new Worker(entry, { workerData: options, transferList: options.readerPort ? [options.readerPort] : [] });
-  return companyThreadClient<Input, Output>(worker);
+  return worldThreadClient<Input, Output>(worker);
 }
 
-export function companyThreadClient<Input, Output>(worker: Worker | MessagePort) {
+export function worldThreadClient<Input, Output>(worker: Worker | MessagePort) {
   const pending = new Map<number, { resolve(value: Output): void; reject(reason: Error): void }>();
   let nextId = 0;
   let stopped: Error | undefined;
@@ -112,7 +112,7 @@ export function companyThreadClient<Input, Output>(worker: Worker | MessagePort)
   });
   if (worker instanceof Worker) worker.on('error', error => { stopped = error; });
   const exited = new Promise<void>(resolve => worker.once(worker instanceof Worker ? 'exit' : 'close', () => {
-    stopped ??= new Error('Company worker exited');
+    stopped ??= new Error('World worker exited');
     for (const request of pending.values()) request.reject(stopped);
     pending.clear();
     resolve();
@@ -128,7 +128,7 @@ export function companyThreadClient<Input, Output>(worker: Worker | MessagePort)
     },
     close(): Promise<void> {
       if (!stopped) {
-        stopped = new Error('Company worker is closing');
+        stopped = new Error('World worker is closing');
         worker.postMessage(null);
       }
       return exited;
@@ -136,11 +136,11 @@ export function companyThreadClient<Input, Output>(worker: Worker | MessagePort)
   };
 }
 
-export function serveCompanyThread<Input, Output>(
+export function serveWorldThread<Input, Output>(
   handle: (input: Input) => Output | Promise<Output>, close: () => void | Promise<void>, port = parentPort,
   waitsOutsideQueue?: (input: Input) => boolean,
 ): void {
-  if (!port) throw new Error('Company worker entry requires a dedicated thread');
+  if (!port) throw new Error('World worker entry requires a dedicated thread');
   let tail = Promise.resolve();
   const pending = new Set<Promise<void>>();
   let closing = false;

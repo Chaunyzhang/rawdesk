@@ -10,16 +10,16 @@ import { duplexPair } from 'node:stream';
 import { zstdDecompressSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
-import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
-import { companyTransactions } from '@rawdesk/sqlite-store/writer';
-import { trustRef, reconnectCompanyPeer } from '@rawdesk/privacy/device-trust';
+import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
+import { worldTransactions } from '@rawdesk/sqlite-store/writer';
+import { trustRef, reconnectWorldPeer } from '@rawdesk/privacy/device-trust';
 import { createLanNode } from '@rawdesk/device-transport/lan';
 import { socketDirectory, localIpcPath } from '@rawdesk/device-transport/local';
 import type { PeerIdentity } from '@rawdesk/contracts/devices';
 import type { RemoteArchiveACK, RemoteStreamSegment } from '@rawdesk/contracts/tree';
 import { archiveRemote } from '../../../src/execution/peer-archive.js';
 import { put } from '../../../src/execution/wake.js';
-import { companyCommit } from '../../../src/runtime/writer-commands.js';
+import { worldCommit } from '../../../src/runtime/writer-commands.js';
 
 // The driver peer owns output.sock/input-ack.sock. The guardian and driver must
 // have different kernel PIDs, just as they do on a deployed executor.
@@ -49,11 +49,11 @@ it('retains a disconnected original across a gap, failed commit and held chunk w
     await Promise.all(['src/peer-round-route', 'src/peer-streams', 'src/inventory', 'test/stage-3/task-17/fixture',
       'test/stage-3/task-17/lan-fixture'].map(supervisor));
   const root = mkdtempSync(join(tmpdir(), 'rd-s3-20-'));
-  const companyRoot = join(root, 'company'), executorRoot = join(root, 'executor');
-  mkdirSync(companyRoot); mkdirSync(executorRoot);
+  const worldRoot = join(root, 'world'), executorRoot = join(root, 'executor');
+  mkdirSync(worldRoot); mkdirSync(executorRoot);
   const { frame: { launch }, link } = originalRound();
-  const { tree, permit, header } = launch, { company, execution } = link, { round } = permit.binding;
-  const companyEndpoint = { instanceRoot: companyRoot, instanceId: company.instanceId };
+  const { tree, permit, header } = launch, { world, execution } = link, { round } = permit.binding;
+  const worldEndpoint = { instanceRoot: worldRoot, instanceId: world.instanceId };
   const execEndpoint = { instanceRoot: executorRoot, instanceId: execution.instanceId };
   const sockets = socketDirectory(execEndpoint), dir = join(sockets, tree.launchId);
   mkdirSync(dir, { recursive: true });
@@ -61,10 +61,10 @@ it('retains a disconnected original across a gap, failed commit and held chunk w
   const file = (n: number) => join(spool, n.toString(16).padStart(16, '0') + '.seg');
   const retained = () => readdirSync(spool).filter(name => name.endsWith('.seg')).sort().map(name => parseInt(name, 16));
   const a = identity(), b = identity();
-  const owner: PeerIdentity = { address: header.sender, mode: 'company', companyId: company.companyId, fingerprint: a.fingerprint };
-  const worker: PeerIdentity = { address: execution, mode: 'executor', allowedCompanies: [company], fingerprint: b.fingerprint };
-  const db = openCompanyDatabase({ path: join(companyRoot, 'company.sqlite'), company });
-  const commit = companyCommit(companyTransactions(db, company), company,
+  const owner: PeerIdentity = { address: header.sender, mode: 'world', worldId: world.worldId, fingerprint: a.fingerprint };
+  const worker: PeerIdentity = { address: execution, mode: 'executor', allowedWorlds: [world], fingerprint: b.fingerprint };
+  const db = openWorldDatabase({ path: join(worldRoot, 'world.sqlite'), world });
+  const commit = worldCommit(worldTransactions(db, world), world,
     { principal: 'owner', source: header.sender, subjectId: 'owner', sourceGeneration: 1 });
   const stop = new AbortController(), signal = AbortSignal.any([stop.signal, AbortSignal.timeout(18_000)]);
   async function ipc(name: string, request: object, cancellation = signal) {
@@ -82,13 +82,13 @@ it('retains a disconnected original across a gap, failed commit and held chunk w
     return { live: node.live, request: (p: Request[0], g: number, k: Request[1], w: Request[2], s: AbortSignal) => node.request(p, k, w, undefined, s, g),
       chunk: (p: Request[0], g: number, w: Request[2], bytes: Buffer, s: AbortSignal) => node.request(p, 'chunk', w, bytes, s, g) };
   }
-  const hostRoute = peerRoundRoute(companyEndpoint, companyRoot, () => route(left));
+  const hostRoute = peerRoundRoute(worldEndpoint, worldRoot, () => route(left));
   const workerRoute = peerRoundRoute(execEndpoint, executorRoot, () => route(right));
   const guardian = createServer(socket => socket.end());
   let driver: ChildProcess | undefined, proxy: ChildProcess | undefined, agentPid: number | undefined;
   const entered = Promise.withResolvers<void>(), unblock = Promise.withResolvers<void>();
   let hold = false, fail = false;
-  hostRoute.companyDispatch(async (_company: unknown, engine: string, value: any, cancelled: AbortSignal) => {
+  hostRoute.worldDispatch(async (_world: unknown, engine: string, value: any, cancelled: AbortSignal) => {
     expect(engine).toBe(link.engineLaunchId);
     const { peer, params } = value;
     if (hold && params.archived) { entered.resolve(); await unblock.promise; }
@@ -117,7 +117,7 @@ it('retains a disconnected original across a gap, failed commit and held chunk w
       proxy = spawn(join(bin, proxyName), [], { stdio: ['ignore', 'ignore', 'inherit'], env: {
         SystemRoot: process.env.SystemRoot,
         ...(process.platform === 'darwin' && { DYLD_INSERT_LIBRARIES: join(bin, 'boot-probe.dylib') }), RAWDESK_TREE_LAUNCH: JSON.stringify({ local: execution, header, tree, round, sockets: dir, spool,
-          ownership: { route: 'remote', execution, company, tree }, supervisorPid: process.pid, hostPid: driver.pid, sharedHost: true,
+          ownership: { route: 'remote', execution, world, tree }, supervisorPid: process.pid, hostPid: driver.pid, sharedHost: true,
           configFile, identityProgram, command: process.execPath, args: ['-e',
             "require('node:fs').writeFileSync('agent.pid', String(process.pid)); require('node:readline').createInterface({input:process.stdin}).on('line', s => {if (/^[123]$/.test(s)) console.log(s)})"],
           cwd: executorRoot, env: { SystemRoot: process.env.SystemRoot } }) } });
@@ -126,7 +126,7 @@ it('retains a disconnected original across a gap, failed commit and held chunk w
     const connected = once(driver, 'message', { signal });
     driver.send({ open: true, inputPath: localIpcPath(dir, 'input-ack.sock'), outputPath: localIpcPath(dir, 'output.sock'), tree, header });
     await connected;
-    const hostOps = hostRoute.options({ address: header.sender, mode: 'company', kind: 'test' }).remote!;
+    const hostOps = hostRoute.options({ address: header.sender, mode: 'world', kind: 'test' }).remote!;
     const workerOps = workerRoute.options({ address: execution, mode: 'executor', kind: 'test' }).remote!;
     right = createLanNode(worker, b, trust(owner, workerOps));
     left = createLanNode(owner, a, trust(worker, hostOps), () => {
@@ -156,7 +156,7 @@ it('retains a disconnected original across a gap, failed commit and held chunk w
     }
     function chunk(segment: RemoteStreamSegment, data: Buffer, cancel: AbortSignal) {
       return right.request(owner, 'chunk', { protocolMajor: 1, commandId: segment.header.requestId, method: segment.kind,
-        target: company, params: { segment } }, data, cancel, generation) as Promise<RemoteArchiveACK>;
+        target: world, params: { segment } }, data, cancel, generation) as Promise<RemoteArchiveACK>;
     }
     async function deliver(n: number) {
       const data = readFileSync(file(n));
@@ -183,7 +183,7 @@ it('retains a disconnected original across a gap, failed commit and held chunk w
     expect(checkpoint.positions.find((p: { consumer: string }) => p.consumer === 'archive').contiguousThrough).toBe(1);
     expect(checkpoint.local_archive_through).toBe(3);
     await left.connect('wss://127.0.0.1', worker, ++generation);
-    commit('reconnect', tx => tx.apply(reconnectCompanyPeer(tx, { peer: worker, connectionGeneration: generation }, company)));
+    commit('reconnect', tx => tx.apply(reconnectWorldPeer(tx, { peer: worker, connectionGeneration: generation }, world)));
     expect(Number(await ipc('register.sock', { tree, header: h() }))).toBe(driver.pid);
     expect(await deliver(3)).toMatchObject({ contiguousThrough: 1, gaps: [{ first: 2, last: 2 }] });
     fail = true;
@@ -206,7 +206,7 @@ it('retains a disconnected original across a gap, failed commit and held chunk w
       .toMatchObject({ contiguousThrough: 3, gaps: [] });
     expect(db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='artifacts.remoteSegment'").get()?.n).toBe(3);
     const files = db.prepare("SELECT value_json->>'$.file' AS file FROM current_rows WHERE domain='artifacts.remoteSegment' ORDER BY value_json->>'$.first'").all();
-    expect(files.map(row => zstdDecompressSync(readFileSync(join(companyRoot, 'archive', String(row.file)))).subarray(17).toString()))
+    expect(files.map(row => zstdDecompressSync(readFileSync(join(worldRoot, 'archive', String(row.file)))).subarray(17).toString()))
       .toEqual(['1\n', '2\n', '3\n']);
     expect(Number(readFileSync(join(executorRoot, 'agent.pid'), 'utf8'))).toBe(agentPid);
     const endpoint = createConnection({ path: localIpcPath(dir, 'm-url.sock'), signal });

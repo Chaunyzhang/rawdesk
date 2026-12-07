@@ -6,26 +6,26 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
-import type { CompanyAddress } from '@rawdesk/contracts/base';
+import type { WorldAddress } from '@rawdesk/contracts/base';
 import type { ChunkProgress, PeerAttachmentEvidence, PeerIdentity } from '@rawdesk/contracts/devices';
 import { localFailure } from '@rawdesk/device-transport/local';
-import { companyKeys, dial, endpoint } from '../task-11/link.js';
+import { worldKeys, dial, endpoint } from '../task-11/link.js';
 import { rpc } from './ipc.js';
 
-const A = { deviceId: 'one', instanceId: 'one', companyId: 'studio' }, B = { deviceId: 'two', instanceId: 'two', companyId: 'press' };
+const A = { deviceId: 'one', instanceId: 'one', worldId: 'studio' }, B = { deviceId: 'two', instanceId: 'two', worldId: 'press' };
 const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 const repo = fileURLToPath(new URL('../../../../../', import.meta.url));
-const wire = (method: string, target: CompanyAddress, params: object, commandId = method) => ({ method, target, params, commandId, protocolMajor: 1 });
-const role = (company: CompanyAddress) => ({ ...company, roleId: 'editor' });
+const wire = (method: string, target: WorldAddress, params: object, commandId = method) => ({ method, target, params, commandId, protocolMajor: 1 });
+const role = (world: WorldAddress) => ({ ...world, roleId: 'editor' });
 
-function companyProcess(company: CompanyAddress, other: PeerIdentity, selected: () => Awaited<ReturnType<typeof endpoint>>,
+function worldProcess(world: WorldAddress, other: PeerIdentity, selected: () => Awaited<ReturnType<typeof endpoint>>,
   onWrite?: (offset: number) => Promise<void>) {
-  const child = fork(join(repo, 'apps/supervisor/target/test/stage-3/slice-4/company.js'), [repo], {
+  const child = fork(join(repo, 'apps/supervisor/target/test/stage-3/slice-4/world.js'), [repo], {
     execArgv: [], serialization: 'advanced', stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
   const exit = once(child, 'exit');
   const link = rpc(packet => child.send(packet), async (method, { target, gen, wire, bytes }) => {
     const site = selected();
-    const current = await site.pairing.companyControl(company, target);
+    const current = await site.pairing.worldControl(world, target);
     if (method === 'control') return current;
     if (current.connectionGeneration !== gen) throw localFailure('WRITE_CONFLICT');
     const signal = AbortSignal.timeout(10_000);
@@ -51,22 +51,22 @@ function companyProcess(company: CompanyAddress, other: PeerIdentity, selected: 
 
 it('resumes a 4 MiB letter attachment over a new authenticated generation and reads the retained bytes', async () => {
   const root = mkdtempSync(join(tmpdir(), 'rawdesk-s3-11-'));
-  const left = companyKeys(A), right = companyKeys(B);
+  const left = worldKeys(A), right = worldKeys(B);
   let a!: Awaited<ReturnType<typeof endpoint>>, b!: typeof a;
   const accepted = Promise.withResolvers<void>(), paused = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
   const ackArrived = Promise.withResolvers<void>(), acceptAck = Promise.withResolvers<void>();
   const opens: { gen: number; received: number; uploadId: string }[] = [], writes: number[] = [];
   let partialWriterReports = 0;
-  const one = companyProcess(A, right.peer, () => a, async offset => {
+  const one = worldProcess(A, right.peer, () => a, async offset => {
     writes.push(offset);
     if (writes.length === 3) { paused.resolve(); await release.promise; }
-  }), two = companyProcess(B, left.peer, () => b);
+  }), two = worldProcess(B, left.peer, () => b);
   const deadline = Promise.withResolvers<never>();
   const timeout = setTimeout(() => deadline.reject(Error('Timed out waiting for attachment progress')), 14_000).unref();
   const guard = async <T>(step: Promise<T>) => Promise.race([step, deadline.promise,
-    ...[one, two].map(c => c.exit.then((): never => { throw Error('Company exited during transfer'); }))]);
+    ...[one, two].map(c => c.exit.then((): never => { throw Error('World exited during transfer'); }))]);
   try {
-    await guard(Promise.all([one.call('init', { root, company: A, other: right.peer }), two.call('init', { root, company: B, other: left.peer })]));
+    await guard(Promise.all([one.call('init', { root, world: A, other: right.peer }), two.call('init', { root, world: B, other: left.peer })]));
     b = await endpoint(root, right, left.peer, async (_writer, method, args: any) => {
       const result = await two.call(method, args);
       if (method === 'peerArtifact' && args.progress) {

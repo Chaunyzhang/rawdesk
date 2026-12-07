@@ -13,18 +13,18 @@ export type CloseOccupancyParams = {
 }
 
 /**
- * Existing business records may omit scope and companyId together. An explicit scope always
- * identifies its company.
+ * Existing business records may omit scope and worldId together. An explicit scope always
+ * identifies its world.
  */
 export type CloseOccupancyResult<View extends "legacy" | "wire" = "legacy"> = {
     archived?:            boolean;
     businessId?:          string;
-    companyId?:           string;
     parent?:              RoleAddress;
     presetRoleKey?:       string;
     role:                 RoleAddress;
     scope?:               ScopeKind;
     version?:             number;
+    worldId?:             string;
     handoffId?:           string;
     occupancyGeneration?: number;
     sessionId?:           string;
@@ -32,13 +32,13 @@ export type CloseOccupancyResult<View extends "legacy" | "wire" = "legacy"> = {
 } & (View extends "legacy" ? { scope?: "business" } : {})
 
 export type RoleAddress = {
-    companyId:  string;
     deviceId:   string;
     instanceId: string;
     roleId:     string;
+    worldId:    string;
 }
 
-export type ScopeKind = "company" | "business";
+export type ScopeKind = "world" | "business";
 
 export type CloseOccupancyResultState = "starting" | "active" | "closed" | "pendingHandoff";
 
@@ -90,16 +90,16 @@ export type BindAccountParams = {
 }
 
 /**
- * A workspace is selected separately. Company work omits businessId, business work
- * identifies both owners.
+ * A workspace is selected separately. World work omits businessId, business work identifies
+ * both owners.
  *
- * Existing business records may omit scope and companyId together. An explicit scope always
- * identifies its company.
+ * Existing business records may omit scope and worldId together. An explicit scope always
+ * identifies its world.
  */
 export type ExecutionScope = {
     businessId?: string;
-    companyId:   string;
     scope:       ScopeKind;
+    worldId:     string;
 }
 
 export type AccountBinding = {
@@ -131,7 +131,7 @@ export type VendorRoundRef = {
 }
 
 /**
- * Original RawDesk round attempt. The role address names the holding company. The execution
+ * Original RawDesk round attempt. The role address names the holding world. The execution
  * endpoint is bound independently.
  */
 export type RoundRef = {
@@ -158,7 +158,7 @@ export type Impact = "childOnly" | "wholeRound" | "unknown";
 export type SubagentStopReceiptState = "requested" | "stopped" | "unconfirmed" | "cannotStopIndependently";
 
 /**
- * An authenticated owner or company role can recheck or explicitly abandon the original
+ * An authenticated owner or world role can recheck or explicitly abandon the original
  * attempt. Abandonment leaves any unknown external effect in the record.
  */
 export type ReconcileParams = {
@@ -406,11 +406,11 @@ export type InputKind = "occurrence";
  * roleId.
  */
 export type MessageAuthor = {
-    companyId:  string;
     deviceId:   string;
     instanceId: string;
     kind:       SenderKind;
     subjectId:  string;
+    worldId:    string;
 }
 
 export type SenderKind = "owner" | "role" | "system";
@@ -554,15 +554,14 @@ export type RoundPermit<View extends "legacy" | "wire" = "legacy"> = {
  * The writer fixes these facts for this attempt. An empty window list means the optional
  * account brake does not apply.
  *
- * Existing business records may omit scope and companyId together. An explicit scope always
- * identifies its company.
+ * Existing business records may omit scope and worldId together. An explicit scope always
+ * identifies its world.
  */
 export type RoundBinding<View extends "legacy" | "wire" = "legacy"> = {
     accountConfigVersion: string;
     accountRef:           string;
     accountWindowIds:     string[];
     businessId?:          string;
-    companyId?:           string;
     driverVersion:        string;
     execution:            InstanceAddress;
     grantVersion:         number;
@@ -572,6 +571,7 @@ export type RoundBinding<View extends "legacy" | "wire" = "legacy"> = {
     ruleVersion:          number;
     scope?:               ScopeKind;
     settingsVersion:      string;
+    worldId?:             string;
 } & (View extends "legacy" ? { businessId: string; scope?: "business" } : {})
 
 /**
@@ -670,17 +670,17 @@ export type CommandEnvelope = {
  * Each operation specifies the address at which its owner accepts the request.
  */
 export type TargetAddress = {
-    companyId?: string;
     deviceId:   string;
     instanceId: string;
     roleId?:    string;
+    worldId?:   string;
 }
 
 export type RemoteSessionRPCKind = "execution.rpc";
 
 /**
- * Stable across reconnects. The role identifies the owning company, execution identifies
- * the running instance, and tree and round identify this occurrence.
+ * Stable across reconnects. The role identifies the owning world, execution identifies the
+ * running instance, and tree and round identify this occurrence.
  */
 export type RemoteRoundRef = {
     execution: InstanceAddress;

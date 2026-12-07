@@ -4,8 +4,8 @@ import { probeOutput } from './probe-process.js';
 import { join } from 'node:path';
 import { isDeepStrictEqual as equal } from 'node:util';
 import { randomUUID } from 'node:crypto';
-import { sameCompany, sameInstance } from '@rawdesk/contracts/devices';
-import type { CompanyAddress } from '@rawdesk/contracts/base';
+import { sameWorld, sameInstance } from '@rawdesk/contracts/devices';
+import type { WorldAddress } from '@rawdesk/contracts/base';
 import type { RegisteredAccount } from '@rawdesk/contracts/harness';
 import type { UsageBasis } from '@rawdesk/contracts/round';
 import type { AccountState, TreeRef, VendorRoundRef } from '@rawdesk/contracts/driver';
@@ -27,12 +27,12 @@ export async function installedAccountStatus(instanceRoot: string, versionRoot: 
 }
 
 type Probe = { account: RegisteredAccount; tree: TreeRef; session: VendorRoundRef; recovery?: boolean; liveProbe?: boolean };
-export async function probeHostAccount(instanceRoot: string, versionRoot: string, hosts: Map<string, Host>, probe: Probe, signal: AbortSignal, remote?: CompanyAddress) {
+export async function probeHostAccount(instanceRoot: string, versionRoot: string, hosts: Map<string, Host>, probe: Probe, signal: AbortSignal, remote?: WorldAddress) {
   const { account, tree, session } = probe;
   const host = hosts.get(tree.launchId);
   const { execution, driverId, configRef, authMode } = account.registration;
   if (authMode !== 'subscription' || !/^[0-9a-f-]{36}$/.test(tree.launchId) ||
-      (remote ? !sameCompany(remote, session.round.role) || sameInstance(remote, execution) : !sameInstance(execution, session.round.role))) return;
+      (remote ? !sameWorld(remote, session.round.role) || sameInstance(remote, execution) : !sameInstance(execution, session.round.role))) return;
   const entry = await readLaunch(instanceRoot, tree.launchId);
   if (!entry?.proxy || !entry.agent || !equal(entry.tree, tree) || !equal(entry.execution, execution) || (remote && !sameInstance(entry.controller, remote))) return;
   const processes = await readProcessSnapshot(versionRoot);

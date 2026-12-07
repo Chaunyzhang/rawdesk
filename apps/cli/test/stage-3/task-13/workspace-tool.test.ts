@@ -2,10 +2,10 @@ import type { WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { expect, it, vi } from 'vitest';
 import { runToolCli, sessionTarget } from '../../../src/tool.js';
 
-it('connects the scoped CLI to the local instance and carries the selected holder inside the company envelope', async () => {
+it('connects the scoped CLI to the local instance and carries the selected holder inside the world envelope', async () => {
   const local = { deviceId: 'local', instanceId: 'station' }, remote = { deviceId: 'other', instanceId: 'holder' };
-  const company = { ...local, companyId: 'studio' };
-  const env = { RAWDESK_SESSION_TOKEN: 'fixture', RAWDESK_ROLE: JSON.stringify({ ...company, roleId: 'editor' }) };
+  const world = { ...local, worldId: 'studio' };
+  const env = { RAWDESK_SESSION_TOKEN: 'fixture', RAWDESK_ROLE: JSON.stringify({ ...world, roleId: 'editor' }) };
   const params = { under: { holder: remote, rootId: 'drafts', relativePath: '.' }, query: 'revision', match: 'name' };
   const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
   const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
@@ -16,7 +16,7 @@ it('connects the scoped CLI to the local instance and carries the selected holde
   try {
     const args = ['--instance', local.instanceId, '--target', JSON.stringify(remote), '--command-id', 'find-1'];
     expect(await runToolCli(connect, ['workspaces', 'find', ...args, '--params', JSON.stringify(params)], env)).toEqual({
-      method: 'session.query', target: company,
+      method: 'session.query', target: world,
       params: { command: { protocolMajor: 1, method: 'workspaces.find', commandId: 'find-1', target: remote, params } },
     });
     expect(connect).toHaveBeenCalledWith('station', 'fixture');

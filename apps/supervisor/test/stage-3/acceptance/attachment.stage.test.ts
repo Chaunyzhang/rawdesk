@@ -12,15 +12,15 @@ import type { ChunkProgress, ChunkTransferRef, ChunkWriteHeader, PeerHello } fro
 import { controlClockMs } from '@rawdesk/diagnostics/control-timing';
 import { localFailure } from '@rawdesk/device-transport/local';
 import { isDeepStrictEqual } from 'node:util';
-import { companyKeys, dial, endpoint } from '../task-11/link.js';
+import { worldKeys, dial, endpoint } from '../task-11/link.js';
 
-const a = { deviceId: 'host', instanceId: 'host', companyId: 'studio' };
-const b = { deviceId: 'low', instanceId: 'low', companyId: 'press' };
+const a = { deviceId: 'host', instanceId: 'host', worldId: 'studio' };
+const b = { deviceId: 'low', instanceId: 'low', worldId: 'press' };
 const sha = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 
 it('resumes one attachment from the confirmed block and reads the complete retained bytes', async () => {
   const root = await mkdtemp(join(tmpdir(), 'rd-s3-22-attachment-'));
-  const left = companyKeys(a), right = companyKeys(b);
+  const left = worldKeys(a), right = worldKeys(b);
   const smoke = process.env.RAWDESK_S3_SAMPLE === 'small';
   const length = smoke ? 64 * 1024 : 1024 * 1024;
   const count = smoke ? 4 : 1024;
@@ -37,7 +37,7 @@ it('resumes one attachment from the confirmed block and reads the complete retai
   });
   const digest = senderHash.digest('hex');
   const asset = { version: { holder: left.peer.address, artifactId: 'attachment', version: 1, digest },
-    scope: { scope: 'company' as const, companyId: a.companyId } };
+    scope: { scope: 'world' as const, worldId: a.worldId } };
   const transfer = { asset, byteLength: count * length, uploadId: 'original-upload' };
   const manifest: ChunkManifest = { ...transfer, chunks };
   const signal = AbortSignal.timeout(smoke ? 12_000 : 9 * 60_000);
@@ -46,12 +46,12 @@ it('resumes one attachment from the confirmed block and reads the complete retai
   let connectionGeneration = 2;
   try {
     receiver = await endpoint(root, right, left.peer, async (_writer, method, args) => {
-      if (method !== 'peerArtifact') throw Error('Unexpected company operation');
+      if (method !== 'peerArtifact') throw Error('Unexpected world operation');
       const { hello, wire } = args as { hello: PeerHello; wire: WireCommandEnvelope };
       const payload = wire.params.payload;
       const reference = wire.method === 'artifacts.chunk.write' ? (payload as ChunkWriteHeader).transfer : payload as ChunkTransferRef;
       if (wire.commandId !== 'original-send' || hello.connectionGeneration !== connectionGeneration ||
-          hello.source.companyId !== a.companyId || hello.target.companyId !== b.companyId ||
+          hello.source.worldId !== a.worldId || hello.target.worldId !== b.worldId ||
           !isDeepStrictEqual(reference.asset, asset) || reference.uploadId !== transfer.uploadId ||
           reference.byteLength !== transfer.byteLength) throw localFailure('ACCESS_DENIED');
     });
@@ -90,7 +90,7 @@ it('resumes one attachment from the confirmed block and reads the complete retai
     expect(ready).toMatchObject({ ready: true, uploadId: transfer.uploadId, missing: [] });
     expect(writes).toEqual(chunks.map(chunk => chunk.offset));
 
-    const disk = join(dirname(platformLayout().companyDatabase(join(root, b.instanceId), b.companyId)), 'artifacts', 'chunks');
+    const disk = join(dirname(platformLayout().worldDatabase(join(root, b.instanceId), b.worldId)), 'artifacts', 'chunks');
     const saved = await createChunkReceiver(disk).published(transfer);
     expect(saved?.byteLength).toBe(transfer.byteLength);
     if (!saved) throw Error('Receiver did not publish the attachment');

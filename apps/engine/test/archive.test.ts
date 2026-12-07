@@ -8,8 +8,8 @@ import { createBudgetPort } from '@rawdesk/command-runtime/admit-round';
 import { writerPhase } from '@rawdesk/command-runtime/activation';
 import type { WriteTransaction } from '@rawdesk/command-runtime/ports';
 import type { StreamACK } from '@rawdesk/contracts/tree';
-import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
-import { companyTransactions } from '@rawdesk/sqlite-store/writer';
+import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
+import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { checkWriterEpoch } from '@rawdesk/sqlite-store/writer-epoch';
 import { ingestReport } from '../src/execution/ingest.js';
 import { archiveRawOutput, type ArchiveSnapshot } from '../src/execution/archive.js';
@@ -24,17 +24,17 @@ function record(sequence: number, text: string) {
   return Buffer.concat([prefix, bytes]);
 }
 
-it.each([{ businessId: 'b' }, { scope: 'company', companyId: 'c' }] as const)(
+it.each([{ businessId: 'b' }, { scope: 'world', worldId: 'c' }] as const)(
   'archives retained records across a gap and retries durable ACKs for %j', async owner => {
   const temp = mkdtempSync(join(tmpdir(), 'archive-gap-'));
   const instance = { deviceId: 'd', instanceId: 'i' };
-  const company = { companyId: 'c', ...instance };
-  const caller = { source: company, principal: 'owner' as const, subjectId: 'owner', sourceGeneration: 1 };
-  const db = openCompanyDatabase({ path: join(temp, 'company.sqlite'), company });
-  const identity = { company, build: { buildId: 'next', artifactDigest: 'c'.repeat(64) }, engineLaunchId: 'engine', writerEpoch: 2 };
-  let writer = companyTransactions(db, company);
+  const world = { worldId: 'c', ...instance };
+  const caller = { source: world, principal: 'owner' as const, subjectId: 'owner', sourceGeneration: 1 };
+  const db = openWorldDatabase({ path: join(temp, 'world.sqlite'), world });
+  const identity = { world, build: { buildId: 'next', artifactDigest: 'c'.repeat(64) }, engineLaunchId: 'engine', writerEpoch: 2 };
+  let writer = worldTransactions(db, world);
   function write<T>(method: string, run: (tx: WriteTransaction) => T): T {
-    const command = { method, commandId: randomUUID(), protocolMajor: 1, target: company, params: {} };
+    const command = { method, commandId: randomUUID(), protocolMajor: 1, target: world, params: {} };
     let result!: T;
     const receipt = writer.commit(command, caller, tx => {
       result = run(tx);
@@ -46,7 +46,7 @@ it.each([{ businessId: 'b' }, { scope: 'company', companyId: 'c' }] as const)(
   try {
     const tree = { treeId: 't', launchId: 'l', treeGeneration: 1 };
     const binding = { tree, attemptId: 'a', ...owner };
-    const role = { ...company, roleId: 'worker' };
+    const role = { ...world, roleId: 'worker' };
     const round = { role, attemptId: 'a', roundId: 'round', sessionId: 'session', occupancyGeneration: 1 };
     write('bind', tx => {
       put(tx, { domain: 'runtime.writer', id: 'current' }, identity);
@@ -60,7 +60,7 @@ it.each([{ businessId: 'b' }, { scope: 'company', companyId: 'c' }] as const)(
       put(tx, { domain: 'budget.permitUse', id: permit.permitId }, { ...permit, attemptId: round.attemptId });
       expect(writerPhase(tx, identity)).toBe('acquired');
     });
-    writer = companyTransactions(db, company, checkWriterEpoch(identity));
+    writer = worldTransactions(db, world, checkWriterEpoch(identity));
     const position = { stream: 'rawOutput' as const, contiguousThrough: 0, gaps: [{ first: 1, last: 2 }] };
     const first = record(1, 'first');
     const last = record(3, 'last');
@@ -79,12 +79,12 @@ it.each([{ businessId: 'b' }, { scope: 'company', companyId: 'c' }] as const)(
     expect(await archive()).toEqual({ through: 1, gaps: [{ first: 2, last: 2 }] });
     const rows = (domain: string) => db.prepare('SELECT value_json, version FROM current_rows WHERE domain=? ORDER BY id')
       .all(domain).map(row => ({ value: JSON.parse(String(row.value_json)), version: row.version }));
-    const directory = 'companyId' in owner ? 'company-' + createHash('sha256').update(owner.companyId).digest('hex') :
+    const directory = 'worldId' in owner ? 'world-' + createHash('sha256').update(owner.worldId).digest('hex') :
       createHash('sha256').update(owner.businessId).digest('hex');
     for (const { value } of rows('artifacts.rawSegment')) {
       expect(value).toMatchObject(owner);
       expect(value.file).toBe(join(directory, value.sha256 + '.zst'));
-      if ('companyId' in owner) expect(value).not.toHaveProperty('businessId');
+      if ('worldId' in owner) expect(value).not.toHaveProperty('businessId');
     }
     expect(rows('artifacts.rawSegment').map(({ value }) => zstdDecompressSync(readFileSync(join(root, value.file)))))
       .toEqual([first, last]);

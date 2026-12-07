@@ -3,21 +3,21 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { localFailure } from '@rawdesk/device-transport/local';
-import { readCompanyView } from '../../../src/runtime/company-views.js';
+import { readWorldView } from '../../../src/runtime/world-views.js';
 import { peerSendHandler } from '@rawdesk/command-runtime/assignment-commands';
 import { execute } from '@rawdesk/command-runtime/execute';
 import { cancelPeerMailHandler } from '@rawdesk/command-runtime/peer-outbox';
 import { peerOutboxKey, type PeerHello, type PeerMailRecord } from '@rawdesk/contracts/devices';
-import { companyPeerMail } from '../../../src/execution/peer-receive.js';
+import { worldPeerMail } from '../../../src/execution/peer-receive.js';
 import { peerMailWriter, peerMailCommits } from '../../../src/execution/peer-mail.js';
-import { A, B, editor, pairPorts, proofCompany, state } from '../task-18/fixture.js';
+import { A, B, editor, pairPorts, proofWorld, state } from '../task-18/fixture.js';
 
 function mailPair() {
   const root = mkdtempSync(join(tmpdir(), 'rd-fxa-mail-'));
-  const a = proofCompany(root, A), b = proofCompany(root, B);
-  const identity = ({ companyId, ...address }: typeof A) => ({ mode: 'company' as const, companyId, address, fingerprint: 'f'.repeat(64) });
+  const a = proofWorld(root, A), b = proofWorld(root, B);
+  const identity = ({ worldId, ...address }: typeof A) => ({ mode: 'world' as const, worldId, address, fingerprint: 'f'.repeat(64) });
   const link = { source: A, target: B, sourceGeneration: 1, connectionGeneration: 1 };
-  const delivery = (s: typeof a) => companyPeerMail(s.db, s.company, s.writer, s.commit);
+  const delivery = (s: typeof a) => worldPeerMail(s.db, s.world, s.writer, s.commit);
   const left = delivery(a), right = delivery(b);
   const wake = vi.fn(), writer = peerMailCommits(a.writer, wake);
   const hello: PeerHello = { source: identity(A), target: identity(B), protocolMajors: [1], channel: 'control', sourceGeneration: 1, connectionGeneration: 1 };
@@ -28,7 +28,7 @@ function mailPair() {
   const scheduleRetry = vi.fn(() => () => {});
   const transport = { async control(target) {
     const trust = paired.read(target);
-    if (!trust?.paired || trust.peer.mode !== 'company' || trust.peer.companyId !== target.companyId) throw localFailure('PEER_IDENTITY_MISMATCH');
+    if (!trust?.paired || trust.peer.mode !== 'world' || trust.peer.worldId !== target.worldId) throw localFailure('PEER_IDENTITY_MISMATCH');
     return { peer: trust.peer, connectionGeneration: trust.connectionGeneration, trustVersion: trust.version,
       sourceGeneration: link.sourceGeneration, commandVersions: versions };
   },
@@ -80,15 +80,15 @@ it('settles both cancellation outcomes and keeps delivering to a peer with an ol
   expect(a.db.prepare("SELECT COUNT(*) AS n FROM events WHERE event_json->>'$.kind'='devices.deliveryChanged' AND event_json->>'$.commandId'='lost'").get()?.n).toBe(3);
 });
 
-it('keeps unsent mail queued across a pairing mismatch and delivers it after the original company is paired again', async () => {
+it('keeps unsent mail queued across a pairing mismatch and delivers it after the original world is paired again', async () => {
   const { a, sender, queue, cancel, status, calls, identity, scheduleRetry } = mailPair();
   const pending = queue('pending'), withdrawn = queue('withdrawn');
-  pairPorts(a, [identity({ ...B, companyId: 'replacement' })]);
+  pairPorts(a, [identity({ ...B, worldId: 'replacement' })]);
   await sender.kick();
   expect(calls).toEqual([]);
   expect(status(pending)).toEqual({ status: 'queued' });
   expect(scheduleRetry).not.toHaveBeenCalled();
-  const view = a.commit('test.deliveryStatus', tx => readCompanyView(a.db, tx, { caller: a.owner, trustedOwner: true, request: {
+  const view = a.commit('test.deliveryStatus', tx => readWorldView(a.db, tx, { caller: a.owner, trustedOwner: true, request: {
     method: 'conversation.deliveryStatus', commandId: 'view', target: editor(A), protocolMajor: 1, params: { commandId: pending.commandId } } }));
   expect(view).toMatchObject({ peerDeliveries: [{ sendStatus: 'queued', waitingForPeer: true, waitingReason: 'trustRevoked' }] });
   cancel(withdrawn, 'cancelled');

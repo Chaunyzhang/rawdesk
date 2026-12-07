@@ -230,7 +230,7 @@ fn main() -> io::Result<ExitCode> {
             return Err(invalid());
         }
         let mode = config["mode"].as_str().ok_or_else(invalid)?;
-        if !matches!(mode, "company" | "executor") {
+        if !matches!(mode, "world" | "executor") {
             return Err(invalid());
         }
         command.env("RAWDESK_INSTANCE_MODE", mode);

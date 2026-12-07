@@ -1,4 +1,4 @@
-// The SDK callback, waiting supervisor and company writer run in one process.
+// The SDK callback, waiting supervisor and world writer run in one process.
 // Only their IPC transport and the remote gh process are substituted.
 import assert from 'node:assert/strict';
 import { getValidator } from '@rawdesk/contracts/approval/validate';
@@ -12,7 +12,7 @@ import { bindManagedTool, createManagedToolLedger, observeManagedTool, waitingHo
 import { withReportEntries } from './report-entry.mjs';
 
 export async function proveVendorReport(context, legacySupervisor) {
-  const { db, writer, company, owner, worker, round, original, tools, invocation, env, base, approve } = context;
+  const { db, writer, world, owner, worker, round, original, tools, invocation, env, base, approve } = context;
   const target = { round, vendorSessionId: 'vendor', vendorConnectionGeneration: 1 };
   const active = { live: { target, pendingRequests: [] } };
   const input = { session_id: 'vendor', cwd: invocation.cwd, tool_name: 'Bash', tool_input: { command: ['gh', ...invocation.args].join(' ') },
@@ -23,7 +23,7 @@ export async function proveVendorReport(context, legacySupervisor) {
   const assertGate = [];
   const ready = [Promise.withResolvers(), Promise.withResolvers()];
   const controller = new AbortController();
-  const ledger = createManagedToolLedger(writer, company, worker, () => originalCall);
+  const ledger = createManagedToolLedger(writer, world, worker, () => originalCall);
   async function observe(_id, pin) {
     const value = await observeManagedTool(tools, invocation, env, pin);
     look = () => bindManagedTool(originalCall, value);
@@ -74,7 +74,7 @@ export async function proveVendorReport(context, legacySupervisor) {
 
       await observe(first.action.binding.actionId, true);
       let actual;
-      const cmd = { protocolMajor: 1, target: company, commandId: randomUUID(), method: 'preview', params: {} };
+      const cmd = { protocolMajor: 1, target: world, commandId: randomUUID(), method: 'preview', params: {} };
       writer.commit(cmd, owner, tx => {
         actual = readApprovalCard(tx, { approvalId: first.approval.approvalId }, owner, look);
         return { commandId: cmd.commandId, status: 'applied', commitSequence: tx.commitSequence, result: {} };

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { duplexPair } from 'node:stream';
 import { expect, it, vi } from 'vitest';
-import type { CompanyAddress, InstanceAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
+import type { WorldAddress, InstanceAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { checkPeerIdentity, sameInstance, type PeerHello, type PeerIdentity } from '@rawdesk/contracts/devices';
 import type { WriterIdentity } from '@rawdesk/contracts/update';
 import type { createLanNode } from '@rawdesk/device-transport/lan';
@@ -23,12 +23,12 @@ function identity(address: InstanceAddress) {
   const fingerprint = spkiFingerprint(spki);
   return { address, fingerprint, identity: { key, publicKey: spki, fingerprint } };
 }
-const A = { deviceId: 'a', instanceId: 'a', companyId: 'a-company' };
-const B = { deviceId: 'b', instanceId: 'b', companyId: 'b-company' };
+const A = { deviceId: 'a', instanceId: 'a', worldId: 'a-world' };
+const B = { deviceId: 'b', instanceId: 'b', worldId: 'b-world' };
 
-function companyIdentity({ companyId, ...address }: CompanyAddress) {
+function worldIdentity({ worldId, ...address }: WorldAddress) {
   const keys = identity(address);
-  return { keys, peer: { address, companyId, mode: 'company', fingerprint: keys.fingerprint } satisfies PeerIdentity };
+  return { keys, peer: { address, worldId, mode: 'world', fingerprint: keys.fingerprint } satisfies PeerIdentity };
 }
 
 function dialTo(node: ReturnType<typeof createLanNode>): DialStream {
@@ -41,22 +41,22 @@ function dialTo(node: ReturnType<typeof createLanNode>): DialStream {
   };
 }
 
-async function companyPair(local: ReturnType<typeof companyIdentity>, company: CompanyAddress,
-  trusted: PeerIdentity, remoteCompany: CompanyAddress, dial?: DialStream) {
+async function worldPair(local: ReturnType<typeof worldIdentity>, world: WorldAddress,
+  trusted: PeerIdentity, remoteWorld: WorldAddress, dial?: DialStream) {
   const routes = peerMailRoutes();
   let node!: ReturnType<typeof createLanNode>;
   let generation = 1;
-  const pairing = await startPairing({ instanceId: company.instanceId, instanceRoot: 'unused' },
-    { address: local.peer.address, mode: 'company', kind: 'test' }, {
-      identity: { open: () => local.keys.identity }, settings: { host: '127.0.0.1', port: 0, loopback: true, companyId: company.companyId },
-      companyRemote: routes.remote, ...(dial && { dial }), bindListener: async instance => { node = instance; return 0; },
+  const pairing = await startPairing({ instanceId: world.instanceId, instanceRoot: 'unused' },
+    { address: local.peer.address, mode: 'world', kind: 'test' }, {
+      identity: { open: () => local.keys.identity }, settings: { host: '127.0.0.1', port: 0, loopback: true, worldId: world.worldId },
+      worldRemote: routes.remote, ...(dial && { dial }), bindListener: async instance => { node = instance; return 0; },
     });
   pairing.bind(async (_id, value) => {
-    const { action, peer, subject, company, binding } = value as any;
+    const { action, peer, subject, world, binding } = value as any;
     if (action === 'read') return peer && sameInstance(trusted.address, peer)
       ? { peer: trusted, paired: true, version: 1, connectionGeneration: generation } : undefined;
     if (action === 'changed') return;
-    if (!subject || checkPeerIdentity(trusted, subject.peer, company)) throw localFailure('ACCESS_DENIED');
+    if (!subject || checkPeerIdentity(trusted, subject.peer, world)) throw localFailure('ACCESS_DENIED');
     if (action === 'require') {
       if (binding.trustVersion !== 1 || binding.connectionGeneration !== generation || subject.connectionGeneration !== generation)
         throw localFailure('WRITE_CONFLICT');
@@ -67,14 +67,14 @@ async function companyPair(local: ReturnType<typeof companyIdentity>, company: C
       return { trustVersion: 1, connectionGeneration: generation };
     }
     throw localFailure('WRITE_CONFLICT');
-  }, () => [company.companyId]);
-  const writer: WriterIdentity = { company, build: { buildId: 'initial', artifactDigest: 'a'.repeat(64) }, engineLaunchId: 'first', writerEpoch: 1 };
-  const writers = new Map([[company.companyId, writer]]);
+  }, () => [world.worldId]);
+  const writer: WriterIdentity = { world, build: { buildId: 'initial', artifactDigest: 'a'.repeat(64) }, engineLaunchId: 'first', writerEpoch: 1 };
+  const writers = new Map([[world.worldId, writer]]);
   const transfers = new Map<string, PromiseWithResolvers<WriterIdentity>>();
   const received = vi.fn(async (destination: WriterIdentity, action: string, value: unknown) => {
-    if (destination !== writers.get(company.companyId) || action !== 'peerMail') throw localFailure('HOST_OFFLINE');
+    if (destination !== writers.get(world.worldId) || action !== 'peerMail') throw localFailure('HOST_OFFLINE');
     const { method, hello } = value as { method: string; hello: PeerHello };
-    if (checkPeerIdentity(trusted, hello.source, remoteCompany) || hello.connectionGeneration !== generation)
+    if (checkPeerIdentity(trusted, hello.source, remoteWorld) || hello.connectionGeneration !== generation)
       throw localFailure('WRITE_CONFLICT');
     return { method, generation, writer: destination.engineLaunchId };
   });
@@ -96,12 +96,12 @@ function command(method: string, target: WireCommandEnvelope['target']): WireCom
   return { protocolMajor: 1, method, commandId: randomUUID(), target, params: { payload: {} } };
 }
 
-it('uses production company routing, fences old generations and waits only for the current writer', async () => {
-  const left = companyIdentity(A), right = companyIdentity(B);
-  const b = await companyPair(right, B, left.peer, A);
-  let a: Awaited<ReturnType<typeof companyPair>> | undefined;
+it('uses production world routing, fences old generations and waits only for the current writer', async () => {
+  const left = worldIdentity(A), right = worldIdentity(B);
+  const b = await worldPair(right, B, left.peer, A);
+  let a: Awaited<ReturnType<typeof worldPair>> | undefined;
   try {
-    a = await companyPair(left, A, right.peer, B, dialTo(b.node));
+    a = await worldPair(left, A, right.peer, B, dialTo(b.node));
     await a.node.connect('wss://127.0.0.1', right.peer, 2);
     expect(await dispatch(a.dispatch, { source: A, target: B })).toMatchObject({ value: { peer: right.peer,
       connectionGeneration: 2, trustVersion: 1, sourceGeneration: 1, commandVersions: { 'devices.receiveMail': 1 } } });
@@ -111,23 +111,23 @@ it('uses production company routing, fences old generations and waits only for t
     expect(b.received).not.toHaveBeenCalled();
     const handoff = Promise.withResolvers<WriterIdentity>();
     const selection = Promise.withResolvers<void>();
-    b.transfers.set(B.companyId, handoff);
+    b.transfers.set(B.worldId, handoff);
     const get = vi.spyOn(b.transfers, 'get').mockImplementationOnce(() => { selection.resolve(); return handoff; });
     const pending = dispatch(a.dispatch, { source: A, target: B, generation: 2, wire });
     try {
       expect(await Promise.race([selection.promise.then(() => 'waiting'), pending.then(() => 'replied')])).toBe('waiting');
       expect(b.received).not.toHaveBeenCalled();
       const writer = { ...b.writer, engineLaunchId: 'second', writerEpoch: 2 };
-      b.writers.set(B.companyId, writer);
-      b.transfers.delete(B.companyId);
+      b.writers.set(B.worldId, writer);
+      b.transfers.delete(B.worldId);
       handoff.resolve(writer);
       expect(await pending).toEqual({ value: { method: 'devices.receiveMail', generation: 2, writer: 'second' } });
       expect(b.received).toHaveBeenCalledOnce();
-    } finally { handoff.resolve(b.writers.get(B.companyId)!); get.mockRestore(); }
+    } finally { handoff.resolve(b.writers.get(B.worldId)!); get.mockRestore(); }
 
     const unselected = Promise.withResolvers<WriterIdentity>();
     const waiting = Promise.withResolvers<void>();
-    b.transfers.set(B.companyId, unselected);
+    b.transfers.set(B.worldId, unselected);
     const getUnselected = vi.spyOn(b.transfers, 'get').mockImplementationOnce(() => { waiting.resolve(); return unselected; });
     const stop = new AbortController();
     const cancelled = a.pairing.requestOnControl(right.peer, 2, 'command', command('devices.acknowledgeMail', B), stop.signal);
@@ -138,24 +138,24 @@ it('uses production company routing, fences old generations and waits only for t
       await rejected;
       // A response on the same ordered control socket proves the remote processed cancellation.
       await a.node.request(right.peer, 'query', { ...command('devices.capabilities', right.peer.address), params: {} });
-      b.transfers.delete(B.companyId);
-      unselected.resolve(b.writers.get(B.companyId)!);
+      b.transfers.delete(B.worldId);
+      unselected.resolve(b.writers.get(B.worldId)!);
       expect(await dispatch(b.dispatch, { source: B, target: A, generation: 2, wire: command('devices.acknowledgeMail', A) }, 'second'))
         .toMatchObject({ value: { method: 'devices.acknowledgeMail', writer: 'first' } });
       expect(b.received).toHaveBeenCalledOnce();
-    } finally { stop.abort(); unselected.resolve(b.writers.get(B.companyId)!); getUnselected.mockRestore(); }
+    } finally { stop.abort(); unselected.resolve(b.writers.get(B.worldId)!); getUnselected.mockRestore(); }
   } finally { try { await a?.pairing.close(); } finally { await b.pairing.close(); } }
 }, 4900);
 
-it('an executor neither advertises nor accepts company mail on a verified control link', async () => {
+it('an executor neither advertises nor accepts world mail on a verified control link', async () => {
   const root = mkdtempSync(join(tmpdir(), 'rawdesk-s3-9-executor-'));
-  const left = companyIdentity(A);
+  const left = worldIdentity(A);
   let pairing: Awaited<ReturnType<typeof startPairing>> | undefined;
   try {
     const endpoint = { instanceId: 'executor', instanceRoot: join(root, 'instances', 'executor') };
     const address = installLocalIdentity(endpoint, 'executor');
     const keys = identity(address);
-    const executor: PeerIdentity = { address, mode: 'executor', fingerprint: keys.fingerprint, allowedCompanies: [A] };
+    const executor: PeerIdentity = { address, mode: 'executor', fingerprint: keys.fingerprint, allowedWorlds: [A] };
     const trust = deviceTrustLog(endpoint.instanceRoot, address);
     try {
       const decisionId = randomUUID(), challengeId = randomUUID(), commandId = randomUUID();
@@ -169,8 +169,8 @@ it('an executor neither advertises nor accepts company mail on a verified contro
     const delivered = vi.spyOn(routes.remote, 'deliver');
     let node!: ReturnType<typeof createLanNode>;
     pairing = await startPairing(endpoint, { address, mode: 'executor', kind: 'test' }, {
-      identity: { open: () => keys.identity }, settings: { host: '127.0.0.1', port: 0, loopback: true, allowedCompanies: [A] },
-      companyRemote: routes.remote, bindListener: async instance => { node = instance; return 0; },
+      identity: { open: () => keys.identity }, settings: { host: '127.0.0.1', port: 0, loopback: true, allowedWorlds: [A] },
+      worldRemote: routes.remote, bindListener: async instance => { node = instance; return 0; },
     });
     const caps = await pairing.engine({ ...command('devices.capabilities', address), params: {} });
     expect(caps).toMatchObject({ commandVersions: { 'devices.capabilities': 1 } });

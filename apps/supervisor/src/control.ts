@@ -92,7 +92,7 @@ function controlRound(controlSocket: string, request: TreeInterrupt | TreeStop, 
   });
 }
 
-// The company writer resolves after its transaction commits. Measure this separately from the OS response.
+// The world writer resolves after its transaction commits. Measure this separately from the OS response.
 export async function commitControlReceipt(receipt: TreeControlReceipt, commit: (receipt: TreeControlReceipt) => Promise<void>, mark?: ControlMark) {
   const started = performance.now();
   mark?.(receipt.header.requestId, receipt.round.attemptId, 'commitQueuedMs', controlClockMs());

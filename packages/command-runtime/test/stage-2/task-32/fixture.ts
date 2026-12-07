@@ -3,7 +3,7 @@ import { generateKeyPairSync, sign } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { getValidator } from '@rawdesk/contracts/accounting/validate';
 import type { PublishedPriceTable, ReadAccountingParams } from '@rawdesk/contracts/accounting';
-import type { CompanyAddress } from '@rawdesk/contracts/base';
+import type { WorldAddress } from '@rawdesk/contracts/base';
 import type { AuthMode, RoundTerminal } from '@rawdesk/contracts/driver';
 import type { BudgetLimit, LedgerScope, RoundRef, TokenUsage, UsageBasis } from '@rawdesk/contracts/round';
 import { limitTarget, readBudget, readLedger, rowChange } from '@rawdesk/budget/limits';
@@ -20,19 +20,19 @@ import { accountingReadDomains, pricingHandlers } from '../../../src/pricing-com
 import { executeAccountingLimit } from '../../../src/pricing-ports.js';
 
 const engine = createRequire(new URL('../../../../../apps/engine/package.json', import.meta.url));
-const { openCompanyDatabase, watermark } = engine('@rawdesk/sqlite-store/company-db') as {
-  openCompanyDatabase(options: { path: string; company: CompanyAddress }): DatabaseSync;
+const { openWorldDatabase, watermark } = engine('@rawdesk/sqlite-store/world-db') as {
+  openWorldDatabase(options: { path: string; world: WorldAddress }): DatabaseSync;
   watermark(db: DatabaseSync): number;
 };
-const { companyTransactions } = engine('@rawdesk/sqlite-store/writer') as {
-  companyTransactions(db: DatabaseSync, company: CompanyAddress): TransactionPort;
+const { worldTransactions } = engine('@rawdesk/sqlite-store/writer') as {
+  worldTransactions(db: DatabaseSync, world: WorldAddress): TransactionPort;
 };
 export const device = { deviceId: 'host', instanceId: 'test' };
-export const company = { ...device, companyId: 'studio' };
+export const world = { ...device, worldId: 'studio' };
 export const boss: AuthenticatedCaller = { source: device, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 };
 export const editor: AuthenticatedCaller = { ...boss, principal: 'role', subjectId: 'catalog-editor' };
 export const ordinary: AuthenticatedCaller = { ...boss };
-export const scope = { scope: 'company', companyId: company.companyId } as const;
+export const scope = { scope: 'world', worldId: world.worldId } as const;
 export const basis: UsageBasis = { kind: 'reported', sourceRef: 'frame-5', observedAtMs: 105 };
 export const tokens: TokenUsage = { input: 2, output: 3, cacheRead: 2, cacheCreation: 1 };
 export const comparable: PublishedPriceTable = { sourceRef: 'catalog', vendor: 'codex', currency: 'USD', version: 'listed',
@@ -43,14 +43,14 @@ export const comparable: PublishedPriceTable = { sourceRef: 'catalog', vendor: '
 export const exact: PublishedPriceTable = { ...comparable, version: 'public', models: [
   { model: 'new', rates: { input: 500_000, output: 500_000, cacheRead: 0, cacheCreation: 0 } },
 ] };
-export const global: LedgerScope = { kind: 'company', scopeId: company.companyId, currency: 'USD' };
+export const global: LedgerScope = { kind: 'world', scopeId: world.worldId, currency: 'USD' };
 export const business: LedgerScope = { kind: 'business', scopeId: 'books', currency: 'USD' };
-const env = { target: company, protocolMajor: 1 };
+const env = { target: world, protocolMajor: 1 };
 const validSnapshot = getValidator('#/definitions/AccountingSnapshot');
 
 export function fixture() {
-  const db = openCompanyDatabase({ path: ':memory:', company });
-  const writer = companyTransactions(db, company);
+  const db = openWorldDatabase({ path: ':memory:', world });
+  const writer = worldTransactions(db, world);
   const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
   const control = { address: device, controlId: 'proof', publicKey };
   let n = 0;
@@ -81,7 +81,7 @@ export function fixture() {
     });
   }
   function seat(roleId: string, accountRef: string, office = false, windows: string[] = [], generation = 0, model = 'new') {
-    const role = { ...company, roleId };
+    const role = { ...world, roleId };
     const sessionId = 'session/' + roleId + '/' + generation;
     write(tx => tx.apply(assignOccupant(tx, role, {
       ...(office ? scope : { businessId: 'books' }), execution: device, driverVersion: '1', accountConfigVersion: '1',
@@ -121,14 +121,14 @@ export function fixture() {
     const challenge = issued.result;
     const proof = { challenge, signature: sign('sha256', Buffer.from(canonicalOwnerJSON(challenge)), privateKey).toString('base64') };
     return executeAccountingLimit(writer, { ...unsigned, params: { limit, proof } }, actor, actor === boss ? control : undefined, budget,
-      () => ({ companyCurrency: 'USD', creditsCurrency }));
+      () => ({ worldCurrency: 'USD', creditsCurrency }));
   }
   function read(params: ReadAccountingParams<'wire'>, unit?: string) {
     const domains = accountingReadDomains(params);
     const rows = db.prepare('SELECT domain,id,version,value_json FROM current_rows WHERE domain IN (SELECT value FROM json_each(?)) ORDER BY commit_sequence,id')
       .all(JSON.stringify(domains)).map(r => ({ ref: { domain: String(r.domain), id: String(r.id) },
         row: { version: Number(r.version), value: JSON.parse(String(r.value_json)) } }));
-    const snapshot = readBudget(company, 'USD', params, { rows, watermark: watermark(db) }, unit);
+    const snapshot = readBudget(world, 'USD', params, { rows, watermark: watermark(db) }, unit);
     if (!validSnapshot(snapshot)) throw Error('Invalid accounting snapshot: ' + JSON.stringify(snapshot));
     return snapshot;
   }

@@ -16,7 +16,7 @@ const version = ['grant', 'revoke', 'cancel'].indexOf(step);
 assert.ok(version >= 0);
 const execution = { deviceId: 'proof-mac', instanceId };
 const change = {
-  operation: 'privacy.setGrant', commandId: randomUUID(), company: { ...execution, companyId: 'sample' },
+  operation: 'privacy.setGrant', commandId: randomUUID(), world: { ...execution, worldId: 'sample' },
   expectedVersion: version, params: { grant: { businessId: 'sample', credentialRef: 'marker', execution, granted: step !== 'revoke' } },
 };
 
@@ -28,7 +28,7 @@ async function drive(contents) {
   if (systemPresence && step === 'grant') console.log('0.1.0 请接受首次登记「' + enrollment + '」。');
   if (systemPresence && step === 'revoke') console.log('已换到 0.1.1。请记录是否再次出现登记框，以及另外出现的钥匙串访问授权框次数。');
   const read = await contents.executeJavaScript(
-    'window.rawdeskOwner.grants(' + JSON.stringify(change.company) + ', {"businessId":"sample"})');
+    'window.rawdeskOwner.grants(' + JSON.stringify(change.world) + ', {"businessId":"sample"})');
   assert.equal(read.ok, true, JSON.stringify(read));
   if (!systemPresence) {
     if (step === 'grant') {
@@ -45,7 +45,7 @@ async function drive(contents) {
   const { digest, canonical, targetId } = shown.value;
   assert.equal(createHash('sha256').update(canonical).digest('hex'), digest);
   assert.deepEqual(JSON.parse(canonical), {
-    method: change.operation, target: change.company, expectedVersion: version, params: change.params,
+    method: change.operation, target: change.world, expectedVersion: version, params: change.params,
   });
   const operation = '确认 ' + change.operation + '，目标 ' + targetId + '，版本 ' + version + '（实例 ' + instanceId + '）';
   if (systemPresence) console.log(desktopVersion, { grant: '请确认授权', revoke: '请确认撤销', cancel: '请取消本次操作' }[step],

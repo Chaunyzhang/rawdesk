@@ -17,8 +17,8 @@ import { getValidator } from '@rawdesk/contracts/harness/validate';
 import { selectAccount, readAccountBinding, type AccountIdentityEvidence } from '@rawdesk/occupancy/accounts';
 import { assignOccupant } from '@rawdesk/occupancy/attempt';
 import { closeOccupant } from '@rawdesk/occupancy/close-worker';
-import { openCompanyDatabase, watermark } from '@rawdesk/sqlite-store/company-db';
-import { companyTransactions } from '@rawdesk/sqlite-store/writer';
+import { openWorldDatabase, watermark } from '@rawdesk/sqlite-store/world-db';
+import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { mailWakeupRef } from '@rawdesk/wakeups/mail';
 import { legacyAccountSelection, missingAccountNotice, readLegacyExecutionConfig, resolveAccountConfig,
   type LegacyExecutionConfig } from '../../../src/execution/account-config.js';
@@ -28,10 +28,10 @@ import { deliveryRef, prepareMailWake, put } from '../../../src/execution/wake.j
 import { mailHandlers } from '../../../src/server.js';
 
 const local = { deviceId: 'test-mac', instanceId: 'account-test' };
-const company = { ...local, companyId: 'studio' };
+const world = { ...local, worldId: 'studio' };
 const owner: AuthenticatedCaller = { source: local, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 };
-const role = { ...company, roleId: 'pm' };
-const scope = { companyId: company.companyId, scope: 'business', businessId: 'original' } satisfies ExecutionScope;
+const role = { ...world, roleId: 'pm' };
+const scope = { worldId: world.worldId, scope: 'business', businessId: 'original' } satisfies ExecutionScope;
 const workspace = { ownerDeviceId: local.deviceId, rootId: 'workspace', relativePath: '.' };
 const conversationId = 'owner/' + role.roleId;
 
@@ -44,21 +44,21 @@ function outcome<T extends Record<string, unknown>>(receipt: Receipt<T>) {
 }
 
 function fixture(directory: string, legacy?: LegacyExecutionConfig, overrides?: AccountCommandPorts) {
-  const db = openCompanyDatabase({ company, path: join(directory, 'company.sqlite') });
-  const writer = companyTransactions(db, company, checkSessionWrite);
+  const db = openWorldDatabase({ world, path: join(directory, 'world.sqlite') });
+  const writer = worldTransactions(db, world, checkSessionWrite);
   const handlers = accountHandlers({
     legacySelection: (tx, role, scope) => legacyAccountSelection(tx, role, scope, legacy), ...overrides,
   });
   function write<T>(fn: (tx: WriteTransaction) => T): T {
     let result!: T;
-    writer.commit({ protocolMajor: 1, method: 'execution.test', commandId: 'local', target: company, params: {} }, owner, tx => {
+    writer.commit({ protocolMajor: 1, method: 'execution.test', commandId: 'local', target: world, params: {} }, owner, tx => {
       result = fn(tx);
       return { status: 'applied', commandId: 'local', commitSequence: tx.commitSequence, result: {} };
     });
     return result;
   }
   function register(commandId: string, params: AccountRegistration, caller = owner) {
-    return execute(writer, { protocolMajor: 1, method: 'occupancy.registerAccount', commandId, target: company, params },
+    return execute(writer, { protocolMajor: 1, method: 'occupancy.registerAccount', commandId, target: world, params },
       caller, handlers['occupancy.registerAccount']);
   }
   function bind(commandId: string, selection: HarnessSelection, expectedVersion: number,
@@ -79,12 +79,12 @@ function fixture(directory: string, legacy?: LegacyExecutionConfig, overrides?: 
   }
   function send(messageId: string) {
     const request: WireCommandEnvelope = { protocolMajor: 1, method: 'conversation.send', commandId: 'send/' + messageId,
-      target: company, params: { messageId, conversationId, workspace, body: '继续这件事', recipients: [role], mentions: [role] } };
-    return execute(writer, request, owner, mailHandlers(fileURLToPath(new URL('../../../../../presets', import.meta.url)), company)(request.method));
+      target: world, params: { messageId, conversationId, workspace, body: '继续这件事', recipients: [role], mentions: [role] } };
+    return execute(writer, request, owner, mailHandlers(fileURLToPath(new URL('../../../../../presets', import.meta.url)), world)(request.method));
   }
   try {
     write(tx => {
-      put(tx, { domain: 'organization.company', id: company.companyId }, { businessId: scope.businessId, presetId: 'default' });
+      put(tx, { domain: 'organization.world', id: world.worldId }, { businessId: scope.businessId, presetId: 'default' });
       put(tx, { domain: 'organization.business', id: scope.businessId }, { workspace });
       put(tx, { domain: 'organization.business', id: 'new-business' }, { workspace });
       put(tx, { domain: 'organization.role', id: role.roleId },
@@ -98,7 +98,7 @@ function fixture(directory: string, legacy?: LegacyExecutionConfig, overrides?: 
   }
 }
 
-function withCompany(run: (f: ReturnType<typeof fixture>, directory: string, legacy: LegacyExecutionConfig | undefined) => void,
+function withWorld(run: (f: ReturnType<typeof fixture>, directory: string, legacy: LegacyExecutionConfig | undefined) => void,
   options: { legacy?: boolean; config?: unknown; ports?: AccountCommandPorts } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'rawdesk-task-21-'));
   try {
@@ -124,7 +124,7 @@ function withCompany(run: (f: ReturnType<typeof fixture>, directory: string, leg
 }
 
 it('retains the old account and org scope, then applies only explicit, versioned selections', () => {
-  withCompany((f, directory, legacy) => {
+  withWorld((f, directory, legacy) => {
     expect(f.resolve()).toMatchObject({ source: 'legacy', selection: { accountRef: 'old-ledger-id', model: 'old-model' },
       config: { accountConfigVersion: 'original-cfg', windows: [{ windowId: 'old-window', reservedBps: 1 }],
         credentials: { original: { 'fixture-key-ref': 'VENDOR_API_KEY' } } } });
@@ -166,7 +166,7 @@ it('uses trusted evidence to link aliases and holds the original binding on conf
     evidence.set(sourceRef, { sourceRef, registration: registration(configRef), subjectId });
     return { ...registration(configRef), identityEvidenceRef: sourceRef };
   };
-  withCompany(f => {
+  withWorld(f => {
     const a = outcome(f.register('verified-a', observe('profile-a', 'vendor/a', 'identity-a')));
     expect(a.registration.identityEvidenceRef).toBe('vendor/a');
     const spoof = outcome(f.register('spoof', { ...registration('profile-c'), identityEvidenceRef: 'vendor/a' }));
@@ -191,7 +191,7 @@ it('uses trusted evidence to link aliases and holds the original binding on conf
 });
 
 it('preserves mailbox and budget reads when no config exists and files one notice', () => {
-  withCompany(f => {
+  withWorld(f => {
     expect(f.resolve()).toEqual({ source: 'missing' });
     expect(f.send('first').status).toBe('received');
     expect(f.send('second').status).toBe('received');
@@ -208,14 +208,14 @@ it('preserves mailbox and budget reads when no config exists and files one notic
     expect(f.write(tx => tx.readRow({ domain: 'owner-inbox.item', id }))?.value.status).toBe('open');
     expect(f.bind('bind', { accountRef }, 0).status).toBe('applied');
     expect(f.write(tx => tx.readRow({ domain: 'owner-inbox.item', id }))?.value.status).toBe('resolved');
-    const budget = readBudget(company, 'USD', { businessId: scope.businessId }, { watermark: watermark(f.db), rows: [] });
-    expect(budget).toMatchObject({ business: { used: 0 }, company: { used: 0 }, accountWindows: [] });
+    const budget = readBudget(world, 'USD', { businessId: scope.businessId }, { watermark: watermark(f.db), rows: [] });
+    expect(budget).toMatchObject({ business: { used: 0 }, world: { used: 0 }, accountWindows: [] });
   });
 });
 
 it('keeps an exhausted account and delegates only an explicit live switch with the original binding', () => {
   const handoffs: Parameters<NonNullable<AccountCommandPorts['handoff']>>[1][] = [];
-  withCompany(f => {
+  withWorld(f => {
     const a = outcome(f.register('sub', registration('subscription'))).accountRef;
     const b = outcome(f.register('api', registration('paid', 'apiKey'))).accountRef;
     f.bind('select-a', { accountRef: a, model: 'same-model' }, 0);
@@ -264,44 +264,44 @@ it('keeps an exhausted account and delegates only an explicit live switch with t
 
 it('treats proxy-quota-only configuration as missing account and leaves the proxy setting readable', () => {
   const proxyConfig = { treeUnconfirmedBytes: 262144 };
-  withCompany((f, directory, legacy) => {
+  withWorld((f, directory, legacy) => {
     expect(legacy).toBeUndefined();
     expect(f.resolve()).toEqual({ source: 'missing' });
     expect(f.send('quota-only-mail').status).toBe('received');
     f.write(tx => tx.apply(missingAccountNotice(tx, role, scope)));
     expect(f.write(tx => tx.readRow(mailWakeupRef(role)))?.value.status).toBe('pending');
-    expect(readBudget(company, 'USD', { businessId: scope.businessId }, { watermark: watermark(f.db), rows: [] }))
-      .toMatchObject({ business: { used: 0 }, company: { used: 0 } });
+    expect(readBudget(world, 'USD', { businessId: scope.businessId }, { watermark: watermark(f.db), rows: [] }))
+      .toMatchObject({ business: { used: 0 }, world: { used: 0 } });
     expect(JSON.parse(readFileSync(join(directory, 'execution.json'), 'utf8'))).toEqual(proxyConfig);
   }, { config: proxyConfig });
 });
 
-it('keeps the upgraded company-scope preset role on the original account and files a notice for the new role', () => {
-  const ceo = { ...company, roleId: 'ceo' };
-  const newRole = { ...company, roleId: 'new-company-role' };
-  const companyScope = { companyId: company.companyId, scope: 'company' } as const;
-  withCompany((f, _directory, legacy) => {
+it('keeps the upgraded world-scope preset role on the original account and files a notice for the new role', () => {
+  const ceo = { ...world, roleId: 'ceo' };
+  const newRole = { ...world, roleId: 'new-world-role' };
+  const worldScope = { worldId: world.worldId, scope: 'world' } as const;
+  withWorld((f, _directory, legacy) => {
     f.write(tx => {
-      put(tx, { domain: 'organization.role', id: ceo.roleId }, { address: ceo, scope: 'company', presetId: 'default' });
-      put(tx, { domain: 'organization.role', id: newRole.roleId }, { address: newRole, scope: 'company' });
+      put(tx, { domain: 'organization.role', id: ceo.roleId }, { address: ceo, scope: 'world', presetId: 'default' });
+      put(tx, { domain: 'organization.role', id: newRole.roleId }, { address: newRole, scope: 'world' });
     });
     f.write(tx => {
-      expect(resolveAccountConfig(tx, ceo, companyScope, legacy)).toMatchObject({ source: 'legacy',
+      expect(resolveAccountConfig(tx, ceo, worldScope, legacy)).toMatchObject({ source: 'legacy',
         selection: { accountRef: 'old-ledger-id' }, config: { accountConfigVersion: 'original-cfg' } });
-      expect(resolveAccountConfig(tx, role, companyScope, legacy).source).toBe('missing');
-      expect(resolveAccountConfig(tx, newRole, companyScope, legacy).source).toBe('missing');
-      const notice = missingAccountNotice(tx, newRole, companyScope);
-      expect(notice.rows[0]?.next.value).toMatchObject({ companyId: company.companyId, scope: 'company',
-        visibility: 'company', body: '这个岗位还没选 Agent。选好后就能开工。', sourceRole: newRole });
+      expect(resolveAccountConfig(tx, role, worldScope, legacy).source).toBe('missing');
+      expect(resolveAccountConfig(tx, newRole, worldScope, legacy).source).toBe('missing');
+      const notice = missingAccountNotice(tx, newRole, worldScope);
+      expect(notice.rows[0]?.next.value).toMatchObject({ worldId: world.worldId, scope: 'world',
+        visibility: 'world', body: '这个岗位还没选 Agent。选好后就能开工。', sourceRole: newRole });
       expect(notice.rows[0]?.next.value).not.toHaveProperty('businessId');
       tx.apply(notice);
-      expect(missingAccountNotice(tx, newRole, companyScope).rows).toEqual([]);
+      expect(missingAccountNotice(tx, newRole, worldScope).rows).toEqual([]);
     });
   }, { legacy: true });
 });
 
 it('binds a closed placement with the public empty generation and rejects a stale carry request', () => {
-  withCompany(f => {
+  withWorld(f => {
     const a = outcome(f.register('reg-closed', registration('profile-closed'))).accountRef;
     f.place(a, 'closed-session');
     const closedStatus = f.write(tx => {
@@ -318,7 +318,7 @@ it('binds a closed placement with the public empty generation and rejects a stal
 });
 
 it('rejects malformed scope before a binding version lookup', () => {
-  withCompany(f => {
+  withWorld(f => {
     const request = { protocolMajor: 1, method: 'occupancy.bindAccount', commandId: 'bad-scope', target: role,
       params: { selection: { accountRef: 'account' }, occupancyGeneration: 0 } };
     for (const invalidScope of [undefined, null, 'business', {}]) {
@@ -334,7 +334,7 @@ it('rejects malformed scope before a binding version lookup', () => {
 });
 
 it('drops a previous driver model on a switch while honoring an explicitly requested target model', () => {
-  withCompany(f => {
+  withWorld(f => {
     const codex = outcome(f.register('reg-codex', { ...registration('codex-profile'), driverId: 'codex' })).accountRef;
     const agy = outcome(f.register('reg-agy', { ...registration('agy-profile'), driverId: 'agy' })).accountRef;
     const receipt = outcome(f.bind('switch-legacy-driver', { accountRef: codex }, 0));
@@ -347,11 +347,11 @@ it('drops a previous driver model on a switch while honoring an explicitly reque
   }, { legacy: true });
 });
 
-it('checks the entry method, accepts a same-company session and rejects foreign or revoked tokens', () => {
-  withCompany(f => {
-    const session = { role: { ...company, roleId: 'peer' }, execution: local, businessId: scope.businessId,
+it('checks the entry method, accepts a same-world session and rejects foreign or revoked tokens', () => {
+  withWorld(f => {
+    const session = { role: { ...world, roleId: 'peer' }, execution: local, businessId: scope.businessId,
       sessionId: 'peer-session', occupancyGeneration: 1, tree: { treeId: 'peer-tree', launchId: 'peer-launch', treeGeneration: 1 } };
-    const foreign = { ...session, role: { ...session.role, companyId: 'other' } };
+    const foreign = { ...session, role: { ...session.role, worldId: 'other' } };
     f.write(tx => {
       tx.apply(registerSessionToken(session, 'peer-token'));
       tx.apply(registerSessionToken(foreign, 'foreign-token'));
@@ -371,7 +371,7 @@ it('checks the entry method, accepts a same-company session and rejects foreign 
       .toThrow(expect.objectContaining({ error: expect.objectContaining({ code: 'ACCESS_DENIED' }) }));
 
     const register: HarnessRequest<'occupancy.registerAccount'> = { protocolMajor: 1, method: 'occupancy.registerAccount',
-      commandId: 'wrong-entry', target: company, params: registration('misrouted-profile') };
+      commandId: 'wrong-entry', target: world, params: registration('misrouted-profile') };
     expect(f.route(register, 'occupancy.bindAccount')).toMatchObject({ error: { code: 'INVALID_ARGUMENT' } });
     const start: HarnessRequest<'occupancy.start'> = { protocolMajor: 1, method: 'occupancy.start',
       commandId: 'wrong-register-entry', target: role, params: { occupancyGeneration: 0 } };

@@ -5,28 +5,28 @@ import { expect, it, vi } from 'vitest';
 import { grantRef } from '@rawdesk/privacy/grant';
 import { trustRef } from '@rawdesk/privacy/device-trust';
 import type { ManagedToolSource } from '@rawdesk/system-integrations/git/managed-tools';
-import { company, host, editor } from '../../stage-2/task-4/fixture.js';
+import { world, host, editor } from '../../stage-2/task-4/fixture.js';
 import { put } from '../../../src/execution/wake.js';
 import { launchRef, type Launch, type PeerRoute } from '../../../src/execution/peer-placement.js';
 import * as transport from '../../../src/execution/broker.js';
-import { approvalCompany } from './company.js';
+import { approvalWorld } from './world.js';
 
 it.each(['approve twice', 'expire', 'reject', 'disconnect before release', 'lose result', 'revoked credential', 'interrupt', 'stale observation', 'invalid request', 'git tool result', 'vendor tool result'])(
   'commits and settles only the original request when asked to %s', async scenario => {
     const root = mkdtempSync(join(tmpdir(), 'rd-decision-'));
-    const remoteRoot = join(root, 'executor'), localRoot = join(root, 'company');
+    const remoteRoot = join(root, 'executor'), localRoot = join(root, 'world');
     mkdirSync(remoteRoot); mkdirSync(localRoot);
     const permissions = vi.fn(), otherPermissions = vi.fn();
     const controls = new Map([[editor.roleId, { attemptId: 'attempt', permissions, drive: () => undefined }],
       ['other', { attemptId: 'other', permissions: otherPermissions, drive: () => undefined }]]);
-    const db = approvalCompany(localRoot, true, controls);
+    const db = approvalWorld(localRoot, true, controls);
     const execution = { deviceId: 'executor', instanceId: 'red' };
     const round = { role: editor, occupancyGeneration: 3, sessionId: 'session', roundId: 'round', attemptId: 'attempt' };
     const tree = { treeId: 'original-tree', treeGeneration: 1, launchId: 'original-launch' };
     const binding = { round, businessId: 'a', execution, settingsVersion: '1', ruleVersion: 1 };
     const launch = { tree, header: { connectionGeneration: 2, engineLaunchId: 'host-process' }, permit: { intentId: 'intent', consumptionId: 'turn-charge', permitId: 'permit', binding } } as Launch;
-    const address = { address: execution, mode: 'executor' as const, fingerprint: 'a'.repeat(64), allowedCompanies: [company] };
-    const peer = { company, execution, engineLaunchId: 'host-process', connectionGeneration: 2, trustVersion: 1,
+    const address = { address: execution, mode: 'executor' as const, fingerprint: 'a'.repeat(64), allowedWorlds: [world] };
+    const peer = { world, execution, engineLaunchId: 'host-process', connectionGeneration: 2, trustVersion: 1,
       subject: { peer: address, connectionGeneration: 2 } } as PeerRoute;
     const vendor = scenario.endsWith('tool result');
     const requestTarget = { round, vendorSessionId: 'thread', vendorRoundId: 'turn', vendorConnectionGeneration: 1 };
@@ -98,7 +98,7 @@ it.each(['approve twice', 'expire', 'reject', 'disconnect before release', 'lose
           expect(await db.interrupt(round)).toMatchObject({ status: 'applied' });
           expect(db.card(id).approval.state).toBe('requestClosed');
           expect(send.mock.calls.map(([, packet]) => packet)).toEqual([{ peerExecution: {
-            method: 'approval', company, execution, query: { actionId: id, changed: true } } }]);
+            method: 'approval', world, execution, query: { actionId: id, changed: true } } }]);
           expect(permissions).toHaveBeenCalledOnce();
           expect(otherPermissions).not.toHaveBeenCalled();
         } finally { send.mockRestore(); }

@@ -8,9 +8,9 @@ import type { ArtifactVersion, AssignmentView, Worktree } from '@rawdesk/contrac
 import { roundDeliveryRef } from '@rawdesk/conversations/delivery';
 import { mailWakeupRef } from '@rawdesk/wakeups/mail';
 import { put } from '../../../src/execution/wake.js';
-import { business, ceo, company, editor, fixture, global, host, office, owner, repo } from '../task-4/fixture.js';
+import { business, ceo, world, editor, fixture, global, host, office, owner, repo } from '../task-4/fixture.js';
 
-const reviewer = { ...company, roleId: 'reviewer' };
+const reviewer = { ...world, roleId: 'reviewer' };
 const scope = business('a');
 const checkout = { ...repo, relativePath: 'worktrees/story' };
 const noExternalService = (): never => { throw new Error('Unexpected external service'); };
@@ -52,7 +52,7 @@ function setup() {
       row: { version: Number(row.version), value: JSON.parse(String(row.value_json)) },
     }));
     return workViews({ watermark: 0, rows }, () => undefined)['assignments.read']({
-      method: 'assignments.read', protocolMajor: 1, commandId: 'read', target: company, params: { assignmentId },
+      method: 'assignments.read', protocolMajor: 1, commandId: 'read', target: world, params: { assignmentId },
     });
   }
   function read({ domain, id }: RowRef) {
@@ -209,7 +209,7 @@ it('uses the graph author, role and implicit ownership when another role trigger
   const childId = intent.assignmentId as string;
   expect(f.view(childId)).toMatchObject({ assignment: { ...scope, origin: { role: ceo, messageId: dispatch.messageId } } });
   expect(f.read({ domain: 'conversations.message', id: dispatch.messageId })).toMatchObject({
-    ...scope, body: dispatch.body, sender: { ...company, kind: 'role', subjectId: ceo.roleId },
+    ...scope, body: dispatch.body, sender: { ...world, kind: 'role', subjectId: ceo.roleId },
   });
   const event = f.db.prepare('SELECT event_json FROM events WHERE event_id=?').get(childId);
   expect(JSON.parse(String(event?.event_json))).toMatchObject({ kind: 'assignments.dispatched', target: ceo, causeId: assignmentId });

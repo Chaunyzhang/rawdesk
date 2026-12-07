@@ -6,13 +6,13 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { connectLocal } from '@rawdesk/device-transport/local';
-import { companyTransactions } from '@rawdesk/sqlite-store/writer';
+import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { expect, it, vi } from 'vitest';
 import { pair, repo, wire, withInstances, type Guardian, type Site } from '../slice-5/instances.js';
 
 const engine = createRequire(join(repo, 'apps/engine/package.json'));
 const { issueSessionToken } = engine('@rawdesk/command-runtime/session-caller');
-const role = (s: Site) => ({ ...s.company, roleId: 'editor' });
+const role = (s: Site) => ({ ...s.world, roleId: 'editor' });
 const workspace = (s: Site) => ({ ownerDeviceId: s.address.deviceId, rootId: 'docs', relativePath: '.' });
 
 // Install only the two occupied seats before either writer starts. All business records come from the running engines.
@@ -21,14 +21,14 @@ function seat(site: Site) {
   try {
     const sessionId = randomUUID();
     const issued = issueSessionToken({ role: role(site), execution: site.address, occupancyGeneration: 1, sessionId,
-      scope: 'company', companyId: site.id, tree: { launchId: sessionId, treeId: sessionId, treeGeneration: 1 } });
-    companyTransactions(db, site.company).commit(wire(site.company, 'fixture.seat', {}, 'seat'),
+      scope: 'world', worldId: site.id, tree: { launchId: sessionId, treeId: sessionId, treeGeneration: 1 } });
+    worldTransactions(db, site.world).commit(wire(site.world, 'fixture.seat', {}, 'seat'),
       { principal: 'owner', source: site.address, subjectId: 'owner', sourceGeneration: 1 }, tx => {
         tx.apply({ rows: [
-          { ref: { domain: 'organization.company', id: site.id }, expectedVersion: 0, next: { version: 1,
+          { ref: { domain: 'organization.world', id: site.id }, expectedVersion: 0, next: { version: 1,
             value: { office: workspace(site), roleIds: ['editor'] } } },
           { ref: { domain: 'organization.role', id: 'editor' }, expectedVersion: 0, next: { version: 1,
-            value: { displayName: 'Editor', scope: 'company' } } },
+            value: { displayName: 'Editor', scope: 'world' } } },
           { ref: { domain: 'occupancy.current', id: 'editor' }, expectedVersion: 0, next: { version: 1,
             value: { occupancyGeneration: 1, sessionId } } },
         ] });
@@ -71,7 +71,7 @@ async function relay(port: number, committed: () => boolean) {
     } };
 }
 
-async function roleCli(site: Guardian, token: string, args: string[], params: object, id: string, target: Site['company'] = role(site)) {
+async function roleCli(site: Guardian, token: string, args: string[], params: object, id: string, target: Site['world'] = role(site)) {
   return site.cli([...args,
     '--instance', site.id, '--target', JSON.stringify(target), '--params', JSON.stringify(params), '--command-id', id],
   { ...site.env, RAWDESK_SESSION_TOKEN: token, RAWDESK_ROLE: JSON.stringify(role(site)) });
@@ -86,7 +86,7 @@ function wakes(db: DatabaseSync) {
 
 it('returns an offline delivery to the issuing seat once after losing its first acknowledgement', async () => {
   let author: string, editor: string;
-  await withInstances('company', async (a, b, resources) => {
+  await withInstances('world', async (a, b, resources) => {
     const left = resources.use(new DatabaseSync(a.database, { readOnly: true }));
     const right = resources.use(new DatabaseSync(b.database, { readOnly: true }));
     left.exec('PRAGMA busy_timeout=5000');
@@ -115,22 +115,22 @@ it('returns an offline delivery to the issuing seat once after losing its first 
     expect(bWake).toEqual([{ id: 'editor', version: 1, message: 'brief' }]);
     link.cut();
     await Promise.all(([[a, b], [b, a]] as const).map(([local, peer]) => vi.waitFor(async () => {
-      const snapshot = await local.call(wire(local.company, 'devices.status', { peer: peer.address }));
+      const snapshot = await local.call(wire(local.world, 'devices.status', { peer: peer.address }));
       expect(snapshot.devices).toMatchObject([{ state: 'offline', connectionGeneration: 2, peer: { address: peer.address } }]);
     }, { timeout: 3000 })));
     const filed = await roleCli(b, editor, ['assignments', 'deliver'], { original: received.remoteOriginal, delivery: {
       assignmentId: original.assignmentId, messageId: 'revision', body: 'Revised text', artifacts: [],
     } }, 'return');
-    expect(filed.result).toMatchObject({ source: b.company, target: a.company, sourceSequence: 1, commandId: 'return' });
+    expect(filed.result).toMatchObject({ source: b.world, target: a.world, sourceSequence: 1, commandId: 'return' });
     expect(filed.result).not.toHaveProperty('targetCommitSequence');
     expect(positions(left, 'return')).toEqual([]);
     expect(await status(b, readB, 'return')).toMatchObject({
       peerDeliveries: [{ waitingForPeer: true, waitingReason: 'peerOffline', sendStatus: 'queued' }],
     });
-    const newMail = await roleCli(b, editor, ['conversation', 'send'], { destination: a.company, message: {
+    const newMail = await roleCli(b, editor, ['conversation', 'send'], { destination: a.world, message: {
       conversationId: 'followup', messageId: 'followup', body: 'Later request', recipients: [role(a)], workspace: workspace(b),
-    } }, 'offline-request', b.company);
-    const cancel = { source: b.company, target: a.company, sourceGeneration: newMail.result.sourceGeneration, commandId: 'offline-request' };
+    } }, 'offline-request', b.world);
+    const cancel = { source: b.world, target: a.world, sourceGeneration: newMail.result.sourceGeneration, commandId: 'offline-request' };
     await vi.waitFor(async () => expect(await status(b, readB, cancel.commandId)).toMatchObject({
       peerDeliveries: [{ waitingForPeer: true, waitingReason: 'peerOffline', sendStatus: 'queued' }] }), { timeout: 3000 });
     expect(await roleCli(b, editor, ['devices', 'cancel-mail'], cancel, 'cancel')).toMatchObject({ result: { status: 'cancelled' } });
@@ -158,7 +158,7 @@ it('returns an offline delivery to the issuing seat once after losing its first 
     }
     const mailbox = await readA(wire(role(a), 'conversation.read', { conversationId: 'draft' }));
     expect(mailbox.messages).toMatchObject([{ messageId: 'brief' }, { messageId: 'revision', body: 'Revised text',
-      causeId: original.assignmentId, mentions: [role(a)], sender: { companyId: b.id, subjectId: 'editor' } }]);
+      causeId: original.assignmentId, mentions: [role(a)], sender: { worldId: b.id, subjectId: 'editor' } }]);
     expect((await readA(wire(role(a), 'assignments.read', { original }))).deliveries).toMatchObject([
       { delivery: { assignmentId: original.assignmentId, sender: { role: role(b) } }, message: { messageId: 'revision' } },
     ]);

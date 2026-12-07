@@ -19,7 +19,7 @@ const WebSocket = transport('ws');
 function identity(name: string) {
   const { privateKey: key, publicKey: pub } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
   const publicKey = pub.export({ type: 'spki', format: 'der' }), fingerprint = spkiFingerprint(publicKey);
-  const peer: PeerIdentity = { address: { deviceId: name, instanceId: name }, companyId: name, mode: 'company', fingerprint };
+  const peer: PeerIdentity = { address: { deviceId: name, instanceId: name }, worldId: name, mode: 'world', fingerprint };
   return { identity: { key, publicKey, fingerprint }, peer };
 }
 
@@ -31,13 +31,13 @@ function registered(peer: PeerIdentity) {
   const commandStarted = Promise.withResolvers<void>(), commandCancelled = Promise.withResolvers<void>();
   const ports: LanPorts = {
     read: () => ({ peer, paired, version: 1, connectionGeneration: generation }),
-    reconnect(subject, company) {
-      if (!paired || checkPeerIdentity(peer, subject.peer, company)) throw localFailure('ACCESS_DENIED');
+    reconnect(subject, world) {
+      if (!paired || checkPeerIdentity(peer, subject.peer, world)) throw localFailure('ACCESS_DENIED');
       if (subject.connectionGeneration <= generation) throw localFailure('WRITE_CONFLICT');
       generation = subject.connectionGeneration; return { connectionGeneration: generation, trustVersion: 1 };
     },
-    require(subject, company, binding) {
-      if (!paired || checkPeerIdentity(peer, subject.peer, company) || generation !== subject.connectionGeneration ||
+    require(subject, world, binding) {
+      if (!paired || checkPeerIdentity(peer, subject.peer, world) || generation !== subject.connectionGeneration ||
         generation !== binding.connectionGeneration || binding.trustVersion !== 1) throw localFailure('ACCESS_DENIED');
     },
     exchange() { throw Error('no pending offer'); }, observe() { throw Error('no pending exchange'); }, disconnect() { },
@@ -76,7 +76,7 @@ it('pins both TLS channels, fences reconnects and checks live grants before deli
   };
   const client = createLanNode(a.peer, a.identity, left.ports, dial);
   const other = identity('b'), replacement = createLanNode(other.peer, other.identity, right.ports);
-  const url = 'wss://candidate.invalid', target = { ...b.peer.address, companyId: 'b' };
+  const url = 'wss://candidate.invalid', target = { ...b.peer.address, worldId: 'b' };
   const wire = (method: string): WireCommandEnvelope => ({ method, target, protocolMajor: 1, commandId: randomUUID(), params: { sample: 42 } });
   try {
     expect(await client.candidate(url)).toEqual(b.peer);
@@ -85,7 +85,7 @@ it('pins both TLS channels, fences reconnects and checks live grants before deli
     expect(right.received).toEqual([]);
     route = server;
     await client.connect(url, b.peer, 2);
-    await expect(client.request(b.peer, 'query', { ...wire('test.read'), target: { ...target, companyId: 'wrong' } }))
+    await expect(client.request(b.peer, 'query', { ...wire('test.read'), target: { ...target, worldId: 'wrong' } }))
       .rejects.toMatchObject({ error: { code: 'INSTANCE_MISMATCH' } });
     await expect(client.connect(url, b.peer, 2)).rejects.toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
     await expect(client.request(b.peer, 'query', wire('newer.method'))).rejects.toMatchObject({ error: { code: 'PROTOCOL_UNSUPPORTED' } });
@@ -158,7 +158,7 @@ async function withExecutor(run: (fixture: {
 }) => Promise<void>) {
   const a = identity('a'), c = identity('c');
   const peer: PeerIdentity = { mode: 'executor', address: c.peer.address, fingerprint: c.peer.fingerprint,
-    allowedCompanies: [{ ...a.peer.address, companyId: 'a' }] };
+    allowedWorlds: [{ ...a.peer.address, worldId: 'a' }] };
   const right = registered(a.peer), left = registered(peer);
   const server = createLanNode(peer, c.identity, right.ports);
   const client = createLanNode(a.peer, a.identity, left.ports, () => {
@@ -173,9 +173,9 @@ async function withExecutor(run: (fixture: {
   } finally { await client.close(); await server.close(); }
 }
 
-it('an executor cannot be addressed as the calling company', () => withExecutor(async ({ client, peer, wire, ports }) => {
+it('an executor cannot be addressed as the calling world', () => withExecutor(async ({ client, peer, wire, ports }) => {
   const delivered = vi.spyOn(ports, 'deliver');
-  await expect(client.request(peer, 'query', { ...wire, target: { ...peer.address, companyId: 'a' } }))
+  await expect(client.request(peer, 'query', { ...wire, target: { ...peer.address, worldId: 'a' } }))
     .rejects.toMatchObject({ error: { code: 'INSTANCE_MISMATCH' } });
   expect(delivered).not.toHaveBeenCalled();
 }));
@@ -254,13 +254,13 @@ it('a pong after waking cannot renew revoked trust', async () => {
   } finally { timer.mockRestore(); }
 });
 
-it('status follows the live link when the company writer retains an older observation', async () => {
+it('status follows the live link when the world writer retains an older observation', async () => {
   const a = identity('a'), b = identity('b'), local = registered(b.peer), remote = registered(a.peer);
   const server = createLanNode(b.peer, b.identity, remote.ports);
   let link!: ReturnType<typeof createLanNode>;
   const service = await startPairing({ instanceId: 'a', instanceRoot: 'unused' },
-    { address: a.peer.address, kind: 'test', mode: 'company' }, {
-      identity: { open: () => a.identity }, settings: { host: '127.0.0.1', port: 0, loopback: true, companyId: 'a' },
+    { address: a.peer.address, kind: 'test', mode: 'world' }, {
+      identity: { open: () => a.identity }, settings: { host: '127.0.0.1', port: 0, loopback: true, worldId: 'a' },
       bindListener: async node => { link = node; return 0; },
       dial() {
         const [clientSide, serverSide] = duplexPair();
@@ -269,13 +269,13 @@ it('status follows the live link when the company writer retains an older observ
       }
     });
   let persisted: DeviceObservation | undefined;
-  const wire: WireCommandEnvelope = { method: 'devices.status', params: {}, target: { ...a.peer.address, companyId: 'a' },
+  const wire: WireCommandEnvelope = { method: 'devices.status', params: {}, target: { ...a.peer.address, worldId: 'a' },
     commandId: randomUUID(), protocolMajor: 1 };
   service.bind(async (_id, value: any) => {
     switch (value.action) {
       case 'read': return local.ports.read(value.peer);
-      case 'require': return local.ports.require(value.subject, value.company, value.binding);
-      case 'reconnect': return local.ports.reconnect(value.subject, value.company);
+      case 'require': return local.ports.require(value.subject, value.world, value.binding);
+      case 'reconnect': return local.ports.reconnect(value.subject, value.world);
       case 'snapshot': return { peers: [await local.ports.read(b.peer.address)], watermark: 1, observations: persisted ? [persisted] : [] };
       case 'changed':
         if (value.observation.state === 'offline') throw Error('writer unavailable');

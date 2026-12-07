@@ -9,7 +9,7 @@ import { sendClaudeMail, translateClaudeControlLine } from '../../../src/control
 import { usageEpoch, type AppliedConfig, type ClaudeRound, type ModelUsageSnapshot, type ResultUsage } from '../../../src/events.js';
 
 const local = { deviceId: 'desk', instanceId: 'instance' };
-const role = { ...local, companyId: 'company', roleId: 'editor' };
+const role = { ...local, worldId: 'world', roleId: 'editor' };
 const target = { round: { role, sessionId: 'rawdesk-session', occupancyGeneration: 2, roundId: 'round', attemptId: 'original' },
   vendorSessionId: 'claude-session', vendorConnectionGeneration: 3 };
 const tree = { launchId: 'launch', treeId: 'tree', treeGeneration: 1 };

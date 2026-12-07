@@ -14,22 +14,22 @@ import { canonicalOwnerJSON } from '@rawdesk/command-runtime/owner-authorize';
 import {
   installedBuildPaths, runtimeBuildId, buildManifestFile, buildPublicKeyFile, type UpdaterPort,
 } from '@rawdesk/command-runtime/update-ports';
-import type { CommandError, CompanyAddress } from '@rawdesk/contracts/base';
+import type { CommandError, WorldAddress } from '@rawdesk/contracts/base';
 import type {
   BuildRef, ProxyWatermark, SignedPlatformBuild, UpdateStatus, UpdateTicket, WriterIdentity,
 } from '@rawdesk/contracts/update';
 import { getValidator as updateValidator } from '@rawdesk/contracts/update/validate';
 import { engineAt, localFailure, readLocalIdentity, type LocalEndpoint } from '@rawdesk/device-transport/local';
 import { prepareBaseline } from '@rawdesk/sqlite-store/backup/snapshot';
-import { verifyCompany } from '@rawdesk/sqlite-store/company-db';
+import { verifyWorld } from '@rawdesk/sqlite-store/world-db';
 import { openRuntimeDatabase } from '@rawdesk/sqlite-store/writer-epoch';
 import { createActivationPort } from './activate.js';
 import { handoffWithSource, stoppedHandoffSource } from './handoff.js';
-import { privateMethod, sources, companyFile } from './writer-config.js';
+import { privateMethod, sources, worldFile } from './writer-config.js';
 
-function nativeUpdater(file: string, company: CompanyAddress, toolPath: string): UpdaterPort {
+function nativeUpdater(file: string, world: WorldAddress, toolPath: string): UpdaterPort {
   async function invoke(command: string, input: object) {
-    const child = spawn(file, [command, company.instanceId, company.companyId], { env: { PATH: toolPath } });
+    const child = spawn(file, [command, world.instanceId, world.worldId], { env: { PATH: toolPath } });
     // The updater writes build output to stderr and ends failures with a diagnostic.
     let tail = '';
     child.stderr.pipe(process.stderr, { end: false });
@@ -61,13 +61,13 @@ function buildFailureReason(error: unknown) {
 // compatible read-only reader even when the currently selected engine is offline.
 export function serveRuntimeControl(port: MessagePort, endpoint: LocalEndpoint, key: string, toolPath: string) {
   const { instance } = readLocalIdentity(endpoint);
-  const path = (company: CompanyAddress) => {
-    if (company.instanceId !== instance.instanceId || company.deviceId !== instance.deviceId) throw localFailure('INSTANCE_MISMATCH');
-    return companyFile({ endpoint }, company.companyId);
+  const path = (world: WorldAddress) => {
+    if (world.instanceId !== instance.instanceId || world.deviceId !== instance.deviceId) throw localFailure('INSTANCE_MISMATCH');
+    return worldFile({ endpoint }, world.worldId);
   };
   async function writerCall(writer: WriterIdentity, action: string, value: unknown, signal?: AbortSignal) {
     const reply = await engineAt(endpoint, writer.engineLaunchId).command({ method: privateMethod,
-      protocolMajor: 1, commandId: randomUUID(), target: writer.company, params: { key, writer, action, value } }, signal);
+      protocolMajor: 1, commandId: randomUUID(), target: writer.world, params: { key, writer, action, value } }, signal);
     if ('error' in reply) throw { error: reply.error };
     return reply.result;
   }
@@ -100,7 +100,7 @@ export function serveRuntimeControl(port: MessagePort, endpoint: LocalEndpoint, 
       updateId = ticket.updateId;
       port.postMessage({ buildStatus: registration.status });
       step = '准备基线';
-      const updater = nativeUpdater(join(root, running.updater), writer.company, toolPath);
+      const updater = nativeUpdater(join(root, running.updater), writer.world, toolPath);
       const baseline = await mergeBaseline(writer, updateId, updater, stoppedLaunchId);
       if (baseline.state === 'active') return;
       step = '构建候选';
@@ -121,8 +121,8 @@ export function serveRuntimeControl(port: MessagePort, endpoint: LocalEndpoint, 
   }
   async function mergeBaseline(writer: WriterIdentity, updateId: string, updater: UpdaterPort, stoppedLaunchId?: string) {
     const root = endpoint.instanceRoot;
-    const { company } = writer;
-    const database = { company, path: path(company) };
+    const { world } = writer;
+    const database = { world, path: path(world) };
     const directory = dirname(database.path);
     const configurations = new Map<string, string>();
     return prepareBaseline({
@@ -144,17 +144,17 @@ export function serveRuntimeControl(port: MessagePort, endpoint: LocalEndpoint, 
       updater,
     }, updateId);
   }
-  function* companyDatabases() {
-    const directory = join(endpoint.instanceRoot, 'companies');
+  function* worldDatabases() {
+    const directory = join(endpoint.instanceRoot, 'worlds');
     for (const entry of existsSync(directory) ? readdirSync(directory, { withFileTypes: true }) : []) {
-      if (!entry.isDirectory() || !entry.name.startsWith('company-')) continue;
-      const company = { ...instance, companyId: decodeURIComponent(entry.name.slice(8)) };
-      if (!existsSync(path(company))) continue;
-      const db = new DatabaseSync(path(company), { readOnly: true });
+      if (!entry.isDirectory() || !entry.name.startsWith('world-')) continue;
+      const world = { ...instance, worldId: decodeURIComponent(entry.name.slice('world-'.length)) };
+      if (!existsSync(path(world))) continue;
+      const db = new DatabaseSync(path(world), { readOnly: true });
       try {
         db.exec('PRAGMA busy_timeout=500; BEGIN');
-        verifyCompany(db, company);
-        yield { company, db };
+        verifyWorld(db, world);
+        yield { world, db };
       } finally { db.close(); }
     }
   }
@@ -162,7 +162,7 @@ export function serveRuntimeControl(port: MessagePort, endpoint: LocalEndpoint, 
     const { action, value, stopped, positions = [] } = message;
     const cut = { proxyWatermarks: positions };
     async function stoppedCall<T>(writer: WriterIdentity, run: (source: ReturnType<typeof stoppedHandoffSource>) => T) {
-      const db = openRuntimeDatabase({ company: writer.company, path: path(writer.company) });
+      const db = openRuntimeDatabase({ world: writer.world, path: path(writer.world) });
       try { return await run(stoppedHandoffSource(db, writer, sources({ endpoint }, cut))); }
       finally { db.close(); }
     }
@@ -182,7 +182,7 @@ export function serveRuntimeControl(port: MessagePort, endpoint: LocalEndpoint, 
       case 'prepareMerge': return prepareMerge(value.writer, value.actionId, value.repository, value.updateId, value.stoppedLaunchId);
       case 'buildStatus': {
         let latest: { status: UpdateStatus; updatedAtMs: number } | undefined;
-        for (const { db } of companyDatabases()) {
+        for (const { db } of worldDatabases()) {
           const row = db.prepare(`SELECT value_json FROM current_rows WHERE domain='runtime.buildStatus'
             AND (? IS NULL OR value_json ->> '$.status.updateId' = ?)
             ORDER BY commit_sequence DESC LIMIT 1`).get(value.updateId ?? null, value.updateId ?? null);
@@ -197,15 +197,15 @@ export function serveRuntimeControl(port: MessagePort, endpoint: LocalEndpoint, 
         const { writer, updateId, source } = value;
         // The outgoing epoch normally recorded the event with the handoff.
         // A command joining an interrupted or completed rollback still needs an event.
-        const db = new DatabaseSync(path(writer.company), { readOnly: true });
+        const db = new DatabaseSync(path(writer.world), { readOnly: true });
         try {
-          verifyCompany(db, writer.company);
+          verifyWorld(db, writer.world);
           const row = db.prepare("SELECT value_json FROM current_rows WHERE domain='runtime.rollbackCommand' AND id=?").get(source.key);
           if (row && JSON.parse(String(row.value_json)).updateId === updateId) return;
         } finally { db.close(); }
         return writerCall(writer, 'recordRollback', { updateId, source });
       }
-      case 'readExecution': return activation.readExecution(value.company, value.updateId);
+      case 'readExecution': return activation.readExecution(value.world, value.updateId);
       case 'handoff': return activation.handoff(value);
       case 'acquire': return activation.acquire(value);
       case 'activate': return activation.activate(value);
@@ -215,13 +215,13 @@ export function serveRuntimeControl(port: MessagePort, endpoint: LocalEndpoint, 
       case 'writer': return writerCall(value.writer, value.action, value.value, message.signal);
       case 'inspect': {
         const writers: WriterIdentity[] = [];
-        const initial: CompanyAddress[] = [];
-        const merges: { company: CompanyAddress; actionId: string; repository: string; updateId?: string; retentionOwner?: string }[] = [];
+        const initial: WorldAddress[] = [];
+        const merges: { world: WorldAddress; actionId: string; repository: string; updateId?: string; retentionOwner?: string }[] = [];
         const publications: { ticket: UpdateTicket; candidate: BuildRef; initiatingRoleId: string }[] = [];
-        for (const { db, company } of companyDatabases()) {
+        for (const { db, world } of worldDatabases()) {
           const row = db.prepare("SELECT value_json FROM current_rows WHERE domain='runtime.writer' AND id='current'").get();
           if (row) writers.push(JSON.parse(String(row.value_json)));
-          else initial.push(company);
+          else initial.push(world);
           const pending = db.prepare(`SELECT r.id, a.value_json ->> '$.binding.target.pullRequest.repository' AS repository,
               h.value_json ->> '$.job.engineLaunchId' AS owner, t.value_json ->> '$.updateId' AS updateId
             FROM current_rows r JOIN current_rows a ON a.domain='approvals.action' AND a.id=r.id
@@ -230,12 +230,12 @@ export function serveRuntimeControl(port: MessagePort, endpoint: LocalEndpoint, 
             LEFT JOIN current_rows s ON s.domain='runtime.buildStatus' AND s.id=r.id
             LEFT JOIN current_rows t ON t.domain='runtime.updateTicket' AND t.id=r.value_json ->> '$.consumptionId'
             LEFT JOIN current_rows b ON b.domain='runtime.build' AND b.id=t.value_json ->> '$.updateId'
-            LEFT JOIN current_rows h ON h.domain='backups.retention' AND h.id='company'
+            LEFT JOIN current_rows h ON h.domain='backups.retention' AND h.id='world'
             WHERE r.domain='approvals.result' AND r.value_json ->> '$.state'='confirmed'
               AND a.value_json ->> '$.binding.target.kind'='pullRequestMerge' AND b.id IS NULL
               AND s.value_json ->> '$.status.stage' IS NOT 'failed'
             ORDER BY r.commit_sequence`);
-          for (const merge of pending.iterate()) merges.push({ company, actionId: String(merge.id), repository: String(merge.repository),
+          for (const merge of pending.iterate()) merges.push({ world, actionId: String(merge.id), repository: String(merge.repository),
             ...(typeof merge.updateId === 'string' && { updateId: merge.updateId }),
             ...(typeof merge.owner === 'string' && { retentionOwner: merge.owner }) });
           const builds = db.prepare(`SELECT b.value_json AS build,t.value_json AS ticket,

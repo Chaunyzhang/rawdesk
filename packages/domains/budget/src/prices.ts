@@ -8,7 +8,7 @@ export type PricingHistory = (tx: BudgetReader, domain: 'budget.reservation' | '
 
 export function budgetHistoryView(tx: BudgetReader, history?: PricingHistory): BudgetReader {
   if (!history) return tx;
-  return { company: tx.company, commitSequence: tx.commitSequence, readRow: ref => tx.readRow(ref),
+  return { world: tx.world, commitSequence: tx.commitSequence, readRow: ref => tx.readRow(ref),
     *openWindowIntents(scope) {
       for (const row of history(tx, 'budget.reservation')) {
         const r = row as StoredReservation;

@@ -21,7 +21,7 @@ it('checkpoints an original approval and a proxy queue receipt on the attached p
     const tree = { launchId: 'launch', treeId: 'tree', treeGeneration: 1 };
     const store = await CheckpointFile.load(join(dir, 'checkpoint'), tree, 1);
     const site = { deviceId: 'desk', instanceId: 'instance' };
-    const role = { ...site, companyId: 'company', roleId: 'editor' };
+    const role = { ...site, worldId: 'world', roleId: 'editor' };
     const round = { role, sessionId: 'rawdesk-session', occupancyGeneration: 2, roundId: 'round', attemptId: 'current' };
     const target = { round, vendorSessionId: store.snapshot().vendorSessionId, vendorConnectionGeneration: 1 };
     const previous = { ...target, round: { ...round, attemptId: 'previous' } };
@@ -76,7 +76,7 @@ it('checkpoints an original approval and a proxy queue receipt on the attached p
       message: { role: 'user', content: 'Start.' } }));
     await sendClaudeMail(store, () => ({ send: vi.fn() }), header('send'), { target, promptId: batch, inputs: [
       { messageId: 'mail-2', conversationId: 'owner/editor', body: 'Follow up.',
-        sender: { ...site, companyId: 'company', kind: 'owner', subjectId: 'owner' } },
+        sender: { ...site, worldId: 'world', kind: 'owner', subjectId: 'owner' } },
     ] });
     await callbacks.record(frame(3, { type: 'control_response',
       response: { subtype: 'success', request_id: 'tree-interrupt', response: { still_queued: [batch] } } }));

@@ -5,7 +5,7 @@ import type {
   ActionResult, Approval, ApprovalCard, ApprovalConsumption, ApprovalDecision, ReadApprovalParams, ReportTarget, RoundReportParams, RegisteredReport, RuleSet,
 } from '@rawdesk/contracts/approval';
 import { readExecutionScope } from '@rawdesk/contracts/base';
-import type { CompanyAddress, FailedReceipt, MessageAuthor, Receipt, RequestEnvelope, SendMessageParams } from '@rawdesk/contracts/base';
+import type { WorldAddress, FailedReceipt, MessageAuthor, Receipt, RequestEnvelope, SendMessageParams } from '@rawdesk/contracts/base';
 import type { SessionToken } from '@rawdesk/contracts/work';
 import { membershipRef, sendMessage, type ConversationMembership } from '@rawdesk/conversations/mailbox';
 import { occupancyOf } from '@rawdesk/occupancy/close-worker';
@@ -39,9 +39,9 @@ export interface LiveManagedAction {
   coverage: ManagedAction['coverage'];
 }
 
-type ApprovalReader = Pick<TransactionReader, 'company' | 'readRow'>;
+type ApprovalReader = Pick<TransactionReader, 'world' | 'readRow'>;
 
-// Resolve the host's authenticated observation against this company snapshot.
+// Resolve the host's authenticated observation against this world snapshot.
 // Undefined means the original request closed. A temporarily unavailable host reports its failure.
 export type LookupManagedAction = (tx: ApprovalReader, actionId: string) => LiveManagedAction | undefined;
 
@@ -82,11 +82,11 @@ function bindingNow(tx: ApprovalReader, live: LiveManagedAction, ruleVersion: nu
   if (!current || !attempt || (!retained && (attempt.terminalSourceId !== undefined || !['starting', 'inRound', 'waitingOwner'].includes(attempt.state)))) {
     return { state: 'requestClosed', reason: '原轮已结束或已离开可执行状态。' };
   }
-  if (!sameInstance(round.role, tx.company) || round.role.companyId !== tx.company.companyId ||
+  if (!sameInstance(round.role, tx.world) || round.role.worldId !== tx.world.worldId ||
       !isDeepStrictEqual(binding.mailbox.role, round.role) || !isDeepStrictEqual(attempt.binding.round, round) ||
       current.occupancyGeneration !== round.occupancyGeneration || current.sessionId !== round.sessionId ||
       !sameInstance(attempt.binding.execution, binding.execution) ||
-      !isDeepStrictEqual(readExecutionScope(tx.company.companyId, attempt.binding), readExecutionScope(tx.company.companyId, binding)) ||
+      !isDeepStrictEqual(readExecutionScope(tx.world.worldId, attempt.binding), readExecutionScope(tx.world.worldId, binding)) ||
       attempt.binding.settingsVersion !== settingsVersion ||
       (binding.request.kind === 'vendor' && !isDeepStrictEqual(binding.request.target.round, round))) {
     return { state: 'requestClosed', reason: '原轮、在岗身份或执行会话已改变。' };
@@ -94,7 +94,7 @@ function bindingNow(tx: ApprovalReader, live: LiveManagedAction, ruleVersion: nu
 
   let grantVersion = 0;
   if (credential) {
-    if (!binding.businessId) return { state: 'targetChanged', reason: '公司级工作没有业务凭据授权。' };
+    if (!binding.businessId) return { state: 'targetChanged', reason: '这项工作属于整个世界，没有对应业务的凭据授权。' };
     const grant = tx.readRow(grantRef({ businessId: binding.businessId, execution: binding.execution, credentialRef: credential.credentialRef }));
     if (!grant || grant.value.granted !== true) return { state: 'targetChanged', reason: '所用凭据已失去授权。' };
     if (grant.version !== credential.version) return { state: 'targetChanged', reason: '凭据授权版本已改变。' };
@@ -116,17 +116,17 @@ function requireExecutor(caller: AuthenticatedCaller, binding: Pick<ActionBindin
 type MailCommand = Pick<WorkRequest<'approvals.request'>, 'commandId' | 'protocolMajor'>;
 
 function sendApprovalMail(tx: TransactionReader, { commandId, protocolMajor }: MailCommand,
-  binding: Pick<ActionBinding, 'actionId' | 'scope' | 'companyId' | 'businessId' | 'mailbox'>, sender: Pick<MessageAuthor, 'kind' | 'subjectId'>,
+  binding: Pick<ActionBinding, 'actionId' | 'scope' | 'worldId' | 'businessId' | 'mailbox'>, sender: Pick<MessageAuthor, 'kind' | 'subjectId'>,
   message: Pick<SendMessageParams, 'messageId' | 'body' | 'recipients' | 'mentions'>) {
   const { conversationId } = binding.mailbox;
-  const owner = readExecutionScope(tx.company.companyId, binding);
+  const owner = readExecutionScope(tx.world.worldId, binding);
   const { workspace } = workDirectory(tx, owner, binding.mailbox.role);
   const membership = tx.readRow(membershipRef(conversationId));
   return sendMessage({
-    commandId, protocolMajor, method: 'conversation.send', target: tx.company,
+    commandId, protocolMajor, method: 'conversation.send', target: tx.world,
     params: { ...message, ...owner, conversationId, ...(message.recipients.length === 0 && { workspace }), causeKind: 'action', causeId: binding.actionId },
   }, {
-    sender: { ...tx.company, ...sender }, workspace, hasRole: to => hasRole(tx, to), commitSequence: tx.commitSequence,
+    sender: { ...tx.world, ...sender }, workspace, hasRole: to => hasRole(tx, to), commitSequence: tx.commitSequence,
     ...(membership && { membership: { version: membership.version, value: membership.value as ConversationMembership } }),
   });
 }
@@ -147,7 +147,7 @@ export const registerRoundReport: CommandHandler<RegisteredReport> = { decide(tx
   const params = wire.params as RoundReportParams;
   try {
     if (caller.principal !== 'role') throw new decisions.ApprovalError('INVALID_ARGUMENT', 'params.actionId');
-    const role = { ...tx.company, roleId: caller.subjectId };
+    const role = { ...tx.world, roleId: caller.subjectId };
     const { current, attempt } = occupancyOf(tx, role);
     if (!attempt || !current || attempt.terminalSourceId || !['inRound', 'waitingOwner'].includes(attempt.state))
       throw new decisions.ApprovalError('WRITE_CONFLICT', 'round');
@@ -290,7 +290,7 @@ function closeCard(tx: TransactionReader, approval: Approval, invalid: decisions
     ...setApprovalItemStatus(tx, approval.itemId, 'resolved', reason)] };
 }
 
-// Apply on a host/target change in the company writer. Reattaching an engine with the
+// Apply on a host/target change in the world writer. Reattaching an engine with the
 // same vendor connection and pending request leaves both the decision and version intact.
 export function refreshManagedApproval(tx: TransactionReader, approvalId: string, lookup: LookupManagedAction, nowMs = Date.now()): DomainChanges {
   const { value } = decisions.approvalFor(tx, approvalId);
@@ -377,7 +377,7 @@ export function executeApprovalOwnerChange(writer: TransactionPort, command: Own
   return { ...receipt, result };
 }
 
-type ConsumeCommand = RequestEnvelope<'approvals.consume', CompanyAddress, { approvalId: string; decisionId: string }>;
+type ConsumeCommand = RequestEnvelope<'approvals.consume', WorldAddress, { approvalId: string; decisionId: string }>;
 type ConsumptionOutcome = { consumption: ApprovalConsumption } | { state: Approval['state'] };
 
 // Internal executor entry. Only dispatch is authority to send. The receipt remains
@@ -421,7 +421,7 @@ export const recordManagedResult: ApprovalPort['recordResult'] = (tx, result) =>
 export const approvalReadDomains = {
   'approvals.read': [
     'approvals.approval', 'approvals.action', 'approvals.decision', 'approvals.consumption', 'approvals.result', 'approvals.rules',
-    'owner-inbox.item', 'occupancy.current', 'occupancy.attempt', 'occupancy.interrupt', 'execution.providerRequest', 'privacy.grant', 'organization.role', 'organization.company',
+    'owner-inbox.item', 'occupancy.current', 'occupancy.attempt', 'occupancy.interrupt', 'execution.providerRequest', 'privacy.grant', 'organization.role', 'organization.world',
   ],
   'approvals.readRules': ['approvals.rules'],
 } satisfies Record<'approvals.read' | 'approvals.readRules', string[]>;
@@ -431,7 +431,7 @@ const stateReasons: Partial<Record<Approval['state'], string>> = {
   expired: decisions.expiredApproval.reason, requestClosed: '原请求已关闭。', targetChanged: '原动作的审批条件已改变。',
 };
 
-// Both UI entries supply a key into the same committed company snapshot.
+// Both UI entries supply a key into the same committed world snapshot.
 export function readApprovalCard(tx: ApprovalReader, params: ReadApprovalParams, caller: AuthenticatedCaller,
   lookup?: LookupManagedAction, nowMs = Date.now()): ApprovalCard<'wire'> {
   const item = params.itemId !== undefined ? tx.readRow({ domain: 'owner-inbox.item', id: params.itemId })?.value : undefined;
@@ -468,6 +468,6 @@ export function readApprovalRules(tx: ApprovalReader, caller: AuthenticatedCalle
   if (caller.principal !== 'owner') {
     throw new decisions.ApprovalError('ACCESS_DENIED', 'owner.control');
   }
-  if (!sameInstance(caller.source, tx.company)) throw new decisions.ApprovalError('INSTANCE_MISMATCH', 'owner.instance');
+  if (!sameInstance(caller.source, tx.world)) throw new decisions.ApprovalError('INSTANCE_MISMATCH', 'owner.instance');
   return decisions.rules(tx);
 }

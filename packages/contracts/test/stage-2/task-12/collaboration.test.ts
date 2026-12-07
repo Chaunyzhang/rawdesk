@@ -11,11 +11,11 @@ import { operations as owner } from '@rawdesk/contracts/owner/operations';
 import { operations as work } from '@rawdesk/contracts/work/operations';
 import { getValidator as legacyWork } from '@rawdesk/contracts/work/validate';
 
-const company = { deviceId: 'mac', instanceId: 'dev', companyId: 'studio' };
-const role = { ...company, roleId: 'editor' };
+const world = { deviceId: 'mac', instanceId: 'dev', worldId: 'studio' };
+const role = { ...world, roleId: 'editor' };
 const workspace = { ownerDeviceId: 'mac', rootId: 'books', relativePath: '.' };
-const business = { scope: 'business', companyId: 'studio', businessId: 'books' };
-const envelope = (method: string, params: object, target = company) => ({ protocolMajor: 1, commandId: 'cmd', method, target, params });
+const business = { scope: 'business', worldId: 'studio', businessId: 'books' };
+const envelope = (method: string, params: object, target = world) => ({ protocolMajor: 1, commandId: 'cmd', method, target, params });
 const validate = getValidator();
 
 it('publishes each method once and leaves legacy mail and delivery handlers on their original request shapes', () => {
@@ -73,7 +73,7 @@ it('generates a complete reveal delivery without merging it with an ordinary rec
 });
 
 it('preserves a card’s authored report, individual materials, choices, typed replies and source receipt', () => {
-  const recipient = { ...company, kind: 'owner', subjectId: 'owner' };
+  const recipient = { ...world, kind: 'owner', subjectId: 'owner' };
   const question = {
     itemId: 'item', conversationId: 'press', messageId: 'ask', recipient, body: 'Two proofs are ready.',
     options: ['Print A', 'Print B'], materials: [{ content: 'Cover', reason: 'Print proof' }]
@@ -111,7 +111,7 @@ it('carries nested wait conditions, local calendar policies and a single overlap
   expect(validate(envelope('wakeups.schedule', rule, role))).toBe(true);
   const source = { sourceId: 'books', scope: business, workspace, executable: '/opt/read-orders', argv: ['--page'], credentialRefs: ['orders'] };
   expect(validate(envelope('wakeups.subscribeSource', source, role))).toBe(true);
-  expect(validate(envelope('wakeups.subscribeSource', { ...source, scope: { scope: 'company', companyId: 'studio' } }, role))).toBe(false);
+  expect(validate(envelope('wakeups.subscribeSource', { ...source, scope: { scope: 'world', worldId: 'studio' } }, role))).toBe(false);
   expect(validate({ ...envelope('wakeups.remove', { sourceId: 'books' }, role), expectedVersion: 3 })).toBe(true);
   const page = getValidator('#/definitions/SourcePage');
   expect(page({ events: [{ eventId: 'new', occurredAt: 7, payload: null }], nextCursor: { partition: [1, 3] } })).toBe(true);

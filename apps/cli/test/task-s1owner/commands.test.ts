@@ -21,7 +21,7 @@ const engineRequire = createRequire(join(repo, 'apps/engine/package.json'));
 it.runIf(process.platform === 'darwin')('runs owner commands through the CLI entry point with an agent environment and a separately confirmed registration', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'owner-cli-'));
   const instance = { deviceId: 'mac', instanceId: 'test' };
-  const target = { ...instance, companyId: 'sample' };
+  const target = { ...instance, worldId: 'sample' };
   const root = macOSLayout.instanceRoot(dir, instance.instanceId);
   const endpoint = { instanceId: instance.instanceId, instanceRoot: root };
   const launch = randomUUID();
@@ -30,9 +30,9 @@ it.runIf(process.platform === 'darwin')('runs owner commands through the CLI ent
   let closed: Promise<unknown> | undefined;
   let db: DatabaseSync | undefined;
   try {
-    const path = macOSLayout.companyDatabase(root, target.companyId);
+    const path = macOSLayout.worldDatabase(root, target.worldId);
     mkdirSync(dirname(path), { recursive: true });
-    db = engineRequire('@rawdesk/sqlite-store/company-db').openCompanyDatabase({ path, company: target }) as DatabaseSync;
+    db = engineRequire('@rawdesk/sqlite-store/world-db').openWorldDatabase({ path, world: target }) as DatabaseSync;
     writeFileSync(join(root, 'local-identity.json'), JSON.stringify({ instance, key: randomUUID() }));
     const app = join(dir, 'apps/cli');
     mkdirSync(join(dir, 'bin'));
@@ -62,7 +62,7 @@ it.runIf(process.platform === 'darwin')('runs owner commands through the CLI ent
     listeners.push(await listenLocal(endpoint, 'supervisor', async function* () { yield { ...instance, engineLaunchId: selected }; }));
     const run = (args: string[], json = true, agent = true) => new Promise<{ code: number; output: string }>((resolve, reject) => {
       execFile(process.execPath, [join(app, 'target/src/main.js'), '--instance=test', 'owner', ...args,
-        '--company', 'sample', ...(json ? ['--json'] : [])],
+        '--world', 'sample', ...(json ? ['--json'] : [])],
       { env: { ...env, RAWDESK_INSTANCE: 'test', RAWDESK_INSTANCE_ROOT: root, ...(agent && { RAWDESK_SESSION_TOKEN: 'agent-session' }) } },
       (error, stdout, err) => {
         if (!stdout.trim()) return reject(new Error(err || String(error)));
@@ -103,7 +103,7 @@ it.runIf(process.platform === 'darwin')('runs owner commands through the CLI ent
     mode('approve');
     expect(await result(revoke)).toMatchObject({ status: 'applied', result: { version: 2 } });
     expect((await list())[0].grant.granted).toBe(false);
-    expect(await result(set('set-limit', { limit: { limit: 1250000, scope: { kind: 'company', scopeId: 'sample', currency: 'USD' } } })))
+    expect(await result(set('set-limit', { limit: { limit: 1250000, scope: { kind: 'world', scopeId: 'sample', currency: 'USD' } } })))
       .toMatchObject({ status: 'applied' });
     expect(await run(set('set-rules', { rules: [] }), false)).toMatchObject({ code: 0, output: expect.stringMatching(/^applied /) });
 
@@ -118,7 +118,7 @@ it.runIf(process.platform === 'darwin')('runs owner commands through the CLI ent
       if (request.method === 'approvals.read') {
         yield { approval: { actionId: 'action', approvalId: 'pr' }, action: { binding, bindingDigest }, version: 3 };
       } else if (request.method === 'owner.challenge') {
-        yield { status: 'applied', result: { company: target, controlId: registration.controlId, challengeId: randomUUID(),
+        yield { status: 'applied', result: { world: target, controlId: registration.controlId, challengeId: randomUUID(),
           expiresAtMs: Date.now() + 60_000, request: request.params } };
       } else {
         const { proof, ...params } = request.params;

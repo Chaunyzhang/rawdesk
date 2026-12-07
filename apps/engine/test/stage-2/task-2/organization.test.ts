@@ -17,19 +17,19 @@ import type { AuthenticatedCaller, DomainChanges, RowRef } from '@rawdesk/comman
 import { checkSessionWrite, registerSessionToken, sessionCaller } from '@rawdesk/command-runtime/session-caller';
 import { readAssignment } from '@rawdesk/assignments/work';
 import { assignOccupant, type OccupantSettings } from '@rawdesk/occupancy/attempt';
-import { applyPreset, companyAddressFor, type CompanyPreset, type PresetRole } from '@rawdesk/organization/preset';
+import { applyPreset, worldAddressFor, type WorldPreset, type PresetRole } from '@rawdesk/organization/preset';
 import { organizationObject, roleRelations } from '@rawdesk/organization/relations';
 import { businessWorkspace, canAppointRole, hasRole } from '@rawdesk/organization/workers';
-import { openCompanyDatabase, watermark } from '@rawdesk/sqlite-store/company-db';
-import { startCompanyReader } from '@rawdesk/sqlite-store/read-worker';
-import { companyTransactions, startCompanyWriter } from '@rawdesk/sqlite-store/writer';
+import { openWorldDatabase, watermark } from '@rawdesk/sqlite-store/world-db';
+import { startWorldReader } from '@rawdesk/sqlite-store/read-worker';
+import { worldTransactions, startWorldWriter } from '@rawdesk/sqlite-store/writer';
 
 const instance = { deviceId: 'host', instanceId: 'proof' };
 const owner: AuthenticatedCaller = { source: instance, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 };
 const workspace = { ownerDeviceId: instance.deviceId, rootId: 'work', relativePath: '.' };
 const readPreset = <T>(path: string): T => JSON.parse(readFileSync(new URL(path, new URL(
   '../../../../../presets/default/', import.meta.url)), 'utf8'));
-const defaultPreset = readPreset<CompanyPreset>('company.json');
+const defaultPreset = readPreset<WorldPreset>('world.json');
 const presets = [
   { preset: defaultPreset, legacy: true },
   { preset: { ...defaultPreset, id: 'flat', roles: ['editor', 'reviewer'], relations: [] }, legacy: false },
@@ -68,24 +68,24 @@ for (const { preset, legacy } of presets) {
     const directory = mkdtempSync(join(tmpdir(), 'organization-proof-'));
     try {
       const definitions = legacy ? preset.roles.map(id => readPreset<PresetRole>('roles/' + id + '.json')) :
-        preset.roles.map(key => ({ key, displayName: key, responsibility: key, scope: 'company',
+        preset.roles.map(key => ({ key, displayName: key, responsibility: key, scope: 'world',
           contextHint: '按需要工作。', escalationHint: '', permissionTags: [], terminal: false }));
-      const create = makeRequest('organization.create', instance, 'company-' + preset.id, { presetId: preset.id, workspace });
-      const company = companyAddressFor(create, owner);
-      const companySubject = { kind: 'company' as const, id: company.companyId };
-      const companyScope = { scope: 'company' as const, companyId: company.companyId };
-      const businessScope = { scope: 'business' as const, companyId: company.companyId, businessId: preset.businessKey };
-      const role = (id: string) => ({ ...company, roleId: id });
-      const dbOptions = { company, path: join(directory, preset.id + '.sqlite'), testSkipFullfsync: true as const };
-      const db = openCompanyDatabase(dbOptions);
+      const create = makeRequest('organization.create', instance, 'world-' + preset.id, { presetId: preset.id, workspace });
+      const world = worldAddressFor(create, owner);
+      const worldSubject = { kind: 'world' as const, id: world.worldId };
+      const worldScope = { scope: 'world' as const, worldId: world.worldId };
+      const businessScope = { scope: 'business' as const, worldId: world.worldId, businessId: preset.businessKey };
+      const role = (id: string) => ({ ...world, roleId: id });
+      const dbOptions = { world, path: join(directory, preset.id + '.sqlite'), testSkipFullfsync: true as const };
+      const db = openWorldDatabase(dbOptions);
       try {
-        const writer = companyTransactions(db, company, checkSessionWrite);
-        const reader = { company, get commitSequence() { return watermark(db); }, findReceipt: () => undefined,
+        const writer = worldTransactions(db, world, checkSessionWrite);
+        const reader = { world, get commitSequence() { return watermark(db); }, findReceipt: () => undefined,
           readRow({ domain, id }: RowRef) {
           const result = db.prepare('SELECT version, value_json FROM current_rows WHERE domain=? AND id=?').get(domain, id);
           return result && { version: Number(result.version), value: JSON.parse(String(result.value_json)) as Record<string, unknown> };
         } };
-        const privateWrite = (changes: DomainChanges) => writer.commit(makeRequest('proof.seed', company, 'seed', {}), owner, tx => {
+        const privateWrite = (changes: DomainChanges) => writer.commit(makeRequest('proof.seed', world, 'seed', {}), owner, tx => {
           tx.apply(changes);
           return { status: 'applied', commandId: 'seed', commitSequence: tx.commitSequence, result: {} };
         });
@@ -96,10 +96,10 @@ for (const { preset, legacy } of presets) {
           return execute(writer, request, caller, handlers[request.method]);
         };
         const revisions = (subject: OrganizationSubject) => organizationRevisionReaders['revisions.list'](reader,
-          makeRequest('revisions.list', company, 'list', { subject }), owner, watermark(db), 1);
+          makeRequest('revisions.list', world, 'list', { subject }), owner, watermark(db), 1);
         const revision = (subject: OrganizationSubject, version: number) => {
           const row = organizationRevisionReaders['revisions.read'](reader,
-            makeRequest('revisions.read', company, 'revision', { subject, version }), owner);
+            makeRequest('revisions.read', world, 'revision', { subject, version }), owner);
           const check = validateOrganization(organizationOperations['revisions.read'].result);
           assert.ok(check(row), JSON.stringify(check.errors));
           return row;
@@ -109,19 +109,19 @@ for (const { preset, legacy } of presets) {
         if (legacy) {
           const seeded = applyPreset(create, owner, preset, definitions).changes;
           // The deployed legacy row has only the old fields and separate edge rows.
-          const companyRow = seeded.rows.find(row => row.ref.domain === 'organization.company')!;
-          delete companyRow.next.value.organization;
-          delete companyRow.next.value.office;
+          const worldRow = seeded.rows.find(row => row.ref.domain === 'organization.world')!;
+          delete worldRow.next.value.organization;
+          delete worldRow.next.value.office;
           privateWrite(seeded);
-          assert.deepEqual(revisions(companySubject).revisions, []);
+          assert.deepEqual(revisions(worldSubject).revisions, []);
         } else {
           assert.ok(validateBase(baseOperations['organization.create'].result)(success(run(create))));
           const itemCount = count('owner-inbox.item');
           assert.equal(run(create).status, 'applied');
           assert.equal(count('owner-inbox.item'), itemCount);
-          assert.equal(revision(companySubject, 1).state.values.relations!.length, 0);
+          assert.equal(revision(worldSubject, 1).state.values.relations!.length, 0);
         }
-        assert.equal(organizationReadPort.relations(reader, companySubject)!.value.length, legacy ? 3 : 0);
+        assert.equal(organizationReadPort.relations(reader, worldSubject)!.value.length, legacy ? 3 : 0);
         assert.deepEqual(organizationReadPort.office(reader)!.value, workspace);
         assert.deepEqual(organizationReadPort.roots(reader, businessScope)!.value.preferredRoot, workspace);
 
@@ -133,25 +133,25 @@ for (const { preset, legacy } of presets) {
         privateWrite(registerSessionToken(session, tokenDigest));
         assert.equal(failure(run(create, leadCaller)).code, 'ACCESS_DENIED');
         const subject = roleSubject('assistant');
-        const add = makeRequest('organization.create', company, 'add-role',
-          { ...subject, displayName: '助手', executionScope: legacy ? businessScope : companyScope }, 0);
-        const wrongCompany = { ...leadCaller, session: { ...leadCaller.session, role: { ...lead, companyId: 'foreign' } } };
-        assert.equal(failure(run(add, wrongCompany)).code, 'ACCESS_DENIED');
+        const add = makeRequest('organization.create', world, 'add-role',
+          { ...subject, displayName: '助手', executionScope: legacy ? businessScope : worldScope }, 0);
+        const wrongWorld = { ...leadCaller, session: { ...leadCaller.session, role: { ...lead, worldId: 'foreign' } } };
+        assert.equal(failure(run(add, wrongWorld)).code, 'ACCESS_DENIED');
         assert.equal(read('organization.role', subject.id), undefined);
         const project = { kind: 'node' as const, id: 'campaign' };
         const projectScope = { ...businessScope, businessId: project.id };
-        assert.equal(success(run(makeRequest('organization.create', company, 'add-node',
+        assert.equal(success(run(makeRequest('organization.create', world, 'add-node',
           { ...project, displayName: '项目', executionScope: projectScope }, 0), leadCaller)).version, 1);
         assert.equal(revision(project, 1).state.values.executionScope!.businessId, project.id);
         assert.equal(success(run(add, leadCaller)).version, 1);
-        assert.ok((read('organization.company', company.companyId)!.roleIds as string[]).includes(subject.id));
+        assert.ok((read('organization.world', world.worldId)!.roleIds as string[]).includes(subject.id));
 
         const edges: OrganizationRelation[] = ['group-a', 'group-b'].map((relationId, index) => ({ relationId, kind: 'collaborates',
           from: roleSubject(preset.roles[index]!), to: subject, responsibility: index === 0 ? '写稿' : '验证' }));
-        const update = makeRequest('organization.update', company, 'add-edges', { subject, changes: { relations: edges } }, 1);
-        const conflict = makeRequest('organization.update', company, 'other-edit', { subject, changes: { displayName: '其他编辑' } }, 1);
-        // Queue both writes before receiving either reply from the company writer.
-        const thread = startCompanyWriter({ ...dbOptions, preset, definitions }, workerEntry);
+        const update = makeRequest('organization.update', world, 'add-edges', { subject, changes: { relations: edges } }, 1);
+        const conflict = makeRequest('organization.update', world, 'other-edit', { subject, changes: { displayName: '其他编辑' } }, 1);
+        // Queue both writes before receiving either reply from the world writer.
+        const thread = startWorldWriter({ ...dbOptions, preset, definitions }, workerEntry);
         const [won, lost] = await Promise.all([thread.request({ command: update, caller: leadCaller }),
           thread.request({ command: conflict, caller: owner })]).finally(() => thread.close());
         const change = success(won) as RevisionSummary;
@@ -172,21 +172,21 @@ for (const { preset, legacy } of presets) {
         const skill = { packageId: 'review', version: '1' };
         const config = { name: '精审', harness: 'codex', model: 'proof-model', reasoningEffort: 'high', roleDescription: '审稿' };
         const settings = { soul: '身份原文', prompt: '执行提示', configurations: [config], selectedConfiguration: config.name, skills: [skill] };
-        const revise = makeRequest('organization.reviseSettings', company, 'settings', { subject, settings }, 2);
+        const revise = makeRequest('organization.reviseSettings', world, 'settings', { subject, settings }, 2);
         assert.equal(failure(run(revise)).location, 'params.settings.skills');
         privateWrite({ rows: [{ ref: { domain: 'extensions.skillVersion', id: JSON.stringify([skill.packageId, skill.version]) },
           next: { version: 1, value: { ...skill, digest: 'f'.repeat(64), installedPath: 'skills/review/1',
             source: workspace, roleIds: [], name: '审稿', purpose: '人工校验' } } }] });
         assert.equal(success(run(revise)).version, 3);
-        assert.deepEqual(organizationReadPort.settings(reader, role(subject.id), legacy ? businessScope : companyScope),
+        assert.deepEqual(organizationReadPort.settings(reader, role(subject.id), legacy ? businessScope : worldScope),
           { version: 3, value: settings });
-        const settings2 = makeRequest('organization.reviseSettings', company, 'prompt-edit', { subject, settings: { prompt: '新提示' } }, 3);
+        const settings2 = makeRequest('organization.reviseSettings', world, 'prompt-edit', { subject, settings: { prompt: '新提示' } }, 3);
         assert.equal(success(run(settings2)).version, 4);
         assert.deepEqual(revision(subject, 4).state.settings, { prompt: '新提示' });
-        const restoreSettings = makeRequest('organization.reviseSettings', company, 'restore-settings', { subject, restoreVersion: 3 }, 4);
+        const restoreSettings = makeRequest('organization.reviseSettings', world, 'restore-settings', { subject, restoreVersion: 3 }, 4);
         assert.equal(success(run(restoreSettings)).restoredFrom, 3);
         assert.deepEqual(revision(subject, 5).state.settings, settings);
-        const restoreShape = makeRequest('organization.update', company, 'restore-shape', { subject, restoreVersion: 1 }, 5);
+        const restoreShape = makeRequest('organization.update', world, 'restore-shape', { subject, restoreVersion: 1 }, 5);
         assert.equal(success(run(restoreShape)).version, 6);
         assert.equal(revision(subject, 6).state.settingsVersion, 5);
         assert.deepEqual(revision(subject, 2).state.values.relations, edges);
@@ -207,7 +207,7 @@ for (const { preset, legacy } of presets) {
         const ledger = { businessId: 'business', roleId: subject.id, amount: 37 };
         privateWrite({ rows: [{ ref: { domain: 'budget.ledger', id: 'historic' }, next: { version: 1, value: ledger } }] });
 
-        const archive = makeRequest('organization.archive', company, 'archive', { subject }, 6);
+        const archive = makeRequest('organization.archive', world, 'archive', { subject }, 6);
         assert.equal(success(run(archive)).version, 7);
         assert.equal(revision(subject, 7).state.archived, true);
         assert.ok(hasRole(reader, role(subject.id)));
@@ -219,11 +219,11 @@ for (const { preset, legacy } of presets) {
         assert.deepEqual(read('assignments.delivery', delivered.deliveryId), originalDelivery);
         assert.deepEqual(readAssignment(reader, assigned.assignmentId), originalWork);
         assert.deepEqual(read('budget.ledger', 'historic'), ledger);
-        const legacyReader = startCompanyReader(dbOptions);
+        const legacyReader = startWorldReader(dbOptions);
         const oldMailbox = await legacyReader.request({ mailbox: { roleId: subject.id, conversationId: 'proof-chat', after: 0 } })
           .finally(() => legacyReader.close());
         assert.ok(oldMailbox.rows.some(row => row.ref.domain === 'conversations.message' && row.ref.id === 'offer'));
-        assert.equal(success(run(makeRequest('organization.update', company, 'restore-role', { subject, restoreVersion: 6 }, 7))).version, 8);
+        assert.equal(success(run(makeRequest('organization.update', world, 'restore-role', { subject, restoreVersion: 6 }, 7))).version, 8);
         assert.ok(canAppointRole(reader, role(subject.id)));
 
         const second = { ...workspace, rootId: 'second' };
@@ -231,17 +231,17 @@ for (const { preset, legacy } of presets) {
         const node = { kind: 'node' as const, id: preset.businessKey };
         const roots: WorkspaceRoots = { preferredRoot: second, roots: [{ kind: 'folder', workspace }, { kind: 'folder', workspace: second },
           { kind: 'repository', workspace: third }] };
-        const officeEdit = makeRequest('organization.update', company, 'office', { subject: companySubject, changes: { office: third } }, 1);
+        const officeEdit = makeRequest('organization.update', world, 'office', { subject: worldSubject, changes: { office: third } }, 1);
         assert.equal(success(run(officeEdit)).version, 2);
-        if (legacy) assert.equal(revision(companySubject, 1).summary.changedFields.length, 0);
-        assert.deepEqual(revision(companySubject, 1).state.values.office, workspace);
+        if (legacy) assert.equal(revision(worldSubject, 1).summary.changedFields.length, 0);
+        assert.deepEqual(revision(worldSubject, 1).state.values.office, workspace);
         assert.deepEqual(organizationReadPort.office(reader)!.value, third);
-        assert.equal(success(run(makeRequest('organization.update', company, 'multi-root', { subject: node, changes: { roots } }, 1))).version, 2);
+        assert.equal(success(run(makeRequest('organization.update', world, 'multi-root', { subject: node, changes: { roots } }, 1))).version, 2);
         assert.deepEqual(businessWorkspace(reader, node.id), second);
         assert.deepEqual(organizationReadPort.roots(reader, businessScope)!.value, roots);
-        assert.equal(success(run(makeRequest('organization.reviseSettings', company, 'rule', { subject: node, settings: { businessRules: '业务规则' } }, 2))).version, 3);
+        assert.equal(success(run(makeRequest('organization.reviseSettings', world, 'rule', { subject: node, settings: { businessRules: '业务规则' } }, 2))).version, 3);
         assert.equal(revision(node, 3).state.settings!.businessRules, '业务规则');
-        assert.equal(success(run(makeRequest('organization.update', company, 'old-root', { subject: node, restoreVersion: 1 }, 3))).version, 4);
+        assert.equal(success(run(makeRequest('organization.update', world, 'old-root', { subject: node, restoreVersion: 1 }, 3))).version, 4);
         assert.deepEqual(businessWorkspace(reader, node.id), workspace);
         assert.equal(organizationObject(reader, node)!.settingsVersion, 3);
         assert.deepEqual(revisions(subject).revisions.map(({ version }) => version), [8, 7, 6, 5, 4, 3, 2, 1]);
@@ -254,10 +254,10 @@ for (const { preset, legacy } of presets) {
   }, 15_000);
 }
 
-function withDefaultCompany(use: (fixture: ReturnType<typeof organizationFixture>) => void, { inMemory = false } = {}) {
+function withDefaultWorld(use: (fixture: ReturnType<typeof organizationFixture>) => void, { inMemory = false } = {}) {
   const directory = inMemory ? undefined : mkdtempSync(join(tmpdir(), 'task-2-organization-'));
   try {
-    const fixture = organizationFixture(directory ? join(directory, 'company.sqlite') : ':memory:');
+    const fixture = organizationFixture(directory ? join(directory, 'world.sqlite') : ':memory:');
     try {
       use(fixture);
     } finally {
@@ -271,12 +271,12 @@ function withDefaultCompany(use: (fixture: ReturnType<typeof organizationFixture
 function organizationFixture(path: string) {
   const definitions = defaultPreset.roles.map(id => readPreset<PresetRole>('roles/' + id + '.json'));
   const start = makeRequest('organization.create', instance, 'create-default', { presetId: defaultPreset.id, workspace });
-  const company = companyAddressFor(start, owner);
-  const db = openCompanyDatabase({ company, path, testSkipFullfsync: true });
-  const tx = companyTransactions(db, company);
+  const world = worldAddressFor(start, owner);
+  const db = openWorldDatabase({ world, path, testSkipFullfsync: true });
+  const tx = worldTransactions(db, world);
   const handlers = organizationHandlers(defaultPreset, definitions);
   const readRow = db.prepare('SELECT version, value_json FROM current_rows WHERE domain=? AND id=?');
-  const reader = { company, readRow({ domain, id }: RowRef) {
+  const reader = { world, readRow({ domain, id }: RowRef) {
     const row = readRow.get(domain, id);
     return row && { version: Number(row.version), value: JSON.parse(String(row.value_json)) as Record<string, unknown> };
   } };
@@ -284,33 +284,33 @@ function organizationFixture(path: string) {
     return execute(tx, request, owner, handlers[request.method]);
   }
   function seed(changes: DomainChanges) {
-    tx.commit(makeRequest('test.seed', company, 'seed', {}), owner, write => {
+    tx.commit(makeRequest('test.seed', world, 'seed', {}), owner, write => {
       write.apply(changes);
       return { commandId: 'seed', status: 'applied', result: {}, commitSequence: write.commitSequence };
     });
   }
   function revision(subject: OrganizationSubject, version: number) {
-    return organizationRevisionReaders['revisions.read'](reader, makeRequest('revisions.read', company, 'read',
+    return organizationRevisionReaders['revisions.read'](reader, makeRequest('revisions.read', world, 'read',
       { subject, version }), owner);
   }
-  return { db, tx, run, seed, revision, reader, start, company,
-    role: (id: string) => ({ ...company, roleId: id }),
-    companySubject: { kind: 'company' as const, id: company.companyId },
+  return { db, tx, run, seed, revision, reader, start, world,
+    role: (id: string) => ({ ...world, roleId: id }),
+    worldSubject: { kind: 'world' as const, id: world.worldId },
     nodeSubject: { kind: 'node' as const, id: defaultPreset.businessKey },
-    businessScope: { scope: 'business' as const, companyId: company.companyId, businessId: defaultPreset.businessKey },
+    businessScope: { scope: 'business' as const, worldId: world.worldId, businessId: defaultPreset.businessKey },
     notice(result: Record<string, unknown>) {
       return (reader.readRow({ domain: 'owner-inbox.item', id: String(result.itemId) })!.value as InboxItem).body;
     },
   };
 }
 
-it('1. creates the default company with initial revisions and preserves credential grants when tags change', () => {
-  withDefaultCompany(({ db, run, seed, revision, start, company, companySubject, nodeSubject, businessScope, reader }) => {
+it('1. creates the default world with initial revisions and preserves credential grants when tags change', () => {
+  withDefaultWorld(({ db, run, seed, revision, start, world, worldSubject, nodeSubject, businessScope, reader }) => {
     const created = success(run(start));
     assert.ok(validateBase(baseOperations['organization.create'].result)(created));
-    assert.deepEqual(revision(companySubject, 1).state.values.relations?.map(edge => [edge.from.id, edge.to.id]),
+    assert.deepEqual(revision(worldSubject, 1).state.values.relations?.map(edge => [edge.from.id, edge.to.id]),
       [['ceo', 'leader'], ['leader', 'pm'], ['pm', 'worker']]);
-    const initialItem = revision(companySubject, 1).summary.itemId;
+    const initialItem = revision(worldSubject, 1).summary.itemId;
     assert.equal(revision(nodeSubject, 1).summary.itemId, initialItem);
     for (const id of defaultPreset.roles) {
       const state = revision(roleSubject(id), 1);
@@ -319,14 +319,14 @@ it('1. creates the default company with initial revisions and preserves credenti
     }
     assert.equal(db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='owner-inbox.item'").get()?.n, 1);
     const notice = reader.readRow({ domain: 'owner-inbox.item', id: initialItem })?.value;
-    assert.equal(notice?.body, '公司建好了，包含 1 个业务和 4 个岗位（RAW、Leader、PM、Worker）。无需你处理。');
+    assert.equal(notice?.body, '世界建好了，包含 1 个业务和 4 个岗位（RAW、Leader、PM、Worker）。无需你处理。');
     assert.equal(notice.status, 'resolved');
 
     const ref = { domain: 'privacy.grant', id: 'existing-grant' };
     const grant = { businessId: businessScope.businessId, execution: instance, credentialRef: 'credential', granted: false };
     seed({ rows: [{ ref, expectedVersion: 0, next: { version: 1, value: grant } }] });
     const subject = roleSubject('pm');
-    const result = success(run(makeRequest('organization.update', company, 'tags', { subject,
+    const result = success(run(makeRequest('organization.update', world, 'tags', { subject,
       changes: { permissionTags: ['credential', 'read-direct-report-chat'] } }, 1)));
     assert.deepEqual(result.changedFields, ['permissionTags']);
     assert.deepEqual(revision(subject, 2).state.values.permissionTags, ['credential', 'read-direct-report-chat']);
@@ -335,31 +335,31 @@ it('1. creates the default company with initial revisions and preserves credenti
   });
 });
 
-it('1. allows any authenticated role in the company to page and read revisions and rejects foreign roles', () => {
-  withDefaultCompany(({ db, run, reader, start, company, role }) => {
+it('1. allows any authenticated role in the world to page and read revisions and rejects foreign roles', () => {
+  withDefaultWorld(({ db, run, reader, start, world, role }) => {
     success(run(start));
     const subject = roleSubject('worker');
     for (let version = 1; version <= 21; version++) {
-      success(run(makeRequest('organization.update', company, 'rename-' + version, { subject,
+      success(run(makeRequest('organization.update', world, 'rename-' + version, { subject,
         changes: { displayName: 'Worker ' + version } }, version)));
     }
     const caller = sessionCaller({ role: role('ceo'), execution: instance, businessId: defaultPreset.businessKey,
       sessionId: 'ceo-chat', tree: { treeId: 'tree', launchId: 'launch', treeGeneration: 1 },
       occupancyGeneration: 1, tokenDigest: 'a'.repeat(64), revoked: false });
-    const foreign = sessionCaller({ ...caller.session, role: { ...caller.session.role, companyId: 'foreign' } });
-    const list = makeRequest('revisions.list', company, 'list', { subject });
+    const foreign = sessionCaller({ ...caller.session, role: { ...caller.session.role, worldId: 'foreign' } });
+    const list = makeRequest('revisions.list', world, 'list', { subject });
     const first = organizationRevisionReaders['revisions.list'](reader, list, caller, watermark(db), 1);
     assert.deepEqual(first.revisions.map(row => row.version), Array.from({ length: 20 }, (_, index) => 22 - index));
     assert.equal(first.position.complete, false);
     assert.ok(first.position.nextCursor);
-    success(run(makeRequest('organization.update', company, 'rename-later', { subject,
+    success(run(makeRequest('organization.update', world, 'rename-later', { subject,
       changes: { displayName: 'Worker later' } }, 22)));
     const second = organizationRevisionReaders['revisions.list'](reader,
       { ...list, params: { subject, cursor: first.position.nextCursor } }, caller, watermark(db), 1);
     assert.deepEqual(second.revisions.map(row => row.version), [2, 1]);
     assert.equal(second.position.complete, true);
     assert.equal(second.position.nextCursor, undefined);
-    const read = makeRequest('revisions.read', company, 'read', { subject, version: 1 });
+    const read = makeRequest('revisions.read', world, 'read', { subject, version: 1 });
     assert.equal(organizationRevisionReaders['revisions.read'](reader, read, caller).state.values.displayName, 'Worker');
     const denied = (reason: unknown) => (reason as { error: CommandError }).error.code === 'ACCESS_DENIED';
     assert.throws(() => organizationRevisionReaders['revisions.read'](reader, read, foreign), denied);
@@ -384,8 +384,8 @@ function spawn(fixture: ReturnType<typeof organizationFixture>, parentId: string
 }
 
 it('2. projects closed Workers as archived for both stored formats and keeps their historical revisions intact', () => {
-  withDefaultCompany(fixture => {
-    const { db, tx, run, revision, start, company, reader } = fixture;
+  withDefaultWorld(fixture => {
+    const { db, tx, run, revision, start, world, reader } = fixture;
     success(run(start));
     for (const legacy of [false, true]) {
       const worker = success(spawn(fixture, 'pm', 'worker', 'spawn-' + legacy)) as Worker;
@@ -398,7 +398,7 @@ it('2. projects closed Workers as archived for both stored formats and keeps the
           .run(JSON.stringify(row.value), subject.id);
       } else {
         // This edit captures a persisted active revision before the runtime closes the Worker.
-        success(run(makeRequest('organization.update', company, 'rename-active', { subject, changes: { displayName: '活跃执行岗' } }, 1)));
+        success(run(makeRequest('organization.update', world, 'rename-active', { subject, changes: { displayName: '活跃执行岗' } }, 1)));
       }
       const relation = organizationObject(reader, subject)!.values.relations;
       assert.deepEqual(relation, [{ relationId: JSON.stringify(['supervises', 'pm', subject.id]), kind: 'supervises',
@@ -414,7 +414,7 @@ it('2. projects closed Workers as archived for both stored formats and keeps the
       assert.equal(hasRole(reader, worker.role), true);
       const currentVersion = legacy ? 1 : 2;
       if (!legacy) assert.equal(revision(subject, currentVersion).state.archived, false);
-      const restore = makeRequest('organization.update', company, 'restore-closed-' + legacy, { subject, restoreVersion: 1 }, currentVersion);
+      const restore = makeRequest('organization.update', world, 'restore-closed-' + legacy, { subject, restoreVersion: 1 }, currentVersion);
       const before = watermark(db);
       const error = failure(run(restore));
       assert.equal(error.code, 'INVALID_ARGUMENT');
@@ -428,11 +428,11 @@ it('2. projects closed Workers as archived for both stored formats and keeps the
 });
 
 it('3. spawns Workers with a consistent business scope and rejects withdrawn templates and parents', () => {
-  withDefaultCompany(fixture => {
-    const { db, run, start, reader, company, businessScope } = fixture;
+  withDefaultWorld(fixture => {
+    const { db, run, start, reader, world, businessScope } = fixture;
     success(run(start));
-    success(run(makeRequest('organization.create', company, 'new-company-role', { ...roleSubject('assistant'),
-      displayName: '助手', executionScope: { scope: 'company', companyId: company.companyId } }, 0)));
+    success(run(makeRequest('organization.create', world, 'new-world-role', { ...roleSubject('assistant'),
+      displayName: '助手', executionScope: { scope: 'world', worldId: world.worldId } }, 0)));
     for (const [template, scope] of [['worker', 'worker'], ['ceo', 'business'], ['assistant', 'business']] as const) {
       const worker = success(spawn(fixture, 'pm', template, 'spawn-' + template)) as Worker;
       const seat = reader.readRow({ domain: 'organization.role', id: worker.role.roleId })!.value;
@@ -440,17 +440,17 @@ it('3. spawns Workers with a consistent business scope and rejects withdrawn tem
       assert.equal(seat.businessId, businessScope.businessId);
       assert.deepEqual(organizationObject(reader, roleSubject(worker.role.roleId))!.values.executionScope, businessScope);
     }
-    success(run(makeRequest('organization.archive', company, 'archive-template', { subject: roleSubject('worker') }, 1)));
+    success(run(makeRequest('organization.archive', world, 'archive-template', { subject: roleSubject('worker') }, 1)));
     const before = db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='organization.worker'").get()?.n;
     assert.equal(failure(spawn(fixture, 'pm', 'worker', 'blocked-template')).location, 'params.presetRoleKey');
-    success(run(makeRequest('organization.archive', company, 'archive-parent', { subject: roleSubject('pm') }, 1)));
+    success(run(makeRequest('organization.archive', world, 'archive-parent', { subject: roleSubject('pm') }, 1)));
     assert.equal(failure(spawn(fixture, 'pm', 'assistant', 'blocked-parent')).location, 'target.roleId');
     assert.equal(db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='organization.worker'").get()?.n, before);
   });
 });
 
 it('4. summarizes owner changes in a resolved item and links to the complete revisions', () => {
-  withDefaultCompany(({ db, run, notice, start, company, companySubject, nodeSubject, revision, reader }) => {
+  withDefaultWorld(({ db, run, notice, start, world, worldSubject, nodeSubject, revision, reader }) => {
     success(run(start));
     const subject = roleSubject('worker');
     const retained: OrganizationRelation = { relationId: 'editing', kind: 'collaborates',
@@ -458,9 +458,9 @@ it('4. summarizes owner changes in a resolved item and links to the complete rev
     const removed = { ...retained, relationId: 'removed' };
     const added = { ...retained, relationId: 'added', responsibility: '新关系' };
     const relations = { subject, changes: { relations: [retained, removed] } };
-    success(run(makeRequest('organization.update', company, 'relations-start', relations, 1)));
+    success(run(makeRequest('organization.update', world, 'relations-start', relations, 1)));
     const updated = [{ ...retained, responsibility: '新职责' }, added];
-    const edit = success(run(makeRequest('organization.update', company, 'relations-edit', { subject,
+    const edit = success(run(makeRequest('organization.update', world, 'relations-edit', { subject,
       changes: { relations: updated, displayName: '审稿员' } }, 2)));
     assert.equal(notice(edit), '将岗位「Worker」改名为「审稿员」，并更新了组织关系。无需你处理。');
     const item = reader.readRow({ domain: 'owner-inbox.item', id: String(edit.itemId) })?.value;
@@ -471,43 +471,43 @@ it('4. summarizes owner changes in a resolved item and links to the complete rev
     assert.deepEqual(revision(subject, 2).state.values.relations, [retained, removed]);
     assert.deepEqual(revision(subject, 3).state.values.relations, updated);
     const second = { ...workspace, rootId: 'second', relativePath: 'drafts' };
-    const office = notice(success(run(makeRequest('organization.update', company, 'office', { subject: companySubject,
+    const office = notice(success(run(makeRequest('organization.update', world, 'office', { subject: worldSubject,
       changes: { office: second } }, 1))));
-    assert.equal(office, '更新了公司的办公室。无需你处理。');
-    assert.deepEqual(revision(companySubject, 2).state.values.office, second);
+    assert.equal(office, '更新了世界的办公室。无需你处理。');
+    assert.deepEqual(revision(worldSubject, 2).state.values.office, second);
     const roots = { preferredRoot: second, roots: [{ kind: 'folder', workspace: second }] };
-    const rootChange = notice(success(run(makeRequest('organization.update', company, 'roots', { subject: nodeSubject,
+    const rootChange = notice(success(run(makeRequest('organization.update', world, 'roots', { subject: nodeSubject,
       changes: { roots } }, 1))));
     assert.equal(rootChange, '更新了组织单元的工作目录。无需你处理。');
     assert.deepEqual(revision(nodeSubject, 2).state.values.roots, roots);
-    const archived = notice(success(run(makeRequest('organization.archive', company, 'archive', { subject }, 3))));
+    const archived = notice(success(run(makeRequest('organization.archive', world, 'archive', { subject }, 3))));
     assert.equal(archived, '撤回了岗位「审稿员」。无需你处理。');
     assert.equal(revision(subject, 4).state.archived, true);
-    const restored = notice(success(run(makeRequest('organization.update', company, 'restore', { subject, restoreVersion: 3 }, 4))));
+    const restored = notice(success(run(makeRequest('organization.update', world, 'restore', { subject, restoreVersion: 3 }, 4))));
     assert.equal(restored, '恢复了岗位「审稿员」。无需你处理。');
     assert.equal(revision(subject, 5).state.archived, false);
   });
 });
 
 it('5. accepts defaultRoot only on roles and retains it as a role revision', () => {
-  withDefaultCompany(({ db, run, revision, start, company, companySubject, nodeSubject }) => {
+  withDefaultWorld(({ db, run, revision, start, world, worldSubject, nodeSubject }) => {
     success(run(start));
     const changes = { defaultRoot: { ...workspace, rootId: 'role-default' } };
     const before = watermark(db);
-    for (const subject of [companySubject, nodeSubject]) {
-      const error = failure(run(makeRequest('organization.update', company, 'invalid-root-' + subject.kind, { subject, changes }, 1)));
+    for (const subject of [worldSubject, nodeSubject]) {
+      const error = failure(run(makeRequest('organization.update', world, 'invalid-root-' + subject.kind, { subject, changes }, 1)));
       assert.equal(error.code, 'INVALID_ARGUMENT');
       assert.equal(error.location, 'params.changes.defaultRoot');
     }
     assert.equal(watermark(db), before);
     const subject = roleSubject('pm');
-    assert.equal(success(run(makeRequest('organization.update', company, 'role-root', { subject, changes }, 1))).version, 2);
+    assert.equal(success(run(makeRequest('organization.update', world, 'role-root', { subject, changes }, 1))).version, 2);
     assert.deepEqual(revision(subject, 2).state.values.defaultRoot, changes.defaultRoot);
   });
 });
 
-it('6. rejects an empty preset before committing any company rows, revisions or inbox items', () => {
-  withDefaultCompany(({ db, tx, start }) => {
+it('6. rejects an empty preset before committing any world rows, revisions or inbox items', () => {
+  withDefaultWorld(({ db, tx, start }) => {
     const handler = organizationHandlers({ ...defaultPreset, roles: [], relations: [] }, [])['organization.create'];
     const error = failure(execute(tx, start, owner, handler));
     assert.equal(error.code, 'INVALID_ARGUMENT');
@@ -519,14 +519,14 @@ it('6. rejects an empty preset before committing any company rows, revisions or 
 });
 
 it('7. points restore failures at the historical revision field and leaves the current version in place', () => {
-  withDefaultCompany(({ db, run, seed, revision, start, company, companySubject }) => {
+  withDefaultWorld(({ db, run, seed, revision, start, world, worldSubject }) => {
     success(run(start));
-    const current = revision(companySubject, 1);
+    const current = revision(worldSubject, 1);
     const old = { ...current, state: { ...current.state, values: { ...current.state.values, defaultRoot: workspace } } };
-    seed({ rows: [{ ref: { domain: 'organization.revision', id: JSON.stringify(['company', company.companyId, 1]) },
+    seed({ rows: [{ ref: { domain: 'organization.revision', id: JSON.stringify(['world', world.worldId, 1]) },
       next: { version: 1, value: old } }] });
-    const error = failure(run(makeRequest('organization.update', company, 'restore-old-root',
-      { subject: companySubject, restoreVersion: 1 }, 1)));
+    const error = failure(run(makeRequest('organization.update', world, 'restore-old-root',
+      { subject: worldSubject, restoreVersion: 1 }, 1)));
     assert.equal(error.code, 'INVALID_ARGUMENT');
     assert.equal(error.location, 'params.restoreVersion.defaultRoot');
 
@@ -534,11 +534,11 @@ it('7. points restore failures at the historical revision field and leaves the c
     const skill = { packageId: 'removed', version: '1' };
     const skillId = JSON.stringify([skill.packageId, skill.version]);
     seed({ rows: [{ ref: { domain: 'extensions.skillVersion', id: skillId }, next: { version: 1, value: skill } }] });
-    success(run(makeRequest('organization.reviseSettings', company, 'save-skill', { subject, settings: { skills: [skill] } }, 1)));
-    success(run(makeRequest('organization.reviseSettings', company, 'remove-skill', { subject, settings: { prompt: '当前设定' } }, 2)));
+    success(run(makeRequest('organization.reviseSettings', world, 'save-skill', { subject, settings: { skills: [skill] } }, 1)));
+    success(run(makeRequest('organization.reviseSettings', world, 'remove-skill', { subject, settings: { prompt: '当前设定' } }, 2)));
     db.prepare("DELETE FROM current_rows WHERE domain='extensions.skillVersion' AND id=?").run(skillId);
     const before = watermark(db);
-    const restore = failure(run(makeRequest('organization.reviseSettings', company, 'restore-removed-skill',
+    const restore = failure(run(makeRequest('organization.reviseSettings', world, 'restore-removed-skill',
       { subject, restoreVersion: 2 }, 3)));
     assert.equal(restore.code, 'INVALID_ARGUMENT');
     assert.equal(restore.location, 'params.restoreVersion.skills');

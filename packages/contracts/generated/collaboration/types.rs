@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 pub type SourceCursor = Option<serde_json::Value>;
 
-/// Submit on the sender's company. destination is the holder of the addressed conversation,
+/// Submit on the sender's world. destination is the holder of the addressed conversation,
 /// including when there are no named recipients. The scoped immutable references travel
 /// independently of the letter.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -13,7 +13,7 @@ pub struct PeerSendParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attachments: Option<Vec<ScopedArtifactRef>>,
 
-    pub destination: CompanyAddress,
+    pub destination: WorldAddress,
 
     pub message: SendMessageParams,
 }
@@ -27,20 +27,20 @@ pub struct ScopedArtifactRef {
     pub version: ArtifactVersionRef,
 }
 
-/// A workspace is selected separately. Company work omits businessId, business work
-/// identifies both owners.
+/// A workspace is selected separately. World work omits businessId, business work identifies
+/// both owners.
 ///
-/// Existing business records may omit scope and companyId together. An explicit scope always
-/// identifies its company.
+/// Existing business records may omit scope and worldId together. An explicit scope always
+/// identifies its world.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExecutionScope {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub business_id: Option<String>,
 
-    pub company_id: String,
-
     pub scope: ScopeKind,
+
+    pub world_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -48,7 +48,7 @@ pub struct ExecutionScope {
 pub enum ScopeKind {
     Business,
 
-    Company,
+    World,
 }
 
 /// One immutable version. digest is SHA-256 of the artifact bytes.
@@ -74,12 +74,12 @@ pub struct InstanceAddress {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CompanyAddress {
-    pub company_id: String,
-
+pub struct WorldAddress {
     pub device_id: String,
 
     pub instance_id: String,
+
+    pub world_id: String,
 }
 
 /// Some Stage-1 messages and original source references had no ownership fields at all.
@@ -97,9 +97,6 @@ pub struct SendMessageParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cause_kind: Option<MessageCauseKind>,
 
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub company_id: Option<String>,
-
     pub conversation_id: String,
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -110,7 +107,7 @@ pub struct SendMessageParams {
 
     pub message_id: String,
 
-    /// Recipient roles. An empty list sends only to the company owner in this conversation.
+    /// Recipient roles. An empty list sends only to the world owner in this conversation.
     pub recipients: Vec<RoleAddress>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -121,6 +118,9 @@ pub struct SendMessageParams {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace: Option<WorkspaceRef>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub world_id: Option<String>,
 }
 
 /// Meaning of causeId: a replied-to message, a related assignment, the original source being
@@ -140,13 +140,13 @@ pub enum MessageCauseKind {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoleAddress {
-    pub company_id: String,
-
     pub device_id: String,
 
     pub instance_id: String,
 
     pub role_id: String,
+
+    pub world_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -178,8 +178,6 @@ pub struct OpenConversationParams {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageAuthor {
-    pub company_id: String,
-
     pub device_id: String,
 
     pub instance_id: String,
@@ -187,6 +185,8 @@ pub struct MessageAuthor {
     pub kind: RecipientKind,
 
     pub subject_id: String,
+
+    pub world_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -301,15 +301,15 @@ pub struct SnapshotPosition {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TargetAddress {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub company_id: Option<String>,
-
     pub device_id: String,
 
     pub instance_id: String,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub role_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub world_id: Option<String>,
 }
 
 /// Post to the frozen group membership. Only mentions request a wake.
@@ -421,7 +421,7 @@ pub struct BlindReplyReceipt {
     pub reply_id: String,
 }
 
-/// The original command receipt on this company writer.
+/// The original command receipt on this world writer.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReceiptRef {
@@ -922,7 +922,7 @@ pub enum UpdateSourceParamsKind {
     Source,
 }
 
-/// The target role owns this local command in the named company and workspace. Only business
+/// The target role owns this local command in the named world and workspace. Only business
 /// grants can be requested. Credentials are references.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1107,7 +1107,7 @@ pub enum WakeOccurrenceKind {
     Wait,
 }
 
-/// Original RawDesk round attempt. The role address names the holding company. The execution
+/// Original RawDesk round attempt. The role address names the holding world. The execution
 /// endpoint is bound independently.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1234,8 +1234,8 @@ pub struct NotificationIntent {
 /// The role chat and the unified inbox display this same item ID. Owner-private items
 /// require the trusted control connection.
 ///
-/// Existing business records may omit scope and companyId together. An explicit scope always
-/// identifies its company.
+/// Existing business records may omit scope and worldId together. An explicit scope always
+/// identifies its world.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InboxItem {
@@ -1243,9 +1243,6 @@ pub struct InboxItem {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub business_id: Option<String>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub company_id: Option<String>,
 
     pub conversation_id: String,
 
@@ -1304,6 +1301,9 @@ pub struct InboxItem {
     pub version: Option<i64>,
 
     pub visibility: Visibility,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub world_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1372,9 +1372,9 @@ pub enum InboxItemStatus {
 pub enum Visibility {
     Business,
 
-    Company,
-
     Owner,
+
+    World,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1412,9 +1412,6 @@ pub struct DispatchParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cause_id: Option<String>,
 
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub company_id: Option<String>,
-
     pub conversation_id: String,
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1432,9 +1429,12 @@ pub struct DispatchParams {
     pub scope: Option<ScopeKind>,
 
     pub workspace: WorkspaceRef,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub world_id: Option<String>,
 }
 
-/// Committed with the verified delivery on the owning company. The original delivery carries
+/// Committed with the verified delivery on the owning world. The original delivery carries
 /// the mailbox and readable host artifacts.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1456,8 +1456,8 @@ pub struct RemoteDeliverySource {
     pub original_request_id: String,
 }
 
-/// Stable across reconnects. The role identifies the owning company, execution identifies
-/// the running instance, and tree and round identify this occurrence.
+/// Stable across reconnects. The role identifies the owning world, execution identifies the
+/// running instance, and tree and round identify this occurrence.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RemoteRoundRef {
     pub execution: InstanceAddress,

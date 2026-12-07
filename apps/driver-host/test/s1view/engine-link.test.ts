@@ -13,7 +13,7 @@ it('renegotiates after a lost ACK and drains approval and terminal through the o
     const site = { instanceId: 'test', deviceId: 'mac' };
     const tree = { launchId: 'launch', treeGeneration: 1, treeId: 'tree' };
     const target = { vendorConnectionGeneration: 1, vendorSessionId: 'sdk', round: { sessionId: 's', roundId: 'r',
-      occupancyGeneration: 1, attemptId: 'attempt', role: { ...site, roleId: 'worker', companyId: 'co' } } };
+      occupancyGeneration: 1, attemptId: 'attempt', role: { ...site, roleId: 'worker', worldId: 'co' } } };
     const common = { sourceRef: 'sdk/result', target, toolCallId: 'tool' };
     const rich: RoundReport[] = [
       { ...common, kind: 'driver.toolResult', body: 'answer', activity: { kind: 'toolResult', toolCallId: 'tool' } },

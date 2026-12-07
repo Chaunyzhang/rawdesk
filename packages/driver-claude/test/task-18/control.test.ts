@@ -3,14 +3,14 @@ import type { ClaudeRound, AppliedConfig } from '../../src/events.js';
 import { claudeMailEvidence, sendClaudeMail, translateClaudeControlLine } from '../../src/control.js';
 
 const local = { deviceId: 'desk', instanceId: 'test' };
-const company = { ...local, companyId: 'company' };
-const target = { round: { role: { ...company, roleId: 'worker' },
+const world = { ...local, worldId: 'world' };
+const target = { round: { role: { ...world, roleId: 'worker' },
   sessionId: 's', occupancyGeneration: 2, roundId: 'r', attemptId: 'a' }, vendorSessionId: 'claude', vendorConnectionGeneration: 4 };
 const header = { requestId: 'cancel-1', protocolMajor: 1, sender: local, receiver: local, engineLaunchId: 'e', connectionGeneration: 1 };
 const superior = { messageId: 'm1', body: '继续查表', conversationId: 'leader/worker',
-  sender: { ...company, kind: 'role' as const, subjectId: 'leader' } };
+  sender: { ...world, kind: 'role' as const, subjectId: 'leader' } };
 const owner = { messageId: 'm2', body: '先核对金额。', conversationId: 'owner/worker',
-  sender: { ...company, kind: 'owner' as const, subjectId: 'owner' } };
+  sender: { ...world, kind: 'owner' as const, subjectId: 'owner' } };
 const batch = { target, promptId: '00000000-0000-4000-8000-000000000001' as const,
   messageIds: ['m1', 'm2'] as [string, string], inputs: [superior, owner] };
 const config: AppliedConfig = { cwd: '/tmp', tree: { launchId: 'l', treeId: 't', treeGeneration: 1 },

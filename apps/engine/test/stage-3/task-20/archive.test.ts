@@ -1,11 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
-import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
-import { companyTransactions } from '@rawdesk/sqlite-store/writer';
+import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
+import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { trustRef } from '@rawdesk/privacy/device-trust';
 import type { RemoteStreamSegment } from '@rawdesk/contracts/tree';
 import { archiveBinding } from '@rawdesk/artifact-store/raw-segments';
-import { companyCommit } from '../../../src/runtime/writer-commands.js';
+import { worldCommit } from '../../../src/runtime/writer-commands.js';
 import { archiveRemote } from '../../../src/execution/peer-archive.js';
 import type { Launch, PeerRoute } from '../../../src/execution/peer-placement.js';
 import { put } from '../../../src/execution/wake.js';
@@ -13,13 +13,13 @@ import { put } from '../../../src/execution/wake.js';
 it('commits only authenticated original ranges, deduplicates retries and fills the gap', () => {
   const launch: Launch = JSON.parse(readFileSync(new URL('../../../../../packages/contracts/test/stage-3/task-1b/wire.json', import.meta.url), 'utf8')).remoteOpen.launch;
   const { tree, permit, header } = launch, { round, execution } = permit.binding;
-  const { companyId } = round.role, company = { ...header.sender, companyId };
-  const db = openCompanyDatabase({ path: ':memory:', company });
+  const { worldId } = round.role, world = { ...header.sender, worldId };
+  const db = openWorldDatabase({ path: ':memory:', world });
   try {
-    const commit = companyCommit(companyTransactions(db, company), company, { principal: 'owner', subjectId: 'owner', source: header.sender, sourceGeneration: 1 });
-    const peer = { mode: 'executor' as const, address: execution, fingerprint: 'a'.repeat(64), allowedCompanies: [company] };
+    const commit = worldCommit(worldTransactions(db, world), world, { principal: 'owner', subjectId: 'owner', source: header.sender, sourceGeneration: 1 });
+    const peer = { mode: 'executor' as const, address: execution, fingerprint: 'a'.repeat(64), allowedWorlds: [world] };
     const { connectionGeneration, engineLaunchId } = header;
-    const route: PeerRoute = { company, execution, connectionGeneration, engineLaunchId, commandVersions: {}, trustVersion: 1,
+    const route: PeerRoute = { world, execution, connectionGeneration, engineLaunchId, commandVersions: {}, trustVersion: 1,
       subject: { peer, connectionGeneration }, accountRef: permit.binding.accountRef };
     commit('setup', tx => {
       put(tx, trustRef(execution), { paired: true, peer, connectionGeneration, decisionId: 'paired' });

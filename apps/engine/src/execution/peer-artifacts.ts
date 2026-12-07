@@ -13,9 +13,9 @@ import { workScope, type PeerIntent, type PeerMailServices } from '@rawdesk/comm
 import { execute } from '@rawdesk/command-runtime/execute';
 import type { AuthenticatedCaller, TransactionPort, TransactionReader } from '@rawdesk/command-runtime/ports';
 import { isLocalOwner } from '@rawdesk/command-runtime/session-caller';
-import { canonicalJson, readExecutionScope, type CompanyAddress, type InstanceAddress, type Message,
+import { canonicalJson, readExecutionScope, type WorldAddress, type InstanceAddress, type Message,
   type Receipt, type RoleAddress, type WireCommandEnvelope } from '@rawdesk/contracts/base';
-import { checkPeerIdentity, peerCommandKey, sameCompany, sameInstance, type ChunkProgress, type ChunkTransferRef, type DeviceObservation,
+import { checkPeerIdentity, peerCommandKey, sameWorld, sameInstance, type ChunkProgress, type ChunkTransferRef, type DeviceObservation,
   type PeerAttachmentEvidence, type PeerHello, type PeerMailRecord } from '@rawdesk/contracts/devices';
 import { getValidator as deviceValidator } from '@rawdesk/contracts/devices/validate';
 import type { ArtifactVersionRef, Assignment, ChunkManifest, ChunkRef, Delivery, PeerArtifactChunk,
@@ -23,10 +23,10 @@ import type { ArtifactVersionRef, Assignment, ChunkManifest, ChunkRef, Delivery,
 import { getValidator as workValidator } from '@rawdesk/contracts/work/validate';
 import { localFailure } from '@rawdesk/device-transport/local';
 import { hasRole } from '@rawdesk/organization/workers';
-import { readCompanyTrust } from '@rawdesk/privacy/device-trust';
+import { readWorldTrust } from '@rawdesk/privacy/device-trust';
 import { openRoleActivityRead } from '@rawdesk/sqlite-store/role-activity-read';
 import type { Start } from '../runtime/writer-config.js';
-import { companyCommit, type WriterState } from '../runtime/writer-commands.js';
+import { worldCommit, type WriterState } from '../runtime/writer-commands.js';
 import { broker, BrokerNotConnected } from './broker.js';
 import type { PeerMailTransport } from './peer-mail.js';
 
@@ -35,7 +35,7 @@ const validAsset = workValidator('#/definitions/ScopedArtifactRef');
 const validManifest = workValidator('#/definitions/ChunkManifest');
 const validHello = deviceValidator('#/definitions/PeerHello');
 const validTransfer = deviceValidator('#/definitions/ChunkTransferRef');
-type Reader = Pick<TransactionReader, 'company' | 'readRow'>;
+type Reader = Pick<TransactionReader, 'world' | 'readRow'>;
 type Letter = { messageId: string; attachments: PeerAttachmentEvidence[]; manifests: ChunkManifest[] };
 type FileRef = { contentRef: string; byteLength: number; peers: InstanceAddress[] };
 type Received = { asset: ScopedArtifactRef; contentRef: string; byteLength: number; letters: string[] };
@@ -46,61 +46,61 @@ function transferConflict(): never {
 }
 function invalid(): never { throw localFailure('INVALID_ARGUMENT'); }
 function value<T>(reader: Reader, domain: string, id: string) { return reader.readRow({ domain, id })?.value as T | undefined; }
-function assetRoot(options: Start, company: CompanyAddress) {
-  return join(options.endpoint.instanceRoot, 'companies', 'company-' + encodeURIComponent(company.companyId), 'artifacts');
+function assetRoot(options: Start, world: WorldAddress) {
+  return join(options.endpoint.instanceRoot, 'worlds', 'world-' + encodeURIComponent(world.worldId), 'artifacts');
 }
-function rows(db: DatabaseSync, company: CompanyAddress): Reader {
+function rows(db: DatabaseSync, world: WorldAddress): Reader {
   const get = db.prepare('SELECT version,value_json FROM current_rows WHERE domain=? AND id=?');
-  return { company, readRow({ domain, id }) {
+  return { world, readRow({ domain, id }) {
     const r = get.get(domain, id);
     return r && { version: Number(r.version), value: JSON.parse(String(r.value_json)) };
   } };
 }
 function currentSession(tx: Reader, caller: AuthenticatedCaller) {
-  if (isLocalOwner(caller, tx.company)) return;
+  if (isLocalOwner(caller, tx.world)) return;
   const token = (caller as AuthenticatedCaller & { session?: SessionToken<'wire'> }).session;
-  if (caller.principal !== 'role' || !token || caller.subjectId !== token.role.roleId || !sameCompany(token.role, tx.company) ||
+  if (caller.principal !== 'role' || !token || caller.subjectId !== token.role.roleId || !sameWorld(token.role, tx.world) ||
       token.revoked || token.occupancyGeneration !== caller.sourceGeneration || !sameInstance(token.execution, caller.source) ||
       !equal(token, value(tx, 'session.token', token.tokenDigest))) denied();
-  if (!sameInstance(token.execution, tx.company)) {
-    const execution = readCompanyTrust(tx, token.execution);
-    if (!execution?.paired || execution.peer.mode !== 'executor' || checkPeerIdentity(execution.peer, execution.peer, tx.company)) denied();
+  if (!sameInstance(token.execution, tx.world)) {
+    const execution = readWorldTrust(tx, token.execution);
+    if (!execution?.paired || execution.peer.mode !== 'executor' || checkPeerIdentity(execution.peer, execution.peer, tx.world)) denied();
   }
   return token;
 }
-function paired(tx: Reader, address: CompanyAddress) {
-  const record = readCompanyTrust(tx, address);
-  return record?.paired && record.peer.mode === 'company' && record.peer.companyId === address.companyId &&
+function paired(tx: Reader, address: WorldAddress) {
+  const record = readWorldTrust(tx, address);
+  return record?.paired && record.peer.mode === 'world' && record.peer.worldId === address.worldId &&
     sameInstance(record.peer.address, address);
 }
 function holderPaired(tx: Reader, asset: ScopedArtifactRef) {
-  const holder = { ...asset.version.holder, companyId: asset.scope.companyId };
-  return sameCompany(tx.company, holder) || paired(tx, holder);
+  const holder = { ...asset.version.holder, worldId: asset.scope.worldId };
+  return sameWorld(tx.world, holder) || paired(tx, holder);
 }
-function visible(db: DatabaseSync, company: CompanyAddress, caller: AuthenticatedCaller) {
-  return openRoleActivityRead(db, { company }, { author: { ...company, kind: caller.principal, subjectId: caller.subjectId },
-    trustedOwner: isLocalOwner(caller, company) });
+function visible(db: DatabaseSync, world: WorldAddress, caller: AuthenticatedCaller) {
+  return openRoleActivityRead(db, { world }, { author: { ...world, kind: caller.principal, subjectId: caller.subjectId },
+    trustedOwner: isLocalOwner(caller, world) });
 }
 function permitsLetter(db: DatabaseSync, tx: Reader, caller: AuthenticatedCaller, letter: Letter) {
   const session = currentSession(tx, caller);
   const message = value<Message<'wire'>>(tx, 'conversations.message', letter.messageId);
   return message && (!session?.businessId || session.businessId === message.businessId) &&
-    visible(db, tx.company, caller).mailIsVisible(letter.messageId);
+    visible(db, tx.world, caller).mailIsVisible(letter.messageId);
 }
 function receivedKey(asset: ScopedArtifactRef) {
   const { holder, artifactId, version } = asset.version;
-  return { domain: 'artifacts.peerVersion', id: canonicalJson([holder, asset.scope.companyId, artifactId, version]) };
+  return { domain: 'artifacts.peerVersion', id: canonicalJson([holder, asset.scope.worldId, artifactId, version]) };
 }
 function locate(db: DatabaseSync, tx: Reader, asset: ScopedArtifactRef, caller: AuthenticatedCaller): FileRef {
   const session = currentSession(tx, caller);
   const version = asset.version;
-  if (sameInstance(version.holder, tx.company)) {
+  if (sameInstance(version.holder, tx.world)) {
     const received = tx.readRow(executionFileRef(asset))?.value as ExecutionFile | undefined;
     if (received) {
       const a = value<Assignment<'wire'>>(tx, 'assignments.assignment', received.assignmentId);
-      if (!a || !equal(received.asset, asset) || !equal(asset.scope, readExecutionScope(tx.company.companyId, a)) ||
+      if (!a || !equal(received.asset, asset) || !equal(asset.scope, readExecutionScope(tx.world.worldId, a)) ||
           (session?.businessId && session.businessId !== a.businessId)) denied();
-      const view = visible(db, tx.company, caller);
+      const view = visible(db, tx.world, caller);
       if (!view.canReadId(version.artifactId) || !view.canReadId(a.assignmentId) || !view.mailIsVisible(a.origin.messageId)) denied();
       for (const r of db.prepare("SELECT value_json FROM current_rows WHERE domain='artifacts.deliveryReceipt' AND value_json->>'$.assignmentId'=?").iterate(a.assignmentId)) {
         const link = JSON.parse(String(r.value_json));
@@ -113,9 +113,9 @@ function locate(db: DatabaseSync, tx: Reader, asset: ScopedArtifactRef, caller: 
     const artifact = registered(tx, version);
     if (!artifact) transferConflict();
     const assignment = value<Assignment<'wire'>>(tx, 'assignments.assignment', artifact.assignmentId);
-    if (!assignment || !equal(asset.scope, readExecutionScope(tx.company.companyId, assignment)) ||
+    if (!assignment || !equal(asset.scope, readExecutionScope(tx.world.worldId, assignment)) ||
         (session?.businessId && session.businessId !== assignment.businessId)) denied();
-    const view = visible(db, tx.company, caller);
+    const view = visible(db, tx.world, caller);
     const id = JSON.stringify([version.holder.deviceId, version.holder.instanceId, version.artifactId, version.version]);
     if (!view.canReadId(id) || !view.canReadId(version.artifactId) || !view.canReadId(artifact.assignmentId) ||
         !view.mailIsVisible(assignment.origin.messageId)) denied();
@@ -140,13 +140,13 @@ function locate(db: DatabaseSync, tx: Reader, asset: ScopedArtifactRef, caller: 
   }
   denied();
 }
-export function peerArtifactAccess(db: DatabaseSync, company: CompanyAddress, asset: ScopedArtifactRef, caller: AuthenticatedCaller) {
-  return locate(db, rows(db, company), asset, caller);
+export function peerArtifactAccess(db: DatabaseSync, world: WorldAddress, asset: ScopedArtifactRef, caller: AuthenticatedCaller) {
+  return locate(db, rows(db, world), asset, caller);
 }
-function readableAttachments(db: DatabaseSync, company: CompanyAddress, caller: AuthenticatedCaller,
+function readableAttachments(db: DatabaseSync, world: WorldAddress, caller: AuthenticatedCaller,
   evidence: PeerAttachmentEvidence[]) {
   const assets: ScopedArtifactRef[] = [];
-  const tx = rows(db, company);
+  const tx = rows(db, world);
   for (const item of evidence) {
     if (item.state !== 'ready' || assets.some(asset => equal(asset, item.asset))) continue;
     try { locate(db, tx, item.asset, caller); assets.push(item.asset); }
@@ -156,20 +156,20 @@ function readableAttachments(db: DatabaseSync, company: CompanyAddress, caller: 
   }
   return assets.length ? { attachments: assets } : {};
 }
-export function executionAttachments(db: DatabaseSync, company: CompanyAddress, caller: AuthenticatedCaller, assignmentId: string) {
+export function executionAttachments(db: DatabaseSync, world: WorldAddress, caller: AuthenticatedCaller, assignmentId: string) {
   const evidence: PeerAttachmentEvidence[] = [];
   for (const row of db.prepare("SELECT value_json FROM current_rows WHERE domain='artifacts.deliveryReceipt' AND value_json->>'$.assignmentId'=?").iterate(assignmentId)) {
     const link = JSON.parse(String(row.value_json));
     for (const asset of link.attachments ?? []) evidence.push({ asset, state: 'ready' });
   }
-  return readableAttachments(db, company, caller, evidence);
+  return readableAttachments(db, world, caller, evidence);
 }
 
-export function assignmentAttachments(db: DatabaseSync, company: CompanyAddress, caller: AuthenticatedCaller,
+export function assignmentAttachments(db: DatabaseSync, world: WorldAddress, caller: AuthenticatedCaller,
   original: NonNullable<import('@rawdesk/contracts/work').AssignmentView['remoteOriginal']>, incoming: PeerAttachmentEvidence[] = []) {
-  const tx = rows(db, company);
+  const tx = rows(db, world);
   const evidence = paired(tx, original.origin.role) ? [...incoming] : [];
-  const view = visible(db, company, caller);
+  const view = visible(db, world, caller);
   for (const row of db.prepare(`SELECT o.payload_json, s.value_json FROM outbox o JOIN current_rows s
     ON s.domain='devices.peerSendState' AND s.id=o.action_id WHERE o.kind='devices.peerMail'
     AND o.payload_json->>'$.content.original.assignmentId'=?`).iterate(original.assignmentId)) {
@@ -178,7 +178,7 @@ export function assignmentAttachments(db: DatabaseSync, company: CompanyAddress,
       evidence.push(...JSON.parse(String(row.value_json)).attachments ?? []);
     }
   }
-  if (!sameCompany(original.origin.role, company) || !paired(tx, original.assignee)) return readableAttachments(db, company, caller, evidence);
+  if (!sameWorld(original.origin.role, world) || !paired(tx, original.assignee)) return readableAttachments(db, world, caller, evidence);
   // Returned deliveries have their own local mailbox IDs and attachment receipts.
   for (const row of db.prepare(`SELECT l.value_json FROM current_rows l JOIN current_rows d
     ON d.domain='assignments.delivery' AND d.value_json->>'$.mail.messageId'=l.value_json->>'$.messageId'
@@ -186,7 +186,7 @@ export function assignmentAttachments(db: DatabaseSync, company: CompanyAddress,
     const letter = JSON.parse(String(row.value_json)) as Letter;
     if (view.mailIsVisible(letter.messageId)) evidence.push(...letter.attachments);
   }
-  return readableAttachments(db, company, caller, evidence);
+  return readableAttachments(db, world, caller, evidence);
 }
 
 async function readRange(file: string, offset: number, count: number) {
@@ -221,9 +221,9 @@ function cleanLeases(dir: string, remove: (lease: Lease) => boolean, rearm = fal
     } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
   }
 }
-export function artifactLeaseCommits(writer: TransactionPort, options: Start, company: CompanyAddress,
+export function artifactLeaseCommits(writer: TransactionPort, options: Start, world: WorldAddress,
   onUnpair: (peer: InstanceAddress) => void): TransactionPort {
-  const dir = join(assetRoot(options, company), 'leases');
+  const dir = join(assetRoot(options, world), 'leases');
   return { commit(command, caller, run) {
     const tokens = new Set<string>(), peers = new Map<string, InstanceAddress>();
     const result = writer.commit(command, caller, tx => run({ ...tx, apply(changes) {
@@ -241,10 +241,10 @@ export function artifactLeaseCommits(writer: TransactionPort, options: Start, co
     return result;
   } };
 }
-export async function readPeerArtifact(options: Start, company: CompanyAddress, params: ReadPeerArtifactParams,
+export async function readPeerArtifact(options: Start, world: WorldAddress, params: ReadPeerArtifactParams,
   caller: AuthenticatedCaller, authorize: () => Promise<FileRef>): Promise<PeerArtifactChunk> {
   const file = await authorize();
-  const root = assetRoot(options, company);
+  const root = assetRoot(options, world);
   const source = join(root, file.contentRef);
   const { asset, offset = 0, length = 64 * 1024 } = params;
   if (!Number.isSafeInteger(offset) || offset < 0 || offset > file.byteLength || !Number.isSafeInteger(length) || length < 1) invalid();
@@ -316,10 +316,10 @@ async function prepareManifest(root: string, file: FileRef, asset: ScopedArtifac
 
 export interface ArtifactTransport {
   control: PeerMailTransport['control'];
-  chunk(target: CompanyAddress, generation: number, wire: WireCommandEnvelope, bytes: Uint8Array | undefined,
+  chunk(target: WorldAddress, generation: number, wire: WireCommandEnvelope, bytes: Uint8Array | undefined,
     signal: AbortSignal): Promise<ChunkProgress>;
 }
-export function artifactTransport(options: Start, source: CompanyAddress, control: PeerMailTransport['control']): ArtifactTransport {
+export function artifactTransport(options: Start, source: WorldAddress, control: PeerMailTransport['control']): ArtifactTransport {
   return { control, chunk(target, generation, wire, bytes, signal) {
     const deadline = AbortSignal.timeout(30_000);
     return broker<ChunkProgress>(options, { peerArtifacts: { source, target, generation, wire,
@@ -339,25 +339,25 @@ export function hasPeerAttachments({ method, params }: WireCommandEnvelope) {
     method === 'assignments.dispatch' && 'dispatch' in params);
 }
 
-export function companyArtifacts(options: Start, company: CompanyAddress, db: DatabaseSync, writer: TransactionPort,
+export function worldArtifacts(options: Start, world: WorldAddress, db: DatabaseSync, writer: TransactionPort,
   state: WriterState, transport: ArtifactTransport, publish: (sequence: number) => void) {
-  const tx = rows(db, company);
+  const tx = rows(db, world);
   const actor = { source: options.instance, principal: 'owner' as const, subjectId: 'owner', sourceGeneration: 1 };
-  const commit = companyCommit(writer, company, actor);
-  const root = assetRoot(options, company);
+  const commit = worldCommit(writer, world, actor);
+  const root = assetRoot(options, world);
   const receiver = createChunkReceiver(join(root, 'chunks'));
   const manifests = new AsyncLocalStorage<Map<string, ChunkManifest>>();
   const manifest: NonNullable<PeerMailServices['manifest']> = (reader, caller, asset) => {
     locate(db, reader, asset, caller);
     return manifests.getStore()?.get(canonicalJson(asset));
   };
-  const replay = db.prepare(`SELECT 1 FROM command_receipts WHERE company_id=? AND source_device_id=?
+  const replay = db.prepare(`SELECT 1 FROM command_receipts WHERE world_id=? AND source_device_id=?
     AND principal=? AND subject_id=? AND source_generation=? AND command_id=?`);
   async function prepare<T>(wire: WireCommandEnvelope, caller: AuthenticatedCaller, run: () => T): Promise<T> {
     const p = wire.params;
     const assets = [...(p.attachments as ScopedArtifactRef[] | undefined) ?? []];
     const implicit = (p.delivery as { artifacts: ArtifactVersionRef[] } | undefined)?.artifacts ?? [];
-    if (replay.get(company.companyId, caller.source.deviceId, caller.principal,
+    if (replay.get(world.worldId, caller.source.deviceId, caller.principal,
       caller.subjectId, caller.sourceGeneration, wire.commandId)) return run();
     if (implicit.length) {
       const session = currentSession(tx, caller);
@@ -369,7 +369,7 @@ export function companyArtifacts(options: Start, company: CompanyAddress, db: Da
       if (!validAsset(asset)) invalid();
       const key = canonicalJson(asset);
       if (ready.has(key)) continue;
-      const id = digest(canonicalJson([company, caller.source, caller.principal, caller.subjectId, caller.sourceGeneration, wire.commandId, asset]));
+      const id = digest(canonicalJson([world, caller.source, caller.principal, caller.subjectId, caller.sourceGeneration, wire.commandId, asset]));
       ready.set(key, await prepareManifest(root, locate(db, tx, asset, caller), asset, id));
     }
     return manifests.run(ready, run);
@@ -378,17 +378,17 @@ export function companyArtifacts(options: Start, company: CompanyAddress, db: Da
   function checkActive() { if (!state.active || state.closing || state.relinquished) throw localFailure('HOST_OFFLINE'); }
   function incomingLetter(reader: Reader, hello: PeerHello, wire: WireCommandEnvelope) {
     checkActive();
-    if (!validHello(hello) || hello.channel !== 'chunks' || hello.target.mode !== 'company' || hello.source.mode !== 'company' ||
-        !hello.source.companyId || !sameCompany(company, { ...hello.target.address, companyId: hello.target.companyId! }) ||
-        !sameCompany(company, wire.target as CompanyAddress)) throw localFailure('PEER_IDENTITY_MISMATCH');
-    const source = { ...hello.source.address, companyId: hello.source.companyId };
-    const trust = readCompanyTrust(reader, source);
+    if (!validHello(hello) || hello.channel !== 'chunks' || hello.target.mode !== 'world' || hello.source.mode !== 'world' ||
+        !hello.source.worldId || !sameWorld(world, { ...hello.target.address, worldId: hello.target.worldId! }) ||
+        !sameWorld(world, wire.target as WorldAddress)) throw localFailure('PEER_IDENTITY_MISMATCH');
+    const source = { ...hello.source.address, worldId: hello.source.worldId };
+    const trust = readWorldTrust(reader, source);
     if (!trust?.paired || !equal(trust.peer, hello.source)) denied();
     if (trust.connectionGeneration !== hello.connectionGeneration) throw localFailure('WRITE_CONFLICT', wire.commandId);
     const id = peerCommandKey({ source, sourceGeneration: hello.sourceGeneration, commandId: wire.commandId });
     const mail = value<PeerMailRecord>(reader, 'devices.peerInbox', id);
     const letter = value<Letter>(reader, 'devices.peerLetter', id);
-    if (!letter || !mail || !sameCompany(mail.source, source) || !sameCompany(mail.target, company)) denied();
+    if (!letter || !mail || !sameWorld(mail.source, source) || !sameWorld(mail.target, world)) denied();
     const payload = wire.params.payload as ChunkManifest | ChunkTransferRef | { transfer: ChunkTransferRef };
     const transfer = 'transfer' in payload ? payload.transfer : payload;
     const saved = letter.manifests.find(m => m.uploadId === transfer.uploadId);
@@ -397,16 +397,16 @@ export function companyArtifacts(options: Start, company: CompanyAddress, db: Da
     if (!(opening ? validManifest(transfer) : validTransfer(transfer)) ||
         !equal(opening ? saved : refOf(saved), transfer)) transferConflict();
     if (!holderPaired(reader, saved.asset)) denied();
-    if (sameInstance(saved.asset.version.holder, company)) locate(db, reader, saved.asset, actor);
+    if (sameInstance(saved.asset.version.holder, world)) locate(db, reader, saved.asset, actor);
     return { id, saved, letter, mail };
   }
   type Match = ReturnType<typeof incomingLetter>;
   function publicLetter(reader: Reader, transfer: ChunkManifest, caller: AuthenticatedCaller, role: RoleAddress): Match {
     checkActive();
     currentSession(reader, caller);
-    if (!sameCompany(company, role) || caller.principal === 'role' && caller.subjectId !== role.roleId ||
+    if (!sameWorld(world, role) || caller.principal === 'role' && caller.subjectId !== role.roleId ||
         !hasRole(reader, role) || !holderPaired(reader, transfer.asset)) denied();
-    if (sameInstance(transfer.asset.version.holder, company)) locate(db, reader, transfer.asset, caller);
+    if (sameInstance(transfer.asset.version.holder, world)) locate(db, reader, transfer.asset, caller);
     const candidates = db.prepare(`SELECT DISTINCT l.id FROM current_rows l,json_each(l.value_json,'$.manifests') m
       WHERE l.domain='devices.peerLetter' AND m.value->>'$.uploadId'=?`).iterate(transfer.uploadId);
     let visibleUpload = false;
@@ -464,7 +464,7 @@ export function companyArtifacts(options: Start, company: CompanyAddress, db: Da
               asset: saved.asset, byteLength: saved.byteLength, contentRef: file.contentRef,
               letters: [...new Set([...(record?.letters ?? []), id])] } } },
             { ref: letterRef, expectedVersion: version, next: { version: version + 1, value: { ...letter, attachments } } },
-          ], events: [{ kind: 'devices.deliveryChanged', commandId: wire.commandId, eventId: randomUUID(), target: company,
+          ], events: [{ kind: 'devices.deliveryChanged', commandId: wire.commandId, eventId: randomUUID(), target: world,
             data: { mail, attachments } }] } };
         },
       });
@@ -479,7 +479,7 @@ export function companyArtifacts(options: Start, company: CompanyAddress, db: Da
     if (!equal(progress.asset, saved.asset) || progress.uploadId !== saved.uploadId) transferConflict();
     if (progress.ready) {
       if (!letter.attachments.some(a => a.state === 'ready' && equal(a.asset, saved.asset))) {
-        const command = { protocolMajor: 1, method: 'artifacts.register', target: company,
+        const command = { protocolMajor: 1, method: 'artifacts.register', target: world,
           commandId: canonicalJson(['peerArtifact', id, saved.uploadId]), params: { transfer: saved } };
         const receipt = await registerReady(command, actor, match, progress);
         if ('error' in receipt) throw receipt;
@@ -495,7 +495,7 @@ export function companyArtifacts(options: Start, company: CompanyAddress, db: Da
           const version = transaction.readRow(ref)!.version;
           const attachments = letter.attachments.map(item => equal(item.asset, saved.asset) ? { ...item, progress } : item);
           transaction.apply({ rows: [{ ref, expectedVersion: version, next: { version: version + 1, value: { ...letter, attachments } } }],
-            events: [{ kind: 'devices.deliveryChanged', eventId: randomUUID(), target: company, commandId: mail.commandId, data: { mail, attachments } }] });
+            events: [{ kind: 'devices.deliveryChanged', eventId: randomUUID(), target: world, commandId: mail.commandId, data: { mail, attachments } }] });
           return transaction.commitSequence;
         });
         if (sequence !== undefined) publish(sequence);
@@ -510,9 +510,9 @@ export function companyArtifacts(options: Start, company: CompanyAddress, db: Da
   }
 
   // Upload work starts only after a durable authenticated mail receipt. Nothing here writes the sender's receipt.
-  const active = new Map<string, { source: CompanyAddress; stop: AbortController }>();
-  const settled = new Map<string, CompanyAddress>();
-  const retries = new Map<string, { target: CompanyAddress; delay: number; timer: NodeJS.Timeout | undefined }>();
+  const active = new Map<string, { source: WorldAddress; stop: AbortController }>();
+  const settled = new Map<string, WorldAddress>();
+  const retries = new Map<string, { target: WorldAddress; delay: number; timer: NodeJS.Timeout | undefined }>();
   function clearRetry(key: string) {
     clearTimeout(retries.get(key)?.timer);
     retries.delete(key);
@@ -528,11 +528,11 @@ export function companyArtifacts(options: Start, company: CompanyAddress, db: Da
     function authorized() {
       signal.throwIfAborted();
       checkActive();
-      const trust = readCompanyTrust(tx, mail.target);
+      const trust = readWorldTrust(tx, mail.target);
       if (!trust?.paired || !equal(trust.peer, link.peer) || !paired(tx, mail.target)) denied();
       if (trust.connectionGeneration !== link.connectionGeneration || trust.version !== link.trustVersion ||
           link.sourceGeneration !== mail.sourceGeneration) throw localFailure('WRITE_CONFLICT', mail.commandId);
-      // The company fulfils its committed outbox intent after the original session ends.
+      // The world fulfils its committed outbox intent after the original session ends.
       return locate(db, tx, manifest.asset, actor);
     }
     const call = (method: string, payload: unknown, bytes?: Uint8Array) => {
@@ -592,7 +592,7 @@ export function companyArtifacts(options: Start, company: CompanyAddress, db: Da
   const leases = join(root, 'leases');
   function recover() {
     cleanLeases(leases, lease => value<SessionToken<'wire'>>(tx, 'session.token', lease.token)?.revoked !== false ||
-      lease.peers.some(peer => !readCompanyTrust(tx, peer)?.paired), true);
+      lease.peers.some(peer => !readWorldTrust(tx, peer)?.paired), true);
     reset(); scan();
   }
   return { manifest, prepare, register, incoming, scan, recover, unpaired: (peer: InstanceAddress) => reset(peer), close: () => reset(),

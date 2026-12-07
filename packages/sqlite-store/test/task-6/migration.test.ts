@@ -4,37 +4,37 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { expect, it } from 'vitest';
 import { execute } from '@rawdesk/command-runtime/execute';
-import { openCompanyDatabase, watermark, type CompanyDatabase } from '@rawdesk/sqlite-store/company-db';
-import { companyTransactions, startCompanyWriter } from '@rawdesk/sqlite-store/writer';
-import { caller, company, letter, letterHandler } from '../task-2/letter.js';
+import { openWorldDatabase, watermark, type WorldDatabase } from '@rawdesk/sqlite-store/world-db';
+import { worldTransactions, startWorldWriter } from '@rawdesk/sqlite-store/writer';
+import { caller, world, letter, letterHandler } from '../task-2/letter.js';
 import type { FixtureRow } from './writer-entry.js';
 
-function seedFirstLetter(options: CompanyDatabase) {
+function seedFirstLetter(options: WorldDatabase) {
   const db = new DatabaseSync(options.path);
   try {
     db.exec('BEGIN IMMEDIATE');
-    db.exec(readFileSync(new URL('../../migrations/001-company.sql', import.meta.url), 'utf8'));
-    db.prepare('INSERT INTO company_state(singleton, device_id, instance_id, company_id) VALUES(1, ?, ?, ?)')
-      .run(company.deviceId, company.instanceId, company.companyId);
+    db.exec(readFileSync(new URL('../../migrations/001-world.sql', import.meta.url), 'utf8'));
+    db.prepare('INSERT INTO world_state(singleton, device_id, instance_id, world_id) VALUES(1, ?, ?, ?)')
+      .run(world.deviceId, world.instanceId, world.worldId);
     db.exec('COMMIT');
     expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(1);
-    return execute(companyTransactions(db, company), letter(1), caller, letterHandler);
+    return execute(worldTransactions(db, world), letter(1), caller, letterHandler);
   } finally {
     db.close();
   }
 }
 
-it('upgrades an existing company with its first letter, and enforces round identities in the real writer', async () => {
+it('upgrades an existing world with its first letter, and enforces round identities in the real writer', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'rawdesk-round-'));
-  const options = { path: join(dir, 'company.sqlite'), company };
+  const options = { path: join(dir, 'world.sqlite'), world };
   try {
     const first = seedFirstLetter(options);
     expect(first).toMatchObject({ status: 'received', commitSequence: 1 });
     const entry = new URL('../../target/test/task-6/writer-entry.js', import.meta.url);
-    const writer = startCompanyWriter(options, entry);
+    const writer = startWorldWriter(options, entry);
     let serial = 0;
     const put = (...rows: FixtureRow[]) => writer.request({
-      caller, command: { protocolMajor: 1, commandId: 'fixture-' + ++serial, method: 'proof.write', target: company, params: { rows } },
+      caller, command: { protocolMajor: 1, commandId: 'fixture-' + ++serial, method: 'proof.write', target: world, params: { rows } },
     });
     try {
       expect(await writer.request({ command: letter(1), caller })).toEqual(first);
@@ -45,7 +45,7 @@ it('upgrades an existing company with its first letter, and enforces round ident
       } finally { db.close(); }
 
       const execution = { deviceId: 'executor-39', instanceId: 'dev-copper' };
-      const round = { role: { ...company, roleId: 'role-47' }, occupancyGeneration: 3, sessionId: 'session-89', roundId: 'round-73', attemptId: 'attempt-59' };
+      const round = { role: { ...world, roleId: 'role-47' }, occupancyGeneration: 3, sessionId: 'session-89', roundId: 'round-73', attemptId: 'attempt-59' };
       const binding = {
         round, businessId: 'b', relationVersion: 5, execution, accountRef: 'account-113', accountConfigVersion: 'cfg-9',
         accountWindowIds: ['w1'], model: 'model-test', driverVersion: 'driver-7', settingsVersion: 'settings-2', ruleVersion: 8, grantVersion: 15,
@@ -55,7 +55,7 @@ it('upgrades an existing company with its first letter, and enforces round ident
       const reservation = { permit, state: 'reserved', currency: 'USD', reservedMicros: 123, windows: [{ windowId: 'w1', reservedBps: 11 }], basis };
       const use = { permitId: 'p1', intentId: 'intent', consumptionId: 'usage', attemptId: round.attemptId };
       const business = { kind: 'business', scopeId: 'b', currency: 'USD' };
-      const global = { kind: 'company', scopeId: company.companyId, currency: 'USD' };
+      const global = { kind: 'world', scopeId: world.worldId, currency: 'USD' };
       const window = { kind: 'accountWindow', scopeId: 'account-113', windowId: 'w1' };
       const ledgers = [business, global, window].map((scope, i): FixtureRow => [
         'budget.ledger', 'ledger-' + i, { scope, used: 0, reserved: 5, correction: 0, limitVersion: 0 },
@@ -71,11 +71,11 @@ it('upgrades an existing company with its first letter, and enforces round ident
 
       const posting = { scope: business, consumptionId: 'usage', sourceId: 'receipt1', kind: 'used', amount: 10, basis };
       const correction = { ...posting, kind: 'correction', sourceId: 'pricing2', amount: -2 };
-      await put(['budget.posting', 'business', posting], ['budget.posting', 'company', { ...posting, scope: global }], ['budget.posting', 'adjust', correction]);
+      await put(['budget.posting', 'business', posting], ['budget.posting', 'world', { ...posting, scope: global }], ['budget.posting', 'adjust', correction]);
       await expect(put(['budget.posting', 'same-evidence', correction])).rejects.toThrow(/UNIQUE/);
 
       const request = { operation: 'privacy.setGrant', operationDigest: 'a'.repeat(64), targetId: 'privacy.grant:b:executor-39:dev-copper:credential-ref', targetVersion: 0 };
-      const challenge = { challengeId: 'nonce1', company, controlId: 'trusted-control', expiresAtMs: 2000, request };
+      const challenge = { challengeId: 'nonce1', world, controlId: 'trusted-control', expiresAtMs: 2000, request };
       const decision = { decisionId: 'decision1', challengeId: 'nonce1', controlId: 'trusted-control', commandId: 'change-grant', decidedAtMs: 1800, ...request };
       const grant = { businessId: 'b', execution, credentialRef: 'credential-ref', granted: true };
       const audit = {
@@ -99,7 +99,7 @@ it('upgrades an existing company with its first letter, and enforces round ident
       expect(message.get('rolled-back')).toBeUndefined();
     } finally { db.close(); }
 
-    const fresh = openCompanyDatabase({ path: join(dir, 'fresh.sqlite'), company });
+    const fresh = openWorldDatabase({ path: join(dir, 'fresh.sqlite'), world });
     try {
       expect(fresh.prepare('PRAGMA user_version').get()?.user_version).toBeGreaterThanOrEqual(2);
       expect(fresh.prepare("SELECT name FROM pragma_table_xinfo('current_rows') WHERE name='round_row_valid'").get()?.name).toBe('round_row_valid');

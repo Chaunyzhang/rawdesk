@@ -7,11 +7,11 @@ import { isDeepStrictEqual } from 'node:util';
 import type { WriteTransaction } from '@rawdesk/command-runtime/ports';
 import { baselinePaths, type UpdaterPort } from '@rawdesk/command-runtime/update-ports';
 import type { BaselineReference, SignedBaseline } from '@rawdesk/contracts/update';
-import { verifyCompany, type CompanyDatabase } from '../company-db.js';
+import { verifyWorld, type WorldDatabase } from '../world-db.js';
 import { inspectBaseline, openBaselineCopy, readCut, verifyBaseline, type ConfigurationVersion } from './verify.js';
 
 export const baselineManifestFile = 'baseline.json';
-export const retentionRef = { domain: 'backups.retention', id: 'company' } as const;
+export const retentionRef = { domain: 'backups.retention', id: 'world' } as const;
 type Job = { updateId: string; jobId: string; engineLaunchId: string };
 type Published = { state: 'published'; baseline: SignedBaseline };
 type Active = { state: 'active'; job: Job };
@@ -21,7 +21,7 @@ type Mutation =
   | { operation: 'release'; job: Job };
 type WriterReply = Published | Active | { state: 'claimed' | 'released' };
 
-// Dispatch on the trusted company writer. An active row retains source files from
+// Dispatch on the trusted world writer. An active row retains source files from
 // collection. stoppedLaunchId is supplied only after the old backup owner has exited.
 export function applyBaselineMutation(tx: WriteTransaction, request: Mutation): WriterReply {
   const { job } = request;
@@ -51,7 +51,7 @@ export function applyBaselineMutation(tx: WriteTransaction, request: Mutation): 
 }
 
 export interface BaselinePreparation {
-  database: CompanyDatabase;
+  database: WorldDatabase;
   onDatabaseCopy?(phase: 'started' | 'completed'): void;
   instanceRoot: string;
   engineLaunchId: string;
@@ -80,7 +80,7 @@ async function prepareSignedCandidate(options: BaselinePreparation, updateId: st
   const parent = dirname(directory);
   await mkdir(parent, { recursive: true, mode: 0o700 });
   // Reclaim the unpublished workspace left by a stopped backup owner on its next job.
-  const key = createHash('sha256').update(database.company.companyId).digest('hex');
+  const key = createHash('sha256').update(database.world.worldId).digest('hex');
   const workspace = join(parent, '.preparing-' + key);
   const temporary = join(workspace, 'candidate');
   await rm(workspace, { recursive: true, force: true });
@@ -92,7 +92,7 @@ async function prepareSignedCandidate(options: BaselinePreparation, updateId: st
     let cut;
     try {
       reader.exec('BEGIN');
-      cut = readCut(reader, database.company, updateId);
+      cut = readCut(reader, database.world, updateId);
       const copying = backup(reader, destination);
       options.onDatabaseCopy?.('started');
       await copying;
@@ -108,7 +108,7 @@ async function prepareSignedCandidate(options: BaselinePreparation, updateId: st
     const copy = openBaselineCopy(destination);
     let pinned;
     try {
-      const copied = readCut(copy, database.company, updateId);
+      const copied = readCut(copy, database.world, updateId);
       if (!isDeepStrictEqual(copied, cut)) throw new Error('Copied commit sequence or reference set differs from the fixed cut');
       const files = [];
       for (const source of copied.references) {
@@ -125,7 +125,7 @@ async function prepareSignedCandidate(options: BaselinePreparation, updateId: st
     await syncDirectory(temporary);
 
     // Only an unsigned candidate can be left here by an interrupted attempt.
-    // The exclusive company claim covers candidate replacement through publication.
+    // The exclusive world claim covers candidate replacement through publication.
     try {
       await rename(temporary, directory);
     } catch (error) {
@@ -135,7 +135,7 @@ async function prepareSignedCandidate(options: BaselinePreparation, updateId: st
         if (!existing?.isDirectory()) throw error;
       } else if (code !== 'ENOTEMPTY' && code !== 'EEXIST') throw error;
       const old = openBaselineCopy(join(directory, filename));
-      try { verifyCompany(old, database.company); } finally { old.close(); }
+      try { verifyWorld(old, database.world); } finally { old.close(); }
       if (await readSignedFile(directory)) throw new Error('Baseline already signed');
       await rename(directory, join(workspace, 'discarded'));
       await rename(temporary, directory);
@@ -143,19 +143,19 @@ async function prepareSignedCandidate(options: BaselinePreparation, updateId: st
     installedUnsigned = true;
     await syncDirectory(parent);
     await syncDirectory(dirname(parent));
-    const manifest = await inspectBaseline(options.instanceRoot, database.company, updateId);
+    const manifest = await inspectBaseline(options.instanceRoot, database.world, updateId);
     if (manifest.commitSequence !== cut.commitSequence || !isDeepStrictEqual(manifest.references, pinned)) {
       throw new Error('Prepared baseline differs from the fixed cut or pinned files');
     }
     const reply = await options.updater.signBaseline(structuredClone(manifest));
     if (!isDeepStrictEqual(reply.manifest, manifest)) throw new Error('Updater returned a different baseline manifest');
-    const signed = await verifyBaseline(options.instanceRoot, database.company, updateId, reply);
+    const signed = await verifyBaseline(options.instanceRoot, database.world, updateId, reply);
     const destinationEnvelope = join(directory, baselineManifestFile);
     const envelope = process.platform === 'win32' ? destinationEnvelope + '.tmp' : join(workspace, baselineManifestFile);
     await writeFile(envelope, JSON.stringify(signed), { flag: 'wx', mode: 0o600, flush: true });
     if (process.platform === 'win32') await replaceFile(envelope, destinationEnvelope);
     else await rename(envelope, destinationEnvelope);
-    installedUnsigned = false; // A failed company commit can now resume from this envelope.
+    installedUnsigned = false; // A failed world commit can now resume from this envelope.
     await rm(workspace, { recursive: true });
     return signed;
   } catch (error) {
@@ -174,7 +174,7 @@ export async function prepareBaseline(options: BaselinePreparation, updateId: st
   if (claim.state === 'published') {
     const file = await readSignedFile(directory);
     if (!isDeepStrictEqual(file, claim.baseline)) throw new Error('Published baseline manifest missing or changed');
-    await verifyBaseline(instanceRoot, database.company, updateId, claim.baseline);
+    await verifyBaseline(instanceRoot, database.world, updateId, claim.baseline);
     return claim;
   }
   if (claim.state !== 'claimed') throw new Error('Baseline job was not registered');
@@ -183,7 +183,7 @@ export async function prepareBaseline(options: BaselinePreparation, updateId: st
     if (signed === undefined) {
       signed = await prepareSignedCandidate(options, updateId, directory);
     } else {
-      await verifyBaseline(instanceRoot, database.company, updateId, signed);
+      await verifyBaseline(instanceRoot, database.world, updateId, signed);
     }
     await syncDirectory(directory);
     const result = await write({ operation: 'publish', job, baseline: signed });

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { isDeepStrictEqual as same } from 'node:util';
 import { platformLayout } from '@rawdesk/contracts/base';
 import type {
-  Activation, BuildRef, CompanyAddress, ExecutionState, HandoffTicket, InstanceAddress, RuntimeStatus, SignedBuild,
+  Activation, BuildRef, WorldAddress, ExecutionState, HandoffTicket, InstanceAddress, RuntimeStatus, SignedBuild,
   UpdateObservation, UpdateStatus, VersionSelection, WriterAcquired, WriterIdentity,
 } from '@rawdesk/contracts/update';
 import { replaceFile } from '@rawdesk/process-platform/files';
@@ -12,13 +12,13 @@ import { selectDirectory, selectedDirectory, versionDirectory } from './launcher
 
 type HandoffRequest = Pick<HandoffTicket, 'updateId' | 'previousWriter' | 'nextBuild' | 'nextEngineLaunchId'>;
 
-// Structural consumer of Task-26 ActivationPort. The company engine owns every
-// transaction. Acquiring or reading the writer always uses its live company DB.
+// Structural consumer of Task-26 ActivationPort. The world engine owns every
+// transaction. Acquiring or reading the writer always uses its live world DB.
 export interface ActivationPort {
   handoff(request: HandoffRequest): Promise<HandoffTicket>;
   acquire(ticket: HandoffTicket): Promise<WriterAcquired>;
   activate(selection: VersionSelection): Promise<Activation>;
-  readExecution(company: CompanyAddress, updateId: string): Promise<ExecutionState>;
+  readExecution(world: WorldAddress, updateId: string): Promise<ExecutionState>;
 }
 
 export type Cut = 'prepared' | 'handedOff' | 'acquired' | 'selectionRecorded' | 'pointerSelected' | 'activationCommitted' | 'activationReplyLost';
@@ -31,7 +31,7 @@ export interface RuntimePorts {
   readBuildStatus?(updateId?: string): Promise<{ status: UpdateStatus; updatedAtMs: number } | undefined>;
   activated(status: UpdateStatus, directory: string): Promise<void>;
   // Resolve only after this fresh launch's runtime.prepared transaction on
-  // the incumbent company writer has committed (bindRuntimeWriter.prepared).
+  // the incumbent world writer has committed (bindRuntimeWriter.prepared).
   prepareRollback(target: { updateId: string; writer: WriterIdentity; build: BuildRef; engineLaunchId: string;
     database: string; versionRoot: string }): Promise<HandoffRequest>;
   // A bounded check of the process, writer thread, database R/W and local RPC.
@@ -92,19 +92,19 @@ export async function saveJournal(root: string, journal: Journal) {
 }
 
 export async function readExecution(port: ActivationPort, record: UpdateRecord) {
-  const company = record.attempt.previousWriter.company;
-  const state = await port.readExecution(company, record.updateId);
-  if (state.updateId !== record.updateId || !same(state.writer.company, company) ||
+  const world = record.attempt.previousWriter.world;
+  const state = await port.readExecution(world, record.updateId);
+  if (state.updateId !== record.updateId || !same(state.writer.world, world) ||
       (state.activation && (state.activation.updateId !== record.updateId ||
-        !same(state.activation.writer.company, company) || state.activation.writer.writerEpoch > state.writer.writerEpoch))) {
-    throw new Error('Company execution evidence differs from the update');
+        !same(state.activation.writer.world, world) || state.activation.writer.writerEpoch > state.writer.writerEpoch))) {
+    throw new Error('World execution evidence differs from the update');
   }
   return state;
 }
 
 // The committed activation retains the original launch when the same build restarts.
 export function sameWriterEpoch(a: WriterIdentity, b: WriterIdentity) {
-  return same(a.company, b.company) && same(a.build, b.build) && a.writerEpoch === b.writerEpoch;
+  return same(a.world, b.world) && same(a.build, b.build) && a.writerEpoch === b.writerEpoch;
 }
 
 export function isActivated(selection: VersionSelection | undefined, state: ExecutionState) {
@@ -113,12 +113,12 @@ export function isActivated(selection: VersionSelection | undefined, state: Exec
 }
 
 export function matchesAttempt(writer: WriterIdentity, attempt: Attempt) {
-  return same(writer.company, attempt.previousWriter.company) && same(writer.build, attempt.nextBuild) &&
+  return same(writer.world, attempt.previousWriter.world) && same(writer.build, attempt.nextBuild) &&
     writer.engineLaunchId === attempt.nextEngineLaunchId && writer.writerEpoch > attempt.previousWriter.writerEpoch;
 }
 
-export function liveDatabase(root: string, company: CompanyAddress) {
-  return platformLayout().companyDatabase(root, company.companyId);
+export function liveDatabase(root: string, world: WorldAddress) {
+  return platformLayout().worldDatabase(root, world.worldId);
 }
 
 export async function updateStatus(root: string, instance: InstanceAddress, ports: RuntimePorts, record?: UpdateRecord):

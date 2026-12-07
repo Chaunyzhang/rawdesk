@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { controlClockMs } from './control-timing.js';
 
-type Mark = { companyId: string; messageIds: readonly string[]; stage: string; atMs: number; attemptId: string | undefined };
+type Mark = { worldId: string; messageIds: readonly string[]; stage: string; atMs: number; attemptId: string | undefined };
 type Queue = { pending: Mark[]; dropped: number; flushed: Promise<void> };
 const queues = new Map<string, Queue>();
 const maxPendingMarks = 1024;
@@ -21,8 +21,8 @@ async function flush(file: string, queue: Queue) {
     try {
       const fd = await open(file, constants.O_WRONLY | constants.O_APPEND);
       try {
-        const lines = batch.flatMap(({ companyId, messageIds, stage, atMs, attemptId }) => messageIds.map(id => {
-          const correlationId = createHash('sha256').update(JSON.stringify([companyId, id])).digest('hex');
+        const lines = batch.flatMap(({ worldId, messageIds, stage, atMs, attemptId }) => messageIds.map(id => {
+          const correlationId = createHash('sha256').update(JSON.stringify([worldId, id])).digest('hex');
           return JSON.stringify({ correlationId, stage, atMs, attemptId });
         }));
         if (dropped) lines.push(JSON.stringify({ stage: 'timingDropped', count: dropped }));
@@ -38,7 +38,7 @@ async function flush(file: string, queue: Queue) {
 export function deliveryTiming(root: string) {
   const file = join(root, 'logs', 'delivery-timing.jsonl');
   if (!existsSync(file)) return;
-  return (companyId: string, messageIds: readonly string[], stage: string, atMs = controlClockMs(), attemptId?: string) => {
+  return (worldId: string, messageIds: readonly string[], stage: string, atMs = controlClockMs(), attemptId?: string) => {
     if (!messageIds.length) return;
     let queue = queues.get(file);
     if (!queue) {
@@ -48,7 +48,7 @@ export function deliveryTiming(root: string) {
       queue = next;
     }
     if (queue.pending.length < maxPendingMarks) {
-      queue.pending.push({ companyId, messageIds: [...messageIds], stage, atMs, attemptId });
+      queue.pending.push({ worldId, messageIds: [...messageIds], stage, atMs, attemptId });
     } else queue.dropped += messageIds.length;
     return queue.flushed;
   };
