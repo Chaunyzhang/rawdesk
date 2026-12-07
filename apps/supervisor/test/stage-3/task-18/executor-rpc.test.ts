@@ -209,7 +209,7 @@ it('carries CLI and MCP over the executor gate, preserves rejection and clears d
   }
 });
 
-it.each(['detach', 'unbind', 'legacy-handshake', 'missing-greeting', 'drain-handshake'] as const)(
+it.each(['detach', 'unbind', 'missing-greeting', 'drain-handshake', 'unsupported-greeting'] as const)(
   'closes the original proxy socket on %s',
   async phase => {
     const { A, execution, host, launchFor, secret, mcpSecret, sha } = await fixtures();
@@ -228,7 +228,7 @@ it.each(['detach', 'unbind', 'legacy-handshake', 'missing-greeting', 'drain-hand
       request: async () => { throw Error('Lost link must not start a world RPC'); },
       onLink(observer) { linkObservers.add(observer); return () => { linkObservers.delete(observer); }; },
     }));
-    const early = phase.endsWith('handshake') || phase === 'missing-greeting';
+    const early = phase === 'drain-handshake' || phase === 'missing-greeting';
     const supportsDrain = phase === 'drain-handshake';
     const verification = Promise.withResolvers<void>();
     const entered = Promise.withResolvers<void>();
@@ -250,11 +250,16 @@ it.each(['detach', 'unbind', 'legacy-handshake', 'missing-greeting', 'drain-hand
         socket.once('end', () => { order.push('first EOF'); });
         accepted.resolve(socket);
         if (phase === 'missing-greeting') return;
+        if (phase === 'detach' || phase === 'unbind') {
+          socket.on('data', chunk => {
+            if (chunk.toString().includes('"mcp.drain"')) socket.write('{"kind":"mcp.drained"}\n');
+          });
+        }
       } else {
         order.push('second');
       }
       socket.write(JSON.stringify({ generation: socketsOpened.size, engineLaunchId: launch.header.engineLaunchId,
-        ...(supportsDrain && { drain: true }) }) + '\n');
+        ...(phase !== 'unsupported-greeting' && { drain: true }) }) + '\n');
     });
     function autoClose(socket: Socket) {
       socketsOpened.add(socket);
@@ -272,8 +277,10 @@ it.each(['detach', 'unbind', 'legacy-handshake', 'missing-greeting', 'drain-hand
       service.start();
       const bound = bind().catch((error: unknown) => error);
       const socket = await accepted.promise;
-      const eof = once(socket, 'end');
-      if (!early) {
+      const eof = once(socket, phase === 'unsupported-greeting' ? 'close' : 'end');
+      if (phase === 'unsupported-greeting') {
+        expect(await bound).toMatchObject({ error: { code: 'PROTOCOL_UNSUPPORTED' } });
+      } else if (!early) {
         expect(await bound).toBeUndefined();
         if (phase === 'unbind') await service.unbind(launch);
         else offline();

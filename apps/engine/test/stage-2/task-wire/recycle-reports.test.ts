@@ -29,7 +29,8 @@ function activeRound() {
     commit: worldCommit(f.writer, world, owner), handshaken: false } as RoundMessageContext;
   async function handshake(driverLaunchId: string) {
     const send = (params: object) => roundReportMessages.report!(context, { id: 'rpc', method: 'report', params });
-    await send({ kind: 'driver.checkpoint', tree, header: challenge.header, challenge: challenge.challenge, driverLaunchId, positions: [] });
+    await send({ kind: 'driver.checkpoint', tree, header: challenge.header, challenge: challenge.challenge, driverLaunchId,
+      capabilities: { permissionReply: false, formReply: false, interrupt: false, intervene: false, stopSubagent: true, accountProbe: false, accountIdentityAnchor: false }, positions: [] });
   }
   const report = (fact: Parameters<typeof reportWithApprovals>[5]) =>
     f.write(tx => reportWithApprovals(f.db, tx, f.budget, link, tree, fact));

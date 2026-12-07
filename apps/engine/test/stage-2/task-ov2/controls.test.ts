@@ -28,7 +28,7 @@ function formFixture() {
     fields: [{ fieldId: 'pick', kind: 'choice' as const, label: '选择', options: [{ optionId: 'p', label: '预览' }] },
       { fieldId: 'secret', kind: 'secret', label: 'secret' }] };
   f.write(tx => put(tx, { domain: 'execution.hostCommands', id: f.session.tree.launchId },
-    { tree: f.session.tree, link }));
+    { tree: f.session.tree, link, capabilities: { permissionReply: false, formReply: true, interrupt: false, intervene: false, stopSubagent: false, accountProbe: false, accountIdentityAnchor: false } }));
   f.report(form);
   const itemId = JSON.stringify(['execution.formPending', JSON.stringify([f.round.attemptId, form.vendorRequestId])]);
   return { ...f, form, itemId };
@@ -157,7 +157,7 @@ it.each([
   f.write(tx => put(tx, { domain: 'approvals.rules', id: 'world' }, { version: 1, rules }));
   if (source === 'native') {
     f.write(tx => put(tx, { domain: 'execution.hostCommands', id: f.session.tree.launchId },
-      { tree: f.session.tree, link }));
+      { tree: f.session.tree, link, capabilities: { permissionReply: true, formReply: false, interrupt: false, intervene: false, stopSubagent: false, accountProbe: false, accountIdentityAnchor: false } }));
     f.report({ ...f.permission, toolName: f.action.binding.operation });
     f.write(tx => {
       expect(nativePermission(tx, f.action.binding.actionId)).toBeDefined();

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { ActivityEvent, Message, RoleAddress } from '@rawdesk/contracts/base';
-import type { ActionResult, ApprovalConsumption, ManagedAction } from '@rawdesk/contracts/approval';
+import type { ManagedAction } from '@rawdesk/contracts/approval';
 import type { ActivityDetail, OriginalRecord, ReadRoundsParams, RoundActivityItem, RoundActivitySnapshot, RoundActivityView } from '@rawdesk/contracts/original';
 import type { OriginalSource, RoundAttempt, RoundRef, ToolProgressReading } from '@rawdesk/contracts/round';
 import type { SessionToken } from '@rawdesk/contracts/work';
@@ -53,32 +53,6 @@ export function collectControlEvent(db: DatabaseSync, tx: WriteTransaction, even
   put(tx, ref, source);
 }
 
-// Previous builds already retained the single-use receipt and the last known
-// outcome, even when they did not emit the corresponding activity event.
-export function indexRoundControls(db: DatabaseSync, tx: WriteTransaction, owner: AuthenticatedCaller) {
-  const marker = { domain: 'execution.mailIndex', id: 'roundControlOriginals' };
-  if (tx.readRow(marker)) return;
-  for (const r of db.prepare(`SELECT e.event_json,c.caller_json FROM events e
-    LEFT JOIN command_receipts c ON c.commit_sequence=e.commit_sequence WHERE e.event_json ->> '$.kind' IN
-    ('conversations.roundDelivery','occupancy.interrupt','approvals.approved','approvals.consumed','approvals.result')
-    ORDER BY e.commit_sequence,e.event_id`).iterate()) {
-    collectControlEvent(db, tx, JSON.parse(String(r.event_json)), r.caller_json ? JSON.parse(String(r.caller_json)) : owner, Date.now());
-  }
-  for (const r of db.prepare(`SELECT value_json,commit_sequence,version FROM current_rows
-    WHERE domain IN ('approvals.consumption','approvals.result') ORDER BY commit_sequence`).iterate()) {
-    const data: ApprovalConsumption | ActionResult = JSON.parse(String(r.value_json));
-    const action = tx.readRow({ domain: 'approvals.action', id: data.actionId })?.value as ManagedAction | undefined;
-    if (!action) continue;
-    const { mailbox, originalAction } = action.binding;
-    const consumed = 'decisionId' in data;
-    collectControlEvent(db, tx, { target: mailbox.role, causeId: data.actionId, commitSequence: Number(r.commit_sequence), data,
-      kind: consumed ? 'approvals.consumed' : 'approvals.result', commandId: consumed ? data.commandId : originalAction.commandId,
-      eventId: consumed ? data.consumptionId : JSON.stringify(['approvals.result', data.actionId, Number(r.version)]) },
-    { ...owner, principal: 'role', subjectId: mailbox.role.roleId }, consumed ? data.consumedAtMs : Date.now());
-  }
-  put(tx, marker, { indexed: true });
-}
-
 type Source = Pick<RoundActivityItem, 'round' | 'holder' | 'sourceId' | 'body' | 'conversationId'> & {
   kind: OriginalRecord['kind']; sourceSequence?: number; activity?: ActivityDetail; originalRef?: string; author?: OriginalRecord['author'];
 };
@@ -111,14 +85,10 @@ function detail(source: Source): ActivityDetail {
   return { kind: 'message' };
 }
 
-function missing(view: RoundActivityView, legacy: boolean) {
+function missing(view: RoundActivityView) {
   const shellCalls = new Set<string>(), knownFiles = new Set<string>();
-  const observed = new Set<string>();
   const calls = new Set<string>(), inputs = new Set<string>(), results = new Set<string>();
   for (const { activity: a, body } of view.items) {
-    observed.add(a.kind);
-    if (a.files?.length) observed.add('fileChange');
-    if (a.kind === 'command' || (a.kind === 'subagent' && a.toolName)) observed.add('toolCall');
     if (a.toolCallId) {
       if (a.kind === 'command') shellCalls.add(a.toolCallId);
       if (a.files !== undefined) knownFiles.add(a.toolCallId);
@@ -135,9 +105,6 @@ function missing(view: RoundActivityView, legacy: boolean) {
   }
   for (const toolCallId of shellCalls) if (!knownFiles.has(toolCallId))
     view.unavailable.push({ field: 'fileChange', toolCallId, reason: '厂商未提供' });
-  if (legacy) for (const field of ['speech', 'toolCall', 'command', 'toolResult', 'fileChange', 'subagent', 'backgroundTask']) {
-    if (!observed.has(field)) view.unavailable.push({ field, reason: '厂商未提供' });
-  }
   if (view.terminalSourceId) for (const id of calls) {
     if (!results.has(id)) view.unavailable.push({ field: 'result', toolCallId: id, reason: '厂商未提供' });
   }
@@ -366,11 +333,11 @@ export function readRoundActivity(db: DatabaseSync, request: WorkRequest<'conver
     }
     attempts.reverse(); // Keep the original chronological order within each page.
   }
-  const rounds = new Map<string, { view: RoundActivityView; sequence: number; detailed: boolean; legacyTool: boolean; items: Map<string, RoundActivityItem> }>();
+  const rounds = new Map<string, { view: RoundActivityView; sequence: number; items: Map<string, RoundActivityItem> }>();
   for (const r of attempts) {
     const { binding: { round }, state, terminalSourceId } = JSON.parse(String(r.value_json)) as RoundAttempt;
     rounds.set(round.attemptId, { view: { round, state, ...(terminalSourceId && { terminalSourceId }), items: [], unavailable: [] },
-      sequence: Number(r.commit_sequence), detailed: false, legacyTool: false, items: new Map() });
+      sequence: Number(r.commit_sequence), items: new Map() });
   }
   if (!rounds.size && params.part) throw pageConflict(request.commandId, 'part');
   if (!rounds.size) return { position, rounds: [] };
@@ -427,14 +394,6 @@ export function readRoundActivity(db: DatabaseSync, request: WorkRequest<'conver
     if (!visible(source)) continue;
     const group = rounds.get(source.round.attemptId);
     if (!group) continue;
-    if (r.domain === 'execution.finalEvidence' && source.sourceSequence === undefined) {
-      if (source.activity) group.detailed = true;
-      else {
-        const fact = toolFact(source.body);
-        if (fact?.kind === 'driver.terminal' && fact.activityVersion) group.detailed = true;
-        if (fact?.kind === 'driver.toolRequest' && !fact.toolName && fact.input === undefined) group.legacyTool = true;
-      }
-    }
     const recordId = originalId(source);
     // The collected copy follows the immutable driver/source row. Keep its wire details and original order.
     if (group.items.has(recordId)) continue;
@@ -454,7 +413,7 @@ export function readRoundActivity(db: DatabaseSync, request: WorkRequest<'conver
       commitSequence: Number(source.sourceSequence ?? (r.domain === 'memory.original' ? sourceSequence(source) : undefined) ?? r.commit_sequence), activity, body: source.body });
   }
   const changed = [];
-  for (const { view, sequence, detailed, legacyTool, items } of rounds.values()) {
+  for (const { view, sequence, items } of rounds.values()) {
     if (afterSequence !== undefined && sequence <= afterSequence) continue;
     view.items = [...items.values()].sort((a, b) => a.commitSequence - b.commitSequence);
     if (params.sourceId) {
@@ -462,7 +421,7 @@ export function readRoundActivity(db: DatabaseSync, request: WorkRequest<'conver
       continue;
     }
     hideCompletedProgress(view);
-    missing(view, !detailed && (!!view.terminalSourceId || legacyTool));
+    missing(view);
     view.items = mergeToolCalls(view.items);
     changed.push(view);
   }

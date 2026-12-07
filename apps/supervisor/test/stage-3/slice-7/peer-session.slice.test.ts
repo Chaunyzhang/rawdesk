@@ -13,6 +13,7 @@ import { expect, it, vi } from 'vitest';
 import type { PeerIdentity } from '@rawdesk/contracts/devices';
 import { createLanNode } from '@rawdesk/device-transport/lan';
 import { localIpcPath, socketDirectory } from '@rawdesk/device-transport/local';
+import { previewOperations } from '@rawdesk/device-transport/port-preview';
 import { readProcessSnapshot, sameProcess } from '@rawdesk/process-platform/process-identity';
 import { releaseRegisteredTree } from '../../../src/release-tree.js';
 import { inventoryKey, publishRecord, saveEntry, type InventoryEntry } from '../../../src/inventory.js';
@@ -103,7 +104,7 @@ it('keeps a real remote tree, loses one reply, rejects two offline calls and rec
       },
     };
     left = createLanNode(heldBy, ak, { ...pairPorts(world, [other, executor]),
-      operations: { ...writerOptions.remote!.operations, ...aMail.operations },
+      operations: { ...writerOptions.remote!.operations, ...aMail.operations, ...previewOperations },
       deliver: (kind, wire, hello, signal, bytes) => hello.source.mode === 'executor'
         ? writerOptions.remote!.deliver(kind, wire, hello, signal, bytes) : aMail.deliver(kind, wire, hello),
     });

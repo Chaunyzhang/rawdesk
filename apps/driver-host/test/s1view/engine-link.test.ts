@@ -2,6 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
+import type { DriverCapabilities } from '@rawdesk/contracts/driver';
 import type { RoundReport } from '@rawdesk/driver-claude/events';
 import { CheckpointFile, enqueue } from '../../src/checkpoint.js';
 import { EngineLink, type EngineConnection } from '../../src/engine-link.js';
@@ -28,11 +29,13 @@ it('replays unacknowledged reports across reconnect with all fields preserved', 
     expect(queued).toHaveLength(5);
     let build = '';
     const link = new EngineLink(store, 'host', async () => ({ ...site, engineLaunchId: build }), () => true);
+    const capabilities: DriverCapabilities = { permissionReply: false, formReply: false, interrupt: false, intervene: false,
+      stopSubagent: false, accountProbe: false, accountIdentityAnchor: false };
     async function attach(id: string, deliver: EngineConnection['deliver']) {
       build = id;
       await link.handshake({ local: site, peer: site, engineLaunchId: id, generation: 1, deliver }, { kind: 'driver.handshake',
         challenge: 'challenge', tree, header: { sender: site, receiver: site, connectionGeneration: 1,
-          engineLaunchId: id, protocolMajor: 1, requestId: 'checkpoint' } });
+          engineLaunchId: id, protocolMajor: 1, requestId: 'checkpoint' } }, capabilities);
     }
     type Wire = Parameters<EngineConnection['deliver']>[0];
     const lost: Wire[] = [];

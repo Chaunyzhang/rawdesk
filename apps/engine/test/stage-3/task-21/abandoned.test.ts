@@ -122,7 +122,8 @@ it('acknowledges a late report on the confirmed reconnect without opening a form
     const original = f.write(tx => tx.readRow({ domain: 'execution.send', id: round.attemptId })!.value.identity) as object;
     expect(call('reconnectCheckpoint', {
       identity: { ...original, ...common, activeRound: round },
-      checkpoint: { ...common, kind: 'driver.checkpoint', driverLaunchId: 'fixture-driver', tree, positions: [] },
+      checkpoint: { ...common, kind: 'driver.checkpoint', driverLaunchId: 'fixture-driver', tree, positions: [],
+        capabilities: { permissionReply: false, formReply: false, interrupt: false, intervene: false, stopSubagent: false, accountProbe: false, accountIdentityAnchor: false } },
     })).toEqual({});
     f.write(tx => put(tx, { domain: 'devices.observation', id: JSON.stringify([execution.deviceId, execution.instanceId]) },
       { state: 'offline', connectionGeneration: 2, trustVersion: 1 }));

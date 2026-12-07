@@ -6,7 +6,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { readExecutionScope, type ExecutionScope, type Message, type RoleAddress, type WorkspaceRef } from '@rawdesk/contracts/base';
 import type { MembershipSnapshot, WakeOccurrence } from '@rawdesk/contracts/collaboration';
 import type { Assignment, AssignmentClaim, Worktree } from '@rawdesk/contracts/work';
-import type { HostSession, OpenRound, TreeRef, VendorRoundRef } from '@rawdesk/contracts/driver';
+import type { HostSession, OpenRoundV2, TreeRef, VendorRoundRef } from '@rawdesk/contracts/driver';
 import type { OccupancyStatus, RoundAttempt, RoundRef } from '@rawdesk/contracts/round';
 import { placementStatus } from '@rawdesk/command-runtime/harness-ports';
 import { admitWorkRound, workDirectory, workScope } from '@rawdesk/command-runtime/assignment-commands';
@@ -38,12 +38,12 @@ export function put(tx: WriteTransaction, ref: RowRef, value: Record<string, unk
 export type MailIntent = {
   round: RoundRef;
   tree: TreeRef;
-  execution: OpenRound['header']['receiver'];
+  execution: OpenRoundV2['header']['receiver'];
   conversationId: string;
   causeId: string;
   commandId: string;
   intentId: string;
-  workspace: OpenRound['workspace'];
+  workspace: OpenRoundV2['workspace'];
   messageIds: string[];
   credentials: [string, number][];
   scope?: ExecutionScope;

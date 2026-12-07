@@ -138,7 +138,9 @@ export function peerRoundAction(tx: WriteTransaction, db: DatabaseSync, peer: Pe
     if (parameterDigest !== launch.parameterDigest) return invalid();
     put(tx, ref, { checkpoint: params });
     replaceProviderHost(tx, id, tree, checked.driverLaunchId);
-    put(tx, { domain: 'execution.hostCommands', id: tree.launchId }, { tree, driverLaunchId: checked.driverLaunchId, link });
+    put(tx, { domain: 'execution.hostCommands', id: tree.launchId }, {
+      tree, driverLaunchId: checked.driverLaunchId, link, capabilities: checked.capabilities,
+    });
     const issuedOpen = { ...open, kind: 'driver.openRoundV2' as const, parameterDigest };
     return { open: issuedOpen, issued: { kind: issuedOpen.kind, parameterDigest,
       originalRequestId: header.requestId, tree, permit, workspace: open.workspace, inputs: open.inputs } };

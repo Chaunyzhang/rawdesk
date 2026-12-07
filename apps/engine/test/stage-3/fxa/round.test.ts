@@ -44,9 +44,13 @@ function remoteRound() {
     f.write(tx => ingestInterventionReport(f.db, tx, budget, link, tree, r));
   report({ kind: 'driver.roundOpenedV2', header: header('opened'), target, session, runtime, openRequestId: launch.header.requestId,
     sourceRef: 'raw/open', workspaceIdentity: { workspace: launch.workspace, volumeId: 'fixture', fileId: '.' } });
-  const commands = (generation = 1) => f.write(tx => put(tx,
+  const capabilities = (patch: Partial<import('@rawdesk/contracts/driver').DriverCapabilities> = {}) => ({
+    permissionReply: false, formReply: false, interrupt: false, intervene: false, stopSubagent: false,
+    accountProbe: false, accountIdentityAnchor: false, ...patch,
+  });
+  const commands = (patch: Partial<import('@rawdesk/contracts/driver').DriverCapabilities> = {}, generation = 1) => f.write(tx => put(tx,
     { domain: 'execution.hostCommands', id: tree.launchId }, { tree, driverLaunchId: session.driverLaunchId,
-      link: { ...link, connectionGeneration: generation } }));
+      link: { ...link, connectionGeneration: generation }, capabilities: capabilities(patch) }));
   const committed = { postMessage: vi.fn() } as unknown as BroadcastChannel;
   const broker = vi.spyOn(transport, 'broker');
   onTestFinished(() => broker.mockRestore());
@@ -61,20 +65,14 @@ it('waits for the new capability handshake, sends on the remote tree and defers 
   const controls = roundControls(deps)(round, tree, link, peer);
   deps.liveControls.set(editor.roleId, controls);
   const receipt = (id: string) => f.write(tx => tx.readRow({ domain: 'conversations.roundDelivery', id: JSON.stringify([id, editor.roleId]) })?.value);
-  const setDriver = (driverId: string) => f.write(tx => {
-    const ref = { domain: 'occupancy.account', id: peer.accountRef };
-    const row = tx.readRow(ref)!.value as Record<string, unknown>;
-    put(tx, ref, { ...row, registration: { ...(row.registration as object), driverId } });
-  });
-  commands(9);
+  commands({ intervene: true }, 9);
   expect(f.post(scope, 'deferred', undefined, editor).status).toBe('received');
   await controls.drive();
   expect(receipt('deferred')?.state).toBe('queued');
   commands();
-  setDriver('agy');
   await controls.drive();
   expect(receipt('deferred')?.state).toBe('nextRound');
-  setDriver('codex');
+  commands({ intervene: true });
   expect(f.post(scope, 'live', undefined, editor).status).toBe('received');
   broker.mockImplementation(async (_options, payload) => {
     expect(payload).toMatchObject({ peerExecution: { link: peer, tree, round, action: 'execute', frame: { intent: { kind: 'intervene' } } } });
@@ -88,7 +86,7 @@ it('waits for the new capability handshake, sends on the remote tree and defers 
 
 it('sends the remote form and resolves only its selected credential while the original grant is live', async () => {
   const { f, round, session, target, peer, header, launch, commands, report, broker, deps } = remoteRound();
-  commands();
+  commands({ formReply: true });
   const grant = grantRef({ businessId: 'a', execution, credentialRef: 'form-key' });
   f.write(tx => {
     put(tx, grant, { granted: true, resourceKind: 'credential' });
@@ -120,7 +118,7 @@ it('sends the remote form and resolves only its selected credential while the or
   expect(f.db.prepare("SELECT id FROM current_rows WHERE instr(value_json,'fxa-test-secret')>0").get()).toBeUndefined();
 });
 
-it('reads stop capability from the opened executor and leaves it unknown on an older host', async () => {
+it('reads stop capability from the opened executor and leaves it unknown when measurement fails', async () => {
   const { f, round, runtime, session, broker, commands, deps } = remoteRound();
   commands();
   const root = mkdtempSync(join(tmpdir(), 'fxa-capabilities-'));
@@ -147,7 +145,7 @@ it('reads stop capability from the opened executor and leaves it unknown on an o
 
 it('sends a child-only stop on the new connection when the original executor reconnects during measurement', async () => {
   const { f, round, tree, target, runtime, session, commands, header, budget, broker, deps, peer } = remoteRound();
-  commands();
+  commands({ stopSubagent: true });
   f.write(tx => ingestSubagentReport(f.db, tx, budget, link, tree, { kind: 'driver.subagent', session, target,
     header: header('child'), child: { taskId: 'native-child', taskGeneration: 1 }, event: 'start', sourceRef: 'raw/child' }));
   const { subagentId } = sessionResources(f.db, round.sessionId)[0]!;
@@ -162,9 +160,11 @@ it('sends a child-only stop on the new connection when the original executor rec
       confirmRoundReconnect(tx, round.attemptId, { ...link, connectionGeneration },
         { ...identity, header: replyHeader, challenge: request.challenge, activeRound: round },
         { kind: 'driver.checkpoint', tree, header: replyHeader, challenge: request.challenge, driverLaunchId: session.driverLaunchId,
+          capabilities: { permissionReply: false, formReply: false, interrupt: false, intervene: false, stopSubagent: true,
+            accountProbe: false, accountIdentityAnchor: false },
           positions: [], liveRound: { target, consumptionId: permit.consumptionId, pendingRequests: [] } });
     });
-    commands(2);
+    commands({ stopSubagent: true }, 2);
     return { feature: 'subagent.independentStop', state: 'supported', sourceRef: 'signed-sample', runtime };
   }).mockImplementationOnce(async (_options, payload) => {
     expect(payload).toMatchObject({ peerExecution: { action: 'execute', round, tree, link: { execution, connectionGeneration: 2 },
@@ -181,7 +181,7 @@ it('sends a child-only stop on the new connection when the original executor rec
 function pendingChild() {
   const r = remoteRound();
   const { f, session, target, header, tree, budget, report, commands, round } = r;
-  commands();
+  commands({ permissionReply: true });
   f.write(tx => put(tx, { domain: 'approvals.rules', id: 'world' }, { rules: [{ ruleId: 'write', operation: 'publish' }], version: 1 }));
   const child = { taskId: 'background', taskGeneration: 1 };
   for (const event of ['start', 'approvalPending'] as const) f.write(tx => ingestSubagentReport(f.db, tx, budget, link, tree, {

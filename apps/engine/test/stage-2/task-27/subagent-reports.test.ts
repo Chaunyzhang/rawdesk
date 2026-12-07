@@ -34,7 +34,7 @@ function setup() {
 
 type Fixture = ReturnType<typeof setup>;
 
-function observeOpen(f: Fixture, frame: NonNullable<ReturnType<typeof import('../../../src/execution/dispatch.js').takeOpen>> | D.OpenRound<'wire'>, target: D.VendorRoundRef, id: string) {
+function observeOpen(f: Fixture, frame: NonNullable<ReturnType<typeof import('../../../src/execution/dispatch.js').takeOpen>> | D.OpenRoundV2<'wire'>, target: D.VendorRoundRef, id: string) {
   const runtime: D.RuntimeIdentity = { driverId: 'fixture', platform: process.platform, execution: host, authMode: 'subscription',
     accountRef: frame.permit.binding.accountRef, accountConfigVersion: frame.permit.binding.accountConfigVersion,
     configurationDigest: 'cfg', actualHostBuild: 'host', actualDriverVersion: 'driver', actualExecutableVersion: 'vendor' };
@@ -85,6 +85,7 @@ function reconnectHost(f: Fixture, frame: Parameters<typeof observeOpen>[1], tar
   f.write(tx => confirmRoundReconnect(tx, id, resumed,
     { ...original, header: request.header, challenge: request.challenge, activeRound: target.round },
     { kind: 'driver.checkpoint', header: request.header, challenge: request.challenge, tree: frame.tree,
+      capabilities: { permissionReply: false, formReply: false, interrupt: false, intervene: false, stopSubagent: true, accountProbe: false, accountIdentityAnchor: false },
       driverLaunchId: session.driverLaunchId, positions: [], liveRound: { target, consumptionId: frame.permit.consumptionId, pendingRequests: [] } }));
   return { link: resumed, session };
 }

@@ -34,7 +34,7 @@ export interface VendorBoot {
     settingsVersion: string; systemPrompt: string; officialDefaultModel?: boolean };
 }
 type Call = <T>(method: string, params?: unknown) => Promise<T>;
-type Reply = { remoteApprovalVersion?: number; open?: HarnessOpen; issued?: Awaited<ReturnType<SessionAuthority['issuedOpen']>> };
+type Reply = { open?: HarnessOpen; issued?: Awaited<ReturnType<SessionAuthority['issuedOpen']>> };
 
 function immutableConfig({ systemPrompt: _prompt, settingsVersion: _settings, ...identity }: VendorBoot['config']) {
   return identity;
@@ -77,8 +77,6 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
       if (frame.kind === 'driver.checkpoint') {
         issued = reply?.issued;
         negotiated = reply?.open;
-        if (delivery === 'report' && !sameInstance(initial.open.header.sender, binding.execution) && reply?.remoteApprovalVersion !== 1)
-          permissionsClosed ??= 'cancelled';
       }
       return reply;
     },
@@ -258,7 +256,7 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
   const endpoint = await hosts.bind(store, { ...address, execution: binding.execution, role: binding.round.role,
     sessionId: binding.round.sessionId, occupancyGeneration: binding.round.occupancyGeneration, driverId: driver,
     driverVersion: config.driverVersion }, 1, {
-    engine,
+    engine, accountProbe: config.account.registration.authMode === 'subscription', identityAnchor: driver === 'codex',
     io, async releaseAtSafePoint() { input?.destroy(); output?.destroy(); },
     encoders: { ...(driver === 'agy' && { stopSubagent: frame => adapter!.execute(frame) }), ...(driver === 'codex' && { intervene: frame => adapter!.execute(frame), formReply: frame => adapter!.execute(frame) }),
       interrupt: frame => adapter!.execute(frame), permissionReply: frame => {

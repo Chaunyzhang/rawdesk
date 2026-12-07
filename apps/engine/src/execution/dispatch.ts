@@ -177,7 +177,7 @@ export function confirmRoundReconnect(tx: WriteTransaction, id: string, link: Au
     put(tx, attemptRef(id), { ...attempt, state: 'inRound' });
   rememberProviderHost(tx, id, checkpoint.driverLaunchId, intent.tree);
   put(tx, { domain: 'execution.hostCommands', id: intent.tree.launchId }, {
-    tree: intent.tree, driverLaunchId: checkpoint.driverLaunchId, link,
+    tree: intent.tree, driverLaunchId: checkpoint.driverLaunchId, link, capabilities: checkpoint.capabilities,
   });
   put(tx, ref, { request, identity, driverLaunchId: checkpoint.driverLaunchId,
     ...(!live && state?.hostLost === true && { hostLost: true }) });

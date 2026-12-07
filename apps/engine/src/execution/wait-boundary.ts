@@ -10,7 +10,7 @@ import { abandonedRequest } from './provider-requests.js';
 import { releaseExitedResources, sessionResources } from './subagent-reports.js';
 import { attemptRef, currentWaitRelease, deliveryRef, inputRef, intentRef, pendingWaitRelease, put, type MailIntent } from './wake.js';
 
-function liveBoundaryBlockers(db: DatabaseSync, tx: TransactionReader, target: VendorRoundRef): LiveResource[] {
+export function liveBoundaryBlockers(db: DatabaseSync, tx: TransactionReader, target: VendorRoundRef): LiveResource[] {
   const { sessionId } = target.round;
   const resources = sessionResources(db, sessionId);
   function vendor(round: RoundRef): VendorRoundRef {

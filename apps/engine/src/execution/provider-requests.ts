@@ -5,7 +5,6 @@ import { closeOccupant } from '@rawdesk/occupancy/close-worker';
 import { placementRef } from '@rawdesk/occupancy/attempt';
 import { peerId } from '@rawdesk/devices/routes';
 import { readWorldTrust } from '@rawdesk/privacy/device-trust';
-import { readRegisteredAccount } from '@rawdesk/occupancy/accounts';
 import { scopedCredentialValue } from './peer-grants.js';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
@@ -37,10 +36,8 @@ import { mailWakesRole } from '@rawdesk/sqlite-store/group-read';
 import { available, attemptRef, intentRef, put, reconnectRef, type MailIntent } from './wake.js';
 
 type Form = Omit<D.FormPending, 'header'>;
-function attemptDriver(tx: Pick<TransactionReader, 'world' | 'readRow'>, attemptId: string) {
-  const attempt = tx.readRow(attemptRef(attemptId))?.value as RoundAttempt<'wire'> | undefined;
-  const ref = attempt?.binding?.accountRef;
-  return ref ? readRegisteredAccount(tx, ref)?.account.registration.driverId : undefined;
+function hostCapabilities(tx: Pick<TransactionReader, 'readRow'>, launchId: string) {
+  return tx.readRow({ domain: 'execution.hostCommands', id: launchId })?.value.capabilities as D.DriverCapabilities | undefined;
 }
 type RequestRow = {
   attemptId: string;
@@ -188,7 +185,7 @@ export function observeProviderRequest(tx: WriteTransaction, intent: MailIntent,
     case 'driver.approvalPending':
       if (entry.form || (entry.actionId && (entry.actionId !== actionId || entry.parameterDigest !== report.parameterDigest ||
           entry.toolCallId !== report.toolCallId))) throw new Error('Conflicting permission request');
-      if (tx.readRow({ domain: 'execution.hostCommands', id: intent.tree.launchId }) && attemptDriver(tx, attemptId) !== 'claude')
+      if (hostCapabilities(tx, intent.tree.launchId)?.permissionReply)
         entry.permissionHeader ??= report.header;
       Object.assign(entry, { actionId, parameterDigest: report.parameterDigest, toolCallId: report.toolCallId });
       break;
@@ -309,8 +306,8 @@ export function claimInboxForm(tx: WriteTransaction, command: WireCommandEnvelop
   if (!session) return localFailure('HOST_OFFLINE', commandId);
   const host = tx.readRow({ domain: 'execution.hostCommands', id: session.tree.launchId })?.value;
   const link = host?.link as AuthenticatedRoundLink | undefined;
-  const driver = attemptDriver(tx, stored.target.round.attemptId);
-  if (!link || !equal(host?.tree, session.tree) || (driver !== undefined && driver !== 'codex'))
+  const caps = host?.capabilities as D.DriverCapabilities | undefined;
+  if (!link || !equal(host?.tree, session.tree) || !caps?.formReply)
     return localFailure('PROTOCOL_UNSUPPORTED', commandId);
   let answers: FormAnswer[];
   try { answers = JSON.parse(params.body); } catch { return localFailure('INVALID_ARGUMENT', commandId); }

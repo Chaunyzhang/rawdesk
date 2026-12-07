@@ -6,7 +6,7 @@ import type { WorldAddress, InstanceAddress } from '@rawdesk/contracts/base';
 import type { SourceDefinition } from '@rawdesk/contracts/collaboration';
 import { readLocalSource } from '@rawdesk/system-integrations/sources/local-command';
 import { localIpcPath, localFailure } from '@rawdesk/device-transport/local';
-import type { HostSession, LiveResource, StreamPosition, VendorRoundRef } from '@rawdesk/contracts/driver';
+import type { HostSession, StreamPosition, VendorRoundRef } from '@rawdesk/contracts/driver';
 import type { TreeRef } from '@rawdesk/contracts/tree';
 import { readProcessSnapshot, sameProcess, verifyTreeIdentity } from '@rawdesk/process-platform/process-identity';
 import { challengeTree } from './control.js';
@@ -19,7 +19,7 @@ type WaitCheckpoint = {
   tree: TreeRef; vendorSessionId: string; vendorConnectionGeneration: number; contiguousThrough: number; partialLine: string;
   host?: { driverLaunchId: string }; active?: { live: unknown }; protocolRound?: unknown; forms?: unknown[];
   children?: Record<string, { ended?: boolean }>; childPermissions?: Record<string, unknown>;
-  reports: readonly unknown[];
+  reports: readonly unknown[]; extraReports?: readonly unknown[];
 };
 
 function checkpointIdle(checkpoint: WaitCheckpoint, session: HostSession, target: VendorRoundRef, positions: StreamPosition[]) {
@@ -28,7 +28,7 @@ function checkpointIdle(checkpoint: WaitCheckpoint, session: HostSession, target
     throw new Error('Checkpoint belongs to another native session');
   const cursor = positions.find(p => p.stream === 'rawOutput' && p.consumer === 'driverHost');
   return !checkpoint.active?.live && !checkpoint.protocolRound && !checkpoint.forms?.length && !checkpoint.partialLine &&
-    !checkpoint.reports.length &&
+    !checkpoint.reports.length && !checkpoint.extraReports?.length &&
     !Object.values(checkpoint.children ?? {}).some(entry => !entry.ended) && !Object.keys(checkpoint.childPermissions ?? {}).length &&
     cursor?.contiguousThrough === checkpoint.contiguousThrough;
 }

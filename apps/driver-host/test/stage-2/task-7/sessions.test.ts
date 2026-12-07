@@ -36,7 +36,9 @@ it('retains an SDK opening with partial evidence until an engine can accept it u
         facts.push(fact);
         if (fact.kind === 'driver.checkpoint') return {};
       } });
-    const connect = (c: EngineConnection) => engine.handshake(c, { kind: 'driver.handshake', header: header('connect', c.generation), tree, challenge: 'q' });
+    const caps = { permissionReply: false, formReply: false, interrupt: false, intervene: false,
+      stopSubagent: false, accountProbe: false, accountIdentityAnchor: false };
+    const connect = (c: EngineConnection) => engine.handshake(c, { kind: 'driver.handshake', header: header('connect', c.generation), tree, challenge: 'q' }, caps);
     await connect(link(1));
     await vi.waitFor(() => expect(store.snapshot().reports).toHaveLength(0));
     expect(facts.map(f => f.kind)).toEqual(['driver.checkpoint', 'driver.roundOpenedV2', 'driver.cancelReady']);
@@ -51,10 +53,10 @@ it('retains an SDK opening with partial evidence until an engine can accept it u
       return deliver(fact);
     };
     const connected = vi.fn(() => engine.require(updated, header('live', 2)));
-    const pending = engine.handshake(updated, { kind: 'driver.handshake', header: header('connect', 2), tree, challenge: 'q' }, connected);
+    const pending = engine.handshake(updated, { kind: 'driver.handshake', header: header('connect', 2), tree, challenge: 'q' }, caps, connected);
     await announcing.promise;
     const invalid = link(3);
-    await expect(engine.handshake(invalid, { kind: 'driver.handshake', header: header('wrong', 3), tree: { ...tree, treeId: 'other' }, challenge: 'q' })).rejects.toThrow();
+    await expect(engine.handshake(invalid, { kind: 'driver.handshake', header: header('wrong', 3), tree: { ...tree, treeId: 'other' }, challenge: 'q' }, caps)).rejects.toThrow();
     await expect(connect(link(1))).rejects.toThrow();
     acknowledged.resolve();
     await pending;
@@ -65,7 +67,7 @@ it('retains an SDK opening with partial evidence until an engine can accept it u
     const newer = link(3), checkpointSent = Promise.withResolvers<void>(), ack = Promise.withResolvers<void>();
     newer.deliver = async () => { checkpointSent.resolve(); await ack.promise; };
     const obsoleteCallback = vi.fn();
-    const superseded = engine.handshake(newer, { kind: 'driver.handshake', tree, header: header('connect', 3), challenge: 'q' }, obsoleteCallback);
+    const superseded = engine.handshake(newer, { kind: 'driver.handshake', tree, header: header('connect', 3), challenge: 'q' }, caps, obsoleteCallback);
     await checkpointSent.promise;
     await connect(link(4));
     ack.resolve();

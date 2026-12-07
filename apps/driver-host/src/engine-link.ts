@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { EngineEndpointRegistration, InstanceAddress } from '@rawdesk/contracts/base';
-import type { DriverCheckpoint, DriverHandshake, FrameHeader } from '@rawdesk/contracts/driver';
+import type { DriverCapabilities, DriverCheckpoint, DriverHandshake, FrameHeader } from '@rawdesk/contracts/driver';
 import { getValidator } from '@rawdesk/contracts/driver/validate';
 import type { HarnessReport } from '@rawdesk/contracts/harness';
 import type { RoundReport } from '@rawdesk/driver-claude/events';
@@ -14,7 +14,6 @@ export interface EngineConnection {
   // Resolves when the receiving engine has persisted a report. On loss, the
   // original report ID stays in the checkpoint for the newly registered writer.
   deliver(report: DriverCheckpoint | (RoundReport & { header: FrameHeader }) | HarnessReport): Promise<unknown>;
-  skipped?(requestId: string): void;
   drained?(): void;
 }
 
@@ -47,7 +46,7 @@ export class EngineLink {
 
   owns(store: CheckpointFile) { return this.store === store; }
 
-  async handshake(connection: EngineConnection, request: DriverHandshake, connected?: () => void, continueEngine = false): Promise<DriverCheckpoint> {
+  async handshake(connection: EngineConnection, request: DriverHandshake, capabilities: DriverCapabilities, connected?: () => void, continueEngine = false): Promise<DriverCheckpoint> {
     if (this.released) throw new Error('Host session was released');
     if (!validHandshake(request)) throw new Error('Invalid driver handshake');
     const previous = this.last;
@@ -80,7 +79,7 @@ export class EngineLink {
       const checkpoint = this.store.snapshot();
       const live = liveRound(checkpoint);
       const reply: DriverCheckpoint = { kind: 'driver.checkpoint', challenge: request.challenge, tree: checkpoint.tree,
-        header: outbound(connection, request.header.requestId), driverLaunchId: this.driverLaunchId,
+        header: outbound(connection, request.header.requestId), driverLaunchId: this.driverLaunchId, capabilities,
         positions: [{ consumer: 'driverHost', stream: 'rawOutput', contiguousThrough: checkpoint.contiguousThrough, gaps: [] }],
         ...(live && this.vendorLive() ? { liveRound: live } : {}) };
       await connection.deliver(reply);

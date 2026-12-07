@@ -134,7 +134,7 @@ export const roundReportMessages: Record<string, RoundMessageHandler> = {
           throw new InvalidDriverReport('Missing issued command');
         replaceProviderHost(tx, intent.round.attemptId, intent.tree, checkpoint.driverLaunchId);
         put(tx, { domain: 'execution.hostCommands', id: intent.tree.launchId }, {
-          tree: intent.tree, driverLaunchId: checkpoint.driverLaunchId, link,
+          tree: intent.tree, driverLaunchId: checkpoint.driverLaunchId, link, capabilities: checkpoint.capabilities,
         });
         const v2: OpenRoundV2 = { ...frame, kind: 'driver.openRoundV2', parameterDigest };
         return { originalRequestId: frame.header.requestId, parameterDigest, kind: v2.kind, permit: v2.permit,

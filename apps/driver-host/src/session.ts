@@ -276,19 +276,6 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
     return sdk;
   }
 
-  async prepareNative(frame: Frame) {
-    if (this.sdk || this.initializing || this.store.snapshot().admission) throw Error('Claude session already initialized');
-    this.initializing = true;
-    try {
-      const config = sharedQueryConfig(await this.ports.resolve(frame));
-      this.config = config;
-      const sdk = await this.initializeSdk(config, frame, () => {}, () => this.disconnected.signal.throwIfAborted());
-      const launch = sdk.launchEvidence();
-      if (launch) this.ports.opening?.(launch);
-      return sdk.nativeSetup?.();
-    } finally { this.initializing = false; }
-  }
-
   private coldPipe(beforeLaunch: () => void): TreeProcessPort {
     const port = this.ports.proxy;
     return { tree: port.tree, header: id => port.header(id),

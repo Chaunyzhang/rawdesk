@@ -31,7 +31,8 @@ export function worldAccountProbes(options: Start, world: WorldAddress, db: Data
       const account = intent && samplingAccount(tx, intent);
       if (!account || !intent) return;
       const { tree } = intent;
-      const liveProbe = account.registration.authMode === 'subscription';
+      const capabilities = tx.readRow({ domain: 'execution.hostCommands', id: tree.launchId })?.value.capabilities as import('@rawdesk/contracts/driver').DriverCapabilities | undefined;
+      const liveProbe = !!capabilities?.accountProbe;
       if (liveProbe || recovery) return { account, tree, session, liveProbe, recovery };
     });
     if (!probe) return Promise.resolve(undefined);

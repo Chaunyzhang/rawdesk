@@ -6,7 +6,7 @@ import { claudeOpened, type ClaudeOpeningContext, type ClaudeWindow, type Claude
 import { recordPreToolUse } from './pre-tool.js';
 
 type WithoutHeader<T> = T extends unknown ? Omit<T, 'header'> : never;
-export type RoundReport = WithoutHeader<D.RoundOpened | D.RoundOpenedV2 | D.VendorAccepted | D.InputConsumed |
+export type RoundReport = WithoutHeader<D.RoundOpenedV2 | D.VendorAccepted | D.InputConsumed |
   D.CancelReady | D.RoundActivity | D.ToolProgress | D.ToolResult | D.DriverUsage | D.RoundTerminal | D.ApprovalPending | D.VendorReply | D.ControlResponse |
   import('@rawdesk/contracts/round').SpeechDraftReport>;
 
@@ -51,7 +51,6 @@ export interface AppliedConfig {
   accountConfigVersion: string;
   settingsVersion: string;
   driverVersion: string;
-  // Set by a host that negotiated the v2 report. Legacy hosts keep the existing open.
   opening?: ClaudeOpeningContext;
   accountState?(report: Omit<D.AccountReport, 'header'>): void;
   windowUnit?(window: ClaudeWindow): ClaudeWindowUnit | undefined;
@@ -187,10 +186,6 @@ export function translateMessage(round: ClaudeRound, config: AppliedConfig, msg:
   if (msg.type === 'system' && msg.subtype === 'init') {
     round.model = msg.model;
     if (config.opening) reports.push(...claudeOpened(config.opening, config, target, round.openRequestId, msg));
-    else reports.push({ kind: 'driver.roundOpened', target, tree: config.tree,
-      workspaceIdentity: config.workspaceIdentity, actualModel: msg.model, actualDriverVersion: config.driverVersion,
-      actualAccountRef: config.accountRef, actualAccountConfigVersion: config.accountConfigVersion,
-      actualSettingsVersion: config.settingsVersion });
   }
   const [firstMail, ...otherMail] = round.messageIds;
   const wasRegistered = round.accepted || round.consumed;

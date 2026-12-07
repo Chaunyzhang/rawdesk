@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { WorldAddress, RequestEnvelope } from '@rawdesk/contracts/base';
-import type { OpenRound, OpenRoundRejected, RoundTerminal } from '@rawdesk/contracts/driver';
+import type { OpenRoundRejected, OpenRoundV2, RoundTerminal } from '@rawdesk/contracts/driver';
 import type { ChallengeRequest, SetLimitParams } from '@rawdesk/contracts/owner';
 import type { RoundPermit, RoundRef } from '@rawdesk/contracts/round';
 import { budgetConflict, limitTarget, setLimit } from '@rawdesk/budget/limits';
@@ -100,7 +100,7 @@ export function settleRound(tx: TransactionReader, budget: BudgetPort, consumpti
 
 // Ingest supplies the original open from the committed send intent, and a report
 // from the authenticated driver. A reportAck is sent by ingest only after commit.
-export function rejectRound(tx: TransactionReader, open: Pick<OpenRound<'wire'>, 'header' | 'permit'>, report: OpenRoundRejected) {
+export function rejectRound(tx: TransactionReader, open: Pick<OpenRoundV2<'wire'>, 'header' | 'permit'>, report: OpenRoundRejected) {
   const { header, permit } = open;
   const role = permit.binding.round.role;
   if (report.kind !== 'driver.openRejected' || report.header.requestId !== header.requestId ||

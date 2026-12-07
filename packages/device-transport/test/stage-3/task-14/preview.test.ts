@@ -116,13 +116,13 @@ async function get(session: PortPreviewSession, url: string, previous?: string, 
 async function fixture(run: (context: {
   local: InstanceAddress; target: InstanceAddress; client: Awaited<ReturnType<typeof connectPortPreview>>;
   remote: ReturnType<typeof app>; self: ReturnType<typeof app>; disconnect(): void; revoke(): void;
-}) => Promise<void>, options: { legacyPeer?: boolean; listener?: ListenerEndpoint;
+}) => Promise<void>, options: { listener?: ListenerEndpoint;
   dial?: () => Promise<Duplex>; onWrite?: (signal: AbortSignal) => void } = {}) {
   const a = identity('left'), b = identity('right'), self = app('LOCAL-MARKER'), remote = app('REMOTE-MARKER');
   const originHost = portPreviewHost(a.address, read(localEndpoint), self.dial);
   const targetHost = portPreviewHost(b.address, read(options.listener), options.dial ?? (options.listener ? undefined : remote.dial));
   const leftTrust = trust(b.peer, originHost.remote);
-  const rightTrust = trust(a.peer, options.legacyPeer ? { operations: {}, deliver: async function* () {} } : targetHost.remote);
+  const rightTrust = trust(a.peer, targetHost.remote);
   const server = createLanNode(b.peer, b.key, rightTrust.ports);
   const left = createLanNode(a.peer, a.key, leftTrust.ports, () => {
     const [client, target] = duplexPair();
@@ -370,14 +370,6 @@ it('releases the remote lease when the product IPC connection closes', async () 
     expect(await session.completion).toMatchObject({ state: 'failed', error: { code: 'HOST_OFFLINE' } });
     await Promise.all([closed, remote.closed]);
   });
-});
-
-it('reports an old peer that did not advertise previews as unsupported', async () => {
-  await fixture(async ({ target, client, self, remote }) => {
-    await expect(client.listPorts(target)).rejects.toMatchObject({ error: { code: 'PROTOCOL_UNSUPPORTED' } });
-    await expect(client.openPortPreview(target, binding())).rejects.toMatchObject({ error: { code: 'PROTOCOL_UNSUPPORTED' } });
-    expect(self.requests + remote.requests).toBe(0);
-  }, { legacyPeer: true });
 });
 
 it.each(['revoke', 'disconnect'] as const)('ends the live tunnel on %s and destroys the target stream', async action => {

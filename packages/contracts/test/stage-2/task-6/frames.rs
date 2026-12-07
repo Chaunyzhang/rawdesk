@@ -1,14 +1,12 @@
 // Synthetic protocol samples shared with the TypeScript reader.
-use super::driver::{AccountReport, RoundOpened, RoundOpenedV2, SubagentReport, UsageReport};
+use super::driver::{AccountReport, RoundOpenedV2, SubagentReport, UsageReport};
 use serde_json::{from_str, from_value, to_value, Value};
 
 #[test]
-fn old_and_versioned_reports_round_trip_losslessly() {
+fn versioned_reports_round_trip_losslessly() {
     let samples: Value = from_str(include_str!("reports.json")).unwrap();
     let frames = samples["opened"].as_array().unwrap();
-    let legacy: RoundOpened = from_value(frames[0].clone()).unwrap();
-    assert_eq!(to_value(legacy).unwrap(), frames[0]);
-    for frame in &frames[1..] {
+    for frame in frames {
         let report: RoundOpenedV2 = from_value(frame.clone()).unwrap();
         assert_eq!(report.target.round.attempt_id, format!("attempt-{}", report.runtime.driver_id));
         assert_eq!(report.target.vendor_round_id.is_some(), report.runtime.driver_id == "codex");

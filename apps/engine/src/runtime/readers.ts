@@ -26,7 +26,7 @@ import {
 import { getValidator as harnessValidator } from '@rawdesk/contracts/harness/validate';
 import { sameInstance } from '@rawdesk/contracts/devices';
 import { getValidator as baseValidator } from '@rawdesk/contracts/base/validate';
-import type { OpenRound } from '@rawdesk/contracts/driver';
+import type { TreeRef } from '@rawdesk/contracts/driver';
 import type { ControlReadings, InterruptReceipt, LiveControlReadings } from '@rawdesk/contracts/intervention';
 import { operations as originalOps } from '@rawdesk/contracts/original/operations';
 import { getValidator as originalValidator } from '@rawdesk/contracts/original/validate';
@@ -69,7 +69,7 @@ export const groups = [
 ];
 type ViewMethod = keyof typeof workReadDomains;
 type ApprovalView = { card: ApprovalCard<'wire'> } | { observe: string; pinBase: boolean; execution: import('@rawdesk/contracts/base').InstanceAddress };
-type RoundControlView = { tree?: OpenRound['tree']; lastControl?: InterruptReceipt };
+type RoundControlView = { tree?: TreeRef; lastControl?: InterruptReceipt };
 
 function controlReaders(options: Start, control: ReturnType<typeof controls>, finalReader: FinalReaders['finalReader']): Record<string, Reader> {
   const readers = interventionAssembly.readers!;

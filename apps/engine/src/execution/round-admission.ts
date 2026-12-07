@@ -185,7 +185,7 @@ function prepareRemote(deps: PeerWake, tx: WriteTransaction, role: RoleAddress, 
   const { db } = deps;
   if (unsent && (!sameInstance(unsent.execution, seat.execution) || unsent.round.sessionId !== seat.sessionId ||
       unsent.round.occupancyGeneration !== seat.occupancyGeneration || unsent.round.attemptId !== seat.attemptId)) return;
-  if (dispatchStatus(tx, role).paused || (link.commandVersions?.['execution.openRound'] ?? 0) < 1) return;
+  if (dispatchStatus(tx, role).paused) return;
   const trigger = occurrence && { ...occurrence,
     boundary: (round: RoundAttempt['binding']['round']) => safeWakeBoundary(db, tx, round) };
   const selected = unsent ? { scope: unsent.scope, workspace: unsent.workspace } :

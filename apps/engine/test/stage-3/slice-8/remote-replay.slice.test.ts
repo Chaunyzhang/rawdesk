@@ -60,7 +60,7 @@ vi.mock('node:child_process', async original => {
 
 const memory = vi.hoisted(() => ({ available: 1024 ** 3 }));
 vi.mock('node:os', async original => ({ ...await original<typeof import('node:os')>(), freemem: () => memory.available }));
-it.each(['network', 'writer', 'interrupt', 'handshake-exit'])('replays the original vendor terminal and metering after %s replacement without resending input', async scenario => {
+it.each(['network', 'writer', 'interrupt', 'handshake-exit', 'tree-interrupt'])('replays the original vendor terminal and metering after %s replacement without resending input', async scenario => {
   const checkout = fileURLToPath(new URL('../../../../../', import.meta.url));
   const load = (path: string) => import(pathToFileURL(join(checkout, 'apps/supervisor', path)).href);
   const [{ peerRoundRoute }, { identity, trust }, { readInventory }] = await Promise.all([
@@ -93,6 +93,8 @@ it.each(['network', 'writer', 'interrupt', 'handshake-exit'])('replays the origi
   const committed = new BroadcastChannel(root);
   const dispatch = host.worldDispatch(async (_world: unknown, _engine: string, v: any) => {
     reports.push(v.method + '/' + v.params?.kind);
+    if (scenario === 'tree-interrupt' && v.method === 'report' && v.params.kind === 'driver.checkpoint')
+      v.params.capabilities.interrupt = false;
     const answer = replacement ? await replacement.peerRound!(v) : await fixture!.callback(v.peer, v.launch, v.method, v.params);
     const kind = (v.params?.report ?? v.params)?.kind;
     if (!progress?.observe(v.launch.header.requestId, v.peer.connectionGeneration, v.peer.engineLaunchId,
@@ -185,6 +187,22 @@ it.each(['network', 'writer', 'interrupt', 'handshake-exit'])('replays the origi
     const original = launch!, { round } = original.permit.binding;
     const record = join(execRoot, 'trees', original.tree.launchId, 'driver.json');
     const proc = fixture.row('execution.send', round.attemptId).identity;
+    if (scenario === 'tree-interrupt') {
+      await progress!.until(ready.promise, 'original interrupt readiness');
+      db = openWorldDatabase({ path: join(hostRoot, 'world.sqlite'), world });
+      expect(execute(worldTransactions(db, world), { protocolMajor: 1, method: 'occupancy.interrupt', target: round.role,
+        commandId: 'tree-stop', params: { round } }, owner, interruptHandler)).toMatchObject({ result: { cancelState: 'awaitingReady' } });
+      const control = fixture.liveControls.get(round.role.roleId);
+      expect(await control.drive()).toMatchObject({ receipt: { persisted: true, tree: original.tree, round, outcome: 'osAcknowledged',
+        header: { requestId: 'tree-stop' } } });
+      const commit = worldCommit(worldTransactions(db, world), world, owner);
+      commit('test.close', tx => tx.apply(closeOccupant(tx, round.role, round.occupancyGeneration)));
+      await control.drive();
+      expect(fixture.liveControls.has(round.role.roleId)).toBe(false);
+      await fixture.callback(...opened!);
+      expect(fixture.liveControls.has(round.role.roleId)).toBe(false);
+      return;
+    }
     if (scenario === 'interrupt') await progress!.until(ready.promise, 'original interrupt readiness');
     if (scenario !== 'writer') left.disconnect(executor);
     else engine = undefined;

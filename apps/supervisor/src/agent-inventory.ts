@@ -105,8 +105,8 @@ export function startAgentInventory(root: string, versionRoot: string, instance:
       if (request !== 'list' && request !== 'status' && request !== 'rescan') throw localFailure('INVALID_ARGUMENT');
       const inventory = await (request === 'rescan' ? rescan() : list());
       const { agents, scannedAtMs } = inventory;
-      // Older engines forward this private 'list' reply verbatim to strict clients.
-      const value = request === 'list' ? { scannedAtMs, agents: agents.map(({ observation, ...old }) => old) } :
+      // 'list' drops internal probe observations so non-view callers receive a plain inventory.
+      const value = request === 'list' ? { scannedAtMs, agents: agents.map(({ observation, ...plain }) => plain) } :
         request === 'status' ? inventory : { scannedAtMs };
       socket.end(JSON.stringify({ value }) + '\n');
     } catch (error) {

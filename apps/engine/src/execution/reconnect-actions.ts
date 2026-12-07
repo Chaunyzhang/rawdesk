@@ -175,9 +175,6 @@ export function roundWriterActions(deps: {
           closeAttemptApprovals(db, tx, value.launch.permit.binding.round.attemptId, value.peer.connectionGeneration);
         return response;
       });
-      if (value.method === 'report' && value.params.kind === 'driver.checkpoint' &&
-          result && typeof result === 'object' && 'open' in result)
-        return { ...result, remoteApprovalVersion: 1 };
       if (result && typeof result === 'object' && 'forward' in result) return report({ ...result, remoteControl: value.method !== 'retainedReport' && value.peer }, value.method === 'reconnectReport');
       if (value.method === 'reconnectCheckpoint' && value.params.checkpoint.liveRound) {
         const { round } = value.launch.permit.binding;
@@ -244,7 +241,7 @@ export function roundWriterActions(deps: {
       const resumed = commit('execution.reattach', tx => {
         const result = resumeCheckpoint(tx, identity, value.link, value.challenge, value.checkpoint, value.proxy);
         put(tx, { domain: 'execution.hostCommands', id: value.proxy.tree.launchId }, {
-          tree: value.proxy.tree, link: value.link, driverLaunchId: value.checkpoint.driverLaunchId,
+          tree: value.proxy.tree, link: value.link, driverLaunchId: value.checkpoint.driverLaunchId, capabilities: value.checkpoint.capabilities,
         });
         return result;
       });

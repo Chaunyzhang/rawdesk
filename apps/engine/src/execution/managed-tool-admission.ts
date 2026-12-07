@@ -9,8 +9,6 @@ export async function managedToolAdmission(db: DatabaseSync, ledger: ManagedTool
   applyVendorRule: () => void) {
   const { actionId } = source.binding;
   async function admit() {
-    // Earlier supervisors can already observe a pinned base on request,
-    // but their unpinned observation does not include the observed SHA.
     const { observed } = source;
     if (observed.target.kind === 'pullRequestMerge' && !observed.target.baseSha && !observed.observedBaseSha) {
       const draft = roundReportRef(source.round.attemptId, observed.operation, observed.target);

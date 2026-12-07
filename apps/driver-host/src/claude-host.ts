@@ -141,10 +141,6 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
       reports.emit(lastAck);
       return reply;
     },
-    skipped(id) {
-      lastAck = id;
-      reports.emit(id);
-    },
     drained() {
       reports.emit('drained');
       checkRetirement(this);

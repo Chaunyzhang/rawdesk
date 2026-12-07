@@ -36,7 +36,6 @@ export interface HostPeer extends EventEmitter {
 }
 export interface Host {
   versionRoot?: string;
-  pinnedProgram?: { requested: string; path: string };
   vendor?: import('./vendor-hosts.js').VendorAllocation;
   child: HostPeer; socket?: Socket; header: OpenRound['header']; seat: WorkerSeat;
   tree: OpenRound['tree']; registration: EngineEndpointRegistration; generation: number; verified: boolean;

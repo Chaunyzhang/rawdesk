@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { canonicalOwnerJSON } from '@rawdesk/command-runtime/owner-authorize';
 import type { WriteTransaction } from '@rawdesk/command-runtime/ports';
 import type { RoleAddress, WorkspaceRef } from '@rawdesk/contracts/base';
-import type { OpenRound } from '@rawdesk/contracts/driver';
+import type { OpenRoundV2 } from '@rawdesk/contracts/driver';
 import { readRegisteredAccount } from '@rawdesk/occupancy/accounts';
 import type { Occupant } from '@rawdesk/occupancy/attempt';
 import { claimHandoffInput } from '@rawdesk/occupancy/handoff';
@@ -21,7 +21,7 @@ import { budgetFor } from './round-config.js';
 import { attemptRef, type MailIntent, type WakeRequest } from './wake.js';
 
 export interface IdleRound {
-  tree: OpenRound['tree']; generation: number; proxyHeader: OpenRound['header'];
+  tree: OpenRoundV2['tree']; generation: number; proxyHeader: OpenRoundV2['header'];
   configuration: string; systemPrompt?: string; through: number; cliSecret: string; occupancyGeneration: number;
 }
 
@@ -113,7 +113,7 @@ export function prepareLocalInput({ options, db, idle }: Pick<LocalRoundDeps, 'o
       value: { contents: canonicalOwnerJSON(config) } } }] });
     const first = claimHandoffInput(tx, round)?.input;
     const systemPrompt = reuse?.systemPrompt ?? (first ? handoffPrompt(first) : input.prompt);
-    const recoveryTree = unsent?.resume && tx.readRow({ domain: 'execution.accountRecovery', id: round.attemptId })?.value.tree as OpenRound['tree'] | undefined;
+    const recoveryTree = unsent?.resume && tx.readRow({ domain: 'execution.accountRecovery', id: round.attemptId })?.value.tree as OpenRoundV2['tree'] | undefined;
     const retiringTree = previous ?? (recoveryTree && !isDeepStrictEqual(recoveryTree, intent.tree)
       ? { tree: recoveryTree, occupancyGeneration: round.occupancyGeneration } : undefined);
     return { intent, scope, request, credentials, configuration, reuse, previous: retiringTree, systemPrompt,

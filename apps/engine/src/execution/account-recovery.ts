@@ -11,7 +11,7 @@ import type { HarnessRequest } from '@rawdesk/command-runtime/harness-ports';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual as equal } from 'node:util';
 import { readExecutionScope, type ExecutionScope, type RoleAddress } from '@rawdesk/contracts/base';
-import type { AccountReport, AccountState, RoundTerminal, TreeRef, VendorRoundRef } from '@rawdesk/contracts/driver';
+import type { AccountReport, AccountState, DriverCapabilities, RoundTerminal, TreeRef, VendorRoundRef } from '@rawdesk/contracts/driver';
 import { getValidator } from '@rawdesk/contracts/driver/validate';
 import { loginObservationFor, type LocalAgent, type LoginObservationCapabilities, type RecoveryStatus, type RegisteredAccount } from '@rawdesk/contracts/harness';
 import type { RoundAttempt } from '@rawdesk/contracts/round';
@@ -308,8 +308,7 @@ function recheckTarget(db: DatabaseSync, tx: TransactionReader, role: RoleAddres
     if (!original || original.binding.accountRef !== agent.account.accountRef ||
         !equal(original.binding.execution, agent.execution) || current.accountConfigVersion !== original.binding.accountConfigVersion ||
         (original.account && !equal(original.account, agent.account)) ||
-        (original.appointment && (original.appointment.version !== agent.version || !equal(original.appointment.scope, agent.selectionScope))) ||
-        (!original.account && /^\d+$/.test(original.binding.accountConfigVersion) && String(agent.account.version) !== original.binding.accountConfigVersion)) return;
+        (original.appointment && (original.appointment.version !== agent.version || !equal(original.appointment.scope, agent.selectionScope)))) return;
   }
   return { account: agent.account, bindingVersion: agent.binding.version, bindingScope: agent.selectionScope,
     sessionId: current.sessionId, occupancyGeneration: current.occupancyGeneration, ...(session && { session }) };
@@ -620,8 +619,10 @@ export function readAccountRecovery(db: DatabaseSync, tx: TransactionReader, rol
   const uncertain = attempt?.binding.accountRef === accountRef && equal(attempt.binding.round.role, role) &&
     attempt.state === 'needsReconciliation';
   const retrying = target && tx.readRow(accountRecheckRef(role, target.sessionId, scope, accountRef))?.value.pending;
-  const needsAnchor = !!target && target.account.registration.driverId !== 'agy' &&
-    !target.account.registration.identityEvidenceRef &&
+  const tree = session && (tx.readRow(intentRef(session.round.attemptId))?.value as MailIntent | undefined)?.tree;
+  const capabilities = tree && tx.readRow({ domain: 'execution.hostCommands', id: tree.launchId })?.value.capabilities as DriverCapabilities | undefined;
+  const needsAnchor = !!capabilities?.accountIdentityAnchor &&
+    !target?.account.registration.identityEvidenceRef &&
     !tx.readRow({ domain: 'execution.accountAnchor', id: accountRef });
   const state = account.state === 'loginRequired' ? 'needsOfficialLogin' :
     accountIsStopped(account, nowMs) ? 'waiting' :

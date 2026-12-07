@@ -9,8 +9,7 @@ import type { TransactionReader } from '@rawdesk/command-runtime/ports';
 import { settleUnconfirmedAction, verifyApprovalLink } from './peer-approval.js';
 import { launchRef, type Launch } from './peer-placement.js';
 import { currentProviderSession, recordProviderReply, takeNativePermissions } from './provider-requests.js';
-import type { InterruptRound, OpenRound } from '@rawdesk/contracts/driver';
-import { readRegisteredAccount } from '@rawdesk/occupancy/accounts';
+import type { DriverCapabilities, InterruptRound, TreeRef } from '@rawdesk/contracts/driver';
 import type { TreeControlEvidence } from '@rawdesk/contracts/intervention';
 import type { Commit, WriterState } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
@@ -45,23 +44,21 @@ export function roundControls(deps: {
   liveControls: Map<string, LiveControl>; schedule(): void;
 }) {
   const { options, db, commit, state, committed, liveControls, schedule } = deps;
-  return function controlForRound(round: MailIntent['round'], tree: OpenRound['tree'], link: AuthenticatedRoundLink, remote?: import('./peer-placement.js').PeerRoute) {
-    function hostDriver(tx: TransactionReader) {
+  return function controlForRound(round: MailIntent['round'], tree: TreeRef, link: AuthenticatedRoundLink, remote?: import('./peer-placement.js').PeerRoute) {
+    function hostCapabilities(tx: TransactionReader) {
       const peer = tx.readRow({ domain: 'execution.hostCommands', id: tree.launchId })?.value;
-      if (!peer || !isDeepStrictEqual(peer.tree, tree) || !isDeepStrictEqual(peer.link, link)) return;
-      const attempt = tx.readRow({ domain: 'occupancy.attempt', id: round.attemptId })?.value as { binding?: { accountRef?: string } } | undefined;
-      return attempt?.binding?.accountRef ? readRegisteredAccount(tx, attempt.binding.accountRef)?.account.registration.driverId : 'claude';
+      if (peer && isDeepStrictEqual(peer.tree, tree) && isDeepStrictEqual(peer.link, link))
+        return peer.capabilities as DriverCapabilities | undefined;
     }
     let expiry: NodeJS.Timeout | undefined;
     function permissions() {
       clearTimeout(expiry);
       if (state.closing || !state.active || liveControls.get(round.role.roleId)?.attemptId !== round.attemptId) return;
       const pending = commit('execution.takePermissions', tx => {
-        const driver = hostDriver(tx);
-        if (driver !== 'codex' && driver !== 'agy') return;
+        if (!hostCapabilities(tx)?.permissionReply) return;
         if (remote) {
           const original = tx.readRow(launchRef(round.attemptId))?.value as Launch | undefined;
-          if (!original || !remote.commandVersions?.['execution.approval'] || original.header.connectionGeneration !== remote.connectionGeneration ||
+          if (!original || original.header.connectionGeneration !== remote.connectionGeneration ||
               original.header.engineLaunchId !== remote.engineLaunchId) return;
           try { verifyApprovalLink(tx, original, remote, true); } catch { return; }
         }
@@ -112,9 +109,9 @@ export function roundControls(deps: {
     async function driveInterrupt() {
       if (stopping) return stopping;
       const command = commit('execution.takeInterrupt', tx => {
-        const driver = hostDriver(tx);
-        if (remote && !driver) return;
-        return driver === 'codex' || driver === 'agy' ? takeHarnessInterrupt(tx, round, link) : takeInterrupt(tx, round, link);
+        const caps = hostCapabilities(tx);
+        if (remote && !caps) return;
+        return caps?.interrupt ? takeHarnessInterrupt(tx, round, link) : takeInterrupt(tx, round, link);
       });
       if (!command) return;
       stopping = interrupt(command).finally(() => { stopping = undefined; });
@@ -135,9 +132,9 @@ export function roundControls(deps: {
       });
       void dispatchIntervention(
         async () => commit('execution.takeMail', tx => {
-          const driver = hostDriver(tx);
-          if (!driver) return;
-          if (driver === 'agy') { takeInterventionMail(db, tx, round, 'nextRound'); return; }
+          const caps = hostCapabilities(tx);
+          if (!caps) return;
+          if (!caps.intervene) { takeInterventionMail(db, tx, round, 'nextRound'); return; }
           if (currentProviderSession(tx, round.attemptId)) return takeHarnessMail(db, tx, round, link, 'inRound');
         }),
         async batch => {

@@ -16,7 +16,8 @@ function children(listed: boolean, ids: string[]) {
   const clock = vi.spyOn(Date, 'now').mockReturnValue(1001);
   onTestFinished(() => clock.mockRestore());
   f.write(tx => {
-    put(tx, { domain: 'execution.hostCommands', id: f.session.tree.launchId }, { tree: f.session.tree, link });
+    put(tx, { domain: 'execution.hostCommands', id: f.session.tree.launchId }, { tree: f.session.tree, link,
+      capabilities: { permissionReply: true, formReply: false, interrupt: false, intervene: false, stopSubagent: false, accountProbe: false, accountIdentityAnchor: false } });
     if (listed) put(tx, { domain: 'approvals.rules', id: 'world' }, { rules: [{ ruleId: 'publish', operation: 'publish' }], version: 1 });
   });
   const actions = ids.map(id => {

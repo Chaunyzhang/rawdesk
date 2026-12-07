@@ -7,7 +7,7 @@ import type { DeliveryServices } from '@rawdesk/artifact-store/delivery';
 import { createDeliveryStore } from '@rawdesk/artifact-store/delivery';
 import type { sessionCaller } from '@rawdesk/command-runtime/session-caller';
 import type { CommandError } from '@rawdesk/contracts/base';
-import type { OpenRound } from '@rawdesk/contracts/driver';
+import type { TreeRef } from '@rawdesk/contracts/driver';
 import { localFailure, socketDirectory, localIpcPath } from '@rawdesk/device-transport/local';
 import type { WorldRead, WorldSnapshot } from '@rawdesk/sqlite-store/read-worker';
 import type { createWorktreeHolder } from '@rawdesk/system-integrations/git/worktree';
@@ -23,8 +23,8 @@ export function failure(reason: unknown, commandId: string) {
 }
 
 type Holder = ReturnType<typeof createWorktreeHolder> & {
-  releaseTree(seat: Pick<MailIntent['round'], 'role' | 'occupancyGeneration'> & { tree: OpenRound['tree'] }): Promise<void>;
-  closeWorker(seat: Pick<MailIntent['round'], 'role' | 'occupancyGeneration'> & { trees: OpenRound['tree'][] }): Promise<void>;
+  releaseTree(seat: Pick<MailIntent['round'], 'role' | 'occupancyGeneration'> & { tree: TreeRef }): Promise<void>;
+  closeWorker(seat: Pick<MailIntent['round'], 'role' | 'occupancyGeneration'> & { trees: TreeRef[] }): Promise<void>;
 };
 export async function holder<K extends keyof Holder>(options: Start, method: K, argument: Parameters<Holder[K]>[0]): Promise<Awaited<ReturnType<Holder[K]>>> {
   return broker<Awaited<ReturnType<Holder[K]>>>(options, { holder: { method, argument } });

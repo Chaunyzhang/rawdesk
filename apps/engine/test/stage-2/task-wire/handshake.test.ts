@@ -15,7 +15,9 @@ it('correlates the checkpoint and V2 open with the issued world permit', async (
     const context = { state: { relinquished: false }, db: f.db, commit: worldCommit(f.writer, world, owner),
       frame, intent, challenge, link, handshaken: false } as RoundMessageContext;
     const report = (params: object) => roundReportMessages.report!(context, { method: 'report', id: 'rpc', params });
-    const checkpoint = { kind: 'driver.checkpoint', header, tree, challenge: challenge.challenge, driverLaunchId: 'host', positions: [] };
+    const capabilities = { permissionReply: false, formReply: false, interrupt: false, intervene: false,
+      stopSubagent: false, accountProbe: false, accountIdentityAnchor: false };
+    const checkpoint = { kind: 'driver.checkpoint', header, tree, challenge: challenge.challenge, driverLaunchId: 'host', capabilities, positions: [] };
     await expect(report({ ...checkpoint, challenge: 'stale' })).rejects.toThrow();
     const digest = openRoundDigest(frame);
     expect(await report(checkpoint)).toMatchObject({ result: {

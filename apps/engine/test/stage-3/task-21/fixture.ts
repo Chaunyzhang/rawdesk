@@ -61,6 +61,7 @@ export function opened(f: ReturnType<typeof fixture>, roundScope = scope) {
     put(tx, { domain: 'execution.peerOpenContext', id: round.attemptId }, { open: frame, account: registered.result, challenge, credentialNames: {} });
     const peerRoute = route(1, link.engineLaunchId, registered.result.accountRef);
     const checkpoint = { kind: 'driver.checkpoint', driverLaunchId: 'fixture-driver', tree, positions: [],
+      capabilities: { permissionReply: true, formReply: true, interrupt: true, intervene: true, stopSubagent: false, accountProbe: false, accountIdentityAnchor: false },
       challenge: challenge.challenge, header: { ...header, sender: execution, receiver: host } };
     expect(peerRoundAction(tx, f.db, peerRoute, launch, 'report', checkpoint)).toMatchObject({ issued: { kind: 'driver.openRoundV2' } });
     confirmTree(tx, round.attemptId, link, { kind: 'tree.identity', tree, challenge: 'nonce',

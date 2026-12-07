@@ -224,7 +224,7 @@ function stopReceipt(child: Subagent, stop: Stop | undefined, end?: ResourceEnd)
 }
 
 type StopHost = { link: AuthenticatedRoundLink; opened: D.RoundOpenedV2; session?: D.HostSession; child: D.SubagentRef;
-  capabilities: D.HarnessCapabilities; evidence: HarnessEvidenceReader };
+  capabilities: D.HarnessCapabilities; evidence: HarnessEvidenceReader; stopSubagent?: boolean };
 export type StopMeasurement = { runtime: D.RuntimeIdentity; feature: 'subagent.independentStop'; state: 'supported' | 'unsupported'; sourceRef: string };
 
 export function observedStopHost(db: DatabaseSync, tx: TransactionReader, childId: string, measured?: StopMeasurement): StopHost | undefined {
@@ -243,7 +243,9 @@ export function observedStopHost(db: DatabaseSync, tx: TransactionReader, childI
   if (!session || !peer || !equal(peer.tree, session.tree)) return;
   const unknown = { state: 'unknown' as const };
   const match = measured?.feature === 'subagent.independentStop' && equal(measured.runtime, opened.runtime) && measured.sourceRef ? measured : undefined;
+  const caps = peer.capabilities as D.DriverCapabilities | undefined;
   return { opened, session, child: child.child, link: peer.link as AuthenticatedRoundLink,
+    stopSubagent: Boolean(caps?.stopSubagent),
     capabilities: { runtime: opened.runtime, runtimeSourceRef: opened.sourceRef, features: {}, subagents: { start: unknown, output: unknown,
       terminal: unknown, preExecutionApproval: unknown, independentStop: match ? { state: match.state, sourceRef: match.sourceRef } : unknown } },
     evidence: { runtime: ref => ref === opened.sourceRef ? { runtime: opened.runtime, opened } : undefined,
@@ -301,7 +303,7 @@ export function takeSubagentStop(tx: WriteTransaction, request: HarnessRequest<'
   const capability = readCapability(capabilities, 'subagent.independentStop', evidence);
   if (capability === 'unsupported') return { receipt: { ...unavailable, impact: 'wholeRound',
     sourceRef: capabilities.subagents.independentStop.sourceRef! } };
-  if (capability !== 'supported') return { receipt: { ...unavailable, impact: 'unknown' } };
+  if (capability !== 'supported' || host.stopSubagent === false) return { receipt: { ...unavailable, impact: 'unknown' } };
 
   const requestId = randomUUID();
   const intent = { kind: 'stopSubagent' as const, child: native };

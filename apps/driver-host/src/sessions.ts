@@ -34,6 +34,8 @@ export interface ProtocolOutput {
 
 export interface SessionProtocol {
   engine: EngineLink;
+  accountProbe?: boolean;
+  identityAnchor?: boolean;
   prepareOpen(frame: OpenRound, current: () => void): Promise<PreparedOpen>;
   encoders: Partial<Record<Command, Encoder>>;
   output?: ProtocolOutput;
@@ -43,9 +45,23 @@ export interface SessionProtocol {
   releaseAtSafePoint(): Promise<void>;
 }
 
+function protocolCapabilities(protocol: SessionProtocol): D.DriverCapabilities {
+  return {
+    permissionReply: !!protocol.encoders.permissionReply,
+    formReply: !!protocol.encoders.formReply,
+    interrupt: !!protocol.encoders.interrupt,
+    intervene: !!protocol.encoders.intervene,
+    stopSubagent: !!protocol.encoders.stopSubagent,
+    accountProbe: !!protocol.accountProbe,
+    accountIdentityAnchor: !!protocol.accountProbe && !!protocol.identityAnchor,
+  };
+}
+
 export function claudeProtocol(session: HostedSession<OpenRound>): SessionProtocol {
   return {
     engine: session.engine,
+    accountProbe: true,
+    identityAnchor: true,
     prepareOpen: (frame, current) => session.prepareOpen(frame, current),
     encoders: { async stopSubagent(frame) {
       if (frame.intent.kind !== 'stopSubagent') throw Error('Expected original child stop');
@@ -165,7 +181,8 @@ class SessionEndpoint {
   async handshake(connection: EngineConnection, request: D.DriverHandshake, continueEngine = false) {
     if (!equal(connection.local, this.seat.execution) || connection.peer.deviceId !== this.seat.role.deviceId ||
         connection.peer.instanceId !== this.seat.role.instanceId) throw new Error('Engine does not own this seat');
-    return this.protocol.engine.handshake(connection, request, () => this.protocol.engineReconnected?.(), continueEngine);
+    return this.protocol.engine.handshake(connection, request, protocolCapabilities(this.protocol),
+      () => this.protocol.engineReconnected?.(), continueEngine);
   }
 
   disconnect(connection: EngineConnection) { this.protocol.engine.disconnect(connection); }

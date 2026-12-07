@@ -172,16 +172,12 @@ it('attributes an initial zero limit to the first letter and skips later connect
   expect(f.frames).toHaveLength(0);
 });
 
-it('keeps the same seat when capability is missing and releases its hold only on a verified rejection of that launch', async () => {
+it('keeps the same seat and releases its hold only on a verified rejection of that launch', async () => {
   const f = setup();
   applied(await f.run('occupancy.start', editor, { ...f.params, occupancyGeneration: 0 }));
   expect(f.post(editor, 'rejected-letter').status).toBe('received');
   expect(f.commit('accountStatus', tx => readAccountStatus(tx, f.selection.accountRef))).toEqual({
     accountRef: f.selection.accountRef, state: 'unknown' });
-  f.link.commandVersions = { 'driver.openRoundV2': 1 };
-  await f.wake(editor);
-  expect(f.frames).toHaveLength(0);
-  f.link.commandVersions = { 'execution.openRound': 1 };
   f.behavior.drop = true;
   await f.wake(editor);
   const { permit } = f.frames[0]!.launch;

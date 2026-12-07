@@ -22,7 +22,7 @@ export interface SeatBinding {
 
 export type ExtraReport = HarnessReport;
 type WithoutHeader<T> = T extends { header: unknown } ? Omit<T, 'header'> : never;
-type LegacyReport = Exclude<RoundReport, { kind: 'driver.roundOpenedV2' | 'driver.speechDraft' }>;
+type QueuedReport = Exclude<RoundReport, { kind: 'driver.roundOpenedV2' | 'driver.speechDraft' }>;
 
 export interface SessionCheckpoint {
   tree: TreeRef;
@@ -34,7 +34,7 @@ export interface SessionCheckpoint {
   resumableSession?: string;
   codexMeter?: import('@rawdesk/driver-codex/events').MeterCheckpoint;
   previousResultUsage?: ModelUsageSnapshot;
-  reports: { id: string; report: LegacyReport; order?: number }[];
+  reports: { id: string; report: QueuedReport; order?: number }[];
   seat?: SeatBinding;
   host?: Pick<HostSession, 'driverLaunchId'> & { generation: number };
   engine?: { engineLaunchId: string; generation: number };

@@ -1043,39 +1043,6 @@ mod tests {
     }
 
     #[test]
-    fn older_reader_keeps_local_archive_ahead_of_host_receipt() -> io::Result<()> {
-        let dir = TestDir::new("rollback-confirm");
-        let ack = sample_ack();
-        let config = InstanceConfig::default();
-        let tree = ack.origin.tree.clone();
-        let mut spool = Spool::open_owned(&dir.0, tree.clone(), &config, Some(ack.origin))?;
-        spool.append(&TreeOutputStream::Stdout, false, b"a")?;
-        spool.seal()?;
-        for mut position in spool.positions() {
-            position.contiguous_through = 1;
-            spool.acknowledge(&position)?;
-        }
-        drop(spool);
-        let path = dir.0.join("position.json");
-        let mut old: serde_json::Value = serde_json::from_reader(File::open(&path)?)?;
-        for field in [
-            "remote_origin",
-            "host_confirmed_through",
-            "local_archive_through",
-        ] {
-            old.as_object_mut().unwrap().remove(field);
-        }
-        serde_json::to_writer(File::create(path)?, &old)?;
-        let legacy = Spool::open(&dir.0, tree, &config)?;
-        assert_eq!(
-            legacy.positions()[slot(&Consumer::Archive)].contiguous_through,
-            0
-        );
-        assert!(segment_path(&dir.0, 1).exists());
-        Ok(())
-    }
-
-    #[test]
     fn idle_seal_consumes_only_the_pending_resume_after_a_successful_checkpoint() -> io::Result<()>
     {
         let dir = std::env::temp_dir().join(format!("raw-resumed-tail-{}", std::process::id()));

@@ -67,19 +67,15 @@ it('fences the chosen chunks link, follows writer handoff and returns correlated
   } finally { try { await a?.pairing.close(); } finally { await b.pairing.close(); rmSync(root, { recursive: true, force: true }); } }
 }, 4900);
 
-it('negotiates mail with an older world that has no chunk operations', async () => {
+it('rejects a peer world that lacks current required artifact chunk operations at handshake', async () => {
   const root = mkdtempSync(join(tmpdir(), 'rd-old-world-')), left = worldKeys(A), right = worldKeys(B);
   const b = await endpoint(root, right, left.peer, async () => ({ accepted: true }), { old: true });
   let a: typeof b | undefined;
   try {
     a = await endpoint(root, left, right.peer, async () => {}, { dial: dial(b.node) });
-    await a.node.connect('wss://old.invalid', right.peer, 2);
-    const link = await a.pairing.worldControl(A, B);
-    expect(link.commandVersions).not.toHaveProperty('artifacts.chunk.open');
-    const wire = { protocolMajor: 1, target: B, commandId: 'plain', method: 'devices.receiveMail', params: { payload: {} } };
-    await expect(a.pairing.requestOnChunks(right.peer, 2, { ...wire, method: 'artifacts.chunk.open' }, Buffer.alloc(0), new AbortController().signal))
-      .rejects.toMatchObject({ error: { code: 'PROTOCOL_UNSUPPORTED' } });
-    expect(await a.pairing.requestOnControl(right.peer, 2, 'command', wire, new AbortController().signal)).toEqual({ accepted: true });
+    await expect(a.node.connect('wss://old.invalid', right.peer, 2)).rejects.toMatchObject({
+      error: { code: 'PROTOCOL_UNSUPPORTED', location: expect.stringMatching(/^lan\.peerCapabilities:/) },
+    });
   } finally { try { await a?.pairing.close(); } finally { await b.pairing.close(); rmSync(root, { recursive: true, force: true }); } }
 }, 4900);
 

@@ -8,13 +8,13 @@ import { getValidator as work } from '@rawdesk/contracts/work/validate';
 import { getValidator as intervention } from '@rawdesk/contracts/intervention/validate';
 import { operations, openRoundDigest, type ExecutionIntent, type OpenedReport, type OpenRoundV2 } from '@rawdesk/contracts/harness';
 
-const { opened: samples, events } = JSON.parse(readFileSync(new URL('./reports.json', import.meta.url), 'utf8')) as {
-  opened: [D.RoundOpened, ...D.RoundOpenedV2[]]; events: [D.SubagentReport, D.AccountReport, D.UsageReport];
+const { opened: current, events } = JSON.parse(readFileSync(new URL('./reports.json', import.meta.url), 'utf8')) as {
+  opened: D.RoundOpenedV2[]; events: [D.SubagentReport, D.AccountReport, D.UsageReport];
 };
-const [old, ...current] = samples;
-const { target, tree, workspaceIdentity: { workspace } } = old;
+const sample = current[0]!;
+const { target, session: { tree }, workspaceIdentity: { workspace } } = sample;
 const { role } = target.round;
-const header = { ...old.header, sender: old.header.receiver, receiver: old.header.sender, requestId: 'open' };
+const header = { ...sample.header, sender: sample.header.receiver, receiver: sample.header.sender, requestId: 'open' };
 const occurrence = { kind: 'occurrence', occurrenceId: 'due-17', scope: { scope: 'business', worldId: role.worldId, businessId: 'books' },
   prompt: 'Check the latest delivery' } as const;
 const mail: D.RoundInput = { messageId: 'letter', conversationId: 'office', sender: {
@@ -29,7 +29,9 @@ const open: OpenRoundV2 = { ...baseOpen, kind: 'driver.openRoundV2', inputs: [ma
   parameterDigest: openRoundDigest({ ...baseOpen, inputs: [mail, occurrence] }) };
 
 it('accepts current OpenRoundV2/RoundOpenedV2 and event frames while rejecting removed V1 wire frames', () => {
-  expect(driver()(old)).toBe(false);
+  expect(driver()({ kind: 'driver.roundOpened', header: sample.header, tree, target,
+    workspaceIdentity: sample.workspaceIdentity, actualDriverVersion: 'sdk-test', actualAccountRef: 'official-A',
+    actualAccountConfigVersion: 'cfg-2', actualModel: 'model-test', actualSettingsVersion: 'settings-9' })).toBe(false);
   for (const sample of current) {
     expect(driver()(sample)).toBe(true);
     expect(sample.target.round.attemptId).toBe('attempt-' + sample.runtime.driverId);

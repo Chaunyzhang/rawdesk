@@ -7,7 +7,7 @@ import { execute } from '@rawdesk/command-runtime/execute';
 import { skillVersionRef } from '@rawdesk/command-runtime/organization-ports';
 import type { WriteTransaction } from '@rawdesk/command-runtime/ports';
 import type { ExecutionScope, RoleAddress, WorkspaceRef } from '@rawdesk/contracts/base';
-import type { OpenRound } from '@rawdesk/contracts/driver';
+import type { OpenRoundV2 } from '@rawdesk/contracts/driver';
 import type { OrganizationRelation } from '@rawdesk/contracts/organization';
 import type { RoundRef } from '@rawdesk/contracts/round';
 import { grantRef } from '@rawdesk/privacy/grant';
@@ -96,7 +96,7 @@ export function fixture(db = openWorldDatabase({ path: ':memory:', world })) {
       return { input, intent, frame, round, session };
     });
   }
-  function accept(frame: NonNullable<ReturnType<typeof takeOpen>> | OpenRound<'wire'>, opened = true) {
+  function accept(frame: NonNullable<ReturnType<typeof takeOpen>> | OpenRoundV2<'wire'>, opened = true) {
     const { header, tree, workspace, permit: { binding } } = frame;
     const { round } = binding;
     const link = { local: host, peer: host, ...header };
@@ -121,7 +121,7 @@ export function fixture(db = openWorldDatabase({ path: ':memory:', world })) {
         vendorRequestId: 'input/' + round.attemptId, evidenceRef: 'echo/' + round.attemptId });
     });
   }
-  function finish(frame: NonNullable<ReturnType<typeof takeOpen>> | OpenRound<'wire'>) {
+  function finish(frame: NonNullable<ReturnType<typeof takeOpen>> | OpenRoundV2<'wire'>) {
     write(tx => {
       const { round } = frame.permit.binding;
       tx.apply(settleRound(tx, budget, frame.permit.consumptionId, { header: frame.header, kind: 'driver.terminal',

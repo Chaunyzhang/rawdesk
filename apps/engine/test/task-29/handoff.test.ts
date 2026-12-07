@@ -325,6 +325,7 @@ it.each(rollbackCuts)('keeps original requests across same-build restart and ret
     const challenge: DriverHandshake = { kind: 'driver.handshake', header: frame, tree, challenge: 'challenge' };
     const hostPosition: ProxyWatermark['positions'][number] = { consumer: 'driverHost', stream: 'rawOutput', contiguousThrough: 6, gaps: [] };
     const checkpoint: DriverCheckpoint = { ...challenge, kind: 'driver.checkpoint', driverLaunchId: 'original-host',
+      capabilities: { permissionReply: false, formReply: false, interrupt: false, intervene: false, stopSubagent: false, accountProbe: false, accountIdentityAnchor: false },
       positions: [hostPosition], liveRound: { target: vendor, consumptionId: permit.consumptionId,
         pendingRequests: [{ vendorRequestId: 'callback' }] } };
     const advanced = { ...positions[1]!, contiguousThrough: 3 };

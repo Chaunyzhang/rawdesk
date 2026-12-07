@@ -20,6 +20,7 @@ it('drains host 2 observations on host 3, retains the original child, and addres
     const reconnected = { ...link, connectionGeneration: request.header.connectionGeneration };
     f.write(tx => confirmRoundReconnect(tx, id, reconnected, { ...original, activeRound: round, header: request.header, challenge: request.challenge },
       { kind: 'driver.checkpoint', driverLaunchId, header: request.header, challenge: request.challenge, tree, positions: [],
+        capabilities: { permissionReply: false, formReply: false, interrupt: false, intervene: false, stopSubagent: false, accountProbe: false, accountIdentityAnchor: false },
         liveRound: { target, consumptionId: permit.consumptionId, pendingRequests: [{ vendorRequestId: 'form' }] } }));
     return reconnected;
   }
@@ -64,7 +65,8 @@ it('drains host 2 observations on host 3, retains the original child, and addres
         }
         if (report.kind === 'driver.formPending') { queued = report; drain(report); }
         else { start = report; f.write(tx => ingestSubagentReport(f.db, tx, f.budget, third, tree, report)); }
-      } }, { kind: 'driver.handshake', tree, challenge: request.challenge, header: request.header });
+      } }, { kind: 'driver.handshake', tree, challenge: request.challenge, header: request.header },
+    { permissionReply: false, formReply: false, interrupt: false, intervene: false, stopSubagent: false, accountProbe: false, accountIdentityAnchor: false });
     await vi.waitFor(() => expect(next.snapshot().extraReports).toHaveLength(0), { timeout: 5000 });
     engine.release();
     expect(queued.session).toEqual(host2);
