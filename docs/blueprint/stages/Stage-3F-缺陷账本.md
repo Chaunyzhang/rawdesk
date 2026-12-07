@@ -1,6 +1,6 @@
 # Stage-3F 缺陷账本
 
-**施工起点为 `184d375`，F12 收口截面为 `4eecf60`（已合入 `i18`/`i19`、`F01`～`F11`、`del1`、`del2`；并行 `del3` 正改写 `U17`，并行 `F08b` 接 F08 二审两条建议与 `allocation.test.ts` 预算）。** 原诊断表取 `f9093e7` 和协调 1～389 的 499 条并按 `184d375` 更新至 501 条；本次随 `Stage-3F` 补入 #18（`U21`，`08800c4`）、#19（`U22`，`cbab3fa`）、12-06～12-07 全部 Stage-3F 审查记录（`R-i18-*`、`R-i19-*`、`R-3f-*`、`R-3f-del*`）及门槛记录（`G3f-*`），并重核原 12 条未修与 56 条不确定记录。现有 **575 条记录**，真实使用 31 条、审查拦下 491 条、门槛发现 53 条。
+**施工起点为 `184d375`，F12 首轮收口截面为 `4eecf60`（含 `i18`/`i19`、`F01`～`F11`、`del1`、`del2`），本轮复审按当前 `build/int2` 基线 `9fe2e9d` 同步更新（已合入 `F08b`，关闭 `R-3f-08-r2-01`、`R-3f-08-r2-02`、`G3f-alloc` 三项；并行 `del3` 仍正改写 `U17` 并清理 `del2` 两项遗留）。** 原诊断表取 `f9093e7` 和协调 1～389 的 499 条并按 `184d375` 更新至 501 条；本次随 `Stage-3F` 补入 #18（`U21`，`08800c4`）、#19（`U22`，`cbab3fa`）、12-06～12-07 全部 Stage-3F 审查记录（`R-i18-*`、`R-i19-*`、`R-3f-*`、`R-3f-del*`）及门槛记录（`G3f-*`），并重核原 12 条未修与 56 条不确定记录。现有 **575 条记录**，真实使用 31 条、审查拦下 491 条、门槛发现 53 条。
 
 原表代码位置保留诊断时的路径和行号。有提交前缀的位置按该提交读取。用 `git diff --name-status -M --diff-filter=R 1eada77 184d375` 查 16 个改名路径，用 `git show 184d375:<新路径>` 查施工源码。回归栏的 i17 新增用例按施工起点读取。
 
@@ -74,7 +74,7 @@
 | U14 | 2026-12-06 | 真实使用 · #14 | 空闲常驻 Agent 接到老板的话需 0.21–0.42 秒。 | 性能与资源 | 交接各段原无同一消息的时间证据。提交、宿主检查点和树身份核对均有开销。 `apps/engine/src/execution/open-round.ts:83` | 一般 | 已修并进主线 | `scripts/test-3f-performance.mjs`（`U14` 快测 B 已 `enforced`，F11 `f280e38`）；D：`apps/supervisor/test/stage-3/slice-i14/performance.slice.test.ts`（厂商确收留 F 阶段） | 第1次（未见同根复现） |
 | U15 | 2026-12-06 | 真实使用 · #15 | 模型动手或轮结束后，岗位页最多晚 1.5 秒才更新。 | 读写投影与控制入口 | 只订阅信箱行，活动与在岗提交未唤醒同一订阅。 `apps/engine/src/runtime/final-collection.ts:44` | 一般 | 已修并进主线 | `apps/engine/test/stage-3/task-i16/subscription.test.ts`（B 已 `enforced`）及 `apps/engine/test/stage-3/task-3f-08/field.test.ts`（`4eecf60` `activity.subscribe` 唤醒）；D：`apps/engine/test/slice-3f-08/views.slice.test.ts` | 第1次（未见同根复现） |
 | U16 | 2026-12-06 | 真实使用 · #16 | 长回答要等整段生成才出现。 | 厂商协议 | 驱动只上报正式段落，宿主和读侧缺按轮的临时草稿通道。 `packages/driver-claude/src/sdk.ts:151` | 一般 | 已修并进主线 | `apps/engine/test/stage-3/task-3f-08/field.test.ts`（`U16` F08 `4eecf60` B 已 `enforced`）；D：`apps/engine/test/slice-3f-08/views.slice.test.ts`、`apps/supervisor/test/slice-i16/{claude,codex,agy}.slice.test.ts` | 第1次（未见同根复现） |
-| U17 | 2026-12-06 | 真实使用 · #17 | 给岗位选 Agent 仍需先登记账号和配置目录。 | 岗位任命与登录 | 旧任命以账号引用为主体。1eada77 中 016 已从旧绑定投影岗位 Agent 及登录去向。 `packages/domains/occupancy/src/accounts.ts:91` 已核合入 1eada77。。**del3 改写中**（`9508d0d` del1 暂留 A1 回补以保 `U17`，正交 `del3` 按 `{accounts, localAgents}` 改写） | 中高 | 已修并进主线 | `apps/engine/test/stage-3/task-i17/agents.test.ts`（`U17` 现仍 `enforced` 钉旧格式，**del3 改写中**）、`apps/engine/test/slice-i17/agents.slice.test.ts` | 第1次（未见同根复现） |
+| U17 | 2026-12-06 | 真实使用 · #17 | 给岗位选 Agent 仍需先登记账号和配置目录。 | 岗位任命与登录 | 旧任命以账号引用为主体。1eada77 中 016 已从旧绑定投影岗位 Agent 及登录去向。 `packages/domains/occupancy/src/accounts.ts:91` 已核合入 1eada77。**del3 改写中**（`9508d0d` del1 暂留 A1 回补以保 `U17`，正交 `del3` 按 `{accounts, localAgents}` 改写） | 中高 | 已修并进主线 | `apps/engine/test/stage-3/task-i17/agents.test.ts`（`U17` 现仍 `enforced` 钉旧格式，**del3 改写中**）、`apps/engine/test/slice-i17/agents.slice.test.ts` | 第1次（未见同根复现） |
 | U18 | 2026-12-06 | 真实使用 · iorg 现场、ichain 现场3、协调347 | RAW 建「Skill实验室」试三次都报目标字段错，误以为无权限。 | 读写投影与控制入口 | MCP 拿互斥分支第一条错误，岗位工具还展示只有老板可走的建世界分支。说明缺最小建业务参数。 `apps/engine/src/mcp/tool-schema.ts:157` | 中高 | 已修并进主线 | `apps/engine/test/stage-3/task-iorg/organization.test.ts`（B 已 `enforced`）及 `apps/engine/test/stage-3/task-3f-08/field.test.ts`（`4eecf60` `node+selection` 提示）；D：`apps/supervisor/test/slice-ichain/chain.test.ts`、`apps/engine/test/slice-3f-08/views.slice.test.ts` | 第1次（未见同根复现） |
 | U19a | 2026-12-06 | 真实使用 · ichain 现场1、协调348 | PM 有黄点，打开岗位页却没有派单正文。 | 消息与事务 | 正文随原信存进 owner/ceo，只查 owner/pm 会漏读。派单原来强制挑会话。 `packages/command-runtime/src/assignment-commands.ts:214` | 一般 | 已修并进主线 | `apps/engine/test/stage-3/task-3f-07/field.test.ts`（`U19a` F07 `6fd7476` B 已 `enforced`）；D：`apps/supervisor/test/slice-ichain/chain.test.ts`、`apps/supervisor/test/slice-3f-07/paired-chain.slice.test.ts` | 第1次（未见同根复现） |
 | U19b | 2026-12-06 | 真实使用 · ichain 现场1、作者回复 | 同一单已经入库并点名 PM，却长期 queued、没人领。 | 岗位任命与登录 | 原单以世界为工作范围，旧解析器在此查业务岗任命失败，缺开轮和消费回执。 `apps/engine/src/execution/role-agent.ts:24` | 高 | 已修并进主线 | `apps/engine/test/stage-3/task-3f-04/appointments.test.ts`（`U19b` F04 `43412ff` 独立 B 已 `enforced`）；D：`apps/supervisor/test/slice-ichain/chain.test.ts`、`apps/engine/test/slice-i17/agents.slice.test.ts` | 开轮类入口只在工作范围查任命 · 第1次 |
@@ -607,8 +607,8 @@
 | R-3f-08-r1-03 | 2026-12-07 | 审查拦下 · F08 r1 §3 | Claude `streamDrafts` 在重试流和带 `msg.error` 的 `assistant` 帧下泄漏或重复产出正式发言。 | 厂商协议 | 收到新 `message_start` 未清旧 `streamDrafts` 且 `assistant` 清草稿分支误设 `!msg.error` 条件。 `packages/driver-claude/src/events.ts:210,235` 已核合入 `4eecf60`。 | 高 | 已修并进主线 | `apps/driver-host/test/stage-3/task-3f-08/field.test.ts` | 第1次（未见同根复现） |
 | R-3f-08-r1-04 | 2026-12-07 | 审查拦下 · F08 r1 §4,5 | Codex `turn/completed` 刷出残余草稿与 `driver.terminal` 共用 `header.requestId`，且迟到通知遗留空 `speechDrafts` Map。 | 厂商协议 | `turnObservations` 未派生独立 `requestId` 且无条件 `set` 空 Map。 `packages/driver-codex/src/events.ts:164`、`app-server.ts:252` 已核合入 `4eecf60`。 | 高 | 已修并进主线 | `apps/driver-host/test/stage-3/task-3f-08/field.test.ts` | 第1次（未见同根复现） |
 | R-3f-08-r1-05 | 2026-12-07 | 审查拦下 · F08 r1 §6,7,8,9 | D 读侧切片缺 Engine 重启与 `U07d`/`U08`/`U09`/`U15`、`stream.ts`/`field.test.ts` 断言未证实及 `proof.red` 未查史。 | 测试与门槛 | 首轮切片仅单进程空跑且多处测试过松。 `apps/engine/test/slice-3f-08/views.slice.test.ts`、`stream.ts`、`field.test.ts` 已在 `4eecf60` 补齐。 | 高 | 已修并进主线 | `apps/engine/test/slice-3f-08/views.slice.test.ts`、`apps/supervisor/test/slice-i16/stream.ts` | 第1次（未见同根复现） |
-| R-3f-08-r2-01 | 2026-12-07 | 审查拦下 · F08 r2 §二.1、协调447/448 | `RoundUpdates.committed()` 的 `superseded` 分支未在外层拦截 `commitSequence <= draft.speechWatermark` 迟到提交。 | 读写投影与控制入口 | `beforeWatermark` 只在内层 `else` 判断，同文本或迟到通知在窄竞态可误 `shift()` 或提前换段，按协调 448 交并行 `F08b` 先红后绿。 `apps/engine/src/runtime/round-updates.ts:170-194` | 一般 | 未修 | 无（交并行 `F08b` 收口） | 第1次（未见同根复现） |
-| R-3f-08-r2-02 | 2026-12-07 | 审查拦下 · F08 r2 §二.2、协调447/448 | D 层切片 `client.subscribe(...)[Symbol.asyncIterator]()` 惰性建连致 `activity.subscribe` 走提交后首读追平而非在线广播唤醒。 | 测试与门槛 | 未在写入前先调 `.next()` 激活挂起订阅（B 层 `task-3f-08/field.test.ts` 已证在线唤醒），按协调 448 交并行 `F08b` 补齐 D 切片。 `apps/engine/test/slice-3f-08/views.slice.test.ts:131-132,296-331`、`apps/supervisor/test/slice-i16/stream.ts:149-189` | 一般 | 未修 | `apps/engine/test/stage-3/task-3f-08/field.test.ts`（仅 B 覆在线唤醒；D 交 `F08b`） | 第1次（未见同根复现） |
+| R-3f-08-r2-01 | 2026-12-07 | 审查拦下 · F08 r2 §二.1、协调447/448 | `RoundUpdates.committed()` 的 `superseded` 分支未在外层拦截 `commitSequence <= draft.speechWatermark` 迟到提交。 | 读写投影与控制入口 | `beforeWatermark` 只在内层 `else` 判断，同文本或迟到通知在窄竞态可误 `shift()` 或提前换段。`F08b`（`9fe2e9d`）将 `commitSequence > draft.speechWatermark` 移至外层统一拦截迟到提交。 `apps/engine/src/runtime/round-updates.ts:170` 已核合入 `9fe2e9d`。 | 一般 | 已修并进主线 | `apps/engine/test/stage-3/task-3f-08/field.test.ts`（两条迟到 `speechBodies` 单测） | 第1次（未见同根复现） |
+| R-3f-08-r2-02 | 2026-12-07 | 审查拦下 · F08 r2 §二.2、协调447/448 | D 层切片 `client.subscribe(...)[Symbol.asyncIterator]()` 惰性建连致 `activity.subscribe` 走提交后首读追平而非在线广播唤醒。 | 测试与门槛 | 写入前未先消费首帧导致订阅尚未停在等待点。`F08b`（`9fe2e9d`）于写入前消费 `roleSnapshot`/初始事件并先挂 `next()` 确保在线唤醒。 `apps/engine/test/slice-3f-08/views.slice.test.ts:144-147`、`apps/supervisor/test/slice-i16/stream.ts:147-160` 已核合入 `9fe2e9d`。 | 一般 | 已修并进主线 | `apps/engine/test/stage-3/task-3f-08/field.test.ts`、`apps/engine/test/slice-3f-08/views.slice.test.ts`、`apps/supervisor/test/slice-i16/stream.ts` | 第1次（未见同根复现） |
 
 ## 门槛
 
@@ -640,7 +640,7 @@
 | K225 | 2026-12-05 | 门槛 · 协调225 | 首装续做实际成功却被判失败。 | 测试与门槛 | 卸载 launchd 后立即断言，没等系统完成。 现有安装边界 `apps/supervisor/src/launchd.ts:1`，原验收脚本在任务目录 | 一般 | 已修并进主线 | 无 | 第1次（未见同根复现） |
 | G307 | 2026-12-05 | 门槛 · 协调307 | 审查进程已经完成，监视器仍空等一到两小时。 | 测试与门槛 | 流水线只观察启动之后出现的新文件，错过已有结果。 外部流水线监视脚本（f9093e7 无该脚本及行号。协调307已更正） | 一般 | 已修并进主线 | 无 | 第1次（未见同根复现） |
 | G19a | 2026-12-05 | 门槛 · 协调316、s3-19 回复「门槛修复」、f54e589 | 老板打断一个远端岗位的审批后，别的岗位也被唤醒。 | 读写投影与控制入口 | 打断沿用广播决定的回调。按原操作号查执行机、只通知对应控制器后，另一岗位的通知数为零。 `apps/engine/src/execution/work-commands.ts:175` | 中高 | 已修并进主线 | `apps/engine/test/stage-3/task-19/remote-approval.test.ts` | 第1次（未见同根复现） |
-| G315 | 2026-12-05 | 门槛 · 协调315、整体审查§5 | 一轮门槛结束时仍有四个测试进程。 | 测试与门槛 | 记录仅确认清理，未锁定哪一次启动缺少回收。 生产夹具边界 `apps/supervisor/test/stage-2/task-wire/mailbox-proof.ts:114`，四个进程的创建点未保存 | 一般 | 不确定 | 无 | 第1次（未见同根复现） |
+| G315 | 2026-12-05 | 门槛 · 协调315、整体审查§5 | 一轮门槛结束时仍有四个测试进程。 | 测试与门槛 | 记录仅确认清理，未锁定哪一次启动缺少回收。 生产夹具边界 `apps/supervisor/test/stage-2/task-wire/mailbox-proof.ts:114`，四个进程的创建点未保存 | 一般 | 不确定 | 无 | 未锁定启动源的门槛残留进程 · 第1次 |
 | G22 | 2026-12-06 | 门槛 · 22 回复「门槛修复」 | 合入后的 23 个原有分配和版本用例找不到清单锁程序。 | 平台与安装 | Unix 查找也被改成只看空的临时版本目录。修正后审查另抓到相反方向的候选目录边界。 `apps/supervisor/src/inventory.ts:99` | 高 | 已修并进主线 | `apps/supervisor/test/stage-2/task-28/session-version.slice.test.ts` | 第1次（未见同根复现） |
 | G335 | 2026-12-06 | 门槛 · 协调335、337，fxc 回复 | Windows 交叉编译测试目标报四个编译错。 | 测试与门槛 | 压力证明仍用了 Unix 的进程及文件接口，四条诊断属于同一目标。 `apps/tree-proxy/src/control.rs:632` | 中高 | 已修并进主线 | 无 | 第1次（未见同根复现） |
 | G338 | 2026-12-06 | 门槛 · 误报04:41、协调338 | 清理脚本把并行任务刚启动 21 秒的代理当孤儿清了。 | 测试与门槛 | 清理没有区分本次试验的子进程和其他仍运行的任务。误报首条原记为来源待查，协调338已更正。 外部流水线 flow.sh（f9093e7 无此文件），仓内夹具边界 `apps/supervisor/test/stage-2/task-wire/mailbox-proof.ts:114` | 一般 | 已修并进主线 | 无 | 第1次（未见同根复现） |
@@ -663,7 +663,7 @@
 | G3f-f11-b1 | 2026-12-07 | 门槛 · F11 回复、协调416/417 | `F11` 两轮门槛在共享机正常并发负载（`loadavg 4–15`）下因健康波动区间（0–13ms）及单批冷超 300ms 退出 2。 | 性能与资源 | 以空闲机波动区间在共享机复用且缺「性能待复核」并行 `confirm` 出口；协调 416/417 改为同负载交替相对比较。 `scripts/test-3f-performance.mjs`、`scripts/test-field-regressions.mjs` 已核合入 `f280e38`。 | 中高 | 已修并进主线 | `apps/supervisor/test/stage-3/task-3f-11/performance.test.ts`、`scripts/test/stage-3/task-3f-03/field.test.ts` | 第1次（未见同根复现） |
 | G3f-f06-s1 | 2026-12-07 | 门槛 · 误报00:25 | `F06` 合入前两路并发全切片（68 组）有 5 组 6 项在负载下超时/竞态，同一提交单路串行重跑 5/5（10/10）全过（满并发 40/68 作废）。 | 测试与门槛 | 多进程真实切片两路并发下抢占参考机 CPU 与磁盘，单跑全过属负载误报。 `apps/supervisor/test/slice-3f-06/claude.slice.test.ts` 等（`333d22a`） | 一般 | 已修并进主线 | `apps/supervisor/test/slice-3f-06/claude.slice.test.ts` 等 5 份切片单路全过 | 第1次（未见同根复现） |
 | G3f-f05-orphan | 2026-12-07 | 门槛 · 误报01:43/01:50/03:40/04:07 | Stage-3F 多轮门槛（`f05` 3、`f04g` 1、`del1` 3+2）结束后各遗留未名测试进程，均已清、来源待查。 | 测试与门槛 | 流水线仅记录清进程数，未锁定具体泄漏用例，再现 `G315` 同类记录缺口。外部流水线清场记录（`误报.md:9,10,14,15`） | 一般 | 不确定 | 无（待锁定启动测试用例） | 未锁定启动源的门槛残留进程 · 第2次 |
-| G3f-alloc | 2026-12-07 | 门槛 · 误报03:19、协调427/448 | `F07` 合入前 B 门槛中 `allocation.test.ts` 两路并发 5004ms 超 5s 预算（单跑 3/3 需 4.4–6.1s 本身超预算）。 | 测试与门槛 | 单文件内模拟多轮过载重分配接近并超出 5 秒单文件上限，按协调 448 交并行 `F08b` 压到 5 秒内。 `apps/supervisor/test/stage-2/task-22/allocation.test.ts` | 一般 | 未修 | `apps/supervisor/test/stage-2/task-22/allocation.test.ts`（交并行 `F08b` 压时中） | 第1次（未见同根复现） |
+| G3f-alloc | 2026-12-07 | 门槛 · 误报03:19、协调427/448 | `F07` 合入前 B 门槛中 `allocation.test.ts` 两路并发 5004ms 超 5s 预算（单跑 3/3 需 4.4–6.1s 本身超预算）。 | 测试与门槛 | 单文件内模拟多轮过载重分配重复拷贝二进制致接近并超出 5 秒单文件上限。`F08b`（`9fe2e9d`）改用 symlink（win32 用 link/copyFile 回退）压降至 2 秒内。 `apps/supervisor/test/stage-2/task-22/allocation-fixture.ts:22-32` 已核合入 `9fe2e9d`。 | 一般 | 已修并进主线 | `apps/supervisor/test/stage-2/task-22/allocation.test.ts` | 第1次（未见同根复现） |
 | G3f-f07-s1 | 2026-12-07 | 门槛 · 误报02:30/03:28/05:25、协调424/431 | `F05`/`F07`/`F08` 合入前两路并发全切片出现多组负载超时（`del2` 快测冷 344ms 在负载 11 下经 `confirm` 通过），同一提交单路重跑全过。 | 测试与门槛 | 并行负载下多进程切片与全套编译/检验争用 CPU，单跑复核通过（`误报.md:11,13,16`）。 | 一般 | 已修并进主线 | `apps/supervisor/test/slice-3f-06/roundtrip.slice.test.ts` 等单路全过 | 第1次（未见同根复现） |
 | G3f-del1-b1 | 2026-12-07 | 门槛 · 协调426/430 | `del1` 首轮 B 因删旧格式导致 `U17` 选中 0，且流动 `build/int2` 致 `U19a 被降级` 时间差误报。 | 测试与门槛 | 作者误改 `U17` 用例后回补（转 `del3`）；调度 `flow.sh` 改为开跑钉住 `INT2` 提交。 `9508d0d` | 一般 | 已修并进主线 | `apps/engine/test/stage-3/task-i17/agents.test.ts` | 第1次（未见同根复现） |
 | G3f-fault-load | 2026-12-07 | 门槛 · F12 开工实测（`loadavg=7.12`） | `F10`（`f3d75da`）将 `fault-replay` 压降至 1.56s 后，F12 开工 B 门槛并行跑常跑集下 `fault-replay.test.ts` 再次 5066ms 超 5s 预算（单跑 1632ms 过）。 | 测试与门槛 | 200 步真实 SQLite 故障重放虽已减掉重复触发器编译，仍在 `loadavg>7` 并行常跑集贴近 5 秒默认超时，产生修后再现。 `packages/sqlite-store/test/task-2/fault-replay.test.ts` | 一般 | 未修 | `packages/sqlite-store/test/task-2/fault-replay.test.ts`（单跑 1.63s 过，待移切片或放宽并行争用） | 200 轮 SQLite 重放在短门槛争用 · 第3次（修后负载再现） |
@@ -735,12 +735,12 @@
 
 | 截面状态 | 真实使用 | 审查拦下 | 门槛 | 合计 |
 |---|---|---|---|---|
-| 已修并进主线 | 29 | 451 | 35 | 515 |
+| 已修并进主线 | 29 | 453 | 36 | 518 |
 | 在修 | 0 | 0 | 0 | 0 |
-| 未修 | 0 | 4 | 2 | 6 |
+| 未修 | 0 | 2 | 1 | 3 |
 | 不确定 | 2 | 36 | 16 | 54 |
 
-全账本 575 条记录核对说明：（1）**已修并进主线 515 条**（含原 12 条未修已全部并入 `4eecf60`、3 条原不确定 `K048a`/`K056`/`K057` 由 F05/F01 实证闭环、以及 Stage-3F 当阶段发现并修完的 `U21`/`U22` 与 56 条审查/4 条门槛）；（2）**仍开未修 6 条**（`R-3f-08-r2-01`、`R-3f-08-r2-02`、`G3f-alloc` 交并行 `F08b`；`R-3f-del2-r1-01`、`R-3f-del2-r1-02` 交并行 `del3`；`G3f-fault-load` 为 F12 并发实测下 `fault-replay.test.ts` 再次 5s 超时，单跑 1.63s 过）；（3）**不确定 54 条**（`U07f`/`U07g` 开源边界已入 B，闭源桌面待验保留 `externalProductPending`；`G3f-f05-orphan` 为未锁定启动源的清场残留；其余 51 条为早期历史缺原文/缺闭源组件，逐条保留具体缺证理由）。真实功能与架构判断、修复归属、证据和每日维护见[阶段蓝图第 6、9、10 节](Stage-3F.md)。
+全账本 575 条记录核对说明：（1）**已修并进主线 518 条**（含原 12 条未修已并入 `4eecf60`、3 条原不确定 `K048a`/`K056`/`K057` 由 F05/F01 实证闭环、`U21`/`U22`、Stage-3F 前序 56 条审查与 4 条门槛，以及已并入 `build/int2 9fe2e9d` 的 `F08b` 3 项：`R-3f-08-r2-01`、`R-3f-08-r2-02`、`G3f-alloc`）；（2）**仍开未修 3 条**（`R-3f-del2-r1-01`、`R-3f-del2-r1-02` 交并行 `del3`；`G3f-fault-load` 为 F12 并发实测下 `fault-replay.test.ts` 再次 5s 超时，单跑 1.76s 过）；（3）**不确定 54 条**（`U07f`/`U07g` 开源边界已入 B，闭源桌面待验保留 `externalProductPending`；`G3f-f05-orphan` 为未锁定启动源的清场残留；其余 51 条为早期历史缺原文/缺闭源组件，逐条保留具体缺证理由）。真实功能与架构判断、修复归属、证据和每日维护见[阶段蓝图第 6、9、10 节](Stage-3F.md)。
 
 ## 每日趋势与来源对照（F12 收口）
 
@@ -759,27 +759,27 @@
 | 12-06 | 真实使用 | 18 | 17 | 1 | 0 | 0 未修 / 2 不确定 |
 | 12-06 | 审查拦下 | 166 | 154 | 11（+ 同轮另一入口 1） | 0 | 0 未修 / 1 不确定 |
 | 12-06 | 门槛 | 19 | 15 | 4 | 0 | 0 未修 / 0 不确定 |
-| 12-07 | 审查拦下 | 32 | 31 | 1 | 0 | 4 未修 / 0 不确定 |
-| 12-07 | 门槛 | 7 | 5 | 2 | 1 | 2 未修 / 1 不确定 |
-| 合计 | 全部来源 | 575 | 547 | 27 | 1（仅门槛并发超时，真实使用 0） | 6 未修 / 54 不确定 |
+| 12-07 | 审查拦下 | 32 | 31 | 1 | 0 | 2 未修 / 0 不确定 |
+| 12-07 | 门槛 | 7 | 5 | 2 | 1 | 1 未修 / 1 不确定 |
+| 合计 | 全部来源 | 575 | 547 | 27 | 1（仅门槛并发超时，真实使用 0） | 3 未修 / 54 不确定 |
 
-> **修后再现（Post-Fix Recurrence）边界说明**：真实使用与功能口径 `0` 次——#18（`U21`）和 #19（`U22`）为 `12-06` 新提出的独立功能诉求，非先前同入口修后坏；`U11`、`U19b`、`U07c` 等均在 Stage-3F 补全独立 B/D 断言后持续绿灯。唯一录得「修好合入后同一测试入口在同条件再报失败」的是 `G3f-fault-load`（`packages/sqlite-store/test/task-2/fault-replay.test.ts` 于 `f3d75da` 优化到 1.56s 并关闭 `Gfault`/`Gfault2` 后，在 `12-07` F12 开工高负载 `loadavg=7.12` 并行常跑集再次 `5066ms` 超 Vitest 5s 预算；单跑 1632ms 过）。
+> **修后再现（Post-Fix Recurrence）边界说明**：真实使用与功能口径 `0` 次——#18（`U21`）和 #19（`U22`）为 `12-06` 新提出的独立功能诉求，非先前同入口修后坏；`U11`、`U19b`、`U07c` 等均在 Stage-3F 补全独立 B/D 断言后持续绿灯。唯一录得「修好合入后同一测试入口在同条件再报失败」的是 `G3f-fault-load`（`packages/sqlite-store/test/task-2/fault-replay.test.ts` 于 `f3d75da` 优化到 1.56s 并关闭 `Gfault`/`Gfault2` 后，在 `12-07` F12 开工高负载 `loadavg=7.12` 并行常跑集再次 `5066ms` 超 Vitest 5s 预算；单跑 1.76s 过）。
 
 ### 审查量与现场漏出趋势（含各期运行与任务分母）
 
-| 时段 | 记录到的任务 / 审查次数（分母） | 审查拦下项 | 门槛项 | 真实使用新漏出 | 审查强度与漏出说明 |
+| 时段 | 记录到的任务数与 Neon 审查轮次（分别统计；无法确证的运行总数写「未载」） | 审查拦下项 | 门槛项 | 真实使用新漏出 | 审查强度与漏出说明 |
 |---|---|---|---|---|---|
-| 未载（协调 1～124） | 未载（历史批次与任务数未归档） | 66 | 17 | 0 | 早期接线与协议审查，原文部分缺失。 |
-| 12-04（协调 180～235） | 未载（历史独立任务分母未载） | 71 | 6 | 9 | Stage-2 压力/首装改造；对应原现场 #1～#6 拆为 `U01`～`U06c`。 |
-| 12-05（协调 236～319） | 未载（Stage-3 多任务并发，总运行次数未载） | 156 | 4 | 4 | Stage-3 并行施工期（s3-19/21/22/sl35 等）；对应 `U07a`、`U07b`、`U08`（新功能）、`U09`。 |
-| 12-06（Stage-3 收尾 + i7～world + Stage-3F 8 任务） | ≥28 项任务评审（收尾 18 份原审查 + Stage-3F `i18`/`F03`/`F01`/`F10`/`F02`/`i19`/`F09`/`F06` 共 8 任务 13 轮 Neon 审查）；全量门槛运行总数未载（协调 335～414 有记录合入/重跑 ≥30 次） | 166（Stage-3 收尾 134 + Stage-3F 首日 32） | 19（原 18 + `G3f-i19-b1`） | 18（原 16 + #18 `U21` + #19 `U22`） | Stage-3 收尾暴露 #7 跟进、#10～#20 与 #18/#19；`12-06` 晚启动 Stage-3F，审查拦下 32 项全部修净后合入。 |
-| 12-07（Stage-3F 后半段 7 个已合入任务 + 收尾） | 7 个已合入任务（`F04`/`F11`/`F05`/`F07`/`del2`/`del1`/`F08` 共 12 轮 Neon 审查）；门槛记有 ≥10 次合入/重跑记录（协调 416～448 + F12 1 次开工） | 32 | 7 | **0** | 严格审查拦下 32 项（28 项合入前清零，4 项按协调 423/448 转并行 `del3`/`F08b`）；新增现场漏出为 **0**，说明 Stage-3F 收口未引入新现场回归，但真实桌面/真账号 F 联验仍待进行。 |
+| 未载（协调 1～124） | 任务数：未载；审查轮次：未载；运行总数：未载 | 66 | 17 | 0 | 早期接线与协议审查，原文部分缺失。 |
+| 12-04（协调 180～235） | 任务数：未载；审查轮次：未载；运行总数：未载 | 71 | 6 | 9 | Stage-2 压力/首装改造；对应原现场 #1～#6 拆为 `U01`～`U06c`。 |
+| 12-05（协调 236～319） | 任务数：未载；审查轮次：未载；运行总数：未载 | 156 | 4 | 4 | Stage-3 并行施工期（s3-19/21/22/sl35 等）；对应 `U07a`、`U07b`、`U08`（新功能）、`U09`。 |
+| 12-06（本地 PT 日：Stage-3 收尾 + `world`/`sfix` + Stage-3F 首日） | 核 `/tmp/rawdesk-build/task-*/审查-neon*.md` 去重计 **30 项任务、61 轮 Neon 审查**：Stage-3 收尾目录 20 任务 41 轮 + `world`/`sfix` 2 任务 4 轮 + Stage-3F 首日 8 任务（`i18` 2、`F03` 2、`F01` 2、`F10` 2、`F02` 1、`i19` 2、`F09` 3、`F06` 当日 2；计入跨零点归 12-07 的 `F06 r3` 共 17 轮）当日 16 轮；全量门槛/流水线运行总数：**未载** | 166（Stage-3 收尾 134 + Stage-3F 首日 32） | 19（原 18 + `G3f-i19-b1`） | 18（原 16 + #18 `U21` + #19 `U22`） | Stage-3 收尾暴露 #7 跟进、#10～#20 与 #18/#19；`12-06` 晚启动 Stage-3F 首日 8 任务，32 项审查拦下全部修净后合入。 |
+| 12-07（本地 PT 日：Stage-3F 后半段与收尾，截至 `9fe2e9d`） | 核 `/tmp/rawdesk-build/task-*/审查-neon*.md` 去重计 **13 个任务目录、19 轮 Neon 审查**：已合入 8 任务（`F04` 2、`F11` 2、`F05` 2、`F07` 2、`del2` 1、`del1` 2、`F08` 2〔`0449`/`r1` 同文去重〕、`F08b` 1）共 14 轮 + 首日跨日 `F06 r3` 1 轮 + `F12` 当前去重 1 轮（`0614`/`r1` 同文）+ `f04g-{carbon,hydrogen,neon}` 3 项对照审查共 3 轮；全量门槛运行总数：**未载** | 32 | 7 | **0** | 严格审查拦下 32 项（28 项当轮修净，2 项 `R-3f-08-r2` 已随 `F08b` `9fe2e9d` 修净合入，2 项 `R-3f-del2` 转并行 `del3`）；新增现场漏出为 **0**，说明 Stage-3F 收口未引入新现场回归，但真实桌面/真账号 F 联验仍待进行。 |
 
 ## 核心四场景逐家实测台账（F 阶段待验 vs B/D 受控验证）
 
 按 `附注.md` 第 5 条，严禁动用本机已登录账号跑任何真实会话；下表严格区分「真实账号与桌面原现场（F）」与「模拟厂商/受控协议（B/D）」：
 
-| 核心场景 | Claude Code | Codex | agy | B/D 受控验证（`4eecf60`）与 F 阶段实测前置缺口 |
+| 核心场景 | Claude Code | Codex | agy | B/D 受控验证（`9fe2e9d`）与 F 阶段实测前置缺口 |
 |---|---|---|---|---|
 | 1. RAW 建业务 | **未测（待老板在场实测）**（0/0） | **未测（待老板在场实测）**（0/0） | **未测（待老板在场实测）**（0/0） | B/D 受控已过：`task-iorg/organization.test.ts`、`task-3f-08/field.test.ts`（`U18`）、`views.slice.test.ts`、`slice-ichain/chain.test.ts`。F 需老板在真实桌面选中 RAW 后下达建立「Skill实验室」并核权与版本。 |
 | 2. RAW→PM→Worker→PM→RAW→老板 | **未测（待老板在场实测）**（0/0） | **未测（待老板在场实测）**（0/0） | **未测（待老板在场实测）**（0/0） | B/D 受控已过：`task-3f-07/field.test.ts`（`U19a`）、`task-3f-04/appointments.test.ts`（`U19b`）、`task-i18/relay.test.ts`（`U21`）、`slice-ichain/chain.test.ts`、`slice-3f-07/paired-chain.slice.test.ts`。F 需真实派单回交、范围与原号去重、#18 分流及三家真开轮。 |
@@ -792,12 +792,12 @@
    - `U17`（`fixtures/field-regressions/U17.json` & `apps/engine/test/stage-3/task-i17/agents.test.ts:172`）：当前仍钉根 `execution.json` 旧格式（`del1` 保留），**del3 改写中**；
    - `R-3f-del2-r1-01`（`packages/domains/budget/src/limits.ts:57,92-102`、`reserve.ts:186,245`、`settle.ts:64,116` `windowResetAtMs` 与 `cycle===undefined` 回退）；
    - `R-3f-del2-r1-02`（`packages/sqlite-store/migrations/world.sql:725` `inbox_time_update` 触发器 `$.legacyResolved`）及 `del3-待并入.md` 其馀 3 项（`inbox_legacy_account_reminders`、F05 阻塞项 `A1a`/`A2`/`A4`/`A9`、跨版本 `version-host`/`version-resume` 删净）。
-2. **并行 `F08b` 在途项**：
-   - `R-3f-08-r2-01`（`apps/engine/src/runtime/round-updates.ts:170-194`：`committed()` `superseded` 分支未在外层拦截 `commitSequence <= draft.speechWatermark` 迟到提交）；
-   - `R-3f-08-r2-02`（`apps/engine/test/slice-3f-08/views.slice.test.ts:131-132,296-331` 与 `apps/supervisor/test/slice-i16/stream.ts:149-189`：`client.subscribe()` 惰性建连致 `activity.subscribe` 测了追平而非写入前挂起唤醒）；
-   - `G3f-alloc`（`apps/supervisor/test/stage-2/task-22/allocation.test.ts`：单跑 4.4–6.1s 超 5 秒预算，并发 5004ms 超时）。
+2. **随当前基线 `build/int2 9fe2e9d`（`F08b`）新关闭项**（原 F12 初稿标为 `未修`，现已合入主线）：
+   - `R-3f-08-r2-01`（`apps/engine/src/runtime/round-updates.ts:170`）：`F08b`（`9fe2e9d`）将 `commitSequence > draft.speechWatermark` 移到外层并补充两条迟到提交单测，已转 `已修并进主线`；
+   - `R-3f-08-r2-02`（`apps/engine/test/slice-3f-08/views.slice.test.ts:144-147`、`apps/supervisor/test/slice-i16/stream.ts:147-160`）：`F08b`（`9fe2e9d`）在写入前消费初始快照并预挂 `next()` 确保在线唤醒，已转 `已修并进主线`；
+   - `G3f-alloc`（`apps/supervisor/test/stage-2/task-22/allocation-fixture.ts:22-32`）：`F08b`（`9fe2e9d`）改用 symlink（win32 用硬链接/复制回退）将 `allocation.test.ts` 压至 5 秒预算内，已转 `已修并进主线`。
 3. **本次 F12 观察到的门槛并发波动与待查项**：
-   - `G3f-fault-load`（`packages/sqlite-store/test/task-2/fault-replay.test.ts`：`f3d75da` 单跑已降至 1.56s，F12 开工高负载 `loadavg=7.12` 并行 `common` 时报 `5066ms` 超时，单独重跑 `1632ms` 通过）；
+   - `G3f-fault-load`（`packages/sqlite-store/test/task-2/fault-replay.test.ts`：`f3d75da` 单跑已降至 1.56s，F12 开工高负载 `loadavg=7.12` 并行 `common` 时报 `5066ms` 超时，单独重跑 `1.76s` 通过）；
    - `G3f-f05-orphan`（Stage-3F 四次门槛清场共 9 个未锁定启动测试用例的残留进程，类似早期 `G315`）。
 4. **外部产品与 F 原现场待验项**：
    - `U07f` / `U07g`：开源边界已在 B 强制通过（`4eecf60` / `4ad2bf5`），只读核查 `~/rawdesk`（`main` `a3e4b1d`，`apps/desktop` 末次提交 `6af0c97`）及 `~/rawdesk-oss` 桌面分支（`origin/desktop-base-ui` `d7c1922`、本机未推补丁 `local/desktop-test` `3f4bd4c`）均缺少锁定产品提交、固定用例及通过回证，维持 `externalProductPending`；
