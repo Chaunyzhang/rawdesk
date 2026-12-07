@@ -144,11 +144,18 @@ export function streamProof(driver: 'claude' | 'codex' | 'agy') {
         }, { timeout: 5000, interval: 15 });
         expect(db.prepare("SELECT COUNT(*) n FROM current_rows WHERE domain='execution.report' AND value_json->>'$.fact.kind'='driver.consumed'").get()?.n).toBe(0);
 
-        // Subscribe activity.subscribe strictly at current watermark BEFORE releasing partial speech.
+        // Subscribe activity.subscribe and consume its current roleSnapshot so the engine subscription
+        // is confirmed parked at once(wake, 'abort') BEFORE releasing partial speech.
         const beforeWrite = (await query('activity.query', { roleId: role.roleId }, world) as { position: { watermark: number } }).position.watermark;
         actEvents = client.subscribe(request('activity.subscribe', {
-          roleId: role.roleId, afterSequence: beforeWrite,
+          roleId: role.roleId, afterSequence: Math.max(0, beforeWrite - 1),
         }, world) as Parameters<typeof client.subscribe>[0])[Symbol.asyncIterator]();
+        for (;;) {
+          const primed = await nextWithTimeout(actEvents, 'activity.subscribe primed');
+          if (primed.kind === 'activity.roleSnapshot' && primed.commitSequence >= beforeWrite) break;
+        }
+        const pendingAct = nextWithTimeout(actEvents, driver === 'claude' ? 'claude activity.subscribe interrupt wake' : 'activity.subscribe wake');
+        void pendingAct.catch(() => {});
 
         // Release partial speech delta and verify conversation.subscribe + conversation.read observe live draft,
         // Codex/Agy emit driver.consumed (while Claude holds consumption until assistant/num_turns>0),
@@ -161,7 +168,7 @@ export function streamProof(driver: 'claude' | 'codex' | 'agy') {
             const consumed = db.prepare("SELECT value_json->>'$.fact.messageIds' AS ids FROM current_rows WHERE domain='execution.report' AND value_json->>'$.fact.kind'='driver.consumed'").all() as { ids: string }[];
             expect(consumed.map(r => JSON.parse(r.ids))).toEqual([[id]]);
           }, { timeout: 5000, interval: 15 });
-          const firstAct = await nextWithTimeout(actEvents, 'activity.subscribe wake');
+          const firstAct = await pendingAct;
           expect(firstAct.commitSequence).toBeGreaterThan(beforeWrite);
           await actEvents.return?.();
           actEvents = undefined;
@@ -182,7 +189,7 @@ export function streamProof(driver: 'claude' | 'codex' | 'agy') {
         expect(stopped.roundChanges?.some(c => c.attemptId === roundRef.attemptId)).toBe(true);
         expect((await read()).speechDraft).toBeUndefined();
         if (actEvents) {
-          const interruptAct = await nextWithTimeout(actEvents, 'claude activity.subscribe interrupt wake');
+          const interruptAct = await pendingAct;
           expect(interruptAct.commitSequence).toBeGreaterThan(beforeWrite);
           await actEvents.return?.();
           actEvents = undefined;

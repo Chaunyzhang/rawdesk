@@ -167,30 +167,29 @@ export class RoundUpdates {
       }
       if (terminal) {
         if (commitSequence > draft.baseWatermark) this.clear(draft);
-      } else if (draft.superseded.length && speechBodies?.length) {
-        const beforeWatermark = draft.speechWatermark;
-        let cleared = false;
-        for (const body of speechBodies) {
-          if (draft.superseded.length && draft.superseded[0] === body) {
-            draft.superseded.shift();
-          } else {
-            if (commitSequence > beforeWatermark) {
+      } else if (commitSequence > draft.speechWatermark) {
+        if (draft.superseded.length && speechBodies?.length) {
+          let cleared = false;
+          for (const body of speechBodies) {
+            if (draft.superseded.length && draft.superseded[0] === body) {
+              draft.superseded.shift();
+            } else {
               this.clear(draft);
               cleared = true;
+              break;
             }
-            break;
           }
+          if (cleared) {
+            this.notify({ kind: 'roundChanged', roleId });
+            continue;
+          }
+          draft.speechWatermark = commitSequence;
+          if (draft.publishedSegmentId && draft.publishedSegmentId !== draft.segmentId) {
+            this.publish(draft, false);
+          }
+        } else {
+          this.clear(draft);
         }
-        if (cleared) {
-          this.notify({ kind: 'roundChanged', roleId });
-          continue;
-        }
-        draft.speechWatermark = Math.max(beforeWatermark, commitSequence);
-        if (draft.publishedSegmentId && draft.publishedSegmentId !== draft.segmentId) {
-          this.publish(draft, false);
-        }
-      } else if (commitSequence > draft.speechWatermark) {
-        this.clear(draft);
       }
       this.notify({ kind: 'roundChanged', roleId });
     }
