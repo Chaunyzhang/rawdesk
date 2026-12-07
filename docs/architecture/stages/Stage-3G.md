@@ -128,7 +128,7 @@ flowchart TB
 
 **删除事务。** 选用独立的后续世界写事务。正常路径已在发信事务记下原文。记忆写失败时保留原来源，待按原号补记。凡新增或解除表内依赖，原事务按消息号写一个待核键（同一世界、同一消息号合并）。启动与提交后继续取键，允许将多个待核键合在一笔删除事务内，每封分别重核并记完成位置，写者在同一事务重核当前事实。条件未齐只消费本次待核键，下一项相关事实变化会在原事务再次登记。条件齐全时，写入该条记忆的无正文完成状态和不可变的完成位置，原子删除传输行并消费待核键。崩溃前未提交则键和待删信都还在，提交后重放原号只见同一次完成。失败补记和最后回执两种先后顺序均如此。世界单写者按行键和预期版本执行 SQL DELETE。
 
-删除 `conversations.message`、逐岗 `conversations.delivery / roundDelivery`、可释放的 `execution.mailInput`、本信专属索引及已交接的发件载荷。同一轮内输入的 `execution.mailInput` 与 `conversations.roundDelivery` 原子共删。共享轮批保留原号消费证据，可继续接受同批剩余确认。删除 `execution.mailCommand` 及其逐封写入，移除启动回填 `indexRoundControls`、旧消息扫描及两者使用的 `execution.mailIndex` 标记。正常路径不建 `execution.mailContext` 行。设备流和资产有自己可重放的事实，待回报、撤销配对或永久错误只影响回报进度，不能留住已处理信的正文。[final-collection.ts 第 22 行](../../../apps/engine/src/runtime/final-collection.ts#L22)
+删除 `conversations.message`、逐岗 `conversations.delivery / roundDelivery`、可释放的 `execution.mailInput`、本信专属索引及已交接的发件载荷。同一轮内输入的 `execution.mailInput` 与 `conversations.roundDelivery` 原子共删。共享轮批保留原号消费证据，可继续接受同批剩余确认。删除 `execution.mailCommand` 及其逐封写入，承接 del3 移除启动回填 `indexRoundControls` 及其标记的结果，本段移除剩余旧消息扫描及 `execution.mailIndex/byCommand` 标记。正常路径不建 `execution.mailContext` 行。设备流和资产有自己可重放的事实，待回报、撤销配对或永久错误只影响回报进度，不能留住已处理信的正文。[final-collection.ts 第 22 行](../../../apps/engine/src/runtime/final-collection.ts#L22)
 
 命令回执在写入时按完整规范请求先算 `request_digest`，再从持久请求和传输结果剥离正文。保留命令身份、原结果身份与版本、assignmentId、messageId、replyId、todoId 等实际引用，支持重放及返工关联。相同请求得原结果，改正文重用命令号仍冲突。需原文的结果按原引用及当前权限重构。轮内控制证据及其记忆投影只保留事件事实和原文引用。`execution.finalEvidence` 与控制事件生成的 `memory.original` 均不得复制 `mail.body`。`InboxItem.body` 属事项域的卡片业务内容，回执按原卡及其版本还原，不把邮件全文写进命令、事件或发件箱充作历史。[writer.ts 第 93 行](../../../packages/sqlite-store/src/writer.ts#L93)
 
@@ -185,7 +185,7 @@ flowchart TB
 
 ### 当前契约的单一形状
 
-收掉生成器 `x-legacy`、`legacyFields`、类型参数 `'legacy' | 'wire'` 及其调用面，JSON Schema、生成类型、持久行、CLI/MCP 和桌面读写同一组字段。`readExecutionScope` 只解释显式、同世界且形状合法的范围；已有记录缺 scope、混用字段或跨世界都拒绝。请求允许省略选择的场合，仍按该入口语义从当次会话、有效任命或目标岗位解析，并在首次写入时保存完整范围。显式选择精确匹配，历史记录不借当前任命补归属。施工用当前格式新建测试库。 `9508d0d` 的库版本为 17。本版 `world.sql` 与 `worldSchemaVersion` 同升至 18（合入前若主线已占用 18，使用其下一未用版本）。只给空库装当前定义。打开非空旧库在任何业务写入前走 del2 的版本错误，显示实际版本及所需版本，原文件保持原样。 新建库直接安装记忆侧的私答唯一键、揭示约束及与通用快照隔离的私答待补记表。`collaboration.json` 的 `BlindReplyParams` 描述同步到私密记忆写入语义，随原文契约重生成 TS、Rust 类型。
+收掉生成器 `x-legacy`、`legacyFields`、类型参数 `'legacy' | 'wire'` 及其调用面，JSON Schema、生成类型、持久行、CLI/MCP 和桌面读写同一组字段。`readExecutionScope` 只解释显式、同世界且形状合法的范围；已有记录缺 scope、混用字段或跨世界都拒绝。请求允许省略选择的场合，仍按该入口语义从当次会话、有效任命或目标岗位解析，并在首次写入时保存完整范围。显式选择精确匹配，历史记录不借当前任命补归属。施工用当前格式新建测试库。 `9fe2e9d` 的库版本为 17。本版 `world.sql` 与 `worldSchemaVersion` 同升至 18（合入前若主线已占用 18，使用其下一未用版本）。只给空库装当前定义。打开非空旧库在任何业务写入前走 del2 的版本错误，显示实际版本及所需版本，原文件保持原样。 新建库直接安装记忆侧的私答唯一键、揭示约束及与通用快照隔离的私答待补记表。`collaboration.json` 的 `BlindReplyParams` 描述同步到私密记忆写入语义，随原文契约重生成 TS、Rust 类型。
 
 本段覆盖开轮绑定、预算桶与快照、凭据及受管动作、派单、输入、工作区与产物、原文来源、老板事项和系统消息中所有活跃的业务专用字段。取数端的内联推断与生成类型一起删。组织编辑回到某个**对象修订**、一次故障按原号补证、同协议设备重连是现行功能，均有独立产品事实。
 
@@ -341,7 +341,7 @@ F05 与 F07 共同使用 F01 已冻结的 `PendingRecovery`。各域登记原世
 
 **老板收件箱与系统消息首页。** `inbox.list`、`system.messages` 在六格分别记录 P50、P95、P99、最大值和内存。P50、P95、maxRSS、PeakHeap 各按 `候选 ≤ max(改前同格读数, 同机健康对照同项) × 1.2` 验退化，首个无同协议健康样本的候选用改前同格 × 1.2；延迟项另设 2 ms 最低噪声地板（即延迟限值取 max(上式, 2 ms)），避免改前不到 1 ms 的格子因调度抖动误报。P99 和最大值留档。这两项只用此同格比较，不套表内绝对毫秒值及跨信量增长线。
 
-**F11 合入判定。** B 层 `quick` 保持独占 ≤15 秒。真实五读齐全，冷值 ≤300 ms 且五次热交接 P50 ≤100 ms 返回 0。任一业务线超限返回 2；极差、P99、最大值、负载仅登记。候选证据缺失返回 1。仅快测待判且无其他失败时转 `confirm`，候选和同机健康对照交替各三批。两项分别按 `max(业务线, 对照同项 × 1.2)` 过线；任一仍超线返回 1，对照缺证或身份不符返回 2。每段收尾另跑 D 层 `slice` 原三批（每批一冷、二十热）及上述六格与离线积压格，不占 B 快测。确认退化或仍待复核均不合入。高档位跑不完时登记实际档、原因和缺口，补齐原档再判。[F11 判定实现](../../../scripts/test-3f-performance.mjs#L110)
+**F11 合入判定。** B 层 `quick` 保持独占 ≤15 秒。真实五读齐全，冷值 ≤300 ms 且五次热交接 P50 ≤100 ms 返回 0。任一业务线超限返回 2；极差、P99、最大值、负载仅登记。候选证据缺失返回 1。仅快测待判且无其他失败时转 `confirm`，候选和同机健康对照交替各三批。两项分别按 `max(业务线, 对照同项 × 1.2)` 过线；任一仍超线返回 1，对照缺证或身份不符返回 2。片末 D 层 `slice` 沿用原三批（每批一冷、二十热）。段末在真删信候选上另跑上述六格与离线积压格。确认退化或仍待复核均不合入。高档位跑不完时登记实际档、原因和缺口，补齐原档再判。[F11 判定实现](../../../scripts/test-3f-performance.mjs#L110)
 
 ### 直接交给蓝图的施工分工
 

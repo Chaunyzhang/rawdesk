@@ -18,7 +18,7 @@
 ## 3. Entry State
 
 1. 派工基线是**修复阶段全部合入后的同一个 build/int2**。本蓝图在 `9fe2e9d` 逐入口核对，已包含 F05、F07、del1、del2、F08 和 F08b。F12 交最终现场账本，del3 交已删除的新旧协商、对端回退及换版交接。调度在开工单登记实得 SHA、构建摘要、F12/F08b/del3 合入号，用该 SHA 重核下表各文件、符号与行号；本次核对号和改前测速号 `f280e38` 各供其用。
-2. 对 del3 的预算缺周期回退（windowResetAtMs/isPriorWindow）、inbox_time_update 的 legacyResolved 清理、无现行写者的 inbox_legacy_account_reminders 视图/触发器核对交接结果。缺项退原责任人。F05 的同版本 PendingRecovery、F07 原号查询和未进写者证据、F08b 的草稿水位与现场短断言是本段输入。
+2. 对 del3 的预算缺周期回退（windowResetAtMs/isPriorWindow）、inbox_time_update 的 legacyResolved 清理、无现行写者的 inbox_legacy_account_reminders 视图/触发器核对交接结果。同时核 del3 的 A9：在其合入 SHA，execution/round-activity.ts 的 indexRoundControls 及 roundControlOriginals 标记、runtime/final-collection.ts 对它的导入和启动调用均已删除；byCommand 扫描另由 G06 接手。缺项退原责任人。F05 的同版本 PendingRecovery、F07 原号查询和未进写者证据、F08b 的草稿水位与现场短断言是本段输入。
 3. 独立空库装当前定义；数据、计时、签名用独立实例。已有问题若在最终基线消失，重跑原失效条件并记录前置提交；该单接尚缺的行为。交付者不自行合并集成分支。[Stage-3F 蓝图](Stage-3F.md) · [现场账本](Stage-3F-缺陷账本.md)
 
 ## 4. Target State
@@ -63,14 +63,14 @@
 
 ## 7. Slices
 
-| Slice | 能力场景 | Task | 收口交付 |
+| Slice | 可独立验收的能力 | 本片 Task（波次） | 本片最后候选的 C/D 证据 |
 |---|---|---|---|
-| 1 | 在真实公司及无节点世界任命、交办和改设置 | G03、G04、G05、G07、G12 | 退出 1–5、7、11；还要在 G15 候选取回已删信关联的原件。 |
-| 2 | 写原文、按岗开轮、办完即删 | G01、G06、G08、G09、G15 | 退出 8、9 的来源、权限、消费及故障窗口。 |
-| 3 | 老板与两端在删信前后持续读到同一事实 | G02、G10、G11、G14 | 退出 9、12、13 的聊天/活动/投递；用 G15 真删事务量末端延迟。 |
-| 4 | 按原轮复工、结账并交产品验收 | G13、G16 | 退出 6、10、13 与 F12 的真实现场。 |
+| 1 | 公司与最小世界从同一入口创建、重开，以显式范围开工 | G01、G02、G03、G04、G05（1–3） | 核唯一 RAW、对象来源、任命/预算/授权及新库。用 G05 的生产审阅源和新版范围参数过构建与 U14。 |
+| 2 | 业务提交即有原文，岗位按在途输入开轮，活动按页续读 | G06、G07、G08、G09、G10（4–5） | 验保存点失败与补记、共同鉴权、原轮部分消费和活动断点；用独立样库查已清信的原件。执行 G07 的同源原生审阅证明。 |
+| 3 | 聊天可续读，同级岗位能交办、恢复并按原号确认两端结果 | G11、G12、G13、G14（6–7） | 两个独立根经公开操作交货，核分页、原轮与账桶、已知完成位置的确认和乱序重报。可控样本供应终态，不依赖后片的自动删除。 |
+| 4 | 最后依赖解除即真删，两端办完仍可取回原文和成果 | G15、G16（8–9） | C/D 用小库验证自动删除前后崩溃、跨片读口与断点；G16 交最终候选。调度在阶段收尾另跑完整矩阵与 F 现场。 |
 
-波次决定作者何时能并行。Slice 按可验收的业务结果收口。前三片共享 G15 第一次完整删信候选，调度按片跑各自的场景，每片收尾在实交候选上执行完整性能矩阵，不用上一片的抽样读数顶替。开发中间各单照常过 A/B；只有全格可测且通过的候选能过段末合入。
+按 1 → 2 → 3 → 4 顺序收口，每片只消费本片和已完成片的产物。每片 C/D 使用当片最后的候选。片末测速调用 F11 的 `--mode slice`，只计原三批，D 合计 ≤8 分钟，每片总计 ≤25 分钟。首次真实删除及跨片复核在第 4 片。十万档与 96 封积压的独立段末入口见第 10 节。
 
 ## 8. Execution Graph
 
@@ -78,49 +78,117 @@
 
 | 波次 | Task | Slice | 前置 Task | 派给谁 | 交付 |
 |---|---|---|---|---|---|
-| 1 | G01 | 2 | 阶段入口 | Hydrogen | 分开入口中的读写职责 |
-| 1 | G02 | 3 | 阶段入口 | Hydrogen | 把改前探针接进长期测速入口 |
+| 1 | G01 | 1 | 阶段入口 | Hydrogen | 分开入口中的读写职责 |
+| 1 | G02 | 1 | 阶段入口 | Hydrogen | 把改前探针接进长期测速入口 |
 | 1 | G03 | 1 | 阶段入口 | Hydrogen | 定义公司清单与无层级测试材料 |
 | 2 | G04 | 1 | G01、G03 | Hydrogen | 从世界创建走到真实岗位名册 |
 | 3 | G05 | 1 | G04 | Hydrogen | 一次切换范围、生成契约和所有直接调用方 |
 | 4 | G06 | 2 | G01、G02、G05 | Hydrogen | 在世界写事务发布记忆和盲评来源 |
-| 4 | G07 | 1 | G05 | Hydrogen | 验证三套原生设置确认与签名 |
+| 4 | G07 | 2 | G05 | Hydrogen | 验证三套原生设置确认与签名 |
 | 5 | G08 | 2 | G06 | Hydrogen | 把等待、老板卡与资产改为按业务原件读取 |
 | 5 | G09 | 2 | G06 | Hydrogen | 按岗取在途输入，保留原轮消费证据 |
-| 5 | G10 | 3 | G06 | Hydrogen | 按事件和岗位读取活动页及增量 |
+| 5 | G10 | 2 | G06 | Hydrogen | 按事件和岗位读取活动页及增量 |
 | 6 | G11 | 3 | G06、G10 | Hydrogen | 把两条聊天读路径接到记忆分页与变更流 |
-| 6 | G12 | 1 | G05、G08、G09 | Hydrogen | 取消组织上级判定，按原事项交办与接班 |
-| 6 | G13 | 4 | G05、G09 | GPT（Astra max） | 核对原轮恢复、额度周期和逐桶结算 |
+| 6 | G12 | 3 | G05、G08、G09 | Hydrogen | 取消组织上级判定，按原事项交办与接班 |
+| 6 | G13 | 3 | G05、G09 | GPT（Astra max） | 核对原轮恢复、额度周期和逐桶结算 |
 | 7 | G14 | 3 | G08、G09、G11、G13 | GPT（Astra max） | 两端按原号确认整信终态和附件 |
-| 8 | G15 | 2 | G02、G06、G08、G09、G10、G11、G12、G14 | Hydrogen | 按真实依赖完成整封信的物理删除 |
+| 8 | G15 | 4 | G02、G06、G08、G09、G10、G11、G12、G14 | Hydrogen | 按真实依赖完成整封信的物理删除 |
 | 9 | G16 | 4 | G02、G07、G12、G13、G15 | Hydrogen | 交割接表、测速证据和逐项现场结果 |
 
 最长依赖链 9 项，例如 G01 → G04 → G05 → G06 → G10 → G11 → G14 → G15 → G16。估时按最多三张独立施工单并行、同机门槛排队、每波含一轮审查计，修复阶段交接后约 6–9 个工作日；等待产品锁版、本人或真机窗口的日历时间另计。
 
 ### 公共文件的唯一写入者
 
-| 公共文件 / 生产入口 | 唯一写窗（按波次自左至右） |
-|---|---|
-| apps/engine/src/main.ts、server.ts、mcp/server.ts、execution/prepare-round.ts | 仅 G01。业务走已组装的所属模块。 |
-| packages/contracts/schema/*、generated/*、src 契约出口、scripts/gen-contracts.mjs | G04 组织 → G05 范围及清单中全部 legacy 生成调用 → G06 原文与私答 → G10 活动 → G11 聊天 → G14 对端与投递查询 → G15 消费位置。每窗独立重生成 TS/Rust，随本次正式操作同改所有直接调用；同波其他单只读。 |
-| packages/sqlite-store/migrations/world.sql、src/world-db.ts（版本常量） | G04 组织约束 → G05 范围键 → G06 记忆、索引、保存点失败表、撤旧定义 → G10 岗位事件 → G11 聊天热查询经计划证实缺的索引 → G14 设备 → G15 删除与在途索引终核。首次修改当前建库定义时即由 G04 同升库版本，G05 核同一版本；整个割接交一份空库定义，使用全新施工/验收库。 |
-| packages/sqlite-store/src/writer.ts、command-runtime/src/{ports,execute}.ts | G04 组织查询 → G05 范围行键 → G06 保存点、提交内位置、去正文回执、计时 → G15 删行与待核键。G02 给 G06 提供四时刻口径，不碰写线程。 |
-| sqlite-store/src/{read-worker,group-read}.ts 与 engine/runtime/{world-views,readers,mail-routes,final-reader}.ts | G01 先分离读线程及路由职责。G04 仅名册装配，G05 仅范围传递，G06 还须同窗改尽被撤存储的直接读者（见 G06 写面），后续任务从新的事实取数。第 5 波 G08 写原单/老板卡的 work-source 和 final-reader，G10 写 activity-page，G09 只写在途执行模块；三个作者均不改公共路由文件。第 6 波公共读路由归 G11；G14 独占投递查询。只有基线中尚未分开的真实交汇文件才由 G01 分开。 |
-| execution/{round-activity,ingest,intervene,round-admission,provider-requests,account-recovery,dispatch,handoff-worker,handoff-material}.ts | G05 改范围调用 → G06 来源/私答引用 → G08 写 handoff-material，G09 写其余列出的原轮执行文件 → G12 写接班材料与 handoff-worker，G13 写许可、开轮和资金证据 → G14 写 intervene 的投递查询。 |
-| command-runtime 的 assignment、group、inbox、collaboration-ports；execution 的 peer-artifacts、peer-delivery、peer-mail-read | G05 范围 → G06 同笔来源及私答 → G08 工作原件/开卡/等待 → G12 原单和归还路由 → G14 设备确认。runtime/round-updates 与 final-collection 先归 G06，再由 G11 接草稿与持久变更。 |
-| 原生审阅源码、CLI/MCP、预设、中央测速与现场条目 | G03 只写模板模块及测试，G04 切生产清单；G05 同改签名输入/验证与生成材料，G07 接同源原生审阅实跑。CLI/MCP 按 G04/G05/G10/G11/G14/G15 的接口写窗更新；G12 只写提示材料与工作路由。scripts/test-3f-performance.mjs、scripts/test-field-regressions.mjs 的测速组装归 G02。五读场景的岗位地址与协议调用依次移交 G04、G11。原现场用例及同编号 JSON 随更改其行为的单在同一写窗等语义更新，G16 最终逐条核验。 |
+按下表从左至右移交同一个文件；只有一个单号的文件由该单独占。表与第 9 节使用仓库相对路径，花括号逐文件展开。`generated/**` 只授权从当次 schema 重生成受影响的类型与校验器；任务专属 test 目录只放该单的证明。G05 的范围/类型消费者按基线列出，只改直接使用本次变更形状的位置。两组既有测试输入按开工 SHA 展开。在仓库根运行下列 git grep：列内命中的文件仅允许适配本次割接的实参、样本和类型引用，原公开行为及失败条件随原现场复验。最终基线如使路径改名、增减或改归 del3，调度在派工前同时更新本表和对应任务，独占窗随实际路径交接。
 
-所有路径相对仓库根。下文简写的 execution、runtime 指 apps/engine/src 的同名目录；domains、command-runtime、sqlite-store、search-views 均在 packages 下。G01 搬出的代码以下按原职责认领；若最终基线已拆好就直接用现模块。共用文件须由表中责任人在该窗连同**当次操作的实际调用方**交付可构建的切换。只有本次契约明定改变的字段和样例随之更新。后续单在该版本上开发，不靠别的工作树未合代码、双协议、占位返回或开关过门槛。
+| 文件（相同写窗合列） | 唯一写入者，按波次移交 |
+|---|---|
+| `apps/engine/src/execution/prepare-round.ts`、`apps/engine/src/{main.ts,server.ts}`、`apps/engine/src/mcp/server.ts`、`apps/engine/src/runtime/operation-groups.ts`、`apps/engine/test/slice-3g-01/**`、`apps/engine/test/stage-3/task-3g-01/**`、`packages/sqlite-store/package.json` | G01 |
+| `apps/engine/src/runtime/mail-routes.ts` | G01 → G04 → G05 → G11 |
+| `packages/sqlite-store/src/source-visibility.ts` | G01 → G05 → G06 |
+| `apps/engine/src/runtime/final-reader.ts` | G01 → G05 → G06 → G08 |
+| `packages/sqlite-store/src/read-worker.ts` | G01 → G05 → G06 → G08 → G11 → G14 |
+| `apps/engine/src/runtime/world-views.ts`、`packages/sqlite-store/src/group-read.ts` | G01 → G05 → G06 → G11 → G14 |
+| `packages/sqlite-store/src/work-source.ts` | G01 → G05 → G08 |
+| `apps/engine/src/runtime/activity-page.ts` | G01 → G05 → G10 |
+| `apps/engine/src/runtime/readers.ts`、`packages/sqlite-store/src/conversation-page.ts` | G01 → G05 → G11 |
+| `packages/sqlite-store/src/delivery-status.ts` | G01 → G05 → G14 |
+| `apps/supervisor/test/slice-3g-02/**`、`apps/supervisor/test/stage-3/task-3g-02/**` | G02 |
+| `scripts/performance/3g/{bench-worker.mjs,diag-scaling.mjs,explain.mjs,lib.mjs,run-bench.mjs,seed-core.mjs,seed-dbs.mjs,verify-equivalence.mjs}` | G02 → G15 |
+| `packages/domains/organization/test/slice-3g-03/**`、`packages/domains/organization/test/stage-3/task-3g-03/**` | G03 |
+| `packages/domains/organization/src/world-preset.ts` | G03 → G04 → G05 |
+| `apps/engine/src/runtime/writer-config.ts`、`apps/engine/test/slice-3g-04/**`、`apps/engine/test/stage-3/task-3g-04/**`、`apps/tree-proxy/src/delivery_timing.rs`、`packages/command-runtime/src/skill-commands.ts`、`packages/domains/organization/src/settings.ts`、`presets/default/roles/{ceo.json,worker.json}`、`presets/default/world.json` | G04 |
+| `apps/engine/src/runtime/world-runtime.ts`、`packages/command-runtime/src/organization-ports.ts`、`packages/contracts/schema/organization.json`、`packages/domains/organization/src/preset.ts` | G04 → G05 |
+| `packages/sqlite-store/src/world-db.ts` | G04 → G05 → G06 |
+| `packages/contracts/generated/**` | G04 → G05 → G06 → G10 → G11 → G14 |
+| `packages/sqlite-store/migrations/world.sql` | G04 → G05 → G06 → G10 → G11 → G14 → G15 |
+| `packages/sqlite-store/src/writer.ts` | G04 → G05 → G06 → G15 |
+| `apps/supervisor/test/stage-2/task-wire/mailbox-proof.ts`、`apps/supervisor/test/stage-3/slice-i14/performance.ts` | G04 → G05 → G11 |
+| `apps/engine/src/mcp/tool-schema.ts` | G04 → G05 → G11 → G14 |
+| `apps/engine/src/execution/role-input.ts`、`packages/command-runtime/src/organization-commands.ts`、`packages/domains/organization/src/{relations.ts,workers.ts}` | G04 → G05 → G12 |
+| `presets/default/roles/{leader.json,pm.json,raw.json}` | G04 → G12 |
+| `apps/engine/test/stage-2/task-2/organization.test.ts`、`apps/engine/test/stage-3/task-i19/organization-notice.test.ts`、`apps/engine/test/stage-3/task-iorg/organization.test.ts`、`fixtures/field-regressions/{U04a.json,U18.json,U22.json}` | G04 → G16 |
+| `apps/cli/src/{main.ts,owner.ts}`、`apps/driver-host/src/{checkpoint.ts,session.ts,sessions.ts}`、`apps/engine/src/execution/{account-config.ts,approval-request.ts,boundary-credentials.ts,broker.ts,failure-notice.ts,open-round.ts,peer-approval.ts,peer-grants.ts,placement.ts,reconnect-actions.ts,round-messages.ts,schedule.ts}`、`apps/engine/src/mcp/peer-rpc.ts`、`apps/supervisor/src/{host-tools.ts,peer-decisions.ts,peer-host.ts}`、`packages/artifact-store/src/{delivery.ts,raw-segments.ts}`、`packages/command-runtime/src/{owner-authorize.ts,pricing-ports.ts,session-caller.ts}`、`packages/contracts/schema/{accounting.json,approval.json,driver.json,harness.json,owner.json,round.json,tree.json,update.json,work.json}`、`packages/contracts/src/{base.ts,device-operations.ts,devices.ts,harness.ts,owner.ts,remote-execution.ts}`、`packages/contracts/test/slice-3g-05/**`、`packages/contracts/test/stage-3/task-3g-05/**`、`packages/domains/approvals/src/decision.ts`、`packages/domains/occupancy/src/{accounts.ts,attempt.ts}`、`packages/domains/owner-inbox/src/{approval-item.ts,budget-alert.ts,notifications.ts,questions.ts,system-messages.ts}`、`packages/domains/privacy/src/{grant.ts,injection.ts,source-credentials.ts}`、`packages/search-views/src/inbox-page.ts`、`packages/system-integrations/native/macos/key-agent/Sources/RawDeskKeyAgent/EmbeddedSettingsReview.swift`、`packages/system-integrations/src/git/{managed-tools.ts,merge.ts}`、`packages/system-integrations/src/native-owner/{challenge.ts,review.ts,settings-review.ts}`、`packages/system-integrations/test/stage-3/task-5/owner.test.ts`、`scripts/gen-contracts.mjs` | G05 |
+| `apps/engine/src/execution/approval-commands.ts`、`apps/engine/src/memory/{consume-final.ts,mail-evidence.ts}`、`packages/contracts/schema/original.json`、`packages/domains/memory/src/originals.ts` | G05 → G06 |
+| `packages/command-runtime/src/{collaboration-ports.ts,inbox-commands.ts}` | G05 → G06 → G08 |
+| `apps/engine/src/execution/handoff-material.ts`、`packages/command-runtime/src/assignment-commands.ts`、`packages/search-views/src/original-links.ts` | G05 → G06 → G08 → G12 |
+| `apps/engine/src/execution/round-activity.ts` | G05 → G06 → G09 |
+| `apps/engine/src/execution/ingest.ts` | G05 → G06 → G09 → G12 → G15 |
+| `apps/engine/src/execution/wake.ts` | G05 → G06 → G09 → G15 |
+| `packages/sqlite-store/src/role-activity-read.ts` | G05 → G06 → G10 → G15 |
+| `packages/contracts/schema/collaboration.json` | G05 → G06 → G11 |
+| `apps/engine/src/execution/message-source.ts`、`packages/command-runtime/src/{group-commands.ts,work-ports.ts}` | G05 → G06 → G12 |
+| `apps/engine/src/runtime/final-collection.ts` | G05 → G06 → G15 |
+| `packages/command-runtime/src/{managed-action.ts,wait-commands.ts}`、`packages/domains/owner-inbox/src/item.ts` | G05 → G08 |
+| `apps/engine/src/execution/{peer-artifacts.ts,peer-delivery.ts,peer-mail-read.ts}` | G05 → G08 → G14 |
+| `apps/engine/src/execution/{round-boundary.ts,round-preparation.ts,triggers.ts}`、`packages/domains/conversations/src/members.ts`、`packages/domains/wakeups/src/mail.ts` | G05 → G09 |
+| `apps/engine/src/execution/handoff-worker.ts` | G05 → G09 → G12 |
+| `apps/engine/src/execution/intervene.ts` | G05 → G09 → G12 → G14 → G15 |
+| `apps/engine/src/execution/{account-recovery.ts,dispatch.ts,peer-round-actions.ts,round-admission.ts}` | G05 → G09 → G13 |
+| `apps/engine/src/execution/provider-requests.ts` | G05 → G09 → G13 → G15 |
+| `packages/domains/conversations/src/{delivery.ts,mailbox.ts}` | G05 → G09 → G15 |
+| `packages/contracts/schema/base.json` | G05 → G10 → G11 |
+| `fixtures/field-regressions/U14.json`、`scripts/test-3f-performance.mjs` | G05 → G11 → G16 |
+| `apps/engine/src/execution/{agent-commands.ts,role-agent.ts,round-config.ts,subagent-reports.ts}`、`packages/command-runtime/src/{harness-ports.ts,occupancy-commands.ts}`、`packages/domains/assignments/src/{todos.ts,work.ts}`、`packages/domains/occupancy/src/close-worker.ts` | G05 → G12 |
+| `packages/command-runtime/src/{account-commands.ts,admit-round.ts,pricing-commands.ts,round-ports.ts}`、`packages/domains/budget/src/{limits.ts,prices.ts,reserve.ts}` | G05 → G13 |
+| `apps/engine/src/execution/{peer-receive.ts,remote-evidence.ts}`、`apps/supervisor/src/peer-delivery.ts`、`packages/contracts/schema/{devices.json,intervention.json}`、`packages/domains/devices/src/ports.ts` | G05 → G14 |
+| `apps/engine/src/execution/peer-mail.ts`、`packages/command-runtime/src/{peer-inbox.ts,peer-outbox.ts}` | G05 → G14 → G15 |
+| `fixtures/field-regressions/U13.json`、`packages/command-runtime/test/stage-3/task-i13/settings.test.ts` | G05 → G16 |
+| `packages/domains/memory/src/relations.ts`、`packages/sqlite-store/src/backup/verify.ts`、`packages/sqlite-store/test/slice-3g-06/**`、`packages/sqlite-store/test/stage-3/task-3g-06/**` | G06 |
+| `apps/engine/src/runtime/round-updates.ts`、`packages/search-views/src/conversation-groups.ts` | G06 → G11 |
+| `packages/command-runtime/src/{execute.ts,ports.ts}` | G06 → G15 |
+| `packages/system-integrations/test/slice-3g-07/**`、`packages/system-integrations/test/stage-3/task-3g-07/**`、`scripts/build-owner-proof.mjs` | G07 |
+| `apps/engine/test/slice-3g-08/**`、`apps/engine/test/stage-3/task-3g-08/**` | G08 |
+| `apps/engine/src/execution/wait-boundary.ts`、`apps/engine/test/slice-3g-09/**`、`apps/engine/test/stage-3/task-3g-09/**`、`packages/domains/wakeups/src/{occurrences.ts,sources.ts}` | G09 |
+| `packages/sqlite-store/test/slice-3g-10/**`、`packages/sqlite-store/test/stage-3/task-3g-10/**` | G10 |
+| `apps/engine/test/stage-3/task-i16/subscription.test.ts`、`fixtures/field-regressions/U15.json` | G10 → G11 → G16 |
+| `packages/search-views/src/role-activity.ts` | G10 → G15 |
+| `apps/engine/test/stage-3/task-i10/system-messages.test.ts`、`fixtures/field-regressions/U10.json` | G10 → G16 |
+| `apps/engine/src/execution/world-commands.ts`、`apps/engine/test/slice-3g-11/**`、`apps/engine/test/stage-3/task-3g-11/**` | G11 |
+| `apps/cli/src/mail.ts` | G11 → G14 |
+| `fixtures/field-regressions/U03.json` | G11 → G16 |
+| `apps/engine/src/execution/work-commands.ts`、`apps/engine/test/slice-3g-12/**`、`apps/engine/test/stage-3/task-3g-12/**`、`packages/domains/occupancy/src/{handoff-input.ts,handoff.ts,subagents.ts}`、`packages/domains/workspaces/src/{files.ts,trees.ts}` | G12 |
+| `apps/engine/test/stage-3/task-3f-04/appointments.test.ts`、`apps/engine/test/stage-3/task-3f-07/field.test.ts`、`apps/engine/test/stage-3/task-i18/relay.test.ts`、`apps/engine/test/stage-3/task-ichain/appointments.test.ts`、`fixtures/field-regressions/{U19a.json,U19b.json,U20.json,U21.json}` | G12 → G16 |
+| `apps/engine/src/execution/pending-recovery.ts`、`apps/supervisor/test/slice-3g-13/**`、`apps/supervisor/test/stage-3/task-3g-13/**`、`packages/domains/budget/src/settle.ts` | G13 |
+| `apps/engine/src/runtime/device-routes.ts`、`apps/supervisor/src/peer-mail.ts`、`apps/supervisor/test/slice-3g-14/**`、`apps/supervisor/test/stage-3/task-3g-14/**`、`packages/domains/devices/src/routes.ts` | G14 |
+| `packages/sqlite-store/test/slice-3g-15/**`、`packages/sqlite-store/test/stage-3/task-3g-15/**` | G15 |
+| `apps/driver-host/test/stage-3/task-3f-08/field.test.ts`、`apps/engine/test/stage-3/task-3f-08/field.test.ts`、`apps/engine/test/stage-3/task-i16/round-updates.test.ts`、`apps/engine/test/stage-3/task-i17/agents.test.ts`、`apps/engine/test/stage-3/task-i7/agents.test.ts`、`apps/engine/test/stage-3/task-i9/{avatars.test.ts,groups.test.ts}`、`apps/supervisor/test/slice-3g-16/**`、`apps/supervisor/test/stage-3/task-3f-08/field.test.ts`、`apps/supervisor/test/stage-3/task-3f-10/field.test.ts`、`apps/supervisor/test/stage-3/task-3g-16/**`、`docs/blueprint/stages/Stage-3G.md`、`fixtures/field-regressions/{U01.json,U02.json,U04b.json,U05.json,U06a.json,U06b.json,U06c.json,U07a.json,U07b.json,U07c.json,U07d.json,U07f.json,U07g.json,U08.json,U09.json,U11.json,U12.json,U16.json,U17.json}`、`packages/sqlite-store/test/stage-2/task-i45/inbox-time.test.ts`、`packages/system-integrations/test/stage-3/task-3f-09/field.test.ts` | G16 |
+| 旧岗位夹具（第 2 波专项） | G04 |
+| 旧范围夹具（第 3 波专项） | G05 |
+
+旧岗位夹具以 `git grep -Ilw -e ceo <SHA> -- ':(glob)**/test/**'` 定位。旧范围夹具以 `git grep -IlE 'businessId|business|ScopeGrant|BudgetLimitEdit|wire|legacy' <SHA> -- ':(glob)**/test/**'` 定位。调度只交当前接口受影响的调用，保留用于验证拒绝旧输入的样本及其预期。G04 与 G05 各独占其整波；这两组写窗与下游各单的既有现场用例按波次交接。
+
+G01 交付共用读口与包导出。G06 负责非聊天鉴权和私答读取，G08/G10/G11/G14 从已经接通的公共实现读。G05 同步生成 Swift 审阅源和更新 U14 范围，G07 在下一波用同源程序实跑。五读夹具交接为 G04 → G05 → G11。第 6 波，G11 独占公共聊天读口和 schema，G12 独占派单、纠偏与提示，G13 独占资金和许可。G02 → G15 是八个矩阵模块的两个写窗；G16 只消费结果。
 
 ## 9. Tasks
 
-每单写面还包括本节末定位表分给它的生产入口、同功能短断言和切片。默认参数不传和每个列出的相邻交界各跑一例。凡写“删信后”而 G15 尚未落地，用真实业务写者造出处和授权齐备、传输行已移除的独立库，让**实际读入口**回答；物理删除是否正确只由 G15 的真实写者及第 10 节证明。未决信按原号留在途。任务的本地完成标志是下列 A 层结果及 D 用例进仓，真厂商和原生本人确认留给 F。
+各单只在所列文件和专属证明目录内施工；生产入口按本节末的基线行号反查。公共入口已搬出分支时，后续作者只改其本窗实际消费的分支。默认参数不传和每个列出的相邻交界各跑一例。凡写“删信后”而 G15 尚未落地，用真实业务写者造出处和授权齐备、传输行已移除的独立库，让**实际读入口**回答；物理删除是否正确只由 G15 的真实写者及第 10 节证明。未决信按原号留在途。任务的本地完成标志是下列 A 层结果及 D 用例进仓，真厂商和原生本人确认留给 F。
 
 ### Task-G01 — 分开入口中的读写职责
 
 - **目标**　给后面的并行作者交付可分别替换的生产调用点。保持这次提交前后的运行行为一致。
-- **写面**　引擎 main.ts、server.ts、mcp/server.ts、execution/prepare-round.ts、runtime/{operation-groups,world-views,readers,mail-routes,final-reader}.ts；sqlite-store/src/{group-read,read-worker}.ts。只从这些文件搬出已存在的业务分支，并在原目录接回。
-- **动作**　沿正式入口分别找到会话页、活动页、投递查询、工作原件与信源鉴权。将 read-worker/group-read 内的对应实现按职责移到同目录的 conversation-page、activity-page、delivery-status、work-source、source-visibility 模块。runtime 内将上述四种路由及订阅通知交给各自模块。prepare-round 继续调用原 round-preparation/round-admission，main 和两个 server 只组装。交付原路径→新模块及实际导出名，后文以职责名定位。已有独立模块直接沿用。
+- **写面**　`apps/engine/src/execution/prepare-round.ts`、`apps/engine/src/{main.ts,server.ts}`、`apps/engine/src/mcp/server.ts`、`apps/engine/src/runtime/{activity-page.ts,final-reader.ts,mail-routes.ts,operation-groups.ts,readers.ts,world-views.ts}`、`apps/engine/test/slice-3g-01/**`、`apps/engine/test/stage-3/task-3g-01/**`、`packages/sqlite-store/package.json`、`packages/sqlite-store/src/{conversation-page.ts,delivery-status.ts,group-read.ts,read-worker.ts,source-visibility.ts,work-source.ts}`。sqlite-store/package.json 只增实际被跨包导入的子路径。
+- **动作**　按实际调用处分开读口。sqlite-store 的 read-worker.ts 将 mailboxKeys/prepareMailboxReader、deliveryStatusRows、artifact 分支分别移入同目录 conversation-page.ts、delivery-status.ts、work-source.ts，通用 snapshotReader 留原文件。group-read.ts 的 blindReplies/readBlindReply、directMailSource 和盲评来源鉴权移入 source-visibility.ts，原导出接回。岗位活动的 SQL 仍在 role-activity-read.ts；引擎 runtime/world-views.ts 的 readWorldActivity 和 runtime/readers.ts 的活动订阅分支接入新 runtime/activity-page.ts。按实际跨包导入在 sqlite-store/package.json 只加所需子路径导出。开轮与进程入口只组装。
 - **本地证明与完成标志**　同一小世界经公开读口、读线程各读一次会话、活动、投递和原单，比较原权限、响应、首写与水位；留原开轮及草稿断言。删信后这四条入口分别由 G08/G10/G11/G14 的无信行用例走通，G01 无须实现目标行为。
 - **依赖**　阶段入口
 - **派给谁**　Hydrogen。
@@ -128,16 +196,16 @@
 ### Task-G02 — 把改前探针接进长期测速入口
 
 - **目标**　每段用相同配方、操作边界和判据测同一个候选，能复查哪条查询或哪段写事务变慢。
-- **写面**　新 scripts/performance/3g/*.mjs、scripts/test-3f-performance.mjs、scripts/test-field-regressions.mjs 的 slice 模式，测速用例与候选采样接口。写者计时落点由 G06 接入。
-- **动作**　接收改前八个模块 lib、seed-core、seed-dbs、verify-equivalence、bench-worker、run-bench、explain、diag-scaling。把造数、与真写者逐表对账、分进程计时、EXPLAIN QUERY PLAN、调用/访问行数和判定纳入现有 slice 命令。参数传入候选根、构建、Node、独立工作库和输出根，子进程沿用。原始数据库、旧脚本副本和日志留验收目录。对照值抄自契约两张实测表，保留未测/超时/单样本标记。正常发信到推送的取样中间不等收集；单封删除用隔离样本。完整配方及判定见第 10 节。
-- **本地证明与完成标志**　用小输入实跑参数传递、计时、查询计划和结果判定。对刻意漏一条原文、错分批次或超单次线的样本给失败结果；同机样本身份不符不得报通过。G06/G15 接完写者、删信后，以 5 岗 25 封真实逐轮库验造数逐表等价，再由调度逐格跑正式矩阵。B 的原 quick 入口、返回码和独占预算保持可用。
+- **写面**　`apps/supervisor/test/slice-3g-02/**`、`apps/supervisor/test/stage-3/task-3g-02/**`、`scripts/performance/3g/{bench-worker.mjs,diag-scaling.mjs,explain.mjs,lib.mjs,run-bench.mjs,seed-core.mjs,seed-dbs.mjs,verify-equivalence.mjs}`。八个模块在此窗参数化，独立于 F11 三种模式。真删后移交 G15。
+- **动作**　整理八个改前模块，参数化候选根、构建、Node、独立库和输出根；交付独立 run-bench.mjs 入口、造数与逐表对账、计划/调用/访问行数采集、分进程计时与契约判据。约定写者四时刻，由 G06 在真实事务采集。冻结改前各格未测/超时/单样本标记。quick、confirm、slice 继续调用原 F11。
+- **本地证明与完成标志**　在当前基线的小库实跑模块加载、造数、计时、查询计划、身份及输出校验，故意破坏同格对照应报错。交 8 个模块及四时刻格式。G15 接手同组脚本后用最终库对账、改新协议并采真删样本；大矩阵的首次完整成绩归段末候选。
 - **依赖**　阶段入口
 - **派给谁**　Hydrogen。
 
 ### Task-G03 — 定义公司清单与无层级测试材料
 
 - **目标**　让组织领域能从模板局部键得到稳定节点、岗位和具名链接。
-- **写面**　packages/domains/organization/src/ 下的新模板解析与实例化模块、该包的模板用例和测试材料；正式 presets/default 文件由 G04 切换。
+- **写面**　`packages/domains/organization/src/world-preset.ts`、`packages/domains/organization/test/slice-3g-03/**`、`packages/domains/organization/test/stage-3/task-3g-03/**`。world-preset.ts 为本单新增的模板解析/实例化模块。
 - **动作**　用契约 WorldPreset 描述 nodeKinds/nodes/roles/relations、budgetNodeKinds/credentialNodeKinds、credentialRoot 和 rawOverlay。内置 RAW 身份与默认文字属世界，覆盖提示有模板出处。用同一实例化函数生成公司数据及仅供测试的世界根、两同级岗、零节点样例。自由新建的非预设岗能由写者登记来源。
 - **本地证明与完成标志**　用两份真实结构的清单调用解析/实例化：校对对象稳定地址、来源号/版本、角色键和链接两端；无节点样例没有默认业务、上级边或凭据。G04 从正式创建和重开路径使用这份结果。用例直接在无传输行的空世界取模板出处。
 - **依赖**　阶段入口
@@ -146,7 +214,7 @@
 ### Task-G04 — 从世界创建走到真实岗位名册
 
 - **目标**　老板新建、重开世界时均见唯一 RAW 和已装模板，普通岗位仍可自由修改。
-- **写面**　presets/default/；organization/src/{preset,relations,workers,settings}.ts；command-runtime/src/{organization-commands,organization-ports,skill-commands}.ts；引擎 runtime/{world-runtime,writer-config,mail-routes}.ts 的安装与角色材料、execution/role-input.ts、mcp/tool-schema.ts；organization schema 与它的生成物、世界写者的组织查询/建库约束。消费旧固定岗位名的 CLI、SDK 示例与夹具同笔更新。
+- **写面**　`apps/engine/src/execution/role-input.ts`、`apps/engine/src/mcp/tool-schema.ts`、`apps/engine/src/runtime/{mail-routes.ts,world-runtime.ts,writer-config.ts}`、`apps/engine/test/slice-3g-04/**`、`apps/engine/test/stage-2/task-2/organization.test.ts`、`apps/engine/test/stage-3/task-3g-04/**`、`apps/engine/test/stage-3/task-i19/organization-notice.test.ts`、`apps/engine/test/stage-3/task-iorg/organization.test.ts`、`apps/supervisor/test/stage-2/task-wire/mailbox-proof.ts`、`apps/supervisor/test/stage-3/slice-i14/performance.ts`、`apps/tree-proxy/src/delivery_timing.rs`、`fixtures/field-regressions/{U04a.json,U18.json,U22.json}`、`packages/command-runtime/src/{organization-commands.ts,organization-ports.ts,skill-commands.ts}`、`packages/contracts/generated/**`、`packages/contracts/schema/organization.json`、`packages/domains/organization/src/{preset.ts,relations.ts,settings.ts,workers.ts,world-preset.ts}`、`packages/sqlite-store/migrations/world.sql`、`packages/sqlite-store/src/{world-db.ts,writer.ts}`、`presets/default/roles/{ceo.json,leader.json,pm.json,raw.json,worker.json}`、`presets/default/world.json`。ceo.json 的公司协作提示随切换落在 raw.json；RAW 内置身份与默认文字属世界。world.sql、world-db.ts 同升版本，writer.ts 只切组织查询。另含第 8 节旧岗位夹具。
 - **动作**　创建事务写世界、RAW、installedPresets 及同版本实例；重放只得原世界。世界、岗位、节点寻址使用登记的对象与根，删除固定 businessKey、按目录猜角色、world.roleIds 投影、legacyRoots 和由 worker.parent 合成组织边。保留真实厂商子项的父轮身份。公司角色材料引用同一清单，RAW 地址 owner/raw，默认提示可改，组织修订/归档均不能移除 RAW 或替换模板。组织和岗位设置变更与原版本的系统通知同笔提交。 同次将 world.sql 与 worldSchemaVersion 升到 18（如已占取下一未用号）。
 - **本地证明与完成标志**　公司与最小世界均经 world 创建、重开和名册查询，核 RAW 唯一、普通岗位/节点出处、公司提示和无私料授权。修改默认文字后重开仍在；创建命令重放、归档 RAW、借恢复修订删模板、访问 ceo 均查原清单与权限。世界根也能增删普通岗、发一次系统通知。删去已办组织通知的信封再重开，名册与系统通知仍指向同次修订。
 - **依赖**　G01、G03
@@ -155,26 +223,26 @@
 ### Task-G05 — 一次切换范围、生成契约和所有直接调用方
 
 - **目标**　持久事实从产生时就有一个合法世界或节点范围，读、开轮、签注和计账按同一个对象寻址。
-- **写面**　scripts/gen-contracts.mjs、packages/contracts/{schema,generated,src}；packages/sqlite-store/{migrations/world.sql,src/world-db.ts} 和 writer.ts 的范围键；domains 下 organization、occupancy、budget、privacy、approvals、assignments、workspaces、owner-inbox；command-runtime/src 的命令与端口、artifact-store、search-views/inbox-page；引擎 execution/{round-config,round-preparation,placement,role-agent,role-input,schedule,dispatch,peer-grants,peer-workspaces} 及 runtime 的范围调用，supervisor、driver-host、现行协议消费者、CLI/MCP 和本人确认链的同字段直接调用方。仅本波做全仓类型及调用面割接。
-- **动作**　按每个活跃 schema 字段及其生成类型反查 import 和内联 JSON/SQL 键，记录生产写者、读者、CLI/MCP 例和签名消费者。生成器去 x-legacy/legacyFields 和类型参数，TS、Rust 同源重生。持久范围只收显式联合形状。请求可省略选择时，从当次会话/有效任命/目标岗解析后落完整范围；历史、迟报、交货取原冻结值。World/Node 预算和账号单位分列；仅模板声明的节点类型/世界根允许设限或授权，按契约五格开轮、注入和选根。任命/审批/撤提醒键、设备授权与原单资产一路改到 SQL、签名目标及 CLI --node。核 G04 已同步升至 18 或下一未占号；同阶段后续建库改动用同一份最终定义及独立新库。旧非空库在业务写前报告实际/所需版本。
-- **本地证明与完成标志**　用正式生成命令、TS/Rust 构建及新库走无参查当前任命、显式错范围、世界来信给节点任命岗。分别测双承载、仅预算、仅凭据、两者皆无、世界根两种模板；断言适用桶、授权设备与版本及拒绝零写。跨节点改组织后历史原单、工作目录、费用仍在原范围。旧库打开前后取摘要；空路径实建，缺范围/混形/跨世界持久行及旧签名均拒。全仓枚举旧生成视图和运行中的业务推断，留仅指公司模板具体业务的合法命中。用已完成并清信的派单核冻结范围及账桶，缺信封不会退成世界账。
+- **写面**　`apps/cli/src/{main.ts,owner.ts}`、`apps/driver-host/src/{checkpoint.ts,session.ts,sessions.ts}`、`apps/engine/src/execution/{account-config.ts,account-recovery.ts,agent-commands.ts,approval-commands.ts,approval-request.ts,boundary-credentials.ts,broker.ts,dispatch.ts,failure-notice.ts,handoff-material.ts,handoff-worker.ts,ingest.ts,intervene.ts,message-source.ts,open-round.ts,peer-approval.ts,peer-artifacts.ts,peer-delivery.ts,peer-grants.ts,peer-mail-read.ts,peer-mail.ts,peer-receive.ts,peer-round-actions.ts,placement.ts,provider-requests.ts,reconnect-actions.ts,remote-evidence.ts,role-agent.ts,role-input.ts,round-activity.ts,round-admission.ts,round-boundary.ts,round-config.ts,round-messages.ts,round-preparation.ts,schedule.ts,subagent-reports.ts,triggers.ts,wake.ts}`、`apps/engine/src/mcp/{peer-rpc.ts,tool-schema.ts}`、`apps/engine/src/memory/{consume-final.ts,mail-evidence.ts}`、`apps/engine/src/runtime/{activity-page.ts,final-collection.ts,final-reader.ts,mail-routes.ts,readers.ts,world-runtime.ts,world-views.ts}`、`apps/supervisor/src/{host-tools.ts,peer-decisions.ts,peer-delivery.ts,peer-host.ts}`、`apps/supervisor/test/stage-2/task-wire/mailbox-proof.ts`、`apps/supervisor/test/stage-3/slice-i14/performance.ts`、`fixtures/field-regressions/{U13.json,U14.json}`、`packages/artifact-store/src/{delivery.ts,raw-segments.ts}`、`packages/command-runtime/src/{account-commands.ts,admit-round.ts,assignment-commands.ts,collaboration-ports.ts,group-commands.ts,harness-ports.ts,inbox-commands.ts,managed-action.ts,occupancy-commands.ts,organization-commands.ts,organization-ports.ts,owner-authorize.ts,peer-inbox.ts,peer-outbox.ts,pricing-commands.ts,pricing-ports.ts,round-ports.ts,session-caller.ts,wait-commands.ts,work-ports.ts}`、`packages/command-runtime/test/stage-3/task-i13/settings.test.ts`、`packages/contracts/generated/**`、`packages/contracts/schema/{accounting.json,approval.json,base.json,collaboration.json,devices.json,driver.json,harness.json,intervention.json,organization.json,original.json,owner.json,round.json,tree.json,update.json,work.json}`、`packages/contracts/src/{base.ts,device-operations.ts,devices.ts,harness.ts,owner.ts,remote-execution.ts}`、`packages/contracts/test/slice-3g-05/**`、`packages/contracts/test/stage-3/task-3g-05/**`、`packages/domains/approvals/src/decision.ts`、`packages/domains/assignments/src/{todos.ts,work.ts}`、`packages/domains/budget/src/{limits.ts,prices.ts,reserve.ts}`、`packages/domains/conversations/src/{delivery.ts,mailbox.ts,members.ts}`、`packages/domains/devices/src/ports.ts`、`packages/domains/memory/src/originals.ts`、`packages/domains/occupancy/src/{accounts.ts,attempt.ts,close-worker.ts}`、`packages/domains/organization/src/{preset.ts,relations.ts,workers.ts,world-preset.ts}`、`packages/domains/owner-inbox/src/{approval-item.ts,budget-alert.ts,item.ts,notifications.ts,questions.ts,system-messages.ts}`、`packages/domains/privacy/src/{grant.ts,injection.ts,source-credentials.ts}`、`packages/domains/wakeups/src/mail.ts`、`packages/search-views/src/{inbox-page.ts,original-links.ts}`、`packages/sqlite-store/migrations/world.sql`、`packages/sqlite-store/src/{conversation-page.ts,delivery-status.ts,group-read.ts,read-worker.ts,role-activity-read.ts,source-visibility.ts,work-source.ts,world-db.ts,writer.ts}`、`packages/system-integrations/native/macos/key-agent/Sources/RawDeskKeyAgent/EmbeddedSettingsReview.swift`、`packages/system-integrations/src/git/{managed-tools.ts,merge.ts}`、`packages/system-integrations/src/native-owner/{challenge.ts,review.ts,settings-review.ts}`、`packages/system-integrations/test/stage-3/task-5/owner.test.ts`、`scripts/{gen-contracts.mjs,test-3f-performance.mjs}`。原生审阅的两份 TS 源由本单改，上述 Swift 源用既有 packages/system-integrations/native/owner/embed-review.cjs --swift 重生。U14 的 performance.ts 和 mailbox-proof.ts 同笔适配范围。另含第 8 节旧范围夹具，只作等语义切换。
+- **动作**　按每个活跃 schema 字段及其生成类型反查 import 和内联 JSON/SQL 键，记录生产写者、读者、CLI/MCP 例和签名消费者。生成器去 x-legacy/legacyFields 和类型参数，TS、Rust 同源重生。持久范围只收显式联合形状。请求可省略选择时，从当次会话/有效任命/目标岗解析后落完整范围；历史、迟报、交货取原冻结值。World/Node 预算和账号单位分列；仅模板声明的节点类型/世界根允许设限或授权，按契约五格开轮、注入和选根。任命/审批/撤提醒键、设备授权与原单资产一路改到 SQL、签名目标及 CLI --node。核 G04 已同步升至 18 或下一未占号；同阶段后续建库改动用同一份最终定义及独立新库。旧非空库在业务写前报告实际/所需版本。 在 work.json 的 Worker 定义一次删去 parent 属性及必填项，改记创建请求、发起岗位和显式范围。workers.ts、relations.ts、assignment-commands.ts 与本机/远端 round-config.ts 同笔切换；厂商子项的真实父轮号继续保留。同步改 review.ts、settings-review.ts 的范围、签名目标与规范字节，从已编译的同源审阅模块运行 embed-review.cjs --swift 重生 EmbeddedSettingsReview.swift，再构建原生夹具。performance.ts 及 mailbox-proof.ts 的业务范围实参改为 node，G04 已更新的 RAW 地址继续生效。
+- **本地证明与完成标志**　用正式生成命令、TS/Rust 构建及新库走无参查当前任命、显式错范围、世界来信给节点任命岗。分别测双承载、仅预算、仅凭据、两者皆无、世界根两种模板；断言适用桶、授权设备与版本及拒绝零写。跨节点改组织后历史原单、工作目录、费用仍在原范围。旧库打开前后取摘要；空路径实建，缺范围/混形/跨世界持久行及旧签名均拒。全仓枚举旧生成视图和运行中的业务推断，留仅指公司模板具体业务的合法命中。用已完成并清信的派单核冻结范围及账桶，缺信封不会退成世界账。 同一候选跑增量 pnpm build、owner.test.ts（reviewOperation）、U14 quick 和 mailbox-proof 的原派单链。核生成的 TS/Rust Worker 已无组织 parent、创建来源可追、当前范围能签注，保留旧形状拒绝的断言。
 - **依赖**　G04
 - **派给谁**　Hydrogen。
 
 ### Task-G06 — 在世界写事务发布记忆和盲评来源
 
 - **目标**　发信返回即可读到原文；只有记忆子块失败才由原号补记，私答在失败窗口仍按原权限读取。
-- **写面**　sqlite-store/migrations/world.sql、src/{writer,world-db}.ts、G01 的 source-visibility；command-runtime/src/{execute,ports,collaboration-ports,group-commands,inbox-commands}.ts 及发信、派单/交货、审批与轮终来源提交点；domains/memory/src/{originals,relations}.ts；引擎 memory/{mail-evidence,consume-final}.ts、runtime/{final-reader,final-collection,round-updates}.ts、execution/{ingest,message-source,round-activity,handoff-material}.ts 的来源/鉴权；search-views/src/original-links.ts、sqlite-store/src/backup/verify.ts；original/collaboration schema 和生成物。另含 execution/wake.ts、search-views/src/conversation-groups.ts、sqlite-store/src/role-activity-read.ts、command-runtime/src/work-ports.ts 的旧来源/水位直读。第 9 节末列后续按业务改读的写窗。
-- **动作**　在原世界写者分配稳定序号，四类创建的排序按契约。用 SAVEPOINT 一起发布原文、消息映射、显式关系、受众与查询索引；同笔失败只回滚子块，保存原来源和创建位置。主事务失败全撤。私答直接发布私密原文，失败载荷入独立表，通用快照取不到；先验汇总人，缺原文时在触发器前返回 WRITE_CONFLICT、retry=reconcileFirst、零投递。去盲评专表、预约行，按实际投递重写 reveal 约束。来源持有者区分世界/岗位；回复、审批、更正、派单、交货取规范原文键。统一按受众和显式揭示批量核查工具输入、对应输出、图边、交接与草稿。收集器只补失败来源，按原号先端点后关系。去 collection/final 单行、world.sql 的 WHEN 'memory.collection' THEN id = 'final'，去 mailIndex 两处启动扫描、mailCommand、mailContext 的定义与常规写入；同窗把 wake 的原范围、审批来源/回复、旧群列表的末次发言与私答、活动 originalsThrough 和原文图换到新事实；移除 mailSkipped，通用读线程不可直出私答。保留 F08b 已提交的草稿顺序，到 G11 才切公开分页协议。图及活动 originalsThrough 从同快照可见最早缺口减一派生，无缺口取 W。回执先对完整规范请求算摘要，再剥正文、按引用及当前权限重构。控制事件的 finalEvidence 和相应原文只留控制事实、messageId/recordId。在写者将 G02 的四个单调时刻关联实际事务。
-- **本地证明与完成标志**　停收集循环，发信/轮终返回后另一个连接已见逐字原文、引用、位置。分别在原文/关系处注错：工作事实成功、聊天无早泄、图/活动水位只滞后受影响读者。重启补记，原号只发布一次；改正文复用命令号冲突。私答失败时用通用快照、无权直读、工具及提前揭示实查；补记后一次合法揭示。用无信行样库验证世界级直读、备份还原、审批原文与控制引用。
+- **写面**　`apps/engine/src/execution/{approval-commands.ts,handoff-material.ts,ingest.ts,message-source.ts,round-activity.ts,wake.ts}`、`apps/engine/src/memory/{consume-final.ts,mail-evidence.ts}`、`apps/engine/src/runtime/{final-collection.ts,final-reader.ts,round-updates.ts,world-views.ts}`、`packages/command-runtime/src/{assignment-commands.ts,collaboration-ports.ts,execute.ts,group-commands.ts,inbox-commands.ts,ports.ts,work-ports.ts}`、`packages/contracts/generated/**`、`packages/contracts/schema/{collaboration.json,original.json}`、`packages/domains/memory/src/{originals.ts,relations.ts}`、`packages/search-views/src/{conversation-groups.ts,original-links.ts}`、`packages/sqlite-store/migrations/world.sql`、`packages/sqlite-store/src/backup/verify.ts`、`packages/sqlite-store/src/{group-read.ts,read-worker.ts,role-activity-read.ts,source-visibility.ts,world-db.ts,writer.ts}`、`packages/sqlite-store/test/slice-3g-06/**`、`packages/sqlite-store/test/stage-3/task-3g-06/**`。含 group-read 与迁出后的 source-visibility，以及 read-worker 的通用快照。mailIsVisible、canReadAction、workIsVisible 在本窗接通。A9 的撤除由 del3 交接。
+- **动作**　在原世界写者分配稳定序号，四类创建的排序按契约。用 SAVEPOINT 一起发布原文、消息映射、显式关系、受众与查询索引；同笔失败只回滚子块，保存原来源和创建位置。主事务失败全撤。私答直接发布私密原文，失败载荷入独立表，通用快照取不到；先验汇总人，缺原文时在触发器前返回 WRITE_CONFLICT、retry=reconcileFirst、零投递。去盲评专表、预约行，按实际投递重写 reveal 约束。来源持有者区分世界/岗位；回复、审批、更正、派单、交货取规范原文键。统一按受众和显式揭示批量核查工具输入、对应输出、图边、交接与草稿。收集器只补失败来源，按原号先端点后关系。去 collection/final 单行、world.sql 的 WHEN 'memory.collection' THEN id = 'final'，接 del3 已删 A9 indexRoundControls 的结果，只撤剩余 execution.mailIndex/byCommand 启动扫描、mailCommand、mailContext 的定义与常规写入；同窗把 wake 的原范围、审批来源/回复、旧群列表的末次发言与私答、活动 originalsThrough 和原文图换到新事实；移除 mailSkipped，通用读线程不可直出私答。保留 F08b 已提交的草稿顺序，到 G11 才切公开分页协议。图及活动 originalsThrough 从同快照可见最早缺口减一派生，无缺口取 W。回执先对完整规范请求算摘要，再剥正文、按引用及当前权限重构。控制事件的 finalEvidence 和相应原文只留控制事实、messageId/recordId。在写者将 G02 的四个单调时刻关联实际事务。 将统一非聊天消息鉴权放入 sqlite-store/src/source-visibility.ts。由 openRoleActivityRead 的 mailIsVisible、canReadAction、workIsVisible 在同一读快照调用，覆盖 role-activity-read.ts 基线行 95、100、116 和 world-views.ts 行 44。记忆消息映射或在途信封/待补记身份均可解析，再核持有者、受众及当时的揭示关系与当前权限。同步改 group-read.ts 的私答读取及 read-worker.ts 的通用快照；collectControlEvent 只写控制引用。G08/G10/G11/G14 直接消费此实现。
+- **本地证明与完成标志**　停收集循环，发信/轮终返回后另一个连接已见逐字原文、引用、位置。分别在原文/关系处注错：工作事实成功、聊天无早泄、图/活动水位只滞后受影响读者。重启补记，原号只发布一次；改正文复用命令号冲突。私答失败时用通用快照、无权直读、工具及提前揭示实查；补记后一次合法揭示。用无信行样库验证世界级直读、备份还原、审批原文与控制引用。 在 G06 单独的工作树中用 openRoleActivityRead 直接跑三个入口：已清信和保存点失败尚未补记时，有权岗均可见原审批及工作，未授权私答的身份和受限引用均不可见；普通聊天仍只返回已提交记忆。
 - **依赖**　G01、G02、G05
 - **派给谁**　Hydrogen。
 
 ### Task-G07 — 验证三套原生设置确认与签名
 
 - **目标**　本人看到的范围、额度和逐项授权与引擎实际验的规范字节一致。
-- **写面**　packages/system-integrations/src/native-owner/{review,settings-review}.ts、native/owner/embed-review.cjs、native/macos/key-agent 源与既有 Windows/Linux 嵌入产物生成路径，scripts/build-owner-proof.mjs 的现行证明入口。G05 交付的 sameSettingsTarget 及 CLI 参数为输入。
-- **动作**　从相同源生成 EmbeddedSettingsReview.swift 和两个目标的 review-source.h；重编 Mac 固定持钥程序，在本地使用独立测试实例实跑设置审阅。Windows/Linux 提取并执行真正生成的嵌入内容。只走既有签注通道，测试不动老板凭据。
+- **写面**　`packages/system-integrations/test/slice-3g-07/**`、`packages/system-integrations/test/stage-3/task-3g-07/**`、`scripts/build-owner-proof.mjs`。以 G05 已交的 review.ts、settings-review.ts、Swift 嵌入源为只读输入。用现行 native/owner/embed-review.cjs、binding.gyp 实际生成并执行 review-source.h，不把验收目录中的头文件入库。
+- **动作**　用 G05 交付的 review.ts、settings-review.ts、EmbeddedSettingsReview.swift 和生成器，重编并实跑 Mac 固定程序；按 binding.gyp 同一生成动作产出 Windows/Linux 使用的 review-source.h，在本地分别执行其中真正嵌入的审阅内容。只写本单证明及必要的实跑组装，系统本人确认归 F。
 - **本地证明与完成标志**　同一组节点改额、逐设备/资源授权、取消、替换目标和旧形状逐端核显示、规范字节、前后值、预期版本及拒绝零写；CLI/含需确认项的批量保存和桌面仅改预算各走原产品路径。记录候选与嵌入摘要，系统弹窗与真实签名由 F 本人跑。复用已清授权通知信的实例，按设置目标、授权版本及设备号复核签注。
 - **依赖**　G05
 - **派给谁**　Hydrogen。
@@ -182,8 +250,8 @@
 ### Task-G08 — 把等待、老板卡与资产改为按业务原件读取
 
 - **目标**　信删后仍能按原权限开卡、回复、查待办、取附件和交货，记忆暂缺也能继续办原事。
-- **写面**　owner-inbox/src/item.ts；command-runtime/src/{inbox-commands,wait-commands,assignment-commands,collaboration-ports,managed-action}.ts；引擎 runtime/final-reader.ts、execution/{peer-artifacts,peer-delivery,peer-mail-read,handoff-material}.ts；G01 的 work-source、工作原件读线程与 search-views/src/original-links.ts 的事项读取。
-- **动作**　按同一读快照解析记忆消息映射或仍在途信封/待补记身份，再核原范围、来源、受众、资产授权与私答限制。开卡冻结作者、命令号、成员版本、会话、目录及来源，以原卡去重/回复/撤回并按 F08 分流。等待匹配可见受众、揭示与交货；原单读域按原单和资产引用取件。附件目录与续传取设备清单和资产事实。换岗材料依原单冻结目录、原文引用及私密关系。审批原文图、卡上最后发言和消息回复沿原号。
+- **写面**　`apps/engine/src/execution/{handoff-material.ts,peer-artifacts.ts,peer-delivery.ts,peer-mail-read.ts}`、`apps/engine/src/runtime/final-reader.ts`、`apps/engine/test/slice-3g-08/**`、`apps/engine/test/stage-3/task-3g-08/**`、`packages/command-runtime/src/{assignment-commands.ts,collaboration-ports.ts,inbox-commands.ts,managed-action.ts,wait-commands.ts}`、`packages/domains/owner-inbox/src/item.ts`、`packages/search-views/src/original-links.ts`、`packages/sqlite-store/src/{read-worker.ts,work-source.ts}`。经 G01 的 work-source 和 G06 的 openRoleActivityRead 调用权威解析。
+- **动作**　按同一读快照解析记忆消息映射或仍在途信封/待补记身份，再核原范围、来源、受众、资产授权与私答限制。开卡冻结作者、命令号、成员版本、会话、目录及来源，以原卡去重/回复/撤回并按 F08 分流。等待匹配可见受众、揭示与交货；原单读域按原单和资产引用取件。附件目录与续传取设备清单和资产事实。换岗材料依原单冻结目录、原文引用及私密关系。审批原文图、卡上最后发言和消息回复沿原号。 非聊天业务读权复用 G06 已接通的 openRoleActivityRead/source-visibility；不另写消息可见性判断。
 - **本地证明与完成标志**　分别在已清传输行和保存点失败尚未补记的世界，用正式调用取原单、原审批、待办、附件、交货、开卡/回复和等待匹配。合法岗得到原版本、摘要与来源；未授权者取不到标识。系统提醒不进岗位卡，同一授权卡只生成一次；补记后重读与原号一致。
 - **依赖**　G06
 - **派给谁**　Hydrogen。
@@ -191,7 +259,7 @@
 ### Task-G09 — 按岗取在途输入，保留原轮消费证据
 
 - **目标**　叫醒一个岗只找它仍可带入的信。删掉已消费的一封后，同批余项和迟报仍能归原轮。
-- **写面**　domains/conversations/src/{delivery,mailbox,members}.ts、wakeups/src/{mail,sources,occurrences}.ts；引擎 execution/{wake,round-preparation,ingest,intervene,round-activity,provider-requests,handoff-worker,round-boundary,round-admission,peer-round-actions,dispatch,account-recovery,wait-boundary,triggers}.ts。逐岗消费位置的写入及公开字段由 G15 一起撤掉。若离线格需组合索引，由 G15 独占 SQL 落地。
+- **写面**　`apps/engine/src/execution/{account-recovery.ts,dispatch.ts,handoff-worker.ts,ingest.ts,intervene.ts,peer-round-actions.ts,provider-requests.ts,round-activity.ts,round-admission.ts,round-boundary.ts,round-preparation.ts,triggers.ts,wait-boundary.ts,wake.ts}`、`apps/engine/test/slice-3g-09/**`、`apps/engine/test/stage-3/task-3g-09/**`、`packages/domains/conversations/src/{delivery.ts,mailbox.ts,members.ts}`、`packages/domains/wakeups/src/{mail.ts,occurrences.ts,sources.ts}`。若离线计划需要在途组合索引，由 G15 独占 SQL 落地。
 - **动作**　available/nextMail/prepareMailWake/refreshWake 用完整收件岗、状态、不可变发送序和占用定位首个有效触发，批取所有该轮来信及成员版本；选范围与开轮复用同一读版本，跨事务重核。区分点名、静默、来源抑制、办公室/节点和原单副本。冻结 attempt、prompt/vendorRequest、各输入和 evidenceRef。收到只推进 received，只有精确消费才记 consumed。把待醒选择与 advanceMailPosition 分离，在途/未读数按实际投递计算。挂起、转下轮、交接、本机/跨机放弃按确证未发归还；已发未知保留原轮。控制活动按 G06 引用取作者、会话和更正。
 - **本地证明与完成标志**　小样同时有点名、旁听、不同范围/目录、插话、派单副本和未决输入，核首个触发及整批实际 ID。两封同批先部分消费，移除首封的全部专属行后，迟到重报和第二封消费只各记一次。重启还能用原 attempt 取回证据和剩余输入；临时岗续轮取原单目录。未决不挡邻岗，额度满仍收信、不杀活轮。
 - **依赖**　G06
@@ -200,8 +268,8 @@
 ### Task-G10 — 按事件和岗位读取活动页及增量
 
 - **目标**　单岗和全局首页直接取最近一页，历史与断线补读能接上同次提交的剩余变化。
-- **写面**　sqlite-store/src/role-activity-read.ts、search-views/src/role-activity.ts、G01 的 activity-page 和对应 runtime 读路由/订阅、活动 schema 及生成物、world.sql 的岗位事件和变化位置索引；本波公共生成和 SQL 独占。
-- **动作**　按 G06 同提交位置规则定位 F08 事件与相关岗位，事件按原号去重；在 W 批取该页全部岗位的 wait、occurrence、liveResource 和派单状态。首页最近百事件附所选岗快照，翻页固定 W 不重带快照；订阅按排他位置交 events/from/through/caughtUp，每批至多 100。同岗同提交只更新一次。用实际原号查无本机收件人的审批、在岗、阻塞和历史，原文水位来自 G06。全局与单岗都重验权限。
+- **写面**　`apps/engine/src/runtime/activity-page.ts`、`apps/engine/test/stage-3/task-i10/system-messages.test.ts`、`apps/engine/test/stage-3/task-i16/subscription.test.ts`、`fixtures/field-regressions/{U10.json,U15.json}`、`packages/contracts/generated/**`、`packages/contracts/schema/base.json`、`packages/search-views/src/role-activity.ts`、`packages/sqlite-store/migrations/world.sql`、`packages/sqlite-store/src/role-activity-read.ts`、`packages/sqlite-store/test/slice-3g-10/**`、`packages/sqlite-store/test/stage-3/task-3g-10/**`。活动路由和订阅写 runtime/activity-page.ts；role-activity-read.ts 只改活动取数，复用 G06 已提交的鉴权。
+- **动作**　按 G06 同提交位置规则定位 F08 事件与相关岗位，事件按原号去重；在 W 批取该页全部岗位的 wait、occurrence、liveResource 和派单状态。首页最近百事件附所选岗快照，翻页固定 W 不重带快照；订阅按排他位置交 events/from/through/caughtUp，每批至多 100。同岗同提交只更新一次。用实际原号查无本机收件人的审批、在岗、阻塞和历史，原文水位来自 G06。全局与单岗都重验权限。 非聊天业务读权复用 G06 已接通的 openRoleActivityRead/source-visibility；不另写消息可见性判断。
 - **本地证明与完成标志**　删信后查单岗/全局、待批审批、待办和原请求，核事件号、可见性、committedThrough 与 originalsThrough。在一笔提交中断开超过 100 项的读取再续，事件无漏重；翻历史不改实时位置。用小样计划和调用数证明按岗定位且批取快照。
 - **依赖**　G06
 - **派给谁**　Hydrogen。
@@ -209,8 +277,8 @@
 ### Task-G11 — 把两条聊天读路径接到记忆分页与变更流
 
 - **目标**　老板打开、翻页、实时接收和断线续读同一段聊天，页外更新和草稿各归原位。
-- **写面**　G01 的 conversation-page、会话读线程及 runtime 读/订阅，sqlite-store/src/group-read.ts 的会话实现，search-views/src/conversation-groups.ts、引擎 runtime/{readers,world-views,mail-routes,round-updates}.ts、execution/world-commands.ts、apps/cli/src/mail.ts、mcp 工具描述；会话 schema、生成物及会话查询索引。
-- **动作**　统一旧 mailboxReader 与公开 world-views；首读取快照 W 下已发布的最近百项，页内按创建位置升序，末页才 complete。游标含身份/过滤/W/最老创建位置并重验当前权限；提交中间和提交末尾两类排他断点均可续。按契约返回四种条目、可见在途明细、终态位置及轮变化，同笔交付全局排序。补记以新发布位置出现并放回原创建位置，断点前已见发布也能按原键收终态；合并创建和完成不能跨未交对象。盲评按身份只显示一种条目，每封揭示独立完成。会话列表末次时间取实际可见原发生时刻；轮终先发布正式回复再清草稿，失败保留至补记，明确无回复才直接清。无关提交稳态零空包。
+- **写面**　`apps/cli/src/mail.ts`、`apps/engine/src/execution/world-commands.ts`、`apps/engine/src/mcp/tool-schema.ts`、`apps/engine/src/runtime/{mail-routes.ts,readers.ts,round-updates.ts,world-views.ts}`、`apps/engine/test/slice-3g-11/**`、`apps/engine/test/stage-3/task-3g-11/**`、`apps/engine/test/stage-3/task-i16/subscription.test.ts`、`apps/supervisor/test/stage-2/task-wire/mailbox-proof.ts`、`apps/supervisor/test/stage-3/slice-i14/performance.ts`、`fixtures/field-regressions/{U03.json,U14.json,U15.json}`、`packages/contracts/generated/**`、`packages/contracts/schema/{base.json,collaboration.json}`、`packages/search-views/src/conversation-groups.ts`、`packages/sqlite-store/migrations/world.sql`、`packages/sqlite-store/src/{conversation-page.ts,group-read.ts,read-worker.ts}`、`scripts/test-3f-performance.mjs`。仅改公共聊天页、订阅及其直接消费者。五读夹具从 G05 交入。
+- **动作**　统一旧 mailboxReader 与公开 world-views；首读取快照 W 下已发布的最近百项，页内按创建位置升序，末页才 complete。游标含身份/过滤/W/最老创建位置并重验当前权限；提交中间和提交末尾两类排他断点均可续。按契约返回四种条目、可见在途明细、终态位置及轮变化，同笔交付全局排序。补记以新发布位置出现并放回原创建位置，断点前已见发布也能按原键收终态；合并创建和完成不能跨未交对象。盲评按身份只显示一种条目，每封揭示独立完成。会话列表末次时间取实际可见原发生时刻；轮终先发布正式回复再清草稿，失败保留至补记，明确无回复才直接清。无关提交稳态零空包。 非聊天业务读权复用 G06 已接通的 openRoleActivityRead/source-visibility；不另写消息可见性判断。
 - **本地证明与完成标志**　两种读口与 CLI/MCP 均验默认会话/全岗筛选。250 条翻成 100/100/50，101 项同提交在第 100 项后重连；翻旧页同时收到新信、旧卡更新和已删信终态，断点和缓存均无漏重。另验非消息独占一页、四类同笔、空页、错游标、迟补、已删信上回复、两封分别揭示、三类读者和三种草稿交接。逐键对照写者和真实权限，读取不触发消费/唤醒。
 - **依赖**　G06、G10
 - **派给谁**　Hydrogen。
@@ -218,8 +286,8 @@
 ### Task-G12 — 取消组织上级判定，按原事项交办与接班
 
 - **目标**　同世界岗位能点名传话、管理另一岗、沿原单收成果；本轮汇报回自己的老板对话。
-- **写面**　command-runtime/src/{organization-commands,harness-ports,work-ports,assignment-commands,occupancy-commands}.ts、domains/{assignments,occupancy,organization,workspaces} 对应实现，execution/{work-commands,subagent-reports,role-agent,agent-commands,round-config,handoff-worker,handoff-material,role-input}.ts、派单和纠偏路由及公司角色提示。
-- **动作**　移除 controlsChild 和按上级推 actor/收件/读权限的逻辑。岗位与老板可管理同世界任意岗，单停真实厂商子项仍验父轮、代次和已证驱动能力。临时岗按原创建请求冻结任命、执行机、目录、范围，随后独立。组职责按明确组/链接版本，原单冻结 origin，转单/返工沿原号；主动传话点明收件人，本轮最终回复只进 owner/本岗。纠偏只在交办方原事项关联原文，移除 supervisorAtSource/read-direct-report-chat。同世界普通工作记录可主动查看，私料和盲评依原授权。
+- **写面**　`apps/engine/src/execution/{agent-commands.ts,handoff-material.ts,handoff-worker.ts,ingest.ts,intervene.ts,message-source.ts,role-agent.ts,role-input.ts,round-config.ts,subagent-reports.ts,work-commands.ts}`、`apps/engine/test/slice-3g-12/**`、`apps/engine/test/stage-3/task-3f-04/appointments.test.ts`、`apps/engine/test/stage-3/task-3f-07/field.test.ts`、`apps/engine/test/stage-3/task-3g-12/**`、`apps/engine/test/stage-3/task-i18/relay.test.ts`、`apps/engine/test/stage-3/task-ichain/appointments.test.ts`、`fixtures/field-regressions/{U19a.json,U19b.json,U20.json,U21.json}`、`packages/command-runtime/src/{assignment-commands.ts,group-commands.ts,harness-ports.ts,occupancy-commands.ts,organization-commands.ts,work-ports.ts}`、`packages/domains/assignments/src/{todos.ts,work.ts}`、`packages/domains/occupancy/src/{close-worker.ts,handoff-input.ts,handoff.ts,subagents.ts}`、`packages/domains/organization/src/{relations.ts,workers.ts}`、`packages/domains/workspaces/src/{files.ts,trees.ts}`、`packages/search-views/src/original-links.ts`、`presets/default/roles/{leader.json,pm.json,raw.json}`。岗位角色提示为 G04 改名后的 raw.json 及 leader.json、pm.json。本窗不写 mail-routes.ts、world-commands.ts 或 schema。
+- **动作**　移除 controlsChild 和按上级推 actor/收件/读权限的逻辑。岗位与老板可管理同世界任意岗，单停真实厂商子项仍验父轮、代次和已证驱动能力。临时岗按原创建请求冻结任命、执行机、目录、范围，随后独立。组职责按明确组/链接版本，原单冻结 origin，转单/返工沿原号；主动传话点明收件人，本轮最终回复只进 owner/本岗。纠偏只在交办方原事项关联原文，移除 supervisorAtSource/read-direct-report-chat。同世界普通工作记录可主动查看，私料和盲评依原授权。 派单/交还由 assignment-commands.ts、work-commands.ts 取原单；定向传话由 group-commands.ts 取实际双方；干预及最终汇报由 intervene.ts、ingest.ts 取原动作与本岗。纠偏入口在 original-links.ts 与原单/原文写者接显式关系。RAW、Leader、PM 提示移除上级标签；G11 独占 mail-routes.ts、world-commands.ts 的公共聊天读路径。
 - **本地证明与完成标志**　契约退出 2–5 各建可独立重开的零节点世界：静默/点名、同轮传话和汇报；定向/公开竞争认领一胜、显式转单/他岗停临时岗；子单/原单交真文件及返工；暂停/换人后原岗收件，携进度和清空两种接班。移除传输行再按原单取回聊天、交货摘要、纠偏、未消费来信及原账。同岗跨两节点后逐单核目录；无链接岗可管理，不能误停另一厂商子项。
 - **依赖**　G05、G08、G09
 - **派给谁**　Hydrogen。
@@ -227,7 +295,7 @@
 ### Task-G13 — 核对原轮恢复、额度周期和逐桶结算
 
 - **目标**　外发前后退出、配置竞争或迟报发生时，原意图最多开一次，钱、额度及输入均能逐笔核对。
-- **写面**　domains/budget/src/{reserve,settle,limits,prices}.ts、command-runtime/src/{admit-round,account-commands,pricing-commands,round-ports}.ts、execution/{pending-recovery,round-admission,account-recovery,dispatch,peer-round-actions,provider-requests}.ts 的许可/执行/核账；相关主机与执行机真实连接故障用例。复用 F05、F07。
+- **写面**　`apps/engine/src/execution/{account-recovery.ts,dispatch.ts,peer-round-actions.ts,pending-recovery.ts,provider-requests.ts,round-admission.ts}`、`apps/supervisor/test/slice-3g-13/**`、`apps/supervisor/test/stage-3/task-3g-13/**`、`packages/command-runtime/src/{account-commands.ts,admit-round.ts,pricing-commands.ts,round-ports.ts}`、`packages/domains/budget/src/{limits.ts,prices.ts,reserve.ts,settle.ts}`。只接同协议恢复，复用已合入的 F05、F07。
 - **动作**　按原世界、领域、原号、代次与行版本登记，在事务外取证，回写复核版本。received/notSent/unknown/actionable 各走原有出口。主机持账，比较实际发送、原许可是否已用、原输入与消费号；未发有证才释放，可能已发按契约保留占用或以有根据的用量/估算结清。金额按桶的持仓和有符号 posting 稽核；订阅按 windowCycle，credits 按官方余额覆盖占款。80% 提醒一次，100% 停新派单与定时唤醒。结清和释放互斥。沿 del3 后的现行周期键。
 - **本地证明与完成标志**　六类故障分开做：两岗各要 60、任一适用桶只余 100；改限额/换账号/撤授权交错；旧预留跨窗口重置；真实进程在外发前和可能已发处退出；两实例写前/提交后确认丢失；并发终态、乱序用量与价格正负订正。每项记独立预期、实际外发/批准/交货数、原号、输入与每桶差额；同号重放后差额为零，邻岗可继续。用已删输入/收到迟报检查原轮仍可查。
 - **依赖**　G05、G09
@@ -236,8 +304,8 @@
 ### Task-G14 — 两端按原号确认整信终态和附件
 
 - **目标**　跨机删去发件载荷后，两端仍能核对原单、收件结果与附件，重连不会重复交货。
-- **写面**　devices/intervention schema 与生成物、devices/src/{routes,ports}.ts、command-runtime/src/{peer-inbox,peer-outbox}.ts、execution/{peer-mail,peer-mail-read,peer-receive,remote-evidence,intervene,peer-artifacts,peer-delivery}.ts、supervisor/src 的原对端路由、runtime/device-routes.ts、G01 的 delivery-status 读线程及公开路由，CLI/MCP 投递查询；world.sql 的设备身份及完成位置索引。
-- **动作**　发端和收端分别存原来源/目标、代次、号、序号、摘要、两端提交和独立资产引用。判重查记忆映射及在途/待补记，同源异命令冲突，异源碰号消歧。按契约切 PeerMailAcknowledgement 两态与 deliveryStatus 四数组。acknowledgePeerMail 按当前认证连接核双方与原投递、附件及收端完成位置；路由收件水位和岗位消费分开。首次合法完成单调落设备事实及待回报，删 outbox 后仍可验重放。撤对或永久错误不改已成的本地终态。确证未发按 F07 取消。接收世界先存本地终态和待回报位置，发送世界收到已处理原号确认且附件责任解除才释放。自身的办完不以对方也删行为条件。将事实变化交给 G15 按号重核。
+- **写面**　`apps/cli/src/mail.ts`、`apps/engine/src/execution/{intervene.ts,peer-artifacts.ts,peer-delivery.ts,peer-mail-read.ts,peer-mail.ts,peer-receive.ts,remote-evidence.ts}`、`apps/engine/src/mcp/tool-schema.ts`、`apps/engine/src/runtime/{device-routes.ts,world-views.ts}`、`apps/supervisor/src/{peer-delivery.ts,peer-mail.ts}`、`apps/supervisor/test/slice-3g-14/**`、`apps/supervisor/test/stage-3/task-3g-14/**`、`packages/command-runtime/src/{peer-inbox.ts,peer-outbox.ts}`、`packages/contracts/generated/**`、`packages/contracts/schema/{devices.json,intervention.json}`、`packages/domains/devices/src/{ports.ts,routes.ts}`、`packages/sqlite-store/migrations/world.sql`、`packages/sqlite-store/src/{delivery-status.ts,group-read.ts,read-worker.ts}`。投递状态公开入口在 world-views.ts，设备读及确认以原始设备身份核权。
+- **动作**　发端和收端分别存原来源/目标、代次、号、序号、摘要、两端提交和独立资产引用。判重查记忆映射及在途/待补记，同源异命令冲突，异源碰号消歧。按契约切 PeerMailAcknowledgement 两态与 deliveryStatus 四数组。acknowledgePeerMail 按当前认证连接核双方与原投递、附件及收端完成位置；路由收件水位和岗位消费分开。首次合法完成单调落设备事实及待回报，删 outbox 后仍可验重放。撤对或永久错误不改已成的本地终态。确证未发按 F07 取消。接收世界先存本地终态和待回报位置，发送世界收到已处理原号确认且附件责任解除才释放。自身的办完不以对方也删行为条件。将事实变化交给 G15 按号重核。 非聊天业务读权复用 G06 已接通的 openRoleActivityRead/source-visibility；不另写消息可见性判断。
 - **本地证明与完成标志**　双独立根的实际配对连接分别在写入前、目标提交后丢确认，重启一端、复用原号查两端。删掉 outbox 后同号终态重发、迟到 inFlight 不复活或扣账；错误摘要、冲突位置、错世界零写。收方已办完而撤对/回报永久失败，本地证据仍在；待补记期间合法附件/交货能取，未授权被拒。查 deliveryStatus 已完成项无逐岗名单，更正可独立查。
 - **依赖**　G08、G09、G11、G13
 - **派给谁**　GPT（Astra max）。两端独立提交后可能在确认落库前断线或重启，乱序重报会静默重复交货或丢终态，顺序成功用例看不出。
@@ -245,37 +313,39 @@
 ### Task-G15 — 按真实依赖完成整封信的物理删除
 
 - **目标**　最后一个依赖满足即删除信封与专属行；中途退出或迟到回执都能按原号继续。
-- **写面**　sqlite-store/src/writer.ts、migrations/world.sql、command-runtime/src/{ports,execute}.ts、世界写线程所属模块、对话/轮/设备/资产/记忆变更登记点；domains/conversations/src/{delivery,mailbox}.ts、消费位置的 schema/生成物和直接读者。仅在本任务启用正式删除。
-- **动作**　G09/G14 已交付原轮与两端证据，此处只由本地世界单写者裁定本地信的删除。新增或解除依赖时随该世界事实提交按消息号合并待核键；启动/提交后取键，在独立后续世界写事务逐封重核，并可批办。按发送时成员版本逐岗核 consumed、原轮输入证据、跨机收方处理及附件责任交接、原文内容/关系/权限、私答/揭示或更正依赖。缺任一项只消费本次键，下次事实变化再登记。齐全则同笔写无正文完成标记/不可变位置、按键及预期版本真 DELETE 信封、投递、roundDelivery+mailInput、专属索引及已交接载荷。保留原轮共享消费批、设备待回报、原单、事项和其他类型 outbox；同时移除 wake/ingest 的 advanceMailPosition、conversations.consumePosition 及 role-activity-read、search-views/role-activity 的 unreadDeliveries.processedThrough。清点 SQL 触发器、原文键、命令索引与已撤定义。按 G02 采样单封事务。
-- **本地证明与完成标志**　用真写者和收集/引擎进程分别走记忆先到、消费先到、部分消费、零收件、跨机未知和独立附件。删除提交前后中断重启，逐表数键/正文/专属行/完成位置，重放只见原结果。按第 9 节覆盖表经正常入口逐项复取，核原文逐字、权限、原轮、账与其他 outbox。与 G02 用一封一收件独立样本量删行数/事务，再跑 25 封对账。
+- **写面**　`apps/engine/src/execution/{ingest.ts,intervene.ts,peer-mail.ts,provider-requests.ts,wake.ts}`、`apps/engine/src/runtime/final-collection.ts`、`packages/command-runtime/src/{execute.ts,peer-inbox.ts,peer-outbox.ts,ports.ts}`、`packages/domains/conversations/src/{delivery.ts,mailbox.ts}`、`packages/search-views/src/role-activity.ts`、`packages/sqlite-store/migrations/world.sql`、`packages/sqlite-store/src/{role-activity-read.ts,writer.ts}`、`packages/sqlite-store/test/slice-3g-15/**`、`packages/sqlite-store/test/stage-3/task-3g-15/**`、`scripts/performance/3g/{bench-worker.mjs,diag-scaling.mjs,explain.mjs,lib.mjs,run-bench.mjs,seed-core.mjs,seed-dbs.mjs,verify-equivalence.mjs}`。先真删，再独占适配 scripts/performance/3g 的八个模块。消费位置只涉及上述实际写者和读者，contracts/schema 没有这个字段。其他 outbox 只验不改。
+- **动作**　G09/G14 已交付原轮与两端证据，此处只由本地世界单写者裁定本地信的删除。新增或解除依赖时随该世界事实提交按消息号合并待核键；启动/提交后取键，在独立后续世界写事务逐封重核，并可批办。按发送时成员版本逐岗核 consumed、原轮输入证据、跨机收方处理及附件责任交接、原文内容/关系/权限、私答/揭示或更正依赖。缺任一项只消费本次键，下次事实变化再登记。齐全则同笔写无正文完成标记/不可变位置、按键及预期版本真 DELETE 信封、投递、roundDelivery+mailInput、专属索引及已交接载荷。保留原轮共享消费批、设备待回报、原单、事项和其他类型 outbox；同时移除 wake/ingest 的 advanceMailPosition、conversations.consumePosition 及 role-activity-read、search-views/role-activity 的 unreadDeliveries.processedThrough。清点 SQL 触发器、原文键、命令索引与已撤定义。按 G02 采样单封事务。 真实删除事务接通后，由本单在同一独占窗接手 G02 的八个模块。seed-core/seed-dbs 用当前库版本、raw、node、已完成记忆及零传输行造数；bench-worker 从新聊天与活动分页/订阅读到固定 W，采发送到发布、隔离单封删除及写者四时刻；verify-equivalence、explain、diag-scaling、lib、run-bench 随当前事实和查询键更新。50 岗离线格另加 96 封。此后八个脚本直接走新格式。
+- **本地证明与完成标志**　用真写者和收集/引擎进程分别走记忆先到、消费先到、部分消费、零收件、跨机未知和独立附件。删除提交前后中断重启，逐表数键/正文/专属行/完成位置，重放只见原结果。按第 9 节覆盖表经正常入口逐项复取，核原文逐字、权限、原轮、账与其他 outbox。独占适配后的脚本用 5 岗 25 封对真实逐轮库逐表对账，隔离一信一收件人，观察实际删行数/事务、计划和写者四时刻。十万档留段末候选。
 - **依赖**　G02、G06、G08、G09、G10、G11、G12、G14
 - **派给谁**　Hydrogen。
 
 ### Task-G16 — 交割接表、测速证据和逐项现场结果
 
 - **目标**　调度拿同一候选核销十三项退出，产品仓据实际机器字段锁版联验。
-- **写面**　fixtures/field-regressions/U*.json 中本阶段实际受影响的条目、对应既有现场断言和本阶段集成用例，开源 docs/blueprint/stages/Stage-3G.md 第 5、10、12 节的最终版本/样例索引。用例按原包分层，实测库、报告及外仓回证留验收目录。
-- **动作**　按 F12 最终账本逐条登记原动作、原失效条件和同等独立断言，向产品负责方交第 5 节逐操作实例、构建摘要与应锁版本。复核每段六格加积压格与 F11，按实际提交补跑有后续改动的切片。在同候选汇合 CLI/MCP、两台设备、原生持钥及产品端结果。老板开发实例重装须等产品锁版联调完成。
-- **本地证明与完成标志**　本地用独立实例重放第 5 节样例、公开 CLI/MCP 和场景短断言；对照第 10 节逐格查证据及 F12 全部 enforced、外仓条目。以最终真删分支重跑两端原号、聊天断点和隐私读权。F 中登记真实账号、本人、原生平台与桌面版本/用例/结果；某项待验就明列缺项，交付蓝图与阶段通过分别记。
+- **写面**　`apps/driver-host/test/stage-3/task-3f-08/field.test.ts`、`apps/engine/test/stage-2/task-2/organization.test.ts`、`apps/engine/test/stage-3/task-3f-04/appointments.test.ts`、`apps/engine/test/stage-3/task-3f-07/field.test.ts`、`apps/engine/test/stage-3/task-3f-08/field.test.ts`、`apps/engine/test/stage-3/task-i10/system-messages.test.ts`、`apps/engine/test/stage-3/task-i16/{round-updates.test.ts,subscription.test.ts}`、`apps/engine/test/stage-3/task-i17/agents.test.ts`、`apps/engine/test/stage-3/task-i18/relay.test.ts`、`apps/engine/test/stage-3/task-i19/organization-notice.test.ts`、`apps/engine/test/stage-3/task-i7/agents.test.ts`、`apps/engine/test/stage-3/task-i9/{avatars.test.ts,groups.test.ts}`、`apps/engine/test/stage-3/task-ichain/appointments.test.ts`、`apps/engine/test/stage-3/task-iorg/organization.test.ts`、`apps/supervisor/test/slice-3g-16/**`、`apps/supervisor/test/stage-3/task-3f-08/field.test.ts`、`apps/supervisor/test/stage-3/task-3f-10/field.test.ts`、`apps/supervisor/test/stage-3/task-3g-16/**`、`docs/blueprint/stages/Stage-3G.md`、`fixtures/field-regressions/{U01.json,U02.json,U03.json,U04a.json,U04b.json,U05.json,U06a.json,U06b.json,U06c.json,U07a.json,U07b.json,U07c.json,U07d.json,U07f.json,U07g.json,U08.json,U09.json,U10.json,U11.json,U12.json,U13.json,U14.json,U15.json,U16.json,U17.json,U18.json,U19a.json,U19b.json,U20.json,U21.json,U22.json}`、`packages/command-runtime/test/stage-3/task-i13/settings.test.ts`、`packages/sqlite-store/test/stage-2/task-i45/inbox-time.test.ts`、`packages/system-integrations/test/stage-3/task-3f-09/field.test.ts`、`scripts/test-3f-performance.mjs`。按 F12 最终条目逐项复核；只改实际受影响的既有断言及条目。在蓝图第 5、10、12 节登记实际联验结果。
+- **动作**　接 F12 最终账本逐条登记原动作与原失效条件，交第 5 节实际接口、构建摘要和产品应锁版本。本片先交本地小规模跨片复核和可重放样例。调度在含 G15 的最终候选单独调用第 10 节段末矩阵、核 F11 同候选证据、实跑批准/双机/产品端现场；产品锁版联调后才安排重装。
+- **本地证明与完成标志**　本地用独立实例重放第 5 节样例、公开 CLI/MCP 和场景短断言；本地核 F12 全部 enforced 和外仓条目；阶段退出时调度另核完整七格和现场回证。以最终真删分支重跑两端原号、聊天断点和隐私读权。F 中登记真实账号、本人、原生平台与桌面版本/用例/结果；某项待验就明列缺项，交付蓝图与阶段通过分别记。
 - **依赖**　G02、G07、G12、G13、G15
 - **派给谁**　Hydrogen。
 
 ### 删信涉及的生产入口与责任单
 
-下表是上述 Task 写面与验收的组成部分。位置已核到本蓝图的基线，开工后按同一符号重定位。最后一类为保留原派发语义的核查面，不授权清理其他领域的发件箱。
+下表是上述 Task 写面与验收的组成部分。位置已核到本蓝图的基线，开工后按同一符号重定位。标 del3 的入口由前置任务交接；“其他 outbox 命中”由 G15 读取并回归其既有派发，均不因该行取得业务写权。其余每一行都在责任单的写面内。
 
 | 生产场景 | 责任单 | 基线入口和行 | 清除相应传输行后所验的结果 |
 |---|---|---|---|
 | 记忆主事务及重试 | G06 | [packages/sqlite-store/src/writer.ts 行 37, 70, 93, 114](../../../packages/sqlite-store/src/writer.ts#L37)；[apps/engine/src/runtime/final-collection.ts 行 22, 72, 88, 95, 127, 145](../../../apps/engine/src/runtime/final-collection.ts#L22)；[apps/engine/src/memory/consume-final.ts 行 48, 109, 160, 207, 226, 255](../../../apps/engine/src/memory/consume-final.ts#L48)；[packages/domains/memory/src/originals.ts 行 27, 36, 57](../../../packages/domains/memory/src/originals.ts#L27)；[packages/contracts/schema/original.json 行 238](../../../packages/contracts/schema/original.json#L238)；[packages/command-runtime/src/collaboration-ports.ts 行 53](../../../packages/command-runtime/src/collaboration-ports.ts#L53)；[packages/command-runtime/src/group-commands.ts 行 98](../../../packages/command-runtime/src/group-commands.ts#L98)；[packages/command-runtime/src/inbox-commands.ts 行 153](../../../packages/command-runtime/src/inbox-commands.ts#L153)；[apps/engine/src/runtime/final-reader.ts 行 278](../../../apps/engine/src/runtime/final-reader.ts#L278) | 提交返回即见原文；失败来源独占原号，补记后只发布一次。 |
 | 盲评落库、揭示和受限引用 | G06 | [packages/sqlite-store/migrations/world.sql 行 139, 536, 547, 612](../../../packages/sqlite-store/migrations/world.sql#L139)；[packages/command-runtime/src/collaboration-ports.ts 行 69, 92, 95, 119](../../../packages/command-runtime/src/collaboration-ports.ts#L69)；[packages/command-runtime/src/group-commands.ts 行 119](../../../packages/command-runtime/src/group-commands.ts#L119)；[packages/sqlite-store/src/group-read.ts 行 35, 61, 80, 153](../../../packages/sqlite-store/src/group-read.ts#L35)；[apps/engine/src/execution/handoff-material.ts 行 295](../../../apps/engine/src/execution/handoff-material.ts#L295)；[apps/engine/src/runtime/round-updates.ts 行 204](../../../apps/engine/src/runtime/round-updates.ts#L204)；[packages/contracts/schema/collaboration.json 行 438](../../../packages/contracts/schema/collaboration.json#L438)；[packages/sqlite-store/src/read-worker.ts 行 174](../../../packages/sqlite-store/src/read-worker.ts#L174) | 待补记的载荷与引用均不泄露；有权汇总人补记后可揭示。 |
-| 会话、群聊与公开读口 | G11 | [packages/search-views/src/conversation-groups.ts 行 23](../../../packages/search-views/src/conversation-groups.ts#L23)；[packages/sqlite-store/src/group-read.ts 行 174, 208](../../../packages/sqlite-store/src/group-read.ts#L174)；[packages/sqlite-store/src/read-worker.ts 行 50, 72](../../../packages/sqlite-store/src/read-worker.ts#L50)；[apps/engine/src/runtime/mail-routes.ts 行 98, 108](../../../apps/engine/src/runtime/mail-routes.ts#L98)；[apps/engine/src/runtime/readers.ts 行 224](../../../apps/engine/src/runtime/readers.ts#L224)；[apps/engine/src/runtime/world-views.ts 行 93, 107](../../../apps/engine/src/runtime/world-views.ts#L93)；[apps/engine/src/execution/world-commands.ts 行 24, 36](../../../apps/engine/src/execution/world-commands.ts#L24) | 两套读口都能从记忆翻页；会话最近时间只计该读者可见的发言。 |
+| 会话、群聊与公开读口 | G11 | [packages/search-views/src/conversation-groups.ts 行 23](../../../packages/search-views/src/conversation-groups.ts#L23)；[packages/sqlite-store/src/group-read.ts 行 174, 208](../../../packages/sqlite-store/src/group-read.ts#L174)；[packages/sqlite-store/src/read-worker.ts 行 50, 72](../../../packages/sqlite-store/src/read-worker.ts#L50)；[apps/engine/src/runtime/mail-routes.ts 行 98, 108](../../../apps/engine/src/runtime/mail-routes.ts#L98)；[apps/engine/src/runtime/readers.ts 行 224](../../../apps/engine/src/runtime/readers.ts#L224)；[apps/engine/src/runtime/world-views.ts 行 82, 103, 107](../../../apps/engine/src/runtime/world-views.ts#L82)；[apps/engine/src/execution/world-commands.ts 行 24, 36](../../../apps/engine/src/execution/world-commands.ts#L24) | 两套读口都能从记忆翻页；会话最近时间只计该读者可见的发言。 |
 | 活动、审批可见性与待办 | G08 | [packages/command-runtime/src/managed-action.ts 行 181](../../../packages/command-runtime/src/managed-action.ts#L181)；[apps/engine/src/runtime/final-reader.ts 行 181](../../../apps/engine/src/runtime/final-reader.ts#L181) | 零收件审批通知已删，审批、阻塞、原请求、待办及历史仍可见。 |
-| 活动、审批可见性与待办 | G10 | [packages/sqlite-store/src/role-activity-read.ts 行 95, 100, 116, 125, 145, 192, 282, 353, 411, 446, 456](../../../packages/sqlite-store/src/role-activity-read.ts#L95)；[packages/search-views/src/role-activity.ts 行 74, 203](../../../packages/search-views/src/role-activity.ts#L74)；[apps/engine/src/runtime/world-views.ts 行 44](../../../apps/engine/src/runtime/world-views.ts#L44) | 零收件审批通知已删，审批、阻塞、原请求、待办及历史仍可见。 |
+| 活动、审批可见性与待办 | G10 | [packages/sqlite-store/src/role-activity-read.ts 行 125, 145, 192, 282, 353, 411, 446, 456](../../../packages/sqlite-store/src/role-activity-read.ts#L125)；[packages/search-views/src/role-activity.ts 行 74, 203](../../../packages/search-views/src/role-activity.ts#L74) | 零收件审批通知已删，审批、阻塞、原请求、待办及历史仍可见。 |
+| 活动、审批可见性与待办 | G06 | [packages/sqlite-store/src/role-activity-read.ts 行 95, 100, 116](../../../packages/sqlite-store/src/role-activity-read.ts#L95)；[apps/engine/src/runtime/world-views.ts 行 44](../../../apps/engine/src/runtime/world-views.ts#L44) | G06 的统一鉴权已接入活动与群列表，清信和待补记两种状态均能按真实权限取原件。 |
 | 审批来源、原文图与回复链 | G08 | [apps/engine/src/runtime/final-reader.ts 行 134, 137, 213, 318, 324](../../../apps/engine/src/runtime/final-reader.ts#L134)；[packages/search-views/src/original-links.ts 行 38, 59](../../../packages/search-views/src/original-links.ts#L38) | 原审批及被更正/回复的原文可按原消息号和显式关系查回。 |
 | 审批来源、原文图与回复链 | G06 | [apps/engine/src/execution/message-source.ts 行 8](../../../apps/engine/src/execution/message-source.ts#L8)；[apps/engine/src/memory/mail-evidence.ts 行 24, 32](../../../apps/engine/src/memory/mail-evidence.ts#L24)；[packages/command-runtime/src/group-commands.ts 行 85](../../../packages/command-runtime/src/group-commands.ts#L85)；[apps/engine/src/execution/ingest.ts 行 302](../../../apps/engine/src/execution/ingest.ts#L302) | 原审批及被更正/回复的原文可按原消息号和显式关系查回。 |
 | 轮内活动、临时岗与换岗材料 | G09 | [apps/engine/src/execution/round-activity.ts 行 379, 391, 444](../../../apps/engine/src/execution/round-activity.ts#L379)；[apps/engine/src/execution/wake.ts 行 244](../../../apps/engine/src/execution/wake.ts#L244) | 更正、作者/会话和交接资料从引用取回，临时岗续轮用原目录。 |
 | 轮内活动、临时岗与换岗材料 | G08 | [apps/engine/src/execution/handoff-material.ts 行 108, 120, 214, 266, 322](../../../apps/engine/src/execution/handoff-material.ts#L108) | 更正、作者/会话和交接资料从引用取回，临时岗续轮用原目录。 |
-| 轮内活动、临时岗与换岗材料 | G06 | [apps/engine/src/execution/round-activity.ts 行 20, 58](../../../apps/engine/src/execution/round-activity.ts#L20)；[apps/engine/src/runtime/final-collection.ts 行 55, 129, 130](../../../apps/engine/src/runtime/final-collection.ts#L55) | 更正、作者/会话和交接资料从引用取回，临时岗续轮用原目录。 |
+| 轮内活动、临时岗与换岗材料 | G06 | [apps/engine/src/execution/round-activity.ts 行 20](../../../apps/engine/src/execution/round-activity.ts#L20)；[apps/engine/src/runtime/final-collection.ts 行 55, 130](../../../apps/engine/src/runtime/final-collection.ts#L55) | 更正、作者/会话和交接资料从引用取回，临时岗续轮用原目录。 |
+| 轮内活动、临时岗与换岗材料 | del3 | [apps/engine/src/execution/round-activity.ts 行 58](../../../apps/engine/src/execution/round-activity.ts#L58)；[apps/engine/src/runtime/final-collection.ts 行 15, 129](../../../apps/engine/src/runtime/final-collection.ts#L15) | 前置交接，仅核对 A9 定义、导入与启动调用均已删除。 |
 | 原轮部分消费及 F05 核对 | G09 | [apps/engine/src/execution/provider-requests.ts 行 557](../../../apps/engine/src/execution/provider-requests.ts#L557)；[apps/engine/src/execution/ingest.ts 行 108, 124](../../../apps/engine/src/execution/ingest.ts#L108)；[apps/engine/src/execution/intervene.ts 行 129, 166, 177, 208, 258, 323, 452](../../../apps/engine/src/execution/intervene.ts#L129)；[packages/domains/conversations/src/delivery.ts 行 45, 54](../../../packages/domains/conversations/src/delivery.ts#L45)；[packages/domains/conversations/src/mailbox.ts 行 80](../../../packages/domains/conversations/src/mailbox.ts#L80) | 同批两信先删一封，另一封与首封的迟报均按原轮只消费一次。 |
 | 现场换岗、重开及原请求释放 | G09 | [apps/engine/src/execution/handoff-worker.ts 行 157, 168, 178](../../../apps/engine/src/execution/handoff-worker.ts#L157)；[apps/engine/src/execution/round-boundary.ts 行 67](../../../apps/engine/src/execution/round-boundary.ts#L67)；[apps/engine/src/execution/round-admission.ts 行 296](../../../apps/engine/src/execution/round-admission.ts#L296)；[apps/engine/src/execution/peer-round-actions.ts 行 113](../../../apps/engine/src/execution/peer-round-actions.ts#L113)；[apps/engine/src/execution/dispatch.ts 行 68](../../../apps/engine/src/execution/dispatch.ts#L68) | 同版本重启、换岗、远端放弃只归还确证未发项，未决留原轮。 |
 | 待醒工作、待办与交货查询 | G09 | [apps/engine/src/execution/wake.ts 行 141, 165, 228, 237](../../../apps/engine/src/execution/wake.ts#L141)；[apps/engine/src/execution/account-recovery.ts 行 507](../../../apps/engine/src/execution/account-recovery.ts#L507) | 唤醒只取可用在途；等待、原单、实际交货按各自事实找到。 |
@@ -283,7 +353,7 @@
 | 老板卡、权限与分流 | G08 | [packages/domains/owner-inbox/src/item.ts 行 55, 63, 68](../../../packages/domains/owner-inbox/src/item.ts#L55)；[packages/command-runtime/src/inbox-commands.ts 行 83, 93, 125, 202, 260, 337, 364](../../../packages/command-runtime/src/inbox-commands.ts#L83) | 同源授权卡去重，回复/撤回带原作者、目录和成员版本，系统与岗位卡分别归位。 |
 | 资产、附件与远端交货 | G08 | [packages/sqlite-store/src/read-worker.ts 行 158](../../../packages/sqlite-store/src/read-worker.ts#L158)；[apps/engine/src/execution/peer-artifacts.ts 行 84, 104, 121, 137, 173, 187, 417, 535](../../../apps/engine/src/execution/peer-artifacts.ts#L84)；[apps/engine/src/execution/peer-delivery.ts 行 73](../../../apps/engine/src/execution/peer-delivery.ts#L73)；[apps/engine/src/execution/peer-mail-read.ts 行 125](../../../apps/engine/src/execution/peer-mail-read.ts#L125) | 原信/载荷清空后列附件、取合法资产、按原单交货；无权岗仍被拒。 |
 | 跨机事件、判重及凭据 | G14 | [apps/engine/src/execution/remote-evidence.ts 行 59, 80, 130, 159, 180](../../../apps/engine/src/execution/remote-evidence.ts#L59)；[packages/command-runtime/src/peer-inbox.ts 行 132, 158](../../../packages/command-runtime/src/peer-inbox.ts#L132)；[apps/engine/src/execution/peer-mail.ts 行 104, 108](../../../apps/engine/src/execution/peer-mail.ts#L104)；[apps/engine/src/execution/peer-receive.ts 行 23, 54](../../../apps/engine/src/execution/peer-receive.ts#L23) | 删后重放按原号，异命令占同源号冲突，异来源同号可消歧。 |
-| 投递查询与设备确认 | G14 | [packages/contracts/schema/intervention.json 行 99](../../../packages/contracts/schema/intervention.json#L99)；[packages/contracts/schema/devices.json 行 422](../../../packages/contracts/schema/devices.json#L422)；[packages/sqlite-store/src/group-read.ts 行 223](../../../packages/sqlite-store/src/group-read.ts#L223)；[packages/sqlite-store/src/read-worker.ts 行 104](../../../packages/sqlite-store/src/read-worker.ts#L104)；[apps/engine/src/execution/intervene.ts 行 492](../../../apps/engine/src/execution/intervene.ts#L492)；[apps/engine/src/runtime/world-views.ts 行 90](../../../apps/engine/src/runtime/world-views.ts#L90)；[apps/engine/src/execution/peer-mail-read.ts 行 43, 70](../../../apps/engine/src/execution/peer-mail-read.ts#L43)；[packages/command-runtime/src/peer-outbox.ts 行 211, 246, 259](../../../packages/command-runtime/src/peer-outbox.ts#L211)；[packages/command-runtime/src/peer-inbox.ts 行 170, 205](../../../packages/command-runtime/src/peer-inbox.ts#L170)；[apps/engine/src/execution/peer-mail.ts 行 264, 273](../../../apps/engine/src/execution/peer-mail.ts#L264) | 本地已处理、更正、双端终态及附件可查；迟回执不能复活逐岗明细。 |
+| 投递查询与设备确认 | G14 | [packages/contracts/schema/intervention.json 行 99](../../../packages/contracts/schema/intervention.json#L99)；[packages/contracts/schema/devices.json 行 422](../../../packages/contracts/schema/devices.json#L422)；[packages/sqlite-store/src/group-read.ts 行 223](../../../packages/sqlite-store/src/group-read.ts#L223)；[packages/sqlite-store/src/read-worker.ts 行 104](../../../packages/sqlite-store/src/read-worker.ts#L104)；[apps/engine/src/execution/intervene.ts 行 492](../../../apps/engine/src/execution/intervene.ts#L492)；[apps/engine/src/runtime/world-views.ts 行 90, 93](../../../apps/engine/src/runtime/world-views.ts#L90)；[apps/engine/src/execution/peer-mail-read.ts 行 43, 70](../../../apps/engine/src/execution/peer-mail-read.ts#L43)；[packages/command-runtime/src/peer-outbox.ts 行 211, 246, 259](../../../packages/command-runtime/src/peer-outbox.ts#L211)；[packages/command-runtime/src/peer-inbox.ts 行 170, 205](../../../packages/command-runtime/src/peer-inbox.ts#L170)；[apps/engine/src/execution/peer-mail.ts 行 264, 273](../../../apps/engine/src/execution/peer-mail.ts#L264) | 本地已处理、更正、双端终态及附件可查；迟回执不能复活逐岗明细。 |
 | 世界级原文、备份与图读取 | G06 | [packages/contracts/schema/original.json 行 111](../../../packages/contracts/schema/original.json#L111)；[packages/domains/memory/src/originals.ts 行 36](../../../packages/domains/memory/src/originals.ts#L36)；[packages/search-views/src/original-links.ts 行 21, 75](../../../packages/search-views/src/original-links.ts#L21)；[packages/sqlite-store/src/group-read.ts 行 150](../../../packages/sqlite-store/src/group-read.ts#L150)；[packages/sqlite-store/src/backup/verify.ts 行 85](../../../packages/sqlite-store/src/backup/verify.ts#L85)；[packages/sqlite-store/src/world-db.ts 行 85](../../../packages/sqlite-store/src/world-db.ts#L85) | 世界/岗位原文直读、图与备份核验各按其身份；有缺口只影响可见范围水位。 |
 | 世界级原文、备份与图读取 | G08 | [packages/command-runtime/src/inbox-commands.ts 行 83](../../../packages/command-runtime/src/inbox-commands.ts#L83) | 世界/岗位原文直读、图与备份核验各按其身份；有缺口只影响可见范围水位。 |
 | 世界级原文、备份与图读取 | G10 | [packages/sqlite-store/src/role-activity-read.ts 行 456](../../../packages/sqlite-store/src/role-activity-read.ts#L456) | 世界/岗位原文直读、图与备份核验各按其身份；有缺口只影响可见范围水位。 |
@@ -301,8 +371,9 @@
 |---|---|---|
 | A | 作者在独立工作树用 Node 24、离线依赖，先 `pnpm build`，再 `pnpm exec vitest run <本单具体文件>` | 局部用例放所属包 test/stage-3/task-3g-<号>/*.test.ts，单文件 ≤5 秒，总 ≤3 分钟。时间/顺序用可控时钟、提交或进度事件。 |
 | B、E | 调度每次交付/返工跑 `pnpm test --built --changed <基线>`；Neon 按本单写面定向查 | B ≤120 秒，包括原常跑、现场短断言和独占 ≤15 秒 quick。E 每单 ≤1 分钟。守着既有行为的测试报错先查实际调用方。确实须改变旧断言且超出定稿变更的报第 11 节。 |
-| C、D | 每片冷构建后跑 `pnpm test --built`，再 `pnpm exec vitest run <所属包/test/slice-3g-编号/场景.slice.test.ts>` | C ≤5 分钟，D 实进程文件 ≤30 秒、场景 ≤60 秒、合计 ≤8 分钟；每片预算 ≤25 分钟，构建另计。按第 7 节在真实删信候选核各片结果。用两独立根、回环真配对、模拟厂商与已编译树代理；finally 收 PID 和本次临时库。 |
-| 段末测速 | G02 接入的 `node scripts/test-field-regressions.mjs --mode slice --revision <SHA> --artifact <构建根> --output <新结果>`；调度独立参考机时隙 | 每段收尾保留 F11 三批并跑六格及积压格；每片记录本次完整测量的提交、构建、环境与退出码。先备好独立造数库，单列造数时长，各操作副本由工具管理。A/B 不跑十万档。超预算、任何一格缺证或超线，记录实耗与瓶颈，由原作者处理后复测。 |
+| C、D | 每片冷构建后跑 `pnpm test --built`，再 `pnpm exec vitest run <所属包/test/slice-3g-编号/场景.slice.test.ts>` | C ≤5 分钟，D 实进程文件 ≤30 秒、场景 ≤60 秒、合计 ≤8 分钟；每片预算 ≤25 分钟，构建另计。在当片候选核本片结果；第 4 片复核实际删信的跨片效果。用两独立根、回环真配对、模拟厂商与已编译树代理；finally 收 PID 和本次临时库。 |
+| 片末测速（D） | `node scripts/test-field-regressions.mjs --mode slice --revision <SHA> --artifact <构建根> --output <新结果>` | 仅跑 F11 原三批，每批一冷二十热。与同片 D 场景合计 ≤8 分钟，每片总计 ≤25 分钟。 |
+| 段末测速（Stage） | 调度在 G15 已真删、八个模块适配完成的最终候选上，另调 `node scripts/performance/3g/run-bench.mjs --revision <SHA> --artifact <构建根> --work-dir <独立验收根> --output <新结果>`。这是本蓝图规定的新工具入口。 | 独立参考机跑六格及一个离线积压格，保存本次提交、构建、环境、样本与退出码；缺格、待复核或退化均挡段末合入。造数与测量分别计时，A/B 和 C/D 均不运行全矩阵。 |
 | F、G | F 在同一候选跑 `pnpm test --built --stage` 和下列真实联验；修现场缺陷按 G 先复现后修 | F 总 ≤90 分钟，沿工程规范分配；真实厂商账号只在 F 老板在场时开。G ≤10 分钟，用相同最小输入保存红/绿。未验证的厂商启动选项不进正式参数或能力说明。 |
 
 **六格与离线积压格。** 5、50、500 岗各跑 1,000 与 100,000 封已处理消息。以不同消息号计，登记原文数、关系、累计投递、现场在途数、库文件和 WAL 字节数。完成库的传输行归零，再加 5 封静默尾信。最近 50 的前置断点和目标 W 固定为 45 封已完成 + 5 封在途（至少一封有 received 更新）。离线格独用 50 岗/十万封，停一岗积 96 封含一次点名。邻岗正常，复工一轮全带且各消费一次，清后恢复原在途数。另计整批成本，不给收信设上限。
@@ -320,7 +391,7 @@
 | 恢复与两本世界的交货 | 本机原轮断开、重启，双机原单写入后断线重连，再取原号和附件。执行机回报原主机；检查重放后只一次开轮、一次批准消费、一次交货。双账号分别观察预算/额度与逐项授权撤销；无证据的费用标未知/估算并保留原号。 |
 | 原生本人确认与外仓原现场 | Mac 实跑固定持钥程序；Windows 原生确认查设备和实例。Linux 原生现场按既定真机阶段登记；Windows/Linux 嵌入内容必须已执行验证。给节点改额、给指定设备授权、取消及替换目标，核屏幕、字节、签注与拒绝零写。F12 外仓条目由锁版桌面实跑，带产品提交、用例和结果。 |
 
-F12 的全部 enforced 条目由流水线实际执行。G04 对 U04a/U18/U22，G05 对 U13，G12 对 U19a/b、U20/U21，G10/G11 对 U10/U15，G02 对 U03/U14 各保留原失效条件，G16 接最终账本逐项对账（含未在此点名的现场及外部条目）。原形状正在被替换的当天，由接口作者同笔改其原现场输入与独立失败断言（例如 G04 的 ceo → raw、G05 的 U13 节点账、G11 的 U03 聊天读口）。G02 维护 F11 判定，G04/G11 各自在本波独占适配其五读负载；G16 不补交中间波应过的断言。只在冻结接口切换时等语义更新输入、输出路径和名称；缺外部证据仍挂原现场。批准、恢复与同协议重连不依赖 del3 已删的换版交接。
+F12 的全部 enforced 条目由流水线实际执行。G04 对 U04a/U18/U22，G05 对 U13，G12 对 U19a/b、U20/U21，G10 对 U10/U15、G11 对 U15 的订阅读口，G02 对照 U03/U14 的既有测速判据，各接口作者保留原失效条件，G16 接最终账本逐项对账（含未在此点名的现场及外部条目）。原形状正在被替换的当天，由接口作者同笔改其原现场输入与独立失败断言（例如 G04 的 ceo → raw、G05 的 U13 节点账、G11 的 U03 聊天读口）。G02 沿用 F11 判定，五读负载的独占交接为 G04（岗位地址）→ G05（U14 performance.ts 与 mailbox-proof.ts 的节点范围）→ G11（聊天分页协议）；G16 不补交中间波应过的断言。只在冻结接口切换时等语义更新输入、输出路径和名称；缺外部证据仍挂原现场。批准、恢复与同协议重连不依赖 del3 已删的换版交接。
 
 ## 11. Exception Routing
 
@@ -338,4 +409,4 @@ Required Resolution = 一次列齐文件、唯一写者、所需决议或现场�
 
 ## 12. Completion
 
-**蓝图已可派工。** 修复阶段全部合入并登记实际 build/int2 后开第一波。实施共 16 单、9 波、4 个 Slice。G16 交同一候选的十三项退出、逐读端真删证据、每段六格加积压格、六类恢复稽核、最终协议对照和 F12 全部回归。调度核对原生实跑、产品锁版及老板现场后判阶段退出。计划估时和本地替身均不作为现场验收结果。
+**蓝图已可派工。** 修复阶段全部合入并登记实际 build/int2 后开第一波。实施共 16 单、9 波、4 个 Slice。G16 交同一候选的十三项退出、逐读端真删证据、段末候选六格加积压格、六类恢复稽核、最终协议对照和 F12 全部回归。调度核对原生实跑、产品锁版及老板现场后判阶段退出。计划估时和本地替身均不作为现场验收结果。
