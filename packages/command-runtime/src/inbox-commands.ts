@@ -374,12 +374,12 @@ export function inboxViews(tx: ReadRows, items: readonly InboxItem<'wire'>[], vi
   function list(params: ListInboxParams = {}) {
     if (params.worldId !== undefined && params.worldId !== tx.world.worldId) fail('INVALID_ARGUMENT', 'params.worldId');
     if (params.cursor !== undefined) fail('INVALID_ARGUMENT', 'params.cursor');
-    return items.filter(item =>
+    return items.filter(item => agentOrigin(item) &&
       (params.scope === undefined || params.scope === (item.scope ?? (item.businessId === undefined ? 'world' : 'business'))) &&
       (params.businessId === undefined || params.businessId === item.businessId)).flatMap(item => visible(item) ?? []);
   }
   return {
-    read, list: (params?: ListInboxParams) => list(params).filter(agentOrigin),
+    read, list,
     agent(item: InboxItem<'wire'>) { return agentOrigin(item) ? visible(item) : undefined; },
     system(item: InboxItem<'wire'>, eventData?: Record<string, unknown>) {
       if (agentItem(item)) return;
