@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import { getValidator as driver } from '@rawdesk/contracts/driver/validate';
+import { openRoundDigest } from '@rawdesk/contracts/harness';
 import { getValidator as harness } from '@rawdesk/contracts/harness/validate';
 import { checkRemoteOpenRound, checkRemoteRpcLookup, checkRemoteRpcReply, checkRemoteSegment, checkRemoteSessionRpc, checkTreeOwnership,
   remoteReclaimThrough, type AuthenticatedExecutionLink } from '@rawdesk/contracts/devices/execution';
@@ -27,9 +28,11 @@ it('keeps the local open readable and binds the remote open to the issued permit
   expect(checkRemoteOpenRound({ ...link, execution: otherInstance }, undefined, remoteOpen)).toBe('PEER_IDENTITY_MISMATCH');
   expect(checkRemoteOpenRound(link, undefined, withLaunch({ parameterDigest: 'a'.repeat(64) }))).toBe('ACCESS_DENIED');
   const otherScope = { kind: 'occurrence', occurrenceId: 'due-17', scope: { scope: 'business', worldId: 'press', businessId: 'other' },
-    prompt: 'Check the latest delivery' };
-  expect(checkRemoteOpenRound(link, undefined, { ...remoteOpen, inputs: [otherScope], launch: { ...launch,
-    parameterDigest: 'c4b36f630576cf65c24d52c0b78ecf9c8982239dc1bd3f2c88a3c542800415a6' } })).toBe('ACCESS_DENIED');
+    prompt: 'Check the latest delivery' } as const;
+  const parameterDigest = '54efa3244a294949fdeb582a2bb9279f34665d7aa8ab6422e55a0be37b3f3723';
+  expect(openRoundDigest({ ...launch, inputs: [otherScope] })).toBe(parameterDigest);
+  expect(checkRemoteOpenRound(link, undefined, { ...remoteOpen, inputs: [otherScope],
+    launch: { ...launch, parameterDigest } })).toBe('ACCESS_DENIED');
   expect(checkRemoteOpenRound(reconnected, launch, withLaunch({ header: { ...launch.header, connectionGeneration: 7 } }))).toBe('WRITE_CONFLICT');
   expect(checkRemoteOpenRound(link, launch, withLaunch({ tree: { ...launch.tree, launchId: 'another' } }))).toBe('WRITE_CONFLICT');
   expect(checkRemoteOpenRound(link, launch, withLaunch({ permit: { ...launch.permit,

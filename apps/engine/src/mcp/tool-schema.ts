@@ -98,7 +98,7 @@ const descriptions: Record<string, string> = {
   'organization.spawnWorker': 'target 填父岗位完整地址。params 示例 {"presetRoleKey":"worker","displayName":"验收员"}。' +
     '默认继承调用岗位的 Agent。要另选已登记的 Agent，params 同时填 deviceId、instanceId 和 selection:{accountRef:"已登记的引用"}。返回 result.role 作为派单的 offeredTo。',
   'organization.create': 'target 用当前世界的地址（deviceId、instanceId、worldId），expectedVersion 填 0。' +
-    '建业务的 params 示例 {"kind":"node","id":"lab","displayName":"Skill实验室","executionScope":{"scope":"business","worldId":"本世界ID","businessId":"lab"}}。' +
+    '建业务的 params 示例 {"kind":"node","id":"lab","displayName":"Skill实验室","executionScope":{"scope":"business","worldId":"世界ID","businessId":"lab"}}。' +
     '新建业务时 id 与 executionScope.businessId 填同一值。' +
     '建 Leader、PM、Worker 时沿用这个 executionScope，每次改用 kind="role"、独立 id 和 displayName。新岗位默认继承调用岗位的 Agent，创建时可传 selection:{accountRef:"已登记的引用"}。',
   'organization.update': 'target 用当前世界的地址，expectedVersion 填 subject 当前版本（刚建好是 1）。' +

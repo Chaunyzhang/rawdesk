@@ -113,7 +113,7 @@ export const operations = {
     "mcp": null
   },
   "conversation.send": {
-    "description": "给本世界岗位发信，recipients 填一个完整岗位地址，带上 messageId 和 body。省略 conversationId 使用双方的专属会话，岗位给老板发信时 recipients 填 []。群聊用 kind=post 和 mentions 点名。也支持跨世界信、盲评答复和揭示。",
+    "description": "给当前世界的岗位发信，recipients 填一个完整岗位地址，带上 messageId 和 body。省略 conversationId 使用双方的专属会话，岗位给老板发信时 recipients 填 []。群聊用 kind=post 和 mentions 点名。也支持跨世界信、盲评答复和揭示。",
     "kind": "command",
     "owner": "conversations",
     "callers": [
@@ -167,7 +167,7 @@ export const operations = {
     "mcp": "conversation_delivery_status"
   },
   "assignments.dispatch": {
-    "description": "从自己的岗位派活。给本世界岗位时，target 填自己，offeredTo 填接单岗位完整地址，带上 workspace、messageId 和正文 body，可省略 conversationId。引擎把正文送进对方信箱并唤醒它，交货回到原单。公开招领和跨世界派单仍需指定会话。",
+    "description": "从自己的岗位派活。给当前世界的岗位时，target 填自己，offeredTo 填接单岗位完整地址，带上 workspace、messageId 和正文 body，可省略 conversationId。引擎把正文送进对方信箱并唤醒它，交货回到原单。公开招领和跨世界派单仍需指定会话。",
     "kind": "command",
     "owner": "assignments",
     "callers": [
