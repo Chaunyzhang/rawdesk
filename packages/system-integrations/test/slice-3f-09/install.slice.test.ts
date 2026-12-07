@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
@@ -14,7 +15,7 @@ it.runIf(process.platform === 'darwin')('runs the full native first-install comm
     const staged = join(temp, 'version');
     const scratch = join(temp, 'compat-scratch');
     mkdirSync(join(instance, 'versions'), { recursive: true });
-    const env = testEnvironment({ TMPDIR: temp, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' });
+    const env = testEnvironment({ TMPDIR: temp, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', COREPACK_ENABLE_NETWORK: '0' });
     const tools = join(temp, 'tools');
     const compatTools = join(temp, 'compat-tools');
     const receipt = join(temp, 'compatibility-arguments');
@@ -28,8 +29,20 @@ it.runIf(process.platform === 'darwin')('runs the full native first-install comm
       writeFileSync(join(tools, name), '#!/bin/sh\nexec ' + quote(process.execPath) + ' ' + quote(tool) + ' "$0" "$@"\n', { mode: 0o700 });
     }
     symlinkSync(join(tools, 'pnpm'), join(compatTools, 'pnpm'));
-    const packageEnv = { PNPM_CONFIG_OFFLINE: 'true', PNPM_CONFIG_STORE_DIR: env.PNPM_CONFIG_STORE_DIR,
-      PNPM_CONFIG_CACHE_DIR: env.PNPM_CONFIG_CACHE_DIR };
+    // Resolve the warmed caches before Toolchain replaces HOME with the instance root.
+    const home = env.HOME ?? homedir();
+    const storeDir = env.PNPM_CONFIG_STORE_DIR || execFileSync(pnpm, ['store', 'path'], { cwd: repo, env, encoding: 'utf8' }).trim();
+    const cacheDir = env.PNPM_CONFIG_CACHE_DIR || (env.XDG_CACHE_HOME
+      ? join(env.XDG_CACHE_HOME, 'pnpm')
+      : join(home, 'Library/Caches/pnpm'));
+    const corepackHome = env.COREPACK_HOME || join(home, '.cache/node/corepack');
+    const packageEnv = {
+      PNPM_CONFIG_OFFLINE: 'true',
+      PNPM_CONFIG_STORE_DIR: storeDir,
+      PNPM_CONFIG_CACHE_DIR: cacheDir,
+      COREPACK_ENABLE_NETWORK: '0',
+      ...(statSync(corepackHome, { throwIfNoEntry: false })?.isDirectory() && { COREPACK_HOME: corepackHome }),
+    };
     writeFileSync(join(tools, 'fixture.json'), JSON.stringify({ repo, pnpm, compatTools, receipt, scratch, instance, staged, path, packageEnv }));
     await testUpdater('testFirstInstallCompatibilityThroughToolchain', { ...env, RAWDESK_TEST_OPEN_SOURCE_PACKAGE: staged,
       RAWDESK_TEST_FIRST_INSTALL_PATH: tools + ':' + path, RAWDESK_TEST_FIRST_INSTALL_ROOT: instance }, 27_000);

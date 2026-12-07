@@ -30,8 +30,10 @@ it('U02 omits desktop inputs in an open-source checkout', () => withRoot(root =>
 }));
 
 if (process.platform === 'darwin') {
-  it('U01 publishes before sealing and reseals at the final path', () =>
-    testUpdater('testPublishedFirstTargetRecoversItsSealAndRejectsLinks'));
+  it('U01 publishes before sealing and reseals at the final path', async () => {
+    await testUpdater('testPublishedFirstTargetRecoversItsSealAndRejectsLinks');
+    await testUpdater('testResumeMacValidatesBeforeSealing');
+  });
 
   it('U06a first install runs only the compatibility check', () =>
     testUpdater('testFirstInstallOnlyRunsCompatibilityCheck'));
