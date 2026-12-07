@@ -348,8 +348,8 @@ pub enum GroupPostParamsKind {
     Post,
 }
 
-/// File the text and restricted source references only in conversations_blind_reply. Resolve
-/// author and collector on the writer.
+/// File the private blind reply into isolated memory storage with restricted source
+/// visibility. Resolve author and collector on the writer.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BlindReplyParams {

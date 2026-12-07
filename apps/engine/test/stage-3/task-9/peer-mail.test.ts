@@ -27,8 +27,8 @@ import { createFinalReaders } from '../../../src/runtime/final-reader.js';
 import { groups } from '../../../src/runtime/readers.js';
 import { worldCommit } from '../../../src/runtime/writer-commands.js';
 import { mailHandlers } from '../../../src/server.js';
-import { applyFinalCollection, readFinalChanges, readFinalPosition, resolveFinalChange } from '../../../src/memory/consume-final.js';
-import { mailEvidence } from '../../../src/memory/mail-evidence.js';
+import { watermark } from '@rawdesk/sqlite-store/world-db';
+import { readPendingChanges, readPendingWatermark } from '../../../src/memory/consume-final.js';
 import { A, B, editor, proofWorld } from './fixture.js';
 
 function identity({ worldId, ...address }: WorldAddress) {
@@ -205,17 +205,8 @@ function result<T>(reply: unknown) {
 }
 
 function collect(holder: ReturnType<typeof open>) {
-  const unexpected = () => { throw new Error('Unexpected collection source'); };
-  const evidence: Parameters<typeof resolveFinalChange>[2] = { mail: mailEvidence(holder.db, holder.world.worldId),
-    event: () => [], round: unexpected, owner: unexpected, approval: unexpected };
-  const changes = readFinalChanges(holder.db, 0);
-  const sequences = [...new Set(changes.map(change => change.commitSequence))];
-  let after = 0;
-  for (const sequence of sequences) {
-    const entries = changes.filter(change => change.commitSequence === sequence).flatMap(change => resolveFinalChange(holder.db, change, evidence));
-    after = holder.commit('memory.collectFinal', tx => applyFinalCollection(tx, { after, sequence, entries })).throughSequence;
-  }
-  expect(readFinalPosition(holder.db)).toEqual({ throughSequence: sequences.at(-1) });
+  expect(readPendingChanges(holder.db)).toEqual([]);
+  expect(readPendingWatermark(holder.db)).toBe(watermark(holder.db));
 }
 
 it('dispatches from a local role, returns while offline, and replays the original on a new authenticated link', async () => {

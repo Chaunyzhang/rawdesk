@@ -215,18 +215,15 @@ export function buildHotExplainQueries({ meta, sampleMsg, after, rawId = 'raw' }
     },
     {
       name: '16. [read] group-read.ts blindReplies() (scoped)',
-      sql: `SELECT * FROM conversations_blind_reply WHERE commit_sequence > ?
-        AND conversation_id = ? ORDER BY commit_sequence, conversation_id, reply_id`,
-      params: [0, ownerConv],
+      sql: `SELECT * FROM memory_blind_originals WHERE conversation_id = ?
+        AND published_commit_sequence > ? ORDER BY published_commit_sequence, conversation_id, reply_id`,
+      params: [ownerConv, 0],
     },
     {
-      name: '17. [read] group-read.ts directMailSource() (conversations_blind_reply)',
-      sql: `SELECT b.author_json, b.collector_json FROM conversations_blind_reply b
-        WHERE EXISTS (SELECT 1 FROM json_each(b.source_refs_json) r
-          WHERE r.value ->> '$.holder.deviceId'=? AND r.value ->> '$.holder.instanceId'=?
-          AND (r.value ->> '$.sourceId'=? OR coalesce(r.value ->> '$.recordId',
-            json_array(r.value ->> '$.holder.deviceId', r.value ->> '$.holder.instanceId', r.value ->> '$.sourceId'))=?))`,
-      params: [meta.instance.deviceId, meta.instance.instanceId, sampleMsg.id, null],
+      name: '17. [read] group-read.ts directMailSource() (memory_blind_source_refs)',
+      sql: `SELECT author_json, collector_json FROM memory_blind_source_refs
+        WHERE holder_device_id=? AND holder_instance_id=? AND source_id=?`,
+      params: [meta.instance.deviceId, meta.instance.instanceId, sampleMsg.id],
     },
     {
       name: '18. [read] group-read.ts readGroupMailbox() execution.finalEvidence reply scan',
@@ -389,15 +386,15 @@ export function buildHotExplainQueries({ meta, sampleMsg, after, rawId = 'raw' }
     },
     {
       name: '32. [read] group-read.ts blindReplies() unscoped (whole mailbox)',
-      sql: 'SELECT * FROM conversations_blind_reply WHERE commit_sequence > ? ORDER BY commit_sequence, conversation_id, reply_id',
+      sql: 'SELECT * FROM memory_blind_originals WHERE published_commit_sequence > ? ORDER BY published_commit_sequence, conversation_id, reply_id',
       params: [0],
     },
     {
       name: '33. [read] group-read.ts canReadRevealedMail() (per visible message N+1)',
       sql: `SELECT b.author_json, b.collector_json FROM current_rows r
-        LEFT JOIN conversations_blind_reply b ON b.conversation_id=r.value_json ->> '$.conversationId'
+        LEFT JOIN memory_blind_originals b ON b.conversation_id=r.value_json ->> '$.conversationId'
           AND b.reply_id=r.value_json ->> '$.replyId'
-        WHERE r.domain='conversations.revealDelivery' AND r.value_json ->> '$.mail.messageId'=? LIMIT 1`,
+        WHERE r.domain='conversations.revealDelivery' AND r.value_json ->> '$.mail.messageId'=?`,
       params: [sampleMsg.id],
     },
     {

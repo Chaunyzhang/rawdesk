@@ -217,8 +217,8 @@ export type GroupPostParams = {
 export type GroupPostParamsKind = "post";
 
 /**
- * File the text and restricted source references only in conversations_blind_reply. Resolve
- * author and collector on the writer.
+ * File the private blind reply into isolated memory storage with restricted source
+ * visibility. Resolve author and collector on the writer.
  */
 export type BlindReplyParams = {
     body:           string;

@@ -34,20 +34,25 @@ export function readGroupMailbox(db: DatabaseSync, viewer: ConversationViewer, l
   const messages: Message[] = [];
   const deliveries: RecipientReceipt[] = [];
   if (sameWorld(viewer.author, role)) {
-    const letters = db.prepare(`SELECT m.value_json AS mail, m.commit_sequence AS seq, d.value_json AS delivery
-      FROM current_rows m LEFT JOIN current_rows d ON d.domain='conversations.delivery' AND d.id=json_array(m.id, ?)
+    const letters = db.prepare(`SELECT m.value_json AS mail,
+        max(m.commit_sequence, coalesce(me.published_commit_sequence, m.commit_sequence)) AS seq,
+        d.value_json AS delivery
+      FROM current_rows m
+      LEFT JOIN current_rows d ON d.domain='conversations.delivery' AND d.id=json_array(m.id, ?)
+      LEFT JOIN memory_entries me ON me.category='message' AND me.world_id=? AND me.entry_key=m.id
       WHERE m.domain='conversations.message' ${conversationId === undefined ? '' : "AND m.value_json ->> '$.conversationId'=?"}
+      AND NOT EXISTS (SELECT 1 FROM memory_pending_sources p WHERE p.message_id = m.id)
       AND (d.id IS NOT NULL OR (m.value_json ->> '$.sender.kind'='role' AND m.value_json ->> '$.sender.subjectId'=?))
-      AND (m.commit_sequence>? OR EXISTS (SELECT 1 FROM json_each(m.value_json, '$.recipients') r
+      AND (m.commit_sequence>? OR me.published_commit_sequence>? OR EXISTS (SELECT 1 FROM json_each(m.value_json, '$.recipients') r
         JOIN current_rows changed ON changed.domain='conversations.delivery'
           AND changed.id=json_array(m.id, r.value ->> '$.roleId') AND changed.commit_sequence>?))
-      ORDER BY m.commit_sequence, m.id`);
+      ORDER BY seq, m.id`);
     const receipts = db.prepare(`SELECT d.value_json FROM json_each(?) r JOIN current_rows d
       ON d.domain='conversations.delivery' AND d.id=json_array(?, r.value ->> '$.roleId')
       AND (d.value_json ->> '$.recipient.deviceId', d.value_json ->> '$.recipient.instanceId', d.value_json ->> '$.recipient.worldId')
         = (r.value ->> '$.deviceId', r.value ->> '$.instanceId', r.value ->> '$.worldId')
       WHERE d.commit_sequence>? ORDER BY d.commit_sequence, d.id`);
-    for (const row of letters.iterate(role.roleId, ...(conversationId === undefined ? [] : [conversationId]), role.roleId, afterSequence, afterSequence)) {
+    for (const row of letters.iterate(role.roleId, role.worldId, ...(conversationId === undefined ? [] : [conversationId]), role.roleId, afterSequence, afterSequence, afterSequence)) {
       const mail = JSON.parse(String(row.mail)) as Message;
       const delivery = row.delivery === null ? undefined : JSON.parse(String(row.delivery)) as RecipientReceipt;
       const own = delivery?.memberVersion === mail.memberVersion && isDeepStrictEqual(delivery.recipient, role);
@@ -63,11 +68,17 @@ export function readGroupMailbox(db: DatabaseSync, viewer: ConversationViewer, l
   const replies: NonNullable<ConversationSnapshot['replies']> = [];
   const ownerChat = 'owner/' + role.roleId;
   if (sameWorld(viewer.author, role) && (conversationId === undefined || conversationId === ownerChat)) {
-    const sources = db.prepare(`SELECT value_json,commit_sequence FROM current_rows
-      WHERE domain='execution.finalEvidence' AND value_json ->> '$.kind'='reply'
-      AND value_json ->> '$.round.role.roleId'=? AND value_json ->> '$.conversationId'=? AND commit_sequence>?
-      ORDER BY commit_sequence,id`);
-    for (const row of sources.iterate(role.roleId, ownerChat, afterSequence)) {
+    const sources = db.prepare(`SELECT e.value_json,
+        max(e.commit_sequence, coalesce(me.published_commit_sequence, e.commit_sequence)) AS commit_sequence
+      FROM current_rows e
+      LEFT JOIN memory_entries me ON me.category='roundReply' AND me.world_id=?
+        AND me.entry_key=json_array(e.value_json ->> '$.round.attemptId', e.id)
+      WHERE e.domain='execution.finalEvidence' AND e.value_json ->> '$.kind'='reply'
+        AND e.value_json ->> '$.round.role.roleId'=? AND e.value_json ->> '$.conversationId'=?
+        AND NOT EXISTS (SELECT 1 FROM memory_pending_sources p WHERE p.category='roundReply' AND p.source_id=e.id)
+        AND (e.commit_sequence>? OR me.published_commit_sequence>?)
+      ORDER BY 2, e.id`);
+    for (const row of sources.iterate(role.worldId, role.roleId, ownerChat, afterSequence, afterSequence)) {
       const source = JSON.parse(String(row.value_json)) as OriginalRecord & { round: RoundRef };
       if (!canReadMailSource(db, viewer, source)) continue;
       replies.push({ round: source.round, sourceId: source.sourceId, conversationId: ownerChat,

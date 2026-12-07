@@ -167,16 +167,6 @@ export type SourceChunk = {
 }
 
 /**
- * Durable contiguous sequence for final-source collection. A failed source can be located
- * without rolling back its original transaction.
- */
-export type CollectionPosition = {
-    gapSequence?:    number;
-    gapSourceId?:    string;
-    throughSequence: number;
-}
-
-/**
  * Identify the start by record ID or by its source on the holder. The receiver authorizes
  * the start, each explicit edge and each returned endpoint.
  */
@@ -246,7 +236,7 @@ export type OriginalRecord = {
     occurredAtMs:     number;
     originalRef?:     string;
     recordId:         string;
-    role:             RoleAddress;
+    role?:            RoleAddress;
     round?:           RoundRef;
     scope:            ScopeKind;
     scopeId?:         string;
@@ -276,40 +266,3 @@ export type ScopeKind = "world" | "node";
 export type RetrievalType = "graph";
 
 export type Status = "ok" | "empty" | "error";
-
-/**
- * execution.mailContext is keyed by messageId. Capture the first authoritative commit time,
- * source role and ownership. Include the original round, effective settings and replied-to
- * source only when evidenced.
- *
- * Every scoped record carries an explicit world or node scope in this world.
- */
-export type MailContext = {
-    occurredAtMs:     number;
-    replyTo?:         RecordSourceRef;
-    role:             RoleAddress;
-    round?:           RoundRef;
-    scope:            ScopeKind;
-    scopeId?:         string;
-    settingsVersion?: string;
-    workspace?:       WorkspaceRef;
-    worldId:          string;
-}
-
-/**
- * Use holder and sourceId before the original collector has assigned a recordId.
- */
-export type RecordSourceRef = {
-    holder:    InstanceAddress;
-    recordId?: string;
-    sourceId:  string;
-}
-
-export type WorkspaceRef = {
-    ownerDeviceId: string;
-    /**
-     * POSIX path under the registered root. Use . for the root itself.
-     */
-    relativePath: string;
-    rootId:       string;
-}

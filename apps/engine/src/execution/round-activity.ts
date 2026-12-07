@@ -23,8 +23,41 @@ export function collectControlEvent(db: DatabaseSync, tx: WriteTransaction, even
   let approval: ManagedAction | undefined;
   if (event.kind === 'occupancy.interrupt' || event.kind === 'conversations.roundDelivery') {
     round = event.data.round as RoundRef | undefined;
-    if (event.kind === 'conversations.roundDelivery' && event.causeId)
-      mail = tx.readRow({ domain: 'conversations.message', id: event.causeId })?.value as Message | undefined;
+  }
+  let mailRecordId: string | undefined;
+  let mailContext: { sender?: Message['sender']; conversationId?: string } | undefined;
+  if (event.kind === 'conversations.roundDelivery' && event.causeId) {
+    mail = tx.readRow({ domain: 'conversations.message', id: event.causeId })?.value as Message | undefined;
+    if (mail) {
+      mailContext = { sender: mail.sender, conversationId: mail.conversationId };
+      const mapped = db.prepare('SELECT record_id FROM memory_message_map WHERE message_id=?').get(mail.messageId);
+      mailRecordId = mapped ? String(mapped.record_id) : originalId({ holder: mail.sender, sourceId: mail.messageId });
+    } else {
+      const mapped = db.prepare(`SELECT record_id, conversation_id, author_kind, author_subject_id, world_id
+        FROM memory_message_map WHERE message_id=?`).get(event.causeId);
+      if (mapped) {
+        mailRecordId = String(mapped.record_id);
+        mailContext = {
+          conversationId: String(mapped.conversation_id),
+          sender: {
+            deviceId: tx.world.deviceId,
+            instanceId: tx.world.instanceId,
+            worldId: String(mapped.world_id),
+            kind: String(mapped.author_kind) as Message['sender']['kind'],
+            subjectId: String(mapped.author_subject_id),
+          },
+        };
+      } else {
+        const pending = db.prepare('SELECT record_id, conversation_id FROM memory_pending_sources WHERE message_id=? LIMIT 1')
+          .get(event.causeId);
+        if (pending) {
+          mailRecordId = String(pending.record_id);
+          mailContext = pending.conversation_id
+            ? { conversationId: String(pending.conversation_id) }
+            : {};
+        }
+      }
+    }
   } else if (['approvals.approved', 'approvals.consumed', 'approvals.result'].includes(event.kind) && event.causeId) {
     approval = tx.readRow({ domain: 'approvals.action', id: event.causeId })?.value as ManagedAction | undefined;
     round = approval?.binding.originalAction.round;
@@ -34,12 +67,12 @@ export function collectControlEvent(db: DatabaseSync, tx: WriteTransaction, even
   if (tx.readRow(ref)) return;
   const attempt = tx.readRow(attemptRef(round.attemptId))?.value as RoundAttempt | undefined;
   if (!attempt) return;
-  const conversationId = mail?.conversationId ?? tx.readRow(intentRef(round.attemptId))?.value.conversationId as string | undefined;
+  const conversationId = mailContext?.conversationId ?? tx.readRow(intentRef(round.attemptId))?.value.conversationId as string | undefined;
   // Later vendor acknowledgements carry the original interrupt command ID.
   const initiating = event.kind === 'occupancy.interrupt' && db.prepare(`SELECT principal,subject_id FROM command_receipts
     WHERE command_id=? AND request_json ->> '$.method'='occupancy.interrupt'
       AND request_json ->> '$.params.round.attemptId'=? LIMIT 1`).get(event.commandId, round.attemptId);
-  const author = mail?.sender ?? { ...tx.world, kind: initiating ? initiating.principal as Message['sender']['kind'] : caller.principal,
+  const author = mailContext?.sender ?? { ...tx.world, kind: initiating ? initiating.principal as Message['sender']['kind'] : caller.principal,
     subjectId: initiating ? String(initiating.subject_id) : caller.subjectId };
   const owner = originalOwnership(tx.world.worldId, attempt.binding);
   const source: OriginalSource = { ...owner, holder: { deviceId: tx.world.deviceId, instanceId: tx.world.instanceId },
@@ -49,7 +82,11 @@ export function collectControlEvent(db: DatabaseSync, tx: WriteTransaction, even
     activity: { kind: event.kind === 'occupancy.interrupt' ? 'interrupt' : event.kind === 'conversations.roundDelivery' ? 'intervention' : 'approval' },
     sourceSequence: event.commitSequence ?? tx.commitSequence, ...owner, occurredAtMs: observedAtMs, ...(conversationId && { conversationId }),
     ...(approval && { approvalAction: approval.binding.originalAction }),
-    body: JSON.stringify({ ...event.data, ...(mail && { messageId: mail.messageId, body: mail.body }) }) });
+    body: JSON.stringify({
+      ...event.data,
+      ...(event.causeId && mailContext && { messageId: event.causeId }),
+      ...(mailRecordId && { recordId: mailRecordId }),
+    }) });
   put(tx, ref, source);
 }
 
@@ -347,7 +384,7 @@ export function readRoundActivity(db: DatabaseSync, request: WorkRequest<'conver
       AND i.id=json_array(s.value_json ->> '$.sourceId',s.value_json ->> '$.round.role.roleId')
       AND i.value_json ->> '$.attemptId'=s.value_json ->> '$.round.attemptId'))
     ${params.sourceId ? "AND (s.value_json ->> '$.sourceId'=? OR (s.domain='execution.toolProgress' AND s.id=?))" : ''}
-    ORDER BY s.commit_sequence,s.id`).iterate(JSON.stringify([...rounds.keys()]), ...(params.sourceId ? [params.sourceId, params.sourceId] : []));
+    ORDER BY s.commit_sequence,s.domain='memory.original',s.id`).iterate(JSON.stringify([...rounds.keys()]), ...(params.sourceId ? [params.sourceId, params.sourceId] : []));
   const originalCommit = db.prepare(`SELECT commit_sequence,value_json ->> '$.origin.messageId' AS dispatch_mail,
     value_json ->> '$.mail.messageId' AS delivery_mail,value_json ->> '$.actionId' AS action_id FROM current_rows WHERE domain=? AND id=?`);
   function sourceSequence(source: Source) {
@@ -367,7 +404,9 @@ export function readRoundActivity(db: DatabaseSync, request: WorkRequest<'conver
     AND (m.value_json ->> '$.sender.deviceId',m.value_json ->> '$.sender.instanceId',
       m.value_json ->> '$.sender.worldId',m.value_json ->> '$.sender.subjectId')=(?,?,?,?)
     AND NOT EXISTS (SELECT 1 FROM current_rows old WHERE old.domain='execution.mailSource' AND old.id=m.id)`);
-  function outgoingLetter(source: Source): Message | undefined {
+  const mappedMail = db.prepare(`SELECT message_id, conversation_id FROM memory_message_map
+    WHERE message_id=? AND author_kind='role' AND author_subject_id=? AND world_id=?`);
+  function outgoingLetter(source: Source): Pick<Message, 'messageId' | 'conversationId' | 'recipients'> | undefined {
     if (source.author?.kind !== 'role' || source.author.subjectId !== role) return;
     let id;
     switch (source.kind) {
@@ -378,6 +417,10 @@ export function readRoundActivity(db: DatabaseSync, request: WorkRequest<'conver
     }
     const row = id && sentLetter.get(id, target.deviceId, target.instanceId, target.worldId, role);
     if (row) return JSON.parse(String(row.value_json)) as Message;
+    const mapped = id && mappedMail.get(id, role, target.worldId);
+    if (mapped) {
+      return { messageId: String(mapped.message_id), conversationId: String(mapped.conversation_id), recipients: [] };
+    }
   }
   let progressCommit: number | undefined;
   for (const r of rows) {

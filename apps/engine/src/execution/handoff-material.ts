@@ -147,7 +147,7 @@ function materialReader(db: DatabaseSync, tx: TransactionReader, request: CarryR
     if (!found) return 'unavailable';
     const { source, work, mail } = found;
     const recordId = originalId(source);
-    const linkedId = work && workRecordId(db, work, { canRead: record => sameWorld(record.role, role) && canRead(record),
+    const linkedId = work && workRecordId(db, work, { canRead: record => Boolean(record.role && sameWorld(record.role, role)) && canRead(record),
       canFollow: () => true });
     const saved = atSource<OriginalRecord>('memory.original', linkedId ?? recordId);
     const stored = saved && readMailOriginal(db, viewer, linkedId ?? recordId);
@@ -367,7 +367,7 @@ function materialReader(db: DatabaseSync, tx: TransactionReader, request: CarryR
     for (const { id, value } of through<OriginalRecord>('memory.original')) {
       if (!scopeMatches(value, scope)) continue;
       records.set(id, value);
-      if (sameRole(value.role, role) && (value.kind === 'correction' || value.kind === 'rejection') &&
+      if (value.role && sameRole(value.role, role) && (value.kind === 'correction' || value.kind === 'rejection') &&
           !representedRejections.has(value.sourceId)) {
         const source = originalSource(value);
         if (typeof readOriginal(source, 'correction') !== 'string') addOriginal('correction', source);

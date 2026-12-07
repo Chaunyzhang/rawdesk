@@ -120,8 +120,32 @@ export async function runEquivalenceCheck(options = {}) {
         sql: 'SELECT world_id, source_device_id, principal, subject_id, source_generation, command_id, request_digest, request_json, caller_json, receipt_json, commit_sequence FROM command_receipts ORDER BY commit_sequence, command_id',
       },
       {
-        name: 'conversations_blind_reply',
-        sql: 'SELECT * FROM conversations_blind_reply ORDER BY conversation_id, reply_id',
+        name: 'memory_blind_originals',
+        sql: 'SELECT * FROM memory_blind_originals ORDER BY conversation_id, reply_id',
+      },
+      {
+        name: 'memory_pending_blind_replies',
+        sql: 'SELECT * FROM memory_pending_blind_replies ORDER BY conversation_id, reply_id',
+      },
+      {
+        name: 'memory_blind_source_refs',
+        sql: 'SELECT * FROM memory_blind_source_refs ORDER BY conversation_id, reply_id, holder_device_id, holder_instance_id, source_id',
+      },
+      {
+        name: 'memory_message_map',
+        sql: 'SELECT * FROM memory_message_map ORDER BY message_id',
+      },
+      {
+        name: 'memory_entries',
+        sql: 'SELECT * FROM memory_entries ORDER BY category, world_id, entry_key',
+      },
+      {
+        name: 'memory_fact_ordinals',
+        sql: 'SELECT * FROM memory_fact_ordinals ORDER BY fact_domain, fact_key',
+      },
+      {
+        name: 'memory_pending_sources',
+        sql: 'SELECT * FROM memory_pending_sources ORDER BY pending_id',
       },
     ];
 

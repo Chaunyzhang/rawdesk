@@ -149,30 +149,6 @@ export async function runBenchWorker(options) {
                 mods.roundActivity.collectControlEvent(db, tx, event, caller, Date.now());
               }
             }
-            for (const row of changes.rows ?? []) {
-              const { ref, next } = row;
-              if (ref.domain === 'conversations.message') {
-                const mail = next.value;
-                const localRecipient = mail.recipients.find(r =>
-                  r.worldId === world.worldId && r.deviceId === world.deviceId && r.instanceId === world.instanceId,
-                );
-                const role = mail.sender.kind === 'role' && mail.sender.worldId === world.worldId
-                  ? { ...world, roleId: mail.sender.subjectId }
-                  : localRecipient;
-                if (role) {
-                  const ownerScope = mail.scope
-                    ? { scope: mail.scope, worldId: mail.worldId ?? world.worldId, ...(mail.scope === 'node' && mail.scopeId && { scopeId: mail.scopeId }) }
-                    : mods.assignmentCommands.workScope(tx, {}, localRecipient ?? role);
-                  const ctxRef = { domain: 'execution.mailContext', id: ref.id };
-                  if (!tx.readRow(ctxRef)) {
-                    mods.wakeMod.put(tx, ctxRef, { occurredAtMs: Date.now(), ...ownerScope, role });
-                  }
-                }
-                const cmdKey = { domain: 'execution.mailCommand', id: mail.commandId };
-                const prior = tx.readRow(cmdKey)?.value.messageIds;
-                mods.wakeMod.put(tx, cmdKey, { messageIds: [...(prior ?? []), mail.messageId] });
-              }
-            }
           },
         }));
       },
@@ -222,8 +198,18 @@ export async function runBenchWorker(options) {
       const db = mods.worldDb.openWorldDatabase({ path: workDb, world });
       const { bizScope, rawId } = resolveOrgIds(db);
       const writerInst = instrumentWriterDatabase(db);
+      let measuredOp = null;
+      const withMeasuredOp = (opName, fn) => {
+        const prev = measuredOp;
+        measuredOp = opName;
+        try { return fn(); } finally { measuredOp = prev; }
+      };
       const createWakeWiring = () => {
-        const baseWriter = mods.writerMod.worldTransactions(db, world, mods.sessionCaller.checkSessionWrite);
+        const baseWriter = mods.writerMod.worldTransactions(db, world, mods.sessionCaller.checkSessionWrite, {
+          onTransactionTiming(sample) {
+            if (measuredOp) writerInst.pushNativeSample({ ...sample, op: measuredOp });
+          },
+        });
         const colPort = createCollectionCommit(db, baseWriter);
         const mailHandlerFor = mods.serverMod.mailHandlers(presetsDir, world);
         const sendHandler = mods.interveneMod.interventionMailHandler(mailHandlerFor('conversation.send'));
@@ -264,9 +250,7 @@ export async function runBenchWorker(options) {
 
       const executeWakeIteration = async (i, recordMetrics) => {
         const msgId = `bench-wake-msg-${i}`;
-        const sendWrapper = fn => (recordMetrics
-          ? writerInst.runTransaction('conversation.send', fn, () => mods.worldDb.watermark(db))
-          : fn());
+        const sendWrapper = fn => (recordMetrics ? withMeasuredOp('conversation.send', fn) : fn());
         const tSend0 = performance.now();
         const sendRcpt = sendWrapper(() => mods.executeMod.execute(wiring.colPort, {
           protocolMajor: 1,
@@ -297,9 +281,7 @@ export async function runBenchWorker(options) {
         const peerRes = await mods.roundAdmission.drivePeerRound({ world, db, commit: (m, fn) => writeTx(m, fn) }, ceo);
         if (peerRes !== 'local') throw new Error(`Expected local seat, got ${peerRes}`);
 
-        const execWrapper = (txOp, fn) => (recordMetrics
-          ? writerInst.runTransaction(txOp, fn, () => mods.worldDb.watermark(db))
-          : fn());
+        const execWrapper = (txOp, fn) => (recordMetrics ? withMeasuredOp(txOp, fn) : fn());
 
         const tp0 = performance.now();
         const prepared = execWrapper('execution.prepare', () => writeTx('execution.prepare', tx => {
@@ -441,9 +423,19 @@ export async function runBenchWorker(options) {
       const writeDb = mods.worldDb.openWorldDatabase({ path: workDb, world });
       const readDb = new DatabaseSync(workDb, { readOnly: true });
       const writerInst = instrumentWriterDatabase(writeDb);
+      let measuredOp = null;
+      const withMeasuredOp = (opName, fn) => {
+        const prev = measuredOp;
+        measuredOp = opName;
+        try { return fn(); } finally { measuredOp = prev; }
+      };
 
       const createPushWiring = () => {
-        const baseWriter = mods.writerMod.worldTransactions(writeDb, world, mods.sessionCaller.checkSessionWrite);
+        const baseWriter = mods.writerMod.worldTransactions(writeDb, world, mods.sessionCaller.checkSessionWrite, {
+          onTransactionTiming(sample) {
+            if (measuredOp) writerInst.pushNativeSample({ ...sample, op: measuredOp });
+          },
+        });
         const colPort = createCollectionCommit(writeDb, baseWriter);
         const mailHandlerFor = mods.serverMod.mailHandlers(presetsDir, world);
         const sendHandler = mods.interveneMod.interventionMailHandler(mailHandlerFor('conversation.send'));
@@ -468,9 +460,7 @@ export async function runBenchWorker(options) {
 
       const executePushIteration = (i, recordMetrics) => {
         const prevWatermark = mods.worldDb.watermark(readDb);
-        const sendWrapper = fn => (recordMetrics
-          ? writerInst.runTransaction('conversation.send', fn, () => mods.worldDb.watermark(writeDb))
-          : fn());
+        const sendWrapper = fn => (recordMetrics ? withMeasuredOp('conversation.send', fn) : fn());
         const tSend0 = performance.now();
         const rcpt = sendWrapper(() => mods.executeMod.execute(wiring.colPort, {
           protocolMajor: 1,

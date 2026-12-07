@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { WorldAddress } from '@rawdesk/contracts/base';
-import type { CollectionPosition, OriginalRecord, OriginalRelation } from '@rawdesk/contracts/original';
+import type { OriginalRecord, OriginalRelation } from '@rawdesk/contracts/original';
 import { relationId } from './relations.js';
 
 export type SourceKey = Pick<OriginalRecord, 'holder' | 'sourceId'>;
@@ -34,9 +34,11 @@ function insertOnce(tx: ReadRows, domain: string, id: string, value: OriginalRec
 }
 
 export function appendOriginal(tx: ReadRows, record: OriginalRecord, relations: readonly OriginalRelation[]) {
-  const { role } = record;
-  if (record.recordId !== originalId(record) || role.worldId !== tx.world.worldId ||
-      role.deviceId !== tx.world.deviceId || role.instanceId !== tx.world.instanceId) {
+  const { role, worldId } = record;
+  const validWorld = role
+    ? role.worldId === tx.world.worldId && role.deviceId === tx.world.deviceId && role.instanceId === tx.world.instanceId
+    : worldId === tx.world.worldId && record.holder.deviceId === tx.world.deviceId && record.holder.instanceId === tx.world.instanceId;
+  if (record.recordId !== originalId(record) || !validWorld || (worldId !== undefined && worldId !== tx.world.worldId)) {
     throw new Error('Original does not belong to this world or source');
   }
   if (!Number.isSafeInteger(record.occurredAtMs) || record.occurredAtMs < 0 || typeof record.body !== 'string') {
@@ -52,22 +54,4 @@ export function appendOriginal(tx: ReadRows, record: OriginalRecord, relations: 
     seen.add(edge.edgeId);
   }
   return { rows };
-}
-
-export const collectionRef = { domain: 'memory.collection', id: 'final' };
-
-export function collectionPosition(tx: ReadRows): CollectionPosition {
-  return tx.readRow(collectionRef)?.value as CollectionPosition | undefined ?? { throughSequence: 0 };
-}
-
-export function advanceCollection(tx: ReadRows, position: CollectionPosition) {
-  const old = tx.readRow(collectionRef);
-  const through = (old?.value as CollectionPosition | undefined)?.throughSequence ?? 0;
-  if (position.throughSequence < through || (position.gapSequence !== undefined &&
-      position.gapSequence <= position.throughSequence)) throw new Error('Invalid final collection position');
-  const version = old?.version ?? 0;
-  const stored = storedValue(position);
-  return { rows: isDeepStrictEqual(old?.value, stored) ? [] : [{
-    ref: collectionRef, expectedVersion: version, next: { version: version + 1, value: stored },
-  }] };
 }

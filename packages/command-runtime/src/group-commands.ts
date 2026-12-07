@@ -2,7 +2,7 @@ import { validateGroupSelection } from '@rawdesk/organization/relations';
 import { isDeepStrictEqual } from 'node:util';
 import type { BlindReplyView, CommandError, FailedReceipt, Message, MessageAuthor, RecordSourceRef, RoleAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import type { MembershipSnapshot, RevealDelivery } from '@rawdesk/contracts/collaboration';
-import type { MailContext, OriginalRecord } from '@rawdesk/contracts/original';
+import type { OriginalRecord } from '@rawdesk/contracts/original';
 import type { OriginalSource, RoundAttempt } from '@rawdesk/contracts/round';
 import { asMember, addressedMembers, groupCreationRef, memberKey, sameWorld, type ConversationMembership } from '@rawdesk/conversations/members';
 import { membershipRef, sendMessage } from '@rawdesk/conversations/mailbox';
@@ -87,18 +87,21 @@ function publicMail(tx: TransactionReader, caller: AuthenticatedCaller, commandI
   const origin = params.causeKind === 'message' && params.causeId
     ? tx.readRow({ domain: 'conversations.message', id: params.causeId })?.value as Message | undefined
     : undefined;
-  const replyTo = origin && { holder: { deviceId: tx.world.deviceId, instanceId: tx.world.instanceId }, sourceId: origin.messageId };
-  const causeRecord = causeRecordId && replyTo && originalId(replyTo) === causeRecordId
+  const causeRecord = causeRecordId && origin
     ? tx.readRow({ domain: 'memory.original', id: causeRecordId })?.value as OriginalRecord | undefined
     : undefined;
-  const context: MailContext = { ...scope, workspace, occurredAtMs: now(), role,
+  const replyTo = causeRecord && originalId(causeRecord) === causeRecordId
+    ? { holder: causeRecord.holder, sourceId: causeRecord.sourceId, recordId: causeRecordId }
+    : undefined;
+  tx.noteMemoryContext?.(params.messageId, {
+    occurredAtMs: now(),
     ...(round && attempt && { round, settingsVersion: attempt.binding.settingsVersion }),
-    ...(replyTo && { replyTo: { ...replyTo, ...(causeRecord && originalId(causeRecord) === causeRecordId && { recordId: causeRecordId }) } }) };
+    ...(replyTo && { replyTo }),
+  });
   validateGroupSelection(tx, scope, params, sent.message.mentions ?? []);
   const wakes = sent.wakeRecipients.flatMap(recipient =>
     markMailPending(sent.message, recipient, tx.readRow(mailWakeupRef(recipient))?.version ?? 0).rows);
-  const rows: NonNullable<DomainChanges['rows']>[number][] = [...sent.changes.rows, { ref: { domain: 'execution.mailContext', id: params.messageId }, expectedVersion: 0,
-    next: { version: 1, value: context } }, ...wakes];
+  const rows: NonNullable<DomainChanges['rows']>[number][] = [...sent.changes.rows, ...wakes];
   return { status: 'received' as const, result: sent.result, changes: { ...sent.changes, rows } };
 }
 
@@ -120,6 +123,14 @@ function sendGroup(tx: TransactionReader, request: CollaborationRequest<'convers
   if (params.kind === 'reveal') {
     const reply = services.readBlindReply({ author: sender, trustedOwner: services.trustedOwner(caller) }, params.conversationId, params.replyId);
     if (!reply || memberKey(reply.collector) !== memberKey(sender)) return failed(commandId, 'ACCESS_DENIED', 'params.replyId');
+    if (tx.pendingBlindReply?.(params.conversationId, params.replyId)) {
+      const conflict: FailedReceipt = {
+        commandId,
+        status: 'failed',
+        error: { code: 'WRITE_CONFLICT', location: 'params.replyId', correlationId: commandId, retry: 'reconcileFirst' },
+      };
+      return conflict;
+    }
     const membership = tx.readRow(membershipVersionRef(params.conversationId, params.memberVersion))?.value as MembershipSnapshot | undefined;
     if (membership?.kind !== 'blind') return failed(commandId, 'INVALID_ARGUMENT', 'params.memberVersion');
     if (params.recipients.some(role => !hasMember(membership, asMember(role))) ||

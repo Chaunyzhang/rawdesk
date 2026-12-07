@@ -7,6 +7,7 @@ import { canonicalOwnerJSON, challengeRequest, issueOwnerChallenge } from '@rawd
 import type { ApprovalDecision } from '@rawdesk/contracts/approval';
 import { canonicalJson, type MessageAuthor, type Receipt, type RoleAddress } from '@rawdesk/contracts/base';
 import type { ActivityDetail, RoundInput } from '@rawdesk/contracts/driver';
+import type { OriginalRecord } from '@rawdesk/contracts/original';
 import type { ArtifactVersion, AssignmentView, Delivery, Worktree } from '@rawdesk/contracts/work';
 import { membershipRef, sendMessage, type ConversationMembership } from '@rawdesk/conversations/mailbox';
 import { appendOriginal, originalId, originalRecord } from '@rawdesk/memory/originals';
@@ -16,7 +17,7 @@ import { watermark } from '@rawdesk/sqlite-store/world-db';
 import { prepareHandoffMaterial } from '../../../src/execution/handoff-material.js';
 import { ingestInterventionReport } from '../../../src/execution/intervene.js';
 import { put } from '../../../src/execution/wake.js';
-import { committedMail, resolveFinalChange } from '../../../src/memory/consume-final.js';
+import { committedMail } from '../../../src/memory/consume-final.js';
 import { roundReplyEntry } from '../../../src/execution/message-source.js';
 import { business, ceo, world, editor, fixture, host, owner, shop, studio } from '../task-4/fixture.js';
 
@@ -250,13 +251,11 @@ it('automatically collects scoped assignments, related originals, constraints, c
   applied(execute(f.writer, { ...header, target: editor, method: 'assignments.putTodo', commandId: 'pending',
     expectedVersion: 0, params: { assignmentId: job.assignmentId, todoId: 'todo', title: '待补一份校验报告',
       status: 'next', acceptance: '必须保留校验报告' } }, owner, f.assignments['assignments.putTodo']));
-  const jobOriginal = originalRecord({ holder: host, sourceId: job.assignmentId, role: ceo, author: author(),
-    ...business('a'), commandId: job.dispatchCommandId, kind: 'assignment', body: '当前业务的目标', occurredAtMs: 1 });
+  const jobOriginalId = originalId({ holder: ceo, sourceId: job.assignmentId });
   const revision = originalRecord({ holder: host, sourceId: 'linked-revision', role: ceo, author: author(),
     ...business('a'), commandId: 'revision', kind: 'message', body: '显式关联的修订', occurredAtMs: 2 });
   f.write(tx => {
-    tx.apply(appendOriginal(tx, jobOriginal, []));
-    tx.apply(appendOriginal(tx, revision, [explicitRelation(revision.recordId, 'supplements', jobOriginal.recordId)]));
+    tx.apply(appendOriginal(tx, revision, [explicitRelation(revision.recordId, 'supplements', jobOriginalId)]));
   });
   const hidden = offered(f, '不应传入的盲评派单');
   sealed(f, [source(hidden.assignmentId)]);
@@ -291,7 +290,7 @@ it('automatically collects scoped assignments, related originals, constraints, c
           tx.apply(appendOriginal(tx, cause.record, cause.relations));
         // #18: even an explicitly supplemented work item keeps the final report in the speech block.
         tx.apply(appendOriginal(tx, entry.record, [...entry.relations,
-          explicitRelation(entry.record.recordId, 'supplements', jobOriginal.recordId)]));
+          explicitRelation(entry.record.recordId, 'supplements', jobOriginalId)]));
       });
     }
   }
@@ -337,9 +336,6 @@ it('keeps identical fixed-cut assignment text, file and digest across claim, del
   applied(execute(f.writer, { ...header, target: ceo, method: 'assignments.returnForRework', commandId: 'late-rework',
     params: { assignmentId: job.assignmentId, messageId: 'late-rework-mail', body: '水位后退回' } },
   owner, f.assignments['assignments.returnForRework']));
-  f.write(tx => tx.apply(appendOriginal(tx, originalRecord({ holder: host, sourceId: job.assignmentId, role: ceo,
-    author: author(), ...business('a'), commandId: job.dispatchCommandId, kind: 'assignment', body: '固定水位前的目标',
-    occurredAtMs: 1 }), [])));
   expect(prepare(f, blocks, cut)).toEqual(first);
   expect(prepare(f, undefined, cut)).toEqual(automatic);
 });
@@ -368,22 +364,14 @@ it('does not turn another role’s reply chain and acceptance criteria into requ
       status: 'next', acceptance: 'CEO 的验收约束' } }, owner, f.assignments['assignments.putTodo']));
 
   const base = { holder: host, role: ceo, author: author(), ...business('a'), occurredAtMs: 7 };
-  const shared = originalRecord({ ...base, role: editor, sourceId: 'shared-message', kind: 'message',
-    body: 'shared-message', commandId: 'shared-message' });
-  const reply = originalRecord({ ...base, sourceId: 'ceo-reply', kind: 'reply', body: 'ceo-reply', commandId: 'ceo-reply' });
   const correction = originalRecord({ ...base, author: { ...world, kind: 'owner', subjectId: owner.subjectId },
     sourceId: 'ceo-correction', kind: 'correction', body: '只对 CEO 发出的纠偏', commandId: 'ceo-correction' });
-  const deliveredRecord = originalRecord({ ...base, sourceId: delivery.deliveryId, kind: 'delivery',
-    body: '原单已经交货', commandId: delivery.commandId });
-  const job = originalRecord({ ...base, sourceId: foreignJob.assignmentId, kind: 'assignment',
-    body: 'ceo-job', commandId: foreignJob.dispatchCommandId });
+  const replyId = originalId({ holder: ceo, sourceId: 'ceo-reply' });
+  const deliveredRecordId = originalId({ holder: ceo, sourceId: delivery.deliveryId });
   f.write(tx => {
-    tx.apply(appendOriginal(tx, shared, []));
-    tx.apply(appendOriginal(tx, reply, [explicitRelation(reply.recordId, 'reply', shared.recordId)]));
-    tx.apply(appendOriginal(tx, correction, [explicitRelation(correction.recordId, 'corrects', reply.recordId)]));
-    tx.apply(appendOriginal(tx, job, []));
-    tx.apply(appendOriginal(tx, deliveredRecord, [explicitRelation(deliveredRecord.recordId, 'reply', reply.recordId),
-      explicitRelation(deliveredRecord.recordId, 'dispatchDelivery', job.recordId)]));
+    const deliveredRecord = tx.readRow({ domain: 'memory.original', id: deliveredRecordId })!.value as OriginalRecord;
+    tx.apply(appendOriginal(tx, correction, [explicitRelation(correction.recordId, 'corrects', replyId)]));
+    tx.apply(appendOriginal(tx, deliveredRecord, [explicitRelation(deliveredRecord.recordId, 'reply', replyId)]));
   });
 
   const automatic = prepare(f);
@@ -476,28 +464,9 @@ it('keeps signed rejection and approval-card replies as full corrections while t
     owner, control, lookup, now)) as ApprovalDecision;
   const rejected = prepare(f);
   if (!rejected.ok) throw Error(JSON.stringify(rejected));
-  const unused = () => { throw Error('Unexpected rejection record source'); };
-  const roundEntries = resolveFinalChange(f.db, { domain: 'memory.roundSource', sourceId, commitSequence: watermark(f.db) }, {
-    mail: unused, approval: unused, owner: unused, event: unused,
-    round: () => ({
-      kind: 'action', context: { ...business('a'), author: author(editor), occurredAtMs: 700,
-        body: String(f.db.prepare("SELECT value_json ->> '$.body' AS body FROM current_rows WHERE domain='execution.finalEvidence' AND id=?").get(sourceId)!.body) },
-    }),
-  });
-  const rejectionEntries = resolveFinalChange(f.db, { domain: 'approvals.decision', sourceId: decision.decisionId,
-    commitSequence: watermark(f.db) }, {
-    mail: unused, round: unused, approval: unused, event: unused,
-    owner: () => ({ ...world, kind: 'owner', subjectId: owner.subjectId }),
-  });
-  expect(rejectionEntries).toMatchObject([{ record: { kind: 'rejection', sourceId: decision.decisionId } }]);
-  f.write(tx => {
-    for (const { record, relations } of [...roundEntries, ...rejectionEntries]) tx.apply(appendOriginal(tx, record, relations));
-  });
-  const collected = prepare(f);
-  if (!collected.ok) throw Error(JSON.stringify(collected));
-  expect(collected.blocks).toEqual(rejected.blocks);
-  expect(collected.omissions).toEqual(rejected.omissions);
-  expect(collected.blocks.flatMap(block => block.items).filter(item => 'body' in item && item.body.includes('完整的驳回理由')))
+  const decisionRecord = f.write(tx => tx.readRow({ domain: 'memory.original', id: originalId({ holder: host, sourceId: decision.decisionId }) })?.value);
+  expect(decisionRecord).toMatchObject({ kind: 'rejection', sourceId: decision.decisionId });
+  expect(rejected.blocks.flatMap(block => block.items).filter(item => 'body' in item && item.body.includes('完整的驳回理由')))
     .toMatchObject([{ body: '老板已驳回 git.merge。\n完整的驳回理由' }]);
 
   const decisionRef = source(decision.decisionId);

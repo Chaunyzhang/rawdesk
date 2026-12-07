@@ -2,21 +2,20 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
-import { getValidator } from '@rawdesk/contracts/original/validate';
 import type { WorldAddress, Message } from '@rawdesk/contracts/base';
-import { applyFinalCollection, readFinalChanges, readFinalPosition, resolveFinalChange } from '../../../src/memory/consume-final.js';
-import { mailEvidence } from '../../../src/memory/mail-evidence.js';
+import { originalId } from '@rawdesk/memory/originals';
+import { readPendingChanges, readPendingWatermark } from '../../../src/memory/consume-final.js';
 import { A, B, editor, proofWorld } from './fixture.js';
 
-it.each(['incoming', 'owner-outgoing', 'empty-incoming', 'empty-owner-outgoing', 'legacy-empty-incoming'] as const)('collects or advances over %s cross-world mail', async direction => {
+it.each(['incoming', 'owner-outgoing', 'empty-incoming', 'empty-owner-outgoing'] as const)('publishes or omits %s cross-world mail without fabricating role', async direction => {
   const root = mkdtempSync(join(tmpdir(), 'rawdesk-s3-9-memory-'));
   let holder: ReturnType<typeof proofWorld> | undefined;
   try {
     holder = proofWorld(root, A);
     const workspace = holder.workspace;
     const other: WorldAddress = B;
+    const incoming = direction.endsWith('incoming');
     const sequence = holder.commit('fixture.mail', tx => {
-      const incoming = direction.endsWith('incoming');
       const mail: Message = { conversationId: 'thread', messageId: 'letter', commandId: 'command', body: '正文',
         scope: 'world', worldId: A.worldId, memberVersion: 1, commitSequence: tx.commitSequence,
         sender: { ...(incoming ? other : A), kind: incoming ? 'role' : 'owner', subjectId: incoming ? 'foreign-role' : 'owner' },
@@ -25,28 +24,21 @@ it.each(['incoming', 'owner-outgoing', 'empty-incoming', 'empty-owner-outgoing',
         next: { version: 1, value: mail } }] });
       return tx.commitSequence;
     });
-    const [change] = readFinalChanges(holder.db, sequence - 1);
-    const unexpected = () => { throw new Error('Unexpected collection source'); };
-    const evidence: Parameters<typeof resolveFinalChange>[2] = { mail: mailEvidence(holder.db, A.worldId),
-      event: unexpected, round: unexpected, owner: unexpected, approval: unexpected };
-    const entries = resolveFinalChange(holder.db, change!, evidence);
-    const context = holder.db.prepare("SELECT value_json FROM current_rows WHERE domain='execution.mailContext' AND id='letter'").get();
-    if (direction === 'legacy-empty-incoming') {
-      // Model the invalid but committed context written by a pre-fix binary.
-      holder.db.prepare("DELETE FROM current_rows WHERE domain='execution.mailSkipped' AND id='letter'").run();
-      holder.commit('fixture.legacy-context', tx => tx.apply({ rows: [{ ref: { domain: 'execution.mailContext', id: 'letter' },
-        expectedVersion: 0, next: { version: 1, value: { occurredAtMs: 1, scope: 'world', worldId: A.worldId } } }] }));
-      expect(resolveFinalChange(holder.db, change!, evidence)).toEqual([]);
-    }
+    const row = holder.db.prepare("SELECT value_json FROM current_rows WHERE domain='memory.original'").get() as { value_json: string } | undefined;
+    const original = row ? JSON.parse(row.value_json) : undefined;
     if (direction === 'incoming') {
-      expect(entries).toMatchObject([{ record: { role: editor(A), author: { ...B, subjectId: 'foreign-role' } } }]);
-      expect(getValidator('#/definitions/MailContext')(JSON.parse(String(context?.value_json)))).toBe(true);
+      expect(original).toMatchObject({ role: editor(A), author: { ...B, subjectId: 'foreign-role' },
+        recordId: originalId({ holder: editor(A), sourceId: 'letter' }) });
+    } else if (direction === 'owner-outgoing' || direction === 'empty-owner-outgoing') {
+      // Zero-local-role owner mail publishes as a world-owned original without fabricating a 'raw' role.
+      expect(original).toMatchObject({ worldId: A.worldId, author: { ...A, kind: 'owner', subjectId: 'owner' },
+        recordId: originalId({ holder: A, sourceId: 'letter' }) });
+      expect(original).not.toHaveProperty('role');
     } else {
-      expect(entries).toEqual([]);
-      expect(context).toBeUndefined();
+      expect(original).toBeUndefined();
     }
-    holder.commit('memory.collectFinal', tx => applyFinalCollection(tx, { after: 0, sequence, entries: [...entries] }));
-    expect(readFinalPosition(holder.db)).toEqual({ throughSequence: sequence });
+    expect(readPendingChanges(holder.db)).toEqual([]);
+    expect(readPendingWatermark(holder.db)).toBe(sequence);
   } finally {
     try { await holder?.close(); } finally { rmSync(root, { recursive: true, force: true }); }
   }

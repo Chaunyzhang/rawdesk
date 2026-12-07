@@ -1,17 +1,24 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { readExecutionScope, type ActivityEvent, type ExecutionScope, type Message } from '@rawdesk/contracts/base';
+import {
+  readExecutionScope, type ActivityEvent, type ExecutionScope, type InstanceAddress, type Message, type RecordSourceRef,
+  type RoleAddress, type WorldAddress,
+} from '@rawdesk/contracts/base';
 import { sameWorld } from '@rawdesk/contracts/devices';
 import type { Approval, ApprovalDecision, ManagedAction } from '@rawdesk/contracts/approval';
 import type { Correction } from '@rawdesk/contracts/intervention';
-import type { CollectionPosition, OriginalRecord, OriginalRelation } from '@rawdesk/contracts/original';
+import type { OriginalRecord, OriginalRelation } from '@rawdesk/contracts/original';
 import type { OwnerDecision } from '@rawdesk/contracts/owner';
 import type { OriginalSource } from '@rawdesk/contracts/round';
 import type { Assignment, Delivery, MailboxRef } from '@rawdesk/contracts/work';
 import type { WriteTransaction } from '@rawdesk/command-runtime/ports';
 import type { OriginalPort } from '@rawdesk/command-runtime/work-ports';
-import { advanceCollection, appendOriginal, collectionPosition, collectionRef, originalId,
-  originalRecord, type SourceKey } from '@rawdesk/memory/originals';
+import { appendOriginal, originalId, originalRecord, type SourceKey } from '@rawdesk/memory/originals';
 import { explicitRelation } from '@rawdesk/memory/relations';
+import { derivedOriginalsWatermark, type PendingSourceRow } from '@rawdesk/sqlite-store/source-visibility';
+import { watermark } from '@rawdesk/sqlite-store/world-db';
+import {
+  applyPendingMemoryReconciliation, type PendingCategory, type ReconcileMemoryEntry,
+} from '@rawdesk/sqlite-store/writer';
 
 type OwnerFields = Pick<OriginalRecord, 'scope' | 'worldId' | 'scopeId'>;
 type Context = OwnerFields & { occurredAtMs: number };
@@ -20,8 +27,8 @@ export function originalOwnership(worldId: string, fields: OwnerFields): Executi
   return readExecutionScope(worldId, fields);
 }
 export type MailOrigin =
-  | { kind: 'message'; role: OriginalRecord['role'] }
-  | { kind: 'reply'; role: OriginalRecord['role']; replyTo: SourceKey }
+  | { kind: 'message'; role?: RoleAddress; holder?: InstanceAddress }
+  | { kind: 'reply'; role?: RoleAddress; holder?: InstanceAddress; replyTo: SourceKey }
   | { kind: 'assignment'; assignment: Assignment }
   | { kind: 'delivery'; delivery: Delivery }
   | { kind: 'correction'; correction: Correction };
@@ -30,6 +37,8 @@ export interface FinalEntry {
   record: OriginalRecord;
   relations: OriginalRelation[];
 }
+
+export type { PendingSourceRow, ReconcileMemoryEntry };
 
 function entry(source: Omit<OriginalRecord, 'recordId'>, link?: { kind: OriginalRelation['kind']; target: SourceKey }): FinalEntry {
   const record = originalRecord(source);
@@ -42,16 +51,29 @@ function verifyMail(ref: MailboxRef, message: Message, commandId: string) {
       commandId !== message.commandId) throw new Error('Final source refers to another message');
 }
 
+function instance({ deviceId, instanceId }: Pick<InstanceAddress, 'deviceId' | 'instanceId'>) {
+  return { deviceId, instanceId };
+}
+
 // A domain submits its committed message once, with the dispatch/delivery/correction
-// that owns it. Do not also collect the mailbox projection as a second message.
+// that owns it. Support both role-owned and world-owned (zero local role) originals.
 export function finalMail(message: Message, origin: MailOrigin, context: Context &
   Pick<OriginalRecord, 'round' | 'settingsVersion'>): FinalEntry {
   const { scope: _scope, worldId: _world, scopeId: _scopeId, ...facts } = context;
-  const role = origin.kind === 'assignment' ? origin.assignment.origin.role : origin.kind === 'delivery' ? origin.delivery.mail.role :
-    origin.kind === 'correction' ? origin.correction.message.role : origin.role;
-  const mail = { ...facts, ...originalOwnership(role.worldId, origin.kind === 'assignment' ? origin.assignment : message),
-    body: message.body, author: message.sender, conversationId: message.conversationId,
-    commandId: message.commandId, ...(message.causeId !== undefined && { causeId: message.causeId }) };
+  const role = origin.kind === 'assignment' ? origin.assignment.origin.role
+    : origin.kind === 'delivery' ? origin.delivery.mail.role
+    : origin.kind === 'correction' ? origin.correction.message.role
+    : origin.role;
+  const worldId = role?.worldId ?? message.worldId ?? message.sender.worldId;
+  const mail = {
+    ...facts,
+    ...originalOwnership(worldId, origin.kind === 'assignment' ? origin.assignment : message),
+    body: message.body,
+    author: message.sender,
+    conversationId: message.conversationId,
+    commandId: message.commandId,
+    ...(message.causeId !== undefined && { causeId: message.causeId }),
+  };
   switch (origin.kind) {
     case 'assignment': {
       const a = origin.assignment;
@@ -75,17 +97,19 @@ export function finalMail(message: Message, origin: MailOrigin, context: Context
       return entry({ ...mail, kind: origin.kind, holder: instance(c.message.role), role: c.message.role,
         sourceId: c.message.messageId }, { kind: 'corrects', target: c.originalAction });
     }
-    default:
-      return entry({ ...mail, kind: origin.kind, role: origin.role, holder: instance(origin.role),
-        sourceId: message.messageId }, origin.kind === 'reply' ? { kind: 'reply', target: origin.replyTo } : undefined);
+    default: {
+      const holder = instance(role ?? origin.holder ?? message.sender);
+      return entry(
+        { ...mail, kind: origin.kind, ...(role && { role }), holder, sourceId: message.messageId },
+        origin.kind === 'reply' ? { kind: 'reply', target: origin.replyTo } : undefined,
+      );
+    }
   }
 }
 
-// Resolve a committed mailbox source, including mail written before collection started.
-// Extra context comes from the host facts fixed at commit (including the time).
 export function committedMail(db: DatabaseSync, messageId: string, sequence: number,
   context: Context & Pick<OriginalRecord, 'round' | 'settingsVersion'> & {
-    role: OriginalRecord['role']; replyTo?: SourceKey;
+    role?: RoleAddress; replyTo?: SourceKey;
   }): FinalEntry {
   const read = db.prepare('SELECT value_json FROM current_rows WHERE domain=? AND id=?');
   const row = read.get('conversations.message', messageId);
@@ -112,14 +136,10 @@ export function committedMail(db: DatabaseSync, messageId: string, sequence: num
     const row = read.get('assignments.assignment', rework.assignmentId);
     if (!row) throw new Error('Missing assignment for rework message ' + messageId);
     const assignment: Assignment = JSON.parse(String(row.value_json));
-    return finalMail(message, { kind: 'reply', role,
+    return finalMail(message, { kind: 'reply', ...(role && { role }),
       replyTo: { holder: assignment.origin.role, sourceId: assignment.assignmentId } }, fields);
   }
-  return finalMail(message, replyTo ? { kind: 'reply', role, replyTo } : { kind: 'message', role }, fields);
-}
-
-function instance({ deviceId, instanceId }: OriginalRecord['holder']) {
-  return { deviceId, instanceId };
+  return finalMail(message, replyTo ? { kind: 'reply', ...(role && { role }), replyTo } : { kind: 'message', ...(role && { role }) }, fields);
 }
 
 export function finalRoundSource(kind: 'action' | 'result' | 'reply', source: OriginalSource,
@@ -148,87 +168,9 @@ export function finalApproval(action: ManagedAction, approval: Approval, context
 }
 
 export function originalPort(graph: OriginalPort['graph']): OriginalPort {
-  return { append: appendOriginal, advance: advanceCollection, graph };
+  return { append: appendOriginal, graph };
 }
 
-export type CollectionWrite = { after: number; sequence: number; entries: FinalEntry[]; gapSourceId?: string };
-
-// Called inside a separate transaction on the world's existing writer. Throwing
-// rolls back the whole batch; an earlier source commit never participates.
-export function applyFinalCollection(tx: WriteTransaction, batch: CollectionWrite): CollectionPosition {
-  const current = collectionPosition(tx);
-  if (current.throughSequence >= batch.sequence) return current;
-  if (current.throughSequence !== batch.after) return current;
-  const put = (changes: ReturnType<typeof appendOriginal>) => {
-    if (changes.rows.length) tx.apply(changes);
-  };
-  // Multiple final facts can share a commit. Land every endpoint before its edges.
-  let gapSourceId = batch.gapSourceId;
-  const linked: FinalEntry[] = [];
-  function append(item: FinalEntry, endpoints: boolean) {
-    let changes: ReturnType<typeof appendOriginal>;
-    try { changes = appendOriginal(tx, item.record, item.relations); }
-    catch (error) {
-      // The memory domain validates originals and immutable relations before any write.
-      if (!(error instanceof Error) || !(error.message === 'Original does not belong to this world or source' ||
-          error.message === 'Missing final source text or occurrence time' || error.message === 'Relation does not originate at this record' ||
-          error.message.startsWith('Conflicting immutable memory source: '))) throw error;
-      gapSourceId ??= item.record.sourceId;
-      return;
-    }
-    if (endpoints && item.relations.length) {
-      linked.push(item);
-      put({ rows: changes.rows.filter(row => row.ref.domain === 'memory.original') });
-    } else put(changes);
-  }
-  for (const item of batch.entries) append(item, true);
-  for (const item of linked) append(item, false);
-  if (gapSourceId !== undefined) {
-    if (current.gapSequence !== undefined && current.gapSequence < batch.sequence) return current;
-    const position = { throughSequence: batch.after, gapSequence: batch.sequence, gapSourceId };
-    put(advanceCollection(tx, position));
-    return position;
-  }
-  // Later independent commits may be readable while the contiguous watermark
-  // waits at an earlier gap. Replaying their immutable rows needs no rewrite.
-  if (current.gapSequence !== undefined && current.gapSequence < batch.sequence) return current;
-  const position = current.gapSequence !== undefined && current.gapSequence > batch.sequence
-    ? { ...current, throughSequence: batch.sequence } : { throughSequence: batch.sequence };
-  put(advanceCollection(tx, position));
-  return position;
-}
-
-// Some final objects are committed without an activity event. Scan their own
-// durable keys as well as the ordered event log. The collector never journals
-// the text a second time. Mutable assignment/approval views are reached via
-// their original mail or immutable managed action, not their latest version.
-type SourceDomain = 'conversations.message' | 'memory.roundSource' | 'approvals.action' | 'approvals.decision';
-export type FinalChange = { commitSequence: number; sourceId: string } & (
-  { domain: SourceDomain } | { domain: 'event'; event: ActivityEvent }
-);
-
-export function readFinalChanges(db: DatabaseSync, after: number): FinalChange[] {
-  const rows = db.prepare(`SELECT commit_sequence, domain, id, NULL AS event_json FROM current_rows
-    WHERE domain IN ('conversations.message','memory.roundSource','approvals.action','approvals.decision')
-      AND commit_sequence > ?
-    UNION ALL SELECT commit_sequence, 'event', event_id, event_json FROM events WHERE commit_sequence > ?
-      AND json_extract(event_json, '$.kind') <> 'conversation.sent'
-    ORDER BY commit_sequence, domain, id`).all(after, after);
-  return rows.map(row => {
-    const key = { commitSequence: Number(row.commit_sequence), sourceId: String(row.id) };
-    return row.domain === 'event' ? { ...key, domain: 'event', event: JSON.parse(String(row.event_json)) } :
-      { ...key, domain: row.domain as SourceDomain };
-  });
-}
-
-export function readFinalPosition(db: DatabaseSync): CollectionPosition {
-  const row = db.prepare('SELECT value_json FROM current_rows WHERE domain=? AND id=?')
-    .get(collectionRef.domain, collectionRef.id);
-  return row ? JSON.parse(String(row.value_json)) : { throughSequence: 0 };
-}
-
-// Only the source owner can resolve an archive reference or supply historical
-// fields missing from a pre-round message. All object joins stay on durable IDs.
 export interface FinalEvidence {
   mail(messageId: string, sequence: number): Parameters<typeof committedMail>[3];
   round(source: OriginalSource): { kind: 'action' | 'reply' | 'result';
@@ -238,102 +180,184 @@ export interface FinalEvidence {
   event(event: ActivityEvent): readonly FinalEntry[];
 }
 
-export function resolveFinalChange(db: DatabaseSync, change: FinalChange, evidence: FinalEvidence): readonly FinalEntry[] {
-  try { return readFinalChange(db, change, evidence); }
-  catch (error) {
-    if (!(error instanceof Error) || !(error instanceof SyntaxError || missingSourceEvidence(error, change.sourceId))) throw error;
-    throw new Error(error.message,
-      { cause: { kind: 'missingFinalSource', sourceId: change.sourceId } });
-  }
+export function readPendingWatermark(db: DatabaseSync): number {
+  return derivedOriginalsWatermark(db, watermark(db));
 }
 
-function readFinalChange(db: DatabaseSync, change: FinalChange, evidence: FinalEvidence): readonly FinalEntry[] {
-  const { sourceId, commitSequence } = change;
-  if (change.domain === 'event') return evidence.event(change.event);
-  if (change.domain === 'conversations.message') {
-    // Roleless mail stays in the world mailbox. Older writers stored the timestamp without a role.
-    const skipped = db.prepare(`SELECT 1 FROM current_rows WHERE id=? AND (domain='execution.mailSkipped'
-      OR (domain='execution.mailContext' AND json_type(value_json,'$.occurredAtMs')='integer'
-        AND (value_json ->> '$.withoutLocalRole'=1 OR json_type(value_json,'$.role') IS NULL)))`).get(sourceId);
-    if (skipped) return [];
-    return [committedMail(db, sourceId, commitSequence, evidence.mail(sourceId, commitSequence))];
-  }
+export function readPendingChanges(db: DatabaseSync): PendingSourceRow[] {
+  return db.prepare(`SELECT pending_id, category, holder_device_id, holder_instance_id, source_id, record_id,
+    world_id, scope, scope_id, role_id, conversation_id, message_id, attempt_id,
+    created_commit_sequence, created_ordinal, payload_json, error_message
+    FROM memory_pending_sources ORDER BY created_commit_sequence ASC, created_ordinal ASC, pending_id ASC`).all() as unknown as PendingSourceRow[];
+}
+
+export function resolvePendingChange(db: DatabaseSync, pending: PendingSourceRow, evidence: FinalEvidence): ReconcileMemoryEntry {
   const read = db.prepare('SELECT value_json FROM current_rows WHERE domain=? AND id=?');
   function required<T>(domain: string, id: string): T {
     const row = read.get(domain, id);
-    if (!row) throw new Error('Missing final source ' + domain + '/' + id);
+    if (!row) throw Object.assign(new Error('Missing final source ' + domain + '/' + id), { missingSource: true });
     return JSON.parse(String(row.value_json));
   }
-  if (change.domain === 'memory.roundSource') {
-    const source = required<OriginalSource>(change.domain, sourceId);
-    const { kind, context, replyTo, approvalAction } = evidence.round(source);
-    return [finalRoundSource(kind, source, context, replyTo, approvalAction)];
+  const base = {
+    pendingId: pending.pending_id,
+    category: pending.category as PendingCategory,
+    createdCommitSequence: Number(pending.created_commit_sequence),
+    createdOrdinal: Number(pending.created_ordinal),
+    ...(pending.conversation_id !== null && { conversationId: pending.conversation_id }),
+    ...(pending.attempt_id !== null && { attemptId: pending.attempt_id }),
+    ...(pending.role_id !== null && { roleId: pending.role_id }),
+  };
+
+  if (pending.category === 'blindReply') {
+    const payload = JSON.parse(pending.payload_json) as { conversationId: string; replyId: string };
+    const b = db.prepare('SELECT * FROM memory_pending_blind_replies WHERE conversation_id=? AND reply_id=?')
+      .get(payload.conversationId, payload.replyId);
+    if (!b) throw new Error(`Missing pending blind reply ${payload.conversationId}/${payload.replyId}`);
+    return {
+      ...base,
+      occurredAtMs: Number(b.occurred_at_ms),
+      blindReply: {
+        conversationId: String(b.conversation_id),
+        replyId: String(b.reply_id),
+        holder: { deviceId: String(b.holder_device_id), instanceId: String(b.holder_instance_id) },
+        worldId: String(b.world_id),
+        scope: String(b.scope),
+        ...(b.scope_id !== null && { scopeId: String(b.scope_id) }),
+        memberVersion: Number(b.member_version),
+        author: JSON.parse(String(b.author_json)),
+        collector: JSON.parse(String(b.collector_json)),
+        body: String(b.body),
+        sourceRefs: JSON.parse(String(b.source_refs_json)),
+        commandId: String(b.command_id),
+        occurredAtMs: Number(b.occurred_at_ms),
+      },
+    };
   }
-  if (change.domain === 'approvals.decision') {
-    const decision = required<ApprovalDecision>(change.domain, sourceId);
-    if (decision.outcome !== 'rejected') return [];
+
+  if (pending.category === 'message' || pending.category === 'assignment' ||
+      pending.category === 'delivery' || pending.category === 'correction') {
+    const messageId = pending.message_id!;
+    const message = required<Message>('conversations.message', messageId);
+    const mail = evidence.mail(messageId, Number(pending.created_commit_sequence));
+    const entryOut = committedMail(db, messageId, Number(pending.created_commit_sequence), mail);
+    const rd = db.prepare(`SELECT value_json FROM current_rows WHERE domain='conversations.revealDelivery'
+      AND value_json ->> '$.mail.messageId'=? LIMIT 1`).get(messageId);
+    const rev = rd ? JSON.parse(String(rd.value_json)) as { conversationId: string; replyId: string } : undefined;
+    const scopeFields = originalOwnership(pending.world_id, message);
+    return {
+      ...base,
+      occurredAtMs: entryOut.record.occurredAtMs,
+      record: entryOut.record,
+      relations: entryOut.relations,
+      message: {
+        messageId,
+        authorKind: message.sender.kind,
+        authorSubjectId: message.sender.subjectId,
+        scope: scopeFields.scope,
+        ...(scopeFields.scope === 'node' && { scopeId: scopeFields.scopeId }),
+        worldId: scopeFields.worldId,
+        commandId: message.commandId,
+        memberVersion: message.memberVersion,
+        ...(message.causeKind !== undefined && { causeKind: message.causeKind }),
+        ...(message.causeId !== undefined && { causeId: message.causeId }),
+        ...(rev && { replyConversationId: rev.conversationId, replyId: rev.replyId }),
+      },
+    };
+  }
+
+  if (pending.category === 'roundReply') {
+    const ev = required<OriginalSource & {
+      kind: 'reply'; body: string; occurredAtMs: number; conversationId?: string;
+    }>('execution.finalEvidence', pending.source_id);
+    const payload = JSON.parse(pending.payload_json) as { replyTo?: SourceKey };
+    const scope = originalOwnership(pending.world_id, ev);
+    const entryOut = finalRoundSource('reply', ev, {
+      ...scope,
+      occurredAtMs: ev.occurredAtMs,
+      author: { deviceId: ev.round.role.deviceId, instanceId: ev.round.role.instanceId, worldId: ev.round.role.worldId,
+        kind: 'role', subjectId: ev.round.role.roleId },
+      body: ev.body,
+      ...(ev.conversationId !== undefined && { conversationId: ev.conversationId }),
+    }, payload.replyTo);
+    return { ...base, occurredAtMs: entryOut.record.occurredAtMs, record: entryOut.record, relations: entryOut.relations };
+  }
+
+  if (pending.category === 'roundSource') {
+    const source = required<OriginalSource>('memory.roundSource', pending.source_id);
+    const { kind, context, replyTo, approvalAction } = evidence.round(source);
+    const entryOut = finalRoundSource(kind, source, context, replyTo, approvalAction);
+    return { ...base, occurredAtMs: entryOut.record.occurredAtMs, record: entryOut.record, relations: entryOut.relations };
+  }
+
+  if (pending.category === 'rejection') {
+    const decision = required<ApprovalDecision>('approvals.decision', pending.source_id);
     const owner = required<OwnerDecision>('owner.decision', decision.decisionId);
     const approval = required<Approval>('approvals.approval', decision.approvalId);
     const action = required<ManagedAction>('approvals.action', decision.actionId);
-    return [finalApproval(action, approval, { author: evidence.owner(owner), occurredAtMs: owner.decidedAtMs,
-      commandId: owner.commandId }, { kind: 'rejection', decision })];
+    const entryOut = finalApproval(action, approval, {
+      author: evidence.owner(owner), occurredAtMs: owner.decidedAtMs, commandId: owner.commandId,
+    }, { kind: 'rejection', decision });
+    return { ...base, occurredAtMs: entryOut.record.occurredAtMs, record: entryOut.record, relations: entryOut.relations };
   }
-  const action = required<ManagedAction>('approvals.action', sourceId);
-  const row = db.prepare(`SELECT value_json FROM current_rows WHERE domain='approvals.approval'
-    AND json_extract(value_json,'$.actionId')=?`).get(sourceId);
-  if (!row) throw new Error('Missing approval for action ' + sourceId);
-  const approval: Approval = JSON.parse(String(row.value_json));
-  const { body, ...context } = evidence.approval(approval, commitSequence);
-  return [finalApproval(action, approval, context, { kind: 'approval', body })];
+
+  // approval
+  const approval = required<Approval>('approvals.approval', pending.source_id);
+  const action = required<ManagedAction>('approvals.action', approval.actionId);
+  const { body, ...context } = evidence.approval(approval, Number(pending.created_commit_sequence));
+  const entryOut = finalApproval(action, approval, context, { kind: 'approval', body });
+  return { ...base, occurredAtMs: entryOut.record.occurredAtMs, record: entryOut.record, relations: entryOut.relations };
 }
 
-export interface FinalConsumer {
-  position(): Promise<CollectionPosition>;
-  after(sequence: number): Promise<FinalChange[]>;
-  // On the read worker, resolve original bodies and commit-time metadata from
-  // the source owner. Unrelated events yield nothing; a missing original throws.
-  resolve(change: FinalChange): Promise<readonly FinalEntry[]>;
-  write(batch: CollectionWrite): Promise<CollectionPosition>;
+export function applyPendingCollection(
+  db: DatabaseSync,
+  world: WorldAddress,
+  tx: WriteTransaction,
+  entries: readonly ReconcileMemoryEntry[],
+  skipIds?: ReadonlySet<string>,
+) {
+  return applyPendingMemoryReconciliation(db, world, tx, entries, skipIds);
 }
 
-function missingSourceEvidence(error: Error, id: string) {
-  const message = error.message;
-  return message === 'Missing committed mail: ' + id || message === 'Missing original mail time: ' + id ||
-    message === 'Missing original mail role: ' + id || message === 'Missing approval for action ' + id ||
-    message === 'Missing assignment for rework message ' + id || message === 'Missing committed message' ||
-    message === 'Mail does not match its commit' || message === 'Final source refers to another message' ||
-    message === 'Missing rework assignment ID' || message === 'Invalid round source' ||
-    message === 'Approval does not refer to this action' || message === 'Missing committed rejection for this action' ||
-    /^(?:Missing source |Missing final source )(?:execution\.finalEvidence|execution\.mailContext|memory\.roundSource|conversations\.message|approvals\.(?:action|approval|decision)|owner\.decision)\//.test(message);
+export interface PendingConsumer {
+  pending(): Promise<PendingSourceRow[]>;
+  resolve(change: PendingSourceRow): Promise<ReconcileMemoryEntry>;
+  write(entries: readonly ReconcileMemoryEntry[]): Promise<{ publishedIds: string[]; failed: { pendingId: string; error: string }[] }>;
 }
 
-// On startup replay the durable event stream, then wait for the next world
-// source change. Collection-only writes do not signal sourceChanged. Register
-// before the read so a source committed during catch-up is observed.
-export async function consumeFinal(host: FinalConsumer & { readonly sourceChanged: AbortSignal }, signal: AbortSignal) {
-  scan: while (!signal.aborted) {
+/**
+ * Reconciles ONLY failed pending memory sources in original `(createdCommit, createdOrdinal)` order,
+ * endpoints before relations, retrying only while unresolved pending items remain.
+ */
+export async function reconcilePending(host: PendingConsumer & { readonly sourceChanged: AbortSignal }, signal: AbortSignal) {
+  while (!signal.aborted) {
     const wake = AbortSignal.any([signal, host.sourceChanged]);
-    let { throughSequence: through } = await host.position();
-    const changes = await host.after(through);
-    const groups = Map.groupBy(changes, change => change.commitSequence);
-    for (const [sequence, group] of groups) {
-      if (signal.aborted) return;
-      const entries: FinalEntry[] = [];
-      let gapSourceId: string | undefined;
-      for (const change of group) {
-        try { entries.push(...await host.resolve(change)); }
-        catch (error) {
-          const cause = error instanceof Error ? error.cause as { kind?: string; sourceId?: string } | undefined : undefined;
-          if (cause?.kind !== 'missingFinalSource' || cause.sourceId !== change.sourceId) throw error;
-          gapSourceId ??= change.sourceId;
+    const changes = await host.pending();
+    if (changes.length) {
+      const entries: ReconcileMemoryEntry[] = [];
+      let itemError: unknown;
+      for (const change of changes) {
+        if (signal.aborted) return;
+        try {
+          entries.push(await host.resolve(change));
+        } catch (error) {
+          if ((error as { missingSource?: boolean } | undefined)?.missingSource) {
+            itemError ??= error;
+            continue;
+          }
+          throw error;
         }
       }
-      const position = await host.write({ after: through, sequence, entries, ...(gapSourceId !== undefined && { gapSourceId }) });
-      // Another consumer advanced partway to this sequence. The writer
-      // returned its position without applying this stale batch.
-      if (position.throughSequence > through && position.throughSequence < sequence) continue scan;
-      through = position.throughSequence;
+      const outcome = entries.length ? await host.write(entries) : { publishedIds: [], failed: [] };
+      if (itemError) throw itemError;
+      if (outcome.publishedIds.length > 0 && outcome.failed.length === 0) {
+        continue;
+      }
+      if (outcome.failed.length > 0) {
+        throw new Error(outcome.failed[0]!.error);
+      }
     }
-    if (!wake.aborted) await new Promise<void>(resolve => wake.addEventListener('abort', () => resolve(), { once: true }));
+    if (!wake.aborted) {
+      await new Promise<void>(resolve => wake.addEventListener('abort', () => resolve(), { once: true }));
+    }
   }
 }

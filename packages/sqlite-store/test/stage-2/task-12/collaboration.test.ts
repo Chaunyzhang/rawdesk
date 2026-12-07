@@ -184,9 +184,8 @@ it('returns definite receipts for duplicate blind reply IDs and for blind replie
       expect(submit('retry-' + role.roleId, role, 'panel', 'replacement')).toMatchObject({ status: 'failed',
         error: { code: 'WRITE_CONFLICT', retry: 'reconcileFirst' } });
     }
-    const ref = row(db, 'conversations.blindReplyRef', JSON.stringify(['panel', 'one']));
-    expect(ref).toEqual({ conversationId: 'panel', replyId: 'one', memberVersion: 1, receipt: { commandId: 'first', commitSequence: 2 } });
-    expect(db.prepare('SELECT body, author_json FROM conversations_blind_reply').all()).toEqual([
+    expect(row(db, 'conversations.blindReplyRef', JSON.stringify(['panel', 'one']))).toBeUndefined();
+    expect(db.prepare('SELECT body, author_json FROM memory_blind_originals').all()).toEqual([
       { body: 'original', author_json: JSON.stringify(member(artist)) }]);
     expect(db.prepare('SELECT command_id FROM command_receipts').all()).toEqual([{ command_id: 'first' }]);
   } finally { db.close(); }
@@ -216,7 +215,7 @@ it('keeps a blind reply off all legacy reads and gives a repeated reveal the ori
     const first = execute(writer, command, authorCaller, handler);
     expect(execute(writer, command, authorCaller, handler)).toEqual(first);
     expect(execute(writer, { ...command, params: { ...params, body: 'changed' } }, authorCaller, handler)).toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
-    expect(db.prepare('SELECT body,source_refs_json,author_json,collector_json FROM conversations_blind_reply').get()).toEqual({
+    expect(db.prepare('SELECT body,source_refs_json,author_json,collector_json FROM memory_blind_originals').get()).toEqual({
       body: params.body, source_refs_json: JSON.stringify(params.sourceRefs), author_json: JSON.stringify(member(artist)), collector_json: JSON.stringify(member(editor)),
     });
     reader = startWorldReader({ path, world });

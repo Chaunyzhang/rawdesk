@@ -333,20 +333,6 @@ pub struct SourceChunk {
     pub vendor_result_bytes: Option<i64>,
 }
 
-/// Durable contiguous sequence for final-source collection. A failed source can be located
-/// without rolling back its original transaction.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CollectionPosition {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub gap_sequence: Option<i64>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub gap_source_id: Option<String>,
-
-    pub through_sequence: i64,
-}
-
 /// Identify the start by record ID or by its source on the holder. The receiver authorizes
 /// the start, each explicit edge and each returned endpoint.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -532,7 +518,8 @@ pub struct OriginalRecord {
 
     pub record_id: String,
 
-    pub role: RoleAddress,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role: Option<RoleAddress>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub round: Option<RoundRef>,
@@ -622,59 +609,4 @@ pub enum Status {
 
     #[serde(rename = "ok")]
     StatusOk,
-}
-
-/// execution.mailContext is keyed by messageId. Capture the first authoritative commit time,
-/// source role and ownership. Include the original round, effective settings and replied-to
-/// source only when evidenced.
-///
-/// Every scoped record carries an explicit world or node scope in this world.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MailContext {
-    pub occurred_at_ms: i64,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reply_to: Option<RecordSourceRef>,
-
-    pub role: RoleAddress,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub round: Option<RoundRef>,
-
-    pub scope: ScopeKind,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub scope_id: Option<String>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub settings_version: Option<String>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub workspace: Option<WorkspaceRef>,
-
-    pub world_id: String,
-}
-
-/// Use holder and sourceId before the original collector has assigned a recordId.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RecordSourceRef {
-    pub holder: InstanceAddress,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub record_id: Option<String>,
-
-    pub source_id: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WorkspaceRef {
-    pub owner_device_id: String,
-
-    /// POSIX path under the registered root. Use . for the root itself.
-    pub relative_path: String,
-
-    pub root_id: String,
 }

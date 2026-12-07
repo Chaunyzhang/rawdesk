@@ -9,13 +9,15 @@ import type { Message, MessageAuthor, RoleAddress } from '@rawdesk/contracts/bas
 import { membershipRef, sendMessage, type ConversationMembership } from '@rawdesk/conversations/mailbox';
 import type { ConversationViewer } from '@rawdesk/conversations/visibility';
 import { canReadMailSource, readBlindReply, readGroupDeliveryStatus, readGroupMailbox, readMailOriginal } from '@rawdesk/sqlite-store/group-read';
-import { originalRecord } from '@rawdesk/memory/originals';
+import type { OriginalRecord } from '@rawdesk/contracts/original';
+import { originalId, originalRecord } from '@rawdesk/memory/originals';
+import { relationId } from '@rawdesk/memory/relations';
 import { mailWakeupRef } from '@rawdesk/wakeups/mail';
 import { ingestInterventionReport, interventionMailHandler } from '../../../src/execution/intervene.js';
 import { advanceMailPosition, available, deliveryRef, nextMailSelection, put } from '../../../src/execution/wake.js';
 import { mailEvidence } from '../../../src/memory/mail-evidence.js';
-import { resolveFinalChange } from '../../../src/memory/consume-final.js';
 import { mailHandlers } from '../../../src/server.js';
+import { collectControlEvent } from '../../../src/execution/round-activity.js';
 import { business, ceo, world, editor, fixture, host, owner, repo, shop, studio } from '../task-4/fixture.js';
 
 const reviewer = { ...world, roleId: 'reviewer' };
@@ -107,13 +109,9 @@ it('freezes each post’s recipients and reads an unmentioned group post once on
   expect(f.read(editor).messages.map(mail => mail.messageId)).toEqual(['while-member']);
   expect(f.post(business('a'), 'next', studio, editor).status).toBe('received');
   expect(f.open(editor, business('a'), studio).intent.messageIds).toEqual(['next']);
-  const context = f.row('execution.mailContext', 'while-member')?.value;
-  expect(context).toMatchObject({ occurredAtMs: 1234, role: reviewer, scope: 'node', worldId: world.worldId, scopeId: 'a', workspace: studio });
-  const sequence = f.read(editor).messages[0]!.commitSequence;
-  const entries = resolveFinalChange(f.db, { domain: 'conversations.message', sourceId: 'while-member', commitSequence: sequence },
-    { mail: mailEvidence(f.db, world.worldId), round: () => { throw Error('Unexpected round'); },
-      approval: () => { throw Error('Unexpected approval'); }, owner: () => boss.author, event: () => [] });
-  expect(entries[0]?.record).toMatchObject({ role: reviewer, occurredAtMs: 1234, sourceId: 'while-member', body: 'while-member' });
+  expect(f.row('memory.original', originalId({ holder: host, sourceId: 'while-member' }))?.value)
+    .toMatchObject({ role: reviewer, occurredAtMs: 1234, sourceId: 'while-member', body: 'while-member',
+      scope: 'node', worldId: world.worldId, scopeId: 'a' });
 });
 
 it('keeps the role cursor at 4 while delivery 5 is pending and skips consumed delivery 6', () => {
@@ -249,10 +247,8 @@ it('keeps the collector’s read, delivery status and original access after reve
   expect(f.command('conversation.send', 'publish', reveal, asCaller(reviewer)).status).toBe('applied');
 
   const shown = f.read(ceo).messages[0]!;
-  const record = originalRecord({ ...mailEvidence(f.db, world.worldId)(shown.messageId, shown.commitSequence),
-    holder: host, sourceId: shown.messageId, author: shown.sender, conversationId: phase, kind: 'message',
-    body: shown.body, commandId: shown.commandId });
-  f.write(tx => put(tx, { domain: 'memory.original', id: record.recordId }, record));
+  const record = f.row('memory.original', originalId({ holder: host, sourceId: shown.messageId }))!.value as OriginalRecord;
+  expect(record).toMatchObject({ sourceId: shown.messageId, body: shown.body, conversationId: phase });
   for (const who of [viewer(reviewer), viewer(editor), viewer(ceo), boss]) {
     expect(f.read(ceo, 0, who).messages).toEqual([shown]);
     expect(f.read(ceo, after, who).messages).toEqual([shown]);
@@ -273,9 +269,7 @@ it('keeps the cause’s record ID in the reply reference and leaves the new mess
   const f = groupFixture();
   expect(f.command('conversation.open', 'open', { conversationId: phase, members: [editor, reviewer].map(author) }).status).toBe('applied');
   expect(f.postGroup('cause').status).toBe('received');
-  const origin = originalRecord({ holder: host, sourceId: 'cause', author: author(reviewer), role: reviewer,
-    ...business('a'), kind: 'message', body: 'cause', commandId: 'cause', occurredAtMs: 1234 });
-  f.write(tx => put(tx, { domain: 'memory.original', id: origin.recordId }, origin));
+  const origin = f.row('memory.original', originalId({ holder: host, sourceId: 'cause' }))!.value as OriginalRecord;
   const params = { kind: 'post', conversationId: phase, messageId: 'response', body: 'reply',
     causeKind: 'message', causeId: origin.sourceId, recordId: origin.recordId };
   expect(f.command('conversation.send', 'reply', params, asCaller(editor)).status).toBe('received');
@@ -283,7 +277,9 @@ it('keeps the cause’s record ID in the reply reference and leaves the new mess
   expect(message).toMatchObject({ causeKind: 'message', causeId: 'cause' });
   expect(message).not.toHaveProperty('recordId');
   const replyTo = { holder: host, sourceId: origin.sourceId, recordId: origin.recordId };
-  expect(f.row('execution.mailContext', 'response')?.value.replyTo).toEqual(replyTo);
+  const replyRecordId = originalId({ holder: host, sourceId: 'response' });
+  expect(f.row('memory.relation', relationId({ fromRecordId: replyRecordId, kind: 'reply', toRecordId: origin.recordId }))?.value)
+    .toMatchObject({ fromRecordId: replyRecordId, kind: 'reply', toRecordId: origin.recordId });
   expect(mailEvidence(f.db, world.worldId)('response', message.commitSequence).replyTo).toEqual(replyTo);
 });
 
@@ -317,7 +313,8 @@ it('uses the author’s scope for a reveal executed from a collector’s differe
   const reveal = { conversationId: phase, kind: 'reveal', replyId: 'answer', messageId: 'shown', recipients: [artist], memberVersion: 1 };
   expect(f.command('conversation.send', 'publish', reveal, caller).status).toBe('applied');
   expect(f.row('conversations.message', 'shown')?.value).toMatchObject({ sender: author(editor), scope: 'node', worldId: world.worldId, scopeId: 'a', workspace: studio });
-  expect(f.row('execution.mailContext', 'shown')?.value).toMatchObject({ role: editor, scope: 'node', worldId: world.worldId, scopeId: 'a', workspace: studio });
+  expect(f.row('memory.original', originalId({ holder: host, sourceId: 'shown' }))?.value)
+    .toMatchObject({ role: editor, scope: 'node', worldId: world.worldId, scopeId: 'a' });
   expect(f.post(business('a'), 'wake', studio, artist).status).toBe('received');
   const wake = f.open(artist, business('a'), studio);
   expect(wake.intent.messageIds).toEqual(['shown', 'wake']);
@@ -422,4 +419,42 @@ it('keeps owner and direct memberships and receipts independent', () => {
   expect(read.deliveries.map(delivery => delivery.messageId)).toEqual(['first']);
   const membership = f.row('conversations.membership', conversationId);
   expect(membership?.value).toEqual({ members: [boss.author, author(editor)] });
+});
+
+it('records messageId and recordId without copying mail body in collectControlEvent, surviving message deletion', () => {
+  const f = groupFixture();
+  expect(f.command('conversation.open', 'open-ctrl', { conversationId: phase, members: [editor, reviewer].map(author) }).status).toBe('applied');
+  expect(f.command('conversation.send', 'post-ctrl', {
+    kind: 'post', conversationId: phase, messageId: 'ctrl-mail-1', body: 'SECRET_MAIL_BODY_DO_NOT_COPY', mentions: [editor],
+  }, asCaller(reviewer)).status).toBe('received');
+  const { round, frame } = f.open(editor, business('a'), studio);
+  f.accept(frame);
+  f.write(tx => {
+    collectControlEvent(f.db, tx, {
+      eventId: 'ctrl-evt-live', kind: 'conversations.roundDelivery', target: editor,
+      commandId: 'cmd-ctrl-1', causeId: 'ctrl-mail-1',
+      data: { round, messageId: 'ctrl-mail-1' },
+    }, owner, 7777);
+  });
+  const liveEv = f.row('execution.finalEvidence', 'ctrl-evt-live')?.value as { body: string };
+  expect(JSON.stringify(liveEv)).not.toContain('SECRET_MAIL_BODY_DO_NOT_COPY');
+  expect(JSON.parse(liveEv.body)).toMatchObject({
+    messageId: 'ctrl-mail-1',
+    recordId: originalId({ holder: host, sourceId: 'ctrl-mail-1' }),
+  });
+
+  // Deleting conversations.message still resolves via memory_message_map!
+  f.db.exec("DELETE FROM current_rows WHERE domain='conversations.message' AND id='ctrl-mail-1'");
+  f.write(tx => {
+    collectControlEvent(f.db, tx, {
+      eventId: 'ctrl-evt-del', kind: 'conversations.roundDelivery', target: editor,
+      commandId: 'cmd-ctrl-2', causeId: 'ctrl-mail-1',
+      data: { round, messageId: 'ctrl-mail-1' },
+    }, owner, 7778);
+  });
+  const delEv = JSON.parse(String((f.row('execution.finalEvidence', 'ctrl-evt-del')?.value as { body: string }).body));
+  expect(delEv).toMatchObject({
+    messageId: 'ctrl-mail-1',
+    recordId: originalId({ holder: host, sourceId: 'ctrl-mail-1' }),
+  });
 });

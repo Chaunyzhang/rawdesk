@@ -55,6 +55,9 @@ export type ApprovalInboxItem = InboxItem & { kind: 'approval' };
 
 // Domain and value names for the existing world writer's current_rows. Migration 003
 // fixes their keys. Row versions used in commands are the writer's version column.
+export { appendOriginal, originalId, originalRecord, type SourceKey } from '@rawdesk/memory/originals';
+export { explicitRelation, relationId } from '@rawdesk/memory/relations';
+
 export interface WorkRows {
   'organization.worker': Work.Worker;
   'occupancy.dispatch': Work.DispatchStatus;
@@ -69,7 +72,6 @@ export interface WorkRows {
   'occupancy.interrupt': Intervention.InterruptReceipt;
   'memory.original': Original.OriginalRecord;
   'memory.relation': Original.OriginalRelation;
-  'memory.collection': Original.CollectionPosition;
   'approvals.rules': Approval.RuleSet;
   'approvals.action': ManagedAction;
   'approvals.approval': Approval.Approval;
@@ -145,7 +147,6 @@ export interface InterventionPort {
 
 export interface OriginalPort {
   append(tx: TransactionReader, record: Original.OriginalRecord, relations: readonly Original.OriginalRelation[]): DomainChanges;
-  advance(tx: TransactionReader, position: Original.CollectionPosition): DomainChanges;
   graph(request: WorkRequest<'memory.graph'>, caller: AuthenticatedCaller): Promise<Original.GraphResult>;
 }
 

@@ -334,7 +334,7 @@ export function readDatabaseMetrics(db, dbPath) {
       .all()
       .map(r => [String(r.domain), Number(r.n)]),
   );
-  const blindCount = count('SELECT count(*) AS n FROM conversations_blind_reply');
+  const blindCount = count('SELECT count(*) AS n FROM memory_blind_originals');
   const totalRows = count('SELECT count(*) AS n FROM current_rows');
   const eventCount = count('SELECT count(*) AS n FROM events');
   const finalWatermark = count('SELECT commit_sequence AS n FROM world_state WHERE singleton=1');
@@ -365,126 +365,11 @@ export function readDatabaseMetrics(db, dbPath) {
   };
 }
 
-export function createBatchTransactionPort(db, world) {
-  const read = db.prepare('SELECT version, value_json FROM current_rows WHERE domain=? AND id=?');
-  const receiptStmt = db.prepare(`SELECT request_digest, receipt_json FROM command_receipts
-    WHERE world_id=? AND source_device_id=? AND principal=? AND subject_id=? AND source_generation=? AND command_id=?`);
-  const putRow = db.prepare(`INSERT INTO current_rows (domain, id, version, value_json, commit_sequence)
-    VALUES (?, ?, ?, ?, ?) ON CONFLICT(domain, id) DO UPDATE SET version=excluded.version,
-    value_json=excluded.value_json, commit_sequence=excluded.commit_sequence`);
-  const putEvent = db.prepare('INSERT INTO events(event_id, commit_sequence, event_json) VALUES (?, ?, ?)');
-  const putAction = db.prepare(`INSERT INTO outbox(action_id, command_id, kind, payload_json, commit_sequence)
-    VALUES (?, ?, ?, ?, ?)`);
-  const putReceipt = db.prepare(`INSERT INTO command_receipts(world_id, source_device_id, principal, subject_id,
-    source_generation, command_id, request_digest, request_json, caller_json, receipt_json, commit_sequence)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-  const advance = db.prepare('UPDATE world_state SET commit_sequence=? WHERE singleton=1');
-
-  let seq = Number(db.prepare('SELECT commit_sequence FROM world_state').get().commit_sequence);
-  let inBatch = false;
-  let dirty = false;
-
-  function beginBatch() {
-    if (!inBatch) {
-      db.exec('BEGIN IMMEDIATE');
-      inBatch = true;
-    }
+export function createBatchTransactionPort(db, world, writerMod, checkWriteAuthority, options) {
+  if (!writerMod?.batchWorldTransactions) {
+    throw new Error('createBatchTransactionPort requires mods.writerMod.batchWorldTransactions');
   }
-
-  function flushBatch() {
-    if (inBatch) {
-      if (dirty) advance.run(seq);
-      db.exec('COMMIT');
-      inBatch = false;
-      dirty = false;
-    }
-  }
-
-  function keyValues(key) {
-    return [key.worldId, key.sourceDeviceId, key.principal, key.subjectId, key.sourceGeneration, key.commandId];
-  }
-
-  return {
-    commit(command, caller, run) {
-      beginBatch();
-      const commitSequence = seq + 1;
-      let changed = false;
-      db.exec('SAVEPOINT cmd_tx');
-      try {
-        const tx = {
-          world,
-          commitSequence,
-          readRow(ref) {
-            const row = read.get(ref.domain, ref.id);
-            return row && { version: Number(row.version), value: JSON.parse(String(row.value_json)) };
-          },
-          roleRelationNodes(roleId) {
-            return db.prepare(`SELECT id FROM current_rows n WHERE domain='organization.business'
-              AND EXISTS (SELECT 1 FROM json_each(n.value_json, '$.organization.values.relations') e
-                WHERE (e.value ->> '$.from.kind', e.value ->> '$.from.id')=('role',?)
-                   OR (e.value ->> '$.to.kind', e.value ->> '$.to.id')=('role',?))`).all(roleId, roleId).map(r => String(r.id));
-          },
-          relationRoles(relationId) {
-            const rows = db.prepare(`SELECT e.value AS edge FROM current_rows n, json_each(n.value_json, '$.organization.values.relations') e
-              WHERE domain IN ('organization.world','organization.business','organization.role') AND e.value->>'$.relationId'=?`).all(relationId);
-            const roles = new Set();
-            for (const row of rows) {
-              const { from, to } = JSON.parse(String(row.edge));
-              for (const endpoint of [from, to]) if (endpoint.kind === 'role') roles.add(endpoint.id);
-            }
-            const legacy = tx.readRow({ domain: 'organization.relation', id: relationId })?.value;
-            if (legacy) { roles.add(legacy.from.roleId); roles.add(legacy.to.roleId); }
-            return [...roles];
-          },
-          findReceipt(key) {
-            const row = receiptStmt.get(...keyValues(key));
-            return row && { requestDigest: String(row.request_digest), receipt: JSON.parse(String(row.receipt_json)) };
-          },
-          apply(changes) {
-            db.exec('SAVEPOINT domain_changes');
-            try {
-              for (const { ref, expectedVersion, next } of changes.rows ?? []) {
-                if (expectedVersion !== undefined && (tx.readRow(ref)?.version ?? 0) !== expectedVersion) {
-                  throw new Error(`RowVersionConflict: ${ref.domain}/${ref.id}`);
-                }
-                putRow.run(ref.domain, ref.id, next.version, JSON.stringify(next.value), commitSequence);
-              }
-              for (const event of changes.events ?? []) {
-                putEvent.run(event.eventId, commitSequence, JSON.stringify({ ...event, commitSequence }));
-              }
-              for (const action of changes.outbox ?? []) {
-                putAction.run(action.actionId, action.commandId, action.kind, JSON.stringify(action.payload), commitSequence);
-              }
-              db.exec('RELEASE domain_changes');
-              changed = true;
-            } catch (error) {
-              db.exec('ROLLBACK TO domain_changes; RELEASE domain_changes');
-              throw error;
-            }
-          },
-          saveReceipt(key, record) {
-            putReceipt.run(...keyValues(key), record.requestDigest, JSON.stringify(command), JSON.stringify(caller),
-              JSON.stringify(record.receipt), commitSequence);
-            changed = true;
-          },
-        };
-        const result = run(tx);
-        if (changed) {
-          seq = commitSequence;
-          dirty = true;
-          db.exec('RELEASE cmd_tx');
-        } else {
-          db.exec('ROLLBACK TO cmd_tx; RELEASE cmd_tx');
-        }
-        return result;
-      } catch (error) {
-        db.exec('ROLLBACK TO cmd_tx; RELEASE cmd_tx');
-        throw error;
-      }
-    },
-    flush: flushBatch,
-    watermark: () => seq,
-  };
+  return writerMod.batchWorldTransactions(db, world, checkWriteAuthority, options);
 }
 
 // ---------------------------------------------------------------------------

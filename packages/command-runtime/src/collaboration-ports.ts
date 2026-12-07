@@ -4,7 +4,6 @@ import { operations as base, type BlindReplyView, type FailedReceipt, type Messa
 import type * as C from '@rawdesk/contracts/collaboration';
 import type { OperationTypes as Added } from '@rawdesk/contracts/collaboration/operations';
 import type { OperationTypes as Intervention } from '@rawdesk/contracts/intervention/operations';
-import type { MailContext } from '@rawdesk/contracts/original';
 import type { OperationTypes as Owner } from '@rawdesk/contracts/owner/operations';
 import type * as Work from '@rawdesk/contracts/work';
 import { operations as work, type OperationTypes as WorkOperations } from '@rawdesk/contracts/work/operations';
@@ -50,7 +49,6 @@ export interface CollaborationRows {
   // Read-only to handlers. Migration 010 writes this snapshot when the membership pointer changes.
   'conversations.membershipVersion': C.MembershipSnapshot;
   'conversations.revealDelivery': C.RevealDelivery;
-  'execution.mailContext': MailContext;
   'assignments.state': Work.AssignmentState;
   'assignments.action': Work.AssignmentAction;
   'assignments.todo': Work.Todo;
@@ -104,12 +102,11 @@ export function fileBlindReply(tx: TransactionReader, params: C.BlindReplyParams
     author, collector: membership.collector, body, sourceRefs: params.sourceRefs ?? [], receipt };
   const result: C.BlindReplyReceipt = { conversationId, replyId, receipt };
   const id = JSON.stringify([conversationId, replyId]);
-  // Reserve the public reference before 010 routes the second write to the private table.
-  // Both writes roll back together. A duplicate fails the writer's ordinary version check.
-  const reference = { ...result, memberVersion: membership.memberVersion, ...(occurredAtMs !== undefined && { occurredAtMs }) };
+  if (occurredAtMs !== undefined) tx.noteMemoryContext?.(id, { occurredAtMs });
+  // Route the private reply to the writer's isolated blind-reply storage.
+  // Duplicate keys fail with RowVersionConflict in both committed and pending storage.
   const changes: DomainChanges = { rows: [
-    { ref: { domain: 'conversations.blindReplyRef', id }, expectedVersion: 0, next: { version: 1, value: reference } },
-    { ref: { domain: 'conversations.blindReply', id }, next: { version: 1, value } },
+    { ref: { domain: 'conversations.blindReply', id }, expectedVersion: 0, next: { version: 1, value } },
   ] };
   return { status: 'received', changes, result };
 }

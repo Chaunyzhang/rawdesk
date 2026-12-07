@@ -85,7 +85,6 @@ CREATE TABLE current_rows (
       WHEN 'memory.relation' THEN id = value_json ->> '$.edgeId'
         AND (value_json ->> '$.fromRecordId') IS NOT NULL AND (value_json ->> '$.kind') IS NOT NULL
         AND (value_json ->> '$.toRecordId') IS NOT NULL
-      WHEN 'memory.collection' THEN id = 'final'
       WHEN 'approvals.rules' THEN id = 'world' AND version = value_json ->> '$.version'
       WHEN 'approvals.action' THEN id = value_json ->> '$.binding.actionId'
         AND (value_json ->> '$.binding.execution.deviceId') IS NOT NULL AND (value_json ->> '$.binding.execution.instanceId') IS NOT NULL
@@ -135,19 +134,168 @@ CREATE TABLE outbox (
   commit_sequence INTEGER NOT NULL
 ) STRICT;
 
--- Generic mailbox, activity, receipt and original readers cannot read this table.
-CREATE TABLE conversations_blind_reply (
+-- Isolated private blind-reply originals and pending fallback storage.
+-- Generic snapshot, mailbox, and activity readers must not read these tables directly.
+CREATE TABLE memory_blind_originals (
   conversation_id TEXT NOT NULL,
   reply_id TEXT NOT NULL,
+  record_id TEXT NOT NULL UNIQUE,
+  holder_device_id TEXT NOT NULL,
+  holder_instance_id TEXT NOT NULL,
+  world_id TEXT NOT NULL,
+  scope TEXT NOT NULL,
+  scope_id TEXT,
   member_version INTEGER NOT NULL,
   author_json TEXT NOT NULL,
   collector_json TEXT NOT NULL,
   body TEXT NOT NULL,
   source_refs_json TEXT NOT NULL,
   command_id TEXT NOT NULL,
-  commit_sequence INTEGER NOT NULL,
+  occurred_at_ms INTEGER NOT NULL,
+  created_commit_sequence INTEGER NOT NULL,
+  created_ordinal INTEGER NOT NULL,
+  published_commit_sequence INTEGER NOT NULL,
+  published_ordinal INTEGER NOT NULL,
   PRIMARY KEY (conversation_id, reply_id)
 ) STRICT;
+CREATE INDEX memory_blind_originals_seq ON memory_blind_originals(
+  published_commit_sequence, conversation_id, reply_id
+);
+CREATE INDEX memory_blind_originals_conv_pub ON memory_blind_originals(
+  conversation_id, published_commit_sequence, reply_id
+);
+CREATE INDEX memory_blind_originals_conv ON memory_blind_originals(
+  conversation_id, created_commit_sequence DESC, created_ordinal DESC
+);
+
+CREATE TABLE memory_pending_blind_replies (
+  conversation_id TEXT NOT NULL,
+  reply_id TEXT NOT NULL,
+  holder_device_id TEXT NOT NULL,
+  holder_instance_id TEXT NOT NULL,
+  world_id TEXT NOT NULL,
+  scope TEXT NOT NULL,
+  scope_id TEXT,
+  member_version INTEGER NOT NULL,
+  author_json TEXT NOT NULL,
+  collector_json TEXT NOT NULL,
+  body TEXT NOT NULL,
+  source_refs_json TEXT NOT NULL,
+  command_id TEXT NOT NULL,
+  occurred_at_ms INTEGER NOT NULL,
+  created_commit_sequence INTEGER NOT NULL,
+  created_ordinal INTEGER NOT NULL,
+  error_message TEXT NOT NULL,
+  PRIMARY KEY (conversation_id, reply_id)
+) STRICT;
+
+CREATE TABLE memory_blind_source_refs (
+  conversation_id TEXT NOT NULL,
+  reply_id TEXT NOT NULL,
+  holder_device_id TEXT NOT NULL,
+  holder_instance_id TEXT NOT NULL,
+  source_id TEXT NOT NULL,
+  record_id TEXT NOT NULL,
+  author_json TEXT NOT NULL,
+  collector_json TEXT NOT NULL,
+  PRIMARY KEY (conversation_id, reply_id, holder_device_id, holder_instance_id, source_id, record_id)
+) STRICT;
+CREATE INDEX memory_blind_source_lookup ON memory_blind_source_refs(
+  holder_device_id, holder_instance_id, source_id
+);
+CREATE INDEX memory_blind_source_record ON memory_blind_source_refs(record_id);
+
+CREATE TABLE memory_message_map (
+  message_id TEXT NOT NULL PRIMARY KEY,
+  record_id TEXT NOT NULL,
+  holder_device_id TEXT NOT NULL,
+  holder_instance_id TEXT NOT NULL,
+  source_id TEXT NOT NULL,
+  conversation_id TEXT NOT NULL,
+  author_kind TEXT NOT NULL,
+  author_subject_id TEXT NOT NULL,
+  role_id TEXT,
+  scope TEXT NOT NULL,
+  scope_id TEXT,
+  world_id TEXT NOT NULL,
+  occurred_at_ms INTEGER NOT NULL,
+  command_id TEXT NOT NULL,
+  member_version INTEGER NOT NULL DEFAULT 0,
+  cause_kind TEXT,
+  cause_id TEXT,
+  reply_conversation_id TEXT,
+  reply_id TEXT,
+  commit_sequence INTEGER NOT NULL,
+  ordinal INTEGER NOT NULL
+) STRICT;
+CREATE INDEX memory_message_map_conv ON memory_message_map(
+  conversation_id, commit_sequence DESC, ordinal DESC
+);
+CREATE INDEX memory_message_map_record ON memory_message_map(record_id);
+
+CREATE TABLE memory_entries (
+  category TEXT NOT NULL CHECK (category IN ('message', 'roundReply', 'blindReply', 'ownerItem')),
+  world_id TEXT NOT NULL,
+  entry_key TEXT NOT NULL,
+  record_id TEXT,
+  conversation_id TEXT,
+  attempt_id TEXT,
+  role_id TEXT,
+  occurred_at_ms INTEGER,
+  created_commit_sequence INTEGER NOT NULL,
+  created_ordinal INTEGER NOT NULL,
+  published_commit_sequence INTEGER NOT NULL,
+  published_ordinal INTEGER NOT NULL,
+  updated_commit_sequence INTEGER NOT NULL,
+  updated_ordinal INTEGER NOT NULL,
+  PRIMARY KEY (category, world_id, entry_key)
+) STRICT;
+CREATE INDEX memory_entries_pub_created ON memory_entries(
+  published_commit_sequence, created_commit_sequence DESC, created_ordinal DESC
+);
+CREATE INDEX memory_entries_conv_created ON memory_entries(
+  conversation_id, published_commit_sequence, created_commit_sequence DESC, created_ordinal DESC
+);
+CREATE INDEX memory_entries_updated ON memory_entries(
+  updated_commit_sequence, updated_ordinal, category, world_id, entry_key
+);
+
+CREATE TABLE memory_fact_ordinals (
+  fact_domain TEXT NOT NULL,
+  fact_key TEXT NOT NULL,
+  commit_sequence INTEGER NOT NULL,
+  ordinal INTEGER NOT NULL,
+  PRIMARY KEY (fact_domain, fact_key)
+) STRICT;
+CREATE INDEX memory_fact_ordinals_seq ON memory_fact_ordinals(commit_sequence, ordinal);
+
+CREATE TABLE memory_pending_sources (
+  pending_id TEXT NOT NULL PRIMARY KEY,
+  category TEXT NOT NULL CHECK (category IN ('message', 'roundReply', 'blindReply', 'approval', 'rejection', 'roundSource', 'delivery', 'assignment', 'correction')),
+  holder_device_id TEXT NOT NULL,
+  holder_instance_id TEXT NOT NULL,
+  source_id TEXT NOT NULL,
+  record_id TEXT NOT NULL,
+  world_id TEXT NOT NULL,
+  scope TEXT NOT NULL,
+  scope_id TEXT,
+  role_id TEXT,
+  conversation_id TEXT,
+  message_id TEXT,
+  attempt_id TEXT,
+  created_commit_sequence INTEGER NOT NULL,
+  created_ordinal INTEGER NOT NULL,
+  payload_json TEXT NOT NULL,
+  error_message TEXT NOT NULL
+) STRICT;
+CREATE INDEX memory_pending_sources_order ON memory_pending_sources(
+  created_commit_sequence, created_ordinal, pending_id
+);
+CREATE INDEX memory_pending_sources_scope ON memory_pending_sources(
+  world_id, scope, scope_id, created_commit_sequence
+);
+CREATE INDEX memory_pending_sources_msg ON memory_pending_sources(message_id)
+  WHERE message_id IS NOT NULL;
 
 -- Round indexes and triggers.
 CREATE UNIQUE INDEX round_active_role ON current_rows(json_extract(value_json, '$.binding.round.role.roleId'))
@@ -534,25 +682,6 @@ BEGIN
   SELECT RAISE(ABORT,'membership snapshot key does not match its version');
 END;
 
-CREATE TRIGGER collaboration_file_blind BEFORE INSERT ON current_rows
-WHEN NEW.domain='conversations.blindReply'
-BEGIN
-  INSERT INTO conversations_blind_reply VALUES (
-    NEW.value_json ->> '$.conversationId', NEW.value_json ->> '$.replyId', NEW.value_json ->> '$.memberVersion',
-    NEW.value_json -> '$.author', NEW.value_json -> '$.collector', NEW.value_json ->> '$.body',
-    NEW.value_json -> '$.sourceRefs', NEW.value_json ->> '$.receipt.commandId', NEW.commit_sequence
-  );
-  SELECT RAISE(IGNORE);
-END;
-
-CREATE TRIGGER collaboration_blind_receipt AFTER INSERT ON command_receipts
-WHEN NEW.request_json ->> '$.method'='conversation.send' AND NEW.request_json ->> '$.params.kind'='blindReply'
-BEGIN
-  UPDATE command_receipts SET request_json=json_set(NEW.request_json, '$.params', json_object(
-    'kind','blindReply','conversationId',NEW.request_json ->> '$.params.conversationId','replyId',NEW.request_json ->> '$.params.replyId'
-  )) WHERE rowid=NEW.rowid;
-END;
-
 CREATE TRIGGER collaboration_keep_evidence BEFORE UPDATE ON current_rows
 WHEN OLD.domain IN ('conversations.membershipVersion','conversations.revealDelivery','assignments.action')
 BEGIN
@@ -610,12 +739,15 @@ BEGIN
   SELECT RAISE(ABORT,'rework does not address the current assignee');
 END;
 
+CREATE INDEX memory_reveal_mail ON current_rows(value_json ->> '$.mail.messageId')
+  WHERE domain = 'conversations.revealDelivery';
+
 CREATE TRIGGER collaboration_reveal_delivery BEFORE INSERT ON current_rows
 WHEN NEW.domain='conversations.revealDelivery' AND (
   NEW.id IS NOT json_array(NEW.value_json ->> '$.conversationId', NEW.value_json ->> '$.replyId',
     NEW.value_json ->> '$.memberVersion', NEW.value_json ->> '$.mail.role.roleId')
   OR NOT EXISTS (
-    SELECT 1 FROM conversations_blind_reply b
+    SELECT 1 FROM memory_blind_originals b
     JOIN current_rows v ON v.domain='conversations.membershipVersion'
       AND v.id=json_array(b.conversation_id,NEW.value_json ->> '$.memberVersion')
     JOIN current_rows m ON m.domain='conversations.message' AND m.id=NEW.value_json ->> '$.mail.messageId'
