@@ -1,37 +1,19 @@
 import { worldBinding, firstWorldThreads } from './runtime/world-threads.js';
-import { publishInboxChanges } from '@rawdesk/command-runtime/inbox-commands';
 import { watchExecutionConfig } from './execution/account-config.js';
 import { worldAgentProfiles, rescanAgents } from './execution/agent-commands.js';
 import { artifactLeaseCommits, artifactTransport, worldArtifacts } from './execution/peer-artifacts.js';
 import { peerRpcWriter, sessionWorkspaceAuthority } from './mcp/peer-rpc.js';
-import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync, realpathSync } from 'node:fs';
 import type { Socket } from 'node:net';
 import { basename, dirname } from 'node:path';
-import { isDeepStrictEqual } from 'node:util';
 import { BroadcastChannel, isMainThread, parentPort, workerData } from 'node:worker_threads';
-import { registered } from '@rawdesk/artifact-store/delivery';
 import { executionDeliveries } from './execution/peer-delivery.js';
-import { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
 import type { CommandHandler } from '@rawdesk/command-runtime/execute';
-import { cancelPeerMailHandler } from '@rawdesk/command-runtime/peer-outbox';
 import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
-import { operations as approvalOps } from '@rawdesk/contracts/approval/operations';
-import { getValidator as approvalValidator } from '@rawdesk/contracts/approval/validate';
 import type { WorldAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
-import { operations as deviceOps } from '@rawdesk/contracts/devices/operations';
-import { getValidator as deviceValidator } from '@rawdesk/contracts/devices/validate';
-import { operations as originalOps } from '@rawdesk/contracts/original/operations';
-import { getValidator as originalValidator } from '@rawdesk/contracts/original/validate';
-import { operations as allOwnerOps } from '@rawdesk/contracts/owner/operations';
-import { getValidator as ownerValidator } from '@rawdesk/contracts/owner/validate';
-import { operations as allRoundOps } from '@rawdesk/contracts/round/operations';
-import { getValidator as roundValidator } from '@rawdesk/contracts/round/validate';
-import type { WriterIdentity } from '@rawdesk/contracts/update';
-import { engineAt, localFailure } from '@rawdesk/device-transport/local';
-import { openWorldDatabase, watermark } from '@rawdesk/sqlite-store/world-db';
-import { openRuntimeDatabase } from '@rawdesk/sqlite-store/writer-epoch';
+import { localFailure } from '@rawdesk/device-transport/local';
+import { watermark } from '@rawdesk/sqlite-store/world-db';
 import {
   notifyDecisions, notifyRemoteDecision, approvalRequestCommand, approvalDecisionCommands, managedToolActions,
 } from './execution/approval-commands.js';
@@ -42,15 +24,15 @@ import { reconcileRetiredLaunch } from './execution/prepare-round.js';
 import { supervisorPeerExecution } from './execution/peer-placement.js';
 import { worldPlacement } from './execution/placement.js';
 import { interruptHandler } from './execution/intervene.js';
-import { worldMutations, worldSkillCommands } from './execution/world-commands.js';
+import { worldSkillCommands } from './execution/world-commands.js';
 import { worldPeerMail } from './execution/peer-receive.js';
 import { peerMailCommits, peerMailTransport, peerMailWriter } from './execution/peer-mail.js';
 import { deviceWriter } from './runtime/device-routes.js';
-import { publicGroups, accountingVariants, accountingValidator } from './runtime/operation-groups.js';
+import { engineOperationGroups } from './runtime/operation-groups.js';
 import { forgetWaitTree, wake } from './execution/open-round.js';
 import type { IdleRound } from './execution/prepare-round.js';
 import { roundWriterActions } from './execution/reconnect-actions.js';
-import { assignmentSettings, budgetCommands, worldPricing, creatorAgent } from './execution/round-config.js';
+import { budgetCommands, worldPricing, creatorAgent } from './execution/round-config.js';
 import { type LiveControl, roundControls } from './execution/round-control.js';
 import { roundLinkMessages, roundPermitMessages, liveRoundReportMessages } from './execution/round-messages.js';
 import { mailSchedule } from './execution/schedule.js';
@@ -59,21 +41,19 @@ import { workCommands } from './execution/work-commands.js';
 import { workspaceCommands } from './execution/peer-workspaces.js';
 import { callCli, createSessionTools } from './mcp/server.js';
 import { serveRuntimeControl } from './runtime/control-worker.js';
-import { startCollection } from './runtime/final-collection.js';
 import { createFinalReaders, serveFinalReader } from './runtime/final-reader.js';
-import { bindRuntimeWriter } from './runtime/handoff.js';
+import { mailCommands, mailHandlers } from './runtime/mail-routes.js';
 import { maxControlIdBytes, controls, ownerControlCommands } from './runtime/owner-control.js';
 import { prepareForSupervisor } from './runtime/prepare.js';
 import {
   groups, readTools, cliMethods, cliWire, worldReaders, worldSessions, sessionReadContext,
 } from './runtime/readers.js';
 import { runtimeActions } from './runtime/writer-actions.js';
-import { type WorldCommand, worldCommit, serveWriterCommands, writerControl } from './runtime/writer-commands.js';
-import { type Start, runtimeKey, privateMethod, type Cut, sources } from './runtime/writer-config.js';
-import { mailHandlers, startEngine, type EngineAssembly } from './server.js';
+import { startWorldCommits } from './runtime/world-runtime.js';
+import { type WorldCommand, worldCommit, serveWriterCommands, waitForWriters, writerControl } from './runtime/writer-commands.js';
+import { type Start, privateMethod, privateWriterGroup } from './runtime/writer-config.js';
+import { startEngine, type EngineAssembly } from './server.js';
 
-const { 'budget.read': _roundBudget, ...roundOps } = allRoundOps;
-const { 'budget.setLimit': _ownerBudget, 'privacy.setGrant': _ownerGrant, ...ownerOps } = allOwnerOps;
 const entry = new URL(import.meta.url);
 const binding = workerData?.worldBinding ? await worldBinding(workerData.worldBinding) : workerData;
 const firstWorld = firstWorldThreads(entry);
@@ -86,38 +66,15 @@ function assemble(options: Start): EngineAssembly {
 
   return {
     baseGroup: false, firstWorld, writerEntry: entry, writerData: { options, enrollment },
-    groups: [
-      { operations: { [privateMethod]: { kind: 'command' } }, validate: wire => !!runtimeKey &&
-        (wire as WireCommandEnvelope)?.params?.key === runtimeKey && (wire as WireCommandEnvelope).method === privateMethod },
-      { operations: originalOps, validate: originalValidator() },
-      { operations: approvalOps, validate: approvalValidator() },
-      ...publicGroups.map(({ operations, getValidator }) => ({ operations, validate: getValidator() })), { operations: cliMethods, validate: cliWire },
-      { operations: accountingVariants, validate: accountingValidator() },
-      { operations: roundOps, validate: roundValidator() },
-      { operations: ownerOps, validate: ownerValidator() },
-      { operations: { 'privacy.setGrant': deviceOps['privacy.setGrant'] }, validate: deviceValidator() },
-    ],
+    groups: engineOperationGroups(privateWriterGroup, { operations: cliMethods, validate: cliWire }),
     worldReader: id => finalReaders.worldReader(options, id),
     readers: worldReaders(options, control, finalReaders),
   };
 }
 
 function worldWriter(options: Start, world: WorldAddress) {
-  const db = existsSync(binding.path) ? openRuntimeDatabase(binding, { initializeEmpty: binding.initializeEmpty }) : openWorldDatabase(binding);
-  const previous = options.previous.find(w => isDeepStrictEqual(w.world, world));
-  const candidate = options.candidate && isDeepStrictEqual(options.candidate.world, world) ? options.candidate : undefined;
-  const identity: WriterIdentity = candidate ?? { world, build: options.build, engineLaunchId: options.launch,
-    writerEpoch: previous?.writerEpoch ?? 1 };
-  const cut: Cut = { proxyWatermarks: [] };
-  const bound = bindRuntimeWriter(db, identity, sources(options, cut));
-  const state = { relinquished: false, active: !candidate, closing: false };
-  if (state.active) bound.start(previous);
-  const collection = startCollection(finalReaders, options, world, db, bound.transactions);
-  if (state.active && !previous) collection.register(identity);
-  if (state.active) collection.start();
-  const committed = new BroadcastChannel(options.launch + '/' + world.worldId);
-  const inboxRows = db.prepare("SELECT 1 FROM current_rows WHERE domain='owner-inbox.item' AND commit_sequence=? LIMIT 1");
-  const inboxWriter = publishInboxChanges(collection.writer, sequence => !!inboxRows.get(sequence), sequence => committed.postMessage(sequence));
+  const { db, identity, cut, bound, state, collection, committed, writer: inboxWriter, publish, recoverOnOpen } =
+    startWorldCommits(options, world, binding, finalReaders);
   const writer = peerMailCommits(artifactLeaseCommits(inboxWriter, options, world, (peer): void => peerArtifacts.unpaired(peer)), (): void => peerMail.notify());
   const control = controls(options, binding.enrollment);
   const root = options.endpoint.instanceRoot;
@@ -132,26 +89,21 @@ function worldWriter(options: Start, world: WorldAddress) {
   const devices = deviceWriter(options, world, db, writer, commit, reader.read, committed);
   const mailTransport = peerMailTransport(options, world);
   const peerArtifacts = worldArtifacts(options, world, db, writer, state, artifactTransport(options, world, mailTransport.control),
-    sequence => committed.postMessage(sequence));
+    publish);
   const peerMail = peerMailWriter({ db, world, sourceGeneration: actor.sourceGeneration, commit, state,
     mailbox: worldPeerMail(db, world, writer, commit), transport: mailTransport, manifest: peerArtifacts.manifest, artifacts: peerArtifacts,
-    publish: sequence => committed.postMessage(sequence), wake: () => setImmediate(schedule) });
+    publish, wake: () => setImmediate(schedule) });
   const sessions = worldSessions(db);
   const artifactStore = deliveryStore(options, world.worldId, reader.read);
   const delivery = executionDeliveries(options, world, db, commit, writer);
-  const assignments = assignmentHandlers({
-    executionDelivery: delivery.record,
-    artifacts: { registered }, sessions, peerMail: peerMail.services,
-    settingsFor: assignmentSettings(options, world, db),
-  });
-  const mutations = new Map<string, CommandHandler>(Object.entries({ ...assignments, ...worldPricing(db, root),
-    ...worldMutations(db, mail, control.localOwner, peerMail.services) }));
-  mutations.set('occupancy.interrupt', interruptHandler);
-  mutations.set('devices.cancelMail', cancelPeerMailHandler);
+  const routes = mailCommands(options, world, db, mail, control.localOwner, sessions, delivery, peerMail.services);
+  const mutations = new Map<string, CommandHandler>(Object.entries({
+    ...routes.assignments, ...worldPricing(db, root), ...routes.handlers, 'occupancy.interrupt': interruptHandler,
+  }));
   const liveControls = new Map<string, LiveControl>();
   const probes = worldAccountProbes(options, world, db, commit, state, committed);
   const peer = supervisorPeerExecution(options);
-  const placement = worldPlacement({ profilesChanged: profiles.publish, peer, db, options, writer, commit, committed, idle, liveControls, closeWorker: assignments['occupancy.close'],
+  const placement = worldPlacement({ profilesChanged: profiles.publish, peer, db, options, writer, commit, committed, idle, liveControls, closeWorker: routes.assignments['occupancy.close'],
     toolDescriptions: () => JSON.stringify(tools.tools), schedule: () => schedule() });
   const mailWork = mailSchedule({ options, world, db, state, commit, committed, liveControls,
     toolDescriptions: () => JSON.stringify(tools.tools), recoverPlacement: placement.recover, reconcileRetired: launch => reconcileRetiredLaunch(wakeDeps, launch), forget: (role, launch) => forgetWaitTree(idle, role, launch), wake: (role, unsent, occurrence) => wake(wakeDeps, role, unsent, occurrence) });
@@ -202,7 +154,7 @@ function worldWriter(options: Start, world: WorldAddress) {
 
   serveWriterCommands(commands, control.forCaller, { state, sockets, close: () => { profiles.close(); peerMail.close(); mailWork.close(); },
     pending: work.pending, collection, committed, db, instanceRoot: root });
-  if (!previous && !candidate && !options.initial?.some(c => c.worldId === world.worldId)) setImmediate(recover);
+  if (recoverOnOpen) setImmediate(recover);
 }
 
 if (!isMainThread && binding.finalReader) serveFinalReader(binding);
@@ -229,12 +181,6 @@ else {
   process.off('disconnect', abandoned);
   process.once('disconnect', stop);
   process.once('SIGTERM', stop);
-  const worlds = [...options.previous, ...(options.initial ?? []).map(world => ({ world, writerEpoch: 1 }))];
-  for (const { world, writerEpoch } of worlds) {
-    const writer = { world, writerEpoch, build: options.build, engineLaunchId: options.launch };
-    const receipt = await engineAt(options.endpoint, options.launch).command({ method: privateMethod, protocolMajor: 1,
-      commandId: randomUUID(), target: writer.world, params: { key: runtimeKey, writer, action: 'ready' } });
-    if ('error' in receipt) throw receipt.error;
-  }
+  await waitForWriters(options);
   process.send(engine.registration);
 }

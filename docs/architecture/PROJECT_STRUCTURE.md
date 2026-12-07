@@ -71,6 +71,19 @@ docs/                     产品依据、架构文档与公开契约说明
 
 进程入口（engine、supervisor 的 main.ts）只负责创建、组装、生命周期和把请求转交给登记的处理函数，不写业务流程。开轮、消息处理这类流程放在所属模块（engine 的 `execution/`、`runtime/` 等），以显式参数接收依赖；新能力在自己的模块里实现，入口只加一行登记。检验办法：加一项能力要不要改入口里的流程代码。不设行数上限，不为减行数拆文件。
 
+### 引擎按世界读写
+
+| 职责 | 所属模块（`apps/engine/src/`） |
+|---|---|
+| 接入请求 | `main.ts` 组装进程和各世界的端口。`server.ts` 的 `startEngine` 核实例身份，按操作表派发本机请求。`runtime/operation-groups.ts` 登记操作及其校验器。`mcp/server.ts` 认证岗位会话，按同一操作的工具分支校验参数并交给登记的处理器。 |
+| 打开、重开和通知 | `runtime/world-runtime.ts` 从实例目录找回已安装的世界，按需启动每个世界的写线程和读线程。首装期间，世界读口和实例名册都等首笔写入完成。写线程使用现有的启动代次和提交后通知端口。`runtime/writer-config.ts` 绑定写身份，`runtime/writer-commands.ts` 处理写请求、就绪应答和关闭。 |
+| 普通岗位来信 | `runtime/mail-routes.ts` 登记发信、派单和基础信箱读口。正式进程的查询和订阅由 `runtime/readers.ts` 交给世界读线程，`runtime/world-views.ts` 在同一已提交快照上读取来信、收件回执和水位。订阅沿用世界提交频道。 |
+| 单次开轮 | `execution/prepare-round.ts` 编排本机一笔 `execution.prepare` 事务。`execution/round-preparation.ts` 读取岗位任命、账号和工作范围，准备本机或对端所需的开轮输入。`execution/round-admission.ts` 处理等待、准入和对端原启动号的核对。对端查询在写事务外执行，结果回到原世界复核后提交。 |
+
+`execution/pending-recovery.ts` 定义开轮和投递共用的内部端口。各域在自己的写线程用 `register` 核定已有待核对记录，连同世界、域、原号、原身份、代次、行版本和证据引用交给 `lookup` 只读核对。结果可为已收、明确未发、仍未知、可按原操作处置。`settle` 在该域的写事务里复核原记录和版本后结算。仍未知时保留原记录，外部发送次数保持不变。
+
+### 包与部署边界
+
 公开入口用包导出表列出，内部模块不跨包相对导入。公开 schema 及生成源在 contracts；原生端生成类型标明来源，禁止手改副本。库结构和升级脚本在 sqlite-store；领域变更要由该领域维护者校验迁移语义。插件自己的状态迁移放插件包内。运行配置分设备、世界、账号、会话四层，解析后记录实际来源与版本。账号秘密不进仓库。
 
 普通修改先找 [对象所有者](ARCHITECTURE.md)，复用公开操作。接新厂商交付驱动、清单、传输描述和录制样本；新增涉及开轮或授权的协议语义须在可信端实现并审查。加组织形态只改预设或插件。增加公共能力才改 contracts；对应旧客户端回放、版本协商和兼容窗口同时更新。世界主机的开发启动顺序为独立实例根目录 → supervisor → engine → 所选客户端，实例资源的派生规则见[同机多实例](ENGINEERING_STANDARDS.md#同机多实例)。无界面的世界主机启动到 engine 即可接受配对。[执行机](ARCHITECTURE.md#执行机)由 supervisor 复用 device-transport 接受配对连接，按派单启动本机 driver-host 和 tree-proxy，无需启动 engine 或建世界库。插件调试使用独立世界及测试身份；停用该版本即可回到原贡献清单。发布、回滚和验证规则见 [工程规范](ENGINEERING_STANDARDS.md)。

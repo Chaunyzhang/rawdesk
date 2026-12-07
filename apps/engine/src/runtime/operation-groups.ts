@@ -1,3 +1,16 @@
+import { setImmediate as yieldTurn } from 'node:timers/promises';
+import { accountingVariants } from '@rawdesk/command-runtime/pricing-ports';
+import type { WireCommandEnvelope } from '@rawdesk/contracts/base';
+import { operations as approvalOps } from '@rawdesk/contracts/approval/operations';
+import { getValidator as approvalValidator } from '@rawdesk/contracts/approval/validate';
+import { operations as originalOps } from '@rawdesk/contracts/original/operations';
+import { getValidator as originalValidator } from '@rawdesk/contracts/original/validate';
+import { operations as allOwnerOps } from '@rawdesk/contracts/owner/operations';
+import { getValidator as ownerValidator } from '@rawdesk/contracts/owner/validate';
+import { operations as allRoundOps } from '@rawdesk/contracts/round/operations';
+import { getValidator as roundValidator } from '@rawdesk/contracts/round/validate';
+import { localFailure } from '@rawdesk/device-transport/local';
+import type { EngineOperationGroup } from '../server.js';
 import { operations as devices } from '@rawdesk/contracts/devices/operations';
 import { getValidator as devicesValidator } from '@rawdesk/contracts/devices/validate';
 import { collaborationVariants } from '@rawdesk/command-runtime/collaboration-ports';
@@ -19,7 +32,7 @@ import { getValidator as workValidator } from '@rawdesk/contracts/work/validate'
 // The collaboration branches include both the original inputs and the new variants.
 const { 'conversation.send': _send, ...baseMethods } = base;
 const { 'occupancy.interruptStatus': _status, 'conversation.deliveryStatus': _deliveryStatus, ...interventionMethods } = intervention;
-export { accountingVariants } from '@rawdesk/command-runtime/pricing-ports';
+export { accountingVariants };
 export { getValidator as accountingValidator } from '@rawdesk/contracts/accounting/validate';
 const { 'artifacts.read': _assetRead, 'artifacts.register': _assetRegister, 'assignments.deliver': _deliver, 'assignments.dispatch': _dispatch, 'assignments.read': _read, 'occupancy.close': _close, 'organization.spawnWorker': _spawn, ...workMethods } = work;
 const { 'conversation.send': _variantSend, 'assignments.deliver': _variantDeliver, ...variants } = collaborationVariants;
@@ -72,3 +85,72 @@ export const publicGroups = [
     'occupancy.bindAccount': harness['occupancy.bindAccount'], 'actions.reconcile': harness['actions.reconcile'],
   }, getValidator: harnessValidator },
 ];
+
+const { 'budget.read': _roundBudget, ...roundOps } = allRoundOps;
+const { 'budget.setLimit': _ownerBudget, 'privacy.setGrant': _ownerGrant, ...ownerOps } = allOwnerOps;
+
+export function engineOperationGroups(writer: EngineOperationGroup, cli: EngineOperationGroup): EngineOperationGroup[] {
+  return [
+    writer, { operations: originalOps, validate: originalValidator() }, { operations: approvalOps, validate: approvalValidator() },
+    ...publicGroups.map(({ operations, getValidator }) => ({ operations, validate: getValidator() })), cli,
+    { operations: accountingVariants, validate: priceValidator() }, { operations: roundOps, validate: roundValidator() },
+    { operations: ownerOps, validate: ownerValidator() },
+    { operations: { 'privacy.setGrant': devices['privacy.setGrant'] }, validate: devicesValidator() },
+  ];
+}
+
+type Operation = { kind: 'command' | 'query' | 'subscription'; validate: EngineOperationGroup['validate'] };
+
+export function validateEngineRequest(kind: string, request: WireCommandEnvelope, operation: Operation | undefined,
+  id: string): asserts operation is Operation {
+  if (kind === 'command' && operation?.kind === kind && request.method === 'budget.setLimit' && request.params && !Object.hasOwn(request.params, 'proof') && !Object.hasOwn(request.params, 'desktop'))
+    throw localFailure('ACCESS_DENIED', id);
+  if (kind === 'command' && operation?.kind === kind) requireClaimVersion(request, id);
+  if (!operation || operation.kind !== kind || !operation.validate(request)) {
+    const failure = localFailure('INVALID_ARGUMENT', id);
+    if (request.method === 'owner.applySettings' && Array.isArray(request.params?.changes)) {
+      const index = request.params.changes.findIndex(item => !ownerValidator('#/definitions/SettingsChange')(item));
+      if (index >= 0) failure.error.location = 'params.changes[' + index + ']';
+    }
+    throw failure;
+  }
+  if (request.params.worldId !== undefined && request.params.worldId !== request.target.worldId &&
+      ['conversation.send', 'assignments.dispatch', 'budget.read', 'inbox.list'].includes(request.method)) {
+    throw localFailure('INVALID_ARGUMENT', id);
+  }
+}
+
+export function requireClaimVersion(request: WireCommandEnvelope, id: string) {
+  if (request.method === 'assignments.claim' && request.expectedVersion === undefined)
+    throw { error: { code: 'WRITE_CONFLICT', location: 'expectedVersion', retry: 'reconcileFirst', correlationId: id } };
+}
+
+export async function warmWorldPage(catalog: ReadonlyMap<string, Operation>) {
+  const methods = ['organization.read', 'organization.listWorkers', 'inbox.list', 'conversation.read', 'occupancy.status'];
+  const validators = new Set(methods.map(method => catalog.get(method)?.validate));
+  for (const validate of validators) {
+    if (!validate || !('schemaEnv' in validate)) continue;
+    await yieldTurn();
+    try { void validate.schemaEnv; }
+    catch { /* Surface a validation error through the query that uses this schema. */ }
+  }
+}
+
+function object(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+// These defaults and hints belong to the advertised MCP operations. CLI envelopes keep their original shape.
+export function mcpToolCommand(wire: WireCommandEnvelope): WireCommandEnvelope {
+  if (wire.method === 'conversation.readRounds' && object(wire.params) && wire.params.maxBytes === undefined)
+    return { ...wire, params: { ...wire.params, maxBytes: 16000 } };
+  return wire;
+}
+
+export function mcpToolResult(wire: WireCommandEnvelope, result: unknown) {
+  if (wire.method === 'organization.update' && object(result) && object(result.error) &&
+      result.error.code === 'INVALID_ARGUMENT' && result.error.location === 'params.changes.office' &&
+      object(wire.params.subject) && wire.params.subject.kind === 'node')
+    return { ...result, hint: '给业务设工作目录请用 changes.roots，填写 preferredRoot 和 roots 列表。' };
+  return result;
+}

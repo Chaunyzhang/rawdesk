@@ -1,14 +1,17 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { canonicalOwnerJSON } from '@rawdesk/command-runtime/owner-authorize';
 import type { WriteTransaction } from '@rawdesk/command-runtime/ports';
-import { platformLayout, type WorldAddress } from '@rawdesk/contracts/base';
+import { platformLayout, type WorldAddress, type WireCommandEnvelope } from '@rawdesk/contracts/base';
 import type { BuildRef, ProxyWatermark, SignedBuild, VersionSelection, WriterIdentity } from '@rawdesk/contracts/update';
 import type { WorldPreset } from '@rawdesk/organization/preset';
 import type { ConfigurationVersion } from '@rawdesk/sqlite-store/backup/verify';
+import { openWorldDatabase, type WorldDatabase } from '@rawdesk/sqlite-store/world-db';
+import { openRuntimeDatabase } from '@rawdesk/sqlite-store/writer-epoch';
 import { executionConfig } from '../execution/round-config.js';
 import type { startEngine } from '../server.js';
+import { bindRuntimeWriter } from './handoff.js';
 import type { PreparationSpace } from './prepare.js';
 
 type Preparation = { previousWriter: WriterIdentity; updateId: string; nextBuild: BuildRef;
@@ -19,6 +22,29 @@ export type Start = Parameters<typeof startEngine>[0] & {
 export const runtimeKey = process.env.RAWDESK_EXECUTION_LINK;
 export const privateMethod = 'runtime.writerControl';
 export type Cut = { proxyWatermarks: ProxyWatermark[] };
+
+export function presetManifest(directory: string): WorldPreset {
+  return JSON.parse(readFileSync(join(directory, 'default', 'world.json'), 'utf8'));
+}
+
+export const privateWriterGroup = {
+  operations: { [privateMethod]: { kind: 'command' as const } },
+  validate: (request: unknown) => !!runtimeKey && (request as WireCommandEnvelope)?.params?.key === runtimeKey &&
+    (request as WireCommandEnvelope).method === privateMethod,
+};
+
+export function bindWorldWriter(options: Start, world: WorldAddress, binding: WorldDatabase & { initializeEmpty?: boolean }) {
+  const db = existsSync(binding.path) ? openRuntimeDatabase(binding, { initializeEmpty: binding.initializeEmpty ?? false }) : openWorldDatabase(binding);
+  const previous = options.previous.find(w => isDeepStrictEqual(w.world, world));
+  const candidate = options.candidate && isDeepStrictEqual(options.candidate.world, world) ? options.candidate : undefined;
+  const identity: WriterIdentity = candidate ?? { world, build: options.build, engineLaunchId: options.launch,
+    writerEpoch: previous?.writerEpoch ?? 1 };
+  const cut: Cut = { proxyWatermarks: [] };
+  const bound = bindRuntimeWriter(db, identity, sources(options, cut));
+  const state = { relinquished: false, active: !candidate, closing: false };
+  if (state.active) bound.start(previous);
+  return { db, identity, cut, bound, state, previous, candidate };
+}
 
 export function sources(options: Pick<Start, 'endpoint'>, cut: Cut) {
   return {
