@@ -1,23 +1,9 @@
 // Generated from packages/contracts/schema/devices.json by scripts/gen-contracts.mjs. Do not edit.
 import type { ValidateFunction } from 'ajv';
-import { createValidators } from '../../src/validation.js';
-import approvalSchema from '../../schema/approval.json' with { type: 'json' };
-import baseSchema from '../../schema/base.json' with { type: 'json' };
-import collaborationSchema from '../../schema/collaboration.json' with { type: 'json' };
-import devicesSchema from '../../schema/devices.json' with { type: 'json' };
-import driverSchema from '../../schema/driver.json' with { type: 'json' };
-import harnessSchema from '../../schema/harness.json' with { type: 'json' };
-import interventionSchema from '../../schema/intervention.json' with { type: 'json' };
-import organizationSchema from '../../schema/organization.json' with { type: 'json' };
-import originalSchema from '../../schema/original.json' with { type: 'json' };
-import ownerSchema from '../../schema/owner.json' with { type: 'json' };
-import roundSchema from '../../schema/round.json' with { type: 'json' };
-import treeSchema from '../../schema/tree.json' with { type: 'json' };
-import workSchema from '../../schema/work.json' with { type: 'json' };
+import { createGroupValidators } from '#validator-group/devices';
 
-const validator = createValidators(devicesSchema.$id, [approvalSchema, baseSchema, collaborationSchema, devicesSchema, driverSchema, harnessSchema, interventionSchema, organizationSchema, originalSchema, ownerSchema, roundSchema, treeSchema, workSchema]);
-
-// Omit ref for a complete wire request or frame. Catalog entries also name individual schemas.
+export const schemaFiles = ["approval.json","base.json","collaboration.json","devices.json","driver.json","harness.json","intervention.json","organization.json","original.json","owner.json","round.json","tree.json","work.json"] as const;
+const validate = createGroupValidators('devices.json', schemaFiles, ["Id","Sequence","PositiveSequence","SendMailParams","DirectMessageParams","SendMailResult","MailDeliveryLookup","CancelPeerMailParams","CancelPeerMailResult","DispatchAssignmentParams","DirectDispatchParams","DeliverAssignmentParams","DeliverAssignmentResult","AssignmentReadTarget","ReadAssignmentParams","RegisterAssetParams","RegisterAssetResult","ReadAssetParams","ReadAssetResult","DeviceQueryTarget","PeerIdentity","TrustSubject","PeerHello","PairParams","WorldPairParams","DevicePairParams","UnpairParams","WorldUnpairParams","DeviceUnpairParams","LocalProofBinding","StatusParams","LoginObservation","DeviceObservation","DeviceSnapshot","DeviceCapabilities","VirtualMachineLocation","PeerAssignmentLookup","PeerMailRecord","PeerMailContent","PeerMailEnvelope","PeerSequenceGap","PeerMailAcknowledgement","ChunkProgress","ChunkTransferRef","ChunkWriteHeader","DeviceChanged","DeliveryChanged","SpawnPlacementParams","StartPlacementParams","ReplacePlacementParams","CompareWorkspaceParams","WorkspaceTransferReceipt","ListPortsParams","ListenerEndpoint","ListenerSnapshot","OpenPortPreviewParams","PortPreviewReceipt"]);
 export function getValidator(ref = '#'): ValidateFunction {
-  return validator(ref);
+  return validate(ref);
 }

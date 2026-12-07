@@ -642,10 +642,15 @@ export type OpenRoundV2Kind = "driver.openRoundV2";
  * Absence of a vendor round ID preserves the original RawDesk attempt.
  */
 export type RoundOpenedV2 = {
-    actualModel?:      string;
-    header:            FrameHeader;
-    kind:              RoundOpenedV2Kind;
-    openRequestId:     string;
+    actualModel?:  string;
+    header:        FrameHeader;
+    kind:          RoundOpenedV2Kind;
+    openRequestId: string;
+    /**
+     * Sent only for driver.roundOpenedV2 report version 2 or later. runtime.configurationDigest
+     * always retains its original byte contract.
+     */
+    resumeEvidence?:   ResumeEvidence;
     runtime:           RuntimeIdentity;
     session:           HostSession;
     settings?:         SettingsEvidence;
@@ -655,6 +660,21 @@ export type RoundOpenedV2 = {
 }
 
 export type RoundOpenedV2Kind = "driver.roundOpenedV2";
+
+/**
+ * Version 1 binds observed execution settings and effective tool/approval policy. The
+ * driver records the original evidence under sourceRef. Display and transport flags are
+ * outside both digests.
+ *
+ * Sent only for driver.roundOpenedV2 report version 2 or later. runtime.configurationDigest
+ * always retains its original byte contract.
+ */
+export type ResumeEvidence = {
+    authorizationDigest: string;
+    executionDigest:     string;
+    sourceRef:           string;
+    version:             number;
+}
 
 /**
  * The registered driver and effective configuration select an evidence combination. Only

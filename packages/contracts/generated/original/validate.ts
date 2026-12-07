@@ -1,16 +1,9 @@
 // Generated from packages/contracts/schema/original.json by scripts/gen-contracts.mjs. Do not edit.
 import type { ValidateFunction } from 'ajv';
-import { createValidators } from '../../src/validation.js';
-import baseSchema from '../../schema/base.json' with { type: 'json' };
-import driverSchema from '../../schema/driver.json' with { type: 'json' };
-import organizationSchema from '../../schema/organization.json' with { type: 'json' };
-import originalSchema from '../../schema/original.json' with { type: 'json' };
-import roundSchema from '../../schema/round.json' with { type: 'json' };
-import treeSchema from '../../schema/tree.json' with { type: 'json' };
+import { createGroupValidators } from '#validator-group/original';
 
-const validator = createValidators(originalSchema.$id, [baseSchema, driverSchema, organizationSchema, originalSchema, roundSchema, treeSchema]);
-
-// Omit ref for a complete wire request or frame. Catalog entries also name individual schemas.
+export const schemaFiles = ["base.json","driver.json","organization.json","original.json","round.json","tree.json"] as const;
+const validate = createGroupValidators('original.json', schemaFiles, ["ReadRoundsParams","RoundActivityItem","RoundActivityView","RoundActivitySnapshot","OriginalRecord","RelationKind","OriginalRelation","CollectionPosition","GraphParams","GraphResult","MailContext"]);
 export function getValidator(ref = '#'): ValidateFunction {
-  return validator(ref);
+  return validate(ref);
 }

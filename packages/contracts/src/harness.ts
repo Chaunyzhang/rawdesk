@@ -3,9 +3,11 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual as equal } from 'node:util';
 import { canonicalJson, readExecutionScope, type ErrorCode, type ExecutionScope, type InstanceAddress } from './base.js';
+import { resumeEvidenceReportVersion, splitOpenedEvidence } from './session-resume.js';
 import type { ActionBinding, ApprovalConsumption, ApprovalDecision } from '../generated/approval/types.js';
 import { getValidator } from '../generated/harness/validate.js';
 import { getValidator as driverValidator } from '../generated/driver/validate.js';
+import { getValidator as roundValidator } from '../generated/round/validate.js';
 import type { SpeechDraftReport } from '../generated/round/types.js';
 import type * as D from '../generated/driver/types.js';
 import type * as H from '../generated/harness/types.js';
@@ -18,6 +20,7 @@ import { operations as interventionOperations } from '../generated/intervention/
 
 export type * from '../generated/harness/types.js';
 export { agentEnvironment, prepareAgentEnvironment, localAgentNames, officialEnvironment, officialLogin } from './agent-profile.js';
+export { loginObservationFor, type AccountProbeResult, type LoginObservationCapabilities } from './agent-profile.js';
 export { schemaFile } from '../generated/harness/operations.js';
 export type { HarnessCapabilities, RuntimeIdentity, RoundOpenedV2, HostSession, HandoffStatus } from '../generated/driver/types.js';
 type WithoutOtherFields<T, Other> = T & Partial<Record<Exclude<keyof Other, keyof T>, never>>;
@@ -48,7 +51,7 @@ export type OpenRound = D.OpenRound<'wire'> | OpenRoundV2;
 export type OpenedReport = D.RoundOpened | D.RoundOpenedV2;
 export type HarnessReport = OpenedReport | D.CommandCapabilities | D.SubagentReport | D.AccountReport | D.UsageReport | D.FormPending | SpeechDraftReport;
 
-const draftValidator = driverValidator('round.json#/definitions/SpeechDraftReport');
+const draftValidator = roundValidator('#/definitions/SpeechDraftReport');
 export function prepareSpeechDrafts() {
   // The contract catalog compiles lazily. Compile on stream setup, before the first token.
   void draftValidator.schemaEnv;
@@ -109,7 +112,17 @@ type ReportDelivery = { state: 'send'; report: HarnessReport } | { state: 'local
   | { state: 'retainLocally'; report: OpenedReport | D.FormPending };
 export function reportForPeer(report: HarnessReport, reportVersions?: Versions): ReportDelivery {
   const acceptsLegacy = reportVersions === undefined || (reportVersions['driver.roundOpened'] ?? 0) >= 1;
-  if ((reportVersions?.[report.kind] ?? 0) >= 1 || (report.kind === 'driver.roundOpened' && acceptsLegacy)) {
+  const version = reportVersions?.[report.kind] ?? 0;
+  if (version >= 1 || (report.kind === 'driver.roundOpened' && acceptsLegacy)) {
+    if (report.kind === 'driver.roundOpenedV2' && report.resumeEvidence !== undefined) {
+      // A lost ACK may cross an upgrade or rollback. The ledger compares the
+      // complete fact on replay, so each representation needs its own stable ID.
+      if (version >= resumeEvidenceReportVersion) {
+        const requestId = JSON.stringify([report.kind, report.header.requestId, resumeEvidenceReportVersion]);
+        return { state: 'send', report: { ...report, header: { ...report.header, requestId } } };
+      }
+      report = splitOpenedEvidence(report).opened;
+    }
     // The legacy writer keys its opened receipt by the original open ID. Keep
     // the richer fact under a different stable ID, including after a lost ACK.
     if (report.kind === 'driver.roundOpenedV2' && report.header.requestId === report.openRequestId) {
@@ -132,7 +145,7 @@ export function reportForPeer(report: HarnessReport, reportVersions?: Versions):
 }
 
 const validFrame = getValidator('#/definitions/ExecutionFrame');
-const validOpen = getValidator('driver.json#/definitions/OpenRoundV2');
+const validOpen = driverValidator('#/definitions/OpenRoundV2');
 
 // These are the independently read live request, issued reservation and allowed
 // payload on the receiving host, never arguments taken from the incoming frame.

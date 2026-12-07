@@ -1231,6 +1231,11 @@ pub struct RoundOpenedV2 {
 
     pub open_request_id: String,
 
+    /// Sent only for driver.roundOpenedV2 report version 2 or later. runtime.configurationDigest
+    /// always retains its original byte contract.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resume_evidence: Option<ResumeEvidence>,
+
     pub runtime: RuntimeIdentity,
 
     pub session: HostSession,
@@ -1249,6 +1254,24 @@ pub struct RoundOpenedV2 {
 pub enum RoundOpenedV2Kind {
     #[serde(rename = "driver.roundOpenedV2")]
     DriverRoundOpenedV2,
+}
+
+/// Version 1 binds observed execution settings and effective tool/approval policy. The
+/// driver records the original evidence under sourceRef. Display and transport flags are
+/// outside both digests.
+///
+/// Sent only for driver.roundOpenedV2 report version 2 or later. runtime.configurationDigest
+/// always retains its original byte contract.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResumeEvidence {
+    pub authorization_digest: String,
+
+    pub execution_digest: String,
+
+    pub source_ref: String,
+
+    pub version: i64,
 }
 
 /// The registered driver and effective configuration select an evidence combination. Only

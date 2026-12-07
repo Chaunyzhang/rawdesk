@@ -446,6 +446,17 @@
       },
       "required": ["execution", "driverId", "platform", "authMode", "accountRef", "accountConfigVersion", "configurationDigest"]
     },
+    "ResumeEvidence": {
+      "description": "Version 1 binds observed execution settings and effective tool/approval policy. The driver records the original evidence under sourceRef. Display and transport flags are outside both digests.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "version": {"type": "integer", "const": 1},
+        "executionDigest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "authorizationDigest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "sourceRef": {"type": "string", "minLength": 1}
+      },
+      "required": ["version", "executionDigest", "authorizationDigest", "sourceRef"]
+    },
     "SettingsEvidence": {
       "type": "object",
       "additionalProperties": false,
@@ -470,6 +481,7 @@
         "openRequestId": {"type": "string", "minLength": 1},
         "workspaceIdentity": {"$ref": "#/definitions/ResolvedWorkspace"},
         "runtime": {"$ref": "#/definitions/RuntimeIdentity"},
+        "resumeEvidence": {"description": "Sent only for driver.roundOpenedV2 report version 2 or later. runtime.configurationDigest always retains its original byte contract.", "$ref": "#/definitions/ResumeEvidence"},
         "sourceRef": {"type": "string", "minLength": 1},
         "actualModel": {"type": "string", "minLength": 1},
         "settings": {"$ref": "#/definitions/SettingsEvidence"}

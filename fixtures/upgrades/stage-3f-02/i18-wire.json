@@ -1,0 +1,169 @@
+{
+  "activity": {
+    "original": {
+      "round": {
+        "role": {
+          "deviceId": "test-device",
+          "instanceId": "test-executor",
+          "worldId": "office",
+          "roleId": "worker"
+        },
+        "sessionId": "s1",
+        "occupancyGeneration": 1,
+        "roundId": "round-1",
+        "attemptId": "a1"
+      },
+      "sourceId": "send-1",
+      "recordId": "re1",
+      "holder": {
+        "deviceId": "test-device",
+        "instanceId": "test-executor"
+      },
+      "activity": {
+        "kind": "speech",
+        "speechSource": "message"
+      },
+      "body": "收到请回复",
+      "commitSequence": 3
+    },
+    "added": {
+      "messageId": "mail-1",
+      "recipients": [
+        {
+          "deviceId": "test-device",
+          "instanceId": "test-executor",
+          "worldId": "office",
+          "roleId": "worker"
+        }
+      ],
+      "conversationId": "dialogue-1"
+    }
+  },
+  "receipt": {
+    "original": {
+      "messageId": "mail-1",
+      "deliveries": [
+        {
+          "messageId": "mail-1",
+          "recipient": {
+            "deviceId": "test-device",
+            "instanceId": "test-executor",
+            "worldId": "office",
+            "roleId": "worker"
+          },
+          "memberVersion": 1,
+          "status": "received",
+          "commitSequence": 3
+        }
+      ]
+    },
+    "added": {
+      "conversationId": "dialogue-1"
+    }
+  },
+  "snapshot": {
+    "original": {
+      "position": {
+        "snapshotId": "p1",
+        "target": {
+          "deviceId": "test-device",
+          "instanceId": "test-executor",
+          "worldId": "office",
+          "roleId": "worker"
+        },
+        "filter": {},
+        "watermark": 4,
+        "connectionGeneration": 1,
+        "complete": true
+      },
+      "messages": [],
+      "deliveries": []
+    },
+    "added": {
+      "replies": [
+        {
+          "sourceId": "terminal-1",
+          "round": {
+            "role": {
+              "deviceId": "test-device",
+              "instanceId": "test-executor",
+              "worldId": "office",
+              "roleId": "worker"
+            },
+            "sessionId": "s1",
+            "occupancyGeneration": 1,
+            "roundId": "round-1",
+            "attemptId": "a1"
+          },
+          "conversationId": "owner/worker",
+          "body": "工作完成",
+          "commitSequence": 4
+        }
+      ]
+    }
+  },
+  "update": {
+    "original": {
+      "commitSequence": 4,
+      "messages": [],
+      "deliveries": []
+    },
+    "added": {
+      "replies": [
+        {
+          "sourceId": "terminal-1",
+          "round": {
+            "role": {
+              "deviceId": "test-device",
+              "instanceId": "test-executor",
+              "worldId": "office",
+              "roleId": "worker"
+            },
+            "sessionId": "s1",
+            "occupancyGeneration": 1,
+            "roundId": "round-1",
+            "attemptId": "a1"
+          },
+          "conversationId": "owner/worker",
+          "body": "工作完成",
+          "commitSequence": 4
+        }
+      ]
+    }
+  },
+  "send": {
+    "original": {
+      "messageId": "mail-1",
+      "body": "收到请回复",
+      "recipients": [
+        {
+          "deviceId": "test-device",
+          "instanceId": "test-executor",
+          "worldId": "office",
+          "roleId": "worker"
+        }
+      ]
+    },
+    "added": {
+      "conversationId": "dialogue-1",
+      "recipients": [
+        {
+          "deviceId": "test-device",
+          "instanceId": "test-executor",
+          "worldId": "office",
+          "roleId": "worker"
+        },
+        {
+          "deviceId": "test-device",
+          "instanceId": "test-executor",
+          "worldId": "office",
+          "roleId": "pm"
+        }
+      ]
+    }
+  },
+  "terminal": {
+    "kind": "speech",
+    "speechSource": "reply"
+  }
+}

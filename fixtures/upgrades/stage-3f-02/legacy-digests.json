@@ -1,0 +1,101 @@
+[
+  {
+    "name": "claude-launch",
+    "input": [
+      "/fixture/bin/claude",
+      "/fixture/work",
+      "fixture-model",
+      "subscription",
+      [
+        "--setting-sources=",
+        "--strict-mcp-config",
+        "--system-prompt-snapshot",
+        "off",
+        "--replay-user-messages",
+        "--settings",
+        "{\"autoMemoryEnabled\":false}"
+      ]
+    ],
+    "sha256": "f98d1738e12e8263d2bc9e79f5db487e58a28217ed72cc5e0f98dcd7b5dce8ac"
+  },
+  {
+    "name": "codex-config",
+    "input": {
+      "executable": "/fixture/bin/codex",
+      "configDir": "/fixture/work",
+      "account": {
+        "accountRef": "slot",
+        "registration": {
+          "execution": {
+            "deviceId": "test-device",
+            "instanceId": "test-executor"
+          },
+          "driverId": "codex",
+          "configRef": "work",
+          "authMode": "subscription"
+        },
+        "version": 3
+      },
+      "model": "fixture-model",
+      "accountRef": "slot",
+      "accountConfigVersion": "3",
+      "authMode": "subscription",
+      "officialDefaultModel": false
+    },
+    "sha256": "0bedd440153cf6b377991c9a9e3ba88d8bdfcfbe5d7a947beef4e3421a74839e"
+  },
+  {
+    "name": "agy-config",
+    "input": {
+      "executable": "/fixture/bin/agy",
+      "configDir": "/fixture/work",
+      "account": {
+        "accountRef": "slot",
+        "registration": {
+          "execution": {
+            "deviceId": "test-device",
+            "instanceId": "test-executor"
+          },
+          "driverId": "agy",
+          "configRef": "work",
+          "authMode": "subscription"
+        },
+        "version": 3
+      },
+      "model": "fixture-model",
+      "accountRef": "slot",
+      "accountConfigVersion": "3",
+      "authMode": "subscription",
+      "officialDefaultModel": false
+    },
+    "sha256": "d455f323baa5234a02cf4593711a09a80234b87668a24d600f6cb0b299541789"
+  },
+  {
+    "name": "codex-legacySettings",
+    "input": {
+      "executable": "/fixture/bin/codex",
+      "configDir": "/fixture/work",
+      "account": {
+        "accountRef": "slot",
+        "registration": {
+          "execution": {
+            "deviceId": "test-device",
+            "instanceId": "test-executor"
+          },
+          "driverId": "codex",
+          "configRef": "work",
+          "authMode": "subscription"
+        },
+        "version": 3
+      },
+      "model": "fixture-model",
+      "accountRef": "slot",
+      "accountConfigVersion": "3",
+      "authMode": "subscription",
+      "officialDefaultModel": false,
+      "systemPrompt": "历史样本",
+      "settingsVersion": "v7"
+    },
+    "sha256": "8ed356027a64bc5c183429aff971c2300416385a53d72e784051f9e168444abd"
+  }
+]

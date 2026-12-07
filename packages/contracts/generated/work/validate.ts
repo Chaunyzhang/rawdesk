@@ -1,17 +1,9 @@
 // Generated from packages/contracts/schema/work.json by scripts/gen-contracts.mjs. Do not edit.
 import type { ValidateFunction } from 'ajv';
-import { createValidators } from '../../src/validation.js';
-import baseSchema from '../../schema/base.json' with { type: 'json' };
-import driverSchema from '../../schema/driver.json' with { type: 'json' };
-import organizationSchema from '../../schema/organization.json' with { type: 'json' };
-import originalSchema from '../../schema/original.json' with { type: 'json' };
-import roundSchema from '../../schema/round.json' with { type: 'json' };
-import treeSchema from '../../schema/tree.json' with { type: 'json' };
-import workSchema from '../../schema/work.json' with { type: 'json' };
+import { createGroupValidators } from '#validator-group/work';
 
-const validator = createValidators(workSchema.$id, [baseSchema, driverSchema, organizationSchema, originalSchema, roundSchema, treeSchema, workSchema]);
-
-// Omit ref for a complete wire request or frame. Catalog entries also name individual schemas.
+export const schemaFiles = ["base.json","driver.json","organization.json","original.json","round.json","tree.json","work.json"] as const;
+const validate = createGroupValidators('work.json', schemaFiles, ["RemoteAssignmentRef","ScopedArtifactRef","ChunkRef","ChunkManifest","PeerDispatchParams","PeerDeliverParams","RegisterExecutionFileParams","RegisterReceivedArtifactParams","ReadPeerArtifactParams","PeerArtifactChunk","ReadOnlyArtifactCopy","MailboxRef","Worker","WorkerView","WorkerListParams","WorkerList","SpawnWorkerParams","CloseWorkerParams","DispatchStatus","RoleControlParams","Assignment","AssignmentParticipant","AssignmentClaim","ArtifactVersionRef","PullRequestRef","TestResult","Worktree","ArtifactVersion","ReportedWork","AssignmentList","Delivery","DeliveryView","AssignmentView","DispatchParams","AssignmentKey","DeliverParams","ReworkParams","CreateWorktreeParams","WorktreeKey","RegisterArtifactParams","ReadArtifactParams","ArtifactChunk","SessionToken","AssignmentState","AssignmentAction","Todo","TodoDependency","TodoGraph","WorkspaceLocation","FileIdentity","WorkspaceFileVersion","WorkspaceEntry","WorkspaceListing","ListWorkspaceParams","FindWorkspaceParams","ReadWorkspaceParams","WorkspaceFileContents","WriteWorkspaceParams","WorkspaceWriteReceipt","FileComparison","CommitComparison","WorkspaceDiff","WorkspaceRevision","TransferWorkspaceParams","WorkspaceCommit","WorkspaceCommitGraph","RemoteDeliverySource"]);
 export function getValidator(ref = '#'): ValidateFunction {
-  return validator(ref);
+  return validate(ref);
 }
