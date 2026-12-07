@@ -21,6 +21,9 @@ export const commonChecks = [
 ];
 
 const proxy = 'apps/tree-proxy';
+// These inputs are exercised by the gate and its own proofs. Build and
+// packaging scripts remain shared inputs to the workspace projects.
+const gateScripts = new Set(['scripts/test.mjs', 'scripts/test-common.mjs', 'scripts/test-field-regressions.mjs']);
 
 export function selectProjects(files, workspace) {
   const reasons = new Map();
@@ -30,7 +33,8 @@ export function selectProjects(files, workspace) {
   };
 
   for (const file of files) {
-    if (file.startsWith('fixtures/field-regressions/')) continue;
+    if (file.startsWith('fixtures/field-regressions/') || gateScripts.has(file) ||
+      file.startsWith('scripts/test/stage-3/task-3f-03/') || file.startsWith('scripts/test/slice-3f-03/')) continue;
     const project = workspace.filter(p => file.startsWith(p.dir + '/')).sort((a, b) => b.dir.length - a.dir.length)[0];
     if (project) add(project.dir, 'changed');
     else if (file.startsWith(proxy + '/')) add(proxy, 'changed');

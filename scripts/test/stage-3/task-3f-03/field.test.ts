@@ -23,6 +23,22 @@ it('keeps the same numbered set for docs, unrelated changes, one entry and rewor
   expect([...selectProjects(['fixtures/example.json'], workspace).keys()]).toContain('apps/tree-proxy');
 });
 
+it('selects workspace tests for product inputs when the gate itself also changes', () => {
+  const workspace = [
+    { name: 'provider', dir: 'packages/provider', dependencies: {} },
+    { name: 'consumer', dir: 'packages/consumer', dependencies: { provider: 'workspace:*' } },
+    { name: 'other', dir: 'packages/other', dependencies: {} },
+  ];
+  const gate = ['scripts/test.mjs', 'scripts/test-common.mjs', 'scripts/test-field-regressions.mjs',
+    'scripts/test/stage-3/task-3f-03/field.test.ts', 'scripts/test/slice-3f-03/field-probe.mjs',
+    'scripts/test/slice-3f-03/gate.slice.test.ts'];
+  const selected = (...files: string[]) => [...selectProjects([...gate, ...files], workspace).keys()].sort();
+  expect(selected()).toEqual([]);
+  expect(selected('packages/provider/src/index.ts')).toEqual(['packages/consumer', 'packages/provider']);
+  const shared = selected('scripts/build.mjs');
+  expect(shared).toEqual(expect.arrayContaining(['apps/tree-proxy', ...workspace.map(project => project.dir)]));
+});
+
 it('keeps outstanding owners visible, enforces their delivery window and requires product evidence', () => {
   const messages: string[] = [];
   inspectCatalog(rows, rows, undefined, line => messages.push(line));
