@@ -66,22 +66,49 @@ final class ArtifactDigestTests: XCTestCase {
     }
 
     func testFirstInstallOnlyRunsCompatibilityCheck() throws {
-        let instance = URL(fileURLWithPath: "/proof data/instance")
-        let staged = instance.appendingPathComponent("versions/.staging")
-        let checkout = URL(fileURLWithPath: "/proof/checkout")
-        for target in [nil, try PackageTarget(["win32", "x64", "/offline/node.exe"]),
-                       try PackageTarget(["linux", "arm64", "/offline/node.tar.xz"])] {
+        let temp = URL(fileURLWithPath: try resolvedPath(fm.temporaryDirectory))
+            .appendingPathComponent("rd-f09-sequence-" + UUID().uuidString)
+        try createDirectory(temp)
+        defer { try? discardBuildDirectory(temp) }
+        let instance = temp.appendingPathComponent("proof data/instance")
+        let output = temp.appendingPathComponent("checkout/target/version/runtime")
+        let checkout = temp.appendingPathComponent("checkout")
+        let profiles: [(PackageTarget?, [[String]])] = [
+            (nil, [
+                ["cargo", "build", "--release", "--locked", "--manifest-path", "apps/tree-proxy/Cargo.toml"],
+                ["pnpm", "build"],
+                ["node", "scripts/package-macos.mjs", "dev-proof", instance.path],
+            ]),
+            (try PackageTarget(["win32", "x64", "/offline/node.exe"]),
+             [["node", "scripts/package-target.mjs", "win32", "x64", "/offline/node.exe"]]),
+            (try PackageTarget(["linux", "arm64", "/offline/node.tar.xz"]),
+             [["node", "scripts/package-target.mjs", "linux", "arm64", "/offline/node.tar.xz"]]),
+        ]
+        for (index, profile) in profiles.enumerated() {
+            let (target, commands) = profile
+            let staged = temp.appendingPathComponent("staged-\(index)")
             var invoked: [[String]] = []
-            let args = try firstInstallCompatibility(target: target, instanceRoot: instance, hasVersions: target != nil)
-            try checkPackageCompatibility(args, target: target, staged: staged, checkout: checkout) { command, args, cwd, capture in
+            let version = try stagePackage(instanceID: "dev-proof", instanceRoot: instance, target: target,
+                                           checkout: checkout, staged: staged, compatibility: { _ in
+                try firstInstallCompatibility(target: target, instanceRoot: instance, hasVersions: target != nil)
+            }) { command, args, cwd, capture in
                 XCTAssertEqual(cwd, checkout)
                 XCTAssertFalse(capture)
                 invoked.append([command] + args)
+                if command == "node" {
+                    try createDirectory(output)
+                    try Data(#"{"engineVersion":7}"#.utf8).write(to: output.appendingPathComponent("compatibility.json"))
+                }
                 return ""
             }
-            XCTAssertEqual(invoked, target == nil
-                ? [["pnpm", "test:compat", "--instance-root", instance.path, "--first-install", "--candidate", staged.path]]
-                : [["pnpm", "test:compat", "--fixtures"]])
+            let check = target == nil
+                ? ["pnpm", "test:compat", "--instance-root", instance.path, "--first-install", "--candidate", staged.path]
+                : ["pnpm", "test:compat", "--fixtures"]
+            XCTAssertEqual(invoked, [["pnpm", "install", "--frozen-lockfile"]] + commands + [check])
+            XCTAssertEqual(invoked.filter { $0.starts(with: ["pnpm", "test"]) ||
+                $0.starts(with: ["cargo", "test"]) || $0.contains("vitest") }.count, 0)
+            XCTAssertEqual(version, 7)
+            try discardBuildDirectory(output.deletingLastPathComponent())
         }
     }
 
@@ -98,16 +125,18 @@ final class ArtifactDigestTests: XCTestCase {
     func testFirstInstallCompatibilityThroughToolchain() throws {
         let env = ProcessInfo.processInfo.environment
         guard let path = env["RAWDESK_TEST_FIRST_INSTALL_PATH"], let root = env["RAWDESK_TEST_FIRST_INSTALL_ROOT"],
-              let checkout = env["RAWDESK_TEST_FIRST_INSTALL_CHECKOUT"], let staged = env["RAWDESK_TEST_OPEN_SOURCE_PACKAGE"] else {
+              let staged = env["RAWDESK_TEST_OPEN_SOURCE_PACKAGE"] else {
             throw XCTSkip("The F09 installation slice provides the toolchain and staged package")
         }
         let rootURL = URL(fileURLWithPath: root)
         let scratch = URL(fileURLWithPath: staged).deletingLastPathComponent().appendingPathComponent("compat-scratch")
         let tools = try Toolchain(path: path, home: root, instanceID: "dev-f09", firstInstallScratch: scratch)
         defer { try? discardBuildDirectory(scratch) }
-        let args = try firstInstallCompatibility(target: nil, instanceRoot: rootURL, hasVersions: false)
-        try checkPackageCompatibility(args, target: nil, staged: URL(fileURLWithPath: staged),
-                                      checkout: URL(fileURLWithPath: checkout), run: tools.run)
+        try createDirectory(tools.checkout)
+        _ = try stagePackage(instanceID: "dev-f09", instanceRoot: rootURL, target: nil,
+                             checkout: tools.checkout, staged: URL(fileURLWithPath: staged), compatibility: { _ in
+            try firstInstallCompatibility(target: nil, instanceRoot: rootURL, hasVersions: false)
+        }, run: tools.run)
     }
 
     func testSelectedFirstVersionFinishesWithoutRepointingCurrent() throws {
@@ -135,11 +164,7 @@ final class ArtifactDigestTests: XCTestCase {
         XCTAssertFalse(fm.fileExists(atPath: bootstrap.path))
     }
 
-    func testPublishedFirstTargetRecoversItsSealAndRejectsLinks() throws {
-        let root = URL(fileURLWithPath: try resolvedPath(fm.temporaryDirectory))
-            .appendingPathComponent("rawdesk-s3-6-" + UUID().uuidString)
-        try createDirectory(root)
-        defer { try? discardBuildDirectory(root) }
+    private func signingIdentity(in root: URL) throws -> (Installation, P256.Signing.PrivateKey, String) {
         let registrationKey = P256.Signing.PrivateKey(), buildKey = P256.Signing.PrivateKey()
         let cert = root.appendingPathComponent("fixture.der")
         let ssl = Process(), input = Pipe()
@@ -162,6 +187,92 @@ final class ArtifactDigestTests: XCTestCase {
         let installation = try Installation(record: ["payload": record.base64EncodedString(),
             "signature": try registrationKey.signature(for: record).derRepresentation.base64EncodedString()],
             point: point, instance: "mac", certificate: certificate, fingerprint: fingerprint)
+        return (installation, buildKey, fingerprint)
+    }
+
+    func testResumeMacValidatesBeforeSealing() throws {
+        let root = URL(fileURLWithPath: try resolvedPath(fm.temporaryDirectory))
+            .appendingPathComponent("rd-f09-resume-" + UUID().uuidString)
+        try createDirectory(root)
+        defer { try? discardBuildDirectory(root) }
+        let (installation, key, _) = try signingIdentity(in: root)
+        let staging = root.appendingPathComponent("staging")
+        try createDirectory(staging)
+        let payload = Data("original payload".utf8)
+        try payload.write(to: staging.appendingPathComponent("payload"))
+        let manifest = try buildManifest(in: staging, platform: "darwin", arch: "arm64", repository: installation.repository,
+                                         commit: installation.commit, tree: installation.tree, engineVersion: 1, update: nil)
+        let envelope = try signedEnvelope(manifest, publicKeyRef: installation.publicKeyRef) { try key.signature(for: $0).derRepresentation }
+        let directory = root.appendingPathComponent(try runtimeBuildId(object(manifest["build"])))
+        try fm.moveItem(at: staging, to: directory)
+        let file = directory.appendingPathComponent(manifestFile)
+        let encoded = try canonical(envelope)
+        try encoded.write(to: file)
+        let body = directory.appendingPathComponent("payload")
+        func writable() throws -> Bool {
+            let attrs = try fm.attributesOfItem(atPath: directory.path)
+            return (attrs[.posixPermissions] as! NSNumber).intValue & 0o200 != 0
+        }
+        var verifications = 0
+        let verify: (URL, Object) throws -> Object = { path, value in
+            verifications += 1
+            XCTAssertEqual(path, directory)
+            XCTAssertTrue(try writable())
+            let verified = try installation.verify(value)
+            let hash = try string(object(verified["build"]), "artifactDigest")
+            try require(try artifactDigest(path) == hash, "Version payload digest mismatch")
+            return verified
+        }
+
+        var unsigned = envelope, proof = try object(envelope["proof"])
+        proof["signature"] = "AA=="
+        unsigned["proof"] = proof
+        try canonical(unsigned).write(to: file)
+        XCTAssertThrowsError(try resumeFirstMacVersion(directory, installation: installation, verify: verify))
+        XCTAssertEqual(verifications, 1)
+        XCTAssertTrue(try writable())
+        try encoded.write(to: file)
+
+        try Data("changed payload".utf8).write(to: body)
+        XCTAssertThrowsError(try resumeFirstMacVersion(directory, installation: installation, verify: verify))
+        XCTAssertEqual(verifications, 2)
+        XCTAssertTrue(try writable())
+        try payload.write(to: body)
+
+        let other = root.appendingPathComponent("other")
+        try fm.createSymbolicLink(at: other, withDestinationURL: directory)
+        XCTAssertThrowsError(try resumeFirstMacVersion(other, installation: installation, verify: verify))
+        try fm.removeItem(at: file)
+        let otherManifest = root.appendingPathComponent("outside.json")
+        try encoded.write(to: otherManifest)
+        try fm.createSymbolicLink(at: file, withDestinationURL: otherManifest)
+        XCTAssertThrowsError(try resumeFirstMacVersion(directory, installation: installation, verify: verify))
+        XCTAssertEqual(verifications, 2)
+        XCTAssertTrue(try writable())
+
+        try fm.removeItem(at: file)
+        var wrongSource = manifest
+        wrongSource["sourceTree"] = String(repeating: "3", count: 40)
+        let wrongEnvelope = try signedEnvelope(wrongSource, publicKeyRef: installation.publicKeyRef) { try key.signature(for: $0).derRepresentation }
+        try canonical(wrongEnvelope).write(to: file)
+        XCTAssertThrowsError(try resumeFirstMacVersion(directory, installation: installation, verify: verify))
+        XCTAssertEqual(verifications, 3)
+        XCTAssertTrue(try writable())
+        try encoded.write(to: file)
+        let resumed = try resumeFirstMacVersion(directory, installation: installation, verify: verify)
+        XCTAssertEqual(verifications, 4)
+        XCTAssertFalse(try writable())
+        XCTAssertEqual(try canonical(resumed), encoded)
+        XCTAssertEqual(try Data(contentsOf: body), payload)
+    }
+
+    func testPublishedFirstTargetRecoversItsSealAndRejectsLinks() throws {
+        let root = URL(fileURLWithPath: try resolvedPath(fm.temporaryDirectory))
+            .appendingPathComponent("rawdesk-s3-6-" + UUID().uuidString)
+        try createDirectory(root)
+        defer { try? discardBuildDirectory(root) }
+        let (installation, buildKey, fingerprint) = try signingIdentity(in: root)
+        let repository = installation.repository, commit = installation.commit, tree = installation.tree
 
         let target = try PackageTarget(["win32", "x64", "/offline/node.exe"])
         let staged = root.appendingPathComponent("staged"), packages = root.appendingPathComponent("packages/win32-x64")

@@ -386,9 +386,28 @@ func firstInstallCompatibility(target: PackageTarget?, instanceRoot: URL, hasVer
     return ["test:compat", "--instance-root", instanceRoot.path, "--first-install"]
 }
 
-func checkPackageCompatibility(_ args: [String], target: PackageTarget?, staged: URL, checkout: URL,
-                               run: (String, [String], URL, Bool) throws -> String) throws {
+func stagePackage(instanceID: String, instanceRoot: URL, target: PackageTarget?, checkout: URL, staged: URL,
+                  compatibility: (Object) throws -> [String], run: (String, [String], URL, Bool) throws -> String) throws -> Int {
+    _ = try run("pnpm", ["install", "--frozen-lockfile"], checkout, false)
+    if let target {
+        _ = try run("node", ["scripts/package-target.mjs", target.platform, target.arch, target.nodeDistribution], checkout, false)
+    } else {
+        _ = try run("cargo", ["build", "--release", "--locked", "--manifest-path", "apps/tree-proxy/Cargo.toml"], checkout, false)
+        _ = try run("pnpm", ["build"], checkout, false)
+        _ = try run("node", ["scripts/package-macos.mjs", instanceID, instanceRoot.path], checkout, false)
+    }
+    let output = checkout.appendingPathComponent("target/version")
+    try require(try kind(output) == .typeDirectory && resolvedPath(output) == output.path,
+                "Package output is not a checkout directory")
+    try fm.copyItem(at: output, to: staged)
+    try require(!fm.fileExists(atPath: staged.appendingPathComponent(manifestFile).path), "Package already contains a manifest")
+    let format = try parse(Data(contentsOf: staged.appendingPathComponent("runtime/compatibility.json")))
+    let engineVersion = try integer(format, "engineVersion", minimum: 1)
+    let args = try compatibility(format)
+    // The candidate JS runs on the Mac's Node for the compatibility window.
+    // The cross-compiled runtime itself is exercised on the target host.
     _ = try run("pnpm", target == nil ? args + ["--candidate", staged.path] : args, checkout, false)
+    return engineVersion
 }
 
 func checkFirstSource(_ manifest: Object, repository: String, commit: String, tree: String, directory: URL) throws {
@@ -470,33 +489,19 @@ func build(instance: Instance, program: ProgramIdentity, installation: Installat
                 "Node 24 is required")
     let tree = try tools.checkout(repository, commit: commit, at: checkout)
     try require(ticket != nil || tree == installation.tree, "First-install source tree mismatch")
-    try tools.run("pnpm", ["install", "--frozen-lockfile"], at: checkout)
-    if let target {
-        try tools.run("node", ["scripts/package-target.mjs", target.platform, target.arch, target.nodeDistribution], at: checkout)
-    } else {
-        try tools.run("cargo", ["build", "--release", "--locked", "--manifest-path", "apps/tree-proxy/Cargo.toml"], at: checkout)
-        try tools.run("pnpm", ["build"], at: checkout)
-        try tools.run("node", ["scripts/package-macos.mjs", instance.id, instance.root.path], at: checkout)
-    }
-    let output = checkout.appendingPathComponent("target/version")
-    try require(try kind(output) == .typeDirectory && resolvedPath(output) == output.path,
-                "Package output is not a checkout directory")
-    try fm.copyItem(at: output, to: staged)
-    try require(!fm.fileExists(atPath: staged.appendingPathComponent(manifestFile).path), "Package already contains a manifest")
-    let format = try parse(Data(contentsOf: staged.appendingPathComponent("runtime/compatibility.json")))
-    let engineVersion = try integer(format, "engineVersion", minimum: 1)
-    if ticket != nil {
-        let window = try integer(format, "defaultRollbackWindow", minimum: 1)
-        let current = try resolvedPath(instance.current)
-        try require(history.contains { $0.path == current }, "Missing current retained build")
-        for old in history.filter({ $0.path != current }).prefix(window - 1) {
-            compat += ["--retained", old.path]
+    let engineVersion = try stagePackage(instanceID: instance.id, instanceRoot: instance.root, target: target,
+                                         checkout: checkout, staged: staged, compatibility: { format in
+        if ticket != nil {
+            let window = try integer(format, "defaultRollbackWindow", minimum: 1)
+            let current = try resolvedPath(instance.current)
+            try require(history.contains { $0.path == current }, "Missing current retained build")
+            for old in history.filter({ $0.path != current }).prefix(window - 1) {
+                compat += ["--retained", old.path]
+            }
+            compat += ["--window", String(window)]
         }
-        compat += ["--window", String(window)]
-    }
-    // The candidate JS runs on the Mac's Node for the compatibility window.
-    // The cross-compiled runtime itself is exercised on the target host.
-    try checkPackageCompatibility(compat, target: target, staged: staged, checkout: checkout, run: tools.run)
+        return compat
+    }, run: tools.run)
     try require(try tools.run("/usr/bin/git", ["rev-parse", "HEAD"], at: checkout, capture: true) == commit &&
                 tools.run("/usr/bin/git", ["rev-parse", "HEAD^{tree}"], at: checkout, capture: true) == tree &&
                 tools.run("/usr/bin/git", ["status", "--porcelain", "--untracked-files=no"], at: checkout, capture: true).isEmpty,
@@ -542,6 +547,16 @@ func resetFirstInstallScratch(_ instance: Instance) throws -> URL {
     return scratch
 }
 
+func resumeFirstMacVersion(_ directory: URL, installation: Installation,
+                           verify: (URL, Object) throws -> Object) throws -> Object {
+    let envelope = try publishedEnvelope(directory)
+    let first = try verify(directory, envelope)
+    try checkFirstSource(first, repository: installation.repository, commit: installation.commit,
+                         tree: installation.tree, directory: directory)
+    try seal(directory)
+    return envelope
+}
+
 // First selection is create-only. If interrupted between publishing, selecting and
 // unlinking the bootstrap, finish those steps from the already signed first version.
 func firstInstall(instance: Instance, program: ProgramIdentity, installation: Installation) throws -> Object {
@@ -554,11 +569,9 @@ func firstInstall(instance: Instance, program: ProgramIdentity, installation: In
                              ticket: nil, baseline: nil, snapshot: nil, firstInstallScratch: scratch)
     } else {
         try require(builds.count == 1, "Instance already has installed versions")
-        envelope = try parse(Data(contentsOf: builds[0].appendingPathComponent(manifestFile)))
-        try seal(builds[0]) // An interrupted publish may have renamed but not yet sealed it.
-        let first = try verifyArtifact(builds[0], envelope, installation: installation, fingerprint: program.fingerprint)
-        try checkFirstSource(first, repository: installation.repository, commit: installation.commit,
-                             tree: installation.tree, directory: builds[0])
+        envelope = try resumeFirstMacVersion(builds[0], installation: installation) { directory, envelope in
+            try verifyArtifact(directory, envelope, installation: installation, fingerprint: program.fingerprint)
+        }
         try discardBuildDirectory(instance.staged)
     }
     try finishFirstSelection(envelope, root: instance.root, current: instance.current, bootstrap: instance.bootstrap)

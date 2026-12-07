@@ -20,5 +20,8 @@
   "proof": {
     "red": "2fa6f7f 旧续装条件。在同一实例已有 current 且仍留引导器时返回无需续装，见 Task-F09 U06c-red.log。",
     "green": "2fa6f7f 上的 F09 交付工作树。同一具名回归通过，见 Task-F09 field-green.log。"
-  }
+  },
+  "platforms": [
+    "darwin"
+  ]
 }

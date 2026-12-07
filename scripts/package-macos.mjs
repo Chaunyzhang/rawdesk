@@ -1,12 +1,14 @@
 // Run by RawDeskUpdater in its clean checkout after pnpm build.
 // All outputs are unsigned inputs in target/version. The updater owns the install.
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { tmpdir } from 'node:os';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { FuseState, FuseV1Options, FuseVersion, flipFuses, getCurrentFuseWire } from '@electron/fuses';
 import { macOSLayout } from '@rawdesk/contracts/base';
 import { root } from './build.mjs';
+export { validateDesktopStyleInputs } from './desktop-style-inputs.mjs';
 
 const defaultVersion = join(root, 'target/version');
 const files = macOSLayout.versionFiles;
@@ -25,26 +27,6 @@ export function macDesktopInputs(checkout, output) {
   return { manifest: join(source, 'package.json'), app: join(output, files.desktop) };
 }
 
-// The product build calls this after generating its declared stylesheet inputs.
-export function validateDesktopStyleInputs(componentRoot, manifest) {
-  if (!Array.isArray(manifest?.styleInputs) || !manifest.styleInputs.length)
-    throw Error('Desktop component manifest must declare styleInputs');
-  const root = realpathSync(componentRoot);
-  for (const input of manifest.styleInputs) {
-    if (typeof input !== 'string' || !input || isAbsolute(input) ||
-        input.split(/[\\/]/).some(part => !part || part === '.' || part === '..'))
-      throw Error('Invalid desktop style input: ' + input);
-    try {
-      const path = realpathSync(join(root, input));
-      if (!path.startsWith(root + sep)) throw Error('Style input leaves the component root');
-      const info = statSync(path);
-      if (!info.isFile() || info.size === 0) throw Error('Expected a nonempty style file');
-    } catch (error) {
-      throw Error('Desktop style input is unavailable: ' + input, { cause: error });
-    }
-  }
-}
-
 function stageNativePrograms(instanceId, instanceRoot, version, desktop, swift) {
   const bin = join(version, files.binaries);
   mkdirSync(bin, { recursive: true });
@@ -60,19 +42,23 @@ function stageNativePrograms(instanceId, instanceRoot, version, desktop, swift) 
 
   // Task-36 generates the same two constants when it builds the bootstrap.
   const literal = value => 'String(decoding: Data(base64Encoded: "' + Buffer.from(value).toString('base64') + '")!, as: UTF8.self)';
-  const embedded = join(updater, 'Sources/RawDeskUpdater/RawDeskInstance.swift');
-  writeFileSync(embedded, [
-    'import Foundation', 'enum RawDeskInstance {',
-    '    static let id = ' + literal(instanceId), '    static let root = ' + literal(instanceRoot), '}', '',
-  ].join('\n'), { flag: 'wx' });
+  const temporary = mkdtempSync(join(tmpdir(), 'rd-updater-'));
   try {
-    const swiftArgs = ['build', '--package-path', updater, '--scratch-path', join(root, 'target/swift-updater'),
+    const source = join(temporary, 'updater');
+    mkdirSync(source);
+    for (const part of ['Package.swift', 'Sources', 'Tests']) cpSync(join(updater, part), join(source, part), { recursive: true });
+    symlinkSync(join(dirname(updater), 'key-agent'), join(temporary, 'key-agent'));
+    writeFileSync(join(source, 'Sources/RawDeskUpdater/RawDeskInstance.swift'), [
+      'import Foundation', 'enum RawDeskInstance {',
+      '    static let id = ' + literal(instanceId), '    static let root = ' + literal(instanceRoot), '}', '',
+    ].join('\n'), { flag: 'wx' });
+    const swiftArgs = ['build', '--package-path', source, '--scratch-path', join(temporary, 'build'),
       '-c', 'release', '--product', 'RawDeskUpdater', '-Xswiftc', '-DRAWDESK_EMBEDDED_INSTANCE'];
     swift(swiftArgs);
     const swiftBin = swift([...swiftArgs, '--show-bin-path'], true).trim();
     copy(join(swiftBin, 'RawDeskUpdater'), join(version, files.updater));
   } finally {
-    unlinkSync(embedded);
+    rmSync(temporary, { recursive: true, force: true });
   }
 
   if (!desktop) return;

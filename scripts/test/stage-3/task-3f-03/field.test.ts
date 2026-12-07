@@ -68,6 +68,25 @@ it('checks each exact module and case result, including zero executed assertions
   expect(() => checkFieldResults([row], new Map(), quiet)).toThrow(/U05.*选中 0/);
 });
 
+it('records declared native platforms before selecting cases and still rejects a skip where applicable', () => {
+  const messages: string[] = [];
+  const native = rows.map(row => row.id === 'U05' ? { ...row, platforms: ['darwin'],
+    b: { ...row.b!, fixture: 'macos-updater-xctest' } } : row);
+  const on = (host: string) => inspectCatalog(native, rows, 'F03', line => messages.push(line), host).fields;
+  const selected = on('darwin').find(row => row.id === 'U05')!;
+  expect(selected.b.fixture).toBe('macos-updater-xctest');
+  for (const host of ['win32', 'linux']) {
+    expect(on(host).map(row => row.id)).not.toContain('U05');
+    expect(messages).toContain('U05 B 不适用于 ' + host + ' · 登记平台 darwin');
+  }
+  const results = new Map([[selected.b.path, [{ name: selected.b.name, state: 'skipped', assertions: 0 }]]]);
+  expect(() => checkFieldResults([selected], results, quiet)).toThrow(/U05.*skipped/);
+  const wrong = native.map(row => row.id === 'U05' ? { ...row, platforms: ['linux'] } : row);
+  expect(() => inspectCatalog(wrong, rows, 'F03', quiet, 'linux')).toThrow(/U05.*原生夹具/);
+  const empty = native.map(row => row.id === 'U05' ? { ...row, platforms: [] } : row);
+  expect(() => inspectCatalog(empty, rows, 'F03', quiet, 'darwin')).toThrow(/U05.*适用平台无效/);
+});
+
 it('reports both a segment and total above budget from controlled readings', () => {
   expect(budgetFailures(budgets)).toEqual([]);
   for (const [part, limit] of Object.entries(budgets)) {
