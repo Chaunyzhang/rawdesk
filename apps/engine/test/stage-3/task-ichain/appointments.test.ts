@@ -8,11 +8,12 @@ import { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands
 import { recheckWait, waitHandlers } from '@rawdesk/command-runtime/wait-commands';
 import { execute, type CommandHandler } from '@rawdesk/command-runtime/execute';
 import { sessionCaller } from '@rawdesk/command-runtime/session-caller';
-import type { HarnessSelection } from '@rawdesk/contracts/harness';
+import type { AgentBindings, HarnessSelection } from '@rawdesk/contracts/harness';
 import { queuedDelivery, recordDelivery, roundDeliveryRef } from '@rawdesk/conversations/delivery';
 import { sendMessage } from '@rawdesk/conversations/mailbox';
 import { asMember } from '@rawdesk/conversations/members';
 import { accountBindingChange, readAccountBinding, registerAccount } from '@rawdesk/occupancy/accounts';
+import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
 import { observeAccountStatus } from '@rawdesk/occupancy/account-status';
 import { markMailPending } from '@rawdesk/wakeups/mail';
 import { companyCommit } from '../../../src/runtime/writer-commands.js';
@@ -23,6 +24,7 @@ import { recordTerminalLoops, recoverWakeWork, triggerHandlers } from '../../../
 import { releaseWaitRounds } from '../../../src/execution/wait-boundary.js';
 import { consumeOpenPermit, takeOpen } from '../../../src/execution/dispatch.js';
 import { ingestInterventionReport } from '../../../src/execution/intervene.js';
+import { agentReaders } from '../../../src/execution/agent-commands.js';
 import { missingAccountNotice, refreshExecutionConfig } from '../../../src/execution/account-config.js';
 import { prepareRound } from '../../../src/execution/prepare-round.js';
 import { assignmentSettings, creatorAgent } from '../../../src/execution/round-config.js';
@@ -30,7 +32,7 @@ import { nextMailSelection, prepareMailWake, put, type WakeRequest } from '../..
 import { mailHandlers } from '../../../src/server.js';
 import type { Worker } from '@rawdesk/contracts/work';
 import { header, link } from '../../stage-2/task-11/fixture.js';
-import { business, ceo, company, editor, fixture, global, host, office, owner } from '../../stage-2/task-4/fixture.js';
+import { business, ceo, company, editor, fixture, global, host, office, owner, studio } from '../../stage-2/task-4/fixture.js';
 
 const presets = fileURLToPath(new URL('../../../../../presets/', import.meta.url));
 const actor = sessionCaller({ ...global, role: ceo, tokenDigest: '1'.repeat(64), execution: host, revoked: false,
@@ -77,6 +79,35 @@ it('redeems an existing queued Stage-1 dispatch in owner/ceo using the preset PM
   expect(prepared!.intent.launchProfile).toBeUndefined();
   f.db.prepare("DELETE FROM current_rows WHERE domain='backups.configuration'").run();
   expect(prepareRound(f.deps, editor, prepared!.intent)?.intent).toEqual(prepared!.intent);
+});
+
+it('shows the company binding RAW used in the default business even when a handwritten profile is available', async () => {
+  const f = setup(), scope = business('a');
+  const selection = f.write(tx => {
+    for (const ref of [{ domain: 'organization.company', id: company.companyId }, { domain: 'organization.role', id: ceo.roleId }])
+      put(tx, ref, { ...tx.readRow(ref)!.value, presetId: 'default' });
+    const registered = registerAccount(tx, { driverId: 'claude', configRef: f.root, execution: host, authMode: 'subscription' });
+    tx.apply(registered.changes);
+    const selection = { accountRef: registered.result.accountRef, driverId: 'claude', model: 'company-model' };
+    tx.apply(accountBindingChange({ role: ceo, scope: global, selection, version: 1, occupancyGeneration: 0 }));
+    return selection;
+  });
+  expect(f.post(scope, 'for-raw', studio, ceo).status).toBe('received');
+  expect(prepareRound(f.deps, ceo)).toMatchObject({ scope, config: { accountRef: selection.accountRef, model: selection.model } });
+
+  const bindings = agentReaders(f.deps.options)['agents.bindings']!;
+  const read = snapshotReader(f.db), signal = new AbortController().signal;
+  const ctx = { signal, caller: owner, company: () => ({ changed: signal, read: async (q = {}) => read(q) }) };
+  async function forRaw(params: { scope?: typeof scope }) {
+    const pages = [];
+    for await (const page of bindings({ protocolMajor: 1, method: 'agents.bindings', params, target: company, commandId: 'read' }, ctx))
+      pages.push(page as AgentBindings);
+    expect(pages).toHaveLength(1);
+    return pages[0]!.roles.find(entry => entry.role.roleId === ceo.roleId);
+  }
+  expect(await forRaw({ scope })).toMatchObject({ scope, source: 'legacy', bindingVersion: 0,
+    selection: { accountRef: f.profile.accountRef } });
+  expect(await forRaw({})).toMatchObject({ scope: global, source: 'explicit', bindingVersion: 1, selection });
 });
 
 it('copies the creator’s registered selection, accepts an explicit replacement and atomically rejects an unknown Agent', () => {

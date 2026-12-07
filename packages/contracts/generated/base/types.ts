@@ -3,6 +3,16 @@
 type OptionalScopeOwnership = unknown;
 
 /**
+ * An omitted model preserves the previous selection, null selects the official default, and
+ * a string explicitly selects a model.
+ */
+export type HarnessSelection = {
+    accountRef: string;
+    driverId?:  string;
+    model?:     null | string;
+}
+
+/**
  * A workspace is selected separately. Company work omits businessId, business work
  * identifies both owners.
  *

@@ -61,7 +61,7 @@ export function roleAgentBindings(root: string, company: CompanyAddress, page: C
     const scope = requestedScope ? readExecutionScope(company.companyId, requestedScope) :
       current?.sessionId && (current.scope || current.businessId) ? readExecutionScope(company.companyId, current) : workScope(tx, {}, role);
     let effective = roleAgent(tx, role, scope, legacy);
-    if (!requestedScope && effective.source === 'missing' && !('inherited' in effective)) {
+    if (!requestedScope && !('binding' in effective) && !('inherited' in effective)) {
       const home = workScope(tx, {}, role);
       if (!isDeepStrictEqual(scope, home)) effective = roleAgent(tx, role, home, legacy);
     }

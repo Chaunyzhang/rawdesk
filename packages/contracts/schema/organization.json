@@ -142,7 +142,7 @@
         "displayName": {"type": "string", "minLength": 1},
         "executionScope": {"$ref": "base.json#/definitions/ExecutionScope"},
         "responsibility": {"type": "string"},
-        "selection": {"$ref": "harness.json#/definitions/HarnessSelection"}
+        "selection": {"$ref": "base.json#/definitions/HarnessSelection"}
       },
       "required": ["kind", "id", "displayName", "executionScope"],
       "if": {"required": ["selection"]}, "then": {"properties": {"kind": {"const": "role"}}}
