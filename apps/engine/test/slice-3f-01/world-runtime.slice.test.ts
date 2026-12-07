@@ -12,6 +12,7 @@ import { operations as round } from '@rawdesk/contracts/round/operations';
 import { getValidator as roundValidator } from '@rawdesk/contracts/round/validate';
 import { engineAt, socketDirectory } from '@rawdesk/device-transport/local';
 import { worldAddressFor } from '@rawdesk/organization/preset';
+import { BUILTIN_RAW_ROLE_ID } from '@rawdesk/organization/world-preset';
 import { createFinalReaders } from '../../src/runtime/final-reader.js';
 import { publicGroups } from '../../src/runtime/operation-groups.js';
 import { controls, maxControlIdBytes } from '../../src/runtime/owner-control.js';
@@ -31,7 +32,7 @@ function instanceFixture() {
   const world = worldAddressFor(create, { source: instance, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 });
   writeFileSync(join(root, 'local-identity.json'), JSON.stringify({ instance, key: 'fixture' }));
   const sockets = socketDirectory(endpoint);
-  return { root, options, create, world, role: { ...world, roleId: 'ceo' }, close() {
+  return { root, options, create, world, role: { ...world, roleId: BUILTIN_RAW_ROLE_ID }, close() {
     rmSync(sockets, { recursive: true, force: true });
     rmSync(root, { recursive: true, force: true });
   } };
@@ -111,7 +112,7 @@ it('reopens the old default writer, recovers from reader construction failure an
     const client = engineAt(options.endpoint, options.launch);
     expect(await client.command(f.create)).toMatchObject({ status: 'applied', result: { world } });
     const letter = { protocolMajor: 1, method: 'conversation.send', commandId: 'send', target: world,
-      params: { messageId: 'letter', conversationId: 'owner/ceo', recipients: [role], body: '岗位来信',
+      params: { messageId: 'letter', conversationId: `owner/${BUILTIN_RAW_ROLE_ID}`, recipients: [role], body: '岗位来信',
         workspace: f.create.params.workspace } } as const;
     const receipt = await client.command(letter);
     expect(receipt).toMatchObject({ commandId: 'send', status: 'received', result: { deliveries: [{ status: 'pending' }] } });

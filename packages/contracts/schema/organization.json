@@ -141,11 +141,43 @@
         "id": {"type": "string", "minLength": 1},
         "displayName": {"type": "string", "minLength": 1},
         "executionScope": {"$ref": "base.json#/definitions/ExecutionScope"},
+        "nodeKind": {"type": "string", "minLength": 1},
+        "presetRoleKey": {"type": "string", "minLength": 1},
+        "presetId": {"type": "string", "minLength": 1},
         "responsibility": {"type": "string"},
+        "permissionTags": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "roots": {"$ref": "#/definitions/WorkspaceRoots"},
+        "defaultRoot": {"$ref": "base.json#/definitions/WorkspaceRef"},
         "selection": {"$ref": "base.json#/definitions/HarnessSelection"}
       },
       "required": ["kind", "id", "displayName", "executionScope"],
-      "if": {"required": ["selection"]}, "then": {"properties": {"kind": {"const": "role"}}}
+      "if": {"required": ["selection"]},
+      "then": {"properties": {"kind": {"const": "role"}}},
+      "allOf": [
+        {
+          "if": {"properties": {"kind": {"const": "node"}}, "required": ["kind"]},
+          "then": {
+            "not": {
+              "anyOf": [
+                {"required": ["presetRoleKey"]},
+                {"required": ["permissionTags"]},
+                {"required": ["defaultRoot"]}
+              ]
+            }
+          }
+        },
+        {
+          "if": {"properties": {"kind": {"const": "role"}}, "required": ["kind"]},
+          "then": {
+            "not": {
+              "anyOf": [
+                {"required": ["nodeKind"]},
+                {"required": ["roots"]}
+              ]
+            }
+          }
+        }
+      ]
     },
     "CreatedMember": {
       "description": "The stable ID and first committed version of the new node or role.",
@@ -271,16 +303,86 @@
         "values": {"$ref": "#/definitions/OrganizationChanges"},
         "settingsVersion": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
         "settings": {"$ref": "#/definitions/RoleSettings"},
-        "avatar": {"$ref": "#/definitions/RoleAvatarRef"}
+        "avatar": {"$ref": "#/definitions/RoleAvatarRef"},
+        "provenance": {"$ref": "#/definitions/ObjectProvenance"}
       },
       "required": ["subject", "version", "archived", "values"],
       "dependencies": {"settings": ["settingsVersion"], "settingsVersion": ["settings"]}
+    },
+    "InstalledPresetSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "presetId": {"type": "string", "minLength": 1},
+        "version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
+      },
+      "required": ["presetId", "version"]
+    },
+    "InstalledPreset": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "presetId": {"type": "string", "minLength": 1},
+        "version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "manifest": {"type": "object", "additionalProperties": true}
+      },
+      "required": ["presetId", "version"]
+    },
+    "RawOverlayProvenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "origin": {"type": "string", "enum": ["preset"]},
+        "presetId": {"type": "string", "minLength": 1},
+        "presetVersion": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "prompt": {"type": "string"}
+      },
+      "required": ["origin", "presetId", "presetVersion", "prompt"]
+    },
+    "ObjectProvenance": {
+      "description": "Origin provenance recorded on the world, built-in RAW, preset, or custom member.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["world", "node", "role"]},
+        "origin": {"type": "string", "enum": ["builtin", "preset", "custom"]},
+        "owner": {"type": "string", "enum": ["world"]},
+        "worldId": {"type": "string", "minLength": 1},
+        "builtinRawRoleId": {"type": "string", "minLength": 1},
+        "installedPresets": {"type": "array", "items": {"$ref": "#/definitions/InstalledPresetSummary"}},
+        "roleId": {"type": "string", "minLength": 1},
+        "nodeId": {"type": "string", "minLength": 1},
+        "presetId": {"type": "string", "minLength": 1},
+        "presetVersion": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "roleKey": {"type": "string", "minLength": 1},
+        "nodeKind": {"type": "string", "minLength": 1},
+        "nodeKey": {"type": "string", "minLength": 1},
+        "rawOverlay": {"$ref": "#/definitions/RawOverlayProvenance"}
+      },
+      "required": ["kind"]
+    },
+    "RelationProvenance": {
+      "description": "Origin provenance recorded on a world relation.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "relation": {"$ref": "#/definitions/OrganizationRelation"},
+        "origin": {"type": "string", "enum": ["preset", "custom"]},
+        "presetId": {"type": "string", "minLength": 1},
+        "presetVersion": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "relationKey": {"type": "string", "minLength": 1}
+      },
+      "required": ["relation", "origin"]
     },
     "OrganizationStructure": {
       "description": "The current objects of the world next to the Stage-1 role list and preferred workspace.",
       "type": "object",
       "additionalProperties": false,
-      "properties": {"objects": {"type": "array", "items": {"$ref": "#/definitions/OrganizationObject"}}},
+      "properties": {
+        "objects": {"type": "array", "items": {"$ref": "#/definitions/OrganizationObject"}},
+        "installedPresets": {"type": "array", "items": {"$ref": "#/definitions/InstalledPreset"}},
+        "relationProvenances": {"type": "array", "items": {"$ref": "#/definitions/RelationProvenance"}}
+      },
       "required": ["objects"]
     },
     "UpdateOrganizationParams": {

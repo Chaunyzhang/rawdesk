@@ -121,8 +121,10 @@ function originalWork(writer: TransactionPort) {
     tree, execution: instance, occupancyGeneration: 1 });
   const actor = sessionCaller(issued.changes.rows![0]!.next.value as Parameters<typeof sessionCaller>[0]);
   const permit = transaction(writer, 'fixture.original', tx => {
-    put(tx, { domain: 'organization.world', id: world.worldId }, { businessId: 'business' });
-    put(tx, { domain: 'organization.business', id: 'business' }, { workspace });
+    put(tx, { domain: 'organization.world', id: world.worldId }, { office: workspace });
+    put(tx, { domain: 'organization.business', id: 'business' }, {
+      roots: { preferredRoot: workspace, roots: [{ kind: 'folder', workspace }] },
+    });
     for (const seat of [role, otherRole]) {
       put(tx, { domain: 'organization.role', id: seat.roleId }, { businessId: 'business', address: seat });
       tx.apply(assignOccupant(tx, seat, settings, 0));

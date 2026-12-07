@@ -4,7 +4,6 @@ import type {
   OrganizationChanges, OrganizationObject, OrganizationRelation, OrganizationSubject, WorkspaceRoots,
 } from '@rawdesk/contracts/organization';
 import type { Worker } from '@rawdesk/contracts/work';
-import { presetSettings } from './settings.js';
 
 export type OrganizationRow = { version: number; value: Record<string, unknown> };
 export type OrganizationReader = {
@@ -18,21 +17,12 @@ export function organizationRef(subject: OrganizationSubject) {
   return { domain: 'organization.' + (subject.kind === 'node' ? 'business' : subject.kind), id: subject.id };
 }
 
-export function legacyRoots(workspace: WorkspaceRef): WorkspaceRoots {
-  return { preferredRoot: workspace, roots: [{ kind: 'folder', workspace }] };
-}
-
 export function sameWorkspace(a: WorkspaceRef, b: WorkspaceRef): boolean {
   return a.ownerDeviceId === b.ownerDeviceId && a.rootId === b.rootId && a.relativePath === b.relativePath;
 }
 
 export function organizationWorker(tx: OrganizationReader, roleId: string) {
   return tx.readRow({ domain: 'organization.worker', id: roleId })?.value as Worker | undefined;
-}
-
-export function supervision(from: string, to: string): OrganizationRelation {
-  return { relationId: JSON.stringify(['supervises', from, to]), kind: 'supervises',
-    from: { kind: 'role', id: from }, to: { kind: 'role', id: to } };
 }
 
 export function organizationObject(tx: OrganizationReader, subject: OrganizationSubject,
@@ -46,26 +36,21 @@ export function organizationObject(tx: OrganizationReader, subject: Organization
   const saved = value.organization as Omit<OrganizationObject, 'version' | 'subject'> | undefined;
   if (saved) return { ...saved, subject, version, archived: saved.archived || closed };
 
-  let values: OrganizationChanges;
   const worldId = tx.world.worldId;
   if (subject.kind === 'world') return;
+  let values: OrganizationChanges;
   if (subject.kind === 'node') {
-    const workspace = value.workspace as WorkspaceRef;
     values = { executionScope: { scope: 'business', worldId, businessId: subject.id },
-      roots: (value.roots as WorkspaceRoots | undefined) ?? legacyRoots(workspace) };
+      ...(value.roots ? { roots: value.roots as WorkspaceRoots } : {}) };
   } else {
     const businessId = value.businessId as string | undefined;
-    const parent: RoleAddress | undefined = worker?.parent;
-    const relation = parent && supervision(parent.roleId, subject.id);
     values = { executionScope: businessId === undefined ? { scope: 'world', worldId } :
-      { scope: 'business', worldId, businessId }, displayName: value.displayName as string,
+      { scope: 'business', worldId, businessId },
+      ...(typeof value.displayName === 'string' && { displayName: value.displayName }),
       ...(typeof value.responsibility === 'string' && { responsibility: value.responsibility }),
-      ...(Array.isArray(value.permissionTags) && { permissionTags: value.permissionTags as string[] }),
-      ...(relation && tx.readRow({ domain: 'organization.relation', id: relation.relationId }) && { relations: [relation] }) };
+      ...(Array.isArray(value.permissionTags) && { permissionTags: value.permissionTags as string[] }) };
   }
-  const settings = subject.kind === 'role' ? presetSettings(value) : undefined;
-  return { subject, version, archived: value.archived === true || closed, values,
-    ...(settings && { settings, settingsVersion: version }) };
+  return { subject, version, archived: value.archived === true || closed, values };
 }
 
 export function roleRelations(relations: readonly OrganizationRelation[], roleId: string): OrganizationRelation[] {
@@ -110,9 +95,7 @@ export function organizationValue(tx: OrganizationReader, state: OrganizationObj
   const { businessId: _businessId, responsibility: _responsibility, permissionTags: _permissionTags, ...role } = prior ?? {};
   return { ...role, address: { ...tx.world, roleId: subject.id }, organization, archived: state.archived,
     displayName, ...(responsibility !== undefined && { responsibility }), ...(permissionTags && { permissionTags }),
-    // Stage-1 distinguishes the preset scopes department and worker in their original rows.
-    scope: executionScope?.scope === 'business' && (prior?.scope === 'department' || prior?.scope === 'worker')
-      ? prior.scope : executionScope?.scope,
+    ...(executionScope && { scope: executionScope.scope }),
     ...(executionScope?.businessId !== undefined && { businessId: executionScope.businessId }) };
 }
 

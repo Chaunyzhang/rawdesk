@@ -81,9 +81,10 @@ function fixture(directory: string, overrides?: AccountCommandPorts) {
   }
   try {
     write(tx => {
-      put(tx, { domain: 'organization.world', id: world.worldId }, { businessId: scope.businessId, presetId: 'default' });
-      put(tx, { domain: 'organization.business', id: scope.businessId }, { workspace });
-      put(tx, { domain: 'organization.business', id: 'new-business' }, { workspace });
+      put(tx, { domain: 'organization.world', id: world.worldId }, { office: workspace, presetId: 'default' });
+      const roots = { preferredRoot: workspace, roots: [{ kind: 'folder', workspace }] };
+      put(tx, { domain: 'organization.business', id: scope.businessId }, { roots });
+      put(tx, { domain: 'organization.business', id: 'new-business' }, { roots });
       put(tx, { domain: 'organization.role', id: role.roleId },
         { address: role, businessId: scope.businessId, presetId: 'default' });
       put(tx, { domain: 'organization.role', id: 'new-role' }, { businessId: scope.businessId });

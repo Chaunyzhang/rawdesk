@@ -83,7 +83,8 @@ async function runProcessProof(scenario) {
     writeFileSync(join(root, 'execution.json'), JSON.stringify({ accounts: { official: { driverId: 'claude', executable, configDir,
       model: 'fixture-model', driverVersion: claudeDriverVersion, currency: 'USD',
       estimatedMicros: 10000, estimateSource: 'fixture', windows: [{ windowId: 'five_hour', reservedBps: 1 }] } } }));
-    const world = (await command('organization.create', client.instance, { presetId: 'default', workspace: office })).result.world;
+    const created = (await command('organization.create', client.instance, { presetId: 'default', workspace: office })).result;
+    const world = created.world;
     const accountRef = (await command('occupancy.registerAccount', world,
       { execution: client.instance, driverId: 'claude', configRef: 'official', authMode: 'subscription' })).result.accountRef;
     const bindings = await client.query(wire('agents.bindings', world, {}));
@@ -92,7 +93,8 @@ async function runProcessProof(scenario) {
         { scope: entry.scope, selection: { accountRef }, occupancyGeneration: entry.occupancyGeneration },
         { expectedVersion: entry.bindingVersion });
     }
-    const ceo = { ...world, roleId: 'ceo' }, leader = { ...world, roleId: 'leader' }, pm = { ...world, roleId: 'pm' };
+    const roleBy = displayName => created.roles.find(entry => entry.displayName === displayName).address;
+    const ceo = roleBy('RAW'), leader = roleBy('Leader'), pm = roleBy('PM');
     db = new DatabaseSync(macOSLayout.worldDatabase(root, world.worldId), { readOnly: true });
     const rows = domain => db.prepare('SELECT value_json FROM current_rows WHERE domain=? ORDER BY commit_sequence,id')
       .all(domain).map(r => JSON.parse(r.value_json));
@@ -117,7 +119,7 @@ async function runProcessProof(scenario) {
     }
     const worker = (await command('organization.spawnWorker', leader, { presetRoleKey: 'worker', displayName: 'Fixture worker' })).result.role;
     const tree = (await command('workspaces.createWorktree', worker, { repository: office, checkout, baseRevision: head })).result;
-    const conversationId = 'owner/ceo';
+    const conversationId = 'owner/raw';
     await sendMail(ceo);
     const first = await prompt(ceo);
     const ref = { repository: 'fixture/rawdesk', number: 6 };
@@ -144,9 +146,9 @@ async function runProcessProof(scenario) {
     assert.equal(returned.pid, first.pid);
     finish(returned);
     await terminal(ceo, 2);
-    const reply = rows('conversations.message').find(m => m.causeId === deliveryId && m.sender.subjectId === 'ceo');
+    const reply = rows('conversations.message').find(m => m.causeId === deliveryId && m.sender.subjectId === ceo.roleId);
     assert.equal(reply?.conversationId, conversationId);
-    assert.equal(reply.body, 'ceo completed in ' + returned.cwd);
+    assert.equal(reply.body, ceo.roleId + ' completed in ' + returned.cwd);
 
     const action = await until(() => rows('memory.roundSource').find(source => source.round.role.roleId === worker.roleId &&
       rows('execution.finalEvidence').some(e => e.sourceId === source.sourceId && e.kind === 'action')), 'original worker action');

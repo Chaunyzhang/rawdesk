@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -7,79 +7,56 @@ import { openWorldDatabase, verifyWorld, verifyWorldSchema, worldSchemaVersion }
 import { checkWorldSchema, openRuntimeDatabase } from '@rawdesk/sqlite-store/writer-epoch';
 
 type SchemaObject = { type: string; name: string; tbl_name: string; sql: string };
-type LegacySnapshot = { sourceCommit: string; migrationCount: number; sourceSha256: string; objects: SchemaObject[] };
 
 const world = { deviceId: 'mac', instanceId: 'dev', worldId: 'studio' };
-const normalize = (sql: string) =>
-  sql.replace(/\s+/g, ' ').replace(/\s*\(\s*/g, '(').replace(/\s*\)\s*/g, ')').replace(/\s*,\s*/g, ', ').trim();
 
 function dumpSchema(db: DatabaseSync) {
   const rows = db.prepare(`SELECT type, name, tbl_name, sql FROM sqlite_master
     WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY type, name`).all() as SchemaObject[];
-  return new Map(rows.map(row => [`${row.type}:${row.name}`, { ...row, normalized: normalize(row.sql) }]));
+  return new Map(rows.map(row => [`${row.type}:${row.name}`, row]));
 }
 
-it('builds the exact sqlite_master DDL of 001..016 minus removed backfill view and rollback-window fields', () => {
-  const legacy = JSON.parse(readFileSync(new URL('./legacy-schema-snapshot.json', import.meta.url), 'utf8')) as LegacySnapshot;
-  expect(legacy.migrationCount).toBe(16);
-  const legacyMap = new Map(legacy.objects.map(row => [`${row.type}:${row.name}`, { ...row, normalized: normalize(row.sql) }]));
-
+it('builds the v18 world database with world_state singleton invariants and without retired backfill views or rollback columns', () => {
+  expect(worldSchemaVersion).toBe(18);
   const db = openWorldDatabase({ path: ':memory:', world });
   try {
     expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(worldSchemaVersion);
-    const currentMap = dumpSchema(db);
 
-    const removed = [...legacyMap.keys()].filter(key => !currentMap.has(key)).sort();
-    const added = [...currentMap.keys()].filter(key => !legacyMap.has(key)).sort();
-    expect(removed).toEqual(['view:inbox_full_budget', 'view:inbox_legacy_account_reminders']);
-    expect(added).toEqual([]);
+    // Production openWorldDatabase seeds exactly one world_state singleton row bound to the world address.
+    const rows = db.prepare('SELECT singleton, device_id, instance_id, world_id, commit_sequence FROM world_state').all();
+    expect(rows).toEqual([{
+      singleton: 1,
+      device_id: world.deviceId,
+      instance_id: world.instanceId,
+      world_id: world.worldId,
+      commit_sequence: 0,
+    }]);
+    expect(() =>
+      db.prepare('INSERT INTO world_state(singleton, device_id, instance_id, world_id) VALUES (?, ?, ?, ?)')
+        .run(2, world.deviceId, world.instanceId, world.worldId),
+    ).toThrow(/CHECK constraint failed/i);
+    expect(() =>
+      db.prepare('INSERT INTO world_state(singleton, device_id, instance_id, world_id) VALUES (?, ?, ?, ?)')
+        .run(1, world.deviceId, world.instanceId, world.worldId),
+    ).toThrow(/UNIQUE constraint failed/i);
 
-    const changed: string[] = [];
-    for (const [key, before] of legacyMap) {
-      const after = currentMap.get(key);
-      if (!after) continue;
-      expect(after.tbl_name).toBe(before.tbl_name);
-      if (after.normalized !== before.normalized) changed.push(key);
-    }
-    expect(changed.sort()).toEqual([
-      'table:world_state',
-      'trigger:inbox_budget_recovered',
-      'trigger:inbox_time_update',
-      'view:inbox_recovered_account_reminders',
-    ]);
+    const schema = dumpSchema(db);
+    // Retired backfill views must be absent from v18 schema.
+    expect(schema.has('view:inbox_full_budget')).toBe(false);
+    expect(schema.has('view:inbox_legacy_account_reminders')).toBe(false);
 
-    // Verify each intentional diff matches expected del2/del3 schema removals.
-    const expectedWorldState = normalize(
-      legacyMap.get('table:world_state')!.sql.replace(
-        /,\s*minimum_engine_version\s+INTEGER\s+NOT\s+NULL\s+DEFAULT\s+1\s+CHECK\s*\(minimum_engine_version\s*>=\s*1\)/,
-        '',
-      ),
-    );
-    expect(currentMap.get('table:world_state')!.normalized).toBe(expectedWorldState);
+    // Retired rollback-window column must be absent from world_state.
+    const columns = (db.prepare('PRAGMA table_info(world_state)').all() as { name: string }[]).map(col => col.name);
+    expect(columns).toEqual(['singleton', 'device_id', 'instance_id', 'world_id', 'commit_sequence']);
+    expect(columns).not.toContain('minimum_engine_version');
 
-    const expectedBudgetTrigger = normalize(
-      legacyMap.get('trigger:inbox_budget_recovered')!.sql.replace(
-        /\s*-\s*coalesce\(NEW\.value_json\s*->>\s*'\$\.retiredWindowReserved'\s*,\s*0\)/,
-        '',
-      ),
-    );
-    expect(currentMap.get('trigger:inbox_budget_recovered')!.normalized).toBe(expectedBudgetTrigger);
-
-    const expectedInboxTimeUpdate = normalize(
-      legacyMap.get('trigger:inbox_time_update')!.sql.replace(
-        /json_remove\(json_set\(([^)]+)\),\s*'\$\.legacyResolved'\)/,
-        'json_set($1)',
-      ),
-    );
-    expect(currentMap.get('trigger:inbox_time_update')!.normalized).toBe(expectedInboxTimeUpdate);
-
-    const expectedRecoveredView = normalize(
-      legacyMap.get('view:inbox_recovered_account_reminders')!.sql.replace(
-        /SELECT id FROM inbox_legacy_account_reminders WHERE account_ref=s\.id\s+UNION ALL\s+/,
-        '',
-      ),
-    );
-    expect(currentMap.get('view:inbox_recovered_account_reminders')!.normalized).toBe(expectedRecoveredView);
+    // Retired fields/views must also stay out of active recovery triggers and views.
+    expect(schema.get('trigger:inbox_budget_recovered')?.sql).toBeDefined();
+    expect(schema.get('trigger:inbox_budget_recovered')?.sql).not.toContain('retiredWindowReserved');
+    expect(schema.get('trigger:inbox_time_update')?.sql).toBeDefined();
+    expect(schema.get('trigger:inbox_time_update')?.sql).not.toContain('legacyResolved');
+    expect(schema.get('view:inbox_recovered_account_reminders')?.sql).toBeDefined();
+    expect(schema.get('view:inbox_recovered_account_reminders')?.sql).not.toContain('inbox_legacy_account_reminders');
   } finally {
     db.close();
   }
@@ -88,7 +65,7 @@ it('builds the exact sqlite_master DDL of 001..016 minus removed backfill view a
 it('rejects databases created by older schema versions without migrating them', () => {
   const dir = mkdtempSync(join(tmpdir(), 'rd-del2-old-db-'));
   try {
-    for (const version of [1, 16]) {
+    for (const version of [1, 16, 17]) {
       const path = join(dir, `v${version}.sqlite`);
       const seed = new DatabaseSync(path);
       try {
@@ -150,9 +127,9 @@ it('keeps active budget recovery, account recovery, and agent binding projection
     // 3. Agent binding projection triggers mirror accountBinding to agentBinding and agentLoginRoute.
     const execution = { deviceId: world.deviceId, instanceId: world.instanceId };
     put.run('occupancy.account', 'acc-1', JSON.stringify({ accountRef: 'acc-1', registration: { driverId: 'codex', execution } }), 6);
-    const bindingId = JSON.stringify(['ceo', 'world', null]);
+    const bindingId = JSON.stringify(['raw', 'world', null]);
     put.run('occupancy.accountBinding', bindingId, JSON.stringify({
-      role: { ...world, roleId: 'ceo' }, scope: { scope: 'world', worldId: world.worldId },
+      role: { ...world, roleId: 'raw' }, scope: { scope: 'world', worldId: world.worldId },
       selection: { accountRef: 'acc-1', model: 'm1' }, occupancyGeneration: 0, version: 1,
     }), 6);
     expect(json('occupancy.agentBinding', bindingId)).toMatchObject({

@@ -10,13 +10,13 @@ import { worldProof } from './world.js';
 it('reads the current group and message times with the caller’s blind visibility', async () => {
   const f = worldProof();
   const leader = f.caller('leader');
-  const ceo = f.caller('ceo');
+  const ceo = f.caller('raw');
   const pm = f.caller('pm');
   const worker = f.caller('worker');
   expect(f.write(f.request('organization.create', { kind: 'role', id: 'observer', displayName: '旁听岗位',
     executionScope: { scope: 'world', worldId: f.world.worldId } }, 0)).status).toBe('applied');
   const observer = f.caller('observer');
-  const members = ['leader', 'ceo', 'pm', 'worker'].map(f.author);
+  const members = ['leader', 'raw', 'pm', 'worker'].map(f.author);
   let now = 100;
   const handlers = groupHandlers({ now: () => now, trustedOwner: caller => caller.principal === 'owner',
     readBlindReply: (...args) => readBlindReply(f.database, ...args) });
@@ -24,7 +24,7 @@ it('reads the current group and message times with the caller’s blind visibili
     { conversationId, members, ...(collector && { collector }) }), leader, handlers['conversation.open']);
   expect(open('ordinary')).toMatchObject({ status: 'applied' });
   now = 110;
-  expect(open('blind', f.author('ceo'))).toMatchObject({ status: 'applied' });
+  expect(open('blind', f.author('raw'))).toMatchObject({ status: 'applied' });
   now = 150;
   expect(f.write(f.request('conversation.send', { kind: 'post', conversationId: 'blind', messageId: 'public',
     body: '公开题目' }), leader, handlers['conversation.send'])).toMatchObject({ status: 'received' });
@@ -36,7 +36,7 @@ it('reads the current group and message times with the caller’s blind visibili
   const ownerPage = await f.query(list) as ConversationList;
   expect(getValidator(operations['conversation.list'].result)(ownerPage)).toBe(true);
   expect(ownerPage.items).toEqual([
-    { conversationId: 'blind', kind: 'blind', memberVersion: 1, members, collector: f.author('ceo'), createdAtMs: 110, lastMessageAtMs: 200 },
+    { conversationId: 'blind', kind: 'blind', memberVersion: 1, members, collector: f.author('raw'), createdAtMs: 110, lastMessageAtMs: 200 },
     { conversationId: 'ordinary', kind: 'group', memberVersion: 1, members, createdAtMs: 100, lastMessageAtMs: null },
   ]);
   expect((await f.tools.call(list, pm.session) as ConversationList).items.map(item => item.lastMessageAtMs)).toEqual([150, null]);
@@ -57,12 +57,12 @@ it('reads the current group and message times with the caller’s blind visibili
   expect((await f.tools.call(list, pm.session) as ConversationList).items[0]).toMatchObject({ lastMessageAtMs: 250 });
   expect((await f.tools.call(list, worker.session) as ConversationList).items[0]).toMatchObject({ lastMessageAtMs: 150 });
 
-  const next = [f.author('leader'), f.author('ceo')];
+  const next = [f.author('leader'), f.author('raw')];
   expect(f.write(f.request('conversation.setMembers', { conversationId: 'blind', members: next }, 1), f.owner,
     handlers['conversation.setMembers'])).toMatchObject({ status: 'applied', result: { memberVersion: 2 } });
   const current = await f.query(read);
   expect(getValidator(operations['conversation.members'].result)(current)).toBe(true);
-  expect(current).toEqual({ conversationId: 'blind', kind: 'blind', collector: f.author('ceo'), members: next, memberVersion: 2 });
+  expect(current).toEqual({ conversationId: 'blind', kind: 'blind', collector: f.author('raw'), members: next, memberVersion: 2 });
   expect(f.write(f.request('conversation.setMembers', { conversationId: 'blind', members }, 1), f.owner,
     handlers['conversation.setMembers'])).toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
   await expect(f.tools.call(read, pm.session)).rejects.toMatchObject({ error: { code: 'NOT_FOUND' } });

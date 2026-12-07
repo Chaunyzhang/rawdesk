@@ -106,8 +106,10 @@ function fixture() {
     return JSON.stringify([round.attemptId, 'reply', 'terminal-source', null]);
   }
   write(tx => {
-    put(tx, { domain: 'organization.world', id: world.worldId }, { businessId: 'biz' });
-    put(tx, { domain: 'organization.business', id: 'biz' }, { workspace });
+    put(tx, { domain: 'organization.world', id: world.worldId }, { office: workspace });
+    put(tx, { domain: 'organization.business', id: 'biz' }, {
+      roots: { preferredRoot: workspace, roots: [{ kind: 'folder', workspace }] },
+    });
     for (const role of [pm, worker]) {
       put(tx, { domain: 'organization.role', id: role.roleId }, { address: role });
       tx.apply(assignOccupant(tx, role, { execution: local, sessionId: role.roleId, driverVersion: 'sdk', settingsVersion: 'settings',

@@ -56,7 +56,7 @@ it('rejects incomplete baselines and reuses the first verified publication after
     const preset = new URL('../../../../presets/default/', import.meta.url);
     const files = new Map<string, Buffer>([
       ['report', Buffer.from('delivery')], ['sealed.zst', zstdCompressSync(Buffer.from('sealed segment bytes'))],
-      ['preset', await readFile(new URL('world.json', preset))], ['ceo', await readFile(new URL('roles/ceo.json', preset))],
+      ['preset', await readFile(new URL('world.json', preset))], ['leader', await readFile(new URL('roles/leader.json', preset))],
       ['settings', Buffer.from('managed role configuration v1')], ['account', Buffer.from('managed account options v2')],
     ]);
     for (const [name, bytes] of files) await writeFile(join(source, name), bytes);
@@ -74,11 +74,11 @@ it('rejects incomplete baselines and reuses the first verified publication after
     put('artifacts.archivePosition', JSON.stringify(streamKey), {
       position: { stream: 'rawOutput', consumer: 'archive', contiguousThrough: 1, gaps: [] }, pending: [],
     });
-    const role = { ...world, roleId: 'ceo' };
-    put('occupancy.current', 'ceo', { role, execution: holder, sessionId: 'session',
+    const role = { ...world, roleId: 'leader' };
+    put('occupancy.current', 'leader', { role, execution: holder, sessionId: 'session',
       accountRef: 'profile', accountConfigVersion: '2', settingsVersion: '1' });
     put('organization.world', world.worldId, { world, presetId: 'default', presetVersion: 1 });
-    put('organization.role', 'ceo', { address: role, key: 'ceo', presetId: 'default', presetVersion: 1 });
+    put('organization.role', 'leader', { address: role, key: 'leader', presetId: 'default', presetVersion: 1 });
 
     const updateId = 'update-27';
     put('runtime.updateTicket', 'consumed', { updateId, world, consumption: { consumptionId: 'consumed' } });

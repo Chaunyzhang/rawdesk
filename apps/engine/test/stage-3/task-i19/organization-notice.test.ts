@@ -58,7 +58,9 @@ async function checkEdit(byOwner: boolean) {
       expect(read('inbox.read', { itemId })).toMatchObject({ itemId, body: '访谈什么时候开始？',
         sourceRole: ceo, recipient: { kind: 'role', subjectId: editor.roleId } });
     }
-    const revise = organizationHandlers({ id: 'flat', version: 1, businessKey: 'a', roles: [], relations: [] }, [])['organization.reviseSettings'];
+    const revise = organizationHandlers({
+      id: 'flat', version: 1, nodeKinds: [], budgetNodeKinds: [], credentialNodeKinds: [], nodes: [], roles: [], relations: [],
+    })['organization.reviseSettings'];
     const edit = { ...envelope('organization.reviseSettings', { subject, settings }), expectedVersion: 2 };
     const tools = createSessionTools(groups, new Map([[edit.method,
       async (command, role) => execute(f.writer, command, role, revise)]]));

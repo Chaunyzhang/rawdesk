@@ -68,7 +68,8 @@ export async function openPressureGroup({ trees: size, hotPercent }, { recyclePr
   const directory = recycleProbe ? join(root, macOSLayout.versionDirectory(build.buildId, build.artifactDigest)) : root;
   const registration = { ...local, engineLaunchId: launch }, updateId = randomUUID();
   const workspaceRef = { ownerDeviceId: local.deviceId, rootId: 'office', relativePath: '.' };
-  const scope = { scope: 'business', businessId: 'business' };
+  let scope = { scope: 'business', businessId: 'business' };
+  const roleIdFor = name => hash(JSON.stringify([world.worldId, 'default', 'role', name]));
   let client;
   let engine, db, server, discovery, world, writer, database, stopTiming, startedMs;
   let draining = false, closing = false, hostToolsForClose;
@@ -223,7 +224,8 @@ export async function openPressureGroup({ trees: size, hotPercent }, { recyclePr
       dir(join(root, 'work', name));
       if (recycleProbe) writeFileSync(join(root, 'work', name, 'recycle-rounds'), '');
       put(join(presets, 'default/roles', name + '.json'), { ...template, key: name, displayName: name });
-      preset.roles.push(name); preset.relations.push({ kind: 'supervises', from: 'leader', to: name });
+      preset.roles.push(name);
+      preset.relations.push({ kind: 'supervises', from: { kind: 'role', key: 'leader' }, to: { kind: 'role', key: name } });
     }
     put(presetFile, preset);
     const supervisor = { children, endpointFor: () => registration }, resolvingSeats = new Set();
@@ -234,7 +236,7 @@ export async function openPressureGroup({ trees: size, hotPercent }, { recyclePr
     const { releaseSeatTree, treeControl, holder } = hostTrees({ ...services, markControl: mark });
     const launchHandlers = launchMessages(services);
     const messages = new Map(Object.entries({ ...launchHandlers, async opened(session, message) {
-      if (recycleProbe && session.current.seat.role.roleId === names[0]) await lateOpened.promise;
+      if (recycleProbe && world && session.current.seat.role.roleId === roleIdFor(names[0])) await lateOpened.promise;
       if (!draining) return launchHandlers.opened(session, message);
     }, ...tools.messages, ...reportMessages({ ...services, closeToolReports: services.tools.closeToolReports }) }));
     const serveHost = hostSessions({ ...services, messages, releaseSeatTree });
@@ -269,6 +271,7 @@ export async function openPressureGroup({ trees: size, hotPercent }, { recyclePr
     }
     await boot([]);
     ({ result: { world } } = await cmd('organization.create', local, { presetId: 'default', workspace: workspaceRef }));
+    scope = { scope: 'business', businessId: hash(JSON.stringify([world.worldId, 'default', 'node', 'business'])) };
     writer = { world, engineLaunchId: launch, writerEpoch: 1, build };
     database = { world, path: macOSLayout.worldDatabase(root, world.worldId) };
     // Seed only the unpublished update ticket, with the world writer stopped.
@@ -297,14 +300,15 @@ export async function openPressureGroup({ trees: size, hotPercent }, { recyclePr
       const result = JSON.parse(buffer); assert.ok(result.value, buffer); return result.value;
     }
     const trees = [];
-    async function startTree([i, roleId]) {
-      if (closing) throw Error('Fixture closed before opening ' + roleId);
+    async function startTree([i, name]) {
+      if (closing) throw Error('Fixture closed before opening ' + name);
+      const roleId = roleIdFor(name);
       progress('open ' + roleId);
-      const role = { ...world, roleId }, workspace = { ...workspaceRef, relativePath: roleId };
+      const role = { ...world, roleId }, workspace = { ...workspaceRef, relativePath: name };
       await cmd('occupancy.bindAccount', role, { scope: { ...scope, worldId: world.worldId }, occupancyGeneration: 0, selection: { accountRef, driverId: 'claude', model: 'pressure-fixture' } }, 0);
       await cmd('conversation.send', world, { ...scope, worldId: world.worldId, workspace, recipients: [role], mentions: [role], messageId: roleId,
         conversationId: roleId, body: i === 0 ? 'pressure-card' : 'pressure-hold' });
-      const work = join(root, 'work', roleId);
+      const work = join(root, 'work', name);
       const host = await until(() => existsSync(join(work, 'vendor-inputs')) && [...hosts.values()].find(h => h.verified && h.seat.role.roleId === roleId), roleId);
       const { identity } = await bounded(sample(host), 'initial pressure snapshot ' + roleId + ' ' + host.tree.launchId);
       bound.set(identity.tree.launchId, host);
@@ -412,7 +416,7 @@ export async function openPressureGroup({ trees: size, hotPercent }, { recyclePr
       },
       async nextRound(tree) {
         const { role } = tree.identity.activeRound, messageId = randomUUID();
-        await cmd('conversation.send', world, { ...scope, worldId: world.worldId, workspace: { ...workspaceRef, relativePath: role.roleId },
+        await cmd('conversation.send', world, { ...scope, worldId: world.worldId, workspace: { ...workspaceRef, relativePath: basename(tree.workspace) },
           recipients: [role], mentions: [role], messageId, conversationId: role.roleId, body: 'continue original session' });
         return messageId;
       },

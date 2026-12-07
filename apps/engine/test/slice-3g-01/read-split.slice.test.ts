@@ -11,6 +11,7 @@ import type { AssignmentView } from '@rawdesk/contracts/work';
 import { engineAt, socketDirectory } from '@rawdesk/device-transport/local';
 import { assignOccupant } from '@rawdesk/occupancy/attempt';
 import { worldAddressFor } from '@rawdesk/organization/preset';
+import { BUILTIN_RAW_ROLE_ID, stablePresetObjectId } from '@rawdesk/organization/world-preset';
 import { snapshotReader, startWorldReader } from '@rawdesk/sqlite-store/read-worker';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
@@ -48,8 +49,14 @@ describe('Stage-3G read/write separation end-to-end slice', () => {
       params: { presetId: 'default', workspace },
     };
     const world = worldAddressFor(createCmd, owner);
-    const role = (roleId: string) => ({ ...world, roleId });
-    const author = (kind: 'owner' | 'role', subjectId: string) => ({ ...world, kind, subjectId });
+    const businessId = stablePresetObjectId(world.worldId, 'default', 'node', 'business');
+    const roleIdFor = (key: string) => key === BUILTIN_RAW_ROLE_ID
+      ? BUILTIN_RAW_ROLE_ID
+      : stablePresetObjectId(world.worldId, 'default', 'role', key);
+    const role = (key: string) => ({ ...world, roleId: roleIdFor(key) });
+    const author = (kind: 'owner' | 'role', subjectId: string) => ({
+      ...world, kind, subjectId: kind === 'role' ? roleIdFor(subjectId) : subjectId,
+    });
 
     const options = {
       instance,
@@ -123,11 +130,11 @@ describe('Stage-3G read/write separation end-to-end slice', () => {
       ]);
 
       const readsPromise = Promise.all([
-        client1.query({ protocolMajor: 1, commandId: 'first-conv', method: 'conversation.read', target: role('ceo'), params: {} }),
+        client1.query({ protocolMajor: 1, commandId: 'first-conv', method: 'conversation.read', target: role('raw'), params: {} }),
         client1.query({ protocolMajor: 1, commandId: 'first-act', method: 'activity.query', target: world, params: {} }),
         client1.query({
-          protocolMajor: 1, commandId: 'first-deliv', method: 'conversation.deliveryStatus', target: role('ceo'),
-          params: { conversationId: 'owner/ceo' },
+          protocolMajor: 1, commandId: 'first-deliv', method: 'conversation.deliveryStatus', target: role('raw'),
+          params: { conversationId: 'owner/raw' },
         }),
       ]);
       try {
@@ -157,15 +164,15 @@ describe('Stage-3G read/write separation end-to-end slice', () => {
       db = openWorldDatabase({ path: dbPath, world, testSkipFullfsync: true });
       const writer = worldTransactions(db, world);
       const tokens: Record<string, { secret: string; digest: string }> = {};
-      for (const id of ['ceo', 'pm', 'leader', 'worker']) {
+      for (const id of ['raw', 'pm', 'leader', 'worker']) {
         const issued = issueSessionToken({
-          role: role(id), execution: instance, businessId: 'business', occupancyGeneration: 1,
+          role: role(id), execution: instance, businessId, occupancyGeneration: 1,
           sessionId: 'sess-' + id, tree: { treeId: 'tree-' + id, launchId: 'launch-' + id, treeGeneration: 1 },
         });
         tokens[id] = { secret: issued.secret, digest: sessionDigest(issued.secret) };
         writer.commit({ protocolMajor: 1, commandId: 'tok-' + id, method: 'fixture.token', target: world, params: {} }, owner, tx => {
           tx.apply(assignOccupant(tx, role(id), {
-            execution: instance, businessId: 'business', accountRef: 'acc-1', accountConfigVersion: '1',
+            execution: instance, businessId, accountRef: 'acc-1', accountConfigVersion: '1',
             accountWindowIds: [], grantVersion: 0, ruleVersion: 0, relationVersion: 1, settingsVersion: '1',
             driverVersion: 'test', model: 'test', sessionId: 'sess-' + id,
           }, 0));
@@ -216,17 +223,17 @@ describe('Stage-3G read/write separation end-to-end slice', () => {
 
       await client2.command({
         protocolMajor: 1, commandId: 'open-jury', method: 'conversation.open', target: world,
-        params: { conversationId: 'jury', members: ['ceo', 'pm', 'leader'].map(s => author('role', s)), collector: author('role', 'pm') },
+        params: { conversationId: 'jury', members: ['raw', 'pm', 'leader'].map(s => author('role', s)), collector: author('role', 'pm') },
       });
-      await asRole('ceo', 'conversation.send', world, { messageId: 'm-plain', recipients: [role('pm')], body: '直聊' }, 'send-plain');
-      await asRole('ceo', 'conversation.send', world, { kind: 'post', conversationId: 'jury', messageId: 'm-group', mentions: [role('pm')], body: '群讨论' }, 'send-group');
-      await asRole('ceo', 'assignments.dispatch', role('ceo'), {
-        workspace, businessId: 'business', conversationId: 'jury', messageId: 'm-disp', offeredTo: role('pm'), body: '派单',
+      await asRole('raw', 'conversation.send', world, { messageId: 'm-plain', recipients: [role('pm')], body: '直聊' }, 'send-plain');
+      await asRole('raw', 'conversation.send', world, { kind: 'post', conversationId: 'jury', messageId: 'm-group', mentions: [role('pm')], body: '群讨论' }, 'send-group');
+      await asRole('raw', 'assignments.dispatch', role('raw'), {
+        workspace, businessId, conversationId: 'jury', messageId: 'm-disp', offeredTo: role('pm'), body: '派单',
       }, 'disp-1');
-      const assignList = await client2.query({ protocolMajor: 1, commandId: 'list-a', method: 'assignments.list', target: role('ceo'), params: {} }) as { assignments: { assignmentId: string }[] };
+      const assignList = await client2.query({ protocolMajor: 1, commandId: 'list-a', method: 'assignments.list', target: role('raw'), params: {} }) as { assignments: { assignmentId: string }[] };
       const assignmentId = assignList.assignments[0]!.assignmentId;
       await asRole('pm', 'assignments.claim', role('pm'), { assignmentId }, 'claim-1', false, 1);
-      await asRole('ceo', 'conversation.send', world, { kind: 'blindReply', conversationId: 'jury', replyId: 'blind-1', body: '盲评意见' }, 'send-blind');
+      await asRole('raw', 'conversation.send', world, { kind: 'blindReply', conversationId: 'jury', replyId: 'blind-1', body: '盲评意见' }, 'send-blind');
       await asRole('pm', 'conversation.send', world, {
         kind: 'reveal', conversationId: 'jury', replyId: 'blind-1', memberVersion: 1, messageId: 'm-reveal', recipients: [role('leader')],
       }, 'send-reveal');
@@ -246,7 +253,7 @@ describe('Stage-3G read/write separation end-to-end slice', () => {
         put(tx, { domain: 'assignments.delivery', id: 'deliv-1' }, {
           assignmentId, deliveryId: 'deliv-1', commandId: 'deliv-cmd',
           sender: { role: role('pm'), sessionId: 'sess-pm', occupancyGeneration: 1 },
-          mail: { role: role('ceo'), conversationId: 'direct/["ceo","pm"]', messageId: 'm-disp' },
+          mail: { role: role('raw'), conversationId: `direct/${JSON.stringify([roleIdFor('raw'), roleIdFor('pm')].sort())}`, messageId: 'm-disp' },
           artifacts: [artRef],
         });
         put(tx, { domain: 'conversations.correction', id: 'm-group' }, {
@@ -257,7 +264,7 @@ describe('Stage-3G read/write separation end-to-end slice', () => {
         });
         put(tx, { domain: 'conversations.blindReply', id: 'blind-2-ref' }, {
           conversationId: 'jury', replyId: 'blind-2', memberVersion: 1,
-          author: author('role', 'ceo'), collector: author('role', 'pm'),
+          author: author('role', 'raw'), collector: author('role', 'pm'),
           body: '关联派单盲评', sourceRefs: [{ holder: instance, sourceId: 'm-disp' }],
           receipt: { commandId: 'blind-2-cmd', commitSequence: tx.commitSequence },
         });
@@ -265,7 +272,7 @@ describe('Stage-3G read/write separation end-to-end slice', () => {
       });
 
       const snap = snapshotReader(db);
-      const snapMailbox = snap({ mailbox: { roleId: 'pm', conversationId: 'jury', after: 0 } });
+      const snapMailbox = snap({ mailbox: { roleId: roleIdFor('pm'), conversationId: 'jury', after: 0 } });
       const snapDelivery = snap({ deliveryStatus: { role: role('pm'), lookup: { conversationId: 'jury' } } });
       const snapArtPm = snap({
         artifact: { world, ref: artRef, viewer: { author: author('role', 'pm'), trustedOwner: false }, tokenDigest: tokens.pm!.digest },
@@ -277,7 +284,7 @@ describe('Stage-3G read/write separation end-to-end slice', () => {
       db = undefined;
 
       worldReader = startWorldReader({ path: dbPath, world });
-      const workerMailbox = await worldReader.request({ mailbox: { roleId: 'pm', conversationId: 'jury', after: 0 } });
+      const workerMailbox = await worldReader.request({ mailbox: { roleId: roleIdFor('pm'), conversationId: 'jury', after: 0 } });
       const workerDelivery = await worldReader.request({ deliveryStatus: { role: role('pm'), lookup: { conversationId: 'jury' } } });
       const workerArtPm = await worldReader.request({
         artifact: { world, ref: artRef, viewer: { author: author('role', 'pm'), trustedOwner: false }, tokenDigest: tokens.pm!.digest },
@@ -341,7 +348,7 @@ describe('Stage-3G read/write separation end-to-end slice', () => {
 
       const delivPm = await qRole('pm', 'conversation.deliveryStatus', role('pm'), { conversationId: 'jury' }, 'q-deliv-pm') as DeliveryStatus<'wire'>;
       const delivPmCmd = await qRole('pm', 'conversation.deliveryStatus', role('pm'), { commandId: 'send-group' }, 'q-deliv-pm-cmd') as DeliveryStatus<'wire'>;
-      const delivCeo = await qRole('ceo', 'conversation.deliveryStatus', role('ceo'), { conversationId: 'jury' }, 'q-deliv-ceo') as DeliveryStatus<'wire'>;
+      const delivRaw = await qRole('raw', 'conversation.deliveryStatus', role('raw'), { conversationId: 'jury' }, 'q-deliv-raw') as DeliveryStatus<'wire'>;
       const delivPmDisp = await qRole('pm', 'conversation.deliveryStatus', role('pm'), { commandId: 'disp-1' }, 'q-deliv-disp-pm') as DeliveryStatus<'wire'>;
       const delivLeaderDisp = await qRole('leader', 'conversation.deliveryStatus', role('pm'), { commandId: 'disp-1' }, 'q-deliv-disp-leader') as DeliveryStatus<'wire'>;
       expect(delivPm.messages.map(m => m.message.messageId)).toEqual(['m-group']);
@@ -349,8 +356,8 @@ describe('Stage-3G read/write separation end-to-end slice', () => {
       expect(delivPm.position.watermark).toBeGreaterThanOrEqual(snapDelivery.watermark);
       expect(delivPmCmd.messages).toEqual(delivPm.messages);
       expect(delivPmCmd.corrections).toEqual(delivPm.corrections);
-      expect(delivCeo.messages).toEqual([]);
-      expect(delivCeo.corrections).toEqual([]);
+      expect(delivRaw.messages).toEqual([]);
+      expect(delivRaw.corrections).toEqual([]);
       expect(delivPmDisp.messages.map(m => m.message.messageId)).toEqual(['m-disp']);
       expect(delivLeaderDisp.messages).toEqual([]);
 
@@ -410,7 +417,7 @@ describe('Stage-3G read/write separation end-to-end slice', () => {
       void pendingAct.catch(() => {});
       void pendingConv.catch(() => {});
 
-      await cmdRole('ceo', 'conversation.send', world, { kind: 'post', conversationId: 'jury', messageId: 'm-follow', body: '实时订阅验证' }, 'send-follow');
+      await cmdRole('raw', 'conversation.send', world, { kind: 'post', conversationId: 'jury', messageId: 'm-follow', body: '实时订阅验证' }, 'send-follow');
 
       const liveActivity = await pendingAct;
       expect(liveActivity.some(e => e.commandId === 'send-follow' && e.commitSequence > actOwner.position.watermark)).toBe(true);

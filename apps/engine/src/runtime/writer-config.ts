@@ -5,7 +5,7 @@ import { canonicalOwnerJSON } from '@rawdesk/command-runtime/owner-authorize';
 import type { WriteTransaction } from '@rawdesk/command-runtime/ports';
 import { platformLayout, type WorldAddress, type WireCommandEnvelope } from '@rawdesk/contracts/base';
 import type { BuildRef, ProxyWatermark, SignedBuild, VersionSelection, WriterIdentity } from '@rawdesk/contracts/update';
-import type { WorldPreset } from '@rawdesk/organization/preset';
+import { presetConfigDocument } from '@rawdesk/organization/preset';
 import type { ConfigurationVersion } from '@rawdesk/sqlite-store/backup/verify';
 import { openWorldDatabase, type WorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { openRuntimeDatabase } from '@rawdesk/sqlite-store/writer-epoch';
@@ -92,12 +92,9 @@ export function configurationBytes(tx: WriteTransaction, options: Start, version
     if (!role || String(role.version) !== version.version) return;
     contents = canonicalOwnerJSON(role.value);
   } else {
-    const directory = join(options.presets, 'default');
-    contents = readFileSync(join(directory, 'world.json'), 'utf8');
-    const preset: WorldPreset = JSON.parse(contents);
-    if (preset.id !== ownerId || String(preset.version) !== version.version ||
-        (roleKey !== undefined && !preset.roles.includes(roleKey))) return;
-    if (roleKey !== undefined) contents = readFileSync(join(directory, 'roles', roleKey + '.json'), 'utf8');
+    const document = presetConfigDocument(options.presets, ownerId, version.version, roleKey);
+    if (document === undefined) return;
+    contents = document;
   }
   tx.apply({ rows: [{ ref, expectedVersion: 0, next: { version: 1, value: { contents } } }] });
   return contents;

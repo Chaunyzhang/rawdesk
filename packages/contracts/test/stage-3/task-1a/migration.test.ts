@@ -17,7 +17,7 @@ it('keeps scope grants distinct and confirms only continuous receipts in each di
     const grant = '{"businessId":"office","execution":{"deviceId":"A","instanceId":"a"},"credentialRef":"same","granted":true}';
     const legacyId = '["office","A","a","same"]';
     put.run('privacy.grant', legacyId, grant, 1);
-    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(17);
+    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(18);
     const scope = { businessId: 'office', execution: { deviceId: 'A', instanceId: 'a' }, credentialRef: 'same' };
     const credential = scopeGrantKeys(scope).row;
     const browser = scopeGrantKeys({ ...scope, resourceKind: 'browserIdentity' }).row;

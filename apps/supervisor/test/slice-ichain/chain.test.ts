@@ -25,7 +25,7 @@ async function observe<T>(file: string, label: string, read: () => T | undefined
 it('runs a new business from the owner through RAW, PM and a temporary worker and back with explicit Agent', async () => {
   await proveWorldChain(async ({ world, workspace, client, cfg }) => {
     const role = (roleId: string): RoleAddress => ({ ...world, roleId });
-    const raw = role('ceo'), pm = role('studio-pm'), leader = role('studio-leader');
+    const raw = role('raw'), pm = role('studio-pm'), leader = role('studio-leader');
     const scope = { scope: 'business', worldId: world.worldId, businessId: 'studio' };
     const wire = (method: string, target: WorldAddress, params: object, commandId: string = randomUUID()) =>
       ({ protocolMajor: 1, method, target, params, commandId });
@@ -105,7 +105,7 @@ it('runs a new business from the owner through RAW, PM and a temporary worker an
       { scope: home.scope, selection: { accountRef }, occupancyGeneration: home.occupancyGeneration }), expectedVersion: home.bindingVersion } as any);
     expect(bound.status).toBe('applied');
     const first = await client.command(wire('conversation.send', world, { ...start, workspace, recipients: [raw],
-      conversationId: 'owner/ceo' }) as any);
+      conversationId: 'owner/raw' }) as any);
     expect(first).toMatchObject({ result: { deliveries: [{ status: 'pending' }] } });
     const ceo = await open(raw, start);
     for (const [kind, id, displayName] of [['node', 'studio', '工作室'], ['role', leader.roleId, 'Leader'], ['role', pm.roleId, 'PM']]) {
@@ -116,8 +116,8 @@ it('runs a new business from the owner through RAW, PM and a temporary worker an
     expect(offered.messages).toContainEqual(expect.objectContaining({ ...offer, conversationId: parent.origin.conversationId }));
     expect(offered.deliveries).toContainEqual(expect.objectContaining({ messageId: offer.messageId, status: 'pending' }));
     // #18: old hints are accepted, and the receipt identifies the actual two-role chat.
-    expect(await ceo.tool('conversation_send', world, { ...welcome, workspace, recipients: [leader], conversationId: 'owner/ceo' }, 0))
-      .toMatchObject({ result: { conversationId: 'direct/["ceo","studio-leader"]' } });
+    expect(await ceo.tool('conversation_send', world, { ...welcome, workspace, recipients: [leader], conversationId: 'owner/raw' }, 0))
+      .toMatchObject({ result: { conversationId: 'direct/["raw","studio-leader"]' } });
     await ceo.finish();
     const lead = await open(leader, welcome);
     expect(await lead.tool('conversation_send', world, { ...ready, recipients: [] })).toMatchObject({ result: { deliveries: [] } });
@@ -137,13 +137,13 @@ it('runs a new business from the owner through RAW, PM and a temporary worker an
     expect(spawned).toMatchObject({ businessId: scope.businessId, parent: pm });
     const worker: RoleAddress = spawned.role;
     const sub = (await manager.tool('assignments_dispatch', pm,
-      { ...task, workspace, offeredTo: worker, conversationId: 'owner/ceo', causeId: parent.assignmentId })).result.assignment;
+      { ...task, workspace, offeredTo: worker, conversationId: 'owner/raw', causeId: parent.assignmentId })).result.assignment;
     await manager.finish();
     const ack = await open(raw, accepted);
     expect(ack.received.conversationId).toBe(parent.origin.conversationId);
     await ack.finish();
     const executor = await open(worker, task);
-    expect(sub.origin.conversationId).not.toBe('owner/ceo');
+    expect(sub.origin.conversationId).not.toBe('owner/raw');
     const workerClaim = await claim(executor, worker, sub.assignmentId);
     expect(executor.received).toMatchObject({ causeId: sub.assignmentId, body: task.body });
     const sourceRecord = ['# 样本甲验收记录', '核对项目：派单正文、收件人、原单号。', '结论：通过。', '子单 ' + sub.assignmentId].join('\n');
@@ -205,8 +205,8 @@ it('runs a new business from the owner through RAW, PM and a temporary worker an
     // #18: the public round view exposes the committed send and its real recipients.
     const history = await query('conversation.readRounds', raw);
     const items = history.rounds.flatMap((r: any) => r.items);
-    for (const [sent, recipients, conversationId] of [[welcome, [leader], 'direct/["ceo","studio-leader"]'],
-      [report, [], 'owner/ceo']] as const) {
+    for (const [sent, recipients, conversationId] of [[welcome, [leader], 'direct/["raw","studio-leader"]'],
+      [report, [], 'owner/raw']] as const) {
       expect(items).toContainEqual(expect.objectContaining({ activity: { kind: 'speech', speechSource: 'message' },
         body: sent.body, messageId: sent.messageId, recipients, conversationId }));
     }
@@ -219,7 +219,7 @@ it('runs a new business from the owner through RAW, PM and a temporary worker an
         message: expect.objectContaining(result), recordId: expect.any(String),
       }));
     }
-    const owner = await query('conversation.read', raw, { conversationId: 'owner/ceo' });
+    const owner = await query('conversation.read', raw, { conversationId: 'owner/raw' });
     expect(owner.messages).toContainEqual(expect.objectContaining({ ...report, recipients: [] }));
     expect(owner.messages.map((item: Letter) => item.messageId)).not.toContain(offer.messageId);
     const closingBalance = (await budget()).world;

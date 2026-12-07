@@ -11,6 +11,7 @@ import { platformLayout, type CreateWorldRequest, type WireCommandEnvelope } fro
 import { engineAt, socketDirectory } from '@rawdesk/device-transport/local';
 import { assignOccupant } from '@rawdesk/occupancy/attempt';
 import { worldAddressFor } from '@rawdesk/organization/preset';
+import { BUILTIN_RAW_ROLE_ID, stablePresetObjectId } from '@rawdesk/organization/world-preset';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { expect, it } from 'vitest';
@@ -26,8 +27,12 @@ it('uses authenticated role tools and the public engine for group mail, revision
   const create: CreateWorldRequest = { protocolMajor: 1, commandId: 'setup', method: 'organization.create',
     target: instance, params: { presetId: 'default', workspace } };
   const world = worldAddressFor(create, caller);
-  const role = (roleId: string) => ({ ...world, roleId });
-  const author = (subjectId: string) => ({ ...world, kind: 'role', subjectId });
+  const businessId = stablePresetObjectId(world.worldId, 'default', 'node', 'business');
+  const idFor = (key: string) => key === BUILTIN_RAW_ROLE_ID || key === 'ceo'
+    ? BUILTIN_RAW_ROLE_ID
+    : stablePresetObjectId(world.worldId, 'default', 'role', key);
+  const role = (key: string) => ({ ...world, roleId: idFor(key) });
+  const author = (subjectId: string) => ({ ...world, kind: 'role', subjectId: idFor(subjectId) });
   const presets = fileURLToPath(new URL('../../../../../presets/', import.meta.url));
   const file = platformLayout().worldDatabase(root, world.worldId);
   mkdirSync(dirname(file), { recursive: true });
@@ -37,17 +42,18 @@ it('uses authenticated role tools and the public engine for group mail, revision
     expect(execute(writer, create, caller, mailHandlers(presets, world)('organization.create')).status).toBe('applied');
     const secrets = new Map<string, string>();
     const blind = { kind: 'blindReply', conversationId: 'jury', replyId: 'r', body: 'secret score' };
-    for (const id of ['ceo', 'pm', 'leader', 'worker']) {
-      const token = issueSessionToken({ role: role(id), execution: instance, businessId: 'business', occupancyGeneration: 1,
+    for (const key of ['ceo', 'pm', 'leader', 'worker']) {
+      const id = idFor(key);
+      const token = issueSessionToken({ role: role(key), execution: instance, businessId, occupancyGeneration: 1,
         sessionId: id, tree: { treeId: id, launchId: id, treeGeneration: 1 } });
-      secrets.set(id, token.secret);
-      const commandId = 'token/' + id;
+      secrets.set(key, token.secret);
+      const commandId = 'token/' + key;
       writer.commit({ ...create, commandId, target: world }, caller, tx => {
-        const settings = { execution: instance, businessId: 'business', accountRef: 'fixture', accountConfigVersion: '1',
+        const settings = { execution: instance, businessId, accountRef: 'fixture', accountConfigVersion: '1',
           accountWindowIds: [], grantVersion: 0, ruleVersion: 0, relationVersion: 1, settingsVersion: '1', driverVersion: 'test', model: 'test' };
-        tx.apply(assignOccupant(tx, role(id), { ...settings, sessionId: id }, 0));
+        tx.apply(assignOccupant(tx, role(key), { ...settings, sessionId: id }, 0));
         tx.apply(token.changes);
-        if (id === 'ceo') {
+        if (key === 'ceo') {
           const round = { role: role(id), sessionId: id, occupancyGeneration: 1, roundId: 'past', attemptId: 'past' };
           const target = { round, vendorSessionId: 'native', vendorConnectionGeneration: 1 };
           for (const [requestId, sourceRef] of [['visible','plain'], ['indirect','native-source'], ['provider','form'],
@@ -64,8 +70,8 @@ it('uses authenticated role tools and the public engine for group mail, revision
             kind: 'action', body: JSON.stringify({ target: world, params: blind }),
             activity: { kind: 'toolCall', toolCallId: 'tool', toolName: 'mcp__rawdesk__conversation_send' } });
         }
-        if (id === 'leader') {
-          const round = { role: role(id), sessionId: id, occupancyGeneration: 1, roundId: 'review', attemptId: 'review' };
+        if (key === 'leader') {
+          const round = { role: role(key), sessionId: id, occupancyGeneration: 1, roundId: 'review', attemptId: 'review' };
           put(tx, { domain: 'occupancy.attempt', id: 'review' }, { binding: { ...settings, round }, state: 'terminated' });
           for (const [sourceId, activity, body] of [
             ['delivery', { kind: 'intervention' }, JSON.stringify({ messageId: 'published', body: blind.body })],
@@ -75,8 +81,8 @@ it('uses authenticated role tools and the public engine for group mail, revision
             ['tool-output', { kind: 'toolResult', toolName: 'conversation_read' },
               JSON.stringify([{ type: 'text', text: JSON.stringify({ messages: [{ messageId: 'published', body: blind.body }] }) }])],
           ] as const) {
-            const value = { businessId: 'business', kind: 'result', holder: instance, role: role(id), round, sourceId,
-              author: author(id), commandId: 'review', occurredAtMs: 1, body, ...(sourceId === 'delivery' && { causeId: 'published' }),
+            const value = { businessId, kind: 'result', holder: instance, role: role(key), round, sourceId,
+              author: author(key), commandId: 'review', occurredAtMs: 1, body, ...(sourceId === 'delivery' && { causeId: 'published' }),
               ...(sourceId === 'correction' && { causeId: 'delivery' }) };
             put(tx, { domain: 'execution.finalEvidence', id: sourceId }, { ...value, activity });
             const recordId = JSON.stringify([instance.deviceId, instance.instanceId, sourceId]);
@@ -121,8 +127,8 @@ it('uses authenticated role tools and the public engine for group mail, revision
         const round = await call('conversation.readRounds', role('ceo'), { attemptId: 'past' }, { role: id, query: true });
         expect(JSON.stringify(round).includes('secret score')).toBe(id !== 'leader');
       }
-      const subject = { kind: 'role', id: 'ceo' };
-      const filter = { scope: 'business', worldId: world.worldId, businessId: 'business' };
+      const subject = { kind: 'role', id: idFor('leader') };
+      const filter = { scope: 'business', worldId: world.worldId, businessId };
       const snapshot = await call('system.messages', world, filter, { query: true }) as { position: { watermark: number } };
       const changes = client.subscribe({ protocolMajor: 1, commandId: 'watch-system', target: world,
         method: 'system.subscribe', params: { ...filter, afterSequence: snapshot.position.watermark } })[Symbol.asyncIterator]();
@@ -139,9 +145,9 @@ it('uses authenticated role tools and the public engine for group mail, revision
         .toMatchObject({ revisions: [{ version: 2 }, { version: 1 }] });
       const roster = await call('organization.read', instance, {}, { role: 'pm', query: true });
       expect(roster).toMatchObject({ worlds: [{ world, workspace, roles: expect.arrayContaining([
-        { address: role('ceo'), displayName: '总编' },
+        { address: role('leader'), displayName: '总编' },
       ]) }] });
-      const activity = await call('activity.query', world, { roleId: 'ceo' }, { role: 'leader', query: true });
+      const activity = await call('activity.query', world, { roleId: idFor('leader') }, { role: 'pm', query: true });
       expect(activity).toMatchObject({ events: expect.arrayContaining([expect.objectContaining({ kind: 'organization.changed' })]) });
       expect(JSON.stringify(activity)).not.toContain('secret score');
       expect(await call('inbox.list', world, {}, { query: true })).toMatchObject({ items: [] });
@@ -150,7 +156,7 @@ it('uses authenticated role tools and the public engine for group mail, revision
         expect.objectContaining({ kind: 'organization.changed', category: 'notification', details: expect.objectContaining({ handled: true }), createdAtMs: expect.any(Number),
           body: '老板创建了世界，包含 1 个业务和 4 个岗位（RAW、Leader、PM、Worker）。' }),
         expect.objectContaining({ kind: 'organization.changed', category: 'notification', details: expect.objectContaining({ handled: true }), createdAtMs: expect.any(Number),
-          body: 'RAW将岗位「RAW」改名为「总编」。' }),
+          body: 'RAW将岗位「Leader」改名为「总编」。' }),
       ]) });
       const reveal = { kind: 'reveal', conversationId: 'jury', replyId: 'r', memberVersion: 1,
         messageId: 'published', recipients: [role('leader')] };
@@ -169,7 +175,7 @@ it('uses authenticated role tools and the public engine for group mail, revision
           expect(JSON.stringify(graph).includes(blind.body)).toBe(authorized);
         }
       }
-      const offered = await call('assignments.dispatch', role('ceo'), { workspace, businessId: 'business', conversationId: 'work',
+      const offered = await call('assignments.dispatch', role('ceo'), { workspace, businessId, conversationId: 'work',
         messageId: 'offer', body: '校对' }, { role: 'ceo' }) as { result: { assignment: { assignmentId: string } } };
       const { assignmentId } = offered.result.assignment;
       const claims = await Promise.allSettled(['pm', 'leader'].map(id =>
@@ -195,7 +201,7 @@ it('uses authenticated role tools and the public engine for group mail, revision
       const updated = await call('inbox.read', world, { itemId: 'sample' }, { query: true, role: 'ceo' });
       expect(updated).toMatchObject({ version: 2, updatedAtMs: expect.any(Number), responses: [{ mail: { messageId: 'answered' } }] });
       expect(answered).toHaveProperty('result', updated);
-      const rule = { ruleId: 'proof', scope: { scope: 'business', worldId: world.worldId, businessId: 'business' },
+      const rule = { ruleId: 'proof', scope: { scope: 'business', worldId: world.worldId, businessId },
         localTime: '2099-01-01T09:00', timeZone: 'UTC', overlap: 'earlier', gap: 'skip', missed: 'skip', prompt: '开会' };
       expect(await call('wakeups.schedule', role('pm'), rule, { role: 'pm' })).toMatchObject({ status: 'applied' });
       expect(await call('wakeups.status', role('pm'), {}, { query: true, role: 'pm' }))

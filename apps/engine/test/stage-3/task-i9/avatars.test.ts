@@ -1,5 +1,6 @@
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { roleAvatars } from '@rawdesk/artifact-store/role-avatars';
 import { organizationHandlers } from '@rawdesk/command-runtime/organization-commands';
@@ -7,7 +8,7 @@ import { sessionCaller, tokenRef } from '@rawdesk/command-runtime/session-caller
 import type { RoleAvatarRef } from '@rawdesk/contracts/organization';
 import { operations } from '@rawdesk/contracts/organization/operations';
 import { getValidator } from '@rawdesk/contracts/organization/validate';
-import type { WorldPreset } from '@rawdesk/organization/preset';
+import { loadWorldPresetDirectory, type WorldPreset } from '@rawdesk/organization/preset';
 import { roleAvatarRef } from '@rawdesk/organization/settings';
 import { worldProof } from './world.js';
 
@@ -26,7 +27,7 @@ it('copies the avatar, preserves it across old settings saves, and supports clea
     executionScope: { scope: 'world', worldId: f.world.worldId } }, 0);
   expect(f.write(create, leader)).toMatchObject({ status: 'applied', result: { version: 1 } });
   const secondLeader = f.caller(subject.id);
-  const ceo = f.caller('ceo');
+  const ceo = f.caller('raw');
   const pickedFile = join(f.directory, 'picked.png');
   writeFileSync(pickedFile, Buffer.from(png, 'base64'));
   const upload = f.request('organization.update', { subject, changes: { displayName: '第二业务负责人' },
@@ -66,24 +67,24 @@ it('applies existing organization access rules to any role and rejects non-role 
   const pm = f.caller('pm');
   const upload = (subject: { kind: string; id: string }) => f.request('organization.update', { subject, avatar: { bytesBase64: png } }, 1);
 
-  for (const subject of [{ kind: 'world', id: f.world.worldId }, { kind: 'node', id: 'business' }]) {
+  for (const subject of [{ kind: 'world', id: f.world.worldId }, { kind: 'node', id: f.businessId }]) {
     expect(f.write(upload(subject))).toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: 'params.avatar.role' } });
   }
   const otherWorld = sessionCaller({ ...pm.session, role: { ...pm.session.role, worldId: 'another-world' } });
-  expect(f.write(upload(role('leader')), otherWorld)).toMatchObject({ error: { code: 'ACCESS_DENIED' } });
+  expect(f.write(upload(role(f.roleIdOf('leader'))), otherWorld)).toMatchObject({ error: { code: 'ACCESS_DENIED' } });
   for (const id of ['leader', 'worker', 'pm']) {
-    expect(f.write(upload(role(id)), pm)).toMatchObject({ status: 'applied', result: { version: 2, changedFields: ['avatar'] } });
+    expect(f.write(upload(role(f.roleIdOf(id))), pm)).toMatchObject({ status: 'applied', result: { version: 2, changedFields: ['avatar'] } });
   }
   f.apply({ rows: [{ ref: tokenRef(pm.session.tokenDigest), expectedVersion: 1,
     next: { version: 2, value: { ...pm.session, revoked: true } } }] });
-  expect(() => f.write(upload(role('ceo')), pm)).toThrow(expect.objectContaining({ error: expect.objectContaining({ code: 'ACCESS_DENIED' }) }));
+  expect(() => f.write(upload(role('raw')), pm)).toThrow(expect.objectContaining({ error: expect.objectContaining({ code: 'ACCESS_DENIED' }) }));
 });
 
 it('returns image validation failures directly from the organization handler', async () => {
   const f = worldProof();
-  const subject = role('leader');
-  const preset: WorldPreset = JSON.parse(readFileSync(new URL('../../../../../presets/default/world.json', import.meta.url), 'utf8'));
-  const handler = organizationHandlers(preset, [], roleAvatars(f.directory).prepare)['organization.update'];
+  const subject = role(f.roleIdOf('leader'));
+  const preset: WorldPreset = loadWorldPresetDirectory(fileURLToPath(new URL('../../../../../presets', import.meta.url)), 'default');
+  const handler = organizationHandlers(preset, roleAvatars(f.directory).prepare)['organization.update'];
   const update = (bytesBase64: string, expectedVersion = 1) =>
     f.request('organization.update', { subject, avatar: { bytesBase64 } }, expectedVersion);
   const write = (wire: ReturnType<typeof update>) => f.write(wire, f.owner, handler);
@@ -105,7 +106,7 @@ it('returns image validation failures directly from the organization handler', a
   for (const [index, [bytes, mediaType]] of [[jpg, 'image/jpeg'], [webp, 'image/webp']].entries()) {
     expect(f.write(update(bytes!, index + 1))).toMatchObject({ status: 'applied' });
     const roster = await f.roster();
-    const ref = roster?.structure?.objects.find(object => object.subject.id === 'leader')?.avatar as RoleAvatarRef;
+    const ref = roster?.structure?.objects.find(object => object.subject.id === subject.id)?.avatar as RoleAvatarRef;
     expect(ref.mediaType).toBe(mediaType);
     expect(await f.query(f.request('organization.readAvatar', { ref }))).toEqual({ ref, bytesBase64: bytes });
   }
@@ -113,7 +114,7 @@ it('returns image validation failures directly from the organization handler', a
 
 it('rejects restoring a revision whose avatar registration is missing or mismatched', async () => {
   const f = worldProof();
-  const subject = role('leader');
+  const subject = role(f.roleIdOf('leader'));
   expect(f.write(f.request('organization.update', { subject, avatar: { bytesBase64: png } }, 1)).status).toBe('applied');
   const avatar = (await f.roster())!.structure!.objects.find(object => object.subject.id === subject.id)!.avatar!;
   expect(f.write(f.request('organization.update', { subject, avatar: { clear: true } }, 2)).status).toBe('applied');
@@ -129,7 +130,7 @@ it('rejects restoring a revision whose avatar registration is missing or mismatc
 
 it('excludes a restore from any simultaneous changes or avatar edit', () => {
   const f = worldProof();
-  const subject = role('leader');
+  const subject = role(f.roleIdOf('leader'));
   const changes = { displayName: '新名字' };
   const avatar = { clear: true };
   const validate = getValidator();

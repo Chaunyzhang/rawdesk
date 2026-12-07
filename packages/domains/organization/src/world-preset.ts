@@ -1,7 +1,10 @@
 import { createHash } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { ExecutionScope, RoleAddress, WorldAddress, WorkspaceRef } from '@rawdesk/contracts/base';
 import type {
+  ObjectProvenance as ContractObjectProvenance,
   OrganizationObject,
   OrganizationRelation,
   OrganizationSubject,
@@ -1090,7 +1093,7 @@ export function assertBuiltinRawIntact(state: OrganizationObject, worldId: strin
   }
 }
 
-function readInstalledPresets(tx: OrganizationReader): readonly InstalledPresetRecord[] {
+export function readInstalledPresets(tx: OrganizationReader): readonly InstalledPresetRecord[] {
   const list = tx.readRow(organizationRef({ kind: 'world', id: tx.world.worldId }))?.value.installedPresets;
   return Array.isArray(list) ? list as InstalledPresetRecord[] : [];
 }
@@ -1227,6 +1230,27 @@ export function stampCreatedMember(tx: OrganizationReader, input: CreateMemberIn
   requireNonEmptyString(input.id, 'params.id');
   requireNonEmptyString(input.displayName, 'params.displayName');
   optionalString(input.responsibility, 'params.responsibility');
+  if (input.kind === 'node') {
+    if (input.presetRoleKey !== undefined) {
+      throw presetError('INVALID_ARGUMENT', 'params.presetRoleKey', 'presetRoleKey is only allowed for kind="role"');
+    }
+    if (input.permissionTags !== undefined) {
+      throw presetError('INVALID_ARGUMENT', 'params.permissionTags', 'permissionTags is only allowed for kind="role"');
+    }
+    if (input.defaultRoot !== undefined) {
+      throw presetError('INVALID_ARGUMENT', 'params.defaultRoot', 'defaultRoot is only allowed for kind="role"');
+    }
+    if ('selection' in input && (input as { selection?: unknown }).selection !== undefined) {
+      throw presetError('INVALID_ARGUMENT', 'params.selection', 'selection is only allowed for kind="role"');
+    }
+  } else {
+    if (input.nodeKind !== undefined) {
+      throw presetError('INVALID_ARGUMENT', 'params.nodeKind', 'nodeKind is only allowed for kind="node"');
+    }
+    if (input.roots !== undefined) {
+      throw presetError('INVALID_ARGUMENT', 'params.roots', 'roots is only allowed for kind="node"');
+    }
+  }
   if (input.presetId !== undefined) requireNonEmptyString(input.presetId, 'params.presetId');
   if (input.nodeKind !== undefined) requireNonEmptyString(input.nodeKind, 'params.nodeKind');
   if (input.presetRoleKey !== undefined) requireNonEmptyString(input.presetRoleKey, 'params.presetRoleKey');
@@ -1341,6 +1365,21 @@ export function stampCreatedMember(tx: OrganizationReader, input: CreateMemberIn
     ...(input.defaultRoot !== undefined && { defaultRoot: input.defaultRoot }),
   });
   return { subject, provenance, organization: built.organization, row: built.row };
+}
+
+export function toContractProvenance(provenance: ObjectProvenance): ContractObjectProvenance {
+  if (provenance.kind === 'world') {
+    return {
+      kind: 'world',
+      worldId: provenance.worldId,
+      builtinRawRoleId: provenance.builtinRawRoleId,
+      installedPresets: provenance.installedPresets.map(entry => ({
+        presetId: entry.presetId,
+        version: entry.version,
+      })),
+    };
+  }
+  return provenance;
 }
 
 /** Read preset/builtin/custom provenance directly from organization state without mail or transport rows. */
@@ -1510,4 +1549,141 @@ export function resolvePublishedWorldPreset(presetId: string): ParsedWorldPreset
     throw presetError('NOT_FOUND', 'params.presetId', `Published world preset not found: ${presetId}`);
   }
   return preset;
+}
+
+type LoadedPresetDirectory = {
+  worldText: string;
+  rawOverlayText?: string;
+  roleTexts: Map<string, string>;
+  preset: ParsedWorldPreset;
+};
+
+function readPresetJsonFile(path: string, location: string): { text: string; value: Record<string, unknown> } {
+  if (!existsSync(path)) {
+    throw presetError('NOT_FOUND', location, `Missing preset manifest file: ${path}`);
+  }
+  const text = readFileSync(path, 'utf8');
+  const parsed = JSON.parse(text) as unknown;
+  if (!isRecord(parsed)) {
+    throw presetError('INVALID_ARGUMENT', location, `Preset file must contain a JSON object: ${path}`);
+  }
+  return { text, value: parsed };
+}
+
+function readWorldPresetDirectoryFiles(directory: string, presetId: string): LoadedPresetDirectory {
+  const presetDir = join(directory, presetId);
+  const { text: worldText, value: rawWorld } = readPresetJsonFile(join(presetDir, 'world.json'), 'preset');
+  assertAllowedKeys(
+    rawWorld,
+    [
+      'id',
+      'version',
+      'nodeKinds',
+      'budgetNodeKinds',
+      'credentialNodeKinds',
+      'credentialRoot',
+      'nodes',
+      'roles',
+      'relations',
+      'rawOverlay',
+    ],
+    'preset',
+  );
+  if (!Array.isArray(rawWorld.roles)) {
+    throw presetError('INVALID_ARGUMENT', 'preset.roles', 'roles in directory world.json must be an array of role keys');
+  }
+
+  const seenRoleKeys = new Set<string>();
+  const roles: unknown[] = [];
+  const roleTexts = new Map<string, string>();
+  for (let i = 0; i < rawWorld.roles.length; i++) {
+    const entry = rawWorld.roles[i];
+    if (typeof entry !== 'string') {
+      throw presetError(
+        'INVALID_ARGUMENT',
+        `preset.roles[${i}]`,
+        'Directory world.json must list role keys only and load role definitions from roles/<key>.json',
+      );
+    }
+    const roleKey = requireNonEmptyString(entry, `preset.roles[${i}]`);
+    if (roleKey === BUILTIN_RAW_ROLE_ID) {
+      throw presetError('INVALID_ARGUMENT', `preset.roles[${i}]`, 'Built-in role key "raw" cannot be listed in preset.roles');
+    }
+    if (seenRoleKeys.has(roleKey)) {
+      throw presetError('INVALID_ARGUMENT', `preset.roles[${i}]`, `Duplicate role key: ${roleKey}`);
+    }
+    seenRoleKeys.add(roleKey);
+    const { text: roleText, value: roleDoc } = readPresetJsonFile(
+      join(presetDir, 'roles', `${roleKey}.json`),
+      `preset.roles[${i}]`,
+    );
+    if (roleDoc.key !== roleKey) {
+      throw presetError(
+        'INVALID_ARGUMENT',
+        `preset.roles[${i}].key`,
+        `Role file roles/${roleKey}.json declares mismatched key ${String(roleDoc.key)}`,
+      );
+    }
+    roleTexts.set(roleKey, roleText);
+    roles.push(roleDoc);
+  }
+
+  let rawOverlay: unknown;
+  let rawOverlayText: string | undefined;
+  if (rawWorld.rawOverlay !== undefined) {
+    if (typeof rawWorld.rawOverlay !== 'boolean') {
+      throw presetError(
+        'INVALID_ARGUMENT',
+        'preset.rawOverlay',
+        'Directory world.json must declare rawOverlay as boolean and load text from roles/raw.json',
+      );
+    }
+    if (rawWorld.rawOverlay) {
+      const { text, value: rawDoc } = readPresetJsonFile(
+        join(presetDir, 'roles', `${BUILTIN_RAW_ROLE_ID}.json`),
+        'preset.rawOverlay',
+      );
+      assertAllowedKeys(rawDoc, ['key', 'rawOverlay'], 'preset.rawOverlay');
+      if (rawDoc.key !== BUILTIN_RAW_ROLE_ID) {
+        throw presetError('INVALID_ARGUMENT', 'preset.rawOverlay.key', 'roles/raw.json must declare key "raw"');
+      }
+      if (rawDoc.rawOverlay === undefined) {
+        throw presetError('INVALID_ARGUMENT', 'preset.rawOverlay', 'roles/raw.json must define rawOverlay');
+      }
+      rawOverlayText = text;
+      rawOverlay = rawDoc.rawOverlay;
+    }
+  }
+
+  const { rawOverlay: _declaredRawOverlay, ...worldStructure } = rawWorld;
+  const preset = parseWorldPreset({
+    ...worldStructure,
+    roles,
+    ...(rawOverlay !== undefined && { rawOverlay }),
+  });
+  if (preset.id !== presetId) {
+    throw presetError('INVALID_ARGUMENT', 'preset.id', `Preset directory ${presetId} contains mismatched id ${preset.id}`);
+  }
+  return { worldText, ...(rawOverlayText !== undefined && { rawOverlayText }), roleTexts, preset };
+}
+
+/** Load one WorldPreset manifest from `<directory>/<presetId>/world.json` and declared `roles/*.json` files. */
+export function loadWorldPresetDirectory(directory: string, presetId = 'default'): ParsedWorldPreset {
+  return readWorldPresetDirectoryFiles(directory, presetId).preset;
+}
+
+/** Return serialized configuration bytes for an installed preset manifest or one of its named roles. */
+export function presetConfigDocument(
+  directory: string,
+  ownerId: string,
+  version: string,
+  roleKey?: string,
+): string | undefined {
+  const worldPath = join(directory, ownerId, 'world.json');
+  if (!existsSync(worldPath)) return undefined;
+  const loaded = readWorldPresetDirectoryFiles(directory, ownerId);
+  if (String(loaded.preset.version) !== version) return undefined;
+  if (roleKey === undefined) return loaded.worldText;
+  if (roleKey === BUILTIN_RAW_ROLE_ID) return loaded.rawOverlayText;
+  return loaded.roleTexts.get(roleKey);
 }

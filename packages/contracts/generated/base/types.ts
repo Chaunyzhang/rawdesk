@@ -167,7 +167,15 @@ export type RoleAddress = {
  * The current objects of the world next to the Stage-1 role list and preferred workspace.
  */
 export type OrganizationStructure = {
-    objects: OrganizationObject[];
+    installedPresets?:    InstalledPreset[];
+    objects:              OrganizationObject[];
+    relationProvenances?: RelationProvenance[];
+}
+
+export type InstalledPreset = {
+    manifest?: { [key: string]: unknown };
+    presetId:  string;
+    version:   number;
 }
 
 /**
@@ -177,6 +185,7 @@ export type OrganizationStructure = {
 export type OrganizationObject = {
     archived:         boolean;
     avatar?:          RoleAvatarRef;
+    provenance?:      ObjectProvenance;
     settings?:        RoleSettings;
     settingsVersion?: number;
     subject:          OrganizationSubject;
@@ -194,6 +203,46 @@ export type RoleAvatarRef = {
 }
 
 export type MediaType = "image/png" | "image/jpeg" | "image/webp";
+
+/**
+ * Origin provenance recorded on the world, built-in RAW, preset, or custom member.
+ */
+export type ObjectProvenance = {
+    builtinRawRoleId?: string;
+    installedPresets?: InstalledPresetSummary[];
+    kind:              ProvenanceKind;
+    nodeId?:           string;
+    nodeKey?:          string;
+    nodeKind?:         string;
+    origin?:           ProvenanceOrigin;
+    owner?:            Owner;
+    presetId?:         string;
+    presetVersion?:    number;
+    rawOverlay?:       RawOverlayProvenance;
+    roleId?:           string;
+    roleKey?:          string;
+    worldId?:          string;
+}
+
+export type InstalledPresetSummary = {
+    presetId: string;
+    version:  number;
+}
+
+export type ProvenanceKind = "world" | "node" | "role";
+
+export type ProvenanceOrigin = "builtin" | "preset" | "custom";
+
+export type Owner = "world";
+
+export type RawOverlayProvenance = {
+    origin:        RawOverlayOrigin;
+    presetId:      string;
+    presetVersion: number;
+    prompt:        string;
+}
+
+export type RawOverlayOrigin = "preset";
 
 /**
  * Desired settings. The occupancy records their observed application independently.
@@ -228,10 +277,8 @@ export type SkillRef = {
  */
 export type OrganizationSubject = {
     id:   string;
-    kind: SubjectKind;
+    kind: ProvenanceKind;
 }
-
-export type SubjectKind = "world" | "node" | "role";
 
 /**
  * Editable fields. A supplied roots or relations collection replaces the collection for
@@ -295,6 +342,19 @@ export type WorkspaceRoot = {
 }
 
 export type RootKind = "folder" | "repository";
+
+/**
+ * Origin provenance recorded on a world relation.
+ */
+export type RelationProvenance = {
+    origin:         RelationProvenanceOrigin;
+    presetId?:      string;
+    presetVersion?: number;
+    relation:       OrganizationRelation;
+    relationKey?:   string;
+}
+
+export type RelationProvenanceOrigin = "preset" | "custom";
 
 export type WorldAddress = {
     deviceId:   string;

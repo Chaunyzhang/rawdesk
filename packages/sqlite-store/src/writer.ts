@@ -58,9 +58,13 @@ export function worldTransactions(
               const { from, to } = JSON.parse(String(row.edge));
               for (const endpoint of [from, to]) if (endpoint.kind === 'role') roles.add(endpoint.id);
             }
-            const legacy = tx.readRow({ domain: 'organization.relation', id: relationId })?.value as
-              { from: { roleId: string }; to: { roleId: string } } | undefined;
-            if (legacy) { roles.add(legacy.from.roleId); roles.add(legacy.to.roleId); }
+            const stored = tx.readRow({ domain: 'organization.relation', id: relationId })?.value as
+              { from?: { kind?: string; id?: string }; to?: { kind?: string; id?: string } } | undefined;
+            if (stored) {
+              for (const endpoint of [stored.from, stored.to]) {
+                if (endpoint?.kind === 'role' && typeof endpoint.id === 'string') roles.add(endpoint.id);
+              }
+            }
             return [...roles];
           },
           findReceipt(key) {

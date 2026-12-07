@@ -167,12 +167,13 @@ export async function runDiagScaling(options = {}) {
         const lastStmt = db.prepare(`SELECT max(m.commit_sequence) AS seq ${mailRows}
           AND m.commit_sequence > ? AND (? IS NULL OR m.commit_sequence < ?)`);
 
+        const rawId = 'raw';
         const tg0 = performance.now();
-        const gapRes = gapStmt.get('ceo', 'ceo', ws.world_id, ws.device_id, ws.instance_id);
+        const gapRes = gapStmt.get(rawId, rawId, ws.world_id, ws.device_id, ws.instance_id);
         const gapMs = performance.now() - tg0;
 
         const tl0 = performance.now();
-        const lastInterleaved = lastStmt.get('ceo', ws.world_id, ws.device_id, ws.instance_id, 0, gapRes?.seq ?? null, gapRes?.seq ?? null);
+        const lastInterleaved = lastStmt.get(rawId, ws.world_id, ws.device_id, ws.instance_id, 0, gapRes?.seq ?? null, gapRes?.seq ?? null);
         const lastInterleavedMs = performance.now() - tl0;
 
         diagOut.advanceMailPositionGapVsLast.push({

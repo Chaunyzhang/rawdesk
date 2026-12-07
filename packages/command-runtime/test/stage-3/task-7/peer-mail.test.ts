@@ -83,8 +83,8 @@ function open(root: string, link: AuthenticatedMailLink, options: FixtureOptions
   if (!rows(db, 'organization.world').length) {
     const put = (domain: string, id: string, value: Record<string, unknown>) => ({ ref: { domain, id }, expectedVersion: 0, next: { version: 1, value } });
     commit('fixture.organization', tx => tx.apply({ rows: [
-      put('organization.world', world.worldId, { office, businessId: 'work', roleIds: ['editor', 'reader'] }),
-      put('organization.business', 'work', { workspace }),
+      put('organization.world', world.worldId, { office }),
+      put('organization.business', 'work', { roots: { preferredRoot: workspace, roots: [{ kind: 'folder', workspace }] } }),
       ...['editor', 'reader'].flatMap(id => [put('organization.role', id, { displayName: id, businessId: 'work', scope: 'business' }),
         put('occupancy.current', id, { occupancyGeneration: 1, sessionId: 'session-' + id })]),
     ] }));

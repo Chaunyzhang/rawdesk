@@ -95,13 +95,14 @@ test('ordinary CLI receives a durable original-ID OS reply with the SDK stopped,
       executable: join(task, 'bin/pressure-cli'), configDir, model: 'fixture-model', driverVersion: claudeDriverVersion,
       currency: 'USD', estimatedMicros: 10000, estimateSource: 'fixture',
       windows: [{ windowId: 'five_hour', reservedBps: 1 }] } } }));
-    const world = cli('organization.create', client.instance, { presetId: 'default', workspace: workspaceRef }).result.world;
-    const role = { ...world, roleId: 'pm' };
+    const created = cli('organization.create', client.instance, { presetId: 'default', workspace: workspaceRef }).result;
+    const world = created.world;
+    const role = created.roles.find(entry => entry.displayName === 'PM').address;
     const reg = await client.command({ protocolMajor: 1, commandId: randomUUID(), method: 'occupancy.registerAccount', target: world,
       params: { execution: client.instance, driverId: 'claude', configRef: 'official', authMode: 'subscription' } });
     assert.equal(reg.status, 'applied');
     const bindings = await client.query({ protocolMajor: 1, commandId: randomUUID(), method: 'agents.bindings', target: world, params: {} });
-    const pmBinding = bindings.roles.find(entry => entry.role.roleId === 'pm');
+    const pmBinding = bindings.roles.find(entry => entry.role.roleId === role.roleId);
     const bound = await client.command({ protocolMajor: 1, commandId: randomUUID(), method: 'occupancy.bindAccount', target: role,
       expectedVersion: pmBinding.bindingVersion, params: { scope: pmBinding.scope,
         selection: { accountRef: reg.result.accountRef }, occupancyGeneration: pmBinding.occupancyGeneration } });
@@ -113,7 +114,7 @@ test('ordinary CLI receives a durable original-ID OS reply with the SDK stopped,
     };
     const readyRounds = () => db.prepare("SELECT value_json FROM current_rows WHERE domain='execution.cancelReady'")
       .all().map(r => JSON.parse(r.value_json).target.round);
-    const mail = () => cli('conversation.send', world, { messageId: randomUUID(), conversationId: 'owner/pm',
+    const mail = () => cli('conversation.send', world, { messageId: randomUUID(), conversationId: `owner/${role.roleId}`,
       workspace: workspaceRef, recipients: [role], body: 'Run the local fixture' });
     const read = round => {
       const result = cli('occupancy.controlReadings', role, { round });

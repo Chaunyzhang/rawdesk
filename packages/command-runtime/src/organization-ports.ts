@@ -7,6 +7,7 @@ import type {
 } from '@rawdesk/contracts/organization';
 import type { OperationTypes } from '@rawdesk/contracts/organization/operations';
 import type { SessionToken } from '@rawdesk/contracts/work';
+import type { InstalledPresetRecord } from '@rawdesk/organization/world-preset';
 import type { AuthenticatedCaller, TransactionReader } from './ports.js';
 
 type VersionedMethod = 'organization.update' | 'organization.archive' | 'organization.reviseSettings';
@@ -54,17 +55,13 @@ export function skillVersionRef(skill: SkillRef) {
 }
 
 export interface OrganizationRows {
-  // Preserve these Stage-1 projections when the organization transaction changes the preferred root or roster.
   'organization.world': {
-    world: WorldAddress; presetId: string; presetVersion: number; businessId: string; roleIds: string[]; office?: WorkspaceRef;
+    world: WorldAddress;
+    office?: WorkspaceRef;
+    builtinRawRoleId: string;
+    installedPresets: InstalledPresetRecord[];
   };
-  'organization.business': { world: WorldAddress; workspace: WorkspaceRef; roots?: WorkspaceRoots };
+  'organization.business': { world: WorldAddress; workspace?: WorkspaceRef; roots?: WorkspaceRoots };
   'organization.revision': OrganizationRevision;
   'extensions.skillVersion': InstalledSkillVersion;
-}
-
-// In a pre-006 business the registered workspace is its only root. The organization
-// writer keeps workspace available to earlier readers after introducing more roots.
-export function businessWorkspaceRoots(business: OrganizationRows['organization.business']): WorkspaceRoots {
-  return business.roots ?? { preferredRoot: business.workspace, roots: [{ kind: 'folder', workspace: business.workspace }] };
 }

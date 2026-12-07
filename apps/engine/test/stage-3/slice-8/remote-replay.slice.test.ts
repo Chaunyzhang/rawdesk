@@ -142,19 +142,10 @@ it.each(['network', 'writer', 'interrupt', 'handshake-exit', 'tree-interrupt'])(
     writeFileSync(join(bin, 'driver-host.js'), 'import(' + JSON.stringify(pathToFileURL(join(checkout, 'apps/driver-host/target/src/main.js')).href) + ');');
     const windows = process.platform === 'win32';
     const executable = join(bin, windows ? 'vendor.exe' : 'vendor');
-    const script = readFileSync(join(source, 'vendor.cjs'), 'utf8');
-    const vendor = scenario === 'interrupt' ? script.replace("body.self.roleId === 'leader' && body.inputs[0].kind !== 'occurrence'", "body.inputs[0].body === 'one input'") : script.replace("else finish('completed');", `else {
-      const gate = join(process.cwd(), 'finish-replay');
-      const finishReplay = () => {
-        if (!existsSync(gate)) return;
-        require('node:fs').unwatchFile(gate, finishReplay);
-        send({ method: 'thread/tokenUsage/updated', params: { threadId: thread, turnId: turn.id,
-          tokenUsage: { total: { totalTokens: 12, inputTokens: 5, cachedInputTokens: 2, outputTokens: 7 } } } });
-        finish('completed');
-      };
-      require('node:fs').watchFile(gate, { interval: 15 }, finishReplay);
-      finishReplay();
-    }`);
+    const vendor = (scenario === 'interrupt'
+      ? "process.env.RAWDESK_INTERRUPT_ROLES = '*';\n"
+      : "process.env.RAWDESK_FINISH_GATE = '1';\n") +
+      'require(' + JSON.stringify(join(source, 'vendor.cjs')) + ');\n';
     writeFileSync(windows ? join(bin, 'vendor.cjs') : executable, '#!' + process.execPath + '\n' + vendor, { mode: 0o700 });
     writeFileSync(join(execRoot, 'workspace-roots.json'), JSON.stringify([{ ownerDeviceId: execution.deviceId, rootId: 'builds', localPath: cwd }]));
     writeFileSync(join(execRoot, 'execution.json'), JSON.stringify({ accounts: { official: { executable, configDir, driverId: 'codex',

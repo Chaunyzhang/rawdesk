@@ -1,11 +1,38 @@
 {
   "id": "default",
-  "version": 2,
-  "businessKey": "business",
-  "roles": ["ceo", "leader", "pm", "worker"],
+  "version": 3,
+  "nodeKinds": ["business", "department"],
+  "budgetNodeKinds": ["business"],
+  "credentialNodeKinds": ["business"],
+  "nodes": [
+    {
+      "key": "business",
+      "nodeKind": "business",
+      "displayName": "默认业务",
+      "responsibility": "承载业务的独立工作目录、预算与凭据范围。",
+      "executionScope": { "kind": "node", "nodeKey": "business" }
+    }
+  ],
+  "rawOverlay": true,
+  "roles": ["leader", "pm", "worker"],
   "relations": [
-    { "kind": "supervises", "from": "ceo", "to": "leader" },
-    { "kind": "supervises", "from": "leader", "to": "pm" },
-    { "kind": "supervises", "from": "pm", "to": "worker" }
+    {
+      "kind": "supervises",
+      "from": { "kind": "role", "key": "raw" },
+      "to": { "kind": "role", "key": "leader" },
+      "responsibility": "协调业务目标与进展汇报"
+    },
+    {
+      "kind": "supervises",
+      "from": { "kind": "role", "key": "leader" },
+      "to": { "kind": "role", "key": "pm" },
+      "responsibility": "分解业务需求并组织交付"
+    },
+    {
+      "kind": "supervises",
+      "from": { "kind": "role", "key": "pm" },
+      "to": { "kind": "role", "key": "worker" },
+      "responsibility": "执行具体任务并提交成果"
+    }
   ]
 }

@@ -7,6 +7,9 @@ use std::collections::HashMap;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateMemberParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_root: Option<WorkspaceRef>,
+
     pub display_name: String,
 
     pub execution_scope: ExecutionScope,
@@ -16,10 +19,36 @@ pub struct CreateMemberParams {
     pub kind: CreateMemberParamsKind,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub node_kind: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permission_tags: Option<Vec<String>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preset_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preset_role_key: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub responsibility: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub roots: Option<WorkspaceRoots>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub selection: Option<HarnessSelection>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceRef {
+    pub owner_device_id: String,
+
+    /// POSIX path under the registered root. Use . for the root itself.
+    pub relative_path: String,
+
+    pub root_id: String,
 }
 
 /// A workspace is selected separately. World work omits businessId, business work identifies
@@ -52,6 +81,30 @@ pub enum CreateMemberParamsKind {
     Node,
 
     Role,
+}
+
+/// The organization transaction keeps the legacy business.workspace equal to preferredRoot.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceRoots {
+    pub preferred_root: WorkspaceRef,
+
+    pub roots: Vec<WorkspaceRoot>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceRoot {
+    pub kind: WorkspaceRootKind,
+
+    pub workspace: WorkspaceRef,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceRootKind {
+    Folder,
+
+    Repository,
 }
 
 /// An omitted model preserves the previous selection, null selects the official default, and
@@ -100,21 +153,28 @@ pub struct InstalledSkillVersion {
     pub version: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WorkspaceRef {
-    pub owner_device_id: String,
-
-    /// POSIX path under the registered root. Use . for the root itself.
-    pub relative_path: String,
-
-    pub root_id: String,
-}
-
 /// The current objects of the world next to the Stage-1 role list and preferred workspace.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct OrganizationStructure {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub installed_presets: Option<Vec<InstalledPreset>>,
+
     pub objects: Vec<OrganizationObject>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relation_provenances: Option<Vec<RelationProvenance>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledPreset {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub manifest: Option<HashMap<String, Option<serde_json::Value>>>,
+
+    pub preset_id: String,
+
+    pub version: i64,
 }
 
 /// Each object has one revision sequence. A relationship or settings change increments
@@ -126,6 +186,9 @@ pub struct OrganizationObject {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub avatar: Option<RoleAvatarRef>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<ObjectProvenance>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub settings: Option<RoleSettings>,
@@ -161,6 +224,104 @@ pub enum MediaType {
 
     #[serde(rename = "image/webp")]
     ImageWebp,
+}
+
+/// Origin provenance recorded on the world, built-in RAW, preset, or custom member.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObjectProvenance {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub builtin_raw_role_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub installed_presets: Option<Vec<InstalledPresetSummary>>,
+
+    pub kind: OrganizationSubjectKind,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node_key: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node_kind: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<ObjectProvenanceOrigin>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner: Option<Owner>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preset_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preset_version: Option<i64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw_overlay: Option<RawOverlayProvenance>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role_key: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub world_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledPresetSummary {
+    pub preset_id: String,
+
+    pub version: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OrganizationSubjectKind {
+    Node,
+
+    Role,
+
+    World,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ObjectProvenanceOrigin {
+    Builtin,
+
+    Custom,
+
+    Preset,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Owner {
+    World,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RawOverlayProvenance {
+    pub origin: RawOverlayProvenanceOrigin,
+
+    pub preset_id: String,
+
+    pub preset_version: i64,
+
+    pub prompt: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RawOverlayProvenanceOrigin {
+    Preset,
 }
 
 /// Desired settings. The occupancy records their observed application independently.
@@ -219,16 +380,6 @@ pub struct OrganizationSubject {
     pub kind: OrganizationSubjectKind,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum OrganizationSubjectKind {
-    Node,
-
-    Role,
-
-    World,
-}
-
 /// Editable fields. A supplied roots or relations collection replaces the collection for
 /// this object.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -275,28 +426,30 @@ pub struct OrganizationRelation {
     pub to: OrganizationSubject,
 }
 
-/// The organization transaction keeps the legacy business.workspace equal to preferredRoot.
+/// Origin provenance recorded on a world relation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct WorkspaceRoots {
-    pub preferred_root: WorkspaceRef,
+pub struct RelationProvenance {
+    pub origin: RelationProvenanceOrigin,
 
-    pub roots: Vec<WorkspaceRoot>,
-}
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preset_id: Option<String>,
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WorkspaceRoot {
-    pub kind: WorkspaceRootKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preset_version: Option<i64>,
 
-    pub workspace: WorkspaceRef,
+    pub relation: OrganizationRelation,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relation_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum WorkspaceRootKind {
-    Folder,
+pub enum RelationProvenanceOrigin {
+    Custom,
 
-    Repository,
+    Preset,
 }
 
 /// Update fields, the role avatar, or both in one revision. Alternatively restore a

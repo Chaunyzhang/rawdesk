@@ -28,7 +28,7 @@ export async function proveRound({ client, command, wire, mcp, prompt, finish, t
   const plain = { ...office, relativePath: 'plain-dispatch' };
   mkdirSync(join(workspace, plain.relativePath));
   assert.ok(!rows('workspaces.worktree').some(w => w.worker.roleId === worker.roleId));
-  const conversationId = 'owner/leader';
+  const conversationId = `owner/${leader.roleId}`;
   const dispatch = await mcp(leader, 'assignments_dispatch', leader, { conversationId, workspace: plain, messageId: randomUUID(),
     body: 'Verify two lines, then request review.', offeredTo: worker });
   assert.ok(!dispatch.error, JSON.stringify(dispatch));
@@ -55,7 +55,7 @@ export async function proveRound({ client, command, wire, mcp, prompt, finish, t
   assert.equal(JSON.parse(progress.body).elapsed_time_seconds, 2);
   const up = await mcp(worker, 'conversation_read_rounds', leader, {});
   assert.ok(up.rounds.some(r => r.round.role.roleId === leader.roleId && r.items.length), JSON.stringify(up));
-  const ceoRounds = await query('conversation.readRounds', { ...world, roleId: 'ceo' });
+  const ceoRounds = await query('conversation.readRounds', { ...world, roleId: 'raw' });
   const ceoTerminal = ceoRounds.rounds[0].items.find(i => i.activity.kind === 'terminal');
   const ceoGraph = await mcp(worker, 'memory_graph', world, { recordId: ceoTerminal.recordId });
   assert.ok(ceoGraph.items.some(i => i.sourceId === ceoTerminal.sourceId && i.body === ceoTerminal.body));
