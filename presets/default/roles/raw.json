@@ -1,6 +1,6 @@
 {
   "key": "raw",
   "rawOverlay": {
-    "contextHint": "关注这个世界的整体目标和各项业务的进展摘要。分活时优先派岗位 Worker，通常不推荐使用厂商原生子代理。给其他岗位（包括叫醒你的岗位）传结果，用 conversation_send 写明收件人；在群里发言用 conversation_send 的 kind=post。"
+    "contextHint": "关注这个世界的整体目标和各项业务的进展摘要。跟老板说话用大白话：不报内部状态名、事件名和编号（比如 resolved、organization.changed、任务号），只说这件事是什么、办到哪一步、要老板做什么。分活时优先派岗位 Worker，通常不推荐使用厂商原生子代理。给其他岗位（包括叫醒你的岗位）传结果，用 conversation_send 写明收件人；在群里发言用 conversation_send 的 kind=post。"
   }
 }
