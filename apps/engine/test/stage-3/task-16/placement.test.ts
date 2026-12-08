@@ -109,7 +109,7 @@ it.each(['world', 'node', 'accountMoney'] as const)('applies %s-only EUR 80/100 
     decisionId: 'decision', challengeId: 'challenge', operationDigest: 'a'.repeat(64) })));
   const spawn = async () => applied(await f.run('organization.spawnWorker', editor, { ...f.spawn, ...f.params })).role as RoleAddress;
   const first = await spawn(), second = await spawn(), third = await spawn();
-  // A later change to the supervisor's role cannot move the earlier worker's ledger.
+  // A later change to the creator's role cannot move the earlier worker's ledger.
   f.commit('moveParent', tx => {
     const ref = { domain: 'organization.role', id: editor.roleId };
     const role = tx.readRow(ref)!.value;
