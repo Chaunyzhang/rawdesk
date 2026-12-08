@@ -1,22 +1,25 @@
 import { posix } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
-import { readExecutionScope, type RecipientReceipt } from '@rawdesk/contracts/base';
+import { readExecutionScope, type RecipientReceipt, type RoleAddress } from '@rawdesk/contracts/base';
+import type { MessageDelivery } from '@rawdesk/contracts/intervention';
+import { roundDeliveryRef } from '@rawdesk/conversations/delivery';
 import type * as D from '@rawdesk/contracts/driver';
 import { getValidator } from '@rawdesk/contracts/driver/validate';
 import type { OriginalSource, RoundAttempt } from '@rawdesk/contracts/round';
 import { rejectRound, settleRound } from '@rawdesk/command-runtime/admit-round';
-import type { WriteTransaction } from '@rawdesk/command-runtime/ports';
+import type { TransactionReader, WriteTransaction } from '@rawdesk/command-runtime/ports';
 import { checkInboundHeader, type AuthenticatedRoundLink, type BudgetPort, type DriverReport } from '@rawdesk/command-runtime/round-ports';
 import { agentName, failureBody, organizationName, openReminder } from '@rawdesk/owner-inbox/system-messages';
 import type { SourceKey } from '@rawdesk/memory/originals';
 import { messageSource } from './message-source.js';
 import { record } from '@rawdesk/owner-inbox/item';
 import { observeProviderRequest, observeProviderSession, publicForm, closeProviderRequests } from './provider-requests.js';
-import { advanceMailPosition, attemptRef, deliveryRef, inputRef, intentRef, put, refreshWake, requeueUnsentMail, type MailIntent } from './wake.js';
+import { advanceMailPosition, attemptRef, batchRef, deliveryRef, inputRef, intentRef, openInputRef, put, refreshWake, requeueUnsentMail,
+  type FrozenLetterState, type MailIntent, type RoundBatch } from './wake.js';
 
 type Report = Exclude<DriverReport, D.DriverCheckpoint> | D.RoundOpenedV2 | D.FormPending | D.SubagentReport | D.UsageReport;
-export const batchRef = (promptId: string) => ({ domain: 'execution.mailBatch', id: promptId });
+export { batchRef };
 export type MailBatch = { target: D.VendorRoundRef; promptId: string; messageIds: [string, ...string[]] };
 
 export function sameVendorRound(a: D.VendorRoundRef, b: D.VendorRoundRef) {
@@ -70,38 +73,98 @@ export function confirmWorkspaceIdentity(tx: WriteTransaction, selected: D.Works
   if (!prior) put(tx, ref, observed);
 }
 
+function readBatchLetterState(tx: TransactionReader, role: RoleAddress, attemptId: string,
+  batch: RoundBatch | undefined, messageId: string): FrozenLetterState | undefined {
+  const frozen = batch?.letters?.[messageId];
+  if (frozen?.state === 'consumed') return frozen;
+  const live = tx.readRow(roundDeliveryRef(messageId, role))?.value as MessageDelivery | undefined;
+  if (live && isDeepStrictEqual(live.round?.role, role) && (!live.round || live.round.attemptId === attemptId)) {
+    return {
+      state: live.state === 'queued' ? 'dispatching' : live.state,
+      ...(live.evidenceRef ? { evidenceRef: live.evidenceRef } : frozen?.evidenceRef && { evidenceRef: frozen.evidenceRef }),
+    };
+  }
+  if (frozen) return frozen;
+  const receipt = tx.readRow(deliveryRef(messageId, role.roleId))?.value as { status?: string } | undefined;
+  if (receipt?.status === 'consumed') return { state: 'consumed' };
+  if (receipt?.status === 'received') return { state: 'vendorAccepted' };
+}
+
 function recordInput(db: DatabaseSync, tx: WriteTransaction, intent: MailIntent, attempt: RoundAttempt,
   report: D.VendorAccepted | D.InputConsumed) {
   const consumed = report.kind === 'driver.consumed';
   const { role, attemptId } = intent.round;
-  const batch = tx.readRow(batchRef(report.vendorRequestId))?.value as MailBatch | undefined;
-  if (batch && !sameVendorRound(batch.target, report.target))
+  const batch = tx.readRow(batchRef(report.vendorRequestId))?.value as RoundBatch | undefined;
+  if (batch && (!batch.target || !sameVendorRound(batch.target, report.target) || (batch.attemptId && batch.attemptId !== attemptId)))
     throw new InvalidDriverReport('Input batch belongs to another vendor round');
-  const sent = batch?.messageIds ?? intent.messageIds;
-  if (!batch) {
-    // The host chooses the first prompt ID. Subsequent observations of this open
-    // must identify that same prompt, even when it reports letters separately.
-    const ref = { domain: 'execution.openInput', id: attemptId };
-    const known = tx.readRow(ref);
-    if (known && known.value.vendorRequestId !== report.vendorRequestId) throw new InvalidDriverReport('Original input request changed');
-    if (!known) put(tx, ref, { vendorRequestId: report.vendorRequestId });
+  if (batch?.sendEvidence?.state === 'notSent')
+    throw new InvalidDriverReport('Input batch was marked notSent');
+  const openRef = openInputRef(attemptId);
+  const open = !batch ? tx.readRow(openRef)?.value as RoundBatch | undefined : undefined;
+  if (open && open.vendorRequestId !== report.vendorRequestId)
+    throw new InvalidDriverReport('Original input request changed');
+  const sent = batch?.messageIds ?? open?.messageIds ?? intent.messageIds;
+  const currentBatch = batch ?? open;
+  const letters: Record<string, FrozenLetterState> = { ...currentBatch?.letters };
+  for (const id of sent) {
+    if (!letters[id]) {
+      const state = readBatchLetterState(tx, role, attemptId, currentBatch, id);
+      if (state) letters[id] = state;
+    }
   }
+  const ended = Boolean(attempt.terminalSourceId) || attempt.state === 'terminated' || attempt.state === 'needsReconciliation';
+  const nextBatchState: FrozenLetterState['state'] = consumed ? 'consumed' : ended ? 'needsReconciliation' : 'vendorAccepted';
+
   for (const id of new Set(report.messageIds)) {
     const ref = deliveryRef(id, role.roleId);
     const binding = tx.readRow(inputRef(ref))?.value;
-    if (!sent.includes(id) || binding?.attemptId !== attemptId || binding.promptId !== batch?.promptId)
+    const frozenState = letters[id]?.state;
+    const alreadyDeletedConsumed = !binding && frozenState === 'consumed';
+    if (!sent.includes(id) || (!alreadyDeletedConsumed && (binding?.attemptId !== attemptId || binding.promptId !== batch?.promptId)))
       throw new InvalidDriverReport('Input confirmation belongs to another attempt');
-    const delivery = tx.readRow(ref)!.value as RecipientReceipt;
-    if (delivery.status !== 'consumed' && (consumed || delivery.status === 'pending')) {
-      put(tx, ref, { ...delivery, status: consumed ? 'consumed' : 'received', commitSequence: tx.commitSequence });
+    if (!alreadyDeletedConsumed) {
+      const delivery = tx.readRow(ref)?.value as RecipientReceipt | undefined;
+      if (!delivery) {
+        if (frozenState !== 'consumed') throw new InvalidDriverReport('Missing delivery receipt for input confirmation');
+      } else if (delivery.status !== 'consumed' && (consumed || delivery.status === 'pending')) {
+        put(tx, ref, { ...delivery, status: consumed ? 'consumed' : 'received', commitSequence: tx.commitSequence });
+      }
     }
+    if (frozenState !== 'consumed') {
+      letters[id] = {
+        state: nextBatchState,
+        evidenceRef: consumed ? report.evidenceRef : letters[id]?.evidenceRef ?? report.evidenceRef,
+      };
+    }
+  }
+
+  if (batch) {
+    put(tx, batchRef(report.vendorRequestId), { ...batch, attemptId, round: intent.round, vendorRequestId: report.vendorRequestId, letters });
+  } else {
+    let causeReplyTo = open?.causeReplyTo;
+    if (!causeReplyTo && !intent.occurrence) {
+      try { causeReplyTo = messageSource(db, tx.world, intent.causeId); } catch { /* ignore if deleted without memory map */ }
+    }
+    put(tx, openRef, {
+      vendorRequestId: report.vendorRequestId,
+      attemptId,
+      round: intent.round,
+      target: report.target,
+      messageIds: [...sent],
+      letters,
+      ...(causeReplyTo && { causeReplyTo }),
+    });
   }
   if (consumed) advanceMailPosition(db, tx, role);
   if (batch) return attempt.inputState;
-  const states = intent.messageIds.map(id => tx.readRow(deliveryRef(id, role.roleId))!.value.status);
-  const inputState = states.every(state => state === 'consumed') ? 'consumed' :
-    states.every(state => state !== 'pending') ? 'vendorAccepted' : attempt.inputState;
-  return inputState;
+  const states = intent.messageIds.map(id => {
+    if (letters[id]) return letters[id].state;
+    const status = tx.readRow(deliveryRef(id, role.roleId))?.value.status as string | undefined;
+    return status === 'consumed' ? 'consumed' : status === 'received' ? 'vendorAccepted' : 'dispatching';
+  });
+  if (states.length && states.every(state => state === 'consumed')) return 'consumed';
+  if (states.some(state => state === 'consumed' || state === 'vendorAccepted' || state === 'needsReconciliation')) return 'vendorAccepted';
+  return attempt.inputState;
 }
 
 function original(tx: WriteTransaction, intent: MailIntent, attempt: RoundAttempt, report: Report,
@@ -255,8 +318,16 @@ export function ingestReport(db: DatabaseSync, tx: WriteTransaction, budget: Bud
         tx.apply({ rows: closeProviderRequests(db, tx, intent.round.attemptId, occurredAtMs) });
         if (report.error) notifyFailure(tx, intent, permit, report.error, report.sourceRef);
         if (report.finalText !== undefined) {
-          original(tx, intent, attempt, report, report.sourceRef, 'reply', report.finalText, occurredAtMs, undefined,
-            intent.occurrence ? undefined : messageSource(db, tx.world, intent.causeId));
+          const open = tx.readRow(openInputRef(id))?.value as RoundBatch | undefined;
+          let replyTo: SourceKey | undefined;
+          if (!intent.occurrence) {
+            try { replyTo = messageSource(db, tx.world, intent.causeId); }
+            catch (error) {
+              if (!open?.causeReplyTo) throw error;
+              replyTo = open.causeReplyTo;
+            }
+          }
+          original(tx, intent, attempt, report, report.sourceRef, 'reply', report.finalText, occurredAtMs, undefined, replyTo);
         }
         if (tx.readRow({ domain: 'occupancy.current', id: intent.round.role.roleId })?.value.attemptId === id)
           refreshWake(db, tx, intent.round.role);

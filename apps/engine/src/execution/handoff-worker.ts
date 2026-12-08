@@ -27,7 +27,7 @@ import { mailNotSent } from './intervene.js';
 import { releaseExitedResources } from './subagent-reports.js';
 import { abandonedRequest, closeProviderRequests } from './provider-requests.js';
 import { settingsFor } from './role-input.js';
-import { attemptRef, deliveryRef, inputRef, intentRef, nextMailSelection, put, refreshWake, requeueUnsentMail, type MailIntent } from './wake.js';
+import { attemptRef, deliveryRef, inputRef, intentRef, nextMailSelection, openInputRef, put, refreshWake, requeueUnsentMail, type FrozenLetterState, type MailIntent, type RoundBatch } from './wake.js';
 
 type CarryRequest = Parameters<typeof prepareHandoffMaterial>[2];
 type Profile = {
@@ -141,45 +141,87 @@ export function placementCommands(db: DatabaseSync, services: PlacementServices)
 function retireInputs(db: DatabaseSync, tx: WriteTransaction, attempt: RoundAttempt, intent: MailIntent) {
   const { round } = attempt.binding;
   const released = attempt.state === 'released';
+  const open = tx.readRow(openInputRef(round.attemptId))?.value as RoundBatch | undefined;
   if (released) {
     const messageIds = intent.messageIds.filter(id => {
       const delivery = deliveryRef(id, round.role.roleId);
       const binding = tx.readRow(inputRef(delivery))?.value;
-      return binding?.attemptId === round.attemptId && !binding.promptId && tx.readRow(delivery)?.value.status !== 'consumed';
+      const status = tx.readRow(delivery)?.value.status;
+      const frozen = open?.letters?.[id]?.state;
+      return binding?.attemptId === round.attemptId && !binding.promptId &&
+        status !== 'consumed' && status !== 'received' && frozen !== 'consumed' && frozen !== 'vendorAccepted';
     });
     requeueUnsentMail(tx, { ...intent, messageIds });
   }
+  const openLetters: Record<string, FrozenLetterState> = { ...open?.letters };
+  let openChanged = false;
   for (const id of intent.messageIds) {
     const delivery = deliveryRef(id, round.role.roleId);
     const binding = tx.readRow(inputRef(delivery))?.value;
+    const status = tx.readRow(delivery)?.value.status;
+    const frozen = openLetters[id];
     if (!binding || binding.attemptId !== (released ? null : round.attemptId) || binding.promptId ||
-        tx.readRow(delivery)?.value.status === 'consumed') continue;
+        status === 'consumed' || frozen?.state === 'consumed') continue;
+    if (released && (status === 'received' || frozen?.state === 'vendorAccepted')) continue;
     const prior = tx.readRow(roundDeliveryRef(id, round.role))?.value as MessageDelivery | undefined;
     if (released && prior?.round) {
       const returned = returnUnsentDelivery(tx, id, round);
       if (returned) tx.apply(returned);
     } else {
-      const mail = tx.readRow({ domain: 'conversations.message', id })!.value as Message;
-      tx.apply(recordDelivery(tx, { ...prior ?? queuedDelivery(mail, round.role),
+      const mail = tx.readRow({ domain: 'conversations.message', id })?.value as Message | undefined;
+      if (!mail && !prior) continue;
+      tx.apply(recordDelivery(tx, { ...prior ?? queuedDelivery(mail!, round.role),
         ...(released ? { state: 'nextRound' as const } : { state: 'needsReconciliation' as const, round }) }));
+      if (!released && open) {
+        openLetters[id] = { state: 'needsReconciliation', ...(frozen?.evidenceRef && { evidenceRef: frozen.evidenceRef }) };
+        openChanged = true;
+      }
     }
   }
+  if (!released && open && openChanged) put(tx, openInputRef(round.attemptId), { ...open, letters: openLetters });
   const letters = db.prepare(`SELECT id, value_json ->> '$.promptId' AS prompt FROM current_rows
     WHERE domain='execution.mailInput' AND value_json ->> '$.attemptId'=? AND value_json ->> '$.promptId' IS NOT NULL`).all(round.attemptId);
-  const notSent = new Set<string>();
-  for (const row of letters) {
-    const prompt = String(row.prompt);
-    const evidence = tx.readRow(batchRef(prompt))!.value.sendEvidence as SendEvidence | undefined;
+  const seenPrompts = new Set<string>();
+  const promptRows = [
+    ...letters.map(row => ({ rowId: String(row.id), prompt: String(row.prompt) })),
+    ...db.prepare(`SELECT id FROM current_rows WHERE domain='execution.mailBatch'
+      AND (value_json ->> '$.attemptId'=? OR value_json ->> '$.target.round.attemptId'=?)`).all(round.attemptId, round.attemptId)
+      .flatMap(row => {
+        const prompt = String(row.id);
+        const stored = tx.readRow(batchRef(prompt))?.value as RoundBatch | undefined;
+        return (stored?.messageIds ?? []).map(id => ({ rowId: JSON.stringify([id, round.role.roleId]), prompt }));
+      }),
+  ];
+  for (const { rowId, prompt } of promptRows) {
+    const batch = tx.readRow(batchRef(prompt))?.value as RoundBatch | undefined;
+    const evidence = batch?.sendEvidence;
     if (evidence?.state === 'notSent') {
-      if (!notSent.has(prompt)) mailNotSent(tx, prompt, evidence.sourceRef);
-      notSent.add(prompt);
+      if (!seenPrompts.has(prompt)) mailNotSent(tx, prompt, evidence.sourceRef);
+      seenPrompts.add(prompt);
       continue;
     }
-    const mail = tx.readRow({ domain: 'conversations.roundDelivery', id: String(row.id) })!.value as MessageDelivery;
-    if (mail.state !== 'dispatching' && mail.state !== 'vendorAccepted' && mail.state !== 'needsReconciliation') continue;
-    // A single batch may have a vendor acknowledgement for only some letters.
-    const evidenceRef = mail.evidenceRef ?? evidence?.sourceRef;
-    tx.apply(recordDelivery(tx, { ...mail, state: 'needsReconciliation', ...(evidenceRef && { evidenceRef }) }));
+    const mail = tx.readRow({ domain: 'conversations.roundDelivery', id: rowId })?.value as MessageDelivery | undefined;
+    if (mail && (mail.state === 'dispatching' || mail.state === 'vendorAccepted' || mail.state === 'needsReconciliation')) {
+      // A single batch may have a vendor acknowledgement for only some letters.
+      const evidenceRef = mail.evidenceRef ?? evidence?.sourceRef;
+      tx.apply(recordDelivery(tx, { ...mail, state: 'needsReconciliation', ...(evidenceRef && { evidenceRef }) }));
+    }
+    if (!seenPrompts.has(prompt) && batch) {
+      seenPrompts.add(prompt);
+      const updatedLetters: Record<string, FrozenLetterState> = { ...batch.letters };
+      let changed = false;
+      for (const msgId of batch.messageIds) {
+        const prev = updatedLetters[msgId];
+        if (prev?.state === 'consumed' || prev?.state === 'nextRound') continue;
+        const ref = prev?.evidenceRef ?? evidence?.sourceRef;
+        const nextState: FrozenLetterState = { state: 'needsReconciliation', ...(ref && { evidenceRef: ref }) };
+        if (!isDeepStrictEqual(prev, nextState)) {
+          updatedLetters[msgId] = nextState;
+          changed = true;
+        }
+      }
+      if (changed) put(tx, batchRef(prompt), { ...batch, letters: updatedLetters });
+    }
   }
 }
 

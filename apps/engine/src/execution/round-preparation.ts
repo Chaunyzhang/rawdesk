@@ -28,7 +28,7 @@ export interface IdleRound {
 
 // Both phases run in the caller's writer transaction. Only an admitted intent freezes the profile and claims a handoff input.
 export function prepareLocalInput({ options, db, idle }: Pick<LocalRoundDeps, 'options' | 'db' | 'idle'>,
-  tx: WriteTransaction, role: RoleAddress, { selected, prior, currentId, wait, trigger }: LocalMail,
+  tx: WriteTransaction, role: RoleAddress, { selected, mailWake, prior, currentId, wait, trigger }: LocalMail,
   unsent?: MailIntent) {
   const { scope, workspace } = selected;
   const original = unsent && readOriginalAccountSnapshot(tx, unsent.round);
@@ -103,7 +103,8 @@ export function prepareLocalInput({ options, db, idle }: Pick<LocalRoundDeps, 'o
     if (!isDeepStrictEqual(peer?.tree, reuse.tree)) return;
   }
   const request: WakeRequest = {
-    round, ...(resume && { resume }), ...(trigger && { occurrence: trigger }), tree: unsent?.tree ?? reuse?.tree ?? { treeId: randomUUID(), launchId: randomUUID(), treeGeneration: 1 },
+    round, ...(resume && { resume }), ...(trigger && { occurrence: trigger }), ...(mailWake && { mailSelection: mailWake }),
+    tree: unsent?.tree ?? reuse?.tree ?? { treeId: randomUUID(), launchId: randomUUID(), treeGeneration: 1 },
     workspace, roleInput: input, ...(appointed && { launchProfile: config }), credentialRefs: Object.keys(credentials), estimate: {
       intentId: unsent?.intentId ?? randomUUID(), currency: config.currency,
       estimatedMicros: config.estimatedMicros, ...(config.estimatedCredits && { estimatedCredits: config.estimatedCredits }), windows: config.windows, basis: {

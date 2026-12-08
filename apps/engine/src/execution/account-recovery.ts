@@ -493,7 +493,7 @@ function recheckSelection(db: DatabaseSync, tx: TransactionReader, request: Wake
   const { attempt } = occupancyOf(tx, round.role);
   if (attempt?.state === 'needsReconciliation' || (attempt && attempt.binding.round.sessionId === round.sessionId &&
       !attempt.terminalSourceId && attempt.state !== 'released' && attempt.state !== 'terminated')) return;
-  return { wake, source, sourceVersion: tx.readRow(source)!.version, target, conversationId: occurrence?.conversationId };
+  return { wake, mail: mail || undefined, source, sourceVersion: tx.readRow(source)!.version, target, conversationId: occurrence?.conversationId };
 }
 
 // A window reset, reconnect and the owner's Continue action use the same two
@@ -565,7 +565,8 @@ export async function recheckAccountWake(db: DatabaseSync, request: WakeRequest 
     if ('observeCredits' in ports.budget) applyAccountBalance(tx, account.accountRef, observed, ports.budget as ReturnType<typeof createBudgetPort>);
     if (!('estimate' in request)) return;
     const resume = cold ? { vendorSessionId: session.vendorSessionId, generation: session.vendorConnectionGeneration + 1 } : request.resume;
-    const intent = prepareMailWake(db, tx, ports.budget, { ...request, ...(cold && equal(tree, originalTree) && { tree: { treeId: randomUUID(), launchId: randomUUID(), treeGeneration: 1 } }), ...(resume && { resume }) });
+    const intent = prepareMailWake(db, tx, ports.budget, { ...request, ...(selection.mail && { mailSelection: selection.mail }),
+      ...(cold && equal(tree, originalTree) && { tree: { treeId: randomUUID(), launchId: randomUUID(), treeGeneration: 1 } }), ...(resume && { resume }) });
     if (intent) {
       const pending = accountRecheckRef(round.role, round.sessionId, wake.scope, account.accountRef);
       if (tx.readRow(pending)?.value.pending) put(tx, pending, { pending: false, attemptId: round.attemptId });

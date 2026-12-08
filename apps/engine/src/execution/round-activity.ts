@@ -392,13 +392,43 @@ export function readRoundActivity(db: DatabaseSync, request: WorkRequest<'conver
   if (!rounds.size) return { position, rounds: [] };
   const rows = db.prepare(`SELECT s.id,s.value_json,s.commit_sequence,s.domain FROM json_each(?) a CROSS JOIN current_rows s
     WHERE s.domain IN ${sourceDomains} AND s.value_json ->> '$.round.attemptId'=a.value
-    AND (s.domain='execution.toolProgress' OR s.value_json ->> '$.kind'<>'correction' OR EXISTS (SELECT 1 FROM current_rows i WHERE i.domain='execution.mailInput'
-      AND i.id=json_array(s.value_json ->> '$.sourceId',s.value_json ->> '$.round.role.roleId')
-      AND i.value_json ->> '$.attemptId'=s.value_json ->> '$.round.attemptId'))
+    AND (
+      s.domain='execution.toolProgress'
+      OR s.value_json ->> '$.kind'<>'correction'
+      OR EXISTS (SELECT 1 FROM current_rows i WHERE i.domain='execution.mailInput'
+        AND i.id=json_array(s.value_json ->> '$.sourceId',s.value_json ->> '$.round.role.roleId')
+        AND i.value_json ->> '$.attemptId'=s.value_json ->> '$.round.attemptId')
+      OR EXISTS (SELECT 1 FROM current_rows o
+        JOIN json_each(coalesce(o.value_json -> '$.messageIds', json('[]'))) m
+        WHERE o.domain='execution.openInput' AND o.id=s.value_json ->> '$.round.attemptId'
+          AND m.value=s.value_json ->> '$.sourceId')
+      OR EXISTS (SELECT 1 FROM current_rows mb
+        JOIN json_each(mb.value_json, '$.messageIds') m
+        WHERE mb.domain='execution.mailBatch'
+          AND (mb.value_json ->> '$.attemptId'=s.value_json ->> '$.round.attemptId'
+            OR mb.value_json ->> '$.target.round.attemptId'=s.value_json ->> '$.round.attemptId')
+          AND coalesce(mb.value_json ->> '$.sendEvidence.state','') <> 'notSent'
+          AND m.value=s.value_json ->> '$.sourceId')
+      OR EXISTS (SELECT 1 FROM current_rows fe
+        WHERE fe.domain='execution.finalEvidence'
+          AND fe.value_json ->> '$.round.attemptId'=s.value_json ->> '$.round.attemptId'
+          AND fe.value_json ->> '$.activity.kind'='intervention'
+          AND json_extract(fe.value_json ->> '$.body', '$.messageId')=s.value_json ->> '$.sourceId')
+    )
     ${params.sourceId ? "AND (s.value_json ->> '$.sourceId'=? OR (s.domain='execution.toolProgress' AND s.id=?))" : ''}
     ORDER BY s.commit_sequence,s.domain='memory.original',s.id`).iterate(JSON.stringify([...rounds.keys()]), ...(params.sourceId ? [params.sourceId, params.sourceId] : []));
   const originalCommit = db.prepare(`SELECT commit_sequence,value_json ->> '$.origin.messageId' AS dispatch_mail,
     value_json ->> '$.mail.messageId' AS delivery_mail,value_json ->> '$.actionId' AS action_id FROM current_rows WHERE domain=? AND id=?`);
+  const mappedMessage = db.prepare(`SELECT message_id, conversation_id, sender_json, recipients_json,
+    author_kind, author_subject_id, world_id, commit_sequence FROM memory_message_map WHERE message_id=?`);
+  const pendingMessage = db.prepare(`SELECT created_commit_sequence AS commit_sequence FROM memory_pending_sources
+    WHERE message_id=? AND category IN ('message','assignment','delivery','correction') LIMIT 1`);
+  function messageCommitSequence(messageId: unknown) {
+    if (typeof messageId !== 'string') return;
+    return originalCommit.get('conversations.message', messageId)?.commit_sequence
+      ?? mappedMessage.get(messageId)?.commit_sequence
+      ?? pendingMessage.get(messageId)?.commit_sequence;
+  }
   function sourceSequence(source: Source) {
     if (source.kind === 'approval') {
       const card = originalCommit.get('approvals.approval', source.sourceId);
@@ -406,18 +436,17 @@ export function readRoundActivity(db: DatabaseSync, request: WorkRequest<'conver
     }
     if (source.kind === 'assignment') {
       const job = originalCommit.get('assignments.assignment', source.sourceId);
-      return job?.dispatch_mail && originalCommit.get('conversations.message', job.dispatch_mail)?.commit_sequence;
+      return messageCommitSequence(job?.dispatch_mail);
     }
-    const domain = source.kind === 'delivery' ? 'assignments.delivery' : source.kind === 'rejection' ? 'approvals.decision' : 'conversations.message';
-    return originalCommit.get(domain, source.sourceId)?.commit_sequence;
+    if (source.kind === 'delivery') return originalCommit.get('assignments.delivery', source.sourceId)?.commit_sequence;
+    if (source.kind === 'rejection') return originalCommit.get('approvals.decision', source.sourceId)?.commit_sequence;
+    return messageCommitSequence(source.sourceId);
   }
   const sentLetter = db.prepare(`SELECT m.value_json FROM current_rows m
     WHERE m.domain='conversations.message' AND m.id=? AND m.value_json ->> '$.sender.kind'='role'
     AND (m.value_json ->> '$.sender.deviceId',m.value_json ->> '$.sender.instanceId',
       m.value_json ->> '$.sender.worldId',m.value_json ->> '$.sender.subjectId')=(?,?,?,?)
     AND NOT EXISTS (SELECT 1 FROM current_rows old WHERE old.domain='execution.mailSource' AND old.id=m.id)`);
-  const mappedMail = db.prepare(`SELECT message_id, conversation_id, sender_json, recipients_json FROM memory_message_map
-    WHERE message_id=? AND author_kind='role' AND author_subject_id=? AND world_id=?`);
   function outgoingLetter(source: Source): Pick<Message, 'messageId' | 'conversationId' | 'recipients'> | undefined {
     if (source.author?.kind !== 'role' || source.author.subjectId !== role) return;
     let id;
@@ -429,10 +458,12 @@ export function readRoundActivity(db: DatabaseSync, request: WorkRequest<'conver
     }
     const row = id && sentLetter.get(id, target.deviceId, target.instanceId, target.worldId, role);
     if (row) return JSON.parse(String(row.value_json)) as Message;
-    const mapped = id && mappedMail.get(id, role, target.worldId) as {
+    if (typeof id !== 'string' || originalCommit.get('execution.mailSource', id)) return;
+    const mapped = mappedMessage.get(id) as {
       message_id: string; conversation_id: string; sender_json?: string; recipients_json?: string;
+      author_kind?: string; author_subject_id?: string; world_id?: string;
     } | undefined;
-    if (mapped) {
+    if (mapped && mapped.author_kind === 'role' && mapped.author_subject_id === role && mapped.world_id === target.worldId) {
       if (typeof mapped.sender_json === 'string') {
         const sender = JSON.parse(mapped.sender_json) as Message['sender'];
         if (sender.deviceId !== target.deviceId || sender.instanceId !== target.instanceId || sender.worldId !== target.worldId) {
@@ -473,7 +504,8 @@ export function readRoundActivity(db: DatabaseSync, request: WorkRequest<'conver
         activity.speechSource = 'reply';
       else if (source.kind === 'action' || source.kind === 'message') activity.speechSource = source.kind;
     }
-    const conversationId = letter?.conversationId ?? (activity.speechSource === 'reply' ? 'owner/' + role : undefined);
+    const conversationId = letter?.conversationId ?? (activity.speechSource === 'reply' ? 'owner/' + role :
+      activity.kind === 'intervention' || activity.kind === 'interrupt' || activity.kind === 'approval' ? source.conversationId : undefined);
     group.items.set(recordId, { ...(letter && { messageId: letter.messageId, recipients: letter.recipients }),
       ...(conversationId && { conversationId }), round: source.round, holder: source.holder, sourceId: source.sourceId, recordId,
       commitSequence: Number(source.sourceSequence ?? (r.domain === 'memory.original' ? sourceSequence(source) : undefined) ?? r.commit_sequence), activity, body: source.body });
