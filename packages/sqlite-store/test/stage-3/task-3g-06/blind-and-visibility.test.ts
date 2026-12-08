@@ -89,7 +89,7 @@ it('isolates pending blind replies, blocks collector reveal with WRITE_CONFLICT 
     const snap = snapshotReader(db);
     expect(snap({ domains: ['conversations.message', 'conversations.delivery', 'memory.original'], eventsAfter: 0 }).rows
       .map(r => r.ref.id)).not.toContain('br-1');
-    expect(readGroupMailbox(db, viewerOf(outsiderRole), { role: outsiderRole, afterSequence: 0 }).blindReplies).toBeUndefined();
+    expect(readGroupMailbox(db, viewerOf(outsiderRole), { role: outsiderRole }).entries).toEqual([]);
     expect(readBlindReply(db, viewerOf(collectorRole), 'panel', 'br-1')?.body).toBe('PRIVATE_BLIND_BODY');
     expect(readBlindReply(db, viewerOf(outsiderRole), 'panel', 'br-1')).toBeUndefined();
     const blindRecordKey = JSON.stringify(['panel', 'br-1']);

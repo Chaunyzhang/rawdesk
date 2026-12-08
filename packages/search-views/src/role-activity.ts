@@ -8,7 +8,7 @@ import type { DeliveryLookup, InterruptStatusLookup } from '@rawdesk/contracts/i
 import type { HandoffStatus, RoundRef } from '@rawdesk/contracts/round';
 import type { MailboxRef } from '@rawdesk/contracts/work';
 import {
-  openRoleActivityRead, type ActivityDeliveryReader, type ActivityScope, type RoleChangeRecord,
+  openRoleActivityRead, type ActivityScope, type RoleChangeRecord,
 } from '@rawdesk/sqlite-store/role-activity-read';
 import { workRecordId } from './original-links.js';
 import { toolRows } from './tool-rows.js';
@@ -396,12 +396,11 @@ export function readRoundToolRows(db: DatabaseSync, viewer: Viewer, round: Round
   } finally { db.exec('ROLLBACK'); }
 }
 
-export function readRoleChat(db: DatabaseSync, viewer: Viewer, address: RoleChatAddress, readDelivery: ActivityDeliveryReader,
-  lookup: DeliveryLookup = { conversationId: address.conversationId }) {
+export function readRoleChat(db: DatabaseSync, viewer: Viewer, address: RoleChatAddress, cursor?: string) {
   db.exec('BEGIN');
   try {
     const reader = openRoleActivityRead(db, { world: holdingWorld(address.role), roleId: address.role.roleId }, viewer);
-    return reader.mailbox(address.role, address.conversationId, lookup, readDelivery);
+    return reader.mailbox(address.role, address.conversationId, cursor);
   } finally { db.exec('ROLLBACK'); }
 }
 

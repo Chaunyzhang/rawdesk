@@ -20,7 +20,7 @@ import type { ApprovalCard } from '@rawdesk/contracts/approval';
 import { operations as approvalOps } from '@rawdesk/contracts/approval/operations';
 import { getValidator as approvalValidator } from '@rawdesk/contracts/approval/validate';
 import {
-  type CommandEnvelope, type WorldAddress, type ConversationSnapshot, type ConversationUpdate,
+  type CommandEnvelope, type ExclusivePosition, type WorldAddress, type ConversationUpdate,
   type WireCommandEnvelope,
 } from '@rawdesk/contracts/base';
 import { getValidator as harnessValidator } from '@rawdesk/contracts/harness/validate';
@@ -41,6 +41,7 @@ import { operations as allRoundOps } from '@rawdesk/contracts/round/operations';
 import { getValidator as roundValidator } from '@rawdesk/contracts/round/validate';
 import type { SessionToken } from '@rawdesk/contracts/work';
 import { isWorkspaceTool, localFailure } from '@rawdesk/device-transport/local';
+import { validateChatExclusivePosition } from '@rawdesk/sqlite-store/group-read';
 import type { WorldRead, WorldSnapshot } from '@rawdesk/sqlite-store/read-worker';
 import type { observedCapabilities } from '../execution/capabilities.js';
 import { observeTool, observationError } from '../execution/approval-commands.js';
@@ -224,41 +225,72 @@ export function worldReaders(options: Start, control: ReturnType<typeof controls
   };
   const view: Reader = async function* (wire, ctx) { yield await projection(wire, ctx); };
   const subscribe: Reader = async function* (wire, context) {
-    const { target, params } = wire as CommandEnvelope<'conversation.subscribe'>;
-    const world = context.world(target.worldId);
-    const channel = new BroadcastChannel(options.launch + '/' + target.worldId);
+    const world = context.world(wire.target.worldId!);
+    const channel = new BroadcastChannel(options.launch + '/' + wire.target.worldId);
     let committed = new AbortController();
-    const rounds = wire.method === 'conversation.subscribe' && wire.params.includeRoundActivity === true;
-    let lastDraft: string | undefined;
     channel.onmessage = ({ data }) => {
-      if (data?.kind === 'speechDraft' && (!rounds || data.roleId !== wire.target.roleId)) return;
-      if (data?.kind === 'roundChanged' && (!rounds || data.roleId !== wire.target.roleId)) return;
+      if (data?.kind === 'speechDraft' || data?.kind === 'roundChanged') return;
       committed.abort(); committed = new AbortController();
     };
-    let after = params.afterSequence;
+    let after = Number(wire.params.afterSequence ?? 0);
     try {
       while (!context.signal.aborted) {
         const wake = AbortSignal.any([context.signal, world.changed, committed.signal]);
-        const page = await projection(wire, context, after) as (ConversationSnapshot & Partial<ConversationUpdate>) | InboxSnapshot | SystemMessagePage;
+        const page = await projection(wire, context, after) as InboxSnapshot | SystemMessagePage;
         after = Math.max(after, page.position.watermark);
         if ('items' in page) {
           if (page.items.length) yield { items: page.items, commitSequence: after };
-        } else if (!('deliveries' in page)) {
-          if (page.messages.length) yield { messages: page.messages, commitSequence: after };
+        } else if (page.messages.length) {
+          yield { messages: page.messages, commitSequence: after };
         }
-        else {
-          const { position, speechDraft, ...changes } = page;
+        if (!wake.aborted) await once(wake, 'abort');
+      }
+    } finally { channel.close(); }
+  };
+  const conversationSubscribe: Reader = async function* (wire, context) {
+    const { target, params } = wire as CommandEnvelope<'conversation.subscribe'>;
+    let after: ExclusivePosition;
+    try { after = validateChatExclusivePosition(params.after); }
+    catch (reason) { throw failure(reason, wire.commandId); }
+    const world = context.world(target.worldId);
+    const channel = new BroadcastChannel(options.launch + '/' + target.worldId);
+    let committed = new AbortController();
+    const rounds = params.includeRoundActivity === true;
+    let lastDraft: string | undefined;
+    let initialConfirmed = false;
+    channel.onmessage = ({ data }) => {
+      if (data?.kind === 'speechDraft' && (!rounds || data.roleId !== target.roleId)) return;
+      if (data?.kind === 'roundChanged' && (!rounds || data.roleId !== target.roleId)) return;
+      committed.abort(); committed = new AbortController();
+    };
+    try {
+      while (!context.signal.aborted) {
+        const wake = AbortSignal.any([context.signal, world.changed, committed.signal]);
+        const batch = await projection({ ...wire, params: { ...params, after } }, context) as ConversationUpdate;
+        after = batch.through;
+        const { speechDraft, timing, ...rest } = batch;
+        let draftChanged = false;
+        const nextTiming = timing ? { ...timing } : undefined;
+        if (rest.caughtUp) {
           const revision = speechDraft ? JSON.stringify([speechDraft.roundId, speechDraft.sequence, speechDraft.text]) : '';
-          const draftChanged = rounds && lastDraft !== revision;
-          if (changes.timing && !(draftChanged && speechDraft)) {
-            delete changes.timing.firstDeltaAtMs;
-            if (!Object.keys(changes.timing).length) delete changes.timing;
+          draftChanged = rounds && lastDraft !== revision;
+          if (nextTiming && !(draftChanged && speechDraft)) {
+            delete nextTiming.firstDeltaAtMs;
           }
           lastDraft = revision;
-          if (changes.messages.length || changes.replies?.length || changes.deliveries.length || changes.blindReplies?.length || changes.itemIds?.length ||
-              changes.roundChanges?.length || draftChanged)
-            yield { ...changes, ...(draftChanged && (speechDraft ? { speechDraft } : { draftCleared: true })), commitSequence: position.watermark };
+        } else if (nextTiming) {
+          delete nextTiming.firstDeltaAtMs;
         }
+        const hasPayload = rest.entries.length > 0 || (rest.roundChanges?.length ?? 0) > 0 || draftChanged || !rest.caughtUp;
+        if (!initialConfirmed || hasPayload) {
+          initialConfirmed = true;
+          yield {
+            ...rest,
+            ...(draftChanged && (speechDraft ? { speechDraft } : { draftCleared: true })),
+            ...(nextTiming && Object.keys(nextTiming).length > 0 && { timing: nextTiming }),
+          };
+        }
+        if (!rest.caughtUp) continue;
         if (!wake.aborted) await once(wake, 'abort');
       }
     } finally { channel.close(); }
@@ -319,7 +351,7 @@ export function worldReaders(options: Start, control: ReturnType<typeof controls
       const page = await ctx.world(target.worldId).read({ domains: wakeReadDomains });
       yield wakeStatus(page, { ...options.instance, worldId: target.worldId }, target, params);
     },
-    'conversation.subscribe': subscribe,
+    'conversation.subscribe': conversationSubscribe,
     async *'occupancy.recoveryStatus'(wire, context) {
       const request = wire as HarnessRequest<'occupancy.recoveryStatus'>;
       context.world(request.target.worldId);

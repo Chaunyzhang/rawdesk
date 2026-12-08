@@ -37,7 +37,7 @@ it('#18 keeps the Leader and temporary Worker reports with their owners and wake
       params: { messageId, recipients: [to], body, ...(conversationId && { conversationId }) } },
     { ...owner, principal: 'role', subjectId: from.roleId }, handler);
   const chat = (role: RoleAddress, conversationId: string) => readGroupMailbox(f.db,
-    { author: { ...world, kind: 'owner', subjectId: 'owner' }, trustedOwner: true }, { role, conversationId, afterSequence: 0 });
+    { author: { ...world, kind: 'owner', subjectId: 'owner' }, trustedOwner: true }, { role, conversationId });
   const open = (role: RoleAddress) => {
     const { frame } = f.open(role, scope, studio);
     f.accept(frame);
@@ -75,7 +75,12 @@ it('#18 keeps the Leader and temporary Worker reports with their owners and wake
   expect(read('owner/' + worker.roleId).speechDraft?.text).toBe('你');
   expect(read(direct).speechDraft).toBeUndefined();
   finish(run, '你好');
-  expect(read('owner/' + worker.roleId)).toMatchObject({ replies: [{ body: '你好', round }] });
+  expect(read('owner/' + worker.roleId)).toMatchObject({
+    entries: expect.arrayContaining([expect.objectContaining({
+      kind: 'roundReply',
+      value: expect.objectContaining({ body: '你好', round }),
+    })]),
+  });
   expect(read('owner/' + worker.roleId).speechDraft).toBeUndefined();
   expect.soft(available(f.db, leader).map(m => m.body)).toEqual([]);
   expect(f.write(tx => nextMailSelection(f.db, tx, leader))).toBeUndefined();
@@ -89,14 +94,14 @@ it('#18 keeps the Leader and temporary Worker reports with their owners and wake
   expect.soft(follow.inputs.map(m => 'messageId' in m ? m.messageId : m.occurrenceId)).toEqual(['notify']);
   finish(follow, '小伙伴回复了：你好');
   expect.soft(available(f.db, worker).map(m => m.body)).toEqual([]);
-  expect.soft(chat(leader, 'owner/leader')).toMatchObject({ replies: expect.arrayContaining([
-    expect.objectContaining({ body: '小伙伴回复了：你好' }),
+  expect.soft(chat(leader, 'owner/leader')).toMatchObject({ entries: expect.arrayContaining([
+    expect.objectContaining({ kind: 'roundReply', value: expect.objectContaining({ body: '小伙伴回复了：你好' }) }),
   ]) });
-  expect.soft(chat(worker, direct).messages).toMatchObject([
+  expect.soft(chat(worker, direct).entries.filter(e => e.kind === 'message').map(e => e.value)).toMatchObject([
     { messageId: 'request', sender: asMember(leader), recipients: [worker], conversationId: direct, body: '请回复你好' },
     { messageId: 'notify', sender: asMember(worker), recipients: [leader], conversationId: direct, body: '给 Leader 的结果：你好' },
   ]);
-  expect.soft(chat(worker, 'owner/' + worker.roleId).messages).toEqual([]);
+  expect.soft(chat(worker, 'owner/' + worker.roleId).entries.filter(e => e.kind === 'message')).toEqual([]);
   expect(f.write(tx => readWorldView(f.db, tx, { caller: owner, trustedOwner: true,
     request: { method: 'inbox.list', protocolMajor: 1, commandId: 'items', target: world, params: {} } })))
     .toMatchObject({ items: [] });

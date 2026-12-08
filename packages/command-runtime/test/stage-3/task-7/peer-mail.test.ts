@@ -19,7 +19,7 @@ const { openWorldDatabase } = engine('@rawdesk/sqlite-store/world-db') as {
 };
 const { worldTransactions } = engine('@rawdesk/sqlite-store/writer') as { worldTransactions(db: DatabaseSync, world: WorldAddress): TransactionPort };
 const { readGroupMailbox, mailWakesRole } = engine('@rawdesk/sqlite-store/group-read') as {
-  readGroupMailbox(db: DatabaseSync, viewer: { author: MessageAuthor }, query: { role: RoleAddress; afterSequence: number }): ConversationSnapshot;
+  readGroupMailbox(db: DatabaseSync, viewer: { author: MessageAuthor }, query: { role: RoleAddress; conversationId?: string }): ConversationSnapshot;
   mailWakesRole(db: DatabaseSync, role: RoleAddress, mail: Message): boolean;
 };
 const { execute } = engine('@rawdesk/command-runtime/execute') as typeof import('../../../src/execute.js');
@@ -160,9 +160,10 @@ it('commits the offline return locally, then files it once at the original role 
     expect(record).toMatchObject({ assignmentId: original.assignmentId, initiator: { subjectId: b.roleId },
       sender: { role: b }, mail: { role: a, conversationId: 'project', messageId: 'done' }, reported: delivery.reported });
     expect(rows(first.db, 'assignments.delivery')).toHaveLength(1);
-    const originalMailbox = readGroupMailbox(first.db, { author: { ...A, kind: 'role', subjectId: a.roleId } }, { role: a, afterSequence: 0 });
-    expect(originalMailbox.messages.map(m => m.body)).toEqual(['修改原稿', '改好的正文']);
-    expect(originalMailbox.deliveries).toMatchObject([{ messageId: 'done', recipient: a, status: 'pending' }]);
+    const originalMailbox = readGroupMailbox(first.db, { author: { ...A, kind: 'role', subjectId: a.roleId } }, { role: a });
+    expect(originalMailbox.entries.filter(e => e.kind === 'message').map(e => e.value.body)).toEqual(['修改原稿', '改好的正文']);
+    const firstMsgDeliveries = originalMailbox.entries.flatMap(e => e.kind === 'message' ? e.deliveries ?? [] : []);
+    expect(firstMsgDeliveries).toMatchObject([{ messageId: 'done', recipient: a, status: 'pending' }]);
     expect(rows(first.db, 'wakeups.mail')).toMatchObject([{ recipient: a, messageId: 'done' }]);
     expect(rows(first.db, 'conversations.roundDelivery')).toHaveLength(1);
     expect(rows(second.db, 'devices.peerOutbox')).toEqual([again.mail]);

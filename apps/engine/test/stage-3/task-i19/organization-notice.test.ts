@@ -56,9 +56,14 @@ async function checkEdit(byOwner: boolean) {
       const peerQuestion = { ...envelope('inbox.ask', { itemId, messageId: 'ask-pm', conversationId: peerChat,
         body: '访谈什么时候开始？', recipient: { ...world, kind: 'role', subjectId: editor.roleId } }, ceo), commandId: 'ask-pm' };
       expect(execute(f.writer, peerQuestion, asRole(ceo), ask).status).toBe('applied');
-      expect.soft(read('conversation.read', { conversationId: peerChat }, editor)).toMatchObject({ itemIds: [itemId] });
-      expect.soft(read('conversation.subscribe', { conversationId: peerChat, afterSequence: position.watermark },
-        editor, position.watermark)).toMatchObject({ itemIds: [itemId] });
+      expect.soft(read('conversation.read', { conversationId: peerChat }, editor)).toMatchObject({
+        entries: expect.arrayContaining([expect.objectContaining({ kind: 'ownerItem', key: expect.objectContaining({ itemId }) })]),
+      });
+      expect.soft(read('conversation.subscribe', {
+        conversationId: peerChat, after: { commitSequence: position.watermark, atCommitEnd: true },
+      }, editor)).toMatchObject({
+        entries: expect.arrayContaining([expect.objectContaining({ kind: 'ownerItem', key: expect.objectContaining({ itemId }) })]),
+      });
       expect(read('inbox.read', { itemId })).toMatchObject({ itemId, body: '访谈什么时候开始？',
         sourceRole: ceo, recipient: { kind: 'role', subjectId: editor.roleId } });
     }
@@ -85,7 +90,9 @@ async function checkEdit(byOwner: boolean) {
 
     expect(read('inbox.list')).toMatchObject({ items: [{ itemId: 'question' }] });
     expect(read('inbox.subscribe', after, world, position.watermark)).toMatchObject({ items: [] });
-    expect.soft(read('conversation.read', { conversationId }, chatRole)).toMatchObject({ itemIds: ['question'] });
+    expect.soft(read('conversation.read', { conversationId }, chatRole)).toMatchObject({
+      entries: expect.arrayContaining([expect.objectContaining({ kind: 'ownerItem', key: expect.objectContaining({ itemId: 'question' }) })]),
+    });
     expect.soft(() => read('inbox.read', { itemId })).toThrow(expect.objectContaining({ error: expect.objectContaining({ code: 'ACCESS_DENIED' }) }));
     expect.soft(f.write(tx => tx.readRow({ domain: 'owner-inbox.item', id: String(itemId) })?.value.status)).toBe('resolved');
     expect(f.db.prepare("SELECT id FROM current_rows WHERE domain='notifications.intent' AND json_extract(value_json,'$.itemId')=?")

@@ -94,9 +94,9 @@ it('shares atomic commits, hides SAVEPOINT pending mail, and survives process re
 
     // Real startWorldReader worker sees msg-ok immediately and hides msg-pend (and its delivery).
     reader = startWorldReader({ path: dbPath, world, testSkipFullfsync: true });
-    const snapBefore = await reader.request({ mailbox: { roleId: roleA.roleId, conversationId: 'chat', after: 0 } });
-    expect(snapBefore.rows.filter(r => r.ref.domain === 'conversations.message').map(r => r.ref.id)).toEqual(['msg-ok']);
-    expect(snapBefore.rows.some(r => JSON.stringify(r).includes('msg-pend'))).toBe(false);
+    const snapBefore = await reader.request({ mailbox: { roleId: roleA.roleId, conversationId: 'chat' } });
+    expect(snapBefore.conversationSnapshot?.entries.map(e => e.value.messageId)).toEqual(['msg-ok']);
+    expect(snapBefore.conversationSnapshot?.entries.some(e => JSON.stringify(e).includes('msg-pend'))).toBe(false);
 
     readDb = new DatabaseSync(dbPath, { readOnly: true });
     expect(readMailOriginal(readDb, ownerViewer, originalId({ holder: host, sourceId: 'msg-ok' }))?.body).toBe('ok body');
@@ -141,12 +141,14 @@ it('shares atomic commits, hides SAVEPOINT pending mail, and survives process re
     expect(child2.status, child2.stderr).toBe(0);
 
     // Worker reader incremental read after afterSeq immediately surfaces reconciled msg-pend!
-    const snapAfter = await reader.request({ mailbox: { roleId: roleA.roleId, conversationId: 'chat', after: afterSeq } });
-    expect(snapAfter.rows.filter(r => r.ref.domain === 'conversations.message').map(r => r.ref.id)).toEqual(['msg-pend']);
+    const snapAfter = await reader.request({
+      mailbox: { roleId: roleA.roleId, conversationId: 'chat', after: { commitSequence: afterSeq, atCommitEnd: true } },
+    });
+    expect(snapAfter.conversationUpdate?.entries.map(e => e.value.messageId)).toEqual(['msg-pend']);
 
     readDb = new DatabaseSync(dbPath, { readOnly: true });
-    expect(readGroupMailbox(readDb, ownerViewer, { role: roleA, conversationId: 'chat', afterSequence: afterSeq }).messages.map(m => m.messageId))
-      .toEqual(['msg-pend']);
+    expect(readGroupMailbox(readDb, ownerViewer, { role: roleA, conversationId: 'chat' }).entries.map(e => e.value.messageId))
+      .toContain('msg-pend');
     expect(readMailOriginal(readDb, ownerViewer, originalId({ holder: host, sourceId: 'msg-pend' }))?.body).toBe('pend body');
   } finally {
     if (readDb?.isOpen) readDb.close();

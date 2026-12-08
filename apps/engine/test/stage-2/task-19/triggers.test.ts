@@ -392,8 +392,7 @@ it('withdraws a schedule-only reservation before send and returns the original o
 it('redeems a registered wait only after its own terminal and a confirmed safe boundary', () => {
   const f = running();
   const waitId = 'wait-until';
-  const handler = waitHandlers({ now: () => 500, readRows: () => [], canReadMailSource: () => false,
-    readMailbox: () => { throw Error('Deadline does not require mailbox facts'); } })['wakeups.wait'];
+  const handler = waitHandlers({ now: () => 500, readRows: () => [], canReadMailSource: () => false })['wakeups.wait'];
   expect(execute(f.writer, { protocolMajor: 1, target: editor, method: 'wakeups.wait', commandId: 'wait',
     params: { waitId, scope, condition: { kind: 'deadline', atMs: 400 } } }, owner, handler))
     .toMatchObject({ status: 'applied', result: { occurrenceId: waitOccurrenceId(waitId) } });
@@ -441,8 +440,7 @@ it('filters each status selector and returns a single committed reader snapshot'
     expect(command(f.writer, 'wakeups.subscribeSource', { sourceId, scope, workspace: repo,
       executable: process.execPath, argv: [], credentialRefs: [] }).status).toBe('applied');
     expect(command(f.writer, 'wakeups.setLoop', { loopId, scope, active: true }).status).toBe('applied');
-    const wait = waitHandlers({ now: () => 500, readRows: () => [], canReadMailSource: () => false,
-      readMailbox: () => { throw Error('Deadline does not require mailbox facts'); } })['wakeups.wait'];
+    const wait = waitHandlers({ now: () => 500, readRows: () => [], canReadMailSource: () => false })['wakeups.wait'];
     expect(execute(f.writer, { target: editor, method: 'wakeups.wait', protocolMajor: 1, commandId: 'status-wait',
       params: { waitId, scope, condition: { kind: 'deadline', atMs: 400 } } }, owner, wait).status).toBe('applied');
     f.report({ kind: 'driver.terminal', header: header('status-terminal'), target: f.target, sourceRef: 'vendor/status', state: 'completed' });

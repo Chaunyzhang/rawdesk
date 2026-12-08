@@ -129,8 +129,12 @@ it('RAW builds Skill实验室 and its reporting lines, appoints an Agent and del
       status: 'received', result: { deliveries: [{ recipient: leader, messageId: letter.messageId }] },
     });
     expect(await call('conversation_read', { target: leader, params: { conversationId: sent.result.conversationId } })).toMatchObject({
-      messages: [{ ...letter, conversationId: 'direct/["lab-leader","raw"]', sender: { kind: 'role', subjectId: 'raw' } }],
-      deliveries: [{ recipient: leader, messageId: letter.messageId }],
+      entries: [{
+        kind: 'message',
+        mailState: 'inFlight',
+        deliveries: [{ recipient: leader, messageId: letter.messageId }],
+        value: { ...letter, conversationId: 'direct/["lab-leader","raw"]', sender: { kind: 'role', subjectId: 'raw' } },
+      }],
     });
   } finally {
     db.close();

@@ -8,7 +8,7 @@ import { sessionCaller } from '@rawdesk/command-runtime/session-caller';
 import type { Message, MessageAuthor, RoleAddress } from '@rawdesk/contracts/base';
 import { membershipRef, sendMessage, type ConversationMembership } from '@rawdesk/conversations/mailbox';
 import type { ConversationViewer } from '@rawdesk/conversations/visibility';
-import { canReadMailSource, readBlindReply, readGroupDeliveryStatus, readGroupMailbox, readMailOriginal } from '@rawdesk/sqlite-store/group-read';
+import { canReadMailSource, readBlindReply, readGroupDeliveryStatus, readGroupMailbox, readMailOriginal, subscribeGroupMailbox } from '@rawdesk/sqlite-store/group-read';
 import type { OriginalRecord } from '@rawdesk/contracts/original';
 import { originalId, originalRecord } from '@rawdesk/memory/originals';
 import { relationId } from '@rawdesk/memory/relations';
@@ -43,10 +43,12 @@ function groupFixture() {
   }
   const postGroup = (id: string, mentions: RoleAddress[] = []) => command('conversation.send', id,
     { kind: 'post', body: id, conversationId: phase, messageId: id, mentions }, asCaller(reviewer));
-  const read = (role: RoleAddress, afterSequence = 0, who: ConversationViewer = viewer(role), conversationId = phase) =>
-    readGroupMailbox(f.db, who, { role, conversationId, afterSequence });
+  const read = (role: RoleAddress, who: ConversationViewer = viewer(role), conversationId = phase) =>
+    readGroupMailbox(f.db, who, { role, conversationId });
+  const sub = (role: RoleAddress, afterSequence: number, who: ConversationViewer = viewer(role), conversationId = phase) =>
+    subscribeGroupMailbox(f.db, who, { role, conversationId, after: { commitSequence: afterSequence, atCommitEnd: true } });
   const row = (domain: string, id: string) => f.write(tx => tx.readRow({ domain, id }));
-  return { ...f, command, postGroup, read, row };
+  return { ...f, command, postGroup, read, sub, row };
 }
 
 function openBlind(f: ReturnType<typeof groupFixture>, members = [editor, reviewer, ceo]) {
@@ -87,7 +89,7 @@ it('freezes each post’s recipients and reads an unmentioned group post once on
   expect(f.command('conversation.setMembers', 'leave', { conversationId: phase, members: [reviewer, ceo].map(author) }, owner, 2))
     .toMatchObject({ result: { memberVersion: 3 } });
   send('after-leave');
-  expect(f.read(editor).messages.map(mail => mail.messageId)).toEqual(['while-member']);
+  expect(f.read(editor).entries.filter(e => e.kind === 'message').map(mail => mail.value.messageId)).toEqual(['while-member']);
   expect(f.row('conversations.membershipVersion', membershipVersionRef(phase, 2).id)?.value.members).toContainEqual(author(editor));
   expect(f.row('wakeups.mail', editor.roleId)).toBeUndefined();
   expect(f.row('wakeups.mail', ceo.roleId)?.value.messageId).toBe('while-member');
@@ -107,7 +109,7 @@ it('freezes each post’s recipients and reads an unmentioned group post once on
   const final = terminal(f, first.frame);
   // #18 keeps the origin cause while routing the report to the owner.
   expect(f.row('execution.finalEvidence', final)?.value).toMatchObject({ conversationId: 'owner/editor', causeId: 'wake' });
-  expect(f.read(editor).messages.map(mail => mail.messageId)).toEqual(['while-member']);
+  expect(f.read(editor).entries.filter(e => e.kind === 'message').map(mail => mail.value.messageId)).toEqual(['while-member']);
   expect(f.post(business('a'), 'next', studio, editor).status).toBe('received');
   expect(f.open(editor, business('a'), studio).intent.messageIds).toEqual(['next']);
   expect(f.row('memory.original', originalId({ holder: host, sourceId: 'while-member' }))?.value)
@@ -168,15 +170,15 @@ it('uses the actual viewer for blind text, evidence, counts and subscription win
   expect(f.command('conversation.send', 'file-again', blind, asCaller(editor))).toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
   for (const allowed of [viewer(editor), viewer(reviewer), boss]) {
     expect(readBlindReply(f.db, allowed, phase, blind.replyId)?.body).toBe(blind.body);
-    expect(f.read(editor, before, allowed).blindReplies).toHaveLength(1);
+    expect(f.sub(editor, before, allowed).entries.filter(e => e.kind === 'blindReply')).toHaveLength(1);
     expect(canReadMailSource(f.db, allowed, source)).toBe(true);
     expect(readMailOriginal(f.db, allowed, source.recordId)?.body).toBe('private action');
   }
   for (const denied of [viewer(ceo), { ...boss, trustedOwner: false }]) {
     expect(readBlindReply(f.db, denied, phase, blind.replyId)).toBeUndefined();
     expect(readMailOriginal(f.db, denied, source.recordId)).toBeUndefined();
-    expect(f.read(editor, 0, denied).blindReplies ?? []).toHaveLength(0);
-    expect(f.read(editor, before, denied).blindReplies ?? []).toHaveLength(0);
+    expect(f.read(editor, denied).entries.filter(e => e.kind === 'blindReply')).toHaveLength(0);
+    expect(f.sub(editor, before, denied).entries.filter(e => e.kind === 'blindReply')).toHaveLength(0);
     expect(canReadMailSource(f.db, denied, { ...source, sourceId: 'read-by-record' })).toBe(false);
     expect(canReadMailSource(f.db, denied, { holder: host, sourceId: source.sourceId })).toBe(false);
   }
@@ -188,9 +190,9 @@ it('uses the actual viewer for blind text, evidence, counts and subscription win
   expect(revealed).toMatchObject({ status: 'applied', result: { deliveries: [{ mail: { role: ceo, messageId: 'revealed' } }] } });
   expect(f.command('conversation.send', 'reveal-again', { ...reveal, messageId: 'new' }, asCaller(reviewer)))
     .toMatchObject({ result: 'result' in revealed && revealed.result });
-  expect(f.read(ceo, before).messages.map(mail => mail.body)).toEqual([blind.body]);
-  expect(f.read(ceo, before).blindReplies).toBeUndefined();
-  expect(f.read(ceo, before, { ...boss, trustedOwner: false }).messages).toEqual([]);
+  expect(f.sub(ceo, before).entries.filter(e => e.kind === 'message').map(mail => mail.value.body)).toEqual([blind.body]);
+  expect(f.sub(ceo, before).entries.filter(e => e.kind === 'blindReply')).toEqual([]);
+  expect(f.sub(ceo, before, { ...boss, trustedOwner: false }).entries).toEqual([]);
   expect(f.row('conversations.message', 'new')).toBeUndefined();
   expect(f.row('wakeups.mail', ceo.roleId)).toBeUndefined();
 });
@@ -205,7 +207,8 @@ it('keeps terminal reports out of both delivery lookups and subsequent wakes', (
   f.accept(first.frame);
   const id = terminal(f, first.frame);
   expect(f.row('wakeups.mail', reviewer.roleId)).toBeUndefined();
-  expect(f.read(editor, 0, boss, 'owner/editor').replies).toMatchObject([{ sourceId: id, body: '完成' }]);
+  expect(f.read(editor, boss, 'owner/editor').entries.filter(e => e.kind === 'roundReply').map(e => e.value))
+    .toMatchObject([{ sourceId: id, body: '完成' }]);
   const byCommand = readGroupDeliveryStatus(f.db, viewer(reviewer), reviewer, { commandId: 'start' });
   const byConversation = readGroupDeliveryStatus(f.db, viewer(reviewer), reviewer, { conversationId: first.intent.conversationId });
   expect(byCommand.messages).toEqual(byConversation.messages);
@@ -230,9 +233,10 @@ it('keeps only explicit posts in the group after membership changes', () => {
   f.accept(frame);
   f.command('conversation.setMembers', 'leave', { conversationId: phase, members: [editor, reviewer].map(author) }, owner, 1);
   const id = terminal(f, frame);
-  expect(f.read(editor, 0, boss, 'owner/editor').replies).toMatchObject([{ sourceId: id, body: '完成' }]);
+  expect(f.read(editor, boss, 'owner/editor').entries.filter(e => e.kind === 'roundReply').map(e => e.value))
+    .toMatchObject([{ sourceId: id, body: '完成' }]);
   for (const recipient of [reviewer, ceo]) {
-    expect(f.read(recipient).messages.map(mail => mail.messageId)).toEqual(['group-wake']);
+    expect(f.read(recipient).entries.filter(e => e.kind === 'message').map(mail => mail.value.messageId)).toEqual(['group-wake']);
     expect(f.row('wakeups.mail', recipient.roleId)).toBeUndefined();
     expect(available(f.db, recipient).some(mail => mail.messageId === id)).toBe(false);
   }
@@ -247,12 +251,26 @@ it('keeps the collector’s read, delivery status and original access after reve
   const reveal = { conversationId: phase, kind: 'reveal', replyId: 'answer', messageId: 'shown', recipients: [ceo], memberVersion: 1 };
   expect(f.command('conversation.send', 'publish', reveal, asCaller(reviewer)).status).toBe('applied');
 
-  const shown = f.read(ceo).messages[0]!;
+  const shownEntry = f.read(ceo).entries.find(e => e.kind === 'message')!;
+  const shown = shownEntry.value as unknown as Message;
   const record = f.row('memory.original', originalId({ holder: host, sourceId: shown.messageId }))!.value as OriginalRecord;
   expect(record).toMatchObject({ sourceId: shown.messageId, body: shown.body, conversationId: phase });
+  expect(f.read(ceo, viewer(ceo)).entries.filter(e => e.kind === 'message').map(e => e.value)).toEqual([shown]);
+  expect(f.sub(ceo, after, viewer(ceo)).entries.filter(e => e.kind === 'message').map(e => e.value)).toEqual([shown]);
+  for (const who of [viewer(reviewer), viewer(editor), boss]) {
+    expect(f.read(ceo, who).entries).toEqual([expect.objectContaining({
+      kind: 'blindReply',
+      mailState: 'inFlight',
+      value: expect.objectContaining({ replyId: 'answer', body: blindAnswer.body }),
+      deliveries: [expect.objectContaining({ messageId: 'shown', recipient: ceo, status: 'pending' })],
+    })]);
+    expect(f.sub(ceo, after, who).entries).toEqual([expect.objectContaining({
+      kind: 'blindReply',
+      mailState: 'inFlight',
+      value: expect.objectContaining({ replyId: 'answer', body: blindAnswer.body }),
+    })]);
+  }
   for (const who of [viewer(reviewer), viewer(editor), viewer(ceo), boss]) {
-    expect(f.read(ceo, 0, who).messages).toEqual([shown]);
-    expect(f.read(ceo, after, who).messages).toEqual([shown]);
     const byCommand = readGroupDeliveryStatus(f.db, who, ceo, { commandId: 'publish' });
     expect(byCommand.messages).toMatchObject([{ state: 'nextRound', message: { messageId: 'shown', role: ceo } }]);
     expect(readGroupDeliveryStatus(f.db, who, ceo, { conversationId: phase }).messages).toEqual(byCommand.messages);
@@ -260,7 +278,7 @@ it('keeps the collector’s read, delivery status and original access after reve
     expect(readMailOriginal(f.db, who, record.recordId)?.body).toBe(blindAnswer.body);
   }
   for (const who of [viewer(artist), { ...boss, trustedOwner: false }]) {
-    expect(f.read(ceo, after, who).messages).toEqual([]);
+    expect(f.sub(ceo, after, who).entries).toEqual([]);
     expect(readGroupDeliveryStatus(f.db, who, ceo, { commandId: 'publish' }).messages).toEqual([]);
     expect(readMailOriginal(f.db, who, record.recordId)).toBeUndefined();
   }
@@ -291,7 +309,7 @@ it('shows the origin copy of an open assignment without inventing a next-round d
     params: { ...business('a'), conversationId, messageId: 'open-offer', body: 'Available work', workspace: studio } },
   owner, f.assignments['assignments.dispatch']);
   expect(result.status).toBe('applied');
-  expect(f.read(ceo, 0, boss, conversationId).messages).toMatchObject([{ messageId: 'open-offer' }]);
+  expect(f.read(ceo, boss, conversationId).entries.filter(e => e.kind === 'message').map(e => e.value)).toMatchObject([{ messageId: 'open-offer' }]);
   expect(f.row('conversations.delivery', deliveryRef('open-offer', ceo.roleId).id)?.value.status).toBe('pending');
   for (const lookup of [{ commandId: 'open-offer' }, { conversationId }]) {
     expect(readGroupDeliveryStatus(f.db, boss, ceo, lookup).messages).toEqual([]);
@@ -333,14 +351,17 @@ it('keeps private replies out of unrelated and later-added role mailboxes, inclu
   expect(f.command('conversation.setMembers', 'change', { conversationId: phase, members: [artist, editor, reviewer].map(author) }, owner, 1))
     .toMatchObject({ result: { memberVersion: 2 } });
   for (const afterSequence of [0, before]) {
+    const readFor = (who: ConversationViewer, role: RoleAddress) => afterSequence > 0
+      ? subscribeGroupMailbox(f.db, who, { role, after: { commitSequence: afterSequence, atCommitEnd: true } })
+      : readGroupMailbox(f.db, who, { role });
     for (const who of [boss, viewer(editor), viewer(reviewer)]) {
-      expect(readGroupMailbox(f.db, who, { role: artist, afterSequence }).blindReplies).toBeUndefined();
+      expect(readFor(who, artist).entries.filter(e => e.kind === 'blindReply')).toEqual([]);
     }
     for (const role of [editor, reviewer, ceo]) {
-      expect(readGroupMailbox(f.db, boss, { role, afterSequence }).blindReplies)
+      expect(readFor(boss, role).entries.filter(e => e.kind === 'blindReply').map(e => e.value))
         .toMatchObject([{ replyId: 'answer', body: blindAnswer.body, memberVersion: 1 }]);
     }
-    expect(readGroupMailbox(f.db, { ...boss, trustedOwner: false }, { role: editor, afterSequence }).blindReplies).toBeUndefined();
+    expect(readFor({ ...boss, trustedOwner: false }, editor).entries.filter(e => e.kind === 'blindReply')).toEqual([]);
   }
 });
 
@@ -397,9 +418,11 @@ it('reuses the existing reveal delivery and publishes only to the new recipient 
     { mail: { messageId: 'second', role: artist }, receipt: { commandId: 'overlap' } },
   ] } });
   expect(f.command('conversation.send', 'overlap', overlap, asCaller(reviewer))).toEqual(receipt);
-  expect(f.read(ceo).messages.map(mail => mail.messageId)).toEqual(['first']);
-  expect(f.read(artist).messages.map(mail => mail.messageId)).toEqual(['second']);
-  expect(f.read(artist).deliveries).toMatchObject([{ messageId: 'second', recipient: artist }]);
+  expect(f.read(ceo).entries.filter(e => e.kind === 'message').map(mail => mail.value.messageId)).toEqual(['first']);
+  const artistSnap = f.read(artist);
+  expect(artistSnap.entries.filter(e => e.kind === 'message').map(mail => mail.value.messageId)).toEqual(['second']);
+  expect(artistSnap.entries.find(e => e.kind === 'message' && e.value.messageId === 'second')?.deliveries)
+    .toMatchObject([{ messageId: 'second', recipient: artist }]);
 });
 
 // #18: role-to-role sends cannot expand an owner conversation.
@@ -415,9 +438,10 @@ it('keeps owner and direct memberships and receipts independent', () => {
     .toMatchObject({ error: { code: 'INVALID_ARGUMENT' } });
   expect(f.command('conversation.setMembers', 'convert', { conversationId: 'direct/["editor","reviewer"]', members: [editor, reviewer].map(author) }, owner, 1))
     .toMatchObject({ error: { code: 'INVALID_ARGUMENT' } });
-  const read = f.read(editor, 0, boss, conversationId);
-  expect(read.messages.map(mail => mail.memberVersion)).toEqual([1]);
-  expect(read.deliveries.map(delivery => delivery.messageId)).toEqual(['first']);
+  const read = f.read(editor, boss, conversationId);
+  const firstEntry = read.entries.find(e => e.kind === 'message');
+  expect(firstEntry?.value.memberVersion).toBe(1);
+  expect(firstEntry?.deliveries?.map(delivery => delivery.messageId)).toEqual(['first']);
   const membership = f.row('conversations.membership', conversationId);
   expect(membership?.value).toEqual({ members: [boss.author, author(editor)] });
 });

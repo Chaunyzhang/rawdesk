@@ -66,7 +66,7 @@ it.each(['organization.read', 'conversation.read'] as const)('serves %s during a
     const later = await Promise.allSettled([roster('after')]);
     const results = [...await concurrent, ...later].map(result => result.status === 'fulfilled'
       ? result.value : result.reason.error?.code ?? result.reason);
-    expect(results).toMatchObject([method === 'organization.read' ? { worlds: [{ world }] } : { messages: [] }, { worlds: [{ world }] }]);
+    expect(results).toMatchObject([method === 'organization.read' ? { worlds: [{ world }] } : { entries: [] }, { worlds: [{ world }] }]);
   } finally {
     release.resolve();
     try { await engine?.close(); await readers.closeFinalReaders(); }

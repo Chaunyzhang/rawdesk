@@ -31,7 +31,6 @@ function waitServices(db: DatabaseSync, now = () => 500): WaitServices {
   const rows = db.prepare('SELECT value_json, commit_sequence FROM current_rows WHERE domain=? ORDER BY commit_sequence, id');
   return {
     now,
-    readMailbox: () => { throw new Error('wait-commands must use tx.readRoleMailFacts instead of readMailbox'); },
     canReadMailSource: (viewer, source) => canReadMailSource(db, viewer, source),
     *readRows(domain) {
       for (const row of rows.iterate(domain)) yield { value: JSON.parse(String(row.value_json)), commitSequence: Number(row.commit_sequence) };

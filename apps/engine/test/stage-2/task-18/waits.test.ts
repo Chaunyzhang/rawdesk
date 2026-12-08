@@ -12,7 +12,7 @@ import type { WaitCondition } from '@rawdesk/contracts/collaboration';
 import { getValidator } from '@rawdesk/contracts/collaboration/validate';
 import type { AssignmentView } from '@rawdesk/contracts/work';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
-import { canReadMailSource, readBlindReply, readGroupMailbox } from '@rawdesk/sqlite-store/group-read';
+import { canReadMailSource, readBlindReply } from '@rawdesk/sqlite-store/group-read';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { waitOccurrenceId } from '@rawdesk/wakeups/occurrences';
 import { attemptRef, put } from '../../../src/execution/wake.js';
@@ -32,7 +32,7 @@ const validateOccurrence = getValidator('#/definitions/WakeOccurrence');
 
 function waitServices(db: DatabaseSync, now: () => number): WaitServices {
   const rows = db.prepare('SELECT value_json, commit_sequence FROM current_rows WHERE domain=? ORDER BY commit_sequence, id');
-  return { now, readMailbox: (viewer, lookup) => readGroupMailbox(db, viewer, lookup),
+  return { now,
     canReadMailSource: (viewer, source) => canReadMailSource(db, viewer, source),
     *readRows(domain) {
       for (const row of rows.iterate(domain)) yield { value: JSON.parse(String(row.value_json)), commitSequence: Number(row.commit_sequence) };

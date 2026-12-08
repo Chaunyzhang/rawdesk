@@ -27,11 +27,12 @@ for (const hint of [undefined, 'owner/ceo']) {
       expect(send()).toEqual(receipt);
       const page = f.write(tx => readWorldView(f.db, tx, { caller: actor(pm.roleId), trustedOwner: false,
         request: { protocolMajor: 1, commandId: 'pm-inbox', method: 'conversation.read', target: pm, params: {} } })) as ConversationSnapshot;
-      expect(page.messages.filter(m => m.causeId === assignment.assignmentId)).toEqual([expect.objectContaining({
+      const offers = page.entries.filter(e => e.kind === 'message' && e.value.causeId === assignment.assignmentId);
+      expect(offers.map(e => e.value)).toEqual([expect.objectContaining({
         body, commandId: receipt.commandId, messageId: 'offer', conversationId: chat,
         recipients: [pm], mentions: [pm], commitSequence: receipt.commitSequence,
       })]);
-      expect(page.deliveries).toMatchObject([{ messageId: 'offer', recipient: pm, status: 'pending', commitSequence: receipt.commitSequence }]);
+      expect(offers[0]?.deliveries).toMatchObject([{ messageId: 'offer', recipient: pm, status: 'pending', commitSequence: receipt.commitSequence }]);
       expect(f.write(tx => tx.readRow({ domain: 'wakeups.mail', id: pm.roleId }))).toMatchObject({
         version: 1, value: { messageId: 'offer', throughSequence: receipt.commitSequence } });
       expect(f.write(tx => tx.readRow({ domain: 'wakeups.mail', id: ceo.roleId }))).toBeUndefined();

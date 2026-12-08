@@ -8,18 +8,20 @@ import type { AuthenticatedCaller, TransactionReader } from '@rawdesk/command-ru
 import type { CollaborationRequest } from '@rawdesk/command-runtime/collaboration-ports';
 import type { OperationTypes as Devices } from '@rawdesk/contracts/devices/operations';
 import { peerDeliveryStatus } from '../execution/peer-mail-read.js';
-import type { CommandEnvelope, WorldAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
+import type {
+  CommandEnvelope, ExclusivePosition, SubscribeConversationParams, WorldAddress, WireCommandEnvelope,
+} from '@rawdesk/contracts/base';
 import type { InboxItem } from '@rawdesk/contracts/owner';
 import { localFailure } from '@rawdesk/device-transport/local';
 import { openRoleActivityRead } from '@rawdesk/sqlite-store/role-activity-read';
 import { watermark } from '@rawdesk/sqlite-store/world-db';
 import { canReadMailSource as canReadEvidence } from '@rawdesk/sqlite-store/source-visibility';
-import { readGroupMailbox } from '@rawdesk/sqlite-store/group-read';
+import { readGroupMailbox, subscribeGroupMailbox, validateChatExclusivePosition } from '@rawdesk/sqlite-store/group-read';
 import { sameWorld } from '@rawdesk/conversations/members';
 import { canReadBlindReply, canReadGroup, isTrustedOwner } from '@rawdesk/conversations/visibility';
 import { conversationGroups } from '@rawdesk/search-views/conversation-groups';
 import { inboxPage } from '@rawdesk/search-views/inbox-page';
-import { changedRounds, followsRounds, type RoundUpdates } from './round-updates.js';
+import { iterateChangedRounds, followsRounds, readRoundStates, type RoundUpdates } from './round-updates.js';
 
 export function conversationViewer(world: WorldAddress, caller: AuthenticatedCaller, trustedOwner: boolean) {
   return { author: { ...world, kind: caller.principal, subjectId: caller.subjectId }, trustedOwner };
@@ -86,39 +88,61 @@ export function readWorldView(db: DatabaseSync, tx: Pick<TransactionReader, 'wor
     (id === undefined ? '' : 'AND id=? ') + 'ORDER BY commit_sequence,id'
   ).all(since, ...(id === undefined ? [] : [id])).map(row => JSON.parse(String(row.value_json)) as InboxItem);
   if (method === 'notifications.status') return inboxViews(tx, [], viewer, canRead).notificationStatus();
-  if (method === 'conversation.read' || method === 'conversation.subscribe') {
+  if (method === 'conversation.read') {
     const { target } = request as CommandEnvelope<'conversation.read'>;
-    if (params.cursor !== undefined) throw localFailure('INVALID_ARGUMENT', commandId);
     const conversationId = params.conversationId as string | undefined;
-    const page = readGroupMailbox(db, viewer, { role: target, ...(conversationId !== undefined && { conversationId }), afterSequence: after });
-    const reader = openRoleActivityRead(db, { world, roleId: target.roleId }, viewer);
-    page.messages = page.messages.flatMap(mail => {
-      const source = reader.messageLink(mail);
-      if (!source) return [];
-      const { recordId: _stored, ...fields } = mail;
-      return [{ ...fields, ...(source.recordId && { recordId: source.recordId }) }];
+    const cursor = params.cursor as string | undefined;
+    const includeRoundActivity = params.includeRoundActivity === true ? true : params.includeRoundActivity === false ? false : undefined;
+    const snapshot = readGroupMailbox(db, viewer, {
+      role: target,
+      snapshotId: commandId,
+      filter: params,
+      ...(conversationId !== undefined && { conversationId }),
+      ...(cursor !== undefined && { cursor }),
+      ...(includeRoundActivity !== undefined && { includeRoundActivity }),
     });
-    page.deliveries = page.deliveries.filter(delivery => reader.mailIsVisible(delivery.messageId));
-    page.position.filter = params;
-    if (conversationId !== undefined) {
-      const items = inboxViews(tx, itemRows(after), viewer, canRead).inConversation(conversationId);
-      if (items.length) page.itemIds = items.map(item => item.itemId);
+    if (cursor === undefined && includeRoundActivity && followsRounds(db, caller, target, conversationId)) {
+      const drafts = live?.read(db, target, viewer, false, false);
+      const roundChanges = readRoundStates(db, target, snapshot.position.watermark, viewer);
+      return {
+        ...snapshot,
+        ...(drafts?.speechDraft && { speechDraft: drafts.speechDraft }),
+        ...(roundChanges.length > 0 && { roundChanges }),
+      };
     }
-    if (params.includeRoundActivity && followsRounds(db, caller, target, conversationId)) {
-      const follow = method === 'conversation.subscribe';
-      const drafts = live?.read(db, target, viewer, follow, params.includeTiming === true);
-      if (drafts?.speechDraft) page.speechDraft = drafts.speechDraft;
-      if (follow) {
-        const roundChanges = changedRounds(db, target, after, page.position.watermark, viewer);
-        const commit = drafts?.commit;
-        const timing = params.includeTiming === true && {
-          ...(commit && roundChanges.some(change => change.commitSequence === commit.commitSequence) && commit),
-          ...(drafts?.firstDeltaAtMs !== undefined && { firstDeltaAtMs: drafts.firstDeltaAtMs }),
-        };
-        return { ...page, ...(roundChanges.length && { roundChanges }), ...(timing && Object.keys(timing).length && { timing }) };
-      }
+    return snapshot;
+  }
+  if (method === 'conversation.subscribe') {
+    const { target } = request as CommandEnvelope<'conversation.subscribe'>;
+    const { after: rawAfter, conversationId, includeRoundActivity, includeTiming } = params as unknown as SubscribeConversationParams;
+    const after = validateChatExclusivePosition(rawAfter);
+    const followRounds = includeRoundActivity === true && followsRounds(db, caller, target, conversationId);
+    const update = subscribeGroupMailbox(db, viewer, {
+      role: target,
+      after,
+      ...(conversationId !== undefined && { conversationId }),
+      ...(includeRoundActivity !== undefined && { includeRoundActivity }),
+      ...(includeTiming !== undefined && { includeTiming }),
+    }, {
+      ...(followRounds && {
+        roundChanges: iterateChangedRounds(db, target, after, watermark(db), viewer),
+      }),
+    });
+    if (followRounds && update.caughtUp) {
+      const drafts = live?.read(db, target, viewer, true, includeTiming === true);
+      const roundChanges = update.roundChanges ?? [];
+      const commit = drafts?.commit;
+      const timing = includeTiming === true && {
+        ...(commit && roundChanges.some(change => change.position.commitSequence === commit.commitSequence) && commit),
+        ...(drafts?.firstDeltaAtMs !== undefined && { firstDeltaAtMs: drafts.firstDeltaAtMs }),
+      };
+      return {
+        ...update,
+        ...(drafts?.speechDraft && { speechDraft: drafts.speechDraft }),
+        ...(timing && Object.keys(timing).length > 0 && { timing }),
+      };
     }
-    return page;
+    return update;
   }
   if (params.worldId !== undefined && params.worldId !== world.worldId) throw localFailure('INVALID_ARGUMENT', commandId);
   if (['inbox.list', 'inbox.subscribe', 'system.messages', 'system.subscribe'].includes(method))

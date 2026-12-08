@@ -8,7 +8,9 @@ import type { CommandHandler } from '@rawdesk/command-runtime/execute';
 import { organizationHandlers, type CreatorAgent } from '@rawdesk/command-runtime/organization-commands';
 import { cancelPeerMailHandler } from '@rawdesk/command-runtime/peer-outbox';
 import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
-import type { CommandEnvelope, CommandError, Message, RecipientReceipt, WireCommandEnvelope, WorldAddress } from '@rawdesk/contracts/base';
+import type {
+  CommandEnvelope, CommandError, ConversationUpdate, ExclusivePosition, WireCommandEnvelope, WorldAddress,
+} from '@rawdesk/contracts/base';
 import type { DirectMessageParams } from '@rawdesk/contracts/devices';
 import type { SessionToken } from '@rawdesk/contracts/work';
 import { membershipRef, sendMessage, type ConversationMembership } from '@rawdesk/conversations/mailbox';
@@ -19,6 +21,8 @@ import { deliveryTiming } from '@rawdesk/diagnostics/delivery-timing';
 import { validateGroupSelection } from '@rawdesk/organization/relations';
 import { hasRole } from '@rawdesk/organization/workers';
 import { mailWakeupRef, markMailPending } from '@rawdesk/wakeups/mail';
+import { validateChatExclusivePosition } from '@rawdesk/sqlite-store/group-read';
+import { failure } from '../execution/broker.js';
 import { presetManifest, type ReadContext } from './world-runtime.js';
 
 export function mailHandlers(directory: string, world: WorldAddress, worldDirectory?: string,
@@ -89,30 +93,71 @@ export function markMailReceived(root: string, request: WireCommandEnvelope) {
   }
 }
 
-async function* readMailbox(wire: WireCommandEnvelope, { world, signal }: ReadContext) {
+function mapReadError(reason: unknown, commandId: string) {
+  const err = reason as { code?: string; location?: string; retry?: string; error?: unknown };
+  if (err?.error || (err?.code && err.location && err.retry)) return failure(reason, commandId);
+  return reason;
+}
+
+async function* readMailbox(wire: WireCommandEnvelope, { world, caller, signal }: ReadContext) {
   const request = wire as CommandEnvelope<'conversation.read' | 'conversation.subscribe'>;
   const runtime = world(request.target.worldId);
-  if ('cursor' in request.params) throw localFailure('INVALID_ARGUMENT', request.commandId);
-  let after = request.method === 'conversation.subscribe' ? request.params.afterSequence : 0;
+  const role = request.target;
+  const viewer = caller
+    ? {
+        author: { ...role, kind: caller.principal, subjectId: caller.subjectId },
+        trustedOwner: caller.principal === 'owner' && caller.source.deviceId === role.deviceId && caller.source.instanceId === role.instanceId,
+      }
+    : undefined;
+  const conversationId = request.params.conversationId;
+  if (request.method === 'conversation.read') {
+    const { cursor, includeRoundActivity } = request.params;
+    try {
+      const snapshot = await runtime.read({
+        mailbox: {
+          roleId: role.roleId,
+          ...(viewer !== undefined && { viewer }),
+          snapshotId: request.commandId,
+          filter: request.params,
+          ...(conversationId !== undefined && { conversationId }),
+          ...(cursor !== undefined && { cursor }),
+          ...(includeRoundActivity !== undefined && { includeRoundActivity }),
+        },
+      });
+      yield snapshot.conversationSnapshot!;
+    } catch (reason) {
+      throw mapReadError(reason, request.commandId);
+    }
+    return;
+  }
+  let after: ExclusivePosition;
+  try { after = validateChatExclusivePosition(request.params.after); }
+  catch (reason) { throw failure(reason, request.commandId); }
+  let initialConfirmed = false;
   while (!signal.aborted) {
     const wake = AbortSignal.any([signal, runtime.changed]);
-    const { conversationId } = request.params;
-    const snapshot = await runtime.read({ mailbox: { roleId: request.target.roleId, after,
-      ...(conversationId !== undefined && { conversationId }) } });
-    const messages: Message[] = [];
-    const deliveries: RecipientReceipt[] = [];
-    for (const { ref, row } of snapshot.rows) {
-      if (ref.domain === 'conversations.message') messages.push(row.value as Message);
-      else deliveries.push(row.value as RecipientReceipt);
+    let update: ConversationUpdate;
+    try {
+      const snapshot = await runtime.read({
+        mailbox: {
+          roleId: role.roleId,
+          ...(viewer !== undefined && { viewer }),
+          after,
+          ...(conversationId !== undefined && { conversationId }),
+          ...(request.params.includeRoundActivity !== undefined && { includeRoundActivity: request.params.includeRoundActivity }),
+          ...(request.params.includeTiming !== undefined && { includeTiming: request.params.includeTiming }),
+        },
+      });
+      update = snapshot.conversationUpdate!;
+    } catch (reason) {
+      throw mapReadError(reason, request.commandId);
     }
-    const body = { messages, deliveries };
-    if (request.method === 'conversation.read') {
-      yield { ...body, position: { snapshotId: randomUUID(), target: request.target, filter: request.params,
-        watermark: snapshot.watermark, connectionGeneration: 1, complete: true } };
-      return;
+    after = update.through;
+    if (!initialConfirmed || update.entries.length > 0 || !update.caughtUp) {
+      initialConfirmed = true;
+      yield update;
     }
-    after = Math.max(after, snapshot.watermark);
-    if (body.messages.length || body.deliveries.length) yield { ...body, commitSequence: snapshot.watermark };
+    if (!update.caughtUp) continue;
     if (!wake.aborted) await once(wake, 'abort');
   }
 }

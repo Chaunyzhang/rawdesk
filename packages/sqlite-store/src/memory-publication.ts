@@ -18,7 +18,7 @@ import {
   type PublishMemoryContext,
 } from './memory-publication-pending.js';
 import {
-  collectBlindRoleIds, collectMessageRoleIds, collectOwnerItemRoleIds, compareByteOrder, holderOf,
+  collectBlindRoleIds, collectMessageRoleIds, collectOwnerItemRoles, compareByteOrder, holderOf,
   memoryStatements, writeBlindReplyRows, writeEntryWithRoles, writeMessageMapRow,
   type EffectiveReader, type MemoryStatements, type PreparedBlind, type PreparedPublication,
 } from './memory-publication-statements.js';
@@ -169,13 +169,17 @@ export function publishStagedMemory(ctx: PublishMemoryContext): void {
     const occurred = typeof val.createdAtMs === 'number' ? val.createdAtMs : nowMs;
     const convId = typeof val.conversationId === 'string' ? val.conversationId : undefined;
     const roleId = roleObj?.roleId;
-    writeEntryWithRoles(stmts, {
-      category: 'ownerItem', worldId: world.worldId, entryKey: item.ref.id, recordId: null,
-      conversationId: convId, roleId, occurredAtMs: occurred,
-      createdCommitSequence: commitSequence, createdOrdinal: ord,
-      publishedCommitSequence: commitSequence, publishedOrdinal: ord,
-      roleIds: collectOwnerItemRoleIds(world, val),
-    });
+    stmts.putEntry().run(
+      'ownerItem', world.worldId, item.ref.id, null, convId ?? null, null,
+      roleId ?? null, occurred, commitSequence, ord, commitSequence, ord, commitSequence, ord,
+    );
+    const roles = collectOwnerItemRoles(world, val, convId ?? null);
+    for (const [entryRoleId, roleConv] of [...roles.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+      stmts.putEntryRole().run(
+        world.worldId, entryRoleId, 'ownerItem', item.ref.id, roleConv ?? null,
+        commitSequence, ord, commitSequence, ord, commitSequence, ord,
+      );
+    }
     stmts.putFactOrdinal().run('owner-inbox.item', item.ref.id, commitSequence, ord);
   }
   for (const item of otherChanges) {
@@ -193,9 +197,10 @@ export function publishStagedMemory(ctx: PublishMemoryContext): void {
       } | undefined;
       if (entryRow) {
         const convId = entryRow.conversation_id ?? (typeof item.itemValue.conversationId === 'string' ? item.itemValue.conversationId : null);
-        for (const roleId of collectOwnerItemRoleIds(world, item.itemValue)) {
+        const roles = collectOwnerItemRoles(world, item.itemValue, convId);
+        for (const [roleId, roleConv] of [...roles.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
           stmts.upsertEntryRoleUpdate().run(
-            world.worldId, roleId, item.id, convId,
+            world.worldId, roleId, item.id, roleConv,
             entryRow.created_commit_sequence, entryRow.created_ordinal,
             entryRow.published_commit_sequence, entryRow.published_ordinal,
             commitSequence, ord,

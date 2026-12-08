@@ -419,7 +419,7 @@ export type ReadConversationParams = {
 }
 
 export type SubscribeConversationParams = {
-    afterSequence:   number;
+    after:           ExclusivePosition;
     conversationId?: string;
     /**
      * Follow changes to the role's rounds as well as mail. A draft is a replaceable snapshot
@@ -432,62 +432,45 @@ export type SubscribeConversationParams = {
     includeTiming?: boolean;
 }
 
-export type ConversationSnapshot = {
-    blindReplies?: BlindReplyView[];
-    deliveries:    RecipientReceipt[];
-    itemIds?:      string[];
-    messages:      Message[];
-    position:      SnapshotPosition;
-    replies?:      RoundReply[];
-    speechDraft?:  SpeechDraft;
-}
-
-/**
- * Before reveal, the private reply is readable by its author, the designated collector, and
- * the owner authenticated over a trusted connection. Never an ordinary Message or activity
- * event.
- */
-export type BlindReplyView = {
-    author:         MessageAuthor;
-    body:           string;
-    collector:      MessageAuthor;
-    conversationId: string;
-    memberVersion:  number;
-    receipt:        ReceiptRef;
-    replyId:        string;
-    sourceRefs:     RecordSourceRef[];
-}
-
-/**
- * The owner, role or system that sent the message. For a role, subjectId is its stable
- * roleId.
- */
-export type MessageAuthor = {
-    deviceId:   string;
-    instanceId: string;
-    kind:       Kind;
-    subjectId:  string;
-    worldId:    string;
-}
-
-export type Kind = "owner" | "role" | "system";
-
-/**
- * The original command receipt on this world writer.
- */
-export type ReceiptRef = {
-    commandId:      string;
+export type ExclusivePosition = {
     commitSequence: number;
+    ordinal?:       number;
+    atCommitEnd?:   boolean;
 }
 
-/**
- * Use holder and sourceId before the original collector has assigned a recordId.
- */
-export type RecordSourceRef = {
-    holder:    InstanceAddress;
-    recordId?: string;
-    sourceId:  string;
+export type ConversationMessageEntry = {
+    createdPosition:   FactPosition;
+    deliveries?:       ConversationDelivery[];
+    key:               ConversationMessageKey;
+    kind:              ConversationMessageEntryKind;
+    mailState:         ConversationMailState;
+    position:          FactPosition;
+    publishedPosition: FactPosition;
+    value:             Message;
 }
+
+export type FactPosition = {
+    commitSequence: number;
+    ordinal:        number;
+}
+
+export type ConversationDelivery = {
+    commitSequence: number;
+    memberVersion:  number;
+    messageId:      string;
+    position:       FactPosition;
+    recipient:      RoleAddress;
+    status:         RecipientReceiptStatus;
+}
+
+export type ConversationMessageKey = {
+    messageId: string;
+    world:     WorldAddress;
+}
+
+export type ConversationMessageEntryKind = "message";
+
+export type ConversationMailState = "inFlight" | "processed";
 
 /**
  * Sender comes from the authenticated connection. Recipients and membership version are
@@ -522,15 +505,36 @@ export type Message = {
     worldId:     string;
 }
 
-export type SnapshotPosition = {
-    complete:             boolean;
-    connectionGeneration: number;
-    filter:               { [key: string]: unknown };
-    nextCursor?:          string;
-    snapshotId:           string;
-    target:               TargetAddress;
-    watermark:            number;
+/**
+ * The owner, role or system that sent the message. For a role, subjectId is its stable
+ * roleId.
+ */
+export type MessageAuthor = {
+    deviceId:   string;
+    instanceId: string;
+    kind:       Kind;
+    subjectId:  string;
+    worldId:    string;
 }
+
+export type Kind = "owner" | "role" | "system";
+
+export type ConversationRoundReplyEntry = {
+    createdPosition:   FactPosition;
+    key:               ConversationRoundReplyKey;
+    kind:              ConversationRoundReplyEntryKind;
+    position:          FactPosition;
+    publishedPosition: FactPosition;
+    value:             RoundReply;
+}
+
+export type ConversationRoundReplyKey = {
+    attemptId: string;
+    sourceId:  string;
+    world:     WorldAddress;
+}
+
+export type ConversationRoundReplyEntryKind = "roundReply";
 
 export type RoundReply = {
     body:           string;
@@ -559,6 +563,243 @@ export type RoleClass = {
     worldId:    string;
 }
 
+export type ConversationBlindReplyEntry = {
+    createdPosition:   FactPosition;
+    deliveries?:       ConversationDelivery[];
+    key:               ConversationBlindReplyKey;
+    kind:              ConversationBlindReplyEntryKind;
+    mailState?:        ConversationMailState;
+    position:          FactPosition;
+    publishedPosition: FactPosition;
+    value:             BlindReplyView;
+}
+
+export type ConversationBlindReplyKey = {
+    conversationId: string;
+    replyId:        string;
+    world:          WorldAddress;
+}
+
+export type ConversationBlindReplyEntryKind = "blindReply";
+
+/**
+ * Before reveal, the private reply is readable by its author, the designated collector, and
+ * the owner authenticated over a trusted connection. Never an ordinary Message or activity
+ * event.
+ */
+export type BlindReplyView = {
+    author:         MessageAuthor;
+    body:           string;
+    collector:      MessageAuthor;
+    conversationId: string;
+    memberVersion:  number;
+    receipt:        ReceiptRef;
+    replyId:        string;
+    sourceRefs:     RecordSourceRef[];
+}
+
+/**
+ * The original command receipt on this world writer.
+ */
+export type ReceiptRef = {
+    commandId:      string;
+    commitSequence: number;
+}
+
+/**
+ * Use holder and sourceId before the original collector has assigned a recordId.
+ */
+export type RecordSourceRef = {
+    holder:    InstanceAddress;
+    recordId?: string;
+    sourceId:  string;
+}
+
+export type ConversationOwnerItemEntry = {
+    createdPosition:   FactPosition;
+    key:               ConversationOwnerItemKey;
+    kind:              ConversationOwnerItemEntryKind;
+    position:          FactPosition;
+    publishedPosition: FactPosition;
+    value:             ConversationOwnerItem;
+}
+
+export type ConversationOwnerItemKey = {
+    itemId: string;
+    world:  WorldAddress;
+}
+
+export type ConversationOwnerItemEntryKind = "ownerItem";
+
+/**
+ * Every scoped record carries an explicit world or node scope in this world.
+ */
+export type ConversationOwnerItem = {
+    body:           string;
+    conversationId: string;
+    createdAtMs?:   number;
+    itemId:         string;
+    kind:           string;
+    materials?:     ConversationMaterialRequest[];
+    options?:       string[];
+    origin?:        ConversationMailboxRef;
+    receipt?:       ReceiptRef;
+    recipient?:     MessageAuthor;
+    recordId?:      string;
+    resolution?:    Resolution;
+    responses?:     ConversationItemResponse[];
+    scope:          ScopeKind;
+    scopeId?:       string;
+    sourceId:       string;
+    sourceRole:     RoleAddress;
+    status:         ConversationOwnerItemStatus;
+    updatedAtMs?:   number;
+    version?:       number;
+    visibility:     Visibility;
+    worldId:        string;
+}
+
+export type ConversationMaterialRequest = {
+    content: string;
+    reason:  string;
+}
+
+export type ConversationMailboxRef = {
+    conversationId: string;
+    messageId:      string;
+    role:           RoleAddress;
+}
+
+export type Resolution = "answered" | "withdrawn";
+
+export type ConversationItemResponse = {
+    author:    MessageAuthor;
+    body?:     string;
+    causeId:   string;
+    causeKind: MessageCauseKind;
+    invitee?:  RoleAddress;
+    kind:      ConversationItemResponseKind;
+    mail:      ConversationMailboxRef;
+    option?:   string;
+    receipt:   ReceiptRef;
+    recordId?: string;
+}
+
+export type ConversationItemResponseKind = "forward" | "opinion" | "answer" | "decision" | "withdraw";
+
+export type ConversationOwnerItemStatus = "open" | "resolved";
+
+export type Visibility = "node" | "world" | "owner";
+
+export type ConversationSnapshot = {
+    collectionThrough?: number;
+    entries:            ConversationEntry[];
+    position:           SnapshotPosition;
+    resumeAfter:        ExclusivePosition;
+    roundChanges?:      RoundChange[];
+    speechDraft?:       SpeechDraft;
+}
+
+export type ConversationEntry = {
+    createdPosition:   FactPosition;
+    deliveries?:       ConversationDelivery[];
+    key:               ConversationKey;
+    kind:              ConversationEntryKind;
+    mailState?:        ConversationMailState;
+    position:          FactPosition;
+    publishedPosition: FactPosition;
+    value:             ValueClass;
+}
+
+export type ConversationKey = {
+    messageId?:      string;
+    world:           WorldAddress;
+    attemptId?:      string;
+    sourceId?:       string;
+    conversationId?: string;
+    replyId?:        string;
+    itemId?:         string;
+}
+
+export type ConversationEntryKind = "message" | "roundReply" | "blindReply" | "ownerItem";
+
+/**
+ * Sender comes from the authenticated connection. Recipients and membership version are
+ * fixed on commit.
+ *
+ * Every scoped record carries an explicit world or node scope in this world.
+ *
+ * Before reveal, the private reply is readable by its author, the designated collector, and
+ * the owner authenticated over a trusted connection. Never an ordinary Message or activity
+ * event.
+ */
+export type ValueClass = {
+    body:            string;
+    causeId?:        string;
+    causeKind?:      MessageCauseKind;
+    commandId?:      string;
+    commitSequence?: number;
+    conversationId:  string;
+    groupId?:        string;
+    memberVersion?:  number;
+    mentions?:       RoleAddress[];
+    messageId?:      string;
+    /**
+     * An empty list records a message for the world owner with no per-role delivery.
+     */
+    recipients?: RoleAddress[];
+    /**
+     * This letter’s original record once collected.
+     */
+    recordId?:    string;
+    relationId?:  string;
+    scope?:       ScopeKind;
+    scopeId?:     string;
+    sender?:      MessageAuthor;
+    workspace?:   WorkspaceRef;
+    worldId?:     string;
+    round?:       RoundRef;
+    sourceId?:    string;
+    author?:      MessageAuthor;
+    collector?:   MessageAuthor;
+    receipt?:     ReceiptRef;
+    replyId?:     string;
+    sourceRefs?:  RecordSourceRef[];
+    createdAtMs?: number;
+    itemId?:      string;
+    kind?:        string;
+    materials?:   ConversationMaterialRequest[];
+    options?:     string[];
+    origin?:      ConversationMailboxRef;
+    recipient?:   MessageAuthor;
+    resolution?:  Resolution;
+    responses?:   ConversationItemResponse[];
+    sourceRole?:  RoleAddress;
+    status?:      ConversationOwnerItemStatus;
+    updatedAtMs?: number;
+    version?:     number;
+    visibility?:  Visibility;
+}
+
+export type SnapshotPosition = {
+    complete:             boolean;
+    connectionGeneration: number;
+    filter:               { [key: string]: unknown };
+    nextCursor?:          string;
+    snapshotId:           string;
+    target:               TargetAddress;
+    watermark:            number;
+}
+
+export type RoundChange = {
+    attemptId: string;
+    position:  FactPosition;
+    roundId:   string;
+    state:     State;
+}
+
+export type State = "starting" | "inRound" | "waitingOwner" | "waitingCondition" | "idle" | "released" | "paused" | "terminated" | "needsReconciliation";
+
 export type SpeechDraft = {
     roundId:  string;
     sequence: number;
@@ -566,39 +807,24 @@ export type SpeechDraft = {
 }
 
 export type ConversationUpdate = {
-    blindReplies?:  BlindReplyView[];
-    commitSequence: number;
-    deliveries:     RecipientReceipt[];
+    caughtUp:           boolean;
+    collectionThrough?: number;
     /**
      * Remove the previously displayed draft, including when resuming a subscription.
      */
     draftCleared?: boolean;
-    itemIds?:      string[];
-    messages:      Message[];
-    replies?:      RoundReply[];
+    entries:       ConversationEntry[];
+    from:          ExclusivePosition;
     roundChanges?: RoundChange[];
     speechDraft?:  SpeechDraft;
+    through:       ExclusivePosition;
     timing?:       Timing;
 }
-
-export type RoundChange = {
-    attemptId:      string;
-    commitSequence: number;
-    roundId:        string;
-    state:          State;
-}
-
-export type State = "starting" | "inRound" | "waitingOwner" | "waitingCondition" | "idle" | "released" | "paused" | "terminated" | "needsReconciliation";
 
 export type Timing = {
     commitSequence?: number;
     committedAtMs?:  number;
     firstDeltaAtMs?: number;
-}
-
-export type FactPosition = {
-    commitSequence: number;
-    ordinal:        number;
 }
 
 export type CommitEndPosition = {
@@ -614,12 +840,6 @@ export type QueryActivityParams = {
 export type SubscribeActivityParams = {
     after:   ExclusivePosition;
     roleId?: string;
-}
-
-export type ExclusivePosition = {
-    commitSequence: number;
-    ordinal?:       number;
-    atCommitEnd?:   boolean;
 }
 
 export type ActivitySnapshot = {

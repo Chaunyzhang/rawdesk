@@ -123,7 +123,9 @@ it('uses authenticated role tools and the public engine for group mail, revision
         expect(recovery.blockers.map(b => b.requestId).sort()).toEqual(id === 'leader' ? ['visible'] : ['child-tool','indirect','provider','visible']);
         const page = await call('conversation.read', role('ceo'), { conversationId: 'jury' }, { role: id, query: true });
         if (id === 'leader') expect(JSON.stringify(page)).not.toContain('secret score');
-        else expect(page).toMatchObject({ blindReplies: [{ body: 'secret score', replyId: 'r' }] });
+        else expect(page).toMatchObject({ entries: expect.arrayContaining([
+          expect.objectContaining({ kind: 'blindReply', value: expect.objectContaining({ body: 'secret score', replyId: 'r' }) }),
+        ]) });
         const round = await call('conversation.readRounds', role('ceo'), { attemptId: 'past' }, { role: id, query: true });
         expect(JSON.stringify(round).includes('secret score')).toBe(id !== 'leader');
       }
@@ -164,7 +166,7 @@ it('uses authenticated role tools and the public engine for group mail, revision
       expect(await call('conversation.send', world, { ...reveal, messageId: 'repeated' }, { role: 'pm' }))
         .toMatchObject({ result: { deliveries: [{ mail: { messageId: 'published' } }] } });
       expect(await call('conversation.read', role('leader'), { conversationId: 'jury' }, { role: 'leader', query: true }))
-        .toMatchObject({ messages: [{ messageId: 'published', body: 'secret score' }] });
+        .toMatchObject({ entries: [{ kind: 'message', value: { messageId: 'published', body: 'secret score' } }] });
       for (const viewer of ['leader', 'worker']) {
         const authorized = viewer === 'leader';
         const query = { query: true, role: viewer };
@@ -193,7 +195,10 @@ it('uses authenticated role tools and the public engine for group mail, revision
       expect(item).toMatchObject({ itemId: 'sample', origin: { messageId: 'need' } });
       expect(opened).toHaveProperty('result', item);
       expect(await call('conversation.read', role('pm'), { conversationId: 'editorial' }, { query: true, role: 'pm' }))
-        .toMatchObject({ itemIds: ['sample'], messages: [{ messageId: 'need' }] });
+        .toMatchObject({ entries: [
+          expect.objectContaining({ kind: 'message', value: expect.objectContaining({ messageId: 'need' }) }),
+          expect.objectContaining({ kind: 'ownerItem', value: expect.objectContaining({ itemId: 'sample' }) }),
+        ] });
       const answer = { kind: 'answer', itemId: 'sample', messageId: 'answered', causeKind: 'message', causeId: 'need', body: '第二份' };
       const reply = () => call('inbox.reply', world, answer, { role: 'pm', version: 1, id: 'answer' });
       const answered = await reply();

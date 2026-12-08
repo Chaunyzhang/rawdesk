@@ -99,8 +99,8 @@ it('streams indexed activity increments and catches up mid-commit across separat
     const wPending = watermark(readDb);
 
     // Verify worker mailbox read stays alive and openRoleActivityRead enforces originalsThrough < pendCommit and mid-commit resumption.
-    await expect(workerReader.request({ mailbox: { roleId: 'editor', conversationId: 'owner/editor', after: 0 } }))
-      .resolves.toMatchObject({ rows: [] });
+    await expect(workerReader.request({ mailbox: { roleId: 'editor', conversationId: 'owner/editor' } }))
+      .resolves.toMatchObject({ conversationSnapshot: { entries: [] } });
     const scopedBefore = openRoleActivityRead(readDb, { world, roleId: 'editor' }, ownerViewer);
     expect(scopedBefore.collection.throughSequence).toBe(wPending - 1);
 

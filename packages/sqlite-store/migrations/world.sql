@@ -167,7 +167,7 @@ CREATE INDEX memory_blind_originals_conv_pub ON memory_blind_originals(
   conversation_id, published_commit_sequence, reply_id
 );
 CREATE INDEX memory_blind_originals_conv ON memory_blind_originals(
-  conversation_id, created_commit_sequence DESC, created_ordinal DESC
+  conversation_id, created_commit_sequence DESC, created_ordinal DESC, reply_id DESC
 );
 
 CREATE TABLE memory_pending_blind_replies (
@@ -234,9 +234,12 @@ CREATE TABLE memory_message_map (
   ordinal INTEGER NOT NULL
 ) STRICT;
 CREATE INDEX memory_message_map_conv ON memory_message_map(
-  conversation_id, commit_sequence DESC, ordinal DESC
+  conversation_id, commit_sequence DESC, ordinal DESC, message_id DESC
 );
 CREATE INDEX memory_message_map_record ON memory_message_map(record_id);
+CREATE INDEX memory_message_map_reply ON memory_message_map(
+  reply_conversation_id, reply_id, commit_sequence, ordinal, message_id
+) WHERE reply_conversation_id IS NOT NULL AND reply_id IS NOT NULL;
 
 CREATE TABLE memory_entries (
   category TEXT NOT NULL CHECK (category IN ('message', 'roundReply', 'blindReply', 'ownerItem')),
@@ -270,6 +273,9 @@ CREATE INDEX memory_entries_published ON memory_entries(
 CREATE INDEX memory_entries_updated ON memory_entries(
   updated_commit_sequence, updated_ordinal, category, world_id, entry_key
 );
+CREATE INDEX memory_entries_round_reply_attempt ON memory_entries(
+  attempt_id, published_commit_sequence
+) WHERE category = 'roundReply' AND attempt_id IS NOT NULL;
 
 CREATE TABLE memory_entry_roles (
   world_id TEXT NOT NULL,
@@ -286,10 +292,13 @@ CREATE TABLE memory_entry_roles (
   PRIMARY KEY (world_id, role_id, category, entry_key)
 ) STRICT;
 CREATE INDEX memory_entry_roles_page ON memory_entry_roles(
-  world_id, role_id, created_commit_sequence DESC, created_ordinal DESC, published_commit_sequence
+  world_id, role_id, created_commit_sequence DESC, created_ordinal DESC, category DESC, entry_key DESC, published_commit_sequence
 );
 CREATE INDEX memory_entry_roles_conv_page ON memory_entry_roles(
-  world_id, role_id, conversation_id, created_commit_sequence DESC, created_ordinal DESC, published_commit_sequence
+  world_id, role_id, conversation_id, created_commit_sequence DESC, created_ordinal DESC, category DESC, entry_key DESC, published_commit_sequence
+);
+CREATE INDEX memory_entry_roles_lookup ON memory_entry_roles(
+  world_id, category, entry_key, updated_commit_sequence, updated_ordinal, published_commit_sequence
 );
 CREATE INDEX memory_entry_roles_updated ON memory_entry_roles(
   world_id, role_id, updated_commit_sequence, updated_ordinal, category, entry_key
@@ -306,6 +315,34 @@ CREATE TABLE memory_fact_ordinals (
   PRIMARY KEY (fact_domain, fact_key)
 ) STRICT;
 CREATE INDEX memory_fact_ordinals_seq ON memory_fact_ordinals(commit_sequence, ordinal);
+
+CREATE TABLE memory_message_completions (
+  world_id TEXT NOT NULL,
+  message_id TEXT NOT NULL,
+  conversation_id TEXT NOT NULL,
+  commit_sequence INTEGER NOT NULL,
+  ordinal INTEGER NOT NULL,
+  PRIMARY KEY (world_id, message_id)
+) STRICT;
+CREATE INDEX memory_message_completions_pos
+  ON memory_message_completions(world_id, commit_sequence, ordinal, message_id);
+CREATE INDEX memory_message_completions_conv
+  ON memory_message_completions(world_id, conversation_id, commit_sequence, ordinal, message_id);
+
+CREATE TABLE chat_round_changes (
+  world_id TEXT NOT NULL,
+  role_id TEXT NOT NULL,
+  attempt_id TEXT NOT NULL,
+  domain TEXT NOT NULL,
+  row_id TEXT NOT NULL,
+  commit_sequence INTEGER NOT NULL,
+  ordinal INTEGER NOT NULL,
+  PRIMARY KEY (domain, row_id, commit_sequence, ordinal)
+) STRICT;
+CREATE INDEX chat_round_changes_role_pos
+  ON chat_round_changes(world_id, role_id, commit_sequence, ordinal, domain, row_id);
+CREATE INDEX chat_round_changes_attempt
+  ON chat_round_changes(attempt_id, commit_sequence, ordinal);
 
 CREATE TABLE memory_pending_sources (
   pending_id TEXT NOT NULL PRIMARY KEY,
@@ -335,6 +372,8 @@ CREATE INDEX memory_pending_sources_scope ON memory_pending_sources(
 CREATE INDEX memory_pending_sources_msg ON memory_pending_sources(message_id)
   WHERE message_id IS NOT NULL;
 CREATE INDEX memory_pending_sources_record ON memory_pending_sources(record_id);
+CREATE INDEX memory_pending_sources_attempt ON memory_pending_sources(category, attempt_id)
+  WHERE attempt_id IS NOT NULL;
 
 -- Round indexes and triggers.
 CREATE UNIQUE INDEX round_active_role ON current_rows(json_extract(value_json, '$.binding.round.role.roleId'))
@@ -1766,6 +1805,425 @@ WHEN NEW.published_commit_sequence > NEW.created_commit_sequence
 BEGIN
   INSERT INTO activity_role_changes(commit_sequence, role_id)
   VALUES (NEW.published_commit_sequence, NEW.role_id)
+  ON CONFLICT DO NOTHING;
+END;
+
+CREATE TRIGGER chat_delivery_fact_insert AFTER INSERT ON memory_fact_ordinals
+WHEN NEW.fact_domain = 'conversations.delivery'
+BEGIN
+  UPDATE memory_entries
+  SET updated_commit_sequence = NEW.commit_sequence, updated_ordinal = NEW.ordinal
+  WHERE category = 'message'
+    AND world_id = (SELECT world_id FROM world_state LIMIT 1)
+    AND entry_key = (SELECT cr.value_json ->> '$.messageId' FROM current_rows cr WHERE cr.domain = 'conversations.delivery' AND cr.id = NEW.fact_key)
+    AND NOT EXISTS (
+      SELECT 1 FROM memory_message_completions mc
+      WHERE mc.world_id = (SELECT world_id FROM world_state LIMIT 1)
+        AND mc.message_id = entry_key
+    )
+    AND published_commit_sequence < NEW.commit_sequence
+    AND (updated_commit_sequence < NEW.commit_sequence OR (updated_commit_sequence = NEW.commit_sequence AND updated_ordinal < NEW.ordinal));
+
+  UPDATE memory_entry_roles
+  SET updated_commit_sequence = NEW.commit_sequence, updated_ordinal = NEW.ordinal
+  WHERE category = 'message'
+    AND world_id = (SELECT world_id FROM world_state LIMIT 1)
+    AND entry_key = (SELECT cr.value_json ->> '$.messageId' FROM current_rows cr WHERE cr.domain = 'conversations.delivery' AND cr.id = NEW.fact_key)
+    AND NOT EXISTS (
+      SELECT 1 FROM memory_message_completions mc
+      WHERE mc.world_id = (SELECT world_id FROM world_state LIMIT 1)
+        AND mc.message_id = entry_key
+    )
+    AND published_commit_sequence < NEW.commit_sequence
+    AND (updated_commit_sequence < NEW.commit_sequence OR (updated_commit_sequence = NEW.commit_sequence AND updated_ordinal < NEW.ordinal));
+
+  UPDATE memory_entries
+  SET updated_commit_sequence = NEW.commit_sequence, updated_ordinal = NEW.ordinal
+  WHERE category = 'blindReply'
+    AND world_id = (SELECT world_id FROM world_state LIMIT 1)
+    AND published_commit_sequence < NEW.commit_sequence
+    AND entry_key = COALESCE(
+      (
+        SELECT json_array(r.value_json ->> '$.conversationId', r.value_json ->> '$.replyId')
+        FROM current_rows d CROSS JOIN current_rows r ON r.domain = 'conversations.revealDelivery' AND r.value_json ->> '$.mail.messageId' = d.value_json ->> '$.messageId'
+        WHERE d.domain = 'conversations.delivery' AND d.id = NEW.fact_key
+          AND NOT EXISTS (
+            SELECT 1 FROM memory_message_completions mc
+            WHERE mc.world_id = (SELECT world_id FROM world_state LIMIT 1)
+              AND mc.message_id = d.value_json ->> '$.messageId'
+          )
+        LIMIT 1
+      ),
+      (
+        SELECT json_array(mm.reply_conversation_id, mm.reply_id)
+        FROM current_rows d CROSS JOIN memory_message_map mm ON mm.message_id = d.value_json ->> '$.messageId'
+        WHERE d.domain = 'conversations.delivery' AND d.id = NEW.fact_key AND mm.reply_conversation_id IS NOT NULL AND mm.reply_id IS NOT NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM memory_message_completions mc
+            WHERE mc.world_id = (SELECT world_id FROM world_state LIMIT 1)
+              AND mc.message_id = d.value_json ->> '$.messageId'
+          )
+        LIMIT 1
+      )
+    )
+    AND (updated_commit_sequence < NEW.commit_sequence OR (updated_commit_sequence = NEW.commit_sequence AND updated_ordinal < NEW.ordinal));
+
+  UPDATE memory_entry_roles
+  SET updated_commit_sequence = NEW.commit_sequence, updated_ordinal = NEW.ordinal
+  WHERE category = 'blindReply'
+    AND world_id = (SELECT world_id FROM world_state LIMIT 1)
+    AND published_commit_sequence < NEW.commit_sequence
+    AND entry_key = COALESCE(
+      (
+        SELECT json_array(r.value_json ->> '$.conversationId', r.value_json ->> '$.replyId')
+        FROM current_rows d CROSS JOIN current_rows r ON r.domain = 'conversations.revealDelivery' AND r.value_json ->> '$.mail.messageId' = d.value_json ->> '$.messageId'
+        WHERE d.domain = 'conversations.delivery' AND d.id = NEW.fact_key
+          AND NOT EXISTS (
+            SELECT 1 FROM memory_message_completions mc
+            WHERE mc.world_id = (SELECT world_id FROM world_state LIMIT 1)
+              AND mc.message_id = d.value_json ->> '$.messageId'
+          )
+        LIMIT 1
+      ),
+      (
+        SELECT json_array(mm.reply_conversation_id, mm.reply_id)
+        FROM current_rows d CROSS JOIN memory_message_map mm ON mm.message_id = d.value_json ->> '$.messageId'
+        WHERE d.domain = 'conversations.delivery' AND d.id = NEW.fact_key AND mm.reply_conversation_id IS NOT NULL AND mm.reply_id IS NOT NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM memory_message_completions mc
+            WHERE mc.world_id = (SELECT world_id FROM world_state LIMIT 1)
+              AND mc.message_id = d.value_json ->> '$.messageId'
+          )
+        LIMIT 1
+      )
+    )
+    AND (updated_commit_sequence < NEW.commit_sequence OR (updated_commit_sequence = NEW.commit_sequence AND updated_ordinal < NEW.ordinal));
+END;
+
+CREATE TRIGGER chat_delivery_fact_update AFTER UPDATE ON memory_fact_ordinals
+WHEN NEW.fact_domain = 'conversations.delivery'
+  AND (NEW.commit_sequence > OLD.commit_sequence OR (NEW.commit_sequence = OLD.commit_sequence AND NEW.ordinal > OLD.ordinal))
+BEGIN
+  UPDATE memory_entries
+  SET updated_commit_sequence = NEW.commit_sequence, updated_ordinal = NEW.ordinal
+  WHERE category = 'message'
+    AND world_id = (SELECT world_id FROM world_state LIMIT 1)
+    AND entry_key = (SELECT cr.value_json ->> '$.messageId' FROM current_rows cr WHERE cr.domain = 'conversations.delivery' AND cr.id = NEW.fact_key)
+    AND NOT EXISTS (
+      SELECT 1 FROM memory_message_completions mc
+      WHERE mc.world_id = (SELECT world_id FROM world_state LIMIT 1)
+        AND mc.message_id = entry_key
+    )
+    AND (updated_commit_sequence < NEW.commit_sequence OR (updated_commit_sequence = NEW.commit_sequence AND updated_ordinal < NEW.ordinal));
+
+  UPDATE memory_entry_roles
+  SET updated_commit_sequence = NEW.commit_sequence, updated_ordinal = NEW.ordinal
+  WHERE category = 'message'
+    AND world_id = (SELECT world_id FROM world_state LIMIT 1)
+    AND entry_key = (SELECT cr.value_json ->> '$.messageId' FROM current_rows cr WHERE cr.domain = 'conversations.delivery' AND cr.id = NEW.fact_key)
+    AND NOT EXISTS (
+      SELECT 1 FROM memory_message_completions mc
+      WHERE mc.world_id = (SELECT world_id FROM world_state LIMIT 1)
+        AND mc.message_id = entry_key
+    )
+    AND (updated_commit_sequence < NEW.commit_sequence OR (updated_commit_sequence = NEW.commit_sequence AND updated_ordinal < NEW.ordinal));
+
+  UPDATE memory_entries
+  SET updated_commit_sequence = NEW.commit_sequence, updated_ordinal = NEW.ordinal
+  WHERE category = 'blindReply'
+    AND world_id = (SELECT world_id FROM world_state LIMIT 1)
+    AND entry_key = COALESCE(
+      (
+        SELECT json_array(r.value_json ->> '$.conversationId', r.value_json ->> '$.replyId')
+        FROM current_rows d CROSS JOIN current_rows r ON r.domain = 'conversations.revealDelivery' AND r.value_json ->> '$.mail.messageId' = d.value_json ->> '$.messageId'
+        WHERE d.domain = 'conversations.delivery' AND d.id = NEW.fact_key
+          AND NOT EXISTS (
+            SELECT 1 FROM memory_message_completions mc
+            WHERE mc.world_id = (SELECT world_id FROM world_state LIMIT 1)
+              AND mc.message_id = d.value_json ->> '$.messageId'
+          )
+        LIMIT 1
+      ),
+      (
+        SELECT json_array(mm.reply_conversation_id, mm.reply_id)
+        FROM current_rows d CROSS JOIN memory_message_map mm ON mm.message_id = d.value_json ->> '$.messageId'
+        WHERE d.domain = 'conversations.delivery' AND d.id = NEW.fact_key AND mm.reply_conversation_id IS NOT NULL AND mm.reply_id IS NOT NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM memory_message_completions mc
+            WHERE mc.world_id = (SELECT world_id FROM world_state LIMIT 1)
+              AND mc.message_id = d.value_json ->> '$.messageId'
+          )
+        LIMIT 1
+      )
+    )
+    AND (updated_commit_sequence < NEW.commit_sequence OR (updated_commit_sequence = NEW.commit_sequence AND updated_ordinal < NEW.ordinal));
+
+  UPDATE memory_entry_roles
+  SET updated_commit_sequence = NEW.commit_sequence, updated_ordinal = NEW.ordinal
+  WHERE category = 'blindReply'
+    AND world_id = (SELECT world_id FROM world_state LIMIT 1)
+    AND entry_key = COALESCE(
+      (
+        SELECT json_array(r.value_json ->> '$.conversationId', r.value_json ->> '$.replyId')
+        FROM current_rows d CROSS JOIN current_rows r ON r.domain = 'conversations.revealDelivery' AND r.value_json ->> '$.mail.messageId' = d.value_json ->> '$.messageId'
+        WHERE d.domain = 'conversations.delivery' AND d.id = NEW.fact_key
+          AND NOT EXISTS (
+            SELECT 1 FROM memory_message_completions mc
+            WHERE mc.world_id = (SELECT world_id FROM world_state LIMIT 1)
+              AND mc.message_id = d.value_json ->> '$.messageId'
+          )
+        LIMIT 1
+      ),
+      (
+        SELECT json_array(mm.reply_conversation_id, mm.reply_id)
+        FROM current_rows d CROSS JOIN memory_message_map mm ON mm.message_id = d.value_json ->> '$.messageId'
+        WHERE d.domain = 'conversations.delivery' AND d.id = NEW.fact_key AND mm.reply_conversation_id IS NOT NULL AND mm.reply_id IS NOT NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM memory_message_completions mc
+            WHERE mc.world_id = (SELECT world_id FROM world_state LIMIT 1)
+              AND mc.message_id = d.value_json ->> '$.messageId'
+          )
+        LIMIT 1
+      )
+    )
+    AND (updated_commit_sequence < NEW.commit_sequence OR (updated_commit_sequence = NEW.commit_sequence AND updated_ordinal < NEW.ordinal));
+END;
+
+CREATE TRIGGER chat_reveal_fact_insert AFTER INSERT ON memory_fact_ordinals
+WHEN NEW.fact_domain = 'conversations.revealDelivery'
+  AND NOT EXISTS (
+    SELECT 1 FROM current_rows r
+    JOIN memory_message_completions mc
+      ON mc.world_id = (SELECT world_id FROM world_state LIMIT 1)
+     AND mc.message_id = r.value_json ->> '$.mail.messageId'
+    WHERE r.domain = 'conversations.revealDelivery' AND r.id = NEW.fact_key
+  )
+BEGIN
+  UPDATE memory_entries
+  SET updated_commit_sequence = NEW.commit_sequence, updated_ordinal = NEW.ordinal
+  WHERE category = 'blindReply'
+    AND world_id = (SELECT world_id FROM world_state LIMIT 1)
+    AND entry_key = (SELECT json_array(cr.value_json ->> '$.conversationId', cr.value_json ->> '$.replyId')
+      FROM current_rows cr WHERE cr.domain = 'conversations.revealDelivery' AND cr.id = NEW.fact_key)
+    AND (updated_commit_sequence < NEW.commit_sequence OR (updated_commit_sequence = NEW.commit_sequence AND updated_ordinal < NEW.ordinal));
+
+  UPDATE memory_entry_roles
+  SET updated_commit_sequence = NEW.commit_sequence, updated_ordinal = NEW.ordinal
+  WHERE category = 'blindReply'
+    AND world_id = (SELECT world_id FROM world_state LIMIT 1)
+    AND entry_key = (SELECT json_array(cr.value_json ->> '$.conversationId', cr.value_json ->> '$.replyId')
+      FROM current_rows cr WHERE cr.domain = 'conversations.revealDelivery' AND cr.id = NEW.fact_key)
+    AND (updated_commit_sequence < NEW.commit_sequence OR (updated_commit_sequence = NEW.commit_sequence AND updated_ordinal < NEW.ordinal));
+END;
+
+CREATE TRIGGER chat_reveal_fact_update AFTER UPDATE ON memory_fact_ordinals
+WHEN NEW.fact_domain = 'conversations.revealDelivery'
+  AND (NEW.commit_sequence > OLD.commit_sequence OR (NEW.commit_sequence = OLD.commit_sequence AND NEW.ordinal > OLD.ordinal))
+  AND NOT EXISTS (
+    SELECT 1 FROM current_rows r
+    JOIN memory_message_completions mc
+      ON mc.world_id = (SELECT world_id FROM world_state LIMIT 1)
+     AND mc.message_id = r.value_json ->> '$.mail.messageId'
+    WHERE r.domain = 'conversations.revealDelivery' AND r.id = NEW.fact_key
+  )
+BEGIN
+  UPDATE memory_entries
+  SET updated_commit_sequence = NEW.commit_sequence, updated_ordinal = NEW.ordinal
+  WHERE category = 'blindReply'
+    AND world_id = (SELECT world_id FROM world_state LIMIT 1)
+    AND entry_key = (SELECT json_array(cr.value_json ->> '$.conversationId', cr.value_json ->> '$.replyId')
+      FROM current_rows cr WHERE cr.domain = 'conversations.revealDelivery' AND cr.id = NEW.fact_key)
+    AND (updated_commit_sequence < NEW.commit_sequence OR (updated_commit_sequence = NEW.commit_sequence AND updated_ordinal < NEW.ordinal));
+
+  UPDATE memory_entry_roles
+  SET updated_commit_sequence = NEW.commit_sequence, updated_ordinal = NEW.ordinal
+  WHERE category = 'blindReply'
+    AND world_id = (SELECT world_id FROM world_state LIMIT 1)
+    AND entry_key = (SELECT json_array(cr.value_json ->> '$.conversationId', cr.value_json ->> '$.replyId')
+      FROM current_rows cr WHERE cr.domain = 'conversations.revealDelivery' AND cr.id = NEW.fact_key)
+    AND (updated_commit_sequence < NEW.commit_sequence OR (updated_commit_sequence = NEW.commit_sequence AND updated_ordinal < NEW.ordinal));
+END;
+
+CREATE TRIGGER chat_reconciled_reveal_entry_insert AFTER INSERT ON memory_entries
+WHEN NEW.category = 'message' AND NEW.published_commit_sequence > NEW.created_commit_sequence
+BEGIN
+  UPDATE memory_entries
+  SET updated_commit_sequence = NEW.published_commit_sequence, updated_ordinal = NEW.published_ordinal
+  WHERE category = 'blindReply'
+    AND world_id = NEW.world_id
+    AND entry_key = (
+      SELECT json_array(mm.reply_conversation_id, mm.reply_id)
+      FROM memory_message_map mm
+      WHERE mm.message_id = NEW.entry_key AND mm.reply_conversation_id IS NOT NULL AND mm.reply_id IS NOT NULL
+    )
+    AND (updated_commit_sequence < NEW.published_commit_sequence
+      OR (updated_commit_sequence = NEW.published_commit_sequence AND updated_ordinal < NEW.published_ordinal));
+
+  UPDATE memory_entry_roles
+  SET updated_commit_sequence = NEW.published_commit_sequence, updated_ordinal = NEW.published_ordinal
+  WHERE category = 'blindReply'
+    AND world_id = NEW.world_id
+    AND entry_key = (
+      SELECT json_array(mm.reply_conversation_id, mm.reply_id)
+      FROM memory_message_map mm
+      WHERE mm.message_id = NEW.entry_key AND mm.reply_conversation_id IS NOT NULL AND mm.reply_id IS NOT NULL
+    )
+    AND (updated_commit_sequence < NEW.published_commit_sequence
+      OR (updated_commit_sequence = NEW.published_commit_sequence AND updated_ordinal < NEW.published_ordinal));
+END;
+
+CREATE TRIGGER chat_message_completion_insert AFTER INSERT ON memory_message_completions
+BEGIN
+  UPDATE memory_entries
+  SET updated_commit_sequence = NEW.commit_sequence, updated_ordinal = NEW.ordinal
+  WHERE category = 'message' AND world_id = NEW.world_id AND entry_key = NEW.message_id
+    AND (updated_commit_sequence < NEW.commit_sequence OR (updated_commit_sequence = NEW.commit_sequence AND updated_ordinal < NEW.ordinal));
+
+  UPDATE memory_entry_roles
+  SET updated_commit_sequence = NEW.commit_sequence, updated_ordinal = NEW.ordinal
+  WHERE category = 'message' AND world_id = NEW.world_id AND entry_key = NEW.message_id
+    AND (updated_commit_sequence < NEW.commit_sequence OR (updated_commit_sequence = NEW.commit_sequence AND updated_ordinal < NEW.ordinal));
+
+  UPDATE memory_entries
+  SET updated_commit_sequence = NEW.commit_sequence, updated_ordinal = NEW.ordinal
+  WHERE category = 'blindReply' AND world_id = NEW.world_id
+    AND entry_key = COALESCE(
+      (
+        SELECT json_array(r.value_json ->> '$.conversationId', r.value_json ->> '$.replyId')
+        FROM current_rows r
+        WHERE r.domain = 'conversations.revealDelivery' AND r.value_json ->> '$.mail.messageId' = NEW.message_id
+        LIMIT 1
+      ),
+      (
+        SELECT json_array(mm.reply_conversation_id, mm.reply_id)
+        FROM memory_message_map mm
+        WHERE mm.message_id = NEW.message_id AND mm.reply_conversation_id IS NOT NULL AND mm.reply_id IS NOT NULL
+        LIMIT 1
+      )
+    )
+    AND (updated_commit_sequence < NEW.commit_sequence OR (updated_commit_sequence = NEW.commit_sequence AND updated_ordinal < NEW.ordinal));
+
+  UPDATE memory_entry_roles
+  SET updated_commit_sequence = NEW.commit_sequence, updated_ordinal = NEW.ordinal
+  WHERE category = 'blindReply' AND world_id = NEW.world_id
+    AND entry_key = COALESCE(
+      (
+        SELECT json_array(r.value_json ->> '$.conversationId', r.value_json ->> '$.replyId')
+        FROM current_rows r
+        WHERE r.domain = 'conversations.revealDelivery' AND r.value_json ->> '$.mail.messageId' = NEW.message_id
+        LIMIT 1
+      ),
+      (
+        SELECT json_array(mm.reply_conversation_id, mm.reply_id)
+        FROM memory_message_map mm
+        WHERE mm.message_id = NEW.message_id AND mm.reply_conversation_id IS NOT NULL AND mm.reply_id IS NOT NULL
+        LIMIT 1
+      )
+    )
+    AND (updated_commit_sequence < NEW.commit_sequence OR (updated_commit_sequence = NEW.commit_sequence AND updated_ordinal < NEW.ordinal));
+END;
+
+CREATE TRIGGER chat_round_fact_insert AFTER INSERT ON memory_fact_ordinals
+WHEN NEW.fact_domain IN ('occupancy.attempt', 'execution.finalEvidence', 'execution.mailSource', 'execution.toolProgress')
+BEGIN
+  INSERT INTO chat_round_changes(world_id, role_id, attempt_id, domain, row_id, commit_sequence, ordinal)
+  SELECT
+    COALESCE(
+      CASE WHEN cr.domain = 'occupancy.attempt' THEN cr.value_json ->> '$.binding.round.role.worldId' ELSE cr.value_json ->> '$.round.role.worldId' END,
+      (SELECT world_id FROM world_state LIMIT 1)
+    ),
+    CASE WHEN cr.domain = 'occupancy.attempt' THEN cr.value_json ->> '$.binding.round.role.roleId' ELSE cr.value_json ->> '$.round.role.roleId' END,
+    CASE WHEN cr.domain = 'occupancy.attempt' THEN cr.value_json ->> '$.binding.round.attemptId' ELSE cr.value_json ->> '$.round.attemptId' END,
+    cr.domain,
+    cr.id,
+    NEW.commit_sequence,
+    NEW.ordinal
+  FROM current_rows cr
+  WHERE cr.domain = NEW.fact_domain
+    AND cr.id = NEW.fact_key
+    AND (CASE WHEN cr.domain = 'occupancy.attempt' THEN cr.value_json ->> '$.binding.round.role.roleId' ELSE cr.value_json ->> '$.round.role.roleId' END) IS NOT NULL
+    AND (CASE WHEN cr.domain = 'occupancy.attempt' THEN cr.value_json ->> '$.binding.round.attemptId' ELSE cr.value_json ->> '$.round.attemptId' END) IS NOT NULL
+  UNION ALL
+  SELECT
+    COALESCE(cr.value_json ->> '$.round.role.worldId', (SELECT world_id FROM world_state LIMIT 1)),
+    cr.value_json ->> '$.round.role.roleId',
+    cr.value_json ->> '$.round.attemptId',
+    cr.domain,
+    cr.id,
+    NEW.commit_sequence,
+    NEW.ordinal
+  FROM current_rows cr
+  WHERE NEW.fact_domain = 'execution.finalEvidence'
+    AND cr.domain = 'execution.finalEvidence'
+    AND json_valid(NEW.fact_key)
+    AND json_type(NEW.fact_key) = 'array'
+    AND json_array_length(NEW.fact_key) = 2
+    AND cr.id = (NEW.fact_key ->> '$[1]')
+    AND (cr.value_json ->> '$.round.attemptId') = (NEW.fact_key ->> '$[0]')
+    AND (cr.value_json ->> '$.round.role.roleId') IS NOT NULL
+  ON CONFLICT DO NOTHING;
+END;
+
+CREATE TRIGGER chat_round_fact_update AFTER UPDATE ON memory_fact_ordinals
+WHEN NEW.fact_domain IN ('occupancy.attempt', 'execution.finalEvidence', 'execution.mailSource', 'execution.toolProgress')
+BEGIN
+  INSERT INTO chat_round_changes(world_id, role_id, attempt_id, domain, row_id, commit_sequence, ordinal)
+  SELECT
+    COALESCE(
+      CASE WHEN cr.domain = 'occupancy.attempt' THEN cr.value_json ->> '$.binding.round.role.worldId' ELSE cr.value_json ->> '$.round.role.worldId' END,
+      (SELECT world_id FROM world_state LIMIT 1)
+    ),
+    CASE WHEN cr.domain = 'occupancy.attempt' THEN cr.value_json ->> '$.binding.round.role.roleId' ELSE cr.value_json ->> '$.round.role.roleId' END,
+    CASE WHEN cr.domain = 'occupancy.attempt' THEN cr.value_json ->> '$.binding.round.attemptId' ELSE cr.value_json ->> '$.round.attemptId' END,
+    cr.domain,
+    cr.id,
+    NEW.commit_sequence,
+    NEW.ordinal
+  FROM current_rows cr
+  WHERE cr.domain = NEW.fact_domain
+    AND cr.id = NEW.fact_key
+    AND (CASE WHEN cr.domain = 'occupancy.attempt' THEN cr.value_json ->> '$.binding.round.role.roleId' ELSE cr.value_json ->> '$.round.role.roleId' END) IS NOT NULL
+    AND (CASE WHEN cr.domain = 'occupancy.attempt' THEN cr.value_json ->> '$.binding.round.attemptId' ELSE cr.value_json ->> '$.round.attemptId' END) IS NOT NULL
+  UNION ALL
+  SELECT
+    COALESCE(cr.value_json ->> '$.round.role.worldId', (SELECT world_id FROM world_state LIMIT 1)),
+    cr.value_json ->> '$.round.role.roleId',
+    cr.value_json ->> '$.round.attemptId',
+    cr.domain,
+    cr.id,
+    NEW.commit_sequence,
+    NEW.ordinal
+  FROM current_rows cr
+  WHERE NEW.fact_domain = 'execution.finalEvidence'
+    AND cr.domain = 'execution.finalEvidence'
+    AND json_valid(NEW.fact_key)
+    AND json_type(NEW.fact_key) = 'array'
+    AND json_array_length(NEW.fact_key) = 2
+    AND cr.id = (NEW.fact_key ->> '$[1]')
+    AND (cr.value_json ->> '$.round.attemptId') = (NEW.fact_key ->> '$[0]')
+    AND (cr.value_json ->> '$.round.role.roleId') IS NOT NULL
+  ON CONFLICT DO NOTHING;
+END;
+
+CREATE TRIGGER chat_round_original_insert AFTER INSERT ON current_rows
+WHEN NEW.domain = 'memory.original'
+  AND (NEW.value_json ->> '$.round.role.roleId') IS NOT NULL
+  AND (NEW.value_json ->> '$.round.attemptId') IS NOT NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM chat_round_changes c
+    WHERE c.attempt_id = NEW.value_json ->> '$.round.attemptId' AND c.commit_sequence = NEW.commit_sequence
+  )
+BEGIN
+  INSERT INTO chat_round_changes(world_id, role_id, attempt_id, domain, row_id, commit_sequence, ordinal)
+  VALUES (
+    COALESCE(NEW.value_json ->> '$.round.role.worldId', (SELECT world_id FROM world_state LIMIT 1)),
+    NEW.value_json ->> '$.round.role.roleId',
+    NEW.value_json ->> '$.round.attemptId',
+    NEW.domain,
+    NEW.id,
+    NEW.commit_sequence,
+    COALESCE((SELECT MAX(ordinal) + 1 FROM memory_fact_ordinals WHERE commit_sequence = NEW.commit_sequence), 0)
+  )
   ON CONFLICT DO NOTHING;
 END;
 

@@ -7,7 +7,7 @@ import type { AuthenticatedCaller, TransactionPort } from '@rawdesk/command-runt
 import { skillCommands } from '@rawdesk/command-runtime/skill-commands';
 import { waitHandlers, type WaitServices } from '@rawdesk/command-runtime/wait-commands';
 import type { WireCommandEnvelope } from '@rawdesk/contracts/base';
-import { readBlindReply, readGroupMailbox } from '@rawdesk/sqlite-store/group-read';
+import { readBlindReply } from '@rawdesk/sqlite-store/group-read';
 import { localSkillPackages } from '@rawdesk/system-integrations/skills/local-package';
 import type { mailHandlers } from '../server.js';
 import type { Start } from '../runtime/writer-config.js';
@@ -21,7 +21,6 @@ import { triggerHandlers } from './triggers.js';
 export function waitServices(db: DatabaseSync, now = Date.now): WaitServices {
   return {
     now,
-    readMailbox: (...args) => readGroupMailbox(db, ...args),
     canReadMailSource: (...args) => canReadEvidence(db, ...args),
     *readRows(domain) {
       for (const row of db.prepare('SELECT value_json, commit_sequence FROM current_rows WHERE domain=?').iterate(domain)) {
