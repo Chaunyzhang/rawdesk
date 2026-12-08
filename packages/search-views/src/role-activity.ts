@@ -53,7 +53,7 @@ function mailChat(mail: MailboxRef): RoleChatAddress {
 
 function projectRole(db: DatabaseSync, reader: Reader, facts: RoleFacts, { readHandoff, readVersion, readRoleEvidence }: ActivityRead) {
   const { role, worker, definition, occupant, attempt, vendor, account, waits, occurrences, resources,
-    children, originalRequests, dispatch, processed, exit, deliveries, work } = facts;
+    children, originalRequests, dispatch, processed, exit, deliveries, work, interrupt } = facts;
   const round = attempt?.binding.round;
   const evidence = round && readHandoff?.(round);
   const handoff = evidence && equal(evidence.target.round, round) && (!vendor ||
@@ -107,7 +107,7 @@ function projectRole(db: DatabaseSync, reader: Reader, facts: RoleFacts, { readH
     organizationVersion: definition?.version, workerVersion: worker?.version,
     occupancyGeneration: occupant?.occupancyGeneration, sessionId: occupant?.sessionId, execution: occupant?.execution,
     vendorConnectionGeneration: vendor?.vendorConnectionGeneration, vendorRound: vendor,
-    ...(round && { round, interrupt: reader.controls(role, { attemptId: round.attemptId }) }), attemptState: attempt?.state,
+    ...(round && { round, interrupt }), attemptState: attempt?.state,
     ...(round && readVersion && { version: readVersion(round) }),
     ...(remoteExecution && { remoteExecution }),
     terminalSourceId: attempt?.terminalSourceId, verifiedExit: exit, paused: dispatch?.paused,
@@ -286,6 +286,8 @@ export function activitySnapshot(snapshot: RoleActivitySnapshot): ActivitySnapsh
 export function readActivityUpdates(db: DatabaseSync, viewer: Viewer, read: ActivitySubscribeRead): ActivityUpdate {
   const afterPos = validateExclusivePosition(read.after);
   db.exec('BEGIN');
+  let eventIter: Iterator<ActivityEvent & { ordinal: number }> | undefined;
+  let roleIter: Iterator<RoleChangeRecord> | undefined;
   try {
     const { scope } = read;
     const connectionGeneration = typeof read.connectionGeneration === 'function' ? read.connectionGeneration() : read.connectionGeneration;
@@ -295,18 +297,18 @@ export function readActivityUpdates(db: DatabaseSync, viewer: Viewer, read: Acti
       return { events: [], from: afterPos, through: afterPos, caughtUp: true };
     }
     const { organizationVersion, collection } = reader;
-    const eventIter = reader.eventChangesAfter(afterPos, watermark)[Symbol.iterator]();
-    const roleIter = reader.roleChangesAfter(afterPos, watermark)[Symbol.iterator]();
+    eventIter = reader.eventChangesAfter(afterPos, watermark)[Symbol.iterator]();
+    roleIter = reader.roleChangesAfter(afterPos, watermark)[Symbol.iterator]();
     const pullEvent = (): (ActivityEvent & { ordinal: number }) | undefined => {
       while (true) {
-        const next = eventIter.next();
+        const next = eventIter!.next();
         if (next.done) return undefined;
         const projected = read.projectEvent ? read.projectEvent(next.value, reader, true) : next.value;
         if (projected) return { ...projected, ordinal: next.value.ordinal };
       }
     };
     const pullRole = (): RoleChangeRecord | undefined => {
-      const next = roleIter.next();
+      const next = roleIter!.next();
       return next.done ? undefined : next.value;
     };
     type Entry =
@@ -353,7 +355,12 @@ export function readActivityUpdates(db: DatabaseSync, viewer: Viewer, read: Acti
       ? { commitSequence: watermark, atCommitEnd: true }
       : { commitSequence: last!.commitSequence, ordinal: last!.ordinal };
     return { events, from: afterPos, through, caughtUp };
-  } finally { db.exec('ROLLBACK'); }
+  } finally {
+    // Close active StatementSync.iterate() cursors before ROLLBACK so the WAL read snapshot is released.
+    eventIter?.return?.();
+    roleIter?.return?.();
+    db.exec('ROLLBACK');
+  }
 }
 
 // Use on a single query's display collection. Closure comes from the

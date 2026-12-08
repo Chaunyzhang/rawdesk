@@ -55,67 +55,179 @@ function withDb(run: (ctx: {
 
 it('uses SQLite indexes without full table scans and keeps readRoles query count constant across role counts', () => withDb(({ db, reader, commit }) => {
   const roles = Array.from({ length: 20 }, (_, i) => `r-${String(i).padStart(2, '0')}`);
-  commit('init-20-roles', tx => {
+  const rnd = (id: string) => ({
+    role: role(id), attemptId: `att-${id}`, roundId: `rnd-${id}`, sessionId: `s-${id}`, occupancyGeneration: 1,
+  });
+  const initSeq = commit('init-20-roles', tx => {
     tx.apply({
       rows: [
         change('organization.world', world.worldId, { roleIds: roles }),
         ...roles.map(id => change('organization.role', id, { displayName: id })),
-        ...roles.map((id, i) => change('wakeups.wait', `w-${id}`, {
-          waitId: `w-${id}`, role: role(id), kind: 'timer', status: 'pending',
-          round: { role: role(id), attemptId: `att-${id}`, roundId: `rnd-${id}`, sessionId: `s-${id}`, occupancyGeneration: 1 },
-          seenThrough: i, nextDueAtMs: 50_000 + i,
-        })),
-        ...roles.map(id => change('occupancy.current', id, {
-          role: role(id), sessionId: `s-${id}`, occupancyGeneration: 1, attemptId: `att-${id}`, execution: host,
-        })),
-        ...roles.map(id => change('occupancy.attempt', `att-${id}`, {
-          binding: { round: { role: role(id), attemptId: `att-${id}`, roundId: `rnd-${id}`, sessionId: `s-${id}`, occupancyGeneration: 1 }, execution: host },
-          state: 'inRound',
-        })),
+        ...roles.flatMap((id, i) => [
+          change('wakeups.wait', `w-${id}`, {
+            waitId: `w-${id}`, role: role(id), kind: 'timer', status: 'pending',
+            round: rnd(id), seenThrough: i, nextDueAtMs: 50_000 + i,
+          }),
+          change('wakeups.occurrence', `occ-${id}`, {
+            occurrenceId: `occ-${id}`, actionId: `act-occ-${id}`, kind: 'wait', waitId: `w-${id}`,
+            dueAtMs: 50_000 + i, occurredAt: 10_000, receipt: { commandId: 'init-20-roles', commitSequence: tx.commitSequence },
+            role: role(id), round: rnd(id), scope: { scope: 'world', worldId: world.worldId }, status: 'pending',
+          }),
+          change('occupancy.current', id, {
+            role: role(id), sessionId: `s-${id}`, occupancyGeneration: 1, attemptId: `att-${id}`, execution: host,
+          }),
+          change('occupancy.attempt', `att-${id}`, { binding: { round: rnd(id), execution: host }, state: 'inRound' }),
+          change('execution.vendorRound', `att-${id}`, {
+            round: rnd(id), vendorSessionId: `vs-${id}`, vendorConnectionGeneration: 1, vendorRoundId: `vr-${id}`,
+          }),
+          change('occupancy.interrupt', `att-${id}`, { round: rnd(id), commandId: `cmd-int-${id}`, cancelState: 'sent' }),
+          change('occupancy.liveResource', `res-${id}`, {
+            resource: {
+              kind: 'approval', requestId: `req-${id}`, sourceRef: `src-${id}`, state: 'live',
+              target: { round: rnd(id), vendorSessionId: `vs-${id}`, vendorConnectionGeneration: 1, vendorRoundId: `vr-${id}` },
+            },
+          }),
+          change('execution.providerRequest', JSON.stringify([`att-${id}`, `req-${id}`]), {
+            attemptId: `att-${id}`, toolCallId: `tc-${id}`,
+          }),
+          change('execution.reconciliation', JSON.stringify([`att-${id}`, `req-${id}`, null]), {
+            decision: { round: rnd(id), originalRequestId: `req-${id}`, state: 'abandoned' },
+            externalEffect: { state: 'unknown', sourceRef: `src-rec-${id}` },
+          }),
+          change('assignments.assignment', `assn-${id}`, {
+            assignmentId: `assn-${id}`, dispatchCommandId: `cmd-disp-${id}`,
+            origin: { role: role(id), conversationId: `owner/${id}`, messageId: `msg-${id}` },
+            offeredTo: role(id), workspace: { ownerDeviceId: host.deviceId, rootId: 'office', relativePath: id },
+            scope: 'world', worldId: world.worldId,
+          }),
+          change('conversations.message', `msg-${id}`, {
+            messageId: `msg-${id}`, conversationId: `owner/${id}`, sender: ownerAuthor, recipients: [role(id)],
+            memberVersion: 1, scope: 'world', worldId: world.worldId, body: `hi-${id}`,
+            commandId: `cmd-disp-${id}`, commitSequence: tx.commitSequence,
+          }),
+          change('conversations.delivery', JSON.stringify([`msg-${id}`, id]), {
+            messageId: `msg-${id}`, recipient: role(id), memberVersion: 1,
+            commitSequence: tx.commitSequence, status: 'pending',
+          }),
+          change('assignments.delivery', `deliv-${id}`, {
+            deliveryId: `deliv-${id}`, assignmentId: `assn-${id}`, commandId: `cmd-deliv-${id}`,
+            sender: { role: role(id) }, initiator: roleAuthor(role(id)),
+            mail: { role: role(id), conversationId: `owner/${id}`, messageId: `msg-${id}` }, artifacts: [],
+          }),
+        ]),
       ],
       events: roles.map(id => ev('fixture.roleEv', role(id), `ev-${id}`)),
     });
   });
 
-  // EXPLAIN QUERY PLAN checks for index-backed single-role / global event & role-change scans and partial current_rows indexes.
-  const plans = [
-    reader.prepare(`EXPLAIN QUERY PLAN
-      SELECT e.event_json, are.ordinal FROM activity_role_events are
-      JOIN activity_events ae USING (event_id) JOIN events e USING (event_id)
-      WHERE are.role_id = ? AND are.commit_sequence > ? AND are.commit_sequence <= ?
-      ORDER BY are.commit_sequence DESC, are.ordinal DESC, are.event_id DESC`).all('r-00', 0, 10),
-    reader.prepare(`EXPLAIN QUERY PLAN
-      SELECT e.event_json, ae.ordinal FROM activity_events ae JOIN events e USING (event_id)
-      WHERE ae.commit_sequence > ? AND ae.commit_sequence <= ?
-      ORDER BY ae.commit_sequence DESC, ae.ordinal DESC, ae.event_id DESC`).all(0, 10),
-    reader.prepare(`EXPLAIN QUERY PLAN
-      SELECT commit_sequence, role_id FROM activity_role_changes
-      WHERE role_id = ? AND commit_sequence >= ? AND commit_sequence <= ?
-      ORDER BY commit_sequence ASC`).all('r-00', 0, 10),
-    reader.prepare(`EXPLAIN QUERY PLAN
-      SELECT value_json ->> '$.role.roleId' AS rid, value_json FROM current_rows
-      WHERE domain='wakeups.wait' AND value_json ->> '$.status'='pending'
-        AND value_json ->> '$.role.roleId' IN (SELECT value FROM json_each(?)) ORDER BY commit_sequence,id`).all(JSON.stringify(roles)),
-  ];
-  for (const rows of plans) {
+  // EXPLAIN QUERY PLAN checks for exact production SQL across events, role-changes, and all batched current_rows queries.
+  const checkPlan = (sql: string, params: (string | number)[], extra?: (details: string) => void) => {
+    const rows = reader.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params);
     const details = rows.map(r => String((r as { detail: unknown }).detail)).join(' | ');
     expect(details).toContain('SEARCH');
     expect(details).not.toContain('SCAN events');
     expect(details).not.toContain('SCAN current_rows');
-  }
+    expect(details).not.toContain('current_rows_sequence');
+    extra?.(details);
+  };
 
-  // Constant SQL statement count & execution count whether 1 role or all 20 roles are loaded.
+  checkPlan(
+    `SELECT e.event_json, are.ordinal FROM activity_role_events are
+     JOIN events e USING (event_id)
+     WHERE are.role_id = ? AND are.commit_sequence > ? AND are.commit_sequence <= ?
+     ORDER BY are.commit_sequence DESC, are.ordinal DESC, are.event_id DESC`,
+    ['r-00', 0, 10],
+    d => expect(d).not.toContain('activity_events'),
+  );
+  checkPlan(
+    `SELECT e.event_json, ae.ordinal FROM activity_events ae JOIN events e USING (event_id)
+     WHERE ae.commit_sequence > ? AND ae.commit_sequence <= ?
+     ORDER BY ae.commit_sequence DESC, ae.ordinal DESC, ae.event_id DESC`,
+    [0, 10],
+  );
+  checkPlan(
+    `SELECT commit_sequence, role_id FROM activity_role_changes
+     WHERE role_id = ? AND commit_sequence >= ? AND commit_sequence <= ?
+     ORDER BY commit_sequence ASC`,
+    ['r-00', 0, 10],
+  );
+  checkPlan(
+    `SELECT cr.domain,cr.version,cr.value_json,cr.commit_sequence,j.value AS aid
+     FROM json_each(?) j CROSS JOIN current_rows cr
+     WHERE cr.domain IN ('assignments.delivery','assignments.action','assignments.todo','assignments.graph')
+       AND json_extract(cr.value_json,'$.assignmentId') = j.value
+     ORDER BY cr.commit_sequence,cr.id`,
+    [JSON.stringify(['assn-r-00'])],
+  );
+  checkPlan(
+    `SELECT cr.id,cr.value_json FROM json_each(?) j CROSS JOIN current_rows cr
+     WHERE cr.domain='execution.providerRequest' AND cr.value_json ->> '$.attemptId' = j.value
+     ORDER BY cr.commit_sequence,cr.id`,
+    [JSON.stringify(['att-r-00'])],
+  );
+  checkPlan(
+    `SELECT cr.value_json FROM json_each(?) j CROSS JOIN current_rows cr
+     WHERE cr.domain='execution.reconciliation' AND cr.value_json ->> '$.decision.round.attemptId' = j.value
+     ORDER BY cr.commit_sequence,cr.id`,
+    [JSON.stringify(['att-r-00'])],
+  );
+  checkPlan(
+    `SELECT j.value AS rid, cr.value_json FROM json_each(?) j CROSS JOIN current_rows cr
+     WHERE cr.domain='wakeups.wait' AND cr.value_json ->> '$.status'='pending'
+       AND cr.value_json ->> '$.role.roleId' = j.value
+     ORDER BY cr.commit_sequence,cr.id`,
+    [JSON.stringify(roles)],
+  );
+  checkPlan(
+    `SELECT j.value AS rid, cr.value_json FROM json_each(?) j CROSS JOIN current_rows cr
+     WHERE cr.domain='wakeups.occurrence' AND cr.value_json ->> '$.status'='pending'
+       AND cr.value_json ->> '$.role.roleId' = j.value
+     ORDER BY cr.commit_sequence,cr.id`,
+    [JSON.stringify(roles)],
+  );
+  checkPlan(
+    `SELECT j.value ->> '$[0]' AS rid, cr.value_json FROM json_each(?) j CROSS JOIN current_rows cr
+     WHERE cr.domain='occupancy.liveResource'
+       AND cr.value_json ->> '$.resource.target.round.role.roleId' = j.value ->> '$[0]'
+       AND cr.value_json ->> '$.resource.target.round.occupancyGeneration' = j.value ->> '$[1]'
+     ORDER BY cr.commit_sequence,cr.id`,
+    [JSON.stringify(roles.map(id => [id, 1]))],
+    d => expect(d).toContain('activity_live_resource_role'),
+  );
+  checkPlan(
+    `SELECT ara.role_id,ara.assignment_id FROM json_each(?) j
+     CROSS JOIN activity_role_assignments ara ON ara.role_id = j.value
+     CROSS JOIN current_rows a ON a.domain='assignments.assignment' AND a.id=ara.assignment_id
+     ORDER BY a.commit_sequence,a.id`,
+    [JSON.stringify(roles)],
+    d => expect(d).toContain('sqlite_autoindex_activity_role_assignments_1'),
+  );
+
+  // Constant SQL statement count & execution count across role counts (including interrupts, waits, occurrences, liveResources, and batched deliveries).
+  const isVisibilityProbe = (sql: string) =>
+    sql.includes('memory_blind') || sql.includes('memory_pending_blind_replies') ||
+    sql.includes('memory_message_map') || sql.includes('memory_pending_sources WHERE') ||
+    sql.includes('conversations.revealDelivery') || sql.includes("domain='execution.finalEvidence'") ||
+    sql.includes('device_id, instance_id, world_id FROM world_state') ||
+    sql.includes('WHERE domain=? AND id=?') || sql.includes("domain='assignments.assignment' AND id=?") ||
+    sql.includes("domain='memory.original' AND id=?");
   const countQueries = (ids: string[]) => {
     const dbPath = db.location()!;
     const freshReader = new DatabaseSync(dbPath, { readOnly: true });
     let prepared = 0;
-    let executed = 0;
+    let readerExecuted = 0;
+    let deliveryBatchQueries = 0;
+    let singleInterruptLookups = 0;
+    let singleDeliveryLookups = 0;
     const origPrepare = freshReader.prepare.bind(freshReader);
     freshReader.prepare = ((sql: string) => {
-      prepared++;
+      if (!isVisibilityProbe(sql)) prepared++;
       const stmt = origPrepare(sql);
       const wrap = <T extends (...args: never[]) => unknown>(fn: T) => ((...args: Parameters<T>) => {
-        executed++;
+        if (sql.includes("domain='conversations.delivery'") && sql.includes('json_each')) deliveryBatchQueries++;
+        if (sql.includes('WHERE domain=? AND id=?') && args[0] === 'occupancy.interrupt') singleInterruptLookups++;
+        if (sql.includes('WHERE domain=? AND id=?') && args[0] === 'conversations.delivery') singleDeliveryLookups++;
+        if (!isVisibilityProbe(sql)) readerExecuted++;
         return fn(...args);
       }) as T;
       stmt.get = wrap(stmt.get.bind(stmt));
@@ -127,14 +239,99 @@ it('uses SQLite indexes without full table scans and keeps readRoles query count
       const r = openRoleActivityRead(freshReader, { world }, ownerViewer);
       const loaded = r.readRoles(ids);
       expect(loaded).toHaveLength(ids.length);
-      return { prepared, executed };
+      for (const item of loaded) {
+        expect(item.interrupt?.cancelState).toBe('sent');
+        expect(item.deliveries).toHaveLength(1);
+        expect(item.waits).toHaveLength(1);
+        expect(item.occurrences).toHaveLength(1);
+        expect(item.resources).toHaveLength(1);
+        expect(item.originalRequests?.provider).toHaveLength(1);
+        expect(item.originalRequests?.reconciliations).toHaveLength(1);
+      }
+      return { prepared, readerExecuted, deliveryBatchQueries, singleInterruptLookups, singleDeliveryLookups };
     } finally {
       freshReader.close();
     }
   };
   const for1 = countQueries([roles[0]!]);
   const for20 = countQueries(roles);
-  expect(for20).toEqual(for1);
+  expect(for20).toEqual({
+    prepared: for1.prepared,
+    readerExecuted: for1.readerExecuted,
+    deliveryBatchQueries: 1,
+    singleInterruptLookups: 0,
+    singleDeliveryLookups: 0,
+  });
+
+  // Without per-role provenance items, even total (unfiltered) SQLite prepare & execution counts are identical for 1 vs 20 roles.
+  withDb(({ db: pureDb, commit: pureCommit }) => {
+    pureCommit('pure-20', tx => {
+      tx.apply({
+        rows: [
+          change('organization.world', world.worldId, { roleIds: roles }),
+          ...roles.map(id => change('organization.role', id, { displayName: id })),
+          ...roles.flatMap((id, i) => [
+            change('wakeups.wait', `pw-${id}`, {
+              waitId: `pw-${id}`, role: role(id), kind: 'timer', status: 'pending', round: rnd(id), seenThrough: i, nextDueAtMs: 50_000 + i,
+            }),
+            change('occupancy.current', id, {
+              role: role(id), sessionId: `s-${id}`, occupancyGeneration: 1, attemptId: `att-${id}`, execution: host,
+            }),
+            change('occupancy.attempt', `att-${id}`, { binding: { round: rnd(id), execution: host }, state: 'inRound' }),
+            change('occupancy.interrupt', `att-${id}`, { round: rnd(id), commandId: `cmd-pint-${id}`, cancelState: 'sent' }),
+          ]),
+        ],
+      });
+    });
+    const measureTotal = (ids: string[]) => {
+      const rdb = new DatabaseSync(pureDb.location()!, { readOnly: true });
+      let prepared = 0;
+      let executed = 0;
+      const orig = rdb.prepare.bind(rdb);
+      rdb.prepare = ((sql: string) => {
+        prepared++;
+        const stmt = orig(sql);
+        const wrap = <T extends (...args: never[]) => unknown>(fn: T) => ((...args: Parameters<T>) => {
+          executed++;
+          return fn(...args);
+        }) as T;
+        stmt.get = wrap(stmt.get.bind(stmt));
+        stmt.all = wrap(stmt.all.bind(stmt));
+        stmt.iterate = wrap(stmt.iterate.bind(stmt));
+        return stmt;
+      }) as typeof rdb.prepare;
+      try {
+        expect(openRoleActivityRead(rdb, { world }, ownerViewer).readRoles(ids)).toHaveLength(ids.length);
+        return { prepared, executed };
+      } finally { rdb.close(); }
+    };
+    expect(measureTotal(roles)).toEqual(measureTotal([roles[0]!]));
+  });
+
+  // Global roleChangesAfter with zero changes executes 0 current_rows role-existence queries.
+  const noRoleEvSeq = commit('world-ev-only', tx => tx.apply({ events: [ev('fixture.worldOnly', world, 'ev-world-only')] }));
+  const sqlList: string[] = [];
+  const spyDb = new DatabaseSync(db.location()!, { readOnly: true });
+  try {
+    const origPrep = spyDb.prepare.bind(spyDb);
+    spyDb.prepare = ((sql: string) => {
+      const stmt = origPrep(sql);
+      const wrap = <T extends (...args: never[]) => unknown>(fn: T) => ((...args: Parameters<T>) => {
+        sqlList.push(sql);
+        return fn(...args);
+      }) as T;
+      stmt.get = wrap(stmt.get.bind(stmt));
+      stmt.all = wrap(stmt.all.bind(stmt));
+      stmt.iterate = wrap(stmt.iterate.bind(stmt));
+      return stmt;
+    }) as typeof spyDb.prepare;
+    const spyRead = openRoleActivityRead(spyDb, { world }, ownerViewer);
+    sqlList.length = 0;
+    expect([...spyRead.roleChangesAfter({ commitSequence: initSeq, atCommitEnd: true }, noRoleEvSeq)]).toEqual([]);
+    expect(sqlList.some(s => s.includes('current_rows'))).toBe(false);
+  } finally {
+    spyDb.close();
+  }
 }));
 
 it('preserves deterministic ordinals across >100 same-commit items, role filters, and cursor pagination', () => withDb(({ reader, commit }) => {
@@ -223,6 +420,7 @@ it('preserves deterministic ordinals across >100 same-commit items, role filters
 
 it('indexes deleted mail, zero-recipient notices, blind visibility, and pending-source reconciliation', () => withDb(({ db, reader, commit }) => {
   const collector = role('collector'), sender = role('sender'), peer = role('peer'), outsider = role('outsider');
+  const rndC = { role: collector, attemptId: 'att-c', roundId: 'r-c', sessionId: 's-c', occupancyGeneration: 1 };
   commit('init', tx => {
     tx.apply({
       rows: [
@@ -231,15 +429,25 @@ it('indexes deleted mail, zero-recipient notices, blind visibility, and pending-
         change('conversations.membership', 'direct-ab', {
           kind: 'group', members: [roleAuthor(sender), roleAuthor(peer)], memberVersion: 1,
         }),
+        change('memory.original', originalId({ holder: host, sourceId: 'src-act' }), {
+          recordId: originalId({ holder: host, sourceId: 'src-act' }), holder: host, sourceId: 'src-act',
+          kind: 'action', scope: 'world', worldId: world.worldId, role: collector, round: rndC,
+          author: roleAuthor(collector), commandId: 'cmd-src-act', occurredAtMs: 10_000, body: 'action source',
+        }),
       ],
     });
   });
 
-  // 1. Committed direct mail + zero-recipient notice + blind reply.
+  // 1. Committed direct mail + assignment dispatch mail + zero-recipient notice + blind reply.
   const mailMsg: Message = {
     messageId: 'msg-del', sender: roleAuthor(sender), conversationId: 'direct-ab', recipients: [peer],
     memberVersion: 1, scope: 'world', worldId: world.worldId, body: 'deleted after collection',
     commandId: 'cmd-mail-del', commitSequence: 2,
+  };
+  const dispMsg: Message = {
+    messageId: 'msg-disp-del', sender: roleAuthor(sender), conversationId: 'direct-ab', recipients: [peer],
+    memberVersion: 1, scope: 'world', worldId: world.worldId, body: 'deleted assignment dispatch',
+    commandId: 'cmd-disp-del', causeKind: 'assignment', causeId: 'job-del', commitSequence: 2,
   };
   const noticeMsg: Message = {
     messageId: 'msg-notice', sender: roleAuthor(collector), conversationId: 'owner/collector', recipients: [],
@@ -247,23 +455,63 @@ it('indexes deleted mail, zero-recipient notices, blind visibility, and pending-
     commandId: 'cmd-notice', causeKind: 'action', causeId: 'act-1', commitSequence: 2,
   };
   const deliveryReceipt: RecipientReceipt = { messageId: 'msg-del', recipient: peer, memberVersion: 1, commitSequence: 2, status: 'pending' };
+  const dispReceipt: RecipientReceipt = { messageId: 'msg-disp-del', recipient: peer, memberVersion: 1, commitSequence: 2, status: 'pending' };
 
   const sMail = commit('mail-and-notice', tx => {
     tx.apply({
       rows: [
+        change('occupancy.current', collector.roleId, {
+          role: collector, sessionId: 's-c', occupancyGeneration: 1, attemptId: 'att-c', execution: host,
+        }),
+        change('occupancy.attempt', 'att-c', { binding: { round: rndC, execution: host }, state: 'inRound' }),
+        change('execution.vendorRound', 'att-c', {
+          round: rndC, vendorSessionId: 'vs-c', vendorConnectionGeneration: 1, vendorRoundId: 'vr-c',
+        }),
         change('approvals.action', 'act-1', {
           binding: {
             actionId: 'act-1',
+            scope: 'world',
+            worldId: world.worldId,
             execution: host,
             request: { kind: 'session', connectionId: 'c1', requestId: 'r1' },
             mailbox: { role: collector, conversationId: 'owner/collector', messageId: noticeMsg.messageId },
-            originalAction: {
-              holder: host,
-              sourceId: 'src-act',
-              round: { role: collector, attemptId: 'att-c', roundId: 'r-c', sessionId: 's-c', occupancyGeneration: 1 },
-              sourceRef: 'src-act',
-            },
+            originalAction: { holder: host, sourceId: 'src-act', round: rndC, sourceRef: 'src-act' },
           },
+        }),
+        change('owner-inbox.item', 'item-1', {
+          itemId: 'item-1', kind: 'approval', sourceId: 'act-1', status: 'open',
+          sourceRole: collector, conversationId: 'owner/collector', scope: 'world', worldId: world.worldId,
+        }),
+        change('approvals.approval', 'app-1', {
+          approvalId: 'app-1', actionId: 'act-1', itemId: 'item-1', state: 'pending',
+        }),
+        change('execution.mailIntent', 'att-c', {
+          round: rndC, intentId: 'intent-c', commandId: 'cmd-intent-c', conversationId: 'owner/collector',
+          causeId: 'act-1', messageIds: [noticeMsg.messageId],
+        }),
+        change('execution.openInput', 'att-c', { vendorRequestId: 'open-c' }),
+        change('execution.providerRequest', JSON.stringify(['att-c', 'req-c']), {
+          attemptId: 'att-c', actionId: 'act-1', toolCallId: 'tool-c',
+        }),
+        change('occupancy.liveResource', 'res-c', {
+          resource: {
+            kind: 'approval', requestId: 'req-c', sourceRef: 'src-act', state: 'live',
+            target: { round: rndC, vendorSessionId: 'vs-c', vendorConnectionGeneration: 1, vendorRoundId: 'vr-c' },
+          },
+        }),
+        change('assignments.assignment', 'job-del', {
+          assignmentId: 'job-del', dispatchCommandId: 'cmd-disp-del',
+          origin: { role: sender, conversationId: 'direct-ab', messageId: dispMsg.messageId },
+          offeredTo: peer, workspace: { ownerDeviceId: host.deviceId, rootId: 'office', relativePath: 'peer' },
+          scope: 'world', worldId: world.worldId,
+        }),
+        change('assignments.todo', 'todo-del', {
+          todoId: 'todo-del', assignmentId: 'job-del', title: 'after deleted mail', status: 'open',
+          source: { role: sender, conversationId: 'direct-ab', messageId: mailMsg.messageId },
+        }),
+        change('assignments.todo', 'todo-blind', {
+          todoId: 'todo-blind', assignmentId: 'job-del', title: 'hidden blind todo', status: 'open',
+          source: { role: collector, conversationId: 'owner/collector', messageId: noticeMsg.messageId },
         }),
         change('conversations.membership', 'blind-conv', {
           kind: 'blind', collector: roleAuthor(collector), members: [roleAuthor(collector), roleAuthor(sender)], memberVersion: 1,
@@ -276,6 +524,8 @@ it('indexes deleted mail, zero-recipient notices, blind visibility, and pending-
         }),
         change('conversations.message', mailMsg.messageId, mailMsg),
         change('conversations.delivery', JSON.stringify([mailMsg.messageId, peer.roleId]), deliveryReceipt),
+        change('conversations.message', dispMsg.messageId, dispMsg),
+        change('conversations.delivery', JSON.stringify([dispMsg.messageId, peer.roleId]), dispReceipt),
         change('conversations.message', noticeMsg.messageId, noticeMsg),
       ],
       events: [
@@ -286,7 +536,7 @@ it('indexes deleted mail, zero-recipient notices, blind visibility, and pending-
   });
 
   // Delete mail rows directly to simulate archival deletion while memory_message_map + memory.original persist.
-  db.exec(`DELETE FROM current_rows WHERE domain IN ('conversations.message', 'conversations.delivery') AND id LIKE '%msg-del%'`);
+  db.exec(`DELETE FROM current_rows WHERE domain IN ('conversations.message', 'conversations.delivery') AND (id LIKE '%msg-del%' OR id LIKE '%msg-disp-del%')`);
   db.exec(`DELETE FROM current_rows WHERE domain = 'conversations.message' AND id = 'msg-notice'`);
 
   const peerAfterDelete = openRoleActivityRead(reader, { world, roleId: peer.roleId }, { author: roleAuthor(peer) });
@@ -294,24 +544,63 @@ it('indexes deleted mail, zero-recipient notices, blind visibility, and pending-
     eventId: e.eventId,
     sourceId: (e.data.source as { sourceId?: string } | undefined)?.sourceId,
   }))).toEqual([{ eventId: 'ev-mail', sourceId: 'msg-del' }]);
+  const peerRoleState = peerAfterDelete.readRole(peer.roleId);
+  expect(peerAfterDelete.committedThrough).toBe(sMail);
+  expect(peerAfterDelete.collection.throughSequence).toBe(sMail);
+  expect(peerRoleState.work.map(w => w.assignment.value.assignmentId)).toEqual(['job-del']);
+  expect(peerRoleState.work[0]?.todos.map(t => t.todoId)).toEqual(['todo-del']);
 
   const collectorAfterDelete = openRoleActivityRead(reader, { world, roleId: collector.roleId }, { author: roleAuthor(collector) });
   expect([...collectorAfterDelete.eventChangesAfter({ commitSequence: 0, atCommitEnd: true }, sMail)].map(e => e.eventId))
     .toEqual(['ev-notice']);
+  const collectorState = collectorAfterDelete.readRole(collector.roleId);
+  expect(collectorAfterDelete.committedThrough).toBe(sMail);
+  expect(collectorAfterDelete.collection.throughSequence).toBe(sMail);
+  expect(collectorState.resources.map(r => r.resource.requestId)).toEqual(['req-c']);
+  expect(collectorState.originalRequests?.open).toMatchObject({
+    intentId: 'intent-c', vendorRequestId: 'open-c', messageIds: [noticeMsg.messageId],
+  });
+  expect(collectorState.originalRequests?.provider.map(p => p.vendorRequestId)).toEqual(['req-c']);
+  expect(collectorState.originalRequests?.blocking.map(b => b.vendorRequestId)).toEqual(['req-c']);
 
-  // Outsider sees neither outsider-role-filtered events nor global blind-source action event 'ev-notice'.
+  // Outsider sees neither outsider-role-filtered events nor global blind-source action event 'ev-notice' or collector's sealed requests.
   const outsiderScoped = openRoleActivityRead(reader, { world, roleId: outsider.roleId }, { author: roleAuthor(outsider) });
   expect([...outsiderScoped.eventChangesAfter({ commitSequence: 0, atCommitEnd: true }, sMail)]).toEqual([]);
   const outsiderGlobal = openRoleActivityRead(reader, { world }, { author: roleAuthor(outsider) });
   expect([...outsiderGlobal.eventChangesAfter({ commitSequence: 0, atCommitEnd: true }, sMail)].map(e => e.eventId))
     .toEqual(['ev-mail']);
+  const outsiderOnCollector = outsiderGlobal.readRole(collector.roleId);
+  expect(outsiderOnCollector.originalRequests?.open).toBeUndefined();
+  expect(outsiderOnCollector.originalRequests?.provider).toEqual([]);
+  expect(outsiderOnCollector.originalRequests?.blocking).toEqual([]);
 
-  // 2. Pending source stops originalsThrough at P - 1 for visible viewer and triggers roleChange on reconciliation.
+  // 2. privacy.browserIdentityGrant triggers roleChange for active role (collector).
+  const grantSeq = commit('browser-grant', tx => {
+    tx.apply({
+      rows: [change('privacy.browserIdentityGrant', JSON.stringify(['world', world.worldId, null, host.deviceId, host.instanceId, 'cred-1']), {
+        scope: 'world', worldId: world.worldId, execution: host, credentialRef: 'cred-1', resourceKind: 'browserIdentity', granted: true,
+      })],
+    });
+  });
+  expect([...collectorAfterDelete.roleChangesAfter({ commitSequence: sMail, atCommitEnd: true }, grantSeq)].map(r => r.roleId))
+    .toContain(collector.roleId);
+
+  // 3. Pending multi-role message records activity_role_changes for recipient peer too, and stops peer's originalsThrough.
   const pendSeq = commit('pre-pending', tx => {
     tx.apply({ rows: [change('organization.role', collector.roleId, { displayName: 'collector-v2' }, 2)] });
   });
   const pendPos = pendSeq + 1;
   db.prepare('UPDATE world_state SET commit_sequence = ? WHERE singleton = 1').run(pendPos);
+  const pendMail = {
+    messageId: 'pend-msg', conversationId: 'direct-ab', sender: roleAuthor(collector), recipients: [peer],
+    memberVersion: 1, scope: 'world', worldId: world.worldId, body: 'pending', commandId: 'cmd-pend', commitSequence: pendPos,
+  };
+  db.prepare("INSERT INTO current_rows (domain, id, version, value_json, commit_sequence) VALUES (?, ?, 1, ?, ?)")
+    .run('conversations.message', 'pend-msg', JSON.stringify(pendMail), pendPos);
+  db.prepare("INSERT INTO current_rows (domain, id, version, value_json, commit_sequence) VALUES (?, ?, 1, ?, ?)")
+    .run('conversations.delivery', JSON.stringify(['pend-msg', peer.roleId]), JSON.stringify({
+      messageId: 'pend-msg', recipient: peer, memberVersion: 1, commitSequence: pendPos, status: 'pending',
+    }), pendPos);
   const pendingRecId = originalId({ holder: host, sourceId: 'pend-msg' });
   db.prepare(`INSERT INTO memory_pending_sources (
     pending_id, category, holder_device_id, holder_instance_id, source_id, record_id,
@@ -319,39 +608,104 @@ it('indexes deleted mail, zero-recipient notices, blind visibility, and pending-
     created_commit_sequence, created_ordinal, payload_json, error_message
   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
     'pend-1', 'message', host.deviceId, host.instanceId, 'pend-msg', pendingRecId,
-    world.worldId, 'world', null, collector.roleId, 'owner/collector', 'pend-msg', null,
-    pendPos, 0, JSON.stringify({
-      messageId: 'pend-msg', conversationId: 'owner/collector', sender: ownerAuthor, recipients: [collector],
-      memberVersion: 1, scope: 'world', worldId: world.worldId, body: 'pending', commandId: 'cmd-pend', commitSequence: pendPos,
-    }), 'simulated fault',
+    world.worldId, 'world', null, collector.roleId, 'direct-ab', 'pend-msg', null,
+    pendPos, 0, JSON.stringify(pendMail), 'simulated fault',
   );
 
-  const whilePending = openRoleActivityRead(reader, { world, roleId: collector.roleId }, ownerViewer);
+  const whilePending = openRoleActivityRead(reader, { world, roleId: peer.roleId }, { author: roleAuthor(peer) });
   expect(whilePending.committedThrough).toBe(pendPos);
   expect(whilePending.collection.throughSequence).toBe(pendPos - 1);
-  expect([...whilePending.roleChangesAfter({ commitSequence: sMail, atCommitEnd: true }, pendPos)].map(r => r.commitSequence))
-    .toEqual([pendSeq, pendPos]);
+  expect([...whilePending.roleChangesAfter({ commitSequence: grantSeq, atCommitEnd: true }, pendPos)].map(r => r.roleId))
+    .toEqual([peer.roleId]);
 
   const reconciledSeq = commit('reconcile-pend', tx => {
     const res = applyPendingMemoryReconciliation(db, world, tx, [{
       pendingId: 'pend-1', category: 'message', createdCommitSequence: pendPos, createdOrdinal: 0,
-      conversationId: 'owner/collector', roleId: collector.roleId, occurredAtMs: 11_000,
+      conversationId: 'direct-ab', roleId: collector.roleId, occurredAtMs: 11_000,
       record: {
         holder: host, sourceId: 'pend-msg', recordId: pendingRecId, kind: 'message',
-        scope: 'world', worldId: world.worldId, role: collector, author: ownerAuthor,
-        commandId: 'cmd-pend', occurredAtMs: 11_000, body: 'pending', conversationId: 'owner/collector',
+        scope: 'world', worldId: world.worldId, role: collector, author: roleAuthor(collector),
+        commandId: 'cmd-pend', occurredAtMs: 11_000, body: 'pending', conversationId: 'direct-ab',
       },
       relations: [],
       message: {
-        messageId: 'pend-msg', authorKind: 'owner', authorSubjectId: 'owner',
+        messageId: 'pend-msg', authorKind: 'role', authorSubjectId: collector.roleId,
+        sender: roleAuthor(collector), recipients: [peer],
         scope: 'world', worldId: world.worldId, commandId: 'cmd-pend', memberVersion: 1,
       },
     }]);
     expect(res.failed).toEqual([]);
   });
 
-  const afterReconcile = openRoleActivityRead(reader, { world, roleId: collector.roleId }, ownerViewer);
+  const afterReconcile = openRoleActivityRead(reader, { world, roleId: peer.roleId }, { author: roleAuthor(peer) });
   expect(afterReconcile.collection.throughSequence).toBe(reconciledSeq);
   expect([...afterReconcile.roleChangesAfter({ commitSequence: pendPos, atCommitEnd: true }, reconciledSeq)].map(r => r.roleId))
-    .toEqual([collector.roleId]);
+    .toEqual([peer.roleId]);
+
+  // 4. Reconciling roundSource (writes memory.original only, no memory_entries) atomically records activity_role_changes.
+  const pendRsPos = reconciledSeq + 1;
+  db.prepare('UPDATE world_state SET commit_sequence = ? WHERE singleton = 1').run(pendRsPos);
+  const rsRecId = originalId({ holder: host, sourceId: 'pend-rs' });
+  db.prepare(`INSERT INTO memory_pending_sources (
+    pending_id, category, holder_device_id, holder_instance_id, source_id, record_id,
+    world_id, scope, scope_id, role_id, conversation_id, message_id, attempt_id,
+    created_commit_sequence, created_ordinal, payload_json, error_message
+  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+    'pend-rs', 'roundSource', host.deviceId, host.instanceId, 'pend-rs', rsRecId,
+    world.worldId, 'world', null, null, null, null, rndC.attemptId,
+    pendRsPos, 0, '{}', 'simulated fault',
+  );
+  const worldPendChanges = [...openRoleActivityRead(reader, { world }, ownerViewer)
+    .roleChangesAfter({ commitSequence: reconciledSeq, atCommitEnd: true }, pendRsPos)];
+  expect(worldPendChanges.map(r => r.roleId).sort()).toEqual(['collector', 'outsider', 'peer', 'sender']);
+
+  const reconciledRsSeq = commit('reconcile-rs', tx => {
+    const res = applyPendingMemoryReconciliation(db, world, tx, [{
+      pendingId: 'pend-rs', category: 'roundSource', createdCommitSequence: pendRsPos, createdOrdinal: 0,
+      attemptId: rndC.attemptId, occurredAtMs: 11_500,
+      record: {
+        holder: host, sourceId: 'pend-rs', recordId: rsRecId, kind: 'reply',
+        scope: 'world', worldId: world.worldId, role: collector, round: rndC, author: ownerAuthor,
+        commandId: 'cmd-rs', occurredAtMs: 11_500, body: 'rs',
+      },
+      relations: [],
+    }]);
+    expect(res.failed).toEqual([]);
+  });
+  const rsChanges = [...openRoleActivityRead(reader, { world }, ownerViewer)
+    .roleChangesAfter({ commitSequence: pendRsPos, atCommitEnd: true }, reconciledRsSeq)];
+  expect(rsChanges.map(r => r.roleId).sort()).toEqual(['collector', 'outsider', 'peer', 'sender']);
+}));
+
+it('keeps roleBaseOrdinal immutable across later-commit overwrites and records role changes on organization.world insert', () => withDb(({ reader, commit }) => {
+  const roles = ['a', 'b', 'c'];
+  commit('init-roles-first', tx => {
+    tx.apply({ rows: roles.map(id => change('organization.role', id, { displayName: id })) });
+  });
+  const worldInsertSeq = commit('insert-world-later', tx => {
+    tx.apply({ rows: [change('organization.world', world.worldId, { roleIds: roles })] });
+  });
+  const gReader = openRoleActivityRead(reader, { world }, ownerViewer);
+  expect([...gReader.roleChangesAfter({ commitSequence: worldInsertSeq - 1, atCommitEnd: true }, worldInsertSeq)].map(r => r.roleId))
+    .toEqual(roles);
+
+  const s1 = commit('s1-events-and-roles', tx => {
+    tx.apply({
+      rows: roles.map(id => change('organization.role', id, { displayName: `${id}-s1` }, 2)),
+      events: Array.from({ length: 99 }, (_, i) => ev('fixture.tick', role('a'), `t-${String(i).padStart(2, '0')}`)),
+    });
+  });
+  // Overwrite exact same (organization.role, a|b|c) keys in s2 before resuming s1 mid-commit at ordinal 99!
+  const s2 = commit('s2-overwrite-roles', tx => {
+    tx.apply({ rows: roles.map(id => change('organization.role', id, { displayName: `${id}-s2` }, 3)) });
+  });
+
+  const resumed = [...gReader.roleChangesAfter({ commitSequence: s1, ordinal: 99 }, s2)];
+  expect(resumed).toEqual([
+    { commitSequence: s1, ordinal: 100, roleId: 'b' },
+    { commitSequence: s1, ordinal: 101, roleId: 'c' },
+    { commitSequence: s2, ordinal: 0, roleId: 'a' },
+    { commitSequence: s2, ordinal: 1, roleId: 'b' },
+    { commitSequence: s2, ordinal: 2, roleId: 'c' },
+  ]);
 }));

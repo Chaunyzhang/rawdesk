@@ -1452,10 +1452,6 @@ BEGIN
   ) WHERE role_id IS NOT NULL ON CONFLICT DO NOTHING;
 END;
 
-CREATE INDEX activity_remote_launch_consumption ON current_rows(
-  value_json ->> '$.permit.consumptionId', id
-) WHERE domain = 'execution.remoteLaunch';
-
 CREATE TRIGGER activity_mail_delivery_role_insert AFTER INSERT ON current_rows
 WHEN NEW.domain IN ('conversations.message', 'conversations.delivery')
 BEGIN
@@ -1488,79 +1484,12 @@ END;
 
 CREATE TRIGGER activity_role_linked_insert AFTER INSERT ON current_rows
 WHEN NEW.domain IN (
-  'execution.openInput', 'execution.providerRequest', 'privacy.injectionAudit',
-  'occupancy.resourceTreeExit', 'occupancy.subagentStop', 'approvals.approval',
-  'approvals.result', 'approvals.decision', 'artifacts.deliveryReceipt',
-  'occupancy.accountStatus', 'occupancy.trust', 'devices.observation', 'privacy.grant',
-  'budget.posting'
-)
-BEGIN
-  INSERT INTO activity_role_changes(commit_sequence, role_id)
-  SELECT NEW.commit_sequence, role_id FROM (
-    SELECT a.value_json ->> '$.binding.round.role.roleId' AS role_id FROM current_rows a
-    WHERE NEW.domain IN ('execution.openInput', 'execution.providerRequest', 'privacy.injectionAudit')
-      AND a.domain = 'occupancy.attempt'
-      AND a.id = CASE NEW.domain
-        WHEN 'execution.openInput' THEN NEW.id
-        ELSE NEW.value_json ->> '$.attemptId'
-      END
-    UNION ALL
-    SELECT a.value_json ->> '$.binding.round.role.roleId' AS role_id FROM current_rows a
-    WHERE NEW.domain = 'occupancy.resourceTreeExit'
-      AND a.domain = 'occupancy.attempt'
-      AND (a.value_json -> '$.tree') IS NOT NULL
-      AND json_array(
-        a.value_json ->> '$.binding.round.sessionId',
-        a.value_json ->> '$.tree.treeId',
-        a.value_json ->> '$.tree.treeGeneration',
-        a.value_json ->> '$.tree.launchId'
-      ) = NEW.id
-    UNION ALL
-    SELECT s.value_json ->> '$.target.round.role.roleId' AS role_id FROM current_rows s
-    WHERE NEW.domain = 'occupancy.subagentStop'
-      AND s.domain = 'occupancy.subagent' AND s.id = NEW.id
-    UNION ALL
-    SELECT act.value_json ->> '$.binding.originalAction.round.role.roleId' AS role_id FROM current_rows act
-    WHERE NEW.domain IN ('approvals.approval', 'approvals.result')
-      AND act.domain = 'approvals.action'
-      AND act.id = CASE NEW.domain WHEN 'approvals.approval' THEN NEW.value_json ->> '$.actionId' ELSE NEW.id END
-    UNION ALL
-    SELECT act.value_json ->> '$.binding.originalAction.round.role.roleId' AS role_id
-    FROM current_rows ap, current_rows act
-    WHERE NEW.domain = 'approvals.decision'
-      AND ap.domain = 'approvals.approval' AND ap.id = NEW.value_json ->> '$.approvalId'
-      AND act.domain = 'approvals.action' AND act.id = ap.value_json ->> '$.actionId'
-    UNION ALL
-    SELECT rd.value_json ->> '$.remoteSource.origin.round.role.roleId' AS role_id FROM current_rows rd
-    WHERE NEW.domain = 'artifacts.deliveryReceipt'
-      AND rd.domain = 'assignments.remoteDelivery' AND rd.id = NEW.id
-    UNION ALL
-    SELECT rl.value_json ->> '$.permit.binding.round.role.roleId' AS role_id FROM current_rows rl
-    WHERE NEW.domain = 'budget.posting'
-      AND rl.domain = 'execution.remoteLaunch' AND rl.value_json ->> '$.permit.consumptionId' = NEW.value_json ->> '$.consumptionId'
-    UNION ALL
-    SELECT o.id AS role_id FROM current_rows o
-    WHERE NEW.domain = 'occupancy.accountStatus'
-      AND o.domain = 'occupancy.current' AND o.value_json ->> '$.accountRef' = NEW.id
-    UNION ALL
-    SELECT b.value_json ->> '$.role.roleId' AS role_id FROM current_rows b
-    WHERE NEW.domain = 'occupancy.accountStatus'
-      AND b.domain = 'occupancy.accountBinding' AND b.value_json ->> '$.selection.accountRef' = NEW.id
-    UNION ALL
-    SELECT o.id AS role_id FROM current_rows o
-    WHERE NEW.domain IN ('occupancy.trust', 'devices.observation', 'privacy.grant')
-      AND o.domain = 'occupancy.current' AND (o.value_json ->> '$.attemptId') IS NOT NULL
-  ) WHERE role_id IS NOT NULL ON CONFLICT DO NOTHING;
-END;
-
-CREATE TRIGGER activity_role_linked_update AFTER UPDATE ON current_rows
-WHEN NEW.domain IN (
   'organization.world',
   'execution.openInput', 'execution.providerRequest', 'privacy.injectionAudit',
   'occupancy.resourceTreeExit', 'occupancy.subagentStop', 'approvals.approval',
   'approvals.result', 'approvals.decision', 'artifacts.deliveryReceipt',
-  'occupancy.accountStatus', 'occupancy.trust', 'devices.observation', 'privacy.grant',
-  'budget.posting'
+  'occupancy.accountStatus', 'occupancy.trust', 'devices.observation',
+  'privacy.grant', 'privacy.browserIdentityGrant', 'budget.posting'
 )
 BEGIN
   INSERT INTO activity_role_changes(commit_sequence, role_id)
@@ -1619,7 +1548,78 @@ BEGIN
       AND b.domain = 'occupancy.accountBinding' AND b.value_json ->> '$.selection.accountRef' = NEW.id
     UNION ALL
     SELECT o.id AS role_id FROM current_rows o
-    WHERE NEW.domain IN ('occupancy.trust', 'devices.observation', 'privacy.grant')
+    WHERE NEW.domain IN ('occupancy.trust', 'devices.observation', 'privacy.grant', 'privacy.browserIdentityGrant')
+      AND o.domain = 'occupancy.current' AND (o.value_json ->> '$.attemptId') IS NOT NULL
+  ) WHERE role_id IS NOT NULL ON CONFLICT DO NOTHING;
+END;
+
+CREATE TRIGGER activity_role_linked_update AFTER UPDATE ON current_rows
+WHEN NEW.domain IN (
+  'organization.world',
+  'execution.openInput', 'execution.providerRequest', 'privacy.injectionAudit',
+  'occupancy.resourceTreeExit', 'occupancy.subagentStop', 'approvals.approval',
+  'approvals.result', 'approvals.decision', 'artifacts.deliveryReceipt',
+  'occupancy.accountStatus', 'occupancy.trust', 'devices.observation',
+  'privacy.grant', 'privacy.browserIdentityGrant', 'budget.posting'
+)
+BEGIN
+  INSERT INTO activity_role_changes(commit_sequence, role_id)
+  SELECT NEW.commit_sequence, role_id FROM (
+    SELECT r.id AS role_id FROM current_rows r
+    WHERE NEW.domain = 'organization.world' AND r.domain = 'organization.role'
+    UNION ALL
+    SELECT a.value_json ->> '$.binding.round.role.roleId' AS role_id FROM current_rows a
+    WHERE NEW.domain IN ('execution.openInput', 'execution.providerRequest', 'privacy.injectionAudit')
+      AND a.domain = 'occupancy.attempt'
+      AND a.id = CASE NEW.domain
+        WHEN 'execution.openInput' THEN NEW.id
+        ELSE NEW.value_json ->> '$.attemptId'
+      END
+    UNION ALL
+    SELECT a.value_json ->> '$.binding.round.role.roleId' AS role_id FROM current_rows a
+    WHERE NEW.domain = 'occupancy.resourceTreeExit'
+      AND a.domain = 'occupancy.attempt'
+      AND (a.value_json -> '$.tree') IS NOT NULL
+      AND json_array(
+        a.value_json ->> '$.binding.round.sessionId',
+        a.value_json ->> '$.tree.treeId',
+        a.value_json ->> '$.tree.treeGeneration',
+        a.value_json ->> '$.tree.launchId'
+      ) = NEW.id
+    UNION ALL
+    SELECT s.value_json ->> '$.target.round.role.roleId' AS role_id FROM current_rows s
+    WHERE NEW.domain = 'occupancy.subagentStop'
+      AND s.domain = 'occupancy.subagent' AND s.id = NEW.id
+    UNION ALL
+    SELECT act.value_json ->> '$.binding.originalAction.round.role.roleId' AS role_id FROM current_rows act
+    WHERE NEW.domain IN ('approvals.approval', 'approvals.result')
+      AND act.domain = 'approvals.action'
+      AND act.id = CASE NEW.domain WHEN 'approvals.approval' THEN NEW.value_json ->> '$.actionId' ELSE NEW.id END
+    UNION ALL
+    SELECT act.value_json ->> '$.binding.originalAction.round.role.roleId' AS role_id
+    FROM current_rows ap, current_rows act
+    WHERE NEW.domain = 'approvals.decision'
+      AND ap.domain = 'approvals.approval' AND ap.id = NEW.value_json ->> '$.approvalId'
+      AND act.domain = 'approvals.action' AND act.id = ap.value_json ->> '$.actionId'
+    UNION ALL
+    SELECT rd.value_json ->> '$.remoteSource.origin.round.role.roleId' AS role_id FROM current_rows rd
+    WHERE NEW.domain = 'artifacts.deliveryReceipt'
+      AND rd.domain = 'assignments.remoteDelivery' AND rd.id = NEW.id
+    UNION ALL
+    SELECT rl.value_json ->> '$.permit.binding.round.role.roleId' AS role_id FROM current_rows rl
+    WHERE NEW.domain = 'budget.posting'
+      AND rl.domain = 'execution.remoteLaunch' AND rl.value_json ->> '$.permit.consumptionId' = NEW.value_json ->> '$.consumptionId'
+    UNION ALL
+    SELECT o.id AS role_id FROM current_rows o
+    WHERE NEW.domain = 'occupancy.accountStatus'
+      AND o.domain = 'occupancy.current' AND o.value_json ->> '$.accountRef' = NEW.id
+    UNION ALL
+    SELECT b.value_json ->> '$.role.roleId' AS role_id FROM current_rows b
+    WHERE NEW.domain = 'occupancy.accountStatus'
+      AND b.domain = 'occupancy.accountBinding' AND b.value_json ->> '$.selection.accountRef' = NEW.id
+    UNION ALL
+    SELECT o.id AS role_id FROM current_rows o
+    WHERE NEW.domain IN ('occupancy.trust', 'devices.observation', 'privacy.grant', 'privacy.browserIdentityGrant')
       AND o.domain = 'occupancy.current' AND (o.value_json ->> '$.attemptId') IS NOT NULL
   ) WHERE role_id IS NOT NULL ON CONFLICT DO NOTHING;
 END;
@@ -1630,7 +1630,125 @@ BEGIN
   SELECT NEW.created_commit_sequence, role_id FROM (
     SELECT NEW.role_id AS role_id WHERE NEW.role_id IS NOT NULL
     UNION ALL
+    SELECT substr(NEW.conversation_id, 7) AS role_id WHERE NEW.conversation_id LIKE 'owner/%'
+    UNION ALL
     SELECT r.id AS role_id FROM current_rows r WHERE NEW.role_id IS NULL AND r.domain = 'organization.role'
+    UNION ALL
+    SELECT pbr.author_json ->> '$.subjectId' AS role_id FROM memory_pending_blind_replies pbr
+    WHERE NEW.category = 'blindReply' AND NEW.conversation_id IS NOT NULL
+      AND pbr.conversation_id = NEW.conversation_id AND pbr.reply_id = (NEW.payload_json ->> '$.replyId')
+      AND pbr.author_json ->> '$.kind' = 'role'
+    UNION ALL
+    SELECT pbr.collector_json ->> '$.subjectId' AS role_id FROM memory_pending_blind_replies pbr
+    WHERE NEW.category = 'blindReply' AND NEW.conversation_id IS NOT NULL
+      AND pbr.conversation_id = NEW.conversation_id AND pbr.reply_id = (NEW.payload_json ->> '$.replyId')
+      AND pbr.collector_json ->> '$.kind' = 'role'
+    UNION ALL
+    SELECT m.value_json ->> '$.sender.subjectId' AS role_id FROM current_rows m
+    WHERE NEW.message_id IS NOT NULL AND m.domain = 'conversations.message' AND m.id = NEW.message_id
+      AND m.value_json ->> '$.sender.kind' = 'role'
+    UNION ALL
+    SELECT rec.value ->> '$.roleId' AS role_id
+    FROM current_rows m CROSS JOIN json_each(m.value_json, '$.recipients') rec
+    WHERE NEW.message_id IS NOT NULL AND m.domain = 'conversations.message' AND m.id = NEW.message_id
+      AND json_type(m.value_json, '$.recipients') = 'array'
+    UNION ALL
+    SELECT NEW.payload_json ->> '$.sender.subjectId' AS role_id
+    WHERE NEW.payload_json ->> '$.sender.kind' = 'role'
+    UNION ALL
+    SELECT rec.value ->> '$.roleId' AS role_id FROM json_each(NEW.payload_json, '$.recipients') rec
+    WHERE json_type(NEW.payload_json, '$.recipients') = 'array'
+    UNION ALL
+    SELECT ara.role_id AS role_id FROM activity_role_assignments ara
+    WHERE NEW.category IN ('assignment', 'delivery') AND ara.assignment_id = CASE
+      WHEN NEW.category = 'assignment' THEN NEW.source_id
+      ELSE (SELECT d.value_json ->> '$.assignmentId' FROM current_rows d WHERE d.domain = 'assignments.delivery' AND d.id = NEW.source_id)
+    END
+    UNION ALL
+    SELECT a.value_json ->> '$.origin.role.roleId' AS role_id FROM current_rows a
+    WHERE NEW.category IN ('assignment', 'delivery') AND a.domain = 'assignments.assignment' AND a.id = CASE
+      WHEN NEW.category = 'assignment' THEN NEW.source_id
+      ELSE (SELECT d.value_json ->> '$.assignmentId' FROM current_rows d WHERE d.domain = 'assignments.delivery' AND d.id = NEW.source_id)
+    END
+    UNION ALL
+    SELECT a.value_json ->> '$.offeredTo.roleId' AS role_id FROM current_rows a
+    WHERE NEW.category IN ('assignment', 'delivery') AND a.domain = 'assignments.assignment' AND a.id = CASE
+      WHEN NEW.category = 'assignment' THEN NEW.source_id
+      ELSE (SELECT d.value_json ->> '$.assignmentId' FROM current_rows d WHERE d.domain = 'assignments.delivery' AND d.id = NEW.source_id)
+    END
+    UNION ALL
+    SELECT st.value_json ->> '$.assignee.roleId' AS role_id FROM current_rows st
+    WHERE NEW.category IN ('assignment', 'delivery') AND st.domain = 'assignments.state' AND st.id = CASE
+      WHEN NEW.category = 'assignment' THEN NEW.source_id
+      ELSE (SELECT d.value_json ->> '$.assignmentId' FROM current_rows d WHERE d.domain = 'assignments.delivery' AND d.id = NEW.source_id)
+    END
+  ) WHERE role_id IS NOT NULL ON CONFLICT DO NOTHING;
+END;
+
+CREATE TRIGGER activity_reconciled_original_insert AFTER INSERT ON current_rows
+WHEN NEW.domain = 'memory.original'
+  AND EXISTS (SELECT 1 FROM memory_pending_sources p WHERE p.record_id = NEW.id)
+BEGIN
+  INSERT INTO activity_role_changes(commit_sequence, role_id)
+  SELECT NEW.commit_sequence, role_id FROM (
+    SELECT NEW.value_json ->> '$.role.roleId' AS role_id
+    UNION ALL
+    SELECT NEW.value_json ->> '$.round.role.roleId' AS role_id
+    UNION ALL
+    SELECT p.role_id AS role_id FROM memory_pending_sources p WHERE p.record_id = NEW.id AND p.role_id IS NOT NULL
+    UNION ALL
+    SELECT substr(p.conversation_id, 7) AS role_id FROM memory_pending_sources p
+    WHERE p.record_id = NEW.id AND p.conversation_id LIKE 'owner/%'
+    UNION ALL
+    SELECT r.id AS role_id FROM memory_pending_sources p CROSS JOIN current_rows r
+    WHERE p.record_id = NEW.id AND p.role_id IS NULL AND r.domain = 'organization.role'
+    UNION ALL
+    SELECT m.value_json ->> '$.sender.subjectId' AS role_id
+    FROM memory_pending_sources p CROSS JOIN current_rows m
+    WHERE p.record_id = NEW.id AND p.message_id IS NOT NULL AND m.domain = 'conversations.message' AND m.id = p.message_id
+      AND m.value_json ->> '$.sender.kind' = 'role'
+    UNION ALL
+    SELECT rec.value ->> '$.roleId' AS role_id
+    FROM memory_pending_sources p CROSS JOIN current_rows m CROSS JOIN json_each(m.value_json, '$.recipients') rec
+    WHERE p.record_id = NEW.id AND p.message_id IS NOT NULL AND m.domain = 'conversations.message' AND m.id = p.message_id
+      AND json_type(m.value_json, '$.recipients') = 'array'
+    UNION ALL
+    SELECT p.payload_json ->> '$.sender.subjectId' AS role_id FROM memory_pending_sources p
+    WHERE p.record_id = NEW.id AND p.payload_json ->> '$.sender.kind' = 'role'
+    UNION ALL
+    SELECT rec.value ->> '$.roleId' AS role_id
+    FROM memory_pending_sources p CROSS JOIN json_each(p.payload_json, '$.recipients') rec
+    WHERE p.record_id = NEW.id AND json_type(p.payload_json, '$.recipients') = 'array'
+    UNION ALL
+    SELECT ara.role_id AS role_id FROM memory_pending_sources p CROSS JOIN activity_role_assignments ara
+    WHERE p.record_id = NEW.id AND p.category IN ('assignment', 'delivery') AND ara.assignment_id = CASE
+      WHEN p.category = 'assignment' THEN p.source_id
+      ELSE (SELECT d.value_json ->> '$.assignmentId' FROM current_rows d WHERE d.domain = 'assignments.delivery' AND d.id = p.source_id)
+    END
+    UNION ALL
+    SELECT a.value_json ->> '$.origin.role.roleId' AS role_id
+    FROM memory_pending_sources p CROSS JOIN current_rows a
+    WHERE p.record_id = NEW.id AND p.category IN ('assignment', 'delivery')
+      AND a.domain = 'assignments.assignment' AND a.id = CASE
+        WHEN p.category = 'assignment' THEN p.source_id
+        ELSE (SELECT d.value_json ->> '$.assignmentId' FROM current_rows d WHERE d.domain = 'assignments.delivery' AND d.id = p.source_id)
+      END
+    UNION ALL
+    SELECT a.value_json ->> '$.offeredTo.roleId' AS role_id
+    FROM memory_pending_sources p CROSS JOIN current_rows a
+    WHERE p.record_id = NEW.id AND p.category IN ('assignment', 'delivery')
+      AND a.domain = 'assignments.assignment' AND a.id = CASE
+        WHEN p.category = 'assignment' THEN p.source_id
+        ELSE (SELECT d.value_json ->> '$.assignmentId' FROM current_rows d WHERE d.domain = 'assignments.delivery' AND d.id = p.source_id)
+      END
+    UNION ALL
+    SELECT st.value_json ->> '$.assignee.roleId' AS role_id
+    FROM memory_pending_sources p CROSS JOIN current_rows st
+    WHERE p.record_id = NEW.id AND p.category IN ('assignment', 'delivery')
+      AND st.domain = 'assignments.state' AND st.id = CASE
+        WHEN p.category = 'assignment' THEN p.source_id
+        ELSE (SELECT d.value_json ->> '$.assignmentId' FROM current_rows d WHERE d.domain = 'assignments.delivery' AND d.id = p.source_id)
+      END
   ) WHERE role_id IS NOT NULL ON CONFLICT DO NOTHING;
 END;
 

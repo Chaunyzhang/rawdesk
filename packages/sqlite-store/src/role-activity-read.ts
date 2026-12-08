@@ -13,7 +13,7 @@ import type { Assignment, AssignmentAction, AssignmentClaim, AssignmentState, De
 import { sameWorld } from '@rawdesk/conversations/members';
 import type { ConversationViewer } from '@rawdesk/conversations/visibility';
 import { verifyWorld, watermark } from './world-db.js';
-import { readGroupMailbox, roleDelivery } from './group-read.js';
+import { readGroupMailbox } from './group-read.js';
 import { createSourceAccess, derivedOriginalsWatermark } from './source-visibility.js';
 
 interface Stored<T> {
@@ -126,11 +126,12 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
     const todosByWork = new Map<string, Todo[]>();
     const hiddenByWork = new Map<string, Set<string>>();
     if (visibleIds.length) {
-      const linked = db.prepare(`SELECT domain,version,value_json,commit_sequence,json_extract(value_json,'$.assignmentId') AS aid
-        FROM current_rows
-        WHERE domain IN ('assignments.delivery','assignments.action','assignments.todo','assignments.graph')
-          AND json_extract(value_json,'$.assignmentId') IN (SELECT value FROM json_each(?))
-        ORDER BY commit_sequence,id`).all(JSON.stringify(visibleIds));
+      const linked = db.prepare(`SELECT cr.domain,cr.version,cr.value_json,cr.commit_sequence,j.value AS aid
+        FROM json_each(?) j
+        CROSS JOIN current_rows cr
+        WHERE cr.domain IN ('assignments.delivery','assignments.action','assignments.todo','assignments.graph')
+          AND json_extract(cr.value_json,'$.assignmentId') = j.value
+        ORDER BY cr.commit_sequence,cr.id`).all(JSON.stringify(visibleIds));
       for (const item of linked) {
         const aid = String(item.aid);
         switch (item.domain) {
@@ -206,17 +207,19 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
       if (r.domain === 'execution.mailIntent') intents.set(id, val as MailIntent);
       else openInputs.set(id, val as { vendorRequestId: string });
     }
-    const reqRows = db.prepare(`SELECT id,value_json FROM current_rows
-      WHERE domain='execution.providerRequest' AND value_json ->> '$.attemptId' IN (SELECT value FROM json_each(?))
-      ORDER BY commit_sequence,id`).all(attemptIdsJson);
+    const reqRows = db.prepare(`SELECT cr.id,cr.value_json FROM json_each(?) j
+      CROSS JOIN current_rows cr
+      WHERE cr.domain='execution.providerRequest' AND cr.value_json ->> '$.attemptId' = j.value
+      ORDER BY cr.commit_sequence,cr.id`).all(attemptIdsJson);
     const reqsByAttempt = new Map<string, { id: string; value: ProviderRequest }[]>();
     for (const r of reqRows) {
       const value = JSON.parse(String(r.value_json)) as ProviderRequest;
       pushTo(reqsByAttempt, value.attemptId, { id: String(r.id), value });
     }
-    const recRows = db.prepare(`SELECT value_json FROM current_rows
-      WHERE domain='execution.reconciliation' AND value_json ->> '$.decision.round.attemptId' IN (SELECT value FROM json_each(?))
-      ORDER BY commit_sequence,id`).all(attemptIdsJson);
+    const recRows = db.prepare(`SELECT cr.value_json FROM json_each(?) j
+      CROSS JOIN current_rows cr
+      WHERE cr.domain='execution.reconciliation' AND cr.value_json ->> '$.decision.round.attemptId' = j.value
+      ORDER BY cr.commit_sequence,cr.id`).all(attemptIdsJson);
     const recsByAttempt = new Map<string, Check[]>();
     for (const r of recRows) {
       const value = JSON.parse(String(r.value_json)) as Check;
@@ -349,18 +352,22 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
     }
 
     const waitsByRole = new Map<string, WaitRegistration[]>();
-    for (const r of db.prepare(`SELECT value_json ->> '$.role.roleId' AS rid, value_json FROM current_rows
-      WHERE domain='wakeups.wait' AND value_json ->> '$.status'='pending'
-        AND value_json ->> '$.role.roleId' IN (SELECT value FROM json_each(?)) ORDER BY commit_sequence,id`).all(idsJson)) {
+    for (const r of db.prepare(`SELECT j.value AS rid, cr.value_json FROM json_each(?) j
+      CROSS JOIN current_rows cr
+      WHERE cr.domain='wakeups.wait' AND cr.value_json ->> '$.status'='pending'
+        AND cr.value_json ->> '$.role.roleId' = j.value
+      ORDER BY cr.commit_sequence,cr.id`).all(idsJson)) {
       const w = JSON.parse(String(r.value_json)) as WaitRegistration;
       const rid = String(r.rid);
       if (equal(w.role, { ...world, roleId: rid })) pushTo(waitsByRole, rid, w);
     }
 
     const occsByRole = new Map<string, WakeOccurrence[]>();
-    for (const r of db.prepare(`SELECT value_json ->> '$.role.roleId' AS rid, value_json FROM current_rows
-      WHERE domain='wakeups.occurrence' AND value_json ->> '$.status'='pending'
-        AND value_json ->> '$.role.roleId' IN (SELECT value FROM json_each(?)) ORDER BY commit_sequence,id`).all(idsJson)) {
+    for (const r of db.prepare(`SELECT j.value AS rid, cr.value_json FROM json_each(?) j
+      CROSS JOIN current_rows cr
+      WHERE cr.domain='wakeups.occurrence' AND cr.value_json ->> '$.status'='pending'
+        AND cr.value_json ->> '$.role.roleId' = j.value
+      ORDER BY cr.commit_sequence,cr.id`).all(idsJson)) {
       const occ = JSON.parse(String(r.value_json)) as WakeOccurrence;
       const rid = String(r.rid);
       if (equal(occ.role, { ...world, roleId: rid })) pushTo(occsByRole, rid, occ);
@@ -368,17 +375,23 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
 
     const resourcesByRole = new Map<string, Resource[]>();
     const subagentIds = new Set<string>();
-    for (const r of db.prepare(`SELECT value_json ->> '$.resource.target.round.role.roleId' AS rid, value_json FROM current_rows
-      WHERE domain='occupancy.liveResource'
-        AND value_json ->> '$.resource.target.round.role.roleId' IN (SELECT value FROM json_each(?))
-      ORDER BY commit_sequence,id`).all(idsJson)) {
-      const res = JSON.parse(String(r.value_json)) as Resource;
-      const rid = String(r.rid);
-      const occGen = occupants.get(rid)?.occupancyGeneration;
-      if (occGen !== undefined && res.resource.target.round.occupancyGeneration === occGen &&
-          equal(res.resource.target.round.role, { ...world, roleId: rid })) {
-        pushTo(resourcesByRole, rid, res);
-        if (res.resource.kind === 'subagent' && res.resource.subagentId) subagentIds.add(res.resource.subagentId);
+    const livePairs = uniqueIds.flatMap(id => {
+      const occGen = occupants.get(id)?.occupancyGeneration;
+      return occGen === undefined ? [] : [[id, occGen] as const];
+    });
+    if (livePairs.length) {
+      for (const r of db.prepare(`SELECT j.value ->> '$[0]' AS rid, cr.value_json FROM json_each(?) j
+        CROSS JOIN current_rows cr
+        WHERE cr.domain='occupancy.liveResource'
+          AND cr.value_json ->> '$.resource.target.round.role.roleId' = j.value ->> '$[0]'
+          AND cr.value_json ->> '$.resource.target.round.occupancyGeneration' = j.value ->> '$[1]'
+        ORDER BY cr.commit_sequence,cr.id`).all(JSON.stringify(livePairs))) {
+        const res = JSON.parse(String(r.value_json)) as Resource;
+        const rid = String(r.rid);
+        if (equal(res.resource.target.round.role, { ...world, roleId: rid })) {
+          pushTo(resourcesByRole, rid, res);
+          if (res.resource.kind === 'subagent' && res.resource.subagentId) subagentIds.add(res.resource.subagentId);
+        }
       }
     }
 
@@ -421,13 +434,14 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
     const originalRequestsByAttempt = readOriginalRequestsBatch([...activeAttempts.values()]);
 
     const workLinks = scope.assignmentId !== undefined
-      ? db.prepare(`SELECT ara.role_id,ara.assignment_id FROM activity_role_assignments ara
-          JOIN current_rows a ON a.domain='assignments.assignment' AND a.id=ara.assignment_id
-          WHERE ara.role_id IN (SELECT value FROM json_each(?)) AND ara.assignment_id=?
+      ? db.prepare(`SELECT ara.role_id,ara.assignment_id FROM json_each(?) j
+          CROSS JOIN activity_role_assignments ara ON ara.role_id = j.value
+          CROSS JOIN current_rows a ON a.domain='assignments.assignment' AND a.id=ara.assignment_id
+          WHERE ara.assignment_id=?
           ORDER BY a.commit_sequence,a.id`).all(idsJson, scope.assignmentId)
-      : db.prepare(`SELECT ara.role_id,ara.assignment_id FROM activity_role_assignments ara
-          JOIN current_rows a ON a.domain='assignments.assignment' AND a.id=ara.assignment_id
-          WHERE ara.role_id IN (SELECT value FROM json_each(?))
+      : db.prepare(`SELECT ara.role_id,ara.assignment_id FROM json_each(?) j
+          CROSS JOIN activity_role_assignments ara ON ara.role_id = j.value
+          CROSS JOIN current_rows a ON a.domain='assignments.assignment' AND a.id=ara.assignment_id
           ORDER BY a.commit_sequence,a.id`).all(idsJson);
     const workIdsByRole = new Map<string, string[]>();
     const allWorkIds: string[] = [];
@@ -439,9 +453,13 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
     loadWorks(allWorkIds);
 
     const neededMsgIds = new Set<string>();
+    const neededDeliveryKeys = new Set<string>();
     for (const aid of new Set(allWorkIds)) {
       for (const delivery of workById.get(aid)?.deliveries ?? []) {
-        if (sameWorld(delivery.value.mail.role, world)) neededMsgIds.add(delivery.value.mail.messageId);
+        if (sameWorld(delivery.value.mail.role, world)) {
+          neededMsgIds.add(delivery.value.mail.messageId);
+          neededDeliveryKeys.add(JSON.stringify([delivery.value.mail.messageId, delivery.value.mail.role.roleId]));
+        }
       }
     }
     const messagesById = new Map<string, Stored<Message>>();
@@ -449,6 +467,13 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
       for (const r of db.prepare(`SELECT id,version,value_json,commit_sequence FROM current_rows
         WHERE domain='conversations.message' AND id IN (SELECT value FROM json_each(?))`).all(JSON.stringify([...neededMsgIds]))) {
         messagesById.set(String(r.id), stored<Message>(r)!);
+      }
+    }
+    const deliveriesByKey = new Map<string, RecipientReceipt>();
+    if (neededDeliveryKeys.size) {
+      for (const r of db.prepare(`SELECT id,value_json FROM current_rows
+        WHERE domain='conversations.delivery' AND id IN (SELECT value FROM json_each(?))`).all(JSON.stringify([...neededDeliveryKeys]))) {
+        deliveriesByKey.set(String(r.id), JSON.parse(String(r.value_json)) as RecipientReceipt);
       }
     }
 
@@ -479,7 +504,10 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
         if (!equal(mail.role, role)) continue;
         const source = messagesById.get(mail.messageId);
         if (!source || source.value.conversationId !== mail.conversationId) continue;
-        const receipt: RecipientReceipt | undefined = roleDelivery(db, role, source.value);
+        const storedDelivery = deliveriesByKey.get(JSON.stringify([source.value.messageId, role.roleId]));
+        const receipt = storedDelivery?.messageId === source.value.messageId &&
+          storedDelivery.memberVersion === source.value.memberVersion &&
+          equal(storedDelivery.recipient, role) ? storedDelivery : undefined;
         if (receipt && receipt.status !== 'consumed') deliveries.push({
           mail, receipt, assignmentId, deliveryId, sourceSequence: source.commitSequence, delivery: delivery.value,
         });
@@ -495,7 +523,7 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
         exit: exitKeyByRole.has(id) ? exits.get(exitKeyByRole.get(id)!) || undefined : undefined,
         work: currentWork, deliveries: deliveries.sort(bySequence),
         interrupt: attempt && interruptRaw?.round.attemptId === attempt.binding.round.attemptId &&
-          equal(interruptRaw.round.role, role) && sameWorld(interruptRaw.round.role, world) ? interruptRaw : undefined,
+          equal(interruptRaw.round, attempt.binding.round) && sameWorld(interruptRaw.round.role, world) ? interruptRaw : undefined,
       };
     }
 
@@ -612,7 +640,7 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
     return event as ActivityEvent & { ordinal: number };
   }
 
-  const baseOrdinalStmt = db.prepare('SELECT COALESCE(MAX(ordinal) + 1, 0) AS base FROM memory_fact_ordinals WHERE commit_sequence = ?');
+  const baseOrdinalStmt = db.prepare('SELECT COALESCE(MAX(ordinal) + 1, 0) AS base FROM activity_events WHERE commit_sequence = ?');
   function roleBaseOrdinal(commitSequence: number): number {
     return Number(baseOrdinalStmt.get(commitSequence)?.base ?? 0);
   }
@@ -627,8 +655,11 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
   function eventQueryParts() {
     const { roleId, assignmentId } = scope;
     const baseSql = roleId !== undefined
-      ? `SELECT e.event_json, are.ordinal FROM activity_role_events are
-         JOIN activity_events ae USING (event_id) JOIN events e USING (event_id) WHERE are.role_id = ?`
+      ? assignmentId !== undefined
+        ? `SELECT e.event_json, are.ordinal FROM activity_role_events are
+           JOIN activity_events ae USING (event_id) JOIN events e USING (event_id) WHERE are.role_id = ?`
+        : `SELECT e.event_json, are.ordinal FROM activity_role_events are
+           JOIN events e USING (event_id) WHERE are.role_id = ?`
       : `SELECT e.event_json, ae.ordinal FROM activity_events ae
          JOIN events e USING (event_id) WHERE 1 = 1`;
     const col = roleId !== undefined ? 'are' : 'ae';
@@ -697,10 +728,17 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
     const afterSeq = afterPos.commitSequence;
     const afterOrd = afterPos.ordinal ?? 0;
 
+    const activeRoleStmt = db.prepare(`SELECT 1 FROM current_rows
+      WHERE domain IN ('organization.role','organization.worker') AND id = ? LIMIT 1`);
+    const activeCache = new Map<string, boolean>();
+    const isActiveRole = (rid: string) => {
+      let active = activeCache.get(rid);
+      if (active === undefined) activeCache.set(rid, (active = activeRoleStmt.get(rid) !== undefined));
+      return active;
+    };
+
     if (scope.roleId !== undefined) {
-      const exists = db.prepare(`SELECT 1 FROM current_rows
-        WHERE domain IN ('organization.role','organization.worker') AND id = ? LIMIT 1`).get(scope.roleId);
-      if (!exists || (allowedRoles && !allowedRoles.has(scope.roleId))) return;
+      if (!isActiveRole(scope.roleId) || (allowedRoles && !allowedRoles.has(scope.roleId))) return;
       const minSeq = atEnd ? afterSeq + 1 : afterSeq;
       for (const r of db.prepare(`SELECT c.commit_sequence,
           (SELECT COUNT(*) FROM activity_role_changes c2 WHERE c2.commit_sequence = c.commit_sequence AND c2.role_id < c.role_id) AS rank
@@ -715,11 +753,6 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
       return;
     }
 
-    const activeRoles = new Set<string>();
-    for (const r of db.prepare("SELECT id FROM current_rows WHERE domain IN ('organization.role','organization.worker')").all()) {
-      activeRoles.add(String(r.id));
-    }
-
     if (!atEnd) {
       const baseSame = baseFor(afterSeq);
       const skip = Math.max(0, afterOrd - baseSame + 1);
@@ -728,7 +761,7 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
         WHERE commit_sequence = ? ORDER BY role_id ASC LIMIT -1 OFFSET ?`).iterate(afterSeq, skip)) {
         const rid = String(r.role_id);
         const ordinal = baseSame + rank++;
-        if (activeRoles.has(rid) && (!allowedRoles || allowedRoles.has(rid))) yield { commitSequence: afterSeq, ordinal, roleId: rid };
+        if (isActiveRole(rid) && (!allowedRoles || allowedRoles.has(rid))) yield { commitSequence: afterSeq, ordinal, roleId: rid };
       }
     }
 
@@ -744,7 +777,7 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
       }
       const rid = String(r.role_id);
       const ordinal = baseFor(seq) + rankInCommit++;
-      if (activeRoles.has(rid) && (!allowedRoles || allowedRoles.has(rid))) yield { commitSequence: seq, ordinal, roleId: rid };
+      if (isActiveRole(rid) && (!allowedRoles || allowedRoles.has(rid))) yield { commitSequence: seq, ordinal, roleId: rid };
     }
   }
 
