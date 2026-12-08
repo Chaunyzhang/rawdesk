@@ -33,8 +33,8 @@ import { authenticated, currentPlacement, launchRef, placementTrustError,
 import { budgetFor } from './round-config.js';
 import { preparePeerInput, type IdleRound } from './round-preparation.js';
 import { safeWakeBoundary } from './wait-boundary.js';
-import { attemptRef, intentRef, requeueUnsentMail, pendingOccurrenceSelection, occurrenceSelection, nextMailSelection,
-  put, type prepareMailWake, type MailIntent, type WakeRequest } from './wake.js';
+import { attemptRef, intentRef, requeueUnsentMail, pendingOccurrenceSelection, occurrenceSelection, nextMail, nextMailSelection,
+  openInputRef, put, type prepareMailWake, type MailIntent, type WakeRequest } from './wake.js';
 
 export interface LocalRoundDeps {
   options: Start; world: WorldAddress; db: DatabaseSync; commit: Commit;
@@ -53,10 +53,11 @@ export function selectLocalMail(db: DatabaseSync, tx: WriteTransaction, role: Ro
   }
   const trigger = occurrence && { ...occurrence, boundary: (round: RoundAttempt['binding']['round']) => safeWakeBoundary(db, tx, round) };
   const prior = unsent && tx.readRow(attemptRef(unsent.round.attemptId))?.value as RoundAttempt | undefined;
+  const mailWake = unsent || trigger ? undefined : nextMail(db, tx, role);
   const selected = unsent ? { scope: unsent.scope ?? workScope(tx, prior?.binding ?? {}, role), workspace: unsent.workspace }
-    : trigger ? occurrenceSelection(db, tx, role, trigger) : nextMailSelection(db, tx, role);
+    : trigger ? occurrenceSelection(db, tx, role, trigger) : mailWake?.selection;
   if (!selected) return;
-  return { selected, prior, currentId, wait, trigger };
+  return { selected, mailWake, prior, currentId, wait, trigger };
 }
 export type LocalMail = NonNullable<ReturnType<typeof selectLocalMail>>;
 
@@ -202,10 +203,13 @@ function prepareRemote(deps: PeerWake, tx: WriteTransaction, role: RoleAddress, 
   if (unsent && (!sameInstance(unsent.execution, seat.execution) || unsent.round.sessionId !== seat.sessionId ||
       unsent.round.occupancyGeneration !== seat.occupancyGeneration || unsent.round.attemptId !== seat.attemptId)) return;
   if (dispatchStatus(tx, role).paused) return;
-  const trigger = occurrence && { ...occurrence,
-    boundary: (round: RoundAttempt['binding']['round']) => safeWakeBoundary(db, tx, round) };
+  const trigger = occurrence && {
+    ...occurrence,
+    boundary: (round: RoundAttempt['binding']['round']) => safeWakeBoundary(db, tx, round)
+  };
+  const mailWake = unsent || trigger ? undefined : nextMail(db, tx, role);
   const selected = unsent ? { scope: unsent.scope, workspace: unsent.workspace } :
-    trigger ? occurrenceSelection(db, tx, role, trigger) : nextMailSelection(db, tx, role);
+    trigger ? occurrenceSelection(db, tx, role, trigger) : mailWake?.selection;
   if (!selected?.scope || !currentPlacement(tx, role)) return;
   const prepared = preparePeerInput(db, tx, role, link, seat, { ...selected, scope: selected.scope }, unsent);
   if (!prepared) return;
@@ -215,7 +219,8 @@ function prepareRemote(deps: PeerWake, tx: WriteTransaction, role: RoleAddress, 
   const requested = (canCarryScopeCredentials(tx, selected.scope) ? link.credentialRefs?.[scopeKey] ?? [] : []).map(item =>
     typeof item === 'string' ? { credentialRef: item, resourceKind: 'credential' as const } : item);
   const intent = deps.prepareWake(db, tx, budgetFor(), { round, tree, workspace: profile.workspace,
-    credentialRefs: requested.filter(item => item.resourceKind !== 'browserIdentity').map(item => item.credentialRef), roleInput: input, ...(trigger && { occurrence: trigger }), estimate: {
+    credentialRefs: requested.filter(item => item.resourceKind !== 'browserIdentity').map(item => item.credentialRef), roleInput: input,
+    ...(mailWake && { mailSelection: mailWake }), ...(trigger && { occurrence: trigger }), estimate: {
       intentId: unsent?.intentId ?? randomUUID(), estimatedMicros: estimate.estimatedMicros, currency,
       ...(estimate.tokens && { tokens: estimate.tokens }), ...(estimate.estimatedCredits && { estimatedCredits: estimate.estimatedCredits }), windows: windows.map(w => w!),
       basis: { kind: 'estimated', observedAtMs: Date.now(), confidence: 'low',
@@ -302,7 +307,7 @@ function peerOpenRecovery(deps: PeerWake, link: PeerRoute): PendingRecovery<Peer
             checkInboundHeader({ local: deps.world, peer: link.execution, engineLaunchId: link.engineLaunchId,
               connectionGeneration: link.connectionGeneration }, report.header) ||
             attempt.inputState === 'vendorAccepted' || attempt.inputState === 'consumed' ||
-            tx.readRow({ domain: 'budget.permitUse', id: original.permit.permitId })) {
+            tx.readRow(openInputRef(id)) || tx.readRow({ domain: 'budget.permitUse', id: original.permit.permitId })) {
           return unknown('执行机回执与原启动或已用凭证不符');
         }
         tx.apply(rejectRound(tx, original, report));
