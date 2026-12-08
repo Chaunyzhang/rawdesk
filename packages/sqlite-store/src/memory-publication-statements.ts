@@ -1,6 +1,6 @@
 import type { DatabaseSync, StatementSync } from 'node:sqlite';
 import type {
-  BlindReplyView, ExecutionScope, InstanceAddress, Message, MessageAuthor, RecordSourceRef, RoleAddress, WorldAddress,
+  BlindReplyView, ExecutionScope, InstanceAddress, Message, MessageAuthor, RecordSourceRef, RoleAddress, WorkspaceRef, WorldAddress,
 } from '@rawdesk/contracts/base';
 import type { MembershipSnapshot } from '@rawdesk/contracts/collaboration';
 import type { OriginalRecord, OriginalRelation } from '@rawdesk/contracts/original';
@@ -93,6 +93,10 @@ export interface PreparedPublication {
     conversationId: string;
     sender: MessageAuthor;
     recipients: readonly RoleAddress[];
+    mentions?: readonly RoleAddress[] | undefined;
+    groupId?: string | undefined;
+    relationId?: string | undefined;
+    workspace?: WorkspaceRef | undefined;
     authorKind: string;
     authorSubjectId: string;
     roleId?: string | undefined;
@@ -274,9 +278,10 @@ function buildStatements(db: DatabaseSync) {
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`),
     putMessageMap: lazy(db, `INSERT INTO memory_message_map (
       message_id, record_id, holder_device_id, holder_instance_id, source_id, conversation_id,
-      sender_json, recipients_json, author_kind, author_subject_id, role_id, scope, scope_id, world_id, occurred_at_ms, command_id,
+      sender_json, recipients_json, mentions_json, group_id, relation_id, workspace_json,
+      author_kind, author_subject_id, role_id, scope, scope_id, world_id, occurred_at_ms, command_id,
       member_version, cause_kind, cause_id, reply_conversation_id, reply_id, commit_sequence, ordinal
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(message_id) DO NOTHING`),
     putEntry: lazy(db, `INSERT INTO memory_entries (
       category, world_id, entry_key, record_id, conversation_id, attempt_id, role_id, occurred_at_ms,
@@ -314,6 +319,7 @@ function buildStatements(db: DatabaseSync) {
       created_commit_sequence, created_ordinal, payload_json, error_message
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(pending_id) DO NOTHING`),
+    pendingPayload: lazy(db, 'SELECT payload_json FROM memory_pending_sources WHERE pending_id=?'),
     delPendingSource: lazy(db, 'DELETE FROM memory_pending_sources WHERE pending_id=?'),
     delPendingBlind: lazy(db, 'DELETE FROM memory_pending_blind_replies WHERE conversation_id=? AND reply_id=?'),
   };
@@ -365,6 +371,11 @@ export function writeEntryWithRoles(
   }
 }
 
+// The letter's own mentions, group, relation and folder; the mapping keeps them for its chat entry after deletion.
+export function letterFields({ mentions, groupId, relationId, workspace }: Message) {
+  return { mentions, groupId, relationId, workspace };
+}
+
 export function writeMessageMapRow(
   stmts: MemoryStatements,
   m: NonNullable<PreparedPublication['messageMap']>,
@@ -372,7 +383,8 @@ export function writeMessageMapRow(
   const scopeId = m.scope.scope === 'node' ? m.scope.scopeId : null;
   stmts.putMessageMap().run(
     m.messageId, m.recordId, m.holder.deviceId, m.holder.instanceId, m.sourceId, m.conversationId,
-    JSON.stringify(m.sender), JSON.stringify(m.recipients),
+    JSON.stringify(m.sender), JSON.stringify(m.recipients), m.mentions ? JSON.stringify(m.mentions) : null,
+    m.groupId ?? null, m.relationId ?? null, m.workspace ? JSON.stringify(m.workspace) : null,
     m.authorKind, m.authorSubjectId, m.roleId ?? null, m.scope.scope, scopeId, m.scope.worldId,
     m.occurredAtMs, m.commandId, m.memberVersion, m.causeKind ?? null, m.causeId ?? null,
     m.replyConversationId ?? null, m.replyId ?? null, m.commitSequence, m.ordinal,

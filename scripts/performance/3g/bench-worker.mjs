@@ -94,6 +94,7 @@ export async function runBenchWorker(options) {
       bizScope: { scope: 'node', worldId: world.worldId, scopeId },
       rawId: roleByKey('raw'),
       leaderId: roleByKey('leader'),
+      pmId: roleByKey('pm'),
     };
   }
 
@@ -311,8 +312,9 @@ export async function runBenchWorker(options) {
 
     // One round of a role with mail waiting. The wake span runs from the wake work to the issued session; the opened
     // round then reports every letter it took as consumed and ends. With `timed`, each step's writer transaction is
-    // recorded under its own op.
-    const driveRound = async (w, role, label, timed) => {
+    // recorded under its own op. With `untilReceived`, the round stops once open and its input accepted by the vendor:
+    // its letters are received and stay in flight.
+    const driveRound = async (w, role, label, timed, untilReceived = false) => {
       const step = (txOp, fn) => (timed ? w.measure(txOp, fn) : fn());
       const tStart = performance.now();
       const tr0 = performance.now();
@@ -383,6 +385,19 @@ export async function runBenchWorker(options) {
           Date.now(),
         );
       });
+      if (untilReceived) {
+        w.writeTx('execution.report', tx => {
+          mods.interveneMod.ingestInterventionReport(w.db, tx, w.budget, link, intent.tree, {
+            kind: 'driver.accepted',
+            header: { ...dispatch.challenge.header, requestId: `accepted/${round.attemptId}` },
+            target,
+            messageIds: intent.messageIds,
+            vendorRequestId: `vr/${round.attemptId}`,
+            evidenceRef: `accepted/${round.attemptId}`,
+          }, Date.now());
+        });
+        return { intent };
+      }
 
       const tc0 = performance.now();
       step('driver.consumed', () => w.writeTx('execution.report', tx => {
@@ -545,6 +560,76 @@ export async function runBenchWorker(options) {
           qs.restore();
         }
       }
+      db.close();
+    } else if (op === 'envelope_delete_multi') {
+      // One letter to three local roles, each consuming it in its own round. Only the last consumption releases it;
+      // the deletion of that letter with the three roles' rows is recorded, without a gate.
+      const w = openRoundWorld();
+      workDirToCleanup = w.workDir;
+      const { db } = w;
+      const { bizScope, rawId, leaderId, pmId } = resolveOrgIds(db);
+      const roles = [rawId, leaderId, pmId].map(roleAddr);
+      const letters = mods.finalCollection.letterCompletion(db, world);
+      const reviewKeys = db.prepare('SELECT message_id FROM mail_completion_reviews ORDER BY message_id');
+      const letterRow = db.prepare("SELECT 1 FROM current_rows WHERE domain='conversations.message' AND id=?");
+      const drain = () => {
+        while (letters.queued()) {
+          if (letters.complete(w.wiring.baseWriter, ownerCaller).completed.length) throw new Error('A letter went before its last consumption');
+        }
+      };
+      const multi_delete = [];
+      const sampleOnce = async (i, recordMetrics) => {
+        const msgId = `bench-multi-msg-${i}`;
+        const rcpt = mods.executeMod.execute(w.wiring.colPort, {
+          protocolMajor: 1,
+          method: 'conversation.send',
+          commandId: `bench-multi-${i}`,
+          target: world,
+          params: { ...bizScope, workspace: office, recipients: roles, mentions: roles, messageId: msgId,
+            conversationId: `multi-${i}`, body: `Three-role letter #${i}` },
+        }, ownerCaller, w.wiring.sendHandler);
+        if ('error' in rcpt) throw new Error(`send failed: ${JSON.stringify(rcpt.error)}`);
+        for (const [n, role] of roles.entries()) {
+          const { intent } = await driveRound(w, role, `${i}/${n}`, false);
+          if (i !== 'setup' && (intent.messageIds.length !== 1 || intent.messageIds[0] !== msgId)) {
+            throw new Error(`Expected ${role.roleId}'s round to take only ${msgId}, got [${intent.messageIds.join(', ')}]`);
+          }
+          if (n < roles.length - 1) drain();
+        }
+        if (i === 'setup') {
+          while (letters.queued()) letters.complete(w.wiring.baseWriter, ownerCaller);
+          return;
+        }
+        const keys = reviewKeys.all().map(row => row.message_id);
+        if (keys.length !== 1 || keys[0] !== msgId) throw new Error(`Expected only ${msgId} under review, got [${keys.join(', ')}]`);
+        const td0 = performance.now();
+        const done = recordMetrics
+          ? w.measure('envelope.delete', () => letters.complete(w.wiring.baseWriter, ownerCaller))
+          : letters.complete(w.wiring.baseWriter, ownerCaller);
+        const td1 = performance.now();
+        const [letter] = done.completed;
+        if (done.completed.length !== 1 || letter.messageId !== msgId || letters.queued() || letterRow.get(msgId)) {
+          throw new Error(`Deletion of ${msgId} did not complete exactly that letter: ${JSON.stringify(done.completed)}`);
+        }
+        if (recordMetrics) {
+          timings.push(td1 - td0);
+          multi_delete.push(td1 - td0);
+          lastResultSummary = { letters: 1, recipients: roles.length, deletedRows: letter.deletedRows, transactions: 1, commitSequence: done.commitSequence };
+        }
+      };
+
+      // One unmeasured letter lets the three roles' first rounds take the in-flight tail along.
+      await sampleOnce('setup', false);
+      loadBefore = captureLoadSnapshot();
+      for (let i = 0; i < warmup + iters; i += 1) {
+        await sampleOnce(i, i >= warmup);
+        sampleMem();
+      }
+      loadAfter = captureLoadSnapshot();
+      hotRu = process.resourceUsage();
+      subRaw.multi_delete = multi_delete;
+      writerMeasuredSamples.push(...w.writerInst.samples());
+      w.writerInst.restore();
       db.close();
     } else if (op === 'offline_recovery') {
       // The offline backlog cell: one role was stopped while 96 letters waited, one of them mentioning it. Each sample
@@ -798,16 +883,80 @@ export async function runBenchWorker(options) {
       readDb.close();
       writeDb.close();
     } else {
-      const db = new DatabaseSync(join(tierDir, 'world.sqlite'), { readOnly: true });
+      // The catch-up of the latest 50 reads a measurement copy in which the mentioned tail post's role has opened a
+      // round: the tail turns received and stays in flight. Every other read uses the tier as seeded.
+      const gap50Op = op === 'catchup_gap50_scoped' || op === 'catchup_gap50_whole';
+      let readPath = join(tierDir, 'world.sqlite');
+      if (gap50Op) {
+        if (!meta.tail) throw new Error(`Tier ${tier} has no tail record; reseed it`);
+        const w = openRoundWorld();
+        workDirToCleanup = w.workDir;
+        await driveRound(w, roleAddr(meta.tail.roleId), 'tail', false, true);
+        w.writerInst.restore();
+        w.db.close();
+        readPath = join(w.workDir, 'world.sqlite');
+      }
+      const db = new DatabaseSync(readPath, { readOnly: true });
       const ctx = makeReadCtx(db);
       const { rawId } = resolveOrgIds(db);
       const ceo = roleAddr(rawId);
       const ownerConv = `owner/${rawId}`;
-      // The last 50 world messages are the latest processed ones, kept in memory, and the in-flight tail.
-      // The catch-up starts before the first of them was published.
-      const gap50First = db.prepare('SELECT commit_sequence AS seq FROM memory_message_map ORDER BY commit_sequence DESC, ordinal DESC LIMIT 1 OFFSET 49').get();
-      const gap50After = gap50First ? Number(gap50First.seq) - 1 : 0;
+      const gap50 = gap50Op ? gap50Window(db) : undefined;
       const fromStart = { commitSequence: 0, atCommitEnd: true };
+      // The window is the last 50 world messages: the 45 before the tail are processed (on the offline cell they are
+      // the in-flight backlog), and the 5 tail posts are in flight with the mentioned one received. W is fixed after
+      // that update, and the catch-up starts before the window's first letter was created and published.
+      function gap50Window(readDb) {
+        const ids = readDb.prepare('SELECT message_id FROM memory_message_map ORDER BY commit_sequence DESC, ordinal DESC LIMIT 50')
+          .all().map(row => row.message_id).reverse();
+        const first = readDb.prepare('SELECT commit_sequence AS seq FROM memory_message_map WHERE message_id=?').get(ids[0]);
+        const completed = readDb.prepare('SELECT 1 FROM memory_message_completions WHERE message_id=?');
+        const live = readDb.prepare("SELECT 1 FROM current_rows WHERE domain='conversations.message' AND id=?");
+        const status = readDb.prepare("SELECT value_json ->> '$.status' AS status FROM current_rows WHERE domain='conversations.delivery' AND id=?");
+        const backlog = new Set(meta.offline?.messageIds ?? []);
+        const head = ids.slice(0, 45), tail = ids.slice(45);
+        if (ids.length !== 50 || JSON.stringify(tail) !== JSON.stringify(meta.tail.messageIds)) {
+          throw new Error(`Expected the last 5 of 50 world messages to be the tail, got [${tail.join(', ')}]`);
+        }
+        const processed = head.filter(id => completed.get(id) && !live.get(id)).length;
+        const waiting = head.filter(id => backlog.has(id) && live.get(id) && !completed.get(id)).length;
+        if (processed + waiting !== 45 || (!backlog.size && processed !== 45)) {
+          throw new Error(`Expected 45 processed letters before the tail, got ${processed} processed and ${waiting} backlog`);
+        }
+        if (tail.some(id => completed.get(id) || !live.get(id))) throw new Error('Expected the 5 tail posts in flight');
+        const received = status.get(JSON.stringify([meta.tail.mentioned, meta.tail.roleId]))?.status;
+        if (received !== 'received') throw new Error(`Expected ${meta.tail.mentioned} received by ${meta.tail.roleId}, got ${received}`);
+        return { ids: new Set(ids), after: Number(first.seq) - 1, watermark: mods.worldDb.watermark(readDb), processed, backlog: waiting };
+      }
+      // What one view shows of the catch-up: each letter once, processed ones without receipts, the visible tail in
+      // flight with receipts and the mentioned post's receipt received.
+      function gap50View(entries) {
+        const messages = entries.filter(e => e.kind === 'message');
+        const seen = messages.map(e => e.value.messageId);
+        if (new Set(seen).size !== seen.length) throw new Error('Catch-up returned a letter twice');
+        const receipts = messages.flatMap(e => e.deliveries ?? []);
+        if (messages.some(e => e.mailState === 'processed' && e.deliveries?.length)) throw new Error('A processed letter kept receipts');
+        const tail = messages.filter(e => meta.tail.messageIds.includes(e.value.messageId));
+        if (tail.some(e => e.mailState !== 'inFlight' || !e.deliveries?.length)) throw new Error('A visible tail post is not in flight');
+        const mentioned = tail.find(e => e.value.messageId === meta.tail.mentioned);
+        if (mentioned && mentioned.deliveries.find(d => d.recipient.roleId === meta.tail.roleId)?.status !== 'received') {
+          throw new Error('The mentioned tail post is visible without its received receipt');
+        }
+        return {
+          after: gap50.after,
+          watermark: gap50.watermark,
+          window: { processed: gap50.processed, backlog: gap50.backlog, tail: 5 },
+          entries: entries.length,
+          messages: messages.length,
+          windowMessages: messages.filter(e => gap50.ids.has(e.value.messageId)).length,
+          bodies: messages.filter(e => e.value.body).length,
+          receipts: receipts.length,
+          received: receipts.filter(d => d.status === 'received').length,
+          processed: messages.filter(e => e.mailState === 'processed').length,
+          inFlight: messages.filter(e => e.mailState === 'inFlight').length,
+          visibleTail: tail.length,
+        };
+      }
       const activityRequest = (commandId, after) => ({
         request: { protocolMajor: 1, method: 'activity.subscribe', commandId, target: world, params: { after } },
         caller: ownerCaller,
@@ -853,31 +1002,25 @@ export async function runBenchWorker(options) {
             blindReplies: res.entries.filter(e => e.kind === 'blindReply').length,
           };
         }
-        if (op === 'catchup_gap50_scoped') {
-          const after = gap50After;
-          const res = runPublicView(db, activeCtx, {
-            request: { protocolMajor: 1, method: 'conversation.subscribe', commandId: `r-${i}`, target: ceo, params: { conversationId: ownerConv, after: { commitSequence: after, atCommitEnd: true } } },
-            caller: ownerCaller,
-            trustedOwner: true,
-          });
-          return {
-            after,
-            entries: res.entries.length,
-            deliveries: res.entries.reduce((n, e) => n + (e.deliveries?.length ?? 0), 0),
-          };
-        }
-        if (op === 'catchup_gap50_whole') {
-          const after = gap50After;
-          const res = runPublicView(db, activeCtx, {
-            request: { protocolMajor: 1, method: 'conversation.subscribe', commandId: `r-${i}`, target: ceo, params: { after: { commitSequence: after, atCommitEnd: true } } },
-            caller: ownerCaller,
-            trustedOwner: true,
-          });
-          return {
-            after,
-            entries: res.entries.length,
-            deliveries: res.entries.reduce((n, e) => n + (e.deliveries?.length ?? 0), 0),
-          };
+        if (gap50Op) {
+          // RAW's chat or RAW's whole mailbox, caught up from before the window to W, page by page.
+          const scope = op === 'catchup_gap50_scoped' ? { conversationId: ownerConv } : {};
+          const entries = [];
+          let after = { commitSequence: gap50.after, atCommitEnd: true };
+          for (let page = 0; ; page += 1) {
+            const res = runPublicView(db, activeCtx, {
+              request: { protocolMajor: 1, method: 'conversation.subscribe', commandId: `r-${i}-${page}`, target: ceo, params: { ...scope, after } },
+              caller: ownerCaller,
+              trustedOwner: true,
+            });
+            entries.push(...res.entries);
+            after = res.through;
+            if (res.caughtUp) break;
+          }
+          if (after.commitSequence !== gap50.watermark || after.atCommitEnd !== true) {
+            throw new Error(`Catch-up ended at ${JSON.stringify(after)}, not at W ${gap50.watermark}`);
+          }
+          return gap50View(entries);
         }
         if (op === 'catchup_cold_subscribe') {
           const res = runPublicView(db, activeCtx, {

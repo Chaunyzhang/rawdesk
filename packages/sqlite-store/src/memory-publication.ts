@@ -19,7 +19,7 @@ import {
   type PublishMemoryContext,
 } from './memory-publication-pending.js';
 import {
-  collectBlindRoleIds, collectMessageRoleIds, collectOwnerItemRoles, compareByteOrder, holderOf,
+  collectBlindRoleIds, collectMessageRoleIds, collectOwnerItemRoles, compareByteOrder, holderOf, letterFields,
   memoryStatements, writeBlindReplyRows, writeEntryWithRoles, writeMessageMapRow,
   type EffectiveReader, type MemoryStatements, type PreparedBlind, type PreparedPublication,
 } from './memory-publication-statements.js';
@@ -246,7 +246,7 @@ export function publishStagedMemory(ctx: PublishMemoryContext): void {
           createdOrdinal: ordinal,
           messageMap: {
             messageId: mail.messageId, recordId: rec.recordId, holder, sourceId: rec.sourceId,
-            conversationId: mail.conversationId, sender: mail.sender, recipients: mail.recipients,
+            conversationId: mail.conversationId, sender: mail.sender, recipients: mail.recipients, ...letterFields(mail),
             authorKind: mail.sender.kind, authorSubjectId: mail.sender.subjectId,
             roleId: correction.message.role.roleId, scope, occurredAtMs, commandId: mail.commandId,
             memberVersion: mail.memberVersion, causeKind: mail.causeKind, causeId: mail.causeId,
@@ -293,7 +293,7 @@ export function publishStagedMemory(ctx: PublishMemoryContext): void {
           createdOrdinal: ordinal,
           messageMap: {
             messageId: mail.messageId, recordId: rec.recordId, holder, sourceId: rec.sourceId,
-            conversationId: mail.conversationId, sender: mail.sender, recipients: mail.recipients,
+            conversationId: mail.conversationId, sender: mail.sender, recipients: mail.recipients, ...letterFields(mail),
             authorKind: mail.sender.kind, authorSubjectId: mail.sender.subjectId,
             roleId: role.roleId, scope, occurredAtMs, commandId: mail.commandId,
             memberVersion: mail.memberVersion, causeKind: mail.causeKind, causeId: mail.causeId,
@@ -337,7 +337,7 @@ export function publishStagedMemory(ctx: PublishMemoryContext): void {
           createdOrdinal: ordinal,
           messageMap: {
             messageId: mail.messageId, recordId: rec.recordId, holder, sourceId: rec.sourceId,
-            conversationId: mail.conversationId, sender: mail.sender, recipients: mail.recipients,
+            conversationId: mail.conversationId, sender: mail.sender, recipients: mail.recipients, ...letterFields(mail),
             authorKind: mail.sender.kind, authorSubjectId: mail.sender.subjectId,
             roleId: dispatch.origin.role.roleId, scope, occurredAtMs, commandId: mail.commandId,
             memberVersion: mail.memberVersion, causeKind: mail.causeKind, causeId: mail.causeId,
@@ -426,7 +426,7 @@ export function publishStagedMemory(ctx: PublishMemoryContext): void {
         createdOrdinal: ordinal,
         messageMap: {
           messageId: mail.messageId, recordId: rec.recordId, holder, sourceId: rec.sourceId,
-          conversationId: mail.conversationId, sender: mail.sender, recipients: mail.recipients,
+          conversationId: mail.conversationId, sender: mail.sender, recipients: mail.recipients, ...letterFields(mail),
           authorKind: mail.sender.kind, authorSubjectId: mail.sender.subjectId,
           roleId: role?.roleId, scope, occurredAtMs, commandId: mail.commandId,
           memberVersion: mail.memberVersion, causeKind: mail.causeKind, causeId: mail.causeId,

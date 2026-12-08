@@ -30,10 +30,14 @@ function publicFixture(f: Fixture) {
     { scope: f.scope, occupancyGeneration: 0, selection: select(account) }, 0);
   const mail = (target: RoleAddress, id: string) => f.cmd('conversation.send', f.world,
     { ...f.scope, workspace: f.workspace, recipients: [target], mentions: [target], conversationId: target.roleId, messageId: id, body: id });
+  // The round that took the letter: its opening input, or the batch added to the live round. Both outlive the deleted letter.
   async function done(target: RoleAddress, mailId: string) {
-    const attempt = () => row('execution.mailInput', JSON.stringify([mailId, target.roleId]))?.attemptId;
+    const attempt = () => (f.db.prepare(`SELECT value_json ->> '$.target.round.attemptId' AS attemptId FROM current_rows
+      WHERE domain IN ('execution.openInput', 'execution.mailBatch') AND value_json ->> '$.target.round.role.roleId' = ?
+        AND EXISTS (SELECT 1 FROM json_each(value_json, '$.messageIds') WHERE value = ?) ORDER BY commit_sequence DESC LIMIT 1`)
+      .get(target.roleId, mailId)?.attemptId as string | undefined);
     await until(() => expect(row('occupancy.attempt', attempt() ?? '')?.terminalSourceId, mailId).toBeTruthy());
-    return row('occupancy.attempt', attempt());
+    return row('occupancy.attempt', attempt()!);
   }
   const token = (target: RoleAddress) => [...f.hosts.values()].find(h => h.seat.role.roleId === target.roleId)?.environment.RAWDESK_SESSION_TOKEN!;
   return { role, lines, row, register, select, bind, mail, done, token };

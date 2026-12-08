@@ -125,7 +125,7 @@ export interface WriteTransaction extends TransactionReader {
   apply(changes: DomainChanges): void;
   saveReceipt(key: CommandKey, record: StoredReceipt): void;
   // Records that a deleted letter is processed, at a position the world writer assigns in this commit.
-  completeMail?(messageId: string, conversationId: string): FactPosition;
+  completeMail(messageId: string, conversationId: string): FactPosition;
 }
 
 // The writer invokes this on the active transaction before applying any domain change.

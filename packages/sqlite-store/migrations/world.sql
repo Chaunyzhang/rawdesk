@@ -217,6 +217,11 @@ CREATE TABLE memory_message_map (
   conversation_id TEXT NOT NULL,
   sender_json TEXT NOT NULL,
   recipients_json TEXT NOT NULL,
+  -- The letter's own mentions, group, relation and folder, so its chat entry stays the same after the envelope goes.
+  mentions_json TEXT,
+  group_id TEXT,
+  relation_id TEXT,
+  workspace_json TEXT,
   author_kind TEXT NOT NULL,
   author_subject_id TEXT NOT NULL,
   role_id TEXT,
@@ -2237,8 +2242,19 @@ CREATE INDEX mail_peer_letter_message ON current_rows(value_json ->> '$.messageI
 CREATE INDEX mail_peer_sent_message ON current_rows(value_json ->> '$.messageId')
   WHERE domain = 'devices.peerSentLetter';
 
+-- A letter enters review when it is sent only if no recipient in this world has to consume it: it has no local
+-- recipient (a letter to the owner, a notice, a letter only to other machines), or it is a dispatch origin whose
+-- offered worker is not a local recipient (an open offer files the dispatcher's own copy, which no round takes).
+-- Any other letter enters review when a recipient consumes it. A dispatch writes its assignment before the letter.
 CREATE TRIGGER mail_review_sent AFTER INSERT ON current_rows
-WHEN NEW.domain = 'conversations.message'
+WHEN NEW.domain = 'conversations.message' AND NOT EXISTS (
+  SELECT 1 FROM json_each(NEW.value_json, '$.recipients') r JOIN world_state w
+    ON (r.value ->> '$.deviceId', r.value ->> '$.instanceId', r.value ->> '$.worldId') = (w.device_id, w.instance_id, w.world_id)
+  LEFT JOIN current_rows a ON a.domain = 'assignments.assignment' AND a.id = NEW.value_json ->> '$.causeId'
+    AND a.value_json ->> '$.origin.messageId' = NEW.id
+  WHERE a.id IS NULL OR ((r.value ->> '$.roleId') = (a.value_json ->> '$.offeredTo.roleId')
+    AND (a.value_json ->> '$.offeredTo.deviceId', a.value_json ->> '$.offeredTo.instanceId', a.value_json ->> '$.offeredTo.worldId')
+      = (w.device_id, w.instance_id, w.world_id)))
 BEGIN
   INSERT INTO mail_completion_reviews(message_id) VALUES (NEW.id) ON CONFLICT DO NOTHING;
 END;

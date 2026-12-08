@@ -6,10 +6,10 @@ import type { ExecutionScope, RoleAddress, WorkspaceRef, WorldAddress } from '@r
 // Engine code, the Task-4 world fixture and the engine's own memory reconciliation, loaded as the tests of other
 // packages do. The fixture's writer is the real world writer on a real world schema.
 const load = (path: string) => import(new URL('../../../../../' + path, import.meta.url).href);
-export const [task4, { letterCompletion }, { mailHandlers }, intervene, { execute }, consume, { mailEvidence }] = await Promise.all([
+export const [task4, { letterCompletion }, { mailHandlers }, intervene, { execute }, consume, { mailEvidence }, { groupHandlers }] = await Promise.all([
   'apps/engine/test/stage-2/task-4/fixture.ts', 'apps/engine/src/runtime/final-collection.ts', 'apps/engine/src/server.ts',
   'apps/engine/src/execution/intervene.ts', 'packages/command-runtime/src/execute.ts', 'apps/engine/src/memory/consume-final.ts',
-  'apps/engine/src/memory/mail-evidence.ts',
+  'apps/engine/src/memory/mail-evidence.ts', 'packages/command-runtime/src/group-commands.ts',
 ].map(load));
 export const { fixture, owner, world, host, ceo, editor, business, studio } = task4 as {
   fixture: (db?: DatabaseSync) => any; owner: AuthenticatedCaller; world: WorldAddress; host: { deviceId: string; instanceId: string };
@@ -36,6 +36,25 @@ export function sender(writer: TransactionPort) {
     execute(writer, { commandId: 'send/' + messageId, protocolMajor: 1, method: 'conversation.send', target: world,
       params: { ...scope, conversationId: 'desk/' + recipients.map(role => role.roleId).join('+'), recipients, mentions: recipients,
         messageId, body, workspace: studio } }, owner, send);
+}
+
+// Dispatches an open offer from the CEO through the public dispatch handler on the given writer. It names no worker,
+// so the letter only files the dispatcher's own copy, which no round takes.
+export function offerer(f: any, writer: TransactionPort) {
+  return (messageId: string, fields: Record<string, unknown> = {}) => execute(writer, { commandId: 'offer/' + messageId,
+    protocolMajor: 1, method: 'assignments.dispatch', target: ceo, params: { ...business('a'), conversationId: 'offers', messageId,
+      body: messageId + ' 原话。\n第二行', workspace: studio, ...fields } }, owner, f.assignments['assignments.dispatch']);
+}
+
+// Opens a group of the given roles and returns the owner's post to it, both through the public group handlers.
+export function group(f: any, conversationId: string, members: RoleAddress[]) {
+  const handlers = groupHandlers({ readBlindReply: () => undefined, trustedOwner: () => true });
+  const run = (method: string, commandId: string, params: Record<string, unknown>) =>
+    execute(f.writer, { method, commandId, protocolMajor: 1, target: world, params }, owner, handlers[method]);
+  run('conversation.open', 'open/' + conversationId, { conversationId,
+    members: members.map(({ roleId, ...address }) => ({ ...address, kind: 'role', subjectId: roleId })) });
+  return (messageId: string, mentions: RoleAddress[]) => run('conversation.send', 'post/' + messageId,
+    { kind: 'post', conversationId, messageId, body: messageId + ' 群帖原话。', mentions });
 }
 
 // The driver's input-consumed echo for an opened round, as the fixture's accept reports it.

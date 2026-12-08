@@ -7,7 +7,7 @@ import { BroadcastChannel } from 'node:worker_threads';
 import { expect, it, onTestFinished } from 'vitest';
 import type { TransactionPort } from '@rawdesk/command-runtime/ports';
 import { worldTransactions } from '../../../src/writer.js';
-import { business, census, consume, editor, fixture, host, mailEvidence, sender, studio, world } from './fixture.js';
+import { business, census, consume, editor, fixture, host, mailEvidence, offerer, sender, studio, world } from './fixture.js';
 
 const load = (path: string) => import(new URL('../../../../../' + path, import.meta.url).href);
 const [{ startCollection }] = await Promise.all(['apps/engine/src/runtime/final-collection.ts'].map(load));
@@ -39,6 +39,7 @@ it('runs the deletion after the commits that register letters, on start, after m
   const f = fixture();
   const { collection, posted } = collected(f.db, f.writer);
   const send = sender(collection.writer);
+  const offer = offerer(f, collection.writer);
   // Registered before the collection starts: the start picks the letter up.
   const round = () => {
     const { frame } = f.open(editor, business('a'), studio);
@@ -53,9 +54,15 @@ it('runs the deletion after the commits that register letters, on start, after m
   expect(census(f.db, 'before-start')).toMatchObject({ reviews: 0, message: 0, completions: 1 });
   await expect.poll(() => posted.filter(item => typeof item === 'number').length).toBe(1);
 
-  // A commit through the collection's writer reviews its own letter afterwards and keeps it while unconsumed.
+  // A commit through the collection's writer has the letter it registers rechecked afterwards. An open offer files only
+  // the dispatcher's own copy, which no round takes: it registers at send and goes once its memory is in.
+  expect(offer('open-offer').status).toBe('applied');
+  expect(census(f.db, 'open-offer')).toMatchObject({ reviews: 1, message: 1, deliveries: 1, roundDeliveries: 0, completions: 0 });
+  await turn();
+  expect(census(f.db, 'open-offer')).toMatchObject({ reviews: 0, message: 0, deliveries: 0, completions: 1 });
+  await expect.poll(() => posted.filter(item => typeof item === 'number').length).toBe(2);
+  // A letter a local role has to consume registers nothing at send and stays.
   expect(send('after-commit', [editor]).status).toBe('received');
-  expect(census(f.db, 'after-commit').reviews).toBe(1);
   await turn();
   expect(census(f.db, 'after-commit')).toMatchObject({ reviews: 0, message: 1, completions: 0 });
 
@@ -72,10 +79,10 @@ it('runs the deletion after the commits that register letters, on start, after m
   expect(census(f.db, 'after-commit')).toMatchObject({ message: 0, completions: 1 });
   expect(f.db.prepare('SELECT count(*) AS n FROM memory_pending_sources').get()).toEqual({ n: 0 });
 
-  // After stop, commits leave their reviews for the next writer.
+  // After stop, commits leave their reviews for the next writer, even for a letter that would otherwise go at once.
   collection.stop();
   round();
-  expect(send('stopped', [editor]).status).toBe('received');
+  expect(offer('stopped').status).toBe('applied');
   await turn();
   expect(census(f.db, 'wake')).toMatchObject({ reviews: 1, message: 1 });
   expect(census(f.db, 'stopped')).toMatchObject({ reviews: 1, message: 1 });

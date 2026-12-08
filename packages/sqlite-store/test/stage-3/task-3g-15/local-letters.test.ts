@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
+import { readGroupMailbox } from '../../../src/group-read.js';
 import { worldTransactions } from '../../../src/writer.js';
-import { business, census, changed, completion, echo, editor, ceo, fixture, owner, reconcile, sender, studio, tables, world } from './fixture.js';
+import { business, census, changed, completion, echo, editor, ceo, fixture, group, owner, reconcile, sender, studio, tables, world } from './fixture.js';
 
 const transport = (n: number, roles = 1) => ({ message: n, deliveries: n * roles, roundDeliveries: n * roles });
 const gone = { reviews: 0, message: 0, deliveries: 0, roundDeliveries: 0, inputs: 0, ordinals: 0, completions: 1 };
@@ -11,12 +12,11 @@ it('memory first: keeps the letter until it is consumed, then deletes it in a la
   const body = 'g15 正文：交付清单。\n第二行';
   const sent = sender(f.writer)('first', [editor], body);
   expect(sent.status).toBe('received');
-  // The send commit published the memory and registered the letter; the review only consumes the key.
+  // The send commit published the memory. The editor has to consume the letter, so the send registers nothing.
   expect(f.db.prepare('SELECT 1 FROM memory_message_map WHERE message_id=?').get('first')).toBeDefined();
-  expect(census(f.db, 'first', body)).toEqual({ reviews: 1, ...transport(1), inputs: 0, ordinals: 3, completions: 0,
+  expect(census(f.db, 'first', body)).toEqual({ reviews: 0, ...transport(1), inputs: 0, ordinals: 3, completions: 0,
     bodies: ['current_rows/conversations.message', 'current_rows/memory.original'] });
   expect(complete()).toEqual([]);
-  expect(census(f.db, 'first')).toMatchObject({ reviews: 0, ...transport(1), completions: 0 });
 
   const opened = f.open(editor, business('a'), studio);
   f.accept(opened.frame);
@@ -72,16 +72,27 @@ it('consumption first: a consumed letter whose memory is still pending waits for
   expect(complete()).toMatchObject([{ messageId: 'late-memory', deletedRows: 4 }]);
   expect(census(f.db, 'late-memory')).toEqual(gone);
   expect(f.db.prepare('SELECT count(*) n FROM memory_pending_sources').get()).toEqual({ n: 0 });
+  // The pending source carried the letter's mention and folder to the mapping, so the chat entry keeps them.
+  const viewer = { author: { ...world, kind: 'owner' as const, subjectId: 'owner' }, trustedOwner: true };
+  expect(readGroupMailbox(f.db, viewer, { role: editor, conversationId: 'desk/editor' }).entries
+    .find(item => item.kind === 'message' && item.value.messageId === 'late-memory'))
+    .toMatchObject({ mailState: 'processed', value: { mentions: [editor], workspace: studio } });
 });
 
 it('partial consumption: a letter to two roles stays until the second role has consumed it', () => {
   const f = fixture();
   const complete = completion(f.db, f.writer);
   expect(sender(f.writer)('both', [editor, ceo]).status).toBe('received');
+  // A group post that mentions only the editor. The CEO is a silent member: its copy waits for the CEO's next round.
+  expect(group(f, 'team', [editor, ceo])('team-post', [editor]).status).toBe('received');
+  expect(census(f.db, 'team-post')).toMatchObject({ reviews: 0, message: 1, deliveries: 2 });
   f.accept(f.open(editor, business('a'), studio).frame);
   expect(complete()).toEqual([]);
   expect(census(f.db, 'both')).toMatchObject({ reviews: 0, ...transport(1, 2), inputs: 1, completions: 0 });
+  expect(census(f.db, 'team-post')).toMatchObject({ reviews: 0, message: 1, deliveries: 2, inputs: 1, completions: 0 });
+  // The CEO's round, woken by the letter that mentions it, takes the silent post along; both go once consumed.
   f.accept(f.open(ceo, business('a'), studio).frame);
-  expect(complete()).toMatchObject([{ messageId: 'both', deletedRows: 7 }]);
+  expect(complete()).toMatchObject([{ messageId: 'both', deletedRows: 7 }, { messageId: 'team-post', deletedRows: 7 }]);
   expect(census(f.db, 'both')).toEqual(gone);
+  expect(census(f.db, 'team-post')).toEqual(gone);
 });

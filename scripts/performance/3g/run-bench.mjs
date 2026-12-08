@@ -42,6 +42,7 @@ export const ALL_OPS = Object.freeze([
   'read_whole_mailbox',
   'catchup_cold_activity',
   'envelope_delete',
+  'envelope_delete_multi',
 ]);
 
 const DEFAULT_WORKER = join(dirname(fileURLToPath(import.meta.url)), 'bench-worker.mjs');

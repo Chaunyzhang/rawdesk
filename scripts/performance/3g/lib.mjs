@@ -1124,6 +1124,8 @@ export const CONTRACT_THRESHOLDS = Object.freeze({
     inbox_list: { kind: 'non-regression', noiseFloorMs: 2, ratio: 1.2 },
     system_messages: { kind: 'non-regression', noiseFloorMs: 2, ratio: 1.2 },
     envelope_delete: { p50: 16, p95: 40, rssMB: 192, heapMB: 80, kind: 'write-workflow' },
+    // One letter to three local roles, deleted after the last role consumed it: recorded apart from the gated sample.
+    envelope_delete_multi: { kind: 'record-only' },
   },
   subMetrics: {
     tx_recoverWakeWork: { p50: 3, p95: 6, kind: 'bounded-read' },

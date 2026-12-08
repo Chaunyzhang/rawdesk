@@ -117,6 +117,7 @@ export async function seedTierDatabases(options) {
         blindReplyCount: blindReplyCount ?? null,
         offlineBacklog: tier.offlineBacklog ?? 0,
       },
+      tail: info.tail,
       ...(info.offline && { offline: info.offline }),
       world: info.world,
       instance: info.instance,

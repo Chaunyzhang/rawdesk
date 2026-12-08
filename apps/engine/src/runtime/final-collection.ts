@@ -75,7 +75,7 @@ export function letterCompletion(db: DatabaseSync, world: WorldAddress) {
           }
           const deletes = [...release.transport, { ref: { domain: 'conversations.message', id: messageId }, expectedVersion: row!.version }];
           tx.apply({ deletes, outboxDeletes: release.outbox, reviewedMail: [messageId] });
-          const position = tx.completeMail!(messageId, mail.conversationId);
+          const position = tx.completeMail(messageId, mail.conversationId);
           for (const id of release.received) completePeerLetter(tx, id, position);
           received += release.received.length;
           completed.push({ messageId, position, deletedRows: deletes.length + release.outbox.length });

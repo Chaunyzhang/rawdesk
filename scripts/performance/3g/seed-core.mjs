@@ -815,18 +815,22 @@ export async function buildWorld({
     offline = { roleId, conversationId, messageIds, mentioned: messageIds[messageIds.length - 1] };
   }
 
+  // The in-flight tail: group posts to the core members. The last one mentions the Leader, so a measurement copy can
+  // open the Leader's round and turn the tail received. In-flight letters register nothing until they are consumed.
+  const tailIds = [];
   for (let i = 0; i < unreadTargetPosts; i += 1) {
+    const messageId = `msg-unread-g0-${i}`;
     runCmd('conversation.send', world, {
       kind: 'post',
       conversationId: 'group-0',
-      messageId: `msg-unread-g0-${i}`,
+      messageId,
       body: `Unread group post #${i}`,
-      mentions: [],
+      mentions: i === unreadTargetPosts - 1 ? [roleAddr(leaderId)] : [],
     }, ownerCaller);
+    tailIds.push(messageId);
     sentCount += 1;
   }
-  // The collection reviews the in-flight letters once and keeps them.
-  completeLetters();
+  const tail = { messageIds: tailIds, mentioned: tailIds[tailIds.length - 1], roleId: leaderId };
 
   if (basePort.flush) basePort.flush();
   if (mode === 'fast') db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').run();
@@ -848,6 +852,7 @@ export async function buildWorld({
     repo,
     roleIds,
     sentCount,
+    tail,
     ...(offline && { offline }),
     finalWatermark: metricsBeforeClose.finalWatermark,
     counts: metricsBeforeClose.counts,

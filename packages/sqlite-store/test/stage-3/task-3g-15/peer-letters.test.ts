@@ -17,10 +17,18 @@ const complete = (site: Site) => {
   while (letters.queued()) done.push(...letters.complete(site.writer, site.owner).completed);
   return done;
 };
+// The same deletion timed from its first review to its last commit, for the record-only cross-machine sample.
+const timed = (site: Site) => {
+  const letters = letterCompletion(site.db, site.world);
+  const done: { messageId: string; deletedRows: number }[] = [];
+  const start = performance.now();
+  while (letters.queued()) done.push(...letters.complete(site.writer, site.owner).completed);
+  return { done, ms: Number((performance.now() - start).toFixed(3)) };
+};
 const outbox = (db: DatabaseSync) => db.prepare('SELECT kind, count(*) AS n FROM outbox GROUP BY kind ORDER BY kind').all();
 const gone = { reviews: 0, message: 0, deliveries: 0, roundDeliveries: 0, inputs: 0, ordinals: 0, completions: 1 };
 
-it('keeps the sender’s letter and payload while the receiver’s processing is unknown and deletes both after the processed report', async () => {
+it('keeps the sender’s letter and payload while the receiver’s processing is unknown and deletes both after the processed report', async ({ annotate }) => {
   const root = mkdtempSync(join(tmpdir(), 'rd-g15-peer-'));
   const { a, b, close } = sites(root);
   try {
@@ -39,7 +47,8 @@ it('keeps the sender’s letter and payload while the receiver’s processing is
 
     consumeLetters(b, [copy]);
     const receiving = tables(b.db);
-    expect(complete(b)).toMatchObject([{ messageId: copy }]);
+    const receiver = timed(b);
+    expect(receiver.done).toMatchObject([{ messageId: copy }]);
     expect(census(b.db, copy)).toEqual(gone);
     // The receiver's deletion only appends the device's delivery event; no existing event or activity row changes.
     const appended = (key: string) => [receiving[key], (receiving[key] as number) + 1];
@@ -62,8 +71,12 @@ it('keeps the sender’s letter and payload while the receiver’s processing is
     await b.mail.kick();
     expect(row(a.db, 'devices.peerSendState', sent)).toMatchObject({ status: 'confirmed', completedPosition: expect.any(Object) });
     const reported = tables(a.db);
-    expect(complete(a)).toMatchObject([{ messageId: 'g15-peer', deletedRows: 2 }]);
+    const sender = timed(a);
+    expect(sender.done).toMatchObject([{ messageId: 'g15-peer', deletedRows: 2 }]);
     expect(census(a.db, 'g15-peer')).toEqual(gone);
+    // Recorded only: one cross-machine letter's deletion on each side, on the test worlds' storage settings.
+    await annotate(JSON.stringify({ receiver: { ms: receiver.ms, deletedRows: receiver.done[0]!.deletedRows },
+      sender: { ms: sender.ms, deletedRows: sender.done[0]!.deletedRows } }), 'cross-machine deletion');
     expect(outbox(a.db)).toEqual([]);
     expect(Object.keys(changed(reported, tables(a.db))).sort()).toEqual(['current_rows/conversations.message', 'mail_completion_reviews',
       'memory_fact_ordinals', 'memory_message_completions', 'outbox']);
