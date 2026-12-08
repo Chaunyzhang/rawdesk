@@ -1121,6 +1121,22 @@ pub struct Timing {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct FactPosition {
+    pub commit_sequence: i64,
+
+    pub ordinal: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitEndPosition {
+    pub at_commit_end: bool,
+
+    pub commit_sequence: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct QueryActivityParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
@@ -1132,17 +1148,39 @@ pub struct QueryActivityParams {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubscribeActivityParams {
-    pub after_sequence: i64,
+    pub after: ExclusivePosition,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub role_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExclusivePosition {
+    pub commit_sequence: i64,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ordinal: Option<i64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at_commit_end: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ActivitySnapshot {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub committed_through: Option<i64>,
+
     pub events: Vec<ActivityEvent>,
 
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub originals_through: Option<i64>,
+
     pub position: SnapshotPosition,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resume_after: Option<ExclusivePosition>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1165,9 +1203,24 @@ pub struct ActivityEvent {
     pub kind: String,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub ordinal: Option<i64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub record_id: Option<String>,
 
     pub target: TargetAddress,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityUpdate {
+    pub caught_up: bool,
+
+    pub events: Vec<ActivityEvent>,
+
+    pub from: ExclusivePosition,
+
+    pub through: ExclusivePosition,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -195,9 +195,31 @@ function open(tx: TransactionReader, live: LiveManagedAction, conditions: Return
   const inbox = prior ? { rows: [{ ref: itemRef, expectedVersion: prior.version,
     next: { version: prior.version + 1, value: { ...prior.value, body: item.body } } }] } : recordInboxItem(tx, item);
   const messageId = existing ? JSON.stringify(['approvals.report', binding.actionId, command.commandId]) : binding.mailbox.messageId;
+  tx.noteMemoryContext?.(messageId, {
+    occurredAtMs: nowMs,
+    round: binding.originalAction.round,
+    ...(binding.originalAction.settingsVersion !== undefined && { settingsVersion: binding.originalAction.settingsVersion }),
+  });
   const sent = sendApprovalMail(tx, command, binding, author,
     { messageId, body: chatBody, recipients: [] });
-  return { result: entry.result, changes: { rows: [...sent.changes.rows, ...inbox.rows, ...entry.changes.rows], events: sent.changes.events } };
+  const mailOriginRef = { domain: 'approvals.mailOrigin', id: binding.actionId };
+  const originRows = !existing && !tx.readRow(mailOriginRef)
+    ? [{
+        ref: mailOriginRef,
+        expectedVersion: 0,
+        next: {
+          version: 1,
+          value: {
+            messageId: binding.mailbox.messageId,
+            author: { ...tx.world, ...author },
+            body: chatBody,
+            occurredAtMs: nowMs,
+            commandId: command.commandId,
+          },
+        },
+      }]
+    : [];
+  return { result: entry.result, changes: { rows: [...sent.changes.rows, ...inbox.rows, ...entry.changes.rows, ...originRows], events: sent.changes.events } };
 }
 
 function openWithRoundReport(tx: TransactionReader, live: LiveManagedAction, nowMs: number, command: MailCommand) {
@@ -316,11 +338,16 @@ export function refreshManagedApproval(tx: TransactionReader, approvalId: string
 }
 
 function rejectionMail(tx: TransactionReader, request: WorkRequest<'approvals.reject'>, caller: AuthenticatedCaller,
-  decision: ApprovalDecision): DomainChanges {
+  decision: ApprovalDecision, occurredAtMs?: number): DomainChanges {
   const binding = decisions.actionFor(tx, decision.actionId).binding;
   const { mailbox, originalAction, operation } = binding;
   const { role, conversationId } = mailbox;
   const messageId = randomUUID();
+  tx.noteMemoryContext?.(messageId, {
+    ...(occurredAtMs !== undefined && { occurredAtMs }),
+    round: originalAction.round,
+    ...(originalAction.settingsVersion !== undefined && { settingsVersion: originalAction.settingsVersion }),
+  });
   const sent = sendApprovalMail(tx, request, binding, { kind: caller.principal, subjectId: caller.subjectId }, {
     messageId, recipients: [role], mentions: [role], body: `老板已驳回 ${operation}。\n${request.params.reason}`,
   });
@@ -384,7 +411,7 @@ export function executeApprovalOwnerChange(writer: TransactionPort, command: Own
     }
     const change = decisions.decide(tx, command, owner);
     result = change.result;
-    const mail = command.method === 'approvals.reject' ? rejectionMail(tx, command, caller, result) : {};
+    const mail = command.method === 'approvals.reject' ? rejectionMail(tx, command, caller, result, owner.decidedAtMs) : {};
     return { rows: [...change.changes.rows, ...setApprovalItemStatus(tx, value.itemId, 'resolved'), ...(mail.rows ?? [])],
       events: [...change.changes.events, ...(mail.events ?? [])] };
   }, now);

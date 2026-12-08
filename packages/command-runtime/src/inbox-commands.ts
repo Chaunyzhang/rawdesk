@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import type {
-  CommandError, WorldAddress, ExecutionScope, FailedReceipt, Message, MessageAuthor, RecordSourceRef, RoleAddress, WireCommandEnvelope,
+  CommandError, WorldAddress, ExecutionScope, FailedReceipt, InstanceAddress, Message, MessageAuthor, RecordSourceRef, RoleAddress, WireCommandEnvelope, WorkspaceRef,
 } from '@rawdesk/contracts/base';
 import type { MembershipSnapshot, NotificationIntent } from '@rawdesk/contracts/collaboration';
 import type { OriginalRecord } from '@rawdesk/contracts/original';
@@ -21,7 +21,7 @@ import { mailWakeupRef, markMailPending } from '@rawdesk/wakeups/mail';
 import { assertSelectableExecutionScope, workDirectory, workScope } from './assignment-commands.js';
 import { membershipVersionRef, type CollaborationRequest } from './collaboration-ports.js';
 import type { CommandDecision, CommandHandler } from './execute.js';
-import type { AuthenticatedCaller, DomainChanges, TransactionPort, TransactionReader } from './ports.js';
+import type { AuthenticatedCaller, DomainChanges, MessageOriginFact, TransactionPort, TransactionReader } from './ports.js';
 
 type CanReadSource = (viewer: ConversationViewer, source: RecordSourceRef) => boolean;
 
@@ -35,8 +35,26 @@ interface InboxServices {
 type Open = CollaborationRequest<'inbox.ask' | 'inbox.requestMaterial'>;
 type Reply = CollaborationRequest<'inbox.reply' | 'inbox.withdraw'>;
 type Reference = Pick<Open['params'], 'causeKind' | 'causeId' | 'recordId'>;
-type ReadRows = Pick<TransactionReader, 'world' | 'readRow'>;
+type ReadRows = Pick<TransactionReader, 'world' | 'readRow' | 'readOriginalSource'>;
 type SessionCaller = AuthenticatedCaller & { session?: SessionToken };
+
+interface InboxOrigin {
+  messageId: string;
+  conversationId: string;
+  scope: ExecutionScope['scope'];
+  worldId: string;
+  scopeId?: string;
+  workspace?: WorkspaceRef;
+  memberVersion: number;
+  sender: MessageAuthor;
+  commandId: string;
+  holder?: InstanceAddress;
+  sourceId?: string;
+  recordId?: string;
+  [key: string]: unknown;
+}
+
+const inboxOriginRef = (itemId: string) => ({ domain: 'owner-inbox.origin', id: itemId });
 
 function inboxMetadata(tx: ReadRows, itemId: string) {
   return tx.readRow({ domain: 'owner-inbox.time', id: itemId })?.value as
@@ -80,38 +98,58 @@ function sourceRef(tx: ReadRows, sourceId: string): RecordSourceRef {
 
 function originalRef(tx: ReadRows, recordId: string): RecordSourceRef | undefined {
   const original = tx.readRow({ domain: 'memory.original', id: recordId })?.value as OriginalRecord | undefined;
-  if (!original || originalId(original) !== recordId) return;
-  const matches = original.role
-    ? sameWorld(tx.world, original.role)
-    : original.worldId === tx.world.worldId &&
-      original.holder.deviceId === tx.world.deviceId &&
-      original.holder.instanceId === tx.world.instanceId;
+  const source = original ?? tx.readOriginalSource?.(recordId);
+  if (!source || originalId(source) !== recordId) return;
+  const matches = source.role
+    ? sameWorld(tx.world, source.role)
+    : source.worldId === tx.world.worldId &&
+      source.holder.deviceId === tx.world.deviceId &&
+      source.holder.instanceId === tx.world.instanceId;
   if (matches) {
-    const { holder, sourceId } = original;
+    const { holder, sourceId } = source;
     return { holder, sourceId, recordId };
   }
 }
 
-function mailById(tx: ReadRows, id: string): Message | undefined {
-  return tx.readRow({ domain: 'conversations.message', id })?.value as Message | undefined;
+function messageOrigin(tx: TransactionReader, id: string): MessageOriginFact | undefined {
+  if (tx.readMessageOrigin) return tx.readMessageOrigin(id);
+  const live = tx.readRow({ domain: 'conversations.message', id })?.value as Message | undefined;
+  if (!live) return undefined;
+  return {
+    messageId: live.messageId,
+    conversationId: live.conversationId,
+    sender: live.sender,
+    recipients: live.recipients,
+    commandId: live.commandId,
+    memberVersion: live.memberVersion,
+    scope: live.scope,
+    worldId: live.worldId,
+    ...(live.scopeId !== undefined && { scopeId: live.scopeId }),
+    holder: { deviceId: tx.world.deviceId, instanceId: tx.world.instanceId },
+    sourceId: live.messageId,
+    ...(live.causeKind !== undefined && { causeKind: live.causeKind }),
+    ...(live.causeId !== undefined && { causeId: live.causeId }),
+    ...(live.workspace && { workspace: live.workspace }),
+    commitSequence: live.commitSequence,
+  };
 }
 
 function checkPublication(tx: TransactionReader, { causeKind, causeId, recordId }: Reference, services: InboxServices) {
   const cause = causeId === undefined ? undefined : sourceRef(tx, causeId);
-  const mail = causeKind === 'message' && cause ? mailById(tx, cause.sourceId) : undefined;
-  if (causeKind === 'message' && !mail) fail('INVALID_ARGUMENT', 'params.causeId');
-  const assignment = mail?.causeKind === 'assignment' && mail.causeId
-    ? tx.readRow({ domain: 'assignments.assignment', id: mail.causeId })?.value as Assignment | undefined : undefined;
-  const dispatch = mail && assignment?.origin.messageId === mail.messageId ? assignment : undefined;
+  const origin = causeKind === 'message' && cause ? messageOrigin(tx, cause.sourceId) : undefined;
+  if (causeKind === 'message' && !origin) fail('INVALID_ARGUMENT', 'params.causeId');
+  const assignment = origin?.causeKind === 'assignment' && origin.causeId
+    ? tx.readRow({ domain: 'assignments.assignment', id: origin.causeId })?.value as Assignment | undefined : undefined;
+  const dispatch = origin && assignment?.origin.messageId === origin.messageId ? assignment : undefined;
   const canonical = dispatch ? sourceRef(tx, dispatch.assignmentId) : cause;
   const original = recordId === undefined ? undefined : originalRef(tx, recordId);
   if (recordId !== undefined) {
     if (!canonical || !original) fail('INVALID_ARGUMENT', 'params.recordId');
-    const delivery = mail?.causeKind === 'assignment' && !dispatch && original.sourceId !== canonical.sourceId
+    const delivery = origin?.causeKind === 'assignment' && !dispatch && original.sourceId !== canonical.sourceId
       ? tx.readRow({ domain: 'assignments.delivery', id: original.sourceId })?.value as Delivery | undefined : undefined;
-    const matchesDelivery = delivery && mail && delivery.assignmentId === mail.causeId && delivery.mail.messageId === mail.messageId;
+    const matchesDelivery = delivery && origin && delivery.assignmentId === origin.causeId && delivery.mail.messageId === origin.messageId;
     if (matchesDelivery ? !isDeepStrictEqual(original.holder, canonical.holder)
-      : original.sourceId !== canonical.sourceId || (mail && originalId(canonical) !== recordId)) {
+      : original.sourceId !== canonical.sourceId || (origin && originalId(canonical) !== recordId)) {
       fail('INVALID_ARGUMENT', 'params.recordId');
     }
   }
@@ -121,10 +159,10 @@ function checkPublication(tx: TransactionReader, { causeKind, causeId, recordId 
   if ([cause, canonical, original].some(ref => ref && !services.canReadSource(tx, publicReader, ref))) {
     fail('ACCESS_DENIED', 'params.source');
   }
-  return mail ? original : undefined;
+  return origin ? original : undefined;
 }
 
-function postingMembership(tx: TransactionReader, conversationId: string, to?: RoleAddress, origin?: Message) {
+function postingMembership(tx: TransactionReader, conversationId: string, to?: RoleAddress, origin?: Pick<InboxOrigin, 'memberVersion'>) {
   const stored = tx.readRow(membershipRef(conversationId));
   const current = stored && { version: stored.version, value: stored.value as ConversationMembership };
   if (origin && current?.value.kind && to && !current.value.members.some(member => memberKey(member) === memberKey(asMember(to)))) {
@@ -137,7 +175,7 @@ function postingMembership(tx: TransactionReader, conversationId: string, to?: R
 function post(tx: TransactionReader, commandId: string, caller: SessionCaller, sender: MessageAuthor, role: RoleAddress, recipient: MessageAuthor,
   params: Pick<Message, 'messageId' | 'conversationId' | 'body' | 'causeKind' | 'causeId'>,
   scope: ExecutionScope, directory: ReturnType<typeof workDirectory>, occurredAtMs: number,
-  replyTo?: RecordSourceRef, origin?: Message) {
+  replyTo?: RecordSourceRef, origin?: Pick<InboxOrigin, 'memberVersion'>) {
   const to = asRole(recipient);
   const membership = postingMembership(tx, params.conversationId, to, origin);
   const recipients = to ? [to] : [];
@@ -159,7 +197,7 @@ function post(tx: TransactionReader, commandId: string, caller: SessionCaller, s
   const wakes = sent.wakeRecipients.flatMap(address => markMailPending(sent.message, address, tx.readRow(mailWakeupRef(address))?.version ?? 0).rows);
   const queued = sent.wakeRecipients.map(address => recordDelivery(tx, queuedDelivery(sent.message, address)));
   const rows: NonNullable<DomainChanges['rows']> = [...sent.changes.rows, ...wakes, ...queued.flatMap(change => change.rows)];
-  return { rows, events: [...sent.changes.events, ...queued.flatMap(change => change.events)] };
+  return { message: sent.message, rows, events: [...sent.changes.events, ...queued.flatMap(change => change.events)] };
 }
 
 function itemDecision(tx: TransactionReader, request: Open | Reply, item: InboxItem, version: number,
@@ -193,7 +231,23 @@ function open(tx: TransactionReader, request: Open, caller: SessionCaller, actor
   const mail = post(tx, commandId, caller, actor, target, recipient, {
     conversationId, messageId, body, ...(causeKind !== undefined && { causeKind }), ...(causeId !== undefined && { causeId }),
   }, scope, directory, (services.now ?? Date.now)(), replyTo);
-  return itemDecision(tx, request, item, item.version, 'opened', recipient, mail, record(tx, item).rows);
+  const originValue: InboxOrigin = {
+    messageId,
+    conversationId,
+    scope: scope.scope,
+    worldId: scope.worldId,
+    ...(scope.scope === 'node' && { scopeId: scope.scopeId }),
+    workspace: mail.message.workspace ?? directory.workspace,
+    memberVersion: mail.message.memberVersion,
+    sender: actor,
+    commandId,
+    holder: { deviceId: tx.world.deviceId, instanceId: tx.world.instanceId },
+    sourceId: messageId,
+  };
+  return itemDecision(tx, request, item, item.version, 'opened', recipient, mail, [
+    ...record(tx, item).rows,
+    { ref: inboxOriginRef(item.itemId), expectedVersion: 0, next: { version: 1, value: originValue } },
+  ]);
 }
 
 function reply(tx: TransactionReader, request: Reply, caller: SessionCaller, viewer: ConversationViewer, services: InboxServices) {
@@ -201,13 +255,18 @@ function reply(tx: TransactionReader, request: Reply, caller: SessionCaller, vie
   const ref = inboxItemRef(params.itemId);
   const current = tx.readRow(ref);
   const item = current?.value as InboxItem | undefined;
+  const originRow = item ? (tx.readRow(inboxOriginRef(item.itemId))?.value as InboxOrigin | undefined) : undefined;
   if (!current || !item || !sameWorld(tx.world, item.sourceRole) ||
       (item.visibility === 'owner' && !isTrustedOwner(viewer)) ||
-      !services.canReadSource(tx, viewer, sourceRef(tx, item.sourceId))) fail('ACCESS_DENIED', 'params.itemId');
+      !services.canReadSource(tx, viewer, { holder: originRow?.holder ?? tx.world, sourceId: item.sourceId })) {
+    fail('ACCESS_DENIED', 'params.itemId');
+  }
   if (!isQuestion(item)) fail('INVALID_ARGUMENT', 'params.itemId');
   if (item.status !== 'open') fail('WRITE_CONFLICT', 'params.itemId');
-  const original = mailById(tx, item.origin.messageId);
-  if (original?.conversationId !== item.conversationId) fail('INVALID_ARGUMENT', 'params.itemId');
+  if (!originRow || !item.origin || originRow.messageId !== item.origin.messageId || originRow.conversationId !== item.conversationId) {
+    fail('INVALID_ARGUMENT', 'params.itemId');
+  }
+  const original = originRow;
   if (params.causeKind !== 'message') fail('INVALID_ARGUMENT', 'params.causeKind');
 
   const actor = viewer.author;
@@ -341,7 +400,7 @@ export function publishInboxChanges(writer: TransactionPort, changedAt: (sequenc
   } };
 }
 
-export const inboxReadDomains = ['owner-inbox.item', 'owner-inbox.time', 'memory.original', 'notifications.settings', 'conversations.message'] as const;
+export const inboxReadDomains = ['owner-inbox.item', 'owner-inbox.time', 'owner-inbox.origin', 'memory.original', 'notifications.settings'] as const;
 
 // The chat and inbox use the same projection over the same committed item rows.
 export function inboxViews(tx: ReadRows, items: readonly InboxItem[], viewer: ConversationViewer, canRead: CanReadSource) {
@@ -351,8 +410,10 @@ export function inboxViews(tx: ReadRows, items: readonly InboxItem[], viewer: Co
     return source && canRead(viewer, source) ? source.recordId : undefined;
   }
   function visible(item: InboxItem): InboxItem | undefined {
+    const savedOrigin = tx.readRow(inboxOriginRef(item.itemId))?.value as InboxOrigin | undefined;
     if (!sameWorld(tx.world, item.sourceRole) ||
-        (item.visibility === 'owner' && !isTrustedOwner(viewer)) || !canRead(viewer, sourceRef(tx, item.sourceId))) return;
+        (item.visibility === 'owner' && !isTrustedOwner(viewer)) ||
+        !canRead(viewer, { holder: savedOrigin?.holder ?? tx.world, sourceId: item.sourceId })) return;
     const { recordId, responses, ...rest } = item;
     const itemRecord = readableRecordId(recordId);
     return {
@@ -373,8 +434,8 @@ export function inboxViews(tx: ReadRows, items: readonly InboxItem[], viewer: Co
     // A grant decision links to the mail that started the round. Its sender
     // authored the card only when the same command created both records.
     if (!item.recipient || !item.origin || !item.receipt) return true;
-    const mail = mailById(tx, item.origin.messageId);
-    return mail?.commandId !== item.receipt.commandId || mail.sender.kind === 'role';
+    const savedOrigin = tx.readRow(inboxOriginRef(item.itemId))?.value as InboxOrigin | undefined;
+    return savedOrigin?.commandId !== item.receipt.commandId || savedOrigin.sender.kind === 'role';
   }
   function belongsInInbox(item: InboxItem) {
     return agentCard(item) && !(viewer.author.kind === 'owner' && item.recipient?.kind === 'role');
