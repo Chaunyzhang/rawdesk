@@ -1,4 +1,4 @@
-import { messageSource, roundReplyEntry } from '../execution/message-source.js';
+import { messageSource } from '../execution/message-source.js';
 import type { firstWorldThreads } from './world-threads.js';
 import { controlRoute } from '../execution/host-control.js';
 import { peerArtifactAccess, assignmentAttachments, executionAttachments } from '../execution/peer-artifacts.js';
@@ -9,6 +9,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { ApprovalError } from '@rawdesk/approvals/decision';
 import { openRoleActivityRead } from '@rawdesk/sqlite-store/role-activity-read';
+import { readBlindReply } from '@rawdesk/sqlite-store/source-visibility';
 import { hasRole } from '@rawdesk/organization/workers';
 import { checkHarnessCaller, type HarnessRequest } from '@rawdesk/command-runtime/harness-ports';
 import type { RoleAddress } from '@rawdesk/contracts/base';
@@ -43,18 +44,20 @@ import { failure } from '../execution/broker.js';
 import { peerAssignment, type AssignmentRead } from '../execution/peer-mail-read.js';
 import { readRoundActivity } from '../execution/round-activity.js';
 import {
-  committedMail, finalRoundSource, readFinalChanges, readFinalPosition, resolveFinalChange,
-  type FinalChange, type FinalEvidence,
+  missingSourceError, readPendingChanges, readPendingWatermark, resolvePendingChange,
+  type FinalEvidence, type PendingSourceRow,
 } from '../memory/consume-final.js';
 import { observedCapabilities } from '../execution/capabilities.js';
 import { type Start, worldFile } from './writer-config.js';
 
-type SourceContext = ReturnType<FinalEvidence['mail']>;
 type FinalQuery =
   | { kind: 'speechDraft'; input: DraftInput }
   | { kind: 'peerArtifact'; asset: ScopedArtifactRef; caller: AuthenticatedCaller }
   | ({ kind: 'public' } & PublicRead)
-  | { kind: 'snapshot'; query: WorldRead } | { kind: 'position' } | { kind: 'changes'; after: number } | { kind: 'resolve'; change: FinalChange }
+  | { kind: 'snapshot'; query: WorldRead }
+  | { kind: 'pendingWatermark' }
+  | { kind: 'pendingChanges' }
+  | { kind: 'resolvePending'; change: PendingSourceRow }
   | { kind: 'capabilities'; request: HarnessRequest<'occupancy.capabilities'>; caller: AuthenticatedCaller; trustedOwner: boolean }
   | { kind: 'recovery'; request: HarnessRequest<'occupancy.recoveryStatus'>; caller: AuthenticatedCaller; trustedOwner: boolean }
   | { kind: 'roundActivity'; request: WorkRequest<'conversation.readRounds'>; caller: AuthenticatedCaller; trustedOwner: boolean }
@@ -118,7 +121,7 @@ export function serveFinalReader(options: WorldDatabase & { channel?: string }) 
   }
   function required<T>(domain: string, id: string): T {
     const value = row<T>(domain, id);
-    if (!value) throw new Error('Missing source ' + domain + '/' + id);
+    if (!value) throw missingSourceError('Missing source ' + domain + '/' + id, { domain, id });
     return value;
   }
   const evidence: FinalEvidence = {
@@ -133,7 +136,29 @@ export function serveFinalReader(options: WorldDatabase & { channel?: string }) 
     approval(approval) {
       const { binding } = required<ManagedAction>('approvals.action', approval.actionId);
       const mail = required<Message>('conversations.message', binding.mailbox.messageId);
-      const { occurredAtMs } = required<SourceContext>('execution.mailContext', mail.messageId);
+      const mapped = db.prepare('SELECT occurred_at_ms FROM memory_message_map WHERE message_id=?').get(mail.messageId);
+      const pending = db.prepare(`SELECT payload_json FROM memory_pending_sources
+        WHERE message_id=? AND category IN ('message','assignment','delivery','correction') LIMIT 1`).get(mail.messageId);
+      let occurredAtMs = mapped ? Number(mapped.occurred_at_ms) : undefined;
+      if (occurredAtMs === undefined && pending && typeof pending.payload_json === 'string') {
+        try {
+          const p = JSON.parse(pending.payload_json) as { occurredAtMs?: unknown };
+          if (typeof p.occurredAtMs === 'number') occurredAtMs = p.occurredAtMs;
+        } catch { /* ignore */ }
+      }
+      if (occurredAtMs === undefined) {
+        const pendingApproval = db.prepare(`SELECT payload_json FROM memory_pending_sources
+          WHERE category='approval' AND source_id=? LIMIT 1`).get(approval.approvalId);
+        if (pendingApproval && typeof pendingApproval.payload_json === 'string') {
+          try {
+            const p = JSON.parse(pendingApproval.payload_json) as { occurredAtMs?: unknown };
+            if (typeof p.occurredAtMs === 'number') occurredAtMs = p.occurredAtMs;
+          } catch { /* ignore */ }
+        }
+      }
+      if (occurredAtMs === undefined) {
+        throw missingSourceError('Missing original mail time: ' + mail.messageId, { domain: 'conversations.message', id: mail.messageId });
+      }
       return { author: mail.sender, body: mail.body, occurredAtMs, commandId: mail.commandId };
     },
     owner: () => ({ ...world, kind: 'owner', subjectId: 'owner' }),
@@ -144,16 +169,42 @@ export function serveFinalReader(options: WorldDatabase & { channel?: string }) 
     function visible(record: OriginalRecord) {
       return canReadEvidence(db, viewer, { ...record, recordId: originalId(record) });
     }
-    return { canFollow: edge => [edge.fromRecordId, edge.toRecordId].every(id => {
-      const record = row<OriginalRecord>('memory.original', id);
-      return !!record && visible(record);
-    }), canRead(record) {
-      if (!visible(record)) return false;
-      if (caller.principal === 'owner') return true;
-      const session = (caller as ReturnType<typeof sessionCaller>).session;
-      return !!session && isDeepStrictEqual({ ...world, roleId: session.role.roleId }, session.role) &&
-        row<SessionToken>('session.token', session.tokenDigest)?.revoked === false;
-    } };
+    return {
+      canFollow: edge => [edge.fromRecordId, edge.toRecordId].every(id => {
+        const record = row<OriginalRecord>('memory.original', id);
+        return !!record && visible(record);
+      }),
+      canRead(record) {
+        if (!visible(record)) return false;
+        if (caller.principal === 'owner') return true;
+        const session = (caller as ReturnType<typeof sessionCaller>).session;
+        return !!session && isDeepStrictEqual({ ...world, roleId: session.role.roleId }, session.role) &&
+          row<SessionToken>('session.token', session.tokenDigest)?.revoked === false;
+      },
+      canReadPending(pending) {
+        if (pending.category === 'blindReply' && pending.conversation_id) {
+          try {
+            const p = JSON.parse(pending.payload_json) as { replyId?: string };
+            return !!(p.replyId && readBlindReply(db, viewer, pending.conversation_id, p.replyId));
+          } catch { return false; }
+        }
+        const source = {
+          holder: { deviceId: pending.holder_device_id, instanceId: pending.holder_instance_id },
+          sourceId: pending.source_id,
+          recordId: pending.record_id,
+        };
+        if (!canReadEvidence(db, viewer, source)) return false;
+        if (pending.message_id && pending.message_id !== pending.source_id &&
+            !canReadEvidence(db, viewer, {
+              holder: { deviceId: pending.holder_device_id, instanceId: pending.holder_instance_id },
+              sourceId: pending.message_id,
+            })) return false;
+        if (caller.principal === 'owner') return true;
+        const session = (caller as ReturnType<typeof sessionCaller>).session;
+        return !!session && isDeepStrictEqual({ ...world, roleId: session.role.roleId }, session.role) &&
+          row<SessionToken>('session.token', session.tokenDigest)?.revoked === false;
+      },
+    };
   }
   function snapshot(): WorldSnapshot { return { watermark: watermark(db), rows: [], events: [] }; }
   function append(page: WorldSnapshot, result: ReturnType<typeof byKey.get>) {
@@ -207,24 +258,21 @@ export function serveFinalReader(options: WorldDatabase & { channel?: string }) 
           sourceKey = { holder: { deviceId: parts[0], instanceId: parts[1] }, sourceId: parts[2] };
         } else localId = recordId;
       }
-      if (localId && (!sourceKey || (sourceKey.holder.deviceId === world.deviceId && sourceKey.holder.instanceId === world.instanceId)) &&
-          row<Message>('conversations.message', localId)) sourceKey = messageSource(db, world, localId);
+      if (localId && (!sourceKey || (sourceKey.holder.deviceId === world.deviceId && sourceKey.holder.instanceId === world.instanceId))) {
+        const mapped = db.prepare('SELECT holder_device_id, holder_instance_id, source_id FROM memory_message_map WHERE message_id=?').get(localId);
+        if (mapped) {
+          sourceKey = {
+            holder: { deviceId: String(mapped.holder_device_id), instanceId: String(mapped.holder_instance_id) },
+            sourceId: String(mapped.source_id),
+          };
+        } else if (row<Message>('conversations.message', localId)) {
+          sourceKey = messageSource(db, world, localId);
+        }
+      }
       if (localId && !sourceKey) sourceKey = row<OriginalSource>('memory.roundSource', localId) ?? row<OriginalSource>('execution.finalEvidence', localId) ?? { holder: world, sourceId: localId };
       const params = sourceKey ? { ...filter, recordId: originalId(sourceKey) } : request.params;
       const grants = access(query.caller, query.trustedOwner);
       const graph = readOriginalGraph(db, { ...request, params }, grants, 1);
-      if (graph.status === 'empty' && localId) {
-        const source = row<OriginalSource>('memory.roundSource', localId);
-        const reply = byKey.get('execution.mailSource', localId);
-        const raw = source && evidence.round(source);
-        const pending = raw && source ? finalRoundSource(raw.kind, source, raw.context, raw.replyTo, raw.approvalAction).record :
-          reply ? committedMail(db, localId, Number(reply.commit_sequence), evidence.mail(localId, Number(reply.commit_sequence))).record :
-          roundReplyEntry(db, world, localId)?.record;
-        if (pending && originalId(pending) === (params.recordId ?? originalId(request.params.source!)) && grants.canRead(pending)) {
-          graph.items.push(pending);
-          graph.status = 'ok';
-        }
-      }
       graph.position.filter = request.params;
       return graph;
     }
@@ -267,18 +315,9 @@ export function serveFinalReader(options: WorldDatabase & { channel?: string }) 
         case 'roundActivity': return readRoundActivity(db, query.request, query.caller,
           source => canReadEvidence(db, conversationViewer(world, query.caller, query.trustedOwner),
             { ...source, recordId: originalId(source) }));
-        case 'position': return readFinalPosition(db);
-        case 'changes': return readFinalChanges(db, query.after);
-        case 'resolve': {
-          const entries = resolveFinalChange(db, query.change, evidence);
-          const record = entries[0]?.record;
-          if (query.change.domain === 'memory.roundSource' && record?.kind === 'result' && record.round &&
-              record.sourceId === JSON.stringify([record.round.attemptId, 'result', record.originalRef, null])) {
-            const reply = roundReplyEntry(db, world, JSON.stringify([record.round.attemptId, 'reply', record.originalRef, null]));
-            if (reply) return [...entries, reply];
-          }
-          return entries;
-        }
+        case 'pendingWatermark': return { throughSequence: readPendingWatermark(db) };
+        case 'pendingChanges': return readPendingChanges(db);
+        case 'resolvePending': return resolvePendingChange(db, query.change, evidence);
         case 'capabilities': {
           const view = openRoleActivityRead(db, { world, roleId: query.request.target.roleId }, conversationViewer(world, query.caller, query.trustedOwner));
           const found = observedCapabilities(db, query.request, view.canReadSourceRef);
@@ -307,18 +346,34 @@ export function serveFinalReader(options: WorldDatabase & { channel?: string }) 
             if (observe) return { observe, execution: card.action.binding.execution, pinBase: card.action.binding.target.baseSha !== undefined };
             if (!card.report) {
               const attemptId = card.action.binding.originalAction.round.attemptId;
-              const speech = db.prepare(`SELECT value_json ->> '$.body' AS body,commit_sequence,id FROM current_rows
-                WHERE domain IN ('execution.finalEvidence','execution.mailSource') AND value_json ->> '$.round.attemptId'=?
-                  AND (value_json ->> '$.activity.kind'='speech' OR value_json ->> '$.kind'='reply')
-                  AND value_json ->> '$.activity.parentToolCallId' IS NULL
-                UNION ALL SELECT m.value_json ->> '$.body',m.commit_sequence,m.id FROM current_rows c
-                  JOIN current_rows m ON m.domain='conversations.message' AND m.id=c.id
-                  WHERE c.domain='execution.mailContext' AND c.value_json ->> '$.round.attemptId'=?
+              const speech = db.prepare(`SELECT body, commit_sequence, source_id FROM (
+                SELECT value_json ->> '$.body' AS body, commit_sequence, id AS source_id
+                  FROM current_rows
+                  WHERE domain IN ('execution.finalEvidence','execution.mailSource')
+                    AND value_json ->> '$.round.attemptId'=?
+                    AND (value_json ->> '$.activity.kind'='speech' OR value_json ->> '$.kind'='reply')
+                    AND value_json ->> '$.activity.parentToolCallId' IS NULL
+                UNION ALL
+                SELECT value_json ->> '$.body' AS body, commit_sequence, value_json ->> '$.sourceId' AS source_id
+                  FROM current_rows
+                  WHERE domain='memory.original'
+                    AND value_json ->> '$.round.attemptId'=?
+                    AND value_json ->> '$.kind' IN ('message','reply','assignment','delivery','correction')
+                    AND value_json ->> '$.author.kind'='role'
+                    AND (value_json ->> '$.sourceId')<>?
+                UNION ALL
+                SELECT m.value_json ->> '$.body' AS body, p.created_commit_sequence AS commit_sequence, p.source_id AS source_id
+                  FROM memory_pending_sources p
+                  JOIN current_rows m ON m.domain='conversations.message' AND m.id=p.message_id
+                  WHERE p.attempt_id=? AND p.category IN ('message','assignment','delivery','correction')
                     AND m.value_json ->> '$.sender.kind'='role' AND m.id<>?
-                ORDER BY commit_sequence DESC,id DESC`).iterate(attemptId, attemptId, card.action.binding.mailbox.messageId);
+              ) ORDER BY commit_sequence DESC, source_id DESC`).iterate(
+                attemptId, attemptId, card.action.binding.mailbox.messageId,
+                attemptId, card.action.binding.mailbox.messageId,
+              );
               const viewer = conversationViewer(world, query.caller, query.trustedOwner === true);
               for (const candidate of speech) {
-                if (canReadEvidence(db, viewer, { holder: world, sourceId: String(candidate.id) })) {
+                if (canReadEvidence(db, viewer, { holder: world, sourceId: String(candidate.source_id) })) {
                   card.latestSpeech = String(candidate.body); break;
                 }
               }

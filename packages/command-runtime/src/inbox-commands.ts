@@ -3,7 +3,7 @@ import type {
   CommandError, WorldAddress, ExecutionScope, FailedReceipt, Message, MessageAuthor, RecordSourceRef, RoleAddress, WireCommandEnvelope,
 } from '@rawdesk/contracts/base';
 import type { MembershipSnapshot, NotificationIntent } from '@rawdesk/contracts/collaboration';
-import type { MailContext, OriginalRecord } from '@rawdesk/contracts/original';
+import type { OriginalRecord } from '@rawdesk/contracts/original';
 import type { InboxItem, ItemResponse, ListInboxParams } from '@rawdesk/contracts/owner';
 import type { Assignment, Delivery, SessionToken } from '@rawdesk/contracts/work';
 import { membershipRef, sendMessage, type ConversationMembership } from '@rawdesk/conversations/mailbox';
@@ -80,7 +80,13 @@ function sourceRef(tx: ReadRows, sourceId: string): RecordSourceRef {
 
 function originalRef(tx: ReadRows, recordId: string): RecordSourceRef | undefined {
   const original = tx.readRow({ domain: 'memory.original', id: recordId })?.value as OriginalRecord | undefined;
-  if (original?.role && sameWorld(tx.world, original.role) && originalId(original) === recordId) {
+  if (!original || originalId(original) !== recordId) return;
+  const matches = original.role
+    ? sameWorld(tx.world, original.role)
+    : original.worldId === tx.world.worldId &&
+      original.holder.deviceId === tx.world.deviceId &&
+      original.holder.instanceId === tx.world.instanceId;
+  if (matches) {
     const { holder, sourceId } = original;
     return { holder, sourceId, recordId };
   }
@@ -115,7 +121,7 @@ function checkPublication(tx: TransactionReader, { causeKind, causeId, recordId 
   if ([cause, canonical, original].some(ref => ref && !services.canReadSource(tx, publicReader, ref))) {
     fail('ACCESS_DENIED', 'params.source');
   }
-  return mail ? original ?? canonical : undefined;
+  return mail ? original : undefined;
 }
 
 function postingMembership(tx: TransactionReader, conversationId: string, to?: RoleAddress, origin?: Message) {
@@ -145,13 +151,14 @@ function post(tx: TransactionReader, commandId: string, caller: SessionCaller, s
     ? occupancyOf(tx, role).attempt : undefined;
   const round = attempt && !attempt.terminalSourceId && isDeepStrictEqual(attempt.tree, session?.tree) &&
     isDeepStrictEqual(attempt.binding.round.role, role) ? attempt.binding.round : undefined;
-  const context: MailContext = { ...scope, workspace, occurredAtMs, role,
-    ...(round && attempt && { round, settingsVersion: attempt.binding.settingsVersion }), ...(replyTo && { replyTo }) };
+  tx.noteMemoryContext?.(params.messageId, {
+    occurredAtMs,
+    ...(round && attempt && { round, settingsVersion: attempt.binding.settingsVersion }),
+    ...(replyTo && { replyTo }),
+  });
   const wakes = sent.wakeRecipients.flatMap(address => markMailPending(sent.message, address, tx.readRow(mailWakeupRef(address))?.version ?? 0).rows);
   const queued = sent.wakeRecipients.map(address => recordDelivery(tx, queuedDelivery(sent.message, address)));
-  const rows: NonNullable<DomainChanges['rows']> = [...sent.changes.rows, ...wakes, ...queued.flatMap(change => change.rows), {
-    ref: { domain: 'execution.mailContext', id: params.messageId }, expectedVersion: 0, next: { version: 1, value: context },
-  }];
+  const rows: NonNullable<DomainChanges['rows']> = [...sent.changes.rows, ...wakes, ...queued.flatMap(change => change.rows)];
   return { rows, events: [...sent.changes.events, ...queued.flatMap(change => change.events)] };
 }
 

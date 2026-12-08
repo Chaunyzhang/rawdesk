@@ -49,9 +49,19 @@ export interface DomainChanges {
   }[];
 }
 
+export interface MemorySourceContext {
+  occurredAtMs?: number;
+  round?: Record<string, unknown>;
+  settingsVersion?: string;
+  replyTo?: { holder: InstanceAddress; sourceId: string; recordId?: string };
+}
+
 export interface TransactionReader {
   roleRelationNodes?(roleId: string): string[];
   relationRoles?(relationId: string): string[];
+  pendingBlindReply?(conversationId: string, replyId: string): boolean;
+  findMessageIdentity?(messageId: string): { worldId: string; commandId: string } | undefined;
+  noteMemoryContext?(sourceId: string, context: MemorySourceContext): void;
   readonly world: WorldAddress;
   readonly commitSequence: number;
   readRow(ref: RowRef): VersionedRow | undefined;

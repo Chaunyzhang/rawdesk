@@ -100,6 +100,6 @@ it('paginates visible groups by ID and reports unknown times for old records', a
   const owner = await f.query(f.request('conversation.list', {})) as ConversationList;
   expect(owner.items.find(group => group.conversationId === 'group-00-blind')).toEqual({
     conversationId: 'group-00-blind', kind: 'blind', memberVersion: 1,
-    members: [f.author('leader')], collector: f.author('leader'),
+    members: [f.author('leader')], collector: f.author('leader'), lastMessageAtMs: expect.any(Number),
   });
 });

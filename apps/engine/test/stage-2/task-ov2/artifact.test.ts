@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
 import { sessionCaller } from '@rawdesk/command-runtime/session-caller';
+import { originalId } from '@rawdesk/memory/originals';
 import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
 import { deliveryStore } from '../../../src/execution/broker.js';
 import { put } from '../../../src/execution/wake.js';
@@ -30,8 +31,13 @@ it('F-15 lets a world seat read business delivery bytes and respects blind sourc
     const read = () => store.read({ method: 'artifacts.read', protocolMajor: 1, commandId: 'read', target: world, params: { ref } }, sessionCaller(token));
     expect(await read()).toMatchObject({ bytesBase64: Buffer.from('result').toString('base64') });
     const party = JSON.stringify({ ...world, kind: 'role', subjectId: editor.roleId });
-    f.db.prepare('INSERT INTO conversations_blind_reply(conversation_id,reply_id,author_json,collector_json,member_version,body,source_refs_json,command_id,commit_sequence) VALUES(?,?,?,?,?,?,?,?,?)')
-      .run('review', 'blind', party, party, 1, 'private', JSON.stringify([{ holder: host, sourceId: assignmentId }]), 'post', 10);
+    const recordId = originalId({ holder: host, sourceId: JSON.stringify(['review', 'blind']) });
+    f.db.prepare(`INSERT INTO memory_blind_originals(conversation_id,reply_id,record_id,holder_device_id,holder_instance_id,world_id,scope,scope_id,member_version,author_json,collector_json,body,source_refs_json,command_id,occurred_at_ms,created_commit_sequence,created_ordinal,published_commit_sequence,published_ordinal)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .run('review', 'blind', recordId, host.deviceId, host.instanceId, world.worldId, 'world', null, 1, party, party, 'private', JSON.stringify([{ holder: host, sourceId: assignmentId }]), 'post', 100, 10, 0, 10, 0);
+    f.db.prepare(`INSERT INTO memory_blind_source_refs(conversation_id,reply_id,holder_device_id,holder_instance_id,source_id,record_id,author_json,collector_json)
+      VALUES(?,?,?,?,?,?,?,?)`)
+      .run('review', 'blind', host.deviceId, host.instanceId, assignmentId, originalId({ holder: host, sourceId: assignmentId }), party, party);
     await expect(read()).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

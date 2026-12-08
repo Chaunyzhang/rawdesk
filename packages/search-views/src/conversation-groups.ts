@@ -20,18 +20,17 @@ export function conversationGroups(db: DatabaseSync, world: WorldAddress, visibi
     AND m.id > ? ORDER BY m.id`);
   const byId = db.prepare(`SELECT id, version, value_json FROM current_rows
     WHERE domain='conversations.membership' AND id=? AND value_json ->> '$.kind' IN ('group','blind')`);
-  const messages = db.prepare(`SELECT m.commit_sequence, m.id, NULL AS author, NULL AS collector,
-    coalesce(source.value_json ->> '$.occurredAtMs', context.value_json ->> '$.occurredAtMs') AS occurred
-    FROM current_rows m
-    LEFT JOIN current_rows source ON source.domain='execution.mailSource' AND source.id=m.id
-    LEFT JOIN current_rows context ON context.domain='execution.mailContext' AND context.id=m.id
-    WHERE m.domain='conversations.message' AND m.value_json ->> '$.conversationId'=?
+  const messages = db.prepare(`SELECT commit_sequence, ord, id, author, collector, occurred FROM (
+    SELECT mm.commit_sequence AS commit_sequence, mm.ordinal AS ord, mm.message_id AS id,
+      NULL AS author, NULL AS collector, mm.occurred_at_ms AS occurred
+    FROM memory_message_map mm
+    WHERE mm.conversation_id=?
     UNION ALL
-    SELECT b.commit_sequence, b.reply_id, b.author_json, b.collector_json, r.value_json ->> '$.occurredAtMs'
-    FROM conversations_blind_reply b
-    LEFT JOIN current_rows r ON r.domain='conversations.blindReplyRef' AND r.id=json_array(b.conversation_id,b.reply_id)
+    SELECT b.created_commit_sequence AS commit_sequence, b.created_ordinal AS ord, b.reply_id AS id,
+      b.author_json AS author, b.collector_json AS collector, b.occurred_at_ms AS occurred
+    FROM memory_blind_originals b
     WHERE b.conversation_id=?
-    ORDER BY 1 DESC, 2 DESC`);
+  ) ORDER BY 1 DESC, 2 DESC, 3 DESC`);
 
   function snapshot(row: { id?: unknown; version?: unknown; value_json?: unknown }) {
     const value = JSON.parse(String(row.value_json)) as Pick<ConversationSummary, 'kind' | 'members' | 'collector'>;

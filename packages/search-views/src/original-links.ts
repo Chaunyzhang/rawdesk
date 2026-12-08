@@ -1,8 +1,10 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { WorldAddress, RequestEnvelope, RoleAddress } from '@rawdesk/contracts/base';
-import type { CollectionPosition, GraphParams, GraphResult, OriginalRecord, OriginalRelation } from '@rawdesk/contracts/original';
+import type { GraphParams, GraphResult, OriginalRecord, OriginalRelation } from '@rawdesk/contracts/original';
 import type { Assignment, Delivery, MailboxRef } from '@rawdesk/contracts/work';
 import { originalId } from '@rawdesk/memory/originals';
+import { derivedOriginalsWatermark, type PendingSourceRow } from '@rawdesk/sqlite-store/source-visibility';
+import { watermark } from '@rawdesk/sqlite-store/world-db';
 
 type GraphRequest = RequestEnvelope<'memory.graph', WorldAddress, GraphParams>;
 
@@ -16,11 +18,13 @@ export interface GraphAccess {
     reader: RoleAddress; permissionTags: readonly string[]; supervisorAtSource: RoleAddress | undefined;
   };
   canFollow(edge: OriginalRelation): boolean;
+  canReadPending?(pending: PendingSourceRow): boolean;
 }
 
 function readable(record: OriginalRecord, access: GraphAccess): boolean {
   const grant = access.canRead(record);
   if (typeof grant === 'boolean') return grant;
+  if (!record.role) return false;
   const { reader, permissionTags, supervisorAtSource } = grant;
   return permissionTags.includes('read-direct-report-chat') && supervisorAtSource !== undefined &&
     supervisorAtSource.worldId === record.role.worldId && supervisorAtSource.worldId === reader.worldId &&
@@ -72,11 +76,9 @@ export function readOriginalGraph(db: DatabaseSync, request: GraphRequest, acces
         location: mismatch ? 'target' : 'params.cursor', retry: 'correctInput' };
       return result;
     }
-    const row = db.prepare("SELECT value_json FROM current_rows WHERE domain='memory.collection' AND id='final'").get();
-    if (row) {
-      const position: CollectionPosition = JSON.parse(String(row.value_json));
-      result.position.watermark = position.throughSequence;
-    }
+    result.position.watermark = derivedOriginalsWatermark(db, watermark(db), {
+      ...(access.canReadPending && { filterPending: access.canReadPending }),
+    });
     const recordId = params.recordId ?? originalId(params.source!);
     const start = original(db, recordId);
     if (!start || !readable(start, access)) return result;

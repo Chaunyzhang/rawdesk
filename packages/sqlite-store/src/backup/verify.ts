@@ -82,7 +82,10 @@ function readBaselineSources(db: DatabaseSync): Source[] {
       if (value.presetId === undefined) continue;
       config(value.address, 'preset', value.presetId, presetVersion(value.presetVersion), value.key);
     } else if (row.domain === 'memory.original') {
-      if (value.settingsVersion !== undefined) config(value.holder, 'settings', value.role.roleId, value.settingsVersion);
+      if (value.settingsVersion !== undefined) {
+        if (!value.role?.roleId) throw new Error('Memory original with settingsVersion requires role');
+        config(value.holder, 'settings', value.role.roleId, value.settingsVersion);
+      }
     } else if (row.domain === 'approvals.action') {
       originalSettings(value.binding.originalAction);
     } else if (row.domain === 'conversations.correction') {

@@ -8,12 +8,12 @@ import { issueSessionToken, sessionDigest } from '@rawdesk/command-runtime/sessi
 import type { Message } from '@rawdesk/contracts/base';
 import type { OrganizationRelation } from '@rawdesk/contracts/organization';
 import { recordSettingsEvidence, settingsStatus } from '@rawdesk/occupancy/applied-settings';
+import { originalId } from '@rawdesk/memory/originals';
 import { readOriginalGraph } from '@rawdesk/search-views/original-links';
 import { injectForOpen } from '../../../src/execution/dispatch.js';
 import { confirmWorkspaceIdentity } from '../../../src/execution/ingest.js';
 import { prepareRoleSession, settingsFor } from '../../../src/execution/role-input.js';
 import { intentRef } from '../../../src/execution/wake.js';
-import { applyFinalCollection, finalMail } from '../../../src/memory/consume-final.js';
 import { account, business, ceo, world, editor, fixture, global, host, office, repo, shop, studio } from './fixture.js';
 
 it('batches only the same scope and directory, charges its ledgers and collects a world original', () => {
@@ -42,9 +42,8 @@ it('batches only the same scope and directory, charges its ledgers and collects 
           expect(frame.permit.binding).not.toHaveProperty('scopeId');
           expect(frame.permit.binding).not.toHaveProperty('businessId');
           const message = tx.readRow({ domain: 'conversations.message', id })!.value as Message;
-          const item = finalMail(message, { kind: 'message', role: ceo }, { ...global, occurredAtMs: 1 });
-          applyFinalCollection(tx, { after: 0, sequence: tx.commitSequence, entries: [item] });
-          expect(item.record.body).toBe('office');
+          const record = tx.readRow({ domain: 'memory.original', id: originalId({ holder: host, sourceId: id }) })?.value;
+          expect(record).toMatchObject({ body: message.body, ...global, role: ceo });
         }
       });
       if (scope.scope === 'world') {

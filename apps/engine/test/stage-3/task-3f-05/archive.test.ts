@@ -1,70 +1,129 @@
 import { expect, it, vi } from 'vitest';
 import { originalId } from '@rawdesk/memory/originals';
+import { watermark } from '@rawdesk/sqlite-store/world-db';
+import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { startCollection } from '../../../src/runtime/final-collection.js';
 import type { FinalReaders } from '../../../src/runtime/final-reader.js';
-import { watermark } from '@rawdesk/sqlite-store/world-db';
 import { put } from '../../../src/execution/wake.js';
-import { applyFinalCollection, consumeFinal, readFinalChanges, readFinalPosition, resolveFinalChange } from '../../../src/memory/consume-final.js';
+import {
+  applyPendingCollection, missingSourceError, readPendingChanges, readPendingWatermark, reconcilePending, resolvePendingChange,
+} from '../../../src/memory/consume-final.js';
 import { mailEvidence } from '../../../src/memory/mail-evidence.js';
-import { business, editor, fixture, host, repo, world } from '../../stage-2/task-4/fixture.js';
+import { business, ceo, editor, fixture, host, repo, world } from '../../stage-2/task-4/fixture.js';
 
-it('K214 a historical mail without its context cannot hide a readable sibling in the same commit', async () => {
+it('K214 a pending entry without its prerequisite cannot block a readable sibling in the same commit', async () => {
   const f = fixture();
   try {
     const scope = business('a');
     f.post(scope, 'template', repo, editor);
     const before = watermark(f.db);
-    f.write(tx => applyFinalCollection(tx, { after: 0, sequence: before, entries: [] }));
-    const source = f.write(tx => {
-      const template = tx.readRow({ domain: 'conversations.message', id: 'template' })!.value;
-      for (const id of ['a-missing', 'b-readable']) put(tx, { domain: 'conversations.message', id },
-        { ...template, messageId: id, body: id, commitSequence: tx.commitSequence });
-      put(tx, { domain: 'execution.mailContext', id: 'b-readable' }, { ...scope, role: editor, occurredAtMs: 1000 });
-      return tx.commitSequence;
+    expect(readPendingWatermark(f.db)).toBe(before);
+    const faulty = worldTransactions(f.db, world, undefined, {
+      onMemoryStage(ev) {
+        if (ev.sourceId === 'b-readable') throw Error('Inject memory_pub SAVEPOINT fault');
+      },
     });
-    const mail = mailEvidence(f.db, world.worldId);
-    const unexpected = (): never => { throw Error('Unexpected source in this mail commit'); };
-    async function scan() {
+    const round = { role: editor, attemptId: 'att-1', sessionId: 's-1', occupancyGeneration: 1, roundId: 'r-1' };
+    const receipt = faulty.commit({ protocolMajor: 1, commandId: 'mixed-fault', method: 'fixture.fault', target: world, params: {} },
+      { source: host, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 }, tx => {
+        const template = tx.readRow({ domain: 'conversations.message', id: 'template' })!.value;
+        // Missing execution.finalEvidence leaves a-missing unresolvable during first reconciliation.
+        put(tx, { domain: 'memory.roundSource', id: 'a-missing' }, {
+          ...scope, holder: host, sourceId: 'a-missing', originalRef: 'tool',
+          commandId: 'act-missing', causeId: 'template', settingsVersion: 'v1', round,
+        });
+        put(tx, { domain: 'conversations.message', id: 'b-readable' },
+          { ...template, messageId: 'b-readable', body: 'b-readable', commitSequence: tx.commitSequence });
+        tx.noteMemoryContext?.('b-readable', { occurredAtMs: 1000 });
+        return { status: 'applied', commandId: 'mixed-fault', commitSequence: tx.commitSequence, result: {} };
+      });
+    const source = 'error' in receipt ? 0 : receipt.commitSequence;
+    expect(readPendingWatermark(f.db)).toBe(before);
+    const evidence = {
+      mail: mailEvidence(f.db, world.worldId),
+      round(src: { sourceId: string }) {
+        const row = f.db.prepare("SELECT value_json FROM current_rows WHERE domain='execution.finalEvidence' AND id=?")
+          .get(src.sourceId) as { value_json: string } | undefined;
+        if (!row) throw missingSourceError('Missing final source execution.finalEvidence/' + src.sourceId);
+        const ev = JSON.parse(row.value_json);
+        return {
+          kind: ev.kind as 'action' | 'result',
+          context: { ...scope, author: { ...world, kind: 'role' as const, subjectId: editor.roleId },
+            occurredAtMs: ev.occurredAtMs, body: ev.body },
+        };
+      },
+      approval: (): never => { throw Error('Unexpected approval'); },
+      owner: (): never => { throw Error('Unexpected owner'); },
+      event: () => [],
+    };
+    async function scan(expectItemError = false) {
       const stop = new AbortController();
-      await consumeFinal({ sourceChanged: stop.signal, position: async () => readFinalPosition(f.db),
-        after: async sequence => readFinalChanges(f.db, sequence),
-        resolve: async change => resolveFinalChange(f.db, change, { mail, round: unexpected, approval: unexpected, owner: unexpected, event: () => [] }),
-        async write(batch) {
-          const position = f.write(tx => applyFinalCollection(tx, batch));
+      const promise = reconcilePending({
+        sourceChanged: stop.signal,
+        pending: async () => readPendingChanges(f.db),
+        resolve: async change => resolvePendingChange(f.db, change, evidence),
+        async write(entries) {
+          const outcome = f.write(tx => applyPendingCollection(f.db, world, tx, entries));
           stop.abort();
-          return position;
-        } }, stop.signal);
+          return outcome;
+        },
+      }, stop.signal);
+      if (expectItemError) await expect(promise).rejects.toThrow('Missing final source');
+      else await promise;
     }
-    await scan();
-    expect(readFinalPosition(f.db)).toEqual({ throughSequence: before, gapSequence: source, gapSourceId: 'a-missing' });
+    await scan(true);
+    expect(readPendingWatermark(f.db)).toBe(before);
     const original = (sourceId: string) => f.write(tx => tx.readRow({ domain: 'memory.original', id: originalId({ holder: host, sourceId }) }));
     expect(original('a-missing')).toBeUndefined();
     const sibling = original('b-readable');
     expect(sibling?.value.body).toBe('b-readable');
-    f.write(tx => put(tx, { domain: 'execution.mailContext', id: 'a-missing' }, { ...scope, role: editor, occurredAtMs: 900 }));
-    await scan();
-    expect(readFinalPosition(f.db)).toEqual({ throughSequence: source });
+    f.write(tx => {
+      put(tx, { domain: 'execution.finalEvidence', id: 'a-missing' }, {
+        ...scope, holder: host, sourceId: 'a-missing', originalRef: 'tool',
+        commandId: 'act-missing', causeId: 'template', settingsVersion: 'v1', round,
+        kind: 'action', occurredAtMs: 900, body: 'a-missing',
+      });
+    });
+    await scan(false);
+    expect(readPendingWatermark(f.db)).toBe(watermark(f.db));
+    expect(source).toBeLessThanOrEqual(watermark(f.db));
     expect(original('a-missing')?.value.body).toBe('a-missing');
     expect(original('b-readable')).toEqual(sibling);
   } finally { f.db.close(); }
 });
 
-it('a technical failure reading one original leaves the durable collection position intact', async () => {
+it('a technical failure reading one original leaves the durable pending watermark intact', async () => {
   const f = fixture();
   const stop = new AbortController();
   try {
-    f.post(business('a'), 'original', repo, editor);
-    const previous = readFinalPosition(f.db);
+    const scope = business('a');
+    f.post(scope, 'template', repo, editor);
+    const before = watermark(f.db);
+    const faulty = worldTransactions(f.db, world, undefined, {
+      onMemoryStage() { throw Error('Inject memory_pub SAVEPOINT fault'); },
+    });
+    faulty.commit({ protocolMajor: 1, commandId: 'orig-cmd', method: 'fixture.fault', target: world, params: {} },
+      { source: host, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 }, tx => {
+        const template = tx.readRow({ domain: 'conversations.message', id: 'template' })!.value;
+        put(tx, { domain: 'conversations.message', id: 'original' },
+          { ...template, messageId: 'original', body: 'original', commitSequence: tx.commitSequence });
+        tx.noteMemoryContext?.('original', { occurredAtMs: 100 });
+        return { status: 'applied', commandId: 'orig-cmd', commitSequence: tx.commitSequence, result: {} };
+      });
+    const previous = readPendingWatermark(f.db);
+    expect(previous).toBe(before);
     const failed = Error('Reader connection interrupted');
-    const run = consumeFinal({ sourceChanged: stop.signal, position: async () => readFinalPosition(f.db),
-      after: async sequence => readFinalChanges(f.db, sequence).filter(change => change.sourceId === 'original'),
+    const run = reconcilePending({
+      sourceChanged: stop.signal,
+      pending: async () => readPendingChanges(f.db).filter(change => change.source_id === 'original'),
       resolve: async () => { throw failed; },
-      async write(batch) {
+      async write(entries) {
         stop.abort();
-        return f.write(tx => applyFinalCollection(tx, batch));
-      } }, stop.signal);
+        return f.write(tx => applyPendingCollection(f.db, world, tx, entries));
+      },
+    }, stop.signal);
     await expect(run).rejects.toBe(failed);
-    expect(readFinalPosition(f.db)).toEqual(previous);
+    expect(readPendingWatermark(f.db)).toEqual(previous);
   } finally { stop.abort(); f.db.close(); }
 });
 
@@ -79,33 +138,45 @@ it.each(['recover', 'close'] as const)('startCollection can %s after an in-fligh
   let resolves = 0;
   const readers: FinalReaders = { worldReader: unexpected, async closeFinalReaders() { return []; }, finalReader: () => ({
     async close() {}, async request(query) {
-      if (query.kind === 'position') return readFinalPosition(f.db);
-      if (query.kind === 'changes') return readFinalChanges(f.db, query.after);
-      if (query.kind !== 'resolve') throw Error('Unexpected archive query');
-      if (query.change.sourceId === 'original-letter' && ++resolves === 1) {
+      if (query.kind === 'pendingWatermark') return { throughSequence: readPendingWatermark(f.db) };
+      if (query.kind === 'pendingChanges') return readPendingChanges(f.db);
+      if (query.kind !== 'resolvePending') throw Error('Unexpected archive query');
+      if (query.change.source_id === 'original-letter' && ++resolves === 1) {
         await interrupt.promise;
         throw Error('SQLITE_BUSY');
       }
-      return resolveFinalChange(f.db, query.change, evidence);
+      return resolvePendingChange(f.db, query.change, evidence);
     },
   }) };
   const closed = vi.spyOn(readers, 'closeFinalReaders');
   const collection = startCollection(readers, options, world, f.db, f.writer);
   vi.useFakeTimers();
   try {
-    const receipt = f.post(scope, 'original-letter', repo, editor);
+    const before = watermark(f.db);
+    const faulty = worldTransactions(f.db, world, undefined, {
+      onMemoryStage() { throw Error('Inject memory_pub SAVEPOINT fault'); },
+    });
+    const receipt = faulty.commit({ protocolMajor: 1, commandId: 'post-letter', method: 'fixture.fault', target: world, params: {} },
+      { source: host, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 }, tx => {
+        put(tx, { domain: 'conversations.message', id: 'original-letter' }, {
+          messageId: 'original-letter', conversationId: 'desk/editor', commandId: 'post-letter', body: 'original-letter',
+          ...scope, workspace: repo, memberVersion: 1, commitSequence: tx.commitSequence,
+          sender: { ...world, kind: 'owner', subjectId: 'owner' }, recipients: [editor],
+        });
+        tx.noteMemoryContext?.('original-letter', { occurredAtMs: 100 });
+        return { status: 'received', commandId: 'post-letter', commitSequence: tx.commitSequence, result: {} };
+      });
     if ('error' in receipt) throw receipt.error;
-    const sequence = receipt.commitSequence;
-    f.write(tx => put(tx, { domain: 'execution.mailContext', id: 'original-letter' }, { ...scope, role: editor, occurredAtMs: 100 }));
+    expect(readPendingWatermark(f.db)).toBe(before);
     collection.start();
     await vi.advanceTimersByTimeAsync(0);
     expect(resolves).toBe(1);
     interrupt.resolve();
     await vi.advanceTimersByTimeAsync(0);
-    expect(readFinalPosition(f.db)).toEqual({ throughSequence: 0 });
+    expect(readPendingWatermark(f.db)).toBe(before);
     if (outcome === 'recover') {
       await vi.advanceTimersToNextTimerAsync();
-      expect(readFinalPosition(f.db)).toEqual({ throughSequence: sequence });
+      expect(readPendingWatermark(f.db)).toBe(watermark(f.db));
       const key = { domain: 'memory.original', id: originalId({ holder: host, sourceId: 'original-letter' }) };
       expect(f.write(tx => tx.readRow(key)?.value.body)).toBe('original-letter');
       expect(resolves).toBe(2);

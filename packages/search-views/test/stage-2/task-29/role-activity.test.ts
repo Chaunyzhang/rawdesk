@@ -126,8 +126,16 @@ it('keeps role identities and live resources through incomplete or late snapshot
     change('occupancy.liveResource', 'tool', { resource: { kind: 'tool', requestId: 'tool-request', state: 'live',
       sourceRef: 'tool-start', target: vendor(first) } }),
     change('conversations.consumePosition', worker.roleId, { throughSequence: firstPosition }),
-    change('memory.collection', 'final', { throughSequence: firstPosition - 1 }),
   ] }));
+  f.db.prepare(`INSERT INTO memory_pending_sources (
+    pending_id, category, holder_device_id, holder_instance_id, source_id, record_id,
+    world_id, scope, scope_id, role_id, conversation_id, message_id, attempt_id,
+    created_commit_sequence, created_ordinal, payload_json, error_message
+  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+    'pending-tool', 'roundSource', world.deviceId, world.instanceId, 'pending-tool', recordId('pending-tool'),
+    world.worldId, 'world', null, worker.roleId, null, null, first.attemptId,
+    firstPosition, 0, '{}', 'pending',
+  );
   const current = f.read();
   const partial = { ...current, position: { ...current.position, complete: false },
     roles: current.roles.filter(({ role }) => role.roleId !== worker.roleId) };
@@ -232,8 +240,6 @@ it('filters exact blind sources before collecting unread counts and preserves th
         mail: { role: lead, conversationId, messageId: id }, artifacts: [] })] });
     }
     tx.apply({ rows: [
-      change('memory.original', recordId('delivery-visible'), { holder: world, sourceId: 'delivery-visible',
-        recordId: recordId('delivery-visible'), role: lead }),
       change('conversations.blindReply', 'blind', { conversationId, replyId: 'blind-one', memberVersion: 1,
         body: 'before reveal', author: author(worker), collector: author(lead),
         sourceRefs: [{ holder: world, recordId: recordId('delivery-hidden'), sourceId: 'delivery-hidden' }],
@@ -331,28 +337,32 @@ it('uses the collected canonical record for mail, activity and tool rows, and ot
   f.commit('source-records', tx => {
     seedAssignment(tx, 'job');
     seedDelivery(tx, 'job', 'collected', recordId('old-mail-id'));
-    seedDelivery(tx, 'job', 'collecting', recordId('another-mail-id'));
     for (const id of ['saved-tool', 'pending-tool']) tx.apply({ rows: [change('execution.finalEvidence', id,
       { sourceId: id, round: first, holder: remote, activity: { kind: 'toolCall', toolCallId: id } })] });
     tx.apply({ rows: [
-      change('memory.original', recordId('delivery-collected'), { recordId: recordId('delivery-collected'),
-        holder: world, sourceId: 'delivery-collected', role: worker }),
       change('memory.original', recordId('saved-tool', remote), { recordId: recordId('saved-tool', remote),
         holder: remote, sourceId: 'saved-tool', role: worker }),
     ] });
   });
+  const faulty = worldTransactions(f.db, world, undefined, {
+    onMemoryStage() { throw Error('Inject memory_pub SAVEPOINT fault'); },
+  });
+  expect(faulty.commit({ target: world, commandId: 'pending-delivery', method: 'fixture', protocolMajor: 1, params: {} },
+    { source: world, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 }, tx => {
+      seedDelivery(tx, 'job', 'collecting', recordId('another-mail-id'));
+      return { status: 'applied', commandId: 'pending-delivery', result: {}, commitSequence: tx.commitSequence };
+    }).status).toBe('applied');
   const chat = readRoleChat(f.reader, outsider, { role: lead, conversationId }, readGroupDeliveryStatus);
   const byMessage = new Map(chat.messages.map(row => [row.mail.messageId, row]));
   const collected = recordId('delivery-collected');
   expect(byMessage.get('collected')).toMatchObject({ mail: { recordId: collected },
     source: { sourceId: 'delivery-collected', recordId: collected } });
-  expect(byMessage.get('collecting')?.mail.recordId).toBeUndefined();
-  expect(byMessage.get('collecting')?.source).toEqual({
-    holder: { deviceId: world.deviceId, instanceId: world.instanceId }, sourceId: 'delivery-collecting',
-  });
+  expect(byMessage.get('collecting')).toBeUndefined();
   const events = new Map(f.read('lead', 'events', outsider).events.map(row => [row.eventId, row.data.source]));
   expect(events.get('collected')).toEqual(byMessage.get('collected')?.source);
-  expect(events.get('collecting')).toEqual(byMessage.get('collecting')?.source);
+  expect(events.get('collecting')).toEqual({
+    holder: { deviceId: world.deviceId, instanceId: world.instanceId }, sourceId: 'delivery-collecting',
+  });
   expect(readRoundToolRows(f.reader, outsider, first).rows.map(row => row.observation.source)).toEqual([
     { holder: remote, sourceId: 'pending-tool' },
     { holder: remote, sourceId: 'saved-tool', recordId: recordId('saved-tool', remote) },
@@ -364,7 +374,12 @@ it('protects blind source corrections, remote causes and approval receipts while
   const local = { holder: world, sourceId: 'local-action', round: first };
   const remote = { holder: { deviceId: 'remote', instanceId: 'execution' }, sourceId: 'remote-action', round: first };
   f.commit('blind-and-corrections', tx => {
-    for (const source of [local, remote]) tx.apply({ rows: [change('memory.roundSource', source.sourceId, source)] });
+    for (const src of [local, remote]) tx.apply({ rows: [
+      change('execution.finalEvidence', src.sourceId, { ...src, kind: 'action', occurredAtMs: 100, body: src.sourceId,
+        scope: 'node', worldId: world.worldId, scopeId: 'film', commandId: 'cmd-' + src.sourceId, causeId: 'origin', settingsVersion: 'v1' }),
+      change('memory.roundSource', src.sourceId, { ...src, scope: 'node', worldId: world.worldId, scopeId: 'film',
+        commandId: 'cmd-' + src.sourceId, causeId: 'origin', settingsVersion: 'v1' }),
+    ] });
     tx.apply({ rows: [change('conversations.blindReply', 'sealed', { conversationId, replyId: 'sealed', memberVersion: 1,
       body: 'sealed reply', author: author(worker), collector: author(lead), sourceRefs: [local, remote],
       receipt: { commandId: 'sealed', commitSequence: tx.commitSequence } })] });

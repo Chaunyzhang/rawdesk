@@ -3,7 +3,7 @@ import type { ValidateFunction } from 'ajv';
 import { createGroupValidators } from '#validator-group/original';
 
 export const schemaFiles = ["base.json","driver.json","organization.json","original.json","round.json","tree.json"] as const;
-const validate = createGroupValidators('original.json', schemaFiles, ["ReadRoundsParams","RoundActivityItem","RoundActivityView","RoundActivitySnapshot","OriginalRecord","RelationKind","OriginalRelation","CollectionPosition","GraphParams","GraphResult","MailContext"]);
+const validate = createGroupValidators('original.json', schemaFiles, ["ReadRoundsParams","RoundActivityItem","RoundActivityView","RoundActivitySnapshot","OriginalRecord","RelationKind","OriginalRelation","GraphParams","GraphResult"]);
 export function getValidator(ref = '#'): ValidateFunction {
   return validate(ref);
 }

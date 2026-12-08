@@ -13,6 +13,7 @@ import { groupHandlers } from '@rawdesk/command-runtime/group-commands';
 import { inboxHandlers, inboxReadDomains, inboxViews } from '@rawdesk/command-runtime/inbox-commands';
 import type { AuthenticatedCaller, WriteTransaction } from '@rawdesk/command-runtime/ports';
 import { checkSessionWrite, issueSessionToken, sessionCaller, sessionDigest, tokenRef } from '@rawdesk/command-runtime/session-caller';
+import { originalId, relationId } from '@rawdesk/command-runtime/work-ports';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { canReadMailSource, readBlindReply, readGroupMailbox } from '@rawdesk/sqlite-store/group-read';
 import { startWorldReader } from '@rawdesk/sqlite-store/read-worker';
@@ -232,7 +233,9 @@ it.each(['decision', 'question', 'material'] as const)('keeps an invited opinion
     expect(result(opinionReceipt)).toMatchObject({ itemId, version: 3, status: 'open',
       responses: [{ kind: 'forward' }, { kind: 'opinion', causeId: 'invitation', body: 'B 更清楚', author: reviewerAuthor }] });
     expect(stored('conversations.message').find(row => row.id === 'opinion')?.value).toMatchObject({ causeId: 'invitation' });
-    expect(stored('execution.mailContext').find(row => row.id === 'opinion')?.value).toMatchObject({ replyTo: { sourceId: 'invitation' } });
+    const opinionRecId = originalId({ holder: world, sourceId: 'opinion' });
+    expect(stored('memory.original').find(row => row.id === opinionRecId)?.value).toMatchObject({ sourceId: 'opinion' });
+    expect(stored('memory.relation').some(row => row.value.fromRecordId === opinionRecId && row.value.kind === 'reply')).toBe(true);
     expect(views(boss, read => read.inConversation(chat))).toEqual([result(opinionReceipt)]);
     expect(views(reviewerAuthor, read => read.inConversation('owner/reviewer'))).toEqual([result(opinionReceipt)]);
     const decide = wire('inbox.reply', 'decide', { ...origin, kind: 'decision', messageId: 'chosen', option: '采用 B', body: '可以印刷' }, world, 3);
@@ -334,18 +337,22 @@ it('checks causal mail and canonical original records before writing a question,
     expect(ask('missing-cause', { causeKind: 'message', causeId: 'no-mail' }))
       .toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: 'params.causeId' } });
     result(ask('opening'));
-    const reference = original('opening'), unrelated = original('unrelated');
-    tx(tx => tx.apply({ rows: [reference, unrelated] }));
+    const openingId = originalId({ holder: { deviceId: world.deviceId, instanceId: world.instanceId }, sourceId: 'opening' });
+    const reference = { ref: { domain: 'memory.original', id: openingId } };
+    const unrelated = original('unrelated');
+    tx(tx => tx.apply({ rows: [unrelated] }));
     expect(ask('no-cause', { recordId: reference.ref.id })).toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: 'params.recordId' } });
     const cause = { causeKind: 'message', causeId: 'opening' };
     for (const recordId of ['missing-record', unrelated.ref.id]) {
       expect(ask('bad-record', { ...cause, recordId })).toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: 'params.recordId' } });
     }
     expect(stored('conversations.message')).toHaveLength(1);
-    expect(stored('execution.mailContext')).toHaveLength(1);
+    expect(stored('memory.original')).toHaveLength(2);
     expect(result(ask('follow-up', { ...cause, recordId: reference.ref.id }))).toMatchObject({ recordId: reference.ref.id });
-    const replyTo = { sourceId: 'opening', recordId: reference.ref.id };
-    expect(stored('execution.mailContext').find(row => row.id === 'follow-up')?.value).toMatchObject({ replyTo });
+    const followUpRecId = originalId({ holder: world, sourceId: 'follow-up' });
+    expect(stored('memory.relation').find(row => row.id === relationId({
+      fromRecordId: followUpRecId, kind: 'reply', toRecordId: reference.ref.id,
+    }))?.value).toMatchObject({ fromRecordId: followUpRecId, kind: 'reply', toRecordId: reference.ref.id });
 
     const response = { ...cause, kind: 'answer', itemId: 'opening', messageId: 'answer', body: '收到' };
     const reply = (extra: Record<string, unknown>) => command('inbox.reply', wire('inbox.reply', 'answer', {
@@ -363,7 +370,10 @@ it('checks causal mail and canonical original records before writing a question,
     expect(result(reply({ recordId: reference.ref.id }))).toMatchObject({ status: 'resolved',
       responses: [{ causeKind: 'message', causeId: 'opening', recordId: reference.ref.id }] });
     expect(stored('conversations.message').find(row => row.id === 'answer')?.value).toMatchObject(cause);
-    expect(stored('execution.mailContext').find(row => row.id === 'answer')?.value).toMatchObject({ replyTo });
+    const answerRecId = originalId({ holder: world, sourceId: 'answer' });
+    expect(stored('memory.relation').find(row => row.id === relationId({
+      fromRecordId: answerRecId, kind: 'reply', toRecordId: reference.ref.id,
+    }))?.value).toMatchObject({ fromRecordId: answerRecId, kind: 'reply', toRecordId: reference.ref.id });
 
     const assignmentId = 'assignment', deliveryId = 'delivery';
     result(ask('dispatch-mail', { causeKind: 'assignment', causeId: assignmentId }));
@@ -379,8 +389,10 @@ it('checks causal mail and canonical original records before writing a question,
     for (const [causeId, record] of [['dispatch-mail', dispatch], ['delivery-mail', delivery]] as const) {
       expect(result(ask('reply-to-' + causeId, { causeKind: 'message', causeId, recordId: record.ref.id })))
         .toMatchObject({ recordId: record.ref.id });
-      expect(stored('execution.mailContext').find(row => row.id === 'reply-to-' + causeId)?.value)
-        .toMatchObject({ replyTo: { recordId: record.ref.id, sourceId: record.next.value.sourceId } });
+      const recId = originalId({ holder: world, sourceId: 'reply-to-' + causeId });
+      expect(stored('memory.relation').find(row => row.id === relationId({
+        fromRecordId: recId, kind: 'reply', toRecordId: record.ref.id,
+      }))?.value).toMatchObject({ fromRecordId: recId, kind: 'reply', toRecordId: record.ref.id });
     }
   }, { inMemory: true }));
 
@@ -391,8 +403,8 @@ it('filters a blind response in each view and retains the reply when only the or
     result(command('inbox.ask', wire('inbox.ask', 'question', {
       itemId, conversationId: chat, messageId: 'question', recipient: boss, body: '公开问题',
     }, editor), editorAuthor));
-    const cause = original('question');
-    tx(tx => tx.apply({ rows: [cause] }));
+    const questionRecId = originalId({ holder: { deviceId: world.deviceId, instanceId: world.instanceId }, sourceId: 'question' });
+    const cause = { ref: { domain: 'memory.original', id: questionRecId } };
     const answer = { itemId, messageId: 'reply', causeKind: 'message', causeId: 'question',
       recordId: cause.ref.id, kind: 'answer', body: '需要按来源读权过滤的回复' };
     result(command('inbox.reply', wire('inbox.reply', 'answer', answer, world, 1), boss));

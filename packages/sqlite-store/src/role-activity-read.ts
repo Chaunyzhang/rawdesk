@@ -8,13 +8,13 @@ import type { WaitRegistration, WakeOccurrence } from '@rawdesk/contracts/collab
 import type { FormPending, HostSession, LiveResource, SubagentRef, SubagentReport, VendorReply, VendorRoundRef } from '@rawdesk/contracts/driver';
 import type { AccountBinding, Reconciliation, SendEvidence } from '@rawdesk/contracts/harness';
 import type { Correction, DeliveryLookup, DeliveryStatus, InterruptReceipt, InterruptStatusLookup } from '@rawdesk/contracts/intervention';
-import type { CollectionPosition } from '@rawdesk/contracts/original';
 import type { ActivityDetail, RoundAttempt, RoundBinding, RoundRef } from '@rawdesk/contracts/round';
 import type { Assignment, AssignmentAction, AssignmentClaim, AssignmentState, Delivery, Todo, TodoGraph, Worker } from '@rawdesk/contracts/work';
 import { sameWorld } from '@rawdesk/conversations/members';
 import type { ConversationViewer } from '@rawdesk/conversations/visibility';
 import { verifyWorld, watermark } from './world-db.js';
 import { canReadMailSource, readGroupMailbox, roleDelivery } from './group-read.js';
+import { createSourceAccess, derivedOriginalsWatermark } from './source-visibility.js';
 
 interface Stored<T> {
   value: T;
@@ -61,46 +61,11 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
   verifyWorld(db, world);
   if (!sameWorld(viewer.author, world)) throw Object.assign(new Error('activity.viewer'), { code: 'ACCESS_DENIED' });
   const byKey = db.prepare('SELECT version,value_json,commit_sequence FROM current_rows WHERE domain=? AND id=?');
-  const row = <T>(domain: string, id: string) => stored<T>(byKey.get(domain, id));
-  const canRead = (source: RecordSourceRef) => canReadMailSource(db, viewer, source);
-  function originalLink(holder: RecordSourceRef['holder'], sourceId: string): RecordSourceRef | undefined {
-    const { deviceId, instanceId } = holder;
-    const key = JSON.stringify([deviceId, instanceId, sourceId]);
-    const original = row<RecordSourceRef>('memory.original', key)?.value;
-    const source = { holder: { deviceId, instanceId }, sourceId,
-      ...(original?.recordId === key && original.sourceId === sourceId &&
-        original.holder.deviceId === deviceId && original.holder.instanceId === instanceId && { recordId: key }) };
-    if (canRead(source)) return source;
-  }
-  function canReadId(id: string) {
-    const correction = row<Correction>('conversations.correction', id)?.value;
-    if (correction && !canRead(correction.originalAction)) return false;
-    const source = row<RecordSourceRef>('memory.original', id)?.value ?? row<RecordSourceRef>('memory.roundSource', id)?.value ??
-      row<RecordSourceRef>('execution.finalEvidence', id)?.value ?? row<RecordSourceRef>('execution.mailSource', id)?.value;
-    return source ? canRead(source) : canRead({ holder: world, sourceId: id });
-  }
-  const evidenceByOriginalRef = db.prepare(`SELECT value_json FROM current_rows WHERE domain='execution.finalEvidence'
-    AND value_json ->> '$.round.attemptId'=? AND value_json ->> '$.originalRef'=?`);
-  function canReadSourceRef(attemptId: string, sourceRef: string) {
-    if (!canReadId(sourceRef)) return false;
-    for (const item of evidenceByOriginalRef.iterate(attemptId, sourceRef)) {
-      if (!canRead(JSON.parse(String(item.value_json)) as RecordSourceRef)) return false;
-    }
-    return true;
-  }
-  const mailSource = (mail: Message): RecordSourceRef => ({
-    holder: { deviceId: mail.sender.deviceId, instanceId: mail.sender.instanceId },
-    sourceId: mail.messageId,
-  });
-  const mailIsVisible = (id: string) => {
-    const mail = row<Message>('conversations.message', id)?.value;
-    return mail !== undefined && !!messageLink(mail);
-  };
-  const actionBinding = (id: string) => row<ManagedAction>('approvals.action', id)?.value.binding;
-  const canReadAction = (id: string) => {
-    const binding = actionBinding(id);
-    return binding ? canRead(binding.originalAction) && mailIsVisible(binding.mailbox.messageId) : canReadId(id);
-  };
+  const access = createSourceAccess(db, world, viewer);
+  const {
+    canRead, canReadId, canReadAction, canReadSourceRef, hasMessage, originalLink,
+    messageLink, mailIsVisible, workIsVisible, actionBinding, row,
+  } = access;
   function canReadProviderRequest(request: ProviderRequest) {
     return (!request.actionId || canReadAction(request.actionId)) &&
       (!request.form || canReadSourceRef(request.attemptId, request.form.sourceRef));
@@ -109,16 +74,7 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
     const request = row<ProviderRequest>('execution.providerRequest', JSON.stringify([attemptId, requestId]))?.value;
     return !request || canReadProviderRequest(request);
   }
-  const canReadCause = (id: string) => {
-    const mail = row<Message>('conversations.message', id)?.value;
-    return mail ? !!messageLink(mail) : canReadAction(id);
-  };
-  const workIsVisible = (source: Assignment | Delivery) => {
-    const delivery = 'deliveryId' in source;
-    const mail = delivery ? source.mail : source.origin;
-    const key = { holder: world, sourceId: delivery ? source.deliveryId : source.assignmentId };
-    return canRead(key) && mailIsVisible(mail.messageId);
-  };
+  const canReadCause = (id: string) => hasMessage(id) ? mailIsVisible(id) : canReadAction(id);
 
   function loadWork(id: string) {
     const assignment = row<Assignment>('assignments.assignment', id);
@@ -142,8 +98,7 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
         case 'assignments.action': actions.push(stored<AssignmentAction>(item)!); break;
         case 'assignments.todo': {
           const todo = stored<Todo>(item)!.value;
-          const mail = todo.source && row<Message>('conversations.message', todo.source.messageId)?.value;
-          if (!todo.source || (mail && messageLink(mail))) todos.push(todo);
+          if (!todo.source || mailIsVisible(todo.source.messageId)) todos.push(todo);
           else hiddenTodos.add(todo.todoId);
           break;
         }
@@ -334,23 +289,6 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
     });
   }
 
-  function messageLink(mail: Message): RecordSourceRef | undefined {
-    if (!canRead(mailSource(mail))) return;
-    const correction = row<Correction>('conversations.correction', mail.messageId)?.value;
-    if (correction && !canRead(correction.originalAction)) return;
-    if ((mail.causeKind === 'correction' || mail.causeKind === 'action') && mail.causeId) {
-      const action = actionBinding(mail.causeId)?.originalAction;
-      if (action ? !canRead(action) : !canReadId(mail.causeId)) return;
-    }
-    const sourceId = mail.causeKind === 'assignment' && mail.causeId
-      ? db.prepare(`SELECT id FROM current_rows WHERE
-          (domain='assignments.assignment' AND id=? AND value_json ->> '$.origin.messageId'=?)
-          OR (domain='assignments.delivery' AND value_json ->> '$.assignmentId'=? AND value_json ->> '$.mail.messageId'=?)`)
-          .get(mail.causeId, mail.messageId, mail.causeId, mail.messageId)?.id
-      : undefined;
-    return originalLink(world, String(sourceId ?? mail.messageId));
-  }
-
   function mailbox(role: RoleAddress, conversationId: string, lookup: DeliveryLookup, readDelivery: ActivityDeliveryReader) {
     const snapshot = readGroupMailbox(db, viewer, { role, conversationId, afterSequence: 0 });
     const messages = snapshot.messages.flatMap(mail => {
@@ -445,8 +383,7 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
       const id = eventMessageId(event);
       if (!visibleEvent(event, id)) continue;
       if (id !== undefined) {
-        const mail = row<Message>('conversations.message', id)?.value;
-        const source = mail && messageLink(mail);
+        const source = messageLink(id);
         if (!source) continue;
         event.data = { ...event.data, source };
       }
@@ -454,9 +391,15 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
     }
   }
 
+  const committedThrough = watermark(db);
+  const originalsThrough = derivedOriginalsWatermark(db, committedThrough, {
+    viewer,
+    ...(scope.roleId && { roleId: scope.roleId }),
+  });
+
   return {
-    committedThrough: watermark(db), collection: row<CollectionPosition>('memory.collection', 'final')?.value,
+    committedThrough, collection: { throughSequence: originalsThrough },
     organizationVersion: row('organization.world', world.worldId)?.version,
-    roleIds, readRole, toolSources, controls, mailbox, messageLink, mailIsVisible, canRead, canReadId, canReadAction, canReadSourceRef, canReadRequest, events,
+    roleIds, readRole, toolSources, controls, mailbox, messageLink, mailIsVisible, canRead, canReadId, canReadAction, canReadSourceRef, canReadRequest, events, workIsVisible,
   };
 }

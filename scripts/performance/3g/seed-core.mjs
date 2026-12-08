@@ -95,8 +95,8 @@ export async function buildWorld({
   }
 
   const basePort = mode === 'fast'
-    ? createBatchTransactionPort(db, world)
-    : mods.writerMod.worldTransactions(db, world, mods.sessionCaller.checkSessionWrite);
+    ? createBatchTransactionPort(db, world, mods.writerMod, mods.sessionCaller.checkSessionWrite, { now })
+    : mods.writerMod.worldTransactions(db, world, mods.sessionCaller.checkSessionWrite, { now });
 
   const startOptions = {
     endpoint: { instanceId: instance.instanceId, instanceRoot: root },
@@ -121,27 +121,6 @@ export async function buildWorld({
           }
           for (const row of changes.rows ?? []) {
             const { ref, next } = row;
-            if (ref.domain === 'conversations.message') {
-              const mail = next.value;
-              const localRecipient = mail.recipients.find(r =>
-                r.worldId === world.worldId && r.deviceId === world.deviceId && r.instanceId === world.instanceId,
-              );
-              const role = mail.sender.kind === 'role' && mail.sender.worldId === world.worldId
-                ? { ...world, roleId: mail.sender.subjectId }
-                : localRecipient;
-              if (role) {
-                const ownerScope = mail.scope
-                  ? { scope: mail.scope, worldId: mail.worldId ?? world.worldId, ...(mail.scope === 'node' && mail.scopeId && { scopeId: mail.scopeId }) }
-                  : mods.assignmentCommands.workScope(tx, {}, localRecipient ?? role);
-                const ctxRef = { domain: 'execution.mailContext', id: ref.id };
-                if (!tx.readRow(ctxRef)) {
-                  mods.wakeMod.put(tx, ctxRef, { occurredAtMs: now(), ...ownerScope, role });
-                }
-              }
-              const cmdKey = { domain: 'execution.mailCommand', id: mail.commandId };
-              const prior = tx.readRow(cmdKey)?.value.messageIds;
-              mods.wakeMod.put(tx, cmdKey, { messageIds: [...(prior ?? []), mail.messageId] });
-            }
             if (ref.domain === 'wakeups.mail' && next.value.status === 'pending' && typeof next.value.messageId === 'string') {
               const role = next.value.recipient;
               const id = next.value.messageId;
@@ -847,54 +826,6 @@ export async function buildWorld({
 
   if (basePort.flush) basePort.flush();
   if (mode === 'fast') db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').run();
-
-  const evidence = {
-    mail: mods.mailEvidenceMod.mailEvidence(db, world.worldId),
-    round(source) {
-      const row = db.prepare('SELECT value_json FROM current_rows WHERE domain=? AND id=?').get('execution.finalEvidence', source.sourceId);
-      const r = JSON.parse(String(row.value_json));
-      return {
-        kind: r.kind,
-        ...(r.approvalAction && { approvalAction: r.approvalAction }),
-        context: {
-          body: r.body,
-          ...(r.scopeId && { scopeId: r.scopeId }),
-          ...(r.scope && { scope: r.scope }),
-          ...(r.worldId && { worldId: r.worldId }),
-          occurredAtMs: r.occurredAtMs,
-          ...(r.conversationId !== undefined && { conversationId: r.conversationId }),
-          author: r.author ?? { ...world, kind: 'role', subjectId: source.round.role.roleId },
-        },
-      };
-    },
-    approval() {
-      throw new Error('unexpected approval');
-    },
-    owner: () => ownerAuthor,
-    event: () => [],
-  };
-
-  const pos = mods.consumeFinal.readFinalPosition(db);
-  const changes = mods.consumeFinal.readFinalChanges(db, pos.throughSequence);
-  const groupsBySeq = Map.groupBy(changes, c => c.commitSequence);
-  let collectedSteps = 0;
-  for (const [sequence, group] of groupsBySeq) {
-    const entries = [];
-    for (const change of group) {
-      entries.push(...mods.consumeFinal.resolveFinalChange(db, change, evidence));
-    }
-    writeTx('memory.collectFinal', tx => {
-      const cur = mods.consumeFinal.readFinalPosition(db);
-      mods.consumeFinal.applyFinalCollection(tx, { after: cur.throughSequence, sequence, entries });
-    });
-    collectedSteps += 1;
-    if (basePort.flush && collectedSteps % 1000 === 0) basePort.flush();
-    if (mode === 'fast' && collectedSteps % 10000 === 0) {
-      if (basePort.flush) basePort.flush();
-      db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').run();
-    }
-  }
-  if (basePort.flush) basePort.flush();
 
   const metricsBeforeClose = readDatabaseMetrics(db, dbPath);
   db.close();

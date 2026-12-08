@@ -1,28 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { isDeepStrictEqual } from 'node:util';
 import { BroadcastChannel } from 'node:worker_threads';
-import type { AuthenticatedCaller, WriteTransaction, TransactionPort } from '@rawdesk/command-runtime/ports';
-import type { sessionCaller } from '@rawdesk/command-runtime/session-caller';
-import type { ManagedAction } from '@rawdesk/contracts/approval';
-import { readExecutionScope, type WorldAddress, type Message, type RoleAddress } from '@rawdesk/contracts/base';
-import { sameWorld } from '@rawdesk/contracts/devices';
-import type { CollectionPosition } from '@rawdesk/contracts/original';
-import type { RoundAttempt } from '@rawdesk/contracts/round';
+import type { AuthenticatedCaller, TransactionPort } from '@rawdesk/command-runtime/ports';
+import { type WorldAddress, type Message, type RoleAddress } from '@rawdesk/contracts/base';
 import type { WriterIdentity } from '@rawdesk/contracts/update';
 import { recordDelivery, queuedDelivery, roundDeliveryRef } from '@rawdesk/conversations/delivery';
 import { collectControlEvent } from '../execution/round-activity.js';
-import { attemptRef, put } from '../execution/wake.js';
-import { consumeFinal, applyFinalCollection, type FinalChange, type FinalEntry } from '../memory/consume-final.js';
+import { applyPendingCollection, reconcilePending, type PendingSourceRow, type ReconcileMemoryEntry } from '../memory/consume-final.js';
 import type { FinalReaders } from './final-reader.js';
 import { type Start, configurationBytes } from './writer-config.js';
 import { collectRoundNotice, type DraftSink, type RoundNotice } from './round-updates.js';
-
-function indexMail(tx: WriteTransaction, mail: Message) {
-  const key = { domain: 'execution.mailCommand', id: mail.commandId };
-  const prior = tx.readRow(key)?.value.messageIds as string[] | undefined;
-  put(tx, key, { messageIds: [...prior ?? [], mail.messageId] });
-}
 
 export function startCollection({ finalReader, closeFinalReaders }: FinalReaders, options: Start, world: WorldAddress, db: DatabaseSync, transactions: TransactionPort) {
   const reader = () => finalReader(options, world.worldId);
@@ -30,9 +17,10 @@ export function startCollection({ finalReader, closeFinalReaders }: FinalReaders
   const roundCommits = new BroadcastChannel(options.launch + '/' + world.worldId + '/roundCommits');
   const stopped = new AbortController();
   const drafts: DraftSink = input => reader().request({ kind: 'speechDraft', input });
+  const hasPendingStmt = db.prepare('SELECT 1 FROM memory_pending_sources LIMIT 1');
   let changed = new AbortController();
-  // Capture all rows in the transaction, including secondary sources made by
-  // the event index and the final collection worker. Notify after SQLite commits.
+
+  // Capture all rows in the transaction, including control-event evidence. Notify after SQLite commits.
   const observed: TransactionPort = { commit(command, caller, run) {
     const roundNotices = new Map<string, RoundNotice>();
     const result = transactions.commit(command, caller, tx => run({ ...tx, apply(changes) {
@@ -44,13 +32,12 @@ export function startCollection({ finalReader, closeFinalReaders }: FinalReaders
     }
     return result;
   } };
+
   const writer: TransactionPort = { commit(command, caller, run) {
-    let sourceChanged = false;
     let published = false;
     const result = observed.commit(command, caller, tx => run({ ...tx, apply(changes) {
       tx.apply(changes);
       if (changes.events?.length) {
-        sourceChanged = true;
         for (const event of changes.events) collectControlEvent(db, tx, event, caller, Date.now());
       }
       for (const row of changes.rows ?? []) {
@@ -68,33 +55,6 @@ export function startCollection({ finalReader, closeFinalReaders }: FinalReaders
           configurationBytes(tx, options, { execution: options.instance, kind: 'preset', ownerId: next.value.presetId,
             version: String(next.value.presetVersion), ...(ref.domain === 'organization.role' && { roleKey: String(next.value.key) }) });
         }
-        if (ref.domain === 'conversations.message') {
-          const mail = next.value as Message;
-          const approval = mail.causeKind === 'action' && mail.causeId && !mail.recipients.length
-            ? tx.readRow({ domain: 'approvals.action', id: mail.causeId })?.value as ManagedAction | undefined : undefined;
-          const original = approval?.binding.mailbox.conversationId === mail.conversationId ? approval.binding.originalAction : undefined;
-          const localRecipient = mail.recipients.find(role => sameWorld(role, world));
-          const role = original?.round.role ?? (mail.sender.kind === 'role' && sameWorld(mail.sender, world)
-            ? { ...world, roleId: mail.sender.subjectId } : localRecipient);
-          if (role) {
-            const session = (caller as ReturnType<typeof sessionCaller>).session;
-            const scope = readExecutionScope(world.worldId, mail);
-            const attemptId = session && tx.readRow({ domain: 'occupancy.current', id: session.role.roleId })?.value.attemptId;
-            const attempt = typeof attemptId === 'string' && tx.readRow(attemptRef(attemptId))?.value as RoundAttempt | undefined;
-            const own = attempt && !attempt.terminalSourceId && isDeepStrictEqual(attempt.tree, session.tree) &&
-              isDeepStrictEqual(attempt.binding.round.role, role);
-            const context = { domain: 'execution.mailContext', id: ref.id };
-            if (!tx.readRow(context)) put(tx, context, { occurredAtMs: Date.now(), ...scope, role,
-              ...(original ? { round: original.round, settingsVersion: original.settingsVersion } : own && { round: attempt.binding.round, settingsVersion: attempt.binding.settingsVersion }) });
-          } else {
-            const skipped = { domain: 'execution.mailSkipped', id: ref.id };
-            if (!tx.readRow(skipped)) put(tx, skipped, { messageId: mail.messageId });
-          }
-          indexMail(tx, mail);
-          sourceChanged = true;
-        }
-        if (ref.domain === 'memory.roundSource' || ref.domain === 'approvals.action' || ref.domain === 'approvals.decision')
-          sourceChanged = true;
         // Explicit mail and assignment handlers write wake markers. Each
         // actually addressed letter must be available to the active round.
         if (ref.domain === 'wakeups.mail' && next.value.status === 'pending' && typeof next.value.messageId === 'string') {
@@ -108,65 +68,61 @@ export function startCollection({ finalReader, closeFinalReaders }: FinalReaders
       }
     } }));
     if (published && !('error' in result)) publications.postMessage({ published: true });
-    if (sourceChanged && !('error' in result)) {
+    if (!('error' in result) && hasPendingStmt.get()) {
       changed.abort();
       changed = new AbortController();
       if (started && !finished) collect();
     }
     return result;
   } };
+
   const owner: AuthenticatedCaller = { principal: 'owner', subjectId: 'owner', sourceGeneration: 1, source: options.instance };
   const internal = (method: string) => ({ protocolMajor: 1, commandId: randomUUID(), method, target: world, params: {} });
   let finished: Promise<void> | undefined;
   let started = false;
   let retry: NodeJS.Timeout | undefined;
+
   function start() {
     if (started || stopped.signal.aborted) return;
-    const upgrade = internal('execution.indexMailCommands');
-    observed.commit(upgrade, owner, tx => {
-      const marker = { domain: 'execution.mailIndex', id: 'byCommand' };
-      if (!tx.readRow(marker)) {
-        for (const r of db.prepare("SELECT value_json FROM current_rows WHERE domain='conversations.message' ORDER BY commit_sequence,id").iterate()) {
-          indexMail(tx, JSON.parse(String(r.value_json)));
-        }
-        put(tx, marker, { indexed: true });
-      }
-      return { status: 'applied', commandId: upgrade.commandId, result: {}, commitSequence: tx.commitSequence };
-    });
     started = true;
     collect();
   }
+
   function collect() {
     if (stopped.signal.aborted) return;
     clearTimeout(retry);
-    finished = consumeFinal({
+    finished = reconcilePending({
       get sourceChanged() { return changed.signal; },
-      position: () => reader().request({ kind: 'position' }) as Promise<CollectionPosition>,
-      after: sequence => reader().request({ kind: 'changes', after: sequence }) as Promise<FinalChange[]>,
-      resolve: change => reader().request({ kind: 'resolve', change }) as Promise<FinalEntry[]>,
-      async write(batch) {
-        const cmd = internal('memory.collectFinal');
-        let position!: CollectionPosition;
+      pending: () => reader().request({ kind: 'pendingChanges' }) as Promise<PendingSourceRow[]>,
+      resolve: change => reader().request({ kind: 'resolvePending', change }) as Promise<ReconcileMemoryEntry>,
+      async write(entries) {
+        const cmd = internal('memory.reconcilePending');
+        let outcome = { publishedIds: [] as string[], failed: [] as { pendingId: string; error: string }[] };
         observed.commit(cmd, owner, tx => {
-          position = applyFinalCollection(tx, batch);
+          outcome = applyPendingCollection(db, world, tx, entries);
           return { status: 'applied', commandId: cmd.commandId, result: {}, commitSequence: tx.commitSequence };
         });
-        return position;
+        return outcome;
       },
     }, stopped.signal).catch(error => {
       finished = undefined;
       if (stopped.signal.aborted) return;
-      console.error('Final collection', world.worldId, error);
-      // Replay from the durable position even if no more source commits arrive.
+      console.error('Pending memory reconciliation', world.worldId, error);
+      // Replay from pending storage even if no more source commits arrive.
       retry = setTimeout(collect, 1000).unref();
     });
   }
+
   function stop() {
     stopped.abort();
     clearTimeout(retry);
   }
-  return { writer, drafts, start, register: (writer: WriterIdentity) => publications.postMessage({ writer }), stop, async close() {
-    stop();
-    try { await finished; } finally { publications.close(); roundCommits.close(); await closeFinalReaders(); }
-  } };
+
+  return {
+    writer, drafts, start, register: (writer: WriterIdentity) => publications.postMessage({ writer }), stop,
+    async close() {
+      stop();
+      try { await finished; } finally { publications.close(); roundCommits.close(); await closeFinalReaders(); }
+    },
+  };
 }

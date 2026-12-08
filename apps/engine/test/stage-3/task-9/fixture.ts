@@ -7,7 +7,7 @@ import type { WorldAddress } from '@rawdesk/contracts/base';
 import { worldCommit } from '../../../src/runtime/writer-commands.js';
 import { startCollection } from '../../../src/runtime/final-collection.js';
 import { mailEvidence } from '../../../src/memory/mail-evidence.js';
-import { readFinalChanges, readFinalPosition, resolveFinalChange } from '../../../src/memory/consume-final.js';
+import { readPendingChanges, readPendingWatermark, resolvePendingChange } from '../../../src/memory/consume-final.js';
 import type { FinalReaders } from '../../../src/runtime/final-reader.js';
 import { worldFile, type Start } from '../../../src/runtime/writer-config.js';
 
@@ -37,12 +37,12 @@ export function proofWorld(root: string, world: WorldAddress) {
       value: { occupancyGeneration: 1 } } },
   ] }));
   const unexpected = () => { throw new Error('Unexpected collection source'); };
-  const evidence: Parameters<typeof resolveFinalChange>[2] = { mail: mailEvidence(db, world.worldId), event: () => [],
+  const evidence: Parameters<typeof resolvePendingChange>[2] = { mail: mailEvidence(db, world.worldId), event: () => [],
     round: unexpected, owner: unexpected, approval: unexpected };
   const readers: FinalReaders = { worldReader: unexpected, finalReader: () => ({ async close() {}, async request(query: Parameters<ReturnType<FinalReaders['finalReader']>['request']>[0]) {
-    if (query.kind === 'position') return readFinalPosition(db);
-    if (query.kind === 'changes') return readFinalChanges(db, query.after);
-    if (query.kind === 'resolve') return resolveFinalChange(db, query.change, evidence);
+    if (query.kind === 'pendingWatermark') return { throughSequence: readPendingWatermark(db) };
+    if (query.kind === 'pendingChanges') return readPendingChanges(db);
+    if (query.kind === 'resolvePending') return resolvePendingChange(db, query.change, evidence);
     throw new Error('Unexpected collection query');
   } }), async closeFinalReaders() { return []; } };
   const collection = startCollection(readers, options, world, db, transactions);
