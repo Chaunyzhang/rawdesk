@@ -445,6 +445,16 @@ export function peerSendHandler(services: PeerMailServices): CommandHandler {
   }, wire => membershipRef(wire.params.message.conversationId));
 }
 
+function noteDispatchRound(tx: TransactionReader, caller: AuthenticatedCaller, origin: Assignment['origin']) {
+  if (caller.principal !== 'role' || caller.subjectId !== origin.role.roleId) return;
+  const session = (caller as AuthenticatedCaller & { session?: SessionToken }).session;
+  const { attempt } = session && isDeepStrictEqual(session.role, origin.role) ? occupancyOf(tx, origin.role) : {};
+  const round = attempt && !attempt.terminalSourceId && isDeepStrictEqual(attempt.tree, session?.tree) &&
+    isDeepStrictEqual(attempt.binding.round.role, origin.role) ? attempt.binding.round : undefined;
+  if (!round || !attempt) return;
+  tx.noteMemoryContext?.(origin.messageId, { round, settingsVersion: attempt.binding.settingsVersion });
+}
+
 // Install with execute() on the world writer. The shared command runtime owns CAS,
 // replay and the receipt. A lost claim is reconciled by assignments.read on the original ID.
 export function assignmentHandlers(services: AssignmentServices) {
@@ -463,11 +473,13 @@ export function assignmentHandlers(services: AssignmentServices) {
         const peer = pairedRoute(tx, services.peerMail, dispatch.offeredTo);
         const sent = dispatchAssignment(tx, { ...request, params: dispatch }, source,
           { ...peer, attachments: peerManifests(tx, caller, peer.services, attachments) });
+        noteDispatchRound(tx, caller, sent.result.origin);
         return { status: 'received', changes: sent.changes,
           result: { assignment: sent.result, remoteOriginal: sent.remoteOriginal!, version: 1, deliveries: [], worktrees: [],
             ...(attachments?.length && { attachments }) } };
       }
       const { result, changes } = dispatchAssignment(tx, { ...request, params: request.params }, source);
+      noteDispatchRound(tx, caller, result.origin);
       return { changes, result: { assignment: result, version: 1, deliveries: [], worktrees: [] } };
     }),
     'assignments.claim': handler('assignments.claim', (tx, request, caller) => {

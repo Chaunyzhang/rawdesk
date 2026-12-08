@@ -8,16 +8,18 @@ import { execute } from '@rawdesk/command-runtime/execute';
 import { requestApprovalHandler, type LiveManagedAction } from '@rawdesk/command-runtime/managed-action';
 import { acknowledgePeerMail, enqueuePeerMail, type PeerMailIndex } from '@rawdesk/command-runtime/peer-outbox';
 import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
+import { issueSessionToken, sessionCaller, sessionDigest } from '@rawdesk/command-runtime/session-caller';
 import { originalId } from '@rawdesk/command-runtime/work-ports';
 import type { Message, MessageAuthor, RoleAddress } from '@rawdesk/contracts/base';
 import { peerOutboxKey, type PeerMailContent } from '@rawdesk/contracts/devices';
-import type { Delivery } from '@rawdesk/contracts/work';
+import type { Delivery, SessionToken } from '@rawdesk/contracts/work';
 import { asMember } from '@rawdesk/conversations/members';
 import { openWorldDatabase, watermark } from '@rawdesk/sqlite-store/world-db';
 import { applyPendingMemoryReconciliation, worldTransactions, type ReconcileMemoryEntry } from '@rawdesk/sqlite-store/writer';
 import { trustRef } from '@rawdesk/privacy/device-trust';
 import { prepareHandoffMaterial } from '../../../src/execution/handoff-material.js';
 import { peerDeliveryStatus } from '../../../src/execution/peer-mail-read.js';
+import { readRoundActivity } from '../../../src/execution/round-activity.js';
 import { business, ceo, editor, fixture, host, owner, studio, world } from '../../stage-2/task-4/fixture.js';
 
 const roleCaller = (role: RoleAddress): AuthenticatedCaller => ({ ...owner, principal: 'role', subjectId: role.roleId });
@@ -347,4 +349,56 @@ it('reads historical originals reconciled after sourceWatermark when conversatio
     ...common, blocks: [{ kind: 'constraint', sources: [{ kind: 'original', holder: host, sourceId: 'm-after' }] }],
   });
   expect(postMat).toMatchObject({ ok: false, code: 'INVALID_ARGUMENT', reason: 'unavailable' });
+});
+
+it('records active round context via noteMemoryContext on assignments.dispatch so conversation.readRounds surfaces dispatch speech', () => {
+  const f = fixture();
+  onTestFinished(() => f.db.close());
+  f.write(tx => {
+    f.configure(tx, editor, business('a'), 'Edit', 1);
+  });
+  expect(f.post(business('a'), 'wake-dsp', studio, editor).status).toBe('received');
+  const { round, frame } = f.open(editor, business('a'), studio);
+  f.accept(frame);
+
+  const issued = issueSessionToken({
+    role: editor, execution: host, ...business('a'),
+    occupancyGeneration: round.occupancyGeneration, sessionId: round.sessionId, tree: frame.tree,
+  });
+  f.write(tx => tx.apply(issued.changes));
+  const session: SessionToken = {
+    role: editor, execution: host, ...business('a'),
+    occupancyGeneration: round.occupancyGeneration, sessionId: round.sessionId, tree: frame.tree,
+    tokenDigest: sessionDigest(issued.secret), revoked: false,
+  };
+
+  // Owner dispatch without role session does NOT attach to editor's round.
+  expect(f.offer(business('a'), 'dsp-owner-only', studio, ceo, editor).status).toBe('applied');
+
+  // Role session dispatch calls tx.noteMemoryContext so original + memory_message_map carry round context.
+  const dispatched = execute(f.writer, {
+    protocolMajor: 1, method: 'assignments.dispatch', target: editor, commandId: 'cmd-dsp-round',
+    params: { ...business('a'), offeredTo: ceo, messageId: 'dsp-in-round', body: 'dispatch offer inside active round', workspace: studio },
+  }, sessionCaller(session), f.assignments['assignments.dispatch']);
+  expect(dispatched.status).toBe('applied');
+
+  const expectSpeech = (cmdId: string) => {
+    const snap = readRoundActivity(f.db, {
+      protocolMajor: 1, method: 'conversation.readRounds', target: editor, commandId: cmdId, params: {},
+    }, owner);
+    const view = snap.rounds.find(r => r.round.attemptId === round.attemptId);
+    expect(view?.items).toContainEqual(expect.objectContaining({
+      activity: { kind: 'speech', speechSource: 'message' },
+      messageId: 'dsp-in-round',
+      conversationId: 'direct/["ceo","editor"]',
+      recipients: [ceo],
+      body: 'dispatch offer inside active round',
+      round,
+    }));
+    expect(view?.items.map(i => (i as { messageId?: string }).messageId)).not.toContain('dsp-owner-only');
+  };
+
+  expectSpeech('rd-live');
+  clearMailRows(f.db);
+  expectSpeech('rd-cleared');
 });
