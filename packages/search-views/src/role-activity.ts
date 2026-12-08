@@ -1,10 +1,15 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual as equal } from 'node:util';
-import type { ActivityEvent, ActivitySnapshot, RecordSourceRef, RoleAddress, SnapshotPosition } from '@rawdesk/contracts/base';
+import type {
+  ActivityEvent, ActivitySnapshot, ActivityUpdate, ExclusivePosition,
+  RecordSourceRef, RoleAddress, SnapshotPosition,
+} from '@rawdesk/contracts/base';
 import type { DeliveryLookup, InterruptStatusLookup } from '@rawdesk/contracts/intervention';
 import type { HandoffStatus, RoundRef } from '@rawdesk/contracts/round';
 import type { MailboxRef } from '@rawdesk/contracts/work';
-import { openRoleActivityRead, type ActivityDeliveryReader, type ActivityScope } from '@rawdesk/sqlite-store/role-activity-read';
+import {
+  openRoleActivityRead, type ActivityDeliveryReader, type ActivityScope, type RoleChangeRecord,
+} from '@rawdesk/sqlite-store/role-activity-read';
 import { workRecordId } from './original-links.js';
 import { toolRows } from './tool-rows.js';
 
@@ -18,7 +23,6 @@ export type ActivityRead = {
   snapshotId: string;
   connectionGeneration: number | (() => number);
   cursor?: string;
-  afterSequence?: number;
   // Session release belongs to the session handoff owner. Process exit alone
   // is insufficient to report a safe release of a recoverable session.
   readVersion?: (round: RoundRef) => object | undefined;
@@ -26,6 +30,7 @@ export type ActivityRead = {
   readRoleEvidence?: (role: RoleAddress, round: RoundRef, reader: Reader) => object | undefined;
   projectEvent?: (event: ActivityEvent, reader: Reader, firstPage: boolean) => ActivityEvent | undefined;
 };
+export type ActivitySubscribeRead = Omit<ActivityRead, 'cursor'> & { after: ExclusivePosition };
 
 const pageSize = 100;
 
@@ -143,66 +148,91 @@ export type RoleActivity = ReturnType<typeof projectRole>;
 
 export interface RoleActivitySnapshot {
   position: SnapshotPosition;
+  resumeAfter?: ExclusivePosition;
+  committedThrough?: number;
   organizationVersion?: number;
   originalsThrough?: number;
+  baseOrdinal?: number;
   roles: RoleActivity[];
   events: ActivityEvent[];
 }
 
-function cursorFor(scope: ActivityScope, watermark: number, event: ActivityEvent, snapshotId: string) {
-  return Buffer.from(JSON.stringify([scope.world.deviceId, scope.world.instanceId, scope.world.worldId,
-    scope.roleId ?? null, scope.assignmentId ?? null, watermark, event.commitSequence, event.eventId, snapshotId])).toString('base64url');
+export function validateExclusivePosition(after: ExclusivePosition): ExclusivePosition {
+  if (after && typeof after === 'object' && Number.isSafeInteger(after.commitSequence) && after.commitSequence >= 0) {
+    if (after.atCommitEnd === true && after.ordinal === undefined) {
+      return { commitSequence: after.commitSequence, atCommitEnd: true };
+    }
+    if (after.atCommitEnd === undefined && typeof after.ordinal === 'number' &&
+        Number.isSafeInteger(after.ordinal) && after.ordinal >= 0) {
+      return { commitSequence: after.commitSequence, ordinal: after.ordinal };
+    }
+  }
+  throw Object.assign(new Error('params.after'), { code: 'INVALID_ARGUMENT', location: 'params.after', retry: 'correctInput' });
 }
 
-function eventBoundary(read: ActivityRead, committedThrough: number): { watermark: number; sequence: number; id?: string; snapshotId?: string } {
+function cursorFor(scope: ActivityScope, watermark: number, event: ActivityEvent & { ordinal: number }, snapshotId: string) {
+  return Buffer.from(JSON.stringify([scope.world.deviceId, scope.world.instanceId, scope.world.worldId,
+    scope.roleId ?? null, scope.assignmentId ?? null, watermark, event.commitSequence, event.ordinal, event.eventId, snapshotId])).toString('base64url');
+}
+
+function eventBoundary(read: ActivityRead, committedThrough: number): {
+  watermark: number; sequence: number; ordinal?: number; id?: string; snapshotId?: string;
+} {
   if (read.cursor === undefined) return { watermark: committedThrough, sequence: committedThrough };
   try {
     const { scope } = read;
-    const [deviceId, instanceId, worldId, roleId, assignmentId, watermark, sequence, id, snapshotId] =
+    const [deviceId, instanceId, worldId, roleId, assignmentId, watermark, sequence, ordinal, id, snapshotId] =
       JSON.parse(Buffer.from(read.cursor, 'base64url').toString());
-    if (read.afterSequence === undefined && equal(scope.world, { deviceId, instanceId, worldId }) &&
+    if (equal(scope.world, { deviceId, instanceId, worldId }) &&
         roleId === (scope.roleId ?? null) && assignmentId === (scope.assignmentId ?? null) &&
-        Number.isSafeInteger(watermark) && watermark <= committedThrough &&
+        Number.isSafeInteger(watermark) && watermark >= 0 && watermark <= committedThrough &&
         Number.isSafeInteger(sequence) && sequence > 0 && sequence <= watermark &&
+        Number.isSafeInteger(ordinal) && ordinal >= 0 &&
         typeof id === 'string' && id.length && (snapshotId === undefined || typeof snapshotId === 'string' && snapshotId.length))
-      return { watermark, sequence, id, snapshotId };
+      return { watermark, sequence, ordinal, id, snapshotId };
   } catch { /* Invalid or unrelated cursor. */ }
   throw Object.assign(new Error('params.cursor'), { code: 'INVALID_ARGUMENT', location: 'params.cursor', retry: 'correctInput' });
 }
 
+function scopeFilter(scope: ActivityScope): SnapshotPosition['filter'] {
+  return { ...(scope.roleId !== undefined && { roleId: scope.roleId }),
+    ...(scope.assignmentId !== undefined && { assignmentId: scope.assignmentId }) };
+}
+
 function rolesAt(db: DatabaseSync, read: ActivityRead, reader: Reader) {
-  return reader.roleIds().flatMap(id => {
-    const facts = reader.readRole(id);
-    if (!facts.definition && !facts.worker) return [];
-    return [projectRole(db, reader, facts, read)];
-  });
+  return reader.readRoles(reader.roleIds())
+    .filter(facts => Boolean(facts.definition || facts.worker))
+    .map(facts => projectRole(db, reader, facts, read))
+    .sort((a, b) => a.role.roleId < b.role.roleId ? -1 : a.role.roleId > b.role.roleId ? 1 : 0);
 }
 
 export function readRoleActivity(db: DatabaseSync, viewer: Viewer, read: ActivityRead): RoleActivitySnapshot {
   db.exec('BEGIN');
   try {
-    const { scope, cursor, afterSequence } = read;
+    const { scope, cursor } = read;
     const connectionGeneration = typeof read.connectionGeneration === 'function' ? read.connectionGeneration() : read.connectionGeneration;
     const reader = openRoleActivityRead(db, scope, viewer);
     const { committedThrough, collection, organizationVersion } = reader;
     const boundary = eventBoundary(read, committedThrough);
     const snapshotId = boundary.snapshotId ?? read.snapshotId;
-    const events: ActivityEvent[] = [];
-    for (const event of reader.events(afterSequence ?? 0, boundary.sequence, boundary.id)) {
+    const events: (ActivityEvent & { ordinal: number })[] = [];
+    for (const event of reader.events(0, boundary.sequence, boundary.ordinal, boundary.id)) {
       const projected = read.projectEvent ? read.projectEvent(event, reader, cursor === undefined) : event;
       if (!projected) continue;
-      events.push(projected);
-      if (afterSequence === undefined && events.length > pageSize) break;
+      events.push({ ...projected, ordinal: event.ordinal });
+      if (events.length > pageSize) break;
     }
-    const more = events.length > pageSize && afterSequence === undefined;
+    const more = events.length > pageSize;
     if (more) events.pop();
-    const filter = { ...(scope.roleId !== undefined && { roleId: scope.roleId }),
-      ...(scope.assignmentId !== undefined && { assignmentId: scope.assignmentId }) };
+    const filter = scopeFilter(scope);
     return {
       ...(cursor === undefined && organizationVersion !== undefined && { organizationVersion }),
       ...(cursor === undefined && collection && { originalsThrough: collection.throughSequence }),
+      ...(cursor === undefined && { committedThrough: boundary.watermark }),
+      ...(cursor === undefined && { resumeAfter: { commitSequence: boundary.watermark, atCommitEnd: true } }),
+      ...(cursor === undefined && { baseOrdinal: reader.roleBaseOrdinal(boundary.watermark) }),
       position: { target: scope.world, filter, snapshotId, connectionGeneration, watermark: boundary.watermark,
-        complete: cursor === undefined && !more && afterSequence === undefined,
+        complete: cursor === undefined && !more,
         ...(more && { nextCursor: cursorFor(scope, boundary.watermark, events.at(-1)!, snapshotId) }) },
       roles: cursor === undefined ? rolesAt(db, read, reader) : [],
       events: events.reverse(),
@@ -211,23 +241,119 @@ export function readRoleActivity(db: DatabaseSync, viewer: Viewer, read: Activit
 }
 
 // A role entry in the existing activity envelope has a stable key across
-// snapshots. Its commit sequence is the transaction that read the projection.
-function roleEvent(snapshot: RoleActivitySnapshot, role: RoleActivity): ActivityEvent {
-  const { position, originalsThrough, organizationVersion } = snapshot;
-  return { eventId: JSON.stringify(['activity.roleSnapshot', role.role]), kind: 'activity.roleSnapshot',
-    commandId: position.snapshotId, commitSequence: position.watermark, target: role.role,
-    data: { ...role, worldOrganizationVersion: organizationVersion, originalsThrough, position } };
+// snapshots. In snapshots its commitSequence is the watermark; in incremental
+// updates it carries the commitSequence and ordinal of that commit's change.
+function roleEvent(
+  role: RoleActivity,
+  commitSequence: number,
+  ordinal: number,
+  position: SnapshotPosition,
+  organizationVersion: number | undefined,
+  originalsThrough: number | undefined,
+): ActivityEvent {
+  return {
+    eventId: JSON.stringify(['activity.roleSnapshot', role.role]),
+    kind: 'activity.roleSnapshot',
+    commandId: position.snapshotId,
+    commitSequence,
+    ordinal,
+    target: role.role,
+    data: { ...role, worldOrganizationVersion: organizationVersion, originalsThrough, position },
+  };
 }
 
 export function activitySnapshot(snapshot: RoleActivitySnapshot): ActivitySnapshot {
-  return { position: snapshot.position, events: [...snapshot.events, ...snapshot.roles.map(role => roleEvent(snapshot, role))] };
+  const baseOrdinal = snapshot.baseOrdinal ?? 0;
+  return {
+    position: snapshot.position,
+    ...(snapshot.resumeAfter && { resumeAfter: snapshot.resumeAfter }),
+    ...(snapshot.committedThrough !== undefined && { committedThrough: snapshot.committedThrough }),
+    ...(snapshot.originalsThrough !== undefined && { originalsThrough: snapshot.originalsThrough }),
+    events: [
+      ...snapshot.events,
+      ...snapshot.roles.map((role, index) => roleEvent(
+        role, snapshot.position.watermark, baseOrdinal + index, snapshot.position,
+        snapshot.organizationVersion, snapshot.originalsThrough,
+      )),
+    ],
+  };
 }
 
-// The subscriber advances its cursor after delivering this transaction's
-// full batch. It passes that cursor back into the same read as afterSequence.
-export function activityUpdates(snapshot: RoleActivitySnapshot, afterSequence: number): ActivityEvent[] {
-  if (snapshot.position.watermark <= afterSequence) return [];
-  return activitySnapshot(snapshot).events;
+/**
+ * Reads bounded incremental activity updates (`events` + `activity.roleSnapshot`)
+ * strictly after an exclusive `(commitSequence, ordinal | atCommitEnd)` cursor.
+ */
+export function readActivityUpdates(db: DatabaseSync, viewer: Viewer, read: ActivitySubscribeRead): ActivityUpdate {
+  const afterPos = validateExclusivePosition(read.after);
+  db.exec('BEGIN');
+  try {
+    const { scope } = read;
+    const connectionGeneration = typeof read.connectionGeneration === 'function' ? read.connectionGeneration() : read.connectionGeneration;
+    const reader = openRoleActivityRead(db, scope, viewer);
+    const watermark = reader.committedThrough;
+    if (afterPos.commitSequence > watermark) {
+      return { events: [], from: afterPos, through: afterPos, caughtUp: true };
+    }
+    const { organizationVersion, collection } = reader;
+    const eventIter = reader.eventChangesAfter(afterPos, watermark)[Symbol.iterator]();
+    const roleIter = reader.roleChangesAfter(afterPos, watermark)[Symbol.iterator]();
+    const pullEvent = (): (ActivityEvent & { ordinal: number }) | undefined => {
+      while (true) {
+        const next = eventIter.next();
+        if (next.done) return undefined;
+        const projected = read.projectEvent ? read.projectEvent(next.value, reader, true) : next.value;
+        if (projected) return { ...projected, ordinal: next.value.ordinal };
+      }
+    };
+    const pullRole = (): RoleChangeRecord | undefined => {
+      const next = roleIter.next();
+      return next.done ? undefined : next.value;
+    };
+    type Entry =
+      | { kind: 'event'; commitSequence: number; ordinal: number; event: ActivityEvent }
+      | { kind: 'role'; commitSequence: number; ordinal: number; roleId: string };
+    const entries: Entry[] = [];
+    let nextEv = pullEvent();
+    let nextRole = pullRole();
+    while (entries.length <= pageSize && (nextEv !== undefined || nextRole !== undefined)) {
+      const pickEvent = nextRole === undefined || (
+        nextEv !== undefined &&
+        (nextEv.commitSequence < nextRole.commitSequence ||
+          (nextEv.commitSequence === nextRole.commitSequence && nextEv.ordinal <= nextRole.ordinal))
+      );
+      if (pickEvent) {
+        entries.push({ kind: 'event', commitSequence: nextEv!.commitSequence, ordinal: nextEv!.ordinal, event: nextEv! });
+        nextEv = pullEvent();
+      } else {
+        entries.push({ kind: 'role', commitSequence: nextRole!.commitSequence, ordinal: nextRole!.ordinal, roleId: nextRole!.roleId });
+        nextRole = pullRole();
+      }
+    }
+    const caughtUp = entries.length <= pageSize;
+    if (!caughtUp) entries.pop();
+
+    const neededRoleIds = [...new Set(entries.flatMap(entry => entry.kind === 'role' ? [entry.roleId] : []))];
+    const projectedRoles = new Map(
+      reader.readRoles(neededRoleIds)
+        .filter(facts => Boolean(facts.definition || facts.worker))
+        .map(facts => [facts.role.roleId, projectRole(db, reader, facts, read)]),
+    );
+    const position: SnapshotPosition = {
+      target: scope.world, filter: scopeFilter(scope), snapshotId: read.snapshotId,
+      connectionGeneration, watermark, complete: false,
+    };
+    const events: ActivityEvent[] = entries.flatMap(entry => {
+      if (entry.kind === 'event') return [entry.event];
+      const role = projectedRoles.get(entry.roleId);
+      if (!role) return [];
+      return [roleEvent(role, entry.commitSequence, entry.ordinal, position, organizationVersion, collection.throughSequence)];
+    });
+    const last = entries.at(-1);
+    const through: ExclusivePosition = caughtUp
+      ? { commitSequence: watermark, atCommitEnd: true }
+      : { commitSequence: last!.commitSequence, ordinal: last!.ordinal };
+    return { events, from: afterPos, through, caughtUp };
+  } finally { db.exec('ROLLBACK'); }
 }
 
 // Use on a single query's display collection. Closure comes from the
@@ -245,7 +371,8 @@ export function mergeRoleSnapshots(previous: RoleActivitySnapshot, next: RoleAct
   const events = new Map(previous.events.map(value => [value.eventId, value]));
   for (const event of next.events) events.set(event.eventId, event);
   return { ...previous, ...next, roles: [...roles.values()], events: [...events.values()].sort((a, b) =>
-    a.commitSequence - b.commitSequence || (a.eventId < b.eventId ? -1 : a.eventId > b.eventId ? 1 : 0)) };
+    a.commitSequence - b.commitSequence || (a.ordinal ?? 0) - (b.ordinal ?? 0) ||
+    (a.eventId < b.eventId ? -1 : a.eventId > b.eventId ? 1 : 0)) };
 }
 
 export function readRoundToolRows(db: DatabaseSync, viewer: Viewer, round: RoundRef) {

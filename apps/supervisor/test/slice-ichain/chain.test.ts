@@ -62,7 +62,7 @@ it('runs a new business from the owner through RAW, PM and a temporary worker an
         const current = history.rounds.find((entry: any) => !entry.terminalSourceId);
         expect(current, who.roleId + ' live round').toBeDefined();
         const stream = client.subscribe(wire('activity.subscribe', world,
-          { roleId: who.roleId, afterSequence: history.position.watermark }) as any)[Symbol.asyncIterator]();
+          { roleId: who.roleId, after: { commitSequence: history.position.watermark, atCommitEnd: true } }) as any)[Symbol.asyncIterator]();
         const deadline = AbortSignal.timeout(5000);
         const cancel = () => { void stream.return?.(); };
         deadline.addEventListener('abort', cancel);

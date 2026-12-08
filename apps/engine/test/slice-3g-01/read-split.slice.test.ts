@@ -380,7 +380,8 @@ describe('Stage-3G read/write separation end-to-end slice', () => {
       // Start both streams from an earlier sequence and drain their initial batches so both server loops are parked on live wakeups.
       const primeAfter = revealMessage!.commitSequence - 1;
       const actStream = client3.subscribe({
-        protocolMajor: 1, commandId: 'sub-act', method: 'activity.subscribe', target: world, params: { afterSequence: primeAfter },
+        protocolMajor: 1, commandId: 'sub-act', method: 'activity.subscribe', target: world,
+        params: { after: { commitSequence: primeAfter, atCommitEnd: true } },
       });
       actIter = actStream[Symbol.asyncIterator]();
 
@@ -395,21 +396,29 @@ describe('Stage-3G read/write separation end-to-end slice', () => {
       expect((convPrime.value as ConversationUpdate).messages.some(m => m.messageId === 'm-reveal')).toBe(true);
 
       let sawRevealEvent = false;
+      let actCaughtUp = false;
       const snapshotRoles = new Set<string>();
-      while (!sawRevealEvent || snapshotRoles.size < 4) {
+      while (!actCaughtUp) {
         const next = await actIter.next();
         expect(next.done).toBe(false);
-        const ev = next.value as ActivityEvent;
-        if (ev.commandId === 'send-reveal') sawRevealEvent = true;
-        if (ev.kind === 'activity.roleSnapshot' && 'roleId' in ev.target) snapshotRoles.add(ev.target.roleId);
+        const batch = next.value as { events: ActivityEvent[]; caughtUp: boolean };
+        actCaughtUp = batch.caughtUp;
+        for (const ev of batch.events) {
+          if (ev.commandId === 'send-reveal') sawRevealEvent = true;
+          if (ev.kind === 'activity.roleSnapshot' && 'roleId' in ev.target) snapshotRoles.add(ev.target.roleId);
+        }
       }
+      expect(sawRevealEvent).toBe(true);
+      expect(snapshotRoles).toContain(roleIdFor('pm'));
+      expect(snapshotRoles).toContain(roleIdFor('raw'));
 
       const pendingAct = (async () => {
         const liveEvents: ActivityEvent[] = [];
         while (!liveEvents.some(e => e.commandId === 'send-follow')) {
           const next = await actIter!.next();
           if (next.done) break;
-          liveEvents.push(next.value as ActivityEvent);
+          const batch = next.value as { events: ActivityEvent[] };
+          liveEvents.push(...batch.events);
         }
         return liveEvents;
       })();
@@ -427,6 +436,23 @@ describe('Stage-3G read/write separation end-to-end slice', () => {
       const convUpdate = convNext.value as ConversationUpdate;
       expect(convUpdate.messages.some(m => m.messageId === 'm-follow')).toBe(true);
       expect(convUpdate.commitSequence).toBeGreaterThan(actOwner.position.watermark);
+
+      // Verify activity.query homepage resumeAfter anchors an immediately caught-up activity.subscribe confirmation.
+      const actHome = await client3.query({ protocolMajor: 1, commandId: 'q-act-home', method: 'activity.query', target: world, params: {} }) as {
+        resumeAfter?: { commitSequence: number; atCommitEnd?: boolean }; committedThrough?: number; originalsThrough?: number;
+      };
+      expect(actHome.resumeAfter).toEqual({ commitSequence: actHome.committedThrough, atCommitEnd: true });
+      const confirmIter = client3.subscribe({
+        protocolMajor: 1, commandId: 'sub-confirm', method: 'activity.subscribe', target: world,
+        params: { after: actHome.resumeAfter! },
+      })[Symbol.asyncIterator]();
+      try {
+        const confirm = await confirmIter.next();
+        expect(confirm.done).toBe(false);
+        expect(confirm.value).toEqual({ events: [], from: actHome.resumeAfter, through: actHome.resumeAfter, caughtUp: true });
+      } finally {
+        await confirmIter.return?.();
+      }
     } finally {
       releaseFirstWriter.resolve();
       try { await actIter?.return?.(); } catch {}

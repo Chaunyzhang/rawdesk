@@ -96,7 +96,7 @@
           "x-result": {"$ref": "#/definitions/ActivitySnapshot"}
         },
         {
-          "description": "Follow committed activity after the snapshot watermark.",
+          "description": "Follow committed activity after an exclusive commit or in-commit position.",
           "properties": {
             "method": {"const": "activity.subscribe"},
             "target": {"$ref": "#/definitions/WorldAddress"},
@@ -105,7 +105,7 @@
           "x-kind": "subscription",
           "x-owner": "search-views",
           "x-callers": ["owner", "role"],
-          "x-result": {"$ref": "#/definitions/ActivityEvent"}
+          "x-result": {"$ref": "#/definitions/ActivityUpdate"}
         },
         {
           "description": "Read the running build and the committed sequence for each world on the instance.",
@@ -586,6 +586,30 @@
       },
       "required": ["commitSequence", "messages", "deliveries"]
     },
+    "FactPosition": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "commitSequence": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "ordinal": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
+      },
+      "required": ["commitSequence", "ordinal"]
+    },
+    "CommitEndPosition": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "commitSequence": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "atCommitEnd": {"const": true}
+      },
+      "required": ["commitSequence", "atCommitEnd"]
+    },
+    "ExclusivePosition": {
+      "oneOf": [
+        {"$ref": "#/definitions/FactPosition"},
+        {"$ref": "#/definitions/CommitEndPosition"}
+      ]
+    },
     "QueryActivityParams": {
       "type": "object",
       "additionalProperties": false,
@@ -596,9 +620,9 @@
       "additionalProperties": false,
       "properties": {
         "roleId": {"type": "string", "minLength": 1},
-        "afterSequence": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
+        "after": {"$ref": "#/definitions/ExclusivePosition"}
       },
-      "required": ["afterSequence"]
+      "required": ["after"]
     },
     "ActivityEvent": {
       "type": "object",
@@ -610,6 +634,7 @@
         "kind": {"type": "string", "minLength": 1},
         "target": {"$ref": "#/definitions/TargetAddress"},
         "commitSequence": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "ordinal": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
         "commandId": {"type": "string", "minLength": 1},
         "causeId": {"type": "string", "minLength": 1},
         "data": {"type": "object", "additionalProperties": true}
@@ -621,9 +646,23 @@
       "additionalProperties": false,
       "properties": {
         "position": {"$ref": "#/definitions/SnapshotPosition"},
+        "resumeAfter": {"$ref": "#/definitions/ExclusivePosition"},
+        "committedThrough": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "originalsThrough": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
         "events": {"type": "array", "items": {"$ref": "#/definitions/ActivityEvent"}}
       },
       "required": ["position", "events"]
+    },
+    "ActivityUpdate": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "events": {"type": "array", "items": {"$ref": "#/definitions/ActivityEvent"}},
+        "from": {"$ref": "#/definitions/ExclusivePosition"},
+        "through": {"$ref": "#/definitions/ExclusivePosition"},
+        "caughtUp": {"type": "boolean"}
+      },
+      "required": ["events", "from", "through", "caughtUp"]
     },
     "RuntimeStatusParams": {"type": "object", "additionalProperties": false, "properties": {}},
     "WorldRuntimeStatus": {
