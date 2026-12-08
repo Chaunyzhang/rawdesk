@@ -660,13 +660,16 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
         expect(sent.result).toMatchObject({ state: 'requested', impact: 'childOnly' });
         await vi.waitFor(() => expect(readFileSync(join(root, 'child-stops'), 'utf8').trim().split('\n')).toHaveLength(2));
       }
+      const maxSeq = Number(db.prepare('SELECT max(commit_sequence) AS n FROM current_rows').get()!.n);
       const stream = client.subscribe({ protocolMajor: 1, commandId: randomUUID(), method: 'activity.subscribe', target: world,
-        params: { roleId: targetRole.roleId, afterSequence: Number(db.prepare('SELECT max(commit_sequence) AS n FROM current_rows').get()!.n) } } as any);
+        params: { roleId: targetRole.roleId, after: { commitSequence: maxSeq, atCommitEnd: true } } } as any);
       let update: any;
       const watch = (async () => {
-        for await (const event of stream as AsyncIterable<any>) {
-          if (event.kind === 'activity.roleSnapshot' && event.data.round?.attemptId !== original.target.round.attemptId) {
-            update = event.data;
+        for await (const batch of stream as AsyncIterable<any>) {
+          const hit = (batch.events ?? []).find((event: any) =>
+            event.kind === 'activity.roleSnapshot' && event.data.round?.attemptId !== original.target.round.attemptId);
+          if (hit) {
+            update = hit.data;
             break;
           }
         }

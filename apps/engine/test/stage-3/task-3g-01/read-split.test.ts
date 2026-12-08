@@ -241,8 +241,9 @@ describe('Task-G01 read/write separation unit proofs', () => {
     expect('events' in actOwner && actOwner.events.length).toBeGreaterThan(0);
 
     const actLeaderRaw = worldViews.readWorldActivity(db, world, {
-      request: { protocolMajor: 1, commandId: 'act-s', method: 'activity.subscribe', target: world, params: { roleId: role('raw').roleId, afterSequence: 0 } },
-      caller: callers.leader!, trustedOwner: false, after: 0,
+      request: { protocolMajor: 1, commandId: 'act-s', method: 'activity.subscribe', target: world,
+        params: { roleId: role('raw').roleId, after: { commitSequence: 0, atCommitEnd: true } } },
+      caller: callers.leader!, trustedOwner: false,
     }, { connectionGeneration: 1 });
     expect(actLeaderRaw.events.length).toBeGreaterThan(0);
 
@@ -305,24 +306,29 @@ describe('Task-G01 read/write separation unit proofs', () => {
     const launch = 'g01-act-' + randomUUID();
     const channel = new BroadcastChannel(launch + '/' + world.worldId);
     let calls = 0;
-    const eventPm = { eventId: 'e-pm', kind: 'round.test', commandId: 'c-pm', commitSequence: 5, target: pm, data: {} };
+    const eventPm = { eventId: 'e-pm', kind: 'round.test', commandId: 'c-pm', commitSequence: 5, ordinal: 0, target: pm, data: {} };
     const readers = activityPage.activityReaders({ instance, launch } as never, { localOwner: () => true } as never, (() => ({
-      request({ after, request }: { after?: number; request: { commandId: string } }) {
+      request({ request }: { request: { commandId: string; params: { after?: { commitSequence: number; atCommitEnd?: boolean; ordinal?: number } } } }) {
         calls++;
         if (request.commandId === 'act-q') return { position: { watermark: 5 }, events: [eventPm] };
-        if (calls === 1) return { position: { watermark: 4 }, events: [] };
-        return { position: { watermark: 5 }, events: (after ?? 0) < 5 ? [eventPm] : [] };
+        const after = request.params.after!;
+        if (calls === 1) return { events: [], from: after, through: { commitSequence: 4, atCommitEnd: true }, caughtUp: true };
+        return { events: after.commitSequence < 5 ? [eventPm] : [], from: after, through: { commitSequence: 5, atCommitEnd: true }, caughtUp: true };
       },
     })) as never);
 
     const sub = readers['activity.subscribe']!({
       protocolMajor: 1, method: 'activity.subscribe', commandId: 'act-pm', target: world,
-      params: { afterSequence: 3, roleId: pm.roleId },
+      params: { after: { commitSequence: 3, atCommitEnd: true }, roleId: pm.roleId },
     }, {
       caller: owner, signal: new AbortController().signal, world: () => ({ get changed() { return new AbortController().signal; } }),
     } as never)[Symbol.asyncIterator]();
 
     try {
+      await expect(sub.next()).resolves.toMatchObject({
+        done: false,
+        value: { events: [], from: { commitSequence: 3, atCommitEnd: true }, through: { commitSequence: 4, atCommitEnd: true }, caughtUp: true },
+      });
       const next = sub.next();
       await Promise.resolve();
       expect(calls).toBe(1);
@@ -334,7 +340,10 @@ describe('Task-G01 read/write separation unit proofs', () => {
       expect(calls).toBe(1);
 
       channel.postMessage({ kind: 'roundChanged', roleId: pm.roleId });
-      await expect(next).resolves.toMatchObject({ done: false, value: eventPm });
+      await expect(next).resolves.toMatchObject({
+        done: false,
+        value: { events: [eventPm], from: { commitSequence: 4, atCommitEnd: true }, through: { commitSequence: 5, atCommitEnd: true }, caughtUp: true },
+      });
       expect(calls).toBe(2);
     } finally {
       await sub.return?.();
@@ -344,14 +353,15 @@ describe('Task-G01 read/write separation unit proofs', () => {
     // Omitting roleId wakes activity.subscribe on any role's roundChanged while still ignoring speechDraft.
     const allChannel = new BroadcastChannel(launch + '/' + world.worldId);
     let allCalls = 0;
-    const eventAll = { eventId: 'e-all', kind: 'round.test', commandId: 'c-all', commitSequence: 7, target: raw, data: {} };
+    const eventAll = { eventId: 'e-all', kind: 'round.test', commandId: 'c-all', commitSequence: 7, ordinal: 0, target: raw, data: {} };
     const worldReaderMap = worldReaders({ instance, launch } as never, { localOwner: () => true } as never, {
       finalReader: () => ({
-        request({ after, request }: { after?: number; request: { commandId: string } }) {
+        request({ request }: { request: { commandId: string; params: { after?: { commitSequence: number; atCommitEnd?: boolean; ordinal?: number } } } }) {
           allCalls++;
           if (request.commandId === 'act-q') return { position: { watermark: 7 }, events: [eventAll] };
-          if (allCalls === 1) return { position: { watermark: 5 }, events: [] };
-          return { position: { watermark: 7 }, events: (after ?? 0) < 7 ? [eventAll] : [] };
+          const after = request.params.after!;
+          if (allCalls === 1) return { events: [], from: after, through: { commitSequence: 5, atCommitEnd: true }, caughtUp: true };
+          return { events: after.commitSequence < 7 ? [eventAll] : [], from: after, through: { commitSequence: 7, atCommitEnd: true }, caughtUp: true };
         },
       }),
     } as never);
@@ -367,12 +377,16 @@ describe('Task-G01 read/write separation unit proofs', () => {
     allCalls = 0;
     const allSub = worldReaderMap['activity.subscribe']!({
       protocolMajor: 1, method: 'activity.subscribe', commandId: 'act-all', target: world,
-      params: { afterSequence: 5 },
+      params: { after: { commitSequence: 5, atCommitEnd: true } },
     }, {
       caller: owner, signal: new AbortController().signal, world: () => ({ get changed() { return new AbortController().signal; } }),
     } as never)[Symbol.asyncIterator]();
 
     try {
+      await expect(allSub.next()).resolves.toMatchObject({
+        done: false,
+        value: { events: [], from: { commitSequence: 5, atCommitEnd: true }, through: { commitSequence: 5, atCommitEnd: true }, caughtUp: true },
+      });
       const nextAny = allSub.next();
       await Promise.resolve();
       expect(allCalls).toBe(1);
@@ -382,11 +396,84 @@ describe('Task-G01 read/write separation unit proofs', () => {
       expect(allCalls).toBe(1);
 
       allChannel.postMessage({ kind: 'roundChanged', roleId: raw.roleId });
-      await expect(nextAny).resolves.toMatchObject({ done: false, value: eventAll });
+      await expect(nextAny).resolves.toMatchObject({
+        done: false,
+        value: { events: [eventAll], from: { commitSequence: 5, atCommitEnd: true }, through: { commitSequence: 7, atCommitEnd: true }, caughtUp: true },
+      });
       expect(allCalls).toBe(2);
     } finally {
       await allSub.return?.();
       allChannel.close();
+    }
+  });
+
+  it('activityReaders emits one initial empty confirmation, suppresses steady-state empty wakeups, drains caughtUp=false immediately, and rejects bad after', async () => {
+    const instance = { deviceId: 'dev-3g10', instanceId: 'inst-3g10' };
+    const world = { ...instance, worldId: 'w-g10-' + randomUUID() };
+    const pm = { ...world, roleId: 'pm' };
+    const owner = { source: instance, principal: 'owner' as const, subjectId: 'owner', sourceGeneration: 1 };
+    const launch = 'g10-act-' + randomUUID();
+    const channel = new BroadcastChannel(launch + '/' + world.worldId);
+    let step = 0;
+    const waitStep3 = Promise.withResolvers<void>();
+    const ev1 = { eventId: 'e1', kind: 'fixture.ev', commandId: 'c1', commitSequence: 2, ordinal: 0, target: pm, data: {} };
+    const ev2 = { eventId: 'e2', kind: 'fixture.ev', commandId: 'c2', commitSequence: 2, ordinal: 1, target: pm, data: {} };
+    const ev3 = { eventId: 'e3', kind: 'fixture.ev', commandId: 'c3', commitSequence: 5, ordinal: 0, target: pm, data: {} };
+    const readers = activityPage.activityReaders({ instance, launch } as never, { localOwner: () => true } as never, (() => ({
+      request({ request }: { request: { params: { after: { commitSequence: number; atCommitEnd?: boolean; ordinal?: number } } } }) {
+        step++;
+        const after = request.params.after;
+        if (step === 1) return { events: [ev1], from: after, through: { commitSequence: 2, ordinal: 0 }, caughtUp: false };
+        if (step === 2) return { events: [ev2], from: after, through: { commitSequence: 3, atCommitEnd: true }, caughtUp: true };
+        if (step === 3) {
+          waitStep3.resolve();
+          return { events: [], from: after, through: { commitSequence: 4, atCommitEnd: true }, caughtUp: true };
+        }
+        return { events: [ev3], from: after, through: { commitSequence: 5, atCommitEnd: true }, caughtUp: true };
+      },
+    })) as never);
+
+    // Invalid ExclusivePosition fails immediately before entering stream wait.
+    await expect((async () => {
+      for await (const _ of readers['activity.subscribe']!({
+        protocolMajor: 1, method: 'activity.subscribe', commandId: 'bad', target: world,
+        params: { after: { commitSequence: 0, ordinal: 0, atCommitEnd: true } },
+      }, { caller: owner, signal: new AbortController().signal, world: () => ({ get changed() { return new AbortController().signal; } }) } as never)) {
+        // unreachable
+      }
+    })()).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', location: 'params.after' });
+
+    const sub = readers['activity.subscribe']!({
+      protocolMajor: 1, method: 'activity.subscribe', commandId: 'multi', target: world,
+      params: { after: { commitSequence: 0, atCommitEnd: true } },
+    }, {
+      caller: owner, signal: new AbortController().signal, world: () => ({ get changed() { return new AbortController().signal; } }),
+    } as never)[Symbol.asyncIterator]();
+
+    try {
+      await expect(sub.next()).resolves.toMatchObject({
+        done: false, value: { events: [ev1], caughtUp: false, through: { commitSequence: 2, ordinal: 0 } },
+      });
+      await expect(sub.next()).resolves.toMatchObject({
+        done: false, value: { events: [ev2], caughtUp: true, from: { commitSequence: 2, ordinal: 0 }, through: { commitSequence: 3, atCommitEnd: true } },
+      });
+      expect(step).toBe(2);
+
+      const waiting = sub.next();
+      await Promise.resolve();
+      channel.postMessage({ kind: 'worldChanged' });
+      await waitStep3.promise;
+      await Promise.resolve();
+      expect(step).toBe(3);
+
+      channel.postMessage({ kind: 'worldChanged' });
+      await expect(waiting).resolves.toMatchObject({
+        done: false, value: { events: [ev3], caughtUp: true, from: { commitSequence: 4, atCommitEnd: true }, through: { commitSequence: 5, atCommitEnd: true } },
+      });
+      expect(step).toBe(4);
+    } finally {
+      await sub.return?.();
+      channel.close();
     }
   });
 });
