@@ -249,26 +249,37 @@ it('wakes activity.subscribe on matching roundChanged broadcasts and preserves c
   const launch = 'f08-activity-' + randomUUID();
   const channel = new BroadcastChannel(launch + '/' + world.worldId);
   let calls = 0;
-  const event1 = { eventId: 'e1', kind: 'round.test', commandId: 'c1', commitSequence: 5, target: editor, data: {} };
+  const event1 = { eventId: 'e1', kind: 'round.test', commandId: 'c1', commitSequence: 5, ordinal: 0, target: editor, data: {} };
   const read = worldReaders({ instance: host, launch } as never, { localOwner: () => true } as never, {
-    finalReader: () => ({ request({ after }: { after: number }) {
+    finalReader: () => ({ request({ request }: { request: { params: { after: { commitSequence: number; atCommitEnd?: boolean; ordinal?: number } } } }) {
+      const { after } = request.params;
       calls++;
-      if (calls === 1) return { position: { watermark: 4 }, events: [] };
-      return { position: { watermark: 5 }, events: after < 5 ? [event1] : [] };
+      if (calls === 1) return { events: [], from: after, through: { commitSequence: 4, atCommitEnd: true }, caughtUp: true };
+      return {
+        events: after.commitSequence < 5 ? [event1] : [],
+        from: after, through: { commitSequence: 5, atCommitEnd: true }, caughtUp: true,
+      };
     } }),
   } as never)['activity.subscribe']!;
   const sub = read({ protocolMajor: 1, method: 'activity.subscribe', commandId: 'act', target: world,
-    params: { afterSequence: 3, roleId: editor.roleId } }, {
+    params: { after: { commitSequence: 3, atCommitEnd: true }, roleId: editor.roleId } }, {
     caller: owner, signal: new AbortController().signal, world: () => ({ get changed() { return new AbortController().signal; } }),
   } as never)[Symbol.asyncIterator]();
   try {
+    await expect(sub.next()).resolves.toMatchObject({
+      done: false,
+      value: { events: [], from: { commitSequence: 3, atCommitEnd: true }, through: { commitSequence: 4, atCommitEnd: true }, caughtUp: true },
+    });
     const next = sub.next();
     await Promise.resolve();
     // Unrelated role and draft events must be ignored; matching roundChanged must wake subscriber immediately.
     channel.postMessage({ kind: 'speechDraft', roleId: editor.roleId });
     channel.postMessage({ kind: 'roundChanged', roleId: ceo.roleId });
     channel.postMessage({ kind: 'roundChanged', roleId: editor.roleId });
-    await expect(next).resolves.toMatchObject({ done: false, value: event1 });
+    await expect(next).resolves.toMatchObject({
+      done: false,
+      value: { events: [event1], from: { commitSequence: 4, atCommitEnd: true }, through: { commitSequence: 5, atCommitEnd: true }, caughtUp: true },
+    });
   } finally {
     await sub.return?.();
     channel.close();
@@ -277,24 +288,35 @@ it('wakes activity.subscribe on matching roundChanged broadcasts and preserves c
   // Omitting roleId wakes activity.subscribe on any world role's roundChanged while still ignoring speechDraft.
   const allChannel = new BroadcastChannel(launch + '/' + world.worldId);
   let allCalls = 0;
-  const anyEvent = { eventId: 'e-any', kind: 'round.test', commandId: 'c-any', commitSequence: 7, target: ceo, data: {} };
+  const anyEvent = { eventId: 'e-any', kind: 'round.test', commandId: 'c-any', commitSequence: 7, ordinal: 0, target: ceo, data: {} };
   const readAll = worldReaders({ instance: host, launch } as never, { localOwner: () => true } as never, {
-    finalReader: () => ({ request({ after }: { after: number }) {
+    finalReader: () => ({ request({ request }: { request: { params: { after: { commitSequence: number; atCommitEnd?: boolean; ordinal?: number } } } }) {
+      const { after } = request.params;
       allCalls++;
-      if (allCalls === 1) return { position: { watermark: 5 }, events: [] };
-      return { position: { watermark: 7 }, events: after < 7 ? [anyEvent] : [] };
+      if (allCalls === 1) return { events: [], from: after, through: { commitSequence: 5, atCommitEnd: true }, caughtUp: true };
+      return {
+        events: after.commitSequence < 7 ? [anyEvent] : [],
+        from: after, through: { commitSequence: 7, atCommitEnd: true }, caughtUp: true,
+      };
     } }),
   } as never)['activity.subscribe']!;
   const allSub = readAll({ protocolMajor: 1, method: 'activity.subscribe', commandId: 'act-all', target: world,
-    params: { afterSequence: 5 } }, {
+    params: { after: { commitSequence: 5, atCommitEnd: true } } }, {
     caller: owner, signal: new AbortController().signal, world: () => ({ get changed() { return new AbortController().signal; } }),
   } as never)[Symbol.asyncIterator]();
   try {
+    await expect(allSub.next()).resolves.toMatchObject({
+      done: false,
+      value: { events: [], from: { commitSequence: 5, atCommitEnd: true }, through: { commitSequence: 5, atCommitEnd: true }, caughtUp: true },
+    });
     const nextAny = allSub.next();
     await Promise.resolve();
     allChannel.postMessage({ kind: 'speechDraft', roleId: ceo.roleId });
     allChannel.postMessage({ kind: 'roundChanged', roleId: ceo.roleId });
-    await expect(nextAny).resolves.toMatchObject({ done: false, value: anyEvent });
+    await expect(nextAny).resolves.toMatchObject({
+      done: false,
+      value: { events: [anyEvent], from: { commitSequence: 5, atCommitEnd: true }, through: { commitSequence: 7, atCommitEnd: true }, caughtUp: true },
+    });
   } finally {
     await allSub.return?.();
     allChannel.close();

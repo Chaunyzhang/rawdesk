@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { ActivityEvent, ConversationUpdate } from '@rawdesk/contracts/base';
+import type { ActivityUpdate, ConversationUpdate } from '@rawdesk/contracts/base';
 import { expect, it, vi } from 'vitest';
 import { runMailbox } from '../stage-2/task-wire/mailbox-proof.js';
 
@@ -99,7 +99,7 @@ export function streamProof(driver: 'claude' | 'codex' | 'agy') {
       const events = client.subscribe(request('conversation.subscribe', {
         conversationId, includeRoundActivity: true, includeTiming: true, afterSequence: initial.position.watermark,
       }) as Parameters<typeof client.subscribe>[0])[Symbol.asyncIterator]();
-      let actEvents: AsyncIterator<ActivityEvent> | undefined;
+      let actEvents: AsyncIterator<ActivityUpdate> | undefined;
 
       async function nextWithTimeout<T>(iter: AsyncIterator<T>, label: string, timeoutMs = 8000): Promise<T> {
         let timer: NodeJS.Timeout | undefined;
@@ -148,13 +148,16 @@ export function streamProof(driver: 'claude' | 'codex' | 'agy') {
         // is confirmed parked at once(wake, 'abort') BEFORE releasing partial speech.
         const beforeWrite = (await query('activity.query', { roleId: role.roleId }, world) as { position: { watermark: number } }).position.watermark;
         actEvents = client.subscribe(request('activity.subscribe', {
-          roleId: role.roleId, afterSequence: Math.max(0, beforeWrite - 1),
+          roleId: role.roleId, after: { commitSequence: Math.max(0, beforeWrite - 1), atCommitEnd: true },
         }, world) as Parameters<typeof client.subscribe>[0])[Symbol.asyncIterator]();
         for (;;) {
-          const primed = await nextWithTimeout(actEvents, 'activity.subscribe primed');
-          if (primed.kind === 'activity.roleSnapshot' && primed.commitSequence >= beforeWrite) break;
+          const primed = await nextWithTimeout(actEvents as AsyncIterator<ActivityUpdate>, 'activity.subscribe primed');
+          if (primed.caughtUp) {
+            expect(primed.through.commitSequence).toBeGreaterThanOrEqual(beforeWrite);
+            break;
+          }
         }
-        const pendingAct = nextWithTimeout(actEvents, driver === 'claude' ? 'claude activity.subscribe interrupt wake' : 'activity.subscribe wake');
+        const pendingAct = nextWithTimeout(actEvents as AsyncIterator<ActivityUpdate>, driver === 'claude' ? 'claude activity.subscribe interrupt wake' : 'activity.subscribe wake');
         void pendingAct.catch(() => {});
 
         // Release partial speech delta and verify conversation.subscribe + conversation.read observe live draft,
@@ -169,7 +172,7 @@ export function streamProof(driver: 'claude' | 'codex' | 'agy') {
             expect(consumed.map(r => JSON.parse(r.ids))).toEqual([[id]]);
           }, { timeout: 5000, interval: 15 });
           const firstAct = await pendingAct;
-          expect(firstAct.commitSequence).toBeGreaterThan(beforeWrite);
+          expect(firstAct.events.some(e => e.commitSequence > beforeWrite)).toBe(true);
           await actEvents.return?.();
           actEvents = undefined;
         } else {
@@ -190,7 +193,7 @@ export function streamProof(driver: 'claude' | 'codex' | 'agy') {
         expect((await read()).speechDraft).toBeUndefined();
         if (actEvents) {
           const interruptAct = await pendingAct;
-          expect(interruptAct.commitSequence).toBeGreaterThan(beforeWrite);
+          expect(interruptAct.events.some(e => e.commitSequence > beforeWrite)).toBe(true);
           await actEvents.return?.();
           actEvents = undefined;
         }
@@ -204,13 +207,15 @@ export function streamProof(driver: 'claude' | 'codex' | 'agy') {
 
         // Reconnect both activity.subscribe and conversation.subscribe from beforeInterrupt watermark.
         const resumedAct = client.subscribe(request('activity.subscribe', {
-          roleId: role.roleId, afterSequence: beforeInterrupt,
+          roleId: role.roleId, after: { commitSequence: beforeInterrupt, atCommitEnd: true },
         }, world) as Parameters<typeof client.subscribe>[0])[Symbol.asyncIterator]();
         const resumedConv = client.subscribe(request('conversation.subscribe', {
           conversationId, includeRoundActivity: true, afterSequence: beforeInterrupt,
         }) as Parameters<typeof client.subscribe>[0])[Symbol.asyncIterator]();
         try {
-          const resumedEvents: ActivityEvent[] = [await nextWithTimeout(resumedAct as AsyncIterator<ActivityEvent>, 'resumed activity.subscribe')];
+          const resumedBatch = await nextWithTimeout(resumedAct as AsyncIterator<ActivityUpdate>, 'resumed activity.subscribe');
+          const resumedEvents = resumedBatch.events;
+          expect(resumedEvents.length).toBeGreaterThan(0);
           expect(resumedEvents[0]!.commitSequence).toBeGreaterThan(beforeInterrupt);
           expect(resumedEvents.some(e => e.eventId.length > 0)).toBe(true);
           const resumedConvUpdate = await nextWithTimeout(resumedConv as AsyncIterator<ConversationUpdate>, 'resumed conversation.subscribe');

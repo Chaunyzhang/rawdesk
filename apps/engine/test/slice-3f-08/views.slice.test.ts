@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { execute } from '@rawdesk/command-runtime/execute';
 import { checkSessionWrite, issueSessionToken } from '@rawdesk/command-runtime/session-caller';
-import { platformLayout, type ActivityEvent, type CreateWorldRequest, type WorldAddress } from '@rawdesk/contracts/base';
+import { platformLayout, type ActivityEvent, type ActivityUpdate, type CreateWorldRequest, type WorldAddress } from '@rawdesk/contracts/base';
 import type { CreatedOrganization } from '@rawdesk/contracts/base';
 import type { RoleAvatarImage, RoleAvatarRef } from '@rawdesk/contracts/organization';
 import type { InboxSnapshot, InboxUpdate, SystemMessagePage, SystemMessageUpdate } from '@rawdesk/contracts/owner';
@@ -305,7 +305,7 @@ it('serves default queries, concise org summaries with revisions, avatars, notif
       position: { watermark: number };
     };
     const actSub = client2.subscribe(req('activity.subscribe', {
-      roleId: pmId, afterSequence: Math.max(0, actBefore.position.watermark - 1),
+      roleId: pmId, after: { commitSequence: Math.max(0, actBefore.position.watermark - 1), atCommitEnd: true },
     }) as Parameters<typeof client2.subscribe>[0])[Symbol.asyncIterator]();
     const reconnectedSys = client2.subscribe(req('system.subscribe', {
       afterSequence: Math.max(0, beforeRestartSysWatermark - 1),
@@ -315,8 +315,11 @@ it('serves default queries, concise org summaries with revisions, avatars, notif
     }) as Parameters<typeof client2.subscribe>[0])[Symbol.asyncIterator]();
     try {
       for (;;) {
-        const primed = await nextWithin(actSub as AsyncIterator<ActivityEvent>, 'activity.subscribe primed');
-        if (primed.kind === 'activity.roleSnapshot' && primed.commitSequence >= actBefore.position.watermark) break;
+        const primed = await nextWithin(actSub as AsyncIterator<ActivityUpdate>, 'activity.subscribe primed');
+        if (primed.caughtUp) {
+          expect(primed.through.commitSequence).toBeGreaterThanOrEqual(actBefore.position.watermark);
+          break;
+        }
       }
       const primedInbox = await nextWithin(reconnectedInbox as AsyncIterator<InboxUpdate>, 'restarted inbox.subscribe primed');
       expect(primedInbox.items).toContainEqual(expect.objectContaining({ itemId: 'ask-pm-1', status: 'open' }));
@@ -324,7 +327,7 @@ it('serves default queries, concise org summaries with revisions, avatars, notif
       expect(primedSys.messages.some(m => m.body.includes('Skill实验室'))).toBe(true);
       expect(primedSys.messages.some(m => m.itemId === noticeItemId)).toBe(false);
 
-      const pendingActEvent = nextWithin(actSub as AsyncIterator<ActivityEvent>, 'live activity.subscribe wakeup');
+      const pendingActEvent = nextWithin(actSub as AsyncIterator<ActivityUpdate>, 'live activity.subscribe wakeup');
       const pendingInboxLive = nextWithin(reconnectedInbox as AsyncIterator<InboxUpdate>, 'restarted inbox.subscribe');
       const pendingSysLive = nextWithin(reconnectedSys as AsyncIterator<SystemMessageUpdate>, 'restarted system.subscribe');
       void pendingActEvent.catch(() => {});
@@ -338,8 +341,10 @@ it('serves default queries, concise org summaries with revisions, avatars, notif
       expect(replyReceipt).toMatchObject({ status: 'applied' });
 
       // Activity subscription wakes directly on committed inbox.reply / message activity!
-      const liveActEvent = await pendingActEvent;
+      const liveActBatch = await pendingActEvent;
+      const liveActEvent = liveActBatch.events.find(e => e.commitSequence >= replyReceipt.commitSequence) ?? liveActBatch.events.at(-1)!;
       expect(liveActEvent.commitSequence).toBeGreaterThanOrEqual(replyReceipt.commitSequence);
+      const midActThrough = liveActBatch.through;
       const midActWatermark = liveActEvent.commitSequence;
 
       // Inbox subscription wakes online with resolved todo while open list empties; system subscription wakes on post-restart edit.
@@ -386,12 +391,13 @@ it('serves default queries, concise org summaries with revisions, avatars, notif
       }) as Parameters<typeof client2.command>[0]) as { commitSequence: number };
 
       const actResumed = client2.subscribe(req('activity.subscribe', {
-        roleId: pmId, afterSequence: midActWatermark,
+        roleId: pmId, after: midActThrough,
       }) as Parameters<typeof client2.subscribe>[0])[Symbol.asyncIterator]();
       try {
         const caught: ActivityEvent[] = [];
         while (!caught.some(e => e.commitSequence === post2.commitSequence)) {
-          caught.push(await nextWithin(actResumed as AsyncIterator<ActivityEvent>, 'resumed activity.subscribe catch-up'));
+          const batch = await nextWithin(actResumed as AsyncIterator<ActivityUpdate>, 'resumed activity.subscribe catch-up');
+          caught.push(...batch.events);
         }
         expect(caught.every(e => e.commitSequence > midActWatermark)).toBe(true);
         expect(caught.some(e => e.commitSequence === post2.commitSequence)).toBe(true);

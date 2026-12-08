@@ -596,19 +596,38 @@ export type Timing = {
     firstDeltaAtMs?: number;
 }
 
+export type FactPosition = {
+    commitSequence: number;
+    ordinal:        number;
+}
+
+export type CommitEndPosition = {
+    atCommitEnd:    boolean;
+    commitSequence: number;
+}
+
 export type QueryActivityParams = {
     cursor?: string;
     roleId?: string;
 }
 
 export type SubscribeActivityParams = {
-    afterSequence: number;
-    roleId?:       string;
+    after:   ExclusivePosition;
+    roleId?: string;
+}
+
+export type ExclusivePosition = {
+    commitSequence: number;
+    ordinal?:       number;
+    atCommitEnd?:   boolean;
 }
 
 export type ActivitySnapshot = {
-    events:   ActivityEvent[];
-    position: SnapshotPosition;
+    committedThrough?: number;
+    events:            ActivityEvent[];
+    originalsThrough?: number;
+    position:          SnapshotPosition;
+    resumeAfter?:      ExclusivePosition;
 }
 
 export type ActivityEvent = {
@@ -619,8 +638,16 @@ export type ActivityEvent = {
     data:           { [key: string]: unknown };
     eventId:        string;
     kind:           string;
+    ordinal?:       number;
     recordId?:      string;
     target:         TargetAddress;
+}
+
+export type ActivityUpdate = {
+    caughtUp: boolean;
+    events:   ActivityEvent[];
+    from:     ExclusivePosition;
+    through:  ExclusivePosition;
 }
 
 export type RuntimeStatusParams = {

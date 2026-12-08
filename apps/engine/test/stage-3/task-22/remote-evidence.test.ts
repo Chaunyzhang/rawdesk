@@ -28,9 +28,11 @@ import { world, editor, execution, host, fixture, owner, opened, route, peer, de
 const ordinary = { ...owner, principal: 'role' as const, subjectId: 'ceo' };
 function activity(db: ReturnType<typeof fixture>['db'], params: Record<string, unknown> = {}, caller = owner as typeof owner | typeof ordinary,
   trustedOwner = caller.principal === 'owner', after?: number) {
+  const method = after === undefined ? 'activity.query' : 'activity.subscribe';
+  const reqParams = after === undefined ? params : { ...params, after: { commitSequence: after, atCommitEnd: true } };
   return readWorldActivity(db, world, { request: { protocolMajor: 1, commandId: params.cursor ? 'next' : 'view', target: world,
-    method: after === undefined ? 'activity.query' : 'activity.subscribe', params }, caller, trustedOwner, ...(after !== undefined && { after }) },
-  { connectionGeneration: 1 }) as ActivitySnapshot;
+    method, params: reqParams }, caller, trustedOwner },
+  { connectionGeneration: 1 }) as ActivitySnapshot & { through: { commitSequence: number } };
 }
 
 it('follows the original round, settlement and delivery without substituting the host archive ACK for executor release', async () => {
@@ -130,7 +132,7 @@ it('keeps a cursor on its original commit and reapplies blind-reply visibility o
       tx.apply(result.changes);
     });
     const delta = activity(f.db, { roleId: editor.roleId }, ordinary, false, page.position.watermark);
-    expect(delta.position.watermark).toBeGreaterThan(page.position.watermark);
+    expect(delta.through.commitSequence).toBeGreaterThan(page.position.watermark);
     expect(JSON.stringify(delta)).not.toMatch(/remoteExecution|blind-answer-marker/);
     const rest = activity(f.db, { roleId: editor.roleId, cursor: page.position.nextCursor }, ordinary);
     expect(rest.position).toMatchObject({ snapshotId: page.position.snapshotId, watermark: page.position.watermark });
