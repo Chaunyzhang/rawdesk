@@ -19,7 +19,7 @@ export type ReservationInput = {
 export type CreditBalance = { currency: string; balanceMicros: number; basis: UsageBasis };
 export type AccountBudgetState = AccountState & { ordinaryUsageAllowed?: boolean | null; credits?: CreditBalance };
 export type AdmissionAccount = { vendor?: string; authMode?: AuthMode; status?: AccountBudgetState };
-type ReservedWindow = WindowReservation & { remainingBps?: number; observed?: boolean; cycle: number };
+type ReservedWindow = WindowReservation & { remainingBps?: number; observed?: boolean; estimatedAtReading?: number; cycle: number };
 export type StoredReservation = Omit<BudgetReservation, 'windows'> & {
   limits: BudgetLimit[];
   windows: ReservedWindow[];
@@ -28,18 +28,20 @@ export type StoredReservation = Omit<BudgetReservation, 'windows'> & {
   vendor?: string;
   accountMoney?: boolean;
   nodeBudget?: boolean;
-  creditsHold?: { scope: LedgerScope; amount: number; baselineObservedAtMs?: number };
+  creditsHold?: { scope: LedgerScope; amount: number; baselineObservedAtMs?: number; throughMs?: number };
   repricedEstimate?: { amount: number; basis: UsageBasis; pricingVersion?: string; pricedModel?: string };
   repricedVersions?: string[];
   independentMicros?: number;
   meteredMicros: number;
   meteredBasis?: UsageBasis;
+  unbilledMeterSource?: string;
   provisionalModels?: number;
   modelResultBasis?: UsageBasis;
   estimatedModelBases?: Record<string, UsageBasis>;
   unpricedSources?: number;
   netMicros?: number;
   terminalSourceId?: string;
+  reconciliationSource?: string;
   rejectedRequestId?: string;
   lastTotal?: { sourceId: string; observedAtMs: number; sequence?: number };
 };
@@ -97,6 +99,7 @@ function applyCreditsBalance(ledger: ReturnType<typeof readLedger>, sample: Cred
   // Without an opening balance, keep the covered local estimate identifiable.
   balance.used += previous ? Math.max(0, previous.amount - current) : released;
   balance.basis = !previous && released ? estimated(sample.basis, '首次余额前的消费按原 credits 预留估算') : sample.basis;
+  if (!previous) balance.creditsFirstObservedAtMs = sample.basis.observedAtMs;
   balance.creditsBalance = { amount: current, observedAtMs: sample.basis.observedAtMs };
   return true;
 }
@@ -114,7 +117,11 @@ export function closeCreditHold(tx: BudgetReader, changes: BudgetChanges, reserv
   const ledger = readLedger(tx, hold.scope);
   if (hold.baselineObservedAtMs !== undefined) throughMs = Math.max(throughMs, hold.baselineObservedAtMs + 1);
   if (ledger.value.creditsBalance && ledger.value.creditsBalance.observedAtMs >= throughMs) ledger.value.reserved -= hold.amount;
-  else ledger.value.pendingCredits = [...ledger.value.pendingCredits ?? [], { amount: hold.amount, throughMs }];
+  else {
+    hold.throughMs = throughMs;
+    ledger.value.pendingCredits = [...ledger.value.pendingCredits ?? [], { consumptionId: reservation.permit.consumptionId,
+      amount: hold.amount, throughMs }];
+  }
   saveLedger(changes, ledger, budgetSource(reservation.permit, sourceId));
 }
 
@@ -241,6 +248,7 @@ export function releaseReservationHolds(tx: BudgetReader, changes: BudgetChanges
     ...moneyScopes(permit.binding, value.currency, value.accountMoney, value.nodeBudget ?? true).map(scope => ({ scope, amount: moneyHold(value) })),
     ...value.windows.map(w => ({ scope: windowScope(permit.binding, w.windowId), cycle: w.cycle, amount: w.remainingBps ?? w.reservedBps })),
     ...(value.creditsHold ? [value.creditsHold] : [])];
+  for (const window of value.windows) window.remainingBps = 0;
   for (const hold of holds) {
     const { scope, amount } = hold;
     const ledger = readLedger(tx, scope);
@@ -269,7 +277,7 @@ export function releaseUnsentPermit(tx: BudgetReader, permit: RoundPermit,
   const changes: BudgetChanges = { rows: [], events: [] };
   if (rejected && value.state === 'released' && value.rejectedRequestId === sourceId) return changes;
   if (!rejected && tx.readRow({ domain: 'budget.permitUse', id: permit.permitId })) throw budgetConflict('budget.permitUse');
-  if (value.state !== 'reserved' || value.meteredBasis || value.unpricedSources || value.windows.some(w => w.observed)) {
+  if (value.state !== 'reserved' || value.meteredBasis || value.unbilledMeterSource || value.unpricedSources || value.windows.some(w => w.observed)) {
     throw budgetConflict('budget.openRejected.state');
   }
   releaseReservationHolds(tx, changes, value, sourceId);

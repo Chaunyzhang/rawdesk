@@ -10,7 +10,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { EngineEndpointRegistration, InstanceAddress, WorldAddress } from '@rawdesk/contracts/base';
 import { sameWorld } from '@rawdesk/contracts/devices';
 import type { DriverHandshake, HostSession as DriverHostSession, RoundOpenedV2 } from '@rawdesk/contracts/driver';
-import type { OpenRound } from '@rawdesk/contracts/harness';
+import type { OpenRound, SendEvidence } from '@rawdesk/contracts/harness';
 import type { TreeChallenge, TreeIdentityReport } from '@rawdesk/contracts/tree';
 import type { BuildRef, ProxyWatermark, WriterIdentity } from '@rawdesk/contracts/update';
 import { localIpcPath, localFailure } from '@rawdesk/device-transport/local';
@@ -25,6 +25,20 @@ import { versionDirectory } from './runtime/launcher.js';
 import type { resolveWorkspace } from './start-tree.js';
 
 export type { OpenRound };
+type OriginalOpen = { tree: OpenRound['tree']; permit: OpenRound['permit']; requestId: string; digest: string };
+
+export async function readOriginalAdmission(root: string, original: OriginalOpen) {
+  const saved = await readRecord<{ tree: OpenRound['tree']; host?: { driverLaunchId: string };
+    admission?: { permit: OpenRound['permit']; requestId: string; digest: string; receipt: SendEvidence } }>(
+    join(root, 'trees', original.tree.launchId, 'driver.json'));
+  const entry = saved?.admission;
+  if (entry && isDeepStrictEqual(saved.tree, original.tree) && isDeepStrictEqual(entry.permit, original.permit) &&
+      entry.requestId === original.requestId && entry.digest === original.digest &&
+      entry.receipt?.sourceRef && (entry.receipt.state === 'notSent' ? entry.receipt.sourceRef === entry.requestId :
+        entry.receipt.state === 'possiblySent' || entry.receipt.state === 'vendorAccepted'))
+    return { receipt: entry.receipt, driverLaunchId: saved.host?.driverLaunchId };
+}
+
 export type WorkerSeat = Pick<OpenRound['permit']['binding']['round'], 'role' | 'occupancyGeneration'>;
 export interface HostPeer extends EventEmitter {
   pid?: number | undefined; connected: boolean;
@@ -35,6 +49,7 @@ export interface HostPeer extends EventEmitter {
   channel?: { unref(): void } | null | undefined;
 }
 export interface Host {
+  observation?: unknown;
   versionRoot?: string;
   vendor?: import('./vendor-hosts.js').VendorAllocation;
   child: HostPeer; socket?: Socket; header: OpenRound['header']; seat: WorkerSeat;
@@ -44,6 +59,11 @@ export interface Host {
   start?: Promise<unknown>; closing?: boolean; finish?: () => Promise<unknown>;
   handoff?: { identity?: TreeIdentityReport; writer: WriterIdentity; challenge: DriverHandshake; proxy: ProxyWatermark;
     link: { local: InstanceAddress; peer: InstanceAddress; engineLaunchId: string; connectionGeneration: number } };
+}
+
+export function hostObservationRequest(host: Host) {
+  return { round: host.open.permit.binding.round, tree: host.tree, connectionGeneration: host.generation,
+    engineLaunchId: host.registration.engineLaunchId };
 }
 
 export type OriginalDispatch = {
@@ -63,7 +83,7 @@ export interface HostSession {
   send(message: object): void;
   opened(): void;
   handedOver(): boolean;
-  reportLoss(reason: string): Promise<unknown>;
+  reportLoss(reason: string, observation: unknown, source: ReturnType<typeof hostObservationRequest>): Promise<unknown>;
   releaseOpen(): Promise<void>;
   takeReaders(): void;
   finish(): Promise<void>;
@@ -93,14 +113,15 @@ export function hostSessions(deps: {
       const writer = writers.get(role.worldId);
       return !!current.handoff || transfers.has(role.worldId) || (writer !== undefined && writer.engineLaunchId !== registration.engineLaunchId);
     };
-    let reportedLoss = false;
-    function reportLoss(reason: string) {
-      reportedLoss = true;
-      return currentCall('markUnconfirmed', { round: open.permit.binding.round, reason });
+    let reportedGeneration: number | undefined;
+    async function reportLoss(reason: string, observation: unknown, source = hostObservationRequest(current)) {
+      reportedGeneration = source.connectionGeneration;
+      const original = observation ?? await currentCall('registerHostObservation', source);
+      if (original) return currentCall('markUnconfirmed', { observation: original, reason });
     }
     const disconnected = () => {
-      if (!reportedLoss && !current.closing && hosts.get(launchId) === current && handedOver())
-        void reportLoss('已与接回的宿主失去连接').catch(onError);
+      if (reportedGeneration !== current.generation && !current.closing && hosts.get(launchId) === current && handedOver())
+        void reportLoss('已与接回的宿主失去连接', current.observation).catch(onError);
     };
     let opening = !!original;
     let failedRelease: Promise<void> | undefined;

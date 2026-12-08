@@ -219,7 +219,12 @@ class SessionEndpoint {
       const state = this.store.snapshot();
       const receipt = await openOnce(this.store, frame, current, permit => this.authority.consumePermit(permit),
         () => this.protocol.prepareOpen(frame, current));
-      if (state.admission?.requestId === frame.header.requestId) await this.protocol.engine.replayOpened(connection, frame.header);
+      if (receipt.state === 'notSent') {
+        const saved = this.store.snapshot().admission;
+        if (saved?.requestId !== frame.header.requestId || !equal(saved.permit, frame.permit)) throw new Error('Original admission changed');
+        if (saved.receipt.state !== 'notSent') return saved.receipt;
+        await this.protocol.engine.replayRejected(connection, frame.header.requestId);
+      } else if (state.admission?.requestId === frame.header.requestId) await this.protocol.engine.replayOpened(connection, frame.header);
       return receipt;
     });
   }

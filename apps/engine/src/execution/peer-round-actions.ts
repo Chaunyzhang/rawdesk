@@ -93,7 +93,7 @@ export function peerRoundAction(tx: WriteTransaction, db: DatabaseSync, peer: Pe
   if (!originalLink) return invalid();
   if (method === 'failed') {
     const attemptRow = tx.readRow({ domain: 'occupancy.attempt', id })?.value;
-    if (attemptRow?.state === 'terminated') return true;
+    if (attemptRow?.state === 'terminated' || attemptRow?.state === 'released') return true;
     if (consumed || params.uncertain || attemptRow?.inputState === 'vendorAccepted' || attemptRow?.inputState === 'consumed' || tx.readRow(openInputRef(id))) {
       markUnconfirmed(tx, { attemptId: id, reason: '执行机原尝试待核对' });
     } else {

@@ -433,9 +433,9 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
     const negotiatedOpen = negotiated.get(connection);
     if (!negotiatedOpen) throw new Error('Claude requires negotiated driver open');
     const receipt = await endpoint.open(connection, negotiatedOpen.open);
-    if (receipt.state === 'notSent') throw new Error('Claude input was not sent');
     publishing = false;
-    send({ method: 'opened' });
+    send({ method: receipt.state === 'notSent' ? 'openRejected' : 'opened' });
+    if (receipt.state === 'notSent') close(0);
   }
 
   async function failed(error: unknown, openFailed: boolean) {

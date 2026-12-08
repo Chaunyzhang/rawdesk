@@ -307,7 +307,8 @@ function peerOpenRecovery(deps: PeerWake, link: PeerRoute): PendingRecovery<Peer
             checkInboundHeader({ local: deps.world, peer: link.execution, engineLaunchId: link.engineLaunchId,
               connectionGeneration: link.connectionGeneration }, report.header) ||
             attempt.inputState === 'vendorAccepted' || attempt.inputState === 'consumed' ||
-            tx.readRow(openInputRef(id)) || tx.readRow({ domain: 'budget.permitUse', id: original.permit.permitId })) {
+            tx.readRow(openInputRef(id)) || (tx.readRow({ domain: 'budget.permitUse', id: original.permit.permitId }) &&
+              !tx.readRow({ domain: 'execution.peerHandshake', id })?.value.checkpoint)) {
           return unknown('执行机回执与原启动或已用凭证不符');
         }
         tx.apply(rejectRound(tx, original, report));

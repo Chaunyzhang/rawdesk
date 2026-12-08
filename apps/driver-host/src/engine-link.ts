@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { EngineEndpointRegistration, InstanceAddress } from '@rawdesk/contracts/base';
-import type { DriverCapabilities, DriverCheckpoint, DriverHandshake, FrameHeader } from '@rawdesk/contracts/driver';
+import type { DriverCapabilities, DriverCheckpoint, DriverHandshake, FrameHeader, OpenRoundRejected } from '@rawdesk/contracts/driver';
 import { getValidator } from '@rawdesk/contracts/driver/validate';
 import type { HarnessReport } from '@rawdesk/contracts/harness';
 import type { RoundReport } from '@rawdesk/driver-claude/events';
@@ -13,7 +13,7 @@ export interface EngineConnection {
   generation: number;
   // Resolves when the receiving engine has persisted a report. On loss, the
   // original report ID stays in the checkpoint for the newly registered writer.
-  deliver(report: DriverCheckpoint | (RoundReport & { header: FrameHeader }) | HarnessReport): Promise<unknown>;
+  deliver(report: DriverCheckpoint | OpenRoundRejected | (RoundReport & { header: FrameHeader }) | HarnessReport): Promise<unknown>;
   drained?(): void;
 }
 
@@ -82,9 +82,13 @@ export class EngineLink {
         header: outbound(connection, request.header.requestId), driverLaunchId: this.driverLaunchId, capabilities,
         positions: [{ consumer: 'driverHost', stream: 'rawOutput', contiguousThrough: checkpoint.contiguousThrough, gaps: [] }],
         ...(live && this.vendorLive() ? { liveRound: live } : {}) };
-      await connection.deliver(reply);
+      const negotiation = await connection.deliver(reply) as { issued?: { originalRequestId: string } } | undefined;
       if (this.handshaking !== connection) throw new Error('Handshake superseded');
       this.current = connection;
+      const admission = this.store.snapshot().admission;
+      if (admission?.receipt.state === 'notSent' && (!negotiation?.issued || negotiation.issued.originalRequestId === admission.requestId))
+        await this.replayRejected(connection, admission.requestId);
+      if (this.current !== connection) throw new Error('Handshake superseded');
       connected?.();
       this.flush();
       return reply;
@@ -96,6 +100,16 @@ export class EngineLink {
   require(connection: EngineConnection, header: FrameHeader) {
     if (connection !== this.current) throw new Error('Engine connection is detached');
     checkHeader(header, outbound(connection, header.requestId));
+  }
+
+  async replayRejected(connection: EngineConnection, requestId: string) {
+    const admission = this.store.snapshot().admission;
+    if (this.current !== connection || admission?.requestId !== requestId || admission.receipt.state !== 'notSent' ||
+        admission.receipt.sourceRef !== requestId) throw new Error('Original negative admission is unavailable on this connection');
+    const { permit } = admission;
+    await connection.deliver({ kind: 'driver.openRejected', header: outbound(connection, requestId),
+      attemptId: permit.binding.round.attemptId, permitId: permit.permitId, dispatch: 'notSent',
+      error: { code: 'HOST_OFFLINE', retry: 'none', location: 'execution.openRound', correlationId: requestId } });
   }
 
   async replayOpened(connection: EngineConnection, header: FrameHeader) {
@@ -134,7 +148,9 @@ export class EngineLink {
         const entry = snapshot.reports[0];
         const extra = this.nextExtra(snapshot, connection, entry ? entry.order ?? 0 : Infinity);
         if (extra) {
-          await connection.deliver(extra.report);
+          const refused = extra.report.kind === 'driver.roundOpenedV2' && snapshot.admission?.receipt.state === 'notSent' &&
+            snapshot.admission.requestId === extra.report.openRequestId;
+          if (!refused) await connection.deliver(extra.report);
           await this.store.update(state => {
             if (this.current !== connection) return;
             const queue = state.extraReports!;

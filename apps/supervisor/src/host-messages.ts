@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { InstanceAddress } from '@rawdesk/contracts/base';
 import { localIpcPath, localFailure } from '@rawdesk/device-transport/local';
-import type { HostMessageHandler, HostSession, HostMessage, OriginalDispatch } from './host-session.js';
+import { hostObservationRequest, type HostMessageHandler, type HostSession, type HostMessage, type OriginalDispatch } from './host-session.js';
 import type { hostTools } from './host-tools.js';
 import type { WriterCall } from './runtime/engine-control.js';
 import { nativeProgram } from '@rawdesk/process-platform/process-identity';
@@ -94,9 +94,11 @@ export function reportMessages(deps: {
 }): Record<string, HostMessageHandler> {
   const { closeToolReports, writerCall, onError } = deps;
   const failure: HostMessageHandler = async ({ current, send, releaseOpen, handedOver, reportLoss }, message) => {
+    const observation = current.observation;
+    const source = hostObservationRequest(current);
     const failedOpen = message.params?.openFailed === true;
     if (failedOpen) await releaseOpen();
-    if (handedOver()) await reportLoss(String(message.params?.reason || message.method)).catch(onError);
+    if (handedOver()) await reportLoss(String(message.params?.reason || message.method), observation, source).catch(onError);
     else send(message);
     if (failedOpen) current.socket?.end();
   };
@@ -112,6 +114,11 @@ export function reportMessages(deps: {
     },
     credentials: relay,
     consume: relay,
+    async openRejected({ current, releaseOpen }) {
+      // The world writer already acknowledged the driver's original rejection.
+      await releaseOpen();
+      current.socket?.end();
+    },
     invalidDriverReport: failure,
     unconfirmed: failure,
     report({ current, send }, message) {
@@ -138,6 +145,8 @@ export function reportMessages(deps: {
             { ...target, attemptId, checkpoint: message.params })
           : await writerCall(target.writer, target.identity ? 'reconnectReport' : 'report',
             { link: target.link, tree: current.tree, attemptId, report: message.params });
+        if (message.params.kind === 'driver.checkpoint' && current.handoff === target)
+          current.observation = (result as { observation?: unknown } | undefined)?.observation;
         if (host.connected) host.send({ id: message.id, result }, () => {});
       } catch (error) { if (host.connected) host.send({ id: message.id, error: String(error) }, () => {}); }
     },

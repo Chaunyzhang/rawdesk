@@ -70,8 +70,8 @@ export function serveSharedHost(hostLaunchId: string) {
           send(treeId, { method: 'unconfirmed', params: { reason: String(reason) } }), engineDetached) };
         trees.set(treeId, slot);
       }
-      await (await slot.session).open(message);
-      send(treeId, { method: 'opened' });
+      const receipt = await (await slot.session).open(message);
+      send(treeId, { method: receipt.state === 'notSent' ? 'openRejected' : 'opened' });
       return;
     }
     if (message.method === 'releaseSession') {
