@@ -121,7 +121,7 @@ it.each(['long tool', 'pending approval'])('commits the host receipt on the orig
     expect(await acceptance).toEqual({ kind: 'intervene', id, state: scenario });
     f.report({ kind: 'driver.accepted', header: header('accepted'), target, vendorRequestId: id, messageIds: ['owner-now'], evidenceRef: 'vendor/accept' });
     expect(f.row('conversations.roundDelivery', perLetter)).toMatchObject({ state: 'vendorAccepted', evidenceRef: 'vendor/accept' });
-    expect(f.row('conversations.consumePosition', editor.roleId)?.throughSequence).toBeLessThan(Number(f.row('conversations.message', 'owner-now')?.commitSequence));
+    expect(f.row('conversations.delivery', perLetter)?.status).toBe('received');
     const completion = vendor.receive();
     await vendor.send('finish');
     expect(await completion).toEqual({ kind: 'finish', id, state: 'finished' });
@@ -215,10 +215,11 @@ it('sends the owner first and advances only the letters named by each vendor rec
   f.report({ kind: 'driver.consumed', header: header('first'), target: f.target, vendorRequestId: frame.header.requestId,
     messageIds: ['owner'], evidenceRef: 'vendor/owner' });
   expect(f.row('conversations.roundDelivery', JSON.stringify(['colleague', editor.roleId]))?.state).toBe('dispatching');
-  expect(f.row('conversations.consumePosition', editor.roleId)?.throughSequence).toBeLessThan(Number(f.row('conversations.message', 'colleague')?.commitSequence));
+  const consumed = () => ['owner', 'colleague'].map(id => f.row('conversations.delivery', JSON.stringify([id, editor.roleId]))?.status === 'consumed');
+  expect(consumed()).toEqual([true, false]);
   f.report({ kind: 'driver.consumed', header: header('second'), target: f.target, vendorRequestId: frame.header.requestId,
     messageIds: ['colleague'], evidenceRef: 'vendor/colleague' });
-  expect(f.row('conversations.consumePosition', editor.roleId)?.throughSequence).toBe(f.row('conversations.message', 'owner')?.commitSequence);
+  expect(consumed()).toEqual([true, true]);
 });
 
 it('exposes each shared operation once without duplicate control operations', () => {

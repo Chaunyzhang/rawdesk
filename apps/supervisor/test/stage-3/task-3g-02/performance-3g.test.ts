@@ -326,6 +326,14 @@ describe('stage-3g performance harness unit contracts (task-3g-02)', () => {
             totalMsRaw: { n: 20, p50: 3, p95: 4 },
           },
         };
+      } else if (op === 'envelope_delete') {
+        run.subMetricsRaw = { tx_envelope_delete: { n: 20, p50: 3, p95: 4 } };
+        run.writerSegments = {
+          'envelope.delete': {
+            sqlMsRaw: { n: 20, p50: is100k ? 0.6 : 0.3, p95: is100k ? 0.7 : 0.35 },
+            totalMsRaw: { n: 20, p50: 3, p95: 4 },
+          },
+        };
       }
       return run;
     }

@@ -1,5 +1,5 @@
 import type {
-  ActivityEvent, BlindReplyView, CommandEnvelope, ExecutionScope, InstanceAddress, MessageAuthor,
+  ActivityEvent, BlindReplyView, CommandEnvelope, ExecutionScope, FactPosition, InstanceAddress, MessageAuthor,
   MessageCauseKind, MethodOfKind, OperationTypes, Receipt, RecordSourceRef, RoleAddress,
   WireCommandEnvelope, WorkspaceRef, WorldAddress,
 } from '@rawdesk/contracts/base';
@@ -42,6 +42,8 @@ export interface DomainChanges {
     expectedVersion?: number;
     next: VersionedRow;
   }[];
+  // Rows removed by key at their expected version, with the fact positions only they had.
+  deletes?: readonly { ref: RowRef; expectedVersion: number }[];
   events?: readonly Omit<ActivityEvent, 'commitSequence'>[];
   outbox?: readonly {
     actionId: string;
@@ -49,6 +51,10 @@ export interface DomainChanges {
     kind: string;
     payload: Record<string, unknown>;
   }[];
+  // Outbox actions whose payload the receiving side has taken over.
+  outboxDeletes?: readonly string[];
+  // Letters whose completion review this transaction has done.
+  reviewedMail?: readonly string[];
 }
 
 export interface MemorySourceContext {
@@ -118,6 +124,8 @@ export interface TransactionReader {
 export interface WriteTransaction extends TransactionReader {
   apply(changes: DomainChanges): void;
   saveReceipt(key: CommandKey, record: StoredReceipt): void;
+  // Records that a deleted letter is processed, at a position the world writer assigns in this commit.
+  completeMail(messageId: string, conversationId: string): FactPosition;
 }
 
 // The writer invokes this on the active transaction before applying any domain change.

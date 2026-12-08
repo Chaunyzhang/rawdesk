@@ -19,6 +19,7 @@ export function streamProof(driver: 'claude' | 'codex' | 'agy') {
       const samples: { send: number; change: number; first: number }[] = [];
       const states = new Map<string, Set<string>>();
       const receipts = new Map<string, Set<string>>();
+      const mailStates = new Map<string, Set<string>>();
       let recent: unknown;
       async function until(label: string, match: (update: ConversationUpdate) => boolean, timeoutMs = 6500) {
         let timeout: NodeJS.Timeout | undefined;
@@ -41,6 +42,12 @@ export function streamProof(driver: 'claude' | 'codex' | 'agy') {
                 const seen = receipts.get(receipt.messageId) ?? new Set<string>();
                 seen.add(receipt.status);
                 receipts.set(receipt.messageId, seen);
+              }
+              const messageId = entry.kind === 'message' ? entry.value.messageId : undefined;
+              if (messageId !== undefined && entry.mailState) {
+                const seen = mailStates.get(messageId) ?? new Set<string>();
+                seen.add(entry.mailState);
+                mailStates.set(messageId, seen);
               }
             }
             recent = update;
@@ -78,7 +85,10 @@ export function streamProof(driver: 'claude' | 'codex' | 'agy') {
           gate('finish');
           await until(id + ' terminal', u => u.roundChanges?.some(c => c.attemptId === change.attemptId && ['idle', 'released', 'terminated'].includes(c.state)) === true);
           expect([...states.get(change.attemptId)!]).toEqual(expect.arrayContaining(['starting', 'inRound']));
-          expect([...receipts.get(id)!]).toEqual(expect.arrayContaining(['pending', 'received', 'consumed']));
+          // The letter is deleted once consumed. A subscriber that reads after the deletion gets this letter's processed state instead.
+          expect([...receipts.get(id)!]).toEqual(expect.arrayContaining(['pending', 'received']));
+          expect(receipts.get(id)!.has('consumed') || mailStates.get(id)?.has('processed'),
+            id + ' ' + JSON.stringify([...receipts.get(id)!]) + ' ' + JSON.stringify([...mailStates.get(id) ?? []])).toBe(true);
           const finished = await query('conversation.readRounds', { attemptId: change.attemptId });
           expect(finished.rounds[0].items).toContainEqual(expect.objectContaining({ body: '收到。', activity: { kind: 'speech', speechSource: 'reply' } }));
           samples.push({ send: received.arrived - sent, change: final.arrived - final.update.timing!.committedAtMs!, first: first.arrived - began });

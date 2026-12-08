@@ -60,7 +60,7 @@ export async function buildWorld({
   inboxAskCount,
   blindReplyCount,
   batchRoundSize = 10,
-  advanceEveryRound = false,
+  offlineBacklog = 0,
   skipPragmasRestore = false,
   verbose = false,
 }) {
@@ -97,6 +97,13 @@ export async function buildWorld({
   const basePort = mode === 'fast'
     ? createBatchTransactionPort(db, world, mods.writerMod, mods.sessionCaller.checkSessionWrite, { now })
     : mods.writerMod.worldTransactions(db, world, mods.sessionCaller.checkSessionWrite, { now });
+
+  // The engine's collection rechecks registered letters after each commit and deletes every letter whose last
+  // dependency is released. Seeding runs the same deletion transaction after each round and after the tail.
+  const letters = mods.finalCollection.letterCompletion(db, world);
+  const completeLetters = () => {
+    while (letters.queued()) letters.complete(basePort, ownerCaller);
+  };
 
   const startOptions = {
     endpoint: { instanceId: instance.instanceId, instanceRoot: root },
@@ -282,7 +289,7 @@ export async function buildWorld({
   const idleMap = new Map();
   const budget = mods.roundConfig.budgetFor();
 
-  function completeRound(rid, messages, scope, workspace, advancePos = false) {
+  function completeRound(rid, messages, scope, workspace) {
     const role = roleAddr(rid);
     const msgs = messages;
     if (mode === 'real') {
@@ -349,6 +356,7 @@ export async function buildWorld({
           finalText: `Completed round for ${msgs[0].messageId}`,
         }, now());
       });
+      completeLetters();
       return;
     }
 
@@ -444,8 +452,7 @@ export async function buildWorld({
         buildRoundOpenedV2Report({ dispatch, intent, startOptions, instance, target, round }),
         now(),
       );
-      const reportDb = advancePos ? db : { prepare: () => ({ get: () => undefined }) };
-      mods.interveneMod.ingestInterventionReport(reportDb, tx, budget, link, intent.tree, {
+      mods.interveneMod.ingestInterventionReport(db, tx, budget, link, intent.tree, {
         kind: 'driver.consumed',
         header: { ...dispatch.challenge.header, requestId: `echo/${round.attemptId}` },
         target,
@@ -497,6 +504,7 @@ export async function buildWorld({
         fact: wireFact, header, occurredAtMs: now(), commitSequence: tx.commitSequence,
       });
     });
+    completeLetters();
   }
 
   // Open groups
@@ -552,28 +560,12 @@ export async function buildWorld({
   let flushOpCount = 0;
   let lastLoggedSent = 0;
 
-  function flushRoleBatch(rid, wsObj, force = false, advancePos = false) {
+  function flushRoleBatch(rid, wsObj, force = false) {
     const matching = [...pendingByRoleAndWs.values()]
       .filter(b => b.rid === rid && b.wsObj.rootId === wsObj.rootId && b.msgs.length > 0)
       .sort((a, b) => a.msgs[0].commitSequence - b.msgs[0].commitSequence);
     const ready = force ? matching : matching.filter(b => b.msgs.length >= batchRoundSize);
-    if (ready.length === 0) {
-      if (advancePos) {
-        const hasConsumed = db.prepare("SELECT 1 FROM current_rows WHERE domain='conversations.delivery' AND value_json->>'$.recipient.roleId'=? LIMIT 1").get(rid);
-        if (hasConsumed) {
-          writeTx('conversations.advancePosition', tx => {
-            mods.wakeMod.advanceMailPosition(db, tx, roleAddr(rid));
-          });
-        }
-      }
-      return;
-    }
-    for (let idx = 0; idx < ready.length; idx += 1) {
-      const b = ready[idx];
-      const chunk = b.msgs.splice(0, b.msgs.length);
-      const isFinalAdvance = advanceEveryRound || (advancePos && idx === ready.length - 1);
-      completeRound(rid, chunk, b.scope, b.wsObj, isFinalAdvance);
-    }
+    for (const b of ready) completeRound(rid, b.msgs.splice(0, b.msgs.length), b.scope, b.wsObj);
   }
 
   for (let i = 0; i < totalBlind; i += 1) {
@@ -735,8 +727,11 @@ export async function buildWorld({
           mentions: [roleAddr(mentionRid)],
         }, roleCaller(sender));
         const msg = writeTx('readMsg', tx => tx.readRow({ domain: 'conversations.message', id }).value);
-        trackDelivery(mentionRid, msg, office);
-        flushRoleBatch(mentionRid, office);
+        // Every other member is a recipient; the unmentioned ones take the post into their next round.
+        for (const r of grp.members.filter(member => member !== sender)) {
+          trackDelivery(r, msg, office);
+          flushRoleBatch(r, office);
+        }
       } else if (pick < 0.65) {
         const rid = roleIds[1 + (i % Math.max(1, roleIds.length - 1))];
         runCmd('conversation.send', world, {
@@ -794,19 +789,48 @@ export async function buildWorld({
   }
 
   for (const rid of roleIds) {
-    flushRoleBatch(rid, office, true, mode === 'fast');
+    flushRoleBatch(rid, office, true);
   }
 
+  // Offline backlog: one role is stopped for an eight-hour shift while a letter arrives every five minutes.
+  // One letter mentions it; the rest are posts of the same scope that its next round takes along.
+  let offline;
+  if (offlineBacklog > 0) {
+    const roleId = roleIds[roleIds.length - 1];
+    const conversationId = 'offline-0';
+    runCmd('conversation.open', world, { conversationId, members: [ownerAuthor, roleAuthor(roleId)] });
+    const messageIds = [];
+    for (let i = 0; i < offlineBacklog; i += 1) {
+      const messageId = `msg-offline-${i}`;
+      runCmd('conversation.send', world, {
+        kind: 'post',
+        conversationId,
+        messageId,
+        body: `Offline backlog #${i}`,
+        mentions: i === offlineBacklog - 1 ? [roleAddr(roleId)] : [],
+      }, ownerCaller);
+      messageIds.push(messageId);
+      sentCount += 1;
+    }
+    offline = { roleId, conversationId, messageIds, mentioned: messageIds[messageIds.length - 1] };
+  }
+
+  // The in-flight tail: group posts to the core members. The last one mentions the Leader, so a measurement copy can
+  // open the Leader's round and turn the tail received. In-flight letters register nothing until they are consumed.
+  const tailIds = [];
   for (let i = 0; i < unreadTargetPosts; i += 1) {
+    const messageId = `msg-unread-g0-${i}`;
     runCmd('conversation.send', world, {
       kind: 'post',
       conversationId: 'group-0',
-      messageId: `msg-unread-g0-${i}`,
+      messageId,
       body: `Unread group post #${i}`,
-      mentions: [],
+      mentions: i === unreadTargetPosts - 1 ? [roleAddr(leaderId)] : [],
     }, ownerCaller);
+    tailIds.push(messageId);
     sentCount += 1;
   }
+  const tail = { messageIds: tailIds, mentioned: tailIds[tailIds.length - 1], roleId: leaderId };
 
   if (basePort.flush) basePort.flush();
   if (mode === 'fast') db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').run();
@@ -828,6 +852,8 @@ export async function buildWorld({
     repo,
     roleIds,
     sentCount,
+    tail,
+    ...(offline && { offline }),
     finalWatermark: metricsBeforeClose.finalWatermark,
     counts: metricsBeforeClose.counts,
     byDomain: metricsBeforeClose.byDomain,

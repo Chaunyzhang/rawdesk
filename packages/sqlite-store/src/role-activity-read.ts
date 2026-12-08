@@ -282,16 +282,14 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
     const workers = new Map<string, Stored<Worker>>();
     const occupants = new Map<string, Occupant>();
     const dispatches = new Map<string, { paused: boolean }>();
-    const processedMap = new Map<string, number>();
     const attemptIds = new Set<string>();
     for (const item of db.prepare(`SELECT domain,id,version,value_json,commit_sequence FROM current_rows
-      WHERE domain IN ('organization.role','organization.worker','occupancy.current','occupancy.dispatch','conversations.consumePosition')
+      WHERE domain IN ('organization.role','organization.worker','occupancy.current','occupancy.dispatch')
         AND id IN (SELECT value FROM json_each(?))`).all(idsJson)) {
       const id = String(item.id);
       if (item.domain === 'organization.role') definitions.set(id, stored<RoleDefinition>(item)!);
       else if (item.domain === 'organization.worker') workers.set(id, stored<Worker>(item)!);
       else if (item.domain === 'occupancy.dispatch') dispatches.set(id, stored<{ paused: boolean }>(item)!.value);
-      else if (item.domain === 'conversations.consumePosition') processedMap.set(id, stored<{ throughSequence: number }>(item)!.value.throughSequence);
       else if (item.domain === 'occupancy.current') {
         const occ = stored<Occupant>(item)!.value;
         occupants.set(id, occ);
@@ -517,7 +515,7 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
         account: accRef ? accounts.get(accRef) || undefined : undefined,
         waits: waitsByRole.get(id) ?? [], occurrences: occsByRole.get(id) ?? [], resources: resourcesByRole.get(id) ?? [],
         children, originalRequests: attempt ? originalRequestsByAttempt.get(attempt.binding.round.attemptId) : undefined,
-        processed: processedMap.get(id), dispatch: dispatches.get(id),
+        dispatch: dispatches.get(id),
         exit: exitKeyByRole.has(id) ? exits.get(exitKeyByRole.get(id)!) || undefined : undefined,
         work: currentWork, deliveries: deliveries.sort(bySequence),
         interrupt: attempt && interruptRaw?.round.attemptId === attempt.binding.round.attemptId &&

@@ -217,6 +217,11 @@ CREATE TABLE memory_message_map (
   conversation_id TEXT NOT NULL,
   sender_json TEXT NOT NULL,
   recipients_json TEXT NOT NULL,
+  -- The letter's own mentions, group, relation and folder, so its chat entry stays the same after the envelope goes.
+  mentions_json TEXT,
+  group_id TEXT,
+  relation_id TEXT,
+  workspace_json TEXT,
   author_kind TEXT NOT NULL,
   author_subject_id TEXT NOT NULL,
   role_id TEXT,
@@ -1409,7 +1414,7 @@ END;
 CREATE TRIGGER activity_role_direct_insert AFTER INSERT ON current_rows
 WHEN NEW.domain IN (
   'organization.role', 'organization.worker', 'occupancy.current', 'occupancy.dispatch',
-  'conversations.consumePosition', 'occupancy.attempt', 'occupancy.accountBinding',
+  'occupancy.attempt', 'occupancy.accountBinding',
   'wakeups.wait', 'wakeups.occurrence', 'occupancy.liveResource', 'occupancy.subagent',
   'occupancy.interrupt', 'occupancy.interruptCommand', 'execution.mailIntent',
   'execution.vendorRound', 'execution.reconciliation', 'execution.peerGrantSelection',
@@ -1424,7 +1429,6 @@ BEGIN
       WHEN 'organization.worker' THEN NEW.id
       WHEN 'occupancy.current' THEN NEW.id
       WHEN 'occupancy.dispatch' THEN NEW.id
-      WHEN 'conversations.consumePosition' THEN NEW.id
       WHEN 'occupancy.attempt' THEN NEW.value_json ->> '$.binding.round.role.roleId'
       WHEN 'occupancy.accountBinding' THEN NEW.value_json ->> '$.role.roleId'
       WHEN 'wakeups.wait' THEN NEW.value_json ->> '$.role.roleId'
@@ -1452,7 +1456,7 @@ END;
 CREATE TRIGGER activity_role_direct_update AFTER UPDATE ON current_rows
 WHEN NEW.domain IN (
   'organization.role', 'organization.worker', 'occupancy.current', 'occupancy.dispatch',
-  'conversations.consumePosition', 'occupancy.attempt', 'occupancy.accountBinding',
+  'occupancy.attempt', 'occupancy.accountBinding',
   'wakeups.wait', 'wakeups.occurrence', 'occupancy.liveResource', 'occupancy.subagent',
   'occupancy.interrupt', 'occupancy.interruptCommand', 'execution.mailIntent',
   'execution.vendorRound', 'execution.reconciliation', 'execution.peerGrantSelection',
@@ -1467,7 +1471,6 @@ BEGIN
       WHEN 'organization.worker' THEN NEW.id
       WHEN 'occupancy.current' THEN NEW.id
       WHEN 'occupancy.dispatch' THEN NEW.id
-      WHEN 'conversations.consumePosition' THEN NEW.id
       WHEN 'occupancy.attempt' THEN NEW.value_json ->> '$.binding.round.role.roleId'
       WHEN 'occupancy.accountBinding' THEN NEW.value_json ->> '$.role.roleId'
       WHEN 'wakeups.wait' THEN NEW.value_json ->> '$.role.roleId'
@@ -2225,6 +2228,69 @@ BEGIN
     NEW.commit_sequence,
     COALESCE((SELECT MAX(ordinal) + 1 FROM memory_fact_ordinals WHERE commit_sequence = NEW.commit_sequence), 0)
   )
+  ON CONFLICT DO NOTHING;
+END;
+
+-- Letter completion reviews. A transaction that adds or releases a letter's dependency registers its message;
+-- a later world write transaction rechecks each registered letter and deletes the processed ones.
+CREATE TABLE mail_completion_reviews (
+  message_id TEXT NOT NULL PRIMARY KEY
+) STRICT;
+
+CREATE INDEX mail_peer_letter_message ON current_rows(value_json ->> '$.messageId')
+  WHERE domain = 'devices.peerLetter';
+CREATE INDEX mail_peer_sent_message ON current_rows(value_json ->> '$.messageId')
+  WHERE domain = 'devices.peerSentLetter';
+
+-- A letter enters review when it is sent only if no recipient in this world has to consume it: it has no local
+-- recipient (a letter to the owner, a notice, a letter only to other machines), or it is a dispatch origin whose
+-- offered worker is not a local recipient (an open offer files the dispatcher's own copy, which no round takes).
+-- Any other letter enters review when a recipient consumes it. A dispatch writes its assignment before the letter.
+CREATE TRIGGER mail_review_sent AFTER INSERT ON current_rows
+WHEN NEW.domain = 'conversations.message' AND NOT EXISTS (
+  SELECT 1 FROM json_each(NEW.value_json, '$.recipients') r JOIN world_state w
+    ON (r.value ->> '$.deviceId', r.value ->> '$.instanceId', r.value ->> '$.worldId') = (w.device_id, w.instance_id, w.world_id)
+  LEFT JOIN current_rows a ON a.domain = 'assignments.assignment' AND a.id = NEW.value_json ->> '$.causeId'
+    AND a.value_json ->> '$.origin.messageId' = NEW.id
+  WHERE a.id IS NULL OR ((r.value ->> '$.roleId') = (a.value_json ->> '$.offeredTo.roleId')
+    AND (a.value_json ->> '$.offeredTo.deviceId', a.value_json ->> '$.offeredTo.instanceId', a.value_json ->> '$.offeredTo.worldId')
+      = (w.device_id, w.instance_id, w.world_id)))
+BEGIN
+  INSERT INTO mail_completion_reviews(message_id) VALUES (NEW.id) ON CONFLICT DO NOTHING;
+END;
+
+CREATE TRIGGER mail_review_consumed_insert AFTER INSERT ON current_rows
+WHEN (NEW.domain = 'conversations.delivery' AND NEW.value_json ->> '$.status' = 'consumed')
+  OR (NEW.domain = 'conversations.roundDelivery' AND NEW.value_json ->> '$.state' = 'consumed')
+BEGIN
+  INSERT INTO mail_completion_reviews(message_id) VALUES (json_extract(NEW.id, '$[0]')) ON CONFLICT DO NOTHING;
+END;
+
+CREATE TRIGGER mail_review_consumed_update AFTER UPDATE ON current_rows
+WHEN (NEW.domain = 'conversations.delivery' AND NEW.value_json ->> '$.status' = 'consumed')
+  OR (NEW.domain = 'conversations.roundDelivery' AND NEW.value_json ->> '$.state' = 'consumed')
+BEGIN
+  INSERT INTO mail_completion_reviews(message_id) VALUES (json_extract(NEW.id, '$[0]')) ON CONFLICT DO NOTHING;
+END;
+
+CREATE TRIGGER mail_review_published AFTER DELETE ON memory_pending_sources
+WHEN OLD.message_id IS NOT NULL
+BEGIN
+  INSERT INTO mail_completion_reviews(message_id) VALUES (OLD.message_id) ON CONFLICT DO NOTHING;
+END;
+
+CREATE TRIGGER mail_review_peer_letter AFTER UPDATE ON current_rows
+WHEN NEW.domain = 'devices.peerLetter' AND NEW.value_json ->> '$.completedPosition' IS NULL
+BEGIN
+  INSERT INTO mail_completion_reviews(message_id) VALUES (NEW.value_json ->> '$.messageId') ON CONFLICT DO NOTHING;
+END;
+
+CREATE TRIGGER mail_review_peer_send AFTER UPDATE ON current_rows
+WHEN NEW.domain = 'devices.peerSendState'
+  AND (NEW.value_json ->> '$.status' = 'cancelled' OR NEW.value_json ->> '$.completedPosition' IS NOT NULL)
+BEGIN
+  INSERT INTO mail_completion_reviews(message_id)
+  SELECT value_json ->> '$.messageId' FROM current_rows WHERE domain = 'devices.peerSentLetter' AND id = NEW.id
   ON CONFLICT DO NOTHING;
 END;
 

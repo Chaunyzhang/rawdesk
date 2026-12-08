@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { Approval, ApprovalDecision, ManagedAction } from '@rawdesk/contracts/approval';
 import type {
-  ActivityEvent, BlindReplyView, ExecutionScope, InstanceAddress, MessageAuthor, RoleAddress,
+  ActivityEvent, BlindReplyView, ExecutionScope, InstanceAddress, Message, MessageAuthor, RoleAddress,
   WireCommandEnvelope, WorldAddress,
 } from '@rawdesk/contracts/base';
 import type { Correction } from '@rawdesk/contracts/intervention';
@@ -13,7 +13,7 @@ import type {
 } from '@rawdesk/command-runtime/ports';
 import { appendOriginal, originalId } from '@rawdesk/command-runtime/work-ports';
 import {
-  collectBlindRoleIds, collectMessageRoleIds, compareByteOrder, holderOf, insertPendingSourceRow,
+  collectBlindRoleIds, collectMessageRoleIds, compareByteOrder, holderOf, insertPendingSourceRow, letterFields,
   memoryStatements, writeEntryWithRoles, writeMessageMapRow, type EffectiveReader, type MemoryStatements,
   type MemoryStageEvent, type PendingCategory, type ReconcileMemoryEntry,
 } from './memory-publication-statements.js';
@@ -32,6 +32,8 @@ export interface PublishMemoryContext {
   sourceHints: ReadonlyMap<string, MemorySourceContext>;
   readEffective: EffectiveReader;
   onMemoryStage?: ((event: MemoryStageEvent) => void) | undefined;
+  // Ordinals the writer already gave this commit's letter completions.
+  firstOrdinal?: number;
 }
 
 /** Looks up a row first in staged transaction writes, then in the backing SQLite fallback query. */
@@ -177,6 +179,8 @@ export function recordPendingFromStaged(
       ...(hint?.replyTo && { replyTo: hint.replyTo }),
       ...(hint?.round && { round: hint.round }),
       ...(hint?.settingsVersion !== undefined && { settingsVersion: hint.settingsVersion }),
+      // The letter's mentions, group, relation and folder, for its memory mapping once the source is published.
+      ...letterFields(rawMail as Message),
     };
 
     if (correction?.message?.messageId) {
@@ -495,6 +499,9 @@ export function applyPendingMemoryReconciliation(
             item.roleId ? { ...world, roleId: item.roleId } : undefined,
           ]));
           for (const rId of m.roleIds ?? []) roleIds.add(rId);
+          // The pending source kept the letter's own fields from its send. A replay of an already published letter finds
+          // no source; its mapping row stays as first written.
+          const pending = stmts.pendingPayload().get(item.pendingId) as { payload_json: string } | undefined;
           writeMessageMapRow(stmts, {
             messageId: m.messageId,
             recordId: item.record.recordId,
@@ -503,6 +510,7 @@ export function applyPendingMemoryReconciliation(
             conversationId: item.conversationId ?? '',
             sender,
             recipients,
+            ...(pending && letterFields(JSON.parse(pending.payload_json) as Message)),
             authorKind: m.authorKind,
             authorSubjectId: m.authorSubjectId,
             roleId: item.roleId,

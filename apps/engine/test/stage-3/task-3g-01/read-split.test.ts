@@ -218,15 +218,6 @@ describe('Task-G01 read/write separation unit proofs', () => {
     const incEmpty = snap({ mailbox: { roleId: role('pm').roleId, conversationId: 'jury', after: { commitSequence: wholeMailbox.watermark, atCommitEnd: true } } });
     expect(incEmpty.conversationUpdate?.entries).toEqual([]);
 
-    const delivConv = snap({ deliveryStatus: { role: role('pm'), lookup: { conversationId: 'jury' } } });
-    const delivCmd = snap({ deliveryStatus: { role: role('pm'), lookup: { commandId: 'send-group' } } });
-    expect(delivConv.rows.map(r => r.ref)).toEqual([
-      { domain: 'conversations.roundDelivery', id: JSON.stringify(['m-group', role('pm').roleId]) },
-      { domain: 'conversations.correction', id: 'm-group' },
-    ]);
-    expect(delivCmd.rows).toEqual(delivConv.rows);
-    expect(snap({ deliveryStatus: { role: role('raw'), lookup: { conversationId: 'jury' } } }).rows).toEqual([]);
-
     const artPm = snap({ artifact: { world, ref: artRef, viewer: pmViewer, tokenDigest: sessionDigest(secrets.pm!) } });
     const artLeader = snap({ artifact: { world, ref: artRef, viewer: leaderViewer, tokenDigest: sessionDigest(secrets.leader!) } });
     const artNoToken = snap({ artifact: { world, ref: artRef, viewer: pmViewer, tokenDigest: undefined } });

@@ -15,7 +15,7 @@ import type { SourceKey } from '@rawdesk/memory/originals';
 import { messageSource } from './message-source.js';
 import { record } from '@rawdesk/owner-inbox/item';
 import { observeProviderRequest, observeProviderSession, publicForm, closeProviderRequests } from './provider-requests.js';
-import { advanceMailPosition, attemptRef, batchRef, deliveryRef, inputRef, intentRef, openInputRef, put, refreshWake, requeueUnsentMail,
+import { attemptRef, batchRef, deliveryRef, inputRef, intentRef, openInputRef, put, refreshWake, requeueUnsentMail,
   type FrozenLetterState, type MailIntent, type RoundBatch } from './wake.js';
 
 type Report = Exclude<DriverReport, D.DriverCheckpoint> | D.RoundOpenedV2 | D.FormPending | D.SubagentReport | D.UsageReport;
@@ -90,7 +90,7 @@ function readBatchLetterState(tx: TransactionReader, role: RoleAddress, attemptI
   if (receipt?.status === 'received') return { state: 'vendorAccepted' };
 }
 
-function recordInput(db: DatabaseSync, tx: WriteTransaction, intent: MailIntent, attempt: RoundAttempt,
+function recordInput(tx: WriteTransaction, intent: MailIntent, attempt: RoundAttempt,
   report: D.VendorAccepted | D.InputConsumed,
   ended = Boolean(attempt.terminalSourceId) || attempt.state === 'terminated' || attempt.state === 'needsReconciliation') {
   const consumed = report.kind === 'driver.consumed';
@@ -113,8 +113,6 @@ function recordInput(db: DatabaseSync, tx: WriteTransaction, intent: MailIntent,
       if (state) letters[id] = state;
     }
   }
-  let newlyConsumed = false;
-
   for (const id of new Set(report.messageIds)) {
     const ref = deliveryRef(id, role.roleId);
     const binding = tx.readRow(inputRef(ref))?.value;
@@ -127,7 +125,6 @@ function recordInput(db: DatabaseSync, tx: WriteTransaction, intent: MailIntent,
       if (!delivery) {
         if (frozenState !== 'consumed') throw new InvalidDriverReport('Missing delivery receipt for input confirmation');
       } else if (delivery.status !== 'consumed' && (consumed || delivery.status === 'pending')) {
-        if (consumed) newlyConsumed = true;
         put(tx, ref, { ...delivery, status: consumed ? 'consumed' : 'received', commitSequence: tx.commitSequence });
       }
     }
@@ -156,7 +153,6 @@ function recordInput(db: DatabaseSync, tx: WriteTransaction, intent: MailIntent,
     };
     if (!isDeepStrictEqual(open, nextOpen)) put(tx, openRef, nextOpen);
   }
-  if (newlyConsumed) advanceMailPosition(db, tx, role);
   if (batch) return attempt.inputState;
   const states = intent.messageIds.map(id => {
     if (letters[id]) return letters[id].state;
@@ -264,7 +260,7 @@ export function ingestReport(db: DatabaseSync, tx: WriteTransaction, budget: Bud
       break;
     case 'driver.accepted':
     case 'driver.consumed':
-      inputState = recordInput(db, tx, intent, attempt, report, inputEnded);
+      inputState = recordInput(tx, intent, attempt, report, inputEnded);
       break;
     case 'driver.cancelReady':
       break;
