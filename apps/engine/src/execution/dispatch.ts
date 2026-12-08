@@ -87,7 +87,6 @@ export function takeOpen(tx: WriteTransaction, attemptId: string, link: Authenti
   let roundInputs: HarnessOpen['inputs'];
   if (intent.summary) {
     // The writing request reuses the occurrence input, identified by the handoff ID. The round takes no mail.
-    if (inputs.length) throw new Error('Summary round with mail input');
     roundInputs = [{ kind: 'occurrence', occurrenceId: intent.summary.handoffId,
       scope: readExecutionScope(intent.round.role.worldId, intent.scope!), prompt: intent.summary.prompt }];
   } else if (intent.occurrence) {

@@ -68,8 +68,9 @@ export type PeerOpenContext = { account: RegisteredAccount; systemPrompt: string
   challenge: TreeChallenge; credentialNames: Record<string, string>;
   resume?: { vendorSessionId: string; generation: number; sourceTree: TreeRef } };
 export type Launch = RemoteOpenRound['launch'];
+// sourceRetired: a launch refused for missing source-tree evidence was looked up again, and that tree is now retired.
 type Outcome = { launch: Launch; state: 'accepted' | 'unknown' } |
-  { launch: Launch; state: 'rejected'; rejection: OpenRoundRejected };
+  { launch: Launch; state: 'rejected'; rejection: OpenRoundRejected; sourceRetired?: true };
 export type ReleaseSeat = { role: RoleAddress; execution: InstanceAddress; occupancyGeneration: number; trees: TreeRef[] };
 export interface PeerExecutionPort {
   connect(world: WorldAddress, execution: InstanceAddress, accountRef: string, model?: string, account?: RegisteredAccount): Promise<PeerLink | undefined>;

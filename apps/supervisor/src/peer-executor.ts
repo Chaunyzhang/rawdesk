@@ -32,7 +32,10 @@ export type PeerRun = (frame: RemoteOpenRound, context: PeerOpenContext, signal:
 // A retired tree handed its vendor session to a later round. It keeps its record as evidence only.
 type Phase = 'queued' | 'spending' | 'opened' | 'rejected' | 'retired';
 type Refusal = Pick<OpenRoundRejected['error'], 'code' | 'location'>;
-type Registration = { launch: PeerLaunch; account: RegisteredAccount; contextDigest: string; phase: Phase; refusal?: Refusal };
+// A launch refused because its source tree was not yet shown to have exited keeps that resume,
+// so a later lookup by this launch can check the source tree again.
+type Registration = { launch: PeerLaunch; account: RegisteredAccount; contextDigest: string; phase: Phase; refusal?: Refusal;
+  resume?: NonNullable<PeerOpenContext['resume']> };
 type Active = { record: Registration; stop: AbortController; done: Promise<void> };
 
 function launchFile(root: string, id: string) {
@@ -73,7 +76,7 @@ export function peerExecutor(root: string, local: InstanceAddress, run: PeerRun,
   function matches(launch: PeerLaunch, world: WorldAddress) {
     return sameWorld(launch.permit.binding.round.role, world) && equal(launch.permit.binding.execution, local);
   }
-  async function outcome(link: AuthenticatedExecutionLink, original: PeerLaunch, inspect = true) {
+  async function outcome(link: AuthenticatedExecutionLink, original: PeerLaunch, inspect = true, retire?: RetireSource) {
     if (!matches(original, link.world)) throw localFailure('PEER_IDENTITY_MISMATCH');
     const id = original.tree.launchId;
     const record = await readRecord<Registration>(launchFile(root, id));
@@ -86,7 +89,12 @@ export function peerExecutor(root: string, local: InstanceAddress, run: PeerRun,
       await publishRecord(launchFile(root, id), { ...record, phase: 'rejected' });
       return { launch: original, state: 'rejected', rejection: rejection(original, link) };
     }
-    if (record.phase === 'rejected') return { launch: original, state: 'rejected', rejection: rejection(original, link, record.refusal) };
+    if (record.phase === 'rejected') {
+      const refused = { launch: original, state: 'rejected', rejection: rejection(original, link, record.refusal) } as const;
+      // The source tree's exit evidence was missing at open. Look again: once it is retired, a new attempt may resume the session.
+      if (!record.resume || !retire) return refused;
+      return await retireSource(record.launch, record.resume, retire).then(() => ({ ...refused, sourceRetired: true as const }), () => refused);
+    }
     if (record.phase === 'retired') return { launch: original, state: 'accepted' };
     if (inspect && process && (record.phase === 'opened' || record.phase === 'spending')) {
       const found = await process.inspect(original, link).catch(() => undefined);
@@ -170,7 +178,10 @@ export function peerExecutor(root: string, local: InstanceAddress, run: PeerRun,
           // This covers failures during allocation as well as cancellation after spawn.
           // If retirement itself is interrupted, the next lookup retries it from the original record.
           try { await process?.retire(launch); } catch { return; }
-          if (error instanceof OpenRefused && context.resume) record.refusal = { code: error.code, location: error.location };
+          if (error instanceof OpenRefused && context.resume) {
+            record.refusal = { code: error.code, location: error.location };
+            if (error.location === 'execution.resume.sourceTree') record.resume = context.resume;
+          }
           await step('rejected');
         }
         // A resume refusal carries the same structured receipt a later lookup returns.

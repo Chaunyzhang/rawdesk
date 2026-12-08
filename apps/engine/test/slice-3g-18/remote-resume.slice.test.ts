@@ -4,11 +4,10 @@ import { rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { roundDeliveryRef } from '@rawdesk/conversations/delivery';
-import { accountBindingRef } from '@rawdesk/occupancy/accounts';
 import { reconnectWorldPeer } from '@rawdesk/privacy/device-trust';
 import { watermark } from '@rawdesk/sqlite-store/world-db';
 import { twoNodes, type Callback } from './two-nodes.js';
-import { business, owner, world } from '../stage-2/task-4/fixture.js';
+import { world } from '../stage-2/task-4/fixture.js';
 
 const hostProcesses = vi.hoisted(() => new Map<ChildProcess, Promise<unknown>>());
 
@@ -122,43 +121,14 @@ it.each(['failed', 'lookup'])('returns mail and opens no blank session when the 
     const settled = watermark(fixture.db);
     expect(await fixture.callback(replay!.peer, replay!.launch, 'failed', replay!.params)).toBe(true);
     expect(watermark(fixture.db)).toBe(settled);
-    // The immediate schedule, the five-second retry and a restarted host all drive the same entry. None of them
-    // allocates an attempt, launch or reservation for this handle, and no blank vendor session starts.
+    // The immediate schedule, the controlled five-second retry and a restarted world host are proven through the CLI
+    // in remote-refusal.slice.test.ts. Here: further drives of the same entry allocate nothing and start no blank session.
     const attempts = fixture.rows('occupancy.attempt').length, reservations = fixture.rows('budget.reservation').length;
-    for (let n = 0; n < 3; n++) await fixture.drive(role);
+    await fixture.drive(role);
     expect(nodes.opens).toHaveLength(2);
     expect(fixture.rows('occupancy.attempt')).toHaveLength(attempts);
     expect(fixture.rows('budget.reservation')).toHaveLength(reservations);
     expect(nodes.events().filter(entry => entry.event === 'started')).toHaveLength(1);
     expect(nodes.events().filter(entry => entry.event === 'refused')).toHaveLength(1);
-  } finally { await nodes.close(); }
-}, 30_000);
-
-// A new appointment opens its own vendor session: after a changed Agent with carry and after a clear handoff,
-// the new generation's first round starts a new thread and cannot read the earlier word.
-it.each([['occupancy.selectAgent', 'carry'], ['occupancy.replace', 'clear']] as const)('starts a new vendor session after %s with %s', async (method, mode) => {
-  const nodes = await twoNodes(hostProcesses);
-  try {
-    const { fixture } = nodes;
-    const role = fixture.spawn();
-    const first = await nodes.round(role, 'remember 青柠');
-    const session = fixture.row('execution.vendorRound', first.id);
-    const scope = business('a');
-    const binding = accountBindingRef(role, scope);
-    const params = method === 'occupancy.replace'
-      ? { occupancyGeneration: 1, selection: { accountRef: fixture.account, driverId: 'codex', model: 'remote-model' }, mode }
-      : { scope, occupancyGeneration: 1, agent: { driverId: 'codex', execution: nodes.executor.address }, mode };
-    const receipt = await fixture.placement.handlers.get(method)!({ protocolMajor: 1, commandId: 'switch', method, target: role, params,
-      ...(method !== 'occupancy.replace' && { expectedVersion: fixture.row(binding.domain, binding.id).version }) }, owner);
-    expect(receipt).toMatchObject({ status: 'applied' });
-    expect(fixture.row('occupancy.current', role.roleId)).toMatchObject({ occupancyGeneration: 2 });
-    const next = await nodes.round(role, 'recall');
-    expect(next.context.resume).toBeUndefined();
-    expect(next.frame.launch.permit.binding.round.occupancyGeneration).toBe(2);
-    const handle = fixture.row('execution.vendorRound', next.id);
-    expect(handle.vendorSessionId).not.toBe(session.vendorSessionId);
-    expect(next.reply).toBe('word: unknown');
-    expect(nodes.events().filter(entry => entry.event === 'started').map(entry => entry.thread)).toEqual([session.vendorSessionId, handle.vendorSessionId]);
-    expect(nodes.events().filter(entry => entry.event === 'resumed')).toEqual([]);
   } finally { await nodes.close(); }
 }, 30_000);

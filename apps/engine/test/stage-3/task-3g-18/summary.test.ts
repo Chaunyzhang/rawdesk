@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
@@ -13,8 +13,9 @@ import { roundDeliveryRef } from '@rawdesk/conversations/delivery';
 import { accountBindingChange, readRegisteredAccount, registerAccount } from '@rawdesk/occupancy/accounts';
 import { assignOccupant, type Occupant } from '@rawdesk/occupancy/attempt';
 import type { FirstInput, SummaryHandoff } from '@rawdesk/occupancy/handoff';
-import { summaryHandoffInput, summaryRoom, summaryTitle, type CarryTarget, type HandoffEncoder } from '@rawdesk/occupancy/handoff-input';
+import { summaryHandoffInput, summaryRoom, type CarryTarget, type HandoffEncoder } from '@rawdesk/occupancy/handoff-input';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
+import { refreshExecutionConfig } from '../../../src/execution/account-config.js';
 import { confirmTree, consumeOpenPermit, takeOpen } from '../../../src/execution/dispatch.js';
 import { handoffPrompt } from '../../../src/execution/handoff-material.js';
 import { placementExecution } from '../../../src/execution/handoff-worker.js';
@@ -196,18 +197,18 @@ it('requires an explicit mode on an occupied seat and allows omitting it for a f
   expect(selected).not.toHaveProperty('actionId');
 });
 
-it.each([['encoder', { version: 'enc-v1', count: (text: string) => [...text].length }], ['bytes', undefined]] as const)(
-  'fits a summary that exactly fills the room and rejects one unit more (%s)', (_name, encoder) => {
+// Fixed input: 6000 context units, 100 output reserve, 50 estimate margin, tools 'memory.graph' (12 characters and bytes),
+// settings '岗位设置' (4 characters, 12 bytes) and the heading below (29 characters, 71 bytes).
+// By the encoder: 6000 - 4 - 12 - 100 - 29 = 5855. By bytes: 6000 - 12 - 12 - 100 - 50 - 71 = 5755.
+const heading = '交接摘要（上一任 Agent 在原会话写的进度和下一步）\n';
+it.each([['encoder', { version: 'enc-v1', count: (text: string) => [...text].length }, 5855], ['bytes', undefined, 5755]] as const)(
+  'fits a summary that exactly fills the room and rejects one unit more (%s)', (_name, encoder, room) => {
     const input = { settings: '岗位设置', settingsVersion: 'v1', mailbox: editor, memoryTools: ['memory.graph'] };
-    const room = summaryRoom(capacity, input, encoder);
-    const count = (text: string) => encoder ? encoder.count(text) : Buffer.byteLength(text);
-    // Room excludes settings, tools, output reserve, the margin when estimating, and the heading.
-    expect(room).toBe(capacity.contextTokens - count(input.settings) - count(capacity.toolDescriptions) - capacity.outputReserveTokens -
-      (encoder ? 0 : capacity.estimateMarginTokens) - count(summaryTitle));
+    expect(summaryRoom(capacity, input, encoder)).toBe(room);
     const fits = 'a'.repeat(room);
     const ok = summaryHandoffInput({ handoffId: 'h', target: capacity, input, reply: fits }, encoder);
     expect(ok).toMatchObject({ ok: true, mode: 'summary', measurement: encoder ? { kind: 'encoder', version: 'enc-v1' } :
-      { kind: 'estimate', version: 'utf8-bytes-v1' }, input: { mode: 'summary', body: summaryTitle + fits } });
+      { kind: 'estimate', version: 'utf8-bytes-v1' }, input: { mode: 'summary', body: heading + fits } });
     expect(summaryHandoffInput({ handoffId: 'h', target: capacity, input, reply: fits + 'a' }, encoder)).toMatchObject({ ok: false, reason: 'inputTooLarge' });
     expect(summaryHandoffInput({ handoffId: 'h', target: capacity, input, reply: ' \n ' }, encoder)).toEqual({ ok: false, reason: 'emptyReply' });
   });
@@ -245,8 +246,8 @@ it('writes the summary in the original session, keeps mail queued and hands the 
   expect(terminalReceipt).toMatchObject({ status: 'applied', actionId: id, result: { state: 'active', occupancyGeneration: 2 } });
   expect(await p.entries.replace('summary', 'switch')).toEqual(terminalReceipt);
   const first = p.row('occupancy.handoffInput', id)!.input as FirstInput;
-  expect(first).toMatchObject({ mode: 'summary', handoffId: id, input: { body: summaryTitle + reply } });
-  expect(handoffPrompt(first)).toContain(summaryTitle + reply);
+  expect(first).toMatchObject({ mode: 'summary', handoffId: id, input: { body: heading + reply } });
+  expect(handoffPrompt(first)).toContain(heading + reply);
   // The reply stays as the original of the outgoing round; the letter is still waiting for the successor.
   expect(p.f.db.prepare("SELECT value_json->>'$.body' AS body FROM current_rows WHERE domain='execution.finalEvidence' AND value_json->>'$.kind'='reply' AND value_json->>'$.round.attemptId'=?")
     .get(writing.round.attemptId)?.body).toBe(reply);
@@ -395,7 +396,23 @@ it('prepares the local summary round in the original session: the live idle tree
   expect(reused.request.tree).toEqual(tree);
   expect(reused.request).not.toHaveProperty('resume');
   expect(reused.finished).toMatchObject({ reuse: live, systemPrompt: 'kept' });
-  // A logged-out account fails the handoff as offline before any round.
+  // A local profile that no longer matches the seat cannot continue the session. Logging in again would not help.
+  const file = join(root, 'execution.json'), saved = readFileSync(file, 'utf8');
+  const profile = JSON.parse(saved);
+  for (const [name, changed] of [['driver', { ...profile, accounts: { local: { ...profile.accounts.local, driverVersion: 'newer' } } }],
+    ['missing', { accounts: {} }]] as const) {
+    const handoff = name === 'driver' ? 'cold' : name;
+    if (name !== 'driver') await id(name);
+    writeFileSync(file, JSON.stringify(changed));
+    refreshExecutionConfig(root);
+    expect(prepare()).toBeUndefined();
+    p.advance();
+    expect(p.stored(handoff)).toMatchObject(failedAt('sessionUnavailable'));
+  }
+  writeFileSync(file, saved);
+  refreshExecutionConfig(root);
+  // Only a logged-out account fails the handoff as offline before any round.
+  await id('offline');
   const status = { domain: 'occupancy.accountStatus', id: String((p.seat as { accountRef: string }).accountRef) };
   p.f.write(tx => {
     const version = tx.readRow(status)?.version ?? 0;
@@ -403,7 +420,7 @@ it('prepares the local summary round in the original session: the live idle tree
   });
   expect(prepare()).toBeUndefined();
   p.advance();
-  expect(p.stored('cold')).toMatchObject(failedAt('accountOffline'));
+  expect(p.stored('offline')).toMatchObject(failedAt('accountOffline'));
   expect(p.row('occupancy.current', editor.roleId)).toMatchObject({ occupancyGeneration: 1, sessionId: 'old' });
 });
 

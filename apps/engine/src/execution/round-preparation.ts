@@ -28,7 +28,7 @@ export interface IdleRound {
 
 // The summary round continues the original session: on its live idle tree when that tree still matches,
 // otherwise on a new tree that resumes the last verified vendor session. It never starts a blank session.
-function prepareSummaryInput({ options, db, idle }: Pick<LocalRoundDeps, 'options' | 'db' | 'idle'>,
+function prepareSummaryInput({ options, db, idle, now = Date.now }: Pick<LocalRoundDeps, 'options' | 'db' | 'idle' | 'now'>,
   tx: WriteTransaction, role: RoleAddress, { selected, summary }: LocalMail & { summary: SummaryHandoff }) {
   const { scope, workspace } = selected;
   const seat = tx.readRow(currentRef(role))?.value as Occupant | undefined;
@@ -36,10 +36,13 @@ function prepareSummaryInput({ options, db, idle }: Pick<LocalRoundDeps, 'option
   const account = roleAgent(tx, role, scope, true);
   const config = account.source === 'explicit' && isDeepStrictEqual(account.execution, options.instance)
     ? explicitProfile(options.endpoint.instanceRoot, account.account, account.binding.selection) : undefined;
-  if (!config || config.accountRef !== seat.accountRef || config.accountConfigVersion !== seat.accountConfigVersion ||
-      config.driverVersion !== seat.driverVersion ||
-      tx.readRow({ domain: 'occupancy.accountStatus', id: seat.accountRef })?.value.state === 'loginRequired') {
+  if (tx.readRow({ domain: 'occupancy.accountStatus', id: seat.accountRef })?.value.state === 'loginRequired') {
     settleSummary(tx, summary, { reason: 'accountOffline' });
+    return;
+  }
+  if (!config || config.accountRef !== seat.accountRef || config.accountConfigVersion !== seat.accountConfigVersion ||
+      config.driverVersion !== seat.driverVersion) {
+    settleSummary(tx, summary, { reason: 'sessionUnavailable' });
     return;
   }
   const round = { role, attemptId: randomUUID(), roundId: randomUUID(), sessionId: seat.sessionId, occupancyGeneration: seat.occupancyGeneration };
@@ -63,7 +66,7 @@ function prepareSummaryInput({ options, db, idle }: Pick<LocalRoundDeps, 'option
   const resume = last && { vendorSessionId: last.vendorSessionId, generation: last.vendorConnectionGeneration + 1 };
   const input = appointedInput(settingsFor(tx, role, selected), account);
   const request: WakeRequest = {
-    round, ...(resume && { resume }), summary: { handoffId: summary.handoffId, nowMs: Date.now() },
+    round, ...(resume && { resume }), summary: { handoffId: summary.handoffId, nowMs: now() },
     tree: reuse?.tree ?? { treeId: randomUUID(), launchId: randomUUID(), treeGeneration: 1 },
     workspace, ...(config.account && { launchProfile: config }), credentialRefs: Object.keys(credentials), estimate: {
       intentId: randomUUID(), currency: config.currency,
@@ -86,9 +89,9 @@ function prepareSummaryInput({ options, db, idle }: Pick<LocalRoundDeps, 'option
 }
 
 // Both phases run in the caller's writer transaction. Only an admitted intent freezes the profile and claims a handoff input.
-export function prepareLocalInput({ options, db, idle }: Pick<LocalRoundDeps, 'options' | 'db' | 'idle'>,
+export function prepareLocalInput({ options, db, idle, now }: Pick<LocalRoundDeps, 'options' | 'db' | 'idle' | 'now'>,
   tx: WriteTransaction, role: RoleAddress, source: LocalMail, unsent?: MailIntent) {
-  if (source.summary) return prepareSummaryInput({ options, db, idle }, tx, role, { ...source, summary: source.summary });
+  if (source.summary) return prepareSummaryInput({ options, db, idle, ...(now && { now }) }, tx, role, { ...source, summary: source.summary });
   const { selected, mailWake, prior, currentId, wait, trigger } = source;
   const { scope, workspace } = selected;
   const original = unsent && readOriginalAccountSnapshot(tx, unsent.round);

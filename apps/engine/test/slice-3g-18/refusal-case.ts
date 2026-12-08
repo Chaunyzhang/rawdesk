@@ -1,0 +1,93 @@
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { expect } from 'vitest';
+import { roundDeliveryRef } from '@rawdesk/conversations/delivery';
+import type { Live } from './live.js';
+
+// The vendor lost the first thread of seat R. Every later schedule of R must reuse the refusal: the immediate one,
+// the five-second retry, the reconnect and a restarted world host. A second seat M on the same executor gives each
+// of those schedules a visible round, so the test waits for M's reply instead of a clock. After the owner restores
+// the thread and resumes dispatch, one round checks the original handle and the refusal is lifted.
+// Claude's refusal is blocked by the tree proxy on macOS (see the reply); the cases run Codex and agy, one file each.
+export async function refusalCase(nodes: Live, driver: 'codex' | 'agy') {
+  const account = await nodes.registerAccount(driver);
+  const R = await nodes.spawn(account, driver), M = await nodes.spawn(account, driver, undefined, 'Marker');
+  const first = await nodes.round(R, 'remember 青柠');
+  await nodes.round(M, 'remember 柚子');
+  const thread = join(nodes.vendorDir(nodes.x, driver), 'threads', first.handle.vendorSessionId + '.json');
+  const saved = readFileSync(thread);
+  rmSync(thread);
+  const recall = await nodes.send(R, 'recall');
+  const refusedRef = JSON.stringify([R.roleId, first.handle.round.sessionId, 1, first.handle.vendorSessionId]);
+  const record = await nodes.until(() => nodes.row('execution.resumeRefused', refusedRef) ?? expect.fail('no refusal yet'));
+  const id = record.attemptId as string, refused = nodes.row('occupancy.attempt', id);
+  expect(record).toMatchObject({ generation: 2, error: { code: 'NOT_FOUND', location: 'execution.resume.sessionMissing' } });
+  // Authenticated notSent with an unconsumed permit: attempt and reservation released, the letter back in the queue.
+  await nodes.until(() => expect(nodes.row('occupancy.attempt', id)).toMatchObject({ state: 'released' }));
+  const launch = nodes.launchRecord(refused.tree.launchId);
+  expect(launch).toMatchObject({ phase: 'rejected', refusal: { code: 'NOT_FOUND', location: 'execution.resume.sessionMissing' } });
+  expect(nodes.row('budget.permitUse', launch.launch.permit.permitId)).toBeUndefined();
+  expect(nodes.row('budget.reservation', launch.launch.permit.intentId)).toMatchObject({ state: 'released' });
+  const delivery = roundDeliveryRef(recall, R);
+  expect(nodes.row(delivery.domain, delivery.id)).toMatchObject({ state: 'queued' });
+  const items = () => nodes.rows('owner-inbox.item').filter(row => row.value.sourceId === id);
+  expect(items()).toHaveLength(1);
+  expect(items()[0]!.value).toMatchObject({ kind: 'execution.invalidReport', status: 'open' });
+  for (const part of [id, '执行机上的厂商找不到原会话', '来信已放回队列']) expect(items()[0]!.value.body).toContain(part);
+
+  const attemptsOf = (role: typeof R) => nodes.rows('occupancy.attempt').filter(row => row.value.binding.round.role.roleId === role.roleId);
+  const reservationsOf = (role: typeof R) => nodes.rows('budget.reservation').filter(row => row.value.permit.binding.round.role.roleId === role.roleId);
+  const counts = () => [attemptsOf(R).length, reservationsOf(R).length, nodes.events(driver).filter(entry => entry.event === 'refused').length];
+  expect(counts()).toEqual([2, 2, 1]);
+  // 1. The immediate schedule of another letter to R.
+  const later = await nodes.send(R, 'later');
+  await nodes.round(M, 'recall');
+  // 2. The five-second retry: with the executor down, M's schedule arms it. The reconnect drives R, then the
+  // retry fires on the controlled clock and drives both seats.
+  await nodes.stop(nodes.x);
+  await nodes.send(M, 'recall');
+  await nodes.start(nodes.x);
+  await nodes.until(() => nodes.connectPeer(), 8000);
+  const marker = nodes.replies(M).length;
+  expect(await nodes.advance(5000)).toContain(5000);
+  // M's own round may wait for the restarted executor to show M's old tree; each further retry is one more step of the clock.
+  await nodes.until(async () => {
+    if (nodes.replies(M).length === marker) await nodes.advance(5000);
+    expect(nodes.replies(M)).toHaveLength(marker + 1);
+  }, 15_000, 250);
+  // Right after the restart M's old tree is resident with no archive stream yet. That missing evidence costs at most
+  // the one attempt that found it: every further retry asks the executor by that launch and allocates nothing.
+  const released = attemptsOf(M).filter(row => row.value.state === 'released');
+  expect(released.length).toBeLessThanOrEqual(1);
+  expect(reservationsOf(M)).toHaveLength(attemptsOf(M).length);
+  expect(released.map(row => nodes.launchRecord(row.value.tree.launchId)?.refusal)).toEqual(released.map(() => ({ code: 'WRITE_CONFLICT', location: 'execution.resume.sourceTree' })));
+  expect(nodes.rows('owner-inbox.item').filter(row => released.some(entry => entry.id === row.value.sourceId))).toEqual([]);
+  // 3. A restarted world host schedules R from its own startup.
+  await nodes.restart(nodes.w);
+  await nodes.round(M, 'recall');
+  expect(counts()).toEqual([2, 2, 1]);
+  expect(items()).toHaveLength(1);
+  expect(nodes.events(driver).filter(entry => entry.event === 'started').map(entry => entry.thread).sort())
+    .toEqual([first.handle.vendorSessionId, nodes.rows('execution.vendorRound').find(row => row.value.round.role.roleId === M.roleId)!.value.vendorSessionId].sort());
+
+  // Repair: the thread is back and the owner resumes dispatch. One round checks the original handle and answers both letters.
+  writeFileSync(thread, saved);
+  const dispatch = nodes.row('occupancy.dispatch', R.roleId);
+  expect(await nodes.cli(['occupancy', 'resume'], R, {}, { expectedVersion: dispatch?.version ?? 0 })).toMatchObject({ status: 'applied' });
+  const checked = await nodes.until(() => {
+    const reply = nodes.replies(R).at(-1)!;
+    expect(reply.round.attemptId).not.toBe(first.id);
+    return reply;
+  }, 15_000);
+  expect(checked.body).toBe('word: 青柠');
+  expect(attemptsOf(R)).toHaveLength(3);
+  const verified = nodes.row('execution.vendorRound', checked.round.attemptId);
+  expect(verified).toMatchObject({ vendorSessionId: first.handle.vendorSessionId, vendorConnectionGeneration: 2 });
+  expect(nodes.events(driver).filter(entry => entry.event === 'turn').at(-1)).toMatchObject({ thread: first.handle.vendorSessionId,
+    inputs: [expect.objectContaining({ messageId: recall }), expect.objectContaining({ messageId: later })] });
+  // The next round finds the handle proven and lifts the refusal; it resumes the same session again.
+  const next = await nodes.round(R, 'recall');
+  expect(nodes.row('execution.resumeRefused', refusedRef)).toBeUndefined();
+  expect(next).toMatchObject({ reply: 'word: 青柠', handle: { vendorSessionId: first.handle.vendorSessionId, vendorConnectionGeneration: 3 } });
+  expect(attemptsOf(R)).toHaveLength(4);
+}

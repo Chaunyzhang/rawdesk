@@ -1,83 +1,210 @@
-// A fake Codex app-server. Each vendor thread keeps its identification word and token totals on disk,
-// so a cold resume of the same thread can answer from the first round and a new thread cannot.
+// A fake vendor for the Codex app-server, Claude stream-json and agy ACP protocols. Each vendor session keeps its
+// identification word and token totals on disk, so a cold resume of the same session can answer from the first
+// round and a new session cannot. A `mode` file in the account directory selects one fault:
+//   mismatch      a resume answers with another session (Codex, agy)
+//   other-session after the input is taken, the reply arrives under another session (Claude)
+//   die-on-input  the process exits after receiving the input, without any answer
+//   hold          a summary or `hold` turn shows activity, then waits for a `release` file or an interrupt
+// Each session open logs the instructions the vendor received with it.
 const { createInterface } = require('node:readline');
 const { randomUUID } = require('node:crypto');
-const { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } = require('node:fs');
+const { appendFileSync, existsSync, mkdirSync, readFileSync, unwatchFile, watchFile, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
-if (process.argv[2] !== 'app-server') throw Error('Expected the Codex app-server');
-const home = process.env.CODEX_HOME;
+
+const args = process.argv.slice(2);
+const option = name => {
+  const at = args.indexOf(name);
+  return at >= 0 ? args[at + 1] : args.find(arg => arg.startsWith(name + '='))?.slice(name.length + 1);
+};
+const driver = args[0] === 'app-server' ? 'codex' : args.includes('--app-data-dir') ? 'agy' : 'claude';
+const home = driver === 'codex' ? process.env.CODEX_HOME : driver === 'claude' ? process.env.CLAUDE_CONFIG_DIR : option('--app-data-dir');
+if (args[0] === '--version') { console.log(driver === 'agy' ? '1.5.22' : '2.1.0 (Claude Code)'); process.exit(0); }
+if (args.join(' ') === 'auth status --json') { console.log(JSON.stringify({ loggedIn: true, email: 'memory@fixture.test' })); process.exit(0); }
+if (driver === 'agy' && args[0] !== 'acp') { console.log('{}'); process.exit(0); }
+
 const threads = join(home, 'threads');
 mkdirSync(threads, { recursive: true });
-const log = value => appendFileSync(join(home, 'vendor-events'), JSON.stringify({ pid: process.pid, ...value }) + '\n');
-const send = frame => process.stdout.write(JSON.stringify(frame) + '\n');
 const memory = id => join(threads, id + '.json');
-const read = id => JSON.parse(readFileSync(memory(id), 'utf8'));
+const load = id => JSON.parse(readFileSync(memory(id), 'utf8'));
+const save = (id, value) => writeFileSync(memory(id), JSON.stringify(value));
+const log = value => appendFileSync(join(home, 'vendor-events'), JSON.stringify({ pid: process.pid, driver, ...value }) + '\n');
+const mode = () => existsSync(join(home, 'mode')) ? readFileSync(join(home, 'mode'), 'utf8').trim() : '';
 function alive(pid) {
   try { process.kill(pid, 0); return true; } catch (error) { return error.code !== 'ESRCH'; }
 }
-let thread, initialized = false, interrupt;
-log({ event: 'process' });
-createInterface({ input: process.stdin }).on('line', line => {
-  const { id, method, params } = JSON.parse(line);
-  if (!method) return;
-  const response = result => send({ id, result });
-  if (method === 'initialize') {
-    if (initialized) throw Error('Connection already initialized');
-    initialized = true;
-    return response({ userAgent: 'memory-fixture' });
-  }
-  if (!initialized) throw Error('Initialize this connection first');
-  if (method === 'account/read') return response({ requiresOpenaiAuth: true, account: { type: 'chatgpt', email: 'memory@fixture' } });
-  if (method === 'account/rateLimits/read') return response({ ordinaryUsageAllowed: true, rateLimits: {} });
-  if (method === 'thread/start' || method === 'thread/resume') {
-    const requested = method === 'thread/resume' ? params.threadId : randomUUID();
-    if (method === 'thread/resume' && !existsSync(memory(requested))) {
-      log({ event: 'refused', thread: requested });
-      return send({ id, error: { code: -32000, message: 'thread not found', data: { code: 'THREAD_NOT_FOUND', threadId: requested } } });
-    }
-    thread = requested;
-    const saved = existsSync(memory(thread)) ? read(thread) : { holders: [], total: { input: 0, cached: 0, output: 0 } };
-    log({ event: method === 'thread/start' ? 'started' : 'resumed', thread,
-      otherHolders: saved.holders.filter(pid => pid !== process.pid && alive(pid)), prompt: params.baseInstructions });
-    writeFileSync(memory(thread), JSON.stringify({ ...saved, holders: [...saved.holders, process.pid] }));
-    return response({ thread: { id: thread, path: join(home, thread), cliVersion: 'memory-fixture' }, model: params.model, cwd: params.cwd });
-  }
-  if (method === 'turn/interrupt') {
-    if (!interrupt) throw Error('No active turn to interrupt');
-    response({});
-    interrupt();
-    return;
-  }
-  if (method !== 'turn/start') return;
-  if (params.threadId !== thread) throw Error('Input addressed another thread');
-  const body = JSON.parse(params.input[0].text);
-  const saved = read(thread);
-  const texts = body.inputs.map(input => input.kind === 'occurrence' ? input.prompt : input.body);
+// Record this process as a holder of the session and report the other live holders at that moment.
+function hold(id, event) {
+  const saved = existsSync(memory(id)) ? load(id) : { holders: [], total: { input: 0, cached: 0, output: 0 } };
+  log({ event, thread: id, otherHolders: saved.holders.filter(pid => pid !== process.pid && alive(pid)) });
+  save(id, { ...saved, holders: [...saved.holders, process.pid] });
+}
+function released() {
+  const path = join(home, 'release');
+  return new Promise(resolve => {
+    const check = () => { if (existsSync(path)) { unwatchFile(path, check); resolve(); } };
+    watchFile(path, { interval: 5 }, check);
+    check();
+  });
+}
+// Decide the reply from the round inputs and the session's memory. Every turn bills five input and seven output tokens.
+function answer(id, inputs) {
+  const saved = load(id);
+  const texts = inputs.map(input => input.kind === 'occurrence' ? input.prompt : input.body);
   const taught = texts.map(text => /^remember (.+)$/.exec(text)?.[1]).find(Boolean);
   if (taught) saved.word = taught;
-  const summary = body.inputs.some(input => input.kind === 'occurrence');
-  const answer = taught ? 'noted' : summary ? 'summary: word ' + (saved.word ?? 'unknown') :
+  const summary = inputs.some(input => input.kind === 'occurrence');
+  const text = taught ? 'noted' : summary ? 'summary: word ' + (saved.word ?? 'unknown') :
     texts.includes('recall') ? 'word: ' + (saved.word ?? 'unknown') : 'done';
   saved.total = { input: saved.total.input + 5, cached: saved.total.cached + 2, output: saved.total.output + 7 };
-  writeFileSync(memory(thread), JSON.stringify(saved));
-  log({ event: 'turn', thread, inputs: body.inputs.map(input => ({ kind: input.kind, messageId: input.messageId, text: input.kind === 'occurrence' ? input.prompt : input.body })), answer });
+  save(id, saved);
+  log({ event: 'turn', thread: id, inputs: inputs.map(input => ({ kind: input.kind, messageId: input.messageId,
+    text: input.kind === 'occurrence' ? input.prompt : input.body })), answer: text });
+  return { text, total: saved.total, held: mode() === 'hold' && (summary || texts.includes('hold')) };
+}
+let interrupt;
+// Wait for the test's release or an interrupt. Resolves true when interrupted.
+function held() {
+  return Promise.race([released().then(() => false), new Promise(resolve => { interrupt = () => resolve(true); })])
+    .finally(() => { interrupt = undefined; });
+}
+function inputOf(text) {
+  log({ event: 'input' });
+  if (mode() === 'die-on-input') { log({ event: 'died' }); process.exit(1); }
+  return JSON.parse(text).inputs;
+}
+
+const send = frame => process.stdout.write(JSON.stringify(driver === 'agy' ? { jsonrpc: '2.0', ...frame } : frame) + '\n');
+let session;
+log({ event: 'process' });
+
+if (driver === 'claude') {
+  const resume = option('--resume');
+  if (resume && !existsSync(memory(resume))) {
+    // The Claude CLI's own refusal of an unknown --resume handle.
+    log({ event: 'refused', thread: resume });
+    process.stderr.write('No conversation found with session ID: ' + resume + '\n', () => process.exit(1));
+  } else {
+    session = resume ?? option('--session-id');
+    hold(session, resume ? 'resumed' : 'started');
+  }
+}
+
+async function codexTurn(id, params) {
+  if (params.threadId !== session) throw Error('Input addressed another thread');
+  const reply = answer(session, inputOf(params.input[0].text));
   const turn = { id: randomUUID(), status: 'inProgress', items: [] };
-  response({ turn });
-  const finish = (status, text) => {
-    interrupt = undefined;
-    if (text !== undefined) {
-      const item = { type: 'agentMessage', id: randomUUID(), text, phase: 'final_answer' };
-      turn.items.push(item);
-      for (const event of ['item/started', 'item/completed']) send({ method: event, params: { threadId: thread, turnId: turn.id, item } });
+  send({ id, result: { turn } });
+  const refs = { threadId: session, turnId: turn.id };
+  const item = { type: 'agentMessage', id: randomUUID(), text: reply.text, phase: 'final_answer' };
+  if (reply.held) {
+    send({ method: 'item/agentMessage/delta', params: { ...refs, itemId: item.id, delta: '…' } });
+    if (await held()) {
+      send({ method: 'turn/completed', params: { ...refs, turn: { ...turn, status: 'interrupted' } } });
+      return;
     }
-    const { total } = saved;
-    send({ method: 'thread/tokenUsage/updated', params: { threadId: thread, turnId: turn.id, tokenUsage: { total: {
-      totalTokens: total.input + total.output, inputTokens: total.input, cachedInputTokens: total.cached, outputTokens: total.output } } } });
-    send({ method: 'turn/completed', params: { threadId: thread, turnId: turn.id, turn: { ...turn, status } } });
-  };
-  if (texts.includes('hold')) {
-    interrupt = () => finish('interrupted');
+  }
+  turn.items.push(item);
+  for (const event of ['item/started', 'item/completed']) send({ method: event, params: { ...refs, item } });
+  const { total } = reply;
+  send({ method: 'thread/tokenUsage/updated', params: { ...refs, tokenUsage: { total: {
+    totalTokens: total.input + total.output, inputTokens: total.input, cachedInputTokens: total.cached, outputTokens: total.output } } } });
+  send({ method: 'turn/completed', params: { ...refs, turn: { ...turn, status: 'completed' } } });
+}
+
+async function claudeTurn(frame) {
+  const sdk = (fields, id = session) => send({ session_id: id, uuid: randomUUID(), parent_tool_use_id: null, ...fields });
+  sdk({ type: 'system', subtype: 'init', model: 'remote-model', tools: [], mcp_servers: [] });
+  send({ ...frame, isReplay: true });
+  const reply = answer(session, inputOf(frame.message.content));
+  const message = text => ({ id: randomUUID(), type: 'message', role: 'assistant', model: 'remote-model',
+    content: [{ type: 'text', text }], usage: { input_tokens: 5, output_tokens: 7 } });
+  if (mode() === 'other-session') {
+    // The input is taken in this session; the reply that follows names another one.
+    sdk({ type: 'assistant', user_message_uuid: frame.uuid, message: message('…') });
+    const other = randomUUID();
+    log({ event: 'otherSession', thread: other });
+    sdk({ type: 'assistant', user_message_uuid: frame.uuid, message: message(reply.text) }, other);
+    sdk({ type: 'result', subtype: 'success', user_message_uuid: frame.uuid, num_turns: 1, is_error: false, result: reply.text,
+      usage: { input_tokens: 5, output_tokens: 7 }, modelUsage: {}, permission_denials: [] }, other);
     return;
   }
-  finish('completed', answer);
+  if (reply.held) {
+    sdk({ type: 'stream_event', event: { type: 'message_start', message: { id: randomUUID() } } });
+    if (await held()) {
+      sdk({ type: 'result', subtype: 'error_during_execution', terminal_reason: 'aborted_streaming', user_message_uuid: frame.uuid,
+        num_turns: 0, is_error: true, errors: [], usage: {}, modelUsage: {}, permission_denials: [] });
+      return;
+    }
+  }
+  sdk({ type: 'assistant', user_message_uuid: frame.uuid, message: message(reply.text) });
+  sdk({ type: 'result', subtype: 'success', user_message_uuid: frame.uuid, num_turns: 1, is_error: false, result: reply.text,
+    usage: { input_tokens: 5, output_tokens: 7 }, modelUsage: {}, permission_denials: [] });
+}
+
+async function agyTurn(id, params) {
+  if (params.sessionId !== session) throw Error('Prompt addressed another ACP session');
+  const update = data => send({ method: 'session/update', params: { sessionId: session, update: data } });
+  update({ sessionUpdate: 'user_message_chunk', content: params.prompt[0] });
+  const reply = answer(session, inputOf(params.prompt[0].text));
+  const messageId = randomUUID();
+  if (reply.held) {
+    update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: '…' } });
+    if (await held()) { send({ id, result: { stopReason: 'cancelled' } }); return; }
+  }
+  update({ sessionUpdate: 'agent_message_chunk', messageId, content: { type: 'text', text: reply.text } });
+  send({ id, result: { stopReason: 'end_turn' } });
+}
+
+const models = { currentModelId: 'remote-model', availableModels: ['remote-model', 'local-model', 'other-model'].map(modelId => ({ modelId })) };
+createInterface({ input: process.stdin }).on('line', line => {
+  const frame = JSON.parse(line), { id, method, params } = frame;
+  const reply = result => send({ id, result });
+  if (driver === 'claude') {
+    if (frame.type === 'control_request') {
+      const subtype = frame.request.subtype;
+      if (subtype === 'initialize') log({ event: 'instructions', thread: session, text: frame.request.appendSystemPrompt ?? option('--append-system-prompt') });
+      const response = subtype === 'initialize' ? { commands: [], agents: [], models: [], account: {}, output_style: 'default',
+        available_output_styles: ['default'], claude_code_version: '2.1.0' } :
+        subtype === 'mcp_set_servers' ? { added: ['rawdesk'], removed: [], errors: {} } : {};
+      send({ type: 'control_response', response: { subtype: 'success', request_id: frame.request_id, response } });
+      if (subtype === 'interrupt') interrupt?.();
+    } else if (frame.type === 'user') void claudeTurn(frame);
+    return;
+  }
+  if (!method) return;
+  if (driver === 'codex') {
+    if (method === 'initialize') return reply({ userAgent: 'memory-fixture' });
+    if (method === 'account/read') return reply({ requiresOpenaiAuth: true, account: { type: 'chatgpt', email: 'memory@fixture.test' } });
+    if (method === 'account/rateLimits/read') return reply({ ordinaryUsageAllowed: true, rateLimits: {} });
+    if (method === 'thread/start' || method === 'thread/resume') {
+      const requested = method === 'thread/resume' ? params.threadId : randomUUID();
+      if (method === 'thread/resume' && !existsSync(memory(requested))) {
+        log({ event: 'refused', thread: requested });
+        return send({ id, error: { code: -32000, message: 'thread not found', data: { code: 'THREAD_NOT_FOUND', threadId: requested } } });
+      }
+      session = method === 'thread/resume' && mode() === 'mismatch' ? randomUUID() : requested;
+      hold(session, method === 'thread/start' ? 'started' : session === requested ? 'resumed' : 'mismatched');
+      log({ event: 'instructions', thread: session, text: params.baseInstructions });
+      return reply({ thread: { id: session, path: join(home, session), cliVersion: 'memory-fixture' }, model: params.model, cwd: params.cwd });
+    }
+    if (method === 'turn/interrupt') { reply({}); interrupt?.(); return; }
+    if (method === 'turn/start') void codexTurn(id, params);
+    return;
+  }
+  if (method === 'initialize') return reply({ protocolVersion: 1, agentInfo: { version: '1.5.22' },
+    agentCapabilities: { sessionCapabilities: { resume: {} }, _meta: { antigravity: { systemPrompt: { append: true } } } } });
+  if (method === 'session/new' || method === 'session/resume') {
+    const requested = method === 'session/resume' ? params.sessionId : randomUUID();
+    if (method === 'session/resume' && !existsSync(memory(requested))) {
+      log({ event: 'refused', thread: requested });
+      return send({ id, error: { code: -32002, message: 'session not found', data: { code: 'SESSION_NOT_FOUND', sessionId: requested } } });
+    }
+    session = method === 'session/resume' && mode() === 'mismatch' ? randomUUID() : requested;
+    hold(session, method === 'session/new' ? 'started' : session === requested ? 'resumed' : 'mismatched');
+    log({ event: 'instructions', thread: session, text: params._meta?.antigravity?.systemPrompt?.append });
+    return reply({ sessionId: session, models });
+  }
+  if (method === 'session/set_model') return reply({});
+  if (method === 'session/cancel') { interrupt?.(); return; }
+  if (method === 'session/prompt') void agyTurn(id, params);
 });

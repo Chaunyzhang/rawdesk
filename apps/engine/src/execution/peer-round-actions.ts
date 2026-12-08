@@ -117,7 +117,7 @@ export function peerRoundAction(tx: WriteTransaction, db: DatabaseSync, peer: Pe
         const change = returnUnsentDelivery(tx, messageId, round);
         if (change) tx.apply(change);
       }
-      if (refused) recordResumeRefusal(tx, intent, refused.error);
+      if (refused) recordResumeRefusal(tx, intent, refused.error, launch);
       else resolveInvalidReport(tx, id, '执行机已确认拒绝原启动，预留已释放。');
       put(tx, { domain: 'execution.peerReceipt', id }, { state: 'rejected', requestId: header.requestId });
     }

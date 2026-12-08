@@ -205,8 +205,9 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
         case 'opened': opened = true; complete.resolve(); return;
         case 'openRejected': complete.resolve(); await retireRejected(launch); return;
         case 'unconfirmed': case 'invalidDriverReport':
-          if (!opened && context.resume && message.method === 'unconfirmed' && message.params?.openFailed === true)
-            refused = resumeRefusal(String(message.params.reason));
+          // A resumed open always reports its own outcome, after any vendor loss it caused; only that outcome names a refusal.
+          if (!opened && context.resume && message.params?.openFailed !== true) return;
+          if (!opened && context.resume && message.method === 'unconfirmed') refused = resumeRefusal(String(message.params.reason));
           closed(); return;
         case 'resource': await messages.resource({ current }, message); return;
         case 'launch': {

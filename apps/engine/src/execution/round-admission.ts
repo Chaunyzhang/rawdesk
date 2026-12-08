@@ -12,7 +12,7 @@ import { sameInstance } from '@rawdesk/contracts/devices';
 import { checkRemoteOpenRound, type RemoteOpenRound } from '@rawdesk/contracts/devices/execution';
 import { getValidator as driverValidator } from '@rawdesk/contracts/driver/validate';
 import { openRoundDigest } from '@rawdesk/contracts/harness';
-import type { LedgerScope, RoundAttempt, RoundRef } from '@rawdesk/contracts/round';
+import type { LedgerScope, RoundAttempt, RoundRef, TreeRef } from '@rawdesk/contracts/round';
 import { detailsRef, organizationName } from '@rawdesk/owner-inbox/system-messages';
 import { record } from '@rawdesk/owner-inbox/item';
 import { canCarryCredentialGrant, readInstalledPresets, readNodeScopeCapabilities } from '@rawdesk/organization/world-preset';
@@ -42,6 +42,8 @@ export interface LocalRoundDeps {
   options: Start; world: WorldAddress; db: DatabaseSync; commit: Commit;
   recheck?(request: WakeRequest, budget: ReturnType<typeof budgetFor>): void;
   idle: Map<string, IdleRound>; prepareWake: typeof prepareMailWake;
+  // The scheduler's clock. A summary round's writing deadline counts from it.
+  now?(): number;
 }
 export type OccurrenceRequest = Omit<NonNullable<WakeRequest['occurrence']>, 'boundary'>;
 
@@ -133,7 +135,7 @@ type PeerWake = {
   world: WorldAddress; db: DatabaseSync; commit: Commit; peer?: PeerExecutionPort;
   probes?: Pick<ReturnType<typeof import('./account-probes.js').worldAccountProbes>, 'recover' | 'pending'>;
   options: Pick<Start, 'buildId'>; committed?: { postMessage(watermark: number): void }; schedule?(): void;
-  state: { active: boolean; closing: boolean; relinquished: boolean }; prepareWake: typeof prepareMailWake;
+  state: { active: boolean; closing: boolean; relinquished: boolean }; prepareWake: typeof prepareMailWake; now?(): number;
 };
 
 const receiptRef = (id: string) => ({ domain: 'execution.peerReceipt', id });
@@ -146,20 +148,29 @@ const refusalReasons: Record<string, string> = {
   'execution.resume.sourceTree': '执行机没能证实上一轮的进程树已经退出',
 };
 export const isResumeRefusal = (error: CommandError) => Object.hasOwn(refusalReasons, error.location);
+// The executor could not yet show that the source tree exited. Until a lookup by the refused launch shows it retired,
+// this seat generation allocates no attempt that resumes from that tree.
+const sourcePendingRef = (round: Pick<RoundRef, 'role' | 'sessionId' | 'occupancyGeneration'>, sourceTree: TreeRef) =>
+  ({ domain: 'execution.sourcePending', id: JSON.stringify([round.role.roleId, round.sessionId, round.occupancyGeneration, sourceTree.launchId]) });
 
 // The executor proved before input that this round could not continue the original vendor session.
-// Mail is already back in the queue. Record the owner-visible failure, and when the vendor refused the
-// handle itself, keep this seat generation from opening that handle again or a blank session.
-export function recordResumeRefusal(tx: WriteTransaction, intent: MailIntent, error: CommandError) {
+// Mail is already back in the queue. When the vendor refused the handle itself, record the owner-visible failure
+// and keep this seat generation from opening that handle again or a blank session. Missing source-tree evidence
+// is not a failure of the handle: the seat waits until the executor shows that tree retired.
+export function recordResumeRefusal(tx: WriteTransaction, intent: MailIntent, error: CommandError, launch?: Launch) {
   const { round } = intent;
-  if (intent.resume && error.location !== 'execution.resume.sourceTree')
-    put(tx, resumeRefusedRef(round, intent.resume.vendorSessionId), { attemptId: round.attemptId, error });
+  const sourceUnproven = error.location === 'execution.resume.sourceTree';
+  // The record keeps the connection generation that was refused and the seat's dispatch version at that time.
+  if (intent.resume && !sourceUnproven) put(tx, resumeRefusedRef(round, intent.resume.vendorSessionId), { attemptId: round.attemptId, error,
+    generation: intent.resume.generation, dispatchVersion: dispatchStatus(tx, round.role).version });
+  if (intent.resume?.sourceTree && sourceUnproven && launch) put(tx, sourcePendingRef(round, intent.resume.sourceTree), { attemptId: round.attemptId, launch });
   // A summary round carries no mail. Its handoff fails with the session it could not continue.
   if (intent.summary) {
     const summary = tx.readRow({ domain: 'occupancy.summary', id: round.role.roleId })?.value as Parameters<typeof settleSummary>[1] | undefined;
     if (summary?.attemptId === round.attemptId) settleSummary(tx, summary, { reason: 'sessionUnavailable' });
     return;
   }
+  if (sourceUnproven) return;
   const reason = refusalReasons[error.location]!;
   const roleName = organizationName(tx, 'role', round.role.roleId) ?? '这个岗位';
   const body = roleName + ' 的尝试 ' + round.attemptId + ' 没能接上原会话：' + reason + '。这一轮没有发出，来信已放回队列。';
@@ -177,7 +188,10 @@ export function recordResumeRefusal(tx: WriteTransaction, intent: MailIntent, er
 
 // A remote seat continues its last verified vendor session. Every round opens a new tree, and
 // the executor retires the source tree before the new one may hold the session.
-function remoteResume(db: DatabaseSync, tx: TransactionReader, role: RoleAddress, seat: Occupant) {
+// A handle the vendor refused stays closed for this seat generation. After a repair, resuming the seat's dispatch lets the
+// next round resume the original handle once; the executor checks it with the vendor before any input. A later round
+// that resumed the handle again lifts the record.
+function remoteResume(db: DatabaseSync, tx: WriteTransaction, role: RoleAddress, seat: Occupant) {
   const last = latestVendorRound(db, role, seat.sessionId!, seat.occupancyGeneration);
   if (!last) {
     // An earlier attempt of this generation that consumed its permit may have reached the vendor
@@ -190,9 +204,28 @@ function remoteResume(db: DatabaseSync, tx: TransactionReader, role: RoleAddress
   }
   const source = tx.readRow(intentRef(last.round.attemptId))?.value as MailIntent | undefined;
   const attempt = tx.readRow(attemptRef(last.round.attemptId))?.value as RoundAttempt | undefined;
-  if (!source || !attempt || !sameInstance(attempt.binding.execution, seat.execution!) || attempt.binding.accountRef !== seat.accountRef ||
-      tx.readRow(resumeRefusedRef(last.round, last.vendorSessionId))) return 'blocked' as const;
-  return { vendorSessionId: last.vendorSessionId, generation: last.vendorConnectionGeneration + 1, sourceTree: source.tree };
+  if (!source || !attempt || !sameInstance(attempt.binding.execution, seat.execution!) || attempt.binding.accountRef !== seat.accountRef)
+    return 'blocked' as const;
+  const resume = { vendorSessionId: last.vendorSessionId, generation: last.vendorConnectionGeneration + 1, sourceTree: source.tree };
+  const refusedRef = resumeRefusedRef(last.round, last.vendorSessionId), refused = tx.readRow(refusedRef);
+  if (!refused) return { resume };
+  const record = refused.value as { generation: number; dispatchVersion: number };
+  if (last.vendorConnectionGeneration >= record.generation) {
+    tx.apply({ deletes: [{ ref: refusedRef, expectedVersion: refused.version }] });
+    return { resume };
+  }
+  const dispatch = dispatchStatus(tx, role).version;
+  if (dispatch <= record.dispatchVersion) return 'blocked' as const;
+  // Each resumed dispatch allows one such check, taken by the round that is actually admitted.
+  return { resume, verify: () => put(tx, refusedRef, { ...refused.value, dispatchVersion: dispatch }) };
+}
+// The refused launch that is waiting for the executor to show the seat's current source tree retired.
+function unprovenSource(db: DatabaseSync, tx: TransactionReader, role: RoleAddress, seat: Occupant) {
+  const last = latestVendorRound(db, role, seat.sessionId!, seat.occupancyGeneration);
+  const source = last && tx.readRow(intentRef(last.round.attemptId))?.value as MailIntent | undefined;
+  if (!last || !source) return;
+  const ref = sourcePendingRef(last.round, source.tree), row = tx.readRow(ref);
+  return row && { ref, version: row.version, launch: row.value.launch as Launch };
 }
 const activeWriter = (deps: PeerWake) => deps.state.active && !deps.state.closing && !deps.state.relinquished;
 
@@ -278,7 +311,8 @@ function prepareRemote(deps: PeerWake, tx: WriteTransaction, role: RoleAddress, 
     summary ? { scope: summary.session.scope, workspace: placed?.workspace } :
     trigger ? occurrenceSelection(db, tx, role, trigger) : mailWake?.selection;
   if (!selected?.scope || !selected.workspace || !placed) return;
-  const resume = unsent ? unsent.resume : remoteResume(db, tx, role, seat);
+  const found: { resume?: MailIntent['resume']; verify?(): void } | 'blocked' | undefined = unsent ? { resume: unsent.resume } : remoteResume(db, tx, role, seat);
+  const resume = found === 'blocked' ? found : found?.resume;
   // A summary is written only in the original vendor session. It never starts a blank one.
   if (summary && (!resume || resume === 'blocked')) {
     settleSummary(tx, summary, { reason: resume ? 'sessionUnavailable' : 'sessionNotEstablished' });
@@ -294,13 +328,14 @@ function prepareRemote(deps: PeerWake, tx: WriteTransaction, role: RoleAddress, 
     typeof item === 'string' ? { credentialRef: item, resourceKind: 'credential' as const } : item);
   const intent = deps.prepareWake(db, tx, budgetFor(), { round, tree, workspace: profile.workspace, ...(resume && { resume }),
     credentialRefs: requested.filter(item => item.resourceKind !== 'browserIdentity').map(item => item.credentialRef),
-    ...(summary ? { summary: { handoffId: summary.handoffId, nowMs: Date.now() } } : { roleInput: input }),
+    ...(summary ? { summary: { handoffId: summary.handoffId, nowMs: (deps.now ?? Date.now)() } } : { roleInput: input }),
     ...(mailWake && { mailSelection: mailWake }), ...(trigger && { occurrence: trigger }), estimate: {
       intentId: unsent?.intentId ?? randomUUID(), estimatedMicros: estimate.estimatedMicros, currency,
       ...(estimate.tokens && { tokens: estimate.tokens }), ...(estimate.estimatedCredits && { estimatedCredits: estimate.estimatedCredits }), windows: windows.map(w => w!),
       basis: { kind: 'estimated', observedAtMs: Date.now(), confidence: 'low',
         sourceRef: profile.accountRef, reason: '执行机轮前用量预估' } } });
   if (!intent) return;
+  if (found !== 'blocked') found?.verify?.();
   freezePeerGrants(tx, round, requested);
   const local = { deviceId: tx.world.deviceId, instanceId: tx.world.instanceId };
   const header = { sender: local, receiver: link.execution, protocolMajor: 1, requestId: intent.intentId,
@@ -408,7 +443,7 @@ function peerOpenRecovery(deps: PeerWake, link: PeerRoute): PendingRecovery<Peer
         return 'applied';
       }
       if (outcome.state === 'rejected' && isResumeRefusal(outcome.rejection.error))
-        recordResumeRefusal(tx, tx.readRow(intentRef(id))!.value as MailIntent, outcome.rejection.error);
+        recordResumeRefusal(tx, tx.readRow(intentRef(id))!.value as MailIntent, outcome.rejection.error, original);
       else resolveInvalidReport(tx, id, outcome.state === 'accepted' ? '执行机已确认收到原启动号。' : '执行机已确认拒绝原启动，预留已释放。');
       put(tx, receiptRef(id), { state: outcome.state, requestId: original.header.requestId });
       return 'applied';
@@ -436,7 +471,9 @@ async function remoteReceipt(deps: PeerWake, link: PeerRoute | PeerLink, launch:
     const status = recovery.settle(tx, { original, observation });
     const receipt = tx.readRow(receiptRef(original.originalId));
     if (!receipt) return 'retry';
-    if (status === 'applied' && receipt.value.state === 'rejected') return 'rejected';
+    // Mail refused for missing source-tree evidence waits for the five-second retry to check that tree again.
+    if (status === 'applied' && receipt.value.state === 'rejected') return observation.evidence?.state === 'rejected' &&
+      observation.evidence.rejection.error.location === 'execution.resume.sourceTree' ? 'retry' : 'rejected';
   });
   if (result === 'rejected' && deps.schedule) setImmediate(deps.schedule);
   if (result === 'retry') return 'retry' as const;
@@ -500,10 +537,15 @@ export async function drivePeerRound(deps: PeerWake, role: RoleAddress, unsent?:
   if (original && queued && authenticated(tx, seat.execution, queued))
     return await remoteReceipt(deps, queued, original) ?? 'handled';
   const pending = original && pendingPeerOpen(tx, original);
+  const unproven = !original && !unsent ? unprovenSource(deps.db, tx, role, seat) : undefined;
   const link = await deps.peer.connect(deps.world, seat.execution, seat.accountRef, seat.model,
       original ? undefined : readRegisteredAccount(tx, seat.accountRef)?.account).catch(() => undefined);
   if (!activeWriter(deps)) return 'handled';
   if (!link && !original) return 'retry';
+  // Before another attempt resumes from a source tree whose exit was not shown, ask the executor by the refused launch.
+  if (unproven && !await deps.peer.lookup(link!, unproven.launch).then(found => found.state === 'rejected' && found.sourceRetired === true, () => false))
+    return activeWriter(deps) ? 'retry' : 'handled';
+  if (!activeWriter(deps)) return 'handled';
   const frame = publish(deps, 'execution.prepareRemote', tx => {
     const current = tx.readRow({ domain: 'occupancy.current', id: role.roleId })?.value as Occupant | undefined;
     if (!current || !isDeepStrictEqual(current, seat)) return;
@@ -514,6 +556,11 @@ export async function drivePeerRound(deps: PeerWake, role: RoleAddress, unsent?:
       return;
     }
     if (original) return original;
+    if (unproven) {
+      const row = tx.readRow(unproven.ref);
+      if (row?.version !== unproven.version) return;
+      tx.apply({ deletes: [{ ref: unproven.ref, expectedVersion: row.version }] });
+    }
     return prepareRemote(deps, tx, role, link, seat, unsent, occurrence);
   });
   if (link && frame) {

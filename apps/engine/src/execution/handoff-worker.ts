@@ -42,6 +42,9 @@ interface PlacementServices extends Pick<OccupancyCommandPorts, 'closeWorker' | 
   canReadArtifact(tx: TransactionReader, target: PlacementTarget, assignment: Parameters<CarryRequest['canReadArtifact']>[0]): boolean;
   // Wall clock for summary deadlines. They are stored as instants and survive a restart.
   now?(): number;
+  // Runs the final check of a received summary against the target as it is now. A remote target's configuration
+  // is observed once on its executor link for that check.
+  withTarget?<T>(summary: SummaryHandoff, check: () => T): Promise<T>;
 }
 
 const summaryCodes: Record<SummaryHandoffFailure, ErrorCode> = {
@@ -358,7 +361,8 @@ export function summaryWorker(db: DatabaseSync, commit: Commit, services: Placem
     const resolved = services.resolveTarget(tx, { handoffId: record.handoffId, commandId: record.commandId, role: record.role,
       scope: readExecutionScope(record.role.worldId, successor.settings), mode: 'summary', ...target,
       generation: record.generation + 1, sourceWatermark: record.sourceWatermark });
-    if (!resolved || 'error' in resolved || (resolved.carry && resolved.carry.configurationDigest !== capacity.target.configurationDigest) ||
+    // The target's current configuration must be the one the reply was measured for.
+    if (!resolved || 'error' in resolved || resolved.carry?.configurationDigest !== capacity.target.configurationDigest ||
         (resolved.encoder?.version ?? 'utf8-bytes-v1') !== capacity.unit) return 'capacityUnknown';
     const first = summaryHandoffInput({ handoffId: record.handoffId, target: capacity.target, input: summary.base, reply }, resolved.encoder);
     if (!first.ok) return first.reason;
@@ -389,12 +393,21 @@ export function summaryWorker(db: DatabaseSync, commit: Commit, services: Placem
       else if (outcome) return latest.handoffId;
     });
   }
+  const checking = new Set<string>();
   return {
     // Returns the earliest deadline still ahead.
     advance(nowMs: number) {
       let next: number | undefined;
       for (const row of pending.all()) {
         const summary = JSON.parse(String(row.value_json)) as SummaryHandoff;
+        // A received reply is checked against the target once its current configuration is observed.
+        if (services.withTarget && summary.phase !== 'ready' && summary.outcome && 'reply' in summary.outcome) {
+          if (checking.has(summary.handoffId)) continue;
+          checking.add(summary.handoffId);
+          void services.withTarget(summary, () => step(summary, nowMs)).then(id => id && resume(id))
+            .catch(error => console.error('Occupancy handoff', summary.handoffId, error)).finally(() => checking.delete(summary.handoffId));
+          continue;
+        }
         const id = step(summary, nowMs);
         if (id) void resume(id).catch(error => console.error('Occupancy handoff', id, error));
         const at = summary.phase === 'waiting' ? summary.waitUntil : summary.writeUntil;

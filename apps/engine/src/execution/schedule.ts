@@ -33,7 +33,7 @@ type Observation = { ready: boolean; generation: string };
 export function mailSchedule(deps: {
   options: Start; world: WorldAddress; db: DatabaseSync; state: WriterState; commit: Commit;
   committed: Pick<BroadcastChannel, 'postMessage'>;
-  reconcileRetired?(launch: Launch): Promise<void | 'retry'>; recoverPlacement?(): number | undefined; toolDescriptions?(): string;
+  reconcileRetired?(launch: Launch): Promise<void | 'retry'>; recoverPlacement?(nowMs: number): number | undefined; toolDescriptions?(): string;
   forget(roleId: string, launchId: string): void;
   liveControls: Map<string, LiveControl>; now?: () => number;
   wake(role: RoleAddress, unsent?: MailIntent, occurrence?: Occurrence): Promise<void | 'retry'>;
@@ -74,13 +74,16 @@ export function mailSchedule(deps: {
     if (active() && !lifetime.signal.aborted && !retryPeers) retryPeers = setTimeout(() => {
       retryPeers = undefined;
       deferred.clear();
-      if (pendingRemoteHandoff.get(world.deviceId, world.instanceId)) deps.recoverPlacement?.();
+      if (pendingRemoteHandoff.get(world.deviceId, world.instanceId)) deps.recoverPlacement?.(now());
       schedule();
     }, 5000).unref();
   }
+  // A summary wake that found no session to write in has settled its handoff; the next pass closes it at once.
+  const settledSummary = db.prepare("SELECT 1 FROM current_rows WHERE domain='occupancy.summary' AND id=? AND value_json->'$.outcome' IS NOT NULL AND value_json->>'$.phase'<>'ready'");
+  const settled = (role: RoleAddress) => { if (settledSummary.get(role.roleId)) setImmediate(schedule); };
   function launch(role: RoleAddress, unsent?: MailIntent, occurrence?: Occurrence) {
     if (!onPeer(role)) {
-      void wake(role, unsent, occurrence).catch(error => report(error, role.roleId));
+      void wake(role, unsent, occurrence).then(() => settled(role)).catch(error => report(error, role.roleId));
       return;
     }
     const key = 'seat/' + role.roleId;
@@ -88,6 +91,7 @@ export function mailSchedule(deps: {
     pendingPeers.add(role.roleId);
     void wake(role, unsent, occurrence).then(result => {
       if (result === 'retry') retry(key);
+      else settled(role);
     }).catch(error => report(error, role.roleId)).finally(() => pendingPeers.delete(role.roleId));
   }
   function drive(work: ReturnType<typeof recoverWakeWork>, localOccurrences = false) {
@@ -291,9 +295,9 @@ export function mailSchedule(deps: {
     if (pendingRemoteHandoff.get(world.deviceId, world.instanceId)) retry();
     // Summary handoffs advance on each schedule and at their next deadline, including deadlines restored after a restart.
     if (summaries.get()) {
-      const next = deps.recoverPlacement?.();
+      const time = now(), next = deps.recoverPlacement?.(time);
       clearTimeout(summaryExpiry);
-      if (next !== undefined) summaryExpiry = setTimeout(schedule, Math.max(0, next - Date.now())).unref();
+      if (next !== undefined) summaryExpiry = setTimeout(schedule, Math.max(0, next - time)).unref();
     }
     childPermissions(attemptId);
     const configured = db.prepare(`SELECT 1 FROM current_rows WHERE domain IN
@@ -308,7 +312,7 @@ export function mailSchedule(deps: {
   function recover() {
     if (!active()) return;
     reconcileInterruptedOpens(db, change, options.launch);
-    deps.recoverPlacement?.();
+    deps.recoverPlacement?.(now());
     for (const controls of liveControls.values()) controls.drive();
     schedule();
   }

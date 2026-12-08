@@ -23,6 +23,10 @@ CREATE TABLE command_receipts (
   PRIMARY KEY (world_id, source_device_id, principal, subject_id, source_generation, command_id)
 ) STRICT;
 
+-- A closed handoff is found by its handoff ID, kept as the receipt's actionId.
+CREATE INDEX command_receipt_action ON command_receipts(world_id, receipt_json ->> '$.actionId')
+  WHERE receipt_json ->> '$.actionId' IS NOT NULL;
+
 -- Domains own the content and version of each row, including mailboxes and pending wakeups.
 CREATE TABLE current_rows (
   domain TEXT NOT NULL,
@@ -2294,4 +2298,4 @@ BEGIN
   ON CONFLICT DO NOTHING;
 END;
 
-PRAGMA user_version = 18;
+PRAGMA user_version = 19;

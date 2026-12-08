@@ -24,8 +24,10 @@ import type { Start } from '../runtime/writer-config.js';
 import { explicitProfile, refreshExecutionConfig, selectLocalLogin, type ExecutionConfig } from './account-config.js';
 import { placementExecution, supervisorPlacementRelease } from './handoff-worker.js';
 
-export function worldPlacement({ db, writer, commit, options, peer, closeWorker, committed, schedule, toolDescriptions, liveControls, idle, profilesChanged }: {
+export function worldPlacement({ db, writer, commit, options, peer, closeWorker, committed, schedule, toolDescriptions, liveControls, idle, profilesChanged, now }: {
   profilesChanged(): void; db: DatabaseSync; writer: TransactionPort; commit: Commit; options: Start; peer?: PeerExecutionPort; closeWorker: CommandHandler;
+  // The scheduler's clock: summary waiting deadlines count from it, and recover() advances on its readings.
+  now?(): number;
   liveControls: Map<string, LiveControl>; idle: Map<string, IdleRound>;
   committed: Pick<BroadcastChannel, 'postMessage'>; schedule(): void; toolDescriptions(): string;
 }) {
@@ -64,7 +66,7 @@ export function worldPlacement({ db, writer, commit, options, peer, closeWorker,
     if (matches.length === 1) return { registration: (JSON.parse(String(matches[0]!.value_json)) as RegisteredAccount).registration };
   };
   const services: Parameters<typeof placementExecution>[3] & Pick<AccountCommandPorts, 'agentLogin'> = {
-    agentLogin, closeWorker,
+    agentLogin, closeWorker, ...(now && { now }),
     identityEvidence: (tx, id) => tx.readRow({ domain: 'execution.accountIdentityEvidence', id })?.value as AccountIdentityEvidence | undefined,
     resolveTarget(tx, target) {
       const { account, selection, deviceId, instanceId, workspace } = target;
@@ -90,6 +92,18 @@ export function worldPlacement({ db, writer, commit, options, peer, closeWorker,
     },
     canReadArtifact: (tx, target, assignment) => target.role.worldId === tx.world.worldId &&
       (target.scope.scope === 'world' || (assignment.scope === 'node' && target.scope.scopeId === assignment.scopeId)),
+    // A remote successor's configuration is fetched once over the existing executor link when the reply arrives.
+    // Without that link the check finds no target capacity and the handoff fails as capacityUnknown.
+    async withTarget(summary, check) {
+      const { record: { role, successor }, target: { account, selection } } = summary;
+      const execution = successor!.settings.execution;
+      const link = peer && account && !sameInstance(execution, options.instance) ? await peer.connect(
+        { deviceId: role.deviceId, instanceId: role.instanceId, worldId: role.worldId }, execution, account.accountRef,
+        typeof selection.model === 'string' ? selection.model : undefined, account).catch(() => undefined) : undefined;
+      const before = watermark(db);
+      try { return link ? observed.run(link, check) : check(); }
+      finally { if (watermark(db) !== before) changed(); }
+    },
   };
   const placement = placementExecution(db, writer, commit, services, async seat => {
     await release(seat);
@@ -140,9 +154,9 @@ export function worldPlacement({ db, writer, commit, options, peer, closeWorker,
   });
   // Summary steps run first, so a summary that became ready is resumed with the others and its publication schedules the
   // successor. Returns the next summary deadline for the scheduler's timer.
-  return { handlers: placement.handlers, recover() {
+  return { handlers: placement.handlers, recover(nowMs: number) {
     const before = watermark(db);
-    const next = placement.advance(Date.now());
+    const next = placement.advance(nowMs);
     if (watermark(db) !== before) committed.postMessage(watermark(db));
     for (const id of placement.pending()) void placement.resume(id).then(changed, error => console.error('Occupancy handoff', id, error));
     return next;

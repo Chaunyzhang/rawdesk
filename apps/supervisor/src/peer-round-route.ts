@@ -17,7 +17,7 @@ import { getValidator as harnessValidator } from '@rawdesk/contracts/harness/val
 import type { AuthenticatedExecutionLink } from '@rawdesk/contracts/devices/execution';
 import type { LanPorts } from '@rawdesk/device-transport/lan';
 import { localFailure, socketDirectory, type LocalEndpoint } from '@rawdesk/device-transport/local';
-import { peerExecutor, type PeerLaunch } from './peer-executor.js';
+import { peerExecutor, type PeerLaunch, type PeerOpenContext } from './peer-executor.js';
 import { officialPeerHost } from './peer-host.js';
 import type { startPairing, PairOptions } from './pairing.js';
 import type { DispatchHandler } from './host-dispatch.js';
@@ -243,6 +243,18 @@ export function peerRoundRoute(endpoint: LocalEndpoint, versionRoot: string, pai
       if (typeof p.engineLaunchId !== 'string' || !p.engineLaunchId) throw localFailure('INVALID_ARGUMENT');
       const link: AuthenticatedExecutionLink = { world, execution: local, engineLaunchId: p.engineLaunchId,
         connectionGeneration: live.connectionGeneration, commandVersions: Object.fromEntries(Object.entries(operations).map(([key, op]) => [key, op.version])) };
+      // Retire the tree that last held a resumed vendor session, at open or when a refused open is looked up again.
+      const retireSource = async (source: PeerLaunch, resume: NonNullable<PeerOpenContext['resume']>) => {
+        const id = source.tree.launchId;
+        // An exited tree has no proxy to seal its capture. Send what its spool still holds.
+        const flushOffline = () => peerStreams(endpoint.instanceRoot, join(socketDirectory(endpoint), id), source,
+          { ...link, commandVersions: { ...live.commandVersions, 'execution.archiveAck': live.commandVersions['execution.segment']! } },
+          live.signal, (segment, bytes, stop) => route.chunk!(live.peer, live.connectionGeneration, { protocolMajor: 1,
+            commandId: segment.header.requestId, method: segment.kind, target: world, params: { segment } }, bytes, stop), true).flush();
+        await host.retireSource(source, resume, flushOffline);
+        started.get(id)?.stop.abort();
+        started.delete(id);
+      };
       switch (wire.method) {
         case 'execution.resumeStreams':
           void Promise.allSettled((await executor.originals(world)).map(launch => startStreams(launch, true, p.engineLaunchId)));
@@ -258,7 +270,7 @@ export function peerRoundRoute(endpoint: LocalEndpoint, versionRoot: string, pai
         case 'execution.describe': yield await host.describe(p.account, p.model); return;
         case 'execution.lookup':
           if (!validLaunch(p.original)) throw localFailure('INVALID_ARGUMENT');
-          yield await executor.lookup(link, p.original); return;
+          yield await executor.lookup(link, p.original, true, retireSource); return;
         case 'execution.release':
           if (!validRole(p.seat?.role) || !Number.isSafeInteger(p.seat.occupancyGeneration) ||
               !Array.isArray(p.seat.trees) || !p.seat.trees.every((tree: unknown) => validTree(tree))) throw localFailure('INVALID_ARGUMENT');
@@ -278,17 +290,7 @@ export function peerRoundRoute(endpoint: LocalEndpoint, versionRoot: string, pai
             const result = await callback(subject, p.frame.launch, live.signal, method, params);
             if (method === 'consume' && result === 'consumed') void startStreams(p.frame.launch, false).catch(() => {});
             return result;
-          }, async (source, resume) => {
-            const id = source.tree.launchId;
-            // An exited tree has no proxy to seal its capture. Send what its spool still holds.
-            const flushOffline = () => peerStreams(endpoint.instanceRoot, join(socketDirectory(endpoint), id), source,
-              { ...link, commandVersions: { ...live.commandVersions, 'execution.archiveAck': live.commandVersions['execution.segment']! } },
-              live.signal, (segment, bytes, stop) => route.chunk!(live.peer, live.connectionGeneration, { protocolMajor: 1,
-                commandId: segment.header.requestId, method: segment.kind, target: world, params: { segment } }, bytes, stop), true).flush();
-            await host.retireSource(source, resume, flushOffline);
-            started.get(id)?.stop.abort();
-            started.delete(id);
-          });
+          }, retireSource);
           return;
         }
         default: throw localFailure('PROTOCOL_UNSUPPORTED');
