@@ -20,7 +20,7 @@ export function Banner({ icon, title, detail, action, onClose, card }: { icon: L
         {detail && <span className={styles['detail']}>{detail}</span>}
       </span>
       {action}
-      <IconButton icon={X} label="关上提醒" size="sm" onClick={onClose} />
+      <IconButton icon={X} label="关闭提醒" size="sm" onClick={onClose} />
     </div>
   );
 }

@@ -51,7 +51,7 @@ export function InboxPage({ sidebar, inbox, tab = 'pending', open, modal }: { si
         <div className={styles['list']}>
           <div className={styles['tabs']}>
             <Pills
-              label="看哪些"
+              label="筛选"
               value={tab}
               onChange={(v) => act?.inboxTab(v)}
               options={[
@@ -64,7 +64,7 @@ export function InboxPage({ sidebar, inbox, tab = 'pending', open, modal }: { si
           <div className={styles['rows']} ref={rows} data-ui-slot="" data-drawer-keep="">
             {shown.length === 0 && (
               <div className={styles['clear']}>
-                <EmptyState icon={Inbox} title={tab === 'pending' ? '都处理完了' : '还没有处理过的事'} />
+                <EmptyState icon={Inbox} title={tab === 'pending' ? '暂无待处理' : '暂无已处理'} />
               </div>
             )}
             {shown.map((card, i) => (
@@ -91,7 +91,7 @@ export function InboxPage({ sidebar, inbox, tab = 'pending', open, modal }: { si
       </div>
       {current && (
         <Drawer
-          label="这件事的详情"
+          label="详情"
           frame="inbox-drawer"
           head={
             <span className={styles['who']}>

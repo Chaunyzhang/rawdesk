@@ -2,15 +2,17 @@ import type { ApprovalCard } from '@rawdesk/contracts/approval';
 import type { CommandError, CreatedOrganization, RoleAddress } from '@rawdesk/contracts/base';
 import type { InboxItem } from '@rawdesk/contracts/owner';
 import type { BudgetSnapshot, OccupancyStatus } from '@rawdesk/contracts/round';
-import { desk } from '../../shared/api/index.js';
+import { agentLogins, desk, pickDirectory } from '../../shared/api/index.js';
+import type { PickedFolder } from './actions.js';
 import { emptyManage, position, worlds, type ChatWorld, type ManageData, type Sending, type World } from './fixtures.js';
-import { effortName } from './agents.js';
+import { effortName, harnessName } from './agents.js';
 import { errorText, repeats, type EngineOp, type Notice, type Repeat, type Subject } from './ops.js';
 import { supervision } from './view.js';
 import type { NotificationStatus, WakeStatus } from '@rawdesk/contracts/collaboration';
 import type { RecoveryStatus } from '@rawdesk/contracts/harness';
 import type { OrganizationRelation, RevisionSummary } from '@rawdesk/contracts/organization';
 import type { Route } from './live.js';
+import { Levels } from './levels.js';
 
 /*
  * preload 的类型是 legacy 视图，页面的 view 函数按 wire 视图写；view 读的字段两边一样，这里在边界上转一次。
@@ -45,6 +47,8 @@ function emptyChat(roleId: string): ChatWorld {
 export class RealDesk {
   world: World;
   route: Route;
+  /** 侧栏跟到哪一层、每个业务上次打开的人 */
+  readonly levels = new Levels();
   phase: Phase = { kind: 'loading' };
   private company: CreatedOrganization | undefined;
   private chats = new Map<string, ChatWorld>();
@@ -106,7 +110,7 @@ export class RealDesk {
   }
 
   go(route: Partial<Route>) {
-    this.route = { ...this.route, ...route };
+    this.route = this.levels.follow(this.route, route, this.world);
     this.changed();
     this.watch();
     void this.refresh();
@@ -135,7 +139,7 @@ export class RealDesk {
       return;
     }
     this.world.organization = { companies: [company] };
-    if (!this.route.roleId) this.route = { ...this.route, roleId: company.roles[0]?.address.roleId ?? '' };
+    if (!this.route.roleId) this.route = this.levels.follow(this.route, { roleId: company.roles[0]?.address.roleId ?? '' }, this.world);
     this.phase = { kind: 'ready' };
     this.changed();
     void this.refresh();
@@ -263,7 +267,7 @@ export class RealDesk {
     if (x.ok) {
       this.manage.notifications = x.value as NotificationStatus;
       delete this.manage.errors.notifications;
-    } else this.manage.errors.notifications = `读不到通知设置：${errorText(x.error)}`;
+    } else this.manage.errors.notifications = `无法读取通知设置：${errorText(x.error)}`;
   }
 
   private async readWorkers(company: CreatedOrganization) {
@@ -309,16 +313,19 @@ export class RealDesk {
     const role = this.address(roleId);
     if (!role || this.route.page !== 'chat') return;
     const seq = ++this.ticket;
-    const [conversation, deliveries, rounds] = await Promise.all([
+    const [conversation, deliveries, rounds, mailbox] = await Promise.all([
       desk.mail().read(role, 'owner'),
       desk.intervention().query({ method: 'conversation.deliveryStatus', target: role, params: { conversationId: `owner/${role.roleId}` } }),
       desk.originals().rounds(role, {}),
+      desk.mail().read(role, 'mailbox'),
     ]);
+    const elsewhere = mailbox.ok ? await this.elsewhere(role, mailbox.value as unknown as ChatWorld['conversation']) : undefined;
     if (!this.fresh(`chat:${roleId}`, seq)) return;
     const chat = this.chats.get(roleId) ?? emptyChat(roleId);
     if (conversation.ok) chat.conversation = conversation.value as unknown as ChatWorld['conversation'];
     if (deliveries.ok) chat.deliveries = deliveries.value as unknown as ChatWorld['deliveries'];
     if (rounds.ok) chat.rounds = rounds.value as unknown as ChatWorld['rounds'];
+    if (elsewhere) chat.elsewhere = elsewhere;
     // 先显示的话：引擎数据里对话和投递状态都有了这一条，就交给引擎数据显示（同一个 id，气泡不重挂）
     if (chat.sending?.length) {
       const known = new Set(chat.conversation.messages.map((m) => m.messageId));
@@ -326,6 +333,47 @@ export class RealDesk {
       chat.sending = chat.sending.filter((p) => !(known.has(p.messageId) && routed.has(p.messageId)));
     }
     this.chats.set(roleId, chat);
+  }
+
+  /**
+   * 别的对话里发给这个岗位的话（见 ChatWorld.elsewhere）：mailbox 视图里收件人是它、又不在老板那条对话里的；
+   * 投递状态只能按对话查（conversation.deliveryStatus 必须带 conversationId），一条对话查一次，查不到的那条对话这次先不显示
+   */
+  private async elsewhere(role: RoleAddress, box: ChatWorld['conversation']): Promise<NonNullable<ChatWorld['elsewhere']>> {
+    const own = `owner/${role.roleId}`;
+    const mine = new Set(box.deliveries.filter((d) => d.recipient.roleId === role.roleId).map((d) => d.messageId));
+    const messages = box.messages.filter((m) => m.conversationId !== own && mine.has(m.messageId));
+    const conversations = [...new Set(messages.map((m) => m.conversationId))];
+    const status = await Promise.all(
+      conversations.map((conversationId) => desk.intervention().query({ method: 'conversation.deliveryStatus', target: role, params: { conversationId } })),
+    );
+    const deliveries = status.flatMap((s) => (s.ok ? (s.value as unknown as ChatWorld['deliveries']).messages : []));
+    return { messages, deliveries };
+  }
+
+  /**
+   * 就地连接（EngineOp role.connect），旧引擎没有“选 Agent”这一步（Chaunyzhang/rawdesk#17 才有），照岗位设置的做法分三步：
+   * 本机这家 Agent 的登录登记成账号（同一个目录登记几次都是同一个账号）→ 绑给岗位 → 模型和思考强度存进正在用的那套配置。
+   * 绑上以后引擎下一次扫等着的唤醒就会接着跑
+   */
+  private async connect(company: CreatedOrganization, op: Extract<EngineOp, { kind: 'role.connect' }>, role: RoleAddress | undefined, roleObject: ReturnType<RealDesk['object']>, generation: number) {
+    const login = (await agentLogins()).find((l) => l.driverId === op.driverId);
+    if (!role || !login) return { ok: false as const, text: `无法连接：本机没有 ${harnessName(op.driverId)} 的登录` };
+    const { deviceId, instanceId } = company.company;
+    const registered = await this.command('harness', 'occupancy.registerAccount', company.company, { execution: { deviceId, instanceId }, driverId: op.driverId, configRef: login.configRef, authMode: login.authMode });
+    const accountRef = registered.ok ? (registered.value as { accountRef?: string } | undefined)?.accountRef : undefined;
+    if (!registered.ok) return registered;
+    if (!accountRef) return { ok: false as const, text: `无法连接：${harnessName(op.driverId)} 的登录未能登记` };
+    if (!this.manage.accounts.some((a) => a.accountRef === accountRef)) this.manage.accounts.push({ accountRef, driverId: op.driverId, configRef: login.configRef, authMode: login.authMode });
+    const scope = roleObject?.values.executionScope ?? { scope: 'company', companyId: company.company.companyId };
+    const bound = await this.command('harness', 'occupancy.bindAccount', role, { selection: { accountRef, driverId: op.driverId, model: op.model }, scope, occupancyGeneration: generation, ...(generation > 0 ? { mode: 'carry' } : {}) });
+    if (!bound.ok) return bound;
+    const settings = roleObject?.settings ?? {};
+    const configs = settings.configurations ?? [];
+    const name = configs.find((c) => c.name === settings.selectedConfiguration)?.name ?? configs[0]?.name ?? '日常';
+    const next = { name, harness: op.driverId, model: op.model, ...(op.effort ? { reasoningEffort: op.effort as NonNullable<(typeof configs)[number]['reasoningEffort']> } : {}) };
+    const configurations = configs.some((c) => c.name === name) ? configs.map((c) => (c.name === name ? next : c)) : [...configs, next];
+    return this.command('organization', 'organization.reviseSettings', company.company, { subject: { kind: 'role', id: op.roleId }, settings: { ...settings, configurations, selectedConfiguration: name } }, roleObject?.settingsVersion ?? 0);
   }
 
   /** 岗位或临时 Worker 的完整地址 */
@@ -419,8 +467,27 @@ export class RealDesk {
     void this.send(source.round.role.roleId, text, source.sourceId);
   }
 
+  /** 选工作目录：主进程弹框、换算或登记（渲染进程不经手路径登记）；新登记的目录马上进“这台电脑登记的目录” */
+  async pickFolder(): Promise<PickedFolder | undefined> {
+    const x = await desk.organization().pickFolder();
+    if (!x.ok) {
+      this.say({ tone: 'error', text: errorText(x.error) });
+      return undefined;
+    }
+    if (x.value) {
+      this.manage.folders = await desk.organization().folders();
+      this.changed();
+    }
+    return x.value;
+  }
+
+  /** 选本机路径（账号档案）：只回路径，不登记 */
+  pickPath(): Promise<string | undefined> {
+    return pickDirectory();
+  }
+
   reply(roleId: string) {
-    this.go({ page: 'chat', roleId, settings: undefined, focus: this.route.focus + 1 });
+    this.go({ page: 'chat', roleId, settings: undefined, company: undefined, focus: this.route.focus + 1 });
   }
 
   // ---------- 管理类：读（老板 2026-12-05：引擎支持的能力都要有界面可以操作） ----------
@@ -440,7 +507,7 @@ export class RealDesk {
           if (x.ok) {
             m.wakes.set(role.roleId, x.value as WakeStatus);
             delete m.errors.wakes;
-          } else m.errors.wakes = `读不到定时：${errorText(x.error)}`;
+          } else m.errors.wakes = `无法读取定时：${errorText(x.error)}`;
         }),
       );
       jobs.push(desk.organization().folders().then((x) => (m.folders = x)));
@@ -452,16 +519,7 @@ export class RealDesk {
           }),
         );
       }
-      if (this.object('role', role.roleId)) {
-        jobs.push(
-          desk.organization().query({ method: 'revisions.list', target: company.company, params: { subject: { kind: 'role', id: role.roleId } } }).then((x) => {
-            if (x.ok) {
-              m.revisions.set(`role:${role.roleId}`, (x.value as { revisions: RevisionSummary[] }).revisions);
-              delete m.errors.revisions;
-            } else m.errors.revisions = `读不到改动历史：${errorText(x.error)}`;
-          }),
-        );
-      }
+      if (this.object('role', role.roleId)) jobs.push(this.readRevisions(company, { kind: 'role', id: role.roleId }));
     }
     if (r.settings) {
       jobs.push(
@@ -475,22 +533,28 @@ export class RealDesk {
               ...(s.selection?.previousHealthyBuild?.buildId ? { previous: s.selection.previousHealthyBuild.buildId } : {}),
             };
             delete m.errors.runtime;
-          } else m.errors.runtime = `读不到版本：${errorText(x.status.error)}`;
+          } else m.errors.runtime = `无法读取版本：${errorText(x.status.error)}`;
         }),
         desk.organization().folders().then((x) => {
           m.folders = x;
         }),
       );
-      if (r.settings === 'rules') {
+    }
+    // 公司设置（老板 2026-12-06 按主体分层）：基本要本机目录（挑默认目录），用量读预算，审批规则、修改记录打开时才读
+    if (r.company) {
+      jobs.push(desk.organization().folders().then((x) => (m.folders = x)));
+      if (r.company === 'rules') {
         jobs.push(
           desk.approval().rules(company.company).then((x) => {
             if (x.ok) {
               this.world.rules = x.value as unknown as World['rules'];
               delete m.errors.rules;
-            } else m.errors.rules = `读不到不可逆清单：${errorText(x.error)}`;
+            } else m.errors.rules = `无法读取审批规则：${errorText(x.error)}`;
           }),
         );
       }
+      if (r.company === 'usage') jobs.push(this.readBudget(company));
+      if (r.company === 'history') jobs.push(this.readRevisions(company, { kind: 'company', id: company.company.companyId }));
     }
     if (r.business) {
       const businessId = r.business.id;
@@ -499,7 +563,7 @@ export class RealDesk {
         jobs.push(
           desk.owner().grants(company.company, { businessId }).then((x) => {
             if (!x.ok) {
-              m.errors.grants = `读不到凭据授权：${errorText(x.error)}`;
+              m.errors.grants = `无法读取凭据：${errorText(x.error)}`;
               return;
             }
             const mine = x.value.grants as unknown as World['grants']['grants'];
@@ -508,12 +572,22 @@ export class RealDesk {
           }),
         );
       }
-    }
-    // 用量是设置（老板 2026-12-06）：打开设置 › 公司 › 用量时读预算
-    if (r.settings === 'usage') {
-      jobs.push(this.readBudget(company));
+      // 基本里有本业务的预算那一行（只显示）；修改记录打开时才读
+      if (r.business.section === 'basics') jobs.push(this.readBudget(company));
+      if (r.business.section === 'history') jobs.push(this.readRevisions(company, { kind: 'node', id: businessId }));
     }
     await Promise.all(jobs);
+  }
+
+  /** revisions.list：岗位、业务、公司的修改记录，按“kind:id”存 */
+  private readRevisions(company: CreatedOrganization, subject: Subject) {
+    const m = this.manage;
+    return desk.organization().query({ method: 'revisions.list', target: company.company, params: { subject } }).then((x) => {
+      if (x.ok) {
+        m.revisions.set(`${subject.kind}:${subject.id}`, (x.value as { revisions: RevisionSummary[] }).revisions);
+        delete m.errors.revisions;
+      } else m.errors.revisions = `${subject.kind === 'role' ? '无法读取历史版本' : '无法读取修改记录'}：${errorText(x.error)}`;
+    });
   }
 
   private async readBudget(company: CreatedOrganization) {
@@ -523,7 +597,7 @@ export class RealDesk {
       desk.owner().budget({ company: company.company, params: params as never });
     const whole = await read({ scope: 'company', companyId });
     if (!whole.ok) {
-      m.errors.budget = `读不到预算：${errorText(whole.error)}`;
+      m.errors.budget = `无法读取预算：${errorText(whole.error)}`;
       return;
     }
     if (whole.value.snapshot) m.budget = whole.value.snapshot as unknown as BudgetSnapshot<'wire'>;
@@ -628,7 +702,7 @@ export class RealDesk {
     const company = this.company;
     if (!company) return;
     let outcome: { ok: boolean; error?: CommandError | undefined; cancelled?: boolean };
-    let done = '好了';
+    let done = '已完成';
     const role = 'roleId' in op ? this.address(op.roleId) : undefined;
     const roleObject = 'roleId' in op ? this.object('role', op.roleId) : undefined;
     const generation = 'roleId' in op ? (this.world.occupancy.get(op.roleId)?.occupancyGeneration ?? 0) : 0;
@@ -636,19 +710,19 @@ export class RealDesk {
     switch (op.kind) {
       case 'role.basics':
         outcome = await this.command('organization', 'organization.update', company.company, { subject, changes: { displayName: op.displayName, responsibility: op.responsibility } }, roleObject?.version);
-        done = '岗位名字和职责改好了';
+        done = '已保存';
         break;
       case 'role.supervisor':
         outcome = await this.setSupervisor(company, op.roleId, op.supervisorId);
-        done = op.supervisorId ? '上级改好了' : '去掉了上级';
+        done = op.supervisorId ? '已更新上级' : '已移除上级';
         break;
       case 'role.defaultRoot':
         outcome = await this.command('organization', 'organization.update', company.company, { subject, changes: { defaultRoot: op.root } }, roleObject?.version);
-        done = '默认目录改好了';
+        done = '已更新默认目录';
         break;
       case 'role.settings':
         outcome = await this.command('organization', 'organization.reviseSettings', company.company, { subject, settings: op.settings }, roleObject?.settingsVersion ?? 0);
-        done = '岗位设置存好了，下一轮起生效';
+        done = '已保存，下一轮生效';
         break;
       case 'role.model': {
         const settings = roleObject?.settings ?? {};
@@ -666,7 +740,7 @@ export class RealDesk {
         });
         outcome = await this.command('organization', 'organization.reviseSettings', company.company, { subject, settings: { ...settings, configurations: next, selectedConfiguration: name } }, roleObject?.settingsVersion ?? 0);
         const used = next.find((c) => c.name === name);
-        done = `下一轮起用 ${used?.model ?? ''}${used?.reasoningEffort ? ` · ${effortName(used.reasoningEffort)}` : ''}`;
+        done = `已切换到 ${used?.model ?? ''}${used?.reasoningEffort ? ` · ${effortName(used.reasoningEffort)}` : ''}，下一轮生效`;
         break;
       }
       case 'role.pause':
@@ -678,42 +752,58 @@ export class RealDesk {
           if (x.ok) version = (x.value as { version: number }).version;
         }
         outcome = await this.command('work', op.kind === 'role.pause' ? 'occupancy.pause' : 'occupancy.resume', role, {}, version ?? 0);
-        done = op.kind === 'role.pause' ? '暂停派活了' : '恢复派活了';
+        done = op.kind === 'role.pause' ? '已暂停派活' : '已恢复派活';
         break;
       }
       case 'role.reset':
         if (generation < 1) {
-          this.say({ tone: 'ok', text: '它还没开过会话，不用重开' });
+          this.say({ tone: 'ok', text: '暂无会话' });
           return;
         }
         outcome = await this.command('harness', 'occupancy.reset', role, { occupancyGeneration: generation });
-        done = '会话重开了，下一轮从头开始';
+        done = '已重开会话';
         break;
       case 'worker.close': {
         // 要带 Worker 的版本号；没跑过的 Worker 占用代数在 Worker 列表里
         const worker = this.world.workers.workers.find((x) => x.worker.role.roleId === op.roleId);
         const occupancyGeneration = worker?.occupancyGeneration ?? worker?.occupancy.occupancyGeneration ?? generation;
         outcome = await this.command('work', 'occupancy.close', role, { occupancyGeneration }, worker?.worker.version);
-        done = 'Worker 收回了';
+        done = '已收回 Worker';
         break;
       }
       case 'role.bind': {
         const scope = roleObject?.values.executionScope ?? { scope: 'company', companyId: company.company.companyId };
         const selection = { accountRef: op.accountRef, driverId: op.driverId, ...(op.model ? { model: op.model } : {}) };
         outcome = await this.command('harness', 'occupancy.bindAccount', role, { selection, scope, occupancyGeneration: generation, ...(generation > 0 ? { mode: 'carry' } : {}) });
-        done = '账号绑好了';
+        done = '已绑定账号';
+        break;
+      }
+      case 'role.connect': {
+        const chat = this.chats.get(op.roleId);
+        const mark = (state?: 'pending' | 'done') => {
+          if (!chat) return;
+          if (state) chat.connect = state;
+          else delete chat.connect;
+          this.changed();
+        };
+        mark('pending');
+        const result = await this.connect(company, op, role, roleObject, generation);
+        mark(result.ok ? 'done' : undefined);
+        if ('text' in result) return this.say({ tone: 'error', text: result.text });
+        outcome = result;
+        done = `已连接 ${harnessName(op.driverId)}`;
         break;
       }
       case 'wake.add': {
         const scope = roleObject?.values.executionScope ?? { scope: 'company', companyId: company.company.companyId };
         const rule = { ruleId: id(), scope, ...this.scheduleTime(op.localTime, op.repeat), overlap: 'earlier', gap: 'nextValid', missed: 'coalesce', prompt: op.prompt };
         outcome = await this.command('collaboration', 'wakeups.schedule', role, rule);
-        done = '定时加好了';
+        done = '已添加定时';
         break;
       }
       case 'wake.edit': {
         const registration = this.manage.wakes.get(op.roleId)?.schedules.find((x) => x.rule.ruleId === op.ruleId);
-        if (!registration) return this.say({ tone: 'error', text: '读不到这个定时，界面刷新后再改' });
+        if (!registration) return this.say({ tone: 'error', text: '无法读取定时，请刷新后重试' });
         const old = registration.rule;
         // 只拨了开关：时间和重复不动（不然下一次会被挪到明天）
         const same = op.prompt === old.prompt && op.localTime === old.localTime.slice(11, 16) && repeats.find((r) => r.value === op.repeat)?.rule === old.recurrence;
@@ -721,39 +811,39 @@ export class RealDesk {
         delete base.recurrence;
         const rule = same ? old : { ...base, ...this.scheduleTime(op.localTime, op.repeat), prompt: op.prompt };
         outcome = await this.command('collaboration', 'wakeups.update', role, { kind: 'schedule', rule, active: op.active }, registration.version);
-        done = !same ? '定时改好了' : op.active ? '定时恢复了' : '定时暂停了';
+        done = !same ? '已更新定时' : op.active ? '已恢复定时' : '已暂停定时';
         break;
       }
       case 'wake.remove': {
         const registration = this.manage.wakes.get(op.roleId)?.schedules.find((x) => x.rule.ruleId === op.ruleId);
         outcome = await this.command('collaboration', 'wakeups.remove', role, { ruleId: op.ruleId }, registration?.version);
-        done = '定时删掉了';
+        done = '已删除定时';
         break;
       }
       case 'loop.add': {
         const scope = roleObject?.values.executionScope ?? { scope: 'company', companyId: company.company.companyId };
         outcome = await this.command('collaboration', 'wakeups.setLoop', role, { loopId: id(), scope, active: true, ...(op.prompt ? { prompt: op.prompt } : {}) });
-        done = '循环开好了：这一轮做完它会接着来一轮';
+        done = '已添加循环';
         break;
       }
       case 'loop.set': {
         const registration = this.manage.wakes.get(op.roleId)?.loops.find((x) => x.loop.loopId === op.loopId);
-        if (!registration) return this.say({ tone: 'error', text: '读不到这个循环，界面刷新后再改' });
+        if (!registration) return this.say({ tone: 'error', text: '无法读取循环，请刷新后重试' });
         outcome = await this.command('collaboration', 'wakeups.update', role, { kind: 'loop', loop: { ...registration.loop, active: op.active } }, registration.version);
-        done = op.active ? '循环恢复了' : '循环暂停了';
+        done = op.active ? '已恢复循环' : '已暂停循环';
         break;
       }
       case 'loop.remove': {
         const registration = this.manage.wakes.get(op.roleId)?.loops.find((x) => x.loop.loopId === op.loopId);
         outcome = await this.command('collaboration', 'wakeups.remove', role, { loopId: op.loopId }, registration?.version);
-        done = '循环删掉了';
+        done = '已删除循环';
         break;
       }
       case 'role.scope': {
         const companyId = company.company.companyId;
         const executionScope = op.businessId ? { scope: 'business', companyId, businessId: op.businessId } : { scope: 'company', companyId };
         outcome = await this.command('organization', 'organization.update', company.company, { subject, changes: { executionScope } }, roleObject?.version);
-        done = op.businessId ? '换好了业务' : '改成公司直属了';
+        done = op.businessId ? '已更新所属业务' : '已改为公司直属';
         if (outcome.ok) {
           // 上级要是不在新业务、也不是公司直属，一并去掉，到“上级”重挑
           await this.readOrganization(company);
@@ -762,58 +852,58 @@ export class RealDesk {
           const bossBusiness = boss ? objects.find((o) => o.subject.kind === 'role' && o.subject.id === boss)?.values.executionScope?.businessId : undefined;
           if (boss && bossBusiness !== undefined && bossBusiness !== op.businessId) {
             const cut = await this.setSupervisor(this.company ?? company, op.roleId, undefined);
-            done = cut.ok ? `${done}；原来的上级不在这里，去掉了，到“上级”重挑` : `${done}，原来的上级没去掉：${errorText(cut.error)}`;
+            done = cut.ok ? `${done}，已移除原上级` : `${done}，无法移除原上级：${errorText(cut.error)}`;
           }
         }
         break;
       }
       case 'role.tags':
         outcome = await this.command('organization', 'organization.update', company.company, { subject, changes: { permissionTags: op.tags } }, roleObject?.version);
-        done = '权限标签改好了';
+        done = '已更新权限标签';
         break;
       case 'role.replace': {
         const selection = { accountRef: op.accountRef, driverId: op.driverId, ...(op.model ? { model: op.model } : {}) };
         outcome = await this.command('harness', 'occupancy.replace', role, { occupancyGeneration: generation, selection, mode: op.mode });
-        done = op.mode === 'carry' ? '换好了账号，带着上下文接着干' : '换好了账号，下一轮从头开始';
+        done = op.mode === 'carry' ? '已更换账号，保留上下文' : '已更换账号，清空上下文';
         break;
       }
       case 'role.stopSubagent': {
         const child = this.manage.live.get(op.roleId)?.find((b) => b.kind === 'subagent' && b.subagentId === op.subagentId);
-        if (!child) return this.say({ tone: 'error', text: '这个子 Agent 已经不在跑了' });
+        if (!child) return this.say({ tone: 'error', text: '子 Agent 已停止' });
         outcome = await this.command('harness', 'occupancy.stopSubagent', role, { parent: child.target, subagentId: op.subagentId });
-        done = '让这个子 Agent 停下了';
+        done = '已停止子 Agent';
         break;
       }
       case 'skill.update': {
         const source = this.folderRef(company, op.rootId, op.relativePath);
         const x = await this.command('organization', 'extensions.updateSkill', company.company, { packageId: op.packageId, source, roleIds: [op.roleId] });
         const skill = x.ok ? (x.value as { version?: string } | undefined) : undefined;
-        done = `技能更新好了${skill?.version ? `：${op.packageId} ${skill.version}` : ''}`;
+        done = `已更新技能${skill?.version ? `：${op.packageId} ${skill.version}` : ''}`;
         outcome = x;
         break;
       }
       case 'skill.export': {
         const destination = this.folderRef(company, op.rootId, op.relativePath);
         outcome = await this.command('organization', 'extensions.shareSkill', company.company, { skill: { packageId: op.packageId, version: op.version }, destination });
-        done = `导出好了：${op.packageId} ${op.version}`;
+        done = `已导出：${op.packageId} ${op.version}`;
         break;
       }
       case 'assignment.withdraw':
       case 'assignment.transfer': {
         const a = this.findAssignment(op.assignmentId);
-        if (!a) return this.say({ tone: 'error', text: '读不到这张单，界面刷新后再试' });
+        if (!a) return this.say({ tone: 'error', text: '无法读取任务，请刷新后重试' });
         const toRole = op.kind === 'assignment.transfer' ? this.address(op.toRoleId) : undefined;
-        if (op.kind === 'assignment.transfer' && !toRole) return this.say({ tone: 'error', text: '找不到要转给的岗位' });
+        if (op.kind === 'assignment.transfer' && !toRole) return this.say({ tone: 'error', text: '未找到目标岗位' });
         const params = { actionId: id(), assignmentId: op.assignmentId, stateVersion: a.state?.version ?? a.version ?? 1, reason: op.reason, ...(toRole ? { toRole } : {}) };
         outcome = await this.command('collaboration', op.kind === 'assignment.withdraw' ? 'assignments.withdraw' : 'assignments.transfer', a.assignment.origin.role, params);
-        done = op.kind === 'assignment.withdraw' ? '这张单撤回了' : '转派好了';
+        done = op.kind === 'assignment.withdraw' ? '已撤回任务' : '已转派';
         break;
       }
       case 'assignment.rework': {
         const a = this.findAssignment(op.assignmentId);
-        if (!a) return this.say({ tone: 'error', text: '读不到这张单，界面刷新后再试' });
+        if (!a) return this.say({ tone: 'error', text: '无法读取任务，请刷新后重试' });
         outcome = await this.command('work', 'assignments.returnForRework', a.assignment.origin.role, { assignmentId: op.assignmentId, messageId: id(), body: op.body });
-        done = '打回去返工了';
+        done = '已退回返工';
         break;
       }
       case 'revision.restore': {
@@ -821,7 +911,7 @@ export class RealDesk {
         outcome = op.what === 'object'
           ? await this.command('organization', 'organization.update', company.company, { subject: op.subject, restoreVersion: op.version }, object?.version)
           : await this.command('organization', 'organization.reviseSettings', company.company, { subject: op.subject, restoreVersion: op.version }, object?.settingsVersion ?? 0);
-        done = `恢复到第 ${op.version} 版了`;
+        done = `已恢复到第 ${op.version} 版`;
         break;
       }
       case 'account.register': {
@@ -830,7 +920,7 @@ export class RealDesk {
         if (x.ok) {
           const ref = (x.value as { accountRef?: string } | undefined)?.accountRef ?? op.configRef;
           this.manage.accounts.push({ accountRef: ref, driverId: op.driverId, configRef: op.configRef, authMode: op.authMode });
-          done = `账号登记好了：${ref}`;
+          done = `已添加账号：${ref}`;
         }
         outcome = x;
         break;
@@ -838,56 +928,56 @@ export class RealDesk {
       case 'notifications':
         // 带上刚读到的版本号引擎也报写冲突，不带才收（Chaunyzhang/rawdesk#7）
         outcome = await this.command('collaboration', 'notifications.configure', company.company, { enabled: op.enabled, sound: op.sound });
-        done = '通知设置存好了';
+        done = '已保存';
         break;
       case 'company.rename': {
         const object = this.object('company', company.company.companyId);
         outcome = await this.command('organization', 'organization.update', company.company, { subject: { kind: 'company', id: company.company.companyId }, changes: { displayName: op.name } }, object?.version);
-        done = '公司名改好了';
+        done = '已更新公司名';
         break;
       }
       case 'company.office': {
         const object = this.object('company', company.company.companyId);
         outcome = await this.command('organization', 'organization.update', company.company, { subject: { kind: 'company', id: company.company.companyId }, changes: { office: op.office } }, object?.version);
-        done = '办公目录改好了';
+        done = '已更新默认目录';
         break;
       }
       case 'business.rename': {
         const object = this.object('node', op.businessId);
         outcome = await this.command('organization', 'organization.update', company.company, { subject: { kind: 'node', id: op.businessId }, changes: { displayName: op.name } }, object?.version);
-        done = '业务名改好了';
+        done = '已更新名称';
         break;
       }
       case 'business.roots': {
         const object = this.object('node', op.businessId);
         outcome = await this.command('organization', 'organization.update', company.company, { subject: { kind: 'node', id: op.businessId }, changes: { roots: op.roots } }, object?.version);
-        done = '工作目录改好了';
+        done = '已更新工作目录';
         break;
       }
       case 'runtime.rollback': {
         const updateId = this.manage.runtime?.updateId;
         const x = await desk.runtime().rollback(id(), updateId ? { updateId } : {});
         outcome = 'error' in x && x.error ? { ok: false, error: x.error } : { ok: true };
-        done = '开始退回上一版';
+        done = '正在回退';
         break;
       }
       case 'folder.add': {
         const x = await desk.organization().chooseFolder();
         if (x.ok && !x.value) return;
         outcome = x.ok ? { ok: true } : { ok: false, error: x.error };
-        done = '目录登记好了';
+        done = '已添加目录';
         break;
       }
       case 'rules.set':
         outcome = await this.ownerChange('approvals.setRules', { rules: op.rules }, this.world.rules.version);
-        done = '不可逆清单改好了';
+        done = '已更新审批规则';
         break;
       case 'grant.set': {
         const current = this.world.grants.grants.find((g) => g.grant.businessId === op.businessId && g.grant.credentialRef === op.credentialRef);
         const { deviceId, instanceId } = company.company;
         const grant = { businessId: op.businessId, credentialRef: op.credentialRef, execution: current?.grant.execution ?? { deviceId, instanceId }, granted: op.granted };
         outcome = await this.ownerChange('privacy.setGrant', { grant }, current?.version ?? 0);
-        done = op.granted ? '授权打开了' : '授权关掉了';
+        done = op.granted ? '已授权' : '已取消授权';
         break;
       }
       case 'item.answer': {
@@ -898,7 +988,7 @@ export class RealDesk {
           ...(op.option ? { option: op.option } : {}), ...(op.body ? { body: op.body } : {}),
         };
         outcome = await this.command('collaboration', 'inbox.reply', company.company, params, item.version);
-        done = '回答发出去了';
+        done = '已发送';
         break;
       }
       case 'limit.set': {
@@ -910,50 +1000,50 @@ export class RealDesk {
               ? this.manage.budget?.company
               : this.manage.businessBudgets.get(scope.scopeId)?.business;
         outcome = await this.ownerChange('budget.setLimit', { limit: { scope: op.scope, limit: op.limit } }, balance?.limitVersion ?? 0);
-        done = '预算上限改好了';
+        done = '已更新上限';
         break;
       }
       case 'org.addBusiness': {
         const businessId = `business-${id().slice(0, 8)}`;
         outcome = await this.command('organization', 'organization.create', company.company, { kind: 'node', id: businessId, displayName: op.name, executionScope: { scope: 'business', companyId: company.company.companyId, businessId } }, 0);
-        done = `业务“${op.name}”建好了`;
+        done = `已创建业务“${op.name}”`;
         break;
       }
       case 'org.addRole': {
         const executionScope = op.businessId ? { scope: 'business', companyId: company.company.companyId, businessId: op.businessId } : { scope: 'company', companyId: company.company.companyId };
         const roleId = `role-${id().slice(0, 8)}`;
         outcome = await this.command('organization', 'organization.create', company.company, { kind: 'role', id: roleId, displayName: op.name, executionScope, ...(op.responsibility ? { responsibility: op.responsibility } : {}) }, 0);
-        done = `岗位“${op.name}”建好了`;
+        done = `已创建岗位“${op.name}”`;
         // 建岗位不收上下级（Spec §3 接口缺），建完再改一次公司的关系表
         if (outcome.ok && op.supervisorId) {
           await this.readOrganization(company);
           const linked = await this.setSupervisor(company, roleId, op.supervisorId);
-          if (!linked.ok) done = `岗位“${op.name}”建好了，上级没挂上：${errorText(linked.error)}`;
+          if (!linked.ok) done = `已创建岗位“${op.name}”，无法设置上级：${errorText(linked.error)}`;
         }
         break;
       }
       case 'org.archive': {
         const object = this.object(op.subject.kind, op.subject.id);
         outcome = await this.command('organization', 'organization.archive', company.company, { subject: op.subject }, object?.version);
-        done = '归档了';
+        done = '已归档';
         break;
       }
       case 'skill.install': {
         const source = { ownerDeviceId: company.company.deviceId, rootId: op.rootId, relativePath: op.relativePath || '.' };
         const x = await this.command('organization', 'extensions.installSkill', company.company, { source, roleIds: [op.roleId] });
         const skill = x.ok ? (x.value as { name?: string; version?: string } | undefined) : undefined;
-        done = `技能装好了${skill?.name ? `：${skill.name} ${skill.version ?? ''}` : ''}`;
+        done = `已安装技能${skill?.name ? `：${skill.name} ${skill.version ?? ''}` : ''}`;
         outcome = x;
         break;
       }
       case 'worker.spawn': {
         const parent = this.address(op.parentRoleId);
         outcome = await this.command('work', 'organization.spawnWorker', parent, { displayName: op.displayName, presetRoleKey: op.presetRoleKey });
-        done = `临时 Worker“${op.displayName}”派出去了`;
+        done = `已派出临时 Worker“${op.displayName}”`;
         break;
       }
     }
-    if (outcome.cancelled) this.say({ tone: 'error', text: '本人确认取消了，没改' });
+    if (outcome.cancelled) this.say({ tone: 'error', text: '已取消，未更改' });
     else this.say(outcome.ok ? { tone: 'ok', text: done } : { tone: 'error', text: errorText(outcome.error) });
     void this.refresh();
   }

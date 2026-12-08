@@ -2,8 +2,9 @@ import { Bot, Clock, FolderOpen, History, Puzzle, ScrollText, UserRound } from '
 import { useState, type ReactNode } from 'react';
 import type { NamedConfiguration, RoleSettings } from '@rawdesk/contracts/organization';
 import { Button, Dialog, FormRow, Input, Select, Switch, Text, TextArea, useSubmit } from '../shared/ui/index.js';
-import { useActions, type RolePanelView, efforts, harnesses, modelsOf, repeats, type Repeat, type RoleSection } from '../features/desk/index.js';
-import { Block, Entry, Form, Line, NoFolder, SettingsFrame, type FrameSection } from './SettingsDialog.js';
+import { useActions, type RolePanelView, effortsOf, findModel, harnesses, modelsOf, repeats, type Repeat, type RoleSection } from '../features/desk/index.js';
+import { useAgentModels } from '../shared/api/index.js';
+import { Block, Entry, Form, Line, NoFolder, RevisionList, SettingsFrame, type FrameSection } from './SettingsDialog.js';
 
 /** 岗位设置的分区（Spec §3 岗位设置弹窗；顺序照 Copilot Studio 的 Agent 概览） */
 const sections: readonly FrameSection<RoleSection>[] = [
@@ -13,7 +14,7 @@ const sections: readonly FrameSection<RoleSection>[] = [
   { key: 'instructions', icon: ScrollText, label: '指令' },
   { key: 'skills', icon: Puzzle, label: '技能' },
   { key: 'wakes', icon: Clock, label: '定时' },
-  { key: 'history', icon: History, label: '改动历史' },
+  { key: 'history', icon: History, label: '历史版本' },
 ];
 
 function Basics({ view }: { view: RolePanelView }) {
@@ -22,9 +23,9 @@ function Basics({ view }: { view: RolePanelView }) {
   const [duty, setDuty] = useState(view.responsibility);
   const check = useSubmit();
   const changed = name.trim() !== view.name || duty !== view.responsibility;
-  const missingName = name.trim() ? undefined : '要填名字';
+  const missingName = name.trim() ? undefined : '请输入名称';
   return (
-    <Block title="名字和职责">
+    <Block>
       <Form
         action={
           <Button size="sm" variant="primary" disabled={!changed} onClick={() => check.submit([missingName], () => run?.({ kind: 'role.basics', roleId: view.roleId, displayName: name.trim(), responsibility: duty }))}>
@@ -32,8 +33,8 @@ function Basics({ view }: { view: RolePanelView }) {
           </Button>
         }
       >
-        <FormRow label="名字" error={check.show(missingName)}>
-          <Input label="名字" value={name} onChange={(e) => setName(e.target.value)} />
+        <FormRow label="名称" error={check.show(missingName)}>
+          <Input label="名称" value={name} onChange={(e) => setName(e.target.value)} />
         </FormRow>
         <FormRow stacked label="职责">
           <TextArea framed label="职责" rows={4} value={duty} onChange={(e) => setDuty(e.target.value)} />
@@ -44,9 +45,9 @@ function Basics({ view }: { view: RolePanelView }) {
 }
 
 /**
- * 放在哪、上级：同一组两行，选了就生效（老板 2026-12-06：单选的下拉不配保存）。
- * 放在：公司直属或某个业务（岗位对象的 executionScope）；换了以后上级要是不在新业务，引擎那边一并去掉，到“上级”重挑。
- * 上级：同一业务的岗位和公司直属岗位里挑（不含自己和自己的下级），或者没有上级。
+ * 所属业务、上级：同一组两行，选了就生效（老板 2026-12-06：单选的下拉不配保存）。
+ * 所属业务：公司直属或某个业务（岗位对象的 executionScope）；换了以后上级要是不在新业务，引擎那边一并去掉，到“上级”重挑。
+ * 上级：同一业务的岗位和公司直属岗位里挑（不含自己和自己的下级），或者“无”。
  */
 function Placement({ view }: { view: RolePanelView }) {
   const run = useActions()?.engine;
@@ -54,9 +55,9 @@ function Placement({ view }: { view: RolePanelView }) {
   const [boss, setBoss] = useState(view.supervisor);
   return (
     <Block>
-      <FormRow label="放在" hint="换了以后，不在新业务的上级会去掉">
+      <FormRow label="所属业务">
         <Select
-          label="放在"
+          label="所属业务"
           value={where}
           options={view.places.map((p) => ({ value: p.id, label: p.name }))}
           onChange={(id) => {
@@ -69,7 +70,7 @@ function Placement({ view }: { view: RolePanelView }) {
         <Select
           label="上级"
           value={boss}
-          options={[{ value: '', label: '没有上级' }, ...view.supervisors.map((r) => ({ value: r.id, label: r.name }))]}
+          options={[{ value: '', label: '无' }, ...view.supervisors.map((r) => ({ value: r.id, label: r.name }))]}
           onChange={(id) => {
             setBoss(id);
             if (id !== view.supervisor) run?.({ kind: 'role.supervisor', roleId: view.roleId, ...(id ? { supervisorId: id } : {}) });
@@ -95,16 +96,39 @@ function Tags({ view }: { view: RolePanelView }) {
           </Button>
         }
       >
-        <FormRow label="权限标签" hint="几个标签用逗号隔开">
-          <Input label="权限标签" value={text} placeholder="还没有" onChange={(e) => setText(e.target.value)} />
+        <FormRow label="权限标签">
+          <Input label="权限标签" value={text} placeholder="用逗号分隔" onChange={(e) => setText(e.target.value)} />
         </FormRow>
       </Form>
     </Block>
   );
 }
 
-/** 基本：名字和职责、放在、上级、权限标签（各自保存：引擎里是各自的改动） */
+/**
+ * 临时 Worker 的“基本”（老板 2026-12-06 按主体分层）：Worker 不单独设置，只一行“设置沿用 X”，右边“打开 X 的岗位设置”。
+ * 定时照旧在“定时”里（运行控制，不是设置）
+ */
+function Inherits({ view }: { view: RolePanelView }) {
+  const act = useActions();
+  const parent = view.parent;
+  if (!parent) return <Text tone="secondary">读不到派它的岗位</Text>;
+  return (
+    <Block note="临时 Worker 不单独设置：Agent 与模型、指令、技能、工作目录都跟派它的岗位">
+      <Line
+        name={`设置沿用 ${parent.name}`}
+        end={
+          <Button size="sm" onClick={() => act?.roleSettings('basics', parent.id)}>
+            打开 {parent.name} 的岗位设置
+          </Button>
+        }
+      />
+    </Block>
+  );
+}
+
+/** 基本：名称和职责、所属业务、上级、权限标签（各自保存：引擎里是各自的改动）；临时 Worker 是“设置沿用 X” */
 function BasicsPage({ view }: { view: RolePanelView }) {
+  if (view.worker) return <Inherits view={view} />;
   return (
     <>
       <Basics view={view} />
@@ -114,20 +138,26 @@ function BasicsPage({ view }: { view: RolePanelView }) {
   );
 }
 
+/** 沿用的是哪一层：“业务「网站」” / “公司「一人公司」” */
+const layerOf = (from: 'business' | 'company', name: string) => `${from === 'business' ? '业务' : '公司'}「${name}」`;
+
 /**
- * 工作目录：这个岗位的默认目录（引擎只许岗位有默认目录），从这台电脑登记的目录里挑，选了就生效；
- * 没设时跟业务的首选目录（公司直属的跟公司办公目录），按钮上写这句占位字，不当假选项。本机一个目录都没登记时只写一行 + “登记新目录…”。
+ * 工作目录：这个岗位的默认目录（引擎只许岗位有默认目录），从本机登记的目录（设置 › 文件访问）里挑，选了就生效。
+ * 没设时沿用上一层（老板 2026-12-06：下层没设的沿用上一层，写明从哪一层沿用来的）：按钮上写占位字“沿用业务「网站」”，不当假选项；
+ * 下面一行小字写沿用来的目录。自己设了以后改不回沿用（引擎不能清掉 defaultRoot）。本机一个目录都没登记时只写一行 + “添加目录…”。
  */
 function Folders({ view }: { view: RolePanelView }) {
   const run = useActions()?.engine;
   const [root, setRoot] = useState(view.defaultRoot);
-  const follow = view.business ? '跟业务的首选目录' : '跟公司的办公目录';
+  const from = view.inherited;
+  const follow = from ? `沿用${layerOf(from.from, from.name)}` : view.business ? '沿用业务' : '沿用公司';
+  const note = view.defaultRoot ? undefined : from ? `沿用${layerOf(from.from, from.name)}的工作目录：${from.path}` : '业务和公司都没设工作目录';
   const options = [
     ...(view.defaultRoot && !view.folders.some((f) => f.key === view.defaultRoot) ? [{ value: view.defaultRoot, label: view.workdir ?? view.defaultRoot }] : []),
     ...view.folders.map((f) => ({ value: f.key, label: f.path })),
   ];
   return (
-    <Block>
+    <Block note={note}>
       {view.folders.length ? (
         <FormRow label="默认目录">
           <Select
@@ -143,7 +173,7 @@ function Folders({ view }: { view: RolePanelView }) {
           />
         </FormRow>
       ) : (
-        <NoFolder name="默认目录" line={view.defaultRoot ? `现在是 ${view.workdir ?? view.defaultRoot}；要换，先在这台电脑上登记一个目录` : `${follow}；要换，先在这台电脑上登记一个目录`} />
+        <NoFolder name="默认目录" line={view.defaultRoot ? (view.workdir ?? view.defaultRoot) : follow} />
       )}
     </Block>
   );
@@ -164,7 +194,7 @@ function Agent({ view }: { view: RolePanelView }) {
   const accounts = view.accounts.filter((a) => a.driverId === agent.harness);
   const changed = JSON.stringify(agent) !== JSON.stringify(used ?? { name: '日常', harness: 'claude', model: '' });
   const check = useSubmit();
-  const missingModel = changed && !agent.model.trim() ? '要选模型' : undefined;
+  const missingModel = changed && !agent.model.trim() ? '请选择模型' : undefined;
   const save = () => {
     if (changed && agent.model.trim()) {
       const next = { ...agent, model: agent.model.trim() };
@@ -173,9 +203,14 @@ function Agent({ view }: { view: RolePanelView }) {
     }
     if (accountRef) run?.({ kind: 'role.bind', roleId: view.roleId, accountRef, driverId: agent.harness, ...(agent.model.trim() ? { model: agent.model.trim() } : {}) });
   };
-  const models = [...new Set([...(modelsOf[agent.harness] ?? []), ...(agent.model ? [agent.model] : [])])];
+  // 模型表问 Agent 本身：写 Agent 的叫法、菜单右边灰字是精确型号，存精确型号；老的别名（sonnet）对得上就显示成它指向的那个。
+  // 问不到时退回常用别名，再没有就手填
+  const models = useAgentModels(agent.harness);
+  const listed = models?.length ? models : undefined;
+  const found = findModel(listed, agent.model);
+  const aliases = [...new Set([...(modelsOf[agent.harness] ?? []), ...(agent.model ? [agent.model] : [])])];
   return (
-    <Block title="用哪个 Agent 和模型">
+    <Block>
       <Form
         action={
           <Button size="sm" variant="primary" disabled={!changed && !accountRef} onClick={() => check.submit([missingModel], save)}>
@@ -190,26 +225,36 @@ function Agent({ view }: { view: RolePanelView }) {
             options={harnesses}
             onChange={(harness) => {
               // 换 Agent：模型清空重选（参考 Copilot、Cline 先选服务商再选模型），账号回到默认
-              setAgent({ ...agent, harness, model: modelsOf[harness]?.[0] ?? '' });
+              setAgent({ ...agent, harness, model: '' });
               setAccountRef('');
             }}
           />
         </FormRow>
-        <FormRow label="账号" hint={accounts.length ? undefined : '在设置 › 这台电脑 › 账号里登记后会列在这里'}>
-          <Select label="账号" value={accountRef} options={[{ value: '', label: '本机默认账号' }, ...accounts.map((a) => ({ value: a.accountRef, label: a.accountRef }))]} onChange={setAccountRef} />
+        <FormRow label="账号">
+          <Select label="账号" value={accountRef} options={[{ value: '', label: '默认' }, ...accounts.map((a) => ({ value: a.accountRef, label: a.accountRef }))]} onChange={setAccountRef} />
         </FormRow>
         <FormRow label="模型" error={check.show(missingModel)}>
-          {modelsOf[agent.harness]?.length ? (
-            <Select label="模型" value={agent.model} options={models.map((m) => ({ value: m, label: m }))} onChange={(model) => setAgent({ ...agent, model })} />
+          {models === undefined ? (
+            <Select label="模型" value="" options={[]} placeholder="正在加载…" disabled />
+          ) : listed ? (
+            <Select
+              label="模型"
+              value={found?.id ?? agent.model}
+              placeholder="选择模型"
+              options={[...listed.map((m) => ({ value: m.id, label: m.name, hint: m.id })), ...(agent.model && !found ? [{ value: agent.model, label: agent.model }] : [])]}
+              onChange={(model) => setAgent({ ...agent, model })}
+            />
+          ) : modelsOf[agent.harness]?.length ? (
+            <Select label="模型" value={agent.model} options={aliases.map((m) => ({ value: m, label: m }))} onChange={(model) => setAgent({ ...agent, model })} />
           ) : (
-            <Input label="模型" value={agent.model} placeholder="模型名，比如 gpt-5" onChange={(e) => setAgent({ ...agent, model: e.target.value })} />
+            <Input label="模型" value={agent.model} placeholder="例如 gpt-5" onChange={(e) => setAgent({ ...agent, model: e.target.value })} />
           )}
         </FormRow>
         <FormRow label="思考强度">
           <Select
             label="思考强度"
             value={agent.reasoningEffort ?? ''}
-            options={efforts}
+            options={effortsOf(listed ? found?.efforts : undefined)}
             onChange={(v) => setAgent(v ? { ...agent, reasoningEffort: v } : (Object.fromEntries(Object.entries(agent).filter(([k]) => k !== 'reasoningEffort')) as NamedConfiguration))}
           />
         </FormRow>
@@ -218,7 +263,7 @@ function Agent({ view }: { view: RolePanelView }) {
   );
 }
 
-/** 换个账号接手（occupancy.replace）：开过会话才有；接法 带着上下文 / 从头开始 */
+/** 更换账号（occupancy.replace）：开过会话才有；上下文 保留 / 清空 */
 function Replace({ view }: { view: RolePanelView }) {
   const run = useActions()?.engine;
   const { used } = usedConfig(view.settings);
@@ -228,15 +273,15 @@ function Replace({ view }: { view: RolePanelView }) {
   // 没挑过或挑的那个已经不在了，就用第一个：下拉里永远是真账号
   const accountRef = accounts.some((a) => a.accountRef === picked) ? picked : (accounts[0]?.accountRef ?? '');
   const [mode, setMode] = useState<'carry' | 'clear'>('carry');
-  // 这台电脑还没登记这个 Agent 的账号：不摆表单，只写一行原因和去哪登记（老板 2026-12-06：设置里不能摆死东西）
+  // 本机还没添加这个 Agent 的别的账号：不摆表单，只写“暂无其他账号”（老板 2026-12-06：设置里不能摆死东西）
   if (!accounts.length)
     return (
-      <Block title="换个账号接手">
-        <Line name="还没有可以换的账号" line="在设置 › 这台电脑 › 账号里登记后，就能在这里换" />
+      <Block title="更换账号">
+        <Line name="暂无其他账号" />
       </Block>
     );
   return (
-    <Block title="换个账号接手">
+    <Block title="更换账号">
       <Form
         action={
           <Button
@@ -244,20 +289,20 @@ function Replace({ view }: { view: RolePanelView }) {
             variant="primary"
             onClick={() => run?.({ kind: 'role.replace', roleId: view.roleId, accountRef, driverId: harness, ...(used?.model ? { model: used.model } : {}), mode })}
           >
-            换上
+            更换
           </Button>
         }
       >
         <FormRow label="账号">
           <Select label="账号" value={accountRef} options={accounts.map((a) => ({ value: a.accountRef, label: a.accountRef }))} onChange={setAccountRef} />
         </FormRow>
-        <FormRow label="接法">
+        <FormRow label="上下文">
           <Select
-            label="接法"
+            label="上下文"
             value={mode}
             options={[
-              { value: 'carry', label: '带着上下文接着干' },
-              { value: 'clear', label: '从头开始' },
+              { value: 'carry', label: '保留' },
+              { value: 'clear', label: '清空' },
             ]}
             onChange={setMode}
           />
@@ -267,7 +312,7 @@ function Replace({ view }: { view: RolePanelView }) {
   );
 }
 
-/** Agent 与模型：用哪个 Agent 和模型；开过会话的还能换个账号接手 */
+/** Agent 与模型：用哪个 Agent 和模型；开过会话的还能更换账号 */
 function AgentPage({ view }: { view: RolePanelView }) {
   return (
     <>
@@ -290,7 +335,7 @@ function Instructions({ view }: { view: RolePanelView }) {
       settings: { ...view.settings, prompt, soul, ...(view.business ? { businessRules: rules } : {}) },
     });
   return (
-    <Block title="它怎么做事">
+    <Block>
       <Form
         action={
           <Button size="sm" variant="primary" disabled={!changed} onClick={save}>
@@ -301,8 +346,8 @@ function Instructions({ view }: { view: RolePanelView }) {
         <FormRow stacked label="提示词">
           <TextArea framed label="提示词" rows={8} value={prompt} onChange={(e) => setPrompt(e.target.value)} />
         </FormRow>
-        <FormRow stacked label="性格">
-          <TextArea framed label="性格" rows={3} value={soul} onChange={(e) => setSoul(e.target.value)} />
+        <FormRow stacked label="个性">
+          <TextArea framed label="个性" rows={3} value={soul} onChange={(e) => setSoul(e.target.value)} />
         </FormRow>
         {view.business && (
           <FormRow stacked label="业务规则">
@@ -323,7 +368,7 @@ function Skills({ view }: { view: RolePanelView }) {
   return (
     <>
       {skillDialog && <SkillFolder view={view} {...skillDialog} onClose={() => setSkillDialog(undefined)} />}
-      <Block title="已装的">
+      <Block title="已安装">
         {view.skillRefs.length ? (
           view.skillRefs.map((k) => (
             <Entry
@@ -344,28 +389,28 @@ function Skills({ view }: { view: RolePanelView }) {
           ))
         ) : (
           <Entry>
-            <Text role="secondary" tone="tertiary">还没有技能</Text>
+            <Text role="secondary" tone="tertiary">暂无技能</Text>
           </Entry>
         )}
       </Block>
-      <Block title="装一个技能">
+      <Block title="安装技能">
         {view.folders.length ? (
           <Form
             action={
               <Button size="sm" variant="primary" onClick={() => run?.({ kind: 'skill.install', roleId: view.roleId, rootId: root, relativePath: path.trim() || '.' })}>
-                装上
+                安装
               </Button>
             }
           >
-            <FormRow label="在哪个工作目录">
-              <Select label="在哪个工作目录" value={root} options={view.folders.map((f) => ({ value: f.id, label: f.path }))} onChange={setRoot} />
+            <FormRow label="工作目录">
+              <Select label="工作目录" value={root} options={view.folders.map((f) => ({ value: f.id, label: f.path }))} onChange={setRoot} />
             </FormRow>
-            <FormRow label="技能包文件夹" hint="文件夹里要有 SKILL.md；就在目录根上写 .">
-              <Input label="技能包文件夹" value={path} placeholder="比如 skills/report" onChange={(e) => setPath(e.target.value)} />
+            <FormRow label="技能文件夹">
+              <Input label="技能文件夹" value={path} placeholder="留空为根目录" onChange={(e) => setPath(e.target.value)} />
             </FormRow>
           </Form>
         ) : (
-          <NoFolder name="还没有工作目录" line="技能包要从工作目录里找，先在这台电脑上登记一个" />
+          <NoFolder name="工作目录" line="暂无目录" />
         )}
       </Block>
     </>
@@ -378,12 +423,12 @@ function SkillFolder({ view, kind, skill, onClose }: { view: RolePanelView; kind
   const check = useSubmit();
   const [root, setRoot] = useState(view.folders[0]?.id ?? '');
   const [path, setPath] = useState('');
-  const missingRoot = root ? undefined : '先在设置 › 这台电脑 › 工作目录里登记';
+  const missingRoot = root ? undefined : '请选择目录';
   const update = kind === 'update';
   return (
     <Dialog
       title={update ? `更新 ${skill.packageId}` : `导出 ${skill.packageId} ${skill.version}`}
-      confirm={update ? '装新版本' : '导出'}
+      confirm={update ? '更新' : '导出'}
       onClose={onClose}
       onConfirm={() =>
         check.submit([missingRoot], () =>
@@ -395,25 +440,25 @@ function SkillFolder({ view, kind, skill, onClose }: { view: RolePanelView; kind
         )
       }
     >
-      <FormRow label={update ? '从哪个目录' : '导出到哪个目录'} error={check.show(missingRoot)}>
-        <Select label={update ? '从哪个目录' : '导出到哪个目录'} value={root} options={view.folders.map((f) => ({ value: f.id, label: f.path }))} onChange={setRoot} />
+      <FormRow label={update ? '来源目录' : '目标目录'} error={check.show(missingRoot)}>
+        <Select label={update ? '来源目录' : '目标目录'} value={root} options={view.folders.map((f) => ({ value: f.id, label: f.path }))} onChange={setRoot} />
       </FormRow>
-      <FormRow label="文件夹" hint={update ? '新版本的技能包所在的文件夹，要有 SKILL.md；就在目录根上写 .' : '导出到这个目录下的哪个文件夹；就在目录根上写 .'}>
-        <Input label="文件夹" value={path} placeholder="比如 skills/report" onChange={(e) => setPath(e.target.value)} />
+      <FormRow label="文件夹">
+        <Input label="文件夹" value={path} placeholder="留空为根目录" onChange={(e) => setPath(e.target.value)} />
       </FormRow>
     </Dialog>
   );
 }
 
-/** 改一个定时：同“加一个定时”的三项 */
+/** 编辑定时：同“添加定时”的三项 */
 function WakeEdit({ view, wake, onClose }: { view: RolePanelView; wake: RolePanelView['wakeRules'][number]; onClose: () => void }) {
   const run = useActions()?.engine;
   const check = useSubmit();
   const [next, setNext] = useState({ time: wake.clock, repeat: wake.repeat, prompt: wake.prompt });
-  const missing = next.prompt.trim() ? undefined : '要写它做什么';
+  const missing = next.prompt.trim() ? undefined : '请输入任务';
   return (
     <Dialog
-      title="改定时"
+      title="编辑定时"
       confirm="保存"
       onClose={onClose}
       onConfirm={() => check.submit([missing], () => run?.({ kind: 'wake.edit', roleId: view.roleId, ruleId: wake.id, localTime: next.time, repeat: next.repeat, prompt: next.prompt.trim(), active: wake.active }))}
@@ -424,14 +469,14 @@ function WakeEdit({ view, wake, onClose }: { view: RolePanelView; wake: RolePane
       <FormRow label="重复">
         <Select label="重复" value={next.repeat} options={repeats} onChange={(repeat) => setNext({ ...next, repeat })} />
       </FormRow>
-      <FormRow label="要它做的事" error={check.show(missing)}>
-        <Input label="要它做的事" value={next.prompt} onChange={(e) => setNext({ ...next, prompt: e.target.value })} />
+      <FormRow label="任务" error={check.show(missing)}>
+        <Input label="任务" value={next.prompt} onChange={(e) => setNext({ ...next, prompt: e.target.value })} />
       </FormRow>
     </Dialog>
   );
 }
 
-/** 循环（wakeups.setLoop）：一轮做完自己接着来一轮；一行一个（开关 + 删除），下面“加一个循环” */
+/** 循环（wakeups.setLoop）：一轮做完自己接着来一轮；一行一个（开关 + 删除），下面“添加循环” */
 function Loops({ view }: { view: RolePanelView }) {
   const run = useActions()?.engine;
   const [prompt, setPrompt] = useState('');
@@ -440,7 +485,7 @@ function Loops({ view }: { view: RolePanelView }) {
       <Block title="循环">
         {view.loops.length === 0 && (
           <Entry>
-            <Text role="secondary" tone="tertiary">还没有循环</Text>
+            <Text role="secondary" tone="tertiary">暂无循环</Text>
           </Entry>
         )}
         {view.loops.map((l) => (
@@ -448,18 +493,18 @@ function Loops({ view }: { view: RolePanelView }) {
             key={l.id}
             end={
               <>
-                <Switch checked={l.active} label={l.active ? '暂停这个循环' : '恢复这个循环'} onChange={(active) => run?.({ kind: 'loop.set', roleId: view.roleId, loopId: l.id, active })} />
+                <Switch checked={l.active} label={l.active ? '暂停' : '恢复'} onChange={(active) => run?.({ kind: 'loop.set', roleId: view.roleId, loopId: l.id, active })} />
                 <Button size="sm" variant="ghost" onClick={() => run?.({ kind: 'loop.remove', roleId: view.roleId, loopId: l.id })}>
                   删除
                 </Button>
               </>
             }
           >
-            <Text tone={l.active ? 'primary' : 'tertiary'} truncate>{l.prompt || '接着做上一轮没做完的'}</Text>
+            <Text tone={l.active ? 'primary' : 'tertiary'} truncate>{l.prompt || '继续上一轮'}</Text>
           </Entry>
         ))}
       </Block>
-      <Block title="加一个循环">
+      <Block title="添加循环">
         <Form
           action={
             <Button
@@ -470,12 +515,12 @@ function Loops({ view }: { view: RolePanelView }) {
                 setPrompt('');
               }}
             >
-              加上
+              添加
             </Button>
           }
         >
-          <FormRow label="每轮要它做的事" hint="空着就是接着做上一轮没做完的">
-            <Input label="每轮要它做的事" value={prompt} placeholder="例如：把待办里的下一件做掉" onChange={(e) => setPrompt(e.target.value)} />
+          <FormRow label="任务">
+            <Input label="任务" value={prompt} placeholder="留空则继续上一轮" onChange={(e) => setPrompt(e.target.value)} />
           </FormRow>
         </Form>
       </Block>
@@ -487,12 +532,12 @@ function Wakes({ view }: { view: RolePanelView }) {
   const run = useActions()?.engine;
   const [wake, setWake] = useState<{ time: string; repeat: Repeat; prompt: string }>({ time: '09:00', repeat: 'daily', prompt: '' });
   const check = useSubmit();
-  const missingPrompt = wake.prompt.trim() ? undefined : '要写它做什么';
+  const missingPrompt = wake.prompt.trim() ? undefined : '请输入任务';
   const [editing, setEditing] = useState<RolePanelView['wakeRules'][number]>();
   return (
     <>
       {editing && <WakeEdit view={view} wake={editing} onClose={() => setEditing(undefined)} />}
-      <Block title="已有的定时">
+      <Block>
         {view.errors.wakes && (
           <Entry>
             <Text role="secondary" tone="tertiary">{view.errors.wakes}</Text>
@@ -500,7 +545,7 @@ function Wakes({ view }: { view: RolePanelView }) {
         )}
         {!view.errors.wakes && view.wakes.length === 0 && (
           <Entry>
-            <Text role="secondary" tone="tertiary">还没有定时</Text>
+            <Text role="secondary" tone="tertiary">暂无定时</Text>
           </Entry>
         )}
         {view.wakes.map((x) => {
@@ -513,13 +558,13 @@ function Wakes({ view }: { view: RolePanelView }) {
                   {rule && (
                     <Switch
                       checked={x.active}
-                      label={x.active ? '暂停这个定时' : '恢复这个定时'}
+                      label={x.active ? '暂停' : '恢复'}
                       onChange={(active) => run?.({ kind: 'wake.edit', roleId: view.roleId, ruleId: x.id, localTime: rule.clock, repeat: rule.repeat, prompt: rule.prompt, active })}
                     />
                   )}
                   {rule && (
                     <Button size="sm" variant="ghost" onClick={() => setEditing(rule)}>
-                      改…
+                      编辑…
                     </Button>
                   )}
                   <Button size="sm" variant="ghost" onClick={() => run?.({ kind: 'wake.remove', roleId: view.roleId, ruleId: x.id })}>
@@ -533,7 +578,7 @@ function Wakes({ view }: { view: RolePanelView }) {
           );
         })}
       </Block>
-      <Block title="加一个定时">
+      <Block title="添加定时">
         <Form
           action={
             <Button
@@ -546,7 +591,7 @@ function Wakes({ view }: { view: RolePanelView }) {
                 })
               }
             >
-              加上
+              添加
             </Button>
           }
         >
@@ -556,8 +601,8 @@ function Wakes({ view }: { view: RolePanelView }) {
           <FormRow label="重复">
             <Select label="重复" value={wake.repeat} options={repeats} onChange={(repeat) => setWake({ ...wake, repeat })} />
           </FormRow>
-          <FormRow label="要它做的事" error={check.show(missingPrompt)}>
-            <Input label="要它做的事" value={wake.prompt} placeholder="例如：汇总昨天各业务的进度" onChange={(e) => setWake({ ...wake, prompt: e.target.value })} />
+          <FormRow label="任务" error={check.show(missingPrompt)}>
+            <Input label="任务" value={wake.prompt} placeholder="例如 汇总昨天各业务的进度" onChange={(e) => setWake({ ...wake, prompt: e.target.value })} />
           </FormRow>
         </Form>
       </Block>
@@ -567,36 +612,7 @@ function Wakes({ view }: { view: RolePanelView }) {
 }
 
 function HistoryList({ view }: { view: RolePanelView }) {
-  const run = useActions()?.engine;
-  return (
-    <Block title="改过的版本">
-      {view.errors.revisions && (
-        <Entry>
-          <Text role="secondary" tone="tertiary">{view.errors.revisions}</Text>
-        </Entry>
-      )}
-      {!view.errors.revisions && view.revisions.length === 0 && (
-        <Entry>
-          <Text role="secondary" tone="tertiary">还没有改动</Text>
-        </Entry>
-      )}
-      {view.revisions.map((r, i) => (
-        <Entry
-          key={`${r.version}-${r.what}`}
-          end={
-            i > 0 && (
-              <Button size="sm" variant="ghost" onClick={() => run?.({ kind: 'revision.restore', subject: { kind: 'role', id: view.roleId }, version: r.version, what: r.what })}>
-                恢复到这版
-              </Button>
-            )
-          }
-        >
-          <Text tone="primary" truncate>{`第 ${r.version} 版 · ${r.fields}`}</Text>
-          <Text role="secondary" tone="tertiary">{r.who}</Text>
-        </Entry>
-      ))}
-    </Block>
-  );
+  return <RevisionList revisions={view.revisions} error={view.errors.revisions} subject={{ kind: 'role', id: view.roleId }} />;
 }
 
 const pages: Record<RoleSection, (p: { view: RolePanelView }) => ReactNode> = {
@@ -611,13 +627,15 @@ const pages: Record<RoleSection, (p: { view: RolePanelView }) => ReactNode> = {
 
 /**
  * 岗位设置弹窗（Spec §3）：和设置弹窗同一个框（`SettingsFrame`）。
- * 入口：岗位行“⋯”→“岗位设置…”、概况栏的行。临时 Worker 只有定时。
+ * 入口：岗位行“⋯”→“岗位设置…”、概况栏的行、业务设置 › 基本 › 成员。临时 Worker 不单独设置：“基本”写“设置沿用 X”，另有定时。
+ * 上一层是所在业务（公司直属的是公司）：左栏标题前的“‹”开那一层的设置。
  * 每个分区自己保存；保存后引擎回新版本，分区按新版本重新读（key 带版本）。
  */
 export function RoleSettingsDialog({ section, view }: { section: RoleSection; view: RolePanelView }) {
   const act = useActions();
-  const shown = view.worker ? sections.filter((s) => s.key === 'wakes') : sections;
-  const current = shown.some((s) => s.key === section) ? section : (shown[0]?.key ?? 'wakes');
+  const shown = view.worker ? sections.filter((s) => s.key === 'basics' || s.key === 'wakes') : sections;
+  const current = shown.some((s) => s.key === section) ? section : (shown[0]?.key ?? 'basics');
+  const up = !act || view.worker ? undefined : view.businessId ? { label: '业务设置', onClick: () => act.business({ id: view.businessId, section: 'basics' }) } : { label: '公司设置', onClick: () => act.company('basics') };
   const Page = pages[current];
   return (
     <SettingsFrame
@@ -628,9 +646,10 @@ export function RoleSettingsDialog({ section, view }: { section: RoleSection; vi
       current={current}
       onPick={(key) => act?.roleSettings(key)}
       onClose={() => act?.roleSettings(undefined)}
-      closeLabel="关上岗位设置"
+      closeLabel="关闭岗位设置"
+      up={up}
     >
-      {view.missing ? <Text tone="secondary">读不到这个岗位</Text> : <Page key={`${current}:${view.roleId}:${view.objectVersion}:${view.settingsVersion}:${view.supervisor}`} view={view} />}
+      {view.missing ? <Text tone="secondary">无法读取岗位</Text> : <Page key={`${current}:${view.roleId}:${view.objectVersion}:${view.settingsVersion}:${view.supervisor}`} view={view} />}
     </SettingsFrame>
   );
 }

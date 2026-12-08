@@ -2,6 +2,7 @@ export { ChatPage } from './ChatPage.js';
 export { InboxPage } from './InboxPage.js';
 export { OrgPage } from './OrgPage.js';
 export { SettingsDialog } from './SettingsDialog.js';
+export { CompanySettingsDialog } from './CompanySettingsDialog.js';
 export { BusinessSettingsDialog } from './BusinessSettingsDialog.js';
 export { RoleSettingsDialog } from './RoleSettingsDialog.js';
 export { StatsPage } from './StatsPage.js';

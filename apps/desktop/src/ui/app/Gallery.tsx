@@ -51,11 +51,9 @@ export function Gallery() {
       <section className={styles['section']}>
         <SectionLabel>状态与标记</SectionLabel>
         <div className={styles['row']}>
+          {/* 状态只画图形、不写字（老板 2026-12-07），名字在读屏名里 */}
           {statuses.map((status) => (
-            <span key={status} className={styles['row']}>
-              <StatusDot status={status} />
-              <Text role="secondary" tone="secondary">{status}</Text>
-            </span>
+            <StatusDot key={status} status={status} />
           ))}
         </div>
         <div className={styles['row']}>

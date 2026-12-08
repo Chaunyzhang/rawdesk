@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { CommandError, Receipt, RegisteredWorkspaceRoot } from '@rawdesk/contracts/base';
+import type { CommandError, Receipt, RegisteredWorkspaceRoot, WorkspaceRef } from '@rawdesk/contracts/base';
 import type { UpdateLookup, UpdateStatus } from '@rawdesk/contracts/update';
 import type { Outcome } from './mail.js';
 
@@ -14,9 +14,18 @@ export interface ViewApi {
   command(request: ViewRequest & { commandId: string }): Promise<Receipt<Record<string, unknown>>>;
 }
 
+// A folder the owner picked in the system dialog, as the WorkspaceRef requests carry, plus its local path for display.
+export interface PickedFolder {
+  ref: WorkspaceRef;
+  path: string;
+}
+
 export interface OrganizationApi extends ViewApi {
   // Folder picker for a workspace root of an existing company; undefined when cancelled.
   chooseFolder(): Promise<Outcome<RegisteredWorkspaceRoot | undefined>>;
+  // Folder picker for any folder a request names. Inside a registered root it resolves to that root and the path
+  // under it (the deepest root wins); anywhere else the folder is registered as a new root. Undefined when cancelled.
+  pickFolder(): Promise<Outcome<PickedFolder | undefined>>;
   folders(): Promise<RegisteredWorkspaceRoot[]>;
 }
 
@@ -34,6 +43,7 @@ const organizationApi: OrganizationApi = {
   query: request => ipcRenderer.invoke('organization:query', request),
   command: request => ipcRenderer.invoke('organization:command', request),
   chooseFolder: () => ipcRenderer.invoke('organization:choose-folder'),
+  pickFolder: () => ipcRenderer.invoke('organization:pick-folder'),
   folders: () => ipcRenderer.invoke('organization:folders'),
 };
 

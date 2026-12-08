@@ -4,7 +4,8 @@ import type { RoundActivityItem, RoundActivityView } from '@rawdesk/contracts/or
 import type { InboxItem } from '@rawdesk/contracts/owner';
 import type { BudgetSnapshot, OccupancyStatus } from '@rawdesk/contracts/round';
 import type { OrganizationRelation, RoleSettings } from '@rawdesk/contracts/organization';
-import type { World } from './fixtures.js';
+import type { Stage } from '@rawdesk/contracts/update';
+import type { ChatWorld, World } from './fixtures.js';
 import { repeats, type Repeat } from './ops.js';
 
 /*
@@ -20,14 +21,17 @@ import { repeats, type Repeat } from './ops.js';
 /** 岗位此刻在干嘛（数据层的说法；界面各自画成状态点，基础版见 shared/ui 的 StatusDot，取值一一对应） */
 export type AgentStatus = 'waiting' | 'attention' | 'running' | 'paused' | 'blocked' | 'idle';
 
-export function agentStatus(o: OccupancyStatus<'wire'> | undefined, open: number): AgentStatus {
+/**
+ * 岗位的状态只听引擎（老板 2026-12-07：“你把页面规则都撤掉，只接收引擎的”）：照 occupancy.status 里这一轮的状态（attempt.state）一对一翻译，
+ * 没有在跑的轮次时看引擎的暂停标记。界面不再自己加规则——以前“名下有没处理的卡就算等你”“换人卡住就算待核对”都撤了，卡在“找老板的事”里看。
+ * 引擎还没有状态推送，每 1.5 秒读一次（Chaunyzhang/rawdesk#15）。
+ */
+export function agentStatus(o: OccupancyStatus<'wire'> | undefined): AgentStatus {
   const state = o?.attempt?.state;
-  // 等你：Agent 主动停下来问老板，一定带着“找老板的事”里的卡
-  if (state === 'waitingOwner' || open > 0) return 'waiting';
-  // 待核对：引擎拿不到某一步做没做成的证据，或换人卡住；引擎不发卡，Agent 自己能核对（Spec §3）
-  if (state === 'needsReconciliation' || o?.handoff?.state === 'blocked' || o?.handoff?.state === 'pendingRecovery') return 'attention';
+  if (state === 'waitingOwner') return 'waiting';
+  if (state === 'needsReconciliation') return 'attention';
   if (state === 'starting' || state === 'inRound') return 'running';
-  if (o?.paused || state === 'paused') return 'paused';
+  if (state === 'paused' || o?.paused) return 'paused';
   if (state === 'waitingCondition') return 'blocked';
   return 'idle';
 }
@@ -40,10 +44,11 @@ export interface RoleView {
   status: AgentStatus;
 }
 
-/** 侧栏里的一个岗位：只带它派出的临时 Worker 个数（Worker 不在侧栏逐个列出） */
+/** 侧栏里的一个岗位 */
 export interface RoleRow extends RoleView {
+  /** 它派出的、没归档的临时 Worker 个数（侧栏不再用：Worker 在“临时 Worker”块里逐个列出） */
   workers: number;
-  /** 在组里第几层：0 是组里没有上级的，下级每层 +1（侧栏按层缩进） */
+  /** 在组里第几层：0 是组里没有上级的，下级每层 +1（架构页按层缩进；侧栏不缩进，老板 2026-12-06） */
   depth: number;
   /** 用的哪家 Agent（harness 原名，没选过当 claude）：侧栏行首画这家的图标 */
   harness: string;
@@ -53,14 +58,27 @@ export interface RoleRow extends RoleView {
 export type SidebarMark = 'waiting' | 'running';
 const sidebarMarks: readonly SidebarMark[] = ['waiting', 'running'];
 
-/** 一个业务：组名 + 组内岗位（按上下级排）+ 收起时的汇总 */
+/** 侧栏里的一个临时 Worker（老板 2026-12-06：在“临时 Worker”块里逐个列出没归档的） */
+export interface WorkerRow extends RoleView {
+  /** 用的哪家 Agent：自己没设就跟派它的岗位 */
+  harness: string;
+  /** 派它的岗位名 */
+  parent: string;
+}
+
+/** 一个业务：首页上是一行，点进去是它的二级页 */
 export interface BusinessGroup {
   id: string;
   /** 预设新建的业务没有名字（接口缺，Spec §3），这时是 undefined */
   name: string | undefined;
+  /** 业务里的岗位：负责人在前，按上下级排 */
   roles: RoleRow[];
-  /** 收起时组头上的标记：组里最急的那种（等你 > 在干活）；都没有就是 undefined */
+  /** 派它的岗位在这个业务里、没归档的临时 Worker，按派出先后（引擎列表的顺序） */
+  workers: WorkerRow[];
+  /** 首页业务行上的标记：业务里（含 Worker）最急的那种（等你 > 在干活）；都没有就是 undefined */
   mark?: SidebarMark;
+  /** 当前对话的人在这个业务里（含 Worker）：首页上这一行算选中 */
+  here: boolean;
 }
 
 export interface SidebarView {
@@ -68,29 +86,59 @@ export interface SidebarView {
   company: string | undefined;
   /** 要老板处理的总数（接口只给分页列表，没有总数：这里数的是已加载的那一页） */
   inbox: number;
+  /** 侧栏在哪一层（老板 2026-12-06：首页 + 业务二级页）：undefined 是首页，否则是业务 id */
+  level: string | undefined;
   /** 公司级岗位（默认预设里是 CEO） */
   top: RoleRow[];
+  /** 公司级岗位派出的、没归档的临时 Worker，按派出先后 */
+  workers: WorkerRow[];
   businesses: BusinessGroup[];
+  /** 在业务二级页时，这个业务以外“等你”的岗位和 Worker 个数（返回钮上的角标）；首页是 0 */
+  away: number;
   current: string;
   /** 侧栏收起了：只留左边一条细栏和展开按钮 */
   collapsed?: boolean;
 }
 
-const openBy = (w: World) => {
-  const map = new Map<string, number>();
-  for (const i of w.inbox.items) if (i.status === 'open') map.set(i.sourceRole.roleId, (map.get(i.sourceRole.roleId) ?? 0) + 1);
-  return map;
-};
+/**
+ * 收件箱里给老板看的条目：去掉组织变更（organization.changed）。老板 2026-12-06：岗位按交代改组织、自己建岗位都不用他拍板，
+ * 要他决策的是岗位拿不准的事；组织变更在岗位设置的“修改记录”里看。引擎别再把它放进收件箱是 Chaunyzhang/rawdesk#19，界面先自己滤。
+ * “找老板的事”的件数和列表（待处理、已处理）、对话里的卡、全局提醒都从这里取，不直接读收件箱快照；岗位状态不看收件箱，只听引擎（见 agentStatus）
+ */
+export const inboxItems = (w: Pick<World, 'inbox'>) => w.inbox.items.filter((i) => i.kind !== 'organization.changed');
+
+/** 一个人归谁管：临时 Worker 顺着 worker.parent 往上找到派它的正式岗位（Worker 再派的也算），岗位就是自己 */
+function ownerOf(w: Pick<World, 'workers'>, roleId: string): string {
+  let id = roleId;
+  for (let i = 0; i < 8; i++) {
+    const parent = w.workers.workers.find((x) => x.worker.role.roleId === id)?.worker.parent.roleId;
+    if (parent === undefined) return id;
+    id = parent;
+  }
+  return id;
+}
 
 /**
- * 侧栏照组织画（Spec §7）：公司级岗位在前，再一个业务一组；组内按上下级排，组里没有上级的在前，下级紧跟在上级后面。
- * 位置不随状态变；临时 Worker 按 worker.parent 挂到派它的岗位下。
+ * 一个人在侧栏哪一层（老板 2026-12-06）：业务岗位是那个业务，临时 Worker 算派它的岗位所在业务，
+ * 公司级（和业务已归档的）是 undefined，即首页
  */
-export function sidebarView(w: World): SidebarView {
+export function levelOf(w: Pick<World, 'organization' | 'workers'>, roleId: string): string | undefined {
+  const objects = w.organization.companies[0]?.structure?.objects ?? [];
+  const owner = ownerOf(w, roleId);
+  const business = objects.find((o) => o.subject.kind === 'role' && o.subject.id === owner)?.values.executionScope?.businessId;
+  return objects.some((o) => o.subject.kind === 'node' && o.subject.id === business && !o.archived) ? business : undefined;
+}
+
+/**
+ * 侧栏照组织画（Spec §7；老板 2026-12-06 改成首页 + 业务二级页，不缩进、不折叠）：
+ *   - 首页：公司级岗位 → 公司级岗位派出的临时 Worker → 一个业务一行；
+ *   - 业务二级页：业务里的岗位（负责人在前，按上下级排：组里没有上级的在前，下级紧跟在上级后面）→ 业务里的临时 Worker。
+ * 位置不随状态变、不按最近排；临时 Worker 归派它的岗位所在那一层。level 是路由里侧栏在哪一层，业务已不在（归档了）就回首页。
+ */
+export function sidebarView(w: World, level?: string): SidebarView {
   const org = w.organization.companies[0];
   const objects = org?.structure?.objects ?? [];
-  const open = openBy(w);
-  const view = (id: string, name: string): RoleView => ({ id, name, status: agentStatus(w.occupancy.get(id), open.get(id) ?? 0) });
+  const view = (id: string, name: string): RoleView => ({ id, name, status: agentStatus(w.occupancy.get(id)) });
 
   const businessOf = new Map(objects.filter((o) => o.subject.kind === 'role').map((o) => [o.subject.id, o.values.executionScope?.businessId]));
   const below = new Map<string, string[]>();
@@ -130,22 +178,48 @@ export function sidebarView(w: World): SidebarView {
   };
 
   const ids = roles.map((r) => r.address.roleId);
+  // 临时 Worker 按派它的正式岗位分到公司级或某个业务；引擎没单独给 Worker 的状态时用列表里带的
+  const workers = w.workers.workers
+    .filter((x) => !x.worker.archived)
+    .map((x) => {
+      const id = x.worker.role.roleId;
+      const row: WorkerRow = {
+        id,
+        name: x.displayName,
+        status: agentStatus(w.occupancy.get(id) ?? x.occupancy),
+        harness: harnessName(w, id) ?? 'claude',
+        parent: roleName(w, x.worker.parent.roleId),
+      };
+      return { row, business: businessOf.get(ownerOf(w, id)) };
+    });
+  const here = levelOf(w, w.chat.roleId);
+  const top = ordered(ids.filter((id) => businessOf.get(id) === undefined));
+  const businesses: BusinessGroup[] = objects
+    .filter((o) => o.subject.kind === 'node' && !o.archived)
+    .map((o) => {
+      const rows = ordered(ids.filter((id) => businessOf.get(id) === o.subject.id));
+      const crew = workers.filter((x) => x.business === o.subject.id).map((x) => x.row);
+      const mark = sidebarMarks.find((m) => [...rows, ...crew].some((x) => x.status === m));
+      return {
+        id: o.subject.id,
+        name: o.values.displayName,
+        roles: rows,
+        workers: crew,
+        ...(mark ? { mark } : {}),
+        here: here === o.subject.id,
+      };
+    });
+  const topWorkers = workers.filter((x) => x.business === undefined).map((x) => x.row);
+  const at = businesses.some((b) => b.id === level) ? level : undefined;
+  const elsewhere = [...top, ...topWorkers, ...businesses.filter((b) => b.id !== at).flatMap((b) => [...b.roles, ...b.workers])];
   return {
     company: objects.find((o) => o.subject.kind === 'company')?.values.displayName,
-    inbox: w.inbox.items.filter((i) => i.status === 'open').length,
-    top: ordered(ids.filter((id) => businessOf.get(id) === undefined)),
-    businesses: objects
-      .filter((o) => o.subject.kind === 'node' && !o.archived)
-      .map((o) => {
-        const rows = ordered(ids.filter((id) => businessOf.get(id) === o.subject.id));
-        const top = sidebarMarks.find((m) => rows.some((x) => x.status === m));
-        return {
-          id: o.subject.id,
-          name: o.values.displayName,
-          roles: rows,
-          ...(top ? { mark: top } : {}),
-        };
-      }),
+    inbox: inboxItems(w).filter((i) => i.status === 'open').length,
+    level: at,
+    top,
+    workers: topWorkers,
+    businesses,
+    away: at === undefined ? 0 : elsewhere.filter((x) => x.status === 'waiting').length,
     current: w.chat.roleId,
   };
 }
@@ -265,8 +339,9 @@ export interface InboxView {
 const card = (w: World, i: InboxItem<'wire'>) => cardView(w, i, i.kind === 'approval' ? w.approvals.get(i.itemId) : undefined);
 
 export function inboxView(w: World, limit = 20): InboxView {
-  const open = w.inbox.items.filter((i) => i.status === 'open');
-  const closed = w.inbox.items.filter((i) => i.status !== 'open');
+  const items = inboxItems(w);
+  const open = items.filter((i) => i.status === 'open');
+  const closed = items.filter((i) => i.status !== 'open');
   return {
     pending: open.map((i) => card(w, i)),
     done: closed.length,
@@ -292,8 +367,13 @@ export interface WorkView {
 export interface AskView {
   id: string;
   text: string;
-  /** 不是老板说的：上级岗位的名字 */
+  /** 别的岗位传来的话：发话岗位的名字 */
   from?: string;
+  /**
+   * 画在哪边（老板 2026-12-06）：owner 是老板说的，右边气泡；agent 是别的岗位传来的话（Message.sender 是岗位），左边（Agent 那一侧）气泡，上面一行小字写 from。
+   * 有 from 的一律是 agent
+   */
+  side: 'owner' | 'agent';
   /**
    * 话下面那行小字（老板 2026-12-06 经 Pro 会话转来，用标准产品用语）：
    * inject 进行中这一轮里后插的话还没插进去（待插入）；afterRound 岗位在忙或排到下一轮（排队中）；
@@ -303,11 +383,28 @@ export interface AskView {
   delivery?: 'inject' | 'afterRound' | 'waitStart' | 'unconfirmed' | 'failed';
 }
 
-/** 一轮里的一段：开头的话（开轮那批，或轮里后插的一句）→ 这段做的事 → 这段说的话 */
+/**
+ * 这一轮说的一段（老板 2026-12-06：传话和回复分开）：
+ *   - 回复：一条 speech，给老板看的正文，不画气泡；
+ *   - 传话：岗位调发消息工具（conversation.send，toolCall）发给别的岗位的话，不算“做了 N 件事”，按它在轮里的位置画成左边气泡，上面小字“发给 X”。
+ * 被别的岗位叫醒的那轮，引擎会把回复自动发回给叫醒它的岗位（Chaunyzhang/rawdesk#18，引擎的问题）：界面不迁就，照样当回复画。
+ */
+export interface ReplyView {
+  /** 这条记录的 sourceId */
+  id: string;
+  /** 回复是一段 MD 原文；传话是发出去的正文（工具入参 params.body） */
+  text: string;
+  /** 传话发给哪个岗位（名字，几个用“、”连）；没有就是回复 */
+  to?: string;
+  /** 传话没发出去：发消息工具的结果报错 */
+  delivery?: 'failed';
+}
+
+/** 一轮里的一段：开头的话（开轮那批，或轮里后插的一句）→ 这段做的事 → 这段说的话（回复和传话按发生先后） */
 export interface RoundSegment {
   asks: AskView[];
   work: WorkView[];
-  reply: string[];
+  reply: ReplyView[];
 }
 
 export interface RoundView {
@@ -322,8 +419,8 @@ export interface RoundView {
   asks: AskView[];
   work: WorkView[];
   live: boolean;
-  /** 这轮说的话：一条 speech 一项，每项是一段 MD 原文 */
-  reply: string[];
+  /** 这轮说的话：一条 speech（回复）或一次发消息工具调用（传话）一项，按发生先后 */
+  reply: ReplyView[];
   /**
    * 模型正在说、还没说完的那一段（累计的 MD 原文）：接在 reply 后面显示；完整的 speech 一到它就没了、那段进 reply。
    * 真引擎还不给（Chaunyzhang/rawdesk#16），只有模拟引擎有。
@@ -375,6 +472,8 @@ export interface ChatView {
   reminders: ReminderView[];
   /** 下一轮用的模型（正在用的那套配置）；临时 Worker 没有，输入框旁不显示（Spec §3 对话 · 切模型） */
   model?: { harness: string; model: string; effort: string };
+  /** 就地连接 Agent 的进度（见 ChatWorld.connect）：pending = 正在连；done = 这个窗口里刚连上，引擎的“缺账号”提醒还开着也不算没连上 */
+  connect?: 'pending' | 'done';
 }
 
 const workKind = (i: RoundActivityItem): WorkKind => {
@@ -408,16 +507,16 @@ function deliveredId(body: string): string | undefined {
  * 其余按送进这一轮的那一刻：同一句话有好几条 intervention 记录（真引擎一般是 vendorAccepted、consumed 两条）时取最早的那条——
  * Agent 那边收下就算送进去，模型对它的反应都在这之后；consumed 可能等模型第一次动手才记（Chaunyzhang/rawdesk#12），取它会把模型的反应排到气泡上面。
  * 还在等着插进去的（待插入）排在最后，也就是“现在”。
- * 同一句话连着记两条 speech 的只留一条（同 reply）。不知道位置的话排到最后。
+ * 说的话（回复、传话）见 repliesOf。不知道位置的话排到最后。
  */
-function segmentsOf(view: RoundActivityView, asks: AskView[], sentAt: (a: AskView) => number): RoundSegment[] {
+function segmentsOf(view: RoundActivityView, asks: AskView[], sentAt: (a: AskView) => number, said: Map<string, ReplyView>): RoundSegment[] {
   const work = new Map(workView(view).map((w) => [w.id, w]));
   const delivered = new Map<string, number>();
   for (const i of view.items) {
     const id = i.activity.kind === 'intervention' ? deliveredId(i.body) : undefined;
     if (id) delivered.set(id, Math.min(i.commitSequence, delivered.get(id) ?? Infinity));
   }
-  const first = view.items.find((i) => work.has(i.sourceId) || (i.activity.kind === 'speech' && !!i.body))?.commitSequence ?? Infinity;
+  const first = view.items.find((i) => work.has(i.sourceId) || said.has(i.sourceId))?.commitSequence ?? Infinity;
   const at = (a: AskView) => (sentAt(a) < first ? sentAt(a) : (delivered.get(a.id) ?? (a.delivery === 'inject' ? Infinity : sentAt(a))));
   const queue = [...asks].sort((a, b) => at(a) - at(b));
   const segments: RoundSegment[] = [];
@@ -432,24 +531,74 @@ function segmentsOf(view: RoundActivityView, asks: AskView[], sentAt: (a: AskVie
       current = { asks: come, work: [], reply: [] };
     } else current.asks.push(...come);
   };
-  let said: string | undefined;
   for (const i of view.items) {
     const w = work.get(i.sourceId);
-    const speech = i.activity.kind === 'speech' && !!i.body && i.body !== said;
-    if (!w && !speech) continue;
+    const reply = said.get(i.sourceId);
+    if (!w && !reply) continue;
     land(i.commitSequence);
     if (w) current.work.push(w);
-    else {
-      current.reply.push(i.body);
-      said = i.body;
-    }
+    else if (reply) current.reply.push(reply);
   }
   land();
   segments.push(current);
   return segments;
 }
 
-const isWork = (i: RoundActivityItem) => ['toolCall', 'command', 'fileChange', 'subagent', 'backgroundTask'].includes(i.activity.kind);
+/**
+ * 发消息工具（conversation.send）的那次调用：各家驱动给的工具名不一样（Claude Code 是 mcp__rawdesk__conversation_send），按结尾认；
+ * toolCall 的正文是入参 JSON（{ target, params: { messageId, conversationId, body, recipients } }）。发给岗位、认得出正文的才算传话，认不出照普通的一件事画
+ */
+function relayOf(i: RoundActivityItem): { messageId?: string; body: string; recipients: string[] } | undefined {
+  if (i.activity.kind !== 'toolCall' || !/conversation[._]send$/.test(i.activity.toolName ?? '')) return undefined;
+  try {
+    const params = (JSON.parse(i.body) as { params?: { messageId?: unknown; body?: unknown; recipients?: unknown } }).params;
+    if (!params || typeof params.body !== 'string' || !Array.isArray(params.recipients)) return undefined;
+    const recipients = params.recipients.map((r: unknown) => (r as { roleId?: unknown } | null)?.roleId).filter((id): id is string => typeof id === 'string');
+    if (!recipients.length) return undefined;
+    return { ...(typeof params.messageId === 'string' ? { messageId: params.messageId } : {}), body: params.body, recipients };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * 一轮里说的话，按记录先后（见 ReplyView）：speech 是回复，同一句话连着记两条（模型输出的那一块 + 发进对话的回复，sourceId 一个是 action、一个是 reply）只留一条；
+ * 发消息工具调用是传话，同一次调用（toolCallId，没有就 messageId）只留一条，结果报错的标“未发送”。
+ * 岗位自己发出去的消息引擎也记一条 speech（sourceId 就是 messageId；Chaunyzhang/rawdesk#18），那是传话本身，不再当回复画一遍：
+ * sourceId 是本轮某次传话的 messageId 的跳过；兜底，sourceId 不是驱动的数组形式、正文又和本轮某次传话一字不差的也跳过
+ */
+function repliesOf(w: World, view: RoundActivityView): Map<string, ReplyView> {
+  const failed = new Set(view.items.filter((i) => i.activity.kind === 'toolResult' && i.activity.isError).map((i) => i.activity.toolCallId));
+  const relays = view.items.flatMap((i) => relayOf(i) ?? []);
+  const relayIds = new Set(relays.flatMap((r) => r.messageId ?? []));
+  const relayBodies = new Set(relays.map((r) => r.body));
+  const echo = (i: RoundActivityItem) => relayIds.has(i.sourceId) || (!i.sourceId.startsWith('[') && relayBodies.has(i.body));
+  const out = new Map<string, ReplyView>();
+  const sent = new Set<string>();
+  let last: string | undefined;
+  for (const i of view.items) {
+    if (i.activity.kind === 'speech') {
+      if (!i.body || i.body === last || echo(i)) continue;
+      last = i.body;
+      out.set(i.sourceId, { id: i.sourceId, text: i.body });
+      continue;
+    }
+    const relay = relayOf(i);
+    const key = i.activity.toolCallId ?? relay?.messageId ?? i.sourceId;
+    if (!relay || sent.has(key)) continue;
+    sent.add(key);
+    out.set(i.sourceId, {
+      id: i.sourceId,
+      text: relay.body,
+      to: relay.recipients.map((id) => roleName(w, id)).join('、'),
+      ...(i.activity.toolCallId && failed.has(i.activity.toolCallId) ? { delivery: 'failed' as const } : {}),
+    });
+  }
+  return out;
+}
+
+/** 做的事：工具调用、命令、改文件、子代理、后台任务；传话（发消息工具）不算，见 repliesOf */
+const isWork = (i: RoundActivityItem) => ['toolCall', 'command', 'fileChange', 'subagent', 'backgroundTask'].includes(i.activity.kind) && !relayOf(i);
 
 function workView(view: RoundActivityView): WorkView[] {
   const results = new Map(view.items.filter((i) => i.activity.kind === 'toolResult' && i.activity.toolCallId).map((i) => [i.activity.toolCallId, i]));
@@ -477,7 +626,7 @@ const reminderOf = (w: World, i: InboxItem<'wire'>): ReminderView => ({
 
 /** 全局的系统提醒（runtime.*，还开着的）：窗口右下角的卡，哪一页都出 */
 export function globalReminders(w: World): ReminderView[] {
-  return w.inbox.items.filter((i) => i.status === 'open' && i.kind.startsWith('runtime.')).map((i) => reminderOf(w, i));
+  return inboxItems(w).filter((i) => i.status === 'open' && i.kind.startsWith('runtime.')).map((i) => reminderOf(w, i));
 }
 
 /** 这几种记录不算模型动手：发进来的话、插话、打断、厂商的事件 */
@@ -486,11 +635,15 @@ const actedIn = (r: RoundActivityView): boolean => r.items.some((i) => !quiet.ha
 
 export function chatView(w: World): ChatView {
   const c = w.chat;
-  const byId = new Map(c.conversation.messages.map((m) => [m.messageId, m]));
+  // 老板和它的那条对话，加上别的对话里发给它的话（ChatWorld.elsewhere）；投递按消息先后排，挂到轮上、排队的顺序都按发出的先后
+  const byId = new Map([...c.conversation.messages, ...(c.elsewhere?.messages ?? [])].map((m) => [m.messageId, m]));
+  const sequence = (d: ChatWorld['deliveries']['messages'][number]) => byId.get(d.message.messageId)?.commitSequence ?? Infinity;
+  const delivered = c.elsewhere?.deliveries.length ? [...c.deliveries.messages, ...c.elsewhere.deliveries].sort((a, b) => sequence(a) - sequence(b)) : c.deliveries.messages;
+  // 别的岗位传来的话（sender 是岗位）画在左边、上面写发话岗位；其余是老板说的，画在右边
   const ask = (m: Message<'wire'>, delivery?: AskView['delivery']): AskView => ({
     id: m.messageId,
     text: m.body,
-    ...(m.sender.kind === 'role' ? { from: roleName(w, m.sender.subjectId) } : {}),
+    ...(m.sender.kind === 'role' ? { from: roleName(w, m.sender.subjectId), side: 'agent' as const } : { side: 'owner' as const }),
     ...(delivery ? { delivery } : {}),
   });
   const asksByRound = new Map<string, AskView[]>();
@@ -507,7 +660,7 @@ export function chatView(w: World): ChatView {
   // 边界：定时唤醒或上级派活开的轮，模型动手前老板插的一句也会被当成开轮的，直到模型动手（根治靠 Chaunyzhang/rawdesk#12）
   const last = c.rounds.rounds.at(-1);
   const opening =
-    last && (last.state === 'starting' || last.state === 'inRound') && !acted.has(last.round.roundId) && !c.deliveries.messages.some((d) => d.round?.roundId === last.round.roundId && d.state !== 'nextRound')
+    last && (last.state === 'starting' || last.state === 'inRound') && !acted.has(last.round.roundId) && !delivered.some((d) => d.round?.roundId === last.round.roundId && d.state !== 'nextRound')
       ? last.round.roundId
       : undefined;
   const into = (roundId: string, a: AskView) => asksByRound.set(roundId, [...(asksByRound.get(roundId) ?? []), a]);
@@ -515,7 +668,7 @@ export function chatView(w: World): ChatView {
   // 还没挂上轮时也先放进这一轮、按发出那一刻排（RoundView.segments），写“待插入”；收进去以后位置不变（Pro 会话 2026-12-06：之前从底部飞到轮顶，跳约 430px）
   const inject = last && (last.state === 'starting' || last.state === 'inRound') && acted.has(last.round.roundId) && busy ? last.round.roundId : undefined;
   const shown = new Set<string>();
-  for (const d of c.deliveries.messages) {
+  for (const d of delivered) {
     const m = byId.get(d.message.messageId);
     if (!m) continue;
     shown.add(m.messageId);
@@ -539,7 +692,7 @@ export function chatView(w: World): ChatView {
   // 岗位空闲时它就是开下一轮的那句，“思考中”同时出来。回执报错的写“未发送”
   const waiting = (c.sending ?? []).filter((p) => !shown.has(p.messageId));
   for (const p of waiting) {
-    const a: AskView = { id: p.messageId, text: p.text, ...(p.failed ? { delivery: 'failed' as const } : {}) };
+    const a: AskView = { id: p.messageId, text: p.text, side: 'owner', ...(p.failed ? { delivery: 'failed' as const } : {}) };
     // 岗位正跑着一轮时先显示的话也放进这一轮（模型还没动手就算开轮那批、不写；动过手就是插话、写“待插入”），引擎数据出来后位置不变
     if (p.failed) queued.push(a);
     else if (opening) into(opening, a);
@@ -548,44 +701,44 @@ export function chatView(w: World): ChatView {
   }
   if (!busy && !opening && waiting.some((p) => !p.failed)) starting = true;
   const cardsByRound = new Map<string, CardView[]>();
-  for (const i of w.inbox.items) {
+  const items = inboxItems(w);
+  for (const i of items) {
     const card = i.kind === 'approval' ? w.approvals.get(i.itemId) : undefined;
     const roundId = card?.round?.roundId;
     if (!roundId || i.sourceRole.roleId !== c.roleId) continue;
     cardsByRound.set(roundId, [...(cardsByRound.get(roundId) ?? []), cardView(w, i, card)]);
   }
-  const mine = w.inbox.items.filter((i) => i.status === 'open' && i.sourceRole.roleId === c.roleId);
+  const mine = items.filter((i) => i.status === 'open' && i.sourceRole.roleId === c.roleId);
   const asks = mine.filter((i) => i.kind !== 'approval' && !notice(i.kind)).map((i) => cardView(w, i));
   const reminders = mine.filter((i) => i.kind.startsWith('execution.')).map((i) => reminderOf(w, i));
   const correcting = c.correcting ? c.rounds.rounds.flatMap((r) => r.items).find((i) => i.sourceId === c.correcting)?.body : undefined;
-  const open = openBy(w).get(c.roleId) ?? 0;
   return {
     roleId: c.roleId,
-    role: { name: roleName(w, c.roleId), status: agentStatus(w.occupancy.get(c.roleId), open) },
+    role: { name: roleName(w, c.roleId), status: agentStatus(w.occupancy.get(c.roleId)) },
     busy,
-    rounds: c.rounds.rounds.map((r) => ({
-      id: r.round.roundId,
-      segments: segmentsOf(r, asksByRound.get(r.round.roundId) ?? [], (a) => byId.get(a.id)?.commitSequence ?? Infinity),
-      asks: asksByRound.get(r.round.roundId) ?? [],
-      work: workView(r),
-      live: r.state === 'starting' || r.state === 'inRound',
-      // 引擎把同一句话记两条 speech（模型输出的那一块 + 发进对话的回复，sourceId 一个是 action、一个是 reply），只留一条
-      reply: r.items
-        .filter((i) => i.activity.kind === 'speech')
-        .map((i) => i.body)
-        .filter((body, k, all): body is string => !!body && body !== all[k - 1]),
-      ...(drafts[r.round.roundId] !== undefined ? { draft: drafts[r.round.roundId] } : {}),
-      cards: cardsByRound.get(r.round.roundId) ?? [],
-      ...(r.state === 'terminated' || r.state === 'needsReconciliation' ? { end: r.state } : {}),
-      unavailable: r.unavailable.length,
-      acted: acted.has(r.round.roundId),
-    })),
+    rounds: c.rounds.rounds.map((r) => {
+      const said = repliesOf(w, r);
+      return {
+        id: r.round.roundId,
+        segments: segmentsOf(r, asksByRound.get(r.round.roundId) ?? [], (a) => byId.get(a.id)?.commitSequence ?? Infinity, said),
+        asks: asksByRound.get(r.round.roundId) ?? [],
+        work: workView(r),
+        live: r.state === 'starting' || r.state === 'inRound',
+        reply: [...said.values()],
+        ...(drafts[r.round.roundId] !== undefined ? { draft: drafts[r.round.roundId] } : {}),
+        cards: cardsByRound.get(r.round.roundId) ?? [],
+        ...(r.state === 'terminated' || r.state === 'needsReconciliation' ? { end: r.state } : {}),
+        unavailable: r.unavailable.length,
+        acted: acted.has(r.round.roundId),
+      };
+    }),
     queued,
     starting,
     ...(correcting ? { correcting } : {}),
     asks,
     reminders,
     ...modelOf(w, c.roleId),
+    ...(c.connect ? { connect: c.connect } : {}),
   };
 }
 
@@ -726,7 +879,7 @@ export interface RolePanelView {
   state: string;
   paused: boolean;
   wakes: { id: string; time: string; repeat: string; prompt: string; active: boolean }[];
-  revisions: { version: number; who: string; fields: string; what: 'object' | 'settings' }[];
+  revisions: RevisionView[];
   /** 装在这个岗位上的技能（设置里的 SkillRef：包 ID + 版本） */
   skills: string[];
   /** 这次登记过的账号（绑账号时选；接口查不到以前登记的，Chaunyzhang/rawdesk#7） */
@@ -741,6 +894,14 @@ export interface RolePanelView {
   defaultRoot: string;
   /** 实际干活的目录：岗位默认目录 > 业务首选目录 > 公司办公目录 */
   workdir?: string;
+  /**
+   * 岗位自己没设默认目录时，实际沿用的是哪一层的（老板 2026-12-06：下层没设的沿用上一层，界面写明从哪一层沿用来）：
+   * 业务岗位沿用业务的默认目录（引擎里叫首选），业务没有、或公司直属的沿用公司的默认目录（办公目录）；哪层都没有是 undefined。
+   * 自己设了以后改不回沿用：引擎不能清掉 defaultRoot（OrganizationChanges 只能给新值）
+   */
+  inherited?: { path: string; from: 'business' | 'company'; name: string };
+  /** 临时 Worker：不单独设置，设置沿用派它的正式岗位（Worker 再派的顺着往上找到正式岗位），点了去那个岗位的岗位设置 */
+  parent?: { id: string; name: string };
   /** 放在哪个业务；空 = 公司直属 */
   businessId: string;
   /** 能放在哪：公司直属（id 空）+ 每个业务 */
@@ -761,34 +922,53 @@ export interface RolePanelView {
 }
 
 const states: Record<string, string> = {
-  starting: '正在启动',
-  inRound: '在干活',
-  waitingOwner: '在等你',
-  waitingCondition: '在等条件满足',
+  starting: '启动中',
+  inRound: '运行中',
+  waitingOwner: '待处理',
+  waitingCondition: '等待中',
   idle: '空闲',
-  released: '会话已放下',
-  paused: '暂停了',
-  terminated: '这一轮被中止了',
-  needsReconciliation: '要核对上一轮',
+  released: '会话已释放',
+  paused: '已暂停',
+  terminated: '已中止',
+  needsReconciliation: '待核对',
 };
 
 const fieldNames: Record<string, string> = {
-  displayName: '名字',
+  displayName: '名称',
   responsibility: '职责',
   relations: '上下级',
-  executionScope: '归属',
+  executionScope: '所属业务',
   permissionTags: '权限',
   roots: '工作目录',
   defaultRoot: '默认目录',
-  office: '办公目录',
+  office: '默认目录',
   settings: '设置',
   prompt: '提示词',
-  soul: '性格',
+  soul: '个性',
   businessRules: '业务规则',
   configurations: 'Agent 配置',
-  selectedConfiguration: '正在用的配置',
+  selectedConfiguration: '当前配置',
   skills: '技能',
 };
+
+/** 一条修改记录（岗位、业务、公司的“修改记录”共用） */
+export interface RevisionView {
+  version: number;
+  who: string;
+  fields: string;
+  what: 'object' | 'settings';
+}
+
+/** revisions.list 读回来的修改记录，新的在前；key 是“kind:id”（role / node / company） */
+const revisionsOf = (w: World, key: string): RevisionView[] =>
+  [...(w.manage?.revisions.get(key) ?? [])]
+    .sort((a, b) => b.version - a.version)
+    .map((r) => ({
+      version: r.version,
+      who: r.author.kind === 'owner' ? '老板' : roleName(w, r.author.subjectId),
+      fields: r.changedFields.map((f) => fieldNames[f.split('.').at(-1) ?? f] ?? f).join('、') || '—',
+      what: r.changedFields.some((f) => f.startsWith('settings')) ? 'settings' : 'object',
+    }));
 
 const repeatText = (rule?: string) => (!rule ? '只一次' : repeats.find((r) => r.rule === rule)?.label ?? rule);
 
@@ -802,7 +982,6 @@ export function rolePanelView(w: World, roleId: string): RolePanelView {
   const paused = dispatch?.paused ?? occupancy?.paused ?? false;
   const attempt = occupancy?.attempt?.state;
   const wake = manage?.wakes.get(roleId);
-  const revisions = manage?.revisions.get(`role:${roleId}`) ?? [];
   const businessId = object?.values.executionScope?.businessId;
   const node = businessId === undefined ? undefined : objects.find((o) => o.subject.kind === 'node' && o.subject.id === businessId);
   const business = businessId === undefined ? undefined : node?.values.displayName ?? '未命名业务';
@@ -819,7 +998,18 @@ export function rolePanelView(w: World, roleId: string): RolePanelView {
   }
   const temporary = new Set(w.workers.workers.map((x) => x.worker.role.roleId));
   const own = object?.values.defaultRoot;
-  const where = own ?? node?.values.roots?.preferredRoot ?? objects.find((o) => o.subject.kind === 'company')?.values.office;
+  const preferred = node?.values.roots?.preferredRoot;
+  const company = objects.find((o) => o.subject.kind === 'company');
+  const office = company?.values.office;
+  const where = own ?? preferred ?? office;
+  const inherited: RolePanelView['inherited'] = own
+    ? undefined
+    : preferred
+      ? { path: pathOf(w, preferred), from: 'business', name: business ?? '未命名业务' }
+      : office
+        ? { path: pathOf(w, office), from: 'company', name: company?.values.displayName ?? '公司' }
+        : undefined;
+  const owner = worker ? ownerOf(w, roleId) : roleId;
   return {
     roleId,
     name: roleName(w, roleId),
@@ -831,7 +1021,7 @@ export function rolePanelView(w: World, roleId: string): RolePanelView {
     objectVersion: object?.version ?? 0,
     settingsVersion: object?.settingsVersion ?? 0,
     settings: object?.settings ?? {},
-    state: paused ? '派活暂停了' : attempt ? (states[attempt] ?? attempt) : '空闲',
+    state: paused ? '已暂停' : attempt ? (states[attempt] ?? attempt) : '空闲',
     paused,
     wakes: (wake?.schedules ?? []).map((s) => ({
       id: s.rule.ruleId,
@@ -840,14 +1030,7 @@ export function rolePanelView(w: World, roleId: string): RolePanelView {
       prompt: s.rule.prompt,
       active: s.active,
     })),
-    revisions: [...revisions]
-      .sort((a, b) => b.version - a.version)
-      .map((r) => ({
-        version: r.version,
-        who: r.author.kind === 'owner' ? '老板' : roleName(w, r.author.subjectId),
-        fields: r.changedFields.map((f) => fieldNames[f.split('.').at(-1) ?? f] ?? f).join('、') || '—',
-        what: r.changedFields.some((f) => f.startsWith('settings')) ? 'settings' : 'object',
-      })),
+    revisions: revisionsOf(w, `role:${roleId}`),
     skills: (object?.settings?.skills ?? []).map((k) => `${k.packageId} · ${k.version}`),
     folders: foldersOf(w),
     supervisor: edges.find((e) => e.to.id === roleId)?.from.id ?? '',
@@ -857,6 +1040,8 @@ export function rolePanelView(w: World, roleId: string): RolePanelView {
       .map((o) => ({ id: o.subject.id, name: o.values.displayName ?? o.subject.id })),
     defaultRoot: own ? refKey(own) : '',
     ...(where ? { workdir: pathOf(w, where) } : {}),
+    ...(inherited ? { inherited } : {}),
+    ...(owner !== roleId ? { parent: { id: owner, name: roleName(w, owner) } } : {}),
     accounts: (manage?.accounts ?? []).map((a) => ({ accountRef: a.accountRef, driverId: a.driverId })),
     businessId: businessId ?? '',
     places: [
@@ -884,73 +1069,153 @@ export function rolePanelView(w: World, roleId: string): RolePanelView {
   };
 }
 
-// ---------- 设置弹窗（公司 / 这台电脑两组，Spec §3 设置弹窗） ----------
+// ---------- 本机设置（“设置”窗口，⌘,；老板 2026-12-06 按主体分层：换一家公司还在的才放这里） ----------
 
 export interface SettingsView {
-  rules: RuleView[];
-  rawRules: World['rules']['rules'];
   runtime?: { build?: string; stage?: string; previous?: string };
   notifications?: { enabled: boolean; sound: boolean };
+  /** 文件访问：允许 RawDesk 访问的文件夹（本机登记的目录；公司、业务、岗位的工作目录都从这里挑） */
   folders: FolderView[];
-  company: string;
-  /** 公司办公目录（refKey）；空 = 没设 */
-  office: string;
-  /** 办公目录在这台电脑上的路径（不是本机登记的也能看到） */
-  officePath?: string;
+  /** Agent 登录（原“账号”） */
   accounts: { accountRef: string; driver: string; configRef: string; authMode: string }[];
-  /** 设置 › 公司 › 用量：三种上限（打开这一节时才读） */
-  usage: UsageView;
-  errors: Partial<Record<'rules' | 'runtime' | 'notifications', string>>;
+  errors: Partial<Record<'runtime' | 'notifications', string>>;
 }
 
-const stages: Record<string, string> = {
-  idle: '没有在更新',
-  building: '正在构建新版本',
-  staged: '新版本准备好了',
-  prepared: '新版本准备好了',
+/**
+ * 更新进度（契约 update 的 Stage）的叫法：标准产品用语；平常状态（idle 没在更新、healthy 运行正常）是 null，不给 stage，页面不用再过滤（老板 2026-12-06 经 Pro 会话转来）。
+ * 契约里新加了这里没有的值时原样给出，页面上能看到、好补。
+ */
+const stages: Record<Stage, string | null> = {
+  idle: null,
+  building: '正在构建',
+  staged: '已就绪',
+  prepared: '已就绪',
   handedOff: '正在切换',
-  selected: '已选中新版本',
-  activated: '新版本已启用',
-  observing: '新版本观察中',
-  healthy: '运行正常',
+  selected: '正在切换',
+  activated: '已启用',
+  observing: '观察中',
+  healthy: null,
   failed: '更新失败',
-  rolledBack: '已退回上一版',
+  rolledBack: '已回退',
 };
 
+/** 更新进度那行写什么；undefined = 不写 */
+const stageText = (stage: string): string | undefined => (Object.hasOwn(stages, stage) ? (stages[stage as Stage] ?? undefined) : stage);
+
 export function settingsView(w: World): SettingsView {
-  const objects = objectsOf(w);
-  const company = objects.find((o) => o.subject.kind === 'company');
-  const office = company?.values.office;
   const m = w.manage;
   const runtime = m?.runtime;
+  const stage = runtime?.stage ? stageText(runtime.stage) : undefined;
   return {
-    rules: rulesView(w),
-    rawRules: w.rules.rules,
     ...(runtime
       ? {
           runtime: {
             ...(runtime.build ? { build: runtime.build.slice(0, 7) } : {}),
-            ...(runtime.stage ? { stage: stages[runtime.stage] ?? runtime.stage } : {}),
+            ...(stage ? { stage } : {}),
             ...(runtime.previous ? { previous: runtime.previous.slice(0, 7) } : {}),
           },
         }
       : {}),
     ...(m?.notifications ? { notifications: m.notifications.settings } : {}),
     folders: foldersOf(w),
-    company: company?.values.displayName ?? '',
-    office: office ? refKey(office) : '',
-    ...(office ? { officePath: pathOf(w, office) } : {}),
     accounts: (m?.accounts ?? []).map((a) => ({ accountRef: a.accountRef, driver: a.driverId, configRef: a.configRef, authMode: a.authMode === 'apiKey' ? 'API 密钥' : '订阅' })),
-    usage: usageView(w),
     errors: {
-      ...(m?.errors.rules ? { rules: m.errors.rules } : {}),
       ...(m?.errors.runtime ? { runtime: m.errors.runtime } : {}),
       ...(m?.errors.notifications ? { notifications: m.errors.notifications } : {}),
     },
   };
 }
 
+// ---------- 公司设置（老板 2026-12-06：这家公司自己的配置） ----------
+
+/** 技能库里的一个包（一个确切版本）和用它的岗位 */
+export interface SkillView {
+  packageId: string;
+  version: string;
+  roles: { id: string; name: string }[];
+}
+
+export interface CompanySettingsView {
+  /** 公司对象的 id（修改记录、恢复版本要） */
+  id: string;
+  name: string;
+  /** 读不到公司对象 */
+  missing?: boolean;
+  /** 公司对象的版本（改名、改默认目录时带上） */
+  version: number;
+  /** 公司默认目录（引擎里叫办公目录，refKey）；空 = 没设 */
+  office: string;
+  /** 默认目录在这台电脑上的路径（不是本机登记的也能看到） */
+  officePath?: string;
+  folders: FolderView[];
+  /** 用量：公司、业务、账号三种上限都在这里改（打开这一节时才读） */
+  usage: UsageView;
+  rules: RuleView[];
+  rawRules: World['rules']['rules'];
+  /**
+   * 技能库：装了哪些技能、各被哪些岗位用。引擎没有列已装技能的查询（只有装、更新、导出），按各岗位设置里的 skills（包 ID + 版本）汇总；
+   * 装了但没有岗位用的列不出来
+   */
+  skills: SkillView[];
+  revisions: RevisionView[];
+  errors: { rules?: string; revisions?: string };
+}
+
+export function companySettingsView(w: World): CompanySettingsView {
+  const objects = objectsOf(w);
+  const company = objects.find((o) => o.subject.kind === 'company');
+  const office = company?.values.office;
+  const skills = new Map<string, SkillView>();
+  for (const o of objects) {
+    if (o.subject.kind !== 'role' || o.archived) continue;
+    for (const k of o.settings?.skills ?? []) {
+      const key = `${k.packageId}@${k.version}`;
+      const skill = skills.get(key) ?? { packageId: k.packageId, version: k.version, roles: [] };
+      skill.roles.push({ id: o.subject.id, name: roleName(w, o.subject.id) });
+      skills.set(key, skill);
+    }
+  }
+  const m = w.manage;
+  const id = company?.subject.id ?? '';
+  return {
+    id,
+    name: company?.values.displayName ?? '',
+    ...(company ? {} : { missing: true }),
+    version: company?.version ?? 0,
+    office: office ? refKey(office) : '',
+    ...(office ? { officePath: pathOf(w, office) } : {}),
+    folders: foldersOf(w),
+    usage: usageView(w),
+    rules: rulesView(w),
+    rawRules: w.rules.rules,
+    skills: [...skills.values()].sort((a, b) => a.packageId.localeCompare(b.packageId) || a.version.localeCompare(b.version)),
+    revisions: revisionsOf(w, `company:${id}`),
+    errors: {
+      ...(m?.errors.rules ? { rules: m.errors.rules } : {}),
+      ...(m?.errors.revisions ? { revisions: m.errors.revisions } : {}),
+    },
+  };
+}
+
 // ---------- 业务设置弹窗（Spec §3 业务设置弹窗） ----------
+
+/** 业务里的一个岗位（业务设置 › 基本 › 成员） */
+export interface MemberView extends RoleView {
+  /** 用的哪家 Agent（harness 原名） */
+  harness: string;
+  /** 负责人：业务里没有上级（或上级不在这个业务里）的岗位 */
+  leader: boolean;
+  /** 上级岗位（可以在业务外，比如公司直属的 CEO）；没有是 undefined */
+  supervisor?: { id: string; name: string };
+}
+
+/** 业务里的一个临时 Worker（业务设置 › 基本 › 成员）：设置沿用派它的岗位 */
+export interface MemberWorkerView extends RoleView {
+  /** 用的哪家 Agent：自己没设就跟派它的岗位 */
+  harness: string;
+  /** 派它的岗位 */
+  parent: { id: string; name: string };
+}
 
 export interface BusinessSettingsView {
   id: string;
@@ -959,32 +1224,68 @@ export interface BusinessSettingsView {
   missing?: boolean;
   /** 业务对象的版本（改名、改工作目录时带上） */
   version: number;
+  /** 公司名（路径“公司 › 业务”用） */
+  company: string;
+  /** 成员：业务里的岗位（负责人在前，按上下级排，同侧栏二级页）和派它们的岗位在这个业务里、没归档的临时 Worker */
+  members: { roles: MemberView[]; workers: MemberWorkerView[] };
+  /** 本业务的预算那一行（只显示，上限在公司设置 › 用量里改）；没读到是 undefined */
+  budget?: MoneyLine;
   /** 业务的工作目录：可以几个，一个是首选（WorkspaceRoots） */
   roots: { key: string; path: string; preferred: boolean; ref: WorkspaceRef; kind: 'folder' | 'repository' }[];
   folders: FolderView[];
   grants: GrantView[];
-  errors: { grants?: string };
+  /** 业务规则：引擎现在按岗位存（RoleSettings.businessRules），改放到业务上之前只读（Chaunyzhang/rawdesk#20）；列出写了规则的岗位，按成员顺序 */
+  rules: { roleId: string; name: string; text: string }[];
+  revisions: RevisionView[];
+  errors: { grants?: string; budget?: string; revisions?: string };
 }
 
 export function businessSettingsView(w: World, id: string): BusinessSettingsView {
-  const node = objectsOf(w).find((o) => o.subject.kind === 'node' && o.subject.id === id);
+  const objects = objectsOf(w);
+  const node = objects.find((o) => o.subject.kind === 'node' && o.subject.id === id);
   const roots = node?.values.roots;
   const preferred = roots?.preferredRoot && refKey(roots.preferredRoot);
-  const error = w.manage?.errors.grants;
+  const group = sidebarView(w, id).businesses.find((b) => b.id === id);
+  const edges = supervision(objects);
+  const boss = (roleId: string) => edges.find((e) => e.to.id === roleId)?.from.id;
+  const roles: MemberView[] = (group?.roles ?? []).map((r) => {
+    const up = boss(r.id);
+    return { id: r.id, name: r.name, status: r.status, harness: r.harness, leader: r.depth === 0, ...(up ? { supervisor: { id: up, name: roleName(w, up) } } : {}) };
+  });
+  const workers: MemberWorkerView[] = (group?.workers ?? []).map((x) => {
+    const parent = w.workers.workers.find((y) => y.worker.role.roleId === x.id)?.worker.parent.roleId ?? '';
+    return { id: x.id, name: x.name, status: x.status, harness: x.harness, parent: { id: parent, name: roleName(w, parent) } };
+  });
+  const settingsOf = (roleId: string) => objects.find((o) => o.subject.kind === 'role' && o.subject.id === roleId)?.settings;
+  const usage = usageView(w);
+  const budget = usage.businesses.find((b) => b.id === id);
+  const m = w.manage;
   return {
     id,
     name: node?.values.displayName ?? '',
     ...(node ? {} : { missing: true }),
     version: node?.version ?? 0,
+    company: objects.find((o) => o.subject.kind === 'company')?.values.displayName ?? '',
+    members: { roles, workers },
+    ...(budget ? { budget } : {}),
     // 引擎给旧业务补的目录可能没有引用，不列
     roots: (roots?.roots ?? []).filter((r) => r.workspace).map((r) => ({ key: refKey(r.workspace), path: pathOf(w, r.workspace), preferred: refKey(r.workspace) === preferred, ref: r.workspace, kind: r.kind })),
     folders: foldersOf(w),
     grants: grantsView(w, id),
-    errors: error ? { grants: error } : {},
+    rules: roles.flatMap((r) => {
+      const text = settingsOf(r.id)?.businessRules?.trim();
+      return text ? [{ roleId: r.id, name: r.name, text }] : [];
+    }),
+    revisions: revisionsOf(w, `node:${id}`),
+    errors: {
+      ...(m?.errors.grants ? { grants: m.errors.grants } : {}),
+      ...(usage.error ? { budget: usage.error } : {}),
+      ...(m?.errors.revisions ? { revisions: m.errors.revisions } : {}),
+    },
   };
 }
 
-// ---------- 用量（Spec §3 设置 · 公司 · 用量） ----------
+// ---------- 用量（Spec §3 公司设置 · 用量） ----------
 
 export interface MoneyLine {
   /** 业务 ID 或账号引用；公司那一行是公司 ID */
@@ -1104,7 +1405,7 @@ export function statsView(_w: World, range: StatsRange): StatsView {
     ranking: [],
     totals: { totalTokens: 0, cacheTokens: 0, inputTokens: 0, outputTokens: 0, sessions: 0, turns: 0, workMs: 0, cost: 0, cacheShare: null, cacheSaved: 0 },
     prev: null,
-    missing: '引擎还没有按时间汇总的读取，接上后这里出数',
+    missing: '暂无数据',
   };
 }
 
@@ -1144,7 +1445,7 @@ export function orgView(w: World): OrgView {
       .map((x) => ({
         id: x.worker.role.roleId,
         name: x.displayName,
-        status: agentStatus(x.occupancy, 0),
+        status: agentStatus(x.occupancy),
         depth: 0,
         harness: harnessOf(x.worker.parent.roleId),
         parent: nameOf(x.worker.parent.roleId),

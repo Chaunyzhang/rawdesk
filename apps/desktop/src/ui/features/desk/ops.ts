@@ -8,8 +8,15 @@ export type DockPanel = 'assignment' | 'role';
 /** 岗位设置弹窗的分区（Spec §3 岗位设置弹窗） */
 export type RoleSection = 'basics' | 'agent' | 'folders' | 'instructions' | 'skills' | 'wakes' | 'history';
 
-/** 业务设置弹窗的分区（Spec §3 业务设置弹窗） */
-export type BusinessSection = 'basics' | 'folders' | 'grants';
+/**
+ * 设置按主体分层（老板 2026-12-06）：本机 → 公司 → 业务 → 岗位 → 临时 Worker。判断标准是“换一家公司还在不在”：还在的是本机设置（SettingsSection），
+ * 不在的是那个主体自己的配置；下层没设的沿用上一层，界面写明从哪一层沿用来的。同一时间只开一层（见 desk.ts）。
+ */
+/** 公司设置弹窗的分区：基本（名称、默认目录）、用量（公司、业务、账号三种上限都在这里改）、审批规则、技能库、修改记录 */
+export type CompanySection = 'basics' | 'usage' | 'rules' | 'skills' | 'history';
+
+/** 业务设置弹窗的分区（Spec §3 业务设置弹窗）：业务规则引擎改好前只读（Chaunyzhang/rawdesk#20） */
+export type BusinessSection = 'basics' | 'folders' | 'grants' | 'rules' | 'history';
 
 /** 开着哪个业务的业务设置、哪个分区 */
 export interface BusinessTarget {
@@ -38,6 +45,11 @@ export type EngineOp =
   | { kind: 'role.model'; roleId: string; model?: string; effort?: string }
   | { kind: 'role.pause' | 'role.resume' | 'role.reset' | 'worker.close'; roleId: string }
   | { kind: 'role.bind'; roleId: string; accountRef: string; driverId: string; model?: string }
+  /**
+   * 没连上 Agent 的岗位就地连上（对话里的“未连接”卡）：用本机这家 Agent 的登录（shared/api 的 agentLogins），
+   * 登记成账号、绑给岗位，模型和思考强度存进岗位正在用的那套配置；effort 空 = 跟 Agent 默认
+   */
+  | { kind: 'role.connect'; roleId: string; driverId: string; model: string; effort?: string }
   /** 换到公司直属（businessId 空）或某个业务 */
   | { kind: 'role.scope'; roleId: string; businessId?: string }
   | { kind: 'role.tags'; roleId: string; tags: string[] }
@@ -100,25 +112,25 @@ export interface Notice {
 }
 
 const codes: Record<string, string> = {
-  HOST_OFFLINE: '引擎不在线，等它起来再试',
-  ACCOUNT_LOGIN_REQUIRED: '账号要重新登录',
-  PROTOCOL_UNSUPPORTED: '界面和引擎版本对不上',
-  WRITE_CONFLICT: '别处刚改过，界面刷新后再改一次',
-  EFFECT_UNKNOWN: '不确定成没成，过一会儿看结果',
-  INSTANCE_MISMATCH: '不是这台机器上的实例',
-  INVALID_ARGUMENT: '填的内容引擎不收',
-  ACCESS_DENIED: '没有权限',
-  EXTERNAL_UNAVAILABLE: '外部服务暂时用不了',
-  NOT_FOUND: '找不到这个对象',
+  HOST_OFFLINE: '引擎未连接，请稍后重试',
+  ACCOUNT_LOGIN_REQUIRED: '账号需重新登录',
+  PROTOCOL_UNSUPPORTED: '界面与引擎版本不匹配',
+  WRITE_CONFLICT: '内容已在别处更改，请刷新后重试',
+  EFFECT_UNKNOWN: '结果未知，请稍后查看',
+  INSTANCE_MISMATCH: '实例不属于本机',
+  INVALID_ARGUMENT: '输入内容无效',
+  ACCESS_DENIED: '无权限',
+  EXTERNAL_UNAVAILABLE: '外部服务暂不可用',
+  NOT_FOUND: '对象不存在',
 };
 
 /** 引擎错误翻成一句人话；本人确认模块缺失单独说（开发版没有，Chaunyzhang/rawdesk#7） */
 export function errorText(error: CommandError | undefined): string {
-  if (!error) return '没成功';
+  if (!error) return '操作失败';
   const reason = (error as { reason?: string }).reason;
-  if (reason === 'MODULE_NOT_FOUND') return '这个窗口没有本人确认模块（开发版），要打包版才能确认';
-  if (error.location === 'desktop.owner-enroll') return '本人确认没过';
-  if (error.location === 'params.source') return '找不到技能包：路径不对，或那个文件夹里没有 SKILL.md';
+  if (reason === 'MODULE_NOT_FOUND') return '开发版不支持本人确认，请使用打包版';
+  if (error.location === 'desktop.owner-enroll') return '本人确认未通过';
+  if (error.location === 'params.source') return '未找到技能包：路径错误或缺少 SKILL.md';
   const text = codes[error.code];
-  return text ? `${text}（${error.location}）` : `没成功（${error.code}）`;
+  return text ? `${text}（${error.location}）` : `操作失败（${error.code}）`;
 }

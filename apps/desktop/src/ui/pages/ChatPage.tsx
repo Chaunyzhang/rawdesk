@@ -1,10 +1,10 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { ArrowDown, ArrowUp, Bot, ChevronDown, CircleSlash, GitPullRequest, PackageCheck, Paperclip, Square, X } from 'lucide-react';
 import { Material } from '../shared/material/index.js';
-import { canPickFiles, pickFiles } from '../shared/api/index.js';
+import { canPickFiles, pickFiles, useAgentModels } from '../shared/api/index.js';
 import { useAppearance } from '../shared/appearance/index.js';
-import { anchorOf, Button, EmptyState, Field, Icon, IconButton, ListRow, Markdown, Menu, Surface, Tag, Text, TextArea, TypingDots, type AgentStatus, type MenuAnchor } from '../shared/ui/index.js';
-import { effortName, efforts, modelsOf, type AskView, type AssignmentDetailView, type ChatView, type RolePanelView, type RoundView, type SidebarView, useActions } from '../features/desk/index.js';
+import { anchorOf, Button, EmptyState, Field, Icon, IconButton, ListRow, Markdown, Menu, StatusDot, Surface, Tag, Text, TextArea, TypingDots, type AgentStatus, type MenuAnchor } from '../shared/ui/index.js';
+import { effortName, effortsOf, findModel, modelsOf, type AskView, type AssignmentDetailView, type ChatView, type ReplyView, type RolePanelView, type RoundView, type SidebarView, useActions } from '../features/desk/index.js';
 import { RolePanel } from './RolePanel.js';
 import { DecisionCard } from './DecisionCard.js';
 import { Copier } from './Copier.js';
@@ -23,13 +23,16 @@ export const roundWindow = 20;
  */
 const deliveries = { inject: '待插入', afterRound: '排队中', waitStart: '未开始', unconfirmed: '未确认送达', failed: '未发送' } as const;
 
-/** 开头的话：老板说的是比底布亮一档的气泡（§7 方案 C）；上级岗位发来的多一行名字 */
+/**
+ * 开头的话：老板说的在右边，比底布深一档的气泡（§7 方案 C）；别的岗位传来的在左边（Agent 那一侧），浅一档的中性灰气泡，上面一行小字写发话岗位（老板 2026-12-06）
+ */
 function Ask({ ask }: { ask: AskView }) {
   const act = useActions();
+  const agent = ask.side === 'agent';
   return (
-    <div className={styles['asked']}>
-      {ask.from && <Text role="caption" tone="tertiary">{ask.from}</Text>}
-      <Surface variant="bubble" className={styles['ask']}>
+    <div className={agent ? `${styles['asked']} ${styles['relayed']}` : styles['asked']}>
+      {agent && ask.from && <Text role="caption" tone="tertiary">{ask.from}</Text>}
+      <Surface variant={agent ? 'relay' : 'bubble'} className={styles['ask']}>
         <Text role="reading">{ask.text}</Text>
       </Surface>
       {/* 发送回执报错：红字“未发送”，旁边“重试”（同一个命令再发一次，引擎收过的不会发两遍） */}
@@ -43,6 +46,19 @@ function Ask({ ask }: { ask: AskView }) {
       ) : (
         ask.delivery && <Text role="caption" tone="tertiary">{deliveries[ask.delivery]}</Text>
       )}
+    </div>
+  );
+}
+
+/** 传话：岗位调发消息工具发给别的岗位的话（老板 2026-12-06），按它在轮里的位置画在左边，和收到的传话同一种气泡；上面小字“发给 X”，没发出去下面写“未发送”（是 Agent 发的，老板这里不重试） */
+function Relay({ reply }: { reply: ReplyView }) {
+  return (
+    <div className={`${styles['asked']} ${styles['relayed']}`}>
+      <Text role="caption" tone="tertiary">发给 {reply.to}</Text>
+      <Surface variant="relay" className={styles['ask']}>
+        <Text role="reading">{reply.text}</Text>
+      </Surface>
+      {reply.delivery === 'failed' && <Text role="caption" tone="danger">{deliveries.failed}</Text>}
     </div>
   );
 }
@@ -83,7 +99,7 @@ function Reply({ md, live }: { md: string; live: boolean }) {
   return (
     <div className={styles['reply']} {...(live ? { 'aria-busy': true } : {})}>
       <Markdown>{text}</Markdown>
-      <div className={styles['replyTools']}>{!live && <Copier text={md} label="复制这段回复" />}</div>
+      <div className={styles['replyTools']}>{!live && <Copier text={md} label="复制回复" />}</div>
     </div>
   );
 }
@@ -97,18 +113,17 @@ function Round({ round }: { round: RoundView }) {
       {/* 按时间分段（view.ts 的 RoundView.segments）：开轮那批话 → 做的事 → 说的话；轮里后插的话落在它发出那一刻，从它起另起一段，进轮时不跳 */}
       {round.segments.map((part, k) => {
         // 正在说的那段接在最后一段说完的后面、同一个序号：说完时就是同一段换成整段，不重挂
-        const said = k === last && round.draft !== undefined ? [...part.reply, round.draft] : part.reply;
+        const said: ReplyView[] = k === last && round.draft !== undefined ? [...part.reply, { id: 'draft', text: round.draft }] : part.reply;
         return (
           <Fragment key={k}>
             {part.asks.map((ask) => (
               <Ask key={ask.id} ask={ask} />
             ))}
-            {/* 这轮开了、模型还没出声也没动手：“思考中”加三个起伏的点，不然看不出它收下了（老板 2026-12-06）；开始说话（有 draft）就算动了手，点消失 */}
+            {/* 这轮开了、模型还没出声也没动手：三个起伏的点（只有动画、不写字，老板 2026-12-07），不然看不出它收下了；开始说话（有 draft）就算动了手，点消失 */}
             {k === 0 && round.live && !round.acted && <TypingDots />}
             <WorkStrip work={part.work} {...(round.live && k === last ? { live: true } : {})} />
-            {said.map((md, i) => (
-              <Reply key={i} md={md} live={k === last && i === part.reply.length} />
-            ))}
+            {/* 回复是不带气泡的正文；传话（有 to）是左边的气泡 */}
+            {said.map((r, i) => (r.to ? <Relay key={i} reply={r} /> : <Reply key={i} md={r.text} live={k === last && i === part.reply.length} />))}
           </Fragment>
         );
       })}
@@ -127,25 +142,33 @@ function Round({ round }: { round: RoundView }) {
   );
 }
 
-/** 侧栏不标的三种状态，落在输入框的工具行里（Spec §3） */
+/** 侧栏不标的三种状态，落在输入框的工具行里（Spec §3）：只画状态图形、不写字（老板 2026-12-07），这句话是图形的读屏名 */
 const notices: Partial<Record<AgentStatus, string>> = {
-  attention: '这一轮有一步没确认做成，待核对',
-  paused: '已暂停，不再开新的一轮',
-  blocked: '在等别的岗位交货或条件满足',
+  attention: '有操作待核对',
+  paused: '已暂停',
+  blocked: '等待其他岗位',
 };
 
 /**
  * 输入框旁的模型按钮：写“模型 · 思考强度”，点开往上弹菜单，选了马上存、下一轮起生效
  * （Spec §3 对话 · 切模型；参考 Claude、ChatGPT 网页版、Cursor 都把模型放在发送键旁）。
+ * 模型表问 Agent 本身（shared/api 的 useAgentModels）：菜单写 Agent 的叫法（Opus 5.5）、右边灰字是精确型号，存精确型号；
+ * 思考强度的档位跟着当前模型走。问不到模型表时退回常用别名（老板 2026-12-07：“模型型号都是简要摘要……精确选择的场景”）
  */
 function ModelButton({ model, roleId }: { model: NonNullable<ChatView['model']>; roleId: string }) {
   const act = useActions();
   const [at, setAt] = useState<MenuAnchor & { up?: boolean }>();
-  const list = [...new Set([...(modelsOf[model.harness] ?? []), ...(model.model ? [model.model] : [])])];
-  const text = `${model.model || '默认模型'} · ${effortName(model.effort)}`;
+  const models = useAgentModels(model.harness);
+  const listed = models?.length ? models : undefined;
+  const current = findModel(listed, model.model);
+  const list = listed
+    ? listed.map((m) => ({ id: m.id, name: m.name, hint: m.id }))
+    : [...new Set([...(modelsOf[model.harness] ?? []), ...(model.model ? [model.model] : [])])].map((m) => ({ id: m, name: m, hint: undefined }));
+  const levels = effortsOf(listed ? current?.efforts : undefined);
+  const text = `${current?.name ?? (model.model || '默认模型')} · ${effortName(model.effort)}`;
   return (
     <>
-      <Button variant="ghost" size="sm" aria-haspopup="menu" aria-expanded={!!at} title="换这个岗位下一轮用的模型" onClick={(e) => setAt(at ? undefined : anchorOf(e.currentTarget, true))}>
+      <Button variant="ghost" size="sm" aria-haspopup="menu" aria-expanded={!!at} title="切换模型" onClick={(e) => setAt(at ? undefined : anchorOf(e.currentTarget, true))}>
         <Text role="caption" tone="secondary">{text}</Text>
         <Icon icon={ChevronDown} />
       </Button>
@@ -156,10 +179,19 @@ function ModelButton({ model, roleId }: { model: NonNullable<ChatView['model']>;
           onClose={() => setAt(undefined)}
           entries={[
             { heading: '模型' },
-            ...list.map((m) => ({ label: m, checked: m === model.model, onSelect: () => act?.engine({ kind: 'role.model', roleId, model: m }) })),
-            'gap',
-            { heading: '思考强度' },
-            ...efforts.map((e) => ({ label: e.label, checked: e.value === model.effort, onSelect: () => act?.engine({ kind: 'role.model', roleId, effort: e.value }) })),
+            ...list.map((m) => ({
+              label: m.name,
+              checked: current ? m.id === current.id : m.id === model.model,
+              onSelect: () => act?.engine({ kind: 'role.model', roleId, model: m.id }),
+              ...(m.hint ? { hint: m.hint } : {}),
+            })),
+            ...(levels.length > 1
+              ? [
+                  'gap' as const,
+                  { heading: '思考强度' },
+                  ...levels.map((e) => ({ label: e.label, checked: e.value === (model.effort ?? ''), onSelect: () => act?.engine({ kind: 'role.model', roleId, effort: e.value }) })),
+                ]
+              : []),
           ]}
         />
       )}
@@ -250,7 +282,7 @@ export function ChatPage({ sidebar, chat, detail, role, modal, focus = 0 }: { si
     <Shell
       sidebar={sidebar}
       current="chat"
-      {...(role ? { dock: <RolePanel view={role} task={detail} />, panel: 'role' as const } : detail ? { dock: <AssignmentDetail detail={detail} />, panel: 'assignment' as const } : {})}
+      {...(role ? { dock: <RolePanel view={role} status={chat.role.status} task={detail} />, panel: 'role' as const } : detail ? { dock: <AssignmentDetail detail={detail} />, panel: 'assignment' as const } : {})}
       {...(modal ? { modal } : {})}
     >
       <RoleReminders reminders={chat.reminders} />
@@ -284,7 +316,7 @@ export function ChatPage({ sidebar, chat, detail, role, modal, focus = 0 }: { si
               {chat.queued.map((ask) => (
                 <Ask key={ask.id} ask={ask} />
               ))}
-              {/* 正在为这批话开轮、轮还没出来：气泡下面就出“思考中”和三个点，不等轮出来 */}
+              {/* 正在为这批话开轮、轮还没出来：气泡下面就出三个起伏的点，不等轮出来 */}
               {chat.starting && <TypingDots />}
             </section>
           )}
@@ -310,8 +342,8 @@ export function ChatPage({ sidebar, chat, detail, role, modal, focus = 0 }: { si
         <Field frame="composer">
           <Material name="composer" active={running} />
           <TextArea
-            label={running ? '插话' : '说点什么'}
-            placeholder={running ? `插话：${chat.role.name} 下一步之前就会看到` : `对 ${chat.role.name} 说`}
+            label={running ? '插话' : '消息'}
+            placeholder={running ? `插话给 ${chat.role.name}` : `发消息给 ${chat.role.name}`}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={keys}
@@ -319,7 +351,7 @@ export function ChatPage({ sidebar, chat, detail, role, modal, focus = 0 }: { si
           <div className={styles['tools']}>
             <IconButton
               icon={Paperclip}
-              label={canPickFiles() ? '附件：选文件，把路径写进消息' : '附件（浏览器预览里选不了文件）'}
+              label={canPickFiles() ? '添加附件' : '添加附件（预览中不可用）'}
               size="sm"
               disabled={!canPickFiles()}
               onClick={() => void attach()}
@@ -328,18 +360,20 @@ export function ChatPage({ sidebar, chat, detail, role, modal, focus = 0 }: { si
             {correcting && (
               <span className={styles['target']}>
                 <Tag>{correcting}</Tag>
-                <IconButton icon={X} label="不纠正了" size="sm" onClick={() => setDropped(correcting)} />
+                <IconButton icon={X} label="取消纠正" size="sm" onClick={() => setDropped(correcting)} />
               </span>
             )}
-            {/* 侧栏不标的三种状态也落在这一行：出现时输入框高度不变，不挤消息流（LAY-2） */}
+            {/* 侧栏不标的三种状态也落在这一行，只画图形：出现时输入框高度不变，不挤消息流（LAY-2） */}
             {!correcting && notices[chat.role.status] && (
-              <Text role="caption" tone="secondary" truncate>{notices[chat.role.status]}</Text>
+              <span className={styles['notice']}>
+                <StatusDot status={chat.role.status} label={notices[chat.role.status]} />
+              </span>
             )}
             <span className={styles['grow']} />
             {chat.model && chat.roleId && <ModelButton model={chat.model} roleId={chat.roleId} />}
             {/* 只有一个键：Agent 在干活、输入框空着时是停止（打断这一轮），有字就是发送（插话） */}
             {stop ? (
-              <IconButton icon={Square} label="打断这一轮" variant="primary" size="lg" round onClick={submit} />
+              <IconButton icon={Square} label="停止" variant="primary" size="lg" round onClick={submit} />
             ) : (
               <IconButton icon={ArrowUp} label="发送" variant="primary" size="lg" round onClick={submit} disabled={!draft.trim() && !!act} />
             )}
@@ -357,14 +391,14 @@ function AssignmentDetail({ detail }: { detail: AssignmentDetailView }) {
   return (
     <div className={styles['detail']}>
       <div className={styles['detailHead']}>
-        <Text role="heading" truncate>{detail.none ? '派单与交货' : detail.status === 'withdrawn' ? '派单与交货' : detail.claimant || '还没人接'}</Text>
+        <Text role="heading" truncate>{detail.none || detail.status === 'withdrawn' ? '任务' : detail.claimant || '待认领'}</Text>
         <span className={styles['grow']} />
         {menu.button}
-        <IconButton icon={X} label="关上" size="sm" onClick={() => act?.dock(false)} />
+        <IconButton icon={X} label="关闭" size="sm" onClick={() => act?.dock(false)} />
       </div>
       {menu.layer}
       {detail.status === 'withdrawn' && <Text role="caption" tone="tertiary">已撤回</Text>}
-      {detail.none && <Text role="body" tone="secondary">这个岗位还没有派过单，也没接过单</Text>}
+      {detail.none && <Text role="body" tone="secondary">暂无任务</Text>}
       {!detail.none && <Text role="body" tone="secondary">{detail.brief}</Text>}
       {!detail.none && <Text role="caption" tone="tertiary">交货 {detail.deliveries.length} 次</Text>}
       <div>

@@ -142,6 +142,13 @@ export interface ChatWorld {
   drafts?: Record<string, string>;
   /** 老板刚发出去、引擎数据里还没有的话（先显示、后确认，只有真引擎有；见 Sending） */
   sending?: Sending[];
+  /**
+   * 别的对话里发给这个岗位的话：别的岗位从它们各自的对话发来（Leader 叫醒临时 Worker、Worker 回 Leader 都是这样），老板和它的那条对话（conversation）里没有。
+   * 从 mailbox 视图读，投递状态（进了哪一轮）按各自的对话查；页面把它们和老板的话一样挂到轮上，画在左边、写发话岗位。只有真引擎有
+   */
+  elsewhere?: { messages: Message<'wire'>[]; deliveries: DeliveryStatus<'wire'>['messages'] };
+  /** 就地连接（EngineOp role.connect）：pending = 正在登记、绑定；done = 这个窗口里已经连上（旧引擎的“缺账号”提醒不会自己撤，Chaunyzhang/rawdesk#11） */
+  connect?: 'pending' | 'done';
 }
 
 /**
@@ -156,6 +163,9 @@ export interface Sending {
   correctionOf?: string;
   failed?: boolean;
 }
+
+/** 发消息工具在 Claude Code 里的名字：岗位之间传话（老板 2026-12-06：画成左边气泡） */
+const sendTool = 'mcp__rawdesk__conversation_send';
 
 function chatWorld(roleId: string, count: number, seed: number, maxWork: number, live: boolean, approvals: Map<string, ApprovalCard<'wire'>>, items: InboxItem<'wire'>[], superior?: string): ChatWorld {
   const r = seeded(seed);
@@ -186,10 +196,20 @@ function chatWorld(roleId: string, count: number, seed: number, maxWork: number,
       const pending = isLive && w === work - 1;
       if (!pending) list.push(item(ref, n++, 'toolResult', '', { toolCallId: callId, ...(w % 9 === 4 ? { isError: true } : {}) }));
     }
+    // 传话：岗位调发消息工具发给上级（第 3 轮起每 6 轮一次，每 12 轮里有一次没发出去）；不动随机数，别的数据不变。
+    // 发出去了的，引擎还把这条消息记一条 speech、sourceId 是 messageId（真引擎这样，Chaunyzhang/rawdesk#18），界面不能再当回复画一遍
+    if (superior && i % 6 === 2) {
+      const callId = `${ref.roundId}-send`;
+      const failed = i % 12 === 8;
+      const params = { messageId: `${ref.roundId}-relay`, conversationId: `${superior}-chat`, body: filler(24 + (i % 5) * 12, i * 17 + 91), recipients: [role(superior)], workspace };
+      list.push(item(ref, n++, 'toolCall', JSON.stringify({ target: { companyId }, params }), { toolName: sendTool, toolCallId: callId }));
+      if (!failed) list.push({ ...item(ref, n++, 'speech', params.body), sourceId: params.messageId });
+      list.push(item(ref, n++, 'toolResult', '', { toolCallId: callId, ...(failed ? { isError: true } : {}) }));
+    }
     // 回复（Agent 说的话）
     const reply = Array.from({ length: r(1, 3) }, () => r(20, 200));
     reply.forEach((chars, p) => list.push(item(ref, n++, 'speech', filler(chars, i * 17 + p * 13))));
-    const lastCall = list.findLast((x) => x.activity.toolCallId && x.activity.kind !== 'toolResult');
+    const lastCall = list.findLast((x) => x.activity.toolCallId && x.activity.kind !== 'toolResult' && x.activity.toolName !== sendTool);
     views.push({
       round: ref,
       state: isLive ? 'inRound' : i % 50 === 17 ? 'terminated' : 'idle',

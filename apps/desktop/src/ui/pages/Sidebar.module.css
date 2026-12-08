@@ -10,7 +10,7 @@
   padding: var(--space-3);
 }
 
-/* 顶上一行：品牌名，右边“＋”、搜索钮、收起按钮（老板 2026-12-04；“＋”和搜索 2026-12-06） */
+/* 首页顶上一行：品牌名，右边“＋”、搜索钮、收起按钮（老板 2026-12-04；“＋”和搜索 2026-12-06） */
 .brand {
   display: flex;
   align-items: center;
@@ -19,18 +19,37 @@
   padding-left: var(--space-2);
 }
 
+/* 业务二级页顶上一行（老板 2026-12-06）：左返回、中间业务名、右“⋯”；两边等宽，名字在侧栏正中，太长就截断 */
+.head {
+  display: grid;
+  grid-template-columns: 1fr minmax(0, auto) 1fr;
+  align-items: center;
+  gap: var(--space-2);
+  height: var(--control-lg);
+}
+
+.start {
+  display: flex;
+  justify-self: start;
+}
+
+.finish {
+  display: flex;
+  justify-self: end;
+}
+
 .nav {
   display: flex;
   flex: none;
   flex-direction: column;
-  gap: var(--space-1); /* 系统一组行间稍松于业务组里的岗位行（老板 2026-12-04） */
+  gap: var(--space-1); /* 入口一组行间稍松于岗位行（老板 2026-12-04） */
 }
 
 .grow {
   flex: 1;
 }
 
-/* 业务：全部业务在一个滚动区；每组之间隔 12px（照 Claude 桌面端项目组之间的空） */
+/* 岗位、临时 Worker、业务：一个滚动区，块之间隔 12px（照 Claude 桌面端项目组之间的空） */
 .org {
   display: flex;
   flex: 1;
@@ -41,18 +60,18 @@
   overscroll-behavior: contain;
 }
 
-.business {
+.group {
   display: flex;
   flex: none;
   flex-direction: column;
 }
 
-/* 名字 + 后缀（Worker 个数）一行，名字先截断 */
-.name {
+/* 业务行行尾：最急的标记 + › */
+.end {
   display: flex;
+  flex: none;
   align-items: center;
-  gap: var(--space-1);
-  min-width: 0;
+  gap: var(--space-2);
 }
 
 .foot {
@@ -60,22 +79,4 @@
   flex: none;
   flex-direction: column;
   gap: var(--space-2);
-}
-
-
-/* 上下级：下级比上级往右缩进一格（一个图标 + 间距），最多缩 3 层（照 Notion 侧栏页面树） */
-.depth0 {
-  display: contents;
-}
-
-.depth1 {
-  padding-left: calc(var(--icon-sm) + var(--space-2));
-}
-
-.depth2 {
-  padding-left: calc((var(--icon-sm) + var(--space-2)) * 2);
-}
-
-.depth3 {
-  padding-left: calc((var(--icon-sm) + var(--space-2)) * 3);
 }

@@ -33,6 +33,11 @@
   gap: var(--space-1);
 }
 
+/* 岗位之间的传话：靠左（Agent 那一侧），收到的、发出去的都是（老板 2026-12-06） */
+.relayed {
+  align-items: flex-start;
+}
+
 /* 未发送 · 重试：和投递说明同一行位置，靠右 */
 .failed {
   display: flex;
@@ -82,6 +87,16 @@
 
 .grow {
   flex: 1;
+}
+
+/* 工具行里的状态图形：占一个小按钮的格子，和旁边的图标按钮同一条中线 */
+.notice {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: var(--control-sm);
+  height: var(--control-sm);
 }
 
 .detail {

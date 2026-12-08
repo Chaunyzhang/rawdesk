@@ -202,6 +202,11 @@
       "$type": "other",
       "$value": "cubic-bezier(.2, .8, .2, 1)"
     },
+    "spin": {
+      "$type": "duration",
+      "$value": "1.2s",
+      "$description": "“在干活”那一圈光转一周"
+    },
     "typing": {
       "$type": "duration",
       "$value": "1.2s",
@@ -392,7 +397,8 @@
   },
   "dot": {
     "$type": "dimension",
-    "$value": "6px"
+    "$value": "12px",
+    "$description": "岗位状态图形（StatusDot）的边长：六种图形都画在 16 格里，按这个大小缩放"
   },
   "legend": {
     "gap": {
@@ -402,8 +408,8 @@
     },
     "mark": {
       "$type": "dimension",
-      "$value": "6px",
-      "$description": "状态图例：圆点和名字之间"
+      "$value": "4px",
+      "$description": "状态图例：图形和数量之间"
     }
   },
   "tag": {
@@ -416,23 +422,13 @@
   "typing": {
     "dot": {
       "$type": "dimension",
-      "$value": "4px",
-      "$description": "“思考中”后面的点，和 13 号字的高度配"
+      "$value": "5px",
+      "$description": "“思考中”的点（只有点、不写字，老板 2026-12-07）"
     },
     "gap": {
       "$type": "dimension",
-      "$value": "3px",
+      "$value": "4px",
       "$description": "点和点之间"
-    },
-    "label-gap": {
-      "$type": "dimension",
-      "$value": "6px",
-      "$description": "“思考中”三个字和点之间"
-    },
-    "drop": {
-      "$type": "dimension",
-      "$value": "3px",
-      "$description": "点组整体下移，落在字的下半截，像省略号"
     },
     "rise": {
       "$type": "dimension",

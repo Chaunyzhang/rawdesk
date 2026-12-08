@@ -49,12 +49,27 @@
   width: var(--icon-sm);
 }
 
+.check {
+  display: inline-flex;
+  flex: none;
+  justify-content: center;
+  width: var(--icon-sm);
+}
+
 .label {
   flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* 右边的灰字（精确型号这类）：离名字至少一档，不跟着收窄 */
+.hint {
+  flex: none;
+  margin-left: var(--space-4);
+  color: var(--color-text-tertiary);
+  font-size: var(--font-size-caption);
 }
 
 .gap {

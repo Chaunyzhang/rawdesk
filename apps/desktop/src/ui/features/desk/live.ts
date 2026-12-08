@@ -6,7 +6,9 @@ import type { RoundActivityItem, RoundActivityView } from '@rawdesk/contracts/or
 import type { InboxItem } from '@rawdesk/contracts/owner';
 import type { RoundAttemptState, RoundRef } from '@rawdesk/contracts/round';
 import { emptyManage, type ManageData } from './fixtures.js';
-import type { BusinessTarget, DockPanel, EngineOp, Notice, RoleSection } from './ops.js';
+import type { BusinessTarget, CompanySection, DockPanel, EngineOp, Notice, RoleSection } from './ops.js';
+import type { PickedFolder } from './actions.js';
+import { Levels } from './levels.js';
 import { companyId, device, inboxItem, workspace, item, message, now, occupancy, position, role, roundRef, worlds, type ChatWorld, type World } from './fixtures.js';
 
 /*
@@ -19,22 +21,28 @@ import { companyId, device, inboxItem, workspace, item, message, now, occupancy,
 
 export type Page = 'chat' | 'inbox' | 'org' | 'stats';
 export type InboxTab = 'pending' | 'done';
-export type SettingsSection = 'company' | 'usage' | 'rules' | 'accounts' | 'workspaces' | 'notifications' | 'appearance' | 'versions';
+/** 本机设置（“设置”窗口，⌘,）的分区：换一家公司还在的（老板 2026-12-06）。agents 是 Agent 登录（原“账号”），files 是文件访问（原本机的“工作目录”） */
+export type SettingsSection = 'appearance' | 'notifications' | 'agents' | 'files' | 'versions';
 
 export interface Route {
   page: Page;
   /** 对话页：在和哪个岗位说话 */
   roleId: string;
   inboxTab: InboxTab;
+  /** 本机设置开着哪个分区 */
   settings?: SettingsSection | undefined;
+  /** 公司设置开着哪个分区 */
+  company?: CompanySection | undefined;
   /** 岗位设置弹窗开着哪个分区（岗位是 roleId 那个） */
   roleSettings?: RoleSection | undefined;
   /** 业务设置弹窗开着哪个业务、哪个分区 */
   business?: BusinessTarget | undefined;
-  /** 右边停靠栏开着哪一个（派单与交货、岗位概况），false 是关着 */
+  /** 右边停靠栏开着哪一个（任务、岗位概况），false 是关着 */
   dock: DockPanel | false;
   /** 左边侧栏展开着没有（先不跨重启保存） */
   sidebar: boolean;
+  /** 侧栏在哪一层（老板 2026-12-06：首页 + 业务二级页）：undefined 是首页，否则是业务 id；打开一个人时跟到他那一层（见 levels.ts） */
+  level?: string | undefined;
   /** 每次要把光标放进输入框时加一（“自己回复”） */
   focus: number;
   /** 找老板的事一打开就选中的那件（点通知进来的） */
@@ -195,6 +203,8 @@ function approvalCard(roleId: string, ref: RoundRef, a: NonNullable<Plan['approv
 export class LiveDesk {
   world: World;
   route: Route;
+  /** 侧栏跟到哪一层、每个业务上次打开的人 */
+  readonly levels = new Levels();
   private chats = new Map<string, ChatWorld>();
   private runs = new Map<string, Run>();
   private rounds = new Map<string, number>();
@@ -281,7 +291,7 @@ export class LiveDesk {
   // ---------- 去处 ----------
 
   go(route: Partial<Route>) {
-    this.route = { ...this.route, ...route };
+    this.route = this.levels.follow(this.route, route, this.world);
     this.changed();
   }
 
@@ -340,9 +350,30 @@ export class LiveDesk {
     this.send(roleId, text);
   }
 
+  /**
+   * 选工作目录（预览里没有系统选目录框）：轮流假装选了两个——登记目录 ~/yiren 下面的 website（换算成 root-1 + website），
+   * 和一个没登记过的 ~/clients/acme（顺手登记成 root-2）
+   */
+  pickFolder(): Promise<PickedFolder | undefined> {
+    const outside = this.picks++ % 2 === 1;
+    if (!outside) return Promise.resolve({ ref: { ownerDeviceId: 'device-1', rootId: 'root-1', relativePath: 'website' }, path: '~/yiren/website' });
+    if (!this.manage.folders.some((f) => f.rootId === 'root-2')) {
+      this.manage.folders = [...this.manage.folders, { ownerDeviceId: 'device-1', rootId: 'root-2', localPath: '~/clients/acme' }];
+      this.changed();
+    }
+    return Promise.resolve({ ref: { ownerDeviceId: 'device-1', rootId: 'root-2', relativePath: '.' }, path: '~/clients/acme' });
+  }
+
+  private picks = 0;
+
+  /** 选本机路径（预览里没有系统选目录框）：假装选了一个账号档案目录 */
+  pickPath(): Promise<string | undefined> {
+    return Promise.resolve('~/.rawdesk-claude-work');
+  }
+
   /** “自己回复”：去它的对话，光标放进输入框 */
   reply(roleId: string) {
-    this.go({ page: 'chat', roleId, settings: undefined, focus: this.route.focus + 1 });
+    this.go({ page: 'chat', roleId, settings: undefined, company: undefined, focus: this.route.focus + 1 });
   }
 
   // ---------- 引擎里的一轮 ----------
@@ -608,7 +639,7 @@ export class LiveDesk {
     if (op.kind === 'notifications') {
       this.manage.notifications = { settings: { enabled: op.enabled, sound: op.sound }, version: (this.manage.notifications?.version ?? 0) + 1 };
     }
-    this.notice = { tone: 'ok', text: op.kind === 'notifications' ? '通知设置记下了（预览）' : `预览里不改数据（${op.kind}）` };
+    this.notice = { tone: 'ok', text: op.kind === 'notifications' ? '已保存（预览）' : `预览中不可更改（${op.kind}）` };
     clearTimeout(this.noticeTimer);
     this.noticeTimer = setTimeout(() => {
       this.notice = undefined;

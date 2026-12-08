@@ -13,6 +13,8 @@ export interface MenuItem {
   checked?: boolean;
   /** 危险的事（归档）：警示色 */
   danger?: boolean;
+  /** 右边的灰字（精确型号这类） */
+  hint?: string;
   disabled?: boolean;
   onSelect: () => void;
 }
@@ -20,13 +22,16 @@ export interface MenuItem {
 /** 一项、一道留白（分组），或一行小节名 */
 export type MenuEntry = MenuItem | 'gap' | { heading: string };
 
-/** 菜单从哪儿弹：按钮的位置（贴着按钮下沿），或右键时鼠标的位置 */
-export type MenuAnchor = { x: number; y: number };
+/**
+ * 菜单从哪儿弹：按钮的位置（贴着按钮下沿），或右键时鼠标的位置。
+ * owner：开关它的那颗按钮。在按钮上按下不算“点外面”，开关交给按钮（否则这里先关、按钮再读到“没开着”又打开一次）
+ */
+export type MenuAnchor = { x: number; y: number; owner?: Element };
 
-/** 从一个元素算弹出位置：贴它下沿左对齐；up 时贴上沿往上弹（输入框里的按钮） */
+/** 从一个元素算弹出位置：贴它下沿左对齐；up 时贴上沿往上弹（输入框里的按钮）。这个元素就是开关它的按钮 */
 export const anchorOf = (el: Element, up = false): MenuAnchor & { up?: boolean } => {
   const r = el.getBoundingClientRect();
-  return up ? { x: r.left, y: r.top, up } : { x: r.left, y: r.bottom };
+  return up ? { x: r.left, y: r.top, up, owner: el } : { x: r.left, y: r.bottom, owner: el };
 };
 
 /**
@@ -69,7 +74,7 @@ export function Menu({
   }, [anchor.x, anchor.y, anchor.up]);
   useEffect(() => {
     const down = (e: PointerEvent) => {
-      if (e.target instanceof Node && box.current?.contains(e.target)) return;
+      if (e.target instanceof Node && (box.current?.contains(e.target) || anchor.owner?.contains(e.target))) return;
       close.current();
     };
     addEventListener('pointerdown', down, true);
@@ -78,7 +83,7 @@ export function Menu({
       removeEventListener('pointerdown', down, true);
       removeEventListener('resize', close.current);
     };
-  }, []);
+  }, [anchor.owner]);
   // 量好位置、显示出来以后再给焦点（隐藏着的时候 focus 会落空）：有打勾的那一项时先落在它上面（弹出按钮的当前项、切模型），否则第一项
   useEffect(() => {
     if (!at.ready) return;
@@ -94,6 +99,8 @@ export function Menu({
   };
   /** 行首图标一列：菜单里有一项带图标才留（切模型这种全是字的菜单不留空位，字和小节名同一条左边线） */
   const iconColumn = entries.some((e) => typeof e === 'object' && 'label' in e && e.icon);
+  /** 行尾打勾一列：有可勾的项就每行都留（没勾的行空着），右边的灰字和勾上下对齐 */
+  const checkColumn = entries.some((e) => typeof e === 'object' && 'label' in e && e.checked !== undefined);
   return createPortal(
     <div
       ref={box}
@@ -126,7 +133,8 @@ export function Menu({
           >
             {iconColumn && <span className={styles['icon']}>{entry.icon && <Icon icon={entry.icon} />}</span>}
             <span className={styles['label']}>{entry.label}</span>
-            {entry.checked && <Icon icon={Check} />}
+            {entry.hint && <span className={styles['hint']}>{entry.hint}</span>}
+            {checkColumn ? <span className={styles['check']}>{entry.checked && <Icon icon={Check} />}</span> : entry.checked && <Icon icon={Check} />}
           </button>
         ),
       )}

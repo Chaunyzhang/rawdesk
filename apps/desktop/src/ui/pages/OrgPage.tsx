@@ -87,7 +87,7 @@ function Chart({ view }: { view: OrgView }) {
       key={b.id}
       node={
         <Card head={<BusinessHead id={b.id} name={b.name ?? '未命名业务'} view={view} />}>
-          {b.roles.length ? b.roles.map((r) => <RoleLine key={r.id} role={r} view={view} />) : <span className={styles['empty']}><Text role="secondary" tone="tertiary">还没有岗位</Text></span>}
+          {b.roles.length ? b.roles.map((r) => <RoleLine key={r.id} role={r} view={view} />) : <span className={styles['empty']}><Text role="secondary" tone="tertiary">暂无岗位</Text></span>}
         </Card>
       }
     />

@@ -1,4 +1,4 @@
-import { Bell, ChevronDown, ChevronUp, ClipboardList, FileWarning, Gauge, GitMerge, KeyRound, MessageCircleQuestion, MessageSquare, Network, Paperclip, Scale, ShieldAlert, TriangleAlert, Wallet, type LucideIcon } from 'lucide-react';
+import { Bell, ChevronDown, ChevronUp, ClipboardList, FileWarning, Gauge, GitMerge, KeyRound, MessageCircleQuestion, MessageSquare, Paperclip, Scale, ShieldAlert, TriangleAlert, Wallet, type LucideIcon } from 'lucide-react';
 import { Copier } from './Copier.js';
 import { Button, Icon, IconButton, Markdown, markdownText, Tag, Text, TextArea } from '../shared/ui/index.js';
 import { useActions, type CardView } from '../features/desk/index.js';
@@ -24,7 +24,6 @@ const kindTable: Record<string, { name: string; ask: string; icon: LucideIcon }>
   'execution.VENDOR_ERROR': { name: '模型服务出错', ask: '说模型服务出错了', icon: TriangleAlert },
   'execution.formPending': { name: '有张表等你填', ask: '有张表等你填', icon: ClipboardList },
   'execution.invalidReport': { name: '汇报格式不对', ask: '交的汇报格式不对', icon: FileWarning },
-  'organization.changed': { name: '组织改了', ask: '告诉你组织改了', icon: Network },
   'runtime.failed': { name: '运行出错', ask: '说运行出错了', icon: TriangleAlert },
 };
 const unknownKind = { name: '要你看一下', ask: '找你看一下', icon: Bell };
@@ -62,7 +61,7 @@ const outcomes = {
   requestClosed: 'Agent 撤回了',
 } as const;
 
-const results = { confirmed: '已生效', notApplied: '没生效', unknown: '不确定有没有生效' } as const;
+const results = { confirmed: '已生效', notApplied: '未生效', unknown: '状态未知' } as const;
 
 const left = (minutes: number) => (minutes >= 60 ? `还剩 ${Math.round(minutes / 60)} 小时` : `还剩 ${minutes} 分钟`);
 

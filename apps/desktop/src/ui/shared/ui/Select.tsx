@@ -7,7 +7,8 @@ import styles from './Select.module.css';
 interface Props<V extends string> {
   label: string;
   value: V;
-  options: readonly { value: V; label: string }[];
+  /** hint：菜单里这一项右边的灰字（精确型号这类），按钮上不显示 */
+  options: readonly { value: V; label: string; hint?: string }[];
   onChange?: (value: V) => void;
   disabled?: boolean;
   /** 现在的值不在选项里时按钮上写什么（三级色，比如“还没设”“跟业务的首选目录”）；它不进菜单，不当假选项 */
@@ -28,6 +29,10 @@ export function Select<V extends string>({ label, value, options, onChange, disa
     const el = button.current;
     if (el) setOpen({ anchor: anchorOf(el), width: el.offsetWidth });
   };
+  const hide = () => {
+    setOpen(undefined);
+    button.current?.focus();
+  };
   const keys = (e: KeyboardEvent<HTMLButtonElement>) => {
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
@@ -45,7 +50,7 @@ export function Select<V extends string>({ label, value, options, onChange, disa
         aria-expanded={open ? true : false}
         data-popup=""
         disabled={disabled}
-        onClick={show}
+        onClick={() => (open ? hide() : show())}
         onKeyDown={keys}
       >
         <span className={picked === undefined ? `${styles['value']} ${styles['placeholder']}` : styles['value']}>{current}</span>
@@ -58,11 +63,8 @@ export function Select<V extends string>({ label, value, options, onChange, disa
           anchor={open.anchor}
           width={open.width}
           label={label}
-          entries={options.map((o) => ({ label: o.label, checked: o.value === value, onSelect: () => onChange?.(o.value) }))}
-          onClose={() => {
-            setOpen(undefined);
-            button.current?.focus();
-          }}
+          entries={options.map((o) => ({ label: o.label, checked: o.value === value, onSelect: () => onChange?.(o.value), ...(o.hint ? { hint: o.hint } : {}) }))}
+          onClose={hide}
         />
       )}
     </>

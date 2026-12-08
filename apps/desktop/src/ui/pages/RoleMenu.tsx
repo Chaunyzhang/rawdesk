@@ -35,11 +35,11 @@ export function useRoleMenu(target: RoleMenuTarget, templates: { id: string; nam
       : { label: '暂停派活', icon: Pause, onSelect: () => act?.engine({ kind: 'role.pause', roleId: target.id }) },
     { label: '重开会话', icon: RotateCcw, onSelect: () => act?.engine({ kind: 'role.reset', roleId: target.id }) },
     ...(target.worker
-      ? ['gap' as const, { label: '收回这个 Worker', icon: UserX, danger: true, onSelect: () => act?.engine({ kind: 'worker.close', roleId: target.id }) }]
+      ? ['gap' as const, { label: '收回 Worker', icon: UserX, danger: true, onSelect: () => act?.engine({ kind: 'worker.close', roleId: target.id }) }]
       : [
-          { label: '派一个临时 Worker…', icon: UserPlus, onSelect: () => setDialog('spawn') },
+          { label: '派出临时 Worker…', icon: UserPlus, onSelect: () => setDialog('spawn') },
           'gap' as const,
-          { label: '归档这个岗位…', icon: Archive, danger: true, onSelect: () => setDialog('archive') },
+          { label: '归档岗位…', icon: Archive, danger: true, onSelect: () => setDialog('archive') },
         ]),
   ];
   const open = (e: MouseEvent<HTMLElement>) => {
@@ -62,7 +62,7 @@ export function useRoleMenu(target: RoleMenuTarget, templates: { id: string; nam
           onClose={() => setDialog(undefined)}
           onConfirm={() => act?.engine({ kind: 'org.archive', subject: { kind: 'role', id: target.id } })}
         >
-          <Text tone="secondary">归档后它不再接活，也不在侧栏和架构里出现；改动历史还留着。</Text>
+          <Text tone="secondary">归档后不再接活，不在侧栏和架构中显示；历史版本保留。</Text>
         </Dialog>
       )}
     </>
@@ -70,26 +70,26 @@ export function useRoleMenu(target: RoleMenuTarget, templates: { id: string; nam
   return { button, context, active: !!at, layer };
 }
 
-/** 派一个临时 Worker：叫什么 + 照哪个岗位（每次打开从头填，缺项点了才标） */
+/** 派出临时 Worker：名称 + 参照岗位（照它的提示词和配置干活；每次打开从头填，缺项点了才标） */
 function SpawnDialog({ target, templates, onClose }: { target: RoleMenuTarget; templates: { id: string; name: string }[]; onClose: () => void }) {
   const act = useActions();
   const check = useSubmit();
   const [name, setName] = useState('');
   const [template, setTemplate] = useState('');
   const pick = template || templates.find((t) => t.id === 'worker')?.id || templates.at(-1)?.id || '';
-  const errors = { name: name.trim() ? undefined : '要给它起个名字', pick: pick ? undefined : '还没有可以照的岗位' };
+  const errors = { name: name.trim() ? undefined : '请输入名称', pick: pick ? undefined : '暂无可参照的岗位' };
   return (
     <Dialog
       title={`${target.name}派一个临时 Worker`}
-      confirm="派出去"
+      confirm="派出"
       onClose={onClose}
       onConfirm={() => check.submit([errors.name, errors.pick], () => act?.engine({ kind: 'worker.spawn', parentRoleId: target.id, displayName: name.trim(), presetRoleKey: pick }))}
     >
-      <FormRow label="叫什么" error={check.show(errors.name)}>
-        <Input label="叫什么" value={name} placeholder="比如 查资料的" onChange={(e) => setName(e.target.value)} />
+      <FormRow label="名称" error={check.show(errors.name)}>
+        <Input label="名称" value={name} placeholder="例如 资料检索" onChange={(e) => setName(e.target.value)} />
       </FormRow>
-      <FormRow label="照哪个岗位" hint="Worker 照这个岗位的提示词和配置干活" error={check.show(errors.pick)}>
-        <Select label="照哪个岗位" value={pick} options={templates.map((t) => ({ value: t.id, label: t.name }))} onChange={setTemplate} />
+      <FormRow label="参照岗位" error={check.show(errors.pick)}>
+        <Select label="参照岗位" value={pick} options={templates.map((t) => ({ value: t.id, label: t.name }))} onChange={setTemplate} />
       </FormRow>
     </Dialog>
   );

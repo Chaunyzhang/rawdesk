@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
-import { basename, dirname, isAbsolute, join } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { app, BrowserWindow, dialog, ipcMain, type IpcMainInvokeEvent, type WebContents } from 'electron';
 import {
   macOSLayout, operations as baseOperations,
@@ -11,6 +11,7 @@ import {
 } from '@rawdesk/contracts/base';
 import { operations as organizationOperations } from '@rawdesk/contracts/organization/operations';
 import { mailChannels, type DeskState, type Draft, type MailView, type Outcome } from '../preload/mail.js';
+import type { PickedFolder } from '../preload/desk.js';
 
 export const protocolMajor = 1;
 export const defaultPresetId = 'default';
@@ -100,6 +101,19 @@ export function registerWorkspaceRoot(
   return root;
 }
 
+// A picked folder as a WorkspaceRef. Inside a registered root of this device it is that root plus the POSIX path
+// under it, the deepest root winning; anywhere else the folder itself is registered as a new root ('.').
+export function locateFolder(instanceRoot: string, ownerDeviceId: string, chosenPath: string): PickedFolder {
+  const path = realpathSync(chosenPath);
+  const within = (root: string) => path === root || path.startsWith(root.endsWith(sep) ? root : root + sep);
+  const inside = readWorkspaceRoots(instanceRoot)
+    .filter(root => root.ownerDeviceId === ownerDeviceId && within(root.localPath))
+    .sort((a, b) => b.localPath.length - a.localPath.length)[0];
+  const root = inside ?? registerWorkspaceRoot(instanceRoot, ownerDeviceId, path);
+  const relativePath = relative(root.localPath, path).split(sep).join('/') || '.';
+  return { ref: { ownerDeviceId, rootId: root.rootId, relativePath }, path };
+}
+
 // The owner writes to each role in one conversation. It also holds the role's replies addressed only to the owner.
 export const ownerConversationId = (role: Pick<RoleAddress, 'roleId'>) => `owner/${role.roleId}`;
 
@@ -174,6 +188,7 @@ export const organizationChannels = {
   query: 'organization:query',
   command: 'organization:command',
   chooseFolder: 'organization:choose-folder',
+  pickFolder: 'organization:pick-folder',
   folders: 'organization:folders',
 } as const;
 
@@ -332,6 +347,15 @@ export function startShell(connect: ConnectLocal, argv: readonly string[] = proc
     return { ok: true, value: registerWorkspaceRoot(instance.instanceRoot, local.instance.deviceId, chosen) };
   }
 
+  // Only a folder the owner picked in the dialog is ever registered; the renderer never names a path.
+  async function pickWorkspaceFolder(): Promise<Outcome<PickedFolder | undefined>> {
+    const chosen = await pickFolder();
+    if (!chosen) return { ok: true, value: undefined };
+    const local = await client();
+    if ('code' in local) return { ok: false, error: local };
+    return { ok: true, value: locateFolder(instance.instanceRoot, local.instance.deviceId, chosen) };
+  }
+
   async function organizationQuery(request: unknown): Promise<Outcome<unknown>> {
     if (!isOrganizationRequest(request)) return { ok: false, error: localError('INVALID_ARGUMENT', 'correctInput') };
     if (organizationKind(request.method) !== 'query') return { ok: false, error: localError('ACCESS_DENIED', 'none') };
@@ -442,6 +466,7 @@ export function startShell(connect: ConnectLocal, argv: readonly string[] = proc
   handle(organizationChannels.query, (_, request: unknown) => organizationQuery(request));
   handle(organizationChannels.command, (_, request: unknown) => organizationCommand(request));
   handle(organizationChannels.chooseFolder, chooseFolder);
+  handle(organizationChannels.pickFolder, pickWorkspaceFolder);
   handle(organizationChannels.folders, () => readWorkspaceRoots(instance.instanceRoot));
 
   app.on('second-instance', () => {

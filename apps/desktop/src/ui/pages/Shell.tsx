@@ -15,7 +15,7 @@ interface Props {
   actions?: ReactNode;
   /** 右侧停靠栏打开时的内容（派单详情、原话、节点详情……） */
   dock?: ReactNode;
-  /** 停靠栏开着的是哪一个（细栏上对应的图标再点一下就关上） */
+  /** 停靠栏开着的是哪一个（细栏上对应的图标再点一下就关闭） */
   panel?: DockPanel | false;
   /** 盖在整个应用上的弹窗（设置） */
   modal?: ReactNode;
@@ -39,7 +39,7 @@ export function Shell({ sidebar, current, title, actions, dock, panel, modal, ca
         </Surface>
       )}
       {sidebar.collapsed ? (
-        <nav className={styles['left']} aria-label="侧栏收起了">
+        <nav className={styles['left']} aria-label="侧栏">
           <IconButton icon={PanelLeftOpen} label="展开侧栏" variant="option" onClick={() => act?.sidebar(true)} />
         </nav>
       ) : (
@@ -62,7 +62,7 @@ export function Shell({ sidebar, current, title, actions, dock, panel, modal, ca
       {/* 停靠栏细栏是对话页的功能，别的页不放（老板 2026-12-04）；工作现场、浏览器没接上前不放（Spec §3 对象归属：没接上的入口不上屏） */}
       {current === 'chat' && (
         <nav className={styles['rail']} data-ui-frame="dock-rail" aria-label="停靠栏">
-          <IconButton icon={FileText} label="派单与交货" onClick={() => act?.dock(panel === 'assignment' ? false : 'assignment')} />
+          <IconButton icon={FileText} label="任务" onClick={() => act?.dock(panel === 'assignment' ? false : 'assignment')} />
           <IconButton icon={Info} label="概况" onClick={() => act?.dock(panel === 'role' ? false : 'role')} />
         </nav>
       )}

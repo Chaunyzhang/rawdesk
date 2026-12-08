@@ -9,15 +9,15 @@ import styles from './SetupPage.module.css';
 export function SetupPage({ phase, onChoose }: { phase: 'loading' | 'setup' | 'error'; error?: string; onChoose: () => void }) {
   return (
     <Surface variant="canvas" className={styles['page']}>
-      {phase === 'loading' && <EmptyState icon={LoaderCircle} title="正在连引擎…" />}
+      {phase === 'loading' && <EmptyState icon={LoaderCircle} title="正在连接引擎…" />}
       {phase === 'setup' && (
         <EmptyState
           icon={Building2}
-          title="还没有公司。选一个工作目录，RawDesk 按默认的组织在那里建公司"
-          action={<Button variant="primary" onClick={onChoose}>选工作目录</Button>}
+          title="暂无公司"
+          action={<Button variant="primary" onClick={onChoose}>创建公司…</Button>}
         />
       )}
-      {phase === 'error' && <EmptyState icon={CircleAlert} title="连不上引擎：后台服务没在跑，或者实例不对" />}
+      {phase === 'error' && <EmptyState icon={CircleAlert} title="无法连接引擎：后台服务未运行或实例不匹配" />}
     </Surface>
   );
 }

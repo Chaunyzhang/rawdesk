@@ -4,7 +4,8 @@
  */
 const groups = ['chat', 'inbox', 'org', 'stats'].map((page) => ['zero', 'typical', 'many'].map((amount) => `${page}-${amount}`));
 
-export const screens = [...groups.flat(), 'detail', 'settings', 'grants', 'gallery'];
+/** level：侧栏在业务二级页（2026-12-06 加，体检时补录基准截图） */
+export const screens = [...groups.flat(), 'detail', 'level', 'settings', 'grants', 'gallery'];
 export const themes = ['light', 'dark'] as const;
 /** 画面名 + 主题 → 网址 */
 export const url = (screen: string, theme: string) => `./?case=${screen}&theme=${theme}`;

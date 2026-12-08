@@ -44,7 +44,7 @@ export function Drawer({ label, head, actions, onClose, frame, children }: Props
         <span className={styles['title']}>{head}</span>
         <span className={styles['actions']}>
           {actions && <span className={styles['links']}>{actions}</span>}
-          <IconButton icon={X} label="关上" size="sm" onClick={onClose} />
+          <IconButton icon={X} label="关闭" size="sm" onClick={onClose} />
         </span>
       </div>
       <div className={styles['body']}>{children}</div>

@@ -1,23 +1,30 @@
-import { BriefcaseBusiness, FolderOpen, KeyRound } from 'lucide-react';
+import { BriefcaseBusiness, FolderOpen, History, KeyRound, ScrollText } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import type { WorkspaceRef } from '@rawdesk/contracts/base';
 import type { WorkspaceRoots } from '@rawdesk/contracts/organization';
-import { Button, EmptyState, FormRow, Input, Select, Switch, Tag, Text, useSubmit } from '../shared/ui/index.js';
+import { AgentLogo, Button, EmptyState, FormRow, Input, Select, StatusDot, Switch, Tag, Text, useSubmit } from '../shared/ui/index.js';
 import { useActions, type BusinessSection, type BusinessSettingsView } from '../features/desk/index.js';
-import { Block, Entry, Form, NoFolder, Problem, SettingsFrame, type FrameSection } from './SettingsDialog.js';
+import { useAgentIcons } from '../shared/api/index.js';
+import { Block, Entry, Form, Line, NoFolder, Problem, RevisionList, SettingsFrame, spent, type FrameSection } from './SettingsDialog.js';
+import styles from './SettingsDialog.module.css';
 
-/** 业务设置的分区（Spec §3 业务设置弹窗）：业务预算不在这里，钱的上限只在用量改 */
+/**
+ * 业务设置的分区（Spec §3 业务设置弹窗；老板 2026-12-06 按主体分层）：基本（名称、成员、预算）、工作目录、凭据、业务规则、修改记录。
+ * 预算在这里只显示本业务那一行，上限在公司设置 › 用量里改
+ */
 const sections: readonly FrameSection<BusinessSection>[] = [
   { key: 'basics', icon: BriefcaseBusiness, label: '基本' },
   { key: 'folders', icon: FolderOpen, label: '工作目录' },
-  { key: 'grants', icon: KeyRound, label: '凭据授权' },
+  { key: 'grants', icon: KeyRound, label: '凭据' },
+  { key: 'rules', icon: ScrollText, label: '业务规则' },
+  { key: 'history', icon: History, label: '修改记录' },
 ];
 
 function BusinessName({ view }: { view: BusinessSettingsView }) {
   const run = useActions()?.engine;
   const check = useSubmit();
   const [name, setName] = useState(view.name);
-  const missing = name.trim() ? undefined : '要填业务名';
+  const missing = name.trim() ? undefined : '请输入名称';
   return (
     <Block>
       <Form
@@ -27,8 +34,8 @@ function BusinessName({ view }: { view: BusinessSettingsView }) {
           </Button>
         }
       >
-        <FormRow label="业务名" error={check.show(missing)}>
-          <Input label="业务名" value={name} placeholder="未命名业务" onChange={(e) => setName(e.target.value)} />
+        <FormRow label="名称" error={check.show(missing)}>
+          <Input label="名称" value={name} placeholder="未命名" onChange={(e) => setName(e.target.value)} />
         </FormRow>
       </Form>
     </Block>
@@ -36,23 +43,23 @@ function BusinessName({ view }: { view: BusinessSettingsView }) {
 }
 
 /**
- * 工作目录（引擎只许业务有，WorkspaceRoots）：可以几个，一个是首选；整组一起提交。
- * 只剩一个时不能移除；移除首选的那个，剩下的第一个变首选。
+ * 工作目录（引擎只许业务有，WorkspaceRoots）：可以几个，一个是默认（引擎里叫首选）；整组一起提交。
+ * 只剩一个时不能移除；移除默认的那个，剩下的第一个变默认。
  */
 function BusinessFolders({ view }: { view: BusinessSettingsView }) {
   const run = useActions()?.engine;
   const fresh = view.folders.filter((f) => !view.roots.some((r) => r.key === f.key));
   const [adding, setAdding] = useState(fresh[0]?.key ?? '');
-  // 引擎要求至少一个目录、首选在列表里（WorkspaceRoots）
+  // 引擎要求至少一个目录、默认目录在列表里（WorkspaceRoots）
   const save = (roots: { kind: 'folder' | 'repository'; workspace: WorkspaceRef }[], preferredRoot: WorkspaceRef) =>
     roots.length > 0 && run?.({ kind: 'business.roots', businessId: view.id, roots: { roots: roots as WorkspaceRoots['roots'], preferredRoot } });
   const current = view.roots.map((r) => ({ kind: r.kind, workspace: r.ref }));
   const preferred = view.roots.find((r) => r.preferred)?.ref;
   const pick = fresh.find((f) => f.key === adding) ?? fresh[0];
-  // 只剩一个目录时不出“移除”（引擎要求至少一个）；首选是个小标签；能加的都加了时“加一个”不摆表单（老板 2026-12-06：设置里不能摆死东西）
+  // 只剩一个目录时不出“移除”（引擎要求至少一个）；默认是个小标签；能加的都加了时“添加目录”不摆表单（老板 2026-12-06：设置里不能摆死东西）
   return (
     <>
-      <Block title="已有的" note="岗位没设默认目录时，在首选目录里干活。">
+      <Block>
         {view.roots.length ? (
           view.roots.map((r) => (
             <Entry
@@ -60,10 +67,10 @@ function BusinessFolders({ view }: { view: BusinessSettingsView }) {
               end={
                 <>
                   {r.preferred ? (
-                    <Tag tone="field" size="md">首选</Tag>
+                    <Tag tone="field" size="md">默认</Tag>
                   ) : (
                     <Button size="sm" onClick={() => save(current, r.ref)}>
-                      设为首选
+                      设为默认
                     </Button>
                   )}
                   {view.roots.length > 1 && (
@@ -86,16 +93,16 @@ function BusinessFolders({ view }: { view: BusinessSettingsView }) {
           ))
         ) : (
           <Entry>
-            <Text role="secondary" tone="tertiary">还没有</Text>
+            <Text role="secondary" tone="tertiary">暂无目录</Text>
           </Entry>
         )}
       </Block>
-      <Block title="加一个">
+      <Block title="添加目录">
         {pick ? (
           <Form
             action={
               <Button size="sm" variant="primary" onClick={() => save([...current, { kind: 'folder', workspace: pick.ref }], preferred ?? pick.ref)}>
-                加上
+                添加
               </Button>
             }
           >
@@ -104,22 +111,22 @@ function BusinessFolders({ view }: { view: BusinessSettingsView }) {
             </FormRow>
           </Form>
         ) : (
-          <NoFolder name={view.folders.length ? '登记过的目录都加进来了' : '这台电脑还没登记目录'} line="要用别的目录，先在这台电脑上登记一个" />
+          <NoFolder name="目录" line={view.folders.length ? '已全部添加' : '暂无目录'} />
         )}
       </Block>
     </>
   );
 }
 
-/** 凭据授权：这个业务用到的每个凭据一个开关（ScopeGrant.granted；老板 2026-12-04 定用开关不用“移除”）；改动要老板本人确认 */
+/** 凭据：这个业务用到的每个凭据一个开关（ScopeGrant.granted；老板 2026-12-04 定用开关不用“移除”）；改动要老板本人确认 */
 function BusinessGrants({ view }: { view: BusinessSettingsView }) {
   const run = useActions()?.engine;
   if (view.errors.grants) return <Problem text={view.errors.grants} />;
-  if (!view.grants.length) return <EmptyState icon={KeyRound} title="这个业务还没用到凭据" />;
+  if (!view.grants.length) return <EmptyState icon={KeyRound} title="暂无凭据" />;
   return (
-    <Block title="凭据">
+    <Block>
       {view.grants.map((g) => (
-        <Entry key={g.id} end={<Switch checked={g.granted} label={`给这个业务用 ${g.credential}`} onChange={(granted) => run?.({ kind: 'grant.set', businessId: view.id, credentialRef: g.credential, granted })} />}>
+        <Entry key={g.id} end={<Switch checked={g.granted} label={`授权 ${g.credential}`} onChange={(granted) => run?.({ kind: 'grant.set', businessId: view.id, credentialRef: g.credential, granted })} />}>
           <Text tone="primary" truncate>{g.credential}</Text>
         </Entry>
       ))}
@@ -127,14 +134,120 @@ function BusinessGrants({ view }: { view: BusinessSettingsView }) {
   );
 }
 
+/** 侧栏只标这两种（等你、在干活），成员行照侧栏 */
+const marked = (status: string): status is 'waiting' | 'running' => status === 'waiting' || status === 'running';
+
+/**
+ * 成员：业务里的岗位（负责人在前，按上下级排，同侧栏二级页）和临时 Worker。行首是用的那家 Agent，下面一行写“负责人”“上级 X”（负责人的上级在业务外，比如 CEO，也写）、
+ * Worker 写“临时 Worker · X 派出”；点了开那个人的岗位设置（Worker 的岗位设置写“设置沿用 X”）
+ */
+function Member({ id, name, line, status, harness }: { id: string; name: string; line: string; status: string; harness: string }) {
+  const act = useActions();
+  const icons = useAgentIcons();
+  return (
+    <Entry
+      end={
+        <>
+          {marked(status) && <StatusDot status={status} />}
+          <Button size="sm" variant="ghost" onClick={() => act?.roleSettings('basics', id)}>
+            岗位设置…
+          </Button>
+        </>
+      }
+    >
+      <AgentLogo harness={harness} src={icons[harness as keyof typeof icons]} />
+      <span className={styles['who']}>
+        <Text tone="primary" truncate>{name}</Text>
+        <Text role="caption" tone="tertiary" truncate>{line}</Text>
+      </span>
+    </Entry>
+  );
+}
+
+function Members({ view }: { view: BusinessSettingsView }) {
+  const { roles, workers } = view.members;
+  if (!roles.length && !workers.length) return null;
+  return (
+    <Block title="成员">
+      {roles.map((r) => (
+        <Member key={r.id} {...r} line={[r.leader && '负责人', r.supervisor ? `上级 ${r.supervisor.name}` : !r.leader && '没有上级'].filter(Boolean).join(' · ')} />
+      ))}
+      {workers.map((x) => (
+        <Member key={x.id} {...x} line={`临时 Worker · ${x.parent.name} 派出`} />
+      ))}
+    </Block>
+  );
+}
+
+/** 预算：只显示本业务那一行（已用、上限），“调整…”去公司设置 › 用量（钱的上限只在那里改） */
+function Budget({ view }: { view: BusinessSettingsView }) {
+  const act = useActions();
+  const b = view.budget;
+  return (
+    <Block title="预算">
+      <Line
+        name="本业务"
+        line={b ? spent(b) : (view.errors.budget ?? '暂无记录')}
+        end={
+          <Button size="sm" onClick={() => act?.company('usage')}>
+            调整…
+          </Button>
+        }
+      />
+    </Block>
+  );
+}
+
+function BusinessBasics({ view }: { view: BusinessSettingsView }) {
+  return (
+    <>
+      <BusinessName view={view} />
+      <Members view={view} />
+      <Budget view={view} />
+    </>
+  );
+}
+
+/**
+ * 业务规则：引擎现在按岗位存（各岗位设置里的 businessRules），改放到业务上之前这里只读（Chaunyzhang/rawdesk#20）：
+ * 一个写了规则的岗位一组，组名是岗位名，右边“在岗位设置里改…”去那个岗位的指令
+ */
+function BusinessRules({ view }: { view: BusinessSettingsView }) {
+  const act = useActions();
+  if (!view.rules.length) return <EmptyState icon={ScrollText} title="暂无业务规则" />;
+  return (
+    <>
+      {view.rules.map((r) => (
+        <Block key={r.roleId} title={r.name}>
+          <Line
+            name={<Text role="reading">{r.text}</Text>}
+            end={
+              <Button size="sm" onClick={() => act?.roleSettings('instructions', r.roleId)}>
+                在岗位设置里改…
+              </Button>
+            }
+          />
+        </Block>
+      ))}
+    </>
+  );
+}
+
+function BusinessHistory({ view }: { view: BusinessSettingsView }) {
+  return <RevisionList revisions={view.revisions} error={view.errors.revisions} subject={{ kind: 'node', id: view.id }} />;
+}
+
 const pages: Record<BusinessSection, (p: { view: BusinessSettingsView }) => ReactNode> = {
-  basics: BusinessName,
+  basics: BusinessBasics,
   folders: BusinessFolders,
   grants: BusinessGrants,
+  rules: BusinessRules,
+  history: BusinessHistory,
 };
 
 /**
- * 业务设置弹窗（Spec §3）：和岗位设置弹窗同一个框（`SettingsFrame`）。入口：业务菜单“业务设置…”（侧栏业务组头、架构页业务卡头）。
+ * 业务设置弹窗（Spec §3）：和岗位设置弹窗同一个框（`SettingsFrame`）。入口：业务菜单“业务设置…”（侧栏业务二级页的“⋯”、首页业务行右键、架构页业务卡头）。
+ * 上一层是公司（左栏标题前的“‹”开公司设置）。
  * 每个分区自己保存；保存后引擎回新版本，分区按新版本重新读（key 带版本）。
  */
 export function BusinessSettingsDialog({ section, view }: { section: BusinessSection; view: BusinessSettingsView }) {
@@ -149,9 +262,10 @@ export function BusinessSettingsDialog({ section, view }: { section: BusinessSec
       current={section}
       onPick={(key) => act?.business({ id: view.id, section: key })}
       onClose={() => act?.business(undefined)}
-      closeLabel="关上业务设置"
+      closeLabel="关闭业务设置"
+      up={act && { label: '公司设置', onClick: () => act.company('basics') }}
     >
-      {view.missing ? <Text tone="secondary">读不到这个业务</Text> : <Page key={`${section}:${view.id}:${view.version}`} view={view} />}
+      {view.missing ? <Text tone="secondary">无法读取业务</Text> : <Page key={`${section}:${view.id}:${view.version}`} view={view} />}
     </SettingsFrame>
   );
 }

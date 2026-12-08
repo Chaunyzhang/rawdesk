@@ -21,18 +21,27 @@ let actions: Actions | undefined;
 export function deskActions(): Actions {
   if (actions) return actions;
   const d = theDesk();
+  // 设置同一时间只开一层（老板 2026-12-06）：开一个就把另外几个关上；关的时候只关自己
+  const closed = { settings: undefined, company: undefined, business: undefined, roleSettings: undefined };
+  const only = <T extends object>(open: T, on: boolean) => (on ? { ...closed, ...open } : open);
   actions = {
-    open: (roleId) => d.go({ page: 'chat', roleId, settings: undefined, roleSettings: undefined, business: undefined, item: undefined }),
-    openItem: (item) => d.go({ page: 'inbox', inboxTab: 'pending', item, focus: d.route.focus + 1, settings: undefined, roleSettings: undefined, business: undefined }),
-    go: (page) => d.go({ page, settings: undefined, roleSettings: undefined, business: undefined, item: undefined }),
+    open: (roleId) => d.go({ page: 'chat', roleId, ...closed, item: undefined }),
+    openItem: (item) => d.go({ page: 'inbox', inboxTab: 'pending', item, focus: d.route.focus + 1, ...closed }),
+    go: (page) => d.go({ page, ...closed, item: undefined }),
     inboxTab: (inboxTab) => d.go({ inboxTab }),
-    settings: (settings) => d.go({ settings }),
+    settings: (settings) => d.go(only({ settings }, !!settings)),
+    company: (company) => d.go(only({ company }, !!company)),
     statsRange: (statsRange) => d.go({ statsRange }),
     jump: (open) => d.go({ jump: open || undefined }),
     dock: (dock) => d.go({ dock }),
-    roleSettings: (roleSettings) => d.go({ roleSettings }),
-    business: (business) => d.go({ business }),
+    roleSettings: (roleSettings, roleId) =>
+      d.go(roleId !== undefined && roleId !== d.route.roleId ? { ...closed, page: 'chat', roleId, roleSettings, item: undefined } : only({ roleSettings }, !!roleSettings)),
+    business: (business) => d.go(only({ business }, !!business)),
     sidebar: (sidebar) => d.go({ sidebar }),
+    enter: (level) => {
+      const roleId = level === undefined ? undefined : d.levels.entry(d.worldFor(d.route.roleId), level);
+      d.go(roleId ? { level, page: 'chat', roleId, ...closed, item: undefined } : { level });
+    },
     send: (text) => void d.send(d.route.roleId, text),
     // 模拟引擎发话是同步的、不会失败，只有真引擎有要重发的
     resend: (messageId) => {
@@ -43,6 +52,8 @@ export function deskActions(): Actions {
     reject: (itemId, reason) => d.reject(itemId, reason),
     option: (itemId, text) => d.option(itemId, text),
     reply: (roleId) => d.reply(roleId),
+    pickFolder: () => d.pickFolder(),
+    pickPath: () => d.pickPath(),
     engine: (op) => void d.engine(op),
   };
   return actions;

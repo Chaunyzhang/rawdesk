@@ -2,7 +2,7 @@ import type { ElementType, ReactNode } from 'react';
 import corner from './corner.module.css';
 import styles from './Surface.module.css';
 
-export type SurfaceVariant = 'canvas' | 'panel' | 'recessed' | 'input' | 'overlay' | 'glass' | 'scrim' | 'bubble' | 'sunken' | 'rows' | 'stripe' | 'outline' | 'none';
+export type SurfaceVariant = 'canvas' | 'panel' | 'recessed' | 'input' | 'overlay' | 'glass' | 'scrim' | 'bubble' | 'relay' | 'sunken' | 'rows' | 'stripe' | 'outline' | 'none';
 
 interface Props {
   variant?: SurfaceVariant;

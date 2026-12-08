@@ -1,18 +1,11 @@
+/* 一行三个点，不写字（老板 2026-12-07：“换成纯动画”）：行高 24，点在行里上下居中 */
 .typing {
   display: inline-flex;
   flex: none;
   align-items: center;
-  gap: var(--typing-label-gap);
+  gap: var(--typing-gap);
   width: fit-content;
   height: var(--typing-line);
-}
-
-/* 点组整体下移，落在字的下半截，像省略号 */
-.dots {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--typing-gap);
-  transform: translateY(var(--typing-drop));
 }
 
 .dot {

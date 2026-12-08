@@ -8,6 +8,7 @@
   list-style: none;
 }
 
+/* 一项：图形 + 数量 */
 .item {
   display: flex;
   align-items: center;
@@ -15,18 +16,10 @@
   white-space: nowrap;
 }
 
-.mark {
-  display: flex;
-}
-
-.name {
-  color: var(--color-text-tertiary);
-  font-size: var(--font-size-caption);
-  line-height: var(--font-line-body);
-}
-
 .count {
   color: var(--color-text-primary);
+  font-size: var(--font-size-caption);
   font-weight: var(--font-weight-medium);
+  line-height: var(--font-line-body);
   font-variant-numeric: tabular-nums;
 }

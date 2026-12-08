@@ -53,6 +53,12 @@
   border-radius: var(--radius-overlay) var(--radius-overlay) var(--radius-control) var(--radius-overlay);
 }
 
+/* 岗位之间传话的气泡：画在左边（Agent 那一侧），尖角在左下，和老板的气泡左右对称（老板 2026-12-06） */
+.relay {
+  background: var(--color-surface-relay);
+  border-radius: var(--radius-overlay) var(--radius-overlay) var(--radius-overlay) var(--radius-control);
+}
+
 /* 比所在的面再暗一档（设置左栏） */
 .sunken {
   background: var(--color-surface-sunken);

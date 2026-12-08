@@ -13,6 +13,58 @@ const load = () =>
     .catch(() => ({}))
     .then((icons) => (loaded = icons)));
 
+/** 本机引擎能跑的 Agent 登录（哪家 Agent、配置目录、登录方式；不含密钥）。每次现读：用户可能刚在命令行里登录过 */
+export type AgentLogin = Awaited<ReturnType<Window['rawdeskAgents']['logins']>>[number];
+
+export function agentLogins(): Promise<AgentLogin[]> {
+  return (desk.agents()?.logins() ?? Promise.resolve([])).catch(() => []);
+}
+
+/** 能连的 Agent 登录：挂上时读一次（“未连接”卡里列能选的 Agent） */
+export function useAgentLogins(): AgentLogin[] | undefined {
+  const [logins, setLogins] = useState<AgentLogin[]>();
+  useEffect(() => {
+    let live = true;
+    void agentLogins().then((x) => live && setLogins(x));
+    return () => {
+      live = false;
+    };
+  }, []);
+  return logins;
+}
+
+/**
+ * 某家 Agent 现在能选的模型：问 Agent 本身（Claude Code 握手时报的那张表），id 是精确型号（别名换成它指向的型号），
+ * name 是 Agent 自己的叫法（“Opus 5.5”），efforts 是这个模型能选的思考强度。主进程缓存十分钟；问不到是空表（用的地方改成手填）
+ */
+export type AgentModel = Awaited<ReturnType<Window['rawdeskAgents']['models']>>[number];
+
+const knownModels = new Map<string, AgentModel[]>();
+
+export function agentModels(driverId: string): Promise<AgentModel[]> {
+  return (desk.agents()?.models(driverId) ?? Promise.resolve([]))
+    .catch(() => [])
+    .then((models) => {
+      knownModels.set(driverId, models);
+      return models;
+    });
+}
+
+/** 这家 Agent 能选的模型；还在读是 undefined。读过的直接给（卡片、输入框、岗位设置用同一份） */
+export function useAgentModels(driverId: string | undefined): AgentModel[] | undefined {
+  const [read, setRead] = useState<{ driverId: string; models: AgentModel[] }>();
+  useEffect(() => {
+    if (!driverId) return;
+    let live = true;
+    void agentModels(driverId).then((models) => live && setRead({ driverId, models }));
+    return () => {
+      live = false;
+    };
+  }, [driverId]);
+  if (!driverId) return [];
+  return read?.driverId === driverId ? read.models : knownModels.get(driverId);
+}
+
 /** 各家 Agent 的图标（data URL）；没装 App 的那家没有，用的地方退回通用图标 */
 export function useAgentIcons(): AgentIcons {
   const [icons, setIcons] = useState<AgentIcons>(loaded ?? {});

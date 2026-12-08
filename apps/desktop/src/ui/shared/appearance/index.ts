@@ -37,8 +37,8 @@ export const textSizes: readonly { value: TextSize; label: string }[] = [
 
 export const motionModes: readonly { value: MotionMode; label: string }[] = [
   { value: 'system', label: '跟随系统' },
-  { value: 'reduce', label: '少一些' },
-  { value: 'normal', label: '正常' },
+  { value: 'reduce', label: '减少' },
+  { value: 'normal', label: '标准' },
 ];
 
 interface Choice {

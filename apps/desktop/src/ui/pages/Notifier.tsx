@@ -16,7 +16,7 @@ const testTag = 'rawdesk-test';
 /** 这个窗口什么时候开的：之前就有的事不算新来的 */
 const openedAt = Date.now();
 
-/** 一张通知卡：和收件箱同一种行（种类角标头像、标题、谁找你做什么）+ 关上；到时间自己收起，停住时不收 */
+/** 一张通知卡：和收件箱同一种行（种类角标头像、标题、谁找你做什么）+ 关闭；到时间自己收起，停住时不收 */
 function Popup({ card, paused, onOpen, onClose }: { card: CardView; paused: boolean; onOpen: () => void; onClose: () => void }) {
   // 引擎每 1.5 秒读一遍会重画，关上的函数每次都是新的；计时只跟着停住 / 放开重来
   const done = useRef(onClose);
@@ -32,7 +32,7 @@ function Popup({ card, paused, onOpen, onClose }: { card: CardView; paused: bool
     <Surface variant="overlay" className={styles['card']}>
       <InboxRow leading={<Avatar harness={card.harness} badge={kindIcon(card.kind)} />} title={subjectOf(card)} summary={askOf(card)} onClick={onOpen} />
       <span className={styles['close']}>
-        <IconButton icon={X} label="关上" size="sm" variant="option" onClick={onClose} />
+        <IconButton icon={X} label="关闭" size="sm" variant="option" onClick={onClose} />
       </span>
     </Surface>
   );

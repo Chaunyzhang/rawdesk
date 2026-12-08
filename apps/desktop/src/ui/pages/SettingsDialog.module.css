@@ -33,6 +33,12 @@
   padding-inline: var(--space-2);
 }
 
+/* 有上一层时标题前是“‹”（同侧栏业务二级页的返回）：钮自带留白，左边不再垫 */
+.up {
+  gap: var(--space-1);
+  padding-left: 0;
+}
+
 .row,
 .head {
   display: flex;
@@ -123,7 +129,7 @@
   inset: 0;
 }
 
-/* 账号：一家 Agent 一组（服务商行 + 这次登记的账号） */
+/* Agent 登录：一家 Agent 一组（服务商行 + 这次登记的账号） */
 .provider {
   display: flex;
   flex-direction: column;
