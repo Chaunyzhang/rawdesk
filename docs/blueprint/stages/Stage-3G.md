@@ -131,6 +131,8 @@ flowchart LR
 | `apps/engine/src/runtime/readers.ts`、`packages/sqlite-store/src/conversation-page.ts` | G01 → G05 → G11 |
 | `packages/sqlite-store/src/delivery-status.ts` | G01 → G05 → G14 → G15 |
 | `apps/supervisor/test/slice-3g-02/**`、`apps/supervisor/test/stage-3/task-3g-02/**` | G02 |
+| `apps/supervisor/test/stage-3/task-3g-02/performance-3g.test.ts` | G02 → G15 |
+| `apps/supervisor/test/slice-3g-02/performance-3g.slice.test.ts` | G02 → G15 |
 | `scripts/performance/3g/bench-worker.mjs` | G02 → G04 → G05 → G06 → G11 → G15 |
 | `scripts/performance/3g/explain.mjs` | G02 → G04 → G05 → G06 → G15 |
 | `scripts/performance/3g/seed-core.mjs` | G02 → G04 → G05 → G06 → G09 → G15 |
@@ -201,14 +203,18 @@ flowchart LR
 | `packages/command-runtime/src/execute.ts` | G06 → G15 |
 | `packages/command-runtime/src/ports.ts` | G06 → G08 → G12 → G15 → G18 |
 | `packages/system-integrations/test/slice-3g-07/**`、`packages/system-integrations/test/stage-3/task-3g-07/**`、`scripts/build-owner-proof.mjs` | G07 |
+| `packages/system-integrations/test/slice-3g-07/product-paths-and-cleared-mail.slice.test.ts` | G07 → G15 |
 | `apps/engine/test/slice-3g-08/**`、`apps/engine/test/stage-3/task-3g-08/**` | G08 |
+| `apps/engine/test/slice-3g-08/originals-and-pending.slice.test.ts` | G08 → G15 |
 | `apps/engine/test/stage-3/task-3g-08/handoff-and-peer.test.ts` | G08 → G14 |
 | `apps/engine/src/execution/wait-boundary.ts`、`apps/engine/test/slice-3g-09/**`、`apps/engine/test/stage-3/task-3g-09/**`、`packages/domains/wakeups/src/{occurrences.ts,sources.ts}` | G09 |
+| `apps/engine/test/stage-3/task-3g-09/mailbox-selection.test.ts` | G09 → G15 |
 | `packages/sqlite-store/test/slice-3g-10/**`、`packages/sqlite-store/test/stage-3/task-3g-10/**` | G10 |
 | `fixtures/field-regressions/U15.json` | G10 → G11 → G16 |
 | `packages/search-views/src/role-activity.ts` | G10 → G11 → G15 |
 | `fixtures/field-regressions/U10.json` | G10 → G16 |
 | `apps/engine/src/execution/world-commands.ts`、`apps/engine/test/slice-3g-11/**`、`apps/engine/test/stage-3/task-3g-11/**` | G11 |
+| `apps/engine/test/slice-3g-11/chat-pagination-and-reconciliation.slice.test.ts` | G11 → G15 |
 | `packages/contracts/test/stage-3/task-3g-05/frozen-scope-and-db.test.ts` | G05 → G11 |
 | `packages/sqlite-store/test/stage-3/task-3g-06/{atomic-publication.test.ts,blind-and-visibility.test.ts,savepoint-reconciliation.test.ts}`、`packages/sqlite-store/test/slice-3g-06/memory-publication.slice.test.ts` | G06 → G11 |
 | `apps/engine/test/stage-3/task-3g-08/waits-and-inbox.test.ts` | G08 → G11 |
@@ -220,6 +226,7 @@ flowchart LR
 | `packages/domains/occupancy/src/{handoff-input.ts,handoff.ts}` | G12 → G18 |
 | `fixtures/field-regressions/{U19a.json,U19b.json,U20.json,U21.json}` | G12 → G16 |
 | `apps/engine/src/execution/pending-recovery.ts`、`apps/supervisor/test/slice-3g-13/**`、`apps/supervisor/test/stage-3/task-3g-13/**` | G13 |
+| `apps/supervisor/test/slice-3g-13/paired-delivery.slice.test.ts` | G13 → G15 |
 | `packages/domains/budget/src/settle.ts` | G05 → G13 |
 | `apps/engine/src/runtime/device-routes.ts`、`apps/supervisor/src/peer-mail.ts`、`apps/supervisor/test/slice-3g-14/**`、`apps/supervisor/test/stage-3/task-3g-14/**`、`packages/domains/devices/src/routes.ts` | G14 → G15 |
 | `packages/sqlite-store/test/slice-3g-15/**`、`packages/sqlite-store/test/stage-3/task-3g-15/**` | G15 |
@@ -248,9 +255,9 @@ flowchart LR
 | `apps/engine/test/stage-2/task-27/subagent-reports.test.ts` | G04 → G05 → G12 |
 | `packages/domains/wakeups/test/task-3/mail.test.ts`、`packages/system-integrations/test/stage-3/task-5/check-native.cjs` | G05 |
 | `packages/sqlite-store/test/fix-mailread/mail-read.test.ts` | G05 → G11 |
-| `apps/supervisor/test/slice-ichain/chain.test.ts` | G05 → G10 → G11 |
+| `apps/supervisor/test/slice-ichain/chain.test.ts` | G05 → G10 → G11 → G15 |
 | `apps/engine/test/slice-3f-08/views.slice.test.ts` | G10 → G11 |
-| `apps/supervisor/test/slice-i16/stream.ts` | G10 → G11 |
+| `apps/supervisor/test/slice-i16/stream.ts` | G10 → G11 → G15 |
 | `apps/supervisor/test/stage-3/slice-1/paired.slice.test.ts` | G10 |
 | `packages/search-views/test/stage-2/task-29/role-activity.test.ts` | G05 → G06 → G10 → G11 → G15 |
 | `apps/engine/test/stage-3/task-9/peer-mail.test.ts` | G05 → G06 → G11 → G14 → G15 |
@@ -264,7 +271,8 @@ flowchart LR
 | `apps/engine/test/stage-2/task-2/organization-writer.ts`、`apps/supervisor/test/stage-2/task-wire/vendor.cjs`、`apps/supervisor/test/s6ctl/public-control.mjs`、`apps/engine/test/stage-3/slice-8/remote-replay.slice.test.ts` | G04 |
 | `apps/supervisor/test/stage-2/task-wire/pressure-assembly.mjs` | G04 → G05 → G12 |
 | `apps/supervisor/test/stage-2/task-wire/wakeups.ts`、`packages/contracts/test/stage-3/task-1a/migration.test.ts`、`packages/contracts/test/stage-3/task-1b/migration.test.ts`、`apps/engine/test/task-29/handoff.test.ts`、`apps/engine/test/stage-3/task-19/remote-approval.test.ts`、`packages/command-runtime/test/task-21/managed-action.test.ts`、`packages/system-integrations/test/task-22/managed-tools.slice.test.ts` | G04 → G05 |
-| `apps/engine/test/stage-3/task-3g-01/read-split.test.ts`、`apps/engine/test/slice-3g-01/read-split.slice.test.ts` | G01 → G05 → G06 → G10 → G11 |
+| `apps/engine/test/slice-3g-01/read-split.slice.test.ts` | G01 → G05 → G06 → G10 → G11 → G15 |
+| `apps/engine/test/stage-3/task-3g-01/read-split.test.ts` | G01 → G05 → G06 → G10 → G11 → G15 |
 | `packages/domains/organization/test/stage-3/task-3g-03/world-preset.test.ts` | G03 → G05 → G12 |
 | `apps/engine/test/stage-3/task-3g-04/world-roster.test.ts` | G04 → G05 → G12 |
 | `apps/engine/test/stage-3/task-18/session-query.test.ts`、`packages/domains/conversations/test/task-3/mailbox.test.ts`、`packages/command-runtime/test/task-3/first-letter.test.ts`、`apps/engine/test/stage-2/task-3/unchanged-mail.ts`、`packages/contracts/src/validator-group.ts` | G05 |
@@ -274,7 +282,7 @@ flowchart LR
 | `apps/driver-host/test/stage-3/task-3f-08/field.test.ts` | G05 → G16 |
 | `apps/engine/test/stage-3/fxa/activity.test.ts` | G10 |
 | `apps/engine/test/stage-3/task-i16/subscription.test.ts` | G10 → G11 → G16 |
-| `apps/engine/test/stage-3/task-3f-01/mail-recovery.test.ts` | G14 |
+| `apps/engine/test/stage-3/task-3f-01/mail-recovery.test.ts` | G14 → G15 |
 | `apps/supervisor/test/stage-3/task-3f-08/field.test.ts`、`apps/supervisor/test/stage-3/task-3f-10/field.test.ts`、`packages/system-integrations/test/stage-3/task-3f-09/field.test.ts` | G16 |
 | `packages/sqlite-store/test/task-2/fault-replay.test.ts` | G17 |
 | 旧岗位夹具（第 2 波专项） | G04 |
@@ -446,7 +454,7 @@ G01 交付共用读口与包导出。G06 负责非聊天鉴权和私答读取，
 ### Task-G15 — 按真实依赖完成整封信的物理删除
 
 - **目标**　最后一个依赖满足即删除信封与专属行；中途退出或迟到回执都能按原号继续。
-- **写面**　`apps/engine/src/execution/{ingest.ts,intervene.ts,peer-mail.ts,provider-requests.ts,wake.ts}`、`apps/engine/src/runtime/final-collection.ts`、`packages/command-runtime/src/{execute.ts,peer-inbox.ts,peer-outbox.ts,ports.ts}`、`packages/domains/conversations/src/{delivery.ts,mailbox.ts}`、`packages/search-views/src/role-activity.ts`、`packages/sqlite-store/migrations/world.sql`、`packages/sqlite-store/src/{role-activity-read.ts,writer.ts}`、`packages/sqlite-store/test/slice-3g-15/**`、`packages/sqlite-store/test/stage-3/task-3g-15/**`、`scripts/performance/3g/{bench-worker.mjs,diag-scaling.mjs,explain.mjs,lib.mjs,run-bench.mjs,seed-core.mjs,seed-dbs.mjs,verify-equivalence.mjs}`、`apps/engine/test/s4fix/terminal-reply.test.ts`、`apps/engine/test/stage-2/task-11/intervention.test.ts`、`apps/engine/test/stage-2/task-13/group-mail.test.ts`、`apps/engine/test/stage-2/task-18/waits.test.ts`、`apps/engine/test/stage-2/task-2/organization.test.ts`、`apps/engine/test/stage-3/task-15/peer-grants.test.ts`、`apps/engine/test/stage-3/task-1c/peer-cancellation.test.ts`、`apps/engine/test/stage-3/task-3f-05/archive.test.ts`、`apps/engine/test/stage-3/task-9/peer-collection.test.ts`、`apps/engine/test/stage-3/task-9/peer-mail.test.ts`、`apps/engine/test/task-18/intervene.test.ts`、`packages/command-runtime/test/stage-3/task-7/peer-mail.test.ts`、`packages/command-runtime/test/stage-3/task-i13/settings.test.ts`、`packages/contracts/test/stage-3/task-1c/peer-cancellation.test.ts`、`packages/search-views/test/stage-2/task-29/role-activity.test.ts`、`packages/sqlite-store/test/stage-2/task-12/collaboration.test.ts`、`packages/sqlite-store/test/stage-2/task-16/inbox.test.ts`。先真删，再独占适配 scripts/performance/3g 的八个模块。消费位置只涉及上述实际写者和读者，contracts/schema 没有这个字段。其他 outbox 只验不改。 另含第 8 节办结信封及旧消费位置专项，限本单直接导致失败的既有测试。 另含 G14 审查后调度方补入（协调 527）：`packages/sqlite-store/src/{read-worker.ts,delivery-status.ts}`（删干预读口到不了的 `conversation.deliveryStatus`、读线程 `deliveryStatus` 查询和 `closedDeliveryStatus`）、`apps/supervisor/test/slice-3g-14/**`、`apps/supervisor/test/stage-3/task-3g-14/**`（接上真实删除后改用共用夹具删行，删 `budget.posting` 空断言）。
+- **写面**　`apps/engine/src/execution/{ingest.ts,intervene.ts,peer-mail.ts,provider-requests.ts,wake.ts}`、`apps/engine/src/runtime/final-collection.ts`、`packages/command-runtime/src/{execute.ts,peer-inbox.ts,peer-outbox.ts,ports.ts}`、`packages/domains/conversations/src/{delivery.ts,mailbox.ts}`、`packages/search-views/src/role-activity.ts`、`packages/sqlite-store/migrations/world.sql`、`packages/sqlite-store/src/{role-activity-read.ts,writer.ts}`、`packages/sqlite-store/test/slice-3g-15/**`、`packages/sqlite-store/test/stage-3/task-3g-15/**`、`scripts/performance/3g/{bench-worker.mjs,diag-scaling.mjs,explain.mjs,lib.mjs,run-bench.mjs,seed-core.mjs,seed-dbs.mjs,verify-equivalence.mjs}`、`apps/engine/test/s4fix/terminal-reply.test.ts`、`apps/engine/test/stage-2/task-11/intervention.test.ts`、`apps/engine/test/stage-2/task-13/group-mail.test.ts`、`apps/engine/test/stage-2/task-18/waits.test.ts`、`apps/engine/test/stage-2/task-2/organization.test.ts`、`apps/engine/test/stage-3/task-15/peer-grants.test.ts`、`apps/engine/test/stage-3/task-1c/peer-cancellation.test.ts`、`apps/engine/test/stage-3/task-3f-05/archive.test.ts`、`apps/engine/test/stage-3/task-9/peer-collection.test.ts`、`apps/engine/test/stage-3/task-9/peer-mail.test.ts`、`apps/engine/test/task-18/intervene.test.ts`、`packages/command-runtime/test/stage-3/task-7/peer-mail.test.ts`、`packages/command-runtime/test/stage-3/task-i13/settings.test.ts`、`packages/contracts/test/stage-3/task-1c/peer-cancellation.test.ts`、`packages/search-views/test/stage-2/task-29/role-activity.test.ts`、`packages/sqlite-store/test/stage-2/task-12/collaboration.test.ts`、`packages/sqlite-store/test/stage-2/task-16/inbox.test.ts`。先真删，再独占适配 scripts/performance/3g 的八个模块。消费位置只涉及上述实际写者和读者，contracts/schema 没有这个字段。其他 outbox 只验不改。 另含第 8 节办结信封及旧消费位置专项，限本单直接导致失败的既有测试。 另含 G14 审查后调度方补入（协调 527）：`packages/sqlite-store/src/{read-worker.ts,delivery-status.ts}`（删干预读口到不了的 `conversation.deliveryStatus`、读线程 `deliveryStatus` 查询和 `closedDeliveryStatus`）、`apps/supervisor/test/slice-3g-14/**`、`apps/supervisor/test/stage-3/task-3g-14/**`（接上真实删除后改用共用夹具删行，删 `budget.posting` 空断言）。 另含首派盘点 BLOCKED 后调度方补入（协调 531）：直接因本单删函数、删查询、改终态显示而失败的 7 个测试 `apps/engine/test/stage-3/task-3g-09/mailbox-selection.test.ts`、`apps/supervisor/test/slice-3g-02/performance-3g.slice.test.ts`、`apps/supervisor/test/stage-3/task-3g-02/performance-3g.test.ts`、`apps/engine/test/stage-3/task-3g-01/read-split.test.ts`、`apps/engine/test/slice-3g-01/read-split.slice.test.ts`、`apps/supervisor/test/slice-ichain/chain.test.ts`、`apps/supervisor/test/slice-i16/stream.ts`（只改回复点名的行）；以及实跑确认因真删直接失败才改的 5 个 `apps/engine/test/slice-3g-08/originals-and-pending.slice.test.ts`、`apps/engine/test/slice-3g-11/chat-pagination-and-reconciliation.slice.test.ts`、`apps/supervisor/test/slice-3g-13/paired-delivery.slice.test.ts`、`packages/system-integrations/test/slice-3g-07/product-paths-and-cleared-mail.slice.test.ts`、`apps/engine/test/stage-3/task-3f-01/mail-recovery.test.ts`（不删用例、不弱化断言、不放宽超时）。
 - **动作**　G09/G14 已交付原轮与两端证据，此处只由本地世界单写者裁定本地信的删除。新增或解除依赖时随该世界事实提交按消息号合并待核键；启动/提交后取键，在独立后续世界写事务逐封重核，并可批办。按发送时成员版本逐岗核 consumed、原轮输入证据、跨机收方处理及附件责任交接、原文内容/关系/权限、私答/揭示或更正依赖。缺任一项只消费本次键，下次事实变化再登记。齐全则同笔写无正文完成标记/不可变位置、按键及预期版本真 DELETE 信封、投递、roundDelivery+mailInput、专属索引及已交接载荷。保留原轮共享消费批、设备待回报、原单、事项和其他类型 outbox；同时移除 wake/ingest 的 advanceMailPosition、conversations.consumePosition 及 role-activity-read、search-views/role-activity 的 unreadDeliveries.processedThrough。清点 SQL 触发器、原文键、命令索引与已撤定义。按 G02 采样单封事务。 真实删除事务接通后，由本单在同一独占窗接手 G02 的八个模块。seed-core/seed-dbs 用当前库版本、raw、node、已完成记忆及零传输行造数；bench-worker 从新聊天与活动分页/订阅读到固定 W，采发送到发布、隔离单封删除及写者四时刻；verify-equivalence、explain、diag-scaling、lib、run-bench 随当前事实和查询键更新。50 岗离线格另加 96 封。此后八个脚本直接走新格式。
 - **本地证明与完成标志**　用真写者和收集/引擎进程分别走记忆先到、消费先到、部分消费、零收件、跨机未知和独立附件。删除提交前后中断重启，逐表数键/正文/专属行/完成位置，重放只见原结果。按第 9 节覆盖表经正常入口逐项复取，核原文逐字、权限、原轮、账与其他 outbox。独占适配后的脚本用 5 岗 25 封对真实逐轮库逐表对账，隔离一信一收件人，观察实际删行数/事务、计划和写者四时刻。十万档留段末候选。 在同一候选跑本单直接影响的原测试，核对每个用例的原断言、失败条件及 enforced 场景仍执行。
 - **依赖**　G02、G06、G08、G09、G10、G11、G12、G14

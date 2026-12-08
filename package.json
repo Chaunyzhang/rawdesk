@@ -10,6 +10,7 @@
     "gen:contracts": "node scripts/gen-contracts.mjs",
     "build:owner-proof": "node scripts/build-owner-proof.mjs",
     "build": "node scripts/build.mjs",
+    "build:test-fixtures": "node scripts/build.mjs --test-fixtures",
     "test": "node scripts/test.mjs"
   },
   "devDependencies": {

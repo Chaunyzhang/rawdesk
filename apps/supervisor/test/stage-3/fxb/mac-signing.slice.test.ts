@@ -4,9 +4,11 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { withRoot } from '../task-6/fixture.js';
+// @ts-expect-error The build script is plain ESM.
+import { testFixture } from '../../../../../scripts/build.mjs';
 
 it.runIf(process.platform === 'darwin')('requires the Mac addon before signing and verifies historical manifests without it', async () => {
-  const build = fileURLToPath(new URL('../../../target/test/stage-3/task-6/updater/build/debug/', import.meta.url));
+  const build = testFixture('updater-build');
   await withRoot(async scratch => {
     const runner = join(scratch, 'signing-plan'), version = join(scratch, 'version');
     execFileSync('/usr/bin/xcrun', ['swiftc', '-I', join(build, 'Modules'), '-I', join(build, 'KeyAgentIPC.build'),
