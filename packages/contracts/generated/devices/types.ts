@@ -589,16 +589,22 @@ export type PeerMailRecord = {
 
 /**
  * Returned after the receiver commits. mail keeps the original forward addresses and
- * includes the receiver's own commit. confirmedThrough is contiguous and cannot cross a gap.
+ * includes the receiver's own commit. confirmedThrough and gaps report the routed receipt
+ * stream, not role consumption; confirmedThrough is contiguous and cannot cross a gap.
+ * inFlight may carry role and attachment progress. processed carries the receiver world's
+ * whole-letter completion position, not earlier than the target commit, without role
+ * receipts; attachments are reported by their original asset references.
  */
 export type PeerMailAcknowledgement = {
     attachments?:         PeerAttachmentEvidence[];
+    completedPosition?:   FactPosition;
     confirmedThrough:     number;
     connectionGeneration: number;
     gaps:                 PeerSequenceGap[];
     mail:                 PeerMailAcknowledgementMail;
     protocolMajor:        number;
     roles?:               RecipientReceipt[];
+    state:                ConversationMailState;
 }
 
 export type PeerAttachmentEvidence = {
@@ -630,6 +636,11 @@ export type ReceiptRef = {
 }
 
 export type AttachmentState = "pending" | "ready";
+
+export type FactPosition = {
+    commitSequence: number;
+    ordinal:        number;
+}
 
 /**
  * Inclusive missing source sequence interval above the contiguous acknowledgement.
@@ -664,6 +675,8 @@ export type RecipientReceipt = {
 }
 
 export type Status = "pending" | "received" | "consumed";
+
+export type ConversationMailState = "inFlight" | "processed";
 
 /**
  * One binary payload of exactly chunk.length bytes follows this header on the authenticated
@@ -732,17 +745,20 @@ export type DeliveryChanged = {
 
 /**
  * The sender commit, target commit, contiguous acknowledgement, attachment availability and
- * role consumption are independent facts. An omitted report has not been observed.
+ * role consumption are independent facts. An omitted report has not been observed. A
+ * processed letter carries the receiver world's completion position and no role receipts.
  */
 export type PeerDeliveryEvidence = {
-    attachments?:      PeerAttachmentEvidence[];
-    confirmedThrough?: number;
-    gaps?:             GapElement[];
-    mail:              DataMail;
-    roles?:            RecipientReceipt[];
-    sendStatus?:       PeerSendStatus;
-    waitingForPeer?:   boolean;
-    waitingReason?:    PeerWaitingReason;
+    attachments?:       PeerAttachmentEvidence[];
+    completedPosition?: FactPosition;
+    confirmedThrough?:  number;
+    gaps?:              GapElement[];
+    mail:               DataMail;
+    roles?:             RecipientReceipt[];
+    sendStatus?:        PeerSendStatus;
+    state:              ConversationMailState;
+    waitingForPeer?:    boolean;
+    waitingReason?:     PeerWaitingReason;
 }
 
 /**

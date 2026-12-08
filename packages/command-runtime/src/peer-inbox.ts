@@ -1,6 +1,6 @@
 import { getValidator } from '@rawdesk/contracts/devices/validate';
 import { isDeepStrictEqual } from 'node:util';
-import type { WorldAddress, ExecutionScope, Message, RecipientReceipt, RoleAddress, WorkspaceRef } from '@rawdesk/contracts/base';
+import type { WorldAddress, ExecutionScope, FactPosition, Message, RecipientReceipt, RoleAddress, WorkspaceRef } from '@rawdesk/contracts/base';
 import { checkInboundPeerMail, peerCommandKey, type AuthenticatedMailLink, type PeerAttachmentEvidence,
   type PeerMailAcknowledgement, type PeerMailContent, type PeerMailEnvelope, type PeerMailRecord } from '@rawdesk/contracts/devices';
 import type { Assignment, Delivery, RemoteAssignmentRef } from '@rawdesk/contracts/work';
@@ -10,9 +10,12 @@ import { groupFields } from '@rawdesk/organization/relations';
 import { canReceiveOffer } from '@rawdesk/organization/workers';
 import { execute } from './execute.js';
 import { checkPeerAudience, joinMailChanges, peerChange, peerFailure, peerLetter, type PeerMailIndex } from './peer-outbox.js';
-import type { DomainChanges, TransactionPort, TransactionReader } from './ports.js';
+import type { DomainChanges, TransactionPort, TransactionReader, WriteTransaction } from './ports.js';
 
 type Content = PeerMailContent;
+// The receiving world's device record of one letter. completedPosition is its whole-letter terminal state.
+export type PeerFiledLetter = { messageId: string; sourceMessageId: string; workspace?: WorkspaceRef;
+  attachments: PeerAttachmentEvidence[]; manifests: PeerMailContent['attachments']; completedPosition?: FactPosition };
 type InboxDirectory = (tx: TransactionReader, recipient: RoleAddress | undefined, original?: Assignment) =>
   { owner: ExecutionScope; workspace: WorkspaceRef; roots: WorkspaceRef[] };
 
@@ -131,14 +134,16 @@ function fileIncoming(tx: TransactionReader, index: PeerMailIndex, envelope: Pee
     throw peerFailure('INVALID_ARGUMENT', 'peer.message.worldId');
   checkPeerAudience(content, tx.world);
   const id = peerCommandKey(mail);
-  // Keep the public ID when free. Independent issuers may legitimately choose the same ID.
-  const used = tx.readRow({ domain: 'conversations.message', id: message.messageId })?.value as Message | undefined;
+  // Keep the public ID when no in-flight letter, memory mapping or pending supplement holds it. The same
+  // source and generation cannot reuse its ID under another command; independent issuers get a local ID.
+  const used = tx.readMessageOrigin!(message.messageId);
   if (used && sameWorld(used.sender, mail.source)) {
     const previous = peerCommandKey({ ...mail, commandId: used.commandId });
     if (tx.readRow({ domain: 'devices.peerLetter', id: previous })?.value.messageId === message.messageId)
       throw peerFailure('WRITE_CONFLICT', 'peer.messageId');
   }
   const localId = used ? peerCommandKey({ ...mail, commandId: message.messageId }) : message.messageId;
+  if (used && tx.readMessageOrigin!(localId)) throw peerFailure('WRITE_CONFLICT', 'peer.messageId');
   const dispatch = content.kind === 'dispatch' ? incomingDispatch(tx, mail, content) : undefined;
   const delivery = content.kind === 'delivery' ? incomingDelivery(tx, mail, content, localId) : undefined;
   const localRole = content.original
@@ -162,7 +167,7 @@ function fileIncoming(tx: TransactionReader, index: PeerMailIndex, envelope: Pee
     peerChange('devices.peerLetter', id, { messageId: localId, sourceMessageId: message.messageId,
       ...(workspace && { workspace }), attachments, manifests: content.attachments }),
   ], events: [{ kind: 'devices.deliveryChanged', eventId: JSON.stringify(['devices.peerInbox', id]),
-    commandId: mail.commandId, target: tx.world, data: { mail: received, attachments } }] });
+    commandId: mail.commandId, target: tx.world, data: { mail: received, state: 'inFlight', attachments } }] });
   return { status: 'received' as const, result: { localId }, changes };
 }
 
@@ -181,8 +186,10 @@ export function lookupPeerAcknowledgement(tx: TransactionReader, index: PeerMail
   const saved = row.value as PeerMailAcknowledgement['mail'];
   if (saved.paramsDigest !== mail.paramsDigest || saved.sourceSequence !== mail.sourceSequence ||
       saved.sourceCommitSequence !== mail.sourceCommitSequence) throw peerFailure('WRITE_CONFLICT', 'peer.occurrence');
-  const file = tx.readRow({ domain: 'devices.peerLetter', id })!.value as
-    { messageId: string; sourceMessageId: string; attachments: PeerAttachmentEvidence[] };
+  const file = tx.readRow({ domain: 'devices.peerLetter', id })!.value as PeerFiledLetter;
+  const route = { protocolMajor: 1 as const, connectionGeneration: link.connectionGeneration, mail: saved, ...index.receivedPosition(mail) };
+  // A completed letter is answered from the device record alone; its local letter rows may be gone.
+  if (file.completedPosition) return { ...route, state: 'processed', completedPosition: file.completedPosition, attachments: file.attachments };
   const message = tx.readRow({ domain: 'conversations.message', id: file.messageId })!.value as Message;
   const roles = message.recipients.filter(role => sameWorld(role, tx.world)).map(role => {
     const key = JSON.stringify([file.messageId, role.roleId]);
@@ -190,8 +197,27 @@ export function lookupPeerAcknowledgement(tx: TransactionReader, index: PeerMail
     if (!receipt || !isDeepStrictEqual(receipt.recipient, role)) throw peerFailure('WRITE_CONFLICT', 'peer.recipient');
     return { ...receipt, messageId: file.sourceMessageId };
   });
-  return { protocolMajor: 1, connectionGeneration: link.connectionGeneration, mail: saved,
-    ...index.receivedPosition(mail), roles, attachments: file.attachments };
+  return { ...route, state: 'inFlight', roles, attachments: file.attachments };
+}
+
+// Called in the receiving world's transaction that finishes the letter, after local consumption, memory
+// publication and attachment handover. The report loop then returns the processed acknowledgement from
+// this record; a later unpairing or permanent report error leaves it unchanged.
+export function completePeerLetter(tx: WriteTransaction, id: string, completedPosition: FactPosition) {
+  const row = tx.readRow({ domain: 'devices.peerLetter', id });
+  const received = tx.readRow({ domain: 'devices.peerInbox', id })?.value as PeerMailAcknowledgement['mail'] | undefined;
+  if (!row || !received) throw peerFailure('INVALID_ARGUMENT', 'peer.letter');
+  const letter = row.value as PeerFiledLetter;
+  if (letter.completedPosition) {
+    if (isDeepStrictEqual(letter.completedPosition, completedPosition)) return;
+    throw peerFailure('WRITE_CONFLICT', 'peer.completedPosition');
+  }
+  if (completedPosition.commitSequence < received.targetCommitSequence || letter.attachments.some(item => item.state !== 'ready'))
+    throw peerFailure('INVALID_ARGUMENT', 'peer.completedPosition');
+  tx.apply({ rows: [peerChange('devices.peerLetter', id, { ...letter, completedPosition }, row.version)],
+    events: [{ kind: 'devices.deliveryChanged', eventId: JSON.stringify(['devices.peerLetter', id, tx.commitSequence]),
+      commandId: received.commandId, target: tx.world,
+      data: { mail: received, state: 'processed', completedPosition, attachments: letter.attachments } }] });
 }
 
 function inboxCaller(link: AuthenticatedMailLink) {

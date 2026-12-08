@@ -3,7 +3,7 @@ import { parentPort, workerData } from 'node:worker_threads';
 import type { ActivityEvent, ConversationSnapshot, ConversationUpdate } from '@rawdesk/contracts/base';
 import type { RowRef, VersionedRow } from '@rawdesk/command-runtime/ports';
 import { prepareMailboxReader, type MailboxRead } from './conversation-page.js';
-import { deliveryStatusRows, type DeliveryRead } from './delivery-status.js';
+import { closedDeliveryStatus, deliveryStatusRows, type ClosedDeliveries, type DeliveryRead } from './delivery-status.js';
 import { readArtifactSnapshot, type ArtifactRead } from './work-source.js';
 import { serveWorldThread, startWorldThread, verifyWorld, watermark, type WorldDatabase } from './world-db.js';
 
@@ -18,6 +18,8 @@ export interface WorldSnapshot {
   events: ActivityEvent[];
   conversationSnapshot?: ConversationSnapshot;
   conversationUpdate?: ConversationUpdate;
+  // Set by a deliveryStatus read, next to the live letters' rows.
+  closed?: ClosedDeliveries;
 }
 
 export function startWorldReader(options: WorldDatabase) {
@@ -52,6 +54,7 @@ export function snapshotReader(db: DatabaseSync) {
         if (result.update) snapshot.conversationUpdate = result.update;
       } else if ('deliveryStatus' in query) {
         snapshot.rows = deliveryStatusRows(db, query.deliveryStatus, snapshotRow);
+        snapshot.closed = closedDeliveryStatus(db, query.deliveryStatus);
       } else {
         if (query.domains?.length) snapshot.rows = rows.all(JSON.stringify(query.domains)).map(snapshotRow);
         if (query.eventsAfter !== undefined) {

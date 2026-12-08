@@ -902,12 +902,19 @@ pub struct PeerMailRecord {
 }
 
 /// Returned after the receiver commits. mail keeps the original forward addresses and
-/// includes the receiver's own commit. confirmedThrough is contiguous and cannot cross a gap.
+/// includes the receiver's own commit. confirmedThrough and gaps report the routed receipt
+/// stream, not role consumption; confirmedThrough is contiguous and cannot cross a gap.
+/// inFlight may carry role and attachment progress. processed carries the receiver world's
+/// whole-letter completion position, not earlier than the target commit, without role
+/// receipts; attachments are reported by their original asset references.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PeerMailAcknowledgement {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attachments: Option<Vec<PeerAttachmentEvidence>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub completed_position: Option<FactPosition>,
 
     pub confirmed_through: i64,
 
@@ -921,6 +928,8 @@ pub struct PeerMailAcknowledgement {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub roles: Option<Vec<RecipientReceipt>>,
+
+    pub state: ConversationMailState,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -971,6 +980,14 @@ pub enum AttachmentState {
     Pending,
 
     Ready,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FactPosition {
+    pub commit_sequence: i64,
+
+    pub ordinal: i64,
 }
 
 /// Inclusive missing source sequence interval above the contiguous acknowledgement.
@@ -1026,6 +1043,15 @@ pub enum Status {
     Pending,
 
     Received,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ConversationMailState {
+    #[serde(rename = "inFlight")]
+    InFlight,
+
+    Processed,
 }
 
 /// One binary payload of exactly chunk.length bytes follows this header on the authenticated
@@ -1148,12 +1174,16 @@ pub struct DeliveryChanged {
 }
 
 /// The sender commit, target commit, contiguous acknowledgement, attachment availability and
-/// role consumption are independent facts. An omitted report has not been observed.
+/// role consumption are independent facts. An omitted report has not been observed. A
+/// processed letter carries the receiver world's completion position and no role receipts.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PeerDeliveryEvidence {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attachments: Option<Vec<PeerAttachmentEvidence>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub completed_position: Option<FactPosition>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub confirmed_through: Option<i64>,
@@ -1168,6 +1198,8 @@ pub struct PeerDeliveryEvidence {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub send_status: Option<PeerSendStatus>,
+
+    pub state: ConversationMailState,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub waiting_for_peer: Option<bool>,

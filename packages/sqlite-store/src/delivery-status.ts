@@ -1,11 +1,12 @@
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import type { Message, RoleAddress } from '@rawdesk/contracts/base';
-import type { DeliveryLookup } from '@rawdesk/contracts/intervention';
+import type { Correction, DeliveryLookup, ProcessedMessage } from '@rawdesk/contracts/intervention';
 import type { RowRef, VersionedRow } from '@rawdesk/command-runtime/ports';
-import { mailWakesRole as wakesRole } from './group-read.js';
+import { closedDeliveries, mailWakesRole as wakesRole } from './group-read.js';
 
 export type DeliveryRead = { role: RoleAddress; lookup: DeliveryLookup };
+export type ClosedDeliveries = { processed: ProcessedMessage[]; corrections: Correction[] };
 
 type SnapshotRow = { ref: RowRef; row: VersionedRow; commitSequence: number };
 
@@ -40,4 +41,12 @@ export function deliveryStatusRows(
     if (row.correction != null) rows.push(mapRow(byRowId.get(row.correction)!));
   }
   return rows;
+}
+
+/**
+ * Reads the same lookup's processed letters and corrections whose letters' live rows are gone.
+ */
+export function closedDeliveryStatus(db: DatabaseSync, { role, lookup }: DeliveryRead): ClosedDeliveries {
+  const { processed, corrections } = closedDeliveries(db, role, lookup);
+  return { processed: processed.map(item => item.entry), corrections: corrections.map(item => item.entry) };
 }

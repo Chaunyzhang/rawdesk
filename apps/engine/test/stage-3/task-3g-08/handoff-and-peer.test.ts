@@ -231,7 +231,7 @@ it('switches peer-outbox and peer-mail-read to devices.peerSentLetter without bo
     const record = tx.readRow({ domain: 'devices.peerOutbox', id: outboxKey })!.value as import('@rawdesk/contracts/devices').PeerMailRecord;
     const ackMail = { ...record, targetCommitSequence: 10 };
     acknowledgePeerMail(tx, fakeIndex, link, {
-      protocolMajor: 1, connectionGeneration: 1, confirmedThrough: 1, gaps: [], mail: ackMail,
+      protocolMajor: 1, connectionGeneration: 1, confirmedThrough: 1, gaps: [], mail: ackMail, state: 'inFlight',
       roles: [{ messageId: 'peer-msg-1', recipient: { ...peerWorld, roleId: 'receiver' }, memberVersion: 1, status: 'consumed', commitSequence: 10 }],
       attachments: [{ asset, state: 'ready', readyReceipt: { commandId: 'ready-1', commitSequence: 10 } }],
     });
@@ -246,7 +246,7 @@ it('switches peer-outbox and peer-mail-read to devices.peerSentLetter without bo
   expect(() => writer.commit({ protocolMajor: 1, target: world, method: 'devices.acknowledgeMail', commandId: 'cmd-ack-fail', params: {} }, owner, tx => {
     const ackMail = { ...(tx.readRow({ domain: 'devices.peerOutbox', id: outboxKey })!.value as import('@rawdesk/contracts/devices').PeerMailRecord), targetCommitSequence: 10 };
     acknowledgePeerMail(tx, { ...fakeIndex, intent: () => ({ mail: ackMail, content }) }, link, {
-      protocolMajor: 1, connectionGeneration: 1, confirmedThrough: 1, gaps: [], mail: ackMail,
+      protocolMajor: 1, connectionGeneration: 1, confirmedThrough: 1, gaps: [], mail: ackMail, state: 'inFlight',
     });
     return { commandId: 'cmd-ack-fail', status: 'applied', result: {}, commitSequence: tx.commitSequence };
   })).toThrow(/peer\.outbox/);

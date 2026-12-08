@@ -11,14 +11,14 @@ import type {
   WorldAddress,
 } from '@rawdesk/contracts/base';
 import type { MembershipSnapshot } from '@rawdesk/contracts/collaboration';
-import type { Correction, DeliveryLookup, DeliveryStatus, MessageDelivery } from '@rawdesk/contracts/intervention';
+import type { Correction, DeliveryLookup, DeliveryStatus, MessageDelivery, ProcessedMessage } from '@rawdesk/contracts/intervention';
 import type { InboxItem } from '@rawdesk/contracts/owner';
 import type { OriginalRecord } from '@rawdesk/contracts/original';
 import type { RoundRef } from '@rawdesk/contracts/round';
 import { membershipVersionRef } from '@rawdesk/command-runtime/collaboration-ports';
 import { requestsWake, sameWorld } from '@rawdesk/conversations/members';
 import { isTrustedOwner, type ConversationViewer } from '@rawdesk/conversations/visibility';
-import { queuedDelivery } from '@rawdesk/conversations/delivery';
+import { correctionSource, queuedDelivery } from '@rawdesk/conversations/delivery';
 import { watermark } from './world-db.js';
 import {
   canReadMailSource, createSourceAccess, derivedOriginalsWatermark, readBlindReply, roleDelivery, stored,
@@ -742,8 +742,57 @@ function deliveryStatusPosition(db: DatabaseSync, target: WorldAddress, filter: 
   return { target, filter, connectionGeneration: 1, complete: true, watermark: watermark(db), snapshotId: randomUUID() };
 }
 
+type Closed<T> = { entry: T; sender: MessageAuthor };
+
+/**
+ * Letters to the role whose live rows are gone. A processed letter is answered once from its completion
+ * marker and message map. A correction is rebuilt from its original and corrects relation.
+ */
+export function closedDeliveries(db: DatabaseSync, role: RoleAddress, lookup: DeliveryLookup) {
+  const column = lookup.commandId === undefined ? 'conversation_id' : 'command_id';
+  const key = lookup.commandId ?? lookup.conversationId!;
+  const processed: Closed<ProcessedMessage>[] = [];
+  const completed = db.prepare(`SELECT mm.message_id, mm.conversation_id, mm.sender_json, mm.recipients_json,
+      mc.commit_sequence, mc.ordinal
+    FROM memory_message_map mm JOIN memory_message_completions mc ON mc.world_id=? AND mc.message_id=mm.message_id
+    WHERE mm.${column}=? ORDER BY mc.commit_sequence, mc.ordinal, mm.message_id`);
+  for (const row of completed.iterate(role.worldId, key)) {
+    const recipients = JSON.parse(String(row.recipients_json)) as RoleAddress[];
+    if (!recipients.some(recipient => isDeepStrictEqual(recipient, role))) continue;
+    processed.push({ sender: JSON.parse(String(row.sender_json)) as MessageAuthor, entry: {
+      messageId: String(row.message_id), conversationId: String(row.conversation_id),
+      completedPosition: { commitSequence: Number(row.commit_sequence), ordinal: Number(row.ordinal) } } });
+  }
+  const corrections: Closed<Correction>[] = [];
+  const corrected = db.prepare(`SELECT mm.message_id, mm.record_id, mm.conversation_id, mm.sender_json FROM memory_message_map mm
+    WHERE mm.${column}=? AND mm.cause_kind='correction' AND mm.role_id=?
+      AND NOT EXISTS (SELECT 1 FROM current_rows m WHERE m.domain='conversations.message' AND m.id=mm.message_id)
+    ORDER BY mm.commit_sequence, mm.ordinal, mm.message_id`).all(key, role.roleId);
+  if (!corrected.length) return { processed, corrections };
+  const byKey = db.prepare('SELECT version, value_json FROM current_rows WHERE domain=? AND id=?');
+  const reader = { readRow({ domain, id }: { domain: string; id: string }) {
+    const row = byKey.get(domain, id);
+    return row && { version: Number(row.version), value: JSON.parse(String(row.value_json)) as Record<string, unknown> };
+  } };
+  const corrects = db.prepare(`SELECT json_extract(value_json, '$.toRecordId') AS target FROM current_rows
+    WHERE domain='memory.relation' AND json_extract(value_json, '$.fromRecordId')=? AND json_extract(value_json, '$.kind')='corrects'`);
+  for (const row of corrected) {
+    const record = reader.readRow({ domain: 'memory.original', id: String(row.record_id) })?.value as OriginalRecord | undefined;
+    const target = corrects.get(String(row.record_id))?.target;
+    if (record?.kind !== 'correction' || !isDeepStrictEqual(record.role, role) || record.causeId === undefined ||
+        typeof target !== 'string') continue;
+    const originalAction = correctionSource(reader, record.causeId, target);
+    if (!originalAction) continue;
+    corrections.push({ sender: JSON.parse(String(row.sender_json)) as MessageAuthor, entry: {
+      message: { messageId: String(row.message_id), conversationId: String(row.conversation_id), role },
+      commandId: record.commandId, originalAction } });
+  }
+  return { processed, corrections };
+}
+
 export function readGroupDeliveryStatus(db: DatabaseSync, viewer: ConversationViewer, role: RoleAddress, lookup: DeliveryLookup): DeliveryStatus {
   const messages: MessageDelivery[] = [];
+  const processed: ProcessedMessage[] = [];
   const corrections: Correction[] = [];
   if (sameWorld(viewer.author, role)) {
     const dbWorld = readWorldState(db, role);
@@ -776,6 +825,13 @@ export function readGroupDeliveryStatus(db: DatabaseSync, viewer: ConversationVi
         }
       }
     }
+    const closed = closedDeliveries(db, role, lookup);
+    const visible = ({ entry, sender }: Closed<{ messageId: string }>) => access.mailIsVisible(entry.messageId) &&
+      canReadMailSource(db, viewer, { holder: sender, sourceId: entry.messageId });
+    for (const item of closed.processed) if (visible(item)) processed.push(item.entry);
+    for (const { entry, sender } of closed.corrections) {
+      if (visible({ entry: entry.message, sender }) && canReadMailSource(db, viewer, entry.originalAction)) corrections.push(entry);
+    }
   }
-  return { messages, corrections, position: deliveryStatusPosition(db, role, lookup) };
+  return { messages, processed, corrections, position: deliveryStatusPosition(db, role, lookup) };
 }

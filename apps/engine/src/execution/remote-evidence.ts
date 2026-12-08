@@ -5,9 +5,10 @@ import { approvalIdFor } from '@rawdesk/approvals/decision';
 import type { StoredReservation } from '@rawdesk/budget/reserve';
 import type { ActionResult, Approval, ApprovalDecision, ManagedAction } from '@rawdesk/contracts/approval';
 import { readExecutionScope, type ActivityEvent, type ExecutionScope, type WorldAddress, type InstanceAddress, type Message, type RoleAddress, type ScopeKind } from '@rawdesk/contracts/base';
-import { checkPeerIdentity, peerCommandKey, peerOutboxKey, sameWorld, type DeviceObservation, type PeerAttachmentEvidence, type PeerMailContent, type PeerMailRecord } from '@rawdesk/contracts/devices';
+import { checkPeerIdentity, peerCommandKey, peerOutboxKey, sameWorld, type DeviceObservation, type PeerAttachmentEvidence, type PeerMailRecord } from '@rawdesk/contracts/devices';
 import { canCarryCredentialGrant, readInstalledPresets, readNodeScopeCapabilities } from '@rawdesk/organization/world-preset';
-import type { PeerSendEvidence } from '@rawdesk/command-runtime/peer-outbox';
+import type { PeerFiledLetter } from '@rawdesk/command-runtime/peer-inbox';
+import type { PeerSendEvidence, PeerSentLetter } from '@rawdesk/command-runtime/peer-outbox';
 import type { ConversationViewer } from '@rawdesk/conversations/visibility';
 import type { Reconciliation } from '@rawdesk/contracts/harness';
 import type { BudgetPosting, RoundAttempt, RoundRef } from '@rawdesk/contracts/round';
@@ -32,7 +33,6 @@ type DeliveryReceipt = { attachments: ScopedArtifactRef[]; received?: { asset: S
 type StoredApproval = Approval & { decisionId?: string; consumptionId?: string };
 type GrantSelection = { world: WorldAddress; round: RoundRef; execution: InstanceAddress; scope: ScopeKind; worldId: string; scopeId?: string;
   resources: { credentialRef: string; resourceKind: 'credential' | 'browserIdentity'; version: number }[] };
-type FiledLetter = { messageId: string; sourceMessageId: string; attachments: PeerAttachmentEvidence[] };
 
 // Called by the original activity reader in its read transaction.
 export function remoteActivity(db: DatabaseSync, world: WorldAddress, viewer: ConversationViewer) {
@@ -163,10 +163,9 @@ export function remoteActivity(db: DatabaseSync, world: WorldAddress, viewer: Co
     const sent = sameWorld(mail.source, world);
     if (!sent && !sameWorld(mail.target, world)) return;
     const id = sent ? peerOutboxKey(mail) : peerCommandKey(mail);
-    const outbox = sent ? db.prepare("SELECT payload_json FROM outbox WHERE kind='devices.peerMail' AND action_id=?").get(id) : undefined;
-    const content = outbox && (JSON.parse(String(outbox.payload_json)) as { content: PeerMailContent }).content;
-    const letter = sent ? undefined : read<FiledLetter>('devices.peerLetter', id);
-    const messageId = content?.message.messageId ?? letter?.messageId;
+    const sentLetter = sent ? read<PeerSentLetter>('devices.peerSentLetter', id) : undefined;
+    const letter = sent ? undefined : read<PeerFiledLetter>('devices.peerLetter', id);
+    const messageId = sentLetter?.messageId ?? letter?.messageId;
     if (!messageId || !reader.mailIsVisible(messageId)) return;
     const visibleAttachments = (items?: PeerAttachmentEvidence[]) => items?.filter(({ asset }) => canReadAsset(reader, asset));
     if (!firstPage) {
@@ -182,17 +181,19 @@ export function remoteActivity(db: DatabaseSync, world: WorldAddress, viewer: Co
     const gaps = db.prepare('SELECT first_missing,last_missing FROM peer_mail_gaps WHERE domain=? AND stream_id=? ORDER BY first_missing')
       .all(domain, String(position.stream_id)).map(gap => ({ first: Number(gap.first_missing), last: Number(gap.last_missing) }));
     const state = sent ? read<PeerSendEvidence>('devices.peerSendState', id) : undefined;
+    const completedPosition = sent ? state?.completedPosition : letter?.completedPosition;
     const waitingForPeer = sent && storedMail.targetCommitSequence === undefined && !state?.permanentError && state?.status !== 'cancelled' && state?.status !== 'confirmed';
     const waitingReason = waitingForPeer && state ? sendWaitingReason(tx, mail, state.status) : undefined;
     const message = read<Message>('conversations.message', messageId);
-    const roles = sent ? state?.roles : message?.recipients.flatMap(recipient => {
+    const roles = completedPosition ? undefined : sent ? state?.roles : message?.recipients.flatMap(recipient => {
       if (!sameWorld(recipient, world)) return [];
       const receipt = roleDelivery(db, recipient, message);
       return receipt && letter ? [{ ...receipt, messageId: letter.sourceMessageId }] : [];
     });
     const attachments = visibleAttachments(state?.attachments ?? letter?.attachments ??
-      content?.attachments.map(({ asset }) => ({ asset, state: 'pending' })));
+      sentLetter?.attachments.map(({ asset }) => ({ asset, state: 'pending' })));
     const evidence: PeerDeliveryEvidence = { mail: storedMail, confirmedThrough: Number(position.confirmed_through ?? 0), gaps,
+      ...(completedPosition ? { state: 'processed' as const, completedPosition } : { state: 'inFlight' as const }),
       ...(sent && { waitingForPeer }), ...(state && { sendStatus: state.status }), ...(waitingReason && { waitingReason }),
       ...(roles && { roles }), ...(attachments && { attachments }) };
     return { ...event, data: evidence };

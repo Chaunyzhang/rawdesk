@@ -31,16 +31,16 @@ it('addresses a cancellation by the original outbox occurrence through the devic
 
 it('adds optional public evidence while peer acknowledgements retain their closed wire shape', () => {
   const evidence = intervention('#/definitions/PeerDeliveryEvidence');
-  expect(evidence({ mail, waitingForPeer: true })).toBe(true);
+  expect(evidence({ mail, state: 'inFlight', waitingForPeer: true })).toBe(true);
   for (const sendStatus of ['queued', 'possiblySent', 'needsReconciliation', 'cancelled', 'confirmed'])
-    expect(evidence({ mail, sendStatus })).toBe(true);
+    expect(evidence({ mail, state: 'inFlight', sendStatus })).toBe(true);
   for (const waitingReason of ['peerOffline', 'trustRevoked', 'protocolUnsupported', 'connectionNotObserved', 'receiptPending'])
-    expect(evidence({ mail, waitingReason })).toBe(true);
-  expect(evidence({ mail, sendStatus: 'sent' })).toBe(false);
-  expect(evidence({ mail, waitingReason: true })).toBe(false);
+    expect(evidence({ mail, state: 'inFlight', waitingReason })).toBe(true);
+  expect(evidence({ mail, state: 'inFlight', sendStatus: 'sent' })).toBe(false);
+  expect(evidence({ mail, state: 'inFlight', waitingReason: true })).toBe(false);
 
   const ack = { protocolMajor: 1, connectionGeneration: 2, mail: { ...mail, targetCommitSequence: 9 },
-    confirmedThrough: 1, gaps: [] };
+    confirmedThrough: 1, gaps: [], state: 'inFlight' };
   const validAck = devices('#/definitions/PeerMailAcknowledgement');
   expect(validAck(ack)).toBe(true);
   expect(validAck({ ...ack, sendStatus: 'confirmed' })).toBe(false);
@@ -50,10 +50,10 @@ it('adds optional public evidence while peer acknowledgements retain their close
 it('adds only two optional fields to the published Task-1a evidence contract', () => {
   const ref = '#/definitions/PeerDeliveryEvidence';
   const current = intervention(ref);
-  const oldKeys = ['mail', 'confirmedThrough', 'gaps', 'waitingForPeer', 'roles', 'attachments'];
+  const oldKeys = ['mail', 'confirmedThrough', 'gaps', 'state', 'completedPosition', 'waitingForPeer', 'roles', 'attachments'];
   const shape = current.schema as { properties: Record<string, unknown>; required: string[]; additionalProperties: boolean };
   expect(Object.keys(shape.properties).sort()).toEqual([...oldKeys, 'sendStatus', 'waitingReason'].sort());
-  expect(shape.required).toEqual(['mail']);
+  expect(shape.required).toEqual(['mail', 'state']);
   expect(shape.additionalProperties).toBe(false);
 
   // Restore the old key set on a separate copy of the production schema registry, including its nested validators.
@@ -63,7 +63,7 @@ it('adds only two optional fields to the published Task-1a evidence contract', (
   const oldShape = schemas.find(schema => schema.$id === 'intervention.json').definitions.PeerDeliveryEvidence;
   oldShape.properties = Object.fromEntries(oldKeys.map(key => [key, shape.properties[key]]));
   const previous = createValidators('intervention.json', schemas)(ref);
-  const original = { mail, waitingForPeer: true };
+  const original = { mail, state: 'inFlight', waitingForPeer: true };
   expect(current(original)).toBe(true);
   expect(previous(original)).toBe(true);
   for (const extension of [{ sendStatus: 'queued' }, { waitingReason: 'peerOffline' }]) {

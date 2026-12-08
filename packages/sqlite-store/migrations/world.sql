@@ -237,6 +237,7 @@ CREATE INDEX memory_message_map_conv ON memory_message_map(
   conversation_id, commit_sequence DESC, ordinal DESC, message_id DESC
 );
 CREATE INDEX memory_message_map_record ON memory_message_map(record_id);
+CREATE INDEX memory_message_map_command ON memory_message_map(command_id);
 CREATE INDEX memory_message_map_reply ON memory_message_map(
   reply_conversation_id, reply_id, commit_sequence, ordinal, message_id
 ) WHERE reply_conversation_id IS NOT NULL AND reply_id IS NOT NULL;
@@ -1247,10 +1248,10 @@ BEGIN
           ev.event_json ->> '$.data.mail.commandId'
         )
       UNION ALL
-      SELECT o.payload_json ->> '$.content.message.messageId' AS id FROM ev, outbox o
+      SELECT s.value_json ->> '$.messageId' AS id FROM ev, current_rows s
       WHERE (ev.event_json ->> '$.kind') = 'devices.deliveryChanged'
-        AND o.kind = 'devices.peerMail'
-        AND o.action_id = json_array(
+        AND s.domain = 'devices.peerSentLetter'
+        AND s.id = json_array(
           ev.event_json ->> '$.data.mail.source.deviceId',
           ev.event_json ->> '$.data.mail.source.instanceId',
           ev.event_json ->> '$.data.mail.source.worldId',

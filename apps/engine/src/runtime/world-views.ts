@@ -80,6 +80,7 @@ export function readWorldView(db: DatabaseSync, tx: Pick<TransactionReader, 'wor
     const reader = openRoleActivityRead(db, { world, roleId: target.roleId }, viewer);
     const result = peerDeliveryStatus(db, viewer, target, params, reader.mailIsVisible);
     return { ...result, messages: result.messages.filter(entry => reader.mailIsVisible(entry.message.messageId)),
+      processed: result.processed.filter(entry => reader.mailIsVisible(entry.messageId)),
       corrections: result.corrections.filter(entry => reader.mailIsVisible(entry.message.messageId)) };
   }
   const canRead: Parameters<typeof inboxViews>[3] = (reader, source) => canReadEvidence(db, reader, source);

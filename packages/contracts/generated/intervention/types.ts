@@ -1,14 +1,25 @@
 // Generated from packages/contracts/schema/intervention.json by scripts/gen-contracts.mjs. Do not edit.
 
 export type DeliveryStatus = {
-    corrections: Correction[];
-    messages:    MessageDelivery[];
     /**
-     * Visible cross-world deliveries at this snapshot; older readers and local-only snapshots
-     * can omit this projection.
+     * Read from the correction original and its corrects relation, independently of the
+     * letter's delivery rows.
+     */
+    corrections: Correction[];
+    /**
+     * The target role's in-flight deliveries within rounds.
+     */
+    messages: MessageDelivery[];
+    /**
+     * Visible cross-world deliveries at this snapshot, in flight or whole-letter complete.
+     * Omitted when no visible peer letter matches.
      */
     peerDeliveries?: PeerDeliveryEvidence[];
     position:        SnapshotPosition;
+    /**
+     * Each processed, visible local letter once.
+     */
+    processed: ProcessedMessage[];
 }
 
 /**
@@ -92,17 +103,20 @@ export type MessageDeliveryState = "queued" | "dispatching" | "vendorAccepted" |
 
 /**
  * The sender commit, target commit, contiguous acknowledgement, attachment availability and
- * role consumption are independent facts. An omitted report has not been observed.
+ * role consumption are independent facts. An omitted report has not been observed. A
+ * processed letter carries the receiver world's completion position and no role receipts.
  */
 export type PeerDeliveryEvidence = {
-    attachments?:      PeerAttachmentEvidence[];
-    confirmedThrough?: number;
-    gaps?:             PeerSequenceGap[];
-    mail:              PeerMailRecord;
-    roles?:            RecipientReceipt[];
-    sendStatus?:       PeerSendStatus;
-    waitingForPeer?:   boolean;
-    waitingReason?:    PeerWaitingReason;
+    attachments?:       PeerAttachmentEvidence[];
+    completedPosition?: FactPosition;
+    confirmedThrough?:  number;
+    gaps?:              PeerSequenceGap[];
+    mail:               PeerMailRecord;
+    roles?:             RecipientReceipt[];
+    sendStatus?:        PeerSendStatus;
+    state:              ConversationMailState;
+    waitingForPeer?:    boolean;
+    waitingReason?:     PeerWaitingReason;
 }
 
 export type PeerAttachmentEvidence = {
@@ -172,6 +186,11 @@ export type ReceiptRef = {
 
 export type PeerAttachmentEvidenceState = "pending" | "ready";
 
+export type FactPosition = {
+    commitSequence: number;
+    ordinal:        number;
+}
+
 /**
  * Inclusive missing source sequence interval above the contiguous acknowledgement.
  */
@@ -214,6 +233,8 @@ export type Status = "pending" | "received" | "consumed";
 
 export type PeerSendStatus = "queued" | "possiblySent" | "needsReconciliation" | "cancelled" | "confirmed";
 
+export type ConversationMailState = "inFlight" | "processed";
+
 /**
  * Latest evidence explaining the wait. A missing current connection observation does not
  * prove the peer offline.
@@ -238,6 +259,16 @@ export type TargetAddress = {
     instanceId: string;
     roleId?:    string;
     worldId?:   string;
+}
+
+/**
+ * A local letter whose whole-letter processing is complete. It carries no body, recipients
+ * or per-role receipts.
+ */
+export type ProcessedMessage = {
+    completedPosition: FactPosition;
+    conversationId:    string;
+    messageId:         string;
 }
 
 export type PeerDeliveryLookup = {

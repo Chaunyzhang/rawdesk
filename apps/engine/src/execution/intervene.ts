@@ -609,7 +609,8 @@ export const interventionAssembly: EngineAssembly = {
         else if (ref.domain === 'conversations.roundDelivery') messages.push(row.value as MessageDelivery);
         else if (ref.domain === 'conversations.correction') corrections.push(row.value as Correction);
       }
-      yield { messages, corrections, position: { snapshotId: randomUUID(), target: request.target,
+      const { processed, corrections: closed } = snapshot.closed!;
+      yield { messages, processed, corrections: [...corrections, ...closed], position: { snapshotId: randomUUID(), target: request.target,
         filter: request.params, watermark: snapshot.watermark, complete: true, connectionGeneration: 1 } } satisfies DeliveryStatus;
     },
     async *'occupancy.interruptStatus'(wire, context) {

@@ -149,7 +149,7 @@ export const operations = {
     "mcp": "devices_cancel_mail"
   },
   "conversation.deliveryStatus": {
-    "description": "Read delivery evidence by local lookup or by qualified peer command.",
+    "description": "Read the target role's in-flight deliveries, processed letters and corrections by send command or conversation, with cross-world delivery evidence; a qualified peer command reads only that peer letter.",
     "kind": "query",
     "owner": "conversations",
     "callers": [

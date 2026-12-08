@@ -101,14 +101,35 @@
       "additionalProperties": false,
       "properties": {
         "peerDeliveries": {
-          "description": "Visible cross-world deliveries at this snapshot; older readers and local-only snapshots can omit this projection.",
+          "description": "Visible cross-world deliveries at this snapshot, in flight or whole-letter complete. Omitted when no visible peer letter matches.",
           "type": "array", "items": {"$ref": "#/definitions/PeerDeliveryEvidence"}
         },
-        "messages": {"type": "array", "items": {"$ref": "#/definitions/MessageDelivery"}},
-        "corrections": {"type": "array", "items": {"$ref": "#/definitions/Correction"}},
+        "messages": {
+          "description": "The target role's in-flight deliveries within rounds.",
+          "type": "array", "items": {"$ref": "#/definitions/MessageDelivery"}
+        },
+        "processed": {
+          "description": "Each processed, visible local letter once.",
+          "type": "array", "items": {"$ref": "#/definitions/ProcessedMessage"}
+        },
+        "corrections": {
+          "description": "Read from the correction original and its corrects relation, independently of the letter's delivery rows.",
+          "type": "array", "items": {"$ref": "#/definitions/Correction"}
+        },
         "position": {"$ref": "base.json#/definitions/SnapshotPosition"}
       },
-      "required": ["messages", "corrections", "position"]
+      "required": ["messages", "processed", "corrections", "position"]
+    },
+    "ProcessedMessage": {
+      "description": "A local letter whose whole-letter processing is complete. It carries no body, recipients or per-role receipts.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "messageId": {"$ref": "base.json#/definitions/RecipientReceipt/properties/messageId"},
+        "conversationId": {"$ref": "base.json#/definitions/Message/properties/conversationId"},
+        "completedPosition": {"$ref": "base.json#/definitions/FactPosition"}
+      },
+      "required": ["messageId", "conversationId", "completedPosition"]
     },
     "PeerDeliveryLookup": {
       "type": "object", "additionalProperties": false,
@@ -120,18 +141,23 @@
       "required": ["source", "sourceGeneration", "commandId"]
     },
     "PeerDeliveryEvidence": {
-      "description": "The sender commit, target commit, contiguous acknowledgement, attachment availability and role consumption are independent facts. An omitted report has not been observed.",
+      "description": "The sender commit, target commit, contiguous acknowledgement, attachment availability and role consumption are independent facts. An omitted report has not been observed. A processed letter carries the receiver world's completion position and no role receipts.",
       "type": "object", "additionalProperties": false,
       "properties": {
         "mail": {"$ref": "devices.json#/definitions/PeerMailRecord"},
         "confirmedThrough": {"$ref": "devices.json#/definitions/Sequence"},
         "gaps": {"type": "array", "items": {"$ref": "devices.json#/definitions/PeerSequenceGap"}},
+        "state": {"$ref": "base.json#/definitions/ConversationMailState"},
+        "completedPosition": {"$ref": "base.json#/definitions/FactPosition"},
         "waitingForPeer": {"type": "boolean"}, "roles": {"type": "array", "items": {"$ref": "base.json#/definitions/RecipientReceipt"}},
         "sendStatus": {"$ref": "#/definitions/PeerSendStatus"},
         "waitingReason": {"$ref": "#/definitions/PeerWaitingReason"},
         "attachments": {"type": "array", "items": {"$ref": "#/definitions/PeerAttachmentEvidence"}}
       },
-      "required": ["mail"]
+      "required": ["mail", "state"],
+      "if": {"properties": {"state": {"const": "processed"}}},
+      "then": {"required": ["completedPosition"], "not": {"required": ["roles"]}},
+      "else": {"not": {"required": ["completedPosition"]}}
     },
     "PeerSendStatus": {"type": "string", "enum": ["queued", "possiblySent", "needsReconciliation", "cancelled", "confirmed"]},
     "PeerWaitingReason": {
