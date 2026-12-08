@@ -41,7 +41,8 @@ export function readGroupMailbox(db: DatabaseSync, viewer: ConversationViewer, l
       LEFT JOIN current_rows d ON d.domain='conversations.delivery' AND d.id=json_array(m.id, ?)
       LEFT JOIN memory_entries me ON me.category='message' AND me.world_id=? AND me.entry_key=m.id
       WHERE m.domain='conversations.message' ${conversationId === undefined ? '' : "AND m.value_json ->> '$.conversationId'=?"}
-      AND NOT EXISTS (SELECT 1 FROM memory_pending_sources p WHERE p.message_id = m.id)
+      AND NOT EXISTS (SELECT 1 FROM memory_pending_sources p
+        WHERE p.message_id = m.id AND p.category IN ('message','assignment','delivery','correction'))
       AND (d.id IS NOT NULL OR (m.value_json ->> '$.sender.kind'='role' AND m.value_json ->> '$.sender.subjectId'=?))
       AND (m.commit_sequence>? OR me.published_commit_sequence>? OR EXISTS (SELECT 1 FROM json_each(m.value_json, '$.recipients') r
         JOIN current_rows changed ON changed.domain='conversations.delivery'

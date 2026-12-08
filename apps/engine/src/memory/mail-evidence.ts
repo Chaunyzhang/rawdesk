@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import type { ManagedAction } from '@rawdesk/contracts/approval';
 import type { Message, RecordSourceRef, RoleAddress, WorldAddress } from '@rawdesk/contracts/base';
 import type { Correction } from '@rawdesk/contracts/intervention';
 import type { OriginalRecord } from '@rawdesk/contracts/original';
@@ -35,7 +36,7 @@ export function mailEvidence(db: DatabaseSync, worldId: string): FinalEvidence['
     role_id, occurred_at_ms, scope, scope_id, world_id
     FROM memory_message_map WHERE message_id=?`);
   const pendingStmt = db.prepare(`SELECT holder_device_id, holder_instance_id, role_id, scope, scope_id, world_id, payload_json
-    FROM memory_pending_sources WHERE message_id=? LIMIT 1`);
+    FROM memory_pending_sources WHERE message_id=? AND category IN ('message','assignment','delivery','correction') LIMIT 1`);
   const originalStmt = db.prepare(`SELECT value_json FROM current_rows WHERE domain='memory.original' AND id=?`);
 
   return (id, sequence) => {
@@ -67,7 +68,13 @@ export function mailEvidence(db: DatabaseSync, worldId: string): FinalEvidence['
       throw missingSourceError('Missing original mail time: ' + id, { domain: 'conversations.message', id });
     }
 
-    const source = correction ?? reply;
+    const actionOrigin = mail.causeKind === 'action' && mail.causeId && !mail.recipients.length
+      ? (() => {
+          const action = row<ManagedAction>('approvals.action', mail.causeId);
+          return action?.binding.mailbox.conversationId === mail.conversationId ? action.binding.originalAction : undefined;
+        })()
+      : undefined;
+    const source = correction ?? actionOrigin ?? reply;
     const localRecipient = mail.recipients.find(r => sameWorld(r, localWorld));
     const role: RoleAddress | undefined = source?.round.role
       ?? payload?.role

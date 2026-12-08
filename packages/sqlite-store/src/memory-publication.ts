@@ -509,8 +509,7 @@ export function publishStagedMemory(ctx: PublishMemoryContext): void {
     for (const { ref, next } of stagedRows.values()) {
       if (ref.domain === 'memory.roundSource') {
         const source = next.value as unknown as OriginalSource;
-        if (db.prepare("SELECT 1 FROM current_rows WHERE domain='memory.original' AND id=?")
-          .get(originalId({ holder: holderOf(source.holder), sourceId: source.sourceId }))) continue;
+        if (stmts.hasOriginal().get(originalId({ holder: holderOf(source.holder), sourceId: source.sourceId }))) continue;
         const ev = readEffective({ domain: 'execution.finalEvidence', id: source.sourceId })?.value as
           (OriginalSource & {
             kind: 'action' | 'result'; body: string; occurredAtMs: number; conversationId?: string;
@@ -556,7 +555,7 @@ export function publishStagedMemory(ctx: PublishMemoryContext): void {
       if (ref.domain === 'approvals.approval') {
         const approval = next.value as unknown as Approval;
         const action = readEffective({ domain: 'approvals.action', id: approval.actionId })?.value as ManagedAction | undefined;
-        if (next.version > 1 || (action && db.prepare("SELECT 1 FROM current_rows WHERE domain='memory.original' AND id=?")
+        if (next.version > 1 || (action && stmts.hasOriginal()
           .get(originalId({ holder: holderOf(action.binding.mailbox.role), sourceId: approval.approvalId })))) continue;
         if (!action) throw new Error(`Missing source approvals.action/${approval.actionId}`);
         const mailId = action.binding.mailbox.messageId;
@@ -597,7 +596,7 @@ export function publishStagedMemory(ctx: PublishMemoryContext): void {
           { decidedAtMs?: number; commandId?: string } | undefined;
         const approval = readEffective({ domain: 'approvals.approval', id: decision.approvalId })?.value as Approval | undefined;
         const action = readEffective({ domain: 'approvals.action', id: decision.actionId })?.value as ManagedAction | undefined;
-        if (action && db.prepare("SELECT 1 FROM current_rows WHERE domain='memory.original' AND id=?")
+        if (action && stmts.hasOriginal()
           .get(originalId({ holder: holderOf(action.binding.mailbox.role), sourceId: decision.decisionId }))) continue;
         if (!ownerDec || !approval || !action || decision.reason === undefined) {
           throw new Error('Missing source for approval rejection');

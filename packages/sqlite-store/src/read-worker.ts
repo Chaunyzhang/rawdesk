@@ -38,7 +38,8 @@ export function snapshotReader(db: DatabaseSync) {
     WHERE domain IN (SELECT value FROM json_each(?)) ORDER BY commit_sequence, domain, id`);
   const events = db.prepare('SELECT event_json FROM events WHERE commit_sequence > ? ORDER BY commit_sequence, rowid');
   const mailbox = prepareMailboxReader(db, snapshotRow);
-  const pendingMessageIds = db.prepare('SELECT DISTINCT message_id FROM memory_pending_sources WHERE message_id IS NOT NULL');
+  const pendingMessageIds = db.prepare(`SELECT DISTINCT message_id FROM memory_pending_sources
+    WHERE message_id IS NOT NULL AND category IN ('message','assignment','delivery','correction')`);
   const reconciledMessages = db.prepare(`SELECT m.domain, m.id, m.version, m.value_json,
       max(m.commit_sequence, me.published_commit_sequence) AS commit_sequence
     FROM memory_entries me
@@ -46,7 +47,8 @@ export function snapshotReader(db: DatabaseSync) {
     WHERE me.category = 'message'
       AND me.published_commit_sequence > $after
       AND m.commit_sequence <= $after
-      AND NOT EXISTS (SELECT 1 FROM memory_pending_sources p WHERE p.message_id = m.id)
+      AND NOT EXISTS (SELECT 1 FROM memory_pending_sources p
+        WHERE p.message_id = m.id AND p.category IN ('message','assignment','delivery','correction'))
       AND ($conversation IS NULL OR m.value_json ->> '$.conversationId' = $conversation)
       AND ((m.value_json ->> '$.sender.kind' = 'role' AND m.value_json ->> '$.sender.subjectId' = $role)
         OR EXISTS (SELECT 1 FROM current_rows mine WHERE mine.domain = 'conversations.delivery' AND mine.id = json_array(m.id, $role)))

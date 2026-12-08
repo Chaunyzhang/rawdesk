@@ -118,6 +118,12 @@ export function isMissingSourceError(error: unknown): boolean {
     && (error.cause as { kind?: unknown }).kind === 'missingFinalSource';
 }
 
+function readLocalHolder(db: DatabaseSync): InstanceAddress | undefined {
+  const row = db.prepare('SELECT device_id, instance_id FROM world_state').get() as
+    { device_id?: unknown; instance_id?: unknown } | undefined;
+  return row ? { deviceId: String(row.device_id), instanceId: String(row.instance_id) } : undefined;
+}
+
 function readLocalWorld(db: DatabaseSync, fallbackWorldId: string): WorldAddress {
   const row = db.prepare('SELECT device_id, instance_id, world_id FROM world_state').get() as
     { device_id?: unknown; instance_id?: unknown; world_id?: unknown } | undefined;
@@ -170,7 +176,7 @@ function collectMessageAudiences(db: DatabaseSync, localWorld: WorldAddress, mes
 
 export function committedMail(db: DatabaseSync, messageId: string, sequence: number,
   context: Context & Pick<OriginalRecord, 'round' | 'settingsVersion'> & {
-    role?: RoleAddress; replyTo?: SourceKey;
+    role?: RoleAddress; replyTo?: SourceKey; holder?: InstanceAddress;
   }): FinalEntry {
   const read = db.prepare('SELECT value_json FROM current_rows WHERE domain=? AND id=?');
   const row = read.get('conversations.message', messageId);
@@ -179,7 +185,8 @@ export function committedMail(db: DatabaseSync, messageId: string, sequence: num
   if (message.commitSequence !== sequence || message.messageId !== messageId) {
     throw missingSourceError('Mail does not match its commit: ' + messageId, { domain: 'conversations.message', id: messageId });
   }
-  const { role, replyTo, ...fields } = context;
+  const { role, replyTo, holder, ...fields } = context;
+  const worldHolder = holder ?? (role ? instance(role) : readLocalHolder(db));
   const correction = read.get('conversations.correction', messageId);
   if (correction) return finalMail(message, { kind: 'correction', correction: JSON.parse(String(correction.value_json)) }, fields);
 
@@ -203,10 +210,12 @@ export function committedMail(db: DatabaseSync, messageId: string, sequence: num
       throw missingSourceError('Missing assignment for rework message ' + messageId, { domain: 'assignments.assignment', id: rework.assignmentId });
     }
     const assignment: Assignment = JSON.parse(String(row.value_json));
-    return finalMail(message, { kind: 'reply', ...(role && { role }),
+    return finalMail(message, { kind: 'reply', ...(role && { role }), ...(worldHolder && { holder: worldHolder }),
       replyTo: { holder: assignment.origin.role, sourceId: assignment.assignmentId } }, fields);
   }
-  return finalMail(message, replyTo ? { kind: 'reply', ...(role && { role }), replyTo } : { kind: 'message', ...(role && { role }) }, fields);
+  return finalMail(message, replyTo
+    ? { kind: 'reply', ...(role && { role }), ...(worldHolder && { holder: worldHolder }), replyTo }
+    : { kind: 'message', ...(role && { role }), ...(worldHolder && { holder: worldHolder }) }, fields);
 }
 
 export function finalRoundSource(kind: 'action' | 'result' | 'reply', source: OriginalSource,
@@ -319,23 +328,28 @@ export function resolvePendingChange(db: DatabaseSync, pending: PendingSourceRow
       const rd = db.prepare(`SELECT value_json FROM current_rows WHERE domain='conversations.revealDelivery'
         AND value_json ->> '$.mail.messageId'=? LIMIT 1`).get(messageId);
       const rev = rd ? JSON.parse(String(rd.value_json)) as { conversationId: string; replyId: string } : undefined;
-      const scopeFields = originalOwnership(pending.world_id, message);
-      const localWorld = readLocalWorld(db, pending.world_id);
+      const rec = entryOut.record;
+      const localWorld = readLocalWorld(db, rec.worldId);
+      const roleIds = collectMessageAudiences(db, localWorld, message);
+      if (rec.role && sameWorld(rec.role, localWorld) && !roleIds.includes(rec.role.roleId)) {
+        roleIds.push(rec.role.roleId);
+        roleIds.sort();
+      }
       return {
         ...base,
-        occurredAtMs: entryOut.record.occurredAtMs,
-        record: entryOut.record,
+        occurredAtMs: rec.occurredAtMs,
+        record: rec,
         relations: entryOut.relations,
         message: {
           messageId,
           sender: message.sender,
           recipients: message.recipients,
-          roleIds: collectMessageAudiences(db, localWorld, message),
+          roleIds,
           authorKind: message.sender.kind,
           authorSubjectId: message.sender.subjectId,
-          scope: scopeFields.scope,
-          ...(scopeFields.scope === 'node' && { scopeId: scopeFields.scopeId }),
-          worldId: scopeFields.worldId,
+          scope: rec.scope,
+          ...(rec.scope === 'node' && { scopeId: rec.scopeId }),
+          worldId: rec.worldId,
           commandId: message.commandId,
           memberVersion: message.memberVersion,
           ...(message.causeKind !== undefined && { causeKind: message.causeKind }),

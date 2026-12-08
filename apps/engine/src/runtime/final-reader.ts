@@ -137,7 +137,8 @@ export function serveFinalReader(options: WorldDatabase & { channel?: string }) 
       const { binding } = required<ManagedAction>('approvals.action', approval.actionId);
       const mail = required<Message>('conversations.message', binding.mailbox.messageId);
       const mapped = db.prepare('SELECT occurred_at_ms FROM memory_message_map WHERE message_id=?').get(mail.messageId);
-      const pending = db.prepare('SELECT payload_json FROM memory_pending_sources WHERE message_id=? LIMIT 1').get(mail.messageId);
+      const pending = db.prepare(`SELECT payload_json FROM memory_pending_sources
+        WHERE message_id=? AND category IN ('message','assignment','delivery','correction') LIMIT 1`).get(mail.messageId);
       let occurredAtMs = mapped ? Number(mapped.occurred_at_ms) : undefined;
       if (occurredAtMs === undefined && pending && typeof pending.payload_json === 'string') {
         try {
@@ -364,7 +365,8 @@ export function serveFinalReader(options: WorldDatabase & { channel?: string }) 
                 SELECT m.value_json ->> '$.body' AS body, p.created_commit_sequence AS commit_sequence, p.source_id AS source_id
                   FROM memory_pending_sources p
                   JOIN current_rows m ON m.domain='conversations.message' AND m.id=p.message_id
-                  WHERE p.attempt_id=? AND m.value_json ->> '$.sender.kind'='role' AND m.id<>?
+                  WHERE p.attempt_id=? AND p.category IN ('message','assignment','delivery','correction')
+                    AND m.value_json ->> '$.sender.kind'='role' AND m.id<>?
               ) ORDER BY commit_sequence DESC, source_id DESC`).iterate(
                 attemptId, attemptId, card.action.binding.mailbox.messageId,
                 attemptId, card.action.binding.mailbox.messageId,

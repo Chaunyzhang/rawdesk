@@ -231,7 +231,8 @@ function buildStatements(db: DatabaseSync) {
     findMappedMessage: lazy(db, `SELECT world_id, command_id, holder_device_id, holder_instance_id, source_id, record_id, occurred_at_ms
       FROM memory_message_map WHERE message_id=?`),
     findPendingMessage: lazy(db, `SELECT world_id, holder_device_id, holder_instance_id, source_id, record_id, payload_json
-      FROM memory_pending_sources WHERE message_id=? LIMIT 1`),
+      FROM memory_pending_sources WHERE message_id=? AND category IN ('message','assignment','delivery','correction') LIMIT 1`),
+    hasOriginal: lazy(db, "SELECT 1 FROM current_rows WHERE domain='memory.original' AND id=?"),
     findAssignmentByMsg: lazy(db, `SELECT value_json FROM current_rows WHERE domain='assignments.assignment'
       AND value_json ->> '$.origin.messageId'=?`),
     findDeliveryByMsg: lazy(db, `SELECT value_json FROM current_rows WHERE domain='assignments.delivery'
@@ -246,6 +247,8 @@ function buildStatements(db: DatabaseSync) {
       created_commit_sequence, created_ordinal, published_commit_sequence, published_ordinal
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(conversation_id, reply_id) DO NOTHING`),
+    updateBlindPubOrdinal: lazy(db, `UPDATE memory_blind_originals
+      SET published_ordinal=? WHERE conversation_id=? AND reply_id=? AND published_commit_sequence=?`),
     putPendingBlind: lazy(db, `INSERT INTO memory_pending_blind_replies (
       conversation_id, reply_id, record_id, holder_device_id, holder_instance_id, world_id, scope, scope_id,
       member_version, author_json, collector_json, body, source_refs_json, command_id, occurred_at_ms,

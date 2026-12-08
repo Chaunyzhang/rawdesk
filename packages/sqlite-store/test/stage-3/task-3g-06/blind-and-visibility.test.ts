@@ -8,7 +8,7 @@ import type { MessageAuthor, RoleAddress, WireCommandEnvelope, WorkspaceRef } fr
 import { readGroupMailbox } from '../../../src/group-read.js';
 import { snapshotReader } from '../../../src/read-worker.js';
 import { openRoleActivityRead } from '../../../src/role-activity-read.js';
-import { canReadMailSource, createSourceAccess, derivedOriginalsWatermark, readBlindReply } from '../../../src/source-visibility.js';
+import { blindReplies, canReadMailSource, createSourceAccess, derivedOriginalsWatermark, readBlindReply } from '../../../src/source-visibility.js';
 import { openWorldDatabase, watermark } from '../../../src/world-db.js';
 import { applyPendingMemoryReconciliation, worldTransactions } from '../../../src/writer.js';
 
@@ -319,6 +319,17 @@ it('isolates pending blind replies, blocks collector reveal with WRITE_CONFLICT 
     expect(actOut.mailIsVisible('msg-foreign-cit')).toBe(false);
     // directMailSource holder disambiguation: querying remote host with coinciding sourceId 'shown-br' does not confuse with local revealed 'shown-br'.
     expect(canReadMailSource(db, viewerOf(outsiderRole), { holder: { deviceId: 'other', instanceId: 'remote' }, sourceId: 'shown-br' })).toBe(true);
+
+    // Nested/interleaved blindReplies() iteration over cached StatementSync must not invalidate outer cursor.
+    const ownerView = { author: ownerAuthor, trustedOwner: true };
+    const outerIds: string[] = [];
+    const nestedSnapshots: string[][] = [];
+    for (const outer of blindReplies(db, ownerView, 0)) {
+      outerIds.push(outer.replyId);
+      nestedSnapshots.push([...blindReplies(db, ownerView, 0)].map(r => r.replyId));
+    }
+    expect(outerIds).toEqual(['br-1', 'br-2']);
+    expect(nestedSnapshots).toEqual([['br-1', 'br-2'], ['br-1', 'br-2']]);
   } finally {
     db.close();
   }

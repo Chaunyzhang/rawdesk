@@ -17,6 +17,7 @@ import { ingestInterventionReport, interventionMailHandler } from '../../../src/
 import { advanceMailPosition, available, deliveryRef, nextMailSelection, put } from '../../../src/execution/wake.js';
 import { mailEvidence } from '../../../src/memory/mail-evidence.js';
 import { mailHandlers } from '../../../src/server.js';
+import { messageSource } from '../../../src/execution/message-source.js';
 import { collectControlEvent } from '../../../src/execution/round-activity.js';
 import { business, ceo, world, editor, fixture, host, owner, repo, shop, studio } from '../task-4/fixture.js';
 
@@ -564,5 +565,33 @@ it('records messageId and recordId without copying mail body in collectControlEv
   expect(JSON.parse(foreignControlEv.body)).toMatchObject({
     messageId: 'ctrl-foreign-msg',
     recordId: originalId({ holder: host, sourceId: 'ctrl-foreign-msg' }),
+  });
+
+  // Approval pending rows (even with synthetic category='approval' referencing messageId) never pollute messageSource.
+  f.write(tx => {
+    tx.apply({
+      rows: [{
+        ref: { domain: 'conversations.message', id: 'ctrl-msg-src' }, expectedVersion: 0,
+        next: {
+          version: 1,
+          value: {
+            conversationId: phase, messageId: 'ctrl-msg-src', commandId: 'cmd-msg-src', body: 'ok source',
+            scope: 'world', worldId: world.worldId, workspace: studio, sender: boss.author,
+            recipients: [editor], memberVersion: 1, commitSequence: tx.commitSequence,
+          },
+        },
+      }],
+    });
+  });
+  f.db.exec(`INSERT INTO memory_pending_sources (
+      pending_id, category, holder_device_id, holder_instance_id, source_id, record_id,
+      world_id, scope, conversation_id, message_id, created_commit_sequence, created_ordinal, payload_json, error_message
+    ) VALUES (
+      '["approval","approval/act-x"]', 'approval', '${host.deviceId}', '${host.instanceId}', 'approval/act-x',
+      'rec-act-x', '${world.worldId}', 'world', '${phase}', 'ctrl-msg-src', 99, 0, '{}', 'test'
+    )`);
+  expect(messageSource(f.db, world, 'ctrl-msg-src')).toEqual({
+    holder: { deviceId: host.deviceId, instanceId: host.instanceId },
+    sourceId: 'ctrl-msg-src',
   });
 });

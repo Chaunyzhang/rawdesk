@@ -164,6 +164,8 @@ export function recordPendingFromStaged(
     let category: PendingCategory = 'message';
     let sourceId = mailId;
     let roleId: string | undefined;
+    let attemptId = typeof hint?.round === 'object' && hint.round && 'attemptId' in hint.round
+      ? String((hint.round as RoundRef).attemptId) : undefined;
     let holder = worldHolder;
     let sc = safeScope(rawMail);
     const payloadMeta: Record<string, unknown> = {
@@ -181,6 +183,7 @@ export function recordPendingFromStaged(
       category = 'correction';
       sourceId = correction.message.messageId;
       roleId = correction.message.role?.roleId;
+      attemptId ??= correction.originalAction?.round?.attemptId;
       if (correction.message.role?.deviceId && correction.message.role?.instanceId) {
         holder = holderOf(correction.message.role);
       }
@@ -189,6 +192,7 @@ export function recordPendingFromStaged(
       sourceId = delivery.deliveryId;
       holder = holderOf(delivery.mail.role);
       roleId = sameWorld(delivery.sender.role, delivery.mail.role) ? delivery.sender.role.roleId : delivery.mail.role.roleId;
+      attemptId ??= delivery.sender?.round?.attemptId;
       payloadMeta.deliveryId = delivery.deliveryId;
       payloadMeta.assignmentId = delivery.assignmentId;
     } else if (dispatch && sameWorld(dispatch.origin.role, world) && dispatch.dispatchCommandId === cmdId) {
@@ -200,8 +204,24 @@ export function recordPendingFromStaged(
       payloadMeta.assignmentId = dispatch.assignmentId;
     } else {
       const recipients = Array.isArray(rawMail.recipients) ? (rawMail.recipients as RoleAddress[]) : [];
+      const approval = !recipients.length && rawMail.causeKind === 'action' && typeof rawMail.causeId === 'string'
+        ? readEffective({ domain: 'approvals.action', id: rawMail.causeId })?.value as ManagedAction | undefined
+        : undefined;
+      const actionOrigin = approval?.binding?.mailbox?.conversationId === convId
+        ? approval?.binding.originalAction : undefined;
       const localRecip = recipients.find(r => r && sameWorld(r, world));
-      roleId = sender?.kind === 'role' && sameWorld(sender, world) ? sender.subjectId : localRecip?.roleId;
+      const roleObj: RoleAddress | undefined = actionOrigin?.round?.role
+        ?? (sender?.kind === 'role' && sameWorld(sender, world)
+          ? { ...world, roleId: sender.subjectId }
+          : localRecip);
+      roleId = roleObj?.roleId;
+      holder = roleObj ? holderOf(roleObj) : worldHolder;
+      if (roleObj && payloadMeta.role === undefined) payloadMeta.role = roleObj;
+      if (actionOrigin?.round && payloadMeta.round === undefined) payloadMeta.round = actionOrigin.round;
+      if (actionOrigin?.settingsVersion !== undefined && payloadMeta.settingsVersion === undefined) {
+        payloadMeta.settingsVersion = actionOrigin.settingsVersion;
+      }
+      attemptId ??= actionOrigin?.round?.attemptId;
     }
 
     insertPendingSourceRow(stmts, {
@@ -216,8 +236,7 @@ export function recordPendingFromStaged(
       roleId,
       conversationId: convId,
       messageId: mailId,
-      attemptId: typeof hint?.round === 'object' && hint.round && 'attemptId' in hint.round
-        ? String((hint.round as RoundRef).attemptId) : undefined,
+      attemptId,
       createdCommitSequence: commitSequence,
       createdOrdinal: ord,
       pendingPayload: { kind: category, ...payloadMeta },
@@ -262,7 +281,7 @@ export function recordPendingFromStaged(
       const srcId = typeof source.sourceId === 'string' ? source.sourceId : ref.id;
       const holder = source.holder?.deviceId && source.holder?.instanceId ? holderOf(source.holder) : worldHolder;
       const recId = originalId({ holder, sourceId: srcId });
-      if (db.prepare("SELECT 1 FROM current_rows WHERE domain='memory.original' AND id=?").get(recId)) continue;
+      if (stmts.hasOriginal().get(recId)) continue;
       const ord = otherOrdinals.get(canonTuple(ref.domain, ref.id)) ?? 0;
       const sc = safeScope(source);
       insertPendingSourceRow(stmts, {
@@ -290,7 +309,7 @@ export function recordPendingFromStaged(
         : undefined;
       const holder = action?.binding?.mailbox?.role ? holderOf(action.binding.mailbox.role) : worldHolder;
       const recId = originalId({ holder, sourceId: approvalId });
-      if (action && db.prepare("SELECT 1 FROM current_rows WHERE domain='memory.original' AND id=?").get(recId)) continue;
+      if (action && stmts.hasOriginal().get(recId)) continue;
       const ord = otherOrdinals.get(canonTuple(ref.domain, ref.id)) ?? 0;
       const sc = safeScope(action?.binding);
       insertPendingSourceRow(stmts, {
@@ -304,11 +323,16 @@ export function recordPendingFromStaged(
         scopeId: sc.scopeId,
         roleId: action?.binding?.originalAction?.round?.role?.roleId,
         conversationId: action?.binding?.mailbox?.conversationId,
-        messageId: action?.binding?.mailbox?.messageId,
         attemptId: action?.binding?.originalAction?.round?.attemptId,
         createdCommitSequence: commitSequence,
         createdOrdinal: ord,
-        pendingPayload: { kind: 'approval', approvalId, actionId: approval.actionId, occurredAtMs: nowMs },
+        pendingPayload: {
+          kind: 'approval',
+          approvalId,
+          actionId: approval.actionId,
+          occurredAtMs: nowMs,
+          ...(action?.binding?.mailbox?.messageId !== undefined && { mailboxMessageId: action.binding.mailbox.messageId }),
+        },
         errorMessage: errorMsg,
       });
     } else if (ref.domain === 'approvals.decision') {
@@ -320,7 +344,7 @@ export function recordPendingFromStaged(
         : undefined;
       const holder = action?.binding?.mailbox?.role ? holderOf(action.binding.mailbox.role) : worldHolder;
       const recId = originalId({ holder, sourceId: decId });
-      if (action && db.prepare("SELECT 1 FROM current_rows WHERE domain='memory.original' AND id=?").get(recId)) continue;
+      if (action && stmts.hasOriginal().get(recId)) continue;
       const ord = otherOrdinals.get(canonTuple(ref.domain, ref.id)) ?? 0;
       const sc = safeScope(action?.binding);
       insertPendingSourceRow(stmts, {
@@ -425,14 +449,13 @@ export function applyPendingMemoryReconciliation(
       }
 
       // Converged! Now finalize mappings, memory_entries, memory_entry_roles, and clear pending rows.
-      const upsertBlindPub = db.prepare(`UPDATE memory_blind_originals SET published_ordinal=? WHERE conversation_id=? AND reply_id=?`);
       let pubOrdinal = 0;
       for (const item of candidates) {
         const itemOrd = pubOrdinal++;
         if (item.blindReply) {
           const b = item.blindReply;
           const recordId = originalId({ holder: holderOf(b.holder), sourceId: JSON.stringify([b.conversationId, b.replyId]) });
-          upsertBlindPub.run(itemOrd, b.conversationId, b.replyId);
+          stmts.updateBlindPubOrdinal().run(itemOrd, b.conversationId, b.replyId, tx.commitSequence);
           for (const ref of b.sourceRefs) {
             stmts.putBlindRef().run(
               b.conversationId, b.replyId, ref.holder.deviceId, ref.holder.instanceId, ref.sourceId,
@@ -533,9 +556,9 @@ export function applyPendingMemoryReconciliation(
       db.exec('RELEASE reconcile_batch');
       committedCandidates = candidates;
       break;
-    } catch {
+    } catch (err) {
       if (db.isTransaction) db.exec('ROLLBACK TO reconcile_batch; RELEASE reconcile_batch');
-      if (!failedId) throw new Error('Unexpected failure outside reconcile item');
+      if (!failedId) throw err;
       excluded.add(failedId);
       permanentFailures.set(failedId, failedError);
     }

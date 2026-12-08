@@ -52,7 +52,8 @@ export function collectControlEvent(db: DatabaseSync, tx: WriteTransaction, even
         ...(author && { sender: author }),
       };
     } else {
-      const pending = db.prepare('SELECT record_id, conversation_id, payload_json FROM memory_pending_sources WHERE message_id=? LIMIT 1')
+      const pending = db.prepare(`SELECT record_id, conversation_id, payload_json FROM memory_pending_sources
+        WHERE message_id=? AND category IN ('message','assignment','delivery','correction') LIMIT 1`)
         .get(event.causeId) as { record_id?: unknown; conversation_id?: unknown; payload_json?: unknown } | undefined;
       if (pending?.record_id) {
         mailRecordId = String(pending.record_id);

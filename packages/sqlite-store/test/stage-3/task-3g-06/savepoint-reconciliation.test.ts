@@ -401,3 +401,118 @@ it('keeps valid pending siblings advancing when another pending item fails per-i
     db.close();
   }
 });
+
+it('keeps approval pending message_id NULL so published mail stays visible, and preserves blind replay published_ordinal order', () => {
+  const db = openWorldDatabase({ path: ':memory:', world, testSkipFullfsync: true });
+  try {
+    setupWorld(db);
+    const writer = worldTransactions(db, world, undefined, { now: () => 4000 });
+    const snap = snapshotReader(db);
+    const round = { role: editor, attemptId: 'att-a2', sessionId: 's-a2', occupancyGeneration: 1, roundId: 'r-a2' };
+
+    // Publish message 'm-pub-ok' cleanly BEFORE an approval failure for that same mailbox messageId.
+    writer.commit(wire('fixture.pubMail', 'cmd-pub-ok', {}), ownerCaller, (tx) => {
+      tx.apply({
+        rows: [
+          {
+            ref: { domain: 'conversations.message', id: 'm-pub-ok' }, expectedVersion: 0,
+            next: { version: 1, value: {
+              conversationId: 'shared', messageId: 'm-pub-ok', commandId: 'cmd-pub-ok', body: 'published body',
+              scope: 'world', worldId: world.worldId, workspace, sender: ownerAuthor, recipients: [editor], memberVersion: 1, commitSequence: tx.commitSequence,
+            } },
+          },
+          {
+            ref: { domain: 'conversations.delivery', id: JSON.stringify(['m-pub-ok', editor.roleId]) }, expectedVersion: 0,
+            next: { version: 1, value: { messageId: 'm-pub-ok', memberVersion: 1, recipient: editor, commitSequence: tx.commitSequence, status: 'pending' } },
+          },
+        ],
+      });
+      return { status: 'received', commandId: 'cmd-pub-ok', result: {}, commitSequence: tx.commitSequence };
+    });
+
+    // Trigger SAVEPOINT failure on approvals.approval pointing to already-published 'm-pub-ok'.
+    let inject = true;
+    const faulty = worldTransactions(db, world, undefined, {
+      now: () => 4100,
+      onMemoryStage() {
+        if (inject) {
+          inject = false;
+          throw new Error('fault approval');
+        }
+      },
+    });
+    faulty.commit(wire('fixture.appPend', 'cmd-app-pend', {}), ownerCaller, (tx) => {
+      tx.apply({
+        rows: [
+          {
+            ref: { domain: 'owner-inbox.item', id: 'item-a2' }, expectedVersion: 0,
+            next: { version: 1, value: {
+              itemId: 'item-a2', kind: 'approval', sourceId: 'act-a2', scope: 'world', worldId: world.worldId,
+              sourceRole: editor, conversationId: 'shared', status: 'open', visibility: 'world',
+            } },
+          },
+          {
+            ref: { domain: 'approvals.action', id: 'act-a2' }, expectedVersion: 0,
+            next: { version: 1, value: { binding: {
+              actionId: 'act-a2', scope: 'world', worldId: world.worldId, execution: host, operation: 'op', target: {},
+              parameterDigest: 'd'.repeat(64), expiresAtMs: 999999,
+              originalAction: { holder: host, sourceId: 'src-a2', round, settingsVersion: 'v1' },
+              mailbox: { role: editor, conversationId: 'shared', messageId: 'm-pub-ok' },
+              request: { kind: 'session', connectionId: 'c2', requestId: 'r2' },
+            } } },
+          },
+          {
+            ref: { domain: 'approvals.approval', id: 'approval/act-a2' }, expectedVersion: 0,
+            next: { version: 1, value: { approvalId: 'approval/act-a2', actionId: 'act-a2', itemId: 'item-a2', state: 'pending' } },
+          },
+        ],
+      });
+      return { status: 'applied', commandId: 'cmd-app-pend', result: {}, commitSequence: tx.commitSequence };
+    });
+
+    const appPending = db.prepare("SELECT category, message_id, payload_json FROM memory_pending_sources WHERE category='approval'")
+      .get() as { category: string; message_id: string | null; payload_json: string };
+    expect(appPending.message_id).toBeNull();
+    expect(JSON.parse(appPending.payload_json)).toMatchObject({ kind: 'approval', mailboxMessageId: 'm-pub-ok' });
+
+    // Published mail stays completely visible in both readGroupMailbox and snapshotReader!
+    expect(readGroupMailbox(db, ownerViewer, { role: editor, conversationId: 'shared', afterSequence: 0 }).messages.map(m => m.messageId))
+      .toContain('m-pub-ok');
+    expect(snap({ mailbox: { roleId: editor.roleId, conversationId: 'shared', after: 0 } }).rows
+      .filter(r => r.ref.domain === 'conversations.message').map(r => r.ref.id)).toContain('m-pub-ok');
+
+    // Blind reply duplicate replay in changed batch order preserves initial published_commit_sequence & published_ordinal!
+    const brEntries: ReconcileMemoryEntry[] = ['br-dup-1', 'br-dup-2'].map((replyId, idx) => ({
+      pendingId: JSON.stringify(['blindReply', 'shared', replyId]),
+      category: 'blindReply',
+      createdCommitSequence: 5,
+      createdOrdinal: idx,
+      conversationId: 'shared',
+      roleId: editor.roleId,
+      occurredAtMs: 4200 + idx,
+      blindReply: {
+        conversationId: 'shared', replyId, holder: host, worldId: world.worldId, scope: 'world',
+        memberVersion: 1, author: roleAuthor(editor), collector: ownerAuthor, body: 'b-' + replyId,
+        sourceRefs: [], commandId: 'cmd-' + replyId, occurredAtMs: 4200 + idx,
+      },
+    }));
+    let seqFirst = 0;
+    writer.commit(wire('memory.reconcile', 'cmd-br-1', {}), ownerCaller, (tx) => {
+      seqFirst = tx.commitSequence;
+      expect(applyPendingMemoryReconciliation(db, world, tx, brEntries).publishedIds).toHaveLength(2);
+      return { status: 'applied', commandId: 'cmd-br-1', result: {}, commitSequence: tx.commitSequence };
+    });
+    writer.commit(wire('memory.reconcile', 'cmd-br-replay', {}), ownerCaller, (tx) => {
+      applyPendingMemoryReconciliation(db, world, tx, [brEntries[1]!, brEntries[0]!]);
+      return { status: 'applied', commandId: 'cmd-br-replay', result: {}, commitSequence: tx.commitSequence };
+    });
+    const blindRows = db.prepare(`SELECT reply_id, published_commit_sequence, published_ordinal
+      FROM memory_blind_originals WHERE conversation_id='shared' ORDER BY reply_id`).all();
+    expect(blindRows).toEqual([
+      { reply_id: 'br-dup-1', published_commit_sequence: seqFirst, published_ordinal: 0 },
+      { reply_id: 'br-dup-2', published_commit_sequence: seqFirst, published_ordinal: 1 },
+    ]);
+  } finally {
+    db.close();
+  }
+});

@@ -1,30 +1,33 @@
+import { randomUUID } from 'node:crypto';
 import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
-import { randomUUID as g06Uuid } from 'node:crypto';
-import { dirname as g06Dirname, join as g06Join } from 'node:path';
-import { tmpdir as g06Tmpdir } from 'node:os';
-import { expect as g06Expect, test as g06Test } from 'vitest';
-import { approvalIdFor as g06ApprovalIdFor } from '@rawdesk/approvals/decision';
-import { execute as g06Execute } from '@rawdesk/command-runtime/execute';
-import { groupHandlers as g06GroupHandlers } from '@rawdesk/command-runtime/group-commands';
-import type { AuthenticatedCaller as G06Caller } from '@rawdesk/command-runtime/ports';
-import { issueSessionToken as g06IssueToken, sessionCaller as g06SessionCaller, sessionDigest as g06SessionDigest, tokenRef as g06TokenRef } from '@rawdesk/command-runtime/session-caller';
-import { platformLayout as g06PlatformLayout, type MessageAuthor as G06Author, type RoleAddress as G06Role, type WireCommandEnvelope as G06Wire, type WorkspaceRef as G06Workspace } from '@rawdesk/contracts/base';
-import type { ApprovalCard as G06ApprovalCard } from '@rawdesk/contracts/approval';
-import type { GraphResult as G06GraphResult } from '@rawdesk/contracts/original';
-import type { SessionToken as G06SessionToken } from '@rawdesk/contracts/work';
-import { originalId as g06OriginalId } from '@rawdesk/memory/originals';
-import { canReadMailSource as g06CanReadMail, readMailOriginal as g06ReadOriginal } from '@rawdesk/sqlite-store/source-visibility';
-import { openWorldDatabase as g06OpenWorldDb, watermark as g06Watermark } from '@rawdesk/sqlite-store/world-db';
-import { applyPendingMemoryReconciliation as g06ApplyPending, worldTransactions as g06WorldTx, type ReconcileMemoryEntry as G06ReconcileEntry } from '@rawdesk/sqlite-store/writer';
-import { isMissingSourceError as g06IsMissingSourceError, reconcilePending as g06ReconcilePending, type PendingSourceRow as G06PendingRow } from '../../src/memory/consume-final.js';
-import type { Start as G06Start } from '../../src/runtime/writer-config.js';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { expect, it } from 'vitest';
-import { platformLayout } from '@rawdesk/contracts/base';
-import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
+import { approvalIdFor } from '@rawdesk/approvals/decision';
+import { execute } from '@rawdesk/command-runtime/execute';
+import { groupHandlers } from '@rawdesk/command-runtime/group-commands';
+import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
+import {
+  issueSessionToken, sessionCaller, sessionDigest, tokenRef,
+} from '@rawdesk/command-runtime/session-caller';
+import type { ApprovalCard } from '@rawdesk/contracts/approval';
+import {
+  platformLayout, type MessageAuthor, type RoleAddress, type WireCommandEnvelope, type WorkspaceRef,
+} from '@rawdesk/contracts/base';
+import type { GraphResult } from '@rawdesk/contracts/original';
+import type { SessionToken } from '@rawdesk/contracts/work';
+import { originalId } from '@rawdesk/memory/originals';
+import { canReadMailSource, readMailOriginal } from '@rawdesk/sqlite-store/source-visibility';
+import { openWorldDatabase, watermark } from '@rawdesk/sqlite-store/world-db';
+import {
+  applyPendingMemoryReconciliation, worldTransactions, type ReconcileMemoryEntry,
+} from '@rawdesk/sqlite-store/writer';
+import {
+  isMissingSourceError, reconcilePending, type PendingSourceRow,
+} from '../../src/memory/consume-final.js';
 import { createFinalReaders } from '../../src/runtime/final-reader.js';
+import type { Start } from '../../src/runtime/writer-config.js';
 import { editor, fixture, global, host, office, world } from '../stage-2/task-4/fixture.js';
 
 it('reopens the original archive reader through the writer port after its worker exits', async () => {
@@ -71,46 +74,46 @@ it('reopens the original archive reader through the writer port after its worker
   }
 });
 
-g06Test('FinalReader workers preserve missingFinalSource, isolate pending blind watermarks, reconcile across ports, and keep latestSpeech after mail clear', async () => {
-  const dir = mkdtempSync(g06Join(g06Tmpdir(), 'rd-g06-fr-'));
-  const dbPath = g06PlatformLayout().worldDatabase(dir, world.worldId);
-  mkdirSync(g06Dirname(dbPath), { recursive: true });
+it('FinalReader workers preserve missingFinalSource, isolate pending blind watermarks, reconcile across ports, and keep latestSpeech after mail clear', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rd-g06-fr-'));
+  const dbPath = platformLayout().worldDatabase(dir, world.worldId);
+  mkdirSync(dirname(dbPath), { recursive: true });
   const testOptions = {
     instance: host,
     endpoint: { instanceRoot: dir, instanceId: host.instanceId },
     buildId: 'b',
-    launch: 'fr-g06-' + g06Uuid(),
+    launch: 'fr-g06-' + randomUUID(),
     previous: [],
     presets: '',
     build: { buildId: 'b', artifactDigest: '1'.repeat(64) },
-  } as unknown as G06Start;
-  const db = g06OpenWorldDb({ path: dbPath, world, testSkipFullfsync: true });
-  const collectorRole: G06Role = { ...world, roleId: 'collector' };
-  const outsiderRole: G06Role = { ...world, roleId: 'outsider' };
-  const ownerAuthor: G06Author = { ...world, kind: 'owner', subjectId: 'owner' };
-  const roleAuthor = (r: G06Role): G06Author => ({ ...world, kind: 'role', subjectId: r.roleId });
-  const ownerCaller: G06Caller = { source: host, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 };
-  const trustedOwner = (c: G06Caller) => c.principal === 'owner' && c.sourceGeneration === 1;
-  const workspace: G06Workspace = { ownerDeviceId: world.deviceId, rootId: 'studio', relativePath: '.' };
-  const wire = (method: string, commandId: string, params: Record<string, unknown>): G06Wire => ({
+  } as unknown as Start;
+  const db = openWorldDatabase({ path: dbPath, world, testSkipFullfsync: true });
+  const collectorRole: RoleAddress = { ...world, roleId: 'collector' };
+  const outsiderRole: RoleAddress = { ...world, roleId: 'outsider' };
+  const ownerAuthor: MessageAuthor = { ...world, kind: 'owner', subjectId: 'owner' };
+  const roleAuthor = (r: RoleAddress): MessageAuthor => ({ ...world, kind: 'role', subjectId: r.roleId });
+  const ownerCaller: AuthenticatedCaller = { source: host, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 };
+  const trustedOwner = (c: AuthenticatedCaller) => c.principal === 'owner' && c.sourceGeneration === 1;
+  const workspace: WorkspaceRef = { ownerDeviceId: world.deviceId, rootId: 'studio', relativePath: '.' };
+  const wire = (method: string, commandId: string, params: Record<string, unknown>): WireCommandEnvelope => ({
     protocolMajor: 1, target: world, method, commandId, params,
   });
 
-  const safeWriter = g06WorldTx(db, world, undefined, { now: () => 2000 });
-  const groups = g06GroupHandlers({ readBlindReply: () => undefined, trustedOwner, now: () => 2100 });
-  let collectorCaller!: G06Caller;
-  let outsiderCaller!: G06Caller;
-  let editorCaller!: G06Caller;
+  const safeWriter = worldTransactions(db, world, undefined, { now: () => 2000 });
+  const groups = groupHandlers({ readBlindReply: () => undefined, trustedOwner, now: () => 2100 });
+  let collectorCaller!: AuthenticatedCaller;
+  let outsiderCaller!: AuthenticatedCaller;
+  let editorCaller!: AuthenticatedCaller;
 
   safeWriter.commit(wire('fixture.org', 'fr-org-1', {}), ownerCaller, (tx) => {
-    const issueFor = (r: G06Role) => {
-      const issued = g06IssueToken({
+    const issueFor = (r: RoleAddress) => {
+      const issued = issueSessionToken({
         scope: 'world', worldId: world.worldId, execution: host,
         tree: { treeId: 't-' + r.roleId, treeGeneration: 1, launchId: 'l-' + r.roleId },
         role: r, occupancyGeneration: 1, sessionId: 's-' + r.roleId,
       });
       tx.apply(issued.changes);
-      return g06SessionCaller(tx.readRow(g06TokenRef(g06SessionDigest(issued.secret)))!.value as G06SessionToken);
+      return sessionCaller(tx.readRow(tokenRef(sessionDigest(issued.secret)))!.value as SessionToken);
     };
     tx.apply({
       rows: [
@@ -130,19 +133,19 @@ g06Test('FinalReader workers preserve missingFinalSource, isolate pending blind 
     return { status: 'applied', commandId: 'fr-org-1', result: {}, commitSequence: tx.commitSequence };
   });
 
-  g06Expect(g06Execute(safeWriter, wire('conversation.open', 'fr-open-jury', {
+  expect(execute(safeWriter, wire('conversation.open', 'fr-open-jury', {
     conversationId: 'jury', collector: roleAuthor(collectorRole), members: [roleAuthor(editor), roleAuthor(collectorRole)],
   }), ownerCaller, groups['conversation.open']).status).toBe('applied');
 
-  g06Expect(g06Execute(safeWriter, wire('conversation.send', 'fr-seed-ok', {
+  expect(execute(safeWriter, wire('conversation.send', 'fr-seed-ok', {
     kind: 'post', conversationId: 'chat', messageId: 'ok-root', body: 'root chat message',
   }), ownerCaller, groups['conversation.send']).status).toBe('received');
-  const okRecordId = g06OriginalId({ holder: host, sourceId: 'ok-root' });
+  const okRecordId = originalId({ holder: host, sourceId: 'ok-root' });
 
   // Seed a cleared-mail role speech + approval card so approvals.read resolves latestSpeech after mail rows are deleted.
   const speechRound = { role: editor, sessionId: 's-speech', occupancyGeneration: 1, roundId: 'r-speech', attemptId: 'att-speech' };
   const actionId = 'fr-action-cleared';
-  const approvalId = g06ApprovalIdFor(actionId);
+  const approvalId = approvalIdFor(actionId);
   safeWriter.commit(wire('fixture.speech', 'fr-speech-1', {}), ownerCaller, (tx) => {
     tx.noteMemoryContext?.('speech-msg', { round: speechRound, settingsVersion: '1', occurredAtMs: 2200 });
     tx.apply({
@@ -226,7 +229,7 @@ g06Test('FinalReader workers preserve missingFinalSource, isolate pending blind 
 
   // 1. Inject SAVEPOINT failure for a blindReply -> pending at blindSeq, then advance watermark with an unrelated commit.
   let throwStage: 'blindReply' | 'original' | undefined = 'blindReply';
-  const faultyWriter = g06WorldTx(db, world, undefined, {
+  const faultyWriter = worldTransactions(db, world, undefined, {
     now: () => 2300,
     onMemoryStage(ev) {
       if (ev.stage === throwStage) {
@@ -235,17 +238,17 @@ g06Test('FinalReader workers preserve missingFinalSource, isolate pending blind 
       }
     },
   });
-  const blindRcpt = g06Execute(faultyWriter, wire('conversation.send', 'fr-blind-pend', {
+  const blindRcpt = execute(faultyWriter, wire('conversation.send', 'fr-blind-pend', {
     kind: 'blindReply', conversationId: 'jury', replyId: 'br-pend', body: 'blind pending body',
   }), editorCaller, groups['conversation.send']);
-  g06Expect(blindRcpt.status).toBe('received');
-  const blindSeq = g06Watermark(db);
+  expect(blindRcpt.status).toBe('received');
+  const blindSeq = watermark(db);
 
-  g06Expect(g06Execute(safeWriter, wire('conversation.send', 'fr-after-blind', {
+  expect(execute(safeWriter, wire('conversation.send', 'fr-after-blind', {
     kind: 'post', conversationId: 'chat', messageId: 'after-msg', body: 'later chat message',
   }), ownerCaller, groups['conversation.send']).status).toBe('received');
-  const afterBlindSeq = g06Watermark(db);
-  g06Expect(afterBlindSeq).toBeGreaterThan(blindSeq);
+  const afterBlindSeq = watermark(db);
+  expect(afterBlindSeq).toBeGreaterThan(blindSeq);
 
   const testEntry = new URL('../../target/src/main.js', import.meta.url);
   let readers1: ReturnType<typeof createFinalReaders> | undefined;
@@ -256,14 +259,14 @@ g06Test('FinalReader workers preserve missingFinalSource, isolate pending blind 
 
     // Affected readers (owner & jury collector) lag at blindSeq - 1; outsider stays at full DB watermark.
     const graphReq = wire('memory.graph', 'fr-graph-1', { recordId: okRecordId, direction: 'both', maxDepth: 2 });
-    const ownerGraph = await fr1.request({ kind: 'graph', request: graphReq as never, caller: ownerCaller, trustedOwner: true }) as G06GraphResult;
-    const collectorGraph = await fr1.request({ kind: 'graph', request: graphReq as never, caller: collectorCaller, trustedOwner: false }) as G06GraphResult;
-    const outsiderGraph = await fr1.request({ kind: 'graph', request: graphReq as never, caller: outsiderCaller, trustedOwner: false }) as G06GraphResult;
-    g06Expect(ownerGraph.status).toBe('ok');
-    g06Expect(collectorGraph.status).toBe('ok');
-    g06Expect(ownerGraph.position.watermark).toBe(blindSeq - 1);
-    g06Expect(collectorGraph.position.watermark).toBe(blindSeq - 1);
-    g06Expect(outsiderGraph.position.watermark).toBe(afterBlindSeq);
+    const ownerGraph = await fr1.request({ kind: 'graph', request: graphReq as never, caller: ownerCaller, trustedOwner: true }) as GraphResult;
+    const collectorGraph = await fr1.request({ kind: 'graph', request: graphReq as never, caller: collectorCaller, trustedOwner: false }) as GraphResult;
+    const outsiderGraph = await fr1.request({ kind: 'graph', request: graphReq as never, caller: outsiderCaller, trustedOwner: false }) as GraphResult;
+    expect(ownerGraph.status).toBe('ok');
+    expect(collectorGraph.status).toBe('ok');
+    expect(ownerGraph.position.watermark).toBe(blindSeq - 1);
+    expect(collectorGraph.position.watermark).toBe(blindSeq - 1);
+    expect(outsiderGraph.position.watermark).toBe(afterBlindSeq);
 
     // Cleared-mail approval card still surfaces latestSpeech through FinalReader worker.
     const approvalView = await fr1.request({
@@ -271,8 +274,8 @@ g06Test('FinalReader workers preserve missingFinalSource, isolate pending blind 
       request: wire('approvals.read', 'fr-approval-1', { actionId }) as never,
       caller: ownerCaller,
       trustedOwner: true,
-    }) as { card: G06ApprovalCard };
-    g06Expect(approvalView.card.latestSpeech).toBe('role speech before clearing');
+    }) as { card: ApprovalCard };
+    expect(approvalView.card.latestSpeech).toBe('role speech before clearing');
 
     // 2. Seed a-missing (roundSource missing execution.finalEvidence) before b-readable (owner message) under SAVEPOINT fault.
     throwStage = 'original';
@@ -293,7 +296,7 @@ g06Test('FinalReader workers preserve missingFinalSource, isolate pending blind 
     });
 
     throwStage = 'original';
-    g06Expect(g06Execute(faultyWriter, wire('conversation.send', 'fr-b-readable', {
+    expect(execute(faultyWriter, wire('conversation.send', 'fr-b-readable', {
       kind: 'post', conversationId: 'chat', messageId: 'b-readable', body: 'readable after a-missing',
     }), ownerCaller, groups['conversation.send']).status).toBe('received');
 
@@ -301,12 +304,12 @@ g06Test('FinalReader workers preserve missingFinalSource, isolate pending blind 
     // WITHOUT blocking b-readable or br-pend from reconciling in the same pass.
     const host1 = {
       sourceChanged: new AbortController().signal,
-      pending: () => fr1.request({ kind: 'pendingChanges' }) as Promise<G06PendingRow[]>,
-      resolve: (change: G06PendingRow) => fr1.request({ kind: 'resolvePending', change }) as Promise<G06ReconcileEntry>,
-      write: async (entries: readonly G06ReconcileEntry[]) => {
+      pending: () => fr1.request({ kind: 'pendingChanges' }) as Promise<PendingSourceRow[]>,
+      resolve: (change: PendingSourceRow) => fr1.request({ kind: 'resolvePending', change }) as Promise<ReconcileMemoryEntry>,
+      write: async (entries: readonly ReconcileMemoryEntry[]) => {
         const rcpt = safeWriter.commit(wire('memory.reconcilePending', 'fr-rec-1', {}), ownerCaller, (tx) => ({
           status: 'applied', commandId: 'fr-rec-1',
-          result: g06ApplyPending(db, world, tx, entries), commitSequence: tx.commitSequence,
+          result: applyPendingMemoryReconciliation(db, world, tx, entries), commitSequence: tx.commitSequence,
         }));
         if (!('result' in rcpt)) throw new Error(JSON.stringify(rcpt));
         return rcpt.result;
@@ -314,20 +317,20 @@ g06Test('FinalReader workers preserve missingFinalSource, isolate pending blind 
     };
     let thrown: unknown;
     try {
-      await g06ReconcilePending(host1, new AbortController().signal);
+      await reconcilePending(host1, new AbortController().signal);
     } catch (err) {
       thrown = err;
     }
-    g06Expect(g06IsMissingSourceError(thrown)).toBe(true);
+    expect(isMissingSourceError(thrown)).toBe(true);
     const ownerViewer = { author: ownerAuthor, trustedOwner: true };
-    g06Expect(g06ReadOriginal(db, ownerViewer, g06OriginalId({ holder: host, sourceId: 'b-readable' }))?.body).toBe('readable after a-missing');
-    g06Expect(g06CanReadMail(db, ownerViewer, { holder: host, sourceId: 'b-readable' })).toBe(true);
-    const remaining = await fr1.request({ kind: 'pendingChanges' }) as G06PendingRow[];
-    g06Expect(remaining.map(r => r.source_id)).toEqual(['a-missing']);
+    expect(readMailOriginal(db, ownerViewer, originalId({ holder: host, sourceId: 'b-readable' }))?.body).toBe('readable after a-missing');
+    expect(canReadMailSource(db, ownerViewer, { holder: host, sourceId: 'b-readable' })).toBe(true);
+    const remaining = await fr1.request({ kind: 'pendingChanges' }) as PendingSourceRow[];
+    expect(remaining.map(r => r.source_id)).toEqual(['a-missing']);
 
     // Graph watermark for owner/collector now reflects a-missing commit instead of br-pend, while outsider stays clear of blind-only blocks.
-    const postBlindOwnerGraph = await fr1.request({ kind: 'graph', request: graphReq as never, caller: ownerCaller, trustedOwner: true }) as G06GraphResult;
-    g06Expect(postBlindOwnerGraph.position.watermark).toBeLessThan(g06Watermark(db));
+    const postBlindOwnerGraph = await fr1.request({ kind: 'graph', request: graphReq as never, caller: ownerCaller, trustedOwner: true }) as GraphResult;
+    expect(postBlindOwnerGraph.position.watermark).toBeLessThan(watermark(db));
 
     // Land execution.finalEvidence for a-missing, reconcile cleanly, then reopen fresh FinalReader worker (simulated restart).
     safeWriter.commit(wire('fixture.evidence', 'fr-ev-a', {}), ownerCaller, (tx) => {
@@ -348,18 +351,18 @@ g06Test('FinalReader workers preserve missingFinalSource, isolate pending blind 
     });
 
     const stop2 = new AbortController();
-    await g06ReconcilePending({
+    await reconcilePending({
       sourceChanged: new AbortController().signal,
       pending: async () => {
-        const rows = await fr1.request({ kind: 'pendingChanges' }) as G06PendingRow[];
+        const rows = await fr1.request({ kind: 'pendingChanges' }) as PendingSourceRow[];
         if (!rows.length) stop2.abort();
         return rows;
       },
-      resolve: (change) => fr1.request({ kind: 'resolvePending', change }) as Promise<G06ReconcileEntry>,
+      resolve: (change) => fr1.request({ kind: 'resolvePending', change }) as Promise<ReconcileMemoryEntry>,
       write: async (entries) => {
         const rcpt = safeWriter.commit(wire('memory.reconcilePending', 'fr-rec-2', {}), ownerCaller, (tx) => ({
           status: 'applied', commandId: 'fr-rec-2',
-          result: g06ApplyPending(db, world, tx, entries), commitSequence: tx.commitSequence,
+          result: applyPendingMemoryReconciliation(db, world, tx, entries), commitSequence: tx.commitSequence,
         }));
         if (!('result' in rcpt)) throw new Error(JSON.stringify(rcpt));
         return rcpt.result;
@@ -371,12 +374,12 @@ g06Test('FinalReader workers preserve missingFinalSource, isolate pending blind 
 
     readers2 = createFinalReaders(testEntry);
     const fr2 = readers2.finalReader(testOptions, world.worldId);
-    g06Expect(await fr2.request({ kind: 'pendingChanges' })).toEqual([]);
-    const finalGraph = await fr2.request({ kind: 'graph', request: graphReq as never, caller: ownerCaller, trustedOwner: true }) as G06GraphResult;
-    g06Expect(finalGraph.position.watermark).toBe(g06Watermark(db));
-    g06Expect(g06ReadOriginal(db, ownerViewer, g06OriginalId({ holder: host, sourceId: 'a-missing' }))?.body).toBe('resolved a-missing evidence');
-    g06Expect(db.prepare("SELECT count(*) AS n FROM memory_message_map WHERE message_id='b-readable'").get()?.n).toBe(1);
-    g06Expect(db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='memory.original' AND id=?").get(g06OriginalId({ holder: host, sourceId: 'a-missing' }))?.n).toBe(1);
+    expect(await fr2.request({ kind: 'pendingChanges' })).toEqual([]);
+    const finalGraph = await fr2.request({ kind: 'graph', request: graphReq as never, caller: ownerCaller, trustedOwner: true }) as GraphResult;
+    expect(finalGraph.position.watermark).toBe(watermark(db));
+    expect(readMailOriginal(db, ownerViewer, originalId({ holder: host, sourceId: 'a-missing' }))?.body).toBe('resolved a-missing evidence');
+    expect(db.prepare("SELECT count(*) AS n FROM memory_message_map WHERE message_id='b-readable'").get()?.n).toBe(1);
+    expect(db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='memory.original' AND id=?").get(originalId({ holder: host, sourceId: 'a-missing' }))?.n).toBe(1);
   } finally {
     if (readers1) await readers1.closeFinalReaders();
     if (readers2) await readers2.closeFinalReaders();

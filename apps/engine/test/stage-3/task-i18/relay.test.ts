@@ -5,10 +5,9 @@ import { inboxHandlers } from '@rawdesk/command-runtime/inbox-commands';
 import { issueSessionToken, sessionCaller, tokenRef, sessionDigest } from '@rawdesk/command-runtime/session-caller';
 import type { SessionToken } from '@rawdesk/contracts/work';
 import { asMember } from '@rawdesk/conversations/members';
-import { appendOriginal } from '@rawdesk/memory/originals';
+import { originalId } from '@rawdesk/memory/originals';
+import { relationId } from '@rawdesk/memory/relations';
 import { readRoundActivity } from '../../../src/execution/round-activity.js';
-import { committedMail } from '../../../src/memory/consume-final.js';
-import { mailEvidence } from '../../../src/memory/mail-evidence.js';
 import { execute } from '@rawdesk/command-runtime/execute';
 import type { ConversationSnapshot, RoleAddress } from '@rawdesk/contracts/base';
 import { getValidator } from '@rawdesk/contracts/devices/validate';
@@ -202,14 +201,19 @@ it('#18 distinguishes explicit letters with reply edges from the final report in
   expect(post.status).toBe('received');
   expect(answer.status).toBe('applied');
   expect(material.status).toBe('applied');
-  const context = mailEvidence(f.db, world.worldId);
-  for (const [id, receipt] of [['question', question], ['progress', post], ['answer', answer], ['material', material]] as const) {
-    if ('error' in receipt) throw Error(JSON.stringify(receipt.error));
-    const seq = receipt.commitSequence;
-    const entry = committedMail(f.db, id, seq, context(id, seq));
-    if (id === 'material') expect(entry.record).toMatchObject({ kind: 'message', round });
-    if (id === 'progress' || id === 'answer') expect(entry.record).toMatchObject({ kind: 'reply', round });
-    f.write(tx => tx.apply(appendOriginal(tx, entry.record, entry.relations)));
+  const readOriginal = f.db.prepare("SELECT value_json FROM current_rows WHERE domain='memory.original' AND id=?");
+  const hasRelation = f.db.prepare("SELECT 1 FROM current_rows WHERE domain='memory.relation' AND id=?");
+  const qRecId = originalId({ holder: host, sourceId: 'question' });
+  for (const id of ['question', 'progress', 'answer', 'material'] as const) {
+    const recId = originalId({ holder: host, sourceId: id });
+    const row = readOriginal.get(recId) as { value_json: string } | undefined;
+    expect(row).toBeDefined();
+    const record = JSON.parse(row!.value_json);
+    if (id === 'material') expect(record).toMatchObject({ kind: 'message', round });
+    if (id === 'progress' || id === 'answer') {
+      expect(record).toMatchObject({ kind: 'reply', round });
+      expect(hasRelation.get(relationId({ fromRecordId: recId, kind: 'reply', toRecordId: qRecId }))).toBeDefined();
+    }
   }
   const header = { ...frame.header, requestId: 'final' };
   f.write(tx => ingestInterventionReport(f.db, tx, f.budget, { local: host, peer: host, ...header }, frame.tree, {

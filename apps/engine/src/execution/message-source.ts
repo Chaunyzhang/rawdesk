@@ -15,7 +15,7 @@ export function messageSource(db: DatabaseSync, world: WorldAddress, messageId: 
     };
   }
   const pending = db.prepare(`SELECT holder_device_id, holder_instance_id, source_id FROM memory_pending_sources
-    WHERE message_id=? LIMIT 1`).get(messageId);
+    WHERE message_id=? AND category IN ('message','assignment','delivery','correction') LIMIT 1`).get(messageId);
   if (pending) {
     return {
       holder: { deviceId: String(pending.holder_device_id), instanceId: String(pending.holder_instance_id) },
