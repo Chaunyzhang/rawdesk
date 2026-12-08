@@ -1069,6 +1069,9 @@ pub struct DeviceChanged {
     pub kind: DeviceChangedKind,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub ordinal: Option<i64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub record_id: Option<String>,
 
     pub target: TargetAddress,
@@ -1134,6 +1137,9 @@ pub struct DeliveryChanged {
     pub event_id: String,
 
     pub kind: DeliveryChangedKind,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ordinal: Option<i64>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub record_id: Option<String>,

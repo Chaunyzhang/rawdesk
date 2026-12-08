@@ -1,8 +1,10 @@
 import { once } from 'node:events';
 import type { DatabaseSync } from 'node:sqlite';
 import { BroadcastChannel } from 'node:worker_threads';
-import type { ActivitySnapshot, CommandEnvelope, WireCommandEnvelope, WorldAddress } from '@rawdesk/contracts/base';
-import { activitySnapshot, activityUpdates, readRoleActivity, type ActivityRead } from '@rawdesk/search-views/role-activity';
+import type { ActivityUpdate, CommandEnvelope, ExclusivePosition, WireCommandEnvelope, WorldAddress } from '@rawdesk/contracts/base';
+import {
+  activitySnapshot, readActivityUpdates, readRoleActivity, validateExclusivePosition, type ActivityRead,
+} from '@rawdesk/search-views/role-activity';
 import { remoteActivity } from '../execution/remote-evidence.js';
 import type { EngineAssembly } from '../server.js';
 import type { FinalReaders } from './final-reader.js';
@@ -22,17 +24,27 @@ export function readWorldActivity(
   query: PublicRead,
   options: Pick<ActivityRead, 'connectionGeneration'>,
 ) {
-  const { request, caller, trustedOwner, after } = query;
-  const { roleId, cursor } = request.params;
+  const { request, caller, trustedOwner } = query;
+  const { roleId, cursor, after } = request.params;
   const viewer = conversationViewer(world, caller, trustedOwner);
   const role = typeof roleId === 'string' ? roleId : undefined;
+  const common = {
+    ...options,
+    ...remoteActivity(db, world, viewer),
+    scope: { world, ...(role !== undefined && { roleId: role }) },
+    snapshotId: request.commandId,
+  };
+  if (request.method === 'activity.subscribe') {
+    return readActivityUpdates(db, viewer, {
+      ...common,
+      after: after as ExclusivePosition,
+    });
+  }
   const snapshot = readRoleActivity(db, viewer, {
-    ...options, ...remoteActivity(db, world, viewer),
-    scope: { world, ...(role !== undefined && { roleId: role }) }, snapshotId: request.commandId,
-    ...(typeof cursor === 'string' && { cursor }), ...(after !== undefined && { afterSequence: after }),
+    ...common,
+    ...(typeof cursor === 'string' && { cursor }),
   });
-  return request.method === 'activity.query' ? activitySnapshot(snapshot) :
-    { position: snapshot.position, events: activityUpdates(snapshot, after ?? 0) };
+  return activitySnapshot(snapshot);
 }
 
 /**
@@ -43,10 +55,10 @@ export function activityReaders(
   control: ReturnType<typeof controls>,
   finalReader: FinalReaders['finalReader'],
 ): Record<string, Reader> {
-  const projection = (request: WireCommandEnvelope, ctx: ReadContext, after?: number) => {
+  const projection = (request: WireCommandEnvelope, ctx: ReadContext) => {
     ctx.world(request.target.worldId!);
     return finalReader(options, request.target.worldId!).request({
-      kind: 'public', request, ...(after !== undefined && { after }),
+      kind: 'public', request,
       caller: ctx.caller, trustedOwner: control.localOwner(ctx.caller),
     });
   };
@@ -56,6 +68,7 @@ export function activityReaders(
     },
     async *'activity.subscribe'(wire, context) {
       const { target, params } = wire as CommandEnvelope<'activity.subscribe'>;
+      let after = validateExclusivePosition(params.after);
       const world = context.world(target.worldId);
       const channel = new BroadcastChannel(options.launch + '/' + target.worldId);
       let committed = new AbortController();
@@ -64,13 +77,17 @@ export function activityReaders(
         if (data?.kind === 'roundChanged' && params.roleId !== undefined && data.roleId !== params.roleId) return;
         committed.abort(); committed = new AbortController();
       };
-      let after = params.afterSequence;
+      let initialConfirmed = false;
       try {
         while (!context.signal.aborted) {
           const wake = AbortSignal.any([context.signal, world.changed, committed.signal]);
-          const page = await projection(wire, context, after) as ActivitySnapshot;
-          after = Math.max(after, page.position.watermark);
-          yield* page.events;
+          const batch = await projection({ ...wire, params: { ...params, after } }, context) as ActivityUpdate;
+          after = batch.through;
+          if (!initialConfirmed || batch.events.length > 0 || !batch.caughtUp) {
+            initialConfirmed = true;
+            yield batch;
+          }
+          if (!batch.caughtUp) continue;
           if (!wake.aborted) await once(wake, 'abort');
         }
       } finally { channel.close(); }

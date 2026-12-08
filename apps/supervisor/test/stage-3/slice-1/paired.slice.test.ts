@@ -64,18 +64,19 @@ it('pairs real world writers and an empty executor through owner CLI, reads, sub
       expect(before.devices).toMatchObject([{ state: 'unknown', reason: 'connectionNotObserved' }]);
       await A.control('connect', { address: url, peer });
       const changes = engine.subscribe({
-        method: 'activity.subscribe', target: A.world, params: { afterSequence: before.position.watermark },
+        method: 'activity.subscribe', target: A.world, params: { after: { commitSequence: before.position.watermark, atCommitEnd: true } },
         protocolMajor: 1, commandId: randomUUID()
       })[Symbol.asyncIterator]();
       try {
         for (; ;) {
           const change = await changes.next();
           expect(change.done).toBeFalsy();
-          if (change.value.kind !== 'devices.changed') continue;
-          expect(change.value.data).toMatchObject({ peer, state: 'online', connectionGeneration: 2 });
+          const devEvent = (change.value.events ?? []).find((ev: any) => ev.kind === 'devices.changed');
+          if (!devEvent) continue;
+          expect(devEvent.data).toMatchObject({ peer, state: 'online', connectionGeneration: 2 });
           const after = await queryStatus();
-          expect(after.position.watermark).toBeGreaterThanOrEqual(change.value.commitSequence);
-          expect(after.devices[0].observedAtMs).toBe(change.value.data.observedAtMs);
+          expect(after.position.watermark).toBeGreaterThanOrEqual(devEvent.commitSequence);
+          expect(after.devices[0].observedAtMs).toBe(devEvent.data.observedAtMs);
           break;
         }
       } finally { await changes.return?.(); }

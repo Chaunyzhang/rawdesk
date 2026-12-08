@@ -692,6 +692,7 @@ export type DeviceChanged = {
     data:           DataClass;
     eventId:        string;
     kind:           DeviceChangedKind;
+    ordinal?:       number;
     recordId?:      string;
     target:         TargetAddress;
 }
@@ -724,6 +725,7 @@ export type DeliveryChanged = {
     data:           PeerDeliveryEvidence;
     eventId:        string;
     kind:           DeliveryChangedKind;
+    ordinal?:       number;
     recordId?:      string;
     target:         TargetAddress;
 }

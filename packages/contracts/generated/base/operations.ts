@@ -111,7 +111,7 @@ export const operations = {
     "mcp": "activity_query"
   },
   "activity.subscribe": {
-    "description": "Follow committed activity after the snapshot watermark.",
+    "description": "Follow committed activity after an exclusive commit or in-commit position.",
     "kind": "subscription",
     "owner": "search-views",
     "callers": [
@@ -120,7 +120,7 @@ export const operations = {
     ],
     "target": "#/definitions/WorldAddress",
     "params": "#/definitions/SubscribeActivityParams",
-    "result": "#/definitions/ActivityEvent",
+    "result": "#/definitions/ActivityUpdate",
     "error": "#/definitions/CommandError",
     "cli": [
       "activity",
@@ -182,7 +182,7 @@ export interface OperationTypes {
   "activity.subscribe": {
     target: import("./types.js").WorldAddress;
     params: import("./types.js").SubscribeActivityParams;
-    result: import("./types.js").ActivityEvent;
+    result: import("./types.js").ActivityUpdate;
   };
   "runtime.status": {
     target: import("./types.js").InstanceAddress;
