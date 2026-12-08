@@ -104,9 +104,11 @@ export function worldPlacement({ db, writer, commit, options, peer, closeWorker,
     const accountChange = method === 'occupancy.registerAccount' || method === 'occupancy.bindAccount' || method === 'occupancy.selectAgent';
     if (method === 'occupancy.bindAccount' || method === 'occupancy.selectAgent') refreshExecutionConfig(root);
     let link: PeerLink | undefined;
-    if (peer && command.params.mode === 'carry' && (method === 'occupancy.replace' && getValidator('#')(command) ||
-        method === 'occupancy.selectAgent' && harnessValidator('#')(command))) {
-      const request = command as HarnessRequest<'occupancy.replace' | 'occupancy.selectAgent'>;
+    // Carry and summary both measure against the remote target's own capacity, observed on its current link.
+    const measured = command.params.mode === 'carry' || command.params.mode === 'summary';
+    if (peer && measured && (method === 'occupancy.replace' && getValidator('#')(command) ||
+        (method === 'occupancy.selectAgent' || method === 'occupancy.bindAccount') && harnessValidator('#')(command))) {
+      const request = command as HarnessRequest<'occupancy.replace' | 'occupancy.selectAgent' | 'occupancy.bindAccount'>;
       const { params } = request;
       if (!checkHarnessCaller(request, caller)) {
         const target = commit('occupancy.inspectTarget', tx => {
@@ -136,7 +138,13 @@ export function worldPlacement({ db, writer, commit, options, peer, closeWorker,
     }
     return receipt;
   });
+  // Summary steps run first, so a summary that became ready is resumed with the others and its publication schedules the
+  // successor. Returns the next summary deadline for the scheduler's timer.
   return { handlers: placement.handlers, recover() {
+    const before = watermark(db);
+    const next = placement.advance(Date.now());
+    if (watermark(db) !== before) committed.postMessage(watermark(db));
     for (const id of placement.pending()) void placement.resume(id).then(changed, error => console.error('Occupancy handoff', id, error));
+    return next;
   } };
 }

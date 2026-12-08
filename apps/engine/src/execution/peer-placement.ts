@@ -63,8 +63,10 @@ export type PeerLink = PeerRoute & {
   estimate: Pick<ReservationInput, 'estimatedMicros' | 'windows' | 'tokens' | 'estimatedCredits'>;
   driverVersion?: string; contextCapacity?: NonNullable<ExecutionConfig['contextCapacity']>; credentialRefs?: Record<string, (string | { credentialRef: string; resourceKind?: 'credential' | 'browserIdentity' })[]>;
   credentialNames?: Record<string, Record<string, string>> };
+// resume names the vendor session this round continues and the tree that last held it.
 export type PeerOpenContext = { account: RegisteredAccount; systemPrompt: string; settingsVersion: string;
-  challenge: TreeChallenge; credentialNames: Record<string, string> };
+  challenge: TreeChallenge; credentialNames: Record<string, string>;
+  resume?: { vendorSessionId: string; generation: number; sourceTree: TreeRef } };
 export type Launch = RemoteOpenRound['launch'];
 type Outcome = { launch: Launch; state: 'accepted' | 'unknown' } |
   { launch: Launch; state: 'rejected'; rejection: OpenRoundRejected };

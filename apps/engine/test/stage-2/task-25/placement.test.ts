@@ -12,6 +12,7 @@ import { checkPlacementWrite } from '@rawdesk/command-runtime/occupancy-commands
 import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
 import { registerSessionToken, revokeSessionTokens, sessionCaller } from '@rawdesk/command-runtime/session-caller';
 import type { Receipt, RoleAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
+import type { PlacementReceipt } from '@rawdesk/contracts/harness';
 import type { RoundRef } from '@rawdesk/contracts/round';
 import type { SessionToken } from '@rawdesk/contracts/work';
 import { roundDeliveryRef } from '@rawdesk/conversations/delivery';
@@ -137,7 +138,7 @@ it.each(['start', 'clear', 'carry'] as const)('keeps the published session for t
   if (mode !== 'start') f.write(tx => tx.apply(assignOccupant(tx, editor, { ...scope, ...account, sessionId: 'old',
     settingsVersion: 'old', relationVersion: 0 }, 0)));
   const active = mode === 'start' ? result(p.command('occupancy.start', editor, { occupancyGeneration: 0, selection })) :
-    await p.worker.resume(idOf(p.command('occupancy.replace', editor, { occupancyGeneration: 1, selection, mode })));
+    (await p.worker.resume(idOf(p.command('occupancy.replace', editor, { occupancyGeneration: 1, selection, mode }))))!;
   f.write(tx => {
     const input = settingsFor(tx, editor, { scope });
     const session = prepareRoleSession(f.db, tx, editor, input, { ...account, accountRef }, { hotReload: false });
@@ -171,7 +172,9 @@ it('allows an authenticated peer to start and reset a permanent seat, rejects st
   const published = result(finished);
   expect(published).toMatchObject({ state: 'active', occupancyGeneration: 2 });
   expect(published.sessionId).not.toBe(result(start).sessionId);
-  expect(p.command('occupancy.reset', editor, { occupancyGeneration: 1 }, { caller, id: 'peer-reset' })).toEqual(reset);
+  // The closed handoff left no step. Replaying the original command returns its terminal receipt.
+  expect(p.read('occupancy.handoff', id)).toBeUndefined();
+  expect(p.command('occupancy.reset', editor, { occupancyGeneration: 1 }, { caller, id: 'peer-reset' })).toEqual(finished);
   expect(p.command('occupancy.reset', editor, { occupancyGeneration: 1 }, { caller })).toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
   expect(p.read('occupancy.handoffInput', id)?.input).toEqual({ mode: 'clear', mailbox: editor,
     settings: expect.any(String), settingsVersion: expect.any(String), memoryTools: ['memory.graph'] });
@@ -219,7 +222,7 @@ it('resumes the original handoff from disk after release loses its reply, and pu
     expect(p.command('occupancy.replace', editor, replace, { id: 'switch' })).toEqual(accepted);
     const oldRound = { role: editor, occupancyGeneration: 1, sessionId: String(first.sessionId), attemptId: 'late', roundId: 'late' };
     expect(() => p.commit('test.old', tx => bind(tx, oldRound))).toThrow();
-    const [left, right] = await Promise.all([p.worker.resume(id), p.worker.resume(id)]);
+    const [left, right] = (await Promise.all([p.worker.resume(id), p.worker.resume(id)])) as [PlacementReceipt, PlacementReceipt];
     expect(releases).toBe(1);
     expect(left).toEqual(right);
     expect(left).toMatchObject({ state: 'active', occupancyGeneration: 2, handoffId: id });
@@ -236,7 +239,10 @@ it('resumes the original handoff from disk after release loses its reply, and pu
     expect(p.read('occupancy.handoffInput', id)?.input).toMatchObject({ mode: 'carry', handoffId: id, digest: expect.any(String) });
     const watermarkBefore = watermark(db);
     const releasesBefore = releases;
-    expect(await p.worker.resume(id)).toEqual(left);
+    // The handoff step closed with the publication. The original command now answers with the same terminal.
+    expect(p.read('occupancy.handoff', id)).toBeUndefined();
+    expect(await p.worker.resume(id)).toBeUndefined();
+    expect(p.command('occupancy.replace', editor, replace, { id: 'switch' })).toMatchObject({ status: 'applied', actionId: id, result: left });
     expect(watermark(db)).toBe(watermarkBefore);
     expect(releases).toBe(releasesBefore);
     expect(() => p.commit('test.old', tx => bind(tx, oldRound))).toThrow();
@@ -279,7 +285,7 @@ it('keeps consumed mail and uncertain sends on the old attempt, releases its app
   expect(f.row('approvals.approval', approvalId)?.consumptionId).toBeUndefined();
   expect(() => f.write(tx => consume(tx, approvalId, decision.decisionId,
     actionFor(tx, f.action.binding.actionId).binding, 'stale-approval', 1001))).toThrow('approvals.consume');
-  const newSeat = await p.worker.resume(id);
+  const newSeat = (await p.worker.resume(id))!;
   expect(f.row(missing.domain, missing.id)?.status).toBe('resolved');
   const sequence = f.db.prepare('SELECT commit_sequence FROM current_rows WHERE domain=? AND id=?');
   const binding = accountBindingRef(editor, scope);
@@ -337,7 +343,7 @@ it.each(['reserved', 'handed to host'])('withdraws an unused permit (%s) and let
   expect(p.read(attemptRef('first').domain, 'first')?.state).toBe('released');
   expect(f.write(tx => takeOpen(tx, 'first', link, { kind: 'tree.challenge', header: header('old'), tree, challenge: 'nonce' }, 'build')))
     .toBeUndefined();
-  const published = await p.worker.resume(idOf(reset));
+  const published = (await p.worker.resume(idOf(reset)))!;
   const next = { ...round, sessionId: published.sessionId!, occupancyGeneration: 2, attemptId: 'second', roundId: 'second' };
   f.write(tx => {
     const retried = { ...request, round: next, estimate: { ...request.estimate, intentId: 'second' } };

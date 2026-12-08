@@ -1,7 +1,7 @@
 import type { ErrorCode, ExecutionScope, FailedReceipt, RoleAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { readExecutionScope } from '@rawdesk/contracts/base';
 import { getValidator as getBaseValidator } from '@rawdesk/contracts/base/validate';
-import type { AccountBinding, AccountRegistration, AgentRef, AgentSelectionReceipt, HarnessSelection, RegisteredAccount } from '@rawdesk/contracts/harness';
+import type { AccountBinding, AccountRegistration, AgentRef, AgentSelectionReceipt, HarnessSelection, Mode, RegisteredAccount } from '@rawdesk/contracts/harness';
 import { getValidator } from '@rawdesk/contracts/harness/validate';
 import type { SessionToken } from '@rawdesk/contracts/work';
 import {
@@ -30,7 +30,7 @@ export interface AccountCommandPorts {
     originalOccupant: Readonly<Record<string, unknown>>;
     previousSelection?: HarnessSelection;
     binding: AccountBinding;
-    mode: 'carry' | 'clear';
+    mode: Mode;
   }): { handoffId: string; changes: DomainChanges } | FailedReceipt;
 }
 
@@ -126,7 +126,7 @@ export function accountHandlers(ports: AccountCommandPorts) {
       const handoff = ports.handoff(tx, { request, caller, binding, mode, originalOccupant: current,
         ...(previousSelection && { previousSelection }) });
       if ('error' in handoff) return handoff;
-      return { changes: handoff.changes, result: { ...binding, handoffId: handoff.handoffId }, status: 'received' };
+      return { changes: handoff.changes, result: { ...binding, handoffId: handoff.handoffId }, status: 'received', actionId: handoff.handoffId };
     },
   };
   const select: CommandHandler<AgentSelectionReceipt> = {
@@ -159,7 +159,7 @@ export function accountHandlers(ports: AccountCommandPorts) {
       if ('error' in decision) return decision;
       const { handoffId } = decision.result;
       return { changes: { ...decision.changes, rows: [...rows, ...(decision.changes.rows ?? [])] },
-        status: decision.status, result: { role: target, occupancyGeneration,
+        status: decision.status, ...(handoffId && { actionId: handoffId }), result: { role: target, occupancyGeneration,
           state: handoffId ? 'pendingHandoff' : 'selected', ...(handoffId && { handoffId }) } };
     },
   };

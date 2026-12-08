@@ -6,30 +6,90 @@ import type { WriteTransaction } from '@rawdesk/command-runtime/ports';
 import type { RoleAddress, WorkspaceRef } from '@rawdesk/contracts/base';
 import type { OpenRoundV2 } from '@rawdesk/contracts/driver';
 import { readRegisteredAccount } from '@rawdesk/occupancy/accounts';
-import type { Occupant } from '@rawdesk/occupancy/attempt';
-import { claimHandoffInput } from '@rawdesk/occupancy/handoff';
+import { currentRef, type Occupant } from '@rawdesk/occupancy/attempt';
+import { claimHandoffInput, type SummaryHandoff } from '@rawdesk/occupancy/handoff';
 import { canCarryCredentialGrant, readInstalledPresets, readNodeScopeCapabilities } from '@rawdesk/organization/world-preset';
 import { clearAgentMissing } from '@rawdesk/owner-inbox/system-messages';
 import { grantRef } from '@rawdesk/privacy/grant';
 import { explicitProfile, missingAccountNotice, type LaunchProfile } from './account-config.js';
-import { accountProfileSnapshotRef, observeDiscoveredLogin, readOriginalAccountSnapshot } from './account-recovery.js';
+import { accountProfileSnapshotRef, latestVendorRound, observeDiscoveredLogin, readOriginalAccountSnapshot } from './account-recovery.js';
 import { handoffPrompt } from './handoff-material.js';
 import { remoteProfile, type PeerLink } from './peer-placement.js';
 import { appointedInput, roleAgent } from './role-agent.js';
 import { prepareRoleSession, settingsFor, type RoleSelection } from './role-input.js';
 import type { LocalMail, LocalRoundDeps } from './round-admission.js';
 import { budgetFor } from './round-config.js';
-import { attemptRef, type MailIntent, type WakeRequest } from './wake.js';
+import { attemptRef, settleSummary, type MailIntent, type WakeRequest } from './wake.js';
 
 export interface IdleRound {
   tree: OpenRoundV2['tree']; generation: number; proxyHeader: OpenRoundV2['header'];
   configuration: string; systemPrompt?: string; through: number; cliSecret: string; occupancyGeneration: number;
 }
 
+// The summary round continues the original session: on its live idle tree when that tree still matches,
+// otherwise on a new tree that resumes the last verified vendor session. It never starts a blank session.
+function prepareSummaryInput({ options, db, idle }: Pick<LocalRoundDeps, 'options' | 'db' | 'idle'>,
+  tx: WriteTransaction, role: RoleAddress, { selected, summary }: LocalMail & { summary: SummaryHandoff }) {
+  const { scope, workspace } = selected;
+  const seat = tx.readRow(currentRef(role))?.value as Occupant | undefined;
+  if (!seat || seat.sessionId !== summary.session.sessionId || seat.occupancyGeneration !== summary.record.generation) return;
+  const account = roleAgent(tx, role, scope, true);
+  const config = account.source === 'explicit' && isDeepStrictEqual(account.execution, options.instance)
+    ? explicitProfile(options.endpoint.instanceRoot, account.account, account.binding.selection) : undefined;
+  if (!config || config.accountRef !== seat.accountRef || config.accountConfigVersion !== seat.accountConfigVersion ||
+      config.driverVersion !== seat.driverVersion ||
+      tx.readRow({ domain: 'occupancy.accountStatus', id: seat.accountRef })?.value.state === 'loginRequired') {
+    settleSummary(tx, summary, { reason: 'accountOffline' });
+    return;
+  }
+  const round = { role, attemptId: randomUUID(), roundId: randomUUID(), sessionId: seat.sessionId, occupancyGeneration: seat.occupancyGeneration };
+  const installed = readInstalledPresets(tx);
+  const canCarryCredentials = installed.length > 0
+    ? (scope.scope === 'world' ? canCarryCredentialGrant(installed, { kind: 'world' }) : readNodeScopeCapabilities(tx, scope.scopeId)?.canCarryCredential ?? false)
+    : scope.scope === 'node';
+  const credentials = canCarryCredentials ? config.credentials?.[scope.scope === 'world' ? 'world' : scope.scopeId] ?? {} : {};
+  const grants = canCarryCredentials ? Object.keys(credentials).map(credentialRef =>
+    tx.readRow(grantRef({ ...scope, execution: options.instance, credentialRef }))?.version ?? 0) : [];
+  const configuration = JSON.stringify([round.sessionId, round.occupancyGeneration, scope, seat.settingsVersion,
+    workspace, seat.model, config.executable, config.configDir, config.accountConfigVersion,
+    config.accountRef, config.driverVersion, config.sharedRoot, config.officialDefaultModel, config.authMode, credentials, grants]);
+  const previous = idle.get(role.roleId);
+  const reuse = previous?.configuration === configuration && previous.occupancyGeneration === seat.occupancyGeneration ? previous : undefined;
+  const last = reuse ? undefined : latestVendorRound(db, role, seat.sessionId, seat.occupancyGeneration);
+  if (!reuse && !last) {
+    settleSummary(tx, summary, { reason: 'sessionNotEstablished' });
+    return;
+  }
+  const resume = last && { vendorSessionId: last.vendorSessionId, generation: last.vendorConnectionGeneration + 1 };
+  const input = appointedInput(settingsFor(tx, role, selected), account);
+  const request: WakeRequest = {
+    round, ...(resume && { resume }), summary: { handoffId: summary.handoffId, nowMs: Date.now() },
+    tree: reuse?.tree ?? { treeId: randomUUID(), launchId: randomUUID(), treeGeneration: 1 },
+    workspace, ...(config.account && { launchProfile: config }), credentialRefs: Object.keys(credentials), estimate: {
+      intentId: randomUUID(), currency: config.currency,
+      estimatedMicros: config.estimatedMicros, ...(config.estimatedCredits && { estimatedCredits: config.estimatedCredits }), windows: config.windows, basis: {
+        kind: 'estimated', observedAtMs: Date.now(), confidence: 'low',
+        reason: '本机 Agent 的轮前用量预估', sourceRef: config.estimateSource,
+      },
+    },
+  };
+  const budget = budgetFor();
+  const finish = (intent: MailIntent) => {
+    const ref = accountProfileSnapshotRef(config);
+    if (!tx.readRow(ref)) tx.apply({ rows: [{ ref, expectedVersion: 0, next: { version: 1,
+      value: { contents: canonicalOwnerJSON(config) } } }] });
+    // A different idle tree of this session must exit before a new tree resumes the vendor session.
+    return { intent, scope, request, credentials, configuration, reuse, previous, systemPrompt: reuse?.systemPrompt ?? input.prompt,
+      config: { ...config, model: seat.model }, budget };
+  };
+  return { request, budget, accountRef: config.accountRef, finish };
+}
+
 // Both phases run in the caller's writer transaction. Only an admitted intent freezes the profile and claims a handoff input.
 export function prepareLocalInput({ options, db, idle }: Pick<LocalRoundDeps, 'options' | 'db' | 'idle'>,
-  tx: WriteTransaction, role: RoleAddress, { selected, mailWake, prior, currentId, wait, trigger }: LocalMail,
-  unsent?: MailIntent) {
+  tx: WriteTransaction, role: RoleAddress, source: LocalMail, unsent?: MailIntent) {
+  if (source.summary) return prepareSummaryInput({ options, db, idle }, tx, role, { ...source, summary: source.summary });
+  const { selected, mailWake, prior, currentId, wait, trigger } = source;
   const { scope, workspace } = selected;
   const original = unsent && readOriginalAccountSnapshot(tx, unsent.round);
   if (unsent && (!original || original.intent.intentId !== unsent.intentId || !isDeepStrictEqual(unsent.tree, original.intent.tree) ||
@@ -130,7 +190,7 @@ export function prepareLocalInput({ options, db, idle }: Pick<LocalRoundDeps, 'o
 }
 
 export function preparePeerInput(db: DatabaseSync, tx: WriteTransaction, role: RoleAddress, link: PeerLink, seat: Occupant,
-  selected: RoleSelection & { workspace: WorkspaceRef }, unsent?: MailIntent) {
+  selected: RoleSelection & { workspace: WorkspaceRef }, unsent?: MailIntent, summary = false) {
   const original = unsent && readOriginalAccountSnapshot(tx, unsent.round);
   if (unsent && (!original?.account || original.intent.intentId !== unsent.intentId || !isDeepStrictEqual(unsent.tree, original.intent.tree) ||
       !isDeepStrictEqual(selected.scope, original.scope) || !isDeepStrictEqual(selected.workspace, original.intent.workspace))) return;
@@ -149,10 +209,11 @@ export function preparePeerInput(db: DatabaseSync, tx: WriteTransaction, role: R
   const windows = profile.accountWindowIds.map(id => estimate.windows?.find(w => w.windowId === id));
   if (windows.some(w => !w || !Number.isSafeInteger(w.reservedBps) || w.reservedBps < 0)) return;
   const input = unsent?.roleInput ?? appointedInput(settingsFor(tx, role, selected), appointed);
-  const holder = unsent?.round ?? prepareRoleSession(db, tx, role, input, {
+  // A summary round writes in the original session as it stands. It applies no new settings.
+  const holder = unsent?.round ?? (summary ? seat : prepareRoleSession(db, tx, role, input, {
     execution: profile.execution, accountRef: profile.accountRef, accountConfigVersion: profile.accountConfigVersion,
     driverVersion: link.driverVersion ?? profile.driverVersion, model: seat.model, accountWindowIds: profile.accountWindowIds,
-    grantVersion: 0, ruleVersion: 0 }, { hotReload: false, selectedModel: seat.model });
+    grantVersion: 0, ruleVersion: 0 }, { hotReload: false, selectedModel: seat.model }));
   const bound = tx.readRow({ domain: 'occupancy.current', id: role.roleId })?.value;
   if (!holder || holder.occupancyGeneration !== seat.occupancyGeneration ||
       bound?.accountConfigVersion !== (unsent ? seat.accountConfigVersion : profile.accountConfigVersion)) return;

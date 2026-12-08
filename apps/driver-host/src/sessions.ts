@@ -12,6 +12,7 @@ import type { PreToolRound } from '@rawdesk/driver-claude/pre-tool';
 import { CheckpointFile, enqueue, enqueueHarnessReport, liveRound, type ProtocolMapping, type SeatBinding, type SessionCheckpoint } from './checkpoint.js';
 import { checkHeader, EngineLink, type EngineConnection } from './engine-link.js';
 import { HostedSession, openOnce, type PreparedOpen } from './session.js';
+import { NativeResumeRefused } from './vendor-adapter.js';
 
 type IssuedOpen = Parameters<typeof checkOpenRound>[2];
 type Command = Exclude<ExecutionFrame['intent']['kind'], 'submit'>;
@@ -170,6 +171,14 @@ function belongsToSeat(round: D.RoundRef, seat: SeatBinding) {
   return equal(round.role, seat.role) && round.sessionId === seat.sessionId && round.occupancyGeneration === seat.occupancyGeneration;
 }
 
+// The vendor refused the original session before any input was sent. Name the
+// refusal at this boundary so the executor can return it in a notSent receipt.
+function resumeRefusal(error: unknown) {
+  const kind = error instanceof NativeResumeRefused ? error.reason : error instanceof Error &&
+    (error.message === 'Codex resumed a different thread' || error.message === 'ACP restore boundary not confirmed') ? 'sessionMismatch' : undefined;
+  return kind ? new Error('Resume refused: ' + kind) : error;
+}
+
 class SessionEndpoint {
   readonly address: D.HostSession;
 
@@ -218,7 +227,7 @@ class SessionEndpoint {
 
       const state = this.store.snapshot();
       const receipt = await openOnce(this.store, frame, current, permit => this.authority.consumePermit(permit),
-        () => this.protocol.prepareOpen(frame, current));
+        () => this.protocol.prepareOpen(frame, current).catch(error => { throw resumeRefusal(error); }));
       if (receipt.state === 'notSent') {
         const saved = this.store.snapshot().admission;
         if (saved?.requestId !== frame.header.requestId || !equal(saved.permit, frame.permit)) throw new Error('Original admission changed');

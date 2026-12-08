@@ -159,6 +159,7 @@ if (wrapper) {
     allowPositionals: true, options: {
       instance: { type: 'string' }, world: { type: 'string' }, role: { type: 'string' }, conversation: { type: 'string' },
       node: { type: 'string' }, scope: { type: 'string' }, account: { type: 'string' }, item: { type: 'string' },
+      handoff: { type: 'string' },
     }
   });
   const methods = { ...roundOps, 'inbox.read': ownerOps['inbox.read'], 'inbox.list': ownerOps['inbox.list'] };
@@ -186,7 +187,7 @@ if (wrapper) {
         : {};
     const params = {
       ...scopeParams, ...(values.account && { accountRef: values.account }),
-      ...(values.item && { itemId: values.item })
+      ...(values.item && { itemId: values.item }), ...(values.handoff && { handoffId: values.handoff })
     };
     const query = client.query as (request: RequestEnvelope<string, TargetAddress, Record<string, unknown>>) => Promise<unknown>;
     process.stderr.write('RawDesk · ' + id + '\n');

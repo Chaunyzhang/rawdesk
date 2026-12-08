@@ -168,6 +168,8 @@ export function createTransactionEngine(
   const putReceipt = db.prepare(`INSERT INTO command_receipts(world_id, source_device_id, principal, subject_id,
     source_generation, command_id, request_digest, request_json, caller_json, receipt_json, commit_sequence)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  const replacedReceipt = db.prepare(`UPDATE command_receipts SET receipt_json=? WHERE world_id=? AND source_device_id=?
+    AND principal=? AND subject_id=? AND source_generation=? AND command_id=? AND request_digest=?`);
   const advance = db.prepare('UPDATE world_state SET commit_sequence=? WHERE singleton=1');
 
   const roleNodes = lazy(db, `SELECT id FROM current_rows n WHERE domain='organization.business'
@@ -612,6 +614,11 @@ export function createTransactionEngine(
           ...keyValues(key), record.requestDigest, JSON.stringify(storedCommand),
           JSON.stringify(caller), JSON.stringify(record.receipt), commitSequence,
         );
+        changed = true;
+      },
+      replaceReceipt(key, record: StoredReceipt) {
+        if (replacedReceipt.run(JSON.stringify(record.receipt), ...keyValues(key), record.requestDigest).changes !== 1)
+          throw new RowVersionConflict('command_receipts/' + key.commandId);
         changed = true;
       },
       completeMail(messageId, conversationId) {

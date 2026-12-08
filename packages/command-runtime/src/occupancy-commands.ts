@@ -7,7 +7,7 @@ import { getValidator } from '@rawdesk/contracts/harness/validate';
 import type { SessionToken } from '@rawdesk/contracts/work';
 import { readAccountBinding, readRegisteredAccount, selectAccount } from '@rawdesk/occupancy/accounts';
 import { currentRef, placementRef, type Occupant, type OccupantSettings } from '@rawdesk/occupancy/attempt';
-import { beginHandoff, placementReceipt, type FirstInput, type OutgoingSeat, type PlacementHandoff } from '@rawdesk/occupancy/handoff';
+import { beginHandoff, holdForSummary, placementReceipt, summaryRef, type FirstInput, type OutgoingSeat, type PlacementHandoff, type SummaryHandoff } from '@rawdesk/occupancy/handoff';
 import { canAppointRole } from '@rawdesk/organization/workers';
 import { accountHandlers, type AccountCommandPorts } from './account-commands.js';
 import { workScope } from './assignment-commands.js';
@@ -27,10 +27,13 @@ export type PlacementTarget = {
   selection: HarnessSelection; account?: RegisteredAccount; deviceId?: string; instanceId?: string; workspace?: WorkspaceRef; generation: number; sourceWatermark: number;
 };
 
+// A summary is written later by the outgoing Agent. Registration keeps what the reply is measured against.
+export type SummaryRequest = Pick<SummaryHandoff, 'base' | 'capacity' | 'prompt' | 'waitUntil'>;
+
 export interface OccupancyCommandPorts extends Omit<AccountCommandPorts, 'handoff'> {
   // The target execution combination resolves its own model/configuration and first input.
   prepare(tx: TransactionReader, target: PlacementTarget):
-    { settings: Omit<OccupantSettings, 'sessionId'>; input: FirstInput; changes?: DomainChanges } | FailedReceipt;
+    { settings: Omit<OccupantSettings, 'sessionId'>; input: FirstInput | SummaryRequest; changes?: DomainChanges } | FailedReceipt;
   outgoing(tx: TransactionReader, current: Occupant, commandId: string, retiringWorker: boolean):
     { trees: OutgoingSeat['trees']; changes: DomainChanges };
   // The existing H-4 handler owns the Worker archive, worktree history and token revocation.
@@ -57,8 +60,8 @@ export const checkPlacementWrite: typeof checkSessionWrite = (tx, command, calle
 };
 
 function combine(...changes: DomainChanges[]): DomainChanges {
-  return { rows: changes.flatMap(c => c.rows ?? []), events: changes.flatMap(c => c.events ?? []),
-    outbox: changes.flatMap(c => c.outbox ?? []) };
+  return { rows: changes.flatMap(c => c.rows ?? []), deletes: changes.flatMap(c => c.deletes ?? []),
+    events: changes.flatMap(c => c.events ?? []), outbox: changes.flatMap(c => c.outbox ?? []) };
 }
 
 function previousSelection(tx: TransactionReader, role: RoleAddress, scope: ExecutionScope, current?: Occupant) {
@@ -80,7 +83,8 @@ export function occupancyHandlers(services: OccupancyCommandPorts) {
     if (!legacyClose && !canAppointRole(tx, role)) return fail('NOT_FOUND', 'target.roleId');
     const current = tx.readRow(currentRef(role))?.value;
     const occupied = typeof current?.sessionId === 'string' ? current as Occupant : undefined;
-    if (tx.readRow(placementRef(role))?.value.state === 'pendingHandoff') return fail('WRITE_CONFLICT', 'params.occupancyGeneration');
+    if (tx.readRow(placementRef(role))?.value.state === 'pendingHandoff' || tx.readRow(summaryRef(role)))
+      return fail('WRITE_CONFLICT', 'params.occupancyGeneration');
     if (method === 'occupancy.close' && !legacyClose && tx.readRow({ domain: 'organization.worker', id: role.roleId }))
       return fail('INVALID_ARGUMENT', 'params.kind');
     const legacy = legacyClose ? services.closeWorker.decide(tx, request, caller) : undefined;
@@ -94,10 +98,12 @@ export function occupancyHandlers(services: OccupancyCommandPorts) {
       generation: Number(current?.occupancyGeneration ?? 0), state: occupied ? 'pendingHandoff' : 'active',
       operation: legacyClose ? 'retireWorker' : operations[method],
       operator: { principal: caller.principal, subjectId: caller.subjectId, sourceGeneration: caller.sourceGeneration, source: caller.source } };
-    let input: FirstInput | undefined;
+    let input: FirstInput | SummaryRequest | undefined;
     let settingsChanges: DomainChanges = {};
+    let summaryTarget: SummaryHandoff['target'] | undefined;
+    let oldScope: ExecutionScope | undefined;
     if (method !== 'occupancy.close') {
-      const oldScope = occupied ? readExecutionScope(role.worldId, occupied) : workScope(tx, {}, role);
+      oldScope = occupied ? readExecutionScope(role.worldId, occupied) : workScope(tx, {}, role);
       const scope = accountIntent ? readExecutionScope(role.worldId, accountIntent.scope) : oldScope;
       const qualifiedRemote = 'instanceId' in params && !sameInstance(params, tx.world);
       const explicit = qualifiedRemote || ('instanceId' in params && params.selection);
@@ -121,9 +127,10 @@ export function occupancyHandlers(services: OccupancyCommandPorts) {
         previous?.driverId === driverId || requested.accountRef === previous?.accountRef ? previous : undefined);
       const mode = 'mode' in params && params.mode ? params.mode : 'clear';
       const deviceId = 'deviceId' in params ? params.deviceId : undefined;
+      const placed = { ...('instanceId' in params && { instanceId: params.instanceId, workspace: params.workspace }),
+        ...(deviceId && { deviceId }), ...(registered && { account: registered.account }) };
       const prepared = services.prepare(tx, { role, commandId, handoffId, scope, selection, mode,
-        generation: record.generation + 1, ...('instanceId' in params && { instanceId: params.instanceId, workspace: params.workspace }),
-        ...(deviceId && { deviceId }), ...(registered && { account: registered.account }), sourceWatermark });
+        generation: record.generation + 1, ...placed, sourceWatermark });
       if ('error' in prepared) return prepared;
       const { settings } = prepared;
       if ('instanceId' in params && settings.execution.instanceId !== params.instanceId) return fail('PEER_IDENTITY_MISMATCH', 'params.instanceId');
@@ -136,6 +143,15 @@ export function occupancyHandlers(services: OccupancyCommandPorts) {
       record.successor = { settings: { ...settings, sessionId: randomUUID() }, selection, ...(binding && { binding: { ...binding, selection } }) };
       input = prepared.input;
       settingsChanges = prepared.changes ?? {};
+      summaryTarget = { selection, ...placed };
+    }
+    if (input && 'waitUntil' in input) {
+      // The outgoing Agent writes the summary in its own session. Nothing is revoked or released until it is ready.
+      if (!occupied || !summaryTarget || !oldScope) return fail('INVALID_ARGUMENT', 'params.mode');
+      const summary: SummaryHandoff = { handoffId, record, target: summaryTarget, ...input, phase: 'waiting',
+        session: { sessionId: occupied.sessionId, accountRef: occupied.accountRef, execution: occupied.execution, scope: oldScope } };
+      return { status: 'received' as const, result: placementReceipt(record), actionId: handoffId,
+        changes: combine(settingsChanges, holdForSummary(tx, summary)) };
     }
     let retired: DomainChanges = {};
     if (occupied) {

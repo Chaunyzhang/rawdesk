@@ -273,10 +273,21 @@ export function peerRoundRoute(endpoint: LocalEndpoint, versionRoot: string, pai
           if (!await executor.ownsProbe(world, p.probe.tree, p.probe.session.round, p.probe.account)) throw localFailure('ACCESS_DENIED');
           yield await host.probe(p.probe, world, signal); return;
         case 'execution.openRound': {
+          const subject = { peer: live.peer, connectionGeneration: live.connectionGeneration };
           yield await executor.open(link, p.frame, p.context, live.signal, async (method, params) => {
-            const result = await callback({ peer: live.peer, connectionGeneration: live.connectionGeneration }, p.frame.launch, live.signal, method, params);
+            const result = await callback(subject, p.frame.launch, live.signal, method, params);
             if (method === 'consume' && result === 'consumed') void startStreams(p.frame.launch, false).catch(() => {});
             return result;
+          }, async (source, resume) => {
+            const id = source.tree.launchId;
+            // An exited tree has no proxy to seal its capture. Send what its spool still holds.
+            const flushOffline = () => peerStreams(endpoint.instanceRoot, join(socketDirectory(endpoint), id), source,
+              { ...link, commandVersions: { ...live.commandVersions, 'execution.archiveAck': live.commandVersions['execution.segment']! } },
+              live.signal, (segment, bytes, stop) => route.chunk!(live.peer, live.connectionGeneration, { protocolMajor: 1,
+                commandId: segment.header.requestId, method: segment.kind, target: world, params: { segment } }, bytes, stop), true).flush();
+            await host.retireSource(source, resume, flushOffline);
+            started.get(id)?.stop.abort();
+            started.delete(id);
           });
           return;
         }

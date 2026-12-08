@@ -33,7 +33,7 @@ type Observation = { ready: boolean; generation: string };
 export function mailSchedule(deps: {
   options: Start; world: WorldAddress; db: DatabaseSync; state: WriterState; commit: Commit;
   committed: Pick<BroadcastChannel, 'postMessage'>;
-  reconcileRetired?(launch: Launch): Promise<void | 'retry'>; recoverPlacement?(): void; toolDescriptions?(): string;
+  reconcileRetired?(launch: Launch): Promise<void | 'retry'>; recoverPlacement?(): number | undefined; toolDescriptions?(): string;
   forget(roleId: string, launchId: string): void;
   liveControls: Map<string, LiveControl>; now?: () => number;
   wake(role: RoleAddress, unsent?: MailIntent, occurrence?: Occurrence): Promise<void | 'retry'>;
@@ -64,6 +64,8 @@ export function mailSchedule(deps: {
     const row = db.prepare("SELECT value_json->>'$.execution.deviceId' AS device, value_json->>'$.execution.instanceId' AS instance FROM current_rows WHERE domain='occupancy.current' AND id=?").get(role.roleId);
     return !!row?.device && (row.device !== world.deviceId || row.instance !== world.instanceId);
   }
+  const waitingSummaries = db.prepare("SELECT id FROM current_rows WHERE domain='occupancy.summary' AND value_json->>'$.phase'='waiting'");
+  const summaries = db.prepare("SELECT 1 FROM current_rows WHERE domain='occupancy.summary' LIMIT 1");
   const pendingRemoteHandoff = db.prepare(`SELECT 1 FROM current_rows WHERE domain='occupancy.handoff'
     AND value_json->>'$.state'='pendingHandoff' AND (value_json->>'$.outgoing.execution.deviceId'<>?
     OR value_json->>'$.outgoing.execution.instanceId'<>?) LIMIT 1`);
@@ -126,6 +128,8 @@ export function mailSchedule(deps: {
       if (control) control.drive();
       else launch(role);
     }
+    // A summary handoff opens its round in the original session once that seat has no live round.
+    for (const row of waitingSummaries.all()) if (!liveControls.has(String(row.id))) launch({ ...world, roleId: String(row.id) });
   }
   let lastPeerScan: number | undefined;
   function driveWithoutLocalHost() {
@@ -225,7 +229,7 @@ export function mailSchedule(deps: {
       report,
     });
   }
-  let childExpiry: NodeJS.Timeout | undefined;
+  let childExpiry: NodeJS.Timeout | undefined, summaryExpiry: NodeJS.Timeout | undefined;
   let childDeadline: number | undefined;
   function childPermissions(attemptId?: string) {
     if (!attemptId) {
@@ -285,6 +289,12 @@ export function mailSchedule(deps: {
   function schedule(attemptId?: string) {
     if (!active()) return;
     if (pendingRemoteHandoff.get(world.deviceId, world.instanceId)) retry();
+    // Summary handoffs advance on each schedule and at their next deadline, including deadlines restored after a restart.
+    if (summaries.get()) {
+      const next = deps.recoverPlacement?.();
+      clearTimeout(summaryExpiry);
+      if (next !== undefined) summaryExpiry = setTimeout(schedule, Math.max(0, next - Date.now())).unref();
+    }
     childPermissions(attemptId);
     const configured = db.prepare(`SELECT 1 FROM current_rows WHERE domain IN
       ('wakeups.schedule','wakeups.wait','wakeups.loop','wakeups.source','wakeups.occurrence')
@@ -302,5 +312,5 @@ export function mailSchedule(deps: {
     for (const controls of liveControls.values()) controls.drive();
     schedule();
   }
-  return { schedule, recover, close() { clearTimeout(retryPeers); clearTimeout(childExpiry); polling?.(); lifetime.abort(); } };
+  return { schedule, recover, close() { clearTimeout(retryPeers); clearTimeout(childExpiry); clearTimeout(summaryExpiry); polling?.(); lifetime.abort(); } };
 }
