@@ -9,11 +9,12 @@ import { isDeepStrictEqual as equal } from 'node:util';
 import { ChunkSendError, sendMissingChunks, type ChunkChannel } from '@rawdesk/artifact-store/chunk-client';
 import { createChunkReceiver } from '@rawdesk/artifact-store/chunks';
 import { registered } from '@rawdesk/artifact-store/delivery';
-import { workScope, type PeerIntent, type PeerMailServices } from '@rawdesk/command-runtime/assignment-commands';
+import { workScope, type PeerMailServices } from '@rawdesk/command-runtime/assignment-commands';
 import { execute } from '@rawdesk/command-runtime/execute';
+import type { PeerSentLetter } from '@rawdesk/command-runtime/peer-outbox';
 import type { AuthenticatedCaller, TransactionPort, TransactionReader } from '@rawdesk/command-runtime/ports';
 import { isLocalOwner } from '@rawdesk/command-runtime/session-caller';
-import { canonicalJson, readExecutionScope, type WorldAddress, type InstanceAddress, type Message,
+import { canonicalJson, readExecutionScope, type WorldAddress, type ExecutionScope, type InstanceAddress, type Message,
   type Receipt, type RoleAddress, type WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { checkPeerIdentity, peerCommandKey, sameWorld, sameInstance, type ChunkProgress, type ChunkTransferRef, type DeviceObservation,
   type PeerAttachmentEvidence, type PeerHello, type PeerMailRecord } from '@rawdesk/contracts/devices';
@@ -81,10 +82,31 @@ function visible(db: DatabaseSync, world: WorldAddress, caller: AuthenticatedCal
   return openRoleActivityRead(db, { world }, { author: { ...world, kind: caller.principal, subjectId: caller.subjectId },
     trustedOwner: isLocalOwner(caller, world) });
 }
+function messageScope(db: DatabaseSync, tx: Reader, messageId: string): { scope: ExecutionScope['scope']; scopeId?: string } | undefined {
+  const message = value<Message>(tx, 'conversations.message', messageId);
+  if (message) return { scope: message.scope, ...(message.scopeId !== undefined && { scopeId: message.scopeId }) };
+  const mapped = db.prepare('SELECT scope, scope_id FROM memory_message_map WHERE message_id=?').get(messageId) as
+    { scope?: unknown; scope_id?: unknown } | undefined;
+  if (mapped) {
+    return {
+      scope: String(mapped.scope) as ExecutionScope['scope'],
+      ...(typeof mapped.scope_id === 'string' && { scopeId: mapped.scope_id }),
+    };
+  }
+  const pending = db.prepare(`SELECT scope, scope_id FROM memory_pending_sources
+    WHERE message_id=? AND category IN ('message','assignment','delivery','correction') LIMIT 1`).get(messageId) as
+    { scope?: unknown; scope_id?: unknown } | undefined;
+  if (pending) {
+    return {
+      scope: String(pending.scope) as ExecutionScope['scope'],
+      ...(typeof pending.scope_id === 'string' && { scopeId: pending.scope_id }),
+    };
+  }
+}
 function permitsLetter(db: DatabaseSync, tx: Reader, caller: AuthenticatedCaller, letter: Letter) {
   const session = currentSession(tx, caller);
-  const message = value<Message>(tx, 'conversations.message', letter.messageId);
-  return message && (!session || session.scope === 'world' || (message.scope === 'node' && session.scopeId === message.scopeId)) &&
+  const scope = messageScope(db, tx, letter.messageId);
+  return scope && (!session || session.scope === 'world' || (scope.scope === 'node' && session.scopeId === scope.scopeId)) &&
     visible(db, tx.world, caller).mailIsVisible(letter.messageId);
 }
 function receivedKey(asset: ScopedArtifactRef) {
@@ -170,12 +192,12 @@ export function assignmentAttachments(db: DatabaseSync, world: WorldAddress, cal
   const tx = rows(db, world);
   const evidence = paired(tx, original.origin.role) ? [...incoming] : [];
   const view = visible(db, world, caller);
-  for (const row of db.prepare(`SELECT o.payload_json, s.value_json FROM outbox o JOIN current_rows s
-    ON s.domain='devices.peerSendState' AND s.id=o.action_id WHERE o.kind='devices.peerMail'
-    AND o.payload_json->>'$.content.original.assignmentId'=?`).iterate(original.assignmentId)) {
-    const { content, mail } = JSON.parse(String(row.payload_json)) as PeerIntent;
-    if (equal(content.original, original) && paired(tx, mail.target) && view.mailIsVisible(content.message.messageId)) {
-      evidence.push(...JSON.parse(String(row.value_json)).attachments ?? []);
+  for (const row of db.prepare(`SELECT l.value_json AS letter, s.value_json AS state FROM current_rows l JOIN current_rows s
+    ON s.domain='devices.peerSendState' AND s.id=l.id WHERE l.domain='devices.peerSentLetter'
+    AND l.value_json->>'$.original.assignmentId'=?`).iterate(original.assignmentId)) {
+    const letter = JSON.parse(String(row.letter)) as PeerSentLetter;
+    if (equal(letter.original, original) && paired(tx, letter.mail.target) && view.mailIsVisible(letter.messageId)) {
+      evidence.push(...JSON.parse(String(row.state)).attachments ?? []);
     }
   }
   if (!sameWorld(original.origin.role, world) || !paired(tx, original.assignee)) return readableAttachments(db, world, caller, evidence);
@@ -517,9 +539,9 @@ export function worldArtifacts(options: Start, world: WorldAddress, db: Database
     clearTimeout(retries.get(key)?.timer);
     retries.delete(key);
   }
-  const pending = db.prepare(`SELECT o.action_id, o.payload_json, s.value_json FROM outbox o
-    JOIN current_rows s ON s.domain='devices.peerSendState' AND s.id=o.action_id
-    WHERE o.kind='devices.peerMail' AND s.value_json->>'$.status'='confirmed'
+  const pending = db.prepare(`SELECT l.id AS action_id, l.value_json AS letter, s.value_json FROM current_rows l
+    JOIN current_rows s ON s.domain='devices.peerSendState' AND s.id=l.id
+    WHERE l.domain='devices.peerSentLetter' AND s.value_json->>'$.status'='confirmed'
       AND EXISTS (SELECT 1 FROM json_each(s.value_json, '$.attachments') e WHERE e.value->>'$.state'='pending')`);
   async function upload(mail: PeerMailRecord, manifest: ChunkManifest, signal: AbortSignal) {
     const link = await transport.control(mail.target, signal);
@@ -548,10 +570,10 @@ export function worldArtifacts(options: Start, world: WorldAddress, db: Database
     if (!state.active || state.closing || state.relinquished) return;
     const wanted = new Set<string>();
     for (const row of pending.iterate()) {
-      const { mail, content } = JSON.parse(String(row.payload_json)) as PeerIntent;
+      const { mail, attachments } = JSON.parse(String(row.letter)) as PeerSentLetter;
       if (!paired(tx, mail.target)) continue;
       const evidence: PeerAttachmentEvidence[] = JSON.parse(String(row.value_json)).attachments ?? [];
-      for (const m of content.attachments) {
+      for (const m of attachments) {
         if (evidence.some(e => e.state === 'ready' && equal(e.asset, m.asset))) continue;
         const key = canonicalJson([row.action_id, m.uploadId]);
         wanted.add(key);

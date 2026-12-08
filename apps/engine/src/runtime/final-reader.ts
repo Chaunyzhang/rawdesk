@@ -12,7 +12,7 @@ import { openRoleActivityRead } from '@rawdesk/sqlite-store/role-activity-read';
 import { readBlindReply } from '@rawdesk/sqlite-store/source-visibility';
 import { hasRole } from '@rawdesk/organization/workers';
 import { checkHarnessCaller, type HarnessRequest } from '@rawdesk/command-runtime/harness-ports';
-import type { RoleAddress } from '@rawdesk/contracts/base';
+import type { ExecutionScope, Message, MessageAuthor, MessageCauseKind, RoleAddress } from '@rawdesk/contracts/base';
 import type { LiveResource } from '@rawdesk/contracts/driver';
 import { currentRef } from '@rawdesk/occupancy/attempt';
 import { occupancyStatus } from '../execution/wake.js';
@@ -23,7 +23,6 @@ import type { AuthenticatedCaller, TransactionReader } from '@rawdesk/command-ru
 import type { sessionCaller } from '@rawdesk/command-runtime/session-caller';
 import type { WorkRequest } from '@rawdesk/command-runtime/work-ports';
 import type { ManagedAction } from '@rawdesk/contracts/approval';
-import type { Message } from '@rawdesk/contracts/base';
 import type { InterruptReceipt } from '@rawdesk/contracts/intervention';
 import type { OriginalRecord } from '@rawdesk/contracts/original';
 import type { OriginalSource, RoundAttempt } from '@rawdesk/contracts/round';
@@ -134,9 +133,29 @@ export function serveFinalReader(options: WorldDatabase & { channel?: string }) 
         author: author ?? { ...world, kind: 'role', subjectId: source.round.role.roleId } } };
     },
     approval(approval) {
+      const originRow = byKey.get('approvals.mailOrigin', approval.actionId);
+      if (originRow) {
+        const { author, body, occurredAtMs, commandId } = JSON.parse(String(originRow.value_json)) as {
+          author: MessageAuthor; body: string; occurredAtMs: number; commandId: string;
+        };
+        return { author, body, occurredAtMs, commandId };
+      }
       const { binding } = required<ManagedAction>('approvals.action', approval.actionId);
+      const mapped = db.prepare('SELECT record_id, sender_json, occurred_at_ms, command_id FROM memory_message_map WHERE message_id=?')
+        .get(binding.mailbox.messageId) as Record<string, unknown> | undefined;
+      if (mapped) {
+        const origRow = byKey.get('memory.original', String(mapped.record_id));
+        const orig = origRow && (JSON.parse(String(origRow.value_json)) as OriginalRecord);
+        if (orig && typeof orig.body === 'string') {
+          return {
+            author: JSON.parse(String(mapped.sender_json)) as MessageAuthor,
+            body: orig.body,
+            occurredAtMs: Number(mapped.occurred_at_ms),
+            commandId: String(mapped.command_id),
+          };
+        }
+      }
       const mail = required<Message>('conversations.message', binding.mailbox.messageId);
-      const mapped = db.prepare('SELECT occurred_at_ms FROM memory_message_map WHERE message_id=?').get(mail.messageId);
       const pending = db.prepare(`SELECT payload_json FROM memory_pending_sources
         WHERE message_id=? AND category IN ('message','assignment','delivery','correction') LIMIT 1`).get(mail.messageId);
       let occurredAtMs = mapped ? Number(mapped.occurred_at_ms) : undefined;
@@ -267,6 +286,15 @@ export function serveFinalReader(options: WorldDatabase & { channel?: string }) 
           };
         } else if (row<Message>('conversations.message', localId)) {
           sourceKey = messageSource(db, world, localId);
+        } else {
+          const pending = db.prepare(`SELECT holder_device_id, holder_instance_id, source_id FROM memory_pending_sources
+            WHERE message_id=? AND category IN ('message','assignment','delivery','correction') LIMIT 1`).get(localId);
+          if (pending) {
+            sourceKey = {
+              holder: { deviceId: String(pending.holder_device_id), instanceId: String(pending.holder_instance_id) },
+              sourceId: String(pending.source_id),
+            };
+          }
         }
       }
       if (localId && !sourceKey) sourceKey = row<OriginalSource>('memory.roundSource', localId) ?? row<OriginalSource>('execution.finalEvidence', localId) ?? { holder: world, sourceId: localId };
@@ -339,30 +367,42 @@ export function serveFinalReader(options: WorldDatabase & { channel?: string }) 
           } };
           let observe: string | undefined;
           try {
+            const viewer = conversationViewer(world, query.caller, query.trustedOwner === true);
+            const activity = openRoleActivityRead(db, { world }, viewer);
             const card = readApprovalCard(tx, query.request.params, query.caller, query.stored ? undefined : (tx, id) => {
               if (query.source === undefined) observe = id;
               return lookupTool(query.source)(tx, id);
             });
+            if (!activity.canReadAction(card.action.binding.actionId)) {
+              throw new ApprovalError('ACCESS_DENIED', 'approvals.read');
+            }
             if (observe) return { observe, execution: card.action.binding.execution, pinBase: card.action.binding.target.baseSha !== undefined };
             if (!card.report) {
               const attemptId = card.action.binding.originalAction.round.attemptId;
-              const speech = db.prepare(`SELECT body, commit_sequence, source_id FROM (
-                SELECT value_json ->> '$.body' AS body, commit_sequence, id AS source_id
+              const speech = db.prepare(`SELECT body, commit_sequence, holder_device_id, holder_instance_id, source_id, record_id, message_id FROM (
+                SELECT value_json ->> '$.body' AS body, commit_sequence,
+                    value_json ->> '$.holder.deviceId' AS holder_device_id, value_json ->> '$.holder.instanceId' AS holder_instance_id,
+                    id AS source_id, value_json ->> '$.recordId' AS record_id,
+                    CASE WHEN domain='execution.mailSource' THEN id ELSE NULL END AS message_id
                   FROM current_rows
                   WHERE domain IN ('execution.finalEvidence','execution.mailSource')
                     AND value_json ->> '$.round.attemptId'=?
                     AND (value_json ->> '$.activity.kind'='speech' OR value_json ->> '$.kind'='reply')
                     AND value_json ->> '$.activity.parentToolCallId' IS NULL
                 UNION ALL
-                SELECT value_json ->> '$.body' AS body, commit_sequence, value_json ->> '$.sourceId' AS source_id
-                  FROM current_rows
-                  WHERE domain='memory.original'
-                    AND value_json ->> '$.round.attemptId'=?
-                    AND value_json ->> '$.kind' IN ('message','reply','assignment','delivery','correction')
-                    AND value_json ->> '$.author.kind'='role'
-                    AND (value_json ->> '$.sourceId')<>?
+                SELECT r.value_json ->> '$.body' AS body, COALESCE(mm.commit_sequence, r.commit_sequence) AS commit_sequence,
+                    r.value_json ->> '$.holder.deviceId' AS holder_device_id, r.value_json ->> '$.holder.instanceId' AS holder_instance_id,
+                    r.value_json ->> '$.sourceId' AS source_id, r.id AS record_id, mm.message_id AS message_id
+                  FROM current_rows r
+                  LEFT JOIN memory_message_map mm ON mm.record_id = r.id
+                  WHERE r.domain='memory.original'
+                    AND r.value_json ->> '$.round.attemptId'=?
+                    AND r.value_json ->> '$.kind' IN ('message','reply','assignment','delivery','correction')
+                    AND r.value_json ->> '$.author.kind'='role'
+                    AND (r.value_json ->> '$.sourceId')<>?
                 UNION ALL
-                SELECT m.value_json ->> '$.body' AS body, p.created_commit_sequence AS commit_sequence, p.source_id AS source_id
+                SELECT m.value_json ->> '$.body' AS body, p.created_commit_sequence AS commit_sequence,
+                    p.holder_device_id, p.holder_instance_id, p.source_id, p.record_id, p.message_id
                   FROM memory_pending_sources p
                   JOIN current_rows m ON m.domain='conversations.message' AND m.id=p.message_id
                   WHERE p.attempt_id=? AND p.category IN ('message','assignment','delivery','correction')
@@ -371,18 +411,28 @@ export function serveFinalReader(options: WorldDatabase & { channel?: string }) 
                 attemptId, attemptId, card.action.binding.mailbox.messageId,
                 attemptId, card.action.binding.mailbox.messageId,
               );
-              const viewer = conversationViewer(world, query.caller, query.trustedOwner === true);
               for (const candidate of speech) {
-                if (canReadEvidence(db, viewer, { holder: world, sourceId: String(candidate.source_id) })) {
+                const holder = typeof candidate.holder_device_id === 'string' && typeof candidate.holder_instance_id === 'string'
+                  ? { deviceId: candidate.holder_device_id, instanceId: candidate.holder_instance_id }
+                  : world;
+                const sourceId = String(candidate.source_id);
+                const recordId = typeof candidate.record_id === 'string' ? candidate.record_id : undefined;
+                const messageId = typeof candidate.message_id === 'string' ? candidate.message_id : undefined;
+                if (activity.canRead({ holder, sourceId, ...(recordId !== undefined && { recordId }) }) &&
+                    activity.canReadId(sourceId) && (!messageId || activity.mailIsVisible(messageId))) {
                   card.latestSpeech = String(candidate.body); break;
                 }
               }
             }
             return { card };
           } catch (error) {
-            if (query.request.params.actionId !== undefined && error instanceof ApprovalError &&
-                error.code === 'INVALID_ARGUMENT' && error.location === 'approvalId') {
-              throw { error: { code: 'NOT_FOUND', location: 'params.actionId', retry: 'correctInput', correlationId: query.request.commandId } };
+            if (error instanceof ApprovalError) {
+              if (query.request.params.actionId !== undefined &&
+                  error.code === 'INVALID_ARGUMENT' && error.location === 'approvalId') {
+                throw { error: { code: 'NOT_FOUND', location: 'params.actionId', retry: 'correctInput', correlationId: query.request.commandId } };
+              }
+              const retry = error.code === 'WRITE_CONFLICT' ? 'reconcileFirst' : error.code === 'INVALID_ARGUMENT' ? 'correctInput' : 'none';
+              throw { error: { code: error.code, location: error.location, retry, correlationId: query.request.commandId } };
             }
             throw failure(error, query.request.commandId);
           }
@@ -428,9 +478,43 @@ export function serveFinalReader(options: WorldDatabase & { channel?: string }) 
               isDeepStrictEqual(row<SessionToken>('session.token', session.tokenDigest), session));
             for (const item of page.rows.filter(item => item.ref.domain === 'assignments.delivery')) {
               const delivery = item.row.value as Delivery;
-              if (canReadEvidence(db, viewer, { holder: world, sourceId: delivery.mail.messageId })) {
-                append(page, byKey.get('conversations.message', delivery.mail.messageId));
-                if (canReadSource && assignment && visibility.canReadId(id) && visibility.mailIsVisible(assignment.origin.messageId) &&
+              if (visibility.workIsVisible(delivery) && visibility.mailIsVisible(delivery.mail.messageId)) {
+                const liveMsg = byKey.get('conversations.message', delivery.mail.messageId);
+                if (liveMsg) {
+                  append(page, liveMsg);
+                } else {
+                  const mapped = db.prepare(`SELECT message_id, record_id, conversation_id, sender_json, recipients_json,
+                    scope, scope_id, world_id, command_id, member_version, cause_kind, cause_id, commit_sequence
+                    FROM memory_message_map WHERE message_id=?`).get(delivery.mail.messageId) as Record<string, unknown> | undefined;
+                  const origRow = mapped && byKey.get('memory.original', String(mapped.record_id));
+                  const orig = origRow && (JSON.parse(String(origRow.value_json)) as OriginalRecord);
+                  if (mapped && orig && typeof orig.body === 'string') {
+                    const msg: Message = {
+                      scope: String(mapped.scope) as ExecutionScope['scope'],
+                      worldId: String(mapped.world_id),
+                      ...(typeof mapped.scope_id === 'string' && { scopeId: mapped.scope_id }),
+                      messageId: String(mapped.message_id),
+                      conversationId: String(mapped.conversation_id),
+                      body: orig.body,
+                      ...(assignment && { workspace: assignment.workspace }),
+                      recipients: JSON.parse(String(mapped.recipients_json)) as RoleAddress[],
+                      ...(typeof mapped.cause_kind === 'string' && { causeKind: mapped.cause_kind as MessageCauseKind }),
+                      ...(typeof mapped.cause_id === 'string' && { causeId: mapped.cause_id }),
+                      sender: JSON.parse(String(mapped.sender_json)) as MessageAuthor,
+                      memberVersion: Number(mapped.member_version),
+                      commandId: String(mapped.command_id),
+                      commitSequence: Number(mapped.commit_sequence),
+                      recordId: String(mapped.record_id),
+                    };
+                    page.rows.push({
+                      ref: { domain: 'conversations.message', id: msg.messageId },
+                      row: { version: 1, value: msg },
+                      commitSequence: msg.commitSequence,
+                    });
+                  }
+                }
+                if (canReadSource && assignment && visibility.workIsVisible(assignment) &&
+                    visibility.canReadId(id) && visibility.mailIsVisible(assignment.origin.messageId) &&
                     visibility.canReadId(delivery.deliveryId)) append(page, byKey.get('assignments.remoteDelivery', delivery.deliveryId));
               }
               for (const ref of delivery.artifacts) {

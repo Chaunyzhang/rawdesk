@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import type { WorldAddress, ErrorCode, FailedReceipt, MessageAuthor, RecipientReceipt, RequestEnvelope, RoleAddress, SendMessageParams, WorkspaceRef } from '@rawdesk/contracts/base';
+import type { ExecutionScope, WorldAddress, ErrorCode, FailedReceipt, MessageAuthor, RecipientReceipt, RequestEnvelope, RoleAddress, SendMessageParams, WorkspaceRef } from '@rawdesk/contracts/base';
 import { checkPeerAcknowledgement, peerOutboxKey, peerParamsDigest, type AuthenticatedMailLink,
   type CancelPeerMailParams, type CancelPeerMailResult, type PeerAttachmentEvidence, type PeerMailAcknowledgement, type PeerMailContent, type PeerMailEnvelope, type PeerMailRecord,
   type PeerSequenceGap } from '@rawdesk/contracts/devices';
@@ -98,6 +98,19 @@ export type PeerSendEvidence = {
   attachments?: PeerAttachmentEvidence[];
 };
 
+export interface PeerSentLetter {
+  mail: PeerMailRecord;
+  scope: ExecutionScope['scope'];
+  scopeId?: string;
+  messageId: string;
+  conversationId: string;
+  sender: MessageAuthor;
+  recipients: readonly RoleAddress[];
+  attachments: readonly ChunkManifest[];
+  original?: MailContent['original'];
+  [key: string]: unknown;
+}
+
 export function checkPeerAudience(content: MailContent, target: WorldAddress) {
   const { recipients, mentions } = content.message;
   if (recipients.length && !recipients.some(r => sameWorld(target, r)))
@@ -112,8 +125,23 @@ export function enqueuePeerMail(tx: TransactionReader, index: PeerMailIndex, rou
   const mail: PeerMailRecord = { source: route.source, target: route.target, sourceGeneration: route.sourceGeneration,
     sourceSequence: index.lastSent(route) + 1, commandId, sourceCommitSequence: tx.commitSequence, paramsDigest: peerParamsDigest(content) };
   const id = peerOutboxKey(mail);
+  const letter: PeerSentLetter = {
+    mail,
+    scope: content.message.scope,
+    ...(content.message.scopeId !== undefined && { scopeId: content.message.scopeId }),
+    messageId: content.message.messageId,
+    conversationId: content.message.conversationId,
+    sender: content.message.sender,
+    recipients: content.message.recipients,
+    attachments: content.attachments,
+    ...(content.original && { original: content.original }),
+  };
   const changes: DomainChanges = {
-    rows: [peerChange('devices.peerOutbox', id, mail), peerChange('devices.peerSendState', id, { status: 'queued' })],
+    rows: [
+      peerChange('devices.peerOutbox', id, mail),
+      peerChange('devices.peerSendState', id, { status: 'queued' }),
+      peerChange('devices.peerSentLetter', id, letter),
+    ],
     outbox: [{ kind: 'devices.peerMail', actionId: id, commandId, payload: { mail, content } }],
     events: [deliveryChanged(tx, id, mail, { waitingForPeer: true })],
   };
@@ -208,19 +236,20 @@ function sameRole(left: RoleAddress, right: RoleAddress) {
 }
 
 // Role and attachment observations can arrive later than the mail receipt, or out of order.
-function mergeEvidence(previous: PeerSendEvidence, ack: PeerMailAcknowledgement, content: MailContent): PeerSendEvidence {
+function mergeEvidence(previous: PeerSendEvidence, ack: PeerMailAcknowledgement,
+  letter: Pick<PeerSentLetter, 'messageId' | 'recipients' | 'attachments'>): PeerSendEvidence {
   const roles = [...previous.roles ?? []];
   const statuses = ['pending', 'received', 'consumed'];
   for (const role of ack.roles ?? []) {
-    if (role.messageId !== content.message.messageId || role.commitSequence < ack.mail.targetCommitSequence || !sameWorld(role.recipient, ack.mail.target) ||
-        !content.message.recipients.some(r => sameRole(r, role.recipient))) throw peerFailure('INVALID_ARGUMENT', 'peer.roles');
+    if (role.messageId !== letter.messageId || role.commitSequence < ack.mail.targetCommitSequence || !sameWorld(role.recipient, ack.mail.target) ||
+        !letter.recipients.some(r => sameRole(r, role.recipient))) throw peerFailure('INVALID_ARGUMENT', 'peer.roles');
     const i = roles.findIndex(r => sameRole(r.recipient, role.recipient));
     if (i < 0) roles.push(role);
     else if (statuses.indexOf(role.status) > statuses.indexOf(roles[i]!.status)) roles[i] = role;
   }
   const attachments = [...previous.attachments ?? []];
   for (const evidence of ack.attachments ?? []) {
-    const manifest = content.attachments.find(m => isDeepStrictEqual(m.asset, evidence.asset));
+    const manifest = letter.attachments.find(m => isDeepStrictEqual(m.asset, evidence.asset));
     if (!manifest || (evidence.progress && (evidence.progress.uploadId !== manifest.uploadId ||
         !isDeepStrictEqual(evidence.progress.asset, evidence.asset)))) {
       throw peerFailure('INVALID_ARGUMENT', 'peer.attachments');
@@ -243,7 +272,7 @@ function mergeEvidence(previous: PeerSendEvidence, ack: PeerMailAcknowledgement,
 
 const validAck = getValidator('#/definitions/PeerMailAcknowledgement');
 
-export function acknowledgePeerMail(tx: WriteTransaction, index: PeerMailIndex, link: AuthenticatedMailLink, ack: PeerMailAcknowledgement) {
+export function acknowledgePeerMail(tx: WriteTransaction, _index: PeerMailIndex, link: AuthenticatedMailLink, ack: PeerMailAcknowledgement) {
   if (typeof ack === 'object' && ack !== null && 'protocolMajor' in ack && ack.protocolMajor !== 1)
     throw peerFailure('PROTOCOL_UNSUPPORTED', 'peer.acknowledgement');
   if (!validAck(ack)) throw peerFailure('INVALID_ARGUMENT', 'peer.acknowledgement');
@@ -255,9 +284,9 @@ export function acknowledgePeerMail(tx: WriteTransaction, index: PeerMailIndex, 
   if (error) throw peerFailure(error, 'peer.acknowledgement');
   const state = sendState(tx, id);
   if (state.value.status === 'queued' || state.value.status === 'cancelled') throw peerFailure('WRITE_CONFLICT', 'peer.sendState');
-  const intent = index.intent(id);
-  if (!intent) throw peerFailure('INVALID_ARGUMENT', 'peer.outbox');
-  const next = mergeEvidence(state.value, ack, intent.content);
+  const letter = tx.readRow({ domain: 'devices.peerSentLetter', id })?.value as PeerSentLetter | undefined;
+  if (!letter) throw peerFailure('INVALID_ARGUMENT', 'peer.outbox');
+  const next = mergeEvidence(state.value, ack, letter);
   if (isDeepStrictEqual(state.value, next) && original.targetCommitSequence !== undefined) return;
   const { status: _status, ...evidence } = next;
   tx.apply({

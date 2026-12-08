@@ -3,11 +3,12 @@ import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { remoteAssignmentKey, type PeerAssignment } from '@rawdesk/command-runtime/peer-inbox';
-import type { PeerSendEvidence } from '@rawdesk/command-runtime/peer-outbox';
-import type { WorldAddress, Message, RequestEnvelope, RoleAddress } from '@rawdesk/contracts/base';
-import { checkPeerIdentity, peerCommandKey, sameWorld, type DeviceObservation, type PeerAttachmentEvidence, type PeerMailContent, type PeerMailRecord } from '@rawdesk/contracts/devices';
+import type { PeerSendEvidence, PeerSentLetter } from '@rawdesk/command-runtime/peer-outbox';
+import type { WorldAddress, ExecutionScope, Message, MessageAuthor, MessageCauseKind, RequestEnvelope, RoleAddress, WorkspaceRef } from '@rawdesk/contracts/base';
+import { checkPeerIdentity, peerCommandKey, sameWorld, type DeviceObservation, type PeerAttachmentEvidence, type PeerMailRecord } from '@rawdesk/contracts/devices';
 import type { OperationTypes } from '@rawdesk/contracts/devices/operations';
 import type { DeliveryLookup, DeliveryStatus, PeerDeliveryEvidence, PeerDeliveryLookup, PeerWaitingReason } from '@rawdesk/contracts/intervention';
+import type { OriginalRecord } from '@rawdesk/contracts/original';
 import type { ArtifactVersion, Delivery, Worktree, Assignment, AssignmentView, RemoteAssignmentRef } from '@rawdesk/contracts/work';
 import type { ConversationViewer } from '@rawdesk/conversations/visibility';
 import { localFailure } from '@rawdesk/device-transport/local';
@@ -25,6 +26,91 @@ type FiledLetter = { messageId: string; sourceMessageId: string; attachments: Pe
 function readRow<T>(db: DatabaseSync, domain: string, id: string): T | undefined {
   const row = db.prepare('SELECT value_json FROM current_rows WHERE domain=? AND id=?').get(domain, id);
   return row && JSON.parse(String(row.value_json));
+}
+
+interface MessageMeta {
+  conversationId: string;
+  sender: MessageAuthor;
+  recipients: readonly RoleAddress[];
+  causeId?: string;
+  live?: Message;
+  isDeliveredTo(role: RoleAddress): boolean;
+}
+
+function readMessageMeta(db: DatabaseSync, localWorld: WorldAddress, messageId: string): MessageMeta | undefined {
+  const live = readRow<Message>(db, 'conversations.message', messageId);
+  if (live) {
+    return {
+      conversationId: live.conversationId,
+      sender: live.sender,
+      recipients: live.recipients,
+      ...(live.causeId !== undefined && { causeId: live.causeId }),
+      live,
+      isDeliveredTo: role => !!roleDelivery(db, role, live),
+    };
+  }
+  const mapped = db.prepare(`SELECT conversation_id, sender_json, recipients_json, cause_id
+    FROM memory_message_map WHERE message_id=?`).get(messageId) as Record<string, unknown> | undefined;
+  if (mapped) {
+    const conversationId = String(mapped.conversation_id);
+    const sender = JSON.parse(String(mapped.sender_json)) as MessageAuthor;
+    const recipients = JSON.parse(String(mapped.recipients_json)) as RoleAddress[];
+    return {
+      conversationId,
+      sender,
+      recipients,
+      ...(typeof mapped.cause_id === 'string' && { causeId: mapped.cause_id }),
+      isDeliveredTo: role => sameWorld(role, localWorld) && recipients.some(r => isDeepStrictEqual(r, role)),
+    };
+  }
+  const pending = db.prepare(`SELECT conversation_id, payload_json
+    FROM memory_pending_sources WHERE message_id=? AND category IN ('message','assignment','delivery','correction') LIMIT 1`).get(messageId) as
+    Record<string, unknown> | undefined;
+  if (pending && typeof pending.conversation_id === 'string') {
+    const payload = typeof pending.payload_json === 'string'
+      ? (JSON.parse(pending.payload_json) as { sender?: MessageAuthor; recipients?: RoleAddress[]; causeId?: string })
+      : {};
+    if (!payload.sender) return undefined;
+    const conversationId = pending.conversation_id;
+    const sender = payload.sender;
+    const recipients: RoleAddress[] = Array.isArray(payload.recipients) ? payload.recipients : [];
+    return {
+      conversationId,
+      sender,
+      recipients,
+      ...(payload.causeId !== undefined && { causeId: payload.causeId }),
+      isDeliveredTo: role => sameWorld(role, localWorld) && recipients.some(r => isDeepStrictEqual(r, role)),
+    };
+  }
+}
+
+function reconstructMessage(db: DatabaseSync, messageId: string, workspace?: WorkspaceRef): Message | undefined {
+  const live = readRow<Message>(db, 'conversations.message', messageId);
+  if (live) return live;
+  const mapped = db.prepare(`SELECT message_id, record_id, conversation_id, sender_json, recipients_json, scope, scope_id,
+    world_id, command_id, member_version, cause_kind, cause_id, commit_sequence
+    FROM memory_message_map WHERE message_id=?`).get(messageId) as Record<string, unknown> | undefined;
+  if (!mapped) return undefined;
+  const recordId = String(mapped.record_id);
+  const original = readRow<OriginalRecord>(db, 'memory.original', recordId);
+  if (!original || original.body === undefined) return undefined;
+  return {
+    scope: String(mapped.scope) as ExecutionScope['scope'],
+    worldId: String(mapped.world_id),
+    ...(typeof mapped.scope_id === 'string' && { scopeId: mapped.scope_id }),
+    messageId: String(mapped.message_id),
+    conversationId: String(mapped.conversation_id),
+    body: original.body,
+    ...(workspace && { workspace }),
+    recipients: JSON.parse(String(mapped.recipients_json)) as RoleAddress[],
+    ...(typeof mapped.cause_kind === 'string' && { causeKind: mapped.cause_kind as MessageCauseKind }),
+    ...(typeof mapped.cause_id === 'string' && { causeId: mapped.cause_id }),
+    sender: JSON.parse(String(mapped.sender_json)) as MessageAuthor,
+    memberVersion: Number(mapped.member_version),
+    commandId: String(mapped.command_id),
+    commitSequence: Number(mapped.commit_sequence),
+    recordId,
+  };
 }
 
 export function sendWaitingReason(tx: PrivacyReader, mail: PeerMailRecord, status: PeerSendEvidence['status']): PeerWaitingReason | undefined {
@@ -53,7 +139,6 @@ export function peerDeliveryStatus(db: DatabaseSync, viewer: ConversationViewer,
     LEFT JOIN peer_mail_watermarks w ON w.domain=p.domain AND w.stream_id=p.stream_id
     WHERE (? IS NULL OR p.command_id=?) ORDER BY p.recorded_at_commit,p.command_key`).iterate(commandId ?? null, commandId ?? null);
   const gaps = db.prepare('SELECT first_missing,last_missing FROM peer_mail_gaps WHERE domain=? AND stream_id=? ORDER BY first_missing');
-  const outgoing = db.prepare("SELECT payload_json FROM outbox WHERE kind='devices.peerMail' AND action_id=?");
   const versioned = db.prepare('SELECT version,value_json FROM current_rows WHERE domain=? AND id=?');
   const tx: PrivacyReader = { world: role, readRow({ domain, id }) {
     const row = versioned.get(domain, id);
@@ -67,26 +152,26 @@ export function peerDeliveryStatus(db: DatabaseSync, viewer: ConversationViewer,
     const sent = row.domain === 'devices.peerOutbox';
     const copy = sent ? undefined : readRow<FiledLetter>(db, 'devices.peerLetter', id);
     if (!sameWorld(sent ? mail.source : mail.target, role)) continue;
-    const stored = sent ? outgoing.get(id) : undefined;
-    const content = stored && (JSON.parse(String(stored.payload_json)) as { content: PeerMailContent }).content;
-    const messageId = content?.message.messageId ?? copy?.messageId;
+    const sentLetter = sent ? readRow<PeerSentLetter>(db, 'devices.peerSentLetter', id) : undefined;
+    const messageId = sentLetter?.messageId ?? copy?.messageId;
     if (!messageId) continue;
-    const message = readRow<Message>(db, 'conversations.message', messageId);
-    if (!message || ('conversationId' in lookup && lookup.conversationId !== message.conversationId) ||
+    const meta = readMessageMeta(db, viewer.author, messageId);
+    if (!meta || ('conversationId' in lookup && lookup.conversationId !== meta.conversationId) ||
         !mailIsVisible(messageId)) continue;
-    const authored = sameWorld(role, message.sender) && (message.sender.kind === 'role' && message.sender.subjectId === role.roleId ||
-      message.sender.kind === 'owner' && viewer.author.kind === 'owner' && viewer.author.subjectId === message.sender.subjectId &&
-      !message.recipients.some(recipient => sameWorld(recipient, role)));
-    if (!authored && !roleDelivery(db, role, message)) continue;
+    const authored = sameWorld(role, meta.sender) && (meta.sender.kind === 'role' && meta.sender.subjectId === role.roleId ||
+      meta.sender.kind === 'owner' && viewer.author.kind === 'owner' && viewer.author.subjectId === meta.sender.subjectId &&
+      !meta.recipients.some(recipient => sameWorld(recipient, role)));
+    if (!authored && !meta.isDeliveredTo(role)) continue;
     const state = sent ? readRow<PeerSendEvidence>(db, 'devices.peerSendState', id) : undefined;
     const waitingForPeer = sent && mail.targetCommitSequence === undefined && !state?.permanentError && state?.status !== 'cancelled' && state?.status !== 'confirmed';
     const waitingReason = waitingForPeer && state ? sendWaitingReason(tx, mail, state.status) : undefined;
-    const roles = sent ? state?.roles : message.recipients.flatMap(recipient => {
+    const liveMessage = meta.live;
+    const roles = sent ? state?.roles : liveMessage && meta.recipients.flatMap(recipient => {
       if (!sameWorld(recipient, mail.target)) return [];
-      const receipt = roleDelivery(db, recipient, message);
+      const receipt = roleDelivery(db, recipient, liveMessage);
       return receipt && copy ? [{ ...receipt, messageId: copy.sourceMessageId }] : [];
     });
-    const attachments = state?.attachments ?? copy?.attachments ?? content?.attachments.map(({ asset }) => ({ asset, state: 'pending' as const }));
+    const attachments = state?.attachments ?? copy?.attachments ?? sentLetter?.attachments.map(({ asset }) => ({ asset, state: 'pending' as const }));
     peerDeliveries.push({ mail, confirmedThrough: Number(row.confirmed_through ?? 0),
       gaps: gaps.all(String(row.domain), String(row.stream_id)).map(gap => ({ first: Number(gap.first_missing), last: Number(gap.last_missing) })),
       ...(sent && { waitingForPeer }), ...(state && { sendStatus: state.status }), ...(waitingReason && { waitingReason }),
@@ -122,15 +207,15 @@ export function peerAssignment(db: DatabaseSync, viewer: ConversationViewer, req
   const reader = openRoleActivityRead(db, { world, roleId: row.original.assignee.roleId }, viewer);
   for (const item of linked) {
     const letter = JSON.parse(String(item.letter)) as FiledLetter;
-    const message = readRow<Message>(db, 'conversations.message', letter.messageId);
-    if (message?.causeId !== id || !roleDelivery(db, row.original.assignee, message)) continue;
-    const original = reader.messageLink(message);
+    const meta = readMessageMeta(db, world, letter.messageId);
+    if (meta?.causeId !== id || !meta.isDeliveredTo(row.original.assignee)) continue;
+    const original = reader.messageLink(letter.messageId);
     if (!original) continue;
     const deliveries: AssignmentView['deliveries'] = [];
     for (const filed of db.prepare("SELECT value_json FROM current_rows WHERE domain='assignments.peerDelivery' AND value_json->>'$.original.assignmentId'=? ORDER BY commit_sequence,id").iterate(row.original.assignmentId)) {
       const entry = JSON.parse(String(filed.value_json)) as { original: RemoteAssignmentRef; delivery: Delivery; messageId: string };
       if (!isDeepStrictEqual(entry.original, row.original) || !reader.mailIsVisible(entry.messageId)) continue;
-      const reply = readRow<Message>(db, 'conversations.message', entry.messageId);
+      const reply = reconstructMessage(db, entry.messageId, row.assignment.workspace);
       const artifacts = entry.delivery.artifacts.flatMap(ref => {
         const key = JSON.stringify([ref.holder.deviceId, ref.holder.instanceId, ref.artifactId, ref.version]);
         const item = readRow<ArtifactVersion>(db, 'artifacts.version', key);
