@@ -13,7 +13,9 @@ it('K056 K300c a delayed host exit leaves an explicitly abandoned original settl
   const deps = { db: f.db, commit: worldCommit(f.writer, world, owner), identity: { world, engineLaunchId: 'replacement' },
     committed, liveControls: new Map(), schedule() {} };
   const actions = roundWriterActions(deps as Parameters<typeof roundWriterActions>[0]);
-  const exit = () => actions.markUnconfirmed!({ round: f.round, reason: 'Original host exited' });
+  const { rounds } = await actions.reconnectRounds!(undefined) as { rounds: { id: string; observation: unknown }[] };
+  const observation = rounds.find(entry => entry.id === f.round.attemptId)!.observation;
+  const exit = () => actions.markUnconfirmed!({ observation, reason: 'Original host exited' });
   const read = (domain: string, id: string) => f.write(tx => tx.readRow({ domain, id }));
   try {
     await exit();

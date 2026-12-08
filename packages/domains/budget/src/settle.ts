@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import type { MeterReading, RoundTerminal } from '@rawdesk/contracts/driver';
+import type { MeterReading, OpenRoundRejected, RoundPermit, RoundTerminal } from '@rawdesk/contracts/driver';
 import type {
   BudgetPosting, LedgerScope, TokenUsage, UsageBasis, UsageReading, WindowReading,
 } from '@rawdesk/contracts/round';
@@ -104,6 +104,7 @@ function accountWindows(
     if (closingSource && reservation.state === 'reserved') {
       balance.reserved -= remaining;
       if (!window.observed) {
+        window.estimatedAtReading = balance.windowReadingVersion ?? 0;
         balance.used += remaining;
         balance.basis = estimated({ ...reservation.basis, observedAtMs: reading?.basis.observedAtMs ?? Date.now() },
           (closingProblem ?? '终态缺少账号窗口读数') + '，按原预留基点结算');
@@ -259,8 +260,8 @@ function account(
   }
   const changes: BudgetChanges = { rows: [], events: [] };
   const alreadySettled = reservation.state === 'settled';
-  if (terminal && alreadySettled && (reservation.terminalSourceId ||
-      (!Object.keys(reading?.tokens ?? {}).length && !reading?.accountWindows?.length))) return changes;
+  if (reservation.rejectedRequestId) throw budgetConflict('budget.openRejected');
+  if (terminal && alreadySettled && reservation.terminalSourceId) return changes;
   if (reservation.state === 'released') throw budgetConflict('budget.reservation.released');
   accountMoney(tx, changes, reservation, prices, reading, terminal?.sourceRef, undefined, meter, rawTokens);
   accountWindows(tx, changes, reservation, reading, terminal?.sourceRef);
@@ -269,7 +270,7 @@ function account(
     reservation.state = 'settled';
     reservation.terminalSourceId = terminal.sourceRef;
   }
-  if (changes.rows.length) {
+  if (changes.rows.length || terminal) {
     const kind = alreadySettled ? 'budget.corrected' : terminal ? 'budget.settled' : 'budget.usage';
     const source = reading?.sourceId ?? terminal!.sourceRef;
     changes.rows.push(rowChange('budget.reservation', reservation.permit.intentId, version, reservation));
@@ -295,6 +296,7 @@ export function reconcileReservation(tx: BudgetReader, consumptionId: string, so
     accountMoney(tx, changes, reservation, () => undefined, undefined, sourceRef, reason);
     accountWindows(tx, changes, reservation, undefined, sourceRef, reason);
     closeCreditHold(tx, changes, reservation, sourceRef, Date.now());
+    reservation.reconciliationSource = sourceRef;
     reservation.state = 'settled';
   } else {
     releaseReservationHolds(tx, changes, reservation, sourceRef);
@@ -307,6 +309,55 @@ export function reconcileReservation(tx: BudgetReader, consumptionId: string, so
     data: { consumptionId, currency: reservation.currency, netMicros: reservation.netMicros ?? 0,
       reason: cause } });
   return { state: reservation.state, changes };
+}
+
+// An authenticated refusal can arrive after F05 has estimated the cost. Preserve
+// the original settlement and permit use. Reverse only estimates still charged.
+export function correctUnsentSettlement(tx: BudgetReader, permit: RoundPermit, report: OpenRoundRejected): BudgetChanges {
+  const { value: reservation, version } = reservationFor(tx, permit.consumptionId);
+  const requestId = report.header.requestId;
+  if (report.kind !== 'driver.openRejected' || report.dispatch !== 'notSent' || report.permitId !== permit.permitId ||
+      report.attemptId !== permit.binding.round.attemptId || requestId !== permit.intentId ||
+      !isDeepStrictEqual(permit, reservation.permit) || !tx.readRow({ domain: 'budget.permitUse', id: permit.permitId }) ||
+      reservation.state !== 'settled' || !reservation.reconciliationSource || reservation.terminalSourceId ||
+      reservation.meteredBasis || reservation.unbilledMeterSource || reservation.unpricedSources || reservation.windows.some(w => w.observed))
+    throw budgetConflict('budget.openRejected.settlement');
+  const changes: BudgetChanges = { rows: [], events: [] };
+  if (reservation.rejectedRequestId === requestId) return changes;
+  const sourceId = JSON.stringify(['driver.openRejected', requestId]);
+  const basis: UsageBasis = { kind: 'reported', sourceRef: requestId, observedAtMs: Date.now(), reason: '原宿主确认输入未发出' };
+  const source = budgetSource(permit, sourceId);
+  function reverse(ledger: ReturnType<typeof readLedger>, amount: number) {
+    if (!amount) return;
+    ledger.value.used = quantity(ledger.value.used - amount);
+    ledger.value.correction -= amount;
+    posting(changes, ledger.value.scope, permit.consumptionId, sourceId, 'correction', -amount, basis);
+    saveLedger(changes, ledger, source);
+  }
+  for (const scope of moneyScopes(permit.binding, reservation.currency, reservation.accountMoney, reservation.nodeBudget))
+    reverse(readLedger(tx, scope), reservation.netMicros ?? 0);
+  for (const window of reservation.windows) {
+    const ledger = readLedger(tx, windowScope(permit.binding, window.windowId));
+    if (isPriorWindow(ledger.value, window.cycle) || window.estimatedAtReading !== (ledger.value.windowReadingVersion ?? 0)) continue;
+    const original = tx.readRow({ domain: 'budget.posting',
+      id: JSON.stringify([permit.consumptionId, ledger.id, reservation.reconciliationSource]) });
+    if (original) reverse(ledger, Number(original.value.amount));
+  }
+  const hold = reservation.creditsHold;
+  if (hold?.throughMs !== undefined) {
+    const ledger = readLedger(tx, hold.scope);
+    const pending = ledger.value.pendingCredits ?? [];
+    if (pending.some(entry => entry.consumptionId === permit.consumptionId)) {
+      ledger.value.pendingCredits = pending.filter(entry => entry.consumptionId !== permit.consumptionId);
+      ledger.value.reserved -= hold.amount;
+      saveLedger(changes, ledger, source);
+    } else if ((ledger.value.creditsFirstObservedAtMs ?? -1) >= hold.throughMs) reverse(ledger, hold.amount);
+  }
+  changes.rows.push(rowChange('budget.reservation', permit.intentId, version, { ...reservation, netMicros: 0, rejectedRequestId: requestId }));
+  changes.events.push({ eventId: JSON.stringify(['budget.corrected', permit.consumptionId, sourceId]), kind: 'budget.corrected',
+    target: permit.binding.round.role, commandId: permit.intentId, causeId: requestId,
+    data: { consumptionId: permit.consumptionId, currency: reservation.currency, netMicros: 0, dispatch: report.dispatch } });
+  return changes;
 }
 
 export function settle(tx: BudgetReader, consumptionId: string, terminal: RoundTerminal, prices: PriceLookup) {
@@ -323,8 +374,8 @@ export function recordMeter(tx: BudgetReader, meter: BudgetMeter, prices: PriceL
   const { reading } = meter;
   const id = JSON.stringify([reading.consumptionId, reading.sourceId]);
   if (tx.readRow({ domain: 'budget.usage', id })) return { rows: [], events: [] };
-  const reservation = reservationFor(tx, reading.consumptionId).value;
-  if (reservation.state === 'released') throw budgetConflict('budget.reservation.released');
+  const { value: reservation, version } = reservationFor(tx, reading.consumptionId);
+  if (reservation.state === 'released' || reservation.rejectedRequestId) throw budgetConflict('budget.reservation.released');
   // A root reading can have unknown child coverage. Only an actual child
   // needs independent evidence before its deltas can add to the parent's.
   const billable = meter.parentInclusion === 'independent' || (!meter.child && !meter.parentSourceId && meter.parentInclusion === 'unknown');
@@ -334,5 +385,8 @@ export function recordMeter(tx: BudgetReader, meter: BudgetMeter, prices: PriceL
   if (!changes.rows.some(row => row.ref.domain === 'budget.usage')) {
     changes.rows.push(rowChange('budget.usage', id, 0, { ...meter, ...(rawTokens && { rawTokens }) }));
   }
+  // A child covered by its parent adds no independent charge, but its observed use rules out an unsent round.
+  if (!billable && !reservation.unbilledMeterSource && Object.values(reading.tokens).some(count => count > 0))
+    changes.rows.push(rowChange('budget.reservation', reservation.permit.intentId, version, { ...reservation, unbilledMeterSource: reading.sourceId }));
   return changes;
 }

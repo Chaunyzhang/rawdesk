@@ -1,6 +1,5 @@
 import { replaceProviderHost } from './provider-requests.js';
 import { scopedCredentialValue } from './peer-grants.js';
-import { releaseUnsentAttempt } from '@rawdesk/occupancy/attempt';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import type { BroadcastChannel } from 'node:worker_threads';
@@ -159,6 +158,15 @@ export const roundReportMessages: Record<string, RoundMessageHandler> = {
       ? ingestControlResponse(db, tx, budget, link, intent.tree, intent.round.attemptId, report)
       : reportWithApprovals(db, tx, budget, link, intent.tree, report));
     committed.postMessage(result);
+    if (report.kind === 'driver.openRejected' && report.attemptId === intent.round.attemptId && !context.terminalHandled) {
+      const current = liveControls.get(roleId);
+      if (current?.attemptId === report.attemptId) {
+        current.closePermissions?.();
+        liveControls.delete(roleId);
+      }
+      context.terminalHandled = true;
+      context.schedule?.();
+    }
     if (report.kind === 'driver.roundOpenedV2' || report.kind === 'driver.accountState') context.observeAccount?.(report.target);
     if (report.kind === 'driver.vendorReply' || report.kind === 'driver.subagent' || (report.kind === 'driver.activity' && report.activity.kind === 'backgroundTask'))
       context.schedule?.();

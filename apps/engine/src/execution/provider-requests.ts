@@ -525,8 +525,8 @@ function requestFinding(db: DatabaseSync, tx: TransactionReader, params: Harness
     if (attempt.terminalSourceId) return { state: 'confirmed', sourceRef: attempt.terminalSourceId };
     const noticeId = JSON.stringify(['execution.invalidReport', round.attemptId]);
     const notice = tx.readRow({ domain: 'owner-inbox.item', id: noticeId });
-    if (attempt.state === 'released') {
-      const hold = tx.readRow({ domain: 'budget.reservation', id: intent.intentId })!.value;
+    const hold = tx.readRow({ domain: 'budget.reservation', id: intent.intentId })!.value;
+    if (attempt.state === 'released' || hold.rejectedRequestId === originalRequestId) {
       const interrupt = tx.readRow(interruptRef(round.attemptId))?.value as InterruptReceipt | undefined;
       const sourceRef = typeof hold.rejectedRequestId === 'string' ? hold.rejectedRequestId :
         interrupt?.commandId ?? (notice ? noticeId : intent.intentId);

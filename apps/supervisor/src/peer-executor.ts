@@ -4,7 +4,8 @@ import { isDeepStrictEqual as equal } from 'node:util';
 import { canonicalJson, type WorldAddress, type InstanceAddress } from '@rawdesk/contracts/base';
 import { sameWorld, sameInstance } from '@rawdesk/contracts/devices';
 import { checkRemoteOpenRound, type AuthenticatedExecutionLink, type RemoteOpenRound } from '@rawdesk/contracts/devices/execution';
-import type { RegisteredAccount } from '@rawdesk/contracts/harness';
+import type { OpenRoundRejected } from '@rawdesk/contracts/driver';
+import type { RegisteredAccount, SendEvidence } from '@rawdesk/contracts/harness';
 import { getValidator as harnessValidator } from '@rawdesk/contracts/harness/validate';
 import { getValidator as treeValidator } from '@rawdesk/contracts/tree/validate';
 import type { TreeChallenge } from '@rawdesk/contracts/tree';
@@ -22,7 +23,18 @@ type Phase = 'queued' | 'spending' | 'opened' | 'rejected';
 type Registration = { launch: PeerLaunch; account: RegisteredAccount; contextDigest: string; phase: Phase };
 type Active = { record: Registration; stop: AbortController; done: Promise<void> };
 
-function rejection(launch: PeerLaunch, link: AuthenticatedExecutionLink) {
+function launchFile(root: string, id: string) {
+  return join(root, 'peer-launches', inventoryKey([id]) + '.json');
+}
+
+export async function recordPeerRejection(root: string, launch: PeerLaunch) {
+  const file = launchFile(root, launch.tree.launchId);
+  const record = await readRecord<Registration>(file);
+  if (!record || !equal(record.launch, launch)) throw localFailure('WRITE_CONFLICT');
+  if (record.phase !== 'rejected') await publishRecord(file, { ...record, phase: 'rejected' });
+}
+
+export function rejection(launch: PeerLaunch, link: AuthenticatedExecutionLink): OpenRoundRejected {
   const { header, permit } = launch;
   return { kind: 'driver.openRejected', dispatch: 'notSent', attemptId: permit.binding.round.attemptId,
     permitId: permit.permitId, header: { ...header, engineLaunchId: link.engineLaunchId, connectionGeneration: link.connectionGeneration,
@@ -33,31 +45,31 @@ const validAccount = harnessValidator('#/definitions/RegisteredAccount');
 const validChallenge = treeValidator('#/definitions/TreeChallenge');
 
 interface OriginalProcess {
-  inspect(launch: PeerLaunch, link: AuthenticatedExecutionLink): Promise<boolean>;
+  inspect(launch: PeerLaunch, link: AuthenticatedExecutionLink): Promise<SendEvidence | undefined>;
   retire(launch: PeerLaunch): Promise<void>;
 }
 export function peerExecutor(root: string, local: InstanceAddress, run: PeerRun, process?: OriginalProcess) {
   const active = new Map<string, Active>();
-  const file = (id: string) => join(root, 'peer-launches', inventoryKey([id]) + '.json');
   function matches(launch: PeerLaunch, world: WorldAddress) {
     return sameWorld(launch.permit.binding.round.role, world) && equal(launch.permit.binding.execution, local);
   }
   async function outcome(link: AuthenticatedExecutionLink, original: PeerLaunch, inspect = true) {
     if (!matches(original, link.world)) throw localFailure('PEER_IDENTITY_MISMATCH');
     const id = original.tree.launchId;
-    const record = await readRecord<Registration>(file(id));
+    const record = await readRecord<Registration>(launchFile(root, id));
     if (!record) return { launch: original, state: 'unknown' };
     if (!equal(record.launch, original)) throw localFailure('WRITE_CONFLICT');
     const live = active.get(id);
     if (record.phase === 'queued' && !live && !admitting.has(id)) {
       // The sole guardian died before it began permit consumption. Retire any pre-input CLI.
       await process?.retire(original);
-      await publishRecord(file(id), { ...record, phase: 'rejected' });
+      await publishRecord(launchFile(root, id), { ...record, phase: 'rejected' });
       return { launch: original, state: 'rejected', rejection: rejection(original, link) };
     }
     if (record.phase === 'rejected') return { launch: original, state: 'rejected', rejection: rejection(original, link) };
     if (inspect && process && (record.phase === 'opened' || record.phase === 'spending')) {
-      const found = await process.inspect(original, link).catch(() => false);
+      const found = await process.inspect(original, link).catch(() => undefined);
+      if (found?.state === 'notSent') return { launch: original, state: 'rejected', rejection: rejection(original, link) };
       if (!found && record.phase === 'spending') return { launch: original, state: 'unknown' };
       // A committed open remains an observed consumption after its process exits.
       return { launch: original, state: 'accepted' };
@@ -86,7 +98,8 @@ export function peerExecutor(root: string, local: InstanceAddress, run: PeerRun,
     if (previous) await previous;
     const registration = async () => {
       const record: Registration = { launch, account, contextDigest: digest, phase: 'queued' };
-      const saved = await publishRecord(file(id), record, true);
+      const file = launchFile(root, id);
+      const saved = await publishRecord(file, record, true);
       if (!equal(saved.entry.launch, launch) || saved.entry.contextDigest !== digest) throw localFailure('WRITE_CONFLICT');
       if (!saved.created) return;
       const stop = new AbortController();
@@ -95,7 +108,7 @@ export function peerExecutor(root: string, local: InstanceAddress, run: PeerRun,
       const signal = AbortSignal.any([stop.signal, connection]);
       const step = async (phase: Phase) => {
         record.phase = phase;
-        await publishRecord(file(id), { ...record });
+        await publishRecord(file, { ...record });
       };
       task.done = Promise.resolve().then(async () => {
         signal.throwIfAborted();
@@ -130,7 +143,7 @@ export function peerExecutor(root: string, local: InstanceAddress, run: PeerRun,
     return outcome(link, launch, false);
   }
   async function admitted(world: WorldAddress, id: string) {
-    const saved = await readRecord<Registration>(file(id));
+    const saved = await readRecord<Registration>(launchFile(root, id));
     if (saved && matches(saved.launch, world) && ['opened', 'spending'].includes(saved.phase)) return saved.launch;
   }
   return { open, lookup: outcome, admitted,
@@ -140,7 +153,7 @@ export function peerExecutor(root: string, local: InstanceAddress, run: PeerRun,
       return launches.filter((item): item is PeerLaunch => !!item);
     },
     async ownsProbe(world: WorldAddress, tree: PeerLaunch['tree'], round: PeerLaunch['permit']['binding']['round'], account: RegisteredAccount) {
-      const original = await readRecord<Registration>(file(tree.launchId));
+      const original = await readRecord<Registration>(launchFile(root, tree.launchId));
       return !!original && matches(original.launch, world) && equal(tree, original.launch.tree) &&
         equal(round, original.launch.permit.binding.round) && equal(account, original.account);
     },
@@ -150,7 +163,7 @@ export function peerExecutor(root: string, local: InstanceAddress, run: PeerRun,
       for (const tree of seat.trees) {
         const id = tree.launchId;
         await admitting.get(id);
-        const entry = await readRecord<Registration>(file(id));
+        const entry = await readRecord<Registration>(launchFile(root, id));
         if (!entry) continue;
         const { round } = entry.launch.permit.binding;
         if (!equal(tree, entry.launch.tree) || !equal(round.role, seat.role) || round.occupancyGeneration !== seat.occupancyGeneration)

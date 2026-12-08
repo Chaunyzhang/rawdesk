@@ -7,7 +7,7 @@ import type { AuthenticatedExecutionLink } from '@rawdesk/contracts/devices/exec
 import { reconnectTree, registerTreeController } from './reconnect.js';
 import { challengeTree, interruptTree, stopTree } from './control.js';
 import type { TreeChallenge, TreeIdentityReport } from '@rawdesk/contracts/tree';
-import type { PeerReport } from './peer-executor.js';
+import { recordPeerRejection, rejection, type PeerReport } from './peer-executor.js';
 import { createInterface } from 'node:readline';
 import { RetainedHost } from './host-reconnect.js';
 import { replayCheckpoint } from './peer-streams.js';
@@ -24,7 +24,7 @@ import { getValidator } from '@rawdesk/contracts/harness/validate';
 import { localFailure, localIpcPath } from '@rawdesk/device-transport/local';
 import { installManagedTools } from '@rawdesk/system-integrations/git/managed-tools';
 import { holderLaunchMessages } from './host-messages.js';
-import { readChildStopMeasurement, type Host, type HostMessage } from './host-session.js';
+import { readChildStopMeasurement, readOriginalAdmission, type Host, type HostMessage } from './host-session.js';
 import { readInventory, readLaunch, readRecord } from './inventory.js';
 import { releaseRegisteredTree } from './release-tree.js';
 import { vendorHosts, type VendorConfig } from './vendor-hosts.js';
@@ -116,6 +116,10 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
     connections.delete(tree.launchId);
     archives.delete(tree.launchId);
   }
+  async function retireRejected(launch: PeerLaunch) {
+    await retire(launch);
+    await recordPeerRejection(root, launch);
+  }
   const run: PeerRun = async (frame, context, signal, callback) => {
     const { launch } = frame, { tree, permit, header, workspace } = launch;
     const { round } = permit.binding, { challenge, account } = context;
@@ -189,6 +193,7 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
       switch (message.method) {
         case 'accountProbed': return; // The bound account sampler owns this reply.
         case 'opened': opened = true; complete.resolve(); return;
+        case 'openRejected': complete.resolve(); await retireRejected(launch); return;
         case 'unconfirmed': case 'invalidDriverReport': closed(); return;
         case 'resource': await messages.resource({ current }, message); return;
         case 'launch': {
@@ -268,6 +273,13 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
       await complete.promise;
     } finally { clearTimeout(startupTimeout); grants = undefined; }
   };
+  async function originalAdmission(launch: PeerLaunch, link: AuthenticatedExecutionLink) {
+    if (!sameWorld(launch.permit.binding.round.role, link.world) || !sameInstance(link.execution, local) ||
+        !equal(launch.permit.binding.execution, local) || !sameInstance(launch.header.sender, link.world))
+      throw localFailure('PEER_IDENTITY_MISMATCH');
+    return readOriginalAdmission(root, { tree: launch.tree, permit: launch.permit,
+      requestId: launch.header.requestId, digest: launch.parameterDigest });
+  }
   async function identify(launch: PeerLaunch, link: AuthenticatedExecutionLink, issued?: TreeChallenge, signal?: AbortSignal) {
     const entry = await readLaunch(root, launch.tree.launchId);
     if (!entry?.proxy || !entry.agent || !equal(entry.tree, launch.tree)) throw localFailure('HOST_OFFLINE');
@@ -324,16 +336,31 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
   return { run, retire,
     archive(id: string, stream: { finish(): Promise<void> }) { archives.set(id, stream); },
     async resume(launch: PeerLaunch, link: AuthenticatedExecutionLink, request: TreeChallenge, active: boolean, report: PeerReport, signal: AbortSignal, archive: (offline?: boolean) => void) {
+      if (!equal(request.tree, launch.tree) || !request.challenge || !equal(request.header.sender, launch.header.sender) ||
+          !equal(request.header.receiver, local) || request.header.engineLaunchId !== link.engineLaunchId ||
+          request.header.connectionGeneration !== link.connectionGeneration) throw localFailure('PEER_IDENTITY_MISMATCH');
       let original: Awaited<ReturnType<typeof identify>>;
+      async function returnRejection() {
+        const original = await originalAdmission(launch, link);
+        if (original?.receipt.state !== 'notSent' || !original.driverLaunchId) return false;
+        signal.throwIfAborted();
+        await report('retainedReport', { challenge: request.challenge, driverLaunchId: original.driverLaunchId,
+          report: rejection(launch, link) });
+        await retireRejected(launch).catch(() => {});
+        return true;
+      }
       async function replay() {
         signal.throwIfAborted();
+        if (await returnRejection()) return;
         if (active) await report('recoveryUnknown', {});
         await replayCheckpoint(root, launch, request, report, signal);
         return false;
       }
+      if (await returnRejection()) return;
       try { original = await identify(launch, link, request, signal); }
       catch (error) {
         signal.throwIfAborted();
+        if (await returnRejection()) return;
         const entry = await readLaunch(root, launch.tree.launchId);
         if (!entry?.proxy || !equal(entry.tree, launch.tree) || !equal(entry.controller, launch.header.sender) ||
             !equal(entry.execution, local)) throw error;
@@ -428,11 +455,10 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
       }
     },
     async inspect(launch: PeerLaunch, link: AuthenticatedExecutionLink) {
+      const original = await originalAdmission(launch, link);
+      if (original?.receipt.state === 'notSent') return original.receipt;
       await identify(launch, link);
-      const checkpoint = await readRecord<{ admission?: { permit: unknown; requestId: string; digest: string } }>(
-        join(root, 'trees', launch.tree.launchId, 'driver.json'));
-      return equal(checkpoint?.admission?.permit, launch.permit) && checkpoint?.admission?.requestId === launch.header.requestId &&
-        checkpoint.admission.digest === launch.parameterDigest;
+      return original?.receipt;
     },
     async describe(account: RegisteredAccount, model?: string) {
       const data = await profile(account, model);
