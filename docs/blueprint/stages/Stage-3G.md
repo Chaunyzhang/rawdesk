@@ -115,7 +115,8 @@
 | `apps/engine/src/runtime/readers.ts`、`packages/sqlite-store/src/conversation-page.ts` | G01 → G05 → G11 |
 | `packages/sqlite-store/src/delivery-status.ts` | G01 → G05 → G14 |
 | `apps/supervisor/test/slice-3g-02/**`、`apps/supervisor/test/stage-3/task-3g-02/**` | G02 |
-| `scripts/performance/3g/{bench-worker.mjs,explain.mjs,seed-core.mjs}` | G02 → G04 → G05 → G06 → G15 |
+| `scripts/performance/3g/{bench-worker.mjs,explain.mjs}` | G02 → G04 → G05 → G06 → G15 |
+| `scripts/performance/3g/seed-core.mjs` | G02 → G04 → G05 → G06 → G09 → G15 |
 | `scripts/performance/3g/diag-scaling.mjs` | G02 → G04 → G05 → G15 |
 | `scripts/performance/3g/{lib.mjs,verify-equivalence.mjs}` | G02 → G06 → G15 |
 | `scripts/performance/3g/{run-bench.mjs,seed-dbs.mjs}` | G02 → G15 |
@@ -342,7 +343,7 @@ G01 交付共用读口与包导出。G06 负责非聊天鉴权和私答读取，
 ### Task-G09 — 按岗取在途输入，保留原轮消费证据
 
 - **目标**　叫醒一个岗只找它仍可带入的信。删掉已消费的一封后，同批余项和迟报仍能归原轮。
-- **写面**　`apps/engine/src/execution/{account-recovery.ts,dispatch.ts,handoff-worker.ts,ingest.ts,intervene.ts,peer-round-actions.ts,provider-requests.ts,round-activity.ts,round-admission.ts,round-boundary.ts,round-preparation.ts,triggers.ts,wait-boundary.ts,wake.ts}`、`apps/engine/test/slice-3g-09/**`、`apps/engine/test/stage-3/task-3g-09/**`、`packages/domains/conversations/src/{delivery.ts,mailbox.ts,members.ts}`、`packages/domains/wakeups/src/{mail.ts,occurrences.ts,sources.ts}`。若离线计划需要在途组合索引，由 G15 独占 SQL 落地。
+- **写面**　`apps/engine/src/execution/{account-recovery.ts,dispatch.ts,handoff-worker.ts,ingest.ts,intervene.ts,peer-round-actions.ts,provider-requests.ts,round-activity.ts,round-admission.ts,round-boundary.ts,round-preparation.ts,triggers.ts,wait-boundary.ts,wake.ts}`、`apps/engine/test/slice-3g-09/**`、`apps/engine/test/stage-3/task-3g-09/**`、`packages/domains/conversations/src/{delivery.ts,mailbox.ts,members.ts}`、`packages/domains/wakeups/src/{mail.ts,occurrences.ts,sources.ts}`。若离线计划需要在途组合索引，由 G15 独占 SQL 落地。 合入切片后补（调度方）：`scripts/performance/3g/seed-core.mjs`，快速造数写 `execution.openInput` 等轮批行时与真实写者同形（直接调生产函数），让真实/快速逐字节对账恢复一致。
 - **动作**　available/nextMail/prepareMailWake/refreshWake 用完整收件岗、状态、不可变发送序和占用定位首个有效触发，批取所有该轮来信及成员版本；选范围与开轮复用同一读版本，跨事务重核。区分点名、静默、来源抑制、办公室/节点和原单副本。冻结 attempt、prompt/vendorRequest、各输入和 evidenceRef。收到只推进 received，只有精确消费才记 consumed。把待醒选择与 advanceMailPosition 分离，在途/未读数按实际投递计算。挂起、转下轮、交接、本机/跨机放弃按确证未发归还；已发未知保留原轮。控制活动按 G06 引用取作者、会话和更正。
 - **本地证明与完成标志**　小样同时有点名、旁听、不同范围/目录、插话、派单副本和未决输入，核首个触发及整批实际 ID。两封同批先部分消费，移除首封的全部专属行后，迟到重报和第二封消费只各记一次。重启还能用原 attempt 取回证据和剩余输入；临时岗续轮取原单目录。未决不挡邻岗，额度满仍收信、不杀活轮。
 - **依赖**　G06
