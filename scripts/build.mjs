@@ -77,7 +77,9 @@ function swiftTesting() {
 }
 
 // Runs one updater test from the built bundle through the toolchain's Swift Testing
-// host, without SwiftPM loading the package again for every test.
+// host, without SwiftPM loading the package again for every test. The host is
+// SwiftPM's internal swiftpm-testing-helper, not a public command; only tests use
+// it, and a toolchain that moves it fails here instead of skipping the test.
 export function updaterTest(name) {
   const bundle = testFixture('updater-tests');
   const swift = execFileSync('/usr/bin/xcrun', ['--find', 'swift'], { encoding: 'utf8' }).trim();
