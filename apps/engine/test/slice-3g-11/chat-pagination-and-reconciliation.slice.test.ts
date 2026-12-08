@@ -327,8 +327,13 @@ describe('Stage-3G Task-G11 end-to-end slice', () => {
         error: { code: 'INVALID_ARGUMENT', location: 'params.after', retry: 'correctInput' },
       });
 
-      // EXPLAIN QUERY PLAN must use indexes (zero SCAN and zero USE TEMP B-TREE) on EXACT production SQL & world.sql chat_* triggers
-      const explain = (name: string, sql: string, args: (string | number)[], opts: { allowWorldStateSingleton?: boolean; mustMatch?: RegExp } = {}) => {
+      // EXPLAIN QUERY PLAN must use indexes (zero SCAN and zero USE TEMP B-TREE) on EXACT production SQL & ALL real world.sql chat_* triggers
+      const explain = (
+        name: string,
+        sql: string,
+        args: (string | number)[],
+        opts: { allowWorldStateSingleton?: boolean; mustMatch?: RegExp; forbidMatch?: RegExp } = {},
+      ) => {
         const rows = db!.prepare('EXPLAIN QUERY PLAN ' + sql).all(...args) as { detail: string }[];
         const details = rows.map(r => r.detail).join(' | ');
         const normalized = opts.allowWorldStateSingleton ? details.replace(/\bSCAN world_state\b/g, '') : details;
@@ -336,6 +341,9 @@ describe('Stage-3G Task-G11 end-to-end slice', () => {
         expect(details, `${name} used TEMP B-TREE: ${details}`).not.toMatch(/\bUSE TEMP B-TREE\b/);
         if (opts.mustMatch) {
           expect(details, `${name} missing expected indexed seek (${opts.mustMatch}): ${details}`).toMatch(opts.mustMatch);
+        }
+        if (opts.forbidMatch) {
+          expect(details, `${name} fell back to forbidden scan index (${opts.forbidMatch}): ${details}`).not.toMatch(opts.forbidMatch);
         }
       };
       const pmId = role('pm').roleId;
@@ -353,10 +361,41 @@ describe('Stage-3G Task-G11 end-to-end slice', () => {
       explain('round-closure-speech', `SELECT value_json->>'$.body' AS body FROM current_rows WHERE domain IN ('execution.finalEvidence','execution.mailSource','memory.original','execution.toolProgress') AND domain='execution.finalEvidence' AND commit_sequence>? AND value_json->>'$.round.attemptId'=? AND value_json->>'$.activity.kind'='speech' AND value_json->>'$.activity.parentToolCallId' IS NULL ORDER BY commit_sequence`, [0, attemptLeakId]);
       explain('conv-list-mail', `SELECT mm.commit_sequence, mm.ordinal, mm.message_id AS id, mm.occurred_at_ms AS occurred FROM memory_message_map mm WHERE mm.conversation_id=? ORDER BY mm.commit_sequence DESC, mm.ordinal DESC, mm.message_id DESC`, ['main-room']);
       explain('conv-list-blind', `SELECT b.created_commit_sequence AS commit_sequence, b.created_ordinal AS ordinal, b.reply_id AS id, b.author_json AS author, b.collector_json AS collector, b.occurred_at_ms AS occurred FROM memory_blind_originals b WHERE b.conversation_id=? ORDER BY b.created_commit_sequence DESC, b.created_ordinal DESC, b.reply_id DESC`, ['jury']);
-      // Exact world.sql chat_* trigger predicates (excluding singleton 1-row world_state read)
-      explain('trig-deliv-msg-role', `SELECT 1 FROM memory_entry_roles WHERE category='message' AND world_id=(SELECT world_id FROM world_state LIMIT 1) AND entry_key=(SELECT cr.value_json ->> '$.messageId' FROM current_rows cr WHERE cr.domain='conversations.delivery' AND cr.id=?) AND NOT EXISTS (SELECT 1 FROM memory_message_completions mc WHERE mc.world_id=(SELECT world_id FROM world_state LIMIT 1) AND mc.message_id=entry_key)`, ['deliv-k'], { allowWorldStateSingleton: true });
-      explain('trig-deliv-blind-role', `SELECT 1 FROM memory_entry_roles WHERE category='blindReply' AND world_id=(SELECT world_id FROM world_state LIMIT 1) AND entry_key IN (SELECT json_array(r.value_json ->> '$.conversationId', r.value_json ->> '$.replyId') FROM current_rows d CROSS JOIN current_rows r ON r.domain='conversations.revealDelivery' AND r.value_json ->> '$.mail.messageId'=d.value_json ->> '$.messageId' WHERE d.domain='conversations.delivery' AND d.id=? UNION ALL SELECT json_array(mm.reply_conversation_id, mm.reply_id) FROM current_rows d CROSS JOIN memory_message_map mm ON mm.message_id=d.value_json ->> '$.messageId' WHERE d.domain='conversations.delivery' AND d.id=? AND mm.reply_conversation_id IS NOT NULL)`, ['deliv-k', 'deliv-k'], { allowWorldStateSingleton: true });
-      explain('trig-round-fact-insert', `SELECT cr.domain, cr.id FROM current_rows cr WHERE cr.domain='execution.finalEvidence' AND cr.id=? UNION ALL SELECT cr.domain, cr.id FROM current_rows cr WHERE cr.domain='execution.finalEvidence' AND json_valid(?) AND json_type(?)='array' AND json_array_length(?)=2 AND cr.id=(? ->> '$[1]') AND (cr.value_json ->> '$.round.attemptId')=(? ->> '$[0]')`, ['fact-k', '["a","b"]', '["a","b"]', '["a","b"]', '["a","b"]', '["a","b"]']);
+
+      // Exact EXPLAIN QUERY PLAN on ALL deployed `chat_*` triggers verbatim from `sqlite_master` (all 18 real UPDATEs + 3 INSERTs)
+      const deployedTriggers = db.prepare(`SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'chat_%' ORDER BY name`)
+        .all() as { name: string; sql: string }[];
+      let verifiedTriggerUpdates = 0;
+      let verifiedTriggerInserts = 0;
+      for (const trig of deployedTriggers) {
+        const bodyMatch = trig.sql.match(/BEGIN\n([\s\S]*)\nEND$/);
+        expect(bodyMatch, `Trigger ${trig.name} missing BEGIN/END`).not.toBeNull();
+        const stmts = bodyMatch![1]!.split(/;\s*(?:\n|$)/).map(s => s.trim()).filter(Boolean);
+        stmts.forEach((rawStmt, idx) => {
+          const substitute = (factKeyLiteral: string) => rawStmt
+            .replace(/NEW\.fact_domain/g, `'execution.finalEvidence'`)
+            .replace(/NEW\.fact_key/g, factKeyLiteral)
+            .replace(/NEW\.[a-zA-Z0-9_]+/g, '1')
+            .replace(/OLD\.[a-zA-Z0-9_]+/g, '0');
+          const sql = substitute(`'["att","src"]'`);
+          if (/^UPDATE\b/i.test(sql)) {
+            verifiedTriggerUpdates++;
+            explain(`${trig.name}#update-${idx + 1}`, sql, [], {
+              allowWorldStateSingleton: true,
+              mustMatch: /entry_key=\?/,
+              forbidMatch: /memory_entry_roles_updated|memory_entries_published|memory_entries_conv_updated/,
+            });
+          } else if (/^INSERT\b/i.test(sql)) {
+            verifiedTriggerInserts++;
+            explain(`${trig.name}#insert-${idx + 1}`, sql, [], { allowWorldStateSingleton: true });
+            explain(`${trig.name}#insert-nonjson-${idx + 1}`, substitute(`'corrupt[non-json'`), [], { allowWorldStateSingleton: true });
+          }
+        });
+      }
+      expect(verifiedTriggerUpdates).toBe(18);
+      expect(verifiedTriggerInserts).toBe(3);
+      explain('pub-update-entry-role-pos', `UPDATE memory_entry_roles SET updated_commit_sequence=?, updated_ordinal=? WHERE world_id=? AND category='ownerItem' AND entry_key=? AND (updated_commit_sequence < ? OR (updated_commit_sequence = ? AND updated_ordinal < ?))`, [1, 0, world.worldId, 'item-1', 1, 1, 0], { mustMatch: /memory_entry_roles_lookup/ });
+      explain('trig-reveal-when-guard', `SELECT 1 FROM current_rows r JOIN memory_message_completions mc ON mc.world_id=(SELECT world_id FROM world_state LIMIT 1) AND mc.message_id=r.value_json ->> '$.mail.messageId' WHERE r.domain='conversations.revealDelivery' AND r.id=?`, ['rev-k'], { allowWorldStateSingleton: true });
       explain('trig-round-orig-exists', `SELECT 1 FROM chat_round_changes c WHERE c.attempt_id=? AND c.commit_sequence=?`, [attemptLeakId, wMax], { mustMatch: /USING COVERING INDEX chat_round_changes_attempt/ });
       explain('trig-round-orig-max-ord', `SELECT MAX(ordinal)+1 FROM memory_fact_ordinals WHERE commit_sequence=?`, [wMax], { mustMatch: /USING COVERING INDEX memory_fact_ordinals_seq/ });
 

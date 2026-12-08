@@ -298,7 +298,7 @@ CREATE INDEX memory_entry_roles_conv_page ON memory_entry_roles(
   world_id, role_id, conversation_id, created_commit_sequence DESC, created_ordinal DESC, category DESC, entry_key DESC, published_commit_sequence
 );
 CREATE INDEX memory_entry_roles_lookup ON memory_entry_roles(
-  world_id, category, entry_key
+  world_id, category, entry_key, updated_commit_sequence, updated_ordinal, published_commit_sequence
 );
 CREATE INDEX memory_entry_roles_updated ON memory_entry_roles(
   world_id, role_id, updated_commit_sequence, updated_ordinal, category, entry_key
@@ -1842,24 +1842,29 @@ BEGIN
   WHERE category = 'blindReply'
     AND world_id = (SELECT world_id FROM world_state LIMIT 1)
     AND published_commit_sequence < NEW.commit_sequence
-    AND entry_key IN (
-      SELECT json_array(r.value_json ->> '$.conversationId', r.value_json ->> '$.replyId')
-      FROM current_rows d CROSS JOIN current_rows r ON r.domain = 'conversations.revealDelivery' AND r.value_json ->> '$.mail.messageId' = d.value_json ->> '$.messageId'
-      WHERE d.domain = 'conversations.delivery' AND d.id = NEW.fact_key
-        AND NOT EXISTS (
-          SELECT 1 FROM memory_message_completions mc
-          WHERE mc.world_id = (SELECT world_id FROM world_state LIMIT 1)
-            AND mc.message_id = d.value_json ->> '$.messageId'
-        )
-      UNION ALL
-      SELECT json_array(mm.reply_conversation_id, mm.reply_id)
-      FROM current_rows d CROSS JOIN memory_message_map mm ON mm.message_id = d.value_json ->> '$.messageId'
-      WHERE d.domain = 'conversations.delivery' AND d.id = NEW.fact_key AND mm.reply_conversation_id IS NOT NULL AND mm.reply_id IS NOT NULL
-        AND NOT EXISTS (
-          SELECT 1 FROM memory_message_completions mc
-          WHERE mc.world_id = (SELECT world_id FROM world_state LIMIT 1)
-            AND mc.message_id = d.value_json ->> '$.messageId'
-        )
+    AND entry_key = COALESCE(
+      (
+        SELECT json_array(r.value_json ->> '$.conversationId', r.value_json ->> '$.replyId')
+        FROM current_rows d CROSS JOIN current_rows r ON r.domain = 'conversations.revealDelivery' AND r.value_json ->> '$.mail.messageId' = d.value_json ->> '$.messageId'
+        WHERE d.domain = 'conversations.delivery' AND d.id = NEW.fact_key
+          AND NOT EXISTS (
+            SELECT 1 FROM memory_message_completions mc
+            WHERE mc.world_id = (SELECT world_id FROM world_state LIMIT 1)
+              AND mc.message_id = d.value_json ->> '$.messageId'
+          )
+        LIMIT 1
+      ),
+      (
+        SELECT json_array(mm.reply_conversation_id, mm.reply_id)
+        FROM current_rows d CROSS JOIN memory_message_map mm ON mm.message_id = d.value_json ->> '$.messageId'
+        WHERE d.domain = 'conversations.delivery' AND d.id = NEW.fact_key AND mm.reply_conversation_id IS NOT NULL AND mm.reply_id IS NOT NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM memory_message_completions mc
+            WHERE mc.world_id = (SELECT world_id FROM world_state LIMIT 1)
+              AND mc.message_id = d.value_json ->> '$.messageId'
+          )
+        LIMIT 1
+      )
     )
     AND (updated_commit_sequence < NEW.commit_sequence OR (updated_commit_sequence = NEW.commit_sequence AND updated_ordinal < NEW.ordinal));
 
@@ -1868,24 +1873,29 @@ BEGIN
   WHERE category = 'blindReply'
     AND world_id = (SELECT world_id FROM world_state LIMIT 1)
     AND published_commit_sequence < NEW.commit_sequence
-    AND entry_key IN (
-      SELECT json_array(r.value_json ->> '$.conversationId', r.value_json ->> '$.replyId')
-      FROM current_rows d CROSS JOIN current_rows r ON r.domain = 'conversations.revealDelivery' AND r.value_json ->> '$.mail.messageId' = d.value_json ->> '$.messageId'
-      WHERE d.domain = 'conversations.delivery' AND d.id = NEW.fact_key
-        AND NOT EXISTS (
-          SELECT 1 FROM memory_message_completions mc
-          WHERE mc.world_id = (SELECT world_id FROM world_state LIMIT 1)
-            AND mc.message_id = d.value_json ->> '$.messageId'
-        )
-      UNION ALL
-      SELECT json_array(mm.reply_conversation_id, mm.reply_id)
-      FROM current_rows d CROSS JOIN memory_message_map mm ON mm.message_id = d.value_json ->> '$.messageId'
-      WHERE d.domain = 'conversations.delivery' AND d.id = NEW.fact_key AND mm.reply_conversation_id IS NOT NULL AND mm.reply_id IS NOT NULL
-        AND NOT EXISTS (
-          SELECT 1 FROM memory_message_completions mc
-          WHERE mc.world_id = (SELECT world_id FROM world_state LIMIT 1)
-            AND mc.message_id = d.value_json ->> '$.messageId'
-        )
+    AND entry_key = COALESCE(
+      (
+        SELECT json_array(r.value_json ->> '$.conversationId', r.value_json ->> '$.replyId')
+        FROM current_rows d CROSS JOIN current_rows r ON r.domain = 'conversations.revealDelivery' AND r.value_json ->> '$.mail.messageId' = d.value_json ->> '$.messageId'
+        WHERE d.domain = 'conversations.delivery' AND d.id = NEW.fact_key
+          AND NOT EXISTS (
+            SELECT 1 FROM memory_message_completions mc
+            WHERE mc.world_id = (SELECT world_id FROM world_state LIMIT 1)
+              AND mc.message_id = d.value_json ->> '$.messageId'
+          )
+        LIMIT 1
+      ),
+      (
+        SELECT json_array(mm.reply_conversation_id, mm.reply_id)
+        FROM current_rows d CROSS JOIN memory_message_map mm ON mm.message_id = d.value_json ->> '$.messageId'
+        WHERE d.domain = 'conversations.delivery' AND d.id = NEW.fact_key AND mm.reply_conversation_id IS NOT NULL AND mm.reply_id IS NOT NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM memory_message_completions mc
+            WHERE mc.world_id = (SELECT world_id FROM world_state LIMIT 1)
+              AND mc.message_id = d.value_json ->> '$.messageId'
+          )
+        LIMIT 1
+      )
     )
     AND (updated_commit_sequence < NEW.commit_sequence OR (updated_commit_sequence = NEW.commit_sequence AND updated_ordinal < NEW.ordinal));
 END;
@@ -1922,24 +1932,29 @@ BEGIN
   SET updated_commit_sequence = NEW.commit_sequence, updated_ordinal = NEW.ordinal
   WHERE category = 'blindReply'
     AND world_id = (SELECT world_id FROM world_state LIMIT 1)
-    AND entry_key IN (
-      SELECT json_array(r.value_json ->> '$.conversationId', r.value_json ->> '$.replyId')
-      FROM current_rows d CROSS JOIN current_rows r ON r.domain = 'conversations.revealDelivery' AND r.value_json ->> '$.mail.messageId' = d.value_json ->> '$.messageId'
-      WHERE d.domain = 'conversations.delivery' AND d.id = NEW.fact_key
-        AND NOT EXISTS (
-          SELECT 1 FROM memory_message_completions mc
-          WHERE mc.world_id = (SELECT world_id FROM world_state LIMIT 1)
-            AND mc.message_id = d.value_json ->> '$.messageId'
-        )
-      UNION ALL
-      SELECT json_array(mm.reply_conversation_id, mm.reply_id)
-      FROM current_rows d CROSS JOIN memory_message_map mm ON mm.message_id = d.value_json ->> '$.messageId'
-      WHERE d.domain = 'conversations.delivery' AND d.id = NEW.fact_key AND mm.reply_conversation_id IS NOT NULL AND mm.reply_id IS NOT NULL
-        AND NOT EXISTS (
-          SELECT 1 FROM memory_message_completions mc
-          WHERE mc.world_id = (SELECT world_id FROM world_state LIMIT 1)
-            AND mc.message_id = d.value_json ->> '$.messageId'
-        )
+    AND entry_key = COALESCE(
+      (
+        SELECT json_array(r.value_json ->> '$.conversationId', r.value_json ->> '$.replyId')
+        FROM current_rows d CROSS JOIN current_rows r ON r.domain = 'conversations.revealDelivery' AND r.value_json ->> '$.mail.messageId' = d.value_json ->> '$.messageId'
+        WHERE d.domain = 'conversations.delivery' AND d.id = NEW.fact_key
+          AND NOT EXISTS (
+            SELECT 1 FROM memory_message_completions mc
+            WHERE mc.world_id = (SELECT world_id FROM world_state LIMIT 1)
+              AND mc.message_id = d.value_json ->> '$.messageId'
+          )
+        LIMIT 1
+      ),
+      (
+        SELECT json_array(mm.reply_conversation_id, mm.reply_id)
+        FROM current_rows d CROSS JOIN memory_message_map mm ON mm.message_id = d.value_json ->> '$.messageId'
+        WHERE d.domain = 'conversations.delivery' AND d.id = NEW.fact_key AND mm.reply_conversation_id IS NOT NULL AND mm.reply_id IS NOT NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM memory_message_completions mc
+            WHERE mc.world_id = (SELECT world_id FROM world_state LIMIT 1)
+              AND mc.message_id = d.value_json ->> '$.messageId'
+          )
+        LIMIT 1
+      )
     )
     AND (updated_commit_sequence < NEW.commit_sequence OR (updated_commit_sequence = NEW.commit_sequence AND updated_ordinal < NEW.ordinal));
 
@@ -1947,24 +1962,29 @@ BEGIN
   SET updated_commit_sequence = NEW.commit_sequence, updated_ordinal = NEW.ordinal
   WHERE category = 'blindReply'
     AND world_id = (SELECT world_id FROM world_state LIMIT 1)
-    AND entry_key IN (
-      SELECT json_array(r.value_json ->> '$.conversationId', r.value_json ->> '$.replyId')
-      FROM current_rows d CROSS JOIN current_rows r ON r.domain = 'conversations.revealDelivery' AND r.value_json ->> '$.mail.messageId' = d.value_json ->> '$.messageId'
-      WHERE d.domain = 'conversations.delivery' AND d.id = NEW.fact_key
-        AND NOT EXISTS (
-          SELECT 1 FROM memory_message_completions mc
-          WHERE mc.world_id = (SELECT world_id FROM world_state LIMIT 1)
-            AND mc.message_id = d.value_json ->> '$.messageId'
-        )
-      UNION ALL
-      SELECT json_array(mm.reply_conversation_id, mm.reply_id)
-      FROM current_rows d CROSS JOIN memory_message_map mm ON mm.message_id = d.value_json ->> '$.messageId'
-      WHERE d.domain = 'conversations.delivery' AND d.id = NEW.fact_key AND mm.reply_conversation_id IS NOT NULL AND mm.reply_id IS NOT NULL
-        AND NOT EXISTS (
-          SELECT 1 FROM memory_message_completions mc
-          WHERE mc.world_id = (SELECT world_id FROM world_state LIMIT 1)
-            AND mc.message_id = d.value_json ->> '$.messageId'
-        )
+    AND entry_key = COALESCE(
+      (
+        SELECT json_array(r.value_json ->> '$.conversationId', r.value_json ->> '$.replyId')
+        FROM current_rows d CROSS JOIN current_rows r ON r.domain = 'conversations.revealDelivery' AND r.value_json ->> '$.mail.messageId' = d.value_json ->> '$.messageId'
+        WHERE d.domain = 'conversations.delivery' AND d.id = NEW.fact_key
+          AND NOT EXISTS (
+            SELECT 1 FROM memory_message_completions mc
+            WHERE mc.world_id = (SELECT world_id FROM world_state LIMIT 1)
+              AND mc.message_id = d.value_json ->> '$.messageId'
+          )
+        LIMIT 1
+      ),
+      (
+        SELECT json_array(mm.reply_conversation_id, mm.reply_id)
+        FROM current_rows d CROSS JOIN memory_message_map mm ON mm.message_id = d.value_json ->> '$.messageId'
+        WHERE d.domain = 'conversations.delivery' AND d.id = NEW.fact_key AND mm.reply_conversation_id IS NOT NULL AND mm.reply_id IS NOT NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM memory_message_completions mc
+            WHERE mc.world_id = (SELECT world_id FROM world_state LIMIT 1)
+              AND mc.message_id = d.value_json ->> '$.messageId'
+          )
+        LIMIT 1
+      )
     )
     AND (updated_commit_sequence < NEW.commit_sequence OR (updated_commit_sequence = NEW.commit_sequence AND updated_ordinal < NEW.ordinal));
 END;
@@ -2067,24 +2087,38 @@ BEGIN
   UPDATE memory_entries
   SET updated_commit_sequence = NEW.commit_sequence, updated_ordinal = NEW.ordinal
   WHERE category = 'blindReply' AND world_id = NEW.world_id
-    AND entry_key IN (
-      SELECT json_array(r.value_json ->> '$.conversationId', r.value_json ->> '$.replyId')
-      FROM current_rows r WHERE r.domain = 'conversations.revealDelivery' AND r.value_json ->> '$.mail.messageId' = NEW.message_id
-      UNION ALL
-      SELECT json_array(mm.reply_conversation_id, mm.reply_id)
-      FROM memory_message_map mm WHERE mm.message_id = NEW.message_id AND mm.reply_conversation_id IS NOT NULL AND mm.reply_id IS NOT NULL
+    AND entry_key = COALESCE(
+      (
+        SELECT json_array(r.value_json ->> '$.conversationId', r.value_json ->> '$.replyId')
+        FROM current_rows r
+        WHERE r.domain = 'conversations.revealDelivery' AND r.value_json ->> '$.mail.messageId' = NEW.message_id
+        LIMIT 1
+      ),
+      (
+        SELECT json_array(mm.reply_conversation_id, mm.reply_id)
+        FROM memory_message_map mm
+        WHERE mm.message_id = NEW.message_id AND mm.reply_conversation_id IS NOT NULL AND mm.reply_id IS NOT NULL
+        LIMIT 1
+      )
     )
     AND (updated_commit_sequence < NEW.commit_sequence OR (updated_commit_sequence = NEW.commit_sequence AND updated_ordinal < NEW.ordinal));
 
   UPDATE memory_entry_roles
   SET updated_commit_sequence = NEW.commit_sequence, updated_ordinal = NEW.ordinal
   WHERE category = 'blindReply' AND world_id = NEW.world_id
-    AND entry_key IN (
-      SELECT json_array(r.value_json ->> '$.conversationId', r.value_json ->> '$.replyId')
-      FROM current_rows r WHERE r.domain = 'conversations.revealDelivery' AND r.value_json ->> '$.mail.messageId' = NEW.message_id
-      UNION ALL
-      SELECT json_array(mm.reply_conversation_id, mm.reply_id)
-      FROM memory_message_map mm WHERE mm.message_id = NEW.message_id AND mm.reply_conversation_id IS NOT NULL AND mm.reply_id IS NOT NULL
+    AND entry_key = COALESCE(
+      (
+        SELECT json_array(r.value_json ->> '$.conversationId', r.value_json ->> '$.replyId')
+        FROM current_rows r
+        WHERE r.domain = 'conversations.revealDelivery' AND r.value_json ->> '$.mail.messageId' = NEW.message_id
+        LIMIT 1
+      ),
+      (
+        SELECT json_array(mm.reply_conversation_id, mm.reply_id)
+        FROM memory_message_map mm
+        WHERE mm.message_id = NEW.message_id AND mm.reply_conversation_id IS NOT NULL AND mm.reply_id IS NOT NULL
+        LIMIT 1
+      )
     )
     AND (updated_commit_sequence < NEW.commit_sequence OR (updated_commit_sequence = NEW.commit_sequence AND updated_ordinal < NEW.ordinal));
 END;
