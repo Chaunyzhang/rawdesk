@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import type {
-  CommandError, ConversationSnapshot, ConversationUpdate, Message, MessageAuthor, Receipt, RecipientReceipt,
-  RoleAddress, RoleSummary, SentMessage,
+  CommandError, Message, MessageAuthor, Receipt, RecipientReceipt, RoleAddress, RoleSummary, SentMessage,
 } from '@rawdesk/contracts/base';
-import type { Draft, MailApi, MailView } from '../preload/mail.js';
+import type { Draft, MailApi, MailSnapshot, MailUpdate, MailView } from '../preload/mail.js';
 import { deliveryLabel, errorMessage, receiptLabel, type Locale } from './errors.js';
 import { roleName } from './names.js';
 
@@ -18,7 +17,7 @@ export interface ChatState {
 export const emptyChat: ChatState = { messages: [], deliveries: [], watermark: 0, connectionGeneration: 0 };
 
 const deliveryKey = (delivery: RecipientReceipt) =>
-  `${delivery.messageId}\n${delivery.recipient.companyId}\n${delivery.recipient.roleId}`;
+  `${delivery.messageId}\n${delivery.recipient.worldId}\n${delivery.recipient.roleId}`;
 
 function merge(state: ChatState, messages: readonly Message[], deliveries: readonly RecipientReceipt[]) {
   const byId = new Map(state.messages.map(message => [message.messageId, message]));
@@ -36,7 +35,7 @@ function merge(state: ChatState, messages: readonly Message[], deliveries: reado
 }
 
 // A snapshot page only adds or updates items. Pages from an older connection generation are ignored.
-export function applySnapshot(state: ChatState, snapshot: ConversationSnapshot): ChatState {
+export function applySnapshot(state: ChatState, snapshot: MailSnapshot): ChatState {
   const { position } = snapshot;
   if (position.connectionGeneration < state.connectionGeneration) return state;
   return {
@@ -46,7 +45,7 @@ export function applySnapshot(state: ChatState, snapshot: ConversationSnapshot):
   };
 }
 
-export function applyUpdate(state: ChatState, update: ConversationUpdate): ChatState {
+export function applyUpdate(state: ChatState, update: MailUpdate): ChatState {
   return {
     ...state,
     ...merge(state, update.messages, update.deliveries),
@@ -63,7 +62,7 @@ export interface ReadPass {
 export const startPass = (state: ChatState): ReadPass => ({ state, after: Number.POSITIVE_INFINITY });
 
 // A page from an older connection generation abandons the pass.
-export function takePage(pass: ReadPass, snapshot: ConversationSnapshot): ReadPass | undefined {
+export function takePage(pass: ReadPass, snapshot: MailSnapshot): ReadPass | undefined {
   if (snapshot.position.connectionGeneration < pass.state.connectionGeneration) return undefined;
   return { state: applySnapshot(pass.state, snapshot), after: Math.min(pass.after, snapshot.position.watermark) };
 }
@@ -211,7 +210,7 @@ export function Chat<T extends CorrectionTarget>({ api, role, roles, locale, cor
   api: MailApi; role: RoleSummary; roles: readonly RoleSummary[]; locale: Locale;
   correcting?: T | undefined; onCorrecting?: Dispatch<SetStateAction<T | undefined>>;
 }) {
-  const { companyId, deviceId, instanceId, roleId } = role.address;
+  const { worldId, deviceId, instanceId, roleId } = role.address;
   const [chat, setChat] = useState(emptyChat);
   const [draft, setDraft] = useState(() => draftFor(''));
   const [sending, setSending] = useState(false);
@@ -222,7 +221,7 @@ export function Chat<T extends CorrectionTarget>({ api, role, roles, locale, cor
   const open = useRef<() => void>(() => {});
 
   useEffect(() => {
-    const address: RoleAddress = { companyId, deviceId, instanceId, roleId };
+    const address: RoleAddress = { worldId, deviceId, instanceId, roleId };
     // Each read pass gets a number. Results of a superseded pass are dropped.
     let run = 0;
     let stop = () => {};
@@ -283,10 +282,10 @@ export function Chat<T extends CorrectionTarget>({ api, role, roles, locale, cor
       run += 1;
       stop();
     };
-  }, [api, companyId, deviceId, instanceId, roleId]);
+  }, [api, worldId, deviceId, instanceId, roleId]);
 
   const correctionOf = correcting?.sourceId;
-  useEffect(() => setDraft(current => correctDraft(current, correctionOf)), [api, companyId, deviceId, instanceId, roleId, correctionOf]);
+  useEffect(() => setDraft(current => correctDraft(current, correctionOf)), [api, worldId, deviceId, instanceId, roleId, correctionOf]);
 
   async function send() {
     if (sending || draft.body.trim() === '') return;

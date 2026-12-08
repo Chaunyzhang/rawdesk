@@ -1,11 +1,11 @@
 import { isValidElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it } from 'vitest';
-import type { CompanyAddress, ConversationUpdate, Receipt, RoleAddress, RoleSummary, SentMessage } from '@rawdesk/contracts/base';
+import type { WorldAddress, Receipt, RoleAddress, RoleSummary, SentMessage } from '@rawdesk/contracts/base';
 import type { InterruptReceipt, MessageDelivery, RoundRef } from '@rawdesk/contracts/intervention';
 import type { GraphParams, GraphResult, OriginalRecord } from '@rawdesk/contracts/original';
 import type { OccupancyStatus } from '@rawdesk/contracts/round';
-import type { Draft, MailApi } from '../../src/preload/mail.js';
+import type { Draft, MailApi, MailUpdate } from '../../src/preload/mail.js';
 import {
   InterruptBar, Intervene, interruptAction, interruptCommandId, interveneSession, watchedMail,
   type InterveneView,
@@ -25,7 +25,7 @@ function buttons(node: ReactNode): { label: string; disabled: boolean; click: ()
     : inner;
 }
 
-const company: CompanyAddress = { deviceId: 'mac-1', instanceId: 'prod', companyId: 'company-1' };
+const company: WorldAddress = { deviceId: 'mac-1', instanceId: 'prod', worldId: 'company-1' };
 const at = (roleId: string): RoleAddress => ({ ...company, roleId });
 const worker: RoleSummary = { address: at('worker-a'), displayName: 'Worker' };
 const pm: RoleSummary = { address: at('pm'), displayName: 'PM' };
@@ -41,7 +41,7 @@ const status = (current: RoundRef | undefined, state: 'inRound' | 'idle' = 'inRo
     attempt: {
       state, ...(terminalSourceId ? { terminalSourceId } : {}),
       binding: {
-        accountConfigVersion: 'a1', accountRef: 'acct', accountWindowIds: [], businessId: 'business', driverVersion: 'd1',
+        accountConfigVersion: 'a1', accountRef: 'acct', accountWindowIds: [], scope: 'node', worldId: company.worldId, scopeId: 'business', driverVersion: 'd1',
         execution: { deviceId: 'mac-1', instanceId: 'prod' }, grantVersion: 1, model: 'm', relationVersion: 1,
         ruleVersion: 1, settingsVersion: 'settings-7', round: current,
       },
@@ -116,7 +116,7 @@ it('tells undelivered, vendor accepted, confirmed in a round and needs reconcili
         commandId: 'send-4', message: mail('m-4'),
         originalAction: {
           sourceId: 'action-1', commandId: 'tool-1', round: r1, holder: { deviceId: 'mac-1', instanceId: 'prod' },
-          causeId: 'assignment-1', settingsVersion: 'settings-7', originalRef: 'blob-action-1',
+          causeId: 'assignment-1', settingsVersion: 'settings-7', originalRef: 'blob-action-1', scope: 'world', worldId: company.worldId,
         },
       }]}
     />,
@@ -138,15 +138,15 @@ it('keeps interjection in the chat send flow and starts a new session with an em
     { commandId: 'send-2', status: 'failed', error: { code: 'INVALID_ARGUMENT', retry: 'correctInput', location: 'body', correlationId: 'c' } },
     { commandId: 'send-3', status: 'needsReconciliation', error: { code: 'EFFECT_UNKNOWN', retry: 'reconcileFirst', location: 'desktop', correlationId: 'c' } },
   ];
-  let update: ((value: ConversationUpdate) => void) | undefined;
+  let update: ((value: MailUpdate) => void) | undefined;
   const mail = {
     send: async (draft: Draft) => receipts.find(receipt => receipt.commandId === draft.commandId)!,
-    follow: (_role: RoleAddress, _view: string, _after: number, onUpdate: (value: ConversationUpdate) => void) => {
+    follow: (_role: RoleAddress, _view: string, _after: number, onUpdate: (value: MailUpdate) => void) => {
       update = onUpdate;
       return () => {};
     },
   } as unknown as MailApi;
-  const shown: ConversationUpdate[] = [];
+  const shown: MailUpdate[] = [];
   const watched = watchedMail(mail, (commandId, recipient) => sentIds.push([commandId, recipient.roleId]), () => { commits += 1; });
   for (const commandId of ['send-1', 'send-2', 'send-3']) {
     await watched.send({ commandId, messageId: `m-${commandId}`, body: '先停下工具，按新要求做', recipient: at('worker-a') });
@@ -166,12 +166,12 @@ it('keeps interjection in the chat send flow and starts a new session with an em
 const action: OriginalRecord = {
   recordId: 'record-action', kind: 'action', sourceId: 'action-1', commandId: 'tool-1', causeId: 'assignment-1',
   holder: { deviceId: 'mac-1', instanceId: 'prod' }, role: at('worker-a'), author: { ...company, kind: 'role', subjectId: 'worker-a' },
-  businessId: 'business', round: r1, settingsVersion: 'settings-7', originalRef: 'blob-action-1', conversationId: 'owner/worker-a',
+  scope: 'node', worldId: company.worldId, scopeId: 'business', round: r1, settingsVersion: 'settings-7', originalRef: 'blob-action-1', conversationId: 'owner/worker-a',
   occurredAtMs: Date.UTC(2026, 11, 2, 3), body: 'git push --force origin main\n  (原样保留缩进)',
 };
 const correction: OriginalRecord = {
   recordId: 'record-correction', kind: 'correction', sourceId: 'm-4', commandId: 'send-4', holder: action.holder,
-  role: at('worker-a'), author: { ...company, kind: 'owner', subjectId: 'owner' }, businessId: 'business',
+  role: at('worker-a'), author: { ...company, kind: 'owner', subjectId: 'owner' }, scope: 'node', worldId: company.worldId, scopeId: 'business',
   conversationId: 'owner/worker-a', occurredAtMs: Date.UTC(2026, 11, 2, 4), body: '别推 main，开 PR',
 };
 const dispatch: OriginalRecord = {
@@ -222,7 +222,7 @@ it('opens the verbatim original with its round and settings, and navigates its r
 });
 
 it('reads the graph from the company target by record number across pages', async () => {
-  const requests: { target: CompanyAddress; params: GraphParams }[] = [];
+  const requests: { target: WorldAddress; params: GraphParams }[] = [];
   const api: OriginalApi = {
     graph: async request => {
       requests.push(request);

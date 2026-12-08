@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { CommandError, CompanyAddress, RoleAddress, RoleSummary } from '@rawdesk/contracts/base';
+import type { CommandError, WorldAddress, RoleAddress, RoleSummary } from '@rawdesk/contracts/base';
 import type { OriginalSource } from '@rawdesk/contracts/round';
 import type { DeskState, Outcome } from '../preload/mail.js';
 import { approvalCardFor } from './approval/DecisionCard.js';
@@ -23,10 +23,10 @@ const businessId = 'business';
 type Page =
   | { kind: 'chat'; roleId?: string; role?: RoleSummary; focusItemId?: string; focusRound?: RoundFocus }
   | { kind: 'workers' }
-  | { kind: 'assignment'; company: CompanyAddress; assignmentId: string }
+  | { kind: 'assignment'; company: WorldAddress; assignmentId: string }
   // An original opened by record number, or by the holder and source id of a correction's original action.
   | { kind: 'original'; start: OriginalLink }
-  | { kind: 'source'; company: CompanyAddress; source: OriginalSource }
+  | { kind: 'source'; company: WorldAddress; source: OriginalSource }
   | { kind: 'inbox'; focusItemId?: string }
   | { kind: 'budget' }
   | { kind: 'privacy' }
@@ -50,7 +50,7 @@ const words = {
 
 // A correction names its original action by holder and source id. The record found there opens like any other.
 function SourceOriginal({ api, company, source, roles, locale }: {
-  api: OriginalApi; company: CompanyAddress; source: OriginalSource; roles: readonly RoleSummary[]; locale: Locale;
+  api: OriginalApi; company: WorldAddress; source: OriginalSource; roles: readonly RoleSummary[]; locale: Locale;
 }) {
   const text = words[locale];
   // Not found carries the collected watermark: the record may simply not be collected yet.
@@ -131,15 +131,15 @@ export default function App() {
   useEffect(() => {
     if (!company) return;
     let current = true;
-    const key = companyKey(company.company);
-    void loadWorkers(work, company.company).then(outcome => {
+    const key = companyKey(company.world);
+    void loadWorkers(work, company.world).then(outcome => {
       if (current && outcome.ok) {
         setWorkerRead({ companyKey: key, workers: outcome.value.map(view => ({ address: view.worker.role, displayName: view.displayName })) });
       }
     });
     return () => { current = false; };
   }, [work, company, page]);
-  const named = useMemo(() => namedRoles(roles, workerRead, company?.company), [roles, workerRead, company]);
+  const named = useMemo(() => namedRoles(roles, workerRead, company?.world), [roles, workerRead, company]);
   const nameOf = (address: RoleAddress) => summaryOf(named, address);
   // Named from the current list on every render, so the heading follows a worker list read after the page opened.
   const selected = useMemo(() => page.kind === 'chat' ? chatRole(named, page.roleId, page.role) : undefined, [named, page]);
@@ -176,7 +176,7 @@ export default function App() {
       case 'inbox':
         return (
           <OwnerItems
-            api={owner} company={company.company} roles={named} locale={locale} focusItemId={page.focusItemId} cardFor={cardFor}
+            api={owner} company={company.world} roles={named} locale={locale} focusItemId={page.focusItemId} cardFor={cardFor}
             // A worker is not on the roster, so the item's own role address opens its chat.
             onOpenSource={source => setPage({
               kind: 'chat', roleId: source.role.roleId, role: nameOf(source.role), focusItemId: source.itemId,
@@ -184,13 +184,13 @@ export default function App() {
           />
         );
       case 'budget':
-        return <BusinessBudget owner={owner} work={work} company={company.company} roles={roles} businessId={businessId} locale={locale} />;
+        return <BusinessBudget owner={owner} work={work} company={company.world} roles={roles} businessId={businessId} locale={locale} />;
       case 'privacy':
-        return <Privacy api={owner} company={company.company} businessId={businessId} locale={locale} />;
+        return <Privacy api={owner} company={company.world} businessId={businessId} locale={locale} />;
       case 'rules':
-        return <RuleList api={decisions} company={company.company} locale={locale} />;
+        return <RuleList api={decisions} company={company.world} locale={locale} />;
       case 'workers':
-        return <Workers api={work} company={company.company} roles={roles} locale={locale} onOpen={open} />;
+        return <Workers api={work} company={company.world} roles={roles} locale={locale} onOpen={open} />;
       case 'assignment':
         return (
           <>

@@ -1,4 +1,4 @@
-import type { CompanyAddress, RoleAddress, RoleSummary } from '@rawdesk/contracts/base';
+import type { WorldAddress, RoleAddress, RoleSummary } from '@rawdesk/contracts/base';
 
 // A role or worker is shown by its name. Only when another one has the same name is its role id added, to tell them apart.
 // A role id found in no list stays as it is: there is no name to show for it.
@@ -19,10 +19,10 @@ export interface WorkerNames {
   workers: readonly RoleSummary[];
 }
 
-export const companyKey = ({ deviceId, instanceId, companyId }: CompanyAddress) => JSON.stringify([deviceId, instanceId, companyId]);
+export const companyKey = ({ deviceId, instanceId, worldId }: WorldAddress) => JSON.stringify([deviceId, instanceId, worldId]);
 
 // The roster and the temporary workers of the company on screen, each role once.
-export function namedRoles(roles: readonly RoleSummary[], read: WorkerNames | undefined, company: CompanyAddress | undefined): RoleSummary[] {
+export function namedRoles(roles: readonly RoleSummary[], read: WorkerNames | undefined, company: WorldAddress | undefined): RoleSummary[] {
   const workers = read && company && read.companyKey === companyKey(company) ? read.workers : [];
   return [...roles, ...workers.filter(worker => !roles.some(role => role.address.roleId === worker.address.roleId))];
 }

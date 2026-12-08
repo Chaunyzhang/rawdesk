@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { CommandError, CompanyAddress, RoleSummary } from '@rawdesk/contracts/base';
+import type { CommandError, WorldAddress, RoleSummary } from '@rawdesk/contracts/base';
 import type { AssignmentView, WorkerView, Worktree } from '@rawdesk/contracts/work';
 import { errorMessage, type Locale } from '../errors.js';
 import { DeliverForm, DeliveryRow } from './Delivery.js';
@@ -148,7 +148,7 @@ function WorktreeForm({ view, locale, busy, onRun }: {
 
 // The original assignment: reads the record by id, so deliveries stay reachable after the worker is closed.
 export function Assignment({ api, company, assignmentId, roles, locale, onOpen }: {
-  api: WorkApi; company: CompanyAddress; assignmentId: string; roles: readonly RoleSummary[]; locale: Locale;
+  api: WorkApi; company: WorldAddress; assignmentId: string; roles: readonly RoleSummary[]; locale: Locale;
   onOpen(link: WorkLink): void;
 }) {
   const text = words[locale];

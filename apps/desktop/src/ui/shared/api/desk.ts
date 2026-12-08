@@ -18,3 +18,6 @@ export const desk = {
 };
 
 export type Desk = typeof desk;
+
+/** 对话：引擎按条目给，preload 拆回信、逐封回执（MailSnapshot，类型来自 preload 的 Window 声明） */
+export type MailSnapshot = Extract<Awaited<ReturnType<Window['rawdeskMail']['read']>>, { ok: true }>['value'];

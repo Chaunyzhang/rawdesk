@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, expect, it, onTestFinished, vi } from 'vitest';
-import type { CompanyAddress, Receipt } from '@rawdesk/contracts/base';
+import type { WorldAddress, Receipt } from '@rawdesk/contracts/base';
 import type { OwnerChallenge } from '@rawdesk/contracts/owner';
 import type { OwnerClient } from '../../src/main/owner-control.js';
 import type { LimitChange, OwnerChange, OwnerResult } from '../../src/preload/owner.js';
@@ -36,10 +36,10 @@ const { createOwnerControl, nativeFailure } = await import('../../src/main/owner
 const { errorMessage } = await import('../../src/renderer/errors.js');
 const { ownerChannels } = await import('../../src/preload/owner.js');
 
-const company: CompanyAddress = { deviceId: 'mac-1', instanceId: 'prod', companyId: 'company-1' };
+const company: WorldAddress = { deviceId: 'mac-1', instanceId: 'prod', worldId: 'company-1' };
 const limitChange: LimitChange = {
   commandId: 'limit-1', operation: 'budget.setLimit', company, expectedVersion: 3,
-  params: { limit: { scope: { kind: 'business', scopeId: 'business', currency: 'USD' }, limit: 80_000_000 } },
+  params: { limit: { scope: { kind: 'node', scopeId: 'business', currency: 'USD' }, limit: 80_000_000 } },
 };
 
 // What the native owner proof rejects with when the key agent speaks another protocol version.
@@ -49,10 +49,10 @@ const versionMismatch = () => Object.assign(new Error('PROTOCOL_UNSUPPORTED'), {
 function client(submit?: (commandId: string) => Promise<Receipt>): OwnerClient {
   return {
     instance: { deviceId: 'mac-1', instanceId: 'prod' },
-    async command(request: { method: string; commandId: string; target: CompanyAddress; params: Record<string, unknown> }) {
+    async command(request: { method: string; commandId: string; target: WorldAddress; params: Record<string, unknown> }) {
       if (request.method === 'owner.challenge') {
         const challenge: OwnerChallenge = {
-          challengeId: 'challenge-1', controlId: 'desk-1', company: request.target,
+          challengeId: 'challenge-1', controlId: 'desk-1', world: request.target,
           request: request.params as OwnerChallenge['request'], expiresAtMs: Date.UTC(2026, 11, 3, 5),
         };
         return { commandId: request.commandId, status: 'applied', commitSequence: 1, result: challenge };

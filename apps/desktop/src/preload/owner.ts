@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, type IpcRenderer } from 'electron';
-import type { CompanyAddress, Receipt, RoleAddress } from '@rawdesk/contracts/base';
+import type { WorldAddress, Receipt, RoleAddress } from '@rawdesk/contracts/base';
 import type {
   GrantSnapshot, InboxItem, InboxSnapshot, ListGrantsParams, ListInboxParams, SetGrantParams, SetLimitParams,
 } from '@rawdesk/contracts/owner';
@@ -23,7 +23,7 @@ export const ownerGlobal = 'rawdeskOwner';
 export interface OwnerChange<Operation extends string = string, Params extends Record<string, unknown> = Record<string, unknown>> {
   operation: Operation;
   commandId: string;
-  company: CompanyAddress;
+  company: WorldAddress;
   params: Params;
   expectedVersion: number;
 }
@@ -46,10 +46,10 @@ export type OwnerResult = { status: 'cancelled' } | Receipt;
 // Either the round a role is running now, or a business picked by the owner.
 export type BudgetSource =
   | { role: RoleAddress }
-  | { company: CompanyAddress; params: ReadBudgetParams };
+  | { company: WorldAddress; params: ReadBudgetParams };
 
 export interface BudgetView {
-  company: CompanyAddress;
+  company: WorldAddress;
   // Present when the view follows a role's current round.
   binding?: RoundBinding;
   // Absent when the role has no round and so nothing applies yet.
@@ -57,11 +57,11 @@ export interface BudgetView {
 }
 
 export interface OwnerApi {
-  inboxList(company: CompanyAddress, params: ListInboxParams): Promise<Outcome<InboxSnapshot>>;
-  inboxRead(company: CompanyAddress, itemId: string): Promise<Outcome<InboxItem>>;
+  inboxList(company: WorldAddress, params: ListInboxParams): Promise<Outcome<InboxSnapshot>>;
+  inboxRead(company: WorldAddress, itemId: string): Promise<Outcome<InboxItem>>;
   budget(source: BudgetSource): Promise<Outcome<BudgetView>>;
   // One page of a business's grants with their row versions.
-  grants(company: CompanyAddress, params: ListGrantsParams): Promise<Outcome<GrantSnapshot>>;
+  grants(company: WorldAddress, params: ListGrantsParams): Promise<Outcome<GrantSnapshot>>;
   prepare(change: OwnerChange): Promise<Outcome<OwnerPreview>>;
   // digest is the one shown to the owner. A different change is refused before any challenge.
   confirm(change: OwnerChange, digest: string): Promise<OwnerResult>;

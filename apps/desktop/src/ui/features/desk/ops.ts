@@ -122,6 +122,7 @@ const codes: Record<string, string> = {
   ACCESS_DENIED: '无权限',
   EXTERNAL_UNAVAILABLE: '外部服务暂不可用',
   NOT_FOUND: '对象不存在',
+  PEER_IDENTITY_MISMATCH: '对方设备身份不符',
 };
 
 /** 引擎错误翻成一句人话；本人确认模块缺失单独说（开发版没有，Chaunyzhang/rawdesk#7） */

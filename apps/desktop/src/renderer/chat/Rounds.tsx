@@ -401,7 +401,7 @@ export function Rounds({ api, role, locale, focus, onCorrect, onOpenOriginal }: 
   api: RoundsApi; role: RoleAddress; locale: Locale; focus?: RoundFocus | undefined;
   onCorrect(target: CorrectionTarget): void; onOpenOriginal(recordId: string): void;
 }) {
-  const { companyId, deviceId, instanceId, roleId } = role;
+  const { worldId, deviceId, instanceId, roleId } = role;
   const [view, setView] = useState(emptyRounds);
   const session = useRef<RoundsSession>(undefined);
   // The focus request already scrolled to, and the stop of its pin.
@@ -416,10 +416,10 @@ export function Rounds({ api, role, locale, focus, onCorrect, onOpenOriginal }: 
   useEffect(() => {
     release();
     setView(emptyRounds);
-    const opened = roundsSession(api, { companyId, deviceId, instanceId, roleId }, setView);
+    const opened = roundsSession(api, { worldId, deviceId, instanceId, roleId }, setView);
     session.current = opened;
     return () => opened.close();
-  }, [api, companyId, deviceId, instanceId, roleId]);
+  }, [api, worldId, deviceId, instanceId, roleId]);
 
   useEffect(() => release, []);
 

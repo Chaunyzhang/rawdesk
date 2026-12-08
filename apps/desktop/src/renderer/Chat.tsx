@@ -54,7 +54,7 @@ export function addAssignmentCauses(known: readonly string[], messages: readonly
 }
 
 const sameRole = (a: RoleAddress, b: RoleAddress) => a.deviceId === b.deviceId && a.instanceId === b.instanceId
-  && a.companyId === b.companyId && a.roleId === b.roleId;
+  && a.worldId === b.worldId && a.roleId === b.roleId;
 
 export function CauseLinks({ causes, locale, onOpenAssignment }: {
   causes: readonly string[]; locale: Locale; onOpenAssignment(assignmentId: string): void;
@@ -129,7 +129,7 @@ export function RoleChat({
   onOpenOriginal(recordId: string): void;
 }) {
   const text = words[locale];
-  const { deviceId, instanceId, companyId, roleId } = role.address;
+  const { deviceId, instanceId, worldId, roleId } = role.address;
   const [causes, setCauses] = useState<readonly string[]>([]);
   const [correcting, setCorrecting] = useState<CorrectionTarget>();
   const [evidence, setEvidence] = useState<ConversationEvidence>({ sent: new Set() });
@@ -172,7 +172,7 @@ export function RoleChat({
       ready.current = false;
       reads.current += 1;
     };
-  }, [intervention, deviceId, instanceId, companyId, roleId]);
+  }, [intervention, deviceId, instanceId, worldId, roleId]);
 
   // Intervene reads the role status once on every refresh: after a send, a commit, an interrupt and the owner's
   // reload. The conversation's evidence is read again at the same times.

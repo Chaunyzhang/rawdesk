@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { CommandError, CompanyAddress } from '@rawdesk/contracts/base';
+import type { CommandError, WorldAddress } from '@rawdesk/contracts/base';
 import type { LedgerBalance, LedgerScope, UsageBasis } from '@rawdesk/contracts/round';
 import type { Outcome } from '../preload/mail.js';
 import type { BudgetSource, BudgetView, LimitChange, OwnerApi, OwnerChange, OwnerPreview, OwnerResult } from '../preload/owner.js';
@@ -61,8 +61,8 @@ export function parseLimit(scope: LedgerScope, text: string): number | undefined
 
 export function scopeName(scope: LedgerScope, locale: Locale): string {
   const text = words[locale];
-  if (scope.kind === 'business') return `${text.business} ${scope.scopeId}`;
-  if (scope.kind === 'company') return text.company;
+  if (scope.kind === 'node') return `${text.business} ${scope.scopeId}`;
+  if (scope.kind === 'world') return text.company;
   return `${text.account} ${scope.scopeId} · ${scope.windowId}`;
 }
 
@@ -116,7 +116,7 @@ export function BudgetBody({ view, accounts, locale, onEdit }: {
     <section aria-label={text.business}>
       {binding && (
         <p>
-          {text.round} · {binding.businessId} · {text.account} {binding.accountRef} · {text.model} {binding.model}
+          {text.round} · {binding.scopeId ?? binding.worldId} · {text.account} {binding.accountRef} · {text.model} {binding.model}
         </p>
       )}
       {accounts && (accounts.length === 0 ? <p>{text.noAccount}</p> : (
@@ -129,8 +129,8 @@ export function BudgetBody({ view, accounts, locale, onEdit }: {
       ))}
       {!snapshot ? <p>{text.noRound}</p> : (
         <ul>
-          <LedgerLine balance={snapshot.business} locale={locale} {...(onEdit ? { onEdit } : {})} />
-          <LedgerLine balance={snapshot.company} locale={locale} {...(onEdit ? { onEdit } : {})} />
+          {snapshot.node && <LedgerLine balance={snapshot.node} locale={locale} {...(onEdit ? { onEdit } : {})} />}
+          <LedgerLine balance={snapshot.world} locale={locale} {...(onEdit ? { onEdit } : {})} />
           {snapshot.accountWindows.map(window => (
             <LedgerLine key={scopeKey(window.scope)} balance={window} locale={locale} {...(onEdit ? { onEdit } : {})} />
           ))}
@@ -149,10 +149,10 @@ export interface ChangeLines {
 
 export function limitLines(change: LimitChange, locale: Locale): ChangeLines {
   const { scope, limit } = change.params.limit;
-  const { companyId, deviceId, instanceId } = change.company;
+  const { worldId, deviceId, instanceId } = change.company;
   return {
     summary: words[locale].setLimit(scopeName(scope, locale), formatQuantity(scope, limit)),
-    target: `${companyId} · ${deviceId}/${instanceId}`,
+    target: `${worldId} · ${deviceId}/${instanceId}`,
     impact: words[locale].limitImpact,
   };
 }
@@ -237,13 +237,13 @@ export function ConfirmChange({ api, change, lines, locale, onResult, onClose }:
 
 // The input is locked while a change is under review. Closing the review starts a new change with a new command id.
 // expectedVersion is the limit row version the owner looked at, as budget.read returned it.
-export const limitChangeFor = (company: CompanyAddress, balance: LedgerBalance, limit: number, commandId: string): LimitChange => ({
+export const limitChangeFor = (company: WorldAddress, balance: LedgerBalance, limit: number, commandId: string): LimitChange => ({
   operation: 'budget.setLimit', commandId, company,
   params: { limit: { scope: balance.scope, limit } }, expectedVersion: balance.limitVersion,
 });
 
 function LimitEditor({ api, company, balance, locale, onResult, onClose }: {
-  api: OwnerApi; company: CompanyAddress; balance: LedgerBalance; locale: Locale;
+  api: OwnerApi; company: WorldAddress; balance: LedgerBalance; locale: Locale;
   onResult(result: OwnerResult): void; onClose(): void;
 }) {
   const text = words[locale];
@@ -357,7 +357,7 @@ export function Budget({ api, source, accounts, locale }: {
   const reload = () => setReads(count => count + 1);
   const snapshot = view?.snapshot;
   // The editor follows the latest read of the same ledger.
-  const editing = snapshot && [snapshot.business, snapshot.company, ...snapshot.accountWindows]
+  const editing = snapshot && [...(snapshot.node ? [snapshot.node] : []), snapshot.world, ...snapshot.accountWindows]
     .find(balance => scopeKey(balance.scope) === editingKey);
 
   // Applied or unknown: read the ledger again to see the limit and its version where they stand.

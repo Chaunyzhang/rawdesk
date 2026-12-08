@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
-  CommandError, CompanyAddress, Receipt, RoleAddress, RoleSummary,
+  CommandError, WorldAddress, Receipt, RoleAddress, RoleSummary,
 } from '@rawdesk/contracts/base';
 import type { OccupancyStatus, WorkerView } from '@rawdesk/contracts/work';
 import type { operations as workOperations, OperationTypes as WorkOperationTypes } from '@rawdesk/contracts/work/operations';
@@ -34,10 +34,10 @@ export interface WorkApi {
 // Where a button leads. A chat link reuses the role chat; an assignment link opens the original dispatch.
 export type WorkLink =
   | { kind: 'chat'; role: RoleAddress; displayName: string; conversationId?: string; messageId?: string }
-  | { kind: 'assignment'; company: CompanyAddress; assignmentId: string };
+  | { kind: 'assignment'; company: WorldAddress; assignmentId: string };
 
-export const companyOf = ({ companyId, deviceId, instanceId }: RoleAddress): CompanyAddress =>
-  ({ companyId, deviceId, instanceId });
+export const companyOf = ({ worldId, deviceId, instanceId }: RoleAddress): WorldAddress =>
+  ({ worldId, deviceId, instanceId });
 
 // The same action keeps its command id until a committed receipt, so a retry repeats the same command.
 export const actionKey = (action: WorkAction) => JSON.stringify([
@@ -143,7 +143,7 @@ export const spawnAction = (parent: RoleAddress, displayName: string, presetRole
   ({ method: 'organization.spawnWorker', target: parent, params: { displayName, presetRoleKey } });
 
 const sameRole = (a: RoleAddress, b: RoleAddress) => a.deviceId === b.deviceId && a.instanceId === b.instanceId
-  && a.companyId === b.companyId && a.roleId === b.roleId;
+  && a.worldId === b.worldId && a.roleId === b.roleId;
 
 export interface RoleRow {
   role: RoleSummary;
@@ -175,7 +175,7 @@ export function WorkerRows({ roles, workers, locale, onOpen, onRun, busy = false
           const close = view.worker.archived ? undefined : closeAction(view);
           return (
             <li key={view.worker.role.roleId}>
-              {name(view.worker.role)} · {runningLabel(view.occupancy, locale, view.worker.archived)} · {text.parent} {name(view.worker.parent)}{' '}
+              {name(view.worker.role)} · {runningLabel(view.occupancy, locale, view.worker.archived)} · {text.parent} {name(view.worker.initiatorRole)}{' '}
               <button
                 type="button"
                 onClick={() => onOpen({
@@ -200,7 +200,7 @@ export function WorkerRows({ roles, workers, locale, onOpen, onRun, busy = false
   );
 }
 
-export async function loadWorkers(api: WorkApi, company: CompanyAddress): Promise<Outcome<WorkerView[]>> {
+export async function loadWorkers(api: WorkApi, company: WorldAddress): Promise<Outcome<WorkerView[]>> {
   const workers: WorkerView[] = [];
   let cursor: string | undefined;
   do {
@@ -237,7 +237,7 @@ function SpawnForm({ roles, locale, busy, onRun }: {
 
 // Roles from the Task-4 roster plus temporary workers, each with its committed running state.
 export function Workers({ api, company, roles, locale, onOpen }: {
-  api: WorkApi; company: CompanyAddress; roles: readonly RoleSummary[]; locale: Locale; onOpen(link: WorkLink): void;
+  api: WorkApi; company: WorldAddress; roles: readonly RoleSummary[]; locale: Locale; onOpen(link: WorkLink): void;
 }) {
   const text = words[locale];
   const [rows, setRows] = useState<RoleRow[]>();

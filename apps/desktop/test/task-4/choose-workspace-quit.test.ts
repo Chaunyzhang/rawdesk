@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync
 import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
-import type { CreateCompanyRequest, CreatedOrganization } from '@rawdesk/contracts/base';
+import type { CreateWorldRequest, CreatedOrganization } from '@rawdesk/contracts/base';
 import type { DeskState, Outcome } from '../../src/preload/mail.js';
 
 type Picked = { canceled: boolean, filePaths: string[] };
@@ -41,22 +41,22 @@ const { selectInstance, startShell, workspaceRootsFile } = await import('../../s
 type LocalClient = import('../../src/main/shell.js').LocalClient;
 
 const instance = { deviceId: 'mac-1', instanceId: 'quit-test' };
-const company = { ...instance, companyId: 'company-1' };
+const company = { ...instance, worldId: 'company-1' };
 
 async function startDesk() {
   const home = mkdtempSync(join(tmpdir(), 'rawdesk-desk-'));
   const root = join(home, 'Library/Application Support/RawDesk/instances', instance.instanceId);
   mkdirSync(root, { recursive: true });
   vi.stubEnv('HOME', home);
-  const created: CreateCompanyRequest[] = [];
+  const created: CreateWorldRequest[] = [];
   const client = {
     instance,
-    command: async (request: CreateCompanyRequest) => {
+    command: async (request: CreateWorldRequest) => {
       created.push(request);
-      const result: CreatedOrganization = { company, roles: [], version: 1, workspace: request.params.workspace };
+      const result: CreatedOrganization = { world: company, roles: [], version: 1, workspace: request.params.workspace };
       return { commandId: request.commandId, status: 'received', commitSequence: 1, result };
     },
-    query: async () => ({ companies: [] }),
+    query: async () => ({ worlds: [] }),
   };
   const shell = startShell(async () => client as unknown as LocalClient, ['RawDesk', `--instance=${instance.instanceId}`, `--instance-root=${root}`])!;
   vi.unstubAllEnvs();
@@ -85,7 +85,7 @@ it('registers the chosen folder and creates the company', async () => {
   const choosing = desk.choose();
   fake.answer!({ canceled: false, filePaths: [folder] });
   const outcome = await choosing;
-  expect(outcome).toMatchObject({ ok: true, value: { company: { company }, workspacePath: realpathSync(folder) } });
+  expect(outcome).toMatchObject({ ok: true, value: { company: { world: company }, workspacePath: realpathSync(folder) } });
   expect(desk.created).toHaveLength(1);
 });
 

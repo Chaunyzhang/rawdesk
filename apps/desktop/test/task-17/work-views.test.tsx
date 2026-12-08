@@ -22,7 +22,7 @@ function buttons(node: ReactNode): { label: string; disabled: boolean; click: ()
     : inner;
 }
 
-const company = { deviceId: 'mac-1', instanceId: 'prod', companyId: 'company-1' };
+const company = { deviceId: 'mac-1', instanceId: 'prod', worldId: 'company-1' };
 const at = (roleId: string): RoleAddress => ({ ...company, roleId });
 const pm: RoleSummary = { address: at('pm'), displayName: 'PM' };
 const ceo: RoleSummary = { address: at('ceo'), displayName: 'CEO' };
@@ -39,7 +39,7 @@ const status = (role: RoleAddress, generation?: number, state: 'inRound' | 'idle
     attempt: {
       state,
       binding: {
-        accountConfigVersion: 'a1', accountRef: 'acct', accountWindowIds: [], businessId: 'business', driverVersion: 'd1',
+        accountConfigVersion: 'a1', accountRef: 'acct', accountWindowIds: [], scope: 'node', worldId: company.worldId, scopeId: 'business', driverVersion: 'd1',
         execution: { deviceId: 'mac-1', instanceId: 'prod' }, grantVersion: 1, model: 'm', relationVersion: 1,
         ruleVersion: 1, settingsVersion: 's1',
         round: { attemptId: `attempt-${role.roleId}`, occupancyGeneration: generation, role, roundId: 'r1', sessionId: `s-${role.roleId}` },
@@ -52,7 +52,7 @@ const worker = (roleId: string, generation: number, version: number, archived = 
   conversationId: `owner/${roleId}`,
   displayName: 'Worker',
   occupancy: status(at(roleId), generation),
-  worker: { archived, businessId: 'business', parent: at('pm'), presetRoleKey: 'worker', role: at(roleId), version },
+  worker: { archived, scope: 'node', worldId: company.worldId, scopeId: 'business', initiatorRole: at('pm'), commandId: `spawn-${roleId}`, presetRoleKey: 'worker', role: at(roleId), version },
 });
 
 // Two workers with the same name and different role ids.
@@ -160,7 +160,7 @@ it('reads every worker page from the company target', async () => {
 });
 
 const origin = { role: at('pm'), conversationId: 'owner/pm', messageId: 'dispatch-mail-1' };
-const assignment = { assignmentId: 'assignment-1', businessId: 'business', dispatchCommandId: 'dispatch-1', origin, workspace };
+const assignment = { assignmentId: 'assignment-1', scope: 'node' as const, worldId: company.worldId, scopeId: 'business', dispatchCommandId: 'dispatch-1', origin, workspace };
 const tree = (worker: RoleAddress, state: 'active' | 'released', version = 1): Worktree => ({
   worktreeId: `tree-${worker.roleId}`, assignmentId: 'assignment-1', baseCommit, holder: { deviceId: 'mac-1', instanceId: 'prod' },
   repository: { fileId: 'f0', volumeId: 'v1', workspace },

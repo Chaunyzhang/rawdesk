@@ -20,12 +20,12 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-const company = { deviceId: 'mac-1', instanceId: 'prod', companyId: 'company-1' };
+const company = { deviceId: 'mac-1', instanceId: 'prod', worldId: 'company-1' };
 const at = (roleId: string): RoleAddress => ({ ...company, roleId });
 const worker = at('worker-7');
 const roles = [{ address: at('ceo'), displayName: 'CEO' }, { address: worker, displayName: '临时 Worker' }];
 const workspace = { ownerDeviceId: 'mac-1', rootId: 'root-1', relativePath: '.' };
-const organization: CreatedOrganization = { company, roles, version: 1, workspace };
+const organization: CreatedOrganization = { world: company, roles, version: 1, workspace };
 const holder = { deviceId: 'mac-1', instanceId: 'prod' };
 const round = { role: worker, occupancyGeneration: 1, sessionId: 'session-1', roundId: 'round-3', attemptId: 'attempt-3' };
 
@@ -205,6 +205,7 @@ it('sends 纠正 on any item as a correction whose cause is that item', () => {
 
 // The card for a write the worker asked approval for.
 const action: OriginalSource = {
+  scope: 'world', worldId: company.worldId,
   sourceId: '["attempt-3","action","write-9","write-9"]', originalRef: 'write-9', commandId: 'command-0', causeId: 'cause-0',
   holder, round, settingsVersion: 'settings-1',
 };
@@ -215,7 +216,7 @@ const card = (extra: Partial<ApprovalCard>): ApprovalCard => ({
   action: {
     bindingDigest: 'd'.repeat(64), coverage: [],
     binding: {
-      actionId: 'action-1', originalAction: action, businessId: 'business', execution: holder,
+      actionId: 'action-1', originalAction: action, scope: 'node', worldId: company.worldId, scopeId: 'business', execution: holder,
       mailbox: { conversationId: 'owner/worker-7', messageId: 'message-5', role: worker },
       request: { kind: 'vendor', vendorRequestId: 'vendor-req-1', toolCallId: 'write-9',
         target: { round, vendorConnectionGeneration: 1, vendorSessionId: 'claude-session-1' } },

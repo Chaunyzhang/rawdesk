@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { isValidElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, expectTypeOf, it, vi } from 'vitest';
-import type { CompanyAddress, Receipt, RoleAddress } from '@rawdesk/contracts/base';
+import type { WorldAddress, Receipt, RoleAddress } from '@rawdesk/contracts/base';
 import type { GrantSnapshot, InboxItem, OwnerChallenge, SignedProof } from '@rawdesk/contracts/owner';
 import type { BudgetSnapshot, LedgerBalance, OccupancyStatus, RoundBinding } from '@rawdesk/contracts/round';
 import type { OwnerClient } from '../../src/main/owner-control.js';
@@ -24,7 +24,7 @@ const { BudgetBody, ChangePreview, limitChangeFor, limitLines, parseLimit, resul
 const { grantLines, grantVersion, loadGrants } = await import('../../src/renderer/Privacy.js');
 const { ChatItemsBody, OwnerItemsBody, itemsInChat, loadItems } = await import('../../src/renderer/OwnerItems.js');
 
-const company: CompanyAddress = { deviceId: 'mac-1', instanceId: 'prod', companyId: 'company-1' };
+const company: WorldAddress = { deviceId: 'mac-1', instanceId: 'prod', worldId: 'company-1' };
 const ceo: RoleAddress = { ...company, roleId: 'ceo' };
 const leader: RoleAddress = { ...company, roleId: 'leader' };
 const roles = [{ address: ceo, displayName: 'CEO' }, { address: leader, displayName: '业务负责人' }];
@@ -34,11 +34,11 @@ const observedAtMs = Date.UTC(2026, 11, 2, 4);
 // Two fixed items: a business alert raised in the CEO chat and a company stop raised in the leader chat.
 const items: InboxItem[] = [
   {
-    itemId: 'item-1', kind: 'budget.alert', visibility: 'owner', businessId: 'business', sourceRole: ceo,
+    itemId: 'item-1', kind: 'budget.alert', visibility: 'owner', scope: 'node', worldId: company.worldId, scopeId: 'business', sourceRole: ceo,
     conversationId: 'owner/ceo', sourceId: 'ledger-business-80', body: '业务预算 business 已用 80%', status: 'open',
   },
   {
-    itemId: 'item-2', kind: 'budget.alert', visibility: 'owner', businessId: 'business', sourceRole: leader,
+    itemId: 'item-2', kind: 'budget.alert', visibility: 'owner', scope: 'node', worldId: company.worldId, scopeId: 'business', sourceRole: leader,
     conversationId: 'owner/leader', sourceId: 'ledger-company-100', body: '公司全局预算已用 100%，新派单已停', status: 'open',
   },
 ];
@@ -108,12 +108,12 @@ const basis = { kind: 'reported', sourceRef: 'claude-turn-7', observedAtMs } as 
 it('shows the applicable money, subscription percent, reading source and estimate', () => {
   const snapshot: BudgetSnapshot = {
     commitSequence: 41,
-    business: {
-      scope: { kind: 'business', scopeId: 'business', currency: 'USD' }, used: 12_500_000, reserved: 2_500_000, correction: 0,
+    node: {
+      scope: { kind: 'node', scopeId: 'business', currency: 'USD' }, used: 12_500_000, reserved: 2_500_000, correction: 0,
       limit: 50_000_000, limitVersion: 2, basis,
     },
-    company: {
-      scope: { kind: 'company', scopeId: 'company-1', currency: 'USD' }, used: 12_500_000, reserved: 2_500_000, correction: -250_000, limitVersion: 0, basis,
+    world: {
+      scope: { kind: 'world', scopeId: 'company-1', currency: 'USD' }, used: 12_500_000, reserved: 2_500_000, correction: -250_000, limitVersion: 0, basis,
     },
     accountWindows: [{
       scope: { kind: 'accountWindow', scopeId: 'account-1', windowId: 'five_hour' }, used: 7_960, reserved: 0, correction: 0, limit: 10_000, limitVersion: 1,
@@ -131,16 +131,16 @@ it('shows the applicable money, subscription percent, reading source and estimat
   expect(html).toContain('估算 · 可信度 中 · 依据 额度窗口未回报，按本机用量估 · 来源 local-estimate-3');
   expect(renderToStaticMarkup(<BudgetBody view={{ company }} locale="zh" />)).toContain('这个岗位现在没有在跑的轮次');
 
-  const stopped = { ...snapshot, business: { ...snapshot.business, limit: 0 } };
+  const stopped = { ...snapshot, node: { ...snapshot.node!, limit: 0 } };
   expect(renderToStaticMarkup(<BudgetBody view={{ company, snapshot: stopped }} locale="zh" />))
     .toContain('上限 0.00 USD · 上限为 0，这个范围已停新派单');
 
   // A ledger with only a limit set has no usage posting and so no reading source; it still shows.
-  const { basis: _basis, ...noUsage } = snapshot.company;
-  const bare = renderToStaticMarkup(<BudgetBody view={{ company, snapshot: { ...snapshot, company: { ...noUsage, used: 0, reserved: 0, correction: 0, limit: 5_000_000 } } }} locale="zh" />);
+  const { basis: _basis, ...noUsage } = snapshot.world;
+  const bare = renderToStaticMarkup(<BudgetBody view={{ company, snapshot: { ...snapshot, world: { ...noUsage, used: 0, reserved: 0, correction: 0, limit: 5_000_000 } } }} locale="zh" />);
   expect(bare).toContain('<strong>公司全局预算</strong><p>已用 0.00 USD · 在途预留 0.00 USD · 上限 5.00 USD · 已用加在途占上限 0%</p></li>');
 
-  const money = snapshot.business.scope;
+  const money = snapshot.node!.scope;
   const window = snapshot.accountWindows[0]!.scope;
   expect(parseLimit(money, '50')).toBe(50_000_000);
   expect(parseLimit(money, '0')).toBe(0);
@@ -152,11 +152,11 @@ it('shows the applicable money, subscription percent, reading source and estimat
 
 const limitChange: LimitChange = {
   operation: 'budget.setLimit', commandId: 'limit-1', company,
-  params: { limit: { scope: { kind: 'business', scopeId: 'business', currency: 'USD' }, limit: 80_000_000 } }, expectedVersion: 3,
+  params: { limit: { scope: { kind: 'node', scopeId: 'business', currency: 'USD' }, limit: 80_000_000 } }, expectedVersion: 3,
 };
 const grantChange: GrantChange = {
   operation: 'privacy.setGrant', commandId: 'grant-1', company, expectedVersion: 0,
-  params: { grant: { businessId: 'business', execution: { deviceId: 'mac-1', instanceId: 'prod' }, credentialRef: 'keychain:github-business', granted: true } },
+  params: { grant: { scope: 'node', worldId: company.worldId, scopeId: 'business', execution: { deviceId: 'mac-1', instanceId: 'prod' }, credentialRef: 'keychain:github-business', granted: true } },
 };
 
 it('words each change with its summary, target, effect and digest on screen', () => {
@@ -169,7 +169,7 @@ it('words each change with its summary, target, effect and digest on screen', ()
   const preview = previewChange(limitChange, ownerOperationsBuiltIn['budget.setLimit']!);
   const shown = renderToStaticMarkup(<ChangePreview lines={lines} preview={preview} locale="zh" />);
   expect(shown).toContain('<dt>操作</dt><dd>业务预算 business：上限改为 80.00 USD</dd>');
-  expect(shown).toContain('<dt>目标</dt><dd>company-1 · mac-1/prod · budget.limit:business:business</dd>');
+  expect(shown).toContain('<dt>目标</dt><dd>company-1 · mac-1/prod · budget.limit:node:business</dd>');
   expect(shown).toContain('<dt>依据版本</dt><dd>3</dd>');
   expect(shown).toContain(`<dt>影响</dt><dd>${lines.impact}</dd>`);
   expect(shown).toContain(`<dt>操作摘要</dt><dd><code>${preview.digest}</code></dd>`);
@@ -178,7 +178,7 @@ it('words each change with its summary, target, effect and digest on screen', ()
   const revoke = { ...grantChange, params: { grant: { ...grantChange.params.grant, granted: false } } };
   expect(grantLines(revoke, 'zh').summary).toBe('撤回业务 business 在 mac-1/prod 上使用凭据 keychain:github-business 的授权');
   expect(previewChange(grantChange, ownerOperationsBuiltIn['privacy.setGrant']!).targetId)
-    .toBe('privacy.grant:business:mac-1:prod:keychain:github-business');
+    .toBe('privacy.grant:node:company-1:business:mac-1:prod:keychain:github-business');
 });
 
 it('takes expectedVersion only from the row versions the reads return', async () => {
@@ -204,7 +204,7 @@ it('takes expectedVersion only from the row versions the reads return', async ()
       return { ok: true, value: pages[asked.length - 1]! };
     },
   }, company, 'business');
-  expect(asked).toEqual([[company, { businessId: 'business' }], [company, { businessId: 'business', cursor: 'page-2' }]]);
+  expect(asked).toEqual([[company, { scope: 'node', worldId: company.worldId, scopeId: 'business' }], [company, { scope: 'node', worldId: company.worldId, scopeId: 'business', cursor: 'page-2' }]]);
   if (!read.ok) throw new Error('read failed');
   // A revoked grant keeps its version; granting it again is checked against that version.
   expect(grantVersion(grant, read.value)).toBe(5);
@@ -219,13 +219,13 @@ it('digests the canonical request without the proof', () => {
   const operation = ownerOperationsBuiltIn['budget.setLimit']!;
   const preview = previewChange(limitChange, operation);
   expect(preview.canonical).toBe(
-    '{"expectedVersion":3,"method":"budget.setLimit","params":{"limit":{"limit":80000000,"scope":{"currency":"USD","kind":"business","scopeId":"business"}}},' +
-    '"target":{"companyId":"company-1","deviceId":"mac-1","instanceId":"prod"}}');
+    '{"expectedVersion":3,"method":"budget.setLimit","params":{"limit":{"limit":80000000,"scope":{"currency":"USD","kind":"node","scopeId":"business"}}},' +
+    '"target":{"deviceId":"mac-1","instanceId":"prod","worldId":"company-1"}}');
   expect(preview.digest).toBe(createHash('sha256').update(preview.canonical).digest('hex'));
-  expect(preview).toMatchObject({ targetId: 'budget.limit:business:business', targetVersion: 3 });
+  expect(preview).toMatchObject({ targetId: 'budget.limit:node:business', targetVersion: 3 });
   // Key order, the command id and a stray proof do not move the digest.
   const reordered: OwnerChange = {
-    expectedVersion: 3, params: { proof: 'x', limit: { limit: 80_000_000, scope: { scopeId: 'business', currency: 'USD', kind: 'business' } } },
+    expectedVersion: 3, params: { proof: 'x', limit: { limit: 80_000_000, scope: { scopeId: 'business', currency: 'USD', kind: 'node' } } },
     company, commandId: 'other', operation: 'budget.setLimit',
   };
   expect(previewChange(reordered, operation).digest).toBe(preview.digest);
@@ -247,11 +247,11 @@ function fakeControl(answer: Answer, options: {
   let connects = 0;
   const client = {
     instance: { deviceId: 'mac-1', instanceId: 'prod' },
-    async command(request: Sent & { target: CompanyAddress }) {
+    async command(request: Sent & { target: WorldAddress }) {
       sent.push(request);
       if (request.method === 'owner.challenge') {
         const challenge: OwnerChallenge = {
-          challengeId: `challenge-${sent.length}`, controlId: 'desk-1', company: request.target,
+          challengeId: `challenge-${sent.length}`, controlId: 'desk-1', world: request.target,
           request: request.params as OwnerChallenge['request'], expiresAtMs: Date.UTC(2026, 11, 2, 5),
         };
         return { commandId: request.commandId, status: 'applied', commitSequence: 42, result: options.tamper ? options.tamper(challenge) : challenge };
@@ -294,7 +294,7 @@ it('sends nothing to the engine after the owner cancels the system confirmation'
   expect(resultText(result, 'zh')).toBe('已取消本人确认，没有提交');
   expect(sent.map(request => request.method)).toEqual(['owner.challenge']);
   expect(sent[0]!.params).toEqual({
-    operation: 'budget.setLimit', operationDigest: digest, targetId: 'budget.limit:business:business', targetVersion: 3,
+    operation: 'budget.setLimit', operationDigest: digest, targetId: 'budget.limit:node:business', targetVersion: 3,
   });
   expect(signed[0]![1]).toBe(digest);
 });
@@ -378,13 +378,13 @@ it('keeps a healthy connection when a request names a company on another device'
 });
 
 it('reads only the subscription windows that apply to the role\'s current round', async () => {
-  const binding = { businessId: 'business', accountRef: 'account-1', accountWindowIds: ['five_hour'] } as RoundBinding;
+  const binding = { scope: 'node', worldId: company.worldId, scopeId: 'business', accountRef: 'account-1', accountWindowIds: ['five_hour'] } as RoundBinding;
   const ledger = (windowId: string): LedgerBalance =>
     ({ scope: { kind: 'accountWindow', scopeId: 'account-1', windowId }, used: 0, reserved: 0, correction: 0, limitVersion: 0 });
   const snapshot: BudgetSnapshot = {
     commitSequence: 9, accountWindows: [ledger('five_hour'), ledger('seven_day')],
-    business: { scope: { kind: 'business', scopeId: 'business', currency: 'USD' }, used: 0, reserved: 0, correction: 0, limitVersion: 0 },
-    company: { scope: { kind: 'company', scopeId: 'company-1', currency: 'USD' }, used: 0, reserved: 0, correction: 0, limitVersion: 0 },
+    node: { scope: { kind: 'node', scopeId: 'business', currency: 'USD' }, used: 0, reserved: 0, correction: 0, limitVersion: 0 },
+    world: { scope: { kind: 'world', scopeId: 'company-1', currency: 'USD' }, used: 0, reserved: 0, correction: 0, limitVersion: 0 },
   };
   const reader = (windows: string[]) => fakeControl('cancelled', {
     query: async request => request.method === 'occupancy.status'
@@ -395,13 +395,13 @@ it('reads only the subscription windows that apply to the role\'s current round'
   const one = reader(['five_hour']);
   const view = await one.control.budget({ role: ceo });
   if (!view.ok) throw new Error('read failed');
-  expect(one.queried[1]!.params).toEqual({ businessId: 'business', accountRef: 'account-1' });
+  expect(one.queried[1]!.params).toEqual({ scope: 'node', worldId: company.worldId, scopeId: 'business', accountRef: 'account-1' });
   expect(view.value.snapshot!.accountWindows.map(window => window.scope.windowId)).toEqual(['five_hour']);
 
   const none = reader([]);
   const bare = await none.control.budget({ role: ceo });
   if (!bare.ok) throw new Error('read failed');
-  expect(none.queried[1]!.params).toEqual({ businessId: 'business' });
+  expect(none.queried[1]!.params).toEqual({ scope: 'node', worldId: company.worldId, scopeId: 'business' });
   expect(bare.value.snapshot!.accountWindows).toEqual([]);
 });
 
@@ -410,11 +410,11 @@ it('reads grant versions over the trusted connection with privacy.listGrants', a
     snapshotId: 'g-2', watermark: 3, complete: true, connectionGeneration: 1, filter: {}, target: company,
   } };
   const reader = fakeControl('cancelled', { query: async () => page });
-  expect(await reader.control.grants(company, { businessId: 'business' })).toEqual({ ok: true, value: page });
+  expect(await reader.control.grants(company, { scope: 'node', worldId: company.worldId, scopeId: 'business' })).toEqual({ ok: true, value: page });
   expect(reader.queried).toEqual([expect.objectContaining({
-    method: 'privacy.listGrants', target: company, params: { businessId: 'business' },
+    method: 'privacy.listGrants', target: company, params: { scope: 'node', worldId: company.worldId, scopeId: 'business' },
   })]);
-  expect(await reader.control.grants({ ...company, instanceId: 'dev' }, { businessId: 'business' }))
+  expect(await reader.control.grants({ ...company, instanceId: 'dev' }, { scope: 'node', worldId: company.worldId, scopeId: 'business' }))
     .toMatchObject({ ok: false, error: { code: 'INSTANCE_MISMATCH' } });
 });
 

@@ -3,9 +3,9 @@ import { join } from 'node:path';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, expectTypeOf, it, vi } from 'vitest';
 import type {
-  CommandError, ConversationSnapshot, ConversationUpdate, CreatedOrganization, Receipt, RoleAddress, SentMessage,
+  CommandError, CreatedOrganization, Receipt, RoleAddress, SentMessage,
 } from '@rawdesk/contracts/base';
-import type { DeskState, Draft, MailApi, MailView, Outcome } from '../../src/preload/mail.js';
+import type { DeskState, Draft, MailApi, MailSnapshot, MailUpdate, MailView, Outcome } from '../../src/preload/mail.js';
 
 const exposed = vi.hoisted(() => ({ name: '', api: undefined as unknown }));
 vi.mock('electron', () => ({
@@ -21,11 +21,11 @@ const {
   ChatBody, applySnapshot, applyUpdate, draftFor, editDraft, emptyChat, settleDraft, startPass, takePage,
 } = await import('../../src/renderer/ChatBody.js');
 
-const company = { deviceId: 'mac-1', instanceId: 'prod', companyId: 'company-1' };
+const company = { deviceId: 'mac-1', instanceId: 'prod', worldId: 'company-1' };
 const ceo: RoleAddress = { ...company, roleId: 'ceo' };
 const roles = [{ address: ceo, displayName: 'CEO' }];
 const workspace = { ownerDeviceId: 'mac-1', rootId: 'root-1', relativePath: '.' };
-const organization: CreatedOrganization = { company, roles, version: 1, workspace };
+const organization: CreatedOrganization = { world: company, roles, version: 1, workspace };
 
 it('renders the original role, message id and 已收件 from one fixed receipt', () => {
   const receipt: Receipt<SentMessage> = {
@@ -71,9 +71,9 @@ it('sends to the original role with the company workspace reference', () => {
   });
   // The mailbox view covers the role's whole mailbox. The owner view adds the role's replies to the owner.
   expect(readRequest(ceo, 'mailbox').params).toEqual({});
-  expect(followRequest(ceo, 'mailbox', 7).params).toEqual({ afterSequence: 7 });
-  expect(readRequest(ceo, 'owner', 'cursor-2').params).toEqual({ conversationId: 'owner/ceo', cursor: 'cursor-2' });
-  expect(followRequest(ceo, 'owner', 7).params).toEqual({ conversationId: 'owner/ceo', afterSequence: 7 });
+  expect(followRequest(ceo, 'mailbox', 7).params).toEqual({ after: { commitSequence: 7, atCommitEnd: true } });
+  expect(readRequest(ceo, 'owner', 'cursor-2').params).toEqual({ conversationId: 'owner/ceo', includeRoundActivity: true, cursor: 'cursor-2' });
+  expect(followRequest(ceo, 'owner', 7).params).toEqual({ conversationId: 'owner/ceo', includeRoundActivity: true, after: { commitSequence: 7, atCommitEnd: true } });
 });
 
 it('restores the roster from organization.read on the handshake instance', () => {
@@ -87,7 +87,8 @@ it('shows a role reply addressed only to the owner', () => {
   const reply = {
     messageId: 'reply-1', conversationId: 'owner/ceo', body: '收到，我先读 issue。', commandId: 'command-9',
     commitSequence: 9, memberVersion: 1, recipients: [], workspace,
-    sender: { kind: 'role' as const, subjectId: 'ceo', companyId: 'company-1', deviceId: 'mac-1', instanceId: 'prod' },
+    sender: { kind: 'role' as const, subjectId: 'ceo', worldId: 'company-1', deviceId: 'mac-1', instanceId: 'prod' },
+    scope: 'world' as const, worldId: 'company-1',
   };
   const html = renderToStaticMarkup(
     <ChatBody
@@ -172,9 +173,9 @@ it('exposes only the fixed mail channels with the declared types', async () => {
   expectTypeOf<MailApi['current']>().returns.resolves.toEqualTypeOf<Outcome<DeskState>>();
   expectTypeOf<MailApi['send']>().parameters.toEqualTypeOf<[Draft]>();
   expectTypeOf<MailApi['send']>().returns.resolves.toEqualTypeOf<Receipt<SentMessage>>();
-  expectTypeOf<MailApi['read']>().returns.resolves.toEqualTypeOf<Outcome<ConversationSnapshot>>();
+  expectTypeOf<MailApi['read']>().returns.resolves.toEqualTypeOf<Outcome<MailSnapshot>>();
   expectTypeOf<MailApi['follow']>().parameters.toEqualTypeOf<[
-    RoleAddress, MailView, number, (update: ConversationUpdate) => void, (error?: CommandError) => void,
+    RoleAddress, MailView, number, (update: MailUpdate) => void, (error?: CommandError) => void,
   ]>();
 });
 

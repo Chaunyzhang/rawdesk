@@ -6,7 +6,7 @@ export { LiveDesk, type Page, type InboxTab, type SettingsSection, type Route } 
 export { RealDesk, type Phase } from './real.js';
 export * from './view.js';
 export { closeReminder, useOpenReminders } from './reminders.js';
-export { amounts, worlds, type AmountName, type OrgShape, type World } from './fixtures.js';
+export { amounts, worlds, type AgentSource, type AmountName, type OrgShape, type World } from './fixtures.js';
 export { harnesses, harnessName, efforts, effortName, effortsOf, findModel, modelsOf } from './agents.js';
 export { repeats, errorText, type DockPanel, type RoleSection, type BusinessSection, type BusinessTarget, type CompanySection, type EngineOp, type Repeat, type Notice, type Subject } from './ops.js';
 export { filler } from './filler.js';

@@ -9,7 +9,7 @@ import { emptyManage, type ManageData } from './fixtures.js';
 import type { BusinessTarget, CompanySection, DockPanel, EngineOp, Notice, RoleSection } from './ops.js';
 import type { PickedFolder } from './actions.js';
 import { Levels } from './levels.js';
-import { companyId, device, inboxItem, workspace, item, message, now, occupancy, position, role, roundRef, worlds, type ChatWorld, type World } from './fixtures.js';
+import { worldId, device, inboxItem, workspace, item, message, now, occupancy, position, role, roundRef, worlds, type ChatWorld, type World } from './fixtures.js';
 
 /*
  * 模拟引擎（老板 2026-12-04 定：先全能点，用模拟引擎）。
@@ -155,12 +155,12 @@ function emptyChat(roleId: string): ChatWorld {
   return {
     roleId,
     conversation: { messages: [], deliveries: [], position: position(`${id}-snapshot`) },
-    deliveries: { messages: [], corrections: [], position: position(`${id}-deliveries`) },
+    deliveries: { messages: [], corrections: [], processed: [], position: position(`${id}-deliveries`) },
     rounds: { rounds: [], position: position(`${id}-rounds`) },
   };
 }
 
-function approvalCard(roleId: string, ref: RoundRef, a: NonNullable<Plan['approval']>): ApprovalCard<'wire'> {
+function approvalCard(roleId: string, ref: RoundRef, a: NonNullable<Plan['approval']>): ApprovalCard {
   const actionId = nextId(`${roleId}-action`);
   return {
     version: 1,
@@ -173,8 +173,8 @@ function approvalCard(roleId: string, ref: RoundRef, a: NonNullable<Plan['approv
       coverage: [],
       binding: {
         actionId,
-        companyId,
-        scope: 'company',
+        worldId,
+        scope: 'world',
         execution: device,
         mailbox: { role: role(roleId), conversationId: `${roleId}-chat`, messageId: `${actionId}-mail` },
         operation: 'pullRequest.merge',
@@ -189,8 +189,8 @@ function approvalCard(roleId: string, ref: RoundRef, a: NonNullable<Plan['approv
           round: ref,
           settingsVersion: '1',
           originalRef: `${actionId}-original`,
-          companyId,
-          scope: 'company',
+          worldId,
+          scope: 'world',
         },
         grantVersion: 1,
         ruleVersion: 1,
@@ -221,22 +221,22 @@ export class LiveDesk {
     // 预览用的预算：钱是百万分之一美元，订阅窗口的额度是万分比
     budget: {
       commitSequence: 1,
-      company: { scope: { kind: 'company', scopeId: 'company-0', currency: 'USD' }, used: 41_820_000, reserved: 1_200_000, correction: 0, limit: 100_000_000, limitVersion: 1 },
+      world: { scope: { kind: 'world', scopeId: 'company-0', currency: 'USD' }, used: 41_820_000, reserved: 1_200_000, correction: 0, limit: 100_000_000, limitVersion: 1 },
       accountWindows: [
         { scope: { kind: 'accountWindow', scopeId: 'claude-main', windowId: '5h' }, used: 4_200, reserved: 0, correction: 0, limit: 8_000, limitVersion: 1 },
         { scope: { kind: 'accountWindow', scopeId: 'claude-main', windowId: '7d' }, used: 2_600, reserved: 0, correction: 0, limitVersion: 0 },
       ],
     },
     businessBudgets: new Map([
-      ['business-0', { commitSequence: 1, company: { scope: { kind: 'company', scopeId: 'company-0' }, used: 0, reserved: 0, correction: 0, limitVersion: 0 }, accountWindows: [], business: { scope: { kind: 'business', scopeId: 'business-0', currency: 'USD' }, used: 28_400_000, reserved: 1_200_000, correction: 0, limit: 60_000_000, limitVersion: 1 } }],
-      ['business-1', { commitSequence: 1, company: { scope: { kind: 'company', scopeId: 'company-0' }, used: 0, reserved: 0, correction: 0, limitVersion: 0 }, accountWindows: [], business: { scope: { kind: 'business', scopeId: 'business-1', currency: 'USD' }, used: 13_420_000, reserved: 0, correction: 0, limitVersion: 0 } }],
+      ['business-0', { commitSequence: 1, world: { scope: { kind: 'world', scopeId: 'company-0', currency: 'USD' }, used: 0, reserved: 0, correction: 0, limitVersion: 0 }, accountWindows: [], node: { scope: { kind: 'node', scopeId: 'business-0', currency: 'USD' }, used: 28_400_000, reserved: 1_200_000, correction: 0, limit: 60_000_000, limitVersion: 1 } }],
+      ['business-1', { commitSequence: 1, world: { scope: { kind: 'world', scopeId: 'company-0', currency: 'USD' }, used: 0, reserved: 0, correction: 0, limitVersion: 0 }, accountWindows: [], node: { scope: { kind: 'node', scopeId: 'business-1', currency: 'USD' }, used: 13_420_000, reserved: 0, correction: 0, limitVersion: 0 } }],
     ]),
   };
 
   constructor() {
     this.world = structuredClone(worlds.typical);
     // 预览用：每个业务都在登记过的那个目录里干活（业务设置 › 工作目录看得到“首选”）
-    for (const o of this.world.organization.companies[0]?.structure?.objects ?? [])
+    for (const o of this.world.organization.worlds[0]?.structure?.objects ?? [])
       if (o.subject.kind === 'node') o.values.roots = { roots: [{ kind: 'folder', workspace }], preferredRoot: workspace };
     this.world.inbox.items = [];
     this.world.approvals = new Map();
@@ -252,9 +252,9 @@ export class LiveDesk {
       ],
     };
     this.world.grants.grants = [
-      { version: 1, grant: { businessId: 'business-0', execution: device, credentialRef: 'GitHub（yiren 组织）', granted: true } },
-      { version: 1, grant: { businessId: 'business-0', execution: device, credentialRef: 'Vercel 部署令牌', granted: true } },
-      { version: 1, grant: { businessId: 'business-0', execution: device, credentialRef: 'Stripe 正式密钥', granted: false } },
+      { version: 1, grant: { scope: 'node', worldId, scopeId: 'business-0', execution: device, credentialRef: 'GitHub（yiren 组织）', granted: true } },
+      { version: 1, grant: { scope: 'node', worldId, scopeId: 'business-0', execution: device, credentialRef: 'Vercel 部署令牌', granted: true } },
+      { version: 1, grant: { scope: 'node', worldId, scopeId: 'business-0', execution: device, credentialRef: 'Stripe 正式密钥', granted: false } },
     ];
     this.route = { page: 'chat', roleId: 'ceo', inboxTab: 'pending', dock: false, sidebar: true, focus: 0 };
     this.seed();
@@ -508,7 +508,7 @@ export class LiveDesk {
   }
 
   /** 已处理的按处理先后排：刚处理的挪到最后 */
-  private moveToEnd(entry: InboxItem<'wire'>) {
+  private moveToEnd(entry: InboxItem) {
     const items = this.world.inbox.items;
     items.splice(items.indexOf(entry), 1);
     items.push(entry);
@@ -531,7 +531,7 @@ export class LiveDesk {
     const ref = roundRef(roleId, n);
     if (said) {
       const id = nextId(`${roleId}-message`);
-      const m: Message<'wire'> = message(id, `${roleId}-chat`, said, roleId, from);
+      const m: Message = message(id, `${roleId}-chat`, said, roleId, from);
       c.conversation.messages.push(m);
       c.deliveries.messages.push({ message: { role: role(roleId), conversationId: `${roleId}-chat`, messageId: id }, commandId: `${id}-command`, state: 'consumed', round: ref });
     }

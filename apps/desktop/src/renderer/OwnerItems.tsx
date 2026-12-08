@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import type { CommandError, CompanyAddress, RoleAddress, RoleSummary } from '@rawdesk/contracts/base';
+import type { CommandError, WorldAddress, RoleAddress, RoleSummary } from '@rawdesk/contracts/base';
 import type { InboxItem } from '@rawdesk/contracts/owner';
 import type { Outcome } from '../preload/mail.js';
 import type { OwnerApi } from '../preload/owner.js';
@@ -35,7 +35,7 @@ export const sourceOf = (item: InboxItem): ItemSource =>
   ({ itemId: item.itemId, role: item.sourceRole, conversationId: item.conversationId });
 
 const sameRole = (a: RoleAddress, b: RoleAddress) =>
-  a.companyId === b.companyId && a.deviceId === b.deviceId && a.instanceId === b.instanceId && a.roleId === b.roleId;
+  a.worldId === b.worldId && a.deviceId === b.deviceId && a.instanceId === b.instanceId && a.roleId === b.roleId;
 
 // The items a role's chat shows: those it raised, optionally narrowed to one conversation.
 export const itemsInChat = (items: readonly InboxItem[], role: RoleAddress, conversationId?: string) =>
@@ -129,7 +129,7 @@ export function ChatItemsBody({ items, roles, locale, focusItemId, onOpenInbox, 
 
 // Reads every page. A focused item missing from the list (resolved meanwhile, say) is read by its id.
 export async function loadItems(
-  api: Pick<OwnerApi, 'inboxList' | 'inboxRead'>, company: CompanyAddress, businessId?: string, focusItemId?: string,
+  api: Pick<OwnerApi, 'inboxList' | 'inboxRead'>, company: WorldAddress, businessId?: string, focusItemId?: string,
 ): Promise<Outcome<InboxItem[]>> {
   const byId = new Map<string, InboxItem>();
   let cursor: string | undefined;
@@ -148,21 +148,21 @@ export async function loadItems(
   return { ok: true, value: [...byId.values()] };
 }
 
-function useItems(api: OwnerApi, company: CompanyAddress, businessId: string | undefined, focusItemId: string | undefined) {
+function useItems(api: OwnerApi, company: WorldAddress, businessId: string | undefined, focusItemId: string | undefined) {
   const [items, setItems] = useState<InboxItem[]>();
   const [error, setError] = useState<CommandError>();
   const [reads, setReads] = useState(0);
-  const { companyId, deviceId, instanceId } = company;
+  const { worldId, deviceId, instanceId } = company;
 
   // Another company or business starts empty. Reading again keeps the list on screen until it returns.
   useEffect(() => {
     setItems(undefined);
     setError(undefined);
-  }, [companyId, deviceId, instanceId, businessId]);
+  }, [worldId, deviceId, instanceId, businessId]);
 
   useEffect(() => {
     let current = true;
-    void loadItems(api, { companyId, deviceId, instanceId }, businessId, focusItemId).then(outcome => {
+    void loadItems(api, { worldId, deviceId, instanceId }, businessId, focusItemId).then(outcome => {
       if (!current) return;
       if (outcome.ok) setItems(outcome.value);
       setError(outcome.ok ? undefined : outcome.error);
@@ -170,13 +170,13 @@ function useItems(api: OwnerApi, company: CompanyAddress, businessId: string | u
     return () => {
       current = false;
     };
-  }, [api, companyId, deviceId, instanceId, businessId, focusItemId, reads]);
+  }, [api, worldId, deviceId, instanceId, businessId, focusItemId, reads]);
 
   return { items, error, reload: () => setReads(count => count + 1) };
 }
 
 export function OwnerItems({ api, company, businessId, roles, locale, focusItemId, onOpenSource, cardFor }: {
-  api: OwnerApi; company: CompanyAddress; businessId?: string | undefined;
+  api: OwnerApi; company: WorldAddress; businessId?: string | undefined;
 } & Omit<InboxBodyProps, 'items' | 'onChanged'>) {
   const text = words[locale];
   const { items, error, reload } = useItems(api, company, businessId, focusItemId);
@@ -197,7 +197,7 @@ export function ChatItems({ api, role, conversationId, roles, locale, focusItemI
   api: OwnerApi; role: RoleAddress; conversationId?: string | undefined;
 } & Omit<ChatItemsBodyProps, 'items' | 'onChanged'>) {
   const text = words[locale];
-  const company = { companyId: role.companyId, deviceId: role.deviceId, instanceId: role.instanceId };
+  const company = { worldId: role.worldId, deviceId: role.deviceId, instanceId: role.instanceId };
   const { items, error, reload } = useItems(api, company, undefined, focusItemId);
   return (
     <div>

@@ -29,6 +29,7 @@ const errorText: Record<ErrorCode, Text> = {
   INVALID_ARGUMENT: { zh: '内容不符合要求，请修改', en: 'The input is invalid. Please correct it.' },
   ACCESS_DENIED: { zh: '没有这项操作的权限', en: 'This operation is not permitted.' },
   NOT_FOUND: { zh: '找不到这条记录', en: 'The record was not found.' },
+  PEER_IDENTITY_MISMATCH: { zh: '对方设备的身份对不上，这次操作没有执行', en: "The peer device's identity does not match. Nothing was done." },
   EXTERNAL_UNAVAILABLE: {
     zh: '外部服务（如 GitHub）连不上或未登录，这次操作没有执行',
     en: 'An external service such as GitHub is unreachable or not signed in. Nothing was done.',

@@ -1,5 +1,5 @@
 import { useId, useState } from 'react';
-import type { CommandError, CompanyAddress, InstanceAddress } from '@rawdesk/contracts/base';
+import type { CommandError, WorldAddress, InstanceAddress } from '@rawdesk/contracts/base';
 import type { ScopeGrant, VersionedGrant } from '@rawdesk/contracts/owner';
 import type { Outcome } from '../preload/mail.js';
 import type { GrantChange, OwnerApi } from '../preload/owner.js';
@@ -29,18 +29,18 @@ const where = (execution: InstanceAddress) => `${execution.deviceId}/${execution
 
 export function grantLines(change: GrantChange, locale: Locale): ChangeLines {
   const text = words[locale];
-  const { businessId, credentialRef, execution, granted } = change.params.grant;
-  const { companyId, deviceId, instanceId } = change.company;
+  const { scopeId: businessId = '', credentialRef, execution, granted } = change.params.grant;
+  const { worldId, deviceId, instanceId } = change.company;
   return {
     summary: (granted ? text.grantSummary : text.revokeSummary)(credentialRef, businessId, where(execution)),
-    target: `${companyId} · ${deviceId}/${instanceId}`,
+    target: `${worldId} · ${deviceId}/${instanceId}`,
     impact: granted ? text.grantImpact : text.revokeImpact,
   };
 }
 
-// The grant row within one company: one per business, execution and credential reference.
+// The grant row within one world: one per world or node, execution and credential reference.
 export const grantKey = (grant: Omit<ScopeGrant, 'granted'>) =>
-  [grant.businessId, grant.execution.deviceId, grant.execution.instanceId, grant.credentialRef].join('\n');
+  [grant.scope, grant.scopeId ?? '', grant.execution.deviceId, grant.execution.instanceId, grant.credentialRef].join('\n');
 
 // expectedVersion is the row version privacy.listGrants returned. A target absent from the complete list is 0.
 export const grantVersion = (grant: ScopeGrant, grants: readonly VersionedGrant[]) =>
@@ -48,12 +48,12 @@ export const grantVersion = (grant: ScopeGrant, grants: readonly VersionedGrant[
 
 // Reads every page of one business's grants.
 export async function loadGrants(
-  api: Pick<OwnerApi, 'grants'>, company: CompanyAddress, businessId: string,
+  api: Pick<OwnerApi, 'grants'>, company: WorldAddress, businessId: string,
 ): Promise<Outcome<VersionedGrant[]>> {
   const grants: VersionedGrant[] = [];
   let cursor: string | undefined;
   do {
-    const page = await api.grants(company, { businessId, ...(cursor === undefined ? {} : { cursor }) });
+    const page = await api.grants(company, { scope: 'node', worldId: company.worldId, scopeId: businessId, ...(cursor === undefined ? {} : { cursor }) });
     if (!page.ok) return page;
     grants.push(...page.value.grants);
     cursor = page.value.position.nextCursor;
@@ -72,7 +72,7 @@ interface GrantForm {
 
 // The company's own device and instance run the rounds in this stage, so they are the default execution.
 export function Privacy({ api, company, businessId, locale }: {
-  api: OwnerApi; company: CompanyAddress; businessId: string; locale: Locale;
+  api: OwnerApi; company: WorldAddress; businessId: string; locale: Locale;
 }) {
   const text = words[locale];
   const choice = useId();
@@ -91,10 +91,10 @@ export function Privacy({ api, company, businessId, locale }: {
     setForm(current => ({ ...current, ...patch, commandId: crypto.randomUUID() }));
 
   const grant: ScopeGrant = {
-    businessId: form.businessId.trim(), credentialRef: form.credentialRef.trim(),
+    scope: 'node', worldId: company.worldId, scopeId: form.businessId.trim(), credentialRef: form.credentialRef.trim(),
     execution: { deviceId: form.deviceId.trim(), instanceId: form.instanceId.trim() }, granted: form.granted,
   };
-  const ready = grant.businessId !== '' && grant.credentialRef !== '' &&
+  const ready = form.businessId.trim() !== '' && grant.credentialRef !== '' &&
     grant.execution.deviceId !== '' && grant.execution.instanceId !== '';
 
   // Reads the grant's current version just before the owner reviews the change.
@@ -102,7 +102,7 @@ export function Privacy({ api, company, businessId, locale }: {
     if (!ready || locked) return;
     setReading(true);
     try {
-      const read = await loadGrants(api, company, grant.businessId);
+      const read = await loadGrants(api, company, form.businessId.trim());
       setError(read.ok ? undefined : read.error);
       if (!read.ok) return;
       setChange({

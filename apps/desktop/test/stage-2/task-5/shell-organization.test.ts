@@ -38,7 +38,7 @@ type LocalClient = import('../../../src/main/shell.js').LocalClient;
 
 // The device id comes from the handshake, not from the window or the folder.
 const instance = { deviceId: 'mac-handshake', instanceId: 'task5-shell' };
-const company = { ...instance, companyId: 'company-1' };
+const company = { ...instance, worldId: 'company-1' };
 const conflict = { code: 'WRITE_CONFLICT', retry: 'reconcileFirst', location: 'organization', correlationId: 'c-1' };
 const scratch: string[] = [];
 afterEach(() => {
@@ -132,8 +132,8 @@ it('sends organization and Skill operations with the renderer command id and kee
   expect(await desk.call(organizationChannels.command, { ...update, method: '__proto__', commandId: 'cmd-4' }))
     .toMatchObject({ commandId: 'cmd-4', status: 'failed', error: { code: 'ACCESS_DENIED' } });
   // A company is created only from the folder the owner picks; here create must name a company.
-  const member = { kind: 'role', id: 'qa', displayName: '测试', executionScope: { scope: 'company', companyId: 'company-1' } };
-  for (const target of [instance, { ...instance, companyId: '' }, null]) {
+  const member = { kind: 'role', id: 'qa', displayName: '测试', executionScope: { scope: 'world', worldId: 'company-1' } };
+  for (const target of [instance, { ...instance, worldId: '' }, null]) {
     expect(await desk.call(organizationChannels.command, { method: 'organization.create', target, params: member, expectedVersion: 0, commandId: 'cmd-5' }))
       .toMatchObject({ commandId: 'cmd-5', status: 'failed', error: { code: 'ACCESS_DENIED' } });
   }

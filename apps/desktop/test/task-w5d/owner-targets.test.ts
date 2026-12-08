@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import type { CompanyAddress, Receipt } from '@rawdesk/contracts/base';
+import type { WorldAddress, Receipt } from '@rawdesk/contracts/base';
 import type { OwnerChallenge, SignedProof } from '@rawdesk/contracts/owner';
 import type { OwnerClient, OwnerOperation } from '../../src/main/owner-control.js';
 import type { OwnerChange } from '../../src/preload/owner.js';
@@ -11,11 +11,11 @@ const { decisionOperations, rulesOperations, rulesTargetId } = await import('../
 
 // The operations main.ts registers with the owner control.
 const registered = { ...decisionOperations, ...rulesOperations, ...ownerOperationsBuiltIn };
-const companyA: CompanyAddress = { deviceId: 'mac-1', instanceId: 'prod', companyId: 'company-a' };
-const companyB: CompanyAddress = { ...companyA, companyId: 'company-b' };
+const companyA: WorldAddress = { deviceId: 'mac-1', instanceId: 'prod', worldId: 'company-a' };
+const companyB: WorldAddress = { ...companyA, worldId: 'company-b' };
 const instance = { instanceId: 'prod', instanceRoot: '/tmp/rawdesk-test/prod' };
 const rules = [{ ruleId: 'rule-1', operation: 'gh pr merge', targetBranch: 'main' }];
-const rulesChange = (company: CompanyAddress, commandId: string): OwnerChange =>
+const rulesChange = (company: WorldAddress, commandId: string): OwnerChange =>
   ({ operation: 'approvals.setRules', commandId, company, params: { rules }, expectedVersion: 0 });
 const same = (actual: string, expected: string) => expect(Buffer.from(actual, 'utf8').equals(Buffer.from(expected, 'utf8'))).toBe(true);
 
@@ -23,13 +23,13 @@ it('keeps the target ids of the operations that read params only, byte for byte'
   const targetOf = (change: OwnerChange) => previewChange(change, registered[change.operation as keyof typeof registered]).targetId;
   const base = { commandId: 'c-1', company: companyA, expectedVersion: 4 };
   same(targetOf({ ...base, operation: 'budget.setLimit',
-    params: { limit: { scope: { kind: 'business', scopeId: 'business', currency: 'USD' }, limit: 1 } } }), 'budget.limit:business:business');
+    params: { limit: { scope: { kind: 'node', scopeId: 'business', currency: 'USD' }, limit: 1 } } }), 'budget.limit:node:business');
   same(targetOf({ ...base, operation: 'budget.setLimit',
     params: { limit: { scope: { kind: 'accountWindow', scopeId: 'account-1', windowId: 'five_hour' }, limit: 1 } } }),
   'budget.limit:accountWindow:account-1:five_hour');
   same(targetOf({ ...base, operation: 'privacy.setGrant',
-    params: { grant: { businessId: 'business', execution: { deviceId: 'mac-1', instanceId: 'prod' }, credentialRef: 'keychain:gh', granted: true } } }),
-  'privacy.grant:business:mac-1:prod:keychain:gh');
+    params: { grant: { scope: 'node', worldId: companyA.worldId, scopeId: 'business', execution: { deviceId: 'mac-1', instanceId: 'prod' }, credentialRef: 'keychain:gh', granted: true } } }),
+  `privacy.grant:node:${companyA.worldId}:business:mac-1:prod:keychain:gh`);
   const decision = { approvalId: 'approval-1', actionId: 'action-1', bindingDigest: 'sha256:1' };
   same(targetOf({ ...base, operation: 'approvals.approve', params: decision }), 'approval-1');
   same(targetOf({ ...base, operation: 'approvals.reject', params: { ...decision, reason: '先补测试' } }), 'approval-1');
@@ -49,7 +49,7 @@ function fakeEngine() {
     async command(request) {
       sent.push({ method: request.method, target: request.target, params: request.params });
       const result = request.method === 'owner.challenge'
-        ? replay ?? { challengeId: `challenge-${sent.length}`, controlId: 'control-1', company: request.target as CompanyAddress,
+        ? replay ?? { challengeId: `challenge-${sent.length}`, controlId: 'control-1', world: request.target as WorldAddress,
           request: request.params as OwnerChallenge['request'], expiresAtMs: Date.UTC(2026, 11, 3, 12) }
         : { rules, version: 1 };
       return { commandId: request.commandId, status: 'applied', result } as Receipt<never>;
@@ -82,7 +82,7 @@ it('signs a rule list change for its own company only, so company A\'s approval 
   expect(shownA.digest).not.toBe(shownB.digest);
   // A malformed list change is refused before any challenge.
   expect(engine.control.prepare({ ...changeA, params: {} })).toMatchObject({ ok: false, error: { code: 'INVALID_ARGUMENT' } });
-  expect(engine.control.prepare({ ...changeA, company: { ...companyA, companyId: '' } }))
+  expect(engine.control.prepare({ ...changeA, company: { ...companyA, worldId: '' } }))
     .toMatchObject({ ok: false, error: { code: 'INVALID_ARGUMENT' } });
 
   // Company A: the owner signs A's list and only A's list is changed.
@@ -90,7 +90,7 @@ it('signs a rule list change for its own company only, so company A\'s approval 
   const proofA = engine.sent[1]!.params.proof as SignedProof;
   expect(engine.sent.map(request => request.method)).toEqual(['owner.challenge', 'approvals.setRules']);
   expect(engine.sent[1]!.target).toEqual(companyA);
-  expect(proofA.challenge.company).toEqual(companyA);
+  expect(proofA.challenge.world).toEqual(companyA);
   same(proofA.challenge.request.targetId, rulesTargetId(companyA));
   // The engine checks the signed target id against the list of the company it writes (decision.ts checkOwner),
   // and A's signed id is not B's.

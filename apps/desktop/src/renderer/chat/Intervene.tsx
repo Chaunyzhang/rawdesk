@@ -36,7 +36,7 @@ export function interruptAction(status: OccupancyStatus | undefined): InterruptA
 // One command id per round. Pressing again for the same round repeats the same command and reads the same action.
 export function interruptCommandId(ids: Map<string, string>, round: RoundRef): string {
   const key = JSON.stringify([
-    round.role.deviceId, round.role.instanceId, round.role.companyId, round.role.roleId,
+    round.role.deviceId, round.role.instanceId, round.role.worldId, round.role.roleId,
     round.occupancyGeneration, round.sessionId, round.roundId, round.attemptId,
   ]);
   const known = ids.get(key);
@@ -93,7 +93,7 @@ export function watchedMail(
 }
 
 const sameRole = (a: RoleAddress, b: RoleAddress) => a.deviceId === b.deviceId && a.instanceId === b.instanceId
-  && a.companyId === b.companyId && a.roleId === b.roleId;
+  && a.worldId === b.worldId && a.roleId === b.roleId;
 
 export interface Interrupted {
   round: RoundRef;
@@ -220,17 +220,17 @@ export function Intervene({ mail, api, role, roles, locale, correcting, onCorrec
   correcting?: CorrectionTarget | undefined; onCorrecting?: Dispatch<SetStateAction<CorrectionTarget | undefined>>;
 }) {
   const text = words[locale];
-  const { companyId, deviceId, instanceId, roleId } = role.address;
+  const { worldId, deviceId, instanceId, roleId } = role.address;
   const [view, setView] = useState(emptyIntervene);
   const session = useRef<InterveneSession>(undefined);
 
   useEffect(() => {
-    const opened = interveneSession(api, { companyId, deviceId, instanceId, roleId }, setView);
+    const opened = interveneSession(api, { worldId, deviceId, instanceId, roleId }, setView);
     session.current = opened;
     setView(emptyIntervene);
     void opened.refresh();
     return () => opened.close();
-  }, [api, companyId, deviceId, instanceId, roleId]);
+  }, [api, worldId, deviceId, instanceId, roleId]);
 
   // Stable while the mail port is unchanged, so the chat does not re-read. Late sends go to the open session,
   // which ignores a recipient other than its own role.

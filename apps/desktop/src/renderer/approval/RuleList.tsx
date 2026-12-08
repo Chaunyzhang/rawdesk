@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { CommandError, CompanyAddress } from '@rawdesk/contracts/base';
+import type { CommandError, WorldAddress } from '@rawdesk/contracts/base';
 import type { IrreversibleRule, RuleSet, SetRulesParams } from '@rawdesk/contracts/approval';
 import type { Outcome } from '../../preload/mail.js';
 import type { OwnerApi, OwnerChange, OwnerResult } from '../../preload/owner.js';
@@ -25,13 +25,13 @@ const words = {
 
 // Read through the trusted owner control only.
 export interface RulesApi {
-  rules(company: CompanyAddress): Promise<Outcome<RuleSet>>;
+  rules(company: WorldAddress): Promise<Outcome<RuleSet>>;
 }
 
 export type RulesChange = OwnerChange<'approvals.setRules', Omit<SetRulesParams, 'proof'>>;
 
 // The new list replaces the one the owner read, at the version it was read at. An unconfigured list is version 0.
-export const rulesChange = (company: CompanyAddress, read: RuleSet, rules: IrreversibleRule[], commandId: string): RulesChange =>
+export const rulesChange = (company: WorldAddress, read: RuleSet, rules: IrreversibleRule[], commandId: string): RulesChange =>
   ({ operation: 'approvals.setRules', commandId, company, params: { rules }, expectedVersion: read.version });
 
 export interface RuleForm {
@@ -83,18 +83,18 @@ export interface RulesReview {
   base: RuleSet;
 }
 
-export const reviewRules = (company: CompanyAddress, read: RuleSet, rules: IrreversibleRule[], commandId: string): RulesReview =>
+export const reviewRules = (company: WorldAddress, read: RuleSet, rules: IrreversibleRule[], commandId: string): RulesReview =>
   ({ change: rulesChange(company, read, rules, commandId), base: read });
 
 export function rulesLines(change: RulesChange, read: RuleSet, locale: Locale): ChangeLines {
   const before = new Set(read.rules.map(rule => rule.ruleId));
   const after = new Set(change.params.rules.map(rule => rule.ruleId));
-  const { companyId, deviceId, instanceId } = change.company;
+  const { worldId, deviceId, instanceId } = change.company;
   return {
     summary: words[locale].summary(
       after.size, [...after].filter(id => !before.has(id)).length, [...before].filter(id => !after.has(id)).length,
     ),
-    target: `${companyId} · ${deviceId}/${instanceId}`,
+    target: `${worldId} · ${deviceId}/${instanceId}`,
     impact: words[locale].impact,
   };
 }
@@ -121,7 +121,7 @@ export function RuleListBody({ rules, version, locale, onRemove }: {
 }
 
 // The owner edits a draft of the list read from the service, then confirms the whole list in person.
-export function RuleList({ api, company, locale }: { api: OwnerApi & RulesApi; company: CompanyAddress; locale: Locale }) {
+export function RuleList({ api, company, locale }: { api: OwnerApi & RulesApi; company: WorldAddress; locale: Locale }) {
   const text = words[locale];
   const [read, setRead] = useState<RuleSet>();
   const [draft, setDraft] = useState<IrreversibleRule[]>([]);
@@ -129,7 +129,7 @@ export function RuleList({ api, company, locale }: { api: OwnerApi & RulesApi; c
   const [review, setReview] = useState<RulesReview>();
   const [error, setError] = useState<CommandError>();
   const [reads, setReads] = useState(0);
-  const { companyId, deviceId, instanceId } = company;
+  const { worldId, deviceId, instanceId } = company;
 
   // Another company starts empty: no list, draft or open confirmation of the previous one stays.
   useEffect(() => {
@@ -138,12 +138,12 @@ export function RuleList({ api, company, locale }: { api: OwnerApi & RulesApi; c
     setForm(emptyRuleForm());
     setReview(undefined);
     setError(undefined);
-  }, [companyId, deviceId, instanceId]);
+  }, [worldId, deviceId, instanceId]);
 
   // A fresh read replaces the draft, so edits always start from the version they will be checked against.
   useEffect(() => {
     let current = true;
-    void api.rules({ companyId, deviceId, instanceId }).then(outcome => {
+    void api.rules({ worldId, deviceId, instanceId }).then(outcome => {
       if (!current) return;
       if (outcome.ok) {
         setRead(outcome.value);
@@ -154,7 +154,7 @@ export function RuleList({ api, company, locale }: { api: OwnerApi & RulesApi; c
     return () => {
       current = false;
     };
-  }, [api, companyId, deviceId, instanceId, reads]);
+  }, [api, worldId, deviceId, instanceId, reads]);
 
   const reload = () => setReads(count => count + 1);
   const rule = ruleFromForm(form);

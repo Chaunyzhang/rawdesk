@@ -5,12 +5,12 @@ import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { app, BrowserWindow, dialog, ipcMain, type IpcMainInvokeEvent, type WebContents } from 'electron';
 import {
   macOSLayout, operations as baseOperations,
-  type CommandEnvelope, type CommandError, type ConversationSnapshot, type CreateCompanyRequest, type CreatedOrganization, type ErrorCode,
+  type CommandEnvelope, type CommandError, type ConversationUpdate, type CreateWorldRequest, type CreatedOrganization, type ErrorCode,
   type FailedReceipt, type InstanceAddress, type MethodOfKind, type OperationTypes, type Receipt,
   type RegisteredWorkspaceRoot, type Retry, type RoleAddress, type SentMessage,
 } from '@rawdesk/contracts/base';
 import { operations as organizationOperations } from '@rawdesk/contracts/organization/operations';
-import { mailChannels, type DeskState, type Draft, type MailView, type Outcome } from '../preload/mail.js';
+import { mailChannels, mailSnapshot, mailUpdate, type DeskState, type Draft, type MailSnapshot, type MailView, type Outcome } from '../preload/mail.js';
 import type { PickedFolder } from '../preload/desk.js';
 
 export const protocolMajor = 1;
@@ -119,7 +119,7 @@ export const ownerConversationId = (role: Pick<RoleAddress, 'roleId'>) => `owner
 
 export function createCompanyRequest(
   instance: InstanceAddress, root: RegisteredWorkspaceRoot,
-): CreateCompanyRequest {
+): CreateWorldRequest {
   return {
     protocolMajor, commandId: randomUUID(), method: 'organization.create', target: instance,
     params: {
@@ -131,7 +131,7 @@ export function createCompanyRequest(
 
 export function sendRequest(company: CreatedOrganization, draft: Draft): CommandEnvelope<'conversation.send'> {
   return {
-    protocolMajor, commandId: draft.commandId, method: 'conversation.send', target: company.company,
+    protocolMajor, commandId: draft.commandId, method: 'conversation.send', target: company.world,
     params: {
       conversationId: ownerConversationId(draft.recipient),
       messageId: draft.messageId,
@@ -149,9 +149,10 @@ export function readOrganizationRequest(instance: InstanceAddress): CommandEnvel
   return { protocolMajor, commandId: randomUUID(), method: 'organization.read', target: instance, params: {} };
 }
 
-// 'mailbox' reads the role's whole mailbox. 'owner' reads the owner's conversation, including the role's own replies.
+// 'mailbox' reads the role's whole mailbox. 'owner' reads the owner's conversation, including the role's own replies,
+// with the role's round activity so the text it is still speaking comes along.
 const viewFilter = (role: RoleAddress, view: MailView) =>
-  view === 'owner' ? { conversationId: ownerConversationId(role) } : {};
+  view === 'owner' ? { conversationId: ownerConversationId(role), includeRoundActivity: true } : {};
 
 export function readRequest(role: RoleAddress, view: MailView, cursor?: string): CommandEnvelope<'conversation.read'> {
   return {
@@ -165,7 +166,8 @@ export function followRequest(
 ): CommandEnvelope<'conversation.subscribe'> {
   return {
     protocolMajor, commandId: randomUUID(), method: 'conversation.subscribe', target: role,
-    params: { ...viewFilter(role, view), afterSequence },
+    // The desk resumes after whole commits: everything up to the end of commit afterSequence is shown.
+    params: { ...viewFilter(role, view), after: { commitSequence: afterSequence, atCommitEnd: true } },
   };
 }
 
@@ -210,8 +212,8 @@ const organizationKind = (method: string) =>
 // names a company and adds a member to it.
 const createsCompany = (request: OrganizationRequest) => request.method === 'organization.create' && !(
   typeof request.target === 'object' && request.target !== null
-  && typeof (request.target as { companyId?: unknown }).companyId === 'string'
-  && (request.target as { companyId: string }).companyId.length > 0);
+  && typeof (request.target as { worldId?: unknown }).worldId === 'string'
+  && (request.target as { worldId: string }).worldId.length > 0);
 
 const isOrganizationRequest = (request: unknown): request is OrganizationRequest =>
   typeof request === 'object' && request !== null && typeof (request as { method?: unknown }).method === 'string';
@@ -260,7 +262,7 @@ export function startShell(connect: ConnectLocal, argv: readonly string[] = proc
   let closing = false;
   let connecting: Promise<LocalClient> | undefined;
   let live: LocalClient | undefined;
-  let unsettledCreate: CreateCompanyRequest | undefined;
+  let unsettledCreate: CreateWorldRequest | undefined;
   // Subscriptions still waiting for a client, those stopped meanwhile, and those running.
   const pending = new Set<string>();
   const stopped = new Set<string>();
@@ -297,7 +299,7 @@ export function startShell(connect: ConnectLocal, argv: readonly string[] = proc
 
   function deskFor(company: CreatedOrganization | undefined): DeskState {
     if (!company) return { instanceId: instance.instanceId };
-    companies.set(company.company.companyId, company);
+    companies.set(company.world.worldId, company);
     const root = readWorkspaceRoots(instance.instanceRoot).find(entry =>
       entry.ownerDeviceId === company.workspace.ownerDeviceId && entry.rootId === company.workspace.rootId);
     return { instanceId: instance.instanceId, company, ...(root ? { workspacePath: root.localPath } : {}) };
@@ -308,7 +310,7 @@ export function startShell(connect: ConnectLocal, argv: readonly string[] = proc
     const local = await client();
     if ('code' in local) return { ok: false, error: local };
     return local.query(readOrganizationRequest(local.instance)).then(
-      snapshot => ({ ok: true, value: deskFor(snapshot.companies[0]) }),
+      snapshot => ({ ok: true, value: deskFor(snapshot.worlds[0]) }),
       reason => ({ ok: false, error: failure(local, reason) ?? localError('HOST_OFFLINE', 'sameCommand') }),
     );
   }
@@ -334,7 +336,7 @@ export function startShell(connect: ConnectLocal, argv: readonly string[] = proc
       .catch(reason => failedCommand(request.commandId, failure(local, reason)));
     unsettledCreate = receipt.status === 'needsReconciliation' ? request : undefined;
     if ('error' in receipt) return { ok: false, error: receipt.error };
-    if (!('company' in receipt.result)) return { ok: false, error: localError('PROTOCOL_UNSUPPORTED', 'none') };
+    if (!('world' in receipt.result)) return { ok: false, error: localError('PROTOCOL_UNSUPPORTED', 'none') };
     return { ok: true, value: deskFor(receipt.result) };
   }
 
@@ -383,7 +385,7 @@ export function startShell(connect: ConnectLocal, argv: readonly string[] = proc
   }
 
   async function send(draft: Draft): Promise<Receipt<SentMessage>> {
-    const company = companies.get(draft.recipient.companyId);
+    const company = companies.get(draft.recipient.worldId);
     if (!company) {
       return { commandId: draft.commandId, status: 'failed', error: localError('INVALID_ARGUMENT', 'correctInput') };
     }
@@ -393,11 +395,11 @@ export function startShell(connect: ConnectLocal, argv: readonly string[] = proc
     return local.command(request).catch(reason => failedCommand(request.commandId, failure(local, reason)));
   }
 
-  async function read(role: RoleAddress, view: MailView, cursor?: string): Promise<Outcome<ConversationSnapshot>> {
+  async function read(role: RoleAddress, view: MailView, cursor?: string): Promise<Outcome<MailSnapshot>> {
     const local = await client();
     if ('code' in local) return { ok: false, error: local };
     return local.query(readRequest(role, view, cursor)).then(
-      value => ({ ok: true, value }),
+      value => ({ ok: true, value: mailSnapshot(value) }),
       reason => ({ ok: false, error: failure(local, reason) ?? localError('HOST_OFFLINE', 'sameCommand') }),
     );
   }
@@ -423,7 +425,7 @@ export function startShell(connect: ConnectLocal, argv: readonly string[] = proc
           stopIterator(updates);
           break;
         }
-        sender.send(mailChannels.update, id, next.value);
+        sender.send(mailChannels.update, id, mailUpdate(next.value as ConversationUpdate));
       }
     } catch (reason) {
       ended = failure(local, reason) ?? localError('HOST_OFFLINE', 'sameCommand');

@@ -24,8 +24,8 @@ const sameBuild = (a: BuildRef, b: BuildRef) => a.buildId === b.buildId && a.art
 
 // Same check as main/runtime-route.ts, whose Node and Electron imports the renderer cannot load.
 export const sameWriter = (a: WriterIdentity, b: WriterIdentity) =>
-  a.company.companyId === b.company.companyId && a.company.deviceId === b.company.deviceId
-  && a.company.instanceId === b.company.instanceId && a.engineLaunchId === b.engineLaunchId
+  a.world.worldId === b.world.worldId && a.world.deviceId === b.world.deviceId
+  && a.world.instanceId === b.world.instanceId && a.engineLaunchId === b.engineLaunchId
   && a.writerEpoch === b.writerEpoch && sameBuild(a.build, b.build);
 
 // The rollback the supervisor would make for this status, or undefined when it has no selection.

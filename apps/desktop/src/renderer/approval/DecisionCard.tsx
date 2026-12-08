@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import type { CommandError, CompanyAddress, Receipt, RoleAddress, RoleSummary, SentMessage } from '@rawdesk/contracts/base';
+import type { CommandError, WorldAddress, Receipt, RoleAddress, RoleSummary, SentMessage } from '@rawdesk/contracts/base';
 import type {
   ApprovalCard, ApprovalState, ApprovalTarget, ApproveParams, CoverageObservation, LiveInvocation, MailboxRef, OriginalSource,
   ReadApprovalParams, RejectParams, RoundRef,
@@ -114,7 +114,7 @@ function requestText(request: LiveInvocation, locale: Locale): string {
 
 // Read by any one of the shared inbox item, the original action or the approval.
 export interface ApprovalApi {
-  approval(company: CompanyAddress, params: ReadApprovalParams): Promise<Outcome<ApprovalCard>>;
+  approval(company: WorldAddress, params: ReadApprovalParams): Promise<Outcome<ApprovalCard>>;
 }
 
 export type Decision = { outcome: 'approved' } | { outcome: 'rejected'; reason: string };
@@ -124,7 +124,7 @@ export type DecisionChange =
   | OwnerChange<'approvals.reject', Omit<RejectParams, 'proof'>>;
 
 // The owner decides the action and binding on the card at the approval row version it was read at.
-export function decisionChange(company: CompanyAddress, card: ApprovalCard, decision: Decision, commandId: string): DecisionChange {
+export function decisionChange(company: WorldAddress, card: ApprovalCard, decision: Decision, commandId: string): DecisionChange {
   const params = { approvalId: card.approval.approvalId, actionId: card.approval.actionId, bindingDigest: card.action.bindingDigest };
   return decision.outcome === 'approved'
     ? { operation: 'approvals.approve', commandId, company, params, expectedVersion: card.version }
@@ -134,12 +134,12 @@ export function decisionChange(company: CompanyAddress, card: ApprovalCard, deci
 export function decisionLines(change: DecisionChange, card: ApprovalCard, roles: readonly RoleSummary[], locale: Locale): ChangeLines {
   const text = words[locale];
   const { operation, target, originalAction } = card.action.binding;
-  const { companyId, deviceId, instanceId } = change.company;
+  const { worldId, deviceId, instanceId } = change.company;
   const shown = targetText(target, locale);
   return change.operation === 'approvals.approve'
-    ? { summary: text.approveSummary(operation, shown), target: `${companyId} · ${deviceId}/${instanceId}`, impact: text.approveImpact }
+    ? { summary: text.approveSummary(operation, shown), target: `${worldId} · ${deviceId}/${instanceId}`, impact: text.approveImpact }
     : {
-      summary: text.rejectSummary(operation, shown, change.params.reason), target: `${companyId} · ${deviceId}/${instanceId}`,
+      summary: text.rejectSummary(operation, shown, change.params.reason), target: `${worldId} · ${deviceId}/${instanceId}`,
       impact: text.rejectImpact(roleName(roles, originalAction.round.role)),
     };
 }
@@ -258,7 +258,7 @@ export function DecisionCardBody({
       )}
       <dl>
         <dt>{text.role}</dt><dd>{roleName(roles, binding.originalAction.round.role)} · {text.round} {binding.originalAction.round.roundId}</dd>
-        <dt>{text.business}</dt><dd>{binding.businessId} · {text.execution} {binding.execution.deviceId}/{binding.execution.instanceId}</dd>
+        <dt>{text.business}</dt><dd>{binding.scopeId ?? binding.worldId} · {text.execution} {binding.execution.deviceId}/{binding.execution.instanceId}</dd>
         <dt>{text.operation}</dt><dd>{binding.operation}</dd>
         <dt>{text.target}</dt><dd>{targetText(target, locale)}</dd>
         {target.kind === 'pullRequestMerge' && (
@@ -324,7 +324,7 @@ export interface DecisionCardProps {
   api: OwnerApi & ApprovalApi;
   // Sends an option or a reply to the source role.
   mail: Pick<MailApi, 'send'>;
-  company: CompanyAddress;
+  company: WorldAddress;
   // The shared inbox item. The inbox and the source chat read the card by this same id.
   itemId: string;
   roles: readonly RoleSummary[];
@@ -353,7 +353,7 @@ export function DecisionCard({
   // One send at a time, and only the card it was sent from shows its result. Another card or leaving bumps the number.
   const replying = useRef(false);
   const cardNumber = useRef(0);
-  const { companyId, deviceId, instanceId } = company;
+  const { worldId, deviceId, instanceId } = company;
 
   // Another item or company starts empty: no card, reason or open confirmation of the previous one stays.
   useEffect(() => {
@@ -370,11 +370,11 @@ export function DecisionCard({
     return () => {
       if (cardNumber.current === number) cardNumber.current += 1;
     };
-  }, [companyId, deviceId, instanceId, itemId]);
+  }, [worldId, deviceId, instanceId, itemId]);
 
   useEffect(() => {
     let current = true;
-    void api.approval({ companyId, deviceId, instanceId }, { itemId }).then(outcome => {
+    void api.approval({ worldId, deviceId, instanceId }, { itemId }).then(outcome => {
       if (!current) return;
       if (outcome.ok) setCard(outcome.value);
       setError(outcome.ok ? undefined : outcome.error);
@@ -382,7 +382,7 @@ export function DecisionCard({
     return () => {
       current = false;
     };
-  }, [api, companyId, deviceId, instanceId, itemId, reads]);
+  }, [api, worldId, deviceId, instanceId, itemId, reads]);
 
   const reload = () => setReads(count => count + 1);
 
@@ -438,12 +438,12 @@ export function DecisionCard({
   );
 }
 
-const companyOf = (role: RoleAddress): CompanyAddress =>
-  ({ companyId: role.companyId, deviceId: role.deviceId, instanceId: role.instanceId });
+const companyOf = (role: RoleAddress): WorldAddress =>
+  ({ worldId: role.worldId, deviceId: role.deviceId, instanceId: role.instanceId });
 
 // One card per company and item, so a card never carries state over to another.
-export const approvalKey = ({ sourceRole: { deviceId, instanceId, companyId }, itemId }: InboxItem) =>
-  [deviceId, instanceId, companyId, itemId].join('\n');
+export const approvalKey = ({ sourceRole: { deviceId, instanceId, worldId }, itemId }: InboxItem) =>
+  [deviceId, instanceId, worldId, itemId].join('\n');
 
 // The cardFor of OwnerItems and ChatItems: an approval item shows its DecisionCard, read by the item id.
 // onChanged reads the holding list again once a decision is answered.

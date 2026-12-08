@@ -84,16 +84,16 @@ const field = (tree: ReactNode, label: string) => [...elements(tree, 'input'), .
   .filter(element => element.props['aria-label'] === label);
 const flush = () => new Promise(resolve => setTimeout(resolve, 0));
 
-const company = { deviceId: 'mac-1', instanceId: 'prod', companyId: 'company-1' };
+const company = { deviceId: 'mac-1', instanceId: 'prod', worldId: 'company-1' };
 const ref = (rootId: string): WorkspaceRef => ({ ownerDeviceId: 'mac-1', rootId, relativePath: '.' });
 const folder = (rootId: string): RegisteredWorkspaceRoot => ({ ownerDeviceId: 'mac-1', rootId, localPath: `/Users/owner/${rootId}` });
-const business = (businessId: string) => ({ scope: 'business' as const, companyId: 'company-1', businessId });
-const object = (kind: 'company' | 'node' | 'role', id: string, version: number, values: OrganizationObject['values'],
+const business = (businessId: string) => ({ scope: 'node' as const, worldId: 'company-1', scopeId: businessId });
+const object = (kind: 'world' | 'node' | 'role', id: string, version: number, values: OrganizationObject['values'],
   settings?: Pick<OrganizationObject, 'settings' | 'settingsVersion'>): OrganizationObject =>
   ({ subject: { kind, id }, version, archived: false, values, ...settings });
 
 const objects = [
-  object('company', 'company-1', 3, { displayName: '公司', office: ref('office') }),
+  object('world', 'company-1', 3, { displayName: '公司', office: ref('office') }),
   object('node', 'biz-a', 4, {
     displayName: '业务A', executionScope: business('a'),
     roots: { preferredRoot: ref('a1'), roots: [{ kind: 'folder', workspace: ref('a1') }] },
@@ -102,7 +102,7 @@ const objects = [
     displayName: '业务B', executionScope: business('b'),
     roots: { preferredRoot: ref('b1'), roots: [{ kind: 'folder', workspace: ref('b1') }] },
   }),
-  object('role', 'ceo', 5, { displayName: 'CEO', executionScope: { scope: 'company', companyId: 'company-1' } }),
+  object('role', 'ceo', 5, { displayName: 'CEO', executionScope: { scope: 'world', worldId: 'company-1' } }),
   object('role', 'pm-a', 7, {
     displayName: 'PM', executionScope: business('a'),
     relations: [{ relationId: 'r1', kind: 'reportsTo', from: { kind: 'role', id: 'pm-a' }, to: { kind: 'role', id: 'ceo' } }],
@@ -111,7 +111,7 @@ const objects = [
 ];
 const role = (roleId: string, displayName: string): RoleSummary => ({ address: { ...company, roleId }, displayName });
 const roles = [role('ceo', 'CEO'), role('pm-a', 'PM'), role('pm-b', 'PM')];
-const organization: CreatedOrganization = { company, roles, workspace: ref('a1'), version: 9, structure: { objects } };
+const organization: CreatedOrganization = { world: company, roles, workspace: ref('a1'), version: 9, structure: { objects } };
 
 type Sent = OrganizationAction & { commandId: string };
 function fakeApi(answers: { receipts?: Receipt<Record<string, unknown>>[]; folders?: (RegisteredWorkspaceRoot | undefined)[] } = {}) {
@@ -228,7 +228,7 @@ it('registers two folders and a repository on one business, and the office on th
     },
     {
       method: 'organization.update', target: company, expectedVersion: 3,
-      params: { subject: { kind: 'company', id: 'company-1' }, changes: { office: ref('office-2') } },
+      params: { subject: { kind: 'world', id: 'company-1' }, changes: { office: ref('office-2') } },
     },
   ]);
   // Business B keeps its own folder, shown by its local path.
@@ -259,7 +259,7 @@ it('sends nothing when the owner cancels the folder picker, and shows a picker f
 it('reads an older single-root company as it is', async () => {
   const { api, sent } = fakeApi({ folders: [folder('a2')] });
   // An older service returns no structure: the roster stays, with the one workspace and no change forms.
-  const old: CreatedOrganization = { company, roles: [role('ceo', 'CEO')], workspace: ref('a1'), version: 1 };
+  const old: CreatedOrganization = { world: company, roles: [role('ceo', 'CEO')], workspace: ref('a1'), version: 1 };
   render(props(api, old));
   await flush();
   let tree = render(props(api, old));
@@ -525,7 +525,7 @@ it('treats departments inside a business as part of it, not as another business'
   // A single-root company with one business and a department still falls back to the company workspace.
   hooks.slots = new Map();
   const single: CreatedOrganization = {
-    company, roles: [], workspace: ref('a1'), version: 1, structure: { objects: [
+    world: company, roles: [], workspace: ref('a1'), version: 1, structure: { objects: [
       object('node', 'business', 1, { displayName: '业务', executionScope: business('business') }),
       object('node', 'dept', 1, { displayName: '部门', executionScope: business('business') }),
     ] },
@@ -634,7 +634,7 @@ it('names two same-name roles of one scope by id, and reads registered roots aga
   const twin = { ...organization, roles: [...roles, role('pm-a2', 'PM')], structure: { objects: [
     ...objects, object('role', 'pm-a2', 1, { displayName: 'PM', executionScope: business('a') }),
     // A node that shares a role's id keeps its own name.
-    object('node', 'ceo', 1, { displayName: '总办', executionScope: { scope: 'company', companyId: 'company-1' } }),
+    object('node', 'ceo', 1, { displayName: '总办', executionScope: { scope: 'world', worldId: 'company-1' } }),
   ] } };
   let tree = render(props(counting, twin));
   expect(buttons(tree, 'PM · 业务A · pm-a')).toHaveLength(1);

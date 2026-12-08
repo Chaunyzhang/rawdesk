@@ -4,7 +4,7 @@ import { basename, dirname, join, resolve, sep } from 'node:path';
 import { app } from 'electron';
 import {
   macOSLayout,
-  type CommandError, type CompanyAddress, type ErrorCode, type FailedReceipt, type InstanceAddress, type Receipt,
+  type CommandError, type WorldAddress, type ErrorCode, type FailedReceipt, type InstanceAddress, type Receipt,
   type RequestEnvelope, type Retry, type RoleAddress, type SentMessage,
 } from '@rawdesk/contracts/base';
 import type { BuildRef, UpdateLookup, UpdateStatus, VersionSelection, WriterIdentity } from '@rawdesk/contracts/update';
@@ -43,7 +43,7 @@ export interface DeskResume {
     draft: Omit<Draft, 'recipient'>;
     lastReceipt?: Receipt<SentMessage>;
   };
-  item?: { company: CompanyAddress; itemId: string };
+  item?: { company: WorldAddress; itemId: string };
   // A rollback without a committed receipt keeps its command id.
   rollback?: { commandId: string; params: UpdateLookup };
 }
@@ -96,8 +96,8 @@ const sameBuild = (a: BuildRef, b: BuildRef) => a.buildId === b.buildId && a.art
 
 // Same check as sameWriter in renderer/runtime/Rollback.tsx, which cannot import this file.
 const sameWriter = (a: WriterIdentity, b: WriterIdentity) =>
-  a.company.companyId === b.company.companyId && a.company.deviceId === b.company.deviceId
-  && a.company.instanceId === b.company.instanceId && a.engineLaunchId === b.engineLaunchId
+  a.world.worldId === b.world.worldId && a.world.deviceId === b.world.deviceId
+  && a.world.instanceId === b.world.instanceId && a.engineLaunchId === b.engineLaunchId
   && a.writerEpoch === b.writerEpoch && sameBuild(a.build, b.build);
 
 const sameInstance = (a: InstanceAddress, b: InstanceAddress) => a.deviceId === b.deviceId && a.instanceId === b.instanceId;
@@ -109,7 +109,7 @@ export function activeSelection(status: UpdateStatus): VersionSelection | undefi
   const { selection, activation } = status;
   if (!activeStages.has(status.stage) || !selection || !activation) return undefined;
   return selection.updateId === activation.updateId && sameWriter(selection.writer, activation.writer)
-    && sameInstance(selection.writer.company, status.instance) ? selection : undefined;
+    && sameInstance(selection.writer.world, status.instance) ? selection : undefined;
 }
 
 // A rollback the supervisor has completed for its update is no longer in flight.

@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { isValidElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it, vi } from 'vitest';
-import type { CompanyAddress, RoleAddress } from '@rawdesk/contracts/base';
+import type { WorldAddress, RoleAddress } from '@rawdesk/contracts/base';
 import type { ApprovalCard, RuleSet } from '@rawdesk/contracts/approval';
 import type { InboxItem, OwnerChallenge } from '@rawdesk/contracts/owner';
 import type { OwnerClient } from '../../src/main/owner-control.js';
@@ -21,7 +21,7 @@ const {
 const { RuleListBody, reviewRules, ruleFromForm, rulesChange, rulesLines } = await import('../../src/renderer/approval/RuleList.js');
 const { decisionOperations, rulesTargetId } = await import('../../src/renderer/approval/operations.js');
 
-const company: CompanyAddress = { deviceId: 'mac-1', instanceId: 'prod', companyId: 'company-1' };
+const company: WorldAddress = { deviceId: 'mac-1', instanceId: 'prod', worldId: 'company-1' };
 const ceo: RoleAddress = { ...company, roleId: 'ceo' };
 const leader: RoleAddress = { ...company, roleId: 'leader' };
 const roles = [{ address: ceo, displayName: 'CEO' }, { address: leader, displayName: '业务负责人' }];
@@ -41,11 +41,11 @@ const pending: ApprovalCard = {
       actionId: 'action-1',
       originalAction: {
         causeId: 'cause-1', commandId: 'command-1', holder: { deviceId: 'mac-1', instanceId: 'prod' }, originalRef: 'original-1', round,
-        settingsVersion: 'settings-4', sourceId: 'source-1',
+        settingsVersion: 'settings-4', sourceId: 'source-1', scope: 'world', worldId: company.worldId,
       },
       mailbox: { conversationId: 'owner/leader', messageId: 'message-5', role: leader },
       execution: { deviceId: 'mac-1', instanceId: 'prod' },
-      businessId: 'rawdesk',
+      scope: 'node', worldId: company.worldId, scopeId: 'rawdesk',
       request: {
         kind: 'vendor', vendorRequestId: 'vendor-req-1', toolCallId: 'toolu_1',
         target: { round, vendorConnectionGeneration: 1, vendorSessionId: 'claude-session-1' },
@@ -69,7 +69,7 @@ const pending: ApprovalCard = {
 };
 
 const approvalItem: InboxItem = {
-  itemId: 'item-9', kind: 'approval', visibility: 'owner', businessId: 'rawdesk', sourceRole: leader,
+  itemId: 'item-9', kind: 'approval', visibility: 'owner', scope: 'node', worldId: company.worldId, scopeId: 'rawdesk', sourceRole: leader,
   conversationId: 'owner/leader', sourceId: 'action-1', body: '请批准合并 #42', status: 'open',
 };
 
@@ -100,11 +100,11 @@ function fakeControl() {
   const signed: [OwnerChallenge, string][] = [];
   const client = {
     instance: { deviceId: 'mac-1', instanceId: 'prod' },
-    async command(request: { method: string; params: Record<string, unknown>; commandId: string; target: CompanyAddress }) {
+    async command(request: { method: string; params: Record<string, unknown>; commandId: string; target: WorldAddress }) {
       sent.push(request);
       if (request.method === 'owner.challenge') {
         const challenge: OwnerChallenge = {
-          challengeId: 'challenge-1', controlId: 'desk-1', company: request.target,
+          challengeId: 'challenge-1', controlId: 'desk-1', world: request.target,
           request: request.params as OwnerChallenge['request'], expiresAtMs,
         };
         return { commandId: request.commandId, status: 'applied', commitSequence: 50, result: challenge };
@@ -136,7 +136,7 @@ it('shows one card by the same item id in the inbox and the source chat, and one
   }
   expect(cardFor({ ...approvalItem, kind: 'budget.alert' })).toBeUndefined();
   // The same item id in another company is another card.
-  const elsewhere = cardFor({ ...approvalItem, sourceRole: { ...leader, companyId: 'company-2' } });
+  const elsewhere = cardFor({ ...approvalItem, sourceRole: { ...leader, worldId: 'company-2' } });
   expect(isValidElement(elsewhere) && elsewhere.key).not.toBe(isValidElement(fromInboxList) && fromInboxList.key);
 
   // The body each view shows once that read returns the card.

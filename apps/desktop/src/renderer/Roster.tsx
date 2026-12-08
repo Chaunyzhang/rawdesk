@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type {
-  CommandError, CompanyAddress, CreatedOrganization, ExecutionScope, MessageAuthor, NamedConfiguration, OrganizationChanges,
+  CommandError, WorldAddress, CreatedOrganization, ExecutionScope, MessageAuthor, NamedConfiguration, OrganizationChanges,
   OrganizationObject, OrganizationRelation, OrganizationSubject, Receipt, RegisteredWorkspaceRoot, RoleSettings, RoleSummary,
   SkillRef, SnapshotPosition, WorkspaceRef, WorkspaceRoot, WorkspaceRoots,
 } from '@rawdesk/contracts/base';
@@ -81,7 +81,7 @@ export type InstalledSkill = SkillRef & { digest: string; name: string; purpose:
 export type SharedSkill = { skill: SkillRef; digest: string; destination: WorkspaceRef };
 
 type Subject = { subject: OrganizationSubject };
-type Company = { target: CompanyAddress };
+type Company = { target: WorldAddress };
 // The commands this form sends. Versioned writes carry the object version read from organization.read.
 export type OrganizationAction = Company & (
   | { method: 'organization.update'; params: Subject & ({ changes: OrganizationChanges } | { restoreVersion: number }); expectedVersion: number }
@@ -129,10 +129,10 @@ export const objectOf = (company: CreatedOrganization, subject: OrganizationSubj
 // is the node named by that id, else the one holding its roots, else the first.
 export function businessesOf(company: CreatedOrganization): OrganizationObject[] {
   const nodes = (company.structure?.objects ?? [])
-    .filter(object => object.subject.kind === 'node' && object.values.executionScope?.scope === 'business');
-  const ids = [...new Set(nodes.map(node => node.values.executionScope!.businessId!))];
+    .filter(object => object.subject.kind === 'node' && object.values.executionScope?.scope === 'node');
+  const ids = [...new Set(nodes.map(node => node.values.executionScope!.scopeId!))];
   return ids.map(businessId => {
-    const inBusiness = nodes.filter(node => node.values.executionScope?.businessId === businessId);
+    const inBusiness = nodes.filter(node => node.values.executionScope?.scopeId === businessId);
     return inBusiness.find(node => node.subject.id === businessId) ?? inBusiness.find(node => node.values.roots) ?? inBusiness[0]!;
   });
 }
@@ -140,9 +140,9 @@ export function businessesOf(company: CreatedOrganization): OrganizationObject[]
 export function scopeLabel(company: CreatedOrganization, object: OrganizationObject | undefined, locale: Locale): string | undefined {
   const scope = object?.values.executionScope;
   if (!scope) return undefined;
-  if (scope.scope === 'company') return words[locale].company;
-  const business = businessesOf(company).find(node => node.values.executionScope?.businessId === scope.businessId);
-  return business?.values.displayName ?? scope.businessId;
+  if (scope.scope === 'world') return words[locale].company;
+  const business = businessesOf(company).find(node => node.values.executionScope?.scopeId === scope.scopeId);
+  return business?.values.displayName ?? scope.scopeId;
 }
 
 // A business's folders and repositories. A company from before 006 has one business and records its only
@@ -156,16 +156,16 @@ export function rootsOf(company: CreatedOrganization, business: OrganizationObje
 // The roots a role may start in: its business's roots, or the company office.
 export function choicesFor(company: CreatedOrganization, role: OrganizationObject): WorkspaceRef[] {
   const scope = role.values.executionScope;
-  if (scope?.scope === 'company') {
-    const office = objectOf(company, { kind: 'company', id: company.company.companyId })?.values.office;
+  if (scope?.scope === 'world') {
+    const office = objectOf(company, { kind: 'world', id: company.world.worldId })?.values.office;
     return office ? [office] : [];
   }
-  const business = businessesOf(company).find(node => node.values.executionScope?.businessId === scope?.businessId);
+  const business = businessesOf(company).find(node => node.values.executionScope?.scopeId === scope?.scopeId);
   return business ? (rootsOf(company, business)?.roots ?? []).map(root => root.workspace) : [];
 }
 
 const versioned = (company: CreatedOrganization, object: OrganizationObject) =>
-  ({ target: company.company, expectedVersion: object.version });
+  ({ target: company.world, expectedVersion: object.version });
 
 export function updateAction(company: CreatedOrganization, object: OrganizationObject, changes: OrganizationChanges): OrganizationAction {
   return { method: 'organization.update', ...versioned(company, object), params: { subject: object.subject, changes } };
@@ -199,7 +199,7 @@ export function preferRootAction(company: CreatedOrganization, business: Organiz
 }
 
 export function officeAction(company: CreatedOrganization, folder: RegisteredWorkspaceRoot): OrganizationAction | undefined {
-  const object = objectOf(company, { kind: 'company', id: company.company.companyId });
+  const object = objectOf(company, { kind: 'world', id: company.world.worldId });
   return object && updateAction(company, object, { office: workspaceOf(folder) });
 }
 
@@ -300,7 +300,7 @@ function History({ company, api, runner, busy, object, settings, locale }: Omit<
   const [error, setError] = useState<CommandError>();
   async function read(cursor?: string) {
     const outcome = await api.query({
-      method: 'revisions.list', target: company.company, params: { subject: object.subject, ...(cursor ? { cursor } : {}) },
+      method: 'revisions.list', target: company.world, params: { subject: object.subject, ...(cursor ? { cursor } : {}) },
     });
     if (!outcome.ok) return setError(outcome.error);
     setError(undefined);
@@ -549,13 +549,13 @@ function BusinessRules({ company, runner, busy, business, locale }: Pick<FormPro
 
 function CompanyForm({ company, api, runner, busy, folders, skills, locale }: FormProps) {
   const text = words[locale];
-  const companyObject = objectOf(company, { kind: 'company', id: company.company.companyId });
+  const companyObject = objectOf(company, { kind: 'world', id: company.world.worldId });
   const businesses = businessesOf(company);
   const [role, setRole] = useState({ id: '', displayName: '', scope: '' });
   const [skill, setSkill] = useState({ packageId: '', version: '' });
   const executionScope = (scope: string): ExecutionScope => scope
-    ? { scope: 'business', companyId: company.company.companyId, businessId: scope }
-    : { scope: 'company', companyId: company.company.companyId };
+    ? { scope: 'node', worldId: company.world.worldId, scopeId: scope }
+    : { scope: 'world', worldId: company.world.worldId };
 
   return (
     <section aria-label={text.company}>
@@ -569,7 +569,7 @@ function CompanyForm({ company, api, runner, busy, folders, skills, locale }: Fo
         const roots = rootsOf(company, business);
         return (
           <section key={key(business.subject)} aria-label={`${text.business} ${business.subject.id}`}>
-            <p>{text.business} {business.values.displayName ?? business.subject.id} · {business.values.executionScope?.businessId}</p>
+            <p>{text.business} {business.values.displayName ?? business.subject.id} · {business.values.executionScope?.scopeId}</p>
             {roots ? (
               <ul>
                 {roots.roots.map(root => (
@@ -601,26 +601,26 @@ function CompanyForm({ company, api, runner, busy, folders, skills, locale }: Fo
       <select aria-label={text.scope} value={role.scope} onChange={event => setRole({ ...role, scope: event.target.value })}>
         <option value="">{text.company}</option>
         {businesses.filter(business => !business.archived).map(business => {
-          const businessId = business.values.executionScope?.businessId ?? '';
+          const businessId = business.values.executionScope?.scopeId ?? '';
           return <option key={businessId} value={businessId}>{business.values.displayName ?? businessId}</option>;
         })}
       </select>
       <button type="button" disabled={busy || !role.id || !role.displayName} onClick={() => void runner.run({
-        method: 'organization.create', target: company.company, expectedVersion: 0,
+        method: 'organization.create', target: company.world, expectedVersion: 0,
         params: { kind: 'role', id: role.id, displayName: role.displayName, executionScope: executionScope(role.scope) },
       })}>{text.create}</button>
 
       <p>{text.skillPackages}</p>
       <button type="button" disabled={busy} onClick={() => void runner.withFolder(folder => ({
-        method: 'extensions.installSkill', target: company.company, params: { source: workspaceOf(folder) },
+        method: 'extensions.installSkill', target: company.world, params: { source: workspaceOf(folder) },
       }))}>{text.install}</button>
       <input aria-label={text.packageId} value={skill.packageId} onChange={event => setSkill({ ...skill, packageId: event.target.value })} />
       <input aria-label={text.version} value={skill.version} onChange={event => setSkill({ ...skill, version: event.target.value })} />
       <button type="button" disabled={busy || !skill.packageId} onClick={() => void runner.withFolder(folder => ({
-        method: 'extensions.updateSkill', target: company.company, params: { packageId: skill.packageId, source: workspaceOf(folder) },
+        method: 'extensions.updateSkill', target: company.world, params: { packageId: skill.packageId, source: workspaceOf(folder) },
       }))}>{text.updateSkill}</button>
       <button type="button" disabled={busy || !skill.packageId || !skill.version} onClick={() => void runner.withFolder(folder => ({
-        method: 'extensions.shareSkill', target: company.company, params: { skill, destination: workspaceOf(folder) },
+        method: 'extensions.shareSkill', target: company.world, params: { skill, destination: workspaceOf(folder) },
       }))}>{text.shareSkill}</button>
       {skills.length > 0 && (
         <ul aria-label={text.known}>

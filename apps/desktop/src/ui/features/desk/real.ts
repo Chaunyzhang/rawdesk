@@ -2,9 +2,9 @@ import type { ApprovalCard } from '@rawdesk/contracts/approval';
 import type { CommandError, CreatedOrganization, RoleAddress } from '@rawdesk/contracts/base';
 import type { InboxItem } from '@rawdesk/contracts/owner';
 import type { BudgetSnapshot, OccupancyStatus } from '@rawdesk/contracts/round';
-import { agentLogins, desk, pickDirectory } from '../../shared/api/index.js';
+import { desk, pickDirectory } from '../../shared/api/index.js';
 import type { PickedFolder } from './actions.js';
-import { emptyManage, position, worlds, type ChatWorld, type ManageData, type Sending, type World } from './fixtures.js';
+import { emptyManage, position, worlds, type AgentSource, type ChatWorld, type ManageData, type Sending, type World } from './fixtures.js';
 import { effortName, harnessName } from './agents.js';
 import { errorText, repeats, type EngineOp, type Notice, type Repeat, type Subject } from './ops.js';
 import { supervision } from './view.js';
@@ -13,6 +13,7 @@ import type { RecoveryStatus } from '@rawdesk/contracts/harness';
 import type { OrganizationRelation, RevisionSummary } from '@rawdesk/contracts/organization';
 import type { Route } from './live.js';
 import { Levels } from './levels.js';
+import { engineSubject, ledgerKind, nodeOf, nodeScope, scopeOf, supervises, worldScope } from './scope.js';
 
 /*
  * preload 的类型是 legacy 视图，页面的 view 函数按 wire 视图写；view 读的字段两边一样，这里在边界上转一次。
@@ -39,7 +40,7 @@ function emptyChat(roleId: string): ChatWorld {
   return {
     roleId,
     conversation: { messages: [], deliveries: [], position: position(`${roleId}-snapshot`) },
-    deliveries: { messages: [], corrections: [], position: position(`${roleId}-deliveries`) },
+    deliveries: { messages: [], corrections: [], processed: [], position: position(`${roleId}-deliveries`) },
     rounds: { rounds: [], position: position(`${roleId}-rounds`) },
   };
 }
@@ -75,7 +76,7 @@ export class RealDesk {
     const base = structuredClone(worlds.typical);
     this.world = {
       ...base,
-      organization: { companies: [] },
+      organization: { worlds: [] },
       occupancy: new Map(),
       workers: { workers: [], position: position('workers') },
       inbox: { items: [], position: position('inbox') },
@@ -138,7 +139,7 @@ export class RealDesk {
       this.changed();
       return;
     }
-    this.world.organization = { companies: [company] };
+    this.world.organization = { worlds: [company] };
     if (!this.route.roleId) this.route = this.levels.follow(this.route, { roleId: company.roles[0]?.address.roleId ?? '' }, this.world);
     this.phase = { kind: 'ready' };
     this.changed();
@@ -163,7 +164,7 @@ export class RealDesk {
     this.again = false;
     clearTimeout(this.timer);
     try {
-      await Promise.all([this.readOrganization(company), this.readWorkers(company), this.readInbox(company), this.readChat(this.route.roleId), this.readAssignment(company, this.route.roleId), this.readManage(company), this.readNotifications(company)]);
+      await Promise.all([this.readOrganization(company), this.readWorkers(company), this.readAgents(company), this.readInbox(company), this.readChat(this.route.roleId), this.readAssignment(company, this.route.roleId), this.readManage(company), this.readNotifications(company)]);
       await this.readOccupancy(company);
       this.world.now = Date.now();
       this.changed();
@@ -239,14 +240,14 @@ export class RealDesk {
    * CEO 加减岗位、改设置后侧栏也要跟着变。
    */
   private async readOrganization(company: CreatedOrganization) {
-    const { deviceId, instanceId } = company.company;
+    const { deviceId, instanceId } = company.world;
     const read = await desk.organization().query({ method: 'organization.read', target: { deviceId, instanceId }, params: {} });
     if (!read.ok) return;
     const snapshot = read.value as World['organization'];
-    const mine = snapshot.companies.find((c) => c.company.companyId === company.company.companyId);
+    const mine = snapshot.worlds.find((c) => c.world.worldId === company.world.worldId);
     if (!mine) return;
     this.company = mine;
-    this.world.organization = { ...snapshot, companies: [mine] };
+    this.world.organization = { ...snapshot, worlds: [mine] };
   }
 
   /** 停靠栏开着时读当前岗位最近一单：assignments.list 取最后一单，再 assignments.read 读接单、交货 */
@@ -257,21 +258,29 @@ export class RealDesk {
     if (!list.ok) return;
     const last = (list.value as { assignments: { assignmentId: string }[] }).assignments.at(-1);
     if (!last) return void this.assignments.delete(roleId);
-    const read = await desk.work().query({ method: 'assignments.read', target: company.company, params: { assignmentId: last.assignmentId } } as never);
+    const read = await desk.work().query({ method: 'assignments.read', target: company.world, params: { assignmentId: last.assignmentId } } as never);
     if (read.ok) this.assignments.set(roleId, read.value as unknown as World['assignment']);
   }
 
   /** 通知开关每遍都读：新来的事要不要弹提醒看它（Spec §3 通知卡） */
   private async readNotifications(company: CreatedOrganization) {
-    const x = await desk.collaboration().query({ method: 'notifications.status', target: company.company, params: {} });
+    const x = await desk.collaboration().query({ method: 'notifications.status', target: company.world, params: {} });
     if (x.ok) {
       this.manage.notifications = x.value as NotificationStatus;
       delete this.manage.errors.notifications;
     } else this.manage.errors.notifications = `无法读取通知设置：${errorText(x.error)}`;
   }
 
+  /** 岗位选没选 Agent（agents.bindings）：没选的对话里出“未连接”卡，不用等唤醒它失败才知道 */
+  private async readAgents(company: CreatedOrganization) {
+    const x = await desk.harness().query({ method: 'agents.bindings', target: company.world, params: {} });
+    if (!x.ok) return;
+    const { roles } = x.value as { roles: { role: RoleAddress; source: AgentSource }[] };
+    this.world.agents = new Map(roles.map((r) => [r.role.roleId, r.source]));
+  }
+
   private async readWorkers(company: CreatedOrganization) {
-    const page = await desk.work().query({ method: 'organization.listWorkers', target: company.company, params: {} });
+    const page = await desk.work().query({ method: 'organization.listWorkers', target: company.world, params: {} });
     if (page.ok) this.world.workers = page.value as unknown as World['workers'];
   }
 
@@ -284,17 +293,17 @@ export class RealDesk {
     const reads = await Promise.all(roles.map((role) => desk.work().query({ method: 'occupancy.status', target: role, params: {} })));
     reads.forEach((r, i) => {
       const role = roles[i];
-      if (r.ok && role && this.fresh(`status:${role.roleId}`, seq)) this.world.occupancy.set(role.roleId, r.value as unknown as OccupancyStatus<'wire'>);
+      if (r.ok && role && this.fresh(`status:${role.roleId}`, seq)) this.world.occupancy.set(role.roleId, r.value as unknown as OccupancyStatus);
     });
   }
 
   private async readInbox(company: CreatedOrganization) {
-    const items: InboxItem<'wire'>[] = [];
+    const items: InboxItem[] = [];
     let cursor: string | undefined;
     do {
-      const page = await desk.owner().inboxList(company.company, cursor === undefined ? {} : { cursor });
+      const page = await desk.owner().inboxList(company.world, cursor === undefined ? {} : { cursor });
       if (!page.ok) return;
-      items.push(...(page.value.items as unknown as InboxItem<'wire'>[]));
+      items.push(...(page.value.items as unknown as InboxItem[]));
       cursor = page.value.position.nextCursor;
     } while (cursor !== undefined);
     // 批准类的卡：待处理的每次都读（状态会变），处理过的读一次留着
@@ -302,8 +311,8 @@ export class RealDesk {
       items
         .filter((i) => i.kind === 'approval' && (i.status === 'open' || !this.world.approvals.has(i.itemId)))
         .map(async (i) => {
-          const card = await desk.approval().approval(company.company, { itemId: i.itemId });
-          if (card.ok) this.world.approvals.set(i.itemId, card.value as unknown as ApprovalCard<'wire'>);
+          const card = await desk.approval().approval(company.world, { itemId: i.itemId });
+          if (card.ok) this.world.approvals.set(i.itemId, card.value as unknown as ApprovalCard);
         }),
     );
     this.world.inbox = { ...this.world.inbox, items };
@@ -352,28 +361,27 @@ export class RealDesk {
   }
 
   /**
-   * 就地连接（EngineOp role.connect），旧引擎没有“选 Agent”这一步（Chaunyzhang/rawdesk#17 才有），照岗位设置的做法分三步：
-   * 本机这家 Agent 的登录登记成账号（同一个目录登记几次都是同一个账号）→ 绑给岗位 → 模型和思考强度存进正在用的那套配置。
-   * 绑上以后引擎下一次扫等着的唤醒就会接着跑
+   * 就地连接（EngineOp role.connect）：occupancy.selectAgent 给岗位选这台机器上的那家 Agent 和模型（引擎自己把本机登录登记成账号、绑给岗位），
+   * 思考强度接口里没有，存进正在用的那套配置（Agent、模型也一并写进去，岗位设置里看到的和实际用的一样）。选上以后引擎下一次扫等着的唤醒就会接着跑
    */
   private async connect(company: CreatedOrganization, op: Extract<EngineOp, { kind: 'role.connect' }>, role: RoleAddress | undefined, roleObject: ReturnType<RealDesk['object']>, generation: number) {
-    const login = (await agentLogins()).find((l) => l.driverId === op.driverId);
-    if (!role || !login) return { ok: false as const, text: `无法连接：本机没有 ${harnessName(op.driverId)} 的登录` };
-    const { deviceId, instanceId } = company.company;
-    const registered = await this.command('harness', 'occupancy.registerAccount', company.company, { execution: { deviceId, instanceId }, driverId: op.driverId, configRef: login.configRef, authMode: login.authMode });
-    const accountRef = registered.ok ? (registered.value as { accountRef?: string } | undefined)?.accountRef : undefined;
-    if (!registered.ok) return registered;
-    if (!accountRef) return { ok: false as const, text: `无法连接：${harnessName(op.driverId)} 的登录未能登记` };
-    if (!this.manage.accounts.some((a) => a.accountRef === accountRef)) this.manage.accounts.push({ accountRef, driverId: op.driverId, configRef: login.configRef, authMode: login.authMode });
-    const scope = roleObject?.values.executionScope ?? { scope: 'company', companyId: company.company.companyId };
-    const bound = await this.command('harness', 'occupancy.bindAccount', role, { selection: { accountRef, driverId: op.driverId, model: op.model }, scope, occupancyGeneration: generation, ...(generation > 0 ? { mode: 'carry' } : {}) });
-    if (!bound.ok) return bound;
+    if (!role) return { ok: false as const, text: '无法连接：找不到这个岗位' };
+    const { deviceId, instanceId } = company.world;
+    const scope = roleObject?.values.executionScope ?? worldScope(company.world.worldId);
+    const selected = await this.command('harness', 'occupancy.selectAgent', role, {
+      agent: { driverId: op.driverId, execution: { deviceId, instanceId } },
+      model: op.model || null,
+      scope,
+      occupancyGeneration: generation,
+      ...(generation > 0 ? { mode: 'carry' } : {}),
+    });
+    if (!selected.ok) return selected;
     const settings = roleObject?.settings ?? {};
     const configs = settings.configurations ?? [];
     const name = configs.find((c) => c.name === settings.selectedConfiguration)?.name ?? configs[0]?.name ?? '日常';
     const next = { name, harness: op.driverId, model: op.model, ...(op.effort ? { reasoningEffort: op.effort as NonNullable<(typeof configs)[number]['reasoningEffort']> } : {}) };
     const configurations = configs.some((c) => c.name === name) ? configs.map((c) => (c.name === name ? next : c)) : [...configs, next];
-    return this.command('organization', 'organization.reviseSettings', company.company, { subject: { kind: 'role', id: op.roleId }, settings: { ...settings, configurations, selectedConfiguration: name } }, roleObject?.settingsVersion ?? 0);
+    return this.command('organization', 'organization.reviseSettings', company.world, { subject: { kind: 'role', id: op.roleId }, settings: { ...settings, configurations, selectedConfiguration: name } }, roleObject?.settingsVersion ?? 0);
   }
 
   /** 岗位或临时 Worker 的完整地址 */
@@ -450,8 +458,8 @@ export class RealDesk {
     const params = { approvalId: card.approval.approvalId, actionId: card.approval.actionId, bindingDigest: card.action.bindingDigest };
     const change =
       reason === undefined
-        ? { operation: 'approvals.approve', commandId: id(), company: this.company.company, params, expectedVersion: card.version }
-        : { operation: 'approvals.reject', commandId: id(), company: this.company.company, params: { ...params, reason }, expectedVersion: card.version };
+        ? { operation: 'approvals.approve', commandId: id(), company: this.company.world, params, expectedVersion: card.version }
+        : { operation: 'approvals.reject', commandId: id(), company: this.company.world, params: { ...params, reason }, expectedVersion: card.version };
     const preview = await desk.owner().prepare(change);
     if (!preview.ok) return console.error('拍板没成功（准备）', preview.error);
     const result = await desk.owner().confirm(change, preview.value.digest);
@@ -545,7 +553,7 @@ export class RealDesk {
       jobs.push(desk.organization().folders().then((x) => (m.folders = x)));
       if (r.company === 'rules') {
         jobs.push(
-          desk.approval().rules(company.company).then((x) => {
+          desk.approval().rules(company.world).then((x) => {
             if (x.ok) {
               this.world.rules = x.value as unknown as World['rules'];
               delete m.errors.rules;
@@ -554,20 +562,20 @@ export class RealDesk {
         );
       }
       if (r.company === 'usage') jobs.push(this.readBudget(company));
-      if (r.company === 'history') jobs.push(this.readRevisions(company, { kind: 'company', id: company.company.companyId }));
+      if (r.company === 'history') jobs.push(this.readRevisions(company, { kind: 'company', id: company.world.worldId }));
     }
     if (r.business) {
       const businessId = r.business.id;
       jobs.push(desk.organization().folders().then((x) => (m.folders = x)));
       if (r.business.section === 'grants') {
         jobs.push(
-          desk.owner().grants(company.company, { businessId }).then((x) => {
+          desk.owner().grants(company.world, nodeScope(company.world.worldId, businessId)).then((x) => {
             if (!x.ok) {
               m.errors.grants = `无法读取凭据：${errorText(x.error)}`;
               return;
             }
             const mine = x.value.grants as unknown as World['grants']['grants'];
-            this.world.grants = { ...this.world.grants, grants: [...this.world.grants.grants.filter((g) => g.grant.businessId !== businessId), ...mine] };
+            this.world.grants = { ...this.world.grants, grants: [...this.world.grants.grants.filter((g) => nodeOf(g.grant) !== businessId), ...mine] };
             delete m.errors.grants;
           }),
         );
@@ -582,7 +590,7 @@ export class RealDesk {
   /** revisions.list：岗位、业务、公司的修改记录，按“kind:id”存 */
   private readRevisions(company: CreatedOrganization, subject: Subject) {
     const m = this.manage;
-    return desk.organization().query({ method: 'revisions.list', target: company.company, params: { subject } }).then((x) => {
+    return desk.organization().query({ method: 'revisions.list', target: company.world, params: { subject: engineSubject(subject) } }).then((x) => {
       if (x.ok) {
         m.revisions.set(`${subject.kind}:${subject.id}`, (x.value as { revisions: RevisionSummary[] }).revisions);
         delete m.errors.revisions;
@@ -592,20 +600,19 @@ export class RealDesk {
 
   private async readBudget(company: CreatedOrganization) {
     const m = this.manage;
-    const companyId = company.company.companyId;
-    const read = (params: Record<string, string>) =>
-      desk.owner().budget({ company: company.company, params: params as never });
-    const whole = await read({ scope: 'company', companyId });
+    const worldId = company.world.worldId;
+    const read = (params: ReturnType<typeof scopeOf>) => desk.owner().budget({ company: company.world, params });
+    const whole = await read(worldScope(worldId));
     if (!whole.ok) {
       m.errors.budget = `无法读取预算：${errorText(whole.error)}`;
       return;
     }
-    if (whole.value.snapshot) m.budget = whole.value.snapshot as unknown as BudgetSnapshot<'wire'>;
+    if (whole.value.snapshot) m.budget = whole.value.snapshot as unknown as BudgetSnapshot;
     delete m.errors.budget;
     await Promise.all(
       this.businesses().map(async (businessId) => {
-        const x = await read({ scope: 'business', companyId, businessId });
-        if (x.ok && x.value.snapshot) m.businessBudgets.set(businessId, x.value.snapshot as unknown as BudgetSnapshot<'wire'>);
+        const x = await read(nodeScope(worldId, businessId));
+        if (x.ok && x.value.snapshot) m.businessBudgets.set(businessId, x.value.snapshot as unknown as BudgetSnapshot);
       }),
     );
   }
@@ -617,7 +624,8 @@ export class RealDesk {
   }
 
   private object(kind: Subject['kind'], objectId: string) {
-    return this.company?.structure?.objects.find((o) => o.subject.kind === kind && o.subject.id === objectId);
+    const engineKind = engineSubject({ kind, id: objectId }).kind;
+    return this.company?.structure?.objects.find((o) => o.subject.kind === engineKind && o.subject.id === objectId);
   }
 
   // ---------- 管理类：做 ----------
@@ -645,7 +653,7 @@ export class RealDesk {
   /** 要老板本人确认的改动：主进程先算出要签的内容，再弹系统确认 */
   private async ownerChange(operation: string, params: Record<string, unknown>, expectedVersion: number) {
     if (!this.company) return { ok: false as const, error: undefined };
-    const change = { operation, commandId: id(), company: this.company.company, params, expectedVersion };
+    const change = { operation, commandId: id(), company: this.company.world, params, expectedVersion };
     const preview = await desk.owner().prepare(change);
     if (!preview.ok) return { ok: false as const, error: preview.error };
     const result = await desk.owner().confirm(change, preview.value.digest);
@@ -658,20 +666,20 @@ export class RealDesk {
    * 岗位自己身上也有指向它的就先去掉，保证一个岗位只有一个上级。
    */
   private async setSupervisor(company: CreatedOrganization, roleId: string, supervisorId: string | undefined) {
-    const target = company.company;
-    const pointsHere = (e: OrganizationRelation) => e.kind === 'supervises' && e.to.kind === 'role' && e.to.id === roleId;
+    const target = company.world;
+    const pointsHere = (e: OrganizationRelation) => e.kind === supervises && e.to.kind === 'role' && e.to.id === roleId;
     const self = this.object('role', roleId);
     const selfEdges = self?.values.relations ?? [];
     if (self && selfEdges.some(pointsHere)) {
       const x = await this.command('organization', 'organization.update', target, { subject: { kind: 'role', id: roleId }, changes: { relations: selfEdges.filter((e) => !pointsHere(e)) } }, self.version);
       if (!x.ok) return x;
     }
-    const owner = this.object('company', target.companyId);
+    const owner = this.object('company', target.worldId);
     const kept = (owner?.values.relations ?? []).filter((e) => !pointsHere(e));
     const edge: OrganizationRelation[] = supervisorId
-      ? [{ relationId: JSON.stringify(['supervises', supervisorId, roleId]), kind: 'supervises', from: { kind: 'role', id: supervisorId }, to: { kind: 'role', id: roleId } }]
+      ? [{ relationId: JSON.stringify([supervises, supervisorId, roleId]), kind: supervises, from: { kind: 'role', id: supervisorId }, to: { kind: 'role', id: roleId } }]
       : [];
-    return this.command('organization', 'organization.update', target, { subject: { kind: 'company', id: target.companyId }, changes: { relations: [...kept, ...edge] } }, owner?.version);
+    return this.command('organization', 'organization.update', target, { subject: { kind: 'world', id: target.worldId }, changes: { relations: [...kept, ...edge] } }, owner?.version);
   }
 
   /** 这个岗位最近一单（停靠栏读过的那张） */
@@ -681,7 +689,7 @@ export class RealDesk {
 
   /** 本机登记的目录里一个子文件夹的引用 */
   private folderRef(company: CreatedOrganization, rootId: string, relativePath: string) {
-    const ownerDeviceId = this.manage.folders.find((f) => f.rootId === rootId)?.ownerDeviceId ?? company.company.deviceId;
+    const ownerDeviceId = this.manage.folders.find((f) => f.rootId === rootId)?.ownerDeviceId ?? company.world.deviceId;
     return { ownerDeviceId, rootId, relativePath: relativePath || '.' };
   }
 
@@ -709,7 +717,7 @@ export class RealDesk {
     const subject = 'roleId' in op ? { kind: 'role', id: op.roleId } : undefined;
     switch (op.kind) {
       case 'role.basics':
-        outcome = await this.command('organization', 'organization.update', company.company, { subject, changes: { displayName: op.displayName, responsibility: op.responsibility } }, roleObject?.version);
+        outcome = await this.command('organization', 'organization.update', company.world, { subject, changes: { displayName: op.displayName, responsibility: op.responsibility } }, roleObject?.version);
         done = '已保存';
         break;
       case 'role.supervisor':
@@ -717,11 +725,11 @@ export class RealDesk {
         done = op.supervisorId ? '已更新上级' : '已移除上级';
         break;
       case 'role.defaultRoot':
-        outcome = await this.command('organization', 'organization.update', company.company, { subject, changes: { defaultRoot: op.root } }, roleObject?.version);
+        outcome = await this.command('organization', 'organization.update', company.world, { subject, changes: { defaultRoot: op.root } }, roleObject?.version);
         done = '已更新默认目录';
         break;
       case 'role.settings':
-        outcome = await this.command('organization', 'organization.reviseSettings', company.company, { subject, settings: op.settings }, roleObject?.settingsVersion ?? 0);
+        outcome = await this.command('organization', 'organization.reviseSettings', company.world, { subject, settings: op.settings }, roleObject?.settingsVersion ?? 0);
         done = '已保存，下一轮生效';
         break;
       case 'role.model': {
@@ -738,7 +746,7 @@ export class RealDesk {
           const effort = op.effort === undefined ? reasoningEffort : op.effort || undefined;
           return { ...rest, ...(op.model ? { model: op.model } : {}), ...(effort ? { reasoningEffort: effort } : {}) };
         });
-        outcome = await this.command('organization', 'organization.reviseSettings', company.company, { subject, settings: { ...settings, configurations: next, selectedConfiguration: name } }, roleObject?.settingsVersion ?? 0);
+        outcome = await this.command('organization', 'organization.reviseSettings', company.world, { subject, settings: { ...settings, configurations: next, selectedConfiguration: name } }, roleObject?.settingsVersion ?? 0);
         const used = next.find((c) => c.name === name);
         done = `已切换到 ${used?.model ?? ''}${used?.reasoningEffort ? ` · ${effortName(used.reasoningEffort)}` : ''}，下一轮生效`;
         break;
@@ -772,7 +780,7 @@ export class RealDesk {
         break;
       }
       case 'role.bind': {
-        const scope = roleObject?.values.executionScope ?? { scope: 'company', companyId: company.company.companyId };
+        const scope = roleObject?.values.executionScope ?? worldScope(company.world.worldId);
         const selection = { accountRef: op.accountRef, driverId: op.driverId, ...(op.model ? { model: op.model } : {}) };
         outcome = await this.command('harness', 'occupancy.bindAccount', role, { selection, scope, occupancyGeneration: generation, ...(generation > 0 ? { mode: 'carry' } : {}) });
         done = '已绑定账号';
@@ -795,7 +803,7 @@ export class RealDesk {
         break;
       }
       case 'wake.add': {
-        const scope = roleObject?.values.executionScope ?? { scope: 'company', companyId: company.company.companyId };
+        const scope = roleObject?.values.executionScope ?? worldScope(company.world.worldId);
         const rule = { ruleId: id(), scope, ...this.scheduleTime(op.localTime, op.repeat), overlap: 'earlier', gap: 'nextValid', missed: 'coalesce', prompt: op.prompt };
         outcome = await this.command('collaboration', 'wakeups.schedule', role, rule);
         done = '已添加定时';
@@ -821,7 +829,7 @@ export class RealDesk {
         break;
       }
       case 'loop.add': {
-        const scope = roleObject?.values.executionScope ?? { scope: 'company', companyId: company.company.companyId };
+        const scope = roleObject?.values.executionScope ?? worldScope(company.world.worldId);
         outcome = await this.command('collaboration', 'wakeups.setLoop', role, { loopId: id(), scope, active: true, ...(op.prompt ? { prompt: op.prompt } : {}) });
         done = '已添加循环';
         break;
@@ -840,16 +848,16 @@ export class RealDesk {
         break;
       }
       case 'role.scope': {
-        const companyId = company.company.companyId;
-        const executionScope = op.businessId ? { scope: 'business', companyId, businessId: op.businessId } : { scope: 'company', companyId };
-        outcome = await this.command('organization', 'organization.update', company.company, { subject, changes: { executionScope } }, roleObject?.version);
+        const worldId = company.world.worldId;
+        const executionScope = scopeOf(worldId, op.businessId);
+        outcome = await this.command('organization', 'organization.update', company.world, { subject, changes: { executionScope } }, roleObject?.version);
         done = op.businessId ? '已更新所属业务' : '已改为公司直属';
         if (outcome.ok) {
           // 上级要是不在新业务、也不是公司直属，一并去掉，到“上级”重挑
           await this.readOrganization(company);
           const objects = this.company?.structure?.objects ?? [];
           const boss = supervision(objects).find((e) => e.to.id === op.roleId)?.from.id;
-          const bossBusiness = boss ? objects.find((o) => o.subject.kind === 'role' && o.subject.id === boss)?.values.executionScope?.businessId : undefined;
+          const bossBusiness = boss ? nodeOf(objects.find((o) => o.subject.kind === 'role' && o.subject.id === boss)?.values.executionScope) : undefined;
           if (boss && bossBusiness !== undefined && bossBusiness !== op.businessId) {
             const cut = await this.setSupervisor(this.company ?? company, op.roleId, undefined);
             done = cut.ok ? `${done}，已移除原上级` : `${done}，无法移除原上级：${errorText(cut.error)}`;
@@ -858,7 +866,7 @@ export class RealDesk {
         break;
       }
       case 'role.tags':
-        outcome = await this.command('organization', 'organization.update', company.company, { subject, changes: { permissionTags: op.tags } }, roleObject?.version);
+        outcome = await this.command('organization', 'organization.update', company.world, { subject, changes: { permissionTags: op.tags } }, roleObject?.version);
         done = '已更新权限标签';
         break;
       case 'role.replace': {
@@ -876,7 +884,7 @@ export class RealDesk {
       }
       case 'skill.update': {
         const source = this.folderRef(company, op.rootId, op.relativePath);
-        const x = await this.command('organization', 'extensions.updateSkill', company.company, { packageId: op.packageId, source, roleIds: [op.roleId] });
+        const x = await this.command('organization', 'extensions.updateSkill', company.world, { packageId: op.packageId, source, roleIds: [op.roleId] });
         const skill = x.ok ? (x.value as { version?: string } | undefined) : undefined;
         done = `已更新技能${skill?.version ? `：${op.packageId} ${skill.version}` : ''}`;
         outcome = x;
@@ -884,7 +892,7 @@ export class RealDesk {
       }
       case 'skill.export': {
         const destination = this.folderRef(company, op.rootId, op.relativePath);
-        outcome = await this.command('organization', 'extensions.shareSkill', company.company, { skill: { packageId: op.packageId, version: op.version }, destination });
+        outcome = await this.command('organization', 'extensions.shareSkill', company.world, { skill: { packageId: op.packageId, version: op.version }, destination });
         done = `已导出：${op.packageId} ${op.version}`;
         break;
       }
@@ -909,14 +917,14 @@ export class RealDesk {
       case 'revision.restore': {
         const object = this.object(op.subject.kind, op.subject.id);
         outcome = op.what === 'object'
-          ? await this.command('organization', 'organization.update', company.company, { subject: op.subject, restoreVersion: op.version }, object?.version)
-          : await this.command('organization', 'organization.reviseSettings', company.company, { subject: op.subject, restoreVersion: op.version }, object?.settingsVersion ?? 0);
+          ? await this.command('organization', 'organization.update', company.world, { subject: engineSubject(op.subject), restoreVersion: op.version }, object?.version)
+          : await this.command('organization', 'organization.reviseSettings', company.world, { subject: engineSubject(op.subject), restoreVersion: op.version }, object?.settingsVersion ?? 0);
         done = `已恢复到第 ${op.version} 版`;
         break;
       }
       case 'account.register': {
-        const { deviceId, instanceId } = company.company;
-        const x = await this.command('harness', 'occupancy.registerAccount', company.company, { execution: { deviceId, instanceId }, driverId: op.driverId, configRef: op.configRef, authMode: op.authMode });
+        const { deviceId, instanceId } = company.world;
+        const x = await this.command('harness', 'occupancy.registerAccount', company.world, { execution: { deviceId, instanceId }, driverId: op.driverId, configRef: op.configRef, authMode: op.authMode });
         if (x.ok) {
           const ref = (x.value as { accountRef?: string } | undefined)?.accountRef ?? op.configRef;
           this.manage.accounts.push({ accountRef: ref, driverId: op.driverId, configRef: op.configRef, authMode: op.authMode });
@@ -927,30 +935,30 @@ export class RealDesk {
       }
       case 'notifications':
         // 带上刚读到的版本号引擎也报写冲突，不带才收（Chaunyzhang/rawdesk#7）
-        outcome = await this.command('collaboration', 'notifications.configure', company.company, { enabled: op.enabled, sound: op.sound });
+        outcome = await this.command('collaboration', 'notifications.configure', company.world, { enabled: op.enabled, sound: op.sound });
         done = '已保存';
         break;
       case 'company.rename': {
-        const object = this.object('company', company.company.companyId);
-        outcome = await this.command('organization', 'organization.update', company.company, { subject: { kind: 'company', id: company.company.companyId }, changes: { displayName: op.name } }, object?.version);
+        const object = this.object('company', company.world.worldId);
+        outcome = await this.command('organization', 'organization.update', company.world, { subject: { kind: 'world', id: company.world.worldId }, changes: { displayName: op.name } }, object?.version);
         done = '已更新公司名';
         break;
       }
       case 'company.office': {
-        const object = this.object('company', company.company.companyId);
-        outcome = await this.command('organization', 'organization.update', company.company, { subject: { kind: 'company', id: company.company.companyId }, changes: { office: op.office } }, object?.version);
+        const object = this.object('company', company.world.worldId);
+        outcome = await this.command('organization', 'organization.update', company.world, { subject: { kind: 'world', id: company.world.worldId }, changes: { office: op.office } }, object?.version);
         done = '已更新默认目录';
         break;
       }
       case 'business.rename': {
         const object = this.object('node', op.businessId);
-        outcome = await this.command('organization', 'organization.update', company.company, { subject: { kind: 'node', id: op.businessId }, changes: { displayName: op.name } }, object?.version);
+        outcome = await this.command('organization', 'organization.update', company.world, { subject: { kind: 'node', id: op.businessId }, changes: { displayName: op.name } }, object?.version);
         done = '已更新名称';
         break;
       }
       case 'business.roots': {
         const object = this.object('node', op.businessId);
-        outcome = await this.command('organization', 'organization.update', company.company, { subject: { kind: 'node', id: op.businessId }, changes: { roots: op.roots } }, object?.version);
+        outcome = await this.command('organization', 'organization.update', company.world, { subject: { kind: 'node', id: op.businessId }, changes: { roots: op.roots } }, object?.version);
         done = '已更新工作目录';
         break;
       }
@@ -973,9 +981,9 @@ export class RealDesk {
         done = '已更新审批规则';
         break;
       case 'grant.set': {
-        const current = this.world.grants.grants.find((g) => g.grant.businessId === op.businessId && g.grant.credentialRef === op.credentialRef);
-        const { deviceId, instanceId } = company.company;
-        const grant = { businessId: op.businessId, credentialRef: op.credentialRef, execution: current?.grant.execution ?? { deviceId, instanceId }, granted: op.granted };
+        const current = this.world.grants.grants.find((g) => nodeOf(g.grant) === op.businessId && g.grant.credentialRef === op.credentialRef);
+        const { deviceId, instanceId } = company.world;
+        const grant = { ...nodeScope(company.world.worldId, op.businessId), credentialRef: op.credentialRef, execution: current?.grant.execution ?? { deviceId, instanceId }, granted: op.granted };
         outcome = await this.ownerChange('privacy.setGrant', { grant }, current?.version ?? 0);
         done = op.granted ? '已授权' : '已取消授权';
         break;
@@ -987,7 +995,7 @@ export class RealDesk {
           kind: item.kind === 'decision' ? 'decision' : 'answer', itemId: item.itemId, messageId: id(), causeKind: 'message', causeId: item.sourceId,
           ...(op.option ? { option: op.option } : {}), ...(op.body ? { body: op.body } : {}),
         };
-        outcome = await this.command('collaboration', 'inbox.reply', company.company, params, item.version);
+        outcome = await this.command('collaboration', 'inbox.reply', company.world, params, item.version);
         done = '已发送';
         break;
       }
@@ -997,22 +1005,23 @@ export class RealDesk {
           'windowId' in scope
             ? this.manage.budget?.accountWindows.find((b) => b.scope.scopeId === scope.scopeId && b.scope.windowId === scope.windowId)
             : scope.kind === 'company'
-              ? this.manage.budget?.company
-              : this.manage.businessBudgets.get(scope.scopeId)?.business;
-        outcome = await this.ownerChange('budget.setLimit', { limit: { scope: op.scope, limit: op.limit } }, balance?.limitVersion ?? 0);
+              ? this.manage.budget?.world
+              : this.manage.businessBudgets.get(scope.scopeId)?.node;
+        const ledger = 'windowId' in scope ? scope : { kind: ledgerKind(scope.kind), scopeId: scope.scopeId };
+        outcome = await this.ownerChange('budget.setLimit', { limit: { scope: ledger, limit: op.limit } }, balance?.limitVersion ?? 0);
         done = '已更新上限';
         break;
       }
       case 'org.addBusiness': {
         const businessId = `business-${id().slice(0, 8)}`;
-        outcome = await this.command('organization', 'organization.create', company.company, { kind: 'node', id: businessId, displayName: op.name, executionScope: { scope: 'business', companyId: company.company.companyId, businessId } }, 0);
+        outcome = await this.command('organization', 'organization.create', company.world, { kind: 'node', id: businessId, displayName: op.name, nodeKind: 'business', executionScope: nodeScope(company.world.worldId, businessId) }, 0);
         done = `已创建业务“${op.name}”`;
         break;
       }
       case 'org.addRole': {
-        const executionScope = op.businessId ? { scope: 'business', companyId: company.company.companyId, businessId: op.businessId } : { scope: 'company', companyId: company.company.companyId };
+        const executionScope = scopeOf(company.world.worldId, op.businessId);
         const roleId = `role-${id().slice(0, 8)}`;
-        outcome = await this.command('organization', 'organization.create', company.company, { kind: 'role', id: roleId, displayName: op.name, executionScope, ...(op.responsibility ? { responsibility: op.responsibility } : {}) }, 0);
+        outcome = await this.command('organization', 'organization.create', company.world, { kind: 'role', id: roleId, displayName: op.name, executionScope, ...(op.responsibility ? { responsibility: op.responsibility } : {}) }, 0);
         done = `已创建岗位“${op.name}”`;
         // 建岗位不收上下级（Spec §3 接口缺），建完再改一次公司的关系表
         if (outcome.ok && op.supervisorId) {
@@ -1024,13 +1033,13 @@ export class RealDesk {
       }
       case 'org.archive': {
         const object = this.object(op.subject.kind, op.subject.id);
-        outcome = await this.command('organization', 'organization.archive', company.company, { subject: op.subject }, object?.version);
+        outcome = await this.command('organization', 'organization.archive', company.world, { subject: engineSubject(op.subject) }, object?.version);
         done = '已归档';
         break;
       }
       case 'skill.install': {
-        const source = { ownerDeviceId: company.company.deviceId, rootId: op.rootId, relativePath: op.relativePath || '.' };
-        const x = await this.command('organization', 'extensions.installSkill', company.company, { source, roleIds: [op.roleId] });
+        const source = { ownerDeviceId: company.world.deviceId, rootId: op.rootId, relativePath: op.relativePath || '.' };
+        const x = await this.command('organization', 'extensions.installSkill', company.world, { source, roleIds: [op.roleId] });
         const skill = x.ok ? (x.value as { name?: string; version?: string } | undefined) : undefined;
         done = `已安装技能${skill?.name ? `：${skill.name} ${skill.version ?? ''}` : ''}`;
         outcome = x;

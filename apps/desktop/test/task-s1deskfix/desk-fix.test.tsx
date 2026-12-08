@@ -17,7 +17,7 @@ const { chatRole, companyKey, namedRoles, roleName } = await import('../../src/r
 const { DecisionCardBody } = await import('../../src/renderer/approval/DecisionCard.js');
 const { ItemCard } = await import('../../src/renderer/OwnerItems.js');
 
-const company = { deviceId: 'mac-1', instanceId: 'dev-1', companyId: 'company-1' };
+const company = { deviceId: 'mac-1', instanceId: 'dev-1', worldId: 'company-1' };
 const at = (roleId: string): RoleAddress => ({ ...company, roleId });
 const holder = { deviceId: 'mac-1', instanceId: 'dev-1' };
 const workerId = 'b49276b4-4d2b-47bd-a437-e22fd550d8cf';
@@ -27,14 +27,14 @@ const roster: RoleSummary[] = [
 ];
 const round = (role: RoleAddress, n: number) => ({ role, occupancyGeneration: 1, sessionId: `s-${n}`, roundId: `r-${n}`, attemptId: `a-${n}` });
 const binding = (role: RoleAddress, n: number, businessId: string, accountRef: string, accountWindowIds: string[]): RoundBinding => ({
-  accountConfigVersion: 'v1', accountRef, accountWindowIds, businessId, driverVersion: 'd1', execution: holder, grantVersion: 1,
+  accountConfigVersion: 'v1', accountRef, accountWindowIds, scope: 'node', worldId: role.worldId, scopeId: businessId, driverVersion: 'd1', execution: holder, grantVersion: 1,
   model: 'claude', relationVersion: 1, ruleVersion: 1, settingsVersion: 'settings-1', round: round(role, n),
 } as RoundBinding);
 const decode = (html: string) => html.replaceAll('&quot;', '"').replaceAll('&#x27;', "'").replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&');
 
 // ---- 1. The budget page lists the account windows of the accounts the business runs on, with no round running.
 
-const usd = (kind: 'business' | 'company', scopeId: string, used: number, limit?: number): LedgerBalance => ({
+const usd = (kind: 'node' | 'world', scopeId: string, used: number, limit?: number): LedgerBalance => ({
   scope: { kind, scopeId, currency: 'USD' }, used, reserved: 0, correction: 0, limitVersion: limit === undefined ? 0 : 3,
   ...(limit === undefined ? {} : { limit }),
 });
@@ -48,7 +48,7 @@ const windows: Record<string, LedgerBalance[]> = {
   'acct-spare': [],
 };
 const read = (accountRef?: string): BudgetSnapshot => ({
-  business: usd('business', 'business', 2_200_000, 5_000_000), company: usd('company', company.companyId, 2_400_000),
+  node: usd('node', 'business', 2_200_000, 5_000_000), world: usd('world', company.worldId, 2_400_000),
   accountWindows: accountRef === undefined ? [] : windows[accountRef] ?? [], commitSequence: 1337,
 });
 
@@ -63,12 +63,12 @@ function workApi(failRole?: string): { api: WorkApi; asked: string[] } {
   };
   const api = {
     query: async (request: { method: string; target: RoleAddress; params: { cursor?: string } }) => {
-      asked.push(`${request.method} ${request.target.roleId ?? request.target.companyId} ${request.params.cursor ?? ''}`.trim());
+      asked.push(`${request.method} ${request.target.roleId ?? request.target.worldId} ${request.params.cursor ?? ''}`.trim());
       if (request.method === 'organization.listWorkers') {
         // Two pages: a closed worker whose last round had no quota window comes on the second.
         const view = (role: RoleAddress, archived: boolean, last?: RoundBinding) => ({
           conversationId: `owner/${role.roleId}`, displayName: '补验 Worker',
-          worker: { role, parent: at('leader'), presetRoleKey: 'worker', archived, businessId: 'business', version: 2 },
+          worker: { role, initiatorRole: at('leader'), presetRoleKey: 'worker', archived, scope: 'node', worldId: company.worldId, scopeId: 'business', version: 2 },
           occupancy: { role, paused: false, commitSequence: 900, ...(last && { attempt: { state: 'idle', binding: last } }) },
         });
         return request.params.cursor === undefined
@@ -95,7 +95,7 @@ it('finds the accounts a business runs on from each role and worker latest round
   ] });
   expect(asked.sort()).toEqual([
     'occupancy.status ceo', 'occupancy.status leader', 'occupancy.status pm',
-    `organization.listWorkers ${company.companyId}`, `organization.listWorkers ${company.companyId} p2`,
+    `organization.listWorkers ${company.worldId}`, `organization.listWorkers ${company.worldId} p2`,
   ].sort());
 
   // A status that could not be read is said, with the accounts from the reads that worked.
@@ -114,12 +114,12 @@ it('reads the budget once per account in use and lists every window with its lim
       return { ok: true as const, value: { company, snapshot: read('params' in source ? source.params.accountRef : undefined) } };
     },
   };
-  const source: BudgetSource = { company, params: { businessId: 'business' } };
+  const source: BudgetSource = { company, params: { scope: 'node', worldId: company.worldId, scopeId: 'business' } };
   const accounts = [{ accountRef: 'acct-main', windowIds: ['five_hour', 'seven_day'] }, { accountRef: 'acct-spare', windowIds: [] }];
   const outcome = await readBudgetView(owner, source, accounts);
   expect(calls).toEqual([
-    { company, params: { businessId: 'business', accountRef: 'acct-main' } },
-    { company, params: { businessId: 'business', accountRef: 'acct-spare' } },
+    { company, params: { scope: 'node', worldId: company.worldId, scopeId: 'business', accountRef: 'acct-main' } },
+    { company, params: { scope: 'node', worldId: company.worldId, scopeId: 'business', accountRef: 'acct-spare' } },
   ]);
   expect(outcome.ok).toBe(true);
   const view = outcome.ok ? outcome.value : undefined;
@@ -265,6 +265,7 @@ it('names a role or worker, and adds the id only for a shared name', () => {
 });
 
 const action: OriginalSource = {
+  scope: 'world', worldId: company.worldId,
   sourceId: '["a-9","action","s/1","toolu_01"]', originalRef: 'toolu_01', commandId: 'c-0', causeId: 'm-0', holder, round: r, settingsVersion: 'settings-1',
 };
 const card = {
@@ -273,7 +274,7 @@ const card = {
   action: {
     bindingDigest: 'd'.repeat(64), coverage: [],
     binding: {
-      actionId: 'action-1', originalAction: action, businessId: 'business', execution: holder,
+      actionId: 'action-1', originalAction: action, scope: 'node', worldId: company.worldId, scopeId: 'business', execution: holder,
       mailbox: { conversationId: `owner/${workerId}`, messageId: 'm-5', role: worker },
       request: { kind: 'vendor', vendorRequestId: 'v-1', toolCallId: 'toolu_01', target: { round: r, vendorConnectionGeneration: 1, vendorSessionId: 'vs' } },
       operation: 'git.merge', parameterDigest: 'c'.repeat(64), grantVersion: 1, ruleVersion: 1, expiresAtMs: 0,
@@ -294,7 +295,7 @@ it('shows the worker name on the card and the owner item, not its role id', () =
   expect(html).not.toContain(workerId);
 
   const item = renderToStaticMarkup(<ItemCard item={{
-    itemId: 'item-9', kind: 'approval', visibility: 'owner', businessId: 'business', sourceRole: worker,
+    itemId: 'item-9', kind: 'approval', visibility: 'owner', scope: 'node', worldId: company.worldId, scopeId: 'business', sourceRole: worker,
     conversationId: `owner/${workerId}`, sourceId: 'action-1', body: '申请批准 git.merge', status: 'open',
   } as never} roles={named} locale="zh" />);
   expect(item).toContain('<strong>审批</strong> · 待处理 · 来自 补验 Worker · 和老板的对话</header>');
@@ -322,7 +323,7 @@ it('names the chat from the current list, so a worker opened before its name was
   // A roster role listed again as a worker is listed once.
   expect(namedRoles(roster, { ...read, workers: [{ address: at('leader'), displayName: 'Leader' }] }, company)).toEqual(roster);
   // A list read for another company names nothing here.
-  const other = { ...company, companyId: 'company-2' };
+  const other = { ...company, worldId: 'company-2' };
   expect(namedRoles(roster, read, other)).toEqual(roster);
   expect(chatRole(namedRoles(roster, read, other), workerId, opened)).toBe(opened);
   expect(namedRoles(roster, read, undefined)).toEqual(roster);
@@ -340,7 +341,7 @@ it('does not say no round ran when the status reads failed and found no account'
   expect(listedAccounts({ key, ...found })).toBeUndefined();
   // Without accounts the ledger reads the business once and shows no account line at all.
   const owner = { budget: async () => ({ ok: true as const, value: { company, snapshot: read() } }) };
-  const view = await readBudgetView(owner, { company, params: { businessId: 'business' } }, listedAccounts({ key, ...found }));
+  const view = await readBudgetView(owner, { company, params: { scope: 'node', worldId: company.worldId, scopeId: 'business' } }, listedAccounts({ key, ...found }));
   const html = renderToStaticMarkup(<BudgetBody view={view.ok ? view.value : { company }} accounts={listedAccounts({ key, ...found })} locale="zh" />);
   expect(html).not.toContain('还没有岗位或 Worker 跑过轮');
   expect(html).not.toContain('在用的账号');
@@ -377,7 +378,7 @@ it('takes only the latest accounts read, and never shows a read for another comp
   const key = budgetTargetKey(company, 'business');
   const stored = { key, accounts: [{ accountRef: 'acct-main', windowIds: [] }] };
   expect(readFor(stored, key)).toBe(stored);
-  expect(readFor(stored, budgetTargetKey({ ...company, companyId: 'company-2' }, 'business'))).toBeUndefined();
+  expect(readFor(stored, budgetTargetKey({ ...company, worldId: 'company-2' }, 'business'))).toBeUndefined();
   expect(readFor(stored, budgetTargetKey(company, 'business-2'))).toBeUndefined();
   expect(readFor(undefined, key)).toBeUndefined();
 });

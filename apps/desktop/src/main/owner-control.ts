@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type {
-  CommandError, CompanyAddress, ErrorCode, FailedReceipt, InstanceAddress, Receipt, RequestEnvelope, Retry, RoleAddress,
+  CommandError, WorldAddress, ErrorCode, FailedReceipt, InstanceAddress, Receipt, RequestEnvelope, Retry, RoleAddress,
   TargetAddress,
 } from '@rawdesk/contracts/base';
-import type {
-  ChallengeRequest, GrantSnapshot, InboxItem, InboxSnapshot, ListGrantsParams, ListInboxParams, OwnerChallenge, SignedProof,
+import {
+  scopeGrantKeys, type ChallengeRequest, type GrantSnapshot, type InboxItem, type InboxSnapshot, type ListGrantsParams, type ListInboxParams,
+  type OwnerChallenge, type SignedProof,
 } from '@rawdesk/contracts/owner';
 import type { OperationTypes as OwnerOperationTypes, operations as ownerOperations } from '@rawdesk/contracts/owner/operations';
 import type { OperationTypes as RoundOperationTypes, operations as roundOperations } from '@rawdesk/contracts/round/operations';
@@ -43,7 +44,7 @@ export type ConnectOwner = (endpoint: Pick<DesktopInstance, 'instanceId' | 'inst
 // expectedVersion carries; a row held once per company names the company the change is for. Params are
 // untrusted renderer input and may be malformed; throwing refuses them.
 export interface OwnerOperation {
-  targetId(params: Record<string, unknown>, company: CompanyAddress): string;
+  targetId(params: Record<string, unknown>, company: WorldAddress): string;
 }
 
 // Built in for this desk. Later desk modules register their own operations when the desk is wired.
@@ -56,11 +57,8 @@ export const ownerOperationsBuiltIn: Readonly<Record<string, OwnerOperation>> = 
     },
   },
   'privacy.setGrant': {
-    // One grant per business, execution and credential reference.
-    targetId: params => {
-      const { businessId, execution, credentialRef } = (params as GrantChange['params']).grant;
-      return ['privacy.grant', businessId, execution.deviceId, execution.instanceId, credentialRef].join(':');
-    },
+    // One grant per world or node, execution and credential reference; the engine derives the same id.
+    targetId: params => scopeGrantKeys((params as GrantChange['params']).grant).targetId,
   },
 };
 
@@ -123,14 +121,14 @@ const failed = (commandId: string, error: CommandError): FailedReceipt => ({ com
 const unknownOutcome = (commandId: string, error?: CommandError): FailedReceipt =>
   ({ commandId, status: 'needsReconciliation', error: { ...(error ?? localError('EFFECT_UNKNOWN', 'reconcileFirst')), retry: 'reconcileFirst' } });
 
-const sameCompany = (a: CompanyAddress, b: CompanyAddress) =>
-  a.companyId === b.companyId && a.deviceId === b.deviceId && a.instanceId === b.instanceId;
+const sameCompany = (a: WorldAddress, b: WorldAddress) =>
+  a.worldId === b.worldId && a.deviceId === b.deviceId && a.instanceId === b.instanceId;
 
 export interface OwnerControl {
-  inboxList(company: CompanyAddress, params: ListInboxParams): Promise<Outcome<InboxSnapshot>>;
-  inboxRead(company: CompanyAddress, itemId: string): Promise<Outcome<InboxItem>>;
+  inboxList(company: WorldAddress, params: ListInboxParams): Promise<Outcome<InboxSnapshot>>;
+  inboxRead(company: WorldAddress, itemId: string): Promise<Outcome<InboxItem>>;
   budget(source: BudgetSource): Promise<Outcome<BudgetView>>;
-  grants(company: CompanyAddress, params: ListGrantsParams): Promise<Outcome<GrantSnapshot>>;
+  grants(company: WorldAddress, params: ListGrantsParams): Promise<Outcome<GrantSnapshot>>;
   prepare(change: OwnerChange): Outcome<OwnerPreview>;
   confirm(change: OwnerChange, shownDigest: string): Promise<OwnerResult>;
 }
@@ -142,7 +140,7 @@ export function createOwnerControl(
   let connecting: Promise<OwnerClient> | undefined;
   let live: OwnerClient | undefined;
 
-  async function client(company: CompanyAddress): Promise<OwnerClient | CommandError> {
+  async function client(company: WorldAddress): Promise<OwnerClient | CommandError> {
     if (company.instanceId !== instance.instanceId) return localError('INSTANCE_MISMATCH', 'none');
     const attempt = connecting ??= connect({ instanceId: instance.instanceId, instanceRoot: instance.instanceRoot });
     let connected: OwnerClient;
@@ -175,7 +173,7 @@ export function createOwnerControl(
   }
 
   async function query<M extends OwnerMethodOfKind<'query'>>(
-    company: CompanyAddress, request: Omit<OwnerEnvelope<M>, 'protocolMajor' | 'commandId'>,
+    company: WorldAddress, request: Omit<OwnerEnvelope<M>, 'protocolMajor' | 'commandId'>,
   ): Promise<Outcome<Operations[M]['result']>> {
     const local = await client(company);
     if ('code' in local) return { ok: false, error: local };
@@ -192,7 +190,7 @@ export function createOwnerControl(
       return read.ok ? { ok: true, value: { company: source.company, snapshot: read.value } } : read;
     }
     const role: RoleAddress = source.role;
-    const company: CompanyAddress = { companyId: role.companyId, deviceId: role.deviceId, instanceId: role.instanceId };
+    const company: WorldAddress = { worldId: role.worldId, deviceId: role.deviceId, instanceId: role.instanceId };
     const status = await query<'occupancy.status'>(company, { method: 'occupancy.status', target: role, params: {} });
     if (!status.ok) return status;
     const binding = status.value.attempt?.binding;
@@ -201,7 +199,12 @@ export function createOwnerControl(
     const windows = new Set(binding.accountWindowIds);
     const read = await query<'budget.read'>(company, {
       method: 'budget.read', target: company,
-      params: windows.size === 0 ? { businessId: binding.businessId } : { businessId: binding.businessId, accountRef: binding.accountRef },
+      params: {
+        ...(binding.scope === 'node' && binding.scopeId !== undefined
+          ? { scope: 'node' as const, worldId: binding.worldId ?? role.worldId, scopeId: binding.scopeId }
+          : { scope: 'world' as const, worldId: binding.worldId ?? role.worldId }),
+        ...(windows.size === 0 ? {} : { accountRef: binding.accountRef }),
+      },
     });
     if (!read.ok) return read;
     const accountWindows = read.value.accountWindows.filter(window =>
@@ -238,7 +241,7 @@ export function createOwnerControl(
       return failed(change.commandId, issued.error.code === 'EFFECT_UNKNOWN' ? localError('HOST_OFFLINE', 'sameCommand') : issued.error);
     }
     const challenge: OwnerChallenge = issued.result;
-    if (canonicalJson(challenge.request) !== canonicalJson(request) || !sameCompany(challenge.company, change.company)) {
+    if (canonicalJson(challenge.request) !== canonicalJson(request) || !sameCompany(challenge.world, change.company)) {
       return failed(change.commandId, localError('ACCESS_DENIED', 'none'));
     }
 
@@ -282,10 +285,10 @@ export function mountOwnerControl(
   extraOperations: Readonly<Record<string, OwnerOperation>> = {},
 ): void {
   const control = createOwnerControl(shell.instance, connect, signer, { ...extraOperations, ...ownerOperationsBuiltIn });
-  shell.handle(ownerChannels.inboxList, (_, company: CompanyAddress, params: ListInboxParams) => control.inboxList(company, params));
-  shell.handle(ownerChannels.inboxRead, (_, company: CompanyAddress, itemId: string) => control.inboxRead(company, itemId));
+  shell.handle(ownerChannels.inboxList, (_, company: WorldAddress, params: ListInboxParams) => control.inboxList(company, params));
+  shell.handle(ownerChannels.inboxRead, (_, company: WorldAddress, itemId: string) => control.inboxRead(company, itemId));
   shell.handle(ownerChannels.budget, (_, source: BudgetSource) => control.budget(source));
-  shell.handle(ownerChannels.grants, (_, company: CompanyAddress, params: ListGrantsParams) => control.grants(company, params));
+  shell.handle(ownerChannels.grants, (_, company: WorldAddress, params: ListGrantsParams) => control.grants(company, params));
   shell.handle(ownerChannels.prepare, (_, change: OwnerChange) => control.prepare(change));
   shell.handle(ownerChannels.confirm, (_, change: OwnerChange, digest: string) => control.confirm(change, digest));
 }

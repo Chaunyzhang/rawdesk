@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer, type IpcRenderer, type IpcRendererEvent } from 'electron';
 import type {
-  CommandError, ConversationSnapshot, ConversationUpdate, CreatedOrganization, Receipt, RoleAddress, SentMessage,
+  BlindReplyView, CommandError, ConversationEntry, ConversationSnapshot, ConversationUpdate, CreatedOrganization, Message, Receipt,
+  RecipientReceipt, RoleAddress, SentMessage, SnapshotPosition, SpeechDraft,
 } from '@rawdesk/contracts/base';
 
 // The only channels between the renderer and the main process for mail. Each maps to one fixed operation.
@@ -21,6 +22,53 @@ export const mailGlobal = 'rawdeskMail';
 export type MailView = 'mailbox' | 'owner';
 
 export type Outcome<T> = { ok: true; value: T } | { ok: false; error: CommandError };
+
+// The engine returns a conversation as one ordered list of entries (letters with their receipts, round
+// reports, blind replies, owner items). The desk reads it split back into letters and per-recipient
+// receipts. Round reports are not letters: the chat shows a round's text from the round activity.
+export interface MailEntries {
+  messages: Message[];
+  deliveries: RecipientReceipt[];
+  blindReplies?: BlindReplyView[];
+  itemIds?: string[];
+  // The text the role is still speaking in its current round (owner conversation, round activity included).
+  speechDraft?: SpeechDraft;
+}
+
+export interface MailSnapshot extends MailEntries {
+  position: SnapshotPosition;
+}
+
+export interface MailUpdate extends MailEntries {
+  // Highest commit this update covers. Following resumes after it.
+  commitSequence: number;
+  // The previously shown draft is gone (the round ended or the subscription resumed).
+  draftCleared?: boolean;
+}
+
+function splitEntries(entries: readonly ConversationEntry[], speechDraft: SpeechDraft | undefined): MailEntries {
+  const split = { messages: [] as Message[], deliveries: [] as RecipientReceipt[], blindReplies: [] as BlindReplyView[], itemIds: [] as string[] };
+  for (const entry of entries) {
+    if (entry.kind === 'message') {
+      const message = entry.value as Message;
+      split.messages.push(message);
+      for (const { messageId, recipient, memberVersion, status, commitSequence } of entry.deliveries ?? []) {
+        split.deliveries.push({ messageId, recipient, memberVersion, status, commitSequence });
+      }
+    } else if (entry.kind === 'blindReply') split.blindReplies.push(entry.value as unknown as BlindReplyView);
+    else if (entry.kind === 'ownerItem' && entry.key.itemId !== undefined) split.itemIds.push(entry.key.itemId);
+  }
+  return speechDraft ? { ...split, speechDraft } : split;
+}
+
+export const mailSnapshot = (snapshot: ConversationSnapshot): MailSnapshot =>
+  ({ ...splitEntries(snapshot.entries, snapshot.speechDraft), position: snapshot.position });
+
+export const mailUpdate = (update: ConversationUpdate): MailUpdate => ({
+  ...splitEntries(update.entries, update.speechDraft),
+  commitSequence: update.through.commitSequence,
+  ...(update.draftCleared ? { draftCleared: true } : {}),
+});
 
 export interface DeskState {
   instanceId: string;
@@ -44,13 +92,13 @@ export interface MailApi {
   // Resolves to the unchanged state when the owner cancels the folder picker.
   chooseWorkspace(): Promise<Outcome<DeskState>>;
   send(draft: Draft): Promise<Receipt<SentMessage>>;
-  read(role: RoleAddress, view: MailView, cursor?: string): Promise<Outcome<ConversationSnapshot>>;
+  read(role: RoleAddress, view: MailView, cursor?: string): Promise<Outcome<MailSnapshot>>;
   // Delivers commits after the given watermark until the stream ends. The returned function stops it.
   follow(
     role: RoleAddress,
     view: MailView,
     afterSequence: number,
-    onUpdate: (update: ConversationUpdate) => void,
+    onUpdate: (update: MailUpdate) => void,
     onEnd: (error?: CommandError) => void,
   ): () => void;
 }
@@ -72,7 +120,7 @@ export function createMailApi(ipc: Ipc): MailApi {
     follow(role, view, afterSequence, onUpdate, onEnd) {
       const id = crypto.randomUUID();
       let ended = false;
-      const update = (_: IpcRendererEvent, from: string, value: ConversationUpdate) => {
+      const update = (_: IpcRendererEvent, from: string, value: MailUpdate) => {
         if (from === id) onUpdate(value);
       };
       const end = (_: IpcRendererEvent, from: string, error?: CommandError) => {

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { CommandError, CompanyAddress, RoleSummary } from '@rawdesk/contracts/base';
+import type { CommandError, WorldAddress, RoleSummary } from '@rawdesk/contracts/base';
 import type { RoundBinding } from '@rawdesk/contracts/round';
 import type { OwnerApi } from '../preload/owner.js';
 import { Budget, type AccountUse } from './Budget.js';
@@ -23,7 +23,7 @@ const words = {
 export function accountsInUse(bindings: readonly (RoundBinding | undefined)[], businessId: string): AccountUse[] {
   const accounts = new Map<string, Set<string>>();
   for (const binding of bindings) {
-    if (!binding || binding.businessId !== businessId) continue;
+    if (!binding || binding.scope !== 'node' || binding.scopeId !== businessId) continue;
     const windows = accounts.get(binding.accountRef) ?? new Set<string>();
     for (const windowId of binding.accountWindowIds) windows.add(windowId);
     accounts.set(binding.accountRef, windows);
@@ -32,7 +32,7 @@ export function accountsInUse(bindings: readonly (RoundBinding | undefined)[], b
 }
 
 // Reads every role's status and the worker list. A failed read is reported with the accounts from the reads that worked.
-export async function readAccounts(work: WorkApi, company: CompanyAddress, roles: readonly RoleSummary[], businessId: string)
+export async function readAccounts(work: WorkApi, company: WorldAddress, roles: readonly RoleSummary[], businessId: string)
   : Promise<{ accounts: AccountUse[]; error?: CommandError }> {
   const [workers, ...statuses] = await Promise.all([
     loadWorkers(work, company),
@@ -54,7 +54,7 @@ export interface AccountsRead {
   error?: CommandError;
 }
 
-export const budgetTargetKey = (company: CompanyAddress, businessId: string) => JSON.stringify([companyKey(company), businessId]);
+export const budgetTargetKey = (company: WorldAddress, businessId: string) => JSON.stringify([companyKey(company), businessId]);
 
 // A read for another company or business is not shown: the page reads again and shows nothing until then.
 export const readFor = (read: AccountsRead | undefined, key: string) => read?.key === key ? read : undefined;
@@ -79,7 +79,7 @@ export function latestOnly() {
 
 // The owner's budget page for one business: its ledger, the company ledger and the windows of the accounts in use.
 export function BusinessBudget({ owner, work, company, roles, businessId, locale }: {
-  owner: OwnerApi; work: WorkApi; company: CompanyAddress; roles: readonly RoleSummary[]; businessId: string; locale: Locale;
+  owner: OwnerApi; work: WorkApi; company: WorldAddress; roles: readonly RoleSummary[]; businessId: string; locale: Locale;
 }) {
   const text = words[locale];
   const key = budgetTargetKey(company, businessId);
@@ -108,7 +108,7 @@ export function BusinessBudget({ owner, work, company, roles, businessId, locale
         </p>
       )}
       {read === undefined ? <p>{text.loading}</p>
-        : <Budget api={owner} source={{ company, params: { businessId } }} accounts={listedAccounts(read)} locale={locale} />}
+        : <Budget api={owner} source={{ company, params: { scope: 'node', worldId: company.worldId, scopeId: businessId } }} accounts={listedAccounts(read)} locale={locale} />}
     </>
   );
 }

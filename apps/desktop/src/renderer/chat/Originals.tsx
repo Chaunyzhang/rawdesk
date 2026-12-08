@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { CommandError, CompanyAddress, RoleSummary } from '@rawdesk/contracts/base';
+import type { CommandError, WorldAddress, RoleSummary } from '@rawdesk/contracts/base';
 import type {
   GraphParams, GraphResult, OriginalRecord, OriginalRecordKind, OriginalRelation, RelationKind,
 } from '@rawdesk/contracts/original';
@@ -20,7 +20,7 @@ export interface OriginalApi {
 // Opening an original only navigates. It never writes to a chat or a session input.
 export interface OriginalLink {
   kind: 'original';
-  company: CompanyAddress;
+  company: WorldAddress;
   recordId: string;
 }
 
@@ -65,7 +65,7 @@ const words = {
 
 // For a chat action row, a delivery row or the supervisor entry. The record number is the only key.
 export function OpenOriginal({ company, recordId, locale, onOpen }: {
-  company: CompanyAddress; recordId: string; locale: Locale; onOpen(link: OriginalLink): void;
+  company: WorldAddress; recordId: string; locale: Locale; onOpen(link: OriginalLink): void;
 }) {
   const text = words[locale];
   return (
@@ -76,7 +76,7 @@ export function OpenOriginal({ company, recordId, locale, onOpen }: {
 }
 
 // Reads every page of the graph around one record.
-export async function loadOriginal(api: OriginalApi, company: CompanyAddress, recordId: string): Promise<Outcome<GraphResult>> {
+export async function loadOriginal(api: OriginalApi, company: WorldAddress, recordId: string): Promise<Outcome<GraphResult>> {
   let merged: GraphResult | undefined;
   let cursor: string | undefined;
   do {
@@ -102,7 +102,7 @@ function RecordBody({ record, roles, locale }: { record: OriginalRecord; roles: 
       <p>
         {text.kinds[record.kind]} · {text.record} {record.recordId}
         <br />
-        {text.author} {authorName(record, roles, locale)} · {text.role} {roleName(roles, record.role)}
+        {text.author} {authorName(record, roles, locale)}{record.role && <> · {text.role} {roleName(roles, record.role)}</>}
         {record.round && <> · {text.round} {roundLabel(record.round, locale)}</>}
         {record.settingsVersion && <> · {text.settings} {record.settingsVersion}</>}
         <br />
@@ -120,7 +120,7 @@ function RecordBody({ record, roles, locale }: { record: OriginalRecord; roles: 
 
 // One relation as seen from the record on screen, with a link to the other end by record number.
 function RelationRow({ edge, at, company, items, locale, onOpen }: {
-  edge: OriginalRelation; at: string; company: CompanyAddress; items: readonly OriginalRecord[]; locale: Locale;
+  edge: OriginalRelation; at: string; company: WorldAddress; items: readonly OriginalRecord[]; locale: Locale;
   onOpen(link: OriginalLink): void;
 }) {
   const text = words[locale];
@@ -137,7 +137,7 @@ function RelationRow({ edge, at, company, items, locale, onOpen }: {
 
 // The original on screen first, then every explicit relation touching it. Other records stay one click away.
 export function OriginalsBody({ result, recordId, company, roles, locale, onOpen }: {
-  result: GraphResult; recordId: string; company: CompanyAddress; roles: readonly RoleSummary[]; locale: Locale;
+  result: GraphResult; recordId: string; company: WorldAddress; roles: readonly RoleSummary[]; locale: Locale;
   onOpen(link: OriginalLink): void;
 }) {
   const text = words[locale];
@@ -164,7 +164,7 @@ export function OriginalsBody({ result, recordId, company, roles, locale, onOpen
 
 // The supervisor's own entry: open any original by record number taken from a dispatch, a delivery row or a chat.
 export function OriginalsEntry({ company, locale, onOpen }: {
-  company: CompanyAddress; locale: Locale; onOpen(link: OriginalLink): void;
+  company: WorldAddress; locale: Locale; onOpen(link: OriginalLink): void;
 }) {
   const text = words[locale];
   const [recordId, setRecordId] = useState('');
@@ -190,7 +190,7 @@ export function Originals({ api, start, roles, locale }: {
   const [reads, setReads] = useState(0);
   const link = trail[trail.length - 1]!;
 
-  useEffect(() => setTrail([start]), [start.company.deviceId, start.company.instanceId, start.company.companyId, start.recordId]);
+  useEffect(() => setTrail([start]), [start.company.deviceId, start.company.instanceId, start.company.worldId, start.recordId]);
 
   useEffect(() => {
     let current = true;

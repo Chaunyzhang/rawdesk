@@ -135,7 +135,7 @@ export const chatResume = (
   ({ role, watermark: chat.watermark, draft, ...(lastReceipt ? { lastReceipt } : {}) });
 
 const sameRole = (a: RoleAddress, b: RoleAddress) =>
-  a.companyId === b.companyId && a.deviceId === b.deviceId && a.instanceId === b.instanceId && a.roleId === b.roleId;
+  a.worldId === b.worldId && a.deviceId === b.deviceId && a.instanceId === b.instanceId && a.roleId === b.roleId;
 
 // Reopening the saved role starts from its watermark and keeps the draft's command and message ids.
 export function resumedChat(saved: SavedDesk | undefined, role: RoleAddress) {

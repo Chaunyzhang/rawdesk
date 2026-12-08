@@ -60,10 +60,10 @@ function buttons(node: ReactNode): ReactElement<{ onClick: () => void; children:
 }
 
 const instance = { deviceId: 'mac-1', instanceId: 'prod' };
-const company = { ...instance, companyId: 'company-1' };
+const company = { ...instance, worldId: 'company-1' };
 const oldBuild: BuildRef = { buildId: 'b1', artifactDigest: 'a1'.repeat(32) };
 const newBuild: BuildRef = { buildId: 'b2', artifactDigest: 'b2'.repeat(32) };
-const writer = { company, build: newBuild, engineLaunchId: 'launch-2', writerEpoch: 2 };
+const writer = { world: company, build: newBuild, engineLaunchId: 'launch-2', writerEpoch: 2 };
 const activated: Status = {
   instance, updateId: 'update-1', stage: 'activated',
   selection: { updateId: 'update-1', writer, previousHealthyBuild: oldBuild },

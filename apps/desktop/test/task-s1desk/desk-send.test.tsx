@@ -28,12 +28,12 @@ const { correct } = await import(domain('delivery.ts')) as {
   ): { result: Correction };
 };
 
-const company = { deviceId: 'mac-1', instanceId: 'prod', companyId: 'company-1' };
+const company = { deviceId: 'mac-1', instanceId: 'prod', worldId: 'company-1' };
 const at = (roleId: string): RoleAddress => ({ ...company, roleId });
 const ceo = at('ceo');
 const roles = [{ address: ceo, displayName: 'CEO' }, { address: at('leader'), displayName: '业务负责人' }];
 const workspace = { ownerDeviceId: 'mac-1', rootId: 'root-1', relativePath: '.' };
-const organization: CreatedOrganization = { company, roles, version: 1, workspace };
+const organization: CreatedOrganization = { world: company, roles, version: 1, workspace };
 
 const owner: MessageAuthor = { ...company, kind: 'owner', subjectId: 'owner' };
 const member = (roleId: string): MessageAuthor => ({ ...company, kind: 'role', subjectId: roleId });
@@ -47,6 +47,7 @@ const mailbox = (request: CommandEnvelope<'conversation.send'>) => sendMessage(r
 // The CEO action the owner corrects, as the approval card carries it.
 const round = { role: ceo, occupancyGeneration: 2, sessionId: 'session-1', roundId: 'round-7', attemptId: 'attempt-1' };
 const action: OriginalSource = {
+  scope: 'world', worldId: company.worldId,
   sourceId: '["attempt-1","action","toolu_1","toolu_1"]', originalRef: 'toolu_1', commandId: 'command-0', causeId: 'cause-0',
   holder: { deviceId: 'mac-1', instanceId: 'prod' }, round, settingsVersion: 'settings-4',
 };
@@ -60,10 +61,10 @@ it('names the chat role as recipient and mention, so it wakes in a conversation 
   });
   expect(request.commandId).toBe(draft.commandId);
 
-  // The mailbox rule wakes only named recipients once the conversation has more than two members.
+  // The mailbox rule wakes every written recipient (engine i18); the mention is kept for group conversations.
   expect(mailbox(request).wakeRecipients).toEqual([ceo]);
   const { mentions: _, ...unnamed } = request.params;
-  expect(mailbox({ ...request, params: unnamed }).wakeRecipients).toEqual([]);
+  expect(mailbox({ ...request, params: unnamed }).wakeRecipients).toEqual([ceo]);
 });
 
 it('sends a correction with causeKind correction and the action source id, which the backend accepts as one', () => {

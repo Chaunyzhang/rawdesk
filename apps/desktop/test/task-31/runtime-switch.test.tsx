@@ -15,16 +15,16 @@ import { Rollback, rollbackCommand, rollbackFor } from '../../src/renderer/runti
 import { applySnapshot, emptyChat } from '../../src/renderer/ChatBody.js';
 
 const instanceAddress = { deviceId: 'mac-1', instanceId: 'prod' };
-const company = { ...instanceAddress, companyId: 'company-1' };
+const company = { ...instanceAddress, worldId: 'company-1' };
 const ceo: RoleAddress = { ...company, roleId: 'ceo' };
 const oldBuild: BuildRef = { buildId: 'b1', artifactDigest: 'a1'.repeat(32) };
 const newBuild: BuildRef = { buildId: 'b2', artifactDigest: 'b2'.repeat(32) };
-const writer = (build: BuildRef, writerEpoch: number) => ({ company, build, engineLaunchId: `launch-${writerEpoch}`, writerEpoch });
+const writer = (build: BuildRef, writerEpoch: number) => ({ world: company, build, engineLaunchId: `launch-${writerEpoch}`, writerEpoch });
 
 const selection: VersionSelection = { updateId: 'update-1', writer: writer(newBuild, 2), previousHealthyBuild: oldBuild };
 const running = (build: BuildRef) => ({
   instance: instanceAddress, engineLaunchId: 'launch-2', buildId: `${build.buildId}-${build.artifactDigest}`,
-  companies: [{ company, commitSequence: 40 }],
+  worlds: [{ world: company, commitSequence: 40 }],
 });
 
 // The same supervisor selection with three different activation facts in the company database.
@@ -177,7 +177,7 @@ it('reopens the original role and request ids in the desktop the supervisor star
   expect(reopened.chat.watermark).toBe(17);
   expect(reopened.draft).toEqual(draft);
   expect(reopened.lastReceipt).toEqual(lastReceipt);
-  const organization = { company, workspace: { ownerDeviceId: 'mac-1', rootId: 'root-1', relativePath: '.' } } as CreatedOrganization;
+  const organization = { world: company, workspace: { ownerDeviceId: 'mac-1', rootId: 'root-1', relativePath: '.' } } as CreatedOrganization;
   const resend = sendRequest(organization, { ...reopened.draft, recipient: ceo });
   expect(resend).toMatchObject({
     commandId: 'command-1', method: 'conversation.send',
@@ -276,8 +276,8 @@ it('connects again after an offline or unknown answer from the supervisor', asyn
 
 it('checks the whole writer and the instance before it shows or switches', async () => {
   expect(activeSelection({ ...activated, activation: { ...activated.activation!, writer: { ...writer(newBuild, 2), engineLaunchId: 'launch-9' } } })).toBeUndefined();
-  expect(activeSelection({ ...activated, activation: { ...activated.activation!, writer: { ...writer(newBuild, 2), company: { ...company, companyId: 'company-2' } } } })).toBeUndefined();
-  const elsewhere = { ...writer(newBuild, 2), company: { ...company, instanceId: 'dev_1' } };
+  expect(activeSelection({ ...activated, activation: { ...activated.activation!, writer: { ...writer(newBuild, 2), world: { ...company, worldId: 'company-2' } } } })).toBeUndefined();
+  const elsewhere = { ...writer(newBuild, 2), world: { ...company, instanceId: 'dev_1' } };
   expect(activeSelection({ ...activated, selection: { ...selection, writer: elsewhere }, activation: { ...activated.activation!, writer: elsewhere } })).toBeUndefined();
   const otherLaunch: UpdateStatus = { ...activated, activation: { ...activated.activation!, writer: { ...writer(newBuild, 2), engineLaunchId: 'launch-9' } } };
   expect(markup({ status: { ok: true, value: otherLaunch } })).toContain('等核对后再切换');
