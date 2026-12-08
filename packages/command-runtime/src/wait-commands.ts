@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { readExecutionScope, type ConversationSnapshot, type FailedReceipt, type RecordSourceRef, type RoleAddress,
+import { readExecutionScope, type FailedReceipt, type RecordSourceRef, type RoleAddress,
   type WorkspaceRef } from '@rawdesk/contracts/base';
 import type { RevealDelivery, WaitRegistration, WakeOccurrence } from '@rawdesk/contracts/collaboration';
 import type { RoundAttempt, RoundRef } from '@rawdesk/contracts/round';
@@ -18,8 +18,6 @@ type FactRows = { 'conversations.revealDelivery': RevealDelivery; 'assignments.d
 
 export interface WaitServices {
   // Reads use the active world writer connection, including changes made in this transaction.
-  readMailbox(viewer: ConversationViewer, lookup: { role: RoleAddress; conversationId?: string; afterSequence: number }):
-    ConversationSnapshot;
   readRows<K extends keyof FactRows>(domain: K): Iterable<{ value: FactRows[K]; commitSequence: number }>;
   canReadMailSource(viewer: ConversationViewer, source: RecordSourceRef): boolean;
   now?: () => number;
@@ -33,9 +31,10 @@ const roundEndRef = (attemptId: string) => ({ domain: 'wakeups.finishRound', id:
 function readFacts(tx: TransactionReader, services: WaitServices, role: RoleAddress, conversationId?: string) {
   // An owner can register on behalf of a role. Only evidence visible to that role may wake it.
   const viewer = { author: asMember(role) };
-  const mailbox = tx.readRoleMailFacts
-    ? tx.readRoleMailFacts(role, conversationId)
-    : services.readMailbox(viewer, { role, afterSequence: 0, ...(conversationId !== undefined && { conversationId }) });
+  if (!tx.readRoleMailFacts) {
+    throw new Error('TransactionReader.readRoleMailFacts is required');
+  }
+  const mailbox = tx.readRoleMailFacts(role, conversationId);
   const mailIds = new Set(mailbox.messages.map(mail => mail.messageId));
   const reveals = new Map<string, RevealDelivery>();
   for (const { value } of services.readRows('conversations.revealDelivery')) {

@@ -226,9 +226,9 @@ for (const { preset } of presets) {
         assert.deepEqual(read('budget.ledger', 'historic'), ledger);
         const legacyReader = startWorldReader(dbOptions);
         // #18: the assignment receipt carries the engine-selected conversation.
-        const oldMailbox = await legacyReader.request({ mailbox: { roleId: subject.id, conversationId: assigned.origin.conversationId, after: 0 } })
+        const oldMailbox = await legacyReader.request({ mailbox: { roleId: subject.id, conversationId: assigned.origin.conversationId } })
           .finally(() => legacyReader.close());
-        assert.ok(oldMailbox.rows.some(row => row.ref.domain === 'conversations.message' && row.ref.id === 'offer'));
+        assert.ok(oldMailbox.conversationSnapshot?.entries.some(e => e.kind === 'message' && e.value.messageId === 'offer'));
         assert.equal(success(run(makeRequest('organization.update', world, 'restore-role', { subject, restoreVersion: 6 }, 7))).version, 8);
         assert.ok(canAppointRole(reader, role(subject.id)));
 

@@ -210,13 +210,13 @@ describe('Task-G01 read/write separation unit proofs', () => {
     expect(sourceVisibility.readMailOriginal(db, outsiderViewer, 'orig-reveal')).toBeUndefined();
 
     const snap = readWorker.snapshotReader(db);
-    const wholeMailbox = snap({ mailbox: { roleId: role('pm').roleId, after: 0 } });
-    const convMailbox = snap({ mailbox: { roleId: role('pm').roleId, conversationId: 'jury', after: 0 } });
-    expect(wholeMailbox.rows.length).toBeGreaterThan(convMailbox.rows.length);
-    expect(convMailbox.rows.some(r => r.ref.domain === 'conversations.message' && r.ref.id === 'm-group')).toBe(true);
+    const wholeMailbox = snap({ mailbox: { roleId: role('pm').roleId } });
+    const convMailbox = snap({ mailbox: { roleId: role('pm').roleId, conversationId: 'jury' } });
+    expect(wholeMailbox.conversationSnapshot!.entries.length).toBeGreaterThan(convMailbox.conversationSnapshot!.entries.length);
+    expect(convMailbox.conversationSnapshot!.entries.some(e => e.kind === 'message' && e.value.messageId === 'm-group')).toBe(true);
 
-    const incEmpty = snap({ mailbox: { roleId: role('pm').roleId, conversationId: 'jury', after: wholeMailbox.watermark } });
-    expect(incEmpty.rows).toEqual([]);
+    const incEmpty = snap({ mailbox: { roleId: role('pm').roleId, conversationId: 'jury', after: { commitSequence: wholeMailbox.watermark, atCommitEnd: true } } });
+    expect(incEmpty.conversationUpdate?.entries).toEqual([]);
 
     const delivConv = snap({ deliveryStatus: { role: role('pm'), lookup: { conversationId: 'jury' } } });
     const delivCmd = snap({ deliveryStatus: { role: role('pm'), lookup: { commandId: 'send-group' } } });
@@ -257,14 +257,14 @@ describe('Task-G01 read/write separation unit proofs', () => {
     const juryView = worldViews.readWorldView(db, tx, {
       request: { protocolMajor: 1, commandId: 'wv-jury', method: 'conversation.read', target: role('pm'), params: { conversationId: 'jury' } },
       caller: callers.pm!, trustedOwner: false,
-    }) as { messages: unknown[]; blindReplies?: unknown[] };
+    }) as { entries: { kind: string }[] };
     const defaultView = worldViews.readWorldView(db, tx, {
       request: { protocolMajor: 1, commandId: 'wv-def', method: 'conversation.read', target: role('pm'), params: {} },
       caller: callers.pm!, trustedOwner: false,
-    }) as { messages: unknown[] };
-    expect(juryView.messages.length).toBe(1);
-    expect(juryView.blindReplies?.length).toBe(2);
-    expect(defaultView.messages.length).toBeGreaterThan(juryView.messages.length);
+    }) as { entries: { kind: string }[] };
+    expect(juryView.entries.filter(e => e.kind === 'message')).toHaveLength(1);
+    expect(juryView.entries.filter(e => e.kind === 'blindReply')).toHaveLength(2);
+    expect(defaultView.entries.filter(e => e.kind === 'message').length).toBeGreaterThan(juryView.entries.filter(e => e.kind === 'message').length);
 
     const delivViewPm = worldViews.readWorldView(db, tx, {
       request: { protocolMajor: 1, commandId: 'wv-deliv-pm', method: 'conversation.deliveryStatus', target: role('pm'), params: { conversationId: 'jury' } },

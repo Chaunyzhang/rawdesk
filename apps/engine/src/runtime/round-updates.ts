@@ -2,7 +2,7 @@ import { isDeepStrictEqual as equal } from 'node:util';
 import type { DatabaseSync } from 'node:sqlite';
 import type { AuthenticatedCaller, DomainChanges, TransactionReader } from '@rawdesk/command-runtime/ports';
 import { checkInboundHeader, type AuthenticatedRoundLink } from '@rawdesk/command-runtime/round-ports';
-import type { RoleAddress, RoundChange, SpeechDraft } from '@rawdesk/contracts/base';
+import type { ExclusivePosition, RoleAddress, RoundChange, SpeechDraft } from '@rawdesk/contracts/base';
 import type { TreeRef, VendorRoundRef } from '@rawdesk/contracts/driver';
 import type { RoundRef, SpeechDraftReport } from '@rawdesk/contracts/round';
 import { isSpeechDraft, prepareSpeechDrafts } from '@rawdesk/contracts/harness';
@@ -58,15 +58,29 @@ function snapshot(draft: LiveDraft) {
 }
 
 // Use the same read transaction as the mailbox, even if the writer's wake-up
-// has not arrived. A completed paragraph also ends its draft in a running turn.
-function roundClosure(db: DatabaseSync, attemptId: string, after: number, superseded: readonly string[]): 'open' | 'superseded' | 'closed' {
-  const terminal = db.prepare(`SELECT 1 FROM current_rows WHERE domain='occupancy.attempt' AND id=?
-    AND (value_json->>'$.terminalSourceId' IS NOT NULL OR value_json->>'$.state' NOT IN ('starting','inRound','waitingOwner')) LIMIT 1`).get(attemptId);
-  if (terminal) return 'closed';
+// has not arrived. A published reply or terminal without pending reply closes the draft;
+// a pending roundReply keeps the draft open until background reconciliation completes.
+function roundClosure(
+  db: DatabaseSync,
+  attemptId: string,
+  baseWatermark: number,
+  speechWatermark: number,
+  superseded: readonly string[],
+): 'open' | 'superseded' | 'closed' {
+  const pendingReply = db.prepare(`SELECT 1 FROM memory_pending_sources
+    WHERE category='roundReply' AND attempt_id=? LIMIT 1`).get(attemptId);
+  if (!pendingReply) {
+    const publishedReply = db.prepare(`SELECT 1 FROM memory_entries
+      WHERE category='roundReply' AND attempt_id=? AND published_commit_sequence>? LIMIT 1`).get(attemptId, baseWatermark);
+    if (publishedReply) return 'closed';
+    const terminal = db.prepare(`SELECT 1 FROM current_rows WHERE domain='occupancy.attempt' AND id=?
+      AND (value_json->>'$.terminalSourceId' IS NOT NULL OR value_json->>'$.state' NOT IN ('starting','inRound','waitingOwner')) LIMIT 1`).get(attemptId);
+    if (terminal) return 'closed';
+  }
   const rows = db.prepare(`SELECT value_json->>'$.body' AS body FROM current_rows
     WHERE domain='execution.finalEvidence' AND commit_sequence>? AND value_json->>'$.round.attemptId'=?
       AND value_json->>'$.activity.kind'='speech' AND value_json->>'$.activity.parentToolCallId' IS NULL
-    ORDER BY commit_sequence,rowid`).all(after, attemptId);
+    ORDER BY commit_sequence,rowid`).all(speechWatermark, attemptId);
   if (!rows.length) return 'open';
   const pending = [...superseded];
   for (const row of rows) {
@@ -166,7 +180,10 @@ export class RoundUpdates {
         continue;
       }
       if (terminal) {
-        if (commitSequence > draft.baseWatermark) this.clear(draft);
+        // Defer final closure to read(db, ...) so a failed/pending roundReply retains the draft
+        // until background reconciliation publishes the reply into memory_entries.
+        this.notify({ kind: 'roundChanged', roleId });
+        continue;
       } else if (commitSequence > draft.speechWatermark) {
         if (draft.superseded.length && speechBodies?.length) {
           let cleared = false;
@@ -199,7 +216,7 @@ export class RoundUpdates {
     const draft = this.drafts.get(role.roleId);
     let visible: LiveDraft['published'];
     if (draft && equal(draft.round.role, role)) {
-      const closure = roundClosure(db, draft.round.attemptId, draft.speechWatermark, draft.superseded);
+      const closure = roundClosure(db, draft.round.attemptId, draft.baseWatermark, draft.speechWatermark, draft.superseded);
       if (closure === 'closed') this.clear(draft);
       else if (canReadMailSource(db, viewer, { holder: draft.holder, sourceId: draft.causeId })) {
         visible = subscription ? draft.published : snapshot(draft);
@@ -220,31 +237,63 @@ export class RoundUpdates {
   }
 }
 
-// Only inspect the new rows; a token never requires rebuilding an entire round of tool history.
-export function changedRounds(db: DatabaseSync, target: RoleAddress, after: number, through: number, viewer: ConversationViewer): RoundChange[] {
-  if (after >= through) return [];
+// Only inspect the indexed round changes in `(after, through]` with their exact fact ordinals.
+export function changedRounds(
+  db: DatabaseSync,
+  target: RoleAddress,
+  after: ExclusivePosition,
+  through: number,
+  viewer: ConversationViewer,
+): RoundChange[] {
+  if (after.commitSequence > through) return [];
+  if (after.atCommitEnd === true && after.commitSequence >= through) return [];
   const roleId = target.roleId;
-  const rows = db.prepare(`SELECT id,domain,value_json,commit_sequence FROM current_rows
-    WHERE domain='occupancy.attempt' AND commit_sequence>? AND commit_sequence<=? AND value_json->>'$.binding.round.role.roleId'=?
-    UNION ALL SELECT id,domain,value_json,commit_sequence FROM current_rows
-    WHERE domain IN ('execution.finalEvidence','execution.mailSource','execution.toolProgress','memory.original')
-      AND commit_sequence>? AND commit_sequence<=? AND value_json->>'$.round.role.roleId'=? ORDER BY commit_sequence`).iterate(after, through, roleId, after, through, roleId);
-  const found = new Map<string, RoundChange>();
-  const attempt = db.prepare("SELECT value_json->>'$.state' AS state FROM current_rows WHERE domain='occupancy.attempt' AND id=?");
+  const worldId = target.worldId;
+  const afterClause = after.atCommitEnd === true
+    ? 'crc.commit_sequence > ?'
+    : '((crc.commit_sequence = ? AND crc.ordinal > ?) OR crc.commit_sequence > ?)';
+  const params: (string | number)[] = after.atCommitEnd === true
+    ? [worldId, roleId, after.commitSequence, through]
+    : [worldId, roleId, after.commitSequence, after.ordinal!, after.commitSequence, through];
+  const rows = db.prepare(`SELECT crc.domain, crc.row_id, crc.commit_sequence, crc.ordinal,
+      cr.value_json, att.value_json ->> '$.state' AS attempt_state
+    FROM chat_round_changes crc
+    JOIN current_rows cr ON cr.domain = crc.domain AND cr.id = crc.row_id
+    LEFT JOIN current_rows att ON att.domain = 'occupancy.attempt' AND att.id = crc.attempt_id
+    WHERE crc.world_id = ? AND crc.role_id = ? AND ${afterClause} AND crc.commit_sequence <= ?
+    ORDER BY crc.commit_sequence ASC, crc.ordinal ASC, crc.domain ASC, crc.row_id ASC`).all(...params);
+  const changes: RoundChange[] = [];
+  const latestState = new Map<string, string>();
   for (const row of rows) {
     const value = JSON.parse(String(row.value_json));
     const round: RoundRef = value.binding?.round ?? value.round;
-    if (!equal(round.role, target)) continue;
+    if (!round || !equal(round.role, target)) continue;
     if (row.domain === 'execution.toolProgress') {
-      if (!canReadMailSource(db, viewer, toolProgressSource(target, String(row.id), value))) continue;
+      if (!canReadMailSource(db, viewer, toolProgressSource(target, String(row.row_id), value))) continue;
     } else if (row.domain !== 'occupancy.attempt') {
-      const source = { ...value, holder: value.holder ?? target, sourceId: value.sourceId ?? String(row.id) };
+      const source = { ...value, holder: value.holder ?? target, sourceId: value.sourceId ?? String(row.row_id) };
       if (!canReadMailSource(db, viewer, { ...source, recordId: originalId(source) })) continue;
     }
-    const state = row.domain === 'occupancy.attempt' ? value.state : found.get(round.attemptId)?.state ?? attempt.get(round.attemptId)?.state;
-    if (state) found.set(round.attemptId, { roundId: round.roundId, attemptId: round.attemptId, state, commitSequence: Number(row.commit_sequence) });
+    const state = row.domain === 'occupancy.attempt' ? value.state : latestState.get(round.attemptId) ?? row.attempt_state;
+    if (state) {
+      latestState.set(round.attemptId, String(state));
+      changes.push({
+        roundId: round.roundId,
+        attemptId: round.attemptId,
+        state: state as RoundChange['state'],
+        position: { commitSequence: Number(row.commit_sequence), ordinal: Number(row.ordinal) },
+      });
+    }
   }
-  return [...found.values()];
+  return changes;
+}
+
+export function readRoundStates(db: DatabaseSync, target: RoleAddress, through: number, viewer: ConversationViewer): RoundChange[] {
+  const byAttempt = new Map<string, RoundChange>();
+  for (const change of changedRounds(db, target, { commitSequence: 0, atCommitEnd: true }, through, viewer)) {
+    byAttempt.set(change.attemptId, change);
+  }
+  return [...byAttempt.values()];
 }
 
 export function followsRounds(db: DatabaseSync, caller: AuthenticatedCaller, role: RoleAddress, conversationId?: string) {

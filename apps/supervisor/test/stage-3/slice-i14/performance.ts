@@ -29,7 +29,7 @@ export async function measureFirstPage(client: Client, world: WorldAddress, root
   ]);
   const read = Math.max(...reads.map(row => row.returnedMs));
   expect(roster.worlds[0].world).toEqual(world);
-  expect([workers.workers, chat.messages]).toEqual([[], []]);
+  expect([workers.workers, chat.entries]).toEqual([[], []]);
   expect(inbox.items).toEqual([]);
   expect(occupancy.commitSequence).toBeGreaterThan(0);
   // i10 routes the creation notice to system messages. Verify it outside the five-read timing window.

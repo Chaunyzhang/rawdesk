@@ -15,6 +15,7 @@ export function startCollection({ finalReader, closeFinalReaders }: FinalReaders
   const reader = () => finalReader(options, world.worldId);
   const publications = new BroadcastChannel(options.launch + '/published');
   const roundCommits = new BroadcastChannel(options.launch + '/' + world.worldId + '/roundCommits');
+  const wakeups = new BroadcastChannel(options.launch + '/' + world.worldId);
   const stopped = new AbortController();
   const drafts: DraftSink = input => reader().request({ kind: 'speechDraft', input });
   const hasPendingStmt = db.prepare('SELECT 1 FROM memory_pending_sources LIMIT 1');
@@ -102,6 +103,9 @@ export function startCollection({ finalReader, closeFinalReaders }: FinalReaders
           outcome = applyPendingCollection(db, world, tx, entries);
           return { status: 'applied', commandId: cmd.commandId, result: {}, commitSequence: tx.commitSequence };
         });
+        if (outcome.publishedIds.length > 0) {
+          wakeups.postMessage({ kind: 'memoryReconciled' });
+        }
         return outcome;
       },
     }, stopped.signal).catch(error => {
@@ -122,7 +126,12 @@ export function startCollection({ finalReader, closeFinalReaders }: FinalReaders
     writer, drafts, start, register: (writer: WriterIdentity) => publications.postMessage({ writer }), stop,
     async close() {
       stop();
-      try { await finished; } finally { publications.close(); roundCommits.close(); await closeFinalReaders(); }
+      try { await finished; } finally {
+        publications.close();
+        roundCommits.close();
+        wakeups.close();
+        await closeFinalReaders();
+      }
     },
   };
 }

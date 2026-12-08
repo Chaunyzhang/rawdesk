@@ -9,7 +9,7 @@ import { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands
 import { execute } from '@rawdesk/command-runtime/execute';
 import { issueSessionToken, revokeSessionTokens, sessionDigest } from '@rawdesk/command-runtime/session-caller';
 import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
-import type { WorldAddress, ConversationSnapshot, ErrorCode, Receipt, WireCommandEnvelope } from '@rawdesk/contracts/base';
+import type { WorldAddress, ConversationSnapshot, ErrorCode, Message, Receipt, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { sameWorld, type PeerIdentity, type PeerMailRecord } from '@rawdesk/contracts/devices';
 import type { AssignmentView, ChunkManifest, SessionToken } from '@rawdesk/contracts/work';
 import { createLanNode, type LanPorts } from '@rawdesk/device-transport/lan';
@@ -236,7 +236,7 @@ it('dispatches from a local role, returns while offline, and replays the origina
     ] });
     await link(2);
     await a.settle();
-    const letter = b.mail().messages.find(mail => mail.body === '修订原稿')!;
+    const letter = b.mail().entries.find(e => e.kind === 'message' && e.value.body === '修订原稿')!.value as Message;
     const read = await b.call('assignments.read', 'read-from-mail', { assignmentId: letter.causeId }) as AssignmentView;
     expect(read.remoteOriginal).toEqual(view.remoteOriginal);
     expect(read.assignment.groupId).toBe('editorial');
@@ -270,7 +270,7 @@ it('dispatches from a local role, returns while offline, and replays the origina
     } }));
     await b.settle();
     expect(delivery.targetCommitSequence).toBeUndefined();
-    expect(a.mail().messages.map(mail => mail.messageId)).toEqual(['brief']);
+    expect(a.mail().entries.filter(e => e.kind === 'message').map(e => e.value.messageId)).toEqual(['brief']);
     b.restartWriter();
     const connected = Promise.withResolvers<void>();
     a.drop('return', connected.promise);
@@ -291,7 +291,7 @@ it('dispatches from a local role, returns while offline, and replays the origina
     a.replace();
     await expect(Promise.resolve().then(() => a!.call('conversation.read', 'retired', {}, old))).rejects.toMatchObject({ error: { code: 'ACCESS_DENIED' } });
     const returned = await a.call('conversation.read', 'replacement', { conversationId: 'draft' }) as ConversationSnapshot;
-    expect(returned.messages.filter(mail => mail.causeId === original.assignmentId && mail.sender.worldId === B.worldId)).toEqual([
+    expect(returned.entries.filter(e => e.kind === 'message' && e.value.causeId === original.assignmentId && e.value.sender?.worldId === B.worldId).map(e => e.value)).toEqual([
       expect.objectContaining({ messageId: 'revised', body: '修订完成', groupId: 'editorial', mentions: [a.role] }),
     ]);
     expect(await a.call('conversation.deliveryStatus', 'replacement-by-original', { source: B, sourceGeneration: 7, commandId: 'return' }))
@@ -316,7 +316,8 @@ it('dispatches from a local role, returns while offline, and replays the origina
     expect(result<PeerMailRecord>(await b.call('conversation.send', 'dispatch', note, undefined, 0)).sourceSequence).toBe(2);
     await b.settle();
     const shared = await a.call('conversation.read', 'shared', {}) as ConversationSnapshot;
-    expect(shared.deliveries.filter(item => item.messageId === 'same-role-note')).toEqual([expect.objectContaining({ recipient: a.role })]);
+    const sharedDeliveries = shared.entries.find(e => e.kind === 'message' && e.value.messageId === 'same-role-note')?.deliveries ?? [];
+    expect(sharedDeliveries).toEqual([expect.objectContaining({ recipient: a.role })]);
     expect(await a.call('conversation.deliveryStatus', 'qualified', { source: B, sourceGeneration: 7, commandId: 'dispatch' })).toMatchObject({
       messages: [], peerDeliveries: [{ mail: { source: B, target: A, sourceSequence: 2 }, roles: [{ recipient: a.role }] }],
     });
@@ -339,7 +340,7 @@ it('dispatches from a local role, returns while offline, and replays the origina
     });
     const lookup = { source: A, sourceGeneration: 3, commandId: 'dispatch' };
     const hidden = await b.call('conversation.read', 'hidden-mail', {}) as ConversationSnapshot;
-    expect(hidden.messages.map(message => message.messageId)).not.toContain(letter.messageId);
+    expect(hidden.entries.map(e => e.value.messageId)).not.toContain(letter.messageId);
     expect(await b.call('conversation.deliveryStatus', 'hidden-receipt', lookup)).not.toHaveProperty('peerDeliveries');
     expect(b.read({ protocolMajor: 1, method: 'conversation.deliveryStatus', commandId: 'author-can-read', target: b.role, params: lookup },
       { ...b.owner, principal: 'role', subjectId: blindAuthor.subjectId })).toMatchObject({ peerDeliveries: [{ mail: { commandId: 'dispatch' } }] });
@@ -370,13 +371,13 @@ it('resumes delivery and the role receipt after single RPC failures without chan
     b.failOnce('retry');
     await a.call('conversation.send', 'retry', note);
     await a.settle();
-    expect(b.mail().messages).toEqual([]);
+    expect(b.mail().entries.filter(e => e.kind === 'message').map(e => e.value)).toEqual([]);
     expect(await a.call('conversation.deliveryStatus', 'before-writer', { commandId: 'retry' })).toMatchObject({
       peerDeliveries: [{ sendStatus: 'queued' }],
     });
     expect(a.node.control(authorB.peer)?.connectionGeneration).toBe(2);
     await a.retry();
-    expect(b.mail().messages).toMatchObject([{ messageId: 'retry-letter' }]);
+    expect(b.mail().entries.filter(e => e.kind === 'message').map(e => e.value)).toMatchObject([{ messageId: 'retry-letter' }]);
     expect(b.routed).toEqual(['retry', 'retry']);
     expect(a.retries.size).toBe(0);
 

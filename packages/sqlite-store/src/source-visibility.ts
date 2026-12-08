@@ -304,7 +304,10 @@ export function canReadMailSource(db: DatabaseSync, viewer: ConversationViewer, 
         if (record.type === 'text' && typeof record.text === 'string') {
           try { stack.push(JSON.parse(record.text)); } catch { /* Plain text has no structured provenance. */ }
         }
-        if (Array.isArray(record.blindReplies) && !record.blindReplies.every(canSeeReply)) return false;
+        if (record.kind === 'blindReply') {
+          const reply = record.value && typeof record.value === 'object' ? record.value : record.key;
+          if (!reply || typeof reply !== 'object' || !canSeeReply(reply as { conversationId?: unknown; replyId?: unknown })) return false;
+        }
         if (typeof record.messageId === 'string' &&
             !directMailSource(db, viewer, { holder: evidence.holder, sourceId: record.messageId })) return false;
         if (typeof record.sourceId === 'string' && !canReadMailSource(db, viewer, { holder:

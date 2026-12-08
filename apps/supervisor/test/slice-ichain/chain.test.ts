@@ -55,7 +55,7 @@ it('runs a new business from the owner through RAW, PM and a temporary worker an
         return value;
       }
       const inbox = await tool('conversation_read', who, {});
-      const received = inbox.messages.find((item: Letter) => item.messageId === input.messageId);
+      const received = inbox.entries.find((e: any) => e.kind === 'message' && e.value.messageId === input.messageId)?.value;
       expect(received, who.roleId).toMatchObject(input);
       async function finish() {
         const history = await query('conversation.readRounds', who);
@@ -113,8 +113,9 @@ it('runs a new business from the owner through RAW, PM and a temporary worker an
     }
     const parent = (await ceo.tool('assignments_dispatch', raw, { ...offer, ...scope, workspace, offeredTo: pm })).result.assignment;
     const offered = await query('conversation.read', pm);
-    expect(offered.messages).toContainEqual(expect.objectContaining({ ...offer, conversationId: parent.origin.conversationId }));
-    expect(offered.deliveries).toContainEqual(expect.objectContaining({ messageId: offer.messageId, status: 'pending' }));
+    const offeredMsg = offered.entries.find((e: any) => e.kind === 'message' && e.value.messageId === offer.messageId);
+    expect(offeredMsg?.value).toMatchObject({ ...offer, conversationId: parent.origin.conversationId });
+    expect(offeredMsg?.deliveries).toContainEqual(expect.objectContaining({ messageId: offer.messageId, status: 'pending' }));
     // #18: old hints are accepted, and the receipt identifies the actual two-role chat.
     expect(await ceo.tool('conversation_send', world, { ...welcome, workspace, recipients: [leader], conversationId: 'owner/raw' }, 0))
       .toMatchObject({ result: { conversationId: 'direct/["raw","studio-leader"]' } });
@@ -188,13 +189,14 @@ it('runs a new business from the owner through RAW, PM and a temporary worker an
       const history = await query('conversation.readRounds', who);
       const items = history.rounds.flatMap((entry: any) => entry.items);
       for (const item of letters) {
-        const mail = page.messages.find((m: Letter) => m.messageId === item.messageId);
+        const entry = page.entries.find((e: any) => e.kind === 'message' && e.value.messageId === item.messageId);
+        const mail = entry?.value;
         expect(mail).toMatchObject(item);
         if (mail.sender.kind === 'role' && mail.sender.subjectId === who.roleId) {
           expect(items).toContainEqual(expect.objectContaining({ activity: { kind: 'speech', speechSource: 'message' },
             ...item, recipients: mail.recipients, conversationId: mail.conversationId }));
         }
-        for (const recipient of mail.recipients) expect(page.deliveries).toContainEqual(expect.objectContaining({
+        for (const recipient of mail.recipients) expect(entry.deliveries ?? []).toContainEqual(expect.objectContaining({
           messageId: item.messageId, recipient, status: 'consumed',
         }));
       }
@@ -220,8 +222,10 @@ it('runs a new business from the owner through RAW, PM and a temporary worker an
       }));
     }
     const owner = await query('conversation.read', raw, { conversationId: 'owner/raw' });
-    expect(owner.messages).toContainEqual(expect.objectContaining({ ...report, recipients: [] }));
-    expect(owner.messages.map((item: Letter) => item.messageId)).not.toContain(offer.messageId);
+    expect(owner.entries.filter((e: any) => e.kind === 'message').map((e: any) => e.value)).toContainEqual(
+      expect.objectContaining({ ...report, recipients: [] }),
+    );
+    expect(owner.entries.filter((e: any) => e.kind === 'message').map((e: any) => e.value.messageId)).not.toContain(offer.messageId);
     const closingBalance = (await budget()).world;
     expect(closingBalance.reserved).toBe(0);
     expect(closingBalance.used).toBe(openingBalance.used);

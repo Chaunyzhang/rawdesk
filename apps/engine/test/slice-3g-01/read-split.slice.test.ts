@@ -272,7 +272,7 @@ describe('Stage-3G read/write separation end-to-end slice', () => {
       });
 
       const snap = snapshotReader(db);
-      const snapMailbox = snap({ mailbox: { roleId: roleIdFor('pm'), conversationId: 'jury', after: 0 } });
+      const snapMailbox = snap({ mailbox: { roleId: roleIdFor('pm'), conversationId: 'jury' } });
       const snapDelivery = snap({ deliveryStatus: { role: role('pm'), lookup: { conversationId: 'jury' } } });
       const snapArtPm = snap({
         artifact: { world, ref: artRef, viewer: { author: author('role', 'pm'), trustedOwner: false }, tokenDigest: tokens.pm!.digest },
@@ -284,7 +284,7 @@ describe('Stage-3G read/write separation end-to-end slice', () => {
       db = undefined;
 
       worldReader = startWorldReader({ path: dbPath, world });
-      const workerMailbox = await worldReader.request({ mailbox: { roleId: roleIdFor('pm'), conversationId: 'jury', after: 0 } });
+      const workerMailbox = await worldReader.request({ mailbox: { roleId: roleIdFor('pm'), conversationId: 'jury' } });
       const workerDelivery = await worldReader.request({ deliveryStatus: { role: role('pm'), lookup: { conversationId: 'jury' } } });
       const workerArtPm = await worldReader.request({
         artifact: { world, ref: artRef, viewer: { author: author('role', 'pm'), trustedOwner: false }, tokenDigest: tokens.pm!.digest },
@@ -295,7 +295,8 @@ describe('Stage-3G read/write separation end-to-end slice', () => {
       await worldReader.close();
       worldReader = undefined;
 
-      expect(workerMailbox).toEqual(snapMailbox);
+      expect(workerMailbox.conversationSnapshot?.entries).toEqual(snapMailbox.conversationSnapshot?.entries);
+      expect(workerMailbox.conversationSnapshot?.position.watermark).toBe(snapMailbox.conversationSnapshot?.position.watermark);
       expect(workerDelivery).toEqual(snapDelivery);
       expect(workerArtPm.rows.map(r => r.ref.domain)).toEqual(['artifacts.version', 'assignments.assignment', 'session.token']);
       expect(workerArtLeader.rows.map(r => r.ref.domain)).toEqual(['artifacts.version', 'assignments.assignment']);
@@ -331,20 +332,15 @@ describe('Stage-3G read/write separation end-to-end slice', () => {
           params: { secret: tokens[r]!.secret, command: { protocolMajor: 1, commandId, method, target, params } },
         });
 
-      const convPm = await qRole('pm', 'conversation.read', role('pm'), { conversationId: 'jury' }, 'q-pm') as {
-        blindReplies?: unknown[]; messages: { messageId: string; commitSequence: number }[];
-      };
-      const convLeader = await qRole('leader', 'conversation.read', role('leader'), { conversationId: 'jury' }, 'q-leader') as {
-        blindReplies?: unknown[]; messages: { messageId: string; commitSequence: number }[];
-      };
-      const convOutsider = await qRole('worker', 'conversation.read', role('worker'), { conversationId: 'jury' }, 'q-worker') as {
-        blindReplies?: unknown[]; messages: { messageId: string }[];
-      };
-      expect(convPm.blindReplies?.length).toBe(2);
-      expect(convLeader.blindReplies).toBeUndefined();
-      const revealMessage = convLeader.messages.find(m => m.messageId === 'm-reveal');
+      type ConvSnapshot = { entries: { kind: string; value: { messageId?: string; commitSequence?: number } }[] };
+      const convPm = await qRole('pm', 'conversation.read', role('pm'), { conversationId: 'jury' }, 'q-pm') as ConvSnapshot;
+      const convLeader = await qRole('leader', 'conversation.read', role('leader'), { conversationId: 'jury' }, 'q-leader') as ConvSnapshot;
+      const convOutsider = await qRole('worker', 'conversation.read', role('worker'), { conversationId: 'jury' }, 'q-worker') as ConvSnapshot;
+      expect(convPm.entries.filter(e => e.kind === 'blindReply')).toHaveLength(2);
+      expect(convLeader.entries.filter(e => e.kind === 'blindReply')).toHaveLength(0);
+      const revealMessage = convLeader.entries.find(e => e.kind === 'message' && e.value.messageId === 'm-reveal');
       expect(revealMessage).toBeDefined();
-      expect(convOutsider.messages).toEqual([]);
+      expect(convOutsider.entries).toEqual([]);
 
       const delivPm = await qRole('pm', 'conversation.deliveryStatus', role('pm'), { conversationId: 'jury' }, 'q-deliv-pm') as DeliveryStatus;
       const delivPmCmd = await qRole('pm', 'conversation.deliveryStatus', role('pm'), { commandId: 'send-group' }, 'q-deliv-pm-cmd') as DeliveryStatus;
@@ -378,7 +374,7 @@ describe('Stage-3G read/write separation end-to-end slice', () => {
       expect(actOwner.events.length).toBeGreaterThan(0);
 
       // Start both streams from an earlier sequence and drain their initial batches so both server loops are parked on live wakeups.
-      const primeAfter = revealMessage!.commitSequence - 1;
+      const primeAfter = revealMessage!.value.commitSequence! - 1;
       const actStream = client3.subscribe({
         protocolMajor: 1, commandId: 'sub-act', method: 'activity.subscribe', target: world,
         params: { after: { commitSequence: primeAfter, atCommitEnd: true } },
@@ -387,13 +383,23 @@ describe('Stage-3G read/write separation end-to-end slice', () => {
 
       const convStream = client3.subscribe({
         protocolMajor: 1, commandId: 'sub-conv', method: 'conversation.subscribe', target: role('leader'),
-        params: { conversationId: 'jury', afterSequence: primeAfter },
+        params: { conversationId: 'jury', after: { commitSequence: primeAfter, atCommitEnd: true } },
       });
       convIter = convStream[Symbol.asyncIterator]();
 
       const convPrime = await convIter.next();
       expect(convPrime.done).toBe(false);
-      expect((convPrime.value as ConversationUpdate).messages.some(m => m.messageId === 'm-reveal')).toBe(true);
+      // Owner (trustedOwner) sees the consolidated blindReply carrying m-reveal's in-flight delivery instead of a duplicate reveal message.
+      expect(convPrime.value).toMatchObject({
+        entries: expect.arrayContaining([
+          expect.objectContaining({
+            kind: 'blindReply',
+            mailState: 'inFlight',
+            value: expect.objectContaining({ replyId: 'blind-1' }),
+            deliveries: expect.arrayContaining([expect.objectContaining({ messageId: 'm-reveal' })]),
+          }),
+        ]),
+      });
 
       let sawRevealEvent = false;
       let actCaughtUp = false;
@@ -434,8 +440,8 @@ describe('Stage-3G read/write separation end-to-end slice', () => {
       const convNext = await pendingConv;
       expect(convNext.done).toBe(false);
       const convUpdate = convNext.value as ConversationUpdate;
-      expect(convUpdate.messages.some(m => m.messageId === 'm-follow')).toBe(true);
-      expect(convUpdate.commitSequence).toBeGreaterThan(actOwner.position.watermark);
+      expect(convUpdate.entries.some(e => e.kind === 'message' && e.value.messageId === 'm-follow')).toBe(true);
+      expect(convUpdate.through.commitSequence).toBeGreaterThan(actOwner.position.watermark);
 
       // Verify activity.query homepage resumeAfter anchors an immediately caught-up activity.subscribe confirmation.
       const actHome = await client3.query({ protocolMajor: 1, commandId: 'q-act-home', method: 'activity.query', target: world, params: {} }) as {

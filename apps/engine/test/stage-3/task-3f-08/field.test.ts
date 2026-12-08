@@ -28,10 +28,10 @@ it('U16 streams same-round incremental drafts before terminal, survives fast mul
   const updates = new RoundUpdates(s => signals.push(s.kind));
   vi.useFakeTimers();
   const readSub = (after: number) => f.write(tx => readWorldView(f.db, tx, {
-    caller: owner, trustedOwner: true, after,
+    caller: owner, trustedOwner: true,
     request: { protocolMajor: 1, commandId: 'sub', method: 'conversation.subscribe', target: editor,
-      params: { includeRoundActivity: true, includeTiming: true, afterSequence: after } },
-  }, updates)) as ConversationSnapshot & Partial<ConversationUpdate>;
+      params: { includeRoundActivity: true, includeTiming: true, after: { commitSequence: after, atCommitEnd: true } } },
+  }, updates)) as ConversationUpdate;
   const draft = (segmentId: string, sequence: number, text: string) => {
     const input: DraftInput = {
       attemptId: f.round.attemptId, tree: f.frame.tree, link,
@@ -95,7 +95,10 @@ it('U16 streams same-round incremental drafts before terminal, survives fast mul
     // Reconnecting from beforeInterrupt catches up roundChanges and cleared draft.
     const reconnect = readSub(beforeInterrupt);
     expect(reconnect.speechDraft).toBeUndefined();
-    expect(reconnect.roundChanges).toContainEqual({ roundId: f.round.roundId, attemptId: f.round.attemptId, state: 'idle', commitSequence: terminalCommit });
+    expect(reconnect.roundChanges).toContainEqual({
+      roundId: f.round.roundId, attemptId: f.round.attemptId, state: 'idle',
+      position: { commitSequence: terminalCommit, ordinal: expect.any(Number) },
+    });
 
     // Formal round history keeps both identical-text paragraphs and the interrupted spoken segment.
     const history = readRoundActivity(f.db, { protocolMajor: 1, commandId: 'hist', method: 'conversation.readRounds',
@@ -369,7 +372,7 @@ it('enforces U07c speech attribution and dedup, unavailable fields, visibility s
   expect(ownerList.items.map(i => i.itemId)).toEqual(['q-owner']);
   const noArgRead = f.write(tx => readWorldView(f.db, tx, { caller: owner, trustedOwner: true,
     request: { protocolMajor: 1, commandId: 'r1', method: 'conversation.read', target: editor, params: {} } })) as ConversationSnapshot;
-  expect(noArgRead.messages.length).toBeGreaterThanOrEqual(2);
+  expect(noArgRead.entries.filter(e => e.kind === 'message').length).toBeGreaterThanOrEqual(2);
 
   // Part 3: U18 MCP schema targets, selection-on-node hint & invariant permissions
   const createCmd = { protocolMajor: 1 as const, method: 'organization.create' as const, commandId: 'seed', target: host,

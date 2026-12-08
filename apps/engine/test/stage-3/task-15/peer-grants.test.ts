@@ -190,7 +190,9 @@ it('delivers exactly one scoped value, keeps missing rounds ready, and closes th
         : { scope: 'world', worldId: target.port.worldId };
       expect(read('inbox.list', filter)).toMatchObject({ items: expect.arrayContaining([item]) });
       expect(read('inbox.subscribe', { ...filter, afterSequence: 0 })).toMatchObject({ items: expect.arrayContaining([item]) });
-      expect(read('conversation.read', { conversationId: target.conversationId }, target.port.round.role)).toMatchObject({ itemIds: [itemId] });
+      expect(read('conversation.read', { conversationId: target.conversationId }, target.port.round.role)).toMatchObject({
+        entries: expect.arrayContaining([expect.objectContaining({ kind: 'ownerItem', key: expect.objectContaining({ itemId }) })]),
+      });
     });
   }
   expect(items()).toHaveLength(3);

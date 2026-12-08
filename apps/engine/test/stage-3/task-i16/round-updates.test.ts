@@ -54,12 +54,13 @@ it('finds round-only tool, thought and file changes after the role cursor withou
     { kind: 'vendorEvent' }, { kind: 'fileChange', files: ['notes.txt'] }];
   for (const [index, activity] of details.entries()) {
     const after = watermark(f.db);
+    const afterPos = { commitSequence: after, atCommitEnd: true as const };
     f.report({ kind: 'driver.activity', header: header('activity-' + index), sourceRef: 'activity-' + index,
       target: f.target, body: ['read notes', 'reported thought', 'saved notes'][index]!, activity });
     const through = watermark(f.db);
-    expect(changedRounds(f.db, editor, after, through, viewer)).toEqual([{ attemptId: f.round.attemptId, roundId: f.round.roundId,
-      state: 'inRound', commitSequence: through }]);
-    expect(changedRounds(f.db, ceo, after, through, viewer)).toEqual([]);
+    expect(changedRounds(f.db, editor, afterPos, through, viewer)).toEqual([{ attemptId: f.round.attemptId, roundId: f.round.roundId,
+      state: 'inRound', position: { commitSequence: through, ordinal: expect.any(Number) } }]);
+    expect(changedRounds(f.db, ceo, afterPos, through, viewer)).toEqual([]);
   }
 });
 
@@ -73,15 +74,26 @@ it('reads all committed round changes on reconnect even if the new reader missed
     f.report({ kind: 'driver.terminal', header: header('old-writer'), sourceRef: 'terminal-old', target: f.target,
       state: 'completed', finalText: 'visible' });
     const read = (cursor: number) => f.write(tx => readWorldView(f.db, tx, { caller: owner, trustedOwner: true,
-      after: cursor, request: { protocolMajor: 1, commandId: 'page', method: 'conversation.subscribe', target: editor,
-        params: { includeRoundActivity: true, afterSequence: cursor } } }, live)) as ConversationSnapshot & Partial<ConversationUpdate>;
+      request: { protocolMajor: 1, commandId: 'page', method: 'conversation.subscribe', target: editor,
+        params: { includeRoundActivity: true, after: { commitSequence: cursor, atCommitEnd: true } } } }, live)) as ConversationUpdate;
     const page = read(after);
+    const wm = page.through.commitSequence;
     // #18 delivers a completed draft as a round reply in the owner conversation.
-    expect(page.replies).toContainEqual(expect.objectContaining({ body: 'visible', commitSequence: page.position.watermark }));
-    expect(page.deliveries).toContainEqual(expect.objectContaining({ messageId: 'start', status: 'consumed' }));
-    expect(page.roundChanges).toEqual([{ roundId: f.round.roundId, attemptId: f.round.attemptId, state: 'idle', commitSequence: page.position.watermark }]);
-    const resumed = read(page.position.watermark);
-    expect(resumed).toMatchObject({ messages: [], deliveries: [] });
+    expect(page.entries).toContainEqual(expect.objectContaining({
+      kind: 'roundReply',
+      value: expect.objectContaining({ body: 'visible', commitSequence: wm }),
+    }));
+    const startEntry = page.entries.find(e => e.kind === 'message' && e.value.messageId === 'start');
+    expect(startEntry).toMatchObject({
+      mailState: 'inFlight',
+      deliveries: [expect.objectContaining({ messageId: 'start', status: 'consumed' })],
+    });
+    expect(page.roundChanges).toEqual([{
+      roundId: f.round.roundId, attemptId: f.round.attemptId, state: 'idle',
+      position: { commitSequence: wm, ordinal: expect.any(Number) },
+    }]);
+    const resumed = read(wm);
+    expect(resumed).toMatchObject({ entries: [], caughtUp: true });
     expect(resumed.roundChanges).toBeUndefined();
   } finally { live.close(); }
 });
@@ -131,8 +143,8 @@ it('filters paired blind tool progress exactly as the activity read does', () =>
   const after = watermark(f.db);
   f.report({ kind: 'driver.toolProgress', header: header('progress'), target: f.target,
     reading: { toolCallId: 'private', sourceSequence: 2, body: 'working' } });
-  expect(changedRounds(f.db, editor, after, watermark(f.db), conversationViewer(world, owner, false))).toEqual([]);
-  expect(changedRounds(f.db, editor, after, watermark(f.db), conversationViewer(world, owner, true))).toHaveLength(1);
+  expect(changedRounds(f.db, editor, { commitSequence: after, atCommitEnd: true }, watermark(f.db), conversationViewer(world, owner, false))).toEqual([]);
+  expect(changedRounds(f.db, editor, { commitSequence: after, atCommitEnd: true }, watermark(f.db), conversationViewer(world, owner, true))).toHaveLength(1);
 });
 
 it('identifies a role-authored message as a distinct speech source', () => {

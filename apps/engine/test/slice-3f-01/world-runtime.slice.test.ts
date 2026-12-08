@@ -89,7 +89,7 @@ it('holds all five default page reads behind the retried first writer', async ()
     } finally { release.resolve(); }
     expect(await retry).toMatchObject({ commandId: 'create-world', status: 'applied', result: { world } });
     expect(await reads).toMatchObject([{ worlds: [{ world }] }, { workers: [] }, { items: [] },
-      { messages: [], deliveries: [] }, { commitSequence: expect.any(Number) }]);
+      { entries: [] }, { commitSequence: expect.any(Number) }]);
     expect(readerStarts).toBe(1);
   } finally {
     release.resolve();
@@ -126,7 +126,9 @@ it('reopens the old default writer, recovers from reader construction failure an
       code: 'HOST_OFFLINE', retry: 'sameCommand', location: 'local', correlationId: 'read',
     } });
     const recovered = await next.query(inbox);
-    expect(recovered.messages).toEqual([expect.objectContaining({ messageId: 'letter', body: '岗位来信' })]);
+    expect(recovered.entries.filter((e: any) => e.kind === 'message').map((e: any) => e.value)).toEqual([
+      expect.objectContaining({ messageId: 'letter', body: '岗位来信' }),
+    ]);
     expect(await next.command(letter)).toEqual(receipt);
     expect((await next.query(inbox)).position.watermark).toBe(recovered.position.watermark);
     expect(starts).toBe(2);

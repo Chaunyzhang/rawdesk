@@ -104,12 +104,16 @@ it('returns the original worker file and both claims to the owner after the othe
     expect(await A.command(wire(a.world, 'conversation.send', { conversationId: 'owner/ceo', messageId: 'start',
       body: start, recipients: [raw], workspace: workspace(a) }) as never)).toMatchObject({ status: 'received' });
     const inbox = (who: RoleAddress) => call(who, ['conversation', 'read'], {});
-    expect((await inbox(raw)).messages).toContainEqual(expect.objectContaining({ body: start }));
+    expect((await inbox(raw)).entries).toContainEqual(expect.objectContaining({
+      kind: 'message', value: expect.objectContaining({ body: start }),
+    }));
     async function assign(from: RoleAddress, to: RoleAddress, body: string, causeId?: string) {
       const sent = await call(from, ['assignments', 'dispatch'], { offeredTo: to, messageId: randomUUID(), workspace: workspace(a),
         body, ...(causeId && { causeId }) });
       const { assignment, version } = sent.result;
-      expect((await inbox(to)).messages).toContainEqual(expect.objectContaining({ body, causeId: assignment.assignmentId, mentions: [to] }));
+      expect((await inbox(to)).entries).toContainEqual(expect.objectContaining({
+        kind: 'message', value: expect.objectContaining({ body, causeId: assignment.assignmentId, mentions: [to] }),
+      }));
       const claim = await call(to, ['assignments', 'claim'], { assignmentId: assignment.assignmentId }, randomUUID(), version);
       expect(claim.result).toMatchObject({ assignmentId: assignment.assignmentId, claimant: { role: to }, commandId: claim.commandId });
       return { assignment, claim };
@@ -140,7 +144,9 @@ it('returns the original worker file and both claims to the owner after the othe
       expect(state.peerDeliveries).toMatchObject([{ mail: { targetCommitSequence: expect.any(Number) }, attachments: [{ state: 'ready' }] }]);
     }, { timeout: 4000 });
     const foreign = await query(B, auditor, 'conversation.read');
-    expect(foreign.messages).toContainEqual(expect.objectContaining({ body: text, commandId }));
+    expect(foreign.entries).toContainEqual(expect.objectContaining({
+      kind: 'message', value: expect.objectContaining({ body: text, commandId }),
+    }));
     const bytes = await query(B, b.world, 'artifacts.read', { asset });
     expect(Buffer.from(bytes.bytesBase64, 'base64').toString('utf8')).toBe(text);
     async function deliver(sender: RoleAddress, original: typeof child, body: string, artifacts: unknown[]) {
@@ -154,13 +160,19 @@ it('returns the original worker file and both claims to the owner after the othe
       return first;
     }
     const sub = await deliver(worker, child, '样本甲核对通过。\n' + text, [ref]);
-    expect((await inbox(pm)).messages).toContainEqual(expect.objectContaining({ causeId: child.assignment.assignmentId, commandId: sub.commandId }));
+    expect((await inbox(pm)).entries).toContainEqual(expect.objectContaining({
+      kind: 'message', value: expect.objectContaining({ causeId: child.assignment.assignmentId, commandId: sub.commandId }),
+    }));
     const main = await deliver(pm, parent, 'PM 已验收样本甲。\n' + text + '\n子单回执 ' + sub.commandId, []);
-    expect((await inbox(raw)).messages).toContainEqual(expect.objectContaining({ causeId: parent.assignment.assignmentId, commandId: main.commandId }));
+    expect((await inbox(raw)).entries).toContainEqual(expect.objectContaining({
+      kind: 'message', value: expect.objectContaining({ causeId: parent.assignment.assignmentId, commandId: main.commandId }),
+    }));
     const report = '工作室已交付验收记录。\n' + text + '\n' + [ref.digest, commandId, sub.commandId, main.commandId].join('\n');
     await call(raw, ['conversation', 'send'], { messageId: 'owner-record', body: report, recipients: [] });
-    expect((await query(A, raw, 'conversation.read', { conversationId: 'owner/ceo' })).messages)
-      .toContainEqual(expect.objectContaining({ messageId: 'owner-record', body: report }));
+    expect((await query(A, raw, 'conversation.read', { conversationId: 'owner/ceo' })).entries)
+      .toContainEqual(expect.objectContaining({
+        kind: 'message', value: expect.objectContaining({ messageId: 'owner-record', body: report }),
+      }));
     const closing = await query(A, a.world, 'budget.read', { scope: 'world', worldId: a.id });
     expect(closing.world).toMatchObject({ used: opening.world.used, reserved: opening.world.reserved });
     if (process.env.RAWDESK_F07_PROOF === '1') {

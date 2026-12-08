@@ -449,8 +449,8 @@ export async function runBenchWorker(options) {
       const recipient = op === 'subscribe_push_unrelated' ? leader : ceo;
       const sendConv = op === 'subscribe_push_unrelated' ? `owner/${leaderId}` : `owner/${rawId}`;
       const subParamsFn = after => (op === 'subscribe_push_whole'
-        ? { afterSequence: after }
-        : { conversationId: `owner/${rawId}`, afterSequence: after });
+        ? { after: { commitSequence: after, atCommitEnd: true } }
+        : { conversationId: `owner/${rawId}`, after: { commitSequence: after, atCommitEnd: true } });
 
       const tx_conversation_send = [];
       let emptyPacketCount = 0;
@@ -489,7 +489,6 @@ export async function runBenchWorker(options) {
           },
           caller: ownerCaller,
           trustedOwner: true,
-          after: prevWatermark,
         };
         const t0 = performance.now();
         const res = runPublicView(readDb, wiring.readCtx, query);
@@ -498,11 +497,12 @@ export async function runBenchWorker(options) {
           timings.push(t1 - t0);
           tx_conversation_send.push(tSend1 - tSend0);
           sendCommitSequences.push(Number(rcpt.commitSequence));
-          const msgCount = res.messages.length;
-          const delivCount = res.deliveries.length;
-          totalMessagesReceived += msgCount;
+          const entryCount = res.entries.length;
+          const delivCount = res.entries.reduce((n, e) => n + (e.deliveries?.length ?? 0), 0);
+          const roundChangeCount = res.roundChanges?.length ?? 0;
+          totalMessagesReceived += entryCount;
           totalDeliveriesReceived += delivCount;
-          if (msgCount === 0 && delivCount === 0 && (res.replies?.length ?? 0) === 0) {
+          if (entryCount === 0 && delivCount === 0 && roundChangeCount === 0) {
             emptyPacketCount += 1;
           } else {
             nonEmptyPacketCount += 1;
@@ -513,8 +513,10 @@ export async function runBenchWorker(options) {
             nonEmptyPacketCount,
             totalMessages: totalMessagesReceived,
             totalDeliveries: totalDeliveriesReceived,
-            messages: msgCount,
+            entries: entryCount,
+            messages: res.entries.filter(e => e.kind === 'message').length,
             deliveries: delivCount,
+            roundChanges: roundChangeCount,
           };
         }
       };
@@ -566,7 +568,12 @@ export async function runBenchWorker(options) {
             caller: ownerCaller,
             trustedOwner: true,
           });
-          return { messages: res.messages.length, deliveries: res.deliveries.length, replies: res.replies?.length ?? 0 };
+          return {
+            entries: res.entries.length,
+            messages: res.entries.filter(e => e.kind === 'message').length,
+            deliveries: res.entries.reduce((n, e) => n + (e.deliveries?.length ?? 0), 0),
+            replies: res.entries.filter(e => e.kind === 'roundReply').length,
+          };
         }
         if (op === 'read_group0') {
           const res = runPublicView(db, activeCtx, {
@@ -574,7 +581,11 @@ export async function runBenchWorker(options) {
             caller: ownerCaller,
             trustedOwner: true,
           });
-          return { messages: res.messages.length, deliveries: res.deliveries.length };
+          return {
+            entries: res.entries.length,
+            messages: res.entries.filter(e => e.kind === 'message').length,
+            deliveries: res.entries.reduce((n, e) => n + (e.deliveries?.length ?? 0), 0),
+          };
         }
         if (op === 'read_whole_mailbox') {
           const res = runPublicView(db, activeCtx, {
@@ -582,36 +593,49 @@ export async function runBenchWorker(options) {
             caller: ownerCaller,
             trustedOwner: true,
           });
-          return { messages: res.messages.length, deliveries: res.deliveries.length, blindReplies: res.blindReplies?.length ?? 0 };
+          return {
+            entries: res.entries.length,
+            messages: res.entries.filter(e => e.kind === 'message').length,
+            deliveries: res.entries.reduce((n, e) => n + (e.deliveries?.length ?? 0), 0),
+            blindReplies: res.entries.filter(e => e.kind === 'blindReply').length,
+          };
         }
         if (op === 'catchup_gap50_scoped') {
           const after = gap50After;
           const res = runPublicView(db, activeCtx, {
-            request: { protocolMajor: 1, method: 'conversation.subscribe', commandId: `r-${i}`, target: ceo, params: { conversationId: ownerConv, afterSequence: after } },
+            request: { protocolMajor: 1, method: 'conversation.subscribe', commandId: `r-${i}`, target: ceo, params: { conversationId: ownerConv, after: { commitSequence: after, atCommitEnd: true } } },
             caller: ownerCaller,
             trustedOwner: true,
-            after,
           });
-          return { after, messages: res.messages.length, deliveries: res.deliveries.length };
+          return {
+            after,
+            entries: res.entries.length,
+            deliveries: res.entries.reduce((n, e) => n + (e.deliveries?.length ?? 0), 0),
+          };
         }
         if (op === 'catchup_gap50_whole') {
           const after = gap50After;
           const res = runPublicView(db, activeCtx, {
-            request: { protocolMajor: 1, method: 'conversation.subscribe', commandId: `r-${i}`, target: ceo, params: { afterSequence: after } },
+            request: { protocolMajor: 1, method: 'conversation.subscribe', commandId: `r-${i}`, target: ceo, params: { after: { commitSequence: after, atCommitEnd: true } } },
             caller: ownerCaller,
             trustedOwner: true,
-            after,
           });
-          return { after, messages: res.messages.length, deliveries: res.deliveries.length };
+          return {
+            after,
+            entries: res.entries.length,
+            deliveries: res.entries.reduce((n, e) => n + (e.deliveries?.length ?? 0), 0),
+          };
         }
         if (op === 'catchup_cold_subscribe') {
           const res = runPublicView(db, activeCtx, {
-            request: { protocolMajor: 1, method: 'conversation.subscribe', commandId: `r-${i}`, target: ceo, params: { conversationId: ownerConv, afterSequence: 0 } },
+            request: { protocolMajor: 1, method: 'conversation.subscribe', commandId: `r-${i}`, target: ceo, params: { conversationId: ownerConv, after: { commitSequence: 0, atCommitEnd: true } } },
             caller: ownerCaller,
             trustedOwner: true,
-            after: 0,
           });
-          return { messages: res.messages.length, deliveries: res.deliveries.length };
+          return {
+            entries: res.entries.length,
+            deliveries: res.entries.reduce((n, e) => n + (e.deliveries?.length ?? 0), 0),
+          };
         }
         if (op === 'catchup_cold_inbox') {
           const res = runPublicView(db, activeCtx, {

@@ -143,7 +143,7 @@ it('supports no-arg seat reads, rejects invalid scopes without writes, handles w
         result: readWorldView(db, tx, { caller, trustedOwner: true, request: { protocolMajor: 1, commandId: randomUUID(), method, target, params } }) }),
     );
     expect(view('inbox.list')).toMatchObject({ result: { items: expect.any(Array) } });
-    expect(view('conversation.read', { conversationId: 'owner/' + editor.roleId }, editor)).toMatchObject({ result: { messages: expect.any(Array) } });
+    expect(view('conversation.read', { conversationId: 'owner/' + editor.roleId }, editor)).toMatchObject({ result: { entries: expect.any(Array) } });
     expect(readBudget(world, 'USD', {}, { watermark: watermark(db), rows: [] })).toMatchObject({ world: { scope: { kind: 'world', scopeId: world.worldId } } });
 
     // Explicit wrong scopes produce INVALID_ARGUMENT with zero DB changes

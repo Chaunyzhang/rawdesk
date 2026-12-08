@@ -169,13 +169,13 @@ it('answers a material request in the original chat with one mail, one wake and 
     { value: { itemId: 'materials', itemVersion: 1, target: boss } },
     { commitSequence, value: { itemId: 'materials', itemVersion: 2, target: editorAuthor } },
   ]);
-  const mailbox = readGroupMailbox(db, { author: editorAuthor }, { conversationId: chat, role: editor, afterSequence: 0 });
-  expect(mailbox.messages.map(({ messageId, conversationId }) => [messageId, conversationId]))
+  const mailbox = readGroupMailbox(db, { author: editorAuthor }, { conversationId: chat, role: editor });
+  expect(mailbox.entries.filter(e => e.kind === 'message').map(({ value }) => [value.messageId, value.conversationId]))
     .toEqual([['need', chat], ['supplied', chat]]);
   const legacyReader = startWorldReader({ path, world });
   try {
-    const snapshot = await legacyReader.request({ mailbox: { roleId: editor.roleId, conversationId: chat, after: 0 } });
-    expect(snapshot.rows.filter(row => row.ref.domain === 'conversations.message').map(row => row.row.value.messageId))
+    const snapshot = await legacyReader.request({ mailbox: { roleId: editor.roleId, conversationId: chat } });
+    expect(snapshot.conversationSnapshot?.entries.filter(e => e.kind === 'message').map(e => e.value.messageId))
       .toEqual(['need', 'supplied']);
   } finally {
     await legacyReader.close();

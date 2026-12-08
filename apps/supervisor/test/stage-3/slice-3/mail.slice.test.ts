@@ -108,8 +108,8 @@ it('returns an offline delivery to the issuing seat once after losing its first 
     await vi.waitFor(async () => expect(await status(a, readA, 'dispatch')).toMatchObject({
       peerDeliveries: [{ confirmedThrough: 1, gaps: [], waitingForPeer: false }] }), { timeout: 3000 });
     const inbox = await readB(wire(role(b), 'conversation.read'));
-    expect(inbox.messages).toMatchObject([{ messageId: 'brief', body: 'Revise the draft', mentions: [role(b)] }]);
-    const received = await readB(wire(role(b), 'assignments.read', { assignmentId: inbox.messages[0].causeId }));
+    expect(inbox.entries).toMatchObject([{ kind: 'message', value: { messageId: 'brief', body: 'Revise the draft', mentions: [role(b)] } }]);
+    const received = await readB(wire(role(b), 'assignments.read', { assignmentId: inbox.entries[0].value.causeId }));
     expect(received.remoteOriginal).toEqual(original);
     const bWake = wakes(right);
     expect(bWake).toEqual([{ id: 'editor', version: 1, message: 'brief' }]);
@@ -157,12 +157,16 @@ it('returns an offline delivery to the issuing seat once after losing its first 
       expect(target).toEqual([{ ...source[0], domain: 'devices.peerInbox' }]);
     }
     const mailbox = await readA(wire(role(a), 'conversation.read', { conversationId: 'draft' }));
-    expect(mailbox.messages).toMatchObject([{ messageId: 'brief' }, { messageId: 'revision', body: 'Revised text',
-      causeId: original.assignmentId, mentions: [role(a)], sender: { worldId: b.id, subjectId: 'editor' } }]);
+    expect(mailbox.entries).toMatchObject([
+      { kind: 'message', value: { messageId: 'brief' } },
+      { kind: 'message', value: { messageId: 'revision', body: 'Revised text',
+        causeId: original.assignmentId, mentions: [role(a)], sender: { worldId: b.id, subjectId: 'editor' } } },
+    ]);
     expect((await readA(wire(role(a), 'assignments.read', { original }))).deliveries).toMatchObject([
       { delivery: { assignmentId: original.assignmentId, sender: { role: role(b) } }, message: { messageId: 'revision' } },
     ]);
-    expect((await readB(wire(role(b), 'conversation.read'))).messages.filter((m: { messageId: string }) => m.messageId === 'brief')).toHaveLength(1);
+    expect((await readB(wire(role(b), 'conversation.read'))).entries.filter((e: { kind: string; value: { messageId?: string } }) =>
+      e.kind === 'message' && e.value.messageId === 'brief')).toHaveLength(1);
     expect(positions(left, 'return')).toEqual(beforeReplay);
     expect(wakes(left)).toEqual(aWake);
     expect(wakes(right)).toEqual(bWake);

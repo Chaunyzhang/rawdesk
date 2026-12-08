@@ -194,23 +194,37 @@ export function collectBlindRoleIds(
   return [...roles].sort();
 }
 
-export function collectOwnerItemRoleIds(world: WorldAddress, item: Record<string, unknown>): string[] {
-  const roles = new Set<string>();
+export function collectOwnerItemRoles(
+  world: WorldAddress,
+  item: Record<string, unknown>,
+  fallbackConvId?: string | null,
+): Map<string, string | null> {
+  const roles = new Map<string, string | null>();
+  const baseConv = typeof item.conversationId === 'string' ? item.conversationId : (fallbackConvId ?? null);
   const sourceRole = item.sourceRole as RoleAddress | undefined;
   if (sourceRole && sameWorld(sourceRole, world) && typeof sourceRole.roleId === 'string') {
-    roles.add(sourceRole.roleId);
+    roles.set(sourceRole.roleId, baseConv);
+  }
+  const recipient = item.recipient as MessageAuthor | undefined;
+  if (recipient && recipient.kind === 'role' && sameWorld(recipient, world) && typeof recipient.subjectId === 'string') {
+    roles.set(recipient.subjectId, baseConv);
   }
   const responses = item.responses;
   if (Array.isArray(responses)) {
     for (const resp of responses) {
       if (!resp || typeof resp !== 'object') continue;
-      const r = resp as { kind?: unknown; invitee?: RoleAddress };
+      const r = resp as { kind?: unknown; invitee?: RoleAddress; mail?: { conversationId?: unknown } };
       if (r.kind === 'forward' && r.invitee && sameWorld(r.invitee, world) && typeof r.invitee.roleId === 'string') {
-        roles.add(r.invitee.roleId);
+        const fwdConv = typeof r.mail?.conversationId === 'string' ? r.mail.conversationId : 'owner/' + r.invitee.roleId;
+        if (!roles.has(r.invitee.roleId)) roles.set(r.invitee.roleId, fwdConv);
       }
     }
   }
-  return [...roles].sort();
+  return roles;
+}
+
+export function collectOwnerItemRoleIds(world: WorldAddress, item: Record<string, unknown>): string[] {
+  return [...collectOwnerItemRoles(world, item).keys()].sort();
 }
 
 const lazy = (db: DatabaseSync, sql: string): (() => StatementSync) => {
@@ -288,6 +302,7 @@ function buildStatements(db: DatabaseSync) {
       updated_commit_sequence, updated_ordinal
     ) VALUES (?, ?, 'ownerItem', ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(world_id, role_id, category, entry_key) DO UPDATE SET
+      conversation_id=COALESCE(excluded.conversation_id, memory_entry_roles.conversation_id),
       updated_commit_sequence=excluded.updated_commit_sequence,
       updated_ordinal=excluded.updated_ordinal`),
     putFactOrdinal: lazy(db, `INSERT INTO memory_fact_ordinals (fact_domain, fact_key, commit_sequence, ordinal)

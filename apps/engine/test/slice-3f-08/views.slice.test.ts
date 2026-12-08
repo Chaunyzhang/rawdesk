@@ -239,7 +239,7 @@ it('serves default queries, concise org summaries with revisions, avatars, notif
         messageId: 'group-1', body: '同步群消息',
       }) as Parameters<typeof client.command>[0]);
       expect(await client.query(req('conversation.read', { conversationId: 'team-sync', includeRoundActivity: true }, pmRole) as Parameters<typeof client.query>[0])).toMatchObject({
-        messages: [expect.objectContaining({ messageId: 'group-1', body: '同步群消息' })],
+        entries: [expect.objectContaining({ kind: 'message', value: expect.objectContaining({ messageId: 'group-1', body: '同步群消息' }) })],
       });
     } finally {
       await inboxSub.return?.();

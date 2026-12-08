@@ -188,8 +188,10 @@ it.skipIf(process.platform !== 'darwin')('configures and reads wakeups through t
       expect((await status(role, { occurrenceId: occurrence.occurrenceId })).occurrences).toEqual([occurrence]);
       // #18: scheduled and wait-triggered turns both report into the role's owner chat.
       const reports = await cli<ConversationSnapshot>(['conversation', 'read'], role, { conversationId: 'owner/' + role.roleId });
-      expect(reports.replies).toContainEqual(expect.objectContaining({ round: occurrence.round, body: 'reviewed' }));
-      expect(reports.messages.some(mail => mail.body === 'reviewed')).toBe(false);
+      expect(reports.entries.filter(e => e.kind === 'roundReply').map(e => e.value)).toContainEqual(
+        expect.objectContaining({ round: occurrence.round, body: 'reviewed' }),
+      );
+      expect(reports.entries.some(e => e.kind === 'message' && e.value.body === 'reviewed')).toBe(false);
       return occurrence;
     }
 

@@ -125,9 +125,10 @@ it('retains claim, chat and inbox evidence, and archives membership snapshots on
       expect(mailAudience(tx, { ...gap, memberVersion: 99 }, editor)).toEqual({ snapshot: undefined, delivered: false, mentioned: false });
     });
     reader = startWorldReader({ world, path });
-    const oldMailbox = await reader.request({ mailbox: { roleId: editor.roleId, conversationId: first.conversationId, after: 0 } });
-    expect(oldMailbox.rows.map(r => r.row.value.messageId)).toEqual(['old', 'old']);
-    expect(oldMailbox.rows.find(r => r.ref.domain === 'conversations.message')?.row.value).toEqual(first);
+    const oldMailbox = await reader.request({ mailbox: { roleId: editor.roleId, conversationId: first.conversationId } });
+    const oldEntry = oldMailbox.conversationSnapshot?.entries.find(e => e.kind === 'message');
+    expect(oldEntry?.value).toMatchObject(first);
+    expect(oldEntry?.deliveries?.map(d => d.messageId)).toEqual(['old']);
     const byCommand = await reader.request({ deliveryStatus: { role: editor, lookup: { commandId: first.commandId } } });
     const byConversation = await reader.request({ deliveryStatus: { role: editor, lookup: { conversationId: first.conversationId } } });
     expect(byCommand.rows.map(r => r.row.value)).toEqual([first]);
@@ -219,7 +220,9 @@ it('keeps a blind reply off all legacy reads and gives a repeated reveal the ori
       body: params.body, source_refs_json: JSON.stringify(params.sourceRefs), author_json: JSON.stringify(member(artist)), collector_json: JSON.stringify(member(editor)),
     });
     reader = startWorldReader({ path, world });
-    for (const query of [{ mailbox: { roleId: reviewer.roleId, conversationId, after: 0 } }, { deliveryStatus: { role: reviewer, lookup: { commandId: command.commandId } } },
+    const blindSnap = await reader.request({ mailbox: { roleId: reviewer.roleId, conversationId } });
+    expect(blindSnap.conversationSnapshot?.entries).toEqual([]);
+    for (const query of [{ deliveryStatus: { role: reviewer, lookup: { commandId: command.commandId } } },
     { domains: ['conversations.blindReply', 'conversations.message', 'conversations.delivery', 'memory.original', 'owner-inbox.item'], eventsAfter: 0 }]) {
       const read = await reader.request(query);
       expect(read.rows).toEqual([]);
@@ -259,8 +262,10 @@ it('keeps a blind reply off all legacy reads and gives a repeated reveal the ori
     expect(execute(writer, publishCommand, caller, publish)).toEqual(published);
     const duplicate = execute(writer, { ...publishCommand, commandId: 'publish-again' }, caller, publish);
     expect(duplicate).toMatchObject({ result: { deliveries: [{ receipt: { commandId: 'publish' }, mail: ref }] } });
-    const publicMailbox = await reader.request({ mailbox: { roleId: reviewer.roleId, conversationId, after: 0 } });
-    expect(publicMailbox.rows.map(r => r.ref.domain)).toEqual(['conversations.delivery', 'conversations.message']);
+    const publicMailbox = await reader.request({ mailbox: { roleId: reviewer.roleId, conversationId } });
+    const revealedMsg = publicMailbox.conversationSnapshot?.entries.find(e => e.kind === 'message');
+    expect(revealedMsg).toBeDefined();
+    expect(revealedMsg?.deliveries).toHaveLength(1);
     expect(JSON.stringify(publicMailbox)).toContain(params.body);
     expect(JSON.stringify(publicMailbox)).not.toContain('UNPUBLISHED-SOURCE');
     for (const domain of ['conversations.revealDelivery', 'conversations.roundDelivery'])

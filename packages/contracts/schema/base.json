@@ -498,9 +498,9 @@
         "includeRoundActivity": {"type": "boolean", "description": "Follow changes to the role's rounds as well as mail. A draft is a replaceable snapshot independent of the commit watermark."},
         "includeTiming": {"type": "boolean", "description": "Include observed Unix millisecond timestamps for live latency measurements."},
         "conversationId": {"type": "string", "minLength": 1},
-        "afterSequence": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
+        "after": {"$ref": "#/definitions/ExclusivePosition"}
       },
-      "required": ["afterSequence"]
+      "required": ["after"]
     },
     "SnapshotPosition": {
       "type": "object",
@@ -528,39 +528,266 @@
     "RoundChange": {
       "type": "object", "additionalProperties": false,
       "properties": {
-        "roundId": {"type": "string"}, "attemptId": {"type": "string"},
+        "roundId": {"type": "string", "minLength": 1},
+        "attemptId": {"type": "string", "minLength": 1},
         "state": {"$ref": "round.json#/definitions/RoundAttempt/properties/state"},
-        "commitSequence": {"type": "integer", "minimum": 1}
+        "position": {"$ref": "#/definitions/FactPosition"}
       },
-      "required": ["roundId", "attemptId", "state", "commitSequence"]
+      "required": ["roundId", "attemptId", "state", "position"]
+    },
+    "ConversationDelivery": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "messageId": {"type": "string", "minLength": 1},
+        "recipient": {"$ref": "#/definitions/RoleAddress"},
+        "memberVersion": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "status": {"type": "string", "enum": ["pending", "received", "consumed"]},
+        "commitSequence": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "position": {"$ref": "#/definitions/FactPosition"}
+      },
+      "required": ["messageId", "recipient", "memberVersion", "status", "commitSequence", "position"]
+    },
+    "ConversationMailState": {
+      "type": "string",
+      "enum": ["inFlight", "processed"]
+    },
+    "ConversationMessageKey": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "world": {"$ref": "#/definitions/WorldAddress"},
+        "messageId": {"type": "string", "minLength": 1}
+      },
+      "required": ["world", "messageId"]
+    },
+    "ConversationRoundReplyKey": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "world": {"$ref": "#/definitions/WorldAddress"},
+        "attemptId": {"type": "string", "minLength": 1},
+        "sourceId": {"type": "string", "minLength": 1}
+      },
+      "required": ["world", "attemptId", "sourceId"]
+    },
+    "ConversationBlindReplyKey": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "world": {"$ref": "#/definitions/WorldAddress"},
+        "conversationId": {"type": "string", "minLength": 1},
+        "replyId": {"type": "string", "minLength": 1}
+      },
+      "required": ["world", "conversationId", "replyId"]
+    },
+    "ConversationOwnerItemKey": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "world": {"$ref": "#/definitions/WorldAddress"},
+        "itemId": {"type": "string", "minLength": 1}
+      },
+      "required": ["world", "itemId"]
+    },
+    "ConversationMailboxRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "role": {"$ref": "#/definitions/RoleAddress"},
+        "conversationId": {"type": "string", "minLength": 1},
+        "messageId": {"type": "string", "minLength": 1}
+      },
+      "required": ["role", "conversationId", "messageId"]
+    },
+    "ConversationMaterialRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "content": {"type": "string", "minLength": 1},
+        "reason": {"type": "string", "minLength": 1}
+      },
+      "required": ["content", "reason"]
+    },
+    "ConversationItemResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["forward", "opinion", "answer", "decision", "withdraw"]},
+        "author": {"$ref": "#/definitions/MessageAuthor"},
+        "invitee": {"$ref": "#/definitions/RoleAddress"},
+        "body": {"type": "string"},
+        "option": {"type": "string", "minLength": 1},
+        "mail": {"$ref": "#/definitions/ConversationMailboxRef"},
+        "receipt": {"$ref": "#/definitions/ReceiptRef"},
+        "causeKind": {"$ref": "#/definitions/MessageCauseKind"},
+        "causeId": {"type": "string", "minLength": 1},
+        "recordId": {"type": "string", "minLength": 1}
+      },
+      "required": ["kind", "author", "mail", "causeKind", "causeId", "receipt"],
+      "oneOf": [
+        {
+          "properties": {"kind": {"type": "string", "enum": ["forward"]}},
+          "required": ["invitee"]
+        },
+        {
+          "properties": {"kind": {"type": "string", "enum": ["opinion", "answer", "decision"]}},
+          "not": {"required": ["invitee"]},
+          "anyOf": [{"required": ["body"]}, {"required": ["option"]}]
+        },
+        {
+          "properties": {"kind": {"type": "string", "enum": ["withdraw"]}},
+          "not": {"required": ["invitee"]}
+        }
+      ]
+    },
+    "ConversationOwnerItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "origin": {"$ref": "#/definitions/ConversationMailboxRef"},
+        "recordId": {"type": "string", "minLength": 1},
+        "recipient": {"$ref": "#/definitions/MessageAuthor"},
+        "materials": {
+          "type": "array",
+          "items": {"$ref": "#/definitions/ConversationMaterialRequest"}
+        },
+        "options": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1}
+        },
+        "responses": {
+          "type": "array",
+          "items": {"$ref": "#/definitions/ConversationItemResponse"}
+        },
+        "resolution": {"type": "string", "enum": ["answered", "withdrawn"]},
+        "receipt": {"$ref": "#/definitions/ReceiptRef"},
+        "scope": {"$ref": "#/definitions/ScopeKind"},
+        "worldId": {"type": "string", "minLength": 1},
+        "itemId": {"type": "string", "minLength": 1},
+        "kind": {"type": "string", "minLength": 1},
+        "visibility": {"type": "string", "enum": ["node", "world", "owner"]},
+        "scopeId": {"type": "string", "minLength": 1},
+        "sourceRole": {"$ref": "#/definitions/RoleAddress"},
+        "conversationId": {"type": "string", "minLength": 1},
+        "sourceId": {"type": "string", "minLength": 1},
+        "body": {"type": "string"},
+        "createdAtMs": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "updatedAtMs": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "status": {"type": "string", "enum": ["open", "resolved"]}
+      },
+      "required": [
+        "itemId",
+        "kind",
+        "visibility",
+        "sourceRole",
+        "conversationId",
+        "sourceId",
+        "body",
+        "status"
+      ],
+      "allOf": [{"$ref": "#/definitions/ScopeOwnership"}]
+    },
+    "ConversationMessageEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"const": "message"},
+        "key": {"$ref": "#/definitions/ConversationMessageKey"},
+        "createdPosition": {"$ref": "#/definitions/FactPosition"},
+        "publishedPosition": {"$ref": "#/definitions/FactPosition"},
+        "position": {"$ref": "#/definitions/FactPosition"},
+        "mailState": {"$ref": "#/definitions/ConversationMailState"},
+        "deliveries": {
+          "type": "array",
+          "items": {"$ref": "#/definitions/ConversationDelivery"}
+        },
+        "value": {"$ref": "#/definitions/Message"}
+      },
+      "required": ["kind", "key", "createdPosition", "publishedPosition", "position", "mailState", "value"]
+    },
+    "ConversationRoundReplyEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"const": "roundReply"},
+        "key": {"$ref": "#/definitions/ConversationRoundReplyKey"},
+        "createdPosition": {"$ref": "#/definitions/FactPosition"},
+        "publishedPosition": {"$ref": "#/definitions/FactPosition"},
+        "position": {"$ref": "#/definitions/FactPosition"},
+        "value": {"$ref": "#/definitions/RoundReply"}
+      },
+      "required": ["kind", "key", "createdPosition", "publishedPosition", "position", "value"]
+    },
+    "ConversationBlindReplyEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"const": "blindReply"},
+        "key": {"$ref": "#/definitions/ConversationBlindReplyKey"},
+        "createdPosition": {"$ref": "#/definitions/FactPosition"},
+        "publishedPosition": {"$ref": "#/definitions/FactPosition"},
+        "position": {"$ref": "#/definitions/FactPosition"},
+        "mailState": {"$ref": "#/definitions/ConversationMailState"},
+        "deliveries": {
+          "type": "array",
+          "items": {"$ref": "#/definitions/ConversationDelivery"}
+        },
+        "value": {"$ref": "#/definitions/BlindReplyView"}
+      },
+      "required": ["kind", "key", "createdPosition", "publishedPosition", "position", "value"]
+    },
+    "ConversationOwnerItemEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"const": "ownerItem"},
+        "key": {"$ref": "#/definitions/ConversationOwnerItemKey"},
+        "createdPosition": {"$ref": "#/definitions/FactPosition"},
+        "publishedPosition": {"$ref": "#/definitions/FactPosition"},
+        "position": {"$ref": "#/definitions/FactPosition"},
+        "value": {"$ref": "#/definitions/ConversationOwnerItem"}
+      },
+      "required": ["kind", "key", "createdPosition", "publishedPosition", "position", "value"]
+    },
+    "ConversationEntry": {
+      "oneOf": [
+        {"$ref": "#/definitions/ConversationMessageEntry"},
+        {"$ref": "#/definitions/ConversationRoundReplyEntry"},
+        {"$ref": "#/definitions/ConversationBlindReplyEntry"},
+        {"$ref": "#/definitions/ConversationOwnerItemEntry"}
+      ]
     },
     "ConversationSnapshot": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "replies": {"type": "array", "items": {"$ref": "#/definitions/RoundReply"}},
-        "speechDraft": {"$ref": "#/definitions/SpeechDraft"},
-        "itemIds": {
+        "entries": {
           "type": "array",
-          "items": {"type": "string", "minLength": 1},
-          "uniqueItems": true
-        },
-        "blindReplies": {
-          "type": "array",
-          "items": {"$ref": "#/definitions/BlindReplyView"}
+          "items": {"$ref": "#/definitions/ConversationEntry"}
         },
         "position": {"$ref": "#/definitions/SnapshotPosition"},
-        "messages": {"type": "array", "items": {"$ref": "#/definitions/Message"}},
-        "deliveries": {"type": "array", "items": {"$ref": "#/definitions/RecipientReceipt"}}
+        "resumeAfter": {"$ref": "#/definitions/ExclusivePosition"},
+        "collectionThrough": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "speechDraft": {"$ref": "#/definitions/SpeechDraft"},
+        "roundChanges": {"type": "array", "items": {"$ref": "#/definitions/RoundChange"}}
       },
-      "required": ["position", "messages", "deliveries"]
+      "required": ["entries", "position", "resumeAfter"]
     },
     "ConversationUpdate": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "entries": {
+          "type": "array",
+          "items": {"$ref": "#/definitions/ConversationEntry"}
+        },
+        "from": {"$ref": "#/definitions/ExclusivePosition"},
+        "through": {"$ref": "#/definitions/ExclusivePosition"},
+        "caughtUp": {"type": "boolean"},
+        "collectionThrough": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
         "roundChanges": {"type": "array", "items": {"$ref": "#/definitions/RoundChange"}},
-        "replies": {"type": "array", "items": {"$ref": "#/definitions/RoundReply"}},
         "speechDraft": {"$ref": "#/definitions/SpeechDraft"},
         "draftCleared": {"type": "boolean", "description": "Remove the previously displayed draft, including when resuming a subscription."},
         "timing": {
@@ -570,21 +797,9 @@
             "commitSequence": {"type": "integer", "minimum": 1},
             "firstDeltaAtMs": {"type": "integer", "minimum": 0}
           }
-        },
-        "itemIds": {
-          "type": "array",
-          "items": {"type": "string", "minLength": 1},
-          "uniqueItems": true
-        },
-        "blindReplies": {
-          "type": "array",
-          "items": {"$ref": "#/definitions/BlindReplyView"}
-        },
-        "commitSequence": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
-        "messages": {"type": "array", "items": {"$ref": "#/definitions/Message"}},
-        "deliveries": {"type": "array", "items": {"$ref": "#/definitions/RecipientReceipt"}}
+        }
       },
-      "required": ["commitSequence", "messages", "deliveries"]
+      "required": ["entries", "from", "through", "caughtUp"]
     },
     "FactPosition": {
       "type": "object",

@@ -267,13 +267,14 @@ it('filters exact blind sources before collecting unread counts and preserves th
 
   f.commit('intervention-evidence', tx => tx.apply({ rows: [change('conversations.roundDelivery', JSON.stringify(['visible', 'lead']),
     { message: { role: lead, conversationId, messageId: 'visible' }, commandId: 'command-visible', state: 'vendorAccepted' })] }));
-  const reopen = readRoleChat(f.reader, outsider, firstDelivery!.chat, readGroupDeliveryStatus);
-  expect(reopen.messages.find(({ mail }) => mail.messageId === firstDelivery?.chat.messageId)?.source)
-    .toMatchObject({ sourceId: 'delivery-visible' });
-  expect(reopen.messages.map(({ mail }) => mail.messageId)).not.toContain('hidden');
-  expect(reopen.history.messages).toEqual([expect.objectContaining({ message: firstDelivery?.mail, state: 'vendorAccepted' })]);
-  const byCommand = readRoleChat(f.reader, outsider, firstDelivery!.chat, readGroupDeliveryStatus, { commandId: 'command-visible' });
-  expect(byCommand.history.messages).toEqual(reopen.history.messages);
+  const reopen = readRoleChat(f.reader, outsider, firstDelivery!.chat);
+  expect(reopen.entries.find(entry => entry.kind === 'message' && entry.value.messageId === firstDelivery?.chat.messageId)?.value.recordId)
+    .toBe(recordId('delivery-visible'));
+  expect(reopen.entries.map(entry => entry.value.messageId)).not.toContain('hidden');
+  const history = readGroupDeliveryStatus(f.reader, outsider, lead, { conversationId });
+  expect(history.messages).toEqual([expect.objectContaining({ message: firstDelivery?.mail, state: 'vendorAccepted' })]);
+  const byCommand = readGroupDeliveryStatus(f.reader, outsider, lead, { commandId: 'command-visible' });
+  expect(byCommand.messages).toEqual(history.messages);
   f.commit('consume', tx => tx.apply({ rows: [
     change('conversations.delivery', JSON.stringify(['visible', 'lead']), { messageId: 'visible', recipient: lead, memberVersion: 1,
       status: 'consumed', commitSequence: tx.commitSequence }, 2),
@@ -356,14 +357,15 @@ it('uses the collected canonical record for mail, activity and tool rows, and ot
       seedDelivery(tx, 'job', 'collecting', recordId('another-mail-id'));
       return { status: 'applied', commandId: 'pending-delivery', result: {}, commitSequence: tx.commitSequence };
     }).status).toBe('applied');
-  const chat = readRoleChat(f.reader, outsider, { role: lead, conversationId }, readGroupDeliveryStatus);
-  const byMessage = new Map(chat.messages.map(row => [row.mail.messageId, row]));
+  const chat = readRoleChat(f.reader, outsider, { role: lead, conversationId });
+  const byMessage = new Map(chat.entries.filter(row => row.kind === 'message').map(row => [row.value.messageId, row]));
   const collected = recordId('delivery-collected');
-  expect(byMessage.get('collected')).toMatchObject({ mail: { recordId: collected },
-    source: { sourceId: 'delivery-collected', recordId: collected } });
+  expect(byMessage.get('collected')).toMatchObject({ value: { recordId: collected } });
   expect(byMessage.get('collecting')).toBeUndefined();
   const events = new Map(f.read('lead', 'events', outsider).events.map(row => [row.eventId, row.data.source]));
-  expect(events.get('collected')).toEqual(byMessage.get('collected')?.source);
+  expect(events.get('collected')).toEqual({
+    holder: { deviceId: world.deviceId, instanceId: world.instanceId }, sourceId: 'delivery-collected', recordId: collected,
+  });
   expect(events.get('collecting')).toEqual({
     holder: { deviceId: world.deviceId, instanceId: world.instanceId }, sourceId: 'delivery-collecting',
   });
@@ -419,13 +421,13 @@ it('protects blind source corrections, remote causes and approval receipts while
   expect(blocking(outsider)).toEqual([]);
   expect(blocking(viewer)).toEqual(blockers);
   const openChat = (role: RoleAddress, who: Parameters<typeof readRoleChat>[1]) =>
-    readRoleChat(f.reader, who, { role, conversationId }, readGroupDeliveryStatus);
-  expect(openChat(worker, outsider).history.corrections).toEqual([]);
-  expect(openChat(worker, viewer).history.corrections.map(row => row.message.messageId)).toEqual(['to-worker']);
-  expect(openChat(lead, outsider).messages.map(row => row.mail.messageId)).toContain('public-letter');
-  expect(openChat(lead, outsider).messages.map(row => row.mail.messageId)).not.toContain('private-correction');
-  expect(openChat(lead, outsider).messages.map(row => row.mail.messageId)).not.toContain('remote-correction');
-  expect(openChat(lead, outsider).messages.map(row => row.mail.messageId)).not.toContain('to-worker');
+    readRoleChat(f.reader, who, { role, conversationId });
+  expect(readGroupDeliveryStatus(f.reader, outsider, worker, { conversationId }).corrections).toEqual([]);
+  expect(readGroupDeliveryStatus(f.reader, viewer, worker, { conversationId }).corrections.map(row => row.message.messageId)).toEqual(['to-worker']);
+  expect(openChat(lead, outsider).entries.map(row => row.value.messageId)).toContain('public-letter');
+  expect(openChat(lead, outsider).entries.map(row => row.value.messageId)).not.toContain('private-correction');
+  expect(openChat(lead, outsider).entries.map(row => row.value.messageId)).not.toContain('remote-correction');
+  expect(openChat(lead, outsider).entries.map(row => row.value.messageId)).not.toContain('to-worker');
   const eventIds = f.read(undefined, 'events', outsider).events.map(row => row.eventId);
   expect(eventIds).toContain('public-letter');
   for (const id of ['private-correction', 'remote-correction', 'to-worker', 'approval-vote', 'nested-correction', 'action-reference'])

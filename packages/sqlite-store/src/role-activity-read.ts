@@ -7,7 +7,7 @@ import type {
 import type { WaitRegistration, WakeOccurrence } from '@rawdesk/contracts/collaboration';
 import type { FormPending, HostSession, LiveResource, SubagentRef, SubagentReport, VendorReply, VendorRoundRef } from '@rawdesk/contracts/driver';
 import type { AccountBinding, Reconciliation, SendEvidence } from '@rawdesk/contracts/harness';
-import type { Correction, DeliveryLookup, DeliveryStatus, InterruptReceipt, InterruptStatusLookup } from '@rawdesk/contracts/intervention';
+import type { InterruptReceipt, InterruptStatusLookup } from '@rawdesk/contracts/intervention';
 import type { ActivityDetail, RoundAttempt, RoundBinding, RoundRef } from '@rawdesk/contracts/round';
 import type { Assignment, AssignmentAction, AssignmentClaim, AssignmentState, Delivery, Todo, TodoGraph, Worker } from '@rawdesk/contracts/work';
 import { sameWorld } from '@rawdesk/conversations/members';
@@ -39,8 +39,6 @@ type ChildStop = { childId: string; requestId: string; send?: SendEvidence;
   vendorReply?: { outcome: NonNullable<SubagentReport['stopOutcome']>; sourceRef: string } };
 
 export type ActivityScope = { world: WorldAddress; roleId?: string; assignmentId?: string };
-export type ActivityDeliveryReader = (db: DatabaseSync, viewer: ConversationViewer, role: RoleAddress,
-  lookup: DeliveryLookup) => DeliveryStatus;
 
 export type RoleChangeRecord = { commitSequence: number; ordinal: number; roleId: string };
 
@@ -575,20 +573,12 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
     });
   }
 
-  function mailbox(role: RoleAddress, conversationId: string, lookup: DeliveryLookup, readDelivery: ActivityDeliveryReader) {
-    const snapshot = readGroupMailbox(db, viewer, { role, conversationId, afterSequence: 0 });
-    const messages = snapshot.messages.flatMap(mail => {
-      const source = messageLink(mail);
-      if (!source) return [];
-      const { recordId: _storedId, ...fields } = mail;
-      const message: Message = { ...fields, ...(source.recordId && { recordId: source.recordId }) };
-      return [{ mail: message, source }];
+  function mailbox(role: RoleAddress, conversationId: string, cursor?: string) {
+    return readGroupMailbox(db, viewer, {
+      role,
+      conversationId,
+      ...(cursor !== undefined && { cursor }),
     });
-    const visible = new Set(messages.map(({ mail }) => mail.messageId));
-    const history = readDelivery(db, viewer, role, lookup);
-    return { ...snapshot, messages, deliveries: snapshot.deliveries.filter(receipt => visible.has(receipt.messageId)),
-      history: { ...history, messages: history.messages.filter(receipt => visible.has(receipt.message.messageId)),
-        corrections: history.corrections.filter(correction => visible.has(correction.message.messageId)) } };
   }
 
   function eventMessageId(event: ActivityEvent): string | undefined {

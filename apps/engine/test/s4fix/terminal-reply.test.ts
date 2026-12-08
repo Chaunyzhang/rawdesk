@@ -58,8 +58,8 @@ function fixture() {
   }
   const read = (ref: RowRef) => write(tx => tx.readRow(ref));
   async function messages(role: RoleAddress, conversationId?: string) {
-    const snapshot = await reader.request({ mailbox: { roleId: role.roleId, after: 0, ...(conversationId && { conversationId }) } });
-    return snapshot.rows.filter(row => row.ref.domain === 'conversations.message').map(row => row.row.value);
+    const snapshot = await reader.request({ mailbox: { roleId: role.roleId, ...(conversationId && { conversationId }) } });
+    return snapshot.conversationSnapshot!.entries.filter(e => e.kind === 'message').map(e => e.value);
   }
   async function deliveryStatus(role: RoleAddress, conversationId: string) {
     const signal = new AbortController().signal;

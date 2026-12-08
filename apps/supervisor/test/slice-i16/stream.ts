@@ -15,7 +15,7 @@ export function streamProof(driver: 'claude' | 'codex' | 'agy') {
       const read = () => query('conversation.read', { conversationId, includeRoundActivity: true });
       const initial = await read();
       const events = client.subscribe(request('conversation.subscribe', { conversationId, includeRoundActivity: true,
-        includeTiming: true, afterSequence: initial.position.watermark }))[Symbol.asyncIterator]();
+        includeTiming: true, after: initial.resumeAfter }))[Symbol.asyncIterator]();
       const samples: { send: number; change: number; first: number }[] = [];
       const states = new Map<string, Set<string>>();
       const receipts = new Map<string, Set<string>>();
@@ -36,10 +36,12 @@ export function streamProof(driver: 'claude' | 'codex' | 'agy') {
               seen.add(change.state);
               states.set(change.attemptId, seen);
             }
-            for (const receipt of update.deliveries) {
-              const seen = receipts.get(receipt.messageId) ?? new Set<string>();
-              seen.add(receipt.status);
-              receipts.set(receipt.messageId, seen);
+            for (const entry of update.entries) {
+              for (const receipt of entry.deliveries ?? []) {
+                const seen = receipts.get(receipt.messageId) ?? new Set<string>();
+                seen.add(receipt.status);
+                receipts.set(receipt.messageId, seen);
+              }
             }
             recent = update;
             if (match(update)) return { update, arrived };
@@ -56,7 +58,7 @@ export function streamProof(driver: 'claude' | 'codex' | 'agy') {
           const receipt = await client.command(request('conversation.send', { ...scope, workspace, recipients: [role], mentions: [role],
             messageId: id, conversationId, body: id }, world));
           expect(receipt.status).toBe('received');
-          const received = await until(id + ' delivery', u => u.deliveries.some(d => d.messageId === id && d.status === 'received'), i === 0 ? 15_000 : 6500);
+          const received = await until(id + ' delivery', u => u.entries.some(e => e.deliveries?.some(d => d.messageId === id && d.status === 'received')), i === 0 ? 15_000 : 6500);
           gate('write');
           const first = await until(id + ' first text', u => u.speechDraft?.text === '收');
           const began = Number(readFileSync(join(root, id + '-began'), 'utf8'));
@@ -69,7 +71,7 @@ export function streamProof(driver: 'claude' | 'codex' | 'agy') {
           gate('speech');
           const final = await until(id + ' full speech', u => u.draftCleared === true && !!u.roundChanges?.length);
           const change = final.update.roundChanges!.find(c => c.roundId === first.update.speechDraft!.roundId)!;
-          expect(final.update.timing?.commitSequence).toBe(change.commitSequence);
+          expect(final.update.timing?.commitSequence).toBe(change.position.commitSequence);
           expect((await read()).speechDraft).toBeUndefined();
           const history = await query('conversation.readRounds', { attemptId: change.attemptId });
           expect(history.rounds[0].items).toContainEqual(expect.objectContaining({ body: '收到。', activity: { kind: 'speech', speechSource: 'action' } }));
@@ -97,7 +99,7 @@ export function streamProof(driver: 'claude' | 'codex' | 'agy') {
       const read = () => query('conversation.read', { conversationId, includeRoundActivity: true });
       const initial = await read();
       const events = client.subscribe(request('conversation.subscribe', {
-        conversationId, includeRoundActivity: true, includeTiming: true, afterSequence: initial.position.watermark,
+        conversationId, includeRoundActivity: true, includeTiming: true, after: initial.resumeAfter,
       }) as Parameters<typeof client.subscribe>[0])[Symbol.asyncIterator]();
       let actEvents: AsyncIterator<ActivityUpdate> | undefined;
 
@@ -137,7 +139,7 @@ export function streamProof(driver: 'claude' | 'codex' | 'agy') {
         // Release vendor acknowledgement and verify only this acknowledged message is attributed,
         // while driver.consumed stays 0 BEFORE model output begins.
         gate('ack');
-        await until('vendor delivery', u => u.deliveries.some(d => d.messageId === id && d.status === 'received'));
+        await until('vendor delivery', u => u.entries.some(e => e.deliveries?.some(d => d.messageId === id && d.status === 'received')));
         await vi.waitFor(() => {
           const accepted = db.prepare("SELECT value_json->>'$.fact.messageIds' AS ids FROM current_rows WHERE domain='execution.report' AND value_json->>'$.fact.kind'='driver.accepted'").all() as { ids: string }[];
           expect(accepted.map(r => JSON.parse(r.ids))).toEqual([[id]]);
@@ -210,7 +212,7 @@ export function streamProof(driver: 'claude' | 'codex' | 'agy') {
           roleId: role.roleId, after: { commitSequence: beforeInterrupt, atCommitEnd: true },
         }, world) as Parameters<typeof client.subscribe>[0])[Symbol.asyncIterator]();
         const resumedConv = client.subscribe(request('conversation.subscribe', {
-          conversationId, includeRoundActivity: true, afterSequence: beforeInterrupt,
+          conversationId, includeRoundActivity: true, after: { commitSequence: beforeInterrupt, atCommitEnd: true },
         }) as Parameters<typeof client.subscribe>[0])[Symbol.asyncIterator]();
         try {
           const resumedBatch = await nextWithTimeout(resumedAct as AsyncIterator<ActivityUpdate>, 'resumed activity.subscribe');

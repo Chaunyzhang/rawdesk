@@ -137,8 +137,11 @@ it('publishes memory originals, relations, message map, and entries atomically o
     });
     const repEdgeKey = relationId({ fromRecordId: repTermRecId, kind: 'reply', toRecordId: rec2Id });
     expect(readDb.prepare("SELECT value_json FROM current_rows WHERE domain='memory.relation' AND id=?").get(repEdgeKey)).toBeDefined();
-    expect(readGroupMailbox(readDb, ownerViewer, { role: roleA, conversationId: 'owner/' + roleA.roleId, afterSequence: 0 }).replies)
-      .toContainEqual(expect.objectContaining({ sourceId: 'rep-term', body: 'terminal speech ready' }));
+    expect(readGroupMailbox(readDb, ownerViewer, { role: roleA, conversationId: 'owner/' + roleA.roleId }).entries)
+      .toContainEqual(expect.objectContaining({
+        kind: 'roundReply',
+        value: expect.objectContaining({ sourceId: 'rep-term', body: 'terminal speech ready' }),
+      }));
 
     // Verify multi-recipient audience indexing in memory_entry_roles & zero TEMP B-TREE EXPLAIN plans.
     const multiRcpt = execute(writer, wire('conversation.send', 'cmd-multi', {
@@ -174,8 +177,8 @@ it('publishes memory originals, relations, message map, and entries atomically o
       WHERE domain IN ('execution.mailContext','execution.mailCommand','memory.collection')`).get() as { n: number };
     expect(legacyRows.n).toBe(0);
 
-    const mailbox = readGroupMailbox(readDb, ownerViewer, { role: roleA, conversationId: 'panel', afterSequence: 0 });
-    expect(mailbox.messages.map(m => m.messageId)).toEqual(['m-1', 'm-2', 'm-multi']);
+    const mailbox = readGroupMailbox(readDb, ownerViewer, { role: roleA, conversationId: 'panel' });
+    expect(mailbox.entries.filter(e => e.kind === 'message').map(e => e.value.messageId)).toEqual(['m-1', 'm-2', 'm-multi']);
 
     const act = openRoleActivityRead(readDb, { world, roleId: roleA.roleId }, ownerViewer);
     expect(act.collection.throughSequence).toBe(watermark(readDb));

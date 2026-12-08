@@ -10,7 +10,7 @@ import { groupHandlers } from '@rawdesk/command-runtime/group-commands';
 import { originalId, relationId } from '@rawdesk/command-runtime/work-ports';
 import type { Message, MessageAuthor, RoleAddress, WireCommandEnvelope, WorkspaceRef } from '@rawdesk/contracts/base';
 import { queuedDelivery, recordDelivery } from '@rawdesk/conversations/delivery';
-import { mailWakesRole, readGroupDeliveryStatus, readGroupMailbox } from '../../../src/group-read.js';
+import { mailWakesRole, readGroupDeliveryStatus, readGroupMailbox, subscribeGroupMailbox } from '../../../src/group-read.js';
 import { snapshotReader } from '../../../src/read-worker.js';
 import { openRoleActivityRead } from '../../../src/role-activity-read.js';
 import { canReadMailSource, derivedOriginalsWatermark, readMailOriginal } from '../../../src/source-visibility.js';
@@ -138,10 +138,10 @@ it.each(['original', 'relation'] as const)('isolates %s SAVEPOINT failure withou
     const mailRow = JSON.parse(String((readDb.prepare("SELECT value_json FROM current_rows WHERE domain='conversations.message' AND id=?")
       .get(msgId) as { value_json: string }).value_json)) as Message;
     const chatId = mailRow.conversationId;
-    expect(readGroupMailbox(readDb, ownerViewer, { role: editor, conversationId: chatId, afterSequence: 0 })
-      .messages.map(m => m.messageId)).not.toContain(msgId);
-    expect(snap({ mailbox: { roleId: editor.roleId, conversationId: chatId, after: 0 } })
-      .rows.map(r => r.ref.id)).not.toContain(msgId);
+    expect(readGroupMailbox(readDb, ownerViewer, { role: editor, conversationId: chatId })
+      .entries.map(e => e.value.messageId)).not.toContain(msgId);
+    expect(snap({ mailbox: { roleId: editor.roleId, conversationId: chatId } })
+      .conversationSnapshot?.entries.map(e => e.value.messageId)).not.toContain(msgId);
 
     // Authorized role still wakes, reads delivery/status, acknowledges, and replies referencing pending message.
     safeWriter.commit(wire('fixture.deliver', 'cmd-queue', {}), ownerCaller, (tx) => {
@@ -195,8 +195,8 @@ it.each(['original', 'relation'] as const)('isolates %s SAVEPOINT failure withou
       expect(roleReader.workIsVisible(assignRow)).toBe(true);
       expect(roleReader.canReadAction('act-sp')).toBe(true);
       // Pending mail still stays out of ordinary chat while unreconciled.
-      expect(readGroupMailbox(readDb, { author: roleAuthor(editor) }, { role: editor, conversationId: chatId, afterSequence: 0 })
-        .messages.map(m => m.messageId)).not.toContain(msgId);
+      expect(readGroupMailbox(readDb, { author: roleAuthor(editor) }, { role: editor, conversationId: chatId })
+        .entries.map(e => e.value.messageId)).not.toContain(msgId);
     }
 
     // Restart reconciliation: rebuild entries out of order (follow-up edge before root endpoint!) to prove Phase 1+2 ordering.
@@ -261,10 +261,10 @@ it.each(['original', 'relation'] as const)('isolates %s SAVEPOINT failure withou
     expect(entry.published_commit_sequence).toBe(recSeq);
 
     // Chat (including incremental read after firstSeq / beforeReconcile) now surfaces reconciled message cleanly!
-    expect(readGroupMailbox(readDb, ownerViewer, { role: editor, conversationId: chatId, afterSequence: beforeReconcile })
-      .messages.map(m => m.messageId)).toContain(msgId);
-    expect(snap({ mailbox: { roleId: editor.roleId, conversationId: chatId, after: beforeReconcile } })
-      .rows.map(r => r.ref.id)).toContain(msgId);
+    expect(subscribeGroupMailbox(readDb, ownerViewer, { role: editor, conversationId: chatId, after: { commitSequence: beforeReconcile, atCommitEnd: true } })
+      .entries.map(e => e.value.messageId)).toContain(msgId);
+    expect(snap({ mailbox: { roleId: editor.roleId, conversationId: chatId, after: { commitSequence: beforeReconcile, atCommitEnd: true } } })
+      .conversationUpdate?.entries.map(e => e.value.messageId)).toContain(msgId);
     expect(derivedOriginalsWatermark(readDb, watermark(readDb), { viewer: ownerViewer })).toBe(watermark(readDb));
     // Verify wakeup row persisted untouched.
     expect(readDb.prepare("SELECT value_json FROM current_rows WHERE domain='wakeups.mail' AND id=?").get(editor.roleId)).toBeDefined();
@@ -393,9 +393,9 @@ it('keeps valid pending siblings advancing when another pending item fails per-i
     expect(readMailOriginal(db, ownerViewer, badId)?.body).toBe('bad-rel');
     expect(db.prepare("SELECT created_commit_sequence, published_commit_sequence FROM memory_entries WHERE category='message' AND entry_key=?")
       .get('bad-rel')).toEqual({ created_commit_sequence: 2, published_commit_sequence: seqS2 });
-    expect(readGroupMailbox(db, ownerViewer, { role: editor, conversationId: 'shared', afterSequence: seqS1 }).messages.map(m => m.messageId))
+    expect(subscribeGroupMailbox(db, ownerViewer, { role: editor, conversationId: 'shared', after: { commitSequence: seqS1, atCommitEnd: true } }).entries.map(e => e.value.messageId))
       .toContain('bad-rel');
-    expect(snapBatch({ mailbox: { roleId: editor.roleId, conversationId: 'shared', after: seqS1 } }).rows.map(r => r.ref.id))
+    expect(snapBatch({ mailbox: { roleId: editor.roleId, conversationId: 'shared', after: { commitSequence: seqS1, atCommitEnd: true } } }).conversationUpdate?.entries.map(e => e.value.messageId))
       .toContain('bad-rel');
   } finally {
     db.close();
@@ -476,10 +476,10 @@ it('keeps approval pending message_id NULL so published mail stays visible, and 
     expect(JSON.parse(appPending.payload_json)).toMatchObject({ kind: 'approval', mailboxMessageId: 'm-pub-ok' });
 
     // Published mail stays completely visible in both readGroupMailbox and snapshotReader!
-    expect(readGroupMailbox(db, ownerViewer, { role: editor, conversationId: 'shared', afterSequence: 0 }).messages.map(m => m.messageId))
+    expect(readGroupMailbox(db, ownerViewer, { role: editor, conversationId: 'shared' }).entries.map(e => e.value.messageId))
       .toContain('m-pub-ok');
-    expect(snap({ mailbox: { roleId: editor.roleId, conversationId: 'shared', after: 0 } }).rows
-      .filter(r => r.ref.domain === 'conversations.message').map(r => r.ref.id)).toContain('m-pub-ok');
+    expect(snap({ mailbox: { roleId: editor.roleId, conversationId: 'shared' } }).conversationSnapshot?.entries
+      .filter(e => e.kind === 'message').map(e => e.value.messageId)).toContain('m-pub-ok');
 
     // Blind reply duplicate replay in changed batch order preserves initial published_commit_sequence & published_ordinal!
     const brEntries: ReconcileMemoryEntry[] = ['br-dup-1', 'br-dup-2'].map((replyId, idx) => ({
