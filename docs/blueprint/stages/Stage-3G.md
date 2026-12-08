@@ -126,7 +126,7 @@
 | `packages/sqlite-store/src/world-db.ts` | G04 → G05 → G06 |
 | `packages/contracts/generated/**` | G04 → G05 → G06 → G10 → G11 → G14 |
 | `packages/sqlite-store/migrations/world.sql` | G04 → G05 → G06 → G10 → G11 → G14 → G15 |
-| `packages/sqlite-store/src/writer.ts` | G04 → G05 → G06 → G15 |
+| `packages/sqlite-store/src/writer.ts` | G04 → G05 → G06 → G08 → G15 |
 | `packages/sqlite-store/src/memory-publication*.ts`（G06 从 writer.ts 拆出的记忆发布与补记，包内私有，不进 package.json 导出） | G06 → G15 |
 | `apps/supervisor/test/stage-2/task-wire/mailbox-proof.ts` | G04 → G05 → G10 → G11（G10 只适配其中的 activity.query/activity.subscribe，五读负载仍按 G04 → G05 → G11） |
 | `apps/supervisor/test/stage-3/slice-i14/performance.ts` | G04 → G05 → G11 |
@@ -160,11 +160,13 @@
 | `apps/engine/src/execution/{agent-commands.ts,role-agent.ts,round-config.ts,subagent-reports.ts}`、`packages/command-runtime/src/{harness-ports.ts,occupancy-commands.ts}`、`packages/domains/assignments/src/{todos.ts,work.ts}`、`packages/domains/occupancy/src/close-worker.ts` | G05 → G12 |
 | `packages/command-runtime/src/{account-commands.ts,admit-round.ts,pricing-commands.ts,round-ports.ts}`、`packages/domains/budget/src/{limits.ts,prices.ts,reserve.ts}` | G05 → G13 |
 | `apps/engine/src/execution/{peer-receive.ts,remote-evidence.ts}`、`apps/supervisor/src/peer-delivery.ts`、`packages/contracts/schema/{devices.json,intervention.json}`、`packages/domains/devices/src/ports.ts` | G05 → G14 |
-| `apps/engine/src/execution/peer-mail.ts`、`packages/command-runtime/src/{peer-inbox.ts,peer-outbox.ts}` | G05 → G14 → G15 |
+| `apps/engine/src/execution/peer-mail.ts`、`packages/command-runtime/src/peer-inbox.ts` | G05 → G14 → G15 |
+| `packages/command-runtime/src/peer-outbox.ts` | G05 → G08 → G14 → G15 |
 | `fixtures/field-regressions/U13.json` | G05 → G16 |
 | `packages/domains/memory/src/relations.ts`、`packages/sqlite-store/src/backup/verify.ts`、`packages/sqlite-store/test/slice-3g-06/**`、`packages/sqlite-store/test/stage-3/task-3g-06/**` | G06 |
 | `apps/engine/src/runtime/round-updates.ts`、`packages/search-views/src/conversation-groups.ts` | G06 → G11 |
-| `packages/command-runtime/src/{execute.ts,ports.ts}` | G06 → G15 |
+| `packages/command-runtime/src/execute.ts` | G06 → G15 |
+| `packages/command-runtime/src/ports.ts` | G06 → G08 → G15 |
 | `packages/system-integrations/test/slice-3g-07/**`、`packages/system-integrations/test/stage-3/task-3g-07/**`、`scripts/build-owner-proof.mjs` | G07 |
 | `apps/engine/test/slice-3g-08/**`、`apps/engine/test/stage-3/task-3g-08/**` | G08 |
 | `apps/engine/src/execution/wait-boundary.ts`、`apps/engine/test/slice-3g-09/**`、`apps/engine/test/stage-3/task-3g-09/**`、`packages/domains/wakeups/src/{occurrences.ts,sources.ts}` | G09 |
@@ -203,7 +205,10 @@
 | `apps/engine/test/stage-3/task-i9/groups.test.ts` | G04 → G06 → G11 → G16 |
 | `packages/command-runtime/test/stage-2/task-6/trusted-frame.test.ts` | G05 → G12 |
 | `apps/engine/test/stage-2/task-27/subagent-reports.test.ts` | G04 → G05 → G12 |
-| `packages/domains/wakeups/test/task-3/mail.test.ts`、`packages/sqlite-store/test/fix-mailread/mail-read.test.ts`、`packages/system-integrations/test/stage-3/task-5/check-native.cjs`、`apps/supervisor/test/slice-ichain/chain.test.ts` | G05 |
+| `packages/domains/wakeups/test/task-3/mail.test.ts`、`packages/sqlite-store/test/fix-mailread/mail-read.test.ts`、`packages/system-integrations/test/stage-3/task-5/check-native.cjs` | G05 |
+| `apps/supervisor/test/slice-ichain/chain.test.ts` | G05 → G10 |
+| `apps/engine/test/slice-3f-08/views.slice.test.ts` | G10 → G11 |
+| `apps/supervisor/test/slice-i16/stream.ts`、`apps/supervisor/test/stage-3/slice-1/paired.slice.test.ts` | G10 |
 | `packages/search-views/test/stage-2/task-29/role-activity.test.ts` | G05 → G06 → G10 → G15 |
 | `apps/engine/test/stage-3/task-9/peer-mail.test.ts` | G05 → G06 → G11 → G14 → G15 |
 | `packages/sqlite-store/test/stage-2/task-16/inbox.test.ts` | G05 → G06 → G11 → G15 |
@@ -213,7 +218,7 @@
 | `apps/engine/test/stage-3/task-1c/peer-cancellation.test.ts`、`packages/contracts/test/stage-3/task-1c/peer-cancellation.test.ts` | G05 → G14 → G15 |
 | `apps/engine/test/stage-2/task-2/organization-writer.ts`、`apps/supervisor/test/stage-2/task-wire/vendor.cjs`、`apps/supervisor/test/s6ctl/public-control.mjs`、`apps/engine/test/stage-3/slice-8/remote-replay.slice.test.ts` | G04 |
 | `apps/supervisor/test/stage-2/task-wire/{wakeups.ts,pressure-assembly.mjs}`、`packages/contracts/test/stage-3/task-1a/migration.test.ts`、`packages/contracts/test/stage-3/task-1b/migration.test.ts`、`apps/engine/test/task-29/handoff.test.ts`、`apps/engine/test/stage-3/task-19/remote-approval.test.ts`、`packages/command-runtime/test/task-21/managed-action.test.ts`、`packages/system-integrations/test/task-22/managed-tools.slice.test.ts` | G04 → G05 |
-| `apps/engine/test/stage-3/task-3g-01/read-split.test.ts`、`apps/engine/test/slice-3g-01/read-split.slice.test.ts` | G01 → G05 → G06 |
+| `apps/engine/test/stage-3/task-3g-01/read-split.test.ts`、`apps/engine/test/slice-3g-01/read-split.slice.test.ts` | G01 → G05 → G06 → G10 |
 | `packages/domains/organization/test/stage-3/task-3g-03/world-preset.test.ts` | G03 → G05 |
 | `apps/engine/test/stage-3/task-3g-04/world-roster.test.ts` | G04 → G05 |
 | `apps/engine/test/stage-3/task-18/session-query.test.ts`、`packages/domains/conversations/test/task-3/mailbox.test.ts`、`packages/command-runtime/test/task-3/first-letter.test.ts`、`apps/engine/test/stage-2/task-3/unchanged-mail.ts`、`packages/contracts/src/validator-group.ts` | G05 |
@@ -328,7 +333,7 @@ G01 交付共用读口与包导出。G06 负责非聊天鉴权和私答读取，
 ### Task-G08 — 把等待、老板卡与资产改为按业务原件读取
 
 - **目标**　信删后仍能按原权限开卡、回复、查待办、取附件和交货，记忆暂缺也能继续办原事。
-- **写面**　`apps/engine/src/execution/{handoff-material.ts,peer-artifacts.ts,peer-delivery.ts,peer-mail-read.ts}`、`apps/engine/src/runtime/final-reader.ts`、`apps/engine/test/slice-3g-08/**`、`apps/engine/test/stage-3/task-3g-08/**`、`packages/command-runtime/src/{assignment-commands.ts,collaboration-ports.ts,inbox-commands.ts,managed-action.ts,wait-commands.ts}`、`packages/domains/owner-inbox/src/item.ts`、`packages/search-views/src/original-links.ts`、`packages/sqlite-store/src/{read-worker.ts,work-source.ts}`。经 G01 的 work-source 和 G06 的 openRoleActivityRead 调用权威解析。
+- **写面**　`apps/engine/src/execution/{handoff-material.ts,peer-artifacts.ts,peer-delivery.ts,peer-mail-read.ts}`、`apps/engine/src/runtime/final-reader.ts`、`apps/engine/test/slice-3g-08/**`、`apps/engine/test/stage-3/task-3g-08/**`、`packages/command-runtime/src/{assignment-commands.ts,collaboration-ports.ts,inbox-commands.ts,managed-action.ts,wait-commands.ts}`、`packages/domains/owner-inbox/src/item.ts`、`packages/search-views/src/original-links.ts`、`packages/sqlite-store/src/{read-worker.ts,work-source.ts}`。经 G01 的 work-source 和 G06 的 openRoleActivityRead 调用权威解析。 首派盘点后补（调度方）：`packages/command-runtime/src/ports.ts`、`packages/sqlite-store/src/writer.ts`（扩 `TransactionReader`，可见性直接调 `source-visibility.ts` 已有读口，不另写规则）、`packages/command-runtime/src/peer-outbox.ts`（发端同事务写无正文的已发信元数据内部域，`acknowledgePeerMail` 改读它）。不动 `devices` 契约与 schema、`world.sql`、`world-commands.ts`、`peer-grants.ts`。
 - **动作**　按同一读快照解析记忆消息映射或仍在途信封/待补记身份，再核原范围、来源、受众、资产授权与私答限制。开卡冻结作者、命令号、成员版本、会话、目录及来源，以原卡去重/回复/撤回并按 F08 分流。等待匹配可见受众、揭示与交货；原单读域按原单和资产引用取件。附件目录与续传取设备清单和资产事实。换岗材料依原单冻结目录、原文引用及私密关系。审批原文图、卡上最后发言和消息回复沿原号。 非聊天业务读权复用 G06 已接通的 openRoleActivityRead/source-visibility；不另写消息可见性判断。
 - **本地证明与完成标志**　分别在已清传输行和保存点失败尚未补记的世界，用正式调用取原单、原审批、待办、附件、交货、开卡/回复和等待匹配。合法岗得到原版本、摘要与来源；未授权者取不到标识。系统提醒不进岗位卡，同一授权卡只生成一次；补记后重读与原号一致。
 - **依赖**　G06
@@ -346,7 +351,7 @@ G01 交付共用读口与包导出。G06 负责非聊天鉴权和私答读取，
 ### Task-G10 — 按事件和岗位读取活动页及增量
 
 - **目标**　单岗和全局首页直接取最近一页，历史与断线补读能接上同次提交的剩余变化。
-- **写面**　`apps/engine/src/runtime/activity-page.ts`、`apps/engine/test/stage-3/task-i10/system-messages.test.ts`、`apps/engine/test/stage-3/task-i16/subscription.test.ts`、`fixtures/field-regressions/{U10.json,U15.json}`、`packages/contracts/generated/**`、`packages/contracts/schema/base.json`、`packages/search-views/src/role-activity.ts`、`packages/sqlite-store/migrations/world.sql`、`packages/sqlite-store/src/role-activity-read.ts`、`packages/sqlite-store/test/slice-3g-10/**`、`packages/sqlite-store/test/stage-3/task-3g-10/**`、`apps/engine/test/stage-2/task-wire/public.test.ts`、`apps/engine/test/stage-3/fxa/activity.test.ts`、`apps/engine/test/stage-3/task-22/remote-evidence.test.ts`、`apps/engine/test/stage-3/task-3f-08/field.test.ts`、`packages/search-views/test/stage-2/task-29/role-activity.test.ts`、`apps/supervisor/test/stage-2/task-wire/mailbox-proof.ts`（只适配活动查询与订阅）。活动路由和订阅写 runtime/activity-page.ts；role-activity-read.ts 只改活动取数，复用 G06 已提交的鉴权。 另含第 8 节岗位活动旧批格式专项，限本单直接导致失败的既有测试。
+- **写面**　`apps/engine/src/runtime/activity-page.ts`、`apps/engine/test/stage-3/task-i10/system-messages.test.ts`、`apps/engine/test/stage-3/task-i16/subscription.test.ts`、`fixtures/field-regressions/{U10.json,U15.json}`、`packages/contracts/generated/**`、`packages/contracts/schema/base.json`、`packages/search-views/src/role-activity.ts`、`packages/sqlite-store/migrations/world.sql`、`packages/sqlite-store/src/role-activity-read.ts`、`packages/sqlite-store/test/slice-3g-10/**`、`packages/sqlite-store/test/stage-3/task-3g-10/**`、`apps/engine/test/stage-2/task-wire/public.test.ts`、`apps/engine/test/stage-3/fxa/activity.test.ts`、`apps/engine/test/stage-3/task-22/remote-evidence.test.ts`、`apps/engine/test/stage-3/task-3f-08/field.test.ts`、`packages/search-views/test/stage-2/task-29/role-activity.test.ts`、`apps/supervisor/test/stage-2/task-wire/mailbox-proof.ts`（只适配活动查询与订阅）；首派盘点后补（调度方）：`apps/engine/test/stage-3/task-3g-01/read-split.test.ts`、`apps/engine/test/slice-3g-01/read-split.slice.test.ts`、`apps/supervisor/test/slice-ichain/chain.test.ts`、`apps/engine/test/slice-3f-08/views.slice.test.ts`、`apps/supervisor/test/slice-i16/stream.ts`、`apps/supervisor/test/stage-3/slice-1/paired.slice.test.ts`，只把活动查询与订阅适配到新断点和批返回，不删用例、不降断言，在线唤醒验证保留。`scripts/performance/3g/*` 不归本单，活动冷补的新协议由 G15 切换。活动路由和订阅写 runtime/activity-page.ts；role-activity-read.ts 只改活动取数，复用 G06 已提交的鉴权。 另含第 8 节岗位活动旧批格式专项，限本单直接导致失败的既有测试。
 - **动作**　按 G06 同提交位置规则定位 F08 事件与相关岗位，事件按原号去重；在 W 批取该页全部岗位的 wait、occurrence、liveResource 和派单状态。首页最近百事件附所选岗快照，翻页固定 W 不重带快照；订阅按排他位置交 events/from/through/caughtUp，每批至多 100。同岗同提交只更新一次。用实际原号查无本机收件人的审批、在岗、阻塞和历史，原文水位来自 G06。全局与单岗都重验权限。 非聊天业务读权复用 G06 已接通的 openRoleActivityRead/source-visibility；不另写消息可见性判断。
 - **本地证明与完成标志**　删信后查单岗/全局、待批审批、待办和原请求，核事件号、可见性、committedThrough 与 originalsThrough。在一笔提交中断开超过 100 项的读取再续，事件无漏重；翻历史不改实时位置。用小样计划和调用数证明按岗定位且批取快照。 在同一候选跑本单直接影响的原测试，核对每个用例的原断言、失败条件及 enforced 场景仍执行。
 - **依赖**　G06
