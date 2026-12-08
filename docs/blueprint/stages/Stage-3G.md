@@ -145,10 +145,10 @@ flowchart LR
 | `packages/contracts/generated/**` | G04 → G05 → G06 → G10 → G11 → G14 → G18 |
 | `packages/sqlite-store/migrations/world.sql` | G04 → G05 → G06 → G10 → G11 → G14 → G15 |
 | `packages/sqlite-store/src/writer.ts` | G04 → G05 → G06 → G08 → G15 → G18 |
-| `packages/sqlite-store/src/memory-publication*.ts`（G06 从 writer.ts 拆出的记忆发布与补记，包内私有，不进 package.json 导出） | G06 → G11 → G15 |
+| `packages/sqlite-store/src/memory-publication*.ts`（G06 从 writer.ts 拆出的记忆发布与补记，包内私有，不进 package.json 导出） | G06 → G11 → G12 → G15 |
 | `apps/supervisor/test/stage-2/task-wire/mailbox-proof.ts` | G04 → G05 → G10 → G11（G10 只适配其中的 activity.query/activity.subscribe，五读负载仍按 G04 → G05 → G11） |
 | `apps/supervisor/test/stage-3/slice-i14/performance.ts` | G04 → G05 → G11 |
-| `apps/engine/src/mcp/tool-schema.ts` | G04 → G05 → G11 → G14 → G18 |
+| `apps/engine/src/mcp/tool-schema.ts` | G04 → G05 → G11 → G12 → G14 → G18 |
 | `apps/engine/src/execution/role-input.ts`、`packages/command-runtime/src/organization-commands.ts`、`packages/domains/organization/src/{relations.ts,workers.ts}` | G04 → G05 → G12 |
 | `presets/default/roles/{leader.json,pm.json,raw.json}` | G04 → G12 |
 | `fixtures/field-regressions/{U04a.json,U18.json,U22.json}` | G04 → G16 |
@@ -160,7 +160,8 @@ flowchart LR
 | `apps/supervisor/src/peer-executor.ts` | G13 → G18 |
 | `packages/system-integrations/src/native-owner/{review.ts,settings-review.ts}`、`packages/system-integrations/native/macos/key-agent/Sources/RawDeskKeyAgent/EmbeddedSettingsReview.swift`、`packages/system-integrations/test/stage-3/task-5/owner.test.ts` | G05 → G07 |
 | `packages/system-integrations/native/owner/embed-review.cjs`、`packages/system-integrations/native/macos/key-agent/Sources/RawDeskKeyAgent/{Services.swift,SettingsReview.swift}`、`packages/system-integrations/test/task-s1owner/confirmation.test.ts`、`packages/system-integrations/test/slice-2/owner-proof-dev.slice.test.ts`、`apps/supervisor/test/stage-3/slice-1/trust-prompt.slice.test.ts`、`packages/system-integrations/test/task-36/integration.py` | G07 |
-| `apps/engine/src/execution/approval-commands.ts`、`apps/engine/src/memory/{consume-final.ts,mail-evidence.ts}`、`packages/contracts/schema/original.json`、`packages/domains/memory/src/originals.ts` | G05 → G06 |
+| `apps/engine/src/execution/approval-commands.ts`、`apps/engine/src/memory/mail-evidence.ts`、`packages/contracts/schema/original.json`、`packages/domains/memory/src/originals.ts` | G05 → G06 |
+| `apps/engine/src/memory/consume-final.ts` | G05 → G06 → G12 |
 | `packages/command-runtime/src/{collaboration-ports.ts,inbox-commands.ts}` | G05 → G06 → G08 |
 | `packages/command-runtime/src/assignment-commands.ts`、`packages/search-views/src/original-links.ts` | G05 → G06 → G08 → G12 |
 | `apps/engine/src/execution/handoff-material.ts` | G05 → G06 → G08 → G12 → G18 |
@@ -195,7 +196,7 @@ flowchart LR
 | `packages/domains/memory/src/relations.ts`、`packages/sqlite-store/src/backup/verify.ts`、`packages/sqlite-store/test/slice-3g-06/**`、`packages/sqlite-store/test/stage-3/task-3g-06/**` | G06 |
 | `apps/engine/src/runtime/round-updates.ts`、`packages/search-views/src/conversation-groups.ts` | G06 → G11 |
 | `packages/command-runtime/src/execute.ts` | G06 → G15 |
-| `packages/command-runtime/src/ports.ts` | G06 → G08 → G15 → G18 |
+| `packages/command-runtime/src/ports.ts` | G06 → G08 → G12 → G15 → G18 |
 | `packages/system-integrations/test/slice-3g-07/**`、`packages/system-integrations/test/stage-3/task-3g-07/**`、`scripts/build-owner-proof.mjs` | G07 |
 | `apps/engine/test/slice-3g-08/**`、`apps/engine/test/stage-3/task-3g-08/**` | G08 |
 | `apps/engine/src/execution/wait-boundary.ts`、`apps/engine/test/slice-3g-09/**`、`apps/engine/test/stage-3/task-3g-09/**`、`packages/domains/wakeups/src/{occurrences.ts,sources.ts}` | G09 |
@@ -412,7 +413,7 @@ G01 交付共用读口与包导出。G06 负责非聊天鉴权和私答读取，
 ### Task-G12 — 取消组织上级判定，按原事项交办与接班
 
 - **目标**　同世界岗位能点名传话、管理另一岗、沿原单收成果；本轮汇报回自己的老板对话。
-- **写面**　`apps/engine/src/execution/{agent-commands.ts,handoff-material.ts,handoff-worker.ts,ingest.ts,intervene.ts,message-source.ts,role-agent.ts,role-input.ts,round-config.ts,subagent-reports.ts,work-commands.ts}`、`apps/engine/test/slice-3g-12/**`、`apps/engine/test/stage-3/task-3f-04/appointments.test.ts`、`apps/engine/test/stage-3/task-3f-07/field.test.ts`、`apps/engine/test/stage-3/task-3g-12/**`、`apps/engine/test/stage-3/task-i18/relay.test.ts`、`apps/engine/test/stage-3/task-ichain/appointments.test.ts`、`fixtures/field-regressions/{U19a.json,U19b.json,U20.json,U21.json}`、`packages/command-runtime/src/{assignment-commands.ts,group-commands.ts,harness-ports.ts,occupancy-commands.ts,organization-commands.ts,work-ports.ts}`、`packages/domains/assignments/src/{todos.ts,work.ts}`、`packages/domains/occupancy/src/{close-worker.ts,handoff-input.ts,handoff.ts,subagents.ts}`、`packages/domains/organization/src/{relations.ts,workers.ts}`、`packages/domains/workspaces/src/{files.ts,trees.ts}`、`packages/search-views/src/original-links.ts`、`presets/default/roles/{leader.json,pm.json,raw.json}`。岗位角色提示为 G04 改名后的 raw.json 及 leader.json、pm.json。本窗不写 mail-routes.ts、world-commands.ts 或 schema。另含 `packages/command-runtime/test/stage-2/task-6/trusted-frame.test.ts`、`apps/engine/test/stage-2/task-27/subagent-reports.test.ts` 和第 8 节上级判定旧签名专项，限本单直接导致失败的既有测试。
+- **写面**　`apps/engine/src/execution/{agent-commands.ts,handoff-material.ts,handoff-worker.ts,ingest.ts,intervene.ts,message-source.ts,role-agent.ts,role-input.ts,round-config.ts,subagent-reports.ts,work-commands.ts}`、`apps/engine/test/slice-3g-12/**`、`apps/engine/test/stage-3/task-3f-04/appointments.test.ts`、`apps/engine/test/stage-3/task-3f-07/field.test.ts`、`apps/engine/test/stage-3/task-3g-12/**`、`apps/engine/test/stage-3/task-i18/relay.test.ts`、`apps/engine/test/stage-3/task-ichain/appointments.test.ts`、`fixtures/field-regressions/{U19a.json,U19b.json,U20.json,U21.json}`、`packages/command-runtime/src/{assignment-commands.ts,group-commands.ts,harness-ports.ts,occupancy-commands.ts,organization-commands.ts,work-ports.ts}`、`packages/domains/assignments/src/{todos.ts,work.ts}`、`packages/domains/occupancy/src/{close-worker.ts,handoff-input.ts,handoff.ts,subagents.ts}`、`packages/domains/organization/src/{relations.ts,workers.ts}`、`packages/domains/workspaces/src/{files.ts,trees.ts}`、`packages/search-views/src/original-links.ts`、`presets/default/roles/{leader.json,pm.json,raw.json}`。岗位角色提示为 G04 改名后的 raw.json 及 leader.json、pm.json。本窗不写 mail-routes.ts、world-commands.ts 或 schema。另含 `packages/command-runtime/test/stage-2/task-6/trusted-frame.test.ts`、`apps/engine/test/stage-2/task-27/subagent-reports.test.ts` 和第 8 节上级判定旧签名专项，限本单直接导致失败的既有测试。 另含首派 BLOCKED 后调度方补入（协调 519）：`packages/command-runtime/src/ports.ts`（`MemorySourceContext` 加纠偏关联的原事项目标）、`packages/sqlite-store/src/{memory-publication.ts,memory-publication-pending.ts}`、`apps/engine/src/memory/consume-final.ts`（发布与补记重放时同步写纠偏原文指向原单、派单原信或原请求的 `supplements` 显式关系）、`apps/engine/src/mcp/tool-schema.ts`（删「父岗位」「supervises」旧提示）。不改 schema，`Correction` 与 `work.json` 不加字段。
 - **动作**　移除 controlsChild 和按上级推 actor/收件/读权限的逻辑。岗位与老板可管理同世界任意岗，单停真实厂商子项仍验父轮、代次和已证驱动能力。临时岗按原创建请求冻结任命、执行机、目录、范围，随后独立。组职责按明确组/链接版本，原单冻结 origin，转单/返工沿原号；主动传话点明收件人，本轮最终回复只进 owner/本岗。纠偏只在交办方原事项关联原文，移除 supervisorAtSource/read-direct-report-chat。同世界普通工作记录可主动查看，私料和盲评依原授权。 派单/交还由 assignment-commands.ts、work-commands.ts 取原单；定向传话由 group-commands.ts 取实际双方；干预及最终汇报由 intervene.ts、ingest.ts 取原动作与本岗。纠偏入口在 original-links.ts 与原单/原文写者接显式关系。RAW、Leader、PM 提示移除上级标签；G11 独占 mail-routes.ts、world-commands.ts 的公共聊天读路径。
 - **本地证明与完成标志**　契约退出 2–5 各建可独立重开的零节点世界：静默/点名、同轮传话和汇报；定向/公开竞争认领一胜、显式转单/他岗停临时岗；子单/原单交真文件及返工；暂停/换人后原岗收件，携进度和清空两种接班。移除传输行再按原单取回聊天、交货摘要、纠偏、未消费来信及原账。同岗跨两节点后逐单核目录；无链接岗可管理，不能误停另一厂商子项。
 - **依赖**　G05、G08、G09、G11
