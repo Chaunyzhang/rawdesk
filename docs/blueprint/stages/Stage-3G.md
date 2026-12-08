@@ -56,7 +56,7 @@
 |---|---|---|
 | 1，7 的模板/范围 | G03/G04/G05/G07 → 公司及零节点世界 | Requirement-3、8；Atom-52、111、113、119、121、126、127、129–131。模板不能赋权，任命可换，原归属可追。 |
 | 2–5，7 的协作/纠偏 | G08/G09/G12 → 每例独立的最小世界 | Requirement-2、5；Atom-31、32、54、58、59、88、92、93、109、117。传话、汇报、交货各归原处。 |
-| 5 的三种交接 | G12、G18 → 原岗与接班首轮，G16 → 三家现场 | Requirement-1、Atom-70。核真实首轮提示词、摘要原文和原轮账。 |
+| 5 的三种交接与远端续会话 | G12、G18 → 接班首轮和同岗远端普通两轮，G16 → 三家及双机现场 | Requirement-1「能连续运行几个月，重启后接着做」、Atom-70。核首轮提示词、摘要原文、原轮账和远端第二轮的会话连续性。 |
 | 6，10 | G09/G13/G14 → 六类故障、双实例及原账 | Requirement-1、8、13；Atom-3、4、5、51、69、91、99、107、116、125。本人批准、实际执行和费用各有证据。 |
 | 8，9 | G01/G06/G08/G09/G10/G11/G14/G15 → 真删后逐入口读取 | Requirement-1、4、6；Atom-58、61、67、73、88、93、109、117。原文与实际受众保真，收件、消费和办完可区分。 |
 | 11 | G04/G05/G06/G15 → 新库、旧库拒绝、两端签注 | 新契约一份，SQL 定义与版本同步。 |
@@ -70,7 +70,7 @@
 | 1 | 公司与最小世界从同一入口创建、重开，以显式范围开工 | G01、G02、G03、G17、G04、G05（1–3） | 核唯一 RAW、对象来源、任命/预算/授权及新库。G17 在并行常跑集复验故障重放 ≤5 秒。用 G05 的生产审阅源和新版范围参数过构建与 U14。 |
 | 2 | 业务提交即有原文，岗位按在途输入开轮，活动按页续读 | G06、G07、G08、G09、G10（4–5） | 验保存点失败与补记、共同鉴权、原轮部分消费和活动断点；用独立样库查已清信的原件。执行 G07 的同源原生审阅证明。 |
 | 3 | 聊天可续读，同级岗位能交办、恢复并按原号确认两端结果 | G11、G12、G13、G14（6–8） | 两个独立根经公开操作交货，核分页、原轮与账桶、已知完成位置的确认和乱序重报。可控样本供应终态，不依赖后片的自动删除。 |
-| 4 | 最后依赖解除即真删，两端办完仍可取回原文和成果 | G15、G18、G16（9–11） | C/D 用小库验证自动删除前后崩溃、跨片读口与断点，另验原设备写摘要、目标设备接班及失败改选；G16 交最终候选。调度在阶段收尾另跑完整矩阵与 F 现场。 |
+| 4 | 最后依赖解除即真删，两端办完仍可取回原文和成果 | G15、G18、G16（9–11） | C/D 用小库验证自动删除前后崩溃、跨片读口与断点，另验原设备写摘要、目标设备接班、失败改选及远端连续两个普通轮；G16 交最终候选。调度在阶段收尾另跑完整矩阵与 F 现场。 |
 
 第 1 片含六张施工单。依工程规范，调度将同波 G02 和 G17 的交付放在同一候选，按两单改动的并集过一次 B，保留常跑集并行负载及两单各自的 A、审查和结果归属；本片共五次交付 B。按 1 → 2 → 3 → 4 顺序收口，每片只消费本片和已完成片的产物。每片 C/D 使用当片最后的候选。片末测速调用 F11 的 `--mode slice`，只计原三批，D 合计 ≤8 分钟，每片总计 ≤25 分钟。首次真实删除及跨片复核在第 4 片。十万档与 96 封积压的独立段末入口见第 10 节。
 
@@ -96,7 +96,7 @@
 | 7 | G12 | 3 | G05、G08、G09、G11 | Hydrogen | 取消组织上级判定，按原事项交办与接班 |
 | 8 | G14 | 3 | G08、G09、G11、G12、G13 | GPT（Astra max） | 两端按原号确认整信终态和附件 |
 | 9 | G15 | 4 | G02、G06、G08、G09、G10、G11、G12、G14 | Hydrogen | 按真实依赖完成整封信的物理删除 |
-| 10 | G18 | 4 | G12、G13、G14、G15 | Hydrogen | 摘要交接，三端读取同一进度与结果 |
+| 10 | G18 | 4 | G12、G13、G14、G15 | GPT（Astra max） | 摘要交接与远端续会话 |
 | 11 | G16 | 4 | G02、G07、G12、G13、G15、G17、G18 | Hydrogen | 交割接表、测速证据和逐项现场结果 |
 
 G18 的文件移交和收尾顺序如下，其余前置见上表。
@@ -107,7 +107,7 @@ flowchart LR
   G13 -->|原账号开轮和结算| G18
   G14 -->|生成契约和 MCP 说明| G18
   G15 -->|轮终和世界写者| G18
-  G18 -->|三种交接的同版样例| G16
+  G18 -->|三种交接及远端普通两轮样例| G16
 ```
 
 最长依赖链 11 项，例如 G01 → G04 → G05 → G06 → G10 → G11 → G12 → G14 → G15 → G18 → G16。估时按最多三张独立施工单并行、同机门槛排队、每波含一轮审查计，修复阶段交接后约 8–11 个工作日；等待产品锁版、本人或真机窗口的日历时间另计。
@@ -429,16 +429,20 @@ G01 交付共用读口与包导出。G06 负责非聊天鉴权和私答读取，
 - **依赖**　G02、G06、G08、G09、G10、G11、G12、G14
 - **派给谁**　Hydrogen。
 
-### Task-G18 — 摘要交接
+### Task-G18 — 摘要交接与远端续会话
 
-- **目标**　在岗换人可选 `carry`（原文）、`summary`（摘要）、`clear`（清空）。选择摘要时，接班 Agent 第一轮拿到交出方写的进度和下一步。
+- **目标**　在岗换人可选 `carry`（原文）、`summary`（摘要）、`clear`（清空）。选择摘要时，接班 Agent 第一轮拿到交出方写的进度和下一步。远端执行机上的同一岗位连续开普通轮，第二轮能接着第一轮的内容工作。
 - **写面**　`packages/contracts/schema/{harness.json,round.json}`、`packages/contracts/generated/**`、`packages/command-runtime/src/{account-commands.ts,occupancy-commands.ts,harness-ports.ts,ports.ts}`、`packages/domains/occupancy/src/{handoff.ts,handoff-input.ts,attempt.ts}`、`apps/engine/src/execution/{placement.ts,handoff-material.ts,handoff-worker.ts,round-preparation.ts,round-admission.ts,wake.ts,dispatch.ts,ingest.ts,schedule.ts,open-round.ts,round-control.ts,reconnect-actions.ts,peer-placement.ts,peer-round-actions.ts}`、`apps/engine/src/runtime/final-reader.ts`、`apps/supervisor/src/{peer-executor.ts,peer-host.ts}`、`apps/engine/src/mcp/tool-schema.ts`、`packages/sqlite-store/src/writer.ts`、`apps/cli/src/main.ts`、`apps/engine/test/stage-2/task-25/placement.test.ts`、`apps/engine/test/stage-3/task-3g-18/**`、`apps/engine/test/slice-3g-18/**`。另含第 8 节交接结案旧断言专项，以直接失败和逐文件移交为准。生成物由 schema 同源生成。CLI、MCP 沿现有命令登记与校验器，三个入口直接使用当前枚举。老板原话：「旧的都删别听傻逼 gpt 的防御性建议」。
 - **动作**
   1. 在 `harness.json` 的 ReplaceOccupancyParams、BindAccountParams、SelectAgentParams 共用同一组三值；带执行机位置的 replace 沿其引用校验。CLI 命令参数、MCP 工具描述和桌面契约同步。在岗必须显式选方式，首次绑定或选 Agent 可照常省略。远端目标的容量探测覆盖三个入口，取实际目标配置和配置摘要。
   2. 世界写者先登记交接号、原任命代次、原会话和目标配置，立即回受理号。原岗忙时等真实轮终，原轮可继续收回报和接受老板接管；普通下一轮来信留在途。此时不走现有 replace 的撤权、摘除 attempt 和释放树步骤。同岗自己调用 MCP 也能先返回并结束当前轮。空闲后只在原厂商会话开一轮，以交接号标识这次系统输入，复用发生项输入帧的 prompt 字段传写作要求，由交接办理器驱动这一轮，摘要轮的输入只有写作要求，`messageIds` 为空。将交接号和摘要 attempt 的关联冻结在本轮意图；`open-round.ts` 与 `reconnect-actions.ts` 创建或重建控制时均按该意图识别摘要轮。`round-control.ts` 的公共 drive 保留 `driveInterrupt` 和必要的权限处理，跳过 `takeHarnessMail` 和 `takeInterventionMail`，包括无插话能力时标记 nextRound 的分支。轮前积压和写作中新到的来信保持原投递状态。预算按交出时冻结的工作范围（世界或节点）和实际写摘要的原账号，从世界主机取得本轮独立预留，按正常开轮的许可与消费号结算；未报用量沿 G13 标未知或估算。新岗首轮另记。
   3. 取接班配置的 `contextTokens` 减设置、工具描述（含信箱、记忆工具与分隔符）、输出预留和估算余量；有目标编码器就用该版计数且估算余量为零，缺编码器时沿 `utf8-bytes-v1` 加目标配置的估算余量。把可用长度告诉交出方，轮终复量含摘要标题的实际提示词。没有可用容量、无法确定目标容量、正式回复为空或整段超额就报具体原因。完整正式回复照常存原文，即便超额也不截改原话。只有合预算且属于本次原轮的成功终稿才可进入新岗提示词，不取草稿、压缩产物或其他轮回复。
-  4. 在交出方设备续同一个厂商会话。本机先用身份相符且可用的原活树；无活树时，由 `latestVendorRound` 按岗位、原任命代次和原会话取已验证的 `vendorSessionId`，取该轮的 `sourceTree`，用 `generation = vendorConnectionGeneration + 1` 冷续开。本机和远端若原代次从未产生过已验证的厂商句柄，直接失败「原会话尚未建立」，不得开空白会话代写。
-  5. 远端摘要轮分配新的 `tree.launchId`。主机通过 `round-admission.ts` 将 `resume{vendorSessionId,generation,sourceTree}` 随 `PeerOpenContext` 固定并传到执行机。执行机核原岗位、账号、代次、设备和树身份，安全退出仍占同一厂商会话的空闲旧树，或验证原进程已退出，才允许新树占用。Codex 的 `meterSource` 从执行机本地 `sourceTree` 的检查点取得，随 resume 交驱动宿主接续原计量。无法证实旧树退出、冷续开失败或回报会话不符，均报告「原会话不可续」，保留原岗位任命，已退出的旧树如实显示。重连或重放仍查同一摘要尝试。世界主机从配对通道按交接号、设备、会话、代次及 attempt 收终稿，只落一次原文。写好后复核目标配置及原任命，旧方资源释放有据才发布新代次。新 Agent 首轮由现有领取通道取得基础提示词和摘要。三种方式都由 Agent 自行查记忆。
+  4. 摘要轮在交出方设备续同一个厂商会话。本机先用身份相符且可用的原活树。无活树时，由 `latestVendorRound` 按岗位、原任命代次和原会话取已验证的 `vendorSessionId` 和该轮的 `sourceTree`，用 `generation = vendorConnectionGeneration + 1` 冷续开。本机和远端的摘要轮在原代次从未建立厂商会话时，直接失败「原会话尚未建立」。
+  5. 远端普通新轮与摘要轮共用同一条冷续开路径。
+     - **选会话。** 主机按完整岗位地址、岗位会话和任命代次从 `latestVendorRound` 取最近一次已验证的厂商句柄，核原账号、设备和对应的 `sourceTree`。本代首次建立厂商会话的普通轮新开，换 Agent 或清空后的首轮也在新代建立会话。已有原轮但缺少可验证句柄时，先按原尝试查证。只有证实从未建立会话且原输入未发，普通轮才可按首次开轮办理。
+     - **交替占用。** 每个普通新轮及摘要轮各分配新的 `tree.launchId`。同一尝试的重放使用已登记的 launchId、句柄及许可。主机在 `round-admission.ts` 将 `resume{vendorSessionId,generation,sourceTree}` 随 `PeerOpenContext` 固定并传到执行机，连接代次取原值加一。执行机核原岗位、账号、代次、设备和树身份。旧树仍在时，确认原轮结束，再让空闲旧树退出并取得退出证据。旧树已退时，核实退出记录属于原树。退旧树和开新树之间发生重启，按登记核对两树及原许可，确认旧树已退、新树尚未启动才放行。已启动则核实身份接回。Codex 从执行机本地 `sourceTree` 的检查点取得 `meterSource`，随 resume 传给驱动宿主。宿主要在发送业务输入前核对续开的厂商会话号，旧端无法证明续开或无法核实占用时按下述失败路径处理。
+     - **普通轮续开失败。** 厂商会话不存在、续开协议不支持或返回身份不符，沿本机现行规则拒绝该次开轮。能够证明业务输入未发时，释放原尝试和预留，来信回队列。发送结果未知时，原尝试标记 `needsReconciliation`，保留原输入和消费号供核对，账按原许可的消费证据处理。老板能查到尝试号、原因和输入去向。远端以认证回执、原许可及消费状态作同样判定。断线、旧树退出不明或句柄核验失败均不足以认定未发，也不能据此另开空白会话接单。[本机续开拒绝](../../../apps/driver-host/src/vendor-adapter.ts#L53) · [Codex 句柄核验](../../../packages/driver-codex/src/app-server.ts#L44) · [本机未发与待核对分支](../../../apps/engine/src/execution/dispatch.ts#L220) · [本机预留处置](../../../packages/domains/budget/src/settle.ts#L286) · [远端原号回执核验](../../../apps/engine/src/execution/round-admission.ts#L297)
+     - **摘要交接结案。** 无法证实旧树退出、冷续开失败或回报会话不符，均报告「原会话不可续」，保留原岗位任命，按退出证据显示旧树状态。重连或重放查同一摘要尝试。世界主机从配对通道按交接号、设备、会话、代次及 attempt 收终稿，只落一次原文。写好后复核目标配置及原任命，旧方资源释放有据才发布新代次。新 Agent 首轮由现有领取通道取得基础提示词和摘要。三种方式都由 Agent 自行查记忆。
   6. 在 `round.json` 定义 `OccupancyStatus.summaryHandoff`。缺省参数读岗位现况，有在办摘要交接才附交接号和阶段。等原轮结束报 `waiting`，开始准备摘要轮报 `opening`。`ingest.ts` 收到匹配摘要 attempt 的 `driver.cancelReady` 或先到的模型活动、工具回报即报 `writing`；发送前的 `driver.roundOpenedV2` 不推进阶段。零来信摘要轮无需 `driver.accepted`。首个有效回报若就是 `driver.terminal`，直接按终稿、取消或错误证据进入 `ready` 或失败，不补造中间状态。只有成功终稿已存原文且整段通过目标容量校验才报 `ready`。后到证据不能回退已发布阶段。
   7. `carry / summary / clear`（含 reset 的清空交接）结案同笔删除在办步骤，按原命令六元键及请求摘要原地更新 `command_receipts` 的受理回执，终态回执保留 `actionId = handoffId`；首轮待领输入在确认交付后清理。按原命令重放及重复办理均取同一终态。传 `params.handoffId` 时，`final-reader.ts` 先核调用者对目标岗位的读取权限，按完整岗位地址与交接号读在办步骤；已删则在 `command_receipts` 按 `world_id`、`request_json.target` 的完整岗位地址、换人操作及 `receipt_json.actionId = handoffId` 查终态。按号查摘要时，`summaryHandoff` 返回 `applied` 加 `occupancyGeneration`，或 `failed` 加 `reason`。查不到与拿其他岗位的号查本岗给同一未命中结果。原 `handoff` 字段仍表达驱动会话资源。
   8. 摘要失败原因使用固定枚举：`sessionNotEstablished` 原会话尚未建立、`sessionUnavailable` 原会话不可续、`accountOffline` 账号掉线、`waitTimeout` 等原轮超时、`writingTimeout` 写作超时、`interrupted` 被打断、`emptyReply` 回复为空、`capacityUnknown` 无目标容量证据、`inputTooLarge` 超出接班容量。其余开轮或厂商执行失败报 `roundFailed` 并沿原轮查具体故障。失败回执沿用 `FailedReceipt`，只用既有 `error.code` 与规范化的 `error.location`（`handoff.summary.<原因枚举>`）表达原因，保留必填的关联与重试字段。`CommandError` 无需扩展。状态读口从终态回执还原同一 reason，桌面与 CLI 用同一原因表显示。失败解除本次交接占用，保留原代次和原暂停设置，由发起方另选原文或清空。等待和写作各有截止时刻，重启沿原期限。迟报按原轮记原文和费用，不能发布新任命。
@@ -446,15 +450,16 @@ G01 交付共用读口与包导出。G06 负责非聊天鉴权和私答读取，
   - 本机及回环配对的远端各在摘要轮放一封待处理来信，经首次登记及重连控制触发 drive，核写作输入零来信、工具未插话、投递行未动，接班后才领取。原工作轮忙时可自然结束。老板打断摘要轮后查 `interrupted` 及原任命，仍可手动改选。
   - 零来信的假驱动只按真实回报推进：发 roundOpenedV2 仍为 opening，cancelReady 或先到的模型活动/工具回报才为 writing；一包直接终态可到 ready 或 failed。超容量终稿逐字留原文，交接报 inputTooLarge。原岗从未开轮时查 sessionNotEstablished，摘要轮的外发和费用均为零。另分例验断线、会话已关、空稿及两种超时，使用可控时钟。
   - 两个独立根交换交出方与接班方的位置。本机丢失活树后用原句柄续开。交出方在远端时核旧树退出先于新树占用、launchId 已换、厂商会话号相同、连接代次递增；Codex 计量从原检查点接续。续开被拒仍保留原任命。核原账一次、接班首轮另账，同号重放、迟报均不重开。
+  - 远端普通轮用两个独立实例根、回环配对和假驱动走正式开轮入口。假驱动仅按厂商会话号保存第一轮收到的识别词，新会话读不到该词。第二轮只问上一轮的词。复用同一用例分别从旧树已退、原轮结束但旧树仍驻留两个起点运行。核第二轮实际收到第一轮的 vendorSessionId、新 launchId、递增的连接代次，正确答出识别词。按进程启退事件验同一会话最多一个持有者。单独在退旧树后重启再办原尝试，核只开一次、只消费一次。分例让厂商拒绝已丢失的句柄或回错身份，按本机判据核确证未发回队、发送结果未知按原号待核。核无空白会话接单。换 Agent 和清空后各核新代首轮取得新句柄。实现前先在原基线记录第二轮没有 resume 的失败，修后用同一入口复跑。
   - 三种交接都验结案步骤消失、按原命令重放得终态、重复办理只任命一次。按交接号查本岗摘要成功代次及各失败原因；用别岗交接号与不存在的号得到同一未命中结果。等首轮领取后核临时输入已清、摘要原文可读。本地证明用假驱动，真实账号交第 10 节 F。
 - **依赖**　G12、G13、G14、G15
-- **派给谁**　Hydrogen。老板定的分工：「方案还是 gpt 写吧，实现让 hy」。开轮恢复、跨机回报和记账沿用现有通道，新增的是交接输入、阶段与呈现。
+- **派给谁**　GPT（Astra max）。原摘要任务按老板「方案还是 gpt 写吧，实现让 hy」排工。本次并入远端普通轮后，主机与执行机要在退旧树、开新树之间处理并发回报和崩溃恢复。错接空白会话仍会正常回话，却静默丢失上轮上下文，重复开轮还可能重复消费，常规单机和单轮测试看不出。
 
 ### Task-G16 — 交割接表、测速证据和逐项现场结果
 
 - **目标**　调度拿同一候选核销十三项退出，产品仓据实际机器字段锁版联验。
 - **写面**　`apps/driver-host/test/stage-3/task-3f-08/field.test.ts`、`apps/engine/test/stage-2/task-2/organization.test.ts`、`apps/engine/test/stage-3/task-3f-04/appointments.test.ts`、`apps/engine/test/stage-3/task-3f-07/field.test.ts`、`apps/engine/test/stage-3/task-3f-08/field.test.ts`、`apps/engine/test/stage-3/task-i10/system-messages.test.ts`、`apps/engine/test/stage-3/task-i16/{round-updates.test.ts,subscription.test.ts}`、`apps/engine/test/stage-3/task-i17/agents.test.ts`、`apps/engine/test/stage-3/task-i18/relay.test.ts`、`apps/engine/test/stage-3/task-i19/organization-notice.test.ts`、`apps/engine/test/stage-3/task-i7/agents.test.ts`、`apps/engine/test/stage-3/task-i9/{avatars.test.ts,groups.test.ts}`、`apps/engine/test/stage-3/task-ichain/appointments.test.ts`、`apps/engine/test/stage-3/task-iorg/organization.test.ts`、`apps/supervisor/test/slice-3g-16/**`、`apps/supervisor/test/stage-3/task-3f-08/field.test.ts`、`apps/supervisor/test/stage-3/task-3f-10/field.test.ts`、`apps/supervisor/test/stage-3/task-3g-16/**`、`docs/blueprint/stages/Stage-3G.md`、`fixtures/field-regressions/{U01.json,U02.json,U03.json,U04a.json,U04b.json,U05.json,U06a.json,U06b.json,U06c.json,U07a.json,U07b.json,U07c.json,U07d.json,U07f.json,U07g.json,U08.json,U09.json,U10.json,U11.json,U12.json,U13.json,U14.json,U15.json,U16.json,U17.json,U18.json,U19a.json,U19b.json,U20.json,U21.json,U22.json}`、`packages/command-runtime/test/stage-3/task-i13/settings.test.ts`、`packages/sqlite-store/test/stage-2/task-i45/inbox-time.test.ts`、`packages/system-integrations/test/stage-3/task-3f-09/field.test.ts`、`scripts/test-3f-performance.mjs`。按 F12 最终条目逐项复核；只改实际受影响的既有断言及条目。在蓝图第 5、10、12 节登记实际联验结果。
-- **动作**　接 F12 最终账本逐条登记原动作与原失效条件，交第 5 节实际接口、构建摘要和产品应锁版本。本片先交本地小规模跨片复核和可重放样例。调度在含 G15、G18 的最终候选单独调用第 10 节段末矩阵、核 F11 同候选证据、实跑批准/双机/产品端现场；产品锁版联调后才安排重装。
+- **动作**　接 F12 最终账本逐条登记原动作与原失效条件，交第 5 节实际接口、构建摘要和产品应锁版本。本片先交本地小规模跨片复核和可重放样例，含 G18 两个普通轮复用远端厂商会话的双实例记录。调度在含 G15、G18 的最终候选单独调用第 10 节段末矩阵、核 F11 同候选证据、实跑批准/双机/产品端现场；产品锁版联调后才安排重装。
 - **本地证明与完成标志**　本地用独立实例重放第 5 节样例、公开 CLI/MCP 和场景短断言；本地核 F12 全部 enforced 和外仓条目；阶段退出时调度另核完整七格和现场回证。以最终真删分支重跑两端原号、聊天断点和隐私读权。F 中登记真实账号、本人、原生平台与桌面版本/用例/结果；某项待验就明列缺项，交付蓝图与阶段通过分别记。
 - **依赖**　G02、G07、G12、G13、G15、G17、G18
 - **派给谁**　Hydrogen。
@@ -518,6 +523,7 @@ G01 交付共用读口与包导出。G06 负责非聊天鉴权和私答读取，
 | 场景 | 真实动作和核对 |
 |---|---|
 | RAW 建公司并交货 | 在锁版桌面选 RAW 的官方 Agent，让它建岗位、跨节点给另一岗派单、建临时岗、发子单、返工并交回真实文件。核原单、两级交货、持有根、摘要及本岗老板对话；换岗后从原事项取同一成果。另在无节点测试世界逐项跑退出 2–6。 |
+| Mac 主机与配对 Windows 执行机续普通轮 | 老板让 Windows 上的同一岗位连续完成两个普通轮，第一轮给一个识别词，第二轮只问上一轮的词。核第二轮能答出、厂商会话号相同、两次 launchId 不同，并登记两端构建及两轮实录。 |
 | 三家原会话写交接摘要 | 老板在场，用 Claude Code、Codex、agy 的真实账号各做一次交出方。在原会话留一个可识别的进度和下一步，由老板从桌面或 CLI 选摘要并看进度，在接班首轮核实际提示词。至少一次把接班方放在配对的另一设备；另在原会话已关时看失败原因并手动改选原文或清空。核原会话原文、原账号用量证据，登记设备、厂商、构建及结果。 |
 | 三家原生程序的输入与显示 | Claude、Codex、agy 分别在原轮发话、插话/打断，断开再订阅；保留 F08b 迟到提交用例。核驱动可归因的输入/接受/消费、草稿首字和正式回复。删信后翻历史、同时收新信、查原号终态。 |
 | 恢复与两本世界的交货 | 本机原轮断开、重启，双机原单写入后断线重连，再取原号和附件。执行机回报原主机；检查重放后只一次开轮、一次批准消费、一次交货。双账号分别观察预算/额度与逐项授权撤销；无证据的费用标未知/估算并保留原号。 |
@@ -541,4 +547,4 @@ Required Resolution = 一次列齐文件、唯一写者、所需决议或现场�
 
 ## 12. Completion
 
-**蓝图已可派工。** 修复阶段全部合入并登记实际 build/int2 后开第一波。实施共 18 单、11 波、4 个 Slice。G16 交同一候选的十三项退出、逐读端真删证据、段末候选六格加积压格、六类恢复稽核、最终协议对照和 F12 全部回归。退出 5 含三种交接，以 G18 的原岗终稿、新岗首轮和原账核对，收齐三家真实账号、配对设备及失败改选的老板现场记录。调度核对原生实跑、产品锁版及老板现场后判阶段退出。计划估时和本地替身均不作为现场验收结果。
+**蓝图已可派工。** 修复阶段全部合入并登记实际 build/int2 后开第一波。实施共 18 单、11 波、4 个 Slice。G16 交同一候选的十三项退出、逐读端真删证据、段末候选六格加积压格、六类恢复稽核、最终协议对照和 F12 全部回归。退出 5 含三种交接及远端续会话。核 G18 的原岗终稿、新岗首轮和原账，收齐三家真实账号、失败改选以及 Mac 主机配对 Windows 执行机同岗连续两轮的现场记录。调度核对原生实跑、产品锁版及老板现场后判阶段退出。计划估时和本地替身均不作为现场验收结果。
