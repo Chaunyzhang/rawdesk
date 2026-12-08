@@ -91,7 +91,8 @@ function readBatchLetterState(tx: TransactionReader, role: RoleAddress, attemptI
 }
 
 function recordInput(db: DatabaseSync, tx: WriteTransaction, intent: MailIntent, attempt: RoundAttempt,
-  report: D.VendorAccepted | D.InputConsumed) {
+  report: D.VendorAccepted | D.InputConsumed,
+  ended = Boolean(attempt.terminalSourceId) || attempt.state === 'terminated' || attempt.state === 'needsReconciliation') {
   const consumed = report.kind === 'driver.consumed';
   const { role, attemptId } = intent.round;
   const batch = tx.readRow(batchRef(report.vendorRequestId))?.value as RoundBatch | undefined;
@@ -112,7 +113,6 @@ function recordInput(db: DatabaseSync, tx: WriteTransaction, intent: MailIntent,
       if (state) letters[id] = state;
     }
   }
-  const ended = Boolean(attempt.terminalSourceId) || attempt.state === 'terminated' || attempt.state === 'needsReconciliation';
   let newlyConsumed = false;
 
   for (const id of new Set(report.messageIds)) {
@@ -242,6 +242,14 @@ export function ingestReport(db: DatabaseSync, tx: WriteTransaction, budget: Bud
   }
   if ('session' in report) observeProviderSession(tx, id, tree, report.session);
   let inputState = attempt.inputState;
+  let nextState = attempt.state;
+  if (report.kind !== 'driver.terminal' && report.kind !== 'driver.openRejected' && report.kind !== 'driver.vendorReply' &&
+      (nextState === 'starting' || (nextState === 'needsReconciliation' && reservation.state === 'reserved'))) {
+    const holder = tx.readRow({ domain: 'occupancy.current', id: intent.round.role.roleId })?.value;
+    if (holder?.attemptId === id && holder.occupancyGeneration === intent.round.occupancyGeneration &&
+        holder.sessionId === intent.round.sessionId) nextState = 'inRound';
+  }
+  const inputEnded = Boolean(attempt.terminalSourceId) || nextState === 'terminated' || nextState === 'needsReconciliation';
   switch (report.kind) {
     case 'driver.openRejected':
       tx.apply(rejectRound(tx, { permit, header: send.header as D.FrameHeader }, report));
@@ -256,7 +264,7 @@ export function ingestReport(db: DatabaseSync, tx: WriteTransaction, budget: Bud
       break;
     case 'driver.accepted':
     case 'driver.consumed':
-      inputState = recordInput(db, tx, intent, attempt, report);
+      inputState = recordInput(db, tx, intent, attempt, report, inputEnded);
       break;
     case 'driver.cancelReady':
       break;
@@ -332,14 +340,8 @@ export function ingestReport(db: DatabaseSync, tx: WriteTransaction, budget: Bud
   if (report.kind === 'driver.terminal' || report.kind === 'driver.openRejected') {
     resolveInvalidReport(tx, id);
   } else if (report.kind !== 'driver.vendorReply') {
-    let state = attempt.state;
-    if (state === 'starting' || (state === 'needsReconciliation' && reservation.state === 'reserved')) {
-      const holder = tx.readRow({ domain: 'occupancy.current', id: intent.round.role.roleId })?.value;
-      if (holder?.attemptId === id && holder.occupancyGeneration === intent.round.occupancyGeneration &&
-          holder.sessionId === intent.round.sessionId) state = 'inRound';
-    }
-    if (state !== attempt.state || inputState !== attempt.inputState)
-      put(tx, attemptRef(id), { ...attempt, state, ...(inputState !== undefined && { inputState }) });
+    if (nextState !== attempt.state || inputState !== attempt.inputState)
+      put(tx, attemptRef(id), { ...attempt, state: nextState, ...(inputState !== undefined && { inputState }) });
   }
   put(tx, receipt, { fact, header, occurredAtMs, commitSequence: tx.commitSequence });
   return ack(tx.commitSequence);

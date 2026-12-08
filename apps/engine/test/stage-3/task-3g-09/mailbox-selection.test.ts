@@ -5,12 +5,13 @@ import { groupHandlers } from '@rawdesk/command-runtime/group-commands';
 import { ledgerId } from '@rawdesk/budget/limits';
 import type { Message, RoleAddress } from '@rawdesk/contracts/base';
 import { markUnconfirmed } from '../../../src/execution/dispatch.js';
-import { interventionMailHandler, takeInterventionMail } from '../../../src/execution/intervene.js';
+import { interventionMailHandler, interventionMailSql, takeInterventionMail } from '../../../src/execution/intervene.js';
 import { prepareRound } from '../../../src/execution/prepare-round.js';
+import { roundActivitySourcesSql, roundInterventionEventsSql } from '../../../src/execution/round-activity.js';
 import { prepareRoleSession, settingsFor } from '../../../src/execution/role-input.js';
 import {
-  advanceMailPosition, attemptBatchKeys, available, deliveryRef, inputRef, nextMail, nextMailSelection,
-  prepareMailWake, put, readInFlightMailbox, refreshWake,
+  advanceMailPosition, attemptBatchesSql, attemptBatchKeys, available, deliveryRef, inFlightMailboxSql, inputRef, nextMail, nextMailSelection,
+  prepareMailWake, put, readInFlightMailbox, refreshWake, roleAttemptsSql,
 } from '../../../src/execution/wake.js';
 import { applyPendingCollection, readPendingChanges, resolvePendingChange } from '../../../src/memory/consume-final.js';
 import { mailEvidence } from '../../../src/memory/mail-evidence.js';
@@ -285,58 +286,37 @@ it('uses indexes and primary-key lookups with zero full-history or cross-role sc
     const [lo, hi] = attemptBatchKeys('att-1');
     const addr = [editor.roleId, editor.worldId, editor.deviceId, editor.instanceId];
 
-    // 1. readInFlightMailbox: must drive from mail_recipient_sequence on d, never SCAN or drive from conversations.message
-    const inboxPlan = plan(`SELECT m.value_json AS mail, d.value_json AS delivery, ms.id AS mail_source
-      FROM current_rows d
-      JOIN current_rows m ON m.domain='conversations.message' AND m.id=d.value_json ->> '$.messageId'
-      LEFT JOIN current_rows ms ON ms.domain='execution.mailSource' AND ms.id=m.id
-      LEFT JOIN current_rows mv ON mv.domain='conversations.membershipVersion'
-        AND mv.id=json_array(m.value_json ->> '$.conversationId', m.value_json ->> '$.memberVersion')
-      WHERE d.domain='conversations.delivery'
-        AND d.value_json ->> '$.recipient.roleId'=? AND d.value_json ->> '$.recipient.worldId'=?
-        AND d.value_json ->> '$.recipient.deviceId'=? AND d.value_json ->> '$.recipient.instanceId'=?
-        AND d.value_json ->> '$.status' <> 'consumed'`, ...addr);
+    // 1. readInFlightMailbox: production SQL must drive from mail_recipient_sequence on d, never SCAN or drive from conversations.message
+    const inboxPlan = plan(inFlightMailboxSql, ...addr);
     expect(inboxPlan).toContain('USING INDEX mail_recipient_sequence');
     expect(inboxPlan).not.toContain('SCAN current_rows');
     expect(inboxPlan).not.toContain('current_rows_sequence');
 
-    // 2. takeInterventionMail: must drive from mail_recipient_sequence on d, never full-scan conversations.message
-    const ivPlan = plan(`SELECT m.value_json AS mail, d.value_json AS delivery
-      FROM current_rows d
-      JOIN current_rows m ON m.domain='conversations.message' AND m.id=d.value_json ->> '$.messageId'
-      LEFT JOIN current_rows ms ON ms.domain='execution.mailSource' AND ms.id=m.id
-      LEFT JOIN current_rows i ON i.domain='execution.mailInput' AND i.id=d.id
-      JOIN current_rows e ON e.domain='conversations.roundDelivery' AND e.id=d.id
-      WHERE d.domain='conversations.delivery'
-        AND d.value_json ->> '$.recipient.roleId'=? AND d.value_json ->> '$.recipient.worldId'=?
-        AND d.value_json ->> '$.recipient.deviceId'=? AND d.value_json ->> '$.recipient.instanceId'=?
-        AND d.value_json ->> '$.status'='pending' AND ms.id IS NULL
-        AND i.value_json ->> '$.attemptId' IS NULL AND e.value_json ->> '$.state'='queued'`, ...addr);
+    // 2. takeInterventionMail: production SQL must drive from mail_recipient_sequence on d, never full-scan conversations.message
+    const ivPlan = plan(interventionMailSql, ...addr);
     expect(ivPlan).toContain('USING INDEX mail_recipient_sequence');
     expect(ivPlan).not.toContain('SCAN current_rows');
     expect(ivPlan).not.toContain('current_rows_sequence');
 
-    // 3. seatWorkspace temp Worker attempt query + PK lookups + attemptBatch range
-    const roleAttemptsPlan = plan(`SELECT value_json FROM current_rows
-      WHERE domain='occupancy.attempt' AND value_json ->> '$.binding.round.role.roleId'=?`, editor.roleId);
+    // 3. seatWorkspace temp Worker attempt query + attemptBatch range (production SQL constants)
+    const roleAttemptsPlan = plan(roleAttemptsSql, editor.roleId);
     expect(roleAttemptsPlan).toContain('USING INDEX round_history_role');
     expect(roleAttemptsPlan).not.toContain('current_rows_sequence');
 
-    const attemptBatchPlan = plan(`SELECT id FROM current_rows WHERE domain='execution.attemptBatch' AND id>=? AND id<?`, lo, hi);
+    const attemptBatchPlan = plan(attemptBatchesSql, lo, hi);
     expect(attemptBatchPlan).toContain('sqlite_autoindex_current_rows_1');
     expect(attemptBatchPlan).not.toContain('current_rows_sequence');
 
-    // 4. readRoundActivity main source query + lazy finalEvidence intervention lookup must hit round_activity_attempt
-    const activityPlan = plan(`SELECT s.id,s.value_json,s.commit_sequence,s.domain FROM json_each(?) a CROSS JOIN current_rows s
-      WHERE s.domain IN ('execution.finalEvidence','execution.mailSource','memory.original','execution.toolProgress')
-        AND s.value_json ->> '$.round.attemptId'=a.value`, JSON.stringify(['att-1']));
+    // 4. readRoundActivity main source queries (with/without sourceId) + intervention event lookup must hit round_activity_attempt
+    const activityPlan = plan(roundActivitySourcesSql(false), JSON.stringify(['att-1']));
     expect(activityPlan).toContain('USING INDEX round_activity_attempt');
     expect(activityPlan).not.toContain('SCAN current_rows');
 
-    const feInterventionPlan = plan(`SELECT value_json ->> '$.body' AS body FROM current_rows
-      WHERE domain IN ('execution.finalEvidence','execution.mailSource','memory.original','execution.toolProgress')
-        AND value_json ->> '$.round.attemptId'=?
-        AND domain='execution.finalEvidence' AND value_json ->> '$.activity.kind'='intervention'`, 'att-1');
+    const activityBySourcePlan = plan(roundActivitySourcesSql(true), JSON.stringify(['att-1']), 'src-1', 'src-1');
+    expect(activityBySourcePlan).toContain('USING INDEX round_activity_attempt');
+    expect(activityBySourcePlan).not.toContain('SCAN current_rows');
+
+    const feInterventionPlan = plan(roundInterventionEventsSql, 'att-1');
     expect(feInterventionPlan).toContain('USING INDEX round_activity_attempt');
     expect(feInterventionPlan).not.toContain('SCAN current_rows');
     expect(feInterventionPlan).not.toContain('current_rows_sequence');

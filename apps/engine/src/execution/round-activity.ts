@@ -12,7 +12,7 @@ import { originalId } from '@rawdesk/memory/originals';
 import { watermark } from '@rawdesk/sqlite-store/world-db';
 import { originalOwnership } from '../memory/consume-final.js';
 import { messageSource } from './message-source.js';
-import { attemptBatchKeys, attemptRef, intentRef, put, type RoundBatch } from './wake.js';
+import { attemptBatchesSql, attemptBatchKeys, attemptRef, intentRef, put, type RoundBatch } from './wake.js';
 
 type Event = Omit<ActivityEvent, 'commitSequence'> & { commitSequence?: number };
 
@@ -326,6 +326,19 @@ export function canReadRound(db: DatabaseSync, caller: AuthenticatedCaller, targ
   return !!token && JSON.parse(String(token.value_json)).revoked === false;
 }
 
+const sourceDomains = "('execution.finalEvidence','execution.mailSource','memory.original','execution.toolProgress')";
+
+export function roundActivitySourcesSql(bySourceId = false) {
+  return `SELECT s.id,s.value_json,s.commit_sequence,s.domain FROM json_each(?) a CROSS JOIN current_rows s
+    WHERE s.domain IN ${sourceDomains} AND s.value_json ->> '$.round.attemptId'=a.value
+    ${bySourceId ? "AND (s.value_json ->> '$.sourceId'=? OR (s.domain='execution.toolProgress' AND s.id=?))" : ''}
+    ORDER BY s.commit_sequence,s.domain='memory.original',s.id`;
+}
+
+export const roundInterventionEventsSql = `SELECT value_json ->> '$.body' AS body FROM current_rows
+  WHERE domain IN ${sourceDomains} AND value_json ->> '$.round.attemptId'=?
+    AND domain='execution.finalEvidence' AND value_json ->> '$.activity.kind'='intervention'`;
+
 // Called inside the world's read transaction. Source commits give the order.
 // A late original or child report changes its original round at the new watermark.
 export function readRoundActivity(db: DatabaseSync, request: WorkRequest<'conversation.readRounds'>, caller: AuthenticatedCaller,
@@ -344,7 +357,6 @@ export function readRoundActivity(db: DatabaseSync, request: WorkRequest<'conver
   const role = target.roleId;
   const attemptRows = `SELECT id,value_json,commit_sequence FROM current_rows WHERE domain='occupancy.attempt'
     AND value_json ->> '$.binding.round.role.roleId'=?`;
-  const sourceDomains = "('execution.finalEvidence','execution.mailSource','memory.original','execution.toolProgress')";
   if (sourceId && !attemptId) {
     const source = db.prepare(`SELECT value_json ->> '$.round.attemptId' AS attempt FROM current_rows
       WHERE domain IN ${sourceDomains} AND (id=? OR value_json ->> '$.sourceId'=?)
@@ -390,15 +402,11 @@ export function readRoundActivity(db: DatabaseSync, request: WorkRequest<'conver
   }
   if (!rounds.size && params.part) throw pageConflict(request.commandId, 'part');
   if (!rounds.size) return { position, rounds: [] };
-  const rows = db.prepare(`SELECT s.id,s.value_json,s.commit_sequence,s.domain FROM json_each(?) a CROSS JOIN current_rows s
-    WHERE s.domain IN ${sourceDomains} AND s.value_json ->> '$.round.attemptId'=a.value
-    ${params.sourceId ? "AND (s.value_json ->> '$.sourceId'=? OR (s.domain='execution.toolProgress' AND s.id=?))" : ''}
-    ORDER BY s.commit_sequence,s.domain='memory.original',s.id`).iterate(JSON.stringify([...rounds.keys()]), ...(params.sourceId ? [params.sourceId, params.sourceId] : []));
+  const rows = db.prepare(roundActivitySourcesSql(Boolean(params.sourceId))).iterate(
+    JSON.stringify([...rounds.keys()]), ...(params.sourceId ? [params.sourceId, params.sourceId] : []));
   const readRowStmt = db.prepare('SELECT value_json FROM current_rows WHERE domain=? AND id=?');
-  const attemptBatchStmt = db.prepare(`SELECT id FROM current_rows WHERE domain='execution.attemptBatch' AND id>=? AND id<?`);
-  const interventionEventsStmt = db.prepare(`SELECT value_json ->> '$.body' AS body FROM current_rows
-    WHERE domain IN ${sourceDomains} AND value_json ->> '$.round.attemptId'=?
-      AND domain='execution.finalEvidence' AND value_json ->> '$.activity.kind'='intervention'`);
+  const attemptBatchStmt = db.prepare(attemptBatchesSql);
+  const interventionEventsStmt = db.prepare(roundInterventionEventsSql);
   const deliveredCorrections = new Map<string, Set<string>>();
   function isDeliveredCorrection(targetAttemptId: string, correctionId: string) {
     const input = readRowStmt.get('execution.mailInput', JSON.stringify([correctionId, role])) as { value_json?: unknown } | undefined;

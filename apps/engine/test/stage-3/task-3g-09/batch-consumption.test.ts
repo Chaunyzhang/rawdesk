@@ -33,7 +33,7 @@ import { mailHandlers } from '../../../src/server.js';
 import { worldCommit } from '../../../src/runtime/writer-commands.js';
 import { account, editor, fixture, host, owner, repo, world } from '../../stage-2/task-4/fixture.js';
 import { header, link, running, scope } from '../../stage-2/task-11/fixture.js';
-import { execution as peerExec, peer as peerDesc, route as peerRoute } from '../task-21/fixture.js';
+import { execution as peerExec, link as peerLink, opened as openRemote, peer as peerDesc, route as peerRoute } from '../task-21/fixture.js';
 
 function deletePerLetterRows(f: ReturnType<typeof fixture>, messageId: string, roleId: string) {
   const pair = JSON.stringify([messageId, roleId]);
@@ -240,6 +240,85 @@ it('handles intervention batches without copying bodies, blocks post-send reissu
   expect(f.write(tx => liveBoundaryBlockers(f.db, tx, f.target))).toEqual([]);
 });
 
+it('keeps letters and roundDelivery consistent when driver.accepted recovers an active needsReconciliation round vs leaving a detached round unconfirmed', () => {
+  const peerHdr = (requestId: string): D.FrameHeader => ({
+    protocolMajor: 1, sender: peerExec, receiver: host,
+    engineLaunchId: peerLink.engineLaunchId, connectionGeneration: peerLink.connectionGeneration, requestId,
+  });
+  const f = fixture();
+  try {
+    const rem = openRemote(f);
+    const { round, tree, permit, launch } = rem;
+    const target: D.VendorRoundRef = { round, vendorSessionId: 'vendor-r2', vendorConnectionGeneration: 1 };
+    const row = (domain: string, id: string) => f.write(tx => tx.readRow({ domain, id })?.value);
+    const report = (data: Parameters<typeof ingestInterventionReport>[5]) =>
+      f.write(tx => ingestInterventionReport(f.db, tx, rem.budget, peerLink, tree, data, 1000));
+
+    // Move active remote round into needsReconciliation while reservation stays 'reserved' and occupancy.current holds round
+    f.write(tx => markUnconfirmed(tx, { attemptId: round.attemptId, reason: 'lost remote open ACK' }));
+    expect(row('occupancy.attempt', round.attemptId)?.state).toBe('needsReconciliation');
+
+    // driver.accepted recovers attempt.state to 'inRound'; BOTH openInput.letters and roundDelivery must become 'vendorAccepted'
+    report({ kind: 'driver.accepted', header: peerHdr('rec-open'), target, vendorRequestId: 'open-rec', messageIds: ['original'], evidenceRef: 'ev/rec-open' });
+    expect(row('occupancy.attempt', round.attemptId)?.state).toBe('inRound');
+    expect((row(openInputRef(round.attemptId).domain, round.attemptId) as RoundBatch | undefined)?.letters?.original)
+      .toEqual({ state: 'vendorAccepted', evidenceRef: 'ev/rec-open' });
+    expect(row('conversations.roundDelivery', deliveryRef('original', editor.roleId).id))
+      .toMatchObject({ state: 'vendorAccepted', evidenceRef: 'ev/rec-open' });
+
+    // Also verify active intervention batch during needsReconciliation recovers both batch.letters and roundDelivery together
+    report({
+      kind: 'driver.roundOpenedV2', header: peerHdr('opened-r2'), target,
+      session: { tree, driverLaunchId: 'fixture-driver', vendorInstanceId: 'vendor-r2' },
+      openRequestId: launch.header.requestId, sourceRef: 'raw/open-r2',
+      runtime: {
+        execution: peerExec, authMode: 'subscription', accountRef: permit.binding.accountRef,
+        accountConfigVersion: permit.binding.accountConfigVersion, driverId: 'codex',
+        platform: process.platform, configurationDigest: 'cfg', actualDriverVersion: '1',
+      },
+      workspaceIdentity: { workspace: launch.workspace, volumeId: 'volume', fileId: '.' },
+    });
+    expect(f.post(scope, 'rec-iv', undefined, editor).status).toBe('received');
+    const ivFrame = f.write(tx => takeHarnessMail(f.db, tx, round, peerLink, 'inRound'))!;
+    f.write(tx => markUnconfirmed(tx, { attemptId: round.attemptId, reason: 'lost remote iv ACK' }));
+    expect(row('occupancy.attempt', round.attemptId)?.state).toBe('needsReconciliation');
+    report({ kind: 'driver.accepted', header: peerHdr('rec-iv-acc'), target, vendorRequestId: ivFrame.header.requestId, messageIds: ['rec-iv'], evidenceRef: 'ev/rec-iv' });
+    expect(row('occupancy.attempt', round.attemptId)?.state).toBe('inRound');
+    expect((row(batchRef(ivFrame.header.requestId).domain, ivFrame.header.requestId) as RoundBatch | undefined)?.letters?.['rec-iv'])
+      .toEqual({ state: 'vendorAccepted', evidenceRef: 'ev/rec-iv' });
+    expect(row('conversations.roundDelivery', deliveryRef('rec-iv', editor.roleId).id))
+      .toMatchObject({ state: 'vendorAccepted', evidenceRef: 'ev/rec-iv' });
+  } finally {
+    f.db.close();
+  }
+
+  // Conversely, when remote attempt is detached from occupancy.current and stays needsReconciliation, BOTH sides are written as needsReconciliation
+  const det = fixture();
+  try {
+    const remDet = openRemote(det);
+    const { round: detRound, tree: detTree } = remDet;
+    const detTarget: D.VendorRoundRef = { round: detRound, vendorSessionId: 'vendor-det', vendorConnectionGeneration: 1 };
+    det.write(tx => {
+      markUnconfirmed(tx, { attemptId: detRound.attemptId, reason: 'superseded holder' });
+      put(tx, { domain: 'occupancy.current', id: editor.roleId }, {
+        ...tx.readRow({ domain: 'occupancy.current', id: editor.roleId })!.value,
+        attemptId: 'other-attempt',
+      });
+    });
+    det.write(tx => ingestInterventionReport(det.db, tx, remDet.budget, peerLink, detTree, {
+      kind: 'driver.accepted', header: peerHdr('det-open'), target: detTarget,
+      vendorRequestId: 'det-req', messageIds: ['original'], evidenceRef: 'ev/det-open',
+    }, 1000));
+    expect(det.write(tx => tx.readRow({ domain: 'occupancy.attempt', id: detRound.attemptId })?.value.state)).toBe('needsReconciliation');
+    expect((det.write(tx => tx.readRow(openInputRef(detRound.attemptId))?.value) as RoundBatch | undefined)?.letters?.original)
+      .toEqual({ state: 'needsReconciliation', evidenceRef: 'ev/det-open' });
+    expect(det.write(tx => tx.readRow({ domain: 'conversations.roundDelivery', id: deliveryRef('original', editor.roleId).id })?.value))
+      .toMatchObject({ state: 'needsReconciliation', evidenceRef: 'ev/det-open' });
+  } finally {
+    det.db.close();
+  }
+});
+
 it('exercises interrupt withdrawnBeforeSend, markUnconfirmed, handoff retireInputs, peerRoundAction failed, and peerOpenRecovery', async () => {
   const f = fixture();
   try {
@@ -295,7 +374,6 @@ it('exercises interrupt withdrawnBeforeSend, markUnconfirmed, handoff retireInpu
         agent: { pid: 11, parentPid: 1, processGroupId: 1, startedAtUnixMicros: 1 },
         proxy: { pid: 1, parentPid: 1, processGroupId: 1, startedAtUnixMicros: 1 },
       });
-      f.db.prepare("SELECT 1").get();
       ingestInterventionReport(f.db, tx, f.budget, localLink, consumedOpen.frame.tree, {
         kind: 'driver.accepted', header: header('acc-keep'), target, vendorRequestId: 'vr-keep', messageIds: ['withdraw-msg'], evidenceRef: 'ev-keep',
       });

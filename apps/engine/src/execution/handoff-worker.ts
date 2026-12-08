@@ -27,7 +27,7 @@ import { mailNotSent } from './intervene.js';
 import { releaseExitedResources } from './subagent-reports.js';
 import { abandonedRequest, closeProviderRequests } from './provider-requests.js';
 import { settingsFor } from './role-input.js';
-import { attemptBatchKeys, attemptRef, deliveryRef, inputRef, intentRef, nextMailSelection, openInputRef, put, refreshWake, requeueUnsentMail, type FrozenLetterState, type MailIntent, type RoundBatch } from './wake.js';
+import { attemptBatchesSql, attemptBatchKeys, attemptRef, deliveryRef, inputRef, intentRef, nextMailSelection, openInputRef, put, refreshWake, requeueUnsentMail, type FrozenLetterState, type MailIntent, type RoundBatch } from './wake.js';
 
 type CarryRequest = Parameters<typeof prepareHandoffMaterial>[2];
 type Profile = {
@@ -181,7 +181,7 @@ function retireInputs(db: DatabaseSync, tx: WriteTransaction, attempt: RoundAtte
   if (!released && open && openChanged) put(tx, openInputRef(round.attemptId), { ...open, letters: openLetters });
   const [lo, hi] = attemptBatchKeys(round.attemptId);
   const promptIds = new Set<string>();
-  for (const row of db.prepare(`SELECT id FROM current_rows WHERE domain='execution.attemptBatch' AND id>=? AND id<?`).all(lo, hi)) {
+  for (const row of db.prepare(attemptBatchesSql).all(lo, hi)) {
     const [, prompt] = JSON.parse(String(row.id)) as [string, string];
     promptIds.add(prompt);
   }

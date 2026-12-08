@@ -26,7 +26,7 @@ import type { EngineAssembly } from '../server.js';
 import { markUnconfirmed } from './dispatch.js';
 import { ingestReport, InvalidDriverReport, sameVendorRound } from './ingest.js';
 import { currentProviderSession, currentRoundLink, issuedPermission, resolveIssuedForm } from './provider-requests.js';
-import { attemptBatchKeys, attemptBatchRef, attemptRef, batchRef, deliveryRef, dispatchWorkspace, matchesMailGroup, mailScope, inputRef, intentRef, openInputRef, put, requeueUnsentMail, returnUnsentOccurrence, type FrozenLetterState, type MailIntent, type RoundBatch } from './wake.js';
+import { attemptBatchesSql, attemptBatchKeys, attemptBatchRef, attemptRef, batchRef, deliveryRef, dispatchWorkspace, matchesMailGroup, mailScope, inputRef, intentRef, openInputRef, put, requeueUnsentMail, returnUnsentOccurrence, type FrozenLetterState, type MailIntent, type RoundBatch } from './wake.js';
 
 const vendorRef = (id: string) => ({ domain: 'execution.vendorRound', id });
 const readyRef = (id: string) => ({ domain: 'execution.cancelReady', id });
@@ -128,36 +128,38 @@ function currentAttempt(tx: TransactionReader, round: RoundRef) {
     ? attempt : undefined;
 }
 
+export const interventionMailSql = `SELECT m.value_json AS mail, d.value_json AS delivery, a.value_json AS assignment
+  FROM current_rows d
+  JOIN current_rows m ON m.domain='conversations.message' AND m.id=d.value_json ->> '$.messageId'
+  LEFT JOIN current_rows a ON a.domain='assignments.assignment' AND a.id=m.value_json ->> '$.causeId'
+    AND a.value_json ->> '$.origin.messageId'=m.id
+  LEFT JOIN current_rows ms ON ms.domain='execution.mailSource' AND ms.id=m.id
+  LEFT JOIN current_rows i ON i.domain='execution.mailInput' AND i.id=d.id
+  JOIN current_rows e ON e.domain='conversations.roundDelivery' AND e.id=d.id
+  WHERE d.domain='conversations.delivery'
+    AND d.value_json ->> '$.recipient.roleId'=?
+    AND d.value_json ->> '$.recipient.worldId'=?
+    AND d.value_json ->> '$.recipient.deviceId'=?
+    AND d.value_json ->> '$.recipient.instanceId'=?
+    AND d.value_json ->> '$.memberVersion'=m.value_json ->> '$.memberVersion'
+    AND d.value_json ->> '$.status'='pending'
+    AND ms.id IS NULL
+    AND (a.id IS NULL OR (
+      a.value_json ->> '$.offeredTo.roleId'=d.value_json ->> '$.recipient.roleId'
+      AND a.value_json ->> '$.offeredTo.worldId'=d.value_json ->> '$.recipient.worldId'
+      AND a.value_json ->> '$.offeredTo.deviceId'=d.value_json ->> '$.recipient.deviceId'
+      AND a.value_json ->> '$.offeredTo.instanceId'=d.value_json ->> '$.recipient.instanceId'
+    ))
+    AND i.value_json ->> '$.attemptId' IS NULL AND e.value_json ->> '$.state'='queued'
+  ORDER BY m.commit_sequence, m.id`;
+
 // Called in the world writer. Hand the returned batch to the original live handle only after commit.
 export function takeInterventionMail(db: DatabaseSync, tx: WriteTransaction, round: RoundRef, mode: 'inRound' | 'nextRound') {
   const attempt = currentAttempt(tx, round);
   if (!attempt || !['inRound', 'waitingOwner'].includes(attempt.state) || tx.readRow(interruptRef(round.attemptId))) return;
   const target = tx.readRow(vendorRef(round.attemptId))?.value as D.VendorRoundRef | undefined;
   if (mode === 'inRound' && !isDeepStrictEqual(target?.round, round)) return;
-  const rows = db.prepare(`SELECT m.value_json AS mail, d.value_json AS delivery, a.value_json AS assignment
-    FROM current_rows d
-    JOIN current_rows m ON m.domain='conversations.message' AND m.id=d.value_json ->> '$.messageId'
-    LEFT JOIN current_rows a ON a.domain='assignments.assignment' AND a.id=m.value_json ->> '$.causeId'
-      AND a.value_json ->> '$.origin.messageId'=m.id
-    LEFT JOIN current_rows ms ON ms.domain='execution.mailSource' AND ms.id=m.id
-    LEFT JOIN current_rows i ON i.domain='execution.mailInput' AND i.id=d.id
-    JOIN current_rows e ON e.domain='conversations.roundDelivery' AND e.id=d.id
-    WHERE d.domain='conversations.delivery'
-      AND d.value_json ->> '$.recipient.roleId'=?
-      AND d.value_json ->> '$.recipient.worldId'=?
-      AND d.value_json ->> '$.recipient.deviceId'=?
-      AND d.value_json ->> '$.recipient.instanceId'=?
-      AND d.value_json ->> '$.memberVersion'=m.value_json ->> '$.memberVersion'
-      AND d.value_json ->> '$.status'='pending'
-      AND ms.id IS NULL
-      AND (a.id IS NULL OR (
-        a.value_json ->> '$.offeredTo.roleId'=d.value_json ->> '$.recipient.roleId'
-        AND a.value_json ->> '$.offeredTo.worldId'=d.value_json ->> '$.recipient.worldId'
-        AND a.value_json ->> '$.offeredTo.deviceId'=d.value_json ->> '$.recipient.deviceId'
-        AND a.value_json ->> '$.offeredTo.instanceId'=d.value_json ->> '$.recipient.instanceId'
-      ))
-      AND i.value_json ->> '$.attemptId' IS NULL AND e.value_json ->> '$.state'='queued'
-    ORDER BY m.commit_sequence, m.id`).all(
+  const rows = db.prepare(interventionMailSql).all(
     round.role.roleId, round.role.worldId, round.role.deviceId, round.role.instanceId);
   const inputs: Pick<Message, 'messageId' | 'body' | 'sender' | 'conversationId'>[] = [];
   const promptId = randomUUID();
@@ -288,7 +290,7 @@ function finishMailDelivery(db: DatabaseSync, tx: WriteTransaction, intent: Mail
   if (!released && open && openChanged) put(tx, openInputRef(round.attemptId), { ...open, letters: openLetters });
   if (released) return;
   const [lo, hi] = attemptBatchKeys(round.attemptId);
-  for (const row of db.prepare(`SELECT id FROM current_rows WHERE domain='execution.attemptBatch' AND id>=? AND id<?`).all(lo, hi)) {
+  for (const row of db.prepare(attemptBatchesSql).all(lo, hi)) {
     const [, promptId] = JSON.parse(String(row.id)) as [string, string];
     const batch = tx.readRow(batchRef(promptId))?.value as RoundBatch | undefined;
     if (batch && isDeepStrictEqual(batch.target?.round, round) && batch.sendEvidence?.state !== 'notSent') {

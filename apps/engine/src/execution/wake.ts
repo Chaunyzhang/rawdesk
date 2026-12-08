@@ -206,28 +206,35 @@ export type InFlightMailEntry = {
   wakes: boolean;
 };
 
+export const inFlightMailboxSql = `SELECT m.value_json AS mail, d.value_json AS delivery,
+    a.value_json AS assignment, mv.value_json AS membership, ms.id AS mail_source
+  FROM current_rows d
+  JOIN current_rows m ON m.domain='conversations.message' AND m.id=d.value_json ->> '$.messageId'
+  ${assignmentOrigin}
+  LEFT JOIN current_rows ms ON ms.domain='execution.mailSource' AND ms.id=m.id
+  LEFT JOIN current_rows mv ON mv.domain='conversations.membershipVersion'
+    AND mv.id=json_array(m.value_json ->> '$.conversationId', m.value_json ->> '$.memberVersion')
+  WHERE d.domain='conversations.delivery'
+    AND d.value_json ->> '$.recipient.roleId'=?
+    AND d.value_json ->> '$.recipient.worldId'=?
+    AND d.value_json ->> '$.recipient.deviceId'=?
+    AND d.value_json ->> '$.recipient.instanceId'=?
+    AND d.value_json ->> '$.memberVersion'=m.value_json ->> '$.memberVersion'
+    AND d.value_json ->> '$.status' <> 'consumed'
+    AND ${offeredToMatchesSql("d.value_json ->> '$.recipient")}
+    AND NOT EXISTS (SELECT 1 FROM current_rows i WHERE i.domain='execution.mailInput' AND i.id=d.id
+      AND i.value_json ->> '$.attemptId' IS NOT NULL)
+  ORDER BY m.commit_sequence, m.id`;
+
+export const roleAttemptsSql = `SELECT value_json FROM current_rows
+  WHERE domain='occupancy.attempt' AND value_json ->> '$.binding.round.role.roleId'=?`;
+
+export const attemptBatchesSql = `SELECT id FROM current_rows WHERE domain='execution.attemptBatch' AND id>=? AND id<?`;
+
 // Locate non-consumed, unoccupied deliveries for this exact recipient RoleAddress in
 // immutable send order and batch-load their membership snapshots in one pass.
 export function readInFlightMailbox(db: DatabaseSync, role: RoleAddress): InFlightMailEntry[] {
-  const rows = db.prepare(`SELECT m.value_json AS mail, d.value_json AS delivery,
-      a.value_json AS assignment, mv.value_json AS membership, ms.id AS mail_source
-    FROM current_rows d
-    JOIN current_rows m ON m.domain='conversations.message' AND m.id=d.value_json ->> '$.messageId'
-    ${assignmentOrigin}
-    LEFT JOIN current_rows ms ON ms.domain='execution.mailSource' AND ms.id=m.id
-    LEFT JOIN current_rows mv ON mv.domain='conversations.membershipVersion'
-      AND mv.id=json_array(m.value_json ->> '$.conversationId', m.value_json ->> '$.memberVersion')
-    WHERE d.domain='conversations.delivery'
-      AND d.value_json ->> '$.recipient.roleId'=?
-      AND d.value_json ->> '$.recipient.worldId'=?
-      AND d.value_json ->> '$.recipient.deviceId'=?
-      AND d.value_json ->> '$.recipient.instanceId'=?
-      AND d.value_json ->> '$.memberVersion'=m.value_json ->> '$.memberVersion'
-      AND d.value_json ->> '$.status' <> 'consumed'
-      AND ${offeredToMatchesSql("d.value_json ->> '$.recipient")}
-      AND NOT EXISTS (SELECT 1 FROM current_rows i WHERE i.domain='execution.mailInput' AND i.id=d.id
-        AND i.value_json ->> '$.attemptId' IS NOT NULL)
-    ORDER BY m.commit_sequence, m.id`).all(...mailboxAddress(role));
+  const rows = db.prepare(inFlightMailboxSql).all(...mailboxAddress(role));
   const entries: InFlightMailEntry[] = [];
   for (const row of rows) {
     const mail = JSON.parse(String(row.mail)) as Message;
@@ -334,12 +341,10 @@ export function mailScope(tx: TransactionReader, _role: RoleAddress, mail: Messa
 
 function seatWorkspace(db: DatabaseSync, tx: TransactionReader, role: RoleAddress, scope: ExecutionScope): WorkspaceRef {
   if (tx.readRow({ domain: 'organization.worker', id: role.roleId })) {
-    const attempts = db.prepare(`SELECT value_json FROM current_rows
-      WHERE domain='occupancy.attempt' AND value_json ->> '$.binding.round.role.roleId'=?`).all(role.roleId);
+    const attempts = db.prepare(roleAttemptsSql).all(role.roleId);
     const intentStmt = db.prepare(`SELECT commit_sequence, value_json FROM current_rows
       WHERE domain='execution.mailIntent' AND id=?`);
-    const attemptBatchStmt = db.prepare(`SELECT id FROM current_rows
-      WHERE domain='execution.attemptBatch' AND id>=? AND id<?`);
+    const attemptBatchStmt = db.prepare(attemptBatchesSql);
     const batchStmt = db.prepare(`SELECT commit_sequence, value_json FROM current_rows
       WHERE domain='execution.mailBatch' AND id=?`);
     const inputStmt = db.prepare(`SELECT commit_sequence, value_json FROM current_rows
