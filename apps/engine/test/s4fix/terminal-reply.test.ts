@@ -15,8 +15,9 @@ import { startWorldReader } from '@rawdesk/sqlite-store/read-worker';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { mailWakeupRef } from '@rawdesk/wakeups/mail';
 import { confirmTree, consumeOpenPermit, takeOpen } from '../../src/execution/dispatch.js';
-import { ingestInterventionReport, interventionAssembly, interventionMailHandler, takeInterventionMail } from '../../src/execution/intervene.js';
+import { ingestInterventionReport, interventionMailHandler, takeInterventionMail } from '../../src/execution/intervene.js';
 import { deliveryRef, prepareMailWake, put, roleWorkspace } from '../../src/execution/wake.js';
+import { readWorldView } from '../../src/runtime/world-views.js';
 import { mailHandlers } from '../../src/server.js';
 
 const local = { deviceId: 'desk', instanceId: 'test' };
@@ -61,13 +62,10 @@ function fixture() {
     const snapshot = await reader.request({ mailbox: { roleId: role.roleId, ...(conversationId && { conversationId }) } });
     return snapshot.conversationSnapshot!.entries.filter(e => e.kind === 'message').map(e => e.value);
   }
+  // The public delivery view, read in one transaction.
   async function deliveryStatus(role: RoleAddress, conversationId: string) {
-    const signal = new AbortController().signal;
-    const stream = interventionAssembly.readers!['conversation.deliveryStatus']!({
-      method: 'conversation.deliveryStatus', target: role, protocolMajor: 1, commandId: 'delivery-status',
-      params: { conversationId },
-    }, { caller: owner, signal, world: () => ({ changed: signal, read: query => reader.request(query ?? {}) }) });
-    for await (const result of stream) return result;
+    return write(tx => readWorldView(db, tx, { request: { method: 'conversation.deliveryStatus', target: role, protocolMajor: 1,
+      commandId: 'delivery-status', params: { conversationId } }, caller: owner, trustedOwner: true }));
   }
   const send = interventionMailHandler(mailHandlers(fileURLToPath(new URL('../../../../presets', import.meta.url)), world)('conversation.send'));
   function sendMail(messageId: string, recipient: RoleAddress, caller = owner, conversation = conversationId) {
@@ -199,8 +197,8 @@ it('keeps a later owner round and its final reply attached to the new owner mess
   expect(f.read(deliveryRef(final, worker.roleId))).toBeUndefined();
 });
 
-// #18: only real deliveries participate in the consumption cursor.
-it('advances the cursor only through the wake when the Worker reports later', () => {
+// #18: only real deliveries are consumed.
+it('consumes only the waking letter when the Worker reports later', () => {
   const f = fixture();
   const running = f.startPm();
   f.sendMail('owner-next', pm);
@@ -214,18 +212,17 @@ it('advances the cursor only through the wake when the Worker reports later', ()
     messageIds: ['owner-next'] });
   f.open(next);
   expect(f.read(deliveryRef(workerReply, pm.roleId))).toBeUndefined();
-  expect(f.read({ domain: 'conversations.consumePosition', id: pm.roleId })?.value.throughSequence).toBe(wakeSequence);
+  expect(f.read(deliveryRef('owner-next', pm.roleId))?.value.status).toBe('consumed');
 });
 
-// #18: only real deliveries participate in the consumption cursor.
-it('advances the live intervention cursor past unrelated Worker output', () => {
+// #18: only real deliveries are consumed.
+it('consumes the live intervention letter past unrelated Worker output', () => {
   const f = fixture();
   const running = f.startPm();
   const { messageId: workerReply } = f.workerReply();
   f.sendMail('owner-intervene', pm);
   f.consumeIntervention(running, 'owner-intervene');
   expect(f.read(deliveryRef('owner-intervene', pm.roleId))?.value.status).toBe('consumed');
-  expect(f.read({ domain: 'conversations.consumePosition', id: pm.roleId })?.value.throughSequence).toBe(f.read(messageRef('owner-intervene'))!.value.commitSequence);
   f.finish(running, '已处理插话。');
   expect(f.read(mailWakeupRef(pm))?.value).toMatchObject({ status: 'idle', messageId: 'owner-intervene' });
   expect(f.prepare(makeRound(pm, 'pm-2'))).toBeUndefined();
@@ -233,7 +230,7 @@ it('advances the live intervention cursor past unrelated Worker output', () => {
 });
 
 // #18: an alternate incoming conversation does not redirect the final report.
-it('keeps an alternate owner wake and cursor while routing the report to the owner chat', () => {
+it('keeps an alternate owner wake and its consumption while routing the report to the owner chat', () => {
   const f = fixture();
   f.finish(f.startPm(), '已派单。');
   const { messageId: workerReply } = f.workerReply();
@@ -244,8 +241,7 @@ it('keeps an alternate owner wake and cursor while routing the report to the own
   f.open(other);
   const final = f.finish(other, '已在另一对话回复。');
   expect(f.read({ domain: 'execution.finalEvidence', id: final })?.value).toMatchObject({ conversationId, causeId: 'owner-other' });
-  const throughSequence = f.read(messageRef('owner-other'))!.value.commitSequence;
-  expect(f.read({ domain: 'conversations.consumePosition', id: pm.roleId })?.value.throughSequence).toBe(throughSequence);
+  expect(f.read(deliveryRef('owner-other', pm.roleId))?.value.status).toBe('consumed');
   expect(f.read(deliveryRef(workerReply, pm.roleId))).toBeUndefined();
   const back = makeRound(pm, 'pm-3');
   expect(f.prepare(back)).toBeUndefined();

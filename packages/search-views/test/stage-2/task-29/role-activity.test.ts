@@ -128,7 +128,6 @@ it('keeps role identities and live resources through incomplete or late snapshot
   f.commit('worker-running-tool', tx => tx.apply({ rows: [
     change('occupancy.liveResource', 'tool', { resource: { kind: 'tool', requestId: 'tool-request', state: 'live',
       sourceRef: 'tool-start', target: vendor(first) } }),
-    change('conversations.consumePosition', worker.roleId, { throughSequence: firstPosition }),
   ] }));
   f.db.prepare(`INSERT INTO memory_pending_sources (
     pending_id, category, holder_device_id, holder_instance_id, source_id, record_id,
@@ -146,8 +145,7 @@ it('keeps role identities and live resources through incomplete or late snapshot
   expect(merged.roles.find(({ role }) => role.roleId === worker.roleId)?.state).toBe('inRound');
   expect(mergeRoleSnapshots(merged, started)).toBe(merged);
   expect(mergeRoleSnapshots(merged, current).roles.find(({ role }) => role.roleId === worker.roleId))
-    .toMatchObject({ blockingCalls: [{ requestId: 'tool-request', target: vendor(first) }],
-      unreadDeliveries: { processedThrough: firstPosition } });
+    .toMatchObject({ blockingCalls: [{ requestId: 'tool-request', target: vendor(first) }] });
 
   const closedSequence = f.commit('archive-worker', tx => tx.apply({ rows: [
     change('organization.worker', 'worker', { role: worker, parent: lead, version: 2, archived: true }, 2),
@@ -278,11 +276,8 @@ it('filters exact blind sources before collecting unread counts and preserves th
   f.commit('consume', tx => tx.apply({ rows: [
     change('conversations.delivery', JSON.stringify(['visible', 'lead']), { messageId: 'visible', recipient: lead, memberVersion: 1,
       status: 'consumed', commitSequence: tx.commitSequence }, 2),
-    change('conversations.consumePosition', lead.roleId, { throughSequence: firstDelivery?.sourceSequence }),
   ] }));
-  expect(f.read('lead', 'cli', outsider).roles[0]?.unreadDeliveries).toMatchObject({
-    count: 0, processedThrough: firstDelivery?.sourceSequence,
-  });
+  expect(f.read('lead', 'cli', outsider).roles[0]?.unreadDeliveries).toEqual({ count: 0, items: [] });
 }));
 
 it('pages committed activity by original sequence and breaks same-commit ties without renumbering', () => fixture(f => {

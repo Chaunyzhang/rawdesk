@@ -107,7 +107,7 @@ export function publishStagedMemory(ctx: PublishMemoryContext): void {
   ownerItemCreates.sort((a, b) => compareByteOrder(a.sortKey, b.sortKey));
   otherChanges.sort((a, b) => compareByteOrder(a.sortKey, b.sortKey));
 
-  let nextOrdinal = 0;
+  let nextOrdinal = ctx.firstOrdinal ?? 0;
   const msgOrdinals = new Map<string, number>();
   for (const item of msgCreates) msgOrdinals.set(item.ref.id, nextOrdinal++);
   const replyOrdinals = new Map<string, number>();

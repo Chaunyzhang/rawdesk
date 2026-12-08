@@ -1,9 +1,10 @@
 import { isDeepStrictEqual } from 'node:util';
-import type { Message, RecipientReceipt, RoleAddress } from '@rawdesk/contracts/base';
+import type { Message, RecipientReceipt, RoleAddress, WorldAddress } from '@rawdesk/contracts/base';
 import type { Correction, MessageDelivery } from '@rawdesk/contracts/intervention';
 import type { OriginalRecord } from '@rawdesk/contracts/original';
 import type { OriginalSource, RoundRef } from '@rawdesk/contracts/round';
-import type { MailboxRef } from '@rawdesk/contracts/work';
+import type { Assignment, MailboxRef } from '@rawdesk/contracts/work';
+import { sameWorld } from './members.js';
 
 type Reader = {
   readRow(ref: { domain: string; id: string }): { version: number; value: Record<string, unknown> } | undefined;
@@ -86,4 +87,39 @@ function deliveryChange(ref: ReturnType<typeof roundDeliveryRef>, version: numbe
     commandId: evidence.commandId, causeId: message.messageId, data: { state, ...(round && { round }),
       ...(evidence.evidenceRef && { evidenceRef: evidence.evidenceRef }) } };
   return { rows: [{ ref, expectedVersion: version, next: { version: version + 1, value: evidence } }], events: [event] };
+}
+
+type FrozenLetters = Record<string, { state?: string } | undefined>;
+
+// The per-role transport rows of a letter once every local recipient that owes it as input has consumed it:
+// the receipt with the frozen member version, the in-round delivery and the input binding whose original batch
+// records the consumption. The origin copy of an assignment only files history for a role other than the offered one.
+export function consumedTransport(tx: Reader, world: WorldAddress, mail: Message) {
+  const assignment = mail.causeId === undefined ? undefined
+    : tx.readRow({ domain: 'assignments.assignment', id: mail.causeId })?.value as Assignment | undefined;
+  const origin = assignment?.origin.messageId === mail.messageId ? assignment : undefined;
+  const rows: { ref: { domain: string; id: string }; expectedVersion: number }[] = [];
+  for (const role of mail.recipients) {
+    if (!sameWorld(role, world)) continue;
+    const owed = !origin || isDeepStrictEqual(origin.offeredTo, role);
+    const ref = { domain: 'conversations.delivery', id: JSON.stringify([mail.messageId, role.roleId]) };
+    const receipt = tx.readRow(ref);
+    const value = receipt?.value as RecipientReceipt | undefined;
+    if (owed && (value?.status !== 'consumed' || value.memberVersion !== mail.memberVersion ||
+        !isDeepStrictEqual(value.recipient, role))) return;
+    if (receipt) rows.push({ ref, expectedVersion: receipt.version });
+    const round = tx.readRow(roundDeliveryRef(mail.messageId, role));
+    if (round && owed && (round.value as MessageDelivery).state !== 'consumed') return;
+    if (round) rows.push({ ref: roundDeliveryRef(mail.messageId, role), expectedVersion: round.version });
+    const inputRef = { domain: 'execution.mailInput', id: ref.id };
+    const input = tx.readRow(inputRef);
+    const { attemptId, promptId } = (input?.value ?? {}) as { attemptId?: string | null; promptId?: string };
+    if (owed && typeof attemptId === 'string') {
+      const batch = tx.readRow(promptId === undefined ? { domain: 'execution.openInput', id: attemptId }
+        : { domain: 'execution.mailBatch', id: promptId });
+      if ((batch?.value.letters as FrozenLetters | undefined)?.[mail.messageId]?.state !== 'consumed') return;
+    }
+    if (input) rows.push({ ref: inputRef, expectedVersion: input.version });
+  }
+  return rows;
 }

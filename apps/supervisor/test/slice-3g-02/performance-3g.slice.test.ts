@@ -74,7 +74,7 @@ describe('stage-3g performance harness process slice (slice-3g-02)', () => {
       expect(report.identity.beforeDigest).toBe(report.identity.afterDigest);
       expect(report.tiersMeta['25-5'].dbBytes).toBeGreaterThan(0);
       expect(report.explain.tiers).toHaveLength(1);
-      expect(report.explain.tiers[0].queryCount).toBe(36);
+      expect(report.explain.tiers[0].queryCount).toBe(39);
       expect(report.verdict.checkCount).toBeGreaterThan(0);
 
       const wakeRun = report.runs.find((r: any) => r.op === 'wake');
@@ -117,7 +117,7 @@ describe('stage-3g performance harness process slice (slice-3g-02)', () => {
         '--quiet',
       ]);
       expect(expRes.status, expRes.stderr).toBe(0);
-      expect(JSON.parse(readFileSync(standaloneExplainJson, 'utf8')).tiers[0].queryCount).toBe(36);
+      expect(JSON.parse(readFileSync(standaloneExplainJson, 'utf8')).tiers[0].queryCount).toBe(39);
 
       const workerRes = runNodeScript('bench-worker.mjs', [
         '--repo', REPO_ROOT,
@@ -167,7 +167,7 @@ describe('stage-3g performance harness process slice (slice-3g-02)', () => {
       expect(readdirSync(diagWork)).toEqual([]);
       const diagParsed = JSON.parse(readFileSync(diagOut, 'utf8'));
       expect(diagParsed.intermediate).toHaveLength(1);
-      expect(diagParsed.advanceMailPositionGapVsLast.length).toBeGreaterThanOrEqual(1);
+      expect(diagParsed.envelopeDeleteBySize.length).toBeGreaterThanOrEqual(1);
 
       const forbiddenRes = runNodeScript('run-bench.mjs', [
         '--work-dir', join('/tmp/rawdesk-build/task-plan-s4b', '\u5b9e\u6d4b', 'forbidden'),

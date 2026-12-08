@@ -32,6 +32,8 @@ export interface PublishMemoryContext {
   sourceHints: ReadonlyMap<string, MemorySourceContext>;
   readEffective: EffectiveReader;
   onMemoryStage?: ((event: MemoryStageEvent) => void) | undefined;
+  // Ordinals the writer already gave this commit's letter completions.
+  firstOrdinal?: number;
 }
 
 /** Looks up a row first in staged transaction writes, then in the backing SQLite fallback query. */

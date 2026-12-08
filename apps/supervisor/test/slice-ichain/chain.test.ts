@@ -63,9 +63,20 @@ it('runs a new business from the owner through RAW, PM and a temporary worker an
         expect(current, who.roleId + ' live round').toBeDefined();
         const stream = client.subscribe(wire('activity.subscribe', world,
           { roleId: who.roleId, after: { commitSequence: history.position.watermark, atCommitEnd: true } }) as any)[Symbol.asyncIterator]();
+        // The whole conversation from its start, so a letter deleted before this point still arrives as processed.
+        const chat = client.subscribe(wire('conversation.subscribe', who, { conversationId: received.conversationId,
+          after: { commitSequence: 0, atCommitEnd: true } }) as any)[Symbol.asyncIterator]();
         const deadline = AbortSignal.timeout(5000);
-        const cancel = () => { void stream.return?.(); };
+        const cancel = () => { void stream.return?.(); void chat.return?.(); };
         deadline.addEventListener('abort', cancel);
+        // Names the dependency that still holds the letter when the deadline passes.
+        async function missing() {
+          const status = await query('conversation.deliveryStatus', who, { commandId: received.commandId });
+          const live = status.messages.find((m: any) => m.message.messageId === input.messageId);
+          if (!live) return '信 ' + input.messageId + ' 已不在投递中，聊天订阅没收到它的 processed';
+          return live.state === 'consumed' ? '信 ' + input.messageId + ' 已消费，缺少删除事务（记忆原文、原轮输入或跨机依赖未解除）'
+            : '缺少 ' + who.roleId + ' 对信 ' + input.messageId + ' 的消费确认（当前 ' + live.state + '）';
+        }
         try {
           writeFileSync(join(cfg, 'finish-' + prompt), '');
           for (;;) {
@@ -73,10 +84,16 @@ it('runs a new business from the owner through RAW, PM and a temporary worker an
             if (rounds.rounds.some((r: any) => r.round.attemptId === current.round.attemptId && r.terminalSourceId)) break;
             if (deadline.aborted || (await stream.next()).done) throw Error('缺少轮次终态 ' + who.roleId);
           }
-        } finally { deadline.removeEventListener('abort', cancel); await stream.return?.(); }
+          for (;;) {
+            const update = deadline.aborted ? undefined : await chat.next();
+            if (!update || update.done) throw Error(await missing());
+            if (update.value.entries.some((e: any) => e.kind === 'message' && e.value.messageId === input.messageId &&
+              e.mailState === 'processed')) break;
+          }
+        } finally { deadline.removeEventListener('abort', cancel); await stream.return?.(); await chat.return?.(); }
         const status = await query('conversation.deliveryStatus', who, { commandId: received.commandId });
-        expect(status.messages).toContainEqual(expect.objectContaining({ state: 'consumed',
-          message: expect.objectContaining({ messageId: input.messageId }), evidenceRef: expect.any(String) }));
+        expect(status.processed).toContainEqual({ messageId: input.messageId, conversationId: received.conversationId,
+          completedPosition: { commitSequence: expect.any(Number), ordinal: expect.any(Number) } });
       }
       return { tool, finish, received, document: (body?: string) => invoke('fixture/document', { body }) };
     }
@@ -196,9 +213,7 @@ it('runs a new business from the owner through RAW, PM and a temporary worker an
           expect(items).toContainEqual(expect.objectContaining({ activity: { kind: 'speech', speechSource: 'message' },
             ...item, recipients: mail.recipients, conversationId: mail.conversationId }));
         }
-        for (const recipient of mail.recipients) expect(entry.deliveries ?? []).toContainEqual(expect.objectContaining({
-          messageId: item.messageId, recipient, status: 'consumed',
-        }));
+        expect(entry.mailState, item.body).toBe('processed');
       }
       const work = await query('assignments.list', who);
       for (const { assignmentId } of assignments) expect(work.assignments).toContainEqual(expect.objectContaining({ assignmentId }));

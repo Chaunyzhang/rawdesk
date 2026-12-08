@@ -92,6 +92,7 @@ function worldWriter(options: Start, world: WorldAddress) {
   const peerMail = peerMailWriter({ db, world, sourceGeneration: actor.sourceGeneration, commit, state,
     mailbox: worldPeerMail(db, world, writer, commit), transport: mailTransport, manifest: peerArtifacts.manifest, artifacts: peerArtifacts,
     publish, wake: () => setImmediate(schedule) });
+  collection.onPeerLettersCompleted(() => peerMail.notify());
   const sessions = worldSessions(db);
   const artifactStore = deliveryStore(options, world.worldId, reader.read);
   const delivery = executionDeliveries(options, world, db, commit, writer);

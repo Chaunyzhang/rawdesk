@@ -97,7 +97,6 @@ export async function runEquivalenceCheck(options = {}) {
       mode: 'fast',
       fixedNowMs,
       batchRoundSize,
-      advanceEveryRound: true,
       unreadTargetPosts,
       inboxAskCount,
       blindReplyCount,
@@ -150,6 +149,14 @@ export async function runEquivalenceCheck(options = {}) {
       {
         name: 'memory_pending_sources',
         sql: 'SELECT * FROM memory_pending_sources ORDER BY pending_id',
+      },
+      {
+        name: 'memory_message_completions',
+        sql: 'SELECT * FROM memory_message_completions ORDER BY world_id, message_id',
+      },
+      {
+        name: 'mail_completion_reviews',
+        sql: 'SELECT * FROM mail_completion_reviews ORDER BY message_id',
       },
     ];
 

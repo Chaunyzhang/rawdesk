@@ -273,7 +273,6 @@ describe('Stage-3G read/write separation end-to-end slice', () => {
 
       const snap = snapshotReader(db);
       const snapMailbox = snap({ mailbox: { roleId: roleIdFor('pm'), conversationId: 'jury' } });
-      const snapDelivery = snap({ deliveryStatus: { role: role('pm'), lookup: { conversationId: 'jury' } } });
       const snapArtPm = snap({
         artifact: { world, ref: artRef, viewer: { author: author('role', 'pm'), trustedOwner: false }, tokenDigest: tokens.pm!.digest },
       });
@@ -285,7 +284,6 @@ describe('Stage-3G read/write separation end-to-end slice', () => {
 
       worldReader = startWorldReader({ path: dbPath, world });
       const workerMailbox = await worldReader.request({ mailbox: { roleId: roleIdFor('pm'), conversationId: 'jury' } });
-      const workerDelivery = await worldReader.request({ deliveryStatus: { role: role('pm'), lookup: { conversationId: 'jury' } } });
       const workerArtPm = await worldReader.request({
         artifact: { world, ref: artRef, viewer: { author: author('role', 'pm'), trustedOwner: false }, tokenDigest: tokens.pm!.digest },
       });
@@ -297,7 +295,6 @@ describe('Stage-3G read/write separation end-to-end slice', () => {
 
       expect(workerMailbox.conversationSnapshot?.entries).toEqual(snapMailbox.conversationSnapshot?.entries);
       expect(workerMailbox.conversationSnapshot?.position.watermark).toBe(snapMailbox.conversationSnapshot?.position.watermark);
-      expect(workerDelivery).toEqual(snapDelivery);
       expect(workerArtPm.rows.map(r => r.ref.domain)).toEqual(['artifacts.version', 'assignments.assignment', 'session.token']);
       expect(workerArtLeader.rows.map(r => r.ref.domain)).toEqual(['artifacts.version', 'assignments.assignment']);
       expect(workerArtPm).toEqual(snapArtPm);
@@ -349,7 +346,7 @@ describe('Stage-3G read/write separation end-to-end slice', () => {
       const delivLeaderDisp = await qRole('leader', 'conversation.deliveryStatus', role('pm'), { commandId: 'disp-1' }, 'q-deliv-disp-leader') as DeliveryStatus;
       expect(delivPm.messages.map(m => m.message.messageId)).toEqual(['m-group']);
       expect(delivPm.corrections.map(c => c.message.messageId)).toEqual(['m-group']);
-      expect(delivPm.position.watermark).toBeGreaterThanOrEqual(snapDelivery.watermark);
+      expect(delivPm.position.watermark).toBeGreaterThanOrEqual(snapMailbox.watermark);
       expect(delivPmCmd.messages).toEqual(delivPm.messages);
       expect(delivPmCmd.corrections).toEqual(delivPm.corrections);
       expect(delivRaw.messages).toEqual([]);

@@ -17,6 +17,7 @@ import {
   median,
   parseCliArgs,
   round3,
+  OFFLINE_CELL,
   STANDARD_TIERS,
 } from './lib.mjs';
 import { collectExplainPlans } from './explain.mjs';
@@ -40,6 +41,7 @@ export const ALL_OPS = Object.freeze([
   'catchup_cold_inbox',
   'read_whole_mailbox',
   'catchup_cold_activity',
+  'envelope_delete',
 ]);
 
 const DEFAULT_WORKER = join(dirname(fileURLToPath(import.meta.url)), 'bench-worker.mjs');
@@ -124,23 +126,22 @@ function aggregateBatches({ tier, op, coldProbe, batches }) {
   for (const wOp of writerOps) {
     const entries = batches.map(b => b.writerSegments?.[wOp]).filter(Boolean);
     if (!entries.length) continue;
-    const waitSumm = summarizePercentilesAcrossBatches(entries.map(e => e.waitLockMsRaw ?? e.waitLockMs));
-    const sqlSumm = summarizePercentilesAcrossBatches(entries.map(e => e.sqlMsRaw ?? e.sqlMs));
-    const fsyncSumm = summarizePercentilesAcrossBatches(entries.map(e => e.fsyncMsRaw ?? e.fsyncMs));
-    const totalSumm = summarizePercentilesAcrossBatches(entries.map(e => e.totalMsRaw ?? e.totalMs));
+    // A transaction type whose every sample rolled back has no committed timings in any batch.
+    const segment = field => summarizePercentilesAcrossBatches(entries.map(e => e[`${field}Raw`] ?? e[field]));
+    const [waitSumm, sqlSumm, fsyncSumm, totalSumm] = ['waitLockMs', 'sqlMs', 'fsyncMs', 'totalMs'].map(segment);
     writerSegments[wOp] = {
       count: entries.reduce((acc, e) => acc + (e.count ?? 0), 0),
       rollbackCount: entries.reduce((acc, e) => acc + (e.rollbackCount ?? 0), 0),
       commitSequences: entries.flatMap(e => e.commitSequences ?? []),
       timingSource: entries[0].timingSource,
-      waitLockMs: waitSumm.rounded,
-      sqlMs: sqlSumm.rounded,
-      fsyncMs: fsyncSumm.rounded,
-      totalMs: totalSumm.rounded,
-      waitLockMsRaw: waitSumm.raw,
-      sqlMsRaw: sqlSumm.raw,
-      fsyncMsRaw: fsyncSumm.raw,
-      totalMsRaw: totalSumm.raw,
+      waitLockMs: waitSumm?.rounded ?? null,
+      sqlMs: sqlSumm?.rounded ?? null,
+      fsyncMs: fsyncSumm?.rounded ?? null,
+      totalMs: totalSumm?.rounded ?? null,
+      waitLockMsRaw: waitSumm?.raw ?? null,
+      sqlMsRaw: sqlSumm?.raw ?? null,
+      fsyncMsRaw: fsyncSumm?.raw ?? null,
+      totalMsRaw: totalSumm?.raw ?? null,
     };
   }
 
@@ -256,8 +257,9 @@ export async function runBench(options = {}) {
   mkdirSync(dbDir, { recursive: true });
 
   try {
-    const targetTierSpecs = (requestedTiers?.length ? requestedTiers : STANDARD_TIERS).map(parseTierSpec);
-    const ops = requestedOps?.length ? requestedOps : [...ALL_OPS];
+    const targetTierSpecs = (requestedTiers?.length ? requestedTiers : [...STANDARD_TIERS, OFFLINE_CELL.tier]).map(parseTierSpec);
+    const opsFor = tierSpec => (requestedOps?.length ? requestedOps
+      : tierSpec.offlineBacklog ? [...ALL_OPS, OFFLINE_CELL.op] : [...ALL_OPS]);
     const hostEnvironment = captureHostEnvironment();
     const initialLoad = captureLoadSnapshot();
 
@@ -312,7 +314,7 @@ export async function runBench(options = {}) {
       const beforeLoad = captureLoadSnapshot();
       if (verbose) console.log(`\n=== TIER ${tier} === ${beforeLoad.uptimeText}`);
 
-      for (const op of ops) {
+      for (const op of opsFor(tierSpec)) {
         let coldProbe = null;
         if (!skipCold) {
           coldProbe = runWorkerProcess({
@@ -450,6 +452,7 @@ export async function runBench(options = {}) {
       beforeBaseline,
       thresholds,
       requireAllStandardTiers,
+      requireOfflineCell: requireAllStandardTiers,
     });
     report.verdict = verdict;
 

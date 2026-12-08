@@ -1,0 +1,82 @@
+import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
+import { BroadcastChannel } from 'node:worker_threads';
+import { expect, it, onTestFinished } from 'vitest';
+import type { TransactionPort } from '@rawdesk/command-runtime/ports';
+import { worldTransactions } from '../../../src/writer.js';
+import { business, census, consume, editor, fixture, host, mailEvidence, sender, studio, world } from './fixture.js';
+
+const load = (path: string) => import(new URL('../../../../../' + path, import.meta.url).href);
+const [{ startCollection }] = await Promise.all(['apps/engine/src/runtime/final-collection.ts'].map(load));
+
+// The engine's collection on a world writer, with its pending-memory reads answered in process as the final reader does.
+function collected(db: DatabaseSync, transactions: TransactionPort) {
+  const root = mkdtempSync(join(tmpdir(), 'rd-g15-collection-'));
+  const unexpected = () => { throw new Error('Unexpected collection source'); };
+  const evidence = { mail: mailEvidence(db, world.worldId), event: () => [], round: unexpected, owner: unexpected, approval: unexpected };
+  const readers = { worldReader: unexpected, async closeFinalReaders() { return []; }, finalReader: () => ({ async close() {},
+    async request(query: { kind: string; change?: unknown }) {
+      if (query.kind === 'pendingWatermark') return { throughSequence: consume.readPendingWatermark(db) };
+      if (query.kind === 'pendingChanges') return consume.readPendingChanges(db);
+      if (query.kind === 'resolvePending') return consume.resolvePendingChange(db, query.change, evidence);
+      throw new Error('Unexpected collection query ' + query.kind);
+    } }) };
+  const options = { launch: randomUUID(), instance: host, endpoint: { instanceId: host.instanceId, instanceRoot: root } };
+  const collection = startCollection(readers, options, world, db, transactions);
+  const wakeups = new BroadcastChannel(options.launch + '/' + world.worldId);
+  const posted: unknown[] = [];
+  wakeups.onmessage = (event: unknown) => posted.push((event as MessageEvent).data);
+  onTestFinished(async () => { wakeups.close(); await collection.close(); rmSync(root, { recursive: true, force: true }); });
+  return { collection, posted };
+}
+
+const turn = () => new Promise(resolve => setImmediate(resolve));
+
+it('runs the deletion after the commits that register letters, on start, after memory reconciliation, and not after stop', async () => {
+  const f = fixture();
+  const { collection, posted } = collected(f.db, f.writer);
+  const send = sender(collection.writer);
+  // Registered before the collection starts: the start picks the letter up.
+  const round = () => {
+    const { frame } = f.open(editor, business('a'), studio);
+    f.accept(frame);
+    f.finish(frame);
+  };
+  expect(sender(f.writer)('before-start', [editor]).status).toBe('received');
+  round();
+  expect(census(f.db, 'before-start').reviews).toBe(1);
+  collection.start();
+  await turn();
+  expect(census(f.db, 'before-start')).toMatchObject({ reviews: 0, message: 0, completions: 1 });
+  await expect.poll(() => posted.filter(item => typeof item === 'number').length).toBe(1);
+
+  // A commit through the collection's writer reviews its own letter afterwards and keeps it while unconsumed.
+  expect(send('after-commit', [editor]).status).toBe('received');
+  expect(census(f.db, 'after-commit').reviews).toBe(1);
+  await turn();
+  expect(census(f.db, 'after-commit')).toMatchObject({ reviews: 0, message: 1, completions: 0 });
+
+  // A consumed letter whose memory is pending is deleted after the reconciliation publishes it.
+  let fail = true;
+  const faulty = worldTransactions(f.db, world, undefined, { onMemoryStage(event) {
+    if (fail && event.stage === 'original') { fail = false; throw new Error('memory unavailable'); }
+  } });
+  expect(sender(faulty)('pending', [editor]).status).toBe('received');
+  round();
+  expect(census(f.db, 'after-commit').reviews).toBe(1);
+  expect(send('wake', [editor]).status).toBe('received');
+  await expect.poll(() => census(f.db, 'pending')).toMatchObject({ message: 0, completions: 1 });
+  expect(census(f.db, 'after-commit')).toMatchObject({ message: 0, completions: 1 });
+  expect(f.db.prepare('SELECT count(*) AS n FROM memory_pending_sources').get()).toEqual({ n: 0 });
+
+  // After stop, commits leave their reviews for the next writer.
+  collection.stop();
+  round();
+  expect(send('stopped', [editor]).status).toBe('received');
+  await turn();
+  expect(census(f.db, 'wake')).toMatchObject({ reviews: 1, message: 1 });
+  expect(census(f.db, 'stopped')).toMatchObject({ reviews: 1, message: 1 });
+});

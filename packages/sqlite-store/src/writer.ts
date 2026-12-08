@@ -159,6 +159,12 @@ export function createTransactionEngine(
   const putEvent = db.prepare('INSERT INTO events(event_id, commit_sequence, event_json) VALUES (?, ?, ?)');
   const putAction = db.prepare(`INSERT INTO outbox(action_id, command_id, kind, payload_json, commit_sequence)
     VALUES (?, ?, ?, ?, ?)`);
+  const deleteRow = db.prepare('DELETE FROM current_rows WHERE domain=? AND id=? AND version=?');
+  const deleteFact = db.prepare('DELETE FROM memory_fact_ordinals WHERE fact_domain=? AND fact_key=?');
+  const deleteAction = db.prepare('DELETE FROM outbox WHERE action_id=?');
+  const deleteReview = db.prepare('DELETE FROM mail_completion_reviews WHERE message_id=?');
+  const putCompletion = db.prepare(`INSERT INTO memory_message_completions(world_id, message_id, conversation_id, commit_sequence, ordinal)
+    VALUES (?, ?, ?, ?, ?)`);
   const putReceipt = db.prepare(`INSERT INTO command_receipts(world_id, source_device_id, principal, subject_id,
     source_generation, command_id, request_digest, request_json, caller_json, receipt_json, commit_sequence)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
@@ -207,6 +213,8 @@ export function createTransactionEngine(
     run: (tx: WriteTransaction) => Receipt<Result>,
   ): { result: Receipt<Result>; changed: boolean } {
     let changed = false;
+    // Letter completions take the commit's first ordinals; their transaction creates no facts.
+    let completions = 0;
     const stagedRows = new Map<string, { ref: RowRef; next: VersionedRow }>();
     const stagedEvents: Omit<ActivityEvent, 'commitSequence'>[] = [];
     const stagedBlindReplies = new Map<string, BlindReplyView>();
@@ -572,6 +580,13 @@ export function createTransactionEngine(
             putRow.run(ref.domain, ref.id, next.version, JSON.stringify(storedNext), commitSequence);
             stagedRows.set(rowKey(ref.domain, ref.id), { ref, next: { version: next.version, value: storedNext } });
           }
+          for (const { ref, expectedVersion } of changes.deletes ?? []) {
+            if (deleteRow.run(ref.domain, ref.id, expectedVersion).changes !== 1) {
+              throw new RowVersionConflict(`${ref.domain}/${ref.id}`);
+            }
+            deleteFact.run(ref.domain, ref.id);
+            stagedRows.delete(rowKey(ref.domain, ref.id));
+          }
           for (const event of changes.events ?? []) {
             putEvent.run(event.eventId, commitSequence, JSON.stringify({ ...event, commitSequence }));
             stagedEvents.push(event);
@@ -579,6 +594,10 @@ export function createTransactionEngine(
           for (const action of changes.outbox ?? []) {
             putAction.run(action.actionId, action.commandId, action.kind, JSON.stringify(action.payload), commitSequence);
           }
+          for (const actionId of changes.outboxDeletes ?? []) {
+            if (deleteAction.run(actionId).changes !== 1) throw new RowVersionConflict(`outbox/${actionId}`);
+          }
+          for (const messageId of changes.reviewedMail ?? []) deleteReview.run(messageId);
           db.exec('RELEASE domain_changes');
           changed = true;
         } catch (error) {
@@ -594,6 +613,12 @@ export function createTransactionEngine(
           JSON.stringify(caller), JSON.stringify(record.receipt), commitSequence,
         );
         changed = true;
+      },
+      completeMail(messageId, conversationId) {
+        const position = { commitSequence, ordinal: completions++ };
+        putCompletion.run(world.worldId, messageId, conversationId, commitSequence, position.ordinal);
+        changed = true;
+        return position;
       },
     };
 
@@ -631,6 +656,7 @@ export function createTransactionEngine(
       sourceHints,
       readEffective,
       onMemoryStage: options.onMemoryStage,
+      firstOrdinal: completions,
     });
     return { result, changed: true };
   }

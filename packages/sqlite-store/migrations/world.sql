@@ -1409,7 +1409,7 @@ END;
 CREATE TRIGGER activity_role_direct_insert AFTER INSERT ON current_rows
 WHEN NEW.domain IN (
   'organization.role', 'organization.worker', 'occupancy.current', 'occupancy.dispatch',
-  'conversations.consumePosition', 'occupancy.attempt', 'occupancy.accountBinding',
+  'occupancy.attempt', 'occupancy.accountBinding',
   'wakeups.wait', 'wakeups.occurrence', 'occupancy.liveResource', 'occupancy.subagent',
   'occupancy.interrupt', 'occupancy.interruptCommand', 'execution.mailIntent',
   'execution.vendorRound', 'execution.reconciliation', 'execution.peerGrantSelection',
@@ -1424,7 +1424,6 @@ BEGIN
       WHEN 'organization.worker' THEN NEW.id
       WHEN 'occupancy.current' THEN NEW.id
       WHEN 'occupancy.dispatch' THEN NEW.id
-      WHEN 'conversations.consumePosition' THEN NEW.id
       WHEN 'occupancy.attempt' THEN NEW.value_json ->> '$.binding.round.role.roleId'
       WHEN 'occupancy.accountBinding' THEN NEW.value_json ->> '$.role.roleId'
       WHEN 'wakeups.wait' THEN NEW.value_json ->> '$.role.roleId'
@@ -1452,7 +1451,7 @@ END;
 CREATE TRIGGER activity_role_direct_update AFTER UPDATE ON current_rows
 WHEN NEW.domain IN (
   'organization.role', 'organization.worker', 'occupancy.current', 'occupancy.dispatch',
-  'conversations.consumePosition', 'occupancy.attempt', 'occupancy.accountBinding',
+  'occupancy.attempt', 'occupancy.accountBinding',
   'wakeups.wait', 'wakeups.occurrence', 'occupancy.liveResource', 'occupancy.subagent',
   'occupancy.interrupt', 'occupancy.interruptCommand', 'execution.mailIntent',
   'execution.vendorRound', 'execution.reconciliation', 'execution.peerGrantSelection',
@@ -1467,7 +1466,6 @@ BEGIN
       WHEN 'organization.worker' THEN NEW.id
       WHEN 'occupancy.current' THEN NEW.id
       WHEN 'occupancy.dispatch' THEN NEW.id
-      WHEN 'conversations.consumePosition' THEN NEW.id
       WHEN 'occupancy.attempt' THEN NEW.value_json ->> '$.binding.round.role.roleId'
       WHEN 'occupancy.accountBinding' THEN NEW.value_json ->> '$.role.roleId'
       WHEN 'wakeups.wait' THEN NEW.value_json ->> '$.role.roleId'
@@ -2225,6 +2223,58 @@ BEGIN
     NEW.commit_sequence,
     COALESCE((SELECT MAX(ordinal) + 1 FROM memory_fact_ordinals WHERE commit_sequence = NEW.commit_sequence), 0)
   )
+  ON CONFLICT DO NOTHING;
+END;
+
+-- Letter completion reviews. A transaction that adds or releases a letter's dependency registers its message;
+-- a later world write transaction rechecks each registered letter and deletes the processed ones.
+CREATE TABLE mail_completion_reviews (
+  message_id TEXT NOT NULL PRIMARY KEY
+) STRICT;
+
+CREATE INDEX mail_peer_letter_message ON current_rows(value_json ->> '$.messageId')
+  WHERE domain = 'devices.peerLetter';
+CREATE INDEX mail_peer_sent_message ON current_rows(value_json ->> '$.messageId')
+  WHERE domain = 'devices.peerSentLetter';
+
+CREATE TRIGGER mail_review_sent AFTER INSERT ON current_rows
+WHEN NEW.domain = 'conversations.message'
+BEGIN
+  INSERT INTO mail_completion_reviews(message_id) VALUES (NEW.id) ON CONFLICT DO NOTHING;
+END;
+
+CREATE TRIGGER mail_review_consumed_insert AFTER INSERT ON current_rows
+WHEN (NEW.domain = 'conversations.delivery' AND NEW.value_json ->> '$.status' = 'consumed')
+  OR (NEW.domain = 'conversations.roundDelivery' AND NEW.value_json ->> '$.state' = 'consumed')
+BEGIN
+  INSERT INTO mail_completion_reviews(message_id) VALUES (json_extract(NEW.id, '$[0]')) ON CONFLICT DO NOTHING;
+END;
+
+CREATE TRIGGER mail_review_consumed_update AFTER UPDATE ON current_rows
+WHEN (NEW.domain = 'conversations.delivery' AND NEW.value_json ->> '$.status' = 'consumed')
+  OR (NEW.domain = 'conversations.roundDelivery' AND NEW.value_json ->> '$.state' = 'consumed')
+BEGIN
+  INSERT INTO mail_completion_reviews(message_id) VALUES (json_extract(NEW.id, '$[0]')) ON CONFLICT DO NOTHING;
+END;
+
+CREATE TRIGGER mail_review_published AFTER DELETE ON memory_pending_sources
+WHEN OLD.message_id IS NOT NULL
+BEGIN
+  INSERT INTO mail_completion_reviews(message_id) VALUES (OLD.message_id) ON CONFLICT DO NOTHING;
+END;
+
+CREATE TRIGGER mail_review_peer_letter AFTER UPDATE ON current_rows
+WHEN NEW.domain = 'devices.peerLetter' AND NEW.value_json ->> '$.completedPosition' IS NULL
+BEGIN
+  INSERT INTO mail_completion_reviews(message_id) VALUES (NEW.value_json ->> '$.messageId') ON CONFLICT DO NOTHING;
+END;
+
+CREATE TRIGGER mail_review_peer_send AFTER UPDATE ON current_rows
+WHEN NEW.domain = 'devices.peerSendState'
+  AND (NEW.value_json ->> '$.status' = 'cancelled' OR NEW.value_json ->> '$.completedPosition' IS NOT NULL)
+BEGIN
+  INSERT INTO mail_completion_reviews(message_id)
+  SELECT value_json ->> '$.messageId' FROM current_rows WHERE domain = 'devices.peerSentLetter' AND id = NEW.id
   ON CONFLICT DO NOTHING;
 END;
 

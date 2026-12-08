@@ -168,37 +168,7 @@ const offeredToMatchesSql = (recipientExpr: string) => `(a.id IS NULL OR (
   AND a.value_json ->> '$.offeredTo.instanceId'=${recipientExpr}.instanceId'
 ))`;
 
-const mailRows = `FROM current_rows d JOIN current_rows m
-  ON m.domain='conversations.message' AND m.id=d.value_json ->> '$.messageId'
-  ${assignmentOrigin}
-  WHERE d.domain='conversations.delivery' AND d.value_json ->> '$.recipient.roleId'=?
-  AND d.value_json ->> '$.recipient.worldId'=? AND d.value_json ->> '$.recipient.deviceId'=?
-  AND d.value_json ->> '$.recipient.instanceId'=?
-  AND d.value_json ->> '$.memberVersion'=m.value_json ->> '$.memberVersion'
-  AND ${offeredToMatchesSql("d.value_json ->> '$.recipient")}`;
-
-const cursorRef = (role: RoleAddress) => ({ domain: 'conversations.consumePosition', id: role.roleId });
 const mailboxAddress = ({ roleId, worldId, deviceId, instanceId }: RoleAddress) => [roleId, worldId, deviceId, instanceId];
-
-export function advanceMailPosition(db: DatabaseSync, tx: WriteTransaction, role: RoleAddress) {
-  const ref = cursorRef(role);
-  const previous = Number(tx.readRow(ref)?.value.throughSequence ?? 0);
-  const gap = db.prepare(`SELECT min(m.commit_sequence) AS seq FROM current_rows m
-    JOIN json_each(m.value_json, '$.recipients') r
-    LEFT JOIN current_rows d ON d.domain='conversations.delivery' AND d.id=json_array(m.id, ?)
-      AND d.value_json ->> '$.memberVersion'=m.value_json ->> '$.memberVersion'
-      AND (d.value_json ->> '$.recipient.roleId', d.value_json ->> '$.recipient.worldId',
-           d.value_json ->> '$.recipient.deviceId', d.value_json ->> '$.recipient.instanceId') =
-          (r.value ->> '$.roleId', r.value ->> '$.worldId', r.value ->> '$.deviceId', r.value ->> '$.instanceId')
-    ${assignmentOrigin}
-    WHERE m.domain='conversations.message' AND ${offeredToMatchesSql("r.value ->> '$")}
-    AND (r.value ->> '$.roleId', r.value ->> '$.worldId',
-      r.value ->> '$.deviceId', r.value ->> '$.instanceId')=(?,?,?,?)
-      AND d.value_json ->> '$.status' IS NOT 'consumed'`).get(role.roleId, ...mailboxAddress(role))?.seq ?? null;
-  const last = db.prepare(`SELECT max(m.commit_sequence) AS seq ${mailRows}
-    AND m.commit_sequence > ? AND (? IS NULL OR m.commit_sequence < ?)`).get(...mailboxAddress(role), previous, gap, gap);
-  if (last?.seq != null) put(tx, ref, { throughSequence: Number(last.seq) });
-}
 
 export type InFlightMailEntry = {
   mail: Message;

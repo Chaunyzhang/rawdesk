@@ -144,6 +144,7 @@ export const ENGINE_MODULE_PATHS = Object.freeze({
   roundActivity: 'apps/engine/target/src/execution/round-activity.js',
   triggersMod: 'apps/engine/target/src/execution/triggers.js',
   consumeFinal: 'apps/engine/target/src/memory/consume-final.js',
+  finalCollection: 'apps/engine/target/src/runtime/final-collection.js',
   mailEvidenceMod: 'apps/engine/target/src/memory/mail-evidence.js',
   worldViews: 'apps/engine/target/src/runtime/world-views.js',
   roundUpdatesMod: 'apps/engine/target/src/runtime/round-updates.js',
@@ -260,18 +261,13 @@ export function median(values) {
 }
 
 export function captureLoadSnapshot() {
-  let uptimeLine = '';
-  try {
-    uptimeLine = execFileSync('uptime', { encoding: 'utf8' }).trim();
-  } catch {
-    uptimeLine = `loadavg=${loadavg().map(x => x.toFixed(2)).join(',')}`;
-  }
+  const load = loadavg();
   return {
     at: new Date().toISOString(),
-    loadavg: loadavg(),
+    loadavg: load,
     freeMemMB: Number((freemem() / (1024 * 1024)).toFixed(2)),
     uptimeSeconds: Math.round(uptime()),
-    uptimeText: uptimeLine,
+    uptimeText: `loadavg=${load.map(x => x.toFixed(2)).join(',')}`,
   };
 }
 
@@ -335,6 +331,10 @@ export function readDatabaseMetrics(db, dbPath) {
       .map(r => [String(r.domain), Number(r.n)]),
   );
   const blindCount = count('SELECT count(*) AS n FROM memory_blind_originals');
+  // Letters count by distinct message ID in memory; processed letters have no transport rows left.
+  const msgCount = count('SELECT count(*) AS n FROM memory_message_map');
+  const sentDeliveries = count('SELECT coalesce(sum(json_array_length(recipients_json)), 0) AS n FROM memory_message_map');
+  const completedCount = count('SELECT count(*) AS n FROM memory_message_completions');
   const totalRows = count('SELECT count(*) AS n FROM current_rows');
   const eventCount = count('SELECT count(*) AS n FROM events');
   const finalWatermark = count('SELECT commit_sequence AS n FROM world_state WHERE singleton=1');
@@ -351,8 +351,11 @@ export function readDatabaseMetrics(db, dbPath) {
     sizeMb: Number((dbBytes / (1024 * 1024)).toFixed(2)),
     finalWatermark,
     counts: {
-      msgCount: byDomain['conversations.message'] ?? 0,
-      delivCount: byDomain['conversations.delivery'] ?? 0,
+      msgCount,
+      delivCount: sentDeliveries,
+      completedCount,
+      inFlightCount: byDomain['conversations.message'] ?? 0,
+      inFlightDeliveryCount: byDomain['conversations.delivery'] ?? 0,
       blindCount,
       inboxCount: byDomain['owner-inbox.item'] ?? 0,
       roleCount: byDomain['organization.role'] ?? 0,
@@ -598,7 +601,7 @@ export function parseSqlAliases(sql) {
     .replace(/"(?:""|[^"])*"/g, '""');
 
   const cteNames = new Set();
-  for (const m of cleaned.matchAll(/\b(?:WITH(?:\s+RECURSIVE)?|,)\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?:\([^)]*\)\s*)?AS\s*(?:(?:NOT\s+)?MATERIALIZED\s*)?\(/gi)) {
+  for (const m of cleaned.matchAll(/(?:\bWITH(?:\s+RECURSIVE)?|,)\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?:\([^)]*\)\s*)?AS\s*(?:(?:NOT\s+)?MATERIALIZED\s*)?\(/gi)) {
     cteNames.add(m[1]);
   }
 
@@ -911,6 +914,8 @@ const un = () => ({ status: 'untested', p50: null, p95: null, p99: null, maxRssM
 const sub = (p50, p95, p99) => ({ status: 'measured', p50, p95, p99 });
 
 export const STANDARD_TIERS = Object.freeze(['1k-5', '1k-50', '1k-500', '100k-5', '100k-50', '100k-500']);
+// The offline backlog cell runs every operation of the matrix plus the recovery of the role that was stopped.
+export const OFFLINE_CELL = Object.freeze({ tier: '100k-50-offline', op: 'offline_recovery' });
 
 export const BEFORE_BASELINE = Object.freeze({
   revision: 'f280e38',
@@ -1118,6 +1123,7 @@ export const CONTRACT_THRESHOLDS = Object.freeze({
     catchup_cold_inbox: { kind: 'record-only' },
     inbox_list: { kind: 'non-regression', noiseFloorMs: 2, ratio: 1.2 },
     system_messages: { kind: 'non-regression', noiseFloorMs: 2, ratio: 1.2 },
+    envelope_delete: { p50: 16, p95: 40, rssMB: 192, heapMB: 80, kind: 'write-workflow' },
   },
   subMetrics: {
     tx_recoverWakeWork: { p50: 3, p95: 6, kind: 'bounded-read' },
@@ -1139,7 +1145,8 @@ export const CONTRACT_THRESHOLDS = Object.freeze({
 });
 
 export function resolveOpThreshold(op, rolesCount, thresholds = CONTRACT_THRESHOLDS) {
-  const spec = thresholds.ops[op];
+  // The offline recovery batch is only recorded; its gate is judged from the run's own checks.
+  const spec = op === OFFLINE_CELL.op ? { kind: 'record-only' } : thresholds.ops[op];
   if (!spec) return null;
   if (spec.byRoleCount) {
     const bucket = rolesCount <= 5 ? 5 : rolesCount <= 50 ? 50 : 500;
@@ -1199,6 +1206,7 @@ const EXPECTED_SUBMETRICS_BY_OP = Object.freeze({
   subscribe_push_relevant: ['tx_conversation_send'],
   subscribe_push_whole: ['tx_conversation_send'],
   subscribe_push_unrelated: ['tx_conversation_send'],
+  envelope_delete: ['tx_envelope_delete'],
 });
 
 const EXPECTED_WRITER_SEGMENTS_BY_OP = Object.freeze({
@@ -1206,6 +1214,7 @@ const EXPECTED_WRITER_SEGMENTS_BY_OP = Object.freeze({
   subscribe_push_relevant: ['conversation.send'],
   subscribe_push_whole: ['conversation.send'],
   subscribe_push_unrelated: ['conversation.send'],
+  envelope_delete: ['envelope.delete'],
 });
 
 export function evaluateStage3gVerdict(report, options = {}) {
@@ -1214,6 +1223,7 @@ export function evaluateStage3gVerdict(report, options = {}) {
     beforeBaseline = BEFORE_BASELINE,
     thresholds = CONTRACT_THRESHOLDS,
     requireAllStandardTiers = false,
+    requireOfflineCell = false,
     allowMissingExplain = false,
   } = options;
 
@@ -1285,6 +1295,14 @@ export function evaluateStage3gVerdict(report, options = {}) {
     }
   }
 
+  if (requireOfflineCell) {
+    for (const op of [...Object.keys(thresholds.ops), OFFLINE_CELL.op]) {
+      if (!runsByKey.has(`${OFFLINE_CELL.tier}::${op}`)) {
+        failures.push(`Missing offline backlog cell ${OFFLINE_CELL.tier}::${op}`);
+      }
+    }
+  }
+
   for (const run of runs) {
     const scope = `${run?.tier ?? 'unknown'}::${run?.op ?? 'unknown'}`;
     if (run.error) {
@@ -1305,6 +1323,9 @@ export function evaluateStage3gVerdict(report, options = {}) {
       continue;
     }
 
+    if (run.op === OFFLINE_CELL.op && run.resultSummary?.gate !== 'passed') {
+      failures.push(`${scope} offline backlog gate not passed`);
+    }
     if (spec.kind === 'record-only') {
       checks.push({ scope, metric: 'record-only', p50: round3(metrics.p50), p95: round3(metrics.p95), ok: true });
     } else if (spec.kind === 'non-regression') {
