@@ -1522,19 +1522,19 @@ export const defaultWorldPreset: ParsedWorldPreset = parseWorldPreset({
   ],
   relations: [
     {
-      kind: 'supervises',
+      kind: 'link',
       from: { kind: 'role', key: BUILTIN_RAW_ROLE_ID },
       to: { kind: 'role', key: 'leader' },
       responsibility: '协调业务目标与进展汇报',
     },
     {
-      kind: 'supervises',
+      kind: 'link',
       from: { kind: 'role', key: 'leader' },
       to: { kind: 'role', key: 'pm' },
       responsibility: '分解业务需求并组织交付',
     },
     {
-      kind: 'supervises',
+      kind: 'link',
       from: { kind: 'role', key: 'pm' },
       to: { kind: 'role', key: 'worker' },
       responsibility: '执行具体任务并提交成果',

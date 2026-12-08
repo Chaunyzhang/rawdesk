@@ -98,7 +98,7 @@ const descriptions: Record<string, string> = {
   'conversation.send': 'target 填世界地址（deviceId、instanceId、worldId）。给单个岗位发信的 params 示例 ' +
     '{"recipients":[{"deviceId":"设备ID","instanceId":"实例ID","worldId":"世界ID","roleId":"pm"}],"messageId":"新消息号","body":"已接手"}。' +
     '本世界岗位间传话可省略 conversationId，引擎按发件人和收件人定会话，实际号在 result.conversationId。给老板传话填 recipients=[]。给其他岗位（含叫醒你的岗位）传结果也用这个工具。本轮回复只进你和老板的对话。群聊发言用 kind="post"、conversationId、messageId、body，可用 mentions 点名。其他形式见跨世界发信、盲评回复和揭示的参数分支。',
-  'organization.spawnWorker': 'target 填父岗位完整地址。params 示例 {"presetRoleKey":"worker","displayName":"验收员"}。' +
+  'organization.spawnWorker': 'target 填发起岗位（通常是你自己）的完整地址。临时岗按创建时的任命、执行机、目录和范围开工，之后独立运行，同世界任何岗位都能管它。params 示例 {"presetRoleKey":"worker","displayName":"验收员"}。' +
     '默认继承调用岗位的 Agent。要另选已登记的 Agent，params 同时填 deviceId、instanceId 和 selection:{accountRef:"已登记的引用"}。返回 result.role 作为派单的 offeredTo。',
   'organization.create': 'target 用当前世界的地址（deviceId、instanceId、worldId），expectedVersion 填 0。' +
     '建业务的 params 示例 {"kind":"node","id":"lab","displayName":"Skill实验室","executionScope":{"scope":"node","worldId":"世界ID","scopeId":"lab"}}。' +
@@ -107,8 +107,8 @@ const descriptions: Record<string, string> = {
   'organization.update': 'target 用当前世界的地址，expectedVersion 填 subject 当前版本（刚建好是 1）。' +
     '业务目录示例 params={subject:{kind:"node",id:"lab"},changes:{roots:{preferredRoot:W,roots:[{kind:"folder",workspace:W}]}}}，' +
     'W={ownerDeviceId:"设备ID",rootId:"已登记的根",relativePath:"."}。设置世界的办公室用 changes.office=W。' +
-    '在业务上设置 changes.relations，例如 [{relationId:"leader-pm",kind:"supervises",from:{kind:"role",id:"leader"},to:{kind:"role",id:"pm"}}]。' +
-    '传该对象的完整关系列表。要恢复历史版本，传 subject 和 restoreVersion。',
+    '在业务上设置 changes.relations，例如 [{relationId:"leader-pm",kind:"link",from:{kind:"role",id:"leader"},to:{kind:"role",id:"pm"},responsibility:"交接需求"}]。' +
+    '关系只是具名链接，不决定谁能管谁或谁收信。传该对象的完整关系列表。要恢复历史版本，传 subject 和 restoreVersion。',
   'occupancy.selectAgent': '给岗位选 Agent。用 agents.list（view=agents）取 catalog 里的 driverId 和 execution，用 agents.bindings（view=agents）取岗位的 scope、bindingVersion 和 occupancyGeneration。' +
     'target 填岗位地址，expectedVersion 填 bindingVersion，params 填 agent、scope、occupancyGeneration 和可选的 model。在岗换人须选 carry（带进度）或 clear（清上下文）。',
   'occupancy.bindAccount': '旧版绑定入口。给岗位选 Agent 请用 occupancy.selectAgent。',

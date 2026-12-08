@@ -33,12 +33,10 @@ export type HarnessRequest<M extends keyof HarnessOperations = keyof HarnessOper
     & (K extends 'occupancy.close' | 'occupancy.bindAccount' | 'occupancy.selectAgent' ? { expectedVersion: number } : unknown);
 }[M];
 
-// The receiving connection supplies the principal. Ordinary world operations
-// can target another role in the world. Only single-child stop has a supervisor
-// control requirement. The host resolves this from the current organization.
+// The receiving connection supplies the principal. A role or the owner can operate
+// any role in the same world. A single-child stop still names the parent round.
 export function checkHarnessCaller(
   request: HarnessRequest, caller: AuthenticatedCaller & { session?: SessionToken },
-  controlsChild?: (caller: SessionToken, target: D.RoleAddress) => boolean,
 ): ErrorCode | undefined {
   const { target } = request;
   if (request.method === 'agents.login' && caller.principal !== 'owner') return 'ACCESS_DENIED';
@@ -49,7 +47,6 @@ export function checkHarnessCaller(
     if (!token || token.revoked || caller.subjectId !== token.role.roleId || caller.sourceGeneration !== token.occupancyGeneration ||
         !sameInstance(caller.source, token.execution) || !sameInstance(token.role, target) ||
         ('worldId' in target && token.role.worldId !== target.worldId)) return 'ACCESS_DENIED';
-    if (request.method === 'occupancy.stopSubagent' && !controlsChild?.(token, request.target)) return 'ACCESS_DENIED';
   }
   if ((request.method === 'occupancy.bindAccount' || request.method === 'occupancy.selectAgent') && request.params.scope.worldId !== request.target.worldId) return 'INVALID_ARGUMENT';
   if (request.method === 'occupancy.stopSubagent' && !equal(request.params.parent.round.role, target)) return 'INVALID_ARGUMENT';

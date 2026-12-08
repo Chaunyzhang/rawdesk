@@ -342,7 +342,7 @@ describe('Task-G04 world creation to live roster unit proofs (task-3g-04)', () =
     expect(companyRoster.roles.map(r => r.address.roleId)).not.toContain('ceo');
     expect(companyRoster.structure!.relationProvenances).toHaveLength(3);
 
-    // Minimal 0-node preset world has unique builtin RAW, 0 business nodes, 0 supervision edges, and NO company overlay.
+    // Minimal 0-node preset world has unique builtin RAW, 0 business nodes, 0 relation edges, and NO company overlay.
     const minimal = createWorldHarness(minimalZeroNodePreset);
     const createdMinimal = minimal.run(minimal.createRequest.commandId, 'organization.create', instance, minimal.createRequest.params);
     expect(createdMinimal).toMatchObject({

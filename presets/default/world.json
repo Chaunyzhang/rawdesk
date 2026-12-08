@@ -17,19 +17,19 @@
   "roles": ["leader", "pm", "worker"],
   "relations": [
     {
-      "kind": "supervises",
+      "kind": "link",
       "from": { "kind": "role", "key": "raw" },
       "to": { "kind": "role", "key": "leader" },
       "responsibility": "协调业务目标与进展汇报"
     },
     {
-      "kind": "supervises",
+      "kind": "link",
       "from": { "kind": "role", "key": "leader" },
       "to": { "kind": "role", "key": "pm" },
       "responsibility": "分解业务需求并组织交付"
     },
     {
-      "kind": "supervises",
+      "kind": "link",
       "from": { "kind": "role", "key": "pm" },
       "to": { "kind": "role", "key": "worker" },
       "responsibility": "执行具体任务并提交成果"

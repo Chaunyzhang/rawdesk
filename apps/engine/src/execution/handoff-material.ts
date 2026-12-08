@@ -488,12 +488,13 @@ function materialReader(db: DatabaseSync, tx: TransactionReader, request: CarryR
       }
     }
     // Only explicit supplements extend the selected assignment and delivery
-    // chains. Ordinary reply edges belong to the interaction history.
+    // chains. Ordinary reply edges belong to the interaction history. The owner's
+    // correction of the assignee's work supplements the assigning role's original.
     for (const id of workRoots) {
       for (const edge of relations(relationsTo, id)) {
         if (edge.kind !== 'supplements') continue;
         const linked = records.get(edge.fromRecordId);
-        if (linked?.kind !== 'message' && linked?.kind !== 'reply') continue;
+        if (linked?.kind !== 'message' && linked?.kind !== 'reply' && linked?.kind !== 'correction' && linked?.kind !== 'rejection') continue;
         if (atSource('execution.mailSource', linked.sourceId) ||
             atSource<RoundEvidence>('execution.finalEvidence', linked.sourceId)?.value.kind === 'reply') continue;
         const source = originalSource(linked);

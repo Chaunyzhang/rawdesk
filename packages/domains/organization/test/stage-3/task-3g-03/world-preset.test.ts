@@ -44,13 +44,13 @@ const DEFAULT_ALPHA_BUSINESS_NODE_ID = 'f26b9eb33028d40bc0a7623ebd85647355682807
 const DEFAULT_ALPHA_LEADER_ROLE_ID = 'd6cb030302d16d1e355d8586550daebb49d1c5583358819372db41ae0a7977e5';
 const DEFAULT_ALPHA_PM_ROLE_ID = '34f47d571705797b6b5604c9a0cc7ccdd435952012d5d5bf9cd029be5971ec97';
 const DEFAULT_ALPHA_WORKER_ROLE_ID = '403722aa4d007475c9f4615e05bea24742f46808e29ced182605e32da72356f6';
-const DEFAULT_ALPHA_REL_RAW_LEADER_ID = 'aad59d98c293c3b03500dffa362d963a98a38b365501550a5d46b098a859a555';
-const DEFAULT_ALPHA_REL_LEADER_PM_ID = '3180103b4e4f5338f28bb0c2ab9ecf072fdbaa2e2266d46fe70f814b17f584ff';
-const DEFAULT_ALPHA_REL_PM_WORKER_ID = '1679aac3db4c91b84e5c32a9b2f057bb200b930d32611e1c48444a64312466c4';
+const DEFAULT_ALPHA_REL_RAW_LEADER_ID = 'a8d98a9760c85a721c07c5f0609b196f77d7326ce1e82f5a7bde767f7c962c25';
+const DEFAULT_ALPHA_REL_LEADER_PM_ID = 'b1ba8835f1363eb5d2cf291210781f471f6d30310863b2f02cfc5d46fceabf5b';
+const DEFAULT_ALPHA_REL_PM_WORKER_ID = 'b60dcd3e85155518189542ccbe03ba4cb93ab4962a691042f56dda7458da5f1e';
 
 const DEFAULT_BETA_BUSINESS_NODE_ID = '084f37fe42b0d5a510d2e19f6d981c74a050f41ea736d7106933883c02e58331';
 const DEFAULT_BETA_LEADER_ROLE_ID = 'f8d0d087e0b6fd03c1a73df3df4fe1e9d7f160c33de4b6abdb87ac85f731e310';
-const DEFAULT_BETA_REL_RAW_LEADER_ID = '2e5be2f6fdbecd06fe1df9f81d1fab825bbc6e699e37c239fd2d65f34496c060';
+const DEFAULT_BETA_REL_RAW_LEADER_ID = '9b0fcb313dbfa2a225c388ec6bc53d6f84e5b3c9ff439cd474a6742baa2b4668';
 
 const ISO_ALPHA_NODE_LEAD_ID = '11174f39d34511379c3d0270004393917e5752b5ef9fc0fa7aa738e492a16d8c';
 const ISO_ALPHA_ROLE_LEAD_ID = '4b9252240767bdc1a06be269fb740539f1e18f86acedcb91b5821a4313b5f6a9';
@@ -163,9 +163,9 @@ describe('world-preset parsing, instantiation, and provenance', () => {
 
     // Relations resolve to literal stable relationIds and distinct endpoints across worlds.
     expect(first.relations.map(edge => [edge.relation.relationId, edge.relation.kind, edge.relation.from, edge.relation.to])).toEqual([
-      [DEFAULT_ALPHA_REL_RAW_LEADER_ID, 'supervises', { kind: 'role', id: 'raw' }, { kind: 'role', id: DEFAULT_ALPHA_LEADER_ROLE_ID }],
-      [DEFAULT_ALPHA_REL_LEADER_PM_ID, 'supervises', { kind: 'role', id: DEFAULT_ALPHA_LEADER_ROLE_ID }, { kind: 'role', id: DEFAULT_ALPHA_PM_ROLE_ID }],
-      [DEFAULT_ALPHA_REL_PM_WORKER_ID, 'supervises', { kind: 'role', id: DEFAULT_ALPHA_PM_ROLE_ID }, { kind: 'role', id: DEFAULT_ALPHA_WORKER_ROLE_ID }],
+      [DEFAULT_ALPHA_REL_RAW_LEADER_ID, 'link', { kind: 'role', id: 'raw' }, { kind: 'role', id: DEFAULT_ALPHA_LEADER_ROLE_ID }],
+      [DEFAULT_ALPHA_REL_LEADER_PM_ID, 'link', { kind: 'role', id: DEFAULT_ALPHA_LEADER_ROLE_ID }, { kind: 'role', id: DEFAULT_ALPHA_PM_ROLE_ID }],
+      [DEFAULT_ALPHA_REL_PM_WORKER_ID, 'link', { kind: 'role', id: DEFAULT_ALPHA_PM_ROLE_ID }, { kind: 'role', id: DEFAULT_ALPHA_WORKER_ROLE_ID }],
     ]);
     expect(otherWorld.relations[0]!.relation.relationId).toBe(DEFAULT_BETA_REL_RAW_LEADER_ID);
 
@@ -591,7 +591,7 @@ describe('world-preset parsing, instantiation, and provenance', () => {
       [
         {
           ...minimalPeerWorldPreset,
-          relations: [{ kind: 'supervises', from: { kind: 'role', key: 'peer-a' }, to: { kind: 'role', key: 'missing' } }],
+          relations: [{ kind: 'link', from: { kind: 'role', key: 'peer-a' }, to: { kind: 'role', key: 'missing' } }],
         },
         'preset.relations[0].to.key',
       ],

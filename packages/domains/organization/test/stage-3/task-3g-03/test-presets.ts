@@ -1,7 +1,7 @@
 import { parseWorldPreset, type ParsedWorldPreset } from '../../../src/world-preset.js';
 
 /**
- * Unpublished test-only world preset: world root, zero nodes, zero supervision edges,
+ * Unpublished test-only world preset: world root, zero nodes, zero relation edges,
  * two peer roles, budget at world only, credentials explicitly carried on the world root.
  */
 export const minimalPeerWorldPreset: ParsedWorldPreset = parseWorldPreset({

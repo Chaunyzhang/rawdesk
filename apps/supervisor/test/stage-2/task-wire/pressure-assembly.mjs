@@ -225,7 +225,7 @@ export async function openPressureGroup({ trees: size, hotPercent }, { recyclePr
       if (recycleProbe) writeFileSync(join(root, 'work', name, 'recycle-rounds'), '');
       put(join(presets, 'default/roles', name + '.json'), { ...template, key: name, displayName: name });
       preset.roles.push(name);
-      preset.relations.push({ kind: 'supervises', from: { kind: 'role', key: 'leader' }, to: { kind: 'role', key: name } });
+      preset.relations.push({ kind: 'link', from: { kind: 'role', key: 'leader' }, to: { kind: 'role', key: name } });
     }
     put(presetFile, preset);
     const supervisor = { children, endpointFor: () => registration }, resolvingSeats = new Set();

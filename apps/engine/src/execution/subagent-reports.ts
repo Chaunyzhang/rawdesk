@@ -268,10 +268,10 @@ export function issuedSubagentStop(tx: TransactionReader, id: string, carrier: D
 type Caller = AuthenticatedCaller & { session?: SessionToken };
 
 // Write the intent before handing the frame to the independently validated host.
-// Task-11's caller check uses the current organization control relation.
+// Any same-world role may ask; the parent round, child identity and proven capability decide.
 export function takeSubagentStop(tx: WriteTransaction, request: HarnessRequest<'occupancy.stopSubagent'>, caller: Caller,
-  controlsChild: NonNullable<Parameters<typeof checkHarnessCaller>[2]>, host?: StopHost): { receipt: SubagentStopReceipt; frame?: ExecutionFrame } {
-  const failure = checkHarnessCaller(request, caller, controlsChild);
+  host?: StopHost): { receipt: SubagentStopReceipt; frame?: ExecutionFrame } {
+  const failure = checkHarnessCaller(request, caller);
   if (failure) throw Object.assign(new Error(failure), { code: failure });
   const mapped = readSubagent(tx, request.params.subagentId);
   const observed = mapped && vendorRound(tx, mapped.target.round.attemptId);

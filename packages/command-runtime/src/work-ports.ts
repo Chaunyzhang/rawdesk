@@ -1,6 +1,6 @@
-import type { InstanceAddress, Message, MessageAuthor, RecipientReceipt, RequestEnvelope, RoleAddress, WorkspaceRef } from '@rawdesk/contracts/base';
+import type { InstanceAddress, Message, MessageAuthor, RecipientReceipt, RequestEnvelope, RoleAddress, WorkspaceRef, WorldAddress } from '@rawdesk/contracts/base';
 import type { FailedReceipt } from '@rawdesk/contracts/base';
-import type { OperationTypes as Devices } from '@rawdesk/contracts/devices';
+import { sameWorld, type OperationTypes as Devices } from '@rawdesk/contracts/devices';
 import type * as Work from '@rawdesk/contracts/work';
 import type * as Intervention from '@rawdesk/contracts/intervention';
 import type * as Original from '@rawdesk/contracts/original';
@@ -14,7 +14,9 @@ import type { OperationTypes as InterventionOperations } from '@rawdesk/contract
 import type { OperationTypes as OriginalOperations } from '@rawdesk/contracts/original/operations';
 import type { OperationTypes as ApprovalOperations } from '@rawdesk/contracts/approval/operations';
 import type { CommandDecision } from './execute.js';
-import type { AuthenticatedCaller, DomainChanges, TransactionReader } from './ports.js';
+import { originalId, type SourceKey } from '@rawdesk/memory/originals';
+import { explicitRelation } from '@rawdesk/memory/relations';
+import type { AuthenticatedCaller, DomainChanges, RowRef, TransactionReader } from './ports.js';
 import type { AuthenticatedOwnerControl } from './round-ports.js';
 
 export type WorkOperationTypes =
@@ -57,6 +59,55 @@ export type ApprovalInboxItem = InboxItem & { kind: 'approval' };
 // fixes their keys. Row versions used in commands are the writer's version column.
 export { appendOriginal, originalId, originalRecord, type SourceKey } from '@rawdesk/memory/originals';
 export { explicitRelation, relationId } from '@rawdesk/memory/relations';
+
+type RowReader = (ref: RowRef) => { value: Record<string, unknown> } | undefined;
+
+// Row lookups for a letter's original. The world writer reads its staged rows first;
+// pending replay reads committed rows. Both resolve through letterOriginal below.
+export interface LetterRows {
+  readRow: RowReader;
+  mapped(messageId: string): SourceKey | undefined;
+  pending(messageId: string): SourceKey | undefined;
+  delivery(messageId: string): Work.Delivery | undefined;
+}
+
+// A letter's original: its published or pending original, else the same-world dispatch or
+// delivery it carried, else the letter itself.
+export function letterOriginal(world: WorldAddress, rows: LetterRows, messageId: string): SourceKey | undefined {
+  const known = rows.mapped(messageId) ?? rows.pending(messageId);
+  if (known) return known;
+  const mail = rows.readRow({ domain: 'conversations.message', id: messageId })?.value as Message | undefined;
+  if (!mail) return;
+  const holder = ({ deviceId, instanceId }: InstanceAddress) => ({ deviceId, instanceId });
+  if (mail.causeKind === 'assignment' && mail.causeId) {
+    const assignment = rows.readRow({ domain: 'assignments.assignment', id: mail.causeId })?.value as Work.Assignment | undefined;
+    if (assignment?.origin.messageId === messageId && sameWorld(assignment.origin.role, world))
+      return { holder: holder(assignment.origin.role), sourceId: assignment.assignmentId };
+    const delivery = rows.delivery(messageId);
+    if (delivery && sameWorld(delivery.mail.role, world)) return { holder: holder(delivery.mail.role), sourceId: delivery.deliveryId };
+  }
+  return { holder: holder(world), sourceId: mail.messageId };
+}
+
+// An owner's correction or rejection supplements the matter that started the corrected
+// work: the same-world original assignment, or else the letter that asked for it. An owner
+// letter about an assignment names its matter directly and passes no letter lookup.
+export function correctedMatter(world: WorldAddress, readRow: RowReader, causeId: string | undefined,
+  letters?: LetterRows): SourceKey | undefined {
+  if (causeId === undefined) return;
+  const assignment = readRow({ domain: 'assignments.assignment', id: causeId })?.value as Work.Assignment | undefined;
+  if (!assignment) return letters && letterOriginal(world, letters, causeId);
+  if (sameWorld(assignment.origin.role, world))
+    return { holder: { deviceId: world.deviceId, instanceId: world.instanceId }, sourceId: assignment.assignmentId };
+}
+
+// The owner's text gains one supplements edge to its matter, never to itself and never
+// beside another edge to the same record. It is not a delivery and wakes nobody.
+export function supplementing(recordId: string, relations: Original.OriginalRelation[], matter: SourceKey | undefined) {
+  const target = matter && originalId(matter);
+  return target && target !== recordId && !relations.some(edge => edge.toRecordId === target)
+    ? [...relations, explicitRelation(recordId, 'supplements', target)] : relations;
+}
 
 export interface WorkRows {
   'organization.worker': Work.Worker;

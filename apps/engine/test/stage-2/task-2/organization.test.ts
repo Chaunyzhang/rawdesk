@@ -339,9 +339,9 @@ it('1. creates the default world with initial revisions and preserves credential
     seed({ rows: [{ ref, expectedVersion: 0, next: { version: 1, value: grant } }] });
     const subject = roleSubject(roleId('pm'));
     const result = success(run(makeRequest('organization.update', world, 'tags', { subject,
-      changes: { permissionTags: ['credential', 'read-direct-report-chat'] } }, 1)));
+      changes: { permissionTags: ['credential', 'release-notes'] } }, 1)));
     assert.deepEqual(result.changedFields, ['permissionTags']);
-    assert.deepEqual(revision(subject, 2).state.values.permissionTags, ['credential', 'read-direct-report-chat']);
+    assert.deepEqual(revision(subject, 2).state.values.permissionTags, ['credential', 'release-notes']);
     assert.deepEqual(reader.readRow(ref), { value: grant, version: 1 });
     assert.equal(db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='privacy.grant'").get()?.n, 1);
   });

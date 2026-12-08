@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { WorldAddress, RequestEnvelope, RoleAddress } from '@rawdesk/contracts/base';
+import type { WorldAddress, RequestEnvelope } from '@rawdesk/contracts/base';
 import type { GraphParams, GraphResult, OriginalRecord, OriginalRelation } from '@rawdesk/contracts/original';
 import type { Assignment, Delivery, MailboxRef } from '@rawdesk/contracts/work';
 import { originalId } from '@rawdesk/memory/originals';
@@ -9,28 +9,11 @@ import { watermark } from '@rawdesk/sqlite-store/world-db';
 type GraphRequest = RequestEnvelope<'memory.graph', WorldAddress, GraphParams>;
 
 // Bound by the receiver to the authenticated reader and its current grants.
-// For the direct-supervisor entry, resolve the organization's tags and relation at
-// the source, including archived workers, after enforcing the source's visibility.
+// Ordinary same-world work records are readable; private sources follow their grants.
 export interface GraphAccess {
-  // true/false for an ordinary source grant; for the supervisor entry, the
-  // authority supplies the authenticated role and the historical organization facts.
-  canRead(record: OriginalRecord): boolean | {
-    reader: RoleAddress; permissionTags: readonly string[]; supervisorAtSource: RoleAddress | undefined;
-  };
+  canRead(record: OriginalRecord): boolean;
   canFollow(edge: OriginalRelation): boolean;
   canReadPending?(pending: PendingSourceRow): boolean;
-}
-
-function readable(record: OriginalRecord, access: GraphAccess): boolean {
-  const grant = access.canRead(record);
-  if (typeof grant === 'boolean') return grant;
-  if (!record.role) return false;
-  const { reader, permissionTags, supervisorAtSource } = grant;
-  return permissionTags.includes('read-direct-report-chat') && supervisorAtSource !== undefined &&
-    supervisorAtSource.worldId === record.role.worldId && supervisorAtSource.worldId === reader.worldId &&
-    supervisorAtSource.deviceId === record.role.deviceId && supervisorAtSource.instanceId === record.role.instanceId &&
-    supervisorAtSource.deviceId === reader.deviceId && supervisorAtSource.instanceId === reader.instanceId &&
-    supervisorAtSource.roleId === reader.roleId;
 }
 
 function original(db: DatabaseSync, recordId: string): OriginalRecord | undefined {
@@ -44,7 +27,7 @@ export function workRecordId(db: DatabaseSync, source: Assignment | Delivery, ac
   const mail = 'deliveryId' in source ? source.mail : source.origin;
   const sourceId = 'deliveryId' in source ? source.deliveryId : source.assignmentId;
   const record = original(db, originalId({ holder: mail.role, sourceId }));
-  return record && readable(record, access) ? record.recordId : undefined;
+  return record && access.canRead(record) ? record.recordId : undefined;
 }
 
 export function mailboxDeliveryRecordId(db: DatabaseSync, message: MailboxRef, access: GraphAccess): string | undefined {
@@ -81,7 +64,7 @@ export function readOriginalGraph(db: DatabaseSync, request: GraphRequest, acces
     });
     const recordId = params.recordId ?? originalId(params.source!);
     const start = original(db, recordId);
-    if (!start || !readable(start, access)) return result;
+    if (!start || !access.canRead(start)) return result;
     result.items.push(start);
     result.status = 'ok';
     const visited = new Set([start.recordId]);
@@ -99,7 +82,7 @@ export function readOriginalGraph(db: DatabaseSync, request: GraphRequest, acces
         const id = edge.fromRecordId === item.recordId ? edge.toRecordId : edge.fromRecordId;
         if (!visited.has(id)) {
           const next = original(db, id);
-          if (!next || !readable(next, access)) continue;
+          if (!next || !access.canRead(next)) continue;
           visited.add(id);
           result.items.push(next);
         }
