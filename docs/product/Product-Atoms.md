@@ -292,10 +292,11 @@ Rationale: 老板定的底线。平台是帮 Agent 协作和放大的工具，�
 
 ### Atom-32
 
-Statement: 一件事是否达标，由 Agent 判断，通常是交办这件事的上级 Agent。
+Statement: 一件事是否达标，由 Agent 判断，通常是找它办这件事的那个 Agent。
 Kind: Behavior
 Belongs To: Core Product Loop
 Status: Confirmed
+Revision: 2026-12-06 老板定「上下级也不存在，只有链接关系」（Atom-129），原为「交办这件事的上级 Agent」。
 Depends On: Atom-31
 
 ## Current Minimum Complete Outcome
@@ -412,7 +413,7 @@ Rationale: 架构塑形：底座需全量留存 Agent 行动轨迹与老板的�
 
 ### Atom-44
 
-Statement: RawDesk 支持未来存在多个彼此完全独立的世界；当前先做好一个世界内的组织层级，但底层对象以「世界」为顶层归属单位，使扩展为多世界自然成立。
+Statement: RawDesk 支持未来存在多个彼此完全独立的世界；当前聚焦在单个世界下的层级发力，但底层对象以「世界」为顶层归属单位，使扩展为多世界自然成立。
 Kind: Relationship
 Belongs To: Capability — 组织
 Status: Confirmed
@@ -488,10 +489,11 @@ Rationale: 一直运转意味着唯一能让世界停下来的硬性手段是预
 
 ### Atom-52
 
-Statement: 默认组织参照现实公司的层级：世界 → 业务 → 部门 → Worker。世界对应 RAW，业务对应 Leader，部门对应 PM，部门下面是干活的 Worker。目前它们之间是上下级关系。
+Statement: 默认组织按真实人类社会的组织架构来：世界 → 业务 → 部门 → Worker。世界对应 RAW，业务对应 Leader，部门对应 PM，部门下面是干活的 Worker。业务、部门、Worker 这套结构属于公司模板；它们之间不是上下级，只有链接关系（Atom-129）。
 Kind: Relationship
 Belongs To: Requirement-3
 Status: Confirmed
+Revision: 2026-12-06 老板定「上下级也不存在，只有链接关系」（Atom-129），原为「目前它们之间是上下级关系」。
 Related: Atom-9, Atom-37
 
 ### Atom-53
@@ -505,7 +507,7 @@ Related: Atom-44
 
 ### Atom-54
 
-Statement: 分层的目的是让每个 AI 的上下文保持干净：每个岗位只管自己那部分，和现实公司里的分工一样。平台不做程序化的隔离；希望 Agent 不去读某些内容，用提示词和 Skill 告诉它，不在程序里挡住它。
+Statement: 分层的目的是让每个 AI 的上下文保持干净：每个岗位只管自己那部分，跟人在公司里一样。平台不做程序化的隔离；希望 Agent 不去读某些内容，用提示词和 Skill 告诉它，不在程序里挡住它。
 Kind: Rule
 Belongs To: Requirement-3
 Status: Confirmed
@@ -531,27 +533,30 @@ Related: Atom-11, Atom-26
 
 ### Atom-57
 
-Statement: 接管时，老板说的话优先于上级派活的要求，因为这是老板主动介入。
+Statement: 接管时，老板说的话优先于别的 Agent 派活的要求，因为这是老板主动介入。
 Kind: Rule
 Belongs To: Requirement-5
 Status: Confirmed
+Revision: 2026-12-06 老板定「上下级也不存在，只有链接关系」（Atom-129），原为「上级派活」。
 Depends On: Atom-56
 
 ### Atom-58
 
-Statement: 老板和某个 Agent 说了什么，平台给它的直接上级一个专门查看的渠道；平台不主动转发给其他 Agent，其他 Agent 要不要知道由这个上级决定。这条只管「主动推给谁」，不是读取限制：平台不做程序化隔离，别的 Agent 查记录也查得到（Atom-54）。
+Statement: 老板和某个 Agent 说了什么，平台给找它办这件事的一方一个专门查看的渠道；平台不主动转发给其他 Agent，其他 Agent 要不要知道由这一方决定。这条只管「主动推给谁」，不是读取限制：平台不做程序化隔离，别的 Agent 查记录也查得到（Atom-54）。
 Kind: Rule
 Belongs To: Requirement-5
 Status: Confirmed
 Depends On: Atom-31, Atom-57
-Rationale: 平台提供的是「上级能查」这只手；替上级决定通知谁，就是在定规则。交货是否达标同理，由上级自己判断，平台不规定按哪个要求判断。
+Rationale: 平台提供的是「找它办事的一方能查」这只手；替这一方决定通知谁，就是在定规则。交货是否达标同理，由这一方自己判断，平台不规定按哪个要求判断。
+Revision: 2026-12-06 老板定「上下级也不存在，只有链接关系」（Atom-129），原为「直接上级」。
 
 ### Atom-59
 
-Statement: 上级认为老板的改动和整体需求冲突时，可以问它的直接上级：PM 问 Leader；Leader 直接问老板；RAW 也直接问老板。Leader 到 RAW 这条路先不打通，因为 RAW 管所有业务，不懂具体业务。
+Statement: Agent 认为老板的改动和整体需求冲突时，问找它办这件事的一方；是老板找的，就直接问老板。谁都能找谁，不设走不通的路。
 Kind: Relationship
 Belongs To: Requirement-5
 Status: Confirmed
+Revision: 2026-12-06 老板定「上下级也不存在，只有链接关系」（Atom-129），并定「我们项目只承载无序的多 agent 联通」。原为「问直接上级：PM 问 Leader；Leader 直接问老板；RAW 也直接问老板。Leader 到 RAW 这条路先不打通」。
 Depends On: Atom-57
 Related: Atom-52
 
@@ -625,6 +630,7 @@ Belongs To: Requirement-1
 Status: Confirmed
 Related: Atom-35
 Rationale: 老板问「能不能更新时不打断 Agent」，表示希望如此。怎么做到由架构决定。老板批准合并后，自动换成新版本。
+Revision: 2026-12-07 首发前先不做。老板原话「删删删，我最讨厌了留着旧逻辑污染上下文！」：做到这一条要靠新旧两版程序互通，首发前没有新旧版本，这套代码先删；首发前作为发布要做的一项重新做。首发后的产品行为不变。
 
 ## Requirement-2 — 派 Worker
 
@@ -661,13 +667,13 @@ Rationale: 若 Agent 能改刹车，刹车就不成立。老板确认：三个�
 
 ### Atom-70
 
-Statement: 长周期运行中的上下文压缩依赖各家 Agent Harness 自带能力；同时支持在任意岗位上随时自由切换模型、切换 Harness（跨 A/O/G）与切换 Agent——任务做到一半也能直接切换并接着干。切换/交接支持两种方式：无感交接（带着当前任务进度延续）与清空上下文交接。
+Statement: 长周期运行中的上下文压缩依赖各家 Agent Harness 自带能力；同时支持在任意岗位上随时自由切换模型、切换 Harness（跨 A/O/G）与切换 Agent——任务做到一半也能直接切换并接着干。切换/交接支持三种方式：无感交接（带着当前任务进度延续，系统把之前的原文材料写进新 Agent 的提示词）、摘要交接（交出岗位的 Agent 写一份摘要放进提示词，让新 Agent 大概知道要干嘛；2026-12-07 老板加）与清空上下文交接。三种方式下新 Agent 要更多信息都自己查记忆。
 Kind: Behavior
 Belongs To: Requirement-1
 Status: Confirmed
 Horizon: Current
 Related: Atom-2, Atom-12, Atom-31, Atom-61
-Rationale: 架构塑形：活跃任务会话必须支持跨模型/跨 Harness 任务中途热切换与双模式交接，且不由引擎程序化规定何时必须换新。
+Rationale: 架构塑形：活跃任务会话必须支持跨模型/跨 Harness 任务中途热切换与三种方式交接，且不由引擎程序化规定何时必须换新。
 
 ## Requirement-5 — 玻璃工位（续）
 
@@ -850,14 +856,15 @@ Horizon: Current
 Related: Atom-6, Atom-19, Atom-50
 Rationale: 架构塑形：与内置 AI-Native 浏览器、文件系统/Git Worktree 并列，同属平台原生执行原语，支撑视频生产与实体行业定制等全能场景。
 
-## Requirement-3 — 上级管理下级的 Agent
+## Requirement-3 — 管理岗位上的 Agent
 
 ### Atom-88
 
-Statement: 上级可以完全管理下级的 Agent：启动、关闭、替换、重置上下文等。
+Statement: 谁都能完全管理任何岗位的 Agent：启动、关闭、替换、重置上下文等，每次都记下来。
 Kind: Behavior
 Belongs To: Requirement-3
 Status: Confirmed
+Revision: 2026-12-06 老板定「上下级也不存在，只有链接关系」（Atom-129），原为「上级可以完全管理下级的 Agent」。
 Related: Atom-63, Atom-68
 
 ## Requirement-16 — 待办状态
@@ -874,7 +881,7 @@ Related: Atom-82
 
 ### Atom-90
 
-Statement: 局域网多机协作的形态：每台电脑各自运行一个世界（自己的 RAW 和岗位），彼此能互相发消息、互相读写文件；第一阶段没有一个管所有电脑的总入口。
+Statement: 局域网多机协作的形态：每台电脑各有一套世界（自己的 RAW 和岗位），彼此能互相发消息、互相读写文件；第一阶段没有一个管所有电脑的总入口。
 Kind: Relationship
 Belongs To: Requirement-13
 Status: Confirmed
@@ -905,10 +912,11 @@ Rationale: 老板强调逻辑越简单越好，不在消息路由层叠复杂状
 
 ### Atom-93
 
-Statement: 下属 Worker 与上级当前会话/运行态解耦：即使上级岗位暂停、额度用完停机、或更换模型/会话，底下正在运行的 Worker 不受影响、照常干完并将成果交回上级「岗位」的持久化存储里堆放，等上级恢复或新接班 Agent 醒来后收货处理。
+Statement: Worker 与派它的岗位当前会话/运行态解耦：即使派它的岗位暂停、额度用完停机、或更换模型/会话，正在运行的 Worker 不受影响、照常干完并将成果交回派它的「岗位」的持久化存储里堆放，等那个岗位恢复或新接班 Agent 醒来后收货处理。
 Kind: Rule
 Belongs To: Requirement-1
 Status: Confirmed
+Revision: 2026-12-06 老板定「上下级也不存在，只有链接关系」（Atom-129），原文按上级、下属写。
 Horizon: Current
 Related: Atom-3, Atom-67, Atom-70, Atom-74
 Rationale: 引擎作为 Agent 之上的稳固上层建筑，岗位停机或换人不应打断或弄丢下属交付的成果。
@@ -939,7 +947,7 @@ Related: Atom-29
 
 ### Atom-96
 
-Statement: 在 RawDesk 自带的默认组织预设里，Worker 是执行末端，不能再往下派更小的 Worker（没有再下级，自己做完）；但引擎底层不限制第三方插件自定义其他嵌套或层级预设。
+Statement: 在 RawDesk 自带的默认组织预设里，Worker 是执行末端，不能再往下派更小的 Worker（自己做完）；但引擎底层不限制第三方插件自定义其他嵌套或层级预设。
 Kind: Rule
 Belongs To: Requirement-3
 Status: Confirmed
@@ -1000,7 +1008,7 @@ Rationale: 新仓库要用原名，旧仓库要先归档并改名；归档和改
 
 ### Atom-102
 
-Statement: 允许跨世界协作（例如局域网配对后的多台电脑、各自承载一个世界，彼此之间可以直接协作互通）。
+Statement: 允许跨世界协作（例如局域网配对后的多台电脑、各自作为一个世界，彼此之间可以直接协作互通）。
 Kind: Behavior
 Belongs To: Requirement-13
 Status: Confirmed
@@ -1009,13 +1017,13 @@ Related: Atom-90, Atom-91, Atom-94
 
 ### Atom-103
 
-Statement: 多设备与多世界的演进路径为「平等联邦 → 可选总入口」：第一阶段每台电脑各自承载一个世界、配对后平等协作；后期每台设备仍独立持有本机世界与数据（离线暂不可查），老板可在桌面或手机端查看切换所有在线世界，并可指定一台设备（如 24 小时服务器或主力机）作为总 RAW 入口跨世界统一调度；未来如单机需多世界再挂独立世界空间。
+Statement: 多设备与多世界的演进路径为「平等联邦 → 可选总入口」：第一阶段每台电脑即一个世界、配对后平等协作；后期每台设备仍独立持有本机世界与数据（离线暂不可查），老板可在桌面或手机端查看切换所有在线世界，并可指定一台设备（如 24 小时服务器或主力机）作为总 RAW 入口跨世界统一调度；未来如单机需多世界再挂独立世界空间。
 Kind: Relationship
 Belongs To: Requirement-13
 Status: Confirmed
 Horizon: Future
 Related: Atom-17, Atom-24, Atom-44, Atom-48, Atom-94, Atom-102
-Rationale: 架构塑形：核心对象天然携带「世界 + 设备」归属标识，本机与跨世界通信共用统一寻址语义，保证从单机到多机零重写平滑演进。
+Rationale: 架构塑形：核心对象天然携带「公司 + 设备」归属标识，本机与跨世界通信共用统一寻址语义，保证从单机到多机零重写平滑演进。
 
 ## Requirement-8 — 审批驳回流转（续）
 
@@ -1079,7 +1087,7 @@ Kind: Behavior
 Belongs To: Requirement-2
 Status: Confirmed
 Related: Atom-41, Atom-92
-Rationale: 老板对 Antigravity 说过「逻辑越简单越好，工程上有更好的办法就按工程做」。调研的四家（t3code、Orca、Paperclip、Multica）没有一家让所有消息都硬打断；20 个 Worker 同时交货时，每条都硬打断会让上级没法连续思考。
+Rationale: 老板对 Antigravity 说过「逻辑越简单越好，工程上有更好的办法就按工程做」。调研的四家（t3code、Orca、Paperclip、Multica）没有一家让所有消息都硬打断；20 个 Worker 同时交货时，每条都硬打断会让派活的岗位没法连续思考。
 
 ## Requirement-16 — 旧功能口径
 
@@ -1103,7 +1111,7 @@ Related: Atom-4, Atom-46, Atom-61
 
 ### Atom-112
 
-Statement: 厂商命令行的登录失效时（Paperclip 社区反映 Claude 订阅登录长跑约 8 小时会失效），这个 Agent 停下，引擎在「找老板的事」里提示「需要重新登录哪个账号」；老板在厂商命令行里重新登录后接着做。API key 本来就支持（Atom-65），可以作为备选。
+Statement: 厂商命令行的登录失效时（Paperclip 社区反映 Claude 订阅登录长跑约 8 小时会失效），这个 Agent 停下，引擎发一条系统提醒，说明哪个 Agent 需要重新登录；这条提醒不进「找老板的事」，重新登录后自动消失（2026-12-06 老板定「找老板的事」只放 Agent 发的卡）。老板在厂商命令行里重新登录后接着做。API key 本来就支持（Atom-65），可以作为备选。
 Kind: State
 Belongs To: Requirement-1
 Status: Confirmed
@@ -1113,7 +1121,7 @@ Related: Atom-74, Atom-105
 
 ### Atom-113
 
-Statement: 「改组织、改提示词」默认不放进不可逆操作清单，不需要老板审批。想让 Agent 谨慎对待，就用文字写成给 Agent 的规则（Skill、系统提示词）。每次修改仍存版本、可回退，并在「找老板的事」里告诉老板改了什么。
+Statement: 「改组织、改提示词」默认不放进不可逆操作清单，不需要老板审批。想让 Agent 谨慎对待，就用文字写成给 Agent 的规则（Skill、系统提示词）。每次修改仍存版本、可回退，并发一条系统通知告诉老板改了什么；通知不进「找老板的事」（2026-12-06 老板定「找老板的事」只放 Agent 发的卡）。
 Kind: Rule
 Belongs To: Product Rule 1
 Status: Confirmed
@@ -1245,7 +1253,7 @@ Kind: Rule
 Belongs To: Requirement-3
 Status: Confirmed
 Related: Atom-4, Atom-9, Atom-17, Atom-37, Atom-121
-Rationale: 2026-12-05 定。名字写作 R.A.W 或 RAW，含义取老板挑定的 Reasoning · Agency · World。RAW 照贾维斯定位的几样做成 RAW 岗位模板里的可选项，老板原话：「都能设置，把这些都做成可选项」。做法：每个开关对应 RAW 系统提示词里的一段或一组 Skill，打开就把原文加进岗位设置，老板看得见、改得了；平台不另往提示词里拼东西（Atom-111）。开关与默认值：说话像贴身管家，主动汇报和提醒（默认开）；以老板助手的身份管理整个世界，不算组织里的员工（默认关，默认仍在组织最上面）；也管老板私事（默认关，打开即老板自己放开 Atom-4 的隔离）；一个 RAW 管所有电脑不做开关，总入口仍是 Future（Atom-17）。默认值是研发按现有原则提出的，老板可改。名字首发前要做商标和重名核查。
+Rationale: 2026-12-05 定。名字写作 R.A.W 或 RAW，含义取老板挑定的 Reasoning · Agency · World。RAW 照贾维斯定位的几样做成 RAW 岗位模板里的可选项，老板原话：「都能设置，把这些都做成可选项」。做法：每个开关对应 RAW 系统提示词里的一段或一组 Skill，打开就把原文加进岗位设置，老板看得见、改得了；平台不另往提示词里拼东西（Atom-111）。开关与默认值：说话像贴身管家，主动汇报和提醒（默认开）；不算世界里的员工、站在老板身边替老板管世界（默认关，默认仍在组织最上面）；也管老板私事（默认关，打开即老板自己放开 Atom-4 的隔离）；一个 RAW 管所有电脑不做开关，总入口仍是 Future（Atom-17）。默认值是研发按现有原则提出的，老板可改。名字首发前要做商标和重名核查。
 
 ### Atom-127
 
@@ -1254,4 +1262,44 @@ Kind: Rule
 Belongs To: Requirement-3
 Status: Confirmed
 Related: Atom-94, Atom-126
-Rationale: 2026-12-06 定。界面、给 Agent 看的说明、系统消息和文档都改叫世界；引擎内部代码名一并改成 world（研发定：开源前改最省事，代码、接口和界面用同一个词，改名时旧的开发和测试数据作废重装）。组织层级仍照真实社会的公司来设计，只是最外层叫世界。「一人公司」作为目标人群的市场说法照用；产品定位那句「AI 原生公司的操作系统」要跟着换，具体说法待老板定。名字首发前和 RAW 一起做商标和重名核查。
+Rationale: 2026-12-06 定。界面、给 Agent 看的说明、系统消息和文档都改叫世界；引擎内部代码名一并改成 world（研发定：开源前改最省事，代码、接口和界面用同一个词，改名时旧的开发和测试数据作废重装）。组织层级仍照真实社会的公司来设计，只是最外层叫世界（同日后定：业务、部门、岗位这套结构归公司模板，岗位之间没有上下级，见 Atom-129、Atom-130）。「一人公司」作为目标人群的市场说法照用；产品定位那句「AI 原生公司的操作系统」要跟着换，具体说法待老板定。名字首发前和 RAW 一起做商标和重名核查。
+
+## Product-wide Rules — RawDesk 不是 Harness（续）
+
+### Atom-128
+
+Statement: 岗位干活的 Agent 不加载老板个人的规则、记忆、插件和全局 MCP 工具。Claude Code 和 agy 沿用老板现有的登录，不用再登。Codex 的个人配置和登录在官方程序的同一个目录里，没法只关个人配置、保留登录，所以单独给它一个目录：老板在 RawDesk 里点登录，走 Codex 官方页面登一次，额度和老板自己用的是同一份。老板原话：「单独目录登一次」。
+Kind: Rule
+Belongs To: Product Core
+Status: Confirmed
+Related: Atom-105, Atom-118
+Rationale: 2026-12-06 定。起因是桌面端 issue #17：主体是 Agent，岗位选了 Agent 就用它自己的登录，不要先登记账号，配置目录由引擎定。研发查证（依据官方文档和帮助说明，尚未真登录验证）：Claude Code 用空设置来源、只带岗位 MCP、关自动记忆即可隔开个人配置；agy 沿用这台电脑的订阅目录，另给私有主目录并关默认自定义；Codex 的 app-server 不接受忽略用户配置的参数，`-c` 只能逐项覆盖，个人规则文件关不掉。老板在「单独目录登一次」和「沿用现有登录、带上个人规则和设置」之间选了前者。登录只经官方程序，RawDesk 仍不读、不复制、不存登录凭据（Atom-105）。
+
+## Requirement-3 — 链接关系和 RAW（续）
+
+### Atom-129
+
+Statement: 岗位之间没有上下级，只有链接关系：引擎记下谁因为哪件事找了谁，被找的一方做完，照这条链接回复找它的一方（回复仍是写明收件人的传话）。不管装哪套模板都一样。老板原话：「上下级也不存在，只有链接关系，比如这个事是 a 找我的那我做完可以回复 a。」
+Kind: Rule
+Belongs To: Requirement-3
+Status: Confirmed
+Related: Atom-32, Atom-52, Atom-58, Atom-59, Atom-88, Atom-93
+Rationale: 2026-12-06 定，同日老板还说「我们项目只承载无序的多 agent 联通，不涉及任何写死的模板」。原来按上级定的事改按链接定：达标、冲突、老板改要求后的查看入口，都归找它办这件事的一方；谁都能管理任何岗位的 Agent、停临时 Worker，每次都记下来。
+
+### Atom-130
+
+Statement: 每个世界都有一个 RAW，不归哪套模板，模板去不掉；它是这个世界的精神中心，定位照贾维斯。引擎里只有 RAW 这一个自带的角色，其余层和角色都归模板。老板原话：「raw 是每个世界都有，类似贾维斯的定位，是个精神中心。」
+Kind: Rule
+Belongs To: Requirement-3
+Status: Confirmed
+Related: Atom-126, Atom-127
+Rationale: 2026-12-06 定。底层叫世界、往里装整套模板（公司模板默认，带业务、部门、岗位和 Leader、PM、Worker）；老板同日定「先不做第二套模板」「不能换只能加，做好兼容」。
+
+### Atom-131
+
+Statement: 世界里装上的模板只能加，不能删，也不能整套换；删了模板，按它建出来的岗位和 Agent 就没有归属。老板原话：「不能换只能加，做好兼容」「只能加是只这种模板类型，避免删模板导致 agent 无归属。」
+Kind: Rule
+Belongs To: Requirement-3
+Status: Confirmed
+Related: Atom-127, Atom-130
+Rationale: 2026-12-06 定「不能换只能加」，2026-12-07 老板解释「只能加」的用意。每个岗位记住自己来自哪套模板；加模板的功能随第二套模板一起做（「先不做第二套模板」），现在只保证装上的模板去不掉。
