@@ -96,10 +96,6 @@ function compareFactPos(a: FactPosition, b: FactPosition): number {
   return a.commitSequence - b.commitSequence || a.ordinal - b.ordinal;
 }
 
-function maxFactPos(a: FactPosition, b: FactPosition): FactPosition {
-  return compareFactPos(a, b) >= 0 ? a : b;
-}
-
 function inReadTx<T>(db: DatabaseSync, fn: () => T): T {
   if (db.isTransaction) return fn();
   db.exec('BEGIN');
@@ -140,8 +136,8 @@ function decodeCursor(
       !parsed.before || typeof parsed.before !== 'object' ||
       !Number.isSafeInteger(parsed.before.commitSequence) || parsed.before.commitSequence < 0 ||
       !Number.isSafeInteger(parsed.before.ordinal) || parsed.before.ordinal < 0 ||
-      (parsed.category !== undefined && typeof parsed.category !== 'string') ||
-      (parsed.entryKey !== undefined && typeof parsed.entryKey !== 'string')
+      typeof parsed.category !== 'string' ||
+      typeof parsed.entryKey !== 'string'
     ) {
       throw new Error('mismatch');
     }
@@ -176,7 +172,8 @@ function createEntryProjector(
   db: DatabaseSync,
   dbWorld: WorldAddress,
   viewer: ConversationViewer,
-  readWatermark: number,
+  frozenWatermark: number,
+  liveWatermark: number,
   targetRoleId: string,
   scopedConversationId?: string,
 ) {
@@ -191,7 +188,7 @@ function createEntryProjector(
     FROM memory_message_map WHERE message_id = ?`);
   const revealsByReplyStmt = db.prepare(`SELECT mm.message_id, mm.recipients_json
     FROM memory_message_map mm
-    JOIN memory_entries me ON me.category = 'message' AND me.world_id = ? AND me.entry_key = mm.message_id
+    CROSS JOIN memory_entries me ON me.category = 'message' AND me.world_id = ? AND me.entry_key = mm.message_id
     WHERE mm.reply_conversation_id = ? AND mm.reply_id = ? AND me.published_commit_sequence <= ?
     ORDER BY mm.commit_sequence ASC, mm.ordinal ASC, mm.message_id ASC`);
   const revealByMsgStmt = db.prepare(`SELECT value_json ->> '$.conversationId' AS conv_id, value_json ->> '$.replyId' AS reply_id
@@ -200,12 +197,9 @@ function createEntryProjector(
     WHERE world_id = ? AND message_id = ?`);
   const deliveriesForMsgStmt = db.prepare(`SELECT d.id, d.commit_sequence, d.value_json,
       fo.commit_sequence AS fact_seq, fo.ordinal AS fact_ord
-    FROM json_each(?) r
-    JOIN current_rows d ON d.domain = 'conversations.delivery' AND d.id = json_array(?, r.value ->> '$.roleId')
-      AND (d.value_json ->> '$.recipient.deviceId', d.value_json ->> '$.recipient.instanceId', d.value_json ->> '$.recipient.worldId')
-        = (r.value ->> '$.deviceId', r.value ->> '$.instanceId', r.value ->> '$.worldId')
+    FROM current_rows d
     LEFT JOIN memory_fact_ordinals fo ON fo.fact_domain = 'conversations.delivery' AND fo.fact_key = d.id
-    ORDER BY coalesce(fo.commit_sequence, d.commit_sequence), coalesce(fo.ordinal, 0), d.id`);
+    WHERE d.domain = 'conversations.delivery' AND (d.value_json ->> '$.messageId') = ?`);
   const entryRecordStmt = db.prepare('SELECT record_id FROM memory_entries WHERE category = ? AND world_id = ? AND entry_key = ?');
   const pendingMsgStmt = db.prepare(`SELECT 1 FROM memory_pending_sources
     WHERE message_id = ? AND category IN ('message','assignment','delivery','correction') LIMIT 1`);
@@ -221,12 +215,19 @@ function createEntryProjector(
 
   function readDeliveries(messageId: string, recipients: readonly RoleAddress[], expectedVersion?: number): ConversationDelivery[] {
     if (!recipients.length) return [];
+    const byRole = new Map<string, RoleAddress>();
+    for (const r of recipients) byRole.set(r.roleId, r);
     const items: ConversationDelivery[] = [];
-    for (const r of deliveriesForMsgStmt.iterate(JSON.stringify(recipients), messageId) as Iterable<{
+    for (const r of deliveriesForMsgStmt.iterate(messageId) as Iterable<{
       id: string; commit_sequence: number; value_json: string; fact_seq: number | null; fact_ord: number | null;
     }>) {
       const val = JSON.parse(String(r.value_json)) as RecipientReceipt;
       if (expectedVersion !== undefined && val.memberVersion !== expectedVersion) continue;
+      const expected = byRole.get(val.recipient.roleId);
+      if (!expected || expected.deviceId !== val.recipient.deviceId ||
+          expected.instanceId !== val.recipient.instanceId || expected.worldId !== val.recipient.worldId) {
+        continue;
+      }
       items.push({
         messageId: val.messageId,
         recipient: val.recipient,
@@ -257,7 +258,7 @@ function createEntryProjector(
       commitSequence: Number(row.published_commit_sequence),
       ordinal: Number(row.published_ordinal),
     };
-    let position: FactPosition = {
+    const position: FactPosition = {
       commitSequence: Number(row.updated_commit_sequence),
       ordinal: Number(row.updated_ordinal),
     };
@@ -274,7 +275,8 @@ function createEntryProjector(
         member_version: number; cause_kind: Message['causeKind'] | null; cause_id: string | null;
         reply_conversation_id: string | null; reply_id: string | null; commit_sequence: number;
       } | undefined;
-      const liveReveal = mapped?.reply_conversation_id && mapped?.reply_id
+      if (!mapped) return undefined;
+      const liveReveal = mapped.reply_conversation_id && mapped.reply_id
         ? { convId: String(mapped.reply_conversation_id), replyId: String(mapped.reply_id) }
         : (() => {
             const rev = revealByMsgStmt.get(messageId) as { conv_id?: unknown; reply_id?: unknown } | undefined;
@@ -283,7 +285,7 @@ function createEntryProjector(
       const blindKey = liveReveal ? JSON.stringify([liveReveal.convId, liveReveal.replyId]) : undefined;
       if (liveReveal && blindKey &&
           hasBlindInRoleStmt.get(
-            dbWorld.worldId, targetRoleId, blindKey, readWatermark,
+            dbWorld.worldId, targetRoleId, blindKey, frozenWatermark,
             ...(scopedConversationId !== undefined ? [scopedConversationId] : []),
           ) &&
           readBlindReply(db, viewer, liveReveal.convId, liveReveal.replyId)) {
@@ -291,35 +293,34 @@ function createEntryProjector(
         return undefined;
       }
 
+      const origRow = rowStmt.get('memory.original', String(mapped.record_id)) as { value_json?: unknown } | undefined;
+      if (!origRow?.value_json) return undefined;
+      const orig = JSON.parse(String(origRow.value_json)) as OriginalRecord;
+
       const liveRow = rowStmt.get('conversations.message', messageId) as { value_json?: unknown } | undefined;
-      let value: Message | undefined;
-      if (liveRow?.value_json) {
-        const { recordId: _old, ...rest } = JSON.parse(String(liveRow.value_json)) as Message;
-        value = { ...rest, ...(source.recordId && { recordId: source.recordId }) };
-      } else if (mapped) {
-        const origRow = rowStmt.get('memory.original', String(mapped.record_id)) as { value_json?: unknown } | undefined;
-        const orig = origRow?.value_json ? JSON.parse(String(origRow.value_json)) as OriginalRecord : undefined;
-        value = {
-          messageId: String(mapped.message_id),
-          conversationId: String(mapped.conversation_id),
-          body: orig?.body ?? '',
-          recipients: JSON.parse(String(mapped.recipients_json)) as RoleAddress[],
-          sender: JSON.parse(String(mapped.sender_json)) as MessageAuthor,
-          memberVersion: Number(mapped.member_version),
-          commandId: String(mapped.command_id),
-          commitSequence: Number(mapped.commit_sequence),
-          scope: mapped.scope,
-          worldId: String(mapped.world_id),
-          ...(mapped.scope_id !== null && { scopeId: String(mapped.scope_id) }),
-          ...(mapped.cause_kind ? { causeKind: mapped.cause_kind } : {}),
-          ...(mapped.cause_id !== null && { causeId: String(mapped.cause_id) }),
-          ...(source.recordId && { recordId: source.recordId }),
-        };
-      }
-      if (!value) return undefined;
+      const liveMsg = liveRow?.value_json ? JSON.parse(String(liveRow.value_json)) as Message : undefined;
+      const value: Message = {
+        messageId: String(mapped.message_id),
+        conversationId: String(mapped.conversation_id),
+        body: orig.body,
+        recipients: JSON.parse(String(mapped.recipients_json)) as RoleAddress[],
+        sender: JSON.parse(String(mapped.sender_json)) as MessageAuthor,
+        memberVersion: Number(mapped.member_version),
+        commandId: String(mapped.command_id),
+        commitSequence: Number(mapped.commit_sequence),
+        scope: mapped.scope,
+        worldId: String(mapped.world_id),
+        ...(mapped.scope_id !== null && { scopeId: String(mapped.scope_id) }),
+        ...(mapped.cause_kind ? { causeKind: mapped.cause_kind } : {}),
+        ...(mapped.cause_id !== null && { causeId: String(mapped.cause_id) }),
+        ...(liveMsg?.groupId !== undefined && { groupId: liveMsg.groupId }),
+        ...(liveMsg?.mentions !== undefined && { mentions: liveMsg.mentions }),
+        ...(liveMsg?.relationId !== undefined && { relationId: liveMsg.relationId }),
+        ...(liveMsg?.workspace !== undefined && { workspace: liveMsg.workspace }),
+        ...(source.recordId && { recordId: source.recordId }),
+      };
 
       const completion = readMessageCompletion(messageId);
-      if (completion) position = maxFactPos(position, completion);
       const isProcessed = completion !== undefined || liveRow === undefined;
       const mailState: ConversationMailState = isProcessed ? 'processed' : 'inFlight';
       const deliveries = isProcessed ? [] : readDeliveries(messageId, value.recipients, value.memberVersion);
@@ -339,22 +340,18 @@ function createEntryProjector(
 
     if (row.category === 'roundReply') {
       const [attemptId, sourceId] = JSON.parse(String(row.entry_key)) as [string, string];
-      const liveEv = rowStmt.get('execution.finalEvidence', sourceId) as { value_json?: unknown } | undefined;
       const entryMeta = entryRecordStmt.get('roundReply', dbWorld.worldId, row.entry_key) as { record_id?: unknown } | undefined;
       const entryRecordId = entryMeta?.record_id ? String(entryMeta.record_id) : undefined;
       const origRow = entryRecordId
         ? rowStmt.get('memory.original', entryRecordId) as { value_json?: unknown } | undefined
         : undefined;
-      const ev = (liveEv?.value_json
-        ? JSON.parse(String(liveEv.value_json))
-        : origRow?.value_json
-          ? JSON.parse(String(origRow.value_json))
-          : undefined) as (OriginalRecord & { round: RoundRef }) | undefined;
+      if (!origRow?.value_json) return undefined;
+      const ev = JSON.parse(String(origRow.value_json)) as (OriginalRecord & { round?: RoundRef });
       if (!ev || !ev.round) return undefined;
       if (!canReadMailSource(db, viewer, {
         holder: ev.holder ?? ev.round.role,
         sourceId: ev.sourceId ?? sourceId,
-        ...(entryRecordId && { recordId: entryRecordId }),
+        recordId: entryRecordId!,
       })) {
         return undefined;
       }
@@ -362,7 +359,7 @@ function createEntryProjector(
         round: ev.round,
         sourceId: ev.sourceId ?? sourceId,
         conversationId: String(ev.conversationId ?? row.conversation_id ?? ('owner/' + ev.round.role.roleId)),
-        body: ev.body ?? '',
+        body: ev.body,
         commitSequence: Number(row.created_commit_sequence),
       };
       const entry: ConversationRoundReplyEntry = {
@@ -384,13 +381,12 @@ function createEntryProjector(
       let inFlightCount = 0;
       let processedCount = 0;
       const allDeliveries: ConversationDelivery[] = [];
-      for (const rev of revealsByReplyStmt.iterate(dbWorld.worldId, convId, replyId, readWatermark) as Iterable<{
+      for (const rev of revealsByReplyStmt.iterate(dbWorld.worldId, convId, replyId, liveWatermark) as Iterable<{
         message_id: string; recipients_json: string;
       }>) {
         const revMsgId = String(rev.message_id);
         if (pendingMsgStmt.get(revMsgId) || !access.messageLink(revMsgId)) continue;
         const comp = readMessageCompletion(revMsgId);
-        if (comp) position = maxFactPos(position, comp);
         const liveRev = rowStmt.get('conversations.message', revMsgId) as { value_json?: unknown } | undefined;
         if (comp !== undefined || liveRev === undefined) {
           processedCount++;
@@ -492,46 +488,54 @@ export function readGroupMailbox(
       };
     }
 
-    const projectEntry = createEntryProjector(db, dbWorld, viewer, pageW, role.roleId, conversationId);
+    const projectEntry = createEntryProjector(db, dbWorld, viewer, pageW, W, role.roleId, conversationId);
     const convClause = conversationId === undefined ? '' : 'AND conversation_id = $conv ';
-    const batchStmt = db.prepare(`SELECT category, entry_key, conversation_id,
+    const firstBatchStmt = db.prepare(`SELECT category, entry_key, conversation_id,
         created_commit_sequence, created_ordinal, published_commit_sequence, published_ordinal,
         updated_commit_sequence, updated_ordinal
       FROM memory_entry_roles
       WHERE world_id = $world AND role_id = $role ${convClause}
         AND published_commit_sequence <= $pageW
-        AND (
-          $hasBefore = 0
-          OR created_commit_sequence < $bSeq
-          OR (created_commit_sequence = $bSeq AND created_ordinal < $bOrd)
-          OR (created_commit_sequence = $bSeq AND created_ordinal = $bOrd AND (
-            $bCat IS NOT NULL AND (category < $bCat OR (category = $bCat AND entry_key < $bKey))
-          ))
-        )
+      ORDER BY created_commit_sequence DESC, created_ordinal DESC, category DESC, entry_key DESC
+      LIMIT $limit`);
+    const cursorBatchStmt = db.prepare(`SELECT category, entry_key, conversation_id,
+        created_commit_sequence, created_ordinal, published_commit_sequence, published_ordinal,
+        updated_commit_sequence, updated_ordinal
+      FROM memory_entry_roles
+      WHERE world_id = $world AND role_id = $role ${convClause}
+        AND published_commit_sequence <= $pageW
+        AND (created_commit_sequence, created_ordinal, category, entry_key) < ($bSeq, $bOrd, $bCat, $bKey)
       ORDER BY created_commit_sequence DESC, created_ordinal DESC, category DESC, entry_key DESC
       LIMIT $limit`);
 
     const entriesDesc: ConversationEntry[] = [];
-    let scanCursor: { seq: number; ord: number; cat: string | null; key: string | null } | undefined = parsedCursor
-      ? { seq: parsedCursor.before.commitSequence, ord: parsedCursor.before.ordinal, cat: parsedCursor.category ?? null, key: parsedCursor.entryKey ?? null }
+    let scanCursor: { seq: number; ord: number; cat: string; key: string } | undefined = parsedCursor
+      ? { seq: parsedCursor.before.commitSequence, ord: parsedCursor.before.ordinal, cat: parsedCursor.category!, key: parsedCursor.entryKey! }
       : undefined;
-    let scanMeta: { seq: number; ord: number; cat: string | null; key: string | null } | undefined;
+    let scanMeta: { seq: number; ord: number; cat: string; key: string } | undefined;
     let moreCandidates = true;
     let hasMoreVisible = false;
 
     while (moreCandidates) {
-      const batch = batchStmt.all({
-        $world: dbWorld.worldId,
-        $role: role.roleId,
-        ...(conversationId !== undefined && { $conv: conversationId }),
-        $pageW: pageW,
-        $hasBefore: scanCursor ? 1 : 0,
-        $bSeq: scanCursor?.seq ?? 0,
-        $bOrd: scanCursor?.ord ?? 0,
-        $bCat: scanCursor?.cat ?? null,
-        $bKey: scanCursor?.key ?? null,
-        $limit: SCAN_BATCH,
-      }) as unknown as RoleEntryRow[];
+      const batch = (scanCursor
+        ? cursorBatchStmt.all({
+            $world: dbWorld.worldId,
+            $role: role.roleId,
+            ...(conversationId !== undefined && { $conv: conversationId }),
+            $pageW: pageW,
+            $bSeq: scanCursor.seq,
+            $bOrd: scanCursor.ord,
+            $bCat: scanCursor.cat,
+            $bKey: scanCursor.key,
+            $limit: SCAN_BATCH,
+          })
+        : firstBatchStmt.all({
+            $world: dbWorld.worldId,
+            $role: role.roleId,
+            ...(conversationId !== undefined && { $conv: conversationId }),
+            $pageW: pageW,
+            $limit: SCAN_BATCH,
+          })) as unknown as RoleEntryRow[];
       if (batch.length < SCAN_BATCH) moreCandidates = false;
       for (const row of batch) {
         scanCursor = {
@@ -566,8 +570,8 @@ export function readGroupMailbox(
           },
           watermark: pageW,
           before: entriesDesc[entriesDesc.length - 1]!.createdPosition,
-          ...(scanMeta.cat !== null && { category: scanMeta.cat }),
-          ...(scanMeta.key !== null && { entryKey: scanMeta.key }),
+          category: scanMeta.cat,
+          entryKey: scanMeta.key,
         })
       : undefined;
 
@@ -618,18 +622,18 @@ export function subscribeGroupMailbox(
       return { entries: [], from: after, through: { commitSequence: W, atCommitEnd: true }, caughtUp: true };
     }
 
-    const projectEntry = createEntryProjector(db, dbWorld, viewer, W, role.roleId, conversationId);
+    const projectEntry = createEntryProjector(db, dbWorld, viewer, W, W, role.roleId, conversationId);
     const convClause = conversationId === undefined ? '' : 'AND conversation_id = ? ';
     const afterClause = after.atCommitEnd === true
       ? 'updated_commit_sequence > ?'
-      : '((updated_commit_sequence = ? AND updated_ordinal > ?) OR updated_commit_sequence > ?)';
+      : '(updated_commit_sequence, updated_ordinal) > (?, ?)';
     const params: (string | number)[] = [
       dbWorld.worldId,
       role.roleId,
       ...(conversationId !== undefined ? [conversationId] : []),
       ...(after.atCommitEnd === true
         ? [after.commitSequence, W]
-        : [after.commitSequence, after.ordinal!, after.commitSequence, W]),
+        : [after.commitSequence, after.ordinal!, W]),
     ];
 
     const entryStmt = db.prepare(`SELECT category, entry_key, conversation_id,
@@ -667,33 +671,44 @@ export function subscribeGroupMailbox(
       const taken: StreamItem[] = [];
       let nextEv = pullEntry();
       let nextRc = pullRound();
+      let deferred = false;
 
       while (nextEv !== undefined || nextRc !== undefined) {
-        if (taken.length >= PAGE_SIZE) break;
-        const samePos = nextEv !== undefined && nextRc !== undefined &&
-          compareFactPos(nextEv.position, nextRc.position) === 0;
-        if (samePos && taken.length + 2 > PAGE_SIZE) {
-          // Never split an entry and a roundChange at the same (commitSequence, ordinal) across batches.
+        if (taken.length >= PAGE_SIZE) {
+          deferred = true;
           break;
         }
-        const pickEntry = nextRc === undefined || (
+        const minPos = nextRc === undefined || (
           nextEv !== undefined && compareFactPos(nextEv.position, nextRc.position) <= 0
-        );
-        if (pickEntry) {
-          taken.push({ kind: 'entry', entry: nextEv!, position: nextEv!.position });
+        )
+          ? nextEv!.position
+          : nextRc!.position;
+        const group: StreamItem[] = [];
+        while (nextEv !== undefined && compareFactPos(nextEv.position, minPos) === 0) {
+          group.push({ kind: 'entry', entry: nextEv, position: nextEv.position });
           nextEv = pullEntry();
-        } else {
-          taken.push({ kind: 'round', change: nextRc!, position: nextRc!.position });
+        }
+        while (nextRc !== undefined && compareFactPos(nextRc.position, minPos) === 0) {
+          group.push({ kind: 'round', change: nextRc, position: nextRc.position });
           nextRc = pullRound();
         }
+        if (taken.length > 0 && taken.length + group.length > PAGE_SIZE) {
+          // Never split co-ordinal items across batches; rewind to previous position.
+          deferred = true;
+          break;
+        }
+        taken.push(...group);
       }
 
-      const caughtUp = nextEv === undefined && nextRc === undefined;
+      const caughtUp = !deferred && nextEv === undefined && nextRc === undefined;
       const entries: ConversationEntry[] = [];
       const roundByAttempt = new Map<string, RoundChange>();
       for (const item of taken) {
         if (item.kind === 'entry') entries.push(item.entry);
-        else roundByAttempt.set(item.change.attemptId, item.change);
+        else {
+          roundByAttempt.delete(item.change.attemptId);
+          roundByAttempt.set(item.change.attemptId, item.change);
+        }
       }
       const roundChanges = [...roundByAttempt.values()];
       const through: ExclusivePosition = caughtUp
