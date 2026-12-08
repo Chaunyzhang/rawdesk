@@ -72,7 +72,8 @@ export function recordDelivery(tx: Reader, evidence: MessageDelivery) {
 // The holder confirmed that this attempt never wrote the batch to the SDK.
 export function returnUnsentDelivery(tx: Reader, messageId: string, round: RoundRef) {
   const ref = roundDeliveryRef(messageId, round.role);
-  const stored = tx.readRow(ref)!;
+  const stored = tx.readRow(ref);
+  if (!stored) return;
   const prior = stored.value as MessageDelivery;
   if (!isDeepStrictEqual(prior.round, round) || prior.evidenceRef !== undefined ||
       (prior.state !== 'dispatching' && prior.state !== 'needsReconciliation')) return;

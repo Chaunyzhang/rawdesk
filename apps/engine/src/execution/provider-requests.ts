@@ -32,8 +32,7 @@ import { findSubagent } from '@rawdesk/occupancy/subagents';
 import { readResource, sameResourceRound } from '@rawdesk/occupancy/live-resources';
 import { grantRef } from '@rawdesk/privacy/grant';
 import { mailWakeupRef } from '@rawdesk/wakeups/mail';
-import { mailWakesRole } from '@rawdesk/sqlite-store/group-read';
-import { available, attemptRef, intentRef, put, reconnectRef, type MailIntent } from './wake.js';
+import { attemptRef, batchRef, hasPendingWake, intentRef, openInputRef, put, reconnectRef, type MailIntent, type RoundBatch } from './wake.js';
 
 type Form = Omit<D.FormPending, 'header'>;
 function hostCapabilities(tx: Pick<TransactionReader, 'readRow'>, launchId: string) {
@@ -550,22 +549,31 @@ function requestFinding(db: DatabaseSync, tx: TransactionReader, params: Harness
     return { state: receipt.cancelState === 'unconfirmed' || receipt.terminal ? 'unknown' : 'pending',
       ...(receipt.replyRef && { sourceRef: receipt.replyRef }) };
   }
-  const batch = tx.readRow({ domain: 'execution.mailBatch', id: originalRequestId })?.value as
-    { target: D.VendorRoundRef; messageIds: string[]; sendEvidence?: SendEvidence; vendorReply?: Pick<D.VendorReply, 'sourceRef' | 'outcome'> } | undefined;
-  const open = tx.readRow({ domain: 'execution.openInput', id: round.attemptId });
-  const initial = open ? open.value.vendorRequestId === originalRequestId : !batch && db.prepare(
+  const batch = tx.readRow(batchRef(originalRequestId))?.value as RoundBatch | undefined;
+  const open = tx.readRow(openInputRef(round.attemptId))?.value as RoundBatch | undefined;
+  const initial = open ? open.vendorRequestId === originalRequestId : !batch && db.prepare(
     `SELECT 1 FROM current_rows WHERE domain='execution.report' AND id>=? AND id<?
      AND value_json ->> '$.fact.vendorRequestId'=? AND value_json ->> '$.fact.kind' IN ('driver.accepted','driver.consumed') LIMIT 1`
   ).get(...attemptKeys(round.attemptId), originalRequestId);
   if (batch || initial) {
-    if (batch && !equal(batch.target.round, round)) return;
+    if (batch && !equal(batch.target?.round, round)) return;
     if (batch?.sendEvidence?.state === 'notSent') return { state: 'notApplied', sourceRef: batch.sendEvidence.sourceRef };
-    const ids = batch?.messageIds ?? intent.messageIds;
-    const letters = ids.map(id => tx.readRow({ domain: 'conversations.roundDelivery',
-      id: JSON.stringify([id, round.role.roleId]) })?.value as MessageDelivery | undefined);
-    if (letters.length && letters.every(mail => equal(mail?.round, round) && mail?.state === 'consumed'))
-      return { state: 'confirmed', sourceRef: String(letters[0]!.evidenceRef) };
-    const uncertain = letters.find(mail => equal(mail?.round, round) && mail?.state === 'needsReconciliation');
+    const record = batch ?? open;
+    const ids = record?.messageIds ?? intent.messageIds;
+    const letters = ids.map(id => {
+      const live = tx.readRow({ domain: 'conversations.roundDelivery',
+        id: JSON.stringify([id, round.role.roleId]) })?.value as MessageDelivery | undefined;
+      const frozen = record?.letters?.[id];
+      if (live && equal(live.round, round)) {
+        return frozen?.state === 'consumed'
+          ? { state: 'consumed' as const, evidenceRef: frozen.evidenceRef ?? live.evidenceRef }
+          : { state: live.state, evidenceRef: live.evidenceRef ?? frozen?.evidenceRef };
+      }
+      return frozen;
+    });
+    if (letters.length && letters.every(mail => mail?.state === 'consumed'))
+      return { state: 'confirmed', sourceRef: String(letters.find(mail => mail?.evidenceRef)?.evidenceRef ?? originalRequestId) };
+    const uncertain = letters.find(mail => mail?.state === 'needsReconciliation');
     if (batch?.vendorReply || attempt.terminalSourceId || attempt.state === 'terminated' || attempt.state === 'needsReconciliation' || uncertain)
       return { state: 'unknown', sourceRef: batch?.vendorReply?.sourceRef ?? attempt.terminalSourceId ?? uncertain?.evidenceRef ?? originalRequestId };
     return { state: 'pending' };
@@ -644,7 +652,7 @@ export const reconcileAction = (db: DatabaseSync, settle = reconcileReservation)
     const markerRef = mailWakeupRef(round.role);
     const marker = tx.readRow(markerRef);
     if (marker && tx.readRow({ domain: 'occupancy.current', id: round.role.roleId })?.value.attemptId === round.attemptId) {
-      const status = available(db, round.role).some(mail => mailWakesRole(db, round.role, mail)) ? 'pending' : 'idle';
+      const status = hasPendingWake(db, round.role) ? 'pending' : 'idle';
       if (status !== marker.value.status) rows.push({ ref: markerRef, expectedVersion: marker.version,
         next: { version: marker.version + 1, value: { ...marker.value, status } } });
     }

@@ -20,7 +20,7 @@ import { readRegisteredAccount } from '@rawdesk/occupancy/accounts';
 import { grantRef as resourceGrant } from '@rawdesk/privacy/grant';
 import { injectPeerGrants, scopedCredentialValue } from './peer-grants.js';
 import { replaceProviderHost } from './provider-requests.js';
-import { intentRef, put, reconnectRef, requeueUnsentMail, type MailIntent } from './wake.js';
+import { intentRef, openInputRef, put, reconnectRef, requeueUnsentMail, type MailIntent } from './wake.js';
 
 const validDriverFrame = getValidator() as (value: unknown) => value is {
   kind: string; target?: { round: { attemptId: string } }; attemptId?: string;
@@ -92,8 +92,9 @@ export function peerRoundAction(tx: WriteTransaction, db: DatabaseSync, peer: Pe
   }
   if (!originalLink) return invalid();
   if (method === 'failed') {
-    if (tx.readRow({ domain: 'occupancy.attempt', id })?.value.state === 'terminated') return true;
-    if (consumed || params.uncertain) {
+    const attemptRow = tx.readRow({ domain: 'occupancy.attempt', id })?.value;
+    if (attemptRow?.state === 'terminated') return true;
+    if (consumed || params.uncertain || attemptRow?.inputState === 'vendorAccepted' || attemptRow?.inputState === 'consumed' || tx.readRow(openInputRef(id))) {
       markUnconfirmed(tx, { attemptId: id, reason: '执行机原尝试待核对' });
     } else {
       const reservation = tx.readRow({ domain: 'budget.reservation', id: permit.intentId })?.value;

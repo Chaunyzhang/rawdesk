@@ -24,15 +24,14 @@ import { localFailure } from '@rawdesk/device-transport/local';
 import { mailWakeupRef } from '@rawdesk/wakeups/mail';
 import type { EngineAssembly } from '../server.js';
 import { markUnconfirmed } from './dispatch.js';
-import { batchRef, ingestReport, InvalidDriverReport, sameVendorRound, type MailBatch } from './ingest.js';
+import { ingestReport, InvalidDriverReport, sameVendorRound } from './ingest.js';
 import { currentProviderSession, currentRoundLink, issuedPermission, resolveIssuedForm } from './provider-requests.js';
-import { attemptRef, deliveryRef, dispatchWorkspace, matchesMailGroup, mailScope, inputRef, intentRef, put, requeueUnsentMail, returnUnsentOccurrence, type MailIntent } from './wake.js';
+import { attemptBatchesSql, attemptBatchKeys, attemptBatchRef, attemptRef, batchRef, deliveryRef, dispatchWorkspace, matchesMailGroup, mailScope, inputRef, intentRef, openInputRef, put, requeueUnsentMail, returnUnsentOccurrence, type FrozenLetterState, type MailIntent, type RoundBatch } from './wake.js';
 
 const vendorRef = (id: string) => ({ domain: 'execution.vendorRound', id });
 const readyRef = (id: string) => ({ domain: 'execution.cancelReady', id });
 const cancelSendRef = (id: string) => ({ domain: 'execution.cancelSend', id });
-type Batch = MailBatch & { issued?: Pick<ExecutionFrame, 'header' | 'session' | 'parameterDigest'>;
-  sendEvidence?: SendEvidence; vendorReply?: Pick<D.VendorReply, 'outcome' | 'sourceRef'> };
+type Batch = RoundBatch & { target: D.VendorRoundRef; promptId: string };
 
 // Decorate the ordinary mailbox handler; assignment and owner letters still have one source of text.
 export function interventionMailHandler(send: CommandHandler): CommandHandler {
@@ -88,11 +87,15 @@ export const intervention: InterventionPort = { correct, recordDelivery, recordI
   // The released attempt can never open. Its unread letters become eligible for a
   // fresh, budgeted wake in the same commit; preserve the latest mailbox watermark.
   for (const messageId of intent.messageIds) {
-    const ref = inputRef(deliveryRef(messageId, round.role.roleId));
+    const receiptRef = deliveryRef(messageId, round.role.roleId);
+    const receiptStatus = tx.readRow(receiptRef)?.value.status;
+    if (receiptStatus === 'consumed' || receiptStatus === 'received') continue;
+    const ref = inputRef(receiptRef);
     const binding = tx.readRow(ref);
     if (binding?.value.attemptId !== round.attemptId) continue;
     rows.push(rowChange(ref.domain, ref.id, binding.version, { attemptId: null }));
-    const mail = tx.readRow({ domain: 'conversations.message', id: messageId })!.value as Message;
+    const mail = tx.readRow({ domain: 'conversations.message', id: messageId })?.value as Message | undefined;
+    if (!mail) continue;
     const delivery = recordDelivery(tx, { ...queuedDelivery(mail, round.role), state: 'nextRound' });
     rows.push(...delivery.rows);
     events.push(...delivery.events);
@@ -125,29 +128,53 @@ function currentAttempt(tx: TransactionReader, round: RoundRef) {
     ? attempt : undefined;
 }
 
+export const interventionMailSql = `SELECT m.value_json AS mail, d.value_json AS delivery, a.value_json AS assignment
+  FROM current_rows d
+  JOIN current_rows m ON m.domain='conversations.message' AND m.id=d.value_json ->> '$.messageId'
+  LEFT JOIN current_rows a ON a.domain='assignments.assignment' AND a.id=m.value_json ->> '$.causeId'
+    AND a.value_json ->> '$.origin.messageId'=m.id
+  LEFT JOIN current_rows ms ON ms.domain='execution.mailSource' AND ms.id=m.id
+  LEFT JOIN current_rows i ON i.domain='execution.mailInput' AND i.id=d.id
+  JOIN current_rows e ON e.domain='conversations.roundDelivery' AND e.id=d.id
+  WHERE d.domain='conversations.delivery'
+    AND d.value_json ->> '$.recipient.roleId'=?
+    AND d.value_json ->> '$.recipient.worldId'=?
+    AND d.value_json ->> '$.recipient.deviceId'=?
+    AND d.value_json ->> '$.recipient.instanceId'=?
+    AND d.value_json ->> '$.memberVersion'=m.value_json ->> '$.memberVersion'
+    AND d.value_json ->> '$.status'='pending'
+    AND ms.id IS NULL
+    AND (a.id IS NULL OR (
+      a.value_json ->> '$.offeredTo.roleId'=d.value_json ->> '$.recipient.roleId'
+      AND a.value_json ->> '$.offeredTo.worldId'=d.value_json ->> '$.recipient.worldId'
+      AND a.value_json ->> '$.offeredTo.deviceId'=d.value_json ->> '$.recipient.deviceId'
+      AND a.value_json ->> '$.offeredTo.instanceId'=d.value_json ->> '$.recipient.instanceId'
+    ))
+    AND i.value_json ->> '$.attemptId' IS NULL AND e.value_json ->> '$.state'='queued'
+  ORDER BY m.commit_sequence, m.id`;
+
 // Called in the world writer. Hand the returned batch to the original live handle only after commit.
 export function takeInterventionMail(db: DatabaseSync, tx: WriteTransaction, round: RoundRef, mode: 'inRound' | 'nextRound') {
   const attempt = currentAttempt(tx, round);
   if (!attempt || !['inRound', 'waitingOwner'].includes(attempt.state) || tx.readRow(interruptRef(round.attemptId))) return;
   const target = tx.readRow(vendorRef(round.attemptId))?.value as D.VendorRoundRef | undefined;
   if (mode === 'inRound' && !isDeepStrictEqual(target?.round, round)) return;
-  const rows = db.prepare(`SELECT m.value_json AS mail FROM current_rows m JOIN current_rows d
-    ON d.domain='conversations.delivery' AND d.id=json_array(m.id, ?)
-    LEFT JOIN current_rows i ON i.domain='execution.mailInput' AND i.id=d.id
-    JOIN current_rows e ON e.domain='conversations.roundDelivery' AND e.id=d.id
-    WHERE m.domain='conversations.message' AND d.value_json ->> '$.status'='pending'
-      AND i.value_json ->> '$.attemptId' IS NULL AND e.value_json ->> '$.state'='queued'
-    ORDER BY m.commit_sequence, m.id`).all(round.role.roleId);
+  const rows = db.prepare(interventionMailSql).all(
+    round.role.roleId, round.role.worldId, round.role.deviceId, round.role.instanceId);
   const inputs: Pick<Message, 'messageId' | 'body' | 'sender' | 'conversationId'>[] = [];
   const promptId = randomUUID();
   const intent = tx.readRow(intentRef(round.attemptId))?.value as MailIntent | undefined;
   const owner = intent?.scope ?? readExecutionScope(tx.world.worldId, attempt.binding);
   for (const row of rows) {
     const mail = JSON.parse(String(row.mail)) as Message;
+    const delivery = JSON.parse(String(row.delivery)) as { messageId: string; memberVersion: number; recipient: RoleAddress };
+    const assignment = typeof row.assignment === 'string' ? JSON.parse(row.assignment) : undefined;
+    if (delivery.messageId !== mail.messageId || delivery.memberVersion !== mail.memberVersion ||
+        !isDeepStrictEqual(delivery.recipient, round.role) || (assignment && !isDeepStrictEqual(assignment.offeredTo, round.role))) continue;
     const queued = queuedDelivery(mail, round.role);
-    const selected = dispatchWorkspace(tx, round.role, mail, db);
+    const selected = dispatchWorkspace(tx, round.role, mail, db, assignment);
     if (mode === 'nextRound' || (selected && !isDeepStrictEqual(selected, intent?.workspace)) ||
-        !isDeepStrictEqual(mailScope(tx, round.role, mail), owner) || !matchesMailGroup(tx, round.role, owner, mail, intent?.roleInput)) {
+        !isDeepStrictEqual(mailScope(tx, round.role, mail, assignment), owner) || !matchesMailGroup(tx, round.role, owner, mail, intent?.roleInput)) {
       tx.apply(recordDelivery(tx, { ...queued, state: 'nextRound' }));
     } else {
       tx.apply(recordDelivery(tx, { ...queued, round, state: 'dispatching' }));
@@ -157,9 +184,14 @@ export function takeInterventionMail(db: DatabaseSync, tx: WriteTransaction, rou
   }
   if (!inputs.length || !target) return;
   const messageIds: [string, ...string[]] = [inputs[0]!.messageId, ...inputs.slice(1).map(i => i.messageId)];
-  const batch = { target, promptId, messageIds };
+  const letters = Object.fromEntries(messageIds.map(id => [id, { state: 'dispatching' as const }]));
+  const batch: Batch = {
+    target, promptId, vendorRequestId: promptId,
+    messageIds, letters,
+  };
   put(tx, batchRef(promptId), batch);
-  return { ...batch, inputs };
+  put(tx, attemptBatchRef(round.attemptId, promptId), { promptId });
+  return { target, promptId, messageIds, inputs };
 }
 
 function boundBatchMessages(tx: TransactionReader, promptId: string) {
@@ -177,6 +209,14 @@ export function mailNotSent(tx: WriteTransaction, promptId: string, sourceRef = 
   const { batch, round, messageIds } = boundBatchMessages(tx, promptId);
   if (batch.sendEvidence && batch.sendEvidence.state !== 'notSent') throw new Error('Conflicting mail send receipt');
   if (batch.vendorReply) return;
+  const hasConfirmed = (batch.letters && Object.values(batch.letters).some(l => l.state === 'vendorAccepted' || l.state === 'consumed')) ||
+    batch.messageIds.some(id => {
+      const receiptStatus = tx.readRow(deliveryRef(id, round.role.roleId))?.value.status;
+      const rd = tx.readRow(roundDeliveryRef(id, round.role))?.value as MessageDelivery | undefined;
+      return receiptStatus === 'received' || receiptStatus === 'consumed' ||
+        rd?.state === 'vendorAccepted' || rd?.state === 'consumed' || rd?.evidenceRef !== undefined;
+    });
+  if (hasConfirmed) throw new Error('Conflicting mail send receipt');
   const returned: string[] = [];
   for (const id of messageIds) {
     const delivery = returnUnsentDelivery(tx, id, round);
@@ -187,41 +227,76 @@ export function mailNotSent(tx: WriteTransaction, promptId: string, sourceRef = 
   if (returned.length) {
     const intent = tx.readRow(intentRef(round.attemptId))!.value as MailIntent;
     requeueUnsentMail(tx, { ...intent, messageIds: returned });
-    if (returned.length === batch.messageIds.length)
-      put(tx, batchRef(promptId), { ...batch, sendEvidence: { state: 'notSent', sourceRef } });
+    if (returned.length === batch.messageIds.length) {
+      const letters = Object.fromEntries(batch.messageIds.map(id => [id, { state: 'nextRound' as const }]));
+      put(tx, batchRef(promptId), { ...batch, letters, sendEvidence: { state: 'notSent', sourceRef } });
+    }
   }
 }
 
 export function mailUnconfirmed(tx: WriteTransaction, promptId: string, sourceRef?: string) {
-  const { round, messageIds } = boundBatchMessages(tx, promptId);
+  const { batch, round, messageIds } = boundBatchMessages(tx, promptId);
+  const letters: Record<string, FrozenLetterState> = { ...batch.letters };
   for (const id of messageIds) {
-    const mail = tx.readRow(roundDeliveryRef(id, round.role))!.value as MessageDelivery;
+    const mail = tx.readRow(roundDeliveryRef(id, round.role))?.value as MessageDelivery | undefined;
+    if (!mail) continue;
     if (mail.state === 'dispatching' || mail.state === 'vendorAccepted' ||
-        (mail.state === 'needsReconciliation' && sourceRef && !mail.evidenceRef))
+        (mail.state === 'needsReconciliation' && sourceRef && !mail.evidenceRef)) {
       tx.apply(recordDelivery(tx, { ...mail, state: 'needsReconciliation', ...(sourceRef && { evidenceRef: sourceRef }) }));
+    }
   }
+  let changed = false;
+  for (const id of batch.messageIds) {
+    const prev = letters[id];
+    if (prev?.state === 'consumed' || prev?.state === 'nextRound') continue;
+    const nextRef = prev?.evidenceRef ?? sourceRef;
+    const updated: FrozenLetterState = { state: 'needsReconciliation', ...(nextRef && { evidenceRef: nextRef }) };
+    if (!isDeepStrictEqual(prev, updated)) {
+      letters[id] = updated;
+      changed = true;
+    }
+  }
+  if (changed) put(tx, batchRef(promptId), { ...batch, letters });
 }
 
 function finishMailDelivery(db: DatabaseSync, tx: WriteTransaction, intent: MailIntent, released: boolean) {
   const { round } = intent;
+  const open = tx.readRow(openInputRef(round.attemptId))?.value as RoundBatch | undefined;
+  const openLetters: Record<string, FrozenLetterState> = { ...open?.letters };
+  let openChanged = false;
   for (const messageId of intent.messageIds) {
     const ref = deliveryRef(messageId, round.role.roleId);
     const binding = tx.readRow(inputRef(ref))?.value;
-    if (binding?.attemptId !== (released ? null : round.attemptId) || tx.readRow(ref)?.value.status === 'consumed') continue;
+    const deliveryStatus = tx.readRow(ref)?.value.status;
+    const frozen = openLetters[messageId];
+    if (binding?.attemptId !== (released ? null : round.attemptId) ||
+        deliveryStatus === 'consumed' || frozen?.state === 'consumed') continue;
+    if (released && (deliveryStatus === 'received' || frozen?.state === 'vendorAccepted')) continue;
     const prior = tx.readRow(roundDeliveryRef(messageId, round.role))?.value as MessageDelivery | undefined;
     if (released && prior?.round) {
       const change = returnUnsentDelivery(tx, messageId, round);
       if (change) tx.apply(change);
       continue;
     }
-    const mail = tx.readRow({ domain: 'conversations.message', id: messageId })!.value as Message;
-    const delivery = prior ?? queuedDelivery(mail, round.role);
+    const mail = tx.readRow({ domain: 'conversations.message', id: messageId })?.value as Message | undefined;
+    if (!mail && !prior) continue;
+    const delivery = prior ?? queuedDelivery(mail!, round.role);
     tx.apply(recordDelivery(tx, released ? { ...delivery, state: 'nextRound' } : { ...delivery, round, state: 'needsReconciliation' }));
+    if (!released && open) {
+      openLetters[messageId] = { state: 'needsReconciliation', ...(frozen?.evidenceRef && { evidenceRef: frozen.evidenceRef }) };
+      openChanged = true;
+    }
   }
+  if (!released && open && openChanged) put(tx, openInputRef(round.attemptId), { ...open, letters: openLetters });
   if (released) return;
-  const batches = db.prepare(`SELECT DISTINCT value_json ->> '$.promptId' AS promptId FROM current_rows
-    WHERE domain='execution.mailInput' AND value_json ->> '$.attemptId'=? AND value_json ->> '$.promptId' IS NOT NULL`).all(round.attemptId);
-  for (const row of batches) mailUnconfirmed(tx, String(row.promptId));
+  const [lo, hi] = attemptBatchKeys(round.attemptId);
+  for (const row of db.prepare(attemptBatchesSql).all(lo, hi)) {
+    const [, promptId] = JSON.parse(String(row.id)) as [string, string];
+    const batch = tx.readRow(batchRef(promptId))?.value as RoundBatch | undefined;
+    if (batch && isDeepStrictEqual(batch.target?.round, round) && batch.sendEvidence?.state !== 'notSent') {
+      mailUnconfirmed(tx, promptId);
+    }
+  }
 }
 
 // The transport supplies its authenticated attempt even when the payload cannot be parsed.
@@ -245,24 +320,25 @@ export function takeHarnessMail(db: DatabaseSync, tx: WriteTransaction, round: R
       link.local.deviceId !== tx.world.deviceId || link.local.instanceId !== tx.world.instanceId) return;
   const batch = takeInterventionMail(db, tx, round, mode);
   if (!batch) return;
-  const command = interventionInput(tx, intent, session, batch);
+  const stored = tx.readRow(batchRef(batch.promptId))!.value as Batch;
+  const command = interventionInput(tx, intent, session, stored);
   const header = { protocolMajor: 1, requestId: batch.promptId, sender: link.local, receiver: link.peer,
     engineLaunchId: link.engineLaunchId, connectionGeneration: link.connectionGeneration };
   const parameterDigest = executionDigest(command);
-  put(tx, batchRef(batch.promptId), { target: batch.target, promptId: batch.promptId, messageIds: batch.messageIds,
-    issued: { session, header, parameterDigest } });
+  put(tx, batchRef(batch.promptId), { ...stored, issued: { session, header, parameterDigest } });
   return { kind: 'harness.execute', header, ...command, parameterDigest };
 }
 
-function interventionInput(tx: TransactionReader, intent: MailIntent, session: D.HostSession, batch: MailBatch) {
+function interventionInput(tx: TransactionReader, intent: MailIntent, session: D.HostSession, batch: RoundBatch) {
   const inputs = batch.messageIds.map(id => {
-    const mail = tx.readRow({ domain: 'conversations.message', id })!.value as Message;
+    const mail = tx.readRow({ domain: 'conversations.message', id })?.value as Message | undefined;
+    if (!mail) throw new InvalidDriverReport('Missing intervention mail input ' + id);
     const { messageId, body, conversationId, recipients, sender, causeId, causeKind } = mail;
     return { messageId, body, conversationId, recipients, sender, workspace: mail.workspace ?? intent.workspace,
       ...(causeId && { causeId }), ...(causeKind && { causeKind }) };
   }).sort((a, b) => Number(b.sender.kind === 'owner') - Number(a.sender.kind === 'owner'));
   const permit = tx.readRow({ domain: 'budget.reservation', id: intent.intentId })!.value.permit as D.RoundPermit;
-  return { session, target: batch.target, permit, originalRequestId: batch.promptId,
+  return { session, target: batch.target!, permit, originalRequestId: batch.promptId!,
     intent: { kind: 'intervene', inputs: [inputs[0]!, ...inputs.slice(1)] } } satisfies Pick<ExecutionFrame, 'session' | 'target' | 'permit' | 'originalRequestId' | 'intent'>;
 }
 
@@ -291,7 +367,9 @@ export function issuedIntervention(tx: TransactionReader, id: string, round: Rou
   }
   if (!batch?.issued || !intent || !isDeepStrictEqual(batch.target.round, round) || !currentRoundLink(tx, round.attemptId, link) ||
       !isDeepStrictEqual(batch.issued.session, currentProviderSession(tx, round.attemptId)) ||
-      batch.issued.header.connectionGeneration !== link.connectionGeneration || batch.issued.header.engineLaunchId !== link.engineLaunchId)
+      batch.issued.header.connectionGeneration !== link.connectionGeneration || batch.issued.header.engineLaunchId !== link.engineLaunchId ||
+      batch.sendEvidence || batch.vendorReply ||
+      Object.values(batch.letters ?? {}).some(letter => letter.state !== 'dispatching'))
     throw new InvalidDriverReport('No issued intervention on this connection');
   return { ...interventionInput(tx, intent, batch.issued.session, batch), ...batch.issued };
 }
@@ -310,17 +388,40 @@ export function recordMailSend(tx: WriteTransaction, frame: ExecutionFrame, evid
     throw new Error('Wrong mail send receipt');
   if (evidence.state === 'notSent') return mailNotSent(tx, batch.promptId, evidence.sourceRef);
   if (batch.sendEvidence?.state === 'notSent') throw new Error('Conflicting mail send receipt');
-  if (batch.sendEvidence?.state !== 'vendorAccepted' && !isDeepStrictEqual(batch.sendEvidence, evidence))
-    put(tx, batchRef(batch.promptId), { ...batch, sendEvidence: evidence,
-      ...(batch.sendEvidence?.state === 'possiblySent' && evidence.state === 'vendorAccepted' && { hostReceipt: batch.sendEvidence }) });
-  if (evidence.state !== 'vendorAccepted') return;
-  const ended = needsMailReconciliation(tx, round.attemptId);
-  for (const id of messageIds) {
-    const ref = deliveryRef(id, round.role.roleId);
-    const receipt = tx.readRow(ref)!.value;
-    if (receipt.status === 'pending') put(tx, ref, { ...receipt, status: 'received', commitSequence: tx.commitSequence });
-    const mail = tx.readRow(roundDeliveryRef(id, round.role))!.value as MessageDelivery;
-    tx.apply(recordDelivery(tx, { ...mail, state: ended ? 'needsReconciliation' : 'vendorAccepted', evidenceRef: evidence.sourceRef }));
+  const letters: Record<string, FrozenLetterState> = { ...batch.letters };
+  if (evidence.state === 'vendorAccepted') {
+    const ended = needsMailReconciliation(tx, round.attemptId) || Boolean(batch.vendorReply);
+    const nextState = ended ? 'needsReconciliation' : 'vendorAccepted';
+    for (const id of messageIds) {
+      const ref = deliveryRef(id, round.role.roleId);
+      const receipt = tx.readRow(ref)?.value;
+      if (receipt?.status === 'pending') put(tx, ref, { ...receipt, status: 'received', commitSequence: tx.commitSequence });
+      const mail = tx.readRow(roundDeliveryRef(id, round.role))?.value as MessageDelivery | undefined;
+      if (mail && mail.state !== 'consumed') {
+        tx.apply(recordDelivery(tx, { ...mail, state: nextState, evidenceRef: mail.evidenceRef ?? letters[id]?.evidenceRef ?? evidence.sourceRef }));
+      }
+      if (letters[id]?.state !== 'consumed') {
+        letters[id] = { state: nextState, evidenceRef: letters[id]?.evidenceRef ?? evidence.sourceRef };
+      }
+    }
+    for (const id of batch.messageIds) {
+      if (letters[id]?.state === 'consumed') continue;
+      if (!letters[id] || letters[id].state === 'dispatching' || letters[id].state === 'vendorAccepted' || letters[id].state === 'needsReconciliation') {
+        letters[id] = { state: nextState, evidenceRef: letters[id]?.evidenceRef ?? evidence.sourceRef };
+      }
+    }
+  }
+  const updatedSendEvidence = batch.sendEvidence?.state !== 'vendorAccepted' && !isDeepStrictEqual(batch.sendEvidence, evidence);
+  const updatedLetters = evidence.state === 'vendorAccepted' && !isDeepStrictEqual(batch.letters, letters);
+  if (updatedSendEvidence || updatedLetters) {
+    put(tx, batchRef(batch.promptId), {
+      ...batch,
+      ...(Object.keys(letters).length && { letters }),
+      ...(updatedSendEvidence && {
+        sendEvidence: evidence,
+        ...(batch.sendEvidence?.state === 'possiblySent' && evidence.state === 'vendorAccepted' && { hostReceipt: batch.sendEvidence }),
+      }),
+    });
   }
 }
 
@@ -447,11 +548,19 @@ export function ingestInterventionReport(...args: Parameters<typeof ingestReport
   if (previous) return ack;
   if (input) {
     const ended = needsMailReconciliation(tx, id);
-    const state = input.kind === 'driver.consumed' ? 'consumed' : ended ? 'needsReconciliation' : 'vendorAccepted';
+    const batch = tx.readRow(batchRef(input.vendorRequestId))?.value as RoundBatch | undefined;
+    const open = !batch ? tx.readRow(openInputRef(id))?.value as RoundBatch | undefined : undefined;
+    const record = batch ?? open;
+    const reconcile = ended || Boolean(record?.vendorReply);
+    const state = input.kind === 'driver.consumed' ? 'consumed' : reconcile ? 'needsReconciliation' : 'vendorAccepted';
     for (const messageId of new Set(input.messageIds)) {
-      const mail = tx.readRow({ domain: 'conversations.message', id: messageId })!.value as Message;
+      const mail = tx.readRow({ domain: 'conversations.message', id: messageId })?.value as Message | undefined;
+      const delivery = tx.readRow(deliveryRef(messageId, input.target.round.role.roleId));
+      if (!mail || !delivery) continue;
+      const live = tx.readRow(roundDeliveryRef(messageId, input.target.round.role))?.value as MessageDelivery | undefined;
+      const frozen = record?.letters?.[messageId];
       tx.apply(recordDelivery(tx, { ...queuedDelivery(mail, input.target.round.role), round: input.target.round,
-        state, evidenceRef: input.evidenceRef }));
+        state, evidenceRef: input.kind === 'driver.consumed' ? input.evidenceRef : live?.evidenceRef ?? frozen?.evidenceRef ?? input.evidenceRef }));
     }
   }
   const receipt = tx.readRow(interruptRef(id))?.value as InterruptReceipt | undefined;
