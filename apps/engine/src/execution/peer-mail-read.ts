@@ -2,10 +2,10 @@ import { assignmentAttachments } from './peer-artifacts.js';
 import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
-import { remoteAssignmentKey, type PeerAssignment } from '@rawdesk/command-runtime/peer-inbox';
+import { remoteAssignmentKey, type PeerAssignment, type PeerFiledLetter } from '@rawdesk/command-runtime/peer-inbox';
 import type { PeerSendEvidence, PeerSentLetter } from '@rawdesk/command-runtime/peer-outbox';
 import type { WorldAddress, ExecutionScope, Message, MessageAuthor, MessageCauseKind, RequestEnvelope, RoleAddress, WorkspaceRef } from '@rawdesk/contracts/base';
-import { checkPeerIdentity, peerCommandKey, sameWorld, type DeviceObservation, type PeerAttachmentEvidence, type PeerMailRecord } from '@rawdesk/contracts/devices';
+import { checkPeerIdentity, peerCommandKey, sameWorld, type DeviceObservation, type PeerMailRecord } from '@rawdesk/contracts/devices';
 import type { OperationTypes } from '@rawdesk/contracts/devices/operations';
 import type { DeliveryLookup, DeliveryStatus, PeerDeliveryEvidence, PeerDeliveryLookup, PeerWaitingReason } from '@rawdesk/contracts/intervention';
 import type { OriginalRecord } from '@rawdesk/contracts/original';
@@ -20,8 +20,6 @@ import { readGroupDeliveryStatus, roleDelivery } from '@rawdesk/sqlite-store/gro
 import { openRoleActivityRead } from '@rawdesk/sqlite-store/role-activity-read';
 
 export type AssignmentRead = RequestEnvelope<'assignments.read', OperationTypes['assignments.read']['target'], OperationTypes['assignments.read']['params']>;
-
-type FiledLetter = { messageId: string; sourceMessageId: string; attachments: PeerAttachmentEvidence[] };
 
 function readRow<T>(db: DatabaseSync, domain: string, id: string): T | undefined {
   const row = db.prepare('SELECT value_json FROM current_rows WHERE domain=? AND id=?').get(domain, id);
@@ -129,7 +127,7 @@ export function sendWaitingReason(tx: PrivacyReader, mail: PeerMailRecord, statu
 export function peerDeliveryStatus(db: DatabaseSync, viewer: ConversationViewer, role: RoleAddress,
   lookup: DeliveryLookup | PeerDeliveryLookup, mailIsVisible: (id: string) => boolean): DeliveryStatus {
   const qualified = 'source' in lookup;
-  const base: DeliveryStatus = qualified ? { messages: [], corrections: [], position: { target: role,
+  const base: DeliveryStatus = qualified ? { messages: [], processed: [], corrections: [], position: { target: role,
     filter: lookup, watermark: watermark(db), connectionGeneration: 1, complete: true, snapshotId: peerCommandKey(lookup) } }
     : readGroupDeliveryStatus(db, viewer, role, lookup);
   if (!sameWorld(viewer.author, role)) return base;
@@ -150,7 +148,7 @@ export function peerDeliveryStatus(db: DatabaseSync, viewer: ConversationViewer,
     if ('source' in lookup && (!sameWorld(lookup.source, mail.source) || lookup.sourceGeneration !== mail.sourceGeneration)) continue;
     const id = String(row.command_key);
     const sent = row.domain === 'devices.peerOutbox';
-    const copy = sent ? undefined : readRow<FiledLetter>(db, 'devices.peerLetter', id);
+    const copy = sent ? undefined : readRow<PeerFiledLetter>(db, 'devices.peerLetter', id);
     if (!sameWorld(sent ? mail.source : mail.target, role)) continue;
     const sentLetter = sent ? readRow<PeerSentLetter>(db, 'devices.peerSentLetter', id) : undefined;
     const messageId = sentLetter?.messageId ?? copy?.messageId;
@@ -163,10 +161,12 @@ export function peerDeliveryStatus(db: DatabaseSync, viewer: ConversationViewer,
       !meta.recipients.some(recipient => sameWorld(recipient, role)));
     if (!authored && !meta.isDeliveredTo(role)) continue;
     const state = sent ? readRow<PeerSendEvidence>(db, 'devices.peerSendState', id) : undefined;
+    const completedPosition = sent ? state?.completedPosition : copy?.completedPosition;
     const waitingForPeer = sent && mail.targetCommitSequence === undefined && !state?.permanentError && state?.status !== 'cancelled' && state?.status !== 'confirmed';
     const waitingReason = waitingForPeer && state ? sendWaitingReason(tx, mail, state.status) : undefined;
     const liveMessage = meta.live;
-    const roles = sent ? state?.roles : liveMessage && meta.recipients.flatMap(recipient => {
+    // The whole-letter completion replaces the role receipts.
+    const roles = completedPosition ? undefined : sent ? state?.roles : liveMessage && meta.recipients.flatMap(recipient => {
       if (!sameWorld(recipient, mail.target)) return [];
       const receipt = roleDelivery(db, recipient, liveMessage);
       return receipt && copy ? [{ ...receipt, messageId: copy.sourceMessageId }] : [];
@@ -174,6 +174,7 @@ export function peerDeliveryStatus(db: DatabaseSync, viewer: ConversationViewer,
     const attachments = state?.attachments ?? copy?.attachments ?? sentLetter?.attachments.map(({ asset }) => ({ asset, state: 'pending' as const }));
     peerDeliveries.push({ mail, confirmedThrough: Number(row.confirmed_through ?? 0),
       gaps: gaps.all(String(row.domain), String(row.stream_id)).map(gap => ({ first: Number(gap.first_missing), last: Number(gap.last_missing) })),
+      ...(completedPosition ? { state: 'processed' as const, completedPosition } : { state: 'inFlight' as const }),
       ...(sent && { waitingForPeer }), ...(state && { sendStatus: state.status }), ...(waitingReason && { waitingReason }),
       ...(roles && { roles }), ...(attachments && { attachments }) });
   }
@@ -206,7 +207,7 @@ export function peerAssignment(db: DatabaseSync, viewer: ConversationViewer, req
     source.worldId, row.original.origin.messageId);
   const reader = openRoleActivityRead(db, { world, roleId: row.original.assignee.roleId }, viewer);
   for (const item of linked) {
-    const letter = JSON.parse(String(item.letter)) as FiledLetter;
+    const letter = JSON.parse(String(item.letter)) as PeerFiledLetter;
     const meta = readMessageMeta(db, world, letter.messageId);
     if (meta?.causeId !== id || !meta.isDeliveredTo(row.original.assignee)) continue;
     const original = reader.messageLink(letter.messageId);

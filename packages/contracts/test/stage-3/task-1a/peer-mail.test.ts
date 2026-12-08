@@ -43,7 +43,7 @@ it('binds the stable occurrence and digest to the authenticated addresses and cu
   expect(checkInboundPeerMail(link, { ...envelope, mail: { ...mail, targetCommitSequence: 20 } })).toBe('INVALID_ARGUMENT');
   expect(peerCommandKey(mail)).toBe('["A","alpha","studio",3,"send-1"]');
   expect(peerCommandKey({ ...mail, source: { ...source, instanceId: 'other' } })).not.toBe(peerCommandKey(mail));
-  const ack = { protocolMajor: 1, connectionGeneration: 9, mail: { ...mail, targetCommitSequence: 27 }, confirmedThrough: 1, gaps: [] };
+  const ack = { protocolMajor: 1, connectionGeneration: 9, mail: { ...mail, targetCommitSequence: 27 }, confirmedThrough: 1, gaps: [], state: 'inFlight' };
   expect(checkPeerAcknowledgement(reconnected, mail, ack)).toBeUndefined();
   expect(checkPeerAcknowledgement(link, mail, ack)).toBe('WRITE_CONFLICT');
   expect(checkPeerAcknowledgement(reconnected, mail, { ...ack, mail: { ...ack.mail, target: source } })).toBe('PEER_IDENTITY_MISMATCH');
@@ -54,7 +54,7 @@ it('requires ordered missing intervals starting at the first unconfirmed sequenc
   function check(sequence: number, confirmedThrough: number, gaps: { first: number; last: number }[], protocolMajor = 1) {
     const original = { ...mail, sourceSequence: sequence };
     return checkPeerAcknowledgement(link, original, { protocolMajor, connectionGeneration: 8,
-      mail: { ...original, targetCommitSequence: 27 }, confirmedThrough, gaps });
+      mail: { ...original, targetCommitSequence: 27 }, confirmedThrough, gaps, state: 'inFlight' });
   }
   expect(check(1, 0, [], 2)).toBe('PROTOCOL_UNSUPPORTED');
   expect(check(1, 0, [])).toBe('INVALID_ARGUMENT');
@@ -137,7 +137,7 @@ it('keeps durable block positions and attachment readiness separate from receipt
   expect(devices('#/definitions/ChunkProgress')(progress)).toBe(true);
   expect(devices('#/definitions/ChunkProgress')({ ...progress, ready: true })).toBe(false);
   expect(devices('#/definitions/ChunkProgress')({ ...progress, ready: true, received: [chunk], missing: [], readableAs: asset })).toBe(true);
-  const receipt = { mail: { ...mail, targetCommitSequence: 27 }, confirmedThrough: 1, attachments: [{ asset, state: 'pending', progress }] };
+  const receipt = { mail: { ...mail, targetCommitSequence: 27 }, confirmedThrough: 1, state: 'inFlight', attachments: [{ asset, state: 'pending', progress }] };
   expect(intervention('#/definitions/PeerDeliveryEvidence')(receipt)).toBe(true);
   expect(intervention('#/definitions/PeerDeliveryEvidence')({ ...receipt, attachments: [{ asset, state: 'ready' }] })).toBe(false);
 });

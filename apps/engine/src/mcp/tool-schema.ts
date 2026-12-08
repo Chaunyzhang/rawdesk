@@ -113,6 +113,11 @@ const descriptions: Record<string, string> = {
     'target 填岗位地址，expectedVersion 填 bindingVersion，params 填 agent、scope、occupancyGeneration 和可选的 model。在岗换人须选 carry（带进度）或 clear（清上下文）。',
   'occupancy.bindAccount': '旧版绑定入口。给岗位选 Agent 请用 occupancy.selectAgent。',
   'inbox.reply': 'Answer a question addressed to you (kind="answer"), or give an invited opinion (kind="opinion").',
+  'conversation.deliveryStatus': 'target 填收件岗位的完整地址。params 按发信命令号 {"commandId":"命令号"} 或会话 {"conversationId":"会话号"} 查；' +
+    '跨世界按原号查用 {"source":{"deviceId":"发端设备ID","instanceId":"发端实例ID","worldId":"发端世界ID"},"sourceGeneration":1,"commandId":"原命令号"}。' +
+    'messages 只列还在途的逐岗投递。processed 每封办完的信列一次，只有 messageId、conversationId 和 completedPosition。' +
+    'corrections 列更正和被更正的原动作，信删了也能查到。peerDeliveries 是跨世界投递，state="processed" 时带收端的 completedPosition，不再列逐岗 roles。' +
+    '看不到或没查到的信不出现在结果里。',
 };
 
 function roleInput(method: string, branch: Schema, get: Get, file: string) {

@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import type { ExecutionScope, WorldAddress, ErrorCode, FailedReceipt, MessageAuthor, RecipientReceipt, RequestEnvelope, RoleAddress, SendMessageParams, WorkspaceRef } from '@rawdesk/contracts/base';
+import type { ExecutionScope, WorldAddress, ErrorCode, FactPosition, FailedReceipt, MessageAuthor, RecipientReceipt, RequestEnvelope, RoleAddress, SendMessageParams, WorkspaceRef } from '@rawdesk/contracts/base';
 import { checkPeerAcknowledgement, peerOutboxKey, peerParamsDigest, type AuthenticatedMailLink,
   type CancelPeerMailParams, type CancelPeerMailResult, type PeerAttachmentEvidence, type PeerMailAcknowledgement, type PeerMailContent, type PeerMailEnvelope, type PeerMailRecord,
   type PeerSequenceGap } from '@rawdesk/contracts/devices';
@@ -91,11 +91,13 @@ export function peerChange(domain: string, id: string, value: Record<string, unk
   return { ref: { domain, id }, expectedVersion: version, next: { version: version + 1, value } };
 }
 
+// completedPosition is the receiver world's whole-letter completion, recorded once from a processed acknowledgement.
 export type PeerSendEvidence = {
   status: PeerSendStatus;
   permanentError?: ErrorCode;
   roles?: RecipientReceipt[];
   attachments?: PeerAttachmentEvidence[];
+  completedPosition?: FactPosition;
 };
 
 export interface PeerSentLetter {
@@ -150,7 +152,8 @@ export function enqueuePeerMail(tx: TransactionReader, index: PeerMailIndex, rou
 
 function deliveryChanged(tx: TransactionReader, id: string, mail: PeerMailRecord, evidence: Record<string, unknown>) {
   return { kind: 'devices.deliveryChanged', eventId: JSON.stringify(['devices.deliveryChanged', id, tx.commitSequence]),
-    target: tx.world, commandId: mail.commandId, data: { mail, ...evidence } };
+    target: tx.world, commandId: mail.commandId,
+    data: { mail, state: evidence.completedPosition ? 'processed' : 'inFlight', ...evidence } };
 }
 
 function sendState(tx: TransactionReader, id: string) {
@@ -231,6 +234,13 @@ export const cancelPeerMailHandler: CommandHandler<CancelPeerMailResult> = {
   },
 };
 
+// The sending world can release its letter once the receiver's processed acknowledgement is recorded and
+// every attachment the letter carried is ready on the receiver.
+export function peerSendReleased(state: PeerSendEvidence, letter: Pick<PeerSentLetter, 'attachments'>) {
+  return state.completedPosition !== undefined && letter.attachments.every(({ asset }) =>
+    state.attachments?.some(item => item.state === 'ready' && isDeepStrictEqual(item.asset, asset)));
+}
+
 function sameRole(left: RoleAddress, right: RoleAddress) {
   return sameWorld(left, right) && left.roleId === right.roleId;
 }
@@ -266,8 +276,10 @@ function mergeEvidence(previous: PeerSendEvidence, ack: PeerMailAcknowledgement,
       }
     }
   }
-  return { status: 'confirmed', ...(ack.roles || previous.roles ? { roles } : {}),
-    ...(ack.attachments || previous.attachments ? { attachments } : {}) };
+  const reported = ack.attachments || previous.attachments ? { attachments } : {};
+  // The whole-letter completion replaces the per-role receipts.
+  if (ack.state === 'processed') return { status: 'confirmed', completedPosition: ack.completedPosition!, ...reported };
+  return { status: 'confirmed', ...(ack.roles || previous.roles ? { roles } : {}), ...reported };
 }
 
 const validAck = getValidator('#/definitions/PeerMailAcknowledgement');
@@ -286,6 +298,12 @@ export function acknowledgePeerMail(tx: WriteTransaction, _index: PeerMailIndex,
   if (state.value.status === 'queued' || state.value.status === 'cancelled') throw peerFailure('WRITE_CONFLICT', 'peer.sendState');
   const letter = tx.readRow({ domain: 'devices.peerSentLetter', id })?.value as PeerSentLetter | undefined;
   if (!letter) throw peerFailure('INVALID_ARGUMENT', 'peer.outbox');
+  if (ack.state === 'processed' && ack.completedPosition!.commitSequence < ack.mail.targetCommitSequence)
+    throw peerFailure('INVALID_ARGUMENT', 'peer.completedPosition');
+  // The first legal completion is final. A late in-flight report cannot restore role receipts.
+  const completed = state.value.completedPosition;
+  if (completed && ack.state === 'inFlight') return;
+  if (completed && !isDeepStrictEqual(completed, ack.completedPosition)) throw peerFailure('WRITE_CONFLICT', 'peer.completedPosition');
   const next = mergeEvidence(state.value, ack, letter);
   if (isDeepStrictEqual(state.value, next) && original.targetCommitSequence !== undefined) return;
   const { status: _status, ...evidence } = next;

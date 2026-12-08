@@ -487,7 +487,7 @@ export function worldArtifacts(options: Start, world: WorldAddress, db: Database
               letters: [...new Set([...(record?.letters ?? []), id])] } } },
             { ref: letterRef, expectedVersion: version, next: { version: version + 1, value: { ...letter, attachments } } },
           ], events: [{ kind: 'devices.deliveryChanged', commandId: wire.commandId, eventId: randomUUID(), target: world,
-            data: { mail, attachments } }] } };
+            data: { mail, state: 'inFlight', attachments } }] } };
         },
       });
     });
@@ -517,7 +517,8 @@ export function worldArtifacts(options: Start, world: WorldAddress, db: Database
           const version = transaction.readRow(ref)!.version;
           const attachments = letter.attachments.map(item => equal(item.asset, saved.asset) ? { ...item, progress } : item);
           transaction.apply({ rows: [{ ref, expectedVersion: version, next: { version: version + 1, value: { ...letter, attachments } } }],
-            events: [{ kind: 'devices.deliveryChanged', eventId: randomUUID(), target: world, commandId: mail.commandId, data: { mail, attachments } }] });
+            events: [{ kind: 'devices.deliveryChanged', eventId: randomUUID(), target: world, commandId: mail.commandId,
+              data: { mail, state: 'inFlight', attachments } }] });
           return transaction.commitSequence;
         });
         if (sequence !== undefined) publish(sequence);

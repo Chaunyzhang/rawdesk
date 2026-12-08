@@ -6,16 +6,22 @@ use std::collections::HashMap;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeliveryStatus {
+    /// Read from the correction original and its corrects relation, independently of the
+    /// letter's delivery rows.
     pub corrections: Vec<Correction>,
 
+    /// The target role's in-flight deliveries within rounds.
     pub messages: Vec<MessageDelivery>,
 
-    /// Visible cross-world deliveries at this snapshot; older readers and local-only snapshots
-    /// can omit this projection.
+    /// Visible cross-world deliveries at this snapshot, in flight or whole-letter complete.
+    /// Omitted when no visible peer letter matches.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub peer_deliveries: Option<Vec<PeerDeliveryEvidence>>,
 
     pub position: SnapshotPosition,
+
+    /// Each processed, visible local letter once.
+    pub processed: Vec<ProcessedMessage>,
 }
 
 /// The message references the committed delivery to the original action’s role. Owner-only
@@ -153,12 +159,16 @@ pub enum MessageDeliveryState {
 }
 
 /// The sender commit, target commit, contiguous acknowledgement, attachment availability and
-/// role consumption are independent facts. An omitted report has not been observed.
+/// role consumption are independent facts. An omitted report has not been observed. A
+/// processed letter carries the receiver world's completion position and no role receipts.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PeerDeliveryEvidence {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attachments: Option<Vec<PeerAttachmentEvidence>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub completed_position: Option<FactPosition>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub confirmed_through: Option<i64>,
@@ -173,6 +183,8 @@ pub struct PeerDeliveryEvidence {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub send_status: Option<PeerSendStatus>,
+
+    pub state: ConversationMailState,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub waiting_for_peer: Option<bool>,
@@ -277,6 +289,14 @@ pub enum PeerAttachmentEvidenceState {
     Ready,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FactPosition {
+    pub commit_sequence: i64,
+
+    pub ordinal: i64,
+}
+
 /// Inclusive missing source sequence interval above the contiguous acknowledgement.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PeerSequenceGap {
@@ -359,6 +379,15 @@ pub enum PeerSendStatus {
     Queued,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ConversationMailState {
+    #[serde(rename = "inFlight")]
+    InFlight,
+
+    Processed,
+}
+
 /// Latest evidence explaining the wait. A missing current connection observation does not
 /// prove the peer offline.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -412,6 +441,18 @@ pub struct TargetAddress {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub world_id: Option<String>,
+}
+
+/// A local letter whose whole-letter processing is complete. It carries no body, recipients
+/// or per-role receipts.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessedMessage {
+    pub completed_position: FactPosition,
+
+    pub conversation_id: String,
+
+    pub message_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

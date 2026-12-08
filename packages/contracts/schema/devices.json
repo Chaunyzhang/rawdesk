@@ -57,7 +57,7 @@
         "x-kind": "command", "x-owner": "devices", "x-callers": ["owner", "role"], "x-result": {"$ref": "#/definitions/CancelPeerMailResult"}
       },
       {
-        "description": "Read delivery evidence by local lookup or by qualified peer command.",
+        "description": "Read the target role's in-flight deliveries, processed letters and corrections by send command or conversation, with cross-world delivery evidence; a qualified peer command reads only that peer letter.",
         "properties": {"method": {"const": "conversation.deliveryStatus"}, "target": {"$ref": "base.json#/definitions/RoleAddress"}, "params": {"$ref": "#/definitions/MailDeliveryLookup"}},
         "x-kind": "query", "x-owner": "conversations", "x-callers": ["owner", "role"], "x-result": {"$ref": "intervention.json#/definitions/DeliveryStatus"}
       },
@@ -424,17 +424,22 @@
       "required": ["first", "last"]
     },
     "PeerMailAcknowledgement": {
-      "description": "Returned after the receiver commits. mail keeps the original forward addresses and includes the receiver's own commit. confirmedThrough is contiguous and cannot cross a gap.",
+      "description": "Returned after the receiver commits. mail keeps the original forward addresses and includes the receiver's own commit. confirmedThrough and gaps report the routed receipt stream, not role consumption; confirmedThrough is contiguous and cannot cross a gap. inFlight may carry role and attachment progress. processed carries the receiver world's whole-letter completion position, not earlier than the target commit, without role receipts; attachments are reported by their original asset references.",
       "type": "object", "additionalProperties": false,
       "properties": {
         "protocolMajor": {"type": "integer", "const": 1}, "connectionGeneration": {"$ref": "#/definitions/PositiveSequence"},
         "mail": {"$ref": "#/definitions/PeerMailRecord"}, "confirmedThrough": {"$ref": "#/definitions/Sequence"},
         "gaps": {"type": "array", "items": {"$ref": "#/definitions/PeerSequenceGap"}},
+        "state": {"$ref": "base.json#/definitions/ConversationMailState"},
+        "completedPosition": {"$ref": "base.json#/definitions/FactPosition"},
         "roles": {"type": "array", "items": {"$ref": "base.json#/definitions/RecipientReceipt"}},
         "attachments": {"type": "array", "items": {"$ref": "intervention.json#/definitions/PeerAttachmentEvidence"}}
       },
-      "required": ["protocolMajor", "connectionGeneration", "mail", "confirmedThrough", "gaps"],
-      "allOf": [{"properties": {"mail": {"required": ["targetCommitSequence"]}}}]
+      "required": ["protocolMajor", "connectionGeneration", "mail", "confirmedThrough", "gaps", "state"],
+      "allOf": [{"properties": {"mail": {"required": ["targetCommitSequence"]}}}],
+      "if": {"properties": {"state": {"const": "processed"}}},
+      "then": {"required": ["completedPosition"], "not": {"required": ["roles"]}},
+      "else": {"not": {"required": ["completedPosition"]}}
     },
     "ChunkProgress": {
       "description": "Offsets and digests refer to the bound manifest. Only verified durable chunks count. ready requires a verified, readable version on the receiver.",
