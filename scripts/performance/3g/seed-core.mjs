@@ -444,31 +444,15 @@ export async function buildWorld({
         buildRoundOpenedV2Report({ dispatch, intent, startOptions, instance, target, round }),
         now(),
       );
-      const header = { ...dispatch.challenge.header, requestId: `echo/${round.attemptId}` };
-      const vendorRequestId = `vr/${round.attemptId}`;
-      const evidenceRef = `ev/${round.attemptId}`;
-      mods.wakeMod.put(tx, { domain: 'execution.openInput', id: round.attemptId }, { vendorRequestId });
-      for (const m of msgs) {
-        const dRef = mods.wakeMod.deliveryRef(m.messageId, rid);
-        const delivery = tx.readRow(dRef).value;
-        mods.wakeMod.put(tx, dRef, { ...delivery, status: 'consumed', commitSequence: tx.commitSequence });
-        const rd = mods.deliveryMod.recordDelivery(tx, {
-          ...mods.deliveryMod.queuedDelivery(m, role),
-          round,
-          state: 'consumed',
-          evidenceRef,
-        });
-        tx.apply(rd);
-      }
-      const attempt = tx.readRow(mods.wakeMod.attemptRef(round.attemptId)).value;
-      mods.wakeMod.put(tx, mods.wakeMod.attemptRef(round.attemptId), { ...attempt, state: 'inRound', inputState: 'consumed' });
-      const fact = { kind: 'driver.consumed', target, messageIds: intent.messageIds, vendorRequestId, evidenceRef };
-      mods.wakeMod.put(tx, { domain: 'execution.report', id: JSON.stringify([round.attemptId, header.requestId]) }, {
-        fact, header, occurredAtMs: now(), commitSequence: tx.commitSequence,
-      });
-      if (advancePos) {
-        mods.wakeMod.advanceMailPosition(db, tx, role);
-      }
+      const reportDb = advancePos ? db : { prepare: () => ({ get: () => undefined }) };
+      mods.interveneMod.ingestInterventionReport(reportDb, tx, budget, link, intent.tree, {
+        kind: 'driver.consumed',
+        header: { ...dispatch.challenge.header, requestId: `echo/${round.attemptId}` },
+        target,
+        messageIds: intent.messageIds,
+        vendorRequestId: `vr/${round.attemptId}`,
+        evidenceRef: `ev/${round.attemptId}`,
+      }, now());
     });
     writeTx('execution.terminal', tx => {
       const header = { ...dispatch.challenge.header, requestId: `term/${round.attemptId}` };
