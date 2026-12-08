@@ -3,7 +3,6 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import type { TreeControlReceipt, TreeIdentityReport } from '@rawdesk/contracts/tree';
 import { controlClockMs } from '@rawdesk/diagnostics/control-timing';
@@ -11,13 +10,13 @@ import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { commitControlReceipt, type PressureBoundary } from '../../../src/control.js';
 import { caughtUp, checkStopped } from '../pressure-matrix.js';
+// @ts-expect-error The build script is plain ESM.
+import { testFixture } from '../../../../../scripts/build.mjs';
 
 const proof = 'control::tests::interrupt_while_pipe_is_waiting_and_replay_from_original_position';
-const binary = process.platform === 'win32' ? 'pressure-proof.exe' : 'pressure-proof';
-const executable = fileURLToPath(new URL('../../../../tree-proxy/target/' + binary, import.meta.url));
 
 it('correlates a control received during the native pipe wait with replay and a durable world commit', async () => {
-  const { stdout } = await promisify(execFile)(executable, ['--exact', proof, '--nocapture'], {
+  const { stdout } = await promisify(execFile)(testFixture('pressure-proof'), ['--exact', proof, '--nocapture'], {
     env: { ...process.env, RAWDESK_TEST_NODE: process.execPath },
   });
   const line = stdout.split('\n').find(s => s.startsWith('task-35 '));

@@ -5,14 +5,14 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { canonicalJson, type InstanceAddress } from '@rawdesk/contracts/base';
 import { trustChallengeRequest, type TrustSubject } from '@rawdesk/contracts/devices';
 import { expect, it } from 'vitest';
 import { registerInstanceRoot } from '../../../src/launchd.js';
 import { installLocalIdentity } from '../../../src/start.js';
+// @ts-expect-error The build script is plain ESM.
+import { testFixture } from '../../../../../scripts/build.mjs';
 
-const verifier = fileURLToPath(new URL('../../../../../packages/system-integrations/target/test/task-s1owner/confirmation-proof', import.meta.url));
 const address = { deviceId: 'peer-device', instanceId: 'peer-instance' };
 
 function withCustomRoot(run: (instance: InstanceAddress, root: string) => void) {
@@ -28,7 +28,7 @@ function withCustomRoot(run: (instance: InstanceAddress, root: string) => void) 
 function confirm(instanceRoot: string, challenge: object, details?: string) {
   const input = { instanceRoot, challenge: canonicalJson(challenge), ...(details && { packet: { details } }),
     shown: (challenge as { request: { operationDigest: string } }).request.operationDigest };
-  return JSON.parse(execFileSync(verifier, [], { input: JSON.stringify(input), encoding: 'utf8' }));
+  return JSON.parse(execFileSync(testFixture('confirmation-proof'), [], { input: JSON.stringify(input), encoding: 'utf8' }));
 }
 
 it.runIf(process.platform === 'darwin')('shows the signed peer fingerprint, role and worlds before signing the exact world or device bytes', () => withCustomRoot((endpoint, root) => {

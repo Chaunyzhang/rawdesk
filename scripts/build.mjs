@@ -43,25 +43,58 @@ function publishFixtureExecutable(source, destination) {
 }
 
 const updaterScratch = join(root, 'apps/supervisor/target/test/stage-3/task-6/updater');
-export const updaterTestBundle = join(updaterScratch, 'build/debug/RawDeskUpdaterPackageTests.xctest');
+const keyAgentFixture = join(root, 'packages/system-integrations/target/test/task-s1owner');
+const fixtures = {
+  'pressure-proof': join(root, 'apps/tree-proxy/target', process.platform === 'win32' ? 'pressure-proof.exe' : 'pressure-proof'),
+  'confirmation-proof': join(keyAgentFixture, 'confirmation-proof'),
+  'key-agent-build': join(keyAgentFixture, '.build/debug'),
+  'updater-build': join(updaterScratch, 'build/debug'),
+  'updater-tests': join(updaterScratch, 'build/debug/RawDeskUpdaterPackageTests.xctest'),
+};
 
-// SwiftPM finds Swift Testing inside Xcode by itself. A Command Line Tools-only
-// install keeps it under Library/Developer, where SwiftPM 6.3 adds no framework
-// search path or runtime path.
-function swiftTestingFlags() {
-  const developer = join(execFileSync('/usr/bin/xcode-select', ['-p'], { encoding: 'utf8' }).trim(), 'Library/Developer');
-  const frameworks = join(developer, 'Frameworks');
-  if (!existsSync(join(frameworks, 'Testing.framework'))) return [];
-  return ['-Xswiftc', '-F', '-Xswiftc', frameworks, '-Xlinker', '-rpath', '-Xlinker', frameworks,
-    '-Xlinker', '-rpath', '-Xlinker', join(developer, 'usr/lib')];
+// Tests read fixtures through here so a missing one names the command that builds it.
+export function testFixture(name) {
+  const path = fixtures[name];
+  if (!existsSync(path)) {
+    throw Error('缺少测试夹具 ' + name + '：' + path + '。先运行 pnpm build:test-fixtures（pnpm test 会自动构建）。');
+  }
+  return path;
 }
 
-export function updaterSwift(command, ...args) {
+// Swift Testing ships with Xcode in the macOS platform and with Command Line
+// Tools under Library/Developer. SwiftPM 6.3 adds no search or runtime path for
+// the Command Line Tools copy.
+function swiftTesting() {
+  const developer = execFileSync('/usr/bin/xcode-select', ['-p'], { encoding: 'utf8' }).trim();
+  const tools = join(developer, 'Library/Developer');
+  if (existsSync(join(tools, 'Frameworks/Testing.framework'))) {
+    const frameworks = join(tools, 'Frameworks'), library = join(tools, 'usr/lib');
+    return { frameworks, library, flags: ['-Xswiftc', '-F', '-Xswiftc', frameworks,
+      '-Xlinker', '-rpath', '-Xlinker', frameworks, '-Xlinker', '-rpath', '-Xlinker', library] };
+  }
+  const platform = join(developer, 'Platforms/MacOSX.platform/Developer');
+  return { frameworks: join(platform, 'Library/Frameworks'), library: join(platform, 'usr/lib'), flags: [] };
+}
+
+// Runs one updater test from the built bundle through the toolchain's Swift Testing
+// host, without SwiftPM loading the package again for every test.
+export function updaterTest(name) {
+  const bundle = testFixture('updater-tests');
+  const swift = execFileSync('/usr/bin/xcrun', ['--find', 'swift'], { encoding: 'utf8' }).trim();
+  const host = join(dirname(swift), '../libexec/swift/pm/swiftpm-testing-helper');
+  if (!existsSync(host)) throw Error('当前 Swift 工具链没有 Swift Testing 运行程序 ' + host);
+  const { frameworks, library } = swiftTesting();
+  return [host, ['--test-bundle-path', join(bundle, 'Contents/MacOS/RawDeskUpdaterPackageTests'),
+    '--testing-library', 'swift-testing', '--filter', 'RawDeskUpdaterTests.ArtifactDigestTests/' + name + '\\(\\)'],
+    { DYLD_FRAMEWORK_PATH: frameworks, DYLD_LIBRARY_PATH: library }];
+}
+
+function updaterSwift(command, ...args) {
   return ['/usr/bin/swift', [command, ...args, '-j', '2', '--disable-sandbox',
     '--package-path', join(root, 'packages/system-integrations/native/macos/updater'),
     '--scratch-path', join(updaterScratch, 'build'), '--cache-path', join(updaterScratch, 'cache'),
     '--config-path', join(updaterScratch, 'config'), '--security-path', join(updaterScratch, 'security'),
-    '--manifest-cache', 'local', ...swiftTestingFlags()], {
+    '--manifest-cache', 'local', ...swiftTesting().flags], {
     cwd: root, env: { ...process.env, CLANG_MODULE_CACHE_PATH: join(updaterScratch, 'modules') },
   }];
 }
@@ -80,14 +113,14 @@ export function buildTestFixtures() {
     .find(message => message.profile?.test && message.target.name === 'rawdesk_tree_proxy')?.executable;
   if (!harness) throw Error('Cargo did not emit the tree-proxy proof executable');
   mkdirSync(target, { recursive: true });
-  publishFixtureExecutable(harness, join(target, process.platform === 'win32' ? 'pressure-proof.exe' : 'pressure-proof'));
+  publishFixtureExecutable(harness, fixtures['pressure-proof']);
 
   if (process.platform !== 'darwin') return;
   const pkg = join(root, 'packages/system-integrations');
   const [swift, updater, updaterOptions] = updaterSwift('build', '--build-tests');
   execFileSync(swift, updater, { ...updaterOptions, stdio: 'inherit' });
   const source = join(pkg, 'native/macos/key-agent');
-  const fixture = join(pkg, 'target/test/task-s1owner');
+  const fixture = keyAgentFixture;
   const entry = 'Sources/RawDeskKeyAgent/main.swift';
   for (const file of ['Package.swift', ...globSync('Sources/**/*.*', { cwd: source })]) {
     const input = file === entry ? join(pkg, 'test/task-s1owner/main.swift') : join(source, file);
@@ -103,7 +136,7 @@ export function buildTestFixtures() {
   const options = { cwd: fixture, env: { ...process.env, CLANG_MODULE_CACHE_PATH: join(fixture, 'modules') } };
   execFileSync('/usr/bin/swift', args, { ...options, stdio: 'inherit' });
   const bin = execFileSync('/usr/bin/swift', [...args, '--show-bin-path'], { ...options, encoding: 'utf8' }).trim();
-  publishFixtureExecutable(join(bin, 'RawDeskKeyAgent'), join(fixture, 'confirmation-proof'));
+  publishFixtureExecutable(join(bin, 'RawDeskKeyAgent'), fixtures['confirmation-proof']);
 }
 
 async function packageDesktop() {
