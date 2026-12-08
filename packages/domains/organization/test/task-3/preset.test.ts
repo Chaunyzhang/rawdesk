@@ -25,7 +25,7 @@ it('applies the default business and directed role relations independently of di
       version: 1,
       value: {
         relationId: expect.any(String),
-        kind: 'supervises',
+        kind: 'link',
         from: { kind: 'role', id: ids[index]! },
         to: { kind: 'role', id: to },
         responsibility: expect.any(String),
