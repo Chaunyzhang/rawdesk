@@ -168,9 +168,17 @@ async function main() {
   if (!stage) for (const [program, args] of commonChecks) run(program, args);
   const include = stage ? projects.map(dir => portable(dir) + '/test/' + stageTests)
     : common ? [...commonTests, localProof] : [...projects.map(dir => pattern(portable(dir))), localProof, 'scripts/test/slice-3f-03/*.slice.test.ts'];
-  const vitest = await startVitest('test', [], { root, include, run: true, watch: false,
-    exclude: [...configDefaults.exclude, ...(stage ? [] : [stageTests])] });
-  await vitest.close();
+  const exclude = [...configDefaults.exclude, ...(stage ? [] : [stageTests])];
+  const vitest = options => startVitest('test', [], { root, run: true, watch: false, ...options });
+  if (full && !process.env.VITEST_MAX_WORKERS) {
+    // Without VITEST_MAX_WORKERS Vitest uses one worker per core, less one. Logic files keep that default; files that
+    // start engines, hosts and proxies (*.slice.test.ts and test/slice-*/) then run on 2 workers, the
+    // count every pipeline gate uses for slices on a shared 15-core Mac. One per core overloads the machine.
+    await vitest({ include, exclude: [...exclude, sliceTests, '**/slice-*/**'] });
+    await vitest({ include: [...projects.flatMap(dir => [portable(dir) + '/test/' + sliceTests,
+      portable(dir) + '/test/**/slice-*/**/*.{test,spec}.{ts,tsx}']),
+      'scripts/test/slice-3f-03/*.slice.test.ts'], exclude, maxWorkers: 2 });
+  } else await vitest({ include, exclude });
   if (!process.exitCode && full) cargo('test');
 }
 

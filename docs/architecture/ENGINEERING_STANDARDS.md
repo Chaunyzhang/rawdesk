@@ -330,7 +330,7 @@ Slice 预算按 5 个 Task 计：B 共 10 分钟，C 5 分钟，D 8 分钟，E 2
 
 **常跑集。** 每次 B 都跑，合计 ≤ 20 秒：契约生成一致、依赖边界、三个刹车的领域用例（80% 提醒一次、100% 停新轮、凭据只注入所属业务、批准只消费一次）、固定种子的随机故障模拟（200 步）、三家回放夹具核对活动读口逐项返回原始输入与结果、插话与打断的引擎用例，以及原信箱端到端的三个场景（Claude、Codex、agy 各一个）。未实测的能力在回放中保持「未知」。
 
-增量 `pnpm build` 后，B 用 `pnpm test --built --changed <基线提交>`，常跑集可单独用 `pnpm test --built --common`，C 用 `pnpm test --built`（含 `*.slice.test.ts`），D 按 Slice 用 `pnpm exec vitest run <测试文件路径>`，F 的 `*.stage.test.ts` 用 `pnpm test --built --stage`。`pnpm build` 不构建测试夹具；D 层要跑用夹具的切片，先跑 `pnpm build:test-fixtures`（`pnpm test` 会自动构建）。
+增量 `pnpm build` 后，B 用 `pnpm test --built --changed <基线提交>`，常跑集可单独用 `pnpm test --built --common`，C 用 `pnpm test --built`（含 `*.slice.test.ts`），D 按 Slice 用 `pnpm exec vitest run <测试文件路径>`，F 的 `*.stage.test.ts` 用 `pnpm test --built --stage`。`pnpm build` 不构建测试夹具；D 层要跑用夹具的切片，先跑 `pnpm build:test-fixtures`（`pnpm test` 会自动构建）。不设 `VITEST_MAX_WORKERS` 的整仓 `pnpm test` 分两轮跑：先按 Vitest 默认（核数减一路）跑纯逻辑文件，再用 2 路跑 `*.slice.test.ts` 和 `test/slice-*/` 下起进程的文件；设了这个变量就按变量的路数一轮跑完。起进程的测试放在 `slice` 位置，才会进第二轮。
 
 **Stage-3F 现场回归。** B 的入口沿用上面的 `--built --changed`。常跑与静态检查、改动选测、现场短断言、单批快测、登记与汇总的时间预算分别为 20、60、20、15、5 秒，总预算 120 秒。共享机上任一段或总墙钟耗时超过预算时，打印告警与各段秒数，供后续优化。交付仍按实际测试结果判定。门槛输出提交、平台、各段用时及每个编号的实跑结果。选测或常跑已执行过的文件按同一份用例结果回填。只改文档或单个现场条目也运行常跑集和全部已启用的现场断言。改 `fixtures/field-regressions/` 单独登记，普通共享夹具沿用全仓选测。多进程切片含旧名 `apps/supervisor/test/slice-ichain/chain.test.ts` 由 C/D 运行。
 
