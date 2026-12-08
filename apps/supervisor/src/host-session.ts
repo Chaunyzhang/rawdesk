@@ -61,6 +61,11 @@ export interface Host {
     link: { local: InstanceAddress; peer: InstanceAddress; engineLaunchId: string; connectionGeneration: number } };
 }
 
+export function hostObservationRequest(host: Host) {
+  return { round: host.open.permit.binding.round, tree: host.tree, connectionGeneration: host.generation,
+    engineLaunchId: host.registration.engineLaunchId };
+}
+
 export type OriginalDispatch = {
   meterSource?: { tree: OpenRound['tree']; checkpoint: string };
   resume?: { vendorSessionId: string; generation: number };
@@ -78,7 +83,7 @@ export interface HostSession {
   send(message: object): void;
   opened(): void;
   handedOver(): boolean;
-  reportLoss(reason: string, observation: unknown): Promise<unknown>;
+  reportLoss(reason: string, observation: unknown, source: ReturnType<typeof hostObservationRequest>): Promise<unknown>;
   releaseOpen(): Promise<void>;
   takeReaders(): void;
   finish(): Promise<void>;
@@ -108,14 +113,14 @@ export function hostSessions(deps: {
       const writer = writers.get(role.worldId);
       return !!current.handoff || transfers.has(role.worldId) || (writer !== undefined && writer.engineLaunchId !== registration.engineLaunchId);
     };
-    let reportedLoss = false;
-    async function reportLoss(reason: string, observation: unknown) {
-      if (!observation) return;
-      reportedLoss = true;
-      return currentCall('markUnconfirmed', { observation, reason });
+    let reportedGeneration: number | undefined;
+    async function reportLoss(reason: string, observation: unknown, source = hostObservationRequest(current)) {
+      reportedGeneration = source.connectionGeneration;
+      const original = observation ?? await currentCall('registerHostObservation', source);
+      if (original) return currentCall('markUnconfirmed', { observation: original, reason });
     }
     const disconnected = () => {
-      if (!reportedLoss && !current.closing && hosts.get(launchId) === current && handedOver())
+      if (reportedGeneration !== current.generation && !current.closing && hosts.get(launchId) === current && handedOver())
         void reportLoss('已与接回的宿主失去连接', current.observation).catch(onError);
     };
     let opening = !!original;

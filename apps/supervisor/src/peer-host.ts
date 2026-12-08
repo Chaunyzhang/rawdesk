@@ -7,7 +7,7 @@ import type { AuthenticatedExecutionLink } from '@rawdesk/contracts/devices/exec
 import { reconnectTree, registerTreeController } from './reconnect.js';
 import { challengeTree, interruptTree, stopTree } from './control.js';
 import type { TreeChallenge, TreeIdentityReport } from '@rawdesk/contracts/tree';
-import { rejection, type PeerReport } from './peer-executor.js';
+import { recordPeerRejection, rejection, type PeerReport } from './peer-executor.js';
 import { createInterface } from 'node:readline';
 import { RetainedHost } from './host-reconnect.js';
 import { replayCheckpoint } from './peer-streams.js';
@@ -116,6 +116,10 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
     connections.delete(tree.launchId);
     archives.delete(tree.launchId);
   }
+  async function retireRejected(launch: PeerLaunch) {
+    await retire(launch);
+    await recordPeerRejection(root, launch);
+  }
   const run: PeerRun = async (frame, context, signal, callback) => {
     const { launch } = frame, { tree, permit, header, workspace } = launch;
     const { round } = permit.binding, { challenge, account } = context;
@@ -189,7 +193,7 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
       switch (message.method) {
         case 'accountProbed': return; // The bound account sampler owns this reply.
         case 'opened': opened = true; complete.resolve(); return;
-        case 'openRejected': complete.resolve(); await retire(launch); return;
+        case 'openRejected': complete.resolve(); await retireRejected(launch); return;
         case 'unconfirmed': case 'invalidDriverReport': closed(); return;
         case 'resource': await messages.resource({ current }, message); return;
         case 'launch': {
@@ -342,20 +346,21 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
         signal.throwIfAborted();
         await report('retainedReport', { challenge: request.challenge, driverLaunchId: original.driverLaunchId,
           report: rejection(launch, link) });
+        await retireRejected(launch).catch(() => {});
         return true;
       }
       async function replay() {
         signal.throwIfAborted();
-        if (await returnRejection()) return false;
+        if (await returnRejection()) return;
         if (active) await report('recoveryUnknown', {});
         await replayCheckpoint(root, launch, request, report, signal);
         return false;
       }
-      if (await returnRejection()) return false;
+      if (await returnRejection()) return;
       try { original = await identify(launch, link, request, signal); }
       catch (error) {
         signal.throwIfAborted();
-        if (await returnRejection()) return false;
+        if (await returnRejection()) return;
         const entry = await readLaunch(root, launch.tree.launchId);
         if (!entry?.proxy || !equal(entry.tree, launch.tree) || !equal(entry.controller, launch.header.sender) ||
             !equal(entry.execution, local)) throw error;

@@ -4,13 +4,19 @@ import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { officialPeerHost } from '../../../src/peer-host.js';
 import { peerExecutor } from '../../../src/peer-executor.js';
-import { publishRecord } from '../../../src/inventory.js';
+import { publishRecord, readRecord, saveEntry } from '../../../src/inventory.js';
 import { originalRound } from '../task-17/fixture.js';
 
+vi.mock(import('@rawdesk/process-platform/process-identity'), async original => ({
+  ...await original(), bootId: async () => 'executor-boot',
+}));
+
 it('a restarted executor returns its original durable refusal after the native host exits', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'rd-g13-executor-'));
+  const scratch = await mkdtemp(join(tmpdir(), 'rd-g13-executor-'));
   const { frame, link, context } = originalRound(), { launch } = frame;
-  const host = officialPeerHost(root, link.execution, root, root);
+  const root = join(scratch, 'instances', link.execution.instanceId);
+  const rpc = { bind: vi.fn(), unbind: vi.fn() };
+  const host = officialPeerHost(root, link.execution, root, root, rpc);
   const complete = Promise.withResolvers<void>();
   const signal = new AbortController().signal, { requestId } = launch.header;
   const saved = { tree: launch.tree, host: { driverLaunchId: 'driver', generation: 1 },
@@ -36,11 +42,22 @@ it('a restarted executor returns its original durable refusal after the native h
     expect(found).toMatchObject({ state: 'rejected', rejection: { permitId: launch.permit.permitId, dispatch: 'notSent',
       attemptId: launch.permit.binding.round.attemptId, header: { requestId, connectionGeneration: next.connectionGeneration } } });
     expect(await restarted.lookup(next, launch)).toEqual(found);
-    const report = vi.fn(async () => ({ kind: 'driver.reportAck' }));
+    await saveEntry(root, { tree: launch.tree, execution: link.execution, controller: launch.header.sender,
+      bootId: 'previous-boot', executableDigest: 'a'.repeat(64), controlSocket: join(root, 'control') }, true);
     const challenge = { ...context.challenge, challenge: 'original-challenge', header: {
       ...launch.header, engineLaunchId: next.engineLaunchId, connectionGeneration: next.connectionGeneration } };
-    await host.resume(launch, next, challenge, true, report, signal, () => { throw Error('No native process is live'); });
+    const resume = (report: Parameters<typeof host.resume>[4]) =>
+      host.resume(launch, next, challenge, true, report, signal, () => { throw Error('No native process is live'); });
+    await expect(resume(async () => { throw Error('lost acknowledgment'); })).rejects.toThrow('lost acknowledgment');
+    expect(rpc.unbind).not.toHaveBeenCalled();
+    expect(await restarted.originals(link.world)).toEqual([launch]);
+    const report = vi.fn(async () => ({ kind: 'driver.reportAck' }));
+    expect(await resume(report)).toBeUndefined();
     expect(report.mock.calls).toEqual([['retainedReport', { challenge: challenge.challenge, driverLaunchId: 'driver', report: found.rejection }]]);
+    expect(rpc.unbind.mock.calls).toEqual([[launch]]);
+    expect(await peerExecutor(root, link.execution, run, host).originals(link.world)).toEqual([]);
+    expect(await readRecord(file)).toEqual(saved);
+    expect(await restarted.lookup(next, launch)).toEqual(found);
     for (const field of ['requestId', 'digest', 'receipt'] as const) {
       await publishRecord(file, { ...saved, admission: { ...saved.admission, [field]: field === 'receipt' ?
         { state: 'notSent', sourceRef: 'other-request' } : 'other' } });
@@ -48,5 +65,5 @@ it('a restarted executor returns its original durable refusal after the native h
     }
     expect(consume).toHaveBeenCalledOnce();
     expect(run).toHaveBeenCalledOnce();
-  } finally { host.detach(); await rm(root, { recursive: true, force: true }); }
+  } finally { host.detach(); await rm(scratch, { recursive: true, force: true }); }
 });

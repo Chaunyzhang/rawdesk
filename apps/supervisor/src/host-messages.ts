@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { InstanceAddress } from '@rawdesk/contracts/base';
 import { localIpcPath, localFailure } from '@rawdesk/device-transport/local';
-import type { HostMessageHandler, HostSession, HostMessage, OriginalDispatch } from './host-session.js';
+import { hostObservationRequest, type HostMessageHandler, type HostSession, type HostMessage, type OriginalDispatch } from './host-session.js';
 import type { hostTools } from './host-tools.js';
 import type { WriterCall } from './runtime/engine-control.js';
 import { nativeProgram } from '@rawdesk/process-platform/process-identity';
@@ -95,9 +95,10 @@ export function reportMessages(deps: {
   const { closeToolReports, writerCall, onError } = deps;
   const failure: HostMessageHandler = async ({ current, send, releaseOpen, handedOver, reportLoss }, message) => {
     const observation = current.observation;
+    const source = hostObservationRequest(current);
     const failedOpen = message.params?.openFailed === true;
     if (failedOpen) await releaseOpen();
-    if (handedOver()) await reportLoss(String(message.params?.reason || message.method), observation).catch(onError);
+    if (handedOver()) await reportLoss(String(message.params?.reason || message.method), observation, source).catch(onError);
     else send(message);
     if (failedOpen) current.socket?.end();
   };

@@ -117,7 +117,7 @@ export function roundWriterActions(deps: {
     const budget = budgetFor();
     let ignored = false;
     const result = commit('execution.report', tx => {
-      if (value.observation && !equal(value.observation, localHostObservation(tx, source, identity.engineLaunchId)))
+      if (value.observation && !equal(value.observation, localHostObservation(tx, source)))
         return { outcome: 'stale' as const };
       if (reconnect) requireReconnectedReport(tx, value.attemptId, link, tree, report);
       const abandoned = intent && (remote || report.kind === 'driver.openRejected')
@@ -225,7 +225,7 @@ export function roundWriterActions(deps: {
     },
     registerHostObservation(value) {
       return commit('execution.originalHost', tx => {
-        const observation = localHostObservation(tx, value.round.attemptId, identity.engineLaunchId);
+        const observation = localHostObservation(tx, value.round.attemptId);
         if (observation && equal(observation.identity.round, value.round) && equal(observation.identity.tree, value.tree) &&
             observation.generation === value.connectionGeneration && observation.identity.engineLaunchId === value.engineLaunchId)
           return observation;
@@ -235,7 +235,7 @@ export function roundWriterActions(deps: {
       if (!observation) throw new InvalidDriverReport('Missing original host observation');
       const id = observation.originalId;
       const outcome = commit('execution.unconfirmed', tx => {
-        if (!equal(observation, localHostObservation(tx, id, identity.engineLaunchId))) return 'stale';
+        if (!equal(observation, localHostObservation(tx, id))) return 'stale';
         const attempt = tx.readRow(attemptRef(id))?.value as RoundAttempt | undefined;
         if (!attempt || attempt.terminalSourceId || attempt.state === 'released' || attempt.state === 'terminated' ||
             attempt.state === 'needsReconciliation' && tx.readRow(reconnectRef(id))?.value.hostLost) return 'unchanged';
@@ -258,14 +258,14 @@ export function roundWriterActions(deps: {
           AND holder.domain='occupancy.current' AND holder.value_json->>'$.sessionId' IS NOT NULL
           AND send.value_json->>'$.identity.agent.pid' IS NOT NULL`).all();
       const rounds = rows.length ? commit('execution.originalHosts', tx => rows.flatMap(row => {
-        const observation = localHostObservation(tx, String(row.id), identity.engineLaunchId);
+        const observation = localHostObservation(tx, String(row.id));
         return observation ? [{ id: observation.originalId, tree: observation.identity.tree, observation }] : [];
       })) : [];
       return { remoteAttempts: remoteAttempts(), rounds };
     },
     beginReconnect(value) {
       return commit('execution.beginReconnect', tx => {
-        if (value.observation && !equal(value.observation, localHostObservation(tx, value.attemptId, identity.engineLaunchId)))
+        if (value.observation && !equal(value.observation, localHostObservation(tx, value.attemptId)))
           throw new InvalidDriverReport('Original host observation superseded');
         return beginRoundReconnect(tx, value.attemptId, identity.engineLaunchId);
       });
@@ -286,7 +286,7 @@ export function roundWriterActions(deps: {
         put(tx, { domain: 'execution.hostCommands', id: value.proxy.tree.launchId }, {
           tree: value.proxy.tree, link: value.link, driverLaunchId: value.checkpoint.driverLaunchId, capabilities: value.checkpoint.capabilities,
         });
-        return { ...result, observation: localHostObservation(tx, value.attemptId, identity.engineLaunchId) };
+        return { ...result, observation: localHostObservation(tx, value.attemptId) };
       });
       if (resumed.liveRound) {
         const round = resumed.liveRound.target.round;

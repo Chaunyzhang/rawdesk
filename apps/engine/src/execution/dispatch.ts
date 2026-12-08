@@ -147,7 +147,7 @@ function originalSend(tx: WriteTransaction, id: string) {
 }
 
 // Capture the writer's original send before the supervisor observes the process.
-export function localHostObservation(tx: TransactionReader, id: string, writer: string) {
+export function localHostObservation(tx: TransactionReader, id: string) {
   const send = tx.readRow({ domain: 'execution.send', id });
   const intent = tx.readRow(intentRef(id))?.value as MailIntent | undefined;
   const original = send?.value.identity as TreeIdentityReport | undefined;
@@ -164,7 +164,7 @@ export function localHostObservation(tx: TransactionReader, id: string, writer: 
   const origin = request?.header ?? original.header;
   const link = host && host.connectionGeneration >= origin.connectionGeneration ? host : origin;
   return { world: tx.world, domain: 'execution.send', originalId: id, version: send.version,
-    generation: link.connectionGeneration, identity: { round: intent.round, tree: original.tree, writer,
+    generation: link.connectionGeneration, identity: { round: intent.round, tree: original.tree,
       open: { tree: intent.tree, permit, requestId: intent.intentId, digest: send.value.parameterDigest,
         ...(commands && { driverLaunchId: commands.value.driverLaunchId }) },
       engineLaunchId: link.engineLaunchId, reconnectVersion: reconnect?.version ?? 0, commandsVersion: commands?.version ?? 0 },
@@ -184,7 +184,7 @@ export function beginRoundReconnect(tx: WriteTransaction, id: string, engineLaun
   // Import the last confirmation when upgrading an existing in-flight round.
   if (state?.identity && typeof state.driverLaunchId === 'string') rememberProviderHost(tx, id, state.driverLaunchId, intent.tree);
   put(tx, ref, state?.hostLost === true ? { request, hostLost: true } : { request });
-  return { request, expectedRound: intent.round, permit, observation: localHostObservation(tx, id, engineLaunchId) };
+  return { request, expectedRound: intent.round, permit, observation: localHostObservation(tx, id) };
 }
 
 // Commit the kernel-verified tree and the surviving SDK's checkpoint together. The
@@ -224,7 +224,7 @@ export function confirmRoundReconnect(tx: WriteTransaction, id: string, link: Au
   });
   put(tx, ref, { request, identity, driverLaunchId: checkpoint.driverLaunchId,
     ...(!live && state?.hostLost === true && { hostLost: true }) });
-  return { round: intent.round, observation: localHostObservation(tx, id, link.engineLaunchId) };
+  return { round: intent.round, observation: localHostObservation(tx, id) };
 }
 
 export function requireReconnectedReport(tx: WriteTransaction, id: string, link: AuthenticatedRoundLink,
@@ -250,7 +250,7 @@ export function markUnconfirmed(tx: WriteTransaction, send: UnconfirmedSend & { 
   if (!attempt || attempt.terminalSourceId || attempt.state === 'released' || attempt.state === 'terminated') return;
   if (send.originalLink) {
     const { engineLaunchId, connectionGeneration } = send.originalLink;
-    const current = localHostObservation(tx, attemptId, engineLaunchId);
+    const current = localHostObservation(tx, attemptId);
     if (current && (current.identity.engineLaunchId !== engineLaunchId || current.generation !== connectionGeneration)) return;
   }
   const intent = tx.readRow(intentRef(attemptId))!.value as MailIntent;

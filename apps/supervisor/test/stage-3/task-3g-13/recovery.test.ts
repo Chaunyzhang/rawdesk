@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import type { DatabaseSync } from 'node:sqlite';
 import type { worldTransactions } from '@rawdesk/sqlite-store/writer';
 
@@ -6,14 +6,14 @@ type Writer = ReturnType<typeof worldTransactions>;
 type Transaction = Parameters<Parameters<Writer['commit']>[2]>[0];
 const load = (path: string) => import(new URL('../../../../../' + path, import.meta.url).href);
 const [{ fixture, world, editor, owner, host }, { running }, { roundWriterActions },
-  { worldCommit }, { put }, { beginRoundReconnect, confirmRoundReconnect }, { execute }, { reconcileAction },
-  { opened, route, execution }, windowFixture, reserveAPI] = await Promise.all([
+  { worldCommit }, { put, nextMail }, { confirmTree, confirmRoundReconnect }, { execute }, { reconcileAction },
+  { opened, route, execution }, windowFixture, reserveAPI, { roundReportMessages }, { releaseUnsentAttempt }] = await Promise.all([
   'apps/engine/test/stage-2/task-4/fixture.ts', 'apps/engine/test/stage-2/task-11/fixture.ts',
   'apps/engine/src/execution/reconnect-actions.ts', 'apps/engine/src/runtime/writer-commands.ts',
   'apps/engine/src/execution/wake.ts', 'apps/engine/src/execution/dispatch.ts',
   'packages/command-runtime/src/execute.ts', 'apps/engine/src/execution/provider-requests.ts',
   'apps/engine/test/stage-3/task-21/fixture.ts', 'packages/command-runtime/test/stage-2/task-32/fixture.ts',
-  'packages/domains/budget/src/reserve.ts',
+  'packages/domains/budget/src/reserve.ts', 'apps/engine/src/execution/round-messages.ts', 'packages/domains/occupancy/src/attempt.ts',
 ].map(load));
 
 function actions(f: { db: DatabaseSync; writer: Writer }, launch: string, liveControls = new Map()) {
@@ -24,15 +24,85 @@ function worldMoney(f: { db: DatabaseSync }) {
   return f.db.prepare("SELECT value_json->>'$.used' AS used, value_json->>'$.reserved' AS reserved FROM current_rows WHERE domain='budget.ledger' AND value_json->>'$.scope.kind'='world'").get();
 }
 
+function confirmedUnsentOpen() {
+  const f = running(false), { header, tree, permit } = f.frame;
+  const attemptId = f.round.attemptId;
+  const link = { local: host, peer: host, engineLaunchId: header.engineLaunchId, connectionGeneration: header.connectionGeneration };
+  f.write((tx: Transaction) => confirmTree(tx, attemptId, link, { kind: 'tree.identity', tree, header, challenge: 'nonce',
+    bootId: 'boot', executableDigest: 'a'.repeat(64), fileDescriptorLimit: 1024, unconfirmedBytes: 0, positions: [],
+    agent: { pid: 22, parentPid: 21, processGroupId: 21, startedAtUnixMicros: 2 },
+    proxy: { pid: 21, parentPid: 1, processGroupId: 21, startedAtUnixMicros: 1 } }));
+  const rejection = { kind: 'driver.openRejected', header, dispatch: 'notSent', attemptId, permitId: permit.permitId,
+    error: { code: 'HOST_OFFLINE', retry: 'none', location: 'execution.openRound', correlationId: header.requestId } };
+  return { f, link, rejection };
+}
+
+it('a local open rejection finishes the socket and schedules its original queued letter after commit', async () => {
+  const { f, link, rejection } = confirmedUnsentOpen(), { round, frame: { header, permit } } = f;
+  const controls = { attemptId: round.attemptId, closePermissions: vi.fn() };
+  const liveControls = new Map([[round.role.roleId, controls]]);
+  const schedule = vi.fn(() => f.write((tx: Transaction) => nextMail(f.db, tx, round.role)?.first.messageId));
+  const ctx = { frame: f.frame, intent: f.intent, db: f.db, budget: f.budget, role: round.role, terminalHandled: false,
+    state: { relinquished: false }, handshaken: false, challenge: f.row('execution.send', round.attemptId).challenge,
+    link, commit: worldCommit(f.writer, world, owner), committed: { postMessage() {} }, liveControls, controls, schedule };
+  const send = (params: object) => roundReportMessages.report(ctx, { method: 'report', id: 'local', params });
+  await send({ kind: 'driver.checkpoint', tree: f.frame.tree, header, challenge: ctx.challenge.challenge,
+    driverLaunchId: f.session.driverLaunchId, positions: [], capabilities: { permissionReply: false, formReply: false, interrupt: false,
+      intervene: false, stopSubagent: false, accountProbe: false, accountIdentityAnchor: false } });
+  f.openV2();
+  await expect(send({ ...rejection, permitId: 'other' })).rejects.toThrow();
+  expect(ctx.terminalHandled).toBe(false);
+  expect(schedule).not.toHaveBeenCalled();
+  const ack = await send(rejection);
+  expect(ack).toMatchObject({ id: 'local', result: { kind: 'driver.reportAck' } });
+  expect(f.row('budget.reservation', permit.intentId).state).toBe('released');
+  expect(ctx.terminalHandled).toBe(true);
+  expect(liveControls.has(round.role.roleId)).toBe(false);
+  expect(controls.closePermissions).toHaveBeenCalledOnce();
+  expect(schedule.mock.results.map(call => call.value)).toEqual(['start']);
+  const next = { attemptId: 'next', closePermissions: vi.fn() };
+  liveControls.set(round.role.roleId, next);
+  expect(await send(rejection)).toEqual(ack);
+  expect(liveControls.get(round.role.roleId)).toBe(next);
+  expect(schedule).toHaveBeenCalledOnce();
+});
+
+it('only an original openRejected notSent can release an inRound attempt', () => {
+  const { f, rejection } = confirmedUnsentOpen(), { round } = f;
+  f.openV2();
+  const release = (report: object) => f.write((tx: Transaction) => tx.apply(releaseUnsentAttempt(tx, round, report)));
+  for (const wrong of [{ kind: 'driver.controlResponse' }, { dispatch: 'possiblySent' }, { attemptId: 'other' }]) {
+    expect(() => release({ ...rejection, ...wrong })).toThrow();
+    expect(f.row('occupancy.attempt', round.attemptId).state).toBe('inRound');
+  }
+  release(rejection);
+  expect(f.row('occupancy.attempt', round.attemptId).state).toBe('released');
+});
+
+it('a successor writer applies a loss registered by its predecessor on the same connection', () => {
+  const f = running(), { round, frame: { header, tree, permit } } = f;
+  const previous = actions(f, header.engineLaunchId);
+  const observation = previous.registerHostObservation({ round, tree, connectionGeneration: 1, engineLaunchId: header.engineLaunchId });
+  expect(observation).toMatchObject({ originalId: round.attemptId, generation: 1 });
+  const successor = actions(f, 'successor');
+  expect(successor.markUnconfirmed({ observation, reason: 'host exited across handoff' })).toEqual({ outcome: 'applied' });
+  expect(f.row('occupancy.attempt', round.attemptId).state).toBe('needsReconciliation');
+  expect(f.row('budget.reservation', permit.intentId).state).toBe('settled');
+  expect(worldMoney(f)).toEqual({ used: 20, reserved: 0 });
+});
+
 it('a negative observation taken at generation 2 cannot charge generation 3', async () => {
   const f = running();
   const { round, frame: { permit, tree } } = f;
   const id = round.attemptId;
   const controls = new Map([[round.role.roleId, { attemptId: id }]]);
   const writer = actions(f, 'replacement', controls);
-  const first = writer.beginReconnect({ attemptId: id });
-  const staleReply = { observation: first.observation, reason: 'original generation 2 inventory failure' };
-  const current = f.write((tx: Transaction) => beginRoundReconnect(tx, id, 'replacement')).request;
+  const prior = actions(f, 'prior');
+  const first = prior.beginReconnect({ attemptId: id });
+  const observation = prior.registerHostObservation({ round, tree, connectionGeneration: 2, engineLaunchId: 'prior' });
+  expect(observation).toEqual(first.observation);
+  const staleReply = { observation, reason: 'original generation 2 inventory failure' };
+  const current = writer.beginReconnect({ attemptId: id, observation }).request;
   const link = { local: host, peer: host, engineLaunchId: 'replacement', connectionGeneration: current.header.connectionGeneration };
   const identity = { ...f.row('execution.send', id).identity, header: current.header, challenge: current.challenge, activeRound: round };
   f.write((tx: Transaction) => confirmRoundReconnect(tx, id, link, identity, { kind: 'driver.checkpoint', tree,
@@ -118,27 +188,17 @@ it('releasing an old reservation clears its own remaining basis points', () => {
 });
 
 it('opened runtime with unaccepted input releases on a trusted original rejection', () => {
-  const f = running(false);
-  const { frame: { header, tree, permit }, round } = f;
+  const { f, link, rejection } = confirmedUnsentOpen(), { frame: { tree, permit }, round } = f;
   const id = round.attemptId;
-  const link = { local: host, peer: host, engineLaunchId: header.engineLaunchId, connectionGeneration: header.connectionGeneration };
-  return load('apps/engine/src/execution/dispatch.ts').then(({ confirmTree }) => {
-    f.write((tx: Transaction) => confirmTree(tx, id, link, { kind: 'tree.identity', tree, header, challenge: 'nonce',
-      bootId: 'boot', executableDigest: 'a'.repeat(64), fileDescriptorLimit: 1024, unconfirmedBytes: 0, positions: [],
-      agent: { pid: 22, parentPid: 21, processGroupId: 21, startedAtUnixMicros: 2 },
-      proxy: { pid: 21, parentPid: 1, processGroupId: 21, startedAtUnixMicros: 1 } }));
-    f.openV2();
-    const reject = { kind: 'driver.openRejected', header, permitId: permit.permitId, attemptId: id, dispatch: 'notSent',
-      error: { code: 'HOST_OFFLINE', retry: 'none', location: 'execution.openRound', correlationId: header.requestId } };
-    const before = f.row('occupancy.attempt', id);
-    expect(before).toMatchObject({ state: 'inRound', inputState: 'possiblySent' });
-    const controls = new Map([[round.role.roleId, { attemptId: id }]]);
-    const writer = actions(f, 'engine', controls);
-    const deliver = () => writer.report({ tree, link, attemptId: id, report: reject });
-    const ack = deliver();
-    const after = f.row('budget.reservation', permit.intentId);
-    expect(controls.has(round.role.roleId)).toBe(false);
-    expect(deliver()).toEqual(ack);
-    expect({ ack: ack?.kind, reservation: after.state }).toEqual({ ack: 'driver.reportAck', reservation: 'released' });
-  });
+  f.openV2();
+  const before = f.row('occupancy.attempt', id);
+  expect(before).toMatchObject({ state: 'inRound', inputState: 'possiblySent' });
+  const controls = new Map([[round.role.roleId, { attemptId: id }]]);
+  const writer = actions(f, 'engine', controls);
+  const deliver = () => writer.report({ tree, link, attemptId: id, report: rejection });
+  const ack = deliver();
+  const after = f.row('budget.reservation', permit.intentId);
+  expect(controls.has(round.role.roleId)).toBe(false);
+  expect(deliver()).toEqual(ack);
+  expect({ ack: ack?.kind, reservation: after.state }).toEqual({ ack: 'driver.reportAck', reservation: 'released' });
 });

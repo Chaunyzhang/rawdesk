@@ -162,7 +162,8 @@ export function releaseUnsentAttempt(tx: Reader, round: RoundRef, rejection?: im
   const attempt = row?.value as RoundAttempt | undefined;
   if (!row || !attempt || !isDeepStrictEqual(attempt.binding.round, round)) throw conflict('occupancy.attempt');
   if (attempt.state === 'released') return { rows: [] };
-  const rejectedOpen = attempt.state === 'inRound' && rejection?.dispatch === 'notSent' && rejection.attemptId === round.attemptId;
+  const rejectedOpen = attempt.state === 'inRound' && rejection?.kind === 'driver.openRejected' &&
+    rejection.dispatch === 'notSent' && rejection.attemptId === round.attemptId;
   if ((!rejectedOpen && attempt.state !== 'starting' && attempt.state !== 'needsReconciliation') ||
       attempt.inputState === 'vendorAccepted' || attempt.inputState === 'consumed' || attempt.terminalSourceId) {
     throw conflict('occupancy.openRejected');

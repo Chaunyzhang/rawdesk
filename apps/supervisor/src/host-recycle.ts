@@ -7,7 +7,7 @@ import type { WriterIdentity } from '@rawdesk/contracts/update';
 import { readProcessSnapshot, verifyTreeIdentity } from '@rawdesk/process-platform/process-identity';
 import { challengeTree, replyHeader } from './control.js';
 import { attachDriver } from './host-reconnect.js';
-import { hostRequest, type Host, type HostMessage, type OriginalDispatch } from './host-session.js';
+import { hostObservationRequest, hostRequest, type Host, type HostMessage, type HostSession, type OriginalDispatch } from './host-session.js';
 import { readLaunch, recordedIdentity } from './inventory.js';
 import { bindReplacementHost } from './recycle-host.js';
 import type { WriterCall } from './runtime/engine-control.js';
@@ -15,15 +15,15 @@ import type { TransferTree } from './vendor-hosts.js';
 
 export function transferLiveTree(current: Host, original: OriginalDispatch, ports: {
   root: string; sockets: string; directory: string; local: InstanceAddress; writerCall: WriterCall;
-  writer(): WriterIdentity | undefined; owns(): boolean; reportLoss(reason: string, observation: unknown): Promise<unknown>;
+  writer(): WriterIdentity | undefined; owns(): boolean; reportLoss: HostSession['reportLoss'];
 }): TransferTree {
   return async (next, activate) => {
     const { tree, header, open } = current;
     const round = open.permit.binding.round;
     const owner = ports.writer();
     if (!owner) throw Error('World writer unavailable before recycle');
-    let observation = await ports.writerCall(owner, 'registerHostObservation', { round, tree,
-      connectionGeneration: current.generation, engineLaunchId: current.registration.engineLaunchId });
+    let source = hostObservationRequest(current);
+    let observation = await ports.writerCall(owner, 'registerHostObservation', source);
     const entry = await readLaunch(ports.root, tree.launchId);
     if (!entry?.agent || !ports.writer() || !ports.owns() || !current.verified || !next.pid) throw Error('Original owner unavailable');
     const inventory = recordedIdentity(entry);
@@ -70,6 +70,7 @@ export function transferLiveTree(current: Host, original: OriginalDispatch, port
       const binding = await ports.writerCall(writer, 'beginReconnect', { attemptId: round.attemptId, observation }) as {
         request: TreeChallenge; observation: unknown };
       const { request } = binding;
+      source = { round, tree, connectionGeneration: request.header.connectionGeneration, engineLaunchId: request.header.engineLaunchId };
       observation = binding.observation;
       current.observation = observation;
       const verified = await prove({ kind: 'tree.challenge', tree, header: { ...header, requestId: request.header.requestId }, challenge: request.challenge });
@@ -81,7 +82,7 @@ export function transferLiveTree(current: Host, original: OriginalDispatch, port
       await activate();
       await attachDriver(ports.local, current);
     } catch (error) {
-      if (ports.owns()) await ports.reportLoss('宿主已释放原树读取位置，接回尚未确认', observation);
+      if (ports.owns()) await ports.reportLoss('宿主已释放原树读取位置，接回尚未确认', observation, source);
       throw error;
     }
   };

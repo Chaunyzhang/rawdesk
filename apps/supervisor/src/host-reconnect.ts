@@ -15,7 +15,7 @@ import {
 } from '@rawdesk/process-platform/process-identity';
 import { challengeTree } from './control.js';
 import { type openDevInstance, reapProcesses, reportErrors, waitForDevStop } from './dev-instance.js';
-import { readOriginalAdmission, type OpenRound, type HostPeer, type Host, type hostSessions } from './host-session.js';
+import { hostObservationRequest, readOriginalAdmission, type OpenRound, type HostPeer, type Host, type hostSessions } from './host-session.js';
 import type { hostTrees } from './host-trees.js';
 import { recordedIdentity } from './inventory.js';
 import { reconnectInventory, registerTreeController } from './reconnect.js';
@@ -87,10 +87,9 @@ export function hostReconnect(deps: {
     await Promise.all(positions.map(async proxy => {
       const host = hosts.get(proxy.tree.launchId);
       if (!host || host.registration.engineLaunchId === writer.engineLaunchId) return;
-      const priorGeneration = host.generation;
-      const observation = await writerCall(writer, 'registerHostObservation', { round: host.open.permit.binding.round, tree: host.tree,
-        connectionGeneration: priorGeneration, engineLaunchId: host.registration.engineLaunchId });
-      if (hosts.get(proxy.tree.launchId) !== host || host.generation !== priorGeneration) return;
+      const source = hostObservationRequest(host);
+      const observation = await writerCall(writer, 'registerHostObservation', source);
+      if (hosts.get(proxy.tree.launchId) !== host || host.generation !== source.connectionGeneration) return;
       host.observation = observation;
       const challenge = { kind: 'driver.handshake' as const, tree: proxy.tree, challenge: randomUUID(),
         header: { ...host.header, requestId: randomUUID(), engineLaunchId: writer.engineLaunchId,
