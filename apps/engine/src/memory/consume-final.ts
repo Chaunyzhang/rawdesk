@@ -11,7 +11,7 @@ import type { OwnerDecision } from '@rawdesk/contracts/owner';
 import type { OriginalSource } from '@rawdesk/contracts/round';
 import type { Assignment, Delivery, MailboxRef } from '@rawdesk/contracts/work';
 import type { WriteTransaction } from '@rawdesk/command-runtime/ports';
-import type { OriginalPort } from '@rawdesk/command-runtime/work-ports';
+import { correctedMatter, type OriginalPort } from '@rawdesk/command-runtime/work-ports';
 import { appendOriginal, originalId, originalRecord, type SourceKey } from '@rawdesk/memory/originals';
 import { explicitRelation } from '@rawdesk/memory/relations';
 import { derivedOriginalsWatermark, type PendingSourceRow } from '@rawdesk/sqlite-store/source-visibility';
@@ -27,11 +27,11 @@ export function originalOwnership(worldId: string, fields: OwnerFields): Executi
   return readExecutionScope(worldId, fields);
 }
 export type MailOrigin =
-  | { kind: 'message'; role?: RoleAddress; holder?: InstanceAddress }
-  | { kind: 'reply'; role?: RoleAddress; holder?: InstanceAddress; replyTo: SourceKey }
+  | { kind: 'message'; role?: RoleAddress; holder?: InstanceAddress; matter?: SourceKey }
+  | { kind: 'reply'; role?: RoleAddress; holder?: InstanceAddress; replyTo: SourceKey; matter?: SourceKey }
   | { kind: 'assignment'; assignment: Assignment }
   | { kind: 'delivery'; delivery: Delivery }
-  | { kind: 'correction'; correction: Correction };
+  | { kind: 'correction'; correction: Correction; matter?: SourceKey };
 
 export interface FinalEntry {
   record: OriginalRecord;
@@ -40,10 +40,65 @@ export interface FinalEntry {
 
 export type { PendingSourceRow, ReconcileMemoryEntry };
 
-function entry(source: Omit<OriginalRecord, 'recordId'>, link?: { kind: OriginalRelation['kind']; target: SourceKey }): FinalEntry {
+// An owner's intervention also supplements the original matter, once and never itself.
+function entry(source: Omit<OriginalRecord, 'recordId'>, link?: { kind: OriginalRelation['kind']; target: SourceKey },
+  matter?: SourceKey): FinalEntry {
   const record = originalRecord(source);
   const relations = link ? [explicitRelation(record.recordId, link.kind, originalId(link.target))] : [];
+  const target = matter && originalId(matter);
+  if (target && target !== record.recordId && !relations.some(edge => edge.toRecordId === target))
+    relations.push(explicitRelation(record.recordId, 'supplements', target));
   return { record, relations };
+}
+
+// The letter's original: its dispatch or delivery record, or the letter itself.
+export function letterSource(db: DatabaseSync, world: WorldAddress, messageId: string): SourceKey | undefined {
+  const mapped = db.prepare(`SELECT holder_device_id, holder_instance_id, source_id FROM memory_message_map WHERE message_id=?`)
+    .get(messageId);
+  if (mapped) {
+    return {
+      holder: { deviceId: String(mapped.holder_device_id), instanceId: String(mapped.holder_instance_id) },
+      sourceId: String(mapped.source_id),
+    };
+  }
+  const pending = db.prepare(`SELECT holder_device_id, holder_instance_id, source_id FROM memory_pending_sources
+    WHERE message_id=? AND category IN ('message','assignment','delivery','correction') LIMIT 1`).get(messageId);
+  if (pending) {
+    return {
+      holder: { deviceId: String(pending.holder_device_id), instanceId: String(pending.holder_instance_id) },
+      sourceId: String(pending.source_id),
+    };
+  }
+  const mail = db.prepare(`SELECT value_json ->> '$.causeKind' AS kind,value_json ->> '$.causeId' AS cause_id
+    FROM current_rows WHERE domain='conversations.message' AND id=?`).get(messageId);
+  if (!mail) return;
+  let sourceId = messageId;
+  if (mail.kind === 'assignment' && mail.cause_id) {
+    const assignment = db.prepare(`SELECT id FROM current_rows WHERE domain='assignments.assignment' AND id=?
+      AND value_json ->> '$.origin.messageId'=?`).get(mail.cause_id, messageId);
+    const work = assignment ?? db.prepare(`SELECT id FROM current_rows WHERE domain='assignments.delivery'
+      AND value_json ->> '$.mail.messageId'=?`).get(messageId);
+    if (work) sourceId = String(work.id);
+  }
+  return { holder: { deviceId: world.deviceId, instanceId: world.instanceId }, sourceId };
+}
+
+function currentRow(db: DatabaseSync) {
+  const read = db.prepare('SELECT version, value_json FROM current_rows WHERE domain=? AND id=?');
+  return ({ domain, id }: { domain: string; id: string }) => {
+    const row = read.get(domain, id);
+    return row && { version: Number(row.version), value: JSON.parse(String(row.value_json)) as Record<string, unknown> };
+  };
+}
+
+// The same matter the world writer linked when it first published the owner's text.
+function ownerMatter(db: DatabaseSync, world: WorldAddress, message: Message): SourceKey | undefined {
+  if (message.sender.kind !== 'owner' || message.causeKind !== 'assignment') return;
+  return correctedMatter(world, currentRow(db), message.causeId, () => undefined);
+}
+
+export function correctionMatter(db: DatabaseSync, world: WorldAddress, originalAction: OriginalSource): SourceKey | undefined {
+  return correctedMatter(world, currentRow(db), originalAction.causeId, id => letterSource(db, world, id));
 }
 
 function verifyMail(ref: MailboxRef, message: Message, commandId: string) {
@@ -95,13 +150,13 @@ export function finalMail(message: Message, origin: MailOrigin, context: Context
       const c = origin.correction;
       verifyMail(c.message, message, c.commandId);
       return entry({ ...mail, kind: origin.kind, holder: instance(c.message.role), role: c.message.role,
-        sourceId: c.message.messageId }, { kind: 'corrects', target: c.originalAction });
+        sourceId: c.message.messageId }, { kind: 'corrects', target: c.originalAction }, origin.matter);
     }
     default: {
       const holder = instance(role ?? origin.holder ?? message.sender);
       return entry(
         { ...mail, kind: origin.kind, ...(role && { role }), holder, sourceId: message.messageId },
-        origin.kind === 'reply' ? { kind: 'reply', target: origin.replyTo } : undefined,
+        origin.kind === 'reply' ? { kind: 'reply', target: origin.replyTo } : undefined, origin.matter,
       );
     }
   }
@@ -188,7 +243,12 @@ export function committedMail(db: DatabaseSync, messageId: string, sequence: num
   const { role, replyTo, holder, ...fields } = context;
   const worldHolder = holder ?? (role ? instance(role) : readLocalHolder(db));
   const correction = read.get('conversations.correction', messageId);
-  if (correction) return finalMail(message, { kind: 'correction', correction: JSON.parse(String(correction.value_json)) }, fields);
+  const localWorld = readLocalWorld(db, message.worldId ?? message.sender.worldId);
+  if (correction) {
+    const value: Correction = JSON.parse(String(correction.value_json));
+    const matter = correctionMatter(db, localWorld, value.originalAction);
+    return finalMail(message, { kind: 'correction', correction: value, ...(matter && { matter }) }, fields);
+  }
 
   const delivery = db.prepare(`SELECT value_json FROM current_rows WHERE domain='assignments.delivery'
     AND json_extract(value_json, '$.mail.messageId')=?`).get(messageId);
@@ -210,12 +270,14 @@ export function committedMail(db: DatabaseSync, messageId: string, sequence: num
       throw missingSourceError('Missing assignment for rework message ' + messageId, { domain: 'assignments.assignment', id: rework.assignmentId });
     }
     const assignment: Assignment = JSON.parse(String(row.value_json));
+    const matter = ownerMatter(db, localWorld, message);
     return finalMail(message, { kind: 'reply', ...(role && { role }), ...(worldHolder && { holder: worldHolder }),
-      replyTo: { holder: assignment.origin.role, sourceId: assignment.assignmentId } }, fields);
+      replyTo: { holder: assignment.origin.role, sourceId: assignment.assignmentId }, ...(matter && { matter }) }, fields);
   }
+  const matter = ownerMatter(db, localWorld, message);
   return finalMail(message, replyTo
-    ? { kind: 'reply', ...(role && { role }), ...(worldHolder && { holder: worldHolder }), replyTo }
-    : { kind: 'message', ...(role && { role }), ...(worldHolder && { holder: worldHolder }) }, fields);
+    ? { kind: 'reply', ...(role && { role }), ...(worldHolder && { holder: worldHolder }), replyTo, ...(matter && { matter }) }
+    : { kind: 'message', ...(role && { role }), ...(worldHolder && { holder: worldHolder }), ...(matter && { matter }) }, fields);
 }
 
 export function finalRoundSource(kind: 'action' | 'result' | 'reply', source: OriginalSource,
@@ -228,7 +290,7 @@ export function finalRoundSource(kind: 'action' | 'result' | 'reply', source: Or
 
 export function finalApproval(action: ManagedAction, approval: Approval, context:
   Pick<OriginalRecord, 'author' | 'occurredAtMs' | 'commandId'>,
-  evidence: { kind: 'approval'; body: string } | { kind: 'rejection'; decision: ApprovalDecision }): FinalEntry {
+  evidence: { kind: 'approval'; body: string } | { kind: 'rejection'; decision: ApprovalDecision; matter?: SourceKey }): FinalEntry {
   const { binding } = action;
   const source = binding.originalAction;
   if (approval.actionId !== binding.actionId) throw new Error('Approval does not refer to this action');
@@ -240,7 +302,8 @@ export function finalApproval(action: ManagedAction, approval: Approval, context
   const d = evidence.decision;
   if (d.approvalId !== approval.approvalId || d.actionId !== binding.actionId || d.outcome !== 'rejected' ||
       d.reason === undefined) throw new Error('Missing committed rejection for this action');
-  return entry({ ...fields, kind: 'rejection', sourceId: d.decisionId, body: d.reason }, { kind: 'corrects', target: source });
+  return entry({ ...fields, kind: 'rejection', sourceId: d.decisionId, body: d.reason }, { kind: 'corrects', target: source },
+    evidence.matter);
 }
 
 export function originalPort(graph: OriginalPort['graph']): OriginalPort {
@@ -388,9 +451,10 @@ export function resolvePendingChange(db: DatabaseSync, pending: PendingSourceRow
       const owner = required<OwnerDecision>('owner.decision', decision.decisionId);
       const approval = required<Approval>('approvals.approval', decision.approvalId);
       const action = required<ManagedAction>('approvals.action', decision.actionId);
+      const matter = correctionMatter(db, readLocalWorld(db, pending.world_id), action.binding.originalAction);
       const entryOut = finalApproval(action, approval, {
         author: evidence.owner(owner), occurredAtMs: owner.decidedAtMs, commandId: owner.commandId,
-      }, { kind: 'rejection', decision });
+      }, { kind: 'rejection', decision, ...(matter && { matter }) });
       return { ...base, occurredAtMs: entryOut.record.occurredAtMs, record: entryOut.record, relations: entryOut.relations };
     }
 

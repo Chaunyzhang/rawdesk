@@ -11,8 +11,9 @@ import type { Assignment, Delivery } from '@rawdesk/contracts/work';
 import { sameWorld } from '@rawdesk/conversations/members';
 import type { AuthenticatedCaller, RowRef, VersionedRow } from '@rawdesk/command-runtime/ports';
 import {
-  appendOriginal, explicitRelation, originalId, originalRecord, type SourceKey,
+  appendOriginal, correctedMatter, explicitRelation, originalId, originalRecord, type SourceKey,
 } from '@rawdesk/command-runtime/work-ports';
+import type { OriginalRelation } from '@rawdesk/contracts/original';
 import {
   applyPendingMemoryReconciliation, findRowEffective, recordPendingFromStaged,
   type PublishMemoryContext,
@@ -73,6 +74,13 @@ function resolveMessageSourceRef(
   }
   const holder = holderOf(world);
   return { holder, sourceId: origin.messageId, recordId: originalId({ holder, sourceId: origin.messageId }) };
+}
+
+// Only the matter's own record gains the link. It is not a delivery and wakes nobody.
+function supplementing(recordId: string, relations: OriginalRelation[], matter: SourceKey | undefined): OriginalRelation[] {
+  const target = matter && originalId(matter);
+  return target && target !== recordId && !relations.some(edge => edge.toRecordId === target)
+    ? [...relations, explicitRelation(recordId, 'supplements', target)] : relations;
 }
 
 /**
@@ -258,12 +266,14 @@ export function publishStagedMemory(ctx: PublishMemoryContext): void {
           ...(mail.causeId !== undefined && { causeId: mail.causeId }),
         });
         const rel = explicitRelation(rec.recordId, 'corrects', originalId(correction.originalAction));
+        const matter = correctedMatter(world, readEffective, correction.originalAction.causeId,
+          id => resolveMessageSourceRef(db, stmts, world, stagedRows, readEffective, id));
         const rev = revealByMessageId.get(mail.messageId);
         publications.push({
           category: 'correction',
           pendingId: JSON.stringify(['message', mail.messageId]),
           record: rec,
-          relations: [rel],
+          relations: supplementing(rec.recordId, [rel], matter),
           scope,
           roleId: correction.message.role.roleId,
           roleIds: collectMessageRoleIds(world, mail, [correction.message.role]),
@@ -433,7 +443,9 @@ export function publishStagedMemory(ctx: PublishMemoryContext): void {
         ...(settingsVersion !== undefined && { settingsVersion }),
         ...(mail.causeId !== undefined && { causeId: mail.causeId }),
       });
-      const relations = replyTo ? [explicitRelation(rec.recordId, 'reply', originalId(replyTo))] : [];
+      const matter = mail.sender.kind === 'owner' && mail.causeKind === 'assignment'
+        ? correctedMatter(world, readEffective, mail.causeId, () => undefined) : undefined;
+      const relations = supplementing(rec.recordId, replyTo ? [explicitRelation(rec.recordId, 'reply', originalId(replyTo))] : [], matter);
       const rev = revealByMessageId.get(mail.messageId);
       const roleIds = collectMessageRoleIds(world, mail, [role]);
       publications.push({
@@ -619,11 +631,13 @@ export function publishStagedMemory(ctx: PublishMemoryContext): void {
           causeId: source.sourceId, round: source.round, settingsVersion: source.settingsVersion,
         });
         const rel = explicitRelation(rec.recordId, 'corrects', originalId(source));
+        const matter = correctedMatter(world, readEffective, source.causeId,
+          id => resolveMessageSourceRef(db, stmts, world, stagedRows, readEffective, id));
         publications.push({
           category: 'rejection',
           pendingId: JSON.stringify(['rejection', decision.decisionId]),
           record: rec,
-          relations: [rel],
+          relations: supplementing(rec.recordId, [rel], matter),
           scope,
           roleId: source.round.role.roleId,
           roleIds: [],

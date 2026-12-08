@@ -70,8 +70,8 @@ function stopFixture(f: Fixture, native = child) {
   } };
   const measured = { ...bound, evidence: { ...bound.evidence, capability: (sourceRef: string) => sourceRef === 'measured-stop' ?
     { runtime, state: 'supported' as const, feature: 'subagent.independentStop' as const } : undefined } };
-  const prepare = (current: Parameters<typeof takeSubagentStop>[4] = measured) =>
-    f.write(tx => takeSubagentStop(tx, request, owner, () => false, current));
+  const prepare = (current: Parameters<typeof takeSubagentStop>[3] = measured) =>
+    f.write(tx => takeSubagentStop(tx, request, owner, current));
   return { request, subagentId, bound, measured, prepare };
 }
 
@@ -130,11 +130,13 @@ it('stops only a measured child on its original host, and keeps a rejected stop 
   f.ingest('start', { event: 'start' });
   const { request, subagentId, bound, measured, prepare } = stopFixture(f);
   expect(prepare(bound)).toEqual({ receipt: { ...request.params, state: 'cannotStopIndependently', impact: 'unknown' } });
-  const supervisor = { source: host, principal: 'role' as const, subjectId: ceo.roleId, sourceGeneration: 1, session: {
+  // Any same-world role may ask, with no organization link to the target. Another world may not.
+  const colleague = { source: host, principal: 'role' as const, subjectId: ceo.roleId, sourceGeneration: 1, session: {
     execution: host, role: ceo, scope: 'world' as const, worldId: ceo.worldId, occupancyGeneration: 1, sessionId: 'ceo-session', tokenDigest: 'digest', tree: f.session.tree, revoked: false,
   } };
-  expect(() => f.write(tx => takeSubagentStop(tx, request, supervisor, () => false, measured))).toThrow('ACCESS_DENIED');
-  const issued = f.write(tx => takeSubagentStop(tx, request, supervisor, (_, target) => target.roleId === editor.roleId, measured));
+  const stranger = { ...colleague, session: { ...colleague.session, role: { ...ceo, worldId: 'other' }, worldId: 'other' } };
+  expect(() => f.write(tx => takeSubagentStop(tx, request, stranger, measured))).toThrow('ACCESS_DENIED');
+  const issued = f.write(tx => takeSubagentStop(tx, request, colleague, measured));
   const frame = issued.frame!;
   expect(frame).toMatchObject({ target: f.target, session: f.session, intent: { kind: 'stopSubagent', child } });
   expect(issued.receipt.state).toBe('requested');

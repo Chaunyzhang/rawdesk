@@ -192,6 +192,6 @@ it('reads an unstarted worker’s placement from the current seat and takes a sa
   expect(checkHarnessCaller(request, caller)).toBeUndefined();
   expect(checkHarnessCaller({ ...request, target: { ...role, worldId: 'other' } }, caller)).toBe('ACCESS_DENIED');
   const stop: HarnessRequest<'occupancy.stopSubagent'> = { ...request, method: 'occupancy.stopSubagent', params: { parent: target, subagentId: 'child' } };
-  expect(checkHarnessCaller(stop, caller)).toBe('ACCESS_DENIED');
-  expect(checkHarnessCaller(stop, caller, () => true)).toBeUndefined();
+  expect(checkHarnessCaller(stop, caller)).toBeUndefined();
+  expect(checkHarnessCaller({ ...stop, target: { ...role, worldId: 'other' } }, caller)).toBe('ACCESS_DENIED');
 });

@@ -1,4 +1,4 @@
-import type { InstanceAddress, Message, MessageAuthor, RecipientReceipt, RequestEnvelope, RoleAddress, WorkspaceRef } from '@rawdesk/contracts/base';
+import type { InstanceAddress, Message, MessageAuthor, RecipientReceipt, RequestEnvelope, RoleAddress, WorkspaceRef, WorldAddress } from '@rawdesk/contracts/base';
 import type { FailedReceipt } from '@rawdesk/contracts/base';
 import type { OperationTypes as Devices } from '@rawdesk/contracts/devices';
 import type * as Work from '@rawdesk/contracts/work';
@@ -14,7 +14,8 @@ import type { OperationTypes as InterventionOperations } from '@rawdesk/contract
 import type { OperationTypes as OriginalOperations } from '@rawdesk/contracts/original/operations';
 import type { OperationTypes as ApprovalOperations } from '@rawdesk/contracts/approval/operations';
 import type { CommandDecision } from './execute.js';
-import type { AuthenticatedCaller, DomainChanges, TransactionReader } from './ports.js';
+import type { SourceKey } from '@rawdesk/memory/originals';
+import type { AuthenticatedCaller, DomainChanges, RowRef, TransactionReader } from './ports.js';
 import type { AuthenticatedOwnerControl } from './round-ports.js';
 
 export type WorkOperationTypes =
@@ -57,6 +58,19 @@ export type ApprovalInboxItem = InboxItem & { kind: 'approval' };
 // fixes their keys. Row versions used in commands are the writer's version column.
 export { appendOriginal, originalId, originalRecord, type SourceKey } from '@rawdesk/memory/originals';
 export { explicitRelation, relationId } from '@rawdesk/memory/relations';
+
+// An owner's correction or rejection supplements the matter that started the corrected
+// work: the original assignment, or else the letter that asked for it. Publication and
+// pending replay resolve the same committed rows, so both write the same edge.
+export function correctedMatter(world: WorldAddress, readRow: (ref: RowRef) => { value: Record<string, unknown> } | undefined,
+  causeId: string | undefined, letter: (messageId: string) => SourceKey | undefined): SourceKey | undefined {
+  if (causeId === undefined) return;
+  const assignment = readRow({ domain: 'assignments.assignment', id: causeId })?.value as Work.Assignment | undefined;
+  if (!assignment) return letter(causeId);
+  const { deviceId, instanceId, worldId } = assignment.origin.role;
+  if (deviceId === world.deviceId && instanceId === world.instanceId && worldId === world.worldId)
+    return { holder: { deviceId, instanceId }, sourceId: assignment.assignmentId };
+}
 
 export interface WorkRows {
   'organization.worker': Work.Worker;

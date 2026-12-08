@@ -17,7 +17,6 @@ import type { FailedReceipt, WorldAddress, InstanceAddress, Receipt, RoleAddress
 import type { InterruptReceipt } from '@rawdesk/contracts/intervention';
 import type { Worktree } from '@rawdesk/contracts/work';
 import { localFailure } from '@rawdesk/device-transport/local';
-import { organizationObject } from '@rawdesk/organization/relations';
 import type { ExecutionFrame, SendEvidence } from '@rawdesk/contracts/harness';
 import { observedStopHost, recordSubagentStopSend, takeSubagentStop } from './subagent-reports.js';
 import type { HarnessRequest } from '@rawdesk/command-runtime/harness-ports';
@@ -211,16 +210,7 @@ export function workCommands(deps: {
     const receipt = writer.commit(command, caller, tx =>
     execute({ commit: (_command, _caller, decide) => decide(tx) }, command, caller, { decide() {
       const host = observedStopHost(db, tx, request.params.subagentId, measurement);
-      const result = takeSubagentStop(tx, request, caller, (session, target) => {
-        const subjects = [{ kind: 'world' as const, id: world.worldId }, { kind: 'role' as const, id: target.roleId },
-          { kind: 'role' as const, id: session.role.roleId }, ...(tx.roleRelationNodes?.(target.roleId) ?? []).map(id => ({ kind: 'node' as const, id }))];
-        return subjects.some(subject => {
-          const current = organizationObject(tx, subject);
-          return current && !current.archived && current.values.relations?.some(relation => relation.kind === 'supervises' &&
-            relation.from.kind === 'role' && relation.from.id === session.role.roleId &&
-            relation.to.kind === 'role' && relation.to.id === target.roleId);
-        });
-      }, host);
+      const result = takeSubagentStop(tx, request, caller, host);
       frame = result.frame;
       return { status: 'applied', result: result.receipt, changes: {} };
     } }));
