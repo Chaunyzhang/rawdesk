@@ -429,6 +429,43 @@ describe('Task-G11 unit proofs: pagination, subscribe split, cursor validation &
     const reEntry = recheck.entries.find(e => e.kind === 'message' && e.value.messageId === oldMsgId)!;
     expect(reEntry.kind === 'message' && reEntry.mailState).toBe('processed');
     expect(reEntry.kind === 'message' && reEntry.deliveries).toEqual([]);
+    expect(reEntry.position).toEqual(completedEntry.position);
+    const afterCompletionSub = subscribeGroupMailbox(db, ownerViewer, { role: pmRole, after: reEntry.position });
+    expect(afterCompletionSub.entries).toEqual([]);
+    expect(afterCompletionSub.caughtUp).toBe(true);
+  });
+
+  it('projects message and roundReply bodies exclusively from memory.original and omits entries missing originals', () => {
+    const db = createDb();
+    const writer = seedRoles(db);
+
+    writer.commit(wire('conversation.send', world, 'orig-only-1'), ownerCaller, tx => {
+      applyDirectMessage(tx, 'm-orig-body', 'chat-main', roleAuthor(rawRole), [pmRole], '权威记忆正文');
+      applyDirectMessage(tx, 'm-missing-orig', 'chat-main', roleAuthor(rawRole), [pmRole], '待删记忆正文');
+      seedRoundEndWithReply(tx, pmRole, 'att-orig', 'src-orig', 1, '权威轮回复记忆');
+      return { status: 'applied', commandId: 'orig-only-1', result: {}, commitSequence: tx.commitSequence };
+    });
+
+    // Mutate live conversations.message & execution.finalEvidence bodies, and delete memory.original for m-missing-orig
+    const missingMap = db.prepare('SELECT record_id FROM memory_message_map WHERE message_id = ?').get('m-missing-orig') as { record_id: string };
+    db.exec('BEGIN');
+    const liveMsg = JSON.parse(String((db.prepare("SELECT value_json FROM current_rows WHERE domain = 'conversations.message' AND id = ?").get('m-orig-body') as { value_json: string }).value_json));
+    db.prepare("UPDATE current_rows SET value_json = ? WHERE domain = 'conversations.message' AND id = ?")
+      .run(JSON.stringify({ ...liveMsg, body: '篡改信件正文' }), 'm-orig-body');
+    const liveEv = JSON.parse(String((db.prepare("SELECT value_json FROM current_rows WHERE domain = 'execution.finalEvidence' AND id = ?").get('src-orig') as { value_json: string }).value_json));
+    db.prepare("UPDATE current_rows SET value_json = ? WHERE domain = 'execution.finalEvidence' AND id = ?")
+      .run(JSON.stringify({ ...liveEv, body: '篡改证据正文' }), 'src-orig');
+    db.prepare("DELETE FROM current_rows WHERE domain = 'memory.original' AND id = ?").run(missingMap.record_id);
+    db.exec('COMMIT');
+
+    const snap = readGroupMailbox(db, ownerViewer, { role: pmRole });
+    const msgEntry = snap.entries.find(e => e.kind === 'message' && e.value.messageId === 'm-orig-body');
+    expect(msgEntry && msgEntry.kind === 'message' && msgEntry.value.body).toBe('权威记忆正文');
+    expect(msgEntry && msgEntry.kind === 'message' && msgEntry.mailState).toBe('inFlight');
+    expect(snap.entries.some(e => e.kind === 'message' && e.value.messageId === 'm-missing-orig')).toBe(false);
+
+    const rrEntry = snap.entries.find(e => e.kind === 'roundReply' && e.key.sourceId === 'src-orig');
+    expect(rrEntry && rrEntry.kind === 'roundReply' && rrEntry.value.body).toBe('权威轮回复记忆');
   });
 
   it('orders all 4 entry kinds in one commit, pages pure non-message entries (no message rows), and returns clean empty page', () => {
@@ -637,6 +674,107 @@ describe('Task-G11 unit proofs: pagination, subscribe split, cursor validation &
     expect(co2.entries).toHaveLength(1);
     expect(co2.entries[0]!.kind).toBe('roundReply');
     expect(co2.roundChanges).toMatchObject([{ attemptId: 'co-att', position: { commitSequence: seq2, ordinal: rrRow.published_ordinal } }]);
+
+    // 4+ items sharing the SAME (commitSequence, ordinal) at the 100 boundary are held together as one atomic group;
+    // AND A@(c1) -> B@(c2) -> A@(c3) roundChanges deduplicate to strictly ascending [B@(c2), A@(c3)].
+    const startW3 = watermark(db);
+    let seqGroup = 0;
+    let seqA1 = 0;
+    let seqB = 0;
+    let seqA2 = 0;
+    writer.commit(wire('fixture.multi-co-ord', world, 'multi-co-1'), ownerCaller, tx => {
+      seqGroup = tx.commitSequence;
+      for (let i = 0; i < 98; i++) {
+        applyDirectMessage(tx, `mc-m-${String(i).padStart(3, '0')}`, 'chat-main', roleAuthor(rawRole), [pmRole], `多共序-${i}`);
+      }
+      applyDirectMessage(tx, 'mc-tail-a', 'chat-main', roleAuthor(rawRole), [pmRole], '共序尾A');
+      applyDirectMessage(tx, 'mc-tail-b', 'chat-main', roleAuthor(rawRole), [pmRole], '共序尾B');
+      seedRoundEndWithReply(tx, pmRole, 'mc-att-1', 'mc-src-1', 3, '共序轮1', 'chat-main');
+      seedRoundEndWithReply(tx, pmRole, 'mc-att-2', 'mc-src-2', 4, '共序轮2', 'chat-main');
+      return { status: 'applied', commandId: 'multi-co-1', result: {}, commitSequence: tx.commitSequence };
+    });
+    // Put mc-tail-a, mc-tail-b, and both mc-att-1 & mc-att-2 roundChanges at the same ordinal 98 (right after 0..97)
+    db.exec('BEGIN');
+    const sharedOrd = 98;
+    for (const msgKey of ['mc-tail-a', 'mc-tail-b']) {
+      db.prepare("UPDATE memory_entry_roles SET updated_commit_sequence = ?, updated_ordinal = ? WHERE role_id = ? AND category = 'message' AND entry_key = ?")
+        .run(seqGroup, sharedOrd, pmRole.roleId, msgKey);
+    }
+    db.prepare("UPDATE chat_round_changes SET ordinal = ? WHERE attempt_id IN ('mc-att-1', 'mc-att-2') AND commit_sequence = ?")
+      .run(sharedOrd, seqGroup);
+    db.exec('COMMIT');
+
+    const mco1 = readWorldView(db, reader, {
+      request: wire('conversation.subscribe', pmRole, 'mco-1', { after: { commitSequence: startW3, atCommitEnd: true }, includeRoundActivity: true }),
+      caller: ownerCaller,
+      trustedOwner: true,
+    }) as ConversationUpdate;
+    expect(mco1.caughtUp).toBe(false);
+    expect(mco1.entries).toHaveLength(98);
+    expect(mco1.through).toEqual({ commitSequence: seqGroup, ordinal: 97 });
+
+    const mco2 = readWorldView(db, reader, {
+      request: wire('conversation.subscribe', pmRole, 'mco-2', { after: mco1.through, includeRoundActivity: true }),
+      caller: ownerCaller,
+      trustedOwner: true,
+    }) as ConversationUpdate;
+    expect(mco2.caughtUp).toBe(true);
+    expect(mco2.entries.map(e => e.kind === 'message' ? e.value.messageId : e.kind)).toContain('mc-tail-a');
+    expect(mco2.entries.map(e => e.kind === 'message' ? e.value.messageId : e.kind)).toContain('mc-tail-b');
+    expect(mco2.roundChanges?.filter(rc => rc.attemptId.startsWith('mc-att-')).map(rc => rc.attemptId)).toEqual(['mc-att-1', 'mc-att-2']);
+
+    // Monotonic roundChanges deduplication across A -> B -> A in a single subscribe window
+    const beforeMono = watermark(db);
+    const roundA = { role: pmRole, attemptId: 'att-mono-a', roundId: 'r-mono-a', sessionId: 's', occupancyGeneration: 1 };
+    const roundB = { role: pmRole, attemptId: 'att-mono-b', roundId: 'r-mono-b', sessionId: 's', occupancyGeneration: 1 };
+    writer.commit(wire('fixture.mono-a1', world, 'mono-a1'), ownerCaller, tx => {
+      seqA1 = tx.commitSequence;
+      tx.apply({
+        rows: [{
+          ref: { domain: 'occupancy.attempt', id: 'att-mono-a' }, expectedVersion: 0,
+          next: { version: 1, value: { binding: { round: roundA, scope: 'world', worldId: world.worldId, settingsVersion: 'v1' }, state: 'idle', reason: 'completed', terminalSourceId: 'term-a0' } },
+        }],
+      });
+      return { status: 'applied', commandId: 'mono-a1', result: {}, commitSequence: tx.commitSequence };
+    });
+    writer.commit(wire('fixture.mono-b', world, 'mono-b'), ownerCaller, tx => {
+      seqB = tx.commitSequence;
+      tx.apply({
+        rows: [{
+          ref: { domain: 'occupancy.attempt', id: 'att-mono-b' }, expectedVersion: 0,
+          next: { version: 1, value: { binding: { round: roundB, scope: 'world', worldId: world.worldId, settingsVersion: 'v1' }, state: 'idle', reason: 'completed', terminalSourceId: 'term-b0' } },
+        }],
+      });
+      return { status: 'applied', commandId: 'mono-b', result: {}, commitSequence: tx.commitSequence };
+    });
+    writer.commit(wire('fixture.mono-a2', world, 'mono-a2'), ownerCaller, tx => {
+      seqA2 = tx.commitSequence;
+      tx.apply({
+        rows: [{
+          ref: { domain: 'execution.finalEvidence', id: 'ev-mono-a2' }, expectedVersion: 0,
+          next: {
+            version: 1,
+            value: {
+              kind: 'result', holder: host, sourceId: 'ev-mono-a2', round: roundA, scope: 'world',
+              worldId: world.worldId, settingsVersion: 'v1', commandId: 'mono-a2', occurredAtMs: 5000,
+              activity: { kind: 'thought' }, body: '补充证据A',
+            },
+          },
+        }],
+      });
+      return { status: 'applied', commandId: 'mono-a2', result: {}, commitSequence: tx.commitSequence };
+    });
+    expect(seqA1).toBeLessThan(seqB);
+    expect(seqB).toBeLessThan(seqA2);
+    const monoUpd = readWorldView(db, reader, {
+      request: wire('conversation.subscribe', pmRole, 'mono-sub', { after: { commitSequence: beforeMono, atCommitEnd: true }, includeRoundActivity: true }),
+      caller: ownerCaller,
+      trustedOwner: true,
+    }) as ConversationUpdate;
+    expect(monoUpd.roundChanges?.map(rc => [rc.attemptId, rc.position.commitSequence])).toEqual([
+      ['att-mono-b', seqB],
+      ['att-mono-a', seqA2],
+    ]);
   });
 
   it('rejects invalid or mismatched cursors & after positions, isolates 500 roles cleanly with zero empty steady-state packets, and never mutates state on read', async () => {
@@ -746,7 +884,8 @@ describe('Task-G11 unit proofs: pagination, subscribe split, cursor validation &
       // Pull next update in background; unrelated commits must NOT resolve it!
       const nextPromise = iter.next();
 
-      // Write 5 unrelated commits touching role `r-499` -> trigger wakeups; subscriber must drop empty updates
+      // Write 5 unrelated commits touching role `r-499`, then immediately write one relevant commit to pmRole;
+      // subscriber MUST NOT emit any steady-state empty packet on the 5 unrelated wakes, so nextPromise resolves directly to rel-m-1!
       for (let u = 0; u < 5; u++) {
         writer.commit(wire('conversation.send', world, `unrel-${u}`), ownerCaller, tx => {
           applyDirectMessage(tx, `unrel-m-${u}`, 'unrelated-conv', roleAuthor({ ...world, roleId: 'r-498' }), [{ ...world, roleId: 'r-499' }], '无关消息');
@@ -754,13 +893,8 @@ describe('Task-G11 unit proofs: pagination, subscribe split, cursor validation &
         });
         channel.postMessage({ kind: 'committed' });
       }
-      const raced = await Promise.race([
-        nextPromise.then(() => 'emitted' as const),
-        new Promise<'quiet'>(r => setTimeout(() => r('quiet'), 40)),
-      ]);
-      expect(raced).toBe('quiet');
 
-      // Now send ONE relevant message to pmRole -> wakes immediately and delivers the single entry
+      // Now send ONE relevant message to pmRole -> wakes and delivers the single entry without prior empty packets
       writer.commit(wire('conversation.send', world, 'rel-1'), ownerCaller, tx => {
         applyDirectMessage(tx, 'rel-m-1', 'chat-main', roleAuthor(rawRole), [pmRole], '相关消息');
         return { status: 'applied', commandId: 'rel-1', result: {}, commitSequence: tx.commitSequence };

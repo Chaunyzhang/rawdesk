@@ -269,13 +269,18 @@ export function worldReaders(options: Start, control: ReturnType<typeof controls
         const batch = await projection({ ...wire, params: { ...params, after } }, context) as ConversationUpdate;
         after = batch.through;
         const { speechDraft, timing, ...rest } = batch;
-        const revision = speechDraft ? JSON.stringify([speechDraft.roundId, speechDraft.sequence, speechDraft.text]) : '';
-        const draftChanged = rounds && lastDraft !== revision;
+        let draftChanged = false;
         const nextTiming = timing ? { ...timing } : undefined;
-        if (nextTiming && !(draftChanged && speechDraft)) {
+        if (rest.caughtUp) {
+          const revision = speechDraft ? JSON.stringify([speechDraft.roundId, speechDraft.sequence, speechDraft.text]) : '';
+          draftChanged = rounds && lastDraft !== revision;
+          if (nextTiming && !(draftChanged && speechDraft)) {
+            delete nextTiming.firstDeltaAtMs;
+          }
+          lastDraft = revision;
+        } else if (nextTiming) {
           delete nextTiming.firstDeltaAtMs;
         }
-        lastDraft = revision;
         const hasPayload = rest.entries.length > 0 || (rest.roundChanges?.length ?? 0) > 0 || draftChanged || !rest.caughtUp;
         if (!initialConfirmed || hasPayload) {
           initialConfirmed = true;

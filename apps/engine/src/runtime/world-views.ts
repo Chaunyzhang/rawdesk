@@ -21,7 +21,7 @@ import { sameWorld } from '@rawdesk/conversations/members';
 import { canReadBlindReply, canReadGroup, isTrustedOwner } from '@rawdesk/conversations/visibility';
 import { conversationGroups } from '@rawdesk/search-views/conversation-groups';
 import { inboxPage } from '@rawdesk/search-views/inbox-page';
-import { changedRounds, followsRounds, readRoundStates, type RoundUpdates } from './round-updates.js';
+import { iterateChangedRounds, followsRounds, readRoundStates, type RoundUpdates } from './round-updates.js';
 
 export function conversationViewer(world: WorldAddress, caller: AuthenticatedCaller, trustedOwner: boolean) {
   return { author: { ...world, kind: caller.principal, subjectId: caller.subjectId }, trustedOwner };
@@ -125,10 +125,10 @@ export function readWorldView(db: DatabaseSync, tx: Pick<TransactionReader, 'wor
       ...(includeTiming !== undefined && { includeTiming }),
     }, {
       ...(followRounds && {
-        roundChanges: changedRounds(db, target, after, watermark(db), viewer),
+        roundChanges: iterateChangedRounds(db, target, after, watermark(db), viewer),
       }),
     });
-    if (followRounds) {
+    if (followRounds && update.caughtUp) {
       const drafts = live?.read(db, target, viewer, true, includeTiming === true);
       const roundChanges = update.roundChanges ?? [];
       const commit = drafts?.commit;

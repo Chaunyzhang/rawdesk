@@ -215,17 +215,19 @@ function createEntryProjector(
 
   function readDeliveries(messageId: string, recipients: readonly RoleAddress[], expectedVersion?: number): ConversationDelivery[] {
     if (!recipients.length) return [];
-    const byRole = new Map<string, RoleAddress>();
-    for (const r of recipients) byRole.set(r.roleId, r);
+    const allowed = new Set<string>();
+    for (const r of recipients) {
+      allowed.add(JSON.stringify([r.deviceId, r.instanceId, r.worldId, r.roleId]));
+    }
     const items: ConversationDelivery[] = [];
     for (const r of deliveriesForMsgStmt.iterate(messageId) as Iterable<{
       id: string; commit_sequence: number; value_json: string; fact_seq: number | null; fact_ord: number | null;
     }>) {
       const val = JSON.parse(String(r.value_json)) as RecipientReceipt;
       if (expectedVersion !== undefined && val.memberVersion !== expectedVersion) continue;
-      const expected = byRole.get(val.recipient.roleId);
-      if (!expected || expected.deviceId !== val.recipient.deviceId ||
-          expected.instanceId !== val.recipient.instanceId || expected.worldId !== val.recipient.worldId) {
+      if (!allowed.has(JSON.stringify([
+        val.recipient.deviceId, val.recipient.instanceId, val.recipient.worldId, val.recipient.roleId,
+      ]))) {
         continue;
       }
       items.push({

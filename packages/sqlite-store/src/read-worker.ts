@@ -71,5 +71,19 @@ if (parentPort && workerData?.rawdeskReader === true) {
   const options: WorldDatabase = workerData;
   const db = new DatabaseSync(options.path, { readOnly: true });
   verifyWorld(db, options.world);
-  serveWorldThread(snapshotReader(db), () => db.close());
+  const read = snapshotReader(db);
+  serveWorldThread<WorldRead, WorldSnapshot>(
+    query => {
+      try {
+        return read(query);
+      } catch (reason) {
+        const err = reason as { code?: unknown; location?: unknown; retry?: unknown };
+        if (typeof err?.code === 'string' && typeof err.location === 'string' && typeof err.retry === 'string') {
+          throw { error: { code: err.code, location: err.location, retry: err.retry } };
+        }
+        throw reason;
+      }
+    },
+    () => db.close(),
+  );
 }

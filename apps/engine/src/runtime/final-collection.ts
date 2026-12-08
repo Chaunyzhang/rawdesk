@@ -99,11 +99,11 @@ export function startCollection({ finalReader, closeFinalReaders }: FinalReaders
       async write(entries) {
         const cmd = internal('memory.reconcilePending');
         let outcome = { publishedIds: [] as string[], failed: [] as { pendingId: string; error: string }[] };
-        observed.commit(cmd, owner, tx => {
+        const receipt = observed.commit(cmd, owner, tx => {
           outcome = applyPendingCollection(db, world, tx, entries);
           return { status: 'applied', commandId: cmd.commandId, result: {}, commitSequence: tx.commitSequence };
         });
-        if (outcome.publishedIds.length > 0) {
+        if (!('error' in receipt) && outcome.publishedIds.length > 0) {
           wakeups.postMessage({ kind: 'memoryReconciled' });
         }
         return outcome;

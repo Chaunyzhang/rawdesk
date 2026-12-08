@@ -7,7 +7,7 @@ import { basename, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { issueSessionToken, sessionDigest } from '@rawdesk/command-runtime/session-caller';
 import {
   platformLayout,
@@ -31,6 +31,7 @@ import { testEnvironment } from '../../../../packages/system-integrations/test/t
 import { ingestInterventionReport } from '../../src/execution/intervene.js';
 import { createFinalReaders } from '../../src/runtime/final-reader.js';
 import { startCollection } from '../../src/runtime/final-collection.js';
+import { mailboxReaders } from '../../src/runtime/mail-routes.js';
 import { worldReaders } from '../../src/runtime/readers.js';
 import type { Start } from '../../src/runtime/writer-config.js';
 import { business, editor, fixture, host as task4Host, owner as task4Owner, repo, world as task4World } from '../stage-2/task-4/fixture.js';
@@ -303,21 +304,63 @@ describe('Stage-3G Task-G11 end-to-end slice', () => {
       const workerSnap = await worldReader.request({ mailbox: { roleId: role('pm').roleId, snapshotId: cliPage1.position.snapshotId, filter: {} } });
       expect(workerSnap.conversationSnapshot?.entries).toEqual(cliPage1.entries);
 
-      // EXPLAIN QUERY PLAN must use indexes (no SCAN) on all new Task-G11 queries
-      const plans: string[] = [];
-      const explain = (name: string, sql: string, ...args: (string | number)[]) => {
+      // Cross-thread protocol error preservation: startWorldReader + mailboxReaders must return INVALID_ARGUMENT (never EFFECT_UNKNOWN / HOST_OFFLINE)
+      const workerChanged = new AbortController().signal;
+      const workerCtx = {
+        world: () => ({ read: (q: Parameters<NonNullable<typeof worldReader>['request']>[0]) => worldReader!.request(q), changed: workerChanged }),
+        caller: ownerCaller,
+        signal: new AbortController().signal,
+      } as never;
+      await expect((async () => {
+        for await (const _ of mailboxReaders['conversation.read']!(
+          { protocolMajor: 1, commandId: 'bad-cursor-worker', method: 'conversation.read', target: role('pm'), params: { cursor: 'not-a-valid-cursor' } },
+          workerCtx,
+        )) return _;
+      })()).rejects.toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: 'params.cursor', retry: 'correctInput', correlationId: 'bad-cursor-worker' } });
+      await expect((async () => {
+        for await (const _ of mailboxReaders['conversation.subscribe']!(
+          { protocolMajor: 1, commandId: 'bad-after-worker', method: 'conversation.subscribe', target: role('pm'), params: { after: { commitSequence: -1 } } },
+          workerCtx,
+        )) return _;
+      })()).rejects.toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: 'params.after', retry: 'correctInput', correlationId: 'bad-after-worker' } });
+      await expect(worldReader.request({ mailbox: { roleId: role('pm').roleId, after: { commitSequence: -1 } } })).rejects.toMatchObject({
+        error: { code: 'INVALID_ARGUMENT', location: 'params.after', retry: 'correctInput' },
+      });
+
+      // EXPLAIN QUERY PLAN must use indexes (zero SCAN and zero USE TEMP B-TREE) on EXACT production SQL & world.sql chat_* triggers
+      const explain = (name: string, sql: string, args: (string | number)[], opts: { allowWorldStateSingleton?: boolean; mustMatch?: RegExp } = {}) => {
         const rows = db!.prepare('EXPLAIN QUERY PLAN ' + sql).all(...args) as { detail: string }[];
         const details = rows.map(r => r.detail).join(' | ');
-        plans.push(`${name}: ${details}`);
-        expect(details, `${name} had unexpected table SCAN: ${details}`).not.toMatch(/\bSCAN\b/);
+        const normalized = opts.allowWorldStateSingleton ? details.replace(/\bSCAN world_state\b/g, '') : details;
+        expect(normalized, `${name} had unexpected table SCAN: ${details}`).not.toMatch(/\bSCAN\b/);
+        expect(details, `${name} used TEMP B-TREE: ${details}`).not.toMatch(/\bUSE TEMP B-TREE\b/);
+        if (opts.mustMatch) {
+          expect(details, `${name} missing expected indexed seek (${opts.mustMatch}): ${details}`).toMatch(opts.mustMatch);
+        }
       };
-      explain('read-desc', `SELECT category, entry_key FROM memory_entry_roles WHERE world_id=? AND role_id=? AND published_commit_sequence<=? ORDER BY created_commit_sequence DESC, created_ordinal DESC LIMIT 128`, world.worldId, role('pm').roleId, cliPage1.position.watermark);
-      explain('subscribe-asc', `SELECT category, entry_key FROM memory_entry_roles WHERE world_id=? AND role_id=? AND conversation_id=? AND updated_commit_sequence>? AND updated_commit_sequence<=? ORDER BY updated_commit_sequence ASC, updated_ordinal ASC`, world.worldId, role('pm').roleId, 'main-room', 0, cliPage1.position.watermark);
-      explain('map-reply', `SELECT mm.message_id FROM memory_message_map mm WHERE mm.reply_conversation_id=? AND mm.reply_id=?`, 'jury', 'br-mcp');
-      explain('completions', `SELECT commit_sequence, ordinal FROM memory_message_completions WHERE world_id=? AND message_id=?`, world.worldId, 'm-001');
-      explain('round-changes', `SELECT domain, row_id, commit_sequence, ordinal FROM chat_round_changes WHERE world_id=? AND role_id=? AND commit_sequence>? AND commit_sequence<=? ORDER BY commit_sequence ASC, ordinal ASC`, world.worldId, role('pm').roleId, 0, cliPage1.position.watermark);
+      const pmId = role('pm').roleId;
+      const wMax = cliPage1.position.watermark;
+      explain('read-first', `SELECT category, entry_key, conversation_id, created_commit_sequence, created_ordinal, published_commit_sequence, published_ordinal, updated_commit_sequence, updated_ordinal FROM memory_entry_roles WHERE world_id=? AND role_id=? AND published_commit_sequence<=? ORDER BY created_commit_sequence DESC, created_ordinal DESC, category DESC, entry_key DESC LIMIT 128`, [world.worldId, pmId, wMax]);
+      explain('read-cursor', `SELECT category, entry_key, conversation_id, created_commit_sequence, created_ordinal, published_commit_sequence, published_ordinal, updated_commit_sequence, updated_ordinal FROM memory_entry_roles WHERE world_id=? AND role_id=? AND published_commit_sequence<=? AND (created_commit_sequence, created_ordinal, category, entry_key) < (?,?,?,?) ORDER BY created_commit_sequence DESC, created_ordinal DESC, category DESC, entry_key DESC LIMIT 128`, [world.worldId, pmId, wMax, wMax, 0, 'message', 'm-001'], { mustMatch: /\(created_commit_sequence,created_ordinal,category,entry_key\)<\(\?,\?,\?,\?\)/ });
+      explain('read-conv-cursor', `SELECT category, entry_key, conversation_id, created_commit_sequence, created_ordinal, published_commit_sequence, published_ordinal, updated_commit_sequence, updated_ordinal FROM memory_entry_roles WHERE world_id=? AND role_id=? AND conversation_id=? AND published_commit_sequence<=? AND (created_commit_sequence, created_ordinal, category, entry_key) < (?,?,?,?) ORDER BY created_commit_sequence DESC, created_ordinal DESC, category DESC, entry_key DESC LIMIT 128`, [world.worldId, pmId, 'main-room', wMax, wMax, 0, 'message', 'm-001'], { mustMatch: /conversation_id=\?.*\(created_commit_sequence,created_ordinal,category,entry_key\)<\(\?,\?,\?,\?\)/ });
+      explain('subscribe-ord', `SELECT category, entry_key, conversation_id, created_commit_sequence, created_ordinal, published_commit_sequence, published_ordinal, updated_commit_sequence, updated_ordinal FROM memory_entry_roles WHERE world_id=? AND role_id=? AND (updated_commit_sequence, updated_ordinal) > (?,?) AND updated_commit_sequence<=? ORDER BY updated_commit_sequence ASC, updated_ordinal ASC, category ASC, entry_key ASC`, [world.worldId, pmId, 1, 0, wMax], { mustMatch: /\(updated_commit_sequence,updated_ordinal\)>\(\?,\?\) AND updated_commit_sequence<\?/ });
+      explain('subscribe-conv-atend', `SELECT category, entry_key, conversation_id, created_commit_sequence, created_ordinal, published_commit_sequence, published_ordinal, updated_commit_sequence, updated_ordinal FROM memory_entry_roles WHERE world_id=? AND role_id=? AND conversation_id=? AND updated_commit_sequence>? AND updated_commit_sequence<=? ORDER BY updated_commit_sequence ASC, updated_ordinal ASC, category ASC, entry_key ASC`, [world.worldId, pmId, 'main-room', 0, wMax], { mustMatch: /updated_commit_sequence>\? AND updated_commit_sequence<\?/ });
+      explain('reveals-by-reply', `SELECT mm.message_id, mm.recipients_json FROM memory_message_map mm CROSS JOIN memory_entries me ON me.category='message' AND me.world_id=? AND me.entry_key=mm.message_id WHERE mm.reply_conversation_id=? AND mm.reply_id=? AND me.published_commit_sequence<=? ORDER BY mm.commit_sequence ASC, mm.ordinal ASC, mm.message_id ASC`, [world.worldId, 'jury', 'br-mcp', wMax]);
+      explain('deliveries-for-msg', `SELECT d.id, d.commit_sequence, d.value_json, fo.commit_sequence AS fact_seq, fo.ordinal AS fact_ord FROM current_rows d LEFT JOIN memory_fact_ordinals fo ON fo.fact_domain='conversations.delivery' AND fo.fact_key=d.id WHERE d.domain='conversations.delivery' AND (d.value_json ->> '$.messageId')=?`, ['m-001']);
+      explain('completions', `SELECT commit_sequence, ordinal FROM memory_message_completions WHERE world_id=? AND message_id=?`, [world.worldId, 'm-001']);
+      explain('round-changes-ord', `SELECT crc.domain, crc.row_id, crc.commit_sequence, crc.ordinal, cr.value_json, att.value_json ->> '$.state' AS attempt_state FROM chat_round_changes crc CROSS JOIN current_rows cr ON cr.domain=crc.domain AND cr.id=crc.row_id LEFT JOIN current_rows att ON att.domain='occupancy.attempt' AND att.id=crc.attempt_id WHERE crc.world_id=? AND crc.role_id=? AND (crc.commit_sequence, crc.ordinal) > (?,?) AND crc.commit_sequence<=? ORDER BY crc.commit_sequence ASC, crc.ordinal ASC, crc.domain ASC, crc.row_id ASC`, [world.worldId, pmId, 1, 0, wMax], { mustMatch: /\(commit_sequence,ordinal\)>\(\?,\?\) AND commit_sequence<\?/ });
+      explain('round-states-desc', `SELECT crc.domain, crc.row_id, crc.commit_sequence, crc.ordinal, cr.value_json, att.value_json ->> '$.state' AS attempt_state FROM chat_round_changes crc CROSS JOIN current_rows cr ON cr.domain=crc.domain AND cr.id=crc.row_id LEFT JOIN current_rows att ON att.domain='occupancy.attempt' AND att.id=crc.attempt_id WHERE crc.world_id=? AND crc.role_id=? AND crc.commit_sequence<=? ORDER BY crc.commit_sequence DESC, crc.ordinal DESC, crc.domain DESC, crc.row_id DESC LIMIT 128`, [world.worldId, pmId, wMax]);
+      explain('round-closure-speech', `SELECT value_json->>'$.body' AS body FROM current_rows WHERE domain IN ('execution.finalEvidence','execution.mailSource','memory.original','execution.toolProgress') AND domain='execution.finalEvidence' AND commit_sequence>? AND value_json->>'$.round.attemptId'=? AND value_json->>'$.activity.kind'='speech' AND value_json->>'$.activity.parentToolCallId' IS NULL ORDER BY commit_sequence`, [0, attemptLeakId]);
+      explain('conv-list-mail', `SELECT mm.commit_sequence, mm.ordinal, mm.message_id AS id, mm.occurred_at_ms AS occurred FROM memory_message_map mm WHERE mm.conversation_id=? ORDER BY mm.commit_sequence DESC, mm.ordinal DESC, mm.message_id DESC`, ['main-room']);
+      explain('conv-list-blind', `SELECT b.created_commit_sequence AS commit_sequence, b.created_ordinal AS ordinal, b.reply_id AS id, b.author_json AS author, b.collector_json AS collector, b.occurred_at_ms AS occurred FROM memory_blind_originals b WHERE b.conversation_id=? ORDER BY b.created_commit_sequence DESC, b.created_ordinal DESC, b.reply_id DESC`, ['jury']);
+      // Exact world.sql chat_* trigger predicates (excluding singleton 1-row world_state read)
+      explain('trig-deliv-msg-role', `SELECT 1 FROM memory_entry_roles WHERE category='message' AND world_id=(SELECT world_id FROM world_state LIMIT 1) AND entry_key=(SELECT cr.value_json ->> '$.messageId' FROM current_rows cr WHERE cr.domain='conversations.delivery' AND cr.id=?) AND NOT EXISTS (SELECT 1 FROM memory_message_completions mc WHERE mc.world_id=(SELECT world_id FROM world_state LIMIT 1) AND mc.message_id=entry_key)`, ['deliv-k'], { allowWorldStateSingleton: true });
+      explain('trig-deliv-blind-role', `SELECT 1 FROM memory_entry_roles WHERE category='blindReply' AND world_id=(SELECT world_id FROM world_state LIMIT 1) AND entry_key IN (SELECT json_array(r.value_json ->> '$.conversationId', r.value_json ->> '$.replyId') FROM current_rows d CROSS JOIN current_rows r ON r.domain='conversations.revealDelivery' AND r.value_json ->> '$.mail.messageId'=d.value_json ->> '$.messageId' WHERE d.domain='conversations.delivery' AND d.id=? UNION ALL SELECT json_array(mm.reply_conversation_id, mm.reply_id) FROM current_rows d CROSS JOIN memory_message_map mm ON mm.message_id=d.value_json ->> '$.messageId' WHERE d.domain='conversations.delivery' AND d.id=? AND mm.reply_conversation_id IS NOT NULL)`, ['deliv-k', 'deliv-k'], { allowWorldStateSingleton: true });
+      explain('trig-round-fact-insert', `SELECT cr.domain, cr.id FROM current_rows cr WHERE cr.domain='execution.finalEvidence' AND cr.id=? UNION ALL SELECT cr.domain, cr.id FROM current_rows cr WHERE cr.domain='execution.finalEvidence' AND json_valid(?) AND json_type(?)='array' AND json_array_length(?)=2 AND cr.id=(? ->> '$[1]') AND (cr.value_json ->> '$.round.attemptId')=(? ->> '$[0]')`, ['fact-k', '["a","b"]', '["a","b"]', '["a","b"]', '["a","b"]', '["a","b"]']);
+      explain('trig-round-orig-exists', `SELECT 1 FROM chat_round_changes c WHERE c.attempt_id=? AND c.commit_sequence=?`, [attemptLeakId, wMax], { mustMatch: /USING COVERING INDEX chat_round_changes_attempt/ });
+      explain('trig-round-orig-max-ord', `SELECT MAX(ordinal)+1 FROM memory_fact_ordinals WHERE commit_sequence=?`, [wMax], { mustMatch: /USING COVERING INDEX memory_fact_ordinals_seq/ });
 
-      // 4. Live subscription: unrelated commit emits 0 steady-state packets; relevant commit pushes immediately
+      // 4. Live subscription: unrelated commit emits 0 steady-state packets; relevant commit pushes as the very first post-confirm packet!
       iter = client.subscribe({
         protocolMajor: 1, commandId: 'sub-live', method: 'conversation.subscribe', target: role('pm'),
         params: { after: cliPage1.resumeAfter },
@@ -338,11 +381,6 @@ describe('Stage-3G Task-G11 end-to-end slice', () => {
           },
         },
       });
-      const quietRace = await Promise.race([
-        nextUpdatePromise.then(() => 'emitted' as const),
-        new Promise<'quiet'>(r => setTimeout(() => r('quiet'), 80)),
-      ]);
-      expect(quietRace).toBe('quiet');
 
       await client.command({
         protocolMajor: 1, commandId: 'rel-cmd', method: 'session.command', target: world,
@@ -357,6 +395,7 @@ describe('Stage-3G Task-G11 end-to-end slice', () => {
       const liveUpd = await nextUpdatePromise;
       expect(validateUpdate(liveUpd)).toBe(true);
       expect(liveUpd.entries.some(e => e.kind === 'message' && e.value.messageId === 'm-live-wake')).toBe(true);
+      expect(liveUpd.entries.some(e => e.kind === 'message' && e.value.messageId === 'm-worker-only')).toBe(false);
     } finally {
       try { await iter?.return?.(); } catch {}
       try { await worldReader?.close(); } catch {}
@@ -458,15 +497,16 @@ describe('Stage-3G Task-G11 end-to-end slice', () => {
           observedAtMs: 5000,
         },
       });
-      await new Promise(r => setTimeout(r, 30));
-
-      const readBeforeEnd = await finalReaders.finalReader(options, task4World.worldId).request({
-        kind: 'public',
-        caller: task4Owner,
-        trustedOwner: true,
-        request: { protocolMajor: 1, commandId: 'pre-end', method: 'conversation.read', target: editor, params: { conversationId: `owner/${editor.roleId}`, includeRoundActivity: true } },
-      }) as ConversationSnapshot;
-      expect(readBeforeEnd.speechDraft?.text).toBe('正在整理补记回复草稿');
+      let readBeforeEnd!: ConversationSnapshot;
+      await vi.waitFor(async () => {
+        readBeforeEnd = await finalReaders!.finalReader(options, task4World.worldId).request({
+          kind: 'public',
+          caller: task4Owner,
+          trustedOwner: true,
+          request: { protocolMajor: 1, commandId: 'pre-end', method: 'conversation.read', target: editor, params: { conversationId: `owner/${editor.roleId}`, includeRoundActivity: true } },
+        }) as ConversationSnapshot;
+        expect(readBeforeEnd.speechDraft?.text).toBe('正在整理补记回复草稿');
+      }, { timeout: 2000, interval: 5 });
 
       // End turn with SAVEPOINT fault injected on roundReply -> draft MUST stay alive and collectionThrough < W!
       let failSeq = 0;
@@ -507,7 +547,6 @@ describe('Stage-3G Task-G11 end-to-end slice', () => {
         });
         return { status: 'applied', commandId: 'cmd-end-fault', result: {}, commitSequence: tx.commitSequence };
       });
-      await new Promise(r => setTimeout(r, 30));
 
       const afterFaultSnap = readGroupMailbox(db, { author: { ...task4World, kind: 'owner', subjectId: 'owner' }, trustedOwner: true }, {
         role: editor,

@@ -305,7 +305,11 @@ export function canReadMailSource(db: DatabaseSync, viewer: ConversationViewer, 
           try { stack.push(JSON.parse(record.text)); } catch { /* Plain text has no structured provenance. */ }
         }
         if (record.kind === 'blindReply') {
-          const reply = record.value && typeof record.value === 'object' ? record.value : record.key;
+          const reply = record.value && typeof record.value === 'object'
+            ? record.value
+            : record.key && typeof record.key === 'object'
+              ? record.key
+              : record;
           if (!reply || typeof reply !== 'object' || !canSeeReply(reply as { conversationId?: unknown; replyId?: unknown })) return false;
         }
         if (typeof record.messageId === 'string' &&

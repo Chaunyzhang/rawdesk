@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { BroadcastChannel } from 'node:worker_threads';
 import type { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { execute } from '@rawdesk/command-runtime/execute';
@@ -22,6 +24,7 @@ import { canReadMailSource, readBlindReply } from '@rawdesk/sqlite-store/source-
 import { openWorldDatabase, watermark } from '@rawdesk/sqlite-store/world-db';
 import { applyPendingMemoryReconciliation, worldTransactions, type ReconcileMemoryEntry } from '@rawdesk/sqlite-store/writer';
 import { RoundUpdates, type DraftInput } from '../../../src/runtime/round-updates.js';
+import { worldReaders } from '../../../src/runtime/readers.js';
 import { conversationViewer, readWorldView } from '../../../src/runtime/world-views.js';
 import { ceo as task11Ceo, editor as task11Editor, owner as task11Owner, world as task11World } from '../../stage-2/task-4/fixture.js';
 import { header as task11Header, link as task11Link, running as startTask11Running } from '../../stage-2/task-11/fixture.js';
@@ -626,6 +629,59 @@ describe('Task-G11 unit proofs: SAVEPOINT reconciliation, completions, visibilit
     expect(brDone.kind === 'blindReply' && brDone.mailState).toBe('processed');
     expect(brDone.kind === 'blindReply' && brDone.deliveries).toEqual([]);
 
+    // 2b. Page 2 historical read keeps frozen pageW membership while reading live (> pageW) reveal & completion state!
+    expect(execute(writer, wire('conversation.send', world, 'br-p2-cmd', {
+      kind: 'blindReply', conversationId: 'jury', replyId: 'br-page2', body: '跨页盲评初始密文',
+    }), roleCaller(rawRole), execGroup['conversation.send']).status).toBe('received');
+    for (let i = 0; i < 100; i++) {
+      writer.commit(wire('conversation.send', world, `p2-pad-${i}`), ownerCaller, tx => {
+        applyMsg(tx, `p2-pad-m-${String(i).padStart(3, '0')}`, 'chat-a', roleAuthor(rawRole), [pmRole], `跨页垫高-${i}`);
+        return { status: 'applied', commandId: `p2-pad-${i}`, result: {}, commitSequence: tx.commitSequence };
+      });
+    }
+    const pmPage1 = readGroupMailbox(db, viewerOf(pmRole), { role: pmRole });
+    expect(pmPage1.entries).toHaveLength(100);
+    expect(pmPage1.position.complete).toBe(false);
+    const pageW = pmPage1.position.watermark;
+
+    // Post-pageW commit: reveal br-page2 to leader1 AND also send a new post-pageW chat-a message (must NOT appear on Page 2)
+    let seqRevP2 = 0;
+    writer.commit(wire('fixture.post-pagew', world, 'post-pagew-msg'), ownerCaller, tx => {
+      applyMsg(tx, 'm-post-pagew-only', 'chat-a', roleAuthor(rawRole), [pmRole], '页界后新增');
+      return { status: 'applied', commandId: 'post-pagew-msg', result: {}, commitSequence: tx.commitSequence };
+    });
+    expect(execute(writer, wire('conversation.send', world, 'rev-p2', {
+      kind: 'reveal', conversationId: 'jury', replyId: 'br-page2', memberVersion: 1,
+      messageId: 'm-rev-p2', recipients: [leader1Role],
+    }), roleCaller(pmRole), execGroup['conversation.send']).status).toBe('applied');
+    seqRevP2 = watermark(db);
+    expect(seqRevP2).toBeGreaterThan(pageW);
+
+    const pmPage2Live = readGroupMailbox(db, viewerOf(pmRole), { role: pmRole, cursor: pmPage1.position.nextCursor! });
+    expect(pmPage2Live.position.watermark).toBe(pageW);
+    expect(pmPage2Live.entries.some(e => e.kind === 'message' && e.value.messageId === 'm-post-pagew-only')).toBe(false);
+    const brP2Live = pmPage2Live.entries.find(e => e.kind === 'blindReply' && e.value.replyId === 'br-page2');
+    expect(brP2Live).toBeDefined();
+    expect(brP2Live!.kind === 'blindReply' && brP2Live!.mailState).toBe('inFlight');
+    expect(brP2Live!.kind === 'blindReply' && brP2Live!.deliveries?.map(d => d.messageId)).toEqual(['m-rev-p2']);
+    expect(brP2Live!.position.commitSequence).toBe(seqRevP2);
+
+    // Complete m-rev-p2 after pageW -> Page 2 sees updated 'processed' state & completion position
+    const seqCompP2 = seqRevP2 + 1;
+    db.exec('BEGIN');
+    db.prepare("DELETE FROM current_rows WHERE domain = 'conversations.delivery' AND id = ?").run(JSON.stringify(['m-rev-p2', leader1Role.roleId]));
+    db.prepare("DELETE FROM current_rows WHERE domain = 'conversations.message' AND id = 'm-rev-p2'").run();
+    db.prepare('INSERT INTO memory_message_completions(world_id, message_id, conversation_id, commit_sequence, ordinal) VALUES (?, ?, ?, ?, ?)')
+      .run(world.worldId, 'm-rev-p2', 'jury', seqCompP2, 0);
+    db.prepare('UPDATE world_state SET commit_sequence = ?').run(seqCompP2);
+    db.exec('COMMIT');
+
+    const pmPage2Done = readGroupMailbox(db, viewerOf(pmRole), { role: pmRole, cursor: pmPage1.position.nextCursor! });
+    const brP2Done = pmPage2Done.entries.find(e => e.kind === 'blindReply' && e.value.replyId === 'br-page2');
+    expect(brP2Done!.kind === 'blindReply' && brP2Done!.mailState).toBe('processed');
+    expect(brP2Done!.kind === 'blindReply' && brP2Done!.deliveries).toEqual([]);
+    expect(brP2Done!.position.commitSequence).toBe(seqCompP2);
+
     // 3. New-shape conversation_read MCP toolResult guard in source-visibility.ts:visibleInput!
     writer.commit(wire('fixture.tool-leak', world, 'tl-1'), ownerCaller, tx => {
       const round = { role: pmRole, attemptId: 'att-leak', sessionId: 'sess-leak', occupancyGeneration: 1, roundId: 'r-leak' };
@@ -683,6 +739,32 @@ describe('Task-G11 unit proofs: SAVEPOINT reconciliation, completions, visibilit
     // Collector (pmRole) and trustedOwner CAN read it!
     expect(canReadMailSource(db, viewerOf(pmRole), { holder: host, sourceId: 'tr-conv-read-new' })).toBe(true);
     expect(canReadMailSource(db, viewerOf(), { holder: host, sourceId: 'tr-conv-read-new' })).toBe(true);
+
+    // 3b. Flat { kind: 'blindReply', conversationId, replyId } inside toolResult is visible to authorized viewers & fail-closed to outsiders
+    writer.commit(wire('fixture.tool-flat-blind', world, 'tl-flat-1'), ownerCaller, tx => {
+      const round = { role: pmRole, attemptId: 'att-leak', sessionId: 'sess-leak', occupancyGeneration: 1, roundId: 'r-leak' };
+      tx.apply({
+        rows: [{
+          ref: { domain: 'execution.finalEvidence', id: 'tr-conv-read-flat' },
+          expectedVersion: 0,
+          next: {
+            version: 1,
+            value: {
+              holder: host, sourceId: 'tr-conv-read-flat', round, originalRef: 'ref-conv-flat',
+              commandId: 'cmd-tr-flat', settingsVersion: 'v1', scope: 'world', worldId: world.worldId,
+              occurredAtMs: 7100, kind: 'result',
+              activity: { kind: 'toolResult', toolCallId: 'call-flat', toolName: 'conversation_read' },
+              body: JSON.stringify({ kind: 'blindReply', conversationId: 'jury', replyId: 'br-jury-1', body: '扁平盲评正文' }),
+            },
+          },
+        }],
+      });
+      return { status: 'applied', commandId: 'tl-flat-1', result: {}, commitSequence: tx.commitSequence };
+    });
+    expect(canReadMailSource(db, viewerOf(pmRole), { holder: host, sourceId: 'tr-conv-read-flat' })).toBe(true);
+    expect(canReadMailSource(db, viewerOf(), { holder: host, sourceId: 'tr-conv-read-flat' })).toBe(true);
+    expect(canReadMailSource(db, viewerOf(leader1Role), { holder: host, sourceId: 'tr-conv-read-flat' })).toBe(false);
+    expect(canReadMailSource(db, viewerOf(outsiderRole), { holder: host, sourceId: 'tr-conv-read-flat' })).toBe(false);
   });
 
   it('closes speechDraft across all 3 RoundUpdates handoff modes: published reply, failed roundReply pending reconciliation, and terminal without reply', () => {
@@ -943,6 +1025,173 @@ describe('Task-G11 unit proofs: SAVEPOINT reconciliation, completions, visibilit
       // Unrelated role never receives a draft
       expect(updates.read(f.db, task11Ceo, viewer, true, false).speechDraft).toBeUndefined();
       updates.close();
+    }
+  });
+
+  it('delays draftCleared until the caught-up roundReply batch arrives across >100 backlog items', async () => {
+    vi.useFakeTimers();
+    const f = startTask11Running();
+    f.write(tx => {
+      tx.apply({
+        rows: [{
+          ref: { domain: 'execution.hostCommands', id: f.frame.tree.launchId },
+          expectedVersion: tx.readRow({ domain: 'execution.hostCommands', id: f.frame.tree.launchId })?.version ?? 0,
+          next: { version: (tx.readRow({ domain: 'execution.hostCommands', id: f.frame.tree.launchId })?.version ?? 0) + 1, value: { link: task11Link, tree: f.frame.tree } },
+        }],
+      });
+    });
+
+    const launch = `launch-backlog-${randomUUID()}`;
+    const updates = new RoundUpdates(() => {});
+    const draftInput: DraftInput = {
+      attemptId: f.round.attemptId,
+      tree: f.frame.tree,
+      link: task11Link,
+      report: {
+        kind: 'driver.speechDraft',
+        target: f.target,
+        header: task11Header('raw'),
+        sequence: 1,
+        segmentId: 'seg-backlog',
+        delta: '待积压冲刷的草稿',
+        observedAtMs: 5000,
+      },
+    };
+    f.write(tx => updates.receive(tx, draftInput));
+    vi.advanceTimersByTime(0);
+
+    const startAfter = { commitSequence: watermark(f.db), atCommitEnd: true as const };
+    const worldChanged = new AbortController();
+    const readerInst = { ...txReader(f.db), world: task11World };
+    const readers = worldReaders(
+      { instance: { deviceId: task11World.deviceId, instanceId: task11World.instanceId }, launch } as never,
+      { localOwner: (c: AuthenticatedCaller) => c.principal === 'owner' && c.sourceGeneration === 1 } as never,
+      {
+        finalReader: () => ({
+          request: async (q: { request: WireCommandEnvelope; caller: AuthenticatedCaller; trustedOwner: boolean }) =>
+            readWorldView(f.db, readerInst, q, updates),
+        }),
+      } as never,
+    );
+    const subAc = new AbortController();
+    const ownerCall: AuthenticatedCaller = {
+      source: { deviceId: task11World.deviceId, instanceId: task11World.instanceId },
+      principal: 'owner',
+      subjectId: 'owner',
+      sourceGeneration: 1,
+    };
+    const subIter = readers['conversation.subscribe']!(
+      {
+        protocolMajor: 1,
+        commandId: 'sub-backlog-draft',
+        method: 'conversation.subscribe',
+        target: task11Editor,
+        params: { after: startAfter, includeRoundActivity: true },
+      },
+      { caller: ownerCall, signal: subAc.signal, world: () => ({ changed: worldChanged.signal }) } as never,
+    )[Symbol.asyncIterator]();
+
+    const channel = new BroadcastChannel(launch + '/' + task11World.worldId);
+    try {
+      const init = await subIter.next();
+      expect(init.done).toBe(false);
+      expect((init.value as ConversationUpdate).speechDraft?.text).toBe('待积压冲刷的草稿');
+
+      // Queue 105 messages + terminal roundReply BEFORE next pull so batch 1 has caughtUp=false!
+      const ownerSender: MessageAuthor = { ...task11World, kind: 'owner', subjectId: 'owner' };
+      const edAuthor: MessageAuthor = { ...task11World, kind: 'role', subjectId: task11Editor.roleId };
+      f.write(tx => {
+        for (let i = 0; i < 105; i++) {
+          const msgId = `backlog-m-${String(i).padStart(3, '0')}`;
+          const dec = sendMessage(
+            {
+              protocolMajor: 1,
+              commandId: `cmd-${msgId}`,
+              method: 'conversation.send',
+              target: task11World,
+              params: {
+                messageId: msgId,
+                conversationId: `owner/${task11Editor.roleId}`,
+                body: `积压消息-${i}`,
+                recipients: [task11Editor],
+                scope: 'world',
+                worldId: task11World.worldId,
+                memberVersion: 1,
+              },
+            } as never,
+            {
+              workspace: { ownerDeviceId: task11World.deviceId, rootId: 'studio', relativePath: '.' },
+              sender: ownerSender,
+              hasRole: () => true,
+              commitSequence: tx.commitSequence,
+              membership: {
+                version: 1,
+                value: { kind: 'direct', members: [ownerSender, edAuthor] },
+              },
+            } as never,
+          );
+          if ('error' in dec) throw dec.error;
+          tx.apply(dec.changes);
+        }
+        return { status: 'applied' as const, commandId: 'cmd-backlog-msgs', result: {}, commitSequence: tx.commitSequence };
+      });
+      const repRcpt = f.write(tx => {
+        const curAtt = tx.readRow({ domain: 'occupancy.attempt', id: f.round.attemptId })!;
+        tx.apply({
+          rows: [
+            {
+              ref: { domain: 'occupancy.attempt', id: f.round.attemptId },
+              expectedVersion: curAtt.version,
+              next: { version: curAtt.version + 1, value: { ...curAtt.value, state: 'idle', reason: 'completed', terminalSourceId: 'rep-backlog' } },
+            },
+            {
+              ref: { domain: 'execution.finalEvidence', id: 'rep-backlog' },
+              expectedVersion: 0,
+              next: {
+                version: 1,
+                value: {
+                  kind: 'reply',
+                  holder: { deviceId: task11World.deviceId, instanceId: task11World.instanceId },
+                  sourceId: 'rep-backlog',
+                  round: f.round,
+                  scope: f.frame.permit.binding.scope,
+                  worldId: task11World.worldId,
+                  ...(f.frame.permit.binding.scope === 'node' && { scopeId: f.frame.permit.binding.scopeId }),
+                  settingsVersion: f.frame.permit.binding.settingsVersion,
+                  conversationId: `owner/${task11Editor.roleId}`,
+                  commandId: 'cmd-rep-backlog',
+                  occurredAtMs: 9000,
+                  body: '积压追平终稿',
+                },
+              },
+            },
+          ],
+        });
+        return { status: 'applied' as const, commandId: 'cmd-rep-backlog', result: {}, commitSequence: tx.commitSequence };
+      });
+      updates.committed({
+        changes: [{ round: f.round, clear: true, terminal: true }],
+        commitSequence: 'commitSequence' in repRcpt ? repRcpt.commitSequence : watermark(f.db),
+        committedAtMs: Date.now(),
+      });
+      channel.postMessage({ kind: 'committed' });
+
+      const batch1 = (await subIter.next()).value as ConversationUpdate;
+      expect(batch1.caughtUp).toBe(false);
+      expect(batch1.entries).toHaveLength(100);
+      expect(batch1.draftCleared).toBeUndefined();
+      expect(batch1.speechDraft).toBeUndefined();
+
+      const batch2 = (await subIter.next()).value as ConversationUpdate;
+      expect(batch2.caughtUp).toBe(true);
+      expect(batch2.entries.some(e => e.kind === 'roundReply' && e.value.body === '积压追平终稿')).toBe(true);
+      expect(batch2.draftCleared).toBe(true);
+    } finally {
+      subAc.abort();
+      channel.close();
+      await subIter.next().catch(() => {});
+      updates.close();
+      vi.useRealTimers();
     }
   });
 });
