@@ -120,6 +120,7 @@ flowchart LR
 |---|---|
 | `apps/engine/test/stage-2/task-25/placement.test.ts` | G04 → G05 → G18 |
 | `apps/engine/src/execution/{peer-placement.ts,round-control.ts}`、`apps/supervisor/src/peer-round-route.ts`、`apps/engine/test/stage-3/task-3g-18/**`、`apps/engine/test/slice-3g-18/**` | G18 |
+| `apps/tree-proxy/src/process.rs`、`packages/driver-agy/src/acp.ts`、`apps/driver-host/src/vendor-adapter.ts`（G18 复审后补，协调 539：macOS 组长已退未回收时退树、agy 续开回别的会话号时报可区分的拒绝） | G18 |
 | `apps/engine/src/execution/prepare-round.ts`、`apps/engine/src/{main.ts,server.ts}`、`apps/engine/src/mcp/server.ts`、`apps/engine/src/runtime/operation-groups.ts`、`apps/engine/test/slice-3g-01/**`、`apps/engine/test/stage-3/task-3g-01/**`、`packages/sqlite-store/package.json` | G01 |
 | `apps/engine/src/runtime/mail-routes.ts` | G01 → G04 → G05 → G11 |
 | `packages/sqlite-store/src/source-visibility.ts` | G01 → G05 → G06 → G11 |
@@ -144,7 +145,7 @@ flowchart LR
 | `packages/domains/organization/src/world-preset.ts` | G03 → G04 → G05 → G12 |
 | `apps/engine/src/runtime/writer-config.ts`、`apps/engine/test/slice-3g-04/**`、`apps/engine/test/stage-3/task-3g-04/**`、`apps/tree-proxy/src/delivery_timing.rs`、`packages/command-runtime/src/skill-commands.ts`、`packages/domains/organization/src/settings.ts`、`presets/default/roles/{ceo.json,worker.json}` | G04 |
 | `apps/engine/src/runtime/world-runtime.ts`、`packages/command-runtime/src/organization-ports.ts`、`packages/contracts/schema/organization.json`、`packages/domains/organization/src/preset.ts` | G04 → G05 |
-| `packages/sqlite-store/src/world-db.ts` | G04 → G05 → G06 |
+| `packages/sqlite-store/src/world-db.ts` | G04 → G05 → G06 → G18 |
 | `packages/contracts/generated/**` | G04 → G05 → G06 → G10 → G11 → G14 → G18 |
 | `packages/sqlite-store/migrations/world.sql` | G04 → G05 → G06 → G10 → G11 → G14 → G15 → G18 |
 | `packages/sqlite-store/src/writer.ts` | G04 → G05 → G06 → G08 → G15 → G18 |
@@ -220,7 +221,8 @@ flowchart LR
 | `apps/engine/src/execution/world-commands.ts`、`apps/engine/test/slice-3g-11/**`、`apps/engine/test/stage-3/task-3g-11/**` | G11 |
 | `apps/engine/test/slice-3g-11/chat-pagination-and-reconciliation.slice.test.ts` | G11 → G15 |
 | `packages/contracts/test/stage-3/task-3g-05/frozen-scope-and-db.test.ts` | G05 → G11 |
-| `packages/sqlite-store/test/stage-3/task-3g-06/{atomic-publication.test.ts,blind-and-visibility.test.ts,savepoint-reconciliation.test.ts}`、`packages/sqlite-store/test/slice-3g-06/memory-publication.slice.test.ts` | G06 → G11 |
+| `packages/sqlite-store/test/stage-3/task-3g-06/atomic-publication.test.ts` | G06 → G11 → G18 |
+| `packages/sqlite-store/test/stage-3/task-3g-06/{blind-and-visibility.test.ts,savepoint-reconciliation.test.ts}`、`packages/sqlite-store/test/slice-3g-06/memory-publication.slice.test.ts` | G06 → G11 |
 | `apps/engine/test/stage-3/task-3g-08/waits-and-inbox.test.ts` | G08 → G11 |
 | `packages/sqlite-store/test/slice-3g-10/activity-stream.slice.test.ts` | G10 → G11 |
 | `apps/engine/test/stage-2/task-19/triggers.test.ts`、`apps/engine/test/slice-3f-01/world-runtime.slice.test.ts`、`apps/engine/test/stage-3/slice-i14/first-install.slice.test.ts`、`apps/supervisor/test/slice-3f-07/paired-chain.slice.test.ts`、`apps/supervisor/test/stage-3/slice-3/mail.slice.test.ts` | G11 |
@@ -235,7 +237,7 @@ flowchart LR
 | `apps/engine/src/runtime/device-routes.ts`、`apps/supervisor/src/peer-mail.ts`、`apps/supervisor/test/slice-3g-14/**`、`apps/supervisor/test/stage-3/task-3g-14/**`、`packages/domains/devices/src/routes.ts` | G14 → G15 |
 | `packages/sqlite-store/test/slice-3g-15/**`、`packages/sqlite-store/test/stage-3/task-3g-15/**` | G15 |
 | `apps/supervisor/test/slice-3g-16/**`、`apps/supervisor/test/stage-3/task-3g-16/**`、`docs/blueprint/stages/Stage-3G.md`、`fixtures/field-regressions/{U01.json,U02.json,U04b.json,U05.json,U06a.json,U06b.json,U06c.json,U07a.json,U07b.json,U07c.json,U07d.json,U07f.json,U07g.json,U08.json,U09.json,U11.json,U12.json,U16.json,U17.json}` | G16 |
-| `packages/sqlite-store/test/stage-3/task-del2/schema-ddl.test.ts` | G04 → G05 |
+| `packages/sqlite-store/test/stage-3/task-del2/schema-ddl.test.ts` | G04 → G05 → G18 |
 | `packages/sqlite-store/test/stage-3/task-del2/legacy-schema-snapshot.json` | G04（删除） |
 | `apps/engine/test/stage-2/task-ov2/artifact.test.ts` | G04 → G05 → G06 |
 | `apps/engine/test/stage-2/task-wire/public.test.ts` | G04 → G05 → G06 → G10 → G11 |
@@ -274,7 +276,8 @@ flowchart LR
 | `apps/engine/test/stage-3/task-1c/peer-cancellation.test.ts`、`packages/contracts/test/stage-3/task-1c/peer-cancellation.test.ts` | G05 → G14 → G15 |
 | `apps/engine/test/stage-2/task-2/organization-writer.ts`、`apps/supervisor/test/stage-2/task-wire/vendor.cjs`、`apps/supervisor/test/s6ctl/public-control.mjs`、`apps/engine/test/stage-3/slice-8/remote-replay.slice.test.ts` | G04 |
 | `apps/supervisor/test/stage-2/task-wire/pressure-assembly.mjs` | G04 → G05 → G12 |
-| `apps/supervisor/test/stage-2/task-wire/wakeups.ts`、`packages/contracts/test/stage-3/task-1a/migration.test.ts`、`packages/contracts/test/stage-3/task-1b/migration.test.ts`、`apps/engine/test/task-29/handoff.test.ts`、`apps/engine/test/stage-3/task-19/remote-approval.test.ts`、`packages/command-runtime/test/task-21/managed-action.test.ts`、`packages/system-integrations/test/task-22/managed-tools.slice.test.ts` | G04 → G05 |
+| `packages/contracts/test/stage-3/task-1a/migration.test.ts`、`packages/contracts/test/stage-3/task-1b/migration.test.ts` | G04 → G05 → G18 |
+| `apps/supervisor/test/stage-2/task-wire/wakeups.ts`、`apps/engine/test/task-29/handoff.test.ts`、`apps/engine/test/stage-3/task-19/remote-approval.test.ts`、`packages/command-runtime/test/task-21/managed-action.test.ts`、`packages/system-integrations/test/task-22/managed-tools.slice.test.ts` | G04 → G05 |
 | `apps/engine/test/slice-3g-01/read-split.slice.test.ts` | G01 → G05 → G06 → G10 → G11 → G15 |
 | `apps/engine/test/stage-3/task-3g-01/read-split.test.ts` | G01 → G05 → G06 → G10 → G11 → G15 |
 | `packages/domains/organization/test/stage-3/task-3g-03/world-preset.test.ts` | G03 → G05 → G12 |
