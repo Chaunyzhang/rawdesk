@@ -1,24 +1,24 @@
-import { createHash, randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { expect, it, onTestFinished } from 'vitest';
-import { assignmentHandlers, workViews } from '@rawdesk/command-runtime/assignment-commands';
+import { workViews } from '@rawdesk/command-runtime/assignment-commands';
 import { execute } from '@rawdesk/command-runtime/execute';
 import { requestApprovalHandler, type LiveManagedAction } from '@rawdesk/command-runtime/managed-action';
 import { acknowledgePeerMail, enqueuePeerMail, type PeerMailIndex } from '@rawdesk/command-runtime/peer-outbox';
 import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
 import { originalId } from '@rawdesk/command-runtime/work-ports';
-import type { Message, MessageAuthor, RoleAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
+import type { Message, MessageAuthor, RoleAddress } from '@rawdesk/contracts/base';
 import { peerOutboxKey, type PeerMailContent } from '@rawdesk/contracts/devices';
-import type { ArtifactVersion, Delivery } from '@rawdesk/contracts/work';
+import type { Delivery } from '@rawdesk/contracts/work';
+import { asMember } from '@rawdesk/conversations/members';
 import { openWorldDatabase, watermark } from '@rawdesk/sqlite-store/world-db';
-import { worldTransactions } from '@rawdesk/sqlite-store/writer';
+import { applyPendingMemoryReconciliation, worldTransactions, type ReconcileMemoryEntry } from '@rawdesk/sqlite-store/writer';
 import { trustRef } from '@rawdesk/privacy/device-trust';
 import { prepareHandoffMaterial } from '../../../src/execution/handoff-material.js';
 import { peerDeliveryStatus } from '../../../src/execution/peer-mail-read.js';
-import { business, ceo, editor, fixture, host, office, owner, repo, studio, world } from '../../stage-2/task-4/fixture.js';
+import { business, ceo, editor, fixture, host, owner, studio, world } from '../../stage-2/task-4/fixture.js';
 
 const roleCaller = (role: RoleAddress): AuthenticatedCaller => ({ ...owner, principal: 'role', subjectId: role.roleId });
 const ownerAuthor: MessageAuthor = { ...world, kind: 'owner', subjectId: 'owner' };
@@ -171,6 +171,10 @@ it('switches peer-outbox and peer-mail-read to devices.peerSentLetter without bo
       rows: [
         { ref: { domain: 'organization.role', id: ceo.roleId }, expectedVersion: 0,
           next: { version: 1, value: { displayName: 'ceo', scope: 'world', worldId: world.worldId } } },
+        { ref: { domain: 'organization.role', id: 'other' }, expectedVersion: 0,
+          next: { version: 1, value: { displayName: 'other', scope: 'world', worldId: world.worldId } } },
+        { ref: { domain: 'conversations.membership', id: 'conv-peer' }, expectedVersion: 0,
+          next: { version: 1, value: { kind: 'group', members: [ownerAuthor, asMember(ceo), asMember({ ...world, roleId: 'other' })] } } },
         { ref: trustRef(peerWorld), expectedVersion: 0,
           next: { version: 1, value: { peer: peerIdentity, paired: true, connectionGeneration: 1, decisionId: 'p1' } } },
         { ref: { domain: 'conversations.message', id: mail.messageId }, expectedVersion: 0, next: { version: 1, value: mail } },
@@ -178,28 +182,42 @@ it('switches peer-outbox and peer-mail-read to devices.peerSentLetter without bo
     });
     const enq = enqueuePeerMail(tx, fakeIndex, route, content);
     outboxKey = peerOutboxKey(enq.result);
+    const nodeEnq = enqueuePeerMail(tx, { ...fakeIndex, lastSent: () => enq.result.sourceSequence }, route, {
+      ...content,
+      message: { ...mail, ...business('a'), messageId: 'peer-msg-node', commandId: 'peer-send-node' },
+    });
     tx.apply({
       ...enq.changes,
       rows: [
         ...enq.changes.rows!,
+        ...nodeEnq.changes.rows!,
         { ref: { domain: 'devices.peerSendState', id: outboxKey }, expectedVersion: 1,
           next: { version: 2, value: { status: 'sent' } } },
       ],
     });
-    return { commandId: 'cmd-enqueue', status: 'applied', result: {}, commitSequence: tx.commitSequence };
+    return { commandId: 'cmd-enqueue', status: 'applied', result: { nodeKey: peerOutboxKey(nodeEnq.result) }, commitSequence: tx.commitSequence };
   });
 
-  // Verify devices.peerSentLetter contains NO body field.
+  // Verify devices.peerSentLetter contains scope/scopeId and NO body field.
   const sentLetter = JSON.parse(String((db.prepare("SELECT value_json FROM current_rows WHERE domain='devices.peerSentLetter' AND id=?")
     .get(outboxKey) as { value_json: string }).value_json));
   expect(sentLetter).not.toHaveProperty('body');
   expect(sentLetter.messageId).toBe('peer-msg-1');
+  expect(sentLetter.scope).toBe('world');
+  expect(sentLetter.scopeId).toBeUndefined();
+  const sentNode = JSON.parse(String((db.prepare("SELECT value_json FROM current_rows WHERE domain='devices.peerSentLetter' AND id!=? LIMIT 1")
+    .get(outboxKey) as { value_json: string }).value_json));
+  expect(sentNode).toMatchObject({ messageId: 'peer-msg-node', scope: 'node', scopeId: 'a' });
 
   // Clear outbox (devices.peerMail) AND conversations.message/delivery!
   db.prepare("DELETE FROM outbox WHERE kind='devices.peerMail'").run();
   clearMailRows(db);
 
-  // peerDeliveryStatus works after outbox + conversations.message cleared!
+  // peerDeliveryStatus works after outbox + conversations.message cleared, and excludes non-recipient group members (no membershipVersion fallback!).
+  const otherRole: RoleAddress = { ...world, roleId: 'other' };
+  expect(peerDeliveryStatus(
+    db, { author: { ...world, kind: 'role', subjectId: 'other' } }, otherRole, { commandId: 'peer-send-1' }, () => true,
+  ).peerDeliveries).toBeUndefined();
   const status = peerDeliveryStatus(
     db, { author: ownerAuthor, trustedOwner: true }, ceo, { commandId: 'peer-send-1' }, () => true,
   );
@@ -230,4 +248,103 @@ it('switches peer-outbox and peer-mail-read to devices.peerSentLetter without bo
     });
     return { commandId: 'cmd-ack-fail', status: 'applied', result: {}, commitSequence: tx.commitSequence };
   })).toThrow(/peer\.outbox/);
+});
+
+it('reads historical originals reconciled after sourceWatermark when conversations.message is cleared', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rd-g08-late-'));
+  const db = openWorldDatabase({ path: join(dir, 'world.db'), world, testSkipFullfsync: true });
+  onTestFinished(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
+  let failOrigin = true;
+  const writer = worldTransactions(db, world, undefined, {
+    onMemoryStage(ev) { if (failOrigin && ev.stage === 'original') throw new Error('simulated disk failure'); },
+  });
+  writer.commit({ protocolMajor: 1, target: world, method: 'fixture.seed', commandId: 'seed-late', params: {} }, owner, tx => {
+    tx.apply({
+      rows: [
+        { ref: { domain: 'organization.world', id: world.worldId }, expectedVersion: 0,
+          next: { version: 1, value: { roleIds: [editor.roleId] } } },
+        { ref: { domain: 'organization.role', id: editor.roleId }, expectedVersion: 0,
+          next: { version: 1, value: { displayName: 'editor', scope: 'world', worldId: world.worldId } } },
+        { ref: { domain: 'conversations.membership', id: 'room-late' }, expectedVersion: 0,
+          next: { version: 1, value: { kind: 'group', members: [ownerAuthor, asMember(editor)] } } },
+      ],
+    });
+    return { commandId: 'seed-late', status: 'applied', result: {}, commitSequence: tx.commitSequence };
+  });
+
+  // Pre-cut message hits SAVEPOINT failure -> sits in memory_pending_sources at createdCommitSequence <= cutWatermark.
+  writer.commit({ protocolMajor: 1, target: world, method: 'fixture.pre', commandId: 'cmd-pre', params: {} }, owner, tx => {
+    const m: Message = {
+      ...business('a'), messageId: 'm-late', conversationId: 'room-late', body: 'late constraint body',
+      recipients: [editor], sender: ownerAuthor, memberVersion: 1, commandId: 'cmd-pre', commitSequence: tx.commitSequence,
+    };
+    tx.apply({
+      rows: [
+        { ref: { domain: 'conversations.message', id: 'm-late' }, expectedVersion: 0, next: { version: 1, value: m } },
+        { ref: { domain: 'conversations.delivery', id: JSON.stringify(['m-late', editor.roleId]) }, expectedVersion: 0,
+          next: { version: 1, value: { messageId: 'm-late', recipient: editor, memberVersion: 1, status: 'pending', commitSequence: tx.commitSequence } } },
+      ],
+    });
+    return { commandId: 'cmd-pre', status: 'applied', result: {}, commitSequence: tx.commitSequence };
+  });
+  const cutWatermark = watermark(db);
+
+  // Reconcile after cutWatermark + create a post-cut message + clear live mail rows!
+  failOrigin = false;
+  writer.commit({ protocolMajor: 1, target: world, method: 'fixture.after', commandId: 'cmd-after', params: {} }, owner, tx => {
+    const m: Message = {
+      ...business('a'), messageId: 'm-after', conversationId: 'room-late', body: 'after cut body',
+      recipients: [editor], sender: ownerAuthor, memberVersion: 1, commandId: 'cmd-after', commitSequence: tx.commitSequence,
+    };
+    tx.apply({
+      rows: [
+        { ref: { domain: 'conversations.message', id: 'm-after' }, expectedVersion: 0, next: { version: 1, value: m } },
+        { ref: { domain: 'conversations.delivery', id: JSON.stringify(['m-after', editor.roleId]) }, expectedVersion: 0,
+          next: { version: 1, value: { messageId: 'm-after', recipient: editor, memberVersion: 1, status: 'pending', commitSequence: tx.commitSequence } } },
+      ],
+    });
+    return { commandId: 'cmd-after', status: 'applied', result: {}, commitSequence: tx.commitSequence };
+  });
+  const pending = db.prepare("SELECT pending_id, created_commit_sequence, created_ordinal, role_id FROM memory_pending_sources WHERE message_id='m-late'")
+    .get() as { pending_id: string; created_commit_sequence: number; created_ordinal: number; role_id: string };
+  const lateRecId = originalId({ holder: host, sourceId: 'm-late' });
+  const entry: ReconcileMemoryEntry = {
+    pendingId: pending.pending_id, category: 'message',
+    createdCommitSequence: pending.created_commit_sequence, createdOrdinal: pending.created_ordinal,
+    conversationId: 'room-late', roleId: pending.role_id, occurredAtMs: 500,
+    record: { holder: host, sourceId: 'm-late', recordId: lateRecId, kind: 'message', ...business('a'),
+      role: editor, author: ownerAuthor, commandId: 'cmd-pre', occurredAtMs: 500, body: 'late constraint body', conversationId: 'room-late' },
+    message: { messageId: 'm-late', sender: ownerAuthor, recipients: [editor], authorKind: 'owner', authorSubjectId: 'owner',
+      ...business('a'), commandId: 'cmd-pre', memberVersion: 1, occurredAtMs: 500 },
+  };
+  writer.commit({ protocolMajor: 1, target: world, method: 'fixture.rec', commandId: 'cmd-rec-late', params: {} }, owner, tx => {
+    expect(applyPendingMemoryReconciliation(db, world, tx, [entry]).failed).toEqual([]);
+    return { commandId: 'cmd-rec-late', status: 'applied', result: {}, commitSequence: tx.commitSequence };
+  });
+  clearMailRows(db);
+
+  const txReader = {
+    world, commitSequence: watermark(db), findReceipt: () => undefined,
+    readRow: (ref: { domain: string; id: string }) => {
+      const r = db.prepare('SELECT version, value_json FROM current_rows WHERE domain=? AND id=?').get(ref.domain, ref.id) as { version: number; value_json: string } | undefined;
+      return r && { version: r.version, value: JSON.parse(r.value_json) };
+    },
+  };
+  const common = {
+    mode: 'carry' as const, handoffId: 'ho-late', role: editor, sourceWatermark: cutWatermark,
+    selection: { scope: business('a'), workspace: studio },
+    target: { configurationDigest: 'cfg', contextTokens: 8000, outputReserveTokens: 512, estimateMarginTokens: 256, toolDescriptions: 'none' as const },
+    canReadArtifact: () => true,
+  };
+  const lateMat = prepareHandoffMaterial(db, txReader, {
+    ...common, blocks: [{ kind: 'constraint', sources: [{ kind: 'original', holder: host, sourceId: 'm-late' }] }],
+  });
+  expect(lateMat).toMatchObject({ ok: true });
+  expect(JSON.stringify(lateMat)).toContain('late constraint body');
+
+  // Post-cut entry remains excluded at cutWatermark.
+  const postMat = prepareHandoffMaterial(db, txReader, {
+    ...common, blocks: [{ kind: 'constraint', sources: [{ kind: 'original', holder: host, sourceId: 'm-after' }] }],
+  });
+  expect(postMat).toMatchObject({ ok: false, code: 'INVALID_ARGUMENT', reason: 'unavailable' });
 });

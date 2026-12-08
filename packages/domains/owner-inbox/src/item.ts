@@ -69,8 +69,8 @@ export function requestGrantItem(tx: Reader, scope: GrantScope, version: number,
   const shared = tx.readRow(sharedRef);
   if (shared) return { itemId: String(shared.value.itemId), rows: [] };
 
-  const origin = tx.readMessageOrigin?.(source.messageId);
-  const liveMessage = origin ? undefined : tx.readRow({ domain: 'conversations.message', id: source.messageId })?.value as {
+  const origin = tx.readMessageOrigin ? tx.readMessageOrigin(source.messageId) : undefined;
+  const liveMessage = tx.readMessageOrigin ? undefined : tx.readRow({ domain: 'conversations.message', id: source.messageId })?.value as {
     conversationId?: unknown;
     sender?: MessageAuthor;
     commandId?: unknown;

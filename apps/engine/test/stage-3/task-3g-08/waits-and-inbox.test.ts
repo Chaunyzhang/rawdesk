@@ -1,26 +1,25 @@
-import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { expect, it, onTestFinished } from 'vitest';
-import { fileBlindReply, mailAudience, revealRecipients } from '@rawdesk/command-runtime/collaboration-ports';
+import { fileBlindReply, mailAudience } from '@rawdesk/command-runtime/collaboration-ports';
 import { execute } from '@rawdesk/command-runtime/execute';
 import { groupHandlers } from '@rawdesk/command-runtime/group-commands';
 import { inboxHandlers, inboxReadDomains, inboxViews } from '@rawdesk/command-runtime/inbox-commands';
 import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
 import { recheckWait, waitHandlers, type WaitServices } from '@rawdesk/command-runtime/wait-commands';
 import { originalId } from '@rawdesk/command-runtime/work-ports';
-import type { Message, MessageAuthor, RoleAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
+import type { Message, MessageAuthor, RoleAddress } from '@rawdesk/contracts/base';
 import type { InboxItem, ScopeGrant } from '@rawdesk/contracts/owner';
-import { asMember, sameWorld } from '@rawdesk/conversations/members';
-import { queuedDelivery, recordDelivery } from '@rawdesk/conversations/delivery';
+import { asMember } from '@rawdesk/conversations/members';
+import { sendMessage } from '@rawdesk/conversations/mailbox';
 import { requestGrantItem } from '@rawdesk/owner-inbox/item';
 import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
 import { canReadMailSource, readBlindReply } from '@rawdesk/sqlite-store/group-read';
-import { openWorldDatabase, watermark } from '@rawdesk/sqlite-store/world-db';
+import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { applyPendingMemoryReconciliation, worldTransactions, type ReconcileMemoryEntry } from '@rawdesk/sqlite-store/writer';
-import { business, ceo, editor, fixture, global as globalScope, host, office, owner, shop, studio, world } from '../../stage-2/task-4/fixture.js';
+import { business, ceo, editor, fixture, global as globalScope, host, office, owner, studio, world } from '../../stage-2/task-4/fixture.js';
 
 const reviewer: RoleAddress = { ...world, roleId: 'reviewer' };
 const outsider: RoleAddress = { ...world, roleId: 'outsider' };
@@ -175,8 +174,41 @@ it('uses indexed role wait plans and triggers waits across cleared mail, deliver
   // Revealed blind reply satisfies reviewer's wait even after mailbox clear!
   expect(execute(f.writer, {
     protocolMajor: 1, method: 'conversation.send', target: world, commandId: 'rev-cmd',
-    params: { kind: 'reveal', conversationId: 'panel', replyId: 'br-1', memberVersion: 1, recipients: [reviewer], messageId: 'reveal-msg' },
+    params: { kind: 'reveal', conversationId: 'panel', replyId: 'br-1', memberVersion: 1, recipients: [reviewer], messageId: 'rev-msg' },
   }, roleCaller(ceo), groups['conversation.send']).status).toBe('applied');
+  // Attach a delivery & todo whose source is the selectively revealed 'rev-msg' (readable by reviewer, hidden from outsider).
+  f.write(tx => {
+    const baseJob = tx.readRow({ domain: 'assignments.assignment', id: assignmentId })!.value;
+    tx.apply({
+      rows: [
+        {
+          ref: { domain: 'assignments.assignment', id: 'job-secret' }, expectedVersion: 0,
+          next: { version: 1, value: { ...baseJob, assignmentId: 'job-secret', origin: { role: ceo, conversationId: 'panel', messageId: 'rev-msg' } } },
+        },
+        {
+          ref: { domain: 'assignments.delivery', id: 'del-secret' }, expectedVersion: 0,
+          next: {
+            version: 1,
+            value: {
+              assignmentId: 'job-secret', deliveryId: 'del-secret', commandId: 'del-secret-cmd', commitSequence: tx.commitSequence,
+              initiator: roleAuthor(editor), sender: { role: editor }, artifacts: [],
+              mail: { role: ceo, conversationId: 'panel', messageId: 'rev-msg' },
+            },
+          },
+        },
+        {
+          ref: { domain: 'assignments.todo', id: JSON.stringify([assignmentId, 'todo-secret']) }, expectedVersion: 0,
+          next: {
+            version: 1,
+            value: {
+              assignmentId, todoId: 'todo-secret', title: 'secret task', status: 'blocked',
+              source: { role: ceo, conversationId: 'panel', messageId: 'rev-msg' },
+            },
+          },
+        },
+      ],
+    });
+  });
   clearMailRows(f.db);
 
   start(reviewer, business('a'), studio);
@@ -186,20 +218,95 @@ it('uses indexed role wait plans and triggers waits across cleared mail, deliver
       conversationId: 'panel' },
   }, roleCaller(reviewer), waits['wakeups.wait']);
   expect(reviewerWait).toMatchObject({ status: 'applied', result: { status: 'satisfied' } });
+  const restrictedDeliveryWait = execute(f.writer, {
+    protocolMajor: 1, method: 'wakeups.wait', target: outsider, commandId: 'w-out-del',
+    params: { waitId: 'w-out-del', scope: business('a'), condition: { kind: 'quorum', sources: ['del-secret'], count: 1, dedupeKey: 'sourceId' },
+      conversationId: 'panel' },
+  }, roleCaller(outsider), waits['wakeups.wait']);
+  expect(restrictedDeliveryWait).toMatchObject({ status: 'applied', result: { status: 'pending' } });
+  const restrictedTodoWait = execute(f.writer, {
+    protocolMajor: 1, method: 'wakeups.wait', target: outsider, commandId: 'w-out-todo',
+    params: { waitId: 'w-out-todo', scope: business('a'), condition: { kind: 'quorum', sources: ['todo-secret'], count: 1, dedupeKey: 'sourceId' },
+      conversationId: 'panel' },
+  }, roleCaller(outsider), waits['wakeups.wait']);
+  expect(restrictedTodoWait).toMatchObject({ status: 'applied', result: { status: 'pending' } });
+  const reviewerDeliveryWait = execute(f.writer, {
+    protocolMajor: 1, method: 'wakeups.wait', target: reviewer, commandId: 'w-rev-del',
+    params: { waitId: 'w-rev-del', scope: business('a'), condition: { kind: 'quorum', sources: ['del-secret'], count: 1, dedupeKey: 'sourceId' },
+      conversationId: 'panel' },
+  }, roleCaller(reviewer), waits['wakeups.wait']);
+  expect(reviewerDeliveryWait).toMatchObject({ status: 'applied', result: { status: 'satisfied' } });
+  const reviewerTodoWait = execute(f.writer, {
+    protocolMajor: 1, method: 'wakeups.wait', target: reviewer, commandId: 'w-rev-todo',
+    params: { waitId: 'w-rev-todo', scope: business('a'), condition: { kind: 'quorum', sources: ['todo-secret'], count: 1, dedupeKey: 'sourceId' },
+      conversationId: 'panel' },
+  }, roleCaller(reviewer), waits['wakeups.wait']);
+  expect(reviewerTodoWait).toMatchObject({ status: 'applied', result: { status: 'satisfied' } });
 });
 
 it('freezes owner-inbox.origin without legacy fallback, supports cleared grant items & mailAudience', () => {
   const f = fixture();
   onTestFinished(() => f.db.close());
   f.write(tx => {
+    f.configure(tx, reviewer, business('a'), 'Review', 1);
+    f.configure(tx, outsider, business('a'), 'Outsider', 1);
     tx.apply({
-      rows: [{
-        ref: { domain: 'conversations.membership', id: 'group-1' }, expectedVersion: 0,
-        next: { version: 1, value: { kind: 'group', members: [ownerAuthor, asMember(ceo)] } },
-      }],
+      rows: [
+        {
+          ref: { domain: 'conversations.membership', id: 'group-1' }, expectedVersion: 0,
+          next: { version: 1, value: { kind: 'group', members: [ownerAuthor, asMember(ceo)] } },
+        },
+        {
+          ref: { domain: 'conversations.membership', id: 'group-aud' }, expectedVersion: 0,
+          next: { version: 1, value: { kind: 'group', members: [ownerAuthor, asMember(ceo), asMember(reviewer), asMember(outsider)] } },
+        },
+      ],
     });
   });
   const inbox = inboxServices(f.db);
+  const groups = groupHandlers({
+    readBlindReply: (...args) => readBlindReply(f.db, ...args),
+    trustedOwner: c => c === owner,
+  });
+
+  // Selective message & selective blind reveal audience checks BEFORE and AFTER clearing mail rows (no membership fallback!).
+  expect(execute(f.writer, {
+    protocolMajor: 1, method: 'conversation.open', target: world, commandId: 'open-aud-panel',
+    params: { conversationId: 'panel-aud', members: [ceo, editor, reviewer, outsider].map(roleAuthor), collector: roleAuthor(ceo) },
+  }, owner, groups['conversation.open']).status).toBe('applied');
+  f.write(tx => {
+    const sent = sendMessage({
+      protocolMajor: 1, method: 'conversation.send', commandId: 'send-targ-1', target: world,
+      params: {
+        messageId: 'msg-targeted', conversationId: 'group-aud', recipients: [reviewer],
+        mentions: [reviewer], workspace: studio, body: 'for reviewer only',
+      },
+    }, {
+      workspace: studio, roots: [studio], sender: roleAuthor(ceo), commitSequence: tx.commitSequence,
+      hasRole: () => true, membership: tx.readRow({ domain: 'conversations.membership', id: 'group-aud' }) as never,
+    });
+    tx.apply(sent.changes);
+  });
+  expect(execute(f.writer, {
+    protocolMajor: 1, method: 'conversation.send', target: world, commandId: 'blind-aud-1',
+    params: { kind: 'blindReply', conversationId: 'panel-aud', replyId: 'br-aud', body: 'secret verdict' },
+  }, roleCaller(editor), groups['conversation.send']).status).toBe('received');
+  expect(execute(f.writer, {
+    protocolMajor: 1, method: 'conversation.send', target: world, commandId: 'rev-aud-1',
+    params: { kind: 'reveal', conversationId: 'panel-aud', replyId: 'br-aud', memberVersion: 1, recipients: [reviewer], messageId: 'rev-aud' },
+  }, roleCaller(ceo), groups['conversation.send']).status).toBe('applied');
+
+  const targetedLive = JSON.parse(String((f.db.prepare("SELECT value_json FROM current_rows WHERE domain='conversations.message' AND id='msg-targeted'").get() as { value_json: string }).value_json)) as Message;
+  const revealLive = JSON.parse(String((f.db.prepare("SELECT value_json FROM current_rows WHERE domain='conversations.message' AND id='rev-aud'").get() as { value_json: string }).value_json)) as Message;
+  const crossWorldReviewer: RoleAddress = { deviceId: 'peer-dev', instanceId: 'peer-inst', worldId: world.worldId, roleId: reviewer.roleId };
+
+  f.write(tx => {
+    expect(mailAudience(tx, targetedLive, reviewer)).toMatchObject({ delivered: true, mentioned: true });
+    expect(mailAudience(tx, targetedLive, outsider)).toMatchObject({ delivered: false, mentioned: false });
+    expect(mailAudience(tx, targetedLive, crossWorldReviewer).delivered).toBe(false);
+    expect(mailAudience(tx, revealLive, reviewer)).toMatchObject({ delivered: true });
+    expect(mailAudience(tx, revealLive, outsider).delivered).toBe(false);
+  });
 
   // 1. Open question, mutate membership + world office, and clear live mailbox/delivery rows.
   const opened = execute(f.writer, {
@@ -220,15 +327,19 @@ it('freezes owner-inbox.origin without legacy fallback, supports cleared grant i
   });
   clearMailRows(f.db);
 
-  // mailAudience resolves cleared delivery using memory_message_map & membershipVersion and rejects wrong memberVersion.
+  // mailAudience resolves cleared delivery via memory_message_map & memberVersion, rejecting un-delivered members & cross-world targets.
   f.write(tx => {
-    const mapped = f.db.prepare('SELECT recipients_json, member_version, sender_json, scope, scope_id, world_id, conversation_id, command_id, commit_sequence FROM memory_message_map WHERE message_id=?').get('ask-msg-1') as Record<string, unknown>;
+    expect(mailAudience(tx, targetedLive, reviewer)).toMatchObject({ delivered: true, mentioned: true });
+    expect(mailAudience(tx, targetedLive, outsider)).toMatchObject({ delivered: false, mentioned: false });
+    expect(mailAudience(tx, targetedLive, crossWorldReviewer).delivered).toBe(false);
+    expect(mailAudience(tx, revealLive, reviewer)).toMatchObject({ delivered: true });
+    expect(mailAudience(tx, revealLive, outsider).delivered).toBe(false);
+    const mapped = f.db.prepare('SELECT commit_sequence FROM memory_message_map WHERE message_id=?').get('ask-msg-1') as Record<string, unknown>;
     const msg: Message = {
       scope: 'world', worldId: world.worldId, messageId: 'ask-msg-1', conversationId: 'group-1', body: '',
       recipients: [], sender: roleAuthor(ceo), memberVersion: 1, commandId: 'ask-1', commitSequence: Number(mapped.commit_sequence),
     };
     expect(mailAudience(tx, msg, ceo)).toMatchObject({ delivered: false });
-    // Direct mention/receipt role on original ask (owner) had no role delivery, whereas reply will wake ceo via historical memberVersion 1:
     expect(mailAudience(tx, { ...msg, memberVersion: 99 }, ceo).delivered).toBe(false);
   });
 

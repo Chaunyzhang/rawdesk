@@ -5,13 +5,11 @@ import { isDeepStrictEqual } from 'node:util';
 import { remoteAssignmentKey, type PeerAssignment } from '@rawdesk/command-runtime/peer-inbox';
 import type { PeerSendEvidence, PeerSentLetter } from '@rawdesk/command-runtime/peer-outbox';
 import type { WorldAddress, ExecutionScope, Message, MessageAuthor, MessageCauseKind, RequestEnvelope, RoleAddress, WorkspaceRef } from '@rawdesk/contracts/base';
-import type { MembershipSnapshot } from '@rawdesk/contracts/collaboration';
 import { checkPeerIdentity, peerCommandKey, sameWorld, type DeviceObservation, type PeerAttachmentEvidence, type PeerMailRecord } from '@rawdesk/contracts/devices';
 import type { OperationTypes } from '@rawdesk/contracts/devices/operations';
 import type { DeliveryLookup, DeliveryStatus, PeerDeliveryEvidence, PeerDeliveryLookup, PeerWaitingReason } from '@rawdesk/contracts/intervention';
 import type { OriginalRecord } from '@rawdesk/contracts/original';
 import type { ArtifactVersion, Delivery, Worktree, Assignment, AssignmentView, RemoteAssignmentRef } from '@rawdesk/contracts/work';
-import { asMember, memberKey } from '@rawdesk/conversations/members';
 import type { ConversationViewer } from '@rawdesk/conversations/visibility';
 import { localFailure } from '@rawdesk/device-transport/local';
 import { peerId } from '@rawdesk/devices/routes';
@@ -30,14 +28,6 @@ function readRow<T>(db: DatabaseSync, domain: string, id: string): T | undefined
   return row && JSON.parse(String(row.value_json));
 }
 
-function recipientInAudience(db: DatabaseSync, conversationId: string, memberVersion: number,
-  sender: MessageAuthor, recipients: readonly RoleAddress[], role: RoleAddress): boolean {
-  if (recipients.some(r => isDeepStrictEqual(r, role))) return true;
-  const snapshot = readRow<MembershipSnapshot>(db, 'conversations.membershipVersion', JSON.stringify([conversationId, memberVersion]));
-  const target = memberKey(asMember(role));
-  return memberKey(sender) !== target && (snapshot?.members.some(m => memberKey(m) === target) ?? false);
-}
-
 interface MessageMeta {
   conversationId: string;
   sender: MessageAuthor;
@@ -47,7 +37,7 @@ interface MessageMeta {
   isDeliveredTo(role: RoleAddress): boolean;
 }
 
-function readMessageMeta(db: DatabaseSync, messageId: string): MessageMeta | undefined {
+function readMessageMeta(db: DatabaseSync, localWorld: WorldAddress, messageId: string): MessageMeta | undefined {
   const live = readRow<Message>(db, 'conversations.message', messageId);
   if (live) {
     return {
@@ -59,45 +49,37 @@ function readMessageMeta(db: DatabaseSync, messageId: string): MessageMeta | und
       isDeliveredTo: role => !!roleDelivery(db, role, live),
     };
   }
-  const mapped = db.prepare(`SELECT conversation_id, sender_json, recipients_json, member_version, cause_id
+  const mapped = db.prepare(`SELECT conversation_id, sender_json, recipients_json, cause_id
     FROM memory_message_map WHERE message_id=?`).get(messageId) as Record<string, unknown> | undefined;
   if (mapped) {
     const conversationId = String(mapped.conversation_id);
     const sender = JSON.parse(String(mapped.sender_json)) as MessageAuthor;
     const recipients = JSON.parse(String(mapped.recipients_json)) as RoleAddress[];
-    const memberVersion = Number(mapped.member_version);
     return {
       conversationId,
       sender,
       recipients,
       ...(typeof mapped.cause_id === 'string' && { causeId: mapped.cause_id }),
-      isDeliveredTo: role => recipientInAudience(db, conversationId, memberVersion, sender, recipients, role),
+      isDeliveredTo: role => sameWorld(role, localWorld) && recipients.some(r => isDeepStrictEqual(r, role)),
     };
   }
-  const pending = db.prepare(`SELECT conversation_id, role_id, world_id, holder_device_id, holder_instance_id, payload_json
+  const pending = db.prepare(`SELECT conversation_id, payload_json
     FROM memory_pending_sources WHERE message_id=? AND category IN ('message','assignment','delivery','correction') LIMIT 1`).get(messageId) as
     Record<string, unknown> | undefined;
   if (pending && typeof pending.conversation_id === 'string') {
     const payload = typeof pending.payload_json === 'string'
-      ? (JSON.parse(pending.payload_json) as { sender?: MessageAuthor; causeId?: string })
+      ? (JSON.parse(pending.payload_json) as { sender?: MessageAuthor; recipients?: RoleAddress[]; causeId?: string })
       : {};
     if (!payload.sender) return undefined;
     const conversationId = pending.conversation_id;
     const sender = payload.sender;
-    const recipients: RoleAddress[] = typeof pending.role_id === 'string'
-      ? [{
-          deviceId: String(pending.holder_device_id),
-          instanceId: String(pending.holder_instance_id),
-          worldId: String(pending.world_id),
-          roleId: pending.role_id,
-        }]
-      : [];
+    const recipients: RoleAddress[] = Array.isArray(payload.recipients) ? payload.recipients : [];
     return {
       conversationId,
       sender,
       recipients,
       ...(payload.causeId !== undefined && { causeId: payload.causeId }),
-      isDeliveredTo: role => recipients.some(r => isDeepStrictEqual(r, role)),
+      isDeliveredTo: role => sameWorld(role, localWorld) && recipients.some(r => isDeepStrictEqual(r, role)),
     };
   }
 }
@@ -173,7 +155,7 @@ export function peerDeliveryStatus(db: DatabaseSync, viewer: ConversationViewer,
     const sentLetter = sent ? readRow<PeerSentLetter>(db, 'devices.peerSentLetter', id) : undefined;
     const messageId = sentLetter?.messageId ?? copy?.messageId;
     if (!messageId) continue;
-    const meta = readMessageMeta(db, messageId);
+    const meta = readMessageMeta(db, viewer.author, messageId);
     if (!meta || ('conversationId' in lookup && lookup.conversationId !== meta.conversationId) ||
         !mailIsVisible(messageId)) continue;
     const authored = sameWorld(role, meta.sender) && (meta.sender.kind === 'role' && meta.sender.subjectId === role.roleId ||
@@ -225,7 +207,7 @@ export function peerAssignment(db: DatabaseSync, viewer: ConversationViewer, req
   const reader = openRoleActivityRead(db, { world, roleId: row.original.assignee.roleId }, viewer);
   for (const item of linked) {
     const letter = JSON.parse(String(item.letter)) as FiledLetter;
-    const meta = readMessageMeta(db, letter.messageId);
+    const meta = readMessageMeta(db, world, letter.messageId);
     if (meta?.causeId !== id || !meta.isDeliveredTo(row.original.assignee)) continue;
     const original = reader.messageLink(letter.messageId);
     if (!original) continue;

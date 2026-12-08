@@ -135,9 +135,10 @@ export function serveFinalReader(options: WorldDatabase & { channel?: string }) 
     approval(approval) {
       const originRow = byKey.get('approvals.mailOrigin', approval.actionId);
       if (originRow) {
-        return JSON.parse(String(originRow.value_json)) as {
+        const { author, body, occurredAtMs, commandId } = JSON.parse(String(originRow.value_json)) as {
           author: MessageAuthor; body: string; occurredAtMs: number; commandId: string;
         };
+        return { author, body, occurredAtMs, commandId };
       }
       const { binding } = required<ManagedAction>('approvals.action', approval.actionId);
       const mapped = db.prepare('SELECT record_id, sender_json, occurred_at_ms, command_id FROM memory_message_map WHERE message_id=?')
@@ -389,7 +390,7 @@ export function serveFinalReader(options: WorldDatabase & { channel?: string }) 
                     AND (value_json ->> '$.activity.kind'='speech' OR value_json ->> '$.kind'='reply')
                     AND value_json ->> '$.activity.parentToolCallId' IS NULL
                 UNION ALL
-                SELECT r.value_json ->> '$.body' AS body, r.commit_sequence,
+                SELECT r.value_json ->> '$.body' AS body, COALESCE(mm.commit_sequence, r.commit_sequence) AS commit_sequence,
                     r.value_json ->> '$.holder.deviceId' AS holder_device_id, r.value_json ->> '$.holder.instanceId' AS holder_instance_id,
                     r.value_json ->> '$.sourceId' AS source_id, r.id AS record_id, mm.message_id AS message_id
                   FROM current_rows r

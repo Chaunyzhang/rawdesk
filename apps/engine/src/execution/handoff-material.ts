@@ -133,11 +133,12 @@ function materialReader(db: DatabaseSync, tx: TransactionReader, request: CarryR
     FROM memory_pending_sources
     WHERE world_id=? AND category IN ('message','assignment','delivery','correction') AND message_id IS NOT NULL AND created_commit_sequence<=?
     ORDER BY created_commit_sequence, pending_id`);
+  const entryCreatedStmt = db.prepare('SELECT created_commit_sequence FROM memory_entries WHERE record_id=? LIMIT 1');
 
   const rowToMeta = (r: Record<string, unknown>, isPending = false): { value: MessageMeta; sequence: number } | undefined => {
     if (!isPending) {
       const sequence = Number(r.commit_sequence);
-      const recordRow = atSource<OriginalRecord>('memory.original', String(r.record_id));
+      const original = current<OriginalRecord>('memory.original', String(r.record_id));
       return {
         sequence,
         value: {
@@ -152,7 +153,7 @@ function materialReader(db: DatabaseSync, tx: TransactionReader, request: CarryR
           ...(typeof r.cause_kind === 'string' && { causeKind: r.cause_kind as MessageCauseKind }),
           ...(typeof r.cause_id === 'string' && { causeId: r.cause_id }),
           commitSequence: sequence,
-          ...(recordRow?.value.body !== undefined && { body: recordRow.value.body }),
+          ...(original?.body !== undefined && { body: original.body }),
         },
       };
     }
@@ -163,9 +164,7 @@ function materialReader(db: DatabaseSync, tx: TransactionReader, request: CarryR
       return undefined;
     }
     const sequence = Number(r.created_commit_sequence);
-    const recipients: RoleAddress[] = Array.isArray(payload.recipients) ? payload.recipients
-      : typeof r.role_id === 'string' ? [{ deviceId: String(r.holder_device_id), instanceId: String(r.holder_instance_id),
-          worldId: String(r.world_id), roleId: r.role_id }] : [];
+    const recipients: RoleAddress[] = Array.isArray(payload.recipients) ? payload.recipients : [];
     return {
       sequence,
       value: {
@@ -236,8 +235,16 @@ function materialReader(db: DatabaseSync, tx: TransactionReader, request: CarryR
     const recordId = originalId(source);
     const linkedId = work && workRecordId(db, work, { canRead: record => Boolean(record.role && sameWorld(record.role, role)) && canRead(record),
       canFollow: () => true });
-    const saved = atSource<OriginalRecord>('memory.original', linkedId ?? recordId);
-    const stored = saved && readMailOriginal(db, viewer, linkedId ?? recordId);
+    const origId = linkedId ?? recordId;
+    const saved = atSource<OriginalRecord>('memory.original', origId);
+    const entrySeq = !saved
+      ? (entryCreatedStmt.get(origId) as { created_commit_sequence?: unknown } | undefined)?.created_commit_sequence
+      : undefined;
+    const lateReconciled = typeof entrySeq === 'number' && entrySeq <= sourceWatermark
+      ? current<OriginalRecord>('memory.original', origId)
+      : undefined;
+    const savedRecord = saved?.value ?? lateReconciled ?? (mail ? current<OriginalRecord>('memory.original', origId) : undefined);
+    const stored = savedRecord && readMailOriginal(db, viewer, origId);
     const letter = mail?.value;
     const decision = atSource<ApprovalDecision>('approvals.decision', source.sourceId);
     const actionId = decision?.value.actionId ?? (letter?.causeKind === 'action' ? letter.causeId : undefined);
@@ -245,10 +252,11 @@ function materialReader(db: DatabaseSync, tx: TransactionReader, request: CarryR
     const decisionRole = action ? action.binding.mailbox.role : undefined;
     if (decision && (!decisionRole || !sameHolder(decisionRole, source.holder) || !sameWorld(decisionRole, role))) return 'unavailable';
     const opening = letter && action && letter.recipients.length === 0;
-    const sequence = mail?.sequence ?? decision?.sequence ?? saved?.sequence;
+    const sequence = mail?.sequence ?? decision?.sequence ?? saved?.sequence ??
+      (lateReconciled && typeof entrySeq === 'number' ? entrySeq : undefined);
     const correction = letter && atSource<Correction>('conversations.correction', letter.messageId);
     const oldApproval = stored?.kind === 'approval' || opening || decision?.value.outcome === 'approved';
-    if (sequence === undefined || (saved && !stored)) return 'unavailable';
+    if (sequence === undefined || (savedRecord && !stored)) return 'unavailable';
     if (oldApproval) return kind === 'approval' ? { item: { source, historicalApproval: true }, sequence } : 'notTransferable';
 
     const rejection = decision?.value.outcome === 'rejected';

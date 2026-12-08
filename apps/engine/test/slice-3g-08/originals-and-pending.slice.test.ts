@@ -1,5 +1,4 @@
-import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { expect, it } from 'vitest';
@@ -9,22 +8,22 @@ import { execute } from '@rawdesk/command-runtime/execute';
 import { requestApprovalHandler, type LiveManagedAction } from '@rawdesk/command-runtime/managed-action';
 import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
 import type { ApprovalCard } from '@rawdesk/contracts/approval';
-import { platformLayout, type Message, type MessageAuthor, type RoleAddress, type WireCommandEnvelope, type WorkspaceRef } from '@rawdesk/contracts/base';
+import { platformLayout, type Message, type MessageAuthor, type RoleAddress } from '@rawdesk/contracts/base';
 import { sameWorld, type ChunkManifest, type ChunkProgress, type ChunkTransferRef, type ChunkWriteHeader, type PeerHello, type PeerMailAcknowledgement } from '@rawdesk/contracts/devices';
 import type { GraphResult } from '@rawdesk/contracts/original';
+import { getValidator as getOriginalValidator } from '@rawdesk/contracts/original/validate';
 import type { AssignmentView } from '@rawdesk/contracts/work';
 import { localFailure } from '@rawdesk/device-transport/local';
-import { queuedDelivery, recordDelivery } from '@rawdesk/conversations/delivery';
 import { asMember } from '@rawdesk/conversations/members';
 import { originalId } from '@rawdesk/memory/originals';
 import { openWorldDatabase, watermark } from '@rawdesk/sqlite-store/world-db';
 import { applyPendingMemoryReconciliation, worldTransactions, type ReconcileMemoryEntry } from '@rawdesk/sqlite-store/writer';
 import { createFinalReaders } from '../../src/runtime/final-reader.js';
 import type { Start } from '../../src/runtime/writer-config.js';
-import { reconcilePending, type PendingSourceRow } from '../../src/memory/consume-final.js';
+import type { PendingSourceRow } from '../../src/memory/consume-final.js';
 import { office as peerOffice, peer, wire as peerWire } from '../stage-3/task-11/office.js';
 import { A, B } from '../stage-3/task-9/fixture.js';
-import { ceo, editor, fixture, host, office, owner, studio, world } from '../stage-2/task-4/fixture.js';
+import { ceo, editor, fixture, host, owner, studio, world } from '../stage-2/task-4/fixture.js';
 
 const ownerAuthor: MessageAuthor = { ...world, kind: 'owner', subjectId: 'owner' };
 const outsider: RoleAddress = { ...world, roleId: 'outsider' };
@@ -165,14 +164,6 @@ it('resolves cleared approvals, assignments, pending SAVEPOINT sources & blind r
     expect(ownerRes.card.latestSpeech).toBe('live role speech');
 
     // Blind provenance on a second action denies unauthorized caller on BOTH observe and stored card!
-    f.write(tx => {
-      tx.apply({
-        rows: [
-          { ref: { domain: 'approvals.rules', id: 'secret' }, expectedVersion: 0,
-            next: { version: 1, value: { version: 1, rules: [] } } },
-        ].slice(1), // noop
-      });
-    });
     const secretBlind = execute(writer, {
       protocolMajor: 1, method: 'conversation.open', target: world, commandId: 'open-blind-fr',
       params: { conversationId: 'blind-fr', members: [asMember(editor), ownerAuthor, asMember(outsider)], collector: ownerAuthor },
@@ -281,6 +272,66 @@ it('resolves cleared approvals, assignments, pending SAVEPOINT sources & blind r
     }) as GraphResult;
     expect(reconciledGraph.status).toBe('ok');
     expect(reconciledGraph.items.map(o => o.sourceId)).toContain('msg-pend-g08');
+
+    // SAVEPOINT failure on approvals.request -> clear mail -> resolvePending via real FinalReader.evidence.approval produces valid OriginalRecord without messageId!
+    f.write(tx => {
+      tx.apply({
+        rows: [
+          {
+            ref: { domain: 'execution.finalEvidence', id: 'tool2-g08' }, expectedVersion: 0,
+            next: { version: 1, value: {
+              holder: host, sourceId: 'tool2-g08', kind: 'action', scope: 'node', worldId: world.worldId, scopeId: 'a',
+              round, commandId: 'tool-cmd2-g08', occurredAtMs: 9019, body: 'tool input 2',
+            } },
+          },
+          {
+            ref: { domain: 'memory.roundSource', id: 'tool2-g08' }, expectedVersion: 0,
+            next: { version: 1, value: {
+              sourceId: 'tool2-g08', commandId: 'tool-cmd2-g08', causeId: 'job2-g08', originalRef: 'ref/tool2-g08',
+              scope: 'node', worldId: world.worldId, scopeId: 'a', round, holder: host, settingsVersion: frame.permit.binding.settingsVersion,
+            } },
+          },
+        ],
+      });
+    });
+    const pendApprovalAction: LiveManagedAction = {
+      binding: {
+        ...action.binding,
+        actionId: 'act-pend-rec-g08',
+        originalAction: { ...action.binding.originalAction, sourceId: 'tool2-g08', commandId: 'tool-cmd2-g08', causeId: 'job2-g08' },
+        mailbox: { role: editor, conversationId: 'owner/editor', messageId: 'act-pend-msg-g08' },
+        request: { kind: 'session', requestId: 'req-pend2-g08', connectionId: 'c1' },
+      },
+      parameters: {}, coverage: [],
+    };
+    failStage = true;
+    expect(execute(writer, {
+      protocolMajor: 1, method: 'approvals.request', target: world, commandId: 'cmd-open-pend-g08',
+      params: { actionId: 'act-pend-rec-g08', operation: 'git.merge', parameters: {}, target: action.binding.target },
+    }, owner, requestApprovalHandler((_tx, id) => id === 'act-pend-rec-g08' ? pendApprovalAction : undefined, () => 9020)).status).toBe('applied');
+    failStage = false;
+    clearMailRows(db);
+
+    const pendRows = await fr.request({ kind: 'pendingChanges' }) as PendingSourceRow[];
+    const approvalId2 = approvalIdFor('act-pend-rec-g08');
+    const approvalPending = pendRows.find(p => p.category === 'approval' && p.source_id === approvalId2);
+    expect(approvalPending).toBeDefined();
+    const resolvedApproval = await fr.request({ kind: 'resolvePending', change: approvalPending! }) as ReconcileMemoryEntry;
+    const validateOriginal = getOriginalValidator('#/definitions/OriginalRecord');
+    expect(validateOriginal(resolvedApproval.record)).toBe(true);
+    expect(resolvedApproval.record).not.toHaveProperty('messageId');
+    expect(resolvedApproval.record).toMatchObject({ kind: 'approval', commandId: 'cmd-open-pend-g08', occurredAtMs: 9020 });
+
+    writer.commit({ protocolMajor: 1, target: world, method: 'memory.reconcile', commandId: 'rec-app-g08', params: {} }, owner, tx => {
+      const res = applyPendingMemoryReconciliation(db, world, tx, [resolvedApproval]);
+      expect(res.failed).toEqual([]);
+      return { commandId: 'rec-app-g08', status: 'applied', result: {}, commitSequence: tx.commitSequence };
+    });
+    const storedAppOrig = JSON.parse(String((db.prepare("SELECT value_json FROM current_rows WHERE domain='memory.original' AND id=?")
+      .get(originalId({ holder: host, sourceId: approvalId2 })) as { value_json: string }).value_json));
+    expect(validateOriginal(storedAppOrig)).toBe(true);
+    expect(storedAppOrig).not.toHaveProperty('messageId');
+    expect(storedAppOrig).toMatchObject({ commandId: 'cmd-open-pend-g08', occurredAtMs: 9020 });
   } finally {
     if (readers) await readers.closeFinalReaders();
     db.close();

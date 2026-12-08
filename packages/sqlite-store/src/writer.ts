@@ -386,16 +386,12 @@ export function createTransactionEngine(
             && delivery.memberVersion === memberVersion
             && isDeepStrictEqual(delivery.recipient, recipient);
         }
+        if (readEffective({ domain: 'conversations.message', id: messageId })) return false;
         const mapped = mappedMsgFull().get(messageId) as Record<string, unknown> | undefined;
         if (!mapped || Number(mapped.member_version) !== memberVersion) return false;
-        const recipients = JSON.parse(String(mapped.recipients_json)) as RoleAddress[];
-        if (recipients.some(r => isDeepStrictEqual(r, recipient))) return true;
         if (!sameWorld(recipient, world)) return false;
-        const snapshot = readEffective(membershipVersionRef(String(mapped.conversation_id), memberVersion))?.value as
-          MembershipSnapshot | undefined;
-        const sender = JSON.parse(String(mapped.sender_json)) as MessageAuthor;
-        const targetKey = memberKey(asMember(recipient));
-        return memberKey(sender) !== targetKey && (snapshot?.members.some(m => memberKey(m) === targetKey) ?? false);
+        const recipients = JSON.parse(String(mapped.recipients_json)) as RoleAddress[];
+        return recipients.some(r => isDeepStrictEqual(r, recipient));
       },
       readRoleMailFacts(role, conversationId): WaitRoleMailFacts {
         const viewer = { author: asMember(role) };
@@ -428,7 +424,8 @@ export function createTransactionEngine(
             if (byId.has(msgId)) continue;
             const live = readEffective({ domain: 'conversations.message', id: msgId })?.value as Message | undefined;
             if (live) {
-              if (conversationId !== undefined && live.conversationId !== conversationId) continue;
+              if ((conversationId !== undefined && live.conversationId !== conversationId) ||
+                  !live.recipients.some(r => isDeepStrictEqual(r, role))) continue;
               addMail({
                 messageId: live.messageId,
                 conversationId: live.conversationId,
@@ -441,14 +438,16 @@ export function createTransactionEngine(
               continue;
             }
             const payload = typeof row.payload_json === 'string'
-              ? (JSON.parse(row.payload_json) as { sender?: MessageAuthor; causeKind?: MessageCauseKind; causeId?: string })
+              ? (JSON.parse(row.payload_json) as {
+                  sender?: MessageAuthor; recipients?: RoleAddress[]; causeKind?: MessageCauseKind; causeId?: string;
+                })
               : {};
             if (!payload.sender || typeof row.conversation_id !== 'string') continue;
             addMail({
               messageId: msgId,
               conversationId: row.conversation_id,
               sender: payload.sender,
-              recipients: row.role_id === role.roleId ? [role] : [],
+              recipients: Array.isArray(payload.recipients) ? payload.recipients : [],
               ...(payload.causeKind !== undefined && { causeKind: payload.causeKind }),
               ...(payload.causeId !== undefined && { causeId: payload.causeId }),
               commitSequence: Number(row.created_commit_sequence),

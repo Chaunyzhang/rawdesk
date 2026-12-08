@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import type { WorldAddress, ErrorCode, FailedReceipt, MessageAuthor, RecipientReceipt, RequestEnvelope, RoleAddress, SendMessageParams, WorkspaceRef } from '@rawdesk/contracts/base';
+import type { ExecutionScope, WorldAddress, ErrorCode, FailedReceipt, MessageAuthor, RecipientReceipt, RequestEnvelope, RoleAddress, SendMessageParams, WorkspaceRef } from '@rawdesk/contracts/base';
 import { checkPeerAcknowledgement, peerOutboxKey, peerParamsDigest, type AuthenticatedMailLink,
   type CancelPeerMailParams, type CancelPeerMailResult, type PeerAttachmentEvidence, type PeerMailAcknowledgement, type PeerMailContent, type PeerMailEnvelope, type PeerMailRecord,
   type PeerSequenceGap } from '@rawdesk/contracts/devices';
@@ -100,6 +100,8 @@ export type PeerSendEvidence = {
 
 export interface PeerSentLetter {
   mail: PeerMailRecord;
+  scope: ExecutionScope['scope'];
+  scopeId?: string;
   messageId: string;
   conversationId: string;
   sender: MessageAuthor;
@@ -125,6 +127,8 @@ export function enqueuePeerMail(tx: TransactionReader, index: PeerMailIndex, rou
   const id = peerOutboxKey(mail);
   const letter: PeerSentLetter = {
     mail,
+    scope: content.message.scope,
+    ...(content.message.scopeId !== undefined && { scopeId: content.message.scopeId }),
     messageId: content.message.messageId,
     conversationId: content.message.conversationId,
     sender: content.message.sender,

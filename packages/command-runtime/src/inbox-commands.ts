@@ -112,8 +112,7 @@ function originalRef(tx: ReadRows, recordId: string): RecordSourceRef | undefine
 }
 
 function messageOrigin(tx: TransactionReader, id: string): MessageOriginFact | undefined {
-  const origin = tx.readMessageOrigin?.(id);
-  if (origin) return origin;
+  if (tx.readMessageOrigin) return tx.readMessageOrigin(id);
   const live = tx.readRow({ domain: 'conversations.message', id })?.value as Message | undefined;
   if (!live) return undefined;
   return {
