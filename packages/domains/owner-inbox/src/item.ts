@@ -1,12 +1,29 @@
 import { isDeepStrictEqual } from 'node:util';
 import { agentName, budgetBody, detailsRef, organizationName } from './system-messages.js';
+import type { ExecutionScope, InstanceAddress, MessageAuthor, WorkspaceRef } from '@rawdesk/contracts/base';
 import type { LedgerScope } from '@rawdesk/contracts/round';
 import { grantQuestion } from './questions.js';
 import type { MailboxRef } from '@rawdesk/contracts/work';
 import { scopeGrantKeys, type ScopeGrant, type InboxItem } from '@rawdesk/contracts/owner';
 
+type MessageOrigin = {
+  messageId: string;
+  conversationId: string;
+  sender: MessageAuthor;
+  commandId: string;
+  memberVersion: number;
+  scope: ExecutionScope['scope'];
+  worldId: string;
+  scopeId?: string;
+  holder: InstanceAddress;
+  sourceId: string;
+  recordId?: string;
+  workspace?: WorkspaceRef;
+};
+
 type Reader = {
   readRow(ref: { domain: string; id: string }): { version: number; value: Record<string, unknown> } | undefined;
+  readMessageOrigin?(messageId: string): MessageOrigin | undefined;
 };
 
 // Inbox queries select this row by node/world/visibility; the source chat selects it by conversationId.
@@ -52,7 +69,20 @@ export function requestGrantItem(tx: Reader, scope: GrantScope, version: number,
   const shared = tx.readRow(sharedRef);
   if (shared) return { itemId: String(shared.value.itemId), rows: [] };
 
-  const hasMessage = tx.readRow({ domain: 'conversations.message', id: source.messageId })?.value.conversationId === source.conversationId;
+  const origin = tx.readMessageOrigin?.(source.messageId);
+  const liveMessage = origin ? undefined : tx.readRow({ domain: 'conversations.message', id: source.messageId })?.value as {
+    conversationId?: unknown;
+    sender?: MessageAuthor;
+    commandId?: unknown;
+    memberVersion?: unknown;
+    scope?: ExecutionScope['scope'];
+    worldId?: unknown;
+    scopeId?: unknown;
+    workspace?: WorkspaceRef;
+  } | undefined;
+  const messageConversation = origin?.conversationId
+    ?? (typeof liveMessage?.conversationId === 'string' ? liveMessage.conversationId : undefined);
+  const hasMessage = messageConversation === source.conversationId;
   const index = tx.readRow(ref);
   const ids: string[] = [];
   for (const id of (index?.value.itemIds ?? []) as string[]) {
@@ -67,8 +97,41 @@ export function requestGrantItem(tx: Reader, scope: GrantScope, version: number,
   }
   const item = grantQuestion(scope, itemId, source, hasMessage, unavailable);
   const expectedVersion = index?.version ?? 0;
-  return { itemId, rows: [...record(tx, item).rows, { ref, expectedVersion,
-    next: { version: expectedVersion + 1, value: { itemIds: [...ids, itemId] } } }] };
+  const originValue = !hasMessage ? undefined : origin
+    ? {
+        messageId: origin.messageId,
+        conversationId: origin.conversationId,
+        scope: origin.scope,
+        worldId: origin.worldId,
+        ...(origin.scopeId !== undefined && { scopeId: origin.scopeId }),
+        ...(origin.workspace && { workspace: origin.workspace }),
+        memberVersion: origin.memberVersion,
+        sender: origin.sender,
+        commandId: origin.commandId,
+        holder: origin.holder,
+        sourceId: origin.sourceId,
+        ...(origin.recordId !== undefined && { recordId: origin.recordId }),
+      }
+    : liveMessage && {
+        messageId: source.messageId,
+        conversationId: source.conversationId,
+        scope: liveMessage.scope ?? 'world',
+        worldId: typeof liveMessage.worldId === 'string' ? liveMessage.worldId : scope.worldId,
+        ...(typeof liveMessage.scopeId === 'string' && { scopeId: liveMessage.scopeId }),
+        ...(liveMessage.workspace && { workspace: liveMessage.workspace }),
+        memberVersion: typeof liveMessage.memberVersion === 'number' ? liveMessage.memberVersion : 0,
+        sender: liveMessage.sender,
+        commandId: liveMessage.commandId,
+        sourceId: source.messageId,
+      };
+  return {
+    itemId,
+    rows: [
+      ...record(tx, item).rows,
+      ...(originValue ? [{ ref: { domain: 'owner-inbox.origin', id: itemId }, expectedVersion: 0, next: { version: 1, value: originValue } }] : []),
+      { ref, expectedVersion, next: { version: expectedVersion + 1, value: { itemIds: [...ids, itemId] } } },
+    ],
+  };
 }
 
 // Return conditional updates to the writer that also consumes the signed owner decision.

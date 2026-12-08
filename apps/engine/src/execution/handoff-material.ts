@@ -3,7 +3,7 @@ import { registered } from '@rawdesk/artifact-store/delivery';
 import { todoRef } from '@rawdesk/assignments/todos';
 import type { TransactionReader } from '@rawdesk/command-runtime/ports';
 import type { ApprovalDecision, ManagedAction } from '@rawdesk/contracts/approval';
-import { canonicalJson, type ExecutionScope, type InstanceAddress, type Message, type RoleAddress } from '@rawdesk/contracts/base';
+import { canonicalJson, type ExecutionScope, type InstanceAddress, type Message, type MessageAuthor, type MessageCauseKind, type RoleAddress } from '@rawdesk/contracts/base';
 import type { Correction } from '@rawdesk/contracts/intervention';
 import type { ActivityDetail, OriginalRecord, OriginalRelation, Source } from '@rawdesk/contracts/original';
 import type { OriginalSource } from '@rawdesk/contracts/round';
@@ -104,11 +104,98 @@ function materialReader(db: DatabaseSync, tx: TransactionReader, request: CarryR
 
   // An assignment's version can advance after the cut. Its immutable origin
   // letter dates the assignment, and gives the same link before and after collection.
+  type MessageMeta = {
+    scope: ExecutionScope['scope'];
+    worldId: string;
+    scopeId?: string;
+    messageId: string;
+    conversationId: string;
+    sender: MessageAuthor;
+    recipients: RoleAddress[];
+    commandId: string;
+    causeKind?: MessageCauseKind;
+    causeId?: string;
+    commitSequence: number;
+    body?: string;
+  };
+  const mappedMsgStmt = db.prepare(`SELECT message_id, record_id, conversation_id, sender_json, recipients_json, scope, scope_id,
+    world_id, command_id, cause_kind, cause_id, commit_sequence
+    FROM memory_message_map WHERE message_id=? AND commit_sequence<=?`);
+  const pendingMsgStmt = db.prepare(`SELECT role_id, holder_device_id, holder_instance_id, world_id, scope, scope_id,
+    conversation_id, message_id, created_commit_sequence, payload_json
+    FROM memory_pending_sources
+    WHERE message_id=? AND category IN ('message','assignment','delivery','correction') AND created_commit_sequence<=? LIMIT 1`);
+  const mappedMsgList = db.prepare(`SELECT message_id, record_id, conversation_id, sender_json, recipients_json, scope, scope_id,
+    world_id, command_id, cause_kind, cause_id, commit_sequence
+    FROM memory_message_map WHERE world_id=? AND commit_sequence<=? ORDER BY commit_sequence, message_id`);
+  const pendingMsgList = db.prepare(`SELECT role_id, holder_device_id, holder_instance_id, world_id, scope, scope_id,
+    conversation_id, message_id, created_commit_sequence, payload_json
+    FROM memory_pending_sources
+    WHERE world_id=? AND category IN ('message','assignment','delivery','correction') AND message_id IS NOT NULL AND created_commit_sequence<=?
+    ORDER BY created_commit_sequence, pending_id`);
+
+  const rowToMeta = (r: Record<string, unknown>, isPending = false): { value: MessageMeta; sequence: number } | undefined => {
+    if (!isPending) {
+      const sequence = Number(r.commit_sequence);
+      const recordRow = atSource<OriginalRecord>('memory.original', String(r.record_id));
+      return {
+        sequence,
+        value: {
+          scope: String(r.scope) as ExecutionScope['scope'],
+          worldId: String(r.world_id),
+          ...(typeof r.scope_id === 'string' && { scopeId: r.scope_id }),
+          messageId: String(r.message_id),
+          conversationId: String(r.conversation_id),
+          sender: JSON.parse(String(r.sender_json)) as MessageAuthor,
+          recipients: JSON.parse(String(r.recipients_json)) as RoleAddress[],
+          commandId: String(r.command_id),
+          ...(typeof r.cause_kind === 'string' && { causeKind: r.cause_kind as MessageCauseKind }),
+          ...(typeof r.cause_id === 'string' && { causeId: r.cause_id }),
+          commitSequence: sequence,
+          ...(recordRow?.value.body !== undefined && { body: recordRow.value.body }),
+        },
+      };
+    }
+    const payload = typeof r.payload_json === 'string'
+      ? (JSON.parse(r.payload_json) as { commandId?: unknown; sender?: MessageAuthor; causeKind?: MessageCauseKind; causeId?: string; recipients?: RoleAddress[] })
+      : {};
+    if (!payload.sender || typeof payload.commandId !== 'string' || typeof r.conversation_id !== 'string') {
+      return undefined;
+    }
+    const sequence = Number(r.created_commit_sequence);
+    const recipients: RoleAddress[] = Array.isArray(payload.recipients) ? payload.recipients
+      : typeof r.role_id === 'string' ? [{ deviceId: String(r.holder_device_id), instanceId: String(r.holder_instance_id),
+          worldId: String(r.world_id), roleId: r.role_id }] : [];
+    return {
+      sequence,
+      value: {
+        scope: String(r.scope) as ExecutionScope['scope'],
+        worldId: String(r.world_id),
+        ...(typeof r.scope_id === 'string' && { scopeId: r.scope_id }),
+        messageId: String(r.message_id),
+        conversationId: r.conversation_id,
+        sender: payload.sender,
+        recipients,
+        commandId: payload.commandId,
+        ...(payload.causeKind !== undefined && { causeKind: payload.causeKind }),
+        ...(payload.causeId !== undefined && { causeId: payload.causeId }),
+        commitSequence: sequence,
+      },
+    };
+  };
+
   const assignment = (id: string) => current<Assignment>('assignments.assignment', id);
-  const mailAt = (id: string) => atSource<Message>('conversations.message', id);
+  const mailAt = (id: string): { value: MessageMeta; sequence: number } | undefined => {
+    const live = atSource<Message>('conversations.message', id);
+    if (live) return live;
+    const mapped = mappedMsgStmt.get(id, sourceWatermark) as Record<string, unknown> | undefined;
+    if (mapped) return rowToMeta(mapped, false);
+    const pending = pendingMsgStmt.get(id, sourceWatermark) as Record<string, unknown> | undefined;
+    if (pending) return rowToMeta(pending, true);
+  };
   const canRead = (source: Source) => canReadMailSource(db, viewer, { ...source, recordId: originalId(source) });
-  const addressed = (mail: Message | undefined) => mail?.recipients.some(to => sameRole(to, role)) === true;
-  function workFor(id: string, mail?: Message) {
+  const addressed = (mail: Pick<MessageMeta, 'recipients'> | undefined) => mail?.recipients.some(to => sameRole(to, role)) === true;
+  function workFor(id: string, mail?: Pick<MessageMeta, 'causeKind' | 'causeId'>) {
     const work = assignment(id) ?? atSource<Delivery>('assignments.delivery', id)?.value;
     if (work || mail?.causeKind !== 'assignment' || mail.causeId === undefined) return work;
     const dispatch = assignment(mail.causeId);
@@ -320,11 +407,30 @@ function materialReader(db: DatabaseSync, tx: TransactionReader, request: CarryR
     }
 
     function* messages() {
+      const seen = new Set<string>();
       for (const { value: mail } of through<Message>('conversations.message')) {
-        if (sameWorld(mail.sender, role)) yield mail;
+        if (!sameWorld(mail.sender, role)) continue;
+        seen.add(mail.messageId);
+        yield mail as MessageMeta;
+      }
+      for (const row of mappedMsgList.iterate(tx.world.worldId, sourceWatermark)) {
+        const msgId = String(row.message_id);
+        if (seen.has(msgId)) continue;
+        const meta = rowToMeta(row as Record<string, unknown>, false)?.value;
+        if (!meta || !sameWorld(meta.sender, role)) continue;
+        seen.add(msgId);
+        yield meta;
+      }
+      for (const row of pendingMsgList.iterate(tx.world.worldId, sourceWatermark)) {
+        const msgId = String(row.message_id);
+        if (seen.has(msgId)) continue;
+        const meta = rowToMeta(row as Record<string, unknown>, true)?.value;
+        if (!meta || !sameWorld(meta.sender, role)) continue;
+        seen.add(msgId);
+        yield meta;
       }
     }
-    function owned(mail: Message) {
+    function owned(mail: MessageMeta) {
       if ((mail.sender.kind === 'role' && mail.sender.subjectId === role.roleId) || addressed(mail)) return true;
       return mail.causeKind === 'action' && mail.causeId !== undefined &&
         sameRole(current<ManagedAction>('approvals.action', mail.causeId)?.binding.mailbox.role, role);
@@ -337,7 +443,7 @@ function materialReader(db: DatabaseSync, tx: TransactionReader, request: CarryR
     const loose: OriginalRef[] = [];
     for (const mail of messages()) {
       const job = mail.causeKind === 'assignment' && mail.causeId && jobs.has(mail.causeId);
-      if ((!owned(mail) && !job) || !scopeMatches(mailScope(tx, role, mail), scope)) continue;
+      if ((!owned(mail) && !job) || !scopeMatches(mailScope(tx, role, { ...mail, body: mail.body ?? '', memberVersion: 0 }), scope)) continue;
       const roundReply = atSource<RoundEvidence>('execution.mailSource', mail.messageId);
       if (roundReply && sameRole(roundReply.value.round.role, role)) continue;
       const found = visibleOriginal(originalSource({ holder: mail.sender, sourceId: mail.messageId }));

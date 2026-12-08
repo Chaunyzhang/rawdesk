@@ -33,8 +33,9 @@ const roundEndRef = (attemptId: string) => ({ domain: 'wakeups.finishRound', id:
 function readFacts(tx: TransactionReader, services: WaitServices, role: RoleAddress, conversationId?: string) {
   // An owner can register on behalf of a role. Only evidence visible to that role may wake it.
   const viewer = { author: asMember(role) };
-  const mailbox = services.readMailbox(viewer, { role, afterSequence: 0,
-    ...(conversationId !== undefined && { conversationId }) });
+  const mailbox = tx.readRoleMailFacts
+    ? tx.readRoleMailFacts(role, conversationId)
+    : services.readMailbox(viewer, { role, afterSequence: 0, ...(conversationId !== undefined && { conversationId }) });
   const mailIds = new Set(mailbox.messages.map(mail => mail.messageId));
   const reveals = new Map<string, RevealDelivery>();
   for (const { value } of services.readRows('conversations.revealDelivery')) {
@@ -44,6 +45,7 @@ function readFacts(tx: TransactionReader, services: WaitServices, role: RoleAddr
   const deliveryMailIds = new Set<string>();
   for (const { value: delivery, commitSequence: sequence } of services.readRows('assignments.delivery')) {
     if (conversationId !== undefined && delivery.mail.conversationId !== conversationId) continue;
+    if (tx.canReadWaitSource && !tx.canReadWaitSource(role, { kind: 'delivery', delivery })) continue;
     const { assignmentId, deliveryId, initiator, mail: { messageId }, sender: { role: { roleId } } } = delivery;
     deliveryMailIds.add(messageId);
     facts.push({ sequence, sources: [roleId, assignmentId, deliveryId, messageId],
@@ -80,7 +82,9 @@ function readFacts(tx: TransactionReader, services: WaitServices, role: RoleAddr
       const assignment = tx.readRow({ domain: 'assignments.assignment', id: assignmentId })?.value as Assignment | undefined;
       if ((todo.source?.conversationId ?? assignment?.origin.conversationId) !== conversationId) continue;
     }
-    if (todo.source && !services.canReadMailSource(viewer, { holder: tx.world, sourceId: todo.source.messageId })) continue;
+    if (todo.source && !(tx.canReadWaitSource
+      ? tx.canReadWaitSource(role, { kind: 'message', messageId: todo.source.messageId })
+      : services.canReadMailSource(viewer, { holder: tx.world, sourceId: todo.source.messageId }))) continue;
     facts.push({ sequence, sources: [todoId, JSON.stringify([assignmentId, todoId, status])], keys: { assignmentId, todoId, status } });
   }
   return facts;

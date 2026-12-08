@@ -584,7 +584,7 @@ export function workViews(snapshot: Snapshot, recordId: (source: Assignment | De
         const original = recordId(delivery);
         const message = reader.readRow({ domain: 'conversations.message', id: delivery.mail.messageId })?.value as Message | undefined;
         const link = reader.readRow({ domain: 'assignments.remoteDelivery', id: delivery.deliveryId })?.value as RemoteDeliveryLink | undefined;
-        return { delivery, artifacts, ...(message && link?.assignmentId === id && { remoteSource: link.remoteSource }), ...(message && { message }), ...(original && { recordId: original }) };
+        return { delivery, artifacts, ...(link?.assignmentId === id && { remoteSource: link.remoteSource }), ...(message && { message }), ...(original && { recordId: original }) };
       });
       const workers = [assignment.offeredTo, claim?.claimant.role, state?.assignee,
         ...actions.flatMap(action => [action.fromRole, action.toRole]), ...deliveries.map(d => d.delivery.sender.role)];
