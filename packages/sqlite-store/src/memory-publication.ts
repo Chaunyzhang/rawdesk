@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { Approval, ApprovalDecision, ManagedAction } from '@rawdesk/contracts/approval';
 import {
   readExecutionScope, type BlindReplyView, type ExecutionScope, type Message, type MessageAuthor,
-  type RecordSourceRef, type RoleAddress, type WorldAddress,
+  type RoleAddress, type WorldAddress,
 } from '@rawdesk/contracts/base';
 import type { Correction } from '@rawdesk/contracts/intervention';
 import type { OriginalSource, RoundAttempt, RoundRef } from '@rawdesk/contracts/round';
@@ -11,9 +11,9 @@ import type { Assignment, Delivery } from '@rawdesk/contracts/work';
 import { sameWorld } from '@rawdesk/conversations/members';
 import type { AuthenticatedCaller, RowRef, VersionedRow } from '@rawdesk/command-runtime/ports';
 import {
-  appendOriginal, correctedMatter, explicitRelation, originalId, originalRecord, type SourceKey,
+  appendOriginal, correctedMatter, explicitRelation, letterOriginal, originalId, originalRecord, supplementing,
+  type LetterRows, type SourceKey,
 } from '@rawdesk/command-runtime/work-ports';
-import type { OriginalRelation } from '@rawdesk/contracts/original';
 import {
   applyPendingMemoryReconciliation, findRowEffective, recordPendingFromStaged,
   type PublishMemoryContext,
@@ -26,61 +26,24 @@ import {
 
 export { applyPendingMemoryReconciliation, type PublishMemoryContext };
 
-function resolveMessageSourceRef(
-  db: DatabaseSync,
+type MapRow = { holder_device_id?: unknown; holder_instance_id?: unknown; source_id?: unknown } | undefined;
+
+// The writer's rows for letterOriginal: staged rows first, then the committed ones.
+function letterRows(
   stmts: MemoryStatements,
-  world: WorldAddress,
   stagedRows: ReadonlyMap<string, { ref: RowRef; next: VersionedRow }>,
   readEffective: EffectiveReader,
-  messageId: string,
-): RecordSourceRef | undefined {
-  const mapped = stmts.findMappedMessage().get(messageId) as {
-    holder_device_id?: unknown; holder_instance_id?: unknown; source_id?: unknown; record_id?: unknown;
-  } | undefined;
-  if (mapped) {
-    return {
-      holder: { deviceId: String(mapped.holder_device_id), instanceId: String(mapped.holder_instance_id) },
-      sourceId: String(mapped.source_id),
-      recordId: String(mapped.record_id),
-    };
-  }
-  const pending = stmts.findPendingMessage().get(messageId) as {
-    holder_device_id?: unknown; holder_instance_id?: unknown; source_id?: unknown; record_id?: unknown;
-  } | undefined;
-  if (pending) {
-    return {
-      holder: { deviceId: String(pending.holder_device_id), instanceId: String(pending.holder_instance_id) },
-      sourceId: String(pending.source_id),
-      recordId: String(pending.record_id),
-    };
-  }
-  const origin = readEffective({ domain: 'conversations.message', id: messageId })?.value as Message | undefined;
-  if (!origin) return undefined;
-  if (origin.causeKind === 'assignment' && origin.causeId) {
-    const a = readEffective({ domain: 'assignments.assignment', id: origin.causeId })?.value as Assignment | undefined;
-    if (a?.origin.messageId === messageId && sameWorld(a.origin.role, world)) {
-      const holder = holderOf(a.origin.role);
-      return { holder, sourceId: a.assignmentId, recordId: originalId({ holder, sourceId: a.assignmentId }) };
-    }
-    const d = findRowEffective<Delivery>(
-      stagedRows, 'assignments.delivery',
-      val => val.mail?.messageId === messageId,
-      () => stmts.findDeliveryByMsg().get(messageId) as { value_json?: unknown } | undefined,
-    );
-    if (d && sameWorld(d.mail.role, world)) {
-      const holder = holderOf(d.mail.role);
-      return { holder, sourceId: d.deliveryId, recordId: originalId({ holder, sourceId: d.deliveryId }) };
-    }
-  }
-  const holder = holderOf(world);
-  return { holder, sourceId: origin.messageId, recordId: originalId({ holder, sourceId: origin.messageId }) };
-}
-
-// Only the matter's own record gains the link. It is not a delivery and wakes nobody.
-function supplementing(recordId: string, relations: OriginalRelation[], matter: SourceKey | undefined): OriginalRelation[] {
-  const target = matter && originalId(matter);
-  return target && target !== recordId && !relations.some(edge => edge.toRecordId === target)
-    ? [...relations, explicitRelation(recordId, 'supplements', target)] : relations;
+): LetterRows {
+  const key = (row: MapRow) => row && {
+    holder: { deviceId: String(row.holder_device_id), instanceId: String(row.holder_instance_id) }, sourceId: String(row.source_id),
+  };
+  return {
+    readRow: readEffective,
+    mapped: messageId => key(stmts.findMappedMessage().get(messageId) as MapRow),
+    pending: messageId => key(stmts.findPendingMessage().get(messageId) as MapRow),
+    delivery: messageId => findRowEffective<Delivery>(stagedRows, 'assignments.delivery', val => val.mail?.messageId === messageId,
+      () => stmts.findDeliveryByMsg().get(messageId) as { value_json?: unknown } | undefined),
+  };
 }
 
 /**
@@ -93,6 +56,7 @@ export function publishStagedMemory(ctx: PublishMemoryContext): void {
     stagedBlindReplies, ownerItemExistedBefore, sourceHints, readEffective, onMemoryStage,
   } = ctx;
   const stmts = memoryStatements(db);
+  const letters = letterRows(stmts, stagedRows, readEffective);
   const canonTuple = (wId: string, key: string) => JSON.stringify([wId, key]);
 
   // Step 1: Allocate deterministic ordinals outside SAVEPOINT memory_pub so createdOrdinal survives rollback.
@@ -266,8 +230,7 @@ export function publishStagedMemory(ctx: PublishMemoryContext): void {
           ...(mail.causeId !== undefined && { causeId: mail.causeId }),
         });
         const rel = explicitRelation(rec.recordId, 'corrects', originalId(correction.originalAction));
-        const matter = correctedMatter(world, readEffective, correction.originalAction.causeId,
-          id => resolveMessageSourceRef(db, stmts, world, stagedRows, readEffective, id));
+        const matter = correctedMatter(world, readEffective, correction.originalAction.causeId, letters);
         const rev = revealByMessageId.get(mail.messageId);
         publications.push({
           category: 'correction',
@@ -423,7 +386,7 @@ export function publishStagedMemory(ctx: PublishMemoryContext): void {
         }
       }
       if (!replyTo && mail.causeKind === 'message' && mail.causeId) {
-        replyTo = resolveMessageSourceRef(db, stmts, world, stagedRows, readEffective, mail.causeId);
+        replyTo = letterOriginal(world, letters, mail.causeId);
       }
 
       const holder = role ? holderOf(role) : holderOf(world);
@@ -444,7 +407,7 @@ export function publishStagedMemory(ctx: PublishMemoryContext): void {
         ...(mail.causeId !== undefined && { causeId: mail.causeId }),
       });
       const matter = mail.sender.kind === 'owner' && mail.causeKind === 'assignment'
-        ? correctedMatter(world, readEffective, mail.causeId, () => undefined) : undefined;
+        ? correctedMatter(world, readEffective, mail.causeId) : undefined;
       const relations = supplementing(rec.recordId, replyTo ? [explicitRelation(rec.recordId, 'reply', originalId(replyTo))] : [], matter);
       const rev = revealByMessageId.get(mail.messageId);
       const roleIds = collectMessageRoleIds(world, mail, [role]);
@@ -484,7 +447,7 @@ export function publishStagedMemory(ctx: PublishMemoryContext): void {
         kind: 'reply'; body: string; conversationId?: string; occurredAtMs: number; replyTo?: SourceKey;
       };
       const scope = readExecutionScope(world.worldId, source);
-      const replyTarget = source.replyTo ?? (source.causeId ? resolveMessageSourceRef(db, stmts, world, stagedRows, readEffective, source.causeId) : undefined);
+      const replyTarget = source.replyTo ?? (source.causeId ? letterOriginal(world, letters, source.causeId) : undefined);
       const rec = originalRecord({
         ...scope,
         holder: holderOf(source.holder),
@@ -631,8 +594,7 @@ export function publishStagedMemory(ctx: PublishMemoryContext): void {
           causeId: source.sourceId, round: source.round, settingsVersion: source.settingsVersion,
         });
         const rel = explicitRelation(rec.recordId, 'corrects', originalId(source));
-        const matter = correctedMatter(world, readEffective, source.causeId,
-          id => resolveMessageSourceRef(db, stmts, world, stagedRows, readEffective, id));
+        const matter = correctedMatter(world, readEffective, source.causeId, letters);
         publications.push({
           category: 'rejection',
           pendingId: JSON.stringify(['rejection', decision.decisionId]),

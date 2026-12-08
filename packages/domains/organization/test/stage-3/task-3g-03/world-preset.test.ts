@@ -591,7 +591,7 @@ describe('world-preset parsing, instantiation, and provenance', () => {
       [
         {
           ...minimalPeerWorldPreset,
-          relations: [{ kind: 'supervises', from: { kind: 'role', key: 'peer-a' }, to: { kind: 'role', key: 'missing' } }],
+          relations: [{ kind: 'link', from: { kind: 'role', key: 'peer-a' }, to: { kind: 'role', key: 'missing' } }],
         },
         'preset.relations[0].to.key',
       ],

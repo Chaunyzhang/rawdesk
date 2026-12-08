@@ -11,7 +11,7 @@ import type { OwnerDecision } from '@rawdesk/contracts/owner';
 import type { OriginalSource } from '@rawdesk/contracts/round';
 import type { Assignment, Delivery, MailboxRef } from '@rawdesk/contracts/work';
 import type { WriteTransaction } from '@rawdesk/command-runtime/ports';
-import { correctedMatter, type OriginalPort } from '@rawdesk/command-runtime/work-ports';
+import { correctedMatter, supplementing, type LetterRows, type OriginalPort } from '@rawdesk/command-runtime/work-ports';
 import { appendOriginal, originalId, originalRecord, type SourceKey } from '@rawdesk/memory/originals';
 import { explicitRelation } from '@rawdesk/memory/relations';
 import { derivedOriginalsWatermark, type PendingSourceRow } from '@rawdesk/sqlite-store/source-visibility';
@@ -40,47 +40,34 @@ export interface FinalEntry {
 
 export type { PendingSourceRow, ReconcileMemoryEntry };
 
-// An owner's intervention also supplements the original matter, once and never itself.
 function entry(source: Omit<OriginalRecord, 'recordId'>, link?: { kind: OriginalRelation['kind']; target: SourceKey },
   matter?: SourceKey): FinalEntry {
   const record = originalRecord(source);
-  const relations = link ? [explicitRelation(record.recordId, link.kind, originalId(link.target))] : [];
-  const target = matter && originalId(matter);
-  if (target && target !== record.recordId && !relations.some(edge => edge.toRecordId === target))
-    relations.push(explicitRelation(record.recordId, 'supplements', target));
-  return { record, relations };
+  return { record, relations: supplementing(record.recordId,
+    link ? [explicitRelation(record.recordId, link.kind, originalId(link.target))] : [], matter) };
 }
 
-// The letter's original: its dispatch or delivery record, or the letter itself.
-export function letterSource(db: DatabaseSync, world: WorldAddress, messageId: string): SourceKey | undefined {
-  const mapped = db.prepare(`SELECT holder_device_id, holder_instance_id, source_id FROM memory_message_map WHERE message_id=?`)
-    .get(messageId);
-  if (mapped) {
-    return {
-      holder: { deviceId: String(mapped.holder_device_id), instanceId: String(mapped.holder_instance_id) },
-      sourceId: String(mapped.source_id),
-    };
-  }
+type MapRow = { holder_device_id?: unknown; holder_instance_id?: unknown; source_id?: unknown } | undefined;
+
+// Committed rows for letterOriginal, the same lookup the world writer used at publication.
+export function committedLetters(db: DatabaseSync): LetterRows {
+  const key = (row: MapRow) => row && {
+    holder: { deviceId: String(row.holder_device_id), instanceId: String(row.holder_instance_id) }, sourceId: String(row.source_id),
+  };
+  const mapped = db.prepare('SELECT holder_device_id, holder_instance_id, source_id FROM memory_message_map WHERE message_id=?');
   const pending = db.prepare(`SELECT holder_device_id, holder_instance_id, source_id FROM memory_pending_sources
-    WHERE message_id=? AND category IN ('message','assignment','delivery','correction') LIMIT 1`).get(messageId);
-  if (pending) {
-    return {
-      holder: { deviceId: String(pending.holder_device_id), instanceId: String(pending.holder_instance_id) },
-      sourceId: String(pending.source_id),
-    };
-  }
-  const mail = db.prepare(`SELECT value_json ->> '$.causeKind' AS kind,value_json ->> '$.causeId' AS cause_id
-    FROM current_rows WHERE domain='conversations.message' AND id=?`).get(messageId);
-  if (!mail) return;
-  let sourceId = messageId;
-  if (mail.kind === 'assignment' && mail.cause_id) {
-    const assignment = db.prepare(`SELECT id FROM current_rows WHERE domain='assignments.assignment' AND id=?
-      AND value_json ->> '$.origin.messageId'=?`).get(mail.cause_id, messageId);
-    const work = assignment ?? db.prepare(`SELECT id FROM current_rows WHERE domain='assignments.delivery'
-      AND value_json ->> '$.mail.messageId'=?`).get(messageId);
-    if (work) sourceId = String(work.id);
-  }
-  return { holder: { deviceId: world.deviceId, instanceId: world.instanceId }, sourceId };
+    WHERE message_id=? AND category IN ('message','assignment','delivery','correction') LIMIT 1`);
+  const delivery = db.prepare(`SELECT value_json FROM current_rows WHERE domain='assignments.delivery'
+    AND value_json ->> '$.mail.messageId'=?`);
+  return {
+    readRow: currentRow(db),
+    mapped: messageId => key(mapped.get(messageId) as MapRow),
+    pending: messageId => key(pending.get(messageId) as MapRow),
+    delivery: messageId => {
+      const row = delivery.get(messageId);
+      return row && JSON.parse(String(row.value_json)) as Delivery;
+    },
+  };
 }
 
 function currentRow(db: DatabaseSync) {
@@ -94,11 +81,11 @@ function currentRow(db: DatabaseSync) {
 // The same matter the world writer linked when it first published the owner's text.
 function ownerMatter(db: DatabaseSync, world: WorldAddress, message: Message): SourceKey | undefined {
   if (message.sender.kind !== 'owner' || message.causeKind !== 'assignment') return;
-  return correctedMatter(world, currentRow(db), message.causeId, () => undefined);
+  return correctedMatter(world, currentRow(db), message.causeId);
 }
 
 export function correctionMatter(db: DatabaseSync, world: WorldAddress, originalAction: OriginalSource): SourceKey | undefined {
-  return correctedMatter(world, currentRow(db), originalAction.causeId, id => letterSource(db, world, id));
+  return correctedMatter(world, currentRow(db), originalAction.causeId, committedLetters(db));
 }
 
 function verifyMail(ref: MailboxRef, message: Message, commandId: string) {

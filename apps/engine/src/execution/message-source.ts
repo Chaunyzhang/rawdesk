@@ -1,12 +1,13 @@
 import type { OriginalSource } from '@rawdesk/contracts/round';
 import type { SourceKey } from '@rawdesk/memory/originals';
-import { finalRoundSource, letterSource } from '../memory/consume-final.js';
+import { letterOriginal } from '@rawdesk/command-runtime/work-ports';
+import { committedLetters, finalRoundSource } from '../memory/consume-final.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { readExecutionScope, type WorldAddress } from '@rawdesk/contracts/base';
 
 // Dispatch and delivery letters are indexed under their work records' original IDs.
 export function messageSource(db: DatabaseSync, world: WorldAddress, messageId: string) {
-  const source = letterSource(db, world, messageId);
+  const source = letterOriginal(world, committedLetters(db), messageId);
   if (!source) throw new Error('Missing source message ' + messageId);
   return source;
 }

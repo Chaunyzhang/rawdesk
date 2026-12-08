@@ -110,7 +110,7 @@ it('RAW builds Skill实验室 and its reporting lines, appoints an Agent and del
       });
     }
     const relations = [['raw', 'lab-leader'], ['lab-leader', 'lab-pm'], ['lab-pm', 'lab-worker']].map(([from, to]) =>
-      ({ relationId: from + '/' + to, kind: 'supervises', from: { kind: 'role', id: from }, to: { kind: 'role', id: to } }));
+      ({ relationId: from + '/' + to, kind: 'link', from: { kind: 'role', id: from }, to: { kind: 'role', id: to } }));
     expect(await call('organization_update', { target: world, expectedVersion: directory.result.version,
       params: { subject: node, changes: { relations } } })).toMatchObject({ status: 'applied', result: { version: 3 } });
     const revision = await call('revisions_read', { target: world, params: { subject: node, version: 3 } });
