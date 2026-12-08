@@ -110,9 +110,9 @@ flowchart TB
 
 老板 2026-12-07：「交接由系统写成提示词，如果上岗的 Agent 要看之前的我们不是有原文模式和清空模式和摘要模式吗。他想要更多信息可以查记忆」「加个摘要模式，让他交接的时候大概知道要干嘛」。上岗提示词都含岗位设置、岗位信箱和工具说明。原文交接（`carry`，产品称无感交接）另附按目标容量选取的原文材料块。摘要交接（`summary`）只另附交出岗位的 Agent 写的摘要。清空交接（`clear`）只给基础提示词。三种方式都由接班 Agent 自行查记忆。
 
-**摘要从原会话取得。** 原岗空闲时直接开一轮，正在工作时等当前轮结束，期间保留原会话和它的控制权，新来信仍归原岗。系统请 Claude Code、Codex 或 agy 在原会话回答「在做什么、做到哪、接下来要干嘛」，只取这次成功轮终的正式回复。普通开轮和轮终回复是三家共用的驱动接面；会话内部压缩由厂商自行管理，公共契约没有可供交接引用的压缩正文。世界主机按接班模型的上下文容量，扣除设置、工具说明、输出预留和估算余量，用与 `carry` 相同的量法核完整摘要。该轮在交出方的原设备、原账号和原工作范围开，预留与实耗按原轮结算。跨机从已配对的执行机按原轮号取回回复，由主机构造提示词，经接班设备正常的首轮通道交付。
+**摘要从原会话取得。** 原岗空闲时直接开一轮，正在工作时等当前轮结束，期间保留原会话和它的控制权，新来信仍归原岗。系统请 Claude Code、Codex 或 agy 在原会话回答「在做什么、做到哪、接下来要干嘛」，只取这次成功轮终的正式回复。普通开轮和轮终回复是三家共用的驱动接面；会话内部压缩由厂商自行管理，公共契约没有可供交接引用的压缩正文。世界主机按接班模型的上下文容量，扣除设置、工具说明、输出预留和估算余量，用与 `carry` 相同的量法核完整摘要。该轮在交出方的原设备、原账号和原工作范围开，预留与实耗按原轮结算。摘要轮只接打断和必要的权限处理，未消费来信留给接班 Agent。本机可复用原活树，失去活树时凭已验证的原厂商会话句柄续开。远端由执行机确认原会话的旧树已安全退出，再用新树和同一厂商句柄续开。世界主机按原轮号收终稿，经接班设备正常的首轮通道交付。原代次从未建立厂商会话时，直接报告「原会话尚未建立」。
 
-**原文与系统信息的边界。** 老板原话：「以后不要统一叫信，原文就是原文，交接记录状态就是这种系统信息。你不要混到一起」。回复按交出岗位、原会话和原轮存本机硬盘，作为记忆引擎的原材料。交接进度由世界主机按交接号提供给桌面和 CLI，区分等原轮结束、正在写摘要、写好了待换人和失败原因。换人完成或失败结案即清掉临时步骤，摘要原文照常保存。账号掉线、原会话已关、等候或写作超时、空回复、目标容量不足，都将原因交还发起方，保留原任命，让发起方显式改选原文或清空。
+**原文与系统信息的边界。** 老板原话：「以后不要统一叫信，原文就是原文，交接记录状态就是这种系统信息。你不要混到一起」。回复按交出岗位、原会话和原轮存本机硬盘，作为记忆引擎的原材料。交接进度由世界主机按交接号提供给桌面和 CLI，区分等原轮结束、正在写摘要、写好了待换人和失败原因。原文、摘要、清空三种换人结案时，都在同一事务清掉临时步骤并将原受理回执改为终态。按该岗位的交接号可查结果，摘要原文照常保存。账号掉线、原会话已关、等候或写作超时、空回复、目标容量不足，都将原因交还发起方，保留原任命，让发起方显式改选原文或清空。
 
 ### 信何时处理完
 
@@ -227,6 +227,7 @@ F05 与 F07 共同使用 F01 已冻结的 `PendingRecovery`。各域登记原世
 |---|---|
 | 世界与岗位 | 岗位地址、会话和工具示例由 `ceo`、`owner/ceo` 改为 `raw`、`owner/raw`。组织创建/读取、节点类型、名册、模板来源、临时岗创建来源取代固定业务键和 `Worker.parent`。岗位设定里公司的话随模板走。 |
 | 范围、钱与授权 | `ScopeKind`、`RoundBinding`、会话令牌及 `OriginalSource` 用世界或节点。原 `businessId` 改为带类型的范围及节点 `scopeId`，`LedgerScope.kind=business` 改为 `node`，`BudgetSnapshot/AccountingSnapshot.business` 改为可选节点账 `node`；世界账及账号各单位独立。列出 `ScopeGrant`、预算/授权查询及筛选、`InboxItem`、`SystemMessage`、设备授权、审批与产物归属的实际输入输出。CLI 的 `--business` 过滤改为世界内的节点选择 `--node`，无参行为按本操作保留。 |
+| 换 Agent | 桌面、CLI 和 MCP 的 `occupancy.replace`、`occupancy.bindAccount`、`occupancy.selectAgent` 按 `harness.json` 提交 `carry / summary / clear`。桌面和 CLI 按 `round.json` 的 `OccupancyStatus.summaryHandoff` 显示摘要在办四态 waiting、opening、writing、ready；携 `params.handoffId` 查本岗结案，applied 带新代次、failed 带失败原因。三种方式均用原命令回执核结案。产品锁版时核对写作中、完成及失败后改选的实样。 |
 | 聊天与订阅 | 同表给出首次 `read` 取得 `resumeAfter`、历史 `read({cursor:nextCursor})`、`subscribe({after:resumeAfter})` 及断线 `subscribe({after:through})` 的完整样例。用同一消息号演示正常同笔发布和注入保存点失败后的原号补记、在途显示逐岗状态、删除后 `processed` 清空明细、断线及翻页不复活旧回执。对照新增 `publishedPosition / mailState` 和三种位置，CLI、MCP、锁版桌面同步。列入对端删信后的原号完成确认和派单详情的原文引用。映射原 `messages/replies/blindReplies/itemIds` 到有序条目、晚回执按键覆盖、F08 的草稿/轮变更及计时，以及移除的 `processedThrough`。 |
 | `conversation.deliveryStatus` | 保持现有世界、岗位、会话/命令或带来源代次的跨机查询及鉴权。`messages[]` 只列在途的逐岗轮内投递。新增 `processed[]`，每封已处理且可见的本地信返回一次 `{messageId,conversationId,completedPosition}`，无正文、收件人或逐岗回执。`corrections[]` 按更正原文及 corrects 关系独立返回原命令、目标和原动作。`peerDeliveries[]` 从设备记录、附件引用和记忆映射返回在途或整信完成状态。完成后省略 roles。无权或未命中不返回标识，`position` 继续随响应返回，CLI 和桌面用请求过滤和当前权限解释各数组。 |
 | 跨世界终态 `PeerMailAcknowledgement` | 两端同版割接。公共字段为 `{protocolMajor,connectionGeneration,mail,confirmedThrough,gaps,state}`。`mail` 含原 source、target、sourceGeneration、sourceSequence、commandId、paramsDigest、sourceCommitSequence、targetCommitSequence。`state=inFlight` 允许现有 roles 和附件进度；`state=processed` 必含收端世界的 `completedPosition`，省略 roles，附件按原资产引用报告。该位置须不早于原目标提交。`confirmedThrough/gaps` 仍是路由收件位置，不能当作岗位消费证明。 |
