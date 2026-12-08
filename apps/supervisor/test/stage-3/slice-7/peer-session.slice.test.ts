@@ -215,13 +215,14 @@ it('keeps a real remote tree, loses one reply, rejects two offline calls and rec
     await right.connect('wss://host.invalid', heldBy, 3);
     const checkpoint = join(executorRoot, 'trees', launch.tree.launchId);
     mkdirSync(checkpoint, { recursive: true });
-    writeFileSync(join(checkpoint, 'driver.json'), JSON.stringify({ admission: { permit: launch.permit,
+    const receipt = { state: 'possiblySent', sourceRef: launch.header.requestId };
+    writeFileSync(join(checkpoint, 'driver.json'), JSON.stringify({ tree: launch.tree, admission: { receipt, permit: launch.permit,
       requestId: launch.header.requestId, digest: launch.parameterDigest } }));
     // Let Task-17's real inspect register first while the old guardian still owns
     // the same local listener. RPC recovery must reuse that exact writer and generation.
     const existingHost = officialPeerHost(executorRoot, execution, executorRoot, socketDirectory(endpoint));
     try {
-      expect(await existingHost.inspect(launch, { world: A, execution, engineLaunchId: launchId, connectionGeneration: 3 })).toBe(true);
+      expect(await existingHost.inspect(launch, { world: A, execution, engineLaunchId: launchId, connectionGeneration: 3 })).toEqual(receipt);
     } finally { existingHost.detach(); }
     await supervisor.close();
     const second = await serveGuardian();

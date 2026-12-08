@@ -15,11 +15,15 @@ import type { TransferTree } from './vendor-hosts.js';
 
 export function transferLiveTree(current: Host, original: OriginalDispatch, ports: {
   root: string; sockets: string; directory: string; local: InstanceAddress; writerCall: WriterCall;
-  writer(): WriterIdentity | undefined; owns(): boolean; reportLoss(reason: string): Promise<unknown>;
+  writer(): WriterIdentity | undefined; owns(): boolean; reportLoss(reason: string, observation: unknown): Promise<unknown>;
 }): TransferTree {
   return async (next, activate) => {
     const { tree, header, open } = current;
     const round = open.permit.binding.round;
+    const owner = ports.writer();
+    if (!owner) throw Error('World writer unavailable before recycle');
+    let observation = await ports.writerCall(owner, 'registerHostObservation', { round, tree,
+      connectionGeneration: current.generation, engineLaunchId: current.registration.engineLaunchId });
     const entry = await readLaunch(ports.root, tree.launchId);
     if (!entry?.agent || !ports.writer() || !ports.owns() || !current.verified || !next.pid) throw Error('Original owner unavailable');
     const inventory = recordedIdentity(entry);
@@ -62,7 +66,12 @@ export function transferLiveTree(current: Host, original: OriginalDispatch, port
         await hostRequest(next, 'resumeReports', 'reportsResumed', {});
         return;
       }
-      const { request } = await ports.writerCall(writer, 'beginReconnect', { attemptId: round.attemptId }) as { request: TreeChallenge };
+      if (!observation) throw Error('Original round no longer owns this tree');
+      const binding = await ports.writerCall(writer, 'beginReconnect', { attemptId: round.attemptId, observation }) as {
+        request: TreeChallenge; observation: unknown };
+      const { request } = binding;
+      observation = binding.observation;
+      current.observation = observation;
       const verified = await prove({ kind: 'tree.challenge', tree, header: { ...header, requestId: request.header.requestId }, challenge: request.challenge });
       if (!equal(request.tree, tree)) throw Error('Writer changed original tree');
       current.handoff = { writer, identity: { ...verified, header: replyHeader(request.header) },
@@ -72,7 +81,7 @@ export function transferLiveTree(current: Host, original: OriginalDispatch, port
       await activate();
       await attachDriver(ports.local, current);
     } catch (error) {
-      if (ports.owns()) await ports.reportLoss('宿主已释放原树读取位置，接回尚未确认');
+      if (ports.owns()) await ports.reportLoss('宿主已释放原树读取位置，接回尚未确认', observation);
       throw error;
     }
   };

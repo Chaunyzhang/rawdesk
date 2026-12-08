@@ -1,3 +1,4 @@
+import { correctUnsentSettlement } from '@rawdesk/budget/settle';
 import { sessionWorkspaceAuthority } from '../mcp/peer-rpc.js';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual as equal } from 'node:util';
@@ -20,7 +21,7 @@ import type { WriterAction, Commit } from '../runtime/writer-commands.js';
 import type { DraftSink } from '../runtime/round-updates.js';
 import { checkIssuedPermission, closeAttemptApprovals, closePeerApprovals } from './peer-approval.js';
 import { reportWithApprovals } from './approval-commands.js';
-import { beginRoundReconnect, confirmRoundReconnect, markUnconfirmed, requireReconnectedReport } from './dispatch.js';
+import { beginRoundReconnect, confirmRoundReconnect, localHostObservation, markUnconfirmed, requireReconnectedReport } from './dispatch.js';
 import { sameVendorRound, InvalidDriverReport } from './ingest.js';
 import { ingestControlResponse, lookupIssuedIntervention, recordTreeControl } from './intervene.js';
 import { budgetFor } from './round-config.js';
@@ -30,7 +31,7 @@ import type { RoundAttempt } from '@rawdesk/contracts/round';
 import { watermark } from '@rawdesk/sqlite-store/world-db';
 import { archiveRemote } from './peer-archive.js';
 import { peerRoundAction } from './peer-round-actions.js';
-import { attemptRef, put, reconnectRef, type MailIntent } from './wake.js';
+import { attemptRef, openInputRef, put, reconnectRef, type MailIntent } from './wake.js';
 
 const driverFrame: (value: unknown) => boolean = getValidator();
 
@@ -47,6 +48,12 @@ function abandonedReport(tx: WriteTransaction, budget: ReturnType<typeof budgetF
       !sameInstance(link.peer, intent.execution) || !equal(tree, intent.tree) ||
       ('target' in report && (!equal(intent.round, report.target.round) || (vendor && !sameVendorRound(vendor, report.target)))) ||
       ('session' in report && !equal(report.session.tree, tree))) throw new InvalidDriverReport('Wrong abandoned round');
+  if (report.kind === 'driver.openRejected') {
+    const attempt = tx.readRow(attemptRef(attemptId))?.value as RoundAttempt | undefined;
+    if (report.attemptId !== attemptId || report.permitId !== permit.permitId || header.requestId !== intent.intentId ||
+        report.dispatch !== 'notSent' || !attempt || attempt.terminalSourceId || attempt.inputState === 'vendorAccepted' ||
+        attempt.inputState === 'consumed' || tx.readRow(openInputRef(attemptId))) throw new InvalidDriverReport('Conflicting original refusal');
+  }
   if ('session' in report) {
     const checkpoint = tx.readRow({ domain: 'execution.peerHandshake', id: attemptId })?.value.checkpoint as DriverCheckpoint | undefined;
     if (checkpoint?.driverLaunchId !== report.session.driverLaunchId) throw new InvalidDriverReport('Wrong original driver');
@@ -69,7 +76,8 @@ function abandonedReport(tx: WriteTransaction, budget: ReturnType<typeof budgetF
   const meter = report.kind === 'driver.meterReading' || (report.kind === 'driver.subagent' && report.event === 'usage') ? report.usage : undefined;
   const reading = meter?.reading ?? (report.kind === 'driver.usage' || report.kind === 'driver.terminal' ? report.reading : undefined);
   if (reading && reading.consumptionId !== permit.consumptionId) throw new InvalidDriverReport('Wrong original consumption');
-  if (report.kind === 'driver.terminal') tx.apply(budget.settle(tx, permit.consumptionId, report));
+  if (report.kind === 'driver.openRejected') tx.apply(correctUnsentSettlement(tx, permit, report));
+  else if (report.kind === 'driver.terminal') tx.apply(budget.settle(tx, permit.consumptionId, report));
   else if (report.kind === 'driver.usage') tx.apply(budget.correct(tx, report.reading));
   else if (meter) tx.apply(budget.recordMeter(tx, child ? { ...meter, child: true } : meter, undefined));
   put(tx, ref, { fingerprint, header, ...(!child && { fact: normalized }), commitSequence: tx.commitSequence });
@@ -109,20 +117,36 @@ export function roundWriterActions(deps: {
     const budget = budgetFor();
     let ignored = false;
     const result = commit('execution.report', tx => {
+      if (value.observation && !equal(value.observation, localHostObservation(tx, source, identity.engineLaunchId)))
+        return { outcome: 'stale' as const };
       if (reconnect) requireReconnectedReport(tx, value.attemptId, link, tree, report);
-      if (remote && intent) {
-        const ack = abandonedReport(tx, budget, intent, link, tree, report);
-        if (ack) { ignored = true; return ack; }
+      const abandoned = intent && (remote || report.kind === 'driver.openRejected')
+        ? abandonedReport(tx, budget, intent, link, tree, report) : undefined;
+      ignored = !!abandoned;
+      const receipt = abandoned ?? (report.kind === 'driver.controlResponse'
+        ? ingestControlResponse(db, tx, budget, link, tree, value.attemptId, report)
+        : reportWithApprovals(db, tx, budget, link, tree, report));
+      if (remote && intent && report.kind === 'driver.openRejected') {
+        const ref = { domain: 'execution.peerReceipt', id: intent.round.attemptId };
+        if (tx.readRow(ref)?.value.state !== 'rejected') put(tx, ref, { state: 'rejected', requestId: intent.intentId });
       }
-      if (report.kind === 'driver.controlResponse') return ingestControlResponse(db, tx, budget, link, tree, value.attemptId, report);
-      return reportWithApprovals(db, tx, budget, link, tree, report);
+      return receipt;
     });
+    if (result && 'outcome' in result && result.outcome === 'stale') return result;
     committed.postMessage(result);
+    if (report.kind === 'driver.openRejected' && intent) {
+      const control = liveControls.get(intent.round.role.roleId);
+      if (control?.attemptId === intent.round.attemptId) {
+        control.closePermissions?.();
+        liveControls.delete(intent.round.role.roleId);
+      }
+      if (!ignored) setImmediate(schedule);
+    }
     if (ignored) return result;
     if (report.kind === 'driver.roundOpenedV2' || report.kind === 'driver.accountState') deps.observeAccount?.(report.target);
     const round = report.target?.round;
     if (round && report.kind === 'driver.roundOpenedV2' &&
-        (!remote || value.remoteControl && holdsRound(db, round)))
+        (!remote || value.remoteControl) && holdsRound(db, round))
       liveControls.set(round.role.roleId, controlForRound(round, tree, link, value.remoteControl));
     const controls = round && liveControls.get(round.role.roleId);
     if (controls && controls.attemptId === round.attemptId) {
@@ -199,43 +223,62 @@ export function roundWriterActions(deps: {
       commit('execution.treeControlReceipt', tx => recordTreeControl(tx, value));
       return {};
     },
-    markUnconfirmed(value) {
-      const { round, reason } = value as { round: MailIntent['round']; reason: string };
-      const changed = commit('execution.unconfirmed', tx => {
-        const attempt = tx.readRow(attemptRef(round.attemptId))?.value as RoundAttempt | undefined;
-        if (!attempt || !equal(attempt.binding.round, round) || attempt.terminalSourceId ||
-            attempt.state === 'released' || attempt.state === 'terminated' ||
-            attempt.state === 'needsReconciliation' && tx.readRow(reconnectRef(round.attemptId))?.value.hostLost) return false;
-        markUnconfirmed(tx, { attemptId: round.attemptId, reason, hostLost: true });
-        return true;
+    registerHostObservation(value) {
+      return commit('execution.originalHost', tx => {
+        const observation = localHostObservation(tx, value.round.attemptId, identity.engineLaunchId);
+        if (observation && equal(observation.identity.round, value.round) && equal(observation.identity.tree, value.tree) &&
+            observation.generation === value.connectionGeneration && observation.identity.engineLaunchId === value.engineLaunchId)
+          return observation;
       });
-      if (!changed) return {};
-      if (liveControls.get(round.role.roleId)?.attemptId === round.attemptId) liveControls.delete(round.role.roleId);
-      committed.postMessage(watermark(db));
-      setImmediate(schedule);
-      return {};
+    },
+    markUnconfirmed({ observation, reason }) {
+      if (!observation) throw new InvalidDriverReport('Missing original host observation');
+      const id = observation.originalId;
+      const outcome = commit('execution.unconfirmed', tx => {
+        if (!equal(observation, localHostObservation(tx, id, identity.engineLaunchId))) return 'stale';
+        const attempt = tx.readRow(attemptRef(id))?.value as RoundAttempt | undefined;
+        if (!attempt || attempt.terminalSourceId || attempt.state === 'released' || attempt.state === 'terminated' ||
+            attempt.state === 'needsReconciliation' && tx.readRow(reconnectRef(id))?.value.hostLost) return 'unchanged';
+        markUnconfirmed(tx, { attemptId: id, reason, hostLost: true });
+        return 'applied';
+      });
+      if (outcome === 'applied') {
+        const role = observation.identity.round.role.roleId;
+        const control = liveControls.get(role);
+        if (control?.attemptId === id) { control?.closePermissions?.(); liveControls.delete(role); }
+        committed.postMessage(watermark(db));
+        setImmediate(schedule);
+      }
+      return { outcome };
     },
     reconnectRounds() {
-      return { remoteAttempts: remoteAttempts(), rounds: db.prepare(`SELECT send.id, send.value_json -> '$.identity.tree' AS tree
-        FROM current_rows holder JOIN current_rows send ON send.domain='execution.send'
+      const rows = db.prepare(`SELECT send.id FROM current_rows holder JOIN current_rows send ON send.domain='execution.send'
           AND send.id=holder.value_json->>'$.attemptId'
         WHERE NOT EXISTS (SELECT 1 FROM current_rows remote WHERE remote.domain='execution.remoteLaunch' AND remote.id=send.id)
           AND holder.domain='occupancy.current' AND holder.value_json->>'$.sessionId' IS NOT NULL
-          AND send.value_json->>'$.identity.agent.pid' IS NOT NULL`).all()
-        .map(row => ({ id: String(row.id), tree: JSON.parse(String(row.tree)) })) };
+          AND send.value_json->>'$.identity.agent.pid' IS NOT NULL`).all();
+      const rounds = rows.length ? commit('execution.originalHosts', tx => rows.flatMap(row => {
+        const observation = localHostObservation(tx, String(row.id), identity.engineLaunchId);
+        return observation ? [{ id: observation.originalId, tree: observation.identity.tree, observation }] : [];
+      })) : [];
+      return { remoteAttempts: remoteAttempts(), rounds };
     },
     beginReconnect(value) {
-      return commit('execution.beginReconnect', tx => beginRoundReconnect(tx, value.attemptId, identity.engineLaunchId));
+      return commit('execution.beginReconnect', tx => {
+        if (value.observation && !equal(value.observation, localHostObservation(tx, value.attemptId, identity.engineLaunchId)))
+          throw new InvalidDriverReport('Original host observation superseded');
+        return beginRoundReconnect(tx, value.attemptId, identity.engineLaunchId);
+      });
     },
     reconnectCheckpoint(value) {
-      const { round } = commit('execution.confirmReconnect', tx => confirmRoundReconnect(tx, value.attemptId,
+      const { round, observation } = commit('execution.confirmReconnect', tx => confirmRoundReconnect(tx, value.attemptId,
         value.link, value.identity, value.checkpoint));
       checkpoints.set(value.checkpoint.tree.launchId, value.checkpoint);
       if (value.checkpoint.liveRound) {
         liveControls.set(round.role.roleId, controlForRound(round, value.identity.tree, value.link));
         liveControls.get(round.role.roleId)?.permissions?.();
       }
-      return {};
+      return { observation };
     },
     checkpoint(value) {
       const resumed = commit('execution.reattach', tx => {
@@ -243,7 +286,7 @@ export function roundWriterActions(deps: {
         put(tx, { domain: 'execution.hostCommands', id: value.proxy.tree.launchId }, {
           tree: value.proxy.tree, link: value.link, driverLaunchId: value.checkpoint.driverLaunchId, capabilities: value.checkpoint.capabilities,
         });
-        return result;
+        return { ...result, observation: localHostObservation(tx, value.attemptId, identity.engineLaunchId) };
       });
       if (resumed.liveRound) {
         const round = resumed.liveRound.target.round;

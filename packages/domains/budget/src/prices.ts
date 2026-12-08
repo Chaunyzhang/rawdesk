@@ -122,7 +122,7 @@ export function repriceConsumption(tx: BudgetReader, consumptionId: string, tabl
   const { value: reservation, version } = reservationFor(tx, consumptionId);
   const { permit, currency } = reservation;
   if ((reservation.vendor ?? originalVendor) !== table.vendor || currency !== table.currency || reservation.state === 'released' ||
-      reservation.repricedVersions?.includes(table.version)) return changes;
+      reservation.rejectedRequestId || reservation.repricedVersions?.includes(table.version)) return changes;
   const models = new Set(table.models.map(entry => entry.model));
   const previousHold = moneyHold(reservation);
   const sources = new Set<string>();

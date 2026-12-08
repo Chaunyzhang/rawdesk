@@ -157,12 +157,13 @@ export function finishAttempt(tx: Reader, round: RoundRef, terminalSourceId: str
   return { rows: [change('occupancy.attempt', round.attemptId, row.version, { ...attempt, state: 'idle', terminalSourceId })] };
 }
 
-export function releaseUnsentAttempt(tx: Reader, round: RoundRef) {
+export function releaseUnsentAttempt(tx: Reader, round: RoundRef, rejection?: import('@rawdesk/contracts/driver').OpenRoundRejected) {
   const row = tx.readRow({ domain: 'occupancy.attempt', id: round.attemptId });
   const attempt = row?.value as RoundAttempt | undefined;
   if (!row || !attempt || !isDeepStrictEqual(attempt.binding.round, round)) throw conflict('occupancy.attempt');
   if (attempt.state === 'released') return { rows: [] };
-  if ((attempt.state !== 'starting' && attempt.state !== 'needsReconciliation') ||
+  const rejectedOpen = attempt.state === 'inRound' && rejection?.dispatch === 'notSent' && rejection.attemptId === round.attemptId;
+  if ((!rejectedOpen && attempt.state !== 'starting' && attempt.state !== 'needsReconciliation') ||
       attempt.inputState === 'vendorAccepted' || attempt.inputState === 'consumed' || attempt.terminalSourceId) {
     throw conflict('occupancy.openRejected');
   }

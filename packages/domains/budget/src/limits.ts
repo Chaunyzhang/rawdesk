@@ -53,9 +53,11 @@ type StoredLedger = LedgerBalance & {
   lastSource?: BudgetSource;
   windowObservedAtMs?: number;
   windowReportedBps?: number;
+  windowReadingVersion?: number;
   windowCycle?: number;
   creditsBalance?: { amount: number; observedAtMs: number };
-  pendingCredits?: { amount: number; throughMs: number }[];
+  creditsFirstObservedAtMs?: number;
+  pendingCredits?: { consumptionId: string; amount: number; throughMs: number }[];
 };
 
 function ledgerState(scope: LedgerScope, stored: Row | undefined, limitRow: Row | undefined) {
@@ -83,6 +85,7 @@ export function updateWindowReading(balance: StoredLedger, sample: WindowReading
   balance.used = quantity(sample.usedBps);
   balance.basis = sample.basis;
   balance.windowObservedAtMs = sample.basis.observedAtMs;
+  balance.windowReadingVersion = (balance.windowReadingVersion ?? 0) + 1;
   if (sample.basis.kind !== 'reported') return false;
   balance.windowReportedBps = balance.used;
   return lastReport !== undefined && balance.used < lastReport;

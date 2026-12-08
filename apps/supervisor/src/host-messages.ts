@@ -94,9 +94,10 @@ export function reportMessages(deps: {
 }): Record<string, HostMessageHandler> {
   const { closeToolReports, writerCall, onError } = deps;
   const failure: HostMessageHandler = async ({ current, send, releaseOpen, handedOver, reportLoss }, message) => {
+    const observation = current.observation;
     const failedOpen = message.params?.openFailed === true;
     if (failedOpen) await releaseOpen();
-    if (handedOver()) await reportLoss(String(message.params?.reason || message.method)).catch(onError);
+    if (handedOver()) await reportLoss(String(message.params?.reason || message.method), observation).catch(onError);
     else send(message);
     if (failedOpen) current.socket?.end();
   };
@@ -112,6 +113,11 @@ export function reportMessages(deps: {
     },
     credentials: relay,
     consume: relay,
+    async openRejected({ current, releaseOpen }) {
+      // The world writer already acknowledged the driver's original rejection.
+      await releaseOpen();
+      current.socket?.end();
+    },
     invalidDriverReport: failure,
     unconfirmed: failure,
     report({ current, send }, message) {
@@ -138,6 +144,8 @@ export function reportMessages(deps: {
             { ...target, attemptId, checkpoint: message.params })
           : await writerCall(target.writer, target.identity ? 'reconnectReport' : 'report',
             { link: target.link, tree: current.tree, attemptId, report: message.params });
+        if (message.params.kind === 'driver.checkpoint' && current.handoff === target)
+          current.observation = (result as { observation?: unknown } | undefined)?.observation;
         if (host.connected) host.send({ id: message.id, result }, () => {});
       } catch (error) { if (host.connected) host.send({ id: message.id, error: String(error) }, () => {}); }
     },

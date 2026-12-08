@@ -4,7 +4,8 @@ import { isDeepStrictEqual as equal } from 'node:util';
 import { canonicalJson, type WorldAddress, type InstanceAddress } from '@rawdesk/contracts/base';
 import { sameWorld, sameInstance } from '@rawdesk/contracts/devices';
 import { checkRemoteOpenRound, type AuthenticatedExecutionLink, type RemoteOpenRound } from '@rawdesk/contracts/devices/execution';
-import type { RegisteredAccount } from '@rawdesk/contracts/harness';
+import type { OpenRoundRejected } from '@rawdesk/contracts/driver';
+import type { RegisteredAccount, SendEvidence } from '@rawdesk/contracts/harness';
 import { getValidator as harnessValidator } from '@rawdesk/contracts/harness/validate';
 import { getValidator as treeValidator } from '@rawdesk/contracts/tree/validate';
 import type { TreeChallenge } from '@rawdesk/contracts/tree';
@@ -22,7 +23,7 @@ type Phase = 'queued' | 'spending' | 'opened' | 'rejected';
 type Registration = { launch: PeerLaunch; account: RegisteredAccount; contextDigest: string; phase: Phase };
 type Active = { record: Registration; stop: AbortController; done: Promise<void> };
 
-function rejection(launch: PeerLaunch, link: AuthenticatedExecutionLink) {
+export function rejection(launch: PeerLaunch, link: AuthenticatedExecutionLink): OpenRoundRejected {
   const { header, permit } = launch;
   return { kind: 'driver.openRejected', dispatch: 'notSent', attemptId: permit.binding.round.attemptId,
     permitId: permit.permitId, header: { ...header, engineLaunchId: link.engineLaunchId, connectionGeneration: link.connectionGeneration,
@@ -33,7 +34,7 @@ const validAccount = harnessValidator('#/definitions/RegisteredAccount');
 const validChallenge = treeValidator('#/definitions/TreeChallenge');
 
 interface OriginalProcess {
-  inspect(launch: PeerLaunch, link: AuthenticatedExecutionLink): Promise<boolean>;
+  inspect(launch: PeerLaunch, link: AuthenticatedExecutionLink): Promise<SendEvidence | undefined>;
   retire(launch: PeerLaunch): Promise<void>;
 }
 export function peerExecutor(root: string, local: InstanceAddress, run: PeerRun, process?: OriginalProcess) {
@@ -57,7 +58,8 @@ export function peerExecutor(root: string, local: InstanceAddress, run: PeerRun,
     }
     if (record.phase === 'rejected') return { launch: original, state: 'rejected', rejection: rejection(original, link) };
     if (inspect && process && (record.phase === 'opened' || record.phase === 'spending')) {
-      const found = await process.inspect(original, link).catch(() => false);
+      const found = await process.inspect(original, link).catch(() => undefined);
+      if (found?.state === 'notSent') return { launch: original, state: 'rejected', rejection: rejection(original, link) };
       if (!found && record.phase === 'spending') return { launch: original, state: 'unknown' };
       // A committed open remains an observed consumption after its process exits.
       return { launch: original, state: 'accepted' };

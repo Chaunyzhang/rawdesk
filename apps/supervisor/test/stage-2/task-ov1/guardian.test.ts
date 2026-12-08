@@ -38,12 +38,13 @@ it('closes a dispatched mail on physical IPC disconnect', () => {
 it('reports a writer-owned round missing from the local inventory for reconciliation', async () => {
   const tree = { launchId: 'gone', treeId: 'tree', treeGeneration: 1 };
   const writer = {}, round = { attemptId: 'attempt', role: { roleId: 'role' } };
+  const observation = { originalId: round.attemptId, identity: { round, tree, engineLaunchId: 'writer', open: { requestId: 'open' } }, generation: 1, version: 2 };
   const writerCall = vi.fn(async (_writer: object, action: string, _value?: unknown) =>
-    action === 'reconnectRounds' ? { rounds: [{ id: round.attemptId, tree }] } : { expectedRound: round });
+    action === 'reconnectRounds' ? { rounds: [{ id: round.attemptId, tree, observation }] } : {});
   const service = hostReconnect({ instanceRoot: '/nonexistent-rawdesk-ov1', writers: new Map([['world', writer]]),
     hosts: new Map(), writerCall } as never);
   await service.reconnectHosts();
-  expect(writerCall).toHaveBeenCalledWith(writer, 'markUnconfirmed', { round, reason: expect.any(String) });
+  expect(writerCall).toHaveBeenCalledWith(writer, 'markUnconfirmed', { observation, reason: expect.any(String) });
 });
 
 it('treeControl returns the command error on the wire when writer identity differs', async () => {
@@ -74,10 +75,10 @@ it('stops waiting for a live proxy that never published ready when its seat is c
 it('finishes reconciliation of the other round before returning when one lost its permit', async () => {
   const writer = {}, round = { attemptId: 'second', role: { roleId: 'second' } };
   const started = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
-  const writerCall = vi.fn(async (_writer: object, action: string, value?: { attemptId?: string }) => {
+  const writerCall = vi.fn(async (_writer: object, action: string, value?: { observation?: { originalId: string } }) => {
     if (action === 'reconnectRounds') return { rounds: ['first', 'second'].map(id =>
-      ({ id, tree: { launchId: id }, ...(id === 'second' && { round }) })) };
-    if (action === 'beginReconnect' && value?.attemptId === 'first') throw Error('No original confirmed send');
+      ({ id, tree: { launchId: id }, observation: { originalId: id, identity: { engineLaunchId: 'writer', open: { requestId: id } }, generation: 1, version: 2 } })) };
+    if (action === 'markUnconfirmed' && value?.observation?.originalId === 'first') throw Error('No original confirmed send');
     if (action === 'markUnconfirmed') { started.resolve(); await finish.promise; }
     return { expectedRound: round };
   });

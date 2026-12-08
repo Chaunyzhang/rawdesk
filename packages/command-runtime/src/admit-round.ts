@@ -7,7 +7,7 @@ import { budgetConflict, limitTarget, setLimit } from '@rawdesk/budget/limits';
 import { consumePermit, observeCreditsBalance, releaseUnsent, reservationFor, reserve,
   type AccountBudgetState, type CreditBalance, type ReservationInput } from '@rawdesk/budget/reserve';
 import { localPrices } from '@rawdesk/budget/prices';
-import { correct, priceUsage, recordMeter, settle, type BudgetMeter, type PriceLookup } from '@rawdesk/budget/settle';
+import { correct, correctUnsentSettlement, priceUsage, recordMeter, settle, type BudgetMeter, type PriceLookup } from '@rawdesk/budget/settle';
 import { readRegisteredAccount } from '@rawdesk/occupancy/accounts';
 import { bind, checkHolder, finishAttempt, releaseUnsentAttempt, start } from '@rawdesk/occupancy/attempt';
 import { readInstalledPresets, readNodeScopeCapabilities } from '@rawdesk/organization/world-preset';
@@ -118,8 +118,10 @@ export function rejectRound(tx: TransactionReader, open: Pick<OpenRoundV2, 'head
       !isDeepStrictEqual(report.header.sender, header.receiver) || !isDeepStrictEqual(report.header.receiver, header.sender)) {
     throw budgetConflict('budget.openRejected.request');
   }
-  const changes = releaseUnsent(tx, permit, report);
-  const attempt = releaseUnsentAttempt(tx, permit.binding.round);
+  if (tx.readRow({ domain: 'execution.openInput', id: permit.binding.round.attemptId })) throw budgetConflict('budget.openRejected.input');
+  const reservation = tx.readRow({ domain: 'budget.reservation', id: permit.intentId });
+  const changes = reservation?.value.state === 'settled' ? correctUnsentSettlement(tx, permit, report) : releaseUnsent(tx, permit, report);
+  const attempt = releaseUnsentAttempt(tx, permit.binding.round, report);
   return withBudgetAlerts(tx, { ...changes, rows: [...changes.rows, ...attempt.rows] });
 }
 

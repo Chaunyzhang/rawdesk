@@ -15,7 +15,7 @@ import {
 } from '@rawdesk/process-platform/process-identity';
 import { challengeTree } from './control.js';
 import { type openDevInstance, reapProcesses, reportErrors, waitForDevStop } from './dev-instance.js';
-import type { OpenRound, HostPeer, Host, hostSessions } from './host-session.js';
+import { readOriginalAdmission, type OpenRound, type HostPeer, type Host, type hostSessions } from './host-session.js';
 import type { hostTrees } from './host-trees.js';
 import { recordedIdentity } from './inventory.js';
 import { reconnectInventory, registerTreeController } from './reconnect.js';
@@ -87,6 +87,11 @@ export function hostReconnect(deps: {
     await Promise.all(positions.map(async proxy => {
       const host = hosts.get(proxy.tree.launchId);
       if (!host || host.registration.engineLaunchId === writer.engineLaunchId) return;
+      const priorGeneration = host.generation;
+      const observation = await writerCall(writer, 'registerHostObservation', { round: host.open.permit.binding.round, tree: host.tree,
+        connectionGeneration: priorGeneration, engineLaunchId: host.registration.engineLaunchId });
+      if (hosts.get(proxy.tree.launchId) !== host || host.generation !== priorGeneration) return;
+      host.observation = observation;
       const challenge = { kind: 'driver.handshake' as const, tree: proxy.tree, challenge: randomUUID(),
         header: { ...host.header, requestId: randomUUID(), engineLaunchId: writer.engineLaunchId,
           connectionGeneration: host.generation + 1 } };
@@ -98,22 +103,24 @@ export function hostReconnect(deps: {
   }
 
   async function reconnectHosts() {
-    type Candidate = { id: string; tree: TreeRef; round?: OpenRound['permit']['binding']['round'] };
+    type Observation = { generation: number; identity: { engineLaunchId: string;
+      open: Parameters<typeof readOriginalAdmission>[1] & { driverLaunchId?: string } } };
+    type Candidate = { id: string; tree: TreeRef; observation: Observation };
     const rounds = new Map<string, Candidate & { writer: WriterIdentity }>();
     for (const writer of writers.values()) {
       const result = await writerCall(writer, 'reconnectRounds') as { rounds: Candidate[] };
       for (const round of result.rounds) if (!hosts.has(round.tree.launchId)) rounds.set(round.tree.launchId, { ...round, writer });
     }
     if (!rounds.size) return;
-    const bindings = new Map<string, { request: TreeChallenge; permit: OpenRound['permit'] }>();
+    const bindings = new Map<string, { request: TreeChallenge; permit: OpenRound['permit']; observation: Observation }>();
     const drivers = new Map<string, number>();
     const results = await reconnectInventory(instanceRoot, versionRoot, local, {
       async binding(controller, tree) {
         const round = rounds.get(tree.launchId);
         if (!round || !isDeepStrictEqual(controller, local) || !isDeepStrictEqual(round.tree, tree))
           throw new Error('No matching world send');
-        const binding = await writerCall(round.writer, 'beginReconnect', { attemptId: round.id }) as {
-          request: TreeChallenge; expectedRound: OpenRound['permit']['binding']['round']; permit: OpenRound['permit'] };
+        const binding = await writerCall(round.writer, 'beginReconnect', { attemptId: round.id, observation: round.observation }) as {
+          request: TreeChallenge; permit: OpenRound['permit']; observation: Observation };
         bindings.set(tree.launchId, binding);
         return { ...binding, proxyHeader: binding.request.header };
       },
@@ -146,7 +153,7 @@ export function hostReconnect(deps: {
           const challenge: DriverHandshake = { ...request, kind: 'driver.handshake' };
           const link = { local, peer: header.receiver, engineLaunchId: writer.engineLaunchId,
             connectionGeneration: header.connectionGeneration };
-          const host: Host = { child, header, open: { permit, tree, header }, tree, seat: { role, occupancyGeneration },
+          const host: Host = { child, header, observation: bindings.get(tree.launchId)!.observation, open: { permit, tree, header }, tree, seat: { role, occupancyGeneration },
             registration: { ...local, engineLaunchId: writer.engineLaunchId }, generation: link.connectionGeneration,
             verified: true, environment: hello.params.environment, credentialNames: hello.params.credentialNames,
             handoff: { identity, writer, link, challenge, proxy: { tree, positions: identity.positions } } };
@@ -158,13 +165,25 @@ export function hostReconnect(deps: {
       },
     }).catch(error => [...rounds.values()].map(({ tree }) => ({ tree, status: 'unconfirmed' as const, reason: String(error) })));
     const byLaunch = new Map(results.map(entry => [entry.tree.launchId, entry]));
-    await Promise.all([...rounds.values()].map(async ({ id, tree, writer, round: original }) => {
+    await Promise.all([...rounds.values()].map(async ({ id, tree, writer, observation }) => {
       const result = byLaunch.get(tree.launchId);
       if (result?.status === 'reported') return;
       try {
-        const round = bindings.get(tree.launchId)?.permit.binding.round ?? original ??
-          (await writerCall(writer, 'beginReconnect', { attemptId: id }) as { expectedRound: OpenRound['permit']['binding']['round'] }).expectedRound;
-        await writerCall(writer, 'markUnconfirmed', { round, reason: result?.reason ?? 'Original tree missing from inventory' });
+        const registered = bindings.get(tree.launchId)?.observation ?? observation;
+        const { open, engineLaunchId } = registered.identity;
+        if (open.driverLaunchId) {
+          const saved = await readOriginalAdmission(instanceRoot, open).catch(() => undefined);
+          if (saved?.receipt.state === 'notSent' && saved.driverLaunchId === open.driverLaunchId) {
+            const link = { local, peer: local, engineLaunchId, connectionGeneration: registered.generation };
+            await writerCall(writer, 'report', { observation: registered, tree, attemptId: id, link,
+              report: { kind: 'driver.openRejected', attemptId: id, permitId: open.permit.permitId, dispatch: 'notSent',
+                header: { protocolMajor: 1, sender: local, receiver: local, engineLaunchId, connectionGeneration: registered.generation,
+                  requestId: open.requestId }, error: { code: 'HOST_OFFLINE', retry: 'none', location: 'execution.openRound', correlationId: open.requestId } } });
+            return;
+          }
+        }
+        await writerCall(writer, 'markUnconfirmed', { observation: registered,
+          reason: result?.reason ?? 'Original tree missing from inventory' });
       } catch (error) {
         console.error('Could not mark original round unconfirmed', id, error);
       }

@@ -1,3 +1,4 @@
+import type { PendingOriginal } from './pending-recovery.js';
 import { sameInstance } from '@rawdesk/contracts/devices';
 import { launchRef } from './peer-placement.js';
 import { randomUUID } from 'node:crypto';
@@ -9,8 +10,9 @@ import { getValidator as driverValidator } from '@rawdesk/contracts/driver/valid
 import type { RoundAttempt } from '@rawdesk/contracts/round';
 import type { TreeChallenge, TreeIdentityReport } from '@rawdesk/contracts/tree';
 import { getValidator as treeValidator } from '@rawdesk/contracts/tree/validate';
-import type { WriteTransaction } from '@rawdesk/command-runtime/ports';
+import type { TransactionReader, WriteTransaction } from '@rawdesk/command-runtime/ports';
 import { checkInboundHeader, type AuthenticatedRoundLink, type BudgetPort, type DriverReport } from '@rawdesk/command-runtime/round-ports';
+import { grantRef } from '@rawdesk/privacy/grant';
 import { injectCredentials, type AuthenticatedExecution } from '@rawdesk/privacy/injection';
 import { releaseUnsentAttempt } from '@rawdesk/occupancy/attempt';
 import { canCarryCredentialGrant, readInstalledPresets, readNodeScopeCapabilities } from '@rawdesk/organization/world-preset';
@@ -28,6 +30,13 @@ export function consumeOpenPermit(tx: WriteTransaction, budget: BudgetPort, perm
   const attempt = tx.readRow(attemptRef(permit.binding.round.attemptId))?.value;
   if (attempt?.state !== 'starting' || attempt.inputState !== 'possiblySent')
     throw new Error('No committed send for this permit');
+  if (sameInstance(permit.binding.execution, tx.world)) {
+    const intent = tx.readRow(intentRef(permit.binding.round.attemptId))?.value as MailIntent | undefined;
+    const scope = readExecutionScope(tx.world.worldId, permit.binding);
+    if (intent?.credentials.some(([credentialRef, version]) => version > 0 &&
+        tx.readRow(grantRef({ ...scope, execution: permit.binding.execution, credentialRef }))?.version !== version))
+      return 'notSent' as const;
+  }
   tx.apply(budget.consumePermit(tx, permit));
   return 'consumed' as const;
 }
@@ -123,7 +132,7 @@ export function confirmTree(tx: WriteTransaction, attemptId: string, link: Authe
   put(tx, ref, { ...send, identity });
 }
 
-type UnconfirmedSend = { attemptId: string; reason: string; invalidFormat?: boolean };
+type UnconfirmedSend = { attemptId: string; reason: string; invalidFormat?: boolean; originalLink?: HarnessOpen['header'] };
 
 function originalSend(tx: WriteTransaction, id: string) {
   const intent = tx.readRow(intentRef(id))?.value as MailIntent | undefined;
@@ -137,18 +146,45 @@ function originalSend(tx: WriteTransaction, id: string) {
   return { intent, identity, permit };
 }
 
+// Capture the writer's original send before the supervisor observes the process.
+export function localHostObservation(tx: TransactionReader, id: string, writer: string) {
+  const send = tx.readRow({ domain: 'execution.send', id });
+  const intent = tx.readRow(intentRef(id))?.value as MailIntent | undefined;
+  const original = send?.value.identity as TreeIdentityReport | undefined;
+  if (!intent || !send || !original?.agent || !sameInstance(intent.execution, tx.world)) return;
+  const holder = tx.readRow({ domain: 'occupancy.current', id: intent.round.role.roleId });
+  if (holder?.value.attemptId !== id || holder.value.sessionId !== intent.round.sessionId ||
+      holder.value.occupancyGeneration !== intent.round.occupancyGeneration) return;
+  const permit = tx.readRow({ domain: 'budget.reservation', id: intent.intentId })?.value.permit as RoundPermit | undefined;
+  if (!permit || !isDeepStrictEqual(permit.binding.round, intent.round)) return;
+  const reconnect = tx.readRow(reconnectRef(id));
+  const request = reconnect?.value.request as TreeChallenge | undefined;
+  const commands = tx.readRow({ domain: 'execution.hostCommands', id: intent.tree.launchId });
+  const host = commands?.value.link as AuthenticatedRoundLink | undefined;
+  const origin = request?.header ?? original.header;
+  const link = host && host.connectionGeneration >= origin.connectionGeneration ? host : origin;
+  return { world: tx.world, domain: 'execution.send', originalId: id, version: send.version,
+    generation: link.connectionGeneration, identity: { round: intent.round, tree: original.tree, writer,
+      open: { tree: intent.tree, permit, requestId: intent.intentId, digest: send.value.parameterDigest,
+        ...(commands && { driverLaunchId: commands.value.driverLaunchId }) },
+      engineLaunchId: link.engineLaunchId, reconnectVersion: reconnect?.version ?? 0, commandsVersion: commands?.version ?? 0 },
+    evidenceRefs: [intent.intentId, original.challenge] } satisfies PendingOriginal<'execution.send', object>;
+}
+
 export function beginRoundReconnect(tx: WriteTransaction, id: string, engineLaunchId: string) {
   const { intent, identity, permit } = originalSend(tx, id);
   const ref = reconnectRef(id);
   const state = tx.readRow(ref)?.value;
   const previous = state?.request as TreeChallenge | undefined;
+  const host = tx.readRow({ domain: 'execution.hostCommands', id: intent.tree.launchId })?.value.link as AuthenticatedRoundLink | undefined;
+  const generation = Math.max((previous ?? identity).header.connectionGeneration, host?.connectionGeneration ?? 0) + 1;
   const request: TreeChallenge = { kind: 'tree.challenge', tree: intent.tree, challenge: randomUUID(),
     header: { ...identity.header, sender: identity.header.receiver, receiver: identity.header.sender,
-      requestId: randomUUID(), engineLaunchId, connectionGeneration: (previous ?? identity).header.connectionGeneration + 1 } };
+      requestId: randomUUID(), engineLaunchId, connectionGeneration: generation } };
   // Import the last confirmation when upgrading an existing in-flight round.
   if (state?.identity && typeof state.driverLaunchId === 'string') rememberProviderHost(tx, id, state.driverLaunchId, intent.tree);
   put(tx, ref, state?.hostLost === true ? { request, hostLost: true } : { request });
-  return { request, expectedRound: intent.round, permit };
+  return { request, expectedRound: intent.round, permit, observation: localHostObservation(tx, id, engineLaunchId) };
 }
 
 // Commit the kernel-verified tree and the surviving SDK's checkpoint together. The
@@ -188,7 +224,7 @@ export function confirmRoundReconnect(tx: WriteTransaction, id: string, link: Au
   });
   put(tx, ref, { request, identity, driverLaunchId: checkpoint.driverLaunchId,
     ...(!live && state?.hostLost === true && { hostLost: true }) });
-  return { round: intent.round };
+  return { round: intent.round, observation: localHostObservation(tx, id, link.engineLaunchId) };
 }
 
 export function requireReconnectedReport(tx: WriteTransaction, id: string, link: AuthenticatedRoundLink,
@@ -212,6 +248,11 @@ export function markUnconfirmed(tx: WriteTransaction, send: UnconfirmedSend & { 
   const ref = attemptRef(attemptId);
   const attempt = tx.readRow(ref)?.value as RoundAttempt | undefined;
   if (!attempt || attempt.terminalSourceId || attempt.state === 'released' || attempt.state === 'terminated') return;
+  if (send.originalLink) {
+    const { engineLaunchId, connectionGeneration } = send.originalLink;
+    const current = localHostObservation(tx, attemptId, engineLaunchId);
+    if (current && (current.identity.engineLaunchId !== engineLaunchId || current.generation !== connectionGeneration)) return;
+  }
   const intent = tx.readRow(intentRef(attemptId))!.value as MailIntent;
   const permit = tx.readRow({ domain: 'budget.reservation', id: intent.intentId })!.value.permit as RoundPermit;
   const itemId = invalidReportItemId(attemptId);
@@ -265,7 +306,7 @@ export async function dispatchWake(dispatch: NonNullable<ReturnType<typeof prepa
   catch (error) {
     const attemptId = dispatch.frame.permit.binding.round.attemptId;
     const invalidFormat = error instanceof SyntaxError || (error instanceof InvalidDriverReport && error.message === 'Invalid driver report');
-    await ports.unconfirmed({ attemptId, reason: error instanceof Error ? error.message : String(error), ...(invalidFormat && { invalidFormat }) });
+    await ports.unconfirmed({ attemptId, originalLink: dispatch.frame.header, reason: error instanceof Error ? error.message : String(error), ...(invalidFormat && { invalidFormat }) });
     throw error;
   }
 }
