@@ -125,7 +125,8 @@ flowchart LR
 | `packages/sqlite-store/src/source-visibility.ts` | G01 → G05 → G06 → G11 |
 | `apps/engine/src/runtime/final-reader.ts` | G01 → G05 → G06 → G08 → G18 |
 | `packages/sqlite-store/src/read-worker.ts` | G01 → G05 → G06 → G08 → G11 → G14 → G15 |
-| `apps/engine/src/runtime/world-views.ts`、`packages/sqlite-store/src/group-read.ts` | G01 → G05 → G06 → G11 → G14 |
+| `apps/engine/src/runtime/world-views.ts` | G01 → G05 → G06 → G11 → G14 |
+| `packages/sqlite-store/src/group-read.ts` | G01 → G05 → G06 → G11 → G14 → G15 |
 | `packages/sqlite-store/src/work-source.ts` | G01 → G05 → G08 |
 | `apps/engine/src/runtime/activity-page.ts` | G01 → G05 → G10 |
 | `apps/engine/src/runtime/readers.ts`、`packages/sqlite-store/src/conversation-page.ts` | G01 → G05 → G11 |
@@ -149,6 +150,7 @@ flowchart LR
 | `packages/sqlite-store/src/writer.ts` | G04 → G05 → G06 → G08 → G15 → G18 |
 | `packages/sqlite-store/src/memory-publication*.ts`（G06 从 writer.ts 拆出的记忆发布与补记，包内私有，不进 package.json 导出） | G06 → G11 → G12 → G15 |
 | `apps/supervisor/test/stage-2/task-wire/mailbox-proof.ts` | G04 → G05 → G10 → G11（G10 只适配其中的 activity.query/activity.subscribe，五读负载仍按 G04 → G05 → G11） |
+| `apps/supervisor/test/stage-2/task-wire/placement.ts` | G15 |
 | `apps/supervisor/test/stage-3/slice-i14/performance.ts` | G04 → G05 → G11 |
 | `apps/engine/src/mcp/tool-schema.ts` | G04 → G05 → G11 → G12 → G14 → G18 |
 | `apps/engine/src/execution/role-input.ts`、`packages/command-runtime/src/organization-commands.ts`、`packages/domains/organization/src/{relations.ts,workers.ts}` | G04 → G05 → G12 |
