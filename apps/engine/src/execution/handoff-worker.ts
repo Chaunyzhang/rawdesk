@@ -27,7 +27,7 @@ import { mailNotSent } from './intervene.js';
 import { releaseExitedResources } from './subagent-reports.js';
 import { abandonedRequest, closeProviderRequests } from './provider-requests.js';
 import { settingsFor } from './role-input.js';
-import { attemptRef, deliveryRef, inputRef, intentRef, nextMailSelection, openInputRef, put, refreshWake, requeueUnsentMail, type FrozenLetterState, type MailIntent, type RoundBatch } from './wake.js';
+import { attemptBatchKeys, attemptRef, deliveryRef, inputRef, intentRef, nextMailSelection, openInputRef, put, refreshWake, requeueUnsentMail, type FrozenLetterState, type MailIntent, type RoundBatch } from './wake.js';
 
 type CarryRequest = Parameters<typeof prepareHandoffMaterial>[2];
 type Profile = {
@@ -179,49 +179,40 @@ function retireInputs(db: DatabaseSync, tx: WriteTransaction, attempt: RoundAtte
     }
   }
   if (!released && open && openChanged) put(tx, openInputRef(round.attemptId), { ...open, letters: openLetters });
-  const letters = db.prepare(`SELECT id, value_json ->> '$.promptId' AS prompt FROM current_rows
-    WHERE domain='execution.mailInput' AND value_json ->> '$.attemptId'=? AND value_json ->> '$.promptId' IS NOT NULL`).all(round.attemptId);
-  const seenPrompts = new Set<string>();
-  const promptRows = [
-    ...letters.map(row => ({ rowId: String(row.id), prompt: String(row.prompt) })),
-    ...db.prepare(`SELECT id FROM current_rows WHERE domain='execution.mailBatch'
-      AND (value_json ->> '$.attemptId'=? OR value_json ->> '$.target.round.attemptId'=?)`).all(round.attemptId, round.attemptId)
-      .flatMap(row => {
-        const prompt = String(row.id);
-        const stored = tx.readRow(batchRef(prompt))?.value as RoundBatch | undefined;
-        return (stored?.messageIds ?? []).map(id => ({ rowId: JSON.stringify([id, round.role.roleId]), prompt }));
-      }),
-  ];
-  for (const { rowId, prompt } of promptRows) {
+  const [lo, hi] = attemptBatchKeys(round.attemptId);
+  const promptIds = new Set<string>();
+  for (const row of db.prepare(`SELECT id FROM current_rows WHERE domain='execution.attemptBatch' AND id>=? AND id<?`).all(lo, hi)) {
+    const [, prompt] = JSON.parse(String(row.id)) as [string, string];
+    promptIds.add(prompt);
+  }
+  for (const prompt of promptIds) {
     const batch = tx.readRow(batchRef(prompt))?.value as RoundBatch | undefined;
-    const evidence = batch?.sendEvidence;
+    if (!batch || !isDeepStrictEqual(batch.target?.round, round)) continue;
+    const evidence = batch.sendEvidence;
     if (evidence?.state === 'notSent') {
-      if (!seenPrompts.has(prompt)) mailNotSent(tx, prompt, evidence.sourceRef);
-      seenPrompts.add(prompt);
+      mailNotSent(tx, prompt, evidence.sourceRef);
       continue;
     }
-    const mail = tx.readRow({ domain: 'conversations.roundDelivery', id: rowId })?.value as MessageDelivery | undefined;
-    if (mail && (mail.state === 'dispatching' || mail.state === 'vendorAccepted' || mail.state === 'needsReconciliation')) {
-      // A single batch may have a vendor acknowledgement for only some letters.
-      const evidenceRef = mail.evidenceRef ?? evidence?.sourceRef;
-      tx.apply(recordDelivery(tx, { ...mail, state: 'needsReconciliation', ...(evidenceRef && { evidenceRef }) }));
-    }
-    if (!seenPrompts.has(prompt) && batch) {
-      seenPrompts.add(prompt);
-      const updatedLetters: Record<string, FrozenLetterState> = { ...batch.letters };
-      let changed = false;
-      for (const msgId of batch.messageIds) {
-        const prev = updatedLetters[msgId];
-        if (prev?.state === 'consumed' || prev?.state === 'nextRound') continue;
-        const ref = prev?.evidenceRef ?? evidence?.sourceRef;
-        const nextState: FrozenLetterState = { state: 'needsReconciliation', ...(ref && { evidenceRef: ref }) };
-        if (!isDeepStrictEqual(prev, nextState)) {
-          updatedLetters[msgId] = nextState;
-          changed = true;
-        }
+    const updatedLetters: Record<string, FrozenLetterState> = { ...batch.letters };
+    let changed = false;
+    for (const msgId of new Set(batch.messageIds)) {
+      const mail = tx.readRow(roundDeliveryRef(msgId, round.role))?.value as MessageDelivery | undefined;
+      if (mail && isDeepStrictEqual(mail.round, round) &&
+          (mail.state === 'dispatching' || mail.state === 'vendorAccepted' || mail.state === 'needsReconciliation')) {
+        // A single batch may have a vendor acknowledgement for only some letters.
+        const evidenceRef = mail.evidenceRef ?? updatedLetters[msgId]?.evidenceRef ?? evidence?.sourceRef;
+        tx.apply(recordDelivery(tx, { ...mail, state: 'needsReconciliation', ...(evidenceRef && { evidenceRef }) }));
       }
-      if (changed) put(tx, batchRef(prompt), { ...batch, letters: updatedLetters });
+      const prev = updatedLetters[msgId];
+      if (prev?.state === 'consumed' || prev?.state === 'nextRound') continue;
+      const ref = prev?.evidenceRef ?? evidence?.sourceRef;
+      const nextState: FrozenLetterState = { state: 'needsReconciliation', ...(ref && { evidenceRef: ref }) };
+      if (!isDeepStrictEqual(prev, nextState)) {
+        updatedLetters[msgId] = nextState;
+        changed = true;
+      }
     }
+    if (changed) put(tx, batchRef(prompt), { ...batch, letters: updatedLetters });
   }
 }
 

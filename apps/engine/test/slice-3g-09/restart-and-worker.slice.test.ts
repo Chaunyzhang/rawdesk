@@ -3,29 +3,66 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { expect, it } from 'vitest';
+import { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
 import { execute } from '@rawdesk/command-runtime/execute';
 import { ledgerId } from '@rawdesk/budget/limits';
+import { originalId } from '@rawdesk/memory/originals';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import type { RoleAddress } from '@rawdesk/contracts/base';
 import type * as D from '@rawdesk/contracts/driver';
+import type { OriginalRecord } from '@rawdesk/contracts/original';
+import type { OriginalSource } from '@rawdesk/contracts/round';
+import type { AssignmentView } from '@rawdesk/contracts/work';
 import { confirmTree, markUnconfirmed } from '../../src/execution/dispatch.js';
 import { ingestInterventionReport } from '../../src/execution/intervene.js';
 import { reconcileAction } from '../../src/execution/provider-requests.js';
 import { collectControlEvent, readRoundActivity } from '../../src/execution/round-activity.js';
 import { liveBoundaryBlockers } from '../../src/execution/wait-boundary.js';
 import { available, deliveryRef, nextMailSelection, openInputRef, put, type RoundBatch } from '../../src/execution/wake.js';
+import { applyPendingCollection, readPendingChanges, resolvePendingChange } from '../../src/memory/consume-final.js';
+import { mailEvidence } from '../../src/memory/mail-evidence.js';
 import { ceo, editor, fixture, host, owner, repo, studio, world } from '../stage-2/task-4/fixture.js';
 import { header, scope } from '../stage-2/task-11/fixture.js';
 
-it('survives world database restart with partial consumed deletion, temp Worker continuation workspace, control activity, sibling isolation, and budget exhaustion', () => {
+function flushPendingMemory(f: ReturnType<typeof fixture>) {
+  const unexpected = () => { throw new Error('Unexpected pending source'); };
+  const evidence: Parameters<typeof resolvePendingChange>[2] = {
+    mail: mailEvidence(f.db, world.worldId),
+    round(source) {
+      const row = f.db.prepare("SELECT value_json FROM current_rows WHERE domain='execution.finalEvidence' AND id=?")
+        .get(source.sourceId) as { value_json?: unknown } | undefined;
+      if (!row?.value_json) throw new Error('Missing finalEvidence for ' + source.sourceId);
+      const { kind, body, scopeId, worldId, scope: s, occurredAtMs, conversationId, author, approvalAction } =
+        JSON.parse(String(row.value_json)) as OriginalRecord & { approvalAction?: OriginalSource };
+      if (kind !== 'result' && kind !== 'action') throw new Error('Invalid round source');
+      return { kind, ...(approvalAction && { approvalAction }), context: {
+        body, ...(scopeId !== undefined && { scopeId }), scope: s, worldId, occurredAtMs,
+        ...(conversationId !== undefined && { conversationId }),
+        author: author ?? { ...world, kind: 'role', subjectId: source.round.role.roleId },
+      } };
+    },
+    owner: unexpected,
+    approval: unexpected,
+    event: () => [],
+  };
+  const pending = readPendingChanges(f.db);
+  if (!pending.length) return;
+  const entries = pending.map(change => resolvePendingChange(f.db, change, evidence));
+  f.write(tx => applyPendingCollection(f.db, world, tx, entries));
+}
+
+it('survives world database restart with partial consumed deletion, temp Worker continuation workspace, control activity without copied body, sibling isolation, and budget exhaustion', () => {
   const dir = mkdtempSync(join(tmpdir(), 'rawdesk-slice-3g09-'));
   const dbPath = join(dir, 'world.sqlite');
   let f = fixture(openWorldDatabase({ path: dbPath, world }));
   const tempWorker: RoleAddress = { ...world, roleId: 'slice-temp-worker' };
   const sibling: RoleAddress = { ...world, roleId: 'slice-sibling' };
   const checkout = { ...repo, relativePath: 'worktrees/slice-worker' };
+  const originBody = '仅存记忆的正文-不得复制';
 
   try {
+    const unused = () => { throw new Error('No external service expected'); };
+    const assignments = assignmentHandlers({ settingsFor: unused, sessions: { revoke: unused }, artifacts: { registered: unused } });
     f.write(tx => {
       f.configure(tx, tempWorker, scope, '临时专家', 1);
       f.configure(tx, sibling, scope, '同僚', 1);
@@ -35,9 +72,16 @@ it('survives world database restart with partial consumed deletion, temp Worker 
       });
     });
 
-    // Temp worker receives assignment origin + a follow-up letter in the same scope/checkout before round opens
-    expect(f.offer(scope, 'w-origin', checkout, tempWorker, ceo).status).toBe('applied');
+    // Temp worker receives assignment origin (with unique secret body) + follow-up letter in the same scope/checkout before round opens
+    const offer = execute(f.writer, {
+      commandId: 'w-origin', protocolMajor: 1, method: 'assignments.dispatch', target: ceo,
+      params: { ...scope, conversationId: 'offers', offeredTo: tempWorker, messageId: 'w-origin', body: originBody, workspace: checkout },
+    }, owner, assignments['assignments.dispatch']);
+    expect(offer.status).toBe('applied');
+    if (!('result' in offer)) throw offer.error;
+    const assignmentId = (offer.result as AssignmentView).assignment.assignmentId;
     expect(f.post(scope, 'w-batch-2', checkout, tempWorker).status).toBe('received');
+    flushPendingMemory(f);
     const round1 = f.open(tempWorker, scope, checkout);
     expect(round1.intent.messageIds).toEqual(['w-origin', 'w-batch-2']);
 
@@ -65,6 +109,19 @@ it('survives world database restart with partial consumed deletion, temp Worker 
         commandId: 'w-origin', causeId: 'w-origin',
         data: { state: 'consumed', round: round1.round, evidenceRef: 'ev/slice-con-1' },
       }, owner, 2000);
+    });
+    flushPendingMemory(f);
+
+    // Neither execution.openInput nor execution.finalEvidence may copy w-origin's mail body
+    const openRow = f.db.prepare("SELECT value_json FROM current_rows WHERE domain='execution.openInput' AND id=?")
+      .get(round1.round.attemptId) as { value_json: string };
+    expect(openRow.value_json).not.toContain(originBody);
+    const evRow = f.db.prepare("SELECT value_json FROM current_rows WHERE domain='execution.finalEvidence' AND id='slice-evt-1'")
+      .get() as { value_json: string };
+    expect(evRow.value_json).not.toContain(originBody);
+    expect(JSON.parse(JSON.parse(evRow.value_json).body)).toMatchObject({
+      messageId: 'w-origin',
+      recordId: originalId({ holder: ceo, sourceId: assignmentId }),
     });
 
     // Physically delete ALL 4 per-letter rows for w-origin BEFORE restart
@@ -101,12 +158,18 @@ it('survives world database restart with partial consumed deletion, temp Worker 
       kind: 'driver.terminal', header: header('slice-term-1'), target: target1, state: 'completed', sourceRef: 'term/slice-1',
     }));
 
-    // Post-restart activity still exposes non-body control event for w-origin
+    // Post-restart activity still exposes non-body control event referencing w-origin + recordId without copying body text
     const act = readRoundActivity(f.db, {
       method: 'conversation.readRounds', commandId: 'act', protocolMajor: 1,
       target: tempWorker, params: { attemptId: round1.round.attemptId },
     }, owner);
-    expect(act.rounds[0]!.items.some(i => i.sourceId === 'slice-evt-1' && !i.body.includes('w-origin"body'))).toBe(true);
+    const evtItem = act.rounds[0]!.items.find(i => i.sourceId === 'slice-evt-1');
+    expect(evtItem).toBeDefined();
+    expect(evtItem!.body).not.toContain(originBody);
+    expect(JSON.parse(evtItem!.body)).toMatchObject({
+      messageId: 'w-origin',
+      recordId: originalId({ holder: ceo, sourceId: assignmentId }),
+    });
 
     // Temp Worker rootless continuation letter still uses original assignment workspace after restart & w-origin deletion!
     expect(f.post(scope, 'w-continue', undefined, tempWorker).status).toBe('received');

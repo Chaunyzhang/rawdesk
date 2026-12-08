@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { expect, it } from 'vitest';
 import { execute } from '@rawdesk/command-runtime/execute';
@@ -5,26 +6,34 @@ import { checkPlacementWrite } from '@rawdesk/command-runtime/occupancy-commands
 import { registerAccount } from '@rawdesk/occupancy/accounts';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
-import type { Message } from '@rawdesk/contracts/base';
+import { openRoundDigest } from '@rawdesk/contracts/harness';
 import type * as D from '@rawdesk/contracts/driver';
-import { queuedDelivery, recordDelivery } from '@rawdesk/conversations/delivery';
+import type { OriginalRecord } from '@rawdesk/contracts/original';
+import type { OriginalSource } from '@rawdesk/contracts/round';
 import { confirmTree, markUnconfirmed, takeOpen } from '../../../src/execution/dispatch.js';
 import { placementCommands, placementWorker } from '../../../src/execution/handoff-worker.js';
-import { batchRef, ingestReport } from '../../../src/execution/ingest.js';
-import { worldCommit } from '../../../src/runtime/writer-commands.js';
+import { batchRef } from '../../../src/execution/ingest.js';
 import {
   ingestInterventionReport, interruptHandler, interventionMailHandler, issuedIntervention, mailNotSent, recordMailSend, takeHarnessMail,
 } from '../../../src/execution/intervene.js';
+import { trustRef } from '@rawdesk/privacy/device-trust';
+import { launchRef, seatChange, type PeerExecutionPort } from '../../../src/execution/peer-placement.js';
 import { peerRoundAction } from '../../../src/execution/peer-round-actions.js';
 import { reconcileAction } from '../../../src/execution/provider-requests.js';
 import { collectControlEvent, readRoundActivity } from '../../../src/execution/round-activity.js';
 import { prepareRoleSession, settingsFor } from '../../../src/execution/role-input.js';
+import { reconcileRetiredLaunch } from '../../../src/execution/round-admission.js';
 import { liveBoundaryBlockers } from '../../../src/execution/wait-boundary.js';
 import {
-  deliveryRef, inputRef, nextMailSelection, openInputRef, prepareMailWake, put, requeueUnsentMail, type RoundBatch,
+  deliveryRef, inputRef, openInputRef, prepareMailWake, put, requeueUnsentMail, type RoundBatch,
 } from '../../../src/execution/wake.js';
-import { account, ceo, editor, fixture, host, owner, repo, studio, world } from '../../stage-2/task-4/fixture.js';
+import { applyPendingCollection, readPendingChanges, resolvePendingChange } from '../../../src/memory/consume-final.js';
+import { mailEvidence } from '../../../src/memory/mail-evidence.js';
+import { mailHandlers } from '../../../src/server.js';
+import { worldCommit } from '../../../src/runtime/writer-commands.js';
+import { account, editor, fixture, host, owner, repo, world } from '../../stage-2/task-4/fixture.js';
 import { header, link, running, scope } from '../../stage-2/task-11/fixture.js';
+import { execution as peerExec, peer as peerDesc, route as peerRoute } from '../task-21/fixture.js';
 
 function deletePerLetterRows(f: ReturnType<typeof fixture>, messageId: string, roleId: string) {
   const pair = JSON.stringify([messageId, roleId]);
@@ -38,11 +47,43 @@ function rowCount(f: ReturnType<typeof fixture>, domain: string, id: string) {
   return Number(f.db.prepare('SELECT count(*) AS n FROM current_rows WHERE domain=? AND id=?').get(domain, id)?.n ?? 0);
 }
 
-it('strictly distinguishes driver.accepted from driver.consumed and remains idempotent without resurrecting deleted rows across 2-letter partial open batches', () => {
+function rowVersion(f: ReturnType<typeof fixture>, domain: string, id: string) {
+  return Number((f.db.prepare('SELECT version FROM current_rows WHERE domain=? AND id=?').get(domain, id) as { version?: number } | undefined)?.version ?? 0);
+}
+
+function flushPendingMemory(f: ReturnType<typeof fixture>) {
+  const unexpected = () => { throw new Error('Unexpected pending source'); };
+  const evidence: Parameters<typeof resolvePendingChange>[2] = {
+    mail: mailEvidence(f.db, world.worldId),
+    round(source) {
+      const row = f.db.prepare("SELECT value_json FROM current_rows WHERE domain='execution.finalEvidence' AND id=?")
+        .get(source.sourceId) as { value_json?: unknown } | undefined;
+      if (!row?.value_json) throw new Error('Missing finalEvidence for ' + source.sourceId);
+      const { kind, body, scopeId, worldId, scope: s, occurredAtMs, conversationId, author, approvalAction } =
+        JSON.parse(String(row.value_json)) as OriginalRecord & { approvalAction?: OriginalSource };
+      if (kind !== 'result' && kind !== 'action') throw new Error('Invalid round source');
+      return { kind, ...(approvalAction && { approvalAction }), context: {
+        body, ...(scopeId !== undefined && { scopeId }), scope: s, worldId, occurredAtMs,
+        ...(conversationId !== undefined && { conversationId }),
+        author: author ?? { ...world, kind: 'role', subjectId: source.round.role.roleId },
+      } };
+    },
+    owner: unexpected,
+    approval: unexpected,
+    event: () => [],
+  };
+  const pending = readPendingChanges(f.db);
+  if (!pending.length) return;
+  const entries = pending.map(change => resolvePendingChange(f.db, change, evidence));
+  f.write(tx => applyPendingCollection(f.db, world, tx, entries));
+}
+
+it('strictly distinguishes driver.accepted from driver.consumed, avoids no-op rewrites, and remains idempotent without resurrecting deleted rows or storing body across 2-letter open batches', () => {
   const f = fixture();
   try {
     f.post(scope, 'm1', repo, editor);
     f.post(scope, 'm2', repo, editor);
+    flushPendingMemory(f);
     const opened = f.open(editor, scope, repo);
     const { frame, round } = opened;
     const { tree } = frame;
@@ -61,7 +102,7 @@ it('strictly distinguishes driver.accepted from driver.consumed and remains idem
       proxy: { pid: 1, parentPid: 1, processGroupId: 1, startedAtUnixMicros: 1 },
     }));
 
-    // 1. driver.accepted ONLY advances delivery to 'received' (NEVER 'consumed')
+    // 1. driver.accepted ONLY advances delivery to 'received' (NEVER 'consumed') and stores no redundant fields/bodies in openInput
     f.write(tx => ingestInterventionReport(f.db, tx, f.budget, localLink, tree, {
       kind: 'driver.accepted', header: header('acc-1'), target, vendorRequestId: 'open-v1',
       messageIds: ['m1', 'm2'], evidenceRef: 'ev/acc-1',
@@ -70,6 +111,10 @@ it('strictly distinguishes driver.accepted from driver.consumed and remains idem
     expect(row('conversations.delivery', deliveryRef('m2', editor.roleId).id)?.status).toBe('received');
     expect(row('conversations.roundDelivery', deliveryRef('m1', editor.roleId).id)).toMatchObject({ state: 'vendorAccepted', evidenceRef: 'ev/acc-1' });
     expect(row('occupancy.attempt', round.attemptId)?.inputState).toBe('vendorAccepted');
+    const openRow = row(openInputRef(round.attemptId).domain, round.attemptId) as Record<string, unknown>;
+    expect(openRow).not.toHaveProperty('inputs');
+    expect(openRow).not.toHaveProperty('attemptId');
+    expect(openRow).not.toHaveProperty('causeReplyTo');
     expect(check('open-v1')).toMatchObject({ result: { state: 'pending' } });
 
     // 2. Partial driver.consumed ONLY marks m1 consumed, leaving m2 received/vendorAccepted
@@ -82,7 +127,7 @@ it('strictly distinguishes driver.accepted from driver.consumed and remains idem
     expect(row('occupancy.attempt', round.attemptId)?.inputState).toBe('vendorAccepted');
     expect(check('open-v1')).toMatchObject({ result: { state: 'pending' } });
 
-    // 3. Physically delete m1's 4 per-letter rows
+    // 3. Physically delete m1's 4 per-letter rows after memory mapping exists
     deletePerLetterRows(f, 'm1', editor.roleId);
     const pairM1 = deliveryRef('m1', editor.roleId).id;
     expect(rowCount(f, 'conversations.message', 'm1')).toBe(0);
@@ -90,7 +135,8 @@ it('strictly distinguishes driver.accepted from driver.consumed and remains idem
     expect(rowCount(f, 'conversations.roundDelivery', pairM1)).toBe(0);
     expect(rowCount(f, 'execution.mailInput', pairM1)).toBe(0);
 
-    // 4. Late/duplicate driver.accepted & driver.consumed on m1 (distinct requestIds) must converge idempotently with ZERO resurrection!
+    // 4. Late/duplicate driver.accepted & driver.consumed on m1 must NOT resurrect rows or bump openInput version
+    const versionBeforeDup = rowVersion(f, openInputRef(round.attemptId).domain, round.attemptId);
     f.write(tx => ingestInterventionReport(f.db, tx, f.budget, localLink, tree, {
       kind: 'driver.accepted', header: header('late-acc-m1'), target, vendorRequestId: 'open-v1',
       messageIds: ['m1'], evidenceRef: 'ev/late-acc',
@@ -99,6 +145,7 @@ it('strictly distinguishes driver.accepted from driver.consumed and remains idem
       kind: 'driver.consumed', header: header('dup-con-m1'), target, vendorRequestId: 'open-v1',
       messageIds: ['m1'], evidenceRef: 'ev/dup-con-m1',
     }));
+    expect(rowVersion(f, openInputRef(round.attemptId).domain, round.attemptId)).toBe(versionBeforeDup);
     expect(rowCount(f, 'conversations.message', 'm1')).toBe(0);
     expect(rowCount(f, 'conversations.delivery', pairM1)).toBe(0);
     expect(rowCount(f, 'conversations.roundDelivery', pairM1)).toBe(0);
@@ -116,7 +163,7 @@ it('strictly distinguishes driver.accepted from driver.consumed and remains idem
     expect(row('occupancy.attempt', round.attemptId)?.inputState).toBe('consumed');
     expect(check('open-v1')).toMatchObject({ result: { state: 'confirmed', sourceRef: 'ev/con-m1' } });
 
-    // 6. Terminal with finalText still completes without crashing on deleted causeId m1!
+    // 6. Terminal with finalText resolves causeId m1 directly through memory_message_map without causeReplyTo fallback
     f.write(tx => ingestInterventionReport(f.db, tx, f.budget, localLink, tree, {
       kind: 'driver.terminal', header: header('term-1'), target, state: 'completed', sourceRef: 'term/1', finalText: 'done',
     }));
@@ -126,13 +173,23 @@ it('strictly distinguishes driver.accepted from driver.consumed and remains idem
   }
 });
 
-it('handles 2-letter partial consumption + deletion for intervention batches across late reports, hostReceipt, issuedIntervention, wait-boundary, and requestFinding', () => {
+it('handles intervention batches without copying bodies, blocks post-send reissue, preserves needsReconciliation and evidenceRef under late replays, and supports partial consumption', () => {
   const f = running();
   f.post(scope, 'i1', repo, editor);
   f.post(scope, 'i2', repo, editor);
   const frame = f.write(tx => takeHarnessMail(f.db, tx, f.round, link, 'inRound'))!;
   const promptId = frame.header.requestId;
   expect(frame.intent.kind === 'intervene' && frame.intent.inputs.map(i => i.messageId)).toEqual(['i1', 'i2']);
+
+  // execution.mailBatch never stores inputs/body or redundant top-level attemptId; attemptBatch index row exists
+  const storedBatch = f.row(batchRef(promptId).domain, promptId) as Record<string, unknown>;
+  expect(storedBatch).not.toHaveProperty('inputs');
+  expect(storedBatch).not.toHaveProperty('attemptId');
+  expect(f.row('execution.attemptBatch', JSON.stringify([f.round.attemptId, promptId]))).toEqual({ promptId });
+
+  // While unsent and in-flight, issuedIntervention succeeds by reading live conversations.message
+  const beforeSend = f.write(tx => issuedIntervention(tx, promptId, f.round, link));
+  expect(beforeSend?.intent.kind === 'intervene' && beforeSend.intent.inputs.map(i => i.messageId)).toEqual(['i1', 'i2']);
 
   // hostReceipt / vendorAccepted only marks 'received', wait-boundary sees both unconfirmed
   f.write(tx => recordMailSend(tx, frame, { state: 'vendorAccepted', sourceRef: 'host/acc' }));
@@ -141,8 +198,9 @@ it('handles 2-letter partial consumption + deletion for intervention batches acr
   expect(f.write(tx => liveBoundaryBlockers(f.db, tx, f.target).map(b => b.requestId))).toEqual(['i1', 'i2']);
   expect(f.check(promptId)).toMatchObject({ result: { state: 'pending' } });
 
-  // mailNotSent after vendorAccepted must conflict
+  // mailNotSent after vendorAccepted must conflict; issuedIntervention must refuse once sendEvidence exists
   expect(() => f.write(tx => mailNotSent(tx, promptId))).toThrow('Conflicting mail send receipt');
+  expect(() => f.write(tx => issuedIntervention(tx, promptId, f.round, link))).toThrow('No issued intervention on this connection');
 
   // Consume only i1, delete i1's 4 rows
   f.report({ kind: 'driver.consumed', header: header('i1-con'), target: f.target,
@@ -150,55 +208,83 @@ it('handles 2-letter partial consumption + deletion for intervention batches acr
   deletePerLetterRows(f, 'i1', editor.roleId);
   const pairI1 = deliveryRef('i1', editor.roleId).id;
 
-  // issuedIntervention, late driver.accepted, late recordMailSend replay must NOT crash or resurrect i1!
-  const reissued = f.write(tx => issuedIntervention(tx, promptId, f.round, link));
-  expect(reissued?.intent.kind === 'intervene' && reissued.intent.inputs.map(i => i.messageId)).toEqual(['i1', 'i2']);
+  // Late driver.accepted & late recordMailSend replay must NOT crash, resurrect i1, or bump mailBatch version
+  const batchVersionBeforeReplay = rowVersion(f, batchRef(promptId).domain, promptId);
   f.report({ kind: 'driver.accepted', header: header('i1-late-acc'), target: f.target,
     vendorRequestId: promptId, messageIds: ['i1'], evidenceRef: 'ev/late' });
   f.write(tx => recordMailSend(tx, frame, { state: 'vendorAccepted', sourceRef: 'host/acc-late' }));
+  expect(rowVersion(f, batchRef(promptId).domain, promptId)).toBe(batchVersionBeforeReplay);
   expect(rowCount(f, 'conversations.message', 'i1')).toBe(0);
   expect(rowCount(f, 'conversations.delivery', pairI1)).toBe(0);
   expect(rowCount(f, 'conversations.roundDelivery', pairI1)).toBe(0);
   expect(rowCount(f, 'execution.mailInput', pairI1)).toBe(0);
   expect((f.row(batchRef(promptId).domain, promptId) as RoundBatch | undefined)?.letters?.i1).toEqual({ state: 'consumed', evidenceRef: 'ev/i1' });
 
-  // Boundary only sees remaining unconsumed i2; requestFinding is still pending until i2 finishes or is abandoned
-  expect(f.write(tx => liveBoundaryBlockers(f.db, tx, f.target).map(b => b.requestId))).toEqual(['i2']);
-  expect(f.check(promptId)).toMatchObject({ result: { state: 'pending' } });
+  // Rejection preserves needsReconciliation & first evidenceRef across late vendorAccepted/driver.accepted while round is still inRound
+  f.post(scope, 'r1', repo, editor);
+  const rFrame = f.write(tx => takeHarnessMail(f.db, tx, f.round, link, 'inRound'))!;
+  const rPrompt = rFrame.header.requestId;
+  f.report({ kind: 'driver.vendorReply', header: header('r1-rej'), target: f.target, vendorRequestId: rPrompt, outcome: 'rejected', sourceRef: 'vendor/rejected' });
+  f.write(tx => recordMailSend(tx, rFrame, { state: 'vendorAccepted', sourceRef: 'host/late-r1' }));
+  f.report({ kind: 'driver.accepted', header: header('r1-late-acc'), target: f.target, vendorRequestId: rPrompt, messageIds: ['r1'], evidenceRef: 'vendor/late-r1' });
+  expect(f.row('conversations.roundDelivery', deliveryRef('r1', editor.roleId).id)).toMatchObject({ state: 'needsReconciliation', evidenceRef: 'vendor/rejected' });
+  expect((f.row(batchRef(rPrompt).domain, rPrompt) as RoundBatch | undefined)?.letters?.r1).toEqual({ state: 'needsReconciliation', evidenceRef: 'vendor/rejected' });
 
   // Terminal ends round with i2 still unconsumed -> i2 moves to needsReconciliation, requestFinding -> unknown, boundary blocked until abandon
   f.report({ kind: 'driver.terminal', header: header('end-partial'), target: f.target, state: 'completed', sourceRef: 'end/p' });
   expect(f.row('conversations.roundDelivery', deliveryRef('i2', editor.roleId).id)).toMatchObject({ state: 'needsReconciliation' });
   expect(f.check(promptId)).toMatchObject({ result: { state: 'unknown' } });
-  expect(f.write(tx => liveBoundaryBlockers(f.db, tx, f.target).map(b => b.requestId))).toEqual(['i2']);
+  expect(f.write(tx => liveBoundaryBlockers(f.db, tx, f.target).map(b => b.requestId)).sort()).toEqual(['i2', 'r1']);
   expect(f.check(promptId, 'abandon', { sourceRef: 'owner/abandon' })).toMatchObject({ result: { state: 'abandoned' } });
+  expect(f.check(rPrompt, 'abandon', { sourceRef: 'owner/abandon-r1' })).toMatchObject({ result: { state: 'abandoned' } });
   expect(f.write(tx => liveBoundaryBlockers(f.db, tx, f.target))).toEqual([]);
 });
 
-it('retains possiblySent/unknown/vendorAccepted inputs and returns only proven notSent inputs on withdraw, failure, handoff, and peer rejection', async () => {
+it('exercises interrupt withdrawnBeforeSend, markUnconfirmed, handoff retireInputs, peerRoundAction failed, and peerOpenRecovery', async () => {
   const f = fixture();
   try {
-    // 1. Before consumeOpenPermit (notSent on markUnconfirmed): returned to mailbox
-    f.post(scope, 'unsent-local', repo, editor);
-    const localUnsent = f.write(tx => {
-      const sel = nextMailSelection(f.db, tx, editor)!;
+    // 1. interruptHandler (withdrawnBeforeSend) before open send -> returns mail & releases attempt
+    f.post(scope, 'withdraw-msg', repo, editor);
+    const withdrawnRound = f.write(tx => {
+      const sel = nextMailSelectionForWithdraw(f, tx);
       const roleInput = settingsFor(tx, editor, sel);
       const session = prepareRoleSession(f.db, tx, editor, roleInput, account, { hotReload: true })!;
       const round = { role: editor, sessionId: session.sessionId, occupancyGeneration: session.occupancyGeneration, attemptId: randomUUID(), roundId: randomUUID() };
       const tree = { launchId: session.sessionId, treeId: session.sessionId, treeGeneration: 1 };
-      const intent = prepareMailWake(f.db, tx, f.budget, {
+      prepareMailWake(f.db, tx, f.budget, {
         round, tree, workspace: sel.workspace, roleInput, credentialRefs: ['ref'],
         estimate: { intentId: round.attemptId, currency: 'USD', estimatedMicros: 10, windows: [{ windowId: 'w', reservedBps: 1 }], basis: { kind: 'estimated', sourceRef: 'e', observedAtMs: 1 } },
-      })!;
+      });
+      return round;
+    });
+    const interruptRes = execute(f.writer, {
+      protocolMajor: 1, commandId: 'withdraw-int', target: editor, method: 'occupancy.interrupt',
+      params: { round: withdrawnRound },
+    }, owner, interruptHandler);
+    expect(interruptRes).toMatchObject({ status: 'applied', result: { cancelState: 'withdrawnBeforeSend' } });
+    expect(f.write(tx => tx.readRow({ domain: 'occupancy.attempt', id: withdrawnRound.attemptId })?.value.state)).toBe('released');
+    expect(f.write(tx => tx.readRow(inputRef(deliveryRef('withdraw-msg', editor.roleId)))?.value.attemptId)).toBeNull();
+
+    // 2. Before consumeOpenPermit (notSent on markUnconfirmed): returned to mailbox
+    const localUnsent = f.write(tx => {
+      const sel = nextMailSelectionForWithdraw(f, tx);
+      const roleInput = settingsFor(tx, editor, sel);
+      const session = prepareRoleSession(f.db, tx, editor, roleInput, account, { hotReload: true })!;
+      const round = { role: editor, sessionId: session.sessionId, occupancyGeneration: session.occupancyGeneration, attemptId: randomUUID(), roundId: randomUUID() };
+      const tree = { launchId: session.sessionId, treeId: session.sessionId, treeGeneration: 1 };
+      prepareMailWake(f.db, tx, f.budget, {
+        round, tree, workspace: sel.workspace, roleInput, credentialRefs: ['ref'],
+        estimate: { intentId: round.attemptId, currency: 'USD', estimatedMicros: 10, windows: [{ windowId: 'w', reservedBps: 1 }], basis: { kind: 'estimated', sourceRef: 'e', observedAtMs: 1 } },
+      });
       const h = { sender: host, receiver: host, protocolMajor: 1, requestId: round.attemptId, engineLaunchId: 'engine', connectionGeneration: 1 };
       takeOpen(tx, round.attemptId, { local: host, peer: host, ...h }, { header: h, kind: 'tree.challenge', challenge: 'n', tree }, 'b');
       markUnconfirmed(tx, { attemptId: round.attemptId, reason: 'failed before send' });
       return round;
     });
     expect(f.write(tx => tx.readRow({ domain: 'occupancy.attempt', id: localUnsent.attemptId })?.value.state)).toBe('released');
-    expect(f.write(tx => tx.readRow(inputRef(deliveryRef('unsent-local', editor.roleId)))?.value.attemptId)).toBeNull();
+    expect(f.write(tx => tx.readRow(inputRef(deliveryRef('withdraw-msg', editor.roleId)))?.value.attemptId)).toBeNull();
 
-    // 2. Remote possiblySent or consumed permit -> markUnconfirmed retains input on original round, including after driver.accepted
+    // 3. driver.accepted retains input across markUnconfirmed & requeueUnsentMail
     const consumedOpen = f.open(editor, scope, repo);
     f.write(tx => {
       const target: D.VendorRoundRef = { round: consumedOpen.round, vendorSessionId: consumedOpen.round.sessionId, vendorConnectionGeneration: 1 };
@@ -209,19 +295,86 @@ it('retains possiblySent/unknown/vendorAccepted inputs and returns only proven n
         agent: { pid: 11, parentPid: 1, processGroupId: 1, startedAtUnixMicros: 1 },
         proxy: { pid: 1, parentPid: 1, processGroupId: 1, startedAtUnixMicros: 1 },
       });
-      ingestReport(f.db, tx, f.budget, localLink, consumedOpen.frame.tree, {
-        kind: 'driver.accepted', header: header('acc-keep'), target, vendorRequestId: 'vr-keep', messageIds: ['unsent-local'], evidenceRef: 'ev-keep',
+      f.db.prepare("SELECT 1").get();
+      ingestInterventionReport(f.db, tx, f.budget, localLink, consumedOpen.frame.tree, {
+        kind: 'driver.accepted', header: header('acc-keep'), target, vendorRequestId: 'vr-keep', messageIds: ['withdraw-msg'], evidenceRef: 'ev-keep',
       });
       markUnconfirmed(tx, { attemptId: consumedOpen.round.attemptId, reason: 'lost reply' });
       expect(tx.readRow({ domain: 'occupancy.attempt', id: consumedOpen.round.attemptId })?.value.state).toBe('needsReconciliation');
-      expect(tx.readRow(inputRef(deliveryRef('unsent-local', editor.roleId)))?.value.attemptId).toBe(consumedOpen.round.attemptId);
-      // Even if requeueUnsentMail is called on already-received/consumed delivery, it must NOT return it
+      expect(tx.readRow(inputRef(deliveryRef('withdraw-msg', editor.roleId)))?.value.attemptId).toBe(consumedOpen.round.attemptId);
       requeueUnsentMail(tx, consumedOpen.intent);
-      expect(tx.readRow(inputRef(deliveryRef('unsent-local', editor.roleId)))?.value.attemptId).toBe(consumedOpen.round.attemptId);
-      expect(tx.readRow(deliveryRef('unsent-local', editor.roleId))?.value.status).toBe('received');
+      expect(tx.readRow(inputRef(deliveryRef('withdraw-msg', editor.roleId)))?.value.attemptId).toBe(consumedOpen.round.attemptId);
+      expect(tx.readRow(deliveryRef('withdraw-msg', editor.roleId))?.value.status).toBe('received');
     });
 
-    // 4. Handoff / retireInputs keeps possiblySent & vendorAccepted after partial consumed+deletion
+    // 4. peerRoundAction ('failed' both unused -> releases & with openInput -> needsReconciliation) and peerOpenRecovery ('rejected' with openInput -> needsReconciliation)
+    for (const hasOpenInput of [false, true]) {
+      const fp = fixture();
+      try {
+        fp.post(scope, 'peer-m', repo, editor);
+        const { round: pRound, launch, pRoute } = fp.write(tx => {
+          const workspace = { ...repo, ownerDeviceId: peerExec.deviceId };
+          const reg = registerAccount(tx, { execution: peerExec, driverId: 'codex', configRef: 'c', authMode: 'subscription' });
+          tx.apply(reg.changes);
+          put(tx, trustRef(peerExec), { peer: peerDesc, paired: true, decisionId: 'paired', connectionGeneration: 1 });
+          const roleInput = settingsFor(tx, editor, { scope, workspace });
+          const seat = prepareRoleSession(fp.db, tx, editor, roleInput, { ...account, accountRef: reg.result.accountRef, execution: peerExec }, { hotReload: true })!;
+          tx.apply(seatChange(tx, editor, seat.occupancyGeneration, peerExec, workspace));
+          const round = { role: editor, sessionId: seat.sessionId, occupancyGeneration: seat.occupancyGeneration, attemptId: randomUUID(), roundId: randomUUID() };
+          const tree = { treeId: 't-' + round.attemptId, treeGeneration: 1, launchId: seat.sessionId };
+          prepareMailWake(fp.db, tx, fp.budget, {
+            round, tree, workspace, roleInput, credentialRefs: [],
+            estimate: { intentId: round.attemptId, currency: 'USD', estimatedMicros: 10, windows: [{ windowId: 'w', reservedBps: 1 }], basis: { kind: 'estimated', sourceRef: 'e', observedAtMs: 1 } },
+          });
+          const pRoute = peerRoute(1, link.engineLaunchId, reg.result.accountRef);
+          const h = { sender: host, receiver: peerExec, protocolMajor: 1, requestId: round.attemptId, engineLaunchId: pRoute.engineLaunchId, connectionGeneration: 1 };
+          const open = takeOpen(tx, round.attemptId, { local: host, peer: peerExec, ...h }, { kind: 'tree.challenge', challenge: 'n', tree, header: h }, 'b')!;
+          const launch = { tree, header: h, permit: open.permit, parameterDigest: openRoundDigest(open), workspace: open.workspace };
+          put(tx, launchRef(round.attemptId), launch);
+          put(tx, { domain: 'execution.peerOpenContext', id: round.attemptId }, { open, account: reg.result, challenge: { kind: 'tree.challenge', challenge: 'n', tree, header: h }, credentialNames: {} });
+          if (hasOpenInput) {
+            put(tx, openInputRef(round.attemptId), { vendorRequestId: 'v-open', target: { round, vendorSessionId: round.sessionId, vendorConnectionGeneration: 1 }, messageIds: ['peer-m'] });
+          }
+          return { round, launch, pRoute };
+        });
+
+        fp.write(tx => peerRoundAction(tx, fp.db, pRoute, launch, 'failed', { uncertain: false }));
+        const afterFailed = fp.write(tx => tx.readRow({ domain: 'occupancy.attempt', id: pRound.attemptId })?.value.state);
+        const boundAfterFailed = fp.write(tx => tx.readRow(inputRef(deliveryRef('peer-m', editor.roleId)))?.value.attemptId);
+        if (!hasOpenInput) {
+          expect(afterFailed).toBe('released');
+          expect(boundAfterFailed).toBeNull();
+        } else {
+          expect(afterFailed).toBe('needsReconciliation');
+          expect(boundAfterFailed).toBe(pRound.attemptId);
+
+          // Also exercise peerOpenRecovery (reconcileRetiredLaunch) returning 'rejected' while openInput exists
+          const rejection: D.OpenRoundRejected = {
+            kind: 'driver.openRejected', attemptId: pRound.attemptId, permitId: launch.permit.permitId,
+            dispatch: 'notSent',
+            header: { ...launch.header, sender: peerExec, receiver: host },
+            error: { code: 'HOST_OFFLINE', retry: 'none', location: 'execution.openRound', correlationId: launch.header.requestId },
+          };
+          const peerPort: PeerExecutionPort = {
+            connect: async () => ({ ...pRoute, estimate: pRoute.estimate }),
+            open: async () => { throw new Error('unused'); },
+            lookup: async () => ({ launch, state: 'rejected', rejection }),
+            release: async () => { throw new Error('unused'); },
+          };
+          await reconcileRetiredLaunch({
+            options: { buildId: 'build' },
+            world, db: fp.db, commit: (m, fn) => worldCommit(fp.writer, world, owner)(m, fn), peer: peerPort,
+            state: { active: true, closing: false, relinquished: false }, prepareWake: prepareMailWake,
+          }, launch);
+          expect(fp.write(tx => tx.readRow({ domain: 'occupancy.attempt', id: pRound.attemptId })?.value.state)).toBe('needsReconciliation');
+          expect(fp.write(tx => tx.readRow(inputRef(deliveryRef('peer-m', editor.roleId)))?.value.attemptId)).toBe(pRound.attemptId);
+        }
+      } finally {
+        fp.db.close();
+      }
+    }
+
+    // 5. Handoff / retireInputs keeps possiblySent & vendorAccepted after partial consumed+deletion
     const f2 = fixture(openWorldDatabase({ path: ':memory:', world }));
     try {
       const writer2 = worldTransactions(f2.db, world, checkPlacementWrite);
@@ -267,14 +420,12 @@ it('retains possiblySent/unknown/vendorAccepted inputs and returns only proven n
       const handoffId = (reset.result as { handoffId: string }).handoffId;
       const worker = placementWorker(f2.db, worldCommit(writer2, world, owner), async () => {});
       await worker.resume(handoffId);
-      // Consumed+deleted h1 stayed deleted; unconfirmed h2 stayed bound to original round in needsReconciliation!
       const read2 = (domain: string, id: string) => f2.write(tx => tx.readRow({ domain, id })?.value);
       expect(rowCount(f2, 'conversations.delivery', deliveryRef('h1', editor.roleId).id)).toBe(0);
       expect(read2('execution.mailInput', deliveryRef('h2', editor.roleId).id)?.attemptId).toBe(hOpen.round.attemptId);
       expect(read2('conversations.roundDelivery', deliveryRef('h2', editor.roleId).id)).toMatchObject({ state: 'needsReconciliation', round: hOpen.round });
       expect((read2(batchRef(hFrame.header.requestId).domain, hFrame.header.requestId) as RoundBatch | undefined)?.letters?.h1).toEqual({ state: 'consumed', evidenceRef: 'ev/h1' });
       expect((read2(batchRef(hFrame.header.requestId).domain, hFrame.header.requestId) as RoundBatch | undefined)?.letters?.h2).toMatchObject({ state: 'needsReconciliation' });
-      expect(typeof peerRoundAction).toBe('function');
     } finally {
       f2.db.close();
     }
@@ -283,88 +434,90 @@ it('retains possiblySent/unknown/vendorAccepted inputs and returns only proven n
   }
 });
 
-it('resolves control activity, author, conversation, immutable sequence, and delivered corrections after mail deletion without copying body text', () => {
+function nextMailSelectionForWithdraw(f: ReturnType<typeof fixture>, tx: Parameters<Parameters<typeof f.write>[0]>[0]) {
+  return { scope, workspace: repo, ...tx.readRow({ domain: 'organization.role', id: editor.roleId })?.value && {} };
+}
+
+it('resolves control activity, real G06 corrections, and excludes mailNotSent dispatching corrections from readRoundActivity', () => {
   const f = fixture();
   try {
+    const presetsDir = fileURLToPath(new URL('../../../../../presets', import.meta.url));
+    const sendMail = interventionMailHandler(mailHandlers(presetsDir, world)('conversation.send'));
+
     f.post(scope, 'action-origin', repo, editor);
+    flushPendingMemory(f);
     const opened = f.open(editor, scope, repo);
     f.accept(opened.frame);
     const target: D.VendorRoundRef = { round: opened.round, vendorSessionId: opened.round.sessionId, vendorConnectionGeneration: 1 };
 
-    // Record an action in opened.round
+    // Record a real speech activity in opened.round and publish via G06
+    const origSourceId = JSON.stringify([opened.round.attemptId, 'action', 'orig-act', null]);
     f.write(tx => ingestInterventionReport(f.db, tx, f.budget, { local: host, peer: host, ...opened.frame.header }, opened.frame.tree, {
       kind: 'driver.activity', header: header('act-orig'), target, sourceRef: 'orig-act', activity: { kind: 'speech' }, body: '原说话',
     }));
+    flushPendingMemory(f);
 
-    // Deliver a correction referencing orig-act via batch + collectControlEvent; G06 auto-publishes memory.original & memory_message_map
-    const { corrMail, corrSeq } = f.write(tx => {
-      const corrSeq = tx.commitSequence;
-      const m: Message = { ...scope, conversationId: 'owner/' + editor.roleId, messageId: 'corr-msg', commandId: 'corr-cmd-2',
-        body: '不能复制的纠偏正文', sender: { ...world, kind: 'owner', subjectId: 'owner' }, recipients: [editor],
-        mentions: [editor], causeKind: 'correction', causeId: JSON.stringify([opened.round.attemptId, 'action', 'orig-act', null]),
-        memberVersion: 1, commitSequence: corrSeq, workspace: repo };
-      const d = { messageId: m.messageId, memberVersion: 1, recipient: editor, commitSequence: corrSeq, status: 'pending' as const };
-      put(tx, { domain: 'conversations.message', id: m.messageId }, m);
-      put(tx, deliveryRef(m.messageId, editor.roleId), d);
-      tx.apply(recordDelivery(tx, queuedDelivery(m, editor)));
-      const event = { eventId: 'evt-corr', kind: 'conversations.roundDelivery', target: editor, commandId: m.commandId,
-        causeId: m.messageId, data: { state: 'consumed', round: opened.round, evidenceRef: 'ev-corr' } };
-      collectControlEvent(f.db, tx, event, owner, 5000);
-      return { corrMail: m, corrSeq };
+    // 1. Send a real correction mail that gets delivered and consumed in opened.round
+    const corrDelivBody = '已投递的纠偏正文';
+    expect(execute(f.writer, {
+      protocolMajor: 1, commandId: 'cmd-corr-deliv', target: world, method: 'conversation.send',
+      params: { ...scope, conversationId: 'owner/' + editor.roleId, messageId: 'corr-deliv', body: corrDelivBody,
+        causeKind: 'correction', causeId: origSourceId, recipients: [editor], workspace: repo },
+    }, owner, sendMail).status).toBe('received');
+    const delivFrame = f.write(tx => {
+      const taken = takeHarnessMail(f.db, tx, opened.round, link, 'inRound')!;
+      collectControlEvent(f.db, tx, {
+        eventId: 'evt-corr-disp', kind: 'conversations.roundDelivery', target: editor,
+        commandId: 'cmd-corr-deliv', causeId: 'corr-deliv',
+        data: { state: 'dispatching', round: opened.round },
+      }, owner, 5000);
+      return taken;
     });
-
-    // Ensure collectControlEvent's execution.finalEvidence did NOT copy mail body
-    const fe = f.write(tx => tx.readRow({ domain: 'execution.finalEvidence', id: 'evt-corr' })?.value as { body: string });
-    expect(fe.body).not.toContain('不能复制的纠偏正文');
-
-    // Also test a correction stored in memory.original with kind='correction' delivered via execution.openInput / batch vs an undelivered correction
-    f.db.prepare(`INSERT OR REPLACE INTO memory_message_map(
-      message_id, record_id, holder_device_id, holder_instance_id, source_id, conversation_id,
-      sender_json, recipients_json, author_kind, author_subject_id, role_id, scope, scope_id,
-      world_id, occurred_at_ms, command_id, member_version, commit_sequence, ordinal
-    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
-      corrMail.messageId, JSON.stringify([host.deviceId, host.instanceId, corrMail.messageId]),
-      host.deviceId, host.instanceId, corrMail.messageId, corrMail.conversationId,
-      JSON.stringify(corrMail.sender), JSON.stringify(corrMail.recipients),
-      'owner', 'owner', editor.roleId, 'node', 'a', world.worldId, 5000, corrMail.commandId, 1, corrSeq, 1,
-    );
+    expect(delivFrame.intent.kind === 'intervene' && delivFrame.intent.inputs.map(i => i.messageId)).toEqual(['corr-deliv']);
     f.write(tx => {
-      const origCorrId = JSON.stringify([host.deviceId, host.instanceId, 'corr-orig-delivered']);
-      put(tx, { domain: 'memory.original', id: origCorrId }, {
-        ...scope, holder: host, recordId: origCorrId, sourceId: 'corr-orig-delivered', kind: 'correction',
-        round: opened.round, author: corrMail.sender, commandId: 'c-deliv',
-        occurredAtMs: 5000, body: '记忆中的纠偏正文', conversationId: corrMail.conversationId,
+      ingestInterventionReport(f.db, tx, f.budget, link, opened.frame.tree, {
+        kind: 'driver.consumed', header: header('con-corr-deliv'), target,
+        vendorRequestId: delivFrame.header.requestId, messageIds: ['corr-deliv'], evidenceRef: 'ev-corr-deliv',
       });
-      put(tx, batchRef('corr-batch'), {
-        attemptId: opened.round.attemptId, round: opened.round, target, promptId: 'corr-batch', vendorRequestId: 'corr-batch',
-        messageIds: ['corr-orig-delivered'], letters: { 'corr-orig-delivered': { state: 'consumed', evidenceRef: 'ev-cb' } },
-      });
-      f.db.prepare(`INSERT OR REPLACE INTO memory_message_map(
-        message_id, record_id, holder_device_id, holder_instance_id, source_id, conversation_id,
-        sender_json, recipients_json, author_kind, author_subject_id, role_id, scope, scope_id,
-        world_id, occurred_at_ms, command_id, member_version, commit_sequence, ordinal
-      ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
-        'corr-orig-delivered', origCorrId, host.deviceId, host.instanceId, 'corr-orig-delivered', corrMail.conversationId,
-        JSON.stringify(corrMail.sender), JSON.stringify(corrMail.recipients),
-        'owner', 'owner', editor.roleId, 'node', 'a', world.worldId, 5000, 'c-deliv', 1, 7, 1,
-      );
-      const undelivId = JSON.stringify([host.deviceId, host.instanceId, 'corr-undelivered']);
-      put(tx, { domain: 'memory.original', id: undelivId }, {
-        ...scope, holder: host, recordId: undelivId, sourceId: 'corr-undelivered', kind: 'correction',
-        round: opened.round, author: corrMail.sender, commandId: 'c-undeliv',
-        occurredAtMs: 5001, body: '未投递不应出现', conversationId: corrMail.conversationId,
-      });
+      collectControlEvent(f.db, tx, {
+        eventId: 'evt-corr-con', kind: 'conversations.roundDelivery', target: editor,
+        commandId: 'cmd-corr-deliv', causeId: 'corr-deliv',
+        data: { state: 'consumed', round: opened.round, evidenceRef: 'ev-corr-deliv' },
+      }, owner, 5001);
     });
 
-    deletePerLetterRows(f, corrMail.messageId, editor.roleId);
+    // 2. Send a second real correction mail, dispatch to host (dispatching control event collected!), then prove mailNotSent returns it!
+    const corrReturnedBody = '已撤回不应展示的纠偏正文';
+    expect(execute(f.writer, {
+      protocolMajor: 1, commandId: 'cmd-corr-ret', target: world, method: 'conversation.send',
+      params: { ...scope, conversationId: 'owner/' + editor.roleId, messageId: 'corr-returned', body: corrReturnedBody,
+        causeKind: 'correction', causeId: origSourceId, recipients: [editor], workspace: repo },
+    }, owner, sendMail).status).toBe('received');
+    const retFrame = f.write(tx => {
+      const taken = takeHarnessMail(f.db, tx, opened.round, link, 'inRound')!;
+      collectControlEvent(f.db, tx, {
+        eventId: 'evt-corr-ret-disp', kind: 'conversations.roundDelivery', target: editor,
+        commandId: 'cmd-corr-ret', causeId: 'corr-returned',
+        data: { state: 'dispatching', round: opened.round },
+      }, owner, 5002);
+      return taken;
+    });
+    expect(retFrame.intent.kind === 'intervene' && retFrame.intent.inputs.map(i => i.messageId)).toEqual(['corr-returned']);
+    f.write(tx => mailNotSent(tx, retFrame.header.requestId, 'not-sent-src'));
+
+    // Reconcile REAL G06 memory for both corrections + events, then delete transport rows of corr-deliv!
+    flushPendingMemory(f);
+    const feCon = f.write(tx => tx.readRow({ domain: 'execution.finalEvidence', id: 'evt-corr-con' })?.value as { body: string });
+    expect(feCon.body).not.toContain(corrDelivBody);
+    deletePerLetterRows(f, 'corr-deliv', editor.roleId);
+
     const activity = readRoundActivity(f.db, {
       method: 'conversation.readRounds', commandId: 'act-read', protocolMajor: 1,
       target: editor, params: { attemptId: opened.round.attemptId },
     }, owner);
-    expect(activity.rounds[0]!.items.some(i => i.sourceId === 'evt-corr' && i.activity.kind === 'intervention' && i.conversationId === corrMail.conversationId)).toBe(true);
-    expect(activity.rounds[0]!.items.some(i => i.sourceId === 'corr-orig-delivered' && i.commitSequence === 7)).toBe(true);
-    expect(activity.rounds[0]!.items.some(i => i.sourceId === 'corr-undelivered')).toBe(false);
-    void studio;
+    expect(activity.rounds[0]!.items.some(i => i.sourceId === 'evt-corr-con' && i.activity.kind === 'intervention' && i.conversationId === 'owner/' + editor.roleId)).toBe(true);
+    expect(activity.rounds[0]!.items.some(i => i.sourceId === 'corr-deliv' && i.body === corrDelivBody)).toBe(true);
+    expect(activity.rounds[0]!.items.some(i => i.sourceId === 'corr-returned')).toBe(false);
   } finally {
     f.db.close();
   }

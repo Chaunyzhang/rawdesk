@@ -78,7 +78,7 @@ function readBatchLetterState(tx: TransactionReader, role: RoleAddress, attemptI
   const frozen = batch?.letters?.[messageId];
   if (frozen?.state === 'consumed') return frozen;
   const live = tx.readRow(roundDeliveryRef(messageId, role))?.value as MessageDelivery | undefined;
-  if (live && isDeepStrictEqual(live.round?.role, role) && (!live.round || live.round.attemptId === attemptId)) {
+  if (live && isDeepStrictEqual(live.message.role, role) && (!live.round || live.round.attemptId === attemptId)) {
     return {
       state: live.state === 'queued' ? 'dispatching' : live.state,
       ...(live.evidenceRef ? { evidenceRef: live.evidenceRef } : frozen?.evidenceRef && { evidenceRef: frozen.evidenceRef }),
@@ -95,7 +95,7 @@ function recordInput(db: DatabaseSync, tx: WriteTransaction, intent: MailIntent,
   const consumed = report.kind === 'driver.consumed';
   const { role, attemptId } = intent.round;
   const batch = tx.readRow(batchRef(report.vendorRequestId))?.value as RoundBatch | undefined;
-  if (batch && (!batch.target || !sameVendorRound(batch.target, report.target) || (batch.attemptId && batch.attemptId !== attemptId)))
+  if (batch && (!batch.target || !sameVendorRound(batch.target, report.target)))
     throw new InvalidDriverReport('Input batch belongs to another vendor round');
   if (batch?.sendEvidence?.state === 'notSent')
     throw new InvalidDriverReport('Input batch was marked notSent');
@@ -113,7 +113,7 @@ function recordInput(db: DatabaseSync, tx: WriteTransaction, intent: MailIntent,
     }
   }
   const ended = Boolean(attempt.terminalSourceId) || attempt.state === 'terminated' || attempt.state === 'needsReconciliation';
-  const nextBatchState: FrozenLetterState['state'] = consumed ? 'consumed' : ended ? 'needsReconciliation' : 'vendorAccepted';
+  let newlyConsumed = false;
 
   for (const id of new Set(report.messageIds)) {
     const ref = deliveryRef(id, role.roleId);
@@ -127,35 +127,36 @@ function recordInput(db: DatabaseSync, tx: WriteTransaction, intent: MailIntent,
       if (!delivery) {
         if (frozenState !== 'consumed') throw new InvalidDriverReport('Missing delivery receipt for input confirmation');
       } else if (delivery.status !== 'consumed' && (consumed || delivery.status === 'pending')) {
+        if (consumed) newlyConsumed = true;
         put(tx, ref, { ...delivery, status: consumed ? 'consumed' : 'received', commitSequence: tx.commitSequence });
       }
     }
     if (frozenState !== 'consumed') {
+      const reconcile = ended || Boolean(currentBatch?.vendorReply);
       letters[id] = {
-        state: nextBatchState,
+        state: consumed ? 'consumed' : reconcile ? 'needsReconciliation' : 'vendorAccepted',
         evidenceRef: consumed ? report.evidenceRef : letters[id]?.evidenceRef ?? report.evidenceRef,
       };
     }
   }
 
   if (batch) {
-    put(tx, batchRef(report.vendorRequestId), { ...batch, attemptId, round: intent.round, vendorRequestId: report.vendorRequestId, letters });
-  } else {
-    let causeReplyTo = open?.causeReplyTo;
-    if (!causeReplyTo && !intent.occurrence) {
-      try { causeReplyTo = messageSource(db, tx.world, intent.causeId); } catch { /* ignore if deleted without memory map */ }
-    }
-    put(tx, openRef, {
+    const nextBatch: RoundBatch = {
+      ...batch,
       vendorRequestId: report.vendorRequestId,
-      attemptId,
-      round: intent.round,
+      ...(Object.keys(letters).length && { letters }),
+    };
+    if (!isDeepStrictEqual(batch, nextBatch)) put(tx, batchRef(report.vendorRequestId), nextBatch);
+  } else {
+    const nextOpen: RoundBatch = {
+      vendorRequestId: report.vendorRequestId,
       target: report.target,
       messageIds: [...sent],
       letters,
-      ...(causeReplyTo && { causeReplyTo }),
-    });
+    };
+    if (!isDeepStrictEqual(open, nextOpen)) put(tx, openRef, nextOpen);
   }
-  if (consumed) advanceMailPosition(db, tx, role);
+  if (newlyConsumed) advanceMailPosition(db, tx, role);
   if (batch) return attempt.inputState;
   const states = intent.messageIds.map(id => {
     if (letters[id]) return letters[id].state;
@@ -318,15 +319,7 @@ export function ingestReport(db: DatabaseSync, tx: WriteTransaction, budget: Bud
         tx.apply({ rows: closeProviderRequests(db, tx, intent.round.attemptId, occurredAtMs) });
         if (report.error) notifyFailure(tx, intent, permit, report.error, report.sourceRef);
         if (report.finalText !== undefined) {
-          const open = tx.readRow(openInputRef(id))?.value as RoundBatch | undefined;
-          let replyTo: SourceKey | undefined;
-          if (!intent.occurrence) {
-            try { replyTo = messageSource(db, tx.world, intent.causeId); }
-            catch (error) {
-              if (!open?.causeReplyTo) throw error;
-              replyTo = open.causeReplyTo;
-            }
-          }
+          const replyTo = intent.occurrence ? undefined : messageSource(db, tx.world, intent.causeId);
           original(tx, intent, attempt, report, report.sourceRef, 'reply', report.finalText, occurredAtMs, undefined, replyTo);
         }
         if (tx.readRow({ domain: 'occupancy.current', id: intent.round.role.roleId })?.value.attemptId === id)
