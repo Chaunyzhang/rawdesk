@@ -1,13 +1,13 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { fileURLToPath } from 'node:url';
 import { expect } from 'vitest';
 
-const bundle = fileURLToPath(new URL('../../../../apps/supervisor/target/test/stage-3/task-6/updater/build/debug/RawDeskUpdaterPackageTests.xctest', import.meta.url));
+const { updaterTest } =
+  await import(new URL('../../../../scripts/build.mjs', import.meta.url).href);
 
 export async function testUpdater(name: string, env = process.env, timeout = 4_000) {
-  const child = spawn('/usr/bin/xcrun', ['xctest', '-XCTest', 'RawDeskUpdaterTests.ArtifactDigestTests/' + name, bundle],
-    { env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  const [host, args, runtime] = updaterTest(name);
+  const child = spawn(host, args, { env: { ...env, ...runtime }, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
   const killGroup = () => {
     if (!child.pid) return;
     try { process.kill(-child.pid, 'SIGKILL'); }
@@ -24,6 +24,7 @@ export async function testUpdater(name: string, env = process.env, timeout = 4_0
     clearTimeout(timer);
     killGroup();
   }
-  expect(output).toContain('Executed 1 test, with 0 failures');
-  expect(output).toMatch(/Test Case .* passed/);
+  // A skipped or unmatched test also exits 0, so require this test's own pass line.
+  expect(output).toContain('Test run with 1 test ');
+  expect(output).toContain('✔ Test ' + name + '() passed');
 }

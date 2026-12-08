@@ -14,6 +14,8 @@ import { ownerReply } from '../../../src/native-owner/helper.js';
 import { createSystemKeys } from '../../../src/native-owner/key-agent.js';
 import { registeredControl } from '../../../src/native-owner/registration.js';
 import { bindOwnerClient } from '../../../src/native-owner/service.js';
+// @ts-expect-error The build script is plain ESM.
+import { testFixture } from '../../../../../scripts/build.mjs';
 
 const config = { address: { deviceId: '笔记本', instanceId: 'test' }, kind: 'test' as const, mode: 'world' as const };
 const target = { ...config.address, worldId: 'studio' };
@@ -129,7 +131,7 @@ it('reviews every signed setting in the native Windows/Linux embedded program', 
 });
 
 it.runIf(process.platform === 'darwin')('reviews the same bytes in the macOS signed-helper verifier for both desktop and CLI', () => {
-  const bin = fileURLToPath(new URL('../../../target/test/task-s1owner/confirmation-proof', import.meta.url));
+  const bin = testFixture('confirmation-proof');
   const review = (input: Record<string, unknown>) => JSON.parse(execFileSync(bin, { input: JSON.stringify({ challenge, ...input }), encoding: 'utf8' }));
   const accepted = { prompt: expected, bytes: Buffer.from(challenge).toString('base64'), signed: true };
   expect(review({ packet: { details } })).toEqual(accepted);
