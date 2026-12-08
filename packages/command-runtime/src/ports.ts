@@ -1,7 +1,9 @@
 import type {
-  ActivityEvent, CommandEnvelope, WorldAddress, InstanceAddress, MethodOfKind,
-  OperationTypes, Receipt, WireCommandEnvelope,
+  ActivityEvent, BlindReplyView, CommandEnvelope, ExecutionScope, InstanceAddress, MessageAuthor,
+  MessageCauseKind, MethodOfKind, OperationTypes, Receipt, RecordSourceRef, RoleAddress,
+  WireCommandEnvelope, WorkspaceRef, WorldAddress,
 } from '@rawdesk/contracts/base';
+import type { Delivery } from '@rawdesk/contracts/work';
 
 // Supplied by the receiver after authenticating the connection, outside the public request.
 export interface AuthenticatedCaller {
@@ -56,11 +58,56 @@ export interface MemorySourceContext {
   replyTo?: { holder: InstanceAddress; sourceId: string; recordId?: string };
 }
 
+export interface MessageOriginFact {
+  messageId: string;
+  conversationId: string;
+  sender: MessageAuthor;
+  recipients: readonly RoleAddress[];
+  commandId: string;
+  memberVersion: number;
+  scope: ExecutionScope['scope'];
+  worldId: string;
+  scopeId?: string;
+  holder: InstanceAddress;
+  sourceId: string;
+  recordId?: string;
+  causeKind?: MessageCauseKind;
+  causeId?: string;
+  workspace?: WorkspaceRef;
+  occurredAtMs?: number;
+  commitSequence: number;
+  pending?: boolean;
+}
+
+export interface WaitMailFact {
+  messageId: string;
+  conversationId: string;
+  sender: MessageAuthor;
+  recipients: readonly RoleAddress[];
+  causeKind?: MessageCauseKind;
+  causeId?: string;
+  commitSequence: number;
+}
+
+export interface WaitRoleMailFacts {
+  messages: readonly WaitMailFact[];
+  blindReplies: readonly BlindReplyView[];
+}
+
+export type WaitSourceRef =
+  | { kind: 'delivery'; delivery: Delivery }
+  | { kind: 'message'; messageId: string };
+
 export interface TransactionReader {
   roleRelationNodes?(roleId: string): string[];
   relationRoles?(relationId: string): string[];
   pendingBlindReply?(conversationId: string, replyId: string): boolean;
   findMessageIdentity?(messageId: string): { worldId: string; commandId: string } | undefined;
+  readMessageOrigin?(messageId: string): MessageOriginFact | undefined;
+  readOriginalSource?(recordId: string): (RecordSourceRef & { worldId: string; role?: RoleAddress }) | undefined;
+  checkMessageAudience?(messageId: string, recipient: RoleAddress, memberVersion: number): boolean;
+  readRoleMailFacts?(role: RoleAddress, conversationId?: string): WaitRoleMailFacts;
+  canReadWaitSource?(role: RoleAddress, source: WaitSourceRef): boolean;
   noteMemoryContext?(sourceId: string, context: MemorySourceContext): void;
   readonly world: WorldAddress;
   readonly commitSequence: number;

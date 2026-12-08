@@ -72,10 +72,15 @@ export function revealDeliveryRef(conversationId: string, replyId: string, membe
 // positive delivery fact for that one role. A mention alone never proves delivery.
 export function mailAudience(tx: TransactionReader, mail: Message, recipient: RoleAddress) {
   const snapshot = tx.readRow(membershipVersionRef(mail.conversationId, mail.memberVersion))?.value as C.MembershipSnapshot | undefined;
-  const delivery = tx.readRow({ domain: 'conversations.delivery', id: JSON.stringify([mail.messageId, recipient.roleId]) })?.value as
-    RecipientReceipt | undefined;
-  const delivered = delivery?.messageId === mail.messageId && delivery.memberVersion === mail.memberVersion
-    && isDeepStrictEqual(delivery.recipient, recipient);
+  let delivered: boolean;
+  if (tx.checkMessageAudience) {
+    delivered = tx.checkMessageAudience(mail.messageId, recipient, mail.memberVersion);
+  } else {
+    const delivery = tx.readRow({ domain: 'conversations.delivery', id: JSON.stringify([mail.messageId, recipient.roleId]) })?.value as
+      RecipientReceipt | undefined;
+    delivered = delivery?.messageId === mail.messageId && delivery.memberVersion === mail.memberVersion
+      && isDeepStrictEqual(delivery.recipient, recipient);
+  }
   return { snapshot, delivered, mentioned: delivered && (mail.mentions?.some(r => isDeepStrictEqual(r, recipient)) ?? false) };
 }
 
