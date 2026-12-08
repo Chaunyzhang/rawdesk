@@ -1,13 +1,20 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { fileURLToPath } from 'node:url';
+import { existsSync } from 'node:fs';
 import { expect } from 'vitest';
 
-const bundle = fileURLToPath(new URL('../../../../apps/supervisor/target/test/stage-3/task-6/updater/build/debug/RawDeskUpdaterPackageTests.xctest', import.meta.url));
+const { updaterSwift, updaterTestBundle } =
+  await import(new URL('../../../../scripts/build.mjs', import.meta.url).href);
 
 export async function testUpdater(name: string, env = process.env, timeout = 4_000) {
-  const child = spawn('/usr/bin/xcrun', ['xctest', '-XCTest', 'RawDeskUpdaterTests.ArtifactDigestTests/' + name, bundle],
-    { env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  if (!existsSync(updaterTestBundle)) {
+    throw Error('缺少更新器 Swift 测试夹具 ' + updaterTestBundle + '。先运行 pnpm build:test-fixtures（pnpm test 会自动构建）。');
+  }
+  // Test files run in parallel against one built bundle; the scratch lock would queue them behind long runs.
+  const [swift, args, options] = updaterSwift('test', '--skip-build', '--disable-xctest', '--ignore-lock',
+    '--filter', 'RawDeskUpdaterTests.ArtifactDigestTests/' + name + '\\(\\)');
+  const child = spawn(swift, args, { ...options, env: { ...env, CLANG_MODULE_CACHE_PATH: options.env.CLANG_MODULE_CACHE_PATH },
+    detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
   const killGroup = () => {
     if (!child.pid) return;
     try { process.kill(-child.pid, 'SIGKILL'); }
@@ -24,6 +31,7 @@ export async function testUpdater(name: string, env = process.env, timeout = 4_0
     clearTimeout(timer);
     killGroup();
   }
-  expect(output).toContain('Executed 1 test, with 0 failures');
-  expect(output).toMatch(/Test Case .* passed/);
+  // A skipped or unmatched test also exits 0, so require this test's own pass line.
+  expect(output).toContain('Test run with 1 test ');
+  expect(output).toContain('✔ Test ' + name + '() passed');
 }

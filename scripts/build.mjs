@@ -42,6 +42,31 @@ function publishFixtureExecutable(source, destination) {
   }
 }
 
+const updaterScratch = join(root, 'apps/supervisor/target/test/stage-3/task-6/updater');
+export const updaterTestBundle = join(updaterScratch, 'build/debug/RawDeskUpdaterPackageTests.xctest');
+
+// SwiftPM finds Swift Testing inside Xcode by itself. A Command Line Tools-only
+// install keeps it under Library/Developer, where SwiftPM 6.3 adds no framework
+// search path or runtime path.
+function swiftTestingFlags() {
+  const developer = join(execFileSync('/usr/bin/xcode-select', ['-p'], { encoding: 'utf8' }).trim(), 'Library/Developer');
+  const frameworks = join(developer, 'Frameworks');
+  if (!existsSync(join(frameworks, 'Testing.framework'))) return [];
+  return ['-Xswiftc', '-F', '-Xswiftc', frameworks, '-Xlinker', '-rpath', '-Xlinker', frameworks,
+    '-Xlinker', '-rpath', '-Xlinker', join(developer, 'usr/lib')];
+}
+
+export function updaterSwift(command, ...args) {
+  return ['/usr/bin/swift', [command, ...args, '-j', '2', '--disable-sandbox',
+    '--package-path', join(root, 'packages/system-integrations/native/macos/updater'),
+    '--scratch-path', join(updaterScratch, 'build'), '--cache-path', join(updaterScratch, 'cache'),
+    '--config-path', join(updaterScratch, 'config'), '--security-path', join(updaterScratch, 'security'),
+    '--manifest-cache', 'local', ...swiftTestingFlags()], {
+    cwd: root, env: { ...process.env, CLANG_MODULE_CACHE_PATH: join(updaterScratch, 'modules') },
+  }];
+}
+
+// Tests build these fixtures before they run. Product builds never need them.
 export function buildTestFixtures() {
   // Cargo chooses the test executable's name. Keep a stable path for Vitest
   // so running the proof never invokes the compiler.
@@ -59,13 +84,8 @@ export function buildTestFixtures() {
 
   if (process.platform !== 'darwin') return;
   const pkg = join(root, 'packages/system-integrations');
-  const updater = join(root, 'apps/supervisor/target/test/stage-3/task-6/updater');
-  execFileSync('/usr/bin/swift', ['build', '--build-tests', '-j', '2', '--disable-sandbox',
-    '--package-path', join(pkg, 'native/macos/updater'), '--scratch-path', join(updater, 'build'),
-    '--cache-path', join(updater, 'cache'), '--config-path', join(updater, 'config'),
-    '--security-path', join(updater, 'security'), '--manifest-cache', 'local'], {
-    cwd: root, stdio: 'inherit', env: { ...process.env, CLANG_MODULE_CACHE_PATH: join(updater, 'modules') },
-  });
+  const [swift, updater, updaterOptions] = updaterSwift('build', '--build-tests');
+  execFileSync(swift, updater, { ...updaterOptions, stdio: 'inherit' });
   const source = join(pkg, 'native/macos/key-agent');
   const fixture = join(pkg, 'target/test/task-s1owner');
   const entry = 'Sources/RawDeskKeyAgent/main.swift';
@@ -111,8 +131,10 @@ async function packageDesktop() {
 }
 
 if (import.meta.main) {
-  buildTypeScript(activeProjects());
-  cargo('build');
-  buildTestFixtures();
-  if (existsSync(join(root, 'apps/desktop/src/main.ts'))) await packageDesktop();
+  if (process.argv[2] === '--test-fixtures') buildTestFixtures();
+  else {
+    buildTypeScript(activeProjects());
+    cargo('build');
+    if (existsSync(join(root, 'apps/desktop/src/main.ts'))) await packageDesktop();
+  }
 }

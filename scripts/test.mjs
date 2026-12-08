@@ -76,11 +76,10 @@ async function runB(values) {
       console.log('B revision=' + revision + ' platform=' + process.platform + ' owner=' + (owner ?? '—'));
       return { projects: activeProjects(), selected, ...catalog, revision };
     });
-    if (!values.built) {
-      buildTypeScript(projects);
-      if (fields.some(row => row.b.fixture === 'macos-updater-xctest') ||
-        [proxy, 'apps/supervisor', 'packages/system-integrations'].some(dir => selected.has(dir))) buildTestFixtures();
-    }
+    if (!values.built) buildTypeScript(projects);
+    // pnpm build does not make test fixtures, so --built still needs them here.
+    if (fields.some(row => row.b.fixture === 'macos-updater-xctest') ||
+      [proxy, 'apps/supervisor', 'packages/system-integrations'].some(dir => selected.has(dir))) buildTestFixtures();
 
     const results = new Map();
     const cases = {};
@@ -164,10 +163,8 @@ async function main() {
   }
   const projects = activeProjects();
   const full = !stage && !common;
-  if (!built) {
-    buildTypeScript(projects);
-    if (full) buildTestFixtures();
-  }
+  if (!built) buildTypeScript(projects);
+  if (full) buildTestFixtures();
   if (!stage) for (const [program, args] of commonChecks) run(program, args);
   const include = stage ? projects.map(dir => portable(dir) + '/test/' + stageTests)
     : common ? [...commonTests, localProof] : [...projects.map(dir => pattern(portable(dir))), localProof, 'scripts/test/slice-3f-03/*.slice.test.ts'];
