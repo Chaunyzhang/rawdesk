@@ -154,7 +154,7 @@ export type CreatedOrganization = {
     roles:      RoleSummary[];
     structure?: OrganizationStructure;
     version:    number;
-    workspace:  WorkspaceRef;
+    workspace?: WorkspaceRef;
     world:      WorldAddress;
 }
 
@@ -193,7 +193,7 @@ export type OrganizationObject = {
     archived:         boolean;
     avatar?:          RoleAvatarRef;
     provenance?:      ObjectProvenance;
-    settings?:        RoleSettings;
+    settings?:        ObjectSettings;
     settingsVersion?: number;
     subject:          OrganizationSubject;
     values:           OrganizationChanges;
@@ -252,9 +252,10 @@ export type RawOverlayProvenance = {
 export type RawOverlayOrigin = "preset";
 
 /**
- * Desired settings. The occupancy records their observed application independently.
+ * Stored or revised object settings, narrowed by subject.kind to RoleSettings or
+ * NodeSettings.
  */
-export type RoleSettings = {
+export type ObjectSettings = {
     businessRules?:         string;
     configurations?:        NamedConfiguration[];
     prompt?:                string;
@@ -264,10 +265,8 @@ export type RoleSettings = {
 }
 
 export type NamedConfiguration = {
-    harness:          string;
     model:            string;
     name:             string;
-    reasoningEffort?: string;
     roleDescription?: string;
 }
 
@@ -288,8 +287,8 @@ export type OrganizationSubject = {
 }
 
 /**
- * Editable fields. A supplied roots or relations collection replaces the collection for
- * this object.
+ * Stored object values. A supplied roots or relations collection replaces the collection
+ * for this object.
  */
 export type OrganizationChanges = {
     defaultRoot?:    DefaultRootClass;

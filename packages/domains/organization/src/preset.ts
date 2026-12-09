@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type {
-  ActivityEvent, CreateWorldRequest, CreatedOrganization, InstanceAddress, MessageAuthor, WorldAddress,
+  ActivityEvent, CreateWorldRequest, CreatedOrganization, InstanceAddress, MessageAuthor, WorldAddress, WorkspaceRef,
 } from '@rawdesk/contracts/base';
 import {
   instantiateWorldPreset,
@@ -39,7 +39,7 @@ export function applyWorldPreset(
   caller: CreationCaller,
   preset: WorldPreset,
 ): {
-  result: CreatedOrganization;
+  result: CreatedOrganization & { workspace: WorkspaceRef };
   changes: { rows: InstantiatedWorldPreset['rows']; events: Omit<ActivityEvent, 'commitSequence'>[] };
   instantiated: InstantiatedWorldPreset;
 } {
@@ -82,7 +82,7 @@ export function applyWorldPreset(
     { address: instantiated.raw.address, displayName: instantiated.raw.organization.values.displayName! },
     ...instantiated.roles.map(role => ({ address: role.address, displayName: role.organization.values.displayName! })),
   ];
-  const result: CreatedOrganization = {
+  const result: CreatedOrganization & { workspace: WorkspaceRef } = {
     world,
     version: 1,
     workspace,
