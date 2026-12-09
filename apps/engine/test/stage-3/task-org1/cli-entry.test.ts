@@ -49,15 +49,36 @@ afterEach(async () => {
   }
 });
 
-async function runCliProcess(args: string[], env: NodeJS.ProcessEnv): Promise<{ code: number; stdout: string; stderr: string }> {
+function cliChildEnvironment(tempHome: string, extra: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const childEnv: NodeJS.ProcessEnv = {
+    PATH: process.env.PATH,
+    TMPDIR: process.env.TMPDIR ?? tmpdir(),
+    HOME: tempHome,
+    XDG_DATA_HOME: tempHome,
+    USERPROFILE: tempHome,
+    LOCALAPPDATA: tempHome,
+    APPDATA: tempHome,
+    ...extra,
+  };
+  for (const key of ['SystemRoot', 'ComSpec', 'PATHEXT', 'TEMP', 'TMP'] as const) {
+    const value = process.env[key];
+    if (value !== undefined) childEnv[key] = value;
+  }
+  return childEnv;
+}
+
+async function runCliProcess(
+  args: string[],
+  tempHome: string,
+  env: NodeJS.ProcessEnv,
+): Promise<{ code: number; stdout: string; stderr: string }> {
   if (!existsSync(cliEntry)) {
     throw new Error(`Missing built CLI entry ${cliEntry}. Run pnpm build first.`);
   }
   try {
     const { stdout, stderr } = await execFileAsync(process.execPath, [cliEntry, ...args], {
       cwd: repoRoot,
-      env: { PATH: process.env.PATH, TMPDIR: process.env.TMPDIR ?? tmpdir(), ...env },
-      timeout: 4000,
+      env: cliChildEnvironment(tempHome, env),
     });
     return { code: 0, stdout, stderr };
   } catch (err) {
@@ -69,9 +90,10 @@ async function runCliProcess(args: string[], env: NodeJS.ProcessEnv): Promise<{ 
 describe('Task-org1 public CLI & desktop local-socket IPC proofs (#20 & #22)', () => {
   it('verifies Session CLI, Owner CLI, and Desktop local IPC against real engine validation, schemas, and DB writes', async () => {
     const tempHome = mkdtempSync(join(tmpdir(), 'rdo1-'));
+    cleanups.push(() => rmSync(tempHome, { recursive: true, force: true }));
     const instance = { deviceId: 'mac-cli', instanceId: 'i' };
     const launch = 'eng-1';
-    const endpoint = { instanceId: instance.instanceId, instanceRoot: platformLayout().instanceRoot(tempHome, instance.instanceId) };
+    const endpoint = { instanceId: instance.instanceId, instanceRoot: platformLayout().instanceRoot(tempHome, instance.instanceId, tempHome) };
     mkdirSync(endpoint.instanceRoot, { recursive: true });
     writeFileSync(join(endpoint.instanceRoot, 'local-identity.json'), JSON.stringify({ instance, key: randomUUID() }));
 
@@ -89,6 +111,7 @@ describe('Task-org1 public CLI & desktop local-socket IPC proofs (#20 & #22)', (
     };
     const world = worldAddressFor(createReq, owner);
     const db = openWorldDatabase({ path: ':memory:', world });
+    cleanups.push(() => db.close());
     const writer = worldTransactions(db, world, checkSessionWrite);
     const mail = mailHandlers(presetsDir, world, endpoint.instanceRoot);
     const mutations = { ...worldMutations(db, mail, c => c.principal === 'owner'), ...accountHandlers({}) };
@@ -211,38 +234,35 @@ describe('Task-org1 public CLI & desktop local-socket IPC proofs (#20 & #22)', (
       }
       yield readWorldView(db, reader, { request, caller, trustedOwner: true });
     });
+    cleanups.push(() => engineListener.close());
     const supervisorListener = await listenLocal(endpoint, 'supervisor', async function* () {
       yield { ...instance, engineLaunchId: launch };
     });
+    cleanups.push(() => supervisorListener.close());
 
-    cleanups.push(async () => {
-      await supervisorListener.close();
-      await engineListener.close();
-      db.close();
-      rmSync(tempHome, { recursive: true, force: true });
-    });
-
-    // 1. Session CLI rejects role businessRules (mixed & standalone) with INVALID_ARGUMENT and /params/settings/businessRules + zero DB writes.
+    // 1. Session CLI rejects role businessRules (standalone & mixed) with INVALID_ARGUMENT and /params/settings/businessRules + zero DB writes.
     const seqBeforeSessionCli = watermark(db);
-    const sessionCliErr = await runCliProcess(
-      [
-        'organization',
-        'revise-settings',
-        '--instance=' + instance.instanceId,
-        '--target=' + JSON.stringify(world),
-        '--expected-version=2',
-        '--params=' + JSON.stringify({ subject: { kind: 'role', id: leaderId }, settings: { prompt: '合法', businessRules: '禁止' } }),
-      ],
-      {
-        HOME: tempHome,
-        RAWDESK_INSTANCE_ROOT: endpoint.instanceRoot,
-        RAWDESK_SESSION_TOKEN: rawToken.secret,
-        RAWDESK_ROLE: JSON.stringify(rawAddr),
-      },
-    );
-    expect(sessionCliErr.code).not.toBe(0);
-    expect(sessionCliErr.stderr + sessionCliErr.stdout).toContain('INVALID_ARGUMENT');
-    expect(sessionCliErr.stderr + sessionCliErr.stdout).toContain('/params/settings/businessRules');
+    for (const badSettings of [{ businessRules: '禁止' }, { prompt: '合法', businessRules: '禁止' }]) {
+      const sessionCliErr = await runCliProcess(
+        [
+          'organization',
+          'revise-settings',
+          '--instance=' + instance.instanceId,
+          '--target=' + JSON.stringify(world),
+          '--expected-version=2',
+          '--params=' + JSON.stringify({ subject: { kind: 'role', id: leaderId }, settings: badSettings }),
+        ],
+        tempHome,
+        {
+          RAWDESK_INSTANCE_ROOT: endpoint.instanceRoot,
+          RAWDESK_SESSION_TOKEN: rawToken.secret,
+          RAWDESK_ROLE: JSON.stringify(rawAddr),
+        },
+      );
+      expect(sessionCliErr.code).not.toBe(0);
+      expect(sessionCliErr.stderr + sessionCliErr.stdout).toContain('INVALID_ARGUMENT');
+      expect(sessionCliErr.stderr + sessionCliErr.stdout).toContain('/params/settings/businessRules');
+    }
     expect(watermark(db)).toBe(seqBeforeSessionCli);
 
     // 2. Owner CLI rejects role businessRules with INVALID_ARGUMENT and zero DB writes.
@@ -255,8 +275,8 @@ describe('Task-org1 public CLI & desktop local-socket IPC proofs (#20 & #22)', (
         '--expected-version=2',
         '--params=' + JSON.stringify({ subject: { kind: 'role', id: leaderId }, settings: { businessRules: '禁止' } }),
       ],
+      tempHome,
       {
-        HOME: tempHome,
         RAWDESK_INSTANCE_ROOT: endpoint.instanceRoot,
       },
     );
@@ -274,7 +294,8 @@ describe('Task-org1 public CLI & desktop local-socket IPC proofs (#20 & #22)', (
         '--expected-version=2',
         '--params=' + JSON.stringify({ subject: { kind: 'node', id: businessNodeId }, settings: { businessRules: 'CLI写入的节点规则' } }),
       ],
-      { HOME: tempHome, RAWDESK_INSTANCE_ROOT: endpoint.instanceRoot },
+      tempHome,
+      { RAWDESK_INSTANCE_ROOT: endpoint.instanceRoot },
     );
     expect(ownerNodeRule.code, ownerNodeRule.stderr).toBe(0);
     expect(JSON.parse(ownerNodeRule.stdout)).toMatchObject({ status: 'applied', result: { version: 3 } });
@@ -288,7 +309,8 @@ describe('Task-org1 public CLI & desktop local-socket IPC proofs (#20 & #22)', (
         '--expected-version=2',
         '--params=' + JSON.stringify({ subject: { kind: 'role', id: leaderId }, changes: { defaultRoot: null } }),
       ],
-      { HOME: tempHome, RAWDESK_INSTANCE_ROOT: endpoint.instanceRoot },
+      tempHome,
+      { RAWDESK_INSTANCE_ROOT: endpoint.instanceRoot },
     );
     expect(ownerClearRole.code, ownerClearRole.stderr).toBe(0);
     expect(JSON.parse(ownerClearRole.stdout)).toMatchObject({ status: 'applied', result: { version: 3 } });
@@ -302,7 +324,8 @@ describe('Task-org1 public CLI & desktop local-socket IPC proofs (#20 & #22)', (
         '--expected-version=3',
         '--params=' + JSON.stringify({ subject: { kind: 'node', id: businessNodeId }, changes: { roots: null } }),
       ],
-      { HOME: tempHome, RAWDESK_INSTANCE_ROOT: endpoint.instanceRoot },
+      tempHome,
+      { RAWDESK_INSTANCE_ROOT: endpoint.instanceRoot },
     );
     expect(ownerClearNode.code, ownerClearNode.stderr).toBe(0);
     expect(JSON.parse(ownerClearNode.stdout)).toMatchObject({ status: 'applied', result: { version: 4 } });
@@ -316,7 +339,8 @@ describe('Task-org1 public CLI & desktop local-socket IPC proofs (#20 & #22)', (
         '--expected-version=1',
         '--params=' + JSON.stringify({ subject: { kind: 'world', id: world.worldId }, changes: { office: null } }),
       ],
-      { HOME: tempHome, RAWDESK_INSTANCE_ROOT: endpoint.instanceRoot },
+      tempHome,
+      { RAWDESK_INSTANCE_ROOT: endpoint.instanceRoot },
     );
     expect(ownerClearOffice.code, ownerClearOffice.stderr).toBe(0);
     expect(JSON.parse(ownerClearOffice.stdout)).toMatchObject({ status: 'applied', result: { version: 2 } });
@@ -329,7 +353,8 @@ describe('Task-org1 public CLI & desktop local-socket IPC proofs (#20 & #22)', (
         '--target=' + JSON.stringify(instance),
         '--params={}',
       ],
-      { HOME: tempHome, RAWDESK_INSTANCE_ROOT: endpoint.instanceRoot },
+      tempHome,
+      { RAWDESK_INSTANCE_ROOT: endpoint.instanceRoot },
     );
     expect(ownerRead.code, ownerRead.stderr).toBe(0);
     const snapshot = JSON.parse(ownerRead.stdout) as { worlds: CreatedOrganization[] };

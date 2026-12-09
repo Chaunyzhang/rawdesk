@@ -442,20 +442,21 @@ describe('Task-org1 engine proofs (#20 & #22)', () => {
     });
     f.writer.commit({ protocolMajor: 1, commandId: 'seed-bad-rev', method: 'organization.reviseSettings', target: f.world, params: {} }, owner, wtx => {
       put(wtx, revisionRef({ kind: 'role', id: f.leader.roleId }, 99), {
-        subject: { kind: 'role', id: f.leader.roleId },
-        itemId: 'rev-bad',
-        version: 99,
-        previousVersion: 1,
-        changedAtMs: 1,
-        author: { ...f.world, kind: 'owner', subjectId: 'boss' },
-        changedFields: ['settings.businessRules'],
-        before: { settings: {} },
-        after: { settings: { businessRules: '历史遗留坏规则' } },
         state: {
           subject: { kind: 'role', id: f.leader.roleId },
           values: { displayName: '负责人' },
+          archived: false,
+          settingsVersion: 99,
           settings: { prompt: '正常', businessRules: '历史遗留坏规则' },
           version: 99,
+        },
+        summary: {
+          subject: { kind: 'role', id: f.leader.roleId },
+          version: 99,
+          previousVersion: 1,
+          author: { ...f.world, kind: 'owner', subjectId: 'boss' },
+          itemId: 'rev-bad',
+          changedFields: ['settings.businessRules'],
         },
       });
       return { commandId: 'seed-bad-rev', status: 'applied', commitSequence: wtx.commitSequence, result: {} };
@@ -547,6 +548,39 @@ describe('Task-org1 engine proofs (#20 & #22)', () => {
       error: { code: 'INVALID_ARGUMENT', location: 'params.changes.office' },
       hint: expect.stringContaining('changes.roots'),
     });
+
+    // MCP #22 proof: reject non-directory null (/params/changes/displayName) with zero DB writes, and allow clearing directory with null cleanly.
+    const mcpUpdateSeqBefore = f.commitSeq();
+    const mcpNonDirNull = await mcpCall(
+      'organization_update',
+      {
+        target: f.world,
+        expectedVersion: leaderVer(),
+        params: { subject: { kind: 'role', id: f.leader.roleId }, changes: { displayName: null } },
+      },
+      true,
+    );
+    expect(mcpNonDirNull).toMatchObject({
+      error: { code: 'INVALID_ARGUMENT', location: '/params/changes/displayName' },
+    });
+    expect(f.commitSeq()).toBe(mcpUpdateSeqBefore);
+
+    const mcpSetRoot = await mcpCall('organization_update', {
+      target: f.world,
+      expectedVersion: leaderVer(),
+      params: { subject: { kind: 'role', id: f.leader.roleId }, changes: { defaultRoot: f.office } },
+    });
+    expect(mcpSetRoot).toMatchObject({ status: 'applied', result: { changedFields: ['defaultRoot'] } });
+
+    const mcpClearRoot = await mcpCall('organization_update', {
+      target: f.world,
+      expectedVersion: leaderVer(),
+      params: { subject: { kind: 'role', id: f.leader.roleId }, changes: { defaultRoot: null } },
+    });
+    expect(mcpClearRoot).toMatchObject({ status: 'applied', result: { changedFields: ['defaultRoot'] } });
+    const roleRowAfterMcpClear = f.reader.readRow(organizationRef({ kind: 'role', id: f.leader.roleId }))!;
+    expect('defaultRoot' in roleRowAfterMcpClear.value).toBe(false);
+    expect('defaultRoot' in (roleRowAfterMcpClear.value.organization as { values: Record<string, unknown> }).values).toBe(false);
   });
 
   it('#22 clears role defaultRoot, node roots, and world office with null, falls back layer by layer on both mail wake and assignments.dispatch, rejects non-directory nulls and wrong layers, and restores cleanly', async () => {
