@@ -356,29 +356,31 @@ it('names the agy data directory relative to the home each agy process runs with
       expect(resolve(env.HOME!, '.gemini', args[1]!)).toBe(dir);
     }
     expect(login!.args.slice(0, 2)).toEqual(['acp', '--login']);
-    const user = join(root, 'user');
-    mkdirSync(join(user, 'Library', 'Keychains'), { recursive: true });
-    const instance = join(root, 'instance');
-    for (let i = 0; i < 2; i++) await prepareAgentEnvironment('agy', dir, user, instance, 'darwin');
-    const keychainLink = join(instance, 'agent-homes', 'agy', 'Library', 'Keychains');
-    expect(readlinkSync(keychainLink)).toBe(join(user, 'Library', 'Keychains'));
+    if (process.platform !== 'win32') {
+      const user = join(root, 'user');
+      mkdirSync(join(user, 'Library', 'Keychains'), { recursive: true });
+      const instance = join(root, 'instance');
+      for (let i = 0; i < 2; i++) await prepareAgentEnvironment('agy', dir, user, instance, 'darwin');
+      const keychainLink = join(instance, 'agent-homes', 'agy', 'Library', 'Keychains');
+      expect(readlinkSync(keychainLink)).toBe(join(user, 'Library', 'Keychains'));
 
-    // Replaces a symlink pointing elsewhere, but refuses and preserves an existing regular directory or file.
-    rmSync(keychainLink);
-    symlinkSync(join(root, 'elsewhere'), keychainLink);
-    await prepareAgentEnvironment('agy', dir, user, instance, 'darwin');
-    expect(readlinkSync(keychainLink)).toBe(join(user, 'Library', 'Keychains'));
+      // Replaces a symlink pointing elsewhere, but refuses and preserves an existing regular directory or file.
+      rmSync(keychainLink);
+      symlinkSync(join(root, 'elsewhere'), keychainLink);
+      await prepareAgentEnvironment('agy', dir, user, instance, 'darwin');
+      expect(readlinkSync(keychainLink)).toBe(join(user, 'Library', 'Keychains'));
 
-    rmSync(keychainLink);
-    mkdirSync(keychainLink, { recursive: true });
-    writeFileSync(join(keychainLink, 'keep.txt'), 'keep');
-    await expect(prepareAgentEnvironment('agy', dir, user, instance, 'darwin')).rejects.toThrow(keychainLink);
-    expect(readFileSync(join(keychainLink, 'keep.txt'), 'utf8')).toBe('keep');
+      rmSync(keychainLink);
+      mkdirSync(keychainLink, { recursive: true });
+      writeFileSync(join(keychainLink, 'keep.txt'), 'keep');
+      await expect(prepareAgentEnvironment('agy', dir, user, instance, 'darwin')).rejects.toThrow(keychainLink);
+      expect(readFileSync(join(keychainLink, 'keep.txt'), 'utf8')).toBe('keep');
 
-    rmSync(keychainLink, { recursive: true });
-    writeFileSync(keychainLink, 'keep-file');
-    await expect(prepareAgentEnvironment('agy', dir, user, instance, 'darwin')).rejects.toThrow(keychainLink);
-    expect(readFileSync(keychainLink, 'utf8')).toBe('keep-file');
+      rmSync(keychainLink, { recursive: true });
+      writeFileSync(keychainLink, 'keep-file');
+      await expect(prepareAgentEnvironment('agy', dir, user, instance, 'darwin')).rejects.toThrow(keychainLink);
+      expect(readFileSync(keychainLink, 'utf8')).toBe('keep-file');
+    }
   } finally { vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }); }
 });
 

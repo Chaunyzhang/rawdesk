@@ -214,8 +214,8 @@ it('passes the negotiated model, endpoint and Skill path, with separate first-ro
 
 it('reads zero-turn quota snapshots by model group, window and reset time', () => {
   const raw = fixture<Fields>('quota');
-  expect(quotaArguments('1.5.22')).toEqual({ args: ['usage', '--json'], appDataDir: true });
-  expect(quotaArguments('1.5.23')).toEqual({ args: ['usage', '--json'], appDataDir: true });
+  expect(() => quotaArguments('1.5.22')).toThrow();
+  expect(() => quotaArguments('1.5.23')).toThrow();
   expect(() => quotaArguments('unmeasured')).toThrow();
   expect(() => quotaArguments('1.5.28')).toThrow();
   const windows = quotaWindows(raw, 'account', 123, 'snapshot');
@@ -228,7 +228,7 @@ it('reads zero-turn quota snapshots by model group, window and reset time', () =
 
 it('reads the 1.5.27 usage snapshot without passing a data directory', () => {
   // 1.5.27 rejects --app-data-dir on usage, so the probe sends only the subcommand and --json.
-  expect(quotaArguments('1.5.27')).toEqual({ args: ['usage', '--json'], appDataDir: false });
+  expect(quotaArguments('1.5.27')).toEqual(['usage', '--json']);
   const raw = fixture<Fields>('quota-1.5.27');
   expect(raw).toMatchObject({ conversation_id: '', num_turns: 0, usage: { total_tokens: 0 } });
   const windows = quotaWindows(raw, 'account', 123, 'snapshot');

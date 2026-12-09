@@ -15,8 +15,8 @@ const dataArg = args.includes('--app-data-dir') ? args[args.indexOf('--app-data-
 if (dataArg !== undefined && isAbsolute(dataArg)) { console.error('must not be absolute: ' + dataArg); process.exit(1); }
 const dataDir = dataArg && resolve(process.env.HOME, '.gemini', dataArg);
 const config = driver === 'claude' ? join(process.cwd(), '.claude') :
-  driver === 'codex' ? join(privateHome, '.codex') : (dataDir && basename(dataDir) === 'official-data' && basename(dirname(dirname(dataDir))) === 'agy-subscription' ? dataDir : privateHome);
-const marker = join(config, 'fixture-signed-in');
+  driver === 'codex' ? join(privateHome, '.codex') : (dataDir && basename(dataDir) === 'official-data' && basename(dirname(dirname(dataDir))) === 'agy-subscription' ? dataDir : undefined);
+const marker = join(driver === 'agy' ? privateHome : config, 'fixture-signed-in');
 
 const interactive = matches('auth', 'login') || matches('login') || args.includes('--login');
 if (loginTest) {
@@ -28,17 +28,19 @@ if (loginTest) {
   if (driver === 'codex' && process.env.CODEX_HOME !== config) throw Error('Unexpected Codex home');
 }
 if (loginTest && (driver === 'claude' && matches('auth', 'login') || driver === 'codex' && matches('login') ||
-    driver === 'agy' && matches('acp', '--login', '--app-data-dir', dataArg) && dataDir === config)) {
+    driver === 'agy' && matches('acp', '--login', '--app-data-dir', dataArg) && dataDir && dataDir === config)) {
   writeFileSync(marker, 'interactive fixture');
 } else if (matches('--version')) {
   if (driver === 'agy' && existsSync('version-unavailable')) process.exit(1);
-  console.log({ claude: '2.1.316 (Claude Code)', codex: 'codex-cli 0.171.0', agy: 'agy 1.5.22' }[driver]);
+  console.log({ claude: '2.1.316 (Claude Code)', codex: 'codex-cli 0.171.0', agy: 'agy 1.5.27' }[driver]);
 } else if (driver === 'claude' && matches('auth', 'status', '--json')) {
   if ((process.env.CLAUDE_CONFIG_DIR || join(process.env.HOME, '.claude')) !== join(process.cwd(), '.claude')) throw Error('Unexpected Claude directory');
   const loggedIn = existsSync(loginTest ? marker : 'signed-in');
   send({ loggedIn, ...(loggedIn && { email: 'fixture@example.invalid' }) });
   process.exitCode = loggedIn ? 0 : 1;
-} else if (driver === 'agy' && matches('usage', '--json', '--app-data-dir', dataArg) && dataDir === config) {
+} else if (driver === 'agy' && args[0] === 'usage') {
+  if (args.includes('--app-data-dir')) { console.error('Error: flags provided but not defined: -app-data-dir'); process.exit(2); }
+  if (!matches('usage', '--json')) throw Error('Unexpected Agent invocation');
   if (loginTest && !existsSync(marker)) { console.error('not logged in'); process.exit(1); }
   if (existsSync('usage-unavailable')) process.exit(1);
   send({ status: 'SUCCESS', num_turns: 0, command: { name: 'usage', data: { groups: [{ name: 'group',

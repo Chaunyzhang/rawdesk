@@ -97,9 +97,15 @@ export async function discoverAgents(root: string, versionRoot: string, executio
     const agent: LocalAgent = { name: names[driverId], executable, configDir, state: 'unknown',
       registration: { execution, driverId, configRef, authMode: 'subscription' } };
     const pathEnv = location.env.PATH ?? location.env.Path;
+    let environmentError = false;
+    const prepared = await prepareAgentEnvironment(driverId, configDir, location.home, root, location.platform).catch(error => {
+      environmentError = true;
+      console.error('Agent environment', driverId, error);
+      return undefined;
+    });
     const env = { ...hostSystemEnvironment(location.platform, location.env), HOME: location.home,
       ...(location.platform === 'win32' && { USERPROFILE: location.env.USERPROFILE ?? location.home }),
-      ...(pathEnv !== undefined && { PATH: pathEnv }), ...await prepareAgentEnvironment(driverId, configDir, location.home, root, location.platform) };
+      ...(pathEnv !== undefined && { PATH: pathEnv }), ...prepared };
     const [version, declaration] = await Promise.all([
       probeOutput(executable, ['--version'], { cwd: root, timeout: 3000, env, signal })
         .then(stdout => /\b\d+\.\d+\.\d+(?:[-+][\w.-]+)?\b/.exec(stdout)?.[0]).catch(() => undefined),
@@ -118,8 +124,11 @@ export async function discoverAgents(root: string, versionRoot: string, executio
       agent.state = 'unavailable';
       agent.reason = !selected ? '这台设备已有 Antigravity 登录，但找不到原来的配置目录。' : !version ? '找到程序了，但读不到它的版本。' : '当前版本的工作台无法启动这个 Agent。';
     } else {
-      const reading = await installedAccountStatus(root, versionRoot, { driverId, configDir, executable, accountRef: configRef }, signal, location.home)
-        .catch(() => undefined);
+      const reading = environmentError ? undefined : await installedAccountStatus(root, versionRoot, { driverId, configDir, executable, accountRef: configRef }, signal, location.home)
+        .catch(error => {
+          if (!signal.aborted) console.error('Agent account status', driverId, error);
+          return undefined;
+        });
       if (signal.aborted) return;
       if (reading) loginObservation = loginObservationFor(reading);
       if (reading?.subjectId && reading.identitySource) subject = { subjectId: reading.subjectId, sourceRef: reading.identitySource };

@@ -108,11 +108,10 @@ export class TranscriptSteps {
   }
 }
 
-// Zero-turn usage probe per measured version. 1.5.22 and 1.5.23 take --app-data-dir on usage. 1.5.27 rejects the flag
-// there; it uses its default data directory under the launch HOME and the login that HOME reaches.
+// Zero-turn usage probe per measured version. 1.5.27 rejects --app-data-dir on usage;
+// it uses its default data directory under the launch HOME and the login that HOME reaches.
 export function quotaArguments(verifiedExecutableVersion: string) {
-  if (['1.5.22', '1.5.23'].includes(verifiedExecutableVersion)) return { args: ['usage', '--json'], appDataDir: true } as const;
-  if (verifiedExecutableVersion === '1.5.27') return { args: ['usage', '--json'], appDataDir: false } as const;
+  if (verifiedExecutableVersion === '1.5.27') return ['usage', '--json'] as const;
   throw new Error('No zero-turn usage probe evidence for this executable version');
 }
 export function quotaWindows(snapshot: Fields, accountRef: string, observedAtMs: number, sourceRef: string) {

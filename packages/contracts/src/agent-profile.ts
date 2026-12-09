@@ -69,7 +69,7 @@ export async function prepareAgentEnvironment(driver: string, configDir: string,
 
 async function ensureKeychainLink(target: string, link: string) {
   const expected = posix.resolve(target);
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < 3; attempt++) {
     try {
       await symlink(target, link);
       return;
@@ -81,13 +81,18 @@ async function ensureKeychainLink(target: string, link: string) {
       });
       if (!info) continue;
       if (!info.isSymbolicLink()) throw Error(`Antigravity keychain path is not a symlink: ${link}`);
-      if (posix.resolve(posix.dirname(link), await readlink(link)) === expected) return;
+      const current = await readlink(link).catch((err: NodeJS.ErrnoException) => {
+        if (err.code === 'ENOENT') return undefined;
+        throw err;
+      });
+      if (current === undefined) continue;
+      if (posix.resolve(posix.dirname(link), current) === expected) return;
       await unlink(link).catch((err: NodeJS.ErrnoException) => {
         if (err.code !== 'ENOENT') throw err;
       });
     }
   }
-  await symlink(target, link);
+  throw Error(`Antigravity keychain link remained contested: ${link}`);
 }
 
 // agy reads --app-data-dir under the .gemini folder of the home it runs with, and refuses an absolute path

@@ -20,14 +20,15 @@ const codex = process.argv[2] === 'app-server';
 const send = frame => process.stdout.write(JSON.stringify(codex ? frame : { jsonrpc: '2.0', ...frame }) + '\n');
 const log = (name, value) => appendFileSync(join(process.cwd(), name), JSON.stringify(value) + '\n');
 if (process.argv[2] === 'usage') {
-  const dir = agyData();
-  if (process.argv.slice(2, -1).join(' ') !== 'usage --json --app-data-dir') throw Error('Expected zero-turn usage');
-  log('agy-usage', { dir });
-  if (existsSync(join(dir, 'logged-out'))) process.exit(1);
-  process.stdout.write(readFileSync(join(dir, 'usage.json')));
+  if (process.argv.includes('--app-data-dir')) { console.error('Error: flags provided but not defined: -app-data-dir'); process.exit(2); }
+  if (process.argv.slice(2).join(' ') !== 'usage --json') throw Error('Expected zero-turn usage');
+  const home = process.env.HOME;
+  log('agy-usage', { home });
+  if (existsSync(join(home, 'logged-out'))) { console.error('not logged in'); process.exit(1); }
+  process.stdout.write(readFileSync(join(home, 'usage.json')));
   return;
 }
-if (process.argv[2] === '--version') { process.stdout.write('agy 1.5.22'); return; }
+if (process.argv[2] === '--version') { process.stdout.write('agy 1.5.27'); return; }
 let interrupt, steer, permission;
 let initialized = false, childSession;
 function callbacks(turnId, finish) {
@@ -61,7 +62,7 @@ createInterface({ input: process.stdin }).on('line', line => {
   const response = result => send({ id, result });
   if (codex && method) appendFileSync(join(process.env.CODEX_HOME, 'codex-protocol'),
     JSON.stringify({ pid: process.pid, method, attached: !!process.env.RAWDESK_ROLE }) + '\n');
-  if (method === 'initialize') return response(codex ? { userAgent: 'fixture' } : { protocolVersion: 1, agentInfo: { version: agyData() && existsSync(join(agyData(), 'usage.json')) ? '1.5.22' : 'fake-agy' },
+  if (method === 'initialize') return response(codex ? { userAgent: 'fixture' } : { protocolVersion: 1, agentInfo: { version: process.env.HOME && existsSync(join(process.env.HOME, 'usage.json')) ? '1.5.27' : 'fake-agy' },
     agentCapabilities: { ...(require('node:fs').existsSync('load-only') ? { loadSession: true } : { sessionCapabilities: { resume: {} } }), _meta: { antigravity: { systemPrompt: { append: true } } } } });
   if (method === 'account/read') {
     const file = join(process.env.CODEX_HOME, 'fixture-login');

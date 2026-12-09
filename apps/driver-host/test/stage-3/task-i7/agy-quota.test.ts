@@ -34,12 +34,30 @@ it.skipIf(process.platform === 'win32')('reads 1.5.27 quota with usage --json al
         basis: { kind: 'reported' } }] } });
     expect(probes()).toEqual([{ args: ['usage', '--json'], home: join(root, 'agent-homes', 'agy') }]);
 
-    // Measured 1.5.22 still gets the data directory; this 1.5.27 executable refuses it and the probe reads nothing.
-    expect(await agyAccountStatus(config, root, '1.5.22', root)).toBeUndefined();
-    expect(probes()[1]).toEqual({ args: ['usage', '--json', '--app-data-dir', join('..', '..', '..', 'agy-data')],
-      home: join(root, 'agent-homes', 'agy') });
-    await expect(agyAccountStatus(config, root, '1.5.28', root)).rejects.toThrow('No zero-turn usage probe evidence');
-    expect(probes()).toHaveLength(2);
+    // Only measured 1.5.27 is allowed; prior versions without relative-path usage evidence and unmeasured versions are rejected.
+    for (const version of ['1.5.22', '1.5.23', '1.5.28']) {
+      await expect(agyAccountStatus(config, root, version, root)).rejects.toThrow('No zero-turn usage probe evidence');
+    }
+    expect(probes()).toHaveLength(1);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it.runIf(process.platform === 'darwin')('rejects agyAccountStatus with the path when Keychains is an ordinary directory', async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'rd-agy-keychains-')));
+  try {
+    const executable = join(root, 'agy');
+    writeFileSync(executable, fakeAgy);
+    chmodSync(executable, 0o755);
+    const configDir = join(root, 'agy-data');
+    mkdirSync(configDir);
+    const keychains = join(root, 'agent-homes', 'agy', 'Library', 'Keychains');
+    mkdirSync(keychains, { recursive: true });
+    writeFileSync(join(keychains, 'keep.txt'), 'keep');
+    await expect(agyAccountStatus({ executable, configDir, accountRef: 'account' }, root, '1.5.27', root))
+      .rejects.toThrow(keychains);
+    expect(readFileSync(join(keychains, 'keep.txt'), 'utf8')).toBe('keep');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
