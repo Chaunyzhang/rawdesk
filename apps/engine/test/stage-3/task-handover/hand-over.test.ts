@@ -426,3 +426,60 @@ it('skips closed seats and retired temporary workers during startup cleanup', as
   expect(f.row('occupancy.attempt', closedOpen.round.attemptId)).toMatchObject({ state: 'needsReconciliation' });
   expect(f.row('occupancy.attempt', retiredOpen.round.attemptId)).toMatchObject({ state: 'needsReconciliation' });
 });
+
+it('skips handover commit and stop-failed reminder when seat, worker, or attempt changes while releaseTree is stalled', async () => {
+  const cases: readonly { expectedAttemptState: string; mutate: (f: ReturnType<typeof setup>, id: string) => void }[] = [
+    {
+      expectedAttemptState: 'needsReconciliation',
+      mutate: f => f.write(tx => put(tx, { domain: 'occupancy.placement', id: editor.roleId }, { state: 'pendingHandoff' })),
+    },
+    {
+      expectedAttemptState: 'needsReconciliation',
+      mutate: f => f.write(tx => put(tx, { domain: 'occupancy.placement', id: editor.roleId }, { state: 'closed' })),
+    },
+    {
+      expectedAttemptState: 'needsReconciliation',
+      mutate: f => f.write(tx => put(tx, { domain: 'organization.worker', id: editor.roleId },
+        { role: editor, version: 1, archived: true })),
+    },
+    {
+      expectedAttemptState: 'terminated',
+      mutate: (f, id) => f.write(tx => {
+        const attempt = tx.readRow({ domain: 'occupancy.attempt', id })!.value;
+        put(tx, { domain: 'occupancy.attempt', id }, { ...attempt, state: 'terminated' });
+      }),
+    },
+  ];
+
+  for (const { expectedAttemptState, mutate } of cases) {
+    for (const failStop of [false, true]) {
+      const f = setup();
+      f.post(scope, 'raced-letter', repo, editor);
+      const lost = f.open(editor, scope, repo);
+      const id = lost.round.attemptId;
+      f.write(tx => markUnconfirmed(tx, { attemptId: id, reason: 'Driver connection closed' }));
+      const gate = Promise.withResolvers<void>();
+      const releaseTree = vi.fn(() => gate.promise);
+      const schedule = vi.fn();
+      const options = { instance: host, launch: 'race-engine', buildId: 'build', previous: [], presets: '',
+        endpoint: { instanceRoot: '', instanceId: host.instanceId }, build: { buildId: 'build', artifactDigest: '1'.repeat(64) } } as Start;
+      const pending = handOverAttempt({ db: f.db, options, state: { closing: false, relinquished: false },
+        commit: worldCommit(f.writer, world, owner), schedule, releaseTree }, id);
+      expect(releaseTree).toHaveBeenCalledTimes(1);
+
+      mutate(f, id);
+      if (failStop) gate.reject(new Error('process still alive'));
+      else gate.resolve();
+
+      expect(await pending).toBe(false);
+      expect(f.row('occupancy.attempt', id)).toMatchObject({ state: expectedAttemptState });
+      const delivery = deliveryRef('raced-letter', editor.roleId).id;
+      expect(f.row('execution.mailInput', delivery)?.attemptId).toBe(id);
+      expect(f.row('execution.handOver', delivery)).toBeUndefined();
+      expect(f.wake()).not.toBe('pending');
+      expect(f.row('owner-inbox.item', processStopFailedItemId(id))).toBeUndefined();
+      expect(f.systemMessages()).toEqual([]);
+      expect(schedule).not.toHaveBeenCalled();
+    }
+  }
+});

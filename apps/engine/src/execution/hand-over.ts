@@ -32,39 +32,49 @@ export type HandOverDeps = {
 
 const inFlightHandOvers = new WeakMap<DatabaseSync, Set<string>>();
 
-function dbReader(db: DatabaseSync, world: MailIntent['round']['role']) {
+type OrgReader = Parameters<typeof isClosedWorker>[0];
+
+function dbReader(db: DatabaseSync) {
   const stmt = db.prepare('SELECT version, value_json FROM current_rows WHERE domain=? AND id=?');
   return {
-    world,
     readRow(ref: { domain: string; id: string }) {
       const row = stmt.get(ref.domain, ref.id);
-      return row && { version: Number(row.version), value: JSON.parse(String(row.value_json)) };
+      return row && { version: Number(row.version), value: JSON.parse(String(row.value_json)) as Record<string, unknown> };
     },
   };
 }
 
-function reconcilableTarget(db: DatabaseSync, instance: InstanceAddress, attemptId: string) {
-  const readRow = db.prepare('SELECT version, value_json FROM current_rows WHERE domain=? AND id=?');
-  const get = (domain: string, id: string) => {
-    const row = readRow.get(domain, id);
-    return row && JSON.parse(String(row.value_json));
-  };
-  const attempt = get(attemptRef(attemptId).domain, attemptId) as RoundAttempt | undefined;
-  const intent = get(intentRef(attemptId).domain, attemptId) as MailIntent | undefined;
+function readReconcilable(
+  reader: Pick<OrgReader, 'readRow'> & Partial<Pick<OrgReader, 'world'>>,
+  instance: InstanceAddress,
+  attemptId: string,
+) {
+  const attempt = reader.readRow(attemptRef(attemptId))?.value as RoundAttempt | undefined;
+  const intent = reader.readRow(intentRef(attemptId))?.value as MailIntent | undefined;
   if (!attempt || !intent || intent.summary || attempt.terminalSourceId ||
       attempt.state !== 'needsReconciliation' || !sameInstance(attempt.binding.execution, instance)) return;
   const { role } = intent.round;
-  const reader = dbReader(db, role);
+  const orgReader: OrgReader = reader.world ? (reader as OrgReader) : { ...reader, world: role };
   const placementState = reader.readRow(placementRef(role))?.value.state;
-  if (placementState === 'pendingHandoff' || placementState === 'closed' || isClosedWorker(reader, role)) return;
-  return { reader, intent };
+  if (placementState === 'pendingHandoff' || placementState === 'closed' || isClosedWorker(orgReader, role)) return;
+  return { reader: orgReader, attempt, intent };
+}
+
+function reconcilableTarget(db: DatabaseSync, instance: InstanceAddress, attemptId: string) {
+  return readReconcilable(dbReader(db), instance, attemptId);
+}
+
+// Re-check inside the write transaction after waiting for releaseTree so late close, retire, or published handoff is skipped.
+function stillReconcilable(tx: WriteTransaction, attemptId: string) {
+  return readReconcilable(tx, tx.world, attemptId);
 }
 
 function recordProcessStopFailed(tx: WriteTransaction, attemptId: string, reason: string) {
-  const attempt = tx.readRow(attemptRef(attemptId))?.value as RoundAttempt | undefined;
-  const intent = tx.readRow(intentRef(attemptId))?.value as MailIntent | undefined;
+  const target = stillReconcilable(tx, attemptId);
+  if (!target) return;
   const itemId = processStopFailedItemId(attemptId);
-  if (!attempt || !intent || tx.readRow({ domain: 'owner-inbox.item', id: itemId })?.value.status === 'open') return;
+  if (tx.readRow({ domain: 'owner-inbox.item', id: itemId })?.value.status === 'open') return;
+  const { attempt, intent } = target;
   const { role } = intent.round;
   const roleName = organizationName(tx, 'role', role.roleId) ?? '这个岗位';
   const scope = readExecutionScope(role.worldId, attempt.binding);
@@ -148,7 +158,7 @@ export async function handOverAttempt(deps: HandOverDeps, attemptId: string) {
     }
     if (state.closing || state.relinquished) return false;
     const outcome = commit('execution.handOver', tx => {
-      if (tx.readRow(attemptRef(attemptId))?.value.state !== 'needsReconciliation') return;
+      if (!stillReconcilable(tx, attemptId)) return;
       return handOverRound(db, tx, attemptId);
     });
     if (outcome !== 'handedOver') return false;
