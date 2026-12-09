@@ -7,7 +7,7 @@ import type { StoredReservation } from '@rawdesk/budget/reserve';
 import type { ActionResult, Approval, ApprovalDecision, ManagedAction } from '@rawdesk/contracts/approval';
 import { readExecutionScope, type ActivityEvent, type ExecutionScope, type WorldAddress, type InstanceAddress, type Message, type RoleAddress, type ScopeKind } from '@rawdesk/contracts/base';
 import { checkPeerIdentity, peerCommandKey, peerOutboxKey, sameWorld, type DeviceObservation, type PeerAttachmentEvidence, type PeerMailRecord } from '@rawdesk/contracts/devices';
-import { canCarryCredentialGrant, readInstalledPresets, readNodeScopeCapabilities } from '@rawdesk/organization/world-preset';
+import { scopeCarriesCredentials } from '@rawdesk/organization/world';
 import type { PeerFiledLetter } from '@rawdesk/command-runtime/peer-inbox';
 import type { PeerSendEvidence, PeerSentLetter } from '@rawdesk/command-runtime/peer-outbox';
 import type { ConversationViewer } from '@rawdesk/conversations/visibility';
@@ -171,11 +171,7 @@ export function remoteActivity(db: DatabaseSync, world: WorldAddress, viewer: Co
     const selection = read<GrantSelection>('execution.peerGrantSelection', round.attemptId);
     if (!selection || !equal(readExecutionScope(world.worldId, selection), scope) ||
         !sameWorld(selection.world, world) || !equal(selection.execution, execution) || !equal(selection.round, round)) return [];
-    const installed = readInstalledPresets(tx);
-    const allowed = installed.length > 0
-      ? (scope.scope === 'world' ? canCarryCredentialGrant(installed, { kind: 'world' }) : readNodeScopeCapabilities(tx, scope.scopeId)?.canCarryCredential ?? false)
-      : scope.scope === 'node';
-    if (!allowed) return [];
+    if (!scopeCarriesCredentials(tx, scope)) return [];
     return selection.resources.filter(resource => resource.resourceKind === 'browserIdentity').map(({ credentialRef, version }) => {
       const grant = tx.readRow(grantRef({ ...scope, execution, credentialRef, resourceKind: 'browserIdentity' }));
       const result = (grant?.version ?? 0) !== version ? 'grantChanged'

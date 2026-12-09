@@ -15,7 +15,7 @@ import { openRoundDigest } from '@rawdesk/contracts/harness';
 import type { LedgerScope, RoundAttempt, RoundRef, TreeRef } from '@rawdesk/contracts/round';
 import { detailsRef, organizationName } from '@rawdesk/owner-inbox/system-messages';
 import { record } from '@rawdesk/owner-inbox/item';
-import { canCarryCredentialGrant, readInstalledPresets, readNodeScopeCapabilities } from '@rawdesk/organization/world-preset';
+import { scopeCarriesBudget, scopeCarriesCredentials } from '@rawdesk/organization/world';
 import { roundDeliveryRef, returnUnsentDelivery } from '@rawdesk/conversations/delivery';
 import { readRegisteredAccount } from '@rawdesk/occupancy/accounts';
 import type { Occupant } from '@rawdesk/occupancy/attempt';
@@ -265,18 +265,11 @@ function unprovenSource(db: DatabaseSync, tx: TransactionReader, role: RoleAddre
 const activeWriter = (deps: PeerWake) => deps.state.active && !deps.state.closing && !deps.state.relinquished;
 
 function canCarryNodeBudget(tx: TransactionReader, scope: ExecutionScope | undefined) {
-  if (scope?.scope !== 'node') return false;
-  const installed = readInstalledPresets(tx);
-  if (installed.length === 0) return true;
-  return readNodeScopeCapabilities(tx, scope.scopeId)?.canCarryBudget ?? false;
+  return scope?.scope === 'node' && scopeCarriesBudget(tx, scope);
 }
 
 function canCarryScopeCredentials(tx: TransactionReader, scope: ExecutionScope) {
-  const installed = readInstalledPresets(tx);
-  if (installed.length === 0) return scope.scope === 'node';
-  return scope.scope === 'world'
-    ? canCarryCredentialGrant(installed, { kind: 'world' })
-    : readNodeScopeCapabilities(tx, scope.scopeId)?.canCarryCredential ?? false;
+  return scopeCarriesCredentials(tx, scope);
 }
 
 function moneyLedgers(tx: TransactionReader, scope: ExecutionScope | undefined, accountRef: string, apiKey: boolean) {

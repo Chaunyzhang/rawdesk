@@ -130,7 +130,8 @@ export function stageRuntime(target, version = defaultVersion) {
     if (!existsSync(join(version, entry))) throw new Error('Missing built entry ' + entry);
     writeFileSync(join(bin, app + '.js'), 'import ' + JSON.stringify('../' + entry) + ';\n');
   }
-  cpSync(join(root, 'presets'), join(version, 'presets'), { recursive: true });
+  mkdirSync(join(version, 'apps/supervisor/config'), { recursive: true });
+  cpSync(join(root, 'apps/supervisor/config/agent-profiles.json'), join(version, 'apps/supervisor/config/agent-profiles.json'));
   const engine = createRequire(join(root, 'apps/engine/package.json'));
   const { engineVersion, defaultRollbackWindow } = engine('@rawdesk/command-runtime/update-ports');
   writeFileSync(join(version, 'runtime/compatibility.json'), JSON.stringify({ engineVersion, defaultRollbackWindow }));

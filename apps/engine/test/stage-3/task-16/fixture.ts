@@ -142,6 +142,6 @@ export function setup() {
   }
   const deps = { peer, options, world, db, commit, state, prepareWake: prepareMailWake, idle: new Map() };
   return { run, row, post, connects, link, frames, lookups, behavior, hostRoot, localConfig, db, writer, commit, deps, selection,
-    params: { ...execution, selection, workspace }, spawn: { displayName: 'Worker', presetRoleKey: 'editor' },
+    params: { ...execution, selection, workspace }, spawn: { displayName: 'Worker', baseRoleId: 'editor' },
     wake: (role: RoleAddress) => drivePeerRound(deps, role) };
 }

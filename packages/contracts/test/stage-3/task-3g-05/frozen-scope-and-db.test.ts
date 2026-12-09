@@ -18,7 +18,7 @@ const { assignmentHandlers } = engineRequire('@rawdesk/command-runtime/assignmen
   assignmentHandlers: (services: unknown) => Record<string, unknown>;
 };
 const { organizationHandlers } = engineRequire('@rawdesk/command-runtime/organization-commands') as {
-  organizationHandlers: (preset: unknown) => Record<string, unknown>;
+  organizationHandlers: () => Record<string, unknown>;
 };
 const { accountHandlers } = engineRequire('@rawdesk/command-runtime/account-commands') as {
   accountHandlers: (ports: unknown) => Record<string, unknown>;
@@ -51,11 +51,12 @@ const { assignOccupant } = engineRequire('@rawdesk/occupancy/attempt') as {
 const { registerAccount } = engineRequire('@rawdesk/occupancy/accounts') as {
   registerAccount: (tx: unknown, reg: Record<string, unknown>) => { result: { accountRef: string }; changes: { rows: unknown[] } };
 };
-const { worldAddressFor } = engineRequire('@rawdesk/organization/preset') as {
+const { worldAddressFor } = engineRequire('@rawdesk/organization/world') as {
   worldAddressFor: (req: unknown, caller: unknown) => { deviceId: string; instanceId: string; worldId: string };
 };
-const { loadWorldPresetDirectory } = engineRequire('@rawdesk/organization/world-preset') as {
-  loadWorldPresetDirectory: (dir: string, id: string) => Record<string, unknown>;
+const { companyLikeApplySteps, companyLikeIds } = engineRequire('@rawdesk/organization/fixtures/company-like') as {
+  companyLikeApplySteps: () => unknown[];
+  companyLikeIds: (worldId: string, requestId: string) => { coordinatorId: string };
 };
 const { openWorldDatabase, worldSchemaVersion, watermark } = engineRequire('@rawdesk/sqlite-store/world-db') as {
   openWorldDatabase: (opts: { path: string; world: unknown }) => DatabaseSync;
@@ -68,7 +69,7 @@ const { worldTransactions } = engineRequire('@rawdesk/sqlite-store/writer') as {
   };
 };
 const { mailHandlers } = engineRequire(join(repoRoot, 'apps/engine/target/src/runtime/mail-routes.js')) as {
-  mailHandlers: (presets: string, world: unknown) => (method: string) => unknown;
+  mailHandlers: (presets: string | undefined, world: unknown) => (method: string) => unknown;
 };
 const { readWorldView } = engineRequire(join(repoRoot, 'apps/engine/target/src/runtime/world-views.js')) as {
   readWorldView: (db: DatabaseSync, tx: unknown, opts: { caller: unknown; trustedOwner: boolean; request: Record<string, unknown> }) => Record<string, unknown>;
@@ -89,8 +90,6 @@ const { reviewOperation } = engineRequire(join(repoRoot, 'packages/system-integr
   reviewOperation: (config: string, controlId: string, raw: string, details: string, detailsHash: string, binding: string, bindingHash: string) => { expiry: number; prompt: string };
 };
 
-const presetsDir = join(repoRoot, 'presets');
-
 it('supports no-arg seat reads, rejects invalid scopes without writes, handles world mail to node roles and worker provenance', async () => {
   const source = { deviceId: 'mac', instanceId: 'g05-flow' };
   const caller = { source, principal: 'owner' as const, subjectId: 'owner', sourceGeneration: 1 };
@@ -100,24 +99,29 @@ it('supports no-arg seat reads, rejects invalid scopes without writes, handles w
   const rootB = { ownerDeviceId: source.deviceId, rootId: 'root-b', relativePath: '.' };
   const createWorldCmd = {
     protocolMajor: 1, commandId: 'create-world', method: 'organization.create', target: source,
-    params: { presetId: 'default', workspace: office },
+    params: { workspace: office },
   };
   const world = worldAddressFor(createWorldCmd, caller);
   const db = openWorldDatabase({ path: ':memory:', world });
   try {
-    const preset = loadWorldPresetDirectory(presetsDir, 'default');
-    const org = organizationHandlers(preset);
+    const org = organizationHandlers();
     const writer = worldTransactions(db, world);
     const createdWorld = execute(writer, createWorldCmd, caller, org['organization.create']);
     expect(createdWorld.status).toBe('applied');
-    const mail = mailHandlers(presetsDir, world);
+    const mail = mailHandlers(undefined, world);
+    const applyRequestId = 'g05-frozen-org';
+    expect(execute(writer, {
+      protocolMajor: 1, commandId: 'apply-company', method: 'organization.apply', target: world,
+      params: { requestId: applyRequestId, steps: companyLikeApplySteps() },
+    }, caller, mail('organization.apply')).status).toBe('applied');
+    const pmRoleId = companyLikeIds(world.worldId, applyRequestId).coordinatorId;
     const nodeA = { scope: 'node' as const, worldId: world.worldId, scopeId: 'nodeA' };
     const nodeB = { scope: 'node' as const, worldId: world.worldId, scopeId: 'nodeB' };
     const editor = { ...world, roleId: 'editor-1' };
 
     expect(execute(writer, {
       protocolMajor: 1, commandId: 'n-a', method: 'organization.create', target: world, expectedVersion: 0,
-      params: { kind: 'node', id: 'nodeA', displayName: 'NodeA', executionScope: nodeA },
+      params: { kind: 'node', id: 'nodeA', displayName: 'NodeA', carriesBudget: true, carriesCredentials: true, executionScope: nodeA },
     }, caller, mail('organization.create')).status).toBe('applied');
     expect(execute(writer, {
       protocolMajor: 1, commandId: 'n-a-roots', method: 'organization.update', target: world, expectedVersion: 1,
@@ -125,7 +129,7 @@ it('supports no-arg seat reads, rejects invalid scopes without writes, handles w
     }, caller, mail('organization.update')).status).toBe('applied');
     expect(execute(writer, {
       protocolMajor: 1, commandId: 'n-b', method: 'organization.create', target: world, expectedVersion: 0,
-      params: { kind: 'node', id: 'nodeB', displayName: 'NodeB', executionScope: nodeB },
+      params: { kind: 'node', id: 'nodeB', displayName: 'NodeB', carriesBudget: true, carriesCredentials: true, executionScope: nodeB },
     }, caller, mail('organization.create')).status).toBe('applied');
     expect(execute(writer, {
       protocolMajor: 1, commandId: 'n-b-roots', method: 'organization.update', target: world, expectedVersion: 1,
@@ -150,7 +154,6 @@ it('supports no-arg seat reads, rejects invalid scopes without writes, handles w
     const state = db.prepare('SELECT commit_sequence, (SELECT count(*) FROM current_rows) AS rows FROM world_state');
     const beforeWrong = state.get();
     for (const bad of [
-      { businessId: 'nodeA' },
       { scope: 'business', worldId: world.worldId, businessId: 'nodeA' },
       { scope: 'world', worldId: 'wrong-world' },
       { scope: 'world', worldId: world.worldId, scopeId: 'extra' },
@@ -175,7 +178,7 @@ it('supports no-arg seat reads, rejects invalid scopes without writes, handles w
     });
     const spawned = execute(writer, {
       protocolMajor: 1, commandId: 'spawn-cmd', method: 'organization.spawnWorker', target: editor,
-      params: { presetRoleKey: 'pm', displayName: 'TmpWorker' },
+      params: { baseRoleId: pmRoleId, displayName: 'TmpWorker' },
     }, caller, assign['organization.spawnWorker']);
     expect(spawned.status).toBe('applied');
     const workerRole = spawned.result!.role as { roleId: string };
@@ -216,7 +219,7 @@ it('supports no-arg seat reads, rejects invalid scopes without writes, handles w
     };
     const fromEdWorld = execute(writer, {
       protocolMajor: 1, commandId: 'sp-ed-world', method: 'organization.spawnWorker', target: editor,
-      params: { presetRoleKey: 'pm', displayName: 'EdWorldWorker' },
+      params: { baseRoleId: pmRoleId, displayName: 'EdWorldWorker' },
     }, { source, principal: 'role', subjectId: editor.roleId, sourceGeneration: 1, session: edWorldSession }, assignWithCreator['organization.spawnWorker']);
     expect(fromEdWorld.status).toBe('applied');
     expect(fromEdWorld.result).toMatchObject(worldScopeObj);
@@ -228,7 +231,7 @@ it('supports no-arg seat reads, rejects invalid scopes without writes, handles w
     };
     const fromCeoNode = execute(writer, {
       protocolMajor: 1, commandId: 'sp-ceo-node', method: 'organization.spawnWorker', target: ceo,
-      params: { presetRoleKey: 'pm', displayName: 'CeoNodeWorker' },
+      params: { baseRoleId: pmRoleId, displayName: 'CeoNodeWorker' },
     }, { source, principal: 'role', subjectId: ceo.roleId, sourceGeneration: 1, session: ceoNodeSession }, assignWithCreator['organization.spawnWorker']);
     expect(fromCeoNode.status).toBe('applied');
     expect(fromCeoNode.result).toMatchObject(nodeA);
@@ -240,7 +243,7 @@ it('supports no-arg seat reads, rejects invalid scopes without writes, handles w
     };
     const crossRole = execute(writer, {
       protocolMajor: 1, commandId: 'sp-cross', method: 'organization.spawnWorker', target: editor,
-      params: { presetRoleKey: 'pm', displayName: 'CrossRoleWorker' },
+      params: { baseRoleId: pmRoleId, displayName: 'CrossRoleWorker' },
     }, { source, principal: 'role', subjectId: ceo.roleId, sourceGeneration: 1, session: ceoWorldSession }, assignWithCreator['organization.spawnWorker']);
     expect(crossRole.status).toBe('applied');
     expect(crossRole.result).toMatchObject(nodeA);
@@ -291,7 +294,7 @@ it('supports no-arg seat reads, rejects invalid scopes without writes, handles w
     });
     const appointedWorker = execute(writer, {
       protocolMajor: 1, commandId: 'sp-appointed', method: 'organization.spawnWorker', target: editorSpawn,
-      params: { presetRoleKey: 'pm', displayName: 'AppointedWorker' },
+      params: { baseRoleId: pmRoleId, displayName: 'AppointedWorker' },
     }, caller, assignReal['organization.spawnWorker']);
     expect(appointedWorker).toMatchObject({ status: 'applied' });
     expect(appointedWorker.result).toMatchObject(nodeA);
@@ -416,7 +419,7 @@ it('supports no-arg seat reads, rejects invalid scopes without writes, handles w
       world: () => ({
         changed: new AbortController().signal,
         read: async () => {
-          const domains = [...accountingReadDomains(params), 'organization.world', 'organization.business'];
+          const domains = [...accountingReadDomains(params), 'organization.world', 'organization.node'];
           const rows = db.prepare(`SELECT domain, id, version, value_json FROM current_rows WHERE domain IN (${domains.map(() => '?').join(',')})`)
             .all(...domains).map(r => ({
               ref: { domain: String(r.domain), id: String(r.id) },

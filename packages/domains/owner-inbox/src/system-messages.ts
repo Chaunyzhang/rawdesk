@@ -10,10 +10,10 @@ type Reader = { readRow(ref: { domain: string; id: string }): { version: number;
 export const agentItem = (item: Item) =>
   ['question', 'decision', 'material', 'approval', 'execution.formPending', 'execution.permissionPending'].includes(item.kind);
 
-export function organizationName(tx: Reader, domain: 'role' | 'business', id: string) {
+export function organizationName(tx: Reader, domain: 'role' | 'node' | 'org', id: string) {
   const value = tx.readRow({ domain: 'organization.' + domain, id })?.value;
   const saved = value?.organization as { values?: { displayName?: string } } | undefined;
-  return saved?.values?.displayName || (typeof value?.displayName === 'string' && value.displayName) || undefined;
+  return saved?.values?.displayName || (domain === 'role' && typeof value?.displayName === 'string' ? value.displayName : undefined);
 }
 
 export function agentName(tx: Reader, accountRef: string | undefined, driverId?: string) {
@@ -85,7 +85,7 @@ export function systemMessage(tx: Reader, item: Item, eventData?: Details): Syst
       if (!stored) {
         details.originalBody = body;
         body = scope ? budgetBody(scope, Number(threshold), scope.kind === 'node' ?
-          organizationName(tx, 'business', scope.scopeId) : agentName(tx, scope.scopeId)) :
+          organizationName(tx, 'node', scope.scopeId) : agentName(tx, scope.scopeId)) :
           threshold === 80 ? '预算已用到 80%。' : '预算已用满，新的活已暂停。调高上限或等额度恢复后自动继续。';
       }
       break;

@@ -16,7 +16,7 @@ import { checkInboundHeader, type AuthenticatedRoundLink, type BudgetPort, type 
 import { grantRef } from '@rawdesk/privacy/grant';
 import { injectCredentials, type AuthenticatedExecution } from '@rawdesk/privacy/injection';
 import { releaseUnsentAttempt } from '@rawdesk/occupancy/attempt';
-import { canCarryCredentialGrant, readInstalledPresets, readNodeScopeCapabilities } from '@rawdesk/organization/world-preset';
+import { scopeCarriesCredentials } from '@rawdesk/organization/world';
 import { detailsRef, organizationName } from '@rawdesk/owner-inbox/system-messages';
 import { record } from '@rawdesk/owner-inbox/item';
 import { reconcileReservation } from '@rawdesk/budget/settle';
@@ -51,11 +51,7 @@ export function injectForOpen(tx: WriteTransaction, connection: AuthenticatedExe
   if (!intent) throw new Error('Missing credential binding');
   if (!attempt) return [];
   const scope = readExecutionScope(tx.world.worldId, attempt.binding);
-  const installed = readInstalledPresets(tx);
-  const allowed = installed.length > 0
-    ? (scope.scope === 'world' ? canCarryCredentialGrant(installed, { kind: 'world' }) : readNodeScopeCapabilities(tx, scope.scopeId)?.canCarryCredential ?? false)
-    : scope.scope === 'node';
-  if (!allowed) return [];
+  if (!scopeCarriesCredentials(tx, scope)) return [];
   const result = injectCredentials(tx, attempt, connection, new Map(intent.credentials), resolve);
   if (result.changes.rows.length) tx.apply(result.changes);
   return result.outcomes;

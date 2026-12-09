@@ -478,9 +478,9 @@ export type SummaryHandoffFailure = "sessionNotEstablished" | "sessionUnavailabl
  */
 export type Worker = {
     archived:      boolean;
+    baseRoleId:    string;
     commandId:     string;
     initiatorRole: RoleAddress;
-    presetRoleKey: string;
     role:          RoleAddress;
     scope:         ScopeKind;
     scopeId?:      string;
@@ -489,27 +489,27 @@ export type Worker = {
 }
 
 export type SpawnWorkerParams = {
-    deviceId?:     string;
-    displayName:   string;
-    presetRoleKey: string;
+    baseRoleId:  string;
+    deviceId?:   string;
+    displayName: string;
 }
 
 export type DelegateParams = {
     /**
-     * Preset role key for a created worker. Defaults to worker.
+     * Optional base role ID for a created temporary role. Defaults to the initiator's
+     * defaultHelperRoleId.
      */
     preset?: string;
     /**
-     * The task the worker receives.
+     * The task the recipient role receives.
      */
     prompt: string;
     /**
-     * Short title. Names a worker created for it and heads the dispatch.
+     * Short title. Names a temporary role created for it and heads the dispatch.
      */
     task: string;
     /**
-     * An existing role in this world: its roleId or an installed preset role key. Omit to
-     * create a temporary worker.
+     * An existing role ID in this world. Omit to create a temporary role.
      */
     to?:        string;
     workspace?: WorkspaceRef;

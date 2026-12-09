@@ -12,7 +12,7 @@ import type { VendorTurnCause } from '@rawdesk/contracts/original';
 import type { RoundAttempt, RoundPermit } from '@rawdesk/contracts/round';
 import { currentRef, placementRef, releaseUnsentAttempt, type Occupant } from '@rawdesk/occupancy/attempt';
 import { releaseUnsentPermit } from '@rawdesk/budget/reserve';
-import { canCarryCredentialGrant, readInstalledPresets, readNodeScopeCapabilities } from '@rawdesk/organization/world-preset';
+import { scopeCarriesCredentials } from '@rawdesk/organization/world';
 import { accountProfileSnapshotRef, readOriginalAccountSnapshot } from './account-recovery.js';
 import { InvalidDriverReport } from './ingest.js';
 import type { IdleRound } from './round-preparation.js';
@@ -229,10 +229,7 @@ export function prepareAdoption({ db, idle, prepareWake, now = Date.now }: Adopt
   }
   const { scope } = parent;
   const { workspace } = parent.intent;
-  const installed = readInstalledPresets(tx);
-  const canCarryCredentials = installed.length > 0
-    ? (scope.scope === 'world' ? canCarryCredentialGrant(installed, { kind: 'world' }) : readNodeScopeCapabilities(tx, scope.scopeId)?.canCarryCredential ?? false)
-    : scope.scope === 'node';
+  const canCarryCredentials = scopeCarriesCredentials(tx, scope);
   const credentials = canCarryCredentials ? profile.credentials?.[scope.scope === 'world' ? 'world' : scope.scopeId] ?? {} : {};
   const round = unsent?.round ?? { role, attemptId: orderedUuid(), roundId: orderedUuid(), sessionId: seat.sessionId,
     occupancyGeneration: seat.occupancyGeneration };

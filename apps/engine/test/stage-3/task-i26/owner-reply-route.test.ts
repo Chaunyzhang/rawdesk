@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { createBudgetPort } from '@rawdesk/command-runtime/admit-round';
 import { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
@@ -11,7 +10,7 @@ import type { CreateWorldRequest, RoleAddress, WireCommandEnvelope } from '@rawd
 import type { RoundRef } from '@rawdesk/contracts/driver';
 import { asMember, directConversation, roleOwnerReplyHint } from '@rawdesk/conversations/members';
 import { assignOccupant } from '@rawdesk/occupancy/attempt';
-import { worldAddressFor } from '@rawdesk/organization/preset';
+import { worldAddressFor } from '@rawdesk/organization/world';
 import { openWorldDatabase, watermark } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { confirmTree, consumeOpenPermit, takeOpen } from '../../../src/execution/dispatch.js';
@@ -45,14 +44,13 @@ function setupMcpWorld() {
   const workspace = { ownerDeviceId: instance.deviceId, rootId: 'studio', relativePath: '.' };
   const seed: CreateWorldRequest = {
     protocolMajor: 1, method: 'organization.create', commandId: 'setup',
-    target: instance, params: { presetId: 'default', workspace },
+    target: instance, params: { workspace },
   };
   const world = worldAddressFor(seed, owner);
   const role = (roleId: string): RoleAddress => ({ ...world, roleId });
   const db = openWorldDatabase({ path: ':memory:', world });
   const writer = worldTransactions(db, world, checkSessionWrite);
-  const presets = fileURLToPath(new URL('../../../../../presets/', import.meta.url));
-  const mail = mailHandlers(presets, world);
+  const mail = mailHandlers(undefined, world);
   expect(execute(writer, seed, owner, mail('organization.create')).status).toBe('applied');
 
   const raw = role('raw'), pm = role('lab-pm');
@@ -163,7 +161,7 @@ it('rejects role conversation_send to owner via real MCP with zero writes while 
     const rawSecret = f.grantSession(f.raw);
     const node = { kind: 'node', id: 'lab' };
     expect(await f.callTool(rawSecret, 'organization_create', {
-      target: f.world, expectedVersion: 0, params: { ...node, displayName: '实验室', executionScope: f.scope },
+      target: f.world, expectedVersion: 0, params: { ...node, carriesBudget: true, carriesCredentials: true, displayName: '实验室', executionScope: f.scope },
     })).toMatchObject({ status: 'applied' });
     const folder = { ...f.workspace, relativePath: 'lab' };
     expect(await f.callTool(rawSecret, 'organization_update', {

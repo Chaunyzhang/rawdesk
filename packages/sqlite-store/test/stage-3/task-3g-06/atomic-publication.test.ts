@@ -69,7 +69,7 @@ it('publishes memory originals, relations, message map, and entries atomically o
   const writeDb = openWorldDatabase({ path: dbPath, world, testSkipFullfsync: true });
   const readDb = new DatabaseSync(dbPath, { readOnly: true });
   try {
-    expect(worldSchemaVersion).toBe(22);
+    expect(worldSchemaVersion).toBe(24);
     expect(writeDb.prepare("SELECT name FROM sqlite_schema WHERE name='conversations_blind_reply'").get()).toBeUndefined();
     expect(writeDb.prepare("SELECT name FROM sqlite_schema WHERE type='trigger' AND name IN ('collaboration_file_blind','collaboration_blind_receipt')").all()).toEqual([]);
 

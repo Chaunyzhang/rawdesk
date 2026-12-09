@@ -11,7 +11,7 @@ const session: SessionToken = { role: { ...world, roleId: 'editor' }, execution:
   tokenDigest: 'a'.repeat(64), sessionId: 'chat', tree: { treeId: 'tree', launchId: 'launch', treeGeneration: 1 },
   occupancyGeneration: 1, revoked: false };
 const create: CreateWorldRequest = { protocolMajor: 1, method: 'organization.create', commandId: 'world', target: instance,
-  params: { presetId: 'default', workspace: { ownerDeviceId: 'host', rootId: 'office', relativePath: '.' } } };
+  params: { workspace: { ownerDeviceId: 'host', rootId: 'office', relativePath: '.' } } };
 const add: CreateMemberRequest = { protocolMajor: 1, method: 'organization.create', commandId: 'role', target: world,
   expectedVersion: 0, params: { kind: 'role', id: 'author', displayName: '作者', executionScope: { scope: 'world', worldId: world.worldId } } };
 

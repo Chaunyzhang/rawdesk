@@ -28,14 +28,14 @@ function fieldIssue(issue: Issue) {
 
 function reject(command: WireCommandEnvelope, { path, hint }: ReturnType<typeof fieldIssue>): never {
   if (command?.method === 'organization.create') {
-    if (path === '/expectedVersion') hint = '建业务或岗位时，expectedVersion 必须是 0。';
+    if (path === '/expectedVersion') hint = '建节点或岗位时，expectedVersion 必须是 0。';
     if (path === '/params/kind') {
       const params = object(command.params) ? command.params : undefined;
       hint = params?.kind === 'node' && Object.hasOwn(params, 'selection')
-        ? '只有 kind="role" 才允许传 selection，建业务（kind="node"）不要传 selection。'
-        : 'kind 只能是 node 或 role，建业务用 node。';
+        ? '只有 kind="role" 才允许传 selection，建节点（kind="node"）不要传 selection。'
+        : 'kind 只能是 node 或 role，建节点用 node。';
     }
-    if (path === '/params/displayName') hint = '用 displayName 填写业务或岗位的名称（非空字符串）。';
+    if (path === '/params/displayName') hint = '用 displayName 填写节点或岗位的名称（非空字符串）。';
   }
   if (command?.method === 'assignments.dispatch' || command?.method === 'conversation.send') {
     if (path === '/target/roleId') hint = command.method === 'assignments.dispatch'
@@ -107,39 +107,39 @@ function targetDefault(method: string, ref: unknown): TargetDefault | undefined 
 }
 
 const descriptions: Record<string, string> = {
-  'assignments.delegate': '把一件事交给 Worker，一次调用完成：不填 to 就在你的业务里新建一个临时 Worker（名字取 task），派单并替它领好单；' +
-    '它做完交货时会作为一封信叫醒你。params 示例 {"task":"查预设模板在哪调","prompt":"只读调查，交回模板文件位置和改法"}。' +
-    '接着给同一个 Worker 派活，to 填上次返回的 worker.roleId；交给已有岗位，to 填它的 roleId 或预设岗位名（如 leader、pm）。' +
-    'preset 是新建时用的预设岗位，默认 worker。不用填 target。' +
+  'assignments.delegate': '把一件事交给临时岗，一次调用完成：不填 to 就在你的执行范围内新建一个临时岗（名字取 task），派单并替它领好单；' +
+    '它做完交货时会作为一封信叫醒你。params 示例 {"task":"查配置文件在哪调","prompt":"只读调查，交回文件位置和改法"}。' +
+    '接着给同一个临时岗派活，to 填上次返回结果里的岗位 roleId；交给已有岗位，to 填它的 roleId。' +
+    'preset 为可选填的底板岗位 ID；不填时使用发起岗位的 defaultHelperRoleId。不用填 target。' +
     '定向派给本世界岗位时，若对方暂时不能开工，单子仍会收下，回执会当场附带 reasonCode、reason（额度用完且知道时间时另带 retryAtMs）。',
   'assignments.deliver': '交货回原单。assignmentId 是叫醒你的那封派单信的 causeId；没有登记的成果 artifacts 填 []。不用填 target。',
-  'assignments.dispatch': '只是把一件事交给人做，用 assignments_delegate 更省事。target 可不填。给当前世界的 PM 派活的 params 示例 ' +
-    '{"offeredTo":{"deviceId":"设备ID","instanceId":"实例ID","worldId":"世界ID","roleId":"pm"},' +
+  'assignments.dispatch': '只是把一件事交给人做，用 assignments_delegate 更省事。target 可不填。给当前世界岗位派活的 params 示例 ' +
+    '{"offeredTo":{"deviceId":"设备ID","instanceId":"实例ID","worldId":"世界ID","roleId":"目标岗位ID"},' +
     '"workspace":{"ownerDeviceId":"设备ID","rootId":"已登记的根","relativePath":"."},"messageId":"新消息号","body":"核对需求"}。' +
     '本世界定向派单可省略 conversationId，引擎按岗位确定专属会话。给其他岗位（含叫醒你的岗位）传结果用 conversation_send，群里发言用 kind="post"。本轮回复只进你和老板的对话。回执的 result.assignment.assignmentId 用于领单和交货，交货回到原单。公开招领和跨世界派单仍须指定会话。' +
     '定向派给本世界岗位时，若对方暂时不能开工，单子仍会收下，回执会当场附带 reasonCode、reason（额度用完且知道时间时另带 retryAtMs）。',
   'conversation.send': 'target 可不填。给单个岗位发信的 params 示例 ' +
-    '{"recipients":[{"deviceId":"设备ID","instanceId":"实例ID","worldId":"世界ID","roleId":"pm"}],"messageId":"新消息号","body":"已接手"}。' +
+    '{"recipients":[{"deviceId":"设备ID","instanceId":"实例ID","worldId":"世界ID","roleId":"目标岗位ID"}],"messageId":"新消息号","body":"已接手"}。' +
     '本世界岗位间传话可省略 conversationId，引擎按发件人和收件人定会话，实际号在 result.conversationId。给老板的话直接写在这一轮的回复里，不要用这个工具。给其他岗位（含叫醒你的岗位）传结果也用这个工具。本轮回复只进你和老板的对话。群聊发言用 kind="post"、conversationId、messageId、body，可用 mentions 点名。其他形式见跨世界发信、盲评回复和揭示的参数分支。',
-  'organization.spawnWorker': '只是要人做一件事，用 assignments_delegate 一步建人加派单。target 可不填。临时岗按创建时的任命、执行机、目录和范围开工，之后独立运行，同世界任何岗位都能管它。params 示例 {"presetRoleKey":"worker","displayName":"验收员"}。' +
+  'organization.spawnWorker': '只是要人做一件事，用 assignments_delegate 一步建人加派单。target 可不填。临时岗按创建时的任命、执行机、目录和范围开工，之后独立运行，同世界任何岗位都能管它。params 示例 {"baseRoleId":"底板岗位ID","displayName":"验收员"}。' +
     '默认继承调用岗位的 Agent。要另选已登记的 Agent，params 同时填 deviceId、instanceId 和 selection:{accountRef:"已登记的引用"}。返回 result.role 作为派单的 offeredTo。',
   'organization.create': 'target 用当前世界的地址（deviceId、instanceId、worldId），expectedVersion 填 0。' +
-    '建业务的 params 示例 {"kind":"node","id":"lab","displayName":"Skill实验室","executionScope":{"scope":"node","worldId":"世界ID","scopeId":"lab"}}。' +
+    '建节点的 params 示例 {"kind":"node","id":"lab","displayName":"实验室","executionScope":{"scope":"node","worldId":"世界ID","scopeId":"lab"}}。' +
     '新建节点时 id 与 executionScope.scopeId 填同一值。' +
-    '建 Leader、PM、Worker 时沿用这个 executionScope，每次改用 kind="role"、独立 id 和 displayName。新岗位默认继承调用岗位的 Agent，创建时可传 selection:{accountRef:"已登记的引用"}。',
+    '在该节点下建岗位时沿用这个 executionScope，每次改用 kind="role"、独立 id 和 displayName。新岗位默认继承调用岗位的 Agent，创建时可传 selection:{accountRef:"已登记的引用"}。',
   'organization.update': 'target 用当前世界的地址，expectedVersion 填 subject 当前版本（刚建好是 1）。' +
-    '业务目录示例 params={subject:{kind:"node",id:"lab"},changes:{roots:{preferredRoot:W,roots:[{kind:"folder",workspace:W}]}}}，' +
+    '节点目录示例 params={subject:{kind:"node",id:"lab"},changes:{roots:{preferredRoot:W,roots:[{kind:"folder",workspace:W}]}}}，' +
     'W={ownerDeviceId:"设备ID",rootId:"已登记的根",relativePath:"."}。设置世界的办公室用 changes.office=W。' +
-    '在业务上设置 changes.relations，例如 [{relationId:"leader-pm",kind:"link",from:{kind:"role",id:"leader"},to:{kind:"role",id:"pm"},responsibility:"交接需求"}]。' +
+    '在节点上设置 changes.relations，例如 [{relationId:"role-a-to-b",kind:"link",from:{kind:"role",id:"role-a"},to:{kind:"role",id:"role-b"},responsibility:"交接需求"}]。' +
     '关系只是具名链接，不决定谁能管谁或谁收信。传该对象的完整关系列表。要恢复历史版本，传 subject 和 restoreVersion。',
   'occupancy.selectAgent': '给岗位选 Agent。用 agents.list（view=agents）取 catalog 里的 driverId 和 execution，用 agents.bindings（view=agents）取岗位的 scope、bindingVersion 和 occupancyGeneration。' +
     'target 填岗位地址，expectedVersion 填 bindingVersion，params 填 agent、scope、occupancyGeneration 和可选的 model。在岗换人须选 mode：carry（带原文材料）、summary（先请原 Agent 在原会话写交接摘要，只把摘要交给新 Agent）或 clear（清上下文）。' +
     'summary 立即返回 actionId 即交接号，用 occupancy.status 带 params.handoffId 查进度和结果；写不成时会给出原因，可改选 carry 或 clear。',
-  'occupancy.close': '收回你派出的临时 Worker：它交了货、不再需要时调用。target 填它的岗位地址（assignments_delegate 回执里的 result.worker，或 organization_spawn_worker 回执里的 result.role），' +
+  'occupancy.close': '收回你派出的临时岗：它交了货、不再需要时调用。target 填它的岗位地址（assignments_delegate 回执里的 result.worker，或 organization_spawn_worker 回执里的 result.role），' +
     'params 填 {}，不用填 expectedVersion，引擎按它现在的状态收回。收回后它退出所在的群，再给它发信会被退回；对话和做过的事都留档。' +
     '结束常驻岗位当前的工位才用 params {"kind":"placement","occupancyGeneration":当前代数}，并填 expectedVersion。',
-  'organization.archive': '归档业务或岗位，历史保留。target 用当前世界的地址，params 示例 {"subject":{"kind":"role","id":"岗位ID"}}，' +
-    'expectedVersion 填 subject 当前版本。归档还没收回的临时 Worker 就是收回它，和 occupancy_close 一样。',
+  'organization.archive': '归档节点或岗位，历史保留。target 用当前世界的地址，params 示例 {"subject":{"kind":"role","id":"岗位ID"}}，' +
+    'expectedVersion 填 subject 当前版本。归档还没收回的临时岗就是收回它，和 occupancy_close 一样。',
   'inbox.reply': 'Answer a question addressed to you (kind="answer"), or give an invited opinion (kind="opinion").',
   'conversation.deliveryStatus': 'target 填收件岗位的完整地址。params 按发信命令号 {"commandId":"命令号"} 或会话 {"conversationId":"会话号"} 查；' +
     '跨世界按原号查用 {"source":{"deviceId":"发端设备ID","instanceId":"发端实例ID","worldId":"发端世界ID"},"sourceGeneration":1,"commandId":"原命令号"}。' +

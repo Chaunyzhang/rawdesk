@@ -48,7 +48,7 @@ it('shows the creator’s explicit Agent on both new appointments without passin
   mailHandlers(options.presets, world, root, creatorAgent(root))('organization.create'));
   const unused = (): never => { throw Error('Unexpected worker service'); };
   const spawn = execute(f.writer, { protocolMajor: 1, commandId: 'worker', method: 'organization.spawnWorker', target: editor,
-    params: { displayName: '临时编辑', presetRoleKey: editor.roleId } }, caller,
+    params: { displayName: '临时编辑', baseRoleId: editor.roleId } }, caller,
   assignmentHandlers({ settingsFor: assignmentSettings(options, world), sessions: { revoke: unused },
     artifacts: { registered: unused } })['organization.spawnWorker']);
   if ('error' in create || 'error' in spawn) throw Error(JSON.stringify([create, spawn]));

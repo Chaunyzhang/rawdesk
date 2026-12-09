@@ -32,7 +32,7 @@ const [
   'packages/command-runtime/src/execute.ts',
   'packages/command-runtime/src/session-caller.ts',
   'packages/command-runtime/src/organization-commands.ts',
-  'packages/domains/organization/src/preset.ts',
+  'packages/domains/organization/src/world.ts',
   'apps/engine/src/server.ts',
   'apps/engine/src/runtime/final-collection.ts',
   'apps/engine/src/runtime/world-views.ts',
@@ -42,8 +42,6 @@ const [
   'apps/engine/src/memory/consume-final.ts',
   'apps/engine/src/memory/mail-evidence.ts',
 ].map(load));
-
-const presets = fileURLToPath(new URL('../../../../../presets/', import.meta.url));
 
 it('serves contract line 236 queries via MCP HTTP & paired PeerMailAcknowledgement using read-only SQLite and real SessionTokens', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'rd-g16-c236-'));
@@ -55,17 +53,16 @@ it('serves contract line 236 queries via MCP HTTP & paired PeerMailAcknowledgeme
     // Part 1: MCP HTTP JSON-RPC over real loopback HTTP server backed by read-only DB & genuine persisted SessionTokens.
     const host = { deviceId: 'dev-mcp', instanceId: 'inst-mcp' };
     const realOwner = { source: host, principal: 'owner' as const, subjectId: 'owner', sourceGeneration: 1 };
-    const orgPreset = { id: 'z', version: 1, nodeKinds: [], budgetNodeKinds: [], credentialNodeKinds: [], nodes: [], roles: [], relations: [] };
     const workspace = { ownerDeviceId: host.deviceId, rootId: 'office', relativePath: '.' };
     const createCmd = { protocolMajor: 1 as const, commandId: 'c1', method: 'organization.create' as const, target: host,
-      params: { presetId: 'z', workspace } };
+      params: { workspace } };
     const realWorld = worldAddressFor(createCmd, realOwner);
     dbA = openWorldDatabase({ path: dbPath, world: realWorld, testSkipFullfsync: true });
     const realWriter = worldTransactions(dbA, realWorld);
     const realScope = { scope: 'world' as const, worldId: realWorld.worldId };
-    const mail = mailHandlers(presets, realWorld, dir);
+    const mail = mailHandlers(undefined, realWorld, dir);
     const send = interventionMailHandler(mail('conversation.send'));
-    const orgCmd = organizationHandlers(orgPreset);
+    const orgCmd = organizationHandlers();
     expect(execute(realWriter, createCmd, realOwner, orgCmd['organization.create']).status).toBe('applied');
     expect(execute(realWriter, { protocolMajor: 1, commandId: 'add-pm', method: 'organization.create', target: realWorld,
       expectedVersion: 0, params: { kind: 'role', id: 'pm', displayName: 'PM', executionScope: realScope } }, realOwner, orgCmd['organization.create']).status).toBe('applied');

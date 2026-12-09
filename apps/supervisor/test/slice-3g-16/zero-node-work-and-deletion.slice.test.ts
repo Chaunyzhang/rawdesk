@@ -10,7 +10,7 @@ import type { ArtifactChunk, ArtifactVersion, AssignmentView, WorkerList, Worktr
 import { expect, it } from 'vitest';
 import { startSliceSupervisor } from './slice-harness.js';
 
-const { loadWorldPresetDirectory } = await import(new URL('../../../../packages/domains/organization/src/preset.ts', import.meta.url).href);
+const { BUILTIN_RAW_DEFAULT_PROMPT } = await import(new URL('../../../../packages/domains/organization/src/world.ts', import.meta.url).href);
 
 const run = promisify(execFile);
 
@@ -49,32 +49,25 @@ it('runs zero-node exits 1-4 and 8 cleanly with real worktree/artifact digests, 
   const wtRef = { ownerDeviceId: h.instance.deviceId, rootId: 'office', relativePath: 'wt-1' };
 
   try {
-    // Exit 1: Verify company preset has rawOverlay whereas pure minimal zero-node preset has ZERO rawOverlay, 0 nodes, 0 business rows, empty relations.
-    const companyManifest = loadWorldPresetDirectory(join(h.repo, 'presets'), 'default');
-    const minimalManifest = loadWorldPresetDirectory(h.zeroPresets, 'default');
-    expect(companyManifest.rawOverlay).toBeTruthy();
-    expect(minimalManifest.rawOverlay).toBeUndefined();
-    expect(minimalManifest.nodes).toEqual([]);
-    expect(minimalManifest.roles).toEqual([]);
-    expect(minimalManifest.relations).toEqual([]);
-
+    // Exit 1: Verify empty world creation starts with RAW only, 0 orgs, 0 nodes, 0 privacy grants, and built-in RAW prompt.
     const created = await h.cmd<{
       world: WorldAddress;
-      roles: { address: RoleAddress; displayName: string; provenance?: Record<string, unknown> }[];
-      structure: { objects: { subject: { kind: string; id: string }; values?: { relations?: unknown[] }; provenance?: Record<string, unknown> }[] };
-    }>('organization.create', h.instance, { presetId: 'default', workspace: h.workspace });
+      roles: { address: RoleAddress; displayName: string }[];
+      structure: { orgs: unknown[]; objects: { subject: { kind: string; id: string }; values?: { relations?: unknown[] }; settings?: { prompt?: string } }[] };
+    }>('organization.create', h.instance, { workspace: h.workspace });
     const world = created.result.world;
     const raw = created.result.roles.find(r => r.displayName === 'RAW')!.address;
     expect(raw.roleId).toBe('raw');
+    expect(created.result.structure.orgs).toEqual([]);
     const rawObj = created.result.structure.objects.find(o => o.subject.kind === 'role' && o.subject.id === 'raw');
-    expect(rawObj?.provenance?.rawOverlay).toBeUndefined();
+    expect(rawObj?.settings?.prompt).toBe(BUILTIN_RAW_DEFAULT_PROMPT);
     const worldObj = created.result.structure.objects.find(o => o.subject.kind === 'world');
     expect(worldObj?.values?.relations ?? []).toEqual([]);
-    expect(created.result.structure.objects.filter(o => o.subject.kind === 'node' || o.subject.kind === 'business')).toEqual([]);
+    expect(created.result.structure.objects.filter(o => o.subject.kind === 'node')).toEqual([]);
     {
       const db = h.openReadDb(world.worldId);
       try {
-        expect(Number((db.prepare("SELECT count(*) n FROM current_rows WHERE domain IN ('organization.node','organization.business','privacy.grant')").get() as { n: number }).n)).toBe(0);
+        expect(Number((db.prepare("SELECT count(*) n FROM current_rows WHERE domain IN ('organization.node','privacy.grant')").get() as { n: number }).n)).toBe(0);
       } finally { db.close(); }
     }
 
@@ -265,7 +258,7 @@ it('runs zero-node exits 1-4 and 8 cleanly with real worktree/artifact digests, 
     expect(dirViewAfterTransfer.actions?.some(a => a.kind === 'transfer')).toBe(true);
 
     const spawned = await h.cli<{ result: { role: RoleAddress } }>(['organization', 'spawn-worker'], analyst, {
-      presetRoleKey: analyst.roleId, displayName: 'TempWorker',
+      baseRoleId: analyst.roleId, displayName: 'TempWorker',
     }, { token: analystToken, role: analyst });
     const tempRole = spawned.result.role;
     const closedByThird = await h.cli<{ status: string }>(['occupancy', 'close'], tempRole, { occupancyGeneration: 1 },

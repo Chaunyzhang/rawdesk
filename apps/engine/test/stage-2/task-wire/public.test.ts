@@ -10,8 +10,8 @@ import { issueSessionToken } from '@rawdesk/command-runtime/session-caller';
 import { platformLayout, type CreateWorldRequest, type WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { engineAt, socketDirectory } from '@rawdesk/device-transport/local';
 import { assignOccupant } from '@rawdesk/occupancy/attempt';
-import { worldAddressFor } from '@rawdesk/organization/preset';
-import { BUILTIN_RAW_ROLE_ID, stablePresetObjectId } from '@rawdesk/organization/world-preset';
+import { companyLikeApplySteps, companyLikeIds } from '@rawdesk/organization/fixtures/company-like';
+import { BUILTIN_RAW_ROLE_ID, worldAddressFor } from '@rawdesk/organization/world';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { expect, it } from 'vitest';
@@ -25,21 +25,33 @@ it('uses authenticated role tools and the public engine for group mail, revision
   const caller = { source: instance, principal: 'owner' as const, subjectId: 'owner', sourceGeneration: 1 };
   const workspace = { ownerDeviceId: instance.deviceId, rootId: 'studio', relativePath: '.' };
   const create: CreateWorldRequest = { protocolMajor: 1, commandId: 'setup', method: 'organization.create',
-    target: instance, params: { presetId: 'default', workspace } };
+    target: instance, params: { workspace } };
   const world = worldAddressFor(create, caller);
-  const businessId = stablePresetObjectId(world.worldId, 'default', 'node', 'business');
-  const idFor = (key: string) => key === BUILTIN_RAW_ROLE_ID || key === 'ceo'
-    ? BUILTIN_RAW_ROLE_ID
-    : stablePresetObjectId(world.worldId, 'default', 'role', key);
+  const applyRequestId = 'wire-public-org';
+  const ids = companyLikeIds(world.worldId, applyRequestId);
+  const businessId = ids.nodeId;
+  const roleKeyMap: Record<string, string> = {
+    [BUILTIN_RAW_ROLE_ID]: BUILTIN_RAW_ROLE_ID,
+    ceo: BUILTIN_RAW_ROLE_ID,
+    leader: ids.leadId,
+    pm: ids.coordinatorId,
+    worker: ids.executorId,
+  };
+  const idFor = (key: string) => roleKeyMap[key] ?? key;
   const role = (key: string) => ({ ...world, roleId: idFor(key) });
   const author = (subjectId: string) => ({ ...world, kind: 'role', subjectId: idFor(subjectId) });
-  const presets = fileURLToPath(new URL('../../../../../presets/', import.meta.url));
+  const presets = '';
   const file = platformLayout().worldDatabase(root, world.worldId);
   mkdirSync(dirname(file), { recursive: true });
   const db = openWorldDatabase({ path: file, world });
   try {
     const writer = worldTransactions(db, world);
-    expect(execute(writer, create, caller, mailHandlers(presets, world)('organization.create')).status).toBe('applied');
+    const mail = mailHandlers(undefined, world);
+    expect(execute(writer, create, caller, mail('organization.create')).status).toBe('applied');
+    expect(execute(writer, {
+      protocolMajor: 1, commandId: 'apply', method: 'organization.apply', target: world,
+      params: { requestId: applyRequestId, steps: companyLikeApplySteps() },
+    }, caller, mail('organization.apply')).status).toBe('applied');
     const secrets = new Map<string, string>();
     const blind = { kind: 'blindReply', conversationId: 'jury', replyId: 'r', body: 'secret score' };
     for (const key of ['ceo', 'pm', 'leader', 'worker']) {
@@ -156,9 +168,9 @@ it('uses authenticated role tools and the public engine for group mail, revision
       const notices = await call('system.messages', world, {}, { query: true });
       expect(notices).toMatchObject({ messages: expect.arrayContaining([
         expect.objectContaining({ kind: 'organization.changed', category: 'notification', details: expect.objectContaining({ handled: true }), createdAtMs: expect.any(Number),
-          body: '老板创建了世界，包含 1 个业务和 4 个岗位（RAW、Leader、PM、Worker）。' }),
+          body: '老板创建了世界，包含 0 个节点和 1 个岗位（RAW）。' }),
         expect.objectContaining({ kind: 'organization.changed', category: 'notification', details: expect.objectContaining({ handled: true }), createdAtMs: expect.any(Number),
-          body: 'RAW将岗位「Leader」改名为「总编」。' }),
+          body: 'RAW将岗位「组织统筹」改名为「总编」。' }),
       ]) });
       const reveal = { kind: 'reveal', conversationId: 'jury', replyId: 'r', memberVersion: 1,
         messageId: 'published', recipients: [role('leader')] };

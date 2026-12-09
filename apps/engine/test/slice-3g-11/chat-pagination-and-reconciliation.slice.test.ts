@@ -20,8 +20,8 @@ import {
 import { getValidator } from '@rawdesk/contracts/base/validate';
 import { engineAt, listenLocal, localInstanceRoot, socketDirectory, type LocalEndpoint } from '@rawdesk/device-transport/local';
 import { assignOccupant } from '@rawdesk/occupancy/attempt';
-import { worldAddressFor } from '@rawdesk/organization/preset';
-import { stablePresetObjectId } from '@rawdesk/organization/world-preset';
+import { companyLikeApplySteps, companyLikeIds } from '@rawdesk/organization/fixtures/company-like';
+import { worldAddressFor } from '@rawdesk/organization/world';
 import { readGroupMailbox } from '@rawdesk/sqlite-store/group-read';
 import { startWorldReader } from '@rawdesk/sqlite-store/read-worker';
 import { canReadMailSource } from '@rawdesk/sqlite-store/source-visibility';
@@ -116,12 +116,19 @@ describe('Stage-3G Task-G11 end-to-end slice', () => {
       const workspace = { ownerDeviceId: instance.deviceId, rootId: 'office', relativePath: '.' };
       const createCmd: CreateWorldRequest = {
         protocolMajor: 1, commandId: 'create-w', method: 'organization.create', target: instance,
-        params: { presetId: 'default', workspace },
+        params: { workspace },
       };
       const world = worldAddressFor(createCmd, ownerCaller);
       expect((await client.command(createCmd)).status).toBe('applied');
+      const applyRequestId = '3g11-company-like';
+      expect((await client.command({
+        protocolMajor: 1, commandId: 'apply-w', method: 'organization.apply', target: world,
+        params: { requestId: applyRequestId, steps: companyLikeApplySteps() },
+      })).status).toBe('applied');
 
-      const roleIdFor = (id: string) => id === 'raw' ? id : stablePresetObjectId(world.worldId, 'default', 'role', id);
+      const ids = companyLikeIds(world.worldId, applyRequestId);
+      const roleKeyMap: Record<string, string> = { raw: 'raw', leader: ids.leadId, pm: ids.coordinatorId, worker: ids.executorId };
+      const roleIdFor = (id: string) => roleKeyMap[id] ?? id;
       const role = (id: string): RoleAddress => ({ ...world, roleId: roleIdFor(id) });
 
       // Stop engine briefly to batch-seed 105 messages + role tokens + extra roles quickly, then reboot cleanly!
@@ -133,7 +140,7 @@ describe('Stage-3G Task-G11 end-to-end slice', () => {
       db = openWorldDatabase({ path: dbPath, world, testSkipFullfsync: true });
       const tokens: Record<string, { secret: string; digest: string }> = {};
       const writer = worldTransactions(db, world);
-      const studioId = stablePresetObjectId(world.worldId, 'default', 'node', 'business');
+      const studioId = ids.nodeId;
       for (const id of ['raw', 'pm', 'leader', 'worker']) {
         const issued = issueSessionToken({
           role: role(id), execution: instance, scope: 'node', worldId: world.worldId, scopeId: studioId,

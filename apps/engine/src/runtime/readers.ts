@@ -32,7 +32,7 @@ import { operations as originalOps } from '@rawdesk/contracts/original/operation
 import { getValidator as originalValidator } from '@rawdesk/contracts/original/validate';
 import { checkHarnessCaller, type HarnessRequest } from '@rawdesk/command-runtime/harness-ports';
 import type { CollaborationRequest } from '@rawdesk/command-runtime/collaboration-ports';
-import { canCarryBudgetLimit, readInstalledPresets, readNodeScopeCapabilities } from '@rawdesk/organization/world-preset';
+import { scopeCarriesBudget } from '@rawdesk/organization/world';
 import { wakeReadDomains, wakeStatus } from '../execution/triggers.js';
 import { operations as allOwnerOps } from '@rawdesk/contracts/owner/operations';
 import { getValidator as ownerValidator } from '@rawdesk/contracts/owner/validate';
@@ -362,16 +362,14 @@ export function worldReaders(options: Start, control: ReturnType<typeof controls
       const world = wire.target as WorldAddress;
       const params = wire.params as Parameters<typeof readBudget>[2];
       const snapshot = await context.world(world.worldId).read({
-        domains: [...accountingReadDomains(params), 'organization.world', 'organization.business'],
+        domains: [...accountingReadDomains(params), 'organization.world', 'organization.node'],
       });
       if (params.worldId !== undefined && params.worldId !== world.worldId) throw localFailure('INVALID_ARGUMENT', wire.commandId);
       const rowMap = new Map(snapshot.rows.map(item => [JSON.stringify([item.ref.domain, item.ref.id]), item.row]));
       const reader = { world, readRow: (ref: { domain: string; id: string }) => rowMap.get(JSON.stringify([ref.domain, ref.id])) };
-      const installed = readInstalledPresets(reader);
-      const caps = typeof params.scopeId === 'string' ? readNodeScopeCapabilities(reader, params.scopeId) : undefined;
-      const carryNodeBudget = params.scope !== 'node' || installed.length === 0
+      const carryNodeBudget = params.scope !== 'node'
         ? true
-        : (!!caps && canCarryBudgetLimit(installed, { kind: 'node', presetId: caps.presetId, nodeKind: caps.nodeKind }));
+        : typeof params.scopeId === 'string' && scopeCarriesBudget(reader, { scope: 'node', worldId: world.worldId, scopeId: params.scopeId });
       const currency = snapshot.rows.filter(row => row.ref.domain === 'budget.ledger' || row.ref.domain === 'budget.limit').map(row => row.row.value.scope as LedgerScope)
         .find(scope => (scope.kind === 'world' && scope.scopeId === world.worldId) ||
           (params.scope === 'node' && scope.kind === 'node' && scope.scopeId === params.scopeId))?.currency ?? 'USD';

@@ -72,7 +72,7 @@ export async function withReportEntries({ dir, world, role, round, owner, db, wr
       return JSON.parse(stdout);
     };
     async function cliClaim() {
-      const engine = await startEngine({ endpoint, instance, launch: 'claim', buildId: 'test', presets: fileURLToPath(new URL('../../../../presets', import.meta.url)) },
+      const engine = await startEngine({ endpoint, instance, launch: 'claim', buildId: 'test', presets: '' },
         { groups: [{ operations: work, validate: workValidator() }] });
       launch = 'claim';
       try {

@@ -2365,4 +2365,4 @@ BEGIN
   ON CONFLICT DO NOTHING;
 END;
 
-PRAGMA user_version = 22;
+PRAGMA user_version = 24;

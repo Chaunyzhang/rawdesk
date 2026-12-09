@@ -141,7 +141,6 @@ export type Receipt = {
 export type ReceiptStatus = "received" | "applied" | "failed" | "needsReconciliation";
 
 export type CreateOrganizationParams = {
-    presetId:  string;
     workspace: WorkspaceRef;
 }
 
@@ -182,18 +181,12 @@ export type RoleAddress = {
 }
 
 /**
- * The current objects of the world next to the Stage-1 role list and preferred workspace.
+ * The current organizations and objects of the world next to the Stage-1 role list and
+ * preferred workspace.
  */
 export type OrganizationStructure = {
-    installedPresets?:    InstalledPreset[];
-    objects:              OrganizationObject[];
-    relationProvenances?: RelationProvenance[];
-}
-
-export type InstalledPreset = {
-    manifest?: { [key: string]: unknown };
-    presetId:  string;
-    version:   number;
+    objects: OrganizationObject[];
+    orgs?:   Org[];
 }
 
 /**
@@ -201,14 +194,17 @@ export type InstalledPreset = {
  * version by one. settingsVersion is the object revision at which its settings last changed.
  */
 export type OrganizationObject = {
-    archived:         boolean;
-    avatar?:          RoleAvatarRef;
-    provenance?:      ObjectProvenance;
-    settings?:        ObjectSettings;
-    settingsVersion?: number;
-    subject:          OrganizationSubject;
-    values:           OrganizationChanges;
-    version:          number;
+    archived:            boolean;
+    avatar?:             RoleAvatarRef;
+    carriesBudget?:      boolean;
+    carriesCredentials?: boolean;
+    kind?:               string;
+    orgId?:              string;
+    settings?:           ObjectSettings;
+    settingsVersion?:    number;
+    subject:             OrganizationSubject;
+    values:              OrganizationChanges;
+    version:             number;
 }
 
 /**
@@ -223,53 +219,14 @@ export type RoleAvatarRef = {
 export type MediaType = "image/png" | "image/jpeg" | "image/webp";
 
 /**
- * Origin provenance recorded on the world, built-in RAW, preset, or custom member.
- */
-export type ObjectProvenance = {
-    builtinRawRoleId?: string;
-    installedPresets?: InstalledPresetSummary[];
-    kind:              ProvenanceKind;
-    nodeId?:           string;
-    nodeKey?:          string;
-    nodeKind?:         string;
-    origin?:           ProvenanceOrigin;
-    owner?:            Owner;
-    presetId?:         string;
-    presetVersion?:    number;
-    rawOverlay?:       RawOverlayProvenance;
-    roleId?:           string;
-    roleKey?:          string;
-    worldId?:          string;
-}
-
-export type InstalledPresetSummary = {
-    presetId: string;
-    version:  number;
-}
-
-export type ProvenanceKind = "world" | "node" | "role";
-
-export type ProvenanceOrigin = "builtin" | "preset" | "custom";
-
-export type Owner = "world";
-
-export type RawOverlayProvenance = {
-    origin:        RawOverlayOrigin;
-    presetId:      string;
-    presetVersion: number;
-    prompt:        string;
-}
-
-export type RawOverlayOrigin = "preset";
-
-/**
  * Stored or revised object settings, narrowed by subject.kind to RoleSettings or
  * NodeSettings.
  */
 export type ObjectSettings = {
-    businessRules?:         string;
     configurations?:        NamedConfiguration[];
+    defaultHelperRoleId?:   string;
     prompt?:                string;
+    rules?:                 string;
     selectedConfiguration?: string;
     skills?:                SkillRef[];
     soul?:                  string;
@@ -293,8 +250,10 @@ export type SkillRef = {
  */
 export type OrganizationSubject = {
     id:   string;
-    kind: ProvenanceKind;
+    kind: SubjectKind;
 }
+
+export type SubjectKind = "world" | "org" | "node" | "role";
 
 /**
  * Stored object values. A supplied roots or relations collection replaces the collection
@@ -338,6 +297,7 @@ export type ExecutionScopeClass = {
 export type OrganizationRelation = {
     from:            OrganizationSubject;
     kind:            string;
+    orgId?:          string;
     relationId:      string;
     responsibility?: string;
     to:              OrganizationSubject;
@@ -359,17 +319,23 @@ export type WorkspaceRoot = {
 export type RootKind = "folder" | "repository";
 
 /**
- * Origin provenance recorded on a world relation.
+ * Generic organization grouping record and origin attribution.
  */
-export type RelationProvenance = {
-    origin:         RelationProvenanceOrigin;
-    presetId?:      string;
-    presetVersion?: number;
-    relation:       OrganizationRelation;
-    relationKey?:   string;
+export type Org = {
+    archived:    boolean;
+    displayName: string;
+    id:          string;
+    plugin?:     PluginSource;
+    revision:    number;
 }
 
-export type RelationProvenanceOrigin = "preset" | "custom";
+/**
+ * Plugin identity and version that created an organization.
+ */
+export type PluginSource = {
+    id:      string;
+    version: string;
+}
 
 export type WorldAddress = {
     deviceId:   string;

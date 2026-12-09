@@ -1,11 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { BroadcastChannel } from 'node:worker_threads';
-import { fileURLToPath } from 'node:url';
 import { expect, it, vi } from 'vitest';
 import { execute } from '@rawdesk/command-runtime/execute';
 import { inboxHandlers } from '@rawdesk/command-runtime/inbox-commands';
 import { checkSessionWrite, issueSessionToken, sessionCaller, sessionDigest } from '@rawdesk/command-runtime/session-caller';
-import { worldAddressFor } from '@rawdesk/organization/preset';
+import { worldAddressFor } from '@rawdesk/organization/world';
 import type { ConversationSnapshot, ConversationUpdate } from '@rawdesk/contracts/base';
 import { openWorldDatabase, watermark } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
@@ -376,13 +375,12 @@ it('enforces U07c speech attribution and dedup, unavailable fields, visibility s
 
   // Part 3: U18 MCP schema targets, selection-on-node hint & invariant permissions
   const createCmd = { protocolMajor: 1 as const, method: 'organization.create' as const, commandId: 'seed', target: host,
-    params: { presetId: 'default', workspace: repo } };
+    params: { workspace: repo } };
   const createdWorld = worldAddressFor(createCmd, owner);
   const db = openWorldDatabase({ path: ':memory:', world: createdWorld });
   try {
     const writer = worldTransactions(db, createdWorld, checkSessionWrite);
-    const presets = fileURLToPath(new URL('../../../../../presets/', import.meta.url));
-    const mail = mailHandlers(presets, createdWorld);
+    const mail = mailHandlers(undefined, createdWorld);
     expect(execute(writer, createCmd, owner, mail('organization.create')).status).toBe('applied');
     const rawRole = { ...createdWorld, roleId: 'raw' };
     const raw = issueSessionToken({ role: rawRole, execution: host, sessionId: 'raw', occupancyGeneration: 1,
@@ -406,17 +404,17 @@ it('enforces U07c speech attribution and dedup, unavailable fields, visibility s
     const beforeRole = db.prepare("SELECT value_json FROM current_rows WHERE domain='organization.role' AND id='raw'").get();
     const badSelection = await callMcp('organization_create', {
       target: createdWorld, expectedVersion: 0,
-      params: { kind: 'node', id: 'lab', displayName: 'Skill实验室', executionScope: { scope: 'node', worldId: createdWorld.worldId, scopeId: 'lab' }, selection: { accountRef: 'a' } },
+      params: { kind: 'node', id: 'lab', displayName: 'Skill实验室', carriesBudget: true, carriesCredentials: true, executionScope: { scope: 'node', worldId: createdWorld.worldId, scopeId: 'lab' }, selection: { accountRef: 'a' } },
     }, true);
     expect(badSelection).toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: '/params/kind' }, hint: expect.stringContaining('selection') });
     const missingBiz = await callMcp('organization_create', {
       target: createdWorld, expectedVersion: 0,
-      params: { kind: 'node', id: 'lab', displayName: 'Skill实验室', executionScope: { scope: 'node', worldId: createdWorld.worldId } },
+      params: { kind: 'node', id: 'lab', displayName: 'Skill实验室', carriesBudget: true, carriesCredentials: true, executionScope: { scope: 'node', worldId: createdWorld.worldId } },
     }, true);
     expect(missingBiz).toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: '/params/executionScope/scopeId' } });
     const created = await callMcp('organization_create', {
       target: createdWorld, expectedVersion: 0,
-      params: { kind: 'node', id: 'lab', displayName: 'Skill实验室', executionScope: { scope: 'node', worldId: createdWorld.worldId, scopeId: 'lab' } },
+      params: { kind: 'node', id: 'lab', displayName: 'Skill实验室', carriesBudget: true, carriesCredentials: true, executionScope: { scope: 'node', worldId: createdWorld.worldId, scopeId: 'lab' } },
     });
     expect(created).toMatchObject({ status: 'applied', result: { kind: 'node', id: 'lab', version: 1 } });
     expect(db.prepare("SELECT value_json FROM current_rows WHERE domain='organization.role' AND id='raw'").get()).toEqual(beforeRole);

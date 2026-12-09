@@ -87,16 +87,21 @@ function fixture(directory: string, overrides?: AccountCommandPorts) {
   function send(messageId: string) {
     const request: WireCommandEnvelope = { protocolMajor: 1, method: 'conversation.send', commandId: 'send/' + messageId,
       target: world, params: { messageId, conversationId, workspace, body: '继续这件事', recipients: [role], mentions: [role] } };
-    return execute(writer, request, owner, mailHandlers(fileURLToPath(new URL('../../../../../presets', import.meta.url)), world)(request.method));
+    return execute(writer, request, owner, mailHandlers(undefined, world)(request.method));
   }
   try {
     write(tx => {
-      put(tx, { domain: 'organization.world', id: world.worldId }, { office: workspace, presetId: 'default' });
+      put(tx, { domain: 'organization.world', id: world.worldId }, { office: workspace });
       const roots = { preferredRoot: workspace, roots: [{ kind: 'folder', workspace }] };
-      put(tx, { domain: 'organization.business', id: scope.scopeId }, { roots });
-      put(tx, { domain: 'organization.business', id: 'new-business' }, { roots });
+      put(tx, { domain: 'organization.node', id: scope.scopeId }, {
+        roots, organization: { archived: false, kind: 'node', carriesBudget: true, carriesCredentials: true, values: { executionScope: scope, roots } },
+      });
+      put(tx, { domain: 'organization.node', id: 'new-business' }, {
+        roots, organization: { archived: false, kind: 'node', carriesBudget: true, carriesCredentials: true,
+          values: { executionScope: { scope: 'node', worldId: world.worldId, scopeId: 'new-business' }, roots } },
+      });
       put(tx, { domain: 'organization.role', id: role.roleId },
-        { address: role, ...scope, presetId: 'default' });
+        { address: role, ...scope });
       put(tx, { domain: 'organization.role', id: 'new-role' }, { ...scope });
     });
     return { db, write, register, bind, route, place, send, resolve: () => write(tx => resolveAccountConfig(tx, role, scope)) };
@@ -296,7 +301,7 @@ it('keeps the explicit world-scope role isolated and files a world-scoped missin
   withWorld(f => {
     const accountRef = outcome(f.register('reg-ceo', registration('ceo-profile'))).accountRef;
     f.write(tx => {
-      put(tx, { domain: 'organization.role', id: ceo.roleId }, { address: ceo, scope: 'world', presetId: 'default' });
+      put(tx, { domain: 'organization.role', id: ceo.roleId }, { address: ceo, scope: 'world' });
       put(tx, { domain: 'organization.role', id: newRole.roleId }, { address: newRole, scope: 'world' });
       tx.apply(accountBindingChange({ role: ceo, scope: worldScope, selection: { accountRef }, version: 1, occupancyGeneration: 0 }));
     });

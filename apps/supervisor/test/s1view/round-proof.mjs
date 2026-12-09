@@ -23,7 +23,7 @@ export async function proveRound({ client, command, wire, mcp, prompt, finish, t
   const signed = signOwner(command, wire, world, privateKey);
   await signed('approvals.setRules', { rules: [{ ruleId: 'read-test-file', operation: 'Read', parameters: { file_path: 'verified.txt' } }] },
     0, 'approvals.rules:' + world.worldId);
-  const worker = (await command('organization.spawnWorker', leader, { presetRoleKey: 'worker', displayName: 'Round view worker' })).result.role;
+  const worker = (await command('organization.spawnWorker', leader, { baseRoleId: leader.roleId, displayName: 'Round view worker' })).result.role;
   writeFileSync(join(configDir, 'view-' + worker.roleId), '');
   const plain = { ...office, relativePath: 'plain-dispatch' };
   mkdirSync(join(workspace, plain.relativePath));
@@ -164,7 +164,7 @@ export async function proveMergeReport({ client, command, wire, mcp, prompt, fin
   world, leader, configDir, privateKey }) {
   const query = (method, target, params) => client.query(wire(method, target, params));
   const signed = signOwner(command, wire, world, privateKey);
-  const mergeRole = (await command('organization.spawnWorker', leader, { presetRoleKey: 'worker', displayName: 'Merge proof' })).result.role;
+  const mergeRole = (await command('organization.spawnWorker', leader, { baseRoleId: leader.roleId, displayName: 'Merge proof' })).result.role;
   await signed('approvals.setRules', { rules: [{ ruleId: 'merge-test', operation: 'git.merge', repository: 'studio/app' }] },
     0, 'approvals.rules:' + world.worldId);
   writeFileSync(join(configDir, 'merge-' + mergeRole.roleId), '');

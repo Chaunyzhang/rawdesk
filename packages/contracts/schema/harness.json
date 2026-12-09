@@ -504,12 +504,12 @@
     "PlacedSpawnWorkerParams": {
       "type": "object", "additionalProperties": false,
       "properties": {
-        "presetRoleKey": {"$ref": "work.json#/definitions/SpawnWorkerParams/properties/presetRoleKey"},
+        "baseRoleId": {"$ref": "work.json#/definitions/SpawnWorkerParams/properties/baseRoleId"},
         "displayName": {"$ref": "work.json#/definitions/SpawnWorkerParams/properties/displayName"},
         "deviceId": {"$ref": "base.json#/definitions/InstanceAddress/properties/deviceId"}, "instanceId": {"$ref": "base.json#/definitions/InstanceAddress/properties/instanceId"},
         "workspace": {"$ref": "base.json#/definitions/WorkspaceRef"}, "selection": {"$ref": "#/definitions/HarnessSelection"}
       },
-      "required": ["presetRoleKey", "displayName", "deviceId", "instanceId"]
+      "required": ["baseRoleId", "displayName", "deviceId", "instanceId"]
     },
     "PlacedStartOccupancyParams": {
       "type": "object", "additionalProperties": false,

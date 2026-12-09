@@ -16,7 +16,7 @@ it.each(['released', 'archived role', 'closed worker'] as const)('preserves the 
     f.write(tx => {
       if (state === 'released') tx.apply(closeOccupant(tx, role, first.occupancyGeneration));
       if (state === 'closed worker') put(tx, { domain: 'organization.worker', id: role.roleId }, {
-        role, initiatorRole: ceo, commandId: 'spawn', archived: true, version: 1, scope: 'node', worldId: role.worldId, scopeId: 'a', presetRoleKey: 'editor', displayName: '编辑' });
+        role, initiatorRole: ceo, commandId: 'spawn', archived: true, version: 1, scope: 'node', worldId: role.worldId, scopeId: 'a', baseRoleId: 'editor', displayName: '编辑' });
       if (state === 'archived role') {
         const key = { domain: 'organization.role', id: role.roleId };
         const row = tx.readRow(key)!.value;

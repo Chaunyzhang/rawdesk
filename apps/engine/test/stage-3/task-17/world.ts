@@ -80,7 +80,7 @@ export function worldForPeer(root: string, executor: PeerIdentity, generation: n
       const workspace = { ownerDeviceId: execution.deviceId, rootId: 'builds', relativePath: '.' };
       const spawn = execute(writer, { commandId: randomUUID(), protocolMajor: 1, method: 'organization.spawnWorker',
         target: editor, params: { ...execution, workspace, selection: { accountRef: account, driverId, model: driverId === 'claude' ? 'fixture-model' : 'remote-model' },
-          displayName: 'Fixture worker', presetRoleKey: 'editor' } }, owner, assignments['organization.spawnWorker']);
+          displayName: 'Fixture worker', baseRoleId: 'editor' } }, owner, assignments['organization.spawnWorker']);
       if ('error' in spawn) throw Error(spawn.error.location);
       const role = spawn.result.role as RoleAddress;
       const sent = execute(writer, { commandId: randomUUID(), protocolMajor: 1, method: 'conversation.send', target: world,

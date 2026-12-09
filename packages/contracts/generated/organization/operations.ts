@@ -38,6 +38,24 @@ export const operations = {
     ],
     "mcp": "organization_archive"
   },
+  "organization.apply": {
+    "description": "Apply an atomic batch of organization, node, role, and relation creation steps.",
+    "kind": "command",
+    "owner": "organization",
+    "callers": [
+      "owner",
+      "role"
+    ],
+    "target": "base.json#/definitions/WorldAddress",
+    "params": "#/definitions/OrganizationApplyParams",
+    "result": "#/definitions/OrganizationApplyResult",
+    "error": "base.json#/definitions/CommandError",
+    "cli": [
+      "organization",
+      "apply"
+    ],
+    "mcp": "organization_apply"
+  },
   "organization.reviseSettings": {
     "description": "Revise desired settings or restore their earlier version.",
     "kind": "command",
@@ -176,6 +194,11 @@ export interface OperationTypes {
     target: import("../base/types.js").WorldAddress;
     params: import("./types.js").SubjectParams;
     result: import("./types.js").RevisionSummary;
+  };
+  "organization.apply": {
+    target: import("../base/types.js").WorldAddress;
+    params: import("./types.js").OrganizationApplyParams;
+    result: import("./types.js").OrganizationApplyResult;
   };
   "organization.reviseSettings": {
     target: import("../base/types.js").WorldAddress;

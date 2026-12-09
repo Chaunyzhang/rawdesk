@@ -20,9 +20,9 @@ export type CloseOccupancyParams = {
  */
 export type CloseOccupancyResult = {
     archived?:            boolean;
+    baseRoleId?:          string;
     commandId?:           string;
     initiatorRole?:       RoleAddress;
-    presetRoleKey?:       string;
     role:                 RoleAddress;
     scope?:               ScopeKind;
     scopeId?:             string;
@@ -610,12 +610,12 @@ export type HostSession = {
 }
 
 export type PlacedSpawnWorkerParams = {
-    deviceId:      string;
-    displayName:   string;
-    instanceId:    string;
-    presetRoleKey: string;
-    selection?:    HarnessSelection;
-    workspace?:    WorkspaceRef;
+    baseRoleId:  string;
+    deviceId:    string;
+    displayName: string;
+    instanceId:  string;
+    selection?:  HarnessSelection;
+    workspace?:  WorkspaceRef;
 }
 
 export type PlacedStartOccupancyParams = {

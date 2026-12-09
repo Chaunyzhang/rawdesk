@@ -21,7 +21,7 @@ export const operations = {
     "mcp": "organization_list_workers"
   },
   "organization.spawnWorker": {
-    "description": "Spawn a worker of the addressed parent using the selected preset role.",
+    "description": "Spawn a temporary role of the addressed initiator using the selected base role.",
     "kind": "command",
     "owner": "organization",
     "callers": [
@@ -129,7 +129,7 @@ export const operations = {
     "mcp": "assignments_dispatch"
   },
   "assignments.delegate": {
-    "description": "Hand a task to a worker in one step: create a temporary worker of the caller's business unless params.to names an existing role, dispatch the task to it, and record the claim for a worker created here.",
+    "description": "Hand a task to a role in one step: create a temporary role of the caller's execution scope unless params.to names an existing role, dispatch the task to it, and record the claim for a role created here.",
     "kind": "command",
     "owner": "assignments",
     "callers": [

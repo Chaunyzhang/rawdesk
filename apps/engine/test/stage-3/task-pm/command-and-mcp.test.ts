@@ -219,7 +219,7 @@ it('rejects role callers supplying permissionMode (string or null) at all four e
     sessions: {} as never, artifacts: {} as never })['organization.spawnWorker'];
   const spawnWith = (id: string, selection?: HarnessSelection) => execute(f.writer, { protocolMajor: 1, commandId: id,
     method: 'organization.spawnWorker', target: ceo,
-    params: { displayName: id, presetRoleKey: editor.roleId, ...(selection ? { ...host, selection } : {}) } }, roleActor, spawn);
+    params: { displayName: id, baseRoleId: editor.roleId, ...(selection ? { ...host, selection } : {}) } }, roleActor, spawn);
   for (const [id, permissionMode] of [['spawn-str', 'bypassPermissions'], ['spawn-null', null]] as const) {
     expect(spawnWith(id, { accountRef: f.claudeRef, permissionMode }))
       .toMatchObject({ status: 'failed', error: { code: 'ACCESS_DENIED', location: 'params.selection.permissionMode' } });
