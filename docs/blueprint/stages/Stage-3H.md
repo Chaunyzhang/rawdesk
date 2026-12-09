@@ -41,9 +41,9 @@ type Ref = { key: string } | { id: string }            // key 为本次请求内
 type ApplyStep =
   | { op: 'org'; key: string; displayName: string }
   | { op: 'node'; key: string; org: Ref; displayName: string; kind: string;
-      carriesBudget: boolean; carriesCredentials: boolean; rules?: string; executionScope?: Ref | 'world' }
+      carriesBudget: boolean; carriesCredentials: boolean; responsibility?: string; rules?: string; executionScope?: Ref | 'world' }
   | { op: 'role'; key: string; org: Ref; displayName: string; executionScope: Ref | 'world';
-      responsibility: string; prompt: string; permissionTags?: string[]; terminal?: boolean; defaultHelperRole?: Ref }
+      responsibility: string; prompt: string; soul?: string; permissionTags?: string[]; terminal?: boolean; defaultHelperRole?: Ref }
   | { op: 'link'; org: Ref; kind: string; from: Ref; to: Ref; responsibility?: string }
 // 请求：{ requestId, steps: ApplyStep[] }；回执：{ keys: Record<string, string /* 稳定地址 */>, revision }
 ```
@@ -51,6 +51,8 @@ type ApplyStep =
 - 全部成功或零写入；同一 `requestId` 重放得原回执，同号换参数报错。
 - 稳定地址由世界号、组织号和局部键派生；同一模板建两次得到两套地址。
 - 调用者是插件时组织的 `plugin = { id, version }`；老板或 Agent 调用时为空。
+- 承载预算或凭据的节点，目录默认用世界办公室（与改前公司模板建出的节点一致），模板不用写。
+- `node.responsibility`、`role.soul` 为 H02 首派停工后调度方补入（协调 584）。
 
 ### 插件接口（H02 写类型，H03 实现宿主一侧）
 
