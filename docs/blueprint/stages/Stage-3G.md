@@ -159,7 +159,7 @@ flowchart LR
 | `scripts/performance/3g/{lib.mjs,verify-equivalence.mjs}` | G02 → G06 → G15 |
 | `scripts/performance/3g/{run-bench.mjs,seed-dbs.mjs}` | G02 → G15 |
 | `packages/domains/organization/test/slice-3g-03/**`、`packages/domains/organization/test/stage-3/task-3g-03/**` | G03 |
-| `packages/domains/organization/src/world-preset.ts` | G03 → G04 → G05 → G12 → ORG1 ∥ DLG1（并行例外，协调 550：DLG1 只改内嵌预设的 contextHint 一句） |
+| `packages/domains/organization/src/world-preset.ts` | G03 → G04 → G05 → G12 → ORG1 ∥ DLG1（并行例外，协调 550：DLG1 只改内嵌预设的 contextHint 一句） → PR32（协调 553：只改内嵌 RAW、Leader、PM 的 contextHint 一句） |
 | `apps/engine/src/runtime/writer-config.ts`、`apps/engine/test/slice-3g-04/**`、`apps/engine/test/stage-3/task-3g-04/**`、`apps/tree-proxy/src/delivery_timing.rs`、`packages/command-runtime/src/skill-commands.ts`、`packages/domains/organization/src/settings.ts`、`presets/default/roles/{ceo.json,worker.json}` | G04 |
 | `packages/command-runtime/src/organization-ports.ts` | G04 → G05 |
 | `packages/domains/organization/src/preset.ts` | G04 → G05 → ORG1（协调 552：`applyWorldPreset` 返回类型收窄为必带 workspace） |
@@ -176,7 +176,7 @@ flowchart LR
 | `apps/engine/src/mcp/tool-schema.ts` | G04 → G05 → G11 → G12 → G14 → G18 → DSP1 ∥ I26（并行例外，协调 543：DSP1 只改派单和投递状态两段，I26 只改 conversation_send 一段） → DLG1（协调 550：派活一步到位，DSP1、I26 已合入） |
 | `apps/engine/src/execution/role-input.ts`、`packages/command-runtime/src/organization-commands.ts`、`packages/domains/organization/src/relations.ts` | G04 → G05 → G12 → ORG1 |
 | `packages/domains/organization/src/workers.ts` | G04 → G05 → G12 |
-| `presets/default/roles/{leader.json,pm.json,raw.json}` | G04 → G12 ∥ ORG1 ∥ DLG1（并行例外，协调 550：DLG1 只改 contextHint 一句，ORG1 只删岗位级业务规则） |
+| `presets/default/roles/{leader.json,pm.json,raw.json}` | G04 → G12 ∥ ORG1 ∥ DLG1（并行例外，协调 550：DLG1 只改 contextHint 一句，ORG1 只删岗位级业务规则） → PR32（协调 553：只在 contextHint 加一句交货后收回临时 Worker） |
 | `presets/default/world.json` | G04 → G12 |
 | `packages/domains/organization/test/task-3/preset.test.ts` | G12 |
 | `packages/domains/organization/test/stage-3/task-3g-03/test-presets.ts` | G03 → G12 |
