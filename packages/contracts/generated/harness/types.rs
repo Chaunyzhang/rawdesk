@@ -1626,6 +1626,9 @@ pub struct AgentStatus {
 
     pub logins: Vec<AgentLoginStatus>,
 
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub models: Option<AgentModelTable>,
+
     pub name: String,
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1658,6 +1661,85 @@ pub struct Placement {
     pub role: RoleAddress,
 
     pub scope: ExecutionScope,
+}
+
+/// The Agent's model list for the default login on this device. unavailable carries no
+/// models and says why. A listed table whose latest refresh failed for the same login and
+/// version is kept with stale and the failure reason; observedAtMs stays the time of the
+/// last successful listing.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentModelTable {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub executable_version: Option<String>,
+
+    pub models: Vec<AgentModel>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observed_at_ms: Option<i64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<AgentModelTableReason>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_ref: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stale: Option<bool>,
+
+    pub state: AgentModelTableState,
+}
+
+/// One model as this Agent reports it. model is the exact identifier a role stores; aliases
+/// are other names the Agent accepts for it. Fields the Agent did not report are absent.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentModel {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub aliases: Option<Vec<String>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<i64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_effort: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+
+    pub efforts: Vec<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_default: Option<bool>,
+
+    pub model: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentModelTableReason {
+    #[serde(rename = "loginRequired")]
+    LoginRequired,
+
+    #[serde(rename = "notInstalled")]
+    NotInstalled,
+
+    #[serde(rename = "notObserved")]
+    NotObserved,
+
+    #[serde(rename = "probeFailed")]
+    ProbeFailed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentModelTableState {
+    Listed,
+
+    Unavailable,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

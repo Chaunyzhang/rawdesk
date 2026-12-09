@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { bootId } from '@rawdesk/process-platform/process-identity';
 import type { RegisteredAccount } from '@rawdesk/contracts/harness';
 import type { InstanceAddress, TreeChallenge, TreeIdentityReport } from '@rawdesk/contracts/tree';
+import { recordObservedModels } from './agent-inventory.js';
 import type { ColdMilestone } from './cold-start.js';
 import { holderCapacity } from './host-capacity.js';
 import { HostPool, type Resources } from './host-pool.js';
@@ -209,6 +210,9 @@ export function vendorHosts(instanceRoot: string, local: InstanceAddress, record
           await pool.cold.advance(open.tree.launchId, { phase: 'created' }, proof);
         return identity;
       },
+      models: (observed: Parameters<typeof recordObservedModels>[2]) => recordObservedModels(instanceRoot, {
+        configRef: account.registration.configRef, driverId, executable: config.executable, configDir: config.configDir,
+        driverVersion: config.driverVersion }, observed),
       async milestone(step: ColdMilestone) { if (capabilities.coldStartSerialization) await pool.cold.advance(open.tree.launchId, step, proof); },
       async sample(phase: 'idle' | 'hot' | 'finished', version?: string) {
         if (phase === 'finished') { await pool.observe(open.tree.launchId, 'idle', proof); return; }

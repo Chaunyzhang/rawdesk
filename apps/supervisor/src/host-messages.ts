@@ -75,12 +75,14 @@ export function holderLaunchMessages(deps: { local: InstanceAddress; instanceRoo
   const resource = async ({ current }: Pick<HostSession, 'current'>, message: HostMessage) => {
     try {
       if (!current.vendor) throw Error('Missing vendor allocation');
-      const { phase, version, milestone } = message.params;
-      if (milestone) await current.vendor.milestone(milestone as Parameters<typeof current.vendor.milestone>[0]);
+      const { phase, version, milestone, models } = message.params;
+      if (models) await current.vendor.models(models as Parameters<typeof current.vendor.models>[0]);
+      else if (milestone) await current.vendor.milestone(milestone as Parameters<typeof current.vendor.milestone>[0]);
       else if (phase === 'idle' || phase === 'hot' || phase === 'finished') await current.vendor.sample(phase, typeof version === 'string' ? version : undefined);
       else throw Error('Unknown vendor resource phase');
-      current.child.send({ id: message.id, result: true });
-    } catch (error) { current.child.send({ id: message.id, error: String(error) }); }
+      // The host may close while a sample or model list is being written. Its reply then has nowhere to go.
+      if (current.child.connected) current.child.send({ id: message.id, result: true }, () => {});
+    } catch (error) { if (current.child.connected) current.child.send({ id: message.id, error: String(error) }, () => {}); }
   };
   return { resource, opened: (session: HostSession) => session.opened(), launch, resume: launch };
 }

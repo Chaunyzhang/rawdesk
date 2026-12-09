@@ -58,7 +58,7 @@ Status: Confirmed
 
 ### Atom-8
 
-Statement: RawDesk 完全免费，以后也不收费；支持 macOS、Windows、Linux。引擎、CLI（含带本人确认的老板命令）、MCP 工具、接口定义、驱动、守护、进程代理，以及刹车所需的安全部件（签名、本人确认、换版验签）以 MIT 协议开源；桌面端和品牌闭源（2026-12-03 老板改定）。
+Statement: RawDesk 完全免费，以后也不收费；支持 macOS、Windows、Linux。引擎、CLI（含带本人确认的老板命令）、MCP 工具、接口定义、驱动、守护、进程代理，以及刹车所需的安全部件（签名、本人确认、换版验签）以 MIT 协议开源；桌面端基础版也以 MIT 开源，Pro 界面和品牌闭源（2026-12-03 老板改定；2026-12-08 老板定「基础版开源，Pro 闭源」）。
 Kind: Rule
 Belongs To: Product Core
 Status: Confirmed
@@ -997,7 +997,7 @@ Related: Atom-66
 
 ### Atom-101
 
-Statement: 新引擎在新仓库从零写；沿用原名 RawDesk，旧仓库归档。分两个仓：开源仓 rawdesk（MIT）放引擎和 CLI，由研发维护；闭源仓 rawdesk-desktop 放桌面端，由产品维护（见 Atom-8；2026-12-04 老板改定）。
+Statement: 新引擎在新仓库从零写；沿用原名 RawDesk，旧仓库归档。分两个仓：开源仓 rawdesk（MIT）放引擎和 CLI，由研发维护；闭源仓 rawdesk-desktop 放 Pro 界面和品牌，由产品维护；桌面端基础版放开源仓，也由产品维护（见 Atom-8；2026-12-04 老板改定，2026-12-08 改为基础版开源）。
 Kind: Rule
 Belongs To: Product Core
 Status: Confirmed

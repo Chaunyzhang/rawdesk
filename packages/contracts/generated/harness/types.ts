@@ -852,6 +852,7 @@ export type AgentStatus = {
     defaultLoginRef?: string;
     installed:        boolean;
     logins:           AgentLoginStatus[];
+    models?:          AgentModelTable;
     name:             string;
     reason?:          string;
     state:            AgentStatusState;
@@ -870,6 +871,41 @@ export type Placement = {
     role:  RoleAddress;
     scope: ExecutionScope;
 }
+
+/**
+ * The Agent's model list for the default login on this device. unavailable carries no
+ * models and says why. A listed table whose latest refresh failed for the same login and
+ * version is kept with stale and the failure reason; observedAtMs stays the time of the
+ * last successful listing.
+ */
+export type AgentModelTable = {
+    executableVersion?: string;
+    models:             AgentModel[];
+    observedAtMs?:      number;
+    reason?:            AgentModelTableReason;
+    sourceRef?:         string;
+    stale?:             boolean;
+    state:              AgentModelTableState;
+}
+
+/**
+ * One model as this Agent reports it. model is the exact identifier a role stores; aliases
+ * are other names the Agent accepts for it. Fields the Agent did not report are absent.
+ */
+export type AgentModel = {
+    aliases?:       string[];
+    contextWindow?: number;
+    defaultEffort?: string;
+    description?:   string;
+    displayName?:   string;
+    efforts:        string[];
+    isDefault?:     boolean;
+    model:          string;
+}
+
+export type AgentModelTableReason = "notInstalled" | "loginRequired" | "notObserved" | "probeFailed";
+
+export type AgentModelTableState = "listed" | "unavailable";
 
 export type AgentStatusState = "available" | "loginRequired" | "exhausted" | "cooldown" | "unknown" | "unavailable";
 
