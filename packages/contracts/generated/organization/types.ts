@@ -17,6 +17,7 @@ export type ApplyNodeStep = {
     kind:               string;
     op:                 ApplyNodeStepOp;
     org:                ApplyRef;
+    responsibility?:    string;
     rules?:             string;
 }
 
@@ -49,6 +50,7 @@ export type ApplyRoleStep = {
     permissionTags?:    string[];
     prompt:             string;
     responsibility:     string;
+    soul?:              string;
     terminal?:          boolean;
 }
 
@@ -79,11 +81,12 @@ export type ApplyStep = {
     executionScope?:     ApplyScopeRef;
     kind?:               string;
     org?:                ApplyRef;
+    responsibility?:     string;
     rules?:              string;
     defaultHelperRole?:  ApplyRef;
     permissionTags?:     string[];
     prompt?:             string;
-    responsibility?:     string;
+    soul?:               string;
     terminal?:           boolean;
     from?:               ApplyRef;
     to?:                 ApplyRef;

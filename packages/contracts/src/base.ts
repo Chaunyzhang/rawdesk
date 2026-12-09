@@ -39,9 +39,9 @@ export type ExecutionScope =
   | { scope: 'node'; worldId: string; scopeId: string };
 
 // Read already validated wire fields in the world that owns the record.
-// Missing scope, mixed legacy fields, or cross-world scopes are always rejected.
-export function readExecutionScope(worldId: string, record: Partial<Wire.ExecutionScope> & { businessId?: unknown }): ExecutionScope {
-  if (worldId && record.worldId === worldId && record.businessId === undefined) {
+// Missing scope, extra scopeId on world, or cross-world scopes are always rejected.
+export function readExecutionScope(worldId: string, record: Partial<Wire.ExecutionScope>): ExecutionScope {
+  if (worldId && record.worldId === worldId) {
     if (record.scope === 'world' && record.scopeId === undefined) return { scope: 'world', worldId };
     if (record.scope === 'node' && typeof record.scopeId === 'string' && record.scopeId.length > 0) {
       return { scope: 'node', worldId, scopeId: record.scopeId };

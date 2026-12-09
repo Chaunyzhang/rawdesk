@@ -39,6 +39,9 @@ pub struct ApplyNodeStep {
     pub org: ApplyRef,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub responsibility: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub rules: Option<String>,
 }
 
@@ -103,6 +106,9 @@ pub struct ApplyRoleStep {
     pub prompt: String,
 
     pub responsibility: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub soul: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub terminal: Option<bool>,
@@ -178,6 +184,9 @@ pub struct ApplyStep {
     pub org: Option<ApplyRef>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub responsibility: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub rules: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -190,7 +199,7 @@ pub struct ApplyStep {
     pub prompt: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub responsibility: Option<String>,
+    pub soul: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub terminal: Option<bool>,

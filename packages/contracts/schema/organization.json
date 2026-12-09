@@ -212,6 +212,7 @@
         "kind": {"type": "string", "minLength": 1},
         "carriesBudget": {"type": "boolean"},
         "carriesCredentials": {"type": "boolean"},
+        "responsibility": {"type": "string"},
         "rules": {"type": "string"},
         "executionScope": {"$ref": "#/definitions/ApplyScopeRef"}
       },
@@ -228,6 +229,7 @@
         "executionScope": {"$ref": "#/definitions/ApplyScopeRef"},
         "responsibility": {"type": "string"},
         "prompt": {"type": "string"},
+        "soul": {"type": "string"},
         "permissionTags": {"type": "array", "items": {"type": "string", "minLength": 1}},
         "terminal": {"type": "boolean"},
         "defaultHelperRole": {"$ref": "#/definitions/ApplyRef"}
@@ -301,6 +303,7 @@
         {
           "if": {"properties": {"kind": {"const": "node"}}, "required": ["kind"]},
           "then": {
+            "required": ["carriesBudget", "carriesCredentials"],
             "not": {
               "anyOf": [
                 {"required": ["permissionTags"]},
