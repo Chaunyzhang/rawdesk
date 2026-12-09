@@ -18,7 +18,8 @@ import type { TreeChallenge, TreeOutput } from '@rawdesk/contracts/tree';
 import { claudeDriverVersion, type TreeProcessPort } from '@rawdesk/driver-claude/sdk';
 import type { ClaudeOpeningContext } from '@rawdesk/driver-claude/capabilities';
 import { type ExecutionFrame, type OpenRound as HarnessOpen, type LiveExecution } from '@rawdesk/contracts/harness';
-import { CheckpointFile } from './checkpoint.js';
+import { CheckpointFile, claudeRequests } from './checkpoint.js';
+import { childToolLive } from './child-observations.js';
 import { markHostOpen } from './open-timing.js';
 import type { EngineConnection } from './engine-link.js';
 import { claudeAccountStatus } from './account-probe.js';
@@ -38,9 +39,24 @@ export interface ClaudeBootstrap {
   method: 'open' | 'adoptLive'; open: HarnessOpen; challenge: TreeChallenge; registration: EngineEndpointRegistration;
   config: {
     accountRef: string; accountConfigVersion: string; executable: string; configDir: string; model: string;
+    officialDefaultModel?: boolean;
     systemPrompt: string; settingsVersion: string; account?: RegisteredAccount; authMode?: 'subscription' | 'apiKey'
   }; cwd: string; sockets: string; checkpoint: string; wrapperPath: string;
   workspaceIdentity: ResolvedWorkspace; credentialNames?: Record<string, string>;
+}
+
+// For the official default the permit still names the profile model, and the launch leaves it out so Claude
+// uses its own default. A flag next to a model other than the permit's keeps that model; the session refuses it.
+export function claudeLaunchConfig<Config extends ClaudeBootstrap['config']>(config: Config, permitModel: string) {
+  const { model, officialDefaultModel, ...rest } = config;
+  return officialDefaultModel === true && model === permitModel ? { ...rest, officialDefaultModel: true } : { ...rest, model };
+}
+
+// The launch evidence tells an official-default launch (no model) from any named model.
+export function claudeConfigurationDigest(config: ClaudeBootstrap['config'], permitModel: string, args: readonly string[]) {
+  const launched = claudeLaunchConfig(config, permitModel);
+  return createHash('sha256').update(canonicalJson([config.executable, config.configDir, 'model' in launched ? launched.model : null,
+    config.authMode, args])).digest('hex');
 }
 
 type HostMessage = { remoteApproval?: boolean; id?: string; method?: string; result?: unknown; error?: string };
@@ -112,7 +128,8 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
     return reports.length === 0 && !extraReports?.length;
   }
   async function retireIfDrained(owner: EngineConnection) {
-    if (attached !== owner || retiring || connection !== owner || checkpoint.snapshot().active || !drained()) return;
+    if (attached !== owner || retiring || connection !== owner || checkpoint.snapshot().active || !drained() ||
+        claudeRequests(checkpoint.snapshot()).length) return;
     retiring = true;
     await call('retire');
     await (initial.recovery ? session.finished : vendorEOF.promise);
@@ -216,8 +233,8 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
       if (!boot.config.authMode) return;
       const previous = openings.get(boot);
       if (previous) return previous;
-      const { executable, configDir, model, authMode } = boot.config;
-      const configurationDigest = createHash('sha256').update(canonicalJson([executable, configDir, model, authMode, launch.args])).digest('hex');
+      const { authMode } = boot.config;
+      const configurationDigest = claudeConfigurationDigest(boot.config, boot.open.permit.binding.model, launch.args);
       const opening = { session: { tree: open.tree, driverLaunchId, vendorInstanceId }, launch,
         runtime: { execution: open.permit.binding.execution, driverId: 'claude', ...(installed.actualHostBuild && { actualHostBuild: installed.actualHostBuild }), platform: process.platform + '-' + process.arch, authMode, configurationDigest } };
       openings.set(boot, opening);
@@ -226,7 +243,7 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
     async resolve() {
       const { environment, systemPrompt } = await readCredentials(boot.open, !!pipe || !!boot.recovery, boot.config.systemPrompt);
       return {
-        ...boot.config, systemPrompt, ...((initial.resume || initial.recovery?.config?.resumeSession) && { resumeSession: true }),
+        ...claudeLaunchConfig(boot.config, boot.open.permit.binding.model), systemPrompt, ...((initial.resume || initial.recovery?.config?.resumeSession) && { resumeSession: true }),
         cwd: boot.cwd, environment: { ...(process.env.PATH && { PATH: process.env.PATH }), ...environment }, workspaceIdentity: boot.workspaceIdentity,
         tree: open.tree, driverVersion: claudeDriverVersion, grantVersion: boot.open.permit.binding.grantVersion
       };
@@ -238,12 +255,17 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
     },
     async admit(action, signal) {
       // The writer must already have the original vendor evidence before it can open a card.
-      const report = checkpoint.snapshot().reports.find(({ report }) => report.kind === 'driver.approvalPending' &&
+      const state = checkpoint.snapshot();
+      const report = state.reports.find(({ report }) => report.kind === 'driver.approvalPending' &&
         report.vendorRequestId === action.request.vendorRequestId);
-      if (report && lastAck !== report.id) await once(reports, report.id, { signal });
+      // A subagent's card also needs the engine to have paired the request with that child.
+      const child = action.child && state.extraReports?.find(({ report }) => report.kind === 'driver.subagent' &&
+        report.event === 'approvalPending' && report.requestId === action.request.vendorRequestId);
+      for (const entry of [child, report]) if (entry && lastAck !== entry.id) await once(reports, entry.id, { signal });
       signal.throwIfAborted();
       return call<ClaudeAdmission>('permission', { binding: claudeActionBinding(action), cwd: action.cwd,
-        tool: action.tool, input: action.input, coverage: action.coverage, generation: connection.generation });
+        tool: action.tool, input: action.input, coverage: action.coverage, generation: connection.generation,
+        ...(action.child && { child: true }) });
     },
     bindWrapperDispatch: (action, dispatch) => call<void | string>('bindDispatch', {
       actionId: action.actionId, consumptionId: dispatch.consumption.consumptionId }),
@@ -275,7 +297,7 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
     async attach(identity) {
       pipe = await openAttachedPipe(initial.sockets, open.tree, header);
       launchEnvironment = initial.recovery!.environment;
-      const config = initial.recovery!.config ?? { ...boot.config, cwd: boot.cwd, tree: open.tree,
+      const config = initial.recovery!.config ?? { ...claudeLaunchConfig(boot.config, boot.open.permit.binding.model), cwd: boot.cwd, tree: open.tree,
         ...(initial.resume && { resumeSession: true }), workspaceIdentity: boot.workspaceIdentity, environment: initial.recovery!.environment,
         driverVersion: claudeDriverVersion, grantVersion: boot.open.permit.binding.grantVersion };
       try { await session.reattach(identity, config, pipe, initial.recovery!.launch); }
@@ -332,9 +354,11 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
         header: FrameHeader; request: VendorInvocation; pending: boolean };
       try {
         session.engine.require(connection, header);
-        const live = checkpoint.snapshot().active?.live;
+        const state = checkpoint.snapshot();
+        const live = state.active?.live;
         const result = isDeepStrictEqual(live?.target, request.target) && (!needsPending ||
-          live?.pendingRequests.some(p => p.vendorRequestId === request.vendorRequestId && p.toolCallId === request.toolCallId));
+          live?.pendingRequests.some(p => p.vendorRequestId === request.vendorRequestId && p.toolCallId === request.toolCallId)) ||
+          childToolLive(state, request, needsPending);
         send({ method: 'toolProbed', id: message.id, result });
       } catch (error) { send({ method: 'toolProbed', id: message.id, error: String(error) }); }
       return;

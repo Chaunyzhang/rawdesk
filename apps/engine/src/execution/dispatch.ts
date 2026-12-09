@@ -232,13 +232,16 @@ export function confirmRoundReconnect(tx: WriteTransaction, id: string, link: Au
 }
 
 export function requireReconnectedReport(tx: WriteTransaction, id: string, link: AuthenticatedRoundLink,
-  tree: HarnessOpen['tree'], report: Exclude<DriverReport, DriverCheckpoint> | ControlResponse | import('@rawdesk/contracts/driver').SubagentReport) {
+  tree: HarnessOpen['tree'], report: Exclude<DriverReport, DriverCheckpoint> | ControlResponse | import('@rawdesk/contracts/driver').SubagentReport |
+    import('@rawdesk/contracts/driver').UsageReport) {
   const identity = tx.readRow(reconnectRef(id))?.value.identity as TreeIdentityReport | undefined;
   // A reattached CLI can still report child work from a completed turn. The
   // receipt must match that turn's original tree and vendor session in ingest.
   const childPermission = (report.kind === 'driver.approvalPending' || report.kind === 'driver.vendorReply') &&
     tx.readRow({ domain: 'execution.providerRequest', id: JSON.stringify([report.target.round.attemptId, report.vendorRequestId]) })?.value.child;
-  const historical = (childPermission || report.kind === 'driver.subagent' || report.kind === 'driver.activity' || report.kind === 'driver.toolProgress' || report.kind === 'driver.toolResult') &&
+  // The CLI's own turn after the round ended is metered on that round's consumption.
+  const historical = (childPermission || report.kind === 'driver.subagent' || report.kind === 'driver.activity' || report.kind === 'driver.toolProgress' ||
+      report.kind === 'driver.toolResult' || report.kind === 'driver.meterReading') &&
     !!tx.readRow(attemptRef(report.target.round.attemptId))?.value.terminalSourceId &&
     isDeepStrictEqual(tx.readRow(intentRef(report.target.round.attemptId))?.value.tree, tree);
   if (!identity || checkInboundHeader(link, identity.header) || !isDeepStrictEqual(identity.tree, tree) ||

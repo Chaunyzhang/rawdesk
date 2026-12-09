@@ -11,13 +11,21 @@ import { sendClaudeMail, translateClaudeControlLine } from '@rawdesk/driver-clau
 import { claudeDriverVersion, startClaude, type SessionConfig, type TreeProcessPort,
   type PermissionCall, type PermissionDecision } from '@rawdesk/driver-claude/sdk';
 import type { AttachedPipe } from '@rawdesk/driver-claude/reattach';
-import { CheckpointFile, enqueue, enqueueHarnessReport, liveRound, reconcileResultUsage, type SessionCheckpoint, type ModelUsageDifferences } from './checkpoint.js';
+import { CheckpointFile, claudeRequests, enqueue, enqueueHarnessReport, liveRound, reconcileResultUsage, type SessionCheckpoint, type ModelUsageDifferences } from './checkpoint.js';
+import { answeredClaudeRequest, claudeControlRequest, claudeSelfWake, reportSession, withdrawClaudeRequests } from './child-observations.js';
+import { denialText } from './subagent-text.js';
 import { checkHeader, EngineLink, type EngineConnection } from './engine-link.js';
 import { ClaudePermissions } from './permission.js';
 import { recordClaudeReports } from './child-observations.js';
 import { reattachSession, SessionHandoff } from './reattach.js';
 
-export type HolderConfig = SessionConfig & AppliedConfig & { grantVersion: number };
+export type HolderConfig = SessionConfig & AppliedConfig & { grantVersion: number; officialDefaultModel?: boolean };
+
+// An official-default launch carries no model; any other launch carries exactly the permit's model.
+// A configuration that drops the model without the flag is refused, not let through.
+export function launchModelMismatch(config: Pick<HolderConfig, 'model' | 'officialDefaultModel'>, permitModel: string) {
+  return config.officialDefaultModel ? config.model !== undefined : config.model !== permitModel;
+}
 
 // A live query can serve several permits. A query-wide SDK limit cannot
 // express their separate amounts. Each open still consumes its reservation.
@@ -205,7 +213,7 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
         config.accountRef !== binding.accountRef || config.accountConfigVersion !== binding.accountConfigVersion ||
         config.grantVersion !== binding.grantVersion || config.settingsVersion !== binding.settingsVersion ||
         config.driverVersion !== claudeDriverVersion || config.driverVersion !== binding.driverVersion ||
-        config.model !== binding.model || (this.config && !isDeepStrictEqual(this.config, config))) {
+        launchModelMismatch(config, binding.model) || (this.config && !isDeepStrictEqual(this.config, config))) {
       throw new Error('Resolved launch configuration does not match the permit or running CLI');
     }
     if (!this.sdk && !isDeepStrictEqual(frame.header.sender, frame.header.receiver)) {
@@ -227,7 +235,8 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
         }
         next.active = { live, openRequestId: frame.header.requestId, promptId,
           messageIds: frame.inputs.flatMap(input => 'messageId' in input ? [input.messageId] : []),
-          accepted: false, consumed: false, model: config.model, accountRef: config.accountRef, usage: {} };
+          // Until Claude reports its model, an official-default round counts under the model this CLI last reported.
+          accepted: false, consumed: false, model: config.model ?? previous?.actualModel ?? binding.model, accountRef: config.accountRef, usage: {} };
         if (platformBudget && next.admission) next.admission.platformBudgetPending = true;
       },
       send: async () => {
@@ -327,7 +336,7 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
     if (state.active && config.accountRef !== state.active.accountRef) throw new Error('Original account mismatch');
     if (binding && (config.accountRef !== binding.accountRef || config.accountConfigVersion !== binding.accountConfigVersion ||
         config.grantVersion !== binding.grantVersion || config.settingsVersion !== binding.settingsVersion ||
-        config.model !== binding.model)) throw new Error('Original session configuration mismatch');
+        launchModelMismatch(config, binding.model))) throw new Error('Original session configuration mismatch');
     // SDK initialization can surface a callback before the successor's engine
     // handshake. Keep PreToolUse on its original request until that link is live.
     this.permissions.engineDetached();
@@ -415,12 +424,16 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
           const consumptionId = state.active?.live.consumptionId;
           const launch = this.launchEvidence?.();
           const opening = launch && this.ports.opening?.(launch);
+          // A background subagent's callback, or one with no open round, is not this round's request.
+          if (claudeControlRequest(state, JSON.parse(line), observedAtMs, reportSession(state, opening?.session))) continue;
+          const hadActive = !!state.active, turn = state.selfWake?.turn?.id;
           const config = opening ? { ...this.config!, opening, accountState: (report: Omit<D.AccountReport, 'header'>) =>
             enqueueHarnessReport(state, report) } : this.config!;
           const reports = translateClaudeControlLine(state.active, config, line, frame.sequence, observedAtMs,
             consumptionId ? snapshot => reconcileResultUsage(state, consumptionId, snapshot, this.ports.modelUsageDifferences) : undefined, state);
           recordClaudeReports(state, reports, line, frame.sequence, opening?.session);
           if (reports.some(report => report.kind === 'driver.terminal')) delete state.active;
+          if (!hadActive) claudeSelfWake(state, line, turn, frame.sequence, observedAtMs, this.ports.modelUsageDifferences, opening?.session);
         }
         state.partialLine = bytes.subarray(start).toString('base64');
       }
@@ -433,6 +446,7 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
     const signal = AbortSignal.any([call.signal, this.disconnected.signal]);
     const round = this.store.snapshot().active;
     const request = round?.live.pendingRequests.find(item => item.vendorRequestId === call.requestId);
+    if (!request) return this.childPermission(call, signal);
     if (!round || !request || request.toolCallId !== call.toolUseId ||
         request.parameterDigest !== parameterDigest(call.tool, call.input)) throw new Error('Permission request mismatch');
     const aborted = Promise.withResolvers<never>();
@@ -461,10 +475,27 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
     } finally { signal.removeEventListener('abort', onAbort); }
   }
 
+  // can_use_tool after a background subagent's PreToolUse was allowed. Its R1 entry was admitted.
+  private async childPermission(call: PermissionCall, signal: AbortSignal): Promise<PermissionDecision> {
+    const find = () => claudeRequests(this.store.snapshot()).find(([, entry]) =>
+      entry.kind === 'claudeCanUseTool' && entry.vendorRequestId === call.requestId)?.[1];
+    const entry = find();
+    if (!entry || entry.toolCallId !== call.toolUseId || entry.parameterDigest !== parameterDigest(call.tool, call.input))
+      throw new Error('Permission request mismatch');
+    if (entry.state === 'denied') return { behavior: 'deny', message: denialText(entry.reason ?? 'parentEnded') };
+    signal.throwIfAborted();
+    const decision = await this.ports.decide(entry.target, { ...call, signal });
+    signal.throwIfAborted();
+    if (!isDeepStrictEqual(find(), entry)) throw new Error('Permission request expired');
+    return decision;
+  }
+
   private async answered(id: string) {
     await this.store.update(state => {
       if (state.active) state.active.live.pendingRequests = state.active.live.pendingRequests.filter(item => item.vendorRequestId !== id);
+      answeredClaudeRequest(state, id);
     });
+    this.engine.flush();
   }
 
   // A requested transfer can still fail while waiting on a hook or an active write.
@@ -487,6 +518,7 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
       if (round) for (const request of [...round.live.pendingRequests]) {
         enqueue(state, withdrawRequest(round, request.vendorRequestId, 'disconnected'));
       }
+      withdrawClaudeRequests(state, 'disconnected');
     });
     this.engine.flush();
   }
