@@ -320,7 +320,7 @@ function organizationFixture(path: string) {
   };
 }
 
-it('1. creates the empty world with RAW initial revision and preserves credential grants when applied role tags change', () => {
+it('1. creates the default world with initial revisions and preserves credential grants when tags change', () => {
   withDefaultWorld(({ db, run, seed, revision, start, apply, world, worldSubject, businessScope, reader, roleId }) => {
     const created = success(run(start));
     assert.ok(validateBase(baseOperations['organization.create'].result)(created));
