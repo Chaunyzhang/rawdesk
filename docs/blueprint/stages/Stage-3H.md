@@ -53,6 +53,10 @@ type ApplyStep =
 - 调用者是插件时组织的 `plugin = { id, version }`；老板或 Agent 调用时为空。
 - 承载预算或凭据的节点，目录默认用世界办公室（与改前公司模板建出的节点一致），模板不用写。
 - `node.responsibility`、`role.soul` 为 H02 首派停工后调度方补入（协调 584）。
+- RAW 的岗位号固定为 `raw`，步骤里用 `{ id: 'raw' }` 引用。
+- `node` 步骤的 `executionScope` 可以引用自己这一步的键，表示以本节点为范围（与改前公司模板写法一致）。
+- `permissionTags` 含 `private` 的岗位，`organization.apply` 和 `organization.create` 一律拒绝（隐私刹车在引擎，不在模板运行器）。
+- 以上三条为 H02 第 2 轮审查后调度方补入（协调 585）。
 
 ### 插件接口（H02 写类型，H03 实现宿主一侧）
 
