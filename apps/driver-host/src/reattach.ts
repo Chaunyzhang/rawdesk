@@ -92,9 +92,8 @@ export async function openAttachedPipe(sockets: string, tree: AttachedPipe['tree
   const reader = createInterface({ input: output });
   output.once('close', () => reader.close());
   // This socket carries no reply bytes. Observe its peer's FIN even when
-  // there is no write in flight and the output socket is still open.
+  // there is no write in flight; keep output open so spooled frames drain cleanly.
   input.resume();
-  void closed.then(() => output.destroy());
   reader.on('line', () => unread++);
   const lines = reader[Symbol.asyncIterator]();
   async function* frames() {

@@ -11,7 +11,7 @@ import type { RegisteredWorkspaceRoot, WorkspaceRef } from '@rawdesk/contracts/b
 import { getValidator as baseValidator } from '@rawdesk/contracts/base/validate';
 import type { ResolvedWorkspace } from '@rawdesk/contracts/driver';
 import type { FrameHeader, InstanceAddress, TreeChallenge, TreeIdentityReport, TreeInput } from '@rawdesk/contracts/tree';
-import { bootId, readProcessSnapshot, socketPeerPid, spawnProxy, verifyTreeIdentity } from '@rawdesk/process-platform/process-identity';
+import { bootId, readProcessSnapshot, readProcessStates, socketPeerPid, spawnProxy, verifyTreeProcessIdentity } from '@rawdesk/process-platform/process-identity';
 import { challengeTree } from './control.js';
 import { recordedIdentity, reserveLaunch, saveEntry } from './inventory.js';
 
@@ -84,8 +84,8 @@ export async function startTree(request: TreeChallenge, expected: FrameHeader, h
   const challenge: TreeChallenge = { kind: 'tree.challenge', tree: entry.tree, challenge: randomUUID(),
     header: host.proxyHeader(randomUUID()) };
   const reply = await challengeProxy(host.versionRoot, inventory.proxy.pid, entry.controlSocket, challenge);
-  const snapshot = await readProcessSnapshot(host.versionRoot);
-  const verified = verifyTreeIdentity(snapshot, inventory, challenge, reply);
+  const states = await readProcessStates(host.versionRoot);
+  const verified = verifyTreeProcessIdentity(states, inventory, challenge, reply)?.report;
   if (!verified) throw new Error('Proxy challenge or kernel process identity mismatch');
   if (verified.agent && !entry.agent) await saveEntry(host.instanceRoot, { ...entry, agent: verified.agent }, false);
   return { ...verified, challenge: request.challenge, header: { ...expected, sender: expected.receiver, receiver: expected.sender } };

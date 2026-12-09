@@ -172,15 +172,22 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
       void verified.catch(mcpReady.reject);
       async function* output() {
         await verified;
+        const rejectIfRefused = () => {
+          if (initial.resume && vendorText.includes('No conversation found with session ID: ' + initial.resume.vendorSessionId)) {
+            resumeRefused.reject(new Error('Resume refused: missingSession'));
+          }
+        };
         try {
           for await (const frame of pipe!.output) {
-            if (initial.resume && vendorText.length < 65536) vendorText += Buffer.from(frame.bytesBase64, 'base64').toString('utf8');
+            if (initial.resume && vendorText.length < 65536) {
+              vendorText += Buffer.from(frame.bytesBase64, 'base64').toString('utf8');
+              rejectIfRefused();
+            }
             yield frame;
           }
         }
         finally {
-          if (initial.resume && vendorText.includes('No conversation found with session ID: ' + initial.resume.vendorSessionId))
-            resumeRefused.reject(new Error('Resume refused: missingSession'));
+          rejectIfRefused();
           vendorEOF.resolve(); events.emit('exit', null, null);
         }
       }
