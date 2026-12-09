@@ -18,6 +18,7 @@ import { handoffInputRef, placementRef } from '@rawdesk/occupancy/attempt';
 import { record } from '@rawdesk/owner-inbox/item';
 import { endedRoundMeterSession, observeProviderRequest, observeProviderSession, publicForm, closeProviderRequests } from './provider-requests.js';
 import { recordVendorTurn } from './vendor-turn.js';
+import { clearUnsent } from './unsent-streak.js';
 import { attemptRef, batchRef, deliveryRef, inputRef, intentRef, openInputRef, put, refreshWake, requeueUnsentMail,
   type FrozenLetterState, type MailIntent, type RoundBatch } from './wake.js';
 
@@ -294,6 +295,8 @@ export function ingestReport(db: DatabaseSync, tx: WriteTransaction, budget: Bud
       confirmWorkspaceIdentity(tx, intent.workspace, report.workspaceIdentity);
       // An adopted turn has no input to wait for: the vendor already took it, as the turn's ID shows.
       if (intent.vendorTurn) inputState = 'consumed';
+      // The round reached the Agent: rounds of this role that could not be sent before are over.
+      clearUnsent(tx, intent.round.role);
       break;
     case 'driver.accepted':
     case 'driver.consumed':

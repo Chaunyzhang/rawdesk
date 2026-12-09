@@ -24,6 +24,7 @@ import { occurrenceRef } from '@rawdesk/wakeups/occurrences';
 import { InvalidDriverReport, invalidReportItemId } from './ingest.js';
 import { rememberProviderHost } from './provider-requests.js';
 import { attemptRef, intentRef, put, reconnectRef, requeueUnsentMail, type MailIntent } from './wake.js';
+import { countUnsent, unsentBody, unsentHold } from './unsent-streak.js';
 
 export function consumeOpenPermit(tx: WriteTransaction, budget: BudgetPort, permit: RoundPermit) {
   const use = tx.readRow({ domain: 'budget.permitUse', id: permit.permitId });
@@ -297,15 +298,19 @@ export function markUnconfirmed(tx: WriteTransaction, send: UnconfirmedSend & { 
     if (!state?.hostLost) put(tx, connection, { ...state, hostLost: true });
   }
   const roleName = organizationName(tx, 'role', intent.round.role.roleId) ?? '这个岗位';
-  const body = send.invalidFormat ? roleName + ' 交回的汇报格式不对，没能记下。' : unsent ? roleName + ' 这一轮没能发出去，已放回队列。' :
+  // Unsent rounds of one role share one counted notice (see unsent-streak.ts); the rest keep one notice per attempt.
+  const streak = unsent && !send.invalidFormat ? countUnsent(tx, intent.round.role, attemptId, itemId) : undefined;
+  const noticeId = streak?.itemId ?? itemId;
+  const body = send.invalidFormat ? roleName + ' 交回的汇报格式不对，没能记下。' : streak ? unsentBody(roleName, streak.count) :
     roleName + ' 这一轮的执行结果没能记下，还需要核对。';
-  const details = { reason, bodyAtFailure: body, attemptId, unsent, hostLost: send.hostLost === true, invalidFormat: send.invalidFormat === true };
-  const noticeRef = { domain: 'owner-inbox.item', id: itemId };
+  const details = { reason, bodyAtFailure: body, attemptId, unsent, hostLost: send.hostLost === true, invalidFormat: send.invalidFormat === true,
+    ...(streak && { unsentCount: streak.count, retrying: streak.count < unsentHold }) };
+  const noticeRef = { domain: 'owner-inbox.item', id: noticeId };
   const previous = tx.readRow(noticeRef);
   if (previous) {
     put(tx, noticeRef, { ...previous.value, body });
-    put(tx, detailsRef(itemId), details);
-  } else tx.apply(record(tx, { itemId, sourceId: attemptId, kind: 'execution.invalidReport', ...readExecutionScope(intent.round.role.worldId, attempt.binding),
+    put(tx, detailsRef(noticeId), details);
+  } else tx.apply(record(tx, { itemId: noticeId, sourceId: attemptId, kind: 'execution.invalidReport', ...readExecutionScope(intent.round.role.worldId, attempt.binding),
     sourceRole: intent.round.role, conversationId: intent.conversationId, body, details,
     status: 'open', visibility: 'owner' }));
 }

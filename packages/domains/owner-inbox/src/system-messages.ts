@@ -115,6 +115,8 @@ export function systemMessage(tx: Reader, item: Item, eventData?: Details): Syst
       break;
     case 'execution.invalidReport':
       category = 'error';
+      // Errors carry no reminder state; a notice the engine settled (the role's next round went out) says so here.
+      details.handled = item.status === 'resolved';
       if (typeof stored?.bodyAtFailure === 'string' && stored.bodyAtFailure !== body) {
         details.outcome = body;
         body = stored.bodyAtFailure;
