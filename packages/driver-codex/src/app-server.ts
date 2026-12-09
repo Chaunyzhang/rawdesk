@@ -31,6 +31,11 @@ export async function initializeCodex(io: CodexStdio) {
 }
 export type ThreadSettings = { cwd: string; model?: string; baseInstructions: string;
   skillPaths: readonly string[]; roleMcp: { name: string; url: string } };
+export class CodexResumeRefused extends Error {
+  constructor(readonly reason: 'sessionMismatch', readonly sourceRef: string, message = 'Codex resumed a different thread') {
+    super(message);
+  }
+}
 export async function openCodexThread(io: CodexStdio, settings: ThreadSettings, resumeId?: string) {
   const { roleMcp, skillPaths } = settings;
   const baseInstructions = [settings.baseInstructions, ...skillPaths].join('\n');
@@ -41,7 +46,7 @@ export async function openCodexThread(io: CodexStdio, settings: ThreadSettings, 
   });
   const thread = fields(result.thread);
   const threadId = string(thread.id);
-  if (resumeId && threadId !== resumeId) throw Error('Codex resumed a different thread');
+  if (resumeId && threadId !== resumeId) throw new CodexResumeRefused('sessionMismatch', evidence.sourceRef);
   return { threadId, persisted: typeof thread.path === 'string' && thread.path.length > 0, history: Array.isArray(thread.turns) ? thread.turns : [], evidence,
     cliVersion: thread.cliVersion, model: result.model, cwd: result.cwd, sandbox: result.sandbox,
     approvalPolicy: result.approvalPolicy, approvalsReviewer: result.approvalsReviewer };

@@ -8,10 +8,10 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
-import type { ProcessIdentity } from '@rawdesk/contracts/tree';
 import { readPeerPid } from './peer-pid.js';
 import * as darwin from './darwin/process-identity.js';
-export { verifyTreeIdentity, sameProcess, type TreeInventoryIdentity } from './tree-identity.js';
+import { liveProcessSamples, parseProcessSnapshotStates, type ProcessSnapshotStates } from './tree-identity.js';
+export { liveProcessSamples, parseProcessSnapshotStates, verifyTreeIdentity, verifyTreeProcessIdentity, sameProcess, type ProcessSnapshotStates, type TreeInventoryIdentity, type VerifiedTreeIdentity } from './tree-identity.js';
 
 const execute = promisify(execFile);
 export function nativeProgram(versionRoot?: string) {
@@ -38,14 +38,15 @@ export async function bootId(versionRoot: string) {
 export async function readProcessSamples(versionRoot: string) {
   if (process.platform === 'darwin') return darwin.readProcessSamples(versionRoot);
   const { stdout } = await execute(nativeProgram(versionRoot), ['--usage'], { maxBuffer: Infinity, windowsHide: true });
-  const rows: (ProcessIdentity & { rssBytes: number | null })[] = JSON.parse(stdout);
-  return new Map(rows.map(row => [row.pid, row]));
+  return liveProcessSamples(stdout);
 }
-export async function readProcessSnapshot(versionRoot: string): Promise<ReadonlyMap<number, ProcessIdentity>> {
-  if (process.platform === 'darwin') return darwin.readProcessSnapshot(versionRoot);
+export async function readProcessStates(versionRoot: string): Promise<ProcessSnapshotStates> {
+  if (process.platform === 'darwin') return darwin.readProcessStates(versionRoot);
   const { stdout } = await execute(nativeProgram(versionRoot), ['--snapshot'], { maxBuffer: Infinity, windowsHide: true });
-  const rows: (ProcessIdentity & { rssBytes: number | null })[] = JSON.parse(stdout);
-  return new Map(rows.map(({ rssBytes, ...identity }) => [identity.pid, identity]));
+  return parseProcessSnapshotStates(stdout);
+}
+export async function readProcessSnapshot(versionRoot: string) {
+  return (await readProcessStates(versionRoot)).live;
 }
 
 export async function socketPeerPid(versionRoot: string, socket: Socket) {

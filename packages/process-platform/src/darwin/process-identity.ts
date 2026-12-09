@@ -4,7 +4,7 @@ import type { Socket } from 'node:net';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { macOSLayout } from '@rawdesk/contracts/base';
-import type { ProcessIdentity } from '@rawdesk/contracts/tree';
+import { liveProcessSamples, parseProcessSnapshotStates, type ProcessSnapshotStates } from '../tree-identity.js';
 
 const execute = promisify(execFile);
 
@@ -17,14 +17,18 @@ export async function readProcessSamples(versionRoot: string) {
   const { stdout } = await execute(join(versionRoot, macOSLayout.versionFiles.binaries, 'process-identity'), {
     encoding: 'utf8', maxBuffer: Infinity,
   });
-  const processes: (ProcessIdentity & { rssBytes: number | null })[] = JSON.parse(stdout);
-  return new Map(processes.map(identity => [identity.pid, identity]));
+  return liveProcessSamples(stdout);
 }
 
-export async function readProcessSnapshot(versionRoot: string): Promise<ReadonlyMap<number, ProcessIdentity>> {
-  const samples = await readProcessSamples(versionRoot);
-  // Inventory stores stable identities. RSS belongs to this reading only.
-  return new Map(Array.from(samples, ([pid, { rssBytes, ...identity }]) => [pid, identity]));
+export async function readProcessStates(versionRoot: string): Promise<ProcessSnapshotStates> {
+  const { stdout } = await execute(join(versionRoot, macOSLayout.versionFiles.binaries, 'process-identity'), {
+    encoding: 'utf8', maxBuffer: Infinity,
+  });
+  return parseProcessSnapshotStates(stdout);
 }
 
-export { sameProcess, verifyTreeIdentity, type TreeInventoryIdentity } from '../tree-identity.js';
+export async function readProcessSnapshot(versionRoot: string) {
+  return (await readProcessStates(versionRoot)).live;
+}
+
+export { liveProcessSamples, parseProcessSnapshotStates, sameProcess, verifyTreeIdentity, verifyTreeProcessIdentity, type ProcessSnapshotStates, type TreeInventoryIdentity, type VerifiedTreeIdentity } from '../tree-identity.js';
