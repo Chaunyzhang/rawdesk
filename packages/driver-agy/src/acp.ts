@@ -1,3 +1,4 @@
+import { homedir } from 'node:os';
 import { isDeepStrictEqual as equal } from 'node:util';
 import type { HostSession, VendorRoundRef } from '@rawdesk/contracts/driver';
 import type { TreeOutput } from '@rawdesk/contracts/tree';
@@ -19,11 +20,18 @@ interface Session {
 }
 function session(): Session { return { models: [], tools: new Map() }; }
 
+function stripHome(text: string) {
+  const home = homedir().replace(/[\\/]+$/, '');
+  if (!home || /^[A-Za-z]:$/.test(home)) return text;
+  const escaped = home.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return text.replace(new RegExp(`(^|[\\s'"\`(=,:])${escaped}(?=$|[\\s'"\`),:;\\\\/])`, 'g'), '$1~');
+}
+
 // Keep what agy itself said when it refuses to start or open a session (e.g. 1.5.27 rejecting an absolute
 // --app-data-dir). Without it the reason only says the response did not match, and nobody can tell why.
 function vendorRefusal(prefix: string, error: unknown) {
   const said = object(error)?.message;
-  return nonEmptyString(said) ? prefix + ': ' + said.replace(/\s+/g, ' ').trim().slice(0, 300) : prefix;
+  return nonEmptyString(said) ? prefix + ': ' + stripHome(said.replace(/\s+/g, ' ').trim()).slice(0, 300) : prefix;
 }
 
 type Setup = 'initialize' | 'session/new' | 'session/resume' | 'session/load' | 'session/set_model' | 'session/set_mode';

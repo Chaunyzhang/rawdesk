@@ -29,7 +29,7 @@ import type { Start } from '../runtime/writer-config.js';
 import type { worldAccountProbes } from './account-probes.js';
 import { holder, broker } from './broker.js';
 import { dispatchWake, markUnconfirmed, prepareDispatch } from './dispatch.js';
-import { handOverRound } from './hand-over.js';
+import { handOverAttempt, type ReleaseTreePort } from './hand-over.js';
 import { ingestInterventionReport } from './intervene.js';
 import { InvalidDriverReport } from './ingest.js';
 import { type IdleRound, prepareRound } from './prepare-round.js';
@@ -69,6 +69,7 @@ export async function wake(deps: {
   idle: Map<string, IdleRound>; sockets: Set<Socket>; liveControls: Map<string, LiveControl>;
   tools: ReturnType<typeof createSessionTools>; sessions: ReturnType<typeof createSessionIdentity>;
   committed: BroadcastChannel; controlForRound: ReturnType<typeof roundControls>; schedule(): void;
+  releaseTree?: ReleaseTreePort;
   peer?: PeerExecutionPort; probes: ReturnType<typeof worldAccountProbes>; prepareWake: typeof prepareMailWake; messages: ReadonlyMap<string, RoundMessageHandler>;
 }, role: RoleAddress, unsent?: MailIntent, occurrence?: Omit<NonNullable<WakeRequest['occurrence']>, 'boundary'>) {
   const { options, world, db, commit, state, idle, sockets, liveControls, tools, sessions, committed, controlForRound, schedule } = deps;
@@ -394,14 +395,7 @@ export async function wake(deps: {
       if (!unknown) return;
       // The connection to this round is gone and its result unknown. Stop its process, then the role's own Agent
       // takes its letters over in the next round (boss 2026-12-09: 待核对交给岗位 Agent).
-      try { await holder(options, 'releaseTree', { role, occupancyGeneration: intent.round.occupancyGeneration, tree: intent.tree }); }
-      catch (error) {
-        console.error('Hand-over of', id, 'waits: its process could not be stopped', error);
-        return;
-      }
-      if (state.closing || state.relinquished) return;
-      commit('execution.handOver', tx => handOverRound(db, tx, id));
-      setImmediate(schedule);
+      await handOverAttempt({ db, options, state, commit, schedule, releaseTree: deps.releaseTree }, id);
     }
   });
 }

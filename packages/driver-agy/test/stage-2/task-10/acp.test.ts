@@ -1,4 +1,6 @@
 import { readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import type { VendorRoundRef } from '@rawdesk/contracts/driver';
 import { executionDigest, type ExecutionFrame, type LiveExecution } from '@rawdesk/contracts/harness';
@@ -437,4 +439,16 @@ it('keeps what agy said when it refuses to open a session', () => {
   const next = other.acp.open(config);
   other.input({ jsonrpc: '2.0', id: next, result: {} });
   expect(other.closed).toEqual(['Cannot match ACP session response']);
+});
+
+it('replaces only full $HOME path segments with ~ in vendor refusals', () => {
+  const home = homedir().replace(/[\\/]+$/, '');
+  if (!home || /^[A-Za-z]:$/.test(home)) return;
+  const matched = join(home, '.gemini', 'antigravity');
+  const sibling = home + '2/.gemini/antigravity';
+  const refused = pipe();
+  const id = refused.acp.open(config);
+  refused.input({ jsonrpc: '2.0', id, error: { code: -32603, message: `bad dir ${matched} but keep ${sibling}` } });
+  const expectedTail = join('~', '.gemini', 'antigravity');
+  expect(refused.closed).toEqual([`ACP session/new failed: bad dir ${expectedTail} but keep ${sibling}`]);
 });

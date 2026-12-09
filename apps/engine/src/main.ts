@@ -145,7 +145,7 @@ function worldWriter(options: Start, world: WorldAddress) {
     deviceTrust: peerMail.trust(devices.trust),
     peerMail: peerMail.incoming, peerArtifact: peerArtifacts.incoming,
     ...runtimeActions({ db, options, world, actor, commit, mail, cut, bound, collection, state, schedule, recover }),
-    ...roundWriterActions({ drafts: collection.drafts, observeAccount: probes.observe, db, commit, identity, root, liveControls, controlForRound, tools, sessions, committed, schedule }),
+    ...roundWriterActions({ drafts: collection.drafts, observeAccount: probes.observe, db, commit, identity, root, liveControls, controlForRound, tools, sessions, committed, schedule, options, state }),
     ...managedToolActions({ options, world, db, writer, commit, committed }),
   }));
   const commands = new Map<string, WorldCommand>([

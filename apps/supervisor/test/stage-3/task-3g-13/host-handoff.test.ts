@@ -87,8 +87,8 @@ it.each(['exit', 'unconfirmed', 'invalidDriverReport'])('handles %s before the n
       expect(controls.has(round.role.roleId)).toBe(true);
     } else {
       expect(marks).toHaveLength(1);
-      // Boss 2026-12-09: the host is gone, so the round goes straight to the role's next round.
-      expect(state).toBe('terminated');
+      // Only records hostLost synchronously; engine stops the original process tree asynchronously before handing over.
+      expect(state).toBe('needsReconciliation');
       expect(f.row('execution.reconnect', round.attemptId).hostLost).toBe(true);
       expect(f.row('budget.reservation', permit.intentId).state).toBe('settled');
       expect(controls.has(round.role.roleId)).toBe(false);

@@ -95,7 +95,7 @@ export type MailIntent = {
 // A letter the role's Agent took over from a round whose outcome is unknown (boss 2026-12-09: 待核对交给岗位 Agent).
 // Keyed like its delivery. notedIn is the round that carried the note.
 export const handOverRef = (deliveryId: string) => ({ domain: 'execution.handOver', id: deliveryId });
-export type HandOver = { fromAttemptId: string; atMs: number; count: number; reason?: string; notedIn?: string };
+export type HandOver = { fromAttemptId: string; atMs: number; count: number; notedIn?: string };
 
 const excerpt = (body: string) => {
   const line = body.replace(/\s+/g, ' ').trim();
@@ -163,6 +163,25 @@ export function returnUnsentOccurrence(tx: TransactionReader, intent: MailIntent
   return { ref, expectedVersion: row.version, next: { version: row.version + 1, value: { ...original, status: 'pending' } } };
 }
 
+// Wake the role when at least one returned letter requests a wake and the worker is still active.
+export function wakeReturnedMail(tx: WriteTransaction, role: RoleAddress, messageIds: Iterable<string>) {
+  if (isClosedWorker(tx, role)) return;
+  let wakes = false;
+  for (const messageId of messageIds) {
+    const mail = tx.readRow({ domain: 'conversations.message', id: messageId })?.value as Message | undefined;
+    if (!mail || tx.readRow({ domain: 'execution.mailSource', id: messageId })) continue;
+    const membership = tx.readRow(membershipVersionRef(mail.conversationId, mail.memberVersion))?.value as MembershipSnapshot | undefined;
+    if (requestsWake(mail, role, membership)) {
+      wakes = true;
+      break;
+    }
+  }
+  if (!wakes) return;
+  const ref = mailWakeupRef(role);
+  const marker = tx.readRow(ref)?.value;
+  if (marker && marker.status !== 'pending') put(tx, ref, { ...marker, status: 'pending' });
+}
+
 // Return just the letters still owned by this send. Preserve the latest mail watermark.
 export function requeueUnsentMail(tx: WriteTransaction, intent: MailIntent) {
   const { role, attemptId } = intent.round;
@@ -170,7 +189,7 @@ export function requeueUnsentMail(tx: WriteTransaction, intent: MailIntent) {
     const change = returnUnsentOccurrence(tx, intent);
     if (change) tx.apply({ rows: [change] });
   }
-  let returned = false;
+  const returned: string[] = [];
   const open = tx.readRow(openInputRef(attemptId))?.value as RoundBatch | undefined;
   for (const messageId of intent.messageIds) {
     const receiptRef = deliveryRef(messageId, role.roleId);
@@ -180,17 +199,9 @@ export function requeueUnsentMail(tx: WriteTransaction, intent: MailIntent) {
     const ref = inputRef(receiptRef);
     if (tx.readRow(ref)?.value.attemptId !== attemptId) continue;
     put(tx, ref, { attemptId: null });
-    const mail = tx.readRow({ domain: 'conversations.message', id: messageId })?.value as Message | undefined;
-    if (mail && !tx.readRow({ domain: 'execution.mailSource', id: messageId })) {
-      const membership = tx.readRow(membershipVersionRef(mail.conversationId, mail.memberVersion))?.value as MembershipSnapshot | undefined;
-      returned ||= requestsWake(mail, role, membership);
-    }
+    returned.push(messageId);
   }
-  if (returned && !isClosedWorker(tx, role)) {
-    const ref = mailWakeupRef(role);
-    const marker = tx.readRow(ref)?.value;
-    if (marker && marker.status !== 'pending') put(tx, ref, { ...marker, status: 'pending' });
-  }
+  wakeReturnedMail(tx, role, returned);
 }
 
 // Use the same SQLite connection as the active world write transaction. Message

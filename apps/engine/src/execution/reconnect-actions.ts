@@ -17,12 +17,13 @@ import type { WriterIdentity } from '@rawdesk/contracts/update';
 import type { createSessionIdentity } from '../mcp/identity.js';
 import { createSessionServer, type createSessionTools } from '../mcp/server.js';
 import { resumeCheckpoint } from '../runtime/handoff.js';
-import type { WriterAction, Commit } from '../runtime/writer-commands.js';
+import type { WriterAction, Commit, WriterState } from '../runtime/writer-commands.js';
+import type { Start } from '../runtime/writer-config.js';
 import type { DraftSink } from '../runtime/round-updates.js';
 import { checkIssuedPermission, closeAttemptApprovals, closePeerApprovals } from './peer-approval.js';
 import { reportWithApprovals } from './approval-commands.js';
 import { beginRoundReconnect, confirmRoundReconnect, localHostObservation, markUnconfirmed, requireReconnectedReport } from './dispatch.js';
-import { handOverRound } from './hand-over.js';
+import { handOverAttempt, type ReleaseTreePort } from './hand-over.js';
 import { sameVendorRound, InvalidDriverReport } from './ingest.js';
 import { ingestControlResponse, lookupIssuedIntervention, recordTreeControl } from './intervene.js';
 import { budgetFor } from './round-config.js';
@@ -91,6 +92,7 @@ export function roundWriterActions(deps: {
   controlForRound: ReturnType<typeof roundControls>; tools: ReturnType<typeof createSessionTools>;
   observeAccount?(session: import('@rawdesk/contracts/driver').VendorRoundRef): void;
   sessions: ReturnType<typeof createSessionIdentity>; committed: BroadcastChannel; schedule(): void;
+  options?: Start; state?: Pick<WriterState, 'closing' | 'relinquished'>; releaseTree?: ReleaseTreePort;
 }): Record<string, WriterAction> {
   const { db, commit, identity, root, liveControls, controlForRound, tools, sessions, committed, schedule } = deps;
   const checkpoints = new Map<string, DriverCheckpoint>();
@@ -241,8 +243,6 @@ export function roundWriterActions(deps: {
         if (!attempt || attempt.terminalSourceId || attempt.state === 'released' || attempt.state === 'terminated' ||
             attempt.state === 'needsReconciliation' && tx.readRow(reconnectRef(id))?.value.hostLost) return 'unchanged';
         markUnconfirmed(tx, { attemptId: id, reason, hostLost: true });
-        // The original host has exited, so the round's process is gone: its letters go to the role's next round.
-        handOverRound(db, tx, id);
         return 'applied';
       });
       if (outcome === 'applied') {
@@ -250,7 +250,21 @@ export function roundWriterActions(deps: {
         const control = liveControls.get(role);
         if (control?.attemptId === id) { control?.closePermissions?.(); liveControls.delete(role); }
         committed.postMessage(watermark(db));
-        setImmediate(schedule);
+        if (deps.options && deps.state) {
+          const handOverCommit: Commit = (method, decide, caller) => {
+            const before = watermark(db);
+            const result = commit(method, decide, caller);
+            const after = watermark(db);
+            if (after > before) committed.postMessage(after);
+            return result;
+          };
+          void handOverAttempt({ db, options: deps.options, state: deps.state, commit: handOverCommit, schedule,
+            releaseTree: deps.releaseTree }, id).catch(error => {
+            if (!deps.state?.closing && !deps.state?.relinquished) console.error('Hand-over failed', id, error);
+          });
+        } else {
+          setImmediate(schedule);
+        }
       }
       return { outcome };
     },

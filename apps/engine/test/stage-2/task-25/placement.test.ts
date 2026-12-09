@@ -254,7 +254,7 @@ it('resumes the original handoff from disk after release loses its reply, and pu
   } finally { try { if (db?.isOpen) db.close(); } finally { rmSync(dir, { recursive: true, force: true }); } }
 });
 
-it('keeps consumed mail and uncertain sends on the old attempt, releases its approvals and tokens, and bills a late terminal there', async () => {
+it('hands over unconfirmed sends to the incoming session, releases its approvals and tokens, and bills a late terminal there', async () => {
   const f = running();
   const clock = vi.spyOn(Date, 'now').mockReturnValue(1001);
   onTestFinished(() => clock.mockRestore());
