@@ -14,9 +14,8 @@ export interface WorldDatabase {
 }
 
 export type PageSize = 4096 | 16384;
-// Lower P99 across 500 measured commits after warmup on macOS, Node 24.22.1 / SQLite 3.53.4.
 export const worldPageSize: PageSize = 4096;
-export const worldSchemaVersion = 23;
+export const worldSchemaVersion = 24;
 
 let cachedWorldSchema: string | undefined;
 export function worldSchemaSql(): string {
@@ -81,8 +80,15 @@ export function openWorldDatabase({ path, world, testSkipFullfsync }: WorldDatab
   }
 }
 
+const watermarkStmtCache = new WeakMap<DatabaseSync, ReturnType<DatabaseSync['prepare']>>();
+
 export function watermark(db: DatabaseSync): number {
-  return Number(db.prepare('SELECT commit_sequence FROM world_state').get()!.commit_sequence);
+  let stmt = watermarkStmtCache.get(db);
+  if (!stmt) {
+    stmt = db.prepare('SELECT commit_sequence FROM world_state');
+    watermarkStmtCache.set(db, stmt);
+  }
+  return Number(stmt.get()!.commit_sequence);
 }
 
 // Called by maintenance on a separate connection. SQLite reports active readers for TRUNCATE.

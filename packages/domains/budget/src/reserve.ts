@@ -14,6 +14,7 @@ export type ReservationInput = {
   intentId: string; binding: RoundBinding; currency: string; estimatedMicros: number;
   windows: WindowReservation[]; basis: UsageBasis; pricingVersion?: string; tokens?: TokenUsage; pricedModel?: string;
   estimatedCredits?: { currency: string; amount: number }; nodeBudget?: boolean;
+  permitId?: string; reservationId?: string;
 };
 
 export type CreditBalance = { currency: string; balanceMicros: number; basis: UsageBasis };
@@ -212,7 +213,7 @@ export function reserve(tx: BudgetReader, input: ReservationInput, account: Admi
     ledger.value.limit === undefined ? [] : [{ scope, limit: ledger.value.limit }]);
   const ruleRevision = commitments.reduce((latest, { ledger }) => Math.max(latest, ledger.value.limitChangedAt ?? 0), 0);
   const permit: RoundPermit = { binding: { ...binding, ruleVersion: ruleRevision || binding.ruleVersion },
-    consumptionId, intentId, permitId: randomUUID(), reservationId: randomUUID() };
+    consumptionId, intentId, permitId: input.permitId ?? randomUUID(), reservationId: input.reservationId ?? randomUUID() };
   const reservation: StoredReservation = {
     permit, limits, state: 'reserved', currency, reservedMicros, basis, meteredMicros: 0,
     ...(input.nodeBudget === false && { nodeBudget: false }),

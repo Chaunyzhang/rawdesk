@@ -163,6 +163,7 @@ export function createTransactionEngine(
   const receipt = db.prepare(`SELECT request_digest, receipt_json FROM command_receipts
     WHERE world_id=? AND source_device_id=? AND principal=? AND subject_id=? AND source_generation=? AND command_id=?`);
   const putRow = stmts.putRow;
+  const insertNewRow = stmts.insertNewRow;
   const putEvent = db.prepare('INSERT INTO events(event_id, commit_sequence, event_json) VALUES (?, ?, ?)');
   const putAction = db.prepare(`INSERT INTO outbox(action_id, command_id, kind, payload_json, commit_sequence)
     VALUES (?, ?, ?, ?, ?)`);
@@ -178,6 +179,8 @@ export function createTransactionEngine(
   const replacedReceipt = db.prepare(`UPDATE command_receipts SET receipt_json=? WHERE world_id=? AND source_device_id=?
     AND principal=? AND subject_id=? AND source_generation=? AND command_id=? AND request_digest=?`);
   const advance = db.prepare('UPDATE world_state SET commit_sequence=? WHERE singleton=1');
+
+  type CachedRow = { version: number; valueJson: string };
 
   const roleNodes = lazy(db, `SELECT id FROM current_rows n WHERE domain='organization.node'
     AND EXISTS (SELECT 1 FROM json_each(n.value_json, '$.organization.values.relations') e
@@ -238,6 +241,8 @@ export function createTransactionEngine(
     let changed = false;
     // Letter completions take the commit's first ordinals; their transaction creates no facts.
     let completions = 0;
+    // Code that writes directly to current_rows via SQL (bypassing tx.apply) must not read that row back via tx.readRow in the same transaction.
+    const txRowCache = new Map<string, CachedRow | null>();
     const stagedRows = new Map<string, { ref: RowRef; next: VersionedRow }>();
     const stagedEvents: Omit<ActivityEvent, 'commitSequence'>[] = [];
     const stagedBlindReplies = new Map<string, BlindReplyView>();
@@ -245,15 +250,27 @@ export function createTransactionEngine(
     const sourceHints = new Map<string, MemorySourceContext>();
 
     const rowKey = (domain: string, id: string) => JSON.stringify([domain, id]);
-    const readEffective = (ref: RowRef): VersionedRow | undefined => {
-      const staged = stagedRows.get(rowKey(ref.domain, ref.id));
-      if (staged) return staged.next;
+    const readRawCommitted = (domain: string, id: string): CachedRow | null => {
+      const key = rowKey(domain, id);
+      if (txRowCache.has(key)) return txRowCache.get(key)!;
+      const row = read.get(domain, id);
+      const entry = row ? { version: Number(row.version), valueJson: String(row.value_json) } : null;
+      txRowCache.set(key, entry);
+      return entry;
+    };
+
+    const readDbRow = (ref: RowRef): VersionedRow | undefined => {
       const row = read.get(ref.domain, ref.id);
       return row && { version: Number(row.version), value: JSON.parse(String(row.value_json)) };
     };
     const readCommitted = (ref: RowRef): VersionedRow | undefined => {
-      const row = read.get(ref.domain, ref.id);
-      return row && { version: Number(row.version), value: JSON.parse(String(row.value_json)) };
+      const entry = readRawCommitted(ref.domain, ref.id);
+      return entry ? { version: entry.version, value: JSON.parse(entry.valueJson) } : undefined;
+    };
+    const readEffective = (ref: RowRef): VersionedRow | undefined => {
+      const staged = stagedRows.get(rowKey(ref.domain, ref.id));
+      if (staged) return staged.next;
+      return readCommitted(ref);
     };
 
     const tx: WriteTransaction = {
@@ -589,36 +606,58 @@ export function createTransactionEngine(
               stagedBlindReplies.set(blindKey, JSON.parse(JSON.stringify(value)));
               continue;
             }
+            const key = rowKey(ref.domain, ref.id);
+            const rawVal = next.value;
+            const serializedNext = JSON.stringify(rawVal);
+            let insertedNew = false;
             if (expectedVersion !== undefined) {
-              const cur = tx.readRow(ref)?.version ?? 0;
-              if (cur !== expectedVersion) {
-                throw new RowVersionConflict(`${ref.domain}/${ref.id}`);
-              }
-              if (ref.domain === 'conversations.message' && expectedVersion === 0) {
-                const used = stmts.findMappedMessage().get(ref.id) || stmts.findPendingMessage().get(ref.id);
-                if (used) throw new RowVersionConflict(`${ref.domain}/${ref.id}`);
+              if (expectedVersion === 0 && !stagedRows.has(key) && !txRowCache.get(key)) {
+                if (ref.domain === 'conversations.message') {
+                  const used = stmts.findMappedMessage().get(ref.id) || stmts.findPendingMessage().get(ref.id);
+                  if (used) throw new RowVersionConflict(`${ref.domain}/${ref.id}`);
+                }
+                if (insertNewRow.run(ref.domain, ref.id, next.version, serializedNext, commitSequence).changes !== 1) {
+                  throw new RowVersionConflict(`${ref.domain}/${ref.id}`);
+                }
+                insertedNew = true;
+              } else {
+                // Read SQLite directly (bypassing stagedRows and txRowCache) so chained writes and trigger updates inside apply() see live DB versions.
+                const existingRow = read.get(ref.domain, ref.id);
+                const cur = existingRow ? Number(existingRow.version) : 0;
+                if (cur !== expectedVersion) {
+                  throw new RowVersionConflict(`${ref.domain}/${ref.id}`);
+                }
+                if (ref.domain === 'conversations.message' && expectedVersion === 0) {
+                  const used = stmts.findMappedMessage().get(ref.id) || stmts.findPendingMessage().get(ref.id);
+                  if (used) throw new RowVersionConflict(`${ref.domain}/${ref.id}`);
+                }
               }
             }
             if (ref.domain === 'owner-inbox.item' && !ownerItemExistedBefore.has(ref.id)) {
-              ownerItemExistedBefore.set(ref.id, read.get('owner-inbox.item', ref.id) !== undefined);
+              ownerItemExistedBefore.set(ref.id, insertedNew ? false : read.get('owner-inbox.item', ref.id) !== undefined);
             }
-            const storedNext = JSON.parse(JSON.stringify(next.value)) as Record<string, unknown>;
-            const prevForReview = ref.domain === 'organization.worker' || ref.domain === 'conversations.roundDelivery' ||
-              ref.domain === 'execution.mailInput' ? readCommitted(ref) : undefined;
-            const closedWorkerTransition = ref.domain === 'organization.worker' && storedNext.archived === true &&
+            const prevForReview = !insertedNew && (ref.domain === 'organization.worker' || ref.domain === 'conversations.roundDelivery' ||
+              ref.domain === 'execution.mailInput') ? readDbRow(ref) : undefined;
+            const closedWorkerTransition = ref.domain === 'organization.worker' && rawVal.archived === true &&
               prevForReview?.value.archived !== true;
             const closedWorkerReconciled = (ref.domain === 'conversations.roundDelivery' &&
-                prevForReview?.value.state === 'needsReconciliation' && storedNext.state !== 'needsReconciliation') ||
+                prevForReview?.value.state === 'needsReconciliation' && rawVal.state !== 'needsReconciliation') ||
               (ref.domain === 'execution.mailInput' && typeof prevForReview?.value.attemptId === 'string' &&
-                storedNext.attemptId == null);
-            putRow.run(ref.domain, ref.id, next.version, JSON.stringify(storedNext), commitSequence);
-            stagedRows.set(rowKey(ref.domain, ref.id), { ref, next: { version: next.version, value: storedNext } });
+                rawVal.attemptId == null);
+            if (!insertedNew) putRow.run(ref.domain, ref.id, next.version, serializedNext, commitSequence);
+            let parsedNext: VersionedRow | undefined;
+            stagedRows.set(key, {
+              ref,
+              get next() {
+                return (parsedNext ??= { version: next.version, value: JSON.parse(serializedNext) as Record<string, unknown> });
+              },
+            });
             if (closedWorkerTransition) {
               enqueueClosedWorkerMailReviews().run(ref.id, world.worldId, world.deviceId, world.instanceId);
             } else if (closedWorkerReconciled) {
               const [msgId, roleId] = JSON.parse(ref.id) as [unknown, unknown];
               if (typeof msgId === 'string' && typeof roleId === 'string' &&
-                  readCommitted({ domain: 'organization.worker', id: roleId })?.value.archived === true) {
+                  readDbRow({ domain: 'organization.worker', id: roleId })?.value.archived === true) {
                 enqueueMailReview().run(msgId);
               }
             }
@@ -628,11 +667,15 @@ export function createTransactionEngine(
               throw new RowVersionConflict(`${ref.domain}/${ref.id}`);
             }
             deleteFact.run(ref.domain, ref.id);
-            stagedRows.delete(rowKey(ref.domain, ref.id));
+            const key = rowKey(ref.domain, ref.id);
+            stagedRows.delete(key);
           }
           for (const event of changes.events ?? []) {
             putEvent.run(event.eventId, commitSequence, JSON.stringify({ ...event, commitSequence }));
             stagedEvents.push(event);
+          }
+          if (changes.rows?.length || changes.deletes?.length || changes.events?.length) {
+            txRowCache.clear();
           }
           for (const action of changes.outbox ?? []) {
             putAction.run(action.actionId, action.commandId, action.kind, JSON.stringify(action.payload), commitSequence);
@@ -646,6 +689,7 @@ export function createTransactionEngine(
         } catch (error) {
           // A conditional write may fail after earlier changes in the same decision.
           if (db.isTransaction) db.exec('ROLLBACK TO domain_changes; RELEASE domain_changes');
+          txRowCache.clear();
           throw error;
         }
       },

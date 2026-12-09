@@ -191,7 +191,9 @@ function original(tx: WriteTransaction, intent: MailIntent, attempt: RoundAttemp
       throw new InvalidDriverReport('Conflicting final source');
   } else {
     put(tx, ref, record);
-    if (kind !== 'reply') put(tx, { domain: 'memory.roundSource', id: sourceId }, source);
+    if (kind !== 'reply') {
+      tx.apply({ rows: [{ ref: { domain: 'memory.roundSource', id: sourceId }, expectedVersion: 0, next: { version: 1, value: source } }] });
+    }
   }
   return sourceId;
 }

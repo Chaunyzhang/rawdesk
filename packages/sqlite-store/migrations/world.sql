@@ -139,6 +139,8 @@ CREATE TABLE outbox (
   payload_json TEXT NOT NULL,
   commit_sequence INTEGER NOT NULL
 ) STRICT;
+CREATE INDEX outbox_attempt_open ON outbox(CAST(payload_json ->> '$.attemptId' AS TEXT), commit_sequence)
+  WHERE kind IN ('execution.openRound', 'execution.openOccurrence');
 
 -- Isolated private blind-reply originals and pending fallback storage.
 -- Generic snapshot, mailbox, and activity readers must not read these tables directly.
@@ -171,7 +173,7 @@ CREATE INDEX memory_blind_originals_conv_pub ON memory_blind_originals(
   conversation_id, published_commit_sequence, reply_id
 );
 CREATE INDEX memory_blind_originals_conv ON memory_blind_originals(
-  conversation_id, created_commit_sequence DESC, created_ordinal DESC, reply_id DESC
+  conversation_id, created_commit_sequence ASC, created_ordinal ASC, reply_id ASC
 );
 
 CREATE TABLE memory_pending_blind_replies (
@@ -243,7 +245,7 @@ CREATE TABLE memory_message_map (
   ordinal INTEGER NOT NULL
 ) STRICT;
 CREATE INDEX memory_message_map_conv ON memory_message_map(
-  conversation_id, commit_sequence DESC, ordinal DESC, message_id DESC
+  conversation_id, commit_sequence ASC, ordinal ASC, message_id ASC
 );
 CREATE INDEX memory_message_map_record ON memory_message_map(record_id);
 CREATE INDEX memory_message_map_command ON memory_message_map(command_id);
@@ -269,19 +271,7 @@ CREATE TABLE memory_entries (
   PRIMARY KEY (category, world_id, entry_key)
 ) STRICT;
 CREATE INDEX memory_entries_conv_created ON memory_entries(
-  world_id, conversation_id, created_commit_sequence DESC, created_ordinal DESC, published_commit_sequence
-);
-CREATE INDEX memory_entries_pub_created ON memory_entries(
-  world_id, created_commit_sequence DESC, created_ordinal DESC, published_commit_sequence
-);
-CREATE INDEX memory_entries_conv_updated ON memory_entries(
-  world_id, conversation_id, updated_commit_sequence, updated_ordinal, category, entry_key
-);
-CREATE INDEX memory_entries_published ON memory_entries(
-  category, published_commit_sequence, world_id, entry_key
-);
-CREATE INDEX memory_entries_updated ON memory_entries(
-  updated_commit_sequence, updated_ordinal, category, world_id, entry_key
+  world_id, conversation_id, created_commit_sequence ASC, created_ordinal ASC, published_commit_sequence
 );
 CREATE INDEX memory_entries_round_reply_attempt ON memory_entries(
   attempt_id, published_commit_sequence
@@ -302,10 +292,10 @@ CREATE TABLE memory_entry_roles (
   PRIMARY KEY (world_id, role_id, category, entry_key)
 ) STRICT;
 CREATE INDEX memory_entry_roles_page ON memory_entry_roles(
-  world_id, role_id, created_commit_sequence DESC, created_ordinal DESC, category DESC, entry_key DESC, published_commit_sequence
+  world_id, role_id, created_commit_sequence ASC, created_ordinal ASC, category ASC, entry_key ASC, published_commit_sequence
 );
 CREATE INDEX memory_entry_roles_conv_page ON memory_entry_roles(
-  world_id, role_id, conversation_id, created_commit_sequence DESC, created_ordinal DESC, category DESC, entry_key DESC, published_commit_sequence
+  world_id, role_id, conversation_id, created_commit_sequence ASC, created_ordinal ASC, category ASC, entry_key ASC, published_commit_sequence
 );
 CREATE INDEX memory_entry_roles_lookup ON memory_entry_roles(
   world_id, category, entry_key, updated_commit_sequence, updated_ordinal, published_commit_sequence
@@ -724,9 +714,6 @@ CREATE INDEX mail_recipient_sequence ON current_rows(
   value_json ->> '$.recipient.roleId', commit_sequence, id
 ) WHERE domain = 'conversations.delivery';
 
-CREATE INDEX mail_changed_delivery_sequence ON current_rows(domain, commit_sequence, id)
-  WHERE domain = 'conversations.delivery' AND version > 1;
-
 CREATE INDEX round_history_role ON current_rows(value_json ->> '$.binding.round.role.roleId')
   WHERE domain='occupancy.attempt';
 CREATE INDEX round_activity_attempt ON current_rows(value_json ->> '$.round.attemptId',commit_sequence)
@@ -900,6 +887,12 @@ CREATE INDEX wakeups_pending_deadlines ON current_rows(value_json ->> '$.nextDue
   WHERE domain='wakeups.wait' AND value_json ->> '$.status'='pending' AND value_json ->> '$.nextDueAtMs' IS NOT NULL;
 CREATE INDEX wakeups_schedule_due ON current_rows(value_json ->> '$.nextDueAtMs',id)
   WHERE domain='wakeups.schedule' AND value_json ->> '$.active'=1;
+CREATE INDEX wakeups_mail_pending ON current_rows(value_json ->> '$.status', id)
+  WHERE domain = 'wakeups.mail' AND value_json ->> '$.status' = 'pending';
+CREATE INDEX occupancy_attempt_unsent ON current_rows(value_json ->> '$.state', value_json ->> '$.inputState', id)
+  WHERE domain = 'occupancy.attempt'
+    AND value_json ->> '$.state' = 'starting'
+    AND value_json ->> '$.inputState' = 'intentRecorded';
 
 -- Accounting indexes and triggers.
 CREATE TRIGGER accounting_price_version BEFORE INSERT ON current_rows
@@ -1234,8 +1227,14 @@ BEGIN
          AND m.id = coalesce(e.event_json ->> '$.data.messageId', e.event_json ->> '$.causeId')
          AND m.value_json ->> '$.causeKind' = 'assignment'),
       (SELECT mm.cause_id FROM memory_message_map mm
-       WHERE mm.message_id = coalesce(e.event_json ->> '$.data.messageId', e.event_json ->> '$.causeId')
-         AND mm.cause_kind = 'assignment')
+       WHERE coalesce(e.event_json ->> '$.data.messageId', e.event_json ->> '$.causeId') IS NOT NULL
+         AND mm.message_id = coalesce(e.event_json ->> '$.data.messageId', e.event_json ->> '$.causeId')
+         AND mm.cause_kind = 'assignment'
+         AND NOT EXISTS (
+           SELECT 1 FROM current_rows m0
+           WHERE m0.domain = 'conversations.message'
+             AND m0.id = coalesce(e.event_json ->> '$.data.messageId', e.event_json ->> '$.causeId')
+         ))
     )
   FROM events e WHERE e.event_id = NEW.fact_key
   ON CONFLICT(event_id) DO UPDATE SET
@@ -1245,10 +1244,68 @@ BEGIN
     cause_assignment_id = excluded.cause_assignment_id;
 
   INSERT INTO activity_role_events(role_id, event_id, commit_sequence, ordinal)
+  SELECT e.event_json ->> '$.target.roleId', NEW.fact_key, NEW.commit_sequence, NEW.ordinal
+  FROM events e
+  WHERE e.event_id = NEW.fact_key
+    AND (e.event_json ->> '$.target.roleId') IS NOT NULL
+  ON CONFLICT DO NOTHING;
+END;
+
+-- Premise / 前提：「信件在 ⇒ 本机收件人都有投递行」，由 conversation.send 同事务写入与
+-- apps/engine/src/runtime/final-collection.ts 在完成销毁时同时删除信件及投递行保证。
+-- Therefore memory_message_map fallback branches only execute once current_rows m0 is deleted.
+CREATE TRIGGER activity_index_msg_event AFTER INSERT ON memory_fact_ordinals
+WHEN NEW.fact_domain = 'event'
+  AND (SELECT e.event_json ->> '$.data.messageId' FROM events e WHERE e.event_id = NEW.fact_key) IS NOT NULL
+BEGIN
+  INSERT INTO activity_role_events(role_id, event_id, commit_sequence, ordinal)
+  WITH
+    ws AS (SELECT device_id, instance_id, world_id FROM world_state LIMIT 1),
+    msg_id AS (SELECT (e.event_json ->> '$.data.messageId') AS id FROM events e WHERE e.event_id = NEW.fact_key)
+  SELECT DISTINCT role_id, NEW.fact_key, NEW.commit_sequence, NEW.ordinal FROM (
+    SELECT d.value_json ->> '$.recipient.roleId' AS role_id
+    FROM msg_id, current_rows d
+    WHERE d.domain = 'conversations.delivery'
+      AND (d.value_json ->> '$.messageId') = msg_id.id
+      AND (d.value_json ->> '$.recipient.roleId') IS NOT NULL
+    UNION ALL
+    SELECT m.value_json ->> '$.sender.subjectId' AS role_id
+    FROM msg_id, ws, current_rows m
+    WHERE m.domain = 'conversations.message' AND m.id = msg_id.id
+      AND (m.value_json ->> '$.sender.kind') = 'role'
+      AND (m.value_json ->> '$.sender.subjectId') IS NOT NULL
+      AND (m.value_json ->> '$.sender.worldId') = ws.world_id
+      AND (m.value_json ->> '$.sender.deviceId') = ws.device_id
+      AND (m.value_json ->> '$.sender.instanceId') = ws.instance_id
+    UNION ALL
+    SELECT mm.author_subject_id AS role_id
+    FROM msg_id, ws, memory_message_map mm
+    WHERE mm.message_id = msg_id.id
+      AND mm.author_kind = 'role'
+      AND json_extract(mm.sender_json, '$.worldId') = ws.world_id
+      AND json_extract(mm.sender_json, '$.deviceId') = ws.device_id
+      AND json_extract(mm.sender_json, '$.instanceId') = ws.instance_id
+      AND NOT EXISTS (SELECT 1 FROM current_rows m0 WHERE m0.domain = 'conversations.message' AND m0.id = msg_id.id)
+    UNION ALL
+    SELECT rec.value ->> '$.roleId' AS role_id
+    FROM msg_id, ws, memory_message_map mm, json_each(mm.recipients_json) rec
+    WHERE mm.message_id = msg_id.id
+      AND (rec.value ->> '$.roleId') IS NOT NULL
+      AND (rec.value ->> '$.worldId') = ws.world_id
+      AND (rec.value ->> '$.deviceId') = ws.device_id
+      AND (rec.value ->> '$.instanceId') = ws.instance_id
+      AND NOT EXISTS (SELECT 1 FROM current_rows m0 WHERE m0.domain = 'conversations.message' AND m0.id = msg_id.id)
+  ) WHERE role_id IS NOT NULL ON CONFLICT DO NOTHING;
+END;
+
+CREATE TRIGGER activity_index_special_event AFTER INSERT ON memory_fact_ordinals
+WHEN NEW.fact_domain = 'event'
+  AND (SELECT e.event_json ->> '$.kind' FROM events e WHERE e.event_id = NEW.fact_key) IN ('organization.changed', 'devices.deliveryChanged')
+BEGIN
+  INSERT INTO activity_role_events(role_id, event_id, commit_sequence, ordinal)
   WITH
     ev AS (SELECT e.event_id, e.event_json FROM events e WHERE e.event_id = NEW.fact_key),
     ws AS (SELECT device_id, instance_id, world_id FROM world_state LIMIT 1),
-    msg_id AS (SELECT (ev.event_json ->> '$.data.messageId') AS id FROM ev WHERE (ev.event_json ->> '$.data.messageId') IS NOT NULL),
     peer_msg AS (
       SELECT l.value_json ->> '$.messageId' AS id FROM ev, current_rows l
       WHERE (ev.event_json ->> '$.kind') = 'devices.deliveryChanged'
@@ -1276,9 +1333,6 @@ BEGIN
         )
     )
   SELECT DISTINCT role_id, NEW.fact_key, NEW.commit_sequence, NEW.ordinal FROM (
-    SELECT ev.event_json ->> '$.target.roleId' AS role_id FROM ev
-    WHERE (ev.event_json ->> '$.target.roleId') IS NOT NULL
-    UNION ALL
     SELECT r.value ->> '$.subject.id' AS role_id
     FROM ev, json_each(ev.event_json, '$.data.revisions') r
     WHERE (ev.event_json ->> '$.kind') = 'organization.changed'
@@ -1286,37 +1340,6 @@ BEGIN
       AND r.type = 'object'
       AND (r.value ->> '$.subject.kind') = 'role'
       AND (r.value ->> '$.subject.id') IS NOT NULL
-    UNION ALL
-    SELECT d.value_json ->> '$.recipient.roleId' AS role_id
-    FROM msg_id, current_rows d
-    WHERE d.domain = 'conversations.delivery'
-      AND (d.value_json ->> '$.messageId') = msg_id.id
-      AND (d.value_json ->> '$.recipient.roleId') IS NOT NULL
-    UNION ALL
-    SELECT m.value_json ->> '$.sender.subjectId' AS role_id
-    FROM msg_id, ws, current_rows m
-    WHERE m.domain = 'conversations.message' AND m.id = msg_id.id
-      AND (m.value_json ->> '$.sender.kind') = 'role'
-      AND (m.value_json ->> '$.sender.subjectId') IS NOT NULL
-      AND (m.value_json ->> '$.sender.worldId') = ws.world_id
-      AND (m.value_json ->> '$.sender.deviceId') = ws.device_id
-      AND (m.value_json ->> '$.sender.instanceId') = ws.instance_id
-    UNION ALL
-    SELECT mm.author_subject_id AS role_id
-    FROM msg_id, ws, memory_message_map mm
-    WHERE mm.message_id = msg_id.id
-      AND mm.author_kind = 'role'
-      AND json_extract(mm.sender_json, '$.worldId') = ws.world_id
-      AND json_extract(mm.sender_json, '$.deviceId') = ws.device_id
-      AND json_extract(mm.sender_json, '$.instanceId') = ws.instance_id
-    UNION ALL
-    SELECT rec.value ->> '$.roleId' AS role_id
-    FROM msg_id, ws, memory_message_map mm, json_each(mm.recipients_json) rec
-    WHERE mm.message_id = msg_id.id
-      AND (rec.value ->> '$.roleId') IS NOT NULL
-      AND (rec.value ->> '$.worldId') = ws.world_id
-      AND (rec.value ->> '$.deviceId') = ws.device_id
-      AND (rec.value ->> '$.instanceId') = ws.instance_id
     UNION ALL
     SELECT m.value_json ->> '$.sender.subjectId' AS role_id
     FROM ev, peer_msg peer_m, current_rows m
@@ -1827,27 +1850,45 @@ BEGIN
   SET updated_commit_sequence = NEW.commit_sequence, updated_ordinal = NEW.ordinal
   WHERE category = 'message'
     AND world_id = (SELECT world_id FROM world_state LIMIT 1)
-    AND entry_key = (SELECT cr.value_json ->> '$.messageId' FROM current_rows cr WHERE cr.domain = 'conversations.delivery' AND cr.id = NEW.fact_key)
+    AND entry_key = (
+      SELECT cr.value_json ->> '$.messageId'
+      FROM current_rows cr
+      WHERE cr.domain = 'conversations.delivery' AND cr.id = NEW.fact_key
+        AND NOT EXISTS (
+          SELECT 1 FROM current_rows m0
+          WHERE m0.domain = 'conversations.message' AND m0.id = cr.value_json ->> '$.messageId'
+            AND m0.commit_sequence = NEW.commit_sequence AND m0.version = 1
+        )
+    )
+    AND published_commit_sequence < NEW.commit_sequence
+    AND (updated_commit_sequence < NEW.commit_sequence OR (updated_commit_sequence = NEW.commit_sequence AND updated_ordinal < NEW.ordinal))
     AND NOT EXISTS (
       SELECT 1 FROM memory_message_completions mc
       WHERE mc.world_id = (SELECT world_id FROM world_state LIMIT 1)
         AND mc.message_id = entry_key
-    )
-    AND published_commit_sequence < NEW.commit_sequence
-    AND (updated_commit_sequence < NEW.commit_sequence OR (updated_commit_sequence = NEW.commit_sequence AND updated_ordinal < NEW.ordinal));
+    );
 
   UPDATE memory_entry_roles
   SET updated_commit_sequence = NEW.commit_sequence, updated_ordinal = NEW.ordinal
   WHERE category = 'message'
     AND world_id = (SELECT world_id FROM world_state LIMIT 1)
-    AND entry_key = (SELECT cr.value_json ->> '$.messageId' FROM current_rows cr WHERE cr.domain = 'conversations.delivery' AND cr.id = NEW.fact_key)
+    AND entry_key = (
+      SELECT cr.value_json ->> '$.messageId'
+      FROM current_rows cr
+      WHERE cr.domain = 'conversations.delivery' AND cr.id = NEW.fact_key
+        AND NOT EXISTS (
+          SELECT 1 FROM current_rows m0
+          WHERE m0.domain = 'conversations.message' AND m0.id = cr.value_json ->> '$.messageId'
+            AND m0.commit_sequence = NEW.commit_sequence AND m0.version = 1
+        )
+    )
+    AND published_commit_sequence < NEW.commit_sequence
+    AND (updated_commit_sequence < NEW.commit_sequence OR (updated_commit_sequence = NEW.commit_sequence AND updated_ordinal < NEW.ordinal))
     AND NOT EXISTS (
       SELECT 1 FROM memory_message_completions mc
       WHERE mc.world_id = (SELECT world_id FROM world_state LIMIT 1)
         AND mc.message_id = entry_key
-    )
-    AND published_commit_sequence < NEW.commit_sequence
-    AND (updated_commit_sequence < NEW.commit_sequence OR (updated_commit_sequence = NEW.commit_sequence AND updated_ordinal < NEW.ordinal));
+    );
 
   UPDATE memory_entries
   SET updated_commit_sequence = NEW.commit_sequence, updated_ordinal = NEW.ordinal
@@ -1860,6 +1901,11 @@ BEGIN
         FROM current_rows d CROSS JOIN current_rows r ON r.domain = 'conversations.revealDelivery' AND r.value_json ->> '$.mail.messageId' = d.value_json ->> '$.messageId'
         WHERE d.domain = 'conversations.delivery' AND d.id = NEW.fact_key
           AND NOT EXISTS (
+            SELECT 1 FROM current_rows m0
+            WHERE m0.domain = 'conversations.message' AND m0.id = d.value_json ->> '$.messageId'
+              AND m0.commit_sequence = NEW.commit_sequence AND m0.version = 1
+          )
+          AND NOT EXISTS (
             SELECT 1 FROM memory_message_completions mc
             WHERE mc.world_id = (SELECT world_id FROM world_state LIMIT 1)
               AND mc.message_id = d.value_json ->> '$.messageId'
@@ -1870,6 +1916,11 @@ BEGIN
         SELECT json_array(mm.reply_conversation_id, mm.reply_id)
         FROM current_rows d CROSS JOIN memory_message_map mm ON mm.message_id = d.value_json ->> '$.messageId'
         WHERE d.domain = 'conversations.delivery' AND d.id = NEW.fact_key AND mm.reply_conversation_id IS NOT NULL AND mm.reply_id IS NOT NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM current_rows m0
+            WHERE m0.domain = 'conversations.message' AND m0.id = d.value_json ->> '$.messageId'
+              AND m0.commit_sequence = NEW.commit_sequence AND m0.version = 1
+          )
           AND NOT EXISTS (
             SELECT 1 FROM memory_message_completions mc
             WHERE mc.world_id = (SELECT world_id FROM world_state LIMIT 1)
@@ -1891,6 +1942,11 @@ BEGIN
         FROM current_rows d CROSS JOIN current_rows r ON r.domain = 'conversations.revealDelivery' AND r.value_json ->> '$.mail.messageId' = d.value_json ->> '$.messageId'
         WHERE d.domain = 'conversations.delivery' AND d.id = NEW.fact_key
           AND NOT EXISTS (
+            SELECT 1 FROM current_rows m0
+            WHERE m0.domain = 'conversations.message' AND m0.id = d.value_json ->> '$.messageId'
+              AND m0.commit_sequence = NEW.commit_sequence AND m0.version = 1
+          )
+          AND NOT EXISTS (
             SELECT 1 FROM memory_message_completions mc
             WHERE mc.world_id = (SELECT world_id FROM world_state LIMIT 1)
               AND mc.message_id = d.value_json ->> '$.messageId'
@@ -1901,6 +1957,11 @@ BEGIN
         SELECT json_array(mm.reply_conversation_id, mm.reply_id)
         FROM current_rows d CROSS JOIN memory_message_map mm ON mm.message_id = d.value_json ->> '$.messageId'
         WHERE d.domain = 'conversations.delivery' AND d.id = NEW.fact_key AND mm.reply_conversation_id IS NOT NULL AND mm.reply_id IS NOT NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM current_rows m0
+            WHERE m0.domain = 'conversations.message' AND m0.id = d.value_json ->> '$.messageId'
+              AND m0.commit_sequence = NEW.commit_sequence AND m0.version = 1
+          )
           AND NOT EXISTS (
             SELECT 1 FROM memory_message_completions mc
             WHERE mc.world_id = (SELECT world_id FROM world_state LIMIT 1)
@@ -2302,4 +2363,4 @@ BEGIN
   ON CONFLICT DO NOTHING;
 END;
 
-PRAGMA user_version = 23;
+PRAGMA user_version = 24;

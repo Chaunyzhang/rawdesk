@@ -30,7 +30,7 @@ export function readWorldActivity(
   const role = typeof roleId === 'string' ? roleId : undefined;
   const common = {
     ...options,
-    ...remoteActivity(db, world, viewer),
+    ...remoteActivity(db, world, viewer, { staticSnapshot: true }),
     scope: { world, ...(role !== undefined && { roleId: role }) },
     snapshotId: request.commandId,
   };
