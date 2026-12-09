@@ -81,7 +81,7 @@ interface Run {
 
 const tick = 650;
 
-/** 逐字说话（流式输出）：每 30–50 毫秒吐 2–6 个字（Pro 会话 2026-12-06 定的节奏） */
+/** 逐字说话（流式输出）：每 30–50 毫秒吐 2–6 个字（2026-12-06 定的节奏） */
 const between = (low: number, high: number) => low + Math.floor(Math.random() * (high - low + 1));
 
 const cmd = (text: string, progress: string): Step => ({ kind: 'command', tool: 'Bash', text, progress });
@@ -610,12 +610,49 @@ export class LiveDesk {
     this.world.inbox.items.push(inboxItem(card.approval.itemId, 'approval', 'b1-r0', 'b1-r0-chat', card.action.binding.actionId, card.report ?? ''));
     this.setState('b1-r0', 'waitingOwner', orders.round);
 
-    // 其他几件等老板的事：预算、换登录、问冲突、要材料
+    // 系统消息（预算、未配置 Agent、登录过期）独立放在 systemMessages，不进“找老板的事”（老板 2026-12-06）
+    this.world.systemMessages = [
+      {
+        itemId: 'ceo-budget',
+        kind: 'budget.alert',
+        category: 'notification',
+        body: '本月模型用量已经用到预算的 **85%**，照这周的速度 12 月 20 日左右会用完。\n\n要提高预算，还是让各岗位换成便宜一点的模型？',
+        details: { threshold: 80 },
+        scope: 'world',
+        worldId,
+        sourceRole: role('ceo'),
+        createdAtMs: this.world.now,
+        updatedAtMs: this.world.now,
+      },
+      {
+        itemId: 'ceo-account',
+        kind: 'execution.accountMissing',
+        category: 'reminder',
+        state: 'active',
+        body: '未配置执行 Agent',
+        details: {},
+        scope: 'world',
+        worldId,
+        sourceRole: role('ceo'),
+        createdAtMs: this.world.now,
+        updatedAtMs: this.world.now,
+      },
+      {
+        itemId: 'b0-r0-login',
+        kind: 'execution.ACCOUNT_LOGIN_REQUIRED',
+        category: 'reminder',
+        state: 'active',
+        body: '网站 Leader 用的 Claude Agent 登录过期了，正在做的首页改版停在打包这一步。\n\n请在设置 → Agent 登录里重新登录，登录好它会接着做。',
+        details: {},
+        scope: 'world',
+        worldId,
+        sourceRole: role('b0-r0'),
+        createdAtMs: this.world.now,
+        updatedAtMs: this.world.now,
+      },
+    ];
+    // 其他几件等老板的事（Agent 发的卡）：问冲突、要材料
     this.world.inbox.items.push(
-      inboxItem('ceo-budget', 'budget.alert', 'ceo', 'ceo-chat', 'seed-budget', '本月模型用量已经用到预算的 **85%**，照这周的速度 12 月 20 日左右会用完。\n\n要提高预算，还是让各岗位换成便宜一点的模型？'),
-      // 老板 2026-12-06 在 CEO 对话里看到的那张：系统提醒，在 CEO 对话页顶上出横幅“未指定 Agent · 无法开始工作”
-      inboxItem('ceo-account', 'execution.accountMissing', 'ceo', 'ceo-chat', 'seed-account', '未配置执行账号'),
-      inboxItem('b0-r0-login', 'execution.ACCOUNT_LOGIN_REQUIRED', 'b0-r0', 'b0-r0-chat', 'seed-login', '网站 Leader 用的 Claude 账号登录过期了，正在做的首页改版停在打包这一步。\n\n请在设置 → 账号里重新登录，登录好它会接着做。'),
       inboxItem('b1-r1-conflict-2', 'decision', 'b1-r1', 'b1-r1-chat', 'seed-conflict', '两家老客户的合同里折扣写法不一样：一家写“九折”，一家写“立减 10%（不含运费）”。\n\n新报价单按哪种算？要不要两种都支持？'),
       inboxItem('b1-r0-material', 'material', 'b1-r0', 'b1-r0-chat', 'seed-material', '新报价单的 PDF 要放公司的新 Logo 和电子公章，仓库里只有旧 Logo。\n\n能把两张图发我吗？PNG 透明底最好。'),
     );

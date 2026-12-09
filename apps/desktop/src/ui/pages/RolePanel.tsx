@@ -52,7 +52,7 @@ export function RolePanel({ view, status, task }: { view: RolePanelView; status:
   const configs = view.settings.configurations ?? [];
   const agent = configs.find((c) => c.name === view.settings.selectedConfiguration) ?? configs[0];
   const engine = agent
-    ? [harnessName(agent.harness), named?.name ?? (agent.model || '账号默认模型'), ...(agent.reasoningEffort ? [`思考${effortName(agent.reasoningEffort)}`] : [])].join(' · ')
+    ? [harnessName(agent.harness), named?.name ?? (agent.model || 'Agent 默认模型'), ...(agent.reasoningEffort ? [`思考${effortName(agent.reasoningEffort)}`] : [])].join(' · ')
     : '未设置';
   const brief = task && !task.none ? firstLine(task.brief) : '';
   const delivered = task && !task.none ? task.deliveries.length : 0;

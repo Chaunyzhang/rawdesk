@@ -38,6 +38,6 @@ export function closeReminder(stamp: string): void {
 
 /** 还没在这台电脑上关上的那些 */
 export function useOpenReminders(list: readonly ReminderView[]): ReminderView[] {
-  const now = useSyncExternalStore(subscribe, () => closed);
+  const now = useSyncExternalStore(subscribe, () => closed, () => closed);
   return list.filter((r) => !now.includes(r.stamp));
 }

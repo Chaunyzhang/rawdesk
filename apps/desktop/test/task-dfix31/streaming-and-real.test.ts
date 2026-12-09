@@ -1,0 +1,412 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import type { CreatedOrganization, RoleAddress } from '@rawdesk/contracts/base';
+import type { RoundActivityItem, RoundActivityView } from '@rawdesk/contracts/original';
+import type { InboxItem, SystemMessage } from '@rawdesk/contracts/owner';
+import type { AssignmentView } from '@rawdesk/contracts/work';
+import type { MailSnapshot, MailUpdate } from '../../src/preload/mail.js';
+import { staleDraft } from '../../src/ui/features/desk/draft-gate.js';
+import { item, position, roundRef } from '../../src/ui/features/desk/fixtures.js';
+import { RealDesk } from '../../src/ui/features/desk/real.js';
+import { chatView, globalReminders, inboxItems } from '../../src/ui/features/desk/view.js';
+
+const worldAddr = { deviceId: 'dev-1', instanceId: 'inst-1', worldId: 'world-1' };
+const rawRole: RoleAddress = { ...worldAddr, roleId: 'raw' };
+const leaderRole: RoleAddress = { ...worldAddr, roleId: 'leader' };
+
+const org: CreatedOrganization = {
+  world: worldAddr,
+  version: 1,
+  workspace: { ownerDeviceId: 'dev-1', rootId: 'r-1', relativePath: '.' },
+  roles: [
+    { address: rawRole, displayName: 'RAW' },
+    { address: leaderRole, displayName: 'Leader' },
+  ],
+  structure: {
+    objects: [
+      { subject: { kind: 'world', id: worldAddr.worldId }, version: 1, archived: false, values: { displayName: '我的世界', executionScope: { scope: 'world', worldId: worldAddr.worldId } } },
+      { subject: { kind: 'role', id: 'raw' }, version: 1, archived: false, values: { displayName: 'RAW', executionScope: { scope: 'world', worldId: worldAddr.worldId } } },
+      { subject: { kind: 'role', id: 'leader' }, version: 1, archived: false, values: { displayName: 'Leader', executionScope: { scope: 'world', worldId: worldAddr.worldId } } },
+    ],
+  },
+};
+
+const emptyMailSnapshot = (speechDraft?: MailSnapshot['speechDraft']): MailSnapshot => ({
+  messages: [],
+  deliveries: [],
+  position: position('snap'),
+  ...(speechDraft ? { speechDraft } : {}),
+});
+
+interface Harness {
+  desk: RealDesk;
+  push: (update: Partial<MailUpdate>) => void;
+  setMail: (s: MailSnapshot) => void;
+  setRounds: (r: RoundActivityView[]) => void;
+  setInbox: (items: InboxItem[]) => void;
+  setSystem: (result: { ok: true; value: { messages: SystemMessage[]; position: ReturnType<typeof position> } } | { ok: false; error: { code: 'HOST_OFFLINE'; retry: 'sameCommand'; location: string; correlationId: string } }) => void;
+  setAssignment: (id: string, view: AssignmentView) => void;
+  counts: { mailRead: number; orgRead: number; assignmentRead: number };
+  cleanup: () => void;
+}
+
+const cleanups: (() => void)[] = [];
+afterEach(() => {
+  for (const fn of cleanups.splice(0)) fn();
+  vi.useRealTimers();
+});
+
+async function flush(n = 30) {
+  for (let i = 0; i < n; i++) await Promise.resolve();
+}
+
+async function mountRealDesk(initial: { mail?: MailSnapshot; rounds?: RoundActivityView[]; system?: SystemMessage[]; inbox?: InboxItem[] } = {}): Promise<Harness> {
+  vi.useFakeTimers();
+  let mailSnap = initial.mail ?? emptyMailSnapshot();
+  let roundsList: RoundActivityView[] = initial.rounds ?? [];
+  let inboxList: InboxItem[] = initial.inbox ?? [];
+  let systemResult:
+    | { ok: true; value: { messages: SystemMessage[]; position: ReturnType<typeof position> } }
+    | { ok: false; error: { code: 'HOST_OFFLINE'; retry: 'sameCommand'; location: string; correlationId: string } } = {
+    ok: true,
+    value: { messages: initial.system ?? [], position: position('sys') },
+  };
+  const assignments = new Map<string, AssignmentView>();
+  let onUpdate: ((u: MailUpdate) => void) | undefined;
+  const counts = { mailRead: 0, orgRead: 0, assignmentRead: 0 };
+
+  const win: Record<string, unknown> = {
+    rawdeskMail: {
+      current: async () => ({ ok: true, value: { instanceId: 'inst-1', company: org } }),
+      chooseWorkspace: async () => ({ ok: true, value: { instanceId: 'inst-1', company: org } }),
+      send: async () => ({ commandId: 'c', status: 'applied', result: {} }),
+      read: async (_role: RoleAddress, view: string) => {
+        if (view === 'owner') counts.mailRead++;
+        return { ok: true, value: view === 'owner' ? mailSnap : emptyMailSnapshot() };
+      },
+      follow: (_role: RoleAddress, _view: string, _after: number, cb: (u: MailUpdate) => void) => {
+        onUpdate = cb;
+        return () => {
+          if (onUpdate === cb) onUpdate = undefined;
+        };
+      },
+    },
+    rawdeskOwner: {
+      inboxList: async () => ({ ok: true, value: { items: inboxList, position: position('in') } }),
+      systemMessages: async () => systemResult,
+      inboxRead: async () => ({ ok: false, error: { code: 'NOT_FOUND', retry: 'none', location: 'test', correlationId: '' } }),
+      budget: async () => ({ ok: true, value: { company: worldAddr } }),
+      grants: async () => ({ ok: true, value: { grants: [], position: position('g') } }),
+      prepare: async () => ({ ok: false, error: { code: 'ACCESS_DENIED', retry: 'none', location: 'test', correlationId: '' } }),
+      confirm: async () => ({ status: 'cancelled' }),
+    },
+    rawdeskWork: {
+      query: async (req: { method: string; params: Record<string, unknown> }) => {
+        if (req.method === 'organization.listWorkers') return { ok: true, value: { workers: [], position: position('w') } };
+        if (req.method === 'occupancy.status') return { ok: true, value: { role: rawRole, commitSequence: 1, occupancyGeneration: 1, paused: false } };
+        if (req.method === 'assignments.read') {
+          counts.assignmentRead++;
+          const a = assignments.get(String(req.params['assignmentId']));
+          return a ? { ok: true, value: a } : { ok: false, error: { code: 'NOT_FOUND', retry: 'none', location: 'test', correlationId: '' } };
+        }
+        return { ok: true, value: {} };
+      },
+      command: async () => ({ commandId: 'c', status: 'applied', result: {} }),
+    },
+    rawdeskIntervention: {
+      query: async () => ({ ok: true, value: { messages: [], corrections: [], processed: [], position: position('d') } }),
+      command: async () => ({ commandId: 'c', status: 'applied', result: {} }),
+    },
+    rawdeskOriginals: {
+      rounds: async () => ({ ok: true, value: { rounds: roundsList, position: position('r') } }),
+    },
+    rawdeskApproval: {
+      approval: async () => ({ ok: false, error: { code: 'NOT_FOUND', retry: 'none', location: 'test', correlationId: '' } }),
+      rules: async () => ({ ok: true, value: { version: 1, rules: [] } }),
+    },
+    rawdeskOrganization: {
+      query: async (req: { method: string }) => {
+        if (req.method === 'organization.read') {
+          counts.orgRead++;
+          return { ok: true, value: { worlds: [org] } };
+        }
+        return { ok: true, value: {} };
+      },
+      command: async () => ({ commandId: 'c', status: 'applied', result: {} }),
+      folders: async () => [],
+      chooseFolder: async () => ({ ok: true, value: undefined }),
+      pickFolder: async () => ({ ok: true, value: undefined }),
+    },
+    rawdeskHarness: {
+      query: async (req: { method: string }) => {
+        if (req.method === 'agents.bindings') return { ok: true, value: { roles: [] } };
+        return { ok: true, value: {} };
+      },
+      command: async () => ({ commandId: 'c', status: 'applied', result: {} }),
+    },
+    rawdeskCollaboration: {
+      query: async () => ({ ok: true, value: { settings: { enabled: false, sound: false }, version: 1 } }),
+      command: async () => ({ commandId: 'c', status: 'applied', result: {} }),
+    },
+    rawdeskRuntime: {
+      status: async () => ({ status: { ok: true, value: {} } }),
+      rollback: async () => ({ commandId: 'c', status: 'applied', result: {} }),
+    },
+    rawdeskAgents: {
+      icons: async () => ({}),
+      logins: async () => [],
+      models: async () => [],
+      canLogin: () => true,
+      login: async () => ({ ok: true, value: true }),
+    },
+  };
+
+  const prev = (globalThis as { window?: unknown }).window;
+  (globalThis as { window?: unknown }).window = win;
+
+  const desk = new RealDesk();
+  await flush(40);
+  if (!onUpdate) throw new Error('RealDesk did not subscribe to mail.follow during mount');
+
+  const cleanup = () => {
+    vi.clearAllTimers();
+    (globalThis as { window?: unknown }).window = prev;
+  };
+  cleanups.push(cleanup);
+
+  return {
+    desk,
+    push: (u) => {
+      if (!onUpdate) throw new Error('mail.follow subscriber not attached');
+      onUpdate({ messages: [], deliveries: [], commitSequence: 10, ...u });
+    },
+    setMail: (s) => {
+      mailSnap = s;
+    },
+    setRounds: (r) => {
+      roundsList = r;
+    },
+    setInbox: (items) => {
+      inboxList = items;
+    },
+    setSystem: (r) => {
+      systemResult = r;
+    },
+    setAssignment: (id, view) => {
+      assignments.set(id, view);
+    },
+    counts,
+    cleanup,
+  };
+}
+
+it('clears a snapshot draft when draftCleared was missed, handles trimmed/relay speech and subsequent tool call, and ignores subagent speech', async () => {
+  const ref = roundRef('raw', 1);
+  let seq = 0;
+  const at = (kind: RoundActivityItem['activity']['kind'], body: string, extra: Partial<RoundActivityItem['activity']> = {}) =>
+    item(ref, seq++, kind, body, extra);
+
+  // 1) 打开对话时经 mail.read 拿到草稿；随后没收到 draftCleared 推送，下一轮快照无草稿且落库了带尾空格的正式 speech + 工具调用
+  const h = await mountRealDesk({
+    mail: emptyMailSnapshot({ roundId: ref.roundId, sequence: 5, text: '我先查一下代码 ' }),
+    rounds: [{ round: ref, state: 'inRound', items: [], unavailable: [] }],
+  });
+  expect(h.desk.worldFor('raw').chat.drafts).toEqual({ [ref.roundId]: '我先查一下代码 ' });
+
+  // 子代理发言碰巧带相同前缀（parentToolCallId 有值），不能误清主岗位草稿
+  h.setMail(emptyMailSnapshot({ roundId: ref.roundId, sequence: 6, text: '我先查一下代码 ' }));
+  h.setRounds([
+    { round: ref, state: 'inRound', items: [at('speech', '我先查一下代码 ', { parentToolCallId: 'sub-1' })], unavailable: [] },
+  ]);
+  await vi.advanceTimersByTimeAsync(1500);
+  await flush();
+  expect(h.desk.worldFor('raw').chat.drafts).toEqual({ [ref.roundId]: '我先查一下代码 ' });
+
+  // 随后该段说完并进入调工具（客户端从未收到 draftCleared），mail.read 不再返回 speechDraft，且 formal speech 被 trim
+  // 同时轮里还有一条子代理 speech（parentToolCallId 有值）
+  h.setMail(emptyMailSnapshot());
+  h.setRounds([
+    {
+      round: ref,
+      state: 'inRound',
+      items: [
+        at('speech', '我先查一下代码', { speechSource: 'action' }),
+        at('toolCall', '{"file_path":"a.ts"}', { toolName: 'Read', toolCallId: 'r-1' }),
+        at('speech', '已找到问题所在', { parentToolCallId: 'sub-1' }),
+      ],
+      unavailable: [],
+    },
+  ]);
+  await vi.advanceTimersByTimeAsync(1500);
+  await flush();
+  // 草稿必须收起，不能在工具调用后反弹重复显示
+  expect(h.desk.worldFor('raw').chat.drafts).toBeUndefined();
+  expect(chatView(h.desk.worldFor('raw')).rounds[0]!.draft).toBeUndefined();
+
+  // 2) 新一段草稿碰巧与子代理 speech 同文：seen.closed 为真时，said 不能把子代理发言当成主岗位已说过而误丢新草稿；
+  //    随后经 conversation_send 发给老板（无主岗位 speech 记录）且收到 draftCleared -> 同样能收起
+  h.push({ speechDraft: { roundId: ref.roundId, sequence: 20, text: '已找到问题所在' } });
+  expect(h.desk.worldFor('raw').chat.drafts).toEqual({ [ref.roundId]: '已找到问题所在' });
+  h.setMail(emptyMailSnapshot());
+  h.setRounds([
+    {
+      round: ref,
+      state: 'inRound',
+      items: [
+        at('speech', '我先查一下代码', { speechSource: 'action' }),
+        at('toolCall', '{"file_path":"a.ts"}', { toolName: 'Read', toolCallId: 'r-1' }),
+        at(
+          'toolCall',
+          JSON.stringify({ params: { messageId: 'm-r1', conversationId: 'owner/raw', body: '已找到问题所在', recipients: [] } }),
+          { toolName: 'mcp__rawdesk__conversation_send', toolCallId: 's-1' },
+        ),
+      ],
+      unavailable: [],
+    },
+  ]);
+  h.push({ draftCleared: true });
+  await flush();
+  expect(h.desk.worldFor('raw').chat.drafts).toBeUndefined();
+
+  // 3) 另一段草稿收到 draftCleared 后未落库匹配 speech，但模型接着调用了新工具 -> 必须收起
+  h.push({ speechDraft: { roundId: ref.roundId, sequence: 30, text: '准备跑测试' } });
+  expect(h.desk.worldFor('raw').chat.drafts).toEqual({ [ref.roundId]: '准备跑测试' });
+  h.setMail(emptyMailSnapshot());
+  h.setRounds([
+    {
+      round: ref,
+      state: 'inRound',
+      items: [
+        at('speech', '我先查一下代码', { speechSource: 'action' }),
+        at('toolCall', '{"file_path":"a.ts"}', { toolName: 'Read', toolCallId: 'r-1' }),
+        at(
+          'toolCall',
+          JSON.stringify({ params: { messageId: 'm-r1', conversationId: 'owner/raw', body: '已找到问题所在', recipients: [] } }),
+          { toolName: 'mcp__rawdesk__conversation_send', toolCallId: 's-1' },
+        ),
+        at('command', '{"command":"pnpm test"}', { toolName: 'Bash', toolCallId: 'b-2' }),
+      ],
+      unavailable: [],
+    },
+  ]);
+  h.push({ draftCleared: true });
+  await flush();
+  expect(h.desk.worldFor('raw').chat.drafts).toBeUndefined();
+});
+
+it('does not trigger pull or full refresh when a draft-only update is stale or unchanged', async () => {
+  const ref = roundRef('raw', 2);
+  const h = await mountRealDesk({
+    rounds: [{ round: ref, state: 'inRound', items: [], unavailable: [] }],
+  });
+
+  h.push({ speechDraft: { roundId: ref.roundId, sequence: 10, text: '正在整理方案' } });
+  await flush();
+  const mailBefore = h.counts.mailRead;
+  const orgBefore = h.counts.orgRead;
+
+  // 推送旧序号草稿 & 重复相同文本草稿：被去重丢弃，绝不触发 pull / refresh
+  h.push({ speechDraft: { roundId: ref.roundId, sequence: 8, text: '正在整理' } });
+  h.push({ speechDraft: { roundId: ref.roundId, sequence: 10, text: '正在整理方案' } });
+  await flush();
+  expect(h.counts.mailRead).toBe(mailBefore);
+  expect(h.counts.orgRead).toBe(orgBefore);
+});
+
+it('distinguishes attemptId in SeenDraft on retry and initializes chat on agent.login / agent.rescan / role.connect', async () => {
+  // 建议改 #4：同 roundId 换新 attemptId，sequence 归零后不误判为旧草稿
+  const seen = { roundId: 'r-retry', attemptId: 'att-1', sequence: 40, text: '上次失败前的话', closed: true as const };
+  expect(staleDraft({ roundId: 'r-retry', attemptId: 'att-2', sequence: 1, text: '上次' }, seen, () => true)).toBe(false);
+  expect(staleDraft({ roundId: 'r-retry', attemptId: 'att-1', sequence: 1, text: '上次' }, seen, () => false)).toBe(true);
+
+  // 建议改 #4：leader 还没读过 readChat（chats.get('leader') 未初始化），直接执行 agent.login / agent.rescan / role.connect 必须生效
+  const h = await mountRealDesk();
+  await h.desk.engine({ kind: 'agent.login', roleId: 'leader', driverId: 'claude' });
+  expect(h.desk.worldFor('leader').chat.login).toBe('done');
+
+  await h.desk.engine({ kind: 'agent.rescan', roleId: 'leader' });
+  expect(h.desk.worldFor('leader').chat.scans).toBe(1);
+
+  await h.desk.engine({ kind: 'role.connect', roleId: 'leader', driverId: 'claude', model: 'sonnet' });
+  expect(h.desk.worldFor('leader').chat.connect).toBe('done');
+});
+
+it('keeps system.messages isolated from inbox, retains previous system messages on transient read failure, and re-reads delivered assignments', async () => {
+  const ref = roundRef('raw', 3);
+  const sysMsg: SystemMessage = {
+    itemId: 'sys-build-1',
+    kind: 'runtime.buildFailed',
+    category: 'error',
+    body: 'RawDesk 新版本没能构建成功，当前版本继续运行。',
+    details: {},
+    scope: 'world',
+    worldId: worldAddr.worldId,
+    createdAtMs: 1,
+    updatedAtMs: 2,
+  };
+  const agentCard: InboxItem = {
+    itemId: 'card-1',
+    sourceId: 'src-1',
+    kind: 'decision',
+    body: '是否切换方案？',
+    status: 'open',
+    sourceRole: leaderRole,
+    conversationId: 'owner/leader',
+    scope: 'world',
+    visibility: 'world',
+    worldId: worldAddr.worldId,
+  };
+  const dispatchCall = item(ref, 0, 'toolCall', JSON.stringify({ params: { offeredTo: leaderRole, body: '交付后测试撤回' } }), {
+    toolName: 'mcp__rawdesk__assignments_dispatch',
+    toolCallId: 'd-1',
+  });
+  const dispatchRes = item(
+    ref,
+    1,
+    'toolResult',
+    JSON.stringify({ status: 'applied', result: { assignment: { assignmentId: 'a-live-1', offeredTo: leaderRole } } }),
+    { toolName: 'mcp__rawdesk__assignments_dispatch', toolCallId: 'd-1' },
+  );
+  const deliveredAssign: AssignmentView = {
+    version: 2,
+    assignment: {
+      assignmentId: 'a-live-1',
+      dispatchCommandId: 'c-1',
+      scope: 'world',
+      worldId: worldAddr.worldId,
+      offeredTo: leaderRole,
+      origin: { role: rawRole, conversationId: 'direct/1', messageId: 'm-1' },
+      workspace: { ownerDeviceId: 'dev-1', rootId: 'r-1', relativePath: '.' },
+    },
+    state: { assignmentId: 'a-live-1', status: 'claimed', assignee: leaderRole, version: 2 },
+    worktrees: [],
+    deliveries: [{ artifacts: [], delivery: { assignmentId: 'a-live-1', deliveryId: 'del-1' } } as unknown as AssignmentView['deliveries'][number]],
+  };
+
+  const h = await mountRealDesk({
+    rounds: [{ round: ref, state: 'released', items: [dispatchCall, dispatchRes], unavailable: [] }],
+    inbox: [agentCard],
+    system: [sysMsg],
+  });
+  h.setAssignment('a-live-1', deliveredAssign);
+  await vi.advanceTimersByTimeAsync(1500);
+  await flush();
+
+  // 必须改 #4：系统消息独立存放，不进 inboxItems，无 sourceRole 也不被丢弃
+  expect(inboxItems(h.desk.world).map((i) => i.itemId)).toEqual(['card-1']);
+  expect(globalReminders(h.desk.world).map((r) => r.id)).toEqual(['sys-build-1']);
+
+  // 单次 systemMessages 读取失败时，保留上一次的系统提醒，不闪退清空
+  h.setSystem({ ok: false, error: { code: 'HOST_OFFLINE', retry: 'sameCommand', location: 'test', correlationId: '' } });
+  await vi.advanceTimersByTimeAsync(1500);
+  await flush();
+  expect(globalReminders(h.desk.world).map((r) => r.id)).toEqual(['sys-build-1']);
+
+  // 建议改 #1：已交货单子后续被撤回，下一次刷新必须重读到 withdrawn
+  h.setAssignment('a-live-1', {
+    ...deliveredAssign,
+    state: { assignmentId: 'a-live-1', status: 'withdrawn', assignee: leaderRole, version: 3 },
+  });
+  await vi.advanceTimersByTimeAsync(1500);
+  await flush();
+  expect(h.desk.world.dispatches?.get('a-live-1')?.state?.status).toBe('withdrawn');
+});

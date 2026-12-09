@@ -1,14 +1,13 @@
 import type { ApprovalCard } from '@rawdesk/contracts/approval';
 import type { CommandError, CreatedOrganization, RoleAddress } from '@rawdesk/contracts/base';
-import type { InboxItem } from '@rawdesk/contracts/owner';
+import type { InboxItem, SystemMessage } from '@rawdesk/contracts/owner';
 import type { BudgetSnapshot, OccupancyStatus } from '@rawdesk/contracts/round';
 import { agentLogin, desk, pickDirectory } from '../../shared/api/index.js';
 import type { PickedFolder } from './actions.js';
 import { emptyManage, position, worlds, type AgentSeat, type AgentSource, type ChatWorld, type ManageData, type Sending, type World } from './fixtures.js';
 import { effortName, harnessName } from './agents.js';
 import { errorText, repeats, type EngineOp, type Notice, type Repeat, type Subject } from './ops.js';
-import { supervision } from './view.js';
-import { systemItem } from './system-item.js';
+import { analyzeSubagents, relayOf, supervision } from './view.js';
 import { dispatchedIn } from './dispatch.js';
 import { staleDraft, type SeenDraft } from './draft-gate.js';
 import type { NotificationStatus, WakeStatus } from '@rawdesk/contracts/collaboration';
@@ -49,6 +48,26 @@ function emptyChat(roleId: string): ChatWorld {
   };
 }
 
+function ownSpeechMatches(r: ChatWorld['rounds']['rounds'][number], text: string): boolean {
+  const needle = text.trim();
+  if (!needle) return false;
+  return r.items.some((i) => {
+    if (i.activity.parentToolCallId) return false;
+    if (i.activity.kind === 'speech') return i.body.trim().startsWith(needle);
+    const relay = relayOf(i);
+    return !!relay && relay.recipients.length === 0 && relay.body.trim().startsWith(needle);
+  });
+}
+
+function hasNewOwnWork(r: ChatWorld['rounds']['rounds'][number], startCount: number): boolean {
+  const ownItems = r.items.filter((i) => !i.activity.parentToolCallId);
+  if (ownItems.length <= startCount) return false;
+  const sub = analyzeSubagents(r);
+  return ownItems
+    .slice(startCount)
+    .some((i) => ['toolCall', 'command', 'fileChange', 'subagent', 'backgroundTask'].includes(i.activity.kind) && !relayOf(i) && !sub.echo(i));
+}
+
 export class RealDesk {
   world: World;
   route: Route;
@@ -74,8 +93,14 @@ export class RealDesk {
   private pullAgain = false;
   /** 每个岗位最后显示过的正在说的话；收掉以后也留着，记成 closed（见 staleDraft） */
   private draftSeq = new Map<string, SeenDraft>();
-  /** 引擎已经说“清掉”、界面还留着的那段（见 draft） */
+  /** 引擎已经说“清掉”或快照确认已无草稿、界面还留着的那段（见 draft） */
   private draftEnded = new Set<string>();
+  /** 最近一次经推送写入草稿时的 ticket，避免更早发出的 readChat 误清空之后刚推送来的新草稿 */
+  private draftTicket = new Map<string, number>();
+  /** 草稿刚进入时这一轮已有的主岗位条目数，用来判断草稿清掉后模型是否已继续调工具 */
+  private draftStartItems = new Map<string, { roundId: string; count: number }>();
+  /** 已经历过一次无草稿快照核对（draftCleared 后若未落库 speech 且无新工作项，下一次读确认收起） */
+  private draftClearObserved = new Set<string>();
   /** 同一样东西两遍读撞上（推送补读和整遍轮询）：先发出去的晚回来，不能盖掉后发出去的。key → 已用上的最新一遍的号 */
   private ticket = 0;
   private landed = new Map<string, number>();
@@ -88,6 +113,7 @@ export class RealDesk {
       occupancy: new Map(),
       workers: { workers: [], position: position('workers') },
       inbox: { items: [], position: position('inbox') },
+      systemMessages: [],
       approvals: new Map(),
       dispatches: new Map(),
       rules: { version: 0, rules: [] },
@@ -112,6 +138,14 @@ export class RealDesk {
   private changed() {
     this.version++;
     for (const l of this.listeners) l();
+  }
+
+  private chatOf(roleId: string): ChatWorld {
+    const existing = this.chats.get(roleId);
+    if (existing) return existing;
+    const created = emptyChat(roleId);
+    this.chats.set(roleId, created);
+    return created;
   }
 
   worldFor(roleId: string): World {
@@ -204,10 +238,18 @@ export class RealDesk {
       after,
       (update) => {
         // 正在说的话（流式输出）：推送里直接带着这一轮说到哪儿的整段文字，放进 drafts 马上显示，不用再读一遍
-        const drafted = this.draft(roleId, update);
+        const drafted = this.draft(roleId, update, true);
         if (drafted) this.changed();
-        // 只带了正在说的话：不补读（一秒好几下）
-        if (drafted && !update.roundsChanged && update.messages.length === 0 && update.deliveries.length === 0 && !update.itemIds?.length) return;
+        // 纯 speechDraft 推送（不含 draftCleared / 轮变化 / 新消息 / 投递 / 事项）：无论是否被去重丢弃都不触发补读与全量刷新
+        const draftOnly =
+          update.speechDraft !== undefined &&
+          !update.draftCleared &&
+          !update.roundsChanged &&
+          update.messages.length === 0 &&
+          update.deliveries.length === 0 &&
+          !update.itemIds?.length &&
+          !update.blindReplies?.length;
+        if (draftOnly) return;
         // 先只补读对话和状态，马上显示；再整遍读一次，带上跟着来的卡、侧栏状态、收件箱
         void this.pull(roleId);
         void this.refresh();
@@ -224,21 +266,37 @@ export class RealDesk {
    * 推送里的正在说的话（speechDraft：这一轮说到哪儿的累计文本，带序号）和“说完了 / 重订了，清掉”（draftCleared）记进 chat.drafts。
    * 一个岗位同一时间只有一段在说；同一轮里序号比已经显示的旧就不要（推送乱序、读回来的比推送慢时不倒退）。有变化才返回 true
    */
-  private draft(roleId: string, update: { speechDraft?: { roundId: string; sequence: number; text: string }; draftCleared?: boolean }) {
+  private draft(
+    roleId: string,
+    update: { speechDraft?: { roundId: string; attemptId?: string; sequence: number; text: string }; draftCleared?: boolean },
+    fromPush = false,
+  ) {
     const chat = this.chats.get(roleId);
     if (!chat) return false;
     let changed = false;
     // “清掉”不马上删（老板 2026-12-08：“一会消失，然后一会又出现……就跟出 BUG 似的”）：引擎每有一笔新记录就重算一遍推送，
     // 赶上上一段刚记下、下一段还没放出来的空档也会发“清掉”，说完的那一下正式回复也要晚一点才读回来。先留着这段，
-    // 等读回来那一轮不在跑了、或者这段话已经正式记下来再收掉（readChat），下一段来了直接换掉
+    // 等读回来那一轮不在跑了、这段话已正式记下或模型已继续调工具再收掉（readChat），下一段来了直接换掉
     if (update.draftCleared && chat.drafts) this.draftEnded.add(roleId);
     const d = update.speechDraft;
+    if (!d) return changed;
+    const round = chat.rounds.rounds.find((r) => r.round.roundId === d.roundId);
+    const occRound = this.world.occupancy.get(roleId)?.attempt?.binding.round;
+    const attemptId = d.attemptId ?? (occRound?.roundId === d.roundId ? occRound.attemptId : undefined) ?? round?.round.attemptId;
+    const incoming = attemptId !== undefined ? { ...d, attemptId } : d;
     const seen = this.draftSeq.get(roleId);
-    const said = (text: string) => !!chat.rounds.rounds.find((r) => r.round.roundId === d?.roundId)?.items.some((i) => i.activity.kind === 'speech' && i.body.startsWith(text));
-    if (d && !staleDraft(d, seen, said) && chat.drafts?.[d.roundId] !== d.text) {
+    const said = (text: string) => !!round && ownSpeechMatches(round, text);
+    if (!staleDraft(incoming, seen, said) && chat.drafts?.[d.roundId] !== d.text) {
+      const sameSlot = chat.drafts?.[d.roundId] !== undefined;
       chat.drafts = { [d.roundId]: d.text };
-      this.draftSeq.set(roleId, { roundId: d.roundId, sequence: d.sequence, text: d.text });
+      this.draftSeq.set(roleId, { roundId: d.roundId, ...(attemptId !== undefined ? { attemptId } : {}), sequence: d.sequence, text: d.text });
+      if (fromPush) this.draftTicket.set(roleId, ++this.ticket);
+      if (!sameSlot || this.draftEnded.has(roleId)) {
+        const ownCount = round ? round.items.filter((i) => !i.activity.parentToolCallId).length : 0;
+        this.draftStartItems.set(roleId, { roundId: d.roundId, count: ownCount });
+      }
       this.draftEnded.delete(roleId);
+      this.draftClearObserved.delete(roleId);
       changed = true;
     }
     return changed;
@@ -337,21 +395,20 @@ export class RealDesk {
   }
 
   private async readInbox(company: CreatedOrganization) {
-    const [agent, system] = await Promise.all([this.readAgentItems(company), this.readSystemItems(company).catch(() => undefined)]);
+    const [agent, system] = await Promise.all([this.readAgentItems(company), this.readSystemMessages(company).catch(() => undefined)]);
+    // 引擎系统消息独立存进 world.systemMessages，不并入“找老板的事”（老板 2026-12-06）；单次读取失败保留上次结果，不清空
+    if (system !== undefined) this.world.systemMessages = system;
     if (!agent) return;
-    // 引擎自己的提醒和 Agent 的事分开给（system.messages / inbox.list），这里合回一处；同一条只留一份
-    const seen = new Set(agent.map((i) => i.itemId));
-    const items = [...agent, ...(system ?? []).filter((i) => !seen.has(i.itemId))];
     // 批准类的卡：待处理的每次都读（状态会变），处理过的读一次留着
     await Promise.all(
-      items
+      agent
         .filter((i) => i.kind === 'approval' && (i.status === 'open' || !this.world.approvals.has(i.itemId)))
         .map(async (i) => {
           const card = await desk.approval().approval(company.world, { itemId: i.itemId });
           if (card.ok) this.world.approvals.set(i.itemId, card.value as unknown as ApprovalCard);
         }),
     );
-    this.world.inbox = { ...this.world.inbox, items };
+    this.world.inbox = { ...this.world.inbox, items: agent };
   }
 
   /** Agent 找老板的事（inbox.list），一页页读完；读不到给 undefined，收件箱留着上一遍的 */
@@ -367,17 +424,17 @@ export class RealDesk {
     return items;
   }
 
-  /** 引擎发的提醒（system.messages），换成收件箱条目；读不到就当没有（老引擎没有这个读法） */
-  private async readSystemItems(company: CreatedOrganization) {
-    const items: InboxItem[] = [];
+  /** 引擎自己发的系统消息（system.messages），保留全部字段含可选 sourceRole；读取失败返回 undefined 保留上次数据 */
+  private async readSystemMessages(company: CreatedOrganization): Promise<SystemMessage[] | undefined> {
+    const messages: SystemMessage[] = [];
     let cursor: string | undefined;
     do {
       const page = await desk.owner().systemMessages(company.world, cursor === undefined ? {} : { cursor });
       if (!page.ok) return undefined;
-      items.push(...page.value.messages.flatMap((m) => systemItem(m) ?? []));
+      messages.push(...page.value.messages);
       cursor = page.value.position.nextCursor;
     } while (cursor !== undefined);
-    return items;
+    return messages;
   }
 
   private async readChat(roleId: string) {
@@ -400,15 +457,28 @@ export class RealDesk {
     // 读对话时引擎也带着正在说的话（打开对话时岗位正说到一半）。收掉正在说的那段：那一轮已经不在跑了（错过了“说完了”的推送也不留半截），
     // 或者引擎说过“清掉”、这段话也已经正式记进这一轮（和正式回复同一次读回来，中间不空一下）
     this.chats.set(roleId, chat);
-    if (conversation.ok) this.draft(roleId, conversation.value);
+    if (conversation.ok) this.draft(roleId, conversation.value, false);
+    // 引擎快照确认当前无在说草稿（且本次读发起后没有新草稿推入）：补置 draftEnded，防止错过 draftCleared 推送导致草稿整轮卡住或回弹
+    const snapshotNoDraft = conversation.ok && !conversation.value.speechDraft && (this.draftTicket.get(roleId) ?? 0) <= seq;
+    if (snapshotNoDraft && chat.drafts) this.draftEnded.add(roleId);
     for (const [roundId, text] of Object.entries(chat.drafts ?? {})) {
       const r = chat.rounds.rounds.find((x) => x.round.roundId === roundId);
-      const recorded = !!r && this.draftEnded.has(roleId) && r.items.some((i) => i.activity.kind === 'speech' && i.body.startsWith(text));
-      if ((r && r.state !== 'starting' && r.state !== 'inRound') || recorded) {
+      const ended = this.draftEnded.has(roleId);
+      const recorded = !!r && ended && ownSpeechMatches(r, text);
+      const start = this.draftStartItems.get(roleId);
+      const progressed = !!r && ended && snapshotNoDraft && hasNewOwnWork(r, start?.roundId === roundId ? start.count : 0);
+      const roundDone = !!r && r.state !== 'starting' && r.state !== 'inRound';
+      const empty = text.trim().length === 0;
+      const confirmedGone = ended && snapshotNoDraft && rounds.ok && (!r || this.draftClearObserved.has(roleId));
+      if (roundDone || recorded || progressed || empty || confirmedGone) {
         delete chat.drafts;
         const seen = this.draftSeq.get(roleId);
         if (seen) seen.closed = true;
         this.draftEnded.delete(roleId);
+        this.draftStartItems.delete(roleId);
+        this.draftClearObserved.delete(roleId);
+      } else if (ended && snapshotNoDraft && rounds.ok) {
+        this.draftClearObserved.add(roleId);
       }
     }
     // 先显示的话：引擎数据里对话和投递状态都有了这一条，就交给引擎数据显示（同一个 id，气泡不重挂）
@@ -423,17 +493,14 @@ export class RealDesk {
 
   /**
    * 对话里派出去的单子（派单工具的结果里带单号）各读一遍 assignments.read，工作现场“派单给 X”那一行带上状态。
-   * 撤回了、交过货的不会再变成别的样子，读到一次就不再读；别的每遍都读
+   * 已撤回的单子是终态，不再重读；已交货的单子按契约仍可被撤回或转派，继续重读
    */
   private async readDispatches(chat: ChatWorld) {
     const company = this.company;
     const known = this.world.dispatches ?? new Map();
     this.world.dispatches = known;
     if (!company) return;
-    const settled = (id: string) => {
-      const a = known.get(id);
-      return !!a && (a.state?.status === 'withdrawn' || a.deliveries.length > 0);
-    };
+    const settled = (id: string) => known.get(id)?.state?.status === 'withdrawn';
     const ids = [...new Set(chat.rounds.rounds.flatMap((r) => [...dispatchedIn(r).values()]))].filter((id) => !settled(id));
     await Promise.all(
       ids.map(async (assignmentId) => {
@@ -886,13 +953,12 @@ export class RealDesk {
         const occupancyGeneration = seat?.occupancyGeneration ?? generation;
         const selection = { accountRef: op.accountRef, driverId: op.driverId, ...(op.model ? { model: op.model } : {}) };
         outcome = await this.command('harness', 'occupancy.bindAccount', role, { selection, scope, occupancyGeneration, ...(occupancyGeneration > 0 ? { mode: 'carry' } : {}) }, seat?.bindingVersion ?? 0);
-        done = '已绑定账号';
+        done = '已绑定 Agent';
         break;
       }
       case 'agent.login': {
-        const chat = this.chats.get(op.roleId);
         const mark = (state?: 'pending' | 'done') => {
-          if (!chat) return;
+          const chat = this.chatOf(op.roleId);
           if (state) chat.login = state;
           else delete chat.login;
           this.changed();
@@ -906,17 +972,16 @@ export class RealDesk {
       }
       case 'agent.rescan': {
         const rescanned = await this.command('harness', 'agents.rescan', company.world, {});
-        const chat = this.chats.get(op.roleId);
-        if (rescanned.ok && chat) {
+        if (rescanned.ok) {
+          const chat = this.chatOf(op.roleId);
           chat.scans = (chat.scans ?? 0) + 1;
           this.changed();
         }
         return;
       }
       case 'role.connect': {
-        const chat = this.chats.get(op.roleId);
         const mark = (state?: 'pending' | 'done') => {
-          if (!chat) return;
+          const chat = this.chatOf(op.roleId);
           if (state) chat.connect = state;
           else delete chat.connect;
           this.changed();
@@ -999,7 +1064,7 @@ export class RealDesk {
       case 'role.replace': {
         const selection = { accountRef: op.accountRef, driverId: op.driverId, ...(op.model ? { model: op.model } : {}) };
         outcome = await this.command('harness', 'occupancy.replace', role, { occupancyGeneration: generation, selection, mode: op.mode });
-        done = op.mode === 'carry' ? '已更换账号，保留上下文' : '已更换账号，清空上下文';
+        done = op.mode === 'carry' ? '已更换 Agent，保留上下文' : '已更换 Agent，清空上下文';
         break;
       }
       case 'role.stopSubagent': {
@@ -1031,6 +1096,7 @@ export class RealDesk {
         if (op.kind === 'assignment.transfer' && !toRole) return this.say({ tone: 'error', text: '未找到目标岗位' });
         const params = { actionId: id(), assignmentId: op.assignmentId, stateVersion: a.state?.version ?? a.version ?? 1, reason: op.reason, ...(toRole ? { toRole } : {}) };
         outcome = await this.command('collaboration', op.kind === 'assignment.withdraw' ? 'assignments.withdraw' : 'assignments.transfer', a.assignment.origin.role, params);
+        if (outcome.ok) this.world.dispatches?.delete(op.assignmentId);
         done = op.kind === 'assignment.withdraw' ? '已撤回任务' : '已转派';
         break;
       }
@@ -1038,6 +1104,7 @@ export class RealDesk {
         const a = this.findAssignment(op.assignmentId);
         if (!a) return this.say({ tone: 'error', text: '无法读取任务，请刷新后重试' });
         outcome = await this.command('work', 'assignments.returnForRework', a.assignment.origin.role, { assignmentId: op.assignmentId, messageId: id(), body: op.body });
+        if (outcome.ok) this.world.dispatches?.delete(op.assignmentId);
         done = '已退回返工';
         break;
       }
@@ -1055,7 +1122,7 @@ export class RealDesk {
         if (x.ok) {
           const ref = (x.value as { accountRef?: string } | undefined)?.accountRef ?? op.configRef;
           this.manage.accounts.push({ accountRef: ref, driverId: op.driverId, configRef: op.configRef, authMode: op.authMode });
-          done = `已添加账号：${ref}`;
+          done = `已添加 Agent：${ref}`;
         }
         outcome = x;
         break;

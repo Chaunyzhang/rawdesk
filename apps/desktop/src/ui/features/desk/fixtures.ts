@@ -2,7 +2,7 @@ import type { ApprovalCard, IrreversibleRule, RuleSet } from '@rawdesk/contracts
 import type { CreatedOrganization, ExecutionScope, RegisteredWorkspaceRoot, Message, OrganizationObject, OrganizationRelation, OrganizationSnapshot, RoleAddress, SnapshotPosition } from '@rawdesk/contracts/base';
 import type { DeliveryStatus, MessageDelivery } from '@rawdesk/contracts/intervention';
 import type { RoundActivityItem, RoundActivitySnapshot, RoundActivityView } from '@rawdesk/contracts/original';
-import type { GrantSnapshot, InboxItem, InboxSnapshot } from '@rawdesk/contracts/owner';
+import type { GrantSnapshot, InboxItem, InboxSnapshot, SystemMessage } from '@rawdesk/contracts/owner';
 import type { BudgetSnapshot, OccupancyStatus, RoundAttemptState, RoundRef } from '@rawdesk/contracts/round';
 import type { NotificationStatus, WakeStatus } from '@rawdesk/contracts/collaboration';
 import type { LiveResource } from '@rawdesk/contracts/driver';
@@ -398,6 +398,8 @@ export interface World {
   seats?: Map<string, AgentSeat>;
   workers: WorkerList;
   inbox: InboxSnapshot;
+  /** 引擎自己发给老板的系统消息（system.messages：报错、提醒、通知），独立于“找老板的事”（老板 2026-12-06） */
+  systemMessages?: SystemMessage[];
   /** approvals.read 的结果，按收件箱条目 ID */
   approvals: Map<string, ApprovalCard>;
   chat: ChatWorld;
@@ -496,7 +498,7 @@ function world(a: Amount, org: OrgShape): World {
     x.boss ? [{ relationId: `link:${x.boss}:${x.id}`, kind: 'link', from: { kind: 'role', id: x.boss }, to: { kind: 'role', id: x.id } }] : [],
   );
   const objects: OrganizationObject[] = [
-    { subject: { kind: 'world', id: worldId }, version: 1, archived: false, values: { displayName: '一人公司', executionScope: { scope: 'world', worldId }, relations } },
+    { subject: { kind: 'world', id: worldId }, version: 1, archived: false, values: { displayName: '我的世界', executionScope: { scope: 'world', worldId }, relations } },
     ...a.businesses.map((_, b): OrganizationObject => ({
       subject: { kind: 'node', id: `business-${b}` },
       version: 1,

@@ -5,7 +5,7 @@ import type { AssignmentView } from '@rawdesk/contracts/work';
 import { item, message, roundRef, worlds } from '../../src/ui/features/desk/fixtures.js';
 import type { World } from '../../src/ui/features/desk/fixtures.js';
 import { dispatchedIn } from '../../src/ui/features/desk/dispatch.js';
-import { systemItem } from '../../src/ui/features/desk/system-item.js';
+import { isSystemMessageOpen } from '../../src/ui/features/desk/system-item.js';
 import { chatView, globalReminders, inboxItems } from '../../src/ui/features/desk/view.js';
 
 const base = worlds.typical;
@@ -101,26 +101,26 @@ const defaults: SystemMessage = {
   state: 'active',
 };
 
-it('turns the engine notices into inbox items: open while active, done once cleared', () => {
-  expect(systemItem(notice({}))).toMatchObject({ kind: 'execution.accountMissing', status: 'open', sourceRole: leader.address, conversationId: `owner/${leader.address.roleId}` });
-  expect(systemItem(notice({ state: 'cleared' }))?.status).toBe('resolved');
+it('tracks open vs cleared engine system messages without dropping role-less messages', () => {
+  expect(isSystemMessageOpen(notice({}))).toBe(true);
+  expect(isSystemMessageOpen(notice({ state: 'cleared' }))).toBe(false);
   // 出错类没有 state：一直开着，老板在本机关上
-  expect(systemItem(notice({ kind: 'runtime.failed', category: 'error', state: undefined }))?.status).toBe('open');
-  expect(systemItem(notice({ kind: 'organization.changed', category: 'notification', state: undefined, details: { handled: true } }))?.status).toBe('resolved');
-  expect(systemItem(notice({ sourceRole: undefined }))).toBeUndefined();
+  expect(isSystemMessageOpen(notice({ kind: 'runtime.failed', category: 'error', state: undefined }))).toBe(true);
+  expect(isSystemMessageOpen(notice({ kind: 'organization.changed', category: 'notification', state: undefined, details: { handled: true } }))).toBe(false);
+  expect(isSystemMessageOpen(notice({ kind: 'runtime.buildFailed', category: 'error', state: undefined, sourceRole: undefined }))).toBe(true);
 });
 
-it('puts a role-has-no-Agent notice on top of that role chat and a runtime failure in the corner, never as a question', () => {
+it('keeps system messages out of inboxItems, puts execution reminders in role chat and runtime/budget notices in globalReminders', () => {
   const mine = { ...leader.address, roleId };
-  const own = systemItem(notice({ sourceRole: mine }))!;
-  const failed = systemItem(notice({ itemId: 'rt-1', kind: 'runtime.failed', category: 'error', state: undefined, body: 'RawDesk 换新版本没成功。' }))!;
-  const budget = systemItem(notice({ itemId: 'b-1', kind: 'budget.alert', category: 'notification', state: undefined, body: '这个世界的预算已用到 80%。', sourceRole: mine }))!;
-  const w: World = { ...base, inbox: { ...base.inbox, items: [own, failed, budget] } };
+  const own = notice({ sourceRole: mine });
+  const failed = notice({ itemId: 'rt-1', kind: 'runtime.failed', category: 'error', state: undefined, body: 'RawDesk 换新版本没成功。' });
+  const budget = notice({ itemId: 'b-1', kind: 'budget.alert', category: 'notification', state: undefined, body: '这个世界的预算已用到 80%。', sourceRole: undefined });
+  const w: World = { ...base, inbox: { ...base.inbox, items: [] }, systemMessages: [own, failed, budget] };
   const chat = chatView(w);
   expect(chat.reminders.map((r) => r.body)).toEqual(['Leader还没选 Agent。选好后就能开工。']);
   expect(chat.asks.map((a) => a.id)).not.toContain(budget.itemId);
-  expect(globalReminders(w).map((r) => r.body)).toEqual(['RawDesk 换新版本没成功。']);
-  expect(inboxItems(w)).toHaveLength(3);
+  expect(globalReminders(w).map((r) => r.body)).toEqual(['RawDesk 换新版本没成功。', '这个世界的预算已用到 80%。']);
+  expect(inboxItems(w)).toHaveLength(0);
 });
 
 it('keeps an answered question in the round that asked it, and an open one at the end of the chat', () => {

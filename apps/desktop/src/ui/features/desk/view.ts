@@ -1,7 +1,7 @@
 import type { ApprovalCard, ApprovalState } from '@rawdesk/contracts/approval';
 import type { Message, WorkspaceRef } from '@rawdesk/contracts/base';
 import type { RoundActivityItem, RoundActivityView } from '@rawdesk/contracts/original';
-import type { InboxItem } from '@rawdesk/contracts/owner';
+import type { InboxItem, SystemMessage } from '@rawdesk/contracts/owner';
 import type { BudgetSnapshot, OccupancyStatus } from '@rawdesk/contracts/round';
 import type { OrganizationRelation, RoleSettings } from '@rawdesk/contracts/organization';
 import type { Stage } from '@rawdesk/contracts/update';
@@ -9,8 +9,9 @@ import type { AssignmentView } from '@rawdesk/contracts/work';
 import type { AgentSource, ChatWorld, World } from './fixtures.js';
 import { repeats, type Repeat } from './ops.js';
 import { nodeOf, supervises } from './scope.js';
-import { workText } from './work-text.js';
-import { dispatchedIn } from './dispatch.js';
+import { toolInput, workText } from './work-text.js';
+import { dispatchReceiptsIn, type DispatchReceipt, type RoleNotReadyReason } from './dispatch.js';
+import { isSystemKind, isSystemMessageOpen } from './system-item.js';
 
 /*
  * 接口数据 → 页面要显示的样子。规则都在这一处（Spec §3“接口对照”和 §7 的决定）：
@@ -105,11 +106,11 @@ export interface SidebarView {
 }
 
 /**
- * 收件箱里给老板看的条目：去掉组织变更（organization.changed）。老板 2026-12-06：岗位按交代改组织、自己建岗位都不用他拍板，
- * 要他决策的是岗位拿不准的事；组织变更在岗位设置的“修改记录”里看。引擎别再把它放进收件箱是 Chaunyzhang/rawdesk#19，界面先自己滤。
- * “找老板的事”的件数和列表（待处理、已处理）、对话里的卡、全局提醒都从这里取，不直接读收件箱快照；岗位状态不看收件箱，只听引擎（见 agentStatus）
+ * 收件箱里给老板看的条目：只放 Agent 发的卡，排除组织变更与一切引擎系统消息（execution.*、runtime.*、budget.*）。
+ * 老板 2026-12-06：“只有 Agent 发的卡片，那才是找老板的事。引擎自己发的消息分三类，都不进‘找老板的事’。”
+ * “找老板的事”的件数和列表（待处理、已处理）、对话里的卡、通知都只从这里取；系统消息单独走 world.systemMessages（见 reminders / globalReminders）。
  */
-export const inboxItems = (w: Pick<World, 'inbox'>) => w.inbox.items.filter((i) => i.kind !== 'organization.changed');
+export const inboxItems = (w: Pick<World, 'inbox'>) => w.inbox.items.filter((i) => !isSystemKind(i.kind));
 
 /** 一个人归谁管：临时 Worker 顺着 worker.parent 往上找到派它的正式岗位（Worker 再派的也算），岗位就是自己 */
 function ownerOf(w: Pick<World, 'workers'>, roleId: string): string {
@@ -372,17 +373,17 @@ export interface WorkView {
   failed: boolean;
   /** 还没出结果时的最新进度（latestProgress） */
   progress?: string;
-  /** 派单那一件：这单现在怎么样了（读到了才有） */
-  dispatch?: { state: DispatchState; text: string };
-  /** 派单那一件：接单的岗位（单子读到了才有），点一下打开它的对话 */
+  /** 派单那一件：这单现在怎么样了（读到了或回执带了阻断原因才有） */
+  dispatch?: { state: DispatchState; text: string; reasonCode?: RoleNotReadyReason; reason?: string; retryAtMs?: number };
+  /** 派单那一件：接单的岗位（单子读到了且属于本世界未归档岗位才有），点一下打开它的对话 */
   roleId?: string;
   /** 交给子代理那一件：子代理的只读记录，点开看 */
   record?: SubagentRecord;
 }
 
 /**
- * 厂商自带子代理（Claude Code 的 Agent / Task）的只读记录（老板 2026-12-08：“它官方默认的子代理能不能像普通的 Agent 一样打开它的对话流”）：
- * 先是派它时交代的任务（派它那次调用入参里的 prompt），然后按先后是它做的事、说的话（activity.parentToolCallId 是派它的那次调用）。
+ * 厂商自带子代理（Claude Code 的 Agent / Task、Antigravity 的 invoke_subagent 等）的只读记录（老板 2026-12-08：“它官方默认的子代理能不能像普通的 Agent 一样打开它的对话流”）：
+ * 先是派它时交代的任务（派它那次调用入参里的 prompt），然后按先后是它做的事、说的话（activity.parentToolCallId 指向派它的调用，支持嵌套子代理）。
  * 子代理不是岗位，没法插话、叫停；要能插话就派 Worker（assignments_delegate）。
  */
 export interface SubagentRecord {
@@ -392,7 +393,7 @@ export interface SubagentRecord {
 
 /**
  * 派出去的单子现在的样子（老板 2026-12-08：“你就先把这个界面做明白”）：
- * offered 待领取；waiting 接单的岗位没连 Agent，领不了（引擎同时给老板发“还没选 Agent”的提醒）；claimed 进行中；
+ * offered 待领取；waiting 接单的岗位未就绪（没连 Agent / 不可用 / 需重新登录 / 额度用完 / 限流）；claimed 进行中；
  * delivered 交过货（退回返工引擎不记状态，退回后也还是已交货）；withdrawn 已撤回
  */
 export type DispatchState = 'offered' | 'waiting' | 'claimed' | 'delivered' | 'withdrawn';
@@ -404,14 +405,106 @@ const dispatchText: Record<DispatchState, string> = {
   withdrawn: '已撤回',
 };
 
-export function dispatchState(w: Pick<World, 'agents'>, a: AssignmentView): DispatchState {
-  const status = a.state?.status ?? (a.claim ? 'claimed' : 'offered');
-  if (status === 'withdrawn') return 'withdrawn';
-  if (a.deliveries.length > 0) return 'delivered';
-  if (status === 'claimed') return 'claimed';
-  const to = a.state?.assignee?.roleId ?? a.assignment.offeredTo?.roleId;
+type AssignmentViewWithReason = AssignmentView & {
+  reasonCode?: RoleNotReadyReason;
+  reason?: string;
+  retryAtMs?: number;
+};
+
+type DispatchWorld = Pick<World, 'agents'> & Partial<Pick<World, 'occupancy' | 'systemMessages'>>;
+
+function formatClock(retryAtMs: number): string {
+  const date = new Date(retryAtMs);
+  return `${date.getHours()}点${String(date.getMinutes()).padStart(2, '0')}分`;
+}
+
+function notReadyLabel(code: RoleNotReadyReason, retryAtMs?: number): string {
+  const hasTime = retryAtMs !== undefined && Number.isFinite(retryAtMs);
+  switch (code) {
+    case 'notConnected':
+      return '等待连接 Agent';
+    case 'agentUnavailable':
+      return 'Agent 不可用';
+    case 'loginRequired':
+      return '需重新登录';
+    case 'quotaExhausted':
+      return hasTime ? `额度已用完（预计 ${formatClock(retryAtMs)}恢复）` : '额度已用完';
+    case 'rateLimited':
+      return hasTime ? `限流中（预计 ${formatClock(retryAtMs)}恢复）` : '限流中';
+  }
+}
+
+function systemReminderState(messages: readonly SystemMessage[] | undefined, roleId: string, kind: SystemMessage['kind']): 'active' | 'cleared' | undefined {
+  if (!messages) return undefined;
+  const matching = messages.filter((m) => m.kind === kind && m.sourceRole?.roleId === roleId);
+  if (matching.length === 0) return undefined;
+  if (matching.some((m) => isSystemMessageOpen(m))) return 'active';
+  return 'cleared';
+}
+
+export function dispatchStatus(
+  w: DispatchWorld,
+  a: AssignmentView | undefined,
+  receipt?: DispatchReceipt,
+): NonNullable<WorkView['dispatch']> | undefined {
+  const view = a as AssignmentViewWithReason | undefined;
+  const rawCode = view?.reasonCode ?? receipt?.reasonCode;
+  const rawReason = view?.reason ?? receipt?.reason;
+  const rawRetryAtMs = view?.retryAtMs ?? receipt?.retryAtMs;
+  if (!a && !rawCode) return undefined;
+
+  const status = a?.state?.status ?? (a?.claim ? 'claimed' : receipt?.claimed ? 'claimed' : 'offered');
+  if (status === 'withdrawn') return { state: 'withdrawn', text: dispatchText.withdrawn };
+  if ((a?.deliveries.length ?? 0) > 0) return { state: 'delivered', text: dispatchText.delivered };
+
+  const to = a?.state?.assignee?.roleId ?? a?.claim?.claimant.role.roleId ?? a?.assignment.offeredTo?.roleId ?? receipt?.worker?.roleId;
+  const attemptState = to ? w.occupancy?.get(to)?.attempt?.state : undefined;
+  const running = attemptState === 'starting' || attemptState === 'inRound';
+  if (running) {
+    const liveState: DispatchState = status === 'claimed' ? 'claimed' : 'offered';
+    return { state: liveState, text: dispatchText[liveState] };
+  }
+
+  // 未交货、未撤回、且目标岗位尚未开工：即使一步派活已自动置 claimed，也必须核对目标岗位当前绑定与回执里的未就绪原因
   const agent = to ? w.agents?.get(to) : undefined;
-  return agent === 'missing' || agent === 'unavailable' ? 'waiting' : 'offered';
+  let blockedCode: RoleNotReadyReason | undefined;
+  if (agent === 'missing') blockedCode = 'notConnected';
+  else if (agent === 'unavailable' || agent === 'suspectedIdentityChange') blockedCode = 'agentUnavailable';
+
+  if (!blockedCode && to && w.systemMessages) {
+    if (systemReminderState(w.systemMessages, to, 'execution.accountMissing') === 'active') blockedCode = 'notConnected';
+    else if (systemReminderState(w.systemMessages, to, 'execution.ACCOUNT_LOGIN_REQUIRED') === 'active') blockedCode = 'loginRequired';
+    else if (systemReminderState(w.systemMessages, to, 'execution.ACCOUNT_QUOTA_EXHAUSTED') === 'active') blockedCode = 'quotaExhausted';
+  }
+
+  if (!blockedCode && rawCode) {
+    const connectedNow = agent === 'explicit' || agent === 'legacy';
+    const staleConnection = (rawCode === 'notConnected' || rawCode === 'agentUnavailable') && connectedNow;
+    const staleLogin = rawCode === 'loginRequired' && !!to && systemReminderState(w.systemMessages, to, 'execution.ACCOUNT_LOGIN_REQUIRED') === 'cleared';
+    const staleQuota = rawCode === 'quotaExhausted' && !!to && systemReminderState(w.systemMessages, to, 'execution.ACCOUNT_QUOTA_EXHAUSTED') === 'cleared';
+    if (!staleConnection && !staleLogin && !staleQuota) blockedCode = rawCode;
+  }
+
+  if (blockedCode) {
+    const retryAtMs = (blockedCode === 'quotaExhausted' || blockedCode === 'rateLimited') && rawRetryAtMs !== undefined && Number.isFinite(rawRetryAtMs)
+      ? rawRetryAtMs
+      : undefined;
+    const reason = rawCode === blockedCode ? rawReason : undefined;
+    return {
+      state: 'waiting',
+      text: notReadyLabel(blockedCode, retryAtMs),
+      reasonCode: blockedCode,
+      ...(reason ? { reason } : {}),
+      ...(retryAtMs !== undefined ? { retryAtMs } : {}),
+    };
+  }
+
+  const resolved: DispatchState = status === 'claimed' ? 'claimed' : 'offered';
+  return { state: resolved, text: dispatchText[resolved] };
+}
+
+export function dispatchState(w: DispatchWorld, a: AssignmentView, receipt?: DispatchReceipt): DispatchState {
+  return dispatchStatus(w, a, receipt)?.state ?? 'offered';
 }
 
 export interface AskView {
@@ -425,7 +518,7 @@ export interface AskView {
    */
   side: 'owner' | 'agent';
   /**
-   * 话下面那行小字（老板 2026-12-06 经 Pro 会话转来，用标准产品用语）：
+   * 话下面那行小字（老板 2026-12-06 定，用标准产品用语）：
    * inject 进行中这一轮里后插的话还没插进去（待插入）；afterRound 岗位在忙或排到下一轮（排队中）；
    * waitStart 还没进任何一轮、岗位没在忙（未开始）；unconfirmed 没确认送到（未确认送达）；failed 发送回执报错、引擎没收到（未发送，旁边“重试”）。
    * 开轮那句话、已经送到的、刚发出去还在等回执的都不写。
@@ -460,8 +553,8 @@ export interface RoundSegment {
 export interface RoundView {
   id: string;
   /**
-   * 这一轮按时间排好的几段（Pro 会话 2026-12-06：插话被收进轮里时气泡从底部飞到轮的最上面，跳了约 430px）：
-   * 开轮那批话在第一段；轮里后插的话落在它送进这一轮的那一刻（轮里最早那条 intervention 记录的提交序号，和话、记录是同一个公司库的提交序号），从它起另起一段；
+   * 这一轮按时间排好的几段（2026-12-06 实测：插话被收进轮里时气泡从底部飞到轮的最上面，跳了约 430px）：
+   * 开轮那批话在第一段；轮里后插的话落在它送进这一轮的那一刻（轮里最早那条 intervention 记录的提交序号，和话、记录是同一个世界库的提交序号），从它起另起一段；
    * 还在等着插进去（待插入）时排在这一轮最后，就是“现在”，送进去时后面没有新记录就不挪。最后一段可能只有等着插进去的话：正在说的那段（draft）画在它们前面。
    * 页面照这个顺序画；asks / work / reply 是整轮合起来的。
    */
@@ -483,21 +576,21 @@ export interface RoundView {
   unavailable: number;
   /**
    * 模型在这一轮里动过手：说了话、调了工具、跑了命令、改了文件、出了思考记录……（message / intervention / interrupt / vendorEvent 之外的任何一条记录），或者正在说（有 draft）。
-   * 没动过手时这轮里挂着的 queued / dispatching 都是开轮那批话，不写投递说明；Pro 也用它判断（2026-12-06）。
+   * 没动过手时这轮里挂着的 queued / dispatching 都是开轮那批话，不写投递说明；各视图共用该判断（2026-12-06）。
    */
   acted: boolean;
 }
 
 /**
- * 引擎发的系统提醒（kind 以 execution. / runtime. 开头的收件箱条目）：不做成决策卡（老板 2026-12-06：“它就是一个提醒，那你做一个横幅卡片就好了”）。
- * execution.* 属于某个岗位，在它的对话页顶上出横幅；runtime.* 是全局的，在窗口右下角出卡。“找老板的事”里照旧列着。
+ * 引擎发的系统消息（system.messages：报错、提醒、通知）：不进“找老板的事”，也不做成决策卡（老板 2026-12-06）。
+ * 属于某个岗位的 execution.* 在它的对话页顶上出横幅；runtime.*、budget.alert 及无 sourceRole 的系统消息在窗口右下角出卡。
  */
 export interface ReminderView {
   id: string;
   kind: string;
-  roleId: string;
-  /** 发提醒的岗位名：全局卡的标题前写“岗位名 · ” */
-  role: string;
+  roleId?: string;
+  /** 发提醒的岗位名：全局卡的标题前写“岗位名 · ”；世界级系统消息没有岗位 */
+  role?: string;
   body: string;
   /** 本机“关上”记的是 条目 id + 更新时间：同一条更新了会再出来 */
   stamp: string;
@@ -565,8 +658,16 @@ function deliveredId(body: string): string | undefined {
  * 还在等着插进去的（待插入）排在最后，也就是“现在”。
  * 说的话（回复、传话）见 repliesOf。不知道位置的话排到最后。
  */
-function segmentsOf(w: World, view: RoundActivityView, asks: AskView[], sentAt: (a: AskView) => number, said: Map<string, ReplyView>, all = view): RoundSegment[] {
-  const work = new Map(workView(w, view, all).map((x) => [x.id, x]));
+function segmentsOf(
+  w: World,
+  view: RoundActivityView,
+  asks: AskView[],
+  sentAt: (a: AskView) => number,
+  said: Map<string, ReplyView>,
+  all = view,
+  precomputedWork?: WorkView[],
+): RoundSegment[] {
+  const work = new Map((precomputedWork ?? workView(w, view, all)).map((x) => [x.id, x]));
   const delivered = new Map<string, number>();
   for (const i of view.items) {
     const id = i.activity.kind === 'intervention' ? deliveredId(i.body) : undefined;
@@ -605,18 +706,15 @@ function segmentsOf(w: World, view: RoundActivityView, asks: AskView[], sentAt: 
  * toolCall 的正文是入参 JSON（{ target, params: { messageId, conversationId, body, recipients } }）。发给岗位、认得出正文的才算传话；
  * 收件人是空的、发进自己和老板的对话（owner/…）的，是用工具说给老板的话（2026-12-08 实测 RAW 会这么回老板），recipients 为空。认不出照普通的一件事画
  */
-function relayOf(i: RoundActivityItem): { messageId?: string; body: string; recipients: string[] } | undefined {
+export function relayOf(i: RoundActivityItem): { messageId?: string; body: string; recipients: string[] } | undefined {
   if (i.activity.kind !== 'toolCall' || !/conversation[._]send$/.test(i.activity.toolName ?? '')) return undefined;
-  try {
-    const params = (JSON.parse(i.body) as { params?: { messageId?: unknown; conversationId?: unknown; body?: unknown; recipients?: unknown } }).params;
-    if (!params || typeof params.body !== 'string' || !Array.isArray(params.recipients)) return undefined;
-    const recipients = params.recipients.map((r: unknown) => (r as { roleId?: unknown } | null)?.roleId).filter((id): id is string => typeof id === 'string');
-    const toOwner = params.recipients.length === 0 && typeof params.conversationId === 'string' && params.conversationId.startsWith('owner/');
-    if (!recipients.length && !toOwner) return undefined;
-    return { ...(typeof params.messageId === 'string' ? { messageId: params.messageId } : {}), body: params.body, recipients };
-  } catch {
-    return undefined;
-  }
+  const input = toolInput(i.body);
+  const rawParams = input?.['params'] && typeof input['params'] === 'object' ? (input['params'] as Record<string, unknown>) : input;
+  if (!rawParams || typeof rawParams['body'] !== 'string' || !Array.isArray(rawParams['recipients'])) return undefined;
+  const recipients = rawParams['recipients'].map((r: unknown) => (r as { roleId?: unknown } | null)?.roleId).filter((id): id is string => typeof id === 'string');
+  const toOwner = rawParams['recipients'].length === 0 && typeof rawParams['conversationId'] === 'string' && rawParams['conversationId'].startsWith('owner/');
+  if (!recipients.length && !toOwner) return undefined;
+  return { ...(typeof rawParams['messageId'] === 'string' ? { messageId: rawParams['messageId'] } : {}), body: rawParams['body'], recipients };
 }
 
 /** 字两两一组（去掉空白和标点）数重合的比例，0 到 1 */
@@ -649,7 +747,7 @@ const retold = (said: string, before: string) => said === before || overlap(said
  * 给老板的话紧接着又说一遍（见 retold）只留先说的那段；中间做过事就不比了。
  * 引擎把岗位发给别的岗位的信也记成 speech（speechSource 是 message，带 messageId、收件人）：派单、交货这些命令顺带发的，那条命令本身画成一件事，信不当回复
  */
-function repliesOf(w: World, view: RoundActivityView): Map<string, ReplyView> {
+function repliesOf(w: World, view: RoundActivityView, subEcho: (i: RoundActivityItem) => boolean = () => false): Map<string, ReplyView> {
   const failed = new Set(view.items.filter((i) => i.activity.kind === 'toolResult' && i.activity.isError).map((i) => i.activity.toolCallId));
   const relays = view.items.flatMap((i) => relayOf(i) ?? []);
   const relayIds = new Set(relays.flatMap((r) => r.messageId ?? []));
@@ -660,9 +758,10 @@ function repliesOf(w: World, view: RoundActivityView): Map<string, ReplyView> {
   const letter = (i: RoundActivityItem) => i.activity.speechSource === 'message' && (i.recipients?.length ?? 0) > 0;
   const out = new Map<string, ReplyView>();
   const sent = new Set<string>();
-  // 上一段说给老板的话；做了事就清掉
+  // 上一段说给老板的话；做了实际的事就清掉（子代理过程回声不算做过事，不能打断重复回复去重）
   let last: string | undefined;
   for (const i of view.items) {
+    if (subEcho(i)) continue;
     if (isWork(i)) {
       last = undefined;
       continue;
@@ -690,85 +789,321 @@ function repliesOf(w: World, view: RoundActivityView): Map<string, ReplyView> {
   return out;
 }
 
-/** 找老板的那次调用（inbox.ask、inbox.requestMaterial）问的是哪件事：入参 params.itemId */
+/** 找老板的那次调用（inbox.ask、inbox.requestMaterial）问的是哪件事：入参 params.itemId（兼容 Claude / Codex / Antigravity 工具名与包装） */
 function asksOwner(i: RoundActivityItem): string | undefined {
-  if (i.activity.kind !== 'toolCall' || !/^mcp__rawdesk__inbox_(ask|request_material)$/.test(i.activity.toolName ?? '')) return undefined;
-  try {
-    const id = (JSON.parse(i.body) as { params?: { itemId?: unknown } }).params?.itemId;
-    return typeof id === 'string' && id ? id : undefined;
-  } catch {
-    return undefined;
-  }
+  if (i.activity.kind !== 'toolCall' || !/^(?:(?:mcp__)?rawdesk(?:__|:))?inbox[._](ask|request_material|requestMaterial)$/.test(i.activity.toolName ?? '')) return undefined;
+  const input = toolInput(i.body);
+  const params = input?.['params'] && typeof input['params'] === 'object' ? (input['params'] as Record<string, unknown>) : input;
+  const id = params?.['itemId'];
+  return typeof id === 'string' && id ? id : undefined;
 }
 
 /** 做的事：工具调用、命令、改文件、子代理、后台任务；传话（发消息工具）不算，见 repliesOf */
 const isWork = (i: RoundActivityItem) => ['toolCall', 'command', 'fileChange', 'subagent', 'backgroundTask'].includes(i.activity.kind) && !relayOf(i);
 
+const parseJsonObject = (s: string | undefined): Record<string, unknown> | undefined => {
+  if (!s) return undefined;
+  try {
+    const v: unknown = JSON.parse(s);
+    return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+const nonEmptyStr = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+
+/** 各家驱动派子代理的工具（Claude Code 的 Agent / Task、Antigravity 的 invoke_subagent） */
+const subagentTool = (i: RoundActivityItem) => /^(Agent|Task|invoke_subagent)$/.test(i.activity.toolName ?? '');
+
+interface SubagentAnalysis {
+  echo: (i: RoundActivityItem) => boolean;
+  taskToCall: Map<string, string>;
+  failedByCall: Set<string>;
+}
+
+/**
+ * 整轮共享的子代理关联分析（跨 all.items 与 latestProgress）：
+ * 1. 从显式调用（Agent / Task / invoke_subagent / 带 toolName 的 subagent）收集 calls；
+ * 2. 从 activity.toolCallId/taskId、JSON 正文里的 tool_use_id/task_id/child.taskId、vendorResult 及 latestProgress 建立 taskId <-> toolCallId 映射；
+ * 3. 运行中仅带 taskId 的过程事件（background_tasks_changed、driver.subagent 等在 toolResult / task_started 到达前），按 description 或出现顺序挂回尚未绑定的派出调用，避免运行中画出一排空“交给子代理”；
+ * 4. Codex 无 toolName 的子代理（item/started + item/completed 共用同一 toolCallId）及独立 taskId 的多次过程事件合并为一条，失败状态同步到主项。
+ */
+export function analyzeSubagents(all: RoundActivityView): SubagentAnalysis {
+  const calls = new Set<string>();
+  const callOrder: string[] = [];
+  const callIndex = new Map<string, number>();
+  const callDesc = new Map<string, string>();
+
+  for (let idx = 0; idx < all.items.length; idx++) {
+    const i = all.items[idx]!;
+    if (i.activity.kind !== 'toolResult' && i.activity.toolName && i.activity.toolCallId && (subagentTool(i) || i.activity.kind === 'subagent')) {
+      const id = i.activity.toolCallId;
+      if (!calls.has(id)) {
+        calls.add(id);
+        callOrder.push(id);
+        callIndex.set(id, idx);
+      }
+      const input = toolInput(i.body);
+      const desc = nonEmptyStr(input?.['description']) ?? nonEmptyStr(input?.['Role']) ?? nonEmptyStr(input?.['prompt']) ?? nonEmptyStr(input?.['Prompt']);
+      if (desc && !callDesc.has(id)) callDesc.set(id, desc);
+    }
+  }
+
+  const taskToCall = new Map<string, string>();
+  const callToTasks = new Map<string, Set<string>>();
+  const bind = (taskId: string, callId: string) => {
+    if (!taskToCall.has(taskId)) taskToCall.set(taskId, callId);
+    const set = callToTasks.get(callId) ?? new Set<string>();
+    set.add(taskId);
+    callToTasks.set(callId, set);
+  };
+
+  const extractIds = (item: RoundActivityItem) => {
+    const bodyObj = parseJsonObject(item.body);
+    const childObj = bodyObj && typeof bodyObj['child'] === 'object' && bodyObj['child'] && !Array.isArray(bodyObj['child'])
+      ? (bodyObj['child'] as Record<string, unknown>)
+      : undefined;
+    const vendorObj = parseJsonObject(item.activity.vendorResult);
+    const callId =
+      item.activity.toolCallId ??
+      nonEmptyStr(bodyObj?.['tool_use_id']) ??
+      nonEmptyStr(bodyObj?.['toolCallId']) ??
+      nonEmptyStr(childObj?.['toolCallId']) ??
+      nonEmptyStr(vendorObj?.['tool_use_id']);
+    const vendorTask =
+      nonEmptyStr(vendorObj?.['backgroundTaskId']) ??
+      (vendorObj?.['status'] === 'async_launched' || vendorObj?.['status'] === 'remote_launched' ? nonEmptyStr(vendorObj?.['agentId']) : undefined) ??
+      nonEmptyStr(vendorObj?.['task_id']);
+    const taskId =
+      item.activity.taskId ??
+      nonEmptyStr(bodyObj?.['task_id']) ??
+      nonEmptyStr(bodyObj?.['taskId']) ??
+      nonEmptyStr(childObj?.['taskId']) ??
+      vendorTask;
+    return { callId, taskId, bodyObj, childObj };
+  };
+
+  // 第 1 步：显式关联（同一条记录或进度同时给出 taskId 与已知 callId）
+  for (const i of all.items) {
+    const { callId, taskId } = extractIds(i);
+    if (taskId && callId && calls.has(callId)) bind(taskId, callId);
+  }
+  for (const p of all.latestProgress ?? []) {
+    const pObj = parseJsonObject(p.body);
+    const callId = p.toolCallId ?? nonEmptyStr(pObj?.['tool_use_id']) ?? nonEmptyStr(pObj?.['toolCallId']);
+    const taskId = p.taskId ?? nonEmptyStr(pObj?.['task_id']) ?? nonEmptyStr(pObj?.['taskId']);
+    if (taskId && callId && calls.has(callId)) bind(taskId, callId);
+  }
+
+  // 第 2 步：运行中仅有 taskId、还没有 tool_use_id 的过程事件（background_tasks_changed / driver.subagent 等）
+  // 仅当存在尚未绑定的显式子代理调用时才配对，避免把真正无关的独立 task 误吞
+  const unboundCalls = callOrder.filter((id) => !callToTasks.has(id));
+  if (unboundCalls.length > 0) {
+    const seenTasks = new Map<string, { firstIdx: number; desc?: string }>();
+    for (let idx = 0; idx < all.items.length; idx++) {
+      const i = all.items[idx]!;
+      if (i.activity.kind !== 'subagent' || i.activity.toolName) continue;
+      const { taskId, bodyObj } = extractIds(i);
+      if (!taskId || taskToCall.has(taskId)) continue;
+      const desc = nonEmptyStr(bodyObj?.['description']);
+      const prev = seenTasks.get(taskId);
+      if (!prev) seenTasks.set(taskId, { firstIdx: idx, ...(desc ? { desc } : {}) });
+      else if (!prev.desc && desc) prev.desc = desc;
+    }
+    const remainingCalls = new Set(unboundCalls);
+    // 先按 description 精确配对
+    for (const [taskId, info] of seenTasks) {
+      if (!info.desc) continue;
+      const match = [...remainingCalls].find((cid) => (callIndex.get(cid) ?? Infinity) < info.firstIdx && callDesc.get(cid) === info.desc);
+      if (match) {
+        bind(taskId, match);
+        remainingCalls.delete(match);
+      }
+    }
+    // 剩余未绑定任务按出现顺序配对给此前尚未绑定的调用
+    for (const [taskId, info] of seenTasks) {
+      if (taskToCall.has(taskId)) continue;
+      const match = [...remainingCalls].find((cid) => (callIndex.get(cid) ?? Infinity) < info.firstIdx);
+      if (match) {
+        bind(taskId, match);
+        remainingCalls.delete(match);
+      }
+    }
+  }
+
+  // 第 3 步：无 toolName 的同 toolCallId（Codex started/completed）及无 callId 的同 taskId 去重
+  const firstNamelessByCall = new Map<string, string>();
+  const firstNamelessByTask = new Map<string, string>();
+  const failedByCall = new Set<string>();
+  for (const i of all.items) {
+    if (i.activity.kind !== 'subagent' || i.activity.toolName) continue;
+    const { callId, taskId, bodyObj } = extractIds(i);
+    if (callId && !calls.has(callId)) {
+      if (!firstNamelessByCall.has(callId)) firstNamelessByCall.set(callId, i.sourceId);
+      const status = nonEmptyStr(bodyObj?.['status']);
+      if (status === 'failed' || status === 'declined' || i.activity.isError) failedByCall.add(callId);
+    } else if (!callId && taskId && !taskToCall.has(taskId)) {
+      if (!firstNamelessByTask.has(taskId)) firstNamelessByTask.set(taskId, i.sourceId);
+    }
+  }
+
+  const echo = (i: RoundActivityItem): boolean => {
+    if (i.activity.kind !== 'subagent' || i.activity.toolName) return false;
+    const { callId, taskId } = extractIds(i);
+    if (callId && calls.has(callId)) return true;
+    if (taskId && taskToCall.has(taskId)) return true;
+    if (callId && firstNamelessByCall.has(callId) && firstNamelessByCall.get(callId) !== i.sourceId) return true;
+    if (!callId && taskId && firstNamelessByTask.has(taskId) && firstNamelessByTask.get(taskId) !== i.sourceId) return true;
+    return false;
+  };
+
+  return { echo, taskToCall, failedByCall };
+}
+
+/** 把 latestProgress 的正文（可能是纯文本，也可能是 Claude Code task_progress / tool_progress JSON）提炼成简短可读文本 */
+function formatProgress(body: string): string | undefined {
+  const trimmed = body.trim();
+  if (!trimmed) return undefined;
+  const obj = parseJsonObject(trimmed);
+  if (!obj) {
+    const first = trimmed.split('\n').find((l) => l.trim())?.trim();
+    return first || undefined;
+  }
+  const summary = nonEmptyStr(obj['summary']);
+  if (summary) return summary;
+  const description = nonEmptyStr(obj['description']);
+  if (description) return description;
+  const lastTool = nonEmptyStr(obj['last_tool_name']);
+  if (lastTool) return `正在执行 ${lastTool}`;
+  if (obj['type'] === 'tool_progress' && typeof obj['elapsed_time_seconds'] === 'number' && Number.isFinite(obj['elapsed_time_seconds'])) {
+    const secs = Math.max(0, Math.round(obj['elapsed_time_seconds']));
+    return `已运行 ${secs} 秒`;
+  }
+  return nonEmptyStr(obj['message']) ?? nonEmptyStr(obj['status']);
+}
+
 /** all 是这一轮的全部记录（含子代理的）：view 里去掉了子代理的话和事（见 own），子代理的只读记录从 all 里取 */
-function workView(w: World, view: RoundActivityView, all = view): WorkView[] {
+function workView(w: World, view: RoundActivityView, all = view, sub = analyzeSubagents(all)): WorkView[] {
   const results = new Map(all.items.filter((i) => i.activity.kind === 'toolResult' && i.activity.toolCallId).map((i) => [i.activity.toolCallId, i]));
-  const progress = new Map((view.latestProgress ?? []).map((p) => [p.toolCallId, p.body]));
-  const sent = dispatchedIn(view);
+  const progressByCall = new Map<string, { seq: number; text: string }>();
+  const progressByTask = new Map<string, { seq: number; text: string }>();
+  for (const p of view.latestProgress ?? []) {
+    const text = formatProgress(p.body);
+    if (!text) continue;
+    const pObj = parseJsonObject(p.body);
+    const taskId = p.taskId ?? nonEmptyStr(pObj?.['task_id']) ?? nonEmptyStr(pObj?.['taskId']);
+    const directCall = p.toolCallId ?? nonEmptyStr(pObj?.['tool_use_id']) ?? nonEmptyStr(pObj?.['toolCallId']);
+    const callId = directCall ?? (taskId ? sub.taskToCall.get(taskId) : undefined);
+    if (callId) {
+      const prev = progressByCall.get(callId);
+      if (!prev || p.sourceSequence >= prev.seq) progressByCall.set(callId, { seq: p.sourceSequence, text });
+    }
+    if (taskId) {
+      const prev = progressByTask.get(taskId);
+      if (!prev || p.sourceSequence >= prev.seq) progressByTask.set(taskId, { seq: p.sourceSequence, text });
+    }
+  }
+  const receipts = dispatchReceiptsIn(view);
   const nameOf = (id: string) => roleName(w, id);
   const children = new Map<string, RoundActivityItem[]>();
   for (const i of all.items) {
     const parent = i.activity.parentToolCallId;
     if (parent) children.set(parent, [...(children.get(parent) ?? []), i]);
   }
-  const failedCall = (i: RoundActivityItem) => !!(i.activity.toolCallId && results.get(i.activity.toolCallId)?.activity.isError);
-  const echo = subagentEchoes(view);
-  return view.items.filter((i) => isWork(i) && !echo(i)).map((i) => {
-    const p = i.activity.toolCallId ? progress.get(i.activity.toolCallId) : undefined;
-    const id = sent.get(i.sourceId);
+  const failedCall = (i: RoundActivityItem) =>
+    !!(
+      i.activity.isError ||
+      (i.activity.toolCallId && (results.get(i.activity.toolCallId)?.activity.isError || sub.failedByCall.has(i.activity.toolCallId)))
+    );
+  const worldAddr = w.organization.worlds[0]?.world;
+  const orgObjects = w.organization.worlds[0]?.structure?.objects ?? [];
+  const isLocalActiveRole = (addr: { worldId: string; deviceId: string; instanceId: string; roleId: string } | undefined): string | undefined => {
+    if (!addr) return undefined;
+    if (worldAddr && (addr.worldId !== worldAddr.worldId || addr.deviceId !== worldAddr.deviceId || addr.instanceId !== worldAddr.instanceId)) return undefined;
+    if (w.workers.workers.some((x) => x.worker.role.roleId === addr.roleId && x.worker.archived)) return undefined;
+    if (orgObjects.some((o) => o.subject.kind === 'role' && o.subject.id === addr.roleId && o.archived)) return undefined;
+    return addr.roleId;
+  };
+  return view.items.filter((i) => isWork(i) && !sub.echo(i)).map((i) => {
+    const p =
+      (i.activity.toolCallId ? progressByCall.get(i.activity.toolCallId)?.text : undefined) ??
+      (i.activity.taskId ? progressByTask.get(i.activity.taskId)?.text : undefined);
+    const receipt = receipts.get(i.sourceId);
+    const id = receipt?.assignmentId;
     const a = id ? w.dispatches?.get(id) : undefined;
-    const state = a && dispatchState(w, a);
-    const to = a && (a.state?.assignee?.roleId ?? a.assignment.offeredTo?.roleId);
+    const dispatch = dispatchStatus(w, a, receipt);
+    const toAddr = a && !a.remoteOriginal ? (a.state?.assignee ?? a.claim?.claimant.role ?? a.assignment.offeredTo) : undefined;
+    const to = isLocalActiveRole(toAddr);
+    const targetRoleId = to ?? receipt?.worker?.roleId;
+    const resolvedName = targetRoleId ? nameOf(targetRoleId) : undefined;
+    const targetName = (resolvedName && resolvedName !== targetRoleId ? resolvedName : undefined) ?? receipt?.displayName;
     const kids = i.activity.toolCallId ? children.get(i.activity.toolCallId) : undefined;
     return {
       id: i.sourceId,
       kind: kids || subagentTool(i) ? 'subagent' : workKind(i),
-      text: workText(i, nameOf),
+      text: workText(i, nameOf, targetName),
       failed: failedCall(i),
       ...(p ? { progress: p } : {}),
-      ...(state ? { dispatch: { state, text: dispatchText[state] } } : {}),
+      ...(dispatch ? { dispatch } : {}),
       ...(to ? { roleId: to } : {}),
-      ...(kids ? { record: recordOf(i, kids, nameOf, failedCall) } : {}),
+      ...(kids ? { record: recordOf(i, kids, children, nameOf, failedCall, sub.echo) } : {}),
     };
   });
 }
 
-/** Claude Code 派子代理的工具（Agent，旧名 Task） */
-const subagentTool = (i: RoundActivityItem) => /^(Agent|Task)$/.test(i.activity.toolName ?? '');
-
-/**
- * 子代理的过程事件不是另一件事：派一个子代理，Claude Code 除了那次调用，还发“开始了”“进展”“交回”等事件，引擎都记成 subagent，
- * 不带工具名，靠 toolCallId 或 taskId 挂回那次调用（老板 2026-12-08 的 RAW：派了两个子代理，过程记录写“已执行 70 项操作”，满屏光秃秃的“交给子代理”）。
- * 认得出挂在哪次派出上的就不算，那次派出的进展在 latestProgress 里；挂不上的照旧算一件（别家 Agent 可能只发事件）。
- */
-function subagentEchoes(view: RoundActivityView): (i: RoundActivityItem) => boolean {
-  const calls = new Set(view.items.filter((i) => i.activity.toolName && i.activity.toolCallId && (subagentTool(i) || i.activity.kind === 'subagent')).map((i) => i.activity.toolCallId));
-  const tasks = new Set(view.items.filter((i) => i.activity.taskId && calls.has(i.activity.toolCallId)).map((i) => i.activity.taskId));
-  return (i) => i.activity.kind === 'subagent' && !i.activity.toolName && (calls.has(i.activity.toolCallId) || tasks.has(i.activity.taskId));
-}
-
-function recordOf(call: RoundActivityItem, kids: RoundActivityItem[], nameOf: (id: string) => string, failed: (i: RoundActivityItem) => boolean): SubagentRecord {
-  let prompt: string | undefined;
-  try {
-    const input: unknown = JSON.parse(call.body);
-    const p = input && typeof input === 'object' ? (input as { prompt?: unknown }).prompt : undefined;
-    if (typeof p === 'string' && p.trim()) prompt = p.trim();
-  } catch {
-    // 入参不是 JSON：没有任务说明可给
-  }
-  const steps = kids.flatMap((i): SubagentRecord['steps'] => {
-    if (i.activity.kind === 'speech') return i.body.trim() ? [{ id: i.sourceId, kind: 'speech', text: i.body.trim(), failed: false }] : [];
-    if (!isWork(i)) return [];
-    return [{ id: i.sourceId, kind: subagentTool(i) ? 'subagent' : workKind(i), text: workText(i, nameOf), failed: failed(i) }];
-  });
+function recordOf(
+  call: RoundActivityItem,
+  kids: RoundActivityItem[],
+  allChildren: Map<string, RoundActivityItem[]>,
+  nameOf: (id: string) => string,
+  failed: (i: RoundActivityItem) => boolean,
+  echo: (i: RoundActivityItem) => boolean,
+): SubagentRecord {
+  const input = toolInput(call.body);
+  const rawPrompt = nonEmptyStr(input?.['prompt']) ?? nonEmptyStr(input?.['Prompt']);
+  const prompt = rawPrompt;
+  const steps: SubagentRecord['steps'] = [];
+  const visited = new Set<string>(call.activity.toolCallId ? [call.activity.toolCallId] : []);
+  const collect = (list: RoundActivityItem[]) => {
+    for (const i of list) {
+      if (echo(i)) continue;
+      if (i.activity.kind === 'speech') {
+        if (i.body.trim()) steps.push({ id: i.sourceId, kind: 'speech', text: i.body.trim(), failed: false });
+        continue;
+      }
+      const relay = relayOf(i);
+      if (relay) {
+        const who = relay.recipients.length ? relay.recipients.map(nameOf).join('、') : undefined;
+        const body = relay.body.trim();
+        steps.push({ id: i.sourceId, kind: 'tool', text: who ? `发消息给 ${who}${body ? `：${body}` : ''}` : `发消息${body ? `：${body}` : ''}`, failed: failed(i) });
+        continue;
+      }
+      if (!isWork(i)) continue;
+      steps.push({ id: i.sourceId, kind: subagentTool(i) ? 'subagent' : workKind(i), text: workText(i, nameOf), failed: failed(i) });
+      const cid = i.activity.toolCallId;
+      if (cid && !visited.has(cid)) {
+        const nested = allChildren.get(cid);
+        if (nested?.length) {
+          visited.add(cid);
+          collect(nested);
+        }
+      }
+    }
+  };
+  collect(kids);
   return { ...(prompt ? { prompt } : {}), steps };
 }
 
-const reminderOf = (w: World, i: InboxItem): ReminderView => ({
+const reminderFromSystem = (w: World, m: SystemMessage): ReminderView => ({
+  id: m.itemId,
+  kind: m.kind,
+  ...(m.sourceRole ? { roleId: m.sourceRole.roleId, role: roleName(w, m.sourceRole.roleId) } : {}),
+  body: m.body,
+  stamp: `${m.itemId}@${m.updatedAtMs ?? m.createdAtMs ?? 0}`,
+});
+
+const reminderFromInbox = (w: World, i: InboxItem): ReminderView => ({
   id: i.itemId,
   kind: i.kind,
   roleId: i.sourceRole.roleId,
@@ -777,9 +1112,19 @@ const reminderOf = (w: World, i: InboxItem): ReminderView => ({
   stamp: `${i.itemId}@${i.updatedAtMs ?? i.createdAtMs ?? 0}`,
 });
 
-/** 全局的系统提醒（runtime.*，还开着的）：窗口右下角的卡，哪一页都出 */
+/** 全部未关闭的系统消息提醒（优先用 world.systemMessages；老快照未填 systemMessages 时兜底从 inbox.items 里提取系统类） */
+function openSystemReminders(w: World): ReminderView[] {
+  if (w.systemMessages !== undefined) {
+    return w.systemMessages.filter(isSystemMessageOpen).map((m) => reminderFromSystem(w, m));
+  }
+  return w.inbox.items
+    .filter((i) => i.status === 'open' && isSystemKind(i.kind) && i.kind !== 'organization.changed')
+    .map((i) => reminderFromInbox(w, i));
+}
+
+/** 全局的系统提醒（runtime.*、budget.alert 以及不绑具体岗位的系统消息）：窗口右下角的卡，哪一页都出 */
 export function globalReminders(w: World): ReminderView[] {
-  return inboxItems(w).filter((i) => i.status === 'open' && i.kind.startsWith('runtime.')).map((i) => reminderOf(w, i));
+  return openSystemReminders(w).filter((r) => r.kind.startsWith('runtime.') || r.kind.startsWith('budget.') || !r.roleId);
 }
 
 /** 这几种记录不算模型动手：发进来的话、插话、打断、厂商的事件 */
@@ -820,7 +1165,7 @@ export function chatView(w: World): ChatView {
   // 动过手以后还挂着 queued / dispatching 的，就是这轮里后插、下一步前才插进去的话
   const drafts = c.drafts ?? {};
   const acted = new Set(c.rounds.rounds.filter((r) => actedIn(r) || drafts[r.round.roundId] !== undefined).map((r) => r.round.roundId));
-  // 开轮那批话在模型动手前常常还没挂到轮上（delivery.round 是空的，Pro 2026-12-06 真窗口实录约 3 秒）：
+  // 开轮那批话在模型动手前常常还没挂到轮上（delivery.round 是空的，2026-12-06 真窗口实录约 3 秒）：
   // 最后一轮正在跑、还没有挂上任何话、模型也没动手时，没进轮又挂着的话就是开这一轮的那批，放进这一轮、不写状态。
   // 边界：定时唤醒或上级派活开的轮，模型动手前老板插的一句也会被当成开轮的，直到模型动手（根治靠 Chaunyzhang/rawdesk#12）
   const last = c.rounds.rounds.at(-1);
@@ -830,7 +1175,7 @@ export function chatView(w: World): ChatView {
       : undefined;
   const into = (roundId: string, a: AskView) => asksByRound.set(roundId, [...(asksByRound.get(roundId) ?? []), a]);
   // 正在跑、模型已经动过手的最后一轮：岗位在忙时发的话就是插话（引擎在下一步之前把它收进这一轮，见 conversations 域 takeInterventionMail），
-  // 还没挂上轮时也先放进这一轮、按发出那一刻排（RoundView.segments），写“待插入”；收进去以后位置不变（Pro 会话 2026-12-06：之前从底部飞到轮顶，跳约 430px）
+  // 还没挂上轮时也先放进这一轮、按发出那一刻排（RoundView.segments），写“待插入”；收进去以后位置不变（2026-12-06：之前从底部飞到轮顶，跳约 430px）
   const inject = last && (last.state === 'starting' || last.state === 'inRound') && acted.has(last.round.roundId) && busy ? last.round.roundId : undefined;
   const shown = new Set<string>();
   for (const d of delivered) {
@@ -881,7 +1226,7 @@ export function chatView(w: World): ChatView {
   }
   const mine = items.filter((i) => i.status === 'open' && i.sourceRole.roleId === c.roleId);
   const asks = mine.filter((i) => i.kind !== 'approval' && !notice(i.kind)).map((i) => cardView(w, i));
-  const reminders = mine.filter((i) => i.kind.startsWith('execution.')).map((i) => reminderOf(w, i));
+  const reminders = openSystemReminders(w).filter((r) => r.kind.startsWith('execution.') && r.roleId === c.roleId);
   const correcting = c.correcting ? c.rounds.rounds.flatMap((r) => r.items).find((i) => i.sourceId === c.correcting)?.body : undefined;
   return {
     roleId: c.roleId,
@@ -889,18 +1234,20 @@ export function chatView(w: World): ChatView {
     busy,
     rounds: c.rounds.rounds.map((all) => {
       const r = own(all);
-      const said = repliesOf(w, r);
-      // 正在说的这段和刚说给老板的那段是同一番话（见 retold）：不再出一段；没说完的按那段同样长的开头比。那段之后做过事就不比
-      const latest = r.items.findLast((i) => said.has(i.sourceId) || isWork(i));
+      const sub = analyzeSubagents(all);
+      const said = repliesOf(w, r, sub.echo);
+      const work = workView(w, r, all, sub);
+      // 正在说的这段和刚说给老板的那段是同一番话（见 retold）：不再出一段；没说完的按那段同样长的开头比。那段之后做过实际的事就不比（子代理过程回声不算做过事）
+      const latest = r.items.findLast((i) => said.has(i.sourceId) || (isWork(i) && !sub.echo(i)));
       const shown = latest && said.get(latest.sourceId);
       const before = shown && !shown.to ? shown.text : undefined;
       const draft = drafts[r.round.roundId];
       const retelling = draft !== undefined && before !== undefined && (before.startsWith(draft) || retold(draft, before.slice(0, draft.length)));
       return {
         id: r.round.roundId,
-        segments: segmentsOf(w, r, asksByRound.get(r.round.roundId) ?? [], (a) => byId.get(a.id)?.commitSequence ?? Infinity, said, all),
+        segments: segmentsOf(w, r, asksByRound.get(r.round.roundId) ?? [], (a) => byId.get(a.id)?.commitSequence ?? Infinity, said, all, work),
         asks: asksByRound.get(r.round.roundId) ?? [],
-        work: workView(w, r, all),
+        work,
         live: r.state === 'starting' || r.state === 'inRound',
         reply: [...said.values()],
         ...(draft !== undefined && !retelling ? { draft } : {}),
@@ -1263,7 +1610,7 @@ export interface SettingsView {
 }
 
 /**
- * 更新进度（契约 update 的 Stage）的叫法：标准产品用语；平常状态（idle 没在更新、healthy 运行正常）是 null，不给 stage，页面不用再过滤（老板 2026-12-06 经 Pro 会话转来）。
+ * 更新进度（契约 update 的 Stage）的叫法：标准产品用语；平常状态（idle 没在更新、healthy 运行正常）是 null，不给 stage，页面不用再过滤（老板 2026-12-06 定）。
  * 契约里新加了这里没有的值时原样给出，页面上能看到、好补。
  */
 const stages: Record<Stage, string | null> = {

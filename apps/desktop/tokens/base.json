@@ -273,7 +273,7 @@
     "toast-lift": {
       "$type": "dimension",
       "$value": "168px",
-      "$description": "对话页上右下角提醒卡离窗口下沿的距离：抬到输入框上面（和 Pro 一样）"
+      "$description": "对话页上右下角提醒卡离窗口下沿的距离：抬到输入框上面"
     },
     "canvas-pad": {
       "$type": "dimension",
@@ -416,7 +416,7 @@
     "md": {
       "$type": "dimension",
       "$value": "22px",
-      "$description": "设置行里的小标签（业务工作目录的“首选”）高度，和 Pro 对齐"
+      "$description": "设置行里的小标签（业务工作目录的“首选”）高度"
     }
   },
   "typing": {

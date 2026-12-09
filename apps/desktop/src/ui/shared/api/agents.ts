@@ -36,10 +36,13 @@ export function useAgentLogins(again?: unknown): AgentLogin[] | undefined {
 type LoginTarget = Parameters<Window['rawdeskAgents']['login']>[0];
 type LoginOutcome = Awaited<ReturnType<Window['rawdeskAgents']['login']>>;
 
+/** 当前窗口所在系统是否支持直接拉起终端跑 Agent 登录（macOS 桌面端支持，Windows/Linux 与浏览器预览不支持） */
+export const canLogin = (): boolean => Boolean(desk.agents()?.canLogin?.());
+
 /** 在“终端”里跑这家 Agent 自己的登录（引擎给出命令），跑完引擎重新扫描本机 Agent 后才返回 */
 export function agentLogin(target: LoginTarget, driverId: string): Promise<LoginOutcome> {
   const api = desk.agents();
-  if (!api) return Promise.resolve({ ok: false, error: { code: 'PROTOCOL_UNSUPPORTED', retry: 'none', location: 'desktop.agents', correlationId: '' } });
+  if (!api?.login) return Promise.resolve({ ok: false, error: { code: 'PROTOCOL_UNSUPPORTED', retry: 'none', location: 'desktop.agents', correlationId: '' } });
   return api.login(target, driverId);
 }
 

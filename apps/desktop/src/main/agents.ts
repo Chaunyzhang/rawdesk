@@ -1,9 +1,9 @@
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { isAbsolute, join, resolve } from 'node:path';
+import { isAbsolute, join, posix, resolve, win32 } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { app, nativeImage } from 'electron';
@@ -225,20 +225,80 @@ function modelList(raw: ClaudeModel[]): AgentModel[] {
 }
 
 // Signing an agent in runs the agent's own login (claude auth login, codex login) as the engine names it (agents.login).
-// It opens the browser and may ask for the code shown there, so it runs in Terminal, in a script that leaves its exit
-// status behind when it ends. Then the engine scans the local agents again (agents.rescan), so the new sign-in shows.
-// macOS only for now; a login left open is given up after a quarter of an hour.
+// On macOS it runs in Terminal in a script that always leaves its exit status behind (including on cd failure, Ctrl+C,
+// or closing the window), then scans local agents again (agents.rescan). On non-macOS it validates the launch and
+// returns the vendor login command for manual execution in the user's terminal.
 const loginWait = 15 * 60_000;
+const envKeyPattern = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const driverIdPattern = /^[A-Za-z0-9._-]+$/;
+const manualEnvKeys = ['CODEX_HOME', 'CLAUDE_CONFIG_DIR'] as const;
 const quote = (text: string) => `'${text.replace(/'/g, `'\\''`)}'`;
+const quotePowerShell = (text: string) => `'${text.replace(/'/g, `''`)}'`;
+const hasNull = (text: string) => text.includes('\0');
 
-export function loginScript(launch: Pick<AgentLoginLaunch, 'executable' | 'args' | 'cwd' | 'env'>, status: string): string {
-  const env = Object.entries(launch.env).map(([key, value]) => quote(`${key}=${value}`));
+export type ValidatedLoginLaunch = Pick<AgentLoginLaunch, 'executable' | 'args' | 'cwd' | 'env'>;
+
+export function validateLoginLaunch(value: unknown, platform: NodeJS.Platform = process.platform): ValidatedLoginLaunch | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const raw = value as Record<string, unknown>;
+  const abs = platform === 'win32' ? win32.isAbsolute : posix.isAbsolute;
+  const executable = raw['executable'];
+  const cwd = raw['cwd'];
+  const args = raw['args'];
+  const env = raw['env'];
+  if (typeof executable !== 'string' || !executable || hasNull(executable) || !abs(executable)) return undefined;
+  if (typeof cwd !== 'string' || !cwd || hasNull(cwd) || !abs(cwd)) return undefined;
+  if (!Array.isArray(args) || args.some(a => typeof a !== 'string' || hasNull(a))) return undefined;
+  if (!env || typeof env !== 'object' || Array.isArray(env)) return undefined;
+  const cleanEnv: Record<string, string> = {};
+  for (const [key, val] of Object.entries(env as Record<string, unknown>)) {
+    if (!envKeyPattern.test(key) || typeof val !== 'string' || hasNull(val)) return undefined;
+    cleanEnv[key] = val;
+  }
+  return { executable, cwd, args: [...(args as string[])], env: cleanEnv };
+}
+
+export function manualLoginCommand(launch: ValidatedLoginLaunch, platform: NodeJS.Platform = process.platform): string {
+  const valid = validateLoginLaunch(launch, platform);
+  if (!valid) throw new Error('Invalid agent login launch');
+  if (platform === 'win32') {
+    const envs = manualEnvKeys
+      .filter(k => Object.hasOwn(valid.env, k) && valid.env[k] !== '')
+      .map(k => `$env:${k}=${quotePowerShell(valid.env[k]!)}`);
+    const invoke = `& ${[quotePowerShell(valid.executable), ...valid.args.map(quotePowerShell)].join(' ')}`;
+    return envs.length ? `${envs.join('; ')}; ${invoke}` : invoke;
+  }
+  const envs = manualEnvKeys
+    .filter(k => Object.hasOwn(valid.env, k) && valid.env[k] !== '')
+    .map(k => `${k}=${quote(valid.env[k]!)}`);
+  const invoke = [quote(valid.executable), ...valid.args.map(quote)].join(' ');
+  return envs.length ? `${envs.join(' ')} ${invoke}` : invoke;
+}
+
+export function loginScript(launch: ValidatedLoginLaunch, status: string): string {
+  const valid = validateLoginLaunch(launch, 'darwin');
+  if (!valid) throw new Error('Invalid agent login launch');
+  if (typeof status !== 'string' || !status || hasNull(status)) throw new Error('Invalid status path');
+  const env = Object.entries(valid.env).map(([key, value]) => quote(`${key}=${value}`));
+  const envArgs = env.length ? `${env.join(' ')} ` : '';
+  const argv = [quote(valid.executable), ...valid.args.map(quote)].join(' ');
   return [
     '#!/bin/sh',
-    `cd ${quote(launch.cwd)} || exit 1`,
-    `/usr/bin/env -i "TERM=$TERM" ${[...env, quote(launch.executable), ...launch.args.map(quote)].join(' ')}`,
+    'wrote=0',
+    `finish() { [ "$wrote" = 1 ] && return; wrote=1; printf '%s\\n' "$1" > ${quote(status)}; }`,
+    `trap 'finish 129; exit 129' HUP`,
+    `trap 'finish 130; exit 130' INT`,
+    `trap 'finish 143; exit 143' TERM`,
+    `trap 'finish $?' EXIT`,
+    `cd ${quote(valid.cwd)} || exit 1`,
+    `set -- ${argv}`,
+    'if [ -n "${TERM:-}" ]; then',
+    `  /usr/bin/env -i -- ${envArgs}"TERM=$TERM" /bin/sh -c 'exec "$@"' _ "$@"`,
+    'else',
+    `  /usr/bin/env -i -- ${envArgs}/bin/sh -c 'exec "$@"' _ "$@"`,
+    'fi',
     'code=$?',
-    `echo "$code" > ${quote(status)}`,
+    'finish "$code"',
     'exit "$code"',
     '',
   ].join('\n');
@@ -246,47 +306,136 @@ export function loginScript(launch: Pick<AgentLoginLaunch, 'executable' | 'args'
 
 type Client = { query(request: never): Promise<unknown>; command(request: never): Promise<unknown> };
 
-async function agentLogin(shell: Pick<Shell, 'client'>, target: unknown, driverId: unknown, quit: AbortSignal): Promise<Outcome<true>> {
-  const error = (code: CommandError['code'], retry: CommandError['retry']): CommandError =>
-    ({ code, retry, location: 'desktop.agents', correlationId: randomUUID() });
-  const failed = (code: CommandError['code'], retry: CommandError['retry']): Outcome<true> => ({ ok: false, error: error(code, retry) });
-  if (process.platform !== 'darwin') return failed('PROTOCOL_UNSUPPORTED', 'none');
-  if (!target || typeof target !== 'object' || typeof driverId !== 'string') return failed('INVALID_ARGUMENT', 'correctInput');
+export type AgentLoginError = CommandError & { command?: string };
+
+export interface AgentLoginDeps {
+  platform?: NodeJS.Platform;
+  openTerminal?: (script: string) => Promise<unknown>;
+  pollMs?: number;
+  waitMs?: number;
+  wait?: (ms: number, signal: AbortSignal) => Promise<unknown>;
+  now?: () => number;
+  activeDirs?: Set<string>;
+  inFlight?: Map<string, Promise<Outcome<true>>>;
+}
+
+function validWorldTarget(value: unknown): value is { deviceId: string; instanceId: string; worldId: string } {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const o = value as Record<string, unknown>;
+  return (
+    typeof o['deviceId'] === 'string' && o['deviceId'].length > 0 && !hasNull(o['deviceId']) &&
+    typeof o['instanceId'] === 'string' && o['instanceId'].length > 0 && !hasNull(o['instanceId']) &&
+    typeof o['worldId'] === 'string' && o['worldId'].length > 0 && !hasNull(o['worldId'])
+  );
+}
+
+export function agentLogin(
+  shell: Pick<Shell, 'client'> & Partial<Pick<Shell, 'instance'>>,
+  target: unknown,
+  driverId: unknown,
+  quit: AbortSignal,
+  deps: AgentLoginDeps = {},
+): Promise<Outcome<true>> {
+  const error = (code: CommandError['code'], retry: CommandError['retry'], extra?: { command?: string }): AgentLoginError =>
+    ({ code, retry, location: 'desktop.agents', correlationId: randomUUID(), ...extra });
+  const failed = (code: CommandError['code'], retry: CommandError['retry'], extra?: { command?: string }): Outcome<true> =>
+    ({ ok: false, error: error(code, retry, extra) });
+
+  if (!validWorldTarget(target) || typeof driverId !== 'string' || !driverIdPattern.test(driverId)) {
+    return Promise.resolve(failed('INVALID_ARGUMENT', 'correctInput'));
+  }
+  if (shell.instance && target.instanceId !== shell.instance.instanceId) {
+    return Promise.resolve(failed('INSTANCE_MISMATCH', 'none'));
+  }
+
+  const inFlight = deps.inFlight;
+  const existing = inFlight?.get(driverId);
+  if (existing) return existing;
+
+  const task = runAgentLogin(shell, target, driverId, quit, deps, error, failed);
+  if (!inFlight) return task;
+  inFlight.set(driverId, task);
+  void task.finally(() => {
+    if (inFlight.get(driverId) === task) inFlight.delete(driverId);
+  });
+  return task;
+}
+
+async function runAgentLogin(
+  shell: Pick<Shell, 'client'> & Partial<Pick<Shell, 'instance'>>,
+  target: { deviceId: string; instanceId: string; worldId: string },
+  driverId: string,
+  quit: AbortSignal,
+  deps: AgentLoginDeps,
+  error: (code: CommandError['code'], retry: CommandError['retry'], extra?: { command?: string }) => AgentLoginError,
+  failed: (code: CommandError['code'], retry: CommandError['retry'], extra?: { command?: string }) => Outcome<true>,
+): Promise<Outcome<true>> {
+  const platform = deps.platform ?? process.platform;
   const local = await shell.client();
   if ('code' in local) return { ok: false, error: local };
+  if (local.instance.instanceId !== target.instanceId || local.instance.deviceId !== target.deviceId) {
+    return failed('INSTANCE_MISMATCH', 'none');
+  }
   const client = local as unknown as Client;
   const carried = (reason: unknown) => (reason as { error?: CommandError } | undefined)?.error;
-  let launch: AgentLoginLaunch;
+  let rawLaunch: unknown;
   try {
-    launch = (await client.query({ protocolMajor, commandId: randomUUID(), method: 'agents.login', target,
-      params: { agent: { driverId, execution: local.instance } } } as never)) as AgentLoginLaunch;
+    rawLaunch = await client.query({ protocolMajor, commandId: randomUUID(), method: 'agents.login', target,
+      params: { agent: { driverId, execution: local.instance } } } as never);
   } catch (reason) {
     return { ok: false, error: carried(reason) ?? error('HOST_OFFLINE', 'sameCommand') };
   }
+  const launch = validateLoginLaunch(rawLaunch, platform);
+  if (!launch) return failed('INVALID_ARGUMENT', 'correctInput');
+
+  if (platform !== 'darwin') {
+    return failed('PROTOCOL_UNSUPPORTED', 'none', { command: manualLoginCommand(launch, platform) });
+  }
+
   const dir = await mkdtemp(join(tmpdir(), 'rawdesk-login-'));
+  deps.activeDirs?.add(dir);
+  const pollMs = deps.pollMs ?? 1000;
+  const waitMs = deps.waitMs ?? loginWait;
+  const now = deps.now ?? Date.now;
+  const wait = deps.wait ?? ((ms: number, signal: AbortSignal) => delay(ms, undefined, { signal }));
+  const openTerminal = deps.openTerminal ?? ((script: string) => run('/usr/bin/open', ['-a', 'Terminal', script]));
   try {
     const status = join(dir, 'status');
     const script = join(dir, 'login.command');
     await writeFile(script, loginScript(launch, status), { mode: 0o700 });
-    await run('/usr/bin/open', ['-a', 'Terminal', script]);
-    let code: string | undefined;
-    for (const until = Date.now() + loginWait; code === undefined && Date.now() < until && !quit.aborted;) {
-      await delay(1000, undefined, { signal: quit }).catch(() => {});
+    await openTerminal(script);
+    let code = await readFile(status, 'utf8').then(text => text.trim(), () => undefined);
+    for (const until = now() + waitMs; code === undefined && now() < until && !quit.aborted;) {
+      await wait(pollMs, quit).catch(() => {});
       code = await readFile(status, 'utf8').then(text => text.trim(), () => undefined);
     }
     // Scan again either way: the owner may have signed in some other way meanwhile.
     await client.command({ protocolMajor, commandId: randomUUID(), method: 'agents.rescan', target, params: {} } as never).catch(() => {});
     return code === '0' ? { ok: true, value: true } : failed('ACCOUNT_LOGIN_REQUIRED', 'loginAgain');
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    deps.activeDirs?.delete(dir);
+    await rm(dir, { recursive: true, force: true }).catch(() => {});
   }
 }
 
-export function mountAgents(shell: Pick<Shell, 'handle' | 'instance' | 'client'>): void {
+export function mountAgents(shell: Pick<Shell, 'handle' | 'instance' | 'client'>, deps: Omit<AgentLoginDeps, 'activeDirs' | 'inFlight'> = {}): void {
   const quit = new AbortController();
-  app.once('will-quit', () => quit.abort());
+  const activeDirs = new Set<string>();
+  const inFlight = new Map<string, Promise<Outcome<true>>>();
+  app.once('will-quit', () => {
+    quit.abort();
+    for (const dir of activeDirs) {
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch {
+        // Best-effort sync cleanup on app exit.
+      }
+    }
+    activeDirs.clear();
+  });
   shell.handle(agentChannels.icons, () => agentIcons());
   shell.handle(agentChannels.logins, () => agentLogins(shell.instance.instanceRoot));
   shell.handle(agentChannels.models, (_, driverId: string) => agentModels(shell.instance.instanceRoot, String(driverId)));
-  shell.handle(agentChannels.login, (_, target: unknown, driverId: unknown) => agentLogin(shell, target, driverId, quit.signal));
+  shell.handle(agentChannels.login, (_, target: unknown, driverId: unknown) =>
+    agentLogin(shell, target, driverId, quit.signal, { ...deps, activeDirs, inFlight }));
 }

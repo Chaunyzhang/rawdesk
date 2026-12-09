@@ -46,8 +46,10 @@ export interface AgentApi {
   icons(): Promise<AgentIcons>;
   logins(): Promise<AgentLogin[]>;
   models(driverId: string): Promise<AgentModel[]>;
-  // Runs the agent's own login in Terminal and resolves when it ends, after the engine has scanned the local agents
-  // again. Fails with ACCOUNT_LOGIN_REQUIRED when the login did not finish.
+  // Whether this desktop build can launch an interactive terminal for vendor CLI login.
+  canLogin(): boolean;
+  // Runs the agent's own login in Terminal (macOS) and resolves when it ends, after the engine has scanned the local
+  // agents again. On non-macOS fails with PROTOCOL_UNSUPPORTED carrying the manual login command.
   login(target: WorldAddress, driverId: string): Promise<Outcome<true>>;
 }
 
@@ -57,11 +59,12 @@ declare global {
   }
 }
 
-export function createAgentApi(ipc: Pick<IpcRenderer, 'invoke'>): AgentApi {
+export function createAgentApi(ipc: Pick<IpcRenderer, 'invoke'>, platform: NodeJS.Platform = process.platform): AgentApi {
   return {
     icons: () => ipc.invoke(agentChannels.icons),
     logins: () => ipc.invoke(agentChannels.logins),
     models: (driverId) => ipc.invoke(agentChannels.models, driverId),
+    canLogin: () => platform === 'darwin',
     login: (target, driverId) => ipc.invoke(agentChannels.login, target, driverId),
   };
 }

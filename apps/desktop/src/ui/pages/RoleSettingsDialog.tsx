@@ -230,8 +230,8 @@ function Agent({ view }: { view: RolePanelView }) {
             }}
           />
         </FormRow>
-        <FormRow label="账号">
-          <Select label="账号" value={accountRef} options={[{ value: '', label: '默认' }, ...accounts.map((a) => ({ value: a.accountRef, label: a.accountRef }))]} onChange={setAccountRef} />
+        <FormRow label="Agent 登录">
+          <Select label="Agent 登录" value={accountRef} options={[{ value: '', label: '默认' }, ...accounts.map((a) => ({ value: a.accountRef, label: a.accountRef }))]} onChange={setAccountRef} />
         </FormRow>
         <FormRow label="模型" error={check.show(missingModel)}>
           {models === undefined ? (
@@ -276,12 +276,12 @@ function Replace({ view }: { view: RolePanelView }) {
   // 本机还没添加这个 Agent 的别的账号：不摆表单，只写“暂无其他账号”（老板 2026-12-06：设置里不能摆死东西）
   if (!accounts.length)
     return (
-      <Block title="更换账号">
-        <Line name="暂无其他账号" />
+      <Block title="更换 Agent">
+        <Line name="暂无其他 Agent" />
       </Block>
     );
   return (
-    <Block title="更换账号">
+    <Block title="更换 Agent">
       <Form
         action={
           <Button
@@ -293,8 +293,8 @@ function Replace({ view }: { view: RolePanelView }) {
           </Button>
         }
       >
-        <FormRow label="账号">
-          <Select label="账号" value={accountRef} options={accounts.map((a) => ({ value: a.accountRef, label: a.accountRef }))} onChange={setAccountRef} />
+        <FormRow label="Agent 登录">
+          <Select label="Agent 登录" value={accountRef} options={accounts.map((a) => ({ value: a.accountRef, label: a.accountRef }))} onChange={setAccountRef} />
         </FormRow>
         <FormRow label="上下文">
           <Select

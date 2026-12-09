@@ -172,7 +172,7 @@ function Register({ driver, onClose }: { driver: (typeof drivers)[number]; onClo
   const missing = configRef.trim() ? undefined : '请输入配置目录';
   return (
     <Dialog
-      title={`添加 ${driver.label} 账号`}
+      title={`添加 ${driver.label} 登录`}
       confirm="添加"
       onConfirm={() => check.submit([missing], () => act?.engine({ kind: 'account.register', driverId: driver.value, configRef: configRef.trim(), authMode }))}
       onClose={onClose}
@@ -212,14 +212,14 @@ function Accounts({ view }: { view: SettingsView }) {
               <Entry
                 end={
                   <Button size="sm" onClick={() => setAdding(d)}>
-                    添加账号…
+                    添加登录…
                   </Button>
                 }
               >
                 <AgentLogo harness={d.value} src={icons[d.value]} size="lg" />
                 <span className={styles['who']}>
                   <Text tone="primary">{d.label}</Text>
-                  <Text role="secondary" tone="tertiary">{mine.length ? `${mine.length} 个账号` : '默认登录'}</Text>
+                  <Text role="secondary" tone="tertiary">{mine.length ? `${mine.length} 个登录` : '默认登录'}</Text>
                 </span>
               </Entry>
               {mine.map((a) => (

@@ -11,8 +11,14 @@ export function installPreviewBridge(): void {
   const target = window as unknown as Record<string, unknown>;
   target['rawdeskPreview'] = true;
   for (const name of globals) target[name] ??= unavailable(name);
-  // 预览里读不到本机装的 Agent：没有图标（行首用通用图标），也没有能连的登录
-  target['rawdeskAgents'] ??= { icons: async () => ({}), logins: async () => [], models: async () => [] };
+  // 预览里读不到本机装的 Agent：没有图标（行首用通用图标），也没有能连的登录，登录接口返回不支持
+  target['rawdeskAgents'] ??= {
+    icons: async () => ({}),
+    logins: async () => [],
+    models: async () => [],
+    canLogin: () => false,
+    login: async () => ({ ok: false, error: { code: 'PROTOCOL_UNSUPPORTED', retry: 'none', location: 'desktop.agents', correlationId: '' } }),
+  };
   // 链接在预览里就用浏览器新标签页打开，规则和主进程一样只认 http / https
   target['rawdeskLinks'] ??= {
     open: async (url: string) => {

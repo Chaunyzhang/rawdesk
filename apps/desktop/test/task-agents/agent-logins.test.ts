@@ -41,7 +41,7 @@ it('still reads the Stage-1 profile', async () => {
   expect(await agentLogins(root)).toEqual([{ driverId: 'claude', configRef: '/home/.rawdesk-claude', authMode: 'subscription' }]);
 });
 
-it('runs the login with exactly the named environment and leaves its exit status', async () => {
+it.skipIf(process.platform === 'win32')('runs the login with exactly the named environment and leaves its exit status', async () => {
   const dir = await scratch();
   const status = join(dir, 'status');
   const out = join(dir, "it's out");

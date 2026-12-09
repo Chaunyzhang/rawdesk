@@ -19,12 +19,13 @@ const kindTable: Record<string, { name: string; ask: string; icon: LucideIcon }>
   question: { name: '有话问你', ask: '有话问你', icon: MessageCircleQuestion },
   'budget.alert': { name: '预算', ask: '提醒你预算', icon: Wallet },
   'execution.ACCOUNT_LOGIN_REQUIRED': { name: '要重新登录', ask: '请你重新登录', icon: KeyRound },
-  'execution.accountMissing': { name: '缺账号', ask: '说缺一个账号', icon: KeyRound },
-  'execution.ACCOUNT_QUOTA_EXHAUSTED': { name: '账号额度用完', ask: '说账号额度用完了', icon: Gauge },
+  'execution.accountMissing': { name: '缺 Agent', ask: '说缺一个 Agent', icon: KeyRound },
+  'execution.ACCOUNT_QUOTA_EXHAUSTED': { name: 'Agent 额度用完', ask: '说 Agent 额度用完了', icon: Gauge },
   'execution.VENDOR_ERROR': { name: '模型服务出错', ask: '说模型服务出错了', icon: TriangleAlert },
   'execution.formPending': { name: '有张表等你填', ask: '有张表等你填', icon: ClipboardList },
   'execution.invalidReport': { name: '汇报格式不对', ask: '交的汇报格式不对', icon: FileWarning },
   'runtime.failed': { name: '运行出错', ask: '说运行出错了', icon: TriangleAlert },
+  'runtime.buildFailed': { name: '构建失败', ask: '说构建失败了', icon: TriangleAlert },
 };
 const unknownKind = { name: '要你看一下', ask: '找你看一下', icon: Bell };
 const kindOf = (kind: string) => kindTable[kind] ?? unknownKind;
@@ -133,7 +134,7 @@ function useClamp(content: string) {
  * 卡自己不加框不加底色（§7 方案 C）；找老板的事里它放在右边详情面板里（照抄 Linear 收件箱，老板 2026-12-04）。
  */
 /**
- * 卡的入口（老板 2026-12-06 经 Pro 会话转来）：聊天里卡的头行只有“复制汇报”——人就在这个对话里，再摆“去对话”是自己跳自己；
+ * 卡的入口（老板 2026-12-06 定）：聊天里卡的头行只有“复制汇报”——人就在这个对话里，再摆“去对话”是自己跳自己；
  * 原来的“工作现场”“原话”其实只是打开对话，没接上前不摆。找老板的事的抽屉顶栏（go）多一个“去对话”。
  */
 export function CardLinks({ card, go }: { card: CardView; go?: boolean }) {
@@ -246,6 +247,7 @@ export function DecisionCard({ card, detail }: { card: CardView; detail?: boolea
       {card.status === 'resolved' && !a ? (
         <div className={styles['outcome']}>
           <Text tone="secondary">已处理</Text>
+          {card.answer && <Text tone="tertiary" truncate>· {card.answer}</Text>}
         </div>
       ) : a && !pending ? (
         <div className={styles['outcome']}>

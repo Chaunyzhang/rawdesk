@@ -117,7 +117,7 @@ export interface Notice {
 
 const codes: Record<string, string> = {
   HOST_OFFLINE: '引擎未连接，请稍后重试',
-  ACCOUNT_LOGIN_REQUIRED: '账号需重新登录',
+  ACCOUNT_LOGIN_REQUIRED: 'Agent 需重新登录',
   PROTOCOL_UNSUPPORTED: '界面与引擎版本不匹配',
   WRITE_CONFLICT: '内容已在别处更改，请刷新后重试',
   EFFECT_UNKNOWN: '结果未知，请稍后查看',
@@ -135,6 +135,12 @@ export function errorText(error: CommandError | undefined): string {
   const reason = (error as { reason?: string }).reason;
   if (reason === 'MODULE_NOT_FOUND') return '开发版不支持本人确认，请使用打包版';
   if (error.location === 'desktop.owner-enroll') return '本人确认未通过';
+  if (error.location === 'desktop.agents' && error.code === 'PROTOCOL_UNSUPPORTED') {
+    const command = (error as { command?: string }).command;
+    return command
+      ? `当前系统暂不支持从窗口拉起终端登录，请在终端运行：${command}`
+      : '当前系统暂不支持从窗口拉起终端登录，请在终端手动运行 Agent 登录命令';
+  }
   if (error.location === 'params.source') return '未找到技能包：路径错误或缺少 SKILL.md';
   const text = codes[error.code];
   return text ? `${text}（${error.location}）` : `操作失败（${error.code}）`;

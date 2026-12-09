@@ -143,7 +143,7 @@ function Usage({ view }: { view: CompanySettingsView }) {
           </Entry>
         )}
       </Block>
-      <Block title="账号额度">
+      <Block title="Agent 额度">
         {u.accounts.length ? (
           u.accounts.map((a) => <Limit key={`${a.id}:${a.windowId ?? ''}:${a.limit ?? ''}`} line={a} />)
         ) : (
