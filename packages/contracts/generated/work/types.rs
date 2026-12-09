@@ -831,6 +831,71 @@ pub struct SpawnWorkerParams {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DelegateParams {
+    /// Preset role key for a created worker. Defaults to worker.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
+
+    /// The task the worker receives.
+    pub prompt: String,
+
+    /// Short title. Names a worker created for it and heads the dispatch.
+    pub task: String,
+
+    /// An existing role in this world: its roleId or an installed preset role key. Omit to
+    /// create a temporary worker.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceRef>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DelegateResult {
+    pub assignment_id: String,
+
+    pub claimed: bool,
+
+    pub conversation_id: String,
+
+    pub created: bool,
+
+    pub display_name: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason_code: Option<RoleNotReadyReason>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_at_ms: Option<i64>,
+
+    pub worker: RoleAddress,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RoleNotReadyReason {
+    #[serde(rename = "agentUnavailable")]
+    AgentUnavailable,
+
+    #[serde(rename = "loginRequired")]
+    LoginRequired,
+
+    #[serde(rename = "notConnected")]
+    NotConnected,
+
+    #[serde(rename = "quotaExhausted")]
+    QuotaExhausted,
+
+    #[serde(rename = "rateLimited")]
+    RateLimited,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CloseWorkerParams {
     pub occupancy_generation: i64,
@@ -1247,25 +1312,6 @@ pub struct DispatchParams {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub world_id: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum RoleNotReadyReason {
-    #[serde(rename = "agentUnavailable")]
-    AgentUnavailable,
-
-    #[serde(rename = "loginRequired")]
-    LoginRequired,
-
-    #[serde(rename = "notConnected")]
-    NotConnected,
-
-    #[serde(rename = "quotaExhausted")]
-    QuotaExhausted,
-
-    #[serde(rename = "rateLimited")]
-    RateLimited,
 }
 
 /// Current ownership. The first winning claim and the original return mailbox remain

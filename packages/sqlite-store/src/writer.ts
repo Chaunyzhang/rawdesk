@@ -92,6 +92,13 @@ export function redactCommandForReceipt(command: WireCommandEnvelope): WireComma
       }
       return command;
     }
+    case 'assignments.delegate': {
+      if ('prompt' in params) {
+        const { prompt: _prompt, ...rest } = params as Record<string, unknown>;
+        return { ...command, params: rest };
+      }
+      return command;
+    }
     case 'assignments.deliver': {
       if ('delivery' in params && params.delivery && typeof params.delivery === 'object') {
         const { body: _body, ...deliveryRest } = params.delivery as Record<string, unknown>;

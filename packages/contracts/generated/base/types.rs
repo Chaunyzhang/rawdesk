@@ -314,7 +314,8 @@ pub struct CreatedOrganization {
 
     pub version: i64,
 
-    pub workspace: WorkspaceRef,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceRef>,
 
     pub world: WorldAddress,
 }
@@ -377,7 +378,7 @@ pub struct OrganizationObject {
     pub provenance: Option<ObjectProvenance>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub settings: Option<RoleSettings>,
+    pub settings: Option<ObjectSettings>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub settings_version: Option<i64>,
@@ -510,10 +511,11 @@ pub enum RawOverlayOrigin {
     Preset,
 }
 
-/// Desired settings. The occupancy records their observed application independently.
+/// Stored or revised object settings, narrowed by subject.kind to RoleSettings or
+/// NodeSettings.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RoleSettings {
+pub struct ObjectSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub business_rules: Option<String>,
 
@@ -536,14 +538,9 @@ pub struct RoleSettings {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NamedConfiguration {
-    pub harness: String,
-
     pub model: String,
 
     pub name: String,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reasoning_effort: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub role_description: Option<String>,
@@ -566,8 +563,8 @@ pub struct OrganizationSubject {
     pub kind: ProvenanceKind,
 }
 
-/// Editable fields. A supplied roots or relations collection replaces the collection for
-/// this object.
+/// Stored object values. A supplied roots or relations collection replaces the collection
+/// for this object.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OrganizationChanges {
