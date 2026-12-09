@@ -612,11 +612,9 @@ WHEN NEW.domain = 'approvals.approval' AND NOT EXISTS (
     AND json_type(i.value_json, '$.worldId') = 'text'
     AND (i.value_json ->> '$.worldId') = (i.value_json ->> '$.sourceRole.worldId')
     AND (i.value_json ->> '$.worldId') = (SELECT world_id FROM world_state)
-    AND json_type(i.value_json, '$.businessId') IS NULL
     AND json_type(a.value_json, '$.binding.worldId') = 'text'
     AND (a.value_json ->> '$.binding.worldId') = (a.value_json ->> '$.binding.mailbox.role.worldId')
     AND (a.value_json ->> '$.binding.worldId') = (SELECT world_id FROM world_state)
-    AND json_type(a.value_json, '$.binding.businessId') IS NULL
     AND (
       ((i.value_json ->> '$.scope') = 'world' AND (a.value_json ->> '$.binding.scope') = 'world'
         AND json_type(i.value_json, '$.scopeId') IS NULL AND json_type(a.value_json, '$.binding.scopeId') IS NULL)
@@ -1344,8 +1342,8 @@ BEGIN
       AND (r.value ->> '$.subject.id') IS NOT NULL
     UNION ALL
     SELECT m.value_json ->> '$.sender.subjectId' AS role_id
-    FROM ev, peer_msg pm, current_rows m
-    WHERE pm.id IS NOT NULL AND m.domain = 'conversations.message' AND m.id = pm.id
+    FROM ev, peer_msg peer_m, current_rows m
+    WHERE peer_m.id IS NOT NULL AND m.domain = 'conversations.message' AND m.id = peer_m.id
       AND (m.value_json ->> '$.sender.kind') = 'role'
       AND (m.value_json ->> '$.sender.subjectId') IS NOT NULL
       AND (m.value_json ->> '$.sender.worldId') = (ev.event_json ->> '$.target.worldId')
@@ -1353,22 +1351,22 @@ BEGIN
       AND (m.value_json ->> '$.sender.instanceId') = (ev.event_json ->> '$.target.instanceId')
     UNION ALL
     SELECT d.value_json ->> '$.recipient.roleId' AS role_id
-    FROM peer_msg pm, current_rows d
-    WHERE pm.id IS NOT NULL AND d.domain = 'conversations.delivery'
-      AND (d.value_json ->> '$.messageId') = pm.id
+    FROM peer_msg peer_m, current_rows d
+    WHERE peer_m.id IS NOT NULL AND d.domain = 'conversations.delivery'
+      AND (d.value_json ->> '$.messageId') = peer_m.id
       AND (d.value_json ->> '$.recipient.roleId') IS NOT NULL
     UNION ALL
     SELECT mm.author_subject_id AS role_id
-    FROM ev, peer_msg pm, memory_message_map mm
-    WHERE pm.id IS NOT NULL AND mm.message_id = pm.id
+    FROM ev, peer_msg peer_m, memory_message_map mm
+    WHERE peer_m.id IS NOT NULL AND mm.message_id = peer_m.id
       AND mm.author_kind = 'role'
       AND json_extract(mm.sender_json, '$.worldId') = (ev.event_json ->> '$.target.worldId')
       AND json_extract(mm.sender_json, '$.deviceId') = (ev.event_json ->> '$.target.deviceId')
       AND json_extract(mm.sender_json, '$.instanceId') = (ev.event_json ->> '$.target.instanceId')
     UNION ALL
     SELECT rec.value ->> '$.roleId' AS role_id
-    FROM peer_msg pm, ws, memory_message_map mm, json_each(mm.recipients_json) rec
-    WHERE pm.id IS NOT NULL AND mm.message_id = pm.id
+    FROM peer_msg peer_m, ws, memory_message_map mm, json_each(mm.recipients_json) rec
+    WHERE peer_m.id IS NOT NULL AND mm.message_id = peer_m.id
       AND (rec.value ->> '$.roleId') IS NOT NULL
       AND (rec.value ->> '$.worldId') = ws.world_id
       AND (rec.value ->> '$.deviceId') = ws.device_id

@@ -281,7 +281,7 @@ export async function runBenchWorker(options) {
           },
         });
         const colPort = createCollectionCommit(db, baseWriter);
-        const mailHandlerFor = mods.serverMod.mailHandlers('', world);
+        const mailHandlerFor = mods.serverMod.mailHandlers(world);
         const sendHandler = mods.interveneMod.interventionMailHandler(mailHandlerFor('conversation.send'));
         return { baseWriter, colPort, sendHandler };
       };
@@ -302,7 +302,6 @@ export async function runBenchWorker(options) {
           instance,
           launch: 'bench-launch',
           buildId: 'bench-build',
-          presets: '',
           build: { buildId: 'bench-build', artifactDigest: 'a'.repeat(64) },
           previous: [],
         },
@@ -779,7 +778,7 @@ export async function runBenchWorker(options) {
           },
         });
         const colPort = createCollectionCommit(writeDb, baseWriter);
-        const mailHandlerFor = mods.serverMod.mailHandlers('', world);
+        const mailHandlerFor = mods.serverMod.mailHandlers(world);
         const sendHandler = mods.interveneMod.interventionMailHandler(mailHandlerFor('conversation.send'));
         const readCtx = makeReadCtx(readDb);
         return { baseWriter, colPort, sendHandler, readCtx };

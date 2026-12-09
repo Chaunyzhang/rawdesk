@@ -58,7 +58,7 @@ it('retries archiving a remote-execution Worker after remote peer release failur
     resolveTarget: () => undefined,
     canReadArtifact: () => true,
   }, release);
-  const mail = mailHandlers(presets, world);
+  const mail = mailHandlers(world);
   const archive = archiveClosesWorker(f.db, mail('organization.archive'), placement.handlers);
 
   const spawned = execute(writer, {

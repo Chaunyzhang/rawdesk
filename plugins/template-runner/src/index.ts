@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import type {
   ConstraintAnswer,
   ConstraintQuery,
@@ -149,7 +148,7 @@ export function createTemplateRunner(): PluginModule {
         const orgName = requireNonEmptyInputString(input, 'name');
         const loaded = getValidTemplate(templateId);
         const steps = toApplySteps(loaded, orgName);
-        const receipt = await host.apply(templateId, randomUUID(), steps);
+        const receipt = await host.apply(templateId, steps);
         const orgId = receipt.keys.org;
         if (!orgId) {
           throw new Error('宿主未返回新建组织的稳定地址 keys.org');

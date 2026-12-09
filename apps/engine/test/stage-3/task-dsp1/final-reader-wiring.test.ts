@@ -65,7 +65,6 @@ function createDiskWorld() {
     endpoint: { instanceRoot: root, instanceId: host.instanceId },
     launch: 'engine-reader',
     buildId: 'build-dsp1',
-    presets,
     build: { buildId: 'build-dsp1', artifactDigest: 'a'.repeat(64) },
     previous: [],
   } as Start;
@@ -234,7 +233,7 @@ function createDiskWorld() {
   )) as SessionToken;
   const ceoCaller = sessionCaller(ceoTokenRow);
 
-  const mail = mailHandlers(presets, world);
+  const mail = mailHandlers(world);
   const { assignments } = mailCommands(
     {
       settingsFor: assignmentSettings(engineOptions, world, db),

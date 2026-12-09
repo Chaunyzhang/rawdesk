@@ -43,7 +43,7 @@ export function worldProof() {
   });
   const database = db = openWorldDatabase({ world, path: join(directory, 'world.sqlite'), testSkipFullfsync: true });
   const writer = worldTransactions(database, world, checkSessionWrite);
-  const handler = mailHandlers(undefined, world, directory);
+  const handler = mailHandlers(world, directory);
   expect(execute(writer, create, owner, handler(create.method)).status).toBe('applied');
   expect(execute(writer, {
     method: 'organization.apply',

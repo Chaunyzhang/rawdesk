@@ -69,7 +69,7 @@ const { canCarryScopeCredentials } = engineRequire(join(repoRoot, 'apps/engine/t
   canCarryScopeCredentials: (tx: unknown, scope: Record<string, unknown>) => boolean;
 };
 const { mailHandlers } = engineRequire(join(repoRoot, 'apps/engine/target/src/runtime/mail-routes.js')) as {
-  mailHandlers: (presets: string | undefined, world: unknown) => (method: string) => unknown;
+  mailHandlers: (world: unknown) => (method: string) => unknown;
 };
 const { triggerHandlers } = engineRequire(join(repoRoot, 'apps/engine/target/src/execution/triggers.js')) as {
   triggerHandlers: (now: () => number) => Record<string, unknown>;
@@ -304,7 +304,7 @@ it.each([
         sessions: { revoke: () => ({ rows: [] }) },
         artifacts: { registered: () => [] },
       });
-      const mail = mailHandlers(undefined, actualWorld);
+      const mail = mailHandlers(actualWorld);
       const triggers = triggerHandlers(() => 1_000);
       const counts = () => db.prepare(`SELECT domain, count(*) AS n FROM current_rows
         WHERE domain IN ('budget.reservation','budget.ledger','occupancy.current','occupancy.accountBinding',

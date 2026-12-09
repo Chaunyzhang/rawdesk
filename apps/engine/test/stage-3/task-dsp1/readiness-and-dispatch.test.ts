@@ -95,7 +95,6 @@ function setupHarness(options?: { withPeerMailStub?: boolean }) {
     endpoint: { instanceRoot: root, instanceId: host.instanceId },
     launch: 'engine',
     buildId: 'build-dsp1',
-    presets,
     build: { buildId: 'build-dsp1', artifactDigest: 'a'.repeat(64) },
     previous: [],
   } as Start;
@@ -293,7 +292,7 @@ function setupHarness(options?: { withPeerMailStub?: boolean }) {
       }
     : undefined;
 
-  const mail = mailHandlers(presets, world);
+  const mail = mailHandlers(world);
   const { assignments, handlers: mailCmdHandlers } = mailCommands(
     {
       settingsFor: assignmentSettings(engineOptions, world, db),

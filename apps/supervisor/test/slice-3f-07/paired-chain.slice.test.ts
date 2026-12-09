@@ -24,13 +24,15 @@ function staff(site: Site, names: string[]) {
     worldTransactions(db, site.world).commit(wire(site.world, 'fixture.staff', {}, 'staff'),
       { principal: 'owner', subjectId: 'owner', source: site.address, sourceGeneration: 1 }, tx => {
         tx.apply({ rows: [{ ref: { domain: 'organization.world', id: site.id }, expectedVersion: 0,
-          next: { version: 1, value: { office: workspace(site), roleIds: names } } }] });
+          next: { version: 1, value: { office: workspace(site), roleIds: names,
+            organization: { archived: false, values: { executionScope: { scope: 'world', worldId: site.id }, office: workspace(site), relations: [] } } } } }] });
         for (const roleId of names) {
           const role = { ...site.world, roleId }, sessionId = randomUUID();
           const issued = issueSessionToken({ role, execution: site.address, occupancyGeneration: 1,
             sessionId, scope: 'world', worldId: site.id, tree: { treeId: sessionId, launchId: sessionId, treeGeneration: 1 } });
           tx.apply({ rows: [{ ref: { domain: 'organization.role', id: roleId }, expectedVersion: 0, next: { version: 1,
-            value: { address: role, scope: 'world', displayName: roleId } } }, { ref: { domain: 'occupancy.current', id: roleId },
+            value: { address: role, scope: 'world', displayName: roleId,
+              organization: { archived: false, values: { displayName: roleId, executionScope: { scope: 'world', worldId: site.id } } } } } }, { ref: { domain: 'occupancy.current', id: roleId },
             expectedVersion: 0, next: { version: 1, value: { occupancyGeneration: 1, sessionId } } }] });
           tx.apply(issued.changes);
           tokens.set(roleId, { token: issued.secret, sessionId });

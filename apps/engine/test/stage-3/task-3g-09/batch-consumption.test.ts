@@ -523,7 +523,7 @@ it('resolves control activity, real G06 corrections, and excludes mailNotSent di
   const f = fixture();
   try {
     const presetsDir = fileURLToPath(new URL('../../../../../presets', import.meta.url));
-    const sendMail = interventionMailHandler(mailHandlers(presetsDir, world)('conversation.send'));
+    const sendMail = interventionMailHandler(mailHandlers(world)('conversation.send'));
 
     f.post(scope, 'action-origin', repo, editor);
     flushPendingMemory(f);

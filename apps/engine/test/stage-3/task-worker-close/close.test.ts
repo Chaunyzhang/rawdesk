@@ -91,7 +91,7 @@ function studioWithWorker(options: { onRelease?: (seat: ReleaseSeat) => Promise<
   }, release);
   const chat = groupHandlers({ trustedOwner: () => true, readBlindReply: (...args) => readBlindReply(f.db, ...args) });
   const inbox = inboxHandlers({ trustedOwner: () => true, canReadSource: () => true });
-  const mail = mailHandlers(presets, world);
+  const mail = mailHandlers(world);
   const archive = archiveClosesWorker(f.db, mail('organization.archive'), placement.handlers);
   const close = placement.handlers.get('occupancy.close')!;
   const run = (handler: CommandHandler, method: string, target: WireCommandEnvelope['target'], params: Record<string, unknown>,

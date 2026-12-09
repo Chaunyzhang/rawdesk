@@ -46,7 +46,7 @@ it('uses authenticated role tools and the public engine for group mail, revision
   const db = openWorldDatabase({ path: file, world });
   try {
     const writer = worldTransactions(db, world);
-    const mail = mailHandlers(undefined, world);
+    const mail = mailHandlers(world);
     expect(execute(writer, create, caller, mail('organization.create')).status).toBe('applied');
     expect(execute(writer, {
       protocolMajor: 1, commandId: 'apply', method: 'organization.apply', target: world,
@@ -114,7 +114,7 @@ it('uses authenticated role tools and the public engine for group mail, revision
     const exited = once(child, 'exit');
     try {
       const ready = Promise.race([once(child, 'message'), exited.then(() => { throw new Error('Engine exited before registration'); })]);
-      child.send({ instance, endpoint, launch, presets, previous: [], buildId: basename(root),
+      child.send({ instance, endpoint, launch, previous: [], buildId: basename(root),
         build: { buildId: 'wire', artifactDigest: '1'.repeat(64) } });
       await ready;
       const client = engineAt(endpoint, launch);

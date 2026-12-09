@@ -839,11 +839,12 @@ pub struct SpawnWorkerParams {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DelegateParams {
     /// Optional base role ID for a created temporary role. Defaults to the initiator's
     /// defaultHelperRoleId.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub preset: Option<String>,
+    pub base_role_id: Option<String>,
 
     /// The task the recipient role receives.
     pub prompt: String,

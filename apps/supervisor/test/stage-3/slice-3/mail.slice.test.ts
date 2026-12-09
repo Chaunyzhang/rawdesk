@@ -26,9 +26,11 @@ function seat(site: Site) {
       { principal: 'owner', source: site.address, subjectId: 'owner', sourceGeneration: 1 }, tx => {
         tx.apply({ rows: [
           { ref: { domain: 'organization.world', id: site.id }, expectedVersion: 0, next: { version: 1,
-            value: { office: workspace(site), roleIds: ['editor'] } } },
+            value: { office: workspace(site), roleIds: ['editor'],
+              organization: { archived: false, values: { executionScope: { scope: 'world', worldId: site.id }, office: workspace(site), relations: [] } } } } },
           { ref: { domain: 'organization.role', id: 'editor' }, expectedVersion: 0, next: { version: 1,
-            value: { displayName: 'Editor', scope: 'world' } } },
+            value: { displayName: 'Editor', scope: 'world',
+              organization: { archived: false, values: { displayName: 'Editor', executionScope: { scope: 'world', worldId: site.id } } } } } },
           { ref: { domain: 'occupancy.current', id: 'editor' }, expectedVersion: 0, next: { version: 1,
             value: { occupancyGeneration: 1, sessionId } } },
         ] });

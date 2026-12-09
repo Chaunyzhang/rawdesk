@@ -897,3 +897,153 @@ pub struct SharedSkill {
 
     pub skill: SkillRef,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListPluginsParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub include_uninstalled: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PluginListResult {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub errors: Option<Vec<PluginScanError>>,
+
+    pub plugins: Vec<PluginInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PluginScanError {
+    pub location: String,
+
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginInfo {
+    pub available: bool,
+
+    pub description: String,
+
+    pub id: String,
+
+    pub kind: PluginKind,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub missing_requires: Option<Vec<String>>,
+
+    pub name: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provides: Option<Vec<String>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requires: Option<Vec<String>>,
+
+    pub source: PluginSourceKind,
+
+    pub version: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginKind {
+    Module,
+
+    Template,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginSourceKind {
+    Preinstalled,
+
+    User,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InstallPluginParams {
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PluginRefParams {
+    pub id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PluginMutationResult {
+    pub plugin: PluginInfo,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UninstallPluginResult {
+    pub id: String,
+
+    pub uninstalled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListToolsParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plugin_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PluginToolList {
+    pub tools: Vec<PluginToolDef>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginToolDef {
+    pub description: String,
+
+    pub input_schema: HashMap<String, Option<serde_json::Value>>,
+
+    pub mcp_name: String,
+
+    pub name: String,
+
+    pub plugin_id: String,
+
+    pub plugin_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CallPluginToolParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input: Option<HashMap<String, Option<serde_json::Value>>>,
+
+    pub name: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plugin_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CallPluginToolResult {
+    pub name: String,
+
+    pub output: HashMap<String, Option<serde_json::Value>>,
+
+    pub plugin_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum PluginToolTarget {
+    WorldAddress(super::base::WorldAddress),
+    InstanceAddress(super::base::InstanceAddress),
+}

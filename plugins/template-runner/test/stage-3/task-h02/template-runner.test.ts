@@ -29,40 +29,7 @@ const runnerDir = resolve(testDir, '../../..');
 const pluginsRoot = resolve(runnerDir, '..');
 const companyDir = join(pluginsRoot, 'template-company');
 const fixturesDir = join(runnerDir, 'test/fixtures');
-const legacyDefaultDir = join(fixturesDir, 'legacy-default');
 const flatPeerDir = join(fixturesDir, 'flat-peer');
-
-type LegacyRoleJson = {
-  key: string;
-  displayName: string;
-  executionScope?: { kind: 'world' } | { kind: 'node'; nodeKey: string };
-  terminal?: boolean;
-  responsibility?: string;
-  prompt?: string;
-  contextHint?: string;
-  escalationHint?: string;
-};
-
-type LegacyWorldJson = {
-  nodes: Array<{
-    key: string;
-    nodeKind: string;
-    displayName: string;
-    responsibility?: string;
-  }>;
-  relations: Array<{
-    kind: string;
-    from: { kind: 'role' | 'node'; key: string };
-    to: { kind: 'role' | 'node'; key: string };
-    responsibility?: string;
-  }>;
-};
-
-function expectedLegacyPrompt(role: LegacyRoleJson): string {
-  return [role.prompt, role.contextHint, role.escalationHint]
-    .filter((part): part is string => typeof part === 'string' && part.trim().length > 0)
-    .join('\n');
-}
 
 function createFakeHost(worldId: string, dependents: readonly InstalledPlugin[]): {
   host: PluginHost;
@@ -74,13 +41,10 @@ function createFakeHost(worldId: string, dependents: readonly InstalledPlugin[])
   let revision = 0;
 
   const host: PluginHost = {
-    async apply(asPlugin: string, requestId: string, steps: ApplyStep[]): Promise<ApplyReceipt> {
+    async apply(asPlugin: string, steps: ApplyStep[]): Promise<ApplyReceipt> {
       const plugin = pluginById.get(asPlugin);
       if (!plugin) {
         throw new Error(`Unauthorized or unknown plugin: ${asPlugin}`);
-      }
-      if (!requestId.trim()) {
-        throw new Error('requestId must be non-empty');
       }
 
       orgSeq += 1;
@@ -215,96 +179,6 @@ function createFakeHost(worldId: string, dependents: readonly InstalledPlugin[])
 }
 
 describe('Task-H02 template-runner, template-company, and constraints', () => {
-  it('loads plugins/template-company and produces verbatim legacy-default prompts, responsibilities, scopes, and links', () => {
-    const company = loadTemplate(companyDir);
-    expect(company.manifest).toEqual({
-      id: 'template-company',
-      version: '0.1.0',
-      name: '公司模板',
-      description: expect.any(String),
-      kind: 'template',
-      requires: ['template-runner@1'],
-    });
-    expect(company.template.nodeKinds).toEqual({
-      business: { displayName: '业务', carriesBudget: true, carriesCredentials: true },
-      department: { displayName: '部门', carriesBudget: false, carriesCredentials: false },
-    });
-    expect(company.template.defaultHelperRole).toBe('worker');
-    expect(company.template.hierarchyLinkKinds).toEqual(['link']);
-    expect(company.template.constraints).toEqual([]);
-
-    const legacyWorld = JSON.parse(readFileSync(join(legacyDefaultDir, 'world.json'), 'utf8')) as LegacyWorldJson;
-    const steps = toApplySteps(company, '跨境电商');
-
-    expect(steps[0]).toEqual({ op: 'org', key: 'org', displayName: '跨境电商' });
-    const nodeSteps = steps.filter((s): s is Extract<ApplyStep, { op: 'node' }> => s.op === 'node');
-    expect(nodeSteps).toEqual([
-      {
-        op: 'node',
-        key: 'node:business',
-        org: { key: 'org' },
-        displayName: legacyWorld.nodes[0]!.displayName,
-        kind: 'business',
-        carriesBudget: true,
-        carriesCredentials: true,
-        responsibility: legacyWorld.nodes[0]!.responsibility,
-        executionScope: { key: 'node:business' },
-      },
-    ]);
-
-    const roleSteps = steps.filter((s): s is Extract<ApplyStep, { op: 'role' }> => s.op === 'role');
-    // worker is emitted before leader and pm so defaultHelperRole { key: 'role:worker' } is already defined.
-    expect(roleSteps.map(s => s.key)).toEqual(['role:worker', 'role:leader', 'role:pm']);
-
-    for (const roleKey of ['leader', 'pm', 'worker'] as const) {
-      const legacyRole = JSON.parse(
-        readFileSync(join(legacyDefaultDir, 'roles', `${roleKey}.json`), 'utf8'),
-      ) as LegacyRoleJson;
-      const step = roleSteps.find(s => s.key === `role:${roleKey}`)!;
-      expect(step.displayName).toBe(legacyRole.displayName);
-      expect(step.responsibility).toBe(legacyRole.responsibility);
-      expect(step.executionScope).toEqual({ key: 'node:business' });
-      expect(step.terminal).toBe(legacyRole.terminal);
-      expect(step.prompt).toBe(expectedLegacyPrompt(legacyRole));
-      if (roleKey === 'worker') {
-        expect(step.defaultHelperRole).toBeUndefined();
-      } else {
-        expect(step.defaultHelperRole).toEqual({ key: 'role:worker' });
-      }
-    }
-
-    const linkSteps = steps.filter((s): s is Extract<ApplyStep, { op: 'link' }> => s.op === 'link');
-    expect(linkSteps).toEqual([
-      {
-        op: 'link',
-        org: { key: 'org' },
-        kind: legacyWorld.relations[0]!.kind,
-        from: { id: 'raw' },
-        to: { key: 'role:leader' },
-        responsibility: legacyWorld.relations[0]!.responsibility,
-      },
-      {
-        op: 'link',
-        org: { key: 'org' },
-        kind: legacyWorld.relations[1]!.kind,
-        from: { key: 'role:leader' },
-        to: { key: 'role:pm' },
-        responsibility: legacyWorld.relations[1]!.responsibility,
-      },
-      {
-        op: 'link',
-        org: { key: 'org' },
-        kind: legacyWorld.relations[2]!.kind,
-        from: { key: 'role:pm' },
-        to: { key: 'role:worker' },
-        responsibility: legacyWorld.relations[2]!.responsibility,
-      },
-    ]);
-
-    // Default org name when name parameter is omitted.
-    expect(toApplySteps(company)[0]).toEqual({ op: 'org', key: 'org', displayName: '公司' });
-  });
-
   it('produces zero-link steps for flat-peer template and enforces sameLevel + RAW exception constraints', () => {
     const flat = loadTemplate(flatPeerDir);
     const steps = toApplySteps(flat, '协作小组');

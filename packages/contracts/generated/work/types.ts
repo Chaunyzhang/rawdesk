@@ -499,7 +499,7 @@ export type DelegateParams = {
      * Optional base role ID for a created temporary role. Defaults to the initiator's
      * defaultHelperRoleId.
      */
-    preset?: string;
+    baseRoleId?: string;
     /**
      * The task the recipient role receives.
      */

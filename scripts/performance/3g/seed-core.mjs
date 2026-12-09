@@ -108,7 +108,6 @@ export async function buildWorld({
     instance,
     launch: 'bench-launch',
     buildId: 'bench-build',
-    presets: '',
     build: { buildId: 'bench-build', artifactDigest: 'a'.repeat(64) },
     previous: [],
   };
@@ -142,7 +141,7 @@ export async function buildWorld({
     },
   };
 
-  const mailHandlerFor = mods.serverMod.mailHandlers('', world);
+  const mailHandlerFor = mods.serverMod.mailHandlers(world);
   const trustedOwner = caller => caller.principal === 'owner' && caller.sourceGeneration === 1;
   const groups = mods.groupCommands.groupHandlers({
     trustedOwner,

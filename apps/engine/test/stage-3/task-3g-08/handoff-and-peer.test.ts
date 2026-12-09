@@ -172,9 +172,9 @@ it('switches peer-outbox and peer-mail-read to devices.peerSentLetter without bo
     tx.apply({
       rows: [
         { ref: { domain: 'organization.role', id: ceo.roleId }, expectedVersion: 0,
-          next: { version: 1, value: { displayName: 'ceo', scope: 'world', worldId: world.worldId } } },
+          next: { version: 1, value: { displayName: 'ceo', scope: 'world', worldId: world.worldId, organization: { archived: false, values: { displayName: 'ceo', executionScope: { scope: 'world', worldId: world.worldId } } } } } },
         { ref: { domain: 'organization.role', id: 'other' }, expectedVersion: 0,
-          next: { version: 1, value: { displayName: 'other', scope: 'world', worldId: world.worldId } } },
+          next: { version: 1, value: { displayName: 'other', scope: 'world', worldId: world.worldId, organization: { archived: false, values: { displayName: 'other', executionScope: { scope: 'world', worldId: world.worldId } } } } } },
         { ref: { domain: 'conversations.membership', id: 'conv-peer' }, expectedVersion: 0,
           next: { version: 1, value: { kind: 'group', members: [ownerAuthor, asMember(ceo), asMember({ ...world, roleId: 'other' })] } } },
         { ref: trustRef(peerWorld), expectedVersion: 0,
@@ -264,9 +264,9 @@ it('reads historical originals reconciled after sourceWatermark when conversatio
     tx.apply({
       rows: [
         { ref: { domain: 'organization.world', id: world.worldId }, expectedVersion: 0,
-          next: { version: 1, value: { roleIds: [editor.roleId] } } },
+          next: { version: 1, value: { roleIds: [editor.roleId], organization: { archived: false, values: { executionScope: { scope: 'world', worldId: world.worldId } } } } } },
         { ref: { domain: 'organization.role', id: editor.roleId }, expectedVersion: 0,
-          next: { version: 1, value: { displayName: 'editor', scope: 'world', worldId: world.worldId } } },
+          next: { version: 1, value: { displayName: 'editor', scope: 'world', worldId: world.worldId, organization: { archived: false, values: { displayName: 'editor', executionScope: { scope: 'world', worldId: world.worldId } } } } } },
         { ref: { domain: 'conversations.membership', id: 'room-late' }, expectedVersion: 0,
           next: { version: 1, value: { kind: 'group', members: [ownerAuthor, asMember(editor)] } } },
       ],

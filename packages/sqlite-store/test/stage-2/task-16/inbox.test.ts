@@ -85,14 +85,23 @@ function setup(db: ReturnType<typeof openWorldDatabase>, path: string) {
     return value;
   }
   tx(tx => tx.apply({ rows: [
-    change('organization.world', world.worldId, { office: workspace }),
+    change('organization.world', world.worldId, {
+      office: workspace,
+      organization: { archived: false, values: { executionScope: { scope: 'world', worldId: world.worldId }, office: workspace } },
+    }),
     change('organization.node', 'press', {
       workspace,
       organization: { archived: false, kind: 'node', carriesBudget: true, carriesCredentials: true,
         values: { executionScope: { scope: 'node', worldId: world.worldId, scopeId: 'press' } } },
     }),
-    change('organization.role', editor.roleId, { displayName: editor.roleId, scope: 'node', worldId: world.worldId, scopeId: 'press' }),
-    ...[lead, reviewer].map(role => change('organization.role', role.roleId, { displayName: role.roleId, scope: 'world' })),
+    change('organization.role', editor.roleId, {
+      displayName: editor.roleId, scope: 'node', worldId: world.worldId, scopeId: 'press',
+      organization: { archived: false, values: { displayName: editor.roleId, executionScope: { scope: 'node', worldId: world.worldId, scopeId: 'press' } } },
+    }),
+    ...[lead, reviewer].map(role => change('organization.role', role.roleId, {
+      displayName: role.roleId, scope: 'world',
+      organization: { archived: false, values: { displayName: role.roleId, executionScope: { scope: 'world', worldId: world.worldId } } },
+    })),
   ] }));
   function stored(domain: string) {
     return db.prepare('SELECT id, version, value_json, commit_sequence FROM current_rows WHERE domain=? ORDER BY id').all(domain)

@@ -50,7 +50,7 @@ function setupMcpWorld() {
   const role = (roleId: string): RoleAddress => ({ ...world, roleId });
   const db = openWorldDatabase({ path: ':memory:', world });
   const writer = worldTransactions(db, world, checkSessionWrite);
-  const mail = mailHandlers(undefined, world);
+  const mail = mailHandlers(world);
   expect(execute(writer, seed, owner, mail('organization.create')).status).toBe('applied');
 
   const raw = role('raw'), pm = role('lab-pm');

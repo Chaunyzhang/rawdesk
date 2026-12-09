@@ -1,7 +1,7 @@
 // Run by RawDeskUpdater in its clean checkout after pnpm build.
 // All outputs are unsigned inputs in target/version. The updater owns the install.
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
@@ -132,6 +132,21 @@ export function stageRuntime(target, version = defaultVersion) {
   }
   mkdirSync(join(version, 'apps/supervisor/config'), { recursive: true });
   cpSync(join(root, 'apps/supervisor/config/agent-profiles.json'), join(version, 'apps/supervisor/config/agent-profiles.json'));
+  const pluginsRoot = join(root, 'plugins');
+  if (existsSync(pluginsRoot)) {
+    for (const entry of readdirSync(pluginsRoot, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+      const pluginSrc = join(pluginsRoot, entry.name);
+      if (!existsSync(join(pluginSrc, 'plugin.json'))) continue;
+      const pluginDest = join(version, 'plugins', entry.name);
+      mkdirSync(pluginDest, { recursive: true });
+      for (const part of readdirSync(pluginSrc, { withFileTypes: true })) {
+        if (['node_modules', 'test', 'src', 'target', 'package.json', 'tsconfig.json'].includes(part.name) ||
+            part.name.endsWith('.tsbuildinfo')) continue;
+        cpSync(join(pluginSrc, part.name), join(pluginDest, part.name), { recursive: true });
+      }
+    }
+  }
   const engine = createRequire(join(root, 'apps/engine/package.json'));
   const { engineVersion, defaultRollbackWindow } = engine('@rawdesk/command-runtime/update-ports');
   writeFileSync(join(version, 'runtime/compatibility.json'), JSON.stringify({ engineVersion, defaultRollbackWindow }));
