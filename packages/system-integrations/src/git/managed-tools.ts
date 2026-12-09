@@ -12,7 +12,7 @@ import { getValidator as roundValidator } from '@rawdesk/contracts/round/validat
 import type { TreeRef } from '@rawdesk/contracts/driver';
 import {
   consumeManagedAction, interceptManagedAction, readApprovalCard, recordManagedResult, refreshManagedApproval, requestApprovalHandler,
-  type LiveManagedAction, type LookupManagedAction,
+  type ChildDenial, type LiveManagedAction, type LookupManagedAction,
 } from '@rawdesk/command-runtime/managed-action';
 import type { AuthenticatedCaller, TransactionPort, WriteTransaction } from '@rawdesk/command-runtime/ports';
 import { canonicalOwnerJSON } from '@rawdesk/command-runtime/owner-authorize';
@@ -481,8 +481,10 @@ export async function observeManagedTool(tools: GitTools, { tool, cwd, args }: T
       ...(revisions && { revisions: revisions.split('\n') }) } };
 }
 
+// denied: the engine refused the original request before any card (a background subagent that no longer may call).
 type Gate = { kind: 'unlisted' } | { kind: 'conflict' } | { kind: 'card'; card: ApprovalCard } |
-  { kind: 'dispatch'; dispatch: NonNullable<ReturnType<typeof consumeManagedAction>['dispatch']> };
+  { kind: 'dispatch'; dispatch: NonNullable<ReturnType<typeof consumeManagedAction>['dispatch']> } |
+  { kind: 'denied'; reason: ChildDenial };
 type Awaitable<T> = Promise<T> | T;
 export interface ManagedToolLedger {
   prior(actionId: string): Awaitable<ApprovalCard | undefined>;
@@ -716,6 +718,7 @@ export async function runManagedTool(session: ManagedToolSession, actionId: stri
   }
   if (gate.kind === 'conflict') return { kind: 'result', exitCode: 1,
     result: { actionId, state: 'notApplied', reason: '这个原调用已用于另一项受管操作。' } };
+  if (gate.kind === 'denied') return { kind: 'result', exitCode: 1, result: { actionId, state: 'notApplied', reason: '原工具请求已关闭。' } };
   if (gate.kind === 'card') return priorReply(gate.card, session, invocation.cwd);
   const env = await realToolEnv(environment, invocation.cwd);
   if (gate.kind === 'unlisted') {

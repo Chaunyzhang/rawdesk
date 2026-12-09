@@ -67,7 +67,7 @@ export function prepareRoleSession(db: DatabaseSync, tx: WriteTransaction, role:
   const seat = organizationObject(tx, { kind: 'role', id: role.roleId });
   if (!seat || seat.archived) return;
   const desired = { ...account, ...input.scope, relationVersion: input.relationVersion, settingsVersion: input.settingsVersion,
-    model: options.selectedModel ?? input.configuration?.model ?? account.model };
+    model: options.selectedModel ?? account.model };
   const attemptId = tx.readRow({ domain: 'occupancy.current', id: role.roleId })?.value.attemptId;
   const previous = typeof attemptId === 'string' && tx.readRow({ domain: 'execution.mailIntent', id: attemptId })?.value;
   const reopen = options.reopen === true || (previous && !isDeepStrictEqual(previous.workspace, input.workspace)) === true;

@@ -5,6 +5,7 @@ import type { Message } from '@rawdesk/contracts/base';
 import type * as D from '@rawdesk/contracts/driver';
 import { modelSourceId } from '@rawdesk/contracts/round';
 import { activityOwner, observeActivity, type ActivityOwners } from './activity.js';
+export type { ActivityOwners };
 import { assistantUsage, claudeInputEcho, claudeReceivedPrompt, translateLine, translateMessage, type ClaudeOutputRecord, type ClaudeRound, type RoundReport } from './events.js';
 import type { startClaude } from './sdk.js';
 
@@ -51,8 +52,66 @@ type MailProgress = {
   originalFinished: boolean;
   results: Terminal[];
   modelDeltas?: D.UsageReading[][];
+  // A turn the CLI started itself on a task notification ran before this attempt's input.
+  joined?: true;
 };
-type ActiveRound = ClaudeRound & { interventionMail?: MailProgress };
+
+// The CLI can start a turn of its own on a background task's notification.
+// Its frames carry no input UUID. Kept in the host checkpoint with the raw cursor.
+export interface SelfWake {
+  // The last attempt that ended on this connection. Speech of a turn with no attempt is recorded here.
+  parent?: { target: D.VendorRoundRef; consumptionId: string };
+  // Notifications not yet taken by a turn of the CLI's own, by run (or task) ID.
+  pending?: string[];
+  // Recently taken notifications. A repeat of one of them is not a new notification.
+  done?: string[];
+  // The CLI's own turn in progress. joined names the attempt it ran on before that attempt's input.
+  turn?: { id: string; keys: string[]; joined?: string };
+}
+type WakeSession = Pick<D.VendorRoundRef, 'vendorSessionId' | 'vendorConnectionGeneration'> &
+  { activityOwners?: ActivityOwners; selfWake?: SelfWake };
+
+type Frame = ClaudeOutputRecord | SDKControlResponse;
+function originKey(msg: Frame): string | undefined | null {
+  if (msg.type !== 'user' || !('origin' in msg) || msg.origin?.kind !== 'task-notification') return;
+  return msg.origin.runId ?? null;
+}
+
+// Count each notification once, whether the CLI shows its task event, its origin frame or both.
+function noteNotification(wake: SelfWake, msg: Frame) {
+  const key = msg.type === 'system' && msg.subtype === 'task_notification' ? msg.run_id ?? msg.task_id : originKey(msg);
+  if (key && !wake.pending?.includes(key) && !wake.done?.includes(key)) (wake.pending ??= []).push(key);
+  // Only the turn's own origin frame says which notification it took.
+  const origin = originKey(msg);
+  if (origin && wake.turn && !wake.turn.keys.includes(origin)) wake.turn.keys.push(origin);
+}
+
+function closeTurn(wake: SelfWake) {
+  const turn = wake.turn;
+  if (!turn) return;
+  delete wake.turn;
+  const taken = turn.keys.length ? turn.keys : wake.pending?.slice(0, 1) ?? [];
+  const pending = wake.pending?.filter(key => !taken.includes(key));
+  if (pending?.length) wake.pending = pending;
+  else delete wake.pending;
+  wake.done = [...(wake.done ?? []), ...taken].slice(-32);
+}
+
+const numbered = (msg: Frame) => ('user_message_uuid' in msg && !!msg.user_message_uuid) ||
+  ('user_message_uuids' in msg && !!msg.user_message_uuids?.length);
+
+// Main-line content: what the main loop says or does, not a subagent's frame or a control message.
+function mainContent(msg: Frame) {
+  if ('parent_tool_use_id' in msg && msg.parent_tool_use_id) return false;
+  if (msg.type === 'assistant') return true;
+  // The wire also carries keep-alive pings, which the SDK declaration omits.
+  if (msg.type === 'stream_event') return (msg.event.type as string) !== 'ping';
+  if (msg.type !== 'user' || ('isReplay' in msg && msg.isReplay)) return false;
+  return originKey(msg) !== undefined || (Array.isArray(msg.message?.content) && msg.message.content.some(block => block.type === 'tool_result'));
+}
+// ownInput: a main-line frame already named this attempt's input, so later unnumbered frames
+// (such as stream deltas) belong to it and not to a turn of the CLI's own.
+type ActiveRound = ClaudeRound & { interventionMail?: MailProgress; ownInput?: true };
 
 // Persist in the host's active attempt before putting the UUID into the SDK queue.
 // The checkpoint serializes registration with processing a result and removing active.
@@ -123,7 +182,10 @@ function readInterruptedQueue(round: ActiveRound, msg: SDKControlResponse): Roun
     } else continue;
     inputs.push({ promptId: batch.promptId, messageIds: batch.messageIds, state: batch.queue });
   }
-  if (!inputs.length) return [];
+  // A joined turn of the CLI's own already ran. A cancelled original input ends with its result.
+  const finishing = mail.joined && !mail.originalFinished && cancelled.has(round.promptId);
+  if (finishing) mail.originalFinished = true;
+  if (!inputs.length) return finishing ? finishClaudeMail(round, mail) : [];
   const { target } = round.live;
   return [queueActivity(target, target.vendorSessionId + '/' + reply.request_id + '/queue', {
     requestId: reply.request_id, inputs,
@@ -170,20 +232,62 @@ function finishClaudeMail(round: ActiveRound, mail: MailProgress): RoundReport[]
 // per attempt after every registered input settles.
 export function translateClaudeControlLine(round: ActiveRound | undefined, config: Parameters<typeof translateLine>[1],
   line: string, sequence: number, observedAtMs: number, resultReadings?: Parameters<typeof translateLine>[5],
-  session: (Pick<D.VendorRoundRef, 'vendorSessionId' | 'vendorConnectionGeneration'> & { activityOwners?: ActivityOwners }) | undefined = round && { vendorSessionId: round.live.target.vendorSessionId, vendorConnectionGeneration: round.live.target.vendorConnectionGeneration }): RoundReport[] {
-  const msg: ClaudeOutputRecord | SDKControlResponse = JSON.parse(line);
+  session: WakeSession | undefined = round && { vendorSessionId: round.live.target.vendorSessionId, vendorConnectionGeneration: round.live.target.vendorConnectionGeneration }): RoundReport[] {
+  const msg: Frame = JSON.parse(line);
+  const reports = translateFrame(round, config, msg, sequence, observedAtMs, resultReadings, session);
+  // The ended attempt keeps any later speech of the CLI's own turn on this connection.
+  if (round && session && reports.some(r => r.kind === 'driver.terminal' && isDeepStrictEqual(r.target, round.live.target))) {
+    const wake = session.selfWake ??= {};
+    if (wake.turn?.joined === round.live.target.round.attemptId) closeTurn(wake);
+    wake.parent = { target: round.live.target, consumptionId: round.live.consumptionId };
+  }
+  return reports;
+}
+
+function translateFrame(round: ActiveRound | undefined, config: Parameters<typeof translateLine>[1],
+  msg: Frame, sequence: number, observedAtMs: number, resultReadings: Parameters<typeof translateLine>[5],
+  session: WakeSession | undefined): RoundReport[] {
   if (msg.type === 'control_response') return session ? [
     claudeControlResponse(msg, session, sequence), ...(round ? readInterruptedQueue(round, msg) : []),
   ] : [];
   const owners = session && (session.activityOwners ??= { calls: {}, tasks: {} });
+  let closingJoined = false;
   if (msg.type !== 'control_request' && msg.type !== 'control_cancel_request') {
-    if (msg.session_id !== session?.vendorSessionId || !msg.uuid) return [];
+    if (!session || msg.session_id !== session.vendorSessionId || !msg.uuid) return [];
+    if (session.selfWake || msg.type === 'system' && msg.subtype === 'task_notification' || originKey(msg) !== undefined)
+      noteNotification(session.selfWake ??= {}, msg);
     const owner = activityOwner(msg, owners);
+    const main = !owner && mainContent(msg);
+    if (!round) {
+      const parent = session.selfWake?.parent;
+      // No attempt is open: the main loop runs a turn of its own. Its speech and tools stay on the ended attempt.
+      if (parent && !owner && (main || msg.type === 'result') && (!('parent_tool_use_id' in msg) || !msg.parent_tool_use_id)) {
+        const wake = session.selfWake!;
+        if (msg.type === 'result') closeTurn(wake);
+        else wake.turn ??= { id: msg.session_id + '/' + msg.uuid, keys: originKey(msg) ? [originKey(msg)!] : [] };
+        return msg.type === 'result' ? [] : observeActivity(msg, sequence, parent.target, owners);
+      }
+    }
     if (!round || (owner && owner.round.attemptId !== round.live.target.round.attemptId)) {
       const reports: RoundReport[] = observeActivity(msg, sequence, owner, owners);
       if (round && msg.type === 'assistant') reports.push(...assistantUsage(round, msg, sequence, observedAtMs));
       return reports;
     }
+    const wake = session.selfWake;
+    const attemptId = round.live.target.round.attemptId;
+    if (!owner && (!('parent_tool_use_id' in msg) || !msg.parent_tool_use_id) &&
+        (('user_message_uuid' in msg && msg.user_message_uuid === round.promptId) ||
+         ('user_message_uuids' in msg && !!msg.user_message_uuids?.includes(round.promptId)))) round.ownInput = true;
+    if (wake?.turn && !wake.turn.joined) {
+      // The CLI's own turn was still running when this attempt opened. Its remaining frames precede this input.
+      wake.turn.joined = attemptId;
+      (round.interventionMail ??= { batches: [], originalFinished: false, results: [] }).joined = true;
+    } else if (wake && !wake.turn && !round.consumed && !round.ownInput && (wake.pending?.length || originKey(msg) !== undefined) &&
+        main && !numbered(msg)) {
+      wake.turn = { id: msg.session_id + '/' + msg.uuid, keys: originKey(msg) ? [originKey(msg)!] : [], joined: attemptId };
+      (round.interventionMail ??= { batches: [], originalFinished: false, results: [] }).joined = true;
+    }
+    closingJoined = wake?.turn?.joined === attemptId && msg.type === 'result' && !numbered(msg);
   }
   if (msg.type === 'control_request') {
     const req = msg.request;
@@ -199,7 +303,7 @@ export function translateClaudeControlLine(round: ActiveRound | undefined, confi
   }
   if (!round) return [];
   const mail = round.interventionMail ??= { batches: [], originalFinished: false, results: [] };
-  if (!mail.batches.length) return translateLine(round, config, msg, sequence, observedAtMs, resultReadings, owners);
+  if (!mail.batches.length && !mail.joined) return translateLine(round, config, msg, sequence, observedAtMs, resultReadings, owners);
   if (!('uuid' in msg) || !msg.uuid || msg.session_id !== round.live.target.vendorSessionId)
     return translateLine(round, config, msg, sequence, observedAtMs, resultReadings, owners);
   const echoes = new Set<string>('user_message_uuids' in msg ? msg.user_message_uuids : []);
@@ -235,7 +339,12 @@ export function translateClaudeControlLine(round: ActiveRound | undefined, confi
       if (frame.kind !== 'driver.roundOpenedV2' || !mail.results.length) reports.push(frame);
       continue;
     }
-    if (original || !echoes.size && !mail.results.length) mail.originalFinished = true;
+    if (original || !echoes.size && !mail.results.length && !closingJoined) mail.originalFinished = true;
+    if (closingJoined) {
+      closeTurn(session!.selfWake!);
+      // Interrupted before the original input ran: no later result will name it.
+      if (frame.state === 'interrupted' && msg.type === 'result' && msg.queued_turn_count === 0) mail.originalFinished = true;
+    }
     if (frame.state === 'interrupted') {
       const pending = mail.batches.filter(batch => !batch.finished);
       for (const batch of pending) batch.queue ??= 'unconfirmed';

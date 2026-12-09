@@ -1,8 +1,8 @@
 import { isDeepStrictEqual } from 'node:util';
 import { isCreateWorldRequest, readExecutionScope } from '@rawdesk/contracts/base';
 import type { CommandError, WorldAddress, ExecutionScope, FailedReceipt, MessageAuthor, RoleAddress, WorkspaceRef } from '@rawdesk/contracts/base';
-import type { HarnessSelection } from '@rawdesk/contracts/harness';
-import { accountBindingRef, inheritedBindingChange, readAccountBinding, readRegisteredAccount } from '@rawdesk/occupancy/accounts';
+import type { HarnessSelection, RegisteredAccount } from '@rawdesk/contracts/harness';
+import { accountBindingRef, inheritedBindingChange, readAccountBinding, readRegisteredAccount, type ModelFacts } from '@rawdesk/occupancy/accounts';
 import type {
   ObjectSettings, OrganizationObject, OrganizationRevision, OrganizationSubject, RevisionList, RoleAvatarRef, RoleSettings,
 } from '@rawdesk/contracts/organization';
@@ -40,13 +40,16 @@ type OrganizationCaller = AuthenticatedCaller & { session?: SessionToken };
 type Mutation = OrganizationRequest<'organization.update' | 'organization.archive' | 'organization.reviseSettings'>;
 type RowChange = NonNullable<DomainChanges['rows']>[number];
 type WriteReader = Parameters<CommandHandler['decide']>[0];
-export type CreatorAgent = (tx: WriteReader, role: RoleAddress, scope: ExecutionScope) => HarnessSelection | undefined;
+// The engine's creator lookup also carries the model facts the new role's selection is checked against.
+export type CreatorAgent = ((tx: WriteReader, role: RoleAddress, scope: ExecutionScope) => HarnessSelection | undefined) &
+  { modelFacts?(tx: WriteReader, account: RegisteredAccount): ModelFacts | undefined };
 
 export function appointCreatedRole(tx: WriteReader, commandId: string, role: RoleAddress, scope: ExecutionScope,
-  selection: HarnessSelection, occupancyGeneration: number, previous?: HarnessSelection) {
+  selection: HarnessSelection, occupancyGeneration: number, previous?: HarnessSelection,
+  facts?: (account: RegisteredAccount) => ModelFacts | undefined) {
   const registered = readRegisteredAccount(tx, selection.accountRef);
   if (!registered) return failure(commandId, 'NOT_FOUND', 'params.selection.accountRef');
-  const decision = bindRegisteredAccount(commandId, registered, { role, scope, selection, version: 1, occupancyGeneration }, () => previous);
+  const decision = bindRegisteredAccount(commandId, registered, { role, scope, selection, version: 1, occupancyGeneration }, () => previous, facts);
   return 'error' in decision ? decision : decision.changes;
 }
 type PrepareAvatar = (bytesBase64: string) => { ref: RoleAvatarRef; publish(): void };
@@ -434,7 +437,8 @@ export function organizationHandlers(preset: WorldPreset, prepareAvatar?: Prepar
         if (selection) {
           const previous = inherited?.accountRef === selection.accountRef ? inherited : undefined;
           const appointment = appointCreatedRole(tx, wire.commandId, { ...tx.world, roleId: id },
-            readExecutionScope(tx.world.worldId, executionScope), selection, 0, previous);
+            readExecutionScope(tx.world.worldId, executionScope), selection, 0, previous,
+            requested && (account => creatorSelection.modelFacts?.(tx, account)));
           if ('error' in appointment) return appointment;
           rows.push(...appointment.rows);
           if (!requested && readRegisteredAccount(tx, selection.accountRef))

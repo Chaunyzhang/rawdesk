@@ -5,7 +5,7 @@ import { getValidator as devicesValidator } from '@rawdesk/contracts/devices/val
 import type { WorkspaceRef } from '@rawdesk/contracts/base';
 import { getValidator } from '@rawdesk/contracts/harness/validate';
 import type { SessionToken } from '@rawdesk/contracts/work';
-import { readAccountBinding, readRegisteredAccount, selectAccount } from '@rawdesk/occupancy/accounts';
+import { checkSelection, readAccountBinding, readRegisteredAccount, selectAccount } from '@rawdesk/occupancy/accounts';
 import { currentRef, placementRef, type Occupant, type OccupantSettings } from '@rawdesk/occupancy/attempt';
 import { beginHandoff, holdForSummary, placementReceipt, summaryRef, type FirstInput, type OutgoingSeat, type PlacementHandoff, type SummaryHandoff } from '@rawdesk/occupancy/handoff';
 import { canAppointRole } from '@rawdesk/organization/workers';
@@ -70,7 +70,8 @@ function previousSelection(tx: TransactionReader, role: RoleAddress, scope: Exec
   if (!current) return selected;
   if (selected?.accountRef === current.accountRef) return selected;
   const driverId = readRegisteredAccount(tx, current.accountRef)?.account.registration.driverId;
-  return { accountRef: current.accountRef, model: current.model, ...(driverId && { driverId }) };
+  return { accountRef: current.accountRef, model: current.model, ...(current.reasoningEffort && { reasoningEffort: current.reasoningEffort }),
+    ...(driverId && { driverId }) };
 }
 
 export function occupancyHandlers(services: OccupancyCommandPorts) {
@@ -110,7 +111,7 @@ export function occupancyHandlers(services: OccupancyCommandPorts) {
       const previousDriver = occupied && readRegisteredAccount(tx, occupied.accountRef)?.account.registration.driverId;
       const previous = explicit ? readAccountBinding(tx, role, oldScope)?.selection ??
         (occupied && { accountRef: occupied.accountRef, model: occupied.model,
-          ...(previousDriver && { driverId: previousDriver }) }) :
+          ...(occupied.reasoningEffort && { reasoningEffort: occupied.reasoningEffort }), ...(previousDriver && { driverId: previousDriver }) }) :
         previousSelection(tx, role, oldScope, occupied);
       const requested = accountIntent?.selection ?? ('selection' in params ? params.selection : undefined) ?? previous;
       if (!requested) return fail('NOT_FOUND', 'params.selection.accountRef');
@@ -123,8 +124,13 @@ export function occupancyHandlers(services: OccupancyCommandPorts) {
       if (registered?.suspectedIdentitySourceRef) return fail('EFFECT_UNKNOWN', 'account.identity');
       const driverId = registered?.account.registration.driverId ?? previous?.driverId;
       if (requested.driverId !== undefined && driverId !== requested.driverId) return fail('INVALID_ARGUMENT', 'params.selection.driverId');
-      const selection = accountIntent?.selection ?? selectAccount({ ...requested, ...(driverId && { driverId }) },
+      const merged = selectAccount({ ...requested, ...(driverId && { driverId }) },
         previous?.driverId === driverId || requested.accountRef === previous?.accountRef ? previous : undefined);
+      // Only a selection this command names is checked. The role's own selection was checked when it was made.
+      const named = !accountIntent && 'selection' in params && params.selection !== undefined;
+      const checked = accountIntent?.selection ?? (named ? checkSelection(merged, registered && services.modelFacts?.(tx, registered.account)) : merged);
+      if ('invalid' in checked) return fail('INVALID_ARGUMENT', 'params.selection.' + checked.invalid);
+      const selection = checked;
       const mode = 'mode' in params && params.mode ? params.mode : 'clear';
       const deviceId = 'deviceId' in params ? params.deviceId : undefined;
       const placed = { ...('instanceId' in params && { instanceId: params.instanceId, workspace: params.workspace }),
@@ -136,7 +142,8 @@ export function occupancyHandlers(services: OccupancyCommandPorts) {
       if ('instanceId' in params && settings.execution.instanceId !== params.instanceId) return fail('PEER_IDENTITY_MISMATCH', 'params.instanceId');
       if (settings.accountRef !== selection.accountRef || (deviceId && settings.execution.deviceId !== deviceId) ||
           (registered && !sameInstance(registered.account.registration.execution, settings.execution)) ||
-          (typeof selection.model === 'string' && settings.model !== selection.model))
+          (typeof selection.model === 'string' && settings.model !== selection.model) ||
+          settings.reasoningEffort !== (selection.reasoningEffort ?? undefined))
         return fail('INVALID_ARGUMENT', 'params.selection');
       const binding = registered && (accountIntent ?? { role, scope, selection,
         version: (existingBinding?.version ?? 0) + 1, occupancyGeneration: record.generation });

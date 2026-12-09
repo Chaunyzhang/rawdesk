@@ -9,6 +9,10 @@ import type { WorldAddress, FailedReceipt, MessageAuthor, Receipt, RequestEnvelo
 import type { SessionToken } from '@rawdesk/contracts/work';
 import { membershipRef, sendMessage, type ConversationMembership } from '@rawdesk/conversations/mailbox';
 import { occupancyOf } from '@rawdesk/occupancy/close-worker';
+import { readResource, sameResourceRound } from '@rawdesk/occupancy/live-resources';
+import { findSubagent, parentSubagent } from '@rawdesk/occupancy/subagents';
+import type { HostSession, VendorRoundRef } from '@rawdesk/contracts/driver';
+import type { RoundAttempt } from '@rawdesk/contracts/round';
 import { hasRole } from '@rawdesk/organization/workers';
 import { canCarryCredentialGrant, readInstalledPresets, readNodeScopeCapabilities } from '@rawdesk/organization/world-preset';
 import { approvalItem, setApprovalItemStatus } from '@rawdesk/owner-inbox/approval-item';
@@ -60,6 +64,44 @@ function ruleConditions(tx: ApprovalReader, { binding, parameters, credential }:
   // whose row version happens to match. Pin the resolved conditions at this approval version.
   return { rule, version: list.version,
     digest: digest({ parameters, ruleId: rule?.ruleId, credentialRef: credential?.credentialRef }) };
+}
+
+// Why a background subagent's call on its original round is refused.
+export type ChildDenial = 'parentEnded' | 'childStopped' | 'roleChanged';
+
+// A vendor request a background subagent made on round target. Live when the subagent and
+// every ancestor still run, the seat has the same session and generation, and the seat's
+// current attempt runs on the subagent's tree. The request is still open, or it was
+// acknowledged after an approval this subagent consumed and its tool can still run.
+export function childRequestLiveness(tx: ApprovalReader, target: VendorRoundRef, requestId: string, actionId?: string):
+  { attempt: RoundAttempt } | { denied: ChildDenial } | undefined {
+  const { round } = target;
+  const entry = tx.readRow({ domain: 'execution.providerRequest', id: JSON.stringify([round.attemptId, requestId]) })?.value as
+    { child?: import('@rawdesk/contracts/driver').SubagentRef; actionId?: string; closed?: { outcome: string } } | undefined;
+  if (!entry?.child) return;
+  const session = tx.readRow({ domain: 'execution.hostSession', id: round.attemptId })?.value as HostSession | undefined;
+  const attempt = tx.readRow({ domain: 'occupancy.attempt', id: round.attemptId })?.value as RoundAttempt | undefined;
+  if (!session || !attempt) return { denied: 'parentEnded' };
+  const consumed = !!actionId && entry.actionId === actionId &&
+    !!tx.readRow(decisions.approvalRef(decisions.approvalIdFor(actionId)))?.value.consumptionId;
+  const executing = entry.closed?.outcome === 'acknowledged' && consumed;
+  if (entry.closed && !executing) return { denied: 'parentEnded' };
+  let child = findSubagent(tx, session, target, entry.child);
+  if (!child || !sameResourceRound(child.target, target)) return { denied: 'parentEnded' };
+  const pending = readResource(tx, { kind: 'approval', target, requestId });
+  if (!executing && (!pending || pending.end || pending.resource.subagentId !== child.subagentId)) return { denied: 'parentEnded' };
+  for (let depth = 0; child; depth++) {
+    const occupied = readResource(tx, { kind: 'subagent', target, requestId: child.child.taskId, subagentId: child.subagentId });
+    if (!occupied || depth > 32) return { denied: 'parentEnded' };
+    if (occupied.end) return { denied: occupied.end.kind === 'terminal' && occupied.end.outcome === 'stopped' ? 'childStopped' : 'parentEnded' };
+    child = parentSubagent(tx, child);
+  }
+  const current = tx.readRow({ domain: 'occupancy.current', id: round.role.roleId })?.value;
+  if (current?.sessionId !== round.sessionId || current.occupancyGeneration !== round.occupancyGeneration ||
+      typeof current.attemptId !== 'string') return { denied: 'roleChanged' };
+  const tree = tx.readRow({ domain: 'execution.mailIntent', id: current.attemptId })?.value.tree;
+  if (!isDeepStrictEqual(tree, session.tree)) return { denied: 'roleChanged' };
+  return { attempt };
 }
 
 function approvalOccupancy(tx: ApprovalReader, round: ActionBinding['originalAction']['round'], retained?: boolean): ReturnType<typeof occupancyOf> | decisions.Invalidation {
@@ -319,7 +361,10 @@ function recheckLocalRejection(tx: ApprovalReader, approval: Approval, lookup: L
   }
   if (nowMs >= binding.expiresAtMs) return decisions.expiredApproval;
   if (decisions.rules(tx).version !== binding.ruleVersion) return { state: 'targetChanged', reason: '不可逆操作清单的版本已改变。' };
-  return bindingNow(tx, { binding, parameters: {}, coverage: [] }, binding.ruleVersion);
+  // A background subagent's card can still be refused after its round ended, while the subagent runs.
+  const child = request.kind === 'vendor' ? childRequestLiveness(tx, request.target, request.vendorRequestId) : undefined;
+  if (child && 'denied' in child) return { state: 'requestClosed', reason: '原工具请求已关闭。' };
+  return bindingNow(tx, { binding, parameters: {}, coverage: [], ...(child && { childAttempt: () => child.attempt }) }, binding.ruleVersion);
 }
 
 function closeCard(tx: TransactionReader, approval: Approval, invalid: decisions.Invalidation): DomainChanges {
