@@ -108,11 +108,7 @@ export function createTemplateRunner(): PluginModule {
     setDependents(plugins: InstalledPlugin[]) {
       dependents.clear();
       for (const plugin of plugins) {
-        try {
-          dependents.set(plugin.manifest.id, loadTemplate(plugin.dir));
-        } catch {
-          // Only valid installed templates remain active; install-time validation handles rejections.
-        }
+        dependents.set(plugin.manifest.id, loadTemplate(plugin.dir));
       }
     },
 

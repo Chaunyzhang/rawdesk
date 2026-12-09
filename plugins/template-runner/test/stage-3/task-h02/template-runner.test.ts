@@ -452,13 +452,15 @@ describe('Task-H02 template-runner, template-company, and constraints', () => {
         join(tmp, 'roles/extra.md'),
         '---\ndisplayName: Extra\nresponsibility: test\n---\nhello\n',
       );
-      expect(() => loadTemplate(tmp)).toThrowError(TemplateValidationError);
+      let caught: unknown;
       try {
         loadTemplate(tmp);
       } catch (error) {
-        expect((error as TemplateValidationError).file).toBe('roles/extra.md');
-        expect((error as TemplateValidationError).location).toBe('roles');
+        caught = error;
       }
+      expect(caught).toBeInstanceOf(TemplateValidationError);
+      expect((caught as TemplateValidationError).file).toBe('roles/extra.md');
+      expect((caught as TemplateValidationError).location).toBe('roles');
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
