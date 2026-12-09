@@ -109,3 +109,35 @@ it('accepts a reconnected meter reading for the ended round while the next round
   const other = { ...meter, target: { ...f.target, round: { ...f.target.round, attemptId: 'never-ended' } } };
   expect(() => f.write(tx => requireReconnectedReport(tx, id, resumed, f.session.tree, other))).toThrow('outside the confirmed reconnect');
 });
+
+it('accepts the ended round\'s meter reading from a host handshaken for the next round before that round reports its opening (review r5 #2)', () => {
+  const f = running();
+  f.report({ kind: 'driver.terminal', target: f.target, header: header('end-A'), state: 'completed', sourceRef: 'end-A' });
+  f.post(scope, 'start-B', repo, editor);
+  const next = f.open(editor, scope, repo);
+  // B's tree is confirmed, but B has not reported roundOpenedV2 yet.
+  f.accept(next.frame, false);
+  const targetB = { ...f.target, round: next.round };
+  const id = next.round.attemptId;
+  const original = f.row('execution.send', id)!.identity as TreeIdentityReport;
+  const { request } = f.write(tx => beginRoundReconnect(tx, id, 'restarted-engine'));
+  const resumed = { ...link, engineLaunchId: request.header.engineLaunchId, connectionGeneration: request.header.connectionGeneration };
+  const session = { ...f.session, driverLaunchId: 'host-2' };
+  f.write(tx => confirmRoundReconnect(tx, id, resumed,
+    { ...original, header: request.header, challenge: request.challenge, activeRound: targetB.round },
+    { kind: 'driver.checkpoint', header: request.header, challenge: request.challenge, tree: next.frame.tree,
+      capabilities: { permissionReply: false, formReply: false, interrupt: false, intervene: false, stopSubagent: false, accountProbe: false, accountIdentityAnchor: false },
+      driverLaunchId: session.driverLaunchId, positions: [], liveRound: { target: targetB, consumptionId: next.frame.permit.consumptionId, pendingRequests: [] } }));
+  expect(f.row('execution.hostSession', id)).toBeUndefined();
+  const meter: D.UsageReport = { kind: 'driver.meterReading', header: { ...header('flush'), engineLaunchId: resumed.engineLaunchId,
+    connectionGeneration: resumed.connectionGeneration }, session, target: f.target,
+    usage: { meterSequence: 9, parentInclusion: 'independent', rawSourceId: 'raw/flush', reading: {
+      consumptionId: f.frame.permit.consumptionId, sourceId: 'flush-turn', model: 'base', tokens: { input: 1, output: 1, cacheRead: 0, cacheCreation: 0 },
+      basis: { kind: 'reported', sourceRef: 'raw/flush', observedAtMs: 1000 } } } };
+  expect(() => f.write(tx => reportWithApprovals(f.db, tx, f.budget, resumed, f.session.tree, meter))).not.toThrow();
+  expect(f.row('budget.usage', JSON.stringify([f.frame.permit.consumptionId, 'flush-turn']))).toMatchObject({ reading: { sourceId: 'flush-turn' } });
+  // A host never confirmed on B is still refused.
+  const stranger = { ...meter, header: { ...meter.header, requestId: 'stranger' }, session: { ...session, driverLaunchId: 'host-3' },
+    usage: { ...meter.usage, reading: { ...meter.usage.reading, sourceId: 'stranger-turn' } } };
+  expect(() => f.write(tx => reportWithApprovals(f.db, tx, f.budget, resumed, f.session.tree, stranger))).toThrow('Wrong provider session');
+});

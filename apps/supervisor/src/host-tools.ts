@@ -351,9 +351,9 @@ export function toolSessions({ sockets, hosts, gitTools, ledger, signalFor }: {
           // approval as not applied, so neither the approval nor this call stays open.
           const permission = original.permission;
           if (permission && permission.phase === 'fresh') {
-            permission.phase = 'claimed';
             await ledger.record({ actionId: id, consumptionId: permission.dispatch.consumption.consumptionId,
               state: 'notApplied', reason: '原工具请求已关闭。' });
+            permission.phase = 'claimed';
           }
           void forgetTool(original);
           return gate;

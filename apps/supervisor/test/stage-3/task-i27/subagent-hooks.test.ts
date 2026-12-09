@@ -1,6 +1,6 @@
 import { EventEmitter, once } from 'node:events';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
-import { createConnection, createServer } from 'node:net';
+import { createConnection, createServer, type AddressInfo, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
@@ -88,39 +88,61 @@ it('keeps an allowed direct git call when the hook reply is acknowledged before 
     .toMatchObject({ result: { state: 'notApplied', consumptionId: 'c' } }));
 });
 
-it('closes an allowed direct git call as not applied when the engine refuses it at the wrapper (review 2a #4)', async () => {
+// The direct git call is allowed; by the time its wrapper connects, the engine refuses it (the subagent stopped).
+async function refusedAtWrapper(record: () => unknown = () => ({})) {
   const dir = await mkdtemp(join(tmpdir(), 'i27-tool-'));
-  const server = createServer();
+  const cwd = await realpath(dir);
+  const dispatch = { binding: { actionId: 'direct', expiresAtMs: Date.now() + 60_000 }, consumption: { consumptionId: 'c' } };
+  let admits = 0;
+  const f = setup(method => method === 'record' ? record() : method !== 'admit' ? {} :
+    ++admits === 1 ? { kind: 'dispatch', dispatch } : { kind: 'denied', reason: 'childStopped' });
+  expect(await f.hook('direct', { tool: 'Bash', input: { command: 'git push origin main' }, cwd, child: true }))
+    .toMatchObject({ result: { kind: 'dispatch' } });
+  const { result: bindingToken } = await f.bind('direct', 'c');
+  expect(typeof bindingToken).toBe('string');
+  // serveTool takes any socket; loopback TCP behaves the same on macOS, Linux and Windows.
+  const server = createServer(socket => { void f.tools.serveTool(socket, f.host as never).catch(() => socket.destroy()); });
+  let wrapper: Socket | undefined;
   try {
-    const cwd = await realpath(dir);
-    const dispatch = { binding: { actionId: 'direct', expiresAtMs: Date.now() + 60_000 }, consumption: { consumptionId: 'c' } };
-    let admits = 0;
-    // The hook is allowed; by the time the wrapper connects, the subagent was stopped.
-    const f = setup(method => method !== 'admit' ? {} : ++admits === 1 ? { kind: 'dispatch', dispatch } : { kind: 'denied', reason: 'childStopped' });
-    expect(await f.hook('direct', { tool: 'Bash', input: { command: 'git push origin main' }, cwd, child: true }))
-      .toMatchObject({ result: { kind: 'dispatch' } });
-    const { result: bindingToken } = await f.bind('direct', 'c');
-    expect(typeof bindingToken).toBe('string');
-    server.on('connection', socket => { void f.tools.serveTool(socket, f.host as never).catch(() => socket.destroy()); });
-    server.listen(join(dir, 'git.sock'));
+    server.listen(0, '127.0.0.1');
     await once(server, 'listening');
-    const wrapper = createConnection(join(dir, 'git.sock'));
-    // The real wrapper keeps its side open while it waits for the reply.
-    wrapper.write(JSON.stringify({ token: 'session-token', tool: 'git', args: ['push', 'origin', 'main'], cwd, bindingToken, environment: {} }) + '\n');
+    wrapper = createConnection((server.address() as AddressInfo).port, '127.0.0.1');
     const chunks: Buffer[] = [];
     wrapper.on('data', chunk => chunks.push(chunk));
+    // The real wrapper keeps its side open while it waits for the reply.
+    wrapper.write(JSON.stringify({ token: 'session-token', tool: 'git', args: ['push', 'origin', 'main'], cwd, bindingToken, environment: {} }) + '\n');
     await once(wrapper, 'close');
-    expect(JSON.parse(Buffer.concat(chunks).toString())).toMatchObject({ exitCode: 1, reason: '原工具请求已关闭。' });
-    expect(f.ledger.mock.calls.filter(call => call[1] === 'record').map(call => call[3])).toEqual([
-      { result: { actionId: 'direct', consumptionId: 'c', state: 'notApplied', reason: '原工具请求已关闭。' } }]);
-    expect(await f.tracked('direct')).toBe(false);
-    // Its later tool result has nothing left to close.
-    f.report('driver.toolResult', { toolCallId: 't-direct' });
-    expect(f.ledger.mock.calls.filter(call => call[1] === 'record')).toHaveLength(1);
+    return { f, reply: Buffer.concat(chunks).toString() };
   } finally {
+    wrapper?.destroy();
     server.close();
     await rm(dir, { recursive: true, force: true });
   }
+}
+const records = (f: ReturnType<typeof setup>) => f.ledger.mock.calls.filter(call => call[1] === 'record').map(call => call[3]);
+
+it('closes an allowed direct git call as not applied when the engine refuses it at the wrapper (review 2a #4)', async () => {
+  const { f, reply } = await refusedAtWrapper();
+  expect(JSON.parse(reply)).toMatchObject({ exitCode: 1, reason: '原工具请求已关闭。' });
+  expect(records(f)).toEqual([{ result: { actionId: 'direct', consumptionId: 'c', state: 'notApplied', reason: '原工具请求已关闭。' } }]);
+  expect(await f.tracked('direct')).toBe(false);
+  // Its later tool result has nothing left to close.
+  f.report('driver.toolResult', { toolCallId: 't-direct' });
+  expect(records(f)).toHaveLength(1);
+});
+
+it('keeps the unused permission open to close later when writing not-applied fails (review r5 #3)', async () => {
+  let fail = true;
+  const { f, reply } = await refusedAtWrapper(() => {
+    if (fail) { fail = false; throw new Error('writer unreachable'); }
+    return {};
+  });
+  expect(reply).toBe('');
+  // The callback's own reply then closes the call, and the consumed approval is closed as unused.
+  f.report('driver.vendorReply', { vendorRequestId: 'r-direct', outcome: 'rejected' });
+  await vi.waitFor(() => expect(records(f)).toHaveLength(2));
+  expect(records(f)[1]).toMatchObject({ result: { consumptionId: 'c', state: 'notApplied' } });
+  expect(await f.tracked('direct')).toBe(false);
 });
 
 it('moves round A\'s calls to the host of the next round only on the same seat (review 2a #5, host-session.ts adopt)', async () => {

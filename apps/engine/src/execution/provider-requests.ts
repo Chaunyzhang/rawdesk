@@ -189,7 +189,9 @@ export function endedRoundMeterSession(tx: TransactionReader, link: Authenticate
   const serving = holder?.attemptId;
   if (!holder || typeof serving !== 'string' || serving === id || !equal(holder.role, round.role) || holder.sessionId !== round.sessionId ||
       holder.occupancyGeneration !== round.occupancyGeneration || !equal(tx.readRow(intentRef(serving))?.value.tree, original.tree) ||
-      !currentRoundLink(tx, serving, link) || !witnessedProviderSession(tx, serving, report.session)) return;
+      !currentRoundLink(tx, serving, link) ||
+      // A host handshaken for the next round may flush this reading before that round reports its opening.
+      !(witnessedProviderSession(tx, serving, report.session) || confirmedProviderHost(tx, serving, report.session))) return;
   return original;
 }
 
