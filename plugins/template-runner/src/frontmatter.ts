@@ -142,9 +142,3 @@ export function parseRoleMarkdown(
 
   return { frontmatter, body };
 }
-
-/** Join non-empty prompt segments in the exact order and newline format of world-preset.ts. */
-export function joinNonEmptyPromptParts(parts: readonly (string | undefined)[]): string | undefined {
-  const present = parts.filter((part): part is string => typeof part === 'string' && part.trim().length > 0);
-  return present.length > 0 ? present.join('\n') : undefined;
-}

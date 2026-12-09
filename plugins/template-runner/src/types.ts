@@ -51,7 +51,6 @@ export type TemplateRoleDef = {
   terminal: boolean;
   permissionTags?: string[];
   soul?: string;
-  defaultHelperRole?: string;
   prompt: string;
 };
 

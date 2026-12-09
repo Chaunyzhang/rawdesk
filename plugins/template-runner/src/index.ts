@@ -12,10 +12,10 @@ import { checkConstraints } from './constraints.js';
 import { loadTemplate } from './loader.js';
 import { orgChart } from './org-chart.js';
 import { toApplySteps } from './steps.js';
-import { TemplateValidationError, type LoadedTemplate } from './types.js';
+import type { LoadedTemplate } from './types.js';
 
 export { checkConstraints, DEFAULT_CONSTRAINT_REASON } from './constraints.js';
-export { parseRoleMarkdown, joinNonEmptyPromptParts } from './frontmatter.js';
+export { parseRoleMarkdown } from './frontmatter.js';
 export { loadTemplate } from './loader.js';
 export { orgChart } from './org-chart.js';
 export { toApplySteps } from './steps.js';
@@ -33,10 +33,6 @@ export {
   type TemplateRelationDef,
   type TemplateRoleDef,
 } from './types.js';
-
-type DependentEntry =
-  | { plugin: InstalledPlugin; valid: true; template: LoadedTemplate }
-  | { plugin: InstalledPlugin; valid: false; error: string };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -98,17 +94,14 @@ const TOOL_DEFINITIONS: ToolDef[] = [
 
 /** Create a template-runner PluginModule instance with isolated dependent state. */
 export function createTemplateRunner(): PluginModule {
-  const dependents = new Map<string, DependentEntry>();
+  const dependents = new Map<string, LoadedTemplate>();
 
   function getValidTemplate(templateId: string): LoadedTemplate {
-    const entry = dependents.get(templateId);
-    if (!entry) {
+    const loaded = dependents.get(templateId);
+    if (!loaded) {
       throw new Error(`找不到已安装的模板插件: ${templateId}`);
     }
-    if (!entry.valid) {
-      throw new Error(`模板插件 ${templateId} 无效: ${entry.error}`);
-    }
-    return entry.template;
+    return loaded;
   }
 
   return {
@@ -116,21 +109,9 @@ export function createTemplateRunner(): PluginModule {
       dependents.clear();
       for (const plugin of plugins) {
         try {
-          const loaded = loadTemplate(plugin.dir);
-          if (loaded.manifest.id !== plugin.manifest.id) {
-            throw new TemplateValidationError(
-              'plugin.json',
-              'id',
-              `清单 id (${loaded.manifest.id}) 与已登记插件 id (${plugin.manifest.id}) 不一致`,
-            );
-          }
-          dependents.set(plugin.manifest.id, { plugin, valid: true, template: loaded });
-        } catch (error) {
-          dependents.set(plugin.manifest.id, {
-            plugin,
-            valid: false,
-            error: error instanceof Error ? error.message : String(error),
-          });
+          dependents.set(plugin.manifest.id, loadTemplate(plugin.dir));
+        } catch {
+          // Only valid installed templates remain active; install-time validation handles rejections.
         }
       }
     },
@@ -145,35 +126,21 @@ export function createTemplateRunner(): PluginModule {
           if (!isRecord(input)) throw new Error('参数必须是对象');
           assertAllowedInputKeys(input, []);
         }
-        const templates = [...dependents.values()].map(entry => {
-          if (!entry.valid) {
-            return {
-              id: entry.plugin.manifest.id,
-              version: entry.plugin.manifest.version,
-              name: entry.plugin.manifest.name,
-              description: entry.plugin.manifest.description,
-              valid: false,
-              error: entry.error,
-            };
-          }
-          const { manifest, readme, template } = entry.template;
-          return {
-            id: manifest.id,
-            version: manifest.version,
-            name: manifest.name,
-            description: manifest.description,
-            readme,
-            defaultName: template.displayName,
-            nodeKinds: Object.entries(template.nodeKinds).map(([kind, def]) => ({ kind, ...def })),
-            roles: template.roles.map(role => ({
-              key: role.key,
-              displayName: role.displayName,
-              responsibility: role.responsibility,
-              terminal: role.terminal,
-            })),
-            valid: true,
-          };
-        });
+        const templates = [...dependents.values()].map(({ manifest, readme, template }) => ({
+          id: manifest.id,
+          version: manifest.version,
+          name: manifest.name,
+          description: manifest.description,
+          readme,
+          defaultName: template.displayName,
+          nodeKinds: Object.entries(template.nodeKinds).map(([kind, def]) => ({ kind, ...def })),
+          roles: template.roles.map(role => ({
+            key: role.key,
+            displayName: role.displayName,
+            responsibility: role.responsibility,
+            terminal: role.terminal,
+          })),
+        }));
         return { templates };
       }
 
@@ -209,8 +176,8 @@ export function createTemplateRunner(): PluginModule {
         const orgId = requireNonEmptyInputString(input, 'orgId');
         const snapshot = await host.readOrg(orgId);
         const pluginId = snapshot.org.plugin?.id;
-        const entry = pluginId ? dependents.get(pluginId) : undefined;
-        if (!entry || !entry.valid) {
+        const loaded = pluginId ? dependents.get(pluginId) : undefined;
+        if (!loaded) {
           return {
             templateInstalled: false,
             org: snapshot.org,
@@ -224,7 +191,7 @@ export function createTemplateRunner(): PluginModule {
         }
         return {
           templateInstalled: true,
-          ...orgChart(snapshot, entry.template),
+          ...orgChart(snapshot, loaded),
         };
       }
 

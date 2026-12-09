@@ -8,7 +8,6 @@ type HierarchyGraph = {
   children: Map<string, Set<string>>;
   parents: Map<string, Set<string>>;
   depths: Map<string, number>;
-  hasCycle: boolean;
 };
 
 function buildHierarchyGraph(snapshot: OrgSnapshot, hierarchyLinkKinds: readonly string[]): HierarchyGraph {
@@ -32,13 +31,11 @@ function buildHierarchyGraph(snapshot: OrgSnapshot, hierarchyLinkKinds: readonly
 
   const depths = new Map<string, number>();
   const visiting = new Set<string>();
-  let hasCycle = false;
 
   function depthOf(id: string): number {
     const cached = depths.get(id);
     if (cached !== undefined) return cached;
     if (visiting.has(id)) {
-      hasCycle = true;
       return 0;
     }
     visiting.add(id);
@@ -57,7 +54,7 @@ function buildHierarchyGraph(snapshot: OrgSnapshot, hierarchyLinkKinds: readonly
     depthOf(id);
   }
 
-  return { roleIds, children, parents, depths, hasCycle };
+  return { roleIds, children, parents, depths };
 }
 
 function isStrictAncestor(graph: HierarchyGraph, ancestorId: string, descendantId: string): boolean {
@@ -114,9 +111,6 @@ export function checkConstraints(
 
     for (const targetId of targets) {
       if (!graph.roleIds.has(targetId)) {
-        return { allow: false, reason };
-      }
-      if (graph.hasCycle) {
         return { allow: false, reason };
       }
       let ok = false;

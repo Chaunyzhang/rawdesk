@@ -116,14 +116,10 @@ terminal: false
 | `responsibility` | 是 | 非空字符串 | 岗位职责，写进组织对象。 |
 | `executionScope` | 否 | 字符串 | `"world"` 或某个承载预算/凭据的节点 `key`；不写默认 `"world"`。 |
 | `terminal` | 否 | 布尔值 | `true` 表示这是执行末端（例如最底层的 Worker），默认 `false`。 |
-| `permissionTags` | 否 | 字符串数组 | 权限标签（支持行内 `["a", "b"]` 或多行 `- a`），不能包含带 `private` 的标签。 |
+| `permissionTags` | 否 | 字符串数组 | 权限标签（支持行内 `["a", "b"]` 或多行 `- a`）；受限制的权限标签由引擎提交时校验。 |
 | `soul` | 否 | 字符串 | 岗位性格与行为设定，有就原样带进岗位设置。 |
-| `defaultHelperRole` | 否 | 字符串 | 单独覆盖本岗位的默认帮手岗位键名；填 `"none"` 表示本岗位不设默认帮手。 |
-| `key` | 否 | 字符串 | 若写了，必须与文件名 `<岗位键>.md` 一致。 |
-| `contextHint` | 否 | 字符串 | 可选补充提示，会按换行接在正文后面（沿用原有拼接顺序）。 |
-| `escalationHint` | 否 | 字符串 | 可选上报提示，会按换行接在最后（沿用原有拼接顺序）。 |
 
-开头 `---` 下面的正文加上可选的 `contextHint`、`escalationHint`（过滤掉空段后用 `\n` 拼接）必须非空，成为最终写进岗位设置的 `prompt`。
+开头 `---` 下面的正文必须非空，直接作为写进岗位设置的 `prompt`。
 
 ---
 
@@ -170,14 +166,14 @@ terminal: false
 3. **键名前后对得上**：
    - `nodes[i].kind` 必须在 `nodeKinds` 里声明过。
    - `nodes[i].executionScope` 和岗位里的 `executionScope` 如果不是 `"world"`，必须指向存在的节点，且该节点的种类必须至少承载预算或凭据之一。
-   - `template.json` 的 `roles` 与 `roles/*.md` 文件名一一对应（不能缺文件，也不能多出未声明的 `.md` 文件）；岗位文件里若写了 `key`，必须和文件名一致。
+   - `template.json` 的 `roles` 与 `roles/*.md` 文件名一一对应（不能缺文件，也不能多出未声明的 `.md` 文件）。
    - `defaultHelperRole` 和每条 `relations[i].from/to` 引用的节点或岗位键名必须存在（`role` 允许 `"raw"`）。
 4. **上下级链接不成环**：把 `hierarchyLinkKinds` 声明的链接当成有向边，检查不能有自环或任何多步环路（例如 `A -> B -> A`）。
 5. **约束写法合法**：每条规则的 `ops` 非空且在允许列表内、`direction` 必须是上面六种之一、`allowRaw` 为布尔值、`reason` 若提供必须非空。
 
 只要有任意一项不通过，运行器会抛出 `TemplateValidationError`，明确带出三个字段：
 - `file`：出错的文件相对路径（例如 `template.json` 或 `roles/leader.md`）；
-- `location`：具体字段路径（例如 `relations[0].to.key`、`relations[1]`、`constraints[0].direction`、`frontmatter.key`）；
+- `location`：具体字段路径（例如 `relations[0].to.key`、`relations[1]`、`constraints[0].direction`、`frontmatter.displayName`）；
 - `reason`：人类和 Agent 都能直接照改的具体原因。
 
 ---

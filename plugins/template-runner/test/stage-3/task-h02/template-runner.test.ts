@@ -444,36 +444,21 @@ describe('Task-H02 template-runner, template-company, and constraints', () => {
       expect(err.message).toContain(expectedLocation);
     }
 
-    // Also verify role markdown frontmatter key mismatch reports exact role file and frontmatter.key.
+    // Also reject unlisted role markdown files with exact file and location.
     const tmp = mkdtempSync(join(tmpdir(), 'rd-h02-bad-role-'));
     try {
       cpSync(flatPeerDir, tmp, { recursive: true });
       writeFileSync(
-        join(tmp, 'roles/peer-a.md'),
-        '---\nkey: wrong-key\ndisplayName: Peer A\nresponsibility: test\n---\nhello\n',
-      );
-      let caught: unknown;
-      try {
-        loadTemplate(tmp);
-      } catch (error) {
-        caught = error;
-      }
-      expect(caught).toBeInstanceOf(TemplateValidationError);
-      expect((caught as TemplateValidationError).file).toBe('roles/peer-a.md');
-      expect((caught as TemplateValidationError).location).toBe('frontmatter.key');
-
-      // Private permission tag & missing role file & unlisted role file & non-carrier scope.
-      writeFileSync(
-        join(tmp, 'roles/peer-a.md'),
-        '---\ndisplayName: Peer A\nresponsibility: test\npermissionTags:\n  - owner.private\n---\nhello\n',
-      );
-      expect(() => loadTemplate(tmp)).toThrowError(/owner\.private|私料/);
-
-      writeFileSync(
         join(tmp, 'roles/extra.md'),
         '---\ndisplayName: Extra\nresponsibility: test\n---\nhello\n',
       );
-      expect(() => loadTemplate(tmp)).toThrowError(/roles\/extra\.md/);
+      expect(() => loadTemplate(tmp)).toThrowError(TemplateValidationError);
+      try {
+        loadTemplate(tmp);
+      } catch (error) {
+        expect((error as TemplateValidationError).file).toBe('roles/extra.md');
+        expect((error as TemplateValidationError).location).toBe('roles');
+      }
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
@@ -499,10 +484,11 @@ describe('Task-H02 template-runner, template-company, and constraints', () => {
 
     // 1. templates.list
     const listed = await instanceRunner.callTool('templates.list', {}, host) as {
-      templates: Array<{ id: string; valid: boolean; roles: Array<{ key: string }> }>;
+      templates: Array<{ id: string; defaultName: string; roles: Array<{ key: string }> }>;
     };
     expect(listed.templates.map(t => t.id)).toEqual(['template-company', 'test-flat-peer']);
-    expect(listed.templates.every(t => t.valid)).toBe(true);
+    expect(listed.templates[0]!.defaultName).toBe('公司');
+    expect(listed.templates[0]!.roles.map(r => r.key)).toEqual(['leader', 'pm', 'worker']);
 
     // 2. templates.createOrganization twice from template-company
     const org1 = await instanceRunner.callTool(

@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ConstraintOp, PluginManifest } from '@rawdesk/extensions/plugin-api';
-import { joinNonEmptyPromptParts, parseRoleMarkdown } from './frontmatter.js';
+import { parseRoleMarkdown } from './frontmatter.js';
 import {
   TemplateValidationError,
   type ConstraintDirection,
@@ -312,16 +312,12 @@ function parseRoles(
   }
 
   const allowedRoleFields = [
-    'key',
     'displayName',
     'responsibility',
     'executionScope',
     'terminal',
     'permissionTags',
     'soul',
-    'defaultHelperRole',
-    'contextHint',
-    'escalationHint',
   ];
 
   const roles: TemplateRoleDef[] = [];
@@ -336,13 +332,6 @@ function parseRoles(
     const { frontmatter, body } = parseRoleMarkdown(content, file);
     assertAllowedKeys(frontmatter, allowedRoleFields, file, 'frontmatter');
 
-    if (frontmatter.key !== undefined && frontmatter.key !== roleKey) {
-      throw new TemplateValidationError(
-        file,
-        'frontmatter.key',
-        `岗位文件中的 key (${String(frontmatter.key)}) 与文件名键名 "${roleKey}" 不一致`,
-      );
-    }
     const displayName = requireNonEmptyString(frontmatter.displayName, file, 'frontmatter.displayName');
     const responsibility = requireNonEmptyString(frontmatter.responsibility, file, 'frontmatter.responsibility');
 
@@ -369,36 +358,12 @@ function parseRoles(
     }
 
     const terminal = optionalBoolean(frontmatter.terminal, file, 'frontmatter.terminal') ?? false;
-    let permissionTags: string[] | undefined;
-    if (frontmatter.permissionTags !== undefined) {
-      permissionTags = parseUniqueStringArray(frontmatter.permissionTags, file, 'frontmatter.permissionTags');
-      for (let j = 0; j < permissionTags.length; j++) {
-        if (/private/i.test(permissionTags[j]!)) {
-          throw new TemplateValidationError(
-            file,
-            `frontmatter.permissionTags[${j}]`,
-            '模板不能授予老板私料相关权限标签',
-          );
-        }
-      }
-    }
+    const permissionTags = frontmatter.permissionTags === undefined
+      ? undefined
+      : parseUniqueStringArray(frontmatter.permissionTags, file, 'frontmatter.permissionTags');
 
     const soul = optionalString(frontmatter.soul, file, 'frontmatter.soul');
-    const contextHint = optionalString(frontmatter.contextHint, file, 'frontmatter.contextHint');
-    const escalationHint = optionalString(frontmatter.escalationHint, file, 'frontmatter.escalationHint');
-    const defaultHelperRole = frontmatter.defaultHelperRole === undefined
-      ? undefined
-      : requireNonEmptyString(frontmatter.defaultHelperRole, file, 'frontmatter.defaultHelperRole');
-    if (defaultHelperRole !== undefined && defaultHelperRole !== 'none' && !roleKeys.has(defaultHelperRole)) {
-      throw new TemplateValidationError(
-        file,
-        'frontmatter.defaultHelperRole',
-        `找不到默认帮手岗位: ${defaultHelperRole}`,
-      );
-    }
-
-    const prompt = joinNonEmptyPromptParts([body, contextHint, escalationHint]);
-    if (!prompt) {
+    if (body.trim().length === 0) {
       throw new TemplateValidationError(file, 'body', '岗位提示词正文不能为空');
     }
 
@@ -410,8 +375,7 @@ function parseRoles(
       terminal,
       ...(permissionTags !== undefined && { permissionTags }),
       ...(soul !== undefined && { soul }),
-      ...(defaultHelperRole !== undefined && { defaultHelperRole }),
-      prompt,
+      prompt: body,
     });
   }
 

@@ -27,36 +27,12 @@ function orderNodes(nodes: readonly TemplateNodeDef[]): TemplateNodeDef[] {
   return ordered;
 }
 
-function effectiveHelperKey(role: TemplateRoleDef, templateDefaultHelper?: string): string | undefined {
-  if (role.defaultHelperRole === 'none') return undefined;
-  if (role.defaultHelperRole !== undefined) return role.defaultHelperRole;
-  if (templateDefaultHelper !== undefined && !role.terminal && role.key !== templateDefaultHelper) {
-    return templateDefaultHelper;
-  }
-  return undefined;
-}
-
-function orderRoles(roles: readonly TemplateRoleDef[], templateDefaultHelper?: string): TemplateRoleDef[] {
-  const byKey = new Map(roles.map(role => [role.key, role]));
-  const ordered: TemplateRoleDef[] = [];
-  const state = new Map<string, 1 | 2>();
-
-  function visit(role: TemplateRoleDef) {
-    const current = state.get(role.key);
-    if (current === 2) return;
-    if (current === 1) return; // Self/mutual helper cycle fallback: keep deterministic order.
-    state.set(role.key, 1);
-    const helperKey = effectiveHelperKey(role, templateDefaultHelper);
-    if (helperKey && helperKey !== role.key) {
-      const helper = byKey.get(helperKey);
-      if (helper) visit(helper);
-    }
-    state.set(role.key, 2);
-    ordered.push(role);
-  }
-
-  for (const role of roles) visit(role);
-  return ordered;
+function orderRoles(roles: readonly TemplateRoleDef[], defaultHelperRole?: string): TemplateRoleDef[] {
+  if (!defaultHelperRole) return [...roles];
+  return [
+    ...roles.filter(role => role.key === defaultHelperRole),
+    ...roles.filter(role => role.key !== defaultHelperRole),
+  ];
 }
 
 /** Convert a loaded template and organization name into atomic organization.apply steps. */
@@ -89,7 +65,9 @@ export function toApplySteps(loaded: LoadedTemplate, name?: string): ApplyStep[]
   }
 
   for (const role of orderRoles(template.roles, template.defaultHelperRole)) {
-    const helperKey = effectiveHelperKey(role, template.defaultHelperRole);
+    const helperKey = template.defaultHelperRole !== undefined && !role.terminal && role.key !== template.defaultHelperRole
+      ? template.defaultHelperRole
+      : undefined;
     steps.push({
       op: 'role',
       key: `role:${role.key}`,
