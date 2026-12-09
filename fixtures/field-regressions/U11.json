@@ -20,6 +20,6 @@
   "applicableFrom": "184d375",
   "proof": {
     "red": "4cd2b1f~1（941f6d9）：选配可用 Agent 后未在同一提交撤销同岗位同原因同范围的 execution.accountMissing 提醒；184d375 时由多条用例混测，缺不误撤相邻岗位/原因/范围提醒的独立断言。",
-    "green": "原修 4cd2b1f（i10），43412ff（F04）新增独立 B 用例 task-3f-04/appointments.test.ts（U11 同提交版本号从 1→2 并保留相邻岗位、causes 与 scopes 为 open），经 573bb36/9508d0d 在 4eecf60 通过。"
+    "green": "原修 4cd2b1f（i10），43412ff（F04）新增独立 B 用例 task-3f-04/appointments.test.ts（U11 同提交版本号从 1→2 并保留相邻岗位、causes 与 scopes 为 open），经 573bb36/9508d0d 在 4eecf60 通过。 Stage-3G G12/G16 在 build/int2 复验任命同提交清提醒且保留相邻范围/岗位/原因 open 通过。"
   }
 }

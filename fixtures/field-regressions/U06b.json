@@ -19,6 +19,6 @@
   "applicableFrom": "184d375",
   "proof": {
     "red": "7fa5aba 的 SharedTreePeer 和 hostRequest 原实现，同一 field.test.ts 在换代后收到 still waiting on old generation，1 failed。",
-    "green": "F10 主线合入 f3d75da（在 4eecf60 验证）：pnpm exec vitest run apps/supervisor/test/stage-3/task-3f-10/field.test.ts 通过，旧宿主退出前只接受新连接上本次 adoptLive 的 adopted 回执，D 切片换代原信仅消费一次并按 PID 清理。"
+    "green": "F10 主线合入 f3d75da（在 4eecf60 验证）：pnpm exec vitest run apps/supervisor/test/stage-3/task-3f-10/field.test.ts 通过，旧宿主退出前只接受新连接上本次 adoptLive 的 adopted 回执，D 切片换代原信仅消费一次并按 PID 清理。 Stage-3G G09/G16 在 build/int2 复验 B 用例通过。"
   }
 }

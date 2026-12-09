@@ -19,6 +19,6 @@
   "applicableFrom": "184d375",
   "proof": {
     "red": "6fd7476（初修前）及 e4cd7c2（Neon r1 复审前）实测失败：(1) 6fd7476 下 round-updates.ts 两段同文切换清空草稿（expected undefined to deeply equal { text: '同文' }）、activity.subscribe 未唤醒超时（5000ms）及 Claude/Codex 流式打断丢失已说正文（expected ['driver.terminal'] to deeply equal ['driver.activity','driver.terminal']）；(2) e4cd7c2 上 r1 新增回归全部实测红测失败：committed() 后定时器前立即订阅 read() 返回 undefined 误闪 draftCleared、同事务 speechBodies ['第一段','第二段'] 未清当前草稿、roundClosure 按 id 序错排 '/block/10' 早于 '/block/2'、Claude 重试流泄漏与带 error assistant 重发、Codex 刷出 activity 复用 terminal.header.requestId。",
-    "green": "F08 主线合入 4eecf60（原 i16 8f67b81）：修复 round-updates.ts、readers.ts、driver-claude 与 driver-codex 后，B 用例、Engine 停启切片及三家 D 切片在 4eecf60 通过。"
+    "green": "F08 主线合入 4eecf60（原 i16 8f67b81）：修复 round-updates.ts、readers.ts、driver-claude 与 driver-codex 后，B 用例、Engine 停启切片及三家 D 切片在 4eecf60 通过。 Stage-3G G04/G10/G11/G16 在 build/int2 复验分段流式草稿、快连同文提交与打断保留正文通过。"
   }
 }
