@@ -22,6 +22,7 @@ import type { IdleRound } from './prepare-round.js';
 import type { Commit } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
 import { explicitProfile, refreshExecutionConfig, selectLocalLogin, type ExecutionConfig } from './account-config.js';
+import { loginModelFacts } from './agent-models.js';
 import { placementExecution, supervisorPlacementRelease } from './handoff-worker.js';
 
 export function worldPlacement({ db, writer, commit, options, peer, closeWorker, committed, schedule, toolDescriptions, liveControls, idle, profilesChanged, now }: {
@@ -65,8 +66,9 @@ export function worldPlacement({ db, writer, commit, options, peer, closeWorker,
       AND value_json->>'$.registration.execution.instanceId'=? LIMIT 2`).all(agent.driverId, agent.execution.deviceId, agent.execution.instanceId);
     if (matches.length === 1) return { registration: (JSON.parse(String(matches[0]!.value_json)) as RegisteredAccount).registration };
   };
-  const services: Parameters<typeof placementExecution>[3] & Pick<AccountCommandPorts, 'agentLogin'> = {
+  const services: Parameters<typeof placementExecution>[3] & Pick<AccountCommandPorts, 'agentLogin' | 'modelFacts'> = {
     agentLogin, closeWorker, ...(now && { now }),
+    modelFacts: (_tx, account) => loginModelFacts(root, options.instance, account),
     identityEvidence: (tx, id) => tx.readRow({ domain: 'execution.accountIdentityEvidence', id })?.value as AccountIdentityEvidence | undefined,
     resolveTarget(tx, target) {
       const { account, selection, deviceId, instanceId, workspace } = target;

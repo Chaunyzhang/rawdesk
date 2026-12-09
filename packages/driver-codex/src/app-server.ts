@@ -127,7 +127,9 @@ export class CodexAppServer implements TrustedExecutionPort {
   private readonly awaitingBinding: { frame: Fields; evidence: Evidence }[] = [];
   account?: AccountSnapshot;
   constructor(private readonly io: CodexStdio, private readonly host: CodexHost,
-    readonly threadId: string, origin: 'start' | 'resume', checkpoint?: MeterCheckpoint, private threadModel?: string) {
+    readonly threadId: string, origin: 'start' | 'resume', checkpoint?: MeterCheckpoint, private threadModel?: string,
+    // The selected reasoning effort. turn/start takes it; thread/start and thread/resume have no such field.
+    private readonly effort?: string) {
     if (checkpoint && checkpoint.threadId !== threadId) throw Error('Codex checkpoint thread mismatch');
     this.meter = new CodexMeter(checkpoint ?? { threadId }, origin === 'start');
   }
@@ -321,7 +323,7 @@ export class CodexAppServer implements TrustedExecutionPort {
     if (intent.kind === 'submit') {
       this.starting++;
       try {
-        const { result, evidence } = await this.io.request('turn/start', { threadId, input }, requestId);
+        const { result, evidence } = await this.io.request('turn/start', { threadId, input, ...(this.effort && { effort: this.effort }) }, requestId);
         const opened = { ...target, vendorRoundId: string(fields(result.turn).id) };
         this.host.bindTurn({ target: opened, consumptionId: frame.permit.consumptionId,
           ...(this.threadModel && { model: this.threadModel }) });

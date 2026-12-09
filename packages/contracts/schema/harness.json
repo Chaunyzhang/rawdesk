@@ -618,6 +618,7 @@
       "type": "object", "additionalProperties": false,
       "properties": {
         "agent": {"$ref": "#/definitions/AgentRef"}, "model": {"type": ["string", "null"], "minLength": 1},
+        "reasoningEffort": {"description": "Reasoning effort for the selected model; null selects the vendor default.", "type": ["string", "null"], "minLength": 1},
         "scope": {"$ref": "base.json#/definitions/ExecutionScope"},
         "occupancyGeneration": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
         "mode": {"$ref": "#/definitions/ReplaceOccupancyParams/properties/mode"}
@@ -629,6 +630,7 @@
       "properties": {
         "role": {"$ref": "base.json#/definitions/RoleAddress"}, "scope": {"$ref": "base.json#/definitions/ExecutionScope"},
         "agent": {"$ref": "#/definitions/AgentRef"}, "model": {"type": ["string", "null"], "minLength": 1},
+        "reasoningEffort": {"description": "Reasoning effort for the selected model; null selects the vendor default.", "type": ["string", "null"], "minLength": 1},
         "version": {"type": "integer", "minimum": 1}, "occupancyGeneration": {"type": "integer", "minimum": 0},
         "handoffId": {"type": "string", "minLength": 1}
       }, "required": ["role", "scope", "agent", "version", "occupancyGeneration"]
@@ -742,6 +744,7 @@
         "selection": {"$ref": "#/definitions/HarnessSelection"},
         "source": {"type": "string", "enum": ["missing", "legacy", "explicit", "unavailable", "suspectedIdentityChange"]},
         "agent": {"$ref": "#/definitions/AgentRef"}, "model": {"type": ["string", "null"]},
+        "reasoningEffort": {"description": "Reasoning effort for the selected model; null selects the vendor default.", "type": ["string", "null"], "minLength": 1},
         "bindingVersion": {"type": "integer", "minimum": 0}, "occupancyGeneration": {"type": "integer", "minimum": 0}
       }, "required": ["role", "displayName", "scope", "source", "bindingVersion", "occupancyGeneration"]
     },

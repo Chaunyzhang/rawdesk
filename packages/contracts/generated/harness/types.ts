@@ -56,6 +56,10 @@ export type HarnessSelection = {
     accountRef: string;
     driverId?:  string;
     model?:     null | string;
+    /**
+     * Reasoning effort for the selected model; null selects the vendor default.
+     */
+    reasoningEffort?: null | string;
 }
 
 export type ReplaceOccupancyParams = {
@@ -571,13 +575,17 @@ export type RoundBinding = {
     execution:            InstanceAddress;
     grantVersion:         number;
     model:                string;
-    relationVersion:      number;
-    round:                RoundRef;
-    ruleVersion:          number;
-    scope:                ScopeKind;
-    scopeId?:             string;
-    settingsVersion:      string;
-    worldId:              string;
+    /**
+     * Reasoning effort for this model; absent uses the vendor default.
+     */
+    reasoningEffort?: string;
+    relationVersion:  number;
+    round:            RoundRef;
+    ruleVersion:      number;
+    scope:            ScopeKind;
+    scopeId?:         string;
+    settingsVersion:  string;
+    worldId:          string;
 }
 
 /**
@@ -761,7 +769,11 @@ export type SelectAgentParams = {
     mode?:               Mode;
     model?:              null | string;
     occupancyGeneration: number;
-    scope:               ExecutionScope;
+    /**
+     * Reasoning effort for the selected model; null selects the vendor default.
+     */
+    reasoningEffort?: null | string;
+    scope:            ExecutionScope;
 }
 
 export type AgentRef = {
@@ -774,9 +786,13 @@ export type AgentBinding = {
     handoffId?:          string;
     model?:              null | string;
     occupancyGeneration: number;
-    role:                RoleAddress;
-    scope:               ExecutionScope;
-    version:             number;
+    /**
+     * Reasoning effort for the selected model; null selects the vendor default.
+     */
+    reasoningEffort?: null | string;
+    role:             RoleAddress;
+    scope:            ExecutionScope;
+    version:          number;
 }
 
 export type AgentSelectionReceipt = {
@@ -936,10 +952,14 @@ export type RoleAgentBinding = {
     displayName:         string;
     model?:              null | string;
     occupancyGeneration: number;
-    role:                RoleAddress;
-    scope:               ExecutionScope;
-    selection?:          HarnessSelection;
-    source:              Source;
+    /**
+     * Reasoning effort for the selected model; null selects the vendor default.
+     */
+    reasoningEffort?: null | string;
+    role:             RoleAddress;
+    scope:            ExecutionScope;
+    selection?:       HarnessSelection;
+    source:           Source;
 }
 
 export type Source = "missing" | "legacy" | "explicit" | "unavailable" | "suspectedIdentityChange";

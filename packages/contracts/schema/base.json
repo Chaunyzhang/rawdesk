@@ -132,7 +132,8 @@
       "properties": {
         "accountRef": {"type": "string", "minLength": 1},
         "driverId": {"type": "string", "minLength": 1},
-        "model": {"type": ["string", "null"], "minLength": 1}
+        "model": {"type": ["string", "null"], "minLength": 1},
+        "reasoningEffort": {"description": "Reasoning effort for the selected model; null selects the vendor default.", "type": ["string", "null"], "minLength": 1}
       },
       "required": ["accountRef"]
     },

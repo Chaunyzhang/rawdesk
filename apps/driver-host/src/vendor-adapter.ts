@@ -15,6 +15,8 @@ interface Ports {
   meterCheckpoint?: import('@rawdesk/driver-codex/events').MeterCheckpoint | undefined;
   resume?: { vendorSessionId: string; generation: number };
   session: HostSession; accountRef: string; cwd: string; systemPrompt: string; model?: string; url: string;
+  // Codex takes it on each turn. agy carries the effort in its model ID; a selection never sets one for agy.
+  reasoningEffort?: string;
   live(frame: ExecutionFrame): { link: AuthenticatedRoundLink; execution: LiveExecution };
   resolveCredential?(ref: string, frame: ExecutionFrame): string | undefined | Promise<string | undefined>;
   childSession?(id: string): VendorRoundRef | undefined;
@@ -232,7 +234,7 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
         sessionEvent() { /* Captured in the verified raw stream even when no turn owns this frame. */ },
         credential: (ref, frame) => frame && p.resolveCredential?.(ref, frame),
       }, thread.threadId, p.resume ? 'resume' : 'start', p.meterCheckpoint,
-      typeof thread.model === 'string' && thread.model ? thread.model : undefined);
+      typeof thread.model === 'string' && thread.model ? thread.model : undefined, p.reasoningEffort);
       return { sessionId: thread.threadId, resumable: thread.persisted, version: typeof thread.cliVersion === 'string' ? thread.cliVersion : undefined,
         model: thread.model, cwd: thread.cwd, sandbox: thread.sandbox, approvalPolicy: thread.approvalPolicy,
         approvalsReviewer: thread.approvalsReviewer, sourceRef: thread.evidence.sourceRef };

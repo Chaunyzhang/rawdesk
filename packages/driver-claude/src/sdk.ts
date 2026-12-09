@@ -5,7 +5,7 @@ import { isAbsolute, join, relative } from 'node:path';
 import { homedir, userInfo } from 'node:os';
 import { PassThrough, Readable, Writable } from 'node:stream';
 import type { EventEmitter } from 'node:events';
-import { query, type SDKUserMessage, type SpawnedProcess, type SpawnOptions } from '@anthropic-ai/claude-agent-sdk';
+import { query, type EffortLevel, type SDKUserMessage, type SpawnedProcess, type SpawnOptions } from '@anthropic-ai/claude-agent-sdk';
 import type * as Tree from '@rawdesk/contracts/tree';
 import type { ResolvedWorkspace } from '@rawdesk/contracts/driver';
 import { claudeMaxBudgetUsd, claudePromptDigest, type ClaudeApiBudget, type ClaudeLaunchEvidence } from './capabilities.js';
@@ -21,6 +21,9 @@ export interface SessionConfig {
   configDir: string;
   cwd: string;
   model: string;
+  // The selected effort. The SDK passes it to the CLI as --effort. A custom model can carry a level the SDK type
+  // does not list; the CLI decides what to do with it.
+  reasoningEffort?: string;
   systemPrompt: string;
   workspaceIdentity?: ResolvedWorkspace;
   apiBudget?: ClaudeApiBudget;
@@ -147,7 +150,8 @@ export function startClaude(config: SessionConfig, sessionId: string, port: Tree
     env,
     // The append belongs to this query. To change it, reopen at a round
     // boundary with the new settings and resume the original session.
-    model: config.model, systemPrompt: { type: 'preset', preset: 'claude_code', append: config.systemPrompt },
+    model: config.model, ...(config.reasoningEffort && { effort: config.reasoningEffort as EffortLevel }),
+    systemPrompt: { type: 'preset', preset: 'claude_code', append: config.systemPrompt },
     tools: { type: 'preset', preset: 'claude_code' }, mcpServers: {}, strictMcpConfig: true, settingSources: [],
     settings: { autoMemoryEnabled: false }, includePartialMessages: true,
     ...(maxBudgetUsd !== undefined && { maxBudgetUsd }),
@@ -167,7 +171,7 @@ export function startClaude(config: SessionConfig, sessionId: string, port: Tree
       // setting switches from this spawn and refer to the prompt by digest.
       const args = options.args.flatMap((arg, index) => {
         if (['--strict-mcp-config', '--replay-user-messages'].includes(arg)) return [arg];
-        if (arg.startsWith('--setting-sources=') || arg.startsWith('--max-budget-usd=')) return [arg];
+        if (['--setting-sources=', '--max-budget-usd=', '--effort='].some(flag => arg.startsWith(flag))) return [arg];
         if (['--setting-sources', '--system-prompt-snapshot', '--max-budget-usd', '--settings'].includes(arg))
           return [arg, options.args[index + 1] ?? ''];
         return [];
