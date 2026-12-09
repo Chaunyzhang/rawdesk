@@ -1,8 +1,10 @@
 import { isDeepStrictEqual } from 'node:util';
+import { readFile, rename } from 'node:fs/promises';
 import { join, win32 } from 'node:path';
 import { localFailure } from '@rawdesk/device-transport/local';
 import type { InstanceAddress } from '@rawdesk/contracts/base';
-import type { LocalAgentList } from '@rawdesk/contracts/harness';
+import type { AgentModel, AgentModelTable, LocalAgentList } from '@rawdesk/contracts/harness';
+import { installedModels } from './account-probe.js';
 import { discoverAgents } from './agent-discovery.js';
 import type { DispatchHandler } from './host-dispatch.js';
 import { publishRecord, readRecord } from './inventory.js';
@@ -80,15 +82,122 @@ async function publishProfiles(root: string, versionRoot: string, found: Found) 
     await publishRecord(path, { ...prior, accounts, localAgents, agentSubjects, agentBalances, agentLoginObservations });
 }
 
+// The model list each discovered Agent reported, keyed by the installation's configRef.
+// A list belongs to one executable, configuration directory, Agent and driver version, and login.
+export type ModelEntry = { driverId: string; executable: string; configDir: string; executableVersion?: string; driverVersion?: string;
+  subjectId?: string; table: AgentModelTable };
+type ModelRecord = { entries: Record<string, ModelEntry> };
+export type ProbeModels = (agent: Found[number]['agent']) => Promise<{ models: AgentModel[]; observedAtMs: number; sourceRef: string }>;
+
+export const agentModelsPath = (root: string) => join(root, 'agent-models.json');
+const modelWrites = new Map<string, Promise<unknown>>();
+
+async function readModels(root: string): Promise<ModelRecord> {
+  const path = agentModelsPath(root);
+  let text: string;
+  try { text = await readFile(path, 'utf8'); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { entries: {} }; throw error; }
+  try {
+    const record = JSON.parse(text) as ModelRecord;
+    if (record && typeof record.entries === 'object' && record.entries && !Array.isArray(record.entries)) return record;
+  } catch { /* Set the damaged copy aside below. */ }
+  // This file is regenerated from the Agents. Keep the damaged copy for diagnosis and start over.
+  await rename(path, path + '.corrupt-' + Date.now()).catch(error => { if (error.code !== 'ENOENT') throw error; });
+  return { entries: {} };
+}
+
+// Inventory scans and opened sessions both record lists. Each change applies to the latest file in turn.
+export function updateModels(root: string, change: (entries: ModelRecord['entries']) => ModelRecord['entries']) {
+  const run = (modelWrites.get(root) ?? Promise.resolve()).catch(() => {}).then(async () => {
+    const prior = await readModels(root);
+    const entries = change({ ...prior.entries });
+    if (!isDeepStrictEqual(entries, prior.entries)) await publishRecord(agentModelsPath(root), { entries });
+  });
+  modelWrites.set(root, run);
+  return run;
+}
+
+const unavailable = (reason: NonNullable<AgentModelTable['reason']>): AgentModelTable => ({ state: 'unavailable', reason, models: [] });
+
+function installationOf(agent: Found[number]['agent'], subject: Found[number]['subject']) {
+  return { driverId: agent.registration.driverId, executable: agent.executable, configDir: agent.configDir,
+    ...(agent.version && { executableVersion: agent.version }), ...(agent.driverVersion && { driverVersion: agent.driverVersion }),
+    ...(subject && { subjectId: subject.subjectId }) };
+}
+
+// The same installation and login as the prior list. An unknown current login keeps the prior one.
+function sameInstallation(prior: ModelEntry | undefined, next: Omit<ModelEntry, 'table'>) {
+  if (!prior) return false;
+  const { table: _table, subjectId, ...installed } = prior;
+  const { subjectId: current, ...observed } = next;
+  return isDeepStrictEqual(installed, observed) && (current === undefined || current === subjectId);
+}
+
+// Claude and Codex are asked once per installation, login and version, and again on an explicit rescan.
+// agy has no side-effect-free query; its list comes from the sessions it opens.
+export async function refreshModels(root: string, found: Found, force: boolean, probe: ProbeModels) {
+  const { entries: before } = await readModels(root);
+  const asked = new Map<string, Promise<Awaited<ReturnType<ProbeModels>> | undefined>>();
+  for (const { agent, subject } of found) {
+    const { driverId, configRef } = agent.registration;
+    const prior = before[configRef];
+    if (driverId === 'agy' || agent.state === 'unavailable' || agent.state === 'loginRequired') continue;
+    if (!force && prior?.table.state === 'listed' && !prior.table.stale && sameInstallation(prior, installationOf(agent, subject))) continue;
+    asked.set(configRef, probe(agent).catch(error => { console.error('Agent model list', driverId, String(error)); return undefined; }));
+  }
+  const answers = new Map<string, Awaited<ReturnType<ProbeModels>> | undefined>();
+  for (const [ref, answer] of asked) answers.set(ref, await answer);
+  await updateModels(root, entries => Object.fromEntries(found.map(({ agent, subject }) => {
+    const { driverId, configRef } = agent.registration;
+    const installed = installationOf(agent, subject);
+    const prior = entries[configRef];
+    const same = sameInstallation(prior, installed);
+    const subjectId = installed.subjectId ?? (same ? prior!.subjectId : undefined);
+    const kept = { ...installed, ...(subjectId && { subjectId }) };
+    let table: AgentModelTable;
+    if (agent.state === 'loginRequired') table = unavailable('loginRequired');
+    else if (agent.state === 'unavailable') table = unavailable('probeFailed');
+    else if (driverId === 'agy') table = same && prior!.table.state === 'listed' ? prior!.table : unavailable('notObserved');
+    else if (!answers.has(configRef)) table = prior!.table;
+    else {
+      const answer = answers.get(configRef);
+      if (answer) table = { state: 'listed', models: answer.models, observedAtMs: answer.observedAtMs, sourceRef: answer.sourceRef,
+        ...(agent.version && { executableVersion: agent.version }) };
+      // A failed refresh of the same login and version keeps the last list, marked stale.
+      else table = same && prior!.table.state === 'listed' ? { ...prior!.table, stale: true, reason: 'probeFailed' } : unavailable('probeFailed');
+    }
+    return [configRef, { ...kept, table }];
+  })));
+}
+
+// A session of this installation reported its list while opening. Only a non-empty list is recorded.
+export function recordObservedModels(root: string, installation: { configRef: string; driverId: string; executable: string;
+  configDir: string; driverVersion: string }, observed: { models: AgentModel[]; sourceRef: string; observedAtMs: number; executableVersion?: string }) {
+  if (!observed.models.length) return Promise.resolve();
+  const { configRef, ...installed } = installation;
+  return updateModels(root, entries => {
+    const prior = entries[configRef];
+    const executableVersion = observed.executableVersion ?? prior?.executableVersion;
+    return { ...entries, [configRef]: { ...installed, ...(executableVersion && { executableVersion }),
+      ...(prior?.subjectId && { subjectId: prior.subjectId }),
+      table: { state: 'listed', models: observed.models, observedAtMs: observed.observedAtMs, sourceRef: observed.sourceRef,
+        ...(executableVersion && { executableVersion }) } } };
+  });
+}
+
 export function startAgentInventory(root: string, versionRoot: string, instance: InstanceAddress,
-  signal: AbortSignal, discover = () => discoverAgents(root, versionRoot, instance, signal)) {
+  signal: AbortSignal, discover = () => discoverAgents(root, versionRoot, instance, signal),
+  probeModels: ProbeModels = agent => installedModels(root, versionRoot,
+    { driverId: agent.registration.driverId, executable: agent.executable, configDir: agent.configDir }, signal)) {
   let current: Inventory | undefined;
   let pending: Promise<Inventory> | undefined;
-  function rescan() {
+  function rescan(force = false) {
     if (signal.aborted) return Promise.reject(signal.reason);
     pending ??= discover().then(async found => {
       signal.throwIfAborted();
       await publishProfiles(root, versionRoot, found);
+      // The lists are written before a rescan returns, so the next agents.list reads them.
+      await refreshModels(root, found, force, probeModels).catch(error => console.error('Agent model lists', error));
       current = { scannedAtMs: Date.now(), agents: found.map(({ agent }) => agent) };
       return current;
     }).catch(error => {
@@ -103,7 +212,7 @@ export function startAgentInventory(root: string, versionRoot: string, instance:
   const dispatch: DispatchHandler = async (request, socket) => {
     try {
       if (request !== 'list' && request !== 'status' && request !== 'rescan') throw localFailure('INVALID_ARGUMENT');
-      const inventory = await (request === 'rescan' ? rescan() : list());
+      const inventory = await (request === 'rescan' ? rescan(true) : list());
       const { agents, scannedAtMs } = inventory;
       // 'list' drops internal probe observations so non-view callers receive a plain inventory.
       const value = request === 'list' ? { scannedAtMs, agents: agents.map(({ observation, ...plain }) => plain) } :

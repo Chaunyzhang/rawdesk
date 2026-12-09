@@ -240,6 +240,10 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
     }
     void read().catch(fail);
     runtime = await adapter.initialize();
+    // The Agent reported its model list while opening. Recording it never holds up the session.
+    if ('models' in runtime && runtime.models) void call('resource', { models: { models: runtime.models, sourceRef: runtime.sourceRef,
+      observedAtMs: Date.now(), ...(runtime.version && { executableVersion: runtime.version }) } })
+      .catch(error => console.error('Vendor model list', tree.launchId, String(error)));
     await sample('idle');
   }
 

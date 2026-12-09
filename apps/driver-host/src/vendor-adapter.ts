@@ -6,6 +6,7 @@ import type { AuthenticatedRoundLink, ExecutionFrame, LiveExecution, SessionObse
 import type { TreeOutput } from '@rawdesk/contracts/tree';
 import { AgyConnection } from '@rawdesk/driver-agy/acp';
 import { nonEmptyString, type Observation } from '@rawdesk/driver-agy/events';
+import { agyModelTable } from '@rawdesk/driver-agy/models';
 import { CodexAppServer, initializeCodex, openCodexThread, type CodexStdio } from '@rawdesk/driver-codex/app-server';
 import { fields, type Fields, type Evidence, type TurnBinding } from '@rawdesk/driver-codex/events';
 
@@ -213,8 +214,9 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
         let model = ready.result.models && fields(ready.result.models).currentModelId;
         if (p.model && model !== p.model) { await request(agy.setModel(sessionId, p.model)); model = p.model; }
         actualModel = nonEmptyString(model) ? model : undefined;
+        const models = agyModelTable(ready.result.models, !resumeId);
         return { sessionId, resumable: !!(agy.handshake?.resume || agy.handshake?.load), version: agy.handshake?.executableVersion,
-          model: actualModel, handshake: agy.handshake!, modes: ready.result.modes, configOptions: ready.result.configOptions, sourceRef: ready.evidence.sourceRef };
+          model: actualModel, ...(models && { models }), handshake: agy.handshake!, modes: ready.result.modes, configOptions: ready.result.configOptions, sourceRef: ready.evidence.sourceRef };
       }
       await initializeCodex(io);
       const thread = await openCodexThread(io, { cwd: p.cwd, ...(p.model && { model: p.model }), baseInstructions: p.systemPrompt,

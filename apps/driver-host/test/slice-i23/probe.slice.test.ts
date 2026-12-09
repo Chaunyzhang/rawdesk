@@ -1,0 +1,101 @@
+import { execFile } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { afterEach, expect, it } from 'vitest';
+import { getValidator } from '@rawdesk/contracts/harness/validate';
+
+const run = promisify(execFile);
+const host = fileURLToPath(new URL('../../target/src/main.js', import.meta.url));
+const fake = (name: string) => { const path = fileURLToPath(new URL(name, import.meta.url)); chmodSync(path, 0o700); return path; };
+const validModel = getValidator('#/definitions/AgentModel');
+const roots: string[] = [];
+const pids: number[] = [];
+
+const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+const lines = (file: string) => existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
+
+// Run driver-host as the supervisor does: cwd is the instance root, HOME is the owner's home.
+async function probe(driverId: string, executable: string, configDir?: (home: string) => string) {
+  const root = mkdtempSync(join(tmpdir(), 'rawdesk-i23-probe-'));
+  roots.push(root);
+  const home = join(root, 'home');
+  mkdirSync(home);
+  const dir = configDir?.(home) ?? join(root, 'config');
+  mkdirSync(dir, { recursive: true });
+  const started = performance.now();
+  const result = await run(process.execPath, [host, '--models', JSON.stringify({ driverId, executable, configDir: dir })],
+    { cwd: root, env: { PATH: process.env.PATH, HOME: home }, timeout: 20000 })
+    .then(({ stdout }) => ({ output: JSON.parse(stdout) }), error => ({ error: error as { code?: number } }));
+  const log = lines(join(root, driverId + '-log.ndjson'));
+  for (const entry of log) if (entry.pid) pids.push(entry.pid);
+  return { ...result, log, root, home, dir, ms: performance.now() - started };
+}
+
+afterEach(() => {
+  for (const pid of pids.splice(0)) if (alive(pid)) process.kill(pid, 'SIGKILL');
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+it('asks Claude through initialize only, without a session file, MCP or personal settings, and reaps the CLI', async () => {
+  const custom = await probe('claude', fake('fake-claude.cjs'));
+  expect('output' in custom, JSON.stringify(custom)).toBe(true);
+  const { output } = custom as { output: { models: unknown[]; observedAtMs: number; sourceRef: string } };
+  for (const model of output.models) expect(validModel(model)).toBe(true);
+  expect(output.models).toEqual([
+    { model: 'claude-fixture-sonnet', efforts: ['low', 'medium', 'high'], aliases: ['sonnet'], displayName: 'Fixture Sonnet',
+      description: 'balanced', isDefault: true },
+    { model: 'claude-fixture-haiku', efforts: [], displayName: 'Fixture Haiku', description: 'fast' },
+  ]);
+  expect(output.sourceRef).toMatch(/^claude\/initialize\//);
+  const [start, ...received] = custom.log;
+  expect(received).toEqual([{ received: 'control_request', subtype: 'initialize' }]);
+  expect(start.argv).toEqual(expect.arrayContaining(['--no-session-persistence', '--strict-mcp-config']));
+  expect(start.argv.join(' ')).toContain('--setting-sources');
+  expect(start).toMatchObject({ configDir: custom.dir, autoUpdater: '1' });
+  expect(alive(start.pid)).toBe(false);
+
+  // The owner's default directory is left to Claude, which finds its login there.
+  const personal = await probe('claude', fake('fake-claude.cjs'), home => join(home, '.claude'));
+  expect(personal.log[0]).toMatchObject({ configDir: null });
+  expect(personal.log.filter(entry => entry.violation)).toEqual([]);
+});
+
+// The Codex fixture is a script started directly, which Windows cannot execute without its native wrapper.
+it.skipIf(process.platform === 'win32')('asks Codex only for initialize and model/list in its own home, pages to the end, and reaps the app-server', async () => {
+  const result = await probe('codex', fake('fake-codex.cjs'));
+  expect('output' in result, JSON.stringify(result)).toBe(true);
+  const { output } = result as { output: { models: { model: string }[]; sourceRef: string } };
+  expect(output.models).toEqual([
+    { model: 'gpt-fixture-a', aliases: ['fixture-a'], efforts: ['low', 'medium'], defaultEffort: 'medium', isDefault: true,
+      displayName: 'Fixture A', description: 'a' },
+    { model: 'gpt-fixture-b', efforts: ['high'], defaultEffort: 'high', isDefault: false, displayName: 'Fixture B', description: 'b' },
+  ]);
+  expect(output.sourceRef).toMatch(/^codex\/model\/list\//);
+  const [start, ...received] = result.log;
+  expect(received.map(entry => entry.received)).toEqual(['initialize', 'initialized', 'model/list', 'model/list']);
+  expect(start).toMatchObject({ argv: ['app-server', '--stdio'], codexHome: result.dir });
+  expect(alive(start.pid)).toBe(false);
+});
+
+it('fails within its deadline when Claude never answers, leaving no CLI behind', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'rawdesk-i23-hang-'));
+  roots.push(root);
+  writeFileSync(join(root, 'claude-hang'), '');
+  const config = { driverId: 'claude', executable: fake('fake-claude.cjs'), configDir: join(root, 'config') };
+  mkdirSync(config.configDir);
+  const outcome = await run(process.execPath, [host, '--models', JSON.stringify(config)],
+    { cwd: root, env: { PATH: process.env.PATH, HOME: root }, timeout: 20000 }).then(() => 'answered', () => 'failed');
+  expect(outcome).toBe('failed');
+  const [start] = lines(join(root, 'claude-log.ndjson'));
+  pids.push(start.pid);
+  expect(alive(start.pid)).toBe(false);
+}, 20000);
+
+it('has no model query for agy, which reports its list when a session opens', async () => {
+  const result = await probe('agy', fake('fake-codex.cjs'));
+  expect(result).toMatchObject({ error: { code: 1 } });
+  expect(result.log).toEqual([]);
+});
