@@ -112,6 +112,9 @@ export function accountHandlers(ports: AccountCommandPorts) {
     if (!ports.handoff) return failure(commandId, 'PROTOCOL_UNSUPPORTED', 'occupancy.handoff');
     const originalScope = readExecutionScope(target.worldId, current);
     const previousSelection = readAccountBinding(tx, target, originalScope)?.selection;
+    const liveMode = previousSelection?.permissionMode ?? current.permissionMode;
+    if (caller.principal === 'role' && typeof liveMode === 'string' && typeof binding.selection.permissionMode !== 'string')
+      return failure(commandId, 'ACCESS_DENIED', 'params.agent');
     const handoff = ports.handoff(tx, { request, caller, binding, mode, originalOccupant: current,
       ...(previousSelection && { previousSelection }) });
     if ('error' in handoff) return handoff;

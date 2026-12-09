@@ -129,8 +129,9 @@ export function occupancyHandlers(services: OccupancyCommandPorts) {
       if (registered?.suspectedIdentitySourceRef) return fail('EFFECT_UNKNOWN', 'account.identity');
       const driverId = registered?.account.registration.driverId ?? previous?.driverId;
       if (requested.driverId !== undefined && driverId !== requested.driverId) return fail('INVALID_ARGUMENT', 'params.selection.driverId');
-      const priorDriver = previous?.driverId ?? previousDriver;
-      if (method === 'occupancy.replace' && caller.principal === 'role' && !accountIntent &&
+      const priorDriver = previous?.driverId ?? previousDriver ??
+        (previous && readRegisteredAccount(tx, previous.accountRef)?.account.registration.driverId);
+      if (caller.principal === 'role' && !accountIntent &&
           typeof previous?.permissionMode === 'string' && priorDriver && driverId && driverId !== priorDriver)
         return fail('ACCESS_DENIED', 'params.selection.accountRef');
       const merged = selectAccount({ ...requested, ...(driverId && { driverId }) },

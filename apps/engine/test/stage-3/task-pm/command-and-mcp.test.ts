@@ -147,10 +147,28 @@ it('rejects role callers supplying permissionMode (string or null) at all four e
   expect(f.write(tx => readAccountBinding(tx, ceo, global)?.selection))
     .toMatchObject({ accountRef: f.claudeRef, driverId: 'claude', permissionMode: 'default' });
 
+  // r2 M1: role calling occupancy.start on an idle role with another vendor cannot clear the owner's permissionMode.
+  const editorActor = sessionCaller({ ...business('a'), role: editor, tokenDigest: '2'.repeat(64), execution: host, revoked: false,
+    occupancyGeneration: 1, sessionId: 's-ed', tree: { treeId: 't2', launchId: 'l2', treeGeneration: 1 } });
+  expect(await f.placement.get('occupancy.start')!({ protocolMajor: 1, commandId: 'start-switch-driver', method: 'occupancy.start',
+    target: ceo, params: { occupancyGeneration: 0, selection: { accountRef: f.agyRef } } }, editorActor))
+    .toMatchObject({ status: 'failed', error: { code: 'ACCESS_DENIED', location: 'params.selection.accountRef' } });
+  expect(f.write(tx => tx.readRow({ domain: 'occupancy.current', id: ceo.roleId })?.value)).toBeUndefined();
+  expect(f.write(tx => readAccountBinding(tx, ceo, global)?.selection))
+    .toMatchObject({ accountRef: f.claudeRef, driverId: 'claude', permissionMode: 'default' });
+
   // 2. occupancy.replace by role: string & null -> ACCESS_DENIED; switching vendor also -> ACCESS_DENIED.
   expect(await f.placement.get('occupancy.start')!({ protocolMajor: 1, commandId: 'start-ceo', method: 'occupancy.start',
     target: ceo, params: { occupancyGeneration: 0, selection: { accountRef: f.claudeRef, model: 'sonnet', permissionMode: 'default' } } }, owner))
     .toMatchObject({ status: 'applied' });
+  // r2 audit: occupied role cannot clear its live permissionMode by calling selectAgent on another scope without a mode.
+  expect(await f.placement.get('occupancy.selectAgent')!({ protocolMajor: 1, commandId: 'sel-cross-scope', method: 'occupancy.selectAgent',
+    target: ceo, expectedVersion: 0, params: { agent: { driverId: 'agy', execution: host }, scope: business('a'),
+      occupancyGeneration: 1, mode: 'clear' } }, editorActor))
+    .toMatchObject({ status: 'failed', error: { code: 'ACCESS_DENIED', location: 'params.agent' } });
+  expect(f.write(tx => tx.readRow({ domain: 'occupancy.current', id: ceo.roleId })?.value))
+    .toMatchObject({ accountRef: f.claudeRef, permissionMode: 'default' });
+  expect(f.write(tx => readAccountBinding(tx, ceo, business('a')))).toBeUndefined();
   for (const [id, permissionMode] of [['rep-str', 'bypassPermissions'], ['rep-null', null]] as const) {
     expect(await f.placement.get('occupancy.replace')!({ protocolMajor: 1, commandId: id, method: 'occupancy.replace',
       target: ceo, params: { occupancyGeneration: 1, mode: 'clear', selection: { accountRef: f.claudeRef, permissionMode } } }, roleActor))
