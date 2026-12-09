@@ -1,6 +1,7 @@
+import { localIpcPath, socketDirectory } from '@rawdesk/device-transport/local';
 import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
-import { createServer, type Server } from 'node:net';
+import { createServer, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -61,9 +62,13 @@ it('maps CodexResumeRefused by reason even when error text is altered, and drops
 
 it('drains spooled output frames even if input-ack.sock closes early on stdin write failure', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'rd-res1-pipe-'));
+  let sockets: string | undefined;
   const servers: Server[] = [];
+  const activeSockets = new Set<Socket>();
+  const inputClosed = Promise.withResolvers<void>();
   const { tree } = setup('early-exit', '1');
   try {
+    sockets = socketDirectory({ instanceRoot: dir, instanceId: 'res1-pipe' });
     const refusalFrame = {
       kind: 'tree.output',
       tree,
@@ -74,23 +79,35 @@ it('drains spooled output frames even if input-ack.sock closes early on stdin wr
       bytesBase64: Buffer.from('No conversation found with session ID: orig\n').toString('base64'),
     };
     const outputServer = createServer(socket => {
-      createInterface({ input: socket }).once('line', () => {
-        setTimeout(() => {
-          socket.end(JSON.stringify(refusalFrame) + '\n');
-        }, 25);
+      activeSockets.add(socket);
+      socket.on('error', () => {});
+      const reader = createInterface({ input: socket, crlfDelay: Infinity });
+      socket.once('close', () => { activeSockets.delete(socket); reader.close(); });
+      reader.once('line', () => {
+        void inputClosed.promise.then(() => {
+          if (!socket.destroyed && socket.writable) socket.end(JSON.stringify(refusalFrame) + '\n');
+        });
       });
     });
     const inputServer = createServer(socket => {
-      createInterface({ input: socket }).once('line', () => {
+      activeSockets.add(socket);
+      socket.on('error', () => {});
+      const reader = createInterface({ input: socket, crlfDelay: Infinity });
+      socket.once('close', () => {
+        activeSockets.delete(socket);
+        reader.close();
+        inputClosed.resolve();
+      });
+      reader.once('line', () => {
         // Simulate peer shutting down input-ack.sock while output.sock is still streaming spool.
         socket.end();
       });
     });
     servers.push(outputServer, inputServer);
-    await once(outputServer.listen(join(dir, 'output.sock')), 'listening');
-    await once(inputServer.listen(join(dir, 'input-ack.sock')), 'listening');
+    await once(outputServer.listen(localIpcPath(sockets, 'output.sock')), 'listening');
+    await once(inputServer.listen(localIpcPath(sockets, 'input-ack.sock')), 'listening');
 
-    const pipe = await openAttachedPipe(dir, tree, id => header(id));
+    const pipe = await openAttachedPipe(sockets, tree, id => header(id));
     await pipe.write({ kind: 'tree.stdin', tree, header: header('stdin'), continued: false, bytesBase64: Buffer.from('init\n').toString('base64') });
     const received: string[] = [];
     for await (const frame of pipe.output) {
@@ -99,7 +116,10 @@ it('drains spooled output frames even if input-ack.sock closes early on stdin wr
     expect(received).toEqual(['No conversation found with session ID: orig\n']);
     await pipe.detach();
   } finally {
+    inputClosed.resolve();
+    for (const socket of activeSockets) socket.destroy();
     await Promise.all(servers.filter(s => s.listening).map(s => new Promise<void>(ok => s.close(() => ok()))));
+    if (sockets) await rm(sockets, { recursive: true, force: true });
     await rm(dir, { recursive: true, force: true });
   }
 });
