@@ -5,6 +5,14 @@ pub fn count() -> io::Result<usize> {
         Ok(n + usize::from(entry?.file_name().to_string_lossy().parse::<u32>().is_ok()))
     })
 }
+fn stat_exited(stat: &[u8]) -> Option<bool> {
+    let tail = stat.iter().rposition(|b| *b == b')')?;
+    let state = std::str::from_utf8(&stat[tail + 1..])
+        .ok()?
+        .split_ascii_whitespace()
+        .next()?;
+    Some(matches!(state, "Z" | "X"))
+}
 pub fn snapshot(usage: bool) -> io::Result<Vec<Value>> {
     let ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
     let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
@@ -21,7 +29,11 @@ pub fn snapshot(usage: bool) -> io::Result<Vec<Value>> {
         let Ok(bytes) = fs::read(entry.path().join("stat")) else {
             continue;
         };
-        if let Some(row) = rawdesk_tree_proxy::platform::samples::linux_identity(
+        let exited = stat_exited(&bytes).unwrap_or(false);
+        if usage && exited {
+            continue;
+        }
+        if let Some(mut row) = rawdesk_tree_proxy::platform::samples::linux_identity(
             pid,
             &bytes,
             ticks,
@@ -34,6 +46,9 @@ pub fn snapshot(usage: bool) -> io::Result<Vec<Value>> {
                     .ok()
             },
         ) {
+            if exited {
+                row["exited"] = Value::Bool(true);
+            }
             result.push(row);
         }
     }
