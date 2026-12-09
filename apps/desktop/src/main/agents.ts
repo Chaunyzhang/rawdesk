@@ -282,10 +282,11 @@ export function loginScript(launch: ValidatedLoginLaunch, status: string): strin
   const env = Object.entries(valid.env).map(([key, value]) => quote(`${key}=${value}`));
   const envArgs = env.length ? `${env.join(' ')} ` : '';
   const argv = [quote(valid.executable), ...valid.args.map(quote)].join(' ');
+  const tmpStatus = `${status}.tmp`;
   return [
     '#!/bin/sh',
     'wrote=0',
-    `finish() { [ "$wrote" = 1 ] && return; wrote=1; printf '%s\\n' "$1" > ${quote(status)}; }`,
+    `finish() { [ "$wrote" = 1 ] && return; wrote=1; printf '%s\\n' "$1" > ${quote(tmpStatus)} && mv -f ${quote(tmpStatus)} ${quote(status)}; }`,
     `trap 'finish 129; exit 129' HUP`,
     `trap 'finish 130; exit 130' INT`,
     `trap 'finish 143; exit 143' TERM`,
@@ -306,7 +307,7 @@ export function loginScript(launch: ValidatedLoginLaunch, status: string): strin
 
 type Client = { query(request: never): Promise<unknown>; command(request: never): Promise<unknown> };
 
-export type AgentLoginError = CommandError & { command?: string };
+export type AgentLoginError = CommandError & { command?: string; platform?: NodeJS.Platform };
 
 export interface AgentLoginDeps {
   platform?: NodeJS.Platform;
@@ -336,9 +337,9 @@ export function agentLogin(
   quit: AbortSignal,
   deps: AgentLoginDeps = {},
 ): Promise<Outcome<true>> {
-  const error = (code: CommandError['code'], retry: CommandError['retry'], extra?: { command?: string }): AgentLoginError =>
+  const error = (code: CommandError['code'], retry: CommandError['retry'], extra?: { command?: string; platform?: NodeJS.Platform }): AgentLoginError =>
     ({ code, retry, location: 'desktop.agents', correlationId: randomUUID(), ...extra });
-  const failed = (code: CommandError['code'], retry: CommandError['retry'], extra?: { command?: string }): Outcome<true> =>
+  const failed = (code: CommandError['code'], retry: CommandError['retry'], extra?: { command?: string; platform?: NodeJS.Platform }): Outcome<true> =>
     ({ ok: false, error: error(code, retry, extra) });
 
   if (!validWorldTarget(target) || typeof driverId !== 'string' || !driverIdPattern.test(driverId)) {
@@ -367,8 +368,8 @@ async function runAgentLogin(
   driverId: string,
   quit: AbortSignal,
   deps: AgentLoginDeps,
-  error: (code: CommandError['code'], retry: CommandError['retry'], extra?: { command?: string }) => AgentLoginError,
-  failed: (code: CommandError['code'], retry: CommandError['retry'], extra?: { command?: string }) => Outcome<true>,
+  error: (code: CommandError['code'], retry: CommandError['retry'], extra?: { command?: string; platform?: NodeJS.Platform }) => AgentLoginError,
+  failed: (code: CommandError['code'], retry: CommandError['retry'], extra?: { command?: string; platform?: NodeJS.Platform }) => Outcome<true>,
 ): Promise<Outcome<true>> {
   const platform = deps.platform ?? process.platform;
   const local = await shell.client();
@@ -389,7 +390,7 @@ async function runAgentLogin(
   if (!launch) return failed('INVALID_ARGUMENT', 'correctInput');
 
   if (platform !== 'darwin') {
-    return failed('PROTOCOL_UNSUPPORTED', 'none', { command: manualLoginCommand(launch, platform) });
+    return failed('PROTOCOL_UNSUPPORTED', 'none', { command: manualLoginCommand(launch, platform), platform });
   }
 
   const dir = await mkdtemp(join(tmpdir(), 'rawdesk-login-'));
@@ -404,10 +405,11 @@ async function runAgentLogin(
     const script = join(dir, 'login.command');
     await writeFile(script, loginScript(launch, status), { mode: 0o700 });
     await openTerminal(script);
-    let code = await readFile(status, 'utf8').then(text => text.trim(), () => undefined);
+    const readCode = () => readFile(status, 'utf8').then(text => text.trim() || undefined, () => undefined);
+    let code = await readCode();
     for (const until = now() + waitMs; code === undefined && now() < until && !quit.aborted;) {
       await wait(pollMs, quit).catch(() => {});
-      code = await readFile(status, 'utf8').then(text => text.trim(), () => undefined);
+      code = await readCode();
     }
     // Scan again either way: the owner may have signed in some other way meanwhile.
     await client.command({ protocolMajor, commandId: randomUUID(), method: 'agents.rescan', target, params: {} } as never).catch(() => {});

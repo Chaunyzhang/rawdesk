@@ -44,7 +44,7 @@
     "inventory": "node scripts/ui/ratchet.mjs inventory src/ui",
     "ui:lint": "npm run ui:typecheck && npm run lint:js",
     "bundle": "node scripts/ui/bundle-budget.mjs target/ui-preview ui-budgets.json",
-    "ui:build": "vite build --config vite.ui.config.ts && npm run bundle",
+    "ui:build": "npm run tokens && vite build --config vite.ui.config.ts && npm run bundle",
     "ui:serve": "vite preview --config vite.ui.config.ts --port 4173 --strictPort",
     "test:ui": "playwright test --project=ui",
     "test:perf": "playwright test --project=perf --workers=1",

@@ -100,13 +100,15 @@ it('marks a newly delegated temporary worker (claimed: true) as waiting when its
   expect(connectedRow.dispatch).toEqual({ state: 'claimed', text: '进行中' });
 });
 
-it('reads loginRequired, quotaExhausted (with/without retryAtMs), and rateLimited from DelegateResult and AssignmentView, and clears once running', () => {
+it('reads loginRequired, quotaExhausted (with/without retryAtMs), and rateLimited from DelegateResult and AssignmentView, drops expired/worked reasons, and formats cross-day dates', () => {
   const worker = { ...leader.address, roleId: 'worker-quota-1' };
+  const now = new Date(2026, 11, 8, 14, 0).getTime();
   const retryAtMs = new Date(2026, 11, 8, 15, 30).getTime();
   const claimed = makeAssignment('a-q-1', {
     state: { assignmentId: 'a-q-1', status: 'claimed', assignee: worker, version: 2 },
   });
   const idleWorld = {
+    now,
     agents: new Map([[worker.roleId, 'explicit' as const]]),
     occupancy: new Map([[worker.roleId, occupancy(worker.roleId, 'none')]]),
   };
@@ -122,7 +124,7 @@ it('reads loginRequired, quotaExhausted (with/without retryAtMs), and rateLimite
     }),
   ).toMatchObject({ state: 'waiting', text: '需重新登录', reasonCode: 'loginRequired' });
 
-  // quotaExhausted with retryAtMs directly on AssignmentView (per main work.json)
+  // quotaExhausted with retryAtMs directly on AssignmentView (per main work.json), same day
   const quotaWithTime = {
     ...claimed,
     reasonCode: 'quotaExhausted' as const,
@@ -136,6 +138,42 @@ it('reads loginRequired, quotaExhausted (with/without retryAtMs), and rateLimite
     reasonCode: 'quotaExhausted',
     retryAtMs,
   });
+
+  // 裁决 #2：retryAtMs 已经过去（<= now）时不再显示“预计 X点X分恢复”，也不保留过期 retryAtMs
+  const expiredRetry = new Date(2026, 11, 8, 13, 0).getTime();
+  const expiredStatus = dispatchStatus(idleWorld, claimed, {
+    assignmentId: 'a-q-1',
+    worker,
+    claimed: true,
+    reasonCode: 'rateLimited',
+    reason: '暂时被限流',
+    retryAtMs: expiredRetry,
+  });
+  expect(expiredStatus).toMatchObject({ state: 'waiting', text: '限流中', reasonCode: 'rateLimited' });
+  expect(expiredStatus).not.toHaveProperty('retryAtMs');
+
+  // 裁决 #4：恢复时间不是今天时要带上日期（跨天与跨年）
+  const tomorrowMs = new Date(2026, 11, 9, 9, 5).getTime();
+  expect(
+    dispatchStatus(idleWorld, claimed, {
+      assignmentId: 'a-q-1',
+      worker,
+      claimed: true,
+      reasonCode: 'quotaExhausted',
+      retryAtMs: tomorrowMs,
+    }),
+  ).toMatchObject({ state: 'waiting', text: '额度已用完（预计 12月9日 9点05分恢复）', reasonCode: 'quotaExhausted', retryAtMs: tomorrowMs });
+
+  const nextYearMs = new Date(2027, 0, 1, 8, 0).getTime();
+  expect(
+    dispatchStatus(idleWorld, claimed, {
+      assignmentId: 'a-q-1',
+      worker,
+      claimed: true,
+      reasonCode: 'rateLimited',
+      retryAtMs: nextYearMs,
+    }),
+  ).toMatchObject({ state: 'waiting', text: '限流中（预计 2027年1月1日 8点00分恢复）', reasonCode: 'rateLimited', retryAtMs: nextYearMs });
 
   // quotaExhausted without retryAtMs
   expect(
@@ -165,6 +203,50 @@ it('reads loginRequired, quotaExhausted (with/without retryAtMs), and rateLimite
     occupancy: new Map([[worker.roleId, occupancy(worker.roleId, 'inRound')]]),
   };
   expect(dispatchStatus(runningWorld, quotaWithTime)).toEqual({ state: 'claimed', text: '进行中' });
+
+  // 裁决 #2：岗位跑完一轮停下（released / idle / waitingOwner），单子还没交货时，不再显示回执里的旧未就绪原因
+  for (const stoppedState of ['released', 'idle', 'waitingOwner'] as const) {
+    const stoppedWorld = {
+      ...idleWorld,
+      occupancy: new Map([[worker.roleId, occupancy(worker.roleId, stoppedState)]]),
+    };
+    expect(
+      dispatchStatus(stoppedWorld, claimed, {
+        assignmentId: 'a-q-1',
+        worker,
+        claimed: true,
+        reasonCode: 'rateLimited',
+        reason: '派单时曾限流',
+        retryAtMs,
+      }),
+    ).toEqual({ state: 'claimed', text: '进行中' });
+  }
+  // RealDesk 记录过派单后已开过工（dispatchesWorked），即使 occupancy 后续为空也不再复现旧回执原因
+  expect(
+    dispatchStatus({ ...idleWorld, dispatchesWorked: new Set(['a-q-1']) }, claimed, {
+      assignmentId: 'a-q-1',
+      worker,
+      claimed: true,
+      reasonCode: 'loginRequired',
+      reason: '派单时未登录',
+    }),
+  ).toEqual({ state: 'claimed', text: '进行中' });
+  // 开过工以后若实时状态再次缺 Agent，以实时状态为准（不沿用旧回执的 retryAtMs）
+  const stoppedMissing = {
+    ...idleWorld,
+    agents: new Map([[worker.roleId, 'missing' as const]]),
+    occupancy: new Map([[worker.roleId, occupancy(worker.roleId, 'released')]]),
+  };
+  expect(
+    dispatchStatus(stoppedMissing, claimed, {
+      assignmentId: 'a-q-1',
+      worker,
+      claimed: true,
+      reasonCode: 'rateLimited',
+      reason: '旧原因',
+      retryAtMs,
+    }),
+  ).toEqual({ state: 'waiting', text: '等待连接 Agent', reasonCode: 'notConnected' });
 
   // Once loginRequired reminder is cleared in systemMessages, stale receipt loginRequired clears too
   const clearedLogin: SystemMessage = {

@@ -407,6 +407,10 @@ export interface World {
   assignment?: AssignmentView;
   /** 对话里派出去的单子现在怎么样了（assignments.read），按单号：工作现场“派单给 X”那一行带的状态 */
   dispatches?: Map<string, AssignmentView>;
+  /** 派单后已观察到目标岗位开过工的单号（开过工以后以实时状态为准，不再沿用派单回执里的旧未就绪原因） */
+  dispatchesWorked?: Set<string>;
+  /** 首次见到该派单时目标岗位已有的 attemptId（null 表示当时未开过轮），用于区分派单前的旧轮与派单后新开的轮 */
+  dispatchBaselines?: Map<string, string | null>;
   rules: RuleSet;
   grants: GrantSnapshot;
   org: OrgShape;

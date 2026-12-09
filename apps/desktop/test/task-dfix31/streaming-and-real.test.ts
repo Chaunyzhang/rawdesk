@@ -5,7 +5,7 @@ import type { InboxItem, SystemMessage } from '@rawdesk/contracts/owner';
 import type { AssignmentView } from '@rawdesk/contracts/work';
 import type { MailSnapshot, MailUpdate } from '../../src/preload/mail.js';
 import { staleDraft } from '../../src/ui/features/desk/draft-gate.js';
-import { item, position, roundRef } from '../../src/ui/features/desk/fixtures.js';
+import { item, occupancy, position, roundRef } from '../../src/ui/features/desk/fixtures.js';
 import { RealDesk } from '../../src/ui/features/desk/real.js';
 import { chatView, globalReminders, inboxItems } from '../../src/ui/features/desk/view.js';
 
@@ -45,6 +45,8 @@ interface Harness {
   setInbox: (items: InboxItem[]) => void;
   setSystem: (result: { ok: true; value: { messages: SystemMessage[]; position: ReturnType<typeof position> } } | { ok: false; error: { code: 'HOST_OFFLINE'; retry: 'sameCommand'; location: string; correlationId: string } }) => void;
   setAssignment: (id: string, view: AssignmentView) => void;
+  setOccupancy: (roleId: string, status: ReturnType<typeof occupancy>) => void;
+  holdAssignmentRead: () => () => void;
   counts: { mailRead: number; orgRead: number; assignmentRead: number };
   cleanup: () => void;
 }
@@ -71,6 +73,8 @@ async function mountRealDesk(initial: { mail?: MailSnapshot; rounds?: RoundActiv
     value: { messages: initial.system ?? [], position: position('sys') },
   };
   const assignments = new Map<string, AssignmentView>();
+  const occupancies = new Map<string, ReturnType<typeof occupancy>>();
+  let assignmentGate: Promise<void> | undefined;
   let onUpdate: ((u: MailUpdate) => void) | undefined;
   const counts = { mailRead: 0, orgRead: 0, assignmentRead: 0 };
 
@@ -100,11 +104,16 @@ async function mountRealDesk(initial: { mail?: MailSnapshot; rounds?: RoundActiv
       confirm: async () => ({ status: 'cancelled' }),
     },
     rawdeskWork: {
-      query: async (req: { method: string; params: Record<string, unknown> }) => {
+      query: async (req: { method: string; target?: RoleAddress; params: Record<string, unknown> }) => {
         if (req.method === 'organization.listWorkers') return { ok: true, value: { workers: [], position: position('w') } };
-        if (req.method === 'occupancy.status') return { ok: true, value: { role: rawRole, commitSequence: 1, occupancyGeneration: 1, paused: false } };
+        if (req.method === 'occupancy.status') {
+          const rid = req.target?.roleId ?? 'raw';
+          const custom = occupancies.get(rid);
+          return { ok: true, value: custom ?? { role: req.target ?? rawRole, commitSequence: 1, occupancyGeneration: 1, paused: false } };
+        }
         if (req.method === 'assignments.read') {
           counts.assignmentRead++;
+          if (assignmentGate) await assignmentGate;
           const a = assignments.get(String(req.params['assignmentId']));
           return a ? { ok: true, value: a } : { ok: false, error: { code: 'NOT_FOUND', retry: 'none', location: 'test', correlationId: '' } };
         }
@@ -193,6 +202,19 @@ async function mountRealDesk(initial: { mail?: MailSnapshot; rounds?: RoundActiv
     },
     setAssignment: (id, view) => {
       assignments.set(id, view);
+    },
+    setOccupancy: (roleId, status) => {
+      occupancies.set(roleId, status);
+    },
+    holdAssignmentRead: () => {
+      let release!: () => void;
+      assignmentGate = new Promise<void>((r) => {
+        release = () => {
+          assignmentGate = undefined;
+          r();
+        };
+      });
+      return release;
     },
     counts,
     cleanup,
@@ -401,12 +423,86 @@ it('keeps system.messages isolated from inbox, retains previous system messages 
   await flush();
   expect(globalReminders(h.desk.world).map((r) => r.id)).toEqual(['sys-build-1']);
 
-  // 建议改 #1：已交货单子后续被撤回，下一次刷新必须重读到 withdrawn
+  // 裁决 #3（建议改 1、2）：已交货单子不再每 1.5 秒重读；只在撤回/转派/退回操作后标记重读，且重读回来前不删缓存、状态标签不闪掉
+  const readsAfterDelivered = h.counts.assignmentRead;
+  await vi.advanceTimersByTimeAsync(1500);
+  await flush();
+  await vi.advanceTimersByTimeAsync(1500);
+  await flush();
+  expect(h.counts.assignmentRead).toBe(readsAfterDelivered);
+
+  // 撤回操作成功：在新的 assignments.read 返回前，缓存里的单子仍保留（状态标签不闪掉），返回后更新为 withdrawn
   h.setAssignment('a-live-1', {
     ...deliveredAssign,
     state: { assignmentId: 'a-live-1', status: 'withdrawn', assignee: leaderRole, version: 3 },
   });
-  await vi.advanceTimersByTimeAsync(1500);
+  const releaseRead = h.holdAssignmentRead();
+  await h.desk.engine({ kind: 'assignment.withdraw', assignmentId: 'a-live-1', reason: '不再需要' });
+  await flush();
+  // 重读未完成前，dispatches 里仍保留原条目不消失
+  expect(h.desk.world.dispatches?.get('a-live-1')?.deliveries).toHaveLength(1);
+  expect(h.counts.assignmentRead).toBe(readsAfterDelivered + 1);
+  releaseRead();
   await flush();
   expect(h.desk.world.dispatches?.get('a-live-1')?.state?.status).toBe('withdrawn');
+
+  // 裁决 #2（RealDesk 端到端）：派单时回执带 rateLimited，目标岗位开过工（inRound）后停下（released）且未交货，不再显示旧回执原因
+  const ref2 = roundRef('raw', 4);
+  const futureRetry = Date.now() + 60 * 60_000;
+  const delCall = item(ref2, 0, 'toolCall', JSON.stringify({ params: { task: '核查脚本', prompt: 'check', to: leaderRole.roleId } }), {
+    toolName: 'mcp__rawdesk__assignments_delegate',
+    toolCallId: 'del-w1',
+  });
+  const delRes = item(
+    ref2,
+    1,
+    'toolResult',
+    JSON.stringify({
+      status: 'applied',
+      result: {
+        worker: leaderRole,
+        displayName: 'Leader',
+        created: false,
+        assignmentId: 'a-worked-1',
+        conversationId: 'direct/w1',
+        claimed: true,
+        reasonCode: 'rateLimited',
+        reason: '派单时暂时限流',
+        retryAtMs: futureRetry,
+      },
+    }),
+    { toolName: 'mcp__rawdesk__assignments_delegate', toolCallId: 'del-w1' },
+  );
+  const workedAssign: AssignmentView = {
+    version: 2,
+    assignment: {
+      assignmentId: 'a-worked-1',
+      dispatchCommandId: 'c-w1',
+      scope: 'world',
+      worldId: worldAddr.worldId,
+      offeredTo: leaderRole,
+      origin: { role: rawRole, conversationId: 'direct/w1', messageId: 'm-w1' },
+      workspace: { ownerDeviceId: 'dev-1', rootId: 'r-1', relativePath: '.' },
+    },
+    state: { assignmentId: 'a-worked-1', status: 'claimed', assignee: leaderRole, version: 2 },
+    worktrees: [],
+    deliveries: [],
+  };
+  h.setRounds([{ round: ref2, state: 'released', items: [delCall, delRes], unavailable: [] }]);
+  h.setAssignment('a-worked-1', workedAssign);
+  h.setOccupancy('leader', occupancy('leader', 'none'));
+  await vi.advanceTimersByTimeAsync(1500);
+  await flush();
+  // 还没开过工时，显示回执里的限流原因
+  expect(chatView(h.desk.worldFor('raw')).rounds[0]!.work[0]!.dispatch?.state).toBe('waiting');
+
+  // 岗位开工（inRound）后停下（released），单子还没交货
+  h.setOccupancy('leader', occupancy('leader', 'inRound'));
+  await vi.advanceTimersByTimeAsync(1500);
+  await flush();
+  h.setOccupancy('leader', occupancy('leader', 'released'));
+  await vi.advanceTimersByTimeAsync(1500);
+  await flush();
+  expect(h.desk.world.dispatchesWorked?.has('a-worked-1')).toBe(true);
+  expect(chatView(h.desk.worldFor('raw')).rounds[0]!.work[0]!.dispatch).toEqual({ state: 'claimed', text: '进行中' });
 });

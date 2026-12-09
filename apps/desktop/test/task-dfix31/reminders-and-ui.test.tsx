@@ -84,6 +84,61 @@ it('isolates system messages from inbox/sidebar, routes budget.alert and role-le
   expect(kindIcon('runtime.buildFailed')).toBe(kindIcon('runtime.failed'));
 });
 
+it('keeps execution.formPending in inboxItems, sidebar, and chat cards while filtering SystemMessageKind enum (ruling #1)', () => {
+  const worldId = base.organization.worlds[0]!.world.worldId;
+  const formPending = {
+    itemId: 'form-1',
+    sourceId: 'src-form-1',
+    kind: 'execution.formPending' as const,
+    body: '请填写发布环境配置表',
+    status: 'open' as const,
+    sourceRole: { ...leader.address, roleId },
+    conversationId: `owner/${roleId}`,
+    scope: 'world' as const,
+    visibility: 'owner' as const,
+    worldId,
+  };
+  const decision = {
+    itemId: 'dec-1',
+    sourceId: 'src-dec-1',
+    kind: 'decision' as const,
+    body: '选择发布时间',
+    status: 'open' as const,
+    sourceRole: { ...leader.address, roleId },
+    conversationId: `owner/${roleId}`,
+    scope: 'world' as const,
+    visibility: 'owner' as const,
+    worldId,
+  };
+  const leakedSystem = {
+    itemId: 'sys-leak-1',
+    sourceId: 'src-sys-1',
+    kind: 'execution.accountMissing' as const,
+    body: '未连接 Agent',
+    status: 'open' as const,
+    sourceRole: { ...leader.address, roleId },
+    conversationId: `owner/${roleId}`,
+    scope: 'world' as const,
+    visibility: 'owner' as const,
+    worldId,
+  };
+
+  const w: World = {
+    ...base,
+    inbox: { ...base.inbox, items: [formPending, decision, leakedSystem] as World['inbox']['items'] },
+    systemMessages: [],
+  };
+
+  // execution.formPending 必须留在“找老板的事”、侧栏角标与对话卡里，且可回答；真正的 SystemMessageKind 被滤除
+  expect(inboxItems(w).map((i) => i.itemId)).toEqual(['form-1', 'dec-1']);
+  expect(inboxView(w).pending.map((c) => [c.id, c.answerable])).toEqual([
+    ['form-1', true],
+    ['dec-1', true],
+  ]);
+  expect(sidebarView(w).inbox).toBe(2);
+  expect(chatView(w).asks.map((c) => c.id)).toEqual(['form-1', 'dec-1']);
+});
+
 it('renders the owner answer on resolved non-approval DecisionCard (must-fix #8)', () => {
   const answered: CardView = {
     id: 'q-1',

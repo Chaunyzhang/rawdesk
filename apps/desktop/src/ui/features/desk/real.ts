@@ -101,6 +101,8 @@ export class RealDesk {
   private draftStartItems = new Map<string, { roundId: string; count: number }>();
   /** 已经历过一次无草稿快照核对（draftCleared 后若未落库 speech 且无新工作项，下一次读确认收起） */
   private draftClearObserved = new Set<string>();
+  /** 撤回、转派、退回等操作成功后标记“要重读”的单号（不删缓存，避免重读回来前状态标签闪烁） */
+  private rereadDispatches = new Set<string>();
   /** 同一样东西两遍读撞上（推送补读和整遍轮询）：先发出去的晚回来，不能盖掉后发出去的。key → 已用上的最新一遍的号 */
   private ticket = 0;
   private landed = new Map<string, number>();
@@ -116,6 +118,8 @@ export class RealDesk {
       systemMessages: [],
       approvals: new Map(),
       dispatches: new Map(),
+      dispatchesWorked: new Set(),
+      dispatchBaselines: new Map(),
       rules: { version: 0, rules: [] },
       grants: { grants: [], position: position('grants') },
       chat: emptyChat(''),
@@ -392,6 +396,32 @@ export class RealDesk {
       const role = roles[i];
       if (r.ok && role && this.fresh(`status:${role.roleId}`, seq)) this.world.occupancy.set(role.roleId, r.value as unknown as OccupancyStatus);
     });
+    this.trackDispatchWork();
+  }
+
+  /** 记录每张派单的目标岗位是否已经开过工（见过运行，或出现不同于派单初见基线的新 attemptId） */
+  private trackDispatchWork() {
+    const dispatches = this.world.dispatches;
+    if (!dispatches?.size) return;
+    const worked = (this.world.dispatchesWorked ??= new Set());
+    const baselines = (this.world.dispatchBaselines ??= new Map());
+    for (const [assignmentId, a] of dispatches) {
+      if (worked.has(assignmentId)) continue;
+      const to = a.state?.assignee?.roleId ?? a.claim?.claimant.role.roleId ?? a.assignment.offeredTo?.roleId;
+      if (!to || !this.world.occupancy.has(to)) continue;
+      const attempt = this.world.occupancy.get(to)?.attempt;
+      const attemptId = attempt?.binding?.round?.attemptId ?? null;
+      const running = attempt?.state === 'starting' || attempt?.state === 'inRound';
+      if (running) {
+        worked.add(assignmentId);
+        continue;
+      }
+      if (!baselines.has(assignmentId)) {
+        baselines.set(assignmentId, attemptId);
+      } else if (attemptId !== null && attemptId !== baselines.get(assignmentId)) {
+        worked.add(assignmentId);
+      }
+    }
   }
 
   private async readInbox(company: CreatedOrganization) {
@@ -493,21 +523,30 @@ export class RealDesk {
 
   /**
    * 对话里派出去的单子（派单工具的结果里带单号）各读一遍 assignments.read，工作现场“派单给 X”那一行带上状态。
-   * 已撤回的单子是终态，不再重读；已交货的单子按契约仍可被撤回或转派，继续重读
+   * 已撤回的单子是终态，不再重读；已交货的单子不再每 1.5 秒重读，只在撤回/转派/退回后经 rereadDispatches 标记重读一次
    */
   private async readDispatches(chat: ChatWorld) {
     const company = this.company;
     const known = this.world.dispatches ?? new Map();
     this.world.dispatches = known;
     if (!company) return;
-    const settled = (id: string) => known.get(id)?.state?.status === 'withdrawn';
+    const settled = (id: string) => {
+      const existing = known.get(id);
+      if (!existing) return false;
+      if (existing.state?.status === 'withdrawn') return true;
+      return existing.deliveries.length > 0 && !this.rereadDispatches.has(id);
+    };
     const ids = [...new Set(chat.rounds.rounds.flatMap((r) => [...dispatchedIn(r).values()]))].filter((id) => !settled(id));
     await Promise.all(
       ids.map(async (assignmentId) => {
         const read = await desk.work().query({ method: 'assignments.read', target: company.world, params: { assignmentId } } as never);
-        if (read.ok) known.set(assignmentId, read.value as unknown as AssignmentView);
+        if (read.ok) {
+          known.set(assignmentId, read.value as unknown as AssignmentView);
+          this.rereadDispatches.delete(assignmentId);
+        }
       }),
     );
+    this.trackDispatchWork();
   }
 
   /**
@@ -852,7 +891,7 @@ export class RealDesk {
 
   /** 这个岗位最近一单（停靠栏读过的那张） */
   private findAssignment(assignmentId: string) {
-    return [...this.assignments.values()].find((a) => a?.assignment.assignmentId === assignmentId);
+    return this.world.dispatches?.get(assignmentId) ?? [...this.assignments.values()].find((a) => a?.assignment.assignmentId === assignmentId);
   }
 
   /** 本机登记的目录里一个子文件夹的引用 */
@@ -1096,7 +1135,7 @@ export class RealDesk {
         if (op.kind === 'assignment.transfer' && !toRole) return this.say({ tone: 'error', text: '未找到目标岗位' });
         const params = { actionId: id(), assignmentId: op.assignmentId, stateVersion: a.state?.version ?? a.version ?? 1, reason: op.reason, ...(toRole ? { toRole } : {}) };
         outcome = await this.command('collaboration', op.kind === 'assignment.withdraw' ? 'assignments.withdraw' : 'assignments.transfer', a.assignment.origin.role, params);
-        if (outcome.ok) this.world.dispatches?.delete(op.assignmentId);
+        if (outcome.ok) this.rereadDispatches.add(op.assignmentId);
         done = op.kind === 'assignment.withdraw' ? '已撤回任务' : '已转派';
         break;
       }
@@ -1104,7 +1143,7 @@ export class RealDesk {
         const a = this.findAssignment(op.assignmentId);
         if (!a) return this.say({ tone: 'error', text: '无法读取任务，请刷新后重试' });
         outcome = await this.command('work', 'assignments.returnForRework', a.assignment.origin.role, { assignmentId: op.assignmentId, messageId: id(), body: op.body });
-        if (outcome.ok) this.world.dispatches?.delete(op.assignmentId);
+        if (outcome.ok) this.rereadDispatches.add(op.assignmentId);
         done = '已退回返工';
         break;
       }

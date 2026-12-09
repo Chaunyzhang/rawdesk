@@ -69,8 +69,9 @@ it('validates login launch payloads strictly and rejects illegal env keys, NUL b
   );
   expect(manualLoginCommand(good, 'linux')).toBe("CODEX_HOME='/tmp/codex' '/usr/bin/codex' 'login'");
 
-  // 跨平台检查生成的 macOS loginScript 结构（含中断 trap、/bin/sh exec 防 '=' 歧义、TERM 置于 env 之后）
+  // 跨平台检查生成的 macOS loginScript 结构（含中断 trap、原子写 status.tmp 再 mv、/bin/sh exec 防 '=' 歧义、TERM 置于 env 之后）
   const rendered = loginScript(good, '/tmp/rawdesk-status');
+  expect(rendered).toContain("printf '%s\\n' \"$1\" > '/tmp/rawdesk-status.tmp' && mv -f '/tmp/rawdesk-status.tmp' '/tmp/rawdesk-status'");
   expect(rendered).toContain("trap 'finish 129; exit 129' HUP");
   expect(rendered).toContain("trap 'finish 130; exit 130' INT");
   expect(rendered).toContain("trap 'finish 143; exit 143' TERM");
@@ -157,8 +158,10 @@ it.skipIf(process.platform === 'win32')(
       { mode: 0o700 },
     );
     const child = spawn('/bin/sh', [scriptInt], { detached: true, stdio: 'ignore' });
-    // 等子进程就绪后发送 SIGINT 到进程组
-    while (!existsSync(readyFile)) await new Promise((r) => setImmediate(r));
+    // 等子进程就绪后发送 SIGINT 到进程组（带次数上限，防止子进程起不来时死循环）
+    let spins = 0;
+    while (!existsSync(readyFile) && spins++ < 50_000) await new Promise((r) => setImmediate(r));
+    expect(existsSync(readyFile)).toBe(true);
     process.kill(-child.pid!, 'SIGINT');
     await new Promise<void>((resolve) => child.once('exit', () => resolve()));
     expect((await readFile(statusInt, 'utf8')).trim()).toBe('130');
@@ -195,6 +198,7 @@ it('deduplicates concurrent logins, cleans temp dirs synchronously on will-quit,
   if (!linuxRes.ok) {
     const msg = errorText(linuxRes.error);
     expect(msg).not.toContain('版本不匹配');
+    expect(msg).toContain('在终端里运行：');
     expect(msg).toContain("CODEX_HOME='/home/owner/.rawdesk-codex' '/usr/local/bin/codex' 'login'");
   }
 
@@ -210,6 +214,7 @@ it('deduplicates concurrent logins, cleans temp dirs synchronously on will-quit,
   if (!winRes.ok) {
     const msg = errorText(winRes.error);
     expect(msg).not.toContain('版本不匹配');
+    expect(msg).toContain('在 PowerShell 里运行：');
     expect(msg).toContain("& 'C:\\Tools\\claude.exe' 'auth' 'login'");
   }
 
@@ -234,9 +239,10 @@ it('deduplicates concurrent logins, cleans temp dirs synchronously on will-quit,
   );
   expect(mismatch).toMatchObject({ ok: false, error: { code: 'INSTANCE_MISMATCH' } });
 
-  // 4) 并发防重入 + macOS 成功路径 + 临时目录清理（通过 mountAgents 挂载）
+  // 4) 并发防重入 + 读到空 status 文件继续等待（建议改 6）+ macOS 成功路径 + 临时目录清理（通过 mountAgents 挂载）
   const handlers = new Map<string, (...args: unknown[]) => Promise<unknown>>();
   let statusDir = '';
+  let waitCount = 0;
   mountAgents(
     {
       instance: { instanceId: world.instanceId, instanceRoot: '/tmp', userData: '' },
@@ -251,9 +257,13 @@ it('deduplicates concurrent logins, cleans temp dirs synchronously on will-quit,
         openedScripts.push(script);
         statusDir = join(script, '..');
         await terminalGate;
-        await writeFile(join(statusDir, 'status'), '0\n');
+        // 先写一个空 status 文件模拟竞争：主进程不能当成退出码空串提前失败，必须继续等
+        await writeFile(join(statusDir, 'status'), '');
       },
-      wait: async () => {},
+      wait: async () => {
+        waitCount++;
+        if (waitCount === 1) await writeFile(join(statusDir, 'status'), '0\n');
+      },
     },
   );
   const loginHandler = handlers.get('agents:login')!;
@@ -263,6 +273,7 @@ it('deduplicates concurrent logins, cleans temp dirs synchronously on will-quit,
   const [r1, r2] = await Promise.all([p1, p2]);
   expect(r1).toEqual({ ok: true, value: true });
   expect(r2).toEqual({ ok: true, value: true });
+  expect(waitCount).toBe(1);
   // 同一 driverId 并发点击只打开一个 Terminal 窗口
   expect(openedScripts).toHaveLength(1);
   expect(rescanCalls).toHaveLength(1);
@@ -319,7 +330,7 @@ it('exposes canLogin platform capability and prevents TypeError in preview mode 
     const out = await uiAgentLogin(world, 'codex');
     expect(out).toMatchObject({ ok: false, error: { code: 'PROTOCOL_UNSUPPORTED', location: 'desktop.agents' } });
     if (!out.ok) {
-      expect(errorText(out.error)).toBe('当前系统暂不支持从窗口拉起终端登录，请在终端手动运行 Agent 登录命令');
+      expect(errorText(out.error)).toBe('当前系统暂不支持从窗口拉起终端登录，请在终端里手动运行 Agent 登录命令');
     }
   } finally {
     (globalThis as { window?: unknown }).window = prev;

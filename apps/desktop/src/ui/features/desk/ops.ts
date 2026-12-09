@@ -136,10 +136,15 @@ export function errorText(error: CommandError | undefined): string {
   if (reason === 'MODULE_NOT_FOUND') return '开发版不支持本人确认，请使用打包版';
   if (error.location === 'desktop.owner-enroll') return '本人确认未通过';
   if (error.location === 'desktop.agents' && error.code === 'PROTOCOL_UNSUPPORTED') {
-    const command = (error as { command?: string }).command;
+    const { command, platform } = error as { command?: string; platform?: NodeJS.Platform };
+    if (platform === 'win32') {
+      return command
+        ? `当前系统暂不支持从窗口拉起终端登录，请在 PowerShell 里运行：${command}`
+        : '当前系统暂不支持从窗口拉起终端登录，请在 PowerShell 里手动运行 Agent 登录命令';
+    }
     return command
-      ? `当前系统暂不支持从窗口拉起终端登录，请在终端运行：${command}`
-      : '当前系统暂不支持从窗口拉起终端登录，请在终端手动运行 Agent 登录命令';
+      ? `当前系统暂不支持从窗口拉起终端登录，请在终端里运行：${command}`
+      : '当前系统暂不支持从窗口拉起终端登录，请在终端里手动运行 Agent 登录命令';
   }
   if (error.location === 'params.source') return '未找到技能包：路径错误或缺少 SKILL.md';
   const text = codes[error.code];

@@ -1,11 +1,40 @@
 import type { SystemMessage } from '@rawdesk/contracts/owner';
 
-/** 属于引擎自己发的系统消息种类（不进“找老板的事”，老板 2026-12-06） */
-export const isSystemKind = (kind: string): boolean =>
-  kind === 'organization.changed' ||
-  kind.startsWith('execution.') ||
-  kind.startsWith('runtime.') ||
-  kind.startsWith('budget.');
+/**
+ * 引擎自己发给老板的系统消息种类（不进“找老板的事”，老板 2026-12-06）。
+ * 按开源仓 main `packages/contracts/schema/owner.json` 的 `SystemMessageKind` 枚举逐个列出；
+ * 不按 `execution.*` 前缀判断：`execution.formPending` 是 Agent 发给老板的表单卡
+ * （见 `packages/domains/owner-inbox/src/system-messages.ts` `agentItem`），必须留在“找老板的事”和对话卡里。
+ */
+export const SYSTEM_MESSAGE_KINDS: ReadonlySet<string> = new Set([
+  'runtime.failed',
+  'runtime.buildFailed',
+  'execution.VENDOR_ERROR',
+  'execution.invalidReport',
+  'execution.accountMissing',
+  'execution.ACCOUNT_LOGIN_REQUIRED',
+  'execution.ACCOUNT_QUOTA_EXHAUSTED',
+  'budget.alert',
+  'organization.changed',
+]);
+
+const ROLE_SYSTEM_KINDS: ReadonlySet<string> = new Set([
+  'execution.VENDOR_ERROR',
+  'execution.invalidReport',
+  'execution.accountMissing',
+  'execution.ACCOUNT_LOGIN_REQUIRED',
+  'execution.ACCOUNT_QUOTA_EXHAUSTED',
+]);
+
+const GLOBAL_SYSTEM_KINDS: ReadonlySet<string> = new Set([
+  'runtime.failed',
+  'runtime.buildFailed',
+  'budget.alert',
+]);
+
+export const isSystemKind = (kind: string): boolean => SYSTEM_MESSAGE_KINDS.has(kind);
+export const isRoleSystemKind = (kind: string): boolean => ROLE_SYSTEM_KINDS.has(kind);
+export const isGlobalSystemKind = (kind: string): boolean => GLOBAL_SYSTEM_KINDS.has(kind);
 
 /**
  * 引擎自己发给老板的系统消息（system.messages：报错、提醒、通知）当前是否仍需展示：

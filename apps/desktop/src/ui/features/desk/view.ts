@@ -11,7 +11,7 @@ import { repeats, type Repeat } from './ops.js';
 import { nodeOf, supervises } from './scope.js';
 import { toolInput, workText } from './work-text.js';
 import { dispatchReceiptsIn, type DispatchReceipt, type RoleNotReadyReason } from './dispatch.js';
-import { isSystemKind, isSystemMessageOpen } from './system-item.js';
+import { isGlobalSystemKind, isRoleSystemKind, isSystemKind, isSystemMessageOpen } from './system-item.js';
 
 /*
  * 接口数据 → 页面要显示的样子。规则都在这一处（Spec §3“接口对照”和 §7 的决定）：
@@ -300,8 +300,8 @@ export interface CardView {
   answerable?: boolean;
 }
 
-/** 引擎自己发的通知类：没人等回答 */
-const notice = (kind: string) => kind.startsWith('execution.') || kind.startsWith('runtime.') || kind.startsWith('budget.');
+/** 引擎自己发的系统消息种类（不进“找老板的事”，按 main owner.json SystemMessageKind 枚举，不含 execution.formPending） */
+const notice = (kind: string) => isSystemKind(kind);
 
 export function cardView(w: World, item: InboxItem, card?: ApprovalCard): CardView {
   const business = businessName(w, item.sourceRole.roleId);
@@ -411,15 +411,23 @@ type AssignmentViewWithReason = AssignmentView & {
   retryAtMs?: number;
 };
 
-type DispatchWorld = Pick<World, 'agents'> & Partial<Pick<World, 'occupancy' | 'systemMessages'>>;
+type DispatchWorld = Pick<World, 'agents'> & Partial<Pick<World, 'occupancy' | 'systemMessages' | 'now' | 'dispatchesWorked' | 'dispatchBaselines'>>;
 
-function formatClock(retryAtMs: number): string {
+function formatClock(retryAtMs: number, nowMs: number): string {
   const date = new Date(retryAtMs);
-  return `${date.getHours()}点${String(date.getMinutes()).padStart(2, '0')}分`;
+  const now = new Date(nowMs);
+  const time = `${date.getHours()}点${String(date.getMinutes()).padStart(2, '0')}分`;
+  const sameDay =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+  if (sameDay) return time;
+  const day = `${date.getMonth() + 1}月${date.getDate()}日`;
+  return date.getFullYear() === now.getFullYear() ? `${day} ${time}` : `${date.getFullYear()}年${day} ${time}`;
 }
 
-function notReadyLabel(code: RoleNotReadyReason, retryAtMs?: number): string {
-  const hasTime = retryAtMs !== undefined && Number.isFinite(retryAtMs);
+function notReadyLabel(code: RoleNotReadyReason, retryAtMs: number | undefined, nowMs: number): string {
+  const hasTime = retryAtMs !== undefined && Number.isFinite(retryAtMs) && retryAtMs > nowMs;
   switch (code) {
     case 'notConnected':
       return '等待连接 Agent';
@@ -428,9 +436,9 @@ function notReadyLabel(code: RoleNotReadyReason, retryAtMs?: number): string {
     case 'loginRequired':
       return '需重新登录';
     case 'quotaExhausted':
-      return hasTime ? `额度已用完（预计 ${formatClock(retryAtMs)}恢复）` : '额度已用完';
+      return hasTime ? `额度已用完（预计 ${formatClock(retryAtMs, nowMs)}恢复）` : '额度已用完';
     case 'rateLimited':
-      return hasTime ? `限流中（预计 ${formatClock(retryAtMs)}恢复）` : '限流中';
+      return hasTime ? `限流中（预计 ${formatClock(retryAtMs, nowMs)}恢复）` : '限流中';
   }
 }
 
@@ -457,15 +465,18 @@ export function dispatchStatus(
   if (status === 'withdrawn') return { state: 'withdrawn', text: dispatchText.withdrawn };
   if ((a?.deliveries.length ?? 0) > 0) return { state: 'delivered', text: dispatchText.delivered };
 
+  const assignmentId = a?.assignment.assignmentId ?? receipt?.assignmentId;
   const to = a?.state?.assignee?.roleId ?? a?.claim?.claimant.role.roleId ?? a?.assignment.offeredTo?.roleId ?? receipt?.worker?.roleId;
-  const attemptState = to ? w.occupancy?.get(to)?.attempt?.state : undefined;
+  const occ = to ? w.occupancy?.get(to) : undefined;
+  const attempt = occ?.attempt;
+  const attemptState = attempt?.state;
   const running = attemptState === 'starting' || attemptState === 'inRound';
   if (running) {
     const liveState: DispatchState = status === 'claimed' ? 'claimed' : 'offered';
     return { state: liveState, text: dispatchText[liveState] };
   }
 
-  // 未交货、未撤回、且目标岗位尚未开工：即使一步派活已自动置 claimed，也必须核对目标岗位当前绑定与回执里的未就绪原因
+  // 实时状态始终优先检查（未连 Agent、Agent 不可用、活跃的登录/额度系统提醒）
   const agent = to ? w.agents?.get(to) : undefined;
   let blockedCode: RoleNotReadyReason | undefined;
   if (agent === 'missing') blockedCode = 'notConnected';
@@ -477,7 +488,14 @@ export function dispatchStatus(
     else if (systemReminderState(w.systemMessages, to, 'execution.ACCOUNT_QUOTA_EXHAUSTED') === 'active') blockedCode = 'quotaExhausted';
   }
 
-  if (!blockedCode && rawCode) {
+  // 回执里的未就绪原因只在目标岗位从派单起还没开过工时才用；开过工以后（见到过运行、或出现新 attempt、或无基线时已有 attempt）一律以实时状态为准
+  const baseline = assignmentId && w.dispatchBaselines?.has(assignmentId) ? w.dispatchBaselines.get(assignmentId) : undefined;
+  const attemptId = attempt?.binding?.round?.attemptId;
+  const hasWorked =
+    !!(assignmentId && w.dispatchesWorked?.has(assignmentId)) ||
+    (attempt !== undefined && (receipt?.created === true || baseline === undefined || (attemptId !== undefined && attemptId !== baseline)));
+
+  if (!blockedCode && !hasWorked && rawCode) {
     const connectedNow = agent === 'explicit' || agent === 'legacy';
     const staleConnection = (rawCode === 'notConnected' || rawCode === 'agentUnavailable') && connectedNow;
     const staleLogin = rawCode === 'loginRequired' && !!to && systemReminderState(w.systemMessages, to, 'execution.ACCOUNT_LOGIN_REQUIRED') === 'cleared';
@@ -486,13 +504,19 @@ export function dispatchStatus(
   }
 
   if (blockedCode) {
-    const retryAtMs = (blockedCode === 'quotaExhausted' || blockedCode === 'rateLimited') && rawRetryAtMs !== undefined && Number.isFinite(rawRetryAtMs)
-      ? rawRetryAtMs
-      : undefined;
-    const reason = rawCode === blockedCode ? rawReason : undefined;
+    const nowMs = w.now ?? Date.now();
+    const retryAtMs =
+      !hasWorked &&
+      (blockedCode === 'quotaExhausted' || blockedCode === 'rateLimited') &&
+      rawRetryAtMs !== undefined &&
+      Number.isFinite(rawRetryAtMs) &&
+      rawRetryAtMs > nowMs
+        ? rawRetryAtMs
+        : undefined;
+    const reason = !hasWorked && rawCode === blockedCode ? rawReason : undefined;
     return {
       state: 'waiting',
-      text: notReadyLabel(blockedCode, retryAtMs),
+      text: notReadyLabel(blockedCode, retryAtMs, nowMs),
       reasonCode: blockedCode,
       ...(reason ? { reason } : {}),
       ...(retryAtMs !== undefined ? { retryAtMs } : {}),
@@ -1122,9 +1146,9 @@ function openSystemReminders(w: World): ReminderView[] {
     .map((i) => reminderFromInbox(w, i));
 }
 
-/** 全局的系统提醒（runtime.*、budget.alert 以及不绑具体岗位的系统消息）：窗口右下角的卡，哪一页都出 */
+/** 全局的系统提醒（runtime.failed、runtime.buildFailed、budget.alert 以及不绑具体岗位的系统消息）：窗口右下角的卡，哪一页都出 */
 export function globalReminders(w: World): ReminderView[] {
-  return openSystemReminders(w).filter((r) => r.kind.startsWith('runtime.') || r.kind.startsWith('budget.') || !r.roleId);
+  return openSystemReminders(w).filter((r) => isGlobalSystemKind(r.kind) || !r.roleId);
 }
 
 /** 这几种记录不算模型动手：发进来的话、插话、打断、厂商的事件 */
@@ -1226,7 +1250,7 @@ export function chatView(w: World): ChatView {
   }
   const mine = items.filter((i) => i.status === 'open' && i.sourceRole.roleId === c.roleId);
   const asks = mine.filter((i) => i.kind !== 'approval' && !notice(i.kind)).map((i) => cardView(w, i));
-  const reminders = openSystemReminders(w).filter((r) => r.kind.startsWith('execution.') && r.roleId === c.roleId);
+  const reminders = openSystemReminders(w).filter((r) => isRoleSystemKind(r.kind) && r.roleId === c.roleId);
   const correcting = c.correcting ? c.rounds.rounds.flatMap((r) => r.items).find((i) => i.sourceId === c.correcting)?.body : undefined;
   return {
     roleId: c.roleId,
