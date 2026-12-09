@@ -1,4 +1,5 @@
 import { executionFileRef, type ExecutionFile } from './peer-delivery.js';
+import { locateMessageAttachment } from './message-attachments.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, constants, createReadStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -117,6 +118,8 @@ function locate(db: DatabaseSync, tx: Reader, asset: ScopedArtifactRef, caller: 
   const session = currentSession(tx, caller);
   const version = asset.version;
   if (sameInstance(version.holder, tx.world)) {
+    const attached = locateMessageAttachment(tx, asset, session, id => visible(db, tx.world, caller).mailIsVisible(id));
+    if (attached) return attached;
     const received = tx.readRow(executionFileRef(asset))?.value as ExecutionFile | undefined;
     if (received) {
       const a = value<Assignment>(tx, 'assignments.assignment', received.assignmentId);

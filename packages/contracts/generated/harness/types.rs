@@ -726,6 +726,9 @@ pub struct SubmitInputIntent {
 #[serde(rename_all = "camelCase")]
 pub struct Input {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<Vec<MessageAttachment>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -763,6 +766,42 @@ pub struct Input {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<ExecutionScope>,
+}
+
+/// A file the owner attached to a message. Read it with artifacts.read under the message's
+/// visibility; byteLength and asset.version.digest cover the whole file.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageAttachment {
+    pub asset: AttachmentAsset,
+
+    pub byte_length: i32,
+
+    pub media_type: String,
+
+    pub name: String,
+}
+
+/// The same shape as work.json ScopedArtifactRef: one immutable version on its holder,
+/// opened under the current authorization for scope.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AttachmentAsset {
+    pub scope: ExecutionScope,
+
+    pub version: AttachmentVersion,
+}
+
+/// The same shape as work.json ArtifactVersionRef. digest is SHA-256 of the whole file.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentVersion {
+    pub artifact_id: String,
+
+    pub digest: String,
+
+    pub holder: InstanceAddress,
+
+    pub version: i64,
 }
 
 /// Meaning of causeId: a replied-to message, a related assignment, the original source being
@@ -838,6 +877,9 @@ pub struct InterveneIntent {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoundInput {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<Vec<MessageAttachment>>,
+
     pub body: String,
 
     #[serde(skip_serializing_if = "Option::is_none")]

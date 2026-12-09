@@ -1,6 +1,6 @@
 import type { DatabaseSync, StatementSync } from 'node:sqlite';
 import type {
-  BlindReplyView, ExecutionScope, InstanceAddress, Message, MessageAuthor, RecordSourceRef, RoleAddress, WorkspaceRef, WorldAddress,
+  BlindReplyView, ExecutionScope, InstanceAddress, Message, MessageAttachment, MessageAuthor, RecordSourceRef, RoleAddress, WorkspaceRef, WorldAddress,
 } from '@rawdesk/contracts/base';
 import type { MembershipSnapshot } from '@rawdesk/contracts/collaboration';
 import type { OriginalRecord, OriginalRelation } from '@rawdesk/contracts/original';
@@ -97,6 +97,7 @@ export interface PreparedPublication {
     groupId?: string | undefined;
     relationId?: string | undefined;
     workspace?: WorkspaceRef | undefined;
+    attachments?: readonly MessageAttachment[] | undefined;
     authorKind: string;
     authorSubjectId: string;
     roleId?: string | undefined;
@@ -278,10 +279,10 @@ function buildStatements(db: DatabaseSync) {
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`),
     putMessageMap: lazy(db, `INSERT INTO memory_message_map (
       message_id, record_id, holder_device_id, holder_instance_id, source_id, conversation_id,
-      sender_json, recipients_json, mentions_json, group_id, relation_id, workspace_json,
+      sender_json, recipients_json, mentions_json, group_id, relation_id, workspace_json, attachments_json,
       author_kind, author_subject_id, role_id, scope, scope_id, world_id, occurred_at_ms, command_id,
       member_version, cause_kind, cause_id, reply_conversation_id, reply_id, commit_sequence, ordinal
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(message_id) DO NOTHING`),
     putEntry: lazy(db, `INSERT INTO memory_entries (
       category, world_id, entry_key, record_id, conversation_id, attempt_id, role_id, occurred_at_ms,
@@ -371,9 +372,9 @@ export function writeEntryWithRoles(
   }
 }
 
-// The letter's own mentions, group, relation and folder; the mapping keeps them for its chat entry after deletion.
-export function letterFields({ mentions, groupId, relationId, workspace }: Message) {
-  return { mentions, groupId, relationId, workspace };
+// The letter's own mentions, group, relation, folder and attachments; the mapping keeps them for its chat entry after deletion.
+export function letterFields({ mentions, groupId, relationId, workspace, attachments }: Message) {
+  return { mentions, groupId, relationId, workspace, attachments };
 }
 
 export function writeMessageMapRow(
@@ -385,6 +386,7 @@ export function writeMessageMapRow(
     m.messageId, m.recordId, m.holder.deviceId, m.holder.instanceId, m.sourceId, m.conversationId,
     JSON.stringify(m.sender), JSON.stringify(m.recipients), m.mentions ? JSON.stringify(m.mentions) : null,
     m.groupId ?? null, m.relationId ?? null, m.workspace ? JSON.stringify(m.workspace) : null,
+    m.attachments?.length ? JSON.stringify(m.attachments) : null,
     m.authorKind, m.authorSubjectId, m.roleId ?? null, m.scope.scope, scopeId, m.scope.worldId,
     m.occurredAtMs, m.commandId, m.memberVersion, m.causeKind ?? null, m.causeId ?? null,
     m.replyConversationId ?? null, m.replyId ?? null, m.commitSequence, m.ordinal,

@@ -387,6 +387,7 @@ export type SubmitInputIntent = {
  * supplies this turn’s input.
  */
 export type Input = {
+    attachments?:    MessageAttachment[];
     body?:           string;
     causeId?:        string;
     causeKind?:      MessageCauseKind;
@@ -400,6 +401,36 @@ export type Input = {
     prompt?:         string;
     reason?:         string;
     scope?:          ExecutionScope;
+}
+
+/**
+ * A file the owner attached to a message. Read it with artifacts.read under the message's
+ * visibility; byteLength and asset.version.digest cover the whole file.
+ */
+export type MessageAttachment = {
+    asset:      AttachmentAsset;
+    byteLength: number;
+    mediaType:  string;
+    name:       string;
+}
+
+/**
+ * The same shape as work.json ScopedArtifactRef: one immutable version on its holder,
+ * opened under the current authorization for scope.
+ */
+export type AttachmentAsset = {
+    scope:   ExecutionScope;
+    version: AttachmentVersion;
+}
+
+/**
+ * The same shape as work.json ArtifactVersionRef. digest is SHA-256 of the whole file.
+ */
+export type AttachmentVersion = {
+    artifactId: string;
+    digest:     string;
+    holder:     InstanceAddress;
+    version:    number;
 }
 
 /**
@@ -441,6 +472,7 @@ export type InterveneIntent = {
 }
 
 export type RoundInput = {
+    attachments?:   MessageAttachment[];
     body:           string;
     causeId?:       string;
     causeKind?:     MessageCauseKind;

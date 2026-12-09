@@ -118,7 +118,8 @@ export class AgyConnection implements TrustedExecutionPort {
     return this.request({ method: 'session/set_mode', sessionId }, { sessionId, modeId });
   }
 
-  async execute(frame: ExecutionFrame): Promise<SendEvidence> {
+  // media: see CodexAppServer.execute. Images are sent only when initialize advertised promptCapabilities.image.
+  async execute(frame: ExecutionFrame, media?: { inputs: unknown[]; images: { mediaType: string; data: string }[] }): Promise<SendEvidence> {
     const { link, live } = this.host.authorize(frame);
     const error = checkExecutionFrame(link, frame, live);
     if (error) throw new Error(error);
@@ -147,7 +148,8 @@ export class AgyConnection implements TrustedExecutionPort {
       if (first) prompt.messageIds = [first, ...rest];
       s.active = prompt;
       this.request({ method: 'session/prompt', prompt }, { sessionId, prompt: [
-        { type: 'text', text: JSON.stringify({ self: target.round.role, inputs: intent.inputs }) },
+        { type: 'text', text: JSON.stringify({ self: target.round.role, inputs: media?.inputs ?? intent.inputs }) },
+        ...(this.negotiated?.image ? media?.images ?? [] : []).map(image => ({ type: 'image', mimeType: image.mediaType, data: image.data })),
       ] });
     } else if (intent.kind === 'stopSubagent') {
       const childId = intent.child.taskId;

@@ -221,11 +221,12 @@ CREATE TABLE memory_message_map (
   conversation_id TEXT NOT NULL,
   sender_json TEXT NOT NULL,
   recipients_json TEXT NOT NULL,
-  -- The letter's own mentions, group, relation and folder, so its chat entry stays the same after the envelope goes.
+  -- The letter's own mentions, group, relation, folder and attachments, so its chat entry stays the same after the envelope goes.
   mentions_json TEXT,
   group_id TEXT,
   relation_id TEXT,
   workspace_json TEXT,
+  attachments_json TEXT,
   author_kind TEXT NOT NULL,
   author_subject_id TEXT NOT NULL,
   role_id TEXT,
@@ -2304,4 +2305,4 @@ BEGIN
   ON CONFLICT DO NOTHING;
 END;
 
-PRAGMA user_version = 21;
+PRAGMA user_version = 22;

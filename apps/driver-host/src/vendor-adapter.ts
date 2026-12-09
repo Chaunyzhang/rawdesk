@@ -1,3 +1,4 @@
+import type { PreparedInputs } from './attachments.js';
 import { isDeepStrictEqual as equal } from 'node:util';
 import { codexAccountStatus } from './account-probe.js';
 import { randomUUID } from 'node:crypto';
@@ -248,7 +249,9 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
         model: thread.model, cwd: thread.cwd, sandbox: thread.sandbox, approvalPolicy: thread.approvalPolicy,
         approvalsReviewer: thread.approvalsReviewer, sourceRef: thread.evidence.sourceRef };
     },
-    execute(frame: ExecutionFrame) { return (agy ?? codex!).execute(frame); },
+    execute(frame: ExecutionFrame, media?: PreparedInputs) { return (agy ?? codex!).execute(frame, media); },
+    // Codex app-server takes image inputs; an ACP agent says so in initialize.
+    acceptsImages() { return agy ? !!agy.handshake?.image : true; },
     meterCheckpoint() { return codex?.meter.checkpoint; },
     observe(output: TreeOutput, e: Evidence) {
       outputSequence = output.sequence;

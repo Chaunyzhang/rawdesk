@@ -18,7 +18,7 @@ async function fixture(dir: string) {
   const written = vi.fn(), detach = vi.fn(async () => {});
   const launch = vi.fn(() => ({ events: new EventEmitter(), output: (async function* () {})(), killed: false,
     exitCode: null, kill: () => false, endInput: async () => {} }));
-  const send = vi.fn<(id: string, body: string) => void>();
+  const send = vi.fn<(id: string, body: unknown) => void>();
   const publish = vi.fn(async () => {});
   let callbacks: Parameters<typeof sdk.startClaude>[3];
   const start = vi.spyOn(sdk, 'startClaude').mockImplementation((config, _id, port, handlers) => {

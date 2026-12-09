@@ -129,10 +129,19 @@ function proxyProcess(options: SpawnOptions, port: TreeProcessPort, callbacks: S
   };
 }
 
+export type ClaudeContent = SDKUserMessage['message']['content'];
+
+// The round text first, then the owner's images as base64 image blocks. Without images the content stays the plain string.
+export function claudeContent(text: string, images: readonly { mediaType: string; data: string }[] = []): ClaudeContent {
+  if (!images.length) return text;
+  return [{ type: 'text', text }, ...images.map(image => ({ type: 'image' as const,
+    source: { type: 'base64' as const, media_type: image.mediaType as 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp', data: image.data } }))];
+}
+
 export function startClaude(config: SessionConfig, sessionId: string, port: TreeProcessPort, callbacks: SessionCallbacks): {
   nativeSetup?(): Promise<{ sessionId: string; cliVersion: string; sourceRef: string } | undefined>;
   finished: Promise<void>; launchEvidence(): ClaudeLaunchEvidence | undefined; publishRawdeskMcp(url: string): Promise<void>;
-  send(uuid: ReturnType<typeof randomUUID>, body: string): void; stopTask?(id: string): Promise<void>;
+  send(uuid: ReturnType<typeof randomUUID>, body: ClaudeContent): void; stopTask?(id: string): Promise<void>;
   // Writes the CLI's control_request interrupt, the same frame the tree proxy writes for an owner interrupt.
   interrupt?(): Promise<void>;
 } {
@@ -214,7 +223,7 @@ export function startClaude(config: SessionConfig, sessionId: string, port: Tree
         throw new Error('Claude did not add the RawDesk MCP server');
       }
     },
-    send(uuid: ReturnType<typeof randomUUID>, body: string) {
+    send(uuid: ReturnType<typeof randomUUID>, body: ClaudeContent) {
       input.write({ type: 'user', uuid, session_id: sessionId, parent_tool_use_id: null,
         message: { role: 'user', content: body } } satisfies SDKUserMessage);
     },

@@ -39,7 +39,7 @@ const mail = { messageId: 'letter', conversationId: 'office', body: 'continue', 
 const submit = (ref = target) => command({ kind: 'submit', inputs: [mail] }, ref);
 const interrupt = (ref = target) => command({ kind: 'interrupt' }, ref);
 
-function pipe(resume = true) {
+function pipe(resume = true, capabilities: Fields = {}) {
   let sequence = 0;
   let live: LiveExecution;
   const written: Fields[] = [];
@@ -53,15 +53,16 @@ function pipe(resume = true) {
   const input = (frame: unknown) => bytes(JSON.stringify(frame) + '\n');
   const hs = structuredClone(setup.initialize);
   if (!resume) delete hs.result.agentCapabilities.sessionCapabilities.resume;
+  Object.assign(hs.result.agentCapabilities, capabilities);
   expect(acp.initialize()).toBe(1);
   expect(input(hs)[0]?.kind).toBe('response');
   function open(sessionId = target.vendorSessionId) {
     const id = acp.open(config);
     expect(input({ ...setup.opened, id, result: { ...setup.opened.result, sessionId } })[0]?.kind).toBe('response');
   }
-  function execute(frame: ExecutionFrame, expected: LiveExecution = frame) {
+  function execute(frame: ExecutionFrame, expected: LiveExecution = frame, media?: Parameters<AgyConnection['execute']>[1]) {
     live = expected;
-    return acp.execute(frame);
+    return acp.execute(frame, media);
   }
   return { acp, written, closed, input, bytes, open, execute, sequence: () => sequence };
 }
@@ -423,4 +424,17 @@ it('keeps ACP cancellation on the original prompt ID and reports EOF with its te
   // Synthetic misaddressed reply followed by EOF on this pipe.
   expect(p.input({ ...samples.cancelled, id: String(id) + '-other' })).toEqual([]);
   expect(p.acp.disconnect('EOF')).toContainEqual(expect.objectContaining({ kind: 'missingTerminal', target }));
+});
+
+it('sends owner images after the round text only when initialize advertised image prompts', async () => {
+  const shown = [{ ...mail, attachments: [{ name: 'a.png', mediaType: 'image/png', byteLength: 3, path: '/copy/a.png', shownAsImage: true }] }];
+  const media = { inputs: shown, images: [{ mediaType: 'image/png', data: 'AAAA' }] };
+  for (const [capabilities, images] of [[{ promptCapabilities: { image: true } }, [{ type: 'image', mimeType: 'image/png', data: 'AAAA' }]], [{}, []]] as const) {
+    const p = pipe(true, capabilities);
+    p.open();
+    const frame = submit();
+    await p.execute(frame, frame, media);
+    expect(p.written.at(-1)).toMatchObject({ method: 'session/prompt',
+      params: { prompt: [{ type: 'text', text: JSON.stringify({ self: role, inputs: shown }) }, ...images] } });
+  }
 });

@@ -1,3 +1,4 @@
+import { prepareAttachments } from './attachments.js';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { canonicalJson, type EngineEndpointRegistration } from '@rawdesk/contracts/base';
@@ -8,7 +9,7 @@ import type { TreeIdentityReport, TreeOutput } from '@rawdesk/contracts/tree';
 import { claudeAsksOwner, parameterDigest, withdrawRequest, type AppliedConfig } from '@rawdesk/driver-claude/events';
 import type { ClaudeLaunchEvidence } from '@rawdesk/driver-claude/capabilities';
 import { selfTurnCause, selfTurnStart, sendClaudeMail, translateClaudeControlLine } from '@rawdesk/driver-claude/control';
-import { claudeDriverVersion, startClaude, type SessionConfig, type TreeProcessPort,
+import { claudeContent, type ClaudeContent, claudeDriverVersion, startClaude, type SessionConfig, type TreeProcessPort,
   type PermissionCall, type PermissionDecision } from '@rawdesk/driver-claude/sdk';
 import type { PreToolRound } from '@rawdesk/driver-claude/pre-tool';
 import type { AttachedPipe } from '@rawdesk/driver-claude/reattach';
@@ -306,7 +307,9 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
           }
           current();
           this.disconnected.signal.throwIfAborted();
-          const body = JSON.stringify({ self: role, inputs: (frame as Frame).inputs });
+          // A copy that cannot be made leaves the attachment as its reference in the text.
+          const media = await prepareAttachments(this.store.file, (frame as Frame).inputs, true).catch(() => undefined);
+          const body = claudeContent(JSON.stringify({ self: role, inputs: media?.inputs ?? (frame as Frame).inputs }), media?.images);
           // A turn the CLI started on its own before this input runs first, on this round.
           if (this.store.snapshot().vendorTurn) {
             await this.store.update(state => this.joinHeld(state));
@@ -370,7 +373,7 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
     this.inputParts.length = 0;
   }
 
-  private send(id: ReturnType<typeof randomUUID>, body: string) {
+  private send(id: ReturnType<typeof randomUUID>, body: ClaudeContent) {
     if (this.handoff) this.queuedInputs.add(id);
     try { this.sdk!.send(id, body); }
     catch (error) { this.queuedInputs.delete(id); throw error; }
@@ -447,13 +450,14 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
   intervene(connection: EngineConnection, header: D.FrameHeader, target: D.VendorRoundRef,
     inputs: Parameters<typeof sendClaudeMail>[3]['inputs'], beforeSend?: () => void, promptId: ReturnType<typeof randomUUID> = randomUUID()) {
     let registered = false, enteredSdk = false;
+    const media = prepareAttachments(this.store.file, inputs, true).catch(() => undefined);
     const handleFor: Parameters<typeof sendClaudeMail>[1] = (h, t) => {
       const handle = this.handle(connection, h, t, () => { enteredSdk = true; beforeSend?.(); });
       return { send(id, body) { registered = true; handle.send(id, body); } };
     };
     // A queued CLI result must see either a dispatched batch or its completed rollback.
     return this.store.exclusive(async writer => {
-      try { await sendClaudeMail(writer, handleFor, header, { target, promptId, inputs }); }
+      try { await sendClaudeMail(writer, handleFor, header, { target, promptId, inputs }, await media); }
       catch (error) {
         if (registered && !enteredSdk) await writer.update(state => {
           const round: Parameters<typeof translateClaudeControlLine>[0] = state.active;
@@ -478,7 +482,7 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
     };
     check();
     return {
-      send: (id: ReturnType<typeof randomUUID>, body: string) => {
+      send: (id: ReturnType<typeof randomUUID>, body: ClaudeContent) => {
         check();
         beforeSend?.();
         this.send(id, body);

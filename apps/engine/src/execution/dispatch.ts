@@ -92,8 +92,9 @@ export function takeOpen(tx: WriteTransaction, attemptId: string, link: Authenti
     const inputs = intent.messageIds.map(messageId => {
       const mail = tx.readRow({ domain: 'conversations.message', id: messageId })?.value as Message | undefined;
       if (typeof mail?.body !== 'string') throw new Error('Missing original input');
-      const { conversationId, sender, recipients, workspace, causeKind, causeId, body } = mail;
-      return { messageId, conversationId, sender, recipients, workspace: workspace ?? intent.workspace, ...(causeKind && { causeKind }), ...(causeId && { causeId }), body };
+      const { conversationId, sender, recipients, workspace, causeKind, causeId, body, attachments } = mail;
+      return { messageId, conversationId, sender, recipients, workspace: workspace ?? intent.workspace, ...(causeKind && { causeKind }), ...(causeId && { causeId }), body,
+        ...(attachments?.length && { attachments }) };
     });
     let roundInputs: HarnessOpen['inputs'];
     if (intent.summary) {

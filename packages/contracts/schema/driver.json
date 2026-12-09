@@ -42,7 +42,8 @@
         "workspace": {"$ref": "base.json#/definitions/WorkspaceRef"},
         "causeKind": {"$ref": "base.json#/definitions/MessageCauseKind"},
         "causeId": {"type": "string", "minLength": 1},
-        "body": {"type": "string"}
+        "body": {"type": "string"},
+        "attachments": {"type": "array", "maxItems": 10, "items": {"$ref": "base.json#/definitions/MessageAttachment"}}
       },
       "dependencies": {"causeKind": ["causeId"]},
       "required": ["messageId", "conversationId", "sender", "recipients", "workspace", "body"]
