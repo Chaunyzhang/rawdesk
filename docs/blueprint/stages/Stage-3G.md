@@ -130,6 +130,9 @@ flowchart LR
 | `apps/engine/src/execution/work-commands.ts` | G12 → DLG1 |
 | `apps/engine/src/mcp/server.ts` | G01 → DLG1 |
 | `apps/engine/test/stage-3/task-delegate/**`、`presets/default/roles/worker.json`（只改 contextHint 一句，与 ORG1 并行例外）（开源仓 #30 派活一步到位，产品提交、研发审查合入，协调 550） | DLG1 |
+| `packages/driver-claude/src/{control.ts,activity.ts,events.ts,pre-tool.ts}`、`apps/driver-host/src/{permission.ts,child-observations.ts,subagent-text.ts,checkpoint.ts,session.ts,claude-host.ts,reattach.ts,sessions.ts}`、`apps/supervisor/src/{host-tools.ts,host-session.ts}`、`packages/system-integrations/src/git/managed-tools.ts`、`packages/command-runtime/src/managed-action.ts`、`apps/engine/src/execution/{managed-tool-admission.ts,approval-commands.ts,provider-requests.ts}`（I27 第 2a 段：后台子代理在父轮结束后的审批闭环；`subagent-text.ts` 新建，集中放新句子；前任归属见各自原行，RES1、G05 等均已合入，协调 554） | I27 |
+| `apps/engine/src/execution/dispatch.ts`（只改第 241 行附近，接收重连后的 `driver.meterReading`）、`apps/engine/src/execution/round-activity.ts`（只改 `sourceDomains` 与 `sequence` 两处）（协调 554） | I27 |
+| `packages/driver-claude/test/stage-3/task-i27/**`、`apps/driver-host/test/stage-3/task-i27/**`、`apps/supervisor/test/stage-3/task-i27/**`、`apps/engine/test/stage-3/task-i27/**`、`apps/supervisor/test/slice-i27/**`（协调 554） | I27 |
 | `apps/engine/test/stage-3/task-i23/**`、`apps/driver-host/test/stage-3/task-i23/**`、`apps/supervisor/test/stage-3/task-i23/**`、`apps/driver-host/test/slice-i23/**`、`packages/driver-{claude,codex,agy}/src/models.ts`（新建，含各自 package.json 导出）、`apps/driver-host/src/{model-probe.ts,main.ts,vendor-session.ts}`、`apps/supervisor/src/{vendor-hosts.ts,agent-discovery.ts,agent-inventory.ts,account-probe.ts}`、`apps/engine/src/execution/agent-models.ts`（新建）（开源仓 #23 第一批：只读模型表，协调 547） | I23 |
 | `packages/contracts/schema/harness.json` | G05 → G18 → I23 |
 | `apps/engine/src/execution/agent-commands.ts` | G05 → G12 → I23 |
