@@ -16,8 +16,8 @@ function dumpSchema(db: DatabaseSync) {
   return new Map(rows.map(row => [`${row.type}:${row.name}`, row]));
 }
 
-it('builds the v20 world database with world_state singleton invariants and without retired backfill views or rollback columns', () => {
-  expect(worldSchemaVersion).toBe(20);
+it('builds the v21 world database with world_state singleton invariants and without retired backfill views or rollback columns', () => {
+  expect(worldSchemaVersion).toBe(21);
   const db = openWorldDatabase({ path: ':memory:', world });
   try {
     expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(worldSchemaVersion);
@@ -41,7 +41,7 @@ it('builds the v20 world database with world_state singleton invariants and with
     ).toThrow(/UNIQUE constraint failed/i);
 
     const schema = dumpSchema(db);
-    // Retired backfill views must be absent from v20 schema.
+    // Retired backfill views must be absent from v21 schema.
     expect(schema.has('view:inbox_full_budget')).toBe(false);
     expect(schema.has('view:inbox_legacy_account_reminders')).toBe(false);
 
