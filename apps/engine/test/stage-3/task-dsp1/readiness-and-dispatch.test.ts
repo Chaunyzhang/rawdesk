@@ -309,6 +309,7 @@ function setupHarness(options?: { withPeerMailStub?: boolean }) {
     () => worldMutations(db, mail, caller => caller.principal === 'owner'),
   );
 
+  let scheduleCalls = 0;
   const placement = worldPlacement({
     profilesChanged() {},
     options: engineOptions,
@@ -319,7 +320,9 @@ function setupHarness(options?: { withPeerMailStub?: boolean }) {
     liveControls: new Map(),
     idle: new Map(),
     committed: { postMessage() {} },
-    schedule() {},
+    schedule() {
+      scheduleCalls += 1;
+    },
     toolDescriptions: () => '',
   });
 
@@ -337,6 +340,9 @@ function setupHarness(options?: { withPeerMailStub?: boolean }) {
   const mcpHandlers = new Map<string, Handler>(
     Object.entries(commands).map(([method, handler]) => [method, async (wire, caller) => execute(writer, wire, caller, handler as CommandHandler)]),
   );
+  for (const [method, handler] of placement.handlers) {
+    mcpHandlers.set(method, handler);
+  }
   for (const method of ['conversation.read', 'conversation.deliveryStatus', 'revisions.read']) {
     mcpHandlers.set(method, async (request, caller) =>
       readWorldView(db, reader, { request, caller, trustedOwner: false }, undefined, root),
@@ -368,17 +374,15 @@ function setupHarness(options?: { withPeerMailStub?: boolean }) {
     return payload as T;
   }
 
-  async function ownerSelectAgent(target: RoleAddress, scope: ExecutionScope, driverId: string, model?: string) {
+  async function selectAgent(target: RoleAddress, scope: ExecutionScope, driverId: string, model?: string) {
     const existing = commit('read.binding', tx => readAccountBinding(tx, target, scope));
     const currentSeat = reader.readRow({ domain: 'occupancy.current', id: target.roleId })?.value as
       | { occupancyGeneration?: number }
       | undefined;
     const occupancyGeneration = currentSeat?.occupancyGeneration ?? 0;
     const expectedVersion = existing?.version ?? 0;
-    const command: WireCommandEnvelope = {
-      protocolMajor: 1,
+    const receipt = await callMcp<{ status: string }>('occupancy_select_agent', {
       commandId: 'select-' + randomUUID(),
-      method: 'occupancy.selectAgent',
       target,
       expectedVersion,
       params: {
@@ -388,8 +392,7 @@ function setupHarness(options?: { withPeerMailStub?: boolean }) {
         ...(model !== undefined && { model }),
         ...(existing && { mode: 'clear' }),
       },
-    };
-    const receipt = await placement.handlers.get('occupancy.selectAgent')!(command, owner);
+    });
     expect(receipt).toMatchObject({ status: 'applied' });
     return receipt;
   }
@@ -522,7 +525,8 @@ function setupHarness(options?: { withPeerMailStub?: boolean }) {
     writeExecutionJson,
     rpc,
     callMcp,
-    ownerSelectAgent,
+    selectAgent,
+    scheduleCalls: () => scheduleCalls,
     runAndCompleteRound,
     peerDispatchCalls,
     prepare(role: RoleAddress, recheck?: (request: WakeRequest) => void) {
@@ -605,8 +609,11 @@ describe('Task-dsp1: role readiness at dispatch and deliveryStatus', () => {
       value: { assignmentId: receipt.result.assignment.assignmentId, origin: { messageId: msgId }, offeredTo: editor },
     });
 
-    // Selecting Codex connects the role -> queued status immediately becomes clean, and the SAME assignment starts once without re-dispatch.
-    await h.ownerSelectAgent(editor, scopeA, 'codex');
+    // Selecting Codex via real MCP occupancy_select_agent connects the role -> triggers scheduler, queued status becomes clean, and the SAME assignment starts once without re-dispatch.
+    expect(h.scheduleCalls()).toBe(0);
+    await h.selectAgent(editor, scopeA, 'codex');
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(h.scheduleCalls()).toBe(1);
     const statusConnected = await h.deliveryStatus(conversationId);
     expect(statusConnected.messages[0]).toMatchObject({ message: { messageId: msgId }, state: 'queued' });
     expect('reasonCode' in statusConnected.messages[0]!).toBe(false);
@@ -619,6 +626,7 @@ describe('Task-dsp1: role readiness at dispatch and deliveryStatus', () => {
 
     const round = h.runAndCompleteRound(editor, opened!);
     expect(h.row(deliveryRef(msgId, editor.roleId).domain, deliveryRef(msgId, editor.roleId).id)?.value.status).toBe('consumed');
+    expect(h.db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='assignments.assignment'").get()).toEqual({ n: 1 });
     expect(h.row('assignments.assignment', receipt.result.assignment.assignmentId)).toMatchObject({
       version: 1,
       value: { assignmentId: receipt.result.assignment.assignmentId, origin: { messageId: msgId }, offeredTo: editor },
@@ -648,7 +656,7 @@ describe('Task-dsp1: role readiness at dispatch and deliveryStatus', () => {
 
   it('agentUnavailable: reports missing/unavailable installation and suspectedIdentityChange, and auto-starts once repaired', async () => {
     const h = setupHarness();
-    await h.ownerSelectAgent(editor, scopeA, 'codex');
+    await h.selectAgent(editor, scopeA, 'codex');
 
     // Case A: Make editor-codex missing from accounts -> agentUnavailable.
     h.writeExecutionJson({
@@ -704,7 +712,7 @@ describe('Task-dsp1: role readiness at dispatch and deliveryStatus', () => {
         'editor-agy': { subjectId: 'sub-agy-editor', sourceRef: 'verified/agy-editor' },
       },
     });
-    await h.ownerSelectAgent(editor, scopeA, 'agy');
+    await h.selectAgent(editor, scopeA, 'agy');
     expect((await h.deliveryStatus(chatUnavail)).messages.find(m => m.message.messageId === msg1)).not.toHaveProperty('reasonCode');
 
     const wake1 = h.prepare(editor)!;
@@ -714,7 +722,7 @@ describe('Task-dsp1: role readiness at dispatch and deliveryStatus', () => {
     expect(h.prepare(editor)).toBeUndefined();
 
     // Case B: Bind reviewer (scopeB) to Codex, anchor subject during first wake, then trigger suspectedIdentityChange -> agentUnavailable.
-    await h.ownerSelectAgent(reviewer, scopeB, 'codex');
+    await h.selectAgent(reviewer, scopeB, 'codex');
     await h.dispatchLocal({ ...scopeB, messageId: 'seed-rev', offeredTo: reviewer, body: '种子审稿', workspace: shop });
     const revWake = h.prepare(reviewer)!;
     h.runAndCompleteRound(reviewer, revWake).complete();
@@ -754,7 +762,7 @@ describe('Task-dsp1: role readiness at dispatch and deliveryStatus', () => {
 
   it('loginRequired: catches both execution.json discovery (pure read-only) and live ACCOUNT_LOGIN_REQUIRED stop, and wakes once after login', async () => {
     const h = setupHarness();
-    await h.ownerSelectAgent(editor, scopeA, 'codex');
+    await h.selectAgent(editor, scopeA, 'codex');
 
     // Case A: execution.json reports loginRequired while occupancy.accountStatus row does not exist yet.
     h.writeExecutionJson({
@@ -857,7 +865,7 @@ describe('Task-dsp1: role readiness at dispatch and deliveryStatus', () => {
     const baseNow = new Date(2026, 11, 8, 9, 10, 0).getTime();
     vi.spyOn(Date, 'now').mockReturnValue(baseNow);
     const h = setupHarness();
-    await h.ownerSelectAgent(editor, scopeA, 'codex');
+    await h.selectAgent(editor, scopeA, 'codex');
 
     // Seed initial round to attach quota evidence against it.
     const seedDisp = await h.dispatchLocal({ ...scopeA, messageId: 'seed-q', offeredTo: editor, body: '开局', workspace: repo });
@@ -867,8 +875,7 @@ describe('Task-dsp1: role readiness at dispatch and deliveryStatus', () => {
 
     // Case 5a: rate_limit_event cooldown with retryAtMs followed by terminal ACCOUNT_QUOTA_EXHAUSTED (sameWindow).
     const retryAtMs = new Date(2026, 11, 8, 15, 5, 0).getTime();
-    const expectedClock = `${new Date(retryAtMs).getHours()}点${new Date(retryAtMs).getMinutes()}分`;
-    const expectedMsg = `这个岗位的 Agent 额度用完了，预计 ${expectedClock}恢复，恢复后自动开工。`;
+    const expectedMsg = '这个岗位的 Agent 额度用完了，预计 15点5分恢复，恢复后自动开工。';
     round.driverState({ state: 'cooldown', retryAtMs, observedAtMs: baseNow - 100, sourceRef: 'claude-limit-win' });
     round.failTerminal('ACCOUNT_QUOTA_EXHAUSTED', baseNow - 50, 'term-quota-1');
 
@@ -945,7 +952,7 @@ describe('Task-dsp1: role readiness at dispatch and deliveryStatus', () => {
     const baseNow = 1_765_200_000_000;
     vi.spyOn(Date, 'now').mockReturnValue(baseNow);
     const h = setupHarness();
-    await h.ownerSelectAgent(editor, scopeA, 'codex');
+    await h.selectAgent(editor, scopeA, 'codex');
 
     // Run and finish a clean completed round first, then inject a plain 429 cooldown WITH retryAtMs.
     const seedDisp = await h.dispatchLocal({ ...scopeA, messageId: 'seed-r', offeredTo: editor, body: '开局', workspace: repo });
@@ -1035,7 +1042,7 @@ describe('Task-dsp1: role readiness at dispatch and deliveryStatus', () => {
 
     // Multi-scope parity on the same role / same conversation:
     // 1) editor bound in home scopeA (ready), unbound in scopeB -> home fallback makes scopeB ready too.
-    await h.ownerSelectAgent(editor, scopeA, 'codex');
+    await h.selectAgent(editor, scopeA, 'codex');
     const fallbackScopeB = await h.dispatchLocal({
       ...scopeB,
       messageId: 'm-scope-b-fallback',
