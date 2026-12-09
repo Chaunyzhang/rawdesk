@@ -11,7 +11,9 @@ import { createSessionTools } from '../../../src/mcp/server.js';
 import { groups } from '../../../src/runtime/readers.js';
 import { readWorldView } from '../../../src/runtime/world-views.js';
 import { put } from '../../../src/execution/wake.js';
-import { ceo, editor, fixture, host, office, owner, world } from '../../stage-2/task-4/fixture.js';
+import { editor, fixture, global, host, office, owner, world } from '../../stage-2/task-4/fixture.js';
+
+const raw = { ...world, roleId: 'raw' };
 
 async function checkEdit(byOwner: boolean) {
   const f = fixture();
@@ -20,7 +22,8 @@ async function checkEdit(byOwner: boolean) {
     const before = { prompt: '整理需求', configurations: [{ name: '日常', harness: 'codex', model: '旧模型' }] };
     const settings = { prompt: '安排访谈', configurations: [{ name: '日常', harness: 'codex', model: '新模型' }] };
     f.write(tx => {
-      for (const [role, name] of [[ceo, 'CEO'], [editor, 'PM']] as const) {
+      f.configure(tx, raw, global, 'RAW', 1);
+      for (const [role, name] of [[raw, 'RAW'], [editor, 'PM']] as const) {
         const key = { kind: 'role' as const, id: role.roleId };
         const ref = organizationRef(key);
         const row = tx.readRow(ref)!;
@@ -35,15 +38,15 @@ async function checkEdit(byOwner: boolean) {
     const asRole = (role: RoleAddress) => sessionCaller({ role, execution: host, scope: 'node', worldId: world.worldId, scopeId: 'a', sessionId: 'work',
       occupancyGeneration: 1, tree: { treeId: 'tree', launchId: 'launch', treeGeneration: 1 },
       tokenDigest: 'a'.repeat(64), revoked: false });
-    const caller = byOwner ? owner : asRole(ceo);
-    const actor = byOwner ? '老板' : 'CEO';
-    const chatRole = byOwner ? editor : ceo;
+    const caller = byOwner ? owner : asRole(raw);
+    const actor = byOwner ? '老板' : 'RAW';
+    const chatRole = byOwner ? editor : raw;
     const conversationId = 'owner/' + chatRole.roleId;
     const envelope = (method: string, params: Record<string, unknown>, target: typeof world | RoleAddress = world) =>
       ({ protocolMajor: 1, commandId: method, method, params, target });
     const read = (method: string, params = {}, target = world, after?: number) => f.write(tx =>
       readWorldView(f.db, tx, { caller: owner, trustedOwner: true, request: envelope(method, params, target), ...(after !== undefined && { after }) }));
-    expect(f.post(undefined, '请调整 PM 的提示词和模型', office).status).toBe('received');
+    expect(f.post(undefined, '请调整 PM 的提示词和模型', office, raw).status).toBe('received');
     const ask = inboxHandlers({ trustedOwner: c => c.principal === 'owner', canReadSource: () => true })['inbox.ask'];
     const question = envelope('inbox.ask', { itemId: 'question', messageId: 'ask', conversationId, body: '何时交付？',
       recipient: { ...world, subjectId: owner.subjectId, kind: 'owner' } }, chatRole);
@@ -51,11 +54,11 @@ async function checkEdit(byOwner: boolean) {
 
     const { position } = read('inbox.list') as InboxSnapshot;
     if (!byOwner) {
-      const peerChat = 'ceo-pm';
+      const peerChat = 'raw-pm';
       const itemId = 'question-for-pm';
       const peerQuestion = { ...envelope('inbox.ask', { itemId, messageId: 'ask-pm', conversationId: peerChat,
-        body: '访谈什么时候开始？', recipient: { ...world, kind: 'role', subjectId: editor.roleId } }, ceo), commandId: 'ask-pm' };
-      expect(execute(f.writer, peerQuestion, asRole(ceo), ask).status).toBe('applied');
+        body: '访谈什么时候开始？', recipient: { ...world, kind: 'role', subjectId: editor.roleId } }, raw), commandId: 'ask-pm' };
+      expect(execute(f.writer, peerQuestion, asRole(raw), ask).status).toBe('applied');
       expect.soft(read('conversation.read', { conversationId: peerChat }, editor)).toMatchObject({
         entries: expect.arrayContaining([expect.objectContaining({ kind: 'ownerItem', key: expect.objectContaining({ itemId }) })]),
       });
@@ -65,7 +68,7 @@ async function checkEdit(byOwner: boolean) {
         entries: expect.arrayContaining([expect.objectContaining({ kind: 'ownerItem', key: expect.objectContaining({ itemId }) })]),
       });
       expect(read('inbox.read', { itemId })).toMatchObject({ itemId, body: '访谈什么时候开始？',
-        sourceRole: ceo, recipient: { kind: 'role', subjectId: editor.roleId } });
+        sourceRole: raw, recipient: { kind: 'role', subjectId: editor.roleId } });
     }
     const revise = organizationHandlers({
       id: 'flat', version: 1, nodeKinds: [], budgetNodeKinds: [], credentialNodeKinds: [], nodes: [], roles: [], relations: [],
@@ -73,12 +76,12 @@ async function checkEdit(byOwner: boolean) {
     const edit = { ...envelope('organization.reviseSettings', { subject, settings }), expectedVersion: 2 };
     const tools = createSessionTools(groups, new Map([[edit.method,
       async (command, role) => execute(f.writer, command, role, revise)]]));
-    const receipt = byOwner ? execute(f.writer, edit, owner, revise) : await tools.call(edit, asRole(ceo).session) as Receipt;
+    const receipt = byOwner ? execute(f.writer, edit, owner, revise) : await tools.call(edit, asRole(raw).session) as Receipt;
     if (!byOwner) {
       for (const field of ['limit', 'grant', 'rules']) {
         const invalid = { ...edit, commandId: 'forbidden-' + field, expectedVersion: 3,
           params: { subject, settings: { ...settings, [field]: {} } } };
-        await expect(tools.call(invalid, asRole(ceo).session)).rejects.toMatchObject({
+        await expect(tools.call(invalid, asRole(raw).session)).rejects.toMatchObject({
           error: { code: 'INVALID_ARGUMENT', location: '/params/settings/' + field },
         });
       }
@@ -116,7 +119,7 @@ async function checkEdit(byOwner: boolean) {
   } finally { f.db.close(); }
 }
 
-it('#19 keeps CEO and owner edits to the PM prompt and model in notifications and restorable revisions', async () => {
+it('#19 keeps RAW and owner edits to the PM prompt and model in notifications and restorable revisions', async () => {
   await checkEdit(false);
   await checkEdit(true);
 });

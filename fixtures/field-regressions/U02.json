@@ -19,6 +19,6 @@
   "applicableFrom": "184d375",
   "proof": {
     "red": "208a530 的上一版桌面假设。恢复无条件生成桌面路径，用空开源布局复现失败，见 Task-F09 U02-red.log。",
-    "green": "F09 主线合入 4ad2bf5（原修复 208a530）：同一 B 断言覆空开源布局与含 apps/desktop/src/main.ts 布局，并随 install.slice.test.ts 在 4eecf60 通过。"
+    "green": "F09 主线合入 4ad2bf5（原修复 208a530）：同一 B 断言覆空开源布局与含 apps/desktop/src/main.ts 布局，并随 install.slice.test.ts 在 4eecf60 通过。 Stage-3G G07/G16 在 build/int2 复验 B 用例通过。"
   }
 }

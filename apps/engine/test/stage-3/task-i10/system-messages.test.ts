@@ -29,12 +29,15 @@ function setup() {
   return { ...f, read, old, save, envelope };
 }
 
+const raw = { ...world, roleId: 'raw' };
+
 it('only lists and streams role-to-owner questions to the owner', () => {
   const f = setup();
   try {
+    f.write(tx => f.configure(tx, raw, { scope: 'world', worldId: world.worldId }, 'RAW', 1));
     const ask = inboxHandlers({ trustedOwner: caller => caller.principal === 'owner', canReadSource: () => true })['inbox.ask'];
     const boss = { ...world, kind: 'owner' as const, subjectId: owner.subjectId };
-    const colleague = { ...world, kind: 'role' as const, subjectId: ceo.roleId };
+    const colleague = { ...world, kind: 'role' as const, subjectId: raw.roleId };
     const fromEditor = { ...owner, principal: 'role' as const, subjectId: editor.roleId };
     const { position } = f.read('inbox.list') as InboxSnapshot;
     for (const [id, caller, recipient] of [
@@ -118,7 +121,7 @@ it.each(['business first', 'reminder first'])('commits a raised budget limit and
   } finally { f.db.close(); }
 });
 
-it('projects legacy rows through separate feeds, including private messages and reminder clearance at the next watermark', () => {
+it('projects inbox rows through separate feeds, including private messages and reminder clearance at the next watermark', () => {
   const f = setup();
   try {
     const id = JSON.stringify(['execution.accountMissing', 'a', editor.roleId]);

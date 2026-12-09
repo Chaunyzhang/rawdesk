@@ -19,6 +19,6 @@
   "applicableFrom": "184d375",
   "proof": {
     "red": "941f6d9~1（8a90fc8）：缺少本机 Agent 自动扫描、cached profile 与 agents.list/bindings 公开读口，RAW 未能选配或绑定已发现档案（注：早于 1eada77 i17 及 184d375 world 改名）。",
-    "green": "原修 941f6d9（i7），1eada77（i17）迁为 Agent 选配模型，43412ff（F04）与 9508d0d（del1）按现行 {accounts, localAgents} 格式验证；B 用例 task-i7/agents.test.ts 与 D 切片在 4eecf60 通过。"
+    "green": "原修 941f6d9（i7），1eada77（i17）迁为 Agent 选配模型，43412ff（F04）与 9508d0d（del1）按现行 {accounts, localAgents} 格式验证；B 用例 task-i7/agents.test.ts 与 D 切片在 4eecf60 通过。 Stage-3G G04/G12/G16 在 build/int2 复验 B 用例通过。"
   }
 }

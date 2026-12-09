@@ -19,6 +19,6 @@
   "applicableFrom": "184d375",
   "proof": {
     "red": "287affd~1（bb605cb）：缺少持久化的 conversation.list / conversation.members 成员版本投影，窗口重开后无法列出群并按 version 修改成员（注：早于 184d375 world 改名）。",
-    "green": "原修 287affd（i9），4eecf60（F08）D 切片 views.slice.test.ts 停启后读回 memberVersion=1、拒陈旧版本冲突并按 1→2→3 增减成员；B 用例 task-i9/groups.test.ts 在 4eecf60 通过。"
+    "green": "原修 287affd（i9），4eecf60（F08）D 切片 views.slice.test.ts 停启后读回 memberVersion=1、拒陈旧版本冲突并按 1→2→3 增减成员；B 用例 task-i9/groups.test.ts 在 4eecf60 通过。 Stage-3G G04/G06/G11/G16 在 build/int2 复验群列表、盲评与成员版本 B 用例通过。"
   }
 }

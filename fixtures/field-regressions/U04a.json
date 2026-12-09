@@ -25,6 +25,6 @@
   "applicableFrom": "184d375",
   "proof": {
     "red": "62e994e~1（e71093d）：organization-commands 与收件投影把大段内部字段直接序列给老板看，缺简短中文摘要与修订关联（注：当时使用 company 契约，早于 184d375 world 改名与 cbab3fa #19 通知统一）。",
-    "green": "原修 62e994e，cbab3fa（i19）保持系统通知摘要、4eecf60（F08）D 切片 views.slice.test.ts 验证 1200 字提示词修订仅输出 <160 字摘要且 revisions.read 可读原修订；B 用例 organization.test.ts #4 在 4eecf60 通过。"
+    "green": "原修 62e994e，cbab3fa（i19）保持系统通知摘要、4eecf60（F08）D 切片 views.slice.test.ts 验证 1200 字提示词修订仅输出 <160 字摘要且 revisions.read 可读原修订；B 用例 organization.test.ts #4 在 4eecf60 通过。 Stage-3G G04/G06/G11/G16 在 build/int2 复验 RAW/world 默认组织变更摘要与 revisions.read 原修订通过。"
   }
 }

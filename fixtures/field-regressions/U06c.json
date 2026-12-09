@@ -19,7 +19,7 @@
   "applicableFrom": "184d375",
   "proof": {
     "red": "2fa6f7f 旧续装条件。在同一实例已有 current 且仍留引导器时返回无需续装，见 Task-F09 U06c-red.log。",
-    "green": "F09 主线合入 4ad2bf5（原修复 7fa5aba）：同一 B 断言与 D 切片 install.slice.test.ts 验证带 current 半安装实例继续完成引导步骤在 4eecf60 通过。"
+    "green": "F09 主线合入 4ad2bf5（原修复 7fa5aba）：同一 B 断言与 D 切片 install.slice.test.ts 验证带 current 半安装实例继续完成引导步骤在 4eecf60 通过。 Stage-3G G07/G16 在 build/int2 复验 B 用例通过。"
   },
   "platforms": [
     "darwin"

@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { accessSync, constants, existsSync, globSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { arch, cpus, hostname, loadavg, platform, tmpdir } from 'node:os';
 import path, { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -110,16 +110,76 @@ export function verdict(mode, candidate, reference) {
   return { code: 1, reason: mode === 'confirm' ? '同一指标超业务线且超过对照的 1.2 倍' : '三批中位数超线', action: 'reject' };
 }
 
-function sample(artifact, hotCount, temp) {
+export function sampleBatch(artifact, hotCount, temp, runnerRoot = root) {
   const output = join(temp, 'batch.json');
-  const result = spawnSync(process.execPath, [join(root, 'node_modules/vitest/vitest.mjs'), 'run', fixture + '/performance.slice.test.ts'],
-    { cwd: root, env: { ...process.env, RAWDESK_PERFORMANCE_BATCH: JSON.stringify({ artifact, output, hotCount }) },
+  const result = spawnSync(process.execPath, [join(runnerRoot, 'node_modules/vitest/vitest.mjs'), 'run', fixture + '/performance.slice.test.ts'],
+    { cwd: runnerRoot, env: { ...process.env, RAWDESK_PERFORMANCE_BATCH: JSON.stringify({ artifact, output, hotCount }) },
       encoding: 'utf8' });
   try {
     if (result.status !== 0 || !existsSync(output))
       throw Error(result.error?.message ?? (result.stderr + '\n' + result.stdout).slice(-6000));
     return json(output);
   } finally { rmSync(output, { force: true }); }
+}
+
+function sample(artifact, hotCount, temp) {
+  return sampleBatch(artifact, hotCount, temp, root);
+}
+
+// Execute reference tree batch sampling and validation inside the reference tree itself
+// so cross-protocol changes in the candidate do not reject a healthy prior slice-end tree.
+export async function sampleReferenceBatch(referenceDir, hotCount, temp) {
+  const refRoot = realpathSync(resolve(referenceDir));
+  const scriptPath = join(refRoot, 'scripts/test-3f-performance.mjs');
+  const vitestPath = join(refRoot, 'node_modules/vitest/vitest.mjs');
+  if (!existsSync(scriptPath) || !existsSync(vitestPath))
+    throw Error('健康对照须为自带测速脚本与 vitest 的构建树');
+  const batchOut = join(temp, 'ref-summarized-batch.json');
+  const rawTemp = mkdtempSync(join(temp, 'ref-raw-'));
+  const runner = `
+    import { writeFileSync } from 'node:fs';
+    import { join } from 'node:path';
+    import { spawnSync } from 'node:child_process';
+    const [refRoot, scriptUrl, vitestPath, rawTemp, batchOut, hotCountText] = process.argv.slice(1);
+    const hotCount = Number(hotCountText);
+    const refMod = await import(scriptUrl);
+    let batch;
+    if (typeof refMod.sampleBatch === 'function') {
+      batch = await refMod.sampleBatch(refRoot, hotCount, rawTemp, refRoot);
+    } else {
+      const fixtureTest = 'apps/supervisor/test/stage-3/slice-i14/performance.slice.test.ts';
+      const rawOut = join(rawTemp, 'raw-batch.json');
+      const r = spawnSync(process.execPath, [vitestPath, 'run', fixtureTest], {
+        cwd: refRoot,
+        env: { ...process.env, RAWDESK_PERFORMANCE_BATCH: JSON.stringify({ artifact: refRoot, output: rawOut, hotCount }) },
+        encoding: 'utf8',
+      });
+      if (r.status !== 0) throw Error(r.error?.message ?? (r.stderr + '\\n' + r.stdout).slice(-6000));
+      const { readFileSync } = await import('node:fs');
+      batch = JSON.parse(readFileSync(rawOut, 'utf8'));
+    }
+    const summarized = typeof refMod.summarizeBatch === 'function' ? await refMod.summarizeBatch(batch, hotCount) : batch;
+    writeFileSync(batchOut, JSON.stringify(summarized));
+  `;
+  try {
+    const result = spawnSync(process.execPath, [
+      '--input-type=module', '-e', runner,
+      refRoot, pathToFileURL(scriptPath).href, vitestPath, rawTemp, batchOut, String(hotCount),
+    ], { cwd: refRoot, encoding: 'utf8' });
+    if (result.status !== 0 || !existsSync(batchOut))
+      throw Error(result.error?.message ?? (result.stderr + '\n' + result.stdout).slice(-6000));
+    return json(batchOut);
+  } finally {
+    rmSync(batchOut, { force: true });
+    rmSync(rawTemp, { recursive: true, force: true });
+  }
+}
+
+export async function summarizeReferenceRun(referenceDir, batches) {
+  const refRoot = realpathSync(resolve(referenceDir));
+  const scriptPath = join(refRoot, 'scripts/test-3f-performance.mjs');
+  const refMod = await import(pathToFileURL(scriptPath).href);
+  return typeof refMod.summarizeRun === 'function' ? await refMod.summarizeRun(batches) : summarizeRun(batches);
 }
 
 export async function runPerformance({ mode, revision, artifact, output, reference }, readBatch = sample, readCalibration = calibration) {
@@ -146,10 +206,17 @@ export async function runPerformance({ mode, revision, artifact, output, referen
       try { await operation(result); }
       catch (err) { result.error = String(err.message); }
     }
+    const ownReferenceTree = readBatch === sample;
     if (mode === 'confirm') {
       report.reference = { batches: [] };
       await withReference(async result => {
         if (!reference) throw Error('未提供健康对照产物');
+        if (ownReferenceTree) {
+          const refRoot = realpathSync(resolve(reference));
+          if (!existsSync(join(refRoot, 'scripts/test-3f-performance.mjs')) ||
+              !existsSync(join(refRoot, 'node_modules/vitest/vitest.mjs')))
+            throw Error('健康对照须为自带测速脚本与 vitest 的构建树');
+        }
         Object.assign(result, await identify(reference));
         if (result.revision !== report.calibration?.revision || result.artifactDigest !== report.calibration?.artifactDigest)
           throw Error('健康对照须匹配本机预先登记的提交及产物摘要');
@@ -163,21 +230,30 @@ export async function runPerformance({ mode, revision, artifact, output, referen
       const raw = readBatch(resolve(dir), count, temp);
       result.batches.push({ ...summarizeBatch(raw, count), startedAt, loadAverage });
     }
+    async function measureReference(dir, result) {
+      if (!ownReferenceTree) return measure(dir, result);
+      const startedAt = new Date().toISOString();
+      const loadAverage = loadavg();
+      const summarized = await sampleReferenceBatch(dir, count, temp);
+      result.batches.push({ ...summarized, startedAt, loadAverage });
+    }
     for (let i = 0; i < (mode === 'quick' ? 1 : 3); i++) {
       measure(artifact, report);
-      await withReference(result => measure(reference, result));
+      await withReference(result => measureReference(reference, result));
     }
 
-    async function finish(dir, result) {
-      if (new Set(result.batches.map(b => b.page.world.worldId)).size !== result.batches.length)
+    async function finish(dir, result, summarize = summarizeRun) {
+      const worlds = result.batches.map(b => b.page?.world?.worldId).filter(Boolean);
+      if (worlds.length === result.batches.length && new Set(worlds).size !== result.batches.length)
         throw Error('U03 批次重复使用了同一世界');
       const after = await identify(dir);
       if (after.revision !== result.revision || after.artifactDigest !== result.artifactDigest)
         throw Error('采样期间产物身份发生变化');
-      result.summary = summarizeRun(result.batches);
+      result.summary = await summarize(result.batches);
     }
     await finish(artifact, report);
-    await withReference(result => finish(reference, result));
+    await withReference(result => finish(reference, result,
+      ownReferenceTree ? batches => summarizeReferenceRun(reference, batches) : summarizeRun));
     const decision = verdict(mode, report.summary, report.reference?.summary);
     code = decision.code;
     Object.assign(report, decision);
