@@ -199,6 +199,7 @@ flowchart LR
 | `packages/domains/conversations/src/{delivery.ts,mailbox.ts}` | G05 → G09 → G15 |
 | `packages/contracts/schema/base.json` | G05 → G10 → G11 |
 | `fixtures/field-regressions/U14.json`、`scripts/test-3f-performance.mjs` | G05 → G11 → G16 |
+| `apps/supervisor/test/stage-3/slice-i14/performance-health.json`、`packages/system-integrations/test/stage-2/task-32/credits.test.ts`、`packages/contracts/test/task-6/wire.test.ts`、`scripts/build.mjs`（G16 盘点后补，协调 541：测速健康对照换树、C 层压回 5 分钟） | G16 |
 | `apps/engine/src/execution/{agent-commands.ts,role-agent.ts,round-config.ts,subagent-reports.ts}`、`packages/domains/assignments/src/{todos.ts,work.ts}`、`packages/domains/occupancy/src/close-worker.ts` | G05 → G12 |
 | `packages/command-runtime/src/{harness-ports.ts,occupancy-commands.ts}` | G05 → G12 → G18 |
 | `packages/command-runtime/src/{admit-round.ts,pricing-commands.ts,round-ports.ts}`、`packages/domains/budget/src/{limits.ts,prices.ts,reserve.ts}` | G05 → G13 |
