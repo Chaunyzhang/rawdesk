@@ -31,6 +31,10 @@
     "./capabilities": {
       "types": "./target/src/capabilities.d.ts",
       "default": "./target/src/capabilities.js"
+    },
+    "./models": {
+      "types": "./target/src/models.d.ts",
+      "default": "./target/src/models.js"
     }
   },
   "dependencies": {
