@@ -17,10 +17,12 @@ pub enum ClosePlacementParamsKind {
     Placement,
 }
 
+/// An omitted occupancyGeneration means the worker's current seat.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CloseOccupancyParams {
-    pub occupancy_generation: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub occupancy_generation: Option<i64>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kind: Option<ClosePlacementParamsKind>,

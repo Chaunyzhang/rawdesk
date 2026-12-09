@@ -28,7 +28,7 @@ import { mailNotSent } from './intervene.js';
 import { releaseExitedResources } from './subagent-reports.js';
 import { abandonedRequest, closeProviderRequests } from './provider-requests.js';
 import { settingsFor } from './role-input.js';
-import { attemptBatchesSql, attemptBatchKeys, attemptRef, deliveryRef, inputRef, intentRef, nextMailSelection, openInputRef, put, refreshWake, requeueUnsentMail, type FrozenLetterState, type MailIntent, type RoundBatch } from './wake.js';
+import { attemptBatchesSql, attemptBatchKeys, attemptRef, clearRetiredWorkerWakes, deliveryRef, inputRef, intentRef, nextMailSelection, openInputRef, put, refreshWake, requeueUnsentMail, type FrozenLetterState, type MailIntent, type RoundBatch } from './wake.js';
 
 type CarryRequest = Parameters<typeof prepareHandoffMaterial>[2];
 type Profile = {
@@ -327,7 +327,8 @@ export function placementWorker(db: DatabaseSync, commit: Commit, release: (seat
           ? { ...stored.result, occupancyGeneration: published.result.occupancyGeneration } : published.result;
         return { ...stored, status: 'applied', commitSequence: tx.commitSequence, result };
       });
-      refreshWake(db, tx, role);
+      if (latest.operation === 'retireWorker') clearRetiredWorkerWakes(db, tx, role);
+      else refreshWake(db, tx, role);
       return published.result;
     });
   }
@@ -419,6 +420,16 @@ export function summaryWorker(db: DatabaseSync, commit: Commit, services: Placem
   };
 }
 
+export type PlacementRunner = {
+  closeHandler: CommandHandler;
+  perform(handler: CommandHandler, command: WireCommandEnvelope, caller: AuthenticatedCaller): Promise<Receipt>;
+};
+const placementRunners = new WeakMap<object, PlacementRunner>();
+
+export function placementRunner(handlers: object): PlacementRunner | undefined {
+  return placementRunners.get(handlers);
+}
+
 // Register these commands on the world writer and resume its pending IDs on startup.
 // Replaying a command with the same ID also drives the originally committed handoff.
 export function placementExecution(db: DatabaseSync, writer: TransactionPort, commit: Commit, services: PlacementServices,
@@ -436,16 +447,19 @@ export function placementExecution(db: DatabaseSync, writer: TransactionPort, co
     // A summary handoff answers with its ID at once. A closed handoff already has its terminal receipt.
     if (typeof id !== 'string' || command.method === 'occupancy.start' || !open.get(id)) return receipt;
     try { await worker.resume(id); }
-    catch (reason) {
-      // The old Worker receipt confirms its archive. Surface a holder error until
-      // its original close completes. Other placement commands can report the pending ID.
-      if (receipt.status === 'received') return receipt;
-      throw reason;
+    catch (error) {
+      // The world commit is durable (carrying its handoff actionId); log the error and return the saved
+      // receipt instead of reporting an already-committed command as failed. Callers check progress via
+      // occupancy.status and retry with the original commandId or let startup recovery drive the remaining release.
+      console.error('Occupancy handoff', id, error);
+      return receipt;
     }
     const row = stored.get(command.target.worldId!, caller.source.deviceId, caller.principal, caller.subjectId, caller.sourceGeneration, command.commandId);
     return JSON.parse(String(row!.receipt_json)) as Receipt;
   }
-  for (const [method, handler] of Object.entries(placementCommands(db, services)))
+  const commands = placementCommands(db, services);
+  for (const [method, handler] of Object.entries(commands))
     handlers.set(method, (command, caller) => perform(handler, command, caller));
+  placementRunners.set(handlers, { closeHandler: commands['occupancy.close'], perform });
   return { handlers, pending: worker.pending, resume: worker.resume, advance: summaries.advance };
 }

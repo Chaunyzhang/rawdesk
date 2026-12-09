@@ -136,6 +136,11 @@ const descriptions: Record<string, string> = {
     'target 填岗位地址，expectedVersion 填 bindingVersion，params 填 agent、scope、occupancyGeneration 和可选的 model。在岗换人须选 mode：carry（带原文材料）、summary（先请原 Agent 在原会话写交接摘要，只把摘要交给新 Agent）或 clear（清上下文）。' +
     'summary 立即返回 actionId 即交接号，用 occupancy.status 带 params.handoffId 查进度和结果；写不成时会给出原因，可改选 carry 或 clear。',
   'occupancy.bindAccount': '旧版绑定入口。给岗位选 Agent 请用 occupancy.selectAgent。',
+  'occupancy.close': '收回你派出的临时 Worker：它交了货、不再需要时调用。target 填它的岗位地址（assignments_delegate 回执里的 result.worker，或 organization_spawn_worker 回执里的 result.role），' +
+    'params 填 {}，不用填 expectedVersion，引擎按它现在的状态收回。收回后它退出所在的群，再给它发信会被退回；对话和做过的事都留档。' +
+    '结束常驻岗位当前的工位才用 params {"kind":"placement","occupancyGeneration":当前代数}，并填 expectedVersion。',
+  'organization.archive': '归档业务或岗位，历史保留。target 用当前世界的地址，params 示例 {"subject":{"kind":"role","id":"岗位ID"}}，' +
+    'expectedVersion 填 subject 当前版本。归档还没收回的临时 Worker 就是收回它，和 occupancy_close 一样。',
   'inbox.reply': 'Answer a question addressed to you (kind="answer"), or give an invited opinion (kind="opinion").',
   'conversation.deliveryStatus': 'target 填收件岗位的完整地址。params 按发信命令号 {"commandId":"命令号"} 或会话 {"conversationId":"会话号"} 查；' +
     '跨世界按原号查用 {"source":{"deviceId":"发端设备ID","instanceId":"发端实例ID","worldId":"发端世界ID"},"sourceGeneration":1,"commandId":"原命令号"}。' +

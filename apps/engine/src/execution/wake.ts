@@ -4,7 +4,7 @@ import { groupFields, roleAssignmentRelations } from '@rawdesk/organization/rela
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { readExecutionScope, type ExecutionScope, type Message, type RoleAddress, type WorkspaceRef } from '@rawdesk/contracts/base';
-import type { MembershipSnapshot, WakeOccurrence } from '@rawdesk/contracts/collaboration';
+import type { LoopRegistration, MembershipSnapshot, ScheduleRegistration, SourceRegistration, WaitRegistration, WakeOccurrence } from '@rawdesk/contracts/collaboration';
 import type { Assignment, AssignmentClaim, Worktree } from '@rawdesk/contracts/work';
 import type * as D from '@rawdesk/contracts/driver';
 import type { ExecutionFrame, SendEvidence } from '@rawdesk/contracts/harness';
@@ -23,6 +23,7 @@ import { dispatchStatus, occupancyOf } from '@rawdesk/occupancy/close-worker';
 import { bind } from '@rawdesk/occupancy/attempt';
 import { grantRef } from '@rawdesk/privacy/grant';
 import { canCarryCredentialGrant, readInstalledPresets, readNodeScopeCapabilities } from '@rawdesk/organization/world-preset';
+import { isClosedWorker } from '@rawdesk/organization/workers';
 import { withinWorkspace } from '@rawdesk/conversations/mailbox';
 import { requestsWake } from '@rawdesk/conversations/members';
 import { membershipVersionRef } from '@rawdesk/command-runtime/collaboration-ports';
@@ -152,7 +153,7 @@ export function requeueUnsentMail(tx: WriteTransaction, intent: MailIntent) {
       returned ||= requestsWake(mail, role, membership);
     }
   }
-  if (returned) {
+  if (returned && !isClosedWorker(tx, role)) {
     const ref = mailWakeupRef(role);
     const marker = tx.readRow(ref)?.value;
     if (marker && marker.status !== 'pending') put(tx, ref, { ...marker, status: 'pending' });
@@ -231,8 +232,46 @@ export function hasPendingWake(db: DatabaseSync, role: RoleAddress): boolean {
   return readInFlightMailbox(db, role).some(entry => entry.wakes);
 }
 
+// A retired temporary Worker receives no further rounds; mark its mail wake idle and deactivate its
+// schedules/sources/loops and pending waits without deleting wakeups.occurrence or outbox history rows.
+export function clearRetiredWorkerWakes(db: DatabaseSync, tx: WriteTransaction, role: RoleAddress) {
+  const mailRef = mailWakeupRef(role);
+  const marker = tx.readRow(mailRef);
+  if (marker && marker.value.status !== 'idle') put(tx, mailRef, { ...marker.value, status: 'idle' });
+  for (const row of db.prepare(`SELECT id, version, value_json FROM current_rows
+      WHERE domain='wakeups.schedule' AND value_json ->> '$.active'=1 AND value_json ->> '$.role.roleId'=?`).all(role.roleId)) {
+    const reg = JSON.parse(String(row.value_json)) as ScheduleRegistration;
+    if (!isDeepStrictEqual(reg.role, role)) continue;
+    const { nextDueAtMs: _due, ...rest } = reg;
+    put(tx, { domain: 'wakeups.schedule', id: String(row.id) }, { ...rest, version: Number(row.version) + 1, active: false });
+  }
+  for (const row of db.prepare(`SELECT id, version, value_json FROM current_rows
+      WHERE domain='wakeups.source' AND value_json ->> '$.active'=1 AND value_json ->> '$.role.roleId'=?`).all(role.roleId)) {
+    const reg = JSON.parse(String(row.value_json)) as SourceRegistration;
+    if (!isDeepStrictEqual(reg.role, role)) continue;
+    put(tx, { domain: 'wakeups.source', id: String(row.id) }, { ...reg, version: Number(row.version) + 1, active: false });
+  }
+  for (const row of db.prepare(`SELECT id, version, value_json FROM current_rows
+      WHERE domain='wakeups.loop' AND value_json ->> '$.loop.active'=1 AND value_json ->> '$.role.roleId'=?`).all(role.roleId)) {
+    const reg = JSON.parse(String(row.value_json)) as LoopRegistration;
+    if (!isDeepStrictEqual(reg.role, role)) continue;
+    put(tx, { domain: 'wakeups.loop', id: String(row.id) }, { ...reg, version: Number(row.version) + 1, loop: { ...reg.loop, active: false } });
+  }
+  for (const row of db.prepare(`SELECT id, value_json FROM current_rows
+      WHERE domain='wakeups.wait' AND value_json ->> '$.status'='pending' AND value_json ->> '$.role.roleId'=?`).all(role.roleId)) {
+    const wait = JSON.parse(String(row.value_json)) as WaitRegistration;
+    if (!isDeepStrictEqual(wait.role, role)) continue;
+    const { nextDueAtMs: _due, ...rest } = wait;
+    put(tx, { domain: 'wakeups.wait', id: String(row.id) }, { ...rest, status: 'expired' });
+  }
+}
+
 // Unconfirmed input stays bound to its original attempt for reconciliation.
 export function refreshWake(db: DatabaseSync, tx: WriteTransaction, role: RoleAddress) {
+  if (isClosedWorker(tx, role)) {
+    clearRetiredWorkerWakes(db, tx, role);
+    return false;
+  }
   recordTerminalLoops(db, tx, role);
   const ref = mailWakeupRef(role);
   const marker = tx.readRow(ref);

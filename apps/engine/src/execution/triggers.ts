@@ -10,7 +10,7 @@ import type { TransactionReader, WriteTransaction } from '@rawdesk/command-runti
 import { readyWaitOccurrence } from '@rawdesk/command-runtime/wait-commands';
 import { sameWorld } from '@rawdesk/conversations/members';
 import { dispatchStatus, occupancyOf } from '@rawdesk/occupancy/close-worker';
-import { hasRole } from '@rawdesk/organization/workers';
+import { hasRole, isClosedWorker } from '@rawdesk/organization/workers';
 import type { CredentialScope } from '@rawdesk/privacy/grant';
 import { sourceCredentials } from '@rawdesk/privacy/source-credentials';
 import type { WorldSnapshot } from '@rawdesk/sqlite-store/read-worker';
@@ -222,7 +222,7 @@ const currentOccurrence = `CASE o.value_json ->> '$.kind'
   ELSE 1 END`;
 
 export function occurrenceReady(db: DatabaseSync, tx: TransactionReader, occurrence: WakeOccurrence, boundary: SafeBoundary) {
-  if (occurrence.status !== 'pending') return false;
+  if (occurrence.status !== 'pending' || isClosedWorker(tx, occurrence.role)) return false;
   if (occurrence.kind === 'wait') return !!readyWaitOccurrence(tx, occurrence.occurrenceId, boundary);
   if (occurrence.kind === 'schedule' || occurrence.kind === 'loop') {
     if (!db.prepare(`SELECT 1 FROM current_rows o WHERE o.domain='wakeups.occurrence' AND o.id=?
@@ -236,24 +236,30 @@ export function occurrenceReady(db: DatabaseSync, tx: TransactionReader, occurre
   return true;
 }
 
+const activeWorkerSql = (roleIdExpr: string) => `NOT EXISTS (
+  SELECT 1 FROM current_rows w WHERE w.domain='organization.worker' AND w.id=${roleIdExpr}
+    AND w.value_json ->> '$.archived'=1)`;
+
 export function recoverWakeWork(db: DatabaseSync, nowMs: number) {
   const occurrences: WakeOccurrence[] = db.prepare(`SELECT value_json FROM current_rows o WHERE domain='wakeups.occurrence'
     AND value_json ->> '$.status'='pending' AND value_json ->> '$.dueAtMs' <= ? AND value_json ->> '$.round' IS NULL
-    AND ${currentOccurrence}
+    AND ${currentOccurrence} AND ${activeWorkerSql("o.value_json ->> '$.role.roleId'")}
     ORDER BY value_json ->> '$.dueAtMs', id`).all(nowMs).map(row => JSON.parse(String(row.value_json)));
   const mail: RoleAddress[] = db.prepare(`SELECT value_json -> '$.recipient' AS role FROM current_rows
     WHERE domain='wakeups.mail' AND value_json ->> '$.status'='pending' ORDER BY id`).all().map(row => JSON.parse(String(row.role)));
   const unsent = db.prepare(`SELECT a.id AS id FROM outbox action JOIN current_rows a
     ON a.domain='occupancy.attempt' AND a.id=action.payload_json ->> '$.attemptId'
     WHERE action.kind IN ('execution.openRound', 'execution.openOccurrence')
-      AND a.value_json ->> '$.state'='starting' AND a.value_json ->> '$.inputState'='intentRecorded' ORDER BY action.commit_sequence, a.id`)
+      AND a.value_json ->> '$.state'='starting' AND a.value_json ->> '$.inputState'='intentRecorded'
+      AND ${activeWorkerSql("a.value_json ->> '$.binding.round.role.roleId'")}
+    ORDER BY action.commit_sequence, a.id`)
     .all().map(row => String(row.id));
   const nextSchedule = db.prepare(`SELECT value_json ->> '$.nextDueAtMs' AS due FROM current_rows
     WHERE domain='wakeups.schedule' AND value_json ->> '$.active'=1 AND value_json ->> '$.nextDueAtMs' IS NOT NULL
     ORDER BY value_json ->> '$.nextDueAtMs', id LIMIT 1`).get()?.due;
   const future = db.prepare(`SELECT min(value_json->>'$.dueAtMs') AS due FROM current_rows o
     WHERE domain='wakeups.occurrence' AND value_json->>'$.status'='pending' AND value_json->>'$.round' IS NULL
-    AND value_json->>'$.dueAtMs'>? AND ${currentOccurrence}`).get(nowMs)?.due;
+    AND value_json->>'$.dueAtMs'>? AND ${currentOccurrence} AND ${activeWorkerSql("o.value_json ->> '$.role.roleId'")}`).get(nowMs)?.due;
   const due = [nextSchedule, future].filter((value): value is number => typeof value === 'number');
   return { occurrences, mail, unsent, nextSchedule: due.length ? Math.min(...due) : undefined };
 }

@@ -166,6 +166,9 @@ pub struct FailedReceipt {
 
     pub error: CommandError,
 
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
+
     pub status: FailedReceiptStatus,
 }
 
@@ -266,6 +269,9 @@ pub struct Receipt {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<CommandError>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

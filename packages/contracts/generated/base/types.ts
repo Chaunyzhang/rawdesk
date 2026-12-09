@@ -102,6 +102,7 @@ export type FailedReceipt = {
     actionId?: string;
     commandId: string;
     error:     CommandError;
+    hint?:     string;
     status:    FailedReceiptStatus;
 }
 
@@ -129,6 +130,7 @@ export type Receipt = {
     result?:         { [key: string]: unknown };
     status:          ReceiptStatus;
     error?:          CommandError;
+    hint?:           string;
 }
 
 export type ReceiptStatus = "received" | "applied" | "failed" | "needsReconciliation";

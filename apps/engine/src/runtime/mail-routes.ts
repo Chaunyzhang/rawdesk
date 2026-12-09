@@ -19,7 +19,7 @@ import { localFailure } from '@rawdesk/device-transport/local';
 import { controlClockMs } from '@rawdesk/diagnostics/control-timing';
 import { deliveryTiming } from '@rawdesk/diagnostics/delivery-timing';
 import { validateGroupSelection } from '@rawdesk/organization/relations';
-import { hasRole } from '@rawdesk/organization/workers';
+import { hasRole, isClosedWorker } from '@rawdesk/organization/workers';
 import { mailWakeupRef, markMailPending } from '@rawdesk/wakeups/mail';
 import { validateChatExclusivePosition } from '@rawdesk/sqlite-store/group-read';
 import { failure } from '../execution/broker.js';
@@ -40,7 +40,7 @@ export function mailHandlers(directory: string, world: WorldAddress, worldDirect
     }
     return directConversation({ ...tx.world, kind: caller.principal, subjectId: caller.subjectId }, recipients, conversationId, tx.readRow);
   }
-  function invalidArgument(reason: unknown, commandId: string): FailedReceipt & { hint?: string } {
+  function invalidArgument(reason: unknown, commandId: string): FailedReceipt {
     const domain = reason as (Partial<CommandError> & { hint?: unknown }) | null;
     if (domain?.code !== 'INVALID_ARGUMENT' || typeof domain.location !== 'string') throw reason;
     const error = { ...localFailure(domain.code, commandId).error, location: domain.location };
@@ -67,6 +67,7 @@ export function mailHandlers(directory: string, world: WorldAddress, worldDirect
         ...directory,
         sender: { ...tx.world, kind: systemNotice ? 'system' : caller.principal, subjectId: caller.subjectId },
         hasRole: role => hasRole(tx, role),
+        closed: role => isClosedWorker(tx, role),
         commitSequence: tx.commitSequence,
         ...(membership && { membership: { version: membership.version, value: membership.value as ConversationMembership } }),
       });

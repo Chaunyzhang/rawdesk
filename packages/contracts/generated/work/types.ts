@@ -525,8 +525,11 @@ export type DelegateResult = {
 
 export type RoleNotReadyReason = "notConnected" | "agentUnavailable" | "loginRequired" | "quotaExhausted" | "rateLimited";
 
+/**
+ * An omitted occupancyGeneration means the worker's current seat.
+ */
 export type CloseWorkerParams = {
-    occupancyGeneration: number;
+    occupancyGeneration?: number;
 }
 
 /**

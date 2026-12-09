@@ -34,7 +34,7 @@ export type InterruptStatusLookup = (CommandLookup & { attemptId?: never }) | (A
 export const operations = {
   ...addedOperations,
   'occupancy.close': { ...workOperations['occupancy.close'],
-    description: 'Close the selected worker or permanent placement at its observed generation.',
+    description: 'Close a temporary worker (omitting expectedVersion or occupancyGeneration uses its current seat), or end an explicitly selected permanent placement at its observed generation and version.',
     params: '#/definitions/CloseOccupancyParams', result: '#/definitions/CloseOccupancyResult' },
   'occupancy.interruptStatus': { ...interventionOperations['occupancy.interruptStatus'],
     description: 'Read an interruption by original command or attempt.',

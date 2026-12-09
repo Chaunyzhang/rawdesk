@@ -122,6 +122,7 @@ export interface TransactionReader {
 }
 
 export interface WriteTransaction extends TransactionReader {
+  roleGroups(roleId: string): string[];
   apply(changes: DomainChanges): void;
   saveReceipt(key: CommandKey, record: StoredReceipt): void;
   // Replaces the saved receipt of this exact command and request digest, e.g. when a handoff it accepted closes.

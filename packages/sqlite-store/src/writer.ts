@@ -183,6 +183,20 @@ export function createTransactionEngine(
     AND EXISTS (SELECT 1 FROM json_each(n.value_json, '$.organization.values.relations') e
       WHERE (e.value ->> '$.from.kind', e.value ->> '$.from.id')=('role',?)
          OR (e.value ->> '$.to.kind', e.value ->> '$.to.id')=('role',?))`);
+  const roleGroupRows = lazy(db, `SELECT id FROM current_rows c WHERE domain='conversations.membership'
+    AND c.value_json->>'$.kind' IS NOT NULL AND EXISTS (SELECT 1 FROM json_each(c.value_json, '$.members') m
+      WHERE m.value->>'$.kind'='role' AND m.value->>'$.subjectId'=? AND m.value->>'$.worldId'=?
+        AND m.value->>'$.deviceId'=? AND m.value->>'$.instanceId'=?)`);
+  const enqueueClosedWorkerMailReviews = lazy(db, `INSERT INTO mail_completion_reviews(message_id)
+    SELECT DISTINCT d.value_json ->> '$.messageId' FROM current_rows d
+    WHERE d.domain='conversations.delivery'
+      AND d.value_json ->> '$.recipient.roleId'=?
+      AND d.value_json ->> '$.recipient.worldId'=?
+      AND d.value_json ->> '$.recipient.deviceId'=?
+      AND d.value_json ->> '$.recipient.instanceId'=?
+      AND d.value_json ->> '$.messageId' IS NOT NULL
+    ON CONFLICT DO NOTHING`);
+  const enqueueMailReview = lazy(db, 'INSERT INTO mail_completion_reviews(message_id) VALUES (?) ON CONFLICT DO NOTHING');
   const edgeRoles = lazy(db, `SELECT e.value AS edge FROM current_rows n, json_each(n.value_json, '$.organization.values.relations') e
     WHERE domain IN ('organization.world','organization.business','organization.role') AND e.value->>'$.relationId'=?`);
   const mappedMsgFull = lazy(db, `SELECT message_id, record_id, holder_device_id, holder_instance_id, source_id, conversation_id,
@@ -248,6 +262,9 @@ export function createTransactionEngine(
       readRow: readCommitted,
       roleRelationNodes(roleId) {
         return roleNodes().all(roleId, roleId).map(r => String(r.id));
+      },
+      roleGroups(roleId) {
+        return roleGroupRows().all(roleId, world.worldId, world.deviceId, world.instanceId).map(r => String(r.id));
       },
       relationRoles(relationId) {
         const rows = edgeRoles().all(relationId);
@@ -586,8 +603,25 @@ export function createTransactionEngine(
               ownerItemExistedBefore.set(ref.id, read.get('owner-inbox.item', ref.id) !== undefined);
             }
             const storedNext = JSON.parse(JSON.stringify(next.value)) as Record<string, unknown>;
+            const prevForReview = ref.domain === 'organization.worker' || ref.domain === 'conversations.roundDelivery' ||
+              ref.domain === 'execution.mailInput' ? readCommitted(ref) : undefined;
+            const closedWorkerTransition = ref.domain === 'organization.worker' && storedNext.archived === true &&
+              prevForReview?.value.archived !== true;
+            const closedWorkerReconciled = (ref.domain === 'conversations.roundDelivery' &&
+                prevForReview?.value.state === 'needsReconciliation' && storedNext.state !== 'needsReconciliation') ||
+              (ref.domain === 'execution.mailInput' && typeof prevForReview?.value.attemptId === 'string' &&
+                storedNext.attemptId == null);
             putRow.run(ref.domain, ref.id, next.version, JSON.stringify(storedNext), commitSequence);
             stagedRows.set(rowKey(ref.domain, ref.id), { ref, next: { version: next.version, value: storedNext } });
+            if (closedWorkerTransition) {
+              enqueueClosedWorkerMailReviews().run(ref.id, world.worldId, world.deviceId, world.instanceId);
+            } else if (closedWorkerReconciled) {
+              const [msgId, roleId] = JSON.parse(ref.id) as [unknown, unknown];
+              if (typeof msgId === 'string' && typeof roleId === 'string' &&
+                  readCommitted({ domain: 'organization.worker', id: roleId })?.value.archived === true) {
+                enqueueMailReview().run(msgId);
+              }
+            }
           }
           for (const { ref, expectedVersion } of changes.deletes ?? []) {
             if (deleteRow.run(ref.domain, ref.id, expectedVersion).changes !== 1) {

@@ -16,13 +16,22 @@
           }
         },
         {
-          "description": "Close a temporary worker using the existing command, or end an explicitly selected permanent placement.",
+          "description": "Close a temporary worker using the existing command, or end an explicitly selected permanent placement. A worker close may leave expectedVersion out; a placement close names it.",
           "properties": {
             "method": {"const": "occupancy.close"},
             "target": {"$ref": "base.json#/definitions/RoleAddress"},
             "params": {"$ref": "#/definitions/CloseOccupancyParams"}
           },
-          "required": ["expectedVersion"]
+          "if": {
+            "properties": {
+              "params": {
+                "properties": {"kind": {"const": "placement"}},
+                "required": ["kind"]
+              }
+            },
+            "required": ["params"]
+          },
+          "then": {"required": ["expectedVersion"]}
         },
         {
           "description": "Start the addressed role at its observed placement generation.",

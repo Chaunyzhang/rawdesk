@@ -32,7 +32,7 @@
           "x-result": {"$ref": "#/definitions/Worker"}
         },
         {
-          "description": "Close the addressed worker generation and archive its role reference.",
+          "description": "Close the addressed worker generation and archive its role reference. Without expectedVersion or occupancyGeneration the engine closes the worker as it is now.",
           "properties": {
             "method": {"const": "occupancy.close"},
             "target": {"$ref": "base.json#/definitions/RoleAddress"},
@@ -41,8 +41,7 @@
           "x-kind": "command",
           "x-owner": "occupancy",
           "x-callers": ["owner", "role"],
-          "x-result": {"$ref": "#/definitions/Worker"},
-          "required": ["expectedVersion"]
+          "x-result": {"$ref": "#/definitions/Worker"}
         },
         {
           "description": "Read the role’s new-round dispatch setting and its conditional-write version.",
@@ -442,10 +441,10 @@
       ]
     },
     "CloseWorkerParams": {
+      "description": "An omitted occupancyGeneration means the worker's current seat.",
       "type": "object",
       "additionalProperties": false,
-      "properties": {"occupancyGeneration": {"$ref": "round.json#/definitions/RoundRef/properties/occupancyGeneration"}},
-      "required": ["occupancyGeneration"]
+      "properties": {"occupancyGeneration": {"$ref": "round.json#/definitions/RoundRef/properties/occupancyGeneration"}}
     },
     "DispatchStatus": {
       "description": "Version zero means new rounds have never been paused for this role. Mail, running work and child roles keep their own state.",

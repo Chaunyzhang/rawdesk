@@ -90,7 +90,8 @@ export function occupancyHandlers(services: OccupancyCommandPorts) {
       return fail('INVALID_ARGUMENT', 'params.kind');
     const legacy = legacyClose ? services.closeWorker.decide(tx, request, caller) : undefined;
     if (legacy && 'error' in legacy) return legacy;
-    if ((occupied?.occupancyGeneration ?? 0) !== params.occupancyGeneration || (method === 'occupancy.start' ? occupied : !occupied))
+    const expectedGeneration = legacyClose ? params.occupancyGeneration ?? occupied?.occupancyGeneration : params.occupancyGeneration;
+    if ((occupied?.occupancyGeneration ?? 0) !== expectedGeneration || (method === 'occupancy.start' ? occupied : !occupied))
       return fail('WRITE_CONFLICT', 'params.occupancyGeneration');
 
     const handoffId = randomUUID();
