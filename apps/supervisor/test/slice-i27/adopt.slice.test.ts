@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { DatabaseSync } from 'node:sqlite';
@@ -97,4 +97,72 @@ it.runIf(process.platform === 'darwin')('adopts a second turn of the CLI\'s own 
     expect(attempt(db, next).tree).toEqual(attempt(db, parent).tree);
     expect(replies(db).every(r => r.conversationId === 'owner/' + role.roleId)).toBe(true);
   });
+}, 30_000);
+
+it.runIf(process.platform === 'darwin')('keeps a foreground subagent\'s waiting approval open once it goes to the background and its round ends, then runs its later calls through the owner\'s approvals (6.6)', async () => {
+  await runMailbox('i27-approval', { driver: 'claude', program, tools: true, async run({ client, world, role, workspace, scope, root, db, authorise }) {
+    writeFileSync(join(root, 'i27-mode'), 'approval');
+    await authorise('approvals.setRules', 'approvals.rules:' + world.worldId, { rules: [{ ruleId: 'write', operation: 'Write' }] }, 0);
+    const receipt = await client.command({ protocolMajor: 1, commandId: randomUUID(), method: 'conversation.send', target: world,
+      params: { ...scope, workspace, recipients: [role], mentions: [role], messageId: 'i27-start', conversationId: 'owner/' + role.roleId,
+        body: 'i27-start' } } as never);
+    expect(receipt.status).toBe('received');
+    const actions = () => rows(db, "SELECT value_json FROM current_rows WHERE domain='approvals.action' ORDER BY commit_sequence");
+    const view = async () => ((await client.query({ protocolMajor: 1, commandId: randomUUID(), method: 'activity.query', target: world,
+      params: { roleId: role.roleId } } as never)) as { events: { kind: string; data: any }[] }).events.find(e => e.kind === 'activity.roleSnapshot')!.data;
+    const card = async (action: any) => (await client.query({ protocolMajor: 1, commandId: randomUUID(), method: 'approvals.read', target: world,
+      params: { approvalId: 'approval/' + action.binding.actionId } } as never)) as { approval: { state: string }; version: number };
+    const approve = async (action: any) => {
+      const approvalId = 'approval/' + action.binding.actionId;
+      const { approval, version } = await card(action);
+      expect(approval.state).toBe('pending');
+      await authorise('approvals.approve', approvalId, { approvalId, actionId: action.binding.actionId, bindingDigest: action.bindingDigest }, version);
+    };
+    const answers = () => existsSync(join(root, 'hook-answers'))
+      ? readFileSync(join(root, 'hook-answers'), 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
+    const subagent = (v: any) => v.resources.find((r: any) => r.resource.kind === 'subagent' && r.resource.child.taskId === 'bg-1');
+
+    // The foreground subagent's Write waits on a card while its round is still open.
+    await vi.waitFor(() => expect(actions()).toHaveLength(1), { timeout: 15_000, interval: 20 });
+    expect(actions()[0]!.binding.request).toMatchObject({ kind: 'vendor', vendorRequestId: 'hook-w-1', toolCallId: 'w-1' });
+    const parent = actions()[0]!.binding.request.target.round.attemptId as string;
+    expect(attempt(db, parent)?.terminalSourceId).toBeFalsy();
+
+    // The CLI moves it to the background and the round ends. The card stays open, now the subagent's.
+    writeFileSync(join(root, 'background'), '');
+    await vi.waitFor(() => expect(attempt(db, parent)?.terminalSourceId).toBeTruthy(), { timeout: 8000, interval: 20 });
+    expect(replies(db)).toMatchObject([{ body: '收到', attemptId: parent }]);
+    expect((await card(actions()[0])).approval.state).toBe('pending');
+    expect(answers()).toEqual([]);
+    const ended = await view();
+    const child = ended.children.find((c: any) => c.child.taskId === 'bg-1');
+    expect(child).toMatchObject({ target: { round: expect.objectContaining({ attemptId: parent }) } });
+    expect(ended.blockingCalls).toContainEqual(expect.objectContaining({ kind: 'approval', requestId: 'hook-w-1', subagentId: child.subagentId,
+      target: expect.objectContaining({ round: expect.objectContaining({ attemptId: parent }) }) }));
+    expect(subagent(ended)).toMatchObject({ resource: { subagentId: child.subagentId, state: 'live' } });
+    expect(subagent(ended).end).toBeUndefined();
+
+    // Approved after the round ended, the Write runs. The Read that follows is not listed and opens no card; the next Write does.
+    await approve(actions()[0]);
+    await vi.waitFor(() => expect(actions()).toHaveLength(2), { timeout: 8000, interval: 20 });
+    expect(readFileSync(join(root, 'wrote-w-1'), 'utf8')).toBe('one');
+    expect(answers()).toEqual([{ id: 'w-1', decision: 'allow' }, { id: 'r-1', decision: 'none' }]);
+    expect(actions()[1]!.binding.request).toMatchObject({ vendorRequestId: 'hook-w-2', toolCallId: 'w-2',
+      target: expect.objectContaining({ round: expect.objectContaining({ attemptId: parent }) }) });
+    await vi.waitFor(async () => expect((await view()).blockingCalls).toContainEqual(expect.objectContaining({ kind: 'approval',
+      requestId: 'hook-w-2', subagentId: child.subagentId })), { timeout: 8000, interval: 20 });
+
+    // Approved, it runs; the subagent ends and nothing blocks the role any more.
+    await approve(actions()[1]);
+    await vi.waitFor(() => expect(replies(db).map(r => r.body)).toEqual(['收到', '总结']), { timeout: 8000, interval: 20 });
+    expect(readFileSync(join(root, 'wrote-w-2'), 'utf8')).toBe('two');
+    expect(answers()).toEqual([{ id: 'w-1', decision: 'allow' }, { id: 'r-1', decision: 'none' }, { id: 'w-2', decision: 'allow' }]);
+    expect(actions()).toHaveLength(2);
+    await vi.waitFor(async () => {
+      const done = await view();
+      expect(done.blockingCalls).toEqual([]);
+      expect(done.children).toContainEqual(expect.objectContaining({ subagentId: child.subagentId }));
+      expect(subagent(done).end).toMatchObject({ kind: 'terminal' });
+    }, { timeout: 8000, interval: 20 });
+  } });
 }, 30_000);

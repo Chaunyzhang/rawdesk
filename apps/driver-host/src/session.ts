@@ -574,6 +574,11 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
       if (!held || held.vendorTurnId !== frame.vendorTurnId || !isDeepStrictEqual(held.parent.target, frame.target) ||
           !isDeepStrictEqual(frame.tree, state.tree)) return false;
       delete state.vendorTurn;
+      // The turn runs on the ended round from here, even when nothing of it was kept yet (only stream increments so far):
+      // later frames continue it instead of starting another, and an interrupt finds it running.
+      (state.selfWake ??= {}).turn = { id: held.vendorTurnId, keys: [...held.cause.runIds] };
+      enqueue(state, [{ kind: 'driver.activity', target: held.parent.target, sourceRef: held.vendorTurnId + '/selfWake',
+        activity: { kind: 'vendorEvent' }, body: vendorTurnNotice(frame.reason) }]);
       this.replayHeld(state, held, { vendorTurnId: held.vendorTurnId, notice: vendorTurnNotice(frame.reason) });
       return true;
     }));

@@ -105,7 +105,7 @@ const text = (body: string) => ({ type: 'assistant', parent_tool_use_id: null,
   message: { id: 'm-' + body, model: 'model', role: 'assistant', content: [{ type: 'text', text: body }], usage: { input_tokens: 1, output_tokens: 1 } } });
 
 // Round 1 starts a background subagent and ends. The subagent then finishes, and the CLI starts a turn of its own.
-async function selfTurn(h: Host) {
+async function selfTurn(h: Host, first: object = text('总结')) {
   expect(await h.begin(1)).toMatchObject({ state: 'possiblySent' });
   await h.output({ type: 'system', subtype: 'init', model: 'model' });
   await h.output({ type: 'user', isReplay: true, message: { role: 'user', content: 'input' }, uuid: h.store.snapshot().active!.promptId });
@@ -115,7 +115,7 @@ async function selfTurn(h: Host) {
   await h.output({ type: 'result', subtype: 'success', result: '收到', user_message_uuid: h.store.snapshot().active!.promptId });
   expect(h.store.snapshot().active).toBeUndefined();
   await h.output({ type: 'system', subtype: 'task_notification', task_id: 'task-1', status: 'completed', summary: 'done' });
-  await h.output(text('总结'));
+  await h.output(first);
   return h.store.snapshot().vendorTurn!;
 }
 
@@ -304,6 +304,35 @@ it('keeps no streaming increments of a held turn in its checkpoint (review #6.1)
   await selfTurn(h);
   await h.output({ type: 'stream_event', parent_tool_use_id: null, event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '总' } } });
   expect(h.store.snapshot().vendorTurn!.lines).toHaveLength(1);
+});
+
+// With partial messages on, a turn's first frame is a stream increment; the complete message comes later.
+const streamed = (event: object) => ({ type: 'stream_event', parent_tool_use_id: null, event });
+const messageStart = streamed({ type: 'message_start', message: { id: 'm-s', model: 'model', role: 'assistant', content: [],
+  usage: { input_tokens: 1, output_tokens: 1 } } });
+
+it('declines a held turn that has only stream increments so far: interrupts it only for another occupant, says why once and keeps its later frames on the ended round (review r8 #1)', async () => {
+  for (const [reason, interrupted] of [['roleChanged', true], ['openFailed', false]] as const) {
+    const h = await hosted();
+    const held = await selfTurn(h, messageStart);
+    expect(held.lines).toEqual([]);
+    const target = held.parent.target;
+    expect(await h.decline(held.vendorTurnId, reason)).toEqual({ declined: true, interrupted });
+    expect(h.interrupt).toHaveBeenCalledTimes(interrupted ? 1 : 0);
+    const notices = () => h.seen().filter(r => r.kind === 'driver.activity' && r.activity?.kind === 'vendorEvent' &&
+      r.sourceRef === held.vendorTurnId + '/selfWake');
+    expect(notices()).toEqual([expect.objectContaining({ target, body: vendorTurnNotice(reason) })]);
+    // The rest of the same turn arrives: it is not held again and not announced as another turn.
+    await h.output(streamed({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '总' } }));
+    await h.output(text('总结'));
+    expect(h.store.snapshot().vendorTurn).toBeUndefined();
+    await h.output({ type: 'result', subtype: 'success', result: '总结' });
+    expect(h.seen().filter(r => r.kind === 'driver.vendorTurn' && r.event === 'started')).toEqual([
+      expect.objectContaining({ vendorTurnId: held.vendorTurnId })]);
+    expect(h.seen()).toContainEqual(expect.objectContaining({ kind: 'driver.activity', target, body: '总结' }));
+    expect(notices()).toHaveLength(1);
+    expect(h.store.snapshot().selfWake?.turn).toBeUndefined();
+  }
 });
 
 it('refuses a decline frame that fails its schema (review #6.3)', async () => {
