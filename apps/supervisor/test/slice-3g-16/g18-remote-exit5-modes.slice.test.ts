@@ -3,8 +3,8 @@ import { assertThreeWayLedgerZeroDiff, loadG18LiveHelpers } from './g18-ledger-c
 
 const { accountBindingRef, business, live } = await loadG18LiveHelpers();
 
-// Delayed Item 2a: Dual-instance remote Exit 5 bindAccount(carry) + selectAgent(clear) across generations with zero ledger diff.
-it('verifies remote bindAccount(carry) and selectAgent(clear) across generations with zero ledger diff', () => live(async nodes => {
+// Delayed Item 2a: Dual-instance remote Exit 5 selectAgent(carry, loginRef) + selectAgent(clear) across generations with zero ledger diff.
+it('verifies remote selectAgent(carry) and selectAgent(clear) across generations with zero ledger diff', () => live(async nodes => {
   const account = await nodes.registerAccount('codex');
   const scope = business('a');
   const seat = await nodes.spawn(account, 'codex', undefined, 'ModesSeat');
@@ -12,9 +12,9 @@ it('verifies remote bindAccount(carry) and selectAgent(clear) across generations
   const binding = accountBindingRef(seat, scope);
   const bindVersion = () => nodes.rows(binding.domain).find(r => r.id === binding.id)!.version;
 
-  await nodes.cli(['occupancy', 'bind-account'], seat, {
+  await nodes.cli(['occupancy', 'select-agent'], seat, {
     scope, occupancyGeneration: 1,
-    selection: { accountRef: account, driverId: 'codex', model: 'remote-model' }, mode: 'carry',
+    agent: { driverId: 'codex', execution: nodes.executor }, loginRef: account, model: 'remote-model', mode: 'carry',
   }, { expectedVersion: bindVersion() });
   await nodes.until(() => expect(nodes.row('occupancy.current', seat.roleId)).toMatchObject({ occupancyGeneration: 2 }), 15_000);
   const m2 = await nodes.round(seat, 'recall');

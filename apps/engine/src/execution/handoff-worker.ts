@@ -323,9 +323,7 @@ export function placementWorker(db: DatabaseSync, commit: Commit, release: (seat
       // was only accepted, and its receipt now becomes the terminal.
       if (latest.operation !== 'retireWorker') closeReceipt(tx, latest, stored => {
         if (!('result' in stored)) throw new Error('Handoff command did not commit');
-        const result = latest.operation === 'bindAccount' && 'selection' in stored.result
-          ? { ...stored.result, occupancyGeneration: published.result.occupancyGeneration } : published.result;
-        return { ...stored, status: 'applied', commitSequence: tx.commitSequence, result };
+        return { ...stored, status: 'applied', commitSequence: tx.commitSequence, result: published.result };
       });
       if (latest.operation === 'retireWorker') clearRetiredWorkerWakes(db, tx, role);
       else refreshWake(db, tx, role);

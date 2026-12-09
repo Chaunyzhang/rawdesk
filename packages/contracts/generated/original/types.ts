@@ -61,6 +61,7 @@ export type RoundActivityView = {
     state:             State;
     terminalSourceId?: string;
     unavailable:       Unavailable[];
+    vendorTurn?:       VendorTurnCause;
 }
 
 export type RoundActivityItem = {
@@ -151,6 +152,20 @@ export type Unavailable = {
 }
 
 export type Reason = "厂商未提供";
+
+/**
+ * This round carries a turn the vendor started on its own after parentRound ended. adopted:
+ * the round was opened for that turn. joined: the turn ran on this round before its own
+ * input.
+ */
+export type VendorTurnCause = {
+    disposition:  Disposition;
+    parentRound:  RoundRef;
+    taskIds:      string[];
+    vendorTurnId: string;
+}
+
+export type Disposition = "adopted" | "joined";
 
 /**
  * UTF-8 slice of the serialized item or progress reading for the requested source.

@@ -1,4 +1,5 @@
-import { controlRoute, executeOnHost } from './host-control.js';
+import { controlRoute, declineOnHost, executeOnHost } from './host-control.js';
+import { adoptionOpening, confirmDecline, settleVendorTurn, takeDecline, type VendorTurnDecision } from './vendor-turn.js';
 import { settleUnconfirmedAction, verifyApprovalLink } from './peer-approval.js';
 import { launchRef } from './peer-placement.js';
 import type { RoundRef } from '@rawdesk/contracts/driver';
@@ -173,8 +174,56 @@ export function mailSchedule(deps: {
       }
     }).catch(error => report(error, role.roleId)).finally(() => pendingPeers.delete(role.roleId));
   }
-  function drive(work: ReturnType<typeof recoverWakeWork>, localOccurrences = false) {
+  // The turn each role is adopting while its round W has not opened yet, and turns whose decline is on its way to the host.
+  const adopting = new Map<string, string>();
+  const declining = new Set<string>();
+  // A local wake on a hot tree settles only when the next round reuses the tree, so the database says when W left its open.
+  function clearAdopted() {
+    for (const [roleId, vendorTurnId] of adopting) if (!adoptionOpening(db, vendorTurnId)) adopting.delete(roleId);
+  }
+  function sendDecline(vendorTurnId: string) {
+    if (declining.has(vendorTurnId)) return;
+    declining.add(vendorTurnId);
+    let frame;
+    try { frame = change('execution.declineVendorTurn', tx => takeDecline(tx, vendorTurnId, options.launch)); }
+    catch (error) { declining.delete(vendorTurnId); report(error, vendorTurnId); return; }
+    if (!frame) { declining.delete(vendorTurnId); return; }
+    // Only the host's answer marks the decline delivered. Unsent, it goes again when the host announces the turn anew.
+    void broker<{ notSent?: true }>(options, declineOnHost(frame), lifetime.signal)
+      .then(answer => { if (!answer?.notSent) change('execution.declineDelivered', tx => confirmDecline(tx, frame)); })
+      .catch(error => { if (!(error instanceof BrokerNotConnected)) report(error, vendorTurnId); })
+      .finally(() => declining.delete(vendorTurnId));
+  }
+  // A held turn goes before the role's mail, occurrences and summary in the same pass. Its role takes no other open
+  // until the adoption commits; mail that arrives meanwhile goes into the adopted round once it opens.
+  function driveVendorTurns(ids: readonly string[]) {
+    const held = new Set<string>();
+    for (const id of ids) {
+      let decision: VendorTurnDecision;
+      try { decision = change('execution.settleVendorTurn', tx => settleVendorTurn(tx, id)); }
+      catch (error) { report(error, id); continue; }
+      if (decision.kind === 'decline') sendDecline(id);
+      if (decision.kind !== 'adopt') continue;
+      const { role } = decision;
+      held.add(role.roleId);
+      if (liveControls.has(role.roleId) || adopting.has(role.roleId)) continue;
+      adopting.set(role.roleId, id);
+      // A wake that returns without opening W frees the role here. One that opened W was freed by clearAdopted already.
+      // A failed one frees it for the next schedule, not at once.
+      const release = (again: boolean) => {
+        if (adopting.get(role.roleId) !== id) return;
+        adopting.delete(role.roleId);
+        if (again) setImmediate(schedule);
+      };
+      void wake(role).then(() => { settled(role); release(true); }, error => { report(error, role.roleId); release(false); });
+    }
+    return held;
+  }
+  function drive(work: Parameters<Parameters<typeof startTriggerPolling>[0]['dispatch']>[0], localOccurrences = false) {
     if (!active()) return;
+    clearAdopted();
+    const held = driveVendorTurns(work.vendorTurns ?? []);
+    const free = (roleId: string) => !held.has(roleId) && !(adopting.has(roleId) && !liveControls.has(roleId));
     const trigger = (id: string) => ({ id, nowMs: now(), ...(observation && { generation: observation.generation }) });
     for (const row of db.prepare(`SELECT c.id FROM current_rows c JOIN current_rows l ON l.domain='execution.remoteLaunch'
       AND l.id=c.value_json->>'$.attemptId' JOIN current_rows a ON a.domain='occupancy.attempt' AND a.id=l.id
@@ -206,18 +255,20 @@ export function mailSchedule(deps: {
       const saved = db.prepare("SELECT value_json FROM current_rows WHERE domain='execution.mailIntent' AND id=?").get(id);
       if (!saved) continue;
       const intent = JSON.parse(String(saved.value_json)) as MailIntent;
+      // A recorded adoption that never left is sent as recorded: the intent carries its turn.
+      if (intent.vendorTurn) held.add(intent.round.role.roleId);
       if (!intent.occurrence || onPeer(intent.round.role) || localOccurrences) launch(intent.round.role, intent, intent.occurrence && trigger(intent.occurrence.occurrenceId));
     }
     for (const occurrence of work.occurrences) {
-      if (!liveControls.has(occurrence.role.roleId) && (onPeer(occurrence.role) || localOccurrences)) launch(occurrence.role, undefined, trigger(occurrence.occurrenceId));
+      if (!liveControls.has(occurrence.role.roleId) && free(occurrence.role.roleId) && (onPeer(occurrence.role) || localOccurrences)) launch(occurrence.role, undefined, trigger(occurrence.occurrenceId));
     }
     for (const role of work.mail) {
       const control = liveControls.get(role.roleId);
       if (control) control.drive();
-      else launch(role);
+      else if (free(role.roleId)) launch(role);
     }
     // A summary handoff opens its round in the original session once that seat has no live round.
-    for (const row of waitingSummaries.all()) if (!liveControls.has(String(row.id))) launch({ ...world, roleId: String(row.id) });
+    for (const row of waitingSummaries.all()) if (!liveControls.has(String(row.id)) && free(String(row.id))) launch({ ...world, roleId: String(row.id) });
   }
   let lastPeerScan: number | undefined;
   function driveWithoutLocalHost() {

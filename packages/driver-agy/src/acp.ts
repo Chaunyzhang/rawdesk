@@ -6,6 +6,7 @@ import { checkExecutionFrame, type AuthenticatedRoundLink, type ExecutionFrame, 
 import { negotiate, sessionParameters, type AgySessionConfig } from './capabilities.js';
 import { nonEmptyString, object, permissionRequest, permissionResult, promptTerminal, type AgyPermission, type Fields,
   type Observation, type Prompt, type RpcId } from './events.js';
+import { isAllowedAgyMode } from './models.js';
 
 interface Session {
   models: string[];
@@ -28,7 +29,7 @@ export interface AcpHost {
   childTarget?(sessionId: string, callId: string): VendorRoundRef | undefined;
   session: HostSession;
   vendorConnectionGeneration: number;
-  // A permission mode was chosen for the role: agy's own questions go to the owner (every agy mode asks before some actions).
+  // A permission mode that asks was chosen for the role: agy's own questions go to the owner.
   ownerAsk?: boolean;
   // The host supplies its independently authenticated live state and consumed permit.
   authorize(frame: ExecutionFrame): { link: AuthenticatedRoundLink; live: LiveExecution };
@@ -108,10 +109,11 @@ export class AgyConnection implements TrustedExecutionPort {
     return this.request({ method: 'session/set_model', sessionId }, { sessionId, modelId });
   }
 
-  // ACP session modes: agy's own permission modes (Default, Accept edits, Auto, Plan).
+  // ACP session modes: only verified agy permission modes (Default, Plan) may be selected.
   setMode(sessionId: string, modeId: string) {
     const s = this.sessions.get(sessionId);
-    if (!s || s.active || s.recovery || s.changing || s.ambiguousTail || !s.modes?.includes(modeId)) throw new Error('ACP mode not available at this boundary');
+    if (!s || s.active || s.recovery || s.changing || s.ambiguousTail || !isAllowedAgyMode(modeId) || !s.modes?.includes(modeId))
+      throw new Error('ACP mode not available at this boundary');
     s.changing = this.nextId + 1;
     return this.request({ method: 'session/set_mode', sessionId }, { sessionId, modeId });
   }
@@ -132,6 +134,7 @@ export class AgyConnection implements TrustedExecutionPort {
       const pending = this.permissions.get(frame.originalRequestId);
       if (!pending || !equal(target, pending.report.target) || intent.toolCallId !== pending.report.toolCallId ||
           frame.parameterDigest !== pending.report.parameterDigest) return notSent;
+      if (intent.basis === 'ownerAnswer' && !pending.report.ownerAsk) throw new Error('ACCESS_DENIED');
       const cancel = ['expired', 'cancelled', 'invalid'].includes(intent.basis);
       const result = permissionResult(pending, intent.decision, cancel);
       this.permissions.delete(frame.originalRequestId);

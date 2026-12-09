@@ -82,19 +82,6 @@
           "x-result": {"$ref": "#/definitions/RegisteredAccount"}
         },
         {
-          "description": "Conditionally bind the selected account to this role and execution scope.",
-          "properties": {
-            "method": {"const": "occupancy.bindAccount"},
-            "target": {"$ref": "base.json#/definitions/RoleAddress"},
-            "params": {"$ref": "#/definitions/BindAccountParams"}
-          },
-          "x-kind": "command",
-          "x-owner": "occupancy",
-          "x-callers": ["owner", "role"],
-          "x-result": {"$ref": "#/definitions/AccountBinding"},
-          "required": ["expectedVersion"]
-        },
-        {
           "description": "Request a stop of the selected native child under its original parent round.",
           "properties": {
             "method": {"const": "occupancy.stopSubagent"},
@@ -295,19 +282,6 @@
       },
       "required": ["role", "occupancyGeneration", "state"],
       "allOf": [{"if": {"properties": {"state": {"const": "pendingHandoff"}}, "required": ["state"]}, "then": {"required": ["handoffId"]}}]
-    },
-    "BindAccountParams": {
-      "description": "On an occupied role the caller explicitly chooses a handoff mode.",
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "selection": {"$ref": "#/definitions/HarnessSelection"},
-        "scope": {"$ref": "base.json#/definitions/ExecutionScope"},
-        "occupancyGeneration": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
-        "mode": {"$ref": "#/definitions/ReplaceOccupancyParams/properties/mode"}
-      },
-      "required": ["selection", "scope", "occupancyGeneration"],
-      "allOf": [{"if": {"properties": {"occupancyGeneration": {"minimum": 1}}}, "then": {"required": ["mode"]}}]
     },
     "AccountBinding": {
       "type": "object",
@@ -626,7 +600,7 @@
     "SelectAgentParams": {
       "type": "object", "additionalProperties": false,
       "properties": {
-        "agent": {"$ref": "#/definitions/AgentRef"}, "model": {"type": ["string", "null"], "minLength": 1},
+        "agent": {"$ref": "#/definitions/AgentRef"}, "loginRef": {"type": "string", "minLength": 1}, "model": {"type": ["string", "null"], "minLength": 1},
         "reasoningEffort": {"description": "Reasoning effort for the selected model; null selects the vendor default.", "type": ["string", "null"], "minLength": 1},
         "permissionMode": {"description": "The Agent's own permission mode, by the ID the Agent reports; null clears it, so the Agent starts in its usual setup and RawDesk answers its permission questions.", "type": ["string", "null"], "minLength": 1},
         "scope": {"$ref": "base.json#/definitions/ExecutionScope"},

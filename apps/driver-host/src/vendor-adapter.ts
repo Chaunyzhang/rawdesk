@@ -6,7 +6,7 @@ import type { AgentModel, AgentPermissionMode, AuthenticatedRoundLink, Execution
 import type { TreeOutput } from '@rawdesk/contracts/tree';
 import { AgyConnection } from '@rawdesk/driver-agy/acp';
 import { nonEmptyString, type Observation } from '@rawdesk/driver-agy/events';
-import { agyModeTable, agyModelTable } from '@rawdesk/driver-agy/models';
+import { agyAsksOwner, agyModeTable, agyModelTable, isAllowedAgyMode } from '@rawdesk/driver-agy/models';
 import { CodexAppServer, initializeCodex, openCodexThread, type CodexStdio } from '@rawdesk/driver-codex/app-server';
 import { fields, type Fields, type Evidence, type TurnBinding } from '@rawdesk/driver-codex/events';
 
@@ -19,6 +19,8 @@ interface Ports {
   reasoningEffort?: string;
   // The Agent's own permission mode the role chose. Absent: the Agent's usual setup, and RawDesk answers its questions.
   permissionMode?: string;
+  // The default permission mode agy reported on session/new, used to switch back when resuming with no mode chosen.
+  defaultPermissionMode?: string;
   live(frame: ExecutionFrame): { link: AuthenticatedRoundLink; execution: LiveExecution };
   resolveCredential?(ref: string, frame: ExecutionFrame): string | undefined | Promise<string | undefined>;
   childSession?(id: string): VendorRoundRef | undefined;
@@ -88,7 +90,7 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
   };
   const generation = p.generation ?? p.resume?.generation ?? 1;
   let outputSequence = 0;
-  const agy = driver === 'agy' ? new AgyConnection({ session: p.session, vendorConnectionGeneration: generation, ...(p.permissionMode && { ownerAsk: true }), ...(p.childSession && { childSession: p.childSession }), ...(p.childTarget && { childTarget: p.childTarget }),
+  const agy = driver === 'agy' ? new AgyConnection({ session: p.session, vendorConnectionGeneration: generation, ...(agyAsksOwner(p.permissionMode) && { ownerAsk: true }), ...(p.childSession && { childSession: p.childSession }), ...(p.childTarget && { childTarget: p.childTarget }),
     resumeRefused: refused,
     resumedOther(id, sourceRef) { if (p.resume) pending.get(id)?.reject(new NativeResumeRefused('sessionMismatch', sourceRef)); },
     authorize(frame) { const { link, execution } = p.live(frame); return { link, live: execution }; },
@@ -224,7 +226,15 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
         let model = ready.result.models && fields(ready.result.models).currentModelId;
         if (p.model && model !== p.model) { await request(agy.setModel(sessionId, p.model)); model = p.model; }
         const mode = ready.result.modes && fields(ready.result.modes).currentModeId;
-        if (p.permissionMode && mode !== p.permissionMode) await request(agy.setMode(sessionId, p.permissionMode));
+        if (p.permissionMode) {
+          if (!isAllowedAgyMode(p.permissionMode)) throw Error('ACP mode not available at this boundary');
+          if (mode !== p.permissionMode) await request(agy.setMode(sessionId, p.permissionMode));
+        } else if (resumeId && ready.result.modes !== undefined) {
+          const targetDefault = p.defaultPermissionMode ?? (permissionModes?.some(row => row.mode === 'default') ? 'default' : undefined);
+          if (targetDefault && mode !== targetDefault && permissionModes?.some(row => row.mode === targetDefault)) {
+            await request(agy.setMode(sessionId, targetDefault));
+          }
+        }
         actualModel = nonEmptyString(model) ? model : undefined;
         return { sessionId, resumable: !!(agy.handshake?.resume || agy.handshake?.load), version,
           model: actualModel, handshake: agy.handshake!, modes: ready.result.modes, configOptions: ready.result.configOptions, sourceRef: ready.evidence.sourceRef };

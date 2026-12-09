@@ -27,6 +27,8 @@ import { reapFixtureProcesses, recordFixtureProcess, witnessFixtureFamily } from
 import { dispatchControls, hostDispatch } from '../../../src/host-dispatch.js';
 import { launchMessages, reportMessages } from '../../../src/host-messages.js';
 import { hostSessions, type Host } from '../../../src/host-session.js';
+import { hostTools } from '../../../src/host-tools.js';
+import { resolveGitTools } from '@rawdesk/system-integrations/git/resolve';
 
 const spawnedTrees = vi.hoisted(() => new Map<string, Map<ChildProcess, Promise<void>>>());
 
@@ -146,8 +148,12 @@ type ChainFixture = { world: WorldAddress; workspace: WorkspaceRef; cfg: string;
 
 type MailboxExercise = {
   driver: 'claude' | 'codex' | 'agy'; program: string;
+  // Off by default: the supervisor's tool sessions are stubs and no tool hook is answered.
+  // On: the real host tools answer the vendor's tool hooks and approval checks through the engine.
+  tools?: true;
   run(f: { client: ReturnType<typeof engineAt>; world: WorldAddress; role: RoleAddress; workspace: WorkspaceRef;
-    scope: { scope: string; worldId: string; scopeId: string }; root: string; db: DatabaseSync }): Promise<void>;
+    scope: { scope: string; worldId: string; scopeId: string }; root: string; db: DatabaseSync;
+    authorise(method: string, targetId: string, params: Record<string, unknown>, expectedVersion: number): Promise<void> }): Promise<void>;
 };
 export const proveMailbox = (scenario: string) => runMailbox(scenario);
 export const proveWorldChain = (chain: (fixture: ChainFixture) => Promise<void>) => runMailbox('world-chain', chain);
@@ -212,10 +218,15 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
     if (cancelAllocation) resolvingSeats.clear();
     return async () => { forgotten.push(pid); };
   };
+  const toolWriters = new Map();
+  const realTools = exercise?.tools && hostTools({ sockets, hosts, gitTools: await resolveGitTools(), writers: toolWriters, transfers: new Map(),
+    writerCall: (_writer, action, value) => privateCall(action, value as object), local,
+    supervisor: { endpointFor: () => supervisor.endpointFor() } as any });
   const services = { instanceRoot: root, local, sockets, hosts, stopping, onError, writers: new Map(), transfers: new Map(),
     development: undefined, retire() {}, writerCall: async () => { throw Error('Unexpected handoff'); },
-    releaseSeatTree: async () => {}, tools: { forgetHost() {}, adopt() {}, closeToolReports() {} } };
-  const messages = new Map(Object.entries({ ...supervisorRuntime.launchMessages(services), ...supervisorRuntime.reportMessages({ ...services, closeToolReports: services.tools.closeToolReports } as any) }));
+    releaseSeatTree: async () => {}, tools: realTools || { forgetHost() {}, adopt() {}, closeToolReports() {} } };
+  const messages = new Map(Object.entries({ ...supervisorRuntime.launchMessages(services), ...realTools && realTools.messages,
+    ...supervisorRuntime.reportMessages({ ...services, closeToolReports: services.tools.closeToolReports } as any) }));
   const originalV2 = Promise.withResolvers<Host>();
   const waitingLookup = Promise.withResolvers<string>();
   const terminal = Promise.withResolvers<void>();
@@ -279,7 +290,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
   }
   const serveHost = supervisorRuntime.hostSessions({ ...services, messages } as any);
   const serve = supervisorRuntime.hostDispatch({ ...services, releaseSeatTree: releaseTree, key, resolvingSeats, recordHost, serveHost, handlers: new Map(Object.entries({ ...supervisorRuntime.dispatchControls(services as any), treeControl, holder,
-      approval: (_notification: unknown, socket: Socket) => { socket.end(JSON.stringify({ value: null }) + '\n'); } })),
+      approval: realTools ? realTools.approval : (_notification: unknown, socket: Socket) => { socket.end(JSON.stringify({ value: null }) + '\n'); } })),
     ...(scenario === 'agy-child' && { verifyBuild(build: { buildId: string; artifactDigest: string }) {
       if (build.buildId !== 'v1' || build.artifactDigest !== '1'.repeat(64)) throw Error('Untrusted build');
       return Promise.resolve();
@@ -454,8 +465,8 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
     db = new DatabaseSync(layout.worldDatabase(root, world.worldId), { readOnly: true });
     const role = (key: string) => ({ ...world, roleId: presetRoleId(world.worldId, key) });
     const scope = { scope: 'node', worldId: world.worldId, scopeId: businessId };
-    const select = (target: typeof world) => cmd('occupancy.selectAgent', target, { scope, agent: { execution: local, driverId: driver },
-      model: 'fixture-model', occupancyGeneration: 0 }, 0);
+    const select = (target: typeof world, loginRef?: string) => cmd('occupancy.selectAgent', target, { scope, agent: { execution: local, driverId: driver },
+      ...(loginRef && { loginRef }), model: 'fixture-model', occupancyGeneration: 0 }, 0);
     let accountRef: string;
     if (directSelection) {
       expect(db.prepare("SELECT id FROM current_rows WHERE domain='occupancy.account'").get()).toBeUndefined();
@@ -466,7 +477,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
         configRef: 'official', authMode: scenario === 'pricing' ? 'apiKey' : 'subscription' })).result.accountRef;
     }
     if (timing) {
-      await cmd('occupancy.bindAccount', role('raw'), { scope, occupancyGeneration: 0, selection: { accountRef, driverId: driver, model: 'fixture-model' } }, 0);
+      await select(role('raw'), accountRef);
       await probes.deliveries(client, world, workspace, db, root);
       expect(errors, errors.join('\n')).toEqual([]);
       return;
@@ -477,6 +488,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
       if (receipt.error) throw Error(JSON.stringify(receipt.error));
       return receipt.result;
     };
+    if (realTools) toolWriters.set(world.worldId, { world, engineLaunchId: launch });
     const authorise = async (method: string, targetId: string, params: Record<string, unknown>, expectedVersion: number) => {
       const command = { protocolMajor: 1, method, commandId: randomUUID(), target: world, params, expectedVersion };
       const { result: challenge } = await cmd('owner.challenge', world, challengeRequest(command, targetId));
@@ -486,9 +498,8 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
     };
     if (exercise) {
       const targetRole = role('pm');
-      await cmd('occupancy.bindAccount', targetRole, { scope, occupancyGeneration: 0,
-        selection: { accountRef, driverId: driver, model: 'fixture-model' } }, 0);
-      await exercise.run({ client, world, role: targetRole, workspace, scope, root, db });
+      await select(targetRole, accountRef);
+      await exercise.run({ client, world, role: targetRole, workspace, scope, root, db, authorise });
       expect(errors).toEqual([]);
       return;
     }
@@ -515,7 +526,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
           return relay(session, message);
         });
       }
-      await cmd('occupancy.bindAccount', targetRole, { scope, occupancyGeneration: 0, selection: { accountRef, driverId: driver, model: 'fixture-model' } }, 0);
+      await select(targetRole, accountRef);
       await cmd('conversation.send', world, { ...scope, workspace, recipients: [targetRole], mentions: [targetRole],
         messageId: 'form-mail', conversationId: 'forms', body: 'secret form' });
       const formRow = db.prepare("SELECT value_json FROM current_rows WHERE domain='execution.providerRequest' AND value_json->>'$.form.vendorRequestId'='310'");
@@ -568,7 +579,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
     }
     if (scenario === 'pricing') {
       const targetRole = role('pm');
-      await cmd('occupancy.bindAccount', targetRole, { scope, occupancyGeneration: 0, selection: { accountRef, driverId: driver, model: 'fixture-model' } }, 0);
+      await select(targetRole, accountRef);
       const discovery = await listenLocal(endpoint, 'supervisor', async function* (frame) {
         if (frame.kind === 'discover') yield registration;
       });
@@ -625,8 +636,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
           target: world, params: { roleId: targetRole.roleId } } as any);
         return page.events.find((e: any) => e.kind === 'activity.roleSnapshot').data;
       };
-      await cmd('occupancy.bindAccount', targetRole, { scope, occupancyGeneration: 0,
-        selection: { accountRef, driverId: driver, model: 'fixture-model' } }, 0);
+      await select(targetRole, accountRef);
       const mail = (id: string) => cmd('conversation.send', world, { ...scope, workspace, recipients: [targetRole], mentions: [targetRole],
         messageId: id, conversationId: 'children', body: id });
       await mail('start-child');
@@ -723,8 +733,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
           target: world, params: { roleId: targetRole.roleId } } as any);
         return snapshot.events.find((e: any) => e.kind === 'activity.roleSnapshot').data;
       };
-      await cmd('occupancy.bindAccount', targetRole, { scope, occupancyGeneration: 0,
-        selection: { accountRef, driverId: driver, model: 'fixture-model' } }, 0);
+      await select(targetRole, accountRef);
       await cmd('conversation.send', world, { ...scope, workspace, recipients: [targetRole], mentions: [targetRole],
         messageId: 'tool-mail', conversationId: 'shell', body: 'start a background shell' });
       const live = { kind: 'tool', requestId: 'shell-1', state: 'live' };
@@ -801,7 +810,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
       const targetRole = role(id);
       if (directSelection) {
         if (id !== 'pm') await select(targetRole);
-      } else await cmd('occupancy.bindAccount', targetRole, { scope, occupancyGeneration: 0, selection: { accountRef, driverId: driver, model: 'fixture-model' } }, 0);
+      } else await select(targetRole, accountRef);
       await cmd('conversation.send', world, { ...scope, workspace, recipients: [targetRole], mentions: [targetRole], messageId: id, conversationId: id, body: 'mail-' + targetRole.roleId });
     }
     const state = () => db!.prepare("SELECT value_json FROM current_rows WHERE domain IN ('occupancy.attempt','execution.reconnect')").all().map(r => JSON.parse(String(r.value_json)));
@@ -929,7 +938,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
     cancelAllocation = true;
     const newRole = role('raw');
     if (directSelection) await select(newRole);
-    else await cmd('occupancy.bindAccount', newRole, { scope, occupancyGeneration: 0, selection: { accountRef, driverId: driver, model: 'fixture-model' } }, 0);
+    else await select(newRole, accountRef);
     await sendMail('raw', 'cancelled-allocation', 'close before open');
     await vi.waitFor(() => {
       expect(registrations.length).toBeGreaterThan(1);

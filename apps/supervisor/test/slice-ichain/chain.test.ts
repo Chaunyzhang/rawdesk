@@ -121,8 +121,8 @@ it('runs a new business from the owner through RAW, PM and a temporary worker an
     expect(registration.status).toBe('applied');
     const accountRef = (registration as { result: { accountRef: string } }).result.accountRef;
     const home = (await query('agents.bindings', world)).roles.find((entry: any) => entry.role.roleId === raw.roleId);
-    const bound = await client.command({ ...wire('occupancy.bindAccount', raw,
-      { scope: home.scope, selection: { accountRef }, occupancyGeneration: home.occupancyGeneration }), expectedVersion: home.bindingVersion } as any);
+    const bound = await client.command({ ...wire('occupancy.selectAgent', raw,
+      { scope: home.scope, agent: { execution: { deviceId, instanceId }, driverId: 'claude' }, loginRef: accountRef, occupancyGeneration: home.occupancyGeneration }), expectedVersion: home.bindingVersion } as any);
     expect(bound.status).toBe('applied');
     const first = await client.command(wire('conversation.send', world, { ...start, workspace, recipients: [raw],
       conversationId: 'owner/raw' }) as any);

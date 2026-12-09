@@ -39,7 +39,7 @@ export function workCommands(deps: {
 }) {
   const { options, world, db, writer, commit, mutations, artifactStore, liveControls, committed, schedule } = deps;
   const formReply = inboxFormReplies(options, world, db, writer, commit, committed);
-  const permissionAnswer = inboxPermissionAnswers(world, db, writer, liveControls, committed);
+  const permissionAnswer = inboxPermissionAnswers(world, db, writer, liveControls, committed, schedule);
   function deliveryFailure(reason: unknown, commandId: string): FailedReceipt {
     const problem = failure(reason, commandId);
     return { commandId, status: problem.error.code === 'EFFECT_UNKNOWN' ? 'needsReconciliation' : 'failed', ...problem };
@@ -189,7 +189,7 @@ export function workCommands(deps: {
         return { ...receipt, result, commitSequence: Math.max(receipt.commitSequence, Number(row.commit_sequence)) };
       }
       if (command.method.startsWith('wakeups.') || ['conversation.send', 'assignments.dispatch', 'assignments.delegate', 'assignments.deliver', 'assignments.returnForRework', 'assignments.putTodo',
-        'inbox.ask', 'inbox.requestMaterial', 'inbox.reply', 'inbox.withdraw', 'occupancy.bindAccount', 'occupancy.resume', 'actions.reconcile', 'pricing.publish']
+        'inbox.ask', 'inbox.requestMaterial', 'inbox.reply', 'inbox.withdraw', 'occupancy.resume', 'actions.reconcile', 'pricing.publish']
         .includes(command.method)) setImmediate(schedule);
     }
     return receipt;

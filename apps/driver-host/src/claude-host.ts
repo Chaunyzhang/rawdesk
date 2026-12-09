@@ -15,9 +15,10 @@ import type { FrameHeader, ResolvedWorkspace } from '@rawdesk/contracts/driver';
 import type { VendorInvocation } from '@rawdesk/contracts/approval';
 import { modelUsageDifferences } from '@rawdesk/contracts/round';
 import type { TreeChallenge, TreeOutput } from '@rawdesk/contracts/tree';
+import { claudeAsksOwner } from '@rawdesk/driver-claude/events';
 import { claudeDriverVersion, type TreeProcessPort } from '@rawdesk/driver-claude/sdk';
 import type { ClaudeOpeningContext } from '@rawdesk/driver-claude/capabilities';
-import { type ExecutionFrame, type OpenRound as HarnessOpen, type LiveExecution } from '@rawdesk/contracts/harness';
+import { type DeclineVendorTurn, type ExecutionFrame, type HostOpen as HarnessOpen, type LiveExecution, type OpenRound } from '@rawdesk/contracts/harness';
 import { CheckpointFile, claudeRequests } from './checkpoint.js';
 import { childToolLive } from './child-observations.js';
 import { markHostOpen } from './open-timing.js';
@@ -128,8 +129,9 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
     return reports.length === 0 && !extraReports?.length;
   }
   async function retireIfDrained(owner: EngineConnection) {
+    // A turn the CLI started on its own still waits for the engine: the CLI is not idle.
     if (attached !== owner || retiring || connection !== owner || checkpoint.snapshot().active || !drained() ||
-        claudeRequests(checkpoint.snapshot()).length) return;
+        claudeRequests(checkpoint.snapshot()).length || checkpoint.snapshot().vendorTurn) return;
     retiring = true;
     await call('retire');
     await (initial.recovery ? session.finished : vendorEOF.promise);
@@ -221,7 +223,7 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
   const vendorInstanceId = checkpoint.snapshot().seat?.vendorInstanceId ?? randomUUID();
   const openings = new WeakMap<ClaudeBootstrap, ClaudeOpeningContext>();
   const readCredentials = rootCredentialReader(driverLaunchId, call);
-  const session = new HostedSession<HarnessOpen>(checkpoint, {
+  const session = new HostedSession<OpenRound>(checkpoint, {
     async rawdeskMcpUrl() {
       const url = await mcpReady.promise;
       publishing = true;
@@ -273,13 +275,16 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
     async decide() {
       return { behavior: 'allow' };
     },
+    // Only the world's own instance can open a round for this CLI's own turn; a remote execution records it on the ended round.
+    adoptsVendorTurns: () => sameInstance(boot.open.header.sender, boot.open.permit.binding.execution),
   }, driverLaunchId);
   const executions = new Map<string, LiveExecution>();
   const seat = open.permit.binding.round;
   const endpoint = await hosts.bind(checkpoint, {
     execution: open.permit.binding.execution, role: seat.role, sessionId: seat.sessionId, occupancyGeneration: seat.occupancyGeneration,
     driverId: hosts.driverId, driverVersion: hosts.driverVersion, vendorInstanceId,
-  }, initial.recovery?.generation ?? 1, claudeProtocol(session), {
+  }, initial.recovery?.generation ?? 1, claudeProtocol(session, () =>
+    claudeAsksOwner(boot.config.permissionMode ?? checkpoint.snapshot().admission?.permit.binding.permissionMode)), {
     async issuedOpen(id) {
       const original = negotiated.get(connection)?.issued;
       return original?.originalRequestId === id ? original : undefined;
@@ -349,6 +354,13 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
         error => send({ method: 'controlled', id: message.id, error: String(error) }));
       return;
     }
+    if (message.method === 'declineVendorTurn') {
+      const { frame } = message as HostMessage & { frame: DeclineVendorTurn };
+      void session.declineVendorTurn(connection, frame).then(
+        result => send({ method: 'controlled', id: message.id, result }),
+        error => send({ method: 'controlled', id: message.id, error: String(error) }));
+      return;
+    }
     if (message.method === 'probeTool') {
       const { header, request, pending: needsPending } = message as unknown as {
         header: FrameHeader; request: VendorInvocation; pending: boolean };
@@ -401,6 +413,8 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
           send({ method: 'attached', id: challenge.challenge }, error => {
             if (!error) { attached = owner; checkRetirement(owner); }
           });
+          // A held turn waits for this engine's decision. The engine that reconnected may never have heard of it.
+          void session.announceHeld().catch(() => {});
         },
         error => send({ method: 'attached', id: challenge.challenge, error: String(error) }));
       return;

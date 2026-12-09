@@ -17,10 +17,10 @@ import type { AuthenticatedCaller, DomainChanges, TransactionReader } from './po
 import { checkSessionWrite, sameInstance } from './session-caller.js';
 
 type Method = 'occupancy.start' | 'occupancy.replace' | 'occupancy.reset' | 'occupancy.close';
-type Request = HarnessRequest<Method | 'occupancy.bindAccount'>;
+type Request = HarnessRequest<Method | 'occupancy.selectAgent'>;
 const validRequest = getValidator('#');
 const operations = { 'occupancy.start': 'start', 'occupancy.replace': 'replace', 'occupancy.reset': 'reset',
-  'occupancy.close': 'close', 'occupancy.bindAccount': 'bindAccount' } as const;
+  'occupancy.close': 'close', 'occupancy.selectAgent': 'selectAgent' } as const;
 
 export type PlacementTarget = {
   handoffId: string; commandId: string; role: RoleAddress; scope: ExecutionScope; mode: Mode;
@@ -40,8 +40,8 @@ export interface OccupancyCommandPorts extends Omit<AccountCommandPorts, 'handof
   closeWorker: CommandHandler;
 }
 
-export function placementFailure(commandId: string, code: ErrorCode, location: string): FailedReceipt {
-  return { commandId, status: 'failed', error: { code, location, correlationId: commandId,
+export function placementFailure(commandId: string, code: ErrorCode, location: string, hint?: string): FailedReceipt {
+  return { commandId, status: 'failed', ...(hint && { hint }), error: { code, location, correlationId: commandId,
     retry: code === 'WRITE_CONFLICT' || code === 'EFFECT_UNKNOWN' ? 'reconcileFirst' :
       code === 'INVALID_ARGUMENT' ? 'correctInput' : 'none' } };
 }
@@ -78,9 +78,11 @@ function previousSelection(tx: TransactionReader, role: RoleAddress, scope: Exec
 export function occupancyHandlers(services: OccupancyCommandPorts) {
   function decide(tx: TransactionReader, request: Request, caller: AuthenticatedCaller, accountIntent?: AccountBinding) {
     const { target: role, commandId, method, params } = request;
-    const fail = (code: ErrorCode, location: string) => placementFailure(commandId, code, location);
+    const fail = (code: ErrorCode, location: string, hint?: string) => placementFailure(commandId, code, location, hint);
     const denied = checkHarnessCaller(request, caller);
     if (denied) return fail(denied, 'target');
+    if (caller.principal === 'role' && !accountIntent && 'selection' in params && params.selection?.permissionMode !== undefined)
+      return fail('ACCESS_DENIED', 'params.selection.permissionMode');
     const legacyClose = method === 'occupancy.close' && !('kind' in request.params);
     if (!legacyClose && !canAppointRole(tx, role)) return fail('NOT_FOUND', 'target.roleId');
     const current = tx.readRow(currentRef(role))?.value;
@@ -132,7 +134,7 @@ export function occupancyHandlers(services: OccupancyCommandPorts) {
       // Only a selection this command names is checked. The role's own selection was checked when it was made.
       const named = !accountIntent && 'selection' in params && params.selection !== undefined;
       const checked = accountIntent?.selection ?? (named ? checkSelection(merged, registered && services.modelFacts?.(tx, registered.account)) : merged);
-      if ('invalid' in checked) return fail('INVALID_ARGUMENT', 'params.selection.' + checked.invalid);
+      if ('invalid' in checked) return fail('INVALID_ARGUMENT', 'params.selection.' + checked.invalid, checked.hint);
       const selection = checked;
       const mode = 'mode' in params && params.mode ? params.mode : 'clear';
       const deviceId = 'deviceId' in params ? params.deviceId : undefined;

@@ -12,7 +12,7 @@ import type { HostSession, OpenRoundV2, TreeRef, VendorRoundRef } from '@rawdesk
 import type { OccupancyStatus, RoundAttempt, RoundRef, SummaryHandoffStatus } from '@rawdesk/contracts/round';
 import { placementStatus } from '@rawdesk/command-runtime/harness-ports';
 import { admitWorkRound, workDirectory, workScope } from '@rawdesk/command-runtime/assignment-commands';
-import { admitRound } from '@rawdesk/command-runtime/admit-round';
+import { admitRound, admitStartedRound } from '@rawdesk/command-runtime/admit-round';
 import { readSummary, summaryRef, summaryWriteMs, type SummaryHandoff } from '@rawdesk/occupancy/handoff';
 import { submitSettings } from '@rawdesk/occupancy/applied-settings';
 import { type RoleInput } from './role-input.js';
@@ -86,6 +86,8 @@ export type MailIntent = {
   occurrence?: WakeOccurrence;
   // The summary round of this handoff. Its only input is the writing request; it takes no mail.
   summary?: { handoffId: string; prompt: string };
+  // A turn the vendor started on its own after round parentRound ended. The round takes no mail; the turn is its input.
+  vendorTurn?: { id: string; parentRound: RoundRef };
 };
 
 export const intentRef = (attemptId: string) => ({ domain: 'execution.mailIntent', id: attemptId });
@@ -313,6 +315,8 @@ export type WakeRequest = {
     boundary: SafeBoundary;
   };
   summary?: { handoffId: string; nowMs: number };
+  // Adopt this held vendor turn, in the scope and under the command of its parent round.
+  vendorTurn?: { id: string; parentRound: RoundRef; scope: ExecutionScope; commandId: string };
 };
 
 // A summary handoff waiting for its round in the original session, with a writing request ready.
@@ -542,10 +546,12 @@ export function prepareMailWake(db: DatabaseSync, tx: WriteTransaction, budget: 
   const summary = request.summary && waitingSummary(tx, round.role);
   if (request.summary && (summary?.handoffId !== request.summary.handoffId || summary.session.sessionId !== round.sessionId ||
       summary.record.generation !== round.occupancyGeneration)) return;
-  const trigger = !summary && request.occurrence && occurrenceSelection(db, tx, round.role, request.occurrence);
-  const mailWake = summary || request.occurrence ? undefined : currentMailWake(db, tx, round.role, request.mailSelection);
+  const adopting = !summary && request.vendorTurn;
+  const trigger = !summary && !adopting && request.occurrence && occurrenceSelection(db, tx, round.role, request.occurrence);
+  const mailWake = summary || adopting || request.occurrence ? undefined : currentMailWake(db, tx, round.role, request.mailSelection);
   // The summary round runs in the scope frozen at handoff, wherever the original seat works.
-  const selected = summary ? { scope: summary.session.scope, workspace: request.workspace } : trigger || mailWake?.selection;
+  const selected = summary ? { scope: summary.session.scope, workspace: request.workspace } :
+    adopting ? { scope: adopting.scope, workspace: request.workspace } : trigger || mailWake?.selection;
   if (!selected) return;
   const { scope, workspace } = selected;
   const { roleInput } = request;
@@ -585,13 +591,15 @@ export function prepareMailWake(db: DatabaseSync, tx: WriteTransaction, budget: 
       ? { version: current.version, value } : tx.readRow(ref),
   };
   // Ordinary dispatch is held during a summary handoff. Only its own round is admitted, on the original account and scope.
-  const decision = summary ? admitRound(admission, budget, round, estimate) : admitWorkRound(admission, budget, round, estimate);
+  // An adopted turn is already running: past the limits it is recorded with no hold rather than refused.
+  const decision = summary ? admitRound(admission, budget, round, estimate) :
+    adopting ? admitStartedRound(admission, budget, round, estimate) : admitWorkRound(admission, budget, round, estimate);
   if ('paused' in decision) return;
   tx.apply(decision.changes);
   if (!decision.admitted) return;
   let defaultWorkspace: WorkspaceRef | undefined;
   const placed = currentPlacement(tx, round.role);
-  const pool = summary ? [] : mailWake?.candidates ?? readInFlightMailbox(db, round.role);
+  const pool = summary || adopting ? [] : mailWake?.candidates ?? readInFlightMailbox(db, round.role);
   const selectedEntries = pool.filter(({ mail: message, assignment }) => {
     if (!isDeepStrictEqual(mailScope(tx, round.role, message, assignment), scope)) return false;
     // A historical selector can be archived. Its own wake uses only current non-group duties.
@@ -603,6 +611,8 @@ export function prepareMailWake(db: DatabaseSync, tx: WriteTransaction, budget: 
   if (roleInput) tx.apply(submitSettings(tx, round, roleInput));
   const origin = summary ? { causeId: summary.handoffId, commandId: summary.record.commandId, conversationId: 'owner/' + round.role.roleId,
     summary: { handoffId: summary.handoffId, prompt: summary.prompt! } } :
+    adopting ? { causeId: adopting.id, commandId: adopting.commandId, conversationId: 'owner/' + round.role.roleId,
+      vendorTurn: { id: adopting.id, parentRound: adopting.parentRound } } :
     trigger ? { causeId: trigger.occurrence.occurrenceId, commandId: trigger.occurrence.receipt.commandId,
     conversationId: trigger.conversationId, occurrence: trigger.occurrence } : {
     causeId: mailWake!.first.messageId, commandId: mailWake!.first.commandId, conversationId: mailWake!.first.conversationId,

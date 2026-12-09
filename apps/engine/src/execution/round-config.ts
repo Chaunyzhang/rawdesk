@@ -63,6 +63,8 @@ export function assignmentSettings(options: Start, world: WorldAddress, db?: Dat
     const scope = readExecutionScope(world.worldId, creator ?? worker);
     const params = request?.params;
     const qualified = params && 'instanceId' in params ? params : undefined;
+    if (request && creator && qualified?.selection?.permissionMode !== undefined)
+      return placementFailure(request.commandId, 'ACCESS_DENIED', 'params.selection.permissionMode');
     // Remote placement resolves its Agent on the execution device. Reading a
     // local launch profile here would make an unrelated local error block it.
     const remote = qualified && !sameInstance(qualified, options.instance);
@@ -81,7 +83,7 @@ export function assignmentSettings(options: Start, world: WorldAddress, db?: Dat
     const checked = request && merged && qualified?.selection
       ? checkSelection(merged, registered ? loginModelFacts(root, options.instance, registered.account) : undefined) : merged;
     // A failed check means the request named the selection, so the request is present.
-    if (checked && 'invalid' in checked) return placementFailure(request!.commandId, 'INVALID_ARGUMENT', 'params.selection.' + checked.invalid);
+    if (checked && 'invalid' in checked) return placementFailure(request!.commandId, 'INVALID_ARGUMENT', 'params.selection.' + checked.invalid, checked.hint);
     const selection = checked;
     const inheritedRows = inherited && !qualified?.selection && registered ? [inheritedBindingChange(worker.role,
       readExecutionScope(world.worldId, worker))] : [];

@@ -7,13 +7,15 @@ import { isDeepStrictEqual } from 'node:util';
 import type { PendingVendorRequest, VendorRoundRef } from '@rawdesk/contracts/driver';
 import type { FrameHeader, TreeIdentityReport, TreeOutput } from '@rawdesk/contracts/tree';
 import { translateClaudeControlLine } from '@rawdesk/driver-claude/control';
-import { parameterDigest, withdrawRequest, type AppliedConfig } from '@rawdesk/driver-claude/events';
+import { claudeAsksOwner, parameterDigest, withdrawRequest, type AppliedConfig } from '@rawdesk/driver-claude/events';
 import { denyPreToolUse, type PreToolRound, type PreToolUseHooks } from '@rawdesk/driver-claude/pre-tool';
 import { attachClaude, listedPermissions, type AttachedPipe } from '@rawdesk/driver-claude/reattach';
 import { claudeDriverVersion, type PermissionCall, type PermissionDecision, type SessionConfig } from '@rawdesk/driver-claude/sdk';
-import { CheckpointFile, claudeRequests, enqueueHarnessReport, enqueue, reconcileResultUsage, waitingClaudeHook, type ModelUsageDifferences, type SessionCheckpoint } from './checkpoint.js';
+import { CheckpointFile, childRequestKey, claudeRequests, dropApprovedPreToolUse, dropOwnerAnswer, enqueueHarnessReport, enqueue,
+  hasApprovedPreToolUse, reconcileResultUsage, waitingClaudeHook, type ModelUsageDifferences, type SessionCheckpoint } from './checkpoint.js';
 import { denialText } from './subagent-text.js';
-import { answeredClaudeRequest, claudeControlRequest, claudeSelfWake, recordClaudeReports, reportSession, withdrawClaudeRequests } from './child-observations.js';
+import { answeredClaudeRequest, claudeControlRequest, claudeSelfWake, moveBackgroundRequests, recordClaudeReports, reportSession,
+  withdrawClaudeRequests } from './child-observations.js';
 import { checkHeader } from './engine-link.js';
 
 function pendingHook(round?: PreToolRound) {
@@ -60,7 +62,8 @@ export class SessionHandoff {
     for (;;) {
       this.signal.throwIfAborted();
       const state = this.store.snapshot();
-      if (!this.busy && !this.pipe.hasUnreadOutput() && !pendingHook(state.active) && !waitingClaudeHook(state)) {
+      // A held turn's callbacks wait in this host for the engine's decision; the successor could not answer them.
+      if (!this.busy && !this.pipe.hasUnreadOutput() && !pendingHook(state.active) && !waitingClaudeHook(state) && !state.vendorTurn?.calls.length) {
         if (prepare) {
           await Promise.race([prepare(), this.ended.promise]);
           prepare = undefined;
@@ -132,6 +135,10 @@ export function reattachSession(store: CheckpointFile, verified: TreeIdentityRep
   pipe: AttachedPipe, ports: {
     hooks: PreToolUseHooks;
     opening?(): AppliedConfig['opening'];
+    // Holds a line of a turn the CLI started on its own until the engine decides on it.
+    hold?(state: SessionCheckpoint, line: string, sequence: number, observedAtMs: number): boolean;
+    // A callback of a held turn waits until its line is replayed on a round or on the ended round.
+    whileHeld?(toolUseId: string, signal: AbortSignal): Promise<void>;
     decide(target: VendorRoundRef, call: PermissionCall): Promise<PermissionDecision>;
     modelUsageDifferences: ModelUsageDifferences;
     flush(): void;
@@ -185,6 +192,7 @@ export function reattachSession(store: CheckpointFile, verified: TreeIdentityRep
     }] }, io: work => handoff.io(work), disconnected: reason => handoff.disconnect(reason),
     async permission(call) {
       call = { ...call, signal: AbortSignal.any([call.signal, handoff.signal]) };
+      await ports.whileHeld?.(call.toolUseId, call.signal);
       // A can_use_tool the host refused at record time: answer it, so answered() clears it.
       const refused = claudeRequests(store.snapshot()).find(([, entry]) => entry.kind === 'claudeCanUseTool' &&
         entry.state === 'denied' && entry.vendorRequestId === call.requestId)?.[1];
@@ -222,12 +230,18 @@ export function reattachSession(store: CheckpointFile, verified: TreeIdentityRep
           const round = state.active;
           const opening = ports.opening?.();
           const observedAtMs = Date.now();
-          if (claudeControlRequest(state, msg, observedAtMs, reportSession(state, opening?.session))) continue;
+          // The CLI's reply to this host's initialize is the recovery's own, never part of a held turn.
+          if (msg.type !== 'control_response' && ports.hold?.(state, line, frame.sequence, observedAtMs)) continue;
+          const asks = claudeAsksOwner(config.permissionMode);
+          if (claudeControlRequest(state, msg, observedAtMs, reportSession(state, opening?.session), asks)) continue;
           const turn = state.selfWake?.turn?.id;
-          const applied = opening ? { ...config, opening,
+          const baseConfig = opening ? { ...config, opening,
             accountState: (fact: Omit<import('@rawdesk/contracts/driver').AccountReport, 'header'>) => enqueueHarnessReport(state, fact) } : config;
+          const applied = round ? { ...baseConfig, ownerApproved: (toolCallId: string, digest: string) =>
+            hasApprovedPreToolUse(state, round.live.target.round.attemptId, toolCallId, digest) } : baseConfig;
           const reports = translateClaudeControlLine(round, applied, line, frame.sequence, observedAtMs,
             round ? reading => reconcileResultUsage(state, round.live.consumptionId, reading, ports.modelUsageDifferences) : undefined, state);
+          if (reports.some(report => report.kind === 'driver.terminal')) moveBackgroundRequests(state, opening?.session, asks);
           recordClaudeReports(state, reports, line, frame.sequence, opening?.session);
           if (reports.some(report => report.kind === 'driver.terminal')) delete state.active;
           if (!round) claudeSelfWake(state, line, turn, frame.sequence, observedAtMs, ports.modelUsageDifferences, opening?.session);
@@ -256,7 +270,10 @@ export function reattachSession(store: CheckpointFile, verified: TreeIdentityRep
               })) };
               if (originalRound) {
                 for (const { original, status } of state.recovery.requests) {
-                  if (status === 'unconfirmed') enqueue(state, withdrawRequest(originalRound, original.vendorRequestId, 'disconnected'));
+                  if (status === 'unconfirmed') {
+                    enqueue(state, withdrawRequest(originalRound, original.vendorRequestId, 'disconnected'));
+                    dropOwnerAnswer(state, childRequestKey(originalRound.live.target, original.vendorRequestId));
+                  }
                 }
                 const hooks = originalRound as PreToolRound;
                 if (hooks.preToolUse) hooks.preToolUse = hooks.preToolUse.filter(hook => !lostHookIds.has(hook.vendorRequestId));
@@ -276,8 +293,12 @@ export function reattachSession(store: CheckpointFile, verified: TreeIdentityRep
         const round = state.active;
         if (!round) return;
         const { live } = round;
+        const removed = live.pendingRequests.find(req => req.vendorRequestId === id);
         if (ok) live.pendingRequests = live.pendingRequests.filter(req => req.vendorRequestId !== id);
         else enqueue(state, withdrawRequest(round, id, 'disconnected'));
+        dropOwnerAnswer(state, childRequestKey(live.target, id));
+        if (removed) dropApprovedPreToolUse(state, item => item.attemptId === live.target.round.attemptId &&
+          item.toolCallId === removed.toolCallId);
         const match = state.recovery?.requests.find(r => r.original.vendorRequestId === id);
         if (match?.status === 'listed' && isDeepStrictEqual(live.target, state.recovery?.target)) {
           match.status = ok ? 'answered' : 'unconfirmed';

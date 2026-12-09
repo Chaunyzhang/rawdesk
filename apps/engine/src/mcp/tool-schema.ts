@@ -135,7 +135,6 @@ const descriptions: Record<string, string> = {
   'occupancy.selectAgent': '给岗位选 Agent。用 agents.list（view=agents）取 catalog 里的 driverId 和 execution，用 agents.bindings（view=agents）取岗位的 scope、bindingVersion 和 occupancyGeneration。' +
     'target 填岗位地址，expectedVersion 填 bindingVersion，params 填 agent、scope、occupancyGeneration 和可选的 model。在岗换人须选 mode：carry（带原文材料）、summary（先请原 Agent 在原会话写交接摘要，只把摘要交给新 Agent）或 clear（清上下文）。' +
     'summary 立即返回 actionId 即交接号，用 occupancy.status 带 params.handoffId 查进度和结果；写不成时会给出原因，可改选 carry 或 clear。',
-  'occupancy.bindAccount': '旧版绑定入口。给岗位选 Agent 请用 occupancy.selectAgent。',
   'occupancy.close': '收回你派出的临时 Worker：它交了货、不再需要时调用。target 填它的岗位地址（assignments_delegate 回执里的 result.worker，或 organization_spawn_worker 回执里的 result.role），' +
     'params 填 {}，不用填 expectedVersion，引擎按它现在的状态收回。收回后它退出所在的群，再给它发信会被退回；对话和做过的事都留档。' +
     '结束常驻岗位当前的工位才用 params {"kind":"placement","occupancyGeneration":当前代数}，并填 expectedVersion。',
@@ -149,6 +148,33 @@ const descriptions: Record<string, string> = {
     '看不到或没查到的信不出现在结果里。',
 };
 
+function stripPermissionMode(schema: unknown): unknown {
+  if (Array.isArray(schema)) return schema.map(stripPermissionMode);
+  if (!object(schema)) return schema;
+  const next: Fields = {};
+  for (const [key, value] of Object.entries(schema)) {
+    if (key === 'properties' && object(value)) {
+      const props: Fields = {};
+      for (const [prop, sub] of Object.entries(value)) {
+        if (prop === 'permissionMode') continue;
+        props[prop] = stripPermissionMode(sub);
+      }
+      next[key] = props;
+    } else {
+      next[key] = stripPermissionMode(value);
+    }
+  }
+  return next;
+}
+
+function rolePermissionModeLocation(command: WireCommandEnvelope): string | undefined {
+  const params = object(command.params) ? command.params : undefined;
+  if (!params) return;
+  if (command.method === 'occupancy.selectAgent' && params.permissionMode !== undefined) return 'params.permissionMode';
+  if (['occupancy.replace', 'occupancy.start', 'organization.create', 'organization.spawnWorker'].includes(command.method) &&
+      object(params.selection) && params.selection.permissionMode !== undefined) return 'params.selection.permissionMode';
+}
+
 function roleInput(method: string, branch: Schema, get: Get, file: string): { schema: Schema; target?: TargetDefault } {
   if (method === 'organization.create') {
     branch = (branch.oneOf as Schema[]).find(option => option.properties!.target.$ref === '#/definitions/WorldAddress')!;
@@ -159,10 +185,10 @@ function roleInput(method: string, branch: Schema, get: Get, file: string): { sc
   const constraints = Object.fromEntries(Object.entries(branch).filter(([key]) =>
     !['properties', 'required', 'description'].includes(key) && !key.startsWith('x-')));
   const target = targetDefault(method, (fields.target as Schema | undefined)?.$ref);
-  const schema = inline({ ...constraints, type: 'object', additionalProperties: false,
+  const schema = stripPermissionMode(inline({ ...constraints, type: 'object', additionalProperties: false,
     required: [...(target ? [] : ['target']), 'params', ...(branch.required ?? [])],
     properties: { commandId: headerFields.commandId, expectedVersion: headerFields.expectedVersion, ...fields },
-  }, file, get);
+  }, file, get)) as Schema;
   if (method === 'inbox.reply') {
     const params = schema.properties!.params;
     params.oneOf = params.oneOf.filter((option: Schema) =>
@@ -274,6 +300,11 @@ function buildTool(branch: MethodBranch, get: Get, file: string, fallback: strin
   const validate = createValidators(id, [{ ...inputSchema, $id: id }]);
   const check = validate('#');
   return { inputSchema, description: descriptions[method] ?? fallback, ...(target && { target }), check(command: WireCommandEnvelope) {
+    const denied = rolePermissionModeLocation(command);
+    if (denied) {
+      const { error } = localFailure('ACCESS_DENIED', command.commandId);
+      throw { error: { ...error, location: denied } };
+    }
     const { protocolMajor: _major, method: _method, ...input } = command;
     if (!check(input)) reject(command, diagnose(validate, '#', inputSchema, input, check.errors!));
   } };

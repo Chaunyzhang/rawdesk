@@ -142,6 +142,8 @@ export function admitWorkRound(...args: Parameters<typeof admitRound>) {
 function workerPort(services: AssignmentServices) {
   return {
     spawn(tx, request, caller?: AuthenticatedCaller & { session?: SessionToken }) {
+      if (caller?.principal === 'role' && 'selection' in request.params && request.params.selection?.permissionMode !== undefined)
+        throw Object.assign(new Error('params.selection.permissionMode'), { code: 'ACCESS_DENIED', location: 'params.selection.permissionMode', retry: 'none' });
       const initiatorRole = request.target;
       const sessionScope = caller?.session && isDeepStrictEqual(caller.session.role, initiatorRole)
         ? readExecutionScope(tx.world.worldId, caller.session) : undefined;

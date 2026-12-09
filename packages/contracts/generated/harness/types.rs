@@ -188,35 +188,6 @@ pub struct PlacementReceipt {
     pub state: CloseOccupancyResultState,
 }
 
-/// On an occupied role the caller explicitly chooses a handoff mode.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BindAccountParams {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub mode: Option<Mode>,
-
-    pub occupancy_generation: i64,
-
-    pub scope: ExecutionScope,
-
-    pub selection: HarnessSelection,
-}
-
-/// A workspace is selected separately. World work omits scopeId; node work identifies the
-/// world and node.
-///
-/// Every scoped record carries an explicit world or node scope in this world.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ExecutionScope {
-    pub scope: ScopeKind,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub scope_id: Option<String>,
-
-    pub world_id: String,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountBinding {
@@ -232,6 +203,21 @@ pub struct AccountBinding {
     pub selection: HarnessSelection,
 
     pub version: i64,
+}
+
+/// A workspace is selected separately. World work omits scopeId; node work identifies the
+/// world and node.
+///
+/// Every scoped record carries an explicit world or node scope in this world.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecutionScope {
+    pub scope: ScopeKind,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope_id: Option<String>,
+
+    pub world_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1456,6 +1442,9 @@ pub enum OutcomeState {
 #[serde(rename_all = "camelCase")]
 pub struct SelectAgentParams {
     pub agent: AgentRef,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub login_ref: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mode: Option<Mode>,

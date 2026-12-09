@@ -1,8 +1,13 @@
 import { readFileSync } from 'node:fs';
-import { expect, it } from 'vitest';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { expect, it, onTestFinished } from 'vitest';
 import type { AgentModel, AgentPermissionMode } from '@rawdesk/contracts/harness';
+import { HostedSessions } from '../../../src/sessions.js';
 import { vendorAdapter } from '../../../src/vendor-adapter.js';
-import { header, setup } from '../../stage-2/task-7/fixtures.js';
+import { vendorSession, type VendorBoot } from '../../../src/vendor-session.js';
+import { device, header, setup } from '../../stage-2/task-7/fixtures.js';
 
 type Message = Record<string, unknown>;
 type Observed = { models: AgentModel[]; permissionModes?: AgentPermissionMode[] };
@@ -14,7 +19,8 @@ const modes = { currentModeId: 'default', availableModes: [
   { id: 'auto', name: 'Auto', description: 'Approve edits and safe commands; ask before irreversible actions.' },
   { id: 'plan', name: 'Plan' }] };
 
-async function open(permissionMode?: string, setMode?: Message) {
+async function open(options: { permissionMode?: string; defaultPermissionMode?: string; resume?: string;
+  currentModeId?: string; setMode?: Message; expectedMode?: string } = {}) {
   const { tree, permit } = setup('editor', 'fixture');
   const session = { tree, vendorInstanceId: 'instance', driverLaunchId: 'host' };
   const outgoing: Message[] = [];
@@ -22,7 +28,10 @@ async function open(permissionMode?: string, setMode?: Message) {
   let next = Promise.withResolvers<Message>();
   let sequence = 0;
   const adapter = vendorAdapter('agy', { session, accountRef: permit.binding.accountRef, cwd: '/fixture', systemPrompt: '',
-    url: 'http://localhost/fixture', milestone: async () => {}, report: () => {}, ...(permissionMode && { permissionMode }),
+    url: 'http://localhost/fixture', milestone: async () => {}, report: () => {},
+    ...(options.permissionMode && { permissionMode: options.permissionMode }),
+    ...(options.defaultPermissionMode && { defaultPermissionMode: options.defaultPermissionMode }),
+    ...(options.resume && { resume: { vendorSessionId: options.resume, generation: 2 } }),
     observedModels: list => observed.push(list),
     live() { throw Error('No execution in this test'); },
     async write(frame) { outgoing.push(frame); next.resolve(frame); next = Promise.withResolvers<Message>(); } });
@@ -36,35 +45,74 @@ async function open(permissionMode?: string, setMode?: Message) {
   receive({ ...recorded.initialize, id: outgoing[0]!.id });
   const opening = await request;
   request = next.promise;
-  receive({ jsonrpc: '2.0', id: opening.id, result: { sessionId: 'session-A', models: recorded.opened.result.models, modes } });
-  if (setMode) {
+  const replyModes = { ...modes, ...(options.currentModeId && { currentModeId: options.currentModeId }) };
+  receive({ jsonrpc: '2.0', id: opening.id, result: { sessionId: options.resume ?? 'session-A',
+    models: recorded.opened.result.models, modes: replyModes } });
+  if (options.setMode) {
     const choosing = await request;
-    expect(choosing).toMatchObject({ method: 'session/set_mode', params: { sessionId: 'session-A', modeId: permissionMode } });
-    receive({ jsonrpc: '2.0', id: choosing.id, ...setMode });
+    expect(choosing).toMatchObject({ method: 'session/set_mode',
+      params: { sessionId: options.resume ?? 'session-A', modeId: options.expectedMode ?? options.permissionMode } });
+    receive({ jsonrpc: '2.0', id: choosing.id, ...options.setMode });
   }
   return { booting, observed, outgoing };
 }
 
-it('reports agy modes with the models, every one of them asking, the current one as default', async () => {
+it('reports only verified asking agy modes (default and plan) and filters out accept-edits and auto (M1)', async () => {
   const { booting, observed } = await open();
   await booting;
   expect(observed[0]!.permissionModes).toEqual([
     { mode: 'default', displayName: 'Default', description: 'Ask before edits and commands.', asks: true, isDefault: true },
-    { mode: 'accept-edits', displayName: 'Accept edits', asks: true },
-    { mode: 'auto', displayName: 'Auto', description: 'Approve edits and safe commands; ask before irreversible actions.', asks: true },
     { mode: 'plan', displayName: 'Plan', asks: true }]);
 });
 
-it('switches to the chosen mode after opening, and sends nothing when agy is already in it', async () => {
-  const chosen = await open('auto', { result: {} });
+it('switches to a verified chosen mode after opening, sends nothing when already in it, and rejects unverified modes (M1)', async () => {
+  const chosen = await open({ permissionMode: 'plan', setMode: { result: {} } });
   await chosen.booting;
   expect(chosen.outgoing.map(frame => frame.method)).toEqual(['initialize', 'session/new', 'session/set_mode']);
-  const same = await open('default');
+  const same = await open({ permissionMode: 'default' });
   await same.booting;
   expect(same.outgoing.map(frame => frame.method)).toEqual(['initialize', 'session/new']);
+  for (const unverified of ['auto', 'accept-edits']) {
+    const rejected = await open({ permissionMode: unverified });
+    await expect(rejected.booting).rejects.toThrow('ACP mode not available');
+    expect(rejected.outgoing.map(frame => frame.method)).toEqual(['initialize', 'session/new']);
+  }
 });
 
 it('fails the opening when agy refuses the chosen mode', async () => {
-  const { booting } = await open('auto', { error: { code: -32602, message: 'unknown mode' } });
+  const { booting } = await open({ permissionMode: 'plan', setMode: { error: { code: -32602, message: 'unknown mode' } } });
   await expect(booting).rejects.toThrow();
+});
+
+it('switches a resumed agy session back to its default mode when no permissionMode is chosen (S7)', async () => {
+  const restored = await open({ resume: 'session-R', currentModeId: 'plan', defaultPermissionMode: 'default',
+    expectedMode: 'default', setMode: { result: {} } });
+  await restored.booting;
+  expect(restored.outgoing.map(frame => frame.method)).toEqual(['initialize', 'session/resume', 'session/set_mode']);
+
+  const alreadyDefault = await open({ resume: 'session-R', currentModeId: 'default', defaultPermissionMode: 'default' });
+  await alreadyDefault.booting;
+  expect(alreadyDefault.outgoing.map(frame => frame.method)).toEqual(['initialize', 'session/resume']);
+});
+
+it('rejects codex and agy vendorSession open when config permissionMode disagrees with the permit (S5)', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'rd-pm-vendor-s5-'));
+  onTestFinished(() => rm(dir, { recursive: true, force: true }));
+  for (const driverId of ['codex', 'agy'] as const) {
+    const { tree, workspace, permit, open: openFrame } = setup(driverId, '1.0.0');
+    const hosts = new HostedSessions(driverId, '1.0.0', 'host-' + driverId);
+    const boot: VendorBoot = {
+      open: { tree, header: openFrame.header, permit: { ...permit, binding: { ...permit.binding, permissionMode: 'plan' } } },
+      challenge: { kind: 'tree.challenge', tree, header: header('ch'), challenge: 'c' },
+      registration: { ...device, engineLaunchId: 'engine' },
+      checkpoint: join(dir, driverId, 'trees', 'checkpoint'), cwd: dir,
+      workspaceIdentity: { workspace, volumeId: 'v', fileId: 'f' }, sockets: dir,
+      config: { account: { accountRef: permit.binding.accountRef, version: Number(permit.binding.accountConfigVersion),
+        registration: { execution: device, driverId, authMode: 'subscription', configRef: driverId } },
+        executable: process.execPath, configDir: dir, driverVersion: '1.0.0', model: 'model', settingsVersion: 'config',
+        systemPrompt: '', permissionMode: 'default' },
+    };
+    const session = await vendorSession(boot, hosts, async () => ({}) as never, () => {});
+    await expect(session.open(boot)).rejects.toThrow('Vendor account or workspace changed');
+  }
 });

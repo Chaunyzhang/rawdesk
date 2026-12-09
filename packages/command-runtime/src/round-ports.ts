@@ -83,6 +83,8 @@ export type ReservationDecision =
 // Each domain computes its changes synchronously from the world's current transaction.
 export interface BudgetPort {
   reserve(tx: TransactionReader, input: ReserveRoundInput): ReservationDecision;
+  // A turn the vendor already started: recorded with no hold, whatever the limits or account state.
+  recordRunning?(tx: TransactionReader, input: ReserveRoundInput): ReservationDecision;
   consumePermit(tx: TransactionReader, permit: Round.RoundPermit): DomainChanges;
   settle(tx: TransactionReader, consumptionId: string, terminal: Driver.RoundTerminal): DomainChanges;
   correct(tx: TransactionReader, reading: Round.UsageReading): DomainChanges;

@@ -57,12 +57,13 @@ function setup() {
   return { ...f, root, options, commit, placement: placement.handlers, accountRef, pick, pinned };
 }
 
-it('checks bindAccount and selectAgent against the login list and keeps the chosen effort through to the round', async () => {
+it('checks selectAgent with and without loginRef against the login list and keeps the chosen effort through to the round', async () => {
   const f = setup();
-  const bind = (commandId: string, selection: HarnessSelection) => f.placement.get('occupancy.bindAccount')!({ protocolMajor: 1, commandId,
-    method: 'occupancy.bindAccount', target: ceo, expectedVersion: 0, params: { scope: global, selection, occupancyGeneration: 0 } }, owner);
-  expect(await bind('bind-haiku', f.pick('haiku'))).toMatchObject(refused('params.selection.reasoningEffort'));
-  expect(await bind('bind-sonnet', f.pick('sonnet'))).toMatchObject({ status: 'applied' });
+  const selectWithLogin = (commandId: string, model: string) => f.placement.get('occupancy.selectAgent')!({ protocolMajor: 1, commandId,
+    method: 'occupancy.selectAgent', target: ceo, expectedVersion: 0,
+    params: { agent: { driverId: 'claude', execution: host }, loginRef: f.accountRef, scope: global, model, reasoningEffort: 'high', occupancyGeneration: 0 } }, owner);
+  expect(await selectWithLogin('bind-haiku', 'haiku')).toMatchObject(refused('params.reasoningEffort'));
+  expect(await selectWithLogin('bind-sonnet', 'sonnet')).toMatchObject({ status: 'applied' });
   expect(f.write(tx => readAccountBinding(tx, ceo, global)?.selection)).toEqual(f.pinned);
   expect(f.write(tx => readAgentBinding(tx, ceo, global))).toMatchObject({ model: 'claude-sonnet-x', reasoningEffort: 'high' });
 
@@ -122,14 +123,14 @@ it('checks occupancy.start, organization.create and organization.spawnWorker aga
 
 // Ruling r5 item 4 and r7 item 5: through loginModelFacts and the real execution.json, a null model is checked
 // against the list's default row (sonnet) and an omitted model against the profile model (haiku).
-it('checks a null model against the default row and an omitted model against the profile model on bindAccount', async () => {
+it('checks a null model against the default row and an omitted model against the profile model on selectAgent', async () => {
   const f = setup();
-  const bind = (commandId: string, selection: Partial<HarnessSelection>) => f.placement.get('occupancy.bindAccount')!({ protocolMajor: 1,
-    commandId, method: 'occupancy.bindAccount', target: ceo, expectedVersion: 0,
-    params: { scope: global, selection: { accountRef: f.accountRef, ...selection }, occupancyGeneration: 0 } }, owner);
-  expect(await bind('null-medium', { model: null, reasoningEffort: 'medium' })).toMatchObject(refused('params.selection.reasoningEffort'));
-  expect(await bind('omitted-high', { reasoningEffort: 'high' })).toMatchObject(refused('params.selection.reasoningEffort'));
-  expect(await bind('null-high', { model: null, reasoningEffort: 'high' })).toMatchObject({ status: 'applied' });
+  const select = (commandId: string, options: { model?: string | null; reasoningEffort?: string | null }) => f.placement.get('occupancy.selectAgent')!({ protocolMajor: 1,
+    commandId, method: 'occupancy.selectAgent', target: ceo, expectedVersion: 0,
+    params: { scope: global, agent: { driverId: 'claude', execution: host }, loginRef: f.accountRef, ...options, occupancyGeneration: 0 } }, owner);
+  expect(await select('null-medium', { model: null, reasoningEffort: 'medium' })).toMatchObject(refused('params.reasoningEffort'));
+  expect(await select('omitted-high', { reasoningEffort: 'high' })).toMatchObject(refused('params.reasoningEffort'));
+  expect(await select('null-high', { model: null, reasoningEffort: 'high' })).toMatchObject({ status: 'applied' });
   expect(f.write(tx => readAccountBinding(tx, ceo, global)?.selection)).toEqual(
     { accountRef: f.accountRef, driverId: 'claude', model: null, reasoningEffort: 'high' });
 });
@@ -165,16 +166,18 @@ it('reads no launch facts without a listed table or for an API-key login, and su
   writeFileSync(join(f.root, 'agent-models.json'), JSON.stringify({ entries: { claude: { driverId: 'claude', table } } }));
   expect(loginModelFacts(f.root, host, account)).toEqual({});
   // medium fits neither the default row nor haiku; with the launched model unknown it is not checked.
-  expect(await f.placement.get('occupancy.bindAccount')!({ protocolMajor: 1, commandId: 'damaged', method: 'occupancy.bindAccount',
-    target: ceo, expectedVersion: 0, params: { scope: global, selection: { accountRef: f.accountRef, reasoningEffort: 'medium' }, occupancyGeneration: 0 } },
-  owner)).toMatchObject({ status: 'applied' });
+  const create = mailHandlers(presets, world, f.root, creatorAgent(f.root))('organization.create');
+  expect(execute(f.writer, { protocolMajor: 1, commandId: 'damaged', method: 'organization.create',
+    target: world, expectedVersion: 0, params: { kind: 'role', id: 'damaged-role', displayName: 'damaged-role',
+      executionScope: global, selection: { accountRef: f.accountRef, reasoningEffort: 'medium' } } },
+  actor, create)).toMatchObject({ status: 'applied' });
 });
 
 // Ruling r5, item 2: an Agent binding whose login route is gone still shows its effort.
 it('keeps the effort on a binding whose login route is missing', async () => {
   const f = setup();
-  expect(await f.placement.get('occupancy.bindAccount')!({ protocolMajor: 1, commandId: 'bind', method: 'occupancy.bindAccount', target: ceo,
-    expectedVersion: 0, params: { scope: global, selection: f.pick('sonnet'), occupancyGeneration: 0 } }, owner)).toMatchObject({ status: 'applied' });
+  expect(await f.placement.get('occupancy.selectAgent')!({ protocolMajor: 1, commandId: 'bind', method: 'occupancy.selectAgent', target: ceo,
+    expectedVersion: 0, params: { scope: global, agent: { driverId: 'claude', execution: host }, loginRef: f.accountRef, model: 'sonnet', reasoningEffort: 'high', occupancyGeneration: 0 } }, owner)).toMatchObject({ status: 'applied' });
   f.db.prepare("DELETE FROM current_rows WHERE domain='occupancy.agentLoginRoute'").run();
   expect(f.write(tx => resolveAccountConfig(tx, ceo, global))).toMatchObject(
     { source: 'unavailable', model: 'claude-sonnet-x', reasoningEffort: 'high' });

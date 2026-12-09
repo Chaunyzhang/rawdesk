@@ -305,7 +305,12 @@ it.each([
         protocolMajor: 1, commandId: 'create-r-world', method: 'organization.create', target: actualWorld, expectedVersion: 0,
         params: { kind: 'role', id: rWorld.roleId, displayName: 'WorldRole', executionScope: { scope: 'world', worldId: actualWorldId } },
       }, caller, orgHandlers['organization.create']).status).toBe('applied');
-      const accPort = accountHandlers({});
+      const accPort = accountHandlers({
+        agentLogin(tx: { readRow(ref: { domain: string; id: string }): { value: Record<string, unknown> } | undefined }, _agent: unknown, _prev: unknown, loginRef?: string) {
+          const account = loginRef ? tx.readRow({ domain: 'occupancy.account', id: loginRef })?.value as { registration?: unknown; accountRef?: string } | undefined : undefined;
+          return account?.registration ? { registration: account.registration, accountRef: account.accountRef } : undefined;
+        },
+      });
       const registeredAcc = execute(writer, {
         protocolMajor: 1, commandId: 'reg-acc', method: 'occupancy.registerAccount', target: actualWorld,
         params: { execution: source, driverId: 'codex', configRef: 'c1', authMode: 'apiKey' },
@@ -337,9 +342,9 @@ it.each([
       }, caller, orgHandlers['organization.update'])).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.changes.executionScope.scopeId' } });
 
       expect(execute(writer, {
-        protocolMajor: 1, commandId: 'bind-u1', method: 'occupancy.bindAccount', target: rWorld, expectedVersion: 0,
-        params: { scope: nodeScope, occupancyGeneration: 0, mode: 'carry', selection: { accountRef, driverId: 'codex', model: 'm1' } },
-      }, caller, accPort['occupancy.bindAccount'])).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.scope.scopeId' } });
+        protocolMajor: 1, commandId: 'bind-u1', method: 'occupancy.selectAgent', target: rWorld, expectedVersion: 0,
+        params: { scope: nodeScope, occupancyGeneration: 0, mode: 'carry', agent: { driverId: 'codex', execution: source }, loginRef: accountRef, model: 'm1' },
+      }, caller, accPort['occupancy.selectAgent'])).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.scope.scopeId' } });
 
       expect(execute(writer, {
         protocolMajor: 1, commandId: 'send-u1', method: 'conversation.send', target: actualWorld,

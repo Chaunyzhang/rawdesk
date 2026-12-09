@@ -198,13 +198,25 @@ export function recordObservedModels(root: string, installation: { configRef: st
   return updateModels(root, entries => {
     const prior = entries[configRef];
     const executableVersion = observed.executableVersion ?? prior?.executableVersion;
-    const recommended = !observed.models.some(model => model.isDefault) && prior?.table.state === 'listed' &&
-      prior.executableVersion === executableVersion ? prior.table.models.find(model => model.isDefault)?.model : undefined;
+    const samePrior = prior?.table.state === 'listed' && prior.executableVersion === executableVersion;
+    const recommended = !observed.models.some(model => model.isDefault) && samePrior
+      ? prior.table.models.find(model => model.isDefault)?.model : undefined;
     const models = recommended ? observed.models.map(model => model.model === recommended ? { ...model, isDefault: true } : model)
       : observed.models;
+    const priorModes = samePrior ? prior.table.permissionModes : undefined;
+    let permissionModes: AgentPermissionMode[] | undefined;
+    if (observed.permissionModes?.length) {
+      const defaultMode = !observed.permissionModes.some(mode => mode.isDefault)
+        ? priorModes?.find(mode => mode.isDefault)?.mode : undefined;
+      permissionModes = defaultMode
+        ? observed.permissionModes.map(mode => mode.mode === defaultMode ? { ...mode, isDefault: true } : mode)
+        : observed.permissionModes;
+    } else if (priorModes?.length) {
+      permissionModes = priorModes;
+    }
     return { ...entries, [configRef]: { ...installed, ...(executableVersion && { executableVersion }),
       ...(prior?.subjectId && { subjectId: prior.subjectId }),
-      table: { state: 'listed', models, ...(observed.permissionModes?.length && { permissionModes: observed.permissionModes }),
+      table: { state: 'listed', models, ...(permissionModes?.length && { permissionModes }),
         observedAtMs: observed.observedAtMs, sourceRef: observed.sourceRef,
         ...(executableVersion && { executableVersion }) } } };
   });

@@ -133,6 +133,8 @@ export function startClaude(config: SessionConfig, sessionId: string, port: Tree
   nativeSetup?(): Promise<{ sessionId: string; cliVersion: string; sourceRef: string } | undefined>;
   finished: Promise<void>; launchEvidence(): ClaudeLaunchEvidence | undefined; publishRawdeskMcp(url: string): Promise<void>;
   send(uuid: ReturnType<typeof randomUUID>, body: string): void; stopTask?(id: string): Promise<void>;
+  // Writes the CLI's control_request interrupt, the same frame the tree proxy writes for an owner interrupt.
+  interrupt?(): Promise<void>;
 } {
   if (![config.executable, config.configDir, config.cwd].every(isAbsolute)) {
     throw new Error('Claude requires resolved local paths');
@@ -204,6 +206,7 @@ export function startClaude(config: SessionConfig, sessionId: string, port: Tree
       return { sessionId: nativeSessionId, cliVersion: initialized.claude_code_version, sourceRef: port.tree.launchId + '/initialize/' + nativeSessionId };
     },
     stopTask: (id: string) => sdk.stopTask(id),
+    async interrupt() { await sdk.interrupt(); },
     async publishRawdeskMcp(url: string): Promise<void> {
       await sdk.initializationResult();
       const result = await sdk.setMcpServers({ rawdesk: { type: 'http', url } });

@@ -19,6 +19,8 @@ type WaitCheckpoint = {
   tree: TreeRef; vendorSessionId: string; vendorConnectionGeneration: number; contiguousThrough: number; partialLine: string;
   host?: { driverLaunchId: string }; active?: { live: unknown }; protocolRound?: unknown; forms?: unknown[];
   children?: Record<string, { ended?: boolean }>; childPermissions?: Record<string, unknown>;
+  // A turn the CLI started on its own, still waiting for the engine to adopt or decline it.
+  vendorTurn?: unknown;
   reports: readonly unknown[]; extraReports?: readonly unknown[];
 };
 
@@ -30,7 +32,7 @@ function checkpointIdle(checkpoint: WaitCheckpoint, session: HostSession, target
   return !checkpoint.active?.live && !checkpoint.protocolRound && !checkpoint.forms?.length && !checkpoint.partialLine &&
     !checkpoint.reports.length && !checkpoint.extraReports?.length &&
     !Object.values(checkpoint.children ?? {}).some(entry => !entry.ended) && !Object.keys(checkpoint.childPermissions ?? {}).length &&
-    cursor?.contiguousThrough === checkpoint.contiguousThrough;
+    !checkpoint.vendorTurn && cursor?.contiguousThrough === checkpoint.contiguousThrough;
 }
 
 export function wakeHost(instanceRoot: string, local: InstanceAddress, sockets: string, hosts: Map<string, Host>,

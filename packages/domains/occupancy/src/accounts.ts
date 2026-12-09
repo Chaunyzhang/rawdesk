@@ -153,12 +153,17 @@ export function selectAccount(selection: HarnessSelection, previous?: HarnessSel
 // launches when the selection names none. A null model leaves the choice to the vendor: the list's default row.
 export type ModelFacts = { table?: AgentModelTable; omitted?: string };
 
+// Only agy modes verified to keep session/request_permission in front of edits/commands (or non-executing plan mode).
+const allowedAgyPermissionModes = new Set(['default', 'plan']);
+
 // Applied to the merged selection at every entry that chooses a role's Agent. A model the list knows,
 // by its ID or an alias, is stored as its exact ID. An effort is refused only when it cannot take effect:
 // agy carries the effort in its model ID and takes no effort parameter, and a listed model takes only
 // its listed efforts. A model the list does not know, and a null effort, are accepted.
-// A permission mode must be one the Agent's list names, when there is a list.
-export function checkSelection(selection: HarnessSelection, facts?: ModelFacts): HarnessSelection | { invalid: 'reasoningEffort' | 'permissionMode' } {
+// A permission mode must be one the Agent's list names, when there is a list; agy requires an observed list
+// and accepts only verified modes.
+export function checkSelection(selection: HarnessSelection, facts?: ModelFacts):
+  HarnessSelection | { invalid: 'reasoningEffort' | 'permissionMode'; hint?: string } {
   const rows = facts?.table?.state === 'listed' ? facts.table.models : [];
   const find = (name: string) => rows.find(row => row.model === name || row.aliases?.includes(name));
   const listed = typeof selection.model === 'string' ? find(selection.model) : undefined;
@@ -170,7 +175,14 @@ export function checkSelection(selection: HarnessSelection, facts?: ModelFacts):
     if (row && !row.efforts.includes(reasoningEffort)) return { invalid: 'reasoningEffort' };
   }
   const modes = facts?.table?.state === 'listed' ? facts.table.permissionModes : undefined;
-  if (typeof selection.permissionMode === 'string' && modes?.length && !modes.some(row => row.mode === selection.permissionMode))
-    return { invalid: 'permissionMode' };
+  if (typeof selection.permissionMode === 'string') {
+    if (selection.driverId === 'agy') {
+      if (!modes?.length) return { invalid: 'permissionMode', hint: '先让这个 Agent 开一次会话，取得可用权限模式后再选。' };
+      if (!allowedAgyPermissionModes.has(selection.permissionMode) || !modes.some(row => row.mode === selection.permissionMode))
+        return { invalid: 'permissionMode' };
+    } else if (modes?.length && !modes.some(row => row.mode === selection.permissionMode)) {
+      return { invalid: 'permissionMode' };
+    }
+  }
   return listed ? { ...selection, model: listed.model } : selection;
 }

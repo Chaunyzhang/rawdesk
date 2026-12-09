@@ -47,8 +47,11 @@ export type HarnessInput = D.RoundInput | OccurrenceInput;
 export type InputBatch = [HarnessInput, ...HarnessInput[]];
 export type OpenRoundV2 = Omit<D.OpenRoundV2, 'inputs'> & { inputs: InputBatch };
 export type OpenRound = OpenRoundV2;
+export type { AdoptVendorTurn, DeclineVendorTurn, VendorTurnReport } from '../generated/driver/types.js';
+// The opening frames a host accepts on its open path: a round with input, or a vendor turn already running.
+export type HostOpen = OpenRoundV2 | D.AdoptVendorTurn;
 export type OpenedReport = D.RoundOpenedV2;
-export type HarnessReport = OpenedReport | D.SubagentReport | D.AccountReport | D.UsageReport | D.FormPending | SpeechDraftReport;
+export type HarnessReport = OpenedReport | D.SubagentReport | D.AccountReport | D.UsageReport | D.FormPending | SpeechDraftReport | D.VendorTurnReport;
 
 const draftValidator = roundValidator('#/definitions/SpeechDraftReport');
 export function prepareSpeechDrafts() {
@@ -72,6 +75,7 @@ export type ExecutionFrame = Omit<H.ExecutionFrame, 'intent'> & { intent: Execut
 
 const validFrame = getValidator('#/definitions/ExecutionFrame');
 const validOpen = driverValidator('#/definitions/OpenRoundV2');
+const validAdopt = driverValidator('#/definitions/AdoptVendorTurn');
 
 // These are the independently read live request, issued reservation and allowed
 // payload on the receiving host, never arguments taken from the incoming frame.
@@ -117,6 +121,14 @@ export function openRoundDigest({ permit, tree, workspace, inputs }: Pick<OpenRo
   return digest({ permit, tree, workspace, inputs });
 }
 
+export function adoptDigest({ permit, tree, workspace, vendorTurnId }: Pick<D.AdoptVendorTurn, 'permit' | 'tree' | 'workspace' | 'vendorTurnId'>): string {
+  return digest({ permit, tree, workspace, vendorTurnId });
+}
+
+export function hostOpenDigest(frame: HostOpen): string {
+  return frame.kind === 'driver.adoptVendorTurn' ? adoptDigest(frame) : openRoundDigest(frame);
+}
+
 type CommandIntent = Exclude<ExecutionIntent, { kind: 'permissionReply' | 'formReply' }>;
 
 // Replies carry the digest recorded on the original vendor request.
@@ -135,6 +147,18 @@ export function checkOpenRound(link: AuthenticatedRoundLink, open: OpenRoundV2,
       open.parameterDigest !== openRoundDigest(expected) ||
       (expected.parameterDigest !== undefined && open.parameterDigest !== expected.parameterDigest) || !equal(open.inputs, expected.inputs) ||
       !scopedInputs(open.permit, open.inputs)) return 'ACCESS_DENIED';
+}
+
+// The same checks as checkOpenRound. The vendor turn takes the place of the inputs.
+export function checkAdoptVendorTurn(link: AuthenticatedRoundLink, open: D.AdoptVendorTurn,
+  expected: Omit<D.AdoptVendorTurn, 'header' | 'parameterDigest' | 'kind'> & { originalRequestId: string; parameterDigest?: string }): ErrorCode | undefined {
+  if (!validAdopt(open)) return 'INVALID_ARGUMENT';
+  const error = checkBinding(link, open.header, open.permit, expected.permit);
+  if (error) return error;
+  if (!equal(open.tree, expected.tree) || open.header.requestId !== expected.originalRequestId) return 'WRITE_CONFLICT';
+  if (!equal(open.workspace, expected.workspace) || open.workspace.ownerDeviceId !== link.local.deviceId ||
+      open.parameterDigest !== adoptDigest(expected) || open.vendorTurnId !== expected.vendorTurnId ||
+      (expected.parameterDigest !== undefined && open.parameterDigest !== expected.parameterDigest)) return 'ACCESS_DENIED';
 }
 
 export function checkExecutionFrame(link: AuthenticatedRoundLink, frame: ExecutionFrame, live: LiveExecution): ErrorCode | undefined {
@@ -162,6 +186,7 @@ export function checkExecutionFrame(link: AuthenticatedRoundLink, frame: Executi
   if (!permission || permission.basis !== frame.intent.basis || !equal(permission.child, frame.intent.child)) return 'ACCESS_DENIED';
   if (permission.basis !== 'ownerDecision') {
     const { request } = permission;
+    if (permission.basis === 'ownerAnswer' && !request.ownerAsk) return 'ACCESS_DENIED';
     if (request.vendorRequestId !== frame.originalRequestId || request.toolCallId !== frame.intent.toolCallId || request.parameterDigest !== frame.parameterDigest ||
         !equal(request.target, frame.target)) return 'ACCESS_DENIED';
     return;

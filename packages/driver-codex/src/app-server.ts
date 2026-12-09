@@ -363,6 +363,7 @@ export class CodexAppServer implements TrustedExecutionPort {
     let result: Fields;
     if (intent.kind === 'permissionReply') {
       if (pending.report.kind !== 'driver.approvalPending' || pending.report.toolCallId !== intent.toolCallId) throw Error('Codex approval mismatch');
+      if (intent.basis === 'ownerAnswer' && !pending.report.ownerAsk) throw Error('ACCESS_DENIED');
       if (pending.method === 'item/permissions/requestApproval') {
         const permissions = fields(pending.params.permissions);
         result = { permissions: intent.decision === 'allow'

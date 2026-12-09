@@ -103,9 +103,9 @@ test('ordinary CLI receives a durable original-ID OS reply with the SDK stopped,
     assert.equal(reg.status, 'applied');
     const bindings = await client.query({ protocolMajor: 1, commandId: randomUUID(), method: 'agents.bindings', target: world, params: {} });
     const pmBinding = bindings.roles.find(entry => entry.role.roleId === role.roleId);
-    const bound = await client.command({ protocolMajor: 1, commandId: randomUUID(), method: 'occupancy.bindAccount', target: role,
+    const bound = await client.command({ protocolMajor: 1, commandId: randomUUID(), method: 'occupancy.selectAgent', target: role,
       expectedVersion: pmBinding.bindingVersion, params: { scope: pmBinding.scope,
-        selection: { accountRef: reg.result.accountRef }, occupancyGeneration: pmBinding.occupancyGeneration } });
+        agent: { execution: client.instance, driverId: 'claude' }, loginRef: reg.result.accountRef, occupancyGeneration: pmBinding.occupancyGeneration } });
     assert.equal(bound.status, 'applied');
     db = new DatabaseSync(macOSLayout.worldDatabase(root, world.worldId), { readOnly: true });
     const row = (domain, id) => {

@@ -55,6 +55,9 @@ export interface AppliedConfig {
   opening?: ClaudeOpeningContext;
   // The role's chosen permission mode. In a mode that asks, can_use_tool is put to the owner.
   permissionMode?: string;
+  // Returns true when PreToolUse for this exact tool call was already released by a signed owner approval,
+  // so the subsequent can_use_tool skips opening a second card.
+  ownerApproved?(toolCallId: string, parameterDigest: string): boolean;
   accountState?(report: Omit<D.AccountReport, 'header'>): void;
   windowUnit?(window: ClaudeWindow): ClaudeWindowUnit | undefined;
 }
@@ -323,8 +326,9 @@ export function translateLine(round: ClaudeRound, config: AppliedConfig, line: s
   const digest = parameterDigest(req.tool_name, req.input);
   if (round.live.pendingRequests.some(item => item.vendorRequestId === vendorRequestId)) return [];
   round.live.pendingRequests.push({ vendorRequestId, toolCallId, parameterDigest: digest });
-  // PreToolUse already checked the owner's list for this call. Claude asks here only when its mode wants the user.
-  const ask = claudeAsksOwner(config.permissionMode);
+  // PreToolUse already checked the owner's list for this call. Claude asks here only when its mode wants the user
+  // and PreToolUse was not already released by a signed owner approval for this exact call.
+  const ask = claudeAsksOwner(config.permissionMode) && !config.ownerApproved?.(toolCallId, digest);
   return [{ kind: 'driver.approvalPending', target: round.live.target, vendorRequestId, toolCallId,
     parameterDigest: digest, toolName: req.tool_name, input: req.input, sourceRef: round.live.target.vendorSessionId + '/' + vendorRequestId,
     ...(ask && { ownerAsk: true, brakeChecked: true }) }];

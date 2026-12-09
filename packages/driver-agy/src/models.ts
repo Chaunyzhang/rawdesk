@@ -25,8 +25,24 @@ export function agyModelTable(models: unknown, newSession: boolean): AgentModel[
   return [...table.values()];
 }
 
+// Only modes with evidence that edits and commands still go through session/request_permission
+// (or plan mode, which does not execute). Accept edits and Auto are withheld until measured
+// against the owner's irreversible list (see docs/architecture/EXTERNAL_SERVICES.md).
+const verifiedAgyModes: Record<string, { asks: boolean }> = {
+  default: { asks: true },
+  plan: { asks: true },
+};
+
+export function isAllowedAgyMode(mode: string): boolean {
+  return Object.hasOwn(verifiedAgyModes, mode);
+}
+
+export function agyAsksOwner(mode: string | undefined): boolean {
+  return mode !== undefined && Object.hasOwn(verifiedAgyModes, mode) && verifiedAgyModes[mode]!.asks;
+}
+
 // The modes field of an ACP session/new, session/resume or session/load reply: agy's own permission modes.
-// Each of them asks before some actions, so RawDesk puts those questions to the owner once a mode is chosen.
+// Only verified modes are exposed; their asks flag comes from verifiedAgyModes, never assumed for unknown modes.
 // Only a new session's currentModeId is the mode agy starts in.
 export function agyModeTable(modes: unknown, newSession: boolean): AgentPermissionMode[] | undefined {
   const state = object(modes);
@@ -35,9 +51,9 @@ export function agyModeTable(modes: unknown, newSession: boolean): AgentPermissi
   for (const item of state.availableModes) {
     const row = object(item);
     const mode = text(row?.id);
-    if (!mode || table.has(mode)) continue;
+    if (!mode || !isAllowedAgyMode(mode) || table.has(mode)) continue;
     const displayName = text(row!.name);
-    table.set(mode, { mode, asks: true, ...(displayName && { displayName }),
+    table.set(mode, { mode, asks: verifiedAgyModes[mode]!.asks, ...(displayName && { displayName }),
       ...(typeof row!.description === 'string' && { description: row!.description }) });
   }
   if (!table.size) return;

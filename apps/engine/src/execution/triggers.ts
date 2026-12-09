@@ -19,6 +19,7 @@ import { occurrenceRef } from '@rawdesk/wakeups/occurrences';
 import { advanceSchedule, scheduleRef, scheduleTimes, type ExpandRecurrence } from '@rawdesk/wakeups/schedules';
 import { loopOccurrence, loopRef, observedSource, sourceRef } from '@rawdesk/wakeups/sources';
 import type { Commit } from '../runtime/writer-commands.js';
+import { vendorTurnWork } from './vendor-turn.js';
 
 type Registration = ScheduleRegistration | SourceRegistration | LoopRegistration;
 type TriggerCommand = CollaborationRequest<'wakeups.schedule' | 'wakeups.subscribeSource' | 'wakeups.setLoop' | 'wakeups.remove' | 'wakeups.update'>;
@@ -261,10 +262,14 @@ export function recoverWakeWork(db: DatabaseSync, nowMs: number) {
     WHERE domain='wakeups.occurrence' AND value_json->>'$.status'='pending' AND value_json->>'$.round' IS NULL
     AND value_json->>'$.dueAtMs'>? AND ${currentOccurrence} AND ${activeWorkerSql("o.value_json ->> '$.role.roleId'")}`).get(nowMs)?.due;
   const due = [nextSchedule, future].filter((value): value is number => typeof value === 'number');
-  return { occurrences, mail, unsent, nextSchedule: due.length ? Math.min(...due) : undefined };
+  // Turns the CLI started on its own, still to adopt, retry or decline. They go before the roles' other work.
+  const vendorTurns = vendorTurnWork(db);
+  // The field appears only when the CLI holds a turn, so callers that never see one read the same shape as before.
+  return { occurrences, mail, unsent, ...(vendorTurns.length && { vendorTurns }), nextSchedule: due.length ? Math.min(...due) : undefined };
 }
 
-type WakeWork = ReturnType<typeof recoverWakeWork>;
+// A scan that predates held vendor turns has none to report.
+type WakeWork = Omit<ReturnType<typeof recoverWakeWork>, 'vendorTurns'> & { vendorTurns?: string[] };
 type HostObservation = { generation: string; ready: boolean };
 
 export function startTriggerPolling(ports: {
