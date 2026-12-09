@@ -7,14 +7,14 @@ import type { ArtifactVersion, ArtifactVersionRef, Assignment, AssignmentAction,
   PeerDeliverParams, PeerDispatchParams, RemoteAssignmentRef, RoleNotReadyReason, SessionToken, Todo, TodoGraph, Worker, WorkerList, WorkerView, Worktree } from '@rawdesk/contracts/work';
 import { sameInstance, type DirectDispatchParams, type PeerMailRecord } from '@rawdesk/contracts/devices';
 import type { RemoteDeliveryLink, PeerSendParams } from '@rawdesk/contracts/collaboration';
-import { asMember, directConversation, memberKey, sameWorld } from '@rawdesk/conversations/members';
+import { asMember, closedRecipientHint, directConversation, memberKey, sameWorld } from '@rawdesk/conversations/members';
 import * as work from '@rawdesk/assignments/work';
 import { followUpDispatches, graphOriginRef, graphRef, todoDispatchRef, todoRef, updateTodo } from '@rawdesk/assignments/todos';
 import { queuedDelivery, recordDelivery } from '@rawdesk/conversations/delivery';
 import { membershipRef, sendMessage, withinWorkspace, type ConversationMembership } from '@rawdesk/conversations/mailbox';
 import { assignOccupant, type OccupantSettings } from '@rawdesk/occupancy/attempt';
 import { closeOccupant, dispatchRef, dispatchStatus, executionScope, occupancyOf, setDispatch } from '@rawdesk/occupancy/close-worker';
-import { archiveWorker, canReceiveOffer, hasRole, roleScope, spawnWorker } from '@rawdesk/organization/workers';
+import { archiveWorker, canReceiveOffer, hasRole, isClosedWorker, roleScope, spawnWorker } from '@rawdesk/organization/workers';
 import { mailWakeupRef, markMailPending } from '@rawdesk/wakeups/mail';
 import { groupFields, organizationObject, roleAssignmentRelations, validateGroupSelection } from '@rawdesk/organization/relations';
 import { readInstalledPresets, readNodeScopeCapabilities, stablePresetObjectId } from '@rawdesk/organization/world-preset';
@@ -165,9 +165,14 @@ function workerPort(services: AssignmentServices) {
       return { result: worker.result, changes: combine(worker.changes, placement, changes ?? {}, appointment) };
     },
     close(tx, request) {
-      // occupancy.close fills an omitted generation and version from the current seat before it gets here.
-      const generation = request.params.occupancyGeneration!;
-      const archived = archiveWorker(tx, request.target, request.expectedVersion);
+      const generation = request.params.occupancyGeneration ?? occupancyOf(tx, request.target, false).current?.occupancyGeneration;
+      const workerVersion = request.expectedVersion ?? tx.readRow({ domain: 'organization.worker', id: request.target.roleId })?.version;
+      if (typeof generation !== 'number' || typeof workerVersion !== 'number') {
+        throw Object.assign(new Error('organization.worker'), {
+          code: 'WRITE_CONFLICT', location: 'organization.worker', retry: 'reconcileFirst',
+        });
+      }
+      const archived = archiveWorker(tx, request.target, workerVersion);
       const event = { kind: 'occupancy.closed', eventId: JSON.stringify(['occupancy.closed', request.target.roleId, generation]),
         commandId: request.commandId, target: request.target, data: { occupancyGeneration: generation } };
       return { result: archived.result, changes: combine({ events: [event] }, archived.changes, closeOccupant(tx, request.target, generation),
@@ -183,8 +188,9 @@ function workerPort(services: AssignmentServices) {
 // A closed Worker leaves every group it sat in, so the group no longer posts to it or shows it as a member.
 // Its earlier messages stay; the membership history keeps who was there when.
 function leaveGroups(tx: TransactionReader, role: RoleAddress): DomainChanges {
+  if (!tx.roleGroups) throw new Error('TransactionReader.roleGroups is required');
   const self = memberKey(asMember(role));
-  return { rows: (tx.roleGroups?.(role.roleId) ?? []).flatMap(conversationId => {
+  return { rows: tx.roleGroups(role.roleId).flatMap(conversationId => {
     const row = tx.readRow(membershipRef(conversationId));
     const value = row?.value as ConversationMembership | undefined;
     if (!row || !value?.kind || !value.members.some(member => memberKey(member) === self)) return [];
@@ -203,7 +209,7 @@ function mail(tx: TransactionReader, request: WireCommandEnvelope, sender: Messa
       ...(request.method !== 'assignments.deliver' && { workspace: assignment.workspace }), causeKind: 'assignment', causeId: assignment.assignmentId },
   }, {
     sender,
-    workspace: assignment.workspace, hasRole: role => hasRole(tx, role), commitSequence: tx.commitSequence,
+    workspace: assignment.workspace, hasRole: role => hasRole(tx, role), closed: role => isClosedWorker(tx, role), commitSequence: tx.commitSequence,
     ...(membership && { membership: { version: membership.version, value: membership.value as ConversationMembership } }),
   });
   // Filing the origin copy of an open offer does not address a worker.
@@ -241,7 +247,9 @@ function dispatchAssignment(tx: TransactionReader, request: Omit<LocalDispatch, 
   source: DispatchOrigin, peer?: { route: PeerRoute; services: PeerMailServices; attachments: ReturnType<typeof peerManifests> }) {
   if (!hasRole(tx, source.target)) throw invalid('target.roleId');
   const { offeredTo, body } = request.params;
-  if (offeredTo && !peer && !canReceiveOffer(tx, offeredTo)) throw invalid('params.offeredTo');
+  if (offeredTo && !peer && !canReceiveOffer(tx, offeredTo)) {
+    throw Object.assign(invalid('params.offeredTo'), ...(isClosedWorker(tx, offeredTo) ? [{ hint: closedRecipientHint }] : []));
+  }
   const fields = hasOwnership(request.params) ? request.params : source.ownerFields;
   const { owner, ownership } = dispatchOwnership(tx, source.target, fields);
   const directory = workDirectory(tx, owner, source.target, request.params.workspace);
@@ -289,7 +297,9 @@ function assignmentAction(tx: TransactionReader, request: CollaborationRequest<'
   if (recorded) return recorded;
   const { actionId, assignmentId, reason } = request.params;
   const toRole = request.method === 'assignments.transfer' ? request.params.toRole : undefined;
-  if (toRole && !canReceiveOffer(tx, toRole)) throw invalid('params.toRole');
+  if (toRole && !canReceiveOffer(tx, toRole)) {
+    throw Object.assign(invalid('params.toRole'), ...(isClosedWorker(tx, toRole) ? [{ hint: closedRecipientHint }] : []));
+  }
   if (toRole) {
     const { assignment } = work.readAssignment(tx, assignmentId);
     roleAssignmentRelations(tx, toRole, readExecutionScope(tx.world.worldId, assignment), assignment);
@@ -436,12 +446,12 @@ function handler<M extends Mutation | 'conversation.send', Result extends Record
         const decision = decide(tx, wire as MutationRequest<M>, caller);
         return 'error' in decision ? decision : { status: 'applied', ...decision };
       } catch (reason) {
-        const err = reason as Partial<CommandError> | null;
+        const err = reason as (Partial<CommandError> & { hint?: unknown }) | null;
         if (!err?.location || !err.retry ||
             (err.code !== 'WRITE_CONFLICT' && err.code !== 'INVALID_ARGUMENT' && err.code !== 'ACCESS_DENIED' &&
              err.code !== 'PEER_IDENTITY_MISMATCH')) throw reason;
         return { status: 'failed', commandId: wire.commandId, error: { code: err.code, location: err.location, retry: err.retry,
-          correlationId: wire.commandId } } satisfies FailedReceipt;
+          correlationId: wire.commandId }, ...(typeof err.hint === 'string' && { hint: err.hint }) } satisfies FailedReceipt;
       }
     },
   };
@@ -478,7 +488,9 @@ function noteDispatchRound(tx: TransactionReader, caller: AuthenticatedCaller, o
 function delegateTarget(tx: TransactionReader, to: string): RoleAddress {
   const direct = { ...tx.world, roleId: to };
   if (hasRole(tx, direct)) {
-    if (!canReceiveOffer(tx, direct)) throw invalid('params.to');
+    if (!canReceiveOffer(tx, direct)) {
+      throw Object.assign(invalid('params.to'), ...(isClosedWorker(tx, direct) ? [{ hint: closedRecipientHint }] : []));
+    }
     return direct;
   }
   const matches: RoleAddress[] = [];

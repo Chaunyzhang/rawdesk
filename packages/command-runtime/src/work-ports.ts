@@ -24,7 +24,7 @@ export type WorkOperationTypes =
     'organization.spawnWorker': Omit<WorkOperations['organization.spawnWorker'], 'params'> & Pick<Devices['organization.spawnWorker'], 'params'>;
   } & InterventionOperations & OriginalOperations & ApprovalOperations;
 export type WorkMethod = keyof WorkOperationTypes;
-type ConditionalMethod = 'occupancy.close' | 'occupancy.pause' | 'occupancy.resume'
+type ConditionalMethod = 'occupancy.pause' | 'occupancy.resume'
   | 'assignments.claim' | 'workspaces.releaseWorktree'
   | 'approvals.approve' | 'approvals.reject' | 'approvals.setRules';
 export type WorkRequest<M extends WorkMethod> = {

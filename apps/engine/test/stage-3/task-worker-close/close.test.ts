@@ -1,63 +1,115 @@
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { expect, it, onTestFinished } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
 import { execute, type CommandHandler } from '@rawdesk/command-runtime/execute';
 import { groupHandlers } from '@rawdesk/command-runtime/group-commands';
+import type { HarnessRequest } from '@rawdesk/command-runtime/harness-ports';
+import { inboxHandlers } from '@rawdesk/command-runtime/inbox-commands';
 import { checkPlacementWrite } from '@rawdesk/command-runtime/occupancy-commands';
-import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
-import { revokeSessionTokens } from '@rawdesk/command-runtime/session-caller';
+import type { AuthenticatedCaller, TransactionReader } from '@rawdesk/command-runtime/ports';
+import { revokeSessionTokens, sessionCaller } from '@rawdesk/command-runtime/session-caller';
+import type { WorkRequest } from '@rawdesk/command-runtime/work-ports';
 import type { Receipt, RoleAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
+import { getValidator as baseValidator } from '@rawdesk/contracts/base/validate';
+import { getValidator as harnessValidator } from '@rawdesk/contracts/harness/validate';
+import type { SessionToken } from '@rawdesk/contracts/work';
 import { asMember, closedRecipientHint, membershipRef } from '@rawdesk/conversations/members';
+import { membershipVersionRef } from '@rawdesk/command-runtime/collaboration-ports';
+import { readBlindReply } from '@rawdesk/sqlite-store/group-read';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
-import { archiveClosesWorker } from '../../../src/execution/archive-worker.js';
-import { placementCommands } from '../../../src/execution/handoff-worker.js';
-import { put } from '../../../src/execution/wake.js';
+import { archiveClosesWorker, archiveWorkerHandler } from '../../../src/execution/archive-worker.js';
+import { placementExecution, placementRunner } from '../../../src/execution/handoff-worker.js';
+import type { ReleaseSeat } from '../../../src/execution/peer-placement.js';
+import { recoverWakeWork, registeredSources } from '../../../src/execution/triggers.js';
+import { put, refreshWake } from '../../../src/execution/wake.js';
 import { createSessionTools } from '../../../src/mcp/server.js';
 import { groups } from '../../../src/runtime/readers.js';
 import { mailHandlers } from '../../../src/runtime/mail-routes.js';
 import { worldCommit } from '../../../src/runtime/writer-commands.js';
-import { account, business, ceo, editor, fixture, owner, studio, world } from '../../stage-2/task-4/fixture.js';
+import { account, business, ceo, editor, fixture, host, owner, studio, world } from '../../stage-2/task-4/fixture.js';
 
 const presets = fileURLToPath(new URL('../../../../../presets/', import.meta.url));
 const unused = (): never => { throw new Error('Unexpected external operation'); };
+const validFailedReceipt = baseValidator('#/definitions/FailedReceipt');
+const validHarness = harnessValidator('#');
 
-// The editor of business a sends a temporary Worker out; the owner and the ceo share a group with both.
-function studioWithWorker() {
+// Compile-time contract checks: worker close omits expectedVersion; placement close requires it.
+type Assert<T extends true> = T;
+type PlacementCloseRequest = Extract<HarnessRequest<'occupancy.close'>, { params: { kind: 'placement' } }>;
+type WorkerCloseRequest = Exclude<HarnessRequest<'occupancy.close'>, { params: { kind: 'placement' } }>;
+type PlacementWithoutVersion = {
+  protocolMajor: 1; commandId: string; method: 'occupancy.close'; target: RoleAddress;
+  params: { kind: 'placement'; occupancyGeneration: number };
+};
+const _typeChecks: [
+  Assert<undefined extends WorkRequest<'occupancy.close'>['expectedVersion'] ? true : false>,
+  Assert<undefined extends WorkerCloseRequest['expectedVersion'] ? true : false>,
+  Assert<undefined extends PlacementCloseRequest['expectedVersion'] ? false : true>,
+  Assert<PlacementWithoutVersion extends HarnessRequest<'occupancy.close'> ? false : true>,
+] = [true, true, true, true];
+const _workerWorkReq: WorkRequest<'occupancy.close'> = {
+  protocolMajor: 1, commandId: 'type-work', method: 'occupancy.close', target: editor, params: {},
+};
+const _workerHarnessReq: HarnessRequest<'occupancy.close'> = {
+  protocolMajor: 1, commandId: 'type-harness-worker', method: 'occupancy.close', target: editor, params: {},
+};
+const _placementHarnessReq: HarnessRequest<'occupancy.close'> = {
+  protocolMajor: 1, commandId: 'type-harness-placement', method: 'occupancy.close', target: editor,
+  expectedVersion: 1, params: { kind: 'placement', occupancyGeneration: 1 },
+};
+void [_typeChecks, _workerWorkReq, _workerHarnessReq, _placementHarnessReq];
+
+function studioWithWorker(options: { onRelease?: (seat: ReleaseSeat) => Promise<void> } = {}) {
   const f = fixture();
   onTestFinished(() => f.db.close());
   const writer = worldTransactions(f.db, world, checkPlacementWrite);
   const commit = worldCommit(writer, world, owner);
-  const assignments = assignmentHandlers({ settingsFor: () => ({ ...account, relationVersion: 1, settingsVersion: '1' }),
-    artifacts: { registered: unused }, sessions: {
+  const released: ReleaseSeat[] = [];
+  const release = vi.fn(async (seat: ReleaseSeat) => {
+    await options.onRelease?.(seat);
+    released.push(seat);
+  });
+  const assignments = assignmentHandlers({
+    settingsFor: () => ({ ...account, relationVersion: 1, settingsVersion: '1' }),
+    artifacts: { registered: unused },
+    sessions: {
       revoke(tx, role, generation) {
         const keys = f.db.prepare(`SELECT id FROM current_rows WHERE domain='session.token' AND value_json->>'$.role.roleId'=?
           AND value_json->>'$.occupancyGeneration'=? AND value_json->>'$.revoked'=0`).all(role.roleId, generation);
         return revokeSessionTokens(tx, keys.map(row => String(row.id)));
       },
-    } });
-  const placement = placementCommands(f.db, { closeWorker: assignments['occupancy.close'], resolveTarget: () => undefined,
-    canReadArtifact: () => true });
-  const chat = groupHandlers({ trustedOwner: () => true, readBlindReply: () => undefined });
+    },
+  });
+  const placement = placementExecution(f.db, writer, commit, {
+    closeWorker: assignments['occupancy.close'],
+    resolveTarget: () => undefined,
+    canReadArtifact: () => true,
+  }, release);
+  const chat = groupHandlers({ trustedOwner: () => true, readBlindReply: (...args) => readBlindReply(f.db, ...args) });
+  const inbox = inboxHandlers({ trustedOwner: () => true, canReadSource: () => true });
   const mail = mailHandlers(presets, world);
+  const archive = archiveClosesWorker(f.db, mail('organization.archive'), placement.handlers);
+  const close = placement.handlers.get('occupancy.close')!;
   const run = (handler: CommandHandler, method: string, target: WireCommandEnvelope['target'], params: Record<string, unknown>,
-    options: { id?: string; version?: number; caller?: AuthenticatedCaller } = {}) =>
-    execute(writer, { protocolMajor: 1, commandId: options.id ?? randomUUID(), method, target, params,
-      ...(options.version !== undefined && { expectedVersion: options.version }) }, options.caller ?? owner, handler);
-  const spawned = run(assignments['organization.spawnWorker'], 'organization.spawnWorker', editor,
-    { presetRoleKey: editor.roleId, displayName: 'FDE 调研' }, { id: 'spawn' });
-  if ('error' in spawned) throw Error(JSON.stringify(spawned.error));
-  const worker = (spawned.result as { role: RoleAddress }).role;
+    opts: { id?: string; version?: number; caller?: AuthenticatedCaller } = {}) =>
+    execute(writer, {
+      protocolMajor: 1, commandId: opts.id ?? randomUUID(), method, target, params,
+      ...(opts.version !== undefined && { expectedVersion: opts.version }),
+    }, opts.caller ?? owner, handler);
+  const spawn = (displayName = 'FDE 调研', id: string = randomUUID()) => {
+    const spawned = run(assignments['organization.spawnWorker'], 'organization.spawnWorker', editor,
+      { presetRoleKey: editor.roleId, displayName }, { id });
+    if ('error' in spawned) throw Error(JSON.stringify(spawned.error));
+    return (spawned.result as { role: RoleAddress }).role;
+  };
+  const worker = spawn('FDE 调研', 'spawn');
   const members = [asMember(editor), asMember(ceo), asMember(worker)];
   for (const conversationId of ['group/leaders', 'group/fde']) {
     expect(run(chat['conversation.open'], 'conversation.open', world, { conversationId, members }).status).toBe('applied');
   }
   const read = (domain: string, id: string) => commit('test.read', tx => tx.readRow({ domain, id }));
-  const close = (command: WireCommandEnvelope, caller: AuthenticatedCaller) =>
-    Promise.resolve(execute(writer, command, caller, placement['occupancy.close']));
-  const archive = (command: WireCommandEnvelope, caller: AuthenticatedCaller) =>
-    Promise.resolve(execute(writer, command, caller, mail('organization.archive')));
-  return { f, worker, run, read, commit, placement, chat, mail, close, archive };
+  return { f, writer, worker, spawn, run, read, commit, assignments, placement, chat, inbox, mail, close, archive, release, released };
 }
 
 function result(receipt: Receipt) {
@@ -65,82 +117,425 @@ function result(receipt: Receipt) {
   return receipt.result;
 }
 
-it('closes a temporary Worker with nothing but its address and takes it out of every group it sat in', () => {
+function sessionFor(s: ReturnType<typeof studioWithWorker>, role: RoleAddress, digest = 'tok-' + role.roleId): SessionToken {
+  const current = s.read('occupancy.current', role.roleId)!.value as { sessionId: string; occupancyGeneration: number };
+  const token: SessionToken = {
+    tokenDigest: digest,
+    role,
+    execution: host,
+    tree: { launchId: 'launch-' + role.roleId, treeId: 'tree-' + role.roleId, treeGeneration: 1 },
+    sessionId: current.sessionId,
+    occupancyGeneration: current.occupancyGeneration,
+    scope: 'node',
+    worldId: world.worldId,
+    scopeId: 'a',
+    revoked: false,
+  };
+  s.commit('test.token', tx => put(tx, { domain: 'session.token', id: digest }, token as unknown as Record<string, unknown>));
+  return token;
+}
+
+it('closes a temporary Worker via placementExecution, preserves direct chats & history, and enforces explicit stale checks', async () => {
   const s = studioWithWorker();
-  const closed = s.run(s.placement['occupancy.close'], 'occupancy.close', s.worker, {}, { id: 'close' });
+  // Seed direct chats before closing to verify they stay untouched.
+  expect(s.run(s.mail('conversation.send'), 'conversation.send', world, {
+    ...business('a'), recipients: [s.worker], messageId: 'direct-owner', body: '开干', workspace: studio,
+  }).status).toBe('received');
+  const directConv = 'direct/' + JSON.stringify([editor.roleId, s.worker.roleId].sort());
+  s.commit('test.seat-editor', tx => put(tx, { domain: 'occupancy.current', id: editor.roleId }, {
+    ...account, ...business('a'), role: editor, sessionId: 'sess-editor', occupancyGeneration: 1, relationVersion: 1, settingsVersion: '1',
+  }));
+  const liveEditorToken = sessionFor(s, editor, 'tok-editor-live');
+  expect(s.run(s.mail('conversation.send'), 'conversation.send', world, {
+    ...business('a'), recipients: [s.worker], messageId: 'direct-role', body: '同步一下', workspace: studio,
+  }, { caller: sessionCaller(liveEditorToken) }).status).toBe('received');
+  const ownerBefore = s.read(membershipRef('owner/' + s.worker.roleId).domain, 'owner/' + s.worker.roleId);
+  const directBefore = s.read(membershipRef(directConv).domain, directConv);
+
+  const closeCmd: WireCommandEnvelope = { protocolMajor: 1, commandId: 'close', method: 'occupancy.close', target: s.worker, params: {} };
+  const closed = await s.close(closeCmd, owner);
   expect(result(closed)).toMatchObject({ role: s.worker, archived: true, version: 2 });
+  expect(s.release).toHaveBeenCalledTimes(1);
+  expect(s.released[0]).toMatchObject({ role: s.worker, occupancyGeneration: 1, execution: host, trees: [] });
+  expect(s.read('occupancy.handoff', closed.actionId!)).toBeUndefined();
+  expect(s.read('occupancy.placement', s.worker.roleId)?.value.state).toBe('closed');
   expect(s.read('occupancy.current', s.worker.roleId)?.value.sessionId).toBeUndefined();
   for (const conversationId of ['group/leaders', 'group/fde']) {
-    expect(s.read(membershipRef(conversationId).domain, conversationId)).toMatchObject({ version: 2,
-      value: { kind: 'group', members: [asMember(editor), asMember(ceo)] } });
+    expect(s.read(membershipRef(conversationId).domain, conversationId)).toMatchObject({
+      version: 2, value: { kind: 'group', members: [asMember(editor), asMember(ceo)] },
+    });
+    // Historical membership version v1 still records the closed Worker.
+    expect(s.read(membershipVersionRef(conversationId, 1).domain, membershipVersionRef(conversationId, 1).id)?.value).toMatchObject({
+      memberVersion: 1, members: [asMember(editor), asMember(ceo), asMember(s.worker)],
+    });
   }
-  // The same command again replays the receipt; a second close of an already closed Worker is refused.
-  expect(s.run(s.placement['occupancy.close'], 'occupancy.close', s.worker, {}, { id: 'close' })).toEqual(closed);
-  expect(s.run(s.placement['occupancy.close'], 'occupancy.close', s.worker, {}, { id: 'again' })).toMatchObject({ status: 'failed' });
-  // Ending a permanent placement still names the version it saw.
-  expect(s.run(s.placement['occupancy.close'], 'occupancy.close', editor, { kind: 'placement', occupancyGeneration: 1 }))
-    .toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: 'expectedVersion' } });
+  expect(s.read(membershipRef('owner/' + s.worker.roleId).domain, 'owner/' + s.worker.roleId)).toEqual(ownerBefore);
+  expect(s.read(membershipRef(directConv).domain, directConv)).toEqual(directBefore);
+
+  // Replay returns the exact receipt without re-invoking release; a second close fails.
+  expect(await s.close(closeCmd, owner)).toEqual(closed);
+  expect(s.release).toHaveBeenCalledTimes(1);
+  expect(await s.close({ ...closeCmd, commandId: 'again' }, owner)).toMatchObject({ status: 'failed' });
+
+  // Explicit stale occupancyGeneration or expectedVersion is still rejected.
+  const w2 = s.spawn('核对版本');
+  expect(await s.close({ protocolMajor: 1, commandId: 'stale-gen', method: 'occupancy.close', target: w2,
+    params: { occupancyGeneration: 99 } }, owner)).toMatchObject({ status: 'failed', error: { code: 'WRITE_CONFLICT' } });
+  expect(await s.close({ protocolMajor: 1, commandId: 'stale-ver', method: 'occupancy.close', target: w2,
+    expectedVersion: 99, params: {} }, owner)).toMatchObject({ status: 'failed', error: { code: 'WRITE_CONFLICT', location: 'expectedVersion' } });
+  expect(s.read('organization.worker', w2.roleId)?.value.archived).toBe(false);
+
+  // Calling assignmentHandlers['occupancy.close'] directly also fills omitted generation and version (Recommended #3).
+  expect(s.run(s.assignments['occupancy.close'], 'occupancy.close', w2, {}).status).toBe('applied');
+  expect(s.read('organization.worker', w2.roleId)?.value.archived).toBe(true);
+
+  // Missing roleGroups fails fast instead of silently skipping leaveGroups (Recommended #4).
+  const w3 = s.spawn('缺方法');
+  const fakeTx: TransactionReader = {
+    world, commitSequence: 99, findReceipt: () => undefined,
+    readRow: ref => s.read(ref.domain, ref.id),
+  };
+  expect(() => s.assignments['occupancy.close'].decide(fakeTx,
+    { protocolMajor: 1, commandId: 'no-rg', method: 'occupancy.close', target: w3, params: {} }, owner))
+    .toThrow(/roleGroups/);
+
+  // Permanent placement close without expectedVersion fails both JSON schema and handler.
+  const badPlacement: WireCommandEnvelope = {
+    protocolMajor: 1, commandId: 'bad-placement', method: 'occupancy.close', target: editor,
+    params: { kind: 'placement', occupancyGeneration: 1 },
+  };
+  expect(validHarness(badPlacement)).toBe(false);
+  expect(validHarness({ ...badPlacement, expectedVersion: 1 })).toBe(true);
+  expect(validHarness({ protocolMajor: 1, commandId: 'ok-worker', method: 'occupancy.close', target: w3, params: {} })).toBe(true);
+  expect(await s.close(badPlacement, owner)).toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: 'expectedVersion' } });
 });
 
-it('refuses mail, mentions and membership for a closed Worker with a plain reason, and posts around it', () => {
-  const s = studioWithWorker();
-  result(s.run(s.placement['occupancy.close'], 'occupancy.close', s.worker, {}));
-  // A group written before closing took Workers out still lists it.
-  s.commit('legacy group', tx => put(tx, membershipRef('group/old'), { kind: 'group', members: [asMember(editor), asMember(s.worker)] }));
-  const post = (params: Record<string, unknown>) => s.run(s.chat['conversation.send'], 'conversation.send', world,
-    { kind: 'post', conversationId: 'group/old', messageId: randomUUID(), body: '今天的进展', ...params });
-  const posted = result(post({})) as { deliveries: { recipient: RoleAddress }[] };
-  expect(posted.deliveries.map(d => d.recipient)).toEqual([editor]);
-  expect(post({ mentions: [s.worker] })).toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: 'params.mentions' },
-    hint: closedRecipientHint });
-  expect(s.run(s.chat['conversation.setMembers'], 'conversation.setMembers', world,
-    { conversationId: 'group/leaders', members: [asMember(editor), asMember(s.worker)] }))
-    .toMatchObject({ error: { location: 'params.members' }, hint: closedRecipientHint });
-  const direct = s.run(s.mail('conversation.send'), 'conversation.send', world, { ...business('a'),
-    recipients: [s.worker], messageId: randomUUID(), body: '还在吗', workspace: studio });
-  expect(direct).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.recipients' },
-    hint: closedRecipientHint });
-  // Others in the world still get their mail.
-  expect(s.run(s.mail('conversation.send'), 'conversation.send', world, { ...business('a'),
-    recipients: [editor], messageId: randomUUID(), body: '收到', workspace: studio }).status).toBe('received');
-});
-
-it('closes an open temporary Worker when it is archived, once, and leaves other archives as they were', async () => {
-  const s = studioWithWorker();
-  const archive = archiveClosesWorker(s.f.db, s.archive, s.close);
+it('archives and closes an open Worker atomically, rejects during handoff/summary, and resumes on retry & crash recovery', async () => {
+  let failOnce = false;
+  const s = studioWithWorker({
+    async onRelease() {
+      if (failOnce) {
+        failOnce = false;
+        throw new Error('supervisor release unavailable');
+      }
+    },
+  });
   const subject = { kind: 'role', id: s.worker.roleId };
-  const command = (commandId: string, expectedVersion: number): WireCommandEnvelope =>
-    ({ protocolMajor: 1, commandId, method: 'organization.archive', target: world, params: { subject }, expectedVersion });
+  const cmd = (commandId: string, expectedVersion: number, sub = subject): WireCommandEnvelope =>
+    ({ protocolMajor: 1, commandId, method: 'organization.archive', target: world, params: { subject: sub }, expectedVersion });
   const version = s.read('organization.role', s.worker.roleId)!.version;
 
-  // A stale version closes nothing.
-  expect(await archive(command('stale', version + 1), owner)).toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
+  // Stale expectedVersion writes nothing.
+  expect(await s.archive(cmd('stale', version + 1), owner)).toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
   expect(s.read('organization.worker', s.worker.roleId)?.value.archived).toBe(false);
 
-  const archived = await archive(command('archive', version), owner);
+  // During pendingHandoff: entire archive fails atomically — nothing written.
+  s.commit('seed.handoff', tx => put(tx, { domain: 'occupancy.placement', id: s.worker.roleId }, { handoffId: 'h-busy', state: 'pendingHandoff' }));
+  expect(await s.archive(cmd('during-handoff', version), owner)).toMatchObject({ status: 'failed', error: { code: 'WRITE_CONFLICT' } });
+  expect(s.read('organization.role', s.worker.roleId)?.version).toBe(version);
+  expect(s.read('organization.worker', s.worker.roleId)?.value.archived).toBe(false);
+  expect(s.f.db.prepare("SELECT COUNT(*) AS n FROM current_rows WHERE domain='owner-inbox.item'").get()?.n).toBe(0);
+  expect(s.read('conversations.membership', 'group/fde')?.value.members).toHaveLength(3);
+  s.commit('clear.handoff', tx => tx.apply({ deletes: [{ ref: { domain: 'occupancy.placement', id: s.worker.roleId }, expectedVersion: 1 }] }));
+
+  // During occupancy.summary: entire archive fails atomically — nothing written.
+  s.commit('seed.summary', tx => put(tx, { domain: 'occupancy.summary', id: s.worker.roleId }, { handoffId: 'sum-1', phase: 'waiting' }));
+  expect(await s.archive(cmd('during-summary', version), owner)).toMatchObject({ status: 'failed', error: { code: 'WRITE_CONFLICT' } });
+  expect(s.read('organization.role', s.worker.roleId)?.version).toBe(version);
+  expect(s.read('organization.worker', s.worker.roleId)?.value.archived).toBe(false);
+  expect(s.f.db.prepare("SELECT COUNT(*) AS n FROM current_rows WHERE domain='owner-inbox.item'").get()?.n).toBe(0);
+  s.commit('clear.summary', tx => tx.apply({ deletes: [{ ref: { domain: 'occupancy.summary', id: s.worker.roleId }, expectedVersion: 1 }] }));
+
+  // Release fails on first attempt; retrying with the SAME commandId finishes release & publishHandoff (no '/close' derived id).
+  failOnce = true;
+  await expect(s.archive(cmd('archive', version), owner)).rejects.toThrow('supervisor release unavailable');
+  expect(s.placement.pending()).toHaveLength(1);
+  expect(s.f.db.prepare("SELECT COUNT(*) AS n FROM command_receipts WHERE command_id='archive/close'").get()?.n).toBe(0);
+
+  const archived = await s.archive(cmd('archive', version), owner);
   expect(archived).toMatchObject({ status: 'applied', result: { subject, changedFields: ['archived'] } });
-  expect(s.read('owner-inbox.item', String(result(archived).itemId))?.value.body)
-    .toBe('老板撤回了岗位「FDE 调研」。');
+  expect(s.placement.pending()).toEqual([]);
+  expect(s.read('occupancy.placement', s.worker.roleId)?.value.state).toBe('closed');
+  expect(s.read('owner-inbox.item', String(result(archived).itemId))?.value.body).toBe('老板撤回了岗位「FDE 调研」。');
   expect(s.read('organization.worker', s.worker.roleId)?.value.archived).toBe(true);
   expect(s.read('occupancy.current', s.worker.roleId)?.value.sessionId).toBeUndefined();
   expect(s.read('conversations.membership', 'group/fde')?.value.members).toEqual([asMember(editor), asMember(ceo)]);
-  expect(await archive(command('archive', version), owner)).toEqual(archived);
+  expect(await s.archive(cmd('archive', version), owner)).toEqual(archived);
+  expect(s.release).toHaveBeenCalledTimes(2);
 
-  // A permanent role is archived exactly as before: nothing to close.
-  const ceoVersion = s.read('organization.role', ceo.roleId)!.version;
-  expect(await archive({ ...command('ceo', ceoVersion), params: { subject: { kind: 'role', id: ceo.roleId } } }, owner))
-    .toMatchObject({ status: 'applied' });
+  // Crash recovery: commit archived + pendingHandoff without running resume, then recover via placement.pending/resume.
+  const wCrash = s.spawn('崩溃恢复');
+  const crashVer = s.read('organization.role', wCrash.roleId)!.version;
+  const combined = archiveWorkerHandler(s.mail('organization.archive'), placementRunner(s.placement.handlers)!.closeHandler);
+  const committed = execute(s.writer, cmd('crash-arch', crashVer, { kind: 'role', id: wCrash.roleId }), owner, combined);
+  expect(committed.status).toBe('applied');
+  expect(s.placement.pending()).toEqual([committed.actionId]);
+  await s.placement.resume(committed.actionId!);
+  expect(s.placement.pending()).toEqual([]);
+  expect(s.read('occupancy.placement', wCrash.roleId)?.value.state).toBe('closed');
+
+  // Concurrent close then archive (monotonic receipts) and archive then close.
+  const wRaceA = s.spawn('竞态A');
+  const raceAVer = s.read('organization.role', wRaceA.roleId)!.version;
+  const closedA = await s.close({ protocolMajor: 1, commandId: 'race-close-a', method: 'occupancy.close', target: wRaceA, params: {} }, owner);
+  expect(closedA.status).toBe('applied');
+  const archA = await s.archive(cmd('race-arch-a', raceAVer, { kind: 'role', id: wRaceA.roleId }), owner);
+  expect(archA.status).toBe('applied');
+  expect(await s.archive(cmd('race-arch-a', raceAVer, { kind: 'role', id: wRaceA.roleId }), owner)).toEqual(archA);
+
+  const wRaceB = s.spawn('竞态B');
+  const raceBVer = s.read('organization.role', wRaceB.roleId)!.version;
+  const archB = await s.archive(cmd('race-arch-b', raceBVer, { kind: 'role', id: wRaceB.roleId }), owner);
+  expect(archB.status).toBe('applied');
+  expect(await s.close({ protocolMajor: 1, commandId: 'race-close-b', method: 'occupancy.close', target: wRaceB, params: {} }, owner))
+    .toMatchObject({ status: 'failed', error: { code: 'WRITE_CONFLICT' } });
+  expect(await s.archive(cmd('race-arch-b', raceBVer, { kind: 'role', id: wRaceB.roleId }), owner)).toEqual(archB);
+
+  // Permanent role archive leaves no handoff and invokes no release.
+  const callsBefore = s.release.mock.calls.length;
+  const ceoVer = s.read('organization.role', ceo.roleId)!.version;
+  expect(await s.archive(cmd('ceo', ceoVer, { kind: 'role', id: ceo.roleId }), owner)).toMatchObject({ status: 'applied' });
   expect(s.read('organization.worker', ceo.roleId)).toBeUndefined();
+  expect(s.release.mock.calls.length).toBe(callsBefore);
 });
 
-it('tells a role in plain words how to close a Worker and asks for nothing the engine can read itself', () => {
+it('tears down an in-flight round and clears all wakeups and triggers when closing a Worker', async () => {
+  const s = studioWithWorker();
+  // Send mail so the Worker wakes and opens an in-flight round.
+  expect(s.run(s.mail('conversation.send'), 'conversation.send', world, {
+    ...business('a'), recipients: [s.worker], messageId: 'm-inflight', body: '开工', workspace: studio,
+  }).status).toBe('received');
+  const opened = s.f.open(s.worker, business('a'), studio);
+  s.f.accept(opened.frame);
+  const token = sessionFor(s, s.worker, 'tok-inflight');
+  const scope = business('a');
+  const srcOccId = JSON.stringify(['source', 'src-1', 'ev-1']);
+  const waitOccId = JSON.stringify(['wait', 'wait-1']);
+
+  // Seed pending mail wake, active schedule/source/loop, pending wait, pending occurrences, and open provider request.
+  s.commit('seed.wakes', tx => {
+    put(tx, { domain: 'wakeups.mail', id: s.worker.roleId }, {
+      recipient: s.worker, status: 'pending', throughSequence: 10, messageId: 'm-inflight',
+      conversationId: 'owner/' + s.worker.roleId, workspace: studio,
+    });
+    put(tx, { domain: 'wakeups.schedule', id: 'sched-1' }, {
+      role: s.worker, version: 1, active: true, nextDueAtMs: 5000,
+      rule: { ruleId: 'sched-1', scope, localTime: '2026-12-08T10:00', timeZone: 'UTC', overlap: 'earlier', gap: 'skip', missed: 'skip', prompt: 'tick' },
+    });
+    put(tx, { domain: 'wakeups.source', id: 'src-1' }, {
+      role: s.worker, version: 1, active: true, cursor: null,
+      source: { sourceId: 'src-1', scope, workspace: studio, executable: '/bin/true', argv: [], credentialRefs: [] },
+    });
+    put(tx, { domain: 'wakeups.loop', id: 'loop-1' }, {
+      role: s.worker, version: 1,
+      loop: { loopId: 'loop-1', scope, active: true, prompt: 'again' },
+    });
+    put(tx, { domain: 'wakeups.wait', id: 'wait-1' }, {
+      waitId: 'wait-1', role: s.worker, scope, round: opened.round,
+      condition: { kind: 'deadline', atMs: 9000 }, seenThrough: 1, seenSources: [], missingSources: [], status: 'pending', nextDueAtMs: 9000,
+    });
+    tx.apply({
+      rows: [
+        { ref: { domain: 'wakeups.occurrence', id: srcOccId }, expectedVersion: 0, next: { version: 1, value: {
+          occurrenceId: srcOccId, actionId: JSON.stringify(['wakeups.dispatch', srcOccId]), kind: 'source',
+          sourceId: 'src-1', eventId: 'ev-1', role: s.worker, scope, workspace: studio, occurredAt: 1000, dueAtMs: 1000,
+          status: 'pending', reason: 'source event', receipt: { commandId: 'src-cmd', commitSequence: 1 },
+        } } },
+        { ref: { domain: 'wakeups.occurrence', id: waitOccId }, expectedVersion: 0, next: { version: 1, value: {
+          occurrenceId: waitOccId, actionId: JSON.stringify(['wakeups.dispatch', waitOccId]), kind: 'wait',
+          waitId: 'wait-1', role: s.worker, scope, workspace: studio, occurredAt: 1000, dueAtMs: 1000,
+          status: 'pending', reason: 'wait ready', receipt: { commandId: 'wait-cmd', commitSequence: 1 },
+        } } },
+      ],
+      outbox: [
+        { actionId: JSON.stringify(['wakeups.dispatch', srcOccId]), commandId: 'src-cmd', kind: 'wakeups.dispatch', payload: { occurrenceId: srcOccId } },
+        { actionId: JSON.stringify(['wakeups.dispatch', waitOccId]), commandId: 'wait-cmd', kind: 'wakeups.dispatch', payload: { occurrenceId: waitOccId } },
+      ],
+    });
+    const reqKey = JSON.stringify([opened.round.attemptId, 'req-1']);
+    put(tx, { domain: 'execution.providerRequest', id: reqKey }, {
+      attemptId: opened.round.attemptId, requestId: 'req-1', form: { title: '待填表' },
+    });
+    put(tx, { domain: 'owner-inbox.item', id: JSON.stringify(['execution.formPending', reqKey]) }, {
+      itemId: JSON.stringify(['execution.formPending', reqKey]), kind: 'execution.formPending',
+      sourceId: reqKey, sourceRole: s.worker, conversationId: 'owner/' + s.worker.roleId,
+      scope: 'node', worldId: world.worldId, scopeId: 'a', visibility: 'node', body: '待填表', status: 'open',
+    });
+  });
+
+  const closed = await s.close({ protocolMajor: 1, commandId: 'close-live', method: 'occupancy.close', target: s.worker, params: {} }, owner);
+  expect(closed.status).toBe('applied');
+  expect(s.released[0]!.trees).toEqual([opened.intent.tree]);
+  expect(s.read('session.token', token.tokenDigest)?.value.revoked).toBe(true);
+  expect(s.read('occupancy.attempt', opened.round.attemptId)?.value.state).toBe('needsReconciliation');
+  const reqKey = JSON.stringify([opened.round.attemptId, 'req-1']);
+  expect(s.read('owner-inbox.item', JSON.stringify(['execution.formPending', reqKey]))?.value.status).toBe('resolved');
+  expect(s.read('occupancy.handoff', closed.actionId!)).toBeUndefined();
+
+  // All wakes and triggers are deactivated/cleared so the scheduler never spins.
+  expect(s.read('wakeups.mail', s.worker.roleId)?.value.status).toBe('idle');
+  expect(s.read('wakeups.schedule', 'sched-1')?.value).toMatchObject({ active: false, version: 2 });
+  expect(s.read('wakeups.schedule', 'sched-1')?.value.nextDueAtMs).toBeUndefined();
+  expect(s.read('wakeups.source', 'src-1')?.value).toMatchObject({ active: false, version: 2 });
+  expect(s.read('wakeups.loop', 'loop-1')?.value).toMatchObject({ version: 2, loop: { active: false } });
+  expect(s.read('wakeups.wait', 'wait-1')?.value).toMatchObject({ status: 'expired' });
+  expect(s.read('wakeups.wait', 'wait-1')?.value.nextDueAtMs).toBeUndefined();
+  expect(s.read('wakeups.occurrence', srcOccId)).toBeUndefined();
+  expect(s.read('wakeups.occurrence', waitOccId)).toBeUndefined();
+  expect(recoverWakeWork(s.f.db, 100_000)).toEqual({ occurrences: [], mail: [], unsent: [], nextSchedule: undefined });
+  expect(registeredSources(s.f.db)).toEqual([]);
+
+  // Even a late refreshWake keeps wakeups.mail idle for a retired Worker.
+  expect(s.commit('late.refresh', tx => refreshWake(s.f.db, tx, s.worker))).toBe(false);
+  expect(s.read('wakeups.mail', s.worker.roleId)?.value.status).toBe('idle');
+});
+
+it('blocks direct mail, mentions, blind reveal, rework, delivery, and inbox sends to a closed Worker while keeping blind groups editable', async () => {
+  const s = studioWithWorker();
+  // Seed seat for editor so it can claim/deliver/ask.
+  s.commit('seat.editor', tx => put(tx, { domain: 'occupancy.current', id: editor.roleId }, {
+    ...account, ...business('a'), role: editor, sessionId: 'sess-editor', occupancyGeneration: 1, relationVersion: 1, settingsVersion: '1',
+  }));
+  const editorCaller = sessionCaller(sessionFor(s, editor, 'tok-ed'));
+
+  // Blind group 1: s.worker is collector AND member.
+  expect(s.run(s.chat['conversation.open'], 'conversation.open', world, {
+    conversationId: 'blind/worker-collector', collector: asMember(s.worker),
+    members: [asMember(editor), asMember(ceo), asMember(s.worker)],
+  }).status).toBe('applied');
+
+  // Blind group 2: owner is collector, w2 is a member who files a blind reply before closing.
+  const w2 = s.spawn('盲评成员');
+  const w2Caller = sessionCaller(sessionFor(s, w2, 'tok-w2'));
+  expect(s.run(s.chat['conversation.open'], 'conversation.open', world, {
+    conversationId: 'blind/owner-collector', collector: { ...world, kind: 'owner', subjectId: 'owner' },
+    members: [asMember(editor), asMember(w2)],
+  }).status).toBe('applied');
+  expect(s.run(s.chat['conversation.send'], 'conversation.send', world, {
+    kind: 'blindReply', conversationId: 'blind/owner-collector', replyId: 'br-1', body: '我的独立意见',
+  }, { caller: w2Caller }).status).toBe('received');
+
+  // Assignments before closing w2: (1) editor -> w2 (claimed & delivered, for returnForRework), (2) w2 -> editor (claimed, for deliver).
+  const dispToW2 = s.run(s.assignments['assignments.dispatch'], 'assignments.dispatch', editor, {
+    ...business('a'), offeredTo: w2, messageId: 'm-disp-w2', body: '做报告', workspace: studio,
+  }, { caller: editorCaller });
+  const aToW2 = (result(dispToW2) as { assignment: { assignmentId: string } }).assignment.assignmentId;
+  expect(s.run(s.assignments['assignments.claim'], 'assignments.claim', w2, { assignmentId: aToW2 }, { version: 1, caller: w2Caller }).status).toBe('applied');
+  expect(s.run(s.assignments['assignments.deliver'], 'assignments.deliver', w2, {
+    assignmentId: aToW2, deliveryId: 'del-w2', messageId: 'm-del-w2', body: '交稿', artifacts: [],
+  }, { caller: w2Caller }).status).toBe('applied');
+
+  const dispFromW2 = s.run(s.assignments['assignments.dispatch'], 'assignments.dispatch', w2, {
+    ...business('a'), offeredTo: editor, messageId: 'm-disp-ed', body: '帮我查一下', workspace: studio,
+  }, { caller: w2Caller });
+  const aFromW2 = (result(dispFromW2) as { assignment: { assignmentId: string } }).assignment.assignmentId;
+  expect(s.run(s.assignments['assignments.claim'], 'assignments.claim', editor, { assignmentId: aFromW2 }, { version: 1, caller: editorCaller }).status).toBe('applied');
+
+  // Open an inbox question to owner so we can test inbox.reply(forward) to a closed Worker.
+  const askedOwner = s.run(s.inbox['inbox.ask'], 'inbox.ask', editor, {
+    itemId: 'q-owner', messageId: 'm-q-owner', conversationId: 'owner/' + editor.roleId,
+    recipient: { ...world, kind: 'owner', subjectId: 'owner' }, requestKind: 'question', body: '请看方案',
+  }, { caller: editorCaller });
+  expect(askedOwner.status).toBe('applied');
+
+  // Close both s.worker and w2.
+  expect((await s.close({ protocolMajor: 1, commandId: 'close-w1', method: 'occupancy.close', target: s.worker, params: {} }, owner)).status).toBe('applied');
+  expect((await s.close({ protocolMajor: 1, commandId: 'close-w2', method: 'occupancy.close', target: w2, params: {} }, owner)).status).toBe('applied');
+
+  // 1. Blind group whose collector was closed STILL allows setMembers on remaining members (Must-Fix #2).
+  expect(s.run(s.chat['conversation.setMembers'], 'conversation.setMembers', world, {
+    conversationId: 'blind/worker-collector', members: [asMember(editor)],
+  }).status).toBe('applied');
+  expect(s.run(s.chat['conversation.setMembers'], 'conversation.setMembers', world, {
+    conversationId: 'blind/worker-collector', members: [asMember(editor), asMember(s.worker)],
+  })).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.members' }, hint: closedRecipientHint });
+  expect(s.run(s.chat['conversation.open'], 'conversation.open', world, {
+    conversationId: 'blind/new-closed-collector', collector: asMember(s.worker), members: [asMember(editor)],
+  })).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.collector' }, hint: closedRecipientHint });
+
+  // 2. Blind group kind='reveal' rejects closed Worker in recipients, while still revealing to live members (Must-Fix #2).
+  const badReveal = s.run(s.chat['conversation.send'], 'conversation.send', world, {
+    kind: 'reveal', conversationId: 'blind/owner-collector', replyId: 'br-1', memberVersion: 1,
+    messageId: 'rev-closed', recipients: [w2],
+  });
+  expect(badReveal).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.recipients' }, hint: closedRecipientHint });
+  expect(validFailedReceipt(badReveal)).toBe(true);
+  expect(s.read('conversations.delivery', JSON.stringify(['rev-closed', w2.roleId]))).toBeUndefined();
+  expect(s.run(s.chat['conversation.send'], 'conversation.send', world, {
+    kind: 'reveal', conversationId: 'blind/owner-collector', replyId: 'br-1', memberVersion: 1,
+    messageId: 'rev-live', recipients: [editor],
+  }).status).toBe('applied');
+
+  // 3. Ordinary group post delivers to live members; mentioning closed Worker fails with hint.
+  const posted = result(s.run(s.chat['conversation.send'], 'conversation.send', world, {
+    kind: 'post', conversationId: 'group/leaders', messageId: 'post-live', body: '今日同步',
+  })) as { deliveries: { recipient: RoleAddress }[] };
+  expect(posted.deliveries.map(d => d.recipient)).toEqual([editor, ceo]);
+  expect(s.run(s.chat['conversation.send'], 'conversation.send', world, {
+    kind: 'post', conversationId: 'group/leaders', messageId: 'post-mention', body: '看下', mentions: [s.worker],
+  })).toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: 'params.mentions' }, hint: closedRecipientHint });
+
+  // 4. Direct mail refuses closed Worker with schema-valid FailedReceipt.hint.
+  const direct = s.run(s.mail('conversation.send'), 'conversation.send', world, {
+    ...business('a'), recipients: [s.worker], messageId: 'direct-closed', body: '还在吗', workspace: studio,
+  });
+  expect(direct).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.recipients' }, hint: closedRecipientHint });
+  expect(validFailedReceipt(direct)).toBe(true);
+
+  // 5. assignments.returnForRework and assignments.deliver refuse closed Worker (Must-Fix #3).
+  const rework = s.run(s.assignments['assignments.returnForRework'], 'assignments.returnForRework', editor, {
+    assignmentId: aToW2, messageId: 'm-rework', body: '再改一版',
+  }, { caller: editorCaller });
+  expect(rework).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.recipients' }, hint: closedRecipientHint });
+  expect(s.read('conversations.delivery', JSON.stringify(['m-rework', w2.roleId]))).toBeUndefined();
+
+  const deliverToClosed = s.run(s.assignments['assignments.deliver'], 'assignments.deliver', editor, {
+    assignmentId: aFromW2, deliveryId: 'del-to-closed', messageId: 'm-del-to-closed', body: '查完了', artifacts: [],
+  }, { caller: editorCaller });
+  expect(deliverToClosed).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.recipients' }, hint: closedRecipientHint });
+  expect(s.read('conversations.delivery', JSON.stringify(['m-del-to-closed', w2.roleId]))).toBeUndefined();
+
+  // 6. inbox.ask, inbox.requestMaterial, and inbox.reply(forward) refuse closed Worker (Must-Fix #3).
+  expect(s.run(s.inbox['inbox.ask'], 'inbox.ask', editor, {
+    itemId: 'q-closed', messageId: 'm-q-closed', conversationId: 'owner/' + s.worker.roleId,
+    recipient: asMember(s.worker), requestKind: 'question', body: '请回答',
+  }, { caller: editorCaller })).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.recipient' }, hint: closedRecipientHint });
+  expect(s.read('owner-inbox.item', 'q-closed')).toBeUndefined();
+
+  expect(s.run(s.inbox['inbox.requestMaterial'], 'inbox.requestMaterial', editor, {
+    itemId: 'mat-closed', messageId: 'm-mat-closed', conversationId: 'owner/' + s.worker.roleId,
+    recipient: asMember(s.worker), body: '补材料', items: [{ label: '原稿' }],
+  }, { caller: editorCaller })).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.recipient' }, hint: closedRecipientHint });
+  expect(s.read('owner-inbox.item', 'mat-closed')).toBeUndefined();
+
+  expect(s.run(s.inbox['inbox.reply'], 'inbox.reply', world, {
+    itemId: 'q-owner', kind: 'forward', invitee: s.worker, messageId: 'm-fwd-closed',
+    causeKind: 'message', causeId: 'm-q-owner', body: '请给意见',
+  }, { version: 1 })).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.invitee' }, hint: closedRecipientHint });
+  expect(s.read('conversations.delivery', JSON.stringify(['m-fwd-closed', s.worker.roleId]))).toBeUndefined();
+});
+
+it('advertises accurate occupancy_close facts and rejects placement close without expectedVersion in MCP schema', async () => {
   type Tool = { name: string; description: string; inputSchema: { required?: string[]; properties: Record<string, { oneOf?: { required?: string[] }[] }> } };
   const methods = new Set(groups.flatMap(group => Object.keys(group.operations)));
-  const listed = new Map((createSessionTools(groups, new Map([...methods].map(method => [method, async () => ({})]))).tools as Tool[])
-    .map(tool => [tool.name, tool]));
+  const sessionTools = createSessionTools(groups, new Map([...methods].map(method => [method, async () => ({})])));
+  const listed = new Map((sessionTools.tools as Tool[]).map(tool => [tool.name, tool]));
   const close = listed.get('occupancy_close')!;
   expect(close.description).toContain('收回你派出的临时 Worker');
+  expect(close.description).toContain('assignments_delegate 回执里的 result.worker，或 organization_spawn_worker 回执里的 result.role');
   expect(close.inputSchema.required).not.toContain('expectedVersion');
   expect(close.inputSchema.properties.params!.oneOf!.map(option => option.required ?? [])).toEqual([[], ['kind', 'occupancyGeneration']]);
   expect(listed.get('organization_archive')!.description).toContain('归档还没收回的临时 Worker 就是收回它');
+  expect(closedRecipientHint).toBe('对方是已收回的临时 Worker，收不到信了。去掉它再发；要接着用，就重新派一个。');
+
+  // MCP tool validation enforces if/then expectedVersion for kind='placement'.
+  const fakeSession: SessionToken = {
+    tokenDigest: 'd', role: editor, execution: host,
+    tree: { launchId: 'l', treeId: 't', treeGeneration: 1 },
+    sessionId: 's', occupancyGeneration: 1, scope: 'node', worldId: world.worldId, scopeId: 'a', revoked: false,
+  };
+  await expect(sessionTools.call({
+    protocolMajor: 1, commandId: 'mcp-placement-no-ver', method: 'occupancy.close', target: editor,
+    params: { kind: 'placement', occupancyGeneration: 1 },
+  }, fakeSession)).rejects.toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: '/expectedVersion' } });
 });

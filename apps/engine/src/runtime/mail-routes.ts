@@ -40,7 +40,7 @@ export function mailHandlers(directory: string, world: WorldAddress, worldDirect
     }
     return directConversation({ ...tx.world, kind: caller.principal, subjectId: caller.subjectId }, recipients, conversationId, tx.readRow);
   }
-  function invalidArgument(reason: unknown, commandId: string): FailedReceipt & { hint?: string } {
+  function invalidArgument(reason: unknown, commandId: string): FailedReceipt {
     const domain = reason as (Partial<CommandError> & { hint?: unknown }) | null;
     if (domain?.code !== 'INVALID_ARGUMENT' || typeof domain.location !== 'string') throw reason;
     const error = { ...localFailure(domain.code, commandId).error, location: domain.location };

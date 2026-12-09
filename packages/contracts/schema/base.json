@@ -327,7 +327,8 @@
         "commandId": {"type": "string", "minLength": 1},
         "status": {"type": "string", "enum": ["failed", "needsReconciliation"]},
         "error": {"$ref": "#/definitions/CommandError"},
-        "actionId": {"type": "string", "minLength": 1}
+        "actionId": {"type": "string", "minLength": 1},
+        "hint": {"type": "string", "minLength": 1}
       },
       "required": ["commandId", "status", "error"]
     },

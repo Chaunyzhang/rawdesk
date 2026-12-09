@@ -28,7 +28,7 @@ function failed(commandId: string, code: 'INVALID_ARGUMENT' | 'ACCESS_DENIED', l
     retry: code === 'ACCESS_DENIED' ? 'none' : 'correctInput' } };
 }
 
-function closedMember(commandId: string, location: string): FailedReceipt & { hint: string } {
+function closedMember(commandId: string, location: string): FailedReceipt {
   return { ...failed(commandId, 'INVALID_ARGUMENT', location), hint: closedRecipientHint };
 }
 
@@ -60,8 +60,10 @@ function setMembership(tx: TransactionReader, request: CollaborationRequest<'con
   const validMember = (member: MessageAuthor) => sameWorld(tx.world, member) &&
     (member.kind !== 'role' || !!tx.readRow({ domain: 'organization.role', id: member.subjectId }));
   if (collector && !validMember(collector)) return failed(request.commandId, 'INVALID_ARGUMENT', 'params.collector');
-  if ((collector && closed(tx, collector)) || members.some(member => validMember(member) && closed(tx, member)))
-    return closedMember(request.commandId, collector && closed(tx, collector) ? 'params.collector' : 'params.members');
+  if (request.method === 'conversation.open' && collector && closed(tx, collector))
+    return closedMember(request.commandId, 'params.collector');
+  if (members.some(member => validMember(member) && closed(tx, member)))
+    return closedMember(request.commandId, 'params.members');
   if (!members.every(validMember) || new Set(members.map(memberKey)).size !== members.length)
     return failed(request.commandId, 'INVALID_ARGUMENT', 'params.members');
   const previous = current?.memberVersion ?? 0;
@@ -88,6 +90,7 @@ function publicMail(tx: TransactionReader, caller: AuthenticatedCaller, commandI
   const sent = sendMessage({ protocolMajor: 1, method: 'conversation.send', commandId, target: tx.world,
     params: { ...params, ...scope, workspace, conversationId: membership.conversationId } }, {
     workspace, roots, sender, commitSequence: tx.commitSequence, hasRole: recipient => hasRole(tx, recipient),
+    closed: recipient => isClosedWorker(tx, recipient),
     membership: { version: membership.memberVersion, value: membership },
   });
   const attemptId = session && tx.readRow({ domain: 'occupancy.current', id: session.role.roleId })?.value.attemptId;
@@ -150,6 +153,7 @@ function sendGroup(tx: TransactionReader, request: CollaborationRequest<'convers
     const { recorded, pending } = revealRecipients(tx, params);
     const result = { conversationId: params.conversationId, replyId: params.replyId, deliveries: recorded };
     if (!pending.length) return { status: 'applied' as const, result, changes: {} };
+    if (pending.some(role => isClosedWorker(tx, role))) return closedMember(commandId, 'params.recipients');
     const mail = publicMail(tx, caller, commandId, membership, reply.author,
       { messageId: params.messageId, body: reply.body, recipients: pending }, now, undefined, false);
     for (const role of pending) {
@@ -170,8 +174,7 @@ function sendGroup(tx: TransactionReader, request: CollaborationRequest<'convers
     return fileBlindReply(tx, params, sender, commandId, now());
   }
   if (sender.kind === 'role' && !hasMember(membership, sender)) return failed(commandId, 'ACCESS_DENIED', 'params.conversationId');
-  // A group that still lists a closed Worker (from before closing took it out) does not post to it.
-  const recipients = addressedMembers(membership, sender).filter(role => !isClosedWorker(tx, role));
+  const recipients = addressedMembers(membership, sender);
   if (params.mentions?.some(role => sameWorld(tx.world, role) && isClosedWorker(tx, role))) return closedMember(commandId, 'params.mentions');
   if (params.mentions?.some(role => !recipients.some(recipient => isDeepStrictEqual(role, recipient))))
     return failed(commandId, 'INVALID_ARGUMENT', 'params.mentions');
@@ -193,8 +196,10 @@ export function groupHandlers(services: GroupServices) {
       try {
         return sendGroup(tx, wire as CollaborationRequest<'conversation.send'>, caller, services);
       } catch (error) {
-        const issue = error as Partial<CommandError>;
-        if (issue.code === 'INVALID_ARGUMENT' && issue.location) return failed(wire.commandId, issue.code, issue.location);
+        const issue = error as Partial<CommandError> & { hint?: unknown };
+        if (issue.code === 'INVALID_ARGUMENT' && issue.location) {
+          return { ...failed(wire.commandId, issue.code, issue.location), ...(typeof issue.hint === 'string' && { hint: issue.hint }) };
+        }
         throw error;
       }
     },

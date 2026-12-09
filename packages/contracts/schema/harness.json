@@ -21,7 +21,17 @@
             "method": {"const": "occupancy.close"},
             "target": {"$ref": "base.json#/definitions/RoleAddress"},
             "params": {"$ref": "#/definitions/CloseOccupancyParams"}
-          }
+          },
+          "if": {
+            "properties": {
+              "params": {
+                "properties": {"kind": {"const": "placement"}},
+                "required": ["kind"]
+              }
+            },
+            "required": ["params"]
+          },
+          "then": {"required": ["expectedVersion"]}
         },
         {
           "description": "Start the addressed role at its observed placement generation.",

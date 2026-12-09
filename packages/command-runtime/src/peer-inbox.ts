@@ -5,9 +5,9 @@ import { checkInboundPeerMail, peerCommandKey, type AuthenticatedMailLink, type 
   type PeerMailAcknowledgement, type PeerMailContent, type PeerMailEnvelope, type PeerMailRecord } from '@rawdesk/contracts/devices';
 import type { Assignment, Delivery, RemoteAssignmentRef } from '@rawdesk/contracts/work';
 import * as work from '@rawdesk/assignments/work';
-import { sameWorld } from '@rawdesk/conversations/members';
+import { closedRecipientHint, sameWorld } from '@rawdesk/conversations/members';
 import { groupFields } from '@rawdesk/organization/relations';
-import { canReceiveOffer } from '@rawdesk/organization/workers';
+import { canReceiveOffer, isClosedWorker } from '@rawdesk/organization/workers';
 import { execute } from './execute.js';
 import { checkPeerAudience, joinMailChanges, peerChange, peerFailure, peerLetter, type PeerMailIndex } from './peer-outbox.js';
 import type { DomainChanges, TransactionPort, TransactionReader, WriteTransaction } from './ports.js';
@@ -146,6 +146,9 @@ function fileIncoming(tx: TransactionReader, index: PeerMailIndex, envelope: Pee
   if (used && tx.readMessageOrigin!(localId)) throw peerFailure('WRITE_CONFLICT', 'peer.messageId');
   const dispatch = content.kind === 'dispatch' ? incomingDispatch(tx, mail, content) : undefined;
   const delivery = content.kind === 'delivery' ? incomingDelivery(tx, mail, content, localId) : undefined;
+  if (message.recipients.some(role => sameWorld(role, tx.world) && isClosedWorker(tx, role))) {
+    throw Object.assign(peerFailure('INVALID_ARGUMENT', 'peer.recipients'), { hint: closedRecipientHint });
+  }
   const localRole = content.original
     ? (delivery ? content.original.origin.role : content.original.assignee)
     : message.recipients.find(role => sameWorld(role, tx.world));

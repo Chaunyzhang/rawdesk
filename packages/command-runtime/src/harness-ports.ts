@@ -29,8 +29,11 @@ export type HarnessOperations = Omit<AddedOperations, 'occupancy.start' | 'occup
   };
 
 export type HarnessRequest<M extends keyof HarnessOperations = keyof HarnessOperations> = {
-  [K in M]: RequestEnvelope<K, HarnessOperations[K]['target'], HarnessOperations[K]['params']>
-    & (K extends 'occupancy.close' | 'occupancy.bindAccount' | 'occupancy.selectAgent' ? { expectedVersion: number } : unknown);
+  [K in M]: K extends 'occupancy.close'
+    ? RequestEnvelope<K, HarnessOperations[K]['target'], WorkOperations['occupancy.close']['params'] & { kind?: never }>
+      | (RequestEnvelope<K, HarnessOperations[K]['target'], ClosePlacementParams> & { expectedVersion: number })
+    : RequestEnvelope<K, HarnessOperations[K]['target'], HarnessOperations[K]['params']>
+      & (K extends 'occupancy.bindAccount' | 'occupancy.selectAgent' ? { expectedVersion: number } : unknown);
 }[M];
 
 // The receiving connection supplies the principal. A role or the owner can operate
