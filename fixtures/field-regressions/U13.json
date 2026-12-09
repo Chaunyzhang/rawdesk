@@ -19,6 +19,6 @@
   "applicableFrom": "184d375",
   "proof": {
     "red": "0942b69~1（8f67b81）：单项 budget.setLimit 只能写入正数上限，无法清除回 unlimited/null 而不丢规则版本与已用余额（注：早于 184d375 world 改名）。",
-    "green": "原修 0942b69（i13），4ad2bf5（F09）D 切片验证三端确认、25000 limit 清理与重开保留；B 用例 task-i13/settings.test.ts（clears 'business'）在 4eecf60 通过。"
+    "green": "原修 0942b69（i13），4ad2bf5（F09）D 切片验证三端确认、25000 limit 清理与重开保留；B 用例 task-i13/settings.test.ts（clears 'node'）在 4eecf60 通过。 Stage-3G G05/G16 在 build/int2 复验 node 范围清除上限并保留 ruleVersion 与已用余额通过。"
   }
 }

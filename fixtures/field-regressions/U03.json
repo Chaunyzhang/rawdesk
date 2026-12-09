@@ -19,7 +19,7 @@
   "applicableFrom": "184d375",
   "proof": {
     "red": "c1fa5ab 同一创建及五读在其原夹具实测 376.35 ms。f3d75da 的独立构建恢复同一 organization→harness 反引后，B 快测 392.71 ms，退出 2。",
-    "green": "F11 主线合入 f280e38（原 i14 628763e；候选 4ad2bf5+F11 实测冷 258.95 ms / 4eecf60 收口基线快测中位 253.14 ms <= 300 ms）：持久化创建回执与引擎接收号一致，三批切片与 confirm 口径冻结在 4eecf60 通过。",
+    "green": "F11 主线合入 f280e38（原 i14 628763e；候选 4ad2bf5+F11 实测冷 258.95 ms / 4eecf60 收口基线快测中位 253.14 ms <= 300 ms）：持久化创建回执与引擎接收号一致，三批切片与 confirm 口径冻结在 4eecf60 通过。 Stage-3G G02/G16（G18 合入前 int2）：按 Stage-3G 五读/RAW 默认世界口径与协调 500 复验；performance-health.json 切换为 s3g-s3（cdd3b983），由 scripts/test-3f-performance.mjs 调对照树自身脚本与 vitest 完成 confirm 对照通过。",
     "capture": "apps/supervisor/test/stage-3/slice-i14/performance-quick.json"
   }
 }

@@ -19,6 +19,6 @@
   "applicableFrom": "184d375",
   "proof": {
     "red": "4cd2b1f~1（941f6d9）：通知设置读写版本行不一致，按刚读出的 version 提交 notifications.configure 仍会报 WRITE_CONFLICT（注：早于 184d375 world 改名）。",
-    "green": "原修 4cd2b1f（i10），4eecf60（F08）D 切片 views.slice.test.ts 验证 notifications.status 读版本 → 错版本冲突 → 正确版本保存（0→1）并跨停启保持；B 用例 system-messages.test.ts 在 4eecf60 通过。"
+    "green": "原修 4cd2b1f（i10），4eecf60（F08）D 切片 views.slice.test.ts 验证 notifications.status 读版本 → 错版本冲突 → 正确版本保存（0→1）并跨停启保持；B 用例 system-messages.test.ts 在 4eecf60 通过。 Stage-3G G10/G16 在 build/int2 复验 B 用例通过。"
   }
 }
