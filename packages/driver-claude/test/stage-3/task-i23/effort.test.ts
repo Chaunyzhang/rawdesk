@@ -104,14 +104,9 @@ it('reattaches to the running CLI without --model for the official default and w
       expect(flags(spawned[0]!, '--model')).toEqual(model ? ['--model=' + model] : []);
     } finally {
       while (queries.length > queriesBefore) queries.pop()!.close();
-      try {
-        if (attached) {
-          await attached.detach();
-          await attached.finished.catch(() => {});
-        }
-      } finally {
-        output.end();
-      }
+      await attached?.detach();
+      await attached?.finished.catch(() => {});
+      output.end();
     }
   }
 });

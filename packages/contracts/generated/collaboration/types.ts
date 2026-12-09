@@ -67,8 +67,8 @@ export type SendMessageParams = {
     messageId:      string;
     /**
      * Recipient roles. In local mail, an empty list is rejected from roles and accepted only
-     * from the owner with an explicit conversationId, recording the owner's message in that
-     * conversation with no role delivery or wakeup.
+     * from the owner, recording the owner's message in this conversation with no role delivery
+     * or wakeup.
      */
     recipients:  RoleAddress[];
     relationId?: string;
