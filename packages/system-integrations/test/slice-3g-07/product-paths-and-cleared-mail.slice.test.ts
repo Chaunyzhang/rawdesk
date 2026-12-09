@@ -13,6 +13,8 @@ import { expect, it } from 'vitest';
 import { createSystemKeys } from '../../src/native-owner/key-agent.js';
 import { ownerReply } from '../../src/native-owner/helper.js';
 import { bindOwnerClient } from '../../src/native-owner/service.js';
+// @ts-expect-error The build script is plain ESM.
+import { testFixture } from '../../../../scripts/build.mjs';
 
 const pkgRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const repoRoot = resolve(pkgRoot, '../..');
@@ -152,6 +154,7 @@ async function startEngine(dir: string, instanceId: string, worldId: string, set
 }
 
 it.runIf(process.platform === 'darwin')('runs real CLI confirmation saves, desktop budget-only exempt saves, and cleared grant-mail re-signing', async () => {
+  testFixture('confirmation-proof');
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'rd-g07-e2e-')));
   let cleanupEngine: (() => Promise<void>) | undefined;
   let cleanupDesktopEngine: (() => Promise<void>) | undefined;

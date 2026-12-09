@@ -16,7 +16,7 @@ import type { OperationTypes as ApprovalOperations } from '@rawdesk/contracts/ap
 import type { CommandDecision } from './execute.js';
 import { originalId, type SourceKey } from '@rawdesk/memory/originals';
 import { explicitRelation } from '@rawdesk/memory/relations';
-import type { AuthenticatedCaller, DomainChanges, RowRef, TransactionReader } from './ports.js';
+import type { AuthenticatedCaller, DomainChanges, RowRef, TransactionReader, WriteTransaction } from './ports.js';
 import type { AuthenticatedOwnerControl } from './round-ports.js';
 
 export type WorkOperationTypes =
@@ -24,7 +24,7 @@ export type WorkOperationTypes =
     'organization.spawnWorker': Omit<WorkOperations['organization.spawnWorker'], 'params'> & Pick<Devices['organization.spawnWorker'], 'params'>;
   } & InterventionOperations & OriginalOperations & ApprovalOperations;
 export type WorkMethod = keyof WorkOperationTypes;
-type ConditionalMethod = 'occupancy.close' | 'occupancy.pause' | 'occupancy.resume'
+type ConditionalMethod = 'occupancy.pause' | 'occupancy.resume'
   | 'assignments.claim' | 'workspaces.releaseWorktree'
   | 'approvals.approve' | 'approvals.reject' | 'approvals.setRules';
 export type WorkRequest<M extends WorkMethod> = {
@@ -143,7 +143,7 @@ export interface WorkProjectionPort {
 
 export interface WorkerPort {
   spawn(tx: TransactionReader, request: WorkRequest<'organization.spawnWorker'>): Change<Work.Worker> | FailedReceipt;
-  close(tx: TransactionReader, request: WorkRequest<'occupancy.close'>): Change<Work.Worker>;
+  close(tx: TransactionReader & Pick<WriteTransaction, 'roleGroups'>, request: WorkRequest<'occupancy.close'>): Change<Work.Worker>;
   setDispatch(tx: TransactionReader, request: WorkRequest<'occupancy.pause' | 'occupancy.resume'>):
     Change<Work.DispatchStatus>;
 }

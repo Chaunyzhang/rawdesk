@@ -46,11 +46,14 @@ it('runs a new business from the owner through RAW, PM and a temporary worker an
         expect(response.status, JSON.stringify(response.error)).toBe(200);
         return response;
       }
-      async function tool(name: string, target: WorldAddress, params: object, expectedVersion?: number, commandId: string = randomUUID()) {
+      async function call(name: string, target: WorldAddress, params: object, expectedVersion?: number, commandId: string = randomUUID()) {
         const response = await invoke('tools/call', { name, arguments: { commandId, target, params, expectedVersion } });
         const rpc = response.rpc;
         expect(rpc.error, name).toBeUndefined();
-        const value = JSON.parse(rpc.result.content[0].text);
+        return { isError: rpc.result.isError === true, value: JSON.parse(rpc.result.content[0].text) };
+      }
+      async function tool(name: string, target: WorldAddress, params: object, expectedVersion?: number, commandId: string = randomUUID()) {
+        const { value } = await call(name, target, params, expectedVersion, commandId);
         expect(value.error, name + ' ' + JSON.stringify(value.error)).toBeUndefined();
         return value;
       }
@@ -63,9 +66,20 @@ it('runs a new business from the owner through RAW, PM and a temporary worker an
         expect(current, who.roleId + ' live round').toBeDefined();
         const stream = client.subscribe(wire('activity.subscribe', world,
           { roleId: who.roleId, after: { commitSequence: history.position.watermark, atCommitEnd: true } }) as any)[Symbol.asyncIterator]();
+        // The whole conversation from its start, so a letter deleted before this point still arrives as processed.
+        const chat = client.subscribe(wire('conversation.subscribe', who, { conversationId: received.conversationId,
+          after: { commitSequence: 0, atCommitEnd: true } }) as any)[Symbol.asyncIterator]();
         const deadline = AbortSignal.timeout(5000);
-        const cancel = () => { void stream.return?.(); };
+        const cancel = () => { void stream.return?.(); void chat.return?.(); };
         deadline.addEventListener('abort', cancel);
+        // Names the dependency that still holds the letter when the deadline passes.
+        async function missing() {
+          const status = await query('conversation.deliveryStatus', who, { commandId: received.commandId });
+          const live = status.messages.find((m: any) => m.message.messageId === input.messageId);
+          if (!live) return '信 ' + input.messageId + ' 已不在投递中，聊天订阅没收到它的 processed';
+          return live.state === 'consumed' ? '信 ' + input.messageId + ' 已消费，缺少删除事务（记忆原文、原轮输入或跨机依赖未解除）'
+            : '缺少 ' + who.roleId + ' 对信 ' + input.messageId + ' 的消费确认（当前 ' + live.state + '）';
+        }
         try {
           writeFileSync(join(cfg, 'finish-' + prompt), '');
           for (;;) {
@@ -73,12 +87,18 @@ it('runs a new business from the owner through RAW, PM and a temporary worker an
             if (rounds.rounds.some((r: any) => r.round.attemptId === current.round.attemptId && r.terminalSourceId)) break;
             if (deadline.aborted || (await stream.next()).done) throw Error('缺少轮次终态 ' + who.roleId);
           }
-        } finally { deadline.removeEventListener('abort', cancel); await stream.return?.(); }
+          for (;;) {
+            const update = deadline.aborted ? undefined : await chat.next();
+            if (!update || update.done) throw Error(await missing());
+            if (update.value.entries.some((e: any) => e.kind === 'message' && e.value.messageId === input.messageId &&
+              e.mailState === 'processed')) break;
+          }
+        } finally { deadline.removeEventListener('abort', cancel); await stream.return?.(); await chat.return?.(); }
         const status = await query('conversation.deliveryStatus', who, { commandId: received.commandId });
-        expect(status.messages).toContainEqual(expect.objectContaining({ state: 'consumed',
-          message: expect.objectContaining({ messageId: input.messageId }), evidenceRef: expect.any(String) }));
+        expect(status.processed).toContainEqual({ messageId: input.messageId, conversationId: received.conversationId,
+          completedPosition: { commitSequence: expect.any(Number), ordinal: expect.any(Number) } });
       }
-      return { tool, finish, received, document: (body?: string) => invoke('fixture/document', { body }) };
+      return { call, tool, finish, received, document: (body?: string) => invoke('fixture/document', { body }) };
     }
     const start = letter('请建工作室，交付一份验收记录。'), offer = letter('请 PM 核对需求并安排执行。');
     const welcome = letter('请 Leader 确认工作室就绪。'), ready = letter('工作室已就绪。');
@@ -101,8 +121,8 @@ it('runs a new business from the owner through RAW, PM and a temporary worker an
     expect(registration.status).toBe('applied');
     const accountRef = (registration as { result: { accountRef: string } }).result.accountRef;
     const home = (await query('agents.bindings', world)).roles.find((entry: any) => entry.role.roleId === raw.roleId);
-    const bound = await client.command({ ...wire('occupancy.bindAccount', raw,
-      { scope: home.scope, selection: { accountRef }, occupancyGeneration: home.occupancyGeneration }), expectedVersion: home.bindingVersion } as any);
+    const bound = await client.command({ ...wire('occupancy.selectAgent', raw,
+      { scope: home.scope, agent: { execution: { deviceId, instanceId }, driverId: 'claude' }, loginRef: accountRef, occupancyGeneration: home.occupancyGeneration }), expectedVersion: home.bindingVersion } as any);
     expect(bound.status).toBe('applied');
     const first = await client.command(wire('conversation.send', world, { ...start, workspace, recipients: [raw],
       conversationId: 'owner/raw' }) as any);
@@ -116,12 +136,18 @@ it('runs a new business from the owner through RAW, PM and a temporary worker an
     const offeredMsg = offered.entries.find((e: any) => e.kind === 'message' && e.value.messageId === offer.messageId);
     expect(offeredMsg?.value).toMatchObject({ ...offer, conversationId: parent.origin.conversationId });
     expect(offeredMsg?.deliveries).toContainEqual(expect.objectContaining({ messageId: offer.messageId, status: 'pending' }));
-    // #18: old hints are accepted, and the receipt identifies the actual two-role chat.
-    expect(await ceo.tool('conversation_send', world, { ...welcome, workspace, recipients: [leader], conversationId: 'owner/raw' }, 0))
+    // #26 rejects sending through the role's own owner/<roleId> conversation; peer hints still normalize to direct/[...].
+    expect(await ceo.call('conversation_send', world, { ...welcome, workspace, recipients: [leader], conversationId: 'owner/raw' }, 0))
+      .toMatchObject({ isError: true, value: { status: 'failed',
+        error: { code: 'INVALID_ARGUMENT', location: 'params.conversationId' }, hint: '给老板的话直接写在这一轮的回复里' } });
+    expect(await ceo.tool('conversation_send', world, { ...welcome, workspace, recipients: [leader] }, 0))
       .toMatchObject({ result: { conversationId: 'direct/["raw","studio-leader"]' } });
     await ceo.finish();
     const lead = await open(leader, welcome);
-    expect(await lead.tool('conversation_send', world, { ...ready, recipients: [] })).toMatchObject({ result: { deliveries: [] } });
+    expect(await lead.call('conversation_send', world, { ...ready, recipients: [] })).toMatchObject({
+      isError: true, value: { status: 'failed',
+        error: { code: 'INVALID_ARGUMENT', location: 'params.recipients' }, hint: '给老板的话直接写在这一轮的回复里' },
+    });
     await lead.finish();
     const manager = await open(pm, offer);
     const claim = async (session: typeof manager, who: RoleAddress, assignmentId: string) => {
@@ -170,7 +196,10 @@ it('runs a new business from the owner through RAW, PM and a temporary worker an
     expect(parentView.claim.commandId).toBe(mainClaim.commandId);
     expect(parentView.deliveries).toMatchObject([{ delivery: { deliveryId: parentReceipt.result.deliveryId }, message: delivery }]);
     report.body += '\n原单交货回执 ' + parentReceipt.commandId + '\n' + final.received.body;
-    expect(await final.tool('conversation_send', world, { ...report, recipients: [] })).toMatchObject({ result: { deliveries: [] } });
+    expect(await final.call('conversation_send', world, { ...report, recipients: [] })).toMatchObject({
+      isError: true, value: { status: 'failed',
+        error: { code: 'INVALID_ARGUMENT', location: 'params.recipients' }, hint: '给老板的话直接写在这一轮的回复里' },
+    });
     await final.finish();
     for (const params of [{}, { scope }]) {
       const bindings = (await query('agents.bindings', world, params)).roles;
@@ -181,8 +210,8 @@ it('runs a new business from the owner through RAW, PM and a temporary worker an
     }
 
     for (const [who, letters, assignments] of [
-      [raw, [start, offer, welcome, accepted, delivery, report], [parent]],
-      [leader, [welcome, ready], []], [pm, [offer, accepted, task, product, delivery], [parent, sub]],
+      [raw, [start, offer, welcome, accepted, delivery], [parent]],
+      [leader, [welcome], []], [pm, [offer, accepted, task, product, delivery], [parent, sub]],
       [worker, [task, product], [sub]],
     ] as const) {
       const page = await query('conversation.read', who);
@@ -196,22 +225,19 @@ it('runs a new business from the owner through RAW, PM and a temporary worker an
           expect(items).toContainEqual(expect.objectContaining({ activity: { kind: 'speech', speechSource: 'message' },
             ...item, recipients: mail.recipients, conversationId: mail.conversationId }));
         }
-        for (const recipient of mail.recipients) expect(entry.deliveries ?? []).toContainEqual(expect.objectContaining({
-          messageId: item.messageId, recipient, status: 'consumed',
-        }));
+        expect(entry.mailState, item.body).toBe('processed');
       }
       const work = await query('assignments.list', who);
       for (const { assignmentId } of assignments) expect(work.assignments).toContainEqual(expect.objectContaining({ assignmentId }));
       expect(history.rounds.some((entry: any) => entry.terminalSourceId && entry.round.role.roleId === who.roleId)).toBe(true);
     }
-    // #18: the public round view exposes the committed send and its real recipients.
+    // #18: the public round view exposes committed sends and #26 round replies.
     const history = await query('conversation.readRounds', raw);
     const items = history.rounds.flatMap((r: any) => r.items);
-    for (const [sent, recipients, conversationId] of [[welcome, [leader], 'direct/["raw","studio-leader"]'],
-      [report, [], 'owner/raw']] as const) {
-      expect(items).toContainEqual(expect.objectContaining({ activity: { kind: 'speech', speechSource: 'message' },
-        body: sent.body, messageId: sent.messageId, recipients, conversationId }));
-    }
+    expect(items).toContainEqual(expect.objectContaining({ activity: { kind: 'speech', speechSource: 'message' },
+      body: welcome.body, messageId: welcome.messageId, recipients: [leader], conversationId: 'direct/["raw","studio-leader"]' }));
+    expect(items).toContainEqual(expect.objectContaining({ activity: { kind: 'speech', speechSource: 'reply' },
+      conversationId: 'owner/raw' }));
     for (const [original, result] of [[parent, delivery], [sub, product]] as const) {
       const work = await query('assignments.read', world, { assignmentId: original.assignmentId });
       expect(work.claim).toMatchObject({ claimant: { role: original.offeredTo } });
@@ -222,10 +248,11 @@ it('runs a new business from the owner through RAW, PM and a temporary worker an
       }));
     }
     const owner = await query('conversation.read', raw, { conversationId: 'owner/raw' });
-    expect(owner.entries.filter((e: any) => e.kind === 'message').map((e: any) => e.value)).toContainEqual(
-      expect.objectContaining({ ...report, recipients: [] }),
-    );
-    expect(owner.entries.filter((e: any) => e.kind === 'message').map((e: any) => e.value.messageId)).not.toContain(offer.messageId);
+    expect(owner.entries.filter((e: any) => e.kind === 'roundReply').length).toBeGreaterThanOrEqual(1);
+    const ownerMessages = owner.entries.filter((e: any) => e.kind === 'message').map((e: any) => e.value.messageId);
+    expect(ownerMessages).toEqual([start.messageId]);
+    expect(ownerMessages).not.toContain(report.messageId);
+    expect(ownerMessages).not.toContain(offer.messageId);
     const closingBalance = (await budget()).world;
     expect(closingBalance.reserved).toBe(0);
     expect(closingBalance.used).toBe(openingBalance.used);

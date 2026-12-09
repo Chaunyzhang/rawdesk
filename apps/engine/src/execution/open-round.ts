@@ -18,7 +18,7 @@ import {
 } from '@rawdesk/artifact-store/raw-segments';
 import { issueSessionToken, registerSessionToken, revokeSessionTokens, sessionDigest } from '@rawdesk/command-runtime/session-caller';
 import type { WorldAddress, RoleAddress } from '@rawdesk/contracts/base';
-import type { OpenRound } from '@rawdesk/contracts/harness';
+import type { HostOpen } from '@rawdesk/contracts/harness';
 import type { RoundAttempt } from '@rawdesk/contracts/round';
 import type { MCPRequest, StreamACK, StreamPosition, TreeChallenge } from '@rawdesk/contracts/tree';
 import { socketDirectory, localIpcPath } from '@rawdesk/device-transport/local';
@@ -32,6 +32,7 @@ import { dispatchWake, markUnconfirmed, prepareDispatch } from './dispatch.js';
 import { ingestInterventionReport } from './intervene.js';
 import { InvalidDriverReport } from './ingest.js';
 import { type IdleRound, prepareRound } from './prepare-round.js';
+import { prepareAdoption } from './vendor-turn.js';
 import type { LiveControl, roundControls } from './round-control.js';
 import { requireRoundHandshake, type RoundMessageContext, type RoundMessageHandler } from './round-messages.js';
 import { attemptRef, put, type prepareMailWake, type MailIntent, type WakeRequest } from './wake.js';
@@ -83,7 +84,12 @@ export async function wake(deps: {
   function prepare(input?: MailIntent) {
     return commit('execution.prepare', tx => {
       const withinWriter: Commit = (_method, decide) => decide(tx);
-      const plan = prepareRound({ ...deps, commit: withinWriter, recheck: (...args) => { probe = args; } }, role, input, occurrence);
+      // A turn the CLI started on its own goes before this role's next input. Its intent is resent as recorded.
+      const adoption = input?.vendorTurn || (!input && !occurrence) ? prepareAdoption(deps, tx, role, input) : undefined;
+      // The scheduler sends the decline the step recorded. The role's own input still opens as usual.
+      if (adoption === 'declined') setImmediate(schedule);
+      const plan = typeof adoption === 'object' ? adoption : input?.vendorTurn ? undefined
+        : prepareRound({ ...deps, commit: withinWriter, recheck: (...args) => { probe = args; } }, role, input, occurrence);
       if (!plan) return;
       const link = { local: options.instance, peer: options.instance, engineLaunchId: options.launch,
         connectionGeneration: (plan.reuse?.generation ?? 0) + 1 };
@@ -107,7 +113,7 @@ export async function wake(deps: {
   mark('dispatchCommitted', committedAt);
   const tokenBinding = { role, execution: intent.execution, ...prepared.scope,
     occupancyGeneration: intent.round.occupancyGeneration, sessionId: intent.round.sessionId, tree: intent.tree };
-  const open = async (frame: OpenRound, challenge: TreeChallenge) => {
+  const open = async (frame: HostOpen, challenge: TreeChallenge) => {
     // Only the attempt that committed takeOpen can retire the prior tree or issue the new token.
     if (previous && !isDeepStrictEqual(previous.tree, intent.tree)) {
       await holder(options, 'releaseTree', { role, occupancyGeneration: previous.occupancyGeneration, tree: previous.tree });
@@ -159,7 +165,7 @@ export async function wake(deps: {
           header: { ...proxyHeader, requestId: randomUUID() } }) + '\n');
         for await (const chunk of boundary) data += chunk.toString();
       } finally { sockets.delete(boundary); boundary.destroy(); }
-      const snapshot: { tree: OpenRound['tree']; positions: StreamPosition[];
+      const snapshot: { tree: HostOpen['tree']; positions: StreamPosition[];
         segments: { first: number; last: number }[] } = JSON.parse(data);
       if (!isDeepStrictEqual(snapshot.tree, intent.tree)) throw new Error('Archive tree mismatch');
       return snapshot;
@@ -296,8 +302,8 @@ export async function wake(deps: {
       sealArchive() { stopWatching(); return queueArchive(true); },
       schedule: () => setImmediate(schedule),
       finishRound() {
-        idle.set(role.roleId, { tree: intent.tree, generation: link.connectionGeneration, proxyHeader, configuration, systemPrompt,
-          through, cliSecret, occupancyGeneration: intent.round.occupancyGeneration });
+        idle.set(role.roleId, { tree: intent.tree, generation: link.connectionGeneration, proxyHeader, configuration,
+          ...(systemPrompt !== undefined && { systemPrompt }), through, cliSecret, occupancyGeneration: intent.round.occupancyGeneration });
         setImmediate(schedule);
       },
     };
@@ -312,6 +318,8 @@ export async function wake(deps: {
         config: {
           executable: config.executable, configDir: config.configDir, accountRef: config.accountRef,
           accountConfigVersion: config.accountConfigVersion, model: config.model, settingsVersion: frame.permit.binding.settingsVersion,
+          ...(config.reasoningEffort && { reasoningEffort: config.reasoningEffort }),
+          ...(config.permissionMode && { permissionMode: config.permissionMode }),
           ...(config.account && { account: config.account, driverVersion: config.driverVersion, sharedRoot: config.sharedRoot,
             officialDefaultModel: config.officialDefaultModel }),
           systemPrompt, ...(config.authMode && { authMode: config.authMode })

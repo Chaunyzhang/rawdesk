@@ -5,7 +5,7 @@ import type { AuthenticatedRoundLink } from '@rawdesk/command-runtime/round-port
 import type { WorldAddress } from '@rawdesk/contracts/base';
 import { sameInstance } from '@rawdesk/contracts/devices';
 import type { HostSession, RoundRef, RuntimeIdentity } from '@rawdesk/contracts/driver';
-import type { ExecutionFrame } from '@rawdesk/contracts/harness';
+import type { DeclineVendorTurn, ExecutionFrame } from '@rawdesk/contracts/harness';
 import { readWorldTrust, requireWorldPeer } from '@rawdesk/privacy/device-trust';
 import { broker, BrokerNotConnected } from './broker.js';
 import { launchRef, type Launch, type PeerRoute } from './peer-placement.js';
@@ -40,6 +40,11 @@ export function executeOnHost(frame: ExecutionFrame, remote?: PeerRoute) {
     throw new BrokerNotConnected('Command belongs to a previous host connection');
   return { peerExecution: { method: 'control', action: 'execute', link: remote, tree: frame.session.tree,
     round: frame.target.round, requestId: frame.header.requestId, frame } };
+}
+
+// A local host only: a remote execution never hands its CLI's own turn to the engine.
+export function declineOnHost(frame: DeclineVendorTurn) {
+  return { control: { launchId: frame.tree.launchId, message: { method: 'declineVendorTurn', frame } } };
 }
 
 export async function measureChildStop(options: Start, world: WorldAddress, session: HostSession, runtime: RuntimeIdentity,

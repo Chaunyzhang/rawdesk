@@ -23,7 +23,8 @@ export function roleAgent(tx: TransactionReader, role: RoleAddress, scope?: Exec
     const inherited = !!binding &&
       tx.readRow(inheritedBindingRef(role, selectionScope))?.value.bindingVersion === version;
     const provenance: RoundAppointment['provenance'] | undefined = inherited ? 'inherited' : 'binding' in result ? 'explicit' : undefined;
-    return { selectionScope, selection, agent, execution: agent?.execution, version, provenance, model: selection?.model, ...result };
+    return { selectionScope, selection, agent, execution: agent?.execution, version, provenance, model: selection?.model,
+      reasoningEffort: selection?.reasoningEffort, permissionMode: selection?.permissionMode, ...result };
   }
   const current = !scope && occupancyOf(tx, role, false).current;
   const work = scope ?? (current && current.sessionId && current.scope

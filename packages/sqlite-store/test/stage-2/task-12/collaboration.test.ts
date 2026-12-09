@@ -13,6 +13,7 @@ import type { AuthenticatedCaller, TransactionReader, WriteTransaction } from '@
 import { membershipRef, sendMessage, type ConversationMembership } from '@rawdesk/conversations/mailbox';
 import { openWorldDatabase, worldSchemaVersion } from '@rawdesk/sqlite-store/world-db';
 import { startWorldReader } from '@rawdesk/sqlite-store/read-worker';
+import { readGroupDeliveryStatus } from '@rawdesk/sqlite-store/group-read';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 
 const world = { deviceId: 'mac', instanceId: 'dev', worldId: 'studio' };
@@ -129,10 +130,11 @@ it('retains claim, chat and inbox evidence, and archives membership snapshots on
     const oldEntry = oldMailbox.conversationSnapshot?.entries.find(e => e.kind === 'message');
     expect(oldEntry?.value).toMatchObject(first);
     expect(oldEntry?.deliveries?.map(d => d.messageId)).toEqual(['old']);
-    const byCommand = await reader.request({ deliveryStatus: { role: editor, lookup: { commandId: first.commandId } } });
-    const byConversation = await reader.request({ deliveryStatus: { role: editor, lookup: { conversationId: first.conversationId } } });
-    expect(byCommand.rows.map(r => r.row.value)).toEqual([first]);
-    expect(byConversation.rows).toEqual(byCommand.rows);
+    const viewer = { author: owner, trustedOwner: true };
+    const byCommand = readGroupDeliveryStatus(db!, viewer, editor, { commandId: first.commandId });
+    const byConversation = readGroupDeliveryStatus(db!, viewer, editor, { conversationId: first.conversationId });
+    expect(byCommand.messages.map(m => m.message)).toEqual([{ messageId: first.messageId, conversationId: first.conversationId, role: editor }]);
+    expect(byConversation.messages).toEqual(byCommand.messages);
     const stored = await reader.request({ domains: ['assignments.claim', 'owner-inbox.item'] });
     expect(stored.rows.map(r => r.row.value)).toEqual([claim, item]);
   } finally {
@@ -222,12 +224,12 @@ it('keeps a blind reply off all legacy reads and gives a repeated reveal the ori
     reader = startWorldReader({ path, world });
     const blindSnap = await reader.request({ mailbox: { roleId: reviewer.roleId, conversationId } });
     expect(blindSnap.conversationSnapshot?.entries).toEqual([]);
-    for (const query of [{ deliveryStatus: { role: reviewer, lookup: { commandId: command.commandId } } },
-    { domains: ['conversations.blindReply', 'conversations.message', 'conversations.delivery', 'memory.original', 'owner-inbox.item'], eventsAfter: 0 }]) {
-      const read = await reader.request(query);
-      expect(read.rows).toEqual([]);
-      expect(read.events).toEqual([]);
-    }
+    expect(readGroupDeliveryStatus(db!, { author: owner, trustedOwner: true }, reviewer, { commandId: command.commandId }))
+      .toMatchObject({ messages: [], processed: [], corrections: [] });
+    const read = await reader.request({ domains: ['conversations.blindReply', 'conversations.message', 'conversations.delivery',
+      'memory.original', 'owner-inbox.item'], eventsAfter: 0 });
+    expect(read.rows).toEqual([]);
+    expect(read.events).toEqual([]);
     for (const table of ['current_rows', 'command_receipts', 'outbox', 'events']) {
       expect(JSON.stringify(db.prepare('SELECT * FROM ' + table).all())).not.toContain('UNPUBLISHED-');
     }

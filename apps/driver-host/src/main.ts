@@ -8,6 +8,7 @@ if (process.argv[2] === '--session-environment' || process.argv[2] === '--sessio
   printSessionDeclaration(process.argv[2], process.argv[3]!);
 }
 else if (process.argv[2] === '--account-status') await queryInstalledAccount(process.argv[3]!);
+else if (process.argv[2] === '--models') await (await import('./model-probe.js')).queryInstalledModels(process.argv[3]!);
 else if (process.argv[2] === '--shared-host') serveSharedHost(process.argv[3]!);
 else {
   const { runClaudeHost } = await import('./claude-host.js');

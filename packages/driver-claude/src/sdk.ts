@@ -5,7 +5,7 @@ import { isAbsolute, join, relative } from 'node:path';
 import { homedir, userInfo } from 'node:os';
 import { PassThrough, Readable, Writable } from 'node:stream';
 import type { EventEmitter } from 'node:events';
-import { query, type SDKUserMessage, type SpawnedProcess, type SpawnOptions } from '@anthropic-ai/claude-agent-sdk';
+import { query, type EffortLevel, type PermissionMode, type SDKUserMessage, type SpawnedProcess, type SpawnOptions } from '@anthropic-ai/claude-agent-sdk';
 import type * as Tree from '@rawdesk/contracts/tree';
 import type { ResolvedWorkspace } from '@rawdesk/contracts/driver';
 import { claudeMaxBudgetUsd, claudePromptDigest, type ClaudeApiBudget, type ClaudeLaunchEvidence } from './capabilities.js';
@@ -20,7 +20,13 @@ export interface SessionConfig {
   executable: string;
   configDir: string;
   cwd: string;
-  model: string;
+  // Absent when the owner chose the official default: no --model is passed and Claude uses its own default.
+  model?: string;
+  // The selected effort. The SDK passes it to the CLI as --effort. A custom model can carry a level the SDK type
+  // does not list; the CLI decides what to do with it.
+  reasoningEffort?: string;
+  // The role's chosen permission mode. Absent: Claude's own default, and RawDesk answers its questions.
+  permissionMode?: string;
   systemPrompt: string;
   workspaceIdentity?: ResolvedWorkspace;
   apiBudget?: ClaudeApiBudget;
@@ -127,6 +133,8 @@ export function startClaude(config: SessionConfig, sessionId: string, port: Tree
   nativeSetup?(): Promise<{ sessionId: string; cliVersion: string; sourceRef: string } | undefined>;
   finished: Promise<void>; launchEvidence(): ClaudeLaunchEvidence | undefined; publishRawdeskMcp(url: string): Promise<void>;
   send(uuid: ReturnType<typeof randomUUID>, body: string): void; stopTask?(id: string): Promise<void>;
+  // Writes the CLI's control_request interrupt, the same frame the tree proxy writes for an owner interrupt.
+  interrupt?(): Promise<void>;
 } {
   if (![config.executable, config.configDir, config.cwd].every(isAbsolute)) {
     throw new Error('Claude requires resolved local paths');
@@ -147,7 +155,11 @@ export function startClaude(config: SessionConfig, sessionId: string, port: Tree
     env,
     // The append belongs to this query. To change it, reopen at a round
     // boundary with the new settings and resume the original session.
-    model: config.model, systemPrompt: { type: 'preset', preset: 'claude_code', append: config.systemPrompt },
+    ...(config.model && { model: config.model }), ...(config.reasoningEffort && { effort: config.reasoningEffort as EffortLevel }),
+    // The SDK passes it as --permission-mode; bypassPermissions also needs the explicit opt-in.
+    ...(config.permissionMode && { permissionMode: config.permissionMode as PermissionMode }),
+    ...(config.permissionMode === 'bypassPermissions' && { allowDangerouslySkipPermissions: true }),
+    systemPrompt: { type: 'preset', preset: 'claude_code', append: config.systemPrompt },
     tools: { type: 'preset', preset: 'claude_code' }, mcpServers: {}, strictMcpConfig: true, settingSources: [],
     settings: { autoMemoryEnabled: false }, includePartialMessages: true,
     ...(maxBudgetUsd !== undefined && { maxBudgetUsd }),
@@ -166,9 +178,9 @@ export function startClaude(config: SessionConfig, sessionId: string, port: Tree
       // The SDK may put the full system prompt in argv. Keep only the actual
       // setting switches from this spawn and refer to the prompt by digest.
       const args = options.args.flatMap((arg, index) => {
-        if (['--strict-mcp-config', '--replay-user-messages'].includes(arg)) return [arg];
-        if (arg.startsWith('--setting-sources=') || arg.startsWith('--max-budget-usd=')) return [arg];
-        if (['--setting-sources', '--system-prompt-snapshot', '--max-budget-usd', '--settings'].includes(arg))
+        if (['--strict-mcp-config', '--replay-user-messages', '--allow-dangerously-skip-permissions'].includes(arg)) return [arg];
+        if (['--setting-sources=', '--max-budget-usd=', '--effort=', '--permission-mode='].some(flag => arg.startsWith(flag))) return [arg];
+        if (['--setting-sources', '--system-prompt-snapshot', '--max-budget-usd', '--settings', '--permission-mode'].includes(arg))
           return [arg, options.args[index + 1] ?? ''];
         return [];
       });
@@ -194,6 +206,7 @@ export function startClaude(config: SessionConfig, sessionId: string, port: Tree
       return { sessionId: nativeSessionId, cliVersion: initialized.claude_code_version, sourceRef: port.tree.launchId + '/initialize/' + nativeSessionId };
     },
     stopTask: (id: string) => sdk.stopTask(id),
+    async interrupt() { await sdk.interrupt(); },
     async publishRawdeskMcp(url: string): Promise<void> {
       await sdk.initializationResult();
       const result = await sdk.setMcpServers({ rawdesk: { type: 'http', url } });

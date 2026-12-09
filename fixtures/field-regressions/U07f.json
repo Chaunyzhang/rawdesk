@@ -25,6 +25,6 @@
   },
   "proof": {
     "red": "无法在本开源仓历史提交上复跑该断言失败：peer identity 校验自首提交 d325b14（「不含 apps/desktop，不带旧历史」）起已返回 PEER_IDENTITY_MISMATCH，原现场故障属于闭源 rawdesk-desktop 对公开错误码的前端文案映射，且 184d375 之前使用旧 company 契约名无法直接复用当前 world 断言；184d375 后基线 6fd7476 可复现的失败为 node scripts/test.mjs --built --changed build/int2 --owner F08 退出 exit 1（Error: U07f 缺公开边界断言）。",
-    "green": "F08 主线合入 4eecf60：保持 status=externalProductPending 与 product.*=null；公开边界 B 用例 apps/supervisor/test/stage-3/task-3f-08/field.test.ts 在 4eecf60 通过。只读核对 ~/rawdesk（main a3e4b1d，apps/desktop 末次提交 6af0c97）及 ~/rawdesk-oss origin/desktop-base-ui（d7c1922）均无 PEER_IDENTITY_MISMATCH 文案映射与锁定用例/通过回证（仅本机未推调试补丁 local/desktop-test 3f4bd4c），继续产品待验。"
+    "green": "F08 主线合入 4eecf60：保持 status=externalProductPending 与 product.*=null；公开边界 B 用例 apps/supervisor/test/stage-3/task-3f-08/field.test.ts 在 4eecf60 通过。只读核对 ~/rawdesk（main a3e4b1d，apps/desktop 末次提交 6af0c97）及 ~/rawdesk-oss origin/desktop-base-ui（d7c1922）均无 PEER_IDENTITY_MISMATCH 文案映射与锁定用例/通过回证（仅本机未推调试补丁 local/desktop-test 3f4bd4c），继续产品待验。 Stage-3G G16（G18 合入前 int2）在 build/int2 复验公开边界 B 用例通过，继续保持 status=externalProductPending，闭源桌面端待 F 锁版实跑。"
   }
 }

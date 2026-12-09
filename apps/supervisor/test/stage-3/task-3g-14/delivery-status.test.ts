@@ -2,16 +2,15 @@ import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import type { RoleAddress } from '@rawdesk/contracts/base';
-import { startWorldReader } from '@rawdesk/sqlite-store/read-worker';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
+import { finishLetters } from './fixture.js';
 
 const load = (path: string) => import(new URL('../../../../../' + path, import.meta.url).href);
 const [{ fixture, editor, ceo, host, owner, repo, world }, { header, scope }, { execute }, { mailHandlers },
-  { interventionAssembly, interventionMailHandler, ingestInterventionReport }, { readWorldView },
+  { interventionMailHandler, ingestInterventionReport }, { readWorldView },
   { applyPendingCollection, readPendingChanges, resolvePendingChange }, { mailEvidence }, { put }] = await Promise.all([
   'apps/engine/test/stage-2/task-4/fixture.ts', 'apps/engine/test/stage-2/task-11/fixture.ts', 'packages/command-runtime/src/execute.ts',
   'apps/engine/src/server.ts', 'apps/engine/src/execution/intervene.ts', 'apps/engine/src/runtime/world-views.ts',
@@ -35,18 +34,6 @@ function collect(f: Fixture) {
     resolvePendingChange(f.db, change, evidence))));
 }
 
-// Removes a finished letter's transport rows and keeps its completion marker, as G15's deletion will.
-function finish(db: DatabaseSync, messageId: string, at: number) {
-  const { conversation_id: conversationId } = db.prepare('SELECT conversation_id FROM memory_message_map WHERE message_id=?').get(messageId) as
-    { conversation_id: string };
-  for (const domain of ['execution.mailInput', 'conversations.roundDelivery', 'conversations.delivery'])
-    db.prepare("DELETE FROM current_rows WHERE domain=? AND value_json ->> '$.messageId'=?").run(domain, messageId);
-  db.prepare("DELETE FROM current_rows WHERE domain='conversations.message' AND id=?").run(messageId);
-  db.prepare('INSERT INTO memory_message_completions(world_id, message_id, conversation_id, commit_sequence, ordinal) VALUES (?,?,?,?,0)')
-    .run(world.worldId, messageId, conversationId, at);
-  return { messageId, conversationId, completedPosition: { commitSequence: at, ordinal: 0 } };
-}
-
 function status(f: Fixture, role: RoleAddress, params: object, caller = owner) {
   const read = f.db.prepare('SELECT version,value_json FROM current_rows WHERE domain=? AND id=?');
   const tx = { world, readRow(ref: { domain: string; id: string }) {
@@ -64,7 +51,6 @@ it('lists each finished letter once without role receipts and keeps the correcti
   const dir = mkdtempSync(join(tmpdir(), 'rd-g14-status-'));
   const path = join(dir, 'world.sqlite');
   const f: Fixture = fixture(openWorldDatabase({ path, world, testSkipFullfsync: true }));
-  const reader = startWorldReader({ path, world });
   try {
     const send = interventionMailHandler(mailHandlers(fileURLToPath(new URL('../../../../../presets', import.meta.url)), world)('conversation.send'));
     f.post(scope, 'action-origin', repo, editor);
@@ -81,6 +67,7 @@ it('lists each finished letter once without role receipts and keeps the correcti
         causeKind: 'correction', causeId: actionId, recipients: [editor], workspace: repo } }, owner, send).status).toBe('received');
     f.post(scope, 'g14-plain', repo, editor);
     f.post(scope, 'g14-ceo', repo, ceo);
+    f.post(scope, 'g14-live', repo, editor);
     collect(f);
 
     const live = status(f, editor, { commandId: 'g14-correct' });
@@ -90,16 +77,17 @@ it('lists each finished letter once without role receipts and keeps the correcti
     expect(correction).toMatchObject({ commandId: 'g14-correct', message: { messageId: 'g14-correct', role: editor },
       originalAction: { sourceId: actionId } });
 
-    const at = f.write((tx: { commitSequence: number }) => tx.commitSequence);
-    const corrected = finish(f.db, 'g14-correct', at), plain = finish(f.db, 'g14-plain', at), other = finish(f.db, 'g14-ceo', at);
+    // The round already consumed action-origin, so the same deletion transaction finishes it with the others.
+    const [origin, corrected, plain, other] = finishLetters({ ...f, world, owner }, ['action-origin', 'g14-correct', 'g14-plain', 'g14-ceo'])
+      .map(({ messageId, conversationId, position }) => ({ messageId, conversationId, completedPosition: position }));
     expect(status(f, editor, { commandId: 'g14-correct' })).toMatchObject({ messages: [], processed: [corrected], corrections: [correction] });
-    // The live letter of the same conversation stays in messages; the finished one moves to processed.
-    expect(status(f, editor, { conversationId: plain.conversationId })).toMatchObject({
-      messages: [{ message: { messageId: 'action-origin' } }], processed: [plain], corrections: [] });
+    // The live letter of the same conversation stays in messages; the finished ones move to processed.
+    expect(status(f, editor, { conversationId: plain!.conversationId })).toMatchObject({
+      messages: [{ message: { messageId: 'g14-live' } }], processed: [origin, plain], corrections: [] });
     expect(status(f, editor, { conversationId: 'owner/' + editor.roleId })).toMatchObject({ processed: [corrected], corrections: [correction] });
     // Only letters addressed to the target role; a role outside the letters sees no identifiers.
-    expect(status(f, editor, { conversationId: other.conversationId }).processed).toEqual([]);
-    expect(status(f, ceo, { conversationId: other.conversationId }).processed).toEqual([other]);
+    expect(status(f, editor, { conversationId: other!.conversationId }).processed).toEqual([]);
+    expect(status(f, ceo, { conversationId: other!.conversationId }).processed).toEqual([other]);
     // Same-world roles read each other's letters; a blind reply citing the finished letters seals them from a role outside it.
     const outsider = { ...owner, principal: 'role', subjectId: ceo.roleId };
     expect(status(f, editor, { commandId: 'g14-correct' }, outsider)).toMatchObject({ processed: [corrected], corrections: [correction] });
@@ -109,20 +97,10 @@ it('lists each finished letter once without role receipts and keeps the correcti
       sourceRefs: [{ holder: host, sourceId: 'g14-plain' }, { holder: host, sourceId: 'g14-correct' }],
       receipt: { commandId: 'g14-blind', commitSequence: tx.commitSequence } }));
     expect(status(f, editor, { commandId: 'g14-correct' }, outsider)).toMatchObject({ messages: [], processed: [], corrections: [] });
-    expect(status(f, editor, { conversationId: plain.conversationId }, outsider).processed).toEqual([]);
-    expect(status(f, editor, { conversationId: plain.conversationId }).processed).toEqual([plain]);
+    expect(status(f, editor, { conversationId: plain!.conversationId }, outsider).processed).toEqual([origin]);
+    expect(status(f, editor, { conversationId: plain!.conversationId }).processed).toEqual([origin, plain]);
 
-    // The intervention reader answers the same lookup from the read worker.
-    const signal = new AbortController().signal;
-    const stream = interventionAssembly.readers['conversation.deliveryStatus']({ protocolMajor: 1, commandId: 'g14-read',
-      method: 'conversation.deliveryStatus', target: editor, params: { commandId: 'g14-correct' } },
-    { caller: owner, signal, world: () => ({ changed: signal, read: (query: object) => reader.request(query) }) });
-    for await (const result of stream) {
-      expect(result).toMatchObject({ messages: [], processed: [corrected], corrections: [correction] });
-      break;
-    }
   } finally {
-    await reader.close();
     f.db.close();
     rmSync(dir, { recursive: true, force: true });
   }

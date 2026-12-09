@@ -4,11 +4,11 @@ import { isDeepStrictEqual } from 'node:util';
 import { join } from 'node:path';
 import type { AccountBudgetState } from '@rawdesk/budget/reserve';
 import type { ExecutionScope, RoleAddress } from '@rawdesk/contracts/base';
-import type { AgentRef, HarnessSelection, LocalAgent, LoginObservationCapabilities, RegisteredAccount } from '@rawdesk/contracts/harness';
+import type { AccountRegistration, AgentRef, HarnessSelection, LocalAgent, LoginObservationCapabilities, RegisteredAccount } from '@rawdesk/contracts/harness';
 import type { InboxItem } from '@rawdesk/contracts/owner';
 import type { WindowReservation } from '@rawdesk/contracts/round';
 import type { TransactionReader } from '@rawdesk/command-runtime/ports';
-import { readAppointmentBinding, readRegisteredAccount, sameAgent } from '@rawdesk/occupancy/accounts';
+import { readAppointmentBinding, readRegisteredAccount, registerAccount, sameAgent } from '@rawdesk/occupancy/accounts';
 import { openReminder, organizationName } from '@rawdesk/owner-inbox/system-messages';
 
 export interface ExecutionConfig {
@@ -39,7 +39,7 @@ type ExecutionDocument = Record<string, unknown> & {
 type Cached = { document?: ExecutionDocument; error?: unknown };
 const configurations = new Map<string, Cached>();
 
-export function refreshExecutionConfig(root: string) {
+function readExecutionDocument(root: string): Cached {
   const value: Cached = {};
   try {
     const document = JSON.parse(readFileSync(join(root, 'execution.json'), 'utf8'));
@@ -49,6 +49,11 @@ export function refreshExecutionConfig(root: string) {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') value.error = error;
   }
+  return value;
+}
+
+export function refreshExecutionConfig(root: string) {
+  const value = readExecutionDocument(root);
   configurations.set(root, value);
   return value;
 }
@@ -88,26 +93,30 @@ export function watchRoundProfiles(root: string, channel: BroadcastChannel, wake
   return { ...profiles, rescanned: profiles.publish };
 }
 
-function cachedConfig(root: string) {
-  const cached = configurations.get(root) ?? refreshExecutionConfig(root);
+function cachedConfig(root: string, fresh = false) {
+  const cached = fresh ? readExecutionDocument(root) : configurations.get(root) ?? refreshExecutionConfig(root);
   if (cached.error) throw cached.error;
   return cached;
 }
 
-export function installedAgent(root: string, ref: AgentRef) {
-  const list = cachedConfig(root).document?.localAgents;
+function installedFromDocument(document: ExecutionDocument | undefined, ref: AgentRef) {
+  const list = document?.localAgents;
   return Array.isArray(list) ? list.find(a => sameAgent(a.registration, ref)) : undefined;
+}
+
+export function installedAgent(root: string, ref: AgentRef, fresh = false) {
+  return installedFromDocument(cachedConfig(root, fresh).document, ref);
 }
 
 export function defaultLogin(installed: LocalAgent): { registration: LocalAgent['registration'] } {
   return { registration: installed.registration };
 }
 
-export function discoveredLogin(root: string, login: RegisteredAccount) {
-  const agent = installedAgent(root, login.registration);
+export function discoveredLogin(root: string, login: RegisteredAccount, fresh = false) {
+  const document = cachedConfig(root, fresh).document;
+  const agent = installedFromDocument(document, login.registration);
   if (!agent || agent.registration.authMode !== login.registration.authMode || agent.registration.configRef !== login.registration.configRef) return;
   const key = agent.registration.configRef;
-  const document = cachedConfig(root).document;
   const evidence = document?.agentLoginObservations?.[key];
   const capabilities = evidence && evidence.sourceRef === agent.observation?.sourceRef &&
     evidence.observedAtMs === agent.observation?.observedAtMs ? evidence.capabilities : undefined;
@@ -115,9 +124,32 @@ export function discoveredLogin(root: string, login: RegisteredAccount) {
     subject: document?.agentSubjects?.[key], balance: document?.agentBalances?.[key] };
 }
 
-export function selectLocalLogin(root: string, tx: TransactionReader, ref: AgentRef, previous?: HarnessSelection):
-  { registration: LocalAgent['registration'] } | undefined {
+export function registeredLogin(tx: TransactionReader, agent: AgentRef, loginRef: string) {
+  const account = readRegisteredAccount(tx, loginRef)?.account;
+  return account && sameAgent(account.registration, agent) ? account : undefined;
+}
+
+// Shared loginRef check for agents.login and occupancy.selectAgent on this instance.
+export function verifyLocalLogin(root: string, tx: TransactionReader, agent: AgentRef, loginRef: string,
+  installed?: LocalAgent): { registration: AccountRegistration; accountRef?: string; profile?: LaunchProfile } | undefined {
+  if (installed && installed.state !== 'unavailable') {
+    const selected = defaultLogin(installed);
+    if (loginRef === registerAccount(tx, selected.registration).result.accountRef) return selected;
+  }
+  const account = registeredLogin(tx, agent, loginRef);
+  if (!account) return;
+  const profile = explicitProfile(root, account, { accountRef: loginRef });
+  if (!profile) return;
+  return { registration: account.registration, accountRef: account.accountRef, profile };
+}
+
+export function selectLocalLogin(root: string, tx: TransactionReader, ref: AgentRef, previous?: HarnessSelection,
+  loginRef?: string): { registration: LocalAgent['registration']; accountRef?: string } | undefined {
   const installed = installedAgent(root, ref);
+  if (loginRef !== undefined) {
+    const resolved = verifyLocalLogin(root, tx, ref, loginRef, installed);
+    return resolved && { registration: resolved.registration, ...(resolved.accountRef && { accountRef: resolved.accountRef }) };
+  }
   if (!installed || installed.state === 'unavailable') return;
   if (previous) {
     const known = readRegisteredAccount(tx, previous.accountRef);
@@ -139,16 +171,16 @@ function parseProfile(document: object): ExecutionConfig | undefined {
 }
 
 export type LaunchProfile = ExecutionConfig & { authMode?: RegisteredAccount['registration']['authMode'];
-  account?: RegisteredAccount; officialDefaultModel?: boolean; sharedRoot?: string };
+  account?: RegisteredAccount; officialDefaultModel?: boolean; sharedRoot?: string; reasoningEffort?: string; permissionMode?: string };
 
 // Config refs select holder-installed profiles. Public commands never supply executable paths.
-export function explicitProfile(root: string, account: RegisteredAccount, selection: HarnessSelection): LaunchProfile | undefined {
+export function explicitProfile(root: string, account: RegisteredAccount, selection: HarnessSelection, fresh = false): LaunchProfile | undefined {
   const { configRef, driverId, authMode } = account.registration;
-  const { document } = cachedConfig(root);
+  const { document } = cachedConfig(root, fresh);
   if (!document) return;
   const entry = Object.hasOwn(document.accounts ?? {}, configRef) ? document.accounts?.[configRef] : undefined;
   if (entry?.discovered && Array.isArray(document.localAgents)) {
-    const installed = installedAgent(root, account.registration);
+    const installed = installedFromDocument(document, account.registration);
     if (!installed || installed.state === 'unavailable') return;
   }
   if (entry?.authMode !== undefined && entry.authMode !== authMode) return;
@@ -158,7 +190,9 @@ export function explicitProfile(root: string, account: RegisteredAccount, select
     : undefined;
   if (!profile) return;
   return { ...profile, ...identity, account, authMode, model: selection.model ?? profile.model,
-    ...((selection.model === null || selection.model === undefined && profile.model === 'official-default') && { officialDefaultModel: true }), ...(entry?.sharedRoot && { sharedRoot: entry.sharedRoot }) };
+    ...((selection.model === null || selection.model === undefined && profile.model === 'official-default') && { officialDefaultModel: true }), ...(entry?.sharedRoot && { sharedRoot: entry.sharedRoot }),
+    ...(typeof selection.reasoningEffort === 'string' && { reasoningEffort: selection.reasoningEffort }),
+    ...(typeof selection.permissionMode === 'string' && { permissionMode: selection.permissionMode }) };
 }
 
 function sameWorld(tx: TransactionReader, role: RoleAddress, scope: ExecutionScope) {
@@ -169,7 +203,8 @@ function sameWorld(tx: TransactionReader, role: RoleAddress, scope: ExecutionSco
 export function resolveAccountConfig(tx: TransactionReader, role: RoleAddress, scope: ExecutionScope) {
   if (!sameWorld(tx, role, scope)) return { source: 'missing' } as const;
   const { binding, appointed } = readAppointmentBinding(tx, role, scope);
-  if (appointed && !binding) return { source: 'unavailable', binding, agent: appointed.agent, version: appointed.version, model: appointed.model } as const;
+  if (appointed && !binding) return { source: 'unavailable', binding, agent: appointed.agent, version: appointed.version, model: appointed.model,
+    reasoningEffort: appointed.reasoningEffort, permissionMode: appointed.permissionMode } as const;
   if (binding) {
     const registered = readRegisteredAccount(tx, binding.selection.accountRef);
     const agent = appointed?.agent;

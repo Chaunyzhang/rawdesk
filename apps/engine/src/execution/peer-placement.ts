@@ -54,6 +54,8 @@ export function remoteProfile(db: DatabaseSync | undefined, tx: TransactionReade
     AND value_json->>'$.scope.scopeId'=? ORDER BY windowId`).all(account.accountRef).map(r => String(r.windowId)) ?? [];
   return { execution, workspace, driverId: account.registration.driverId, accountRef: account.accountRef,
     model: selection.model ?? 'official-default', driverVersion: 'pending-observation',
+    ...(typeof selection.reasoningEffort === 'string' && { reasoningEffort: selection.reasoningEffort }),
+    ...(typeof selection.permissionMode === 'string' && { permissionMode: selection.permissionMode }),
     accountConfigVersion: String(account.version), accountWindowIds };
 }
 
@@ -63,11 +65,14 @@ export type PeerLink = PeerRoute & {
   estimate: Pick<ReservationInput, 'estimatedMicros' | 'windows' | 'tokens' | 'estimatedCredits'>;
   driverVersion?: string; contextCapacity?: NonNullable<ExecutionConfig['contextCapacity']>; credentialRefs?: Record<string, (string | { credentialRef: string; resourceKind?: 'credential' | 'browserIdentity' })[]>;
   credentialNames?: Record<string, Record<string, string>> };
+// resume names the vendor session this round continues and the tree that last held it.
 export type PeerOpenContext = { account: RegisteredAccount; systemPrompt: string; settingsVersion: string;
-  challenge: TreeChallenge; credentialNames: Record<string, string> };
+  challenge: TreeChallenge; credentialNames: Record<string, string>;
+  resume?: { vendorSessionId: string; generation: number; sourceTree: TreeRef } };
 export type Launch = RemoteOpenRound['launch'];
+// sourceRetired: a launch refused for missing source-tree evidence was looked up again, and that tree is now retired.
 type Outcome = { launch: Launch; state: 'accepted' | 'unknown' } |
-  { launch: Launch; state: 'rejected'; rejection: OpenRoundRejected };
+  { launch: Launch; state: 'rejected'; rejection: OpenRoundRejected; sourceRetired?: true };
 export type ReleaseSeat = { role: RoleAddress; execution: InstanceAddress; occupancyGeneration: number; trees: TreeRef[] };
 export interface PeerExecutionPort {
   connect(world: WorldAddress, execution: InstanceAddress, accountRef: string, model?: string, account?: RegisteredAccount): Promise<PeerLink | undefined>;

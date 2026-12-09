@@ -90,16 +90,33 @@ export function office(root: string, world: WorldAddress, other: PeerIdentity, t
     if ('error' in receipt) throw receipt;
     return receipt.result;
   }
-  async function source(bytes: Buffer): Promise<ScopedArtifactRef> {
-    const view: AssignmentView = await call(wire('assignments.dispatch', role, { workspace, conversationId: 'source',
-      messageId: 'source-brief', body: 'prepare the material', offeredTo: role }));
-    const assignmentId = view.assignment.assignmentId, worktreeId = 'source-tree';
-    commit('fixture.tree', tx => tx.apply({ rows: [{ ref: { domain: 'workspaces.worktree', id: worktreeId }, expectedVersion: 0,
-      next: { version: 1, value: { worktreeId, assignmentId, worker: role, state: 'active', version: 1,
-        holder: options.instance, baseCommit: head, checkout: identity, repository: identity } } }] }));
-    writeFileSync(join(sourceRoot, 'material.bin'), bytes);
-    const material: ArtifactVersion = await call(wire('artifacts.register', role, { file: { ...workspace, relativePath: 'material.bin' },
-      artifactId: 'brief', assignmentId, worktreeId, commit: head, tests: [] }));
+  let sourceCount = 0;
+  let activeTreeId: string | undefined;
+  async function source(bytes: Buffer, fileName?: string): Promise<ScopedArtifactRef> {
+    const n = ++sourceCount;
+    const suffix = n === 1 ? '' : '-' + n;
+    const relativePath = fileName ?? (n === 1 ? 'material.bin' : `material-${n}.bin`);
+    const view: AssignmentView = await call(wire('assignments.dispatch', role, { workspace, conversationId: 'source' + suffix,
+      messageId: 'source-brief' + suffix, body: 'prepare the material', offeredTo: role }));
+    const assignmentId = view.assignment.assignmentId, worktreeId = 'source-tree' + suffix;
+    commit('fixture.tree', tx => {
+      const rows = [];
+      if (activeTreeId) {
+        const prev = tx.readRow({ domain: 'workspaces.worktree', id: activeTreeId });
+        if (prev?.value.state === 'active') {
+          rows.push({ ref: { domain: 'workspaces.worktree', id: activeTreeId }, expectedVersion: prev.version,
+            next: { version: prev.version + 1, value: { ...prev.value, version: prev.version + 1, state: 'released' } } });
+        }
+      }
+      rows.push({ ref: { domain: 'workspaces.worktree', id: worktreeId }, expectedVersion: 0,
+        next: { version: 1, value: { worktreeId, assignmentId, worker: role, state: 'active', version: 1,
+          holder: options.instance, baseCommit: head, checkout: identity, repository: identity } } });
+      tx.apply({ rows });
+    });
+    activeTreeId = worktreeId;
+    writeFileSync(join(sourceRoot, relativePath), bytes);
+    const material: ArtifactVersion = await call(wire('artifacts.register', role, { file: { ...workspace, relativePath },
+      artifactId: 'brief' + suffix, assignmentId, worktreeId, commit: head, tests: [] }));
     return { version: material.ref, scope: { scope: 'world', worldId: world.worldId } };
   }
   function session(execution = options.instance) {

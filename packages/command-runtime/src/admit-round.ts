@@ -4,7 +4,7 @@ import type { OpenRoundRejected, OpenRoundV2, RoundTerminal } from '@rawdesk/con
 import type { ChallengeRequest, SetLimitParams } from '@rawdesk/contracts/owner';
 import type { RoundPermit, RoundRef } from '@rawdesk/contracts/round';
 import { budgetConflict, limitTarget, setLimit } from '@rawdesk/budget/limits';
-import { consumePermit, observeCreditsBalance, releaseUnsent, reservationFor, reserve,
+import { consumePermit, observeCreditsBalance, recordRunningConsumption, releaseUnsent, reservationFor, reserve,
   type AccountBudgetState, type CreditBalance, type ReservationInput } from '@rawdesk/budget/reserve';
 import { localPrices } from '@rawdesk/budget/prices';
 import { correct, correctUnsentSettlement, priceUsage, recordMeter, settle, type BudgetMeter, type PriceLookup } from '@rawdesk/budget/settle';
@@ -38,32 +38,39 @@ export function transactionPrices(tx: TransactionReader): PriceLookup {
 }
 
 export function createBudgetPort(readState: ReadBudgetAccountState = committedAccountState) {
+  // Both entries read the account registration, price table and node capabilities the same way.
+  function estimateAndReserve(tx: TransactionReader, input: ReservationInput, mode: 'admit' | 'running'): ReservationDecision {
+    if (!isDeepStrictEqual(bind(tx, input.binding.round), input.binding)) throw budgetConflict('occupancy.binding');
+    const { binding, currency } = input;
+    const registration = readRegisteredAccount(tx, binding.accountRef)?.account.registration;
+    const status = readState(tx, binding.accountRef);
+    const table = localPrices(tx, registration?.driverId)(binding, currency, input.pricingVersion, input.basis.observedAtMs);
+    let estimate = input;
+    if (input.tokens) {
+      const quote = priceUsage(input.binding.model, input.tokens, input.currency, input.basis, input.estimatedMicros, table);
+      estimate = { ...input, estimatedMicros: quote.amount, basis: quote.basis,
+        ...(quote.pricingVersion && { pricingVersion: quote.pricingVersion }),
+        ...(quote.pricedModel && { pricedModel: quote.pricedModel }) };
+    }
+    const installed = binding.scope === 'node' ? readInstalledPresets(tx) : [];
+    if (installed.length > 0 && binding.scope === 'node') {
+      const caps = typeof binding.scopeId === 'string' ? readNodeScopeCapabilities(tx, binding.scopeId) : undefined;
+      if (!caps?.canCarryExecutionScope) {
+        throw Object.assign(new Error('binding.scopeId'), { code: 'INVALID_ARGUMENT', retry: 'correctInput', location: 'binding.scopeId' });
+      }
+      estimate = { ...estimate, nodeBudget: caps.canCarryBudget };
+    }
+    const vendor = registration?.driverId ?? table?.vendor;
+    const decision = (mode === 'running' ? recordRunningConsumption : reserve)(tx, estimate, { ...(vendor && { vendor }), ...(registration && { authMode: registration.authMode }),
+      ...(status && { status }) });
+    return { ...decision, changes: withBudgetAlerts(tx, decision.changes) };
+  }
   return {
     reserve(tx: TransactionReader, input: ReservationInput): ReservationDecision {
-      if (!isDeepStrictEqual(bind(tx, input.binding.round), input.binding)) throw budgetConflict('occupancy.binding');
-      const { binding, currency } = input;
-      const registration = readRegisteredAccount(tx, binding.accountRef)?.account.registration;
-      const status = readState(tx, binding.accountRef);
-      const table = localPrices(tx, registration?.driverId)(binding, currency, input.pricingVersion, input.basis.observedAtMs);
-      let estimate = input;
-      if (input.tokens) {
-        const quote = priceUsage(input.binding.model, input.tokens, input.currency, input.basis, input.estimatedMicros, table);
-        estimate = { ...input, estimatedMicros: quote.amount, basis: quote.basis,
-          ...(quote.pricingVersion && { pricingVersion: quote.pricingVersion }),
-          ...(quote.pricedModel && { pricedModel: quote.pricedModel }) };
-      }
-      const installed = binding.scope === 'node' ? readInstalledPresets(tx) : [];
-      if (installed.length > 0 && binding.scope === 'node') {
-        const caps = typeof binding.scopeId === 'string' ? readNodeScopeCapabilities(tx, binding.scopeId) : undefined;
-        if (!caps?.canCarryExecutionScope) {
-          throw Object.assign(new Error('binding.scopeId'), { code: 'INVALID_ARGUMENT', retry: 'correctInput', location: 'binding.scopeId' });
-        }
-        estimate = { ...estimate, nodeBudget: caps.canCarryBudget };
-      }
-      const vendor = registration?.driverId ?? table?.vendor;
-      const decision = reserve(tx, estimate, { ...(vendor && { vendor }), ...(registration && { authMode: registration.authMode }),
-        ...(status && { status }) });
-      return { ...decision, changes: withBudgetAlerts(tx, decision.changes) };
+      return estimateAndReserve(tx, input, 'admit');
+    },
+    recordRunning(tx: TransactionReader, input: ReservationInput): ReservationDecision {
+      return estimateAndReserve(tx, input, 'running');
     },
     consumePermit(tx: TransactionReader, permit: RoundPermit) {
       checkHolder(tx, permit.binding);
@@ -88,6 +95,20 @@ export function admitRound(
 ): ReservationDecision {
   const binding = occupancy.bind(tx, target);
   const decision = budget.reserve(tx, { ...input, binding });
+  if (!decision.admitted) return decision;
+  const attempt = occupancy.start(tx, decision.permit);
+  return { ...decision, changes: { ...decision.changes, rows: [...(decision.changes.rows ?? []), ...(attempt.rows ?? [])] } };
+}
+
+// A turn the vendor already started, for the engine to adopt as a round. Admitted within limits as usual;
+// past them, recorded with no hold, because the turn is running whatever is decided here.
+export function admitStartedRound(
+  tx: TransactionReader, budget: BudgetPort, target: RoundRef, input: Omit<ReservationInput, 'binding'>,
+): ReservationDecision {
+  const admitted = admitRound(tx, budget, target, input);
+  if (admitted.admitted || !budget.recordRunning) return admitted;
+  const binding = occupancy.bind(tx, target);
+  const decision = budget.recordRunning(tx, { ...input, binding });
   if (!decision.admitted) return decision;
   const attempt = occupancy.start(tx, decision.permit);
   return { ...decision, changes: { ...decision.changes, rows: [...(decision.changes.rows ?? []), ...(attempt.rows ?? [])] } };

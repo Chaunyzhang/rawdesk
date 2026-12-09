@@ -5,7 +5,7 @@ import { cachedProgram, proxyName } from '../../stage-3/slice-7/approval-program
 import { execFile, execFileSync, fork, type ChildProcess } from 'node:child_process';
 import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import { once } from 'node:events';
-import { copyFileSync, cpSync, existsSync, mkdirSync, symlinkSync, unlinkSync, mkdtempSync, readFileSync, readdirSync, rmSync, unwatchFile, watchFile, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, symlinkSync, unlinkSync, mkdtempSync, readFileSync, readdirSync, rmSync, unwatchFile, watch, watchFile, writeFileSync } from 'node:fs';
 import { createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -27,6 +27,8 @@ import { reapFixtureProcesses, recordFixtureProcess, witnessFixtureFamily } from
 import { dispatchControls, hostDispatch } from '../../../src/host-dispatch.js';
 import { launchMessages, reportMessages } from '../../../src/host-messages.js';
 import { hostSessions, type Host } from '../../../src/host-session.js';
+import { hostTools } from '../../../src/host-tools.js';
+import { resolveGitTools } from '@rawdesk/system-integrations/git/resolve';
 
 const spawnedTrees = vi.hoisted(() => new Map<string, Map<ChildProcess, Promise<void>>>());
 
@@ -44,16 +46,17 @@ async function timingSupervisor(root: string) {
 }
 const localSupervisor = { hostTrees, hostDispatch, dispatchControls, launchMessages, reportMessages, hostSessions };
 
-const progressStallMs = 60_000;
+const progressStallMs = 20_000;
 class ProgressStall extends Error {}
 
-async function waitForProgress(db: DatabaseSync, files: string[], engine: ReturnType<typeof fork>, label: string, check: () => unknown) {
+async function waitForProgress<T>(db: DatabaseSync, files: string[], engine: ReturnType<typeof fork>, label: string, check: () => T): Promise<T> {
   let revision = 0, last: unknown;
   let fatal: Error | undefined;
   const readVersion = db.prepare('PRAGMA data_version');
   let databaseVersion = readVersion.get()!.data_version;
   let change = Promise.withResolvers<void>();
   const closed = Promise.withResolvers<never>();
+  void closed.promise.catch(() => {});
   const stop = (error: Error) => { fatal ??= error; closed.reject(fatal); };
   const exited = () => stop(Error('Engine exited before ' + label));
   const progressed = () => {
@@ -70,20 +73,35 @@ async function waitForProgress(db: DatabaseSync, files: string[], engine: Return
       const version = readVersion.get()!.data_version;
       if (version !== databaseVersion) { databaseVersion = version; progressed(); }
     } catch (error) { stop(Error('Could not read progress before ' + label, { cause: error })); }
-  }, 50);
-  for (const file of files) watchFile(file, { interval: 50 }, progressed);
+  }, 15);
+  const watchers: ReturnType<typeof watch>[] = [];
+  const watchedDirs = new Set<string>();
+  for (const file of files) {
+    watchFile(file, { interval: 50 }, progressed);
+    const dir = dirname(file);
+    if (!watchedDirs.has(dir) && existsSync(dir)) {
+      watchedDirs.add(dir);
+      try {
+        const watcher = watch(dir, { persistent: false }, (_event, name) => {
+          if (!name || files.some(f => dirname(f) === dir && basename(f) === String(name))) progressed();
+        });
+        watcher.on('error', () => {});
+        watchers.push(watcher);
+      } catch {}
+    }
+  }
   engine.once('exit', exited);
   if (engine.exitCode !== null || engine.signalCode !== null) exited();
   try {
     for (;;) {
       const seen = revision;
       try {
-        await Promise.race([closed.promise, Promise.resolve().then(() => {
+        const value = await Promise.race([closed.promise, Promise.resolve().then(() => {
           if (fatal) throw fatal;
           return check();
         })]);
         if (fatal) throw fatal;
-        return;
+        return value;
       } catch (error) {
         if (fatal) throw fatal;
         if (error instanceof ProgressStall) throw error;
@@ -93,6 +111,7 @@ async function waitForProgress(db: DatabaseSync, files: string[], engine: Return
     }
   } finally {
     engine.off('exit', exited);
+    for (const watcher of watchers) watcher.close();
     for (const file of files) unwatchFile(file, progressed);
     clearInterval(commits);
     clearTimeout(idle);
@@ -146,13 +165,20 @@ type ChainFixture = { world: WorldAddress; workspace: WorkspaceRef; cfg: string;
 
 type MailboxExercise = {
   driver: 'claude' | 'codex' | 'agy'; program: string;
+  // Off by default: the supervisor's tool sessions are stubs and no tool hook is answered.
+  // On: the real host tools answer the vendor's tool hooks and approval checks through the engine.
+  tools?: true;
   run(f: { client: ReturnType<typeof engineAt>; world: WorldAddress; role: RoleAddress; workspace: WorkspaceRef;
-    scope: { scope: string; worldId: string; scopeId: string }; root: string; db: DatabaseSync }): Promise<void>;
+    scope: { scope: string; worldId: string; scopeId: string }; root: string; db: DatabaseSync;
+    authorise(method: string, targetId: string, params: Record<string, unknown>, expectedVersion: number): Promise<void> }): Promise<void>;
 };
 export const proveMailbox = (scenario: string) => runMailbox(scenario);
 export const proveWorldChain = (chain: (fixture: ChainFixture) => Promise<void>) => runMailbox('world-chain', chain);
 
-type TimingProbes = { firstPage: typeof firstWorldPage; deliveries: typeof idleDeliveries };
+type TimingProbes = {
+  firstPage: typeof firstWorldPage;
+  deliveries(...args: Parameters<typeof idleDeliveries>): Promise<unknown>;
+};
 
 // The caller chooses its batch size and collects observations inside the callbacks,
 // while the instance, database, authenticated client and native tree are still live.
@@ -212,10 +238,15 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
     if (cancelAllocation) resolvingSeats.clear();
     return async () => { forgotten.push(pid); };
   };
+  const toolWriters = new Map();
+  const realTools = exercise?.tools && hostTools({ sockets, hosts, gitTools: await resolveGitTools(), writers: toolWriters, transfers: new Map(),
+    writerCall: (_writer, action, value) => privateCall(action, value as object), local,
+    supervisor: { endpointFor: () => supervisor.endpointFor() } as any });
   const services = { instanceRoot: root, local, sockets, hosts, stopping, onError, writers: new Map(), transfers: new Map(),
     development: undefined, retire() {}, writerCall: async () => { throw Error('Unexpected handoff'); },
-    releaseSeatTree: async () => {}, tools: { forgetHost() {}, adopt() {}, closeToolReports() {} } };
-  const messages = new Map(Object.entries({ ...supervisorRuntime.launchMessages(services), ...supervisorRuntime.reportMessages({ ...services, closeToolReports: services.tools.closeToolReports } as any) }));
+    releaseSeatTree: async () => {}, tools: realTools || { forgetHost() {}, adopt() {}, closeToolReports() {} } };
+  const messages = new Map(Object.entries({ ...supervisorRuntime.launchMessages(services), ...realTools && realTools.messages,
+    ...supervisorRuntime.reportMessages({ ...services, closeToolReports: services.tools.closeToolReports } as any) }));
   const originalV2 = Promise.withResolvers<Host>();
   const waitingLookup = Promise.withResolvers<string>();
   const terminal = Promise.withResolvers<void>();
@@ -279,7 +310,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
   }
   const serveHost = supervisorRuntime.hostSessions({ ...services, messages } as any);
   const serve = supervisorRuntime.hostDispatch({ ...services, releaseSeatTree: releaseTree, key, resolvingSeats, recordHost, serveHost, handlers: new Map(Object.entries({ ...supervisorRuntime.dispatchControls(services as any), treeControl, holder,
-      approval: (_notification: unknown, socket: Socket) => { socket.end(JSON.stringify({ value: null }) + '\n'); } })),
+      approval: realTools ? realTools.approval : (_notification: unknown, socket: Socket) => { socket.end(JSON.stringify({ value: null }) + '\n'); } })),
     ...(scenario === 'agy-child' && { verifyBuild(build: { buildId: string; artifactDigest: string }) {
       if (build.buildId !== 'v1' || build.artifactDigest !== '1'.repeat(64)) throw Error('Untrusted build');
       return Promise.resolve();
@@ -350,13 +381,15 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
       : ['waiting-tool','claude-child'].includes(scenario) ? 'apps/supervisor/test/stage-2/task-wire/background.cjs'
       : driver === 'claude' ? 'apps/supervisor/test/s1fix/fixture-cli.cjs' : 'apps/supervisor/test/stage-2/task-wire/vendor.cjs';
     installed(vendorScript, exercise?.program ?? join(fixtureRoot, program));
-    copyFileSync(join(checkout, packaged ? 'bin' : 'apps/tree-proxy/target/release', proxyName), join(bin, proxyName));
+    const installNative = (source: string, target: string) =>
+      process.platform === 'win32' ? copyFileSync(source, target) : symlinkSync(source, target);
+    installNative(join(checkout, packaged ? 'bin' : 'apps/tree-proxy/target/release', proxyName), join(bin, proxyName));
     const helpers = process.platform === 'darwin' ? ['process-identity', 'boot-probe.dylib'] as const
       : process.platform === 'win32' ? ['vendor.exe'] as const : [];
-    for (const name of helpers) copyFileSync(cachedProgram(fixtureRoot, name), join(bin, name));
+    for (const name of helpers) installNative(cachedProgram(fixtureRoot, name), join(bin, name));
     if (scenario === 'agy-child') {
       mkdirSync(buildRoot, { recursive: true });
-      cpSync(bin, join(buildRoot, 'bin'), { recursive: true });
+      cpSync(bin, join(buildRoot, 'bin'), { recursive: true, verbatimSymlinks: true });
       writeFileSync(join(buildRoot, 'build-manifest.json'), JSON.stringify({ manifest: { build: { buildId: 'v1', artifactDigest: '1'.repeat(64) } } }));
       servingVersion = buildRoot;
       unlinkSync(join(bin, 'vendor')); symlinkSync(join(servingVersion, 'bin/vendor'), join(bin, 'vendor'));
@@ -454,8 +487,8 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
     db = new DatabaseSync(layout.worldDatabase(root, world.worldId), { readOnly: true });
     const role = (key: string) => ({ ...world, roleId: presetRoleId(world.worldId, key) });
     const scope = { scope: 'node', worldId: world.worldId, scopeId: businessId };
-    const select = (target: typeof world) => cmd('occupancy.selectAgent', target, { scope, agent: { execution: local, driverId: driver },
-      model: 'fixture-model', occupancyGeneration: 0 }, 0);
+    const select = (target: typeof world, loginRef?: string) => cmd('occupancy.selectAgent', target, { scope, agent: { execution: local, driverId: driver },
+      ...(loginRef && { loginRef }), model: 'fixture-model', occupancyGeneration: 0 }, 0);
     let accountRef: string;
     if (directSelection) {
       expect(db.prepare("SELECT id FROM current_rows WHERE domain='occupancy.account'").get()).toBeUndefined();
@@ -466,8 +499,9 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
         configRef: 'official', authMode: scenario === 'pricing' ? 'apiKey' : 'subscription' })).result.accountRef;
     }
     if (timing) {
-      await cmd('occupancy.bindAccount', role('raw'), { scope, occupancyGeneration: 0, selection: { accountRef, driverId: driver, model: 'fixture-model' } }, 0);
-      await probes.deliveries(client, world, workspace, db, root);
+      await select(role('raw'), accountRef);
+      await probes.deliveries(client, world, workspace, db, root,
+        (files, label, check) => waitForProgress(db!, files, engine!, label, check));
       expect(errors, errors.join('\n')).toEqual([]);
       return;
     }
@@ -477,6 +511,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
       if (receipt.error) throw Error(JSON.stringify(receipt.error));
       return receipt.result;
     };
+    if (realTools) toolWriters.set(world.worldId, { world, engineLaunchId: launch });
     const authorise = async (method: string, targetId: string, params: Record<string, unknown>, expectedVersion: number) => {
       const command = { protocolMajor: 1, method, commandId: randomUUID(), target: world, params, expectedVersion };
       const { result: challenge } = await cmd('owner.challenge', world, challengeRequest(command, targetId));
@@ -486,9 +521,8 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
     };
     if (exercise) {
       const targetRole = role('pm');
-      await cmd('occupancy.bindAccount', targetRole, { scope, occupancyGeneration: 0,
-        selection: { accountRef, driverId: driver, model: 'fixture-model' } }, 0);
-      await exercise.run({ client, world, role: targetRole, workspace, scope, root, db });
+      await select(targetRole, accountRef);
+      await exercise.run({ client, world, role: targetRole, workspace, scope, root, db, authorise });
       expect(errors).toEqual([]);
       return;
     }
@@ -515,7 +549,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
           return relay(session, message);
         });
       }
-      await cmd('occupancy.bindAccount', targetRole, { scope, occupancyGeneration: 0, selection: { accountRef, driverId: driver, model: 'fixture-model' } }, 0);
+      await select(targetRole, accountRef);
       await cmd('conversation.send', world, { ...scope, workspace, recipients: [targetRole], mentions: [targetRole],
         messageId: 'form-mail', conversationId: 'forms', body: 'secret form' });
       const formRow = db.prepare("SELECT value_json FROM current_rows WHERE domain='execution.providerRequest' AND value_json->>'$.form.vendorRequestId'='310'");
@@ -568,7 +602,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
     }
     if (scenario === 'pricing') {
       const targetRole = role('pm');
-      await cmd('occupancy.bindAccount', targetRole, { scope, occupancyGeneration: 0, selection: { accountRef, driverId: driver, model: 'fixture-model' } }, 0);
+      await select(targetRole, accountRef);
       const discovery = await listenLocal(endpoint, 'supervisor', async function* (frame) {
         if (frame.kind === 'discover') yield registration;
       });
@@ -625,8 +659,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
           target: world, params: { roleId: targetRole.roleId } } as any);
         return page.events.find((e: any) => e.kind === 'activity.roleSnapshot').data;
       };
-      await cmd('occupancy.bindAccount', targetRole, { scope, occupancyGeneration: 0,
-        selection: { accountRef, driverId: driver, model: 'fixture-model' } }, 0);
+      await select(targetRole, accountRef);
       const mail = (id: string) => cmd('conversation.send', world, { ...scope, workspace, recipients: [targetRole], mentions: [targetRole],
         messageId: id, conversationId: 'children', body: id });
       await mail('start-child');
@@ -723,8 +756,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
           target: world, params: { roleId: targetRole.roleId } } as any);
         return snapshot.events.find((e: any) => e.kind === 'activity.roleSnapshot').data;
       };
-      await cmd('occupancy.bindAccount', targetRole, { scope, occupancyGeneration: 0,
-        selection: { accountRef, driverId: driver, model: 'fixture-model' } }, 0);
+      await select(targetRole, accountRef);
       await cmd('conversation.send', world, { ...scope, workspace, recipients: [targetRole], mentions: [targetRole],
         messageId: 'tool-mail', conversationId: 'shell', body: 'start a background shell' });
       const live = { kind: 'tool', requestId: 'shell-1', state: 'live' };
@@ -801,7 +833,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
       const targetRole = role(id);
       if (directSelection) {
         if (id !== 'pm') await select(targetRole);
-      } else await cmd('occupancy.bindAccount', targetRole, { scope, occupancyGeneration: 0, selection: { accountRef, driverId: driver, model: 'fixture-model' } }, 0);
+      } else await select(targetRole, accountRef);
       await cmd('conversation.send', world, { ...scope, workspace, recipients: [targetRole], mentions: [targetRole], messageId: id, conversationId: id, body: 'mail-' + targetRole.roleId });
     }
     const state = () => db!.prepare("SELECT value_json FROM current_rows WHERE domain IN ('occupancy.attempt','execution.reconnect')").all().map(r => JSON.parse(String(r.value_json)));
@@ -929,7 +961,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
     cancelAllocation = true;
     const newRole = role('raw');
     if (directSelection) await select(newRole);
-    else await cmd('occupancy.bindAccount', newRole, { scope, occupancyGeneration: 0, selection: { accountRef, driverId: driver, model: 'fixture-model' } }, 0);
+    else await select(newRole, accountRef);
     await sendMail('raw', 'cancelled-allocation', 'close before open');
     await vi.waitFor(() => {
       expect(registrations.length).toBeGreaterThan(1);
@@ -941,14 +973,14 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
     }, { timeout: 10000 });
   } finally {
     if (clockShifted) vi.mocked(Date.now).mockRestore();
-    closing = true;
     launchGate.resolve();
-    await Promise.allSettled([...hosts.values()].map(host => host.start));
-    for (const host of hosts.values()) { host.closing = true; host.child.kill?.('SIGTERM'); }
-    for (const socket of connections) socket.destroy();
     try {
       await stopEngine();
     } finally {
+      closing = true;
+      await Promise.allSettled([...hosts.values()].map(host => host.start));
+      for (const host of hosts.values()) { host.closing = true; host.child.kill?.('SIGTERM'); }
+      for (const socket of connections) socket.destroy();
       try {
         // Capture even a detached proxy whose first inventory write never finished.
         for (const child of trees.keys()) {

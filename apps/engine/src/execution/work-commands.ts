@@ -9,6 +9,7 @@ import { readAssignment } from '@rawdesk/assignments/work';
 import { approvalIdFor } from '@rawdesk/approvals/decision';
 import { refreshManagedApproval } from '@rawdesk/command-runtime/managed-action';
 import { inboxFormReplies } from './form-command.js';
+import { inboxPermissionAnswers } from './permission-answer.js';
 import { nativePermission } from './provider-requests.js';
 import { execute, type CommandHandler } from '@rawdesk/command-runtime/execute';
 import type { AuthenticatedCaller, TransactionPort } from '@rawdesk/command-runtime/ports';
@@ -38,6 +39,7 @@ export function workCommands(deps: {
 }) {
   const { options, world, db, writer, commit, mutations, artifactStore, liveControls, committed, schedule } = deps;
   const formReply = inboxFormReplies(options, world, db, writer, commit, committed);
+  const permissionAnswer = inboxPermissionAnswers(world, db, writer, liveControls, committed, schedule);
   function deliveryFailure(reason: unknown, commandId: string): FailedReceipt {
     const problem = failure(reason, commandId);
     return { commandId, status: problem.error.code === 'EFFECT_UNKNOWN' ? 'needsReconciliation' : 'failed', ...problem };
@@ -140,6 +142,8 @@ export function workCommands(deps: {
     if (command.method === 'inbox.reply') {
       const form = formReply(command, caller, handler);
       if (form) return form;
+      const answer = permissionAnswer(command, caller, handler);
+      if (answer) return answer;
     }
     const run = () => execute(writer, command, caller, handler);
     let receipt: Receipt;
@@ -184,8 +188,8 @@ export function workCommands(deps: {
         if (evidence && !result.treeControl) result.treeControl = evidence;
         return { ...receipt, result, commitSequence: Math.max(receipt.commitSequence, Number(row.commit_sequence)) };
       }
-      if (command.method.startsWith('wakeups.') || ['conversation.send', 'assignments.dispatch', 'assignments.deliver', 'assignments.returnForRework', 'assignments.putTodo',
-        'inbox.ask', 'inbox.requestMaterial', 'inbox.reply', 'inbox.withdraw', 'occupancy.bindAccount', 'occupancy.resume', 'actions.reconcile', 'pricing.publish']
+      if (command.method.startsWith('wakeups.') || ['conversation.send', 'assignments.dispatch', 'assignments.delegate', 'assignments.deliver', 'assignments.returnForRework', 'assignments.putTodo',
+        'inbox.ask', 'inbox.requestMaterial', 'inbox.reply', 'inbox.withdraw', 'occupancy.resume', 'actions.reconcile', 'pricing.publish']
         .includes(command.method)) setImmediate(schedule);
     }
     return receipt;

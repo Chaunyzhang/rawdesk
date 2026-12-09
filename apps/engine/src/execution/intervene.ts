@@ -7,7 +7,7 @@ import type * as D from '@rawdesk/contracts/driver';
 import { executionDigest, operations as harnessOperations, type ExecutionFrame, type InterruptStatusLookup, type SendEvidence } from '@rawdesk/contracts/harness';
 import { getValidator as harnessValidator } from '@rawdesk/contracts/harness/validate';
 import { getValidator as driverValidator } from '@rawdesk/contracts/driver/validate';
-import type { Correction, DeliveryStatus, InterruptReceipt, MessageDelivery, TreeControlEvidence } from '@rawdesk/contracts/intervention';
+import type { InterruptReceipt, MessageDelivery, TreeControlEvidence } from '@rawdesk/contracts/intervention';
 import { operations } from '@rawdesk/contracts/intervention/operations';
 import { getValidator } from '@rawdesk/contracts/intervention/validate';
 import type { OriginalSource, RoundAttempt, RoundRef } from '@rawdesk/contracts/round';
@@ -597,22 +597,6 @@ export const interventionAssembly: EngineAssembly = {
       'actions.reconcile': harnessOperations['actions.reconcile'] },
     validate: request => getValidator()(request) || harnessValidator()(request) }],
   readers: {
-    async *'conversation.deliveryStatus'(wire, context) {
-      const request = wire as WorkRequest<'conversation.deliveryStatus'>;
-      const snapshot = await context.world(request.target.worldId).read({
-        deliveryStatus: { role: request.target, lookup: request.params },
-      });
-      const messages: MessageDelivery[] = [];
-      const corrections: Correction[] = [];
-      for (const { ref, row } of snapshot.rows) {
-        if (ref.domain === 'conversations.message') messages.push(queuedDelivery(row.value as Message, request.target));
-        else if (ref.domain === 'conversations.roundDelivery') messages.push(row.value as MessageDelivery);
-        else if (ref.domain === 'conversations.correction') corrections.push(row.value as Correction);
-      }
-      const { processed, corrections: closed } = snapshot.closed!;
-      yield { messages, processed, corrections: [...corrections, ...closed], position: { snapshotId: randomUUID(), target: request.target,
-        filter: request.params, watermark: snapshot.watermark, complete: true, connectionGeneration: 1 } } satisfies DeliveryStatus;
-    },
     async *'occupancy.interruptStatus'(wire, context) {
       const request = wire as WorkRequest<'occupancy.interruptStatus'>;
       const lookup = request.params as InterruptStatusLookup;

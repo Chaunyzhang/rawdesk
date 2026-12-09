@@ -7,6 +7,8 @@ import { canonicalJson } from '@rawdesk/contracts/base';
 import { expect, it } from 'vitest';
 // @ts-expect-error The executable build script is plain ESM.
 import { buildDevOwner } from '../../../../scripts/build-owner-proof.mjs';
+// @ts-expect-error The build script is plain ESM.
+import { testFixture } from '../../../../scripts/build.mjs';
 
 it.runIf(process.platform === 'darwin')('loads the development addon only for its pinned instance and fails closed without the signer', () => {
   const keys = () => [['list-keychains', '-d', 'user'], ['default-keychain']].map(args =>
@@ -87,7 +89,7 @@ it.runIf(process.platform === 'darwin')('carries enrollment, approval bindings, 
       { input: JSON.stringify(input), encoding: 'utf8' }));
     const wire = invoke(program, { instance: world.instanceId, challenge, digest, details, binding });
     expect(wire).toEqual({ instance: 'test', version: 2, operation: 'confirm', packet: { challenge, details, binding } });
-    const verifier = join(pkg, 'target/test/task-s1owner/confirmation-proof');
+    const verifier = testFixture('confirmation-proof');
     const verify = (extra = {}) => invoke(verifier, { challenge: wire.packet.challenge, packet: wire.packet, ...extra });
     expect(verify()).toMatchObject({ signed: true, bytes: Buffer.from(challenge).toString('base64') });
     expect(verify({ presenceError: 'OWNER_CANCELLED' })).toMatchObject({ signed: false, error: 'OWNER_CANCELLED' });

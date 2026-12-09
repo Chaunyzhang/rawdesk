@@ -44,7 +44,12 @@ export function roundControls(deps: {
   liveControls: Map<string, LiveControl>; schedule(): void;
 }) {
   const { options, db, commit, state, committed, liveControls, schedule } = deps;
+  const summaryIntent = db.prepare(`SELECT 1 FROM current_rows WHERE domain='execution.mailIntent' AND id=?
+    AND value_json->>'$.summary.handoffId' IS NOT NULL`);
   return function controlForRound(round: MailIntent['round'], tree: TreeRef, link: AuthenticatedRoundLink, remote?: import('./peer-placement.js').PeerRoute) {
+    // A summary round, recognized by its frozen intent on every creation or rebuild, takes no mail.
+    // Letters that arrive while it writes keep their delivery state for the successor.
+    const summary = !!summaryIntent.get(round.attemptId);
     function hostCapabilities(tx: TransactionReader) {
       const peer = tx.readRow({ domain: 'execution.hostCommands', id: tree.launchId })?.value;
       if (peer && isDeepStrictEqual(peer.tree, tree) && isDeepStrictEqual(peer.link, link))
@@ -55,7 +60,8 @@ export function roundControls(deps: {
       clearTimeout(expiry);
       if (state.closing || !state.active || liveControls.get(round.role.roleId)?.attemptId !== round.attemptId) return;
       const pending = commit('execution.takePermissions', tx => {
-        if (!hostCapabilities(tx)?.permissionReply) return;
+        const caps = hostCapabilities(tx);
+        if (!caps?.permissionReply && !caps?.ownerAskReply) return;
         if (remote) {
           const original = tx.readRow(launchRef(round.attemptId))?.value as Launch | undefined;
           if (!original || original.header.connectionGeneration !== remote.connectionGeneration ||
@@ -130,6 +136,7 @@ export function roundControls(deps: {
         console.error('Interrupt', round.attemptId, error.message);
         return undefined;
       });
+      if (summary) return interrupt;
       void dispatchIntervention(
         async () => commit('execution.takeMail', tx => {
           const caps = hostCapabilities(tx);

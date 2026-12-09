@@ -204,6 +204,14 @@ pub struct RoundBinding {
 
     pub model: String,
 
+    /// The Agent's own permission mode for this round; absent when none was chosen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
+
+    /// Reasoning effort for this model; absent uses the vendor default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+
     pub relation_version: i64,
 
     pub round: RoundRef,
@@ -537,8 +545,13 @@ pub struct LedgerBalance {
     pub used: i64,
 }
 
+/// Without handoffId, read the role's current state. With handoffId, also read that handoff
+/// of this role; a handoff of another role reads as not found.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct OccupancyStatusParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub handoff_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -558,6 +571,9 @@ pub struct OccupancyStatus {
     pub paused: bool,
 
     pub role: RoleAddress,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary_handoff: Option<SummaryHandoffStatus>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -811,6 +827,79 @@ pub enum HandoffState {
     PendingRecovery,
 
     Released,
+}
+
+/// waiting: the original round has not ended. opening: the summary round is being prepared.
+/// writing: the outgoing Agent is writing. ready: the summary is stored and fits the
+/// successor. applied and failed are read by handoffId after the handoff closed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SummaryHandoffStatus {
+    pub handoff_id: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub occupancy_generation: Option<i64>,
+
+    pub phase: Phase,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<SummaryHandoffFailure>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    Applied,
+
+    Failed,
+
+    Opening,
+
+    Ready,
+
+    Waiting,
+
+    Writing,
+}
+
+/// sessionNotEstablished: the original session was never established. sessionUnavailable:
+/// the original session cannot be continued. accountOffline: the account went offline.
+/// waitTimeout: the original round did not end in time. writingTimeout: the summary was not
+/// written in time. interrupted: the summary round was interrupted. emptyReply: the reply
+/// was empty. capacityUnknown: no evidence of the successor's capacity. inputTooLarge: the
+/// summary exceeds the successor's capacity. roundFailed: another open or vendor failure;
+/// read the original round for details.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SummaryHandoffFailure {
+    #[serde(rename = "accountOffline")]
+    AccountOffline,
+
+    #[serde(rename = "capacityUnknown")]
+    CapacityUnknown,
+
+    #[serde(rename = "emptyReply")]
+    EmptyReply,
+
+    #[serde(rename = "inputTooLarge")]
+    InputTooLarge,
+
+    Interrupted,
+
+    #[serde(rename = "roundFailed")]
+    RoundFailed,
+
+    #[serde(rename = "sessionNotEstablished")]
+    SessionNotEstablished,
+
+    #[serde(rename = "sessionUnavailable")]
+    SessionUnavailable,
+
+    #[serde(rename = "waitTimeout")]
+    WaitTimeout,
+
+    #[serde(rename = "writingTimeout")]
+    WritingTimeout,
 }
 
 /// Stable across reconnects. The role identifies the owning world, execution identifies the

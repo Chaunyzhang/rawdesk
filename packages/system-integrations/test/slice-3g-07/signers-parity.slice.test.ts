@@ -13,10 +13,11 @@ import { createSystemKeys } from '../../src/native-owner/key-agent.js';
 import { ownerReply } from '../../src/native-owner/helper.js';
 import { reviewOperation } from '../../src/native-owner/review.js';
 import { bindOwnerClient } from '../../src/native-owner/service.js';
+// @ts-expect-error The build script is plain ESM.
+import { testFixture } from '../../../../scripts/build.mjs';
 
 const pkgRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const nativeDir = join(pkgRoot, 'native/owner');
-const swiftBin = join(pkgRoot, 'target/test/task-s1owner/confirmation-proof');
 const testVaultSource = join(pkgRoot, 'test/stage-3/slice-i13/test-vault.cc');
 
 const sha256 = (data: string | Buffer) => createHash('sha256').update(data).digest('hex');
@@ -26,6 +27,7 @@ const ecKeyFromPoint = (point: Buffer) => createPublicKey({
 });
 
 it.runIf(process.platform === 'darwin')('executes rebuilt macOS RawDeskKeyAgent and Windows/Linux review-source.h addon across the same edits, grants, cancellations, targets, and legacy shapes', async () => {
+  const swiftBin = testFixture('confirmation-proof');
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'rd-g07-signers-')));
   try {
     // 1. Generate review-source.h via binding.gyp action and compile Windows/Linux C++ binding.cc locally.

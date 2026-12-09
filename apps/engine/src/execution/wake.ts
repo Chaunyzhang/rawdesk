@@ -4,14 +4,16 @@ import { groupFields, roleAssignmentRelations } from '@rawdesk/organization/rela
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { readExecutionScope, type ExecutionScope, type Message, type RoleAddress, type WorkspaceRef } from '@rawdesk/contracts/base';
-import type { MembershipSnapshot, WakeOccurrence } from '@rawdesk/contracts/collaboration';
+import type { LoopRegistration, MembershipSnapshot, ScheduleRegistration, SourceRegistration, WaitRegistration, WakeOccurrence } from '@rawdesk/contracts/collaboration';
 import type { Assignment, AssignmentClaim, Worktree } from '@rawdesk/contracts/work';
 import type * as D from '@rawdesk/contracts/driver';
 import type { ExecutionFrame, SendEvidence } from '@rawdesk/contracts/harness';
 import type { HostSession, OpenRoundV2, TreeRef, VendorRoundRef } from '@rawdesk/contracts/driver';
-import type { OccupancyStatus, RoundAttempt, RoundRef } from '@rawdesk/contracts/round';
+import type { OccupancyStatus, RoundAttempt, RoundRef, SummaryHandoffStatus } from '@rawdesk/contracts/round';
 import { placementStatus } from '@rawdesk/command-runtime/harness-ports';
 import { admitWorkRound, workDirectory, workScope } from '@rawdesk/command-runtime/assignment-commands';
+import { admitRound, admitStartedRound } from '@rawdesk/command-runtime/admit-round';
+import { readSummary, summaryRef, summaryWriteMs, type SummaryHandoff } from '@rawdesk/occupancy/handoff';
 import { submitSettings } from '@rawdesk/occupancy/applied-settings';
 import { type RoleInput } from './role-input.js';
 import type { PendingOriginal } from './pending-recovery.js';
@@ -21,6 +23,7 @@ import { dispatchStatus, occupancyOf } from '@rawdesk/occupancy/close-worker';
 import { bind } from '@rawdesk/occupancy/attempt';
 import { grantRef } from '@rawdesk/privacy/grant';
 import { canCarryCredentialGrant, readInstalledPresets, readNodeScopeCapabilities } from '@rawdesk/organization/world-preset';
+import { isClosedWorker } from '@rawdesk/organization/workers';
 import { withinWorkspace } from '@rawdesk/conversations/mailbox';
 import { requestsWake } from '@rawdesk/conversations/members';
 import { membershipVersionRef } from '@rawdesk/command-runtime/collaboration-ports';
@@ -81,6 +84,10 @@ export type MailIntent = {
   resume?: { vendorSessionId: string; generation: number; sourceTree?: TreeRef };
   launchProfile?: import('./account-config.js').LaunchProfile;
   occurrence?: WakeOccurrence;
+  // The summary round of this handoff. Its only input is the writing request; it takes no mail.
+  summary?: { handoffId: string; prompt: string };
+  // A turn the vendor started on its own after round parentRound ended. The round takes no mail; the turn is its input.
+  vendorTurn?: { id: string; parentRound: RoundRef };
 };
 
 export const intentRef = (attemptId: string) => ({ domain: 'execution.mailIntent', id: attemptId });
@@ -148,7 +155,7 @@ export function requeueUnsentMail(tx: WriteTransaction, intent: MailIntent) {
       returned ||= requestsWake(mail, role, membership);
     }
   }
-  if (returned) {
+  if (returned && !isClosedWorker(tx, role)) {
     const ref = mailWakeupRef(role);
     const marker = tx.readRow(ref)?.value;
     if (marker && marker.status !== 'pending') put(tx, ref, { ...marker, status: 'pending' });
@@ -168,37 +175,7 @@ const offeredToMatchesSql = (recipientExpr: string) => `(a.id IS NULL OR (
   AND a.value_json ->> '$.offeredTo.instanceId'=${recipientExpr}.instanceId'
 ))`;
 
-const mailRows = `FROM current_rows d JOIN current_rows m
-  ON m.domain='conversations.message' AND m.id=d.value_json ->> '$.messageId'
-  ${assignmentOrigin}
-  WHERE d.domain='conversations.delivery' AND d.value_json ->> '$.recipient.roleId'=?
-  AND d.value_json ->> '$.recipient.worldId'=? AND d.value_json ->> '$.recipient.deviceId'=?
-  AND d.value_json ->> '$.recipient.instanceId'=?
-  AND d.value_json ->> '$.memberVersion'=m.value_json ->> '$.memberVersion'
-  AND ${offeredToMatchesSql("d.value_json ->> '$.recipient")}`;
-
-const cursorRef = (role: RoleAddress) => ({ domain: 'conversations.consumePosition', id: role.roleId });
 const mailboxAddress = ({ roleId, worldId, deviceId, instanceId }: RoleAddress) => [roleId, worldId, deviceId, instanceId];
-
-export function advanceMailPosition(db: DatabaseSync, tx: WriteTransaction, role: RoleAddress) {
-  const ref = cursorRef(role);
-  const previous = Number(tx.readRow(ref)?.value.throughSequence ?? 0);
-  const gap = db.prepare(`SELECT min(m.commit_sequence) AS seq FROM current_rows m
-    JOIN json_each(m.value_json, '$.recipients') r
-    LEFT JOIN current_rows d ON d.domain='conversations.delivery' AND d.id=json_array(m.id, ?)
-      AND d.value_json ->> '$.memberVersion'=m.value_json ->> '$.memberVersion'
-      AND (d.value_json ->> '$.recipient.roleId', d.value_json ->> '$.recipient.worldId',
-           d.value_json ->> '$.recipient.deviceId', d.value_json ->> '$.recipient.instanceId') =
-          (r.value ->> '$.roleId', r.value ->> '$.worldId', r.value ->> '$.deviceId', r.value ->> '$.instanceId')
-    ${assignmentOrigin}
-    WHERE m.domain='conversations.message' AND ${offeredToMatchesSql("r.value ->> '$")}
-    AND (r.value ->> '$.roleId', r.value ->> '$.worldId',
-      r.value ->> '$.deviceId', r.value ->> '$.instanceId')=(?,?,?,?)
-      AND d.value_json ->> '$.status' IS NOT 'consumed'`).get(role.roleId, ...mailboxAddress(role))?.seq ?? null;
-  const last = db.prepare(`SELECT max(m.commit_sequence) AS seq ${mailRows}
-    AND m.commit_sequence > ? AND (? IS NULL OR m.commit_sequence < ?)`).get(...mailboxAddress(role), previous, gap, gap);
-  if (last?.seq != null) put(tx, ref, { throughSequence: Number(last.seq) });
-}
 
 export type InFlightMailEntry = {
   mail: Message;
@@ -257,8 +234,46 @@ export function hasPendingWake(db: DatabaseSync, role: RoleAddress): boolean {
   return readInFlightMailbox(db, role).some(entry => entry.wakes);
 }
 
+// A retired temporary Worker receives no further rounds; mark its mail wake idle and deactivate its
+// schedules/sources/loops and pending waits without deleting wakeups.occurrence or outbox history rows.
+export function clearRetiredWorkerWakes(db: DatabaseSync, tx: WriteTransaction, role: RoleAddress) {
+  const mailRef = mailWakeupRef(role);
+  const marker = tx.readRow(mailRef);
+  if (marker && marker.value.status !== 'idle') put(tx, mailRef, { ...marker.value, status: 'idle' });
+  for (const row of db.prepare(`SELECT id, version, value_json FROM current_rows
+      WHERE domain='wakeups.schedule' AND value_json ->> '$.active'=1 AND value_json ->> '$.role.roleId'=?`).all(role.roleId)) {
+    const reg = JSON.parse(String(row.value_json)) as ScheduleRegistration;
+    if (!isDeepStrictEqual(reg.role, role)) continue;
+    const { nextDueAtMs: _due, ...rest } = reg;
+    put(tx, { domain: 'wakeups.schedule', id: String(row.id) }, { ...rest, version: Number(row.version) + 1, active: false });
+  }
+  for (const row of db.prepare(`SELECT id, version, value_json FROM current_rows
+      WHERE domain='wakeups.source' AND value_json ->> '$.active'=1 AND value_json ->> '$.role.roleId'=?`).all(role.roleId)) {
+    const reg = JSON.parse(String(row.value_json)) as SourceRegistration;
+    if (!isDeepStrictEqual(reg.role, role)) continue;
+    put(tx, { domain: 'wakeups.source', id: String(row.id) }, { ...reg, version: Number(row.version) + 1, active: false });
+  }
+  for (const row of db.prepare(`SELECT id, version, value_json FROM current_rows
+      WHERE domain='wakeups.loop' AND value_json ->> '$.loop.active'=1 AND value_json ->> '$.role.roleId'=?`).all(role.roleId)) {
+    const reg = JSON.parse(String(row.value_json)) as LoopRegistration;
+    if (!isDeepStrictEqual(reg.role, role)) continue;
+    put(tx, { domain: 'wakeups.loop', id: String(row.id) }, { ...reg, version: Number(row.version) + 1, loop: { ...reg.loop, active: false } });
+  }
+  for (const row of db.prepare(`SELECT id, value_json FROM current_rows
+      WHERE domain='wakeups.wait' AND value_json ->> '$.status'='pending' AND value_json ->> '$.role.roleId'=?`).all(role.roleId)) {
+    const wait = JSON.parse(String(row.value_json)) as WaitRegistration;
+    if (!isDeepStrictEqual(wait.role, role)) continue;
+    const { nextDueAtMs: _due, ...rest } = wait;
+    put(tx, { domain: 'wakeups.wait', id: String(row.id) }, { ...rest, status: 'expired' });
+  }
+}
+
 // Unconfirmed input stays bound to its original attempt for reconciliation.
 export function refreshWake(db: DatabaseSync, tx: WriteTransaction, role: RoleAddress) {
+  if (isClosedWorker(tx, role)) {
+    clearRetiredWorkerWakes(db, tx, role);
+    return false;
+  }
   recordTerminalLoops(db, tx, role);
   const ref = mailWakeupRef(role);
   const marker = tx.readRow(ref);
@@ -299,7 +314,23 @@ export type WakeRequest = {
     generation?: string;
     boundary: SafeBoundary;
   };
+  summary?: { handoffId: string; nowMs: number };
+  // Adopt this held vendor turn, in the scope and under the command of its parent round.
+  vendorTurn?: { id: string; parentRound: RoundRef; scope: ExecutionScope; commandId: string };
 };
+
+// A summary handoff waiting for its round in the original session, with a writing request ready.
+export function waitingSummary(tx: Pick<TransactionReader, 'readRow'>, role: RoleAddress) {
+  const summary = readSummary(tx, role)?.summary;
+  if (summary?.phase === 'waiting' && !summary.outcome && summary.prompt && isDeepStrictEqual(summary.record.role, role)) return summary;
+}
+
+// The handoff decides without a round. Nothing is sent or reserved for this outcome.
+export function settleSummary(tx: WriteTransaction, summary: SummaryHandoff, outcome: NonNullable<SummaryHandoff['outcome']>) {
+  const row = readSummary(tx, summary.record.role);
+  if (row?.summary.handoffId !== summary.handoffId || row.summary.outcome) return;
+  put(tx, summaryRef(summary.record.role), { ...row.summary, outcome });
+}
 
 function mailAssignment(tx: TransactionReader, mail: Message) {
   if (mail.causeKind === 'assignment' && mail.causeId)
@@ -339,7 +370,7 @@ export function mailScope(tx: TransactionReader, _role: RoleAddress, mail: Messa
   return readExecutionScope(tx.world.worldId, source);
 }
 
-function seatWorkspace(db: DatabaseSync, tx: TransactionReader, role: RoleAddress, scope: ExecutionScope): WorkspaceRef {
+export function seatWorkspace(db: DatabaseSync, tx: TransactionReader, role: RoleAddress, scope: ExecutionScope): WorkspaceRef {
   if (tx.readRow({ domain: 'organization.worker', id: role.roleId })) {
     const attempts = db.prepare(roleAttemptsSql).all(role.roleId);
     const intentStmt = db.prepare(`SELECT commit_sequence, value_json FROM current_rows
@@ -512,9 +543,15 @@ export function prepareMailWake(db: DatabaseSync, tx: WriteTransaction, budget: 
     return attempt?.state === 'starting' && attempt.inputState === 'intentRecorded' ? original : undefined;
   }
   const marker = tx.readRow(mailWakeupRef(round.role));
-  const trigger = request.occurrence && occurrenceSelection(db, tx, round.role, request.occurrence);
-  const mailWake = request.occurrence ? undefined : currentMailWake(db, tx, round.role, request.mailSelection);
-  const selected = trigger ?? mailWake?.selection;
+  const summary = request.summary && waitingSummary(tx, round.role);
+  if (request.summary && (summary?.handoffId !== request.summary.handoffId || summary.session.sessionId !== round.sessionId ||
+      summary.record.generation !== round.occupancyGeneration)) return;
+  const adopting = !summary && request.vendorTurn;
+  const trigger = !summary && !adopting && request.occurrence && occurrenceSelection(db, tx, round.role, request.occurrence);
+  const mailWake = summary || adopting || request.occurrence ? undefined : currentMailWake(db, tx, round.role, request.mailSelection);
+  // The summary round runs in the scope frozen at handoff, wherever the original seat works.
+  const selected = summary ? { scope: summary.session.scope, workspace: request.workspace } :
+    adopting ? { scope: adopting.scope, workspace: request.workspace } : trigger || mailWake?.selection;
   if (!selected) return;
   const { scope, workspace } = selected;
   const { roleInput } = request;
@@ -553,13 +590,16 @@ export function prepareMailWake(db: DatabaseSync, tx: WriteTransaction, budget: 
     readRow: ref => ref.domain === currentRef.domain && ref.id === currentRef.id
       ? { version: current.version, value } : tx.readRow(ref),
   };
-  const decision = admitWorkRound(admission, budget, round, estimate);
+  // Ordinary dispatch is held during a summary handoff. Only its own round is admitted, on the original account and scope.
+  // An adopted turn is already running: past the limits it is recorded with no hold rather than refused.
+  const decision = summary ? admitRound(admission, budget, round, estimate) :
+    adopting ? admitStartedRound(admission, budget, round, estimate) : admitWorkRound(admission, budget, round, estimate);
   if ('paused' in decision) return;
   tx.apply(decision.changes);
   if (!decision.admitted) return;
   let defaultWorkspace: WorkspaceRef | undefined;
   const placed = currentPlacement(tx, round.role);
-  const pool = mailWake?.candidates ?? readInFlightMailbox(db, round.role);
+  const pool = summary || adopting ? [] : mailWake?.candidates ?? readInFlightMailbox(db, round.role);
   const selectedEntries = pool.filter(({ mail: message, assignment }) => {
     if (!isDeepStrictEqual(mailScope(tx, round.role, message, assignment), scope)) return false;
     // A historical selector can be archived. Its own wake uses only current non-group duties.
@@ -569,7 +609,11 @@ export function prepareMailWake(db: DatabaseSync, tx: WriteTransaction, budget: 
   });
   const mail = selectedEntries.map(entry => entry.mail);
   if (roleInput) tx.apply(submitSettings(tx, round, roleInput));
-  const origin = trigger ? { causeId: trigger.occurrence.occurrenceId, commandId: trigger.occurrence.receipt.commandId,
+  const origin = summary ? { causeId: summary.handoffId, commandId: summary.record.commandId, conversationId: 'owner/' + round.role.roleId,
+    summary: { handoffId: summary.handoffId, prompt: summary.prompt! } } :
+    adopting ? { causeId: adopting.id, commandId: adopting.commandId, conversationId: 'owner/' + round.role.roleId,
+      vendorTurn: { id: adopting.id, parentRound: adopting.parentRound } } :
+    trigger ? { causeId: trigger.occurrence.occurrenceId, commandId: trigger.occurrence.receipt.commandId,
     conversationId: trigger.conversationId, occurrence: trigger.occurrence } : {
     causeId: mailWake!.first.messageId, commandId: mailWake!.first.commandId, conversationId: mailWake!.first.conversationId,
   };
@@ -580,6 +624,8 @@ export function prepareMailWake(db: DatabaseSync, tx: WriteTransaction, budget: 
   tx.apply({ outbox: [{ actionId: JSON.stringify([kind, round.attemptId]), kind,
     commandId: origin.commandId, payload: { attemptId: round.attemptId, launchId: tree.launchId } }] });
   if (trigger) put(tx, occurrenceRef(trigger.occurrence.occurrenceId), { ...trigger.occurrence, round, inputPosition: 0 });
+  if (summary) put(tx, summaryRef(round.role), { ...summary, phase: 'opening', attemptId: round.attemptId,
+    writeUntil: request.summary!.nowMs + summaryWriteMs });
   for (const message of mail) {
     put(tx, inputRef(deliveryRef(message.messageId, round.role.roleId)), { attemptId: round.attemptId });
   }
@@ -588,20 +634,25 @@ export function prepareMailWake(db: DatabaseSync, tx: WriteTransaction, budget: 
   return intent;
 }
 
-export function occupancyStatus(snapshot: WorldSnapshot, role: RoleAddress): OccupancyStatus {
+// A summary handoff in progress appears with its phase. Asked by ID, a closed one appears with its terminal from the receipt.
+export function occupancyStatus(snapshot: WorldSnapshot, role: RoleAddress, query?: { handoffId: string; closed?: SummaryHandoffStatus }): OccupancyStatus {
   const reader = { readRow: (ref: RowRef) => snapshot.rows.find(item => item.ref.domain === ref.domain && item.ref.id === ref.id)?.row };
   const { current } = occupancyOf(reader, role, false);
   const attempt = typeof current?.attemptId === 'string'
     ? reader.readRow(attemptRef(current.attemptId))?.value as RoundAttempt | undefined : undefined;
   const { paused } = dispatchStatus(reader, role);
-  return placementStatus(reader, { commitSequence: snapshot.watermark, role, paused, ...(attempt && { attempt }) });
+  const status = placementStatus(reader, { commitSequence: snapshot.watermark, role, paused, ...(attempt && { attempt }) });
+  const summary = readSummary(reader, role)?.summary;
+  if (summary && isDeepStrictEqual(summary.record.role, role) && (!query || query.handoffId === summary.handoffId))
+    return { ...status, summaryHandoff: { handoffId: summary.handoffId, phase: summary.phase } };
+  return query?.closed ? { ...status, summaryHandoff: query.closed } : status;
 }
 
 export const occupancyAssembly: EngineAssembly = {
   groups: [{ operations: { 'occupancy.status': operations['occupancy.status'] }, validate: getValidator() }],
   readers: { async *'occupancy.status'(request, context) {
     const role = request.target as RoleAddress;
-    const snapshot = await context.world(role.worldId).read({ domains: ['occupancy.current', 'occupancy.attempt', 'occupancy.dispatch'] });
+    const snapshot = await context.world(role.worldId).read({ domains: ['occupancy.current', 'occupancy.attempt', 'occupancy.dispatch', 'occupancy.summary'] });
     yield occupancyStatus(snapshot, role);
   } },
 };

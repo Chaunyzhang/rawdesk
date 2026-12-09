@@ -175,7 +175,7 @@ for (const { preset } of presets) {
         assert.equal(revision(subject, 2).summary.previousVersion, 1);
 
         const skill = { packageId: 'review', version: '1' };
-        const config = { name: '精审', harness: 'codex', model: 'proof-model', reasoningEffort: 'high', roleDescription: '审稿' };
+        const config = { name: '精审', roleDescription: '审稿' };
         const settings = { soul: '身份原文', prompt: '执行提示', configurations: [config], selectedConfiguration: config.name, skills: [skill] };
         const revise = makeRequest('organization.reviseSettings', world, 'settings', { subject, settings }, 2);
         assert.equal(failure(run(revise)).location, 'params.settings.skills');

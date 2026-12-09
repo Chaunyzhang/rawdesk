@@ -4,7 +4,9 @@ import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { ExecutionScope, RoleAddress, WorldAddress, WorkspaceRef } from '@rawdesk/contracts/base';
 import type {
+  NodeSettings,
   ObjectProvenance as ContractObjectProvenance,
+  ObjectSettings,
   OrganizationObject,
   OrganizationRelation,
   OrganizationSubject,
@@ -48,7 +50,6 @@ export type PresetRoleDefinition = {
   contextHint?: string;
   escalationHint?: string;
   soul?: string;
-  businessRules?: string;
   permissionTags?: readonly string[];
   terminal?: boolean;
 };
@@ -258,7 +259,7 @@ export type StampedMember = {
 };
 
 const NODE_TEXT_FIELDS = ['responsibility', 'rules'] as const;
-const ROLE_TEXT_FIELDS = ['responsibility', 'prompt', 'contextHint', 'escalationHint', 'soul', 'businessRules'] as const;
+const ROLE_TEXT_FIELDS = ['responsibility', 'prompt', 'contextHint', 'escalationHint', 'soul'] as const;
 const RAW_OVERLAY_FIELDS = ['prompt', 'contextHint', 'escalationHint'] as const;
 
 function presetError(code: 'INVALID_ARGUMENT' | 'NOT_FOUND' | 'WRITE_CONFLICT', location: string, message: string) {
@@ -660,16 +661,15 @@ function resolveEndpointSubject(
 }
 
 function buildPresetRoleSettings(
-  role: Pick<ParsedPresetRole, 'prompt' | 'contextHint' | 'escalationHint' | 'soul' | 'businessRules'>,
+  role: Pick<ParsedPresetRole, 'prompt' | 'contextHint' | 'escalationHint' | 'soul'>,
 ): RoleSettings | undefined {
   const prompt = joinNonEmpty([role.prompt, role.contextHint, role.escalationHint]);
-  if (prompt === undefined && role.soul === undefined && role.businessRules === undefined) {
+  if (prompt === undefined && role.soul === undefined) {
     return undefined;
   }
   return {
     ...(role.soul !== undefined && { soul: role.soul }),
     ...(prompt !== undefined && { prompt }),
-    ...(role.businessRules !== undefined && { businessRules: role.businessRules }),
   };
 }
 
@@ -688,7 +688,7 @@ function orgSnapshot(org: OrganizationObject) {
 function makeOrgObject(
   subject: OrganizationSubject,
   values: Record<string, unknown>,
-  settings?: RoleSettings,
+  settings?: ObjectSettings,
 ): OrganizationObject {
   return {
     subject,
@@ -708,6 +708,7 @@ function buildNodeRow(
   fields: { responsibility?: string; roots?: WorkspaceRoots; rules?: string },
 ) {
   const subject: OrganizationSubject = { kind: 'node', id };
+  const nodeSettings: NodeSettings | undefined = fields.rules !== undefined ? { businessRules: fields.rules } : undefined;
   const organization = makeOrgObject(
     subject,
     {
@@ -716,7 +717,7 @@ function buildNodeRow(
       ...(fields.responsibility !== undefined && { responsibility: fields.responsibility }),
       ...(fields.roots !== undefined && { roots: fields.roots }),
     },
-    fields.rules !== undefined ? { businessRules: fields.rules } : undefined,
+    nodeSettings,
   );
   const row = rowWrite(subject, {
     world,
@@ -1483,7 +1484,7 @@ export const defaultWorldPreset: ParsedWorldPreset = parseWorldPreset({
   ],
   rawOverlay: {
     contextHint:
-      '关注这个世界的整体目标和各项业务的进展摘要。跟老板说话用大白话：不报内部状态名、事件名和编号（比如 resolved、organization.changed、任务号），只说这件事是什么、办到哪一步、要老板做什么。分活时优先派岗位 Worker，通常不推荐使用厂商原生子代理。给其他岗位（包括叫醒你的岗位）传结果，用 conversation_send 写明收件人；在群里发言用 conversation_send 的 kind=post。',
+      '关注这个世界的整体目标和各项业务的进展摘要。要帮手时用 assignments_delegate 派 Worker：一次调用就派出去，老板看得见、能插话，做完会叫醒你；通常不推荐使用厂商原生子代理。派出的临时 Worker 交货后不再需要，就用 occupancy_close 收回。给其他岗位（包括叫醒你的岗位）传结果，用 conversation_send 写明收件人；在群里发言用 conversation_send 的 kind=post。回老板的话：第一句先说结论，办到哪了、要老板做什么。用大白话，不写文件路径、行号、代码里的名字、内部状态名和编号，老板要看再给。多件事分点，每段不超过四句，长的加小标题。Worker 或子代理交回的技术笔记，先消化，再用自己的话转述，不原样转。',
   },
   roles: [
     {
@@ -1493,7 +1494,7 @@ export const defaultWorldPreset: ParsedWorldPreset = parseWorldPreset({
       terminal: false,
       responsibility: '对本业务的结果负责，把需求交给相应部门，汇总进展。',
       contextHint:
-        '围绕本业务的目标和材料工作，按需查部门的原始记录。分活时优先派岗位 Worker，通常不推荐使用厂商原生子代理。本轮回复只进你和老板的对话。给其他岗位（包括叫醒你的岗位）传结果，用 conversation_send 写明收件人；在群里发言用 conversation_send 的 kind=post。',
+        '围绕本业务的目标和材料工作，按需查部门的原始记录。要帮手时用 assignments_delegate 派 Worker：一次调用就派出去，老板看得见、能插话，做完会叫醒你；通常不推荐使用厂商原生子代理。派出的临时 Worker 交货后不再需要，就用 occupancy_close 收回。本轮回复只进你和老板的对话。给其他岗位（包括叫醒你的岗位）传结果，用 conversation_send 写明收件人；在群里发言用 conversation_send 的 kind=post。回老板的话：第一句先说结论，办到哪了、要老板做什么。用大白话，不写文件路径、行号、代码里的名字、内部状态名和编号，老板要看再给。多件事分点，每段不超过四句，长的加小标题。Worker 或子代理交回的技术笔记，先消化，再用自己的话转述，不原样转。',
       escalationHint:
         '老板的改动与业务需求有冲突时，可直接问老板。遇到不可逆动作前，建议先在聊天里向老板汇报做了什么、为什么这样做、测试结果和风险。',
     },
@@ -1504,7 +1505,7 @@ export const defaultWorldPreset: ParsedWorldPreset = parseWorldPreset({
       terminal: false,
       responsibility: '组织本部门的执行工作，向 Worker 交代任务并判断交货。',
       contextHint:
-        '关注本部门承担的任务与交付材料。分活时优先派岗位 Worker，通常不推荐使用厂商原生子代理。本轮回复只进你和老板的对话。给其他岗位（包括叫醒你的岗位）传结果，用 conversation_send 写明收件人；在群里发言用 conversation_send 的 kind=post。',
+        '关注本部门承担的任务与交付材料。要帮手时用 assignments_delegate 派 Worker：一次调用就派出去，老板看得见、能插话，做完会叫醒你；通常不推荐使用厂商原生子代理。派出的临时 Worker 交货后不再需要，就用 occupancy_close 收回。本轮回复只进你和老板的对话。给其他岗位（包括叫醒你的岗位）传结果，用 conversation_send 写明收件人；在群里发言用 conversation_send 的 kind=post。回老板的话：第一句先说结论，办到哪了、要老板做什么。用大白话，不写文件路径、行号、代码里的名字、内部状态名和编号，老板要看再给。多件事分点，每段不超过四句，长的加小标题。Worker 或子代理交回的技术笔记，先消化，再用自己的话转述，不原样转。',
       escalationHint:
         '遇到需求冲突，可向交办或协调方核对。遇到不可逆动作前，建议先在聊天里向老板汇报做了什么、为什么这样做、测试结果和风险。',
     },
@@ -1515,7 +1516,7 @@ export const defaultWorldPreset: ParsedWorldPreset = parseWorldPreset({
       terminal: true,
       responsibility: '自己执行领到的工作，把成果交回交办岗位。',
       contextHint:
-        '围绕手头的任务和交付材料工作。本预设中 Worker 是执行末端。优先亲自执行，通常不推荐使用厂商原生子代理。需要使用时，结果仍由你交回交办岗位。本轮回复只进你和老板的对话。给其他岗位（包括叫醒你的岗位）传结果，用 conversation_send 写明收件人；在群里发言用 conversation_send 的 kind=post。',
+        '围绕手头的任务和交付材料工作。本预设中 Worker 是执行末端。优先亲自执行，通常不推荐使用厂商原生子代理。需要使用时，结果仍由你交回交办岗位。派给你的单如果已替你领好，直接开工；做完用 assignments_deliver 交回，assignmentId 是派单信的 causeId。本轮回复只进你和老板的对话。给其他岗位（包括叫醒你的岗位）传结果，用 conversation_send 写明收件人；在群里发言用 conversation_send 的 kind=post。回老板的话：第一句先说结论，办到哪了、要老板做什么。用大白话，不写文件路径、行号、代码里的名字、内部状态名和编号，老板要看再给。多件事分点，每段不超过四句，长的加小标题。Worker 或子代理交回的技术笔记，先消化，再用自己的话转述，不原样转。',
       escalationHint:
         '需要澄清任务时，可联系交办岗位。遇到不可逆动作前，建议先在聊天里向老板汇报做了什么、为什么这样做、测试结果和风险。',
     },

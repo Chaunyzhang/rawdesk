@@ -4,25 +4,25 @@ import { isDeepStrictEqual } from 'node:util';
 import { readExecutionScope, type WorldAddress, type ExecutionScope, type CommandError, type FailedReceipt, type Message, type MessageAuthor, type RequestEnvelope,
   type RoleAddress, type WireCommandEnvelope, type WorkspaceRef } from '@rawdesk/contracts/base';
 import type { ArtifactVersion, ArtifactVersionRef, Assignment, AssignmentAction, AssignmentParticipant, AssignmentView, Delivery,
-  PeerDeliverParams, PeerDispatchParams, RemoteAssignmentRef, SessionToken, Todo, TodoGraph, Worker, WorkerList, WorkerView, Worktree } from '@rawdesk/contracts/work';
+  PeerDeliverParams, PeerDispatchParams, RemoteAssignmentRef, RoleNotReadyReason, SessionToken, Todo, TodoGraph, Worker, WorkerList, WorkerView, Worktree } from '@rawdesk/contracts/work';
 import { sameInstance, type DirectDispatchParams, type PeerMailRecord } from '@rawdesk/contracts/devices';
 import type { RemoteDeliveryLink, PeerSendParams } from '@rawdesk/contracts/collaboration';
-import { asMember, directConversation, sameWorld } from '@rawdesk/conversations/members';
+import { asMember, closedRecipientHint, directConversation, memberKey, sameWorld } from '@rawdesk/conversations/members';
 import * as work from '@rawdesk/assignments/work';
 import { followUpDispatches, graphOriginRef, graphRef, todoDispatchRef, todoRef, updateTodo } from '@rawdesk/assignments/todos';
 import { queuedDelivery, recordDelivery } from '@rawdesk/conversations/delivery';
 import { membershipRef, sendMessage, withinWorkspace, type ConversationMembership } from '@rawdesk/conversations/mailbox';
 import { assignOccupant, type OccupantSettings } from '@rawdesk/occupancy/attempt';
 import { closeOccupant, dispatchRef, dispatchStatus, executionScope, occupancyOf, setDispatch } from '@rawdesk/occupancy/close-worker';
-import { archiveWorker, canReceiveOffer, hasRole, roleScope, spawnWorker } from '@rawdesk/organization/workers';
+import { archiveWorker, canReceiveOffer, hasRole, isClosedWorker, roleScope, spawnWorker } from '@rawdesk/organization/workers';
 import { mailWakeupRef, markMailPending } from '@rawdesk/wakeups/mail';
 import { groupFields, organizationObject, roleAssignmentRelations, validateGroupSelection } from '@rawdesk/organization/relations';
-import { readInstalledPresets, readNodeScopeCapabilities } from '@rawdesk/organization/world-preset';
+import { readInstalledPresets, readNodeScopeCapabilities, stablePresetObjectId } from '@rawdesk/organization/world-preset';
 import { appointCreatedRole, organizationReadPort } from './organization-commands.js';
 import { admitRound } from './admit-round.js';
 import { recordedAssignmentAction, type CollaborationRequest } from './collaboration-ports.js';
 import type { CommandHandler } from './execute.js';
-import type { AuthenticatedCaller, DomainChanges, RowRef, TransactionReader, VersionedRow } from './ports.js';
+import type { AuthenticatedCaller, DomainChanges, RowRef, TransactionReader, VersionedRow, WriteTransaction } from './ports.js';
 import type { ArtifactPort, SessionCallPort, WorkerPort, WorkRequest } from './work-ports.js';
 import { enqueuePeerMail, joinMailChanges as combine, pairedRoute, peerChange, peerFailure, peerLetter, peerManifests,
   type PeerMailServices, type PeerRoute } from './peer-outbox.js';
@@ -32,6 +32,10 @@ export { acknowledgePeerMail, cancelPeerSend, preparePeerSend, type PeerIntent, 
   type PeerRoute } from './peer-outbox.js';
 export { receivePeerMail, lookupPeerAcknowledgement, readPeerAssignment } from './peer-inbox.js';
 
+export type RoleReadinessResult =
+  | { ready: true }
+  | { ready: false; reasonCode: RoleNotReadyReason; reason: string; retryAtMs?: number };
+
 interface AssignmentServices {
   // Resolve the installed settings for the selected preset and execution device inside the writer.
   settingsFor(tx: TransactionReader, worker: Worker, deviceId: string, request?: WorkRequest<'organization.spawnWorker'>,
@@ -40,6 +44,7 @@ interface AssignmentServices {
   artifacts: Pick<ArtifactPort, 'registered'>;
   peerMail?: PeerMailServices;
   executionDelivery?(tx: TransactionReader, wire: WireCommandEnvelope, caller: AuthenticatedCaller, delivery: Delivery): DomainChanges;
+  roleReadiness?(tx: TransactionReader, role: RoleAddress, scope: ExecutionScope): RoleReadinessResult;
 }
 
 function invalid(location: string, message = location) {
@@ -137,6 +142,8 @@ export function admitWorkRound(...args: Parameters<typeof admitRound>) {
 function workerPort(services: AssignmentServices) {
   return {
     spawn(tx, request, caller?: AuthenticatedCaller & { session?: SessionToken }) {
+      if (caller?.principal === 'role' && 'selection' in request.params && request.params.selection?.permissionMode !== undefined)
+        throw Object.assign(new Error('params.selection.permissionMode'), { code: 'ACCESS_DENIED', location: 'params.selection.permissionMode', retry: 'none' });
       const initiatorRole = request.target;
       const sessionScope = caller?.session && isDeepStrictEqual(caller.session.role, initiatorRole)
         ? readExecutionScope(tx.world.worldId, caller.session) : undefined;
@@ -160,18 +167,37 @@ function workerPort(services: AssignmentServices) {
       return { result: worker.result, changes: combine(worker.changes, placement, changes ?? {}, appointment) };
     },
     close(tx, request) {
-      const generation = request.params.occupancyGeneration;
-      const archived = archiveWorker(tx, request.target, request.expectedVersion);
+      const generation = request.params.occupancyGeneration ?? occupancyOf(tx, request.target, false).current?.occupancyGeneration;
+      const workerVersion = request.expectedVersion ?? tx.readRow({ domain: 'organization.worker', id: request.target.roleId })?.version;
+      if (typeof generation !== 'number' || typeof workerVersion !== 'number') {
+        throw Object.assign(new Error('organization.worker'), {
+          code: 'WRITE_CONFLICT', location: 'organization.worker', retry: 'reconcileFirst',
+        });
+      }
+      const archived = archiveWorker(tx, request.target, workerVersion);
       const event = { kind: 'occupancy.closed', eventId: JSON.stringify(['occupancy.closed', request.target.roleId, generation]),
         commandId: request.commandId, target: request.target, data: { occupancyGeneration: generation } };
       return { result: archived.result, changes: combine({ events: [event] }, archived.changes, closeOccupant(tx, request.target, generation),
-        services.sessions.revoke(tx, request.target, generation)) };
+        services.sessions.revoke(tx, request.target, generation), leaveGroups(tx, request.target)) };
     },
     setDispatch(tx, request) {
       if (!hasRole(tx, request.target)) throw invalid('target.roleId');
       return setDispatch(tx, request.target, request.method === 'occupancy.pause', request.expectedVersion);
     },
   } satisfies WorkerPort;
+}
+
+// A closed Worker leaves every group it sat in, so the group no longer posts to it or shows it as a member.
+// Its earlier messages stay; the membership history keeps who was there when.
+function leaveGroups(tx: Pick<WriteTransaction, 'roleGroups' | 'readRow'>, role: RoleAddress): DomainChanges {
+  const self = memberKey(asMember(role));
+  return { rows: tx.roleGroups(role.roleId).flatMap(conversationId => {
+    const row = tx.readRow(membershipRef(conversationId));
+    const value = row?.value as ConversationMembership | undefined;
+    if (!row || !value?.kind || !value.members.some(member => memberKey(member) === self)) return [];
+    const members = value.members.filter(member => memberKey(member) !== self);
+    return [{ ref: membershipRef(conversationId), expectedVersion: row.version, next: { version: row.version + 1, value: { ...value, members } } }];
+  }) };
 }
 
 function mail(tx: TransactionReader, request: WireCommandEnvelope, sender: MessageAuthor, assignment: Assignment,
@@ -184,7 +210,7 @@ function mail(tx: TransactionReader, request: WireCommandEnvelope, sender: Messa
       ...(request.method !== 'assignments.deliver' && { workspace: assignment.workspace }), causeKind: 'assignment', causeId: assignment.assignmentId },
   }, {
     sender,
-    workspace: assignment.workspace, hasRole: role => hasRole(tx, role), commitSequence: tx.commitSequence,
+    workspace: assignment.workspace, hasRole: role => hasRole(tx, role), closed: role => isClosedWorker(tx, role), commitSequence: tx.commitSequence,
     ...(membership && { membership: { version: membership.version, value: membership.value as ConversationMembership } }),
   });
   // Filing the origin copy of an open offer does not address a worker.
@@ -222,7 +248,9 @@ function dispatchAssignment(tx: TransactionReader, request: Omit<LocalDispatch, 
   source: DispatchOrigin, peer?: { route: PeerRoute; services: PeerMailServices; attachments: ReturnType<typeof peerManifests> }) {
   if (!hasRole(tx, source.target)) throw invalid('target.roleId');
   const { offeredTo, body } = request.params;
-  if (offeredTo && !peer && !canReceiveOffer(tx, offeredTo)) throw invalid('params.offeredTo');
+  if (offeredTo && !peer && !canReceiveOffer(tx, offeredTo)) {
+    throw Object.assign(invalid('params.offeredTo'), ...(isClosedWorker(tx, offeredTo) ? [{ hint: closedRecipientHint }] : []));
+  }
   const fields = hasOwnership(request.params) ? request.params : source.ownerFields;
   const { owner, ownership } = dispatchOwnership(tx, source.target, fields);
   const directory = workDirectory(tx, owner, source.target, request.params.workspace);
@@ -241,7 +269,7 @@ function dispatchAssignment(tx: TransactionReader, request: Omit<LocalDispatch, 
       if (member.kind !== 'role' || (!sameWorld(member, tx.world) && !sameWorld(member, peer.route.target))) continue;
       const { deviceId, instanceId, worldId, subjectId: roleId } = member;
       const role = { deviceId, instanceId, worldId, roleId };
-      if (!participants.some(p => isDeepStrictEqual(p, role))) participants.push(role);
+      if (!isClosedWorker(tx, role) && !participants.some(p => isDeepStrictEqual(p, role))) participants.push(role);
     }
     const original: RemoteAssignmentRef = { assignmentId: dispatch.result.assignmentId, origin, assignee: offeredTo,
       ownershipVersion: 1, participants };
@@ -270,7 +298,9 @@ function assignmentAction(tx: TransactionReader, request: CollaborationRequest<'
   if (recorded) return recorded;
   const { actionId, assignmentId, reason } = request.params;
   const toRole = request.method === 'assignments.transfer' ? request.params.toRole : undefined;
-  if (toRole && !canReceiveOffer(tx, toRole)) throw invalid('params.toRole');
+  if (toRole && !canReceiveOffer(tx, toRole)) {
+    throw Object.assign(invalid('params.toRole'), ...(isClosedWorker(tx, toRole) ? [{ hint: closedRecipientHint }] : []));
+  }
   if (toRole) {
     const { assignment } = work.readAssignment(tx, assignmentId);
     roleAssignmentRelations(tx, toRole, readExecutionScope(tx.world.worldId, assignment), assignment);
@@ -318,8 +348,9 @@ function returnPeerDelivery(tx: TransactionReader, services: AssignmentServices,
   const attachments = peerManifests(tx, caller, peer, assets);
   const recipients = [...original.participants];
   if (!recipients.some(r => isDeepStrictEqual(r, original.origin.role))) recipients.push(original.origin.role);
+  const addressed = addressedParticipants(recipients, initiator).filter(role => !isClosedWorker(tx, role));
   const letter = peerLetter(tx, commandId, initiator, { ...owner, conversationId: saved.conversationId,
-    messageId: delivery.messageId, body: delivery.body, recipients: addressedParticipants(recipients, initiator), mentions: [original.origin.role],
+    messageId: delivery.messageId, body: delivery.body, recipients: addressed, mentions: [original.origin.role],
     causeKind: 'assignment', causeId: remoteAssignmentKey(original) }, workDirectory(tx, owner, sender.role), { address: route.target }, saved.memberVersion);
   const out = enqueuePeerMail(tx, peer.index, route, { kind: 'delivery', original, delivery: filed, attachments,
     message: { ...letter.message, causeId: original.assignmentId, conversationId: original.origin.conversationId } });
@@ -392,7 +423,7 @@ function setGraph(tx: TransactionReader, request: CollaborationRequest<'assignme
 type CollaborationMutation = 'assignments.transfer' | 'assignments.withdraw' | 'assignments.deliver' |
   'assignments.putTodo' | 'assignments.setGraph';
 type LegacyMutation = 'organization.spawnWorker' | 'occupancy.close' | 'occupancy.pause' | 'occupancy.resume' |
-  'assignments.dispatch' | 'assignments.claim' | 'assignments.returnForRework';
+  'assignments.dispatch' | 'assignments.delegate' | 'assignments.claim' | 'assignments.returnForRework';
 type Mutation = LegacyMutation | CollaborationMutation;
 type LocalMutationRequest<M extends Mutation> = ({
   [K in CollaborationMutation]: CollaborationRequest<K>;
@@ -406,23 +437,23 @@ type MutationRequest<M extends Mutation | 'conversation.send'> = M extends Mutat
   (M extends 'assignments.dispatch' ? LocalDispatch | PeerDispatch : M extends 'assignments.deliver' ? PeerDeliver : never) : PeerSend;
 
 function handler<M extends Mutation | 'conversation.send', Result extends Record<string, unknown>>(
-  method: M, decide: (tx: TransactionReader, request: MutationRequest<M>, caller: AuthenticatedCaller) =>
+  method: M, decide: (tx: WriteTransaction, request: MutationRequest<M>, caller: AuthenticatedCaller) =>
     { result: Result; changes: DomainChanges; status?: 'received' | 'applied' } | FailedReceipt, versionedRow?: (request: MutationRequest<M>) => RowRef,
 ): CommandHandler {
   return {
     ...(versionedRow && { versionedRow: wire => versionedRow(wire as MutationRequest<M>) }),
-    decide(tx, wire, caller) {
+    decide(tx: WriteTransaction, wire, caller) {
       if (wire.method !== method) throw new Error('Wrong command handler');
       try {
         const decision = decide(tx, wire as MutationRequest<M>, caller);
         return 'error' in decision ? decision : { status: 'applied', ...decision };
       } catch (reason) {
-        const err = reason as Partial<CommandError> | null;
+        const err = reason as (Partial<CommandError> & { hint?: unknown }) | null;
         if (!err?.location || !err.retry ||
             (err.code !== 'WRITE_CONFLICT' && err.code !== 'INVALID_ARGUMENT' && err.code !== 'ACCESS_DENIED' &&
              err.code !== 'PEER_IDENTITY_MISMATCH')) throw reason;
         return { status: 'failed', commandId: wire.commandId, error: { code: err.code, location: err.location, retry: err.retry,
-          correlationId: wire.commandId } } satisfies FailedReceipt;
+          correlationId: wire.commandId }, ...(typeof err.hint === 'string' && { hint: err.hint }) } satisfies FailedReceipt;
       }
     },
   };
@@ -455,6 +486,93 @@ function noteDispatchRound(tx: TransactionReader, caller: AuthenticatedCaller, o
   tx.noteMemoryContext?.(origin.messageId, { round, settingsVersion: attempt.binding.settingsVersion });
 }
 
+// params.to is a roleId of this world or the role key of an installed preset (leader, pm). Display names have no index.
+function delegateTarget(tx: TransactionReader, to: string): RoleAddress {
+  const direct = { ...tx.world, roleId: to };
+  if (hasRole(tx, direct)) {
+    if (!canReceiveOffer(tx, direct)) {
+      throw Object.assign(invalid('params.to'), ...(isClosedWorker(tx, direct) ? [{ hint: closedRecipientHint }] : []));
+    }
+    return direct;
+  }
+  const matches: RoleAddress[] = [];
+  for (const { presetId, manifest } of readInstalledPresets(tx)) {
+    if (!manifest.roles.some(role => role.key === to)) continue;
+    const role = { ...tx.world, roleId: stablePresetObjectId(tx.world.worldId, presetId, 'role', to) };
+    if (canReceiveOffer(tx, role) && !matches.some(existing => existing.roleId === role.roleId)) {
+      matches.push(role);
+    }
+  }
+  if (matches.length !== 1) throw invalid('params.to');
+  return matches[0]!;
+}
+
+// One commit for what a role otherwise does in three calls: spawn a worker, dispatch to it, and the worker's claim.
+// A worker created here exists for this task alone, so its claim is recorded with the dispatch and it can deliver
+// as soon as it wakes. An existing role still claims for itself.
+function delegate(tx: TransactionReader, request: WorkRequest<'assignments.delegate'>, caller: AuthenticatedCaller,
+  workers: ReturnType<typeof workerPort>, services: AssignmentServices) {
+  ownRole(caller, request.target);
+  const { task, prompt, to, preset, workspace } = request.params;
+  if (to !== undefined && preset !== undefined) throw invalid('params.preset');
+  const pending = new Map<string, VersionedRow>();
+  const key = ({ domain, id }: RowRef) => JSON.stringify([domain, id]);
+  const staged: TransactionReader = { ...tx, readRow(row) { return pending.get(key(row)) ?? tx.readRow(row); } };
+  const stage = (changes: DomainChanges) => {
+    for (const row of changes.rows ?? []) pending.set(key(row.ref), row.next);
+    return changes;
+  };
+  const changes: DomainChanges[] = [];
+  let worker: RoleAddress;
+  if (to === undefined) {
+    let spawned;
+    try {
+      spawned = workers.spawn(tx, { ...request, method: 'organization.spawnWorker',
+        params: { presetRoleKey: preset ?? 'worker', displayName: task } } as WorkRequest<'organization.spawnWorker'>, caller);
+    } catch (reason) {
+      const err = reason as Partial<CommandError> | null;
+      if (err?.code === 'INVALID_ARGUMENT' && err.location === 'params.presetRoleKey') throw invalid('params.preset');
+      throw reason;
+    }
+    if ('error' in spawned) return spawned;
+    changes.push(stage(spawned.changes));
+    worker = spawned.result.role;
+  } else {
+    worker = delegateTarget(tx, to);
+    if (isDeepStrictEqual(worker, request.target)) throw invalid('params.to');
+  }
+  const source = { target: request.target, sender: author(tx, caller), ownerFields: sessionOwnerFields(caller) };
+  // Same directory the dispatch would choose: the caller's selected root, else its business default, else the office.
+  const owner = assertSelectableExecutionScope(staged, workScope(staged, source.ownerFields, request.target));
+  const directory = workDirectory(staged, owner, request.target, workspace);
+  const sent = dispatchAssignment(staged, { ...request, method: 'assignments.dispatch',
+    params: { offeredTo: worker, messageId: randomUUID(), body: task + '\n\n' + prompt, workspace: directory.workspace } }, source);
+  changes.push(stage(sent.changes));
+  noteDispatchRound(tx, caller, sent.result.origin);
+  const { assignmentId, origin } = sent.result;
+  if (to === undefined) changes.push(work.claim(staged, assignmentId, 1, request.commandId, participant(staged, worker, caller)).changes);
+  const readiness = services.roleReadiness?.(staged, worker, readExecutionScope(tx.world.worldId, sent.result));
+  const seat = organizationObject(staged, { kind: 'role', id: worker.roleId });
+  const rawName = seat?.values.displayName;
+  const displayName = typeof rawName === 'string' && rawName.length > 0 ? rawName : (to === undefined ? task : worker.roleId);
+  return {
+    result: {
+      worker,
+      displayName,
+      created: to === undefined,
+      assignmentId,
+      conversationId: origin.conversationId,
+      claimed: to === undefined,
+      ...(readiness && !readiness.ready && {
+        reasonCode: readiness.reasonCode,
+        reason: readiness.reason,
+        ...(readiness.retryAtMs !== undefined && { retryAtMs: readiness.retryAtMs }),
+      }),
+    },
+    changes: combine(...changes),
+  };
+}
+
 // Install with execute() on the world writer. The shared command runtime owns CAS,
 // replay and the receipt. A lost claim is reconciled by assignments.read on the original ID.
 export function assignmentHandlers(services: AssignmentServices) {
@@ -480,8 +598,23 @@ export function assignmentHandlers(services: AssignmentServices) {
       }
       const { result, changes } = dispatchAssignment(tx, { ...request, params: request.params }, source);
       noteDispatchRound(tx, caller, result.origin);
-      return { changes, result: { assignment: result, version: 1, deliveries: [], worktrees: [] } };
+      const readiness = result.offeredTo ? services.roleReadiness?.(tx, result.offeredTo, readExecutionScope(tx.world.worldId, result)) : undefined;
+      return {
+        changes,
+        result: {
+          assignment: result,
+          version: 1,
+          deliveries: [],
+          worktrees: [],
+          ...(readiness && !readiness.ready && {
+            reasonCode: readiness.reasonCode,
+            reason: readiness.reason,
+            ...(readiness.retryAtMs !== undefined && { retryAtMs: readiness.retryAtMs }),
+          }),
+        },
+      };
     }),
+    'assignments.delegate': handler('assignments.delegate', (tx, request, caller) => delegate(tx, request, caller, workers, services)),
     'assignments.claim': handler('assignments.claim', (tx, request, caller) => {
       ownRole(caller, request.target);
       const { assignment } = work.readAssignment(tx, request.params.assignmentId);

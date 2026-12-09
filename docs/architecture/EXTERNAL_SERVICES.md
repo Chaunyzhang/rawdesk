@@ -36,7 +36,7 @@ Codex 和 agy 都实测了发送前撤销。驱动撤掉本地排队项后，没
 
 - Claude 在实验 01 加载本地允许规则后，`canUseTool` 不再询问，`PreToolUse` 仍能在执行前拦下。
 - Codex 的可信项目 allow 规则命中时，脚本直接写盘，客户端没有审批回调。移走规则并重启后，同一命令触发 `item/commandExecution/requestApproval`，拒绝后文件未变。
-- agy 默认模式和 `--sandbox` 下，CLI 能回读的 allow 规则所列命令和未列命令均触发 `session/request_permission`，拒绝后都未写盘。ACP 未回报实际命中的规则及优先级，其他规则的回调覆盖仍未知。
+- agy 默认模式和 `--sandbox` 下，CLI 能回读的 allow 规则所列命令和未列命令均触发 `session/request_permission`，拒绝后都未写盘。ACP 未回报实际命中的规则及优先级，其他规则的回调覆盖仍未知。因 `session/request_permission` 是 agy 唯一的审批通道，驱动当前只开放有证据不绕过不可逆清单的 `default` 和不执行改动的 `plan` 两档；`accept-edits` 与 `auto` 在驱动和选择校验中过滤，待实测其在清单命中的改动和命令上仍触发 `session/request_permission` 后再决定是否开放。
 
 **在途审批。** Codex 与 agy 的审批均绑定连接代次和原请求 ID。单次批准后脚本执行一次。驱动到期时，Codex 在原请求回 `decline`，agy 回 `outcome.cancelled`，两者都未写盘，原轮正常结束。厂商自行等待多久仍缺静默到期证据。放行前关闭原 stdio、厂商进程退出后，同号恢复均未重发旧审批或执行脚本。Codex 恢复快照显示原轮已中断，agy 原 prompt 缺终态。实验 01 的 Claude 新连接同样无法续答旧审批。
 
@@ -140,6 +140,44 @@ Codex 的 `thread/resume` 响应在 `thread.turns` 返回历史轮。首个新�
 实验 01 的 Claude 终态同时给出 `usage` 和逐模型的 `modelUsage`。Stage-1 Slice-2 核对单模型首轮的 `assistant.message.usage` 与 `result.usage` 哪些读数重叠。Claude Task 或多个模型参与时，各来源的覆盖关系随 Stage-2 的[子代理实测](#分叉与子代理的接口证据)核对。
 
 额度默认 15 分钟读一次，回到前台且距上次超过 5 分钟补读；失败退避 30 秒到 15 分钟；30 分钟未更新标为过期，遇 429 保留旧读数。这些是工程默认值，不是对 Agent 的限制。价格表、缺价估算和入账见[预算的三本账](ARCHITECTURE.md#预算的三本账)。
+
+## 交接预算标定
+
+换 Agent 时，交接预算要知道接班模型的上下文里已经被占掉多少。规则见[携带进度的材料包](ARCHITECTURE.md#携带进度的材料包)。各家的分词器不公开，所以按驱动和模型实测一组系数，代码里的标定表在 `packages/domains/occupancy/src/context-calibration.ts`。
+
+### 厂商实际装进上下文的内容
+
+2026-12-08 在本机用官方 Claude Code 2.1.316 和 Codex 0.171.0 实测。两家都连本机回环的模拟模型服务，用临时用户目录，不用真实账号。另起一个本机 MCP 服务，返回和构建产物相同的 95 件工具。模拟服务把厂商发出的请求体原样存下。
+
+- **工具清单的大小。** 生产按 `JSON.stringify(tools.tools)` 发出的工具 JSON，在 HB1 施工时的提交上共 206146 字节：ASCII 字节 202438，非 ASCII 字符 1236，共 95 件。
+- **Claude 默认延迟加载 MCP 工具。** 不设 `ENABLE_TOOL_SEARCH`，或设成 `true`：首次请求只带标了 alwaysLoad 的 3 件工具，约 32KB，其余只列名字。设成 `false`：95 件全装，约 206KB。设成 `auto`：CLI 先调 `count_tokens`，工具不到窗口的约 10% 时全装，否则只装 3 件。CLI 路径和驱动用的 SDK `setMcpServers` 路径结果相同。工作会话的环境变量在 `apps/driver-host/src/claude-host.ts` 和 `packages/driver-claude/src/sdk.ts` 组装，只带固定的几项，所以 `ENABLE_TOOL_SEARCH` 从用户 shell 传不进来。
+- **Claude 的其他部分。** 自带的系统提示约 14.6KB，内置工具约 50KB。按生产参数（`settingSources: []`）开会话时，工作目录里的 `CLAUDE.md` 不进请求。
+- **Codex 开局装入全部 95 件工具，并改写 schema。** 用 `codex exec` 测时，RawDesk 部分是 148074 字节，比发出的少约 57KB。少的原因是 Codex 删掉了 `minLength`，把 `const` 改成 `enum`，删掉了一部分 `description`，并合并了一部分 `anyOf`、`oneOf`、`allOf`。`$ref`、`$defs`、`definitions` 都保留，Claude 也原样转发。Codex 自带的工具和输入约 41KB。
+- **Codex 会读工作目录里的 `AGENTS.md`，最多读 32KB。** 按生产参数开 app-server 会话，工作目录里放 40KB 或 80KB 的 `AGENTS.md`，请求里都只带前 32KB。
+- **agy** 连不到模拟服务，以上没有测。
+
+### 标定方法
+
+每个模型家族开 7 个基础会话，另加 1～5 个 S4 说明文件会话；每个会话只发一条消息，只读第一次模型调用的输入用量。启动参数和生产相同，并屏蔽全局 MCP 和规则文件。
+
+| 会话 | 内容 | 用途 |
+|---|---|---|
+| S0、S0′ | 只发「只回复 OK」 | 开局量，两次比较是否稳定 |
+| S1、S1′ | 同上，挂上 RawDesk 的全部工具；Claude 设 `ENABLE_TOOL_SEARCH=false` | 工具量 |
+| S2 | 约 3000 个字的纯中文 | 非 ASCII 系数 `b` |
+| S5 | 约 20KB 的纯 ASCII | 文本的 ASCII 系数 |
+| S3 | 中英混排 | 验证公式 |
+| S4 | 工作目录里放 40KB、80KB 的说明文件 | 看厂商读不读、截不截断 |
+
+- **稳定门槛：** 两次相差不超过 max(200, 1%)，否则重跑。
+- **算法：** 减数一律用 S0、S0′ 里较小的那个。`b` 由 S2 算出。ASCII 系数取文本（S5）和工具（S1）两种算法里较大的一个：Codex 改写 schema，工具算出的值会偏小；Claude 给工具名加前缀，工具算出的值会偏大。开局常数取 S0、S0′ 里较大的那个，加上说明文件的增量。
+- **验证：** 用乘过安全倍数的系数估算 S3 的文字，不能少于实测值，否则这个家族不进表。
+- **进表：** 系数和常数都乘 1.2，系数换成万分之一单位的整数。每条记录写明驱动、完整模型名、核实过的别名、两个系数、开局常数、标定版本、厂商程序版本、RawDesk 提交号和证据位置。
+- **重标：** 厂商 CLI 升级小版本及以上；换了模型家族；agy 的全局 MCP 有变化；工具 JSON 的 ASCII 字节数变化超过 20%。
+
+### 标定结果
+
+还没有标定，表是空的，所有目标按 UTF-8 字节计。标定后在这里按家族填写实测值和证据位置。
 
 ## OpenCode 回环接口
 

@@ -15,6 +15,15 @@ pub struct HarnessSelection {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+
+    /// The Agent's own permission mode, by the ID the Agent reports; null clears it, so the
+    /// Agent starts in its usual setup and RawDesk answers its permission questions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
+
+    /// Reasoning effort for the selected model; null selects the vendor default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
 }
 
 /// A workspace is selected separately. World work omits scopeId; node work identifies the
@@ -162,6 +171,9 @@ pub struct FailedReceipt {
 
     pub error: CommandError,
 
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
+
     pub status: FailedReceiptStatus,
 }
 
@@ -262,6 +274,9 @@ pub struct Receipt {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<CommandError>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -314,7 +329,8 @@ pub struct CreatedOrganization {
 
     pub version: i64,
 
-    pub workspace: WorkspaceRef,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceRef>,
 
     pub world: WorldAddress,
 }
@@ -377,7 +393,7 @@ pub struct OrganizationObject {
     pub provenance: Option<ObjectProvenance>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub settings: Option<RoleSettings>,
+    pub settings: Option<ObjectSettings>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub settings_version: Option<i64>,
@@ -510,10 +526,11 @@ pub enum RawOverlayOrigin {
     Preset,
 }
 
-/// Desired settings. The occupancy records their observed application independently.
+/// Stored or revised object settings, narrowed by subject.kind to RoleSettings or
+/// NodeSettings.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RoleSettings {
+pub struct ObjectSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub business_rules: Option<String>,
 
@@ -536,14 +553,7 @@ pub struct RoleSettings {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NamedConfiguration {
-    pub harness: String,
-
-    pub model: String,
-
     pub name: String,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reasoning_effort: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub role_description: Option<String>,
@@ -566,8 +576,8 @@ pub struct OrganizationSubject {
     pub kind: ProvenanceKind,
 }
 
-/// Editable fields. A supplied roots or relations collection replaces the collection for
-/// this object.
+/// Stored object values. A supplied roots or relations collection replaces the collection
+/// for this object.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OrganizationChanges {
@@ -719,7 +729,9 @@ pub struct SendMessageParams {
 
     pub message_id: String,
 
-    /// Recipient roles. An empty list sends only to the world owner in this conversation.
+    /// Recipient roles. In local mail, an empty list is rejected from roles and accepted only
+    /// from the owner, recording the owner's message in this conversation with no role delivery
+    /// or wakeup.
     pub recipients: Vec<RoleAddress>,
 
     #[serde(skip_serializing_if = "Option::is_none")]

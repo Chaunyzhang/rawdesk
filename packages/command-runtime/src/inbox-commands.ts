@@ -8,11 +8,11 @@ import type { InboxItem, ItemResponse, ListInboxParams } from '@rawdesk/contract
 import type { Assignment, Delivery, SessionToken } from '@rawdesk/contracts/work';
 import { membershipRef, sendMessage, type ConversationMembership } from '@rawdesk/conversations/mailbox';
 import { queuedDelivery, recordDelivery } from '@rawdesk/conversations/delivery';
-import { asMember, memberKey, sameWorld } from '@rawdesk/conversations/members';
+import { asMember, closedRecipientHint, memberKey, sameWorld } from '@rawdesk/conversations/members';
 import { isTrustedOwner, type ConversationViewer } from '@rawdesk/conversations/visibility';
 import { originalId } from '@rawdesk/memory/originals';
 import { occupancyOf } from '@rawdesk/occupancy/close-worker';
-import { hasRole } from '@rawdesk/organization/workers';
+import { hasRole, isClosedWorker } from '@rawdesk/organization/workers';
 import { agentItem, systemMessage } from '@rawdesk/owner-inbox/system-messages';
 import { record } from '@rawdesk/owner-inbox/item';
 import { configureNotifications, notificationSettingsRef, notificationStatus, registerNotification } from '@rawdesk/owner-inbox/notifications';
@@ -81,9 +81,10 @@ const projectItemResult: NonNullable<CommandHandler<InboxItem>['projectResult']>
   return { ...item, createdAtMs: inboxMetadata(tx, item.itemId)?.createdAtMs ?? 0 };
 };
 
-function fail(code: 'ACCESS_DENIED' | 'INVALID_ARGUMENT' | 'WRITE_CONFLICT', location: string): never {
+function fail(code: 'ACCESS_DENIED' | 'INVALID_ARGUMENT' | 'WRITE_CONFLICT', location: string, hint?: string): never {
   throw Object.assign(new Error(location), { code, location,
-    retry: code === 'ACCESS_DENIED' ? 'none' : code === 'INVALID_ARGUMENT' ? 'correctInput' : 'reconcileFirst' });
+    retry: code === 'ACCESS_DENIED' ? 'none' : code === 'INVALID_ARGUMENT' ? 'correctInput' : 'reconcileFirst',
+    ...(hint !== undefined && { hint }) });
 }
 
 function asRole(author: MessageAuthor): RoleAddress | undefined {
@@ -183,7 +184,7 @@ function post(tx: TransactionReader, commandId: string, caller: SessionCaller, s
   const sent = sendMessage({ protocolMajor: 1, method: 'conversation.send', commandId, target: tx.world,
     params: { ...params, ...scope, workspace, recipients, mentions: recipients } },
   { sender, workspace, roots, ...(membership && { membership }), commitSequence: tx.commitSequence,
-    hasRole: address => hasRole(tx, address) });
+    hasRole: address => hasRole(tx, address), closed: address => isClosedWorker(tx, address) });
   const session = caller.session;
   const attempt = session && memberKey(sender) === memberKey(asMember(role)) && isDeepStrictEqual(session.role, role)
     ? occupancyOf(tx, role).attempt : undefined;
@@ -220,6 +221,7 @@ function open(tx: TransactionReader, request: Open, caller: SessionCaller, actor
       ('requestKind' in params && params.requestKind === 'decision' && to)) {
     fail('INVALID_ARGUMENT', 'params.recipient');
   }
+  if (to && isClosedWorker(tx, to)) fail('INVALID_ARGUMENT', 'params.recipient', closedRecipientHint);
   const chat = tx.readRow(membershipRef(conversationId))?.value as ConversationMembership | undefined;
   if (chat?.kind && !chat.members.some(member => memberKey(member) === memberKey(actor))) fail('ACCESS_DENIED', 'params.conversationId');
   const replyTo = checkPublication(tx, params, services);
@@ -287,6 +289,7 @@ function reply(tx: TransactionReader, request: Reply, caller: SessionCaller, vie
       case 'forward':
         if (!ownerRecipient) fail('ACCESS_DENIED', 'params.kind');
         if (!hasRole(tx, reply.invitee)) fail('INVALID_ARGUMENT', 'params.invitee');
+        if (isClosedWorker(tx, reply.invitee)) fail('INVALID_ARGUMENT', 'params.invitee', closedRecipientHint);
         to = asMember(reply.invitee);
         authorRole = reply.invitee;
         conversationId = 'owner/' + reply.invitee.roleId;
@@ -352,11 +355,11 @@ export function inboxHandlers(services: InboxServices) {
           trustedOwner: services.trustedOwner(caller) };
         return decide(tx, wire, caller, viewer);
       } catch (error) {
-        const issue = error as Partial<CommandError>;
+        const issue = error as Partial<CommandError> & { hint?: unknown };
         if ((issue.code === 'INVALID_ARGUMENT' || issue.code === 'ACCESS_DENIED' || issue.code === 'WRITE_CONFLICT') && issue.location) {
           return { status: 'failed', commandId: wire.commandId, error: {
             code: issue.code, location: issue.location, retry: issue.retry ?? 'none', correlationId: wire.commandId,
-          } };
+          }, ...(typeof issue.hint === 'string' && { hint: issue.hint }) };
         }
         throw error;
       }

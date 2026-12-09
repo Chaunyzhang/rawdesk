@@ -1,13 +1,14 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { fileURLToPath } from 'node:url';
 import { canonicalJson } from '@rawdesk/contracts/base';
 import { expect, it } from 'vitest';
+// @ts-expect-error The build script is plain ESM.
+import { testFixture } from '../../../../scripts/build.mjs';
 
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
 it.runIf(process.platform === 'darwin')('checks both digests and shows only bound details before signing the original challenge', () => {
-  // The incremental build prepares the real Swift verifier with simulated presence.
-  const bin = fileURLToPath(new URL('../../target/test/task-s1owner/confirmation-proof', import.meta.url));
+  // pnpm test (or pnpm build:test-fixtures) prepares the real Swift verifier with simulated presence.
+  const bin = testFixture('confirmation-proof');
   const verify = (input: Record<string, unknown>) =>
     JSON.parse(execFileSync(bin, [], { input: JSON.stringify(input), encoding: 'utf8' }));
   const target = { instanceId: 'test', worldId: 'C', deviceId: 'D' };

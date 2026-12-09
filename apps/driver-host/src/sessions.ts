@@ -4,16 +4,18 @@ import { canonicalJson } from '@rawdesk/contracts/base';
 import type { VendorInvocation } from '@rawdesk/contracts/approval';
 import type * as D from '@rawdesk/contracts/driver';
 import { getValidator } from '@rawdesk/contracts/driver/validate';
-import { checkExecutionFrame, checkOpenRound, isSpeechDraft, openRoundDigest, type ExecutionFrame, type LiveExecution,
-  type OpenRound, type SendEvidence, type SessionObservation } from '@rawdesk/contracts/harness';
+import { checkAdoptVendorTurn, checkExecutionFrame, checkOpenRound, isSpeechDraft, openRoundDigest, type AdoptVendorTurn, type ExecutionFrame,
+  type HostOpen, type LiveExecution, type OpenRound, type SendEvidence, type SessionObservation } from '@rawdesk/contracts/harness';
 import type { FrameHeader, ProcessIdentity, StreamACK, TreeChallenge, TreeIdentityReport, TreeOutput } from '@rawdesk/contracts/tree';
 import { verifyTreeIdentity, type TreeInventoryIdentity } from '@rawdesk/process-platform/process-identity';
 import type { PreToolRound } from '@rawdesk/driver-claude/pre-tool';
-import { CheckpointFile, enqueue, enqueueHarnessReport, liveRound, type ProtocolMapping, type SeatBinding, type SessionCheckpoint } from './checkpoint.js';
+import { CheckpointFile, claudeRequests, enqueue, enqueueHarnessReport, liveRound, waitingClaudeHook, type ProtocolMapping, type SeatBinding, type SessionCheckpoint } from './checkpoint.js';
 import { checkHeader, EngineLink, type EngineConnection } from './engine-link.js';
 import { HostedSession, openOnce, type PreparedOpen } from './session.js';
+import { CodexResumeRefused } from '@rawdesk/driver-codex/app-server';
+import { NativeResumeRefused } from './vendor-adapter.js';
 
-type IssuedOpen = Parameters<typeof checkOpenRound>[2];
+type IssuedOpen = Parameters<typeof checkOpenRound>[2] | (Parameters<typeof checkAdoptVendorTurn>[2] & { kind: 'driver.adoptVendorTurn' });
 type Command = Exclude<ExecutionFrame['intent']['kind'], 'submit'>;
 type Encoder = (frame: ExecutionFrame, connection: EngineConnection) => Promise<SendEvidence>;
 
@@ -36,7 +38,12 @@ export interface SessionProtocol {
   engine: EngineLink;
   accountProbe?: boolean;
   identityAnchor?: boolean;
+  // The permissionReply encoder takes only replies to requests this host reported with ownerAsk.
+  // A function lets a session advertise ownerAskReply only when its chosen permission mode asks.
+  ownerAskOnly?: boolean | (() => boolean);
   prepareOpen(frame: OpenRound, current: () => void): Promise<PreparedOpen>;
+  // Open a round on a vendor turn this session holds. Only a protocol that holds such turns has it.
+  prepareAdopt?(frame: AdoptVendorTurn, current: () => void): Promise<PreparedOpen>;
   encoders: Partial<Record<Command, Encoder>>;
   output?: ProtocolOutput;
   approvalChanged?(request: VendorInvocation): void;
@@ -46,8 +53,10 @@ export interface SessionProtocol {
 }
 
 function protocolCapabilities(protocol: SessionProtocol): D.DriverCapabilities {
+  const ownerAsk = typeof protocol.ownerAskOnly === 'function' ? protocol.ownerAskOnly() : !!protocol.ownerAskOnly;
   return {
-    permissionReply: !!protocol.encoders.permissionReply,
+    permissionReply: !!protocol.encoders.permissionReply && protocol.ownerAskOnly === undefined,
+    ...(ownerAsk && protocol.encoders.permissionReply && { ownerAskReply: true }),
     formReply: !!protocol.encoders.formReply,
     interrupt: !!protocol.encoders.interrupt,
     intervene: !!protocol.encoders.intervene,
@@ -57,13 +66,19 @@ function protocolCapabilities(protocol: SessionProtocol): D.DriverCapabilities {
   };
 }
 
-export function claudeProtocol(session: HostedSession<OpenRound>): SessionProtocol {
+export function claudeProtocol(session: HostedSession<OpenRound>, asksOwner?: boolean | (() => boolean)): SessionProtocol {
   return {
     engine: session.engine,
     accountProbe: true,
     identityAnchor: true,
+    // Claude's own questions under a mode that asks; PreToolUse answers stay on the SDK callback.
+    // When no asking mode is chosen, ownerAskReply is omitted so handshake capabilities stay unchanged.
+    ownerAskOnly: asksOwner ?? (() => session.asksOwner()),
     prepareOpen: (frame, current) => session.prepareOpen(frame, current),
-    encoders: { async stopSubagent(frame) {
+    prepareAdopt: (frame, current) => session.prepareOpen(frame, current),
+    encoders: { async permissionReply(frame) {
+      return session.answerOwner(frame);
+    }, async stopSubagent(frame) {
       if (frame.intent.kind !== 'stopSubagent') throw Error('Expected original child stop');
       return session.stopTask(frame.intent.child.taskId, frame.header.requestId);
     }, async intervene(frame, connection) {
@@ -105,6 +120,7 @@ const observations = {
   'driver.meterReading': true, 'driver.formPending': true, 'driver.accepted': true, 'driver.consumed': true,
   'driver.cancelReady': true, 'driver.approvalPending': true, 'driver.vendorReply': true, 'driver.activity': true,
   'driver.toolProgress': true, 'driver.toolResult': true, 'driver.usage': true, 'driver.terminal': true, 'driver.speechDraft': true,
+  'driver.vendorTurn': true,
 } satisfies Record<SessionObservation['kind'], true>;
 
 export class HostedSessions {
@@ -170,6 +186,13 @@ function belongsToSeat(round: D.RoundRef, seat: SeatBinding) {
   return equal(round.role, seat.role) && round.sessionId === seat.sessionId && round.occupancyGeneration === seat.occupancyGeneration;
 }
 
+// The vendor refused the original session before any input was sent. Name the
+// refusal at this boundary so the executor can return it in a notSent receipt.
+function resumeRefusal(error: unknown) {
+  const kind = error instanceof NativeResumeRefused || error instanceof CodexResumeRefused ? error.reason : undefined;
+  return kind ? new Error('Resume refused: ' + kind) : error;
+}
+
 class SessionEndpoint {
   readonly address: D.HostSession;
 
@@ -189,9 +212,13 @@ class SessionEndpoint {
 
   approvalChanged(connection: EngineConnection, header: FrameHeader, request: VendorInvocation) {
     this.protocol.engine.require(connection, header);
-    const live = liveRound(this.store.snapshot());
-    if (!this.protocol.approvalChanged || !live || !equal(live.target, request.target) ||
-        !live.pendingRequests.some(item => item.vendorRequestId === request.vendorRequestId && item.toolCallId === request.toolCallId)) {
+    const state = this.store.snapshot();
+    const live = liveRound(state);
+    // A background subagent's PreToolUse still waits on its ended round.
+    const child = claudeRequests(state).some(([, entry]) => entry.kind === 'claudePreToolUse' && entry.state === 'waiting' &&
+      equal(entry.target, request.target) && entry.vendorRequestId === request.vendorRequestId && entry.toolCallId === request.toolCallId);
+    if (!this.protocol.approvalChanged || (!child && (!live || !equal(live.target, request.target) ||
+        !live.pendingRequests.some(item => item.vendorRequestId === request.vendorRequestId && item.toolCallId === request.toolCallId)))) {
       throw new Error('No matching live permission callback');
     }
     // This is a wakeup. The original callback re-reads the world's decision.
@@ -199,26 +226,35 @@ class SessionEndpoint {
   }
 
   hasPendingHook() {
-    const round: PreToolRound | undefined = this.store.snapshot().active;
-    return !!round?.preToolUse?.some(hook => round.live.pendingRequests.some(item => item.vendorRequestId === hook.vendorRequestId));
+    const state = this.store.snapshot();
+    const round: PreToolRound | undefined = state.active;
+    // A subagent's answered PreToolUse can still be running its tool; only an unanswered callback holds the CLI.
+    // A held vendor turn's callbacks wait for the engine's decision.
+    return !!round?.preToolUse?.some(hook => round.live.pendingRequests.some(item => item.vendorRequestId === hook.vendorRequestId)) ||
+      waitingClaudeHook(state) || !!state.vendorTurn?.calls.length;
   }
 
-  open(connection: EngineConnection, input: OpenRound) {
+  open(connection: EngineConnection, input: HostOpen) {
     const frame = structuredClone(input);
     const current = () => this.protocol.engine.require(connection, frame.header);
     return this.protocol.io(async () => {
       current();
-      if (frame.kind !== 'driver.openRoundV2') throw new Error('INVALID_ARGUMENT');
+      if (frame.kind !== 'driver.openRoundV2' && (frame.kind !== 'driver.adoptVendorTurn' || !this.protocol.prepareAdopt))
+        throw new Error('INVALID_ARGUMENT');
       const expected = await this.authority.issuedOpen(frame.header.requestId);
       current();
       if (!expected || !equal(frame.tree, this.address.tree) || !belongsToSeat(frame.permit.binding.round, this.seat) ||
           frame.permit.binding.driverVersion !== this.seat.driverVersion) throw new Error('No issued open for this host session');
-      const error = checkOpenRound({ ...connection, connectionGeneration: connection.generation }, frame, expected);
+      const link = { ...connection, connectionGeneration: connection.generation };
+      const error = frame.kind === 'driver.adoptVendorTurn'
+        ? ('kind' in expected && expected.kind === 'driver.adoptVendorTurn' ? checkAdoptVendorTurn(link, frame, expected) : 'ACCESS_DENIED')
+        : ('inputs' in expected ? checkOpenRound(link, frame, expected) : 'ACCESS_DENIED');
       if (error) throw new Error(error);
+      const prepare = () => frame.kind === 'driver.adoptVendorTurn' ? this.protocol.prepareAdopt!(frame, current) : this.protocol.prepareOpen(frame, current);
 
       const state = this.store.snapshot();
       const receipt = await openOnce(this.store, frame, current, permit => this.authority.consumePermit(permit),
-        () => this.protocol.prepareOpen(frame, current));
+        () => prepare().catch(error => { throw resumeRefusal(error); }));
       if (receipt.state === 'notSent') {
         const saved = this.store.snapshot().admission;
         if (saved?.requestId !== frame.header.requestId || !equal(saved.permit, frame.permit)) throw new Error('Original admission changed');
@@ -237,7 +273,11 @@ class SessionEndpoint {
       if (intent.kind === 'stopSubagent') return Object.values(state.children ?? {}).find(entry => !entry.ended && entry.permit &&
         equal(entry.child, intent.child) && equal(entry.target, frame.target) && frame.originalRequestId === entry.child.taskId);
       const record = state.childPermissions?.[childKey];
-      if (intent.kind !== 'permissionReply' || !record || !equal(intent.child, record.child) || !equal(frame.target, record.target) ||
+      // Claude PreToolUse answers through its SDK callback, never through a reply frame.
+      // A background subagent's can_use_tool under a mode that asks answers through permissionReply.
+      const replyable = record && (record.kind === undefined ||
+        (record.kind === 'claudeCanUseTool' && record.state === 'waiting' && record.ownerAsk === true));
+      if (intent.kind !== 'permissionReply' || !replyable || !equal(intent.child, record.child) || !equal(frame.target, record.target) ||
           record.toolCallId !== intent.toolCallId || record.parameterDigest !== frame.parameterDigest) return;
       return record;
     };
@@ -302,7 +342,8 @@ class SessionEndpoint {
           return;
         }
         claim.receipt = evidence;
-        if (intent.kind === 'permissionReply' && next.childPermissions) delete next.childPermissions[childKey];
+        if (intent.kind === 'permissionReply' && next.childPermissions?.[childKey]?.kind === undefined && next.childPermissions)
+          delete next.childPermissions[childKey];
         const round = next.protocolRound;
         if (!round || !equal(round.target, frame.target)) return;
         if (intent.kind === 'permissionReply') round.pendingRequests = round.pendingRequests.filter(item => item.vendorRequestId !== frame.originalRequestId);

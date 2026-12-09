@@ -71,7 +71,7 @@ it('reads a discovered Agent, registers and binds it, and prepares a real round 
     scan.mockImplementation(async (_options, payload) => {
       if (payload.localAgents === 'list') return inventory;
       expect(payload.localAgents).toBe('rescan');
-      writeFileSync(file, JSON.stringify({ accounts: { [registration.configRef]: entry } }));
+      writeFileSync(file, JSON.stringify({ accounts: { [registration.configRef]: entry }, localAgents: inventory.agents }));
       return { scannedAtMs: 1234 };
     });
     const rescan = rescanAgents(options, f.writer, commit, profiles.rescanned);
@@ -108,10 +108,10 @@ it('reads a discovered Agent, registers and binds it, and prepares a real round 
     expect(reminder()).toEqual(unbound);
     const account = accounts[0]!;
     const selection = { accountRef: account.accountRef };
-    const bind = { protocolMajor: 1, commandId: 'bind', method: 'occupancy.bindAccount', target: first.role,
-      expectedVersion: first.bindingVersion, params: { selection, scope: first.scope, occupancyGeneration: first.occupancyGeneration } };
+    const bind = { protocolMajor: 1, commandId: 'bind', method: 'occupancy.selectAgent', target: first.role,
+      expectedVersion: first.bindingVersion, params: { agent: { driverId: 'codex', execution: host }, loginRef: account.accountRef, scope: first.scope, occupancyGeneration: first.occupancyGeneration } };
     const boundChange = nextChange();
-    const boundReceipt = await placement.handlers.get('occupancy.bindAccount')!(bind, owner);
+    const boundReceipt = await placement.handlers.get('occupancy.selectAgent')!(bind, owner);
     if ('error' in boundReceipt) throw boundReceipt.error;
     expect(boundReceipt.status).toBe('applied');
     expect(reminder()).toEqual({ status: 'resolved', seq: boundReceipt.commitSequence });

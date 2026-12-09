@@ -31,7 +31,7 @@ export interface VendorBoot {
   open: Pick<HarnessOpen, 'tree' | 'header' | 'permit'>; challenge: TreeChallenge; registration: EngineEndpointRegistration; checkpoint: string; cwd: string;
   workspaceIdentity: ResolvedWorkspace; sockets: string;
   config: { account: RegisteredAccount; executable: string; configDir: string; driverVersion: string; model: string;
-    settingsVersion: string; systemPrompt: string; officialDefaultModel?: boolean };
+    settingsVersion: string; systemPrompt: string; officialDefaultModel?: boolean; reasoningEffort?: string; permissionMode?: string };
 }
 type Call = <T>(method: string, params?: unknown) => Promise<T>;
 type Reply = { open?: HarnessOpen; issued?: Awaited<ReturnType<SessionAuthority['issuedOpen']>> };
@@ -164,7 +164,12 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
     const lines = createInterface({ input: reader });
     adapter = vendorAdapter(driver as 'codex' | 'agy', {
       generation: store.snapshot().vendorConnectionGeneration, meterCheckpoint: store.snapshot().codexMeter, ...(initial.resume && { resume: initial.resume }), session: address, cwd: boot.cwd, accountRef: binding.accountRef, url, systemPrompt,
-      ...(!config.officialDefaultModel && { model: config.model }), milestone: step => call('resource', { milestone: step }),
+      ...(!config.officialDefaultModel && { model: config.model }), ...(config.reasoningEffort && { reasoningEffort: config.reasoningEffort }),
+      ...(config.permissionMode && { permissionMode: config.permissionMode }),
+      milestone: step => call('resource', { milestone: step }),
+      // Recording the list never holds up the session.
+      observedModels: observed => void call('resource', { models: { ...observed, observedAtMs: Date.now() } })
+        .catch(error => console.error('Vendor model list', tree.launchId, String(error))),
       write(message) {
         const bytes = Buffer.from(JSON.stringify(message) + '\n');
         const next = writes.then(() => writeSdkInput({ tree, header: proxyHeader, write }, bytes));
@@ -268,6 +273,8 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
         return adapter!.execute(frame);
       } },
     async prepareOpen(frame, current) {
+      if (config.permissionMode !== frame.permit.binding.permissionMode)
+        throw Error('Resolved launch configuration does not match the permit');
       if (!adapter) await start();
       else { await sampling; await call('resume'); }
       sampling = undefined;
@@ -310,7 +317,8 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
       if (closed) throw Error('Original host surrendered this session');
       if (!isDeepStrictEqual(next.config, config) || !isDeepStrictEqual(next.workspaceIdentity, initial.workspaceIdentity) ||
           next.open.permit.binding.accountRef !== config.account.accountRef ||
-          next.open.permit.binding.accountConfigVersion !== String(config.account.version)) throw Error('Vendor account or workspace changed');
+          next.open.permit.binding.accountConfigVersion !== String(config.account.version) ||
+          next.open.permit.binding.permissionMode !== config.permissionMode) throw Error('Vendor account or workspace changed');
       endpoint.disconnect(connection);
       boot = next;
       connection = connect(next.open.header, 'report');

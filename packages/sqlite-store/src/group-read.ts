@@ -8,7 +8,7 @@ import type {
   ConversationMailState, ConversationMessageEntry, ConversationOwnerItem, ConversationOwnerItemEntry,
   ConversationRoundReplyEntry, ConversationSnapshot, ConversationUpdate, ExclusivePosition,
   FactPosition, Message, MessageAuthor, RecipientReceipt, RoleAddress, RoundChange, RoundReply,
-  WorldAddress,
+  WorkspaceRef, WorldAddress,
 } from '@rawdesk/contracts/base';
 import type { MembershipSnapshot } from '@rawdesk/contracts/collaboration';
 import type { Correction, DeliveryLookup, DeliveryStatus, MessageDelivery, ProcessedMessage } from '@rawdesk/contracts/intervention';
@@ -183,6 +183,7 @@ function createEntryProjector(
     WHERE world_id = ? AND role_id = ? AND category = 'blindReply' AND entry_key = ?
       AND published_commit_sequence <= ?${scopedConversationId === undefined ? '' : ' AND conversation_id = ?'}`);
   const mapStmt = db.prepare(`SELECT message_id, record_id, conversation_id, sender_json, recipients_json,
+      mentions_json, group_id, relation_id, workspace_json,
       scope, scope_id, world_id, command_id, member_version, cause_kind, cause_id,
       reply_conversation_id, reply_id, commit_sequence, ordinal
     FROM memory_message_map WHERE message_id = ?`);
@@ -213,6 +214,18 @@ function createEntryProjector(
   };
   const inbox = inboxViews(tx, [], viewer, (reader, source) => canReadMailSource(db, reader, source));
 
+  const closedWorkerCache = new Map<string, boolean>();
+  function isClosedWorker(role: RoleAddress): boolean {
+    if (!sameWorld(role, dbWorld)) return false;
+    const cached = closedWorkerCache.get(role.roleId);
+    if (cached !== undefined) return cached;
+    const row = rowStmt.get('organization.worker', role.roleId) as { value_json?: unknown } | undefined;
+    const closed = typeof row?.value_json === 'string' &&
+      (JSON.parse(row.value_json) as { archived?: unknown }).archived === true;
+    closedWorkerCache.set(role.roleId, closed);
+    return closed;
+  }
+
   function readDeliveries(messageId: string, recipients: readonly RoleAddress[], expectedVersion?: number): ConversationDelivery[] {
     if (!recipients.length) return [];
     const allowed = new Set<string>();
@@ -230,6 +243,7 @@ function createEntryProjector(
       ]))) {
         continue;
       }
+      if (val.status !== 'consumed' && isClosedWorker(val.recipient)) continue;
       items.push({
         messageId: val.messageId,
         recipient: val.recipient,
@@ -273,6 +287,7 @@ function createEntryProjector(
 
       const mapped = mapStmt.get(messageId) as {
         message_id: string; record_id: string; conversation_id: string; sender_json: string; recipients_json: string;
+        mentions_json: string | null; group_id: string | null; relation_id: string | null; workspace_json: string | null;
         scope: 'world' | 'node'; scope_id: string | null; world_id: string; command_id: string;
         member_version: number; cause_kind: Message['causeKind'] | null; cause_id: string | null;
         reply_conversation_id: string | null; reply_id: string | null; commit_sequence: number;
@@ -300,7 +315,6 @@ function createEntryProjector(
       const orig = JSON.parse(String(origRow.value_json)) as OriginalRecord;
 
       const liveRow = rowStmt.get('conversations.message', messageId) as { value_json?: unknown } | undefined;
-      const liveMsg = liveRow?.value_json ? JSON.parse(String(liveRow.value_json)) as Message : undefined;
       const value: Message = {
         messageId: String(mapped.message_id),
         conversationId: String(mapped.conversation_id),
@@ -315,10 +329,10 @@ function createEntryProjector(
         ...(mapped.scope_id !== null && { scopeId: String(mapped.scope_id) }),
         ...(mapped.cause_kind ? { causeKind: mapped.cause_kind } : {}),
         ...(mapped.cause_id !== null && { causeId: String(mapped.cause_id) }),
-        ...(liveMsg?.groupId !== undefined && { groupId: liveMsg.groupId }),
-        ...(liveMsg?.mentions !== undefined && { mentions: liveMsg.mentions }),
-        ...(liveMsg?.relationId !== undefined && { relationId: liveMsg.relationId }),
-        ...(liveMsg?.workspace !== undefined && { workspace: liveMsg.workspace }),
+        ...(mapped.group_id !== null && { groupId: mapped.group_id }),
+        ...(mapped.mentions_json !== null && { mentions: JSON.parse(mapped.mentions_json) as RoleAddress[] }),
+        ...(mapped.relation_id !== null && { relationId: mapped.relation_id }),
+        ...(mapped.workspace_json !== null && { workspace: JSON.parse(mapped.workspace_json) as WorkspaceRef }),
         ...(source.recordId && { recordId: source.recordId }),
       };
 
@@ -450,6 +464,8 @@ function pendingFilterForChat(roleId: string, conversationId?: string) {
 }
 
 export function mailWakesRole(db: DatabaseSync, role: RoleAddress, mail: Message) {
+  if (sameWorld(readWorldState(db, role), role) &&
+      stored<{ archived?: boolean }>(db, 'organization.worker', role.roleId)?.archived === true) return false;
   if (!roleDelivery(db, role, mail) || stored(db, 'execution.mailSource', mail.messageId)) return false;
   const ref = membershipVersionRef(mail.conversationId, mail.memberVersion);
   const snapshot = stored<MembershipSnapshot>(db, ref.domain, ref.id);
@@ -797,6 +813,8 @@ export function readGroupDeliveryStatus(db: DatabaseSync, viewer: ConversationVi
   if (sameWorld(viewer.author, role)) {
     const dbWorld = readWorldState(db, role);
     const access = createSourceAccess(db, dbWorld, viewer);
+    const closedWorker = sameWorld(dbWorld, role) &&
+      stored<{ archived?: boolean }>(db, 'organization.worker', role.roleId)?.archived === true;
     const key = lookup.commandId === undefined ? 'conversationId' : 'commandId';
     const letters = db.prepare(`SELECT m.value_json AS mail, d.value_json AS delivery,
         e.value_json AS evidence, c.value_json AS correction, a.id AS dispatch_id, a.value_json ->> '$.offeredTo.roleId' AS offered_to
@@ -812,8 +830,10 @@ export function readGroupDeliveryStatus(db: DatabaseSync, viewer: ConversationVi
       if (!isDeepStrictEqual(delivery.recipient, role) || delivery.memberVersion !== mail.memberVersion ||
           !access.mailIsVisible(mail.messageId) ||
           !canReadMailSource(db, viewer, { holder: mail.sender, sourceId: mail.messageId })) continue;
-      if (row.evidence) messages.push(JSON.parse(String(row.evidence)));
-      else if (delivery.status !== 'consumed' && (row.dispatch_id == null || row.offered_to === role.roleId)) {
+      if (row.evidence) {
+        const evidence = JSON.parse(String(row.evidence)) as MessageDelivery;
+        if (!closedWorker || evidence.state === 'consumed') messages.push(evidence);
+      } else if (!closedWorker && delivery.status !== 'consumed' && (row.dispatch_id == null || row.offered_to === role.roleId)) {
         const evidence = queuedDelivery(mail, role);
         messages.push(mailWakesRole(db, role, mail) ? evidence : { ...evidence, state: 'nextRound' });
       }

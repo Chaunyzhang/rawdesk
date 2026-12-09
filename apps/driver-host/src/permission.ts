@@ -4,7 +4,9 @@ import { getValidator } from '@rawdesk/contracts/approval/validate';
 import { parameterDigest, withdrawRequest } from '@rawdesk/driver-claude/events';
 import { allowPreToolUse, denyPreToolUse, preToolUseHooks, wrapperInput, type PreToolCall, type PreToolDecision,
   type PreToolRound, type PreToolUseHooks } from '@rawdesk/driver-claude/pre-tool';
-import { enqueue, type CheckpointFile } from './checkpoint.js';
+import { claudeRequests, dropChildRequest, enqueue, recordApprovedPreToolUse, type CheckpointFile, type ClaudeChildRequest, type SessionCheckpoint } from './checkpoint.js';
+import { answerClaudeHook, denialActivity } from './child-observations.js';
+import { denialText, isDenyCode, type DenyCode } from './subagent-text.js';
 
 const expiredReason = '审批已过期，未执行；需要时可再次调用发起新审批';
 const observation = {
@@ -37,6 +39,8 @@ export interface ClaudeToolAction {
   parameterDigest: string;
   deadlineMs: number;
   coverage: CoverageObservation[];
+  // A background subagent's call after, or alongside, its own round.
+  child?: true;
 }
 
 // Use these fields on Task-21's LiveManagedAction for every entry to this invocation.
@@ -49,26 +53,47 @@ export function claudeActionBinding(action: ClaudeToolAction, expiresAtMs = acti
 // dispatch only from the transaction that actually consumed the owner's decision.
 export type ClaudeDispatch = { binding: ActionBinding; consumption: ApprovalConsumption };
 export type ClaudeAdmission = { kind: 'unlisted' } | { kind: 'conflict' } | { kind: 'card'; card: ApprovalCard } |
-  { kind: 'dispatch'; dispatch: ClaudeDispatch };
+  { kind: 'dispatch'; dispatch: ClaudeDispatch } | { kind: 'denied'; reason: DenyCode };
 type Admit = (action: ClaudeToolAction, signal: AbortSignal) => Promise<ClaudeAdmission>;
 
 const validCard = getValidator('#/definitions/ApprovalCard');
 const validBinding = getValidator('#/definitions/ActionBinding');
 const validConsumption = getValidator('#/definitions/ApprovalConsumption');
 
-function originalAction(round: PreToolRound | undefined, call: PreToolCall): ClaudeToolAction {
-  if (!round || round.live.target.vendorSessionId !== call.sessionId) throw new Error('Claude session changed');
+// The host's own refusal of a callback it recorded with no engine request.
+export class HostDenial extends Error {
+  constructor(readonly reason: DenyCode) { super(reason); }
+}
+
+function childHook(state: Pick<SessionCheckpoint, 'childPermissions' | 'vendorSessionId'>, call: PreToolCall, digest: string) {
+  const hooks = claudeRequests(state).filter(([, entry]) => entry.kind === 'claudePreToolUse' && entry.state !== 'admitted' &&
+    entry.toolCallId === call.toolUseId && entry.parameterDigest === digest && entry.target.vendorSessionId === call.sessionId);
+  if (hooks.length !== 1) return;
+  const entry = hooks[0]![1];
+  if (entry.state === 'denied') throw new HostDenial(entry.reason ?? 'parentEnded');
+  return entry.cwd === call.cwd && entry.deadlineMs !== undefined ? entry : undefined;
+}
+
+function originalAction(state: Pick<SessionCheckpoint, 'active' | 'childPermissions' | 'vendorSessionId'>, call: PreToolCall): ClaudeToolAction {
+  const round: PreToolRound | undefined = state.active;
   const digest = parameterDigest(call.tool, call.input);
-  const pending = round.live.pendingRequests.filter(p => p.toolCallId === call.toolUseId && p.parameterDigest === digest);
-  const hook = pending.length === 1 && round.preToolUse?.find(p => p.vendorRequestId === pending[0]!.vendorRequestId);
-  if (!hook || hook.cwd !== call.cwd) throw new Error('No matching live PreToolUse request');
-  const { vendorRequestId, deadlineMs } = hook;
-  const target = round.live.target;
+  const pending = round?.live.target.vendorSessionId === call.sessionId ?
+    round.live.pendingRequests.filter(p => p.toolCallId === call.toolUseId && p.parameterDigest === digest) : [];
+  const own = pending.length === 1 && round?.preToolUse?.find(p => p.vendorRequestId === pending[0]!.vendorRequestId);
+  const child = own ? undefined : childHook(state, call, digest);
+  const hook = own || child;
+  if (!hook || hook.cwd !== call.cwd) {
+    if (!round || round.live.target.vendorSessionId !== call.sessionId) throw new Error('Claude session changed');
+    throw new Error('No matching live PreToolUse request');
+  }
+  const { vendorRequestId, deadlineMs } = hook as { vendorRequestId: string; deadlineMs: number };
+  const target = child ? child.target : round!.live.target;
   const sourceRef = target.vendorSessionId + '/' + vendorRequestId;
   // The same original as execution.finalEvidence in the world's report ingestion.
   const actionId = JSON.stringify([target.round.attemptId, 'action', sourceRef, call.toolUseId]);
   return { actionId, request: { kind: 'vendor', target, vendorRequestId, toolCallId: call.toolUseId },
-    cwd: hook.cwd, tool: call.tool, input: call.input, parameterDigest: digest, deadlineMs, coverage: claudePreToolCoverage };
+    cwd: hook.cwd!, tool: call.tool, input: call.input, parameterDigest: digest, deadlineMs, coverage: claudePreToolCoverage,
+    ...(child && { child: true }) };
 }
 
 function checkBinding(binding: ActionBinding, action: ClaudeToolAction) {
@@ -86,6 +111,26 @@ export class ClaudePermissions {
   remoteDisconnected() { this.remoteLoss.abort(); }
 
   private handshake?: PromiseWithResolvers<void>;
+  private held = new Set<() => void>();
+
+  // The host adopted, joined or declined a held vendor turn. Its waiting callbacks read the checkpoint again.
+  heldReleased() {
+    for (const wake of [...this.held]) wake();
+  }
+
+  // A callback of a turn the engine has not decided on yet waits until the held output is replayed.
+  async whileHeld(toolUseId: string, signal: AbortSignal) {
+    while (this.store.snapshot().vendorTurn?.calls.includes(toolUseId)) {
+      signal.throwIfAborted();
+      const released = Promise.withResolvers<void>();
+      const wake = () => released.resolve();
+      this.held.add(wake);
+      signal.addEventListener('abort', wake, { once: true });
+      try { await released.promise; }
+      finally { this.held.delete(wake); signal.removeEventListener('abort', wake); }
+    }
+    signal.throwIfAborted();
+  }
 
   constructor(private store: Pick<CheckpointFile, 'snapshot' | 'update'>, private disconnected: AbortSignal,
     private admit: Admit, private flush: () => void,
@@ -112,7 +157,38 @@ export class ClaudePermissions {
   }
 
   private async decide(call: PreToolCall): Promise<PreToolDecision> {
-    const action = originalAction(this.store.snapshot().active, call);
+    await this.whileHeld(call.toolUseId, AbortSignal.any([call.signal, this.disconnected]));
+    let action: ClaudeToolAction;
+    try { action = originalAction(this.store.snapshot(), call); }
+    catch (error) {
+      if (error instanceof HostDenial) return denyPreToolUse(denialText(error.reason));
+      throw error;
+    }
+    const decision = await this.decideOriginal(action, call);
+    const ownerApproved = decision !== 'unlisted' && decision.hookSpecificOutput.permissionDecision === 'allow';
+    const updated = decision !== 'unlisted' && 'updatedInput' in decision.hookSpecificOutput ? decision.hookSpecificOutput.updatedInput : undefined;
+    const updatedDigest = updated ? parameterDigest(call.tool, updated) : undefined;
+    // decideOriginal marks the action when its request became a background subagent's while it waited.
+    if (!action.child) {
+      if (ownerApproved) {
+        await this.store.update(state => recordApprovedPreToolUse(state, {
+          attemptId: action.request.target.round.attemptId,
+          toolCallId: call.toolUseId,
+          parameterDigest: action.parameterDigest,
+          ...(updatedDigest && { updatedDigest }),
+        }));
+      }
+      return decision;
+    }
+    // The engine closes the child's approval occupancy on this reply; can_use_tool still follows an allow.
+    const allowed = decision === 'unlisted' || decision.hookSpecificOutput.permissionDecision === 'allow';
+    await this.store.update(state => answerClaudeHook(state, action.request.vendorRequestId, allowed ? 'allow' : 'deny',
+      updatedDigest, ownerApproved));
+    this.flush();
+    return decision;
+  }
+
+  private async decideOriginal(action: ClaudeToolAction, call: PreToolCall): Promise<PreToolDecision> {
     const { request } = action;
     const id = request.vendorRequestId;
     if (this.waiting.has(id)) throw new Error('PreToolUse callback already held');
@@ -136,9 +212,11 @@ export class ClaudePermissions {
     let wrapperToken: string | void = undefined;
     const current = () => {
       signal.throwIfAborted();
-      const live = originalAction(this.store.snapshot().active, call);
+      const live = originalAction(this.store.snapshot(), call);
       if (!isDeepStrictEqual(live.request, request) || live.parameterDigest !== action.parameterDigest ||
           live.cwd !== action.cwd || live.deadlineMs !== action.deadlineMs) throw new Error('Claude request changed');
+      // The same request moved to its subagent before the round's terminal (6.6). It is asked and answered as the subagent's.
+      if (live.child) action.child = true;
     };
     try {
       while (!signal.aborted && Date.now() < expiresAtMs) {
@@ -166,6 +244,11 @@ export class ClaudePermissions {
         current();
         if (!gate) throw new Error('Missing approval response');
         if (gate.kind === 'unlisted' && !pendingCard && isDeepStrictEqual(gate, { kind: 'unlisted' })) return 'unlisted';
+        if (gate.kind === 'denied') {
+          if (!isDenyCode(gate.reason) || Object.keys(gate).length !== 2) throw new Error('Invalid approval denial');
+          await this.recordDenial(action, gate.reason);
+          return denyPreToolUse(denialText(gate.reason));
+        }
         if (gate.kind === 'dispatch') {
           const { binding, consumption } = gate.dispatch;
           if (!validBinding(binding) || !validConsumption(consumption)) throw new Error('Invalid approval consumption');
@@ -211,8 +294,12 @@ export class ClaudePermissions {
       if (Date.now() >= expiresAtMs) {
         // Queue the expiration even while the engine is down. On ingestion the
         // world writer applies refreshManagedApproval to this original request.
-        await this.store.update(state => enqueue(state, [{ kind: 'driver.vendorReply', target: request.target,
-          vendorRequestId: id, outcome: 'timedOut', sourceRef: call.sessionId + '/' + id + '/timedOut' }]));
+        await this.store.update(state => {
+          enqueue(state, [{ kind: 'driver.vendorReply', target: request.target,
+            vendorRequestId: id, outcome: 'timedOut', sourceRef: call.sessionId + '/' + id + '/timedOut' }]);
+          const child = this.childEntry(state, request);
+          if (child) dropChildRequest(state, child[0]);
+        });
         this.flush();
         return denyPreToolUse(expiredReason);
       }
@@ -221,15 +308,35 @@ export class ClaudePermissions {
       if (!this.remoteLoss.signal.aborted) throw error;
       await this.store.update(state => {
         const active = state.active;
-        if (active && isDeepStrictEqual(active.live.target, request.target))
+        const child = this.childEntry(state, request);
+        if (child) {
+          dropChildRequest(state, child[0]);
+          enqueue(state, [{ kind: 'driver.vendorReply', target: request.target, vendorRequestId: id, outcome: 'disconnected',
+            sourceRef: request.target.vendorSessionId + '/' + id + '/disconnected' }]);
+          denialActivity(state, child[1], 'executionDisconnected');
+        } else if (active && isDeepStrictEqual(active.live.target, request.target))
           enqueue(state, withdrawRequest(active, id, 'disconnected'));
       });
       this.flush();
-      return denyPreToolUse('原执行机连接已断开，本次调用已关闭。');
+      return denyPreToolUse(denialText('executionDisconnected'));
     } finally {
       clearTimeout(timer);
       signal.removeEventListener('abort', onClose);
       this.waiting.delete(id);
     }
+  }
+
+  private childEntry(state: SessionCheckpoint, request: VendorInvocation): [string, ClaudeChildRequest] | undefined {
+    if (request.kind !== 'vendor') return;
+    return claudeRequests(state).find(([, entry]) => entry.kind === 'claudePreToolUse' && entry.state === 'waiting' &&
+      entry.vendorRequestId === request.vendorRequestId && isDeepStrictEqual(entry.target, request.target));
+  }
+
+  // The world refused a background subagent's call. The parent round shows why.
+  private async recordDenial(action: ClaudeToolAction, reason: DenyCode) {
+    await this.store.update(state => {
+      const child = this.childEntry(state, action.request);
+      if (child) denialActivity(state, child[1], reason);
+    });
   }
 }

@@ -7,7 +7,7 @@ import type { AuthenticatedExecutionLink } from '@rawdesk/contracts/devices/exec
 import { reconnectTree, registerTreeController } from './reconnect.js';
 import { challengeTree, interruptTree, stopTree } from './control.js';
 import type { TreeChallenge, TreeIdentityReport } from '@rawdesk/contracts/tree';
-import { recordPeerRejection, rejection, type PeerReport } from './peer-executor.js';
+import { OpenRefused, recordPeerRejection, rejection, type PeerOpenContext, type PeerReport } from './peer-executor.js';
 import { createInterface } from 'node:readline';
 import { RetainedHost } from './host-reconnect.js';
 import { replayCheckpoint } from './peer-streams.js';
@@ -35,6 +35,16 @@ import type { PeerLaunch, PeerRun } from './peer-executor.js';
 
 const validExecutionFrame = getValidator('#/definitions/ExecutionFrame') as (value: unknown) => value is import('@rawdesk/contracts/harness').ExecutionFrame;
 const validAccount = getValidator('#/definitions/RegisteredAccount');
+
+// The driver host names a vendor refusal of the original session at its open boundary.
+function resumeRefusal(reason: string) {
+  const kind = /Resume refused: (missingSession|incompatible|sessionMismatch)\b/.exec(reason)?.[1];
+  return kind === 'missingSession' ? new OpenRefused('NOT_FOUND', 'execution.resume.sessionMissing') :
+    kind === 'incompatible' ? new OpenRefused('PROTOCOL_UNSUPPORTED', 'execution.resume') :
+    kind === 'sessionMismatch' ? new OpenRefused('PEER_IDENTITY_MISMATCH', 'execution.resume.vendorSessionId') : undefined;
+}
+type SourceCheckpoint = { tree: PeerLaunch['tree']; vendorSessionId?: string; vendorConnectionGeneration?: number;
+  active?: unknown; protocolRound?: unknown; reports?: unknown[]; extraReports?: unknown[]; admission?: { permit: PeerLaunch['permit'] } };
 
 export function peerScriptInterpreter(executable: string, launch: { command?: unknown; args?: unknown },
   declaration: { scriptEntryWithNode?: boolean }) {
@@ -128,7 +138,9 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
     const names = scopeKey ? selected.credentials?.[scopeKey] ?? {} : {};
     if (!equal(names, context.credentialNames) || selected.driverVersion !== permit.binding.driverVersion) throw localFailure('WRITE_CONFLICT');
     const config = { executable: selected.executable, configDir: selected.configDir, account, driverVersion: selected.driverVersion,
-      model: permit.binding.model, accountRef: account.accountRef, accountConfigVersion: String(account.version), authMode: selected.authMode,
+      model: permit.binding.model, ...(permit.binding.reasoningEffort && { reasoningEffort: permit.binding.reasoningEffort }),
+      ...(permit.binding.permissionMode && { permissionMode: permit.binding.permissionMode }),
+      accountRef: account.accountRef, accountConfigVersion: String(account.version), authMode: selected.authMode,
       officialDefaultModel: selected.officialDefaultModel, systemPrompt: context.systemPrompt, settingsVersion: context.settingsVersion,
       ...(selected.sharedRoot && { sharedRoot: selected.sharedRoot }) };
     const resolved = await resolveWorkspace(root, local, workspace);
@@ -146,7 +158,7 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
       verified: false, environment: {}, credentialNames: names };
     hosts.set(tree.launchId, current);
     const complete = Promise.withResolvers<void>();
-    let spending = false, opened = false, lossReported = false;
+    let spending = false, opened = false, lossReported = false, refused: OpenRefused | undefined;
     let cliSecret = rpc && randomBytes(32).toString('base64url');
     const cliTokenDigest = cliSecret && createHash('sha256').update(cliSecret).digest('hex');
     let grants: { environment: Record<string, string>; driverLaunchId: string } | undefined;
@@ -167,7 +179,7 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
       current.environment = {};
       cliSecret = undefined;
       grants = undefined;
-      if (!opened) { complete.reject(Error('Remote driver disconnected')); return; }
+      if (!opened) { complete.reject(refused ?? Error('Remote driver disconnected')); return; }
       if (!lossReported && !current.closing && !signal.aborted) {
         lossReported = true;
         void callback('failed', { uncertain: true }).catch(() => {});
@@ -194,7 +206,11 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
         case 'accountProbed': return; // The bound account sampler owns this reply.
         case 'opened': opened = true; complete.resolve(); return;
         case 'openRejected': complete.resolve(); await retireRejected(launch); return;
-        case 'unconfirmed': case 'invalidDriverReport': closed(); return;
+        case 'unconfirmed': case 'invalidDriverReport':
+          // A resumed open always reports its own outcome, after any vendor loss it caused; only that outcome names a refusal.
+          if (!opened && context.resume && message.params?.openFailed !== true) return;
+          if (!opened && context.resume && message.method === 'unconfirmed') refused = resumeRefusal(String(message.params.reason));
+          closed(); return;
         case 'resource': await messages.resource({ current }, message); return;
         case 'launch': {
           if (!grants || message.params.cwd !== resolved.cwd) throw localFailure('ACCESS_DENIED');
@@ -268,8 +284,10 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
     });
     try {
       signal.throwIfAborted();
+      const resume = context.resume && { vendorSessionId: context.resume.vendorSessionId, generation: context.resume.generation };
+      const meterSource = context.resume && { tree: context.resume.sourceTree, checkpoint: join(root, 'trees', context.resume.sourceTree.launchId, 'driver.json') };
       child.send({ method: 'open', open, challenge, registration, config, wrapperPath, ...resolved, sockets: dir,
-        checkpoint: join(root, 'trees', tree.launchId, 'driver.json'), credentialNames: names });
+        checkpoint: join(root, 'trees', tree.launchId, 'driver.json'), credentialNames: names, ...(resume && { resume, meterSource }) });
       await complete.promise;
     } finally { clearTimeout(startupTimeout); grants = undefined; }
   };
@@ -333,7 +351,37 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
     } catch (error) { peer.destroy(); throw error; }
     finally { clearTimeout(handshake); }
   }
-  return { run, retire,
+  async function exited(id: string) {
+    const entry = await readLaunch(root, id);
+    if (!entry?.proxy) return true;
+    const [boot, processes] = await Promise.all([bootId(versionRoot), readProcessSnapshot(versionRoot)]);
+    return entry.bootId !== boot || [entry.proxy, entry.agent].every(identity => {
+      const actual = identity && processes.get(identity.pid);
+      return !actual || !sameProcess(actual, identity!);
+    });
+  }
+  // The round that last held the vendor session ended and delivered its reports. Drain its archive
+  // before the idle tree exits, or show that an exited tree's archive is complete on disk.
+  async function retireSource(source: PeerLaunch, resume: NonNullable<PeerOpenContext['resume']>, flushOffline: () => Promise<boolean>) {
+    const id = source.tree.launchId;
+    const saved = await readRecord<SourceCheckpoint>(join(root, 'trees', id, 'driver.json'));
+    if (!saved || !equal(saved.tree, source.tree) || !equal(saved.admission?.permit, source.permit) ||
+        saved.vendorSessionId !== resume.vendorSessionId || saved.vendorConnectionGeneration! + 1 !== resume.generation ||
+        saved.active || saved.protocolRound || saved.reports?.length || saved.extraReports?.length)
+      throw new OpenRefused('WRITE_CONFLICT', 'execution.resume.sourceTree');
+    const archive = archives.get(id);
+    // The source round already ended. Closing its capture is retirement, not a lost round.
+    const resident = hosts.get(id);
+    if (resident) resident.closing = true;
+    try {
+      if (!await exited(id)) {
+        if (!archive) throw Error('Resident source tree has no archive stream');
+        await archive.finish();
+      } else if (!await flushOffline()) throw Error('Exited source tree archive is incomplete');
+      await retire(source);
+    } catch { throw new OpenRefused('WRITE_CONFLICT', 'execution.resume.sourceTree'); }
+  }
+  return { run, retire, retireSource,
     archive(id: string, stream: { finish(): Promise<void> }) { archives.set(id, stream); },
     async resume(launch: PeerLaunch, link: AuthenticatedExecutionLink, request: TreeChallenge, active: boolean, report: PeerReport, signal: AbortSignal, archive: (offline?: boolean) => void) {
       if (!equal(request.tree, launch.tree) || !request.challenge || !equal(request.header.sender, launch.header.sender) ||

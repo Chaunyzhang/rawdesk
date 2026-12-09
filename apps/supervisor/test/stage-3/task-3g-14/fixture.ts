@@ -1,16 +1,18 @@
+import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { createChunkReceiver } from '@rawdesk/artifact-store/chunks';
-import type { WorldAddress } from '@rawdesk/contracts/base';
+import type { RoleAddress, WorldAddress } from '@rawdesk/contracts/base';
 import { sameWorld, type ChunkManifest, type ChunkProgress, type ChunkTransferRef, type ChunkWriteHeader, type PeerHello,
   type PeerMailAcknowledgement, type PeerMailEnvelope } from '@rawdesk/contracts/devices';
 import { localFailure } from '@rawdesk/device-transport/local';
 
 const load = (path: string) => import(new URL('../../../../../' + path, import.meta.url).href);
-export const [{ office, peer, wire }, { A, B }, { completePeerLetter }, { peerSendReleased }] = await Promise.all([
+export const [{ office, peer, wire }, { A, B }, { completePeerLetter }, { peerSendReleased }, { letterCompletion }] = await Promise.all([
   'apps/engine/test/stage-3/task-11/office.ts', 'apps/engine/test/stage-3/task-9/fixture.ts',
   'packages/command-runtime/src/peer-inbox.ts', 'packages/command-runtime/src/peer-outbox.ts',
+  'apps/engine/src/runtime/final-collection.ts',
 ].map(load));
 
 export const row = (db: DatabaseSync, domain: string, id: string) => {
@@ -26,22 +28,49 @@ export const written = (db: DatabaseSync) => db.prepare(`SELECT (SELECT count(*)
 
 export type Site = any;
 
-// Stands in for G15's deletion transaction on the receiving world: the device record is completed in a real
-// writer commit, then the letter's transport rows are removed and its completion marker is kept.
-export function finishLetter(site: Site, id: string) {
-  const letter = row(site.db, 'devices.peerLetter', id);
-  const message = row(site.db, 'conversations.message', letter.messageId);
-  const position = site.commit('test.finishLetter', (tx: any) => {
-    const completed = { commitSequence: tx.commitSequence, ordinal: 0 };
-    completePeerLetter(tx, id, completed);
-    return completed;
+type Store = { db: DatabaseSync; world: WorldAddress; owner: unknown; writer: any };
+
+// Where no round consumed a local copy, one writer commit records the consumption facts with the fields the round
+// ingest writes.
+export function consumeLetters(store: Store, messageIds: string[]) {
+  const commandId = randomUUID();
+  store.writer.commit({ protocolMajor: 1, commandId, method: 'test.consumeLetters', target: store.world, params: {} }, store.owner, (tx: any) => {
+    for (const messageId of messageIds) {
+      const mail = tx.readRow({ domain: 'conversations.message', id: messageId }).value;
+      for (const role of mail.recipients.filter((recipient: RoleAddress) => sameWorld(recipient, store.world))) {
+        const id = JSON.stringify([messageId, role.roleId]);
+        const round = { role, sessionId: 'consume', occupancyGeneration: 1, attemptId: 'consume/' + id, roundId: 'consume/' + id };
+        for (const [domain, consumed] of [['conversations.delivery', { status: 'consumed', commitSequence: tx.commitSequence }],
+          ['conversations.roundDelivery', { state: 'consumed', evidenceRef: 'consume/' + id, round }]] as const) {
+          const found = tx.readRow({ domain, id });
+          if (found && (found.value.status ?? found.value.state) !== 'consumed') tx.apply({ rows: [{ ref: { domain, id }, expectedVersion: found.version,
+            next: { version: found.version + 1, value: { ...found.value, ...consumed } } }] });
+        }
+      }
+    }
+    return { status: 'applied', commandId, result: {}, commitSequence: tx.commitSequence };
   });
-  for (const domain of ['execution.mailInput', 'conversations.roundDelivery', 'conversations.delivery'])
-    site.db.prepare("DELETE FROM current_rows WHERE domain=? AND value_json ->> '$.messageId'=?").run(domain, letter.messageId);
-  site.db.prepare("DELETE FROM current_rows WHERE domain='conversations.message' AND id=?").run(letter.messageId);
-  site.db.prepare('INSERT INTO memory_message_completions(world_id, message_id, conversation_id, commit_sequence, ordinal) VALUES (?,?,?,?,?)')
-    .run(site.world.worldId, letter.messageId, message.conversationId, position.commitSequence, position.ordinal);
-  return { position, messageId: letter.messageId, conversationId: message.conversationId };
+}
+
+// The real G15 deletion transaction then finishes every processed letter.
+export function finishLetters(store: Store, messageIds: string[]) {
+  consumeLetters(store, messageIds);
+  const letters = letterCompletion(store.db, store.world);
+  const completed: { messageId: string; position: { commitSequence: number; ordinal: number } }[] = [];
+  while (letters.queued()) completed.push(...letters.complete(store.writer, store.owner).completed);
+  return messageIds.map(messageId => {
+    const finished = completed.find(letter => letter.messageId === messageId);
+    if (!finished) throw new Error('The deletion transaction kept letter ' + messageId);
+    const { position } = finished;
+    const { conversation_id: conversationId } = store.db.prepare('SELECT conversation_id FROM memory_message_completions WHERE message_id=?')
+      .get(messageId) as { conversation_id: string };
+    return { messageId, conversationId, position };
+  });
+}
+
+// Finishes one received letter on the receiving world.
+export function finishLetter(site: Site, id: string) {
+  return finishLetters(site, [row(site.db, 'devices.peerLetter', id).messageId])[0]!;
 }
 
 // Two paired offices with in-process control and chunk channels. Each side receives chunks into its own store.

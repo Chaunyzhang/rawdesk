@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { ActivityEvent, Message, RoleAddress } from '@rawdesk/contracts/base';
 import type { ManagedAction } from '@rawdesk/contracts/approval';
-import type { ActivityDetail, OriginalRecord, ReadRoundsParams, RoundActivityItem, RoundActivitySnapshot, RoundActivityView } from '@rawdesk/contracts/original';
+import type { ActivityDetail, OriginalRecord, ReadRoundsParams, RoundActivityItem, RoundActivitySnapshot, RoundActivityView, VendorTurnCause } from '@rawdesk/contracts/original';
 import type { OriginalSource, RoundAttempt, RoundRef, ToolProgressReading } from '@rawdesk/contracts/round';
 import type { SessionToken } from '@rawdesk/contracts/work';
 import type { AuthenticatedCaller, WriteTransaction } from '@rawdesk/command-runtime/ports';
@@ -372,11 +372,13 @@ export function readRoundActivity(db: DatabaseSync, request: WorkRequest<'conver
     const changed = `SELECT id AS attempt FROM current_rows WHERE domain='occupancy.attempt' AND commit_sequence>?
       AND value_json ->> '$.binding.round.role.roleId'=?
       UNION SELECT value_json ->> '$.round.attemptId' FROM current_rows
-      WHERE domain IN ${sourceDomains} AND commit_sequence>? AND value_json ->> '$.round.role.roleId'=?`;
+      WHERE domain IN ${sourceDomains} AND commit_sequence>? AND value_json ->> '$.round.role.roleId'=?
+      UNION SELECT id FROM current_rows WHERE domain='execution.roundVendorTurn' AND commit_sequence>?
+      AND value_json ->> '$.round.role.roleId'=?`;
     attempts = db.prepare(`SELECT a.id,a.value_json,a.commit_sequence FROM (${changed}) c CROSS JOIN current_rows a
       WHERE a.domain='occupancy.attempt' AND a.id=c.attempt AND a.value_json ->> '$.binding.round.role.roleId'=?
       ${attemptId ? 'AND a.id=?' : ''} ORDER BY a.rowid`)
-      .all(afterSequence, role, afterSequence, role, role, ...(attemptId ? [attemptId] : []));
+      .all(afterSequence, role, afterSequence, role, afterSequence, role, role, ...(attemptId ? [attemptId] : []));
   } else if (attemptId) {
     if (cursor !== undefined) throw localFailure('INVALID_ARGUMENT', request.commandId);
     attempts = db.prepare(attemptRows + ' AND id=?').all(role, attemptId);
@@ -395,10 +397,19 @@ export function readRoundActivity(db: DatabaseSync, request: WorkRequest<'conver
     attempts.reverse(); // Keep the original chronological order within each page.
   }
   const rounds = new Map<string, { view: RoundActivityView; sequence: number; items: Map<string, RoundActivityItem> }>();
+  // A round opened for a turn the CLI started on its own, or a round that turn ran on, names that turn.
+  const vendorTurnStmt = db.prepare("SELECT value_json,commit_sequence FROM current_rows WHERE domain='execution.roundVendorTurn' AND id=?");
   for (const r of attempts) {
     const { binding: { round }, state, terminalSourceId } = JSON.parse(String(r.value_json)) as RoundAttempt;
-    rounds.set(round.attemptId, { view: { round, state, ...(terminalSourceId && { terminalSourceId }), items: [], unavailable: [] },
-      sequence: Number(r.commit_sequence), items: new Map() });
+    const cause = vendorTurnStmt.get(round.attemptId);
+    let vendorTurn: VendorTurnCause | undefined;
+    if (cause) {
+      const { parentRound, vendorTurnId, taskIds, disposition } = JSON.parse(String(cause.value_json)) as VendorTurnCause;
+      vendorTurn = { parentRound, vendorTurnId, taskIds, disposition };
+    }
+    rounds.set(round.attemptId, { view: { round, state, ...(terminalSourceId && { terminalSourceId }),
+      ...(vendorTurn && { vendorTurn }), items: [], unavailable: [] },
+    sequence: Math.max(Number(r.commit_sequence), Number(cause?.commit_sequence ?? 0)), items: new Map() });
   }
   if (!rounds.size && params.part) throw pageConflict(request.commandId, 'part');
   if (!rounds.size) return { position, rounds: [] };

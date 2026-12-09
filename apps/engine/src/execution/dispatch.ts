@@ -5,7 +5,8 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { readExecutionScope, type Message } from '@rawdesk/contracts/base';
 import type { ControlResponse, DriverCheckpoint, RoundPermit, VendorRoundRef } from '@rawdesk/contracts/driver';
-import { openRoundDigest, type OccurrenceInput, type OpenRound as HarnessOpen } from '@rawdesk/contracts/harness';
+import { adoptDigest, hostOpenDigest, openRoundDigest, type AdoptVendorTurn, type HostOpen, type OccurrenceInput,
+  type OpenRound as HarnessOpen } from '@rawdesk/contracts/harness';
 import { getValidator as driverValidator } from '@rawdesk/contracts/driver/validate';
 import type { RoundAttempt } from '@rawdesk/contracts/round';
 import type { TreeChallenge, TreeIdentityReport } from '@rawdesk/contracts/tree';
@@ -61,8 +62,8 @@ export function injectForOpen(tx: WriteTransaction, connection: AuthenticatedExe
 
 // Only the transaction that moves this original intent to possiblySent can hand it
 // to the driver. Loss anywhere after that commit leaves the original input in doubt.
-export function takeOpen(tx: WriteTransaction, attemptId: string, link: AuthenticatedRoundLink,
-  request: TreeChallenge, buildId: string): HarnessOpen | undefined {
+function takeSend<F extends HostOpen>(tx: WriteTransaction, attemptId: string, link: AuthenticatedRoundLink,
+  request: TreeChallenge, buildId: string, frame: (intent: MailIntent, common: Pick<HostOpen, 'tree' | 'workspace' | 'header' | 'permit'>) => F): F | undefined {
   const intent = tx.readRow(intentRef(attemptId))?.value as MailIntent | undefined;
   const attempt = tx.readRow(attemptRef(attemptId))?.value as RoundAttempt | undefined;
   if (!intent || !attempt) throw new Error('Missing committed round');
@@ -76,39 +77,59 @@ export function takeOpen(tx: WriteTransaction, attemptId: string, link: Authenti
     throw new Error('Tree identity does not match this execution');
   }
   const permit = tx.readRow({ domain: 'budget.reservation', id: intent.intentId })!.value.permit as RoundPermit;
-  const inputs = intent.messageIds.map(messageId => {
-    const mail = tx.readRow({ domain: 'conversations.message', id: messageId })?.value as Message | undefined;
-    if (typeof mail?.body !== 'string') throw new Error('Missing original input');
-    const { conversationId, sender, recipients, workspace, causeKind, causeId, body } = mail;
-    return { messageId, conversationId, sender, recipients, workspace: workspace ?? intent.workspace, ...(causeKind && { causeKind }), ...(causeId && { causeId }), body };
-  });
   const header = { ...request.header, requestId: permit.intentId };
-  const common = { tree: intent.tree, workspace: intent.workspace, header, permit };
-  let roundInputs: HarnessOpen['inputs'];
-  if (intent.occurrence) {
-    const { occurrenceId, scope, prompt, reason, payload, kind } = intent.occurrence;
-    const input: OccurrenceInput = { kind: 'occurrence', occurrenceId, scope: readExecutionScope(intent.round.role.worldId, scope),
-      ...(prompt ? { prompt, ...(reason && { reason }) } : {
-        reason: kind === 'source' ? reason + '\n' + JSON.stringify(payload) : reason!,
-      }) };
-    const ref = occurrenceRef(occurrenceId);
-    const occurrence = tx.readRow(ref)?.value;
-    if (!isDeepStrictEqual(occurrence?.round, intent.round) || occurrence?.status !== 'pending')
-      throw new Error('Occurrence does not belong to this send');
-    put(tx, ref, { ...occurrence, status: 'dispatched' });
-    roundInputs = [input, ...inputs];
-  } else {
-    const first = inputs.shift();
-    if (!first) throw new Error('Empty mail intent');
-    roundInputs = [first, ...inputs];
-  }
-  const open: HarnessOpen = { kind: 'driver.openRoundV2', ...common, inputs: roundInputs,
-    parameterDigest: openRoundDigest({ ...common, inputs: roundInputs }) };
-  put(tx, { domain: 'execution.send', id: attemptId }, { header, challenge: request, buildId, parameterDigest: openRoundDigest(open) });
+  const open = frame(intent, { tree: intent.tree, workspace: intent.workspace, header, permit });
+  put(tx, { domain: 'execution.send', id: attemptId }, { header, challenge: request, buildId, parameterDigest: hostOpenDigest(open) });
   tx.apply({ events: [{ eventId: JSON.stringify(['round.dispatch', attemptId]), kind: 'round.dispatch',
     target: intent.round.role, commandId: intent.commandId, causeId: intent.causeId, data: { attemptId, buildId } }] });
   put(tx, attemptRef(attemptId), { ...attempt, tree: intent.tree, inputState: 'possiblySent' });
   return open;
+}
+
+export function takeOpen(tx: WriteTransaction, attemptId: string, link: AuthenticatedRoundLink,
+  request: TreeChallenge, buildId: string): HarnessOpen | undefined {
+  return takeSend(tx, attemptId, link, request, buildId, (intent, common) => {
+    const inputs = intent.messageIds.map(messageId => {
+      const mail = tx.readRow({ domain: 'conversations.message', id: messageId })?.value as Message | undefined;
+      if (typeof mail?.body !== 'string') throw new Error('Missing original input');
+      const { conversationId, sender, recipients, workspace, causeKind, causeId, body } = mail;
+      return { messageId, conversationId, sender, recipients, workspace: workspace ?? intent.workspace, ...(causeKind && { causeKind }), ...(causeId && { causeId }), body };
+    });
+    let roundInputs: HarnessOpen['inputs'];
+    if (intent.summary) {
+      // The writing request reuses the occurrence input, identified by the handoff ID. The round takes no mail.
+      roundInputs = [{ kind: 'occurrence', occurrenceId: intent.summary.handoffId,
+        scope: readExecutionScope(intent.round.role.worldId, intent.scope!), prompt: intent.summary.prompt }];
+    } else if (intent.occurrence) {
+      const { occurrenceId, scope, prompt, reason, payload, kind } = intent.occurrence;
+      const input: OccurrenceInput = { kind: 'occurrence', occurrenceId, scope: readExecutionScope(intent.round.role.worldId, scope),
+        ...(prompt ? { prompt, ...(reason && { reason }) } : {
+          reason: kind === 'source' ? reason + '\n' + JSON.stringify(payload) : reason!,
+        }) };
+      const ref = occurrenceRef(occurrenceId);
+      const occurrence = tx.readRow(ref)?.value;
+      if (!isDeepStrictEqual(occurrence?.round, intent.round) || occurrence?.status !== 'pending')
+        throw new Error('Occurrence does not belong to this send');
+      put(tx, ref, { ...occurrence, status: 'dispatched' });
+      roundInputs = [input, ...inputs];
+    } else {
+      const first = inputs.shift();
+      if (!first) throw new Error('Empty mail intent');
+      roundInputs = [first, ...inputs];
+    }
+    return { kind: 'driver.openRoundV2', ...common, inputs: roundInputs, parameterDigest: openRoundDigest({ ...common, inputs: roundInputs }) };
+  });
+}
+
+// T3 of an adoption: the round has no input. The host makes it the live round of the turn it holds.
+export function takeAdopt(tx: WriteTransaction, attemptId: string, link: AuthenticatedRoundLink,
+  request: TreeChallenge, buildId: string): AdoptVendorTurn | undefined {
+  return takeSend(tx, attemptId, link, request, buildId, (intent, common) => {
+    if (!intent.vendorTurn) throw new Error('No vendor turn to adopt');
+    const { tree, workspace, permit } = common;
+    return { kind: 'driver.adoptVendorTurn', ...common, vendorTurnId: intent.vendorTurn.id,
+      parameterDigest: adoptDigest({ tree, workspace, permit, vendorTurnId: intent.vendorTurn.id }) };
+  });
 }
 
 // Called on the authenticated supervisor connection. The holder waits for this
@@ -228,13 +249,16 @@ export function confirmRoundReconnect(tx: WriteTransaction, id: string, link: Au
 }
 
 export function requireReconnectedReport(tx: WriteTransaction, id: string, link: AuthenticatedRoundLink,
-  tree: HarnessOpen['tree'], report: Exclude<DriverReport, DriverCheckpoint> | ControlResponse | import('@rawdesk/contracts/driver').SubagentReport) {
+  tree: HarnessOpen['tree'], report: Exclude<DriverReport, DriverCheckpoint> | ControlResponse | import('@rawdesk/contracts/driver').SubagentReport |
+    import('@rawdesk/contracts/driver').UsageReport | import('@rawdesk/contracts/driver').VendorTurnReport) {
   const identity = tx.readRow(reconnectRef(id))?.value.identity as TreeIdentityReport | undefined;
   // A reattached CLI can still report child work from a completed turn. The
   // receipt must match that turn's original tree and vendor session in ingest.
   const childPermission = (report.kind === 'driver.approvalPending' || report.kind === 'driver.vendorReply') &&
     tx.readRow({ domain: 'execution.providerRequest', id: JSON.stringify([report.target.round.attemptId, report.vendorRequestId]) })?.value.child;
-  const historical = (childPermission || report.kind === 'driver.subagent' || report.kind === 'driver.activity' || report.kind === 'driver.toolProgress' || report.kind === 'driver.toolResult') &&
+  // The CLI's own turn after the round ended is metered on that round's consumption.
+  const historical = (childPermission || report.kind === 'driver.subagent' || report.kind === 'driver.activity' || report.kind === 'driver.toolProgress' ||
+      report.kind === 'driver.toolResult' || report.kind === 'driver.meterReading' || report.kind === 'driver.vendorTurn') &&
     !!tx.readRow(attemptRef(report.target.round.attemptId))?.value.terminalSourceId &&
     isDeepStrictEqual(tx.readRow(intentRef(report.target.round.attemptId))?.value.tree, tree);
   if (!identity || checkInboundHeader(link, identity.header) || !isDeepStrictEqual(identity.tree, tree) ||
@@ -294,12 +318,14 @@ export function prepareDispatch(tx: WriteTransaction, intent: MailIntent, link: 
   const challenge: TreeChallenge = { kind: 'tree.challenge', tree: intent.tree, challenge: randomUUID(),
     header: { protocolMajor: 1, sender: link.local, receiver: link.peer, requestId: randomUUID(),
       engineLaunchId: link.engineLaunchId, connectionGeneration: link.connectionGeneration } };
-  const frame = takeOpen(tx, intent.round.attemptId, link, challenge, buildId);
+  const frame: HostOpen | undefined = intent.vendorTurn
+    ? takeAdopt(tx, intent.round.attemptId, link, challenge, buildId)
+    : takeOpen(tx, intent.round.attemptId, link, challenge, buildId);
   return frame && { frame, challenge };
 }
 
 export async function dispatchWake(dispatch: NonNullable<ReturnType<typeof prepareDispatch>>, ports: {
-  open(frame: HarnessOpen, challenge: TreeChallenge): Promise<void>;
+  open(frame: HostOpen, challenge: TreeChallenge): Promise<void>;
   unconfirmed(send: UnconfirmedSend): Promise<void>;
 }) {
   try { await ports.open(dispatch.frame, dispatch.challenge); }

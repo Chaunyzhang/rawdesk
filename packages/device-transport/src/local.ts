@@ -41,9 +41,9 @@ export function localFailure(code: ErrorCode, id?: unknown, location = 'local'):
   return { error: { code, retry, location, correlationId } };
 }
 
-function failure(reason: unknown, fallback: ErrorCode, id?: string): { error: CommandError } {
+function failure(reason: unknown, fallback: ErrorCode, id?: string): { error: CommandError; hint?: string } {
   if (reason && typeof reason === 'object' && 'error' in reason && reason.error) {
-    return reason as { error: CommandError };
+    return reason as { error: CommandError; hint?: string };
   }
   return localFailure(fallback, id);
 }
@@ -150,7 +150,7 @@ function channel(socket: Socket) {
     },
     async read() {
       const frame = await readFrame();
-      if (frame.error) throw { error: frame.error };
+      if (frame.error) throw { error: frame.error, ...(typeof frame.hint === 'string' && { hint: frame.hint }) };
       return frame;
     },
   };
@@ -298,7 +298,9 @@ function clientFor(endpoint: LocalEndpoint, identity: LocalIdentity, fixedServic
         for (;;) {
           try {
             const receipt = await single('command', request, selected, signal);
-            if (receipt.status === 'failed') throw { error: receipt.error };
+            if (receipt.status === 'failed') {
+              throw { error: receipt.error, ...(typeof receipt.hint === 'string' && { hint: receipt.hint }) };
+            }
             return receipt;
           } catch (reason) {
             const { error } = failure(reason, 'HOST_OFFLINE', request.commandId);

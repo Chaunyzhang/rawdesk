@@ -5,10 +5,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
+// @ts-expect-error The build script is plain ESM.
+import { testFixture } from '../../../../../scripts/build.mjs';
 
 it.runIf(process.platform === 'darwin')('executes the fixed-agent device protocol with an isolated in-memory vault', () => {
   const scratch = mkdtempSync(join(tmpdir(), 'fxb-device-proof-'));
-  const built = fileURLToPath(new URL('../../../target/test/task-s1owner/.build/debug/', import.meta.url));
+  const built = testFixture('key-agent-build');
   const objects = (target: string) => readdirSync(join(built, target)).filter(file => file.endsWith('.o')).map(file => join(built, target, file));
   try {
     const fixture = fileURLToPath(new URL('./device-proof.swift', import.meta.url)), binary = join(scratch, 'proof');

@@ -9,17 +9,17 @@ import { organizationHandlers, type CreatorAgent } from '@rawdesk/command-runtim
 import { cancelPeerMailHandler } from '@rawdesk/command-runtime/peer-outbox';
 import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
 import type {
-  CommandEnvelope, CommandError, ConversationUpdate, ExclusivePosition, WireCommandEnvelope, WorldAddress,
+  CommandEnvelope, CommandError, ConversationUpdate, ExclusivePosition, FailedReceipt, WireCommandEnvelope, WorldAddress,
 } from '@rawdesk/contracts/base';
 import type { DirectMessageParams } from '@rawdesk/contracts/devices';
 import type { SessionToken } from '@rawdesk/contracts/work';
 import { membershipRef, sendMessage, type ConversationMembership } from '@rawdesk/conversations/mailbox';
-import { directConversation } from '@rawdesk/conversations/members';
+import { directConversation, rejectRoleOwnerReply } from '@rawdesk/conversations/members';
 import { localFailure } from '@rawdesk/device-transport/local';
 import { controlClockMs } from '@rawdesk/diagnostics/control-timing';
 import { deliveryTiming } from '@rawdesk/diagnostics/delivery-timing';
 import { validateGroupSelection } from '@rawdesk/organization/relations';
-import { hasRole } from '@rawdesk/organization/workers';
+import { hasRole, isClosedWorker } from '@rawdesk/organization/workers';
 import { mailWakeupRef, markMailPending } from '@rawdesk/wakeups/mail';
 import { validateChatExclusivePosition } from '@rawdesk/sqlite-store/group-read';
 import { failure } from '../execution/broker.js';
@@ -34,13 +34,17 @@ export function mailHandlers(directory: string, world: WorldAddress, worldDirect
   function mailConversation(wire: WireCommandEnvelope, caller: AuthenticatedCaller, tx: Parameters<CommandHandler['decide']>[0], systemNotice: boolean) {
     if (wire.params.kind !== undefined || systemNotice) return String(wire.params.conversationId);
     const { recipients, conversationId } = (wire as LocalSend).params;
+    if (caller.principal === 'role') {
+      if (!recipients.length) rejectRoleOwnerReply('params.recipients');
+      if (conversationId === 'owner/' + caller.subjectId) rejectRoleOwnerReply('params.conversationId');
+    }
     return directConversation({ ...tx.world, kind: caller.principal, subjectId: caller.subjectId }, recipients, conversationId, tx.readRow);
   }
-  function invalidArgument(reason: unknown, commandId: string) {
-    const domain = reason as Partial<CommandError> | null;
+  function invalidArgument(reason: unknown, commandId: string): FailedReceipt {
+    const domain = reason as (Partial<CommandError> & { hint?: unknown }) | null;
     if (domain?.code !== 'INVALID_ARGUMENT' || typeof domain.location !== 'string') throw reason;
     const error = { ...localFailure(domain.code, commandId).error, location: domain.location };
-    return { commandId, status: 'failed' as const, error };
+    return { commandId, status: 'failed' as const, error, ...(typeof domain.hint === 'string' && { hint: domain.hint }) };
   }
   const send = (systemNotice: boolean): CommandHandler => ({
     versionedRow(request, caller, tx) {
@@ -63,6 +67,7 @@ export function mailHandlers(directory: string, world: WorldAddress, worldDirect
         ...directory,
         sender: { ...tx.world, kind: systemNotice ? 'system' : caller.principal, subjectId: caller.subjectId },
         hasRole: role => hasRole(tx, role),
+        closed: role => isClosedWorker(tx, role),
         commitSequence: tx.commitSequence,
         ...(membership && { membership: { version: membership.version, value: membership.value as ConversationMembership } }),
       });

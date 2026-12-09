@@ -25,7 +25,10 @@
     {"$ref": "#/definitions/FormPending"},
     {"$ref": "#/definitions/DriverUsage"},
     {"$ref": "#/definitions/RoundTerminal"},
-    {"$ref": "#/definitions/ReportAck"}
+    {"$ref": "#/definitions/ReportAck"},
+    {"$ref": "#/definitions/VendorTurnReport"},
+    {"$ref": "#/definitions/AdoptVendorTurn"},
+    {"$ref": "#/definitions/DeclineVendorTurn"}
   ],
   "definitions": {
     "RoundInput": {
@@ -109,7 +112,8 @@
         "intervene": {"type": "boolean"},
         "stopSubagent": {"type": "boolean"},
         "accountProbe": {"type": "boolean"},
-        "accountIdentityAnchor": {"type": "boolean"}
+        "accountIdentityAnchor": {"type": "boolean"},
+        "ownerAskReply": {"description": "Without permissionReply, the host still takes a permission reply for a request it reported with ownerAsk.", "type": "boolean"}
       },
       "required": ["permissionReply", "formReply", "interrupt", "intervene", "stopSubagent", "accountProbe", "accountIdentityAnchor"]
     },
@@ -183,7 +187,9 @@
         "vendorRequestId": {"type": "string", "minLength": 1},
         "toolCallId": {"type": "string", "minLength": 1},
         "parameterDigest": {"type": "string", "minLength": 1},
-        "sourceRef": {"type": "string", "minLength": 1}
+        "sourceRef": {"type": "string", "minLength": 1},
+        "ownerAsk": {"description": "The Agent asks the user about this call under the permission mode the role chose. An unlisted call then waits for the owner's answer instead of being allowed.", "const": true},
+        "brakeChecked": {"description": "An earlier callback of this same call already checked the owner's irreversible list (Claude's can_use_tool after PreToolUse).", "const": true}
       },
       "required": ["kind", "header", "target", "vendorRequestId", "toolCallId", "parameterDigest", "sourceRef"]
     },
@@ -377,6 +383,65 @@
         "inputs": {"type": "array", "items": {"$ref": "#/definitions/HarnessInput"}, "minItems": 1}
       },
       "required": ["kind", "header", "tree", "permit", "workspace", "parameterDigest", "inputs"]
+    },
+    "VendorTurnReport": {
+      "description": "A turn the vendor CLI started on its own after its round ended, for example on a background task's notification. target is that ended round. The host keeps the turn's output until the engine adopts it as a new round or declines it. joined: the turn ran on joinedRound before that round's own input. ended: the vendor closed before any decision.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["driver.vendorTurn"]},
+        "header": {"$ref": "round.json#/definitions/FrameHeader"},
+        "session": {"$ref": "#/definitions/HostSession"},
+        "target": {"$ref": "#/definitions/VendorRoundRef"},
+        "vendorTurnId": {"type": "string", "minLength": 1},
+        "event": {"type": "string", "enum": ["started", "joined", "ended"]},
+        "joinedRound": {"$ref": "round.json#/definitions/RoundRef"},
+        "cause": {
+          "description": "The notifications the turn answers, as the vendor named them.",
+          "type": "object", "additionalProperties": false,
+          "properties": {
+            "taskIds": {"type": "array", "items": {"type": "string", "minLength": 1}},
+            "runIds": {"type": "array", "items": {"type": "string", "minLength": 1}},
+            "origin": {"type": "string", "minLength": 1}
+          },
+          "required": ["taskIds", "runIds"]
+        },
+        "sourceRef": {"type": "string", "minLength": 1},
+        "vendorClosed": {"type": "boolean"}
+      },
+      "required": ["kind", "header", "session", "target", "vendorTurnId", "event", "cause", "sourceRef"],
+      "allOf": [
+        {"if": {"properties": {"event": {"const": "joined"}}, "required": ["event"]}, "then": {"required": ["joinedRound"]}}
+      ]
+    },
+    "AdoptVendorTurn": {
+      "description": "Open a round on a vendor turn already running in this session. It carries no input: the vendor started the turn itself.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["driver.adoptVendorTurn"]},
+        "header": {"$ref": "round.json#/definitions/FrameHeader"},
+        "tree": {"$ref": "round.json#/definitions/TreeRef"},
+        "permit": {"$ref": "round.json#/definitions/RoundPermit"},
+        "workspace": {"$ref": "base.json#/definitions/WorkspaceRef"},
+        "vendorTurnId": {"type": "string", "minLength": 1},
+        "parameterDigest": {"description": "Lowercase hexadecimal SHA-256 of the UTF-8 canonicalJson of {permit, tree, workspace, vendorTurnId}. Both endpoints use adoptDigest.", "type": "string", "minLength": 1}
+      },
+      "required": ["kind", "header", "tree", "permit", "workspace", "vendorTurnId", "parameterDigest"]
+    },
+    "DeclineVendorTurn": {
+      "description": "The engine does not open a round on this vendor turn. The host records its speech on the ended round target. treeChanged and roleChanged also interrupt the turn.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["driver.declineVendorTurn"]},
+        "header": {"$ref": "round.json#/definitions/FrameHeader"},
+        "target": {"$ref": "#/definitions/VendorRoundRef"},
+        "tree": {"$ref": "round.json#/definitions/TreeRef"},
+        "vendorTurnId": {"type": "string", "minLength": 1},
+        "reason": {"type": "string", "enum": ["treeChanged", "roleChanged", "handoff", "openFailed"]}
+      },
+      "required": ["kind", "header", "target", "tree", "vendorTurnId", "reason"]
     },
     "HostSession": {
       "description": "The hosting process launch and original vendor process instance are independent of the engine connection.",

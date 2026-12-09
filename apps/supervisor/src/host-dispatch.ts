@@ -46,12 +46,13 @@ export function dispatchControls(deps: {
     control(request, socket) {
       const { launchId, message } = request;
       const host = hosts.get(launchId)?.child;
-      if (!host?.connected && (message.method === 'mail' || message.method === 'execute')) {
-        socket.end(JSON.stringify({ value: message.method === 'mail' ? { notSent: true } :
-          { state: 'notSent', sourceRef: message.frame.header.requestId } }) + '\n');
+      // Nothing reaches a host that is gone. A host that takes over announces its held turn again, and the engine resends the decline.
+      if (!host?.connected && ['mail', 'execute', 'declineVendorTurn'].includes(message.method)) {
+        socket.end(JSON.stringify({ value: message.method === 'execute' ? { state: 'notSent', sourceRef: message.frame.header.requestId } :
+          { notSent: true } }) + '\n');
         return;
       }
-      if (!host?.connected || !['mail', 'execute'].includes(message.method)) throw localFailure('EFFECT_UNKNOWN');
+      if (!host?.connected || !['mail', 'execute', 'declineVendorTurn'].includes(message.method)) throw localFailure('EFFECT_UNKNOWN');
       const id = randomUUID();
       const response = (reply: { id: string; method: string; error?: string; result?: unknown }) => {
         if (reply.method !== 'controlled' || reply.id !== id) return;

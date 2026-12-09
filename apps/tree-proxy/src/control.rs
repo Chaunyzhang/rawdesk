@@ -350,7 +350,11 @@ impl Proxy {
         while let Some(command) = read_line(&mut r, 1 << 20)? {
             match command {
                 Input::Ack(a) => self.acknowledge(peer, &a)?,
-                Input::Stdin(input) => self.write_input(peer, input, &mut partial)?,
+                Input::Stdin(input) => match self.write_input(peer, input, &mut partial) {
+                    // An already-exited child's closed stdin must not close input-ack while output drains.
+                    Err(err) if err.kind() == io::ErrorKind::BrokenPipe => {}
+                    result => result?,
+                },
             }
         }
         Ok(())

@@ -23,6 +23,7 @@ import { worldAccountProbes } from './execution/account-probes.js';
 import { reconcileRetiredLaunch } from './execution/prepare-round.js';
 import { supervisorPeerExecution } from './execution/peer-placement.js';
 import { worldPlacement } from './execution/placement.js';
+import { archiveClosesWorker } from './execution/archive-worker.js';
 import { interruptHandler } from './execution/intervene.js';
 import { worldMutations, worldSkillCommands } from './execution/world-commands.js';
 import { worldPeerMail } from './execution/peer-receive.js';
@@ -37,6 +38,7 @@ import { type LiveControl, roundControls } from './execution/round-control.js';
 import { roundLinkMessages, roundPermitMessages, liveRoundReportMessages } from './execution/round-messages.js';
 import { mailSchedule } from './execution/schedule.js';
 import { prepareMailWake } from './execution/wake.js';
+import { checkRoleReadiness } from './execution/role-readiness.js';
 import { workCommands } from './execution/work-commands.js';
 import { workspaceCommands } from './execution/peer-workspaces.js';
 import { callCli, createSessionTools } from './mcp/server.js';
@@ -92,11 +94,13 @@ function worldWriter(options: Start, world: WorldAddress) {
   const peerMail = peerMailWriter({ db, world, sourceGeneration: actor.sourceGeneration, commit, state,
     mailbox: worldPeerMail(db, world, writer, commit), transport: mailTransport, manifest: peerArtifacts.manifest, artifacts: peerArtifacts,
     publish, wake: () => setImmediate(schedule) });
+  collection.onPeerLettersCompleted(() => peerMail.notify());
   const sessions = worldSessions(db);
   const artifactStore = deliveryStore(options, world.worldId, reader.read);
   const delivery = executionDeliveries(options, world, db, commit, writer);
   const routes = mailCommands({
     executionDelivery: delivery.record, sessions, peerMail: peerMail.services, settingsFor: assignmentSettings(options, world, db),
+    roleReadiness: (tx, role, scope) => checkRoleReadiness(tx, role, scope, { instance: options.instance, instanceRoot: root }),
   }, () => worldMutations(db, mail, control.localOwner, peerMail.services));
   const mutations = new Map<string, CommandHandler>(Object.entries({
     ...routes.assignments, ...worldPricing(db, root), ...routes.handlers, 'occupancy.interrupt': interruptHandler,
@@ -121,6 +125,8 @@ function worldWriter(options: Start, world: WorldAddress) {
   writeHandlers.set('actions.reconcile', peerReconciliation(options, db, commit, mutations.get('actions.reconcile')!, work.handlers.get('actions.reconcile')!));
   writeHandlers.set('agents.rescan', rescanAgents(options, writer, commit, profiles.rescanned));
   writeHandlers.set('devices.attachVm', devices.attach);
+  writeHandlers.set('organization.archive', archiveClosesWorker(db, mutations.get('organization.archive')!, placement.handlers,
+    () => { committed.postMessage(watermark(db)); setImmediate(schedule); }));
   writeHandlers.set('approvals.request', approvalRequestCommand({ options, world, db, writer, committed, decisionsChanged }));
   const cliTools = createSessionTools(groups, writeHandlers);
   const readContext = sessionReadContext(world, reader.read);

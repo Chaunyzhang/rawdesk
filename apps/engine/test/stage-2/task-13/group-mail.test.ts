@@ -14,7 +14,7 @@ import { originalId, originalRecord } from '@rawdesk/memory/originals';
 import { relationId } from '@rawdesk/memory/relations';
 import { mailWakeupRef } from '@rawdesk/wakeups/mail';
 import { ingestInterventionReport, interventionMailHandler } from '../../../src/execution/intervene.js';
-import { advanceMailPosition, available, deliveryRef, nextMailSelection, put } from '../../../src/execution/wake.js';
+import { available, deliveryRef, nextMailSelection, put } from '../../../src/execution/wake.js';
 import { mailEvidence } from '../../../src/memory/mail-evidence.js';
 import { mailHandlers } from '../../../src/server.js';
 import { messageSource } from '../../../src/execution/message-source.js';
@@ -117,7 +117,7 @@ it('freezes each post’s recipients and reads an unmentioned group post once on
       scope: 'node', worldId: world.worldId, scopeId: 'a' });
 });
 
-it('keeps the role cursor at 4 while delivery 5 is pending and skips consumed delivery 6', () => {
+it('lists delivery 5 only while it is pending and skips consumed deliveries 4 and 6', () => {
   const f = groupFixture();
   f.write(tx => put(tx, { domain: 'proof', id: 'start' }, {}));
   expect(f.db.prepare('SELECT commit_sequence FROM world_state').get()?.commit_sequence).toBe(3);
@@ -133,8 +133,6 @@ it('keeps the role cursor at 4 while delivery 5 is pending and skips consumed de
       if (id !== '5') put(tx, deliveryRef(id, editor.roleId), { ...sent.result.deliveries[0]!, status: 'consumed' });
     });
   }
-  f.write(tx => advanceMailPosition(f.db, tx, editor));
-  expect(f.row('conversations.consumePosition', editor.roleId)?.value.throughSequence).toBe(4);
   expect(available(f.db, editor)).toEqual([]);
   expect(available(f.db, ceo)).toEqual([]);
   f.write(tx => {
@@ -146,9 +144,7 @@ it('keeps the role cursor at 4 while delivery 5 is pending and skips consumed de
   f.write(tx => {
     const ref = deliveryRef('5', editor.roleId);
     put(tx, ref, { ...tx.readRow(ref)!.value, status: 'consumed' });
-    advanceMailPosition(f.db, tx, editor);
   });
-  expect(f.row('conversations.consumePosition', editor.roleId)?.value.throughSequence).toBe(6);
   expect(available(f.db, editor)).toEqual([]);
 });
 
@@ -338,8 +334,8 @@ it('uses the author’s scope for a reveal executed from a collector’s differe
   const wake = f.open(artist, business('a'), studio);
   expect(wake.intent.messageIds).toEqual(['shown', 'wake']);
   f.accept(wake.frame);
-  expect(f.row('conversations.consumePosition', artist.roleId)?.value.throughSequence)
-    .toBe(f.row('conversations.message', 'wake')?.value.commitSequence);
+  expect(['shown', 'wake'].map(id => f.row('conversations.delivery', JSON.stringify([id, artist.roleId]))?.value.status))
+    .toEqual(['consumed', 'consumed']);
 });
 
 it('keeps private replies out of unrelated and later-added role mailboxes, including incremental reads by the trusted owner', () => {

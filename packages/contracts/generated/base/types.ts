@@ -8,6 +8,15 @@ export type HarnessSelection = {
     accountRef: string;
     driverId?:  string;
     model?:     null | string;
+    /**
+     * The Agent's own permission mode, by the ID the Agent reports; null clears it, so the
+     * Agent starts in its usual setup and RawDesk answers its permission questions.
+     */
+    permissionMode?: null | string;
+    /**
+     * Reasoning effort for the selected model; null selects the vendor default.
+     */
+    reasoningEffort?: null | string;
 }
 
 /**
@@ -98,6 +107,7 @@ export type FailedReceipt = {
     actionId?: string;
     commandId: string;
     error:     CommandError;
+    hint?:     string;
     status:    FailedReceiptStatus;
 }
 
@@ -125,6 +135,7 @@ export type Receipt = {
     result?:         { [key: string]: unknown };
     status:          ReceiptStatus;
     error?:          CommandError;
+    hint?:           string;
 }
 
 export type ReceiptStatus = "received" | "applied" | "failed" | "needsReconciliation";
@@ -154,7 +165,7 @@ export type CreatedOrganization = {
     roles:      RoleSummary[];
     structure?: OrganizationStructure;
     version:    number;
-    workspace:  WorkspaceRef;
+    workspace?: WorkspaceRef;
     world:      WorldAddress;
 }
 
@@ -193,7 +204,7 @@ export type OrganizationObject = {
     archived:         boolean;
     avatar?:          RoleAvatarRef;
     provenance?:      ObjectProvenance;
-    settings?:        RoleSettings;
+    settings?:        ObjectSettings;
     settingsVersion?: number;
     subject:          OrganizationSubject;
     values:           OrganizationChanges;
@@ -252,9 +263,10 @@ export type RawOverlayProvenance = {
 export type RawOverlayOrigin = "preset";
 
 /**
- * Desired settings. The occupancy records their observed application independently.
+ * Stored or revised object settings, narrowed by subject.kind to RoleSettings or
+ * NodeSettings.
  */
-export type RoleSettings = {
+export type ObjectSettings = {
     businessRules?:         string;
     configurations?:        NamedConfiguration[];
     prompt?:                string;
@@ -264,10 +276,7 @@ export type RoleSettings = {
 }
 
 export type NamedConfiguration = {
-    harness:          string;
-    model:            string;
     name:             string;
-    reasoningEffort?: string;
     roleDescription?: string;
 }
 
@@ -288,8 +297,8 @@ export type OrganizationSubject = {
 }
 
 /**
- * Editable fields. A supplied roots or relations collection replaces the collection for
- * this object.
+ * Stored object values. A supplied roots or relations collection replaces the collection
+ * for this object.
  */
 export type OrganizationChanges = {
     defaultRoot?:    DefaultRootClass;
@@ -377,7 +386,9 @@ export type SendMessageParams = {
     mentions?:      RoleAddress[];
     messageId:      string;
     /**
-     * Recipient roles. An empty list sends only to the world owner in this conversation.
+     * Recipient roles. In local mail, an empty list is rejected from roles and accepted only
+     * from the owner, recording the owner's message in this conversation with no role delivery
+     * or wakeup.
      */
     recipients:  RoleAddress[];
     relationId?: string;

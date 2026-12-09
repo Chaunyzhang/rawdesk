@@ -92,6 +92,13 @@ export function redactCommandForReceipt(command: WireCommandEnvelope): WireComma
       }
       return command;
     }
+    case 'assignments.delegate': {
+      if ('prompt' in params) {
+        const { prompt: _prompt, ...rest } = params as Record<string, unknown>;
+        return { ...command, params: rest };
+      }
+      return command;
+    }
     case 'assignments.deliver': {
       if ('delivery' in params && params.delivery && typeof params.delivery === 'object') {
         const { body: _body, ...deliveryRest } = params.delivery as Record<string, unknown>;
@@ -159,15 +166,37 @@ export function createTransactionEngine(
   const putEvent = db.prepare('INSERT INTO events(event_id, commit_sequence, event_json) VALUES (?, ?, ?)');
   const putAction = db.prepare(`INSERT INTO outbox(action_id, command_id, kind, payload_json, commit_sequence)
     VALUES (?, ?, ?, ?, ?)`);
+  const deleteRow = db.prepare('DELETE FROM current_rows WHERE domain=? AND id=? AND version=?');
+  const deleteFact = db.prepare('DELETE FROM memory_fact_ordinals WHERE fact_domain=? AND fact_key=?');
+  const deleteAction = db.prepare('DELETE FROM outbox WHERE action_id=?');
+  const deleteReview = db.prepare('DELETE FROM mail_completion_reviews WHERE message_id=?');
+  const putCompletion = db.prepare(`INSERT INTO memory_message_completions(world_id, message_id, conversation_id, commit_sequence, ordinal)
+    VALUES (?, ?, ?, ?, ?)`);
   const putReceipt = db.prepare(`INSERT INTO command_receipts(world_id, source_device_id, principal, subject_id,
     source_generation, command_id, request_digest, request_json, caller_json, receipt_json, commit_sequence)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  const replacedReceipt = db.prepare(`UPDATE command_receipts SET receipt_json=? WHERE world_id=? AND source_device_id=?
+    AND principal=? AND subject_id=? AND source_generation=? AND command_id=? AND request_digest=?`);
   const advance = db.prepare('UPDATE world_state SET commit_sequence=? WHERE singleton=1');
 
   const roleNodes = lazy(db, `SELECT id FROM current_rows n WHERE domain='organization.business'
     AND EXISTS (SELECT 1 FROM json_each(n.value_json, '$.organization.values.relations') e
       WHERE (e.value ->> '$.from.kind', e.value ->> '$.from.id')=('role',?)
          OR (e.value ->> '$.to.kind', e.value ->> '$.to.id')=('role',?))`);
+  const roleGroupRows = lazy(db, `SELECT id FROM current_rows c WHERE domain='conversations.membership'
+    AND c.value_json->>'$.kind' IS NOT NULL AND EXISTS (SELECT 1 FROM json_each(c.value_json, '$.members') m
+      WHERE m.value->>'$.kind'='role' AND m.value->>'$.subjectId'=? AND m.value->>'$.worldId'=?
+        AND m.value->>'$.deviceId'=? AND m.value->>'$.instanceId'=?)`);
+  const enqueueClosedWorkerMailReviews = lazy(db, `INSERT INTO mail_completion_reviews(message_id)
+    SELECT DISTINCT d.value_json ->> '$.messageId' FROM current_rows d
+    WHERE d.domain='conversations.delivery'
+      AND d.value_json ->> '$.recipient.roleId'=?
+      AND d.value_json ->> '$.recipient.worldId'=?
+      AND d.value_json ->> '$.recipient.deviceId'=?
+      AND d.value_json ->> '$.recipient.instanceId'=?
+      AND d.value_json ->> '$.messageId' IS NOT NULL
+    ON CONFLICT DO NOTHING`);
+  const enqueueMailReview = lazy(db, 'INSERT INTO mail_completion_reviews(message_id) VALUES (?) ON CONFLICT DO NOTHING');
   const edgeRoles = lazy(db, `SELECT e.value AS edge FROM current_rows n, json_each(n.value_json, '$.organization.values.relations') e
     WHERE domain IN ('organization.world','organization.business','organization.role') AND e.value->>'$.relationId'=?`);
   const mappedMsgFull = lazy(db, `SELECT message_id, record_id, holder_device_id, holder_instance_id, source_id, conversation_id,
@@ -207,6 +236,8 @@ export function createTransactionEngine(
     run: (tx: WriteTransaction) => Receipt<Result>,
   ): { result: Receipt<Result>; changed: boolean } {
     let changed = false;
+    // Letter completions take the commit's first ordinals; their transaction creates no facts.
+    let completions = 0;
     const stagedRows = new Map<string, { ref: RowRef; next: VersionedRow }>();
     const stagedEvents: Omit<ActivityEvent, 'commitSequence'>[] = [];
     const stagedBlindReplies = new Map<string, BlindReplyView>();
@@ -231,6 +262,9 @@ export function createTransactionEngine(
       readRow: readCommitted,
       roleRelationNodes(roleId) {
         return roleNodes().all(roleId, roleId).map(r => String(r.id));
+      },
+      roleGroups(roleId) {
+        return roleGroupRows().all(roleId, world.worldId, world.deviceId, world.instanceId).map(r => String(r.id));
       },
       relationRoles(relationId) {
         const rows = edgeRoles().all(relationId);
@@ -569,8 +603,32 @@ export function createTransactionEngine(
               ownerItemExistedBefore.set(ref.id, read.get('owner-inbox.item', ref.id) !== undefined);
             }
             const storedNext = JSON.parse(JSON.stringify(next.value)) as Record<string, unknown>;
+            const prevForReview = ref.domain === 'organization.worker' || ref.domain === 'conversations.roundDelivery' ||
+              ref.domain === 'execution.mailInput' ? readCommitted(ref) : undefined;
+            const closedWorkerTransition = ref.domain === 'organization.worker' && storedNext.archived === true &&
+              prevForReview?.value.archived !== true;
+            const closedWorkerReconciled = (ref.domain === 'conversations.roundDelivery' &&
+                prevForReview?.value.state === 'needsReconciliation' && storedNext.state !== 'needsReconciliation') ||
+              (ref.domain === 'execution.mailInput' && typeof prevForReview?.value.attemptId === 'string' &&
+                storedNext.attemptId == null);
             putRow.run(ref.domain, ref.id, next.version, JSON.stringify(storedNext), commitSequence);
             stagedRows.set(rowKey(ref.domain, ref.id), { ref, next: { version: next.version, value: storedNext } });
+            if (closedWorkerTransition) {
+              enqueueClosedWorkerMailReviews().run(ref.id, world.worldId, world.deviceId, world.instanceId);
+            } else if (closedWorkerReconciled) {
+              const [msgId, roleId] = JSON.parse(ref.id) as [unknown, unknown];
+              if (typeof msgId === 'string' && typeof roleId === 'string' &&
+                  readCommitted({ domain: 'organization.worker', id: roleId })?.value.archived === true) {
+                enqueueMailReview().run(msgId);
+              }
+            }
+          }
+          for (const { ref, expectedVersion } of changes.deletes ?? []) {
+            if (deleteRow.run(ref.domain, ref.id, expectedVersion).changes !== 1) {
+              throw new RowVersionConflict(`${ref.domain}/${ref.id}`);
+            }
+            deleteFact.run(ref.domain, ref.id);
+            stagedRows.delete(rowKey(ref.domain, ref.id));
           }
           for (const event of changes.events ?? []) {
             putEvent.run(event.eventId, commitSequence, JSON.stringify({ ...event, commitSequence }));
@@ -579,6 +637,10 @@ export function createTransactionEngine(
           for (const action of changes.outbox ?? []) {
             putAction.run(action.actionId, action.commandId, action.kind, JSON.stringify(action.payload), commitSequence);
           }
+          for (const actionId of changes.outboxDeletes ?? []) {
+            if (deleteAction.run(actionId).changes !== 1) throw new RowVersionConflict(`outbox/${actionId}`);
+          }
+          for (const messageId of changes.reviewedMail ?? []) deleteReview.run(messageId);
           db.exec('RELEASE domain_changes');
           changed = true;
         } catch (error) {
@@ -594,6 +656,17 @@ export function createTransactionEngine(
           JSON.stringify(caller), JSON.stringify(record.receipt), commitSequence,
         );
         changed = true;
+      },
+      replaceReceipt(key, record: StoredReceipt) {
+        if (replacedReceipt.run(JSON.stringify(record.receipt), ...keyValues(key), record.requestDigest).changes !== 1)
+          throw new RowVersionConflict('command_receipts/' + key.commandId);
+        changed = true;
+      },
+      completeMail(messageId, conversationId) {
+        const position = { commitSequence, ordinal: completions++ };
+        putCompletion.run(world.worldId, messageId, conversationId, commitSequence, position.ordinal);
+        changed = true;
+        return position;
       },
     };
 
@@ -631,6 +704,7 @@ export function createTransactionEngine(
       sourceHints,
       readEffective,
       onMemoryStage: options.onMemoryStage,
+      firstOrdinal: completions,
     });
     return { result, changed: true };
   }

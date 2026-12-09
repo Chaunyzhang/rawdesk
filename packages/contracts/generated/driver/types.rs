@@ -179,6 +179,11 @@ pub struct DriverCapabilities {
 
     pub intervene: bool,
 
+    /// Without permissionReply, the host still takes a permission reply for a request it
+    /// reported with ownerAsk.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner_ask_reply: Option<bool>,
+
     pub permission_reply: bool,
 
     pub stop_subagent: bool,
@@ -435,12 +440,22 @@ pub enum InputConsumedKind {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApprovalPending {
+    /// An earlier callback of this same call already checked the owner's irreversible list
+    /// (Claude's can_use_tool after PreToolUse).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub brake_checked: Option<bool>,
+
     pub header: FrameHeader,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input: Option<HashMap<String, Option<serde_json::Value>>>,
 
     pub kind: ApprovalPendingKind,
+
+    /// The Agent asks the user about this call under the permission mode the role chose. An
+    /// unlisted call then waits for the owner's answer instead of being allowed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner_ask: Option<bool>,
 
     pub parameter_digest: String,
 
@@ -1137,6 +1152,14 @@ pub struct RoundBinding {
 
     pub model: String,
 
+    /// The Agent's own permission mode for this round; absent when none was chosen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
+
+    /// Reasoning effort for this model; absent uses the vendor default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+
     pub relation_version: i64,
 
     pub round: RoundRef,
@@ -1151,6 +1174,144 @@ pub struct RoundBinding {
     pub settings_version: String,
 
     pub world_id: String,
+}
+
+/// A turn the vendor CLI started on its own after its round ended, for example on a
+/// background task's notification. target is that ended round. The host keeps the turn's
+/// output until the engine adopts it as a new round or declines it. joined: the turn ran on
+/// joinedRound before that round's own input. ended: the vendor closed before any decision.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VendorTurnReport {
+    /// The notifications the turn answers, as the vendor named them.
+    pub cause: Cause,
+
+    pub event: VendorTurnReportEvent,
+
+    pub header: FrameHeader,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub joined_round: Option<RoundRef>,
+
+    pub kind: VendorTurnReportKind,
+
+    pub session: HostSession,
+
+    pub source_ref: String,
+
+    pub target: VendorRoundRef,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vendor_closed: Option<bool>,
+
+    pub vendor_turn_id: String,
+}
+
+/// The notifications the turn answers, as the vendor named them.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Cause {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+
+    pub run_ids: Vec<String>,
+
+    pub task_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VendorTurnReportEvent {
+    Ended,
+
+    Joined,
+
+    Started,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum VendorTurnReportKind {
+    #[serde(rename = "driver.vendorTurn")]
+    DriverVendorTurn,
+}
+
+/// The hosting process launch and original vendor process instance are independent of the
+/// engine connection.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostSession {
+    pub driver_launch_id: String,
+
+    pub tree: TreeRef,
+
+    pub vendor_instance_id: String,
+}
+
+/// Open a round on a vendor turn already running in this session. It carries no input: the
+/// vendor started the turn itself.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdoptVendorTurn {
+    pub header: FrameHeader,
+
+    pub kind: AdoptVendorTurnKind,
+
+    /// Lowercase hexadecimal SHA-256 of the UTF-8 canonicalJson of {permit, tree, workspace,
+    /// vendorTurnId}. Both endpoints use adoptDigest.
+    pub parameter_digest: String,
+
+    pub permit: RoundPermit,
+
+    pub tree: TreeRef,
+
+    pub vendor_turn_id: String,
+
+    pub workspace: WorkspaceRef,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum AdoptVendorTurnKind {
+    #[serde(rename = "driver.adoptVendorTurn")]
+    DriverAdoptVendorTurn,
+}
+
+/// The engine does not open a round on this vendor turn. The host records its speech on the
+/// ended round target. treeChanged and roleChanged also interrupt the turn.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeclineVendorTurn {
+    pub header: FrameHeader,
+
+    pub kind: DeclineVendorTurnKind,
+
+    pub reason: Reason,
+
+    pub target: VendorRoundRef,
+
+    pub tree: TreeRef,
+
+    pub vendor_turn_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum DeclineVendorTurnKind {
+    #[serde(rename = "driver.declineVendorTurn")]
+    DriverDeclineVendorTurn,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Reason {
+    Handoff,
+
+    #[serde(rename = "openFailed")]
+    OpenFailed,
+
+    #[serde(rename = "roleChanged")]
+    RoleChanged,
+
+    #[serde(rename = "treeChanged")]
+    TreeChanged,
 }
 
 /// The original request, observed runtime and directory are independently addressable.
@@ -1224,18 +1385,6 @@ pub enum AuthMode {
     ApiKey,
 
     Subscription,
-}
-
-/// The hosting process launch and original vendor process instance are independent of the
-/// engine connection.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct HostSession {
-    pub driver_launch_id: String,
-
-    pub tree: TreeRef,
-
-    pub vendor_instance_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1367,7 +1516,7 @@ pub struct SubagentCapabilities {
 pub struct SubagentReport {
     pub child: SubagentRef,
 
-    pub event: Event,
+    pub event: SubagentReportEvent,
 
     pub header: FrameHeader,
 
@@ -1414,7 +1563,7 @@ pub struct SubagentRef {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum Event {
+pub enum SubagentReportEvent {
     #[serde(rename = "approvalPending")]
     ApprovalPending,
 

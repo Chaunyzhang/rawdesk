@@ -102,13 +102,21 @@ export type RoundBinding = {
     execution:            InstanceAddress;
     grantVersion:         number;
     model:                string;
-    relationVersion:      number;
-    round:                RoundRef;
-    ruleVersion:          number;
-    scope:                ScopeKind;
-    scopeId?:             string;
-    settingsVersion:      string;
-    worldId:              string;
+    /**
+     * The Agent's own permission mode for this round; absent when none was chosen.
+     */
+    permissionMode?: string;
+    /**
+     * Reasoning effort for this model; absent uses the vendor default.
+     */
+    reasoningEffort?: string;
+    relationVersion:  number;
+    round:            RoundRef;
+    ruleVersion:      number;
+    scope:            ScopeKind;
+    scopeId?:         string;
+    settingsVersion:  string;
+    worldId:          string;
 }
 
 export type InstanceAddress = {
@@ -296,7 +304,12 @@ export type LedgerBalance = {
     used:         number;
 }
 
+/**
+ * Without handoffId, read the role's current state. With handoffId, also read that handoff
+ * of this role; a handoff of another role reads as not found.
+ */
 export type OccupancyStatusParams = {
+    handoffId?: string;
 }
 
 export type OccupancyStatus = {
@@ -306,6 +319,7 @@ export type OccupancyStatus = {
     occupancyGeneration?: number;
     paused:               boolean;
     role:                 RoleAddress;
+    summaryHandoff?:      SummaryHandoffStatus;
 }
 
 export type RoundAttempt = {
@@ -427,6 +441,31 @@ export type TreeClass = {
 }
 
 export type HandoffState = "active" | "released" | "pendingRecovery" | "blocked";
+
+/**
+ * waiting: the original round has not ended. opening: the summary round is being prepared.
+ * writing: the outgoing Agent is writing. ready: the summary is stored and fits the
+ * successor. applied and failed are read by handoffId after the handoff closed.
+ */
+export type SummaryHandoffStatus = {
+    handoffId:            string;
+    occupancyGeneration?: number;
+    phase:                Phase;
+    reason?:              SummaryHandoffFailure;
+}
+
+export type Phase = "waiting" | "opening" | "writing" | "ready" | "applied" | "failed";
+
+/**
+ * sessionNotEstablished: the original session was never established. sessionUnavailable:
+ * the original session cannot be continued. accountOffline: the account went offline.
+ * waitTimeout: the original round did not end in time. writingTimeout: the summary was not
+ * written in time. interrupted: the summary round was interrupted. emptyReply: the reply
+ * was empty. capacityUnknown: no evidence of the successor's capacity. inputTooLarge: the
+ * summary exceeds the successor's capacity. roundFailed: another open or vendor failure;
+ * read the original round for details.
+ */
+export type SummaryHandoffFailure = "sessionNotEstablished" | "sessionUnavailable" | "accountOffline" | "waitTimeout" | "writingTimeout" | "interrupted" | "emptyReply" | "capacityUnknown" | "inputTooLarge" | "roundFailed";
 
 /**
  * Stable across reconnects. The role identifies the owning world, execution identifies the

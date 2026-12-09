@@ -1,7 +1,7 @@
-import { execFileSync, spawnSync } from 'node:child_process';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { beforeAll, expect, it } from 'vitest';
+import { spawnSync } from 'node:child_process';
+import { expect, it } from 'vitest';
+// @ts-expect-error The build script is plain ESM.
+import { testFixture } from '../../../../scripts/build.mjs';
 import type * as Driver from '@rawdesk/contracts/driver';
 import type * as Tree from '@rawdesk/contracts/tree';
 import type { FrameHeader, LedgerBalance } from '@rawdesk/contracts/round';
@@ -13,16 +13,11 @@ import { openRoundDigest, type InputBatch } from '@rawdesk/contracts/harness';
 import { operations as roundOps } from '@rawdesk/contracts/round/operations';
 import { operations as ownerOps } from '@rawdesk/contracts/owner/operations';
 
-const manifest = fileURLToPath(new URL('./wire-peer/Cargo.toml', import.meta.url));
-const targetDir = resolve(process.env.CARGO_TARGET_DIR ?? join(dirname(manifest), 'target'));
-const peer = join(targetDir, 'debug', 'task6-wire-proof' + (process.platform === 'win32' ? '.exe' : ''));
-
-beforeAll(() => {
-  execFileSync('cargo', ['build', '--quiet', '--locked', '--manifest-path', manifest, '--target-dir', targetDir]);
-}, 120_000);
+let peer: string | undefined;
 
 function sendToRust(frame: unknown) {
-  return spawnSync(peer, [], { input: JSON.stringify(frame), encoding: 'utf8' });
+  const bin = peer ?? (peer = String(testFixture('task6-wire-proof')));
+  return spawnSync(bin, [], { input: JSON.stringify(frame), encoding: 'utf8' });
 }
 
 const engine = { deviceId: 'engine-17', instanceId: 'prod-ink' };

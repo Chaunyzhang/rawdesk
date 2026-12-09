@@ -15,10 +15,12 @@ import type { FrameHeader, ResolvedWorkspace } from '@rawdesk/contracts/driver';
 import type { VendorInvocation } from '@rawdesk/contracts/approval';
 import { modelUsageDifferences } from '@rawdesk/contracts/round';
 import type { TreeChallenge, TreeOutput } from '@rawdesk/contracts/tree';
+import { claudeAsksOwner } from '@rawdesk/driver-claude/events';
 import { claudeDriverVersion, type TreeProcessPort } from '@rawdesk/driver-claude/sdk';
 import type { ClaudeOpeningContext } from '@rawdesk/driver-claude/capabilities';
-import { type ExecutionFrame, type OpenRound as HarnessOpen, type LiveExecution } from '@rawdesk/contracts/harness';
-import { CheckpointFile } from './checkpoint.js';
+import { type DeclineVendorTurn, type ExecutionFrame, type HostOpen as HarnessOpen, type LiveExecution, type OpenRound } from '@rawdesk/contracts/harness';
+import { CheckpointFile, claudeRequests } from './checkpoint.js';
+import { childToolLive } from './child-observations.js';
 import { markHostOpen } from './open-timing.js';
 import type { EngineConnection } from './engine-link.js';
 import { claudeAccountStatus } from './account-probe.js';
@@ -38,9 +40,24 @@ export interface ClaudeBootstrap {
   method: 'open' | 'adoptLive'; open: HarnessOpen; challenge: TreeChallenge; registration: EngineEndpointRegistration;
   config: {
     accountRef: string; accountConfigVersion: string; executable: string; configDir: string; model: string;
+    officialDefaultModel?: boolean; reasoningEffort?: string; permissionMode?: string;
     systemPrompt: string; settingsVersion: string; account?: RegisteredAccount; authMode?: 'subscription' | 'apiKey'
   }; cwd: string; sockets: string; checkpoint: string; wrapperPath: string;
   workspaceIdentity: ResolvedWorkspace; credentialNames?: Record<string, string>;
+}
+
+// For the official default the permit still names the profile model, and the launch leaves it out so Claude
+// uses its own default. A flag next to a model other than the permit's keeps that model; the session refuses it.
+export function claudeLaunchConfig<Config extends ClaudeBootstrap['config']>(config: Config, permitModel: string) {
+  const { model, officialDefaultModel, ...rest } = config;
+  return officialDefaultModel === true && model === permitModel ? { ...rest, officialDefaultModel: true } : { ...rest, model };
+}
+
+// The launch evidence tells an official-default launch (no model) from any named model.
+export function claudeConfigurationDigest(config: ClaudeBootstrap['config'], permitModel: string, args: readonly string[]) {
+  const launched = claudeLaunchConfig(config, permitModel);
+  return createHash('sha256').update(canonicalJson([config.executable, config.configDir, 'model' in launched ? launched.model : null,
+    config.authMode, args])).digest('hex');
 }
 
 type HostMessage = { remoteApproval?: boolean; id?: string; method?: string; result?: unknown; error?: string };
@@ -79,6 +96,11 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
   });
   let guardian: Socket | undefined;
   let launchEnvironment: NodeJS.ProcessEnv = {};
+  // Claude refuses an unknown --resume handle by printing so and exiting before initialize. The SDK cannot see
+  // that exit through the proxy, so the vendor's own output decides this one failure of the first open.
+  let vendorText = '';
+  const resumeRefused = Promise.withResolvers<never>();
+  void resumeRefused.promise.catch(() => {});
   function send(message: object, done?: (error: Error | null) => void) {
     if (guardian) guardian.write(JSON.stringify(message) + '\n', error => done?.(error ?? null));
     else if (channel.connected()) channel.send(message, done);
@@ -107,7 +129,9 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
     return reports.length === 0 && !extraReports?.length;
   }
   async function retireIfDrained(owner: EngineConnection) {
-    if (attached !== owner || retiring || connection !== owner || checkpoint.snapshot().active || !drained()) return;
+    // A turn the CLI started on its own still waits for the engine: the CLI is not idle.
+    if (attached !== owner || retiring || connection !== owner || checkpoint.snapshot().active || !drained() ||
+        claudeRequests(checkpoint.snapshot()).length || checkpoint.snapshot().vendorTurn) return;
     retiring = true;
     await call('retire');
     await (initial.recovery ? session.finished : vendorEOF.promise);
@@ -167,8 +191,24 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
       void verified.catch(mcpReady.reject);
       async function* output() {
         await verified;
-        try { yield* pipe!.output; }
-        finally { vendorEOF.resolve(); events.emit('exit', null, null); }
+        const rejectIfRefused = () => {
+          if (initial.resume && vendorText.includes('No conversation found with session ID: ' + initial.resume.vendorSessionId)) {
+            resumeRefused.reject(new Error('Resume refused: missingSession'));
+          }
+        };
+        try {
+          for await (const frame of pipe!.output) {
+            if (initial.resume && vendorText.length < 65536) {
+              vendorText += Buffer.from(frame.bytesBase64, 'base64').toString('utf8');
+              rejectIfRefused();
+            }
+            yield frame;
+          }
+        }
+        finally {
+          rejectIfRefused();
+          vendorEOF.resolve(); events.emit('exit', null, null);
+        }
       }
       return { events, output: output(), killed: false, exitCode: null, kill: () => false,
         async endInput() { await verified; if (!handedOff) await pipe?.detach(); } };
@@ -183,7 +223,7 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
   const vendorInstanceId = checkpoint.snapshot().seat?.vendorInstanceId ?? randomUUID();
   const openings = new WeakMap<ClaudeBootstrap, ClaudeOpeningContext>();
   const readCredentials = rootCredentialReader(driverLaunchId, call);
-  const session = new HostedSession<HarnessOpen>(checkpoint, {
+  const session = new HostedSession<OpenRound>(checkpoint, {
     async rawdeskMcpUrl() {
       const url = await mcpReady.promise;
       publishing = true;
@@ -195,8 +235,8 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
       if (!boot.config.authMode) return;
       const previous = openings.get(boot);
       if (previous) return previous;
-      const { executable, configDir, model, authMode } = boot.config;
-      const configurationDigest = createHash('sha256').update(canonicalJson([executable, configDir, model, authMode, launch.args])).digest('hex');
+      const { authMode } = boot.config;
+      const configurationDigest = claudeConfigurationDigest(boot.config, boot.open.permit.binding.model, launch.args);
       const opening = { session: { tree: open.tree, driverLaunchId, vendorInstanceId }, launch,
         runtime: { execution: open.permit.binding.execution, driverId: 'claude', ...(installed.actualHostBuild && { actualHostBuild: installed.actualHostBuild }), platform: process.platform + '-' + process.arch, authMode, configurationDigest } };
       openings.set(boot, opening);
@@ -205,7 +245,7 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
     async resolve() {
       const { environment, systemPrompt } = await readCredentials(boot.open, !!pipe || !!boot.recovery, boot.config.systemPrompt);
       return {
-        ...boot.config, systemPrompt, ...((initial.resume || initial.recovery?.config?.resumeSession) && { resumeSession: true }),
+        ...claudeLaunchConfig(boot.config, boot.open.permit.binding.model), systemPrompt, ...((initial.resume || initial.recovery?.config?.resumeSession) && { resumeSession: true }),
         cwd: boot.cwd, environment: { ...(process.env.PATH && { PATH: process.env.PATH }), ...environment }, workspaceIdentity: boot.workspaceIdentity,
         tree: open.tree, driverVersion: claudeDriverVersion, grantVersion: boot.open.permit.binding.grantVersion
       };
@@ -217,12 +257,17 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
     },
     async admit(action, signal) {
       // The writer must already have the original vendor evidence before it can open a card.
-      const report = checkpoint.snapshot().reports.find(({ report }) => report.kind === 'driver.approvalPending' &&
+      const state = checkpoint.snapshot();
+      const report = state.reports.find(({ report }) => report.kind === 'driver.approvalPending' &&
         report.vendorRequestId === action.request.vendorRequestId);
-      if (report && lastAck !== report.id) await once(reports, report.id, { signal });
+      // A subagent's card also needs the engine to have paired the request with that child.
+      const child = action.child && state.extraReports?.find(({ report }) => report.kind === 'driver.subagent' &&
+        report.event === 'approvalPending' && report.requestId === action.request.vendorRequestId);
+      for (const entry of [child, report]) if (entry && lastAck !== entry.id) await once(reports, entry.id, { signal });
       signal.throwIfAborted();
       return call<ClaudeAdmission>('permission', { binding: claudeActionBinding(action), cwd: action.cwd,
-        tool: action.tool, input: action.input, coverage: action.coverage, generation: connection.generation });
+        tool: action.tool, input: action.input, coverage: action.coverage, generation: connection.generation,
+        ...(action.child && { child: true }) });
     },
     bindWrapperDispatch: (action, dispatch) => call<void | string>('bindDispatch', {
       actionId: action.actionId, consumptionId: dispatch.consumption.consumptionId }),
@@ -230,13 +275,16 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
     async decide() {
       return { behavior: 'allow' };
     },
+    // Only the world's own instance can open a round for this CLI's own turn; a remote execution records it on the ended round.
+    adoptsVendorTurns: () => sameInstance(boot.open.header.sender, boot.open.permit.binding.execution),
   }, driverLaunchId);
   const executions = new Map<string, LiveExecution>();
   const seat = open.permit.binding.round;
   const endpoint = await hosts.bind(checkpoint, {
     execution: open.permit.binding.execution, role: seat.role, sessionId: seat.sessionId, occupancyGeneration: seat.occupancyGeneration,
     driverId: hosts.driverId, driverVersion: hosts.driverVersion, vendorInstanceId,
-  }, initial.recovery?.generation ?? 1, claudeProtocol(session), {
+  }, initial.recovery?.generation ?? 1, claudeProtocol(session, () =>
+    claudeAsksOwner(boot.config.permissionMode ?? checkpoint.snapshot().admission?.permit.binding.permissionMode)), {
     async issuedOpen(id) {
       const original = negotiated.get(connection)?.issued;
       return original?.originalRequestId === id ? original : undefined;
@@ -254,7 +302,7 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
     async attach(identity) {
       pipe = await openAttachedPipe(initial.sockets, open.tree, header);
       launchEnvironment = initial.recovery!.environment;
-      const config = initial.recovery!.config ?? { ...boot.config, cwd: boot.cwd, tree: open.tree,
+      const config = initial.recovery!.config ?? { ...claudeLaunchConfig(boot.config, boot.open.permit.binding.model), cwd: boot.cwd, tree: open.tree,
         ...(initial.resume && { resumeSession: true }), workspaceIdentity: boot.workspaceIdentity, environment: initial.recovery!.environment,
         driverVersion: claudeDriverVersion, grantVersion: boot.open.permit.binding.grantVersion };
       try { await session.reattach(identity, config, pipe, initial.recovery!.launch); }
@@ -306,14 +354,23 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
         error => send({ method: 'controlled', id: message.id, error: String(error) }));
       return;
     }
+    if (message.method === 'declineVendorTurn') {
+      const { frame } = message as HostMessage & { frame: DeclineVendorTurn };
+      void session.declineVendorTurn(connection, frame).then(
+        result => send({ method: 'controlled', id: message.id, result }),
+        error => send({ method: 'controlled', id: message.id, error: String(error) }));
+      return;
+    }
     if (message.method === 'probeTool') {
       const { header, request, pending: needsPending } = message as unknown as {
         header: FrameHeader; request: VendorInvocation; pending: boolean };
       try {
         session.engine.require(connection, header);
-        const live = checkpoint.snapshot().active?.live;
+        const state = checkpoint.snapshot();
+        const live = state.active?.live;
         const result = isDeepStrictEqual(live?.target, request.target) && (!needsPending ||
-          live?.pendingRequests.some(p => p.vendorRequestId === request.vendorRequestId && p.toolCallId === request.toolCallId));
+          live?.pendingRequests.some(p => p.vendorRequestId === request.vendorRequestId && p.toolCallId === request.toolCallId)) ||
+          childToolLive(state, request, needsPending);
         send({ method: 'toolProbed', id: message.id, result });
       } catch (error) { send({ method: 'toolProbed', id: message.id, error: String(error) }); }
       return;
@@ -356,6 +413,8 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
           send({ method: 'attached', id: challenge.challenge }, error => {
             if (!error) { attached = owner; checkRetirement(owner); }
           });
+          // A held turn waits for this engine's decision. The engine that reconnected may never have heard of it.
+          void session.announceHeld().catch(() => {});
         },
         error => send({ method: 'attached', id: challenge.challenge, error: String(error) }));
       return;
@@ -441,7 +500,9 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
   async function failed(error: unknown, openFailed: boolean) {
     // The proxy survives a host exit. Tell its owning supervisor when this open
     // failed so it can release this particular tree.
-    const method = publishing || error instanceof SyntaxError ? 'invalidDriverReport' : 'unconfirmed';
+    // A refused handle exits before initialize: neither the input nor the RawDesk tools reached the vendor.
+    const refused = openFailed && error instanceof Error && error.message === 'Resume refused: missingSession';
+    const method = !refused && (publishing || error instanceof SyntaxError) ? 'invalidDriverReport' : 'unconfirmed';
     const reason = error instanceof Error ? error.message : String(error);
     await new Promise<void>(done => send({ method, params: { reason, openFailed } }, () => done()));
     close(1);
@@ -450,7 +511,7 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
     if (!initial.recovery) { close(1); throw Error('Missing original tree evidence'); }
     send({ method: 'adopted', id: initial.id, result: endpoint.address });
   } else {
-    await openRound(initial).catch(error => failed(error, true));
+    await Promise.race([openRound(initial), resumeRefused.promise]).catch(error => failed(error, true));
     if (released) return;
   }
   try {

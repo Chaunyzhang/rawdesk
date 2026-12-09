@@ -89,8 +89,8 @@ async function runProcessProof(scenario) {
       { execution: client.instance, driverId: 'claude', configRef: 'official', authMode: 'subscription' })).result.accountRef;
     const bindings = await client.query(wire('agents.bindings', world, {}));
     for (const entry of bindings.roles) {
-      await command('occupancy.bindAccount', entry.role,
-        { scope: entry.scope, selection: { accountRef }, occupancyGeneration: entry.occupancyGeneration },
+      await command('occupancy.selectAgent', entry.role,
+        { scope: entry.scope, agent: { execution: client.instance, driverId: 'claude' }, loginRef: accountRef, occupancyGeneration: entry.occupancyGeneration },
         { expectedVersion: entry.bindingVersion });
     }
     const roleBy = displayName => created.roles.find(entry => entry.displayName === displayName).address;

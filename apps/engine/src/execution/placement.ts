@@ -16,16 +16,20 @@ import type { TransactionPort } from '@rawdesk/command-runtime/ports';
 import { sameInstance } from '@rawdesk/command-runtime/session-caller';
 import { canonicalJson } from '@rawdesk/contracts/base';
 import { readRegisteredAccount, registerAccount, sameAgent, type AccountIdentityEvidence } from '@rawdesk/occupancy/accounts';
+import { calibrationFor } from '@rawdesk/occupancy/handoff-input';
 import { watermark } from '@rawdesk/sqlite-store/world-db';
 import type { LiveControl } from './round-control.js';
 import type { IdleRound } from './prepare-round.js';
 import type { Commit } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
-import { explicitProfile, refreshExecutionConfig, selectLocalLogin, type ExecutionConfig } from './account-config.js';
+import { explicitProfile, refreshExecutionConfig, registeredLogin, selectLocalLogin, type ExecutionConfig } from './account-config.js';
+import { loginModelFacts } from './agent-models.js';
 import { placementExecution, supervisorPlacementRelease } from './handoff-worker.js';
 
-export function worldPlacement({ db, writer, commit, options, peer, closeWorker, committed, schedule, toolDescriptions, liveControls, idle, profilesChanged }: {
+export function worldPlacement({ db, writer, commit, options, peer, closeWorker, committed, schedule, toolDescriptions, liveControls, idle, profilesChanged, now }: {
   profilesChanged(): void; db: DatabaseSync; writer: TransactionPort; commit: Commit; options: Start; peer?: PeerExecutionPort; closeWorker: CommandHandler;
+  // The scheduler's clock: summary waiting deadlines count from it, and recover() advances on its readings.
+  now?(): number;
   liveControls: Map<string, LiveControl>; idle: Map<string, IdleRound>;
   committed: Pick<BroadcastChannel, 'postMessage'>; schedule(): void; toolDescriptions(): string;
 }) {
@@ -37,7 +41,9 @@ export function worldPlacement({ db, writer, commit, options, peer, closeWorker,
       capacity.estimateMarginTokens].every(n => Number.isSafeInteger(n) && n >= 0)) return {};
     const configurationDigest = createHash('sha256').update(canonicalJson([profile.accountRef, profile.accountConfigVersion,
       driverId, profile.driverVersion, profile.model, capacity])).digest('hex');
-    return { carry: { ...capacity, configurationDigest, toolDescriptions: toolDescriptions() } };
+    // Calibrated estimates for this driver and model, when measured. Without an entry the handoff counts UTF-8 bytes.
+    const calibration = calibrationFor(driverId, profile.model);
+    return { carry: { ...capacity, configurationDigest, toolDescriptions: toolDescriptions(), ...(calibration && { calibration }) } };
   }
   const release = supervisorPlacementRelease(options, async seat => {
     const target = commit('occupancy.releaseAccount', tx => {
@@ -54,8 +60,12 @@ export function worldPlacement({ db, writer, commit, options, peer, closeWorker,
     const receipt = await peer.release(link, seat);
     if (!valid() || !isDeepStrictEqual(receipt?.released, seat)) throw Error('Unconfirmed execution release');
   });
-  const agentLogin: AccountCommandPorts['agentLogin'] = (tx, agent, previous) => {
-    if (sameInstance(agent.execution, options.instance)) return selectLocalLogin(root, tx, agent, previous);
+  const agentLogin: AccountCommandPorts['agentLogin'] = (tx, agent, previous, loginRef) => {
+    if (sameInstance(agent.execution, options.instance)) return selectLocalLogin(root, tx, agent, previous, loginRef);
+    if (loginRef !== undefined) {
+      const account = registeredLogin(tx, agent, loginRef);
+      return account && { registration: account.registration, accountRef: account.accountRef };
+    }
     const current = previous && readRegisteredAccount(tx, previous.accountRef)?.account;
     if (current && sameAgent(current.registration, agent)) return { registration: current.registration };
     const matches = db.prepare(`SELECT value_json FROM current_rows WHERE domain='occupancy.account'
@@ -63,8 +73,9 @@ export function worldPlacement({ db, writer, commit, options, peer, closeWorker,
       AND value_json->>'$.registration.execution.instanceId'=? LIMIT 2`).all(agent.driverId, agent.execution.deviceId, agent.execution.instanceId);
     if (matches.length === 1) return { registration: (JSON.parse(String(matches[0]!.value_json)) as RegisteredAccount).registration };
   };
-  const services: Parameters<typeof placementExecution>[3] & Pick<AccountCommandPorts, 'agentLogin'> = {
-    agentLogin, closeWorker,
+  const services: Parameters<typeof placementExecution>[3] & Pick<AccountCommandPorts, 'agentLogin' | 'modelFacts'> = {
+    agentLogin, closeWorker, ...(now && { now }),
+    modelFacts: (_tx, account) => loginModelFacts(root, options.instance, account),
     identityEvidence: (tx, id) => tx.readRow({ domain: 'execution.accountIdentityEvidence', id })?.value as AccountIdentityEvidence | undefined,
     resolveTarget(tx, target) {
       const { account, selection, deviceId, instanceId, workspace } = target;
@@ -90,6 +101,18 @@ export function worldPlacement({ db, writer, commit, options, peer, closeWorker,
     },
     canReadArtifact: (tx, target, assignment) => target.role.worldId === tx.world.worldId &&
       (target.scope.scope === 'world' || (assignment.scope === 'node' && target.scope.scopeId === assignment.scopeId)),
+    // A remote successor's configuration is fetched once over the existing executor link when the reply arrives.
+    // Without that link the check finds no target capacity and the handoff fails as capacityUnknown.
+    async withTarget(summary, check) {
+      const { record: { role, successor }, target: { account, selection } } = summary;
+      const execution = successor!.settings.execution;
+      const link = peer && account && !sameInstance(execution, options.instance) ? await peer.connect(
+        { deviceId: role.deviceId, instanceId: role.instanceId, worldId: role.worldId }, execution, account.accountRef,
+        typeof selection.model === 'string' ? selection.model : undefined, account).catch(() => undefined) : undefined;
+      const before = watermark(db);
+      try { return link ? observed.run(link, check) : check(); }
+      finally { if (watermark(db) !== before) changed(); }
+    },
   };
   const placement = placementExecution(db, writer, commit, services, async seat => {
     await release(seat);
@@ -101,10 +124,12 @@ export function worldPlacement({ db, writer, commit, options, peer, closeWorker,
   });
   function changed() { committed.postMessage(watermark(db)); setImmediate(schedule); }
   for (const [method, run] of placement.handlers) placement.handlers.set(method, async (command, caller) => {
-    const accountChange = method === 'occupancy.registerAccount' || method === 'occupancy.bindAccount' || method === 'occupancy.selectAgent';
-    if (method === 'occupancy.bindAccount' || method === 'occupancy.selectAgent') refreshExecutionConfig(root);
+    const accountChange = method === 'occupancy.registerAccount' || method === 'occupancy.selectAgent';
+    if (method === 'occupancy.selectAgent') refreshExecutionConfig(root);
     let link: PeerLink | undefined;
-    if (peer && command.params.mode === 'carry' && (method === 'occupancy.replace' && getValidator('#')(command) ||
+    // Carry and summary both measure against the remote target's own capacity, observed on its current link.
+    const measured = command.params.mode === 'carry' || command.params.mode === 'summary';
+    if (peer && measured && (method === 'occupancy.replace' && getValidator('#')(command) ||
         method === 'occupancy.selectAgent' && harnessValidator('#')(command))) {
       const request = command as HarnessRequest<'occupancy.replace' | 'occupancy.selectAgent'>;
       const { params } = request;
@@ -114,9 +139,9 @@ export function worldPlacement({ db, writer, commit, options, peer, closeWorker,
           const seat = tx.readRow({ domain: 'occupancy.current', id: request.target.roleId })?.value;
           if (!seat?.sessionId || seat.occupancyGeneration !== params.occupancyGeneration) return;
           const prior = readRegisteredAccount(tx, String(seat.accountRef));
-          const login = 'agent' in params ? agentLogin(tx, params.agent, { accountRef: String(seat.accountRef) }) : undefined;
+          const login = 'agent' in params ? agentLogin(tx, params.agent, { accountRef: String(seat.accountRef) }, params.loginRef) : undefined;
           const account = 'selection' in params ? readRegisteredAccount(tx, params.selection.accountRef) :
-            login ? readRegisteredAccount(tx, registerAccount(tx, login.registration).result.accountRef) : undefined;
+            login ? readRegisteredAccount(tx, login.accountRef ?? registerAccount(tx, login.registration).result.accountRef) : undefined;
           if (!account || account.suspectedIdentitySourceRef || !sameWorld(tx.world, request.target)) return;
           const { execution, driverId } = account.account.registration;
           if (sameInstance(execution, options.instance) || placementTrustError(tx, execution) ||
@@ -136,7 +161,13 @@ export function worldPlacement({ db, writer, commit, options, peer, closeWorker,
     }
     return receipt;
   });
-  return { handlers: placement.handlers, recover() {
+  // Summary steps run first, so a summary that became ready is resumed with the others and its publication schedules the
+  // successor. Returns the next summary deadline for the scheduler's timer.
+  return { handlers: placement.handlers, recover(nowMs: number) {
+    const before = watermark(db);
+    const next = placement.advance(nowMs);
+    if (watermark(db) !== before) committed.postMessage(watermark(db));
     for (const id of placement.pending()) void placement.resume(id).then(changed, error => console.error('Occupancy handoff', id, error));
+    return next;
   } };
 }

@@ -30,7 +30,14 @@ type Dispatch = Extract<Gate, { kind: 'dispatch' }>['dispatch'];
 type Hook = {
   binding: ManagedToolSource['binding'] & { request: VendorInvocation }; tool: string;
   input: Record<string, unknown>; cwd: string; coverage: ManagedToolSource['coverage']; generation: number;
+  // A background subagent's call. It can outlive its round's terminal on the same seat.
+  child?: true;
 };
+
+// A host serves every round of one seat: the same role, session and occupancy generation.
+export function sameSeat(a: ManagedToolSource['round'], b: ManagedToolSource['round']) {
+  return isDeepStrictEqual(a.role, b.role) && a.sessionId === b.sessionId && a.occupancyGeneration === b.occupancyGeneration;
+}
 interface ToolCall {
   host: Host; source: ManagedToolSource; invocation?: ToolInvocation; direct?: ToolInvocation;
   hook?: Hook; released: boolean; pinBase: boolean; changed: PromiseWithResolvers<void>;
@@ -114,8 +121,15 @@ export function toolSessions({ sockets, hosts, gitTools, ledger, signalFor }: {
     for (const call of toolCalls.values()) {
       if (call.host !== host || !isDeepStrictEqual(report.target?.round, call.source.round)) continue;
       const request = call.source.binding.request;
+      // A call registered as its round's own became its background subagent's before that round's terminal (6.6).
+      if (report.kind === 'driver.subagent' && report.event === 'approvalPending' && call.hook && request.kind === 'vendor' &&
+          report.requestId === request.vendorRequestId) call.hook.child = true;
       // A background Bash may report its tool result before the wrapper has started.
-      if (report.kind === 'driver.toolResult' && call.direct && call.permission && call.permission.phase !== 'claimed') continue;
+      // The same holds for the reply that closes a subagent's allowed callback.
+      if ((report.kind === 'driver.toolResult' || (report.kind === 'driver.vendorReply' && report.outcome === 'acknowledged')) &&
+          call.direct && call.permission && call.permission.phase !== 'claimed') continue;
+      // The round's end does not end its background subagent's call.
+      if (report.kind === 'driver.terminal' && call.hook?.child) continue;
       if (report.kind === 'driver.terminal' || (request.kind === 'vendor' &&
           ((report.kind === 'driver.toolResult' && report.toolCallId === request.toolCallId) ||
            (report.kind === 'driver.vendorReply' && report.vendorRequestId === request.vendorRequestId)))) forgetTool(call);
@@ -192,8 +206,10 @@ export function toolSessions({ sockets, hosts, gitTools, ledger, signalFor }: {
   }
   async function hookAdmission(host: Host, hook: Hook): Promise<Gate> {
     const { binding, tool, input, cwd, coverage } = hook;
-    const round = host.open.permit.binding.round;
-    if (!host.verified || hook.generation !== host.generation || !isDeepStrictEqual(binding.request.target.round, round))
+    // A subagent's call keeps its own round after the host opened the next one. The engine
+    // still checks the original round, the subagent and the tree.
+    const round = binding.request.target?.round;
+    if (!host.verified || hook.generation !== host.generation || !round || !sameSeat(round, host.open.permit.binding.round))
       throw localFailure('ACCESS_DENIED');
     let call = toolCalls.get(binding.actionId);
     if (!call) {
@@ -209,6 +225,8 @@ export function toolSessions({ sockets, hosts, gitTools, ledger, signalFor }: {
       toolCalls.set(binding.actionId, call);
     }
     if (call.host !== host || !isDeepStrictEqual(call.source.binding, binding)) throw localFailure('WRITE_CONFLICT');
+    // The host asks again for the same call as its background subagent's (6.6).
+    if (hook.child && call.hook && !call.hook.child) call.hook.child = true;
     if (call.released && !call.permission) return { kind: 'unlisted' };
     if (call.released) throw localFailure('WRITE_CONFLICT');
     if (call.permission) return { kind: 'dispatch', dispatch: call.permission.dispatch };
@@ -222,6 +240,11 @@ export function toolSessions({ sockets, hosts, gitTools, ledger, signalFor }: {
       const source = await currentSource(call);
       if (!source) throw localFailure('WRITE_CONFLICT');
       const gate = await ledgerCall<Gate>(call, 'admit', source);
+      if (gate.kind === 'denied') {
+        // A refused call never reports a tool result.
+        void forgetTool(call);
+        return gate;
+      }
       if (gate.kind === 'dispatch') {
         if (toolCalls.get(source.binding.actionId) !== call) {
           await unusedDispatch(call, gate.dispatch);
@@ -328,6 +351,18 @@ export function toolSessions({ sockets, hosts, gitTools, ledger, signalFor }: {
         else delete source.credentialRef;
         original.source = source;
         const gate = await ledgerCall<Gate>(original, 'admit', source, { beforeWait });
+        if (gate.kind === 'denied') {
+          // The subagent stopped or its seat changed after the hook was allowed. Close the consumed
+          // approval as not applied, so neither the approval nor this call stays open.
+          const permission = original.permission;
+          if (permission && permission.phase === 'fresh') {
+            await ledger.record({ actionId: id, consumptionId: permission.dispatch.consumption.consumptionId,
+              state: 'notApplied', reason: '原工具请求已关闭。' });
+            permission.phase = 'claimed';
+          }
+          void forgetTool(original);
+          return gate;
+        }
         if (gate.kind === 'card') original.card = gate.card;
         const permission = original.permission;
         if (gate.kind === 'card' && permission?.phase === 'fresh' && !gate.card.result &&

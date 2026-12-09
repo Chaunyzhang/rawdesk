@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/sysctl.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -56,7 +57,26 @@ int main(int argc, char **argv) {
         struct proc_bsdinfo info;
         int has_memory = proc_pidinfo(pids[i], PROC_PIDTASKALLINFO, 0, &sample, sizeof(sample)) == sizeof(sample);
         if (has_memory) info = sample.pbsd;
-        else if (proc_pidinfo(pids[i], PROC_PIDTBSDINFO, 0, &info, sizeof(info)) != sizeof(info)) continue;
+        else if (proc_pidinfo(pids[i], PROC_PIDTBSDINFO, 0, &info, sizeof(info)) != sizeof(info)) {
+            if (usage) continue;
+            // Exited-but-unreaped children return ESRCH from proc_pidinfo; fall back to sysctl strictly for SZOMB.
+            int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, pids[i] };
+            struct kinfo_proc kp;
+            size_t len = sizeof(kp);
+            if (sysctl(mib, 4, &kp, &len, NULL, 0) != 0 || len != sizeof(kp)) continue;
+            if (kp.kp_proc.p_stat != SZOMB || kp.kp_proc.p_pid != pids[i] ||
+                kp.kp_eproc.e_ppid < 0 || kp.kp_eproc.e_pgid <= 0 ||
+                kp.kp_proc.p_starttime.tv_sec < 0 || kp.kp_proc.p_starttime.tv_usec < 0) continue;
+            uint64_t started = (uint64_t)kp.kp_proc.p_starttime.tv_sec * UINT64_C(1000000) +
+                               (uint64_t)kp.kp_proc.p_starttime.tv_usec;
+            if (started == 0) continue;
+            printf("%s{\"pid\":%d,\"parentPid\":%d,\"processGroupId\":%d,"
+                   "\"startedAtUnixMicros\":%" PRIu64 ",\"rssBytes\":null,\"exited\":true}",
+                   separator, (int)kp.kp_proc.p_pid, (int)kp.kp_eproc.e_ppid,
+                   (int)kp.kp_eproc.e_pgid, started);
+            separator = ",";
+            continue;
+        }
         if (info.pbi_pgid == 0) continue;
         uint64_t started = info.pbi_start_tvsec * UINT64_C(1000000) + info.pbi_start_tvusec;
         printf("%s{\"pid\":%u,\"parentPid\":%u,\"processGroupId\":%u,"

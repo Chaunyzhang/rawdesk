@@ -20,6 +20,6 @@
   "applicableFrom": "184d375",
   "proof": {
     "red": "628763e（ichain 合入前）：在独立检出上用 company 旧名执行同一派单和岗位信箱断言。省略会话号时 mail 查询成员抛出 Provided value cannot be bound to SQLite parameter 2，旧显式 owner/ceo 回执也指向 owner/ceo，未指向双方会话。",
-    "green": "F07 主线合入 6fd7476（原 ichain f9093e7）：默认调用和旧显式提示都取得双方专属会话；PM 无参信箱按原单号读到正文与收件回执，重放只产生一次唤醒，在 4eecf60 通过。"
+    "green": "F07 主线合入 6fd7476（原 ichain f9093e7）：默认调用和旧显式提示都取得双方专属会话；PM 无参信箱按原单号读到正文与收件回执，重放只产生一次唤醒，在 4eecf60 通过。 Stage-3G G11/G12/G16 将样例统一为 raw / owner/raw，在 build/int2 复验无参派单与 owner/raw 提示返回 direct/[\"raw\",\"studio-pm\"]、entries 首读与单次唤醒通过。"
   }
 }

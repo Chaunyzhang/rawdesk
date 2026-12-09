@@ -22,6 +22,7 @@ import { confirmTree, consumeOpenPermit, takeOpen } from '../../src/execution/di
 import { dispatchIntervention, finishTreeControl, ingestControlResponse, ingestInterventionReport, interruptHandler, interruptUnconfirmed, interventionAssembly, interventionMailHandler,
   mailUnconfirmed, recordTreeControl, takeInterrupt, takeInterventionMail } from '../../src/execution/intervene.js';
 import { prepareMailWake, put } from '../../src/execution/wake.js';
+import { readWorldView } from '../../src/runtime/world-views.js';
 
 const local = { deviceId: 'desk', instanceId: 'test' };
 const world = { ...local, worldId: 'studio' };
@@ -81,6 +82,8 @@ function fixture() {
     const signal = new AbortController().signal;
     const request = { ...wire, method, target: targetRole, params: typeof lookup === 'string' ? { commandId: lookup } : lookup };
     expect(validRequest(request)).toBe(true);
+    // The public delivery view is read in one world transaction, as the engine's world reader does.
+    if (method === 'conversation.deliveryStatus') return write(tx => readWorldView(db, tx, { request, caller: owner, trustedOwner: true }));
     const stream = interventionAssembly.readers![method]!(request,
       { caller: owner, signal, world: () => ({ changed: signal, read: q => reader.request(q ?? {}) }) });
     for await (const result of stream) return result;
@@ -129,7 +132,7 @@ function fixture() {
   return { db, writer, write, read, releasedEvents, mail, cancel, report, ready, take, batch, open, prepare, query };
 }
 
-it('only shows pending legacy letters that wake the recipient at their original membership version', async () => {
+it('lists in-flight legacy letters at their original membership version and queues only those that wake the recipient', async () => {
   const f = fixture();
   const chat = { conversationId: 'owner/worker' };
   const other = { ...world, roleId: 'other' };
@@ -152,10 +155,11 @@ it('only shows pending legacy letters that wake the recipient at their original 
   legacy('group-mentioned', [role], [role]);
   f.open(); // The first letter's recorded round evidence is newer than the legacy mail.
   expect(await f.query('conversation.deliveryStatus', chat)).toMatchObject({ messages: [
-    { commandId: 'send/first', state: 'consumed' }, { commandId: 'direct', state: 'queued' },
+    { commandId: 'send/first', state: 'consumed' }, { commandId: 'received', state: 'queued' },
+    { commandId: 'direct', state: 'queued' }, { commandId: 'group-unmentioned', state: 'nextRound' },
     { commandId: 'group-mentioned', state: 'queued' },
   ] });
-  expect(await f.query('conversation.deliveryStatus', 'group-unmentioned')).toMatchObject({ messages: [] });
+  expect(await f.query('conversation.deliveryStatus', 'group-unmentioned')).toMatchObject({ messages: [{ state: 'nextRound' }] });
 });
 
 it('keeps an open offer out of the queue and tags dispatch, delivery and rework mail with the assignment', async () => {
@@ -187,7 +191,8 @@ it('keeps an open offer out of the queue and tags dispatch, delivery and rework 
 it('retains individual evidence across a missing receipt, a later consumed letter and a late echo', async () => {
   const f = fixture();
   f.open();
-  const start = f.read('conversations.consumePosition', role.roleId).throughSequence;
+  const consumed = (...ids: string[]) =>
+    ids.map(id => f.read('conversations.delivery', JSON.stringify([id, role.roleId]))?.status === 'consumed');
   const action: OriginalSource = { sourceId: 'tool/action', commandId: 'first', causeId: 'first', originalRef: 'wire/action',
     scope: 'node', worldId: world.worldId, scopeId: 'biz', holder: local, round, settingsVersion: 'settings' };
   f.write(tx => {
@@ -214,7 +219,7 @@ it('retains individual evidence across a missing receipt, a later consumed lette
   });
   expect(f.read('conversations.message', 'owner')).toMatchObject({ body: 'owner 原话。\n第二行',
     causeId: action.sourceId, causeKind: 'correction' });
-  const end = f.mail('later');
+  f.mail('later');
   const second = f.batch()!;
   const echo = (batch: typeof first, accepted = false): D.InputConsumed | D.VendorAccepted => ({
     kind: accepted ? 'driver.accepted' : 'driver.consumed', target, header: header(batch.promptId + '/' + accepted),
@@ -222,11 +227,11 @@ it('retains individual evidence across a missing receipt, a later consumed lette
   });
   f.report(echo(second));
   f.report(echo(first, true));
-  expect(f.read('conversations.consumePosition', role.roleId).throughSequence).toBe(start);
+  expect(consumed('superior', 'owner', 'later')).toEqual([false, false, true]);
   expect(await f.query('conversation.deliveryStatus', 'send/superior')).toMatchObject({ messages: [{ state: 'vendorAccepted' }] });
   const ack = f.report(echo(first));
   expect(f.report(echo(first))).toEqual(ack);
-  expect(f.read('conversations.consumePosition', role.roleId).throughSequence).toBe(end);
+  expect(consumed('superior', 'owner', 'later')).toEqual([true, true, true]);
   expect(await f.query('conversation.deliveryStatus', 'send/owner')).toMatchObject({ messages: [{ state: 'consumed', round }] });
   f.mail('next');
   expect(f.batch('nextRound')).toBeUndefined();

@@ -2,6 +2,9 @@ import { createHash } from 'node:crypto';
 import { canonicalJson, type RoleAddress } from '@rawdesk/contracts/base';
 import type { Source } from '@rawdesk/contracts/original';
 import type { ArtifactVersionRef, ResolvedWorkspace } from '@rawdesk/contracts/work';
+import { calibrationScale, type ContextCalibration } from './context-calibration.js';
+
+export { calibrationFor, calibrationScale, type ContextCalibration } from './context-calibration.js';
 
 export type HandoffSource =
   | ({ kind: 'original' } & Source)
@@ -48,6 +51,9 @@ export interface CarryTarget {
   outputReserveTokens: number;
   estimateMarginTokens: number;
   toolDescriptions: string;
+  // The mailbox and memory instructions with their separators, as they reach the vendor after the tools.
+  mailboxDescriptions?: string;
+  calibration?: ContextCalibration;
 }
 
 export interface HandoffEncoder {
@@ -67,23 +73,89 @@ export function clearHandoffInput({ settings, settingsVersion, mailbox, memoryTo
   return { mode: 'clear' as const, settings, settingsVersion, mailbox, memoryTools };
 }
 
+// ASCII bytes and non-ASCII code points, each at its calibrated rate, rounded up in integers.
+export function estimateTokens(text: string, { asciiScaled, nonAsciiScaled }: ContextCalibration) {
+  let ascii = 0;
+  let other = 0;
+  for (const char of text) {
+    if (char.codePointAt(0)! < 128) ascii++;
+    else other++;
+  }
+  return Math.floor((ascii * asciiScaled + other * nonAsciiScaled + calibrationScale - 1) / calibrationScale);
+}
+
+// A target encoder counts exactly. Otherwise a calibrated estimate, and without one UTF-8 bytes.
+function calibrationOf(target: CarryTarget, encoder?: HandoffEncoder) {
+  return encoder ? undefined : target.calibration;
+}
+
+function counter(encoder?: HandoffEncoder, calibration?: ContextCalibration) {
+  return (text: string) => encoder ? encoder.count(text) : calibration ? estimateTokens(text, calibration) : Buffer.byteLength(text, 'utf8');
+}
+
+export function measurementUnit(target?: CarryTarget, encoder?: HandoffEncoder) {
+  return encoder?.version ?? target?.calibration?.version ?? 'utf8-bytes-v1';
+}
+
+function measurementOf(target: CarryTarget, encoder?: HandoffEncoder) {
+  return encoder
+    ? { kind: 'encoder' as const, version: encoder.version }
+    : { kind: 'estimate' as const, version: measurementUnit(target), risk: 'targetTokenizerUnknown' as const };
+}
+
+// The successor's context less the vendor's own opening, its settings, tool descriptions, output reserve and estimate margin.
+// Calibrated, the tool list and the mailbox instructions are estimated separately; otherwise they are counted as one text.
+function reservedFor(target: CarryTarget, input: HandoffBaseInput, encoder?: HandoffEncoder) {
+  const calibration = calibrationOf(target, encoder);
+  const count = counter(encoder, calibration);
+  const mailbox = target.mailboxDescriptions ?? '';
+  const settingsTokens = count(input.settings);
+  const toolsTokens = calibration ? count(target.toolDescriptions) + count(mailbox) : count(target.toolDescriptions + mailbox);
+  const estimateMarginTokens = encoder ? 0 : target.estimateMarginTokens;
+  const openingTokens = calibration?.openingTokens ?? 0;
+  return { settingsTokens, toolsTokens, estimateMarginTokens, ...(calibration && { openingTokens }),
+    reserved: openingTokens + settingsTokens + toolsTokens + target.outputReserveTokens + estimateMarginTokens };
+}
+
+// The heading that precedes the outgoing Agent's reply in the successor's first prompt. It is measured with the reply.
+export const summaryTitle = '交接摘要（上一任 Agent 在原会话写的进度和下一步）\n';
+
+// Length the outgoing Agent may use for its reply, in the same units the final check uses.
+export function summaryRoom(target: CarryTarget, input: HandoffBaseInput, encoder?: HandoffEncoder) {
+  return target.contextTokens - reservedFor(target, input, encoder).reserved - counter(encoder, calibrationOf(target, encoder))(summaryTitle);
+}
+
+type SummaryReply = { handoffId: string; target: CarryTarget; input: HandoffBaseInput; reply: string };
+
+// The whole reply, with its heading, either fits the successor or the handoff fails. It is never cut.
+export function summaryHandoffInput({ handoffId, target, input, reply }: SummaryReply, encoder?: HandoffEncoder) {
+  if (!reply.trim()) return { ok: false as const, reason: 'emptyReply' as const };
+  const count = counter(encoder, calibrationOf(target, encoder));
+  const { settingsTokens, toolsTokens, estimateMarginTokens, openingTokens, reserved } = reservedFor(target, input, encoder);
+  const { configurationDigest, contextTokens, outputReserveTokens } = target;
+  const body = summaryTitle + reply;
+  const materialTokens = count(body);
+  if (reserved + materialTokens > contextTokens) return { ok: false as const, reason: 'inputTooLarge' as const,
+    neededTokens: reserved + materialTokens, availableTokens: contextTokens };
+  const material = { mode: 'summary' as const, handoffId, configurationDigest, measurement: measurementOf(target, encoder),
+    budget: { contextTokens, ...(openingTokens !== undefined && { openingTokens }), settingsTokens, toolsTokens, outputReserveTokens,
+      estimateMarginTokens, materialTokens },
+    input: { ...clearHandoffInput(input), mode: 'summary' as const, body } };
+  return { ok: true as const, ...material, digest: createHash('sha256').update(canonicalJson(material)).digest('hex') };
+}
+
 function carryText(blocks: readonly { kind: HandoffMaterialKind; items: readonly HandoffMaterial[] }[]) {
   return blocks.length ? '交接材料（历史审批引用不授予权限）\n' + canonicalJson(blocks) : '';
 }
 
 export function carryHandoffInput({ handoffId, sourceWatermark, target, input, candidates }: Carry, encoder?: HandoffEncoder) {
-  const count = (text: string) => encoder ? encoder.count(text) : Buffer.byteLength(text, 'utf8');
-  const { configurationDigest, contextTokens, outputReserveTokens, toolDescriptions } = target;
-  const settingsTokens = count(input.settings);
-  const toolsTokens = count(toolDescriptions);
-  const estimateMarginTokens = encoder ? 0 : target.estimateMarginTokens;
-  const reserved = settingsTokens + toolsTokens + outputReserveTokens + estimateMarginTokens;
+  const count = counter(encoder, calibrationOf(target, encoder));
+  const { configurationDigest, contextTokens, outputReserveTokens } = target;
+  const { settingsTokens, toolsTokens, estimateMarginTokens, openingTokens, reserved } = reservedFor(target, input, encoder);
   const remaining = contextTokens - reserved;
   if (remaining < 0) return { ok: false as const, code: 'HANDOFF_INPUT_TOO_LARGE' as const, neededTokens: reserved,
     availableTokens: contextTokens, sources: [] };
-  const measurement = encoder
-    ? { kind: 'encoder' as const, version: encoder.version }
-    : { kind: 'estimate' as const, version: 'utf8-bytes-v1', risk: 'targetTokenizerUnknown' as const };
+  const measurement = measurementOf(target, encoder);
   const omissions: Omission[] = [];
   function omit({ kind, sources }: Block, reason: Omission['reason']) {
     omissions.push({ kind, sources, reason, entries: sources.map(source => ({ source, method: sourceMethods[source.kind] })) });
@@ -135,7 +207,8 @@ export function carryHandoffInput({ handoffId, sourceWatermark, target, input, c
     materialTokens = nextTokens;
   }
   const material = { mode: 'carry' as const, handoffId, sourceWatermark, configurationDigest, measurement,
-    budget: { contextTokens, settingsTokens, toolsTokens, outputReserveTokens, estimateMarginTokens, materialTokens },
+    budget: { contextTokens, ...(openingTokens !== undefined && { openingTokens }), settingsTokens, toolsTokens, outputReserveTokens,
+      estimateMarginTokens, materialTokens },
     input: { ...clearHandoffInput(input), mode: 'carry' as const, body }, blocks, omissions };
   return { ok: true as const, ...material, digest: createHash('sha256').update(canonicalJson(material)).digest('hex') };
 }

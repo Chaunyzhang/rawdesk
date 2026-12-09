@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { bootId } from '@rawdesk/process-platform/process-identity';
 import type { RegisteredAccount } from '@rawdesk/contracts/harness';
 import type { InstanceAddress, TreeChallenge, TreeIdentityReport } from '@rawdesk/contracts/tree';
+import { recordObservedModels } from './agent-inventory.js';
 import type { ColdMilestone } from './cold-start.js';
 import { holderCapacity } from './host-capacity.js';
 import { HostPool, type Resources } from './host-pool.js';
@@ -16,7 +17,7 @@ import type { HostPeer, OpenRound } from './host-session.js';
 import type { startTree } from './start-tree.js';
 
 export interface VendorConfig {
-  model?: string; officialDefaultModel?: boolean; account?: RegisteredAccount; driverVersion: string; executable: string; configDir: string; sharedRoot?: string;
+  model?: string; officialDefaultModel?: boolean; reasoningEffort?: string; permissionMode?: string; account?: RegisteredAccount; driverVersion: string; executable: string; configDir: string; sharedRoot?: string;
 }
 
 export type TransferTree = (replacement: HostPeer, activate: () => Promise<void>) => Promise<void>;
@@ -120,7 +121,9 @@ export function vendorHosts(instanceRoot: string, local: InstanceAddress, record
     const roots = { officialRoot: config.configDir, ...(config.sharedRoot && { sharedRoot: config.sharedRoot }) };
     const { pool, capacity } = await capacityFor(versionRoot);
     const request = { tree: open.tree, account, compatibilityVersion: config.driverVersion, hostBuildRoot: versionRoot, executable: config.executable,
-      sessionConfiguration: JSON.stringify({ model: config.model, officialDefaultModel: config.officialDefaultModel ?? false }) };
+      sessionConfiguration: JSON.stringify({ model: config.model, officialDefaultModel: config.officialDefaultModel ?? false,
+        ...(config.reasoningEffort && { reasoningEffort: config.reasoningEffort }),
+        ...(config.permissionMode && { permissionMode: config.permissionMode }) }) };
     async function reserve(resume: boolean, stopped: () => boolean) {
       const launchId = open.tree.launchId;
       try {
@@ -209,6 +212,9 @@ export function vendorHosts(instanceRoot: string, local: InstanceAddress, record
           await pool.cold.advance(open.tree.launchId, { phase: 'created' }, proof);
         return identity;
       },
+      models: (observed: Parameters<typeof recordObservedModels>[2]) => recordObservedModels(instanceRoot, {
+        configRef: account.registration.configRef, driverId, executable: config.executable, configDir: config.configDir,
+        driverVersion: config.driverVersion }, observed),
       async milestone(step: ColdMilestone) { if (capabilities.coldStartSerialization) await pool.cold.advance(open.tree.launchId, step, proof); },
       async sample(phase: 'idle' | 'hot' | 'finished', version?: string) {
         if (phase === 'finished') { await pool.observe(open.tree.launchId, 'idle', proof); return; }

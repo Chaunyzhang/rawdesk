@@ -4,7 +4,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { PricingHistory } from '@rawdesk/budget/prices';
 import { pricingHandlers } from '@rawdesk/command-runtime/pricing-commands';
 import { ledgerId } from '@rawdesk/budget/limits';
-import { inheritedBindingChange, readRegisteredAccount, selectAccount } from '@rawdesk/occupancy/accounts';
+import { checkSelection, inheritedBindingChange, readRegisteredAccount, selectAccount } from '@rawdesk/occupancy/accounts';
 import type { AccountBudgetState } from '@rawdesk/budget/reserve';
 import { createBudgetPort } from '@rawdesk/command-runtime/admit-round';
 import type { CreatorAgent } from '@rawdesk/command-runtime/organization-commands';
@@ -14,21 +14,28 @@ import { executeSettings } from '@rawdesk/command-runtime/owner-settings';
 import { executeAccountingLimit, type AccountUnits, type AccountingRequest } from '@rawdesk/command-runtime/pricing-ports';
 import type { TransactionPort } from '@rawdesk/command-runtime/ports';
 import { readExecutionScope, type WorldAddress, type InstanceAddress } from '@rawdesk/contracts/base';
+import type { RegisteredAccount } from '@rawdesk/contracts/harness';
 import type { WorldCommand } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
 import { explicitProfile, type ExecutionConfig } from './account-config.js';
 import { roleAgent } from './role-agent.js';
+import { loginModelFacts } from './agent-models.js';
 
-export function creatorAgent(_root?: string): CreatorAgent {
-  return (tx, role, scope) => {
+export function creatorAgent(root?: string): CreatorAgent {
+  const creator: CreatorAgent = (tx, role, scope) => {
     const agent = roleAgent(tx, role, scope, true);
     return agent.source === 'explicit' ? agent.selection : undefined;
   };
+  // The world writer runs on this instance, so its world address names the local instance.
+  return root === undefined ? creator : Object.assign(creator, { modelFacts: (tx: Parameters<CreatorAgent>[0], account: RegisteredAccount) =>
+    loginModelFacts(root, tx.world, account) });
 }
 
-export function settingsFor(execution: InstanceAddress, config: ExecutionConfig, relationVersion: number, roleVersion: number) {
+export function settingsFor(execution: InstanceAddress, config: ExecutionConfig & { reasoningEffort?: string; permissionMode?: string }, relationVersion: number, roleVersion: number) {
   return { execution, accountRef: config.accountRef, accountConfigVersion: config.accountConfigVersion,
     accountWindowIds: config.windows.map(w => w.windowId), model: config.model, driverVersion: config.driverVersion,
+    ...(config.reasoningEffort && { reasoningEffort: config.reasoningEffort }),
+    ...(config.permissionMode && { permissionMode: config.permissionMode }),
     relationVersion, settingsVersion: String(roleVersion), grantVersion: 0, ruleVersion: 0 };
 }
 
@@ -63,11 +70,19 @@ export function assignmentSettings(options: Start, world: WorldAddress, db?: Dat
     const inherited = parent.selection;
     const requested = qualified?.selection ?? inherited;
     const registered = requested && readRegisteredAccount(tx, requested.accountRef);
+    // A named login is checked for registration first, as on the other entries, then its selection.
+    if (request && qualified?.selection && !registered) return placementFailure(request.commandId, 'NOT_FOUND', 'params.selection.accountRef');
     const driverId = registered?.account.registration.driverId ?? (requested?.accountRef === inherited?.accountRef ? inherited?.driverId : undefined);
     if (request && qualified?.selection?.driverId && driverId && qualified.selection.driverId !== driverId)
       return placementFailure(request.commandId, 'INVALID_ARGUMENT', 'params.selection.driverId');
-    const selection = requested && selectAccount({ ...requested, ...(driverId && { driverId }) },
+    const merged = requested && selectAccount({ ...requested, ...(driverId && { driverId }) },
       inherited?.accountRef === requested.accountRef ? inherited : undefined);
+    // Only a selection the request names is checked. The creator's own selection was checked when it was made.
+    const checked = request && merged && qualified?.selection
+      ? checkSelection(merged, registered ? loginModelFacts(root, options.instance, registered.account) : undefined) : merged;
+    // A failed check means the request named the selection, so the request is present.
+    if (checked && 'invalid' in checked) return placementFailure(request!.commandId, 'INVALID_ARGUMENT', 'params.selection.' + checked.invalid, checked.hint);
+    const selection = checked;
     const inheritedRows = inherited && !qualified?.selection && registered ? [inheritedBindingChange(worker.role,
       readExecutionScope(world.worldId, worker))] : [];
     if (registered?.suspectedIdentitySourceRef && request) return placementFailure(request.commandId, 'EFFECT_UNKNOWN', 'account.identity');
@@ -76,18 +91,15 @@ export function assignmentSettings(options: Start, world: WorldAddress, db?: Dat
       const profile = remoteProfile(db, tx, worker.initiatorRole, request.commandId, { deviceId, instanceId: qualified.instanceId },
         selection, registered?.account, qualified.workspace);
       if ('error' in profile) return profile;
-      const { execution, workspace, accountWindowIds, accountRef, accountConfigVersion, model, driverVersion } = profile;
-      return { execution, accountWindowIds, accountRef, accountConfigVersion, model, driverVersion, selection,
+      const { execution, workspace, accountWindowIds, accountRef, accountConfigVersion, model, driverVersion, reasoningEffort, permissionMode } = profile;
+      return { execution, accountWindowIds, accountRef, accountConfigVersion, model, driverVersion, ...(reasoningEffort && { reasoningEffort }), ...(permissionMode && { permissionMode }), selection,
         relationVersion: tx.readRow({ domain: 'organization.world', id: world.worldId })!.version,
         settingsVersion: '1', grantVersion: 0, ruleVersion: 0, changes: { rows: [...seatChange(tx, worker.role, 1, execution, workspace).rows, ...inheritedRows] } };
     }
     if (request && qualified?.workspace && qualified.workspace.ownerDeviceId !== deviceId)
       return placementFailure(request.commandId, 'PEER_IDENTITY_MISMATCH', 'params.workspace');
-    if (request && qualified?.selection) {
-      if (!registered) return placementFailure(request.commandId, 'NOT_FOUND', 'params.selection.accountRef');
-      if (!sameInstance(registered.account.registration.execution, options.instance))
-        return placementFailure(request.commandId, 'PEER_IDENTITY_MISMATCH', 'params.selection.accountRef');
-    }
+    if (request && qualified?.selection && registered && !sameInstance(registered.account.registration.execution, options.instance))
+      return placementFailure(request.commandId, 'PEER_IDENTITY_MISMATCH', 'params.selection.accountRef');
     const config = qualified?.selection && registered && selection ? explicitProfile(root, registered.account, selection) : parent.source === 'explicit'
       ? sameInstance(parent.account.registration.execution, options.instance) && explicitProfile(root, parent.account, parent.binding.selection) : undefined;
     if (!config || deviceId !== options.instance.deviceId)

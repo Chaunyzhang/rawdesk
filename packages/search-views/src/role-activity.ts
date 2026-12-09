@@ -53,7 +53,7 @@ function mailChat(mail: MailboxRef): RoleChatAddress {
 
 function projectRole(db: DatabaseSync, reader: Reader, facts: RoleFacts, { readHandoff, readVersion, readRoleEvidence }: ActivityRead) {
   const { role, worker, definition, occupant, attempt, vendor, account, waits, occurrences, resources,
-    children, originalRequests, dispatch, processed, exit, deliveries, work, interrupt } = facts;
+    children, originalRequests, dispatch, exit, deliveries, work, interrupt } = facts;
   const round = attempt?.binding.round;
   const evidence = round && readHandoff?.(round);
   const handoff = evidence && equal(evidence.target.round, round) && (!vendor ||
@@ -130,7 +130,7 @@ function projectRole(db: DatabaseSync, reader: Reader, facts: RoleFacts, { readH
       source: sourceRef(role, assignment.value.assignmentId, workRecordId(db, assignment.value, access)),
     })),
     unreadDeliveries: {
-      count: deliveries.length, processedThrough: processed,
+      count: deliveries.length,
       items: deliveries.map(({ delivery, mail, receipt, deliveryId, assignmentId, sourceSequence }) => ({
         deliveryId, assignmentId, mail, sourceSequence, receipt, chat: mailChat(mail),
         source: sourceRef(role, deliveryId, workRecordId(db, delivery, access)),

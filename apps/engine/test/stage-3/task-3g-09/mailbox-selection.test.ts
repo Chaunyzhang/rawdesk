@@ -10,7 +10,7 @@ import { prepareRound } from '../../../src/execution/prepare-round.js';
 import { roundActivitySourcesSql, roundInterventionEventsSql } from '../../../src/execution/round-activity.js';
 import { prepareRoleSession, settingsFor } from '../../../src/execution/role-input.js';
 import {
-  advanceMailPosition, attemptBatchesSql, attemptBatchKeys, available, deliveryRef, inFlightMailboxSql, inputRef, nextMail, nextMailSelection,
+  attemptBatchesSql, attemptBatchKeys, available, deliveryRef, inFlightMailboxSql, inputRef, nextMail, nextMailSelection,
   prepareMailWake, put, readInFlightMailbox, refreshWake, roleAttemptsSql,
 } from '../../../src/execution/wake.js';
 import { applyPendingCollection, readPendingChanges, resolvePendingChange } from '../../../src/memory/consume-final.js';
@@ -150,11 +150,9 @@ it('selects exact first wake trigger and round batch on a mixed mailbox with men
   }
 });
 
-it('decouples wake selection from consumePosition, works without optional args, and re-verifies role, received state, and stale selection across transactions', () => {
+it('works without optional args, and re-verifies role, received state, and stale selection across transactions', () => {
   const f = fixture();
   try {
-    // Seed an artificially high consumePosition ahead of incoming mail
-    f.write(tx => put(tx, { domain: 'conversations.consumePosition', id: editor.roleId }, { throughSequence: 999999 }));
     f.post(business('a'), 'm-unread', repo, editor);
     f.write(tx => {
       expect(available(f.db, editor).map(m => m.messageId)).toEqual(['m-unread']);
@@ -201,7 +199,6 @@ it('decouples wake selection from consumePosition, works without optional args, 
     f.write(tx => {
       const d = tx.readRow(deliveryRef('m-unread', editor.roleId))!.value;
       put(tx, deliveryRef('m-unread', editor.roleId), { ...d, status: 'consumed' });
-      advanceMailPosition(f.db, tx, editor);
     });
     const prepared = f.write(tx => prepareMailWake(f.db, tx, f.budget, {
       round, tree, workspace: studio, roleInput: studioInput, credentialRefs: ['ref'],

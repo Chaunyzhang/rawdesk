@@ -437,6 +437,9 @@ pub struct OccupancyStatus {
     pub paused: bool,
 
     pub role: RoleAddress,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary_handoff: Option<SummaryHandoffStatus>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -476,6 +479,14 @@ pub struct RoundBinding {
     pub grant_version: i64,
 
     pub model: String,
+
+    /// The Agent's own permission mode for this round; absent when none was chosen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
+
+    /// Reasoning effort for this model; absent uses the vendor default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
 
     pub relation_version: i64,
 
@@ -719,6 +730,79 @@ pub enum HandoffState {
     Released,
 }
 
+/// waiting: the original round has not ended. opening: the summary round is being prepared.
+/// writing: the outgoing Agent is writing. ready: the summary is stored and fits the
+/// successor. applied and failed are read by handoffId after the handoff closed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SummaryHandoffStatus {
+    pub handoff_id: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub occupancy_generation: Option<i64>,
+
+    pub phase: Phase,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<SummaryHandoffFailure>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    Applied,
+
+    Failed,
+
+    Opening,
+
+    Ready,
+
+    Waiting,
+
+    Writing,
+}
+
+/// sessionNotEstablished: the original session was never established. sessionUnavailable:
+/// the original session cannot be continued. accountOffline: the account went offline.
+/// waitTimeout: the original round did not end in time. writingTimeout: the summary was not
+/// written in time. interrupted: the summary round was interrupted. emptyReply: the reply
+/// was empty. capacityUnknown: no evidence of the successor's capacity. inputTooLarge: the
+/// summary exceeds the successor's capacity. roundFailed: another open or vendor failure;
+/// read the original round for details.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SummaryHandoffFailure {
+    #[serde(rename = "accountOffline")]
+    AccountOffline,
+
+    #[serde(rename = "capacityUnknown")]
+    CapacityUnknown,
+
+    #[serde(rename = "emptyReply")]
+    EmptyReply,
+
+    #[serde(rename = "inputTooLarge")]
+    InputTooLarge,
+
+    Interrupted,
+
+    #[serde(rename = "roundFailed")]
+    RoundFailed,
+
+    #[serde(rename = "sessionNotEstablished")]
+    SessionNotEstablished,
+
+    #[serde(rename = "sessionUnavailable")]
+    SessionUnavailable,
+
+    #[serde(rename = "waitTimeout")]
+    WaitTimeout,
+
+    #[serde(rename = "writingTimeout")]
+    WritingTimeout,
+}
+
 /// Every scoped record carries an explicit world or node scope in this world.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -755,9 +839,76 @@ pub struct SpawnWorkerParams {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DelegateParams {
+    /// Preset role key for a created worker. Defaults to worker.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
+
+    /// The task the worker receives.
+    pub prompt: String,
+
+    /// Short title. Names a worker created for it and heads the dispatch.
+    pub task: String,
+
+    /// An existing role in this world: its roleId or an installed preset role key. Omit to
+    /// create a temporary worker.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceRef>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DelegateResult {
+    pub assignment_id: String,
+
+    pub claimed: bool,
+
+    pub conversation_id: String,
+
+    pub created: bool,
+
+    pub display_name: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason_code: Option<RoleNotReadyReason>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_at_ms: Option<i64>,
+
+    pub worker: RoleAddress,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RoleNotReadyReason {
+    #[serde(rename = "agentUnavailable")]
+    AgentUnavailable,
+
+    #[serde(rename = "loginRequired")]
+    LoginRequired,
+
+    #[serde(rename = "notConnected")]
+    NotConnected,
+
+    #[serde(rename = "quotaExhausted")]
+    QuotaExhausted,
+
+    #[serde(rename = "rateLimited")]
+    RateLimited,
+}
+
+/// An omitted occupancyGeneration means the worker's current seat.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CloseWorkerParams {
-    pub occupancy_generation: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub occupancy_generation: Option<i64>,
 }
 
 /// Version zero means new rounds have never been paused for this role. Mail, running work
@@ -835,10 +986,19 @@ pub struct AssignmentView {
     pub graph: Option<TodoGraph>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason_code: Option<RoleNotReadyReason>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub record_id: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remote_original: Option<RemoteAssignmentRef>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_at_ms: Option<i64>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub state: Option<AssignmentState>,

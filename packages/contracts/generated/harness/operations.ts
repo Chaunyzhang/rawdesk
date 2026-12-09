@@ -74,24 +74,6 @@ export const operations = {
     ],
     "mcp": "occupancy_register_account"
   },
-  "occupancy.bindAccount": {
-    "description": "Conditionally bind the selected account to this role and execution scope.",
-    "kind": "command",
-    "owner": "occupancy",
-    "callers": [
-      "owner",
-      "role"
-    ],
-    "target": "base.json#/definitions/RoleAddress",
-    "params": "#/definitions/BindAccountParams",
-    "result": "#/definitions/AccountBinding",
-    "error": "base.json#/definitions/CommandError",
-    "cli": [
-      "occupancy",
-      "bind-account"
-    ],
-    "mcp": "occupancy_bind_account"
-  },
   "occupancy.stopSubagent": {
     "description": "Request a stop of the selected native child under its original parent round.",
     "kind": "command",
@@ -290,11 +272,6 @@ export interface OperationTypes {
     target: import("../base/types.js").WorldAddress;
     params: import("./types.js").AccountRegistration;
     result: import("./types.js").RegisteredAccount;
-  };
-  "occupancy.bindAccount": {
-    target: import("../base/types.js").RoleAddress;
-    params: import("./types.js").BindAccountParams;
-    result: import("./types.js").AccountBinding;
   };
   "occupancy.stopSubagent": {
     target: import("../base/types.js").RoleAddress;

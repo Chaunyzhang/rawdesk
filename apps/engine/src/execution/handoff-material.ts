@@ -13,7 +13,7 @@ import { originalId } from '@rawdesk/memory/originals';
 import { relationId } from '@rawdesk/memory/relations';
 import type { FirstInput } from '@rawdesk/occupancy/handoff';
 import {
-  carryHandoffInput, clearHandoffInput, type CarryTarget, type HandoffCandidate, type HandoffEncoder,
+  calibrationScale, carryHandoffInput, clearHandoffInput, measurementUnit, summaryRoom, type CarryTarget, type HandoffCandidate, type HandoffEncoder,
   type HandoffBaseInput, type HandoffMaterial, type HandoffMaterialKind, type HandoffSource,
 } from '@rawdesk/occupancy/handoff-input';
 import { workRecordId } from '@rawdesk/search-views/original-links';
@@ -563,8 +563,40 @@ function mailboxTools({ mailbox, memoryTools }: HandoffBaseInput) {
 }
 
 export function handoffPrompt(first: FirstInput) {
-  const input = first.mode === 'carry' ? first.input : first;
-  return [input.settings, mailboxTools(input), first.mode === 'carry' && first.input.body].filter(Boolean).join('\n\n');
+  const input = first.mode === 'clear' ? first : first.input;
+  return [input.settings, mailboxTools(input), first.mode !== 'clear' && first.input.body].filter(Boolean).join('\n\n');
+}
+
+// The same mailbox and memory instructions and separators that reach the vendor after the tool list.
+function mailboxDescriptions(input: HandoffBaseInput) {
+  return (input.settings ? '\n\n' : '') + mailboxTools(input) + '\n\n';
+}
+
+// Room for the outgoing Agent's reply in the successor's first prompt, measured as the final check measures it.
+// A target encoder replaces any calibration, so the saved target never carries both.
+export function summaryCapacity(target: CarryTarget, input: HandoffBaseInput, encoder?: HandoffEncoder) {
+  const { calibration, ...rest } = target;
+  const effective = { ...rest, ...(!encoder && calibration && { calibration }), mailboxDescriptions: mailboxDescriptions(input) };
+  return { target: effective, room: summaryRoom(effective, input, encoder), unit: measurementUnit(effective, encoder) };
+}
+
+type Capacity = { target: CarryTarget; room: number };
+
+// The length limit given to the outgoing Agent. Calibrated, it is in characters at the costlier of the two rates,
+// so any mix of English and Chinese within it fits the room. Otherwise it is the room itself.
+export function summaryLimit({ target, room }: Capacity) {
+  const calibration = target.calibration;
+  if (!calibration || room <= 0) return room;
+  return Math.floor(room * calibrationScale / Math.max(calibration.asciiScaled, calibration.nonAsciiScaled));
+}
+
+// The only input of the summary round. It reuses the occurrence prompt and is identified by the handoff ID.
+export function summaryPrompt(handoffId: string, room: number, unit: string, characters = false) {
+  return ['系统交接请求（交接号 ' + handoffId + '）：这个岗位要换一个新的 Agent 接手。',
+    '请直接在这次回复里写交接摘要：你在做什么、做到哪一步、接下来要做什么。新 Agent 上岗时只会看到这次回复的全文，需要更多细节时会自己查记忆。',
+    '不要处理来信，也不要调用工具改动任何东西。',
+    characters ? '回复全文不能超过 ' + room + ' 个字符（中英文都按 1 个字符算），超出时交接失败。'
+      : '回复全文不能超过 ' + room + ' 个计量单位（计量方式 ' + unit + (unit === 'utf8-bytes-v1' ? '，按 UTF-8 字节计' : '') + '），超出时交接失败。'].join('\n');
 }
 
 // Prepare under the world writer's snapshot. Reuse the saved package on retry.
@@ -596,7 +628,6 @@ export function prepareHandoffMaterial(db: DatabaseSync, tx: TransactionReader, 
       ...(correctionTopic !== undefined && { correctionTopic }) };
   });
   const { handoffId, sourceWatermark, target, encoder } = request;
-  // Include the same mailbox and memory instructions and separators that reach the vendor.
-  const toolDescriptions = target.toolDescriptions + (input.settings ? '\n\n' : '') + mailboxTools(input) + '\n\n';
-  return carryHandoffInput({ handoffId, sourceWatermark, target: { ...target, toolDescriptions }, input, candidates }, encoder);
+  return carryHandoffInput({ handoffId, sourceWatermark, target: { ...target, mailboxDescriptions: mailboxDescriptions(input) }, input,
+    candidates }, encoder);
 }

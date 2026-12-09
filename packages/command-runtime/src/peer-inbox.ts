@@ -5,9 +5,9 @@ import { checkInboundPeerMail, peerCommandKey, type AuthenticatedMailLink, type 
   type PeerMailAcknowledgement, type PeerMailContent, type PeerMailEnvelope, type PeerMailRecord } from '@rawdesk/contracts/devices';
 import type { Assignment, Delivery, RemoteAssignmentRef } from '@rawdesk/contracts/work';
 import * as work from '@rawdesk/assignments/work';
-import { sameWorld } from '@rawdesk/conversations/members';
+import { closedRecipientHint, sameWorld } from '@rawdesk/conversations/members';
 import { groupFields } from '@rawdesk/organization/relations';
-import { canReceiveOffer } from '@rawdesk/organization/workers';
+import { canReceiveOffer, isClosedWorker } from '@rawdesk/organization/workers';
 import { execute } from './execute.js';
 import { checkPeerAudience, joinMailChanges, peerChange, peerFailure, peerLetter, type PeerMailIndex } from './peer-outbox.js';
 import type { DomainChanges, TransactionPort, TransactionReader, WriteTransaction } from './ports.js';
@@ -41,10 +41,17 @@ function includesRole(roles: readonly RoleAddress[], role: RoleAddress) {
   return roles.some(r => isDeepStrictEqual(r, role));
 }
 
-function addressesParticipants(message: Content['message'], participants: RoleAddress[], sendingRole: RoleAddress) {
+function addressesParticipants(
+  message: Content['message'],
+  participants: RoleAddress[],
+  sendingRole: RoleAddress,
+  mayOmitWorld?: WorldAddress,
+) {
   // A role already has its sent copy. When the owner acts, that role needs a recipient copy too.
+  // On return delivery, the sender's world may also omit a bystander Worker it has since closed.
   return participants.every(role => includesRole(message.recipients, role) ||
-      (message.sender.kind === 'role' && isDeepStrictEqual(role, sendingRole))) &&
+      (message.sender.kind === 'role' && isDeepStrictEqual(role, sendingRole)) ||
+      (mayOmitWorld !== undefined && sameWorld(role, mayOmitWorld) && !isDeepStrictEqual(role, sendingRole))) &&
     message.recipients.every(role => includesRole(participants, role));
 }
 
@@ -95,7 +102,7 @@ function incomingDelivery(tx: TransactionReader, mail: PeerMailRecord, content: 
       delivery.assignmentId !== assignmentId || delivery.commandId !== mail.commandId ||
       !isDeepStrictEqual(delivery.mail, { ...origin, messageId: message.messageId }) ||
       !includesRole(message.recipients, origin.role) || !isDeepStrictEqual(message.mentions, [origin.role]) ||
-      !addressesParticipants(message, original.participants, original.assignee)) {
+      !addressesParticipants(message, original.participants, original.assignee, mail.source)) {
     throw peerFailure('INVALID_ARGUMENT', 'peer.delivery');
   }
   const saved = readPeerAssignment(tx, original);
@@ -146,15 +153,26 @@ function fileIncoming(tx: TransactionReader, index: PeerMailIndex, envelope: Pee
   if (used && tx.readMessageOrigin!(localId)) throw peerFailure('WRITE_CONFLICT', 'peer.messageId');
   const dispatch = content.kind === 'dispatch' ? incomingDispatch(tx, mail, content) : undefined;
   const delivery = content.kind === 'delivery' ? incomingDelivery(tx, mail, content, localId) : undefined;
+  const localRecipients = message.recipients.filter(role => sameWorld(role, tx.world));
+  const closedLocal = localRecipients.filter(role => isClosedWorker(tx, role));
+  if (closedLocal.length > 0) {
+    const mentionedClosed = message.mentions?.some(role => sameWorld(role, tx.world) && isClosedWorker(tx, role)) ?? false;
+    if (mentionedClosed || closedLocal.length === localRecipients.length) {
+      throw Object.assign(peerFailure('INVALID_ARGUMENT', 'peer.recipients'), { hint: closedRecipientHint });
+    }
+  }
+  const activeRecipients = closedLocal.length > 0
+    ? message.recipients.filter(role => !(sameWorld(role, tx.world) && isClosedWorker(tx, role)))
+    : message.recipients;
   const localRole = content.original
     ? (delivery ? content.original.origin.role : content.original.assignee)
-    : message.recipients.find(role => sameWorld(role, tx.world));
+    : activeRecipients.find(role => sameWorld(role, tx.world));
   const home = directory(tx, localRole, delivery?.assignment);
-  const { workspace, causeId, causeKind, mentions, recipients, body } = message;
+  const { workspace, causeId, causeKind, mentions, body } = message;
   // The original letter retains the issuer's group. Only a group owned by this
   // world can select a local round; a return gets it from the actual assignment.
   const letter = peerLetter(tx, mail.commandId, message.sender, {
-    ...home.owner, conversationId: dispatch?.conversationId ?? message.conversationId, messageId: localId, body, recipients,
+    ...home.owner, conversationId: dispatch?.conversationId ?? message.conversationId, messageId: localId, body, recipients: activeRecipients,
     ...(workspace && { workspace }), ...(delivery && groupFields(delivery.assignment)),
     ...(mentions && { mentions }), ...(causeKind && { causeKind }),
     ...(causeId && { causeId: dispatch ? remoteAssignmentKey(content.original!) : causeId }),

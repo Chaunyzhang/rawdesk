@@ -101,3 +101,25 @@ async function readGlobalMcpNames(configRoot: string): Promise<string[]> {
 }
 
 export const codexThreadPolicy = { sandbox: 'danger-full-access', approvalPolicy: 'untrusted', approvalsReviewer: 'user' } as const;
+
+// Codex's three presets, named as Codex names them. A preset sets only the sandbox: approvalPolicy stays
+// untrusted in every mode, so each untrusted command still reaches the engine's irreversible-list check.
+// Full Access is what a role without a chosen mode runs.
+export const codexPermissionModes = [
+  { mode: 'read-only', displayName: 'Read Only', description: 'Read files and run safe commands; ask before editing or going further.', asks: true, sandbox: 'read-only' },
+  { mode: 'auto', displayName: 'Auto', description: 'Edit and run commands in the working directory; ask before going beyond it.', asks: true, sandbox: 'workspace-write' },
+  { mode: 'full-access', displayName: 'Full Access', description: 'Edit files and run commands anywhere without asking.', asks: false, isDefault: true, sandbox: 'danger-full-access' },
+] as const;
+
+export function codexSandbox(mode: string | undefined): (typeof codexPermissionModes)[number]['sandbox'] {
+  return codexPermissionModes.find(row => row.mode === mode)?.sandbox ?? codexThreadPolicy.sandbox;
+}
+
+// Under a preset that asks, Codex's own request to go beyond its sandbox is put to the owner: a file change or
+// a permission request, or a command that carries a reason (an escalation or a retry outside the sandbox).
+// A plain untrusted-command check stays with the engine, which allows it unless the owner's list names it.
+export function codexAsksOwner(mode: string | undefined, method: string, params: Record<string, unknown>): boolean {
+  if (!codexPermissionModes.find(row => row.mode === mode)?.asks) return false;
+  if (method !== 'item/commandExecution/requestApproval') return true;
+  return (typeof params.reason === 'string' && params.reason.length > 0) || params.networkApprovalContext != null;
+}

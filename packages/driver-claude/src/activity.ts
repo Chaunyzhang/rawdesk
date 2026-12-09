@@ -2,8 +2,11 @@ import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import type { ActivityDetail, RoundActivity, ToolProgress, ToolResult, VendorRoundRef } from '@rawdesk/contracts/driver';
 
 type Target = VendorRoundRef;
-type Call = { target: Target; name: string; file?: string };
-export type ActivityOwners = { calls: Record<string, Call>; tasks: Record<string, Target>; listed?: Record<string, Target>; agentTasks?: Record<string, true> };
+// parent: the Agent call whose subagent made this call. task: the background task an async Agent call launched.
+type Call = { target: Target; name: string; file?: string; parent?: string; task?: string };
+// background: agent tasks the CLI runs after their launching call returned.
+export type ActivityOwners = { calls: Record<string, Call>; tasks: Record<string, Target>; listed?: Record<string, Target>;
+  agentTasks?: Record<string, true>; background?: Record<string, true> };
 type Report = Omit<RoundActivity, 'header'> | Omit<ToolResult, 'header'> | Omit<ToolProgress, 'header'>;
 
 function object(value: unknown): Record<string, unknown> {
@@ -14,6 +17,10 @@ function object(value: unknown): Record<string, unknown> {
 const key = (id: string) => '/' + id;
 const agentTool = (name: string) => name === 'Agent' || name === 'Task';
 function forgetAgentTask(owners: ActivityOwners, id: string) {
+  if (owners.background?.[id]) {
+    delete owners.background[id];
+    if (!Object.keys(owners.background).length) delete owners.background;
+  }
   if (!owners.agentTasks?.[id]) return;
   delete owners.agentTasks[id];
   if (!Object.keys(owners.agentTasks).length) delete owners.agentTasks;
@@ -43,7 +50,8 @@ export function observeActivity(msg: SDKMessage, sequence: number, active?: Targ
         const { name, id, input } = block;
         if (owners && target) {
           const path = object(input).file_path ?? object(input).notebook_path;
-          owners.calls[key(id)] = { target, name, ...(editTool(name) && typeof path === 'string' && { file: path }) };
+          owners.calls[key(id)] = { target, name, ...(editTool(name) && typeof path === 'string' && { file: path }),
+            ...(parent.parentToolCallId && { parent: parent.parentToolCallId }) };
         }
         add(target, suffix, { kind: name === 'Bash' || name === 'PowerShell' ? 'command' : agentTool(name) ? 'subagent' : 'toolCall',
           toolName: name, toolCallId: id }, JSON.stringify(input) ?? '厂商未提供');
@@ -67,7 +75,11 @@ export function observeActivity(msg: SDKMessage, sequence: number, active?: Targ
       const bg = data.backgroundTaskId ?? (data.status === 'async_launched' || data.status === 'remote_launched' ? data.agentId : undefined);
       if (typeof bg === 'string' && owners) {
         owners.tasks[key(bg)] = owner;
-        if (call && agentTool(call.name)) (owners.agentTasks ??= {})[key(bg)] = true;
+        if (call && agentTool(call.name)) {
+          (owners.agentTasks ??= {})[key(bg)] = true;
+          (owners.background ??= {})[key(bg)] = true;
+          call.task = bg;
+        }
       }
       reports.push({ kind: 'driver.toolResult', target: owner, sourceRef: ref, toolCallId: id,
         activity: { kind: 'toolResult', toolCallId: id, ...parent, ...(call && { toolName: call.name }),
@@ -83,7 +95,7 @@ export function observeActivity(msg: SDKMessage, sequence: number, active?: Targ
       const owner = owners?.tasks[id] ?? owners?.listed?.[id] ?? (task.parent_task_id ? owners?.tasks[key(task.parent_task_id)] : undefined) ?? active;
       if (owners && owner) owners.tasks[id] = listed[id] = owner;
       const agent = task.task_type === 'local_agent' || !!task.subagent_type;
-      if (owners && agent) (owners.agentTasks ??= {})[id] = true;
+      if (owners && agent) (owners.agentTasks ??= {})[id] = (owners.background ??= {})[id] = true;
       add(owner, '/task/' + task.task_id, { kind: agent ? 'subagent' : 'backgroundTask', taskId: task.task_id }, JSON.stringify(task));
     }
     if (owners) {
@@ -105,9 +117,15 @@ export function observeActivity(msg: SDKMessage, sequence: number, active?: Targ
     const agent = owners?.agentTasks?.[key(id)] || ('task_type' in msg && msg.task_type === 'local_agent') ||
       (msg.subtype === 'task_started' && msg.subagent_type) || (tool && agentTool(owners?.calls[key(tool)]?.name ?? ''));
     if (agent && owners) (owners.agentTasks ??= {})[key(id)] = true;
+    const moved = msg.subtype === 'task_started' ? msg.is_backgrounded : msg.subtype === 'task_updated' ? msg.patch?.is_backgrounded : undefined;
+    if (agent && owners && moved === true) (owners.background ??= {})[key(id)] = true;
     add(target, '', { kind: agent ? 'subagent' : 'backgroundTask', taskId: id, ...(tool && { toolCallId: tool }) }, JSON.stringify(msg));
     if (owners && msg.subtype === 'task_notification') {
       delete owners.tasks[key(id)];
+      if (owners.background?.[key(id)]) {
+        delete owners.background[key(id)];
+        if (!Object.keys(owners.background).length) delete owners.background;
+      }
       if (!owners.listed?.[key(id)]) forgetAgentTask(owners, key(id));
       if (tool) delete owners.calls[key(tool)];
     }

@@ -13,12 +13,15 @@ import { checkInboundHeader, type AuthenticatedRoundLink, type BudgetPort, type 
 import { agentName, failureBody, organizationName, openReminder } from '@rawdesk/owner-inbox/system-messages';
 import type { SourceKey } from '@rawdesk/memory/originals';
 import { messageSource } from './message-source.js';
+import { readSummary, summaryRef } from '@rawdesk/occupancy/handoff';
+import { handoffInputRef, placementRef } from '@rawdesk/occupancy/attempt';
 import { record } from '@rawdesk/owner-inbox/item';
-import { observeProviderRequest, observeProviderSession, publicForm, closeProviderRequests } from './provider-requests.js';
-import { advanceMailPosition, attemptRef, batchRef, deliveryRef, inputRef, intentRef, openInputRef, put, refreshWake, requeueUnsentMail,
+import { endedRoundMeterSession, observeProviderRequest, observeProviderSession, publicForm, closeProviderRequests } from './provider-requests.js';
+import { recordVendorTurn } from './vendor-turn.js';
+import { attemptRef, batchRef, deliveryRef, inputRef, intentRef, openInputRef, put, refreshWake, requeueUnsentMail,
   type FrozenLetterState, type MailIntent, type RoundBatch } from './wake.js';
 
-type Report = Exclude<DriverReport, D.DriverCheckpoint> | D.RoundOpenedV2 | D.FormPending | D.SubagentReport | D.UsageReport;
+type Report = Exclude<DriverReport, D.DriverCheckpoint> | D.RoundOpenedV2 | D.FormPending | D.SubagentReport | D.UsageReport | D.VendorTurnReport;
 export { batchRef };
 export type MailBatch = { target: D.VendorRoundRef; promptId: string; messageIds: [string, ...string[]] };
 
@@ -34,6 +37,7 @@ const reportSchemas = {
   'driver.activity': 'RoundActivity', 'driver.toolProgress': 'ToolProgress', 'driver.usage': 'DriverUsage', 'driver.toolResult': 'ToolResult',
   'driver.approvalPending': 'ApprovalPending', 'driver.formPending': 'FormPending',
   'driver.meterReading': 'UsageReport', 'driver.subagent': 'SubagentReport', 'driver.terminal': 'RoundTerminal',
+  'driver.vendorTurn': 'VendorTurnReport',
 } satisfies Record<Report['kind'], string>;
 
 export class InvalidDriverReport extends Error {}
@@ -90,7 +94,7 @@ function readBatchLetterState(tx: TransactionReader, role: RoleAddress, attemptI
   if (receipt?.status === 'received') return { state: 'vendorAccepted' };
 }
 
-function recordInput(db: DatabaseSync, tx: WriteTransaction, intent: MailIntent, attempt: RoundAttempt,
+function recordInput(tx: WriteTransaction, intent: MailIntent, attempt: RoundAttempt,
   report: D.VendorAccepted | D.InputConsumed,
   ended = Boolean(attempt.terminalSourceId) || attempt.state === 'terminated' || attempt.state === 'needsReconciliation') {
   const consumed = report.kind === 'driver.consumed';
@@ -113,8 +117,6 @@ function recordInput(db: DatabaseSync, tx: WriteTransaction, intent: MailIntent,
       if (state) letters[id] = state;
     }
   }
-  let newlyConsumed = false;
-
   for (const id of new Set(report.messageIds)) {
     const ref = deliveryRef(id, role.roleId);
     const binding = tx.readRow(inputRef(ref))?.value;
@@ -127,7 +129,6 @@ function recordInput(db: DatabaseSync, tx: WriteTransaction, intent: MailIntent,
       if (!delivery) {
         if (frozenState !== 'consumed') throw new InvalidDriverReport('Missing delivery receipt for input confirmation');
       } else if (delivery.status !== 'consumed' && (consumed || delivery.status === 'pending')) {
-        if (consumed) newlyConsumed = true;
         put(tx, ref, { ...delivery, status: consumed ? 'consumed' : 'received', commitSequence: tx.commitSequence });
       }
     }
@@ -156,7 +157,6 @@ function recordInput(db: DatabaseSync, tx: WriteTransaction, intent: MailIntent,
     };
     if (!isDeepStrictEqual(open, nextOpen)) put(tx, openRef, nextOpen);
   }
-  if (newlyConsumed) advanceMailPosition(db, tx, role);
   if (batch) return attempt.inputState;
   const states = intent.messageIds.map(id => {
     if (letters[id]) return letters[id].state;
@@ -198,6 +198,33 @@ function original(tx: WriteTransaction, intent: MailIntent, attempt: RoundAttemp
 
 // Run on Task-5's world writer. The authenticated driver supplies its tree
 // separately from the report. EngineLink.deliver completes only after COMMIT.
+// A successor's first input is a system step. Once the round that claimed it has delivered it, it is removed.
+function clearFirstInput(tx: WriteTransaction, round: D.RoundRef) {
+  const head = tx.readRow(placementRef(round.role))?.value;
+  if (typeof head?.handoffId !== 'string') return;
+  const ref = handoffInputRef(head.handoffId);
+  const row = tx.readRow(ref);
+  if (row?.value.attemptId === round.attemptId) tx.apply({ deletes: [{ ref, expectedVersion: row.version }] });
+}
+
+// Reports that show the outgoing Agent is writing. An open before input does not count.
+const writing = new Set(['driver.cancelReady', 'driver.activity', 'driver.toolResult', 'driver.toolProgress', 'driver.approvalPending',
+  'driver.formPending', 'driver.subagent', 'driver.vendorReply']);
+
+// A summary handoff follows its round's own reports. The first terminal decides it, whether or not writing was seen.
+function summaryReport(tx: WriteTransaction, intent: MailIntent, attempt: RoundAttempt, report: Report) {
+  const found = readSummary(tx, intent.round.role);
+  const summary = found?.summary;
+  if (!summary || summary.attemptId !== intent.round.attemptId || summary.outcome) return;
+  if (report.kind === 'driver.terminal') {
+    if (attempt.terminalSourceId) return;
+    const outcome = report.state === 'completed' ? (report.finalText?.trim() ? { reply: report.finalText } : { reason: 'emptyReply' as const }) :
+      report.state === 'interrupted' ? { reason: 'interrupted' as const } :
+      { reason: report.error?.code === 'ACCOUNT_LOGIN_REQUIRED' ? 'accountOffline' as const : 'roundFailed' as const };
+    put(tx, summaryRef(intent.round.role), { ...summary, outcome });
+  } else if (summary.phase === 'opening' && writing.has(report.kind)) put(tx, summaryRef(intent.round.role), { ...summary, phase: 'writing' });
+}
+
 export function ingestReport(db: DatabaseSync, tx: WriteTransaction, budget: BudgetPort & Partial<Pick<import('@rawdesk/command-runtime/pricing-ports').PricingPort, 'recordMeter'>>,
   link: AuthenticatedRoundLink, tree: D.TreeRef, report: Report, occurredAtMs = Date.now()): D.ReportACK {
   if (!report || typeof report !== 'object') throw new InvalidDriverReport('Invalid driver report');
@@ -240,7 +267,10 @@ export function ingestReport(db: DatabaseSync, tx: WriteTransaction, budget: Bud
       throw new InvalidDriverReport('Vendor round mismatch');
     if (!target || (!target.vendorRoundId && report.target.vendorRoundId)) put(tx, ref, report.target);
   }
-  if ('session' in report) observeProviderSession(tx, id, tree, report.session);
+  // A turn the CLI started after this round ended can come from the host that serves the next round on the same tree.
+  const session = report.kind === 'driver.vendorTurn' ? endedRoundMeterSession(tx, link, report) ?? report.session
+    : 'session' in report ? report.session : undefined;
+  if (session) observeProviderSession(tx, id, tree, session);
   let inputState = attempt.inputState;
   let nextState = attempt.state;
   if (report.kind !== 'driver.terminal' && report.kind !== 'driver.openRejected' && report.kind !== 'driver.vendorReply' &&
@@ -250,6 +280,7 @@ export function ingestReport(db: DatabaseSync, tx: WriteTransaction, budget: Bud
         holder.sessionId === intent.round.sessionId) nextState = 'inRound';
   }
   const inputEnded = Boolean(attempt.terminalSourceId) || nextState === 'terminated' || nextState === 'needsReconciliation';
+  if (intent.summary) summaryReport(tx, intent, attempt, report);
   switch (report.kind) {
     case 'driver.openRejected':
       tx.apply(rejectRound(tx, { permit, header: send.header as D.FrameHeader }, report));
@@ -261,12 +292,17 @@ export function ingestReport(db: DatabaseSync, tx: WriteTransaction, budget: Bud
           report.runtime.accountConfigVersion !== permit.binding.accountConfigVersion)
         throw new InvalidDriverReport('Wrong original open or account');
       confirmWorkspaceIdentity(tx, intent.workspace, report.workspaceIdentity);
+      // An adopted turn has no input to wait for: the vendor already took it, as the turn's ID shows.
+      if (intent.vendorTurn) inputState = 'consumed';
       break;
     case 'driver.accepted':
     case 'driver.consumed':
-      inputState = recordInput(db, tx, intent, attempt, report, inputEnded);
+      inputState = recordInput(tx, intent, attempt, report, inputEnded);
       break;
     case 'driver.cancelReady':
+      break;
+    case 'driver.vendorTurn':
+      recordVendorTurn(tx, intent, report);
       break;
     case 'driver.vendorReply':
       observeProviderRequest(tx, intent, report);
@@ -327,7 +363,7 @@ export function ingestReport(db: DatabaseSync, tx: WriteTransaction, budget: Bud
         tx.apply({ rows: closeProviderRequests(db, tx, intent.round.attemptId, occurredAtMs) });
         if (report.error) notifyFailure(tx, intent, permit, report.error, report.sourceRef);
         if (report.finalText !== undefined) {
-          const replyTo = intent.occurrence ? undefined : messageSource(db, tx.world, intent.causeId);
+          const replyTo = intent.occurrence || intent.summary || intent.vendorTurn ? undefined : messageSource(db, tx.world, intent.causeId);
           original(tx, intent, attempt, report, report.sourceRef, 'reply', report.finalText, occurredAtMs, undefined, replyTo);
         }
         if (tx.readRow({ domain: 'occupancy.current', id: intent.round.role.roleId })?.value.attemptId === id)
@@ -337,6 +373,7 @@ export function ingestReport(db: DatabaseSync, tx: WriteTransaction, budget: Bud
     default:
       throw new Error('Unsupported driver report');
   }
+  if (report.kind === 'driver.terminal' || inputState === 'consumed' || inputState === 'vendorAccepted') clearFirstInput(tx, intent.round);
   if (report.kind === 'driver.terminal' || report.kind === 'driver.openRejected') {
     resolveInvalidReport(tx, id);
   } else if (report.kind !== 'driver.vendorReply') {

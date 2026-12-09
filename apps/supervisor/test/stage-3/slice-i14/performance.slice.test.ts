@@ -40,12 +40,12 @@ it('measures first page and idle deliveries in a fresh world', async () => {
       return { ...page, engineToReceiptMs: page.receiptMs - mark.receivedMs,
         clientToEngineMs: mark.receivedMs - page.startedMs, commandId: String(mark.commandId), receivedMs: Number(mark.receivedMs) };
     },
-    async deliveries(client, world, workspace, db, root) {
+    async deliveries(client, world, workspace, db, root, waitFor) {
       const rows = db.prepare("SELECT receipt_json FROM command_receipts WHERE request_json->>'$.method'='organization.create'").all();
       expect(rows).toHaveLength(1);
       const creation = JSON.parse(String(rows[0]!.receipt_json));
       expect(creation).toMatchObject({ status: 'applied', result: { world } });
-      return { creation, ...await measureDeliveries(client, world, workspace, db, root, hotCount) };
+      return { creation, ...await measureDeliveries(client, world, workspace, db, root, hotCount, waitFor) };
     },
   }, artifact);
   expect(page.commandId).toBe(deliveries.creation.commandId);

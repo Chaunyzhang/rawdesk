@@ -12,12 +12,13 @@ import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { peerMailRoutes } from '../../src/peer-mail.js';
 import { identity } from '../stage-3/task-17/lan-fixture.js';
+import { finishLetter } from '../stage-3/task-3g-14/fixture.js';
 
 const load = (path: string) => import(new URL('../../../../' + path, import.meta.url).href);
-const [{ A, B, pairPorts, proofWorld, editor }, { letters }, { completePeerLetter }, { peerSendReleased }, { worldPeerMail },
+const [{ A, B, pairPorts, proofWorld, editor }, { letters }, { peerSendReleased }, { worldPeerMail },
   { readWorldView }, { put }, { trustRef }, { worldFile }, { worldCommit }] = await Promise.all([
   'apps/engine/test/stage-3/task-18/fixture.ts', 'apps/engine/test/stage-3/task-18/letters.ts',
-  'packages/command-runtime/src/peer-inbox.ts', 'packages/command-runtime/src/peer-outbox.ts',
+  'packages/command-runtime/src/peer-outbox.ts',
   'apps/engine/src/execution/peer-receive.ts', 'apps/engine/src/runtime/world-views.ts', 'apps/engine/src/execution/wake.ts',
   'packages/domains/privacy/src/device-trust.ts', 'apps/engine/src/runtime/writer-config.ts', 'apps/engine/src/runtime/writer-commands.ts',
 ].map(load));
@@ -52,24 +53,6 @@ function deliveryStatus(store: Store, role: object, params: object) {
     return readWorldView(store.db, tx, { request: { protocolMajor: 1, commandId: randomUUID(), method: 'conversation.deliveryStatus',
       target: role, params }, caller: store.owner, trustedOwner: true });
   } finally { store.db.exec('COMMIT'); }
-}
-
-// Stands in for G15's deletion transaction: the device record gets the completion position in a real writer
-// commit, then the letter's transport rows are removed and the completion marker stays.
-function finishLetter(store: Store, id: string) {
-  const letter = row(store.db, 'devices.peerLetter', id);
-  const message = row(store.db, 'conversations.message', letter.messageId);
-  const position = store.commit('test.finishLetter', (tx: any) => {
-    const completed = { commitSequence: tx.commitSequence, ordinal: 0 };
-    completePeerLetter(tx, id, completed);
-    return completed;
-  });
-  for (const domain of ['execution.mailInput', 'conversations.roundDelivery', 'conversations.delivery'])
-    store.db.prepare("DELETE FROM current_rows WHERE domain=? AND value_json ->> '$.messageId'=?").run(domain, letter.messageId);
-  store.db.prepare("DELETE FROM current_rows WHERE domain='conversations.message' AND id=?").run(letter.messageId);
-  store.db.prepare('INSERT INTO memory_message_completions(world_id, message_id, conversation_id, commit_sequence, ordinal) VALUES (?,?,?,?,?)')
-    .run(store.world.worldId, letter.messageId, message.conversationId, position.commitSequence, position.ordinal);
-  return { position, messageId: letter.messageId, conversationId: message.conversationId };
 }
 
 it.each(['beforeWriter', 'afterCommit'] as const)('confirms the finished letter at both ends by its original number after losing the processed acknowledgement %s',
@@ -187,7 +170,6 @@ it.each(['beforeWriter', 'afterCommit'] as const)('confirms the finished letter 
       }
       expect(written(a.db)).toEqual(before);
       expect(row(a.db, 'devices.peerSendState', sent)).toEqual(state);
-      expect(all(a.db, 'budget.posting')).toEqual([]);
 
       // Unpairing afterwards leaves the receiver's finished letter and its device record in place.
       b.commit('test.unpair', (tx: any) => put(tx, trustRef(from.address), { ...row(b.db, 'devices.trust', trustRef(from.address).id), paired: false }));

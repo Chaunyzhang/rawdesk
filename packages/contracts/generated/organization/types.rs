@@ -118,6 +118,15 @@ pub struct HarnessSelection {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+
+    /// The Agent's own permission mode, by the ID the Agent reports; null clears it, so the
+    /// Agent starts in its usual setup and RawDesk answers its permission questions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
+
+    /// Reasoning effort for the selected model; null selects the vendor default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
 }
 
 /// The stable ID and first committed version of the new node or role.
@@ -150,6 +159,51 @@ pub struct InstalledSkillVersion {
     pub source: WorkspaceRef,
 
     pub version: String,
+}
+
+/// Desired settings. The occupancy records their observed application independently.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoleSettings {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub configurations: Option<Vec<NamedConfiguration>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selected_configuration: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skills: Option<Vec<SkillRef>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub soul: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NamedConfiguration {
+    pub name: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role_description: Option<String>,
+}
+
+/// An exact installed content version, independent of the current package pointer.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillRef {
+    pub package_id: String,
+
+    pub version: String,
+}
+
+/// Business rules on a node.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeSettings {
+    pub business_rules: String,
 }
 
 /// The current objects of the world next to the Stage-1 role list and preferred workspace.
@@ -190,7 +244,7 @@ pub struct OrganizationObject {
     pub provenance: Option<ObjectProvenance>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub settings: Option<RoleSettings>,
+    pub settings: Option<ObjectSettings>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub settings_version: Option<i64>,
@@ -323,10 +377,11 @@ pub enum RawOverlayProvenanceOrigin {
     Preset,
 }
 
-/// Desired settings. The occupancy records their observed application independently.
+/// Stored or revised object settings, narrowed by subject.kind to RoleSettings or
+/// NodeSettings.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RoleSettings {
+pub struct ObjectSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub business_rules: Option<String>,
 
@@ -346,31 +401,6 @@ pub struct RoleSettings {
     pub soul: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct NamedConfiguration {
-    pub harness: String,
-
-    pub model: String,
-
-    pub name: String,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reasoning_effort: Option<String>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub role_description: Option<String>,
-}
-
-/// An exact installed content version, independent of the current package pointer.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SkillRef {
-    pub package_id: String,
-
-    pub version: String,
-}
-
 /// Stable object inside the addressed world.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OrganizationSubject {
@@ -379,8 +409,8 @@ pub struct OrganizationSubject {
     pub kind: OrganizationSubjectKind,
 }
 
-/// Editable fields. A supplied roots or relations collection replaces the collection for
-/// this object.
+/// Stored object values. A supplied roots or relations collection replaces the collection
+/// for this object.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OrganizationChanges {
@@ -460,7 +490,7 @@ pub struct UpdateOrganizationParams {
     pub avatar: Option<RoleAvatarChange>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub changes: Option<OrganizationChanges>,
+    pub changes: Option<UpdateOrganizationChanges>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub restore_version: Option<i64>,
@@ -477,6 +507,36 @@ pub struct RoleAvatarChange {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub clear: Option<bool>,
+}
+
+/// Editable fields for organization.update. Passing null for office, roots, or defaultRoot
+/// removes the field to inherit from the parent layer.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateOrganizationChanges {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_root: Option<WorkspaceRef>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub execution_scope: Option<ExecutionScope>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub office: Option<WorkspaceRef>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permission_tags: Option<Vec<String>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relations: Option<Vec<OrganizationRelation>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub responsibility: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub roots: Option<WorkspaceRoots>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -504,7 +564,7 @@ pub struct ReviseSettingsParams {
     pub restore_version: Option<i64>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub settings: Option<RoleSettings>,
+    pub settings: Option<ObjectSettings>,
 
     pub subject: OrganizationSubject,
 }

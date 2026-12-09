@@ -9,7 +9,7 @@ import type { ChunkManifest, ScopedArtifactRef } from '@rawdesk/contracts/work';
 import { membershipRef, sendMessage, type ConversationMembership } from '@rawdesk/conversations/mailbox';
 import { sameWorld } from '@rawdesk/conversations/members';
 import { queuedDelivery, recordDelivery } from '@rawdesk/conversations/delivery';
-import { hasRole } from '@rawdesk/organization/workers';
+import { hasRole, isClosedWorker } from '@rawdesk/organization/workers';
 import { mailWakeupRef, markMailPending } from '@rawdesk/wakeups/mail';
 import { membershipVersionRef } from './collaboration-ports.js';
 import type { CommandHandler } from './execute.js';
@@ -72,7 +72,7 @@ export function peerLetter(tx: TransactionReader, commandId: string, sender: Mes
   if (frozenVersion !== undefined && !membership) throw peerFailure('WRITE_CONFLICT', 'peer.membership');
   const sent = sendMessage({ method: 'conversation.send', protocolMajor: 1, commandId, target: tx.world, params }, {
     ...directory, sender, peer: { ...peer, frozenMembership: frozenVersion !== undefined },
-    commitSequence: tx.commitSequence, hasRole: role => hasRole(tx, role),
+    commitSequence: tx.commitSequence, hasRole: role => hasRole(tx, role), closed: role => isClosedWorker(tx, role),
     ...(membership && { membership: { value: membership.value as ConversationMembership, version: frozenVersion ?? membership.version } }),
   });
   const wakes = sent.wakeRecipients.flatMap(role => {

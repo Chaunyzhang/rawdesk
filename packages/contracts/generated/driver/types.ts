@@ -105,8 +105,13 @@ export type DriverCapabilities = {
     formReply:             boolean;
     interrupt:             boolean;
     intervene:             boolean;
-    permissionReply:       boolean;
-    stopSubagent:          boolean;
+    /**
+     * Without permissionReply, the host still takes a permission reply for a request it
+     * reported with ownerAsk.
+     */
+    ownerAskReply?:  boolean;
+    permissionReply: boolean;
+    stopSubagent:    boolean;
 }
 
 export type DriverCheckpointKind = "driver.checkpoint";
@@ -227,9 +232,19 @@ export type InputConsumed = {
 export type InputConsumedKind = "driver.consumed";
 
 export type ApprovalPending = {
-    header:          FrameHeader;
-    input?:          { [key: string]: unknown };
-    kind:            ApprovalPendingKind;
+    /**
+     * An earlier callback of this same call already checked the owner's irreversible list
+     * (Claude's can_use_tool after PreToolUse).
+     */
+    brakeChecked?: boolean;
+    header:        FrameHeader;
+    input?:        { [key: string]: unknown };
+    kind:          ApprovalPendingKind;
+    /**
+     * The Agent asks the user about this call under the permission mode the role chose. An
+     * unlisted call then waits for the owner's answer instead of being allowed.
+     */
+    ownerAsk?:       boolean;
     parameterDigest: string;
     sourceRef:       string;
     target:          VendorRoundRef;
@@ -589,14 +604,104 @@ export type RoundBinding = {
     execution:            InstanceAddress;
     grantVersion:         number;
     model:                string;
-    relationVersion:      number;
-    round:                RoundRef;
-    ruleVersion:          number;
-    scope:                ScopeKind;
-    scopeId?:             string;
-    settingsVersion:      string;
-    worldId:              string;
+    /**
+     * The Agent's own permission mode for this round; absent when none was chosen.
+     */
+    permissionMode?: string;
+    /**
+     * Reasoning effort for this model; absent uses the vendor default.
+     */
+    reasoningEffort?: string;
+    relationVersion:  number;
+    round:            RoundRef;
+    ruleVersion:      number;
+    scope:            ScopeKind;
+    scopeId?:         string;
+    settingsVersion:  string;
+    worldId:          string;
 }
+
+/**
+ * A turn the vendor CLI started on its own after its round ended, for example on a
+ * background task's notification. target is that ended round. The host keeps the turn's
+ * output until the engine adopts it as a new round or declines it. joined: the turn ran on
+ * joinedRound before that round's own input. ended: the vendor closed before any decision.
+ */
+export type VendorTurnReport = {
+    /**
+     * The notifications the turn answers, as the vendor named them.
+     */
+    cause:         Cause;
+    event:         VendorTurnReportEvent;
+    header:        FrameHeader;
+    joinedRound?:  RoundRef;
+    kind:          VendorTurnReportKind;
+    session:       HostSession;
+    sourceRef:     string;
+    target:        VendorRoundRef;
+    vendorClosed?: boolean;
+    vendorTurnId:  string;
+}
+
+/**
+ * The notifications the turn answers, as the vendor named them.
+ */
+export type Cause = {
+    origin?: string;
+    runIds:  string[];
+    taskIds: string[];
+}
+
+export type VendorTurnReportEvent = "started" | "joined" | "ended";
+
+export type VendorTurnReportKind = "driver.vendorTurn";
+
+/**
+ * The hosting process launch and original vendor process instance are independent of the
+ * engine connection.
+ */
+export type HostSession = {
+    driverLaunchId:   string;
+    tree:             TreeRef;
+    vendorInstanceId: string;
+}
+
+/**
+ * Open a round on a vendor turn already running in this session. It carries no input: the
+ * vendor started the turn itself.
+ */
+export type AdoptVendorTurn = {
+    header: FrameHeader;
+    kind:   AdoptVendorTurnKind;
+    /**
+     * Lowercase hexadecimal SHA-256 of the UTF-8 canonicalJson of {permit, tree, workspace,
+     * vendorTurnId}. Both endpoints use adoptDigest.
+     */
+    parameterDigest: string;
+    permit:          RoundPermit;
+    tree:            TreeRef;
+    vendorTurnId:    string;
+    workspace:       WorkspaceRef;
+}
+
+export type AdoptVendorTurnKind = "driver.adoptVendorTurn";
+
+/**
+ * The engine does not open a round on this vendor turn. The host records its speech on the
+ * ended round target. treeChanged and roleChanged also interrupt the turn.
+ */
+export type DeclineVendorTurn = {
+    header:       FrameHeader;
+    kind:         DeclineVendorTurnKind;
+    reason:       Reason;
+    target:       VendorRoundRef;
+    tree:         TreeRef;
+    vendorTurnId: string;
+}
+
+export type DeclineVendorTurnKind = "driver.declineVendorTurn";
+
+export type Reason = "treeChanged" | "roleChanged" | "handoff" | "openFailed";
 
 /**
  * The original request, observed runtime and directory are independently addressable.
@@ -636,16 +741,6 @@ export type RuntimeIdentity = {
 }
 
 export type AuthMode = "subscription" | "apiKey";
-
-/**
- * The hosting process launch and original vendor process instance are independent of the
- * engine connection.
- */
-export type HostSession = {
-    driverLaunchId:   string;
-    tree:             TreeRef;
-    vendorInstanceId: string;
-}
 
 export type SettingsEvidence = {
     firstEffectiveRound?: RoundRef;
@@ -712,7 +807,7 @@ export type SubagentCapabilities = {
 
 export type SubagentReport = {
     child:        SubagentRef;
-    event:        Event;
+    event:        SubagentReportEvent;
     header:       FrameHeader;
     kind:         SubagentReportKind;
     output?:      string;
@@ -737,7 +832,7 @@ export type SubagentRef = {
     taskId:                string;
 }
 
-export type Event = "start" | "output" | "terminal" | "approvalPending" | "stopReply" | "usage";
+export type SubagentReportEvent = "start" | "output" | "terminal" | "approvalPending" | "stopReply" | "usage";
 
 export type SubagentReportKind = "driver.subagent";
 

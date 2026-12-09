@@ -95,9 +95,14 @@ export type MessageDelivery = {
     commandId:    string;
     evidenceRef?: string;
     message:      MailboxRef;
+    reason?:      string;
+    reasonCode?:  RoleNotReadyReason;
+    retryAtMs?:   number;
     round?:       RoundRef;
     state:        MessageDeliveryState;
 }
+
+export type RoleNotReadyReason = "notConnected" | "agentUnavailable" | "loginRequired" | "quotaExhausted" | "rateLimited";
 
 export type MessageDeliveryState = "queued" | "dispatching" | "vendorAccepted" | "consumed" | "nextRound" | "needsReconciliation";
 

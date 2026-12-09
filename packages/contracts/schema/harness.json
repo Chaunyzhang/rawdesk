@@ -16,13 +16,22 @@
           }
         },
         {
-          "description": "Close a temporary worker using the existing command, or end an explicitly selected permanent placement.",
+          "description": "Close a temporary worker using the existing command, or end an explicitly selected permanent placement. A worker close may leave expectedVersion out; a placement close names it.",
           "properties": {
             "method": {"const": "occupancy.close"},
             "target": {"$ref": "base.json#/definitions/RoleAddress"},
             "params": {"$ref": "#/definitions/CloseOccupancyParams"}
           },
-          "required": ["expectedVersion"]
+          "if": {
+            "properties": {
+              "params": {
+                "properties": {"kind": {"const": "placement"}},
+                "required": ["kind"]
+              }
+            },
+            "required": ["params"]
+          },
+          "then": {"required": ["expectedVersion"]}
         },
         {
           "description": "Start the addressed role at its observed placement generation.",
@@ -71,19 +80,6 @@
           "x-owner": "occupancy",
           "x-callers": ["owner", "role"],
           "x-result": {"$ref": "#/definitions/RegisteredAccount"}
-        },
-        {
-          "description": "Conditionally bind the selected account to this role and execution scope.",
-          "properties": {
-            "method": {"const": "occupancy.bindAccount"},
-            "target": {"$ref": "base.json#/definitions/RoleAddress"},
-            "params": {"$ref": "#/definitions/BindAccountParams"}
-          },
-          "x-kind": "command",
-          "x-owner": "occupancy",
-          "x-callers": ["owner", "role"],
-          "x-result": {"$ref": "#/definitions/AccountBinding"},
-          "required": ["expectedVersion"]
         },
         {
           "description": "Request a stop of the selected native child under its original parent round.",
@@ -261,7 +257,7 @@
       "properties": {
         "occupancyGeneration": {"$ref": "round.json#/definitions/RoundRef/properties/occupancyGeneration"},
         "selection": {"$ref": "#/definitions/HarnessSelection"},
-        "mode": {"type": "string", "enum": ["carry", "clear"]},
+        "mode": {"description": "carry hands over the original material, summary has the outgoing Agent write a summary in its own session, clear starts from settings only.", "type": "string", "enum": ["carry", "summary", "clear"]},
         "deviceId": {"type": "string", "minLength": 1}
       },
       "required": ["occupancyGeneration", "selection", "mode"]
@@ -286,19 +282,6 @@
       },
       "required": ["role", "occupancyGeneration", "state"],
       "allOf": [{"if": {"properties": {"state": {"const": "pendingHandoff"}}, "required": ["state"]}, "then": {"required": ["handoffId"]}}]
-    },
-    "BindAccountParams": {
-      "description": "On an occupied role the caller explicitly chooses a handoff mode.",
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "selection": {"$ref": "#/definitions/HarnessSelection"},
-        "scope": {"$ref": "base.json#/definitions/ExecutionScope"},
-        "occupancyGeneration": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
-        "mode": {"type": "string", "enum": ["carry", "clear"]}
-      },
-      "required": ["selection", "scope", "occupancyGeneration"],
-      "allOf": [{"if": {"properties": {"occupancyGeneration": {"minimum": 1}}}, "then": {"required": ["mode"]}}]
     },
     "AccountBinding": {
       "type": "object",
@@ -479,7 +462,7 @@
         "kind": {"type": "string", "enum": ["permissionReply"]},
         "toolCallId": {"$ref": "driver.json#/definitions/ApprovalPending/properties/toolCallId"},
         "actionId": {"type": "string", "minLength": 1},
-        "basis": {"type": "string", "enum": ["ownerDecision", "notListed", "expired", "cancelled", "invalid"]},
+        "basis": {"description": "ownerAnswer: the owner answered a question the Agent asked under its own permission mode.", "type": "string", "enum": ["ownerDecision", "notListed", "ownerAnswer", "expired", "cancelled", "invalid"]},
         "decisionId": {"type": "string", "minLength": 1},
         "decision": {"type": "string", "enum": ["allow", "deny"]},
         "child": {"$ref": "driver.json#/definitions/SubagentRef"}
@@ -617,10 +600,12 @@
     "SelectAgentParams": {
       "type": "object", "additionalProperties": false,
       "properties": {
-        "agent": {"$ref": "#/definitions/AgentRef"}, "model": {"type": ["string", "null"], "minLength": 1},
+        "agent": {"$ref": "#/definitions/AgentRef"}, "loginRef": {"type": "string", "minLength": 1}, "model": {"type": ["string", "null"], "minLength": 1},
+        "reasoningEffort": {"description": "Reasoning effort for the selected model; null selects the vendor default.", "type": ["string", "null"], "minLength": 1},
+        "permissionMode": {"description": "The Agent's own permission mode, by the ID the Agent reports; null clears it, so the Agent starts in its usual setup and RawDesk answers its permission questions.", "type": ["string", "null"], "minLength": 1},
         "scope": {"$ref": "base.json#/definitions/ExecutionScope"},
         "occupancyGeneration": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
-        "mode": {"type": "string", "enum": ["carry", "clear"]}
+        "mode": {"$ref": "#/definitions/ReplaceOccupancyParams/properties/mode"}
       }, "required": ["agent", "scope", "occupancyGeneration"],
       "allOf": [{"if": {"properties": {"occupancyGeneration": {"minimum": 1}}}, "then": {"required": ["mode"]}}]
     },
@@ -629,6 +614,8 @@
       "properties": {
         "role": {"$ref": "base.json#/definitions/RoleAddress"}, "scope": {"$ref": "base.json#/definitions/ExecutionScope"},
         "agent": {"$ref": "#/definitions/AgentRef"}, "model": {"type": ["string", "null"], "minLength": 1},
+        "reasoningEffort": {"description": "Reasoning effort for the selected model; null selects the vendor default.", "type": ["string", "null"], "minLength": 1},
+        "permissionMode": {"description": "The Agent's own permission mode, by the ID the Agent reports; null clears it, so the Agent starts in its usual setup and RawDesk answers its permission questions.", "type": ["string", "null"], "minLength": 1},
         "version": {"type": "integer", "minimum": 1}, "occupancyGeneration": {"type": "integer", "minimum": 0},
         "handoffId": {"type": "string", "minLength": 1}
       }, "required": ["role", "scope", "agent", "version", "occupancyGeneration"]
@@ -669,8 +656,48 @@
       "properties": {
         "agent": {"$ref": "#/definitions/AgentRef"}, "name": {"type": "string"}, "installed": {"type": "boolean"},
         "version": {"type": "string"}, "state": {"type": "string", "enum": ["available", "loginRequired", "exhausted", "cooldown", "unknown", "unavailable"]}, "reason": {"type": "string"},
-        "authenticated": {"type": "boolean"}, "defaultLoginRef": {"type": "string"}, "logins": {"type": "array", "items": {"$ref": "#/definitions/AgentLoginStatus"}}
+        "authenticated": {"type": "boolean"}, "defaultLoginRef": {"type": "string"}, "logins": {"type": "array", "items": {"$ref": "#/definitions/AgentLoginStatus"}},
+        "models": {"$ref": "#/definitions/AgentModelTable"}
       }, "required": ["agent", "name", "installed", "state", "logins"]
+    },
+    "AgentModel": {
+      "description": "One model as this Agent reports it. model is the exact identifier a role stores; aliases are other names the Agent accepts for it. Fields the Agent did not report are absent.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "model": {"type": "string", "minLength": 1}, "displayName": {"type": "string", "minLength": 1},
+        "aliases": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+        "efforts": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+        "defaultEffort": {"type": "string", "minLength": 1}, "isDefault": {"type": "boolean"},
+        "contextWindow": {"type": "integer", "minimum": 1}, "description": {"type": "string"}
+      }, "required": ["model", "efforts"]
+    },
+    "AgentPermissionMode": {
+      "description": "One permission mode as this Agent names it. mode is the identifier a role stores. asks: in this mode the Agent asks before some actions, and RawDesk puts those questions to the owner. isDefault marks the mode the Agent starts in when none is chosen.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "mode": {"type": "string", "minLength": 1}, "displayName": {"type": "string", "minLength": 1},
+        "description": {"type": "string"}, "asks": {"type": "boolean"}, "isDefault": {"type": "boolean"}
+      }, "required": ["mode", "asks"]
+    },
+    "AgentModelTableReason": {"type": "string", "enum": ["notInstalled", "loginRequired", "notObserved", "probeFailed"]},
+    "AgentModelTable": {
+      "description": "The Agent's model list for the default login on this device. unavailable carries no models and says why. A listed table whose latest refresh failed for the same login and version is kept with stale and the failure reason; observedAtMs stays the time of the last successful listing.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "state": {"type": "string", "enum": ["listed", "unavailable"]},
+        "reason": {"$ref": "#/definitions/AgentModelTableReason"}, "stale": {"const": true},
+        "observedAtMs": {"type": "integer", "minimum": 0}, "sourceRef": {"type": "string", "minLength": 1},
+        "executableVersion": {"type": "string", "minLength": 1},
+        "models": {"type": "array", "items": {"$ref": "#/definitions/AgentModel"}},
+        "permissionModes": {"description": "The permission modes this Agent offers, in its own order.", "type": "array", "items": {"$ref": "#/definitions/AgentPermissionMode"}}
+      }, "required": ["state", "models"],
+      "allOf": [
+        {"if": {"properties": {"state": {"const": "unavailable"}}}, "then": {"required": ["reason"], "not": {"required": ["stale"]},
+          "properties": {"models": {"maxItems": 0}, "permissionModes": {"maxItems": 0}}}},
+        {"if": {"properties": {"state": {"const": "listed"}}}, "then": {"required": ["observedAtMs", "sourceRef"]}},
+        {"if": {"required": ["stale"]}, "then": {"required": ["reason"], "properties": {"reason": {"const": "probeFailed"}}},
+          "else": {"if": {"properties": {"state": {"const": "listed"}}}, "then": {"not": {"required": ["reason"]}}}}
+      ]
     },
     "AgentScanTime": {
       "type": "object", "additionalProperties": false,
@@ -711,6 +738,8 @@
         "selection": {"$ref": "#/definitions/HarnessSelection"},
         "source": {"type": "string", "enum": ["missing", "legacy", "explicit", "unavailable", "suspectedIdentityChange"]},
         "agent": {"$ref": "#/definitions/AgentRef"}, "model": {"type": ["string", "null"]},
+        "reasoningEffort": {"description": "Reasoning effort for the selected model; null selects the vendor default.", "type": ["string", "null"], "minLength": 1},
+        "permissionMode": {"description": "The Agent's own permission mode, by the ID the Agent reports; null clears it, so the Agent starts in its usual setup and RawDesk answers its permission questions.", "type": ["string", "null"], "minLength": 1},
         "bindingVersion": {"type": "integer", "minimum": 0}, "occupancyGeneration": {"type": "integer", "minimum": 0}
       }, "required": ["role", "displayName", "scope", "source", "bindingVersion", "occupancyGeneration"]
     },

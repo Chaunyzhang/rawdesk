@@ -19,8 +19,9 @@ import type { WorldSnapshot } from '@rawdesk/sqlite-store/read-worker';
 import type { EngineAssembly } from '../server.js';
 import type { Start } from '../runtime/writer-config.js';
 import type { Commit } from '../runtime/writer-commands.js';
-import { installedAgent, discoveredLogin, refreshExecutionConfig, defaultLogin, explicitProfile, watchRoundProfiles } from './account-config.js';
+import { installedAgent, discoveredLogin, refreshExecutionConfig, defaultLogin, verifyLocalLogin, watchRoundProfiles } from './account-config.js';
 import { roleAgent } from './role-agent.js';
+import { agentModelTables } from './agent-models.js';
 import { nextMailSelection } from './wake.js';
 import { broker, BrokerNotConnected } from './broker.js';
 
@@ -113,8 +114,9 @@ export function roleAgentBindings(_root: string, world: WorldAddress, page: Worl
     const { current } = occupancyOf(tx, role, false);
     const scope = requestedScope && readExecutionScope(world.worldId, requestedScope);
     const effective = roleAgent(tx, role, scope);
-    const { agent, model, selection } = effective;
-    roles.push({ ...(agentView && agent && { agent, ...(model !== undefined && { model }) }), role, scope: effective.selectionScope,
+    const { agent, model, reasoningEffort, permissionMode, selection } = effective;
+    roles.push({ ...(agentView && agent && { agent, ...(model !== undefined && { model }),
+      ...(reasoningEffort !== undefined && { reasoningEffort }), ...(permissionMode !== undefined && { permissionMode }) }), role, scope: effective.selectionScope,
       displayName: info.values.displayName ?? '未命名岗位', source: effective.source,
       ...(!agentView && selection && { selection }), bindingVersion: effective.version,
       occupancyGeneration: current?.sessionId ? Number(current.occupancyGeneration) : 0 });
@@ -124,6 +126,7 @@ export function roleAgentBindings(_root: string, world: WorldAddress, page: Worl
 
 function catalog(root: string, tx: TransactionReader, agents: LocalAgent[], registered: RegisteredAccount[], bindings: AccountBinding[]): AgentStatus[] {
   const { deviceId, instanceId } = tx.world;
+  const modelTable = agentModelTables(root);
   return Object.entries(localAgentNames).map(([driverId, name]) => {
     const agent: AgentRef = { driverId, execution: { deviceId, instanceId } };
     const installed = agents.find(a => sameAgent(a.registration, agent));
@@ -152,7 +155,7 @@ function catalog(root: string, tx: TransactionReader, agents: LocalAgent[], regi
       return { loginRef, authMode, state: status, ...(placements.length && { placements }), ...(authenticated !== undefined && { authenticated }) };
     });
     const login = primary && logins.find(l => l.loginRef === primary.accountRef);
-    return { agent, name, installed: !!installed, state, logins, ...(primary && { defaultLoginRef: primary.accountRef }), ...(installed?.version && { version: installed.version }),
+    return { agent, name, installed: !!installed, state, logins, models: modelTable(installed), ...(primary && { defaultLoginRef: primary.accountRef }), ...(installed?.version && { version: installed.version }),
       ...(login?.authenticated !== undefined && { authenticated: login.authenticated }),
       ...(!installed ? { reason: '这台设备上没找到这个 Agent。' } : installed.state === state && installed.reason ? { reason: installed.reason } : {}) };
   });
@@ -212,13 +215,10 @@ export function agentReaders(options: Start): NonNullable<EngineAssembly['reader
       if (loginRef !== undefined) {
         refreshExecutionConfig(root);
         const page = await ctx.world(request.target.worldId).read({ domains: ['occupancy.account', 'occupancy.accountConfig'] });
-        const tx = snapshotTx(request.target, page);
-        const selected = defaultLogin(installed);
-        if (loginRef !== registerAccount(tx, selected.registration).result.accountRef) {
-          const account = tx.readRow({ domain: 'occupancy.account', id: loginRef })?.value as RegisteredAccount | undefined;
-          const known = account && sameAgent(account.registration, agent) && explicitProfile(root, account, { accountRef: loginRef });
-          if (!known || !account) throw localFailure('NOT_FOUND', wire.commandId);
-          profile = { ...installed, executable: known.executable, configDir: known.configDir, registration: account.registration };
+        const resolved = verifyLocalLogin(root, snapshotTx(request.target, page), agent, loginRef, installed);
+        if (!resolved) throw localFailure('NOT_FOUND', wire.commandId);
+        if (resolved.profile) {
+          profile = { ...installed, executable: resolved.profile.executable, configDir: resolved.profile.configDir, registration: resolved.registration };
         }
       }
       const launch = await officialLogin(profile, root);
