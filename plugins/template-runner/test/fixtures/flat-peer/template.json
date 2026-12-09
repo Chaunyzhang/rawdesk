@@ -1,0 +1,16 @@
+{
+  "displayName": "平级协作团队",
+  "nodeKinds": {},
+  "nodes": [],
+  "roles": ["peer-a", "peer-b"],
+  "hierarchyLinkKinds": [],
+  "relations": [],
+  "constraints": [
+    {
+      "ops": ["delegate"],
+      "direction": "sameLevel",
+      "allowRaw": true,
+      "reason": "【待产品定】仅允许向同一组织里同层的岗位派活。"
+    }
+  ]
+}

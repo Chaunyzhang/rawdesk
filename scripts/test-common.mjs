@@ -41,6 +41,9 @@ export function selectProjects(files, workspace) {
     const project = workspace.filter(p => file.startsWith(p.dir + '/')).sort((a, b) => b.dir.length - a.dir.length)[0];
     if (project) add(project.dir, 'changed');
     else if (file.startsWith(proxy + '/')) add(proxy, 'changed');
+    else if (file.startsWith('plugins/template-company/') && workspace.some(p => p.dir === 'plugins/template-runner')) {
+      add('plugins/template-runner', 'changed ' + file);
+    }
     else if (/^(package\.json|pnpm-(lock|workspace)\.yaml|tsconfig[^/]*\.json)$/.test(file) ||
       file.startsWith('scripts/') || file.startsWith('fixtures/')) {
       for (const { dir } of workspace) add(dir, 'shared project input ' + file);

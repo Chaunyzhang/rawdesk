@@ -7,6 +7,10 @@
     "./skills": {
       "types": "./target/src/skills.d.ts",
       "default": "./target/src/skills.js"
+    },
+    "./plugin-api": {
+      "types": "./target/src/plugin-api.d.ts",
+      "default": "./target/src/plugin-api.js"
     }
   },
   "dependencies": {

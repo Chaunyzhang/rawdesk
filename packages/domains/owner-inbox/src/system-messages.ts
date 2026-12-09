@@ -94,6 +94,10 @@ export function systemMessage(tx: Reader, item: Item, eventData?: Details): Syst
       category = 'reminder';
       if (!stored) body = role + ' 还没连上 Agent，暂时不能开始工作。';
       break;
+    case 'execution.processStopFailed':
+      category = 'reminder';
+      if (!stored) body = role + ' 这一轮的进程停不下来';
+      break;
     case 'execution.ACCOUNT_LOGIN_REQUIRED': case 'execution.ACCOUNT_QUOTA_EXHAUSTED': case 'execution.VENDOR_ERROR':
       category = kind === 'execution.VENDOR_ERROR' ? 'error' : 'reminder';
       if (!stored) {
