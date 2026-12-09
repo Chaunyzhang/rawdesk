@@ -33,6 +33,7 @@ import { freezePeerGrants } from './peer-grants.js';
 import { authenticated, currentPlacement, launchRef, placementTrustError,
   type Launch, type PeerExecutionPort, type PeerLink, type PeerOpenContext, type PeerRoute } from './peer-placement.js';
 import { budgetFor } from './round-config.js';
+import { checkRoleReadiness } from './role-readiness.js';
 import { preparePeerInput, type IdleRound } from './round-preparation.js';
 import { safeWakeBoundary } from './wait-boundary.js';
 import { attemptRef, intentRef, requeueUnsentMail, pendingOccurrenceSelection, occurrenceSelection, nextMail, nextMailSelection,
@@ -105,14 +106,19 @@ export function admitLocalRound(deps: LocalRoundDeps, tx: WriteTransaction, { cu
   const { round } = request;
   const { role } = round;
   if (!unsent) {
+    const readiness = checkRoleReadiness(tx, role, scope, {
+      instance: deps.options.instance,
+      instanceRoot: deps.options.endpoint.instanceRoot,
+    });
     const status = tx.readRow({ domain: 'occupancy.accountStatus', id: accountRef })?.value;
     const ref = accountRecheckRef(role, round.sessionId, scope, accountRef);
     const pending = tx.readRow(ref)?.value.pending;
-    if (pending || status?.state === 'loginRequired' || status?.state === 'cooldown' ||
-        status?.state === 'exhausted' && status.ordinaryUsageAllowed !== false) {
+    if (pending || !readiness.ready) {
       // Another role may restore this account first, or budget may still hold this wake.
       // Keep the original session check attached to this seat until its own admission commits.
-      if (!pending) put(tx, ref, { pending: true });
+      if (!pending && (status?.state !== 'exhausted' || status?.ordinaryUsageAllowed !== false)) {
+        put(tx, ref, { pending: true });
+      }
       if (status?.state !== 'cooldown' || typeof status.retryAtMs !== 'number' || Date.now() >= status.retryAtMs ||
           ownerRequestedRecheck(tx, role, { accountRef, sourceRef: String(status.sourceRef) })) deps.recheck?.(request, budget);
       return;
