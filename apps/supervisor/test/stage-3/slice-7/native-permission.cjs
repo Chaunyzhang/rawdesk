@@ -1,10 +1,12 @@
 const { createInterface } = require('node:readline');
 const { appendFileSync, readFileSync } = require('node:fs');
-const { join } = require('node:path');
+const { join, resolve } = require('node:path');
 const { randomUUID } = require('node:crypto');
 
 const codex = process.argv[2] === 'app-server';
-const config = codex ? process.env.CODEX_HOME : process.argv.at(-1);
+// agy resolves --app-data-dir under $HOME/.gemini (RawDesk passes it relative since agy 1.5.27)
+const dataIndex = process.argv.indexOf('--app-data-dir');
+const config = codex ? process.env.CODEX_HOME : dataIndex >= 0 ? resolve(process.env.HOME, '.gemini', process.argv[dataIndex + 1]) : process.argv.at(-1);
 const session = randomUUID(), turn = randomUUID(), permissionId = 101;
 const emit = frame => process.stdout.write(JSON.stringify(codex ? frame : { jsonrpc: '2.0', ...frame }) + '\n');
 let prompt, pending = false;

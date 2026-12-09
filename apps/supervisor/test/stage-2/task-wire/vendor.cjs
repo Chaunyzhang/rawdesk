@@ -17,8 +17,10 @@ if (!codex && dataIndex >= 0 && isAbsolute(process.argv[dataIndex + 1])) {
   process.stderr.write('must not be absolute: ' + process.argv[dataIndex + 1] + '\n');
   process.exit(1);
 }
+// The directory agy actually uses: --app-data-dir resolved under $HOME/.gemini
+const dataDir = dataIndex >= 0 ? resolve(process.env.HOME, '.gemini', process.argv[dataIndex + 1]) : process.argv.at(-1);
 if (process.argv[2] === 'usage') {
-  const dir = resolve(process.env.HOME, '.gemini', process.argv.at(-1));
+  const dir = dataDir;
   if (process.argv.slice(2, -1).join(' ') !== 'usage --json --app-data-dir') throw Error('Expected zero-turn usage');
   log('agy-usage', { dir });
   if (existsSync(join(dir, 'logged-out'))) process.exit(1);
@@ -59,7 +61,7 @@ createInterface({ input: process.stdin }).on('line', line => {
   const response = result => send({ id, result });
   if (codex && method) appendFileSync(join(process.env.CODEX_HOME, 'codex-protocol'),
     JSON.stringify({ pid: process.pid, method, attached: !!process.env.RAWDESK_ROLE }) + '\n');
-  if (method === 'initialize') return response(codex ? { userAgent: 'fixture' } : { protocolVersion: 1, agentInfo: { version: existsSync(join(process.argv.at(-1), 'usage.json')) ? '1.5.22' : 'fake-agy' },
+  if (method === 'initialize') return response(codex ? { userAgent: 'fixture' } : { protocolVersion: 1, agentInfo: { version: existsSync(join(dataDir, 'usage.json')) ? '1.5.22' : 'fake-agy' },
     agentCapabilities: { ...(require('node:fs').existsSync('load-only') ? { loadSession: true } : { sessionCapabilities: { resume: {} } }), _meta: { antigravity: { systemPrompt: { append: true } } } } });
   if (method === 'account/read') {
     const file = join(process.env.CODEX_HOME, 'fixture-login');
@@ -119,7 +121,7 @@ createInterface({ input: process.stdin }).on('line', line => {
   const body = JSON.parse((codex ? params.input : params.prompt)[0].text);
   appendFileSync(join(process.cwd(), 'vendor-inputs'), JSON.stringify({ body, pid: process.pid, thread, grants: grants(),
     identity: ['HOME','USER','LOGNAME','TMPDIR'].every(name => !!process.env[name]),
-    config: codex ? process.env.CODEX_HOME : process.argv.at(-1) }) + '\n');
+    config: codex ? process.env.CODEX_HOME : dataDir }) + '\n');
   if (codex) {
     const turn = { id: randomUUID(), status: 'inProgress', items: [] };
     response({ turn });

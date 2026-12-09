@@ -9,7 +9,7 @@
 const { createInterface } = require('node:readline');
 const { randomUUID } = require('node:crypto');
 const { appendFileSync, existsSync, mkdirSync, readFileSync, unwatchFile, watchFile, writeFileSync } = require('node:fs');
-const { join } = require('node:path');
+const { join, resolve } = require('node:path');
 
 const args = process.argv.slice(2);
 const option = name => {
@@ -17,7 +17,9 @@ const option = name => {
   return at >= 0 ? args[at + 1] : args.find(arg => arg.startsWith(name + '='))?.slice(name.length + 1);
 };
 const driver = args[0] === 'app-server' ? 'codex' : args.includes('--app-data-dir') ? 'agy' : 'claude';
-const home = driver === 'codex' ? process.env.CODEX_HOME : driver === 'claude' ? process.env.CLAUDE_CONFIG_DIR : option('--app-data-dir');
+const home = driver === 'codex' ? process.env.CODEX_HOME : driver === 'claude' ? process.env.CLAUDE_CONFIG_DIR
+  // agy resolves --app-data-dir under $HOME/.gemini (RawDesk passes it relative since agy 1.5.27)
+  : resolve(process.env.HOME, '.gemini', option('--app-data-dir'));
 if (args[0] === '--version') { console.log(driver === 'agy' ? '1.5.22' : '2.1.0 (Claude Code)'); process.exit(0); }
 if (args.join(' ') === 'auth status --json') { console.log(JSON.stringify({ loggedIn: true, email: 'memory@fixture.test' })); process.exit(0); }
 if (driver === 'agy' && args[0] !== 'acp') { console.log('{}'); process.exit(0); }
