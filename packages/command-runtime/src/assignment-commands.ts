@@ -17,7 +17,7 @@ import { closeOccupant, dispatchRef, dispatchStatus, executionScope, occupancyOf
 import { archiveWorker, canReceiveOffer, hasRole, roleScope, spawnWorker } from '@rawdesk/organization/workers';
 import { mailWakeupRef, markMailPending } from '@rawdesk/wakeups/mail';
 import { groupFields, organizationObject, roleAssignmentRelations, validateGroupSelection } from '@rawdesk/organization/relations';
-import { readInstalledPresets, readNodeScopeCapabilities } from '@rawdesk/organization/world-preset';
+import { readInstalledPresets, readNodeScopeCapabilities, stablePresetObjectId } from '@rawdesk/organization/world-preset';
 import { appointCreatedRole, organizationReadPort } from './organization-commands.js';
 import { admitRound } from './admit-round.js';
 import { recordedAssignmentAction, type CollaborationRequest } from './collaboration-ports.js';
@@ -411,7 +411,7 @@ function setGraph(tx: TransactionReader, request: CollaborationRequest<'assignme
 type CollaborationMutation = 'assignments.transfer' | 'assignments.withdraw' | 'assignments.deliver' |
   'assignments.putTodo' | 'assignments.setGraph';
 type LegacyMutation = 'organization.spawnWorker' | 'occupancy.close' | 'occupancy.pause' | 'occupancy.resume' |
-  'assignments.dispatch' | 'assignments.claim' | 'assignments.returnForRework';
+  'assignments.dispatch' | 'assignments.delegate' | 'assignments.claim' | 'assignments.returnForRework';
 type Mutation = LegacyMutation | CollaborationMutation;
 type LocalMutationRequest<M extends Mutation> = ({
   [K in CollaborationMutation]: CollaborationRequest<K>;
@@ -474,6 +474,91 @@ function noteDispatchRound(tx: TransactionReader, caller: AuthenticatedCaller, o
   tx.noteMemoryContext?.(origin.messageId, { round, settingsVersion: attempt.binding.settingsVersion });
 }
 
+// params.to is a roleId of this world or the role key of an installed preset (leader, pm). Display names have no index.
+function delegateTarget(tx: TransactionReader, to: string): RoleAddress {
+  const direct = { ...tx.world, roleId: to };
+  if (hasRole(tx, direct)) {
+    if (!canReceiveOffer(tx, direct)) throw invalid('params.to');
+    return direct;
+  }
+  const matches: RoleAddress[] = [];
+  for (const { presetId, manifest } of readInstalledPresets(tx)) {
+    if (!manifest.roles.some(role => role.key === to)) continue;
+    const role = { ...tx.world, roleId: stablePresetObjectId(tx.world.worldId, presetId, 'role', to) };
+    if (canReceiveOffer(tx, role) && !matches.some(existing => existing.roleId === role.roleId)) {
+      matches.push(role);
+    }
+  }
+  if (matches.length !== 1) throw invalid('params.to');
+  return matches[0]!;
+}
+
+// One commit for what a role otherwise does in three calls: spawn a worker, dispatch to it, and the worker's claim.
+// A worker created here exists for this task alone, so its claim is recorded with the dispatch and it can deliver
+// as soon as it wakes. An existing role still claims for itself.
+function delegate(tx: TransactionReader, request: WorkRequest<'assignments.delegate'>, caller: AuthenticatedCaller,
+  workers: ReturnType<typeof workerPort>, services: AssignmentServices) {
+  ownRole(caller, request.target);
+  const { task, prompt, to, preset, workspace } = request.params;
+  if (to !== undefined && preset !== undefined) throw invalid('params.preset');
+  const pending = new Map<string, VersionedRow>();
+  const key = ({ domain, id }: RowRef) => JSON.stringify([domain, id]);
+  const staged: TransactionReader = { ...tx, readRow(row) { return pending.get(key(row)) ?? tx.readRow(row); } };
+  const stage = (changes: DomainChanges) => {
+    for (const row of changes.rows ?? []) pending.set(key(row.ref), row.next);
+    return changes;
+  };
+  const changes: DomainChanges[] = [];
+  let worker: RoleAddress;
+  if (to === undefined) {
+    let spawned;
+    try {
+      spawned = workers.spawn(tx, { ...request, method: 'organization.spawnWorker',
+        params: { presetRoleKey: preset ?? 'worker', displayName: task } } as WorkRequest<'organization.spawnWorker'>, caller);
+    } catch (reason) {
+      const err = reason as Partial<CommandError> | null;
+      if (err?.code === 'INVALID_ARGUMENT' && err.location === 'params.presetRoleKey') throw invalid('params.preset');
+      throw reason;
+    }
+    if ('error' in spawned) return spawned;
+    changes.push(stage(spawned.changes));
+    worker = spawned.result.role;
+  } else {
+    worker = delegateTarget(tx, to);
+    if (isDeepStrictEqual(worker, request.target)) throw invalid('params.to');
+  }
+  const source = { target: request.target, sender: author(tx, caller), ownerFields: sessionOwnerFields(caller) };
+  // Same directory the dispatch would choose: the caller's selected root, else its business default, else the office.
+  const owner = assertSelectableExecutionScope(staged, workScope(staged, source.ownerFields, request.target));
+  const directory = workDirectory(staged, owner, request.target, workspace);
+  const sent = dispatchAssignment(staged, { ...request, method: 'assignments.dispatch',
+    params: { offeredTo: worker, messageId: randomUUID(), body: task + '\n\n' + prompt, workspace: directory.workspace } }, source);
+  changes.push(stage(sent.changes));
+  noteDispatchRound(tx, caller, sent.result.origin);
+  const { assignmentId, origin } = sent.result;
+  if (to === undefined) changes.push(work.claim(staged, assignmentId, 1, request.commandId, participant(staged, worker, caller)).changes);
+  const readiness = services.roleReadiness?.(staged, worker, readExecutionScope(tx.world.worldId, sent.result));
+  const seat = organizationObject(staged, { kind: 'role', id: worker.roleId });
+  const rawName = seat?.values.displayName;
+  const displayName = typeof rawName === 'string' && rawName.length > 0 ? rawName : (to === undefined ? task : worker.roleId);
+  return {
+    result: {
+      worker,
+      displayName,
+      created: to === undefined,
+      assignmentId,
+      conversationId: origin.conversationId,
+      claimed: to === undefined,
+      ...(readiness && !readiness.ready && {
+        reasonCode: readiness.reasonCode,
+        reason: readiness.reason,
+        ...(readiness.retryAtMs !== undefined && { retryAtMs: readiness.retryAtMs }),
+      }),
+    },
+    changes: combine(...changes),
+  };
+}
+
 // Install with execute() on the world writer. The shared command runtime owns CAS,
 // replay and the receipt. A lost claim is reconciled by assignments.read on the original ID.
 export function assignmentHandlers(services: AssignmentServices) {
@@ -515,6 +600,7 @@ export function assignmentHandlers(services: AssignmentServices) {
         },
       };
     }),
+    'assignments.delegate': handler('assignments.delegate', (tx, request, caller) => delegate(tx, request, caller, workers, services)),
     'assignments.claim': handler('assignments.claim', (tx, request, caller) => {
       ownRole(caller, request.target);
       const { assignment } = work.readAssignment(tx, request.params.assignmentId);

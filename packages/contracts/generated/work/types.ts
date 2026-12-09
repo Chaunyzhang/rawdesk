@@ -486,6 +486,41 @@ export type SpawnWorkerParams = {
     presetRoleKey: string;
 }
 
+export type DelegateParams = {
+    /**
+     * Preset role key for a created worker. Defaults to worker.
+     */
+    preset?: string;
+    /**
+     * The task the worker receives.
+     */
+    prompt: string;
+    /**
+     * Short title. Names a worker created for it and heads the dispatch.
+     */
+    task: string;
+    /**
+     * An existing role in this world: its roleId or an installed preset role key. Omit to
+     * create a temporary worker.
+     */
+    to?:        string;
+    workspace?: WorkspaceRef;
+}
+
+export type DelegateResult = {
+    assignmentId:   string;
+    claimed:        boolean;
+    conversationId: string;
+    created:        boolean;
+    displayName:    string;
+    reason?:        string;
+    reasonCode?:    RoleNotReadyReason;
+    retryAtMs?:     number;
+    worker:         RoleAddress;
+}
+
+export type RoleNotReadyReason = "notConnected" | "agentUnavailable" | "loginRequired" | "quotaExhausted" | "rateLimited";
+
 /**
  * An omitted occupancyGeneration means the worker's current seat.
  */
@@ -737,8 +772,6 @@ export type DispatchParams = {
     workspace:      WorkspaceRef;
     worldId?:       string;
 }
-
-export type RoleNotReadyReason = "notConnected" | "agentUnavailable" | "loginRequired" | "quotaExhausted" | "rateLimited";
 
 /**
  * Current ownership. The first winning claim and the original return mailbox remain

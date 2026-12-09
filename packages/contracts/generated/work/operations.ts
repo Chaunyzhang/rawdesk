@@ -128,6 +128,23 @@ export const operations = {
     ],
     "mcp": "assignments_dispatch"
   },
+  "assignments.delegate": {
+    "description": "Hand a task to a worker in one step: create a temporary worker of the caller's business unless params.to names an existing role, dispatch the task to it, and record the claim for a worker created here.",
+    "kind": "command",
+    "owner": "assignments",
+    "callers": [
+      "role"
+    ],
+    "target": "base.json#/definitions/RoleAddress",
+    "params": "#/definitions/DelegateParams",
+    "result": "#/definitions/DelegateResult",
+    "error": "base.json#/definitions/CommandError",
+    "cli": [
+      "assignments",
+      "delegate"
+    ],
+    "mcp": "assignments_delegate"
+  },
   "assignments.claim": {
     "description": "Claim the observed version for the addressed worker.",
     "kind": "command",
@@ -327,6 +344,11 @@ export interface OperationTypes {
     target: import("../base/types.js").RoleAddress;
     params: import("./types.js").DispatchParams;
     result: import("./types.js").AssignmentView;
+  };
+  "assignments.delegate": {
+    target: import("../base/types.js").RoleAddress;
+    params: import("./types.js").DelegateParams;
+    result: import("./types.js").DelegateResult;
   };
   "assignments.claim": {
     target: import("../base/types.js").RoleAddress;
