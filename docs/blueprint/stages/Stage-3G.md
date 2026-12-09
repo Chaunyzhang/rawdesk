@@ -122,21 +122,25 @@ flowchart LR
 | `apps/engine/src/execution/{peer-placement.ts,round-control.ts}`、`apps/supervisor/src/peer-round-route.ts`、`apps/engine/test/stage-3/task-3g-18/**`、`apps/engine/test/slice-3g-18/**` | G18 |
 | `apps/engine/test/slice-3g-18/memory-vendor.cjs` | G18 → RES1 |
 | `apps/supervisor/src/start-tree.ts`、`packages/process-platform/native/macos/process-identity.c`、`packages/process-platform/native/linux/identity.rs`、`packages/driver-codex/src/app-server.ts`、`apps/supervisor/test/stage-3/task-res1/**`（G18 复审后转单，协调 542：厂商秒退时续开被拒不丢、Codex 错线程按原因报） | RES1 |
+| `packages/process-platform/src/{darwin/process-identity.ts,process-identity.ts,tree-identity.ts}`、`apps/driver-host/src/reattach.ts`、`apps/tree-proxy/src/control.rs`、`packages/driver-codex/test/stage-3/task-res1/**`、`apps/driver-host/test/stage-3/task-res1/**`（RES1 盘点后补，协调 546） | RES1 |
 | `apps/engine/test/stage-3/task-i26/**`（开源仓 #26：给老板说话只留一条路，协调 543） | I26 |
 | `apps/driver-host/test/stage-3/task-i27/**`、`apps/engine/test/stage-3/task-i27/**`（开源仓 #27：后台子代理，先出方案，实现写面按批准的方案补登记，协调 543） | I27 |
+| `presets/default/**`（只删岗位级业务规则，如有）、`packages/domains/organization/test/stage-3/task-org1/**`、`apps/engine/test/stage-3/task-org1/**`（开源仓 #20 收尾、#22，协调 544） | ORG1 |
+| `apps/engine/test/stage-3/task-i23/**`、`apps/driver-host/test/stage-3/task-i23/**`（开源仓 #23：模型表，先出方案，实现写面按批准的方案补登记，协调 544） | I23 |
 | `apps/tree-proxy/src/process.rs`、`packages/driver-agy/src/acp.ts`、`apps/driver-host/src/vendor-adapter.ts`（G18 复审后补，协调 539：macOS 组长已退未回收时退树、agy 续开回别的会话号时报可区分的拒绝） | G18 |
 | `apps/engine/src/execution/role-readiness.ts`（新建）、`apps/engine/test/stage-3/task-dsp1/**`（派单回执写明岗位不能开工的原因，协调 540） | DSP1 |
-| `apps/engine/src/execution/prepare-round.ts`、`apps/engine/src/{main.ts,server.ts}`、`apps/engine/src/mcp/server.ts`、`apps/engine/src/runtime/operation-groups.ts`、`apps/engine/test/slice-3g-01/**`、`apps/engine/test/stage-3/task-3g-01/**`、`packages/sqlite-store/package.json` | G01 |
+| `apps/engine/src/execution/prepare-round.ts`、`apps/engine/src/server.ts`、`apps/engine/src/mcp/server.ts`、`apps/engine/src/runtime/operation-groups.ts`、`apps/engine/test/slice-3g-01/**`、`apps/engine/test/stage-3/task-3g-01/**`、`packages/sqlite-store/package.json` | G01 |
+| `apps/engine/src/main.ts` | G01 → DSP1（协调 545：只注入 roleReadiness 回调） |
 | `apps/engine/src/runtime/mail-routes.ts` | G01 → G04 → G05 → G11 → I26 |
 | `packages/sqlite-store/src/source-visibility.ts` | G01 → G05 → G06 → G11 |
-| `apps/engine/src/runtime/final-reader.ts` | G01 → G05 → G06 → G08 → G18 |
+| `apps/engine/src/runtime/final-reader.ts` | G01 → G05 → G06 → G08 → G18 → DSP1 |
 | `packages/sqlite-store/src/read-worker.ts` | G01 → G05 → G06 → G08 → G11 → G14 → G15 |
-| `apps/engine/src/runtime/world-views.ts` | G01 → G05 → G06 → G11 → G14 |
+| `apps/engine/src/runtime/world-views.ts` | G01 → G05 → G06 → G11 → G14 → DSP1 |
 | `packages/sqlite-store/src/group-read.ts` | G01 → G05 → G06 → G11 → G14 → G15 |
 | `packages/sqlite-store/src/work-source.ts` | G01 → G05 → G08 |
 | `apps/engine/src/runtime/activity-page.ts` | G01 → G05 → G10 |
 | `apps/engine/src/runtime/readers.ts`、`packages/sqlite-store/src/conversation-page.ts` | G01 → G05 → G11 |
-| `packages/sqlite-store/src/delivery-status.ts` | G01 → G05 → G14 → G15 → DSP1 |
+| `packages/sqlite-store/src/delivery-status.ts` | G01 → G05 → G14 → G15（G15 已删除此文件） |
 | `apps/supervisor/test/slice-3g-02/**`、`apps/supervisor/test/stage-3/task-3g-02/**` | G02 |
 | `apps/supervisor/test/stage-3/task-3g-02/performance-3g.test.ts` | G02 → G15 |
 | `apps/supervisor/test/slice-3g-02/performance-3g.slice.test.ts` | G02 → G15 |
@@ -147,11 +151,12 @@ flowchart LR
 | `scripts/performance/3g/{lib.mjs,verify-equivalence.mjs}` | G02 → G06 → G15 |
 | `scripts/performance/3g/{run-bench.mjs,seed-dbs.mjs}` | G02 → G15 |
 | `packages/domains/organization/test/slice-3g-03/**`、`packages/domains/organization/test/stage-3/task-3g-03/**` | G03 |
-| `packages/domains/organization/src/world-preset.ts` | G03 → G04 → G05 → G12 |
+| `packages/domains/organization/src/world-preset.ts` | G03 → G04 → G05 → G12 → ORG1 |
 | `apps/engine/src/runtime/writer-config.ts`、`apps/engine/test/slice-3g-04/**`、`apps/engine/test/stage-3/task-3g-04/**`、`apps/tree-proxy/src/delivery_timing.rs`、`packages/command-runtime/src/skill-commands.ts`、`packages/domains/organization/src/settings.ts`、`presets/default/roles/{ceo.json,worker.json}` | G04 |
-| `apps/engine/src/runtime/world-runtime.ts`、`packages/command-runtime/src/organization-ports.ts`、`packages/contracts/schema/organization.json`、`packages/domains/organization/src/preset.ts` | G04 → G05 |
+| `apps/engine/src/runtime/world-runtime.ts`、`packages/command-runtime/src/organization-ports.ts`、`packages/domains/organization/src/preset.ts` | G04 → G05 |
+| `packages/contracts/schema/organization.json` | G04 → G05 → ORG1 |
 | `packages/sqlite-store/src/world-db.ts` | G04 → G05 → G06 → G18 |
-| `packages/contracts/generated/**` | G04 → G05 → G06 → G10 → G11 → G14 → G18 → DSP1 |
+| `packages/contracts/generated/**` | G04 → G05 → G06 → G10 → G11 → G14 → G18 → DSP1 ∥ ORG1（并行例外，协调 544：各自只重生成自己改的 schema 对应的生成物，合入时冲突由调度方重跑 gen:contracts） |
 | `packages/sqlite-store/migrations/world.sql` | G04 → G05 → G06 → G10 → G11 → G14 → G15 → G18 |
 | `packages/sqlite-store/src/writer.ts` | G04 → G05 → G06 → G08 → G15 → G18 |
 | `packages/sqlite-store/src/memory-publication*.ts`（G06 从 writer.ts 拆出的记忆发布与补记，包内私有，不进 package.json 导出） | G06 → G11 → G12 → G15 |
@@ -159,7 +164,8 @@ flowchart LR
 | `apps/supervisor/test/stage-2/task-wire/placement.ts` | G15 |
 | `apps/supervisor/test/stage-3/slice-i14/performance.ts` | G04 → G05 → G11 |
 | `apps/engine/src/mcp/tool-schema.ts` | G04 → G05 → G11 → G12 → G14 → G18 → DSP1 ∥ I26（并行例外，协调 543：DSP1 只改派单和投递状态两段，I26 只改 conversation_send 一段） |
-| `apps/engine/src/execution/role-input.ts`、`packages/command-runtime/src/organization-commands.ts`、`packages/domains/organization/src/{relations.ts,workers.ts}` | G04 → G05 → G12 |
+| `apps/engine/src/execution/role-input.ts`、`packages/command-runtime/src/organization-commands.ts`、`packages/domains/organization/src/relations.ts` | G04 → G05 → G12 → ORG1 |
+| `packages/domains/organization/src/workers.ts` | G04 → G05 → G12 |
 | `presets/default/roles/{leader.json,pm.json,raw.json}` | G04 → G12 |
 | `presets/default/world.json` | G04 → G12 |
 | `packages/domains/organization/test/task-3/preset.test.ts` | G12 |
@@ -172,7 +178,7 @@ flowchart LR
 | `apps/engine/src/execution/reconnect-actions.ts`、`apps/supervisor/src/peer-host.ts`、`packages/domains/occupancy/src/attempt.ts` | G05 → G13 → G18 |
 | `apps/engine/src/execution/round-messages.ts` | G05 → G13 |
 | `apps/driver-host/src/{engine-link.ts,shared-host.ts}`、`apps/supervisor/src/{host-messages.ts,host-reconnect.ts,host-recycle.ts,host-session.ts}`、`apps/engine/test/stage-3/task-3f-05/host-exit.test.ts`、`apps/supervisor/test/stage-2/task-ov1/guardian.test.ts`、`apps/supervisor/test/stage-3/slice-7/peer-session.slice.test.ts` | G13 |
-| `apps/driver-host/src/claude-host.ts` | G13 → G18（仅当 Claude 远端续开被拒报不成 `execution.resume.sessionMissing` 时改，协调 538） |
+| `apps/driver-host/src/claude-host.ts` | G13 → G18（仅当 Claude 远端续开被拒报不成 `execution.resume.sessionMissing` 时改，协调 538） → RES1（协调 546：厂商秒退时拒绝不被写失败抢先） |
 | `apps/engine/test/stage-3/task-20/abandon.test.ts` | G18 |
 | `apps/supervisor/src/peer-executor.ts` | G13 → G18 |
 | `packages/system-integrations/src/native-owner/{review.ts,settings-review.ts}`、`packages/system-integrations/native/macos/key-agent/Sources/RawDeskKeyAgent/EmbeddedSettingsReview.swift`、`packages/system-integrations/test/stage-3/task-5/owner.test.ts` | G05 → G07 |
