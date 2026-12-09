@@ -3,17 +3,18 @@ import { isDeepStrictEqual } from 'node:util';
 import { canonicalJson, type EngineEndpointRegistration } from '@rawdesk/contracts/base';
 import type * as D from '@rawdesk/contracts/driver';
 import { getValidator } from '@rawdesk/contracts/driver/validate';
-import { openRoundDigest, type OpenRound, type SendEvidence } from '@rawdesk/contracts/harness';
+import { hostOpenDigest, type DeclineVendorTurn, type HostOpen, type OpenRound, type SendEvidence } from '@rawdesk/contracts/harness';
 import type { TreeIdentityReport, TreeOutput } from '@rawdesk/contracts/tree';
 import { parameterDigest, withdrawRequest, type AppliedConfig } from '@rawdesk/driver-claude/events';
 import type { ClaudeLaunchEvidence } from '@rawdesk/driver-claude/capabilities';
-import { sendClaudeMail, translateClaudeControlLine } from '@rawdesk/driver-claude/control';
+import { selfTurnCause, selfTurnStart, sendClaudeMail, translateClaudeControlLine } from '@rawdesk/driver-claude/control';
 import { claudeDriverVersion, startClaude, type SessionConfig, type TreeProcessPort,
   type PermissionCall, type PermissionDecision } from '@rawdesk/driver-claude/sdk';
 import type { AttachedPipe } from '@rawdesk/driver-claude/reattach';
-import { CheckpointFile, claudeRequests, enqueue, enqueueHarnessReport, liveRound, reconcileResultUsage, type SessionCheckpoint, type ModelUsageDifferences } from './checkpoint.js';
-import { answeredClaudeRequest, claudeControlRequest, claudeSelfWake, reportSession, withdrawClaudeRequests } from './child-observations.js';
-import { denialText } from './subagent-text.js';
+import { CheckpointFile, claudeRequests, enqueue, enqueueHarnessReport, liveRound, reconcileResultUsage, type HeldVendorTurn,
+  type SessionCheckpoint, type ModelUsageDifferences } from './checkpoint.js';
+import { answeredClaudeRequest, claudeControlRequest, claudeSelfWake, holdVendorLine, reportSession, withdrawClaudeRequests } from './child-observations.js';
+import { denialText, vendorTurnNotice } from './subagent-text.js';
 import { checkHeader, EngineLink, type EngineConnection } from './engine-link.js';
 import { ClaudePermissions } from './permission.js';
 import { recordClaudeReports } from './child-observations.js';
@@ -69,12 +70,12 @@ export interface PreparedOpen {
 
 // Shared by the legacy open and the negotiated endpoints. The disk claim precedes
 // the first byte. An uncertain send keeps its receipt across engine and host changes.
-export async function openOnce(store: CheckpointFile, frame: OpenRound, requireCurrent: () => void,
+export async function openOnce(store: CheckpointFile, frame: HostOpen, requireCurrent: () => void,
   consume: (permit: D.RoundPermit) => Promise<'consumed' | 'alreadyUsed'>,
   prepare: () => Promise<PreparedOpen>) {
   requireCurrent();
   const { permit, header: { requestId } } = frame;
-  const digest = openRoundDigest(frame);
+  const digest = hostOpenDigest(frame);
   const prior = store.snapshot().admission;
   if (prior?.requestId === requestId) {
     if (prior.digest !== digest || !isDeepStrictEqual(prior.permit, permit)) throw new Error('Conflicting open request');
@@ -134,6 +135,9 @@ export interface SessionPorts<Frame extends OpenRound = OpenRound> {
   decide(target: D.VendorRoundRef, call: PermissionCall): Promise<PermissionDecision>;
   admit: ConstructorParameters<typeof ClaudePermissions>[2];
   bindWrapperDispatch: ConstructorParameters<typeof ClaudePermissions>[4];
+  // A local session holds a turn the CLI starts on its own for the engine to adopt.
+  // Otherwise the turn's speech stays on the ended round.
+  adoptsVendorTurns?(): boolean;
 }
 
 const validOpen = getValidator('#/definitions/OpenRoundV2');
@@ -142,7 +146,7 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
   readonly engine: EngineLink;
   readonly permissions: ClaudePermissions;
   private config?: HolderConfig;
-  private sdk?: Pick<ReturnType<typeof startClaude>, 'send'> & Partial<Pick<ReturnType<typeof startClaude>, 'stopTask'>>;
+  private sdk?: Pick<ReturnType<typeof startClaude>, 'send'> & Partial<Pick<ReturnType<typeof startClaude>, 'stopTask' | 'interrupt'>>;
   private launchEvidence?: ReturnType<typeof startClaude>['launchEvidence'];
   private handoff?: SessionHandoff;
   private transfer?: Promise<SessionCheckpoint>;
@@ -193,7 +197,7 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
 
   // The registered SDK encoder receives the holder's resolved configuration.
   // Other protocols can prepare their own encoder behind the same openOnce.
-  async prepareOpen(frame: Frame, current: () => void): Promise<PreparedOpen> {
+  async prepareOpen(frame: Frame | Extract<HostOpen, { kind: 'driver.adoptVendorTurn' }>, current: () => void): Promise<PreparedOpen> {
     const { binding } = frame.permit;
     const state = this.store.snapshot();
     const role = binding.round.role;
@@ -206,7 +210,11 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
         (this.owner && (!isDeepStrictEqual(role, this.owner.role) || binding.round.sessionId !== this.owner.sessionId ||
           binding.round.occupancyGeneration !== this.owner.occupancyGeneration))) throw new Error('Round permit does not address this session');
 
-    const resolved = await this.ports.resolve(frame);
+    const adopt = frame.kind === 'driver.adoptVendorTurn' ? frame : undefined;
+    // Only the running CLI holds the turn. A cold tree has no turn to adopt.
+    if (adopt && (!this.sdk || state.vendorTurn?.vendorTurnId !== adopt.vendorTurnId ||
+        state.vendorTurn.parent.target.vendorSessionId !== state.vendorSessionId)) throw new Error('No held vendor turn to adopt');
+    const resolved = await this.ports.resolve(frame as Frame);
     const platformBudget = 'apiBudget' in resolved && resolved.apiBudget !== undefined;
     const config = sharedQueryConfig(resolved);
     if (!isDeepStrictEqual(config.workspaceIdentity.workspace, frame.workspace) || !isDeepStrictEqual(config.tree, frame.tree) ||
@@ -220,11 +228,32 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
       this.initializing = true;
       this.config = config;
       this.owner = binding.round;
-      try { await this.initializeSdk(config, frame, () => {}, current); }
+      try { await this.initializeSdk(config, frame as Frame, () => {}, current); }
       finally { this.initializing = false; }
     }
     const promptId = randomUUID();
     const previous = this.sdk && state.admission?.opened;
+    if (adopt) return {
+      record(next, live) {
+        if (previous?.kind === 'driver.roundOpenedV2' && previous.target.vendorSessionId === live.target.vendorSessionId &&
+            previous.target.vendorConnectionGeneration === live.target.vendorConnectionGeneration) {
+          const { settings: _previousSettings, ...running } = previous;
+          next.runningOpening = { ...running, session: { ...running.session, driverLaunchId: next.host?.driverLaunchId ?? running.session.driverLaunchId },
+            openRequestId: frame.header.requestId, target: live.target, sourceRef: previous.sourceRef };
+        }
+        // The vendor started this turn itself: it has no input to accept or consume.
+        next.active = { live, openRequestId: frame.header.requestId, promptId, messageIds: [], accepted: true, consumed: true,
+          model: config.model ?? previous?.actualModel ?? binding.model, accountRef: config.accountRef, usage: {} };
+        if (platformBudget && next.admission) next.admission.platformBudgetPending = true;
+      },
+      send: async () => {
+        current();
+        const adopted = await this.store.update(state => this.adoptHeld(state, adopt.vendorTurnId));
+        this.permissions.heldReleased();
+        this.engine.flush();
+        return { state: adopted ? 'possiblySent' : 'notSent', sourceRef: frame.header.requestId };
+      },
+    };
     return {
       record(next, live) {
         if (previous?.kind === 'driver.roundOpenedV2' && previous.target.vendorSessionId === live.target.vendorSessionId &&
@@ -234,7 +263,7 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
             sourceRef: previous.sourceRef };
         }
         next.active = { live, openRequestId: frame.header.requestId, promptId,
-          messageIds: frame.inputs.flatMap(input => 'messageId' in input ? [input.messageId] : []),
+          messageIds: (frame as Frame).inputs.flatMap(input => 'messageId' in input ? [input.messageId] : []),
           // Until Claude reports its model, an official-default round counts under the model this CLI last reported.
           accepted: false, consumed: false, model: config.model ?? previous?.actualModel ?? binding.model, accountRef: config.accountRef, usage: {} };
         if (platformBudget && next.admission) next.admission.platformBudgetPending = true;
@@ -251,12 +280,18 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
           if (!this.sdk) {
             this.initializing = true;
             try {
-              await this.initializeSdk(config, frame, enter, current);
+              await this.initializeSdk(config, frame as Frame, enter, current);
             } finally { this.initializing = false; }
           }
           current();
           this.disconnected.signal.throwIfAborted();
-          const body = JSON.stringify({ self: role, inputs: frame.inputs });
+          const body = JSON.stringify({ self: role, inputs: (frame as Frame).inputs });
+          // A turn the CLI started on its own before this input runs first, on this round.
+          if (this.store.snapshot().vendorTurn) {
+            await this.store.update(state => this.joinHeld(state));
+            this.permissions.heldReleased();
+            this.engine.flush();
+          }
           enter();
           this.send(promptId, body);
           return { state: 'possiblySent', sourceRef: frame.header.requestId };
@@ -347,6 +382,7 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
         write: frame => this.writeInput(pipe, frame), hasUnreadOutput: () => this.hasPendingIo(pipe),
       }, { hooks: this.permissions.hooks,
         opening: () => launch && this.ports.opening?.(launch),
+        hold: (state, line, sequence, observedAtMs) => this.holdLine(state, line, sequence, observedAtMs),
         decide: this.ports.decide, modelUsageDifferences: this.ports.modelUsageDifferences, flush: () => this.engine.flush() });
       this.handoff = attached.handoff;
       const signal = attached.handoff.signal;
@@ -359,6 +395,12 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
       const owner = state.active?.live.target.round ?? binding?.round;
       if (owner) this.owner = owner;
       this.sdk = attached;
+      // The engine may have decided on a held turn while no host was attached. Announcing it again lets the engine send that decision again.
+      await this.store.update(next => {
+        const held = next.vendorTurn, from = reportSession(next, launch && this.ports.opening?.(launch)?.session);
+        if (held && from) enqueueHarnessReport(next, { kind: 'driver.vendorTurn', session: from, target: held.parent.target,
+          vendorTurnId: held.vendorTurnId, event: 'started', cause: held.cause, sourceRef: held.vendorTurnId });
+      });
     } finally { this.initializing = false; }
   }
 
@@ -421,19 +463,7 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
           const line = bytes.toString('utf8', start, end).trim();
           start = end + 1;
           if (!line) continue;
-          const consumptionId = state.active?.live.consumptionId;
-          const launch = this.launchEvidence?.();
-          const opening = launch && this.ports.opening?.(launch);
-          // A background subagent's callback, or one with no open round, is not this round's request.
-          if (claudeControlRequest(state, JSON.parse(line), observedAtMs, reportSession(state, opening?.session))) continue;
-          const hadActive = !!state.active, turn = state.selfWake?.turn?.id;
-          const config = opening ? { ...this.config!, opening, accountState: (report: Omit<D.AccountReport, 'header'>) =>
-            enqueueHarnessReport(state, report) } : this.config!;
-          const reports = translateClaudeControlLine(state.active, config, line, frame.sequence, observedAtMs,
-            consumptionId ? snapshot => reconcileResultUsage(state, consumptionId, snapshot, this.ports.modelUsageDifferences) : undefined, state);
-          recordClaudeReports(state, reports, line, frame.sequence, opening?.session);
-          if (reports.some(report => report.kind === 'driver.terminal')) delete state.active;
-          if (!hadActive) claudeSelfWake(state, line, turn, frame.sequence, observedAtMs, this.ports.modelUsageDifferences, opening?.session);
+          this.processLine(state, line, frame.sequence, observedAtMs);
         }
         state.partialLine = bytes.subarray(start).toString('base64');
       }
@@ -442,8 +472,105 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
     return result;
   }
 
+  // One complete stdout line in the raw-frame checkpoint, before the SDK sees it. Replay of held output uses it too.
+  // A line of a turn the CLI started on its own waits for the engine's decision. The first line of such a turn starts the wait.
+  holdLine(state: SessionCheckpoint, line: string, sequence: number, observedAtMs: number, declinedTurn?: string) {
+    const held = state.vendorTurn;
+    if (held) { holdVendorLine(held, line, sequence, observedAtMs); return true; }
+    const launch = this.launchEvidence?.();
+    const from = reportSession(state, launch && this.ports.opening?.(launch)?.session);
+    const parent = state.selfWake?.parent;
+    if (state.active || !parent || !from || !this.ports.adoptsVendorTurns?.()) return false;
+    const start = selfTurnStart(state, line);
+    if (!start || start.id === declinedTurn) return false;
+    const cause = selfTurnCause(state.selfWake, start.keys);
+    state.vendorTurn = { vendorTurnId: start.id, parent, cause, lines: [], calls: [] };
+    holdVendorLine(state.vendorTurn, line, sequence, observedAtMs);
+    enqueueHarnessReport(state, { kind: 'driver.vendorTurn', session: from, target: parent.target, vendorTurnId: start.id,
+      event: 'started', cause, sourceRef: start.id });
+    return true;
+  }
+
+  private processLine(state: SessionCheckpoint, line: string, sequence: number, observedAtMs: number,
+    declined?: { vendorTurnId: string; notice: string }) {
+    if (this.holdLine(state, line, sequence, observedAtMs, declined?.vendorTurnId)) return;
+    const launch = this.launchEvidence?.();
+    const opening = launch && this.ports.opening?.(launch);
+    const consumptionId = state.active?.live.consumptionId;
+    // A background subagent's callback, or one with no open round, is not this round's request.
+    if (claudeControlRequest(state, JSON.parse(line), observedAtMs, reportSession(state, opening?.session))) return;
+    const hadActive = !!state.active, turn = state.selfWake?.turn?.id;
+    const config = opening ? { ...this.config!, opening, accountState: (report: Omit<D.AccountReport, 'header'>) =>
+      enqueueHarnessReport(state, report) } : this.config!;
+    const reports = translateClaudeControlLine(state.active, config, line, sequence, observedAtMs,
+      consumptionId ? snapshot => reconcileResultUsage(state, consumptionId, snapshot, this.ports.modelUsageDifferences) : undefined, state);
+    recordClaudeReports(state, reports, line, sequence, opening?.session);
+    if (reports.some(report => report.kind === 'driver.terminal')) delete state.active;
+    if (!hadActive) claudeSelfWake(state, line, turn, sequence, observedAtMs, this.ports.modelUsageDifferences, opening?.session,
+      declined && { turnId: declined.vendorTurnId, notice: declined.notice });
+  }
+
+  private replayHeld(state: SessionCheckpoint, held: HeldVendorTurn, declined?: { vendorTurnId: string; notice: string }) {
+    for (const { line, sequence, observedAtMs } of held.lines) this.processLine(state, line, sequence, observedAtMs, declined);
+  }
+
+  // The engine opened a round for the held turn. Its output so far, and what follows, belongs to that round.
+  private adoptHeld(state: SessionCheckpoint, vendorTurnId: string) {
+    const held = state.vendorTurn;
+    const round = state.active;
+    if (!held || held.vendorTurnId !== vendorTurnId || !round) return false;
+    delete state.vendorTurn;
+    const target = round.live.target;
+    (state.selfWake ??= {}).turn = { id: held.vendorTurnId, keys: held.cause.runIds, adopted: target.round.attemptId };
+    const opening = state.runningOpening;
+    if (opening && isDeepStrictEqual(opening.target, target)) {
+      enqueueHarnessReport(state, opening);
+      delete state.runningOpening;
+    }
+    // The turn is running: the owner can interrupt the adopted round at once.
+    enqueue(state, [{ kind: 'driver.cancelReady', target, evidenceRef: held.vendorTurnId }]);
+    this.replayHeld(state, held);
+    return true;
+  }
+
+  // A round opened while a held turn waited for the engine. The turn runs on that round before its input.
+  private joinHeld(state: SessionCheckpoint) {
+    const held = state.vendorTurn;
+    const round = state.active;
+    if (!held || !round) return;
+    delete state.vendorTurn;
+    const from = reportSession(state);
+    if (from) enqueueHarnessReport(state, { kind: 'driver.vendorTurn', session: from, target: held.parent.target,
+      vendorTurnId: held.vendorTurnId, event: 'joined', joinedRound: round.live.target.round, cause: held.cause,
+      sourceRef: held.vendorTurnId + '/joined' });
+    this.replayHeld(state, held);
+  }
+
+  // The engine opens no round for the held turn. Its speech stays on the ended round, as with no engine to ask.
+  async declineVendorTurn(connection: EngineConnection, frame: DeclineVendorTurn) {
+    this.engine.require(connection, frame.header);
+    const declined = await this.io(() => this.store.update(state => {
+      const held = state.vendorTurn;
+      if (!held || held.vendorTurnId !== frame.vendorTurnId || !isDeepStrictEqual(held.parent.target, frame.target) ||
+          !isDeepStrictEqual(frame.tree, state.tree)) return false;
+      delete state.vendorTurn;
+      this.replayHeld(state, held, { vendorTurnId: held.vendorTurnId, notice: vendorTurnNotice(frame.reason) });
+      return true;
+    }));
+    this.permissions.heldReleased();
+    this.engine.flush();
+    // Another tree or occupant now serves the seat: stop the old session's turn. A failed interrupt lets it run out.
+    const running = this.store.snapshot().selfWake?.turn?.id === frame.vendorTurnId;
+    let interrupted = false;
+    if (declined && running && (frame.reason === 'treeChanged' || frame.reason === 'roleChanged') && this.sdk?.interrupt && this.vendorLive()) {
+      try { await this.sdk.interrupt(); interrupted = true; } catch { /* The turn runs to its end; its speech is on the ended round. */ }
+    }
+    return { declined, interrupted };
+  }
+
   private async permission(call: PermissionCall): Promise<PermissionDecision> {
     const signal = AbortSignal.any([call.signal, this.disconnected.signal]);
+    await this.permissions.whileHeld(call.toolUseId, signal);
     const round = this.store.snapshot().active;
     const request = round?.live.pendingRequests.find(item => item.vendorRequestId === call.requestId);
     if (!request) return this.childPermission(call, signal);
@@ -514,12 +641,22 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
     this.disconnectVendor();
     if (await this.transferred()) return;
     await this.store.update(state => {
+      const held = state.vendorTurn;
+      if (held) {
+        // The vendor exited before the engine decided. What the turn said stays on the ended round.
+        delete state.vendorTurn;
+        const from = reportSession(state);
+        if (from) enqueueHarnessReport(state, { kind: 'driver.vendorTurn', session: from, target: held.parent.target,
+          vendorTurnId: held.vendorTurnId, event: 'ended', cause: held.cause, sourceRef: held.vendorTurnId + '/ended', vendorClosed: true });
+        this.replayHeld(state, held, { vendorTurnId: held.vendorTurnId, notice: vendorTurnNotice('vendorClosed') });
+      }
       const round = state.active;
       if (round) for (const request of [...round.live.pendingRequests]) {
         enqueue(state, withdrawRequest(round, request.vendorRequestId, 'disconnected'));
       }
       withdrawClaudeRequests(state, 'disconnected');
     });
+    this.permissions.heldReleased();
     this.engine.flush();
   }
 }

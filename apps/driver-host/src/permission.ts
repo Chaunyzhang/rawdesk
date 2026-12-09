@@ -111,6 +111,26 @@ export class ClaudePermissions {
   remoteDisconnected() { this.remoteLoss.abort(); }
 
   private handshake?: PromiseWithResolvers<void>;
+  private held = new Set<() => void>();
+
+  // The host adopted, joined or declined a held vendor turn. Its waiting callbacks read the checkpoint again.
+  heldReleased() {
+    for (const wake of [...this.held]) wake();
+  }
+
+  // A callback of a turn the engine has not decided on yet waits until the held output is replayed.
+  async whileHeld(toolUseId: string, signal: AbortSignal) {
+    while (this.store.snapshot().vendorTurn?.calls.includes(toolUseId)) {
+      signal.throwIfAborted();
+      const released = Promise.withResolvers<void>();
+      const wake = () => released.resolve();
+      this.held.add(wake);
+      signal.addEventListener('abort', wake, { once: true });
+      try { await released.promise; }
+      finally { this.held.delete(wake); signal.removeEventListener('abort', wake); }
+    }
+    signal.throwIfAborted();
+  }
 
   constructor(private store: Pick<CheckpointFile, 'snapshot' | 'update'>, private disconnected: AbortSignal,
     private admit: Admit, private flush: () => void,
@@ -137,6 +157,7 @@ export class ClaudePermissions {
   }
 
   private async decide(call: PreToolCall): Promise<PreToolDecision> {
+    await this.whileHeld(call.toolUseId, AbortSignal.any([call.signal, this.disconnected]));
     let action: ClaudeToolAction;
     try { action = originalAction(this.store.snapshot(), call); }
     catch (error) {

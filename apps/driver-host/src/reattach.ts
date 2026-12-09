@@ -132,6 +132,8 @@ export function reattachSession(store: CheckpointFile, verified: TreeIdentityRep
   pipe: AttachedPipe, ports: {
     hooks: PreToolUseHooks;
     opening?(): AppliedConfig['opening'];
+    // Holds a line of a turn the CLI started on its own until the engine decides on it.
+    hold?(state: SessionCheckpoint, line: string, sequence: number, observedAtMs: number): boolean;
     decide(target: VendorRoundRef, call: PermissionCall): Promise<PermissionDecision>;
     modelUsageDifferences: ModelUsageDifferences;
     flush(): void;
@@ -222,6 +224,8 @@ export function reattachSession(store: CheckpointFile, verified: TreeIdentityRep
           const round = state.active;
           const opening = ports.opening?.();
           const observedAtMs = Date.now();
+          // The CLI's reply to this host's initialize is the recovery's own, never part of a held turn.
+          if (msg.type !== 'control_response' && ports.hold?.(state, line, frame.sequence, observedAtMs)) continue;
           if (claudeControlRequest(state, msg, observedAtMs, reportSession(state, opening?.session))) continue;
           const turn = state.selfWake?.turn?.id;
           const applied = opening ? { ...config, opening,

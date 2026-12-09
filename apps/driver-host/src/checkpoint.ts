@@ -45,6 +45,9 @@ export interface SessionCheckpoint {
   // Keyed by JSON.stringify([attemptId, vendorRequestId]). agy entries have no kind.
   childPermissions?: Record<string, AgyChildPermission | ClaudeChildRequest>;
   selfWake?: SelfWake;
+  // A turn the CLI started on its own, waiting for the engine to adopt or decline it.
+  // Its output is held here, in order, until then; a later turn in the held output is held with it.
+  vendorTurn?: HeldVendorTurn;
   // Written by the Claude translator alongside the raw cursor.
   activityOwners?: ActivityOwners;
   runningOpening?: Omit<RoundOpenedV2, 'header'>;
@@ -56,6 +59,15 @@ export interface SessionCheckpoint {
   commands?: { id: string; key: string; digest: string; receipt: SendEvidence }[];
   extraReports?: { id: string; report: WithoutHeader<ExtraReport>; order: number }[];
   reportOrder?: number;
+}
+
+export interface HeldVendorTurn {
+  vendorTurnId: string;
+  parent: NonNullable<SelfWake['parent']>;
+  cause: { taskIds: string[]; runIds: string[]; origin?: string };
+  lines: { line: string; sequence: number; observedAtMs: number }[];
+  // Tool calls in the held output. Their callbacks wait for the decision.
+  calls: string[];
 }
 
 type SubagentRef = import('@rawdesk/contracts/driver').SubagentRef;

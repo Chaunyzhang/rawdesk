@@ -27,6 +27,8 @@ export type StoredReservation = Omit<BudgetReservation, 'windows'> & {
   pricedModel?: string;
   vendor?: string;
   accountMoney?: boolean;
+  // Recorded for a turn the vendor had already started: nothing was held in advance.
+  startedByVendor?: true;
   nodeBudget?: boolean;
   creditsHold?: { scope: LedgerScope; amount: number; baselineObservedAtMs?: number; throughMs?: number };
   repricedEstimate?: { amount: number; basis: UsageBasis; pricingVersion?: string; pricedModel?: string };
@@ -125,8 +127,10 @@ export function closeCreditHold(tx: BudgetReader, changes: BudgetChanges, reserv
   saveLedger(changes, ledger, budgetSource(reservation.permit, sourceId));
 }
 
-export function reserve(tx: BudgetReader, input: ReservationInput, account: AdmissionAccount = {}) {
+export function reserve(tx: BudgetReader, input: ReservationInput, account: AdmissionAccount = {}, mode: 'admit' | 'running' = 'admit') {
   const { binding, intentId, basis, currency, windows } = input;
+  // A turn already running is recorded, not admitted: no limit, account state or credits decide it, and it holds nothing.
+  const running = mode === 'running';
   const { role, attemptId } = binding.round;
   const changes: BudgetChanges = { rows: [], events: [] };
   if (role.worldId !== tx.world.worldId || role.deviceId !== tx.world.deviceId ||
@@ -144,16 +148,16 @@ export function reserve(tx: BudgetReader, input: ReservationInput, account: Admi
   if (tx.readRow({ domain: 'budget.consumption', id: consumptionId })) throw budgetConflict('budget.reservation.attemptId');
   const status = account.status;
   if (status && status.accountRef !== binding.accountRef) throw budgetConflict('budget.accountRef');
-  const useCredits = account.authMode !== 'apiKey' && status?.ordinaryUsageAllowed === false;
-  if (status?.state === 'loginRequired' || (status?.state === 'exhausted' && !useCredits) ||
-      (status?.state === 'cooldown' && (status.retryAtMs === undefined || status.retryAtMs > Date.now()))) {
+  const useCredits = !running && account.authMode !== 'apiKey' && status?.ordinaryUsageAllowed === false;
+  if (!running && (status?.state === 'loginRequired' || (status?.state === 'exhausted' && !useCredits) ||
+      (status?.state === 'cooldown' && (status.retryAtMs === undefined || status.retryAtMs > Date.now())))) {
     return { admitted: false as const, exhausted: [], accountState: status, changes };
   }
   const ids = new Set(windows.map(w => w.windowId));
   if (ids.size !== windows.length || !isDeepStrictEqual([...ids].sort(), [...binding.accountWindowIds].sort())) {
     throw budgetConflict('budget.reservation.accountWindows');
   }
-  const reservedMicros = quantity(input.estimatedMicros);
+  const reservedMicros = running ? 0 : quantity(input.estimatedMicros);
   const accountMoney = account.authMode === 'apiKey';
   const source = budgetSource({ binding, intentId, consumptionId }, intentId);
   let creditsHold: StoredReservation['creditsHold'];
@@ -181,7 +185,8 @@ export function reserve(tx: BudgetReader, input: ReservationInput, account: Admi
     creditsHold = { scope: rule.scope, amount, ...(ledger.value.creditsBalance && { baselineObservedAtMs: ledger.value.creditsBalance.observedAtMs }) };
     creditCommitment = { ledger, scope: rule.scope, amount, observed, basis: estimated(basis, '按独立 credits 限额及本轮估值预留') };
   }
-  const reservedWindows = accountMoney || useCredits ? [] : windows;
+  // A subscription account keeps its window items at zero, so the round's window readings and settlement still post to them.
+  const reservedWindows = accountMoney || useCredits ? [] : running ? windows.map(w => ({ ...w, reservedBps: 0 })) : windows;
   const commitments = [
     ...moneyScopes(binding, currency, accountMoney, input.nodeBudget ?? true).map(scope => ({ scope, amount: reservedMicros, basis })),
     ...reservedWindows.map(w => ({ scope: windowScope(binding, w.windowId), amount: quantity(w.reservedBps),
@@ -195,7 +200,7 @@ export function reserve(tx: BudgetReader, input: ReservationInput, account: Admi
     return { ...entry, ledger, observed };
   });
   if (creditCommitment) commitments.push(creditCommitment);
-  const exhausted = commitments.filter(({ ledger, amount }) => atLimit(ledger.value, amount)).map(c => c.scope);
+  const exhausted = running ? [] : commitments.filter(({ ledger, amount }) => atLimit(ledger.value, amount)).map(c => c.scope);
   if (exhausted.length) {
     // A zero limit can precede the first attempt. Attribute the existing brake to its source chat.
     for (const { ledger, observed } of commitments) {
@@ -216,6 +221,7 @@ export function reserve(tx: BudgetReader, input: ReservationInput, account: Admi
       return { ...w, cycle: cycle ?? 0 };
     }),
     ...(account.vendor && { vendor: account.vendor }), ...(accountMoney && { accountMoney }), ...(creditsHold && { creditsHold }),
+    ...(running && { startedByVendor: true as const }),
     ...(input.pricingVersion !== undefined && { pricingVersion: input.pricingVersion }),
     ...(input.pricedModel !== undefined && { pricedModel: input.pricedModel }),
     ...(input.tokens !== undefined && { tokens: input.tokens }),
@@ -230,6 +236,11 @@ export function reserve(tx: BudgetReader, input: ReservationInput, account: Admi
     target: role, commandId: intentId, data: { consumptionId, reservationId: permit.reservationId, reservedMicros, currency,
       windows: reservedWindows, ...(creditsHold && { creditsHold: { scope: creditsHold.scope, amount: creditsHold.amount } }) } });
   return { admitted: true as const, permit, changes };
+}
+
+// The entry for a turn the vendor already started: see reserve's running mode.
+export function recordRunningConsumption(tx: BudgetReader, input: ReservationInput, account: AdmissionAccount = {}) {
+  return reserve(tx, input, account, 'running');
 }
 
 export function consumePermit(tx: BudgetReader, permit: RoundPermit): BudgetChanges {

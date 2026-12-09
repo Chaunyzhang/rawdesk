@@ -1,0 +1,71 @@
+// A Claude stream-json peer for I27. Its round starts a background subagent and ends. After the gate file
+// child-done, the subagent ends and the CLI starts a turn of its own, with frames that carry no input ID.
+// In mode "interrupt" that turn runs until the CLI receives an interrupt.
+const { randomUUID } = require('node:crypto');
+const { existsSync, readFileSync, unwatchFile, watchFile, writeFileSync } = require('node:fs');
+const { join } = require('node:path');
+const { createInterface } = require('node:readline');
+const root = join(__dirname, '..');
+if (process.argv.slice(2).join(' ') === 'auth status --json') { console.log(JSON.stringify({ loggedIn: true, authMethod: 'claude.ai', subscriptionType: 'pro' })); return; }
+if (process.argv[2] === '--version') { console.log('2.1.0'); return; }
+const send = body => process.stdout.write(JSON.stringify(body) + '\n');
+let session, initialized = false, interrupt, started = false;
+const mode = () => existsSync(join(root, 'i27-mode')) ? readFileSync(join(root, 'i27-mode'), 'utf8') : 'adopt';
+function gate(name) {
+  const path = join(root, name);
+  return new Promise(resolve => {
+    const check = () => { if (existsSync(path)) { unwatchFile(path, check); resolve(); } };
+    watchFile(path, { interval: 5 }, check);
+    check();
+  });
+}
+const frame = (type, extra) => send({ type, uuid: randomUUID(), session_id: session, parent_tool_use_id: null, ...extra });
+const text = (body, numbered) => frame('assistant', { ...numbered, message: { id: randomUUID(), type: 'message', role: 'assistant',
+  model: 'fixture-model', content: [{ type: 'text', text: body }], usage: { input_tokens: 2, output_tokens: 1 } } });
+async function ownTurn() {
+  await gate('child-done');
+  frame('system', { subtype: 'task_notification', task_id: 'bg-1', tool_use_id: 'agent-call', status: 'completed', summary: 'done' });
+  // The CLI's own turn: no frame names an input.
+  text('总结');
+  writeFileSync(join(root, 'own-turn-spoke'), '');
+  if (mode() === 'interrupt') {
+    await new Promise(resolve => { interrupt = resolve; });
+    frame('result', { subtype: 'error_during_execution', terminal_reason: 'aborted_streaming', num_turns: 1, is_error: true,
+      errors: [], usage: {}, modelUsage: {}, permission_denials: [] });
+    writeFileSync(join(root, 'own-turn-interrupted'), '');
+    return;
+  }
+  frame('result', { subtype: 'success', is_error: false, result: '总结', num_turns: 1, usage: { input_tokens: 2, output_tokens: 1 },
+    modelUsage: {}, permission_denials: [] });
+}
+createInterface({ input: process.stdin }).on('line', line => {
+  const msg = JSON.parse(line);
+  if (msg.type === 'control_request') {
+    const { subtype } = msg.request;
+    const response = subtype === 'initialize'
+      ? { commands: [], agents: [], models: [], account: {}, output_style: 'default', available_output_styles: ['default'] }
+      : subtype === 'mcp_set_servers' ? { added: ['rawdesk'], removed: [], errors: {} } : subtype === 'interrupt' ? { still_queued: [] } : {};
+    send({ type: 'control_response', response: { subtype: 'success', request_id: msg.request_id, response } });
+    if (subtype === 'interrupt') { writeFileSync(join(root, 'interrupt-received'), ''); interrupt?.(); interrupt = undefined; }
+    return;
+  }
+  if (msg.type !== 'user') return;
+  session = msg.session_id;
+  if (!initialized) {
+    frame('system', { subtype: 'init', model: 'fixture-model', tools: [], mcp_servers: [] });
+    initialized = true;
+  }
+  send({ ...msg, isReplay: true });
+  const numbered = { user_message_uuid: msg.uuid };
+  // The first non-ping stream event and the first assistant frame name the input; later deltas do not.
+  frame('stream_event', { ...numbered, event: { type: 'message_start', message: { id: 'm-' + msg.uuid } } });
+  frame('stream_event', { event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '收到' } } });
+  frame('assistant', { ...numbered, message: { id: 'm-' + msg.uuid, type: 'message', role: 'assistant', model: 'fixture-model',
+    content: [{ type: 'tool_use', id: 'agent-call', name: 'Agent', input: { prompt: 'work', run_in_background: true } }],
+    usage: { input_tokens: 2, output_tokens: 1 } } });
+  frame('system', { subtype: 'task_started', task_id: 'bg-1', tool_use_id: 'agent-call', task_type: 'local_agent', description: 'work' });
+  text('收到');
+  frame('result', { ...numbered, subtype: 'success', is_error: false, result: '收到', num_turns: 1, usage: { input_tokens: 2, output_tokens: 1 },
+    modelUsage: {}, permission_denials: [] });
+  if (!started) { started = true; void ownTurn(); }
+});

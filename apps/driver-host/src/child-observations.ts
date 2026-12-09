@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
-import { advanceResultBaseline, childRequestKey, claudeRequests, dropChildRequest, enqueue, type ClaudeChildRequest, type ModelUsageDifferences } from './checkpoint.js';
+import { advanceResultBaseline, childRequestKey, claudeRequests, dropChildRequest, enqueue, type ClaudeChildRequest, type HeldVendorTurn,
+  type ModelUsageDifferences } from './checkpoint.js';
 import type { HostSession, SubagentRef, SubagentReport, VendorRoundRef } from '@rawdesk/contracts/driver';
 import { CodexMeter, type Evidence, type MeterCheckpoint } from '@rawdesk/driver-codex/events';
 import { parameterDigest, resultUsageSnapshot, tokens } from '@rawdesk/driver-claude/events';
@@ -352,13 +353,14 @@ function backgroundAlive(state: SessionCheckpoint, entry: ClaudeChildRequest) {
 // After the line's translation. A turn the CLI started with no open round: tell the
 // owner once on the ended round, and charge its result to that round's consumption.
 export function claudeSelfWake(state: SessionCheckpoint, line: string, turnBefore: string | undefined, sequence: number,
-  observedAtMs: number, differences: ModelUsageDifferences, session?: HostSession) {
+  observedAtMs: number, differences: ModelUsageDifferences, session?: HostSession, declined?: { turnId: string; notice: string }) {
   if (state.active) return;
   const wake = state.selfWake;
   const parent = wake?.parent;
   if (wake?.turn && !wake.turn.joined && wake.turn.id !== turnBefore && parent) {
+    // A turn the engine declined says why; one never offered to the engine says it was not adopted.
     enqueue(state, [{ kind: 'driver.activity', target: parent.target, sourceRef: wake.turn.id + '/selfWake',
-      activity: { kind: 'vendorEvent' }, body: selfTurnRecorded }]);
+      activity: { kind: 'vendorEvent' }, body: declined?.turnId === wake.turn.id ? declined.notice : selfTurnRecorded }]);
   }
   const msg = JSON.parse(line);
   if (msg.type !== 'result' || msg.session_id !== state.vendorSessionId || !msg.uuid || msg.user_message_uuid || msg.user_message_uuids?.length) return;
@@ -383,6 +385,16 @@ function reconcileSelfWake(state: SessionCheckpoint, consumptionId: string, snap
       snapshot.resultIndex !== previous.resultIndex + 1)) return [];
   const { basis, sourceSequence, ...current } = snapshot;
   return differences(consumptionId, previous, { ...current, basis, sourceSequence, previousSourceId: previous.sourceId }) ?? [];
+}
+
+// Hold one line of a turn waiting for the engine's decision. Its tool callbacks wait with it.
+export function holdVendorLine(held: HeldVendorTurn, line: string, sequence: number, observedAtMs: number) {
+  held.lines.push({ line, sequence, observedAtMs });
+  const msg = JSON.parse(line);
+  const req = msg?.type === 'control_request' ? msg.request : undefined;
+  const call = req?.subtype === 'can_use_tool' ? req.tool_use_id :
+    req?.subtype === 'hook_callback' && req.input?.hook_event_name === 'PreToolUse' ? req.input.tool_use_id : undefined;
+  if (typeof call === 'string' && call && !held.calls.includes(call)) held.calls.push(call);
 }
 
 // The supervisor's check before a background subagent's approved tool runs. While the

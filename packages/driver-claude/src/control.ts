@@ -65,8 +65,11 @@ export interface SelfWake {
   pending?: string[];
   // Recently taken notifications. A repeat of one of them is not a new notification.
   done?: string[];
+  // The background task each pending notification reports, by the same key.
+  tasks?: Record<string, string>;
   // The CLI's own turn in progress. joined names the attempt it ran on before that attempt's input.
-  turn?: { id: string; keys: string[]; joined?: string };
+  // adopted names the attempt the engine opened for this turn.
+  turn?: { id: string; keys: string[]; joined?: string; adopted?: string };
 }
 type WakeSession = Pick<D.VendorRoundRef, 'vendorSessionId' | 'vendorConnectionGeneration'> &
   { activityOwners?: ActivityOwners; selfWake?: SelfWake };
@@ -79,11 +82,25 @@ function originKey(msg: Frame): string | undefined | null {
 
 // Count each notification once, whether the CLI shows its task event, its origin frame or both.
 function noteNotification(wake: SelfWake, msg: Frame) {
-  const key = msg.type === 'system' && msg.subtype === 'task_notification' ? msg.run_id ?? msg.task_id : originKey(msg);
+  const task = msg.type === 'system' && msg.subtype === 'task_notification' ? msg : undefined;
+  const key = task ? task.run_id ?? task.task_id : originKey(msg);
   if (key && !wake.pending?.includes(key) && !wake.done?.includes(key)) (wake.pending ??= []).push(key);
+  if (key && task?.task_id && !wake.done?.includes(key)) (wake.tasks ??= {})[key] = task.task_id;
   // Only the turn's own origin frame says which notification it took.
   const origin = originKey(msg);
   if (origin && wake.turn && !wake.turn.keys.includes(origin)) wake.turn.keys.push(origin);
+}
+
+// The first frame of a turn the CLI starts on its own while no attempt is open on this connection.
+// Returns the turn's ID and the notifications its frame names, before the frame is translated.
+export function selfTurnStart(session: WakeSession, line: string): { id: string; keys: string[] } | undefined {
+  const msg: Frame = JSON.parse(line);
+  if (msg.type === 'control_request' || msg.type === 'control_cancel_request' || msg.type === 'control_response') return;
+  const wake = session.selfWake;
+  if (!wake?.parent || wake.turn || msg.session_id !== session.vendorSessionId || !msg.uuid) return;
+  if (activityOwner(msg, session.activityOwners) || !mainContent(msg)) return;
+  const key = originKey(msg);
+  return { id: msg.session_id + '/' + msg.uuid, keys: key ? [key] : [] };
 }
 
 function closeTurn(wake: SelfWake) {
@@ -95,6 +112,16 @@ function closeTurn(wake: SelfWake) {
   if (pending?.length) wake.pending = pending;
   else delete wake.pending;
   wake.done = [...(wake.done ?? []), ...taken].slice(-32);
+  if (wake.tasks) {
+    for (const key of Object.keys(wake.tasks)) if (!wake.pending?.includes(key)) delete wake.tasks[key];
+    if (!Object.keys(wake.tasks).length) delete wake.tasks;
+  }
+}
+
+// The notifications a turn the CLI starts on its own answers: the ones its origin frame names, else the oldest pending one.
+export function selfTurnCause(wake: SelfWake | undefined, keys: string[]) {
+  const runIds = keys.length ? keys : wake?.pending?.slice(0, 1) ?? [];
+  return { runIds, taskIds: runIds.flatMap(key => wake?.tasks?.[key] ? [wake.tasks[key]] : []) };
 }
 
 const numbered = (msg: Frame) => ('user_message_uuid' in msg && !!msg.user_message_uuid) ||
@@ -238,7 +265,8 @@ export function translateClaudeControlLine(round: ActiveRound | undefined, confi
   // The ended attempt keeps any later speech of the CLI's own turn on this connection.
   if (round && session && reports.some(r => r.kind === 'driver.terminal' && isDeepStrictEqual(r.target, round.live.target))) {
     const wake = session.selfWake ??= {};
-    if (wake.turn?.joined === round.live.target.round.attemptId) closeTurn(wake);
+    const attemptId = round.live.target.round.attemptId;
+    if (wake.turn?.joined === attemptId || wake.turn?.adopted === attemptId) closeTurn(wake);
     wake.parent = { target: round.live.target, consumptionId: round.live.consumptionId };
   }
   return reports;
@@ -278,7 +306,7 @@ function translateFrame(round: ActiveRound | undefined, config: Parameters<typeo
     if (!owner && (!('parent_tool_use_id' in msg) || !msg.parent_tool_use_id) &&
         (('user_message_uuid' in msg && msg.user_message_uuid === round.promptId) ||
          ('user_message_uuids' in msg && !!msg.user_message_uuids?.includes(round.promptId)))) round.ownInput = true;
-    if (wake?.turn && !wake.turn.joined) {
+    if (wake?.turn && !wake.turn.joined && !wake.turn.adopted) {
       // The CLI's own turn was still running when this attempt opened. Its remaining frames precede this input.
       wake.turn.joined = attemptId;
       (round.interventionMail ??= { batches: [], originalFinished: false, results: [] }).joined = true;

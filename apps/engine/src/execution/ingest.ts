@@ -17,10 +17,11 @@ import { readSummary, summaryRef } from '@rawdesk/occupancy/handoff';
 import { handoffInputRef, placementRef } from '@rawdesk/occupancy/attempt';
 import { record } from '@rawdesk/owner-inbox/item';
 import { observeProviderRequest, observeProviderSession, publicForm, closeProviderRequests } from './provider-requests.js';
+import { recordVendorTurn } from './vendor-turn.js';
 import { attemptRef, batchRef, deliveryRef, inputRef, intentRef, openInputRef, put, refreshWake, requeueUnsentMail,
   type FrozenLetterState, type MailIntent, type RoundBatch } from './wake.js';
 
-type Report = Exclude<DriverReport, D.DriverCheckpoint> | D.RoundOpenedV2 | D.FormPending | D.SubagentReport | D.UsageReport;
+type Report = Exclude<DriverReport, D.DriverCheckpoint> | D.RoundOpenedV2 | D.FormPending | D.SubagentReport | D.UsageReport | D.VendorTurnReport;
 export { batchRef };
 export type MailBatch = { target: D.VendorRoundRef; promptId: string; messageIds: [string, ...string[]] };
 
@@ -36,6 +37,7 @@ const reportSchemas = {
   'driver.activity': 'RoundActivity', 'driver.toolProgress': 'ToolProgress', 'driver.usage': 'DriverUsage', 'driver.toolResult': 'ToolResult',
   'driver.approvalPending': 'ApprovalPending', 'driver.formPending': 'FormPending',
   'driver.meterReading': 'UsageReport', 'driver.subagent': 'SubagentReport', 'driver.terminal': 'RoundTerminal',
+  'driver.vendorTurn': 'VendorTurnReport',
 } satisfies Record<Report['kind'], string>;
 
 export class InvalidDriverReport extends Error {}
@@ -287,12 +289,17 @@ export function ingestReport(db: DatabaseSync, tx: WriteTransaction, budget: Bud
           report.runtime.accountConfigVersion !== permit.binding.accountConfigVersion)
         throw new InvalidDriverReport('Wrong original open or account');
       confirmWorkspaceIdentity(tx, intent.workspace, report.workspaceIdentity);
+      // An adopted turn has no input to wait for: the vendor already took it, as the turn's ID shows.
+      if (intent.vendorTurn) inputState = 'consumed';
       break;
     case 'driver.accepted':
     case 'driver.consumed':
       inputState = recordInput(tx, intent, attempt, report, inputEnded);
       break;
     case 'driver.cancelReady':
+      break;
+    case 'driver.vendorTurn':
+      recordVendorTurn(tx, intent, report);
       break;
     case 'driver.vendorReply':
       observeProviderRequest(tx, intent, report);
@@ -353,7 +360,7 @@ export function ingestReport(db: DatabaseSync, tx: WriteTransaction, budget: Bud
         tx.apply({ rows: closeProviderRequests(db, tx, intent.round.attemptId, occurredAtMs) });
         if (report.error) notifyFailure(tx, intent, permit, report.error, report.sourceRef);
         if (report.finalText !== undefined) {
-          const replyTo = intent.occurrence || intent.summary ? undefined : messageSource(db, tx.world, intent.causeId);
+          const replyTo = intent.occurrence || intent.summary || intent.vendorTurn ? undefined : messageSource(db, tx.world, intent.causeId);
           original(tx, intent, attempt, report, report.sourceRef, 'reply', report.finalText, occurredAtMs, undefined, replyTo);
         }
         if (tx.readRow({ domain: 'occupancy.current', id: intent.round.role.roleId })?.value.attemptId === id)

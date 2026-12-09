@@ -17,7 +17,7 @@ import { modelUsageDifferences } from '@rawdesk/contracts/round';
 import type { TreeChallenge, TreeOutput } from '@rawdesk/contracts/tree';
 import { claudeDriverVersion, type TreeProcessPort } from '@rawdesk/driver-claude/sdk';
 import type { ClaudeOpeningContext } from '@rawdesk/driver-claude/capabilities';
-import { type ExecutionFrame, type OpenRound as HarnessOpen, type LiveExecution } from '@rawdesk/contracts/harness';
+import { type DeclineVendorTurn, type ExecutionFrame, type HostOpen as HarnessOpen, type LiveExecution, type OpenRound } from '@rawdesk/contracts/harness';
 import { CheckpointFile, claudeRequests } from './checkpoint.js';
 import { childToolLive } from './child-observations.js';
 import { markHostOpen } from './open-timing.js';
@@ -128,8 +128,9 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
     return reports.length === 0 && !extraReports?.length;
   }
   async function retireIfDrained(owner: EngineConnection) {
+    // A turn the CLI started on its own still waits for the engine: the CLI is not idle.
     if (attached !== owner || retiring || connection !== owner || checkpoint.snapshot().active || !drained() ||
-        claudeRequests(checkpoint.snapshot()).length) return;
+        claudeRequests(checkpoint.snapshot()).length || checkpoint.snapshot().vendorTurn) return;
     retiring = true;
     await call('retire');
     await (initial.recovery ? session.finished : vendorEOF.promise);
@@ -221,7 +222,7 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
   const vendorInstanceId = checkpoint.snapshot().seat?.vendorInstanceId ?? randomUUID();
   const openings = new WeakMap<ClaudeBootstrap, ClaudeOpeningContext>();
   const readCredentials = rootCredentialReader(driverLaunchId, call);
-  const session = new HostedSession<HarnessOpen>(checkpoint, {
+  const session = new HostedSession<OpenRound>(checkpoint, {
     async rawdeskMcpUrl() {
       const url = await mcpReady.promise;
       publishing = true;
@@ -273,6 +274,8 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
     async decide() {
       return { behavior: 'allow' };
     },
+    // Only the world's own instance can open a round for this CLI's own turn; a remote execution records it on the ended round.
+    adoptsVendorTurns: () => sameInstance(boot.open.header.sender, boot.open.permit.binding.execution),
   }, driverLaunchId);
   const executions = new Map<string, LiveExecution>();
   const seat = open.permit.binding.round;
@@ -345,6 +348,13 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
     }
     if (message.method === 'execute') {
       void executeFrame((message as HostMessage & { frame: ExecutionFrame }).frame).then(
+        result => send({ method: 'controlled', id: message.id, result }),
+        error => send({ method: 'controlled', id: message.id, error: String(error) }));
+      return;
+    }
+    if (message.method === 'declineVendorTurn') {
+      const { frame } = message as HostMessage & { frame: DeclineVendorTurn };
+      void session.declineVendorTurn(connection, frame).then(
         result => send({ method: 'controlled', id: message.id, result }),
         error => send({ method: 'controlled', id: message.id, error: String(error) }));
       return;
