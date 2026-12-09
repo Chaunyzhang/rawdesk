@@ -165,6 +165,9 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
     adapter = vendorAdapter(driver as 'codex' | 'agy', {
       generation: store.snapshot().vendorConnectionGeneration, meterCheckpoint: store.snapshot().codexMeter, ...(initial.resume && { resume: initial.resume }), session: address, cwd: boot.cwd, accountRef: binding.accountRef, url, systemPrompt,
       ...(!config.officialDefaultModel && { model: config.model }), milestone: step => call('resource', { milestone: step }),
+      // Recording the list never holds up the session.
+      observedModels: observed => void call('resource', { models: { ...observed, observedAtMs: Date.now() } })
+        .catch(error => console.error('Vendor model list', tree.launchId, String(error))),
       write(message) {
         const bytes = Buffer.from(JSON.stringify(message) + '\n');
         const next = writes.then(() => writeSdkInput({ tree, header: proxyHeader, write }, bytes));
