@@ -5,7 +5,7 @@ import type {
 } from '@rawdesk/contracts/base';
 import {
   scopeGrantKeys, type ChallengeRequest, type GrantSnapshot, type InboxItem, type InboxSnapshot, type ListGrantsParams, type ListInboxParams,
-  type OwnerChallenge, type SignedProof,
+  type OwnerChallenge, type SignedProof, type SystemMessagePage,
 } from '@rawdesk/contracts/owner';
 import type { OperationTypes as OwnerOperationTypes, operations as ownerOperations } from '@rawdesk/contracts/owner/operations';
 import type { OperationTypes as RoundOperationTypes, operations as roundOperations } from '@rawdesk/contracts/round/operations';
@@ -126,6 +126,7 @@ const sameCompany = (a: WorldAddress, b: WorldAddress) =>
 
 export interface OwnerControl {
   inboxList(company: WorldAddress, params: ListInboxParams): Promise<Outcome<InboxSnapshot>>;
+  systemMessages(company: WorldAddress, params: ListInboxParams): Promise<Outcome<SystemMessagePage>>;
   inboxRead(company: WorldAddress, itemId: string): Promise<Outcome<InboxItem>>;
   budget(source: BudgetSource): Promise<Outcome<BudgetView>>;
   grants(company: WorldAddress, params: ListGrantsParams): Promise<Outcome<GrantSnapshot>>;
@@ -270,6 +271,7 @@ export function createOwnerControl(
 
   return {
     inboxList: (company, params) => query<'inbox.list'>(company, { method: 'inbox.list', target: company, params }),
+    systemMessages: (company, params) => query<'system.messages'>(company, { method: 'system.messages', target: company, params }),
     inboxRead: (company, itemId) => query<'inbox.read'>(company, { method: 'inbox.read', target: company, params: { itemId } }),
     budget,
     grants: (company, params) => query<'privacy.listGrants'>(company, { method: 'privacy.listGrants', target: company, params }),
@@ -286,6 +288,7 @@ export function mountOwnerControl(
 ): void {
   const control = createOwnerControl(shell.instance, connect, signer, { ...extraOperations, ...ownerOperationsBuiltIn });
   shell.handle(ownerChannels.inboxList, (_, company: WorldAddress, params: ListInboxParams) => control.inboxList(company, params));
+  shell.handle(ownerChannels.systemMessages, (_, company: WorldAddress, params: ListInboxParams) => control.systemMessages(company, params));
   shell.handle(ownerChannels.inboxRead, (_, company: WorldAddress, itemId: string) => control.inboxRead(company, itemId));
   shell.handle(ownerChannels.budget, (_, source: BudgetSource) => control.budget(source));
   shell.handle(ownerChannels.grants, (_, company: WorldAddress, params: ListGrantsParams) => control.grants(company, params));

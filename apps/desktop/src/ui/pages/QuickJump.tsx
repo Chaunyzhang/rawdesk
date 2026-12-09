@@ -40,14 +40,14 @@ export function QuickJump({ sidebar, inbox }: { sidebar: SidebarView; inbox: Inb
       group: '岗位',
       icon: UserRound,
       label: r.name,
-      ...(b ? { note: b } : { note: '公司直属' }),
+      ...(b ? { note: b } : { note: '世界直属' }),
       go: then(() => act?.open(r.id)),
     })),
     // 业务：进它的侧栏二级页（Pro 2026-12-06 定：搜索是找地方的，业务设置从业务的“⋯”进）
     ...sidebar.businesses.map((b) => ({ key: `business:${b.id}`, group: '业务', icon: BriefcaseBusiness, label: b.name ?? '未命名业务', go: then(() => act?.enter(b.id)) })),
     ...inbox.pending.map((c) => ({ key: `item:${c.id}`, group: '找老板的事', icon: Inbox, label: subjectOf(c), note: askOf(c), go: then(() => act?.openItem(c.id)) })),
     // 设置按主体分层（老板 2026-12-06）：本机的写“设置”，公司的写“公司设置”；业务、岗位的设置从它们的“⋯”进
-    ...companySections.map((s) => ({ key: `company:${s.key}`, group: '设置', icon: Settings, label: s.label, note: '公司设置', go: then(() => act?.company(s.key)) })),
+    ...companySections.map((s) => ({ key: `company:${s.key}`, group: '设置', icon: Settings, label: s.label, note: '世界设置', go: then(() => act?.company(s.key)) })),
     ...settingsSections.map((s) => ({ key: `settings:${s.key}`, group: '设置', icon: Settings, label: s.label, note: '设置', go: then(() => act?.settings(s.key)) })),
   ];
   const q = query.trim().toLowerCase();

@@ -22,7 +22,7 @@ const stageText: Record<Status['stage'], Record<Locale, string>> = {
   staged: { zh: '候选版本已暂存', en: 'Candidate staged' },
   prepared: { zh: '候选版本已预检', en: 'Candidate prepared' },
   handedOff: { zh: '已交锁，等守护选择', en: 'Writer handed off, waiting for selection' },
-  selected: { zh: '守护已选，等公司库激活', en: 'Selected, waiting for activation' },
+  selected: { zh: '守护已选，等世界库激活', en: 'Selected, waiting for activation' },
   activated: { zh: '已激活', en: 'Activated' },
   observing: { zh: '已激活，观察中', en: 'Activated, observing' },
   healthy: { zh: '已激活，运行正常', en: 'Activated and healthy' },
@@ -34,8 +34,8 @@ const words = {
   zh: {
     title: '版本', stage: '状态', update: '更新号', desktop: '本桌面实载构建', devDesktop: '不在本实例的版本目录里运行',
     running: '后台实际运行构建', engineOffline: '后台引擎没有回报', candidate: '候选构建', selected: '守护已选构建',
-    previous: '上一健康构建', activation: '公司库激活', notActivated: '还没有激活', epoch: '写代次', commit: '提交序号',
-    mismatch: '守护选择和公司库激活不是同一构建或同一写代次，等核对后再切换', reason: '失败原因', crash: '崩溃记录',
+    previous: '上一健康构建', activation: '世界库激活', notActivated: '还没有激活', epoch: '写代次', commit: '提交序号',
+    mismatch: '守护选择和世界库激活不是同一构建或同一写代次，等核对后再切换', reason: '失败原因', crash: '崩溃记录',
     loading: '正在读取…', retry: '重新读取',
   },
   en: {

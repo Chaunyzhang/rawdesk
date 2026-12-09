@@ -50,6 +50,10 @@ export type EngineOp =
    * 登记成账号、绑给岗位，模型和思考强度存进岗位正在用的那套配置；effort 空 = 跟 Agent 默认
    */
   | { kind: 'role.connect'; roleId: string; driverId: string; model: string; effort?: string }
+  /** 本机这家 Agent 没登录：在“终端”里跑它自己的登录（引擎给出命令），跑完引擎重新扫描；roleId 是从哪个对话点的（记“正在登录”） */
+  | { kind: 'agent.login'; roleId: string; driverId: string }
+  /** 悄悄让引擎重新扫描本机 Agent（不出提示）：“未连接”卡显示没登录时用，老板可能在别处登录过了；扫完 chat.scans 加一，页面重读本机 Agent */
+  | { kind: 'agent.rescan'; roleId: string }
   /** 换到公司直属（businessId 空）或某个业务 */
   | { kind: 'role.scope'; roleId: string; businessId?: string }
   | { kind: 'role.tags'; roleId: string; tags: string[] }

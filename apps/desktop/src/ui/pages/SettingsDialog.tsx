@@ -338,7 +338,7 @@ function Versions({ view }: { view: SettingsView }) {
 function Files({ view }: { view: SettingsView }) {
   const act = useActions();
   return (
-    <Block note="公司、业务、岗位的工作目录都从这些文件夹里挑">
+    <Block note="世界、业务、岗位的工作目录都从这些文件夹里挑">
       {view.folders.length ? (
         view.folders.map((f) => (
           <Entry key={f.id}>

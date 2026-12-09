@@ -263,7 +263,7 @@ export function BusinessSettingsDialog({ section, view }: { section: BusinessSec
       onPick={(key) => act?.business({ id: view.id, section: key })}
       onClose={() => act?.business(undefined)}
       closeLabel="关闭业务设置"
-      up={act && { label: '公司设置', onClick: () => act.company('basics') }}
+      up={act && { label: '世界设置', onClick: () => act.company('basics') }}
     >
       {view.missing ? <Text tone="secondary">无法读取业务</Text> : <Page key={`${section}:${view.id}:${view.version}`} view={view} />}
     </SettingsFrame>

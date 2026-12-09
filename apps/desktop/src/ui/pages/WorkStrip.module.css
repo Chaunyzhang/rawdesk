@@ -42,3 +42,69 @@
   min-width: 0;
   max-width: 33%;
 }
+
+/* 派单那一件的状态：贴右边，不换行 */
+.status {
+  flex: none;
+  white-space: nowrap;
+}
+
+/* 能点的那件（派单打开接单岗位的对话、子代理展开记录）：整行是按钮，悬停有底（IX-5），样子和别的行一样 */
+.link {
+  /* 悬停的底往两边各多出一格，字和图标跟别的行对齐 */
+  box-sizing: border-box;
+  width: calc(100% + var(--space-2) * 2);
+  margin: 0 0 0 calc(var(--space-2) * -1);
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-row);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--motion-state) var(--motion-easing);
+}
+
+.link:hover {
+  background: var(--color-state-hover);
+}
+
+.chev {
+  display: inline-flex;
+  transition: transform var(--motion-state) var(--motion-easing);
+}
+
+.link[aria-expanded='true'] .chev {
+  transform: rotate(90deg);
+}
+
+/* 子代理的只读记录：再往里挂一道，任务说明在最上面，说的话照正文排 */
+.record {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: var(--space-1) 0 var(--space-2) calc(var(--icon-sm) / 2);
+  padding-left: var(--space-3);
+  border-left: 1px solid var(--color-border-tree);
+}
+
+.prompt {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  white-space: pre-wrap;
+}
+
+/* 任务说明先只露四行 */
+.clamp {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+}
+
+.said {
+  font-size: var(--font-size-secondary);
+  color: var(--color-text-secondary);
+}

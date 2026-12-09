@@ -79,7 +79,7 @@ export function AddRoleDialog({ org, business = '', onClose }: { org: OrgPick; b
         <Select
           label="所属业务"
           value={where}
-          options={[{ value: '', label: '公司直属' }, ...org.businesses.map((b) => ({ value: b.id, label: b.name ?? '未命名业务' }))]}
+          options={[{ value: '', label: '世界直属' }, ...org.businesses.map((b) => ({ value: b.id, label: b.name ?? '未命名业务' }))]}
           onChange={(next) => {
             setWhere(next);
             setBoss('');

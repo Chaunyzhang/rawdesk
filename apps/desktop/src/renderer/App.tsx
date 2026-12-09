@@ -35,7 +35,7 @@ type Page =
 const words = {
   zh: {
     instance: '实例', loading: '正在读取…', choose: '选择工作目录', workspace: '工作目录', retry: '重新读取',
-    noWorkspace: '先选一个业务工作目录，RawDesk 会在这里建公司。', pick: '从左边选一个岗位开始聊天。',
+    noWorkspace: '先选一个业务工作目录，RawDesk 会在这里建世界。', pick: '从左边选一个岗位开始聊天。',
     pages: '老板', inbox: '找老板的事', budget: '预算', privacy: '业务凭据授权', rules: '不可逆清单', workers: 'Worker',
     noSource: '读不到这条原行动：可能没有权限，或后台还没采集到', watermark: '已采集到提交',
   },

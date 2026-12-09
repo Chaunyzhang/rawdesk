@@ -1,0 +1,176 @@
+import type { RoundActivityItem } from '@rawdesk/contracts/original';
+
+/**
+ * 做的一件事画成一行话（老板 2026-12-08：工具行别出原始入参 JSON，里面是设备号、世界号这些编号）：
+ * 动作 + 对象，比如“读取 notes.md”“运行 pnpm test”“搜索 “TODO””“打开网页 example.com”。
+ * 认得的工具按名字给动作；对象从入参里挑一个看得懂的字段，路径只留文件名、网址只留域名，像编号的值不显示。认不出就只写工具名，不写入参。
+ * nameOf 把岗位 id 换成名字：派单、转派写给谁（“派单给 Leader”）。
+ */
+export function workText(i: RoundActivityItem, nameOf?: (roleId: string) => string): string {
+  const a = i.activity;
+  if (a.kind === 'fileChange') {
+    const files = a.files ?? [];
+    if (!files[0]) return '修改文件';
+    return `修改 ${baseName(files[0])}${files.length > 1 ? ` 等 ${files.length} 个文件` : ''}`;
+  }
+  const input = parse(i.body);
+  const name = a.toolName ?? '';
+  const mcp = /^mcp__(.+?)__(.+)$/.exec(name);
+  if (mcp?.[1] === 'rawdesk') return rawdeskTool(mcp[2]!, input, nameOf);
+  if (name === 'ToolSearch') return toolSearch(input);
+  const fallback = a.kind === 'command' ? '运行命令' : a.kind === 'subagent' ? '交给子代理' : a.kind === 'backgroundTask' ? '后台任务' : undefined;
+  const verb = own(vendorTools, name) ?? (mcp ? `${mcp[1]} · ${mcp[2]}` : fallback ?? (name || '工具'));
+  // 入参不是 JSON（有的驱动直接给一句说明）：就用这句
+  const what = input ? detail(input) : i.body.trim() ? oneLine(i.body) : undefined;
+  return what ? `${verb} ${what}` : verb;
+}
+
+type Input = Record<string, unknown>;
+
+const parse = (body: string): Input | undefined => {
+  try {
+    const value: unknown = JSON.parse(body);
+    return value && typeof value === 'object' && !Array.isArray(value) ? (value as Input) : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+/** 第一行非空的，太长截掉 */
+const oneLine = (s: string, max = 80) => {
+  const first = s.split('\n').find((l) => l.trim())?.trim() ?? '';
+  return first.length > max ? `${first.slice(0, max - 1)}…` : first;
+};
+const baseName = (p: string) => p.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p;
+const hostOf = (u: string) => {
+  try {
+    return new URL(u).host || oneLine(u);
+  } catch {
+    return oneLine(u);
+  }
+};
+/** 编号（UUID、长十六进制串）不给人看 */
+const looksLikeId = (s: string) => /^[0-9a-f-]{16,}$/i.test(s);
+const own = (map: Record<string, string>, key: string) => (Object.hasOwn(map, key) ? map[key] : undefined);
+
+/** 各家 Agent 自带的工具（Claude Code、Codex）：动作 */
+const vendorTools: Record<string, string> = {
+  Read: '读取',
+  NotebookRead: '读取',
+  Write: '写入',
+  Edit: '修改',
+  MultiEdit: '修改',
+  NotebookEdit: '修改',
+  Bash: '运行',
+  PowerShell: '运行',
+  BashOutput: '查看命令输出',
+  KillShell: '停止命令',
+  KillBash: '停止命令',
+  Grep: '搜索',
+  Glob: '查找文件',
+  LS: '查看目录',
+  WebFetch: '打开网页',
+  WebSearch: '搜索网页',
+  TodoWrite: '更新清单',
+  Task: '交给子代理',
+  Agent: '交给子代理',
+  Skill: '使用技能',
+  shell: '运行',
+  exec_command: '运行',
+  apply_patch: '修改文件',
+  read_file: '读取',
+  web_search: '搜索网页',
+  update_plan: '更新计划',
+};
+
+/** 入参里挑一个看得懂的：路径、命令、搜索词、网址、说明 */
+function detail(input: Input): string | undefined {
+  const path = text(input['file_path']) ?? text(input['notebook_path']) ?? text(input['path']);
+  const command = text(input['command']) ?? text(input['cmd']);
+  if (command) return oneLine(command);
+  const pattern = text(input['pattern']);
+  if (pattern) return `“${oneLine(pattern, 40)}”${path ? ` · ${baseName(path)}` : ''}`;
+  if (path) return baseName(path);
+  const url = text(input['url']);
+  if (url) return hostOf(url);
+  const query = text(input['query']);
+  if (query) return `“${oneLine(query, 40)}”`;
+  for (const key of ['description', 'skill', 'title', 'name', 'prompt']) {
+    const v = text(input[key]);
+    if (v && !looksLikeId(v)) return oneLine(v);
+  }
+  return undefined;
+}
+
+/** Claude Code 按需加载工具：select:a,b 是要用哪几个，别的是按关键词找 */
+function toolSearch(input: Input | undefined): string {
+  const query = text(input?.['query']) ?? '';
+  if (!query.startsWith('select:')) return query ? `查找工具 “${oneLine(query, 40)}”` : '查找工具';
+  const names = query.slice('select:'.length).split(',').map((n) => n.trim()).filter(Boolean);
+  const labels = names.map((n) => {
+    const m = /^mcp__(.+?)__(.+)$/.exec(n);
+    return m?.[1] === 'rawdesk' ? rawdeskTool(m[2]!, undefined) : m ? m[2]! : (own(vendorTools, n) ?? n);
+  });
+  return labels.length ? `加载工具 ${[...new Set(labels)].join('、')}` : '加载工具';
+}
+
+/** RawDesk 自己的工具（引擎方法名把“.”换成“_”）：常用的直接给动作，其余按管哪一块，读的写“查看”，别的写“处理” */
+const rawdeskTools: Record<string, string> = {
+  conversation_send: '发消息',
+  assignments_dispatch: '派单',
+  assignments_deliver: '交货',
+  assignments_claim: '领单',
+  assignments_return_for_rework: '退回返工',
+  assignments_withdraw: '撤回派单',
+  assignments_transfer: '转派',
+  inbox_ask: '找老板',
+  inbox_request_material: '找老板要材料',
+  approvals_request: '申请审批',
+  organization_spawn_worker: '新建临时 Worker',
+};
+const rawdeskAreas: Record<string, string> = {
+  conversation: '对话',
+  assignments: '任务单',
+  inbox: '找老板的事',
+  approvals: '审批',
+  organization: '组织',
+  memory: '记录',
+  budget: '预算',
+  wakeups: '定时提醒',
+  artifacts: '交付物',
+  workspaces: '工作区',
+  activity: '动态',
+  agents: 'Agent',
+  occupancy: '岗位',
+  notifications: '通知',
+  extensions: '扩展',
+  devices: '设备',
+};
+
+function rawdeskTool(tool: string, input: Input | undefined, nameOf?: (roleId: string) => string): string {
+  const params = input?.['params'] && typeof input['params'] === 'object' ? (input['params'] as Input) : input;
+  if (tool === 'assignments_delegate') return delegateText(params, nameOf);
+  const title = text(params?.['title']);
+  const known = own(rawdeskTools, tool);
+  // 派给谁：offeredTo（派单）或 to（转派）里的岗位；岗位不在本世界、换不出名字的不写
+  const who = [params?.['offeredTo'], params?.['to']].map((r) => (r && typeof r === 'object' ? text((r as Input)['roleId']) : undefined)).find(Boolean);
+  const name = who && nameOf ? nameOf(who) : undefined;
+  if (known && name && name !== who) return `${known}给 ${name}`;
+  const label = title ?? text(params?.['displayName']);
+  if (known) return label && !looksLikeId(label) ? `${known} ${oneLine(label, 40)}` : known;
+  const [area = '', verb = ''] = tool.split('_');
+  const what = own(rawdeskAreas, area) ?? 'RawDesk';
+  return `${/^(read|list|query|status|graph|members|capabilities|bindings|delivery|subscribe)/.test(verb) ? '查看' : '处理'}${what}`;
+}
+
+/**
+ * 一次派活（assignments_delegate）：没写给谁就是新建一个临时 Worker（名字就是任务名），写成“派给 Worker：任务名”；
+ * 写了给谁（岗位 id 或预设岗位名，比如 pm）就是“派给 名字：任务名”，换不出名字照写
+ */
+function delegateText(params: Input | undefined, nameOf?: (roleId: string) => string): string {
+  const task = text(params?.['task']);
+  const to = text(params?.['to']);
+  const who = to ? (nameOf?.(to) ?? to) : 'Worker';
+  return task ? `派给 ${who}：${oneLine(task, 40)}` : `派给 ${who}`;
+}

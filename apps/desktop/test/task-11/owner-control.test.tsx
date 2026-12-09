@@ -138,7 +138,7 @@ it('shows the applicable money, subscription percent, reading source and estimat
   // A ledger with only a limit set has no usage posting and so no reading source; it still shows.
   const { basis: _basis, ...noUsage } = snapshot.world;
   const bare = renderToStaticMarkup(<BudgetBody view={{ company, snapshot: { ...snapshot, world: { ...noUsage, used: 0, reserved: 0, correction: 0, limit: 5_000_000 } } }} locale="zh" />);
-  expect(bare).toContain('<strong>公司全局预算</strong><p>已用 0.00 USD · 在途预留 0.00 USD · 上限 5.00 USD · 已用加在途占上限 0%</p></li>');
+  expect(bare).toContain('<strong>世界全局预算</strong><p>已用 0.00 USD · 在途预留 0.00 USD · 上限 5.00 USD · 已用加在途占上限 0%</p></li>');
 
   const money = snapshot.node!.scope;
   const window = snapshot.accountWindows[0]!.scope;
@@ -418,10 +418,10 @@ it('reads grant versions over the trusted connection with privacy.listGrants', a
     .toMatchObject({ ok: false, error: { code: 'INSTANCE_MISMATCH' } });
 });
 
-it('gives the renderer six fixed channels and no way to sign', async () => {
+it('gives the renderer seven fixed channels and no way to sign', async () => {
   const calls: unknown[][] = [];
   const api = createOwnerApi({ invoke: async (...args: unknown[]) => calls.push(args) });
-  expect(Object.keys(api).sort()).toEqual(['budget', 'confirm', 'grants', 'inboxList', 'inboxRead', 'prepare']);
+  expect(Object.keys(api).sort()).toEqual(['budget', 'confirm', 'grants', 'inboxList', 'inboxRead', 'prepare', 'systemMessages']);
   await api.confirm(limitChange, 'f'.repeat(64));
   expect(calls).toEqual([[ownerChannels.confirm, limitChange, 'f'.repeat(64)]]);
   exposeOwnerApi();

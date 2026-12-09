@@ -20,8 +20,8 @@ export function agentLogins(): Promise<AgentLogin[]> {
   return (desk.agents()?.logins() ?? Promise.resolve([])).catch(() => []);
 }
 
-/** 能连的 Agent 登录：挂上时读一次（“未连接”卡里列能选的 Agent） */
-export function useAgentLogins(): AgentLogin[] | undefined {
+/** 能连的 Agent 登录：挂上时读一次，again 变了再读（“未连接”卡里列能选的 Agent；登录完了重读） */
+export function useAgentLogins(again?: unknown): AgentLogin[] | undefined {
   const [logins, setLogins] = useState<AgentLogin[]>();
   useEffect(() => {
     let live = true;
@@ -29,8 +29,18 @@ export function useAgentLogins(): AgentLogin[] | undefined {
     return () => {
       live = false;
     };
-  }, []);
+  }, [again]);
   return logins;
+}
+
+type LoginTarget = Parameters<Window['rawdeskAgents']['login']>[0];
+type LoginOutcome = Awaited<ReturnType<Window['rawdeskAgents']['login']>>;
+
+/** 在“终端”里跑这家 Agent 自己的登录（引擎给出命令），跑完引擎重新扫描本机 Agent 后才返回 */
+export function agentLogin(target: LoginTarget, driverId: string): Promise<LoginOutcome> {
+  const api = desk.agents();
+  if (!api) return Promise.resolve({ ok: false, error: { code: 'PROTOCOL_UNSUPPORTED', retry: 'none', location: 'desktop.agents', correlationId: '' } });
+  return api.login(target, driverId);
 }
 
 /**
@@ -50,8 +60,8 @@ export function agentModels(driverId: string): Promise<AgentModel[]> {
     });
 }
 
-/** 这家 Agent 能选的模型；还在读是 undefined。读过的直接给（卡片、输入框、岗位设置用同一份） */
-export function useAgentModels(driverId: string | undefined): AgentModel[] | undefined {
+/** 这家 Agent 能选的模型；还在读是 undefined。读过的直接给（卡片、输入框、岗位设置用同一份）；again 变了再问一次（刚登录完） */
+export function useAgentModels(driverId: string | undefined, again?: unknown): AgentModel[] | undefined {
   const [read, setRead] = useState<{ driverId: string; models: AgentModel[] }>();
   useEffect(() => {
     if (!driverId) return;
@@ -60,7 +70,7 @@ export function useAgentModels(driverId: string | undefined): AgentModel[] | und
     return () => {
       live = false;
     };
-  }, [driverId]);
+  }, [driverId, again]);
   if (!driverId) return [];
   return read?.driverId === driverId ? read.models : knownModels.get(driverId);
 }

@@ -11,8 +11,8 @@ import { errorMessage, receiptLabel, type Locale } from './errors.js';
 const words = {
   zh: {
     instance: '实例', loading: '正在读取…', choose: '选择工作目录', workspace: '工作目录',
-    noWorkspace: '先选一个业务工作目录，RawDesk 会在这里建公司。', pick: '从左边选一个岗位开始聊天。', roles: '岗位', retry: '重新读取',
-    company: '公司', archived: '已撤岗', settings: '设定', close: '收起', noStructure: '后台没有返回组织版本，这里只能看岗位，不能改组织和设定。',
+    noWorkspace: '先选一个业务工作目录，RawDesk 会在这里建世界。', pick: '从左边选一个岗位开始聊天。', roles: '岗位', retry: '重新读取',
+    company: '世界', archived: '已撤岗', settings: '设定', close: '收起', noStructure: '后台没有返回组织版本，这里只能看岗位，不能改组织和设定。',
     singleRoot: '工作目录', office: '办公室', noOffice: '还没选办公室', chooseOffice: '选办公室文件夹', business: '业务',
     folder: '文件夹', repository: '仓库', preferred: '首选', prefer: '设为首选', addFolder: '加文件夹', addRepository: '加仓库',
     unregistered: '本机没有登记这个目录', noRoots: '这个业务还没有登记目录',
