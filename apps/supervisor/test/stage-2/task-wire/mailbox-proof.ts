@@ -1,4 +1,4 @@
-import { firstWorldPage, idleDeliveries, type ProgressWait } from '../../stage-3/slice-i14/performance.js';
+import { firstWorldPage, idleDeliveries } from '../../stage-3/slice-i14/performance.js';
 import { controlClockMs } from '@rawdesk/diagnostics/control-timing';
 import { mailboxPlatform } from './mailbox-platform.js';
 import { cachedProgram, proxyName } from '../../stage-3/slice-7/approval-programs.js';
@@ -46,7 +46,7 @@ async function timingSupervisor(root: string) {
 }
 const localSupervisor = { hostTrees, hostDispatch, dispatchControls, launchMessages, reportMessages, hostSessions };
 
-const progressStallMs = 60_000;
+const progressStallMs = 20_000;
 class ProgressStall extends Error {}
 
 async function waitForProgress<T>(db: DatabaseSync, files: string[], engine: ReturnType<typeof fork>, label: string, check: () => T): Promise<T> {
@@ -82,9 +82,11 @@ async function waitForProgress<T>(db: DatabaseSync, files: string[], engine: Ret
     if (!watchedDirs.has(dir) && existsSync(dir)) {
       watchedDirs.add(dir);
       try {
-        watchers.push(watch(dir, { persistent: false }, (_event, name) => {
+        const watcher = watch(dir, { persistent: false }, (_event, name) => {
           if (!name || files.some(f => dirname(f) === dir && basename(f) === String(name))) progressed();
-        }));
+        });
+        watcher.on('error', () => {});
+        watchers.push(watcher);
       } catch {}
     }
   }
@@ -173,12 +175,9 @@ type MailboxExercise = {
 export const proveMailbox = (scenario: string) => runMailbox(scenario);
 export const proveWorldChain = (chain: (fixture: ChainFixture) => Promise<void>) => runMailbox('world-chain', chain);
 
-type DeliveryArgs = Parameters<(client: Parameters<typeof idleDeliveries>[0], world: Parameters<typeof idleDeliveries>[1],
-  workspace: Parameters<typeof idleDeliveries>[2], db: Parameters<typeof idleDeliveries>[3],
-  root: Parameters<typeof idleDeliveries>[4]) => unknown>;
 type TimingProbes = {
   firstPage: typeof firstWorldPage;
-  deliveries(...args: [...DeliveryArgs, waitFor: ProgressWait]): Promise<unknown>;
+  deliveries(...args: Parameters<typeof idleDeliveries>): Promise<unknown>;
 };
 
 // The caller chooses its batch size and collects observations inside the callbacks,
