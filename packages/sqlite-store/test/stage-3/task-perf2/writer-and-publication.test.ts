@@ -60,12 +60,21 @@ it('updates tx.readRow within the same transaction after tx.apply', () => {
         ],
       });
       const afterUpdate = tx.readRow({ domain: 'test.kv', id: 'k-same' });
-      return { status: 'applied', commandId: 'cmd-same-tx', result: { before: before ?? null, afterInsert, afterUpdate }, commitSequence: tx.commitSequence };
-    }) as { result: { before: unknown; afterInsert: unknown; afterUpdate: unknown } };
+      // Chained updates to the same key within a single tx.apply() must observe the earlier write despite a populated txRowCache.
+      tx.apply({
+        rows: [
+          { ref: { domain: 'test.kv', id: 'k-same' }, expectedVersion: 2, next: { version: 3, value: { step: 3 } } },
+          { ref: { domain: 'test.kv', id: 'k-same' }, expectedVersion: 3, next: { version: 4, value: { step: 4 } } },
+        ],
+      });
+      const afterChained = tx.readRow({ domain: 'test.kv', id: 'k-same' });
+      return { status: 'applied', commandId: 'cmd-same-tx', result: { before: before ?? null, afterInsert, afterUpdate, afterChained }, commitSequence: tx.commitSequence };
+    }) as { result: { before: unknown; afterInsert: unknown; afterUpdate: unknown; afterChained: unknown } };
 
     expect(res.result.before).toBeNull();
     expect(res.result.afterInsert).toEqual({ version: 1, value: { step: 1 } });
     expect(res.result.afterUpdate).toEqual({ version: 2, value: { step: 2 } });
+    expect(res.result.afterChained).toEqual({ version: 4, value: { step: 4 } });
   } finally {
     db.close();
   }

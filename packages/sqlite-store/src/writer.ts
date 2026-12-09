@@ -617,7 +617,8 @@ export function createTransactionEngine(
                 }
                 insertedNew = true;
               } else {
-                const cur = tx.readRow(ref)?.version ?? 0;
+                // Check stagedRows before txRowCache so chained updates to the same key within one apply() see the prior write.
+                const cur = readEffective(ref)?.version ?? 0;
                 if (cur !== expectedVersion) {
                   throw new RowVersionConflict(`${ref.domain}/${ref.id}`);
                 }
@@ -628,10 +629,10 @@ export function createTransactionEngine(
               }
             }
             if (ref.domain === 'owner-inbox.item' && !ownerItemExistedBefore.has(ref.id)) {
-              ownerItemExistedBefore.set(ref.id, insertedNew ? false : readRawCommitted('owner-inbox.item', ref.id) !== null);
+              ownerItemExistedBefore.set(ref.id, insertedNew ? false : (stagedRows.has(key) || readRawCommitted('owner-inbox.item', ref.id) !== null));
             }
             const prevForReview = !insertedNew && (ref.domain === 'organization.worker' || ref.domain === 'conversations.roundDelivery' ||
-              ref.domain === 'execution.mailInput') ? readCommitted(ref) : undefined;
+              ref.domain === 'execution.mailInput') ? readEffective(ref) : undefined;
             const closedWorkerTransition = ref.domain === 'organization.worker' && rawVal.archived === true &&
               prevForReview?.value.archived !== true;
             const closedWorkerReconciled = (ref.domain === 'conversations.roundDelivery' &&
