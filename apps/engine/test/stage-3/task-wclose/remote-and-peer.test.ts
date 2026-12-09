@@ -58,12 +58,12 @@ it('retries archiving a remote-execution Worker after remote peer release failur
     resolveTarget: () => undefined,
     canReadArtifact: () => true,
   }, release);
-  const mail = mailHandlers(presets, world);
+  const mail = mailHandlers(world);
   const archive = archiveClosesWorker(f.db, mail('organization.archive'), placement.handlers);
 
   const spawned = execute(writer, {
     protocolMajor: 1, commandId: 'spawn-remote', method: 'organization.spawnWorker', target: localEditor,
-    params: { presetRoleKey: localEditor.roleId, displayName: '远端工位', deviceId: remoteExecution.deviceId, instanceId: remoteExecution.instanceId },
+    params: { baseRoleId: localEditor.roleId, displayName: '远端工位', deviceId: remoteExecution.deviceId, instanceId: remoteExecution.instanceId },
   }, owner, assignments['organization.spawnWorker']);
   if ('error' in spawned) throw Error(JSON.stringify(spawned.error));
   const worker = (spawned.result as { role: RoleAddress }).role;
@@ -165,7 +165,7 @@ it('rejects closed Workers in cross-world send/receive with permanent sender hal
     });
     const spawned = execute(w.writer, {
       protocolMajor: 1, commandId: 'spawn-' + worldAddr.worldId, method: 'organization.spawnWorker',
-      target: editor(worldAddr), params: { presetRoleKey: 'editor', displayName: '跨世界临时岗' },
+      target: editor(worldAddr), params: { baseRoleId: 'editor', displayName: '跨世界临时岗' },
     }, w.owner, handlers['organization.spawnWorker']);
     if ('error' in spawned) throw Error(JSON.stringify(spawned.error));
     const worker = (spawned.result as { role: RoleAddress }).role;
@@ -327,7 +327,7 @@ it('completes cross-world assignment delivery after closing bystander Workers in
     });
     const spawned = execute(w.writer, {
       protocolMajor: 1, commandId: 'spawn-bystander-' + worldAddr.worldId, method: 'organization.spawnWorker',
-      target: editor(worldAddr), params: { presetRoleKey: 'editor', displayName: '群里旁观临时岗' },
+      target: editor(worldAddr), params: { baseRoleId: 'editor', displayName: '群里旁观临时岗' },
     }, w.owner, handlers['organization.spawnWorker']);
     if ('error' in spawned) throw Error(JSON.stringify(spawned.error));
     return { handlers, bystander: (spawned.result as { role: RoleAddress }).role };
@@ -428,7 +428,7 @@ it('completes cross-world assignment delivery after closing bystander Workers in
   // delivery and World B permanently halts its outbox send.
   const spawnedOrigin = execute(a.writer, {
     protocolMajor: 1, commandId: 'spawn-origin-a', method: 'organization.spawnWorker',
-    target: editor(A), params: { presetRoleKey: 'editor', displayName: '临时派单岗' },
+    target: editor(A), params: { baseRoleId: 'editor', displayName: '临时派单岗' },
   }, a.owner, worldA.handlers['organization.spawnWorker']);
   if ('error' in spawnedOrigin) throw Error(JSON.stringify(spawnedOrigin.error));
   const tempOrigin = (spawnedOrigin.result as { role: RoleAddress }).role;

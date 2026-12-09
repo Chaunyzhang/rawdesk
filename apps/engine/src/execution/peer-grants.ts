@@ -4,7 +4,7 @@ import type { TransactionReader, WriteTransaction } from '@rawdesk/command-runti
 import { readExecutionScope, type ExecutionScope, type WorldAddress, type InstanceAddress, type ScopeKind } from '@rawdesk/contracts/base';
 import type { TrustSubject } from '@rawdesk/contracts/devices';
 import type { RoundAttempt, RoundRef, TreeRef } from '@rawdesk/contracts/round';
-import { canCarryCredentialGrant, readInstalledPresets, readNodeScopeCapabilities } from '@rawdesk/organization/world-preset';
+import { scopeCarriesCredentials } from '@rawdesk/organization/world';
 import { requestGrantItem } from '@rawdesk/owner-inbox/item';
 import { requireWorldPeer } from '@rawdesk/privacy/device-trust';
 import { browserRuntimeReason, grantRef, isCredentialKind, type CredentialScope } from '@rawdesk/privacy/grant';
@@ -23,11 +23,7 @@ export function scopedCredentialValue(worldId: string, scope: CredentialScope) {
 }
 
 export function canCarryScopeCredentials(tx: TransactionReader, scope: ExecutionScope) {
-  const installed = readInstalledPresets(tx);
-  if (installed.length === 0) return scope.scope === 'node';
-  return scope.scope === 'world'
-    ? canCarryCredentialGrant(installed, { kind: 'world' })
-    : readNodeScopeCapabilities(tx, scope.scopeId)?.canCarryCredential ?? false;
+  return scopeCarriesCredentials(tx, scope);
 }
 
 type NamedResource = Pick<CredentialScope, 'credentialRef' | 'resourceKind'>;

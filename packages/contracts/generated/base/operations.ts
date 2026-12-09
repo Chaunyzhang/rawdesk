@@ -3,7 +3,7 @@
 export const schemaFile = "@rawdesk/contracts/schema/base.json";
 export const operations = {
   "organization.create": {
-    "description": "Create a world from a preset on the local owner connection, or a node or role in the authenticated world.",
+    "description": "Create a world with built-in RAW on the local owner connection, or a node or role in the authenticated world.",
     "kind": "command",
     "owner": "organization",
     "callers": [

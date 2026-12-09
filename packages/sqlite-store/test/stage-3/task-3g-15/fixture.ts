@@ -31,7 +31,7 @@ export function completion(db: DatabaseSync, writer: TransactionPort) {
 
 // Sends one owner letter through the engine's public send handler on the given writer.
 export function sender(writer: TransactionPort) {
-  const send = intervene.interventionMailHandler(mailHandlers(presets, world)('conversation.send'));
+  const send = intervene.interventionMailHandler(mailHandlers(world)('conversation.send'));
   return (messageId: string, recipients: RoleAddress[], body = messageId + ' 原话。\n第二行', scope: ExecutionScope = business('a')) =>
     execute(writer, { commandId: 'send/' + messageId, protocolMajor: 1, method: 'conversation.send', target: world,
       params: { ...scope, conversationId: 'desk/' + recipients.map(role => role.roleId).join('+'), recipients, mentions: recipients,

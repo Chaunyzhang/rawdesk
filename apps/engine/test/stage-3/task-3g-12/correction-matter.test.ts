@@ -21,7 +21,7 @@ import { decide, header, requested, running, scope, signedDecision } from '../..
 // 甲 = ceo hands work to 乙 = editor. The owner corrects 乙. Only 甲's original matter gains
 // a direct link to the owner's text; nobody else receives mail or a wake.
 const presets = fileURLToPath(new URL('../../../../../presets/', import.meta.url));
-const send = interventionMailHandler(mailHandlers(presets, world)('conversation.send'));
+const send = interventionMailHandler(mailHandlers(world)('conversation.send'));
 type Running = ReturnType<typeof running>;
 
 function handedOver() {

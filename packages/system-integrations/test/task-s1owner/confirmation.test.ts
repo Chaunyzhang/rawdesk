@@ -55,9 +55,6 @@ it.runIf(process.platform === 'darwin')('checks both digests and shows only boun
   const legacyBinding = canonicalJson({ actionId: 'action', operation: 'merge', target: rawAction.target });
   expect(verify(change('approvals.reject', { actionId: 'action', approvalId: 'row', bindingDigest: hash(legacyBinding), reason: 'wrong branch' }, 'row', legacyBinding)))
     .toEqual({ signed: false, error: 'OWNER_DIGEST_MISMATCH' });
-  const bizBinding = canonicalJson({ ...rawAction, businessId: 'sales' });
-  expect(verify(change('approvals.reject', { actionId: 'action', approvalId: 'row', bindingDigest: hash(bizBinding), reason: 'wrong branch' }, 'row', bizBinding)))
-    .toEqual({ signed: false, error: 'OWNER_DIGEST_MISMATCH' });
   expect(verify(change('privacy.setGrant', { grant: { credentialRef: 'sales-key', granted: false } })).signed).toBe(false);
   expect(verify(change('privacy.setGrant', { grant: { ...grant, businessId: 'sales' } }, 'privacy.grant:node:C:sales:D:test:sales-key')))
     .toEqual({ signed: false, error: 'OWNER_DIGEST_MISMATCH' });

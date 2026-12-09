@@ -132,7 +132,7 @@ export function materializeLinks(directory) {
     if (!link.isSymbolicLink()) throw new Error('Expected a workspace link: ' + link.name);
     const source = realpathSync(join(scope, link.name));
     const [group] = relative(directory, source).split(sep);
-    if (!['apps', 'packages'].includes(group) || !lstatSync(source).isDirectory()) {
+    if (!['apps', 'packages', 'plugins'].includes(group) || !lstatSync(source).isDirectory()) {
       throw new Error('Unexpected workspace location: ' + source);
     }
     workspaces.set(link.name, source);

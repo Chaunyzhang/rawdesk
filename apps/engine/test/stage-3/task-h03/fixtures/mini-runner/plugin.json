@@ -1,0 +1,9 @@
+{
+  "id": "mini-runner",
+  "version": "0.1.0",
+  "name": "Mini Runner Fixture",
+  "description": "Self-contained fixture runner for unit tests",
+  "kind": "module",
+  "entry": "./index.mjs",
+  "provides": ["test-runner@1"]
+}

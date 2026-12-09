@@ -39,9 +39,9 @@ export async function identify(directory) {
     return { revision: manifest.sourceCommit, artifactDigest: digest };
   }
   // B supplies a built checkout. Hash the executable JS, contract data, SQL,
-  // presets, workspace resolution and actual native proxy, excluding test outputs.
+  // workspace resolution and actual native proxy, excluding test outputs.
   const projects = ['apps/*', 'packages/*', 'packages/domains/*'];
-  const patterns = ['pnpm-lock.yaml', 'package.json', 'presets/**/*', 'packages/contracts/schema/*.json',
+  const patterns = ['pnpm-lock.yaml', 'package.json', 'apps/supervisor/config/**/*', 'packages/contracts/schema/*.json',
     'packages/sqlite-store/migrations/*.sql', ...projects.flatMap(p => [p + '/package.json', p + '/target/src/**/*.js',
       p + '/target/generated/**/*.{js,json}'])];
   const files = globSync(patterns, { cwd: directory, withFileTypes: true })

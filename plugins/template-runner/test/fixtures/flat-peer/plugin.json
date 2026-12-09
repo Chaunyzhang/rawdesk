@@ -1,0 +1,8 @@
+{
+  "id": "test-flat-peer",
+  "version": "0.1.0",
+  "name": "测试平级模板",
+  "description": "【待产品定】仅用于测试：两个同级岗位、无上下级链接、仅允许同层派活（RAW 例外）。",
+  "kind": "template",
+  "requires": ["template-runner@1"]
+}

@@ -222,7 +222,7 @@ it('preserves temp Worker assignment workspace after original mail deletion, iso
       f.configure(tx, sibling, business('a'), '同僚', 1);
       put(tx, { domain: 'organization.worker', id: tempWorker.roleId }, {
         role: tempWorker, initiatorRole: ceo, commandId: 'spawn', archived: false,
-        version: 1, presetRoleKey: 'editor', ...business('a'), displayName: '临时工',
+        version: 1, baseRoleId: 'editor', ...business('a'), displayName: '临时工',
       });
     });
     expect(f.offer(business('a'), 'dispatch-worker', checkout, tempWorker, ceo).status).toBe('applied');

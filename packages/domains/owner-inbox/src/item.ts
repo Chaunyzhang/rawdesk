@@ -32,7 +32,7 @@ export function record(tx: Reader, input: InboxItem & { details?: Record<string,
   if (item.kind === 'budget.alert' && details?.scope) {
     const scope = details.scope as LedgerScope;
     item.body = budgetBody(scope, Number(details.threshold), scope.kind === 'node' ?
-      organizationName(tx, 'business', scope.scopeId) : agentName(tx, scope.scopeId));
+      organizationName(tx, 'node', scope.scopeId) : agentName(tx, scope.scopeId));
   }
   const ref = { domain: 'owner-inbox.item', id: item.itemId };
   const existing = tx.readRow(ref);

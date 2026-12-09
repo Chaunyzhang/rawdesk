@@ -7,7 +7,7 @@ import { MessageChannel, Worker } from 'node:worker_threads';
 import { platformLayout, operations, type CreateWorldRequest } from '@rawdesk/contracts/base';
 import { getValidator } from '@rawdesk/contracts/base/validate';
 import { engineAt, socketDirectory } from '@rawdesk/device-transport/local';
-import { worldAddressFor } from '@rawdesk/organization/preset';
+import { worldAddressFor } from '@rawdesk/organization/world';
 import { expect, it } from 'vitest';
 import { startEngine } from '../../../src/server.js';
 import { createFinalReaders } from '../../../src/runtime/final-reader.js';
@@ -19,9 +19,9 @@ it.each(['organization.read', 'conversation.read'] as const)('serves %s during a
   const instance = { deviceId: 'local', instanceId: basename(root) };
   const endpoint = { instanceId: instance.instanceId, instanceRoot: root };
   const options = { instance, endpoint, launch: 'retry', buildId: 'test', previous: [],
-    build: { buildId: 'test', artifactDigest: '1'.repeat(64) }, presets: fileURLToPath(new URL('../../../../../presets', import.meta.url)) };
+    build: { buildId: 'test', artifactDigest: '1'.repeat(64) }, presets: '' };
   const command: CreateWorldRequest = { protocolMajor: 1, commandId: 'original', method: 'organization.create', target: instance,
-    params: { presetId: 'default', workspace: { ownerDeviceId: instance.deviceId, rootId: 'office', relativePath: '.' } } };
+    params: { workspace: { ownerDeviceId: instance.deviceId, rootId: 'office', relativePath: '.' } } };
   const world = worldAddressFor(command, { source: instance, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 });
   const entry = new URL('../../../target/src/main.js', import.meta.url);
   let readerStarted = false;

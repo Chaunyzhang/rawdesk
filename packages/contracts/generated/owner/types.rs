@@ -992,6 +992,9 @@ pub enum SystemMessageKind {
     #[serde(rename = "execution.invalidReport")]
     ExecutionInvalidReport,
 
+    #[serde(rename = "execution.processStopFailed")]
+    ExecutionProcessStopFailed,
+
     #[serde(rename = "execution.VENDOR_ERROR")]
     ExecutionVendorError,
 

@@ -67,7 +67,7 @@ function fixture() {
     return write(tx => readWorldView(db, tx, { request: { method: 'conversation.deliveryStatus', target: role, protocolMajor: 1,
       commandId: 'delivery-status', params: { conversationId } }, caller: owner, trustedOwner: true }));
   }
-  const send = interventionMailHandler(mailHandlers(fileURLToPath(new URL('../../../../presets', import.meta.url)), world)('conversation.send'));
+  const send = interventionMailHandler(mailHandlers(world)('conversation.send'));
   function sendMail(messageId: string, recipient: RoleAddress, caller = owner, conversation = conversationId) {
     const receipt = execute(writer, { method: 'conversation.send', target: world,
       protocolMajor: 1, commandId: 'send/' + messageId, params: { messageId, conversationId: conversation, workspace,
@@ -105,8 +105,11 @@ function fixture() {
   }
   write(tx => {
     put(tx, { domain: 'organization.world', id: world.worldId }, { office: workspace });
-    put(tx, { domain: 'organization.business', id: 'biz' }, {
-      roots: { preferredRoot: workspace, roots: [{ kind: 'folder', workspace }] },
+    const bizRoots = { preferredRoot: workspace, roots: [{ kind: 'folder', workspace }] };
+    put(tx, { domain: 'organization.node', id: 'biz' }, {
+      roots: bizRoots,
+      organization: { archived: false, kind: 'node', carriesBudget: true, carriesCredentials: true,
+        values: { executionScope: { scope: 'node', worldId: world.worldId, scopeId: 'biz' }, roots: bizRoots } },
     });
     for (const role of [pm, worker]) {
       put(tx, { domain: 'organization.role', id: role.roleId }, { address: role });

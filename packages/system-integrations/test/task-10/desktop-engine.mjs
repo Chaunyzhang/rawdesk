@@ -83,7 +83,7 @@ async function runEngine(steps) {
     const ready = new Promise(resolve => child.on('message', message => {
       if (message.engineLaunchId === launch) resolve(message);
     }));
-    child.send({ instance, endpoint, launch, presets: join(repo, 'presets'), previous,
+    child.send({ instance, endpoint, launch, presets: '', previous,
       initial: previous.length ? [] : [world], buildId: basename(root), build });
     assert.deepEqual(await Promise.race([ready, exited]), { ...instance, engineLaunchId: launch });
     activeLaunch = launch;

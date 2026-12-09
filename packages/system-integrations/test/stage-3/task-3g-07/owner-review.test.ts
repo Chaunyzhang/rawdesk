@@ -289,12 +289,6 @@ it('keeps TS, Windows/Linux review-source.h, and Swift EmbeddedSettingsReview id
     { label: 'standalone approve NUL targetId', error: 'INVALID_ARGUMENT',
       ...single('approvals.approve', 'card\0-1',
         { approvalId: 'card\0-1', actionId: 'act-1', bindingDigest: hash(approvalBinding) }, approvalBinding) },
-    { label: 'standalone approve legacy binding businessId', error: 'OWNER_DIGEST_MISMATCH',
-      ...(() => {
-        const b = canonicalJson({ ...approvalAction, businessId: 'news' });
-        return single('approvals.approve', 'card-1',
-          { approvalId: 'card-1', actionId: 'act-1', bindingDigest: hash(b) }, b);
-      })() },
     { label: 'standalone setRules missing ruleId', error: 'INVALID_ARGUMENT',
       ...single('approvals.setRules', 'approvals.rules:studio', { rules: [{ operation: 'git.merge' }] }) },
     { label: 'standalone setRules targetId mismatch', error: 'OWNER_DIGEST_MISMATCH',

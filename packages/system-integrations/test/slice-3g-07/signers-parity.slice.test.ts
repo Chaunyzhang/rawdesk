@@ -246,12 +246,6 @@ it.runIf(process.platform === 'darwin')('executes rebuilt macOS RawDeskKeyAgent 
       { label: 'standalone approve NUL targetId', expectedError: 'INVALID_ARGUMENT',
         ...makeChallenges('approvals.approve', 'card\0-9',
           { approvalId: 'card\0-9', actionId: 'act-1', bindingDigest: sha256(bindingStr) }, 1, bindingStr) },
-      { label: 'standalone approve legacy binding businessId', expectedError: 'OWNER_DIGEST_MISMATCH',
-        ...(() => {
-          const badBinding = canonicalJson({ ...approvalAction, businessId: 'news' });
-          return makeChallenges('approvals.approve', 'card-9',
-            { approvalId: 'card-9', actionId: 'act-1', bindingDigest: sha256(badBinding) }, 1, badBinding);
-        })() },
       { label: 'standalone setRules missing ruleId', expectedError: 'INVALID_ARGUMENT',
         ...makeChallenges('approvals.setRules', 'approvals.rules:studio', { rules: [{ operation: 'git.merge' }] }, 1) },
       { label: 'standalone setRules wrong targetId', expectedError: 'OWNER_DIGEST_MISMATCH',

@@ -1,0 +1,13 @@
+{
+  "hierarchyLinkKinds": ["manages"],
+  "roles": [
+    { "key": "lead", "displayName": "Lead", "responsibility": "带团队", "prompt": "Lead 提示词" },
+    { "key": "coord", "displayName": "Coord", "responsibility": "协调", "prompt": "Coord 提示词", "defaultHelperRoleKey": "helper" },
+    { "key": "helper", "displayName": "Helper", "responsibility": "执行", "prompt": "Helper 提示词" }
+  ],
+  "links": [
+    { "kind": "manages", "from": "lead", "to": "coord" },
+    { "kind": "manages", "from": "coord", "to": "helper" }
+  ],
+  "constraints": []
+}

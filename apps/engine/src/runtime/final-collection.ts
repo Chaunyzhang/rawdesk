@@ -131,10 +131,6 @@ export function startCollection({ finalReader, closeFinalReaders }: FinalReaders
         if (ref.domain === 'organization.role') {
           configurationBytes(tx, options, { execution: options.instance, kind: 'settings', ownerId: ref.id, version: String(next.version) });
         }
-        if ((ref.domain === 'organization.world' || ref.domain === 'organization.role') && typeof next.value.presetId === 'string') {
-          configurationBytes(tx, options, { execution: options.instance, kind: 'preset', ownerId: next.value.presetId,
-            version: String(next.value.presetVersion), ...(ref.domain === 'organization.role' && { roleKey: String(next.value.key) }) });
-        }
         // Explicit mail and assignment handlers write wake markers. Each
         // actually addressed letter must be available to the active round.
         if (ref.domain === 'wakeups.mail' && next.value.status === 'pending' && typeof next.value.messageId === 'string') {

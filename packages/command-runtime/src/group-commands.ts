@@ -14,6 +14,7 @@ import { fileBlindReply, membershipVersionRef, revealDeliveryRef, revealRecipien
 import type { CommandHandler } from './execute.js';
 import type { AuthenticatedCaller, DomainChanges, TransactionReader } from './ports.js';
 import { assertSelectableExecutionScope, workDirectory, workScope } from './assignment-commands.js';
+import { enforceConstraints, subjectOrgId, type ConstraintPort } from './constraint-port.js';
 import type { SessionToken } from '@rawdesk/contracts/work';
 
 interface GroupServices {
@@ -21,6 +22,7 @@ interface GroupServices {
   readBlindReply(viewer: ConversationViewer, conversationId: string, replyId: string): BlindReplyView | undefined;
   trustedOwner(caller: AuthenticatedCaller): boolean;
   now?: () => number;
+  constraints?: ConstraintPort;
 }
 
 function failed(commandId: string, code: 'INVALID_ARGUMENT' | 'ACCESS_DENIED', location: string): FailedReceipt {
@@ -156,6 +158,16 @@ function sendGroup(tx: TransactionReader, request: CollaborationRequest<'convers
     if (pending.some(role => isClosedWorker(tx, role))) return closedMember(commandId, 'params.recipients');
     const mail = publicMail(tx, caller, commandId, membership, reply.author,
       { messageId: params.messageId, body: reply.body, recipients: pending }, now, undefined, false);
+    const localPending = pending.filter(role => sameWorld(tx.world, role));
+    const blocked = enforceConstraints(services.constraints, tx, caller, commandId, {
+      op: 'send',
+      orgIds: [
+        caller.principal === 'role' ? subjectOrgId(tx, { kind: 'role', id: caller.subjectId }) : undefined,
+        ...localPending.map(role => subjectOrgId(tx, { kind: 'role', id: role.roleId })),
+      ],
+      targetIds: localPending.map(role => role.roleId),
+    });
+    if (blocked) return blocked;
     for (const role of pending) {
       const value: RevealDelivery = { conversationId: params.conversationId, replyId: params.replyId, memberVersion: params.memberVersion,
         receipt: { commandId, commitSequence: tx.commitSequence }, mail: { conversationId: params.conversationId, messageId: params.messageId, role } };
@@ -179,7 +191,17 @@ function sendGroup(tx: TransactionReader, request: CollaborationRequest<'convers
   if (params.mentions?.some(role => !recipients.some(recipient => isDeepStrictEqual(role, recipient))))
     return failed(commandId, 'INVALID_ARGUMENT', 'params.mentions');
   const { kind: _kind, conversationId: _conversationId, recordId, ...post } = params;
-  return publicMail(tx, caller, commandId, membership, sender, { ...post, recipients }, now, recordId);
+  const mail = publicMail(tx, caller, commandId, membership, sender, { ...post, recipients }, now, recordId);
+  const localTargets = (params.mentions?.length ? params.mentions : recipients).filter(role => sameWorld(tx.world, role));
+  const blocked = enforceConstraints(services.constraints, tx, caller, commandId, {
+    op: 'send',
+    orgIds: [
+      caller.principal === 'role' ? subjectOrgId(tx, { kind: 'role', id: caller.subjectId }) : undefined,
+      ...localTargets.map(role => subjectOrgId(tx, { kind: 'role', id: role.roleId })),
+    ],
+    targetIds: localTargets.map(role => role.roleId),
+  });
+  return blocked ?? mail;
 }
 
 // The public writer dispatches only the collaboration send variants here. The

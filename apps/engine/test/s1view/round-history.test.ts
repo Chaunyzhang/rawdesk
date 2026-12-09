@@ -156,8 +156,16 @@ it('uses a permanent seat’s registered worktree or business root even after it
     put.run('assignments.assignment', 'dispatch', JSON.stringify({ assignmentId: 'dispatch', offeredTo: role,
       scope: 'node', worldId: world.worldId, scopeId: 'business', dispatchCommandId: 'dispatch-mail', origin: { role, conversationId: 'leader', messageId: 'mail' }, workspace: workspace('dispatched') }));
     put.run('execution.mailInput', JSON.stringify(['mail', role.roleId]), JSON.stringify({ attemptId: 'taken' }));
-    put.run('organization.business', 'business', JSON.stringify({
-      roots: { preferredRoot: workspace('business'), roots: [{ kind: 'folder', workspace: workspace('business') }] },
+    const businessRoots = { preferredRoot: workspace('business'), roots: [{ kind: 'folder', workspace: workspace('business') }] };
+    put.run('organization.node', 'business', JSON.stringify({
+      roots: businessRoots,
+      organization: {
+        archived: false,
+        kind: 'node',
+        carriesBudget: true,
+        carriesCredentials: true,
+        values: { executionScope: { scope: 'node', worldId: world.worldId, scopeId: 'business' }, roots: businessRoots },
+      },
     }));
     const get = db.prepare('SELECT value_json FROM current_rows WHERE domain=? AND id=?');
     const tx: TransactionReader = { world, commitSequence: 1, findReceipt: () => undefined, readRow(ref) {

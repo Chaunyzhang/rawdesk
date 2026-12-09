@@ -52,7 +52,11 @@ function open(root: string, world: WorldAddress) {
   const workspace = { ownerDeviceId: world.deviceId, rootId: 'office', relativePath: '.' };
   commit('fixture.organization', tx => tx.apply({ rows: [
     peerChange('organization.world', world.worldId, { office: workspace }),
-    peerChange('organization.business', 'work', { workspace }),
+    peerChange('organization.node', 'work', {
+      workspace,
+      organization: { archived: false, kind: 'node', carriesBudget: true, carriesCredentials: true,
+        values: { executionScope: { scope: 'node', worldId: world.worldId, scopeId: 'work' } } },
+    }),
     peerChange('organization.role', 'author', { displayName: 'Author', scope: 'node', worldId: world.worldId, scopeId: 'work' }),
     peerChange('organization.role', 'other', { displayName: 'Other', scope: 'node', worldId: world.worldId, scopeId: 'work' }),
     peerChange('occupancy.current', 'author', { occupancyGeneration: 1, sessionId: 'active' }),
@@ -240,7 +244,7 @@ it('shows an offline return in the local conversation and in the role represente
     }, second.owner, handlers(second.peerMail)['assignments.deliver']);
     const mail = result<PeerMailRecord>(filed);
     const sameName = { conversationId: 'project' };
-    const local = interventionMailHandler(mailHandlers(fileURLToPath(new URL('../../../../../presets', import.meta.url)), target)('conversation.send'));
+    const local = interventionMailHandler(mailHandlers(target)('conversation.send'));
     result(execute(second.writer, { method: 'conversation.send', protocolMajor: 1, commandId: 'local', target,
       params: { ...sameName, messageId: 'local-draft', body: '本地稿', recipients: [recipient], workspace: second.workspace } }, second.owner, local));
     const localView = second.deliveryStatus(sameName, recipient, second.owner);

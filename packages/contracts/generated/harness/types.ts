@@ -20,9 +20,9 @@ export type CloseOccupancyParams = {
  */
 export type CloseOccupancyResult = {
     archived?:            boolean;
+    baseRoleId?:          string;
     commandId?:           string;
     initiatorRole?:       RoleAddress;
-    presetRoleKey?:       string;
     role:                 RoleAddress;
     scope?:               ScopeKind;
     scopeId?:             string;
@@ -610,12 +610,12 @@ export type HostSession = {
 }
 
 export type PlacedSpawnWorkerParams = {
-    deviceId:      string;
-    displayName:   string;
-    instanceId:    string;
-    presetRoleKey: string;
-    selection?:    HarnessSelection;
-    workspace?:    WorkspaceRef;
+    baseRoleId:  string;
+    deviceId:    string;
+    displayName: string;
+    instanceId:  string;
+    selection?:  HarnessSelection;
+    workspace?:  WorkspaceRef;
 }
 
 export type PlacedStartOccupancyParams = {
@@ -743,6 +743,10 @@ export type RemoteRPCOutcome = {
     state:             RemoteRPCOutcomeState;
 }
 
+/**
+ * Error codes returned in FailedReceipt. 【待产品定】CONSTRAINT_REJECTED：所属组织的约束插件拒绝了当前操作，携带插件 ID
+ * 与原因；CONSTRAINT_UNAVAILABLE：所属组织的约束插件不可用或检查出错，操作未执行。
+ */
 export type ErrorCode = "HOST_OFFLINE" | "EFFECT_UNKNOWN" | "NOT_FOUND";
 
 export type RemoteRPCOutcomeState = "notSent" | "needsReconciliation" | "replied" | "notReceived";

@@ -4,7 +4,7 @@ import { copyFileSync, existsSync, unwatchFile, watchFile, mkdirSync, mkdtempSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { hostSystemEnvironment } from '../../src/host-platform.js';
 import { discoverAgents } from '../../src/agent-discovery.js';
 import { startAgentInventory } from '../../src/agent-inventory.js';
@@ -34,8 +34,8 @@ it('discovers native fake Agents, preserves profiles and reaps an interrupted st
       "const held = process.argv[2] === '--account-status' && existsSync('hold-status') && JSON.parse(process.argv[3]).driverId === 'codex';" +
       "if (held) process.on('exit', () => writeFileSync('normal-status-exit', ''));" +
       'await import(' + JSON.stringify(pathToFileURL(join(checkout, 'apps/driver-host/target/src/main.js')).href) + ');');
-    mkdirSync(join(root, 'presets/default'), { recursive: true });
-    copyFileSync(join(checkout, 'presets/default/agent-profiles.json'), join(root, 'presets/default/agent-profiles.json'));
+    mkdirSync(join(root, 'apps/supervisor/config'), { recursive: true });
+    copyFileSync(join(checkout, 'apps/supervisor/config/agent-profiles.json'), join(root, 'apps/supervisor/config/agent-profiles.json'));
     const profileFile = join(root, 'execution.json');
     writeFileSync(profileFile, JSON.stringify({ keep: 'legacy', accounts: { custom: { driverId: 'manual' } } }));
     let scans = 0;
@@ -48,7 +48,7 @@ it('discovers native fake Agents, preserves profiles and reaps an interrupted st
     expect(concurrent).toEqual(startup);
     expect(startup.agents.map(a => a.executable)).toEqual(paths);
     expect(startup.agents.map(a => [a.name, a.version, a.state, a.authenticated])).toEqual([
-      ['Claude Code', '2.1.316', 'loginRequired', false], ['Codex', '0.171.0', 'available', true], ['Antigravity', '1.5.22', 'exhausted', true],
+      ['Claude Code', '2.1.316', 'loginRequired', false], ['Codex', '0.171.0', 'available', true], ['Antigravity', '1.5.27', 'exhausted', true],
     ]);
     expect(startup.agents[0]!.reason).toContain('登录');
     const profiles = JSON.parse(readFileSync(profileFile, 'utf8'));
@@ -102,3 +102,38 @@ it('discovers native fake Agents, preserves profiles and reaps an interrupted st
     finally { rmSync(directory, { recursive: true, force: true }); }
   }
 }, 30000);
+
+it.runIf(process.platform === 'darwin')('isolates an unreplaceable agy Keychains directory to agy unknown without failing discovery of other Agents', async () => {
+  const shutdown = new AbortController();
+  const directory = realpathSync(mkdtempSync(join(tmpdir(), 'rawdesk-i7-keychains-')));
+  const root = join(directory, 'instances', instance.instanceId);
+  mkdirSync(root, { recursive: true });
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    const pathDir = join(root, 'path with spaces');
+    const paths = [join(root, '.local/bin/claude'), join(pathDir, 'codex'), join(root, '.local/bin/agy')];
+    for (const file of paths) fakeAgent(file, root);
+    const env = { ...hostSystemEnvironment(), PATH: pathDir };
+    mkdirSync(join(root, 'bin'));
+    writeFileSync(join(root, 'bin/driver-host.js'), 'await import(' + JSON.stringify(pathToFileURL(join(checkout, 'apps/driver-host/target/src/main.js')).href) + ');');
+    const keychains = join(root, 'agent-homes', 'agy', 'Library', 'Keychains');
+    mkdirSync(keychains, { recursive: true });
+    writeFileSync(join(keychains, 'keep.txt'), 'keep');
+
+    const found = await discoverAgents(root, root, instance, shutdown.signal, { home: root, env, platform: 'darwin' });
+    expect(found.map(entry => [entry.agent.name, entry.agent.state])).toEqual([
+      ['Claude Code', 'loginRequired'],
+      ['Codex', 'available'],
+      ['Antigravity', 'unknown'],
+    ]);
+    expect(found[2]!.agent.reason).toBe('找到程序了，但还无法确认这个 Agent 的登录状态。');
+    expect(readFileSync(join(keychains, 'keep.txt'), 'utf8')).toBe('keep');
+    expect(log.mock.calls.some(([tag, driver, error]) =>
+      tag === 'Agent environment' && driver === 'agy' && String(error).includes(keychains))).toBe(true);
+  } finally {
+    log.mockRestore();
+    shutdown.abort();
+    try { expect(reapProbes(root)).toEqual([]); }
+    finally { rmSync(directory, { recursive: true, force: true }); }
+  }
+}, 15000);

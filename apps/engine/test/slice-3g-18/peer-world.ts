@@ -49,7 +49,7 @@ export function remoteWorld(root: string, executor: PeerIdentity, peer: PeerExec
   });
   const unused = (): never => { throw Error('Unexpected service'); };
   const assignments = assignmentHandlers({ settingsFor: assignmentSettings(options, world, db), sessions: { revoke: unused }, artifacts: { registered: unused } });
-  const mail = interventionMailHandler(mailHandlers(fileURLToPath(new URL('../../../../presets/', import.meta.url)), world)('conversation.send'));
+  const mail = interventionMailHandler(mailHandlers(world)('conversation.send'));
   const committed = new BroadcastChannel(randomUUID());
   const state = { active: true, closing: false, relinquished: false }, liveControls = new Map();
   const schedule = () => {};
@@ -78,7 +78,7 @@ export function remoteWorld(root: string, executor: PeerIdentity, peer: PeerExec
       const workspace = { ownerDeviceId: execution.deviceId, rootId: 'builds', relativePath: '.' };
       const spawned = execute(writer, { commandId: randomUUID(), protocolMajor: 1, method: 'organization.spawnWorker',
         target: editor, params: { ...execution, workspace, selection: { accountRef: account, driverId: 'codex', model: 'remote-model' },
-          displayName: 'Memory worker', presetRoleKey: 'editor' } }, owner, assignments['organization.spawnWorker']);
+          displayName: 'Memory worker', baseRoleId: 'editor' } }, owner, assignments['organization.spawnWorker']);
       if ('error' in spawned) throw Error(spawned.error.location);
       return spawned.result.role as RoleAddress;
     },

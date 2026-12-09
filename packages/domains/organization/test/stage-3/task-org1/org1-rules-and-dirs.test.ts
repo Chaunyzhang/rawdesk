@@ -10,12 +10,8 @@ import {
   type OrganizationReader,
   type OrganizationRow,
 } from '../../../src/relations.js';
-import {
-  defaultWorldPreset,
-  instantiateWorldPreset,
-  parseWorldPreset,
-  type WorldPreset,
-} from '../../../src/world-preset.js';
+import { createEmptyWorld } from '../../../src/world.js';
+import { seedCompanyLikeWorld } from '../../fixtures/company-like.js';
 
 const validateOrgObject = getValidator('#/definitions/OrganizationObject');
 const validateOrgChanges = getValidator('#/definitions/OrganizationChanges');
@@ -25,7 +21,7 @@ const validateNamedConfig = getValidator('#/definitions/NamedConfiguration');
 const validateCreatedOrg = getBaseValidator('#/definitions/CreatedOrganization');
 
 const instance = { deviceId: 'mac-host', instanceId: 'dev-1' };
-const world: WorldAddress = { ...instance, worldId: 'world-org1' };
+const caller = { source: instance, principal: 'owner' as const, subjectId: 'boss', sourceGeneration: 1 };
 const office: WorkspaceRef = { ownerDeviceId: instance.deviceId, rootId: 'office-root', relativePath: '.' };
 
 function schemaPaths(validate: ReturnType<typeof getValidator>, value: unknown): string[] {
@@ -34,7 +30,7 @@ function schemaPaths(validate: ReturnType<typeof getValidator>, value: unknown):
   return (validate.errors ?? []).map(err => `${err.instancePath}:${err.keyword}:${String(err.params?.additionalProperty ?? '')}`);
 }
 
-function mapReader(rows: Map<string, OrganizationRow>): OrganizationReader {
+function mapReader(world: WorldAddress, rows: Map<string, OrganizationRow>): OrganizationReader {
   return {
     world,
     readRow(ref) {
@@ -43,78 +39,76 @@ function mapReader(rows: Map<string, OrganizationRow>): OrganizationReader {
   };
 }
 
-describe('ORG1 domain schemas and preset isolation (#20 / #22 / NamedConfiguration)', () => {
-  it('stores businessRules on nodes only and rejects role-level businessRules in presets and schemas', () => {
-    const preset: WorldPreset = {
-      id: 'org1-rules-preset',
-      version: 1,
-      nodeKinds: ['business'],
-      budgetNodeKinds: ['business'],
-      credentialNodeKinds: [],
-      nodes: [{ key: 'biz', nodeKind: 'business', displayName: '主业务', rules: '所有外发必须附来源。' }],
-      roles: [
-        { key: 'leader', displayName: '负责人', executionScope: { kind: 'node', nodeKey: 'biz' }, prompt: '统筹业务。' },
-        { key: 'worker', displayName: '专员', executionScope: { kind: 'node', nodeKey: 'biz' }, prompt: '落实任务。' },
-      ],
-      relations: [],
-    };
-    const parsed = parseWorldPreset(preset);
-    const built = instantiateWorldPreset(parsed, { world, office });
-    expect(built.nodes[0]?.organization.settings).toEqual({ businessRules: '所有外发必须附来源。' });
-    for (const role of [built.raw, ...built.roles]) {
-      expect(role.organization.settings).toBeDefined();
-      expect('businessRules' in (role.organization.settings ?? {})).toBe(false);
+describe('ORG1 domain schemas and node rules (#20 / #22 / NamedConfiguration)', () => {
+  it('stores rules on nodes only and rejects role-level rules or retired businessRules in schemas', () => {
+    const seeded = seedCompanyLikeWorld({
+      source: instance,
+      caller,
+      workspace: office,
+      keys: { rules: '所有外发必须附来源。' },
+    });
+    const rows = new Map<string, OrganizationRow>();
+    for (const write of seeded.rows) rows.set(`${write.ref.domain}\0${write.ref.id}`, write.next);
+    const reader = mapReader(seeded.world, rows);
+
+    const nodeObj = organizationObject(reader, { kind: 'node', id: seeded.ids.nodeId })!;
+    const roleObj = organizationObject(reader, { kind: 'role', id: seeded.ids.leadId })!;
+    const rawObj = organizationObject(reader, { kind: 'role', id: 'raw' })!;
+    const worldObj = organizationObject(reader, { kind: 'world', id: seeded.world.worldId })!;
+
+    expect(nodeObj.settings).toEqual({ rules: '所有外发必须附来源。' });
+    for (const role of [rawObj, roleObj]) {
+      expect(role.settings).toBeDefined();
+      expect('rules' in (role.settings ?? {})).toBe(false);
+      expect('businessRules' in (role.settings ?? {})).toBe(false);
     }
 
-    // Default preset must have no role-level businessRules either.
-    const defBuilt = instantiateWorldPreset(defaultWorldPreset, { world, office });
-    for (const role of [defBuilt.raw, ...defBuilt.roles]) {
-      expect('businessRules' in (role.organization.settings ?? {})).toBe(false);
-    }
+    // Empty world has no node rules or retired businessRules.
+    const empty = createEmptyWorld(
+      { commandId: 'empty', method: 'organization.create', protocolMajor: 1, target: instance, params: { workspace: office } },
+      caller,
+    );
+    const emptyRows = new Map<string, OrganizationRow>();
+    for (const write of empty.changes.rows) emptyRows.set(`${write.ref.domain}\0${write.ref.id}`, write.next);
+    const emptyRaw = organizationObject(mapReader(empty.result.world, emptyRows), { kind: 'role', id: 'raw' })!;
+    expect('rules' in (emptyRaw.settings ?? {})).toBe(false);
+    expect('businessRules' in (emptyRaw.settings ?? {})).toBe(false);
 
-    // parseWorldPreset rejects role-level businessRules.
-    expect(() =>
-      parseWorldPreset({
-        ...preset,
-        roles: [{ ...preset.roles[0]!, businessRules: '禁止放在岗位上。' } as never],
-      }),
-    ).toThrow(/roles\[0\]\.businessRules|businessRules/);
-
-    // ReviseSettingsParams schema: node accepts businessRules only; role rejects businessRules cleanly with exact pointer; world is rejected.
-    expect(validateReviseSettingsParams({ subject: { kind: 'node', id: 'biz' }, settings: { businessRules: '新规则' } })).toBe(true);
+    // ReviseSettingsParams schema: node accepts rules only; role/world reject forbidden settings fields cleanly.
+    expect(validateReviseSettingsParams({ subject: { kind: 'node', id: seeded.ids.nodeId }, settings: { rules: '新规则' } })).toBe(true);
     expect(
-      schemaPaths(validateReviseSettingsParams, { subject: { kind: 'node', id: 'biz' }, settings: { prompt: '非法字段' } }),
+      schemaPaths(validateReviseSettingsParams, { subject: { kind: 'node', id: seeded.ids.nodeId }, settings: { prompt: '非法字段' } }),
     ).toContain('/settings:required:');
     expect(
       schemaPaths(validateReviseSettingsParams, {
-        subject: { kind: 'node', id: 'biz' },
-        settings: { businessRules: '合法规则', prompt: '非法字段' },
+        subject: { kind: 'node', id: seeded.ids.nodeId },
+        settings: { rules: '合法规则', prompt: '非法字段' },
       }),
     ).toContain('/settings:additionalProperties:prompt');
     expect(
-      schemaPaths(validateReviseSettingsParams, { subject: { kind: 'role', id: 'leader' }, settings: { businessRules: '不可写' } }),
-    ).toContain('/settings:additionalProperties:businessRules');
+      schemaPaths(validateReviseSettingsParams, { subject: { kind: 'role', id: seeded.ids.leadId }, settings: { rules: '不可写' } }),
+    ).toContain('/settings:additionalProperties:rules');
     expect(
       schemaPaths(validateReviseSettingsParams, {
-        subject: { kind: 'role', id: 'leader' },
-        settings: { prompt: '正常字段', businessRules: '混合携带也指到该字段' },
+        subject: { kind: 'role', id: seeded.ids.leadId },
+        settings: { prompt: '正常字段', businessRules: '已废止字段' },
       }),
     ).toContain('/settings:additionalProperties:businessRules');
     expect(
-      schemaPaths(validateReviseSettingsParams, { subject: { kind: 'world', id: world.worldId }, settings: { prompt: '世界无设置' } }),
+      schemaPaths(validateReviseSettingsParams, { subject: { kind: 'world', id: seeded.world.worldId }, settings: { prompt: '世界无设置' } }),
+    ).toContain('/subject/kind:enum:');
+    expect(
+      schemaPaths(validateReviseSettingsParams, { subject: { kind: 'org', id: seeded.ids.orgId }, settings: { rules: '组织无设置' } }),
     ).toContain('/subject/kind:enum:');
 
     // OrganizationObject schema enforces the same split.
-    const nodeObj = built.nodes[0]!.organization;
-    const roleObj = built.roles[0]!.organization;
-    const worldObj = built.world.organization;
-    expect(validateOrgObject({ ...nodeObj, settings: { businessRules: '规则' } }), JSON.stringify(validateOrgObject.errors)).toBe(true);
+    expect(validateOrgObject({ ...nodeObj, settings: { rules: '规则' } }), JSON.stringify(validateOrgObject.errors)).toBe(true);
     expect(
       schemaPaths(validateOrgObject, {
         ...roleObj,
-        settings: { prompt: 'ok', businessRules: 'no' },
+        settings: { prompt: 'ok', rules: 'no' },
       }),
-    ).toContain('/settings:additionalProperties:businessRules');
+    ).toContain('/settings:additionalProperties:rules');
     expect(
       schemaPaths(validateOrgObject, {
         ...worldObj,
@@ -134,7 +128,7 @@ describe('ORG1 domain schemas and preset isolation (#20 / #22 / NamedConfigurati
 
   it('allows null only on directory fields in UpdateOrganizationParams and omits cleared directories from stored rows and CreatedOrganization', () => {
     for (const dirChange of [{ office: null }, { roots: null }, { defaultRoot: null }]) {
-      expect(validateUpdateParams({ subject: { kind: 'world', id: world.worldId }, changes: dirChange })).toBe(true);
+      expect(validateUpdateParams({ subject: { kind: 'world', id: seededWorldId() }, changes: dirChange })).toBe(true);
       expect(validateOrgChanges(dirChange)).toBe(false);
     }
 
@@ -142,12 +136,12 @@ describe('ORG1 domain schemas and preset isolation (#20 / #22 / NamedConfigurati
       expect(validateUpdateParams({ subject: { kind: 'role', id: 'r1' }, changes: { [key]: null } })).toBe(false);
     }
 
-    const built = instantiateWorldPreset(defaultWorldPreset, { world, office });
+    const seeded = seedCompanyLikeWorld({ source: instance, caller, workspace: office });
     const rows = new Map<string, OrganizationRow>();
-    for (const write of built.rows) rows.set(`${write.ref.domain}\0${write.ref.id}`, write.next);
-    const reader = mapReader(rows);
+    for (const write of seeded.rows) rows.set(`${write.ref.domain}\0${write.ref.id}`, write.next);
+    const reader = mapReader(seeded.world, rows);
 
-    const worldObj = organizationObject(reader, { kind: 'world', id: world.worldId })!;
+    const worldObj = organizationObject(reader, { kind: 'world', id: seeded.world.worldId })!;
     const clearedWorldValues = { ...worldObj.values };
     delete clearedWorldValues.office;
     const clearedWorldObj = { ...worldObj, values: clearedWorldValues };
@@ -156,11 +150,16 @@ describe('ORG1 domain schemas and preset isolation (#20 / #22 / NamedConfigurati
     const nextValue = organizationValue(reader, clearedWorldObj);
     rows.set(`${ref.domain}\0${ref.id}`, { version: prev.version + 1, value: nextValue });
     expect('office' in nextValue).toBe(false);
-    expect(organizationObject(reader, { kind: 'world', id: world.worldId })?.values.office).toBeUndefined();
-    expect(validateOrganizationValues(reader, { kind: 'world', id: world.worldId }, clearedWorldValues)).toBeUndefined();
+    expect(organizationObject(reader, { kind: 'world', id: seeded.world.worldId })?.values.office).toBeUndefined();
+    expect(validateOrganizationValues(reader, { kind: 'world', id: seeded.world.worldId }, clearedWorldValues)).toBeUndefined();
 
     // CreatedOrganization validates both with workspace present and with workspace omitted after office clear.
-    expect(validateCreatedOrg({ world, roles: [{ address: built.raw.address, displayName: 'RAW' }], workspace: office, version: 1 })).toBe(true);
-    expect(validateCreatedOrg({ world, roles: [{ address: built.raw.address, displayName: 'RAW' }], version: 2 })).toBe(true);
+    const rawAddress = { ...seeded.world, roleId: 'raw' };
+    expect(validateCreatedOrg({ world: seeded.world, roles: [{ address: rawAddress, displayName: 'RAW' }], workspace: office, version: 1 })).toBe(true);
+    expect(validateCreatedOrg({ world: seeded.world, roles: [{ address: rawAddress, displayName: 'RAW' }], version: 2 })).toBe(true);
   });
 });
+
+function seededWorldId() {
+  return 'world-org1';
+}

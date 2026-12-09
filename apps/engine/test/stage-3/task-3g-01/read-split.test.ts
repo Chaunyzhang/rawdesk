@@ -11,8 +11,8 @@ import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
 import { issueSessionToken, sessionCaller, sessionDigest } from '@rawdesk/command-runtime/session-caller';
 import type { WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { assignOccupant } from '@rawdesk/occupancy/attempt';
-import { worldAddressFor } from '@rawdesk/organization/preset';
-import { BUILTIN_RAW_ROLE_ID, stablePresetObjectId } from '@rawdesk/organization/world-preset';
+import { companyLikeApplySteps, companyLikeIds } from '@rawdesk/organization/fixtures/company-like';
+import { BUILTIN_RAW_ROLE_ID, worldAddressFor } from '@rawdesk/organization/world';
 import * as groupRead from '@rawdesk/sqlite-store/group-read';
 import * as readWorker from '@rawdesk/sqlite-store/read-worker';
 import * as sourceVisibility from '@rawdesk/sqlite-store/source-visibility';
@@ -52,13 +52,19 @@ function seedWorld() {
     commandId: 'setup-org',
     method: 'organization.create',
     target: instance,
-    params: { presetId: 'default', workspace },
+    params: { workspace },
   };
   const world = worldAddressFor(createCmd as Parameters<typeof worldAddressFor>[0], owner);
-  const businessId = stablePresetObjectId(world.worldId, 'default', 'node', 'business');
-  const roleIdFor = (key: string) => key === BUILTIN_RAW_ROLE_ID
-    ? BUILTIN_RAW_ROLE_ID
-    : stablePresetObjectId(world.worldId, 'default', 'role', key);
+  const applyRequestId = 'g01-company-like';
+  const ids = companyLikeIds(world.worldId, applyRequestId);
+  const businessId = ids.nodeId;
+  const keyMap: Record<string, string> = {
+    raw: BUILTIN_RAW_ROLE_ID,
+    leader: ids.leadId,
+    pm: ids.coordinatorId,
+    worker: ids.executorId,
+  };
+  const roleIdFor = (key: string) => keyMap[key] ?? key;
   const role = (roleId: string) => ({ ...world, roleId: roleIdFor(roleId) });
   const author = (kind: 'owner' | 'role', subjectId: string) => ({
     ...world, kind, subjectId: kind === 'role' ? roleIdFor(subjectId) : subjectId,
@@ -67,8 +73,7 @@ function seedWorld() {
   const db = openWorldDatabase({ path: join(dir, 'world.sqlite'), world, testSkipFullfsync: true });
   dbs.push(db);
   const writer = worldTransactions(db, world);
-  const presets = fileURLToPath(new URL('../../../../../presets', import.meta.url));
-  const mail = mailHandlers(presets, world, workspaceRoot);
+  const mail = mailHandlers(world, workspaceRoot);
   const unused = (): never => { throw new Error('Unexpected assignment service'); };
   const assignments = assignmentHandlers({ settingsFor: unused, artifacts: { registered: unused }, sessions: { revoke: unused } });
   const mutations = worldMutations(db, mail, c => c.principal === 'owner');
@@ -91,7 +96,8 @@ function seedWorld() {
     return out;
   };
 
-  exec('setup-org', 'organization.create', instance, { presetId: 'default', workspace }, owner);
+  exec('setup-org', 'organization.create', instance, { workspace }, owner);
+  exec('apply-org', 'organization.apply', world, { requestId: applyRequestId, steps: companyLikeApplySteps() }, owner);
 
   const secrets: Record<string, string> = {};
   const callers: Record<string, AuthenticatedCaller> = {};
