@@ -11,8 +11,7 @@ type PositiveSequence = number;
 type LocalProofBinding = unknown;
 
 /**
- * Local direct mail. The engine selects a dialogue from the participating roles. An empty
- * list from a role addresses the owner.
+ * Local direct mail. The engine selects a dialogue from the participating roles.
  */
 export type DirectMessageParams = {
     body:            string;
