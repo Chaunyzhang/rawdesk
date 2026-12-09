@@ -37,7 +37,7 @@ export const catalog = { ...base, ...accounting, ...round, ...owner, ...work, ..
   'agents.list': harness['agents.list'],
   'agents.bindings': harness['agents.bindings'],
   'occupancy.registerAccount': harness['occupancy.registerAccount'],
-  'occupancy.bindAccount': harness['occupancy.bindAccount'], 'actions.reconcile': harness['actions.reconcile'],
+  'actions.reconcile': harness['actions.reconcile'],
     'occupancy.capacity': harness['occupancy.capacity'],
     'occupancy.capabilities': harness['occupancy.capabilities'],
     'occupancy.stopSubagent': harness['occupancy.stopSubagent'],

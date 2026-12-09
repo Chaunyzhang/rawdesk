@@ -258,10 +258,16 @@ it('supports no-arg seat reads, rejects invalid scopes without writes, handles w
       tx.apply(regWorld.changes);
       return { status: 'applied', commandId: 'seed-sp-reg', commitSequence: tx.commitSequence, result: {} };
     });
+    const selectAccounts = accountHandlers({
+      agentLogin(tx: { readRow(ref: { domain: string; id: string }): { value: Record<string, unknown> } | undefined }, _agent: unknown, _prev: unknown, loginRef?: string) {
+        const account = loginRef ? tx.readRow({ domain: 'occupancy.account', id: loginRef })?.value as { registration?: unknown; accountRef?: string } | undefined : undefined;
+        return account?.registration ? { registration: account.registration, accountRef: account.accountRef } : undefined;
+      },
+    });
     expect(execute(writer, {
-      protocolMajor: 1, commandId: 'bind-edspawn-node', method: 'occupancy.bindAccount', target: editorSpawn, expectedVersion: 0,
-      params: { scope: nodeA, occupancyGeneration: 0, mode: 'carry', selection: { accountRef: accNodeRef, driverId: 'codex', model: 'm-node' } },
-    }, caller, accountHandlers({})['occupancy.bindAccount']).status).toBe('applied');
+      protocolMajor: 1, commandId: 'bind-edspawn-node', method: 'occupancy.selectAgent', target: editorSpawn, expectedVersion: 0,
+      params: { scope: nodeA, occupancyGeneration: 0, mode: 'carry', agent: { driverId: 'codex', execution: source }, loginRef: accNodeRef, model: 'm-node' },
+    }, caller, selectAccounts['occupancy.selectAgent']).status).toBe('applied');
     writer.commit({ protocolMajor: 1, method: 'test.seedOcc', commandId: 'seed-sp-occ', target: world, params: {} }, caller, tx => {
       tx.apply(assignOccupant(tx, editorSpawn, {
         execution: source, ...worldScopeObj, accountRef: accWorldRef, accountConfigVersion: '1',

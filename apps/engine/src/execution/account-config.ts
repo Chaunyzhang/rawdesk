@@ -4,11 +4,11 @@ import { isDeepStrictEqual } from 'node:util';
 import { join } from 'node:path';
 import type { AccountBudgetState } from '@rawdesk/budget/reserve';
 import type { ExecutionScope, RoleAddress } from '@rawdesk/contracts/base';
-import type { AgentRef, HarnessSelection, LocalAgent, LoginObservationCapabilities, RegisteredAccount } from '@rawdesk/contracts/harness';
+import type { AccountRegistration, AgentRef, HarnessSelection, LocalAgent, LoginObservationCapabilities, RegisteredAccount } from '@rawdesk/contracts/harness';
 import type { InboxItem } from '@rawdesk/contracts/owner';
 import type { WindowReservation } from '@rawdesk/contracts/round';
 import type { TransactionReader } from '@rawdesk/command-runtime/ports';
-import { readAppointmentBinding, readRegisteredAccount, sameAgent } from '@rawdesk/occupancy/accounts';
+import { readAppointmentBinding, readRegisteredAccount, registerAccount, sameAgent } from '@rawdesk/occupancy/accounts';
 import { openReminder, organizationName } from '@rawdesk/owner-inbox/system-messages';
 
 export interface ExecutionConfig {
@@ -124,9 +124,32 @@ export function discoveredLogin(root: string, login: RegisteredAccount, fresh = 
     subject: document?.agentSubjects?.[key], balance: document?.agentBalances?.[key] };
 }
 
-export function selectLocalLogin(root: string, tx: TransactionReader, ref: AgentRef, previous?: HarnessSelection):
-  { registration: LocalAgent['registration'] } | undefined {
+export function registeredLogin(tx: TransactionReader, agent: AgentRef, loginRef: string) {
+  const account = readRegisteredAccount(tx, loginRef)?.account;
+  return account && sameAgent(account.registration, agent) ? account : undefined;
+}
+
+// Shared loginRef check for agents.login and occupancy.selectAgent on this instance.
+export function verifyLocalLogin(root: string, tx: TransactionReader, agent: AgentRef, loginRef: string,
+  installed?: LocalAgent): { registration: AccountRegistration; accountRef?: string; profile?: LaunchProfile } | undefined {
+  if (installed && installed.state !== 'unavailable') {
+    const selected = defaultLogin(installed);
+    if (loginRef === registerAccount(tx, selected.registration).result.accountRef) return selected;
+  }
+  const account = registeredLogin(tx, agent, loginRef);
+  if (!account) return;
+  const profile = explicitProfile(root, account, { accountRef: loginRef });
+  if (!profile) return;
+  return { registration: account.registration, accountRef: account.accountRef, profile };
+}
+
+export function selectLocalLogin(root: string, tx: TransactionReader, ref: AgentRef, previous?: HarnessSelection,
+  loginRef?: string): { registration: LocalAgent['registration']; accountRef?: string } | undefined {
   const installed = installedAgent(root, ref);
+  if (loginRef !== undefined) {
+    const resolved = verifyLocalLogin(root, tx, ref, loginRef, installed);
+    return resolved && { registration: resolved.registration, ...(resolved.accountRef && { accountRef: resolved.accountRef }) };
+  }
   if (!installed || installed.state === 'unavailable') return;
   if (previous) {
     const known = readRegisteredAccount(tx, previous.accountRef);

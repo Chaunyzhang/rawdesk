@@ -19,7 +19,7 @@ import type { WorldSnapshot } from '@rawdesk/sqlite-store/read-worker';
 import type { EngineAssembly } from '../server.js';
 import type { Start } from '../runtime/writer-config.js';
 import type { Commit } from '../runtime/writer-commands.js';
-import { installedAgent, discoveredLogin, refreshExecutionConfig, defaultLogin, explicitProfile, watchRoundProfiles } from './account-config.js';
+import { installedAgent, discoveredLogin, refreshExecutionConfig, defaultLogin, verifyLocalLogin, watchRoundProfiles } from './account-config.js';
 import { roleAgent } from './role-agent.js';
 import { agentModelTables } from './agent-models.js';
 import { nextMailSelection } from './wake.js';
@@ -215,13 +215,10 @@ export function agentReaders(options: Start): NonNullable<EngineAssembly['reader
       if (loginRef !== undefined) {
         refreshExecutionConfig(root);
         const page = await ctx.world(request.target.worldId).read({ domains: ['occupancy.account', 'occupancy.accountConfig'] });
-        const tx = snapshotTx(request.target, page);
-        const selected = defaultLogin(installed);
-        if (loginRef !== registerAccount(tx, selected.registration).result.accountRef) {
-          const account = tx.readRow({ domain: 'occupancy.account', id: loginRef })?.value as RegisteredAccount | undefined;
-          const known = account && sameAgent(account.registration, agent) && explicitProfile(root, account, { accountRef: loginRef });
-          if (!known || !account) throw localFailure('NOT_FOUND', wire.commandId);
-          profile = { ...installed, executable: known.executable, configDir: known.configDir, registration: account.registration };
+        const resolved = verifyLocalLogin(root, snapshotTx(request.target, page), agent, loginRef, installed);
+        if (!resolved) throw localFailure('NOT_FOUND', wire.commandId);
+        if (resolved.profile) {
+          profile = { ...installed, executable: resolved.profile.executable, configDir: resolved.profile.configDir, registration: resolved.registration };
         }
       }
       const launch = await officialLogin(profile, root);

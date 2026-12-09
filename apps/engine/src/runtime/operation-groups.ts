@@ -82,7 +82,7 @@ export const publicGroups = [
     'agents.list': harness['agents.list'],
     'agents.bindings': harness['agents.bindings'],
     'occupancy.registerAccount': harness['occupancy.registerAccount'],
-    'occupancy.bindAccount': harness['occupancy.bindAccount'], 'actions.reconcile': harness['actions.reconcile'],
+    'actions.reconcile': harness['actions.reconcile'],
   }, getValidator: harnessValidator },
 ];
 

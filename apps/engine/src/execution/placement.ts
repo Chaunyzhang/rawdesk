@@ -22,7 +22,7 @@ import type { LiveControl } from './round-control.js';
 import type { IdleRound } from './prepare-round.js';
 import type { Commit } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
-import { explicitProfile, refreshExecutionConfig, selectLocalLogin, type ExecutionConfig } from './account-config.js';
+import { explicitProfile, refreshExecutionConfig, registeredLogin, selectLocalLogin, type ExecutionConfig } from './account-config.js';
 import { loginModelFacts } from './agent-models.js';
 import { placementExecution, supervisorPlacementRelease } from './handoff-worker.js';
 
@@ -60,8 +60,12 @@ export function worldPlacement({ db, writer, commit, options, peer, closeWorker,
     const receipt = await peer.release(link, seat);
     if (!valid() || !isDeepStrictEqual(receipt?.released, seat)) throw Error('Unconfirmed execution release');
   });
-  const agentLogin: AccountCommandPorts['agentLogin'] = (tx, agent, previous) => {
-    if (sameInstance(agent.execution, options.instance)) return selectLocalLogin(root, tx, agent, previous);
+  const agentLogin: AccountCommandPorts['agentLogin'] = (tx, agent, previous, loginRef) => {
+    if (sameInstance(agent.execution, options.instance)) return selectLocalLogin(root, tx, agent, previous, loginRef);
+    if (loginRef !== undefined) {
+      const account = registeredLogin(tx, agent, loginRef);
+      return account && { registration: account.registration, accountRef: account.accountRef };
+    }
     const current = previous && readRegisteredAccount(tx, previous.accountRef)?.account;
     if (current && sameAgent(current.registration, agent)) return { registration: current.registration };
     const matches = db.prepare(`SELECT value_json FROM current_rows WHERE domain='occupancy.account'
@@ -120,14 +124,14 @@ export function worldPlacement({ db, writer, commit, options, peer, closeWorker,
   });
   function changed() { committed.postMessage(watermark(db)); setImmediate(schedule); }
   for (const [method, run] of placement.handlers) placement.handlers.set(method, async (command, caller) => {
-    const accountChange = method === 'occupancy.registerAccount' || method === 'occupancy.bindAccount' || method === 'occupancy.selectAgent';
-    if (method === 'occupancy.bindAccount' || method === 'occupancy.selectAgent') refreshExecutionConfig(root);
+    const accountChange = method === 'occupancy.registerAccount' || method === 'occupancy.selectAgent';
+    if (method === 'occupancy.selectAgent') refreshExecutionConfig(root);
     let link: PeerLink | undefined;
     // Carry and summary both measure against the remote target's own capacity, observed on its current link.
     const measured = command.params.mode === 'carry' || command.params.mode === 'summary';
     if (peer && measured && (method === 'occupancy.replace' && getValidator('#')(command) ||
-        (method === 'occupancy.selectAgent' || method === 'occupancy.bindAccount') && harnessValidator('#')(command))) {
-      const request = command as HarnessRequest<'occupancy.replace' | 'occupancy.selectAgent' | 'occupancy.bindAccount'>;
+        method === 'occupancy.selectAgent' && harnessValidator('#')(command))) {
+      const request = command as HarnessRequest<'occupancy.replace' | 'occupancy.selectAgent'>;
       const { params } = request;
       if (!checkHarnessCaller(request, caller)) {
         const target = commit('occupancy.inspectTarget', tx => {
@@ -135,9 +139,9 @@ export function worldPlacement({ db, writer, commit, options, peer, closeWorker,
           const seat = tx.readRow({ domain: 'occupancy.current', id: request.target.roleId })?.value;
           if (!seat?.sessionId || seat.occupancyGeneration !== params.occupancyGeneration) return;
           const prior = readRegisteredAccount(tx, String(seat.accountRef));
-          const login = 'agent' in params ? agentLogin(tx, params.agent, { accountRef: String(seat.accountRef) }) : undefined;
+          const login = 'agent' in params ? agentLogin(tx, params.agent, { accountRef: String(seat.accountRef) }, params.loginRef) : undefined;
           const account = 'selection' in params ? readRegisteredAccount(tx, params.selection.accountRef) :
-            login ? readRegisteredAccount(tx, registerAccount(tx, login.registration).result.accountRef) : undefined;
+            login ? readRegisteredAccount(tx, login.accountRef ?? registerAccount(tx, login.registration).result.accountRef) : undefined;
           if (!account || account.suspectedIdentitySourceRef || !sameWorld(tx.world, request.target)) return;
           const { execution, driverId } = account.account.registration;
           if (sameInstance(execution, options.instance) || placementTrustError(tx, execution) ||

@@ -9,8 +9,7 @@ pub type Sequence = i64;
 pub type PositiveSequence = i64;
 pub type LocalProofBinding = Option<serde_json::Value>;
 
-/// Local direct mail. The engine selects a dialogue from the participating roles. An empty
-/// list from a role addresses the owner.
+/// Local direct mail. The engine selects a dialogue from the participating roles.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DirectMessageParams {

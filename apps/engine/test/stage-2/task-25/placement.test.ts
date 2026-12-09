@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { actionFor, consume } from '@rawdesk/approvals/decision';
+import type { AccountCommandPorts } from '@rawdesk/command-runtime/account-commands';
 import { admitRound } from '@rawdesk/command-runtime/admit-round';
 import { assignmentHandlers, workViews } from '@rawdesk/command-runtime/assignment-commands';
 import { execute } from '@rawdesk/command-runtime/execute';
@@ -16,7 +17,7 @@ import type { PlacementReceipt } from '@rawdesk/contracts/harness';
 import type { RoundRef } from '@rawdesk/contracts/round';
 import type { SessionToken } from '@rawdesk/contracts/work';
 import { roundDeliveryRef } from '@rawdesk/conversations/delivery';
-import { accountBindingRef, readAccountBinding, registerAccount } from '@rawdesk/occupancy/accounts';
+import { accountBindingRef, readAccountBinding, readRegisteredAccount, registerAccount } from '@rawdesk/occupancy/accounts';
 import { assignOccupant, bind, finishAttempt, prepareOccupant, type Occupant } from '@rawdesk/occupancy/attempt';
 import { claimHandoffInput } from '@rawdesk/occupancy/handoff';
 import { openWorldDatabase, watermark } from '@rawdesk/sqlite-store/world-db';
@@ -50,7 +51,11 @@ function proof(db: ReturnType<typeof openWorldDatabase>, release: Parameters<typ
       return revokeSessionTokens(tx, keys.map(row => String(row.id)));
     },
   } });
-  const services: Parameters<typeof placementCommands>[1] = { closeWorker: old['occupancy.close'],
+  const services: Parameters<typeof placementCommands>[1] & Pick<AccountCommandPorts, 'agentLogin'> = { closeWorker: old['occupancy.close'],
+    agentLogin(tx, _agent, _prev, loginRef) {
+      const acc = loginRef ? readRegisteredAccount(tx, loginRef)?.account : undefined;
+      return acc && { registration: acc.registration, accountRef: acc.accountRef };
+    },
     resolveTarget(_tx, target) {
       const driverId = target.account?.registration.driverId ?? 'fixture';
       const model = target.selection.model ?? driverId + '-default';
@@ -119,7 +124,7 @@ it('rejects an unregistered account on start and replace before and after H-39 s
   const unregistered = { accountRef: 'unregistered', driverId: 'fixture', model: account.model };
   expect(p.command('occupancy.start', editor, { occupancyGeneration: 0, selection: unregistered })).toMatchObject({ error: { code: 'NOT_FOUND' } });
   const accountRef = p.registered('selected', 'selected-root');
-  result(p.command('occupancy.bindAccount', editor, { scope, occupancyGeneration: 0, selection: { accountRef } }, { version: 0 }));
+  result(p.command('occupancy.selectAgent', editor, { scope, occupancyGeneration: 0, agent: { driverId: 'selected', execution: host }, loginRef: accountRef }, { version: 0 }));
   expect(p.command('occupancy.start', editor, { occupancyGeneration: 0, selection: unregistered })).toMatchObject({ error: { code: 'NOT_FOUND' } });
   const active = result(p.command('occupancy.start', editor, { occupancyGeneration: 0 }));
   expect(p.command('occupancy.replace', editor, { occupancyGeneration: 1, selection: unregistered, mode: 'clear' }))
@@ -157,7 +162,7 @@ it('allows an authenticated peer to start and reset a permanent seat, rejects st
   });
   const caller = sessionCaller(token);
   const accountRef = p.registered('fixture', 'editor-slot');
-  result(p.command('occupancy.bindAccount', editor, { scope, occupancyGeneration: 0, selection: { accountRef } }, { version: 0 }));
+  result(p.command('occupancy.selectAgent', editor, { scope, occupancyGeneration: 0, agent: { driverId: 'fixture', execution: host }, loginRef: accountRef }, { version: 0 }));
   const start = p.command('occupancy.start', editor, { occupancyGeneration: 0 }, { caller });
   expect(result(start)).toMatchObject({ role: editor, state: 'active', occupancyGeneration: 1 });
   f.post(scope, 'letter', studio, editor);
@@ -210,7 +215,7 @@ it('resumes the original handoff from disk after release loses its reply, and pu
     const accepted = p.command('occupancy.replace', editor, replace, { id: 'switch' });
     const id = idOf(accepted);
     expect(p.command('occupancy.replace', editor, { ...replace, mode: 'clear' })).toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
-    expect(p.command('occupancy.bindAccount', editor, { ...replace, scope }, { version: 1 })).toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
+    expect(p.command('occupancy.selectAgent', editor, { scope, occupancyGeneration: 1, agent: { driverId: 'target', execution: host }, loginRef: b, mode: 'carry' }, { version: 1 })).toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
     await expect(p.worker.resume(id)).rejects.toThrow('acknowledgement lost');
     expect(p.read('occupancy.current', editor.roleId)).toMatchObject({ sessionId: first.sessionId, occupancyGeneration: 1 });
     expect(p.commit('test.read', tx => readAccountBinding(tx, editor, scope))).toMatchObject({ selection: { accountRef: a }, version: 1 });
@@ -271,7 +276,7 @@ it('keeps consumed mail and uncertain sends on the old attempt, releases its app
     return notice.rows[0]!.ref;
   });
   const nextAccount = p.registered('next', 'new-root');
-  const switched = p.command('occupancy.bindAccount', editor, { scope, selection: { accountRef: nextAccount, model: null },
+  const switched = p.command('occupancy.selectAgent', editor, { scope, agent: { driverId: 'next', execution: host }, loginRef: nextAccount, model: null,
     occupancyGeneration: 1, mode: 'clear' }, { version: 0 });
   const id = idOf(switched);
   expect(f.row(missing.domain, missing.id)?.status).toBe('open');

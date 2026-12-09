@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
-import { accountHandlers } from '@rawdesk/command-runtime/account-commands';
 import { createBudgetPort } from '@rawdesk/command-runtime/admit-round';
 import { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
 import { execute } from '@rawdesk/command-runtime/execute';
@@ -17,7 +16,7 @@ import { openWorldDatabase, watermark } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { confirmTree, consumeOpenPermit, takeOpen } from '../../../src/execution/dispatch.js';
 import { ingestInterventionReport } from '../../../src/execution/intervene.js';
-import { prepareMailWake, put, roleWorkspace } from '../../../src/execution/wake.js';
+import { prepareMailWake, roleWorkspace } from '../../../src/execution/wake.js';
 import { worldMutations } from '../../../src/execution/world-commands.js';
 import { createSessionTools, sessionHttpReply } from '../../../src/mcp/server.js';
 import { groups, worldSessions } from '../../../src/runtime/readers.js';
@@ -62,7 +61,6 @@ function setupMcpWorld() {
   const commands = {
     ...worldMutations(db, mail, caller => caller.principal === 'owner'),
     ...assignmentHandlers({ settingsFor: unused, artifacts: { registered: unused }, sessions: { revoke: unused } }),
-    ...accountHandlers({}),
   };
   type Handler = (wire: WireCommandEnvelope, caller: ReturnType<typeof sessionCaller>) => Promise<unknown>;
   const handlers = new Map<string, Handler>(Object.entries(commands).map(([method, handler]) =>
