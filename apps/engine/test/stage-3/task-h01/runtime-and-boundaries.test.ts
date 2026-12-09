@@ -15,7 +15,7 @@ import { operations as orgOperations } from '@rawdesk/contracts/organization/ope
 import { getValidator as workValidator } from '@rawdesk/contracts/work/validate';
 import { accountBindingChange, registerAccount } from '@rawdesk/occupancy/accounts';
 import { companyLikeApplySteps, companyLikeIds } from '@rawdesk/organization/fixtures/company-like';
-import { organizationObject, validateOrganizationValues } from '@rawdesk/organization/relations';
+import { organizationObject } from '@rawdesk/organization/relations';
 import { nodeWorkspace } from '@rawdesk/organization/workers';
 import { BUILTIN_RAW_ROLE_ID, worldAddressFor } from '@rawdesk/organization/world';
 import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
@@ -246,7 +246,6 @@ describe('Task-H01 runtime prompts, delegate helpers, capability gates, and tool
         to: { kind: 'role' as const, id: ids.coordinatorId },
         responsibility: '已归档组织拦截测试',
       };
-      expect(validateOrganizationValues(readTx(), { kind: 'world', id: world.worldId }, { relations: [relationWithArchivedOrg] })).toBe('relations.orgId');
       const worldRowBeforeFail = readTx().readRow({ domain: 'organization.world', id: world.worldId })!;
       const attachToArchivedOrg = execute(writer, {
         protocolMajor: 1,

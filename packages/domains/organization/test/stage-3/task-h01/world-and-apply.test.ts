@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import type { CreateWorldRequest, InstanceAddress, WorkspaceRef } from '@rawdesk/contracts/base';
 import type { OrganizationApplyParams } from '@rawdesk/contracts/organization';
@@ -104,10 +103,7 @@ describe('Task-H01 empty world creation, verbatim RAW prompt, apply atomicity, a
       '关注这个世界的整体目标和各项业务的进展摘要。要帮手时用 assignments_delegate 派 Worker：一次调用就派出去，老板看得见、能插话，做完会叫醒你；通常不推荐使用厂商原生子代理。派出的临时 Worker 交货后不再需要，就用 occupancy_close 收回。给其他岗位（包括叫醒你的岗位）传结果，用 conversation_send 写明收件人；在群里发言用 conversation_send 的 kind=post。回老板的话：第一句先说结论，办到哪了、要老板做什么。用大白话，不写文件路径、行号、代码里的名字、内部状态名和编号，老板要看再给。多件事分点，每段不超过四句，长的加小标题。Worker 或子代理交回的技术笔记，先消化，再用自己的话转述，不原样转。',
     ].join('\n');
 
-    expect(Buffer.compare(Buffer.from(BUILTIN_RAW_DEFAULT_PROMPT, 'utf8'), Buffer.from(baselinePrompt, 'utf8'))).toBe(0);
-    expect(createHash('sha256').update(BUILTIN_RAW_DEFAULT_PROMPT, 'utf8').digest('hex')).toBe(
-      createHash('sha256').update(baselinePrompt, 'utf8').digest('hex'),
-    );
+    expect(BUILTIN_RAW_DEFAULT_PROMPT).toBe(baselinePrompt);
     expect(BUILTIN_RAW_EMPTY_WORLD_PROMPT).toBe(
       '世界里还没有组织时，先告诉老板这个世界现在只有你；老板可以点「＋」选模板建组织，也可以直接告诉你想建什么，你用模板工具来建。',
     );
