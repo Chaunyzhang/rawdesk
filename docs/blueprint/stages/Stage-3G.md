@@ -122,19 +122,30 @@ flowchart LR
 | `apps/engine/src/execution/{peer-placement.ts,round-control.ts}`、`apps/supervisor/src/peer-round-route.ts`、`apps/engine/test/stage-3/task-3g-18/**`、`apps/engine/test/slice-3g-18/**` | G18 |
 | `apps/engine/test/slice-3g-18/memory-vendor.cjs` | G18 → RES1 |
 | `apps/supervisor/src/start-tree.ts`、`packages/process-platform/native/macos/process-identity.c`、`packages/process-platform/native/linux/identity.rs`、`packages/driver-codex/src/app-server.ts`、`apps/supervisor/test/stage-3/task-res1/**`（G18 复审后转单，协调 542：厂商秒退时续开被拒不丢、Codex 错线程按原因报） | RES1 |
-| `apps/tree-proxy/src/process.rs`、`packages/driver-agy/src/acp.ts`、`apps/driver-host/src/vendor-adapter.ts`（G18 复审后补，协调 539：macOS 组长已退未回收时退树、agy 续开回别的会话号时报可区分的拒绝） | G18 |
+| `packages/process-platform/src/{darwin/process-identity.ts,process-identity.ts,tree-identity.ts}`、`apps/driver-host/src/reattach.ts`、`apps/tree-proxy/src/control.rs`、`packages/driver-codex/test/stage-3/task-res1/**`、`apps/driver-host/test/stage-3/task-res1/**`（RES1 盘点后补，协调 546） | RES1 |
+| `apps/engine/test/stage-3/task-i26/**`（开源仓 #26：给老板说话只留一条路，协调 543） | I26 |
+| `apps/driver-host/test/stage-3/task-i27/**`、`apps/engine/test/stage-3/task-i27/**`（开源仓 #27：后台子代理，先出方案，实现写面按批准的方案补登记，协调 543） | I27 |
+| `presets/default/**`（只删岗位级业务规则，如有）、`packages/domains/organization/test/stage-3/task-org1/**`、`apps/engine/test/stage-3/task-org1/**`（开源仓 #20 收尾、#22，协调 544） | ORG1 |
+| `apps/engine/test/stage-2/task-4/fixture.ts`（协调 548：只删模型配置字面量里的 harness、reasoningEffort） | ORG1 |
+| `apps/engine/test/stage-3/task-i23/**`、`apps/driver-host/test/stage-3/task-i23/**`、`apps/supervisor/test/stage-3/task-i23/**`、`apps/driver-host/test/slice-i23/**`、`packages/driver-{claude,codex,agy}/src/models.ts`（新建，含各自 package.json 导出）、`apps/driver-host/src/{model-probe.ts,main.ts,vendor-session.ts}`、`apps/supervisor/src/{vendor-hosts.ts,agent-discovery.ts,agent-inventory.ts,account-probe.ts}`、`apps/engine/src/execution/agent-models.ts`（新建）（开源仓 #23 第一批：只读模型表，协调 547） | I23 |
+| `packages/contracts/schema/harness.json` | G05 → G18 → I23 |
+| `apps/engine/src/execution/agent-commands.ts` | G05 → G12 → I23 |
+| `apps/driver-host/src/vendor-adapter.ts` | G18 → I23 |
+| `apps/supervisor/src/host-messages.ts` | G13 → I23 |
+| `apps/tree-proxy/src/process.rs`、`packages/driver-agy/src/acp.ts`（G18 复审后补，协调 539：macOS 组长已退未回收时退树、agy 续开回别的会话号时报可区分的拒绝） | G18 |
 | `apps/engine/src/execution/role-readiness.ts`（新建）、`apps/engine/test/stage-3/task-dsp1/**`（派单回执写明岗位不能开工的原因，协调 540） | DSP1 |
-| `apps/engine/src/execution/prepare-round.ts`、`apps/engine/src/{main.ts,server.ts}`、`apps/engine/src/mcp/server.ts`、`apps/engine/src/runtime/operation-groups.ts`、`apps/engine/test/slice-3g-01/**`、`apps/engine/test/stage-3/task-3g-01/**`、`packages/sqlite-store/package.json` | G01 |
-| `apps/engine/src/runtime/mail-routes.ts` | G01 → G04 → G05 → G11 |
+| `apps/engine/src/execution/prepare-round.ts`、`apps/engine/src/server.ts`、`apps/engine/src/mcp/server.ts`、`apps/engine/src/runtime/operation-groups.ts`、`apps/engine/test/slice-3g-01/**`、`apps/engine/test/stage-3/task-3g-01/**`、`packages/sqlite-store/package.json` | G01 |
+| `apps/engine/src/main.ts` | G01 → DSP1（协调 545：只注入 roleReadiness 回调） |
+| `apps/engine/src/runtime/mail-routes.ts` | G01 → G04 → G05 → G11 → I26 |
 | `packages/sqlite-store/src/source-visibility.ts` | G01 → G05 → G06 → G11 |
-| `apps/engine/src/runtime/final-reader.ts` | G01 → G05 → G06 → G08 → G18 |
+| `apps/engine/src/runtime/final-reader.ts` | G01 → G05 → G06 → G08 → G18 → DSP1 |
 | `packages/sqlite-store/src/read-worker.ts` | G01 → G05 → G06 → G08 → G11 → G14 → G15 |
-| `apps/engine/src/runtime/world-views.ts` | G01 → G05 → G06 → G11 → G14 |
+| `apps/engine/src/runtime/world-views.ts` | G01 → G05 → G06 → G11 → G14 → DSP1 |
 | `packages/sqlite-store/src/group-read.ts` | G01 → G05 → G06 → G11 → G14 → G15 |
 | `packages/sqlite-store/src/work-source.ts` | G01 → G05 → G08 |
 | `apps/engine/src/runtime/activity-page.ts` | G01 → G05 → G10 |
 | `apps/engine/src/runtime/readers.ts`、`packages/sqlite-store/src/conversation-page.ts` | G01 → G05 → G11 |
-| `packages/sqlite-store/src/delivery-status.ts` | G01 → G05 → G14 → G15 → DSP1 |
+| `packages/sqlite-store/src/delivery-status.ts` | G01 → G05 → G14 → G15（G15 已删除此文件） |
 | `apps/supervisor/test/slice-3g-02/**`、`apps/supervisor/test/stage-3/task-3g-02/**` | G02 |
 | `apps/supervisor/test/stage-3/task-3g-02/performance-3g.test.ts` | G02 → G15 |
 | `apps/supervisor/test/slice-3g-02/performance-3g.slice.test.ts` | G02 → G15 |
@@ -145,19 +156,22 @@ flowchart LR
 | `scripts/performance/3g/{lib.mjs,verify-equivalence.mjs}` | G02 → G06 → G15 |
 | `scripts/performance/3g/{run-bench.mjs,seed-dbs.mjs}` | G02 → G15 |
 | `packages/domains/organization/test/slice-3g-03/**`、`packages/domains/organization/test/stage-3/task-3g-03/**` | G03 |
-| `packages/domains/organization/src/world-preset.ts` | G03 → G04 → G05 → G12 |
+| `packages/domains/organization/src/world-preset.ts` | G03 → G04 → G05 → G12 → ORG1 |
 | `apps/engine/src/runtime/writer-config.ts`、`apps/engine/test/slice-3g-04/**`、`apps/engine/test/stage-3/task-3g-04/**`、`apps/tree-proxy/src/delivery_timing.rs`、`packages/command-runtime/src/skill-commands.ts`、`packages/domains/organization/src/settings.ts`、`presets/default/roles/{ceo.json,worker.json}` | G04 |
-| `apps/engine/src/runtime/world-runtime.ts`、`packages/command-runtime/src/organization-ports.ts`、`packages/contracts/schema/organization.json`、`packages/domains/organization/src/preset.ts` | G04 → G05 |
+| `packages/command-runtime/src/organization-ports.ts`、`packages/domains/organization/src/preset.ts` | G04 → G05 |
+| `apps/engine/src/runtime/world-runtime.ts` | G04 → G05 → ORG1（协调 548：世界清掉 office 后读组织不再报错） |
+| `packages/contracts/schema/organization.json` | G04 → G05 → ORG1 |
 | `packages/sqlite-store/src/world-db.ts` | G04 → G05 → G06 → G18 |
-| `packages/contracts/generated/**` | G04 → G05 → G06 → G10 → G11 → G14 → G18 → DSP1 |
+| `packages/contracts/generated/**` | G04 → G05 → G06 → G10 → G11 → G14 → G18 → DSP1 ∥ ORG1 ∥ I23（并行例外，协调 544：各自只重生成自己改的 schema 对应的生成物，合入时冲突由调度方重跑 gen:contracts） |
 | `packages/sqlite-store/migrations/world.sql` | G04 → G05 → G06 → G10 → G11 → G14 → G15 → G18 |
 | `packages/sqlite-store/src/writer.ts` | G04 → G05 → G06 → G08 → G15 → G18 |
 | `packages/sqlite-store/src/memory-publication*.ts`（G06 从 writer.ts 拆出的记忆发布与补记，包内私有，不进 package.json 导出） | G06 → G11 → G12 → G15 |
 | `apps/supervisor/test/stage-2/task-wire/mailbox-proof.ts` | G04 → G05 → G10 → G11（G10 只适配其中的 activity.query/activity.subscribe，五读负载仍按 G04 → G05 → G11） |
 | `apps/supervisor/test/stage-2/task-wire/placement.ts` | G15 |
 | `apps/supervisor/test/stage-3/slice-i14/performance.ts` | G04 → G05 → G11 |
-| `apps/engine/src/mcp/tool-schema.ts` | G04 → G05 → G11 → G12 → G14 → G18 → DSP1 |
-| `apps/engine/src/execution/role-input.ts`、`packages/command-runtime/src/organization-commands.ts`、`packages/domains/organization/src/{relations.ts,workers.ts}` | G04 → G05 → G12 |
+| `apps/engine/src/mcp/tool-schema.ts` | G04 → G05 → G11 → G12 → G14 → G18 → DSP1 ∥ I26（并行例外，协调 543：DSP1 只改派单和投递状态两段，I26 只改 conversation_send 一段） |
+| `apps/engine/src/execution/role-input.ts`、`packages/command-runtime/src/organization-commands.ts`、`packages/domains/organization/src/relations.ts` | G04 → G05 → G12 → ORG1 |
+| `packages/domains/organization/src/workers.ts` | G04 → G05 → G12 |
 | `presets/default/roles/{leader.json,pm.json,raw.json}` | G04 → G12 |
 | `presets/default/world.json` | G04 → G12 |
 | `packages/domains/organization/test/task-3/preset.test.ts` | G12 |
@@ -165,12 +179,12 @@ flowchart LR
 | `fixtures/field-regressions/{U04a.json,U18.json,U22.json}` | G04 → G16 |
 | `apps/cli/src/owner.ts`、`apps/driver-host/src/{checkpoint.ts,session.ts}`、`apps/engine/src/execution/{approval-request.ts,boundary-credentials.ts,broker.ts,failure-notice.ts,peer-approval.ts,peer-grants.ts}`、`apps/engine/src/mcp/peer-rpc.ts`、`apps/supervisor/src/{host-tools.ts,peer-decisions.ts}`、`packages/artifact-store/src/{delivery.ts,raw-segments.ts}`、`packages/command-runtime/src/{owner-authorize.ts,pricing-ports.ts,session-caller.ts}`、`packages/contracts/schema/{accounting.json,approval.json,driver.json,owner.json,tree.json,update.json}`、`packages/contracts/src/{base.ts,device-operations.ts,devices.ts,harness.ts,owner.ts,remote-execution.ts}`、`packages/contracts/test/slice-3g-05/**`、`packages/contracts/test/stage-3/task-3g-05/**`、`packages/domains/approvals/src/decision.ts`、`packages/domains/occupancy/src/accounts.ts`、`packages/domains/owner-inbox/src/{approval-item.ts,budget-alert.ts,notifications.ts,questions.ts,system-messages.ts}`、`packages/domains/privacy/src/{grant.ts,injection.ts,source-credentials.ts}`、`packages/search-views/src/inbox-page.ts`、`packages/system-integrations/src/git/{managed-tools.ts,merge.ts}`、`packages/system-integrations/src/native-owner/challenge.ts`、`scripts/gen-contracts.mjs` | G05 |
 | `apps/engine/src/execution/account-config.ts`、`packages/contracts/schema/work.json` | G05 → DSP1 |
-| `apps/cli/src/main.ts`、`apps/engine/src/execution/{open-round.ts,placement.ts,schedule.ts}`、`packages/contracts/schema/{harness.json,round.json}` | G05 → G18 |
+| `apps/cli/src/main.ts`、`apps/engine/src/execution/{open-round.ts,placement.ts,schedule.ts}`、`packages/contracts/schema/round.json` | G05 → G18 |
 | `apps/driver-host/src/sessions.ts` | G05 → G13 → G18 → RES1 |
 | `apps/engine/src/execution/reconnect-actions.ts`、`apps/supervisor/src/peer-host.ts`、`packages/domains/occupancy/src/attempt.ts` | G05 → G13 → G18 |
 | `apps/engine/src/execution/round-messages.ts` | G05 → G13 |
-| `apps/driver-host/src/{engine-link.ts,shared-host.ts}`、`apps/supervisor/src/{host-messages.ts,host-reconnect.ts,host-recycle.ts,host-session.ts}`、`apps/engine/test/stage-3/task-3f-05/host-exit.test.ts`、`apps/supervisor/test/stage-2/task-ov1/guardian.test.ts`、`apps/supervisor/test/stage-3/slice-7/peer-session.slice.test.ts` | G13 |
-| `apps/driver-host/src/claude-host.ts` | G13 → G18（仅当 Claude 远端续开被拒报不成 `execution.resume.sessionMissing` 时改，协调 538） |
+| `apps/driver-host/src/{engine-link.ts,shared-host.ts}`、`apps/supervisor/src/{host-reconnect.ts,host-recycle.ts,host-session.ts}`、`apps/engine/test/stage-3/task-3f-05/host-exit.test.ts`、`apps/supervisor/test/stage-2/task-ov1/guardian.test.ts`、`apps/supervisor/test/stage-3/slice-7/peer-session.slice.test.ts` | G13 |
+| `apps/driver-host/src/claude-host.ts` | G13 → G18（仅当 Claude 远端续开被拒报不成 `execution.resume.sessionMissing` 时改，协调 538） → RES1（协调 546：厂商秒退时拒绝不被写失败抢先） |
 | `apps/engine/test/stage-3/task-20/abandon.test.ts` | G18 |
 | `apps/supervisor/src/peer-executor.ts` | G13 → G18 |
 | `packages/system-integrations/src/native-owner/{review.ts,settings-review.ts}`、`packages/system-integrations/native/macos/key-agent/Sources/RawDeskKeyAgent/EmbeddedSettingsReview.swift`、`packages/system-integrations/test/stage-3/task-5/owner.test.ts` | G05 → G07 |
@@ -191,7 +205,8 @@ flowchart LR
 | `packages/command-runtime/src/managed-action.ts`、`packages/domains/owner-inbox/src/item.ts` | G05 → G08 |
 | `packages/command-runtime/src/wait-commands.ts` | G05 → G08 → G11 |
 | `apps/engine/src/execution/{peer-artifacts.ts,peer-delivery.ts,peer-mail-read.ts}` | G05 → G08 → G14 |
-| `apps/engine/src/execution/{round-boundary.ts,triggers.ts}`、`packages/domains/conversations/src/members.ts`、`packages/domains/wakeups/src/mail.ts` | G05 → G09 |
+| `apps/engine/src/execution/{round-boundary.ts,triggers.ts}`、`packages/domains/wakeups/src/mail.ts` | G05 → G09 |
+| `packages/domains/conversations/src/members.ts` | G05 → G09 → I26 |
 | `apps/engine/src/execution/round-preparation.ts` | G05 → G09 → G18 → DSP1 |
 | `apps/engine/src/execution/handoff-worker.ts` | G05 → G09 → G12 → G18 |
 | `apps/engine/src/execution/intervene.ts` | G05 → G09 → G12 → G14 → G15 |
@@ -200,10 +215,10 @@ flowchart LR
 | `apps/engine/src/execution/round-admission.ts` | G05 → G09 → G13 → G18 → DSP1 |
 | `apps/engine/src/execution/provider-requests.ts` | G05 → G09 → G13 → G15 |
 | `packages/domains/conversations/src/{delivery.ts,mailbox.ts}` | G05 → G09 → G15 |
-| `packages/contracts/schema/base.json` | G05 → G10 → G11 |
+| `packages/contracts/schema/base.json` | G05 → G10 → G11 → ORG1（协调 548：CreatedOrganization.workspace 改为可选） |
 | `fixtures/field-regressions/U14.json`、`scripts/test-3f-performance.mjs` | G05 → G11 → G16 |
 | `apps/supervisor/test/stage-3/slice-i14/performance-health.json`、`packages/system-integrations/test/stage-2/task-32/credits.test.ts`、`packages/contracts/test/task-6/wire.test.ts`、`scripts/build.mjs`（G16 盘点后补，协调 541：测速健康对照换树、C 层压回 5 分钟） | G16 |
-| `apps/engine/src/execution/{agent-commands.ts,role-agent.ts,round-config.ts,subagent-reports.ts}`、`packages/domains/assignments/src/{todos.ts,work.ts}`、`packages/domains/occupancy/src/close-worker.ts` | G05 → G12 |
+| `apps/engine/src/execution/{role-agent.ts,round-config.ts,subagent-reports.ts}`、`packages/domains/assignments/src/{todos.ts,work.ts}`、`packages/domains/occupancy/src/close-worker.ts` | G05 → G12 |
 | `packages/command-runtime/src/{harness-ports.ts,occupancy-commands.ts}` | G05 → G12 → G18 |
 | `packages/command-runtime/src/{admit-round.ts,pricing-commands.ts,round-ports.ts}`、`packages/domains/budget/src/{limits.ts,prices.ts,reserve.ts}` | G05 → G13 |
 | `packages/command-runtime/src/account-commands.ts` | G05 → G13 → G18 |
@@ -258,12 +273,13 @@ flowchart LR
 | `apps/engine/test/stage-3/task-i18/relay.test.ts` | G04 → G05 → G06 → G11 → G12 → G16 |
 | `apps/engine/test/stage-3/task-9/fixture.ts`、`apps/engine/test/stage-2/task-4/round-input.test.ts`、`apps/engine/test/stage-2/task-24/handoff.test.ts`、`apps/engine/test/slice-3f-05/final-reader.slice.test.ts`、`apps/engine/test/stage-3/fxa/assignment.test.ts` | G06 |
 | `apps/engine/test/stage-2/task-18/waits.test.ts`、`apps/engine/test/stage-3/task-15/peer-grants.test.ts` | G04 → G05 → G11 → G15 |
-| `apps/engine/test/stage-3/task-i16/round-updates.test.ts`、`apps/engine/test/stage-3/task-i19/organization-notice.test.ts` | G04 → G05 → G11 → G16 |
+| `apps/engine/test/stage-3/task-i16/round-updates.test.ts` | G04 → G05 → G11 → G16 |
+| `apps/engine/test/stage-3/task-i19/organization-notice.test.ts` | G04 → G05 → G11 → G16 ∥ ORG1（并行例外，协调 548：ORG1 只删两行模型配置字面量里的 harness） |
 | `apps/engine/test/stage-3/task-iorg/organization.test.ts` | G04 → G05 → G11 → G12 → G16 |
 | `apps/engine/test/stage-3/task-3f-04/appointments.test.ts`、`apps/engine/test/stage-3/task-ichain/appointments.test.ts` | G04 → G05 → G12 → G16 |
 | `packages/contracts/test/stage-3/task-1a/peer-mail.test.ts` | G04 → G05 → G14 |
 | `apps/engine/test/stage-2/task-11/intervention.test.ts` | G04 → G05 → G15 |
-| `apps/engine/test/stage-2/task-2/organization.test.ts` | G04 → G05 → G11 → G12 → G15 → G16 |
+| `apps/engine/test/stage-2/task-2/organization.test.ts` | G04 → G05 → G11 → G12 → G15 → G16 ∥ ORG1（并行例外，协调 548：ORG1 只删模型配置字面量里的 harness、reasoningEffort） |
 | `apps/engine/test/stage-3/task-i17/agents.test.ts`、`apps/engine/test/stage-3/task-i7/agents.test.ts`、`apps/engine/test/stage-3/task-i9/avatars.test.ts`、`packages/sqlite-store/test/stage-2/task-i45/inbox-time.test.ts` | G04 → G05 → G16 |
 | `apps/engine/test/stage-3/task-i9/groups.test.ts` | G04 → G06 → G11 → G16 |
 | `packages/command-runtime/test/stage-2/task-6/trusted-frame.test.ts` | G05 → G12 |
@@ -289,7 +305,7 @@ flowchart LR
 | `apps/supervisor/test/stage-2/task-wire/wakeups.ts`、`apps/engine/test/task-29/handoff.test.ts`、`apps/engine/test/stage-3/task-19/remote-approval.test.ts`、`packages/command-runtime/test/task-21/managed-action.test.ts`、`packages/system-integrations/test/task-22/managed-tools.slice.test.ts` | G04 → G05 |
 | `apps/engine/test/slice-3g-01/read-split.slice.test.ts` | G01 → G05 → G06 → G10 → G11 → G15 |
 | `apps/engine/test/stage-3/task-3g-01/read-split.test.ts` | G01 → G05 → G06 → G10 → G11 → G15 |
-| `packages/domains/organization/test/stage-3/task-3g-03/world-preset.test.ts` | G03 → G05 → G12 |
+| `packages/domains/organization/test/stage-3/task-3g-03/world-preset.test.ts` | G03 → G05 → G12 → ORG1（协调 548：岗位级业务规则用例改成节点级） |
 | `apps/engine/test/stage-3/task-3g-04/world-roster.test.ts` | G04 → G05 → G12 |
 | `apps/engine/test/stage-3/task-18/session-query.test.ts`、`packages/domains/conversations/test/task-3/mailbox.test.ts`、`packages/command-runtime/test/task-3/first-letter.test.ts`、`apps/engine/test/stage-2/task-3/unchanged-mail.ts`、`packages/contracts/src/validator-group.ts` | G05 |
 | `apps/cli/test/stage-2/task-20/wakeups.slice.test.ts` | G04 → G05 → G11 |
