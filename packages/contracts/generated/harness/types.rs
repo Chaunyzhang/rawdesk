@@ -126,6 +126,10 @@ pub struct HarnessSelection {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+
+    /// Reasoning effort for the selected model; null selects the vendor default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1106,6 +1110,10 @@ pub struct RoundBinding {
 
     pub model: String,
 
+    /// Reasoning effort for this model; absent uses the vendor default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+
     pub relation_version: i64,
 
     pub round: RoundRef,
@@ -1440,6 +1448,10 @@ pub struct SelectAgentParams {
 
     pub occupancy_generation: i64,
 
+    /// Reasoning effort for the selected model; null selects the vendor default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+
     pub scope: ExecutionScope,
 }
 
@@ -1463,6 +1475,10 @@ pub struct AgentBinding {
     pub model: Option<String>,
 
     pub occupancy_generation: i64,
+
+    /// Reasoning effort for the selected model; null selects the vendor default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
 
     pub role: RoleAddress,
 
@@ -1809,6 +1825,10 @@ pub struct RoleAgentBinding {
     pub model: Option<String>,
 
     pub occupancy_generation: i64,
+
+    /// Reasoning effort for the selected model; null selects the vendor default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
 
     pub role: RoleAddress,
 

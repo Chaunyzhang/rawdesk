@@ -30,7 +30,7 @@ export const business = (scopeId: string): ExecutionScope => ({ scope: 'node', w
 const root = (rootId: string): WorkspaceRef => ({ ownerDeviceId: host.deviceId, rootId, relativePath: '.' });
 export const [office, studio, repo, shop] = ['office', 'studio', 'repo', 'shop'].map(root) as [WorkspaceRef, WorkspaceRef, WorkspaceRef, WorkspaceRef];
 const roleSettings = { soul: '岗位人设', prompt: '岗位提示', skills: [{ packageId: 'notes', version: 'v1' }],
-  configurations: [{ name: 'daily', model: 'model', roleDescription: '岗位说明' }],
+  configurations: [{ name: 'daily', roleDescription: '岗位说明' }],
   selectedConfiguration: 'daily' };
 export const account = { accountRef: 'account', accountConfigVersion: 'v1', accountWindowIds: ['w'], model: 'base', execution: host,
   driverVersion: 'test', grantVersion: 0, ruleVersion: 0 };

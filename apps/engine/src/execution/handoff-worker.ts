@@ -157,8 +157,8 @@ export function placementCommands(db: DatabaseSync, services: PlacementServices)
       const selection = { ...context, ...(workspace && { workspace }) };
       const selected = settingsFor(tx, role, selection);
       const changes = saveRoleRelations(tx, selected);
-      const { accountRef, execution, accountConfigVersion, accountWindowIds, model, driverVersion } = profile;
-      const settings = { ...scope, execution, accountRef, accountConfigVersion, accountWindowIds, model, driverVersion,
+      const { accountRef, execution, accountConfigVersion, accountWindowIds, model, driverVersion } = profile, { reasoningEffort } = target.selection;
+      const settings = { ...scope, execution, accountRef, accountConfigVersion, accountWindowIds, model, driverVersion, ...(reasoningEffort && { reasoningEffort }),
         relationVersion: selected.relationVersion, settingsVersion: selected.settingsVersion, ruleVersion: 0, grantVersion: 0 };
       if (mode === 'summary') {
         // The reply is measured when it arrives. A target without capacity evidence fails then, under its handoff ID.

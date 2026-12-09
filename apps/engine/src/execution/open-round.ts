@@ -312,6 +312,7 @@ export async function wake(deps: {
         config: {
           executable: config.executable, configDir: config.configDir, accountRef: config.accountRef,
           accountConfigVersion: config.accountConfigVersion, model: config.model, settingsVersion: frame.permit.binding.settingsVersion,
+          ...(config.reasoningEffort && { reasoningEffort: config.reasoningEffort }),
           ...(config.account && { account: config.account, driverVersion: config.driverVersion, sharedRoot: config.sharedRoot,
             officialDefaultModel: config.officialDefaultModel }),
           systemPrompt, ...(config.authMode && { authMode: config.authMode })

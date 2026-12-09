@@ -148,7 +148,7 @@ function parseProfile(document: object): ExecutionConfig | undefined {
 }
 
 export type LaunchProfile = ExecutionConfig & { authMode?: RegisteredAccount['registration']['authMode'];
-  account?: RegisteredAccount; officialDefaultModel?: boolean; sharedRoot?: string };
+  account?: RegisteredAccount; officialDefaultModel?: boolean; sharedRoot?: string; reasoningEffort?: string };
 
 // Config refs select holder-installed profiles. Public commands never supply executable paths.
 export function explicitProfile(root: string, account: RegisteredAccount, selection: HarnessSelection, fresh = false): LaunchProfile | undefined {
@@ -167,7 +167,8 @@ export function explicitProfile(root: string, account: RegisteredAccount, select
     : undefined;
   if (!profile) return;
   return { ...profile, ...identity, account, authMode, model: selection.model ?? profile.model,
-    ...((selection.model === null || selection.model === undefined && profile.model === 'official-default') && { officialDefaultModel: true }), ...(entry?.sharedRoot && { sharedRoot: entry.sharedRoot }) };
+    ...((selection.model === null || selection.model === undefined && profile.model === 'official-default') && { officialDefaultModel: true }), ...(entry?.sharedRoot && { sharedRoot: entry.sharedRoot }),
+    ...(typeof selection.reasoningEffort === 'string' && { reasoningEffort: selection.reasoningEffort }) };
 }
 
 function sameWorld(tx: TransactionReader, role: RoleAddress, scope: ExecutionScope) {

@@ -15,6 +15,10 @@ pub struct HarnessSelection {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+
+    /// Reasoning effort for the selected model; null selects the vendor default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
 }
 
 /// A workspace is selected separately. World work omits scopeId; node work identifies the
@@ -538,8 +542,6 @@ pub struct ObjectSettings {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NamedConfiguration {
-    pub model: String,
-
     pub name: String,
 
     #[serde(skip_serializing_if = "Option::is_none")]

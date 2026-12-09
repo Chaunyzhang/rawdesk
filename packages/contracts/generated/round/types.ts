@@ -102,13 +102,17 @@ export type RoundBinding = {
     execution:            InstanceAddress;
     grantVersion:         number;
     model:                string;
-    relationVersion:      number;
-    round:                RoundRef;
-    ruleVersion:          number;
-    scope:                ScopeKind;
-    scopeId?:             string;
-    settingsVersion:      string;
-    worldId:              string;
+    /**
+     * Reasoning effort for this model; absent uses the vendor default.
+     */
+    reasoningEffort?: string;
+    relationVersion:  number;
+    round:            RoundRef;
+    ruleVersion:      number;
+    scope:            ScopeKind;
+    scopeId?:         string;
+    settingsVersion:  string;
+    worldId:          string;
 }
 
 export type InstanceAddress = {
