@@ -86,7 +86,8 @@ it('a successor writer applies a loss registered by its predecessor on the same 
   expect(observation).toMatchObject({ originalId: round.attemptId, generation: 1 });
   const successor = actions(f, 'successor');
   expect(successor.markUnconfirmed({ observation, reason: 'host exited across handoff' })).toEqual({ outcome: 'applied' });
-  expect(f.row('occupancy.attempt', round.attemptId).state).toBe('needsReconciliation');
+  // Boss 2026-12-09: the host is gone, so the round goes straight to the role's next round.
+  expect(f.row('occupancy.attempt', round.attemptId).state).toBe('terminated');
   expect(f.row('budget.reservation', permit.intentId).state).toBe('settled');
   expect(worldMoney(f)).toEqual({ used: 20, reserved: 0 });
 });

@@ -27,6 +27,7 @@ import { batchRef } from './ingest.js';
 import { mailNotSent } from './intervene.js';
 import { releaseExitedResources } from './subagent-reports.js';
 import { abandonedRequest, closeProviderRequests } from './provider-requests.js';
+import { handOverRound } from './hand-over.js';
 import { settingsFor } from './role-input.js';
 import { attemptBatchesSql, attemptBatchKeys, attemptRef, clearRetiredWorkerWakes, deliveryRef, inputRef, intentRef, nextMailSelection, openInputRef, put, refreshWake, requeueUnsentMail, type FrozenLetterState, type MailIntent, type RoundBatch } from './wake.js';
 
@@ -314,6 +315,9 @@ export function placementWorker(db: DatabaseSync, commit: Commit, release: (seat
         }
         if (intent) retireInputs(db, tx, attempt, intent);
         tx.apply({ rows: closeProviderRequests(db, tx, attemptId, Date.now()) });
+        // The outgoing process is gone. A round it left unknown goes to the incoming session, not to the boss
+        // (boss 2026-12-09: 待核对交给岗位 Agent). A closed seat takes no further rounds.
+        if (latest.operation !== 'close' && latest.operation !== 'retireWorker') handOverRound(db, tx, attemptId);
       }
       tx.apply({ rows: revokeAuthority(db, tx, role, generation, true) });
       tx.apply(published.changes);

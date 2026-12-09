@@ -51,21 +51,25 @@ it.each([false, true])('K048a K056 restart after local dispatch before tree iden
   try {
     scheduler.recover();
     const result = read('occupancy.attempt', round.attemptId);
-    expect(result?.value.state).toBe(used ? 'needsReconciliation' : 'released');
+    // Boss 2026-12-09: a used round whose engine quit before it knew the round's process is handed to the role's Agent.
+    expect(result?.value.state).toBe(used ? 'terminated' : 'released');
     expect(read('budget.reservation', frame.permit.intentId)?.value.state).toBe(used ? 'settled' : 'released');
-    const input = inputRef(deliveryRef('original-mail', editor.roleId));
-    expect(read(input.domain, input.id)?.value.attemptId).toBe(used ? round.attemptId : null);
+    const delivery = deliveryRef('original-mail', editor.roleId);
+    const input = inputRef(delivery);
+    expect(read(input.domain, input.id)?.value.attemptId).toBeNull();
+    expect(read('execution.handOver', delivery.id)?.value).toEqual(used ? expect.objectContaining({ fromAttemptId: round.attemptId, count: 1 }) : undefined);
+    expect(db.prepare(`SELECT count(*) AS n FROM current_rows WHERE domain='owner-inbox.item' AND value_json ->> '$.status'='open'`).get()?.n).toBe(used ? 0 : 1);
     scheduler.recover();
     expect(read(attemptRef(round.attemptId).domain, round.attemptId)).toEqual(result);
     expect(db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='occupancy.attempt'").get()?.n).toBe(1);
+    expect(wake).toHaveBeenCalledWith(editor, undefined, undefined);
     if (used) {
-      expect(wake).not.toHaveBeenCalled();
       const disposition = (value: 'check' | 'abandon') => execute(writer, { protocolMajor: 1, method: 'actions.reconcile',
         target: editor, commandId: randomUUID(), params: { originalRequestId: frame.permit.intentId, round, disposition: value } },
       owner, reconcileAction(db));
       expect(disposition('check')).toMatchObject({ result: { state: 'unknown' } });
       expect(disposition('abandon')).toMatchObject({ result: { state: 'abandoned' } });
-    } else expect(wake).toHaveBeenCalledWith(editor, undefined, undefined);
+    }
     const presets = fileURLToPath(new URL('../../../../../presets/', import.meta.url));
     const send = interventionMailHandler(mailHandlers(presets, world)('conversation.send'));
     expect(execute(writer, { commandId: 'neighbor', protocolMajor: 1, method: 'conversation.send', target: world,

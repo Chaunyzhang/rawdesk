@@ -20,6 +20,7 @@ import type { Commit, WriterState } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
 import { explicitProfile } from './account-config.js';
 import { consumeAwaitingPeerReceipt, consumeAwaitingRoleReceipt, reconcileInterruptedOpens } from './round-admission.js';
+import { handOverOrphanedRounds } from './hand-over.js';
 import { roleAgent } from './role-agent.js';
 import { broker, BrokerNotConnected } from './broker.js';
 import { waitServices } from './world-commands.js';
@@ -448,6 +449,7 @@ export function mailSchedule(deps: {
   function recover() {
     if (!active()) return;
     reconcileInterruptedOpens(db, change, options.launch);
+    handOverOrphanedRounds(db, change);
     deps.recoverPlacement?.(now());
     for (const controls of liveControls.values()) controls.drive();
     schedule();

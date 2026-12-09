@@ -19,6 +19,13 @@ interface Session {
 }
 function session(): Session { return { models: [], tools: new Map() }; }
 
+// Keep what agy itself said when it refuses to start or open a session (e.g. 1.5.27 rejecting an absolute
+// --app-data-dir). Without it the reason only says the response did not match, and nobody can tell why.
+function vendorRefusal(prefix: string, error: unknown) {
+  const said = object(error)?.message;
+  return nonEmptyString(said) ? prefix + ': ' + said.replace(/\s+/g, ' ').trim().slice(0, 300) : prefix;
+}
+
 type Setup = 'initialize' | 'session/new' | 'session/resume' | 'session/load' | 'session/set_model' | 'session/set_mode';
 type Pending = { method: Setup; sessionId?: string } | { method: 'session/prompt'; prompt: Prompt };
 export interface AcpHost {
@@ -254,7 +261,7 @@ export class AgyConnection implements TrustedExecutionPort {
     const response: Observation = { kind: 'response', method: pending.method, id, frame, sourceRef };
     const result = object(frame.result);
     if (pending.method === 'initialize') {
-      if (!result || frame.error) return [response, ...this.disconnect('ACP initialize failed')];
+      if (!result || frame.error) return [response, ...this.disconnect(vendorRefusal('ACP initialize failed', frame.error))];
       this.negotiated = negotiate(result);
     } else if (pending.method === 'session/set_model' || pending.method === 'session/set_mode') {
       delete this.sessions.get(pending.sessionId!)!.changing;
@@ -265,7 +272,8 @@ export class AgyConnection implements TrustedExecutionPort {
         const restore = pending.method === 'session/resume' || pending.method === 'session/load';
         if (restore && frame.error) this.host.resumeRefused?.(id, frame.error, sourceRef);
         else if (restore && other) this.host.resumedOther?.(id, sourceRef);
-        return [response, ...this.disconnect('Cannot match ACP session response')];
+        return [response, ...this.disconnect(frame.error ? vendorRefusal('ACP ' + pending.method + ' failed', frame.error)
+          : 'Cannot match ACP session response')];
       }
       const s = this.sessions.get(sessionId) ?? session();
       this.sessions.set(sessionId, s);

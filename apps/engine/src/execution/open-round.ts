@@ -29,6 +29,7 @@ import type { Start } from '../runtime/writer-config.js';
 import type { worldAccountProbes } from './account-probes.js';
 import { holder, broker } from './broker.js';
 import { dispatchWake, markUnconfirmed, prepareDispatch } from './dispatch.js';
+import { handOverRound } from './hand-over.js';
 import { ingestInterventionReport } from './intervene.js';
 import { InvalidDriverReport } from './ingest.js';
 import { type IdleRound, prepareRound } from './prepare-round.js';
@@ -384,6 +385,23 @@ export async function wake(deps: {
     }
   };
   await dispatchWake(dispatch, { open,
-    unconfirmed: async attempt => { if (!state.closing && !state.relinquished) commit('execution.unconfirmed', tx => markUnconfirmed(tx, attempt)); }
+    unconfirmed: async attempt => {
+      if (state.closing || state.relinquished) return;
+      const unknown = commit('execution.unconfirmed', tx => {
+        markUnconfirmed(tx, attempt);
+        return tx.readRow(attemptRef(id))?.value.state === 'needsReconciliation';
+      });
+      if (!unknown) return;
+      // The connection to this round is gone and its result unknown. Stop its process, then the role's own Agent
+      // takes its letters over in the next round (boss 2026-12-09: 待核对交给岗位 Agent).
+      try { await holder(options, 'releaseTree', { role, occupancyGeneration: intent.round.occupancyGeneration, tree: intent.tree }); }
+      catch (error) {
+        console.error('Hand-over of', id, 'waits: its process could not be stopped', error);
+        return;
+      }
+      if (state.closing || state.relinquished) return;
+      commit('execution.handOver', tx => handOverRound(db, tx, id));
+      setImmediate(schedule);
+    }
   });
 }

@@ -22,6 +22,7 @@ import type { DraftSink } from '../runtime/round-updates.js';
 import { checkIssuedPermission, closeAttemptApprovals, closePeerApprovals } from './peer-approval.js';
 import { reportWithApprovals } from './approval-commands.js';
 import { beginRoundReconnect, confirmRoundReconnect, localHostObservation, markUnconfirmed, requireReconnectedReport } from './dispatch.js';
+import { handOverRound } from './hand-over.js';
 import { sameVendorRound, InvalidDriverReport } from './ingest.js';
 import { ingestControlResponse, lookupIssuedIntervention, recordTreeControl } from './intervene.js';
 import { budgetFor } from './round-config.js';
@@ -240,6 +241,8 @@ export function roundWriterActions(deps: {
         if (!attempt || attempt.terminalSourceId || attempt.state === 'released' || attempt.state === 'terminated' ||
             attempt.state === 'needsReconciliation' && tx.readRow(reconnectRef(id))?.value.hostLost) return 'unchanged';
         markUnconfirmed(tx, { attemptId: id, reason, hostLost: true });
+        // The original host has exited, so the round's process is gone: its letters go to the role's next round.
+        handOverRound(db, tx, id);
         return 'applied';
       });
       if (outcome === 'applied') {
