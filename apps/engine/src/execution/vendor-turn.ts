@@ -8,8 +8,9 @@ import type { RoleAddress } from '@rawdesk/contracts/base';
 import type { HostSession, RoundRef, TreeRef, VendorRoundRef } from '@rawdesk/contracts/driver';
 import type { DeclineVendorTurn, VendorTurnReport } from '@rawdesk/contracts/harness';
 import type { VendorTurnCause } from '@rawdesk/contracts/original';
-import type { RoundAttempt } from '@rawdesk/contracts/round';
-import { currentRef, placementRef, type Occupant } from '@rawdesk/occupancy/attempt';
+import type { RoundAttempt, RoundPermit } from '@rawdesk/contracts/round';
+import { currentRef, placementRef, releaseUnsentAttempt, type Occupant } from '@rawdesk/occupancy/attempt';
+import { releaseUnsentPermit } from '@rawdesk/budget/reserve';
 import { canCarryCredentialGrant, readInstalledPresets, readNodeScopeCapabilities } from '@rawdesk/organization/world-preset';
 import { accountProfileSnapshotRef, readOriginalAccountSnapshot } from './account-recovery.js';
 import { InvalidDriverReport } from './ingest.js';
@@ -145,18 +146,49 @@ export function pendingVendorTurn(db: DatabaseSync, role: RoleAddress) {
   return row ? String(row.id) : undefined;
 }
 
-// The frame that tells the host to keep the turn's speech on the ended round. It goes on the host's current link.
-export function takeDecline(tx: WriteTransaction, vendorTurnId: string): DeclineVendorTurn | undefined {
+// The frame that tells the host to keep the turn's speech on the ended round. It goes on the host's link to this engine.
+// It stays undelivered until the host answers it: a host on an older engine's link announces the turn again when it reconnects.
+export function takeDecline(tx: TransactionReader, vendorTurnId: string, engineLaunchId: string): DeclineVendorTurn | undefined {
   const row = tx.readRow(vendorTurnRef(vendorTurnId))?.value as VendorTurnRow | undefined;
   if (row?.state !== 'declined' || !row.decline || row.decline.delivered) return;
-  put(tx, vendorTurnRef(vendorTurnId), { ...row, decline: { ...row.decline, delivered: true } });
   const target = tx.readRow({ domain: 'execution.vendorRound', id: row.parentRound.attemptId })?.value as VendorRoundRef | undefined;
   const link = tx.readRow({ domain: 'execution.hostCommands', id: row.tree.launchId })?.value.link as AuthenticatedRoundLink | undefined;
-  // With no host link the host is gone; a reattached host announces the turn again.
-  if (!target || !link) return;
+  if (!target || !link || link.engineLaunchId !== engineLaunchId) return;
   return { kind: 'driver.declineVendorTurn', header: { protocolMajor: 1, requestId: randomUUID(), sender: link.local, receiver: link.peer,
     engineLaunchId: link.engineLaunchId, connectionGeneration: link.connectionGeneration },
   target, tree: row.tree, vendorTurnId, reason: row.decline.reason };
+}
+
+// The host answered the decline frame: it applied it, or it no longer holds the turn.
+export function confirmDecline(tx: WriteTransaction, frame: DeclineVendorTurn) {
+  const ref = vendorTurnRef(frame.vendorTurnId);
+  const row = tx.readRow(ref)?.value as VendorTurnRow | undefined;
+  if (row?.state !== 'declined' || !row.decline || row.decline.delivered || row.decline.reason !== frame.reason) return;
+  put(tx, ref, { ...row, decline: { ...row.decline, delivered: true } });
+}
+
+// Whether the adoption of this turn is still between its decision and W's open. Once W opened, ended or was released,
+// the role's other work goes on as usual.
+export function adoptionOpening(db: DatabaseSync, vendorTurnId: string) {
+  const row = db.prepare(`SELECT t.value_json->>'$.state' AS state, w.value_json->>'$.state' AS attempt,
+      w.value_json->>'$.terminalSourceId' AS terminal FROM current_rows t
+    LEFT JOIN current_rows w ON w.domain='occupancy.attempt' AND w.id=t.value_json->>'$.adoptedAttemptId'
+    WHERE t.domain='execution.vendorTurn' AND t.id=?`).get(vendorTurnId);
+  return row?.state === 'pending' || (row?.state === 'adopted' && row.attempt === 'starting' && row.terminal === null);
+}
+
+// A recorded W that never left, and can no longer be sent: release it and its zero hold, then decline the turn.
+// The seat is free for the role's next input at once.
+function withdrawUnsent(tx: WriteTransaction, row: VendorTurnRow, unsent: MailIntent, reason: DeclineReason) {
+  const attempt = tx.readRow(attemptRef(unsent.round.attemptId))?.value as RoundAttempt | undefined;
+  if (!attempt || attempt.state !== 'starting' || attempt.inputState !== 'intentRecorded' || attempt.terminalSourceId) return false;
+  const reservation = tx.readRow({ domain: 'budget.reservation', id: unsent.intentId })?.value;
+  const permit = reservation?.permit as RoundPermit | undefined;
+  if (!permit || reservation?.state !== 'reserved' || tx.readRow({ domain: 'budget.permitUse', id: permit.permitId })) return false;
+  const budget = releaseUnsentPermit(tx, permit, { interruptCommandId: row.vendorTurnId + '/withdrawn' });
+  tx.apply({ rows: [...budget.rows, ...releaseUnsentAttempt(tx, unsent.round).rows], events: budget.events });
+  decline(tx, row, reason);
+  return 'declined' as const;
 }
 
 type AdoptionDeps = { db: DatabaseSync; idle: Map<string, IdleRound>; prepareWake: typeof prepareMailWake; now?(): number };
@@ -182,12 +214,15 @@ export function prepareAdoption({ db, idle, prepareWake, now = Date.now }: Adopt
     }
     if (decision.kind !== 'adopt') return false;
   }
-  const seat = tx.readRow(currentRef(role))?.value as Occupant;
+  const seat = tx.readRow(currentRef(role))?.value as Occupant | undefined;
   const reuse = idle.get(role.roleId);
   const parent = readOriginalAccountSnapshot(tx, row.parentRound);
   const profile = parent?.profile;
-  if (!reuse || !isDeepStrictEqual(reuse.tree, row.tree) || reuse.occupancyGeneration !== seat.occupancyGeneration || !parent || !profile) {
-    if (unsent) return false;
+  if (unsent && (!seat || seat.attemptId !== unsent.round.attemptId || seat.sessionId !== unsent.round.sessionId ||
+      seat.occupancyGeneration !== unsent.round.occupancyGeneration)) return withdrawUnsent(tx, row, unsent, 'roleChanged');
+  if (!seat || !reuse || !isDeepStrictEqual(reuse.tree, row.tree) || reuse.occupancyGeneration !== seat.occupancyGeneration || !parent || !profile) {
+    // After an engine restart no idle tree is known: the recorded W cannot reach the CLI that runs the turn.
+    if (unsent) return withdrawUnsent(tx, row, unsent, 'openFailed');
     decline(tx, row, 'openFailed');
     return 'declined' as const;
   }
@@ -213,6 +248,7 @@ export function prepareAdoption({ db, idle, prepareWake, now = Date.now }: Adopt
   const budget = budgetFor();
   const intent = prepareWake(db, tx, budget, request);
   if (!intent) {
+    // A recorded W that already left is reconciled with its host as any other open.
     if (unsent) return false;
     decline(tx, row, 'openFailed');
     return 'declined' as const;

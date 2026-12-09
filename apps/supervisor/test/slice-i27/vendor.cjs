@@ -1,6 +1,8 @@
-// A Claude stream-json peer for I27. Its round starts a background subagent and ends. After the gate file
+// A Claude stream-json peer for I27. Its first round starts a background subagent and ends. After the gate file
 // child-done, the subagent ends and the CLI starts a turn of its own, with frames that carry no input ID.
-// In mode "interrupt" that turn runs until the CLI receives an interrupt.
+// In mode "interrupt" that turn runs until the CLI receives an interrupt. In mode "sequence" the first round starts
+// a second subagent too; after the gate child-2-done it ends and the CLI starts a second turn of its own.
+// Every later input gets the reply 回信.
 const { randomUUID } = require('node:crypto');
 const { existsSync, readFileSync, unwatchFile, watchFile, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
@@ -37,6 +39,12 @@ async function ownTurn() {
   }
   frame('result', { subtype: 'success', is_error: false, result: '总结', num_turns: 1, usage: { input_tokens: 2, output_tokens: 1 },
     modelUsage: {}, permission_denials: [] });
+  if (mode() !== 'sequence') return;
+  await gate('child-2-done');
+  frame('system', { subtype: 'task_notification', task_id: 'bg-2', tool_use_id: 'agent-call-2', status: 'completed', summary: 'done' });
+  text('总结二');
+  frame('result', { subtype: 'success', is_error: false, result: '总结二', num_turns: 1, usage: { input_tokens: 2, output_tokens: 1 },
+    modelUsage: {}, permission_denials: [] });
 }
 createInterface({ input: process.stdin }).on('line', line => {
   const msg = JSON.parse(line);
@@ -57,6 +65,12 @@ createInterface({ input: process.stdin }).on('line', line => {
   }
   send({ ...msg, isReplay: true });
   const numbered = { user_message_uuid: msg.uuid };
+  if (started) {
+    text('回信', numbered);
+    frame('result', { ...numbered, subtype: 'success', is_error: false, result: '回信', num_turns: 1, usage: { input_tokens: 2, output_tokens: 1 },
+      modelUsage: {}, permission_denials: [] });
+    return;
+  }
   // The first non-ping stream event and the first assistant frame name the input; later deltas do not.
   frame('stream_event', { ...numbered, event: { type: 'message_start', message: { id: 'm-' + msg.uuid } } });
   frame('stream_event', { event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '收到' } } });
@@ -64,8 +78,15 @@ createInterface({ input: process.stdin }).on('line', line => {
     content: [{ type: 'tool_use', id: 'agent-call', name: 'Agent', input: { prompt: 'work', run_in_background: true } }],
     usage: { input_tokens: 2, output_tokens: 1 } } });
   frame('system', { subtype: 'task_started', task_id: 'bg-1', tool_use_id: 'agent-call', task_type: 'local_agent', description: 'work' });
+  if (mode() === 'sequence') {
+    frame('assistant', { ...numbered, message: { id: 'm2-' + msg.uuid, type: 'message', role: 'assistant', model: 'fixture-model',
+      content: [{ type: 'tool_use', id: 'agent-call-2', name: 'Agent', input: { prompt: 'more work', run_in_background: true } }],
+      usage: { input_tokens: 2, output_tokens: 1 } } });
+    frame('system', { subtype: 'task_started', task_id: 'bg-2', tool_use_id: 'agent-call-2', task_type: 'local_agent', description: 'more work' });
+  }
   text('收到');
   frame('result', { ...numbered, subtype: 'success', is_error: false, result: '收到', num_turns: 1, usage: { input_tokens: 2, output_tokens: 1 },
     modelUsage: {}, permission_denials: [] });
-  if (!started) { started = true; void ownTurn(); }
+  started = true;
+  void ownTurn();
 });

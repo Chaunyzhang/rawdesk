@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { translateClaudeControlLine, type SelfWake } from '../../../src/control.js';
+import { selfTurnStart, translateClaudeControlLine, type SelfWake } from '../../../src/control.js';
 import type { AppliedConfig, ClaudeRound } from '../../../src/events.js';
 
 type RoundReport = ReturnType<typeof translateClaudeControlLine>[number];
@@ -133,4 +133,14 @@ it('takes the notification its origin frame names when a self turn joins a round
   bare.open();
   bare.output({ type: 'user', uuid: 'o-bare', parent_tool_use_id: null, origin: { kind: 'task-notification' }, message: { role: 'user', content: 'done' } });
   expect(bare.session.selfWake?.turn).toMatchObject({ joined: 'C', keys: [] });
+});
+
+it('starts a turn of the CLI\'s own only on a frame that names no input (review #6.2)', () => {
+  const { session } = connection();
+  const line = (frame: object) => JSON.stringify({ session_id: 'claude-session', ...frame });
+  // A late frame of an ended round names that round's input: it does not start a turn.
+  expect(selfTurnStart(session, line({ ...say('late', '迟到的话'), user_message_uuid: promptId }))).toBeUndefined();
+  expect(selfTurnStart(session, line(say('own', '总结')))).toEqual({ id: 'claude-session/own', keys: [] });
+  // The CLI's own origin frame for a notification names its run, never an input.
+  expect(selfTurnStart(session, line(origin('origin', 'run-1')))).toEqual({ id: 'claude-session/origin', keys: ['run-1'] });
 });

@@ -16,7 +16,7 @@ import { messageSource } from './message-source.js';
 import { readSummary, summaryRef } from '@rawdesk/occupancy/handoff';
 import { handoffInputRef, placementRef } from '@rawdesk/occupancy/attempt';
 import { record } from '@rawdesk/owner-inbox/item';
-import { observeProviderRequest, observeProviderSession, publicForm, closeProviderRequests } from './provider-requests.js';
+import { endedRoundMeterSession, observeProviderRequest, observeProviderSession, publicForm, closeProviderRequests } from './provider-requests.js';
 import { recordVendorTurn } from './vendor-turn.js';
 import { attemptRef, batchRef, deliveryRef, inputRef, intentRef, openInputRef, put, refreshWake, requeueUnsentMail,
   type FrozenLetterState, type MailIntent, type RoundBatch } from './wake.js';
@@ -267,7 +267,10 @@ export function ingestReport(db: DatabaseSync, tx: WriteTransaction, budget: Bud
       throw new InvalidDriverReport('Vendor round mismatch');
     if (!target || (!target.vendorRoundId && report.target.vendorRoundId)) put(tx, ref, report.target);
   }
-  if ('session' in report) observeProviderSession(tx, id, tree, report.session);
+  // A turn the CLI started after this round ended can come from the host that serves the next round on the same tree.
+  const session = report.kind === 'driver.vendorTurn' ? endedRoundMeterSession(tx, link, report) ?? report.session
+    : 'session' in report ? report.session : undefined;
+  if (session) observeProviderSession(tx, id, tree, session);
   let inputState = attempt.inputState;
   let nextState = attempt.state;
   if (report.kind !== 'driver.terminal' && report.kind !== 'driver.openRejected' && report.kind !== 'driver.vendorReply' &&

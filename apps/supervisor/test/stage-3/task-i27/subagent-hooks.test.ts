@@ -160,3 +160,21 @@ it('moves round A\'s calls to the host of the next round only on the same seat (
     expect(await f.tracked('child-call')).toBe(moved);
   }
 });
+
+it('keeps a call its round registered as its own once the host moves it to a backgrounded subagent before the round ends (6.6)', async () => {
+  const f = setup(undefined, roundA);
+  // Registered while the subagent still ran in the foreground: no child mark.
+  await f.hook('moved');
+  await f.hook('own');
+  f.report('driver.subagent', { event: 'approvalPending', requestId: 'r-moved', child: { taskId: 'task-1', taskGeneration: 1 } });
+  f.report('driver.terminal');
+  expect(await f.tracked('moved')).toBe(true);
+  // The round's own call still ends with the round.
+  expect(await f.tracked('own')).toBe(false);
+  // The host asking again for the same call as the subagent's marks it too.
+  const g = setup(undefined, roundA);
+  await g.hook('asked');
+  await g.hook('asked', { child: true });
+  g.report('driver.terminal');
+  expect(await g.tracked('asked')).toBe(true);
+});

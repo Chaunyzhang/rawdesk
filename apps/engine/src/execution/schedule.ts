@@ -1,5 +1,5 @@
 import { controlRoute, declineOnHost, executeOnHost } from './host-control.js';
-import { settleVendorTurn, takeDecline, type VendorTurnDecision } from './vendor-turn.js';
+import { adoptionOpening, confirmDecline, settleVendorTurn, takeDecline, type VendorTurnDecision } from './vendor-turn.js';
 import { settleUnconfirmedAction, verifyApprovalLink } from './peer-approval.js';
 import { launchRef } from './peer-placement.js';
 import type { RoundRef } from '@rawdesk/contracts/driver';
@@ -174,18 +174,23 @@ export function mailSchedule(deps: {
       }
     }).catch(error => report(error, role.roleId)).finally(() => pendingPeers.delete(role.roleId));
   }
-  // Roles whose adoption is opening, and turns whose decline is on its way to the host.
-  const adopting = new Set<string>();
+  // The turn each role is adopting while its round W has not opened yet, and turns whose decline is on its way to the host.
+  const adopting = new Map<string, string>();
   const declining = new Set<string>();
+  // A local wake on a hot tree settles only when the next round reuses the tree, so the database says when W left its open.
+  function clearAdopted() {
+    for (const [roleId, vendorTurnId] of adopting) if (!adoptionOpening(db, vendorTurnId)) adopting.delete(roleId);
+  }
   function sendDecline(vendorTurnId: string) {
     if (declining.has(vendorTurnId)) return;
     declining.add(vendorTurnId);
     let frame;
-    try { frame = change('execution.declineVendorTurn', tx => takeDecline(tx, vendorTurnId)); }
+    try { frame = change('execution.declineVendorTurn', tx => takeDecline(tx, vendorTurnId, options.launch)); }
     catch (error) { declining.delete(vendorTurnId); report(error, vendorTurnId); return; }
     if (!frame) { declining.delete(vendorTurnId); return; }
-    // Unsent or unanswered, the turn runs to its end on the host, and its speech stays on the ended round.
-    void broker(options, declineOnHost(frame), lifetime.signal)
+    // Only the host's answer marks the decline delivered. Unsent, it goes again when the host announces the turn anew.
+    void broker<{ notSent?: true }>(options, declineOnHost(frame), lifetime.signal)
+      .then(answer => { if (!answer?.notSent) change('execution.declineDelivered', tx => confirmDecline(tx, frame)); })
       .catch(error => { if (!(error instanceof BrokerNotConnected)) report(error, vendorTurnId); })
       .finally(() => declining.delete(vendorTurnId));
   }
@@ -202,15 +207,21 @@ export function mailSchedule(deps: {
       const { role } = decision;
       held.add(role.roleId);
       if (liveControls.has(role.roleId) || adopting.has(role.roleId)) continue;
-      adopting.add(role.roleId);
-      // A finished adoption frees the role's other work at once. A failed one waits for the next schedule.
-      void wake(role).then(() => { settled(role); setImmediate(schedule); }, error => report(error, role.roleId))
-        .finally(() => adopting.delete(role.roleId));
+      adopting.set(role.roleId, id);
+      // A wake that returns without opening W frees the role here. One that opened W was freed by clearAdopted already.
+      // A failed one frees it for the next schedule, not at once.
+      const release = (again: boolean) => {
+        if (adopting.get(role.roleId) !== id) return;
+        adopting.delete(role.roleId);
+        if (again) setImmediate(schedule);
+      };
+      void wake(role).then(() => { settled(role); release(true); }, error => { report(error, role.roleId); release(false); });
     }
     return held;
   }
   function drive(work: Parameters<Parameters<typeof startTriggerPolling>[0]['dispatch']>[0], localOccurrences = false) {
     if (!active()) return;
+    clearAdopted();
     const held = driveVendorTurns(work.vendorTurns ?? []);
     const free = (roleId: string) => !held.has(roleId) && !(adopting.has(roleId) && !liveControls.has(roleId));
     const trigger = (id: string) => ({ id, nowMs: now(), ...(observation && { generation: observation.generation }) });

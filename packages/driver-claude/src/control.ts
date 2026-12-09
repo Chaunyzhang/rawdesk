@@ -100,6 +100,8 @@ export function selfTurnStart(session: WakeSession, line: string): { id: string;
   if (!wake?.parent || wake.turn || msg.session_id !== session.vendorSessionId || !msg.uuid) return;
   if (activityOwner(msg, session.activityOwners) || !mainContent(msg)) return;
   const key = originKey(msg);
+  // A frame that names an input belongs to the round that sent it, not to a turn of the CLI's own.
+  if (numbered(msg) && key === undefined) return;
   return { id: msg.session_id + '/' + msg.uuid, keys: key ? [key] : [] };
 }
 

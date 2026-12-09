@@ -2,15 +2,17 @@ import { expect, it } from 'vitest';
 import { canonicalOwnerJSON } from '@rawdesk/command-runtime/owner-authorize';
 import type * as D from '@rawdesk/contracts/driver';
 import { accountProfileSnapshotRef } from '../../../src/execution/account-recovery.js';
-import { confirmTree, consumeOpenPermit, prepareDispatch, requireReconnectedReport } from '../../../src/execution/dispatch.js';
+import type { TreeIdentityReport } from '@rawdesk/contracts/tree';
+import { ledgerId } from '@rawdesk/budget/limits';
+import { beginRoundReconnect, confirmRoundReconnect, confirmTree, consumeOpenPermit, prepareDispatch, requireReconnectedReport } from '../../../src/execution/dispatch.js';
 import { ingestInterventionReport } from '../../../src/execution/intervene.js';
 import { readRoundActivity } from '../../../src/execution/round-activity.js';
 import type { IdleRound } from '../../../src/execution/round-preparation.js';
 import { recoverWakeWork } from '../../../src/execution/triggers.js';
-import { prepareAdoption, settleVendorTurn, takeDecline, vendorTurnRef } from '../../../src/execution/vendor-turn.js';
+import { adoptionOpening, confirmDecline, prepareAdoption, settleVendorTurn, takeDecline, vendorTurnRef } from '../../../src/execution/vendor-turn.js';
 import { attemptRef, intentRef, prepareMailWake, put, type MailIntent } from '../../../src/execution/wake.js';
 import { editor, host, owner } from '../../stage-2/task-4/fixture.js';
-import { header, link, running } from '../../stage-2/task-11/fixture.js';
+import { header, link, running, scope } from '../../stage-2/task-11/fixture.js';
 
 // Round A ended. The CLI then started a turn of its own, and the host announced it on A.
 function ended() {
@@ -155,20 +157,29 @@ it('declines as roleChanged, handoff or treeChanged from the seat, never from th
   expect(moved.settle()).toEqual({ kind: 'decline', role: editor, reason: 'treeChanged' });
 });
 
-it('sends a decline once on the host link, and again after the host announces the turn anew', () => {
+it('keeps a decline undelivered until the host answers it on this engine\'s link, and sends it again after the host announces the turn anew (review #4)', () => {
   const f = ended();
   f.write(tx => put(tx, { domain: 'occupancy.placement', id: editor.roleId }, { state: 'pendingHandoff', handoffId: 'h' }));
   f.turn('started');
   f.settle();
-  const frame = f.write(tx => takeDecline(tx, 'vendor/turn-1'));
+  // An engine that restarted has a new launch: the host's recorded link is the old engine's. Nothing goes out on it.
+  expect(f.write(tx => takeDecline(tx, 'vendor/turn-1', 'restarted-engine'))).toBeUndefined();
+  const frame = f.write(tx => takeDecline(tx, 'vendor/turn-1', link.engineLaunchId))!;
   expect(frame).toMatchObject({ kind: 'driver.declineVendorTurn', target: f.target, tree: f.frame.tree, vendorTurnId: 'vendor/turn-1',
     reason: 'handoff', header: { sender: link.local, receiver: link.peer, engineLaunchId: link.engineLaunchId, connectionGeneration: 1 } });
-  expect(f.write(tx => takeDecline(tx, 'vendor/turn-1'))).toBeUndefined();
+  // Sent but not answered (notSent, or no supervisor): still undelivered, so the next pass sends it again.
+  expect(f.turnRow()).toMatchObject({ decline: { reason: 'handoff', delivered: false } });
+  expect(f.write(() => recoverWakeWork(f.db, 0)).vendorTurns).toEqual(['vendor/turn-1']);
+  expect(f.write(tx => takeDecline(tx, 'vendor/turn-1', link.engineLaunchId))).toMatchObject({ reason: 'handoff' });
+  // The host answered.
+  f.write(tx => confirmDecline(tx, frame));
+  expect(f.turnRow()).toMatchObject({ decline: { reason: 'handoff', delivered: true } });
+  expect(f.write(tx => takeDecline(tx, 'vendor/turn-1', link.engineLaunchId))).toBeUndefined();
   expect(f.write(() => recoverWakeWork(f.db, 0)).vendorTurns).toBeUndefined();
   // A reattached host announces its held turn again.
   f.turn('started');
   expect(f.write(() => recoverWakeWork(f.db, 0)).vendorTurns).toEqual(['vendor/turn-1']);
-  expect(f.write(tx => takeDecline(tx, 'vendor/turn-1'))).toMatchObject({ reason: 'handoff' });
+  expect(f.write(tx => takeDecline(tx, 'vendor/turn-1', link.engineLaunchId))).toMatchObject({ reason: 'handoff' });
 });
 
 it('waits while a round on the same tree opens, and records the turn on it when the host joins it', () => {
@@ -233,4 +244,109 @@ it('records an adopted turn past the limits with no hold, keeping its subscripti
   expect(reservation).toMatchObject({ state: 'reserved', startedByVendor: true, reservedMicros: 0 });
   expect(reservation.windows).toEqual([expect.objectContaining({ windowId: 'w', reservedBps: 0 })]);
   expect(reservation).not.toHaveProperty('creditsHold');
+});
+
+it('releases a recorded adoption that cannot reach its CLI after an engine restart, declines the turn and frees the seat (review #2)', () => {
+  const f = ended();
+  f.turn('started');
+  const plan = f.adopt();
+  if (typeof plan !== 'object') throw Error('No adoption');
+  const { intent } = plan;
+  // The engine stopped between T2 and T3 and started again: it knows no idle tree.
+  f.idle.clear();
+  const saved = f.row('execution.mailIntent', intent.round.attemptId) as MailIntent;
+  expect(f.adopt(saved)).toBe('declined');
+  expect(f.row('occupancy.attempt', intent.round.attemptId)).toMatchObject({ state: 'released' });
+  expect(f.row('budget.reservation', intent.intentId)).toMatchObject({ state: 'released' });
+  expect(f.turnRow()).toMatchObject({ state: 'declined', decline: { reason: 'openFailed', delivered: false } });
+  expect(f.write(() => recoverWakeWork(f.db, 0))).toMatchObject({ unsent: [], vendorTurns: ['vendor/turn-1'] });
+  // The role's next letter opens a round as usual.
+  f.post(scope, 'after-restart', f.frame.workspace, editor);
+  const next = f.open(editor, scope, f.frame.workspace, true);
+  expect(next.intent.messageIds).toHaveLength(1);
+  expect(f.row('occupancy.attempt', next.round.attemptId)).toMatchObject({ state: 'starting' });
+});
+
+it('releases a recorded adoption whose seat changed while the engine was down, as roleChanged (review #2)', () => {
+  const f = ended();
+  f.turn('started');
+  const plan = f.adopt();
+  if (typeof plan !== 'object') throw Error('No adoption');
+  const saved = f.row('execution.mailIntent', plan.intent.round.attemptId) as MailIntent;
+  f.write(tx => put(tx, { domain: 'occupancy.current', id: editor.roleId },
+    { ...tx.readRow({ domain: 'occupancy.current', id: editor.roleId })!.value, sessionId: 'next-session' }));
+  expect(f.adopt(saved)).toBe('declined');
+  expect(f.row('occupancy.attempt', plan.intent.round.attemptId)).toMatchObject({ state: 'released' });
+  expect(f.turnRow()).toMatchObject({ state: 'declined', decline: { reason: 'roleChanged' } });
+});
+
+it('holds the role for an adoption only until W leaves its open (review #1)', () => {
+  const f = ended();
+  f.turn('started');
+  expect(adoptionOpening(f.db, 'vendor/turn-1')).toBe(true);
+  const plan = f.adopt();
+  if (typeof plan !== 'object') throw Error('No adoption');
+  expect(adoptionOpening(f.db, 'vendor/turn-1')).toBe(true);
+  const { target } = openAdopted(f, plan.intent);
+  expect(adoptionOpening(f.db, 'vendor/turn-1')).toBe(false);
+  f.report({ kind: 'driver.terminal', target, header: header('end-W'), state: 'completed', sourceRef: 'end-W', finalText: '总结' });
+  expect(adoptionOpening(f.db, 'vendor/turn-1')).toBe(false);
+  // A second turn of the CLI's own after W: adopted on the same idle tree as the first.
+  f.turn('started', 'vendor/turn-2');
+  expect(f.settle('vendor/turn-2')).toMatchObject({ kind: 'adopt' });
+  const second = f.adopt();
+  if (typeof second !== 'object') throw Error('No second adoption');
+  expect(second.intent).toMatchObject({ vendorTurn: { id: 'vendor/turn-2' }, tree: f.frame.tree });
+  expect(adoptionOpening(f.db, 'vendor/turn-2')).toBe(true);
+});
+
+it('records a turn the host serving the next round announces on the ended round (review #4)', () => {
+  const f = ended();
+  f.post(scope, 'start-B', f.frame.workspace, editor);
+  const next = f.open(editor, scope, f.frame.workspace);
+  f.accept(next.frame, false);
+  const id = next.round.attemptId;
+  const original = f.row('execution.send', id)!.identity as TreeIdentityReport;
+  const { request } = f.write(tx => beginRoundReconnect(tx, id, 'restarted-engine'));
+  const resumed = { ...link, engineLaunchId: request.header.engineLaunchId, connectionGeneration: request.header.connectionGeneration };
+  const session = { ...f.session, driverLaunchId: 'host-2' };
+  const targetB = { ...f.target, round: next.round };
+  f.write(tx => confirmRoundReconnect(tx, id, resumed,
+    { ...original, header: request.header, challenge: request.challenge, activeRound: next.round },
+    { kind: 'driver.checkpoint', header: request.header, challenge: request.challenge, tree: next.frame.tree,
+      capabilities: { permissionReply: false, formReply: false, interrupt: false, intervene: false, stopSubagent: false, accountProbe: false, accountIdentityAnchor: false },
+      driverLaunchId: session.driverLaunchId, positions: [], liveRound: { target: targetB, consumptionId: next.frame.permit.consumptionId, pendingRequests: [] } }));
+  const report = (requestId: string, from: D.HostSession) => ({ kind: 'driver.vendorTurn' as const, header: { ...header(requestId),
+    engineLaunchId: resumed.engineLaunchId, connectionGeneration: resumed.connectionGeneration }, session: from, target: f.target,
+    vendorTurnId: 'vendor/turn-1', event: 'joined' as const, joinedRound: next.round, cause: { taskIds: ['task-1'], runIds: ['task-1'] },
+    sourceRef: 'vendor/turn-1/joined' });
+  expect(() => f.write(tx => ingestInterventionReport(f.db, tx, f.budget, resumed, f.frame.tree, report('joined', session)))).not.toThrow();
+  expect(f.turnRow()).toMatchObject({ state: 'joined', joinedRound: next.round });
+  // A host never confirmed on B is still refused.
+  expect(() => f.write(tx => ingestInterventionReport(f.db, tx, f.budget, resumed, f.frame.tree,
+    report('stranger', { ...session, driverLaunchId: 'host-3' })))).toThrow('Wrong provider session');
+});
+
+it('posts window readings and limit alerts on an adopted round that held nothing (review r2 #3, #6.4)', () => {
+  const f = ended();
+  const window = { kind: 'accountWindow' as const, scopeId: f.frame.permit.binding.accountRef, windowId: 'w' };
+  f.write(tx => put(tx, { domain: 'budget.limit', id: ledgerId(window) }, { scope: window, limit: 10_000 }));
+  // Out of ordinary usage: the turn is recorded with nothing held.
+  f.write(tx => put(tx, { domain: 'occupancy.accountStatus', id: window.scopeId }, { accountRef: window.scopeId,
+    state: 'exhausted', ordinaryUsageAllowed: false, sourceRef: 'probe', observedAtMs: 1 }));
+  f.turn('started');
+  const plan = f.adopt();
+  if (typeof plan !== 'object') throw Error('No adoption');
+  expect((f.row('budget.reservation', plan.intent.intentId) as { windows: object[] }).windows).toEqual([expect.objectContaining({ reservedBps: 0 })]);
+  const { target, frame } = openAdopted(f, plan.intent);
+  // Claude's rate_limit_event reaches the engine as the round's window reading.
+  f.report({ kind: 'driver.terminal', target, header: header('end-W'), state: 'completed', sourceRef: 'end-W', finalText: '总结',
+    reading: { consumptionId: frame.permit.consumptionId, sourceId: 'use-W', model: 'base', tokens: { input: 2, output: 1 },
+      accountWindows: [{ accountRef: window.scopeId, windowId: 'w', usedBps: 8_500, basis: { kind: 'reported', sourceRef: 'rate-limit', observedAtMs: 1 } }],
+      basis: { kind: 'reported', sourceRef: 'meter-W', observedAtMs: 1 } } });
+  expect(f.row('budget.ledger', ledgerId(window))).toMatchObject({ used: 8_500, reserved: 0 });
+  const alerts = f.db.prepare("SELECT value_json FROM current_rows WHERE domain='owner-inbox.item' AND value_json->>'$.kind'='budget.alert'").all()
+    .map(row => JSON.parse(String(row.value_json)));
+  expect(alerts).toEqual([expect.objectContaining({ itemId: JSON.stringify(['budget.threshold', ledgerId(window), 1, 0, 80]),
+    body: 'Agent 的额度已用到 80%。', sourceRole: editor })]);
 });

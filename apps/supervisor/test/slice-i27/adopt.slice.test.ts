@@ -14,15 +14,18 @@ const replies = (db: DatabaseSync) => rows(db, `SELECT value_json FROM current_r
 
 // Engine, supervisor dispatch, driver host, tree proxy and the fake CLI run as real processes.
 type Fixture = { client: { query(request: never): Promise<unknown>; command(request: never): Promise<{ status?: string }> };
-  role: { roleId: string }; root: string; db: DatabaseSync; parent: string; adopted: string };
-async function ownTurn(mode: 'adopt' | 'interrupt', check: (f: Fixture) => Promise<void>) {
+  role: { roleId: string }; root: string; db: DatabaseSync; parent: string; adopted: string; send(messageId: string): Promise<void> };
+async function ownTurn(mode: 'adopt' | 'interrupt' | 'sequence', check: (f: Fixture) => Promise<void>) {
   await runMailbox('i27-' + mode, { driver: 'claude', program, async run(f) {
     const { client, world, role, workspace, scope, root, db } = f;
     writeFileSync(join(root, 'i27-mode'), mode);
     const conversationId = 'owner/' + role.roleId;
-    const receipt = await client.command({ protocolMajor: 1, commandId: randomUUID(), method: 'conversation.send', target: world,
-      params: { ...scope, workspace, recipients: [role], mentions: [role], messageId: 'i27-start', conversationId, body: 'i27-start' } } as never);
-    expect(receipt.status).toBe('received');
+    const send = async (messageId: string) => {
+      const receipt = await client.command({ protocolMajor: 1, commandId: randomUUID(), method: 'conversation.send', target: world,
+        params: { ...scope, workspace, recipients: [role], mentions: [role], messageId, conversationId, body: messageId } } as never);
+      expect(receipt.status).toBe('received');
+    };
+    await send('i27-start');
     // Round A replies and ends while its background subagent still runs.
     await vi.waitFor(() => expect(replies(db).map(r => r.body)).toEqual(['收到']), { timeout: 15_000, interval: 20 });
     const parent = replies(db)[0]!.attemptId;
@@ -32,7 +35,7 @@ async function ownTurn(mode: 'adopt' | 'interrupt', check: (f: Fixture) => Promi
       expect.objectContaining({ state: 'adopted', parentRound: expect.objectContaining({ attemptId: parent }), cause: expect.objectContaining({ taskIds: ['bg-1'] }) })]),
     { timeout: 8000, interval: 20 });
     const adopted = rows(db, "SELECT value_json FROM current_rows WHERE domain='execution.vendorTurn'")[0]!.adoptedAttemptId as string;
-    await check({ ...f, parent, adopted } as unknown as Fixture);
+    await check({ ...f, parent, adopted, send } as unknown as Fixture);
   } });
 }
 
@@ -71,5 +74,27 @@ it.runIf(process.platform === 'darwin')('lets the owner interrupt the adopted ro
     const history = await client.query({ protocolMajor: 1, commandId: randomUUID(), method: 'conversation.readRounds', target: role,
       params: { attemptId: adopted } } as never) as { rounds: { items: { body: string; activity: { kind: string } }[] }[] };
     expect(history.rounds[0]!.items).toContainEqual(expect.objectContaining({ body: '总结', activity: expect.objectContaining({ kind: 'speech' }) }));
+  });
+}, 30_000);
+
+it.runIf(process.platform === 'darwin')('adopts a second turn of the CLI\'s own after the first, then answers the owner\'s next letter as usual (review #1)', async () => {
+  await ownTurn('sequence', async ({ role, root, db, parent, adopted, send }) => {
+    await vi.waitFor(() => expect(attempt(db, adopted)?.terminalSourceId).toBeTruthy(), { timeout: 8000, interval: 20 });
+    writeFileSync(join(root, 'child-2-done'), '');
+    const turns = () => rows(db, "SELECT value_json FROM current_rows WHERE domain='execution.vendorTurn' ORDER BY commit_sequence");
+    await vi.waitFor(() => {
+      expect(turns()).toHaveLength(2);
+      expect(turns()[1]).toMatchObject({ state: 'adopted', cause: expect.objectContaining({ taskIds: ['bg-2'] }) });
+      expect(attempt(db, turns()[1]!.adoptedAttemptId)?.terminalSourceId).toBeTruthy();
+    }, { timeout: 8000, interval: 20 });
+    const second = turns()[1]!.adoptedAttemptId as string;
+    // The role is free again: the owner's next letter opens a round on the same tree.
+    await send('after-own-turns');
+    await vi.waitFor(() => expect(replies(db).map(r => r.body)).toEqual(['收到', '总结', '总结二', '回信']), { timeout: 8000, interval: 20 });
+    const next = replies(db)[3]!.attemptId;
+    expect(replies(db).map(r => r.attemptId)).toEqual([parent, adopted, second, next]);
+    expect(new Set([parent, adopted, second, next]).size).toBe(4);
+    expect(attempt(db, next).tree).toEqual(attempt(db, parent).tree);
+    expect(replies(db).every(r => r.conversationId === 'owner/' + role.roleId)).toBe(true);
   });
 }, 30_000);

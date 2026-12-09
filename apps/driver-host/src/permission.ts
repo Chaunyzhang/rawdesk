@@ -164,8 +164,9 @@ export class ClaudePermissions {
       if (error instanceof HostDenial) return denyPreToolUse(denialText(error.reason));
       throw error;
     }
-    if (!action.child) return this.decideOriginal(action, call);
     const decision = await this.decideOriginal(action, call);
+    // decideOriginal marks the action when its request became a background subagent's while it waited.
+    if (!action.child) return decision;
     // The engine closes the child's approval occupancy on this reply; can_use_tool still follows an allow.
     const allowed = decision === 'unlisted' || decision.hookSpecificOutput.permissionDecision === 'allow';
     const updated = decision !== 'unlisted' && 'updatedInput' in decision.hookSpecificOutput ? decision.hookSpecificOutput.updatedInput : undefined;
@@ -202,6 +203,8 @@ export class ClaudePermissions {
       const live = originalAction(this.store.snapshot(), call);
       if (!isDeepStrictEqual(live.request, request) || live.parameterDigest !== action.parameterDigest ||
           live.cwd !== action.cwd || live.deadlineMs !== action.deadlineMs) throw new Error('Claude request changed');
+      // The same request moved to its subagent before the round's terminal (6.6). It is asked and answered as the subagent's.
+      if (live.child) action.child = true;
     };
     try {
       while (!signal.aborted && Date.now() < expiresAtMs) {

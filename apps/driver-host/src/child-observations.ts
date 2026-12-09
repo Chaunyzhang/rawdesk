@@ -5,6 +5,7 @@ import type { HostSession, SubagentRef, SubagentReport, VendorRoundRef } from '@
 import { CodexMeter, type Evidence, type MeterCheckpoint } from '@rawdesk/driver-codex/events';
 import { parameterDigest, resultUsageSnapshot, tokens } from '@rawdesk/driver-claude/events';
 import type { SessionCheckpoint } from './checkpoint.js';
+import type { PreToolRound } from '@rawdesk/driver-claude/pre-tool';
 import { enqueueHarnessReport } from './checkpoint.js';
 import { childDenialActivity, denialText, selfTurnRecorded, type DenyCode } from './subagent-text.js';
 
@@ -291,6 +292,34 @@ export function claudeControlRequest(state: SessionCheckpoint, msg: ControlFrame
   return true;
 }
 
+// Before its round's terminal: a PreToolUse the round registered as its own, from a subagent that has since gone to the
+// background, becomes that subagent's request. The engine pairs it with the child before the terminal arrives, so the
+// terminal leaves its card open; the waiting callback reads the child entry from then on.
+export function moveBackgroundRequests(state: SessionCheckpoint, session?: HostSession) {
+  const round = state.active as PreToolRound | undefined;
+  const from = reportSession(state, session);
+  if (!round?.preToolUse?.length || !from) return;
+  const { live } = round;
+  for (const hook of [...round.preToolUse]) {
+    const request = live.pendingRequests.find(item => item.vendorRequestId === hook.vendorRequestId);
+    const { toolCallId, parameterDigest } = request ?? {};
+    if (!request || !toolCallId || !parameterDigest) continue;
+    const found = backgroundChild(state, toolCallId);
+    const call = state.activityOwners?.calls['/' + toolCallId];
+    if (!found || !call || !isDeepStrictEqual(found.child.target, live.target)) continue;
+    const key = childRequestKey(live.target, hook.vendorRequestId);
+    if (state.childPermissions?.[key]) continue;
+    (state.childPermissions ??= {})[key] = { kind: 'claudePreToolUse', state: 'waiting', target: live.target,
+      vendorRequestId: hook.vendorRequestId, toolCallId, toolName: call.name, parameterDigest,
+      child: found.child.child, topChild: found.top.child.taskId, ...(found.child.permit && { permit: found.child.permit }),
+      cwd: hook.cwd, deadlineMs: hook.deadlineMs };
+    live.pendingRequests = live.pendingRequests.filter(item => item !== request);
+    round.preToolUse = round.preToolUse.filter(item => item !== hook);
+    enqueueHarnessReport(state, { kind: 'driver.subagent', session: from, target: live.target, child: found.child.child,
+      event: 'approvalPending', requestId: hook.vendorRequestId, sourceRef: live.target.vendorSessionId + '/' + hook.vendorRequestId + '/child' });
+  }
+}
+
 // The PreToolUse answer left the host. allow and unlisted keep the entry for can_use_tool.
 export function answerClaudeHook(state: SessionCheckpoint, vendorRequestId: string, outcome: 'allow' | 'deny', updatedDigest?: string) {
   const found = claudeRequests(state).find(([, entry]) => entry.vendorRequestId === vendorRequestId && entry.kind === 'claudePreToolUse');
@@ -388,9 +417,11 @@ function reconcileSelfWake(state: SessionCheckpoint, consumptionId: string, snap
 }
 
 // Hold one line of a turn waiting for the engine's decision. Its tool callbacks wait with it.
+// A streaming increment is a draft: the complete message that follows it carries the same text, so it is not kept.
 export function holdVendorLine(held: HeldVendorTurn, line: string, sequence: number, observedAtMs: number) {
-  held.lines.push({ line, sequence, observedAtMs });
   const msg = JSON.parse(line);
+  if (msg?.type === 'stream_event') return;
+  held.lines.push({ line, sequence, observedAtMs });
   const req = msg?.type === 'control_request' ? msg.request : undefined;
   const call = req?.subtype === 'can_use_tool' ? req.tool_use_id :
     req?.subtype === 'hook_callback' && req.input?.hook_event_name === 'PreToolUse' ? req.input.tool_use_id : undefined;

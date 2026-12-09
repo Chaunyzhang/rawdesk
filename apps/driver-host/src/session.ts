@@ -13,7 +13,8 @@ import { claudeDriverVersion, startClaude, type SessionConfig, type TreeProcessP
 import type { AttachedPipe } from '@rawdesk/driver-claude/reattach';
 import { CheckpointFile, claudeRequests, enqueue, enqueueHarnessReport, liveRound, reconcileResultUsage, type HeldVendorTurn,
   type SessionCheckpoint, type ModelUsageDifferences } from './checkpoint.js';
-import { answeredClaudeRequest, claudeControlRequest, claudeSelfWake, holdVendorLine, reportSession, withdrawClaudeRequests } from './child-observations.js';
+import { answeredClaudeRequest, claudeControlRequest, claudeSelfWake, holdVendorLine, moveBackgroundRequests, reportSession,
+  withdrawClaudeRequests } from './child-observations.js';
 import { denialText, vendorTurnNotice } from './subagent-text.js';
 import { checkHeader, EngineLink, type EngineConnection } from './engine-link.js';
 import { ClaudePermissions } from './permission.js';
@@ -141,6 +142,7 @@ export interface SessionPorts<Frame extends OpenRound = OpenRound> {
 }
 
 const validOpen = getValidator('#/definitions/OpenRoundV2');
+const validDecline = getValidator('#/definitions/DeclineVendorTurn');
 
 export class HostedSession<Frame extends OpenRound = OpenRound> {
   readonly engine: EngineLink;
@@ -383,6 +385,7 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
       }, { hooks: this.permissions.hooks,
         opening: () => launch && this.ports.opening?.(launch),
         hold: (state, line, sequence, observedAtMs) => this.holdLine(state, line, sequence, observedAtMs),
+        whileHeld: (toolUseId, signal) => this.permissions.whileHeld(toolUseId, AbortSignal.any([signal, this.disconnected.signal])),
         decide: this.ports.decide, modelUsageDifferences: this.ports.modelUsageDifferences, flush: () => this.engine.flush() });
       this.handoff = attached.handoff;
       const signal = attached.handoff.signal;
@@ -395,13 +398,23 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
       const owner = state.active?.live.target.round ?? binding?.round;
       if (owner) this.owner = owner;
       this.sdk = attached;
-      // The engine may have decided on a held turn while no host was attached. Announcing it again lets the engine send that decision again.
-      await this.store.update(next => {
-        const held = next.vendorTurn, from = reportSession(next, launch && this.ports.opening?.(launch)?.session);
-        if (held && from) enqueueHarnessReport(next, { kind: 'driver.vendorTurn', session: from, target: held.parent.target,
-          vendorTurnId: held.vendorTurnId, event: 'started', cause: held.cause, sourceRef: held.vendorTurnId });
-      });
+      await this.announceHeld();
     } finally { this.initializing = false; }
+  }
+
+  // The engine may have decided on a held turn while no host could hear it, or may not know the turn at all after its restart.
+  // Announcing it again lets the engine decide, or send its decision again.
+  async announceHeld() {
+    const launch = this.launchEvidence?.();
+    const announced = await this.store.update(next => {
+      const held = next.vendorTurn, from = reportSession(next, launch && this.ports.opening?.(launch)?.session);
+      if (!held || !from || next.extraReports?.some(({ report }) => report.kind === 'driver.vendorTurn' &&
+          report.vendorTurnId === held.vendorTurnId && report.event === 'started')) return false;
+      enqueueHarnessReport(next, { kind: 'driver.vendorTurn', session: from, target: held.parent.target,
+        vendorTurnId: held.vendorTurnId, event: 'started', cause: held.cause, sourceRef: held.vendorTurnId });
+      return true;
+    });
+    if (announced) this.engine.flush();
   }
 
   async releaseAtSafePoint() {
@@ -480,7 +493,8 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
     const launch = this.launchEvidence?.();
     const from = reportSession(state, launch && this.ports.opening?.(launch)?.session);
     const parent = state.selfWake?.parent;
-    if (state.active || !parent || !from || !this.ports.adoptsVendorTurns?.()) return false;
+    // With the vendor gone there is no engine decision left to wait for: a later turn in replayed output stays on the ended round.
+    if (state.active || !parent || !from || !this.ports.adoptsVendorTurns?.() || this.disconnected.signal.aborted) return false;
     const start = selfTurnStart(state, line);
     if (!start || start.id === declinedTurn) return false;
     const cause = selfTurnCause(state.selfWake, start.keys);
@@ -504,6 +518,7 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
       enqueueHarnessReport(state, report) } : this.config!;
     const reports = translateClaudeControlLine(state.active, config, line, sequence, observedAtMs,
       consumptionId ? snapshot => reconcileResultUsage(state, consumptionId, snapshot, this.ports.modelUsageDifferences) : undefined, state);
+    if (reports.some(report => report.kind === 'driver.terminal')) moveBackgroundRequests(state, opening?.session);
     recordClaudeReports(state, reports, line, sequence, opening?.session);
     if (reports.some(report => report.kind === 'driver.terminal')) delete state.active;
     if (!hadActive) claudeSelfWake(state, line, turn, sequence, observedAtMs, this.ports.modelUsageDifferences, opening?.session,
@@ -539,6 +554,10 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
     const round = state.active;
     if (!held || !round) return;
     delete state.vendorTurn;
+    // The held frames run on this round before its input, whether or not they name the notification they answer.
+    (state.selfWake ??= {}).turn = { id: held.vendorTurnId, keys: held.cause.runIds, joined: round.live.target.round.attemptId };
+    const joined: Parameters<typeof translateClaudeControlLine>[0] = round;
+    (joined!.interventionMail ??= { batches: [], originalFinished: false, results: [] }).joined = true;
     const from = reportSession(state);
     if (from) enqueueHarnessReport(state, { kind: 'driver.vendorTurn', session: from, target: held.parent.target,
       vendorTurnId: held.vendorTurnId, event: 'joined', joinedRound: round.live.target.round, cause: held.cause,
@@ -548,6 +567,7 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
 
   // The engine opens no round for the held turn. Its speech stays on the ended round, as with no engine to ask.
   async declineVendorTurn(connection: EngineConnection, frame: DeclineVendorTurn) {
+    if (!validDecline(frame)) throw new Error('Invalid decline frame');
     this.engine.require(connection, frame.header);
     const declined = await this.io(() => this.store.update(state => {
       const held = state.vendorTurn;

@@ -411,6 +411,8 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
           send({ method: 'attached', id: challenge.challenge }, error => {
             if (!error) { attached = owner; checkRetirement(owner); }
           });
+          // A held turn waits for this engine's decision. The engine that reconnected may never have heard of it.
+          void session.announceHeld().catch(() => {});
         },
         error => send({ method: 'attached', id: challenge.challenge, error: String(error) }));
       return;
