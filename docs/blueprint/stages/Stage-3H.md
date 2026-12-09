@@ -73,7 +73,8 @@ type ConstraintAnswer = { allow: true } | { allow: false; reason: string }
 type OrgSnapshot = { org: {...}; nodes: [...]; roles: [...]; relations: [...] }   // 只读快照，字段取 H01 的读口
 type PluginHost = {                 // 宿主交给带代码的插件
   // asPlugin 只能是本插件自己，或 requires 本插件所提供接口的插件；建出的组织 plugin 记为 asPlugin
-  apply(asPlugin: string, requestId: string, steps: ApplyStep[]): Promise<{ keys: Record<string, string>; revision: number }>
+  // 请求号由宿主按这次 tools.call 的命令号和本次调用里第几次 apply 派生，重放得原回执（协调 588）
+  apply(asPlugin: string, steps: ApplyStep[]): Promise<{ keys: Record<string, string>; revision: number }>
   readOrg(orgId: string): Promise<OrgSnapshot>
 }
 type PluginModule = {               // entry 的默认导出
