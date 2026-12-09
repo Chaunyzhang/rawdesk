@@ -1,10 +1,12 @@
 import { expect, it } from 'vitest';
-import { drivers, live } from './live.js';
+import { drivers, live, liveSuite } from './live.js';
+
+liveSuite();
 
 // Ordinary remote rounds of one seat through the public CLI. The memory vendor keeps the word only in the vendor
 // session that received it. The second round starts with the first tree resident and idle, the third after that
 // tree was killed. Both must reopen the same vendor session on a new tree with the next connection generation.
-it.concurrent.each(drivers)('continues the first %s vendor session in later ordinary remote rounds', driver => live(async nodes => {
+it.concurrent.for(drivers)('continues the first %s vendor session in later ordinary remote rounds', { timeout: 30_000 }, (driver, ctx) => live(ctx, async nodes => {
   const role = await nodes.spawn(await nodes.registerAccount(driver), driver);
   const first = await nodes.round(role, 'remember 青柠');
   expect(first.reply).toBe('noted');
@@ -31,4 +33,4 @@ it.concurrent.each(drivers)('continues the first %s vendor session in later ordi
   const output = (id: string) => nodes.rows('budget.usage').filter(row => row.value.reading?.consumptionId === 'round/' + id)
     .map(row => row.value.reading.tokens.output);
   expect(rounds.map(round => output(round.id))).toEqual([[7], [7], [7]]);
-}), 30_000);
+}));
