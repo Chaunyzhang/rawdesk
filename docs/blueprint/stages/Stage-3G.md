@@ -128,17 +128,18 @@ flowchart LR
 | `apps/engine/test/stage-3/task-i23/**`、`apps/driver-host/test/stage-3/task-i23/**`（开源仓 #23：模型表，先出方案，实现写面按批准的方案补登记，协调 544） | I23 |
 | `apps/tree-proxy/src/process.rs`、`packages/driver-agy/src/acp.ts`、`apps/driver-host/src/vendor-adapter.ts`（G18 复审后补，协调 539：macOS 组长已退未回收时退树、agy 续开回别的会话号时报可区分的拒绝） | G18 |
 | `apps/engine/src/execution/role-readiness.ts`（新建）、`apps/engine/test/stage-3/task-dsp1/**`（派单回执写明岗位不能开工的原因，协调 540） | DSP1 |
-| `apps/engine/src/execution/prepare-round.ts`、`apps/engine/src/{main.ts,server.ts}`、`apps/engine/src/mcp/server.ts`、`apps/engine/src/runtime/operation-groups.ts`、`apps/engine/test/slice-3g-01/**`、`apps/engine/test/stage-3/task-3g-01/**`、`packages/sqlite-store/package.json` | G01 |
+| `apps/engine/src/execution/prepare-round.ts`、`apps/engine/src/server.ts`、`apps/engine/src/mcp/server.ts`、`apps/engine/src/runtime/operation-groups.ts`、`apps/engine/test/slice-3g-01/**`、`apps/engine/test/stage-3/task-3g-01/**`、`packages/sqlite-store/package.json` | G01 |
+| `apps/engine/src/main.ts` | G01 → DSP1（协调 545：只注入 roleReadiness 回调） |
 | `apps/engine/src/runtime/mail-routes.ts` | G01 → G04 → G05 → G11 → I26 |
 | `packages/sqlite-store/src/source-visibility.ts` | G01 → G05 → G06 → G11 |
-| `apps/engine/src/runtime/final-reader.ts` | G01 → G05 → G06 → G08 → G18 |
+| `apps/engine/src/runtime/final-reader.ts` | G01 → G05 → G06 → G08 → G18 → DSP1 |
 | `packages/sqlite-store/src/read-worker.ts` | G01 → G05 → G06 → G08 → G11 → G14 → G15 |
-| `apps/engine/src/runtime/world-views.ts` | G01 → G05 → G06 → G11 → G14 |
+| `apps/engine/src/runtime/world-views.ts` | G01 → G05 → G06 → G11 → G14 → DSP1 |
 | `packages/sqlite-store/src/group-read.ts` | G01 → G05 → G06 → G11 → G14 → G15 |
 | `packages/sqlite-store/src/work-source.ts` | G01 → G05 → G08 |
 | `apps/engine/src/runtime/activity-page.ts` | G01 → G05 → G10 |
 | `apps/engine/src/runtime/readers.ts`、`packages/sqlite-store/src/conversation-page.ts` | G01 → G05 → G11 |
-| `packages/sqlite-store/src/delivery-status.ts` | G01 → G05 → G14 → G15 → DSP1 |
+| `packages/sqlite-store/src/delivery-status.ts` | G01 → G05 → G14 → G15（G15 已删除此文件） |
 | `apps/supervisor/test/slice-3g-02/**`、`apps/supervisor/test/stage-3/task-3g-02/**` | G02 |
 | `apps/supervisor/test/stage-3/task-3g-02/performance-3g.test.ts` | G02 → G15 |
 | `apps/supervisor/test/slice-3g-02/performance-3g.slice.test.ts` | G02 → G15 |
