@@ -19,7 +19,13 @@ import { ClaudePermissions } from './permission.js';
 import { recordClaudeReports } from './child-observations.js';
 import { reattachSession, SessionHandoff } from './reattach.js';
 
-export type HolderConfig = SessionConfig & AppliedConfig & { grantVersion: number };
+export type HolderConfig = SessionConfig & AppliedConfig & { grantVersion: number; officialDefaultModel?: boolean };
+
+// An official-default launch carries no model; any other launch carries exactly the permit's model.
+// A configuration that drops the model without the flag is refused, not let through.
+export function launchModelMismatch(config: Pick<HolderConfig, 'model' | 'officialDefaultModel'>, permitModel: string) {
+  return config.officialDefaultModel ? config.model !== undefined : config.model !== permitModel;
+}
 
 // A live query can serve several permits. A query-wide SDK limit cannot
 // express their separate amounts. Each open still consumes its reservation.
@@ -207,7 +213,7 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
         config.accountRef !== binding.accountRef || config.accountConfigVersion !== binding.accountConfigVersion ||
         config.grantVersion !== binding.grantVersion || config.settingsVersion !== binding.settingsVersion ||
         config.driverVersion !== claudeDriverVersion || config.driverVersion !== binding.driverVersion ||
-        config.model !== binding.model || (this.config && !isDeepStrictEqual(this.config, config))) {
+        launchModelMismatch(config, binding.model) || (this.config && !isDeepStrictEqual(this.config, config))) {
       throw new Error('Resolved launch configuration does not match the permit or running CLI');
     }
     if (!this.sdk && !isDeepStrictEqual(frame.header.sender, frame.header.receiver)) {
@@ -229,7 +235,8 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
         }
         next.active = { live, openRequestId: frame.header.requestId, promptId,
           messageIds: frame.inputs.flatMap(input => 'messageId' in input ? [input.messageId] : []),
-          accepted: false, consumed: false, model: config.model, accountRef: config.accountRef, usage: {} };
+          // Until Claude reports its model, an official-default round counts under the model this CLI last reported.
+          accepted: false, consumed: false, model: config.model ?? previous?.actualModel ?? binding.model, accountRef: config.accountRef, usage: {} };
         if (platformBudget && next.admission) next.admission.platformBudgetPending = true;
       },
       send: async () => {
@@ -329,7 +336,7 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
     if (state.active && config.accountRef !== state.active.accountRef) throw new Error('Original account mismatch');
     if (binding && (config.accountRef !== binding.accountRef || config.accountConfigVersion !== binding.accountConfigVersion ||
         config.grantVersion !== binding.grantVersion || config.settingsVersion !== binding.settingsVersion ||
-        config.model !== binding.model)) throw new Error('Original session configuration mismatch');
+        launchModelMismatch(config, binding.model))) throw new Error('Original session configuration mismatch');
     // SDK initialization can surface a callback before the successor's engine
     // handshake. Keep PreToolUse on its original request until that link is live.
     this.permissions.engineDetached();
