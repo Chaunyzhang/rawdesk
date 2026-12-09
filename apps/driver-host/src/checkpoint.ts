@@ -44,6 +44,10 @@ export interface SessionCheckpoint {
   // Claude's existing active.live and its SDK mappings stay in their original location.
   // Keyed by JSON.stringify([attemptId, vendorRequestId]). agy entries have no kind.
   childPermissions?: Record<string, AgyChildPermission | ClaudeChildRequest>;
+  // Owner answers (and closing denials) for Claude's can_use_tool questions, kept until answered or withdrawn.
+  ownerAnswers?: Record<string, ClaudeOwnerAnswer>;
+  // Active-round PreToolUse calls released by a signed owner approval, so a subsequent can_use_tool skips a second card.
+  approvedPreToolUses?: ClaudeApprovedPreToolUse[];
   selfWake?: SelfWake;
   // A turn the CLI started on its own, waiting for the engine to adopt or decline it.
   // Its output is held here, in order, until then; a later turn in the held output is held with it.
@@ -75,6 +79,16 @@ export interface AgyChildPermission { kind?: undefined; child: SubagentRef; targ
   toolCallId: string; parameterDigest: string }
 // A Claude callback that no live round owns: a background subagent's call after its round ended,
 // or the CLI's own turn. PreToolUse (R1) and its later can_use_tool (R2) share the tool call ID.
+export interface ClaudeOwnerAnswer {
+  decision: 'allow' | 'deny';
+  basis: 'ownerAnswer' | 'expired' | 'cancelled' | 'invalid';
+}
+export interface ClaudeApprovedPreToolUse {
+  attemptId: string;
+  toolCallId: string;
+  parameterDigest: string;
+  updatedDigest?: string;
+}
 export interface ClaudeChildRequest {
   kind: 'claudePreToolUse' | 'claudeCanUseTool';
   // waiting: the vendor callback is unanswered. admitted: R1 answered allow, its tool may still run.
@@ -87,6 +101,10 @@ export interface ClaudeChildRequest {
   parameterDigest: string;
   // An allowed direct git/gh call: the digest of the wrapper's rewritten input its can_use_tool carries.
   updatedDigest?: string;
+  // Set on an admitted claudePreToolUse released by a signed owner approval (not merely unlisted).
+  ownerApproved?: true;
+  // Set on a claudeCanUseTool whose question goes to the owner under the role's chosen permission mode.
+  ownerAsk?: true;
   child?: SubagentRef;
   topChild?: string;
   permit?: RoundPermit;
@@ -96,6 +114,41 @@ export interface ClaudeChildRequest {
 }
 export const childRequestKey = (target: LiveRound['target'], vendorRequestId: string) =>
   JSON.stringify([target.round.attemptId, vendorRequestId]);
+export function saveOwnerAnswer(state: Pick<SessionCheckpoint, 'ownerAnswers'>, key: string, answer: ClaudeOwnerAnswer) {
+  (state.ownerAnswers ??= {})[key] = answer;
+}
+export function dropOwnerAnswer(state: Pick<SessionCheckpoint, 'ownerAnswers'>, key: string) {
+  if (!state.ownerAnswers) return;
+  delete state.ownerAnswers[key];
+  if (!Object.keys(state.ownerAnswers).length) delete state.ownerAnswers;
+}
+export function dropAttemptOwnerAnswers(state: Pick<SessionCheckpoint, 'ownerAnswers'>, attemptId: string,
+  keep?: (key: string) => boolean) {
+  if (!state.ownerAnswers) return;
+  const prefix = JSON.stringify([attemptId]).slice(0, -1) + ',';
+  for (const key of Object.keys(state.ownerAnswers)) {
+    if (key.startsWith(prefix) && !keep?.(key)) delete state.ownerAnswers[key];
+  }
+  if (!Object.keys(state.ownerAnswers).length) delete state.ownerAnswers;
+}
+export function recordApprovedPreToolUse(state: Pick<SessionCheckpoint, 'approvedPreToolUses'>, entry: ClaudeApprovedPreToolUse) {
+  const list = state.approvedPreToolUses ??= [];
+  if (!list.some(item => item.attemptId === entry.attemptId && item.toolCallId === entry.toolCallId &&
+      item.parameterDigest === entry.parameterDigest && item.updatedDigest === entry.updatedDigest)) {
+    list.push(entry);
+  }
+}
+export function hasApprovedPreToolUse(state: Pick<SessionCheckpoint, 'approvedPreToolUses'>,
+  attemptId: string, toolCallId: string, digest: string) {
+  return !!state.approvedPreToolUses?.some(item => item.attemptId === attemptId && item.toolCallId === toolCallId &&
+    (item.parameterDigest === digest || item.updatedDigest === digest));
+}
+export function dropApprovedPreToolUse(state: Pick<SessionCheckpoint, 'approvedPreToolUses'>,
+  matches: (item: ClaudeApprovedPreToolUse) => boolean) {
+  if (!state.approvedPreToolUses) return;
+  state.approvedPreToolUses = state.approvedPreToolUses.filter(item => !matches(item));
+  if (!state.approvedPreToolUses.length) delete state.approvedPreToolUses;
+}
 export function claudeRequests(state: Pick<SessionCheckpoint, 'childPermissions'>) {
   return Object.entries(state.childPermissions ?? {}).flatMap(([key, entry]) =>
     entry.kind ? [[key, entry] as [string, ClaudeChildRequest]] : []);

@@ -9,6 +9,11 @@ export type HarnessSelection = {
     driverId?:  string;
     model?:     null | string;
     /**
+     * The Agent's own permission mode, by the ID the Agent reports; null clears it, so the
+     * Agent starts in its usual setup and RawDesk answers its permission questions.
+     */
+    permissionMode?: null | string;
+    /**
      * Reasoning effort for the selected model; null selects the vendor default.
      */
     reasoningEffort?: null | string;

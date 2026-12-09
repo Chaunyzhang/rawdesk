@@ -60,7 +60,8 @@ export function roundControls(deps: {
       clearTimeout(expiry);
       if (state.closing || !state.active || liveControls.get(round.role.roleId)?.attemptId !== round.attemptId) return;
       const pending = commit('execution.takePermissions', tx => {
-        if (!hostCapabilities(tx)?.permissionReply) return;
+        const caps = hostCapabilities(tx);
+        if (!caps?.permissionReply && !caps?.ownerAskReply) return;
         if (remote) {
           const original = tx.readRow(launchRef(round.attemptId))?.value as Launch | undefined;
           if (!original || original.header.connectionGeneration !== remote.connectionGeneration ||

@@ -31,10 +31,11 @@ export function creatorAgent(root?: string): CreatorAgent {
     loginModelFacts(root, tx.world, account) });
 }
 
-export function settingsFor(execution: InstanceAddress, config: ExecutionConfig & { reasoningEffort?: string }, relationVersion: number, roleVersion: number) {
+export function settingsFor(execution: InstanceAddress, config: ExecutionConfig & { reasoningEffort?: string; permissionMode?: string }, relationVersion: number, roleVersion: number) {
   return { execution, accountRef: config.accountRef, accountConfigVersion: config.accountConfigVersion,
     accountWindowIds: config.windows.map(w => w.windowId), model: config.model, driverVersion: config.driverVersion,
     ...(config.reasoningEffort && { reasoningEffort: config.reasoningEffort }),
+    ...(config.permissionMode && { permissionMode: config.permissionMode }),
     relationVersion, settingsVersion: String(roleVersion), grantVersion: 0, ruleVersion: 0 };
 }
 
@@ -80,7 +81,7 @@ export function assignmentSettings(options: Start, world: WorldAddress, db?: Dat
     const checked = request && merged && qualified?.selection
       ? checkSelection(merged, registered ? loginModelFacts(root, options.instance, registered.account) : undefined) : merged;
     // A failed check means the request named the selection, so the request is present.
-    if (checked && 'invalid' in checked) return placementFailure(request!.commandId, 'INVALID_ARGUMENT', 'params.selection.' + checked.invalid);
+    if (checked && 'invalid' in checked) return placementFailure(request!.commandId, 'INVALID_ARGUMENT', 'params.selection.' + checked.invalid, checked.hint);
     const selection = checked;
     const inheritedRows = inherited && !qualified?.selection && registered ? [inheritedBindingChange(worker.role,
       readExecutionScope(world.worldId, worker))] : [];
@@ -90,8 +91,8 @@ export function assignmentSettings(options: Start, world: WorldAddress, db?: Dat
       const profile = remoteProfile(db, tx, worker.initiatorRole, request.commandId, { deviceId, instanceId: qualified.instanceId },
         selection, registered?.account, qualified.workspace);
       if ('error' in profile) return profile;
-      const { execution, workspace, accountWindowIds, accountRef, accountConfigVersion, model, driverVersion, reasoningEffort } = profile;
-      return { execution, accountWindowIds, accountRef, accountConfigVersion, model, driverVersion, ...(reasoningEffort && { reasoningEffort }), selection,
+      const { execution, workspace, accountWindowIds, accountRef, accountConfigVersion, model, driverVersion, reasoningEffort, permissionMode } = profile;
+      return { execution, accountWindowIds, accountRef, accountConfigVersion, model, driverVersion, ...(reasoningEffort && { reasoningEffort }), ...(permissionMode && { permissionMode }), selection,
         relationVersion: tx.readRow({ domain: 'organization.world', id: world.worldId })!.version,
         settingsVersion: '1', grantVersion: 0, ruleVersion: 0, changes: { rows: [...seatChange(tx, worker.role, 1, execution, workspace).rows, ...inheritedRows] } };
     }

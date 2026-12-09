@@ -8,7 +8,7 @@ type Details = Record<string, unknown>;
 type Reader = { readRow(ref: { domain: string; id: string }): { version: number; value: Details } | undefined };
 
 export const agentItem = (item: Item) =>
-  ['question', 'decision', 'material', 'approval', 'execution.formPending'].includes(item.kind);
+  ['question', 'decision', 'material', 'approval', 'execution.formPending', 'execution.permissionPending'].includes(item.kind);
 
 export function organizationName(tx: Reader, domain: 'role' | 'business', id: string) {
   const value = tx.readRow({ domain: 'organization.' + domain, id })?.value;

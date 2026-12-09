@@ -16,6 +16,11 @@ pub struct HarnessSelection {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
 
+    /// The Agent's own permission mode, by the ID the Agent reports; null clears it, so the
+    /// Agent starts in its usual setup and RawDesk answers its permission questions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
+
     /// Reasoning effort for the selected model; null selects the vendor default.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,

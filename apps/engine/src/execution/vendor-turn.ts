@@ -265,8 +265,10 @@ export function prepareAdoption({ db, idle, prepareWake, now = Date.now }: Adopt
   const snapshot = accountProfileSnapshotRef(profile);
   if (!tx.readRow(snapshot)) tx.apply({ rows: [{ ref: snapshot, expectedVersion: 0, next: { version: 1,
     value: { contents: canonicalOwnerJSON(profile) } } }] });
-  const { reasoningEffort: _profileEffort, ...rest } = profile;
-  const config = { ...rest, model: seat.model, ...(typeof seat.reasoningEffort === 'string' && { reasoningEffort: seat.reasoningEffort }) };
+  const { reasoningEffort: _profileEffort, permissionMode: _profileMode, ...rest } = profile;
+  const config = { ...rest, model: seat.model,
+    ...(typeof seat.reasoningEffort === 'string' && { reasoningEffort: seat.reasoningEffort }),
+    ...(typeof seat.permissionMode === 'string' && { permissionMode: seat.permissionMode }) };
   return { intent, scope, request, credentials, configuration: reuse.configuration, reuse, previous: undefined,
     systemPrompt: reuse.systemPrompt, config, budget };
 }

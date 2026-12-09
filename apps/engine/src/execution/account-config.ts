@@ -171,7 +171,7 @@ function parseProfile(document: object): ExecutionConfig | undefined {
 }
 
 export type LaunchProfile = ExecutionConfig & { authMode?: RegisteredAccount['registration']['authMode'];
-  account?: RegisteredAccount; officialDefaultModel?: boolean; sharedRoot?: string; reasoningEffort?: string };
+  account?: RegisteredAccount; officialDefaultModel?: boolean; sharedRoot?: string; reasoningEffort?: string; permissionMode?: string };
 
 // Config refs select holder-installed profiles. Public commands never supply executable paths.
 export function explicitProfile(root: string, account: RegisteredAccount, selection: HarnessSelection, fresh = false): LaunchProfile | undefined {
@@ -191,7 +191,8 @@ export function explicitProfile(root: string, account: RegisteredAccount, select
   if (!profile) return;
   return { ...profile, ...identity, account, authMode, model: selection.model ?? profile.model,
     ...((selection.model === null || selection.model === undefined && profile.model === 'official-default') && { officialDefaultModel: true }), ...(entry?.sharedRoot && { sharedRoot: entry.sharedRoot }),
-    ...(typeof selection.reasoningEffort === 'string' && { reasoningEffort: selection.reasoningEffort }) };
+    ...(typeof selection.reasoningEffort === 'string' && { reasoningEffort: selection.reasoningEffort }),
+    ...(typeof selection.permissionMode === 'string' && { permissionMode: selection.permissionMode }) };
 }
 
 function sameWorld(tx: TransactionReader, role: RoleAddress, scope: ExecutionScope) {
@@ -203,7 +204,7 @@ export function resolveAccountConfig(tx: TransactionReader, role: RoleAddress, s
   if (!sameWorld(tx, role, scope)) return { source: 'missing' } as const;
   const { binding, appointed } = readAppointmentBinding(tx, role, scope);
   if (appointed && !binding) return { source: 'unavailable', binding, agent: appointed.agent, version: appointed.version, model: appointed.model,
-    reasoningEffort: appointed.reasoningEffort } as const;
+    reasoningEffort: appointed.reasoningEffort, permissionMode: appointed.permissionMode } as const;
   if (binding) {
     const registered = readRegisteredAccount(tx, binding.selection.accountRef);
     const agent = appointed?.agent;

@@ -148,6 +148,25 @@ const descriptions: Record<string, string> = {
     '看不到或没查到的信不出现在结果里。',
 };
 
+function stripPermissionMode(schema: unknown): unknown {
+  if (Array.isArray(schema)) return schema.map(stripPermissionMode);
+  if (!object(schema)) return schema;
+  const next: Fields = {};
+  for (const [key, value] of Object.entries(schema)) {
+    if (key === 'properties' && object(value)) {
+      const props: Fields = {};
+      for (const [prop, sub] of Object.entries(value)) {
+        if (prop === 'permissionMode') continue;
+        props[prop] = stripPermissionMode(sub);
+      }
+      next[key] = props;
+    } else {
+      next[key] = stripPermissionMode(value);
+    }
+  }
+  return next;
+}
+
 function roleInput(method: string, branch: Schema, get: Get, file: string): { schema: Schema; target?: TargetDefault } {
   if (method === 'organization.create') {
     branch = (branch.oneOf as Schema[]).find(option => option.properties!.target.$ref === '#/definitions/WorldAddress')!;
@@ -158,10 +177,10 @@ function roleInput(method: string, branch: Schema, get: Get, file: string): { sc
   const constraints = Object.fromEntries(Object.entries(branch).filter(([key]) =>
     !['properties', 'required', 'description'].includes(key) && !key.startsWith('x-')));
   const target = targetDefault(method, (fields.target as Schema | undefined)?.$ref);
-  const schema = inline({ ...constraints, type: 'object', additionalProperties: false,
+  const schema = stripPermissionMode(inline({ ...constraints, type: 'object', additionalProperties: false,
     required: [...(target ? [] : ['target']), 'params', ...(branch.required ?? [])],
     properties: { commandId: headerFields.commandId, expectedVersion: headerFields.expectedVersion, ...fields },
-  }, file, get);
+  }, file, get)) as Schema;
   if (method === 'inbox.reply') {
     const params = schema.properties!.params;
     params.oneOf = params.oneOf.filter((option: Schema) =>

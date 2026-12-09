@@ -480,6 +480,10 @@ pub struct RoundBinding {
 
     pub model: String,
 
+    /// The Agent's own permission mode for this round; absent when none was chosen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
+
     /// Reasoning effort for this model; absent uses the vendor default.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
