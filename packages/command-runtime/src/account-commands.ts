@@ -134,19 +134,10 @@ export function accountHandlers(ports: AccountCommandPorts) {
       const login = ports.agentLogin?.(tx, agent, prior, loginRef);
       if (!login || !sameAgent(agent, login.registration))
         return failure(commandId, 'NOT_FOUND', loginRef !== undefined ? 'params.loginRef' : 'params.agent');
-      let rows: NonNullable<DomainChanges['rows']> = [];
-      let accountRef: string;
-      if (loginRef !== undefined && login.accountRef !== undefined) {
-        if (login.accountRef !== loginRef) return failure(commandId, 'NOT_FOUND', 'params.loginRef');
-        accountRef = loginRef;
-      } else {
-        const registered = registerAccount(tx, login.registration);
-        if (registered.pending) return failure(commandId, 'EFFECT_UNKNOWN', 'agent.login');
-        if (loginRef !== undefined && registered.result.accountRef !== loginRef)
-          return failure(commandId, 'NOT_FOUND', 'params.loginRef');
-        rows = registered.changes.rows;
-        accountRef = registered.result.accountRef;
-      }
+      const registered = login.accountRef === undefined ? registerAccount(tx, login.registration) : undefined;
+      if (registered?.pending) return failure(commandId, 'EFFECT_UNKNOWN', 'agent.login');
+      const rows = registered?.changes.rows ?? [];
+      const accountRef = login.accountRef ?? registered!.result.accountRef;
       // The registration and the seat change commit together. A rejected or
       // replayed selection cannot leave an orphan login or start a second handoff.
       const staged: TransactionReader = rows.length ? { ...tx, readRow(ref) {
@@ -155,14 +146,9 @@ export function accountHandlers(ports: AccountCommandPorts) {
       const selection = { accountRef, driverId: agent.driverId, ...(model !== undefined && { model }),
         ...(reasoningEffort !== undefined && { reasoningEffort }) };
       const decision = decideBinding(staged, request, caller, selection);
-      // This command takes the model, effort and loginRef at the top of its params.
-      if ('error' in decision) {
-        if (decision.error.location === 'params.selection.reasoningEffort')
-          return failure(commandId, decision.error.code, 'params.reasoningEffort');
-        if (decision.error.location === 'params.selection.accountRef')
-          return failure(commandId, decision.error.code, loginRef !== undefined ? 'params.loginRef' : 'params.agent');
-        return decision;
-      }
+      // This command takes the model and effort at the top of its params.
+      if ('error' in decision) return decision.error.location === 'params.selection.reasoningEffort'
+        ? failure(commandId, decision.error.code, 'params.reasoningEffort') : decision;
       const { handoffId } = decision.result;
       return { changes: { ...decision.changes, rows: [...rows, ...(decision.changes.rows ?? [])] },
         status: decision.status, ...(handoffId && { actionId: handoffId }), result: { role: target, occupancyGeneration,

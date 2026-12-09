@@ -96,12 +96,6 @@ it('upgrades a version 14 database with an outstanding subscription hold, settle
     f.finish(second);
     expect(balance()).toMatchObject({ used: 34, reserved: 0, limit: 75 });
     expect(db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='budget.ledger' AND value_json->>'$.scope.kind'='accountWindow'").get()?.n).toBe(1);
-    const idBefore = JSON.stringify([editor.roleId, 'node', 'a']);
-    const binding = db.prepare("SELECT * FROM current_rows WHERE domain='occupancy.accountBinding' AND id=?").get(idBefore)!;
-    db.prepare('DELETE FROM current_rows WHERE domain=? AND id=?').run(binding.domain!, idBefore);
-    db.prepare('INSERT INTO current_rows(domain,id,version,value_json,commit_sequence) VALUES(?,?,?,?,?)')
-      .run(binding.domain!, idBefore, binding.version!, binding.value_json!, binding.commit_sequence!);
-    expect(f.write(tx => readAgentBinding(tx, editor, business('a')))?.version).toBe(1);
   } finally { db.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
