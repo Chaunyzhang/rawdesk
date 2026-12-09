@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it } from 'vitest';
@@ -177,11 +177,11 @@ it('replaces user-visible 公司 with 世界 and 账号 with Agent (suggestion #
 
 it('keeps open-source desktop comments and UI-DESIGN-SPEC free of Pro, closed-repo paths, /tmp paths, and extensions/ (suggestion #8)', () => {
   const desktopRoot = join(import.meta.dirname, '../..');
-  expect(existsSync(join(desktopRoot, 'src/ui/extensions'))).toBe(false);
-
+  // 只查基础版自己的文件。产品仓在 src/ui/extensions/ 放 Pro，那里不归基础版管；开源仓不许出现这个目录由推送检查拦。
   const walk = (dir: string, out: string[] = []): string[] => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       if (entry.name === 'generated' || entry.name === 'target' || entry.name === 'node_modules') continue;
+      if (entry.isDirectory() && join(dir, entry.name) === join(desktopRoot, 'src/ui/extensions')) continue;
       const full = join(dir, entry.name);
       if (entry.isDirectory()) walk(full, out);
       else if (/\.(ts|tsx|css|json|md)$/.test(entry.name)) out.push(full);
