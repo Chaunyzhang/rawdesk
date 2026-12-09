@@ -124,6 +124,8 @@ flowchart LR
 | `apps/supervisor/src/start-tree.ts`、`packages/process-platform/native/macos/process-identity.c`、`packages/process-platform/native/linux/identity.rs`、`packages/driver-codex/src/app-server.ts`、`apps/supervisor/test/stage-3/task-res1/**`（G18 复审后转单，协调 542：厂商秒退时续开被拒不丢、Codex 错线程按原因报） | RES1 |
 | `apps/engine/test/stage-3/task-i26/**`（开源仓 #26：给老板说话只留一条路，协调 543） | I26 |
 | `apps/driver-host/test/stage-3/task-i27/**`、`apps/engine/test/stage-3/task-i27/**`（开源仓 #27：后台子代理，先出方案，实现写面按批准的方案补登记，协调 543） | I27 |
+| `presets/default/**`（只删岗位级业务规则，如有）、`packages/domains/organization/test/stage-3/task-org1/**`、`apps/engine/test/stage-3/task-org1/**`（开源仓 #20 收尾、#22，协调 544） | ORG1 |
+| `apps/engine/test/stage-3/task-i23/**`、`apps/driver-host/test/stage-3/task-i23/**`（开源仓 #23：模型表，先出方案，实现写面按批准的方案补登记，协调 544） | I23 |
 | `apps/tree-proxy/src/process.rs`、`packages/driver-agy/src/acp.ts`、`apps/driver-host/src/vendor-adapter.ts`（G18 复审后补，协调 539：macOS 组长已退未回收时退树、agy 续开回别的会话号时报可区分的拒绝） | G18 |
 | `apps/engine/src/execution/role-readiness.ts`（新建）、`apps/engine/test/stage-3/task-dsp1/**`（派单回执写明岗位不能开工的原因，协调 540） | DSP1 |
 | `apps/engine/src/execution/prepare-round.ts`、`apps/engine/src/{main.ts,server.ts}`、`apps/engine/src/mcp/server.ts`、`apps/engine/src/runtime/operation-groups.ts`、`apps/engine/test/slice-3g-01/**`、`apps/engine/test/stage-3/task-3g-01/**`、`packages/sqlite-store/package.json` | G01 |
@@ -147,11 +149,12 @@ flowchart LR
 | `scripts/performance/3g/{lib.mjs,verify-equivalence.mjs}` | G02 → G06 → G15 |
 | `scripts/performance/3g/{run-bench.mjs,seed-dbs.mjs}` | G02 → G15 |
 | `packages/domains/organization/test/slice-3g-03/**`、`packages/domains/organization/test/stage-3/task-3g-03/**` | G03 |
-| `packages/domains/organization/src/world-preset.ts` | G03 → G04 → G05 → G12 |
+| `packages/domains/organization/src/world-preset.ts` | G03 → G04 → G05 → G12 → ORG1 |
 | `apps/engine/src/runtime/writer-config.ts`、`apps/engine/test/slice-3g-04/**`、`apps/engine/test/stage-3/task-3g-04/**`、`apps/tree-proxy/src/delivery_timing.rs`、`packages/command-runtime/src/skill-commands.ts`、`packages/domains/organization/src/settings.ts`、`presets/default/roles/{ceo.json,worker.json}` | G04 |
-| `apps/engine/src/runtime/world-runtime.ts`、`packages/command-runtime/src/organization-ports.ts`、`packages/contracts/schema/organization.json`、`packages/domains/organization/src/preset.ts` | G04 → G05 |
+| `apps/engine/src/runtime/world-runtime.ts`、`packages/command-runtime/src/organization-ports.ts`、`packages/domains/organization/src/preset.ts` | G04 → G05 |
+| `packages/contracts/schema/organization.json` | G04 → G05 → ORG1 |
 | `packages/sqlite-store/src/world-db.ts` | G04 → G05 → G06 → G18 |
-| `packages/contracts/generated/**` | G04 → G05 → G06 → G10 → G11 → G14 → G18 → DSP1 |
+| `packages/contracts/generated/**` | G04 → G05 → G06 → G10 → G11 → G14 → G18 → DSP1 ∥ ORG1（并行例外，协调 544：各自只重生成自己改的 schema 对应的生成物，合入时冲突由调度方重跑 gen:contracts） |
 | `packages/sqlite-store/migrations/world.sql` | G04 → G05 → G06 → G10 → G11 → G14 → G15 → G18 |
 | `packages/sqlite-store/src/writer.ts` | G04 → G05 → G06 → G08 → G15 → G18 |
 | `packages/sqlite-store/src/memory-publication*.ts`（G06 从 writer.ts 拆出的记忆发布与补记，包内私有，不进 package.json 导出） | G06 → G11 → G12 → G15 |
@@ -159,7 +162,8 @@ flowchart LR
 | `apps/supervisor/test/stage-2/task-wire/placement.ts` | G15 |
 | `apps/supervisor/test/stage-3/slice-i14/performance.ts` | G04 → G05 → G11 |
 | `apps/engine/src/mcp/tool-schema.ts` | G04 → G05 → G11 → G12 → G14 → G18 → DSP1 ∥ I26（并行例外，协调 543：DSP1 只改派单和投递状态两段，I26 只改 conversation_send 一段） |
-| `apps/engine/src/execution/role-input.ts`、`packages/command-runtime/src/organization-commands.ts`、`packages/domains/organization/src/{relations.ts,workers.ts}` | G04 → G05 → G12 |
+| `apps/engine/src/execution/role-input.ts`、`packages/command-runtime/src/organization-commands.ts`、`packages/domains/organization/src/relations.ts` | G04 → G05 → G12 → ORG1 |
+| `packages/domains/organization/src/workers.ts` | G04 → G05 → G12 |
 | `presets/default/roles/{leader.json,pm.json,raw.json}` | G04 → G12 |
 | `presets/default/world.json` | G04 → G12 |
 | `packages/domains/organization/test/task-3/preset.test.ts` | G12 |
