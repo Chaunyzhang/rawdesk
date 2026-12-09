@@ -106,6 +106,8 @@ export type WaitSourceRef =
 
 export interface TransactionReader {
   roleRelationNodes?(roleId: string): string[];
+  // Group and blind conversations in this world that list the role as a member (committed state).
+  roleGroups?(roleId: string): string[];
   relationRoles?(relationId: string): string[];
   pendingBlindReply?(conversationId: string, replyId: string): boolean;
   findMessageIdentity?(messageId: string): { worldId: string; commandId: string } | undefined;

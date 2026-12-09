@@ -176,6 +176,9 @@ export function createTransactionEngine(
     AND EXISTS (SELECT 1 FROM json_each(n.value_json, '$.organization.values.relations') e
       WHERE (e.value ->> '$.from.kind', e.value ->> '$.from.id')=('role',?)
          OR (e.value ->> '$.to.kind', e.value ->> '$.to.id')=('role',?))`);
+  const roleGroupRows = lazy(db, `SELECT id FROM current_rows c WHERE domain='conversations.membership'
+    AND c.value_json->>'$.kind' IS NOT NULL AND EXISTS (SELECT 1 FROM json_each(c.value_json, '$.members') m
+      WHERE m.value->>'$.kind'='role' AND m.value->>'$.subjectId'=? AND m.value->>'$.worldId'=?)`);
   const edgeRoles = lazy(db, `SELECT e.value AS edge FROM current_rows n, json_each(n.value_json, '$.organization.values.relations') e
     WHERE domain IN ('organization.world','organization.business','organization.role') AND e.value->>'$.relationId'=?`);
   const mappedMsgFull = lazy(db, `SELECT message_id, record_id, holder_device_id, holder_instance_id, source_id, conversation_id,
@@ -241,6 +244,9 @@ export function createTransactionEngine(
       readRow: readCommitted,
       roleRelationNodes(roleId) {
         return roleNodes().all(roleId, roleId).map(r => String(r.id));
+      },
+      roleGroups(roleId) {
+        return roleGroupRows().all(roleId, world.worldId).map(r => String(r.id));
       },
       relationRoles(relationId) {
         const rows = edgeRoles().all(relationId);

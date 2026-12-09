@@ -59,6 +59,9 @@ export function directConversation(sender: MessageAuthor, recipients: readonly R
   return requested;
 }
 
+// Shown with a refused send so the sender knows why: the recipient was a temporary Worker that has been closed.
+export const closedRecipientHint = '对方是已收回的临时 Worker，收不到信了。去掉它再发；要接着用，就重新派一个。';
+
 export function addressedMembers(membership: ConversationMembership, sender: MessageAuthor): RoleAddress[] {
   return membership.members.filter(member => member.kind === 'role' && memberKey(member) !== memberKey(sender))
     .map(({ deviceId, instanceId, worldId, subjectId }) => ({ deviceId, instanceId, worldId, roleId: subjectId }));

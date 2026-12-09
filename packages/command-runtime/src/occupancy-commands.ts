@@ -172,8 +172,19 @@ export function occupancyHandlers(services: OccupancyCommandPorts) {
     } } satisfies Pick<CommandHandler, 'versionedRow'>),
     decide(tx, wire, caller) {
       if (wire.method !== method || !(method === 'occupancy.start' || method === 'occupancy.replace' ? devicesValidator('#') : validRequest)(wire)) return placementFailure(wire.commandId, 'INVALID_ARGUMENT', 'params');
-      return decide(tx, wire as HarnessRequest<Method>, caller);
+      if (method === 'occupancy.close' && wire.params.kind === 'placement' && wire.expectedVersion === undefined)
+        return placementFailure(wire.commandId, 'INVALID_ARGUMENT', 'expectedVersion');
+      return decide(tx, (method === 'occupancy.close' ? currentWorker(tx, wire) : wire) as HarnessRequest<Method>, caller);
     } };
+  }
+
+  // Whoever closes a temporary Worker means the one there now: an omitted generation or version is read here, in the same commit.
+  function currentWorker(tx: TransactionReader, wire: Parameters<CommandHandler['decide']>[1]) {
+    if ('kind' in wire.params) return wire;
+    const occupancyGeneration = wire.params.occupancyGeneration ?? tx.readRow(currentRef(wire.target as RoleAddress))?.value.occupancyGeneration;
+    const expectedVersion = wire.expectedVersion ?? tx.readRow({ domain: 'organization.worker', id: String(wire.target.roleId) })?.version;
+    return { ...wire, params: { ...wire.params, ...(occupancyGeneration !== undefined && { occupancyGeneration }) },
+      ...(expectedVersion !== undefined && { expectedVersion }) };
   }
 
   return { ...accountHandlers({ ...services, handoff(tx, intent) {

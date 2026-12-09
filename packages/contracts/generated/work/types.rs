@@ -830,10 +830,12 @@ pub struct SpawnWorkerParams {
     pub preset_role_key: String,
 }
 
+/// An omitted occupancyGeneration means the worker's current seat.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CloseWorkerParams {
-    pub occupancy_generation: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub occupancy_generation: Option<i64>,
 }
 
 /// Version zero means new rounds have never been paused for this role. Mail, running work

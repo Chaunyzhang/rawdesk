@@ -4,10 +4,11 @@ import type { BlindReplyView, CommandError, FailedReceipt, Message, MessageAutho
 import type { MembershipSnapshot, RevealDelivery } from '@rawdesk/contracts/collaboration';
 import type { OriginalRecord } from '@rawdesk/contracts/original';
 import type { OriginalSource, RoundAttempt } from '@rawdesk/contracts/round';
-import { asMember, addressedMembers, groupCreationRef, memberKey, sameWorld, type ConversationMembership } from '@rawdesk/conversations/members';
+import { asMember, addressedMembers, closedRecipientHint, groupCreationRef, memberKey, sameWorld, type ConversationMembership } from '@rawdesk/conversations/members';
 import { membershipRef, sendMessage } from '@rawdesk/conversations/mailbox';
 import type { ConversationViewer } from '@rawdesk/conversations/visibility';
 import { originalId } from '@rawdesk/memory/originals';
+import { isClosedWorker } from '@rawdesk/organization/workers';
 import { markMailPending, mailWakeupRef } from '@rawdesk/wakeups/mail';
 import { fileBlindReply, membershipVersionRef, revealDeliveryRef, revealRecipients, type CollaborationRequest } from './collaboration-ports.js';
 import type { CommandHandler } from './execute.js';
@@ -25,6 +26,14 @@ interface GroupServices {
 function failed(commandId: string, code: 'INVALID_ARGUMENT' | 'ACCESS_DENIED', location: string): FailedReceipt {
   return { commandId, status: 'failed', error: { code, location, correlationId: commandId,
     retry: code === 'ACCESS_DENIED' ? 'none' : 'correctInput' } };
+}
+
+function closedMember(commandId: string, location: string): FailedReceipt & { hint: string } {
+  return { ...failed(commandId, 'INVALID_ARGUMENT', location), hint: closedRecipientHint };
+}
+
+function closed(tx: TransactionReader, member: MessageAuthor) {
+  return member.kind === 'role' && isClosedWorker(tx, { ...tx.world, roleId: member.subjectId });
 }
 
 function hasRole(tx: TransactionReader, role: RoleAddress) {
@@ -51,6 +60,8 @@ function setMembership(tx: TransactionReader, request: CollaborationRequest<'con
   const validMember = (member: MessageAuthor) => sameWorld(tx.world, member) &&
     (member.kind !== 'role' || !!tx.readRow({ domain: 'organization.role', id: member.subjectId }));
   if (collector && !validMember(collector)) return failed(request.commandId, 'INVALID_ARGUMENT', 'params.collector');
+  if ((collector && closed(tx, collector)) || members.some(member => validMember(member) && closed(tx, member)))
+    return closedMember(request.commandId, collector && closed(tx, collector) ? 'params.collector' : 'params.members');
   if (!members.every(validMember) || new Set(members.map(memberKey)).size !== members.length)
     return failed(request.commandId, 'INVALID_ARGUMENT', 'params.members');
   const previous = current?.memberVersion ?? 0;
@@ -159,7 +170,9 @@ function sendGroup(tx: TransactionReader, request: CollaborationRequest<'convers
     return fileBlindReply(tx, params, sender, commandId, now());
   }
   if (sender.kind === 'role' && !hasMember(membership, sender)) return failed(commandId, 'ACCESS_DENIED', 'params.conversationId');
-  const recipients = addressedMembers(membership, sender);
+  // A group that still lists a closed Worker (from before closing took it out) does not post to it.
+  const recipients = addressedMembers(membership, sender).filter(role => !isClosedWorker(tx, role));
+  if (params.mentions?.some(role => sameWorld(tx.world, role) && isClosedWorker(tx, role))) return closedMember(commandId, 'params.mentions');
   if (params.mentions?.some(role => !recipients.some(recipient => isDeepStrictEqual(role, recipient))))
     return failed(commandId, 'INVALID_ARGUMENT', 'params.mentions');
   const { kind: _kind, conversationId: _conversationId, recordId, ...post } = params;

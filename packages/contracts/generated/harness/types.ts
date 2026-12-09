@@ -7,9 +7,12 @@ export type ClosePlacementParams = {
 
 export type ClosePlacementParamsKind = "placement";
 
+/**
+ * An omitted occupancyGeneration means the worker's current seat.
+ */
 export type CloseOccupancyParams = {
-    occupancyGeneration: number;
-    kind?:               ClosePlacementParamsKind;
+    occupancyGeneration?: number;
+    kind?:                ClosePlacementParamsKind;
 }
 
 /**

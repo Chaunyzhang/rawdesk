@@ -28,6 +28,11 @@ export function canReceiveOffer(tx: OrganizationReader, role: RoleAddress) {
   return canAppointRole(tx, role);
 }
 
+// A temporary Worker that was closed (or archived, which closes it too) no longer takes mail or a group seat.
+export function isClosedWorker(tx: OrganizationReader, role: RoleAddress) {
+  return !!roleRow(tx, role) && !!organizationWorker(tx, role.roleId) && !canAppointRole(tx, role);
+}
+
 export function canAppointRole(tx: OrganizationReader, role: RoleAddress) {
   const seat = roleRow(tx, role);
   if (!seat || seat.value.archived === true) return false;

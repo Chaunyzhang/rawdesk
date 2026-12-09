@@ -4,7 +4,7 @@ import type {
   CommandEnvelope, CommandError, WorldAddress, Message, MessageAuthor, RecipientReceipt, RoleAddress, SentMessage, WorkspaceRef,
 } from '@rawdesk/contracts/base';
 
-import { asMember, memberKey, membershipRef, requestsWake, sameWorld, type ConversationMembership } from './members.js';
+import { asMember, closedRecipientHint, memberKey, membershipRef, requestsWake, sameWorld, type ConversationMembership } from './members.js';
 
 export { membershipRef, type ConversationMembership } from './members.js';
 type MailContext = {
@@ -12,6 +12,8 @@ type MailContext = {
   workspace: WorkspaceRef;
   roots?: readonly WorkspaceRef[];
   hasRole: (address: RoleAddress) => boolean;
+  // A closed temporary Worker: mail to it is refused instead of waiting in a mailbox nobody reads.
+  closed?: (address: RoleAddress) => boolean;
   commitSequence: number;
   membership?: { version: number; value: ConversationMembership };
   // Supplied by the writer from the pairing (and, on receive, the authenticated letter).
@@ -47,6 +49,9 @@ export function sendMessage(command: CommandEnvelope<'conversation.send'>, conte
   const localRecipients = params.recipients.filter(role => sameWorld(command.target, role));
   if (localRecipients.some(role => !context.hasRole(role))) {
     throw invalidArgument('params.recipients', 'Unknown recipient role');
+  }
+  if (context.closed && localRecipients.some(context.closed)) {
+    throw Object.assign(invalidArgument('params.recipients', 'Recipient is a closed worker'), { hint: closedRecipientHint });
   }
 
   const members = new Map(membership?.value.members.map(author => [memberKey(author), author]));

@@ -39,7 +39,7 @@ export const operations = {
     "mcp": "organization_spawn_worker"
   },
   "occupancy.close": {
-    "description": "Close the addressed worker generation and archive its role reference.",
+    "description": "Close the addressed worker generation and archive its role reference. Without expectedVersion or occupancyGeneration the engine closes the worker as it is now.",
     "kind": "command",
     "owner": "occupancy",
     "callers": [

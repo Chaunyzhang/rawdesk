@@ -7,7 +7,7 @@ import type { ArtifactVersion, ArtifactVersionRef, Assignment, AssignmentAction,
   PeerDeliverParams, PeerDispatchParams, RemoteAssignmentRef, RoleNotReadyReason, SessionToken, Todo, TodoGraph, Worker, WorkerList, WorkerView, Worktree } from '@rawdesk/contracts/work';
 import { sameInstance, type DirectDispatchParams, type PeerMailRecord } from '@rawdesk/contracts/devices';
 import type { RemoteDeliveryLink, PeerSendParams } from '@rawdesk/contracts/collaboration';
-import { asMember, directConversation, sameWorld } from '@rawdesk/conversations/members';
+import { asMember, directConversation, memberKey, sameWorld } from '@rawdesk/conversations/members';
 import * as work from '@rawdesk/assignments/work';
 import { followUpDispatches, graphOriginRef, graphRef, todoDispatchRef, todoRef, updateTodo } from '@rawdesk/assignments/todos';
 import { queuedDelivery, recordDelivery } from '@rawdesk/conversations/delivery';
@@ -165,18 +165,32 @@ function workerPort(services: AssignmentServices) {
       return { result: worker.result, changes: combine(worker.changes, placement, changes ?? {}, appointment) };
     },
     close(tx, request) {
-      const generation = request.params.occupancyGeneration;
+      // occupancy.close fills an omitted generation and version from the current seat before it gets here.
+      const generation = request.params.occupancyGeneration!;
       const archived = archiveWorker(tx, request.target, request.expectedVersion);
       const event = { kind: 'occupancy.closed', eventId: JSON.stringify(['occupancy.closed', request.target.roleId, generation]),
         commandId: request.commandId, target: request.target, data: { occupancyGeneration: generation } };
       return { result: archived.result, changes: combine({ events: [event] }, archived.changes, closeOccupant(tx, request.target, generation),
-        services.sessions.revoke(tx, request.target, generation)) };
+        services.sessions.revoke(tx, request.target, generation), leaveGroups(tx, request.target)) };
     },
     setDispatch(tx, request) {
       if (!hasRole(tx, request.target)) throw invalid('target.roleId');
       return setDispatch(tx, request.target, request.method === 'occupancy.pause', request.expectedVersion);
     },
   } satisfies WorkerPort;
+}
+
+// A closed Worker leaves every group it sat in, so the group no longer posts to it or shows it as a member.
+// Its earlier messages stay; the membership history keeps who was there when.
+function leaveGroups(tx: TransactionReader, role: RoleAddress): DomainChanges {
+  const self = memberKey(asMember(role));
+  return { rows: (tx.roleGroups?.(role.roleId) ?? []).flatMap(conversationId => {
+    const row = tx.readRow(membershipRef(conversationId));
+    const value = row?.value as ConversationMembership | undefined;
+    if (!row || !value?.kind || !value.members.some(member => memberKey(member) === self)) return [];
+    const members = value.members.filter(member => memberKey(member) !== self);
+    return [{ ref: membershipRef(conversationId), expectedVersion: row.version, next: { version: row.version + 1, value: { ...value, members } } }];
+  }) };
 }
 
 function mail(tx: TransactionReader, request: WireCommandEnvelope, sender: MessageAuthor, assignment: Assignment,

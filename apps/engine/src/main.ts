@@ -23,6 +23,7 @@ import { worldAccountProbes } from './execution/account-probes.js';
 import { reconcileRetiredLaunch } from './execution/prepare-round.js';
 import { supervisorPeerExecution } from './execution/peer-placement.js';
 import { worldPlacement } from './execution/placement.js';
+import { archiveClosesWorker } from './execution/archive-worker.js';
 import { interruptHandler } from './execution/intervene.js';
 import { worldMutations, worldSkillCommands } from './execution/world-commands.js';
 import { worldPeerMail } from './execution/peer-receive.js';
@@ -124,6 +125,7 @@ function worldWriter(options: Start, world: WorldAddress) {
   writeHandlers.set('actions.reconcile', peerReconciliation(options, db, commit, mutations.get('actions.reconcile')!, work.handlers.get('actions.reconcile')!));
   writeHandlers.set('agents.rescan', rescanAgents(options, writer, commit, profiles.rescanned));
   writeHandlers.set('devices.attachVm', devices.attach);
+  writeHandlers.set('organization.archive', archiveClosesWorker(db, writeHandlers.get('organization.archive')!, writeHandlers.get('occupancy.close')!));
   writeHandlers.set('approvals.request', approvalRequestCommand({ options, world, db, writer, committed, decisionsChanged }));
   const cliTools = createSessionTools(groups, writeHandlers);
   const readContext = sessionReadContext(world, reader.read);

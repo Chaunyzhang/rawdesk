@@ -486,8 +486,11 @@ export type SpawnWorkerParams = {
     presetRoleKey: string;
 }
 
+/**
+ * An omitted occupancyGeneration means the worker's current seat.
+ */
 export type CloseWorkerParams = {
-    occupancyGeneration: number;
+    occupancyGeneration?: number;
 }
 
 /**
