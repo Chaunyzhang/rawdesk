@@ -27,7 +27,7 @@ const layout = platformLayout();
 const vendorScript = fileURLToPath(new URL('./memory-vendor.cjs', import.meta.url));
 export const drivers = ['codex', 'claude', 'agy'] as const;
 export type Driver = typeof drivers[number];
-const capacity = { model: 'remote-model', contextTokens: 200000, outputReserveTokens: 1000, estimateMarginTokens: 500 };
+const capacity = { model: 'remote-model', contextTokens: 1000000, outputReserveTokens: 1000, estimateMarginTokens: 500 };
 
 function keyPair() {
   const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
