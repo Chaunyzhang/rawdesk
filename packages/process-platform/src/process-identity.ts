@@ -46,6 +46,7 @@ export async function readProcessStates(versionRoot: string): Promise<ProcessSna
   return parseProcessSnapshotStates(stdout);
 }
 export async function readProcessSnapshot(versionRoot: string) {
+  if (process.platform === 'darwin') return darwin.readProcessSnapshot(versionRoot);
   return (await readProcessStates(versionRoot)).live;
 }
 

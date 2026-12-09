@@ -28,7 +28,9 @@ export async function readProcessStates(versionRoot: string): Promise<ProcessSna
 }
 
 export async function readProcessSnapshot(versionRoot: string) {
-  return (await readProcessStates(versionRoot)).live;
+  const samples = await readProcessSamples(versionRoot);
+  // Inventory stores stable identities. RSS belongs to this reading only.
+  return new Map(Array.from(samples, ([pid, { rssBytes, ...identity }]) => [pid, identity]));
 }
 
 export { liveProcessSamples, parseProcessSnapshotStates, sameProcess, verifyTreeIdentity, verifyTreeProcessIdentity, type ProcessSnapshotStates, type TreeInventoryIdentity, type VerifiedTreeIdentity } from '../tree-identity.js';
