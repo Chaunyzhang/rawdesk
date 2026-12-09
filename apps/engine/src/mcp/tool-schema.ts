@@ -1,7 +1,7 @@
 import type { WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { getValidator as baseValidator } from '@rawdesk/contracts/base/validate';
 import { createValidators } from '@rawdesk/contracts/validation';
-import { localFailure } from '@rawdesk/device-transport/local';
+import { isWorkspaceTool, localFailure } from '@rawdesk/device-transport/local';
 
 type Get = (ref: string) => ReturnType<typeof baseValidator>;
 type Schema = Parameters<typeof createValidators>[1][number];
@@ -90,15 +90,36 @@ function inline(input: Schema, file: string, get: Get): Schema {
   return { ...expand(input, file) as Schema, ...(recursive.size && { definitions }) };
 }
 
+// Loaded with the session instead of behind the vendor's tool search: the calls a role makes to hand work on.
+export const upfrontTools = new Set(['assignments.delegate', 'assignments.deliver', 'conversation.send']);
+
+// The session token already proves the caller, so an omitted target means the caller's own world, instance or role.
+// Role-addressed methods default to the caller only where a role acts for itself; reading another role keeps target required.
+export type TargetDefault = 'role' | 'world' | 'instance';
+const selfTarget = (method: string) => /^(assignments|wakeups)\./.test(method) ||
+  ['organization.spawnWorker', 'inbox.ask', 'inbox.requestMaterial', 'artifacts.register'].includes(method);
+function targetDefault(method: string, ref: unknown): TargetDefault | undefined {
+  if (typeof ref !== 'string') return undefined;
+  if (ref.endsWith('#/definitions/WorldAddress')) return 'world';
+  if (ref.endsWith('#/definitions/InstanceAddress')) return isWorkspaceTool(method) ? undefined : 'instance';
+  if (ref.endsWith('#/definitions/RoleAddress') && selfTarget(method)) return 'role';
+  return undefined;
+}
+
 const descriptions: Record<string, string> = {
-  'assignments.dispatch': 'target 填自己的完整岗位地址。给当前世界的 PM 派活的 params 示例 ' +
+  'assignments.delegate': '把一件事交给 Worker，一次调用完成：不填 to 就在你的业务里新建一个临时 Worker（名字取 task），派单并替它领好单；' +
+    '它做完交货时会作为一封信叫醒你。params 示例 {"task":"查预设模板在哪调","prompt":"只读调查，交回模板文件位置和改法"}。' +
+    '接着给同一个 Worker 派活，to 填上次返回的 worker.roleId；交给已有岗位，to 填它的 roleId 或预设岗位名（如 leader、pm）。' +
+    'preset 是新建时用的预设岗位，默认 worker。不用填 target。',
+  'assignments.deliver': '交货回原单。assignmentId 是叫醒你的那封派单信的 causeId；没有登记的成果 artifacts 填 []。不用填 target。',
+  'assignments.dispatch': '只是把一件事交给人做，用 assignments_delegate 更省事。target 可不填。给当前世界的 PM 派活的 params 示例 ' +
     '{"offeredTo":{"deviceId":"设备ID","instanceId":"实例ID","worldId":"世界ID","roleId":"pm"},' +
     '"workspace":{"ownerDeviceId":"设备ID","rootId":"已登记的根","relativePath":"."},"messageId":"新消息号","body":"核对需求"}。' +
     '本世界定向派单可省略 conversationId，引擎按岗位确定专属会话。给其他岗位（含叫醒你的岗位）传结果用 conversation_send，群里发言用 kind="post"。本轮回复只进你和老板的对话。回执的 result.assignment.assignmentId 用于领单和交货，交货回到原单。公开招领和跨世界派单仍须指定会话。',
-  'conversation.send': 'target 填世界地址（deviceId、instanceId、worldId）。给单个岗位发信的 params 示例 ' +
+  'conversation.send': 'target 可不填。给单个岗位发信的 params 示例 ' +
     '{"recipients":[{"deviceId":"设备ID","instanceId":"实例ID","worldId":"世界ID","roleId":"pm"}],"messageId":"新消息号","body":"已接手"}。' +
     '本世界岗位间传话可省略 conversationId，引擎按发件人和收件人定会话，实际号在 result.conversationId。给老板传话填 recipients=[]。给其他岗位（含叫醒你的岗位）传结果也用这个工具。本轮回复只进你和老板的对话。群聊发言用 kind="post"、conversationId、messageId、body，可用 mentions 点名。其他形式见跨世界发信、盲评回复和揭示的参数分支。',
-  'organization.spawnWorker': 'target 填发起岗位（通常是你自己）的完整地址。临时岗按创建时的任命、执行机、目录和范围开工，之后独立运行，同世界任何岗位都能管它。params 示例 {"presetRoleKey":"worker","displayName":"验收员"}。' +
+  'organization.spawnWorker': '只是要人做一件事，用 assignments_delegate 一步建人加派单。target 可不填。临时岗按创建时的任命、执行机、目录和范围开工，之后独立运行，同世界任何岗位都能管它。params 示例 {"presetRoleKey":"worker","displayName":"验收员"}。' +
     '默认继承调用岗位的 Agent。要另选已登记的 Agent，params 同时填 deviceId、instanceId 和 selection:{accountRef:"已登记的引用"}。返回 result.role 作为派单的 offeredTo。',
   'organization.create': 'target 用当前世界的地址（deviceId、instanceId、worldId），expectedVersion 填 0。' +
     '建业务的 params 示例 {"kind":"node","id":"lab","displayName":"Skill实验室","executionScope":{"scope":"node","worldId":"世界ID","scopeId":"lab"}}。' +
@@ -121,7 +142,7 @@ const descriptions: Record<string, string> = {
     '看不到或没查到的信不出现在结果里。',
 };
 
-function roleInput(method: string, branch: Schema, get: Get, file: string) {
+function roleInput(method: string, branch: Schema, get: Get, file: string): { schema: Schema; target?: TargetDefault } {
   if (method === 'organization.create') {
     branch = (branch.oneOf as Schema[]).find(option => option.properties!.target.$ref === '#/definitions/WorldAddress')!;
   }
@@ -130,8 +151,9 @@ function roleInput(method: string, branch: Schema, get: Get, file: string) {
   // Operation annotations (especially x-result) describe the catalog, not inputs.
   const constraints = Object.fromEntries(Object.entries(branch).filter(([key]) =>
     !['properties', 'required', 'description'].includes(key) && !key.startsWith('x-')));
+  const target = targetDefault(method, (fields.target as Schema | undefined)?.$ref);
   const schema = inline({ ...constraints, type: 'object', additionalProperties: false,
-    required: ['target', 'params', ...(branch.required ?? [])],
+    required: [...(target ? [] : ['target']), 'params', ...(branch.required ?? [])],
     properties: { commandId: headerFields.commandId, expectedVersion: headerFields.expectedVersion, ...fields },
   }, file, get);
   if (method === 'inbox.reply') {
@@ -139,7 +161,7 @@ function roleInput(method: string, branch: Schema, get: Get, file: string) {
     params.oneOf = params.oneOf.filter((option: Schema) =>
       option.properties!.kind.enum.some((kind: string) => kind === 'answer' || kind === 'opinion'));
   }
-  return schema;
+  return { schema, ...(target && { target }) };
 }
 
 function branchShape(schema: Schema, value: Fields): { tagged: boolean; known: number; missing: number } {
@@ -235,15 +257,16 @@ const cached = new WeakMap<MethodBranch, ReturnType<typeof buildTool>>();
 interface SessionTool {
   inputSchema: Record<string, unknown>;
   description: string;
+  target?: TargetDefault;
   check(command: WireCommandEnvelope): void;
 }
 function buildTool(branch: MethodBranch, get: Get, file: string, fallback: string): SessionTool {
   const method = branch.properties.method.const;
-  const inputSchema = roleInput(method, branch, get, file);
+  const { schema: inputSchema, target } = roleInput(method, branch, get, file);
   const id = method + '.json';
   const validate = createValidators(id, [{ ...inputSchema, $id: id }]);
   const check = validate('#');
-  return { inputSchema, description: descriptions[method] ?? fallback, check(command: WireCommandEnvelope) {
+  return { inputSchema, description: descriptions[method] ?? fallback, ...(target && { target }), check(command: WireCommandEnvelope) {
     const { protocolMajor: _major, method: _method, ...input } = command;
     if (!check(input)) reject(command, diagnose(validate, '#', inputSchema, input, check.errors!));
   } };

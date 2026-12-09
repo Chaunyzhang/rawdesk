@@ -486,6 +486,36 @@ export type SpawnWorkerParams = {
     presetRoleKey: string;
 }
 
+export type DelegateParams = {
+    /**
+     * Preset role key for a created worker. Defaults to worker.
+     */
+    preset?: string;
+    /**
+     * The task the worker receives.
+     */
+    prompt: string;
+    /**
+     * Short title. Names a worker created for it and heads the dispatch.
+     */
+    task: string;
+    /**
+     * An existing role in this world: its roleId or an installed preset role key. Omit to
+     * create a temporary worker.
+     */
+    to?:        string;
+    workspace?: WorkspaceRef;
+}
+
+export type DelegateResult = {
+    assignmentId:   string;
+    claimed:        boolean;
+    conversationId: string;
+    created:        boolean;
+    displayName:    string;
+    worker:         RoleAddress;
+}
+
 export type CloseWorkerParams = {
     occupancyGeneration: number;
 }

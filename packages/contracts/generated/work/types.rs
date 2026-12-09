@@ -831,6 +831,43 @@ pub struct SpawnWorkerParams {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DelegateParams {
+    /// Preset role key for a created worker. Defaults to worker.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
+
+    /// The task the worker receives.
+    pub prompt: String,
+
+    /// Short title. Names a worker created for it and heads the dispatch.
+    pub task: String,
+
+    /// An existing role in this world: its roleId or an installed preset role key. Omit to
+    /// create a temporary worker.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceRef>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DelegateResult {
+    pub assignment_id: String,
+
+    pub claimed: bool,
+
+    pub conversation_id: String,
+
+    pub created: bool,
+
+    pub display_name: String,
+
+    pub worker: RoleAddress,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CloseWorkerParams {
     pub occupancy_generation: i64,
