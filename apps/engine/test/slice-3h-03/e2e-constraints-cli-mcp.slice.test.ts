@@ -247,7 +247,6 @@ async function bootEngine(
     dispatchServer.listen(localIpcPath(dispatchDir, 'dispatch-' + launch + '.sock'), resolveListen),
   );
   const closeDispatch = async () => {
-    for (const d of mcpChannels.values()) d.reject(new Error('Dispatch server closed'));
     for (const sock of dispatchSockets) sock.destroy();
     dispatchSockets.clear();
     while (extraCleanups.length) {
