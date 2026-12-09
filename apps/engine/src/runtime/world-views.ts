@@ -5,11 +5,16 @@ import { inboxViews } from '@rawdesk/command-runtime/inbox-commands';
 import { organizationRevisionReaders, readOrganizationAvatar } from '@rawdesk/command-runtime/organization-commands';
 import type { OrganizationRequest } from '@rawdesk/command-runtime/organization-ports';
 import type { AuthenticatedCaller, TransactionReader } from '@rawdesk/command-runtime/ports';
+import { workScope } from '@rawdesk/command-runtime/assignment-commands';
 import type { CollaborationRequest } from '@rawdesk/command-runtime/collaboration-ports';
 import type { OperationTypes as Devices } from '@rawdesk/contracts/devices/operations';
+import type { DeliveryStatus } from '@rawdesk/contracts/intervention';
+import type { Assignment } from '@rawdesk/contracts/work';
 import { peerDeliveryStatus } from '../execution/peer-mail-read.js';
+import { checkRoleReadiness, toReadinessIssue, type RoleReadinessIssue } from '../execution/role-readiness.js';
+import { mailScope } from '../execution/wake.js';
 import type {
-  CommandEnvelope, ExclusivePosition, SubscribeConversationParams, WorldAddress, WireCommandEnvelope,
+  CommandEnvelope, ExclusivePosition, Message, SubscribeConversationParams, WorldAddress, WireCommandEnvelope,
 } from '@rawdesk/contracts/base';
 import type { InboxItem } from '@rawdesk/contracts/owner';
 import { localFailure } from '@rawdesk/device-transport/local';
@@ -57,8 +62,45 @@ function readConversationGroups(db: DatabaseSync, world: WorldAddress, query: Pu
 
 export { readWorldActivity } from './activity-page.js';
 
+function enrichQueuedDeliveryReadiness(
+  tx: Pick<TransactionReader, 'world' | 'readRow'>,
+  world: WorldAddress,
+  messages: DeliveryStatus['messages'],
+  instanceRoot: string,
+): DeliveryStatus['messages'] {
+  if (!messages.some(entry => entry.state === 'queued')) return messages;
+  const txReader: TransactionReader = { ...tx, commitSequence: 0, findReceipt: () => undefined };
+  const instance = { deviceId: world.deviceId, instanceId: world.instanceId };
+  const nowMs = Date.now();
+  const cache = new Map<string, RoleReadinessIssue | undefined>();
+  return messages.map(entry => {
+    if (entry.state !== 'queued') return entry;
+    const recipient = entry.message.role;
+    const mail = tx.readRow({ domain: 'conversations.message', id: entry.message.messageId })?.value as Message | undefined;
+    const assignment = mail?.causeKind === 'assignment' && typeof mail.causeId === 'string'
+      ? tx.readRow({ domain: 'assignments.assignment', id: mail.causeId })?.value as Assignment | undefined
+      : undefined;
+    const scope = mail ? mailScope(txReader, recipient, mail, assignment) : workScope(txReader, {}, recipient);
+    const key = JSON.stringify([recipient.roleId, recipient.worldId, recipient.deviceId, recipient.instanceId,
+      scope.scope, scope.scope === 'node' ? scope.scopeId : null]);
+    let issue: RoleReadinessIssue | undefined;
+    if (cache.has(key)) {
+      issue = cache.get(key);
+    } else {
+      issue = toReadinessIssue(checkRoleReadiness(tx, recipient, scope, {
+        instance,
+        instanceRoot,
+        freshConfig: true,
+        nowMs,
+      }));
+      cache.set(key, issue);
+    }
+    return issue ? { ...entry, ...issue } : entry;
+  });
+}
+
 // Called inside one world read transaction so both views refer to the same item version.
-export function readWorldView(db: DatabaseSync, tx: Pick<TransactionReader, 'world' | 'readRow'>, query: PublicRead, live?: RoundUpdates) {
+export function readWorldView(db: DatabaseSync, tx: Pick<TransactionReader, 'world' | 'readRow'>, query: PublicRead, live?: RoundUpdates, instanceRoot?: string) {
   const { request, caller, after = 0 } = query;
   const { method, params, commandId } = request;
   const { world } = tx;
@@ -79,7 +121,9 @@ export function readWorldView(db: DatabaseSync, tx: Pick<TransactionReader, 'wor
     const { target, params } = request as unknown as Pick<Devices[typeof method], 'target' | 'params'>;
     const reader = openRoleActivityRead(db, { world, roleId: target.roleId }, viewer);
     const result = peerDeliveryStatus(db, viewer, target, params, reader.mailIsVisible);
-    return { ...result, messages: result.messages.filter(entry => reader.mailIsVisible(entry.message.messageId)),
+    const visibleMessages = result.messages.filter(entry => reader.mailIsVisible(entry.message.messageId));
+    return { ...result,
+      messages: instanceRoot === undefined ? visibleMessages : enrichQueuedDeliveryReadiness(tx, world, visibleMessages, instanceRoot),
       processed: result.processed.filter(entry => reader.mailIsVisible(entry.messageId)),
       corrections: result.corrections.filter(entry => reader.mailIsVisible(entry.message.messageId)) };
   }

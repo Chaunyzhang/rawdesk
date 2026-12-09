@@ -16,6 +16,7 @@ import { accountProfileSnapshotRef, latestVendorRound, observeDiscoveredLogin, r
 import { handoffPrompt } from './handoff-material.js';
 import { remoteProfile, type PeerLink } from './peer-placement.js';
 import { appointedInput, roleAgent } from './role-agent.js';
+import { checkRoleReadiness } from './role-readiness.js';
 import { prepareRoleSession, settingsFor, type RoleSelection } from './role-input.js';
 import type { LocalMail, LocalRoundDeps } from './round-admission.js';
 import { budgetFor } from './round-config.js';
@@ -99,10 +100,13 @@ export function prepareLocalInput({ options, db, idle, now }: Pick<LocalRoundDep
       !isDeepStrictEqual(selected.scope, original.scope) || !isDeepStrictEqual(selected.workspace, original.intent.workspace))) return;
   if (original) unsent = original.intent;
   const frozen = original?.profile;
-  const account = !unsent ? roleAgent(tx, role, scope, true) : undefined;
+  const readiness = !unsent ? checkRoleReadiness(tx, role, scope, {
+    instance: options.instance,
+    instanceRoot: options.endpoint.instanceRoot,
+  }) : undefined;
+  const account = readiness?.account;
   const localBinding = account?.source === 'explicit' && isDeepStrictEqual(account.execution, options.instance);
-  const configured = localBinding
-    ? explicitProfile(options.endpoint.instanceRoot, account.account, account.binding.selection) : undefined;
+  const configured = localBinding ? readiness?.profile : undefined;
   const profile: LaunchProfile | undefined = unsent ? frozen : configured;
   if (!profile) {
     if (account?.source === 'missing' || account?.source === 'unavailable' || localBinding) {
@@ -121,11 +125,16 @@ export function prepareLocalInput({ options, db, idle, now }: Pick<LocalRoundDep
   if (!unsent && profile.account) {
     const state = observeDiscoveredLogin(tx, options.endpoint.instanceRoot, profile.account, role, scope);
     if (state === 'identityChanged') return;
+    const currentReadiness = checkRoleReadiness(tx, role, scope, {
+      instance: options.instance,
+      instanceRoot: options.endpoint.instanceRoot,
+    });
     // A stopped vendor session reaches the original-session probe below. Before
     // the first round, discovery is the only source that can clear this stop.
     if (!tx.readRow({ domain: 'execution.accountStop', id: profile.account.accountRef }) &&
-        (state === 'loginRequired' || state === 'exhausted' &&
-        tx.readRow({ domain: 'occupancy.accountStatus', id: profile.account.accountRef })?.value.ordinaryUsageAllowed !== false)) return;
+        !currentReadiness.ready && currentReadiness.hasDiscovery &&
+        (currentReadiness.reasonCode === 'loginRequired' ||
+          (currentReadiness.reasonCode === 'quotaExhausted' && currentReadiness.ordinaryUsageAllowed !== false))) return;
   }
   const currentSession = tx.readRow({ domain: 'occupancy.current', id: role.roleId })?.value.sessionId;
   const config = profile;

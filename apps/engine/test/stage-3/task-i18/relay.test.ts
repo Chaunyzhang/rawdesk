@@ -125,8 +125,10 @@ it('#18 routes explicit local mail by its participants even with no conversation
   expect(send(ceo, [pm, editor], 'brief')).toMatchObject({ status: 'received', result: { conversationId,
     deliveries: [{ recipient: pm }, { recipient: editor }] } });
   expect(send(editor, [ceo, pm], 'follow-up', 'made-up')).toMatchObject({ status: 'received', result: { conversationId } });
-  expect(send(editor, [], 'for-owner', 'owner/pm')).toMatchObject({ status: 'received',
-    result: { conversationId: 'owner/editor', deliveries: [] } });
+  expect(send(editor, [], 'for-owner', 'owner/pm')).toMatchObject({ status: 'failed',
+    error: { code: 'INVALID_ARGUMENT', location: 'params.recipients' }, hint: '给老板的话直接写在这一轮的回复里' });
+  expect(send(editor, [pm], 'own-conv', 'owner/' + editor.roleId)).toMatchObject({ status: 'failed',
+    error: { code: 'INVALID_ARGUMENT', location: 'params.conversationId' }, hint: '给老板的话直接写在这一轮的回复里' });
 });
 
 it.each(['all', 'mentioned'] as const)('#18 writes pending wakes for %s direct recipients', mode => {

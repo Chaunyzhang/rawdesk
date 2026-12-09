@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { readExecutionScope, type WorldAddress, type ExecutionScope, type CommandError, type FailedReceipt, type Message, type MessageAuthor, type RequestEnvelope,
   type RoleAddress, type WireCommandEnvelope, type WorkspaceRef } from '@rawdesk/contracts/base';
 import type { ArtifactVersion, ArtifactVersionRef, Assignment, AssignmentAction, AssignmentParticipant, AssignmentView, Delivery,
-  PeerDeliverParams, PeerDispatchParams, RemoteAssignmentRef, SessionToken, Todo, TodoGraph, Worker, WorkerList, WorkerView, Worktree } from '@rawdesk/contracts/work';
+  PeerDeliverParams, PeerDispatchParams, RemoteAssignmentRef, RoleNotReadyReason, SessionToken, Todo, TodoGraph, Worker, WorkerList, WorkerView, Worktree } from '@rawdesk/contracts/work';
 import { sameInstance, type DirectDispatchParams, type PeerMailRecord } from '@rawdesk/contracts/devices';
 import type { RemoteDeliveryLink, PeerSendParams } from '@rawdesk/contracts/collaboration';
 import { asMember, directConversation, sameWorld } from '@rawdesk/conversations/members';
@@ -32,6 +32,10 @@ export { acknowledgePeerMail, cancelPeerSend, preparePeerSend, type PeerIntent, 
   type PeerRoute } from './peer-outbox.js';
 export { receivePeerMail, lookupPeerAcknowledgement, readPeerAssignment } from './peer-inbox.js';
 
+export type RoleReadinessResult =
+  | { ready: true }
+  | { ready: false; reasonCode: RoleNotReadyReason; reason: string; retryAtMs?: number };
+
 interface AssignmentServices {
   // Resolve the installed settings for the selected preset and execution device inside the writer.
   settingsFor(tx: TransactionReader, worker: Worker, deviceId: string, request?: WorkRequest<'organization.spawnWorker'>,
@@ -40,6 +44,7 @@ interface AssignmentServices {
   artifacts: Pick<ArtifactPort, 'registered'>;
   peerMail?: PeerMailServices;
   executionDelivery?(tx: TransactionReader, wire: WireCommandEnvelope, caller: AuthenticatedCaller, delivery: Delivery): DomainChanges;
+  roleReadiness?(tx: TransactionReader, role: RoleAddress, scope: ExecutionScope): RoleReadinessResult;
 }
 
 function invalid(location: string, message = location) {
@@ -480,7 +485,21 @@ export function assignmentHandlers(services: AssignmentServices) {
       }
       const { result, changes } = dispatchAssignment(tx, { ...request, params: request.params }, source);
       noteDispatchRound(tx, caller, result.origin);
-      return { changes, result: { assignment: result, version: 1, deliveries: [], worktrees: [] } };
+      const readiness = result.offeredTo ? services.roleReadiness?.(tx, result.offeredTo, readExecutionScope(tx.world.worldId, result)) : undefined;
+      return {
+        changes,
+        result: {
+          assignment: result,
+          version: 1,
+          deliveries: [],
+          worktrees: [],
+          ...(readiness && !readiness.ready && {
+            reasonCode: readiness.reasonCode,
+            reason: readiness.reason,
+            ...(readiness.retryAtMs !== undefined && { retryAtMs: readiness.retryAtMs }),
+          }),
+        },
+      };
     }),
     'assignments.claim': handler('assignments.claim', (tx, request, caller) => {
       ownRole(caller, request.target);
