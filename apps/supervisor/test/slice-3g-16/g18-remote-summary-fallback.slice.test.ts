@@ -4,13 +4,15 @@ import { assertThreeWayLedgerZeroDiff, loadG18LiveHelpers } from './g18-ledger-c
 
 const { accountBindingRef, business, live } = await loadG18LiveHelpers();
 
-// Delayed Items 2c & 3b: Summary writing hold -> oversized reply (> 200k bytes) triggers inputTooLarge,
+// Delayed Items 2c & 3b: Summary writing hold -> oversized reply (> successor window) triggers inputTooLarge,
 // keeps Gen 1 & full untruncated draft in memory.original -> fallback re-select clear -> Gen 2.
 it('preserves full draft and Gen 1 account on inputTooLarge and succeeds on fallback clear re-select', () => live(async nodes => {
   const account = await nodes.registerAccount('codex');
   const scope = business('a');
   const rFail = await nodes.spawn(account, 'codex', undefined, 'FailSeat');
-  const hugeWord = '长'.repeat(70_000); // 210,000 UTF-8 bytes > remote-model 200,000 byte contextTokens
+  // 900,000 UTF-8 bytes. The draft plus ~199k bytes of tool descriptions and reserves needs ~1.1M > remote-model 1,000,000
+  // contextTokens. A longer word overflows macOS ARG_MAX (1 MiB) when the test CLI passes it in --params.
+  const hugeWord = '长'.repeat(300_000);
   await nodes.round(rFail, 'remember ' + hugeWord);
 
   nodes.mode('codex', 'hold');

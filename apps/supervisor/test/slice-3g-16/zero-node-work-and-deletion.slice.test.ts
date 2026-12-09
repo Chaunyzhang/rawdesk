@@ -84,7 +84,7 @@ it('runs zero-node exits 1-4 and 8 cleanly with real worktree/artifact digests, 
     expect(initialRawRev.state.values?.responsibility).toBeTruthy();
     const revisedRaw = await h.cmd<{ version: number }>('organization.reviseSettings', world, {
       subject: { kind: 'role', id: 'raw' },
-      settings: { prompt: '零节点管家定制提示词', businessRules: '仅在零节点世界核对事实。' },
+      settings: { prompt: '零节点管家定制提示词' },
     }, 1);
     expect(revisedRaw.result.version).toBe(2);
     const archiveRaw = await h.tryCmd('organization.archive', world, { subject: { kind: 'role', id: 'raw' } }, 2);

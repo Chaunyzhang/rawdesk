@@ -23,7 +23,7 @@ const sha256 = (value: string) => createHash('sha256').update(value, 'utf8').dig
 it('covers zero-node world-scope Exit 5 (replace, bindAccount, selectAgent x summary/carry/clear) via Owner CLI, Role CLI, and MCP', async () => {
   const h = await startSliceSupervisor({
     tag: 'zexit5',
-    contextCapacity: { model: 'fixture-model', contextTokens: 200000, outputReserveTokens: 1000, estimateMarginTokens: 500 },
+    contextCapacity: { model: 'fixture-model', contextTokens: 1000000, outputReserveTokens: 1000, estimateMarginTokens: 500 },
   });
   const { instance, workspace, hosts, holderErrors, cli, cmd, until, openReadDb, dispose } = h;
   let mcpServer: ReturnType<typeof createHttpServer> | undefined;
