@@ -16,6 +16,7 @@ import type { TransactionPort } from '@rawdesk/command-runtime/ports';
 import { sameInstance } from '@rawdesk/command-runtime/session-caller';
 import { canonicalJson } from '@rawdesk/contracts/base';
 import { readRegisteredAccount, registerAccount, sameAgent, type AccountIdentityEvidence } from '@rawdesk/occupancy/accounts';
+import { calibrationFor } from '@rawdesk/occupancy/handoff-input';
 import { watermark } from '@rawdesk/sqlite-store/world-db';
 import type { LiveControl } from './round-control.js';
 import type { IdleRound } from './prepare-round.js';
@@ -40,7 +41,9 @@ export function worldPlacement({ db, writer, commit, options, peer, closeWorker,
       capacity.estimateMarginTokens].every(n => Number.isSafeInteger(n) && n >= 0)) return {};
     const configurationDigest = createHash('sha256').update(canonicalJson([profile.accountRef, profile.accountConfigVersion,
       driverId, profile.driverVersion, profile.model, capacity])).digest('hex');
-    return { carry: { ...capacity, configurationDigest, toolDescriptions: toolDescriptions() } };
+    // Calibrated estimates for this driver and model, when measured. Without an entry the handoff counts UTF-8 bytes.
+    const calibration = calibrationFor(driverId, profile.model);
+    return { carry: { ...capacity, configurationDigest, toolDescriptions: toolDescriptions(), ...(calibration && { calibration }) } };
   }
   const release = supervisorPlacementRelease(options, async seat => {
     const target = commit('occupancy.releaseAccount', tx => {
