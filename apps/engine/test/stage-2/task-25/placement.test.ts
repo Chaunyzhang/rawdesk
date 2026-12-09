@@ -27,7 +27,7 @@ import { missingAccountNotice } from '../../../src/execution/account-config.js';
 import { placementCommands, placementExecution, type placementWorker } from '../../../src/execution/handoff-worker.js';
 import { interruptHandler, recordMailSend, takeHarnessMail } from '../../../src/execution/intervene.js';
 import { prepareRoleSession, settingsFor } from '../../../src/execution/role-input.js';
-import { attemptRef, available, deliveryRef, inputRef, intentRef, prepareMailWake, put } from '../../../src/execution/wake.js';
+import { attemptRef, available, batchRef, deliveryRef, inputRef, intentRef, prepareMailWake, put } from '../../../src/execution/wake.js';
 import { worldCommit } from '../../../src/runtime/writer-commands.js';
 import { account, business, ceo, world, editor, fixture, host, owner, repo, studio } from '../task-4/fixture.js';
 import { decide, header, link, requested, running } from '../task-11/fixture.js';
@@ -254,7 +254,7 @@ it('resumes the original handoff from disk after release loses its reply, and pu
   } finally { try { if (db?.isOpen) db.close(); } finally { rmSync(dir, { recursive: true, force: true }); } }
 });
 
-it('keeps consumed mail and uncertain sends on the old attempt, releases its approvals and tokens, and bills a late terminal there', async () => {
+it('hands over unconfirmed sends to the incoming session, releases its approvals and tokens, and bills a late terminal there', async () => {
   const f = running();
   const clock = vi.spyOn(Date, 'now').mockReturnValue(1001);
   onTestFinished(() => clock.mockRestore());
@@ -299,15 +299,17 @@ it('keeps consumed mail and uncertain sends on the old attempt, releases its app
   expect(p.commit('test.read', tx => readAccountBinding(tx, editor, scope))).toMatchObject({
     selection: { accountRef: nextAccount, model: null }, occupancyGeneration: 2 });
   expect(f.row('conversations.roundDelivery', roundDeliveryRef('start', editor).id)).toMatchObject({ state: 'consumed', round: f.round });
-  expect(f.row('conversations.roundDelivery', roundDeliveryRef('uncertain', editor).id)).toMatchObject({
-    state: 'needsReconciliation', round: f.round, evidenceRef: 'host/write' });
-  expect(available(f.db, editor).map(m => m.messageId)).toEqual(['unsent']);
+  // The uncertain send goes to the incoming session with a note instead of staying on the old attempt (boss 2026-12-09).
+  expect(f.row('conversations.roundDelivery', roundDeliveryRef('uncertain', editor).id)).toEqual(expect.objectContaining({ state: 'nextRound' }));
+  expect(f.row('execution.handOver', roundDeliveryRef('uncertain', editor).id)).toMatchObject({ fromAttemptId: f.round.attemptId, count: 1 });
+  expect(available(f.db, editor).map(m => m.messageId)).toEqual(['uncertain', 'unsent']);
   const round = { role: editor, occupancyGeneration: 2, sessionId: newSeat.sessionId!, roundId: 'next', attemptId: 'next' };
   f.write(tx => {
     const admitted = prepareMailWake(f.db, tx, f.budget, { round, workspace: repo, tree: { ...f.frame.tree, launchId: 'new-tree' },
       credentialRefs: [], estimate: { intentId: 'next', currency: 'USD', estimatedMicros: 10, windows: [{ windowId: 'w', reservedBps: 1 }],
         basis: { kind: 'estimated', observedAtMs: 1001, sourceRef: 'estimate' } } });
-    expect(admitted?.messageIds).toEqual(['unsent']);
+    expect(admitted?.messageIds).toEqual(['uncertain', 'unsent']);
+    expect(admitted?.notice?.prompt).toContain('- uncertain');
     const first = claimHandoffInput(tx, round)!;
     expect(first.input.mode).toBe('clear');
     expect(first.changes.rows).toEqual([]);
@@ -429,9 +431,13 @@ it('retains each letter’s best evidence when the vendor acknowledges only part
   expect(receipt('accepted')).toMatchObject({ state: 'vendorAccepted', evidenceRef: 'vendor/accept' });
   const replacement = p.registered('fixture', 'replacement');
   await p.worker.resume(idOf(p.command('occupancy.replace', editor, { occupancyGeneration: 1, selection: { accountRef: replacement }, mode: 'clear' })));
-  expect(receipt('accepted')).toMatchObject({ round: f.round, state: 'needsReconciliation', evidenceRef: 'vendor/accept' });
-  expect(receipt('unconfirmed')).toMatchObject({ round: f.round, state: 'needsReconciliation', evidenceRef: 'host/write' });
-  expect(available(f.db, editor)).toEqual([]);
+  // Both go to the incoming session with a note (boss 2026-12-09); the batch keeps each letter's evidence.
+  expect(receipt('accepted')).toEqual(expect.objectContaining({ state: 'nextRound' }));
+  expect(receipt('unconfirmed')).toEqual(expect.objectContaining({ state: 'nextRound' }));
+  expect(f.row(batchRef(batch.header.requestId).domain, batch.header.requestId)?.letters).toMatchObject({
+    accepted: { state: 'needsReconciliation', evidenceRef: 'vendor/accept' },
+    unconfirmed: { state: 'needsReconciliation', evidenceRef: 'host/write' } });
+  expect(available(f.db, editor).map(mail => mail.messageId)).toEqual(['accepted', 'unconfirmed']);
 });
 
 it('returns deliveries on the original assignment through replacement, pause, account exhaustion, reset and close', async () => {

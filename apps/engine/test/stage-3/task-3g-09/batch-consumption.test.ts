@@ -500,8 +500,11 @@ it('exercises interrupt withdrawnBeforeSend, markUnconfirmed, handoff retireInpu
       await worker.resume(handoffId);
       const read2 = (domain: string, id: string) => f2.write(tx => tx.readRow({ domain, id })?.value);
       expect(rowCount(f2, 'conversations.delivery', deliveryRef('h1', editor.roleId).id)).toBe(0);
-      expect(read2('execution.mailInput', deliveryRef('h2', editor.roleId).id)?.attemptId).toBe(hOpen.round.attemptId);
-      expect(read2('conversations.roundDelivery', deliveryRef('h2', editor.roleId).id)).toMatchObject({ state: 'needsReconciliation', round: hOpen.round });
+      // The possibly sent h2 goes to the incoming session with a note, not left on the old attempt (boss 2026-12-09).
+      expect(read2('execution.mailInput', deliveryRef('h2', editor.roleId).id)?.attemptId).toBeNull();
+      expect(read2('conversations.roundDelivery', deliveryRef('h2', editor.roleId).id)).toEqual(expect.objectContaining({ state: 'nextRound' }));
+      expect(read2('execution.handOver', deliveryRef('h2', editor.roleId).id)).toMatchObject({ fromAttemptId: hOpen.round.attemptId, count: 1 });
+      expect(read2('occupancy.attempt', hOpen.round.attemptId)).toMatchObject({ state: 'terminated' });
       expect((read2(batchRef(hFrame.header.requestId).domain, hFrame.header.requestId) as RoundBatch | undefined)?.letters?.h1).toEqual({ state: 'consumed', evidenceRef: 'ev/h1' });
       expect((read2(batchRef(hFrame.header.requestId).domain, hFrame.header.requestId) as RoundBatch | undefined)?.letters?.h2).toMatchObject({ state: 'needsReconciliation' });
     } finally {

@@ -62,8 +62,14 @@ it.each([
   })).rejects.toThrow();
   const notice = invalidReportItemId(id);
   expect(reason).toBeTruthy();
-  expect(f.row('owner-inbox.systemDetails', notice)).toMatchObject({ reason });
-  expect(f.row('owner-inbox.item', notice)).toMatchObject({ status: 'open', sourceId: id, sourceRole: editor, body: fault === 'non-JSON' || fault === 'invalid report' ? 'editor 交回的汇报格式不对，没能记下。' : expect.stringContaining('这一轮') });
+  if (consumed) {
+    // An unrecorded local result is not the boss's to-do (boss 2026-12-09): no card, the reason is kept for diagnosis.
+    expect(f.row('owner-inbox.item', notice)).toBeUndefined();
+    expect(f.row('execution.lostRound', id)).toEqual({ reason, hostLost: false, invalidFormat: fault === 'non-JSON' || fault === 'invalid report' });
+  } else {
+    expect(f.row('owner-inbox.systemDetails', notice)).toMatchObject({ reason });
+    expect(f.row('owner-inbox.item', notice)).toMatchObject({ status: 'open', sourceId: id, sourceRole: editor, body: 'editor 这一轮没能发出去，已放回队列。' });
+  }
   expect(f.row('budget.reservation', id)).toMatchObject({ state: consumed ? 'settled' : 'released', ...(consumed && { netMicros: 20 }) });
   expect(f.row('occupancy.attempt', id)).toMatchObject({ state: consumed ? 'needsReconciliation' : 'released' });
   expect(f.row('execution.mailInput', JSON.stringify(['new', editor.roleId]))?.attemptId).toBe(consumed ? id : null);
@@ -90,7 +96,9 @@ it.each(['ACCOUNT_LOGIN_REQUIRED', 'ACCOUNT_QUOTA_EXHAUSTED', 'VENDOR_ERROR'] as
     const { round, target, frame: { permit, tree } } = f;
     const id = round.attemptId;
     f.write(tx => recordRoundFailure(f.db, tx, { attemptId: id, reason: 'driver disconnected' }));
-    const notice = invalidReportItemId(id);
+    // No card for the boss; the recorded reason is the evidence for the unknown result.
+    const notice = JSON.stringify(['execution.lostRound', id]);
+    expect(f.row('owner-inbox.item', invalidReportItemId(id))).toBeUndefined();
     expect(f.check(id, 'check', { sourceRef: notice })).toMatchObject({ result: { state: 'unknown' } });
     expect(f.check(id, 'check', { sourceRef: 'unrelated' })).toMatchObject({ error: { code: 'INVALID_ARGUMENT' } });
     const { request } = f.write(tx => beginRoundReconnect(tx, id, 'new-engine'));
@@ -108,7 +116,7 @@ it.each(['ACCOUNT_LOGIN_REQUIRED', 'ACCOUNT_QUOTA_EXHAUSTED', 'VENDOR_ERROR'] as
       ingestInterventionReport(f.db, tx, f.budget, resumed, tree, terminal);
     });
     expect(f.check(id)).toMatchObject({ result: { state: 'confirmed', sourceRef: 'vendor/end', round } });
-    expect(f.row('owner-inbox.item', notice)?.status).toBe('resolved');
+    expect(f.row('owner-inbox.item', invalidReportItemId(id))).toBeUndefined();
     expect(f.row('budget.reservation', id)).toMatchObject({ state: 'settled', netMicros: 20 });
     const itemId = JSON.stringify(code === 'VENDOR_ERROR' ? ['execution.' + code, id] : ['execution.' + code, 'account', permit.binding.accountRef]);
     const failure = f.row('owner-inbox.item', itemId);
