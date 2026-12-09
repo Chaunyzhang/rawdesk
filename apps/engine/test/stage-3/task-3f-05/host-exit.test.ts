@@ -27,7 +27,8 @@ it('K056 K300c a delayed host exit leaves an explicitly abandoned original settl
     const notice = read('owner-inbox.item', noticeId);
     expect(attempt?.value.state).toBe('terminated');
     expect(reserve?.value.state).toBe('settled');
-    expect(notice?.value.status).toBe('resolved');
+    // Boss 2026-12-09: a local round whose result went unrecorded raises no card; the role's Agent takes it over.
+    expect(notice).toBeUndefined();
     await exit();
     expect(read('occupancy.attempt', f.round.attemptId)).toEqual(attempt);
     expect(read('budget.reservation', permit.intentId)).toEqual(reserve);
@@ -46,7 +47,8 @@ it('K300c the original dispatch disconnect after abandonment leaves the round an
     tx.readRow({ domain: 'owner-inbox.item', id: JSON.stringify(['execution.invalidReport', f.round.attemptId]) }),
   ]);
   const settled = original();
-  expect(settled.map(row => row?.value.state ?? row?.value.status)).toEqual(['terminated', 'settled', 'resolved']);
+  // Boss 2026-12-09: no card for a local round whose result went unrecorded.
+  expect(settled.map(row => row?.value.state ?? row?.value.status)).toEqual(['terminated', 'settled', undefined]);
   disconnected();
   expect(original()).toEqual(settled);
 });

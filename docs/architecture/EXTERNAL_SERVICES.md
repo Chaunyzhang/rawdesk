@@ -107,7 +107,12 @@ Codex 的 `thread/resume` 响应在 `thread.turns` 返回历史轮。首个新�
 
 - **Claude Code** 沿用官方登录。默认目录省略 `CLAUDE_CONFIG_DIR`，自定义官方目录显式传入。SDK 设置 `settingSources: []`、`strictMcpConfig: true`、`mcpServers: {}` 和 `autoMemoryEnabled: false`，工作台通过原有 SDK 接口注入岗位工具与审批回调。实验 03 验证了全局 MCP 的屏蔽。个人规则、技能、插件及强制策略的实际覆盖范围需按厂商版本和平台验证。[Claude Agent SDK 参数](https://code.claude.com/docs/en/agent-sdk/typescript)
 - **Codex** 的 app-server 通过 `-c` 合并配置。新发现的 Agent 以实例内的独立 `HOME` 运行工作会话和状态探测。老板从工作台打开官方 `codex login`，在独立的 `CODEX_HOME` 下登录一次。交互登录保留宿主浏览器环境，探测和工作会话沿用该登录根。工作线程有各自的工具端点和执行作用域。旧手写档案和已绑定登录保留原 `CODEX_HOME` 以便续接。[Codex 配置位置](https://developers.openai.com/codex/config-advanced) · [Codex 官方登录](https://developers.openai.com/codex/auth)
-- **agy** 在实例内有独立的用户配置主目录。macOS 实测同一台设备的官方订阅共用一个登录。新实例通过现有设备订阅槽定位官方数据目录，升级沿用已固定的目录。交互登录保留宿主浏览器环境，通过 `--app-data-dir` 选择官方数据目录。工作会话使用 `--app-data-dir` 和 `--include-default-customizations=false`。实验 03 观察到仅传后一个参数仍会拉起全局 MCP。状态探测只用已验证零轮次的版本与命令，ACP 握手无法证明订阅身份。[Antigravity 自定义配置查找](https://antigravity.google/docs/customization-discovery/) · [Antigravity CLI 参数](https://antigravity.google/docs/cli/reference/)
+- **agy** 在实例内有独立的用户配置主目录。macOS 实测同一台设备的官方订阅共用一个登录。新实例通过现有设备订阅槽定位官方数据目录，升级沿用已固定的目录。交互登录保留宿主浏览器环境，通过 `--app-data-dir` 选择官方数据目录。工作会话使用 `--app-data-dir` 和 `--include-default-customizations=false`。实验 03 观察到仅传后一个参数仍会拉起全局 MCP。状态探测只用已验证零轮次的版本与命令，ACP 握手无法证明订阅身份。[Antigravity 自定义配置查找](https://antigravity.google/docs/customization-discovery/) · [Antigravity CLI 参数](https://antigravity.google/docs/cli/reference/)。以下为 **agy 1.5.27 在 macOS 上的实测结论，Windows 与 Linux 未测**：
+  - `--app-data-dir` 只接受相对 `$HOME/.gemini` 的路径，传绝对路径会报 `must not be absolute` 后退出。干活路径不按版本放行，旧版本若不认相对路径只能升级 agy；Windows 上若数据目录与启动主目录不在同一个盘，`agyDataArguments` 直接报错拒绝启动。
+  - 登录存在 macOS 登录钥匙串里，官方程序按 `$HOME/Library/Keychains` 查找，因此 macOS 上私有主目录只链入 `Library/Keychains` 这一项（指向老板真实主目录下的 `Library/Keychains`，不带入个人规则、记忆、插件与全局 MCP）；目标已存在时用 `lstat`/`readlink` 核对，指向别处则删掉重建，普通目录或文件不删并直接报错。
+  - 私有主目录里的 `Library/Keychains` 指向老板真实的钥匙串目录：Agent 在该环境下执行 `rm -rf ~/Library/Keychains/*` 这类命令删的是真实文件（`rm -rf ~/Library` 只删符号链接本身）。
+  - 三个入口的 `HOME`：交互登录使用老板真实 `HOME`（桌面端起登录时必须照原样使用返回环境变量里的 `HOME`，否则 `--app-data-dir` 相对路径会解析错位置）；工作会话与查额度探测使用实例内的私有 `HOME`（`agent-homes/agy`）。
+  - `usage` 不接受 `--app-data-dir`（参数放子命令前后都会报 `flags provided but not defined: -app-data-dir` 后退出），固定按启动 `HOME` 经钥匙串找到的那份登录查额度；当前零轮查额度白名单只放行 1.5.27。macOS 上 agy 一台机器只绑一个订阅，所以这份额度就是岗位在用的那个号（`boundUsage: true`）；以后放开 macOS 上 agy 多账号时须重新评估 `boundUsage`。1.5.22、1.5.23 的旧证据是在传绝对路径时测得的，改传相对路径后没有实测证据。
 
 - **短时断网或超时。** 记录最后确认位置，重连后先查原会话、回调、输入和动作状态。安全的读取可以退避重试，结果未知的写入走动作核对。
 - **429、额度耗尽、登录失效。** 429 表示限流，使用同一登录的岗位共享厂商给出的冷却时间。确认额度耗尽时，在该 Agent 下显示窗口耗尽。[收信与重新准入](ARCHITECTURE.md#预算的三本账) 确认登录失效时，给老板显示该 Agent 的登录提醒，保留原岗位的派单和信箱。老板在官方程序重登，核实同一登录和会话后继续。
@@ -125,7 +130,7 @@ Codex 的 `thread/resume` 响应在 `thread.turns` 返回历史轮。首个新�
 |---|---|---|
 | Claude Code 2.1.316 | 在服务器运行 `claude auth login`，在自己的浏览器完成授权，按终端提示回填授权码 | `claude auth status`。[官方认证说明](https://code.claude.com/docs/en/authentication) |
 | Codex CLI 0.171.0 | 账号启用设备码登录后，在服务器运行 `codex login --device-auth`，在自己的浏览器打开验证网址、输入一次性码 | `codex login status`。[官方认证说明](https://developers.openai.com/codex/auth) |
-| agy | 运行 `agy`，按终端提示在自己的浏览器完成 Google 登录并回填。1.5.21 的 ACP 帮助另列交互入口 `agy acp --login`。Linux 由官方程序经 Secret Service 访问登录 | 1.5.22 的帮助没有独立的登录状态子命令，`usage` 用于查用量。缺少可核实的登录证据时显示「未知」。[官方 SSH 说明](https://antigravity.google/docs/ssh) · [无界面运行](https://antigravity.google/docs/cli/headless) |
+| agy | 运行 `agy`，按终端提示在自己的浏览器完成 Google 登录并回填。1.5.21 的 ACP 帮助另列交互入口 `agy acp --login`。Linux 由官方程序经 Secret Service 访问登录；macOS 由官方程序经 `$HOME/Library/Keychains` 访问登录钥匙串 | 1.5.22 的帮助没有独立的登录状态子命令，`usage` 用于查用量（仅在旧版传 `--app-data-dir` 绝对路径时测过，改传相对路径后无实测证据，当前零轮查额度白名单只放行 1.5.27）。1.5.27 在 macOS 实测 `agy usage --json` 不接受 `--app-data-dir`，按启动 `HOME` 经钥匙串查登录与额度（Windows、Linux 未测）。缺少可核实的登录证据时显示「未知」。[官方 SSH 说明](https://antigravity.google/docs/ssh) · [无界面运行](https://antigravity.google/docs/cli/headless) |
 
 ### 额度与用量从哪读
 

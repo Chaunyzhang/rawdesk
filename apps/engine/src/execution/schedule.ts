@@ -20,6 +20,7 @@ import type { Commit, WriterState } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
 import { explicitProfile } from './account-config.js';
 import { consumeAwaitingPeerReceipt, consumeAwaitingRoleReceipt, reconcileInterruptedOpens } from './round-admission.js';
+import { handOverOrphanedRounds, type ReleaseTreePort } from './hand-over.js';
 import { roleAgent } from './role-agent.js';
 import { broker, BrokerNotConnected } from './broker.js';
 import { waitServices } from './world-commands.js';
@@ -37,6 +38,7 @@ export function mailSchedule(deps: {
   reconcileRetired?(launch: Launch): Promise<void | 'retry'>; recoverPlacement?(nowMs: number): number | undefined; toolDescriptions?(): string;
   forget(roleId: string, launchId: string): void;
   liveControls: Map<string, LiveControl>; now?: () => number;
+  releaseTree?: ReleaseTreePort;
   wake(role: RoleAddress, unsent?: MailIntent, occurrence?: Occurrence): Promise<void | 'retry'>;
 }) {
   const { db, state, options, world, liveControls, wake, commit, now = Date.now } = deps;
@@ -425,8 +427,10 @@ export function mailSchedule(deps: {
       childExpiry = setTimeout(schedule, Math.max(0, earliest - now())).unref();
     }
   }
+  const handOverDeps = { db, options, state, commit: change, schedule, releaseTree: deps.releaseTree };
   function schedule(attemptId?: string) {
     if (!active()) return;
+    void handOverOrphanedRounds(handOverDeps).catch(error => report(error, 'handOverRetry'));
     releaseSettledReceipts();
     if (pendingRemoteHandoff.get(world.deviceId, world.instanceId)) retry();
     // Summary handoffs advance on each schedule and at their next deadline, including deadlines restored after a restart.
@@ -448,6 +452,7 @@ export function mailSchedule(deps: {
   function recover() {
     if (!active()) return;
     reconcileInterruptedOpens(db, change, options.launch);
+    void handOverOrphanedRounds(handOverDeps).catch(error => report(error, 'handOverRecover'));
     deps.recoverPlacement?.(now());
     for (const controls of liveControls.values()) controls.drive();
     schedule();

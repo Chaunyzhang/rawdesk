@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync, unlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { expect, vi } from 'vitest';
@@ -250,7 +250,11 @@ export async function proveVendorRecovery(f: Fixture, driver: string, release: (
   const status = () => f.query('occupancy.recoveryStatus', target, {});
   const set = (key: string, contents: string) => writeFileSync(join(dir, key), contents);
   const agy = driver === 'agy';
-  if (agy) set('usage.json', readFileSync(new URL('../../../../../fixtures/provider-streams/agy/quota.json', import.meta.url), 'utf8'));
+  const agyHome = join(f.root, 'agent-homes', 'agy');
+  if (agy) {
+    mkdirSync(agyHome, { recursive: true });
+    writeFileSync(join(agyHome, 'usage.json'), readFileSync(new URL('../../../../../fixtures/provider-streams/agy/quota.json', import.meta.url), 'utf8'));
+  }
   await bind(target, f.accountRef);
   await mail(target, 'initial'); await done(target, 'initial');
   await until(async () => {
@@ -268,7 +272,7 @@ export async function proveVendorRecovery(f: Fixture, driver: string, release: (
   }
   for (const mode of agy ? ['login','exhausted'] : ['cooldown','login','exhausted','timed']) {
     if (!agy) set('mode', mode);
-    if (mode === 'login') set('logged-out', '');
+    if (mode === 'login') writeFileSync(join(agy ? agyHome : dir, 'logged-out'), '');
     const stopped = driver + '-' + mode, next = 'after-' + stopped;
     await mail(target, stopped); await done(target, stopped);
     const state = mode === 'login' ? 'loginRequired' : mode === 'timed' ? 'cooldown' : mode;
@@ -285,7 +289,7 @@ export async function proveVendorRecovery(f: Fixture, driver: string, release: (
       const host = [...f.hosts.values()].find(h => h.seat.role.roleId === target.roleId)!;
       await release(host);
     }
-    if (mode === 'login') unlinkSync(join(dir, 'logged-out'));
+    if (mode === 'login') unlinkSync(join(agy ? agyHome : dir, 'logged-out'));
     if (!agy) set('mode', 'ok');
     await mail(target, next);
     if (mode !== 'timed') expect(await f.cmd('occupancy.resume', target, {}, version++)).toMatchObject({ status: 'applied' });
@@ -298,7 +302,8 @@ export async function proveVendorRecovery(f: Fixture, driver: string, release: (
   }
   if (agy) {
     expect(lines('vendor-inputs')).toHaveLength(6);
-    expect(lines('agy-usage').every(p => p.dir === dir)).toBe(true);
+    const expectedHome = realpathSync(agyHome);
+    expect(lines('agy-usage').every(p => realpathSync(p.home) === expectedHome)).toBe(true);
   } else {
     expect(lines('account/prompts')).toHaveLength(9);
     expect(lines('account/probes').every(p => p.identityEnv)).toBe(true);

@@ -1,4 +1,6 @@
 import { readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import type { VendorRoundRef } from '@rawdesk/contracts/driver';
 import { executionDigest, type ExecutionFrame, type LiveExecution } from '@rawdesk/contracts/harness';
@@ -214,15 +216,29 @@ it('passes the negotiated model, endpoint and Skill path, with separate first-ro
 
 it('reads zero-turn quota snapshots by model group, window and reset time', () => {
   const raw = fixture<Fields>('quota');
-  expect(quotaArguments('1.5.22')).toEqual(['usage', '--json']);
-  expect(quotaArguments('1.5.23')).toEqual(['usage', '--json']);
+  expect(() => quotaArguments('1.5.22')).toThrow();
+  expect(() => quotaArguments('1.5.23')).toThrow();
   expect(() => quotaArguments('unmeasured')).toThrow();
+  expect(() => quotaArguments('1.5.28')).toThrow();
   const windows = quotaWindows(raw, 'account', 123, 'snapshot');
   expect(windows).toHaveLength(4);
   expect(new Set(windows.map(w => w.reading.windowId)).size).toBe(4);
   expect(windows[1]).toMatchObject({ modelGroup: 'Gemini Models', window: '5h', resetTime: '2026-12-02T15:32:46Z',
     remainingFraction: 0.9453508257865906, reading: { accountRef: 'account', usedBps: 546, basis: { kind: 'reported' } } });
   expect(() => quotaWindows({ ...raw, num_turns: 1 }, 'account', 123, 'snapshot')).toThrow();
+});
+
+it('reads the 1.5.27 usage snapshot without passing a data directory', () => {
+  // 1.5.27 rejects --app-data-dir on usage, so the probe sends only the subcommand and --json.
+  expect(quotaArguments('1.5.27')).toEqual(['usage', '--json']);
+  const raw = fixture<Fields>('quota-1.5.27');
+  expect(raw).toMatchObject({ conversation_id: '', num_turns: 0, usage: { total_tokens: 0 } });
+  const windows = quotaWindows(raw, 'account', 123, 'snapshot');
+  expect(windows).toEqual([{ modelGroup: 'Gemini Models', bucketId: 'gemini-weekly', window: 'weekly', resetTime: '2026-12-16T05:25:51Z',
+    remainingFraction: 0.9874888062477112, reading: { accountRef: 'account', windowId: JSON.stringify(['Gemini Models', 'gemini-weekly', 'weekly']),
+      usedBps: 125, basis: { kind: 'reported', observedAtMs: 123, sourceRef: 'snapshot' } } }]);
+  // The weekly Gemini window keeps the window id it had under 1.5.22.
+  expect(quotaWindows(fixture<Fields>('quota'), 'account', 123, 'snapshot').map(w => w.reading.windowId)).toContain(windows[0]!.reading.windowId);
 });
 
 it('locates the selected Skill file and its marker in the actual 1.5.23 tool result', async () => {
@@ -409,4 +425,30 @@ it('keeps ACP cancellation on the original prompt ID and reports EOF with its te
   // Synthetic misaddressed reply followed by EOF on this pipe.
   expect(p.input({ ...samples.cancelled, id: String(id) + '-other' })).toEqual([]);
   expect(p.acp.disconnect('EOF')).toContainEqual(expect.objectContaining({ kind: 'missingTerminal', target }));
+});
+
+it('keeps what agy said when it refuses to open a session', () => {
+  // 1.5.27 refuses an absolute --app-data-dir. The old reason only said the response did not match.
+  const refused = pipe();
+  const id = refused.acp.open(config);
+  const said = { code: -32603, message: 'SetAppDataRelDir: path\n  must not be absolute' };
+  expect(refused.input({ jsonrpc: '2.0', id, error: said }).map(event => event.kind)).toEqual(['response', 'reconcile']);
+  expect(refused.closed).toEqual(['ACP session/new failed: SetAppDataRelDir: path must not be absolute']);
+  // A response that matches no session and carries no error keeps the old reason.
+  const other = pipe();
+  const next = other.acp.open(config);
+  other.input({ jsonrpc: '2.0', id: next, result: {} });
+  expect(other.closed).toEqual(['Cannot match ACP session response']);
+});
+
+it('replaces only full $HOME path segments with ~ in vendor refusals', () => {
+  const home = homedir().replace(/[\\/]+$/, '');
+  if (!home) return;
+  const matched = join(home, '.gemini', 'antigravity');
+  const sibling = home + '2/.gemini/antigravity';
+  const refused = pipe();
+  const id = refused.acp.open(config);
+  refused.input({ jsonrpc: '2.0', id, error: { code: -32603, message: `bad dir ${matched} but keep ${sibling}` } });
+  const expectedTail = join('~', '.gemini', 'antigravity');
+  expect(refused.closed).toEqual([`ACP session/new failed: bad dir ${expectedTail} but keep ${sibling}`]);
 });

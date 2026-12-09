@@ -1,0 +1,8 @@
+{
+  "id": "invalid-constraint",
+  "version": "0.1.0",
+  "name": "约束写错样例",
+  "description": "【待产品定】测试样例：约束 direction 取值非法。",
+  "kind": "template",
+  "requires": ["template-runner@1"]
+}

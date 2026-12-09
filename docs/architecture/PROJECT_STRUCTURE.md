@@ -49,7 +49,8 @@ packages/
 plugins/
   memory-retriever/         可选语义检索器，仅通过受限宿主接口请求嵌入、读取候选集和提交派生行
   local-model-advisor/      RAW 可调用的顾问工具，经宿主代理访问本机推理服务
-presets/                  默认组织、提示词和 Skill 的可替换数据包
+  template-runner/          预装的模板运行器：读只写文件的模板、建组织、回答约束询问
+  template-company/         公司模板，只有文件，随软件预装
 fixtures/
   provider-streams/       已脱敏的版本化三家报文
   upgrades/               可公开的旧格式最小数据
@@ -86,6 +87,6 @@ docs/                     产品依据、架构文档与公开契约说明
 
 公开入口用包导出表列出，内部模块不跨包相对导入。公开 schema 及生成源在 contracts；原生端生成类型标明来源，禁止手改副本。库结构和升级脚本在 sqlite-store；领域变更要由该领域维护者校验迁移语义。插件自己的状态迁移放插件包内。运行配置分设备、世界、账号、会话四层，解析后记录实际来源与版本。账号秘密不进仓库。
 
-普通修改先找 [对象所有者](ARCHITECTURE.md)，复用公开操作。接新厂商交付驱动、清单、传输描述和录制样本；新增涉及开轮或授权的协议语义须在可信端实现并审查。加组织形态只改预设或插件。增加公共能力才改 contracts；对应旧客户端回放、版本协商和兼容窗口同时更新。世界主机的开发启动顺序为独立实例根目录 → supervisor → engine → 所选客户端，实例资源的派生规则见[同机多实例](ENGINEERING_STANDARDS.md#同机多实例)。无界面的世界主机启动到 engine 即可接受配对。[执行机](ARCHITECTURE.md#执行机)由 supervisor 复用 device-transport 接受配对连接，按派单启动本机 driver-host 和 tree-proxy，无需启动 engine 或建世界库。插件调试使用独立世界及测试身份；停用该版本即可回到原贡献清单。发布、回滚和验证规则见 [工程规范](ENGINEERING_STANDARDS.md)。
+普通修改先找 [对象所有者](ARCHITECTURE.md)，复用公开操作。接新厂商交付驱动、清单、传输描述和录制样本；新增涉及开轮或授权的协议语义须在可信端实现并审查。加组织形态只改模板插件，不改引擎。增加公共能力才改 contracts；对应旧客户端回放、版本协商和兼容窗口同时更新。世界主机的开发启动顺序为独立实例根目录 → supervisor → engine → 所选客户端，实例资源的派生规则见[同机多实例](ENGINEERING_STANDARDS.md#同机多实例)。无界面的世界主机启动到 engine 即可接受配对。[执行机](ARCHITECTURE.md#执行机)由 supervisor 复用 device-transport 接受配对连接，按派单启动本机 driver-host 和 tree-proxy，无需启动 engine 或建世界库。插件调试使用独立世界及测试身份；停用该版本即可回到原贡献清单。发布、回滚和验证规则见 [工程规范](ENGINEERING_STANDARDS.md)。
 
 **开源与闭源的分界（Atom-8）。** 分两个仓，各管各的。开源仓 Chaunyzhang/rawdesk（MIT）是引擎和 CLI 的开发源头，由研发这边维护：引擎、CLI（含老板命令）、驱动、守护、进程代理、契约和安全部件（持钥程序、本人确认服务、更新器验签）。桌面端基础版（`apps/desktop`，不含 `src/ui/extensions/` 下的扩展界面）也按 MIT 放开源仓，由产品那边维护，经开源仓 PR 合入（2026-12-08 老板定「基础版开源，Pro 闭源」）。闭源仓 Chaunyzhang/rawdesk-desktop 由产品那边维护，放 Pro 界面（`apps/desktop/src/ui/extensions/pro`）和品牌，按固定的引擎版本（开源仓的提交号或已发布的包版本）组装发版，所以桌面仓的一个提交仍对应一个完整版本。桌面端只经 `@rawdesk/contracts` 的公开导出和公开协议接入引擎；契约只增不改，旧版桌面接新版引擎不坏。需要前后端一起改的功能，先在开源仓发引擎接口，桌面仓再升引擎版本。刹车由开源引擎执行，桌面端只是发请求的客户端。社区修改直接进开源仓。自迭代：老板的在用实例按桌面仓批准的提交构建，引擎版本跟着它锁定的那一版走；只改引擎的修改，要在桌面仓升一下引擎版本才进在用版；开源用户的实例只在开源仓上自迭代。开源仓从一个不含 `apps/desktop` 的干净提交开始，不带旧历史；首发前保持私有。开源仓任何分支都不放扩展界面目录 `apps/desktop/src/ui/extensions/`。依赖检查用 dependency-cruiser，跑在 `pnpm test` 里。CLI 的展示层由产品那边设计，经开源仓的 PR 合入。
