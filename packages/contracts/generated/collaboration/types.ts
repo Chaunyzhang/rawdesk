@@ -66,7 +66,9 @@ export type SendMessageParams = {
     mentions?:      RoleAddress[];
     messageId:      string;
     /**
-     * Recipient roles. An empty list sends only to the world owner in this conversation.
+     * Recipient roles. In local mail, an empty list is rejected from roles and accepted only
+     * from the owner, recording the owner's message in this conversation with no role delivery
+     * or wakeup.
      */
     recipients:  RoleAddress[];
     relationId?: string;
