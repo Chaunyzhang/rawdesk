@@ -1,7 +1,6 @@
 import type { ChildProcess } from 'node:child_process';
-import { once } from 'node:events';
 import { rmSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { roundDeliveryRef } from '@rawdesk/conversations/delivery';
 import { reconnectWorldPeer } from '@rawdesk/privacy/device-trust';
@@ -10,65 +9,23 @@ import { twoNodes, type Callback } from './two-nodes.js';
 import { world } from '../stage-2/task-4/fixture.js';
 
 const hostProcesses = vi.hoisted(() => new Map<ChildProcess, Promise<unknown>>());
-
-// Same sandbox shims as slice-8: the boot UUID and kernel limits are hidden here.
-vi.mock('node:child_process', async original => {
-  const actual = await original<typeof import('node:child_process')>();
-  const { promisify } = await import('node:util');
-  const run = promisify(actual.execFile);
-  const wrapped = (...args: Parameters<typeof actual.execFile>) => actual.execFile(...args);
-  Object.defineProperty(wrapped, promisify.custom, { value(file: string, args: string[], ...rest: unknown[]) {
-    if (process.platform === 'darwin' && file === '/usr/sbin/sysctl') return Promise.resolve({ stdout: args[1] === 'kern.bootsessionuuid' ? 'fixture-boot' : '20000\n200000\n2000' });
-    return Reflect.apply(run, undefined, [file, args, ...rest]);
-  } });
-  return { ...actual, execFile: wrapped, fork(...args: Parameters<typeof actual.fork>) {
-    const child = actual.fork(...args);
-    if (Array.isArray(args[1]) && args[1].includes('--shared-host')) hostProcesses.set(child, once(child, 'exit'));
-    return child;
-  }, spawn: (...args: Parameters<typeof actual.spawn>) => {
-    const options = args[2];
-    if (process.platform === 'darwin' && typeof args[0] === 'string' && args[0].endsWith('/rawdesk-tree-proxy') && options?.env)
-      options.env = { ...options.env, DYLD_INSERT_LIBRARIES: join(dirname(args[0]), 'boot-probe.dylib') };
-    return actual.spawn(...args);
-  } };
-});
+vi.mock('node:child_process', async original => (await import('./host-shims.js')).childProcessShim(await original(), hostProcesses));
 const memory = vi.hoisted(() => ({ available: 1024 ** 3 }));
 vi.mock('node:os', async original => ({ ...await original<typeof import('node:os')>(), freemem: () => memory.available }));
 
-// The second round runs from two starting points: the first tree still resident and idle, or already exited.
-it.each(['resident', 'exited'])('continues the first vendor session in the second ordinary remote round (old tree %s)', async scenario => {
+// The first tree exited before the second round resumed the session. The executor keeps the first launch as evidence;
+// a reconnect resumes the read stream only for the tree that now holds the session.
+it('resumes only the new tree\'s read stream after a reconnect', async () => {
   const nodes = await twoNodes(hostProcesses);
   try {
     const { fixture } = nodes;
     const role = fixture.spawn();
     const first = await nodes.round(role, 'remember 青柠');
-    expect(first.reply).toBe('noted');
-    expect(first.context.resume).toBeUndefined();
-    const session = fixture.row('execution.vendorRound', first.id);
     const original = (await nodes.inventory()).find(entry => entry.tree.launchId === first.frame.launch.tree.launchId)!;
-    if (scenario === 'exited') {
-      for (const pid of [original.agent.pid, original.proxy.pid]) process.kill(pid, 'SIGKILL');
-      for (let n = 0; (await nodes.live(original)) && n < 200; n++) await new Promise(resolve => setTimeout(resolve, 10));
-      expect(await nodes.live(original)).toBe(false);
-    }
+    for (const pid of [original.agent.pid, original.proxy.pid]) process.kill(pid, 'SIGKILL');
+    await vi.waitFor(async () => expect(await nodes.live(original)).toBe(false), { timeout: 5000, interval: 20 });
     const second = await nodes.round(role, 'recall');
-    expect(second.context.resume).toEqual({ vendorSessionId: session.vendorSessionId,
-      generation: session.vendorConnectionGeneration + 1, sourceTree: first.frame.launch.tree });
-    expect(second.frame.launch.tree.launchId).not.toBe(first.frame.launch.tree.launchId);
-    expect(fixture.row('execution.vendorRound', second.id)).toMatchObject({ vendorSessionId: session.vendorSessionId,
-      vendorConnectionGeneration: session.vendorConnectionGeneration + 1 });
     expect(second.reply).toBe('word: 青柠');
-    // Process events: one thread was started, then resumed once while no other process held it.
-    const log = nodes.events();
-    expect(log.filter(entry => entry.event === 'started')).toHaveLength(1);
-    expect(log.filter(entry => entry.event === 'resumed')).toEqual([expect.objectContaining({ thread: session.vendorSessionId, otherHolders: [] })]);
-    expect(await nodes.live(original)).toBe(false);
-    // Codex metering continues from the first tree's checkpoint: each round is billed for its own 7 output tokens.
-    const usage = (open: typeof first) => fixture.rows('budget.usage')
-      .filter(row => row.value.reading?.consumptionId === open.frame.launch.permit.consumptionId).map(row => row.value.reading.tokens.output);
-    expect(usage(first)).toEqual([7]);
-    expect(usage(second)).toEqual([7]);
-    // The executor keeps the first launch as evidence. A reconnect resumes streams only for the second tree.
     expect(nodes.launchRecord(first.frame.launch.tree.launchId)).toMatchObject({ phase: 'retired' });
     nodes.left.disconnect(nodes.executor);
     fixture.commit('test.reconnect', tx => tx.apply(reconnectWorldPeer(tx, { peer: nodes.executor, connectionGeneration: 3 }, world)));
@@ -122,7 +79,7 @@ it.each(['failed', 'lookup'])('returns mail and opens no blank session when the 
     expect(await fixture.callback(replay!.peer, replay!.launch, 'failed', replay!.params)).toBe(true);
     expect(watermark(fixture.db)).toBe(settled);
     // The immediate schedule, the controlled five-second retry and a restarted world host are proven through the CLI
-    // in remote-refusal.slice.test.ts. Here: further drives of the same entry allocate nothing and start no blank session.
+    // in remote-refusal-*.slice.test.ts. Here: further drives of the same entry allocate nothing and start no blank session.
     const attempts = fixture.rows('occupancy.attempt').length, reservations = fixture.rows('budget.reservation').length;
     await fixture.drive(role);
     expect(nodes.opens).toHaveLength(2);

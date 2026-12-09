@@ -4,12 +4,12 @@ import { live } from './live.js';
 
 // The second remote round of a seat meets a vendor that does not keep to the original session.
 
-// Before the permit is spent, Codex resumes another thread. The executor returns an authenticated notSent receipt:
+// Before the permit is spent, the vendor resumes another session. The executor returns an authenticated notSent receipt:
 // nothing reached the vendor, the permit stays unspent and the letter goes back to the queue.
-it.concurrent('returns the letter when Codex resumes another thread before the input', () => live(async nodes => {
-  const role = await nodes.spawn(await nodes.registerAccount('codex'), 'codex');
+it.concurrent.each(['codex', 'agy'] as const)('returns the letter when %s resumes another session before the input', driver => live(async nodes => {
+  const role = await nodes.spawn(await nodes.registerAccount(driver), driver);
   const first = await nodes.round(role, 'remember 青柠');
-  nodes.mode('codex', 'mismatch');
+  nodes.mode(driver, 'mismatch');
   const letter = await nodes.send(role, 'recall');
   const refusedRef = JSON.stringify([role.roleId, first.handle.round.sessionId, 1, first.handle.vendorSessionId]);
   const record = await nodes.until(() => nodes.row('execution.resumeRefused', refusedRef) ?? expect.fail('no receipt yet'));
@@ -21,7 +21,7 @@ it.concurrent('returns the letter when Codex resumes another thread before the i
   expect(nodes.row('budget.permitUse', launch.launch.permit.permitId)).toBeUndefined();
   expect(nodes.row('budget.reservation', launch.launch.permit.intentId)).toMatchObject({ state: 'released' });
   expect(nodes.row('execution.peerReceipt', id)).toMatchObject({ state: 'rejected' });
-  expect(nodes.events('codex').filter(entry => entry.event !== 'instructions').slice(-2).map(entry => entry.event)).toEqual(['process', 'mismatched']);
+  expect(nodes.events(driver).filter(entry => entry.event !== 'instructions').slice(-2).map(entry => entry.event)).toEqual(['process', 'mismatched']);
   const delivery = roundDeliveryRef(letter, role);
   expect(nodes.row(delivery.domain, delivery.id)).toMatchObject({ state: 'queued' });
   expect(nodes.row(delivery.domain, delivery.id).round).toBeUndefined();

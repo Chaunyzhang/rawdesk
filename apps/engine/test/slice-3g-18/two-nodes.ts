@@ -44,7 +44,7 @@ export async function twoNodes(hostProcesses: Map<ChildProcess, Promise<unknown>
     request: (p: Args[0], gen: number, k: Args[1], w: Args[2], s: AbortSignal) => node.request(p, k, w, undefined, s, gen),
     chunk: (p: Args[0], gen: number, w: Args[2], bytes: Buffer, s: AbortSignal) => node.request(p, 'chunk', w, bytes, s, gen) });
   const host = peerRoundRoute(hostEndpoint, hostRoot, () => route(left)), worker = peerRoundRoute(endpoint, execRoot, () => route(right));
-  const opens: Open[] = [], calls: Callback[] = [];
+  const opens: Open[] = [], calls: Callback[] = [], lookups: { launchId: string; found: any }[] = [];
   const waiters: { test(call: Callback): boolean; done(): void }[] = [];
   const dispatch = host.worldDispatch(async (_world: unknown, _engine: string, v: Callback) => {
     const seen = () => {
@@ -119,7 +119,11 @@ export async function twoNodes(hostProcesses: Map<ChildProcess, Promise<unknown>
     fixture = remoteWorld(hostRoot, executor, {
       connect: (world, execution, accountRef, model, account) => call('connect', { world, execution, accountRef, model, account }),
       open(link, frame, context) { opens.push({ frame, context: context! }); return call('open', { link, frame, context }); },
-      lookup: (link, original) => call('lookup', { link, original }),
+      async lookup(link, original) {
+        const found = await call('lookup', { link, original });
+        lookups.push({ launchId: original.tree.launchId, found });
+        return found;
+      },
       release: (link, seat) => call('release', { link, seat }),
     });
   } catch (error) { await close(); throw error; }
@@ -131,7 +135,7 @@ export async function twoNodes(hostProcesses: Map<ChildProcess, Promise<unknown>
     });
   }
   const attemptOf = (open: Open) => open.frame.launch.permit.binding.round.attemptId;
-  return { fixture, opens, calls, callback, live, left, executor, execRoot, configDir, attemptOf,
+  return { fixture, opens, calls, lookups, callback, live, left, executor, execRoot, configDir, attemptOf,
     events(): Record<string, any>[] {
       const file = join(configDir, 'vendor-events');
       return existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
@@ -140,8 +144,8 @@ export async function twoNodes(hostProcesses: Map<ChildProcess, Promise<unknown>
     // The executor's own record of one launch, kept as evidence after rejection or retirement.
     launchRecord(launchId: string) {
       const dir = join(execRoot, 'peer-launches');
-      const name = readdirSync(dir).find(file => readFileSync(join(dir, file), 'utf8').includes(launchId));
-      return name && JSON.parse(readFileSync(join(dir, name), 'utf8'));
+      return readdirSync(dir).filter(file => file.endsWith('.json')).map(file => JSON.parse(readFileSync(join(dir, file), 'utf8')))
+        .find(record => record.launch.tree.launchId === launchId);
     },
     // Send one message and open its ordinary round through the formal entry. Wait for its terminal.
     async round(role: RoleAddress, body: string) {

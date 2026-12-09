@@ -174,8 +174,8 @@ function belongsToSeat(round: D.RoundRef, seat: SeatBinding) {
 // The vendor refused the original session before any input was sent. Name the
 // refusal at this boundary so the executor can return it in a notSent receipt.
 function resumeRefusal(error: unknown) {
-  const kind = error instanceof NativeResumeRefused ? error.reason : error instanceof Error &&
-    (error.message === 'Codex resumed a different thread' || error.message === 'ACP restore boundary not confirmed') ? 'sessionMismatch' : undefined;
+  const kind = error instanceof NativeResumeRefused ? error.reason :
+    error instanceof Error && error.message === 'Codex resumed a different thread' ? 'sessionMismatch' : undefined;
   return kind ? new Error('Resume refused: ' + kind) : error;
 }
 

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it, onTestFinished } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import type { AccountCommandPorts } from '@rawdesk/command-runtime/account-commands';
 import { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
 import { checkPlacementWrite } from '@rawdesk/command-runtime/occupancy-commands';
@@ -22,6 +22,8 @@ import { placementExecution } from '../../../src/execution/handoff-worker.js';
 import { ingestInterventionReport } from '../../../src/execution/intervene.js';
 import { recordResumeRefusal, selectLocalMail } from '../../../src/execution/round-admission.js';
 import { prepareLocalInput, type IdleRound } from '../../../src/execution/round-preparation.js';
+import { mailSchedule } from '../../../src/execution/schedule.js';
+import { recoverWakeWork } from '../../../src/execution/triggers.js';
 import type { Start } from '../../../src/runtime/writer-config.js';
 import { available, prepareMailWake, type MailIntent } from '../../../src/execution/wake.js';
 import { worldCommit } from '../../../src/runtime/writer-commands.js';
@@ -35,8 +37,9 @@ const unused = (): never => { throw new Error('Unexpected external operation'); 
 const estimate = (intentId: string) => ({ intentId, currency: 'USD', estimatedMicros: 10, windows: [{ windowId: 'w', reservedBps: 1 }],
   basis: { kind: 'estimated' as const, observedAtMs: 1, sourceRef: 'estimate' } });
 
+type Services = Parameters<typeof placementExecution>[3];
 // The world writer with the placement commands, a fake target resolver and a controllable clock.
-function proof(target: { capacity?: CarryTarget; encoder?: HandoffEncoder } = { capacity }, local?: string) {
+function proof(target: { capacity?: CarryTarget; encoder?: HandoffEncoder; withTarget?: Services['withTarget'] } = { capacity }, local?: string) {
   const f = fixture();
   onTestFinished(() => f.db.close());
   const writer = worldTransactions(f.db, world, checkPlacementWrite);
@@ -44,7 +47,7 @@ function proof(target: { capacity?: CarryTarget; encoder?: HandoffEncoder } = { 
   const old = assignmentHandlers({ settingsFor: unused, artifacts: { registered: unused }, sessions: { revoke: unused } });
   const clock = { now: 1_000_000 };
   const releases: unknown[] = [];
-  const services: Parameters<typeof placementExecution>[3] & Pick<AccountCommandPorts, 'agentLogin'> = {
+  const services: Services & Pick<AccountCommandPorts, 'agentLogin'> = {
     closeWorker: old['occupancy.close'], now: () => clock.now, canReadArtifact: () => true,
     agentLogin: (_tx, agent) => ({ registration: { ...agent, configRef: 'login-' + agent.driverId, authMode: 'subscription' } }),
     resolveTarget(_tx, wanted) {
@@ -52,7 +55,7 @@ function proof(target: { capacity?: CarryTarget; encoder?: HandoffEncoder } = { 
       return { ...account, accountRef: wanted.selection.accountRef, driverId, model: wanted.selection.model ?? driverId + '-default',
         ...(wanted.workspace && { workspace: wanted.workspace }),
         ...(target.capacity && { carry: target.capacity }), ...(target.encoder && { encoder: target.encoder }) };
-    } };
+    }, ...(target.withTarget && { withTarget: target.withTarget }) };
   const placement = placementExecution(f.db, writer, commit, services, async seat => { releases.push(seat); });
   const register = (driverId: string) => commit('test.register', tx => {
     const decision = registerAccount(tx, { driverId, configRef: driverId + '-root', authMode: 'subscription', execution: host });
@@ -85,7 +88,7 @@ function proof(target: { capacity?: CarryTarget; encoder?: HandoffEncoder } = { 
   const row = (domain: string, id: string) => f.write(tx => tx.readRow({ domain, id })?.value);
   const stored = (commandId: string) => JSON.parse(String(f.db.prepare('SELECT receipt_json FROM command_receipts WHERE command_id=?').get(commandId)!.receipt_json)) as Receipt;
   const advance = () => placement.advance(clock.now);
-  return { f, clock, releases, entries, send, row, stored, advance, placement, seat, next };
+  return { f, clock, releases, entries, send, row, stored, advance, placement, seat, next, commit };
 }
 type Proof = ReturnType<typeof proof>;
 
@@ -444,4 +447,40 @@ it('records the successor seat placement only when the summary handoff begins', 
   await run('placed', { state: 'completed', finalText: '进度：第 3 章。下一步：交稿。' });
   expect(p.stored('placed')).toMatchObject({ status: 'applied', result: { occupancyGeneration: 2 } });
   expect(seat()).toEqual({ execution: host, workspace: studio });
+});
+
+// A received reply waits for the target check. Until it answers, a letter waiting for the seat does not make the
+// scheduler launch the seat again and again; the check then closes the handoff as usual.
+it('waits for the target check of a received reply without launching the seat again', async () => {
+  let answer!: () => void;
+  const answered = new Promise<void>(resolve => { answer = resolve; });
+  const p = proof({ capacity, withTarget: async (_summary, check) => { await answered; return check(); } });
+  establish(p);
+  const id = String((await p.entries.replace('summary', 'switch') as { actionId: string }).actionId);
+  p.advance();
+  const writing = openSummary(p, id)!;
+  report(p, writing, openedReport(writing));
+  report(p, writing, terminal(writing, { state: 'completed', finalText: '进度：第 3 章。' }));
+  p.f.post(scope, 'waiting', studio, editor);
+  expect(recoverWakeWork(p.f.db, p.clock.now).mail).toContainEqual(editor);
+  const launches: string[] = [];
+  const scheduler = mailSchedule({ options: {} as Start, world, db: p.f.db, state: { active: true, relinquished: false, closing: false },
+    commit: p.commit, committed: { postMessage() {} }, recoverPlacement: nowMs => p.placement.advance(nowMs), forget: unused,
+    liveControls: new Map(), now: () => p.clock.now, wake: async role => { launches.push(role.roleId); } });
+  onTestFinished(() => scheduler.close());
+  scheduler.schedule();
+  for (let turn = 0; turn < 20; turn++) {
+    p.clock.now += minute;
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  expect(launches).toEqual([editor.roleId]);
+  expect(p.row('occupancy.summary', editor.roleId)).toMatchObject({ handoffId: id, outcome: { reply: '进度：第 3 章。' } });
+  expect(p.row('occupancy.current', editor.roleId)).toMatchObject({ occupancyGeneration: 1 });
+  answer();
+  await vi.waitFor(() => expect(p.stored('switch')).toMatchObject({ status: 'applied', actionId: id, result: { occupancyGeneration: 2 } }));
+  expect(p.row('occupancy.summary', editor.roleId)).toBeUndefined();
+  // The letter is the successor's.
+  scheduler.schedule();
+  expect(launches).toEqual([editor.roleId, editor.roleId]);
+  expect(available(p.f.db, editor).map(m => m.messageId)).toEqual(['waiting']);
 });

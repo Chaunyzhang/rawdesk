@@ -1,13 +1,14 @@
 import { randomUUID } from 'node:crypto';
-import { expect, it } from 'vitest';
+import { expect } from 'vitest';
 import { roundDeliveryRef } from '@rawdesk/conversations/delivery';
 import { summaryTitle } from '@rawdesk/occupancy/handoff-input';
-import { drivers, live } from './live.js';
+import type { Driver, Live } from './live.js';
 
 // The owner replaces a busy remote seat's Agent with a summary through the CLI. The summary is written in the
 // original vendor session; a letter that arrives meanwhile waits for the successor. The vendor holds the summary
 // turn until the test releases it, so the letter and a reconnect both reach the seat while it is writing.
-it.concurrent.each(drivers)('hands a remote %s seat over with a summary written in its original session', driver => live(async nodes => {
+// Each driver runs this case in its own file.
+export async function summaryCase(nodes: Live, driver: Driver) {
   const account = await nodes.registerAccount(driver);
   const role = await nodes.spawn(account, driver);
   const first = await nodes.round(role, 'remember 青柠');
@@ -57,4 +58,4 @@ it.concurrent.each(drivers)('hands a remote %s seat over with a summary written 
   expect(await nodes.status(other, id)).toEqual(plain);
   const { commitSequence: _, ...own } = await nodes.status(role);
   expect(await nodes.status(role, 'unknown')).toMatchObject(own);
-}), 30_000);
+}

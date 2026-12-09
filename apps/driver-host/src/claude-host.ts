@@ -174,7 +174,7 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
         await verified;
         try {
           for await (const frame of pipe!.output) {
-            if (vendorText.length < 65536) vendorText += Buffer.from(frame.bytesBase64, 'base64').toString('utf8');
+            if (initial.resume && vendorText.length < 65536) vendorText += Buffer.from(frame.bytesBase64, 'base64').toString('utf8');
             yield frame;
           }
         }

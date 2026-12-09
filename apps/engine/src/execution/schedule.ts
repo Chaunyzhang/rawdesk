@@ -78,8 +78,9 @@ export function mailSchedule(deps: {
       schedule();
     }, 5000).unref();
   }
-  // A summary wake that found no session to write in has settled its handoff; the next pass closes it at once.
-  const settledSummary = db.prepare("SELECT 1 FROM current_rows WHERE domain='occupancy.summary' AND id=? AND value_json->'$.outcome' IS NOT NULL AND value_json->>'$.phase'<>'ready'");
+  // A summary wake that found no session to write in has failed its handoff on the spot; the next pass closes it at once.
+  // A received reply waits for its target check instead, which resumes the handoff itself.
+  const settledSummary = db.prepare("SELECT 1 FROM current_rows WHERE domain='occupancy.summary' AND id=? AND value_json->'$.outcome.reason' IS NOT NULL");
   const settled = (role: RoleAddress) => { if (settledSummary.get(role.roleId)) setImmediate(schedule); };
   function launch(role: RoleAddress, unsent?: MailIntent, occurrence?: Occurrence) {
     if (!onPeer(role)) {

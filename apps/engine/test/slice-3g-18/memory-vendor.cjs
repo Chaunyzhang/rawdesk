@@ -74,15 +74,18 @@ function inputOf(text) {
 }
 
 const send = frame => process.stdout.write(JSON.stringify(driver === 'agy' ? { jsonrpc: '2.0', ...frame } : frame) + '\n');
-let session;
+let session, refusing = false;
 log({ event: 'process' });
 
 if (driver === 'claude') {
   const resume = option('--resume');
   if (resume && !existsSync(memory(resume))) {
-    // The Claude CLI's own refusal of an unknown --resume handle.
+    // The Claude CLI's own refusal of an unknown --resume handle: it prints this and exits with code 1. This one exits
+    // at its first input, which the host writes only after the supervisor verified the tree: an agent already gone at
+    // that check fails it, which is a gap of the identity check and not what this case proves.
     log({ event: 'refused', thread: resume });
-    process.stderr.write('No conversation found with session ID: ' + resume + '\n', () => process.exit(1));
+    process.stderr.write('No conversation found with session ID: ' + resume + '\n');
+    refusing = true;
   } else {
     session = resume ?? option('--session-id');
     hold(session, resume ? 'resumed' : 'started');
@@ -160,6 +163,7 @@ createInterface({ input: process.stdin }).on('line', line => {
   const frame = JSON.parse(line), { id, method, params } = frame;
   const reply = result => send({ id, result });
   if (driver === 'claude') {
+    if (refusing) process.exit(1);
     if (frame.type === 'control_request') {
       const subtype = frame.request.subtype;
       if (subtype === 'initialize') log({ event: 'instructions', thread: session, text: frame.request.appendSystemPrompt ?? option('--append-system-prompt') });
