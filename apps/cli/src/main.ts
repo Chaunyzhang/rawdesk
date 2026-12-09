@@ -7,6 +7,7 @@ import { existsSync, realpathSync } from 'node:fs';
 import { createConnection, createServer, type Socket } from 'node:net';
 import { createInterface } from 'node:readline';
 import { constants, homedir } from 'node:os';
+import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import type { RequestEnvelope, TargetAddress } from '@rawdesk/contracts/base';
 import { operations as roundOps } from '@rawdesk/contracts/round/operations';
@@ -138,8 +139,7 @@ if (wrapper) {
     instance: { type: 'string' }, target: { type: 'string' }, params: { type: 'string' },
     'command-id': { type: 'string' }, 'expected-version': { type: 'string' },
   } });
-  const selected = Object.entries(catalog).find(([method, op]) =>
-    (op.cli?.join(' ') ?? method.replace('.', ' ')) === positionals.join(' '));
+  const selected = Object.entries(catalog).find(([, op]) => op.cli?.join(' ') === positionals.join(' '));
   if (!values.instance || !values.target || !selected) throw localFailure('INVALID_ARGUMENT');
   const [method, op] = selected;
   if (op.kind === 'subscription' || !(op.callers as readonly string[]).includes('owner')) throw localFailure('ACCESS_DENIED');
@@ -189,7 +189,7 @@ if (wrapper) {
     if (!pluginPath) throw localFailure('INVALID_ARGUMENT', commandId);
     console.log(JSON.stringify(await command({
       protocolMajor: 1, commandId, method: 'plugins.install', target: client.instance,
-      params: { path: pluginPath },
+      params: { path: resolve(pluginPath) },
     })));
   } else if (group === 'plugins' && (action === 'uninstall' || action === 'restore')) {
     const pluginId = values.id ?? arg;

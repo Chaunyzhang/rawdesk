@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import type { ErrorCode } from '@rawdesk/contracts/base';
 import type {
@@ -9,7 +9,6 @@ import { createValidators } from '@rawdesk/contracts/validation';
 import type {
   ApplyReceipt,
   ApplyStep,
-  ConstraintAnswer,
   ConstraintQuery,
   InstalledPlugin,
   OrgSnapshot,
@@ -25,11 +24,14 @@ import {
   scanPlugins,
   uninstallPluginFiles,
   type DiscoveredPlugin,
+  type PluginScanIssue,
 } from './registry.js';
 
 export type PluginCallerContext = {
   principal: 'owner' | 'role';
   subjectId: string;
+  commandId: string;
+  callerKey?: string;
   applyOrganization(params: {
     asPlugin: { id: string; version: string };
     requestId: string;
@@ -56,17 +58,6 @@ type LoadedModule = {
   plugin: DiscoveredPlugin;
   module: PluginModule;
 };
-
-// The three product brakes are reserved for the owner and never exposed to plugins.
-const FORBIDDEN_PLUGIN_CAPABILITIES = new Set([
-  'budget.setLimit',
-  'privacy.setGrant',
-  'devices.pair',
-  'devices.unpair',
-  'approvals.setRules',
-  'approvals.approve',
-  'approvals.reject',
-]);
 
 function pluginError(code: ErrorCode, location: string, message: string, hint = message): never {
   throw new PluginRegistryError(code, location, message, hint);
@@ -123,12 +114,6 @@ function mapMcpName(pluginId: string, toolName: string, used: Set<string>): stri
   return suffixed;
 }
 
-function allowsOperation(manifest: PluginManifest, operation: 'organization.apply' | 'organization.read'): boolean {
-  if (FORBIDDEN_PLUGIN_CAPABILITIES.has(operation)) return false;
-  if (manifest.capabilities === undefined) return true;
-  return manifest.capabilities.includes(operation);
-}
-
 export function createPluginHost(options: { preinstalledDir?: string; userDir: string }) {
   const moduleCache = new Map<string, PluginModule>();
   let activePlugins = new Map<string, { plugin: DiscoveredPlugin; info: PluginInfo }>();
@@ -137,6 +122,7 @@ export function createPluginHost(options: { preinstalledDir?: string; userDir: s
   let toolsByKey = new Map<string, RegisteredTool>();
   let toolsByMcpName = new Map<string, RegisteredTool>();
   let currentDependentsByProvider = new Map<string, InstalledPlugin[]>();
+  let scanErrors: PluginScanIssue[] = [];
   let reloadQueue: Promise<void> = Promise.resolve();
 
   async function importModule(plugin: DiscoveredPlugin): Promise<PluginModule> {
@@ -145,57 +131,77 @@ export function createPluginHost(options: { preinstalledDir?: string; userDir: s
     if (cached) return cached;
     const loaded = (await import(pathToFileURL(entryPath).href)) as { default?: unknown };
     if (!isValidPluginModule(loaded?.default)) {
-      throw new Error(`Invalid module export in ${entryPath}`);
+      throw new PluginRegistryError('INVALID_ARGUMENT', 'plugin.json.entry', `Invalid module export in ${entryPath}`,
+        `【待产品定】插件入口文件未导出合法模块：${plugin.manifest.entry}`);
     }
     moduleCache.set(entryPath, loaded.default);
     return loaded.default;
   }
 
-  function applyProviderDependents(provider: LoadedModule, candidates: InstalledPlugin[]): InstalledPlugin[] {
+  function applyProviderDependents(
+    provider: LoadedModule,
+    candidates: InstalledPlugin[],
+  ): { accepted: InstalledPlugin[]; rejected: Map<string, PluginScanIssue> } {
+    const rejected = new Map<string, PluginScanIssue>();
     try {
       provider.module.setDependents(candidates);
-      return candidates;
+      return { accepted: candidates, rejected };
     } catch {
       const accepted: InstalledPlugin[] = [];
       for (const candidate of candidates) {
         try {
           provider.module.setDependents([...accepted, candidate]);
           accepted.push(candidate);
-        } catch {
-          // Leave corrupted dependent disabled while preserving valid ones.
-          provider.module.setDependents(accepted);
+        } catch (err) {
+          const formatted = formatValidationError(err);
+          rejected.set(candidate.manifest.id, {
+            location: formatted.location,
+            reason: formatted.hint ?? formatted.message,
+          });
+          try {
+            provider.module.setDependents(accepted);
+          } catch {
+            // Preserve valid dependents list on best-effort basis.
+          }
         }
       }
-      return accepted;
+      return { accepted, rejected };
     }
   }
 
   async function reloadState(): Promise<void> {
     const scan = scanPlugins(options);
     const nextModules = new Map<string, LoadedModule>();
-    const brokenModuleIds = new Set<string>();
+    const brokenModuleReasons = new Map<string, PluginScanIssue>();
+    const nextScanErrors: PluginScanIssue[] = scan.uninstalledError ? [scan.uninstalledError] : [];
 
     for (const [id, plugin] of scan.merged) {
-      if (scan.uninstalled.has(id) || plugin.manifest.kind !== 'module') continue;
+      if (scan.uninstalled.has(id) || plugin.error || plugin.manifest.kind !== 'module') continue;
+      if (scan.uninstalledError && scan.preinstalled.has(id)) continue;
       if (plugin.source !== 'preinstalled') {
-        brokenModuleIds.add(id);
+        brokenModuleReasons.set(id, {
+          location: 'plugin.json.kind',
+          reason: '【待产品定】用户插件目录只允许安装只写文件的插件，带代码的插件只能来自软件预装目录。',
+        });
         continue;
       }
       try {
         const mod = await importModule(plugin);
         nextModules.set(id, { plugin, module: mod });
-      } catch {
-        brokenModuleIds.add(id);
+      } catch (err) {
+        const formatted = formatValidationError(err);
+        brokenModuleReasons.set(id, {
+          location: formatted.location === 'plugin' ? 'plugin.json.entry' : formatted.location,
+          reason: formatted.hint ?? formatted.message,
+        });
       }
     }
 
     const nextProviders = new Map<string, LoadedModule>();
-    for (const [id, loaded] of nextModules) {
+    for (const loaded of nextModules.values()) {
       for (const iface of loaded.plugin.manifest.provides ?? []) {
         if (!nextProviders.has(iface)) nextProviders.set(iface, loaded);
       }
-      // Validate self requires if any later.
-      void id;
     }
 
     const activeSet = new Map<string, { plugin: DiscoveredPlugin; info: PluginInfo }>();
@@ -205,9 +211,27 @@ export function createPluginHost(options: { preinstalledDir?: string; userDir: s
     const sortedEntries = [...scan.merged.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
     for (const [id, plugin] of sortedEntries) {
       if (scan.uninstalled.has(id)) continue;
-      const missingRequires = (plugin.manifest.requires ?? []).filter(req => !nextProviders.has(req));
-      const moduleLoaded = plugin.manifest.kind !== 'module' || (!brokenModuleIds.has(id) && nextModules.has(id));
-      const available = moduleLoaded && missingRequires.length === 0;
+
+      let issue: PluginScanIssue | undefined = plugin.error;
+      if (!issue && scan.uninstalledError && scan.preinstalled.has(id)) {
+        issue = scan.uninstalledError;
+      }
+      if (!issue) {
+        issue = brokenModuleReasons.get(id);
+      }
+      const missingRequires = !issue
+        ? (plugin.manifest.requires ?? []).filter(req => !nextProviders.has(req))
+        : [];
+      if (!issue && missingRequires.length > 0) {
+        issue = {
+          location: 'plugin.json.requires',
+          reason: `【待产品定】缺少所需接口：${missingRequires.join('、')}。`,
+        };
+      }
+
+      const available = issue === undefined &&
+        (plugin.manifest.kind !== 'module' || nextModules.has(id)) &&
+        missingRequires.length === 0;
       const info: PluginInfo = {
         id: plugin.manifest.id,
         version: plugin.manifest.version,
@@ -219,6 +243,7 @@ export function createPluginHost(options: { preinstalledDir?: string; userDir: s
         ...(plugin.manifest.provides !== undefined && { provides: plugin.manifest.provides }),
         ...(plugin.manifest.requires !== undefined && { requires: plugin.manifest.requires }),
         ...(missingRequires.length > 0 && { missingRequires }),
+        ...(issue !== undefined && { location: issue.location, reason: issue.reason }),
       };
       activeSet.set(id, { plugin, info });
       if (available && plugin.manifest.kind === 'template') {
@@ -235,19 +260,16 @@ export function createPluginHost(options: { preinstalledDir?: string; userDir: s
     }
 
     const nextAccepted = new Map<string, InstalledPlugin[]>();
-    const rejectedIds = new Set<string>();
     for (const [providerId, loaded] of nextModules) {
       const candidates = dependentsByProvider.get(providerId) ?? [];
-      const accepted = applyProviderDependents(loaded, candidates);
+      const { accepted, rejected } = applyProviderDependents(loaded, candidates);
       nextAccepted.set(providerId, accepted);
-      const acceptedIds = new Set(accepted.map(item => item.manifest.id));
-      for (const candidate of candidates) {
-        if (!acceptedIds.has(candidate.manifest.id)) rejectedIds.add(candidate.manifest.id);
+      for (const [id, issue] of rejected) {
+        const entry = activeSet.get(id);
+        if (entry) {
+          entry.info = { ...entry.info, available: false, location: issue.location, reason: issue.reason };
+        }
       }
-    }
-    for (const id of rejectedIds) {
-      const entry = activeSet.get(id);
-      if (entry) entry.info = { ...entry.info, available: false };
     }
 
     const nextToolsByKey = new Map<string, RegisteredTool>();
@@ -287,6 +309,7 @@ export function createPluginHost(options: { preinstalledDir?: string; userDir: s
     toolsByKey = nextToolsByKey;
     toolsByMcpName = nextToolsByMcp;
     currentDependentsByProvider = nextAccepted;
+    scanErrors = nextScanErrors;
   }
 
   function serialize<T>(fn: () => Promise<T>): Promise<T> {
@@ -344,9 +367,14 @@ export function createPluginHost(options: { preinstalledDir?: string; userDir: s
           available: false,
           ...(plugin.manifest.provides !== undefined && { provides: plugin.manifest.provides }),
           ...(plugin.manifest.requires !== undefined && { requires: plugin.manifest.requires }),
+          ...(plugin.error !== undefined && { location: plugin.error.location, reason: plugin.error.reason }),
         });
       }
       return all;
+    },
+
+    errors(): PluginScanIssue[] {
+      return [...scanErrors];
     },
 
     async install(sourcePath: string): Promise<PluginInfo> {
@@ -456,22 +484,19 @@ export function createPluginHost(options: { preinstalledDir?: string; userDir: s
         return dep.plugin.manifest;
       };
 
-      const checkCapabilities = (targetManifest: PluginManifest, requiredOp: 'organization.apply' | 'organization.read') => {
-        // Intersection of the loaded module plugin's capabilities, dependent manifest capabilities, and caller principal.
-        if (!allowsOperation(callerModule, requiredOp) || !allowsOperation(targetManifest, requiredOp)) {
-          pluginError('ACCESS_DENIED', 'plugin.capabilities',
-            `Plugin capability intersection denies ${requiredOp}`,
-            `【待产品定】插件能力交集不允许执行 ${requiredOp}。`);
-        }
-        if (caller.principal !== 'owner' && caller.principal !== 'role') {
-          pluginError('ACCESS_DENIED', 'caller', `Caller is not permitted for ${requiredOp}`);
-        }
-      };
-
+      let applySeq = 0;
       const hostPort = {
-        async apply(asPlugin: string, requestId: string, steps: ApplyStep[]) {
+        async apply(asPlugin: string, steps: ApplyStep[]) {
           const acting = resolveAsPlugin(asPlugin);
-          checkCapabilities(acting, 'organization.apply');
+          applySeq += 1;
+          const requestId = createHash('sha256')
+            .update(JSON.stringify([
+              'tools.call.apply',
+              caller.callerKey ?? `${caller.principal}:${caller.subjectId}`,
+              caller.commandId || randomUUID(),
+              applySeq,
+            ]))
+            .digest('hex');
           return caller.applyOrganization({
             asPlugin: { id: acting.id, version: acting.version },
             requestId,
@@ -479,7 +504,6 @@ export function createPluginHost(options: { preinstalledDir?: string; userDir: s
           });
         },
         async readOrg(orgId: string) {
-          checkCapabilities(callerModule, 'organization.read');
           return caller.readOrganization(orgId);
         },
       };
@@ -495,8 +519,8 @@ export function createPluginHost(options: { preinstalledDir?: string; userDir: s
       return {
         check(orgPluginId: string, query: ConstraintQuery, snapshot: OrgSnapshot): ConstraintCheckOutcome {
           const entry = activePlugins.get(orgPluginId);
-          // Uninstalled plugins are no longer asked (organizations stay intact).
-          if (!entry) return { allow: true };
+          // Uninstalled or unavailable plugins (missing interface, malformed manifest, rejected dependent) act as not installed.
+          if (!entry || !entry.info.available) return { allow: true };
           let checker: LoadedModule | undefined;
           if (entry.plugin.manifest.kind === 'module') {
             checker = activeModules.get(orgPluginId);
@@ -509,9 +533,7 @@ export function createPluginHost(options: { preinstalledDir?: string; userDir: s
               }
             }
           }
-          if (!entry.info.available || !checker?.module.check) {
-            return { allow: false, code: 'CONSTRAINT_UNAVAILABLE', pluginId: orgPluginId };
-          }
+          if (!checker?.module.check) return { allow: true };
           try {
             const answer = checker.module.check(orgPluginId, query, snapshot);
             if (!isRecord(answer) || typeof answer.allow !== 'boolean') {

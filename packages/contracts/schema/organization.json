@@ -792,7 +792,9 @@
         "available": {"type": "boolean"},
         "provides": {"type": "array", "items": {"type": "string", "minLength": 1}},
         "requires": {"type": "array", "items": {"type": "string", "minLength": 1}},
-        "missingRequires": {"type": "array", "items": {"type": "string", "minLength": 1}}
+        "missingRequires": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "reason": {"type": "string"},
+        "location": {"type": "string"}
       },
       "required": ["id", "version", "name", "description", "kind", "source", "available"]
     },
@@ -803,11 +805,21 @@
         "includeUninstalled": {"type": "boolean"}
       }
     },
+    "PluginScanError": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "location": {"type": "string", "minLength": 1},
+        "reason": {"type": "string", "minLength": 1}
+      },
+      "required": ["location", "reason"]
+    },
     "PluginListResult": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "plugins": {"type": "array", "items": {"$ref": "#/definitions/PluginInfo"}}
+        "plugins": {"type": "array", "items": {"$ref": "#/definitions/PluginInfo"}},
+        "errors": {"type": "array", "items": {"$ref": "#/definitions/PluginScanError"}}
       },
       "required": ["plugins"]
     },

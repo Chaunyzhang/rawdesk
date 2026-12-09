@@ -17,8 +17,14 @@ import type { InstalledPlugin, PluginManifest } from './plugin-api.js';
 
 export type PluginSourceOrigin = 'preinstalled' | 'user';
 
+export interface PluginScanIssue {
+  location: string;
+  reason: string;
+}
+
 export interface DiscoveredPlugin extends InstalledPlugin {
   source: PluginSourceOrigin;
+  error?: PluginScanIssue;
 }
 
 export interface PluginRegistryScan {
@@ -26,6 +32,7 @@ export interface PluginRegistryScan {
   user: ReadonlyMap<string, DiscoveredPlugin>;
   merged: ReadonlyMap<string, DiscoveredPlugin>;
   uninstalled: ReadonlySet<string>;
+  uninstalledError?: PluginScanIssue;
 }
 
 const UNINSTALLED_FILE = '.uninstalled.json';
@@ -39,16 +46,6 @@ const ALLOWED_MANIFEST_KEYS = new Set([
   'entry',
   'provides',
   'requires',
-  'capabilities',
-]);
-const FORBIDDEN_CAPABILITIES = new Set([
-  'budget.setLimit',
-  'privacy.setGrant',
-  'devices.pair',
-  'devices.unpair',
-  'approvals.setRules',
-  'approvals.approve',
-  'approvals.reject',
 ]);
 
 export class PluginRegistryError extends Error {
@@ -172,11 +169,6 @@ export function validatePluginManifest(pluginDir: string, source: PluginSourceOr
   }
   const provides = optionalStringArray(raw, 'provides', 'plugin.json');
   const requires = optionalStringArray(raw, 'requires', 'plugin.json');
-  const capabilities = optionalStringArray(raw, 'capabilities', 'plugin.json');
-  if (capabilities?.some(cap => FORBIDDEN_CAPABILITIES.has(cap))) {
-    fail('ACCESS_DENIED', 'plugin.json.capabilities', 'Plugin cannot request owner brake capabilities',
-      '【待产品定】插件不能申请敏感授权、额度或审批刹车能力。');
-  }
 
   if (kind === 'module') {
     if (source !== 'preinstalled') {
@@ -194,7 +186,6 @@ export function validatePluginManifest(pluginDir: string, source: PluginSourceOr
       entry,
       ...(provides !== undefined && { provides }),
       ...(requires !== undefined && { requires }),
-      ...(capabilities !== undefined && { capabilities }),
     };
   }
 
@@ -213,28 +204,50 @@ export function validatePluginManifest(pluginDir: string, source: PluginSourceOr
     description,
     kind,
     ...(requires !== undefined && { requires }),
-    ...(capabilities !== undefined && { capabilities }),
   };
 }
 
-function readUninstalledIds(userDir: string): Set<string> {
+function readUninstalledIds(userDir: string): { ids: Set<string>; error?: PluginScanIssue } {
   const marker = join(userDir, UNINSTALLED_FILE);
-  if (!existsSync(marker)) return new Set();
+  if (!existsSync(marker)) return { ids: new Set() };
   try {
     const parsed = JSON.parse(readFileSync(marker, 'utf8')) as { uninstalledIds?: unknown };
-    if (!Array.isArray(parsed?.uninstalledIds)) return new Set();
-    return new Set(parsed.uninstalledIds.filter((item): item is string => typeof item === 'string' && SAFE_PLUGIN_ID.test(item)));
-  } catch {
-    return new Set();
+    if (!isRecord(parsed) || !Array.isArray(parsed.uninstalledIds)) {
+      return {
+        ids: new Set(),
+        error: {
+          location: UNINSTALLED_FILE,
+          reason: '【待产品定】卸载记录文件 .uninstalled.json 格式无效，无法确认预装插件卸载状态。',
+        },
+      };
+    }
+    const ids = new Set<string>();
+    for (const item of parsed.uninstalledIds) {
+      if (typeof item !== 'string' || !SAFE_PLUGIN_ID.test(item)) {
+        return {
+          ids: new Set(),
+          error: {
+            location: UNINSTALLED_FILE,
+            reason: '【待产品定】卸载记录文件 .uninstalled.json 包含非法的插件标识。',
+          },
+        };
+      }
+      ids.add(item);
+    }
+    return { ids };
+  } catch (error) {
+    return {
+      ids: new Set(),
+      error: {
+        location: UNINSTALLED_FILE,
+        reason: `【待产品定】卸载记录文件 .uninstalled.json 读取失败：${error instanceof Error ? error.message : String(error)}`,
+      },
+    };
   }
 }
 
 function writeUninstalledIds(userDir: string, ids: ReadonlySet<string>): void {
   const marker = join(userDir, UNINSTALLED_FILE);
-  if (ids.size === 0) {
-    rmSync(marker, { force: true });
-    return;
-  }
   mkdirSync(userDir, { recursive: true, mode: 0o700 });
   const temp = join(userDir, `.uninstalled-${randomUUID()}.tmp`);
   try {
@@ -243,6 +256,29 @@ function writeUninstalledIds(userDir: string, ids: ReadonlySet<string>): void {
   } finally {
     rmSync(temp, { force: true });
   }
+}
+
+function fallbackManifest(pluginDir: string, dirName: string): PluginManifest {
+  try {
+    const raw = JSON.parse(readFileSync(join(pluginDir, 'plugin.json'), 'utf8')) as unknown;
+    if (isRecord(raw)) {
+      const id = typeof raw.id === 'string' && SAFE_PLUGIN_ID.test(raw.id) ? raw.id : dirName;
+      const version = typeof raw.version === 'string' && raw.version.trim().length > 0 ? raw.version : '0.0.0';
+      const name = typeof raw.name === 'string' && raw.name.trim().length > 0 ? raw.name : id;
+      const description = typeof raw.description === 'string' ? raw.description : '';
+      const kind = raw.kind === 'module' ? 'module' : 'template';
+      return { id, version, name, description, kind };
+    }
+  } catch {
+    // Use directory basename fallback when plugin.json cannot be parsed.
+  }
+  return {
+    id: SAFE_PLUGIN_ID.test(dirName) ? dirName : 'invalid-plugin',
+    version: '0.0.0',
+    name: dirName,
+    description: '',
+    kind: 'template',
+  };
 }
 
 function scanDirectory(dir: string | undefined, source: PluginSourceOrigin): Map<string, DiscoveredPlugin> {
@@ -262,15 +298,24 @@ function scanDirectory(dir: string | undefined, source: PluginSourceOrigin): Map
       stat = lstatSync(pluginDir);
       if (stat.isSymbolicLink()) stat = lstatSync(realpathSync(pluginDir));
     } catch {
+      found.set(entry.name, {
+        manifest: fallbackManifest(pluginDir, entry.name),
+        dir: pluginDir,
+        source,
+        error: { location: 'plugin.json', reason: `【待产品定】插件目录无法访问：${entry.name}。` },
+      });
       continue;
     }
     if (!stat.isDirectory()) continue;
-    if (!existsSync(join(pluginDir, 'plugin.json'))) continue;
     try {
       const manifest = validatePluginManifest(pluginDir, source, false);
       found.set(manifest.id, { manifest, dir: pluginDir, source });
-    } catch {
-      // Ignore malformed/disallowed entries during directory scan so valid plugins and the engine still boot.
+    } catch (err) {
+      const manifest = fallbackManifest(pluginDir, entry.name);
+      const issue = err instanceof PluginRegistryError
+        ? { location: err.location, reason: err.hint ?? err.message }
+        : { location: 'plugin.json', reason: `【待产品定】插件校验失败：${err instanceof Error ? err.message : String(err)}` };
+      found.set(manifest.id, { manifest, dir: pluginDir, source, error: issue });
     }
   }
   return found;
@@ -279,7 +324,7 @@ function scanDirectory(dir: string | undefined, source: PluginSourceOrigin): Map
 export function scanPlugins(options: { preinstalledDir?: string; userDir: string }): PluginRegistryScan {
   const preinstalled = scanDirectory(options.preinstalledDir, 'preinstalled');
   const user = scanDirectory(options.userDir, 'user');
-  const uninstalled = readUninstalledIds(options.userDir);
+  const { ids: uninstalled, error: uninstalledError } = readUninstalledIds(options.userDir);
   const merged = new Map<string, DiscoveredPlugin>(preinstalled);
   for (const [id, plugin] of user) {
     // Only preinstalled plugins may provide module code; user dir cannot inject module code for a preinstalled module id.
@@ -287,7 +332,13 @@ export function scanPlugins(options: { preinstalledDir?: string; userDir: string
     if (existing?.manifest.kind === 'module') continue;
     merged.set(id, plugin);
   }
-  return { preinstalled, user, merged, uninstalled };
+  return {
+    preinstalled,
+    user,
+    merged,
+    uninstalled,
+    ...(uninstalledError !== undefined && { uninstalledError }),
+  };
 }
 
 export function installPluginFiles(options: {
@@ -304,7 +355,7 @@ export function installPluginFiles(options: {
   const sourceReal = realpathSync(resolvedSource);
   const manifest = validatePluginManifest(sourceReal, 'user');
   const existingPreinstalled = scanDirectory(options.preinstalledDir, 'preinstalled').get(manifest.id);
-  if (existingPreinstalled?.manifest.kind === 'module') {
+  if (existingPreinstalled && !existingPreinstalled.error && existingPreinstalled.manifest.kind === 'module') {
     fail('INVALID_ARGUMENT', 'plugin.json.id', `Cannot override preinstalled module plugin ${manifest.id}`,
       `【待产品定】不能用用户目录插件覆盖预装模块插件 ${manifest.id}。`);
   }
@@ -321,8 +372,8 @@ export function installPluginFiles(options: {
   } finally {
     rmSync(staging, { recursive: true, force: true });
   }
-  const uninstalled = readUninstalledIds(options.userDir);
-  if (uninstalled.delete(manifest.id)) writeUninstalledIds(options.userDir, uninstalled);
+  const { ids: uninstalled, error: uninstalledError } = readUninstalledIds(options.userDir);
+  if (!uninstalledError && uninstalled.delete(manifest.id)) writeUninstalledIds(options.userDir, uninstalled);
   return { manifest, dir: destination, source: 'user' };
 }
 
@@ -332,15 +383,19 @@ export function uninstallPluginFiles(options: { preinstalledDir?: string; userDi
       `【待产品定】插件 id 不合法：${options.id}。`);
   }
   const scan = scanPlugins(options);
-  const presentInUser = scan.user.has(options.id);
+  const userEntry = scan.user.get(options.id);
+  const presentInUser = userEntry !== undefined;
   const presentInPreinstalled = scan.preinstalled.has(options.id);
+  if (presentInPreinstalled && scan.uninstalledError) {
+    fail('INVALID_ARGUMENT', scan.uninstalledError.location, scan.uninstalledError.reason, scan.uninstalledError.reason);
+  }
   const activelyInstalled = scan.merged.has(options.id) && !scan.uninstalled.has(options.id);
   if (!activelyInstalled && !presentInUser) {
     fail('NOT_FOUND', 'params.id', `Plugin not installed: ${options.id}`,
       `【待产品定】插件未安装：${options.id}。`);
   }
-  if (presentInUser) {
-    rmSync(join(options.userDir, options.id), { recursive: true, force: true });
+  if (userEntry) {
+    rmSync(userEntry.dir, { recursive: true, force: true });
   }
   if (presentInPreinstalled) {
     const next = new Set(scan.uninstalled);
@@ -356,6 +411,9 @@ export function restorePluginFiles(options: { preinstalledDir?: string; userDir:
       `【待产品定】插件 id 不合法：${options.id}。`);
   }
   const scan = scanPlugins(options);
+  if (scan.uninstalledError) {
+    fail('INVALID_ARGUMENT', scan.uninstalledError.location, scan.uninstalledError.reason, scan.uninstalledError.reason);
+  }
   const preinstalled = scan.preinstalled.get(options.id);
   if (!preinstalled) {
     fail('NOT_FOUND', 'params.id', `Preinstalled plugin not found: ${options.id}`,

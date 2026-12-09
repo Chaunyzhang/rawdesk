@@ -94,9 +94,9 @@ async function bootEngine(
   let stopped = false;
   const closed = once(child, 'close').then(() => { stopped = true; });
   cleanups.push(async () => {
+    await closeDispatch();
     if (!stopped && child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
     await closed;
-    await closeDispatch();
   });
   let stderr = '';
   child.stderr!.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
@@ -115,9 +115,9 @@ async function bootEngine(
   return {
     client: engineAt(endpoint, launch),
     async stop() {
+      await closeDispatch();
       if (!stopped && child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
       await closed;
-      await closeDispatch();
     },
   };
 }
@@ -248,6 +248,23 @@ describe('Slice-3H-03 E2E Exits 1, 2, 4, 5 on real engine process', () => {
     }) as { status: string; result: CallPluginToolResult };
     expect(cOrgB.status).toBe('applied');
 
+    // Replay tools.call with identical commandId -> returns original orgId without creating a duplicate org.
+    const replayFirst = await client1b.command({
+      protocolMajor: 1, commandId: 'org-replay-same', method: 'tools.call', target: world,
+      params: { pluginId: 'template-runner', name: 'templates.createOrganization', input: { templateId: 'template-company', name: '幂等验证' } },
+    }) as { status: string; result: CallPluginToolResult };
+    const replaySecond = await client1b.command({
+      protocolMajor: 1, commandId: 'org-replay-same', method: 'tools.call', target: world,
+      params: { pluginId: 'template-runner', name: 'templates.createOrganization', input: { templateId: 'template-company', name: '幂等验证' } },
+    }) as { status: string; result: CallPluginToolResult };
+    expect(replayFirst.status).toBe('applied');
+    expect(replaySecond.status).toBe('applied');
+    expect(replaySecond.result.output.orgId).toBe(replayFirst.result.output.orgId);
+    await expect(client1b.command({
+      protocolMajor: 1, commandId: 'org-replay-same', method: 'tools.call', target: world,
+      params: { pluginId: 'template-runner', name: 'templates.createOrganization', input: { templateId: 'template-company', name: '不同名字冲突' } },
+    })).rejects.toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
+
     const keysA = cOrgA.result.output.keys as Record<string, string>;
     const keysB = cOrgB.result.output.keys as Record<string, string>;
     const orgIdA = keysA.org!;
@@ -256,16 +273,17 @@ describe('Slice-3H-03 E2E Exits 1, 2, 4, 5 on real engine process', () => {
     expect(keysA['role:pm']).not.toBe(keysB['role:pm']);
     expect(keysA['role:worker']).not.toBe(keysB['role:worker']);
 
-    // Verify organization.read shows two distinct orgs with plugin metadata.
+    // Verify organization.read shows three distinct orgs (two initial + one idempotent replay) with plugin metadata.
     const roster = await client1b.query({
       protocolMajor: 1, commandId: 'r-two', method: 'organization.read', target: instance, params: {},
     }) as { worlds: CreatedOrganization[] };
     const orgs = roster.worlds[0]!.structure!.orgs!;
-    expect(orgs).toHaveLength(2);
+    expect(orgs).toHaveLength(3);
     expect(orgs.map(o => ({ displayName: o.displayName, plugin: o.plugin }))).toEqual(
       expect.arrayContaining([
         { displayName: '跨境电商', plugin: { id: 'template-company', version: '0.1.0' } },
         { displayName: '内容', plugin: { id: 'template-company', version: '0.1.0' } },
+        { displayName: '幂等验证', plugin: { id: 'template-company', version: '0.1.0' } },
       ]),
     );
 
@@ -348,7 +366,49 @@ describe('Slice-3H-03 E2E Exits 1, 2, 4, 5 on real engine process', () => {
     const spawnedWorker = workersRoster.workers.find(w => w.worker.role.roleId === delRcpt.result.worker.roleId);
     expect(spawnedWorker?.worker.baseRoleId).toBe(keysA['role:worker']!);
 
-    // Exit 4: Uninstall template-company -> orgs untouched, list reflects uninstall, orgChart falls back gracefully, then restore!
+    // Send a real DM before uninstalling template-company, then snapshot roster, bindings, and chats.
+    const workerRoleA: RoleAddress = { ...world, roleId: keysA['role:worker']! };
+    await client2.command({
+      protocolMajor: 1,
+      commandId: 'pm-chat-e4',
+      method: 'session.command',
+      target: world,
+      params: {
+        secret: pmSecret,
+        command: {
+          protocolMajor: 1,
+          commandId: 'pm-chat-e4',
+          method: 'conversation.send',
+          target: world,
+          params: { ...pmScope, recipients: [workerRoleA], messageId: 'msg-exit4-keep', body: '卸载前聊天记录留痕', workspace },
+        },
+      },
+    });
+
+    const stripSnapshot = (snap: unknown) => {
+      if (!snap || typeof snap !== 'object') return snap;
+      const obj = snap as Record<string, unknown>;
+      if (!obj.position || typeof obj.position !== 'object') return obj;
+      const { snapshotId: _s, watermark: _w, ...posRest } = obj.position as Record<string, unknown>;
+      return { ...obj, position: posRest };
+    };
+    const orgBefore = stripSnapshot(await client2.query({
+      protocolMajor: 1, commandId: 'e4-org-before', method: 'organization.read', target: instance, params: {},
+    }));
+    const bindingsBefore = stripSnapshot(await client2.query({
+      protocolMajor: 1, commandId: 'e4-agents-before', method: 'agents.bindings', target: world, params: {},
+    }));
+    const workersBefore = stripSnapshot(await client2.query({
+      protocolMajor: 1, commandId: 'e4-workers-before', method: 'organization.listWorkers', target: world, params: {},
+    }));
+    const chatPmBefore = stripSnapshot(await client2.query({
+      protocolMajor: 1, commandId: 'e4-chat-pm-before', method: 'conversation.read', target: pmRole, params: {},
+    }));
+    const chatWorkerBefore = stripSnapshot(await client2.query({
+      protocolMajor: 1, commandId: 'e4-chat-w-before', method: 'conversation.read', target: workerRoleA, params: {},
+    }));
+
+    // Exit 4: Uninstall template-company -> orgs/roles/bindings/workers/chats untouched item by item, list reflects uninstall, orgChart flat, then restore!
     const uninstalled = await client2.command({
       protocolMajor: 1, commandId: 'p-uninst', method: 'plugins.uninstall', target: instance, params: { id: 'template-company' },
     });
@@ -372,10 +432,11 @@ describe('Slice-3H-03 E2E Exits 1, 2, 4, 5 on real engine process', () => {
       trees: [],
     });
 
-    const rosterDuringUninstall = await client2.query({
-      protocolMajor: 1, commandId: 'r-kept', method: 'organization.read', target: instance, params: {},
-    }) as { worlds: CreatedOrganization[] };
-    expect(rosterDuringUninstall.worlds[0]!.structure!.orgs).toHaveLength(2);
+    expect(stripSnapshot(await client2.query({ protocolMajor: 1, commandId: 'e4-org-uninst', method: 'organization.read', target: instance, params: {} }))).toEqual(orgBefore);
+    expect(stripSnapshot(await client2.query({ protocolMajor: 1, commandId: 'e4-agents-uninst', method: 'agents.bindings', target: world, params: {} }))).toEqual(bindingsBefore);
+    expect(stripSnapshot(await client2.query({ protocolMajor: 1, commandId: 'e4-workers-uninst', method: 'organization.listWorkers', target: world, params: {} }))).toEqual(workersBefore);
+    expect(stripSnapshot(await client2.query({ protocolMajor: 1, commandId: 'e4-chat-pm-uninst', method: 'conversation.read', target: pmRole, params: {} }))).toEqual(chatPmBefore);
+    expect(stripSnapshot(await client2.query({ protocolMajor: 1, commandId: 'e4-chat-w-uninst', method: 'conversation.read', target: workerRoleA, params: {} }))).toEqual(chatWorkerBefore);
 
     const restored = await client2.command({
       protocolMajor: 1, commandId: 'p-rest', method: 'plugins.restore', target: instance, params: { id: 'template-company' },
@@ -387,6 +448,12 @@ describe('Slice-3H-03 E2E Exits 1, 2, 4, 5 on real engine process', () => {
       protocolMajor: 1, commandId: 'chart-rest', method: 'tools.call', target: world, params: { name: 'templates.orgChart', input: { orgId: orgIdA } },
     }) as { status: string; result: CallPluginToolResult };
     expect(chartRestored.result.output).toMatchObject({ templateInstalled: true });
+
+    expect(stripSnapshot(await client2.query({ protocolMajor: 1, commandId: 'e4-org-rest', method: 'organization.read', target: instance, params: {} }))).toEqual(orgBefore);
+    expect(stripSnapshot(await client2.query({ protocolMajor: 1, commandId: 'e4-agents-rest', method: 'agents.bindings', target: world, params: {} }))).toEqual(bindingsBefore);
+    expect(stripSnapshot(await client2.query({ protocolMajor: 1, commandId: 'e4-workers-rest', method: 'organization.listWorkers', target: world, params: {} }))).toEqual(workersBefore);
+    expect(stripSnapshot(await client2.query({ protocolMajor: 1, commandId: 'e4-chat-pm-rest', method: 'conversation.read', target: pmRole, params: {} }))).toEqual(chatPmBefore);
+    expect(stripSnapshot(await client2.query({ protocolMajor: 1, commandId: 'e4-chat-w-rest', method: 'conversation.read', target: workerRoleA, params: {} }))).toEqual(chatWorkerBefore);
 
     // Exit 5: Install new valid custom template folder & create org; 3 invalid fixtures fail cleanly with file + location.
     const customTpl = makeTmp('rd-3h03-custom-');

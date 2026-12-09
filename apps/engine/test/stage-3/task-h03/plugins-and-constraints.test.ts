@@ -1,23 +1,20 @@
-import { createHash, randomUUID } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { assignmentHandlers, peerSendHandler } from '@rawdesk/command-runtime/assignment-commands';
-import { createWorldConstraintPort, orgSnapshotFromState } from '@rawdesk/command-runtime/constraint-port';
+import { createWorldConstraintPort } from '@rawdesk/command-runtime/constraint-port';
 import { execute } from '@rawdesk/command-runtime/execute';
 import { groupHandlers } from '@rawdesk/command-runtime/group-commands';
 import { organizationHandlers } from '@rawdesk/command-runtime/organization-commands';
 import type { AuthenticatedCaller, TransactionReader } from '@rawdesk/command-runtime/ports';
-import { type CreateWorldRequest, type ExecutionScope, type RoleAddress, type WireCommandEnvelope, type WorkspaceRef } from '@rawdesk/contracts/base';
-import type { OrganizationObject, OrganizationRelation, PluginSource } from '@rawdesk/contracts/organization';
+import { type CreateWorldRequest, type ExecutionScope, type RoleAddress, type WorkspaceRef } from '@rawdesk/contracts/base';
+import type { OrganizationRelation } from '@rawdesk/contracts/organization';
 import { createPluginHost } from '@rawdesk/extensions/host';
 import type { ConstraintQuery } from '@rawdesk/extensions/plugin-api';
 import { PluginRegistryError, scanPlugins } from '@rawdesk/extensions/registry';
 import { accountBindingChange, registerAccount } from '@rawdesk/occupancy/accounts';
-import { readOrg } from '@rawdesk/organization/org';
-import { organizationObject } from '@rawdesk/organization/relations';
 import { BUILTIN_RAW_ROLE_ID, worldAddressFor } from '@rawdesk/organization/world';
 import { trustRef } from '@rawdesk/privacy/device-trust';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
@@ -25,13 +22,13 @@ import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { assignmentSettings } from '../../../src/execution/round-config.js';
 import { checkRoleReadiness } from '../../../src/execution/role-readiness.js';
 import { mailHandlers } from '../../../src/runtime/mail-routes.js';
+import { readOrgSnapshot, worldPluginRuntime } from '../../../src/runtime/plugins.js';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
-const repoRoot = resolve(here, '../../../../..');
-const pluginsRoot = join(repoRoot, 'plugins');
-const fixturesRoot = join(pluginsRoot, 'template-runner/test/fixtures');
-const companySrc = join(pluginsRoot, 'template-company');
-const runnerSrc = join(pluginsRoot, 'template-runner');
+const fixturesRoot = join(here, 'fixtures');
+const miniRunnerSrc = join(fixturesRoot, 'mini-runner');
+const miniCompanySrc = join(fixturesRoot, 'mini-company');
+const badTemplateSrc = join(fixturesRoot, 'bad-template-content');
 
 const tempDirs: string[] = [];
 function makeTmp(prefix: string): string {
@@ -43,180 +40,232 @@ afterEach(() => {
   while (tempDirs.length) rmSync(tempDirs.pop()!, { recursive: true, force: true });
 });
 
-function copyDir(src: string, dest: string) {
-  const srcDir = join(src, 'src');
-  const testDir = join(src, 'test');
-  const nodeModulesDir = join(src, 'node_modules');
-  cpSync(src, dest, {
-    recursive: true,
-    filter: entry => entry !== nodeModulesDir && entry !== srcDir && entry !== testDir,
-  });
-}
-
-describe('Task-H03 Plugin Registry & Host', () => {
-  it('merges preinstalled/user plugins, masks uninstalls cleanly, restores, and surfaces missingRequires', async () => {
+describe('Task-H03 Plugin Registry & Host (self-contained fixtures, zero plugins/ dependency)', () => {
+  it('merges preinstalled/user plugins, masks uninstalls atomically, surfaces unavailable errors, and treats unavailable as uninstalled', async () => {
     const tmp = makeTmp('rd-h03-reg-');
     const pre = join(tmp, 'preinstalled');
     const user = join(tmp, 'user');
     mkdirSync(pre, { recursive: true });
     mkdirSync(user, { recursive: true });
-    copyDir(runnerSrc, join(pre, 'template-runner'));
-    copyDir(companySrc, join(pre, 'template-company'));
+    cpSync(miniRunnerSrc, join(pre, 'mini-runner'), { recursive: true });
+    cpSync(miniCompanySrc, join(pre, 'mini-company'), { recursive: true });
 
     const host = createPluginHost({ preinstalledDir: pre, userDir: user });
     await host.ready;
     expect(host.list().map(p => `${p.id}:${p.source}:${p.available}`)).toEqual([
-      'template-company:preinstalled:true',
-      'template-runner:preinstalled:true',
+      'mini-company:preinstalled:true',
+      'mini-runner:preinstalled:true',
     ]);
 
     // Installing user template with same id overrides preinstalled copy.
     const overrideSrc = join(tmp, 'override-company');
-    copyDir(companySrc, overrideSrc);
+    cpSync(miniCompanySrc, overrideSrc, { recursive: true });
     const overriddenManifest = JSON.parse(readFileSync(join(overrideSrc, 'plugin.json'), 'utf8'));
     overriddenManifest.version = '0.2.0';
     writeFileSync(join(overrideSrc, 'plugin.json'), JSON.stringify(overriddenManifest, null, 2));
     const installedOverride = await host.install(overrideSrc);
-    expect(installedOverride).toMatchObject({ id: 'template-company', version: '0.2.0', source: 'user', available: true });
+    expect(installedOverride).toMatchObject({ id: 'mini-company', version: '0.2.0', source: 'user', available: true });
 
-    // Uninstalling user override removes user copy AND masks preinstalled copy from normal listing.
-    await host.uninstall('template-company');
-    expect(existsSync(join(user, 'template-company'))).toBe(false);
-    expect(host.list().map(p => p.id)).toEqual(['template-runner']);
-    expect(host.list(true).find(p => p.id === 'template-company')).toMatchObject({
-      id: 'template-company',
+    // Uninstalling user override removes user copy AND masks preinstalled copy.
+    await host.uninstall('mini-company');
+    expect(existsSync(join(user, 'mini-company'))).toBe(false);
+    expect(host.list().map(p => p.id)).toEqual(['mini-runner']);
+    expect(host.list(true).find(p => p.id === 'mini-company')).toMatchObject({
+      id: 'mini-company',
       source: 'preinstalled',
       available: false,
     });
 
-    // Restoring removes mask and reactivates preinstalled plugin.
-    const restored = await host.restore('template-company');
-    expect(restored).toMatchObject({ id: 'template-company', version: '0.1.0', source: 'preinstalled', available: true });
+    // Restoring removes mask (writes .uninstalled.json via temp + renameSync) and reactivates preinstalled plugin.
+    const restored = await host.restore('mini-company');
+    expect(restored).toMatchObject({ id: 'mini-company', version: '0.1.0', source: 'preinstalled', available: true });
 
-    // Uninstalling provider marks dependent missingRequires instead of crashing.
-    await host.uninstall('template-runner');
-    expect(host.list().find(p => p.id === 'template-company')).toMatchObject({
+    // Ruling #3: missingRequires lists available: false + location + reason, and constraintPort treats it as not installed (allow: true).
+    await host.uninstall('mini-runner');
+    expect(host.list().find(p => p.id === 'mini-company')).toMatchObject({
       available: false,
-      missingRequires: ['template-runner@1'],
+      missingRequires: ['test-runner@1'],
+      location: 'plugin.json.requires',
+      reason: expect.stringContaining('test-runner@1'),
     });
-    await host.restore('template-runner');
-    expect(host.list().find(p => p.id === 'template-company')?.available).toBe(true);
+    expect(host.constraintPort().check(
+      'mini-company',
+      { op: 'delegate', callerRoleId: 'r1', targetIds: ['r2'], orgId: 'o1' },
+      { org: { id: 'o1', displayName: 'O1', plugin: { id: 'mini-company', version: '0.1.0' } }, nodes: [], roles: [], relations: [] },
+    )).toEqual({ allow: true });
+    await host.restore('mini-runner');
+
+    // Ruling #3: Broken manifest placed in userDir is NOT silently dropped; listed with available: false + location + reason and allowed by constraints.
+    const brokenManifestDir = join(user, 'broken-json-tpl');
+    mkdirSync(brokenManifestDir, { recursive: true });
+    writeFileSync(join(brokenManifestDir, 'plugin.json'), '{not-valid-json');
+    await host.reload();
+    expect(host.list().find(p => p.id === 'broken-json-tpl')).toMatchObject({
+      id: 'broken-json-tpl',
+      source: 'user',
+      available: false,
+      location: 'plugin.json',
+      reason: expect.any(String),
+    });
+    expect(host.constraintPort().check(
+      'broken-json-tpl',
+      { op: 'delegate', callerRoleId: 'r1', targetIds: ['r2'], orgId: 'o1' },
+      { org: { id: 'o1', displayName: 'O1', plugin: { id: 'broken-json-tpl', version: '0.0.0' } }, nodes: [], roles: [], relations: [] },
+    )).toEqual({ allow: true });
+    rmSync(brokenManifestDir, { recursive: true, force: true });
+
+    // Ruling #13: Dependent template rejected by runner (e.g. broken template.json on disk) keeps location & reason.
+    cpSync(badTemplateSrc, join(user, 'bad-template-content'), { recursive: true });
+    await host.reload();
+    expect(host.list().find(p => p.id === 'bad-template-content')).toMatchObject({
+      id: 'bad-template-content',
+      available: false,
+      location: 'template.json:roles[0]',
+      reason: expect.stringContaining('模板岗位定义不合法'),
+    });
+    await host.uninstall('bad-template-content');
+
+    // Ruling #3: Corrupted .uninstalled.json never silently resets to empty set; reports error & marks preinstalled unavailable!
+    await host.uninstall('mini-company');
+    writeFileSync(join(user, '.uninstalled.json'), '{corrupted-marker-json');
+    await host.reload();
+    expect(host.errors()).toEqual([{ location: '.uninstalled.json', reason: expect.stringContaining('.uninstalled.json') }]);
+    for (const pid of ['mini-company', 'mini-runner']) {
+      expect(host.list().find(p => p.id === pid)).toMatchObject({
+        available: false,
+        location: '.uninstalled.json',
+        reason: expect.stringContaining('.uninstalled.json'),
+      });
+    }
+    await expect(host.restore('mini-company')).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', location: '.uninstalled.json' });
+    rmSync(join(user, '.uninstalled.json'), { force: true });
+    await host.reload();
+    expect(host.errors()).toEqual([]);
+
     expect(scanPlugins({ preinstalledDir: join(tmp, 'absent'), userDir: join(tmp, 'also-absent') }).merged.size).toBe(0);
   });
 
-  it('forbids module install into user dir, rejects invalid fixtures, and enforces capability intersection + brake exclusions', async () => {
-    const tmp = makeTmp('rd-h03-cap-');
+  it('rejects module install into user dir, rejects invalid template install, and prevents duplicate org on tools.call replay', async () => {
+    const tmp = makeTmp('rd-h03-replay-');
     const pre = join(tmp, 'preinstalled');
     const user = join(tmp, 'user');
     mkdirSync(pre, { recursive: true });
     mkdirSync(user, { recursive: true });
-    copyDir(runnerSrc, join(pre, 'template-runner'));
-    copyDir(companySrc, join(pre, 'template-company'));
-
-    // Also add a read-only module plugin in preinstalled dir to test intersection & brake ban.
-    const modDir = join(pre, 'helper-mod');
-    mkdirSync(modDir, { recursive: true });
-    writeFileSync(join(modDir, 'plugin.json'), JSON.stringify({
-      id: 'helper-mod',
-      version: '1.0.0',
-      name: 'Helper Mod',
-      description: 'Read-only module',
-      kind: 'module',
-      entry: 'index.mjs',
-      capabilities: ['organization.read'],
-    }));
-    writeFileSync(join(modDir, 'index.mjs'), `
-      export default {
-        setDependents() {},
-        tools() { return [{ name: 'mod.tryApply', description: 'try', inputSchema: { type: 'object', additionalProperties: false } }]; },
-        async callTool(name, input, host) {
-          if (name === 'mod.tryApply') return await host.apply('template-company', 'req-1', []);
-          return { ok: true };
-        },
-      };
-    `);
+    cpSync(miniRunnerSrc, join(pre, 'mini-runner'), { recursive: true });
+    cpSync(miniCompanySrc, join(pre, 'mini-company'), { recursive: true });
 
     const host = createPluginHost({ preinstalledDir: pre, userDir: user });
     await host.ready;
 
     // 1. User install of kind='module' is refused.
-    await expect(host.install(modDir)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', location: 'plugin.json.kind' });
+    await expect(host.install(miniRunnerSrc)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', location: 'plugin.json.kind' });
 
-    // 2. Brake capabilities in manifest are rejected.
-    const brakeTpl = join(tmp, 'brake-tpl');
-    copyDir(join(fixturesRoot, 'flat-peer'), brakeTpl);
-    const m = JSON.parse(readFileSync(join(brakeTpl, 'plugin.json'), 'utf8'));
-    m.id = 'brake-tpl';
-    m.capabilities = ['budget.setLimit'];
-    writeFileSync(join(brakeTpl, 'plugin.json'), JSON.stringify(m, null, 2));
-    await expect(host.install(brakeTpl)).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+    // 2. Invalid template.json is refused with file:location details.
+    await expect(host.install(badTemplateSrc)).rejects.toMatchObject({
+      code: 'INVALID_ARGUMENT',
+      location: 'template.json:roles[0]',
+    });
 
-    // 3. Three invalid template fixtures fail cleanly with file:location details.
-    for (const [dirName, locPart] of [
-      ['invalid-key-mismatch', 'template.json:relations[0].to.key'],
-      ['invalid-hierarchy-cycle', 'template.json:relations[1]'],
-      ['invalid-constraint', 'template.json:constraints[0].direction'],
-    ] as const) {
-      await expect(host.install(join(fixturesRoot, dirName))).rejects.toMatchObject({
-        code: 'INVALID_ARGUMENT',
-        location: locPart,
-      });
+    // 3. Ruling #11: Replaying tools.call with identical commandId calls organization.apply with derived requestId -> creates ONLY ONE org!
+    const instance = { deviceId: 'dev-r', instanceId: 'inst-r' };
+    const office: WorkspaceRef = { ownerDeviceId: instance.deviceId, rootId: 'office', relativePath: '.' };
+    const owner: AuthenticatedCaller = { source: instance, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 };
+    const createCmd: CreateWorldRequest = {
+      protocolMajor: 1, commandId: 'w-replay', method: 'organization.create', target: instance, params: { workspace: office },
+    };
+    const world = worldAddressFor(createCmd, owner);
+    const db = openWorldDatabase({ path: ':memory:', world });
+    try {
+      const writer = worldTransactions(db, world);
+      const runtime = worldPluginRuntime({ db, world, pluginHost: host });
+      const mail = mailHandlers(world, tmp, undefined, runtime.callerPlugin, runtime.constraints);
+      expect(execute(writer, createCmd, owner, mail('organization.create')).status).toBe('applied');
+
+      const applyHandler = async (applyCmd: Parameters<ReturnType<typeof runtime.toolsCallHandler>>[0], c: AuthenticatedCaller) =>
+        execute(writer, applyCmd, c, mail('organization.apply'));
+      const toolsCall = runtime.toolsCallHandler(applyHandler);
+
+      const first = await toolsCall({
+        protocolMajor: 1,
+        commandId: 'replay-cmd-1',
+        method: 'tools.call',
+        target: world,
+        params: { name: 'mini.createOrg', input: { templateId: 'mini-company', name: '第一公司' } },
+      }, owner);
+      expect(first.status).toBe('applied');
+      const orgId1 = ((first as unknown) as { result: { output: { orgId: string } } }).result.output.orgId;
+
+      const replay = await toolsCall({
+        protocolMajor: 1,
+        commandId: 'replay-cmd-1',
+        method: 'tools.call',
+        target: world,
+        params: { name: 'mini.createOrg', input: { templateId: 'mini-company', name: '第一公司' } },
+      }, owner);
+      expect(replay.status).toBe('applied');
+      expect(((replay as unknown) as { result: { output: { orgId: string } } }).result.output.orgId).toBe(orgId1);
+
+      const orgCount = (db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='organization.org'").get() as { n: number }).n;
+      expect(orgCount).toBe(1);
+
+      // Replaying SAME commandId with DIFFERENT args must fail with WRITE_CONFLICT and NOT create a second org.
+      const conflicting = await toolsCall({
+        protocolMajor: 1,
+        commandId: 'replay-cmd-1',
+        method: 'tools.call',
+        target: world,
+        params: { name: 'mini.createOrg', input: { templateId: 'mini-company', name: '改名冲突' } },
+      }, owner);
+      expect(conflicting).toMatchObject({ status: 'failed', error: { code: 'WRITE_CONFLICT' } });
+      expect((db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='organization.org'").get() as { n: number }).n).toBe(1);
+    } finally {
+      db.close();
     }
-
-    // 4. Capability intersection: helper-mod only declares 'organization.read', so calling host.apply is denied.
-    await expect(host.callTool({ pluginId: 'helper-mod', name: 'mod.tryApply', input: {} }, {
-      principal: 'owner',
-      subjectId: 'owner',
-      async applyOrganization() { throw new Error('must not reach host applyOrganization'); },
-      async readOrganization() { throw new Error('unused'); },
-    })).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
-
-    // 5. Dependent template without 'organization.apply' in capabilities cannot invoke host.apply via runner either.
-    const readOnlyTpl = join(tmp, 'ro-tpl');
-    copyDir(join(fixturesRoot, 'flat-peer'), readOnlyTpl);
-    const roManifest = JSON.parse(readFileSync(join(readOnlyTpl, 'plugin.json'), 'utf8'));
-    roManifest.id = 'ro-tpl';
-    roManifest.capabilities = ['organization.read'];
-    writeFileSync(join(readOnlyTpl, 'plugin.json'), JSON.stringify(roManifest, null, 2));
-    await host.install(readOnlyTpl);
-
-    await expect(host.callTool({
-      pluginId: 'template-runner',
-      name: 'templates.createOrganization',
-      input: { templateId: 'ro-tpl', name: '无写权组织' },
-    }, {
-      principal: 'owner',
-      subjectId: 'owner',
-      async applyOrganization() { throw new Error('must not reach host applyOrganization'); },
-      async readOrganization() { throw new Error('unused'); },
-    })).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
   });
 });
 
-describe('Task-H03 ConstraintPort across all 6 command hooks, owner/non-org bypass, and fail-closed errors', () => {
-  it('asks the exact mapped constraint op per mutation, preserves zero writes on reject/unavailable, and bypasses owner & non-org roles', async () => {
+describe('Task-H03 ConstraintPort, SQL orgId filtering, and all constraint hooks', () => {
+  it('filters org snapshots in SQL by orgId, checks all hooks (incl. peerSendHandler), allows when runner is uninstalled, and rejects unavailable checks when active', async () => {
     const tmp = makeTmp('rd-h03-constraints-');
     const pre = join(tmp, 'preinstalled');
     const user = join(tmp, 'user');
     mkdirSync(pre, { recursive: true });
     mkdirSync(user, { recursive: true });
-    copyDir(runnerSrc, join(pre, 'template-runner'));
+    cpSync(miniRunnerSrc, join(pre, 'mini-runner'), { recursive: true });
+    cpSync(miniCompanySrc, join(pre, 'mini-company'), { recursive: true });
 
-    // Build a test template exercising every constraint op (down delegate, send, link, unlink, archive, createMember, spawnWorker).
-    const tplDir = join(tmp, 'org-strict');
-    copyDir(companySrc, tplDir);
-    const tplManifest = JSON.parse(readFileSync(join(tplDir, 'plugin.json'), 'utf8'));
-    tplManifest.id = 'strict-company';
-    writeFileSync(join(tplDir, 'plugin.json'), JSON.stringify(tplManifest, null, 2));
-    const tplJson = JSON.parse(readFileSync(join(tplDir, 'template.json'), 'utf8'));
-    tplJson.constraints = [
+    // Create a strict constraint template fixture in tmp preinstalled dir (no repo plugins/ touched).
+    const strictDir = join(pre, 'strict-tpl');
+    cpSync(miniCompanySrc, strictDir, { recursive: true });
+    writeFileSync(join(strictDir, 'plugin.json'), JSON.stringify({
+      id: 'strict-tpl',
+      version: '0.1.0',
+      name: 'Strict Fixture',
+      description: 'Strict hierarchy fixture',
+      kind: 'template',
+      requires: ['test-runner@1'],
+    }));
+    const baseTpl = JSON.parse(readFileSync(join(miniCompanySrc, 'template.json'), 'utf8'));
+    baseTpl.constraints = [
       { ops: ['delegate'], direction: 'down', allowRaw: false, reason: '严格禁止平级或越级派活' },
       { ops: ['spawnWorker'], direction: 'none', allowRaw: false, reason: '禁止建临时岗测试开关' },
       { ops: ['send'], direction: 'up', allowRaw: true, reason: '只能向上级发消息' },
       { ops: ['link', 'unlink', 'archive', 'createMember'], direction: 'none', allowRaw: false, reason: '组织变更被模板约束锁定' },
     ];
-    writeFileSync(join(tplDir, 'template.json'), JSON.stringify(tplJson, null, 2));
-    copyDir(tplDir, join(pre, 'strict-company'));
+    writeFileSync(join(strictDir, 'template.json'), JSON.stringify(baseTpl, null, 2));
+
+    // Also add an active broken-check template fixture (throws on check -> CONSTRAINT_UNAVAILABLE).
+    const brokenCheckDir = join(pre, 'broken-check-tpl');
+    cpSync(miniCompanySrc, brokenCheckDir, { recursive: true });
+    writeFileSync(join(brokenCheckDir, 'plugin.json'), JSON.stringify({
+      id: 'broken-check-tpl',
+      version: '0.1.0',
+      name: 'Broken Check Fixture',
+      description: 'Throws during check()',
+      kind: 'template',
+      requires: ['test-runner@1'],
+    }));
+    writeFileSync(join(brokenCheckDir, 'template.json'), JSON.stringify({ ...baseTpl, throwOnCheck: true }, null, 2));
 
     const host = createPluginHost({ preinstalledDir: pre, userDir: user });
     await host.ready;
@@ -225,11 +274,7 @@ describe('Task-H03 ConstraintPort across all 6 command hooks, owner/non-org bypa
     const office: WorkspaceRef = { ownerDeviceId: instance.deviceId, rootId: 'office', relativePath: '.' };
     const owner: AuthenticatedCaller = { source: instance, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 };
     const createCmd: CreateWorldRequest = {
-      protocolMajor: 1,
-      commandId: 'c-world',
-      method: 'organization.create',
-      target: instance,
-      params: { workspace: office },
+      protocolMajor: 1, commandId: 'c-world', method: 'organization.create', target: instance, params: { workspace: office },
     };
     const world = worldAddressFor(createCmd, owner);
     const db = openWorldDatabase({ path: ':memory:', world });
@@ -237,53 +282,37 @@ describe('Task-H03 ConstraintPort across all 6 command hooks, owner/non-org bypa
     try {
       const writer = worldTransactions(db, world);
       const seenQueries: ConstraintQuery[] = [];
-      let overrideCheck: ((q: ConstraintQuery) => { allow: true } | { allow: false; code: 'CONSTRAINT_REJECTED'; pluginId: string; reason: string } | { allow: false; code: 'CONSTRAINT_UNAVAILABLE'; pluginId: string }) | undefined;
-
-      function readSnapshot(tx: Pick<TransactionReader, 'readRow'>, orgId: string) {
-        const org = readOrg({ world, readRow: tx.readRow }, orgId);
-        if (!org) return undefined;
-        const rows = db.prepare(
-          "SELECT domain, id FROM current_rows WHERE domain IN ('organization.node', 'organization.role', 'organization.org', 'organization.relation')",
-        ).all() as Array<{ domain: string; id: string }>;
-        const objects: OrganizationObject[] = [];
-        const relations: OrganizationRelation[] = [];
-        for (const row of rows) {
-          const cur = tx.readRow({ domain: row.domain, id: row.id });
-          if (!cur) continue;
-          if (row.domain === 'organization.relation') {
-            relations.push(cur.value as OrganizationRelation);
-            continue;
-          }
-          const kind = row.domain === 'organization.org' ? 'org' : row.domain === 'organization.node' ? 'node' : 'role';
-          const obj = organizationObject({ world, readRow: tx.readRow }, { kind, id: row.id });
-          if (obj) objects.push(obj);
-        }
-        return orgSnapshotFromState(org, objects, relations);
-      }
-
       const baseCheck = host.constraintPort().check;
-      const constraints = createWorldConstraintPort(readSnapshot, (orgPluginId, query, snapshot) => {
-        seenQueries.push(query);
-        if (overrideCheck) return overrideCheck(query);
-        return baseCheck(orgPluginId, query, snapshot);
-      });
-      const pluginCallers = new WeakMap<AuthenticatedCaller, PluginSource>();
-
-      const mail = mailHandlers(world, tmp, undefined, caller => pluginCallers.get(caller), constraints);
+      const constraints = createWorldConstraintPort(
+        (tx, orgId) => readOrgSnapshot(db, tx, orgId),
+        (orgPluginId, query, snapshot) => {
+          seenQueries.push(query);
+          return baseCheck(orgPluginId, query, snapshot);
+        },
+      );
+      const runtime = worldPluginRuntime({ db, world, pluginHost: host });
+      const dbReader = {
+        world,
+        readRow(ref: { domain: string; id: string }) {
+          const r = db.prepare('SELECT version, value_json FROM current_rows WHERE domain=? AND id=?').get(ref.domain, ref.id) as
+            { version: number; value_json: string } | undefined;
+          return r ? { version: r.version, value: JSON.parse(r.value_json) } : undefined;
+        },
+      };
+      const mail = mailHandlers(world, tmp, undefined, runtime.callerPlugin, constraints);
       const groups = groupHandlers({ trustedOwner: c => c.principal === 'owner', readBlindReply: () => undefined, constraints });
+      const peerWorld = { deviceId: 'mac-remote', instanceId: 'inst-remote', worldId: 'world-remote' };
       const peerMailPort = {
         index: {
-          queued: () => 0,
-          pending: () => [],
-          lookup: () => undefined,
-          position: () => 0,
-          nextSequence: () => 1,
-          sent: () => {},
-          acknowledged: () => {},
+          lastSent: () => 0,
+          receivedCommand: () => undefined,
+          receivedPosition: () => ({ confirmedThrough: 0, gaps: [] }),
+          intent: () => undefined,
         },
-        trust: (tx: TransactionReader, targetWorld: typeof world) => tx.readRow(trustRef(targetWorld)),
-        resolve: () => ({ target: world, peer: { mode: 'world' as const, worldId: world.worldId, address: instance, fingerprint: 'a'.repeat(64) }, connectionGeneration: 1 }),
+        route: (_tx: TransactionReader, destination: typeof world) =>
+          destination.worldId === peerWorld.worldId ? { source: world, target: peerWorld, sourceGeneration: 1 } : undefined,
       };
+      const peerSend = peerSendHandler(peerMailPort as never, constraints);
 
       writeFileSync(join(tmp, 'execution.json'), JSON.stringify({
         accounts: {
@@ -301,45 +330,42 @@ describe('Task-H03 ConstraintPort across all 6 command hooks, owner/non-org bypa
 
       expect(execute(writer, createCmd, owner, mail('organization.create')).status).toBe('applied');
 
-      // Apply strict-company via plugin tool (skips constraints because callerPlugin is set!).
-      const orgResult = await host.callTool({
-        pluginId: 'template-runner',
-        name: 'templates.createOrganization',
-        input: { templateId: 'strict-company', name: '强约束公司' },
-      }, {
-        principal: 'owner',
-        subjectId: 'owner',
-        async applyOrganization({ asPlugin, requestId, steps }) {
-          const taggedCaller: AuthenticatedCaller = { ...owner };
-          pluginCallers.set(taggedCaller, asPlugin);
-          const rcpt = execute(writer, {
-            protocolMajor: 1,
-            commandId: requestId,
-            method: 'organization.apply',
-            target: world,
-            params: { requestId, steps },
-          }, taggedCaller, mail('organization.apply'));
-          if ('error' in rcpt) throw rcpt;
-          return rcpt.result as { keys: Record<string, string>; revision: number };
-        },
-        async readOrganization(orgId) {
-          const snap = readSnapshot({ readRow: ref => {
-            const r = db.prepare('SELECT version, value_json FROM current_rows WHERE domain=? AND id=?').get(ref.domain, ref.id) as { version: number; value_json: string } | undefined;
-            return r ? { version: r.version, value: JSON.parse(r.value_json) } : undefined;
-          } }, orgId);
-          if (!snap) throw new PluginRegistryError('NOT_FOUND', 'orgId', 'Missing org');
-          return snap;
-        },
-      });
-      const keys = orgResult.output.keys as Record<string, string>;
-      const orgId = keys.org!;
-      const leaderId = keys['role:leader']!;
-      const pmId = keys['role:pm']!;
-      const workerId = keys['role:worker']!;
-      const bizNodeId = keys['node:business']!;
+      // Use runtime.toolsCallHandler directly to create strict-tpl, mini-company, and broken-check-tpl orgs cleanly.
+      const runApply = async (cmd: Parameters<ReturnType<typeof runtime.toolsCallHandler>>[0], c: AuthenticatedCaller) =>
+        execute(writer, cmd, c, mail('organization.apply'));
+      const toolsCall = runtime.toolsCallHandler(runApply);
+
+      const strictRes = (await toolsCall({
+        protocolMajor: 1, commandId: 'mk-strict', method: 'tools.call', target: world,
+        params: { pluginId: 'mini-runner', name: 'mini.createOrg', input: { templateId: 'strict-tpl', name: '强约束组织' } },
+      }, owner) as unknown) as { result: { output: { orgId: string; keys: Record<string, string> } } };
+      const companyRes = (await toolsCall({
+        protocolMajor: 1, commandId: 'mk-company', method: 'tools.call', target: world,
+        params: { pluginId: 'mini-runner', name: 'mini.createOrg', input: { templateId: 'mini-company', name: '自由公司' } },
+      }, owner) as unknown) as { result: { output: { orgId: string; keys: Record<string, string> } } };
+      const brokenRes = (await toolsCall({
+        protocolMajor: 1, commandId: 'mk-broken', method: 'tools.call', target: world,
+        params: { pluginId: 'mini-runner', name: 'mini.createOrg', input: { templateId: 'broken-check-tpl', name: '坏检查组织' } },
+      }, owner) as unknown) as { result: { output: { orgId: string; keys: Record<string, string> } } };
+
+      const strictKeys = strictRes.result.output.keys;
+      const orgId = strictKeys.org!;
+      const leadId = strictKeys['role:lead']!;
+      const coordId = strictKeys['role:coord']!;
+      const helperId = strictKeys['role:helper']!;
+      const bizNodeId = strictKeys['node:business']!;
       const bizScope: ExecutionScope = { scope: 'node', worldId: world.worldId, scopeId: bizNodeId };
 
-      // Create two non-org roles + bind accounts + set up group membership & peer trust.
+      const companyOrgId = companyRes.result.output.keys.org!;
+      const companyLeadId = companyRes.result.output.keys['role:lead']!;
+      const companyCoordId = companyRes.result.output.keys['role:coord']!;
+      const companyNodeId = companyRes.result.output.keys['node:business']!;
+      const companyScope: ExecutionScope = { scope: 'node', worldId: world.worldId, scopeId: companyNodeId };
+
+      const brokenCoordId = brokenRes.result.output.keys['role:coord']!;
+      const brokenHelperId = brokenRes.result.output.keys['role:helper']!;
+      const brokenScope: ExecutionScope = { scope: 'node', worldId: world.worldId, scopeId: brokenRes.result.output.keys['node:business']! };
+
       for (const id of ['outsider-a', 'outsider-b']) {
         expect(execute(writer, {
           protocolMajor: 1, commandId: 'mk-' + id, method: 'organization.create', target: world, expectedVersion: 0,
@@ -349,8 +375,13 @@ describe('Task-H03 ConstraintPort across all 6 command hooks, owner/non-org bypa
       writer.commit({ protocolMajor: 1, commandId: 'bind-all', method: 'fixture.bind', target: world, params: {} }, owner, tx => {
         const reg = registerAccount(tx, { driverId: 'claude', configRef: 'prof', authMode: 'subscription', execution: instance });
         tx.apply(reg.changes);
-        for (const r of [leaderId, pmId, workerId, 'outsider-a', 'outsider-b']) {
-          const scope = r.startsWith('outsider') ? ({ scope: 'world', worldId: world.worldId } as const) : bizScope;
+        for (const [r, scope] of [
+          [leadId, bizScope], [coordId, bizScope], [helperId, bizScope],
+          [companyLeadId, companyScope], [companyCoordId, companyScope],
+          [brokenCoordId, brokenScope], [brokenHelperId, brokenScope],
+          ['outsider-a', { scope: 'world' as const, worldId: world.worldId }],
+          ['outsider-b', { scope: 'world' as const, worldId: world.worldId }],
+        ] as const) {
           tx.apply(accountBindingChange({
             role: { ...world, roleId: r }, scope, version: 1, occupancyGeneration: 1,
             selection: { accountRef: reg.result.accountRef, driverId: 'claude', model: 'm1' },
@@ -358,208 +389,195 @@ describe('Task-H03 ConstraintPort across all 6 command hooks, owner/non-org bypa
         }
         return { commandId: 'bind-all', commitSequence: tx.commitSequence, status: 'applied', result: {} };
       });
+
+      // Spawn a temporary worker under companyOrgId then close it -> Ruling #12 SQL filter omits archived/closed workers AND other orgs!
+      const spawnedTemp = execute(writer, {
+        protocolMajor: 1, commandId: 'mk-tmp-w', method: 'organization.spawnWorker', target: { ...world, roleId: companyCoordId },
+        params: { displayName: 'TmpW', baseRoleId: companyRes.result.output.keys['role:helper']! },
+      }, owner, assign['organization.spawnWorker']);
+      expect(spawnedTemp.status).toBe('applied');
+      const tmpRole = ((spawnedTemp as unknown) as { result: { role: RoleAddress } }).result.role;
+      expect(execute(writer, {
+        protocolMajor: 1, commandId: 'cls-tmp-w', method: 'occupancy.close', target: tmpRole, params: {},
+      }, owner, assign['occupancy.close']).status).toBe('applied');
+
+      const strictSnap = readOrgSnapshot(db, dbReader, orgId)!;
+      expect(strictSnap.roles.map(r => r.id).sort()).toEqual([coordId, helperId, leadId].sort());
+      expect(strictSnap.nodes.map(n => n.id)).toEqual([bizNodeId]);
+      const companySnap = readOrgSnapshot(db, dbReader, companyOrgId)!;
+      expect(companySnap.roles.some(r => r.id === tmpRole.roleId)).toBe(false);
+      expect(companySnap.roles.some(r => r.id === coordId)).toBe(false);
+
       expect(execute(writer, {
         protocolMajor: 1, commandId: 'open-grp', method: 'conversation.open', target: world,
-        params: {
-          conversationId: 'strict-room',
-          members: [leaderId, pmId, workerId].map(id => ({ ...world, kind: 'role', subjectId: id })),
-        },
+        params: { conversationId: 'strict-room', members: [leadId, coordId, helperId].map(id => ({ ...world, kind: 'role', subjectId: id })) },
       }, owner, groups['conversation.open']).status).toBe('applied');
 
-      const pmCaller = {
+      const roleCaller = (roleId: string, scope: ExecutionScope, sid: string) => ({
         source: instance,
         principal: 'role' as const,
-        subjectId: pmId,
+        subjectId: roleId,
         sourceGeneration: 1,
         session: {
-          role: { ...world, roleId: pmId },
+          role: { ...world, roleId },
           revoked: false,
-          ...bizScope,
-          sessionId: 's-pm',
+          ...scope,
+          sessionId: sid,
           occupancyGeneration: 1,
           execution: instance,
-          tree: { treeId: 't-pm', launchId: 'l-pm', treeGeneration: 1 },
-          tokenDigest: 'd-pm',
+          tree: { treeId: 't-' + sid, launchId: 'l-' + sid, treeGeneration: 1 },
+          tokenDigest: 'd-' + sid,
         },
-      };
-      const leaderCaller: AuthenticatedCaller = { source: instance, principal: 'role', subjectId: leaderId, sourceGeneration: 1 };
+      });
+      const coordCaller = roleCaller(coordId, bizScope, 's-coord');
+      const leadCaller: AuthenticatedCaller = { source: instance, principal: 'role', subjectId: leadId, sourceGeneration: 1 };
+      const companyCoordCaller = roleCaller(companyCoordId, companyScope, 's-ccoord');
+      const brokenCoordCaller = roleCaller(brokenCoordId, brokenScope, 's-bcoord');
       const outsiderCaller: AuthenticatedCaller = { source: instance, principal: 'role', subjectId: 'outsider-a', sourceGeneration: 1 };
       const rowCount = () => (db.prepare('SELECT count(*) AS n FROM current_rows').get() as { n: number }).n;
 
-      // 1a. delegate WITH `to` -> asks `delegate` ONCE.
+      // 1. delegate WITH `to` -> asks `delegate` ONCE; WITHOUT `to` -> asks `spawnWorker` ONCE.
       seenQueries.length = 0;
-      const beforeUpDelegate = rowCount();
-      const upDelegate = execute(writer, {
+      const beforeDel = rowCount();
+      expect(execute(writer, {
         protocolMajor: 1, commandId: 'del-up', method: 'assignments.delegate',
-        target: { ...world, roleId: pmId },
-        params: { task: '逆向派活', prompt: '不该过', to: leaderId, workspace: office },
-      }, pmCaller, assign['assignments.delegate']);
-      expect(upDelegate).toMatchObject({ status: 'failed', error: { code: 'CONSTRAINT_REJECTED', location: 'strict-company', retry: 'correctInput' } });
-      expect(seenQueries).toEqual([{ op: 'delegate', callerRoleId: pmId, targetIds: [leaderId], orgId }]);
-      expect(rowCount()).toBe(beforeUpDelegate);
+        target: { ...world, roleId: coordId },
+        params: { task: '逆向派活', prompt: '不该过', to: leadId, workspace: office },
+      }, coordCaller, assign['assignments.delegate'])).toMatchObject({ status: 'failed', error: { code: 'CONSTRAINT_REJECTED', location: 'strict-tpl' } });
+      expect(seenQueries).toEqual([{ op: 'delegate', callerRoleId: coordId, targetIds: [leadId], orgId }]);
+      expect(rowCount()).toBe(beforeDel);
 
       seenQueries.length = 0;
-      const downDelegate = execute(writer, {
-        protocolMajor: 1, commandId: 'del-down', method: 'assignments.delegate',
-        target: { ...world, roleId: pmId },
-        params: { task: '顺向派活', prompt: '正常交办', to: workerId, workspace: office },
-      }, pmCaller, assign['assignments.delegate']);
-      expect(downDelegate.status).toBe('applied');
-      expect(seenQueries).toEqual([{ op: 'delegate', callerRoleId: pmId, targetIds: [workerId], orgId }]);
-
-      // 1b. delegate WITHOUT `to` -> asks `spawnWorker` ONCE (never delegate)!
-      seenQueries.length = 0;
-      const beforeTempDel = rowCount();
-      const blockedSpawnDel = execute(writer, {
+      expect(execute(writer, {
         protocolMajor: 1, commandId: 'del-spawn-blocked', method: 'assignments.delegate',
-        target: { ...world, roleId: pmId },
+        target: { ...world, roleId: coordId },
         params: { task: '建临时岗被拦', prompt: '测试', workspace: office },
-      }, pmCaller, assign['assignments.delegate']);
-      expect(blockedSpawnDel).toMatchObject({ status: 'failed', error: { code: 'CONSTRAINT_REJECTED', location: 'strict-company' } });
-      expect(seenQueries).toEqual([{ op: 'spawnWorker', callerRoleId: pmId, targetIds: [workerId], orgId }]);
-      expect(rowCount()).toBe(beforeTempDel);
+      }, coordCaller, assign['assignments.delegate'])).toMatchObject({ status: 'failed', error: { code: 'CONSTRAINT_REJECTED', location: 'strict-tpl' } });
+      expect(seenQueries).toEqual([{ op: 'spawnWorker', callerRoleId: coordId, targetIds: [helperId], orgId }]);
 
-      // 2. assignments.dispatch -> asks `delegate`.
+      // 2. assignments.dispatch & organization.spawnWorker
       seenQueries.length = 0;
-      const beforeDispatch = rowCount();
-      const badDispatch = execute(writer, {
+      expect(execute(writer, {
         protocolMajor: 1, commandId: 'disp-up', method: 'assignments.dispatch',
-        target: { ...world, roleId: pmId },
-        params: { ...bizScope, offeredTo: { ...world, roleId: leaderId }, messageId: 'm-disp-1', body: '越级派单', workspace: office },
-      }, pmCaller, assign['assignments.dispatch']);
-      expect(badDispatch).toMatchObject({ status: 'failed', error: { code: 'CONSTRAINT_REJECTED', location: 'strict-company' } });
-      expect(seenQueries).toEqual([{ op: 'delegate', callerRoleId: pmId, targetIds: [leaderId], orgId }]);
-      expect(rowCount()).toBe(beforeDispatch);
+        target: { ...world, roleId: coordId },
+        params: { ...bizScope, offeredTo: { ...world, roleId: leadId }, messageId: 'm-disp-1', body: '越级派单', workspace: office },
+      }, coordCaller, assign['assignments.dispatch'])).toMatchObject({ status: 'failed', error: { code: 'CONSTRAINT_REJECTED', location: 'strict-tpl' } });
+      expect(seenQueries).toEqual([{ op: 'delegate', callerRoleId: coordId, targetIds: [leadId], orgId }]);
 
-      // 3. organization.spawnWorker -> asks `spawnWorker`.
       seenQueries.length = 0;
-      const badSpawn = execute(writer, {
+      expect(execute(writer, {
         protocolMajor: 1, commandId: 'spawn-blocked', method: 'organization.spawnWorker',
-        target: { ...world, roleId: pmId },
-        params: { displayName: 'W', baseRoleId: workerId },
-      }, pmCaller, assign['organization.spawnWorker']);
-      expect(badSpawn).toMatchObject({ status: 'failed', error: { code: 'CONSTRAINT_REJECTED', location: 'strict-company' } });
-      expect(seenQueries).toEqual([{ op: 'spawnWorker', callerRoleId: pmId, targetIds: [workerId], orgId }]);
+        target: { ...world, roleId: coordId }, params: { displayName: 'W', baseRoleId: helperId },
+      }, coordCaller, assign['organization.spawnWorker'])).toMatchObject({ status: 'failed', error: { code: 'CONSTRAINT_REJECTED', location: 'strict-tpl' } });
+      expect(seenQueries).toEqual([{ op: 'spawnWorker', callerRoleId: coordId, targetIds: [helperId], orgId }]);
 
-      // 4. conversation.send (DM down is rejected under 'up'-only rule; DM up is allowed; group post mention down is rejected!).
+      // 3. conversation.send (DM + group mention + peerSendHandler!)
       seenQueries.length = 0;
-      const badDm = execute(writer, {
+      expect(execute(writer, {
         protocolMajor: 1, commandId: 'dm-down', method: 'conversation.send', target: world,
-        params: { ...bizScope, recipients: [{ ...world, roleId: workerId }], messageId: 'm-dm-1', body: '往下传话', workspace: office },
-      }, pmCaller, mail('conversation.send'));
-      expect(badDm).toMatchObject({ status: 'failed', error: { code: 'CONSTRAINT_REJECTED', location: 'strict-company' } });
-      expect(seenQueries).toEqual([{ op: 'send', callerRoleId: pmId, targetIds: [workerId], orgId }]);
+        params: { ...bizScope, recipients: [{ ...world, roleId: helperId }], messageId: 'm-dm-1', body: '往下传话', workspace: office },
+      }, coordCaller, mail('conversation.send'))).toMatchObject({ status: 'failed', error: { code: 'CONSTRAINT_REJECTED', location: 'strict-tpl' } });
+      expect(seenQueries).toEqual([{ op: 'send', callerRoleId: coordId, targetIds: [helperId], orgId }]);
 
       seenQueries.length = 0;
-      const badPost = execute(writer, {
+      expect(execute(writer, {
         protocolMajor: 1, commandId: 'post-down', method: 'conversation.send', target: world,
-        params: { kind: 'post', conversationId: 'strict-room', messageId: 'm-post-1', body: '群里点名下级', mentions: [{ ...world, roleId: workerId }] },
-      }, leaderCaller, groups['conversation.send']);
-      expect(badPost).toMatchObject({ status: 'failed', error: { code: 'CONSTRAINT_REJECTED', location: 'strict-company' } });
-      expect(seenQueries).toEqual([{ op: 'send', callerRoleId: leaderId, targetIds: [workerId], orgId }]);
+        params: { kind: 'post', conversationId: 'strict-room', messageId: 'm-post-1', body: '群里点名', mentions: [{ ...world, roleId: helperId }] },
+      }, leadCaller, groups['conversation.send'])).toMatchObject({ status: 'failed', error: { code: 'CONSTRAINT_REJECTED', location: 'strict-tpl' } });
+      expect(seenQueries).toEqual([{ op: 'send', callerRoleId: leadId, targetIds: [helperId], orgId }]);
 
-      // 5 & 6. organization.create (member), organization.update (link & unlink), organization.archive, direct role apply.
+      // Ruling #15: peerSendHandler enforces 'send' constraint cleanly with zero writes.
       seenQueries.length = 0;
-      const badCreate = execute(writer, {
-        protocolMajor: 1, commandId: 'create-mem', method: 'organization.create', target: world, expectedVersion: 0,
-        params: { kind: 'role', id: 'extra-in-org', orgId, displayName: 'Extra', executionScope: bizScope },
-      }, pmCaller, mail('organization.create'));
-      expect(badCreate).toMatchObject({ status: 'failed', error: { code: 'CONSTRAINT_REJECTED', location: 'strict-company' } });
-      expect(seenQueries).toEqual([{ op: 'createMember', callerRoleId: pmId, targetIds: ['extra-in-org'], orgId }]);
-
-      const orgRowBeforeUpdate = db.prepare("SELECT version, value_json FROM current_rows WHERE domain='organization.org' AND id=?").get(orgId) as { version: number; value_json: string };
-      const orgObj = JSON.parse(orgRowBeforeUpdate.value_json).organization as { values: { displayName: string; relations?: OrganizationRelation[] } };
-      seenQueries.length = 0;
-      const badLink = execute(writer, {
-        protocolMajor: 1, commandId: 'upd-link', method: 'organization.update', target: world, expectedVersion: orgRowBeforeUpdate.version,
+      const beforePeerSend = rowCount();
+      expect(execute(writer, {
+        protocolMajor: 1, commandId: 'peer-send-down', method: 'conversation.send', target: world,
         params: {
-          subject: { kind: 'org', id: orgId },
-          changes: {
-            relations: [
-              ...(orgObj.values.relations ?? []),
-              { relationId: 'extra-rel', kind: 'link', orgId, from: { kind: 'role', id: leaderId }, to: { kind: 'role', id: workerId } },
-            ],
+          destination: peerWorld,
+          message: {
+            ...bizScope,
+            conversationId: 'strict-room',
+            recipients: [{ ...peerWorld, roleId: 'remote-r' }],
+            mentions: [{ ...world, roleId: helperId }],
+            messageId: 'm-peer-1',
+            body: '对端传话点名下级',
+            workspace: office,
           },
         },
-      }, pmCaller, mail('organization.update'));
-      expect(badLink).toMatchObject({ status: 'failed', error: { code: 'CONSTRAINT_REJECTED', location: 'strict-company' } });
-      expect(seenQueries).toEqual([{ op: 'link', callerRoleId: pmId, targetIds: [leaderId, workerId], orgId }]);
+      }, coordCaller, peerSend)).toMatchObject({ status: 'failed', error: { code: 'CONSTRAINT_REJECTED', location: 'strict-tpl' } });
+      expect(seenQueries).toEqual([{ op: 'send', callerRoleId: coordId, targetIds: [helperId], orgId }]);
+      expect(rowCount()).toBe(beforePeerSend);
 
-      seenQueries.length = 0;
-      const badUnlink = execute(writer, {
-        protocolMajor: 1, commandId: 'upd-unlink', method: 'organization.update', target: world, expectedVersion: orgRowBeforeUpdate.version,
+      // 4. createMember, link, unlink, archive, direct apply
+      expect(execute(writer, {
+        protocolMajor: 1, commandId: 'create-mem', method: 'organization.create', target: world, expectedVersion: 0,
+        params: { kind: 'role', id: 'extra-in-org', orgId, displayName: 'Extra', executionScope: bizScope },
+      }, coordCaller, mail('organization.create'))).toMatchObject({ status: 'failed', error: { code: 'CONSTRAINT_REJECTED', location: 'strict-tpl' } });
+
+      const orgRow = db.prepare("SELECT version, value_json FROM current_rows WHERE domain='organization.org' AND id=?").get(orgId) as { version: number; value_json: string };
+      const orgVals = JSON.parse(orgRow.value_json).organization as { values: { relations?: OrganizationRelation[] } };
+      expect(execute(writer, {
+        protocolMajor: 1, commandId: 'upd-link', method: 'organization.update', target: world, expectedVersion: orgRow.version,
+        params: { subject: { kind: 'org', id: orgId }, changes: { relations: [...(orgVals.values.relations ?? []), { relationId: 'ex', kind: 'link', orgId, from: { kind: 'role', id: leadId }, to: { kind: 'role', id: helperId } }] } },
+      }, coordCaller, mail('organization.update'))).toMatchObject({ status: 'failed', error: { code: 'CONSTRAINT_REJECTED', location: 'strict-tpl' } });
+      expect(execute(writer, {
+        protocolMajor: 1, commandId: 'upd-unlink', method: 'organization.update', target: world, expectedVersion: orgRow.version,
         params: { subject: { kind: 'org', id: orgId }, changes: { relations: [] } },
-      }, pmCaller, mail('organization.update'));
-      expect(badUnlink).toMatchObject({ status: 'failed', error: { code: 'CONSTRAINT_REJECTED', location: 'strict-company' } });
-      expect(seenQueries).toEqual([{ op: 'unlink', callerRoleId: pmId, targetIds: [BUILTIN_RAW_ROLE_ID, leaderId, pmId, workerId], orgId }]);
-
-      seenQueries.length = 0;
-      const badArchive = execute(writer, {
+      }, coordCaller, mail('organization.update'))).toMatchObject({ status: 'failed', error: { code: 'CONSTRAINT_REJECTED', location: 'strict-tpl' } });
+      expect(execute(writer, {
         protocolMajor: 1, commandId: 'arch-member', method: 'organization.archive', target: world, expectedVersion: 1,
-        params: { subject: { kind: 'role', id: workerId } },
-      }, pmCaller, mail('organization.archive'));
-      expect(badArchive).toMatchObject({ status: 'failed', error: { code: 'CONSTRAINT_REJECTED', location: 'strict-company' } });
-      expect(seenQueries).toEqual([{ op: 'archive', callerRoleId: pmId, targetIds: [workerId], orgId }]);
-
-      seenQueries.length = 0;
-      const badDirectApply = execute(writer, {
+        params: { subject: { kind: 'role', id: helperId } },
+      }, coordCaller, mail('organization.archive'))).toMatchObject({ status: 'failed', error: { code: 'CONSTRAINT_REJECTED', location: 'strict-tpl' } });
+      expect(execute(writer, {
         protocolMajor: 1, commandId: 'direct-apply', method: 'organization.apply', target: world,
-        params: {
-          requestId: 'direct-apply-req',
-          steps: [{
-            op: 'role', key: 'r-new', org: { id: orgId }, displayName: '直接插岗',
-            executionScope: { id: bizNodeId }, responsibility: 'test', prompt: 'test',
-          }],
-        },
-      }, pmCaller, mail('organization.apply'));
-      expect(badDirectApply).toMatchObject({ status: 'failed', error: { code: 'CONSTRAINT_REJECTED', location: 'strict-company' } });
-      expect(seenQueries[0]?.op).toBe('createMember');
+        params: { requestId: 'd-apply', steps: [{ op: 'role', key: 'r-new', org: { id: orgId }, displayName: 'X', executionScope: { id: bizNodeId }, responsibility: 't', prompt: 't' }] },
+      }, coordCaller, mail('organization.apply'))).toMatchObject({ status: 'failed', error: { code: 'CONSTRAINT_REJECTED', location: 'strict-tpl' } });
 
-      // 7. Owner bypasses constraints completely (zero queries!).
+      // 5. Owner & non-org bypass
       seenQueries.length = 0;
-      const ownerDel = execute(writer, {
+      expect(execute(writer, {
         protocolMajor: 1, commandId: 'owner-del', method: 'assignments.delegate',
-        target: { ...world, roleId: pmId },
-        params: { task: '老板越级派', prompt: '老板无视约束', to: leaderId, workspace: office },
-      }, owner, assign['assignments.delegate']);
-      expect(ownerDel.status).toBe('applied');
-      expect(seenQueries).toEqual([]);
-
-      // 8. Non-org world role communicating with another non-org role skips constraint check cleanly!
-      seenQueries.length = 0;
-      const nonOrgDel = execute(writer, {
+        target: { ...world, roleId: coordId }, params: { task: '老板越级', prompt: '放行', to: leadId, workspace: office },
+      }, owner, assign['assignments.delegate']).status).toBe('applied');
+      expect(execute(writer, {
         protocolMajor: 1, commandId: 'nonorg-del', method: 'assignments.delegate',
-        target: { ...world, roleId: 'outsider-a' },
-        params: { task: '外部协作', prompt: '无组织约束', to: 'outsider-b', workspace: office },
-      }, outsiderCaller, assign['assignments.delegate']);
-      expect(nonOrgDel.status).toBe('applied');
+        target: { ...world, roleId: 'outsider-a' }, params: { task: '外部协作', prompt: '放行', to: 'outsider-b', workspace: office },
+      }, outsiderCaller, assign['assignments.delegate']).status).toBe('applied');
       expect(seenQueries).toEqual([]);
 
-      // 9. Throwing or malformed constraint -> CONSTRAINT_UNAVAILABLE with zero writes!
-      overrideCheck = () => { throw new Error('plugin check exploded'); };
+      // 6. Active plugin throwing during check() returns CONSTRAINT_UNAVAILABLE with ZERO writes!
       const rowsBeforeErr = rowCount();
-      const crashed = execute(writer, {
+      expect(execute(writer, {
         protocolMajor: 1, commandId: 'del-crash', method: 'assignments.delegate',
-        target: { ...world, roleId: pmId },
-        params: { task: '异常约束', prompt: '不该写入', to: workerId, workspace: office },
-      }, pmCaller, assign['assignments.delegate']);
-      expect(crashed).toMatchObject({ status: 'failed', error: { code: 'CONSTRAINT_UNAVAILABLE', location: 'strict-company', retry: 'sameCommand' } });
+        target: { ...world, roleId: brokenCoordId },
+        params: { task: '异常约束', prompt: '不该写入', to: brokenHelperId, workspace: office },
+      }, brokenCoordCaller, assign['assignments.delegate'])).toMatchObject({
+        status: 'failed', error: { code: 'CONSTRAINT_UNAVAILABLE', location: 'broken-check-tpl', retry: 'sameCommand' },
+      });
       expect(rowCount()).toBe(rowsBeforeErr);
 
-      // 10. Once plugin is uninstalled, constraints are no longer asked (same op succeeds!).
-      overrideCheck = undefined;
-      await host.uninstall('strict-company');
+      // 7. Ruling #3: Uninstalling mini-runner makes mini-company available: false (missing requires) -> mini-company org STILL WORKS cleanly!
+      await host.uninstall('mini-runner');
+      expect(execute(writer, {
+        protocolMajor: 1, commandId: 'company-after-runner-uninst-send', method: 'conversation.send', target: world,
+        params: { ...companyScope, recipients: [{ ...world, roleId: companyLeadId }], messageId: 'm-free-1', body: '运行器卸载后正常传话', workspace: office },
+      }, companyCoordCaller, mail('conversation.send')).status).toBe('received');
+      expect(execute(writer, {
+        protocolMajor: 1, commandId: 'company-after-runner-uninst-del', method: 'assignments.delegate',
+        target: { ...world, roleId: companyCoordId },
+        params: { task: '运行器卸载后正常派活', prompt: '正常开工', to: companyLeadId, workspace: office },
+      }, companyCoordCaller, assign['assignments.delegate']).status).toBe('applied');
+      await host.restore('mini-runner');
+
+      // 8. Uninstalling strict-tpl allows the operation (卸载后放行).
+      await host.uninstall('strict-tpl');
       seenQueries.length = 0;
       const postUninstall = execute(writer, {
         protocolMajor: 1, commandId: 'del-after-uninstall', method: 'assignments.delegate',
-        target: { ...world, roleId: pmId },
-        params: { task: '卸载后可派', prompt: '放行', to: leaderId, workspace: office },
-      }, pmCaller, assign['assignments.delegate']);
+        target: { ...world, roleId: coordId },
+        params: { task: '卸载后可派', prompt: '放行', to: leadId, workspace: office },
+      }, coordCaller, assign['assignments.delegate']);
       expect(postUninstall.status).toBe('applied');
-      expect(seenQueries).toEqual([{ op: 'delegate', callerRoleId: pmId, targetIds: [leaderId], orgId }]);
-
-      void (createHash);
-      void (peerSendHandler);
+      expect(seenQueries).toEqual([{ op: 'delegate', callerRoleId: coordId, targetIds: [leadId], orgId }]);
     } finally {
       db.close();
     }

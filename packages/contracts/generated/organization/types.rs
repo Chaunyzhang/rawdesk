@@ -907,7 +907,17 @@ pub struct ListPluginsParams {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PluginListResult {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub errors: Option<Vec<PluginScanError>>,
+
     pub plugins: Vec<PluginInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PluginScanError {
+    pub location: String,
+
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -922,12 +932,18 @@ pub struct PluginInfo {
     pub kind: PluginKind,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub missing_requires: Option<Vec<String>>,
 
     pub name: String,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provides: Option<Vec<String>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub requires: Option<Vec<String>>,

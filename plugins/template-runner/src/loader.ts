@@ -114,7 +114,7 @@ function parsePluginManifest(dir: string): PluginManifest {
   const raw = readJsonObject(dir, file);
   assertAllowedKeys(
     raw,
-    ['id', 'version', 'name', 'description', 'kind', 'entry', 'provides', 'requires', 'capabilities'],
+    ['id', 'version', 'name', 'description', 'kind', 'entry', 'provides', 'requires'],
     file,
     '',
   );
@@ -135,16 +135,7 @@ function parsePluginManifest(dir: string): PluginManifest {
   if (!requires.includes(RUNNER_CAPABILITY)) {
     throw new TemplateValidationError(file, 'requires', `必须包含 "${RUNNER_CAPABILITY}"`);
   }
-  const capabilities = raw.capabilities === undefined ? undefined : parseUniqueStringArray(raw.capabilities, file, 'capabilities');
-  return {
-    id,
-    version,
-    name,
-    description,
-    kind: 'template',
-    requires,
-    ...(capabilities !== undefined && { capabilities }),
-  };
+  return { id, version, name, description, kind: 'template', requires };
 }
 
 function parseNodeKinds(raw: unknown): Record<string, TemplateNodeKindDef> {

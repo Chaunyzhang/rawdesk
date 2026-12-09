@@ -2,33 +2,28 @@ import { execFile, fork, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer, type Socket } from 'node:net';
+import { createServer, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { afterEach, describe, expect, it, onTestFailed } from 'vitest';
-import { issueSessionToken, sessionDigest } from '@rawdesk/command-runtime/session-caller';
+import { issueSessionToken } from '@rawdesk/command-runtime/session-caller';
 import {
   platformLayout,
   type CreateWorldRequest,
   type ExecutionScope,
   type RoleAddress,
-  type WireCommandEnvelope,
   type WorldAddress,
   type WorkspaceRef,
 } from '@rawdesk/contracts/base';
 import type { CallPluginToolResult, PluginListResult, PluginToolList } from '@rawdesk/contracts/organization';
-import type { SessionToken } from '@rawdesk/contracts/work';
-import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
 import { engineAt, listenLocal, localInstanceRoot, localIpcPath, socketDirectory, type LocalEndpoint } from '@rawdesk/device-transport/local';
-import { createPluginHost } from '@rawdesk/extensions/host';
 import { accountBindingChange, registerAccount } from '@rawdesk/occupancy/accounts';
 import { worldAddressFor } from '@rawdesk/organization/world';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
-import { createSessionTools, sessionHttpReply } from '../../src/mcp/server.js';
-import { groups } from '../../src/runtime/readers.js';
 import { testEnvironment } from '../../../../packages/system-integrations/test/test-environment.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -55,6 +50,151 @@ afterEach(async () => {
   }
 });
 
+type McpCaller = {
+  call(rpcMethod: string, rpcParams: unknown): Promise<Record<string, unknown>>;
+};
+
+async function attachTreeMcpChannel(
+  endpoint: LocalEndpoint,
+  dispatchSock: Socket,
+  packet: {
+    open: { tree: { treeId: string; launchId: string; treeGeneration: number }; permit: unknown };
+    challenge: { challenge: string; header: Record<string, unknown> };
+  },
+  trackResource: (closeFn: () => Promise<void> | void) => void,
+): Promise<McpCaller> {
+  const { tree, permit } = packet.open;
+  const { challenge, header } = packet.challenge;
+  const replyHeader = { ...header, sender: header.receiver, receiver: header.sender };
+  const treeSockets = join(socketDirectory(endpoint), tree.launchId);
+  mkdirSync(treeSockets, { recursive: true });
+
+  const mcpToken = 'mcp_' + randomUUID().replace(/-/g, '');
+  const pendingReplies = new Map<string, (reply: { bytesBase64: string }) => void>();
+  let engineConn: Socket | undefined;
+  let mcpSeq = 0;
+
+  const sockets = new Set<Socket>();
+  const servers: Server[] = [];
+
+  const listenUnix = async (name: string, onConn: (sock: Socket) => void) => {
+    const srv = createServer(sock => {
+      sockets.add(sock);
+      sock.on('error', () => {});
+      sock.once('close', () => sockets.delete(sock));
+      onConn(sock);
+    });
+    await new Promise<void>(res => srv.listen(localIpcPath(treeSockets, name), res));
+    servers.push(srv);
+  };
+
+  await listenUnix('seal.sock', sock => {
+    const rl = createInterface({ input: sock });
+    sock.once('close', () => rl.close());
+    rl.once('line', () => {
+      sock.end(JSON.stringify({ tree, positions: [], segments: [] }) + '\n');
+    });
+  });
+
+  await listenUnix('m-archive.sock', sock => {
+    sock.on('data', () => {});
+  });
+
+  await listenUnix('m-engine.sock', sock => {
+    engineConn = sock;
+    sock.write(`http://127.0.0.1/${mcpToken}\n`);
+    const rl = createInterface({ input: sock });
+    sock.once('close', () => rl.close());
+    rl.on('line', line => {
+      const msg = JSON.parse(line) as { kind?: string; commandId?: string; bytesBase64?: string };
+      if (msg.kind === 'tree.mcpReply' && msg.commandId && typeof msg.bytesBase64 === 'string') {
+        const resolve = pendingReplies.get(msg.commandId);
+        if (resolve) {
+          pendingReplies.delete(msg.commandId);
+          resolve({ bytesBase64: msg.bytesBase64 });
+        }
+      }
+    });
+  });
+
+  trackResource(async () => {
+    for (const s of sockets) s.destroy();
+    sockets.clear();
+    await Promise.all(servers.map(srv => new Promise<void>(res => srv.close(() => res()))));
+  });
+
+  const confirmed = Promise.withResolvers<void>();
+  const dispatchLines = createInterface({ input: dispatchSock });
+  dispatchSock.once('close', () => dispatchLines.close());
+  dispatchLines.on('line', line => {
+    const msg = JSON.parse(line) as { id?: string; error?: string };
+    if (msg.id === 'cnf-1') {
+      if (msg.error) confirmed.reject(new Error(msg.error));
+      else confirmed.resolve();
+    }
+  });
+
+  dispatchSock.write(JSON.stringify({
+    id: 'chk-1',
+    method: 'report',
+    params: {
+      kind: 'driver.checkpoint',
+      tree,
+      challenge,
+      driverLaunchId: 'drv-' + tree.launchId,
+      header: replyHeader,
+      positions: [],
+      capabilities: {
+        accountIdentityAnchor: false, accountProbe: false, formReply: false,
+        interrupt: false, intervene: false, permissionReply: false, stopSubagent: false,
+      },
+    },
+  }) + '\n');
+  dispatchSock.write(JSON.stringify({ id: 'con-1', method: 'consume', params: permit }) + '\n');
+  dispatchSock.write(JSON.stringify({
+    id: 'cnf-1',
+    method: 'confirm',
+    params: {
+      kind: 'tree.identity',
+      tree,
+      challenge,
+      header: replyHeader,
+      bootId: 'boot-3h03',
+      executableDigest: 'a'.repeat(64),
+      fileDescriptorLimit: 1024,
+      positions: [],
+      unconfirmedBytes: 0,
+      proxy: { pid: process.pid, parentPid: process.ppid, processGroupId: process.pid, startedAtUnixMicros: 1 },
+      agent: { pid: process.pid, parentPid: process.ppid, processGroupId: process.pid, startedAtUnixMicros: 2 },
+    },
+  }) + '\n');
+
+  await confirmed.promise;
+
+  return {
+    async call(rpcMethod: string, rpcParams: unknown) {
+      if (!engineConn) throw new Error('Engine did not connect to m-engine.sock');
+      const seq = ++mcpSeq;
+      const commandId = `mcp-${seq}-${randomUUID()}`;
+      const body = JSON.stringify({ jsonrpc: '2.0', id: commandId, method: rpcMethod, params: rpcParams });
+      const httpReq = `POST /${mcpToken} HTTP/1.1\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`;
+      const replyPromise = new Promise<{ bytesBase64: string }>(res => pendingReplies.set(commandId, res));
+      engineConn.write(JSON.stringify({
+        kind: 'tree.mcpRequest',
+        header: replyHeader,
+        tree,
+        sequence: seq,
+        commandId,
+        bytesBase64: Buffer.from(httpReq).toString('base64'),
+      }) + '\n');
+      const reply = await replyPromise;
+      const decoded = Buffer.from(reply.bytesBase64, 'base64').toString('utf8');
+      const bodyPart = decoded.split('\r\n\r\n')[1]!;
+      return JSON.parse(bodyPart).result as Record<string, unknown>;
+    },
+  };
+}
+
 async function bootEngine(
   home: string,
   root: string,
@@ -66,19 +206,47 @@ async function bootEngine(
   const dispatchDir = socketDirectory(endpoint);
   mkdirSync(dispatchDir, { recursive: true });
   const dispatchSockets = new Set<Socket>();
+  const extraCleanups: Array<() => Promise<void> | void> = [];
+  const mcpChannels = new Map<string, Promise<McpCaller>>();
+
   const dispatchServer = createServer(sock => {
     dispatchSockets.add(sock);
-    sock.on('data', () => {});
     sock.on('error', () => {});
     sock.once('close', () => dispatchSockets.delete(sock));
+    const lines = createInterface({ input: sock });
+    sock.once('close', () => lines.close());
+    lines.once('line', line => {
+      try {
+        const packet = JSON.parse(line) as {
+          open: {
+            tree: { treeId: string; launchId: string; treeGeneration: number };
+            permit: { binding?: { round?: { role?: { roleId?: string } } } };
+          };
+          challenge: { challenge: string; header: Record<string, unknown> };
+        };
+        const roleId = packet.open?.permit?.binding?.round?.role?.roleId;
+        if (roleId && packet.open?.tree && packet.challenge) {
+          mcpChannels.set(roleId, attachTreeMcpChannel(endpoint, sock, packet, fn => extraCleanups.push(fn)));
+        }
+      } catch {
+        // Ignore malformed packets on teardown.
+      }
+    });
   });
   await new Promise<void>(resolveListen =>
     dispatchServer.listen(localIpcPath(dispatchDir, 'dispatch-' + launch + '.sock'), resolveListen),
   );
-  const closeDispatch = () => {
+  const closeDispatch = async () => {
     for (const sock of dispatchSockets) sock.destroy();
     dispatchSockets.clear();
-    return new Promise<void>(resolveClose => dispatchServer.close(() => resolveClose()));
+    while (extraCleanups.length) {
+      try {
+        await extraCleanups.pop()!();
+      } catch {
+        // Best-effort cleanup.
+      }
+    }
+    await new Promise<void>(resolveClose => dispatchServer.close(() => resolveClose()));
   };
   cleanups.push(closeDispatch);
 
@@ -112,6 +280,14 @@ async function bootEngine(
   writeFileSync(join(root, 'current-launch'), launch + '\n');
   return {
     client: engineAt(endpoint, launch),
+    async waitForMcpChannel(roleId: string): Promise<McpCaller> {
+      const start = Date.now();
+      while (!mcpChannels.has(roleId)) {
+        if (Date.now() - start > 10_000) throw new Error(`Timed out waiting for MCP open on role ${roleId}`);
+        await new Promise(res => setTimeout(res, 20));
+      }
+      return await mcpChannels.get(roleId)!;
+    },
     async stop() {
       if (!stopped && child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
       await closed;
@@ -120,8 +296,8 @@ async function bootEngine(
   };
 }
 
-describe('Slice-3H-03 E2E Exit 3 constraints, real CLI binary, and MCP dynamic reflection', () => {
-  it('enforces template constraints on live world writer (sync reload on uninstall), serves real owner/role CLI, and updates MCP tools/list', async () => {
+describe('Slice-3H-03 E2E Exit 3 constraints, real CLI binary, and real engine MCP dynamic reflection', () => {
+  it('enforces template constraints with zero writes on live world writer (sync reload on uninstall), serves real owner/role CLI, and updates live engine MCP tools/list', async () => {
     const home = makeTmp('rd-3h03-e3-');
     const instanceId = 'e3-' + basename(home);
     const root = localInstanceRoot(home, instanceId);
@@ -189,8 +365,8 @@ describe('Slice-3H-03 E2E Exit 3 constraints, real CLI binary, and MCP dynamic r
     let peerASecret = '';
     let strictPmSecret = '';
     let strictLeaderSecret = '';
-    let strictPmToken!: SessionToken;
     const flatPeerA: RoleAddress = { ...world, roleId: flatKeys['role:peer-a']! };
+    const outsiderRole: RoleAddress = { ...world, roleId: 'outsider' };
     const strictPm: RoleAddress = { ...world, roleId: strictKeys['role:pm']! };
     const strictLeader: RoleAddress = { ...world, roleId: strictKeys['role:leader']! };
     const strictScope: ExecutionScope = { scope: 'node', worldId: world.worldId, scopeId: strictKeys['node:business']! };
@@ -229,9 +405,7 @@ describe('Slice-3H-03 E2E Exit 3 constraints, real CLI binary, and MCP dynamic r
           return issued;
         };
         peerASecret = issue(flatPeerA, worldScope, 's-peera').secret;
-        const pmIssued = issue(strictPm, strictScope, 's-pm');
-        strictPmSecret = pmIssued.secret;
-        strictPmToken = tx.readRow({ domain: 'session.token', id: sessionDigest(pmIssued.secret) })?.value as SessionToken;
+        strictPmSecret = issue(strictPm, strictScope, 's-pm').secret;
         strictLeaderSecret = issue(strictLeader, strictScope, 's-leader').secret;
         return { commandId: 'seed-e3', status: 'applied', commitSequence: tx.commitSequence, result: {} };
       });
@@ -257,26 +431,39 @@ describe('Slice-3H-03 E2E Exit 3 constraints, real CLI binary, and MCP dynamic r
         },
       });
 
-    // Exit 3a: flat-peer allows peer-a -> peer-b, refuses peer-a -> outsider.
+    // Exit 3a: flat-peer allows peer-a -> peer-b, refuses peer-a -> outsider with ZERO writes to assignments.list.
     expect((await asRole(flatPeerA, peerASecret, 'assignments.delegate', {
       task: '同级协助', prompt: '请看', to: flatKeys['role:peer-b']!, workspace,
     }, 'flat-ok')).status).toBe('applied');
 
+    const outsiderAssignBefore = (await client.query({
+      protocolMajor: 1, commandId: 'q-out-0', method: 'assignments.list', target: outsiderRole, params: {},
+    })) as { assignments: unknown[] };
     await expect(asRole(flatPeerA, peerASecret, 'assignments.delegate', {
       task: '越界派活', prompt: '不许过', to: 'outsider', workspace,
     }, 'flat-bad')).rejects.toMatchObject({
       error: { code: 'CONSTRAINT_REJECTED', location: 'test-flat-peer', retry: 'correctInput' },
       hint: expect.stringContaining('仅允许向同一组织里同层的岗位派活'),
     });
+    expect(((await client.query({
+      protocolMajor: 1, commandId: 'q-out-1', method: 'assignments.list', target: outsiderRole, params: {},
+    })) as { assignments: unknown[] }).assignments).toEqual(outsiderAssignBefore.assignments);
 
-    // Exit 3b: strict-hierarchy denies pm -> leader, allows leader -> pm, owner bypasses pm -> leader!
+    // Exit 3b: strict-hierarchy denies pm -> leader (0 writes!), allows leader -> pm, owner bypasses pm -> leader!
+    const leaderAssignBefore = (await client.query({
+      protocolMajor: 1, commandId: 'q-lead-0', method: 'assignments.list', target: strictLeader, params: {},
+    })) as { assignments: unknown[] };
     await expect(asRole(strictPm, strictPmSecret, 'assignments.delegate', {
       task: '逆向指挥', prompt: '应被拒绝', to: strictLeader.roleId, workspace,
     }, 'strict-up-bad')).rejects.toMatchObject({
       error: { code: 'CONSTRAINT_REJECTED', location: 'strict-hierarchy' },
       hint: expect.stringContaining('严格层级：只能顺向给下级派活'),
     });
+    expect(((await client.query({
+      protocolMajor: 1, commandId: 'q-lead-1', method: 'assignments.list', target: strictLeader, params: {},
+    })) as { assignments: unknown[] }).assignments).toEqual(leaderAssignBefore.assignments);
 
+    // Allowed leader -> pm (wakes strictPm & opens its real engine MCP endpoint!) + owner bypasses pm -> leader.
     expect((await asRole(strictLeader, strictLeaderSecret, 'assignments.delegate', {
       task: '上级交办', prompt: '顺向派活', to: strictPm.roleId, workspace,
     }, 'strict-down-ok')).status).toBe('applied');
@@ -286,10 +473,12 @@ describe('Slice-3H-03 E2E Exit 3 constraints, real CLI binary, and MCP dynamic r
       params: { task: '老板代派', prompt: '老板不受组织约束', to: strictLeader.roleId, workspace },
     })).status).toBe('applied');
 
-    // Verify 0 writes from denied calls by counting assignments (only 3 allowed ones exist!).
-    expect(((await client.query({
-      protocolMajor: 1, commandId: 'chk-roster', method: 'organization.read', target: instance, params: {},
-    })) as { worlds: Array<{ roles: unknown[] }> }).worlds[0]!.roles.length).toBeGreaterThanOrEqual(7);
+    // Verify strictLeader has strict-down-ok + owner-override-del (2 items total, 1 offeredTo strictLeader), and strict-up-bad added 0.
+    const leadAssignments = ((await client.query({
+      protocolMajor: 1, commandId: 'q-lead-2', method: 'assignments.list', target: strictLeader, params: {},
+    })) as { assignments: Array<{ offeredTo?: RoleAddress }> }).assignments;
+    expect(leadAssignments).toHaveLength(2);
+    expect(leadAssignments.filter(a => a.offeredTo?.roleId === strictLeader.roleId)).toHaveLength(1);
 
     // Exit 4 synchronous writer reload: uninstall strict-hierarchy on LIVE engine -> pm -> leader immediately succeeds!
     expect((await client.command({
@@ -337,57 +526,33 @@ describe('Slice-3H-03 E2E Exit 3 constraints, real CLI binary, and MCP dynamic r
     expect(roleChart.status).toBe('applied');
     expect(roleChart.result.output.templateInstalled).toBe(true);
 
-    // Real MCP JSON-RPC session server test sharing live pluginHost reflecting uninstall -> restore dynamically!
-    const mcpHost = createPluginHost({
-      preinstalledDir: join(pluginsRoot),
-      userDir: join(root, 'plugins'),
-    });
-    await mcpHost.ready;
-    const mcpTools = createSessionTools(groups, new Map<string, (cmd: WireCommandEnvelope, caller: AuthenticatedCaller) => Promise<unknown>>([
-      ['tools.list', async () => ({ tools: mcpHost.listTools() })],
-      ['tools.call', async (cmd: WireCommandEnvelope, caller: AuthenticatedCaller) => {
-        const p = cmd.params as { pluginId?: string; name: string; input?: unknown };
-        const res = await mcpHost.callTool(p, {
-          principal: caller.principal === 'role' ? 'role' : 'owner',
-          subjectId: caller.subjectId,
-          async applyOrganization() { throw new Error('unused in read tool'); },
-          async readOrganization() {
-            const chartRes = await client.command({
-              protocolMajor: 1, commandId: randomUUID(), method: 'tools.call', target: world,
-              params: { name: 'templates.list', input: {} },
-            });
-            void chartRes;
-            return { org: { id: strictKeys.org!, displayName: '层级公司', plugin: { id: 'strict-hierarchy', version: '0.1.0' } }, nodes: [], roles: [], relations: [] };
-          },
-        });
-        return { commandId: cmd.commandId, status: 'applied', commitSequence: 1, result: res };
-      }],
-    ]), {
-      list: () => mcpHost.listTools(),
-      findByMcpName: name => mcpHost.findToolByMcpName(name),
-    });
-
-    async function callMcp(rpcMethod: string, rpcParams: unknown) {
-      const body = JSON.stringify({ jsonrpc: '2.0', id: randomUUID(), method: rpcMethod, params: rpcParams });
-      const req = 'POST /tok HTTP/1.1\r\nContent-Length: ' + Buffer.byteLength(body) + '\r\n\r\n' + body;
-      const b64 = await sessionHttpReply(mcpTools, { bytesBase64: Buffer.from(req).toString('base64'), commandId: randomUUID() }, () => strictPmToken);
-      return JSON.parse(Buffer.from(b64, 'base64').toString().split('\r\n\r\n')[1]!).result;
-    }
-
-    const beforeMcpNames = ((await callMcp('tools/list', {})).tools as Array<{ name: string }>).map(t => t.name);
+    // Real engine MCP JSON-RPC session server over m-engine.sock inside the LIVE worldWriter!
+    const liveMcp = await eng2.waitForMcpChannel(strictPm.roleId);
+    const beforeMcpNames = ((await liveMcp.call('tools/list', {})).tools as Array<{ name: string }>).map(t => t.name);
     expect(beforeMcpNames).toContain('templates_list');
     expect(beforeMcpNames).not.toContain('tools_list');
     expect(beforeMcpNames).not.toContain('tools_call');
 
-    const mcpCall = await callMcp('tools/call', { name: 'templates_list', arguments: {} });
+    const mcpCall = await liveMcp.call('tools/call', { name: 'templates_list', arguments: {} }) as {
+      isError: boolean;
+      content: Array<{ text: string }>;
+    };
     expect(mcpCall.isError).toBe(false);
-    expect(JSON.parse(mcpCall.content[0].text).result.output.templates.some((t: { id: string }) => t.id === 'strict-hierarchy')).toBe(true);
+    expect(JSON.parse(mcpCall.content[0]!.text).result.output.templates.some((t: { id: string }) => t.id === 'strict-hierarchy')).toBe(true);
 
-    // Uninstall template-runner -> MCP tools/list immediately drops template_* tools!
-    await mcpHost.uninstall('template-runner');
-    const afterMcpNames = ((await callMcp('tools/list', {})).tools as Array<{ name: string }>).map(t => t.name);
+    // Uninstall template-runner via REAL engine -> worldWriter reloads -> live MCP tools/list immediately drops templates_list!
+    expect((await client.command({
+      protocolMajor: 1, commandId: 'uninst-runner-live', method: 'plugins.uninstall', target: instance, params: { id: 'template-runner' },
+    })).status).toBe('applied');
+    const afterMcpNames = ((await liveMcp.call('tools/list', {})).tools as Array<{ name: string }>).map(t => t.name);
     expect(afterMcpNames).not.toContain('templates_list');
-    await mcpHost.restore('template-runner');
+
+    // Restore template-runner via REAL engine -> live MCP tools/list immediately brings templates_list back!
+    expect((await client.command({
+      protocolMajor: 1, commandId: 'rest-runner-live', method: 'plugins.restore', target: instance, params: { id: 'template-runner' },
+    })).status).toBe('applied');
+    const restoredMcpNames = ((await liveMcp.call('tools/list', {})).tools as Array<{ name: string }>).map(t => t.name);
+    expect(restoredMcpNames).toContain('templates_list');
 
     await eng2.stop();
   }, 25_000);

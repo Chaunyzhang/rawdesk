@@ -522,7 +522,13 @@ export type ListPluginsParams = {
 }
 
 export type PluginListResult = {
+    errors?: PluginScanError[];
     plugins: PluginInfo[];
+}
+
+export type PluginScanError = {
+    location: string;
+    reason:   string;
 }
 
 export type PluginInfo = {
@@ -530,9 +536,11 @@ export type PluginInfo = {
     description:      string;
     id:               string;
     kind:             PluginKind;
+    location?:        string;
     missingRequires?: string[];
     name:             string;
     provides?:        string[];
+    reason?:          string;
     requires?:        string[];
     source:           PluginSourceKind;
     version:          string;

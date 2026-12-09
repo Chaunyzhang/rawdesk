@@ -51,6 +51,12 @@ export default {
       from: { path: renderer },
       to: { path: ui },
     },
+    {
+      name: 'engine-does-not-import-plugins',
+      severity: 'error',
+      from: { path: '^(?:apps/engine/src|packages/(?:contracts|command-runtime|sqlite-store|domains/[^/]+)/src)(?:/|$)' },
+      to: { path: '^(?:plugins/|@rawdesk/template-)' },
+    },
   ],
   options: {
     // Keep edges to these paths so source imports into build output are still checked.

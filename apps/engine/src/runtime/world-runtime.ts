@@ -199,7 +199,11 @@ export function openWorlds(options: EngineStart, assembly: EngineAssembly, defau
     if (ctx.caller.principal !== 'owner') throw localFailure('ACCESS_DENIED', request.commandId);
     await pluginHost.ready;
     const includeUninstalled = Boolean((request.params as { includeUninstalled?: unknown } | undefined)?.includeUninstalled);
-    yield { plugins: pluginHost.list(includeUninstalled) };
+    const errors = pluginHost.errors();
+    yield {
+      plugins: pluginHost.list(includeUninstalled),
+      ...(errors.length > 0 && { errors }),
+    };
   }
 
   async function* readTools(request: WireCommandEnvelope) {
@@ -264,6 +268,8 @@ export function openWorlds(options: EngineStart, assembly: EngineAssembly, defau
           {
             principal: caller.principal,
             subjectId: caller.subjectId,
+            commandId: id,
+            callerKey: JSON.stringify([caller.source.deviceId, caller.principal, caller.subjectId, caller.sourceGeneration]),
             async applyOrganization() {
               throw new PluginRegistryError('INVALID_ARGUMENT', 'target.worldId', 'Plugin tool requires a target world',
                 '【待产品定】调用该插件工具需要指定目标世界地址（worldId）。');

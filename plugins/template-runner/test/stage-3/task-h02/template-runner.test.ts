@@ -41,13 +41,10 @@ function createFakeHost(worldId: string, dependents: readonly InstalledPlugin[])
   let revision = 0;
 
   const host: PluginHost = {
-    async apply(asPlugin: string, requestId: string, steps: ApplyStep[]): Promise<ApplyReceipt> {
+    async apply(asPlugin: string, steps: ApplyStep[]): Promise<ApplyReceipt> {
       const plugin = pluginById.get(asPlugin);
       if (!plugin) {
         throw new Error(`Unauthorized or unknown plugin: ${asPlugin}`);
-      }
-      if (!requestId.trim()) {
-        throw new Error('requestId must be non-empty');
       }
 
       orgSeq += 1;
