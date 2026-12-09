@@ -19,6 +19,6 @@
   "applicableFrom": "184d375",
   "proof": {
     "red": "无法在未修历史提交上直接复跑同一 world 契约用例：开源仓首提交 d325b14（「不含 apps/desktop，不带旧历史」）起已含 Claude/Codex driver.accepted，Agy 的 driver.accepted 发射与 vendor-adapter 转发则在 i16 提交 945c3d5 补齐（945c3d5~1 的 acp.ts 与 vendor-adapter.ts 均无 driver.accepted），但 945c3d5~1 处于 184d375 company→world 改名之前且本条 applicableFrom 为 184d375，无法跨契约改名直接执行同一具名断言；184d375 后基线 6fd7476 可复现的失败为 node scripts/test.mjs --built --changed build/int2 --owner F08 退出 exit 1（U12 F08 交付仍缺 B 断言）。",
-    "green": "F08 主线合入 4eecf60（原修复 i16 8f67b81）：apps/driver-host/test/stage-3/task-3f-08/field.test.ts（Claude/Codex/Agy 可归因回执与 agy modelActivity=false）及三家 D 切片在 4eecf60 通过。 Stage-3G G08/G16 在 build/int2 复验三家驱动可归因回执 B 用例通过。"
+    "green": "F08 主线合入 4eecf60（原修复 i16 8f67b81）：apps/driver-host/test/stage-3/task-3f-08/field.test.ts（Claude/Codex/Agy 可归因回执与 agy modelActivity=false）及三家 D 切片在 4eecf60 通过。 Stage-3G G16 在 build/int2 复验三家驱动可归因回执 B 用例通过。"
   }
 }

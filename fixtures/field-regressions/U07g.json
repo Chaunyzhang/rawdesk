@@ -25,6 +25,6 @@
   },
   "proof": {
     "red": "2fa6f7f 未校验产品声明的生成资源。公开边界关闭校验后放行缺失输入，见 Task-F09 U07g-red.log。",
-    "green": "F09 主线合入 4ad2bf5（公开边界拆分 scripts/desktop-style-inputs.mjs 在 4eecf60 通过）：保持 status=externalProductPending 与 product.*=null。只读核对 ~/rawdesk（main a3e4b1d，apps/desktop 末次提交 6af0c97）无打包 tokens 脚本，~/rawdesk-oss origin/desktop-base-ui（d7c1922）含 tokens 脚本但缺锁定提交/固定用例/通过结果（仅本机未推补丁 local/desktop-test 3f4bd4c），继续产品待验。 Stage-3G G07/G16（G18 合入前 int2）在 build/int2 复验公开边界 B 用例通过，继续保持 status=externalProductPending，闭源桌面端待 F 锁版实跑。"
+    "green": "F09 主线合入 4ad2bf5（公开边界拆分 scripts/desktop-style-inputs.mjs 在 4eecf60 通过）：保持 status=externalProductPending 与 product.*=null。只读核对 ~/rawdesk（main a3e4b1d，apps/desktop 末次提交 6af0c97）无打包 tokens 脚本，~/rawdesk-oss origin/desktop-base-ui（d7c1922）含 tokens 脚本但缺锁定提交/固定用例/通过结果（仅本机未推补丁 local/desktop-test 3f4bd4c），继续产品待验。 Stage-3G G16 在 build/int2 复验公开边界 B 用例通过，继续保持 status=externalProductPending，闭源桌面端待 F 锁版实跑。"
   }
 }

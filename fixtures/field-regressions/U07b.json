@@ -19,6 +19,6 @@
   "applicableFrom": "184d375",
   "proof": {
     "red": "bb605cb 的上一版未提供开发装配。故障注入使现行计划指向错误模块，固定装配断言失败，见 Task-F09 U07b-red.log。",
-    "green": "F09 主线合入 4ad2bf5（原修复 bb605cb）：开发安装布局与不支持架构（ia32）断言在 B 与 D 切片在 4eecf60 通过。 Stage-3G G07/G16 在 build/int2 复验 B 用例通过。"
+    "green": "F09 主线合入 4ad2bf5（原修复 bb605cb）：开发安装布局与不支持架构（ia32）断言在 B 与 D 切片在 4eecf60 通过。 Stage-3G G16 在 build/int2 复验 B 用例通过。"
   }
 }

@@ -6,15 +6,16 @@ import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 
 const {
-  calibration, host, runPerformance, sampleReferenceBatch, summarizeBatch, summarizeRun, summarizeReferenceRun,
+  calibration, checkBatchWorlds, host, runPerformance, sampleReferenceBatch, summarizeBatch, summarizeRun, summarizeReferenceRun,
 } = await import(new URL('../../../../../scripts/test-3f-performance.mjs', import.meta.url).href);
 
 const repo = fileURLToPath(new URL('../../../../../', import.meta.url));
 const manifestModule = new URL('../../../src/runtime/artifact-digest.js', import.meta.url).href;
 const sha = (value: string) => createHash('sha256').update(value).digest('hex');
 
-function syntheticBatch({ count, seed, coldMs, hotMs }: { count: number; seed: number; coldMs: number; hotMs: number }) {
-  const worldId = `world-${seed}`;
+function syntheticBatch({ count, seed, coldMs, hotMs, worldId = `world-${seed}` }: {
+  count: number; seed: number; coldMs: number; hotMs: number; worldId?: string;
+}) {
   const pageCommand = `create-${seed}`;
   const receivedMs = 1000 + seed * 100;
   const receiptMs = receivedMs + 10;
@@ -48,40 +49,82 @@ function syntheticBatch({ count, seed, coldMs, hotMs }: { count: number; seed: n
   };
 }
 
-it('registers a post-slice healthy build in performance-health.json rather than pre-Stage-3G task-f02', () => {
+it('validates performance-health.json entries without binding current host hardware or Node patch version', () => {
   const healthPath = join(repo, 'apps/supervisor/test/stage-3/slice-i14/performance-health.json');
   const entries = JSON.parse(readFileSync(healthPath, 'utf8')) as {
     platform: string; arch: string; node: string; machine: string; revision: string; artifactDigest: string;
     source: string; samples: { coldMs: number; hotMs: number[] }[];
   }[];
   expect(entries.length).toBeGreaterThan(0);
-  const current = calibration();
-  expect(current).toBeDefined();
-  expect(current!.revision).not.toBe('e6be721');
-  expect(current!.revision).toMatch(/^[\da-f]{40}$/);
-  expect(current!.artifactDigest).toMatch(/^[\da-f]{64}$/);
-  expect(current!.samples.length).toBeGreaterThanOrEqual(3);
-  for (const sample of current!.samples) {
-    expect(sample.coldMs).toBeGreaterThan(0);
-    expect(sample.hotMs.length).toBeGreaterThanOrEqual(20);
+  for (const entry of entries) {
+    expect(entry.platform).toEqual(expect.any(String));
+    expect(entry.arch).toEqual(expect.any(String));
+    expect(entry.node).toEqual(expect.any(String));
+    expect(entry.machine).toMatch(/^[\da-f]{24}$/);
+    expect(entry.revision).toMatch(/^[\da-f]{40}$/);
+    expect(entry.revision.startsWith('e6be721')).toBe(false);
+    expect(entry.artifactDigest).toMatch(/^[\da-f]{64}$/);
+    expect(entry.samples.length).toBeGreaterThanOrEqual(3);
+    for (const sample of entry.samples) {
+      expect(sample.coldMs).toBeGreaterThan(0);
+      expect(sample.hotMs.length).toBeGreaterThanOrEqual(20);
+    }
   }
+  const matched = entries.find(entry =>
+    entry.platform === host.platform && entry.arch === host.arch &&
+    entry.node === host.node && entry.machine === host.machine);
+  if (matched) expect(calibration()).toEqual(matched);
+  else expect(calibration()).toBeUndefined();
 });
 
-it('drives confirm reference batches and summaries through the reference tree own cwd, script and vitest without breaking mock readBatch', async () => {
+it('drives reference batches and isolated run summaries for both sampleBatch-exporting and s3g-s3-style reference trees', async () => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'rd-g16-perf-ref-')));
   const refRoot = join(dir, 'reference-tree');
+  const legacyExportRoot = join(dir, 'legacy-export-ref');
   const candRoot = join(dir, 'candidate-pkg');
   try {
+    // 1. Reference tree WITHOUT sampleBatch export (actual s3g-s3 shape -> scripts/test-3f-performance.mjs:149-160).
+    const s3SliceDir = join(refRoot, 'apps/supervisor/test/stage-3/slice-i14');
     mkdirSync(join(refRoot, 'scripts'), { recursive: true });
     mkdirSync(join(refRoot, 'node_modules/vitest'), { recursive: true });
+    mkdirSync(s3SliceDir, { recursive: true });
+    writeFileSync(join(s3SliceDir, 'performance.slice.test.ts'), '// stub fixture file resolved by reference vitest\n');
     const markerFile = join(refRoot, 'observed-run.json');
+    const summaryMarkerFile = join(refRoot, 'observed-summary-cwd.json');
     const stubVitest = join(refRoot, 'node_modules/vitest/vitest.mjs');
     writeFileSync(stubVitest, `import { writeFileSync } from 'node:fs';
       const args = process.argv.slice(2);
       const env = JSON.parse(process.env.RAWDESK_PERFORMANCE_BATCH || '{}');
-      writeFileSync(env.output, JSON.stringify({ args, cwd: process.cwd(), marker: 'ref-vitest', customSchema: true }));
+      writeFileSync(env.output, JSON.stringify({ args, cwd: process.cwd(), marker: 'ref-vitest-fallback', customSchema: true }));
     `);
-    writeFileSync(join(refRoot, 'scripts/test-3f-performance.mjs'), `import { readFileSync, writeFileSync } from 'node:fs';
+    writeFileSync(join(refRoot, 'scripts/test-3f-performance.mjs'), `import { writeFileSync } from 'node:fs';
+      export function summarizeBatch(raw, count) {
+        if (!raw.customSchema || raw.cwd !== ${JSON.stringify(refRoot)}) throw Error('unexpected candidate raw coupling');
+        writeFileSync(${JSON.stringify(markerFile)}, JSON.stringify({ cwd: raw.cwd, args: raw.args, count }));
+        return { coldMs: 215, hotMs: [41, 43, 45], p50Ms: 43, p99Ms: 45, maxMs: 45, spreadMs: 4 };
+      }
+      export function summarizeRun(batches) {
+        writeFileSync(${JSON.stringify(summaryMarkerFile)}, JSON.stringify({ cwd: process.cwd(), count: batches.length }));
+        return { medianColdMs: batches[0].coldMs, medianHotP50Ms: batches[0].p50Ms, p99Ms: 45, maxMs: 45, medianSpreadMs: 4,
+          exceedances: [], viaReferenceRun: true };
+      }
+    `);
+
+    const batch = await sampleReferenceBatch(refRoot, 3, dir);
+    expect(batch).toMatchObject({ coldMs: 215, p50Ms: 43 });
+    expect(JSON.parse(readFileSync(markerFile, 'utf8'))).toEqual({
+      cwd: refRoot, args: ['run', 'apps/supervisor/test/stage-3/slice-i14/performance.slice.test.ts'], count: 3,
+    });
+    const runSummary = await summarizeReferenceRun(refRoot, [batch, batch, batch]);
+    expect(runSummary).toMatchObject({ medianColdMs: 215, medianHotP50Ms: 43, viaReferenceRun: true });
+    expect(JSON.parse(readFileSync(summaryMarkerFile, 'utf8'))).toEqual({ cwd: refRoot, count: 3 });
+
+    // 2. Reference tree exporting explicit sampleBatch helper.
+    const markerExplicit = join(legacyExportRoot, 'observed-explicit.json');
+    mkdirSync(join(legacyExportRoot, 'scripts'), { recursive: true });
+    mkdirSync(join(legacyExportRoot, 'node_modules/vitest'), { recursive: true });
+    writeFileSync(join(legacyExportRoot, 'node_modules/vitest/vitest.mjs'), readFileSync(stubVitest));
+    writeFileSync(join(legacyExportRoot, 'scripts/test-3f-performance.mjs'), `import { readFileSync, writeFileSync } from 'node:fs';
       import { join } from 'node:path';
       import { spawnSync } from 'node:child_process';
       export function sampleBatch(artifact, hotCount, temp, runnerRoot) {
@@ -96,28 +139,21 @@ it('drives confirm reference batches and summaries through the reference tree ow
         return JSON.parse(readFileSync(output, 'utf8'));
       }
       export function summarizeBatch(raw, count) {
-        if (!raw.customSchema || raw.cwd !== ${JSON.stringify(refRoot)}) throw Error('unexpected candidate raw coupling');
-        writeFileSync(${JSON.stringify(markerFile)}, JSON.stringify({ cwd: raw.cwd, args: raw.args, count }));
-        // Intentionally omit candidate U03/U14 raw fields to verify zero candidate schema coupling.
-        return { coldMs: 210, hotMs: [40, 42, 44], p50Ms: 42, p99Ms: 44, maxMs: 44, spreadMs: 4 };
-      }
-      export function summarizeRun(batches) {
-        return { medianColdMs: batches[0].coldMs, medianHotP50Ms: batches[0].p50Ms, p99Ms: 44, maxMs: 44, medianSpreadMs: 4,
-          exceedances: [], viaReferenceRun: true };
+        writeFileSync(${JSON.stringify(markerExplicit)}, JSON.stringify({ cwd: raw.cwd, args: raw.args, count }));
+        return { coldMs: 205, hotMs: [39, 41, 43], p50Ms: 41, p99Ms: 43, maxMs: 43, spreadMs: 4 };
       }
     `);
+    expect(await sampleReferenceBatch(legacyExportRoot, 4, dir)).toMatchObject({ coldMs: 205, p50Ms: 41 });
+    expect(JSON.parse(readFileSync(markerExplicit, 'utf8'))).toEqual({
+      cwd: legacyExportRoot, args: ['run', 'ref-fixture.slice.test.ts'], count: 4,
+    });
 
-    const batch = await sampleReferenceBatch(refRoot, 3, dir);
-    expect(batch).toMatchObject({ coldMs: 210, p50Ms: 42 });
-    const observed = JSON.parse(readFileSync(markerFile, 'utf8'));
-    expect(observed).toMatchObject({ cwd: refRoot, args: ['run', 'ref-fixture.slice.test.ts'], count: 3 });
-    const runSummary = await summarizeReferenceRun(refRoot, [batch, batch, batch]);
-    expect(runSummary).toMatchObject({ medianColdMs: 210, medianHotP50Ms: 42, viaReferenceRun: true });
-
+    // 3. Broken reference tree rejects clearly.
     const brokenRef = join(dir, 'broken-ref');
     mkdirSync(brokenRef, { recursive: true });
     await expect(sampleReferenceBatch(brokenRef, 3, dir)).rejects.toThrow(/自带测速脚本/);
 
+    // 4. Mock readBatch compatibility & duplicate-world guard (including partial worldId sets).
     const proxyName = 'rawdesk-tree-proxy' + (process.platform === 'win32' ? '.exe' : '');
     const files = { 'bin/engine.js': 'engine', 'bin/driver-host.js': 'host', ['bin/' + proxyName]: 'proxy' };
     for (const root of [candRoot, brokenRef]) {
@@ -147,6 +183,31 @@ it('drives confirm reference batches and summaries through the reference tree ow
       () => refCal);
     expect(code).toBe(0);
     expect(summarizeRun([summarizeBatch(syntheticBatch({ count: 2, seed: 99, coldMs: 120, hotMs: 30 }), 2)]).medianColdMs).toBe(120);
+
+    // Duplicate worldId in 2 of 3 batches must fail even when a 3rd batch omits worldId!
+    expect(() => checkBatchWorlds([
+      { page: { world: { worldId: 'dup-w' } } },
+      { page: { world: { worldId: 'dup-w' } } },
+      {},
+    ], false)).toThrow(/重复使用了同一世界/);
+    expect(() => checkBatchWorlds([
+      { page: { world: { worldId: 'w1' } } },
+      { page: { world: { worldId: 'w2' } } },
+      {},
+    ], false)).not.toThrow();
+    expect(() => checkBatchWorlds([
+      { page: { world: { worldId: 'w1' } } },
+      { page: { world: { worldId: 'w2' } } },
+      {},
+    ], true)).toThrow(/重复使用了同一世界/);
+
+    const dupOutput = join(dir, 'dup-world.json');
+    let dupSeq = 0;
+    const dupCode = await runPerformance({ mode: 'slice', revision: 'c'.repeat(40), artifact: candRoot, output: dupOutput },
+      (_dir: unknown, count: number) => syntheticBatch({ count, seed: ++dupSeq, coldMs: 180, hotMs: 45, worldId: dupSeq === 3 ? 'other' : 'dup-w' }),
+      () => refCal);
+    expect(dupCode).toBe(1);
+    expect(JSON.parse(readFileSync(dupOutput, 'utf8')).reason).toMatch(/重复使用了同一世界/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

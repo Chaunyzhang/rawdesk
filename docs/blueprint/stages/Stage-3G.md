@@ -36,38 +36,113 @@
 
 ### 产品端要跟着改的
 
-以下各行可单独贴到产品仓 issue。G16 已按 G18 合入前实际代码与契约（基线 `40dc231` 及本单未提交实测样本）补齐下表接口字段、CLI/MCP 四端样例及锁版交付清单；产品仓锁版提交、构建摘要与实跑结果由产品维护者回填。换 Agent 三模式（`carry / summary / clear`）及远端双轮续会话样例待 G18 合入后由 G16 补齐；闭源桌面联验待产品仓锁版构建就绪后执行（现存 `U07f`/`U07g` 仍为 `externalProductPending`）。
+以下各行可单独贴到产品仓 issue。G16 已按 G18 合入后的实际代码与契约（提交 `14d5608cd794f9e7503d39f9cb177b614d34bbb2`、`artifactDigest=488a995ed4e4126511a8f1c2cd0136748cc7ec35c28a561854988555d00f0730` 及本单实测样本）补齐下表接口字段、CLI/MCP/双机四端样例、换 Agent 三模式与远端双轮续会话实录及锁版交付清单；产品仓锁版提交、构建摘要与实跑结果由产品维护者回填。闭源桌面联验待产品仓锁版构建就绪后执行（现存 `U07f`/`U07g` 仍为 `externalProductPending`）。
 
 | 接面 | 产品端修改 | 两端联验样例 / 开源责任单 |
 |---|---|---|
-| 世界与组织 | 创建/打开读 `installedPresets`（`presetId`/`version`）、`nodes`、`roles`、具名 `relations` 和来源；老板会话固定使用 `owner/raw`（无 `ceo`）。临时岗显示 `initiatorRole` 与创建请求，不靠关系边推算。 | 公司重开、修改 RAW 材料、零节点测试世界退出 1–4；G04/G05/G12；本地已证：`slice-3g-16/zero-node-work-and-deletion.slice.test.ts`、`slice-3g-04/world-roster.slice.test.ts`。 |
+| 世界与组织 | 创建/打开读 `installedPresets`（`presetId`/`version`）、`nodes`、`roles`、具名 `relations` 和来源；老板会话固定使用 `owner/raw`（无 `ceo`）。临时岗显示 `initiatorRole` 与创建请求，不靠关系边推算。 | 公司重开、修改 RAW 材料、零节点测试世界退出 1–6、8；G04/G05/G12/G16；本地已证：`slice-3g-16/zero-node-work-and-deletion.slice.test.ts`、`slice-3g-16/zero-node-recovery.slice.test.ts`、`slice-3g-16/g18-zero-node-exit5-surfaces.slice.test.ts`、`slice-3g-04/world-roster.slice.test.ts`。 |
 | 范围、钱、目录和设置 | 请求/筛选从 `businessId` 改为 `{ scope: 'world', worldId }` 或 `{ scope: 'node', worldId, scopeId }`。`AccountingSnapshot` 读取 `.node` / `.world` / `.accountWindows` 及各自 `LedgerScope.kind` 与单位。CLI 传 `--node <nodeId>`。原单、`OriginalSource`、`InboxItem`、`SystemMessage`、`ScopeGrant` 与资产取冻结 `scope`/`scopeId`。 | CLI 实测 `budget read --node <nodeId>`、`inbox list --node <nodeId>`；节点改额/清回无限、设备逐项授权与重开核账；G05/G07/G13；本地已证：`slice-3g-16/four-surfaces-delivery-status.slice.test.ts`、`task-i13/settings.test.ts`。 |
 | 会话首读与翻页 | 将旧 `messages/replies/blindReplies/itemIds` 换成统一 `entries[]`，保留 `kind`（`message`/`roundReply`/`blindReply`/`ownerItem`）、`key` 及 `createdPosition`/`publishedPosition`/`position`。按 `{ worldId, role/caller, filter }` 保存游标 `nextCursor` 与 `position.watermark`。 | 首读取首页 `W` 与 `resumeAfter`，传 `read({ cursor: nextCursor })` 翻更早页（100/100/50，末页 `complete: true`）；未翻到的旧项更新按键暂存；G11；本地已证：`slice-3g-11/chat-pagination-and-reconciliation.slice.test.ts`。 |
 | 实时与草稿 | `conversation.subscribe` 用 `{ after: resumeAfter }` 开始，断线重连用 `{ after: through }`（支持 `{ commitSequence, ordinal }` 或 `atCommitEnd: true`）。增量条目、回执与轮变化按位置应用后推进断点；`speechDraft` / `timing` 不推进断点。`mailState: 'processed'` 表示整信在记忆完成、逐岗明细已清除。 | 同笔 101 项、ordinal 99 断点重连、分页间真删、保存点失败补记、终稿替换草稿与迟报去重；G06/G11/G15；本地已证：`task-3g-16/per-reader-post-deletion.test.ts`。 |
 | 投递查询与派单详情 | `conversation.deliveryStatus` 契约返回 `{ messages, processed, corrections, peerDeliveries?, position }`：`messages` 仅含在途轮内投递；`processed` 返回 `{ messageId, conversationId, completedPosition }`（无 `roles`）；`corrections` 取 `corrects` 关系。**已删去 `processedThrough`。** `assignments.read` 解引用规范原文 `recordId` 与正文字段。 | 同一消息号依次查在途、真删 `processed`、迟到 `inFlight` 重报、更正与跨世界不可见/拒访；G08/G14/G15/G16；本地已证：`task-3g-16/contract-236-and-mcp.test.ts`、`slice-3g-16/four-surfaces-delivery-status.slice.test.ts`。 |
 | 跨机终态 | 两端统一切 `PeerMailAcknowledgement`（`state: 'inFlight' \| 'processed'`）。按 `{ source, sourceGeneration, commandId }` 查 `peerDeliveries[]`，已办完含收端 `completedPosition` 且不含 `roles`；流确认读 `confirmedThrough` / `gaps`；附件按 `AssetRef` 与传输进度读。 | 双端真删后两端按原号查到同一收端 `completedPosition`、重放过期 `inFlight` ACK 零回退、撤信任后保留本地完结记录并拒远端查询；G14/G16；本地已证：`slice-3g-14/terminal-ack.slice.test.ts`、`slice-3g-16/four-surfaces-delivery-status.slice.test.ts`。 |
-| 换 Agent（待 G18 合入补样） | 三个入口同选 `carry / summary / clear`。岗位 `occupancy.status` 显示摘要交接的 `waiting / opening / writing / ready`；按本岗与 `params.handoffId` 读 `summaryHandoff` 终态，applied 显示实际新代次，failed 显示具体原因。 | **待 G18 合入后在本节补充三入口实录样例与构造字段；** 桌面与 CLI 同看忙岗换人进度、掉线改选、重放幂等与三家真账号；G18 交实现，G16 补双机/三模式证明后交第 10 节 F。 |
+| 换 Agent | 三个入口（`occupancy.selectAgent`、`occupancy.bindAccount`、`occupancy.replace`）同选 `mode: 'carry' | 'summary' | 'clear'`。岗位 `occupancy.status` 返回 `summaryHandoff: { handoffId, phase: 'waiting' | 'opening' | 'writing' | 'ready' | 'applied' | 'failed', occupancyGeneration?, reason? }`；按 `params.handoffId` 读终态，`applied` 带新代次，`failed` 带精确原因（如 `inputTooLarge`）；普通远端连轮读 `execution.vendorRound`（`vendorSessionId` 复用、`vendorConnectionGeneration` 递增）与 `execution.launchRecord`（旧 `launchId` 标 `retired`）。 | 远端两普通轮复用、`carry / summary / clear`、忙岗 `waiting` 滞留信免入摘要并在 `handoffInput` 删除后仍留 `memory.original`、`inputTooLarge` 保全稿不换代并改选 `clear` 接班、零节点 Owner/Role CLI/MCP 退出 5 与三方原账归零均已本地实证：`slice-3g-16/g18-{remote-rounds-and-handoff,remote-exit5-modes,remote-summary-and-failure,remote-summary-fallback,zero-node-exit5-surfaces}.slice.test.ts`；三家真实账号及 Mac/Windows 真机现场交第 10 节 F。 |
 | 岗位活动 | `activity.query` 返回首页最近百事件及单岗/全局真实快照，历史翻页用 `cursor`（固定 `W`）。`activity.subscribe` 按 `{ after }` 返回 `events / from / through / caughtUp`。 | 单岗与全局首读、历史翻页、断开按原水位重连并在真删信后重开恢复；G10/G16；本地已证：`slice-3g-10/activity-stream.slice.test.ts`、`task-3g-16/per-reader-post-deletion.test.ts`。 |
 | 本人确认与产品锁版 | 采用新 `{ targetId, targetVersion, currency, before, after, operationDigest }` 与规范签名字节；保持 CLI/批量本人确认与桌面预算单改通道。产品仓须将锁版 `revision`、`buildId`、`artifactDigest` 与 `U07f/U07g` 实测回填 F12。 | macOS `RawDeskKeyAgent`（`0.11s` 编译）与 Windows/Linux `review-source.h` 签名同源校验已在 `slice-3g-07/signers-parity.slice.test.ts` 与 `product-paths-and-cleared-mail.slice.test.ts` 通过；替换目标与取消均零写。待产品锁版包后安排重装与 `U07f/U07g` 实跑；G05/G07/G16。 |
 
-#### 契约第 236 行四端查询与 Section 5 可重放命令样例（G18 合入前）
+#### 契约第 236 行、退出 5 与 Section 5 可重放命令及真实实测报文样例
 
-以下样例均已在 [four-surfaces-delivery-status.slice.test.ts](../../../apps/supervisor/test/slice-3g-16/four-surfaces-delivery-status.slice.test.ts) 与 [contract-236-and-mcp.test.ts](../../../apps/supervisor/test/stage-3/task-3g-16/contract-236-and-mcp.test.ts) 实际执行通过（闭源桌面端列为锁版联验待填）：
+以下样例均已在当前合入后候选（`revision=14d5608cd794f9e7503d39f9cb177b614d34bbb2`、`artifactDigest=488a995ed4e4126511a8f1c2cd0136748cc7ec35c28a561854988555d00f0730`）经 [four-surfaces-delivery-status.slice.test.ts](../../../apps/supervisor/test/slice-3g-16/four-surfaces-delivery-status.slice.test.ts)、[contract-236-and-mcp.test.ts](../../../apps/supervisor/test/stage-3/task-3g-16/contract-236-and-mcp.test.ts)、[g18-remote-rounds-and-handoff.slice.test.ts](../../../apps/supervisor/test/slice-3g-16/g18-remote-rounds-and-handoff.slice.test.ts) 与 [g18-zero-node-exit5-surfaces.slice.test.ts](../../../apps/supervisor/test/slice-3g-16/g18-zero-node-exit5-surfaces.slice.test.ts) 实际执行通过（闭源桌面端列为锁版联验待填）：
 
 1. **Owner CLI（本地主实例）**：
    - `--node` 范围快捷读：`rawdesk budget read --instance <instId> --node <nodeId>`、`rawdesk inbox list --instance <instId> --node <nodeId>`；
    - 组织/活动/对话首读：`rawdesk organization list-workers --instance <instId> --target '<WorldAddress>' --params '{}'`、`rawdesk activity query --instance <instId> --target '<WorldAddress>' --params '{"roleId":"<roleId>"}'`、`rawdesk conversation read --instance <instId> --target '<RoleAddress>' --params '{"conversationId":"desk/<roleId>"}'`；
-   - 投递态四阶段核验：`rawdesk conversation delivery-status --instance <instId> --target '<RoleAddress>' --params '{"commandId":"<sendCommandId>"}'` —— 在途期返回 `messages: [{ state: "queued"|"pending"|"consumed" }]`、无 `processedThrough`；经真实 `letterCompletion` 真删后返回 `messages: []`、`processed: [{ messageId, conversationId, completedPosition: { commitSequence, ordinal } }]`（无 `roles` 字段）；迟报重放仍维持同一 `processed` 终态。
-2. **Role CLI（带岗位会话令牌 `RAWDESK_SESSION_TOKEN` + `RAWDESK_ROLE` 走 `session.query`）**：
-   - `RAWDESK_SESSION_TOKEN=<secret> RAWDESK_ROLE='<RoleAddress>' rawdesk conversation delivery-status --instance <instId> --target '<RoleAddress>' --params '{"commandId":"<sendCommandId>"}'` —— 同世界工作查询返回与 Owner CLI 同构的 `messages[]`（在途）与无 `roles` 的 `processed[]`（已删）；跨世界 `target` 报 `ACCESS_DENIED`。
+   - 投递态核验：`rawdesk conversation delivery-status --instance <instId> --target '<RoleAddress>' --params '{"commandId":"<sendCommandId>"}'` —— 在途期返回 `messages: [{ state: "queued" | "dispatching" | "vendorAccepted" | "consumed" | "nextRound" | "needsReconciliation" }]`、无 `processedThrough`；经真实 `letterCompletion` 真删后返回 `messages: []`、`processed: [{ messageId, conversationId, completedPosition: { commitSequence, ordinal } }]`（无 `roles` 字段）；迟报重放仍维持同一 `processed` 终态；Owner 更正后返回 `corrections[]`。
+   - 退出 5 摘要发起：`rawdesk occupancy replace --instance <instId> --target '<RoleAddress>' --params '{"occupancyGeneration":1,"selection":{"accountRef":"<accRef>","driverId":"codex","model":"fixture-model"},"mode":"summary"}'`。
+   - **实测抓包（在途态 Owner CLI）**：
+
+```json
+{
+  "request": {
+    "method": "conversation.deliveryStatus",
+    "target": { "deviceId": "local", "instanceId": "g16-c236-6d115271", "worldId": "975735b577f26916423aae6f90042fb381f5e5d9ce404581d097c98c732affff", "roleId": "reviewer" },
+    "params": { "commandId": "47b04d01-0d25-4511-8c65-89227c5b682e" }
+  },
+  "response": {
+    "messages": [{ "commandId": "47b04d01-0d25-4511-8c65-89227c5b682e", "message": { "messageId": "m-flight", "conversationId": "direct/[\"raw\",\"reviewer\"]", "role": { "deviceId": "local", "instanceId": "g16-c236-6d115271", "worldId": "975735b577f26916423aae6f90042fb381f5e5d9ce404581d097c98c732affff", "roleId": "reviewer" } }, "state": "queued" }],
+    "processed": [],
+    "corrections": [],
+    "position": { "target": { "deviceId": "local", "instanceId": "g16-c236-6d115271", "worldId": "975735b577f26916423aae6f90042fb381f5e5d9ce404581d097c98c732affff", "roleId": "reviewer" }, "filter": { "commandId": "47b04d01-0d25-4511-8c65-89227c5b682e" }, "connectionGeneration": 1, "complete": true, "watermark": 13, "snapshotId": "4e048e27-e768-47d6-9532-44df3c10db59" }
+  }
+}
+```
+
+2. **Role CLI（带岗位会话令牌 `RAWDESK_SESSION_TOKEN` + `RAWDESK_ROLE` 走 `session.query` / `session.command`）**：
+   - 投递态查询：`RAWDESK_SESSION_TOKEN=<secret> RAWDESK_ROLE='<RoleAddress>' rawdesk conversation delivery-status --instance <instId> --target '<RoleAddress>' --params '{"commandId":"<sendCommandId>"}'` —— 同世界工作查询返回与 Owner CLI 同构的 `messages[]` / `processed[]`（无 `roles`）与 `corrections[]`；跨世界 `target` 报 `ACCESS_DENIED`；
+   - 退出 5 `carry` 改绑：`RAWDESK_SESSION_TOKEN=<secret> RAWDESK_ROLE='<RoleAddress>' rawdesk occupancy bind-account --instance <instId> --target '<TargetRoleAddress>' --expected-version <v> --params '{"scope":{"scope":"world","worldId":"<worldId>"},"occupancyGeneration":2,"selection":{"accountRef":"<accRef>","driverId":"codex","model":"fixture-model"},"mode":"carry"}'`。
+
 3. **MCP HTTP JSON-RPC（`POST /<sessionTokenPath>`，`createSessionTools` + `sessionHttpReply`）**：
-   - 工具名：`conversation_delivery_status`（另含 `conversation_read`、`activity_query`、`assignments_read`、`organization_list_workers`）；
-   - 请求示例：`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"conversation_delivery_status","arguments":{"target":<RoleAddress>,"params":{"commandId":"<sendCommandId>"}}}}`；
-   - 响应核验：在途含 `messages` 且无 `processedThrough`；真删后 `messages: []`、`processed: [{ messageId, conversationId, completedPosition }]`（无 `roles`）；跨世界令牌请求返 `isError: true` + `ACCESS_DENIED`。
-4. **配对双机查询（`worldA` ↔ `worldB`，按原发信 `{ source, sourceGeneration, commandId }`）**：
-   - 传参：`{"source":<worldA>,"sourceGeneration":1,"commandId":"<origCommandId>"}` 传给 `conversation.deliveryStatus`；
-   - 返回 `peerDeliveries: [{ state: "inFlight" | "processed", completedPosition?: <receiverPosition>, confirmedThrough, gaps }]`；收端真实 `letterCompletion` 删信后两端均返回 `state: "processed"` + 收端 `completedPosition` 且无 `roles`；向发端重放旧 `state: "inFlight"` 的 `devices.acknowledgeMail` 返回 `{ received: true }` 且 `devices.peerSendState` 保持 `confirmed` + `completedPosition`（零回退）；解除信任 `paired: false` 后收端保留既有 `completedPosition` 记录并拒绝远端 `devices.lookupMail`。
-5. **闭源桌面端（待产品仓锁版联验）**：按上表契约升级后，须在同一锁版包核实界面在途计数、已删信无 `roles` 残留、`corrections` 与跨机 `peerDeliveries` 显示及 `U07f`/`U07g` 原生表现。
+   - 已测工具：`conversation_delivery_status`、`occupancy_status`、`occupancy_select_agent`（及契约定义之 `conversation_read`、`activity_query`、`assignments_read`、`organization_list_workers`、`occupancy_bind_account`、`occupancy_replace`）；跨世界令牌请求返 `isError: true` + `ACCESS_DENIED`，失效/撤销令牌返 HTTP `403`；
+   - **实测抓包（真删后 MCP `conversation_delivery_status` + `occupancy_status` `summaryHandoff` 终态）**：
+
+```json
+{
+  "request": {
+    "tool": "conversation_delivery_status",
+    "arguments": {
+      "target": { "deviceId": "local", "instanceId": "g16-c236-6d115271", "worldId": "975735b577f26916423aae6f90042fb381f5e5d9ce404581d097c98c732affff", "roleId": "reviewer" },
+      "params": { "commandId": "47b04d01-0d25-4511-8c65-89227c5b682e" }
+    }
+  },
+  "response": {
+    "messages": [],
+    "processed": [{ "messageId": "m-flight", "conversationId": "direct/[\"raw\",\"reviewer\"]", "completedPosition": { "commitSequence": 34, "ordinal": 0 } }],
+    "corrections": [],
+    "position": { "target": { "deviceId": "local", "instanceId": "g16-c236-6d115271", "worldId": "975735b577f26916423aae6f90042fb381f5e5d9ce404581d097c98c732affff", "roleId": "reviewer" }, "filter": { "commandId": "47b04d01-0d25-4511-8c65-89227c5b682e" }, "connectionGeneration": 1, "complete": true, "watermark": 38, "snapshotId": "50936b9d-a45a-4d49-a0a2-4a53abca3561" }
+  }
+}
+```
+
+4. **配对双机查询与 G18 远端双普通轮续会话（`worldA ↔ worldB` + `world ↔ executor`）**：
+   - 按原发信 `{ source, sourceGeneration, commandId }` 经 Owner CLI / Role CLI / MCP HTTP `conversation.deliveryStatus` 读取 `peerDeliveries[]`；双端真实 `letterCompletion` 真删后两端均返回 `state: "processed"` + 收端 `completedPosition`（无 `roles`），向发端重放旧 `state: "inFlight"` 的 `devices.acknowledgeMail` 返回 `{ received: true }` 且 `devices.peerSendState` 零回退，撤信任 `paired: false` 后收端经真实重启仍保留本地终态并拒远端 `devices.lookupMail`；
+   - **实测抓包（配对 `paired-a` 真删后经 CLI 查询 `peerDeliveries`）**：
+
+```json
+{
+  "request": {
+    "method": "conversation.deliveryStatus",
+    "target": { "deviceId": "local", "instanceId": "g16-c236-6d115271", "worldId": "paired-a", "roleId": "editor" },
+    "params": { "source": { "deviceId": "local", "instanceId": "g16-c236-6d115271", "worldId": "paired-a" }, "sourceGeneration": 1, "commandId": "peer-assignment" }
+  },
+  "response": {
+    "messages": [],
+    "processed": [],
+    "corrections": [],
+    "position": { "target": { "deviceId": "local", "instanceId": "g16-c236-6d115271", "worldId": "paired-a", "roleId": "editor" }, "filter": { "source": { "deviceId": "local", "instanceId": "g16-c236-6d115271", "worldId": "paired-a" }, "sourceGeneration": 1, "commandId": "peer-assignment" }, "watermark": 11, "connectionGeneration": 1, "complete": true, "snapshotId": "[\"local\",\"g16-c236-6d115271\",\"paired-a\",1,\"peer-assignment\"]" },
+    "peerDeliveries": [{
+      "mail": { "source": { "deviceId": "local", "instanceId": "g16-c236-6d115271", "worldId": "paired-a" }, "target": { "deviceId": "peer-b", "instanceId": "inst-b", "worldId": "paired-b" }, "sourceGeneration": 1, "sourceSequence": 1, "commandId": "peer-assignment", "sourceCommitSequence": 5, "paramsDigest": "3ce0eafad5789a14a63564ba8c2819dd4a4a8c741e974da2c1156802eab33949", "targetCommitSequence": 4 },
+      "confirmedThrough": 1, "gaps": [], "state": "processed", "completedPosition": { "commitSequence": 6, "ordinal": 0 }, "waitingForPeer": false, "sendStatus": "confirmed", "attachments": []
+    }]
+  }
+}
+```
+
+   - **实测抓包（G18 远端同一岗位连续两个普通轮复用 `vendorSessionId` 双实例实录）**：
+
+```json
+{
+  "world": { "deviceId": "mac", "instanceId": "instance", "worldId": "studio" },
+  "executor": { "deviceId": "worker", "instanceId": "blue" },
+  "role": { "deviceId": "mac", "instanceId": "instance", "worldId": "studio", "roleId": "38ce89e4-bf23-42cb-8c01-495df5722e0d" },
+  "vendorSessionId": "0ed1f5a9-f24d-44b4-b901-eb4359107831",
+  "round1": { "attemptId": "c69c20af-886d-48dc-b64f-f5e6feb02bfd", "launchId": "ec6631d9-a9fa-4110-8740-9ec1a182a6f9", "generation": 1, "reply": "noted" },
+  "round2": { "attemptId": "3282ee44-1711-45c3-9bec-3a9b11ca6d4e", "launchId": "9c8f39ef-093e-418f-8f42-21e030fc6612", "generation": 2, "reply": "word: 青柠" },
+  "resumedEvents": [{ "pid": 27950, "driver": "codex", "event": "resumed", "thread": "0ed1f5a9-f24d-44b4-b901-eb4359107831", "otherHolders": [] }],
+  "usageOutputTokens": [[7], [7]]
+}
+```
+
+5. **闭源桌面端（待产品仓锁版联验）**：按上表契约升级后，须在同一锁版包核实界面在途计数、已删信无 `roles` 残留、`corrections`、换 Agent `summaryHandoff` 状态与跨机 `peerDeliveries` 显示及 `U07f`/`U07g` 原生表现。
 
 ## 6. Traceability
 
@@ -530,10 +605,9 @@ G01 交付共用读口与包导出。G06 负责非聊天鉴权和私答读取，
 - **写面**　`apps/driver-host/test/stage-3/task-3f-08/field.test.ts`、`apps/engine/test/stage-2/task-2/organization.test.ts`、`apps/engine/test/stage-3/task-3f-04/appointments.test.ts`、`apps/engine/test/stage-3/task-3f-07/field.test.ts`、`apps/engine/test/stage-3/task-3f-08/field.test.ts`、`apps/engine/test/stage-3/task-i10/system-messages.test.ts`、`apps/engine/test/stage-3/task-i16/{round-updates.test.ts,subscription.test.ts}`、`apps/engine/test/stage-3/task-i17/agents.test.ts`、`apps/engine/test/stage-3/task-i18/relay.test.ts`、`apps/engine/test/stage-3/task-i19/organization-notice.test.ts`、`apps/engine/test/stage-3/task-i7/agents.test.ts`、`apps/engine/test/stage-3/task-i9/{avatars.test.ts,groups.test.ts}`、`apps/engine/test/stage-3/task-ichain/appointments.test.ts`、`apps/engine/test/stage-3/task-iorg/organization.test.ts`、`apps/supervisor/test/slice-3g-16/**`、`apps/supervisor/test/stage-3/task-3f-08/field.test.ts`、`apps/supervisor/test/stage-3/task-3f-10/field.test.ts`、`apps/supervisor/test/stage-3/task-3g-16/**`、`docs/blueprint/stages/Stage-3G.md`、`fixtures/field-regressions/{U01.json,U02.json,U03.json,U04a.json,U04b.json,U05.json,U06a.json,U06b.json,U06c.json,U07a.json,U07b.json,U07c.json,U07d.json,U07f.json,U07g.json,U08.json,U09.json,U10.json,U11.json,U12.json,U13.json,U14.json,U15.json,U16.json,U17.json,U18.json,U19a.json,U19b.json,U20.json,U21.json,U22.json}`、`packages/command-runtime/test/stage-3/task-i13/settings.test.ts`、`packages/sqlite-store/test/stage-2/task-i45/inbox-time.test.ts`、`packages/system-integrations/test/stage-3/task-3f-09/field.test.ts`、`scripts/test-3f-performance.mjs`。按 F12 最终条目逐项复核；只改实际受影响的既有断言及条目。在蓝图第 5、10、12 节登记实际联验结果。
 - **动作**　接 F12 最终账本逐条登记原动作与原失效条件，交第 5 节实际接口、构建摘要和产品应锁版本。本片先交本地小规模跨片复核和可重放样例，含 G18 两个普通轮复用远端厂商会话的双实例记录。调度在含 G15、G18 的最终候选单独调用第 10 节段末矩阵、核 F11 同候选证据、实跑批准/双机/产品端现场；产品锁版联调后才安排重装。
 - **本地证明与完成标志**　本地用独立实例重放第 5 节样例、公开 CLI/MCP 和场景短断言；本地核 F12 全部 enforced 和外仓条目；阶段退出时调度另核完整七格和现场回证。以最终真删分支重跑两端原号、聊天断点和隐私读权。F 中登记真实账号、本人、原生平台与桌面版本/用例/结果；某项待验就明列缺项，交付蓝图与阶段通过分别记。
-- **G18 合入前实现进度（Task-G16，基于 `40dc231`）**
-  - **已完成**：(1) 协调 500：更新 `performance-health.json` 为 S3 片末健康对照 `s3g-s3`（`cdd3b983`），改造 `scripts/test-3f-performance.mjs` 由对照树自驱采样并保留 mock `readBatch` 路径，新增 `task-3g-16/performance-reference.test.ts` 与真 `confirm` 过线实证；(2) 协调 505：将 `wire.test.ts`、`credits.test.ts` 内联编译移入 `build:test-fixtures`（合跑降至 `1.44s`）并重跑默认两轮 C 层实测及登记第 10 节（未扩改 G18/常跑集/历史切片写面）；(3) 补齐第 5 节交接字段与契约第 236 行四端（Owner CLI / Role CLI / MCP HTTP / 双机配对）本地证明（`task-3g-16/contract-236-and-mcp.test.ts`、`slice-3g-16/four-surfaces-delivery-status.slice.test.ts`）；(4) 补齐无节点世界退出 1–4、6、8 真引擎+`letterCompletion` 真删+重启恢复证明（`slice-3g-16/zero-node-work-and-deletion.slice.test.ts`）与全读端×全身份真删重开证明（`task-3g-16/per-reader-post-deletion.test.ts`）；(5) 完成 31 份 `fixtures/field-regressions/U01..U22.json`（29 `enforced` + 2 `externalProductPending`）及受影响 `U05`/`U10`/`U13`/`U19a`/`U22` 测试与 Stage-3G 对账（29/29 全绿，`status`/`owner`/`d` 不降不变）。
-  - **按裁决延后至 G18 合入后补做**：(1) G18 两普通轮复用远端厂商会话的双实例记录；(2) 退出 5 的 `carry / summary / clear` 三种交接与远端续会话；(3) 核对 G18 原岗终稿、新岗首轮和原账。
-  - **阶段待验项（交 F 阶段）**：第 10 节真实账号、macOS/Windows/Linux 原生本人端到端实跑、段末六格+积压格及 `U07f`/`U07g` 闭源桌面锁版联验。
+- **当前实现进度（Task-G16 第 3 轮，基于 `14d5608` / G18 已合入）**
+  - **已完成**：(1) 协调 500：更新 `performance-health.json` 为 `s3g-s3`（`cdd3b983`），改造 `scripts/test-3f-performance.mjs` 由对照树自驱采样汇总并校验对照根目录与 `mock` 隔离（`task-3g-16/performance-reference.test.ts`）；(2) 协调 505：将 `wire.test.ts`、`credits.test.ts` 内联编译移入 `build:test-fixtures` 并登记历史 C 层性能排查；(3) 契约第 236 行与第 5 节：共享跨平台 `slice-harness.ts` 与 `paired-proof.ts`，移除 darwin 跳过与旧结构副本，经 Owner CLI / Role CLI / MCP HTTP / 配对双机（含双端 `letterCompletion`、过期 `inFlight` 不回退、撤信任重启查终态）与真实抓取报文实证（`task-3g-16/contract-236-and-mcp.test.ts`、`slice-3g-16/four-surfaces-delivery-status.slice.test.ts`）；(4) 零节点世界全退出：覆盖退出 1–4、8（`slice-3g-16/zero-node-work-and-deletion.slice.test.ts`）、退出 6 与 U11 真恢复加 `hostReconnect` 后验（`slice-3g-16/zero-node-recovery.slice.test.ts`）及退出 5 三入口三模式（`slice-3g-16/g18-zero-node-exit5-surfaces.slice.test.ts`）加全读端×全身份真删重开矩阵（`task-3g-16/per-reader-post-deletion.test.ts`）；(5) 原 G18 延后三项（已于本轮补齐）：`slice-3g-16/g18-remote-rounds-and-handoff.slice.test.ts`、`g18-remote-exit5-modes.slice.test.ts`、`g18-remote-summary-and-failure.slice.test.ts`、`g18-remote-summary-fallback.slice.test.ts` 与 `g18-zero-node-exit5-surfaces.slice.test.ts`（共用 `g18-ledger-check.ts` 核对 `budget.reservation`/`budget.permitUse`/全量 `budget.posting`×`budget.ledger` 零差额）；(6) 完成 F12 31 份 `fixtures/field-regressions/U01..U22.json` 对账（含 `U01/U02/U06a/U06c/U07b/U07g/U12` 二次复核与 `U10` 双清零 `delivery`/`roundDelivery` 对齐）。
+  - **阶段待验项（交 F 阶段）**：第 10 节三家真实账号、macOS/Windows/Linux 原生本人端到端实跑、段末六格+96 封离线积压格及 `U07f`/`U07g` 闭源桌面锁版联验。
 - **依赖**　G02、G07、G12、G13、G15、G17、G18
 - **派给谁**　Hydrogen。
 
@@ -610,22 +684,24 @@ F12 的全部 enforced 条目由流水线实际执行。G04 对 U04a/U18/U22，G
 2. **对照树自驱约束**：`scripts/test-3f-performance.mjs --mode confirm` 真采样路径必须校验对照树自带 `scripts/test-3f-performance.mjs` 与 `node_modules/vitest/vitest.mjs`；以对照树自身为 `cwd` 调用对照树自己的 `sampleBatch`、`summarizeBatch` 与 `summarizeRun`（仅对注入 mock `readBatch` 的单元测试免检外部目录布局），候选不得用自身夹具或原始字段契约解析对照树原始样本，仅按 `max(业务线, 对照同项 × 1.2)` 判分。
 3. **重校触发时机**：每逢新 Stage 首片改变创建/五读/开轮热路径协议、或某片末通过更高稳态表现的新构建合入主线并进入下一片片末前，由片末或指定对齐任务将该片末全绿且实测过线的构建树摘要及三批样本写入 `performance-health.json`（保留原 F11 `quick` 规则与 `U03/U14` 业务红线不变）。
 
-### G18 合入前 C 层、测速、原生与 F12 实测登记（Task-G16，`40dc231`）
+### G18 合入后（`14d5608`）本单实测、测速、原生与 F12 登记及既有 C 层基线记录
 
-> 以下读数为 **G18 合入前** 在本工作树当前态上的实测值；含 G18 与段末完整六格+离线积压格的最终候选读数由调度方段末统一重跑。
+> 以下按基线严格区分：**G18 合入后（`14d5608`）第 3 轮最新实测值** 与 **G18 合入前（`40dc231`）既有全仓 C 层基线分析**；含段末完整六格+离线积压格的最终候选读数由调度方段末在 `run-bench.mjs` 统一重跑。
 
-- **C 层默认两轮耗时（协调 505，未设 `VITEST_MAX_WORKERS`、`env -u VITEST_MAX_WORKERS`）**：
-  - G16 改动前 `e5fdd9f` 空闲基线（383 文件）：总 `263.315s`（静态检查 `3.384s` + R1 302 单测 `35.79s` + R2 81 切片 `210.29s` + `cargo test` `13.75s`），其中 `packages/contracts/test/task-6/wire.test.ts` `20,164ms`、`packages/system-integrations/test/stage-2/task-32/credits.test.ts` `7,017ms`；
-  - 将 `wire.test.ts`（`task6-wire-proof`）与 `credits.test.ts`（`confirmation-proof`）编译移出单测迁入 `pnpm build:test-fixtures` 后，两文件联合仅耗时 `1.44s`。加入 G16 5 份新测试后全仓 **388 文件** 默认两轮实测（`profile-c-r2.mjs`）：总耗时 **`324.54s`（`5m24.54s`，仍超 300s 预算）**，宿主机负载 `loadAverage` 启动 `[4.31, 5.57, 5.27]` → R2 起点 `[10.16, 6.80, 5.73]` → 结束 `[4.92, 5.83, 5.59]`。分段：静态检查 `3.369s`（`gen:contracts --check` `1.869s`、`depcruise` `1.251s`（1173 模块/0 违规）、边界 `0.249s`）、R1（305 逻辑单测，1345 用例全部通过）`34.534s`、R2（83 切片，`maxWorkers: 2`）`276.520s`、`cargo test` `10.116s`。高负载下 2 个既有时间敏感切片（`apps/supervisor/test/stage-3/slice-7/remote-permission-receipt.slice.test.ts`、`apps/supervisor/test/stage-3/slice-3f-10/delivery-timing.slice.test.ts`）偶发超时失败，复跑通过。
+- **G18 合入后（`14d5608`、`artifactDigest=488a995ed4e4126511a8f1c2cd0136748cc7ec35c28a561854988555d00f0730`）第 3 轮最新实测**：
+  - **构建与单测**：`pnpm build && pnpm build:test-fixtures`（含 `RawDeskUpdaterTests 0.96s`、`RawDeskKeyAgent 0.13s`、严格 `tsc -b` 0 错误）退出码 `0`；G16 核心 4 份与 `system-messages.test.ts` 联合 4 文件 14 用例耗时 **`2.05s`**（受影响全量 7 单测文件 18 用例耗时 **`2.43s`**，每文件均 `≤5s`）。
+  - **全部 8 份 G16 切片串行实跑**（`--maxWorkers=1 --fileParallelism=false`，`8/8` 全部通过，总 **`120.58s`**，每文件均 `≤30s`）：`four-surfaces-delivery-status` **`7.72s`**、`zero-node-recovery` **`8.36s`**、`zero-node-work-and-deletion` **`12.20s`**、`g18-remote-rounds-and-handoff` **`13.31s`**、`g18-zero-node-exit5-surfaces` **`15.18s`**、`g18-remote-exit5-modes` **`18.86s`**、`g18-remote-summary-and-failure` **`20.20s`**、`g18-remote-summary-fallback` **`21.53s`**。
+  - **F11 测速证据（`14d5608` 后同候选）**：
+    - `performance.slice.test.ts` 单跑 **`9.39s`**；
+    - 独立 `quick`（多工作树高负载 `[9.32, 11.62, 12.18]` 下）：`medianColdMs=340.88ms`、`medianHotP50Ms=90.77ms`、`p99Ms=202.76ms`、`durationMs=8.10s`，返 **`code=2 / action=confirm`**（触发高负载复核）；
+    - 独立 `confirm`（`--reference ../s3g-s3`，三批交替，负载 `[8.84, 11.44, 12.11]`）：候选 `medianColdMs=361.08ms`、`medianHotP50Ms=96.67ms`、`p99Ms=256.80ms` 对照 `s3g-s3`（`cdd3b983` / `81056d5b`）`medianColdMs=316.79ms`、`medianHotP50Ms=76.77ms`、`p99Ms=184.87ms`，均在 `max(业务红线, 对照×1.2)`（冷 `380.15ms`、热 `100ms`）内，判定 **`code=0 / action=accept（有效样本过线）`**，耗时 `70.17s`。
+- **G18 合入前（`40dc231`）全仓默认两轮 C 层排查记录（历史参考，未扩改 G16 写面外文件）**：
+  - G16 改动前 `e5fdd9f` 空闲基线（383 文件）：总 `263.315s`（静态检查 `3.384s` + R1 302 单测 `35.79s` + R2 81 切片 `210.29s` + `cargo test` `13.75s`），其中 `wire.test.ts` `20,164ms`、`credits.test.ts` `7,017ms`；
+  - 移出两处单测内联编译至 `build:test-fixtures` 后，合跑两文件降至 `1.44s`。加入 G16 首版 5 份测试（388 文件，`env -u VITEST_MAX_WORKERS`）默认两轮总 **`324.54s`（`5m24.54s`）**（静态 `3.369s`、R1 305 单测/1345 用例 `34.534s`、R2 83 切片 `maxWorkers=2` `276.520s`、`cargo test` `10.116s`）；
   - **仍超 5 分钟的最慢既有文件清单（全部在 G16 写面外，依裁决仅列明交调度方）**：
-    - 第 2 轮最慢切片（主要占去 `276.52s`）：`packages/system-integrations/test/task-22/managed-tools.slice.test.ts` (`31,084ms`, 35 tests)、`apps/supervisor/test/stage-2/task-wire/mailbox-accounts.slice.test.ts` (`30,312ms`)、`apps/supervisor/test/stage-2/task-wire/mailbox-wakeups.slice.test.ts` (`28,953ms`)、`packages/system-integrations/test/slice-3f-09/install.slice.test.ts` (`22,803ms`)、`apps/supervisor/test/stage-2/task-wire/mailbox-children.slice.test.ts` (`22,677ms`)、`apps/supervisor/test/stage-2/task-wire/mailbox.slice.test.ts` (`20,440ms`)、`apps/supervisor/test/stage-3/slice-7/remote-permission-receipt.slice.test.ts` (`19,464ms`)、`apps/supervisor/test/stage-3/slice-7/remote-native-permission.slice.test.ts` (`18,852ms`)、`apps/supervisor/test/slice-i16/agy.slice.test.ts` (`18,837ms`)、`apps/supervisor/test/two-instances.slice.test.ts` (`18,254ms`)、`apps/supervisor/test/slice-i16/codex.slice.test.ts` (`17,282ms`)、`apps/engine/test/stage-3/slice-8/remote-replay.slice.test.ts` (`17,279ms`)、`apps/supervisor/test/stage-3/slice-6/remote-open.slice.test.ts` (`16,975ms`)、`apps/supervisor/test/stage-2/task-wire/mailbox-recycle.slice.test.ts` (`14,856ms`)、`apps/supervisor/test/slice-i16/claude.slice.test.ts` (`14,701ms`)、`apps/supervisor/test/stage-3/slice-7/remote-approval.slice.test.ts` (`14,156ms`)、`apps/supervisor/test/stage-3/slice-7/remote-merge.slice.test.ts` (`12,877ms`)、`apps/supervisor/test/slice-2/codex-secret-form.slice.test.ts` (`12,214ms`)。
-    - 第 1 轮超过 5 秒的最慢文件（推高 `r2StartLoad` 至 `10.16`）：`apps/supervisor/test/stage-2/task-wire/mailbox.test.ts` (`26,172ms`)、`packages/command-runtime/test/stage-2/task-6/independent-clients.test.ts` (`25,888ms`)、`packages/command-runtime/test/stage-3/task-7/peer-mail.test.ts` (`18,489ms`)、`packages/command-runtime/test/task-21/managed-action.test.ts` (`17,407ms`)、`apps/engine/test/stage-3/task-16/placement.test.ts` (`13,183ms`)、`apps/engine/test/task-29/handoff.test.ts` (`12,436ms`)、`apps/engine/test/stage-3/task-11/upload.test.ts` (`12,222ms`)。
-- **F11 测速证据（同候选，G18 合入前）**：
-  - 官方 B 门禁 `node scripts/test.mjs --built --changed HEAD` 全绿通过（**`exit 0`**，common 15 文件 147 用例 + selected 292 文件 1203 用例 + F12 29/29 全绿 + 内置 `quick` 冷 `283.95ms` / 热 P50 `58.20ms` / `p99Ms=66.80ms` / `exceedances=[]`，`{"common":12.769,"selected":28.428,"field":0,"quick":4.966,"summary":0.745}`，`total=46.907s`）；
-  - 独立 `quick`（`quick-after.json`）：`medianColdMs=275.25ms`（`≤300ms`）、`medianHotP50Ms=60.24ms`（`≤100ms`）、`p99Ms=66.11ms`、`exceedances=[]`、`durationMs=4.91s`（`≤15s`），判定 `exit 0`（`有效样本过线 / accept`）；
-  - 独立 `confirm`（`--reference ../s3g-s3`，三批交替，`confirm-after.json`）：候选 `medianColdMs=324.82ms`、`medianHotP50Ms=67.61ms`（负载 `[5.68, 5.57, 4.72]`）对照 `s3g-s3` `medianColdMs=283.40ms`、`medianHotP50Ms=65.26ms`，判定 `exit 0`（`有效样本过线 / accept`）。
-- **原生确认与更新器实测（darwin arm64）**：`pnpm build:test-fixtures` 编译 `RawDeskKeyAgent`（`0.11s`）与 `RawDeskUpdaterTests`（`0.85s`）；`packages/system-integrations/test/slice-3g-07/{signers-parity,product-paths-and-cleared-mail}.slice.test.ts` 与 `stage-3/task-3f-09/field.test.ts` 共 `5` 文件 `12` 用例（含 macOS 原生签注与 C++ `review-source.h` `clang++` 同源校验）在 `6.12s` 内全绿通过。Windows/Linux 真机实跑留待 F 阶段现场登记。
-- **F12 回归与现场回证状况**：`fixtures/field-regressions/U01..U22.json` 全量 31 条（`enforced=29`、`externalProductPending=2`：`U07f`/`U07g`）全部 1-for-1 对账并实跑通过；各条 `f`（真实账号、本人及闭源桌面端）与段末六格+离线积压格等待 G18 合入后的最终候选与 F 阶段实跑。
+    - 第 2 轮最慢切片：`packages/system-integrations/test/task-22/managed-tools.slice.test.ts` (`31,084ms`, 35 tests)、`apps/supervisor/test/stage-2/task-wire/mailbox-accounts.slice.test.ts` (`30,312ms`)、`apps/supervisor/test/stage-2/task-wire/mailbox-wakeups.slice.test.ts` (`28,953ms`)、`packages/system-integrations/test/slice-3f-09/install.slice.test.ts` (`22,803ms`)、`apps/supervisor/test/stage-2/task-wire/mailbox-children.slice.test.ts` (`22,677ms`)、`apps/supervisor/test/stage-2/task-wire/mailbox.slice.test.ts` (`20,440ms`)、`apps/supervisor/test/stage-3/slice-7/remote-permission-receipt.slice.test.ts` (`19,464ms`)、`apps/supervisor/test/stage-3/slice-7/remote-native-permission.slice.test.ts` (`18,852ms`)、`apps/supervisor/test/slice-i16/agy.slice.test.ts` (`18,837ms`)、`apps/supervisor/test/two-instances.slice.test.ts` (`18,254ms`)、`apps/supervisor/test/slice-i16/codex.slice.test.ts` (`17,282ms`)、`apps/engine/test/stage-3/slice-8/remote-replay.slice.test.ts` (`17,279ms`)、`apps/supervisor/test/stage-3/slice-6/remote-open.slice.test.ts` (`16,975ms`)、`apps/supervisor/test/stage-2/task-wire/mailbox-recycle.slice.test.ts` (`14,856ms`)、`apps/supervisor/test/slice-i16/claude.slice.test.ts` (`14,701ms`)、`apps/supervisor/test/stage-3/slice-7/remote-approval.slice.test.ts` (`14,156ms`)、`apps/supervisor/test/stage-3/slice-7/remote-merge.slice.test.ts` (`12,877ms`)、`apps/supervisor/test/slice-2/codex-secret-form.slice.test.ts` (`12,214ms`)。
+    - 第 1 轮超过 5 秒的最慢文件：`apps/supervisor/test/stage-2/task-wire/mailbox.test.ts` (`26,172ms`)、`packages/command-runtime/test/stage-2/task-6/independent-clients.test.ts` (`25,888ms`)、`packages/command-runtime/test/stage-3/task-7/peer-mail.test.ts` (`18,489ms`)、`packages/command-runtime/test/task-21/managed-action.test.ts` (`17,407ms`)、`apps/engine/test/stage-3/task-16/placement.test.ts` (`13,183ms`)、`apps/engine/test/task-29/handoff.test.ts` (`12,436ms`)、`apps/engine/test/stage-3/task-11/upload.test.ts` (`12,222ms`)。
+- **原生确认、B 门禁与 F12 回归复核（第 3 轮对账后，在最终全改定后复跑官方 B 门禁）**：`fixtures/field-regressions/U01..U22.json` 全量 31 条（`enforced=29`、`externalProductPending=2`：`U07f`/`U07g`）已完成 1-for-1 对账与实跑；macOS `RawDeskKeyAgent`（`0.13s`）、`RawDeskUpdaterTests`（`0.96s`）通过 `pnpm build:test-fixtures` 编译，Windows/Linux 真机本人确认与闭源桌面锁版联验交 F 阶段实跑。
 
 ## 11. Exception Routing
 

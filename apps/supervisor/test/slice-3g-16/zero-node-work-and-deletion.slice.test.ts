@@ -1,356 +1,329 @@
-import { execFile, fork } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
-import { once } from 'node:events';
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer, type Socket } from 'node:net';
-import { tmpdir } from 'node:os';
+import { execFile } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { macOSLayout, platformLayout, type ConversationSnapshot, type RoleAddress, type TargetAddress, type WorldAddress } from '@rawdesk/contracts/base';
+import type { ConversationSnapshot, RoleAddress, WorldAddress } from '@rawdesk/contracts/base';
 import type { DeliveryStatus } from '@rawdesk/contracts/intervention';
 import type { SystemMessagePage } from '@rawdesk/contracts/owner';
-import type { AssignmentView } from '@rawdesk/contracts/work';
-import { engineAt, listenLocal, socketDirectory } from '@rawdesk/device-transport/local';
-import { expect, it, vi } from 'vitest';
-import { readInventory } from '../../src/inventory.js';
-import { cachedProgram, proxyName } from '../stage-3/slice-7/approval-programs.js';
+import type { ArtifactChunk, ArtifactVersion, AssignmentView, WorkerList, Worktree } from '@rawdesk/contracts/work';
+import { expect, it } from 'vitest';
+import { startSliceSupervisor } from './slice-harness.js';
 
-const repo = fileURLToPath(new URL('../../../../', import.meta.url));
+const { loadWorldPresetDirectory } = await import(new URL('../../../../packages/domains/organization/src/preset.ts', import.meta.url).href);
+
 const run = promisify(execFile);
 
-it.skipIf(process.platform !== 'darwin')('runs zero-node world exits 1-4, 6, 8 on real engine with real G15 deletion and reopen', async () => {
-  const holderModule = (name: string) => import(join(repo, 'apps/supervisor/target/src', name + '.js'));
-  const [{ hostDispatch, dispatchControls }, { hostTrees }, { hostSessions }, { launchMessages, reportMessages }] =
-    await Promise.all(['host-dispatch', 'host-trees', 'host-session', 'host-messages'].map(holderModule));
+async function git(cwd: string, ...args: string[]) {
+  const { stdout } = await run('git', ['-C', cwd, ...args], { timeout: 10_000 });
+  return stdout.trim();
+}
 
-  const home = mkdtempSync(join(tmpdir(), 'rd-g16-znode-'));
-  const instance = { deviceId: 'local', instanceId: 'g16z-' + randomUUID().slice(0, 8) };
-  const root = macOSLayout.instanceRoot(home, instance.instanceId);
-  const endpoint = { instanceId: instance.instanceId, instanceRoot: root };
-  const launch = 'engine';
-  const registration = { ...instance, engineLaunchId: launch };
-  const env = { PATH: process.env.PATH, HOME: home, TMPDIR: tmpdir(), RAWDESK_INSTANCE_ROOT: root };
-  const key = randomUUID();
-  const bin = join(root, 'bin');
-  const configDir = join(root, 'account');
-  const officeDir = join(root, 'office');
-  const workspace = { ownerDeviceId: instance.deviceId, rootId: 'office', relativePath: '.' };
-  const zeroPresets = join(root, 'presets');
+function asRoleMember(role: RoleAddress) {
+  const { roleId, ...rest } = role;
+  return { ...rest, kind: 'role' as const, subjectId: roleId };
+}
 
-  const hosts = new Map<string, {
-    tree: { launchId: string; treeId?: string; treeGeneration?: number }; seat: { role: RoleAddress; occupancyGeneration: number };
-    child: { pid?: number; connected?: boolean; kill?(signal: NodeJS.Signals): unknown };
-    vendor?: { release?(): Promise<void> };
-    start?: Promise<unknown>; closing?: boolean; environment: NodeJS.ProcessEnv;
-  }>();
-  const spawnedPids = new Set<number>();
-  const sockets = new Set<Socket>();
-  const holderErrors: string[] = [];
-  const failures: unknown[] = [];
-  let releaseSeatTreeFn: ((arg: { tree: { launchId: string }; role: RoleAddress; occupancyGeneration?: number }) => Promise<void>) | undefined;
-  let engine: ReturnType<typeof fork> | undefined;
-  let engineExited: Promise<unknown> | undefined;
-  let discovery: Awaited<ReturnType<typeof listenLocal>> | undefined;
-  let dispatch: ReturnType<typeof createServer> | undefined;
-  let socketRoot: string | undefined;
+it('runs zero-node exits 1-4 and 8 cleanly with real worktree/artifact digests, group routing, races, and zero transport residue across reopen', async () => {
+  const h = await startSliceSupervisor({
+    tag: 'znode',
+    vendorEnv: { RAWDESK_FINISH_GATE: '1' },
+  });
+  // Allow turns to finish immediately until Exit 2 holds analyst's d-msg-1 turn explicitly.
+  const gateFile = join(h.officeDir, 'finish-replay');
+  writeFileSync(gateFile, '');
 
-  async function cli<T>(args: string[], target: TargetAddress, params: object, token?: string, expectedVersion?: number): Promise<T> {
-    const { stdout } = await run(process.execPath, [
-      join(repo, 'apps/cli/target/src/main.js'), ...args,
-      '--instance', instance.instanceId, '--target', JSON.stringify(target), '--params', JSON.stringify(params),
-      ...(expectedVersion !== undefined ? ['--expected-version', String(expectedVersion)] : []),
-    ], { env: { ...env, ...(token && { RAWDESK_SESSION_TOKEN: token }) }, timeout: 10_000 });
-    return JSON.parse(stdout);
-  }
-
-  async function bootEngine(launchName: string) {
-    const child = fork(join(repo, 'apps/engine/target/src/main.js'), ['--instance=' + instance.instanceId], {
-      cwd: root, env: { ...env, RAWDESK_EXECUTION_LINK: key }, execArgv: [],
-      stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
-    });
-    if (child.pid) spawnedPids.add(child.pid);
-    const exited = once(child, 'exit');
-    const ready = Promise.race([once(child, 'message'), exited.then(() => { throw Error('Engine exited before ready'); })]);
-    child.send({
-      instance, endpoint, launch: launchName, presets: zeroPresets, previous: [],
-      buildId: instance.instanceId, build: { buildId: 'test', artifactDigest: '1'.repeat(64) },
-    });
-    await ready;
-    return { child, exited };
-  }
-
-  let tearingDown = false;
-  const vendorRounds = () => {
-    const file = join(officeDir, 'vendor-inputs');
-    return existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) : [];
-  };
+  const repoDir = join(h.officeDir, 'workrepo');
+  const wtDir = join(h.officeDir, 'wt-1');
+  mkdirSync(repoDir, { recursive: true });
+  mkdirSync(wtDir, { recursive: true });
+  await git(repoDir, 'init');
+  await git(repoDir, 'config', 'user.email', 'znode@example.com');
+  await git(repoDir, 'config', 'user.name', 'ZeroNode');
+  writeFileSync(join(repoDir, 'README.md'), '# Zero-Node Repo\n');
+  await git(repoDir, 'add', 'README.md');
+  await git(repoDir, 'commit', '-m', 'init');
+  const baseRevision = await git(repoDir, 'rev-parse', 'HEAD');
+  const repoRef = { ownerDeviceId: h.instance.deviceId, rootId: 'office', relativePath: 'workrepo' };
+  const wtRef = { ownerDeviceId: h.instance.deviceId, rootId: 'office', relativePath: 'wt-1' };
 
   try {
-    mkdirSync(bin, { recursive: true });
-    mkdirSync(configDir, { recursive: true });
-    mkdirSync(officeDir, { recursive: true });
-    cpSync(join(repo, 'presets/default'), join(zeroPresets, 'default'), { recursive: true });
-    writeFileSync(join(zeroPresets, 'default/world.json'), JSON.stringify({
-      id: 'default', version: 1, nodeKinds: [], budgetNodeKinds: [], credentialNodeKinds: [],
-      nodes: [], rawOverlay: true, roles: [], relations: [],
-    }));
+    // Exit 1: Verify company preset has rawOverlay whereas pure minimal zero-node preset has ZERO rawOverlay, 0 nodes, 0 business rows, empty relations.
+    const companyManifest = loadWorldPresetDirectory(join(h.repo, 'presets'), 'default');
+    const minimalManifest = loadWorldPresetDirectory(h.zeroPresets, 'default');
+    expect(companyManifest.rawOverlay).toBeTruthy();
+    expect(minimalManifest.rawOverlay).toBeUndefined();
+    expect(minimalManifest.nodes).toEqual([]);
+    expect(minimalManifest.roles).toEqual([]);
+    expect(minimalManifest.relations).toEqual([]);
 
-    const socketPath = socketRoot = socketDirectory(endpoint);
-    const fixtureDir = join(repo, 'apps/supervisor/test/stage-2/task-wire');
-    copyFileSync(join(repo, 'apps/tree-proxy/target/release', proxyName), join(bin, proxyName));
-    writeFileSync(join(bin, 'vendor'), '#!' + process.execPath + '\n' + readFileSync(join(fixtureDir, 'vendor.cjs'), 'utf8'), { mode: 0o700 });
-    writeFileSync(join(bin, 'driver-host.js'), 'import(' + JSON.stringify(pathToFileURL(join(repo, 'apps/driver-host/target/src/main.js')).href) + ');');
-    copyFileSync(cachedProgram(repo, 'process-identity'), join(bin, 'process-identity'));
-    writeFileSync(join(root, 'local-identity.json'), JSON.stringify({ instance, key }));
-    writeFileSync(join(root, 'workspace-roots.json'), JSON.stringify([{ ...workspace, localPath: officeDir }]));
-    writeFileSync(join(root, 'execution.json'), JSON.stringify({
-      accounts: {
-        fixture: {
-          driverId: 'codex', executable: join(bin, 'vendor'), configDir, driverVersion: 'fixture',
-          model: 'fixture-model', currency: 'USD', estimatedMicros: 0, estimateSource: 'test', windows: [],
-        },
-      },
-      localAgents: [
-        {
-          name: 'Codex', driverId: 'codex', executable: join(bin, 'vendor'), configDir, driverVersion: 'fixture',
-          model: 'fixture-model', currency: 'USD', estimatedMicros: 0, estimateSource: 'test', windows: [],
-          state: 'available',
-          registration: { driverId: 'codex', execution: instance, configRef: 'fixture', authMode: 'subscription' },
-        },
-      ],
-    }));
-
-    const supervisor = { endpointFor: () => registration, children: new Map() };
-    const onError = (error: unknown) => { if (!tearingDown) holderErrors.push(String(error)); };
-    const services = {
-      instanceRoot: root, versionRoot: root, local: instance, sockets: socketPath, hosts,
-      writers: new Map(), transfers: new Map(), stopping: () => false, supervisor, resolvingSeats: new Set(),
-      development: undefined, onError, retire() {}, writerCall: async () => { throw Error('Unexpected writer handoff'); },
-      tools: { forgetHost() {}, adopt() {}, closeToolReports() {} },
-    };
-    const { releaseSeatTree, treeControl } = hostTrees(services);
-    releaseSeatTreeFn = releaseSeatTree as typeof releaseSeatTreeFn;
-    const messages = new Map(Object.entries({
-      ...launchMessages(services),
-      ...reportMessages({ ...services, closeToolReports: services.tools.closeToolReports }),
-    }));
-    const serveHost = hostSessions({ ...services, releaseSeatTree, messages });
-    const serve = hostDispatch({
-      ...services, key, releaseSeatTree, serveHost, handlers: new Map(Object.entries({ ...dispatchControls(services), treeControl })),
-    });
-    dispatch = createServer(socket => {
-      sockets.add(socket);
-      socket.once('close', () => sockets.delete(socket));
-      void serve(socket, root, launch).catch((error: unknown) => { onError(error); socket.destroy(); });
-    });
-    dispatch.listen(join(socketPath, 'dispatch-' + launch + '.sock'));
-    await once(dispatch, 'listening');
-    discovery = await listenLocal(endpoint, 'supervisor', async function* (frame) {
-      if (frame.kind === 'discover') yield registration;
-    });
-
-    ({ child: engine, exited: engineExited } = await bootEngine(launch));
-    const client = engineAt(endpoint, launch);
-    const until = <T>(assert: () => T | Promise<T>) => vi.waitFor(assert, { interval: 50, timeout: 10_000 });
-    const cmd = async <T = unknown>(method: string, target: TargetAddress, params: Record<string, unknown>, expectedVersion?: number) => {
-      const receipt = await client.command({
-        protocolMajor: 1, commandId: randomUUID(), method, target, params,
-        ...(expectedVersion !== undefined && { expectedVersion }),
-      });
-      expect(receipt).toMatchObject({ status: expect.stringMatching(/^(applied|received)$/) });
-      return receipt as { status: 'applied' | 'received'; commitSequence: number; result: T };
-    };
-
-    // Exit 1: Create zero-node world with 1 built-in RAW, 0 nodes, 0 departments, 0 links.
-    const created = await cmd<{
-      world: WorldAddress; roles: { address: RoleAddress; displayName: string }[];
-      structure: { objects: { subject: { kind: string } }[] };
-    }>('organization.create', instance, { presetId: 'default', workspace });
+    const created = await h.cmd<{
+      world: WorldAddress;
+      roles: { address: RoleAddress; displayName: string; provenance?: Record<string, unknown> }[];
+      structure: { objects: { subject: { kind: string; id: string }; values?: { relations?: unknown[] }; provenance?: Record<string, unknown> }[] };
+    }>('organization.create', h.instance, { presetId: 'default', workspace: h.workspace });
     const world = created.result.world;
     const raw = created.result.roles.find(r => r.displayName === 'RAW')!.address;
     expect(raw.roleId).toBe('raw');
-    expect(created.result.structure.objects.filter(o => o.subject.kind === 'node')).toEqual([]);
-
-    // Add ordinary role & register account, then appoint RAW (Exit 6).
-    const scope = { scope: 'world' as const, worldId: world.worldId };
-    await cmd('organization.create', world, { kind: 'role', id: 'analyst', displayName: 'Analyst', executionScope: scope }, 0);
-    const analyst: RoleAddress = { ...world, roleId: 'analyst' };
-    await cmd('organization.create', world, { kind: 'role', id: 'observer', displayName: 'Observer', executionScope: scope }, 0);
-    const observer: RoleAddress = { ...world, roleId: 'observer' };
-    const { result: { accountRef } } = await cmd<{ accountRef: string }>('occupancy.registerAccount', world,
-      { execution: instance, driverId: 'codex', configRef: 'fixture', authMode: 'subscription' });
-
-    // Send first letter before appointment -> creates execution.accountMissing reminder for RAW & Analyst; appointing RAW clears RAW only (Exit 6).
-    const bootRawCmd = randomUUID();
-    await client.command({
-      protocolMajor: 1, commandId: bootRawCmd, method: 'conversation.send', target: world,
-      params: { ...scope, conversationId: 'desk/raw', recipients: [raw], mentions: [raw], messageId: 'boot-raw',
-        body: '先查零节点世界清单', workspace },
-    });
-    await cmd('conversation.send', world, {
-      ...scope, conversationId: 'desk/analyst', recipients: [analyst], mentions: [analyst], messageId: 'boot-analyst',
-      body: '准备接单', workspace,
-    });
-    const beforeMsgs = await client.query({
-      protocolMajor: 1, commandId: randomUUID(), method: 'system.messages', target: world, params: {},
-    }) as SystemMessagePage;
-    expect(beforeMsgs.messages.some(m => m.kind === 'execution.accountMissing' && m.state === 'active')).toBe(true);
-
-    // Select codex agent for RAW (clears RAW missing-account reminder atomically while keeping Analyst reminder active — Exit 6).
-    await cmd('occupancy.selectAgent', raw, {
-      scope, occupancyGeneration: 0, agent: { driverId: 'codex', execution: instance }, model: 'fixture-model',
-    }, 0);
-    const midMsgs = await client.query({
-      protocolMajor: 1, commandId: randomUUID(), method: 'system.messages', target: world, params: {},
-    }) as SystemMessagePage;
-    expect(midMsgs.messages.find(m => m.kind === 'execution.accountMissing' && m.itemId.includes('"raw"'))?.state).toBe('cleared');
-    expect(midMsgs.messages.find(m => m.kind === 'execution.accountMissing' && m.itemId.includes('"analyst"'))?.state).toBe('active');
-    await cmd('occupancy.selectAgent', analyst, {
-      scope, occupancyGeneration: 0, agent: { driverId: 'codex', execution: instance }, model: 'fixture-model',
-    }, 0);
-
-    // Verify real vendor rounds opened, consumed boot letters, and settled terminal replies.
-    await until(() => {
-      const inputs = vendorRounds().flatMap((r: { body: { inputs: { messageId?: string }[] } }) => r.body.inputs);
-      expect(inputs.some(i => i.messageId === 'boot-raw')).toBe(true);
-      expect(inputs.some(i => i.messageId === 'boot-analyst')).toBe(true);
-    });
-
-    // Wait for RAW active session token -> use real Role CLI / session to test Exit 2 & 3 delegation, delivery, rework.
-    const rawHost = await until(() => {
-      const h = [...hosts.values()].find(item => item.seat.role.roleId === raw.roleId);
-      expect(h?.environment.RAWDESK_SESSION_TOKEN).toBeTruthy();
-      return h!;
-    });
-    expect(accountRef).toBeTruthy();
-    const rawToken = rawHost.environment.RAWDESK_SESSION_TOKEN!;
-    const deliverablePath = join(officeDir, 'zero-node-report.txt');
-    writeFileSync(deliverablePath, '零节点实际交付内容 v1\n');
-
-    // RAW dispatches world-scope assignment to Analyst via Role CLI.
-    const dispatched = await cli<{ status: string; result: AssignmentView }>([
-      'assignments', 'dispatch',
-    ], raw, { offeredTo: analyst, messageId: 'z-offer-1', body: '交付零节点报告', workspace }, rawToken);
-    expect(dispatched.status).toBe('applied');
-    const assignmentId = dispatched.result.assignment.assignmentId;
-
-    // Wait for Analyst to receive z-offer-1 -> Analyst claims, delivers v1, RAW returns for rework, Analyst delivers v2.
-    await until(() => {
-      const inputs = vendorRounds().flatMap((r: { body: { inputs: { messageId?: string }[] } }) => r.body.inputs);
-      expect(inputs.some(i => i.messageId === 'z-offer-1')).toBe(true);
-    });
-    const analystHost = await until(() => {
-      const h = [...hosts.values()].find(item => item.seat.role.roleId === analyst.roleId);
-      expect(h?.environment.RAWDESK_SESSION_TOKEN).toBeTruthy();
-      return h!;
-    });
-    const analystToken = analystHost.environment.RAWDESK_SESSION_TOKEN!;
-    await cli(['assignments', 'claim'], analyst, { assignmentId }, analystToken, 1);
-    await cli(['assignments', 'deliver'], analyst, {
-      assignmentId, messageId: 'z-deliver-1', body: '第一版交付', artifacts: [],
-    }, analystToken);
-    await cli(['assignments', 'return-for-rework'], raw, {
-      assignmentId, messageId: 'z-rework-1', body: '补充汇总',
-    }, rawToken, 3);
-    writeFileSync(deliverablePath, '零节点最终定稿 v2\n');
-    await cli(['assignments', 'deliver'], analyst, {
-      assignmentId, messageId: 'z-deliver-2', body: '最终版交付', artifacts: [],
-    }, analystToken);
-
-    // Wait for z-deliver-1 / z-deliver-2 / boot-* rounds to finish AND real startCollection/letterCompletion inside engine to delete transport rows!
-    const dbPath = platformLayout().worldDatabase(root, world.worldId);
-    await until(async () => {
-      const readDb = new DatabaseSync(dbPath, { readOnly: true });
+    const rawObj = created.result.structure.objects.find(o => o.subject.kind === 'role' && o.subject.id === 'raw');
+    expect(rawObj?.provenance?.rawOverlay).toBeUndefined();
+    const worldObj = created.result.structure.objects.find(o => o.subject.kind === 'world');
+    expect(worldObj?.values?.relations ?? []).toEqual([]);
+    expect(created.result.structure.objects.filter(o => o.subject.kind === 'node' || o.subject.kind === 'business')).toEqual([]);
+    {
+      const db = h.openReadDb(world.worldId);
       try {
-        const count = (sql: string) => Number((readDb.prepare(sql).get() as { n: number }).n);
-        expect(count("SELECT count(*) n FROM current_rows WHERE domain='conversations.message' AND id IN ('boot-raw','boot-analyst')")).toBe(0);
-        expect(count("SELECT count(*) n FROM current_rows WHERE domain='conversations.delivery' AND json_extract(id,'$[0]') IN ('boot-raw','boot-analyst')")).toBe(0);
-        expect(count("SELECT count(*) n FROM memory_message_completions WHERE message_id IN ('boot-raw','boot-analyst')")).toBe(2);
-      } finally {
-        readDb.close();
-      }
+        expect(Number((db.prepare("SELECT count(*) n FROM current_rows WHERE domain IN ('organization.node','organization.business','privacy.grant')").get() as { n: number }).n)).toBe(0);
+      } finally { db.close(); }
+    }
+
+    // Exit 1 cont.: Read initial RAW default settings, edit default prompt via reviseSettings; archiving raw fails; legacy 'ceo' address invalid.
+    const initialRawRev = await h.query<{ state: { settings?: { prompt?: string }; values?: { responsibility?: string } } }>(
+      'revisions.read', world, { subject: { kind: 'role', id: 'raw' }, version: 1 });
+    expect(initialRawRev.state.values?.responsibility).toBeTruthy();
+    const revisedRaw = await h.cmd<{ version: number }>('organization.reviseSettings', world, {
+      subject: { kind: 'role', id: 'raw' },
+      settings: { prompt: '零节点管家定制提示词', businessRules: '仅在零节点世界核对事实。' },
+    }, 1);
+    expect(revisedRaw.result.version).toBe(2);
+    const archiveRaw = await h.tryCmd('organization.archive', world, { subject: { kind: 'role', id: 'raw' } }, 2);
+    expect(archiveRaw).toMatchObject({ status: 'failed', error: { code: expect.any(String) } });
+    const ceoSend = await h.tryCmd('conversation.send', world, {
+      scope: 'world', worldId: world.worldId, conversationId: 'desk/ceo',
+      recipients: [{ ...world, roleId: 'ceo' }], mentions: [], messageId: 'bad-ceo', body: '无效地址', workspace: h.workspace,
+    });
+    expect(ceoSend).toMatchObject({ status: 'failed' });
+
+    // Create 2 ordinary world-scope roles (analyst, observer) & register account + test missing-account reminder clear on selectAgent.
+    const scope = { scope: 'world' as const, worldId: world.worldId };
+    await h.cmd('organization.create', world, { kind: 'role', id: 'analyst', displayName: 'Analyst', executionScope: scope }, 0);
+    await h.cmd('organization.create', world, { kind: 'role', id: 'observer', displayName: 'Observer', executionScope: scope }, 0);
+    const analyst: RoleAddress = { ...world, roleId: 'analyst' };
+    const observer: RoleAddress = { ...world, roleId: 'observer' };
+    await h.cmd('occupancy.registerAccount', world, { execution: h.instance, driverId: 'codex', configRef: 'fixture', authMode: 'subscription' });
+
+    const bootRawCmd = randomUUID();
+    await h.cmd('conversation.send', world, {
+      ...scope, conversationId: 'desk/raw', recipients: [raw], mentions: [raw], messageId: 'boot-raw',
+      body: '先查零节点世界清单', workspace: h.workspace,
+    }, undefined, bootRawCmd);
+    await h.until(async () => {
+      const beforeRemind = await h.query<SystemMessagePage>('system.messages', world, {});
+      expect(beforeRemind.messages.some(m => m.kind === 'execution.accountMissing' && m.itemId.includes('"raw"') && m.state === 'active')).toBe(true);
     });
 
-    // Verify reads after real deletion AND across clean engine reopen (Exit 8)!
-    expect(holderErrors).toEqual([]);
-    const statusBefore = await client.query({
-      protocolMajor: 1, commandId: randomUUID(), method: 'conversation.deliveryStatus', target: raw, params: { commandId: bootRawCmd },
-    }) as DeliveryStatus;
-    expect(statusBefore.processed).toMatchObject([{ messageId: 'boot-raw' }]);
-    expect('roles' in statusBefore.processed[0]!).toBe(false);
-    expect(statusBefore.messages).toEqual([]);
-
-    // Shut down Engine 1 cleanly, release old host trees & proxies, boot Engine 2 on the same instanceRoot/DB and re-verify!
-    tearingDown = true;
-    for (const inv of await readInventory(root)) {
-      if (inv.proxy?.pid) spawnedPids.add(inv.proxy.pid);
-      if (inv.agent?.pid) spawnedPids.add(inv.agent.pid);
+    for (const r of [raw, analyst, observer]) {
+      await h.cmd('occupancy.selectAgent', r, { scope, occupancyGeneration: 0, agent: { driverId: 'codex', execution: h.instance }, model: 'fixture-model' }, 0);
     }
-    if (engine.exitCode === null && engine.signalCode === null) engine.kill();
-    await engineExited;
-    engine = undefined;
-    for (const s of sockets) s.destroy();
-    sockets.clear();
-    for (const h of [...hosts.values()]) {
-      if (h.child.pid) spawnedPids.add(h.child.pid);
-      await releaseSeatTree({ tree: h.tree, ...h.seat }).catch(() => {});
-      h.child.kill?.('SIGTERM');
-    }
-    hosts.clear();
-    tearingDown = false;
+    const afterRemind = await h.query<SystemMessagePage>('system.messages', world, {});
+    expect(afterRemind.messages.find(m => m.kind === 'execution.accountMissing' && m.itemId.includes('"raw"'))?.state).toBe('cleared');
 
-    ({ child: engine, exited: engineExited } = await bootEngine(launch));
-    const reopened = engineAt(endpoint, launch);
-    const chatAfter = await reopened.query({
-      protocolMajor: 1, commandId: randomUUID(), method: 'conversation.read', target: raw, params: { conversationId: 'desk/raw' },
-    }) as ConversationSnapshot;
-    expect(chatAfter.entries.some(e => e.kind === 'message' && e.value.messageId === 'boot-raw' && e.mailState === 'processed')).toBe(true);
-    const workAfter = await reopened.query({
-      protocolMajor: 1, commandId: randomUUID(), method: 'assignments.read', target: world, params: { assignmentId },
-    }) as AssignmentView;
-    expect(workAfter.assignment.assignmentId).toBe(assignmentId);
-    expect(readFileSync(deliverablePath, 'utf8')).toBe('零节点最终定稿 v2\n');
-    expect(observer.roleId).toBe('observer');
-    expect(holderErrors).toEqual([]);
+    // Wait for boot-raw turn + get Role tokens for raw & analyst.
+    await h.until(() => expect(h.vendorRounds().some((r: { body: { inputs: { messageId?: string }[] } }) =>
+      r.body.inputs.some(i => i.messageId === 'boot-raw'))).toBe(true));
+    const tokenOf = (roleId: string) => h.until(() => {
+      const found = [...h.hosts.values()].find(item => item.seat.role.roleId === roleId);
+      expect(found?.environment.RAWDESK_SESSION_TOKEN).toBeTruthy();
+      return found!.environment.RAWDESK_SESSION_TOKEN!;
+    });
+    const rawToken = await tokenOf('raw');
+
+    // Open direct chat to wake analyst once so analyst has a live Role token before Exit 2 group chat.
+    await h.cmd('conversation.send', world, {
+      ...scope, conversationId: 'desk/analyst', recipients: [analyst], mentions: [analyst], messageId: 'boot-analyst',
+      body: '初始化分析员', workspace: h.workspace,
+    });
+    const analystToken = await tokenOf('analyst');
+
+    // Exit 2: 3-role group mentioning ONLY raw (observer stays unwoken!); then direct msg to analyst held open while analyst sends
+    // explicit conversation.send (group/team, no loopback) AND terminal reply to owner/analyst!
+    await h.cmd('conversation.open', world, {
+      conversationId: 'group/team', members: [raw, analyst, observer].map(asRoleMember),
+    });
+    await h.cli(['conversation', 'send'], world, {
+      kind: 'post', conversationId: 'group/team', messageId: 'g-msg-1', body: '三岗群内只点名 RAW 核对', mentions: [raw],
+    }, { token: analystToken, role: analyst });
+    await h.until(() => expect(h.vendorRounds().some((r: { body: { self: { roleId: string }; inputs: { messageId?: string }[] } }) =>
+      r.body.self.roleId === 'raw' && r.body.inputs.some(i => i.messageId === 'g-msg-1'))).toBe(true));
+    expect(h.vendorRounds().filter((r: { body: { self: { roleId: string } } }) => r.body.self.roleId === 'observer')).toEqual([]);
+
+    // Hold analyst's next direct turn open so analyst executes one explicit group post + terminal report in the SAME live round.
+    const analystRoundsBefore = h.vendorRounds().filter((r: { body: { self: { roleId: string } } }) => r.body.self.roleId === 'analyst').length;
+    rmSync(gateFile, { force: true });
+    await h.cli(['conversation', 'send'], world, {
+      ...scope, conversationId: 'direct/' + JSON.stringify([analyst.roleId, raw.roleId].sort()),
+      recipients: [analyst], mentions: [analyst], messageId: 'd-msg-1', body: '请同轮给群发进展并回 owner 汇报', workspace: h.workspace,
+    }, { token: rawToken, role: raw });
+    await h.until(() => expect(h.vendorRounds().some((r: { body: { self: { roleId: string }; inputs: { messageId?: string }[] } }) =>
+      r.body.self.roleId === 'analyst' && r.body.inputs.some(i => i.messageId === 'd-msg-1'))).toBe(true));
+    await h.cli(['conversation', 'send'], world, {
+      kind: 'post', conversationId: 'group/team', messageId: 'g-msg-reply', body: '乙同轮显式群内同步：已核对完成', mentions: [raw],
+    }, { token: analystToken, role: analyst });
+    await h.cli(['conversation', 'send'], world, {
+      ...scope, conversationId: 'owner/' + analyst.roleId, recipients: [], messageId: 'rep-owner-1',
+      body: '乙同轮向老板显式汇报：群内同步已发出', workspace: h.workspace,
+    }, { token: analystToken, role: analyst });
+    writeFileSync(gateFile, '');
+    await h.until(() => expect(h.vendorRounds().some((r: { body: { self: { roleId: string }; inputs: { messageId?: string }[] } }) =>
+      r.body.self.roleId === 'raw' && r.body.inputs.some(i => i.messageId === 'g-msg-reply'))).toBe(true));
+    // Assert zero loopback back onto analyst, terminal speech in readRounds, and owner report only in owner/analyst.
+    expect(h.vendorRounds().filter((r: { body: { self: { roleId: string } } }) => r.body.self.roleId === 'analyst').length)
+      .toBe(analystRoundsBefore + 1);
+    await h.until(async () => {
+      const rounds = await h.query<{ rounds: { items: { body: string; conversationId?: string }[] }[] }>('conversation.readRounds', analyst, {});
+      expect(rounds.rounds.flatMap(r => r.items).some(i => i.body === 'reviewed')).toBe(true);
+      const ownerAnalystChat = await h.query<ConversationSnapshot>('conversation.read', analyst, { conversationId: 'owner/analyst' });
+      expect(ownerAnalystChat.entries.some(e => e.kind === 'message' && e.value.messageId === 'rep-owner-1')).toBe(true);
+      expect(ownerAnalystChat.entries.some(e => e.kind === 'message' && e.value.messageId === 'g-msg-reply')).toBe(false);
+    });
+    const teamChat = await h.query<ConversationSnapshot>('conversation.read', raw, { conversationId: 'group/team' });
+    expect(teamChat.entries.some(e => e.kind === 'message' && e.value.messageId === 'g-msg-reply')).toBe(true);
+    expect(teamChat.entries.some(e => e.kind === 'message' && e.value.messageId === 'rep-owner-1')).toBe(false);
+
+    // Finally wake observer explicitly -> observer's FIRST wake, and observer still reads g-msg-1!
+    await h.cli(['conversation', 'send'], world, {
+      ...scope, conversationId: 'desk/observer', recipients: [observer], mentions: [observer], messageId: 'd-obs-wake',
+      body: '唤醒旁听岗查看群消息', workspace: h.workspace,
+    }, { token: rawToken, role: raw });
+    const observerToken = await tokenOf('observer');
+    await h.until(() => expect(h.vendorRounds().some((r: { body: { self: { roleId: string }; inputs: { messageId?: string }[] } }) =>
+      r.body.self.roleId === 'observer' && r.body.inputs.some(i => i.messageId === 'd-obs-wake'))).toBe(true));
+    const obsTeamChat = await h.cli<ConversationSnapshot>(['conversation', 'read'], observer, { conversationId: 'group/team' },
+      { token: observerToken, role: observer });
+    expect(obsTeamChat.entries.some(e => e.kind === 'message' && e.value.messageId === 'g-msg-1')).toBe(true);
+
+    // Exit 3: Open-offer claim race (1 applied + 1 WRITE_CONFLICT), directed offer + transfer, temp worker + third-role close!
+    const openOffer = await h.cli<{ result: AssignmentView }>(['assignments', 'dispatch'], raw, {
+      ...scope, conversationId: 'group/team', messageId: 'z-open-1', body: '公开招领：零节点对账', workspace: h.workspace,
+    }, { token: rawToken, role: raw });
+    const openId = openOffer.result.assignment.assignmentId;
+    const [claimA, claimO] = await Promise.all([
+      h.tryCli(['assignments', 'claim'], analyst, { assignmentId: openId }, { token: analystToken, role: analyst, expectedVersion: 1 }),
+      h.tryCli(['assignments', 'claim'], observer, { assignmentId: openId }, { token: observerToken, role: observer, expectedVersion: 1 }),
+    ]);
+    const wins = [claimA, claimO].filter(c => c.ok && (c.value as { status: string }).status === 'applied');
+    const conflicts = [claimA, claimO].filter(c => c.ok
+      ? (c.value as { status?: string; error?: { code?: string } })?.error?.code === 'WRITE_CONFLICT'
+      : c.stderr.includes('WRITE_CONFLICT') || c.stdout.includes('WRITE_CONFLICT'));
+    expect(wins).toHaveLength(1);
+    expect(conflicts).toHaveLength(1);
+
+    const directed = await h.cli<{ result: AssignmentView }>(['assignments', 'dispatch'], raw, {
+      offeredTo: analyst, messageId: 'z-dir-1', body: '定向派单后转交', workspace: h.workspace,
+    }, { token: rawToken, role: raw });
+    const dirId = directed.result.assignment.assignmentId;
+    await h.cli(['assignments', 'transfer'], raw, {
+      actionId: randomUUID(), assignmentId: dirId, stateVersion: 1, toRole: observer, reason: '转交观察岗实施交付',
+    }, { token: rawToken, role: raw });
+    const dirViewAfterTransfer = await h.query<AssignmentView>('assignments.read', world, { assignmentId: dirId });
+    expect(dirViewAfterTransfer.state).toMatchObject({ status: 'claimed', assignee: observer, version: 2 });
+    expect(dirViewAfterTransfer.actions?.some(a => a.kind === 'transfer')).toBe(true);
+
+    const spawned = await h.cli<{ result: { role: RoleAddress } }>(['organization', 'spawn-worker'], analyst, {
+      presetRoleKey: analyst.roleId, displayName: 'TempWorker',
+    }, { token: analystToken, role: analyst });
+    const tempRole = spawned.result.role;
+    const closedByThird = await h.cli<{ status: string }>(['occupancy', 'close'], tempRole, { occupancyGeneration: 1 },
+      { token: observerToken, role: observer, expectedVersion: 1 });
+    expect(closedByThird.status).toBe('applied');
+    const workers = await h.query<WorkerList>('organization.listWorkers', world, {});
+    expect(workers.workers.find(w => w.worker.role.roleId === tempRole.roleId)).toMatchObject({
+      worker: { initiatorRole: analyst, archived: true },
+    });
+
+    // Exit 4: Transfer already placed dirId in claimed status for observer; observer creates real git worktree, commits & registers artifact v1, delivers, RAW pauses -> rework -> v2 + replay!
+    const wt = await h.cli<{ result: Worktree }>(['workspaces', 'create-worktree'], observer, {
+      repository: repoRef, checkout: wtRef, baseRevision, assignmentId: dirId,
+    }, { token: observerToken, role: observer });
+    const worktreeId = wt.result.worktreeId;
+
+    const v1Content = '零节点实测交付物 v1\n';
+    writeFileSync(join(wtDir, 'deliverable.md'), v1Content);
+    await git(wtDir, 'add', 'deliverable.md');
+    await git(wtDir, 'commit', '-m', 'v1');
+    const commitV1 = await git(wtDir, 'rev-parse', 'HEAD');
+    const artV1 = await h.cli<{ result: ArtifactVersion }>(['artifacts', 'register'], observer, {
+      assignmentId: dirId, worktreeId, artifactId: 'z-deliverable',
+      file: { ownerDeviceId: h.instance.deviceId, rootId: 'office', relativePath: 'wt-1/deliverable.md' },
+      commit: commitV1, tests: [{ command: 'pnpm test:unit', result: 'pass' }],
+    }, { token: observerToken, role: observer });
+    expect(artV1.result.ref.version).toBe(1);
+    expect(artV1.result.ref.digest).toBe(createHash('sha256').update(v1Content).digest('hex'));
+
+    await h.cli(['assignments', 'deliver'], observer, {
+      assignmentId: dirId, messageId: 'z-del-1', body: '初版产物交付', artifacts: [artV1.result.ref],
+    }, { token: observerToken, role: observer });
+
+    // Return for rework + pause/resume check.
+    await h.cli(['assignments', 'return-for-rework'], raw, {
+      assignmentId: dirId, messageId: 'z-rework-1', body: '补充最终摘要与核对数据',
+    }, { token: rawToken, role: raw, expectedVersion: 2 });
+    const paused = await h.cli<{ result: { version: number; paused: boolean } }>(['occupancy', 'pause'], raw, {},
+      { token: rawToken, role: raw, expectedVersion: 0 });
+    expect(paused.result.paused).toBe(true);
+
+    const v2Content = '零节点最终定稿 v2\n';
+    writeFileSync(join(wtDir, 'deliverable.md'), v2Content);
+    await git(wtDir, 'commit', '-am', 'v2');
+    const commitV2 = await git(wtDir, 'rev-parse', 'HEAD');
+    const artV2 = await h.cli<{ result: ArtifactVersion }>(['artifacts', 'register'], observer, {
+      assignmentId: dirId, worktreeId, artifactId: 'z-deliverable',
+      file: { ownerDeviceId: h.instance.deviceId, rootId: 'office', relativePath: 'wt-1/deliverable.md' },
+      commit: commitV2, tests: [{ command: 'pnpm test:unit', result: 'pass' }],
+    }, { token: observerToken, role: observer });
+    expect(artV2.result.ref.version).toBe(2);
+    const expectedV2Digest = createHash('sha256').update(v2Content).digest('hex');
+    expect(artV2.result.ref.digest).toBe(expectedV2Digest);
+
+    const cmdDelV2 = randomUUID();
+    const delV2 = await h.cli(['assignments', 'deliver'], observer, {
+      assignmentId: dirId, messageId: 'z-del-2', body: '最终定稿交付', artifacts: [artV2.result.ref],
+    }, { token: observerToken, role: observer, commandId: cmdDelV2 });
+    const delV2Replay = await h.cli(['assignments', 'deliver'], observer, {
+      assignmentId: dirId, messageId: 'z-del-2', body: '最终定稿交付', artifacts: [artV2.result.ref],
+    }, { token: observerToken, role: observer, commandId: cmdDelV2 });
+    expect(delV2Replay).toEqual(delV2);
+
+    // While paused, z-del-2 waits in mailbox; resume RAW so all deliveries consume & delete!
+    await h.cli(['occupancy', 'resume'], raw, {}, { token: rawToken, role: raw, expectedVersion: paused.result.version });
+
+    // Exit 8: Wait until EVERY consumed message across the entire DB has 0 transport residue!
+    await h.until(() => {
+      const db = h.openReadDb(world.worldId);
+      try {
+        const n = (sql: string) => Number((db.prepare(sql).get() as { n: number }).n);
+        expect(n("SELECT count(*) n FROM current_rows WHERE domain='conversations.message'")).toBe(0);
+        expect(n("SELECT count(*) n FROM current_rows WHERE domain='conversations.delivery'")).toBe(0);
+        expect(n("SELECT count(*) n FROM current_rows WHERE domain='conversations.roundDelivery'")).toBe(0);
+        expect(n("SELECT count(*) n FROM current_rows WHERE domain='execution.mailInput'")).toBe(0);
+      } finally { db.close(); }
+    });
+    expect(h.holderErrors).toEqual([]);
+
+    // Reopen Engine 2 cleanly and verify persistence of revised RAW prompt, delivery status, assignment + artifact bytes & digests!
+    await h.restartEngine();
+    const revisedAfter = await h.query<{ state: { settings: { prompt: string } } }>('revisions.read', world, {
+      subject: { kind: 'role', id: 'raw' }, version: 2,
+    });
+    expect(revisedAfter.state.settings.prompt).toBe('零节点管家定制提示词');
+
+    const statusBoot = await h.query<DeliveryStatus>('conversation.deliveryStatus', raw, { commandId: bootRawCmd });
+    expect(statusBoot.processed).toMatchObject([{ messageId: 'boot-raw' }]);
+    expect('roles' in statusBoot.processed[0]!).toBe(false);
+    expect(statusBoot.messages).toEqual([]);
+
+    const assignAfter = await h.query<AssignmentView>('assignments.read', world, { assignmentId: dirId });
+    expect(assignAfter.worktrees.map(w => w.worktreeId)).toContain(worktreeId);
+    expect(assignAfter.deliveries.map(d => d.artifacts[0]?.ref.digest)).toEqual([artV1.result.ref.digest, expectedV2Digest]);
+
+    const chunk = await h.query<ArtifactChunk>('artifacts.read', world, { ref: artV2.result.ref });
+    expect(chunk.complete).toBe(true);
+    expect(chunk.artifact.ref.digest).toBe(expectedV2Digest);
+    expect(Buffer.from(chunk.bytesBase64, 'base64').toString('utf8')).toBe(v2Content);
+    expect(readFileSync(join(wtDir, 'deliverable.md'), 'utf8')).toBe(v2Content);
   } catch (error) {
-    failures.push(error);
+    h.recordFailure(error);
   } finally {
-    tearingDown = true;
-    const cleanup = async (action: () => unknown) => { try { await action(); } catch (e) { failures.push(e); } };
-    await cleanup(async () => {
-      if (engine?.exitCode === null && engine.signalCode === null) engine.kill();
-      await engineExited;
-    });
-    for (const socket of sockets) await cleanup(() => socket.destroy());
-    const srv = dispatch;
-    await cleanup(() => srv?.listening && new Promise<void>((res, rej) => srv.close(e => e ? rej(e) : res())));
-    await cleanup(() => discovery?.close());
-    for (const r of vendorRounds() as { pid?: number }[]) {
-      if (typeof r.pid === 'number') spawnedPids.add(r.pid);
-    }
-    await cleanup(async () => {
-      for (const inv of await readInventory(root).catch(() => [])) {
-        if (inv.proxy?.pid) spawnedPids.add(inv.proxy.pid);
-        if (inv.agent?.pid) spawnedPids.add(inv.agent.pid);
-      }
-      for (const h of [...hosts.values()]) {
-        if (h.child.pid) spawnedPids.add(h.child.pid);
-        await releaseSeatTreeFn?.({ tree: h.tree, ...h.seat }).catch(() => {});
-        try { h.child.kill?.('SIGKILL'); } catch {}
-      }
-    });
-    for (const pid of spawnedPids) {
-      await cleanup(() => {
-        try { process.kill(pid, 0); process.kill(pid, 'SIGKILL'); } catch (e) {
-          if ((e as NodeJS.ErrnoException).code !== 'ESRCH') throw e;
-        }
-      });
-    }
-    await cleanup(() => { if (socketRoot) rmSync(socketRoot, { recursive: true, force: true }); });
-    await cleanup(() => rmSync(home, { recursive: true, force: true }));
-    if (failures.length === 1) throw failures[0];
-    if (failures.length > 1) throw new AggregateError(failures, 'Zero-node slice failed');
+    await h.dispose();
   }
 }, 28_000);

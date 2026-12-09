@@ -178,8 +178,34 @@ export async function sampleReferenceBatch(referenceDir, hotCount, temp) {
 export async function summarizeReferenceRun(referenceDir, batches) {
   const refRoot = realpathSync(resolve(referenceDir));
   const scriptPath = join(refRoot, 'scripts/test-3f-performance.mjs');
-  const refMod = await import(pathToFileURL(scriptPath).href);
-  return typeof refMod.summarizeRun === 'function' ? await refMod.summarizeRun(batches) : summarizeRun(batches);
+  if (!existsSync(scriptPath)) throw Error('健康对照须为自带测速脚本的构建树');
+  const temp = mkdtempSync(join(tmpdir(), 'rd-f11-sum-'));
+  const inPath = join(temp, 'batches.json');
+  const outPath = join(temp, 'summary.json');
+  writeFileSync(inPath, JSON.stringify(batches));
+  const runner = `
+    import { readFileSync, writeFileSync } from 'node:fs';
+    const [scriptUrl, inPath, outPath] = process.argv.slice(1);
+    const batches = JSON.parse(readFileSync(inPath, 'utf8'));
+    const refMod = await import(scriptUrl);
+    if (typeof refMod.summarizeRun !== 'function') process.exit(0);
+    const summary = await refMod.summarizeRun(batches);
+    writeFileSync(outPath, JSON.stringify(summary));
+  `;
+  try {
+    const result = spawnSync(process.execPath, [
+      '--input-type=module', '-e', runner, pathToFileURL(scriptPath).href, inPath, outPath,
+    ], { cwd: refRoot, encoding: 'utf8' });
+    if (result.status !== 0)
+      throw Error(result.error?.message ?? (result.stderr + '\n' + result.stdout).slice(-6000));
+    return existsSync(outPath) ? json(outPath) : summarizeRun(batches);
+  } finally { rmSync(temp, { recursive: true, force: true }); }
+}
+
+export function checkBatchWorlds(batches, requireAll = true) {
+  const worlds = batches.map(b => b.page?.world?.worldId).filter(Boolean);
+  if ((requireAll && worlds.length !== batches.length) || new Set(worlds).size !== worlds.length)
+    throw Error('U03 批次重复使用了同一世界');
 }
 
 export async function runPerformance({ mode, revision, artifact, output, reference }, readBatch = sample, readCalibration = calibration) {
@@ -242,18 +268,16 @@ export async function runPerformance({ mode, revision, artifact, output, referen
       await withReference(result => measureReference(reference, result));
     }
 
-    async function finish(dir, result, summarize = summarizeRun) {
-      const worlds = result.batches.map(b => b.page?.world?.worldId).filter(Boolean);
-      if (worlds.length === result.batches.length && new Set(worlds).size !== result.batches.length)
-        throw Error('U03 批次重复使用了同一世界');
+    async function finish(dir, result, summarize = summarizeRun, requireAllWorlds = true) {
+      checkBatchWorlds(result.batches, requireAllWorlds);
       const after = await identify(dir);
       if (after.revision !== result.revision || after.artifactDigest !== result.artifactDigest)
         throw Error('采样期间产物身份发生变化');
       result.summary = await summarize(result.batches);
     }
-    await finish(artifact, report);
+    await finish(artifact, report, summarizeRun, true);
     await withReference(result => finish(reference, result,
-      ownReferenceTree ? batches => summarizeReferenceRun(reference, batches) : summarizeRun));
+      ownReferenceTree ? batches => summarizeReferenceRun(reference, batches) : summarizeRun, !ownReferenceTree));
     const decision = verdict(mode, report.summary, report.reference?.summary);
     code = decision.code;
     Object.assign(report, decision);
