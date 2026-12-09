@@ -193,8 +193,12 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
     return !!this.sdk && !this.initializing && !this.store.openInProgress && !this.disconnected.signal.aborted && !this.handoff?.signal.aborted;
   }
 
+  private permissionMode(state = this.store.snapshot(), override?: string) {
+    return override ?? this.config?.permissionMode ?? state.admission?.permit.binding.permissionMode;
+  }
+
   asksOwner() {
-    return claudeAsksOwner(this.config?.permissionMode ?? this.store.snapshot().admission?.permit.binding.permissionMode);
+    return claudeAsksOwner(this.permissionMode());
   }
 
   io<T>(work: () => Promise<T>) {
@@ -624,16 +628,11 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
     if (!round || !request || request.toolCallId !== call.toolUseId ||
         request.parameterDigest !== digest) throw new Error('Permission request mismatch');
     const key = childRequestKey(round.live.target, call.requestId);
-    const aborted = Promise.withResolvers<never>();
-    const onAbort = () => aborted.reject(signal.reason);
-    signal.addEventListener('abort', onAbort, { once: true });
+    const ask = claudeAsksOwner(this.permissionMode(state)) &&
+      !hasApprovedPreToolUse(state, round.live.target.round.attemptId, call.toolUseId, digest);
     try {
-      signal.throwIfAborted();
-      // In a mode that asks, the owner answers this call unless PreToolUse was already released by a signed owner approval (S10).
-      const ask = claudeAsksOwner(this.config?.permissionMode) &&
-        !hasApprovedPreToolUse(state, round.live.target.round.attemptId, call.toolUseId, digest);
-      const decision = await Promise.race([ask ? this.ownerAnswer(round.live.target, call.requestId)
-        : this.ports.decide(round.live.target, { ...call, signal }), aborted.promise]);
+      const decision = ask ? await this.awaitOwner(round.live.target, call.requestId, signal)
+        : await this.raceAbort(signal, () => this.ports.decide(round.live.target, { ...call, signal }));
       signal.throwIfAborted();
       const latest = this.store.snapshot();
       const live = latest.active?.live;
@@ -661,9 +660,6 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
         this.engine.flush();
       }
       throw error;
-    } finally {
-      signal.removeEventListener('abort', onAbort);
-      this.ownerAnswers.delete(key);
     }
   }
 
@@ -671,13 +667,29 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
   // Answers are also persisted in the checkpoint so a restarted host still delivers them after reattach.
   private ownerAnswers = new Map<string, PromiseWithResolvers<ClaudeOwnerAnswer>>();
 
-  private ownerAnswer(target: D.VendorRoundRef, id: string): Promise<PermissionDecision> {
-    const key = childRequestKey(target, id);
+  private async raceAbort<T>(signal: AbortSignal, work: () => Promise<T>): Promise<T> {
+    signal.throwIfAborted();
+    const aborted = Promise.withResolvers<never>();
+    const onAbort = () => aborted.reject(signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
+    try { return await Promise.race([work(), aborted.promise]); }
+    finally { signal.removeEventListener('abort', onAbort); }
+  }
+
+  private async awaitOwner(target: D.VendorRoundRef, requestId: string, signal: AbortSignal): Promise<PermissionDecision> {
+    signal.throwIfAborted();
+    const key = childRequestKey(target, requestId);
     const saved = this.store.snapshot().ownerAnswers?.[key];
-    if (saved) return Promise.resolve(ownerAnswerDecision(saved));
-    let waiting = this.ownerAnswers.get(key);
-    if (!waiting) this.ownerAnswers.set(key, waiting = Promise.withResolvers<ClaudeOwnerAnswer>());
-    return waiting.promise.then(ownerAnswerDecision);
+    if (saved) return ownerAnswerDecision(saved);
+    try {
+      return ownerAnswerDecision(await this.raceAbort(signal, () => {
+        let waiting = this.ownerAnswers.get(key);
+        if (!waiting) this.ownerAnswers.set(key, waiting = Promise.withResolvers<ClaudeOwnerAnswer>());
+        return waiting.promise;
+      }));
+    } finally {
+      this.ownerAnswers.delete(key);
+    }
   }
 
   private async decidePermission(target: D.VendorRoundRef, call: PermissionCall, permissionMode?: string): Promise<PermissionDecision> {
@@ -686,21 +698,10 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
     const child = claudeRequests(state).find(([, entry]) => entry.kind === 'claudeCanUseTool' &&
       entry.state === 'waiting' && entry.vendorRequestId === call.requestId &&
       isDeepStrictEqual(entry.target, target))?.[1];
-    const mode = permissionMode ?? this.config?.permissionMode ?? state.admission?.permit.binding.permissionMode;
     const ask = child ? !!child.ownerAsk
-      : claudeAsksOwner(mode) && !hasApprovedPreToolUse(state, target.round.attemptId, call.toolUseId, digest);
-    if (!ask) return this.ports.decide(target, call);
-    const key = childRequestKey(target, call.requestId);
-    const aborted = Promise.withResolvers<never>();
-    const onAbort = () => aborted.reject(call.signal.reason);
-    call.signal.addEventListener('abort', onAbort, { once: true });
-    try {
-      call.signal.throwIfAborted();
-      return await Promise.race([this.ownerAnswer(target, call.requestId), aborted.promise]);
-    } finally {
-      call.signal.removeEventListener('abort', onAbort);
-      this.ownerAnswers.delete(key);
-    }
+      : claudeAsksOwner(this.permissionMode(state, permissionMode)) &&
+        !hasApprovedPreToolUse(state, target.round.attemptId, call.toolUseId, digest);
+    return ask ? this.awaitOwner(target, call.requestId, call.signal) : this.ports.decide(target, call);
   }
 
   // The engine's ownerAnswer or closing denial (expired/invalid/cancelled) for a pending ownerAsk request.
@@ -720,8 +721,7 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
           item.toolCallId === intent.toolCallId && item.parameterDigest === frame.parameterDigest);
       if (activeMatch) {
         const isPreToolUse = !!(next.active as PreToolRound | undefined)?.preToolUse?.some(h => h.vendorRequestId === frame.originalRequestId);
-        const mode = this.config?.permissionMode ?? next.admission?.permit.binding.permissionMode;
-        const isAsk = !isPreToolUse && claudeAsksOwner(mode) &&
+        const isAsk = !isPreToolUse && claudeAsksOwner(this.permissionMode(next)) &&
           !hasApprovedPreToolUse(next, frame.target.round.attemptId, intent.toolCallId, frame.parameterDigest);
         if (!isAsk) return 'denied' as const;
         saveOwnerAnswer(next, key, answer);
@@ -768,12 +768,8 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
       return decision;
     }
     const key = childRequestKey(entry.target, call.requestId);
-    const aborted = Promise.withResolvers<never>();
-    const onAbort = () => aborted.reject(signal.reason);
-    signal.addEventListener('abort', onAbort, { once: true });
     try {
-      signal.throwIfAborted();
-      const decision = await Promise.race([this.ownerAnswer(entry.target, call.requestId), aborted.promise]);
+      const decision = await this.awaitOwner(entry.target, call.requestId, signal);
       signal.throwIfAborted();
       if (!stillWaiting()) throw new Error('Permission request expired');
       return decision;
@@ -788,9 +784,6 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
         this.engine.flush();
       }
       throw error;
-    } finally {
-      signal.removeEventListener('abort', onAbort);
-      this.ownerAnswers.delete(key);
     }
   }
 

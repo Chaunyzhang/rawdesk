@@ -5,7 +5,7 @@ import { installedDriver } from './installed-runtime.js';
 import { agyChildren, childForTool, codexChildNotification, codexChildren, observeChild } from './child-observations.js';
 import { agyAccountStatus } from './account-probe.js';
 import { createHash, randomUUID } from 'node:crypto';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { once } from 'node:events';
 import { createConnection, type Socket } from 'node:net';
@@ -162,21 +162,10 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
     const reader = output = createConnection(localIpcPath(boot.sockets, 'output.sock'));
     await once(reader, 'connect');
     const lines = createInterface({ input: reader });
-    let defaultPermissionMode: string | undefined;
-    if (driver === 'agy' && !config.permissionMode && initial.resume) {
-      try {
-        const stored = JSON.parse(await readFile(join(instanceRoot, 'agent-models.json'), 'utf8')) as
-          { entries?: Record<string, { table?: { permissionModes?: { mode?: string; isDefault?: boolean }[] } }> };
-        const entry = stored?.entries?.[config.account.registration.configRef];
-        const mode = entry?.table?.permissionModes?.find(row => row.isDefault)?.mode;
-        if (typeof mode === 'string' && mode) defaultPermissionMode = mode;
-      } catch { /* No recorded default mode yet; vendorAdapter falls back to 'default' if listed. */ }
-    }
     adapter = vendorAdapter(driver as 'codex' | 'agy', {
       generation: store.snapshot().vendorConnectionGeneration, meterCheckpoint: store.snapshot().codexMeter, ...(initial.resume && { resume: initial.resume }), session: address, cwd: boot.cwd, accountRef: binding.accountRef, url, systemPrompt,
       ...(!config.officialDefaultModel && { model: config.model }), ...(config.reasoningEffort && { reasoningEffort: config.reasoningEffort }),
       ...(config.permissionMode && { permissionMode: config.permissionMode }),
-      ...(defaultPermissionMode && { defaultPermissionMode }),
       milestone: step => call('resource', { milestone: step }),
       // Recording the list never holds up the session.
       observedModels: observed => void call('resource', { models: { ...observed, observedAtMs: Date.now() } })

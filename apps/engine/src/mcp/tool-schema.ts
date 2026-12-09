@@ -167,14 +167,6 @@ function stripPermissionMode(schema: unknown): unknown {
   return next;
 }
 
-function rolePermissionModeLocation(command: WireCommandEnvelope): string | undefined {
-  const params = object(command.params) ? command.params : undefined;
-  if (!params) return;
-  if (command.method === 'occupancy.selectAgent' && params.permissionMode !== undefined) return 'params.permissionMode';
-  if (['occupancy.replace', 'occupancy.start', 'organization.create', 'organization.spawnWorker'].includes(command.method) &&
-      object(params.selection) && params.selection.permissionMode !== undefined) return 'params.selection.permissionMode';
-}
-
 function roleInput(method: string, branch: Schema, get: Get, file: string): { schema: Schema; target?: TargetDefault } {
   if (method === 'organization.create') {
     branch = (branch.oneOf as Schema[]).find(option => option.properties!.target.$ref === '#/definitions/WorldAddress')!;
@@ -300,11 +292,6 @@ function buildTool(branch: MethodBranch, get: Get, file: string, fallback: strin
   const validate = createValidators(id, [{ ...inputSchema, $id: id }]);
   const check = validate('#');
   return { inputSchema, description: descriptions[method] ?? fallback, ...(target && { target }), check(command: WireCommandEnvelope) {
-    const denied = rolePermissionModeLocation(command);
-    if (denied) {
-      const { error } = localFailure('ACCESS_DENIED', command.commandId);
-      throw { error: { ...error, location: denied } };
-    }
     const { protocolMajor: _major, method: _method, ...input } = command;
     if (!check(input)) reject(command, diagnose(validate, '#', inputSchema, input, check.errors!));
   } };

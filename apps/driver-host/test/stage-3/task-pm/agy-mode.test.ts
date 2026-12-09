@@ -19,7 +19,7 @@ const modes = { currentModeId: 'default', availableModes: [
   { id: 'auto', name: 'Auto', description: 'Approve edits and safe commands; ask before irreversible actions.' },
   { id: 'plan', name: 'Plan' }] };
 
-async function open(options: { permissionMode?: string; defaultPermissionMode?: string; resume?: string;
+async function open(options: { permissionMode?: string; resume?: string;
   currentModeId?: string; setMode?: Message; expectedMode?: string } = {}) {
   const { tree, permit } = setup('editor', 'fixture');
   const session = { tree, vendorInstanceId: 'instance', driverLaunchId: 'host' };
@@ -30,7 +30,6 @@ async function open(options: { permissionMode?: string; defaultPermissionMode?: 
   const adapter = vendorAdapter('agy', { session, accountRef: permit.binding.accountRef, cwd: '/fixture', systemPrompt: '',
     url: 'http://localhost/fixture', milestone: async () => {}, report: () => {},
     ...(options.permissionMode && { permissionMode: options.permissionMode }),
-    ...(options.defaultPermissionMode && { defaultPermissionMode: options.defaultPermissionMode }),
     ...(options.resume && { resume: { vendorSessionId: options.resume, generation: 2 } }),
     observedModels: list => observed.push(list),
     live() { throw Error('No execution in this test'); },
@@ -85,12 +84,12 @@ it('fails the opening when agy refuses the chosen mode', async () => {
 });
 
 it('switches a resumed agy session back to its default mode when no permissionMode is chosen (S7)', async () => {
-  const restored = await open({ resume: 'session-R', currentModeId: 'plan', defaultPermissionMode: 'default',
+  const restored = await open({ resume: 'session-R', currentModeId: 'plan',
     expectedMode: 'default', setMode: { result: {} } });
   await restored.booting;
   expect(restored.outgoing.map(frame => frame.method)).toEqual(['initialize', 'session/resume', 'session/set_mode']);
 
-  const alreadyDefault = await open({ resume: 'session-R', currentModeId: 'default', defaultPermissionMode: 'default' });
+  const alreadyDefault = await open({ resume: 'session-R', currentModeId: 'default' });
   await alreadyDefault.booting;
   expect(alreadyDefault.outgoing.map(frame => frame.method)).toEqual(['initialize', 'session/resume']);
 });

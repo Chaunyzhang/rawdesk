@@ -133,6 +133,9 @@ export function accountHandlers(ports: AccountCommandPorts) {
       if (caller.principal === 'role' && permissionMode !== undefined)
         return failure(commandId, 'ACCESS_DENIED', 'params.permissionMode');
       const prior = readAccountBinding(tx, target, scope)?.selection;
+      const priorDriver = prior?.driverId ?? (prior && readRegisteredAccount(tx, prior.accountRef)?.account.registration.driverId);
+      if (caller.principal === 'role' && typeof prior?.permissionMode === 'string' && priorDriver && agent.driverId !== priorDriver)
+        return failure(commandId, 'ACCESS_DENIED', 'params.agent');
       const login = ports.agentLogin?.(tx, agent, prior, loginRef);
       if (!login || !sameAgent(agent, login.registration))
         return failure(commandId, 'NOT_FOUND', loginRef !== undefined ? 'params.loginRef' : 'params.agent');

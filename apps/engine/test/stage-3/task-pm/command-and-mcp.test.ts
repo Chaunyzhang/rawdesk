@@ -8,7 +8,7 @@ import { execute } from '@rawdesk/command-runtime/execute';
 import { canonicalOwnerJSON } from '@rawdesk/command-runtime/owner-authorize';
 import { sessionCaller } from '@rawdesk/command-runtime/session-caller';
 import type { HarnessSelection } from '@rawdesk/contracts/harness';
-import type { SessionToken, Worker } from '@rawdesk/contracts/work';
+import type { Worker } from '@rawdesk/contracts/work';
 import { readAccountBinding, readAgentBinding, registerAccount } from '@rawdesk/occupancy/accounts';
 import { refreshExecutionConfig } from '../../../src/execution/account-config.js';
 import { accountProfileSnapshotRef } from '../../../src/execution/account-recovery.js';
@@ -139,8 +139,15 @@ it('rejects role callers supplying permissionMode (string or null) at all four e
     target: ceo, expectedVersion: 1, params: { agent: { driverId: 'claude', execution: host }, scope: global,
       model: 'sonnet', occupancyGeneration: 0 } }, roleActor)).toMatchObject({ status: 'applied' });
   expect(f.write(tx => readAccountBinding(tx, ceo, global)?.selection)).toMatchObject({ permissionMode: 'default' });
+  // r1 M1: role switching to another vendor cannot clear the owner's permissionMode; binding & mode stay unchanged.
+  expect(await f.placement.get('occupancy.selectAgent')!({ protocolMajor: 1, commandId: 'sel-switch-driver', method: 'occupancy.selectAgent',
+    target: ceo, expectedVersion: 2, params: { agent: { driverId: 'agy', execution: host }, scope: global,
+      occupancyGeneration: 0 } }, roleActor))
+    .toMatchObject({ status: 'failed', error: { code: 'ACCESS_DENIED', location: 'params.agent' } });
+  expect(f.write(tx => readAccountBinding(tx, ceo, global)?.selection))
+    .toMatchObject({ accountRef: f.claudeRef, driverId: 'claude', permissionMode: 'default' });
 
-  // 2. occupancy.replace by role: string & null -> ACCESS_DENIED.
+  // 2. occupancy.replace by role: string & null -> ACCESS_DENIED; switching vendor also -> ACCESS_DENIED.
   expect(await f.placement.get('occupancy.start')!({ protocolMajor: 1, commandId: 'start-ceo', method: 'occupancy.start',
     target: ceo, params: { occupancyGeneration: 0, selection: { accountRef: f.claudeRef, model: 'sonnet', permissionMode: 'default' } } }, owner))
     .toMatchObject({ status: 'applied' });
@@ -149,6 +156,31 @@ it('rejects role callers supplying permissionMode (string or null) at all four e
       target: ceo, params: { occupancyGeneration: 1, mode: 'clear', selection: { accountRef: f.claudeRef, permissionMode } } }, roleActor))
       .toMatchObject({ status: 'failed', error: { code: 'ACCESS_DENIED', location: 'params.selection.permissionMode' } });
   }
+  expect(await f.placement.get('occupancy.replace')!({ protocolMajor: 1, commandId: 'rep-switch-driver', method: 'occupancy.replace',
+    target: ceo, params: { occupancyGeneration: 1, mode: 'clear', selection: { accountRef: f.agyRef } } }, roleActor))
+    .toMatchObject({ status: 'failed', error: { code: 'ACCESS_DENIED', location: 'params.selection.accountRef' } });
+  expect(f.write(tx => tx.readRow({ domain: 'occupancy.current', id: ceo.roleId })?.value))
+    .toMatchObject({ accountRef: f.claudeRef, permissionMode: 'default' });
+  expect(f.write(tx => readAccountBinding(tx, ceo, global)?.selection))
+    .toMatchObject({ accountRef: f.claudeRef, driverId: 'claude', permissionMode: 'default' });
+
+  // r1 M1: owner switching vendor is unaffected on both selectAgent and replace (clears old vendor's permissionMode).
+  const ownerReplace = await f.placement.get('occupancy.replace')!({ protocolMajor: 1, commandId: 'owner-rep-switch', method: 'occupancy.replace',
+    target: ceo, params: { occupancyGeneration: 1, mode: 'clear', selection: { accountRef: f.agyRef } } }, owner);
+  expect(ownerReplace).not.toHaveProperty('error');
+  const successor = f.db.prepare("SELECT value_json->'$.successor.selection' AS selection FROM current_rows WHERE domain='occupancy.handoff'")
+    .all().map(row => JSON.parse(String(row.selection)));
+  expect(successor).toContainEqual({ accountRef: f.agyRef, driverId: 'agy' });
+
+  expect(await f.placement.get('occupancy.selectAgent')!({ protocolMajor: 1, commandId: 'owner-editor-set', method: 'occupancy.selectAgent',
+    target: editor, expectedVersion: 0, params: { agent: { driverId: 'claude', execution: host }, scope: business('a'),
+      model: 'sonnet', permissionMode: 'default', occupancyGeneration: 0 } }, owner)).toMatchObject({ status: 'applied' });
+  expect(await f.placement.get('occupancy.selectAgent')!({ protocolMajor: 1, commandId: 'owner-editor-switch', method: 'occupancy.selectAgent',
+    target: editor, expectedVersion: 1, params: { agent: { driverId: 'agy', execution: host }, scope: business('a'),
+      occupancyGeneration: 0 } }, owner)).toMatchObject({ status: 'applied' });
+  const switchedEditor = f.write(tx => readAccountBinding(tx, editor, business('a'))?.selection);
+  expect(switchedEditor).toMatchObject({ accountRef: f.agyRef, driverId: 'agy' });
+  expect(switchedEditor).not.toHaveProperty('permissionMode');
 
   // 3. organization.create (kind='role') by role: string & null -> ACCESS_DENIED; omitted inherits ceo's mode.
   const create = mailHandlers(presets, world, f.root, creatorAgent(f.root))('organization.create');
@@ -181,7 +213,7 @@ it('rejects role callers supplying permissionMode (string or null) at all four e
   expect(f.write(tx => tx.readRow({ domain: 'occupancy.current', id: workerRole.roleId })?.value)).toMatchObject({ permissionMode: 'default' });
 });
 
-it('omits permissionMode from MCP tool schemas and rejects role MCP calls carrying permissionMode (M2)', async () => {
+it('omits permissionMode from MCP tool schemas and descriptions (M2)', () => {
   type Tool = { name: string; description: string; inputSchema: Record<string, unknown> };
   const methods = new Set(groups.flatMap(group => Object.keys(group.operations)));
   const sessionTools = createSessionTools(groups, new Map([...methods].map(method => [method, async () => ({})])));
@@ -191,24 +223,6 @@ it('omits permissionMode from MCP tool schemas and rejects role MCP calls carryi
     if (!tool) continue;
     expect(JSON.stringify(tool.inputSchema)).not.toContain('permissionMode');
     expect(tool.description).not.toContain('permissionMode');
-  }
-  const fakeSession: SessionToken = { tokenDigest: 'd', role: ceo, execution: host,
-    tree: { launchId: 'l', treeId: 't', treeGeneration: 1 },
-    sessionId: 's', occupancyGeneration: 1, scope: 'world', worldId: world.worldId, revoked: false };
-
-  for (const mode of ['bypassPermissions', null]) {
-    await expect(sessionTools.call({ protocolMajor: 1, commandId: 'mcp-sel-' + mode, method: 'occupancy.selectAgent', target: ceo, expectedVersion: 0,
-      params: { agent: { driverId: 'claude', execution: host }, scope: global, occupancyGeneration: 0, permissionMode: mode } }, fakeSession))
-      .rejects.toMatchObject({ error: { code: 'ACCESS_DENIED', location: 'params.permissionMode' } });
-    await expect(sessionTools.call({ protocolMajor: 1, commandId: 'mcp-rep-' + mode, method: 'occupancy.replace', target: ceo,
-      params: { occupancyGeneration: 1, mode: 'clear', selection: { accountRef: 'acc', permissionMode: mode } } }, fakeSession))
-      .rejects.toMatchObject({ error: { code: 'ACCESS_DENIED', location: 'params.selection.permissionMode' } });
-    await expect(sessionTools.call({ protocolMajor: 1, commandId: 'mcp-create-' + mode, method: 'organization.create', target: world, expectedVersion: 0,
-      params: { kind: 'role', id: 'r1', displayName: 'R1', executionScope: global, selection: { accountRef: 'acc', permissionMode: mode } } }, fakeSession))
-      .rejects.toMatchObject({ error: { code: 'ACCESS_DENIED', location: 'params.selection.permissionMode' } });
-    await expect(sessionTools.call({ protocolMajor: 1, commandId: 'mcp-spawn-' + mode, method: 'organization.spawnWorker', target: ceo,
-      params: { displayName: 'W', presetRoleKey: 'worker', ...host, selection: { accountRef: 'acc', permissionMode: mode } } }, fakeSession))
-      .rejects.toMatchObject({ error: { code: 'ACCESS_DENIED', location: 'params.selection.permissionMode' } });
   }
 });
 

@@ -129,6 +129,10 @@ export function occupancyHandlers(services: OccupancyCommandPorts) {
       if (registered?.suspectedIdentitySourceRef) return fail('EFFECT_UNKNOWN', 'account.identity');
       const driverId = registered?.account.registration.driverId ?? previous?.driverId;
       if (requested.driverId !== undefined && driverId !== requested.driverId) return fail('INVALID_ARGUMENT', 'params.selection.driverId');
+      const priorDriver = previous?.driverId ?? previousDriver;
+      if (method === 'occupancy.replace' && caller.principal === 'role' && !accountIntent &&
+          typeof previous?.permissionMode === 'string' && priorDriver && driverId && driverId !== priorDriver)
+        return fail('ACCESS_DENIED', 'params.selection.accountRef');
       const merged = selectAccount({ ...requested, ...(driverId && { driverId }) },
         previous?.driverId === driverId || requested.accountRef === previous?.accountRef ? previous : undefined);
       // Only a selection this command names is checked. The role's own selection was checked when it was made.

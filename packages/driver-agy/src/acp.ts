@@ -6,7 +6,7 @@ import { checkExecutionFrame, type AuthenticatedRoundLink, type ExecutionFrame, 
 import { negotiate, sessionParameters, type AgySessionConfig } from './capabilities.js';
 import { nonEmptyString, object, permissionRequest, permissionResult, promptTerminal, type AgyPermission, type Fields,
   type Observation, type Prompt, type RpcId } from './events.js';
-import { isAllowedAgyMode } from './models.js';
+import { agyModeTable } from './models.js';
 
 interface Session {
   models: string[];
@@ -109,10 +109,10 @@ export class AgyConnection implements TrustedExecutionPort {
     return this.request({ method: 'session/set_model', sessionId }, { sessionId, modelId });
   }
 
-  // ACP session modes: only verified agy permission modes (Default, Plan) may be selected.
+  // ACP session modes: only modes retained in s.modes (filtered by models.ts) may be selected.
   setMode(sessionId: string, modeId: string) {
     const s = this.sessions.get(sessionId);
-    if (!s || s.active || s.recovery || s.changing || s.ambiguousTail || !isAllowedAgyMode(modeId) || !s.modes?.includes(modeId))
+    if (!s || s.active || s.recovery || s.changing || s.ambiguousTail || !s.modes?.includes(modeId))
       throw new Error('ACP mode not available at this boundary');
     s.changing = this.nextId + 1;
     return this.request({ method: 'session/set_mode', sessionId }, { sessionId, modeId });
@@ -274,8 +274,7 @@ export class AgyConnection implements TrustedExecutionPort {
         s.models = Array.isArray(models) ? models.map(item => object(item)?.modelId).filter(nonEmptyString) : [];
       }
       if (result.modes !== undefined) {
-        const modes = object(result.modes)?.availableModes;
-        s.modes = Array.isArray(modes) ? modes.map(item => object(item)?.id).filter(nonEmptyString) : [];
+        s.modes = (agyModeTable(result.modes, false) ?? []).map(row => row.mode);
       }
       if (s.recovery) {
         if (s.recovery.id !== id) return [response, ...this.disconnect('Overlapping ACP session responses')];

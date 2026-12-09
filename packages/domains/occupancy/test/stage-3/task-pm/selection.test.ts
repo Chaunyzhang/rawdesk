@@ -7,8 +7,6 @@ const table: AgentModelTable = { state: 'listed', observedAtMs: 1, sourceRef: 'p
 const agyTable: AgentModelTable = { state: 'listed', observedAtMs: 1, sourceRef: 'acp', models: [{ model: 'gemini', efforts: [] }],
   permissionModes: [
     { mode: 'default', asks: true, isDefault: true },
-    { mode: 'accept-edits', asks: true },
-    { mode: 'auto', asks: true },
     { mode: 'plan', asks: true }] };
 
 it('keeps the permission mode for the same Agent and clears it for another', () => {
@@ -27,9 +25,8 @@ it('takes only a mode the Agent listed, and any mode when there is no list', () 
   expect(checkSelection({ ...chosen, permissionMode: null }, { table })).toMatchObject({ permissionMode: null });
 });
 
-it('allows only verified asking modes for agy and rejects unverified or unlisted agy modes with a hint (M1, S6)', () => {
+it('accepts only modes in the recorded agy list and requires a list with a hint (M1, S6)', () => {
   const base = { accountRef: 'agy-a', driverId: 'agy' };
-  // M1: even if an older table still carries accept-edits or auto, checkSelection rejects them.
   expect(checkSelection({ ...base, permissionMode: 'default' }, { table: agyTable })).toEqual({ ...base, permissionMode: 'default' });
   expect(checkSelection({ ...base, permissionMode: 'plan' }, { table: agyTable })).toEqual({ ...base, permissionMode: 'plan' });
   expect(checkSelection({ ...base, permissionMode: 'auto' }, { table: agyTable })).toEqual({ invalid: 'permissionMode' });

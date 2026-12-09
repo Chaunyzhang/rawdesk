@@ -6,7 +6,7 @@ import type { AgentModel, AgentPermissionMode, AuthenticatedRoundLink, Execution
 import type { TreeOutput } from '@rawdesk/contracts/tree';
 import { AgyConnection } from '@rawdesk/driver-agy/acp';
 import { nonEmptyString, type Observation } from '@rawdesk/driver-agy/events';
-import { agyAsksOwner, agyModeTable, agyModelTable, isAllowedAgyMode } from '@rawdesk/driver-agy/models';
+import { agyAsksOwner, agyModeTable, agyModelTable } from '@rawdesk/driver-agy/models';
 import { CodexAppServer, initializeCodex, openCodexThread, type CodexStdio } from '@rawdesk/driver-codex/app-server';
 import { fields, type Fields, type Evidence, type TurnBinding } from '@rawdesk/driver-codex/events';
 
@@ -19,8 +19,6 @@ interface Ports {
   reasoningEffort?: string;
   // The Agent's own permission mode the role chose. Absent: the Agent's usual setup, and RawDesk answers its questions.
   permissionMode?: string;
-  // The default permission mode agy reported on session/new, used to switch back when resuming with no mode chosen.
-  defaultPermissionMode?: string;
   live(frame: ExecutionFrame): { link: AuthenticatedRoundLink; execution: LiveExecution };
   resolveCredential?(ref: string, frame: ExecutionFrame): string | undefined | Promise<string | undefined>;
   childSession?(id: string): VendorRoundRef | undefined;
@@ -227,13 +225,9 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
         if (p.model && model !== p.model) { await request(agy.setModel(sessionId, p.model)); model = p.model; }
         const mode = ready.result.modes && fields(ready.result.modes).currentModeId;
         if (p.permissionMode) {
-          if (!isAllowedAgyMode(p.permissionMode)) throw Error('ACP mode not available at this boundary');
           if (mode !== p.permissionMode) await request(agy.setMode(sessionId, p.permissionMode));
-        } else if (resumeId && ready.result.modes !== undefined) {
-          const targetDefault = p.defaultPermissionMode ?? (permissionModes?.some(row => row.mode === 'default') ? 'default' : undefined);
-          if (targetDefault && mode !== targetDefault && permissionModes?.some(row => row.mode === targetDefault)) {
-            await request(agy.setMode(sessionId, targetDefault));
-          }
+        } else if (resumeId && mode !== 'default' && permissionModes?.some(row => row.mode === 'default')) {
+          await request(agy.setMode(sessionId, 'default'));
         }
         actualModel = nonEmptyString(model) ? model : undefined;
         return { sessionId, resumable: !!(agy.handshake?.resume || agy.handshake?.load), version,
