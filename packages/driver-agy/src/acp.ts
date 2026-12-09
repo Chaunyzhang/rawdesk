@@ -21,6 +21,8 @@ type Setup = 'initialize' | 'session/new' | 'session/resume' | 'session/load' | 
 type Pending = { method: Setup; sessionId?: string } | { method: 'session/prompt'; prompt: Prompt };
 export interface AcpHost {
   resumeRefused?(id: RpcId, error: unknown, sourceRef: string): void;
+  // A resume or load of one session was answered with another session ID.
+  resumedOther?(id: RpcId, sourceRef: string): void;
   childSession?(id: string): VendorRoundRef | undefined;
   childTarget?(sessionId: string, callId: string): VendorRoundRef | undefined;
   session: HostSession;
@@ -244,10 +246,11 @@ export class AgyConnection implements TrustedExecutionPort {
       delete this.sessions.get(pending.sessionId!)!.changing;
     } else {
       const sessionId = pending.sessionId ?? result?.sessionId;
-      if (!result || frame.error || !nonEmptyString(sessionId) ||
-          (result.sessionId !== undefined && result.sessionId !== sessionId)) {
-        if (frame.error && (pending.method === 'session/resume' || pending.method === 'session/load'))
-          this.host.resumeRefused?.(id, frame.error, sourceRef);
+      const other = result?.sessionId !== undefined && result.sessionId !== sessionId;
+      if (!result || frame.error || !nonEmptyString(sessionId) || other) {
+        const restore = pending.method === 'session/resume' || pending.method === 'session/load';
+        if (restore && frame.error) this.host.resumeRefused?.(id, frame.error, sourceRef);
+        else if (restore && other) this.host.resumedOther?.(id, sourceRef);
         return [response, ...this.disconnect('Cannot match ACP session response')];
       }
       const s = this.sessions.get(sessionId) ?? session();

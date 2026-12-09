@@ -12,7 +12,7 @@ import { registerSessionToken } from '@rawdesk/command-runtime/session-caller';
 import { execute } from '@rawdesk/command-runtime/execute';
 import { reconcileReservation } from '@rawdesk/budget/settle';
 import { registerAccount } from '@rawdesk/occupancy/accounts';
-import { beginHandoff } from '@rawdesk/occupancy/handoff';
+import { beginHandoff, placementReceipt } from '@rawdesk/occupancy/handoff';
 import { placementWorker } from '../../../src/execution/handoff-worker.js';
 import { trustRef } from '@rawdesk/privacy/device-trust';
 import { put, prepareMailWake, attemptRef } from '../../../src/execution/wake.js';
@@ -58,9 +58,16 @@ it.each(['revoked', 'pendingHandoff', 'disconnect', 'restart'])('closes the orig
     }
     tx.apply(registerSessionToken({ ...scope, role: editor, occupancyGeneration: original.occupancyGeneration,
       execution, tree, sessionId: original.sessionId }, 'a'.repeat(64)));
-    if (pending) tx.apply(beginHandoff(tx, { state: 'pendingHandoff', operation: 'close', handoffId: 'next-seat', commandId: 'close',
-      generation: original.occupancyGeneration, role: editor, operator: owner, sourceWatermark: tx.commitSequence,
-      outgoing: { execution, sessionId: original.sessionId, attemptId: id, trees: [tree] } }));
+    if (pending) {
+      const handoff: Parameters<typeof beginHandoff>[1] = { state: 'pendingHandoff', operation: 'close', handoffId: 'next-seat', commandId: 'close',
+        generation: original.occupancyGeneration, role: editor, operator: owner, sourceWatermark: tx.commitSequence,
+        outgoing: { execution, sessionId: original.sessionId, attemptId: id, trees: [tree] } };
+      tx.apply(beginHandoff(tx, handoff));
+      // The close command that accepted this handoff saved its receipt; closing the handoff replaces it in place.
+      tx.saveReceipt({ worldId: world.worldId, sourceDeviceId: owner.source.deviceId, principal: owner.principal, subjectId: owner.subjectId,
+        sourceGeneration: owner.sourceGeneration, commandId: 'close' }, { requestDigest: 'close-request', receipt: { commandId: 'close',
+        commitSequence: tx.commitSequence, status: 'received', result: placementReceipt(handoff), actionId: 'next-seat' } });
+    }
   });
   if (scenario === 'restart') {
     const root = mkdtempSync(join(tmpdir(), 'rd-restart20-')), path = join(root, 'world.sqlite');
@@ -118,11 +125,20 @@ it.each(['revoked', 'pendingHandoff', 'disconnect', 'restart'])('closes the orig
   if (pending) {
     const release = vi.fn(async () => { throw Error('The remote tree is offline'); });
     const worker = placementWorker(f.db, worldCommit(f.writer, world, owner), release);
+    expect(row('occupancy.handoff', 'next-seat')).toMatchObject({ state: 'pendingHandoff', operation: 'close' });
     expect(await worker.resume('next-seat')).toMatchObject({ state: 'closed' });
     expect(release).not.toHaveBeenCalled();
     expect(row('occupancy.current', editor.roleId)?.sessionId).toBeUndefined();
     expect(row('session.token', 'a'.repeat(64))?.revoked).toBe(true);
     expect(f.db.prepare("SELECT id FROM current_rows WHERE domain='occupancy.resourceTreeExit'").all()).toEqual([]);
+    // Closing deleted the step and made the close command's receipt terminal under the same handoff ID. Nothing reopens it.
+    expect(row('occupancy.handoff', 'next-seat')).toBeUndefined();
+    expect(JSON.parse(String(f.db.prepare("SELECT receipt_json FROM command_receipts WHERE command_id='close'").get()!.receipt_json)))
+      .toMatchObject({ status: 'applied', actionId: 'next-seat', result: { state: 'closed', handoffId: 'next-seat' } });
+    const closed = watermark(f.db);
+    expect(await worker.resume('next-seat')).toBeUndefined();
+    expect(watermark(f.db)).toBe(closed);
+    expect(release).not.toHaveBeenCalled();
   }
   expect(db.prepare("SELECT id FROM current_rows WHERE domain='artifacts.remoteArchive'").all()).toEqual([]);
 });

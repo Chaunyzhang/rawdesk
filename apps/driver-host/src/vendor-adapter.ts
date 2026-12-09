@@ -23,7 +23,7 @@ interface Ports {
   milestone(step: object): Promise<void>;
 }
 export class NativeResumeRefused extends Error {
-  constructor(readonly reason: 'missingSession' | 'incompatible', readonly sourceRef: string) { super(reason); }
+  constructor(readonly reason: 'missingSession' | 'incompatible' | 'sessionMismatch', readonly sourceRef: string) { super(reason); }
 }
 
 type Answer = { result: Fields; evidence: Evidence };
@@ -83,6 +83,7 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
   let outputSequence = 0;
   const agy = driver === 'agy' ? new AgyConnection({ session: p.session, vendorConnectionGeneration: generation, ...(p.childSession && { childSession: p.childSession }), ...(p.childTarget && { childTarget: p.childTarget }),
     resumeRefused: refused,
+    resumedOther(id, sourceRef) { if (p.resume) pending.get(id)?.reject(new NativeResumeRefused('sessionMismatch', sourceRef)); },
     authorize(frame) { const { link, execution } = p.live(frame); return { link, live: execution }; },
     write(message) { void p.write(message).catch(fail); }, disconnect: fail }) : undefined;
   function disconnectPermissions(header: Evidence['header'], outcome: 'cancelled' | 'disconnected' = 'disconnected', original?: ApprovalPending | ExecutionFrame) {
@@ -206,8 +207,7 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
           mcpServers: [{ name: 'rawdesk', type: 'http', url: p.url, headers: [] }] }, resumeId ? { sessionId: resumeId, confirmedIdle: true, withdrawOldPrompt: false } : undefined);
         const ready = await request(openId);
         const sessionId = resumeId ?? ready.result.sessionId;
-        if (resumeId && ((ready.result.sessionId !== undefined && ready.result.sessionId !== resumeId) ||
-            !agy.drained(resumeId, openId, outputSequence))) throw Error('ACP restore boundary not confirmed');
+        if (resumeId && !agy.drained(resumeId, openId, outputSequence)) throw Error('ACP restore boundary not confirmed');
         if (typeof sessionId !== 'string') throw Error('Missing ACP session id');
         await p.milestone({ phase: 'sessionReady', sourceRef: ready.evidence.sourceRef, vendorSessionId: sessionId });
         let model = ready.result.models && fields(ready.result.models).currentModelId;

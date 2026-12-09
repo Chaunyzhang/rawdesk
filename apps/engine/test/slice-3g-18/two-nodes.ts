@@ -1,0 +1,162 @@
+import { tmpdir } from 'node:os';
+import type { ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
+import { readProcessSnapshot, sameProcess } from '@rawdesk/process-platform/process-identity';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createConnection, createServer } from 'node:net';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { duplexPair } from 'node:stream';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { expect } from 'vitest';
+import { createLanNode } from '@rawdesk/device-transport/lan';
+import { socketDirectory, localIpcPath } from '@rawdesk/device-transport/local';
+import type { RoleAddress } from '@rawdesk/contracts/base';
+import type { RemoteOpenRound } from '@rawdesk/contracts/devices/execution';
+import type { PeerOpenContext } from '../../src/execution/peer-placement.js';
+import { remoteWorld } from './peer-world.js';
+import { world } from '../stage-2/task-4/fixture.js';
+
+export type Open = { frame: RemoteOpenRound; context: PeerOpenContext };
+// Fields of one executor callback as the world dispatch receives it.
+export type Callback = { method: string; params: any; launch: RemoteOpenRound['launch']; peer: any };
+
+// Two independent instance roots over a loopback pairing: a world host and an executor that runs the
+// official supervisor route, driver host, tree proxy and the memory vendor.
+export async function twoNodes(hostProcesses: Map<ChildProcess, Promise<unknown>>, drop?: (call: Callback) => boolean) {
+  const checkout = fileURLToPath(new URL('../../../../', import.meta.url));
+  const load = (path: string) => import(pathToFileURL(join(checkout, 'apps/supervisor', path)).href);
+  const [{ peerRoundRoute }, { identity, trust }, { readInventory }, { installApprovalPrograms }] = await Promise.all([
+    'src/peer-round-route.ts', 'test/stage-3/task-17/lan-fixture.ts', 'src/inventory.ts', 'test/stage-3/slice-7/approval-programs.ts'].map(load));
+  const root = mkdtempSync(join(tmpdir(), 'rd-g18-')), hostRoot = join(root, 'world-device', 'instances', 'instance'), execRoot = join(root, 'executor-device', 'instances', 'blue');
+  const bin = join(execRoot, 'bin'), cwd = join(execRoot, 'workspace'), configDir = join(execRoot, 'profile');
+  const local = { deviceId: world.deviceId, instanceId: world.instanceId }, execution = { deviceId: 'worker', instanceId: 'blue' };
+  const hostEndpoint = { instanceRoot: hostRoot, instanceId: local.instanceId }, endpoint = { instanceRoot: execRoot, instanceId: execution.instanceId };
+  mkdirSync(execRoot, { recursive: true }); mkdirSync(hostRoot, { recursive: true });
+  const sockets = socketDirectory(endpoint), hostSockets = socketDirectory(hostEndpoint);
+  for (const dir of [bin, cwd, configDir, sockets, hostSockets]) mkdirSync(dir, { recursive: true });
+  const a = identity(), b = identity();
+  const hostId = { mode: 'world' as const, address: local, worldId: world.worldId, fingerprint: a.fingerprint };
+  const executor = { mode: 'executor' as const, address: execution, allowedWorlds: [world], fingerprint: b.fingerprint };
+  let left!: ReturnType<typeof createLanNode>, right!: typeof left, fixture!: ReturnType<typeof remoteWorld>;
+  type Args = Parameters<typeof left.request>;
+  const route = (node: typeof left) => ({ live: node.live,
+    request: (p: Args[0], gen: number, k: Args[1], w: Args[2], s: AbortSignal) => node.request(p, k, w, undefined, s, gen),
+    chunk: (p: Args[0], gen: number, w: Args[2], bytes: Buffer, s: AbortSignal) => node.request(p, 'chunk', w, bytes, s, gen) });
+  const host = peerRoundRoute(hostEndpoint, hostRoot, () => route(left)), worker = peerRoundRoute(endpoint, execRoot, () => route(right));
+  const opens: Open[] = [], calls: Callback[] = [], lookups: { launchId: string; found: any }[] = [];
+  const waiters: { test(call: Callback): boolean; done(): void }[] = [];
+  const dispatch = host.worldDispatch(async (_world: unknown, _engine: string, v: Callback) => {
+    const seen = () => {
+      calls.push(v);
+      for (const waiter of waiters.splice(0)) if (matches(waiter.test, v)) waiter.done(); else waiters.push(waiter);
+    };
+    if (drop?.(v)) { seen(); throw Error('Dropped by the test'); }
+    const answer = await fixture.callback(v.peer, v.launch, v.method, v.params);
+    seen();
+    return answer;
+  }, local, () => ({ engineLaunchId: 'host-process' }));
+  const guardian = createServer(socket => socket.end()), server = createServer(socket => {
+    const lines = createInterface({ input: socket });
+    lines.once('line', value => { lines.close(); const req = JSON.parse(value); void dispatch(req.peerExecution ?? req, socket, 'host-process'); });
+  });
+  async function call(method: string, params: object) {
+    const socket = createConnection(localIpcPath(hostSockets, 'dispatch-host-process.sock'));
+    try {
+      const lines = createInterface({ input: socket });
+      const reply = once(lines, 'line', { signal: AbortSignal.timeout(8000) });
+      socket.write(JSON.stringify({ method, ...params }) + '\n');
+      const result = JSON.parse((await reply)[0]);
+      if (result.error) throw result;
+      return result.value;
+    } finally { socket.destroy(); }
+  }
+  // Archive segments carry no launch. A predicate that cannot read a call does not match it.
+  function matches(test: (call: Callback) => boolean, call: Callback) {
+    try { return test(call); } catch { return false; }
+  }
+  // Resolve once the world host has answered a matching executor callback, including earlier ones.
+  function callback(test: (call: Callback) => boolean, what: string) {
+    if (calls.some(call => matches(test, call))) return Promise.resolve();
+    const wait = Promise.withResolvers<void>();
+    waiters.push({ test, done: wait.resolve });
+    const timer = setTimeout(() => wait.reject(Error('No executor callback: ' + what + ' among ' +
+      JSON.stringify(calls.map(call => [call.method, (call.params?.report ?? call.params)?.kind, call.launch?.permit?.binding?.round?.attemptId])))), 10_000).unref();
+    return wait.promise.finally(() => clearTimeout(timer));
+  }
+  async function close() {
+    const inventory = await readInventory(execRoot).catch(() => []);
+    const remaining = await readProcessSnapshot(execRoot);
+    for (const entry of inventory) for (const original of [entry.agent, entry.proxy]) {
+      const current = original && remaining.get(original.pid);
+      if (current && sameProcess(current, original)) process.kill(original.pid, 'SIGKILL');
+    }
+    await left?.close(); await right?.close(); await host.close(); await worker.close();
+    await Promise.all([server, guardian].map(s => new Promise<void>(r => s.close(() => r()))));
+    fixture?.close();
+    for (const child of hostProcesses.keys()) if (child.exitCode === null && child.signalCode === null) child.kill();
+    await Promise.all(hostProcesses.values()); hostProcesses.clear();
+    for (const path of [root, sockets, hostSockets]) rmSync(path, { recursive: true, force: true });
+  }
+  try {
+    installApprovalPrograms(checkout, bin);
+    writeFileSync(join(bin, 'driver-host.js'), 'import(' + JSON.stringify(pathToFileURL(join(checkout, 'apps/driver-host/target/src/main.js')).href) + ');');
+    const executable = join(bin, 'vendor');
+    writeFileSync(executable, '#!' + process.execPath + '\nrequire(' + JSON.stringify(fileURLToPath(new URL('./memory-vendor.cjs', import.meta.url))) + ');\n', { mode: 0o700 });
+    writeFileSync(join(execRoot, 'workspace-roots.json'), JSON.stringify([{ ownerDeviceId: execution.deviceId, rootId: 'builds', localPath: cwd }]));
+    writeFileSync(join(execRoot, 'execution.json'), JSON.stringify({ accounts: { official: { executable, configDir, driverId: 'codex',
+      driverVersion: 'observed-1', authMode: 'subscription', estimatedMicros: 5, windows: [],
+      contextCapacity: { model: 'remote-model', contextTokens: 20000, outputReserveTokens: 1000, estimateMarginTokens: 500 } } } }));
+    await Promise.all([once(guardian.listen(localIpcPath(sockets, 's.sock')), 'listening'),
+      once(server.listen(localIpcPath(hostSockets, 'dispatch-host-process.sock')), 'listening')]);
+    const holder = worker.options({ address: execution, mode: 'executor', kind: 'test' });
+    right = createLanNode(executor, b, { ...trust(hostId, holder.remote), chunksReady: holder.chunksReady });
+    const opts = host.options({ address: local, mode: 'world', kind: 'test' });
+    left = createLanNode(hostId, a, { ...trust(executor, opts.remote), chunksReady: opts.chunksReady }, () => {
+      const [client, server] = duplexPair(); right.acceptStream(server); return client;
+    });
+    await left.connect('wss://127.0.0.1', executor);
+    fixture = remoteWorld(hostRoot, executor, {
+      connect: (world, execution, accountRef, model, account) => call('connect', { world, execution, accountRef, model, account }),
+      open(link, frame, context) { opens.push({ frame, context: context! }); return call('open', { link, frame, context }); },
+      async lookup(link, original) {
+        const found = await call('lookup', { link, original });
+        lookups.push({ launchId: original.tree.launchId, found });
+        return found;
+      },
+      release: (link, seat) => call('release', { link, seat }),
+    });
+  } catch (error) { await close(); throw error; }
+  async function live(entry: { agent?: { pid: number }; proxy?: { pid: number } }) {
+    const snapshot = await readProcessSnapshot(execRoot);
+    return [entry.agent, entry.proxy].some(original => {
+      const current = original && snapshot.get(original.pid);
+      return !!current && sameProcess(current, original as Parameters<typeof sameProcess>[1]);
+    });
+  }
+  const attemptOf = (open: Open) => open.frame.launch.permit.binding.round.attemptId;
+  return { fixture, opens, calls, lookups, callback, live, left, executor, execRoot, configDir, attemptOf,
+    events(): Record<string, any>[] {
+      const file = join(configDir, 'vendor-events');
+      return existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
+    },
+    inventory: (): Promise<{ tree: { launchId: string }; agent: { pid: number }; proxy: { pid: number } }[]> => readInventory(execRoot),
+    // The executor's own record of one launch, kept as evidence after rejection or retirement.
+    launchRecord(launchId: string) {
+      const dir = join(execRoot, 'peer-launches');
+      return readdirSync(dir).filter(file => file.endsWith('.json')).map(file => JSON.parse(readFileSync(join(dir, file), 'utf8')))
+        .find(record => record.launch.tree.launchId === launchId);
+    },
+    // Send one message and open its ordinary round through the formal entry. Wait for its terminal.
+    async round(role: RoleAddress, body: string) {
+      fixture.send(role, body);
+      const count = opens.length;
+      await fixture.drive(role);
+      expect(opens).toHaveLength(count + 1);
+      const opened = opens.at(-1)!, id = attemptOf(opened);
+      await callback(v => v.launch.permit.binding.round.attemptId === id && (v.params?.report ?? v.params)?.kind === 'driver.terminal', 'terminal of ' + body);
+      return { ...opened, id, reply: fixture.rows('execution.finalEvidence').find(row => row.value.kind === 'reply' && row.value.round.attemptId === id)?.value.body };
+    },
+    close,
+  };
+}

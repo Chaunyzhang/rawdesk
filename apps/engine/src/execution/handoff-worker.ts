@@ -1,27 +1,28 @@
 import { launchRef, seatChange, type ReleaseSeat } from './peer-placement.js';
-import type { FailedReceipt, WorkspaceRef } from '@rawdesk/contracts/base';
+import { readExecutionScope, type ErrorCode, type FailedReceipt, type WorkspaceRef } from '@rawdesk/contracts/base';
 import { isDeepStrictEqual } from 'node:util';
 import type { DatabaseSync } from 'node:sqlite';
 import type { InstanceAddress, Message, Receipt, RoleAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import type { PlacementReceipt, SendEvidence } from '@rawdesk/contracts/harness';
-import type { RoundAttempt, RoundPermit, TreeRef } from '@rawdesk/contracts/round';
+import type { RoundAttempt, RoundPermit, SummaryHandoffFailure, TreeRef } from '@rawdesk/contracts/round';
 import type { MessageDelivery } from '@rawdesk/contracts/intervention';
 import { approvalIdFor } from '@rawdesk/approvals/decision';
 import { releaseUnsentPermit } from '@rawdesk/budget/reserve';
 import { execute, type CommandHandler } from '@rawdesk/command-runtime/execute';
 import { refreshManagedApproval } from '@rawdesk/command-runtime/managed-action';
 import { occupancyHandlers, placementFailure, type OccupancyCommandPorts, type PlacementTarget } from '@rawdesk/command-runtime/occupancy-commands';
-import type { AuthenticatedCaller, TransactionPort, TransactionReader, WriteTransaction } from '@rawdesk/command-runtime/ports';
+import type { AuthenticatedCaller, CommandKey, TransactionPort, TransactionReader, WriteTransaction } from '@rawdesk/command-runtime/ports';
 import { revokeSessionTokens, sameInstance } from '@rawdesk/command-runtime/session-caller';
 import { queuedDelivery, recordDelivery, returnUnsentDelivery, roundDeliveryRef } from '@rawdesk/conversations/delivery';
-import { releaseUnsentAttempt } from '@rawdesk/occupancy/attempt';
+import { currentRef, releaseUnsentAttempt, type Occupant } from '@rawdesk/occupancy/attempt';
 import { saveRoleRelations } from '@rawdesk/occupancy/applied-settings';
-import { handoffRef, placementReceipt, publishHandoff, type PlacementHandoff } from '@rawdesk/occupancy/handoff';
-import type { CarryTarget, HandoffEncoder } from '@rawdesk/occupancy/handoff-input';
+import { beginHandoff, endSummary, handoffRef, placementReceipt, publishHandoff, readSummary, summaryRef, summaryWaitMs,
+  type PlacementHandoff, type SummaryHandoff } from '@rawdesk/occupancy/handoff';
+import { summaryHandoffInput, type CarryTarget, type HandoffEncoder } from '@rawdesk/occupancy/handoff-input';
 import type { Commit } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
 import { holder } from './broker.js';
-import { prepareHandoffMaterial } from './handoff-material.js';
+import { prepareHandoffMaterial, summaryCapacity, summaryPrompt } from './handoff-material.js';
 import { batchRef } from './ingest.js';
 import { mailNotSent } from './intervene.js';
 import { releaseExitedResources } from './subagent-reports.js';
@@ -39,6 +40,36 @@ interface PlacementServices extends Pick<OccupancyCommandPorts, 'closeWorker' | 
   // model to that combination's default without copying flags from the source harness.
   resolveTarget(tx: TransactionReader, target: PlacementTarget): Profile | FailedReceipt | undefined;
   canReadArtifact(tx: TransactionReader, target: PlacementTarget, assignment: Parameters<CarryRequest['canReadArtifact']>[0]): boolean;
+  // Wall clock for summary deadlines. They are stored as instants and survive a restart.
+  now?(): number;
+  // Runs the final check of a received summary against the target as it is now. A remote target's configuration
+  // is observed once on its executor link for that check.
+  withTarget?<T>(summary: SummaryHandoff, check: () => T): Promise<T>;
+}
+
+const summaryCodes: Record<SummaryHandoffFailure, ErrorCode> = {
+  sessionNotEstablished: 'NOT_FOUND', sessionUnavailable: 'EXTERNAL_UNAVAILABLE', accountOffline: 'ACCOUNT_LOGIN_REQUIRED',
+  waitTimeout: 'EXTERNAL_UNAVAILABLE', writingTimeout: 'EXTERNAL_UNAVAILABLE', interrupted: 'EXTERNAL_UNAVAILABLE',
+  emptyReply: 'EXTERNAL_UNAVAILABLE', capacityUnknown: 'PROTOCOL_UNSUPPORTED', inputTooLarge: 'INVALID_ARGUMENT',
+  roundFailed: 'EXTERNAL_UNAVAILABLE',
+};
+
+export function summaryFailure(record: Pick<PlacementHandoff, 'commandId' | 'handoffId'>, reason: SummaryHandoffFailure): FailedReceipt {
+  return { commandId: record.commandId, status: 'failed', actionId: record.handoffId, error: { code: summaryCodes[reason],
+    location: 'handoff.summary.' + reason, correlationId: record.commandId, retry: reason === 'accountOffline' ? 'loginAgain' : 'correctInput' } };
+}
+
+function commandKey(tx: TransactionReader, { operator, commandId }: PlacementHandoff): CommandKey {
+  return { worldId: tx.world.worldId, sourceDeviceId: operator.source.deviceId, principal: operator.principal,
+    subjectId: operator.subjectId, sourceGeneration: operator.sourceGeneration, commandId };
+}
+
+// The command that started a handoff keeps one receipt. Closing replaces it with the terminal under the same key and digest.
+function closeReceipt(tx: WriteTransaction, record: PlacementHandoff, terminal: (stored: Receipt) => Receipt) {
+  const key = commandKey(tx, record);
+  const stored = tx.findReceipt(key);
+  if (!stored) throw new Error('Missing handoff command receipt');
+  tx.replaceReceipt(key, { requestDigest: stored.requestDigest, receipt: terminal(stored.receipt) });
 }
 
 function attemptsFor(db: DatabaseSync, role: RoleAddress, generation: number) {
@@ -85,7 +116,28 @@ function revokeAuthority(db: DatabaseSync, tx: TransactionReader, role: RoleAddr
   return rows;
 }
 
+// Trees and authority of the outgoing generation, collected when its release begins.
+function outgoingSeat(db: DatabaseSync, tx: TransactionReader, current: Occupant, commandId: string, retiringWorker: boolean) {
+  const { role, occupancyGeneration, attemptId } = current;
+  const trees = new Map<string, TreeRef>();
+  for (const id of attemptsFor(db, role, occupancyGeneration)) {
+    if (!sameInstance(current.execution, tx.world)) {
+      const attempt = tx.readRow(attemptRef(id))?.value;
+      if (abandonedTree(tx, id) || attempt?.state === 'released' || (!tx.readRow(launchRef(id)) && attempt?.inputState === 'intentRecorded')) continue;
+    }
+    for (const ref of [intentRef(id), attemptRef(id)]) {
+      const tree = tx.readRow(ref)?.value.tree as TreeRef | undefined;
+      if (tree) trees.set(JSON.stringify([tree.treeId, tree.launchId, tree.treeGeneration]), tree);
+    }
+  }
+  const attempt = attemptId ? tx.readRow(attemptRef(attemptId))?.value as RoundAttempt | undefined : undefined;
+  const unsent = attempt && withdrawUnused(tx, attempt, commandId);
+  return { trees: [...trees.values()], changes: { ...unsent,
+    rows: [...unsent?.rows ?? [], ...revokeAuthority(db, tx, role, occupancyGeneration, !retiringWorker)] } };
+}
+
 export function placementCommands(db: DatabaseSync, services: PlacementServices) {
+  const now = services.now ?? Date.now;
   return occupancyHandlers({ ...services,
     prepare(tx, target) {
       const profile = services.resolveTarget(tx, target);
@@ -105,10 +157,18 @@ export function placementCommands(db: DatabaseSync, services: PlacementServices)
       const selection = { ...context, ...(workspace && { workspace }) };
       const selected = settingsFor(tx, role, selection);
       const changes = saveRoleRelations(tx, selected);
-      if (profile.workspace) changes.rows.push(...seatChange(tx, role, target.generation, profile.execution, profile.workspace).rows);
       const { accountRef, execution, accountConfigVersion, accountWindowIds, model, driverVersion } = profile;
       const settings = { ...scope, execution, accountRef, accountConfigVersion, accountWindowIds, model, driverVersion,
         relationVersion: selected.relationVersion, settingsVersion: selected.settingsVersion, ruleVersion: 0, grantVersion: 0 };
+      if (mode === 'summary') {
+        // The reply is measured when it arrives. A target without capacity evidence fails then, under its handoff ID.
+        // The successor's seat placement is written only when the handoff begins, so a failed summary leaves none behind.
+        const { mode: _clear, ...base } = prepareHandoffMaterial(db, tx, { role, selection, mode: 'clear' });
+        const capacity = profile.carry && summaryCapacity(profile.carry, base, profile.encoder);
+        return { settings, changes, input: { base, waitUntil: now() + summaryWaitMs, ...(capacity && { capacity }),
+          ...(capacity && capacity.room > 0 && { prompt: summaryPrompt(handoffId, capacity.room, capacity.unit) }) } };
+      }
+      if (profile.workspace) changes.rows.push(...seatChange(tx, role, target.generation, profile.execution, profile.workspace).rows);
       if (mode === 'clear') return { settings, changes, input: prepareHandoffMaterial(db, tx, { role, selection, mode }) };
       if (!profile.carry) return placementFailure(target.commandId, 'PROTOCOL_UNSUPPORTED', 'handoff.targetCapacity');
       const input = prepareHandoffMaterial(db, tx, { role, selection, mode, handoffId, sourceWatermark, target: profile.carry,
@@ -117,24 +177,7 @@ export function placementCommands(db: DatabaseSync, services: PlacementServices)
       if (!input.ok) return placementFailure(target.commandId, 'INVALID_ARGUMENT', input.code);
       return { settings, changes, input };
     },
-    outgoing(tx, current, commandId, retiringWorker) {
-      const { role, occupancyGeneration, attemptId } = current;
-      const trees = new Map<string, TreeRef>();
-      for (const id of attemptsFor(db, role, occupancyGeneration)) {
-        if (!sameInstance(current.execution, tx.world)) {
-          const attempt = tx.readRow(attemptRef(id))?.value;
-          if (abandonedTree(tx, id) || attempt?.state === 'released' || (!tx.readRow(launchRef(id)) && attempt?.inputState === 'intentRecorded')) continue;
-        }
-        for (const ref of [intentRef(id), attemptRef(id)]) {
-          const tree = tx.readRow(ref)?.value.tree as TreeRef | undefined;
-          if (tree) trees.set(JSON.stringify([tree.treeId, tree.launchId, tree.treeGeneration]), tree);
-        }
-      }
-      const attempt = attemptId ? tx.readRow(attemptRef(attemptId))?.value as RoundAttempt | undefined : undefined;
-      const unsent = attempt && withdrawUnused(tx, attempt, commandId);
-      return { trees: [...trees.values()], changes: { ...unsent,
-        rows: [...unsent?.rows ?? [], ...revokeAuthority(db, tx, role, occupancyGeneration, !retiringWorker)] } };
-    },
+    outgoing: (tx, current, commandId, retiringWorker) => outgoingSeat(db, tx, current, commandId, retiringWorker),
   });
 }
 
@@ -228,14 +271,12 @@ export const supervisorPlacementRelease = (options: Start, remote?: (seat: Relea
 // The release call is generation-scoped and repeatable, including after a lost reply.
 // No SQLite transaction spans I/O. A crash on either side of COMMIT leaves a known step.
 export function placementWorker(db: DatabaseSync, commit: Commit, release: (seat: ReleaseSeat) => Promise<void>) {
-  const running = new Map<string, Promise<PlacementReceipt>>();
-  function get(tx: TransactionReader, id: string) {
-    const record = tx.readRow(handoffRef(id))?.value as PlacementHandoff | undefined;
-    if (!record) throw new Error('Unknown occupancy handoff');
-    return record;
-  }
+  const running = new Map<string, Promise<PlacementReceipt | undefined>>();
+  const get = (tx: TransactionReader, id: string) => tx.readRow(handoffRef(id))?.value as PlacementHandoff | undefined;
+  // A closed handoff has no step left. Its result is the terminal receipt of the command that started it.
   async function finish(id: string) {
     const record = commit('occupancy.readHandoff', tx => get(tx, id));
+    if (!record) return;
     if (record.state !== 'pendingHandoff') return placementReceipt(record);
     const { role, generation, outgoing } = record;
     const trees = commit('occupancy.releaseTrees', tx => {
@@ -246,6 +287,7 @@ export function placementWorker(db: DatabaseSync, commit: Commit, release: (seat
       await release({ role, occupancyGeneration: generation, execution: outgoing!.execution, trees });
     return commit('occupancy.publishHandoff', tx => {
       const latest = get(tx, id);
+      if (!latest) return;
       if (latest.state !== 'pendingHandoff') return placementReceipt(latest);
       const released = new Set<string>();
       const published = publishHandoff(tx, id);
@@ -274,6 +316,16 @@ export function placementWorker(db: DatabaseSync, commit: Commit, release: (seat
       }
       tx.apply({ rows: revokeAuthority(db, tx, role, generation, true) });
       tx.apply(published.changes);
+      const summary = readSummary(tx, role);
+      if (summary?.summary.handoffId === id) tx.apply({ deletes: [{ ref: summaryRef(role), expectedVersion: summary.version }] });
+      // A legacy Worker retirement answered with its archive in the command itself. Every other handoff command
+      // was only accepted, and its receipt now becomes the terminal.
+      if (latest.operation !== 'retireWorker') closeReceipt(tx, latest, stored => {
+        if (!('result' in stored)) throw new Error('Handoff command did not commit');
+        const result = latest.operation === 'bindAccount' && 'selection' in stored.result
+          ? { ...stored.result, occupancyGeneration: published.result.occupancyGeneration } : published.result;
+        return { ...stored, status: 'applied', commitSequence: tx.commitSequence, result };
+      });
       refreshWake(db, tx, role);
       return published.result;
     });
@@ -293,31 +345,106 @@ export function placementWorker(db: DatabaseSync, commit: Commit, release: (seat
   };
 }
 
+// Advance summary handoffs. The writing round itself opens through the ordinary wake path.
+export function summaryWorker(db: DatabaseSync, commit: Commit, services: PlacementServices, resume: (id: string) => Promise<unknown>) {
+  const pending = db.prepare("SELECT value_json FROM current_rows WHERE domain='occupancy.summary' ORDER BY commit_sequence, id");
+  // A failed summary releases the seat it held and keeps the original appointment and pause choice.
+  function fail(tx: WriteTransaction, summary: SummaryHandoff, reason: SummaryHandoffFailure) {
+    tx.apply(endSummary(tx, summary.record.role));
+    closeReceipt(tx, summary.record, () => summaryFailure(summary.record, reason));
+  }
+  // The successful reply of the original round, whole and within capacity, becomes the successor's first input.
+  function ready(tx: WriteTransaction, summary: SummaryHandoff, reply: string): SummaryHandoffFailure | undefined {
+    const { record, capacity, target } = summary;
+    if (!capacity) return 'capacityUnknown';
+    const successor = record.successor!;
+    const resolved = services.resolveTarget(tx, { handoffId: record.handoffId, commandId: record.commandId, role: record.role,
+      scope: readExecutionScope(record.role.worldId, successor.settings), mode: 'summary', ...target,
+      generation: record.generation + 1, sourceWatermark: record.sourceWatermark });
+    // The target's current configuration must be the one the reply was measured for.
+    if (!resolved || 'error' in resolved || resolved.carry?.configurationDigest !== capacity.target.configurationDigest ||
+        (resolved.encoder?.version ?? 'utf8-bytes-v1') !== capacity.unit) return 'capacityUnknown';
+    const first = summaryHandoffInput({ handoffId: record.handoffId, target: capacity.target, input: summary.base, reply }, resolved.encoder);
+    if (!first.ok) return first.reason;
+    const current = tx.readRow(currentRef(record.role))?.value as Occupant | undefined;
+    if (!current || current.occupancyGeneration !== record.generation || current.sessionId !== summary.session.sessionId) return 'sessionUnavailable';
+    const { trees, changes } = outgoingSeat(db, tx, current, record.commandId, false);
+    tx.apply(changes);
+    if (resolved.workspace) tx.apply(seatChange(tx, record.role, record.generation + 1, resolved.execution, resolved.workspace));
+    tx.apply(beginHandoff(tx, { ...record, state: 'pendingHandoff', outgoing: { execution: current.execution, sessionId: current.sessionId,
+      ...(current.attemptId && { attemptId: current.attemptId }), trees } }, first));
+    put(tx, summaryRef(record.role), { ...summary, phase: 'ready' });
+  }
+  function step(summary: SummaryHandoff, nowMs: number) {
+    return commit('occupancy.advanceSummary', tx => {
+      const found = readSummary(tx, summary.record.role);
+      if (!found || found.summary.handoffId !== summary.handoffId) return;
+      const latest = found.summary;
+      if (latest.phase === 'ready') return latest.handoffId;
+      const { outcome, capacity, phase } = latest;
+      const attempt = latest.attemptId ? tx.readRow(attemptRef(latest.attemptId))?.value as RoundAttempt | undefined : undefined;
+      const reason = outcome ? ('reason' in outcome ? outcome.reason : ready(tx, latest, outcome.reply)) :
+        !capacity ? 'capacityUnknown' : capacity.room <= 0 ? 'inputTooLarge' :
+        // The summary round was returned unsent for a reason other than its session.
+        attempt?.state === 'released' ? 'roundFailed' :
+        phase === 'waiting' && nowMs >= latest.waitUntil ? 'waitTimeout' :
+        phase !== 'waiting' && nowMs >= latest.writeUntil! ? 'writingTimeout' : undefined;
+      if (reason) fail(tx, latest, reason);
+      else if (outcome) return latest.handoffId;
+    });
+  }
+  const checking = new Set<string>();
+  return {
+    // Returns the earliest deadline still ahead.
+    advance(nowMs: number) {
+      let next: number | undefined;
+      for (const row of pending.all()) {
+        const summary = JSON.parse(String(row.value_json)) as SummaryHandoff;
+        // A received reply is checked against the target once its current configuration is observed.
+        if (services.withTarget && summary.phase !== 'ready' && summary.outcome && 'reply' in summary.outcome) {
+          if (checking.has(summary.handoffId)) continue;
+          checking.add(summary.handoffId);
+          void services.withTarget(summary, () => step(summary, nowMs)).then(id => id && resume(id))
+            .catch(error => console.error('Occupancy handoff', summary.handoffId, error)).finally(() => checking.delete(summary.handoffId));
+          continue;
+        }
+        const id = step(summary, nowMs);
+        if (id) void resume(id).catch(error => console.error('Occupancy handoff', id, error));
+        const at = summary.phase === 'waiting' ? summary.waitUntil : summary.writeUntil;
+        if (!id && at !== undefined && at > nowMs) next = Math.min(next ?? at, at);
+      }
+      return next;
+    },
+  };
+}
+
 // Register these commands on the world writer and resume its pending IDs on startup.
 // Replaying a command with the same ID also drives the originally committed handoff.
 export function placementExecution(db: DatabaseSync, writer: TransactionPort, commit: Commit, services: PlacementServices,
   release: (seat: ReleaseSeat) => Promise<void>) {
   const worker = placementWorker(db, commit, release);
+  const summaries = summaryWorker(db, commit, services, worker.resume);
   const handlers = new Map<string, (command: WireCommandEnvelope, caller: AuthenticatedCaller) => Promise<Receipt>>();
+  const open = db.prepare("SELECT 1 FROM current_rows WHERE domain='occupancy.handoff' AND id=?");
+  const stored = db.prepare(`SELECT receipt_json FROM command_receipts WHERE world_id=? AND source_device_id=? AND principal=?
+    AND subject_id=? AND source_generation=? AND command_id=?`);
   async function perform(handler: CommandHandler, command: WireCommandEnvelope, caller: AuthenticatedCaller): Promise<Receipt> {
     const receipt = execute(writer, command, caller, handler);
     if ('error' in receipt) return receipt;
     const id = receipt.actionId ?? receipt.result.handoffId;
-    if (typeof id !== 'string' || command.method === 'occupancy.start') return receipt;
-    let placement: PlacementReceipt;
-    try { placement = await worker.resume(id); }
+    // A summary handoff answers with its ID at once. A closed handoff already has its terminal receipt.
+    if (typeof id !== 'string' || command.method === 'occupancy.start' || !open.get(id)) return receipt;
+    try { await worker.resume(id); }
     catch (reason) {
       // The old Worker receipt confirms its archive. Surface a holder error until
       // its original close completes. Other placement commands can report the pending ID.
       if (receipt.status === 'received') return receipt;
       throw reason;
     }
-    const row = db.prepare("SELECT commit_sequence FROM current_rows WHERE domain='occupancy.handoff' AND id=?").get(id)!;
-    const result = command.method === 'occupancy.bindAccount' ? { ...receipt.result, occupancyGeneration: placement.occupancyGeneration } :
-      command.method === 'occupancy.close' && command.params.kind === undefined ? receipt.result : placement;
-    return { ...receipt, status: 'applied', commitSequence: Number(row.commit_sequence), result };
+    const row = stored.get(command.target.worldId!, caller.source.deviceId, caller.principal, caller.subjectId, caller.sourceGeneration, command.commandId);
+    return JSON.parse(String(row!.receipt_json)) as Receipt;
   }
   for (const [method, handler] of Object.entries(placementCommands(db, services)))
     handlers.set(method, (command, caller) => perform(handler, command, caller));
-  return { handlers, pending: worker.pending, resume: worker.resume };
+  return { handlers, pending: worker.pending, resume: worker.resume, advance: summaries.advance };
 }

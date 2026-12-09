@@ -85,7 +85,11 @@ export function takeOpen(tx: WriteTransaction, attemptId: string, link: Authenti
   const header = { ...request.header, requestId: permit.intentId };
   const common = { tree: intent.tree, workspace: intent.workspace, header, permit };
   let roundInputs: HarnessOpen['inputs'];
-  if (intent.occurrence) {
+  if (intent.summary) {
+    // The writing request reuses the occurrence input, identified by the handoff ID. The round takes no mail.
+    roundInputs = [{ kind: 'occurrence', occurrenceId: intent.summary.handoffId,
+      scope: readExecutionScope(intent.round.role.worldId, intent.scope!), prompt: intent.summary.prompt }];
+  } else if (intent.occurrence) {
     const { occurrenceId, scope, prompt, reason, payload, kind } = intent.occurrence;
     const input: OccurrenceInput = { kind: 'occurrence', occurrenceId, scope: readExecutionScope(intent.round.role.worldId, scope),
       ...(prompt ? { prompt, ...(reason && { reason }) } : {

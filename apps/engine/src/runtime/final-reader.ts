@@ -12,7 +12,7 @@ import { openRoleActivityRead } from '@rawdesk/sqlite-store/role-activity-read';
 import { readBlindReply } from '@rawdesk/sqlite-store/source-visibility';
 import { hasRole } from '@rawdesk/organization/workers';
 import { checkHarnessCaller, type HarnessRequest } from '@rawdesk/command-runtime/harness-ports';
-import type { ExecutionScope, Message, MessageAuthor, MessageCauseKind, RoleAddress } from '@rawdesk/contracts/base';
+import type { ExecutionScope, Message, MessageAuthor, MessageCauseKind, Receipt, RoleAddress } from '@rawdesk/contracts/base';
 import type { LiveResource } from '@rawdesk/contracts/driver';
 import { currentRef } from '@rawdesk/occupancy/attempt';
 import { occupancyStatus } from '../execution/wake.js';
@@ -25,7 +25,7 @@ import type { WorkRequest } from '@rawdesk/command-runtime/work-ports';
 import type { ManagedAction } from '@rawdesk/contracts/approval';
 import type { InterruptReceipt } from '@rawdesk/contracts/intervention';
 import type { OriginalRecord } from '@rawdesk/contracts/original';
-import type { OriginalSource, RoundAttempt } from '@rawdesk/contracts/round';
+import type { OriginalSource, RoundAttempt, SummaryHandoffFailure, SummaryHandoffStatus } from '@rawdesk/contracts/round';
 import type { Assignment, Delivery, SessionToken } from '@rawdesk/contracts/work';
 import { localFailure } from '@rawdesk/device-transport/local';
 import { originalId } from '@rawdesk/memory/originals';
@@ -114,6 +114,22 @@ export function serveFinalReader(options: WorldDatabase & { channel?: string }) 
   if (commits) commits.onmessage = event => roundUpdates.committed(event.data as RoundCommit);
   verifyWorld(db, world);
   const byKey = db.prepare('SELECT * FROM current_rows WHERE domain=? AND id=?');
+  // A closed summary handoff leaves only the terminal receipt of the command that started it, on this role.
+  const closedSummary = db.prepare(`SELECT receipt_json FROM command_receipts WHERE world_id=? AND receipt_json->>'$.actionId'=?
+    AND request_json->>'$.method' IN ('occupancy.replace','occupancy.bindAccount','occupancy.selectAgent')
+    AND request_json->>'$.params.mode'='summary' AND request_json->>'$.target.worldId'=? AND request_json->>'$.target.deviceId'=?
+    AND request_json->>'$.target.instanceId'=? AND request_json->>'$.target.roleId'=?`);
+  function summaryTerminal(role: RoleAddress, handoffId: string): SummaryHandoffStatus | undefined {
+    const row = closedSummary.get(world.worldId, handoffId, role.worldId, role.deviceId, role.instanceId, role.roleId);
+    const receipt = row && JSON.parse(String(row.receipt_json)) as Receipt;
+    if (!receipt) return;
+    if ('error' in receipt) {
+      const reason = /^handoff\.summary\.(\w+)$/.exec(receipt.error.location)?.[1] as SummaryHandoffFailure | undefined;
+      return reason && { handoffId, phase: 'failed', reason };
+    }
+    const generation = receipt.status === 'applied' ? receipt.result.occupancyGeneration : undefined;
+    return typeof generation === 'number' ? { handoffId, phase: 'applied', occupancyGeneration: generation } : undefined;
+  }
   function row<T>(domain: string, id: string): T | undefined {
     const result = byKey.get(domain, id);
     return result && JSON.parse(String(result.value_json));
@@ -335,8 +351,13 @@ export function serveFinalReader(options: WorldDatabase & { channel?: string }) 
               const id = tx.readRow(ref)?.value.attemptId;
               if (typeof id === 'string') append(page, byKey.get('occupancy.attempt', id));
               append(page, byKey.get('occupancy.dispatch', role.roleId));
-              const result = occupancyStatus(page, role);
-              return result;
+              append(page, byKey.get('occupancy.summary', role.roleId));
+              const handoffId = query.request.params?.handoffId;
+              if (typeof handoffId !== 'string') return occupancyStatus(page, role);
+              const code = checkHarnessCaller(query.request as HarnessRequest, query.caller);
+              if (code) throw localFailure(code, query.request.commandId);
+              const closed = summaryTerminal(role, handoffId);
+              return occupancyStatus(page, role, { handoffId, ...(closed && { closed }) });
             }
             return readWorldView(db, tx, query, roundUpdates);
           } catch (reason) { throw failure(reason, query.request.commandId); }

@@ -408,9 +408,12 @@
       "required": ["world", "accountWindows", "commitSequence"]
     },
     "OccupancyStatusParams": {
+      "description": "Without handoffId, read the role's current state. With handoffId, also read that handoff of this role; a handoff of another role reads as not found.",
       "type": "object",
       "additionalProperties": false,
-      "properties": {}
+      "properties": {
+        "handoffId": {"type": "string", "minLength": 1}
+      }
     },
     "OccupancyStatus": {
       "type": "object",
@@ -421,9 +424,31 @@
         "role": {"$ref": "base.json#/definitions/RoleAddress"},
         "paused": {"type": "boolean"},
         "attempt": {"$ref": "#/definitions/RoundAttempt"},
+        "summaryHandoff": {"$ref": "#/definitions/SummaryHandoffStatus"},
         "commitSequence": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
       },
       "required": ["role", "paused", "commitSequence"]
+    },
+    "SummaryHandoffStatus": {
+      "description": "waiting: the original round has not ended. opening: the summary round is being prepared. writing: the outgoing Agent is writing. ready: the summary is stored and fits the successor. applied and failed are read by handoffId after the handoff closed.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "handoffId": {"type": "string", "minLength": 1},
+        "phase": {"type": "string", "enum": ["waiting", "opening", "writing", "ready", "applied", "failed"]},
+        "occupancyGeneration": {"$ref": "#/definitions/RoundRef/properties/occupancyGeneration"},
+        "reason": {"$ref": "#/definitions/SummaryHandoffFailure"}
+      },
+      "required": ["handoffId", "phase"],
+      "allOf": [
+        {"if": {"properties": {"phase": {"const": "applied"}}}, "then": {"required": ["occupancyGeneration"]}},
+        {"if": {"properties": {"phase": {"const": "failed"}}}, "then": {"required": ["reason"]}}
+      ]
+    },
+    "SummaryHandoffFailure": {
+      "description": "sessionNotEstablished: the original session was never established. sessionUnavailable: the original session cannot be continued. accountOffline: the account went offline. waitTimeout: the original round did not end in time. writingTimeout: the summary was not written in time. interrupted: the summary round was interrupted. emptyReply: the reply was empty. capacityUnknown: no evidence of the successor's capacity. inputTooLarge: the summary exceeds the successor's capacity. roundFailed: another open or vendor failure; read the original round for details.",
+      "type": "string",
+      "enum": ["sessionNotEstablished", "sessionUnavailable", "accountOffline", "waitTimeout", "writingTimeout", "interrupted", "emptyReply", "capacityUnknown", "inputTooLarge", "roundFailed"]
     },
     "RemoteRoundRef": {
       "description": "Stable across reconnects. The role identifies the owning world, execution identifies the running instance, and tree and round identify this occurrence.",

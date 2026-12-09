@@ -300,6 +300,7 @@ export type OccupancyStatus = {
     occupancyGeneration?: number;
     paused:               boolean;
     role:                 RoleAddress;
+    summaryHandoff?:      SummaryHandoffStatus;
 }
 
 export type RoundAttempt = {
@@ -438,6 +439,31 @@ export type HostSession = {
 }
 
 export type HandoffState = "active" | "released" | "pendingRecovery" | "blocked";
+
+/**
+ * waiting: the original round has not ended. opening: the summary round is being prepared.
+ * writing: the outgoing Agent is writing. ready: the summary is stored and fits the
+ * successor. applied and failed are read by handoffId after the handoff closed.
+ */
+export type SummaryHandoffStatus = {
+    handoffId:            string;
+    occupancyGeneration?: number;
+    phase:                Phase;
+    reason?:              SummaryHandoffFailure;
+}
+
+export type Phase = "waiting" | "opening" | "writing" | "ready" | "applied" | "failed";
+
+/**
+ * sessionNotEstablished: the original session was never established. sessionUnavailable:
+ * the original session cannot be continued. accountOffline: the account went offline.
+ * waitTimeout: the original round did not end in time. writingTimeout: the summary was not
+ * written in time. interrupted: the summary round was interrupted. emptyReply: the reply
+ * was empty. capacityUnknown: no evidence of the successor's capacity. inputTooLarge: the
+ * summary exceeds the successor's capacity. roundFailed: another open or vendor failure;
+ * read the original round for details.
+ */
+export type SummaryHandoffFailure = "sessionNotEstablished" | "sessionUnavailable" | "accountOffline" | "waitTimeout" | "writingTimeout" | "interrupted" | "emptyReply" | "capacityUnknown" | "inputTooLarge" | "roundFailed";
 
 /**
  * Every scoped record carries an explicit world or node scope in this world.
