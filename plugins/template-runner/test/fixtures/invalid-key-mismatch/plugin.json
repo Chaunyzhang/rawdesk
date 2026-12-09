@@ -1,0 +1,8 @@
+{
+  "id": "invalid-key-mismatch",
+  "version": "0.1.0",
+  "name": "键名对不上样例",
+  "description": "【待产品定】测试样例：链接引用了不存在的岗位键名。",
+  "kind": "template",
+  "requires": ["template-runner@1"]
+}
