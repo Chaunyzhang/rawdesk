@@ -69,12 +69,12 @@ export async function claudeAccountStatus(config: Config, cwd: string) {
 }
 
 export async function agyAccountStatus(config: Config, cwd: string, version: string, instanceRoot = cwd) {
-  const args = quotaArguments(version);
+  const quota = quotaArguments(version);
   let stdout: string;
   try {
     const env = await officialEnvironment('agy', config.configDir, instanceRoot);
-    ({ stdout } = await run(config.executable, [...args, '--app-data-dir', agyDataDirArgument(config.configDir, env)],
-      { cwd, env, timeout: 5000 }));
+    const args = quota.appDataDir ? [...quota.args, '--app-data-dir', agyDataDirArgument(config.configDir, env)] : quota.args;
+    ({ stdout } = await run(config.executable, args, { cwd, env, timeout: 5000 }));
   } catch (reason) {
     // Generic network failures and an unavailable credential service give no login evidence.
     const result = reason as { code?: number; stdout?: string; stderr?: string };

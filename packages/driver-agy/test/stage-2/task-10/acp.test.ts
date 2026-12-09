@@ -214,15 +214,29 @@ it('passes the negotiated model, endpoint and Skill path, with separate first-ro
 
 it('reads zero-turn quota snapshots by model group, window and reset time', () => {
   const raw = fixture<Fields>('quota');
-  expect(quotaArguments('1.5.22')).toEqual(['usage', '--json']);
-  expect(quotaArguments('1.5.23')).toEqual(['usage', '--json']);
+  expect(quotaArguments('1.5.22')).toEqual({ args: ['usage', '--json'], appDataDir: true });
+  expect(quotaArguments('1.5.23')).toEqual({ args: ['usage', '--json'], appDataDir: true });
   expect(() => quotaArguments('unmeasured')).toThrow();
+  expect(() => quotaArguments('1.5.28')).toThrow();
   const windows = quotaWindows(raw, 'account', 123, 'snapshot');
   expect(windows).toHaveLength(4);
   expect(new Set(windows.map(w => w.reading.windowId)).size).toBe(4);
   expect(windows[1]).toMatchObject({ modelGroup: 'Gemini Models', window: '5h', resetTime: '2026-12-02T15:32:46Z',
     remainingFraction: 0.9453508257865906, reading: { accountRef: 'account', usedBps: 546, basis: { kind: 'reported' } } });
   expect(() => quotaWindows({ ...raw, num_turns: 1 }, 'account', 123, 'snapshot')).toThrow();
+});
+
+it('reads the 1.5.27 usage snapshot without passing a data directory', () => {
+  // 1.5.27 rejects --app-data-dir on usage, so the probe sends only the subcommand and --json.
+  expect(quotaArguments('1.5.27')).toEqual({ args: ['usage', '--json'], appDataDir: false });
+  const raw = fixture<Fields>('quota-1.5.27');
+  expect(raw).toMatchObject({ conversation_id: '', num_turns: 0, usage: { total_tokens: 0 } });
+  const windows = quotaWindows(raw, 'account', 123, 'snapshot');
+  expect(windows).toEqual([{ modelGroup: 'Gemini Models', bucketId: 'gemini-weekly', window: 'weekly', resetTime: '2026-12-16T05:25:51Z',
+    remainingFraction: 0.9874888062477112, reading: { accountRef: 'account', windowId: JSON.stringify(['Gemini Models', 'gemini-weekly', 'weekly']),
+      usedBps: 125, basis: { kind: 'reported', observedAtMs: 123, sourceRef: 'snapshot' } } }]);
+  // The weekly Gemini window keeps the window id it had under 1.5.22.
+  expect(quotaWindows(fixture<Fields>('quota'), 'account', 123, 'snapshot').map(w => w.reading.windowId)).toContain(windows[0]!.reading.windowId);
 });
 
 it('locates the selected Skill file and its marker in the actual 1.5.23 tool result', async () => {
