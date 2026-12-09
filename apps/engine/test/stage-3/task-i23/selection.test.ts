@@ -110,7 +110,7 @@ it('checks occupancy.start, organization.create and organization.spawnWorker aga
   const spawn = assignmentHandlers({ settingsFor: assignmentSettings(f.options as never, world),
     sessions: {} as never, artifacts: {} as never })['organization.spawnWorker'];
   const worker = (id: string, selection: HarnessSelection) => execute(f.writer, { protocolMajor: 1, commandId: id,
-    method: 'organization.spawnWorker', target: editor, params: { displayName: id, presetRoleKey: editor.roleId, ...host, selection } }, actor, spawn);
+    method: 'organization.spawnWorker', target: editor, params: { displayName: id, baseRoleId: editor.roleId, ...host, selection } }, actor, spawn);
   expect(worker('haiku-worker', f.pick('haiku'))).toMatchObject(refused('params.selection.reasoningEffort'));
   const spawned = worker('sonnet-worker', f.pick('sonnet'));
   if (!('result' in spawned)) throw Error(JSON.stringify(spawned));
@@ -190,6 +190,6 @@ it('reports an unregistered login on spawnWorker before checking its effort', ()
     sessions: {} as never, artifacts: {} as never })['organization.spawnWorker'];
   const selection = { accountRef: 'unknown', driverId: 'agy', reasoningEffort: 'high' };
   expect(execute(f.writer, { protocolMajor: 1, commandId: 'unknown-worker', method: 'organization.spawnWorker', target: editor,
-    params: { displayName: 'unknown', presetRoleKey: editor.roleId, ...host, selection } }, actor, spawn))
+    params: { displayName: 'unknown', baseRoleId: editor.roleId, ...host, selection } }, actor, spawn))
     .toMatchObject({ status: 'failed', error: { code: 'NOT_FOUND', location: 'params.selection.accountRef' } });
 });

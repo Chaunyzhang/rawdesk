@@ -51,7 +51,8 @@ it.each(['approve twice', 'expire', 'reject', 'disconnect before release', 'lose
         put(tx, { domain: 'budget.reservation', id: 'intent' }, { permit: launch.permit, state: 'reserved' });
         put(tx, { domain: 'budget.permitUse', id: 'permit' }, { permitId: 'permit', intentId: 'intent', consumptionId: 'turn-charge', attemptId: round.attemptId });
         const testWorkspace = { ownerDeviceId: 'mac', rootId: 'test', relativePath: '.' };
-        put(tx, { domain: 'organization.business', id: 'a' }, {
+        put(tx, { domain: 'organization.node', id: 'a' }, {
+          carriesBudget: true, carriesCredentials: true,
           roots: { preferredRoot: testWorkspace, roots: [{ kind: 'folder', workspace: testWorkspace }] },
         });
         put(tx, { domain: 'organization.role', id: editor.roleId }, { scope: 'node', worldId: world.worldId, scopeId: 'a' });

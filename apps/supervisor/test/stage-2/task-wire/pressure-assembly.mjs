@@ -32,6 +32,7 @@ const { claudeDriverVersion } = createRequire(join(checkout, 'apps/driver-host/p
 const requireEngine = createRequire(join(checkout, 'apps/engine/package.json'));
 const { canonicalOwnerJSON, challengeRequest } = requireEngine('@rawdesk/command-runtime/owner-authorize');
 const { buildPublicKeyFile } = requireEngine('@rawdesk/command-runtime/update-ports');
+const { stableOrgEntityId, stableOrgObjectId } = requireEngine('@rawdesk/organization/org');
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const json = path => JSON.parse(readFileSync(path, 'utf8'));
 const put = (file, value) => writeFileSync(file, JSON.stringify(value));
@@ -68,8 +69,10 @@ export async function openPressureGroup({ trees: size, hotPercent }, { recyclePr
   const directory = recycleProbe ? join(root, macOSLayout.versionDirectory(build.buildId, build.artifactDigest)) : root;
   const registration = { ...local, engineLaunchId: launch }, updateId = randomUUID();
   const workspaceRef = { ownerDeviceId: local.deviceId, rootId: 'office', relativePath: '.' };
+  const PRESSURE_APPLY_ID = 'pressure-org';
+  const orgIdFor = () => stableOrgEntityId(world.worldId, PRESSURE_APPLY_ID, 'company');
   let scope = { scope: 'node', scopeId: 'business' };
-  const roleIdFor = name => hash(JSON.stringify([world.worldId, 'default', 'role', name]));
+  const roleIdFor = name => stableOrgObjectId(world.worldId, orgIdFor(), 'role', name);
   let client;
   let engine, db, server, discovery, world, writer, database, stopTiming, startedMs;
   let draining = false, closing = false, hostToolsForClose;
@@ -215,19 +218,28 @@ export async function openPressureGroup({ trees: size, hotPercent }, { recyclePr
     writeFileSync(join(root, buildPublicKeyFile), point);
     put(join(root, 'execution.json'), { treeUnconfirmedBytes, accounts: { official: { executable: join(bin, 'vendor'), configDir: cfg, driverId: 'claude',
       driverVersion: claudeDriverVersion, model: 'pressure-fixture', currency: 'USD', estimatedMicros: 0, estimateSource: 'fixture', windows: [] } } });
-    const presets = join(root, 'presets');
-    cpSync(join(checkout, 'presets'), presets, { recursive: true });
-    const presetFile = join(presets, 'default/world.json'), preset = json(presetFile);
-    const template = json(join(presets, 'default/roles/pm.json'));
     const names = Array.from({ length: size }, (_, i) => 'pressure-' + i);
+    const orgRef = { key: 'company' };
+    const pressureScope = { key: 'business' };
+    const pressureSteps = [
+      { op: 'org', key: 'company', displayName: '压测组织' },
+      { op: 'node', key: 'business', org: orgRef, displayName: '压测单元', kind: 'unit', carriesBudget: true, carriesCredentials: true, executionScope: pressureScope },
+      { op: 'role', key: 'leader', org: orgRef, displayName: '统筹岗位', executionScope: pressureScope, responsibility: '统筹压测协作', prompt: '你是压测里的统筹岗位。' },
+    ];
     for (const name of names) {
       dir(join(root, 'work', name));
       if (recycleProbe) writeFileSync(join(root, 'work', name, 'recycle-rounds'), '');
-      put(join(presets, 'default/roles', name + '.json'), { ...template, key: name, displayName: name });
-      preset.roles.push(name);
-      preset.relations.push({ kind: 'link', from: { kind: 'role', key: 'leader' }, to: { kind: 'role', key: name } });
+      pressureSteps.push({
+        op: 'role',
+        key: name,
+        org: orgRef,
+        displayName: name,
+        executionScope: pressureScope,
+        responsibility: '执行压测事项 ' + name,
+        prompt: '你是压测角色 ' + name + '。',
+      });
+      pressureSteps.push({ op: 'link', org: orgRef, kind: 'link', from: { key: 'leader' }, to: { key: name }, responsibility: '压测协作衔接' });
     }
-    put(presetFile, preset);
     const supervisor = { children, endpointFor: () => registration }, resolvingSeats = new Set();
     const tools = hostTools({ sockets, hosts, gitTools: await resolveGitTools(), writers, transfers, writerCall, local, supervisor });
     hostToolsForClose = tools;
@@ -266,12 +278,13 @@ export async function openPressureGroup({ trees: size, hotPercent }, { recyclePr
       children.set(launch, engine);
       const ready = Promise.race([once(engine, 'message'),
         once(engine, 'exit').then(([code]) => { throw Error('Engine exited before registration: ' + code); })]);
-      engine.send({ instance: local, endpoint, launch, presets, previous: [], initial, buildId: basename(root), build });
+      engine.send({ instance: local, endpoint, launch, presets: '', previous: [], initial, buildId: basename(root), build });
       await bounded(Promise.all([recordFixtureProcess(root, engine.pid), ready]), 'engine registration PID ' + engine.pid);
     }
     await boot([]);
-    ({ result: { world } } = await cmd('organization.create', local, { presetId: 'default', workspace: workspaceRef }));
-    scope = { scope: 'node', worldId: world.worldId, scopeId: hash(JSON.stringify([world.worldId, 'default', 'node', 'business'])) };
+    ({ result: { world } } = await cmd('organization.create', local, { workspace: workspaceRef }));
+    await cmd('organization.apply', world, { requestId: PRESSURE_APPLY_ID, steps: pressureSteps });
+    scope = { scope: 'node', worldId: world.worldId, scopeId: stableOrgObjectId(world.worldId, orgIdFor(), 'node', 'business') };
     writer = { world, engineLaunchId: launch, writerEpoch: 1, build };
     database = { world, path: macOSLayout.worldDatabase(root, world.worldId) };
     // Seed only the unpublished update ticket, with the world writer stopped.

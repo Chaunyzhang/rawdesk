@@ -1,11 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { BroadcastChannel } from 'node:worker_threads';
-import { fileURLToPath } from 'node:url';
 import { expect, it, vi } from 'vitest';
 import { execute } from '@rawdesk/command-runtime/execute';
 import { inboxHandlers } from '@rawdesk/command-runtime/inbox-commands';
 import { checkSessionWrite, issueSessionToken, sessionCaller, sessionDigest } from '@rawdesk/command-runtime/session-caller';
-import { worldAddressFor } from '@rawdesk/organization/preset';
+import { worldAddressFor } from '@rawdesk/organization/world';
 import type { ConversationSnapshot, ConversationUpdate } from '@rawdesk/contracts/base';
 import { openWorldDatabase, watermark } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
@@ -376,13 +375,12 @@ it('enforces U07c speech attribution and dedup, unavailable fields, visibility s
 
   // Part 3: U18 MCP schema targets, selection-on-node hint & invariant permissions
   const createCmd = { protocolMajor: 1 as const, method: 'organization.create' as const, commandId: 'seed', target: host,
-    params: { presetId: 'default', workspace: repo } };
+    params: { workspace: repo } };
   const createdWorld = worldAddressFor(createCmd, owner);
   const db = openWorldDatabase({ path: ':memory:', world: createdWorld });
   try {
     const writer = worldTransactions(db, createdWorld, checkSessionWrite);
-    const presets = fileURLToPath(new URL('../../../../../presets/', import.meta.url));
-    const mail = mailHandlers(presets, createdWorld);
+    const mail = mailHandlers(undefined, createdWorld);
     expect(execute(writer, createCmd, owner, mail('organization.create')).status).toBe('applied');
     const rawRole = { ...createdWorld, roleId: 'raw' };
     const raw = issueSessionToken({ role: rawRole, execution: host, sessionId: 'raw', occupancyGeneration: 1,

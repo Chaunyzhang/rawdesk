@@ -15,7 +15,7 @@ export type OrganizationReader = {
 };
 
 export function organizationRef(subject: OrganizationSubject) {
-  return { domain: 'organization.' + (subject.kind === 'node' ? 'business' : subject.kind), id: subject.id };
+  return { domain: 'organization.' + subject.kind, id: subject.id };
 }
 
 export function sameWorkspace(a: WorkspaceRef, b: WorkspaceRef): boolean {
@@ -35,14 +35,47 @@ export function organizationObject(tx: OrganizationReader, subject: Organization
   const worker = subject.kind === 'role' ? organizationWorker(tx, subject.id) : undefined;
   const closed = includeWorkerClosure && worker?.archived === true;
   const saved = value.organization as Omit<OrganizationObject, 'version' | 'subject'> | undefined;
-  if (saved) return { ...saved, subject, version, archived: saved.archived || closed };
+  if (saved) {
+    const orgId = saved.orgId ?? (typeof value.orgId === 'string' ? value.orgId : undefined);
+    const kind = saved.kind ?? (subject.kind === 'node' && typeof value.kind === 'string' ? value.kind : undefined);
+    const carriesBudget = saved.carriesBudget ?? (subject.kind === 'node' && typeof value.carriesBudget === 'boolean' ? value.carriesBudget : undefined);
+    const carriesCredentials = saved.carriesCredentials ?? (subject.kind === 'node' && typeof value.carriesCredentials === 'boolean' ? value.carriesCredentials : undefined);
+    return {
+      ...saved,
+      subject,
+      version,
+      archived: saved.archived || closed,
+      ...(orgId !== undefined && { orgId }),
+      ...(kind !== undefined && { kind }),
+      ...(carriesBudget !== undefined && { carriesBudget }),
+      ...(carriesCredentials !== undefined && { carriesCredentials }),
+    };
+  }
 
   const worldId = tx.world.worldId;
   if (subject.kind === 'world') return;
+  if (subject.kind === 'org') {
+    return {
+      subject,
+      version,
+      archived: value.archived === true,
+      values: { displayName: typeof value.displayName === 'string' ? value.displayName : subject.id },
+    };
+  }
   let values: OrganizationChanges;
   if (subject.kind === 'node') {
     values = { executionScope: { scope: 'node', worldId, scopeId: subject.id },
       ...(value.roots ? { roots: value.roots as WorkspaceRoots } : {}) };
+    return {
+      subject,
+      version,
+      archived: value.archived === true,
+      ...(typeof value.orgId === 'string' && { orgId: value.orgId }),
+      ...(typeof value.kind === 'string' && { kind: value.kind }),
+      ...(typeof value.carriesBudget === 'boolean' && { carriesBudget: value.carriesBudget }),
+      ...(typeof value.carriesCredentials === 'boolean' && { carriesCredentials: value.carriesCredentials }),
+      values,
+    };
   } else {
     const scopeId = typeof value.scopeId === 'string' ? value.scopeId : undefined;
     values = { executionScope: scopeId === undefined ? { scope: 'world', worldId } :
@@ -51,7 +84,13 @@ export function organizationObject(tx: OrganizationReader, subject: Organization
       ...(typeof value.responsibility === 'string' && { responsibility: value.responsibility }),
       ...(Array.isArray(value.permissionTags) && { permissionTags: value.permissionTags as string[] }) };
   }
-  return { subject, version, archived: value.archived === true || closed, values };
+  return {
+    subject,
+    version,
+    archived: value.archived === true || closed,
+    ...(typeof value.orgId === 'string' && { orgId: value.orgId }),
+    values,
+  };
 }
 
 export function roleRelations(relations: readonly OrganizationRelation[], roleId: string): OrganizationRelation[] {
@@ -60,7 +99,15 @@ export function roleRelations(relations: readonly OrganizationRelation[], roleId
 }
 
 export function validateOrganizationValues(tx: OrganizationReader, subject: OrganizationSubject, values: OrganizationChanges) {
-  const { executionScope, office, roots, defaultRoot, relations } = values;
+  const { executionScope, office, roots, defaultRoot, relations, responsibility, permissionTags } = values;
+  if (subject.kind === 'org') {
+    if (executionScope) return 'executionScope';
+    if (office) return 'office';
+    if (roots) return 'roots';
+    if (defaultRoot) return 'defaultRoot';
+    if (responsibility !== undefined) return 'responsibility';
+    if (permissionTags !== undefined) return 'permissionTags';
+  }
   if (executionScope) {
     const { worldId, scope } = executionScope;
     const scopeId = executionScope.scope === 'node' ? executionScope.scopeId : undefined;
@@ -76,7 +123,11 @@ export function validateOrganizationValues(tx: OrganizationReader, subject: Orga
   if (defaultRoot && subject.kind !== 'role') return 'defaultRoot';
   if (roots && !roots.roots.some(root => sameWorkspace(root.workspace, roots.preferredRoot))) return 'roots.preferredRoot';
   if (relations && new Set(relations.map(edge => edge.relationId)).size !== relations.length) return 'relations.relationId';
-  for (const { from, to } of relations ?? []) {
+  for (const { from, to, orgId } of relations ?? []) {
+    if (orgId !== undefined) {
+      const orgRow = tx.readRow(organizationRef({ kind: 'org', id: orgId }));
+      if (!orgRow || orgRow.value.archived === true) return 'relations.orgId';
+    }
     if ([from, to].some(endpoint => !isDeepStrictEqual(endpoint, subject) &&
         ((endpoint.kind === 'world' && endpoint.id !== tx.world.worldId) || !tx.readRow(organizationRef(endpoint))))) {
       return 'relations';
@@ -92,12 +143,34 @@ export function organizationValue(tx: OrganizationReader, state: OrganizationObj
     const { office: _office, ...world } = prior ?? {};
     return { ...world, organization, ...(office && { office }) };
   }
+  if (subject.kind === 'org') {
+    const orgPrior = prior ?? {};
+    return {
+      ...orgPrior,
+      id: subject.id,
+      ...(displayName !== undefined && { displayName }),
+      revision: state.version,
+      archived: state.archived,
+      organization,
+    };
+  }
   if (subject.kind === 'node') {
     const { roots: _roots, workspace: _workspace, ...node } = prior ?? {};
-    return { ...node, organization, world: tx.world, ...(roots && { roots, workspace: roots.preferredRoot }) };
+    return {
+      ...node,
+      organization,
+      world: tx.world,
+      archived: state.archived,
+      ...(state.orgId !== undefined && { orgId: state.orgId }),
+      ...(state.kind !== undefined && { kind: state.kind }),
+      ...(state.carriesBudget !== undefined && { carriesBudget: state.carriesBudget }),
+      ...(state.carriesCredentials !== undefined && { carriesCredentials: state.carriesCredentials }),
+      ...(roots && { roots, workspace: roots.preferredRoot }),
+    };
   }
   const { scope: _scope, worldId: _worldId, scopeId: _scopeId, responsibility: _responsibility, permissionTags: _permissionTags, ...role } = prior ?? {};
   return { ...role, address: { ...tx.world, roleId: subject.id }, organization, archived: state.archived,
+    ...(state.orgId !== undefined && { orgId: state.orgId }),
     displayName, ...(responsibility !== undefined && { responsibility }), ...(permissionTags && { permissionTags }),
     ...(executionScope && { scope: executionScope.scope, worldId: executionScope.worldId }),
     ...(executionScope?.scope === 'node' && { scopeId: executionScope.scopeId }) };
@@ -120,8 +193,12 @@ export function roleAssignmentRelations(tx: OrganizationReader, role: RoleAddres
   const world = { kind: 'world' as const, id: tx.world.worldId };
   const normalizedScope = readExecutionScope(tx.world.worldId, scope);
   const scopeNodeId = normalizedScope.scope === 'node' ? normalizedScope.scopeId : undefined;
-  const business = scopeNodeId ? { kind: 'node' as const, id: scopeNodeId } : undefined;
-  const subjects = [world, roleSubject, ...(business ? [business] : [])];
+  const scopeNode = scopeNodeId ? { kind: 'node' as const, id: scopeNodeId } : undefined;
+  const roleOrgId = organizationObject(tx, roleSubject)?.orgId;
+  const scopeOrgId = scopeNode ? organizationObject(tx, scopeNode)?.orgId : undefined;
+  const orgSubjects: OrganizationSubject[] = [...new Set([roleOrgId, scopeOrgId].filter((id): id is string => typeof id === 'string'))]
+    .map(id => ({ kind: 'org' as const, id }));
+  const subjects: OrganizationSubject[] = [world, ...orgSubjects, roleSubject, ...(scopeNode ? [scopeNode] : [])];
   const includeGroups = !!(groupId || relationId) || mode === 'assignment';
   const nodes = groupId ? [groupId] : includeGroups ? tx.roleRelationNodes?.(role.roleId) ?? [] : [];
   for (const id of nodes) {
@@ -131,6 +208,7 @@ export function roleAssignmentRelations(tx: OrganizationReader, role: RoleAddres
   const groups = new Set<string>();
   for (const subject of subjects) {
     const state = organizationObject(tx, subject);
+    if (subject.kind === 'org' && (!state || state.archived)) continue;
     if (subject.kind === 'node' && (!state || state.archived || !isDeepStrictEqual(state.values.executionScope, normalizedScope))) continue;
     for (const edge of roleRelations(state?.values.relations ?? [], role.roleId)) {
       if (relationId && relationId !== edge.relationId) continue;

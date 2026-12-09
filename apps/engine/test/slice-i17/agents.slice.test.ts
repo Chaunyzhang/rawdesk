@@ -37,8 +37,8 @@ it('selects each discovered Agent, opens its official login, rescans and admits 
     for (const driver of ['claude', 'codex', 'agy']) fakeAgent(join(bin, driver + (process.platform === 'win32' ? '.exe' : '')), root);
     mkdirSync(join(root, '.claude'));
     mkdirSync(join(root, 'bin'));
-    mkdirSync(join(root, 'presets', 'default'), { recursive: true });
-    copyFileSync(join(checkout, 'presets/default/agent-profiles.json'), join(root, 'presets/default/agent-profiles.json'));
+    mkdirSync(join(root, 'apps', 'supervisor', 'config'), { recursive: true });
+    copyFileSync(join(checkout, 'apps/supervisor/config/agent-profiles.json'), join(root, 'apps/supervisor/config/agent-profiles.json'));
     writeFileSync(join(root, 'bin/driver-host.js'), "import { appendFileSync } from 'node:fs';" +
       "if (process.argv[2] === '--account-status') appendFileSync('hosts.log', process.pid + '\\n');" +
       'await import(' + JSON.stringify(pathToFileURL(join(checkout, 'apps/driver-host/target/src/main.js')).href) + ');');

@@ -122,7 +122,8 @@ function originalWork(writer: TransactionPort) {
   const actor = sessionCaller(issued.changes.rows![0]!.next.value as Parameters<typeof sessionCaller>[0]);
   const permit = transaction(writer, 'fixture.original', tx => {
     put(tx, { domain: 'organization.world', id: world.worldId }, { office: workspace });
-    put(tx, { domain: 'organization.business', id: 'business' }, {
+    put(tx, { domain: 'organization.node', id: 'business' }, {
+      carriesBudget: true, carriesCredentials: true,
       roots: { preferredRoot: workspace, roots: [{ kind: 'folder', workspace }] },
     });
     for (const seat of [role, otherRole]) {

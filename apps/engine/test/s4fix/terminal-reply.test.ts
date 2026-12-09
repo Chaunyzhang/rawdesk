@@ -105,7 +105,8 @@ function fixture() {
   }
   write(tx => {
     put(tx, { domain: 'organization.world', id: world.worldId }, { office: workspace });
-    put(tx, { domain: 'organization.business', id: 'biz' }, {
+    put(tx, { domain: 'organization.node', id: 'biz' }, {
+      carriesBudget: true, carriesCredentials: true,
       roots: { preferredRoot: workspace, roots: [{ kind: 'folder', workspace }] },
     });
     for (const role of [pm, worker]) {

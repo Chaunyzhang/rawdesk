@@ -3,10 +3,237 @@
 use serde::{Serialize, Deserialize};
 use std::collections::HashMap;
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplyOrgStep {
+    pub display_name: String,
+
+    pub key: String,
+
+    pub op: ApplyOrgStepOp,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApplyOrgStepOp {
+    Org,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplyNodeStep {
+    pub carries_budget: bool,
+
+    pub carries_credentials: bool,
+
+    pub display_name: String,
+
+    pub execution_scope: Option<ApplyScopeRefUnion>,
+
+    pub key: String,
+
+    pub kind: String,
+
+    pub op: ApplyNodeStepOp,
+
+    pub org: ApplyRef,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rules: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ApplyScopeRefUnion {
+    ApplyScopeRefClass(ApplyScopeRefClass),
+
+    Enum(ApplyScopeRefEnum),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApplyScopeRefClass {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApplyScopeRefEnum {
+    World,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApplyNodeStepOp {
+    Node,
+}
+
+/// Reference to a request-local key or an existing object ID.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApplyRef {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplyRoleStep {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_helper_role: Option<ApplyRef>,
+
+    pub display_name: String,
+
+    pub execution_scope: ApplyScopeRef,
+
+    pub key: String,
+
+    pub op: ApplyRoleStepOp,
+
+    pub org: ApplyRef,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permission_tags: Option<Vec<String>>,
+
+    pub prompt: String,
+
+    pub responsibility: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ApplyScopeRef {
+    ApplyScopeRefClass(ApplyScopeRefClass),
+
+    Enum(ApplyScopeRefEnum),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApplyRoleStepOp {
+    Role,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApplyLinkStep {
+    pub from: ApplyRef,
+
+    pub kind: String,
+
+    pub op: ApplyLinkStepOp,
+
+    pub org: ApplyRef,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub responsibility: Option<String>,
+
+    pub to: ApplyRef,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApplyLinkStepOp {
+    Link,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrganizationApplyParams {
+    pub request_id: String,
+
+    pub steps: Vec<ApplyStep>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplyStep {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+
+    pub op: ApplyStepOp,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub carries_budget: Option<bool>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub carries_credentials: Option<bool>,
+
+    pub execution_scope: Option<ApplyScopeRefUnion>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub org: Option<ApplyRef>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rules: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_helper_role: Option<ApplyRef>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permission_tags: Option<Vec<String>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub responsibility: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<bool>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<ApplyRef>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to: Option<ApplyRef>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApplyStepOp {
+    Link,
+
+    Node,
+
+    Org,
+
+    Role,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OrganizationApplyResult {
+    pub keys: HashMap<String, String>,
+
+    pub revision: i64,
+}
+
 /// Create at version zero. The receiver checks the scope against the addressed world.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateMemberParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub carries_budget: Option<bool>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub carries_credentials: Option<bool>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_helper_role_id: Option<String>,
+
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_root: Option<WorkspaceRef>,
 
@@ -19,22 +246,22 @@ pub struct CreateMemberParams {
     pub kind: CreateMemberParamsKind,
 
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub node_kind: Option<String>,
+    pub node_type: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub org_id: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub permission_tags: Option<Vec<String>>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub preset_id: Option<String>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub preset_role_key: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub responsibility: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub roots: Option<WorkspaceRoots>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rules: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selection: Option<HarnessSelection>,
@@ -169,6 +396,9 @@ pub struct RoleSettings {
     pub configurations: Option<Vec<NamedConfiguration>>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_helper_role_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -199,35 +429,20 @@ pub struct SkillRef {
     pub version: String,
 }
 
-/// Business rules on a node.
+/// Rules attached to a node.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct NodeSettings {
-    pub business_rules: String,
+    pub rules: String,
 }
 
-/// The current objects of the world next to the Stage-1 role list and preferred workspace.
+/// The current organizations and objects of the world next to the Stage-1 role list and
+/// preferred workspace.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct OrganizationStructure {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub installed_presets: Option<Vec<InstalledPreset>>,
-
     pub objects: Vec<OrganizationObject>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub relation_provenances: Option<Vec<RelationProvenance>>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct InstalledPreset {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub manifest: Option<HashMap<String, Option<serde_json::Value>>>,
-
-    pub preset_id: String,
-
-    pub version: i64,
+    pub orgs: Option<Vec<Org>>,
 }
 
 /// Each object has one revision sequence. A relationship or settings change increments
@@ -241,7 +456,16 @@ pub struct OrganizationObject {
     pub avatar: Option<RoleAvatarRef>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub provenance: Option<ObjectProvenance>,
+    pub carries_budget: Option<bool>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub carries_credentials: Option<bool>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub org_id: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub settings: Option<ObjectSettings>,
@@ -279,117 +503,22 @@ pub enum MediaType {
     ImageWebp,
 }
 
-/// Origin provenance recorded on the world, built-in RAW, preset, or custom member.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ObjectProvenance {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub builtin_raw_role_id: Option<String>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub installed_presets: Option<Vec<InstalledPresetSummary>>,
-
-    pub kind: OrganizationSubjectKind,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub node_id: Option<String>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub node_key: Option<String>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub node_kind: Option<String>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub origin: Option<ObjectProvenanceOrigin>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub owner: Option<Owner>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub preset_id: Option<String>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub preset_version: Option<i64>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub raw_overlay: Option<RawOverlayProvenance>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub role_id: Option<String>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub role_key: Option<String>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub world_id: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct InstalledPresetSummary {
-    pub preset_id: String,
-
-    pub version: i64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum OrganizationSubjectKind {
-    Node,
-
-    Role,
-
-    World,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ObjectProvenanceOrigin {
-    Builtin,
-
-    Custom,
-
-    Preset,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Owner {
-    World,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RawOverlayProvenance {
-    pub origin: RawOverlayProvenanceOrigin,
-
-    pub preset_id: String,
-
-    pub preset_version: i64,
-
-    pub prompt: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RawOverlayProvenanceOrigin {
-    Preset,
-}
-
 /// Stored or revised object settings, narrowed by subject.kind to RoleSettings or
 /// NodeSettings.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ObjectSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub business_rules: Option<String>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub configurations: Option<Vec<NamedConfiguration>>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_helper_role_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rules: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selected_configuration: Option<String>,
@@ -407,6 +536,18 @@ pub struct OrganizationSubject {
     pub id: String,
 
     pub kind: OrganizationSubjectKind,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OrganizationSubjectKind {
+    Node,
+
+    Org,
+
+    Role,
+
+    World,
 }
 
 /// Stored object values. A supplied roots or relations collection replaces the collection
@@ -447,6 +588,9 @@ pub struct OrganizationRelation {
 
     pub kind: String,
 
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub org_id: Option<String>,
+
     pub relation_id: String,
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -455,30 +599,28 @@ pub struct OrganizationRelation {
     pub to: OrganizationSubject,
 }
 
-/// Origin provenance recorded on a world relation.
+/// Generic organization grouping record and origin attribution.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RelationProvenance {
-    pub origin: RelationProvenanceOrigin,
+pub struct Org {
+    pub archived: bool,
+
+    pub display_name: String,
+
+    pub id: String,
 
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub preset_id: Option<String>,
+    pub plugin: Option<PluginSource>,
 
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub preset_version: Option<i64>,
-
-    pub relation: OrganizationRelation,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub relation_key: Option<String>,
+    pub revision: i64,
 }
 
+/// Plugin identity and version that created an organization.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RelationProvenanceOrigin {
-    Custom,
+pub struct PluginSource {
+    pub id: String,
 
-    Preset,
+    pub version: String,
 }
 
 /// Update fields, the role avatar, or both in one revision. Alternatively restore a

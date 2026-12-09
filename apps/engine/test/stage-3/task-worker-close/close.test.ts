@@ -102,7 +102,7 @@ function studioWithWorker(options: { onRelease?: (seat: ReleaseSeat) => Promise<
     }, opts.caller ?? owner, handler);
   const spawn = (displayName = 'FDE 调研', id: string = randomUUID()) => {
     const spawned = run(assignments['organization.spawnWorker'], 'organization.spawnWorker', editor,
-      { presetRoleKey: editor.roleId, displayName }, { id });
+      { baseRoleId: editor.roleId, displayName }, { id });
     if ('error' in spawned) throw Error(JSON.stringify(spawned.error));
     return (spawned.result as { role: RoleAddress }).role;
   };
@@ -605,11 +605,11 @@ it('advertises accurate occupancy_close facts and rejects placement close withou
   const sessionTools = createSessionTools(groups, new Map([...methods].map(method => [method, async () => ({})])));
   const listed = new Map((sessionTools.tools as Tool[]).map(tool => [tool.name, tool]));
   const close = listed.get('occupancy_close')!;
-  expect(close.description).toContain('收回你派出的临时 Worker');
+  expect(close.description).toContain('收回你派出的临时岗');
   expect(close.description).toContain('assignments_delegate 回执里的 result.worker，或 organization_spawn_worker 回执里的 result.role');
   expect(close.inputSchema.required).not.toContain('expectedVersion');
   expect(close.inputSchema.properties.params!.oneOf!.map(option => option.required ?? [])).toEqual([[], ['kind', 'occupancyGeneration']]);
-  expect(listed.get('organization_archive')!.description).toContain('归档还没收回的临时 Worker 就是收回它');
+  expect(listed.get('organization_archive')!.description).toContain('归档还没收回的临时岗就是收回它');
   expect(closedRecipientHint).toBe('对方是已收回的临时 Worker，收不到信了。去掉它再发；要接着用，就重新派一个。');
 
   // MCP tool validation enforces if/then expectedVersion for kind='placement'.

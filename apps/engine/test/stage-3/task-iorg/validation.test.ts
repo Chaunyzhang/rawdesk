@@ -38,7 +38,7 @@ const examples: Example[] = [
   ['workspaces.write', instance, { location, parent: { volumeId: 'v', fileId: 'f' }, writeMode: 'create', bytesBase64: '' }, '/params/bytesBase64', false],
   ['workspaces.diff', instance, { repository: location, baseCommit: 'a'.repeat(40), headCommit: 'b'.repeat(40) }, '/params/headCommit', false],
   ['workspaces.transfer', instance, { source: { location, version: 1 }, destination: location, files: [] }, '/params/targetRef', 'main'],
-  ['organization.spawnWorker', role, { presetRoleKey: 'worker', displayName: 'Worker' }, '/params/displayName', 42],
+  ['organization.spawnWorker', role, { baseRoleId: 'worker', displayName: 'Worker' }, '/params/displayName', 42],
   ['occupancy.start', role, { occupancyGeneration: 0 }, '/params/occupancyGeneration', false],
   ['occupancy.replace', role, { occupancyGeneration: 1, selection: { accountRef: 'agent' }, mode: 'carry' }, '/params/selection/accountRef', false],
   ['organization.update', world, { subject, restoreVersion: 1 }, '/params/restoreVersion', 0, 2],

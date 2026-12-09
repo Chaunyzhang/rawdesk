@@ -8,7 +8,7 @@ import type { OpenRoundV2 } from '@rawdesk/contracts/driver';
 import { readRegisteredAccount } from '@rawdesk/occupancy/accounts';
 import { currentRef, type Occupant } from '@rawdesk/occupancy/attempt';
 import { claimHandoffInput, type SummaryHandoff } from '@rawdesk/occupancy/handoff';
-import { canCarryCredentialGrant, readInstalledPresets, readNodeScopeCapabilities } from '@rawdesk/organization/world-preset';
+import { scopeCarriesCredentials } from '@rawdesk/organization/world';
 import { clearAgentMissing } from '@rawdesk/owner-inbox/system-messages';
 import { grantRef } from '@rawdesk/privacy/grant';
 import { explicitProfile, missingAccountNotice, type LaunchProfile } from './account-config.js';
@@ -56,10 +56,7 @@ function prepareSummaryInput({ options, db, idle, now = Date.now }: Pick<LocalRo
     return;
   }
   const round = { role, attemptId: randomUUID(), roundId: randomUUID(), sessionId: seat.sessionId, occupancyGeneration: seat.occupancyGeneration };
-  const installed = readInstalledPresets(tx);
-  const canCarryCredentials = installed.length > 0
-    ? (scope.scope === 'world' ? canCarryCredentialGrant(installed, { kind: 'world' }) : readNodeScopeCapabilities(tx, scope.scopeId)?.canCarryCredential ?? false)
-    : scope.scope === 'node';
+  const canCarryCredentials = scopeCarriesCredentials(tx, scope);
   const credentials = canCarryCredentials ? config.credentials?.[scope.scope === 'world' ? 'world' : scope.scopeId] ?? {} : {};
   const grants = canCarryCredentials ? Object.keys(credentials).map(credentialRef =>
     tx.readRow(grantRef({ ...scope, execution: options.instance, credentialRef }))?.version ?? 0) : [];
@@ -164,10 +161,7 @@ export function prepareLocalInput({ options, db, idle, now }: Pick<LocalRoundDep
   if (!bound || typeof bound.model !== 'string' || bound.accountRef !== config.accountRef || bound.accountConfigVersion !== config.accountConfigVersion ||
     bound.driverVersion !== config.driverVersion) return;
   const boundModel = bound.model;
-  const installed = readInstalledPresets(tx);
-  const canCarryCredentials = installed.length > 0
-    ? (scope.scope === 'world' ? canCarryCredentialGrant(installed, { kind: 'world' }) : readNodeScopeCapabilities(tx, scope.scopeId)?.canCarryCredential ?? false)
-    : scope.scope === 'node';
+  const canCarryCredentials = scopeCarriesCredentials(tx, scope);
   const scopeKey = scope.scope === 'world' ? 'world' : scope.scopeId;
   const credentials = canCarryCredentials ? config.credentials?.[scopeKey] ?? {} : {};
   const grants = canCarryCredentials ? Object.keys(credentials).map(credentialRef =>

@@ -1,22 +1,18 @@
-import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
-import type { CommandEnvelope, MessageAuthor } from '@rawdesk/contracts/base';
-import { applyWorldPreset, loadWorldPresetDirectory } from '@rawdesk/organization/preset';
-import { BUILTIN_RAW_ROLE_ID } from '@rawdesk/organization/world-preset';
+import type { CommandEnvelope, CreateWorldRequest, MessageAuthor } from '@rawdesk/contracts/base';
+import { BUILTIN_RAW_ROLE_ID, createEmptyWorld } from '@rawdesk/organization/world';
 import { sendMessage } from '@rawdesk/conversations/mailbox';
 import { markMailPending } from '@rawdesk/wakeups/mail';
 import type { AuthenticatedCaller, WriteTransaction } from '../../src/ports.js';
 
 it('passes the default world and its first mail through the synchronous domain interfaces', () => {
-  const presetsRoot = fileURLToPath(new URL('../../../../presets/', import.meta.url));
-  const preset = loadWorldPresetDirectory(presetsRoot, 'default');
   const source = { deviceId: 'mac-installation', instanceId: 'dev' };
   const caller: AuthenticatedCaller = { source, principal: 'owner', subjectId: 'boss', sourceGeneration: 1 };
-  const create: CommandEnvelope<'organization.create'> = {
+  const create: CreateWorldRequest = {
     target: source, protocolMajor: 1, commandId: 'new-world', method: 'organization.create',
-    params: { presetId: preset.id, workspace: { ownerDeviceId: source.deviceId, rootId: 'work', relativePath: '.' } },
+    params: { workspace: { ownerDeviceId: source.deviceId, rootId: 'work', relativePath: '.' } },
   };
-  const organization = applyWorldPreset(create, caller, preset);
+  const organization = createEmptyWorld(create, caller);
   const { world, workspace, roles } = organization.result;
   const raw = roles.find(role => role.displayName === 'RAW')!.address;
   expect(raw).toEqual({ ...source, worldId: world.worldId, roleId: BUILTIN_RAW_ROLE_ID });
@@ -39,7 +35,7 @@ it('passes the default world and its first mail through the synchronous domain i
   expect(mail.wakeRecipients).toEqual([raw]);
   for (const recipient of mail.wakeRecipients) transaction.apply(markMailPending(mail.message, recipient, 0));
   const values = Array.from(persisted.values());
-  expect(values).toContainEqual(expect.objectContaining({ world, workspace }));
+  expect(values).toContainEqual(expect.objectContaining({ world, office: workspace }));
   expect(values).toContainEqual({ ...send.params, sender, commandId: send.commandId, memberVersion: 1, commitSequence: 2 });
   expect(values).toContainEqual({ recipient: raw, status: 'pending', commitSequence: 2, memberVersion: 1, messageId: 'letter' });
   expect(values).toContainEqual({ recipient: raw, status: 'pending', throughSequence: 2, messageId: 'letter', conversationId, workspace });

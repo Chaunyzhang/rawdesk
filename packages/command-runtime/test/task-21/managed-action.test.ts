@@ -82,7 +82,9 @@ beforeEach(() => {
   transaction(tx => {
     put(tx, 'organization.world', world.worldId, { office: workspace });
     put(tx, 'organization.role', role.roleId, { scope: 'node', worldId: world.worldId, scopeId: scope.scopeId });
-    put(tx, 'organization.business', scope.scopeId, {
+    put(tx, 'organization.node', scope.scopeId, {
+      carriesBudget: true,
+      carriesCredentials: true,
       roots: { preferredRoot: workspace, roots: [{ kind: 'folder', workspace }] },
     });
     put(tx, 'occupancy.current', role.roleId, { role, sessionId: round.sessionId, occupancyGeneration: 3, attemptId: round.attemptId });

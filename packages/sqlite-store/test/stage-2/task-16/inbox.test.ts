@@ -86,7 +86,7 @@ function setup(db: ReturnType<typeof openWorldDatabase>, path: string) {
   }
   tx(tx => tx.apply({ rows: [
     change('organization.world', world.worldId, { office: workspace }),
-    change('organization.business', 'press', { workspace }),
+    change('organization.node', 'press', { workspace, carriesBudget: true, carriesCredentials: true }),
     change('organization.role', editor.roleId, { displayName: editor.roleId, scope: 'node', worldId: world.worldId, scopeId: 'press' }),
     ...[lead, reviewer].map(role => change('organization.role', role.roleId, { displayName: role.roleId, scope: 'world' })),
   ] }));

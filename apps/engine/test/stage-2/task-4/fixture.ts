@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { fileURLToPath } from 'node:url';
 import { expect } from 'vitest';
 import { createBudgetPort, settleRound } from '@rawdesk/command-runtime/admit-round';
 import { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
@@ -13,7 +12,6 @@ import type { RoundRef } from '@rawdesk/contracts/round';
 import { grantRef } from '@rawdesk/privacy/grant';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
-import { defaultWorldPreset } from '@rawdesk/organization/world-preset';
 import { takeOpen, consumeOpenPermit, confirmTree } from '../../../src/execution/dispatch.js';
 import { interventionMailHandler, ingestInterventionReport } from '../../../src/execution/intervene.js';
 import { prepareRoleSession, settingsFor } from '../../../src/execution/role-input.js';
@@ -34,7 +32,6 @@ const roleSettings = { soul: '岗位人设', prompt: '岗位提示', skills: [{ 
   selectedConfiguration: 'daily' };
 export const account = { accountRef: 'account', accountConfigVersion: 'v1', accountWindowIds: ['w'], model: 'base', execution: host,
   driverVersion: 'test', grantVersion: 0, ruleVersion: 0 };
-const presets = fileURLToPath(new URL('../../../../../presets/', import.meta.url));
 const service = () => { throw new Error('No external service expected'); };
 
 export function fixture(db = openWorldDatabase({ path: ':memory:', world })) {
@@ -50,7 +47,7 @@ export function fixture(db = openWorldDatabase({ path: ':memory:', world })) {
     if ('error' in receipt) throw receipt.error;
     return value;
   }
-  const send = interventionMailHandler(mailHandlers(presets, world)('conversation.send'));
+  const send = interventionMailHandler(mailHandlers(undefined, world)('conversation.send'));
   const assignments = assignmentHandlers({ settingsFor: service, sessions: { revoke: service }, artifacts: { registered: service } });
   function post(scope: ExecutionScope | undefined, messageId: string, workspace?: WorkspaceRef, target = ceo) {
     return execute(writer, { commandId: messageId, protocolMajor: 1, method: 'conversation.send', target: world,
@@ -68,20 +65,21 @@ export function fixture(db = openWorldDatabase({ path: ':memory:', world })) {
   write(tx => {
     put(tx, { domain: 'organization.world', id: world.worldId }, {
       office,
-      installedPresets: [{ presetId: defaultWorldPreset.id, version: defaultWorldPreset.version, manifest: defaultWorldPreset }],
       organization: { archived: false, values: { executionScope: global, office, relations: [] } },
     });
     const roots = { preferredRoot: studio, roots: [{ kind: 'folder', workspace: studio }, { kind: 'repository', workspace: repo }] };
-    put(tx, { domain: 'organization.business', id: 'a' }, {
-      origin: 'custom', presetId: defaultWorldPreset.id, presetVersion: defaultWorldPreset.version, nodeKind: 'business',
+    put(tx, { domain: 'organization.node', id: 'a' }, {
+      kind: 'node', carriesBudget: true, carriesCredentials: true,
       workspace: studio, roots,
-      organization: { archived: false, settingsVersion: 1, settings: { businessRules: '制作规则' }, values: { executionScope: business('a'), roots } },
+      organization: { archived: false, kind: 'node', carriesBudget: true, carriesCredentials: true,
+        settingsVersion: 1, settings: { rules: '制作规则' }, values: { executionScope: business('a'), roots } },
     });
     const shopRoots = { preferredRoot: shop, roots: [{ kind: 'folder', workspace: shop }] };
-    put(tx, { domain: 'organization.business', id: 'b' }, {
-      origin: 'custom', presetId: defaultWorldPreset.id, presetVersion: defaultWorldPreset.version, nodeKind: 'business',
+    put(tx, { domain: 'organization.node', id: 'b' }, {
+      kind: 'node', carriesBudget: true, carriesCredentials: true,
       workspace: shop, roots: shopRoots,
-      organization: { archived: false, values: { executionScope: business('b'), roots: shopRoots } },
+      organization: { archived: false, kind: 'node', carriesBudget: true, carriesCredentials: true,
+        values: { executionScope: business('b'), roots: shopRoots } },
     });
     configure(tx, ceo, global, '总办', 1);
     configure(tx, editor, business('a'), '编辑', 1);

@@ -36,7 +36,7 @@ it('enforces the account money limit across business and office while another bo
     const switched = { ...active, roundId: 'after-switch', attemptId: 'after-switch', sessionId: 'after-switch', occupancyGeneration: 2 };
     const roleScope = { scope: 'node' as const, worldId: world.worldId, scopeId: business.scopeId };
     f.write(tx => tx.apply({ rows: [rowChange('organization.role', active.role.roleId, 0, roleScope),
-      rowChange('organization.business', business.scopeId, 0, {}),
+      rowChange('organization.node', business.scopeId, 0, { carriesBudget: true, carriesCredentials: true }),
       ...accountBindingChange({ role: active.role, scope: roleScope, selection: { accountRef: a }, version: 1, occupancyGeneration: 0 }).rows] }));
     const handler = accountHandlers({
       agentLogin(tx, _agent, _prev, loginRef) {

@@ -39,7 +39,8 @@ export function worldMutations(db: DatabaseSync, mail: ReturnType<typeof mailHan
   return {
     ...groups, ...inboxHandlers({ trustedOwner, canReadSource: (_tx, ...args) => canReadEvidence(db, ...args) }),
     ...triggerHandlers(Date.now), ...waitHandlers(waitServices(db)), 'actions.reconcile': reconcileAction(db, reconcileReservation),
-    'organization.create': mail('organization.create'), 'organization.archive': mail('organization.archive'),
+    'organization.create': mail('organization.create'), 'organization.apply': mail('organization.apply'),
+    'organization.archive': mail('organization.archive'),
     'organization.update': mail('organization.update'), 'organization.reviseSettings': mail('organization.reviseSettings'),
     'conversation.send': { ...ordinary,
       versionedRow: (wire: WireCommandEnvelope, caller: AuthenticatedCaller, tx: Parameters<typeof ordinary.decide>[0]) =>

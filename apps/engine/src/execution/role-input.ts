@@ -9,7 +9,9 @@ import { saveRoleRelations } from '@rawdesk/occupancy/applied-settings';
 import { prepareOccupant, type OccupantSettings } from '@rawdesk/occupancy/attempt';
 import type { TransactionReader, WriteTransaction } from '@rawdesk/command-runtime/ports';
 import { skillVersions } from '@rawdesk/command-runtime/skill-commands';
-import { groupFields, organizationObject, roleAssignmentRelations } from '@rawdesk/organization/relations';
+import { hasActiveOrg } from '@rawdesk/organization/org';
+import { groupFields, organizationObject, organizationRef, roleAssignmentRelations } from '@rawdesk/organization/relations';
+import { BUILTIN_RAW_EMPTY_WORLD_PROMPT, BUILTIN_RAW_ROLE_ID } from '@rawdesk/organization/world';
 
 export interface RoleSelection {
   scope: ExecutionScope;
@@ -25,7 +27,7 @@ export function settingsFor(tx: TransactionReader, role: RoleAddress, selection:
   const seat = organizationObject(tx, subject);
   if (!seat || role.worldId !== tx.world.worldId || scope.worldId !== role.worldId ||
       role.deviceId !== tx.world.deviceId || role.instanceId !== tx.world.instanceId) throw new Error('Unknown role or scope');
-  const business = scope.scope === 'node' ? { kind: 'node' as const, id: scope.scopeId } : undefined;
+  const node = scope.scope === 'node' ? { kind: 'node' as const, id: scope.scopeId } : undefined;
   const chosen = roleAssignmentRelations(tx, role, scope, selection, 'mail');
   const { groupId, relationId, relations } = chosen;
   const scopeKey = scope.scope === 'node' ? scope.scopeId : null;
@@ -34,8 +36,8 @@ export function settingsFor(tx: TransactionReader, role: RoleAddress, selection:
   const relationVersion = previous && isDeepStrictEqual(previous.relations, relations) ? Number(previous.relationVersion) : tx.commitSequence;
   const roleSettings = organizationReadPort.settings(tx, role, scope, relationId);
   const settings = roleSettings?.value;
-  const businessState = business && organizationObject(tx, business);
-  const businessRules = businessState?.settings?.businessRules;
+  const nodeState = node && organizationObject(tx, node);
+  const rules = nodeState?.settings?.rules;
   const configuration = settings?.configurations?.find(item => item.name === settings.selectedConfiguration);
   const skills = (settings?.skills ?? []).map(ref => {
     const installed = skillVersions.read(tx, ref);
@@ -43,16 +45,20 @@ export function settingsFor(tx: TransactionReader, role: RoleAddress, selection:
     const { packageId, version, name, purpose, digest, installedPath } = installed;
     return { packageId, version, name, purpose, digest, installedPath };
   });
+  const worldRow = tx.readRow(organizationRef({ kind: 'world', id: tx.world.worldId }));
+  const emptyWorldHint = role.roleId === BUILTIN_RAW_ROLE_ID && worldRow && !hasActiveOrg(tx)
+    ? BUILTIN_RAW_EMPTY_WORLD_PROMPT
+    : undefined;
   const prompt = [seat.values.responsibility, ...relations.map(edge => edge.responsibility), settings?.soul, settings?.prompt,
-    businessRules, configuration?.roleDescription,
+    emptyWorldHint, rules, configuration?.roleDescription,
     ...skills.map(skill => `${skill.name}（${skill.packageId}，${skill.version}）\n${skill.purpose}\n${skill.installedPath}`),
   ].filter(Boolean).join('\n\n');
   const roleSettingsVersion = roleSettings?.version ?? 0;
-  const businessRulesVersion = businessRules === undefined ? undefined : businessState?.settingsVersion;
+  const rulesVersion = rules === undefined ? undefined : nodeState?.settingsVersion;
   const promptDigest = createHash('sha256').update(prompt).digest('hex');
-  const settingsVersion = canonicalJson([roleSettingsVersion, businessRulesVersion ?? null, scopeKey, promptDigest]);
+  const settingsVersion = canonicalJson([roleSettingsVersion, rulesVersion ?? null, scopeKey, promptDigest]);
   // A selected, registered worktree can live outside its repository's directory.
-  return { ...groupFields(chosen), scope, selectionId, relations, relationVersion, roleSettingsVersion, businessRulesVersion, settingsVersion,
+  return { ...groupFields(chosen), scope, selectionId, relations, relationVersion, roleSettingsVersion, rulesVersion, settingsVersion,
     configuration, prompt, promptDigest, skills,
     workspace: selection.workspace ?? workDirectory(tx, scope, role).workspace };
 }

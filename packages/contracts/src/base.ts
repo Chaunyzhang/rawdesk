@@ -31,7 +31,7 @@ export type CommandEnvelope<M extends BaseMethod = BaseMethod> = {
 }[M];
 
 export function isCreateWorldRequest(request: CommandEnvelope<'organization.create'>): request is CreateWorldRequest {
-  return request.target.worldId === undefined && 'presetId' in request.params;
+  return request.target.worldId === undefined;
 }
 
 export type ExecutionScope =

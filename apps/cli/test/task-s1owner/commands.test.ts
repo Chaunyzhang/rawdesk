@@ -55,7 +55,7 @@ it.runIf(process.platform === 'darwin')('runs owner commands through the CLI ent
     child.stderr!.on('data', chunk => { stderr += chunk; });
     closed = once(child, 'close');
     const ready = Promise.race([once(child, 'message'), closed.then(() => { throw new Error(stderr); })]);
-    child.send({ instance, endpoint, launch, presets: join(repo, 'presets'), previous: [], buildId: 'test',
+    child.send({ instance, endpoint, launch, presets: '', previous: [], buildId: 'test',
       build: { buildId: 'test', artifactDigest: '1'.repeat(64) } });
     await ready;
     let selected: string = launch;

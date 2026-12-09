@@ -34,8 +34,8 @@ it('discovers native fake Agents, preserves profiles and reaps an interrupted st
       "const held = process.argv[2] === '--account-status' && existsSync('hold-status') && JSON.parse(process.argv[3]).driverId === 'codex';" +
       "if (held) process.on('exit', () => writeFileSync('normal-status-exit', ''));" +
       'await import(' + JSON.stringify(pathToFileURL(join(checkout, 'apps/driver-host/target/src/main.js')).href) + ');');
-    mkdirSync(join(root, 'presets/default'), { recursive: true });
-    copyFileSync(join(checkout, 'presets/default/agent-profiles.json'), join(root, 'presets/default/agent-profiles.json'));
+    mkdirSync(join(root, 'apps/supervisor/config'), { recursive: true });
+    copyFileSync(join(checkout, 'apps/supervisor/config/agent-profiles.json'), join(root, 'apps/supervisor/config/agent-profiles.json'));
     const profileFile = join(root, 'execution.json');
     writeFileSync(profileFile, JSON.stringify({ keep: 'legacy', accounts: { custom: { driverId: 'manual' } } }));
     let scans = 0;

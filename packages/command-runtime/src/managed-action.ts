@@ -14,7 +14,8 @@ import { findSubagent, parentSubagent } from '@rawdesk/occupancy/subagents';
 import type { HostSession, VendorRoundRef } from '@rawdesk/contracts/driver';
 import type { RoundAttempt } from '@rawdesk/contracts/round';
 import { hasRole } from '@rawdesk/organization/workers';
-import { canCarryCredentialGrant, readInstalledPresets, readNodeScopeCapabilities } from '@rawdesk/organization/world-preset';
+import { organizationRef } from '@rawdesk/organization/relations';
+import { canCarryCredentialGrant, readNodeScopeCapabilities } from '@rawdesk/organization/world';
 import { approvalItem, setApprovalItemStatus } from '@rawdesk/owner-inbox/approval-item';
 import { record as recordInboxItem } from '@rawdesk/owner-inbox/item';
 import { grantRef } from '@rawdesk/privacy/grant';
@@ -135,14 +136,17 @@ function bindingNow(tx: ApprovalReader, live: LiveManagedAction, ruleVersion: nu
   let grantVersion = 0;
   if (credential) {
     const scope = readExecutionScope(tx.world.worldId, binding);
-    const installed = readInstalledPresets(tx);
-    if (installed.length > 0) {
-      if (scope.scope === 'world' && !canCarryCredentialGrant(installed, { kind: 'world' })) {
-        return { state: 'targetChanged', reason: '这项工作所属世界不支持世界级凭据授权。' };
-      }
-      if (scope.scope === 'node') {
+    if (scope.scope === 'world' && !canCarryCredentialGrant({ kind: 'world' })) {
+      return { state: 'targetChanged', reason: '这项工作所属世界不支持世界级凭据授权。' };
+    }
+    if (scope.scope === 'node') {
+      const hasOrgContext = Boolean(
+        tx.readRow(organizationRef({ kind: 'world', id: tx.world.worldId })) ??
+        tx.readRow(organizationRef({ kind: 'node', id: scope.scopeId })),
+      );
+      if (hasOrgContext) {
         const caps = readNodeScopeCapabilities(tx, scope.scopeId);
-        if (!caps || !caps.canCarryCredential) {
+        if (!caps || !caps.carriesCredentials) {
           return { state: 'targetChanged', reason: '这项工作所属节点不支持凭据授权。' };
         }
       }
@@ -509,7 +513,7 @@ export const recordManagedResult: ApprovalPort['recordResult'] = (tx, result) =>
 export const approvalReadDomains = {
   'approvals.read': [
     'approvals.approval', 'approvals.action', 'approvals.decision', 'approvals.consumption', 'approvals.result', 'approvals.rules',
-    'owner-inbox.item', 'occupancy.current', 'occupancy.attempt', 'occupancy.interrupt', 'execution.providerRequest', 'privacy.grant', 'organization.role', 'organization.world',
+    'owner-inbox.item', 'occupancy.current', 'occupancy.attempt', 'occupancy.interrupt', 'execution.providerRequest', 'privacy.grant', 'organization.role', 'organization.node', 'organization.world',
   ],
   'approvals.readRules': ['approvals.rules'],
 } satisfies Record<'approvals.read' | 'approvals.readRules', string[]>;

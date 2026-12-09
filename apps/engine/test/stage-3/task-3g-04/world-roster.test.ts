@@ -1,7 +1,6 @@
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { execute } from '@rawdesk/command-runtime/execute';
 import { organizationHandlers, organizationRevisionReaders } from '@rawdesk/command-runtime/organization-commands';
@@ -12,49 +11,32 @@ import type {
   CreatedOrganization,
   WireCommandEnvelope,
 } from '@rawdesk/contracts/base';
-import type { RevisionSummary } from '@rawdesk/contracts/organization';
+import type { OrganizationApplyResult, RevisionSummary } from '@rawdesk/contracts/organization';
 import { getValidator } from '@rawdesk/contracts/organization/validate';
 import type { SystemMessagePage } from '@rawdesk/contracts/owner';
+import { companyLikeApplySteps, companyLikeIds } from '@rawdesk/organization/fixtures/company-like';
 import {
   BUILTIN_RAW_DEFAULT_PROMPT,
   BUILTIN_RAW_DEFAULT_RESPONSIBILITY,
   BUILTIN_RAW_DISPLAY_NAME,
   BUILTIN_RAW_OWNER_CONVERSATION_ID,
   BUILTIN_RAW_ROLE_ID,
-  defaultWorldPreset,
-  loadWorldPresetDirectory,
-  presetConfigDocument,
-  stablePresetObjectId,
   stampCreatedMember,
-  type WorldPreset,
-} from '@rawdesk/organization/world-preset';
-import { worldAddressFor } from '@rawdesk/organization/preset';
+  worldAddressFor,
+} from '@rawdesk/organization/world';
 import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
-import { put } from '../../../src/execution/wake.js';
 import { mailHandlers } from '../../../src/runtime/mail-routes.js';
 import { readRoster } from '../../../src/runtime/world-runtime.js';
 import { readWorldActivity, readWorldView } from '../../../src/runtime/world-views.js';
 
-const presetsDir = fileURLToPath(new URL('../../../../../presets', import.meta.url));
 const instance = { deviceId: 'dev-3g04', instanceId: 'inst-3g04' };
 const owner: AuthenticatedCaller = {
   source: instance,
   principal: 'owner',
   subjectId: 'owner',
   sourceGeneration: 1,
-};
-
-const minimalZeroNodePreset: WorldPreset = {
-  id: 'minimal-zero',
-  version: 1,
-  nodeKinds: [],
-  budgetNodeKinds: [],
-  credentialNodeKinds: [],
-  nodes: [],
-  roles: [],
-  relations: [],
 };
 
 const cleanup: Array<() => void> = [];
@@ -69,17 +51,17 @@ afterEach(() => {
   }
 });
 
-function createWorldHarness(preset: WorldPreset, seedPresetsDir = presetsDir) {
+function createWorldHarness(commandId = 'create-world') {
   const dir = mkdtempSync(join(tmpdir(), 'rd-3g04-unit-'));
   const officeRoot = join(dir, 'office');
   mkdirSync(officeRoot, { recursive: true });
   const workspace = { ownerDeviceId: instance.deviceId, rootId: 'office', relativePath: '.' };
   const createRequest: CreateWorldRequest = {
     protocolMajor: 1,
-    commandId: 'create-' + preset.id,
+    commandId,
     method: 'organization.create',
     target: instance,
-    params: { presetId: preset.id, workspace },
+    params: { workspace },
   };
   const world = worldAddressFor(createRequest, owner);
   const dbPath = join(dir, 'world.sqlite');
@@ -97,12 +79,12 @@ function createWorldHarness(preset: WorldPreset, seedPresetsDir = presetsDir) {
     endpoint: { instanceId: instance.instanceId, instanceRoot: dir },
     launch: 'launch-3g04',
     previous: [],
-    presets: seedPresetsDir,
+    presets: '',
     buildId: build.buildId,
     build,
   };
-  const mail = mailHandlers(seedPresetsDir, world, officeRoot);
-  const org = organizationHandlers(preset);
+  const mail = mailHandlers(undefined, world, officeRoot);
+  const org = organizationHandlers();
   let writer = worldTransactions(db, world);
 
   const handlerFor = (method: string) =>
@@ -110,7 +92,7 @@ function createWorldHarness(preset: WorldPreset, seedPresetsDir = presetsDir) {
     mail(method as Parameters<typeof mail>[0]);
 
   const run = (
-    commandId: string,
+    cmdId: string,
     method: string,
     target: WireCommandEnvelope['target'],
     params: Record<string, unknown>,
@@ -119,7 +101,7 @@ function createWorldHarness(preset: WorldPreset, seedPresetsDir = presetsDir) {
   ) => {
     const wire = {
       protocolMajor: 1 as const,
-      commandId,
+      commandId: cmdId,
       method,
       target,
       params,
@@ -196,188 +178,98 @@ function createWorldHarness(preset: WorldPreset, seedPresetsDir = presetsDir) {
 }
 
 describe('Task-G04 world creation to live roster unit proofs (task-3g-04)', () => {
-  it('creates company & minimal 0-node worlds, preserves RAW & overlay boundaries across reopen, and replays world creation identically', async () => {
-    const companyPreset = loadWorldPresetDirectory(presetsDir, 'default');
-    expect(companyPreset).toEqual(defaultWorldPreset);
-    expect(companyPreset.rawOverlay?.contextHint).toBeTruthy();
-
-    // Directory format reads role/rawOverlay copy strictly from roles/*.json and keeps presetConfigDocument aligned.
-    const editedPresetsDir = mkdtempSync(join(tmpdir(), 'rd-3g04-presets-'));
-    cleanup.push(() => rmSync(editedPresetsDir, { recursive: true, force: true }));
-    cpSync(presetsDir, editedPresetsDir, { recursive: true });
-    const updatedRawDoc = JSON.stringify({ key: 'raw', rawOverlay: { contextHint: '覆盖后的默认 RAW 提示' } });
-    writeFileSync(join(editedPresetsDir, 'default/roles/raw.json'), updatedRawDoc);
-    const updatedLeaderDoc = JSON.stringify({
-      ...JSON.parse(readFileSync(join(editedPresetsDir, 'default/roles/leader.json'), 'utf8')),
-      contextHint: '覆盖后的 Leader 提示',
+  it('creates empty world with RAW only, applies orgs atomically, preserves structure across reopen, and replays world creation identically', async () => {
+    const worldHarness = createWorldHarness('create-default');
+    const createdEmpty = worldHarness.run('create-default', 'organization.create', instance, worldHarness.createRequest.params);
+    expect(createdEmpty).toMatchObject({
+      status: 'applied',
+      result: {
+        world: worldHarness.world,
+        version: 1,
+        roles: [{ address: { ...worldHarness.world, roleId: BUILTIN_RAW_ROLE_ID }, displayName: BUILTIN_RAW_DISPLAY_NAME }],
+      },
     });
-    writeFileSync(join(editedPresetsDir, 'default/roles/leader.json'), updatedLeaderDoc);
-    const editedPreset = loadWorldPresetDirectory(editedPresetsDir, 'default');
-    expect(editedPreset.rawOverlay?.contextHint).toBe('覆盖后的默认 RAW 提示');
-    expect(editedPreset.roles.find(r => r.key === 'leader')?.contextHint).toBe('覆盖后的 Leader 提示');
-    expect(presetConfigDocument(editedPresetsDir, 'default', '3', 'raw')).toBe(updatedRawDoc);
-    expect(presetConfigDocument(editedPresetsDir, 'default', '3', 'leader')).toBe(updatedLeaderDoc);
-    expect(presetConfigDocument(editedPresetsDir, 'default', '3')).toBe(
-      readFileSync(join(editedPresetsDir, 'default/world.json'), 'utf8'),
-    );
-
-    const inlineRoleDir = join(editedPresetsDir, 'inline-role');
-    mkdirSync(inlineRoleDir, { recursive: true });
-    writeFileSync(join(inlineRoleDir, 'world.json'), JSON.stringify({ ...minimalZeroNodePreset, id: 'inline-role', roles: [{ key: 'x', displayName: 'X' }] }));
-    expect(() => loadWorldPresetDirectory(editedPresetsDir, 'inline-role')).toThrow(
-      expect.objectContaining({ code: 'INVALID_ARGUMENT', location: 'preset.roles[0]' }),
-    );
-    const inlineOverlayDir = join(editedPresetsDir, 'inline-overlay');
-    mkdirSync(inlineOverlayDir, { recursive: true });
-    writeFileSync(join(inlineOverlayDir, 'world.json'), JSON.stringify({ ...minimalZeroNodePreset, id: 'inline-overlay', rawOverlay: { contextHint: 'bad' } }));
-    expect(() => loadWorldPresetDirectory(editedPresetsDir, 'inline-overlay')).toThrow(
-      expect.objectContaining({ code: 'INVALID_ARGUMENT', location: 'preset.rawOverlay' }),
-    );
-
-    const company = createWorldHarness(companyPreset);
-    const createdCompany = company.run('create-default', 'organization.create', instance, company.createRequest.params);
-    expect(createdCompany).toMatchObject({ status: 'applied', result: { world: company.world, version: 1 } });
-    const createdOrg = (createdCompany as unknown as { result: CreatedOrganization }).result;
+    const createdOrg = (createdEmpty as unknown as { result: CreatedOrganization }).result;
+    expect(createdOrg.structure?.orgs).toEqual([]);
 
     // Exact command replay yields identical CreatedOrganization receipt and never writes a second world.
-    const replayCompany = execute(
-      company.writer,
-      company.createRequest,
+    const replayEmpty = execute(
+      worldHarness.writer,
+      worldHarness.createRequest,
       owner,
-      organizationHandlers(companyPreset)['organization.create'],
+      organizationHandlers()['organization.create'],
     );
-    expect(replayCompany).toEqual(createdCompany);
-    expect(company.db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='organization.world'").get()).toEqual({ n: 1 });
-    expect(company.db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='privacy.grant'").get()).toEqual({ n: 0 });
+    expect(replayEmpty).toEqual(createdEmpty);
+    expect(worldHarness.db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='organization.world'").get()).toEqual({ n: 1 });
+    expect(worldHarness.db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='privacy.grant'").get()).toEqual({ n: 0 });
 
-    // Confirm raw storage omitted retired world.roleIds / businessId and persisted installedPresets.
     const worldRow = JSON.parse(
-      String(company.db.prepare("SELECT value_json FROM current_rows WHERE domain='organization.world' AND id=?").get(company.world.worldId)!.value_json),
+      String(worldHarness.db.prepare("SELECT value_json FROM current_rows WHERE domain='organization.world' AND id=?").get(worldHarness.world.worldId)!.value_json),
     );
     expect(worldRow).not.toHaveProperty('roleIds');
     expect(worldRow).not.toHaveProperty('businessId');
-    expect(worldRow.installedPresets).toEqual([
-      { presetId: 'default', version: companyPreset.version, manifest: expect.objectContaining({ id: 'default', version: companyPreset.version }) },
-    ]);
-    expect(company.db.prepare("SELECT 1 FROM current_rows WHERE domain='organization.role' AND id='ceo'").get()).toBeUndefined();
+    expect(worldRow).not.toHaveProperty('installedPresets');
 
-    company.reopen();
-    const companyRoster = await company.readCurrentRoster();
-    expect(companyRoster.structure?.installedPresets).toEqual([
-      { presetId: 'default', version: companyPreset.version, manifest: expect.objectContaining({ id: 'default', version: companyPreset.version }) },
+    // Apply company-like organization and reopen DB to verify persistence.
+    const applyRequestId = 'apply-3g04';
+    const applyReceipt = worldHarness.run('apply-org', 'organization.apply', worldHarness.world, {
+      requestId: applyRequestId,
+      steps: companyLikeApplySteps({ includeRawLink: true }),
+    });
+    expect(applyReceipt).toMatchObject({ status: 'applied' });
+    const ids = companyLikeIds(worldHarness.world.worldId, applyRequestId);
+    expect((applyReceipt as unknown as { result: OrganizationApplyResult }).result.keys).toMatchObject({
+      company: ids.orgId,
+      main: ids.nodeId,
+      lead: ids.leadId,
+      coordinator: ids.coordinatorId,
+      executor: ids.executorId,
+    });
+
+    worldHarness.reopen();
+    const companyRoster = await worldHarness.readCurrentRoster();
+    expect(companyRoster.structure?.orgs).toEqual([
+      { id: ids.orgId, displayName: '测试组织', revision: 1, archived: false },
     ]);
 
-    const rawObjects = companyRoster.structure!.objects.filter(obj => obj.subject.kind === 'role' && obj.subject.id === BUILTIN_RAW_ROLE_ID);
-    expect(rawObjects).toHaveLength(1);
-    const rawObj = rawObjects[0]!;
+    const rawObj = companyRoster.structure!.objects.find(obj => obj.subject.kind === 'role' && obj.subject.id === BUILTIN_RAW_ROLE_ID)!;
     expect(rawObj.values).toMatchObject({
       displayName: BUILTIN_RAW_DISPLAY_NAME,
-      executionScope: { scope: 'world', worldId: company.world.worldId },
+      executionScope: { scope: 'world', worldId: worldHarness.world.worldId },
       responsibility: BUILTIN_RAW_DEFAULT_RESPONSIBILITY,
     });
     expect(rawObj.values.permissionTags).toBeUndefined();
-    expect(rawObj.settings?.prompt).toBe(`${BUILTIN_RAW_DEFAULT_PROMPT}\n\n${companyPreset.rawOverlay!.contextHint}`);
+    expect(rawObj.settings?.prompt).toBe(BUILTIN_RAW_DEFAULT_PROMPT);
     expect(rawObj.settings?.soul).toBeUndefined();
-    expect(rawObj.provenance).toEqual({
-      kind: 'role',
-      roleId: BUILTIN_RAW_ROLE_ID,
-      origin: 'builtin',
-      owner: 'world',
-      rawOverlay: {
-        origin: 'preset',
-        presetId: 'default',
-        presetVersion: companyPreset.version,
-        prompt: companyPreset.rawOverlay?.contextHint,
-      },
-    });
 
-    const companyWorldObj = companyRoster.structure!.objects.find(obj => obj.subject.kind === 'world' && obj.subject.id === company.world.worldId)!;
-    expect(companyWorldObj.provenance).toEqual({
-      kind: 'world',
-      worldId: company.world.worldId,
-      builtinRawRoleId: BUILTIN_RAW_ROLE_ID,
-      installedPresets: [{ presetId: 'default', version: companyPreset.version }],
+    const nodeObj = companyRoster.structure!.objects.find(obj => obj.subject.kind === 'node' && obj.subject.id === ids.nodeId)!;
+    expect(nodeObj).toMatchObject({
+      orgId: ids.orgId,
+      kind: 'unit',
+      carriesBudget: true,
+      carriesCredentials: true,
     });
-
-    const businessId = stablePresetObjectId(company.world.worldId, 'default', 'node', 'business');
-    const businessObj = companyRoster.structure!.objects.find(obj => obj.subject.kind === 'node' && obj.subject.id === businessId)!;
-    expect(businessObj.provenance).toEqual({
-      kind: 'node',
-      nodeId: businessId,
-      origin: 'preset',
-      presetId: 'default',
-      presetVersion: companyPreset.version,
-      nodeKind: 'business',
-      nodeKey: 'business',
-    });
-    for (const roleDef of companyPreset.roles) {
-      const roleId = stablePresetObjectId(company.world.worldId, 'default', 'role', roleDef.key);
+    for (const roleId of [ids.leadId, ids.coordinatorId, ids.executorId]) {
       const roleObj = companyRoster.structure!.objects.find(obj => obj.subject.kind === 'role' && obj.subject.id === roleId)!;
-      expect(roleObj.provenance).toEqual({
-        kind: 'role',
-        roleId,
-        origin: 'preset',
-        presetId: 'default',
-        presetVersion: companyPreset.version,
-        roleKey: roleDef.key,
-      });
+      expect(roleObj.orgId).toBe(ids.orgId);
       expect(roleObj.values.permissionTags).toBeUndefined();
-      expect(roleObj.settings?.prompt).toContain(roleDef.contextHint!);
-      expect(roleObj.settings?.prompt).toContain(roleDef.escalationHint!);
+      expect(roleObj.settings?.prompt).toBeTruthy();
     }
-    const createdBySubject = new Map(createdOrg.structure!.objects.map(obj => [`${obj.subject.kind}:${obj.subject.id}`, obj]));
-    for (const rosterObj of companyRoster.structure!.objects) {
-      expect(createdBySubject.get(`${rosterObj.subject.kind}:${rosterObj.subject.id}`)).toEqual(rosterObj);
-    }
-    expect(createdOrg.structure!.installedPresets).toEqual(companyRoster.structure!.installedPresets);
-    expect(createdOrg.structure!.relationProvenances).toEqual(companyRoster.structure!.relationProvenances);
     expect(companyRoster.roles.map(r => r.address.roleId)).toEqual(
-      expect.arrayContaining([
-        BUILTIN_RAW_ROLE_ID,
-        stablePresetObjectId(company.world.worldId, 'default', 'role', 'leader'),
-        stablePresetObjectId(company.world.worldId, 'default', 'role', 'pm'),
-        stablePresetObjectId(company.world.worldId, 'default', 'role', 'worker'),
-      ]),
+      expect.arrayContaining([BUILTIN_RAW_ROLE_ID, ids.leadId, ids.coordinatorId, ids.executorId]),
     );
     expect(companyRoster.roles.map(r => r.address.roleId)).not.toContain('ceo');
-    expect(companyRoster.structure!.relationProvenances).toHaveLength(3);
-
-    // Minimal 0-node preset world has unique builtin RAW, 0 business nodes, 0 relation edges, and NO company overlay.
-    const minimal = createWorldHarness(minimalZeroNodePreset);
-    const createdMinimal = minimal.run(minimal.createRequest.commandId, 'organization.create', instance, minimal.createRequest.params);
-    expect(createdMinimal).toMatchObject({
-      status: 'applied',
-      result: { world: minimal.world, version: 1, roles: [{ address: { ...minimal.world, roleId: BUILTIN_RAW_ROLE_ID }, displayName: 'RAW' }] },
-    });
-    expect((createdMinimal as unknown as { result: CreatedOrganization }).result.structure?.relationProvenances).toBeUndefined();
-    minimal.reopen();
-    const minimalRoster = await minimal.readCurrentRoster();
-    expect((createdMinimal as unknown as { result: CreatedOrganization }).result.structure?.objects.find(o => o.subject.id === BUILTIN_RAW_ROLE_ID)?.provenance)
-      .toEqual(minimalRoster.structure?.objects.find(o => o.subject.id === BUILTIN_RAW_ROLE_ID)?.provenance);
-    expect(minimalRoster.roles).toEqual([{ address: { ...minimal.world, roleId: BUILTIN_RAW_ROLE_ID }, displayName: BUILTIN_RAW_DISPLAY_NAME }]);
-    expect(minimalRoster.structure?.objects.map(obj => obj.subject)).toEqual([
-      { kind: 'role', id: BUILTIN_RAW_ROLE_ID },
-      { kind: 'world', id: minimal.world.worldId },
-    ]);
-    const minRaw = minimalRoster.structure!.objects.find(obj => obj.subject.id === BUILTIN_RAW_ROLE_ID)!;
-    expect(minRaw.settings?.soul).toBeUndefined();
-    expect(minRaw.settings?.prompt).toBe(BUILTIN_RAW_DEFAULT_PROMPT);
-    expect(minRaw.provenance).toEqual({
-      kind: 'role',
-      roleId: BUILTIN_RAW_ROLE_ID,
-      origin: 'builtin',
-      owner: 'world',
-    });
-    expect(minimalRoster.structure?.installedPresets).toEqual([
-      { presetId: 'minimal-zero', version: 1, manifest: expect.objectContaining({ id: 'minimal-zero', version: 1 }) },
-    ]);
-    expect(minimalRoster.structure?.relationProvenances).toBeUndefined();
   });
 
-  it('persists editable RAW default text across reopen while rejecting RAW archive/mutation, preset drops, and legacy ceo reads', async () => {
-    const companyPreset = loadWorldPresetDirectory(presetsDir, 'default');
-    const h = createWorldHarness(companyPreset);
-    expect(h.run('create-default', 'organization.create', instance, h.createRequest.params).status).toBe('applied');
+  it('persists editable RAW default text across reopen while rejecting RAW archive/mutation and legacy ceo reads', async () => {
+    const h = createWorldHarness('create-raw-edit');
+    expect(h.run('create-raw-edit', 'organization.create', instance, h.createRequest.params).status).toBe('applied');
+    const applyRes = h.run('apply-raw-test', 'organization.apply', h.world, {
+      requestId: 'apply-raw-test',
+      steps: companyLikeApplySteps(),
+    });
+    expect(applyRes.status).toBe('applied');
+    const nodeId = companyLikeIds(h.world.worldId, 'apply-raw-test').nodeId;
 
     const rawSubject = { kind: 'role' as const, id: BUILTIN_RAW_ROLE_ID };
     const updatedResp = h.run(
@@ -393,12 +285,12 @@ describe('Task-G04 world creation to live roster unit proofs (task-3g-04)', () =
       'edit-raw-prompt',
       'organization.reviseSettings',
       h.world,
-      { subject: rawSubject, settings: { prompt: '新版 RAW 默认执行提示', soul: companyPreset.rawOverlay!.contextHint } },
+      { subject: rawSubject, settings: { prompt: '新版 RAW 默认执行提示', soul: '贴身助手补充人设' } },
       2,
     );
     expect(revisedPrompt).toMatchObject({ status: 'applied', result: { subject: rawSubject, version: 3 } });
 
-    // Archive RAW, rename RAW, widen RAW permissions/scope, or drop installedPresets via restoreVersion must all fail.
+    // Archive RAW, rename RAW, or widen RAW permissions/scope must fail.
     expect(h.run('arch-raw', 'organization.archive', h.world, { subject: rawSubject }, 3)).toMatchObject({
       status: 'failed',
       error: { code: 'INVALID_ARGUMENT', location: 'params.subject' },
@@ -410,10 +302,9 @@ describe('Task-G04 world creation to live roster unit proofs (task-3g-04)', () =
       status: 'failed',
       error: { code: 'INVALID_ARGUMENT', location: 'params.changes.displayName' },
     });
-    const businessId = stablePresetObjectId(h.world.worldId, 'default', 'node', 'business');
     expect(h.run('scope-raw', 'organization.update', h.world, {
       subject: rawSubject,
-      changes: { executionScope: { scope: 'node', worldId: h.world.worldId, scopeId: businessId } },
+      changes: { executionScope: { scope: 'node', worldId: h.world.worldId, scopeId: nodeId } },
     }, 3)).toMatchObject({
       status: 'failed',
       error: { code: 'INVALID_ARGUMENT', location: 'params.changes.executionScope' },
@@ -424,25 +315,6 @@ describe('Task-G04 world creation to live roster unit proofs (task-3g-04)', () =
     }, 3)).toMatchObject({
       status: 'failed',
       error: { code: 'INVALID_ARGUMENT', location: 'params.changes.permissionTags' },
-    });
-
-    // Simulate a revision missing installedPresets and ensure world restore rejects dropping installedPresets.
-    const worldRev1 = h.readRevision({ kind: 'world', id: h.world.worldId }, 1);
-    const badRev = { ...worldRev1, state: { ...worldRev1.state, provenance: undefined } };
-    h.writer.commit(
-      { protocolMajor: 1, commandId: 'tamper-rev', method: 'fixture.rev', target: h.world, params: {} },
-      owner,
-      tx => {
-        put(tx, { domain: 'organization.revision', id: JSON.stringify(['world', h.world.worldId, 99]) }, badRev);
-        return { status: 'applied', commandId: 'tamper-rev', result: {}, commitSequence: tx.commitSequence };
-      },
-    );
-    expect(h.run('restore-drop-preset', 'organization.update', h.world, {
-      subject: { kind: 'world', id: h.world.worldId },
-      restoreVersion: 99,
-    }, 1)).toMatchObject({
-      status: 'failed',
-      error: { code: 'INVALID_ARGUMENT', location: 'params.restoreVersion.installedPresets' },
     });
 
     // Legacy 'ceo' subject/target is rejected or absent.
@@ -461,15 +333,14 @@ describe('Task-G04 world creation to live roster unit proofs (task-3g-04)', () =
     expect(rawAfter.version).toBe(3);
     expect(rawAfter.values.responsibility).toBe('由老板直接定义的总控职责。');
     expect(rawAfter.settings?.prompt).toBe('新版 RAW 默认执行提示');
-    expect(reopenedRoster.structure?.installedPresets).toHaveLength(1);
     expect(() => h.readActivity({ roleId: 'ceo' })).not.toThrow();
     const actCeo = h.readActivity({ roleId: 'ceo' }) as { events: ActivityEvent[] };
     expect(actCeo.events).toEqual([]);
   });
 
-  it('creates and archives a world-root role on a minimal 0-node world, commits notices atomically, and keeps roster & system notices aligned after mail envelope deletion', async () => {
-    const h = createWorldHarness(minimalZeroNodePreset);
-    expect(h.run('create-minimal-zero', 'organization.create', instance, h.createRequest.params).status).toBe('applied');
+  it('creates and archives a world-root role on an empty world, commits notices atomically, and keeps roster & system notices aligned after mail envelope deletion', async () => {
+    const h = createWorldHarness('create-empty');
+    expect(h.run('create-empty', 'organization.create', instance, h.createRequest.params).status).toBe('applied');
 
     const worldScope = { scope: 'world' as const, worldId: h.world.worldId };
     const validateMemberParams = getValidator('#/definitions/CreateMemberParams');
@@ -502,20 +373,13 @@ describe('Task-G04 world creation to live roster unit proofs (task-3g-04)', () =
     const createNoticeCommit = (createCustom as { commitSequence: number }).commitSequence;
 
     const customObj = (await h.readCurrentRoster()).structure!.objects.find(o => o.subject.kind === 'role' && o.subject.id === 'scout')!;
-    expect(customObj.provenance).toEqual({
-      kind: 'role',
-      roleId: 'scout',
-      origin: 'custom',
-      presetId: 'minimal-zero',
-      presetVersion: 1,
-    });
+    expect(customObj.archived).toBe(false);
 
     const archiveCustom = h.run('archive-custom', 'organization.archive', h.world, {
       subject: { kind: 'role', id: 'scout' },
     }, 1);
     expect(archiveCustom).toMatchObject({ status: 'applied', result: { subject: { kind: 'role', id: 'scout' }, version: 2 } });
 
-    // Seed an organization notification mail envelope, then delete mail transport rows as post-settlement cleanup.
     h.run('seed-mail', 'conversation.send', h.world, {
       messageId: 'org-notice-mail',
       conversationId: BUILTIN_RAW_OWNER_CONVERSATION_ID,

@@ -22,8 +22,7 @@ import type { GraphParams, GraphResult } from '@rawdesk/contracts/original';
 import type { RoundRef } from '@rawdesk/contracts/round';
 import type { AssignmentView, SessionToken } from '@rawdesk/contracts/work';
 import { registerAccount } from '@rawdesk/occupancy/accounts';
-import { BUILTIN_RAW_ROLE_ID, type WorldPreset } from '@rawdesk/organization/world-preset';
-import { worldAddressFor } from '@rawdesk/organization/preset';
+import { BUILTIN_RAW_ROLE_ID, worldAddressFor } from '@rawdesk/organization/world';
 import { readGroupMailbox } from '@rawdesk/sqlite-store/group-read';
 import { openWorldDatabase, watermark } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
@@ -41,13 +40,8 @@ import { mailHandlers } from '../../src/server.js';
 // Contract exits 2–5 of Stage-3G, each on its own world that has the built-in RAW, three
 // ordinary roles and no node, department or organization edge. Every step goes through the
 // public command handlers on a file-backed world database, which each case reopens.
-const presets = fileURLToPath(new URL('../../../../presets', import.meta.url));
 const instance = { deviceId: 'dev-3g12', instanceId: 'inst-3g12' };
 const owner: AuthenticatedCaller = { source: instance, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 };
-const zeroNode: WorldPreset = { id: 'zero-node', version: 1, nodeKinds: [], budgetNodeKinds: [], credentialNodeKinds: [],
-  nodes: [], roles: [], relations: [] };
-// The same, with one business node kind, for the world whose role moves between two nodes.
-const twoNode: WorldPreset = { ...zeroNode, id: 'two-node', nodeKinds: ['business'], budgetNodeKinds: ['business'], credentialNodeKinds: ['business'] };
 const account = { accountRef: 'account', accountConfigVersion: 'v1', accountWindowIds: ['w'], model: 'base', execution: instance,
   driverVersion: 'test', grantVersion: 0, ruleVersion: 0 };
 const capacity = { configurationDigest: 'cfg', contextTokens: 8000, outputReserveTokens: 512, estimateMarginTokens: 256, toolDescriptions: 'none' };
@@ -55,20 +49,20 @@ const roleCaller = (role: RoleAddress): AuthenticatedCaller => ({ ...owner, prin
 const unused = () => { throw new Error('No external service expected'); };
 const body = (entry: { value: unknown }) => (entry.value as { body: string }).body;
 
-function smallWorld(preset = zeroNode) {
+function smallWorld() {
   const dir = mkdtempSync(join(tmpdir(), 'rd-slice-3g12-'));
   mkdirSync(join(dir, 'office'));
   const workspace = { ownerDeviceId: instance.deviceId, rootId: 'office', relativePath: '.' };
   const create: CreateWorldRequest = { protocolMajor: 1, commandId: 'create-world', method: 'organization.create', target: instance,
-    params: { presetId: preset.id, workspace } };
+    params: { workspace } };
   const world = worldAddressFor(create, owner);
   const worldScope: ExecutionScope = { scope: 'world', worldId: world.worldId };
   const path = platformLayout().worldDatabase(dir, world.worldId);
   mkdirSync(dirname(path), { recursive: true });
   let db = openWorldDatabase({ path, world, testSkipFullfsync: true });
   let writer = worldTransactions(db, world, checkPlacementWrite);
-  const org = organizationHandlers(preset);
-  const mail = mailHandlers(presets, world, join(dir, 'office'));
+  const org = organizationHandlers();
+  const mail = mailHandlers(undefined, world, join(dir, 'office'));
   const send = interventionMailHandler(mail('conversation.send'));
   // A temporary post starts on the settings frozen at its creation request; closing it revokes its tokens.
   const assignments = assignmentHandlers({
@@ -95,7 +89,7 @@ function smallWorld(preset = zeroNode) {
   }
   // The world, then the given roles, all through organization.create.
   function start(roles: { id: string; scope?: ExecutionScope }[] = ['jia', 'yi', 'bing'].map(id => ({ id }))) {
-    expect(run('organization.create', instance, { presetId: preset.id, workspace }, owner, undefined, 'create-world'))
+    expect(run('organization.create', instance, { workspace }, owner, undefined, 'create-world'))
       .toMatchObject({ status: 'applied' });
     return roles.map(({ id, scope }) => {
       expect(run('organization.create', world, { kind: 'role', id, displayName: id, executionScope: scope ?? worldScope }, owner, 0))
@@ -217,6 +211,7 @@ it('starts a world with only RAW and three roles: no node, department or edge', 
   try {
     w.start();
     const count = (sql: string) => Number((w.db.prepare(sql).get() as { n: number }).n);
+    expect(count(`SELECT count(*) AS n FROM current_rows WHERE domain='organization.node'`)).toBe(0);
     expect(count(`SELECT count(*) AS n FROM current_rows WHERE domain='organization.business'`)).toBe(0);
     expect(count(`SELECT count(*) AS n FROM current_rows WHERE domain LIKE 'organization.%'
       AND json_array_length(value_json, '$.organization.values.relations') > 0`)).toBe(0);
@@ -285,7 +280,7 @@ it('exit 3: one of two claims wins, the winner transfers by name, and an unlinke
     expect(w.run('assignments.transfer', yi, { actionId: 'move-cover', assignmentId: opened.assignmentId, stateVersion, toRole: bing,
       reason: '丙更熟封面' }, roleCaller(yi))).toMatchObject({ status: 'applied' });
     // 乙 creates a temporary post from its own request; 丙, with no link to either, closes it.
-    const spawned = w.run('organization.spawnWorker', yi, { presetRoleKey: 'bing', displayName: '临时校对' }, roleCaller(yi));
+    const spawned = w.run('organization.spawnWorker', yi, { baseRoleId: 'bing', displayName: '临时校对' }, roleCaller(yi));
     expect(spawned).toMatchObject({ status: 'applied', result: { initiatorRole: yi, scope: 'world', worldId: w.world.worldId } });
     const temp = (spawned as unknown as { result: { role: RoleAddress } }).result.role;
     expect(w.run('occupancy.close', temp, { occupancyGeneration: 1 }, roleCaller(bing), 1))
@@ -416,14 +411,14 @@ it('exit 5: after a pause and two replacements, carry and clear, 乙 keeps its m
 });
 
 it('keeps each assignment and its rework on the directory it froze after 乙 moves from node A to node B', async () => {
-  const w = smallWorld(twoNode);
+  const w = smallWorld();
   try {
     const nodeA: ExecutionScope = { scope: 'node', worldId: w.world.worldId, scopeId: 'nodeA' };
     const nodeB: ExecutionScope = { scope: 'node', worldId: w.world.worldId, scopeId: 'nodeB' };
     const root = (rootId: string): WorkspaceRef => ({ ownerDeviceId: instance.deviceId, rootId, relativePath: '.' });
     w.start([]);
     for (const [id, scope] of [['nodeA', nodeA], ['nodeB', nodeB]] as const) {
-      const node = w.run('organization.create', w.world, { kind: 'node', id, nodeKind: 'business', displayName: id, executionScope: scope }, owner, 0);
+      const node = w.run('organization.create', w.world, { kind: 'node', id, nodeType: 'unit', displayName: id, executionScope: scope }, owner, 0);
       expect(node, JSON.stringify(node)).toMatchObject({ status: 'applied' });
       const rooted = w.run('organization.update', w.world, { subject: { kind: 'node', id },
         changes: { roots: { preferredRoot: root('root-' + id), roots: [{ kind: 'folder', workspace: root('root-' + id) }] } } }, owner, 1);

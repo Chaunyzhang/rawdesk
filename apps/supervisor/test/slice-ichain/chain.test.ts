@@ -160,7 +160,7 @@ it('runs a new business from the owner through RAW, PM and a temporary worker an
     };
     const mainClaim = await claim(manager, pm, parent.assignmentId);
     await manager.tool('conversation_send', world, { ...accepted, recipients: [raw] }, manager.received.memberVersion);
-    const spawned = (await manager.tool('organization_spawn_worker', pm, { presetRoleKey: 'worker', displayName: '验收员' })).result;
+    const spawned = (await manager.tool('organization_spawn_worker', pm, { baseRoleId: pm.roleId, displayName: '验收员' })).result;
     expect(spawned).toMatchObject({ scope: scope.scope, worldId: scope.worldId, scopeId: scope.scopeId, initiatorRole: pm });
     const worker: RoleAddress = spawned.role;
     const sub = (await manager.tool('assignments_dispatch', pm,

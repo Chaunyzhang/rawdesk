@@ -52,7 +52,7 @@ it('lists each finished letter once without role receipts and keeps the correcti
   const path = join(dir, 'world.sqlite');
   const f: Fixture = fixture(openWorldDatabase({ path, world, testSkipFullfsync: true }));
   try {
-    const send = interventionMailHandler(mailHandlers(fileURLToPath(new URL('../../../../../presets', import.meta.url)), world)('conversation.send'));
+    const send = interventionMailHandler(mailHandlers(undefined, world)('conversation.send'));
     f.post(scope, 'action-origin', repo, editor);
     collect(f);
     const opened = f.open(editor, scope, repo);

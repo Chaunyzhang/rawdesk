@@ -13,7 +13,7 @@ test('defers compilation and matches eager Ajv for requests, branches and refere
   const invalidWorkspace = { ...workspace, relativePath: '../outside' };
   const target = { deviceId: 'device', instanceId: 'fixture' };
   const create = { protocolMajor: 1, commandId: 'create', target, method: 'organization.create',
-    params: { presetId: 'default', workspace } };
+    params: { workspace } };
   const invalidCreate = { ...create, params: { ...create.params, workspace: invalidWorkspace } };
   const world = { ...target, worldId: 'world' };
   const member = { kind: 'role', id: 'ceo', displayName: 'CEO', executionScope: { scope: 'world', worldId: world.worldId } };

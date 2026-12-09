@@ -33,7 +33,7 @@ it('Exit 6 & U11: zero-node crash/disconnect recovery holding world budget reser
 
   try {
     const created = await h.cmd<{ world: WorldAddress; roles: { address: RoleAddress }[] }>(
-      'organization.create', h.instance, { presetId: 'default', workspace: h.workspace });
+      'organization.create', h.instance, { workspace: h.workspace });
     const world = created.result.world;
     const raw = created.result.roles[0]!.address;
     const scope = { scope: 'world' as const, worldId: world.worldId };

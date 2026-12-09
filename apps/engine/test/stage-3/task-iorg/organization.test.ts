@@ -1,10 +1,9 @@
-import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { accountHandlers } from '@rawdesk/command-runtime/account-commands';
 import { execute } from '@rawdesk/command-runtime/execute';
 import { checkSessionWrite, issueSessionToken, sessionDigest, type sessionCaller } from '@rawdesk/command-runtime/session-caller';
 import type { CreateWorldRequest, WireCommandEnvelope } from '@rawdesk/contracts/base';
-import { worldAddressFor } from '@rawdesk/organization/preset';
+import { worldAddressFor } from '@rawdesk/organization/world';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { readWorldView } from '../../../src/runtime/world-views.js';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
@@ -18,14 +17,13 @@ it('RAW builds Skill实验室 and its reporting lines, appoints an Agent and del
   const owner = { source: instance, principal: 'owner' as const, subjectId: 'owner', sourceGeneration: 1 };
   const workspace = { ownerDeviceId: instance.deviceId, rootId: 'studio', relativePath: '.' };
   const seed: CreateWorldRequest = { protocolMajor: 1, method: 'organization.create', commandId: 'setup',
-    target: instance, params: { presetId: 'default', workspace } };
+    target: instance, params: { workspace } };
   const world = worldAddressFor(seed, owner);
   const role = (roleId: string) => ({ ...world, roleId });
   const db = openWorldDatabase({ path: ':memory:', world });
   try {
     const writer = worldTransactions(db, world, checkSessionWrite);
-    const presets = fileURLToPath(new URL('../../../../../presets/', import.meta.url));
-    const mail = mailHandlers(presets, world);
+    const mail = mailHandlers(undefined, world);
     expect(execute(writer, seed, owner, mail('organization.create')).status).toBe('applied');
     const raw = issueSessionToken({ role: role('raw'), execution: instance, sessionId: 'raw', occupancyGeneration: 1,
       scope: 'world', worldId: world.worldId, tree: { treeId: 'raw', launchId: 'launch', treeGeneration: 1 } });
@@ -92,7 +90,7 @@ it('RAW builds Skill实验室 and its reporting lines, appoints an Agent and del
     for (const [bad, location, hint] of [
       [{ target: world, params: member }, '/expectedVersion', '0'],
       [{ ...args, expectedVersion: 3 }, '/expectedVersion', '0'],
-      [{ ...args, params: { ...member, kind: 'business' } }, '/params/kind', '建业务用 node'],
+      [{ ...args, params: { ...member, kind: 'business' } }, '/params/kind', '建节点用 node'],
       [{ ...args, params: { ...unnamed, name: displayName } }, '/params/displayName', 'displayName'],
       [{ ...args, target: instance }, '/target/worldId', 'worldId'],
       [{ target: instance, params: seed.params, expectedVersion: 0 }, '/target/worldId', 'worldId'],

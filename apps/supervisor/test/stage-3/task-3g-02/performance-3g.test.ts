@@ -22,7 +22,10 @@ describe('stage-3g performance harness unit contracts (task-3g-02)', () => {
     expect(typeof mods.wakeMod.prepareMailWake).toBe('function');
     expect(typeof mods.prepareRoundMod.prepareRound).toBe('function');
     expect(typeof mods.worldViews.readWorldActivity).toBe('function');
-    expect(typeof mods.presetMod.worldAddressFor).toBe('function');
+    expect(typeof mods.worldMod.worldAddressFor).toBe('function');
+    expect(typeof mods.orgMod.applyOrganizationSteps).toBe('function');
+    expect(typeof mods.companyLikeMod.companyLikeApplySteps).toBe('function');
+    expect('presetMod' in mods).toBe(false);
     expect('roundBoundary' in mods).toBe(false);
     expect('sessionHandoff' in mods).toBe(false);
   });

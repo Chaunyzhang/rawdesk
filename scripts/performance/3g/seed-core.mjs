@@ -7,7 +7,6 @@ import {
   deterministicUuids,
   loadEngineModules,
   readDatabaseMetrics,
-  resolvePresetsDir,
   setupInstanceRoot,
 } from './lib.mjs';
 
@@ -72,7 +71,6 @@ export async function buildWorld({
   const mods = await loadEngineModules(artifactRoot);
   const uuid = deterministicUuids(uuidPrefix);
   const now = () => fixedNowMs;
-  const presetsDir = resolvePresetsDir(artifactRoot, repoRoot);
   const instance = { deviceId: 'local', instanceId: 'bench-inst' };
   const { office, repo, profile } = setupInstanceRoot(root, instance, {
     estimatedMicros: 0,
@@ -85,9 +83,9 @@ export async function buildWorld({
     method: 'organization.create',
     commandId: createCmdId,
     target: instance,
-    params: { presetId: 'default', workspace: office },
+    params: { workspace: office },
   };
-  const world = mods.presetMod.worldAddressFor(createCmd, ownerCaller);
+  const world = mods.worldMod.worldAddressFor(createCmd, ownerCaller);
 
   const db = mods.worldDb.openWorldDatabase({ path: dbPath, world, testSkipFullfsync: true });
   if (mode === 'fast') {
@@ -110,7 +108,7 @@ export async function buildWorld({
     instance,
     launch: 'bench-launch',
     buildId: 'bench-build',
-    presets: presetsDir,
+    presets: '',
     build: { buildId: 'bench-build', artifactDigest: 'a'.repeat(64) },
     previous: [],
   };
@@ -144,7 +142,7 @@ export async function buildWorld({
     },
   };
 
-  const mailHandlerFor = mods.serverMod.mailHandlers(presetsDir, world);
+  const mailHandlerFor = mods.serverMod.mailHandlers('', world);
   const trustedOwner = caller => caller.principal === 'owner' && caller.sourceGeneration === 1;
   const groups = mods.groupCommands.groupHandlers({
     trustedOwner,
@@ -167,6 +165,7 @@ export async function buildWorld({
 
   const handlers = {
     'organization.create': mailHandlerFor('organization.create'),
+    'organization.apply': mailHandlerFor('organization.apply'),
     'organization.update': mailHandlerFor('organization.update'),
     'occupancy.registerAccount': accounts['occupancy.registerAccount'],
     'occupancy.selectAgent': accounts['occupancy.selectAgent'],
@@ -213,28 +212,20 @@ export async function buildWorld({
     return res;
   }
 
-  // 1. Create world + preset roles
-  const createReceipt = runCmd('organization.create', instance, { presetId: 'default', workspace: office }, ownerCaller, undefined, createCmdId);
-  const createdRoles = createReceipt.result?.roles ?? [];
-  const roleIdByName = displayName => {
-    const matched = createdRoles.find(r => r.displayName === displayName);
-    if (matched) return matched.address.roleId;
-    const rows = db.prepare("SELECT id, value_json FROM current_rows WHERE domain='organization.role'").all();
-    for (const r of rows) {
-      const val = JSON.parse(String(r.value_json));
-      if ((val.organization?.values?.displayName ?? val.displayName) === displayName) return String(r.id);
-    }
-    throw new Error(`Missing created preset role: ${displayName}`);
-  };
-  const rawId = roleIdByName('RAW');
-  const leaderId = roleIdByName('Leader');
-  const pmId = roleIdByName('PM');
-  const workerId = roleIdByName('Worker');
-  const bizRow = db.prepare("SELECT id FROM current_rows WHERE domain='organization.business' ORDER BY id LIMIT 1").get();
-  if (!bizRow) throw new Error('Missing created node');
-  const scopeId = String(bizRow.id);
+  // 1. Create empty world + apply company-like organization
+  runCmd('organization.create', instance, { workspace: office }, ownerCaller, undefined, createCmdId);
+  runCmd('organization.apply', world, {
+    requestId: 'seed-company-like',
+    steps: mods.companyLikeMod.companyLikeApplySteps({ includeRawLink: true }),
+  });
+  const ids = mods.companyLikeMod.companyLikeIds(world.worldId, 'seed-company-like');
+  const rawId = 'raw';
+  const leaderId = ids.leadId;
+  const pmId = ids.coordinatorId;
+  const workerId = ids.executorId;
+  const scopeId = ids.nodeId;
 
-  const bizObj = writeTx('readBiz', tx => tx.readRow({ domain: 'organization.business', id: scopeId }));
+  const bizObj = writeTx('readNode', tx => tx.readRow({ domain: 'organization.node', id: scopeId }));
   runCmd('organization.update', world, {
     subject: { kind: 'node', id: scopeId },
     changes: {

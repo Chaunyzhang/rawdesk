@@ -21,7 +21,8 @@ export function install(root, launcher, home) {
   copyFileSync(join(task, 'bin/process-identity'), join(bin, 'process-identity'));
   copyFileSync(process.env.S6CTL_PROXY, join(bin, 'rawdesk-tree-proxy'));
   copyFileSync(process.execPath, join(stage, 'runtime/bin/node'));
-  cpSync(join(source, 'presets'), join(stage, 'presets'), { recursive: true });
+  mkdirSync(join(stage, 'apps/supervisor/config'), { recursive: true });
+  copyFileSync(join(source, 'apps/supervisor/config/agent-profiles.json'), join(stage, 'apps/supervisor/config/agent-profiles.json'));
   writeFileSync(join(bin, 'package.json'), '{"type":"module"}');
   for (const name of ['supervisor', 'engine', 'driver-host', 'cli']) {
     let entry = join(source, 'apps', name, 'target/src/main.js');

@@ -23,12 +23,11 @@ import { hasRole, isClosedWorker } from '@rawdesk/organization/workers';
 import { mailWakeupRef, markMailPending } from '@rawdesk/wakeups/mail';
 import { validateChatExclusivePosition } from '@rawdesk/sqlite-store/group-read';
 import { failure } from '../execution/broker.js';
-import { presetManifest, type ReadContext } from './world-runtime.js';
+import type { ReadContext } from './world-runtime.js';
 
-export function mailHandlers(directory: string, world: WorldAddress, worldDirectory?: string,
+export function mailHandlers(_presets: string | undefined, world: WorldAddress, worldDirectory?: string,
   creatorSelection?: CreatorAgent) {
-  const preset = presetManifest(directory);
-  const organization = organizationHandlers(preset, worldDirectory === undefined ? undefined : roleAvatars(worldDirectory).prepare, creatorSelection);
+  const organization = organizationHandlers(worldDirectory === undefined ? undefined : roleAvatars(worldDirectory).prepare, creatorSelection);
   type OriginalSend = CommandEnvelope<'conversation.send'>;
   type LocalSend = Omit<OriginalSend, 'params'> & { params: OriginalSend['params'] | (DirectMessageParams & { conversationId?: never }) };
   function mailConversation(wire: WireCommandEnvelope, caller: AuthenticatedCaller, tx: Parameters<CommandHandler['decide']>[0], systemNotice: boolean) {

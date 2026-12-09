@@ -211,7 +211,7 @@ beforeEach(async () => {
       tx.apply({ rows: [{ ref: { domain, id }, next: { value, version: 1 } }] });
     const repoWorkspace = { ownerDeviceId: 'mac', rootId: 'repo', relativePath: '.' };
     put('organization.role', role.roleId, { scope: 'node', worldId: world.worldId, scopeId: 'business' });
-    put('organization.business', 'business', { roots: { preferredRoot: repoWorkspace, roots: [{ kind: 'folder', workspace: repoWorkspace }] } });
+    put('organization.node', 'business', { carriesBudget: true, carriesCredentials: true, roots: { preferredRoot: repoWorkspace, roots: [{ kind: 'folder', workspace: repoWorkspace }] } });
     put('occupancy.current', role.roleId, { role, sessionId: round.sessionId, occupancyGeneration: 1, attemptId: round.attemptId });
     put('occupancy.attempt', round.attemptId, { state: 'waitingOwner', binding: {
       round, execution: instance, scope: 'node', worldId: world.worldId, scopeId: 'business', settingsVersion: '1' } });

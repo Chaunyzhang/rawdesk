@@ -224,7 +224,7 @@ it('dispatches from a local role, returns while offline, and replays the origina
     const link = (generation: number) => a!.node.connect('wss://world-b.invalid', authorB.peer, generation).catch(cause => {
       throw new Error('Connecting generation ' + generation, { cause });
     });
-    a.commit('fixture.group', tx => tx.apply({ rows: [{ ref: { domain: 'organization.business', id: 'editorial' }, expectedVersion: 0,
+    a.commit('fixture.group', tx => tx.apply({ rows: [{ ref: { domain: 'organization.node', id: 'editorial' }, expectedVersion: 0,
       next: { version: 1, value: { organization: { archived: false, values: { executionScope: { scope: 'world', worldId: A.worldId },
         relations: [{ relationId: 'member', kind: 'member', from: { kind: 'role', id: a!.role.roleId }, to: { kind: 'node', id: 'editorial' } }] } } } } }] }));
     const view = result<AssignmentView>(await a.call('assignments.dispatch', 'dispatch', { dispatch: {

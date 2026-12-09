@@ -2,14 +2,13 @@ import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { expect, onTestFinished } from 'vitest';
 import { execute, type CommandHandler } from '@rawdesk/command-runtime/execute';
 import type { AuthenticatedCaller, DomainChanges, RowRef } from '@rawdesk/command-runtime/ports';
 import { checkSessionWrite, registerSessionToken, sessionCaller } from '@rawdesk/command-runtime/session-caller';
 import type { MessageAuthor, WireCommandEnvelope } from '@rawdesk/contracts/base';
-import { worldAddressFor } from '@rawdesk/organization/preset';
-import { BUILTIN_RAW_ROLE_ID, stablePresetObjectId } from '@rawdesk/organization/world-preset';
+import { companyLikeApplySteps, companyLikeIds } from '@rawdesk/organization/fixtures/company-like';
+import { BUILTIN_RAW_ROLE_ID, worldAddressFor } from '@rawdesk/organization/world';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
@@ -25,14 +24,16 @@ export function worldProof() {
   const owner = { source: instance, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 } satisfies AuthenticatedCaller;
   const workspace = { ownerDeviceId: instance.deviceId, rootId: 'office', relativePath: '.' };
   const create = { method: 'organization.create', protocolMajor: 1, commandId: 'create', target: instance,
-    params: { workspace, presetId: 'default' } } as const;
+    params: { workspace } } as const;
   const world = worldAddressFor(create, owner);
-  const businessId = stablePresetObjectId(world.worldId, 'default', 'node', 'business');
+  const applyRequestId = 'i9-company-like';
+  const ids = companyLikeIds(world.worldId, applyRequestId);
+  const businessId = ids.nodeId;
   const presetRoleIds: Record<string, string> = {
     raw: BUILTIN_RAW_ROLE_ID,
-    leader: stablePresetObjectId(world.worldId, 'default', 'role', 'leader'),
-    pm: stablePresetObjectId(world.worldId, 'default', 'role', 'pm'),
-    worker: stablePresetObjectId(world.worldId, 'default', 'role', 'worker'),
+    leader: ids.leadId,
+    pm: ids.coordinatorId,
+    worker: ids.executorId,
   };
   const roleIdOf = (key: string) => presetRoleIds[key] ?? key;
   const directory = mkdtempSync(join(tmpdir(), 'rd-i9-'));
@@ -42,9 +43,15 @@ export function worldProof() {
   });
   const database = db = openWorldDatabase({ world, path: join(directory, 'world.sqlite'), testSkipFullfsync: true });
   const writer = worldTransactions(database, world, checkSessionWrite);
-  const presets = fileURLToPath(new URL('../../../../../presets', import.meta.url));
-  const handler = mailHandlers(presets, world, directory);
+  const handler = mailHandlers(undefined, world, directory);
   expect(execute(writer, create, owner, handler(create.method)).status).toBe('applied');
+  expect(execute(writer, {
+    method: 'organization.apply',
+    protocolMajor: 1,
+    commandId: 'apply',
+    target: world,
+    params: { requestId: applyRequestId, steps: companyLikeApplySteps() },
+  }, owner, handler('organization.apply')).status).toBe('applied');
   const readRow = (ref: RowRef) => {
     const row = database.prepare('SELECT version,value_json FROM current_rows WHERE domain=? AND id=?').get(ref.domain, ref.id);
     return row && { version: Number(row.version), value: JSON.parse(String(row.value_json)) as Record<string, unknown> };

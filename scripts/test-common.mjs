@@ -42,7 +42,7 @@ export function selectProjects(files, workspace) {
     if (project) add(project.dir, 'changed');
     else if (file.startsWith(proxy + '/')) add(proxy, 'changed');
     else if (/^(package\.json|pnpm-(lock|workspace)\.yaml|tsconfig[^/]*\.json)$/.test(file) ||
-      file.startsWith('scripts/') || file.startsWith('presets/') || file.startsWith('fixtures/')) {
+      file.startsWith('scripts/') || file.startsWith('fixtures/')) {
       for (const { dir } of workspace) add(dir, 'shared project input ' + file);
       add(proxy, 'shared project input ' + file);
     }

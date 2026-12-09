@@ -136,7 +136,7 @@ async function startEngine(dir: string, instanceId: string, worldId: string, set
   child.stderr!.on('data', chunk => { stderr += chunk; });
   const closed = once(child, 'close');
   const ready = Promise.race([once(child, 'message'), closed.then(() => { throw new Error(stderr); })]);
-  child.send({ instance, endpoint, launch, presets: join(repoRoot, 'presets'), previous: [], buildId: instanceId,
+  child.send({ instance, endpoint, launch, presets: '', previous: [], buildId: instanceId,
     build: { buildId: instanceId, artifactDigest: '1'.repeat(64) } });
   await ready;
   const listener = await listenLocal(endpoint, 'supervisor', async function* () { yield { ...instance, engineLaunchId: launch }; });

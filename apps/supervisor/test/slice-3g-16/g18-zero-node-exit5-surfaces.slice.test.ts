@@ -31,7 +31,7 @@ it('covers zero-node world-scope Exit 5 (replace, selectAgent x summary/carry/cl
 
   try {
     const created = await cmd<{ world: WorldAddress; roles: { address: RoleAddress }[] }>(
-      'organization.create', instance, { presetId: 'default', workspace },
+      'organization.create', instance, { workspace },
     );
     const world = created.result.world;
     const raw: RoleAddress = { ...world, roleId: 'raw' };
@@ -216,7 +216,7 @@ it('covers zero-node world-scope Exit 5 (replace, selectAgent x summary/carry/cl
       try {
         const occ = JSON.parse(String((db.prepare("SELECT value_json FROM current_rows WHERE domain='occupancy.current' AND id='worker'").get() as { value_json: string }).value_json));
         expect(occ.occupancyGeneration).toBe(4);
-        expect(Number((db.prepare("SELECT count(*) n FROM current_rows WHERE domain IN ('organization.node','organization.business','privacy.grant')").get() as { n: number }).n)).toBe(0);
+        expect(Number((db.prepare("SELECT count(*) n FROM current_rows WHERE domain IN ('organization.node','privacy.grant')").get() as { n: number }).n)).toBe(0);
       } finally { db.close(); }
     });
 

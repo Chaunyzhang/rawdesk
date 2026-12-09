@@ -11,7 +11,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { BroadcastChannel } from 'node:worker_threads';
 import type { WorldAddress, RoleAddress } from '@rawdesk/contracts/base';
 import { readExecutionScope } from '@rawdesk/contracts/base';
-import { canCarryCredentialGrant, readInstalledPresets, readNodeScopeCapabilities } from '@rawdesk/organization/world-preset';
+import { scopeCarriesCredentials } from '@rawdesk/organization/world';
 import { scopedCredentialValue } from './peer-grants.js';
 import type { SourceRegistration } from '@rawdesk/contracts/collaboration';
 import { watermark } from '@rawdesk/sqlite-store/world-db';
@@ -328,13 +328,7 @@ export function mailSchedule(deps: {
           resolveCredential(target, tx) {
             const root = options.endpoint.instanceRoot;
             const scope = readExecutionScope(world.worldId, target);
-            const installed = readInstalledPresets(tx);
-            if (installed.length > 0) {
-              const allowed = scope.scope === 'world'
-                ? canCarryCredentialGrant(installed, { kind: 'world' })
-                : readNodeScopeCapabilities(tx, scope.scopeId)?.canCarryCredential ?? false;
-              if (!allowed) return;
-            }
+            if (!scopeCarriesCredentials(tx, scope)) return;
             const account = roleAgent(tx, registration.role, scope);
             if (account.source === 'explicit' && (account.account.registration.execution.deviceId !== target.execution.deviceId ||
                 account.account.registration.execution.instanceId !== target.execution.instanceId)) return;
