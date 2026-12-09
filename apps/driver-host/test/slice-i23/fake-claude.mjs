@@ -1,9 +1,8 @@
-#!/usr/bin/env node
 // Stream-json peer for the real Claude SDK. Like Claude Code, it answers initialize with its model list.
 // It refuses anything a model query must not send: a user message or any other control request.
-const fs = require('node:fs');
-const { join } = require('node:path');
-const { createInterface } = require('node:readline');
+import fs from 'node:fs';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
 const log = entry => fs.appendFileSync(join(process.cwd(), 'claude-log.ndjson'), JSON.stringify(entry) + '\n');
 log({ pid: process.pid, argv: process.argv.slice(2), configDir: process.env.CLAUDE_CONFIG_DIR ?? null,
   autoUpdater: process.env.DISABLE_AUTOUPDATER ?? null });

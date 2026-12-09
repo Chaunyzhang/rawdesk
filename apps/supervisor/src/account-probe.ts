@@ -2,6 +2,7 @@ import { hostSystemEnvironment, vendorDescendants } from './host-platform.js';
 import { driverDeclaration } from './driver-declaration.js';
 import { probeOutput } from './probe-process.js';
 import { join } from 'node:path';
+import { homedir } from 'node:os';
 import { isDeepStrictEqual as equal } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { sameWorld, sameInstance } from '@rawdesk/contracts/devices';
@@ -26,10 +27,11 @@ export async function installedAccountStatus(instanceRoot: string, versionRoot: 
 // Claude answers initialize and Codex answers model/list. The probe owns and reaps its vendor process tree.
 export async function installedModels(instanceRoot: string, versionRoot: string, config: {
   driverId: string; executable: string; configDir: string;
-}, signal?: AbortSignal) {
+}, signal?: AbortSignal, home = homedir()) {
+  // The same home as discovery, so the owner's default Claude directory is recognised the same way.
   const stdout = await probeOutput(process.execPath,
     [join(versionRoot, 'bin/driver-host.js'), '--models', JSON.stringify(config)],
-    { cwd: instanceRoot, env: { ...hostSystemEnvironment(), PATH: process.env.PATH }, signal, timeout: 10000 });
+    { cwd: instanceRoot, env: { ...hostSystemEnvironment(), PATH: process.env.PATH, HOME: home, USERPROFILE: home }, signal, timeout: 10000 });
   return JSON.parse(stdout) as { models: AgentModel[]; observedAtMs: number; sourceRef: string };
 }
 

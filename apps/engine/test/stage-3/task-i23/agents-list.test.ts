@@ -70,3 +70,17 @@ it('leaves the default list call without a catalog', async () => {
   broker.mockResolvedValue({ scannedAtMs: 1, agents: [local('claude')] });
   expect(await list({})).not.toHaveProperty('catalog');
 });
+
+it('reports no list for an entry that is not a well-formed record, without failing the whole catalog', async () => {
+  broker.mockResolvedValue({ scannedAtMs: 1, agents: [local('claude'), local('codex'), local('agy')] });
+  const listed = { state: 'listed', observedAtMs: 5, sourceRef: 'acp/new', models: [{ model: 'gemini-x-high', efforts: [] }] };
+  writeFileSync(join(root, 'agent-models.json'), JSON.stringify({ entries: {
+    'ref-claude': null,
+    // A listed table must say where and when it was obtained.
+    'ref-codex': { driverId: 'codex', table: { state: 'listed', models: [{ model: 'gpt-x', efforts: ['medium'] }] } },
+    'ref-agy': { driverId: 'agy', table: listed },
+  } }));
+  const none = { state: 'unavailable', reason: 'probeFailed', models: [] };
+  const { catalog } = await list({ view: 'agents' });
+  expect(Object.fromEntries(catalog!.map(entry => [entry.agent.driverId, entry.models]))).toEqual({ claude: none, codex: none, agy: listed });
+});

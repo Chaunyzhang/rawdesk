@@ -71,7 +71,7 @@ export async function listClaudeModels(probe: ClaudeModelProbe): Promise<AgentMo
     input.end();
     sdk.close();
     abort.abort();
-    const running = child && child.exitCode === null && child.signalCode === null ? child : undefined;
+    const running = child?.pid && child.exitCode === null && child.signalCode === null ? child : undefined;
     if (running) {
       const exited = once(running, 'exit');
       running.kill('SIGKILL');

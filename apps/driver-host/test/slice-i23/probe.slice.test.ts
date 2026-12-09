@@ -9,7 +9,15 @@ import { getValidator } from '@rawdesk/contracts/harness/validate';
 
 const run = promisify(execFile);
 const host = fileURLToPath(new URL('../../target/src/main.js', import.meta.url));
-const fake = (name: string) => { const path = fileURLToPath(new URL(name, import.meta.url)); chmodSync(path, 0o700); return path; };
+// The SDK starts a .mjs script with node on every platform. The Codex fixture is started directly.
+const claude = fileURLToPath(new URL('fake-claude.mjs', import.meta.url));
+const codex = () => { const path = fileURLToPath(new URL('fake-codex.cjs', import.meta.url)); chmodSync(path, 0o700); return path; };
+// What the supervisor gives a probe: the system variables Windows needs, PATH and the owner's home.
+const environment = (home: string) => {
+  const system = ['SystemRoot', 'ComSpec', 'PATHEXT', 'TEMP', 'TMP', 'APPDATA', 'LOCALAPPDATA'];
+  return { ...Object.fromEntries(system.flatMap(name => process.env[name] === undefined ? [] : [[name, process.env[name]]])),
+    PATH: process.env.PATH, HOME: home, USERPROFILE: home };
+};
 const validModel = getValidator('#/definitions/AgentModel');
 const roots: string[] = [];
 const pids: number[] = [];
@@ -27,7 +35,7 @@ async function probe(driverId: string, executable: string, configDir?: (home: st
   mkdirSync(dir, { recursive: true });
   const started = performance.now();
   const result = await run(process.execPath, [host, '--models', JSON.stringify({ driverId, executable, configDir: dir })],
-    { cwd: root, env: { PATH: process.env.PATH, HOME: home }, timeout: 20000 })
+    { cwd: root, env: environment(home), timeout: 20000 })
     .then(({ stdout }) => ({ output: JSON.parse(stdout) }), error => ({ error: error as { code?: number } }));
   const log = lines(join(root, driverId + '-log.ndjson'));
   for (const entry of log) if (entry.pid) pids.push(entry.pid);
@@ -40,7 +48,7 @@ afterEach(() => {
 });
 
 it('asks Claude through initialize only, without a session file, MCP or personal settings, and reaps the CLI', async () => {
-  const custom = await probe('claude', fake('fake-claude.cjs'));
+  const custom = await probe('claude', claude);
   expect('output' in custom, JSON.stringify(custom)).toBe(true);
   const { output } = custom as { output: { models: unknown[]; observedAtMs: number; sourceRef: string } };
   for (const model of output.models) expect(validModel(model)).toBe(true);
@@ -58,14 +66,14 @@ it('asks Claude through initialize only, without a session file, MCP or personal
   expect(alive(start.pid)).toBe(false);
 
   // The owner's default directory is left to Claude, which finds its login there.
-  const personal = await probe('claude', fake('fake-claude.cjs'), home => join(home, '.claude'));
+  const personal = await probe('claude', claude, home => join(home, '.claude'));
   expect(personal.log[0]).toMatchObject({ configDir: null });
   expect(personal.log.filter(entry => entry.violation)).toEqual([]);
 });
 
 // The Codex fixture is a script started directly, which Windows cannot execute without its native wrapper.
 it.skipIf(process.platform === 'win32')('asks Codex only for initialize and model/list in its own home, pages to the end, and reaps the app-server', async () => {
-  const result = await probe('codex', fake('fake-codex.cjs'));
+  const result = await probe('codex', codex());
   expect('output' in result, JSON.stringify(result)).toBe(true);
   const { output } = result as { output: { models: { model: string }[]; sourceRef: string } };
   expect(output.models).toEqual([
@@ -84,10 +92,10 @@ it('fails within its deadline when Claude never answers, leaving no CLI behind',
   const root = mkdtempSync(join(tmpdir(), 'rawdesk-i23-hang-'));
   roots.push(root);
   writeFileSync(join(root, 'claude-hang'), '');
-  const config = { driverId: 'claude', executable: fake('fake-claude.cjs'), configDir: join(root, 'config') };
+  const config = { driverId: 'claude', executable: claude, configDir: join(root, 'config') };
   mkdirSync(config.configDir);
   const outcome = await run(process.execPath, [host, '--models', JSON.stringify(config)],
-    { cwd: root, env: { PATH: process.env.PATH, HOME: root }, timeout: 20000 }).then(() => 'answered', () => 'failed');
+    { cwd: root, env: environment(root), timeout: 20000 }).then(() => 'answered', () => 'failed');
   expect(outcome).toBe('failed');
   const [start] = lines(join(root, 'claude-log.ndjson'));
   pids.push(start.pid);
@@ -95,7 +103,7 @@ it('fails within its deadline when Claude never answers, leaving no CLI behind',
 }, 20000);
 
 it('has no model query for agy, which reports its list when a session opens', async () => {
-  const result = await probe('agy', fake('fake-codex.cjs'));
+  const result = await probe('agy', codex());
   expect(result).toMatchObject({ error: { code: 1 } });
   expect(result.log).toEqual([]);
 });

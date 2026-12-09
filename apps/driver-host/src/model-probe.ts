@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { officialEnvironment } from '@rawdesk/contracts/harness';
@@ -40,7 +41,12 @@ async function codexModels(config: Config, cwd: string) {
     clearTimeout(timer);
     lines.close();
     child.stdin.destroy();
-    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    // Return only after the app-server has exited, so no vendor process outlives the probe.
+    if (child.pid && child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, 'exit');
+      child.kill('SIGKILL');
+      await exited;
+    }
   }
 }
 

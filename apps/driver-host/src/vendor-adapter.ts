@@ -2,7 +2,7 @@ import { isDeepStrictEqual as equal } from 'node:util';
 import { codexAccountStatus } from './account-probe.js';
 import { randomUUID } from 'node:crypto';
 import type { ApprovalPending, HostSession, TerminalFailure, VendorRoundRef } from '@rawdesk/contracts/driver';
-import type { AuthenticatedRoundLink, ExecutionFrame, LiveExecution, SessionObservation } from '@rawdesk/contracts/harness';
+import type { AgentModel, AuthenticatedRoundLink, ExecutionFrame, LiveExecution, SessionObservation } from '@rawdesk/contracts/harness';
 import type { TreeOutput } from '@rawdesk/contracts/tree';
 import { AgyConnection } from '@rawdesk/driver-agy/acp';
 import { nonEmptyString, type Observation } from '@rawdesk/driver-agy/events';
@@ -22,6 +22,8 @@ interface Ports {
   write(message: Fields): Promise<void>; report(report: SessionObservation, modelActivity?: boolean): void;
   permissionsClosed?(): 'cancelled' | 'disconnected' | undefined;
   milestone(step: object): Promise<void>;
+  // The model list agy reported while opening. Called before a model is set, so a wrong name still leaves the list.
+  observedModels?(observed: { models: AgentModel[]; sourceRef: string; executableVersion?: string }): void;
 }
 export class NativeResumeRefused extends Error {
   constructor(readonly reason: 'missingSession' | 'incompatible' | 'sessionMismatch', readonly sourceRef: string) { super(reason); }
@@ -211,12 +213,14 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
         if (resumeId && !agy.drained(resumeId, openId, outputSequence)) throw Error('ACP restore boundary not confirmed');
         if (typeof sessionId !== 'string') throw Error('Missing ACP session id');
         await p.milestone({ phase: 'sessionReady', sourceRef: ready.evidence.sourceRef, vendorSessionId: sessionId });
+        const models = agyModelTable(ready.result.models, !resumeId);
+        const version = agy.handshake?.executableVersion;
+        if (models) p.observedModels?.({ models, sourceRef: ready.evidence.sourceRef, ...(version && { executableVersion: version }) });
         let model = ready.result.models && fields(ready.result.models).currentModelId;
         if (p.model && model !== p.model) { await request(agy.setModel(sessionId, p.model)); model = p.model; }
         actualModel = nonEmptyString(model) ? model : undefined;
-        const models = agyModelTable(ready.result.models, !resumeId);
-        return { sessionId, resumable: !!(agy.handshake?.resume || agy.handshake?.load), version: agy.handshake?.executableVersion,
-          model: actualModel, ...(models && { models }), handshake: agy.handshake!, modes: ready.result.modes, configOptions: ready.result.configOptions, sourceRef: ready.evidence.sourceRef };
+        return { sessionId, resumable: !!(agy.handshake?.resume || agy.handshake?.load), version,
+          model: actualModel, handshake: agy.handshake!, modes: ready.result.modes, configOptions: ready.result.configOptions, sourceRef: ready.evidence.sourceRef };
       }
       await initializeCodex(io);
       const thread = await openCodexThread(io, { cwd: p.cwd, ...(p.model && { model: p.model }), baseInstructions: p.systemPrompt,
