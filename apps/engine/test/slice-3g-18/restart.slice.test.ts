@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { expect, it } from 'vitest';
-import { live } from './live.js';
+import { live, liveSuite } from './live.js';
+
+liveSuite();
 
 // The second round retired the first tree, resumed the session on a new tree and took its input; the vendor holds
 // the turn. The world host restarts and handles the same attempt again from its own records: the new tree is not
 // opened again and the input is not spent again.
-it.concurrent('opens and spends the resumed attempt once across a world host restart', () => live(async nodes => {
+it.concurrent('opens and spends the resumed attempt once across a world host restart', ctx => live(ctx, async nodes => {
   const role = await nodes.spawn(await nodes.registerAccount('codex'), 'codex');
   const first = await nodes.round(role, 'remember 青柠');
   nodes.mode('codex', 'hold');
@@ -28,7 +30,7 @@ it.concurrent('opens and spends the resumed attempt once across a world host res
 
 // The executor's supervisor goes down while the summary is being written; its trees stay. After it is back and the
 // world host reconnects, the same summary attempt finishes and the handoff applies once.
-it.concurrent('finishes the same summary attempt after the executor drops mid-writing', () => live(async nodes => {
+it.concurrent('finishes the same summary attempt after the executor drops mid-writing', ctx => live(ctx, async nodes => {
   const account = await nodes.registerAccount('codex');
   const role = await nodes.spawn(account, 'codex');
   await nodes.round(role, 'remember 青柠');

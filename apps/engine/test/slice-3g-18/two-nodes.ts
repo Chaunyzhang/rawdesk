@@ -2,20 +2,77 @@ import { tmpdir } from 'node:os';
 import type { ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { readProcessSnapshot, sameProcess } from '@rawdesk/process-platform/process-identity';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createConnection, createServer } from 'node:net';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { duplexPair } from 'node:stream';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { expect } from 'vitest';
+import { afterAll, expect, vi } from 'vitest';
 import { createLanNode } from '@rawdesk/device-transport/lan';
 import { socketDirectory, localIpcPath } from '@rawdesk/device-transport/local';
 import type { RoleAddress } from '@rawdesk/contracts/base';
 import type { RemoteOpenRound } from '@rawdesk/contracts/devices/execution';
 import type { PeerOpenContext } from '../../src/execution/peer-placement.js';
 import { remoteWorld } from './peer-world.js';
-import { world } from '../stage-2/task-4/fixture.js';
+import { fixture, world } from '../stage-2/task-4/fixture.js';
+
+const checkout = fileURLToPath(new URL('../../../../', import.meta.url));
+const load = (path: string) => import(pathToFileURL(join(checkout, 'apps/supervisor', path)).href);
+const vendorScript = fileURLToPath(new URL('./memory-vendor.cjs', import.meta.url));
+
+let modulesPromise: Promise<{
+  peerRoundRoute: any;
+  identity: any;
+  trust: any;
+  readInventory: (root: string) => Promise<any[]>;
+  installApprovalPrograms: (checkout: string, bin: string) => void;
+}> | undefined;
+function loadModules() {
+  return modulesPromise ??= (async () => {
+    const [{ peerRoundRoute }, { identity, trust }, { readInventory }, { installApprovalPrograms }] = await Promise.all([
+      'src/peer-round-route.ts', 'test/stage-3/task-17/lan-fixture.ts', 'src/inventory.ts', 'test/stage-3/slice-7/approval-programs.ts'].map(load));
+    return { peerRoundRoute, identity, trust, readInventory, installApprovalPrograms };
+  })();
+}
+
+type TwoNodesTemplate = Awaited<ReturnType<typeof createTemplate>>;
+let templatePromise: Promise<TwoNodesTemplate> | undefined;
+let templateDir: string | undefined;
+function disposeTemplate() {
+  const dir = templateDir;
+  templateDir = undefined;
+  templatePromise = undefined;
+  if (dir) rmSync(dir, { recursive: true, force: true });
+}
+process.once('exit', disposeTemplate);
+try { afterAll(disposeTemplate); } catch {}
+async function createTemplate() {
+  const modules = await loadModules();
+  const dir = mkdtempSync(join(tmpdir(), 'rd-g18-2n-tpl-'));
+  templateDir = dir;
+  try {
+    const bin = join(dir, 'bin');
+    mkdirSync(bin);
+    modules.installApprovalPrograms(checkout, bin);
+    writeFileSync(join(bin, 'driver-host.js'), 'import(' + JSON.stringify(pathToFileURL(join(checkout, 'apps/driver-host/target/src/main.js')).href) + ');');
+    writeFileSync(join(bin, 'vendor'), '#!' + process.execPath + '\nrequire(' + JSON.stringify(vendorScript) + ');\n', { mode: 0o700 });
+    const seedDb = join(dir, 'seed.db');
+    const seed = fixture();
+    try { seed.db.prepare('VACUUM INTO ?').run(seedDb); } finally { seed.db.close(); }
+    return { modules, bin, seedDb };
+  } catch (error) {
+    rmSync(dir, { recursive: true, force: true });
+    throw error;
+  }
+}
+function getTemplate() {
+  return templatePromise ??= createTemplate().catch(error => {
+    templatePromise = undefined;
+    templateDir = undefined;
+    throw error;
+  });
+}
 
 export type Open = { frame: RemoteOpenRound; context: PeerOpenContext };
 // Fields of one executor callback as the world dispatch receives it.
@@ -24,10 +81,7 @@ export type Callback = { method: string; params: any; launch: RemoteOpenRound['l
 // Two independent instance roots over a loopback pairing: a world host and an executor that runs the
 // official supervisor route, driver host, tree proxy and the memory vendor.
 export async function twoNodes(hostProcesses: Map<ChildProcess, Promise<unknown>>, drop?: (call: Callback) => boolean) {
-  const checkout = fileURLToPath(new URL('../../../../', import.meta.url));
-  const load = (path: string) => import(pathToFileURL(join(checkout, 'apps/supervisor', path)).href);
-  const [{ peerRoundRoute }, { identity, trust }, { readInventory }, { installApprovalPrograms }] = await Promise.all([
-    'src/peer-round-route.ts', 'test/stage-3/task-17/lan-fixture.ts', 'src/inventory.ts', 'test/stage-3/slice-7/approval-programs.ts'].map(load));
+  const { modules: { peerRoundRoute, identity, trust, readInventory }, bin: templateBin, seedDb } = await getTemplate();
   const root = mkdtempSync(join(tmpdir(), 'rd-g18-')), hostRoot = join(root, 'world-device', 'instances', 'instance'), execRoot = join(root, 'executor-device', 'instances', 'blue');
   const bin = join(execRoot, 'bin'), cwd = join(execRoot, 'workspace'), configDir = join(execRoot, 'profile');
   const local = { deviceId: world.deviceId, instanceId: world.instanceId }, execution = { deviceId: 'worker', instanceId: 'blue' };
@@ -99,10 +153,8 @@ export async function twoNodes(hostProcesses: Map<ChildProcess, Promise<unknown>
     for (const path of [root, sockets, hostSockets]) rmSync(path, { recursive: true, force: true });
   }
   try {
-    installApprovalPrograms(checkout, bin);
-    writeFileSync(join(bin, 'driver-host.js'), 'import(' + JSON.stringify(pathToFileURL(join(checkout, 'apps/driver-host/target/src/main.js')).href) + ');');
+    for (const name of readdirSync(templateBin)) copyFileSync(join(templateBin, name), join(bin, name), constants.COPYFILE_FICLONE);
     const executable = join(bin, 'vendor');
-    writeFileSync(executable, '#!' + process.execPath + '\nrequire(' + JSON.stringify(fileURLToPath(new URL('./memory-vendor.cjs', import.meta.url))) + ');\n', { mode: 0o700 });
     writeFileSync(join(execRoot, 'workspace-roots.json'), JSON.stringify([{ ownerDeviceId: execution.deviceId, rootId: 'builds', localPath: cwd }]));
     writeFileSync(join(execRoot, 'execution.json'), JSON.stringify({ accounts: { official: { executable, configDir, driverId: 'codex',
       driverVersion: 'observed-1', authMode: 'subscription', estimatedMicros: 5, windows: [],
@@ -125,7 +177,7 @@ export async function twoNodes(hostProcesses: Map<ChildProcess, Promise<unknown>
         return found;
       },
       release: (link, seat) => call('release', { link, seat }),
-    });
+    }, seedDb);
   } catch (error) { await close(); throw error; }
   async function live(entry: { agent?: { pid: number }; proxy?: { pid: number } }) {
     const snapshot = await readProcessSnapshot(execRoot);
@@ -155,6 +207,12 @@ export async function twoNodes(hostProcesses: Map<ChildProcess, Promise<unknown>
       expect(opens).toHaveLength(count + 1);
       const opened = opens.at(-1)!, id = attemptOf(opened);
       await callback(v => v.launch.permit.binding.round.attemptId === id && (v.params?.report ?? v.params)?.kind === 'driver.terminal', 'terminal of ' + body);
+      const checkpoint = join(execRoot, 'trees', opened.frame.launch.tree.launchId, 'driver.json');
+      await vi.waitFor(() => {
+        expect(existsSync(checkpoint)).toBe(true);
+        const state = JSON.parse(readFileSync(checkpoint, 'utf8'));
+        expect([state.reports.length, state.extraReports?.length ?? 0, !!state.active, !!state.protocolRound]).toEqual([0, 0, false, false]);
+      }, { timeout: 10_000, interval: 20 });
       return { ...opened, id, reply: fixture.rows('execution.finalEvidence').find(row => row.value.kind === 'reply' && row.value.round.attemptId === id)?.value.body };
     },
     close,

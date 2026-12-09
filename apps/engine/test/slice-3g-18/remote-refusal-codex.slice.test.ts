@@ -1,5 +1,6 @@
 import { it } from 'vitest';
-import { live } from './live.js';
+import { live, liveSuite } from './live.js';
 import { refusalCase } from './refusal-case.js';
 
-it('keeps a codex handle refused until the owner repairs it', () => live(nodes => refusalCase(nodes, 'codex')), 30_000);
+liveSuite();
+it('keeps a codex handle refused until the owner repairs it', ctx => live(ctx, nodes => refusalCase(nodes, 'codex')), 30_000);
