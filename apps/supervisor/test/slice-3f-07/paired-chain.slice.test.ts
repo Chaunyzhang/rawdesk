@@ -168,11 +168,11 @@ it('returns the original worker file and both claims to the owner after the othe
       kind: 'message', value: expect.objectContaining({ causeId: parent.assignment.assignmentId, commandId: main.commandId }),
     }));
     const report = '工作室已交付验收记录。\n' + text + '\n' + [ref.digest, commandId, sub.commandId, main.commandId].join('\n');
-    await call(raw, ['conversation', 'send'], { messageId: 'owner-record', body: report, recipients: [] });
-    expect((await query(A, raw, 'conversation.read', { conversationId: 'owner/ceo' })).entries)
-      .toContainEqual(expect.objectContaining({
-        kind: 'message', value: expect.objectContaining({ messageId: 'owner-record', body: report }),
-      }));
+    await expect(call(raw, ['conversation', 'send'], { messageId: 'owner-record', body: report, recipients: [] }))
+      .rejects.toThrow(/INVALID_ARGUMENT/);
+    expect((await query(A, raw, 'conversation.read', { conversationId: 'owner/ceo' })).entries
+      .filter((e: { kind: string }) => e.kind === 'message')
+      .map((e: { value: { messageId: string } }) => e.value.messageId)).toEqual(['start']);
     const closing = await query(A, a.world, 'budget.read', { scope: 'world', worldId: a.id });
     expect(closing.world).toMatchObject({ used: opening.world.used, reserved: opening.world.reserved });
     if (process.env.RAWDESK_F07_PROOF === '1') {
