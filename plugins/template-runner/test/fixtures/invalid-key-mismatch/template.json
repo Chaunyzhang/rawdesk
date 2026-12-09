@@ -1,0 +1,15 @@
+{
+  "displayName": "键名对不上测试",
+  "nodeKinds": {},
+  "nodes": [],
+  "roles": ["alpha"],
+  "hierarchyLinkKinds": ["link"],
+  "relations": [
+    {
+      "kind": "link",
+      "from": { "kind": "role", "key": "alpha" },
+      "to": { "kind": "role", "key": "missing-role" }
+    }
+  ],
+  "constraints": []
+}

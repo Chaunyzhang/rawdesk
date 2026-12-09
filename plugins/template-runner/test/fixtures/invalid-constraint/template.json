@@ -1,0 +1,15 @@
+{
+  "displayName": "约束写错测试",
+  "nodeKinds": {},
+  "nodes": [],
+  "roles": ["alpha"],
+  "hierarchyLinkKinds": [],
+  "relations": [],
+  "constraints": [
+    {
+      "ops": ["delegate"],
+      "direction": "diagonal",
+      "allowRaw": true
+    }
+  ]
+}

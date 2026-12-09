@@ -1,0 +1,8 @@
+{
+  "id": "template-company",
+  "version": "0.1.0",
+  "name": "公司模板",
+  "description": "【待产品定】按业务、部门与 Leader / PM / Worker 协作的公司组织模板。",
+  "kind": "template",
+  "requires": ["template-runner@1"]
+}
