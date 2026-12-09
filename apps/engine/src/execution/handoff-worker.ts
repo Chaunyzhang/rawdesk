@@ -18,11 +18,11 @@ import { currentRef, releaseUnsentAttempt, type Occupant } from '@rawdesk/occupa
 import { saveRoleRelations } from '@rawdesk/occupancy/applied-settings';
 import { beginHandoff, endSummary, handoffRef, placementReceipt, publishHandoff, readSummary, summaryRef, summaryWaitMs,
   type PlacementHandoff, type SummaryHandoff } from '@rawdesk/occupancy/handoff';
-import { summaryHandoffInput, type CarryTarget, type HandoffEncoder } from '@rawdesk/occupancy/handoff-input';
+import { measurementUnit, summaryHandoffInput, type CarryTarget, type HandoffEncoder } from '@rawdesk/occupancy/handoff-input';
 import type { Commit } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
 import { holder } from './broker.js';
-import { prepareHandoffMaterial, summaryCapacity, summaryPrompt } from './handoff-material.js';
+import { prepareHandoffMaterial, summaryCapacity, summaryLimit, summaryPrompt } from './handoff-material.js';
 import { batchRef } from './ingest.js';
 import { mailNotSent } from './intervene.js';
 import { releaseExitedResources } from './subagent-reports.js';
@@ -166,7 +166,8 @@ export function placementCommands(db: DatabaseSync, services: PlacementServices)
         const { mode: _clear, ...base } = prepareHandoffMaterial(db, tx, { role, selection, mode: 'clear' });
         const capacity = profile.carry && summaryCapacity(profile.carry, base, profile.encoder);
         return { settings, changes, input: { base, waitUntil: now() + summaryWaitMs, ...(capacity && { capacity }),
-          ...(capacity && capacity.room > 0 && { prompt: summaryPrompt(handoffId, capacity.room, capacity.unit) }) } };
+          ...(capacity && summaryLimit(capacity) > 0 && {
+            prompt: summaryPrompt(handoffId, summaryLimit(capacity), capacity.unit, !!capacity.target.calibration) }) } };
       }
       if (profile.workspace) changes.rows.push(...seatChange(tx, role, target.generation, profile.execution, profile.workspace).rows);
       if (mode === 'clear') return { settings, changes, input: prepareHandoffMaterial(db, tx, { role, selection, mode }) };
@@ -363,7 +364,7 @@ export function summaryWorker(db: DatabaseSync, commit: Commit, services: Placem
       generation: record.generation + 1, sourceWatermark: record.sourceWatermark });
     // The target's current configuration must be the one the reply was measured for.
     if (!resolved || 'error' in resolved || resolved.carry?.configurationDigest !== capacity.target.configurationDigest ||
-        (resolved.encoder?.version ?? 'utf8-bytes-v1') !== capacity.unit) return 'capacityUnknown';
+        measurementUnit(resolved.carry, resolved.encoder) !== capacity.unit) return 'capacityUnknown';
     const first = summaryHandoffInput({ handoffId: record.handoffId, target: capacity.target, input: summary.base, reply }, resolved.encoder);
     if (!first.ok) return first.reason;
     const current = tx.readRow(currentRef(record.role))?.value as Occupant | undefined;
@@ -384,7 +385,7 @@ export function summaryWorker(db: DatabaseSync, commit: Commit, services: Placem
       const { outcome, capacity, phase } = latest;
       const attempt = latest.attemptId ? tx.readRow(attemptRef(latest.attemptId))?.value as RoundAttempt | undefined : undefined;
       const reason = outcome ? ('reason' in outcome ? outcome.reason : ready(tx, latest, outcome.reply)) :
-        !capacity ? 'capacityUnknown' : capacity.room <= 0 ? 'inputTooLarge' :
+        !capacity ? 'capacityUnknown' : summaryLimit(capacity) <= 0 ? 'inputTooLarge' :
         // The summary round was returned unsent for a reason other than its session.
         attempt?.state === 'released' ? 'roundFailed' :
         phase === 'waiting' && nowMs >= latest.waitUntil ? 'waitTimeout' :
