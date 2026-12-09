@@ -618,16 +618,18 @@ function requestFinding(db: DatabaseSync, tx: TransactionReader, params: Harness
   }
   if (originalRequestId === intent.intentId) {
     if (attempt.terminalSourceId) return { state: 'confirmed', sourceRef: attempt.terminalSourceId };
-    const noticeId = JSON.stringify(['execution.invalidReport', round.attemptId]);
-    const notice = tx.readRow({ domain: 'owner-inbox.item', id: noticeId });
+    // A local round with an unrecorded result has no card (boss 2026-12-09); its recorded reason is the evidence.
+    const card = JSON.stringify(['execution.invalidReport', round.attemptId]);
+    const noticeId = tx.readRow({ domain: 'owner-inbox.item', id: card }) ? card
+      : tx.readRow({ domain: 'execution.lostRound', id: round.attemptId }) ? JSON.stringify(['execution.lostRound', round.attemptId]) : undefined;
     const hold = tx.readRow({ domain: 'budget.reservation', id: intent.intentId })!.value;
     if (attempt.state === 'released' || hold.rejectedRequestId === originalRequestId) {
       const interrupt = tx.readRow(interruptRef(round.attemptId))?.value as InterruptReceipt | undefined;
       const sourceRef = typeof hold.rejectedRequestId === 'string' ? hold.rejectedRequestId :
-        interrupt?.commandId ?? (notice ? noticeId : intent.intentId);
+        interrupt?.commandId ?? noticeId ?? intent.intentId;
       return { state: 'notApplied', sourceRef };
     }
-    if (attempt.state === 'needsReconciliation' || attempt.state === 'terminated') return { state: 'unknown', ...(notice && { sourceRef: noticeId }) };
+    if (attempt.state === 'needsReconciliation' || attempt.state === 'terminated') return { state: 'unknown', ...(noticeId && { sourceRef: noticeId }) };
     if (!sameInstance(attempt.binding.execution, tx.world)) {
       const execution = attempt.binding.execution;
       const trust = readWorldTrust(tx, execution);

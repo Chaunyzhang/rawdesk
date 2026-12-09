@@ -81,6 +81,17 @@ export function returnUnsentDelivery(tx: Reader, messageId: string, round: Round
   return deliveryChange(ref, stored.version, { commandId: prior.commandId, message: prior.message, state: 'nextRound' });
 }
 
+// The round's process is gone and nobody can tell how far its letters got. The role's own Agent takes them
+// over in its next round, told that they may already be handled. Consumption stays final.
+export function returnUnconfirmedDelivery(tx: Reader, messageId: string, round: RoundRef) {
+  const ref = roundDeliveryRef(messageId, round.role);
+  const stored = tx.readRow(ref);
+  if (!stored) return;
+  const prior = stored.value as MessageDelivery;
+  if (!isDeepStrictEqual(prior.round, round) || prior.state === 'consumed' || prior.state === 'queued' || prior.state === 'nextRound') return;
+  return deliveryChange(ref, stored.version, { commandId: prior.commandId, message: prior.message, state: 'nextRound' });
+}
+
 function deliveryChange(ref: ReturnType<typeof roundDeliveryRef>, version: number, evidence: MessageDelivery) {
   const { message, round, state } = evidence;
   const event = { eventId: JSON.stringify([ref.domain, ref.id, version + 1]), kind: ref.domain, target: message.role,

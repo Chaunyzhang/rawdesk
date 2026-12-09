@@ -17,7 +17,7 @@ import { reconcileAction } from '../../../src/execution/provider-requests.js';
 import { worldCommit } from '../../../src/runtime/writer-commands.js';
 import { account, business, ceo, editor, fixture, global, host, office, owner, repo, world } from '../../stage-2/task-4/fixture.js';
 
-it.each([false, true])('K048a K056 restart after local dispatch before tree identity, permit used = %s', used => {
+it.each([false, true])('K048a K056 restart after local dispatch before tree identity, permit used = %s', async used => {
   const root = mkdtempSync(join(tmpdir(), 'rd-f05-open-')), path = join(root, 'world.sqlite');
   let db = openWorldDatabase({ path, world });
   onTestFinished(() => { try { if (db.isOpen) db.close(); } finally { rmSync(root, { recursive: true, force: true }); } });
@@ -44,28 +44,36 @@ it.each([false, true])('K048a K056 restart after local dispatch before tree iden
   const state = { active: true, closing: false, relinquished: false };
   const read = (domain: string, id: string) => commit('inspect', tx => tx.readRow({ domain, id }));
   const wake = vi.fn(async () => {});
+  const releaseTree = vi.fn(async () => {});
   const scheduler = mailSchedule({ options: { instance: host, launch: 'new-engine', buildId: 'build', previous: [],
     presets: '', endpoint: { instanceRoot: '', instanceId: host.instanceId }, build: { buildId: 'build', artifactDigest: '1'.repeat(64) } },
     world, db, state, commit, committed: { postMessage() {} },
-    forget() {}, liveControls: new Map(), wake });
+    forget() {}, liveControls: new Map(), releaseTree, wake });
   try {
     scheduler.recover();
+    // Boss 2026-12-09: a used round whose engine quit before it knew the round's process stops its tree first, then hands over.
+    if (used) await vi.waitFor(() => expect(read('occupancy.attempt', round.attemptId)?.value.state).toBe('terminated'));
     const result = read('occupancy.attempt', round.attemptId);
-    expect(result?.value.state).toBe(used ? 'needsReconciliation' : 'released');
+    expect(result?.value.state).toBe(used ? 'terminated' : 'released');
+    if (used) expect(releaseTree).toHaveBeenCalledWith({ role: editor, occupancyGeneration: round.occupancyGeneration, tree: frame.tree });
+    expect(releaseTree).toHaveBeenCalledTimes(used ? 1 : 0);
     expect(read('budget.reservation', frame.permit.intentId)?.value.state).toBe(used ? 'settled' : 'released');
-    const input = inputRef(deliveryRef('original-mail', editor.roleId));
-    expect(read(input.domain, input.id)?.value.attemptId).toBe(used ? round.attemptId : null);
+    const delivery = deliveryRef('original-mail', editor.roleId);
+    const input = inputRef(delivery);
+    expect(read(input.domain, input.id)?.value.attemptId).toBeNull();
+    expect(read('execution.handOver', delivery.id)?.value).toEqual(used ? expect.objectContaining({ fromAttemptId: round.attemptId, count: 1 }) : undefined);
+    expect(db.prepare(`SELECT count(*) AS n FROM current_rows WHERE domain='owner-inbox.item' AND value_json ->> '$.status'='open'`).get()?.n).toBe(used ? 0 : 1);
     scheduler.recover();
     expect(read(attemptRef(round.attemptId).domain, round.attemptId)).toEqual(result);
     expect(db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='occupancy.attempt'").get()?.n).toBe(1);
+    expect(wake).toHaveBeenCalledWith(editor, undefined, undefined);
     if (used) {
-      expect(wake).not.toHaveBeenCalled();
       const disposition = (value: 'check' | 'abandon') => execute(writer, { protocolMajor: 1, method: 'actions.reconcile',
         target: editor, commandId: randomUUID(), params: { originalRequestId: frame.permit.intentId, round, disposition: value } },
       owner, reconcileAction(db));
       expect(disposition('check')).toMatchObject({ result: { state: 'unknown' } });
       expect(disposition('abandon')).toMatchObject({ result: { state: 'abandoned' } });
-    } else expect(wake).toHaveBeenCalledWith(editor, undefined, undefined);
+    }
     const presets = fileURLToPath(new URL('../../../../../presets/', import.meta.url));
     const send = interventionMailHandler(mailHandlers(presets, world)('conversation.send'));
     expect(execute(writer, { commandId: 'neighbor', protocolMajor: 1, method: 'conversation.send', target: world,
