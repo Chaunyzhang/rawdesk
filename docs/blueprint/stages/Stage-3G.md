@@ -130,6 +130,9 @@ flowchart LR
 | `apps/engine/src/execution/work-commands.ts` | G12 → DLG1 |
 | `apps/engine/src/mcp/server.ts` | G01 → DLG1 |
 | `apps/engine/test/stage-3/task-delegate/**`、`presets/default/roles/worker.json`（只改 contextHint 一句，与 ORG1 并行例外）（开源仓 #30 派活一步到位，产品提交、研发审查合入，协调 550） | DLG1 |
+| `packages/driver-claude/src/{control.ts,activity.ts,events.ts,pre-tool.ts}`、`apps/driver-host/src/{permission.ts,child-observations.ts,subagent-text.ts,checkpoint.ts,session.ts,claude-host.ts,reattach.ts,sessions.ts}`、`apps/supervisor/src/{host-tools.ts,host-session.ts}`、`packages/system-integrations/src/git/managed-tools.ts`、`packages/command-runtime/src/managed-action.ts`、`apps/engine/src/execution/{managed-tool-admission.ts,approval-commands.ts,provider-requests.ts}`（I27 第 2a 段：后台子代理在父轮结束后的审批闭环；`subagent-text.ts` 新建，集中放新句子；前任归属见各自原行，RES1、G05 等均已合入，协调 554） | I27 |
+| `apps/engine/src/execution/dispatch.ts`（只改第 241 行附近，接收重连后的 `driver.meterReading`）、`apps/engine/src/execution/round-activity.ts`（只改 `sourceDomains` 与 `sequence` 两处）（协调 554） | I27 |
+| `packages/driver-claude/test/stage-3/task-i27/**`、`apps/driver-host/test/stage-3/task-i27/**`、`apps/supervisor/test/stage-3/task-i27/**`、`apps/engine/test/stage-3/task-i27/**`、`apps/supervisor/test/slice-i27/**`（协调 554） | I27 |
 | `apps/engine/test/stage-3/task-i23/**`、`apps/driver-host/test/stage-3/task-i23/**`、`apps/supervisor/test/stage-3/task-i23/**`、`apps/driver-host/test/slice-i23/**`、`packages/driver-{claude,codex,agy}/src/models.ts`（新建，含各自 package.json 导出）、`apps/driver-host/src/{model-probe.ts,main.ts,vendor-session.ts}`、`apps/supervisor/src/{vendor-hosts.ts,agent-discovery.ts,agent-inventory.ts,account-probe.ts}`、`apps/engine/src/execution/agent-models.ts`（新建）（开源仓 #23 第一批：只读模型表，协调 547） | I23 |
 | `packages/contracts/schema/harness.json` | G05 → G18 → I23 |
 | `apps/engine/src/execution/agent-commands.ts` | G05 → G12 → I23 |
@@ -159,7 +162,7 @@ flowchart LR
 | `scripts/performance/3g/{lib.mjs,verify-equivalence.mjs}` | G02 → G06 → G15 |
 | `scripts/performance/3g/{run-bench.mjs,seed-dbs.mjs}` | G02 → G15 |
 | `packages/domains/organization/test/slice-3g-03/**`、`packages/domains/organization/test/stage-3/task-3g-03/**` | G03 |
-| `packages/domains/organization/src/world-preset.ts` | G03 → G04 → G05 → G12 → ORG1 ∥ DLG1（并行例外，协调 550：DLG1 只改内嵌预设的 contextHint 一句） |
+| `packages/domains/organization/src/world-preset.ts` | G03 → G04 → G05 → G12 → ORG1 ∥ DLG1（并行例外，协调 550：DLG1 只改内嵌预设的 contextHint 一句） → PR32（协调 553：只改内嵌 RAW、Leader、PM 的 contextHint 一句） |
 | `apps/engine/src/runtime/writer-config.ts`、`apps/engine/test/slice-3g-04/**`、`apps/engine/test/stage-3/task-3g-04/**`、`apps/tree-proxy/src/delivery_timing.rs`、`packages/command-runtime/src/skill-commands.ts`、`packages/domains/organization/src/settings.ts`、`presets/default/roles/{ceo.json,worker.json}` | G04 |
 | `packages/command-runtime/src/organization-ports.ts` | G04 → G05 |
 | `packages/domains/organization/src/preset.ts` | G04 → G05 → ORG1（协调 552：`applyWorldPreset` 返回类型收窄为必带 workspace） |
@@ -176,7 +179,7 @@ flowchart LR
 | `apps/engine/src/mcp/tool-schema.ts` | G04 → G05 → G11 → G12 → G14 → G18 → DSP1 ∥ I26（并行例外，协调 543：DSP1 只改派单和投递状态两段，I26 只改 conversation_send 一段） → DLG1（协调 550：派活一步到位，DSP1、I26 已合入） |
 | `apps/engine/src/execution/role-input.ts`、`packages/command-runtime/src/organization-commands.ts`、`packages/domains/organization/src/relations.ts` | G04 → G05 → G12 → ORG1 |
 | `packages/domains/organization/src/workers.ts` | G04 → G05 → G12 |
-| `presets/default/roles/{leader.json,pm.json,raw.json}` | G04 → G12 ∥ ORG1 ∥ DLG1（并行例外，协调 550：DLG1 只改 contextHint 一句，ORG1 只删岗位级业务规则） |
+| `presets/default/roles/{leader.json,pm.json,raw.json}` | G04 → G12 ∥ ORG1 ∥ DLG1（并行例外，协调 550：DLG1 只改 contextHint 一句，ORG1 只删岗位级业务规则） → PR32（协调 553：只在 contextHint 加一句交货后收回临时 Worker） |
 | `presets/default/world.json` | G04 → G12 |
 | `packages/domains/organization/test/task-3/preset.test.ts` | G12 |
 | `packages/domains/organization/test/stage-3/task-3g-03/test-presets.ts` | G03 → G12 |

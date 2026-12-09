@@ -13,7 +13,7 @@ import { approvalFor, approvalIdFor, approvalRef, consume, rules, matchesRule } 
 import { checkHarnessCaller, type HarnessRequest } from '@rawdesk/command-runtime/harness-ports';
 import type { CommandHandler } from '@rawdesk/command-runtime/execute';
 import { currentHandoff, currentWriter } from '@rawdesk/command-runtime/activation';
-import { recheckManagedApproval, interceptManagedAction, refreshManagedApproval, type LiveManagedAction } from '@rawdesk/command-runtime/managed-action';
+import { childRequestLiveness, recheckManagedApproval, interceptManagedAction, refreshManagedApproval, type LiveManagedAction } from '@rawdesk/command-runtime/managed-action';
 import type { DomainChanges, TransactionReader, WriteTransaction } from '@rawdesk/command-runtime/ports';
 import type { AuthenticatedRoundLink } from '@rawdesk/command-runtime/round-ports';
 import type { ActionResult, ApprovalDecision, ManagedAction } from '@rawdesk/contracts/approval';
@@ -159,12 +159,20 @@ export function closeProviderRequests(db: DatabaseSync, tx: TransactionReader, a
   for (const request of requests) {
     if (request.form) rows.push(...resolvedForm(tx, String(request.id)));
     if (typeof request.action === 'string') {
-      if (nativePermission(tx, request.action)?.child) continue;
+      if (nativePermission(tx, request.action)?.child || liveChildRequest(tx, request.action)) continue;
       const id = approvalIdFor(request.action);
       if (tx.readRow(approvalRef(id))) rows.push(...(refreshManagedApproval(tx, id, () => undefined, nowMs).rows ?? []));
     }
   }
   return rows;
+}
+
+// A hook-based background subagent (no reply header) keeps its card after its round's terminal while it runs.
+export function liveChildRequest(tx: Pick<TransactionReader, 'world' | 'readRow'>, actionId: string) {
+  const request = (tx.readRow({ domain: 'approvals.action', id: actionId })?.value as ManagedAction | undefined)?.binding.request;
+  if (request?.kind !== 'vendor' || !request.target || !request.vendorRequestId) return false;
+  const child = childRequestLiveness(tx, request.target, request.vendorRequestId);
+  return !!child && 'attempt' in child;
 }
 
 // Index the original observation; the approval, decision and consumption still belong to the action ledger.

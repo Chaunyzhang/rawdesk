@@ -18,7 +18,8 @@ import type { TreeChallenge, TreeOutput } from '@rawdesk/contracts/tree';
 import { claudeDriverVersion, type TreeProcessPort } from '@rawdesk/driver-claude/sdk';
 import type { ClaudeOpeningContext } from '@rawdesk/driver-claude/capabilities';
 import { type ExecutionFrame, type OpenRound as HarnessOpen, type LiveExecution } from '@rawdesk/contracts/harness';
-import { CheckpointFile } from './checkpoint.js';
+import { CheckpointFile, claudeRequests } from './checkpoint.js';
+import { childToolLive } from './child-observations.js';
 import { markHostOpen } from './open-timing.js';
 import type { EngineConnection } from './engine-link.js';
 import { claudeAccountStatus } from './account-probe.js';
@@ -112,7 +113,8 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
     return reports.length === 0 && !extraReports?.length;
   }
   async function retireIfDrained(owner: EngineConnection) {
-    if (attached !== owner || retiring || connection !== owner || checkpoint.snapshot().active || !drained()) return;
+    if (attached !== owner || retiring || connection !== owner || checkpoint.snapshot().active || !drained() ||
+        claudeRequests(checkpoint.snapshot()).length) return;
     retiring = true;
     await call('retire');
     await (initial.recovery ? session.finished : vendorEOF.promise);
@@ -172,15 +174,22 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
       void verified.catch(mcpReady.reject);
       async function* output() {
         await verified;
+        const rejectIfRefused = () => {
+          if (initial.resume && vendorText.includes('No conversation found with session ID: ' + initial.resume.vendorSessionId)) {
+            resumeRefused.reject(new Error('Resume refused: missingSession'));
+          }
+        };
         try {
           for await (const frame of pipe!.output) {
-            if (initial.resume && vendorText.length < 65536) vendorText += Buffer.from(frame.bytesBase64, 'base64').toString('utf8');
+            if (initial.resume && vendorText.length < 65536) {
+              vendorText += Buffer.from(frame.bytesBase64, 'base64').toString('utf8');
+              rejectIfRefused();
+            }
             yield frame;
           }
         }
         finally {
-          if (initial.resume && vendorText.includes('No conversation found with session ID: ' + initial.resume.vendorSessionId))
-            resumeRefused.reject(new Error('Resume refused: missingSession'));
+          rejectIfRefused();
           vendorEOF.resolve(); events.emit('exit', null, null);
         }
       }
@@ -231,12 +240,17 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
     },
     async admit(action, signal) {
       // The writer must already have the original vendor evidence before it can open a card.
-      const report = checkpoint.snapshot().reports.find(({ report }) => report.kind === 'driver.approvalPending' &&
+      const state = checkpoint.snapshot();
+      const report = state.reports.find(({ report }) => report.kind === 'driver.approvalPending' &&
         report.vendorRequestId === action.request.vendorRequestId);
-      if (report && lastAck !== report.id) await once(reports, report.id, { signal });
+      // A subagent's card also needs the engine to have paired the request with that child.
+      const child = action.child && state.extraReports?.find(({ report }) => report.kind === 'driver.subagent' &&
+        report.event === 'approvalPending' && report.requestId === action.request.vendorRequestId);
+      for (const entry of [child, report]) if (entry && lastAck !== entry.id) await once(reports, entry.id, { signal });
       signal.throwIfAborted();
       return call<ClaudeAdmission>('permission', { binding: claudeActionBinding(action), cwd: action.cwd,
-        tool: action.tool, input: action.input, coverage: action.coverage, generation: connection.generation });
+        tool: action.tool, input: action.input, coverage: action.coverage, generation: connection.generation,
+        ...(action.child && { child: true }) });
     },
     bindWrapperDispatch: (action, dispatch) => call<void | string>('bindDispatch', {
       actionId: action.actionId, consumptionId: dispatch.consumption.consumptionId }),
@@ -325,9 +339,11 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
         header: FrameHeader; request: VendorInvocation; pending: boolean };
       try {
         session.engine.require(connection, header);
-        const live = checkpoint.snapshot().active?.live;
+        const state = checkpoint.snapshot();
+        const live = state.active?.live;
         const result = isDeepStrictEqual(live?.target, request.target) && (!needsPending ||
-          live?.pendingRequests.some(p => p.vendorRequestId === request.vendorRequestId && p.toolCallId === request.toolCallId));
+          live?.pendingRequests.some(p => p.vendorRequestId === request.vendorRequestId && p.toolCallId === request.toolCallId)) ||
+          childToolLive(state, request, needsPending);
         send({ method: 'toolProbed', id: message.id, result });
       } catch (error) { send({ method: 'toolProbed', id: message.id, error: String(error) }); }
       return;

@@ -11,8 +11,8 @@ import { parameterDigest, withdrawRequest, type AppliedConfig } from '@rawdesk/d
 import { denyPreToolUse, type PreToolRound, type PreToolUseHooks } from '@rawdesk/driver-claude/pre-tool';
 import { attachClaude, listedPermissions, type AttachedPipe } from '@rawdesk/driver-claude/reattach';
 import { claudeDriverVersion, type PermissionCall, type PermissionDecision, type SessionConfig } from '@rawdesk/driver-claude/sdk';
-import { CheckpointFile, enqueueHarnessReport, enqueue, reconcileResultUsage, type ModelUsageDifferences, type SessionCheckpoint } from './checkpoint.js';
-import { recordClaudeReports } from './child-observations.js';
+import { CheckpointFile, claudeRequests, enqueueHarnessReport, enqueue, reconcileResultUsage, waitingClaudeHook, type ModelUsageDifferences, type SessionCheckpoint } from './checkpoint.js';
+import { answeredClaudeRequest, claudeControlRequest, claudeSelfWake, recordClaudeReports, reportSession, withdrawClaudeRequests } from './child-observations.js';
 import { checkHeader } from './engine-link.js';
 
 function pendingHook(round?: PreToolRound) {
@@ -59,7 +59,7 @@ export class SessionHandoff {
     for (;;) {
       this.signal.throwIfAborted();
       const state = this.store.snapshot();
-      if (!this.busy && !this.pipe.hasUnreadOutput() && !pendingHook(state.active)) {
+      if (!this.busy && !this.pipe.hasUnreadOutput() && !pendingHook(state.active) && !waitingClaudeHook(state)) {
         if (prepare) {
           await Promise.race([prepare(), this.ended.promise]);
           prepare = undefined;
@@ -92,9 +92,8 @@ export async function openAttachedPipe(sockets: string, tree: AttachedPipe['tree
   const reader = createInterface({ input: output });
   output.once('close', () => reader.close());
   // This socket carries no reply bytes. Observe its peer's FIN even when
-  // there is no write in flight and the output socket is still open.
+  // there is no write in flight; keep output open so spooled frames drain cleanly.
   input.resume();
-  void closed.then(() => output.destroy());
   reader.on('line', () => unread++);
   const lines = reader[Symbol.asyncIterator]();
   async function* frames() {
@@ -145,12 +144,19 @@ export function reattachSession(store: CheckpointFile, verified: TreeIdentityRep
 
   const inherited = initial.active?.live.pendingRequests ?? [];
   const oldHooks = (initial.active as PreToolRound | undefined)?.preToolUse ?? [];
-  const lostHookIds = new Set(oldHooks.map(hook => hook.vendorRequestId));
-  const lostTools = new Set(inherited.filter(req => lostHookIds.has(req.vendorRequestId)).map(req => req.toolCallId));
+  // A subagent's unanswered PreToolUse lost its SDK callback with the old host, even after its round ended.
+  const childHooks = claudeRequests(initial).filter(([, entry]) => entry.kind === 'claudePreToolUse' && entry.state === 'waiting');
+  const lostHookIds = new Set([...oldHooks.map(hook => hook.vendorRequestId), ...childHooks.map(([, entry]) => entry.vendorRequestId)]);
+  const lostTools = new Set([...inherited.filter(req => lostHookIds.has(req.vendorRequestId)).map(req => req.toolCallId),
+    ...childHooks.map(([, entry]) => entry.toolCallId)]);
   const deciding = new Set<string>();
   const handoff = new SessionHandoff(store, pipe);
   function current(call: PermissionCall) {
     const state: RecoveryState = store.snapshot();
+    const child = claudeRequests(state).find(([, entry]) => entry.kind === 'claudeCanUseTool' && entry.state === 'waiting' &&
+      entry.vendorRequestId === call.requestId)?.[1];
+    if (child) return !call.signal.aborted && child.toolCallId === call.toolUseId &&
+      child.parameterDigest === parameterDigest(call.tool, call.input) ? child.target : undefined;
     const live = state.active?.live;
     if (!live || call.signal.aborted || !live.pendingRequests.some(req => req.vendorRequestId === call.requestId &&
         req.toolCallId === call.toolUseId && req.parameterDigest === parameterDigest(call.tool, call.input))) return;
@@ -207,14 +213,27 @@ export function reattachSession(store: CheckpointFile, verified: TreeIdentityRep
           const msg = JSON.parse(line);
           const round = state.active;
           const opening = ports.opening?.();
+          const observedAtMs = Date.now();
+          if (claudeControlRequest(state, msg, observedAtMs, reportSession(state, opening?.session))) continue;
+          const turn = state.selfWake?.turn?.id;
           const applied = opening ? { ...config, opening,
             accountState: (fact: Omit<import('@rawdesk/contracts/driver').AccountReport, 'header'>) => enqueueHarnessReport(state, fact) } : config;
-          const reports = translateClaudeControlLine(round, applied, line, frame.sequence, Date.now(),
+          const reports = translateClaudeControlLine(round, applied, line, frame.sequence, observedAtMs,
             round ? reading => reconcileResultUsage(state, round.live.consumptionId, reading, ports.modelUsageDifferences) : undefined, state);
           recordClaudeReports(state, reports, line, frame.sequence, opening?.session);
           if (reports.some(report => report.kind === 'driver.terminal')) delete state.active;
+          if (!round) claudeSelfWake(state, line, turn, frame.sequence, observedAtMs, ports.modelUsageDifferences, opening?.session);
           if (msg.type === 'control_response') {
             const listed = listedPermissions(msg, initializeId);
+            if (listed && initializeId) {
+              // The CLI lists only can_use_tool. A subagent's PreToolUse ended with the old host;
+              // an answered one stays only while its can_use_tool is still listed.
+              const kept = (toolCallId: string, digest: string, id?: string) => listed.some(req => req.toolCallId === toolCallId &&
+                req.parameterDigest === digest && (id === undefined || req.vendorRequestId === id));
+              withdrawClaudeRequests(state, 'disconnected', entry => entry.kind === 'claudeCanUseTool'
+                ? !kept(entry.toolCallId, entry.parameterDigest, entry.vendorRequestId)
+                : entry.state !== 'admitted' || !kept(entry.toolCallId, entry.parameterDigest));
+            }
             if (listed && initializeId && target) {
               // The CLI can cancel the orphan or end its round before replying
               // to initialize. Its original ID still belongs in the recovery record.
@@ -243,6 +262,7 @@ export function reattachSession(store: CheckpointFile, verified: TreeIdentityRep
     },
     async answered(id, ok) {
       await store.update((state: RecoveryState) => {
+        answeredClaudeRequest(state, id, ok);
         const round = state.active;
         if (!round) return;
         const { live } = round;
@@ -254,7 +274,7 @@ export function reattachSession(store: CheckpointFile, verified: TreeIdentityRep
         }
       });
       deciding.delete(id);
-      if (!ok) ports.flush();
+      ports.flush();
     },
   });
   return { ...sdk, handoff };
