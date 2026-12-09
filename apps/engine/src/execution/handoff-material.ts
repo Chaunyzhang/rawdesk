@@ -13,7 +13,7 @@ import { originalId } from '@rawdesk/memory/originals';
 import { relationId } from '@rawdesk/memory/relations';
 import type { FirstInput } from '@rawdesk/occupancy/handoff';
 import {
-  carryHandoffInput, clearHandoffInput, type CarryTarget, type HandoffCandidate, type HandoffEncoder,
+  carryHandoffInput, clearHandoffInput, summaryRoom, type CarryTarget, type HandoffCandidate, type HandoffEncoder,
   type HandoffBaseInput, type HandoffMaterial, type HandoffMaterialKind, type HandoffSource,
 } from '@rawdesk/occupancy/handoff-input';
 import { workRecordId } from '@rawdesk/search-views/original-links';
@@ -563,8 +563,22 @@ function mailboxTools({ mailbox, memoryTools }: HandoffBaseInput) {
 }
 
 export function handoffPrompt(first: FirstInput) {
-  const input = first.mode === 'carry' ? first.input : first;
-  return [input.settings, mailboxTools(input), first.mode === 'carry' && first.input.body].filter(Boolean).join('\n\n');
+  const input = first.mode === 'clear' ? first : first.input;
+  return [input.settings, mailboxTools(input), first.mode !== 'clear' && first.input.body].filter(Boolean).join('\n\n');
+}
+
+// Room for the outgoing Agent's reply in the successor's first prompt, measured as the final check measures it.
+export function summaryCapacity(target: CarryTarget, input: HandoffBaseInput, encoder?: HandoffEncoder) {
+  const effective = { ...target, toolDescriptions: target.toolDescriptions + (input.settings ? '\n\n' : '') + mailboxTools(input) + '\n\n' };
+  return { target: effective, room: summaryRoom(effective, input, encoder), unit: encoder?.version ?? 'utf8-bytes-v1' };
+}
+
+// The only input of the summary round. It reuses the occurrence prompt and is identified by the handoff ID.
+export function summaryPrompt(handoffId: string, room: number, unit: string) {
+  return ['系统交接请求（交接号 ' + handoffId + '）：这个岗位要换一个新的 Agent 接手。',
+    '请直接在这次回复里写交接摘要：你在做什么、做到哪一步、接下来要做什么。新 Agent 上岗时只会看到这次回复的全文，需要更多细节时会自己查记忆。',
+    '不要处理来信，也不要调用工具改动任何东西。',
+    '回复全文不能超过 ' + room + ' 个计量单位（计量方式 ' + unit + (unit === 'utf8-bytes-v1' ? '，按 UTF-8 字节计' : '') + '），超出时交接失败。'].join('\n');
 }
 
 // Prepare under the world writer's snapshot. Reuse the saved package on retry.

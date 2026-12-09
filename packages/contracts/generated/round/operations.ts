@@ -48,7 +48,7 @@ export interface OperationTypes {
   };
   "occupancy.status": {
     target: import("../base/types.js").RoleAddress;
-    params: Record<string, never>;
+    params: import("./types.js").OccupancyStatusParams;
     result: import("./types.js").OccupancyStatus;
   };
 }

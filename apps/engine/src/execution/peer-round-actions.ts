@@ -4,7 +4,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { getValidator } from '@rawdesk/contracts/driver/validate';
 import { getValidator as treeValidator } from '@rawdesk/contracts/tree/validate';
 import { type OpenRound, openRoundDigest } from '@rawdesk/contracts/harness';
-import type { DriverCheckpoint } from '@rawdesk/contracts/driver';
+import type { DriverCheckpoint, OpenRoundRejected } from '@rawdesk/contracts/driver';
 import { type WriteTransaction } from '@rawdesk/command-runtime/ports';
 import { rejectRound } from '@rawdesk/command-runtime/admit-round';
 import { roundDeliveryRef, returnUnsentDelivery } from '@rawdesk/conversations/delivery';
@@ -14,6 +14,7 @@ import { lookupIssuedIntervention } from './intervene.js';
 import { confirmRoundReconnect, confirmTree, consumeOpenPermit, markUnconfirmed } from './dispatch.js';
 import { budgetFor } from './round-config.js';
 import { resolveInvalidReport } from './ingest.js';
+import { isResumeRefusal, recordResumeRefusal } from './round-admission.js';
 import { readExecutionScope } from '@rawdesk/contracts/base';
 import { authenticated, launchRef, type Launch, type PeerLink, type PeerOpenContext } from './peer-placement.js';
 import { readRegisteredAccount } from '@rawdesk/occupancy/accounts';
@@ -22,6 +23,7 @@ import { injectPeerGrants, scopedCredentialValue } from './peer-grants.js';
 import { replaceProviderHost } from './provider-requests.js';
 import { intentRef, openInputRef, put, reconnectRef, requeueUnsentMail, type MailIntent } from './wake.js';
 
+const validRejection = getValidator('#/definitions/OpenRoundRejected') as (value: unknown) => value is OpenRoundRejected;
 const validDriverFrame = getValidator() as (value: unknown) => value is {
   kind: string; target?: { round: { attemptId: string } }; attemptId?: string;
 };
@@ -99,7 +101,11 @@ export function peerRoundAction(tx: WriteTransaction, db: DatabaseSync, peer: Pe
     } else {
       const reservation = tx.readRow({ domain: 'budget.reservation', id: permit.intentId })?.value;
       if (reservation?.state === 'released') return true;
-      const rejection = { kind: 'driver.openRejected' as const, attemptId: id, permitId: permit.permitId,
+      // A resume refusal arrives with the executor's structured receipt for this original open.
+      const refused = params.rejection !== undefined ? params.rejection as OpenRoundRejected : undefined;
+      if (refused && (!validRejection(refused) || refused.attemptId !== id || refused.permitId !== permit.permitId ||
+          refused.header.requestId !== header.requestId || !isResumeRefusal(refused.error))) return invalid();
+      const rejection = refused ?? { kind: 'driver.openRejected' as const, attemptId: id, permitId: permit.permitId,
         dispatch: 'notSent' as const, header: { ...header, sender: execution, receiver: header.sender },
         error: { code: 'HOST_OFFLINE' as const, retry: 'none' as const, location: 'execution.openRound', correlationId: header.requestId } };
       tx.apply(rejectRound(tx, launch, rejection));
@@ -111,7 +117,8 @@ export function peerRoundAction(tx: WriteTransaction, db: DatabaseSync, peer: Pe
         const change = returnUnsentDelivery(tx, messageId, round);
         if (change) tx.apply(change);
       }
-      resolveInvalidReport(tx, id, '执行机已确认拒绝原启动，预留已释放。');
+      if (refused) recordResumeRefusal(tx, intent, refused.error, launch);
+      else resolveInvalidReport(tx, id, '执行机已确认拒绝原启动，预留已释放。');
       put(tx, { domain: 'execution.peerReceipt', id }, { state: 'rejected', requestId: header.requestId });
     }
     return true;

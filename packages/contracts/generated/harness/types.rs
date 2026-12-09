@@ -134,6 +134,8 @@ pub struct ReplaceOccupancyParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub device_id: Option<String>,
 
+    /// carry hands over the original material, summary has the outgoing Agent write a summary in
+    /// its own session, clear starts from settings only.
     pub mode: Mode,
 
     pub occupancy_generation: i64,
@@ -141,12 +143,16 @@ pub struct ReplaceOccupancyParams {
     pub selection: HarnessSelection,
 }
 
+/// carry hands over the original material, summary has the outgoing Agent write a summary in
+/// its own session, clear starts from settings only.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
     Carry,
 
     Clear,
+
+    Summary,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

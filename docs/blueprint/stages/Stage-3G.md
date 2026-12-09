@@ -139,6 +139,8 @@ flowchart LR
 |---|---|
 | `apps/engine/test/stage-2/task-25/placement.test.ts` | G04 → G05 → G18 |
 | `apps/engine/src/execution/{peer-placement.ts,round-control.ts}`、`apps/supervisor/src/peer-round-route.ts`、`apps/engine/test/stage-3/task-3g-18/**`、`apps/engine/test/slice-3g-18/**` | G18 |
+| `apps/engine/test/slice-3g-18/memory-vendor.cjs` | G18 → RES1 |
+| `apps/supervisor/src/start-tree.ts`、`packages/process-platform/native/macos/process-identity.c`、`packages/process-platform/native/linux/identity.rs`、`packages/driver-codex/src/app-server.ts`、`apps/supervisor/test/stage-3/task-res1/**`（G18 复审后转单，协调 542：厂商秒退时续开被拒不丢、Codex 错线程按原因报） | RES1 |
 | `apps/tree-proxy/src/process.rs`、`packages/driver-agy/src/acp.ts`、`apps/driver-host/src/vendor-adapter.ts`（G18 复审后补，协调 539：macOS 组长已退未回收时退树、agy 续开回别的会话号时报可区分的拒绝） | G18 |
 | `apps/engine/src/execution/role-readiness.ts`（新建）、`apps/engine/test/stage-3/task-dsp1/**`（派单回执写明岗位不能开工的原因，协调 540） | DSP1 |
 | `apps/engine/src/execution/prepare-round.ts`、`apps/engine/src/{main.ts,server.ts}`、`apps/engine/src/mcp/server.ts`、`apps/engine/src/runtime/operation-groups.ts`、`apps/engine/test/slice-3g-01/**`、`apps/engine/test/stage-3/task-3g-01/**`、`packages/sqlite-store/package.json` | G01 |
@@ -183,7 +185,8 @@ flowchart LR
 | `apps/cli/src/owner.ts`、`apps/driver-host/src/{checkpoint.ts,session.ts}`、`apps/engine/src/execution/{approval-request.ts,boundary-credentials.ts,broker.ts,failure-notice.ts,peer-approval.ts,peer-grants.ts}`、`apps/engine/src/mcp/peer-rpc.ts`、`apps/supervisor/src/{host-tools.ts,peer-decisions.ts}`、`packages/artifact-store/src/{delivery.ts,raw-segments.ts}`、`packages/command-runtime/src/{owner-authorize.ts,pricing-ports.ts,session-caller.ts}`、`packages/contracts/schema/{accounting.json,approval.json,driver.json,owner.json,tree.json,update.json}`、`packages/contracts/src/{base.ts,device-operations.ts,devices.ts,harness.ts,owner.ts,remote-execution.ts}`、`packages/contracts/test/slice-3g-05/**`、`packages/contracts/test/stage-3/task-3g-05/**`、`packages/domains/approvals/src/decision.ts`、`packages/domains/occupancy/src/accounts.ts`、`packages/domains/owner-inbox/src/{approval-item.ts,budget-alert.ts,notifications.ts,questions.ts,system-messages.ts}`、`packages/domains/privacy/src/{grant.ts,injection.ts,source-credentials.ts}`、`packages/search-views/src/inbox-page.ts`、`packages/system-integrations/src/git/{managed-tools.ts,merge.ts}`、`packages/system-integrations/src/native-owner/challenge.ts`、`scripts/gen-contracts.mjs` | G05 |
 | `apps/engine/src/execution/account-config.ts`、`packages/contracts/schema/work.json` | G05 → DSP1 |
 | `apps/cli/src/main.ts`、`apps/engine/src/execution/{open-round.ts,placement.ts,schedule.ts}`、`packages/contracts/schema/{harness.json,round.json}` | G05 → G18 |
-| `apps/driver-host/src/sessions.ts`、`apps/engine/src/execution/reconnect-actions.ts`、`apps/supervisor/src/peer-host.ts`、`packages/domains/occupancy/src/attempt.ts` | G05 → G13 → G18 |
+| `apps/driver-host/src/sessions.ts` | G05 → G13 → G18 → RES1 |
+| `apps/engine/src/execution/reconnect-actions.ts`、`apps/supervisor/src/peer-host.ts`、`packages/domains/occupancy/src/attempt.ts` | G05 → G13 → G18 |
 | `apps/engine/src/execution/round-messages.ts` | G05 → G13 |
 | `apps/driver-host/src/{engine-link.ts,shared-host.ts}`、`apps/supervisor/src/{host-messages.ts,host-reconnect.ts,host-recycle.ts,host-session.ts}`、`apps/engine/test/stage-3/task-3f-05/host-exit.test.ts`、`apps/supervisor/test/stage-2/task-ov1/guardian.test.ts`、`apps/supervisor/test/stage-3/slice-7/peer-session.slice.test.ts` | G13 |
 | `apps/driver-host/src/claude-host.ts` | G13 → G18（仅当 Claude 远端续开被拒报不成 `execution.resume.sessionMissing` 时改，协调 538） |
@@ -218,6 +221,7 @@ flowchart LR
 | `packages/domains/conversations/src/{delivery.ts,mailbox.ts}` | G05 → G09 → G15 |
 | `packages/contracts/schema/base.json` | G05 → G10 → G11 |
 | `fixtures/field-regressions/U14.json`、`scripts/test-3f-performance.mjs` | G05 → G11 → G16 |
+| `apps/supervisor/test/stage-3/slice-i14/performance-health.json`、`packages/system-integrations/test/stage-2/task-32/credits.test.ts`、`packages/contracts/test/task-6/wire.test.ts`、`scripts/build.mjs`（G16 盘点后补，协调 541：测速健康对照换树、C 层压回 5 分钟） | G16 |
 | `apps/engine/src/execution/{agent-commands.ts,role-agent.ts,round-config.ts,subagent-reports.ts}`、`packages/domains/assignments/src/{todos.ts,work.ts}`、`packages/domains/occupancy/src/close-worker.ts` | G05 → G12 |
 | `packages/command-runtime/src/{harness-ports.ts,occupancy-commands.ts}` | G05 → G12 → G18 |
 | `packages/command-runtime/src/{admit-round.ts,pricing-commands.ts,round-ports.ts}`、`packages/domains/budget/src/{limits.ts,prices.ts,reserve.ts}` | G05 → G13 |

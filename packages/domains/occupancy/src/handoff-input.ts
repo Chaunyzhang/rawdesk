@@ -67,23 +67,64 @@ export function clearHandoffInput({ settings, settingsVersion, mailbox, memoryTo
   return { mode: 'clear' as const, settings, settingsVersion, mailbox, memoryTools };
 }
 
+function counter(encoder?: HandoffEncoder) {
+  return (text: string) => encoder ? encoder.count(text) : Buffer.byteLength(text, 'utf8');
+}
+
+function measurementOf(encoder?: HandoffEncoder) {
+  return encoder
+    ? { kind: 'encoder' as const, version: encoder.version }
+    : { kind: 'estimate' as const, version: 'utf8-bytes-v1', risk: 'targetTokenizerUnknown' as const };
+}
+
+// The successor's context less its settings, tool descriptions, output reserve and estimate margin.
+function reservedFor(target: CarryTarget, input: HandoffBaseInput, encoder?: HandoffEncoder) {
+  const count = counter(encoder);
+  const settingsTokens = count(input.settings);
+  const toolsTokens = count(target.toolDescriptions);
+  const estimateMarginTokens = encoder ? 0 : target.estimateMarginTokens;
+  return { settingsTokens, toolsTokens, estimateMarginTokens,
+    reserved: settingsTokens + toolsTokens + target.outputReserveTokens + estimateMarginTokens };
+}
+
+// The heading that precedes the outgoing Agent's reply in the successor's first prompt. It is measured with the reply.
+export const summaryTitle = '交接摘要（上一任 Agent 在原会话写的进度和下一步）\n';
+
+// Length the outgoing Agent may use for its reply, in the same units the final check uses.
+export function summaryRoom(target: CarryTarget, input: HandoffBaseInput, encoder?: HandoffEncoder) {
+  return target.contextTokens - reservedFor(target, input, encoder).reserved - counter(encoder)(summaryTitle);
+}
+
+type SummaryReply = { handoffId: string; target: CarryTarget; input: HandoffBaseInput; reply: string };
+
+// The whole reply, with its heading, either fits the successor or the handoff fails. It is never cut.
+export function summaryHandoffInput({ handoffId, target, input, reply }: SummaryReply, encoder?: HandoffEncoder) {
+  if (!reply.trim()) return { ok: false as const, reason: 'emptyReply' as const };
+  const count = counter(encoder);
+  const { settingsTokens, toolsTokens, estimateMarginTokens, reserved } = reservedFor(target, input, encoder);
+  const { configurationDigest, contextTokens, outputReserveTokens } = target;
+  const body = summaryTitle + reply;
+  const materialTokens = count(body);
+  if (reserved + materialTokens > contextTokens) return { ok: false as const, reason: 'inputTooLarge' as const,
+    neededTokens: reserved + materialTokens, availableTokens: contextTokens };
+  const material = { mode: 'summary' as const, handoffId, configurationDigest, measurement: measurementOf(encoder),
+    budget: { contextTokens, settingsTokens, toolsTokens, outputReserveTokens, estimateMarginTokens, materialTokens },
+    input: { ...clearHandoffInput(input), mode: 'summary' as const, body } };
+  return { ok: true as const, ...material, digest: createHash('sha256').update(canonicalJson(material)).digest('hex') };
+}
+
 function carryText(blocks: readonly { kind: HandoffMaterialKind; items: readonly HandoffMaterial[] }[]) {
   return blocks.length ? '交接材料（历史审批引用不授予权限）\n' + canonicalJson(blocks) : '';
 }
 
 export function carryHandoffInput({ handoffId, sourceWatermark, target, input, candidates }: Carry, encoder?: HandoffEncoder) {
-  const count = (text: string) => encoder ? encoder.count(text) : Buffer.byteLength(text, 'utf8');
-  const { configurationDigest, contextTokens, outputReserveTokens, toolDescriptions } = target;
-  const settingsTokens = count(input.settings);
-  const toolsTokens = count(toolDescriptions);
-  const estimateMarginTokens = encoder ? 0 : target.estimateMarginTokens;
-  const reserved = settingsTokens + toolsTokens + outputReserveTokens + estimateMarginTokens;
+  const count = counter(encoder);
+  const { configurationDigest, contextTokens, outputReserveTokens } = target;
+  const { settingsTokens, toolsTokens, estimateMarginTokens, reserved } = reservedFor(target, input, encoder);
   const remaining = contextTokens - reserved;
   if (remaining < 0) return { ok: false as const, code: 'HANDOFF_INPUT_TOO_LARGE' as const, neededTokens: reserved,
     availableTokens: contextTokens, sources: [] };
-  const measurement = encoder
-    ? { kind: 'encoder' as const, version: encoder.version }
-    : { kind: 'estimate' as const, version: 'utf8-bytes-v1', risk: 'targetTokenizerUnknown' as const };
+  const measurement = measurementOf(encoder);
   const omissions: Omission[] = [];
   function omit({ kind, sources }: Block, reason: Omission['reason']) {
     omissions.push({ kind, sources, reason, entries: sources.map(source => ({ source, method: sourceMethods[source.kind] })) });

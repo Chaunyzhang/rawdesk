@@ -59,13 +59,21 @@ export type HarnessSelection = {
 }
 
 export type ReplaceOccupancyParams = {
-    deviceId?:           string;
+    deviceId?: string;
+    /**
+     * carry hands over the original material, summary has the outgoing Agent write a summary in
+     * its own session, clear starts from settings only.
+     */
     mode:                Mode;
     occupancyGeneration: number;
     selection:           HarnessSelection;
 }
 
-export type Mode = "carry" | "clear";
+/**
+ * carry hands over the original material, summary has the outgoing Agent write a summary in
+ * its own session, clear starts from settings only.
+ */
+export type Mode = "carry" | "summary" | "clear";
 
 export type ResetOccupancyParams = {
     occupancyGeneration: number;

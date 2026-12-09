@@ -26,6 +26,24 @@ fn os_result(result: libc::c_int) -> io::Result<()> {
     }
 }
 
+/// Whether the child has exited. It stays unreaped, so its PID and PGID cannot be reused.
+fn exited(child: &Child) -> io::Result<bool> {
+    let mut status = unsafe { std::mem::zeroed::<libc::siginfo_t>() };
+    os_result(unsafe {
+        libc::waitid(
+            libc::P_PID,
+            child.id(),
+            &mut status,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    })?;
+    #[cfg(target_os = "macos")]
+    let pid = status.si_pid;
+    #[cfg(target_os = "linux")]
+    let pid = unsafe { status.si_pid() };
+    Ok(pid != 0)
+}
+
 pub fn initialize() -> io::Result<i64> {
     // No supervisor stdio should remain open for the lifetime of the tree.
     let null = File::options().read(true).write(true).open("/dev/null")?;
@@ -170,20 +188,7 @@ impl Pipes {
         let child = self.child.lock().unwrap();
         let child = child.as_ref().ok_or(io::ErrorKind::NotFound)?;
         // Leave an exited leader unreaped until group teardown so its PGID cannot be reused.
-        let mut status = unsafe { std::mem::zeroed::<libc::siginfo_t>() };
-        os_result(unsafe {
-            libc::waitid(
-                libc::P_PID,
-                child.id(),
-                &mut status,
-                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
-            )
-        })?;
-        #[cfg(target_os = "macos")]
-        let pid = status.si_pid;
-        #[cfg(target_os = "linux")]
-        let pid = unsafe { status.si_pid() };
-        if pid != 0 {
+        if exited(child)? {
             return Err(io::ErrorKind::NotFound.into());
         }
         #[cfg(target_os = "linux")]
@@ -205,11 +210,17 @@ impl Pipes {
                 }
                 self.group.kill()?;
             }
+            // macOS answers EPERM, not ESRCH, when the group's only member is the exited, unreaped leader.
             #[cfg(target_os = "macos")]
             if let Err(error) =
                 os_result(unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) })
             {
-                if error.raw_os_error() != Some(libc::ESRCH) {
+                let gone = match error.raw_os_error() {
+                    Some(libc::ESRCH) => true,
+                    Some(libc::EPERM) => exited(child)?,
+                    _ => false,
+                };
+                if !gone {
                     return Err(error);
                 }
             }
@@ -217,5 +228,56 @@ impl Pipes {
             *owner = None;
         }
         Ok(())
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    use crate::{
+        spool::{InstanceConfig, Spool},
+        tree::TreeRef,
+    };
+
+    /// The vendor exits by itself before release. Its leader stays unreaped as the group's only member,
+    /// and macOS refuses the group signal with EPERM. Release still reaps the leader and ends the group.
+    #[test]
+    fn releases_a_group_whose_leader_already_exited() -> io::Result<()> {
+        let dir = std::env::temp_dir().join(format!("rawdesk-reap-{}", std::process::id()));
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+        let tree = TreeRef {
+            launch_id: "launch".into(),
+            tree_generation: 1,
+            tree_id: "tree".into(),
+        };
+        let output = Arc::new(RawOutput::new(Spool::open(
+            &dir,
+            tree,
+            &InstanceConfig::default(),
+        )?));
+        let pipes = Pipes::spawn(Command::new("/bin/sh").args(["-c", "exit 0"]), output)?;
+        let pid = pipes.pid();
+        // Wait for the leader's exit and leave it unreaped.
+        let mut status = unsafe { std::mem::zeroed::<libc::siginfo_t>() };
+        os_result(unsafe {
+            libc::waitid(libc::P_PID, pid, &mut status, libc::WEXITED | libc::WNOWAIT)
+        })?;
+        let refused = os_result(unsafe { libc::kill(-(pid as i32), libc::SIGKILL) }).unwrap_err();
+        assert_eq!(refused.raw_os_error(), Some(libc::EPERM));
+        pipes.reap_group()?;
+        assert!(pipes.child.lock().unwrap().is_none());
+        let reaped = os_result(unsafe {
+            libc::waitid(libc::P_PID, pid, &mut status, libc::WEXITED | libc::WNOHANG)
+        })
+        .unwrap_err();
+        assert_eq!(reaped.raw_os_error(), Some(libc::ECHILD));
+        let Pipes { capture, .. } = pipes;
+        capture.join().unwrap()
     }
 }

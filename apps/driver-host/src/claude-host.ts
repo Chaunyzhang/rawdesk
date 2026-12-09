@@ -79,6 +79,11 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
   });
   let guardian: Socket | undefined;
   let launchEnvironment: NodeJS.ProcessEnv = {};
+  // Claude refuses an unknown --resume handle by printing so and exiting before initialize. The SDK cannot see
+  // that exit through the proxy, so the vendor's own output decides this one failure of the first open.
+  let vendorText = '';
+  const resumeRefused = Promise.withResolvers<never>();
+  void resumeRefused.promise.catch(() => {});
   function send(message: object, done?: (error: Error | null) => void) {
     if (guardian) guardian.write(JSON.stringify(message) + '\n', error => done?.(error ?? null));
     else if (channel.connected()) channel.send(message, done);
@@ -167,8 +172,17 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
       void verified.catch(mcpReady.reject);
       async function* output() {
         await verified;
-        try { yield* pipe!.output; }
-        finally { vendorEOF.resolve(); events.emit('exit', null, null); }
+        try {
+          for await (const frame of pipe!.output) {
+            if (initial.resume && vendorText.length < 65536) vendorText += Buffer.from(frame.bytesBase64, 'base64').toString('utf8');
+            yield frame;
+          }
+        }
+        finally {
+          if (initial.resume && vendorText.includes('No conversation found with session ID: ' + initial.resume.vendorSessionId))
+            resumeRefused.reject(new Error('Resume refused: missingSession'));
+          vendorEOF.resolve(); events.emit('exit', null, null);
+        }
       }
       return { events, output: output(), killed: false, exitCode: null, kill: () => false,
         async endInput() { await verified; if (!handedOff) await pipe?.detach(); } };
@@ -441,7 +455,9 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
   async function failed(error: unknown, openFailed: boolean) {
     // The proxy survives a host exit. Tell its owning supervisor when this open
     // failed so it can release this particular tree.
-    const method = publishing || error instanceof SyntaxError ? 'invalidDriverReport' : 'unconfirmed';
+    // A refused handle exits before initialize: neither the input nor the RawDesk tools reached the vendor.
+    const refused = openFailed && error instanceof Error && error.message === 'Resume refused: missingSession';
+    const method = !refused && (publishing || error instanceof SyntaxError) ? 'invalidDriverReport' : 'unconfirmed';
     const reason = error instanceof Error ? error.message : String(error);
     await new Promise<void>(done => send({ method, params: { reason, openFailed } }, () => done()));
     close(1);
@@ -450,7 +466,7 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
     if (!initial.recovery) { close(1); throw Error('Missing original tree evidence'); }
     send({ method: 'adopted', id: initial.id, result: endpoint.address });
   } else {
-    await openRound(initial).catch(error => failed(error, true));
+    await Promise.race([openRound(initial), resumeRefused.promise]).catch(error => failed(error, true));
     if (released) return;
   }
   try {
