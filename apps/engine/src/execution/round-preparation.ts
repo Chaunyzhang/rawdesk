@@ -20,7 +20,7 @@ import { checkRoleReadiness } from './role-readiness.js';
 import { prepareRoleSession, settingsFor, type RoleSelection } from './role-input.js';
 import type { LocalMail, LocalRoundDeps } from './round-admission.js';
 import { budgetFor } from './round-config.js';
-import { attemptRef, markFreshWakeRequest, settleSummary, type MailIntent, type WakeRequest } from './wake.js';
+import { attemptRef, settleSummary, type MailIntent, type WakeRequest } from './wake.js';
 
 export interface IdleRound {
   tree: OpenRoundV2['tree']; generation: number; proxyHeader: OpenRoundV2['header'];
@@ -75,7 +75,7 @@ function prepareSummaryInput({ options, db, idle, now = Date.now }: Pick<LocalRo
   }
   const resume = last && { vendorSessionId: last.vendorSessionId, generation: last.vendorConnectionGeneration + 1 };
   const input = appointedInput(settingsFor(tx, role, selected), account);
-  const request: WakeRequest = markFreshWakeRequest({
+  const request: WakeRequest = {
     round, ...(resume && { resume }), summary: { handoffId: summary.handoffId, nowMs: now() },
     tree: reuse?.tree ?? { treeId: orderedUuid(), launchId: orderedUuid(), treeGeneration: 1 },
     workspace, ...(config.account && { launchProfile: config }), credentialRefs: Object.keys(credentials), estimate: {
@@ -85,7 +85,7 @@ function prepareSummaryInput({ options, db, idle, now = Date.now }: Pick<LocalRo
         reason: '本机 Agent 的轮前用量预估', sourceRef: config.estimateSource,
       },
     },
-  });
+  };
   const budget = budgetFor();
   const finish = (intent: MailIntent) => {
     const ref = accountProfileSnapshotRef(config);
@@ -196,7 +196,6 @@ export function prepareLocalInput({ options, db, idle, now }: Pick<LocalRoundDep
       },
     },
   };
-  if (!unsent) markFreshWakeRequest(request);
   const budget = budgetFor();
   const finish = (intent: MailIntent) => {
     const ref = accountProfileSnapshotRef(config);

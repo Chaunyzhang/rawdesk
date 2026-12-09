@@ -5,7 +5,7 @@ import { basis, comparable, fixture } from '../../stage-2/task-32/fixture.js';
 
 const UUID_V7_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
-it('generates RFC 9562 UUIDv7 strings with monotonic timestamp ordering and unique random bits', () => {
+it('generates RFC 9562 UUIDv7 strings ordered by millisecond timestamp with unique random bits', () => {
   const realNow = Date.now;
   let clock = 1_760_000_000_000;
   vi.spyOn(Date, 'now').mockImplementation(() => clock);
@@ -25,7 +25,7 @@ it('generates RFC 9562 UUIDv7 strings with monotonic timestamp ordering and uniq
 
     // 48-bit millisecond timestamp occupies the first 12 hex digits (chars 0..7 and 9..12).
     const tsHex = (id: string) => id.slice(0, 8) + id.slice(9, 13);
-    expect(tsHex(t0)).toBe(clock - 1005 < 0 ? '' : (1_760_000_000_000).toString(16).padStart(12, '0'));
+    expect(tsHex(t0)).toBe((1_760_000_000_000).toString(16).padStart(12, '0'));
     expect(t0 < t1).toBe(true);
     expect(t1 < t2).toBe(true);
 

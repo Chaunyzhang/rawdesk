@@ -17,7 +17,7 @@ function dumpSchema(db: DatabaseSync) {
 }
 
 it('builds the v21 world database with world_state singleton invariants and without retired backfill views or rollback columns', () => {
-  expect(worldSchemaVersion).toBe(24);
+  expect(worldSchemaVersion).toBe(22);
   const db = openWorldDatabase({ path: ':memory:', world });
   try {
     expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(worldSchemaVersion);

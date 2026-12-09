@@ -1,11 +1,13 @@
-import { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import { expect, it } from 'vitest';
 import { execute } from '@rawdesk/command-runtime/execute';
 import { groupHandlers } from '@rawdesk/command-runtime/group-commands';
 import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
 import type { MessageAuthor, RoleAddress, WireCommandEnvelope, WorkspaceRef } from '@rawdesk/contracts/base';
-import { createSourceAccess, readBlindReply } from '../../../src/source-visibility.js';
-import { openWorldDatabase, worldPageSize, worldSchemaVersion } from '../../../src/world-db.js';
+import { readGroupMailbox } from '../../../src/group-read.js';
+import { openRoleActivityRead } from '../../../src/role-activity-read.js';
+import { blindReplies, createSourceAccess, readBlindReply } from '../../../src/source-visibility.js';
+import { openWorldDatabase } from '../../../src/world-db.js';
 import { worldTransactions } from '../../../src/writer.js';
 
 const world = { deviceId: 'mac', instanceId: 'p2-vis', worldId: 'world-p2-vis' };
@@ -43,63 +45,99 @@ function setupWorld() {
   return { db, writer };
 }
 
-function explain(db: DatabaseSync, sql: string, args: (string | number)[] = []) {
+function captureExecutedQueries(db: DatabaseSync, fn: () => void) {
+  const captured: { sql: string; args: SQLInputValue[] }[] = [];
+  const origPrepare = db.prepare.bind(db);
+  (db as unknown as { prepare: DatabaseSync['prepare'] }).prepare = ((sql: string) => {
+    const stmt = origPrepare(sql);
+    for (const method of ['get', 'all', 'iterate'] as const) {
+      const orig = stmt[method].bind(stmt);
+      (stmt as unknown as Record<string, unknown>)[method] = (...args: SQLInputValue[]) => {
+        captured.push({ sql, args });
+        return orig(...args);
+      };
+    }
+    return stmt;
+  }) as DatabaseSync['prepare'];
+  try {
+    fn();
+  } finally {
+    (db as unknown as { prepare: DatabaseSync['prepare'] }).prepare = origPrepare;
+  }
+  return captured;
+}
+
+function explain(db: DatabaseSync, sql: string, args: SQLInputValue[] = []) {
   return (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...args) as { detail: string }[])
     .map(r => r.detail).join(' | ');
 }
 
-it('uses v24 16KB page size and indexed EXPLAIN plans (zero blind scan, ASC backward pagination)', () => {
-  const { db } = setupWorld();
+it('uses indexed EXPLAIN plans for real production blind-reply, ASC backward pagination, and activity queries', () => {
+  const { db, writer } = setupWorld();
   try {
-    expect(worldSchemaVersion).toBe(24);
-    expect(worldPageSize).toBe(16384);
-    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(24);
-    expect(db.prepare('PRAGMA page_size').get()?.page_size).toBe(16384);
+    const handlers = groupHandlers({ readBlindReply: (v, c, r) => readBlindReply(db, v, c, r), trustedOwner, now: () => 5000 });
+    execute(writer, wire('conversation.open', 'p-open', {
+      conversationId: 'blind-plan', kind: 'blind', collector: roleAuthor(roleC),
+      members: [roleAuthor(roleA), roleAuthor(roleB), roleAuthor(roleC)],
+    }), ownerCaller, handlers['conversation.open']);
+    execute(writer, wire('conversation.send', 'p-br', {
+      kind: 'blindReply', conversationId: 'blind-plan', replyId: 'r-p1', body: 'blind plan test',
+    }), roleCaller(roleA), handlers['conversation.send']);
+    for (let i = 0; i < 105; i++) {
+      execute(writer, wire('conversation.send', `p-m-${i}`, {
+        kind: 'post', conversationId: 'panel', messageId: `m-plan-${i}`, workspace, body: `post ${i}`,
+      }), roleCaller(roleA), handlers['conversation.send']);
+    }
 
-    // memory_blind_originals queries must not SCAN the table or build TEMP B-TREE.
-    for (const [sql, args] of [
-      ['SELECT * FROM memory_blind_originals WHERE conversation_id=? AND reply_id=?', ['c', 'r']],
-      ['SELECT * FROM memory_blind_originals WHERE published_commit_sequence > ? ORDER BY published_commit_sequence, conversation_id, reply_id', [0]],
-      ['SELECT * FROM memory_blind_originals WHERE conversation_id = ? AND published_commit_sequence > ? ORDER BY published_commit_sequence, conversation_id, reply_id', ['c', 0]],
-    ] as const) {
-      const plan = explain(db, sql, [...args]);
-      expect(plan).toContain('SEARCH memory_blind_originals');
+    const viewerA = { author: roleAuthor(roleA) };
+    const captured = captureExecutedQueries(db, () => {
+      readBlindReply(db, viewerA, 'blind-plan', 'r-p1');
+      void [...blindReplies(db, viewerA, 0)];
+      void [...blindReplies(db, viewerA, 0, 'blind-plan')];
+
+      const whole1 = readGroupMailbox(db, viewerA, { role: roleA });
+      if (whole1.position.nextCursor) {
+        readGroupMailbox(db, viewerA, { role: roleA, cursor: whole1.position.nextCursor });
+      }
+      const conv1 = readGroupMailbox(db, viewerA, { role: roleA, conversationId: 'panel' });
+      if (conv1.position.nextCursor) {
+        readGroupMailbox(db, viewerA, { role: roleA, conversationId: 'panel', cursor: conv1.position.nextCursor });
+      }
+      const act = openRoleActivityRead(db, { world }, viewerA);
+      void [...act.events(0, 200)];
+      void [...act.eventChangesAfter({ commitSequence: 0, atCommitEnd: true }, 200)];
+    });
+
+    const blindQueries = captured.filter(q =>
+      q.sql.includes('FROM memory_blind_originals') && q.sql.includes('WHERE'));
+    expect(blindQueries.length).toBeGreaterThanOrEqual(3);
+    for (const q of blindQueries) {
+      const plan = explain(db, q.sql, q.args);
+      expect(plan).toContain('SEARCH');
       expect(plan).not.toMatch(/\bSCAN memory_blind_originals\b|USE TEMP B-TREE/);
     }
 
-    // ASC indexes (v24) serve backward DESC pagination without TEMP B-TREE or table SCAN.
-    const convPlan = explain(
-      db,
-      'SELECT entry_key FROM memory_entries WHERE world_id=? AND conversation_id=? AND published_commit_sequence<=? ORDER BY created_commit_sequence DESC, created_ordinal DESC',
-      [world.worldId, 'owner/editor', 100],
-    );
-    expect(convPlan).toContain('memory_entries_conv_created');
-    expect(convPlan).not.toMatch(/\bSCAN\b|USE TEMP B-TREE/);
+    const rolePageQueries = captured.filter(q =>
+      q.sql.includes('FROM memory_entry_roles') && q.sql.includes('ORDER BY created_commit_sequence DESC'));
+    expect(rolePageQueries.length).toBe(4);
+    for (const q of rolePageQueries) {
+      const plan = explain(db, q.sql, q.args);
+      expect(plan).toMatch(/memory_entry_roles_page|memory_entry_roles_conv_page/);
+      expect(plan).not.toMatch(/\bSCAN memory_entry_roles\b|USE TEMP B-TREE/);
+    }
 
-    const rolePagePlan = explain(
-      db,
-      `SELECT category, entry_key FROM memory_entry_roles WHERE world_id=? AND role_id=? AND published_commit_sequence<=?
-       AND (created_commit_sequence, created_ordinal, category, entry_key) < (?,?,?,?)
-       ORDER BY created_commit_sequence DESC, created_ordinal DESC, category DESC, entry_key DESC LIMIT 128`,
-      [world.worldId, 'editor', 100, 100, 0, 'message', 'm-1'],
-    );
-    expect(rolePagePlan).toContain('memory_entry_roles_page');
-    expect(rolePagePlan).not.toMatch(/\bSCAN\b|USE TEMP B-TREE/);
-
-    const roleConvPagePlan = explain(
-      db,
-      `SELECT category, entry_key FROM memory_entry_roles WHERE world_id=? AND role_id=? AND conversation_id=? AND published_commit_sequence<=?
-       ORDER BY created_commit_sequence DESC, created_ordinal DESC, category DESC, entry_key DESC LIMIT 128`,
-      [world.worldId, 'editor', 'panel', 100],
-    );
-    expect(roleConvPagePlan).toContain('memory_entry_roles_conv_page');
-    expect(roleConvPagePlan).not.toMatch(/\bSCAN\b|USE TEMP B-TREE/);
+    const actEventQueries = captured.filter(q => q.sql.includes('FROM activity_events ae'));
+    expect(actEventQueries.length).toBeGreaterThanOrEqual(2);
+    for (const q of actEventQueries) {
+      const plan = explain(db, q.sql, q.args);
+      expect(plan).not.toMatch(/\bSCAN (?:ae|activity_events)\b|USE TEMP B-TREE/);
+    }
   } finally {
     db.close();
   }
 });
 
-it('preserves v24 split activity_index_* and chat_delivery_fact_* trigger semantics across live, archived, special, and blindReply events', () => {
+it('preserves split activity_index_* and chat_delivery_fact_* trigger semantics across live, archived, special, and blindReply events', () => {
   const { db, writer } = setupWorld();
   try {
     // 1. Live message + delivery + conversation.sent + conversations.roundDelivery events

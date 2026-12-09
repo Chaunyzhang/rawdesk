@@ -14,9 +14,8 @@ export interface WorldDatabase {
 }
 
 export type PageSize = 4096 | 16384;
-// Lower P99 tail latency and fewer auto_vacuum=INCREMENTAL PTRMAP splits on 100k worlds; Node 24.22.1 / SQLite 3.53.4.
-export const worldPageSize: PageSize = 16384;
-export const worldSchemaVersion = 24;
+export const worldPageSize: PageSize = 4096;
+export const worldSchemaVersion = 22;
 
 let cachedWorldSchema: string | undefined;
 export function worldSchemaSql(): string {
@@ -64,7 +63,7 @@ export function openWorldDatabase({ path, world, testSkipFullfsync }: WorldDatab
     if (isEmpty) db.exec(`PRAGMA page_size=${pageSize}; PRAGMA auto_vacuum=INCREMENTAL`);
     else verifyWorld(db, world);
     db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA fullfsync=${testSkipFullfsync ? 'OFF' : 'ON'};` +
-      'PRAGMA secure_delete=ON; PRAGMA wal_autocheckpoint=0; PRAGMA cache_size=-16384; PRAGMA temp_store=MEMORY');
+      'PRAGMA secure_delete=ON; PRAGMA wal_autocheckpoint=0');
     if (isEmpty) {
       db.exec('BEGIN IMMEDIATE');
       db.exec(worldSchemaSql());

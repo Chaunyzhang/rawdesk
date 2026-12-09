@@ -34,10 +34,6 @@ export interface PublishMemoryContext {
   onMemoryStage?: ((event: MemoryStageEvent) => void) | undefined;
   // Ordinals the writer already gave this commit's letter completions.
   firstOrdinal?: number;
-  hasPendingSources?: boolean;
-  hasDeliveryRows?: boolean;
-  hasAssignmentRows?: boolean;
-  onPendingRecorded?: () => void;
 }
 
 /** Looks up a row first in staged transaction writes, then in the backing SQLite fallback query. */
@@ -414,6 +410,12 @@ export function applyPendingMemoryReconciliation(
     let failedError = '';
 
     try {
+      const batchWritten = new Map<string, VersionedRow>();
+      const batchTx: WriteTransaction = {
+        ...tx,
+        readRow: (ref: RowRef) => batchWritten.get(JSON.stringify([ref.domain, ref.id])) ?? tx.readRow(ref),
+      };
+
       // Phase 1 trial: blind originals & memory.original endpoints.
       for (const item of candidates) {
         try {
@@ -428,9 +430,10 @@ export function applyPendingMemoryReconciliation(
               item.createdCommitSequence, item.createdOrdinal, tx.commitSequence, 0,
             );
           } else if (item.record) {
-            const changes = appendOriginal(tx, item.record, []);
+            const changes = appendOriginal(batchTx, item.record, []);
             for (const row of changes.rows) {
               stmts.putRow.run(row.ref.domain, row.ref.id, row.next.version, JSON.stringify(row.next.value), tx.commitSequence);
+              batchWritten.set(JSON.stringify([row.ref.domain, row.ref.id]), row.next);
             }
           }
         } catch (error) {
@@ -444,10 +447,11 @@ export function applyPendingMemoryReconciliation(
       for (const item of candidates) {
         if (!item.record || !item.relations?.length) continue;
         try {
-          const changes = appendOriginal(tx, item.record, item.relations);
+          const changes = appendOriginal(batchTx, item.record, item.relations);
           const relRows = changes.rows.filter((r: { ref: RowRef }) => r.ref.domain === 'memory.relation');
           for (const row of relRows) {
             stmts.putRow.run(row.ref.domain, row.ref.id, row.next.version, JSON.stringify(row.next.value), tx.commitSequence);
+            batchWritten.set(JSON.stringify([row.ref.domain, row.ref.id]), row.next);
           }
         } catch (error) {
           failedId = item.pendingId;

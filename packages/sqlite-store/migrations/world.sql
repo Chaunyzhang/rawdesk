@@ -1253,6 +1253,9 @@ BEGIN
   ON CONFLICT DO NOTHING;
 END;
 
+-- Premise / 前提：「信件在 ⇒ 本机收件人都有投递行」，由 conversation.send 同事务写入与
+-- apps/engine/src/runtime/final-collection.ts 在完成销毁时同时删除信件及投递行保证。
+-- Therefore memory_message_map fallback branches only execute once current_rows m0 is deleted.
 CREATE TRIGGER activity_index_msg_event AFTER INSERT ON memory_fact_ordinals
 WHEN NEW.fact_domain = 'event'
   AND (SELECT e.event_json ->> '$.data.messageId' FROM events e WHERE e.event_id = NEW.fact_key) IS NOT NULL
@@ -2362,4 +2365,4 @@ BEGIN
   ON CONFLICT DO NOTHING;
 END;
 
-PRAGMA user_version = 24;
+PRAGMA user_version = 22;

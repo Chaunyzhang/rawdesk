@@ -152,7 +152,6 @@ function buildRoleActivityStatements(db: DatabaseSync) {
       WHERE domain='conversations.message' AND id IN (SELECT value FROM json_each(?))`),
     deliveriesByKey: lazy(db, `SELECT id,value_json FROM current_rows
       WHERE domain='conversations.delivery' AND id IN (SELECT value FROM json_each(?))`),
-    rawEventStmts: new Map<string, StatementSync>(),
   };
 }
 
@@ -166,12 +165,17 @@ function roleActivityStmts(db: DatabaseSync) {
   return cached;
 }
 
-export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, viewer: ConversationViewer) {
+export function openRoleActivityRead(
+  db: DatabaseSync,
+  scope: ActivityScope,
+  viewer: ConversationViewer,
+  options?: { staticSnapshot?: boolean },
+) {
   const { world } = scope;
   verifyWorld(db, world);
   if (!sameWorld(viewer.author, world)) throw Object.assign(new Error('activity.viewer'), { code: 'ACCESS_DENIED' });
   const rs = roleActivityStmts(db);
-  const access = createSourceAccess(db, world, viewer, { staticSnapshot: true });
+  const access = createSourceAccess(db, world, viewer, options?.staticSnapshot === true ? { staticSnapshot: true } : undefined);
   const {
     canRead, canReadId, canReadAction, canReadSourceRef, hasMessage, originalLink,
     messageLink, mailIsVisible, workIsVisible, actionBinding, row,
@@ -376,6 +380,7 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
   function readRoles(ids: readonly string[]) {
     const uniqueIds = [...new Set(ids)];
     if (!uniqueIds.length) return [];
+    return access.withReadBatch(() => {
     const idsJson = JSON.stringify(uniqueIds);
     const definitions = new Map<string, Stored<RoleDefinition>>();
     const workers = new Map<string, Stored<Worker>>();
@@ -595,6 +600,7 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
 
     for (const id of uniqueIds) byRoleId.set(id, assembleRole(id));
     return ids.map(id => byRoleId.get(id)!);
+    });
   }
 
   function readRole(id: string) {
@@ -691,11 +697,8 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
   }
 
   function* iterateEventQuery(sql: string, params: (string | number)[]) {
-    let stmt = rs.rawEventStmts.get(sql);
-    if (!stmt) {
-      stmt = db.prepare(sql);
-      rs.rawEventStmts.set(sql, stmt);
-    }
+    // Compile per cursor query so interleaved iterations on the same connection never reset an active cursor.
+    const stmt = db.prepare(sql);
     const iter = stmt.iterate(...params);
     const BATCH = 64;
     try {
@@ -713,18 +716,23 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
           batch.push({ event, ordinal: Number(result.ordinal), msgId });
         }
         if (!batch.length) break;
-        if (ids.length) access.prefetchMailVisibility(ids);
-        for (const item of batch) {
-          const { event, ordinal, msgId } = item;
-          if (!visibleEvent(event, msgId)) continue;
-          if (msgId !== undefined) {
-            const source = messageLink(msgId);
-            if (!source) continue;
-            event.data = { ...event.data, source };
+        const ready = access.withReadBatch(() => {
+          if (ids.length) access.prefetchMailVisibility(ids);
+          const out: (ActivityEvent & { ordinal: number })[] = [];
+          for (const item of batch) {
+            const { event, ordinal, msgId } = item;
+            if (!visibleEvent(event, msgId)) continue;
+            if (msgId !== undefined) {
+              const source = messageLink(msgId);
+              if (!source) continue;
+              event.data = { ...event.data, source };
+            }
+            event.ordinal = ordinal;
+            out.push(event as ActivityEvent & { ordinal: number });
           }
-          event.ordinal = ordinal;
-          yield event as ActivityEvent & { ordinal: number };
-        }
+          return out;
+        });
+        yield* ready;
         if (batch.length < BATCH) break;
       }
     } finally {

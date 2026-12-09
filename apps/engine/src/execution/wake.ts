@@ -571,42 +571,11 @@ function currentMailWake(db: DatabaseSync, tx: WriteTransaction, role: RoleAddre
   return preselected;
 }
 
-const freshWakeRequests = new WeakSet<WakeRequest>();
-
-export function markFreshWakeRequest(request: WakeRequest): WakeRequest {
-  freshWakeRequests.add(request);
-  return request;
-}
-
 export function prepareMailWake(db: DatabaseSync, tx: WriteTransaction, budget: BudgetPort, request: WakeRequest) {
   const { round, tree, estimate } = request;
-  const freshKeys = freshWakeRequests.delete(request)
-    ? new Set<string>([
-        `occupancy.attempt\0${round.attemptId}`,
-        `occupancy.submittedSettings\0${round.attemptId}`,
-        `execution.mailIntent\0${round.attemptId}`,
-        `budget.consumption\0round/${round.attemptId}`,
-        `budget.reservation\0${estimate.intentId}`,
-      ])
-    : undefined;
-  const freshTx: WriteTransaction = freshKeys
-    ? {
-        ...tx,
-        readRow(ref) {
-          if (freshKeys.has(`${ref.domain}\0${ref.id}`)) return undefined;
-          return tx.readRow(ref);
-        },
-        apply(changes) {
-          if (changes.rows) {
-            for (const row of changes.rows) freshKeys.delete(`${row.ref.domain}\0${row.ref.id}`);
-          }
-          tx.apply(changes);
-        },
-      }
-    : tx;
-  const binding = bind(freshTx, round);
+  const binding = bind(tx, round);
   const { execution } = binding;
-  const original = freshKeys ? undefined : freshTx.readRow(intentRef(round.attemptId))?.value as MailIntent | undefined;
+  const original = tx.readRow(intentRef(round.attemptId))?.value as MailIntent | undefined;
   if (original) {
     if (!isDeepStrictEqual(original.round, round) || !isDeepStrictEqual(original.tree, tree) ||
         original.intentId !== estimate.intentId)
@@ -659,29 +628,29 @@ export function prepareMailWake(db: DatabaseSync, tx: WriteTransaction, budget: 
   const value = { ...holder, ...scope, grantVersion, ...(roleInput && {
     relationVersion: roleInput.relationVersion, settingsVersion: roleInput.settingsVersion }) };
   const admission: TransactionReader = {
-    world: freshTx.world, commitSequence: freshTx.commitSequence, findReceipt: key => freshTx.findReceipt(key),
+    world: tx.world, commitSequence: tx.commitSequence, findReceipt: key => tx.findReceipt(key),
     readRow: ref => ref.domain === currentRef.domain && ref.id === currentRef.id
-      ? { version: current.version, value } : freshTx.readRow(ref),
+      ? { version: current.version, value } : tx.readRow(ref),
   };
   // Ordinary dispatch is held during a summary handoff. Only its own round is admitted, on the original account and scope.
   // An adopted turn is already running: past the limits it is recorded with no hold rather than refused.
   const decision = summary ? admitRound(admission, budget, round, estimate) :
     adopting ? admitStartedRound(admission, budget, round, estimate) : admitWorkRound(admission, budget, round, estimate);
   if ('paused' in decision) return;
-  freshTx.apply(decision.changes);
+  tx.apply(decision.changes);
   if (!decision.admitted) return;
   let defaultWorkspace: WorkspaceRef | undefined;
-  const placed = currentPlacement(freshTx, round.role);
+  const placed = currentPlacement(tx, round.role);
   const pool = summary || adopting ? [] : mailWake?.candidates ?? readInFlightMailbox(db, round.role);
   const selectedEntries = pool.filter(({ mail: message, assignment }) => {
-    if (!isDeepStrictEqual(mailScope(freshTx, round.role, message, assignment), scope)) return false;
+    if (!isDeepStrictEqual(mailScope(tx, round.role, message, assignment), scope)) return false;
     // A historical selector can be archived. Its own wake uses only current non-group duties.
-    if (roleInput && message.messageId !== mailWake?.first.messageId && !matchesMailGroup(freshTx, round.role, scope, message, roleInput)) return false;
-    const picked = placedMailWorkspace(db, freshTx, round.role, message, placed, assignment) ?? (defaultWorkspace ??= seatWorkspace(db, freshTx, round.role, scope));
+    if (roleInput && message.messageId !== mailWake?.first.messageId && !matchesMailGroup(tx, round.role, scope, message, roleInput)) return false;
+    const picked = placedMailWorkspace(db, tx, round.role, message, placed, assignment) ?? (defaultWorkspace ??= seatWorkspace(db, tx, round.role, scope));
     return isDeepStrictEqual(picked, workspace);
   });
   const mail = selectedEntries.map(entry => entry.mail);
-  if (roleInput) freshTx.apply(submitSettings(freshTx, round, roleInput));
+  if (roleInput) tx.apply(submitSettings(tx, round, roleInput));
   const origin = summary ? { causeId: summary.handoffId, commandId: summary.record.commandId, conversationId: 'owner/' + round.role.roleId,
     summary: { handoffId: summary.handoffId, prompt: summary.prompt! } } :
     adopting ? { causeId: adopting.id, commandId: adopting.commandId, conversationId: 'owner/' + round.role.roleId,
@@ -690,11 +659,11 @@ export function prepareMailWake(db: DatabaseSync, tx: WriteTransaction, budget: 
     conversationId: trigger.conversationId, occurrence: trigger.occurrence } : {
     causeId: mailWake!.first.messageId, commandId: mailWake!.first.commandId, conversationId: mailWake!.first.conversationId,
   };
-  const notice = handOverNotice(freshTx, round, mail);
+  const notice = handOverNotice(tx, round, mail);
   const intent: MailIntent = { round, tree, ...(request.resume && { resume: request.resume }), execution, workspace, scope, ...(roleInput && { roleInput }), ...(request.launchProfile && { launchProfile: request.launchProfile }), ...origin,
     ...(notice && { notice }), credentials: [...versions], intentId: estimate.intentId, messageIds: mail.map(message => message.messageId) };
   const rowWrite = (ref: RowRef, value: Record<string, unknown>) => {
-    const version = freshTx.readRow(ref)?.version ?? 0;
+    const version = tx.readRow(ref)?.version ?? 0;
     return { ref, expectedVersion: version, next: { version: version + 1, value } };
   };
   const rowsToWrite = [rowWrite(intentRef(round.attemptId), intent)];
@@ -708,7 +677,7 @@ export function prepareMailWake(db: DatabaseSync, tx: WriteTransaction, budget: 
     rowsToWrite.push(rowWrite(mailWakeupRef(round.role), { ...marker.value, status: 'inRound' }));
   }
   const kind = trigger ? 'execution.openOccurrence' : 'execution.openRound';
-  freshTx.apply({
+  tx.apply({
     rows: rowsToWrite,
     outbox: [{ actionId: JSON.stringify([kind, round.attemptId]), kind,
       commandId: origin.commandId, payload: { attemptId: round.attemptId, launchId: tree.launchId } }],
