@@ -69,6 +69,8 @@ export function assignmentSettings(options: Start, world: WorldAddress, db?: Dat
     const inherited = parent.selection;
     const requested = qualified?.selection ?? inherited;
     const registered = requested && readRegisteredAccount(tx, requested.accountRef);
+    // A named login is checked for registration first, as on the other entries, then its selection.
+    if (request && qualified?.selection && !registered) return placementFailure(request.commandId, 'NOT_FOUND', 'params.selection.accountRef');
     const driverId = registered?.account.registration.driverId ?? (requested?.accountRef === inherited?.accountRef ? inherited?.driverId : undefined);
     if (request && qualified?.selection?.driverId && driverId && qualified.selection.driverId !== driverId)
       return placementFailure(request.commandId, 'INVALID_ARGUMENT', 'params.selection.driverId');
@@ -95,11 +97,8 @@ export function assignmentSettings(options: Start, world: WorldAddress, db?: Dat
     }
     if (request && qualified?.workspace && qualified.workspace.ownerDeviceId !== deviceId)
       return placementFailure(request.commandId, 'PEER_IDENTITY_MISMATCH', 'params.workspace');
-    if (request && qualified?.selection) {
-      if (!registered) return placementFailure(request.commandId, 'NOT_FOUND', 'params.selection.accountRef');
-      if (!sameInstance(registered.account.registration.execution, options.instance))
-        return placementFailure(request.commandId, 'PEER_IDENTITY_MISMATCH', 'params.selection.accountRef');
-    }
+    if (request && qualified?.selection && registered && !sameInstance(registered.account.registration.execution, options.instance))
+      return placementFailure(request.commandId, 'PEER_IDENTITY_MISMATCH', 'params.selection.accountRef');
     const config = qualified?.selection && registered && selection ? explicitProfile(root, registered.account, selection) : parent.source === 'explicit'
       ? sameInstance(parent.account.registration.execution, options.instance) && explicitProfile(root, parent.account, parent.binding.selection) : undefined;
     if (!config || deviceId !== options.instance.deviceId)

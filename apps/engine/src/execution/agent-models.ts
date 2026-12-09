@@ -30,23 +30,27 @@ export function agentModelTables(root: string) {
   };
 }
 
-// The facts a selection for this login is checked against. Only a login the supervisor discovered on
-// this instance has a recorded list; manual and API-key logins and remote Agents are checked without one.
+// The facts a selection for this login is checked against. Only a subscription login the supervisor discovered
+// on this instance has a recorded list; manual and API-key logins and remote Agents are checked without one.
 export function loginModelFacts(root: string, instance: InstanceAddress, account: RegisteredAccount): ModelFacts {
-  const { execution, configRef, driverId } = account.registration;
-  if (!sameInstance(execution, instance)) return {};
+  const { execution, configRef, driverId, authMode } = account.registration;
+  if (authMode !== 'subscription' || !sameInstance(execution, instance)) return {};
   const entries = readEntries(root);
   const entry = entries && Object.hasOwn(entries, configRef) ? entries[configRef] : undefined;
   const fields = entry && typeof entry === 'object' ? entry as { driverId?: unknown; table?: unknown } : undefined;
   const table = fields?.driverId === driverId && validTable(fields.table) ? fields.table as AgentModelTable : undefined;
+  if (table?.state !== 'listed') return {};
   // The model this login's profile launches for an omitted or a null selection. 'official-default' and the
   // flag mean the vendor picks, which is the list's default row. Claude still launches the profile model for null.
   const launched = (model?: null) => {
-    const profile = explicitProfile(root, account, { accountRef: account.accountRef, ...(model === null && { model: null }) });
+    // An unreadable execution.json leaves the launched model unknown, like a missing list: nothing is refused for it.
+    let profile;
+    try { profile = explicitProfile(root, account, { accountRef: account.accountRef, ...(model === null && { model: null }) }); }
+    catch { return; }
     if (!profile || profile.model === 'official-default' || profile.officialDefaultModel && driverId !== 'claude') return;
     return profile.model;
   };
   const omitted = launched();
   const officialDefault = driverId === 'claude' ? launched(null) : undefined;
-  return { ...(table && { table }), ...(omitted && { omitted }), ...(officialDefault && { officialDefault }) };
+  return { table, ...(omitted && { omitted }), ...(officialDefault && { officialDefault }) };
 }
