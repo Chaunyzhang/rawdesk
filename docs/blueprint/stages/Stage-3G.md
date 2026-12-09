@@ -36,7 +36,7 @@
 
 ### 产品端要跟着改的
 
-以下各行可单独贴到产品仓 issue。G16 已按 G18 合入后的实际代码与契约（提交 `14d5608cd794f9e7503d39f9cb177b614d34bbb2`、`artifactDigest=488a995ed4e4126511a8f1c2cd0136748cc7ec35c28a561854988555d00f0730` 及本单实测样本）补齐下表接口字段、CLI/MCP/双机四端样例、换 Agent 三模式与远端双轮续会话实录及锁版交付清单；产品仓锁版提交、构建摘要与实跑结果由产品维护者回填。闭源桌面联验待产品仓锁版构建就绪后执行（现存 `U07f`/`U07g` 仍为 `externalProductPending`）。
+以下各行可单独贴到产品仓 issue。G16 已按当前实际代码与契约（工作树 `d6834b5c8394dc80802514e891613fe5fb0dcac7`（已含 #26 `8d97988`）加 G16 第 4 轮改动（只改测试与本蓝图，不改产品代码；提交号由调度方提交时给出），`artifactDigest=59183742f6bc1cc43e275c1ded10b52917940261b11807e96fb8861ea1ad76e7`（`scripts/test-3f-performance.mjs` 对已构建工作树计算，测试文件不进摘要），及本单实测样本）补齐下表接口字段、CLI/MCP/双机四端样例、换 Agent 三模式与远端双轮续会话实录及锁版交付清单；产品仓锁版提交、构建摘要与实跑结果由产品维护者回填。闭源桌面联验待产品仓锁版构建就绪后执行（现存 `U07f`/`U07g` 仍为 `externalProductPending`）。
 
 | 接面 | 产品端修改 | 两端联验样例 / 开源责任单 |
 |---|---|---|
@@ -52,7 +52,7 @@
 
 #### 契约第 236 行、退出 5 与 Section 5 可重放命令及真实实测报文样例
 
-以下样例均已在当前合入后候选（`revision=14d5608cd794f9e7503d39f9cb177b614d34bbb2`、`artifactDigest=488a995ed4e4126511a8f1c2cd0136748cc7ec35c28a561854988555d00f0730`）经 [four-surfaces-delivery-status.slice.test.ts](../../../apps/supervisor/test/slice-3g-16/four-surfaces-delivery-status.slice.test.ts)、[contract-236-and-mcp.test.ts](../../../apps/supervisor/test/stage-3/task-3g-16/contract-236-and-mcp.test.ts)、[g18-remote-rounds-and-handoff.slice.test.ts](../../../apps/supervisor/test/slice-3g-16/g18-remote-rounds-and-handoff.slice.test.ts) 与 [g18-zero-node-exit5-surfaces.slice.test.ts](../../../apps/supervisor/test/slice-3g-16/g18-zero-node-exit5-surfaces.slice.test.ts) 实际执行通过（闭源桌面端列为锁版联验待填）：
+以下样例均取自 G16 第 4 轮在工作树 `d6834b5c8394dc80802514e891613fe5fb0dcac7`（已含 #26 `8d97988`）加 G16 第 4 轮改动（只改测试与本蓝图，不改产品代码；提交号由调度方提交时给出），`artifactDigest=59183742f6bc1cc43e275c1ded10b52917940261b11807e96fb8861ea1ad76e7`（`scripts/test-3f-performance.mjs` 对已构建工作树计算，测试文件不进摘要）上的实跑输出，经 [four-surfaces-delivery-status.slice.test.ts](../../../apps/supervisor/test/slice-3g-16/four-surfaces-delivery-status.slice.test.ts)、[contract-236-and-mcp.test.ts](../../../apps/supervisor/test/stage-3/task-3g-16/contract-236-and-mcp.test.ts)、[g18-remote-rounds-and-handoff.slice.test.ts](../../../apps/supervisor/test/slice-3g-16/g18-remote-rounds-and-handoff.slice.test.ts) 与 [g18-zero-node-exit5-surfaces.slice.test.ts](../../../apps/supervisor/test/slice-3g-16/g18-zero-node-exit5-surfaces.slice.test.ts) 实际执行通过（闭源桌面端列为锁版联验待填）：
 
 1. **Owner CLI（本地主实例）**：
    - `--node` 范围快捷读：`rawdesk budget read --instance <instId> --node <nodeId>`、`rawdesk inbox list --instance <instId> --node <nodeId>`；
@@ -63,16 +63,12 @@
 
 ```json
 {
-  "request": {
-    "method": "conversation.deliveryStatus",
-    "target": { "deviceId": "local", "instanceId": "g16-c236-6d115271", "worldId": "975735b577f26916423aae6f90042fb381f5e5d9ce404581d097c98c732affff", "roleId": "reviewer" },
-    "params": { "commandId": "47b04d01-0d25-4511-8c65-89227c5b682e" }
-  },
+  "request": { "method": "conversation.deliveryStatus", "target": { "deviceId": "local", "instanceId": "g16-c236-525e3192", "worldId": "bb8295ca9434dfbbda458cf4c26bc4021903979a355b67f5ebc9db789b9e5a94", "roleId": "reviewer" }, "params": { "commandId": "c195f8e3-3034-44dc-a83e-caedcc3cb5dc" } },
   "response": {
-    "messages": [{ "commandId": "47b04d01-0d25-4511-8c65-89227c5b682e", "message": { "messageId": "m-flight", "conversationId": "direct/[\"raw\",\"reviewer\"]", "role": { "deviceId": "local", "instanceId": "g16-c236-6d115271", "worldId": "975735b577f26916423aae6f90042fb381f5e5d9ce404581d097c98c732affff", "roleId": "reviewer" } }, "state": "queued" }],
+    "messages": [{ "commandId": "c195f8e3-3034-44dc-a83e-caedcc3cb5dc", "message": { "messageId": "m-flight", "conversationId": "direct/[\"raw\",\"reviewer\"]", "role": { "deviceId": "local", "instanceId": "g16-c236-525e3192", "worldId": "bb8295ca9434dfbbda458cf4c26bc4021903979a355b67f5ebc9db789b9e5a94", "roleId": "reviewer" } }, "state": "queued" }],
     "processed": [],
     "corrections": [],
-    "position": { "target": { "deviceId": "local", "instanceId": "g16-c236-6d115271", "worldId": "975735b577f26916423aae6f90042fb381f5e5d9ce404581d097c98c732affff", "roleId": "reviewer" }, "filter": { "commandId": "47b04d01-0d25-4511-8c65-89227c5b682e" }, "connectionGeneration": 1, "complete": true, "watermark": 13, "snapshotId": "4e048e27-e768-47d6-9532-44df3c10db59" }
+    "position": { "target": { "deviceId": "local", "instanceId": "g16-c236-525e3192", "worldId": "bb8295ca9434dfbbda458cf4c26bc4021903979a355b67f5ebc9db789b9e5a94", "roleId": "reviewer" }, "filter": { "commandId": "c195f8e3-3034-44dc-a83e-caedcc3cb5dc" }, "connectionGeneration": 1, "complete": true, "watermark": 13, "snapshotId": "a5f5f868-444a-4d37-9e8c-5a04e0936603" }
   }
 }
 ```
@@ -83,22 +79,29 @@
 
 3. **MCP HTTP JSON-RPC（`POST /<sessionTokenPath>`，`createSessionTools` + `sessionHttpReply`）**：
    - 已测工具：`conversation_delivery_status`、`occupancy_status`、`occupancy_select_agent`（及契约定义之 `conversation_read`、`activity_query`、`assignments_read`、`organization_list_workers`、`occupancy_bind_account`、`occupancy_replace`）；跨世界令牌请求返 `isError: true` + `ACCESS_DENIED`，失效/撤销令牌返 HTTP `403`；
-   - **实测抓包（真删后 MCP `conversation_delivery_status` + `occupancy_status` `summaryHandoff` 终态）**：
+   - **实测抓包（真删后 MCP `conversation_delivery_status`，取自 `four-surfaces-delivery-status`；零节点 `occupancy.replace` 摘要交接后 MCP `occupancy_status` 按 `handoffId` 读到的 `summaryHandoff` 终态，取自 `g18-zero-node-exit5-surfaces`）**：
 
 ```json
 {
-  "request": {
-    "tool": "conversation_delivery_status",
-    "arguments": {
-      "target": { "deviceId": "local", "instanceId": "g16-c236-6d115271", "worldId": "975735b577f26916423aae6f90042fb381f5e5d9ce404581d097c98c732affff", "roleId": "reviewer" },
-      "params": { "commandId": "47b04d01-0d25-4511-8c65-89227c5b682e" }
-    }
-  },
+  "request": { "tool": "conversation_delivery_status", "arguments": { "target": { "deviceId": "local", "instanceId": "g16-c236-525e3192", "worldId": "bb8295ca9434dfbbda458cf4c26bc4021903979a355b67f5ebc9db789b9e5a94", "roleId": "reviewer" }, "params": { "commandId": "c195f8e3-3034-44dc-a83e-caedcc3cb5dc" } } },
   "response": {
     "messages": [],
-    "processed": [{ "messageId": "m-flight", "conversationId": "direct/[\"raw\",\"reviewer\"]", "completedPosition": { "commitSequence": 34, "ordinal": 0 } }],
+    "processed": [{ "messageId": "m-flight", "conversationId": "direct/[\"raw\",\"reviewer\"]", "completedPosition": { "commitSequence": 30, "ordinal": 0 } }],
     "corrections": [],
-    "position": { "target": { "deviceId": "local", "instanceId": "g16-c236-6d115271", "worldId": "975735b577f26916423aae6f90042fb381f5e5d9ce404581d097c98c732affff", "roleId": "reviewer" }, "filter": { "commandId": "47b04d01-0d25-4511-8c65-89227c5b682e" }, "connectionGeneration": 1, "complete": true, "watermark": 38, "snapshotId": "50936b9d-a45a-4d49-a0a2-4a53abca3561" }
+    "position": { "target": { "deviceId": "local", "instanceId": "g16-c236-525e3192", "worldId": "bb8295ca9434dfbbda458cf4c26bc4021903979a355b67f5ebc9db789b9e5a94", "roleId": "reviewer" }, "filter": { "commandId": "c195f8e3-3034-44dc-a83e-caedcc3cb5dc" }, "connectionGeneration": 1, "complete": true, "watermark": 35, "snapshotId": "96d03e26-7df6-4e14-8a38-8485154d2b3b" }
+  }
+}
+```
+
+```json
+{
+  "request": { "tool": "occupancy_status", "arguments": { "target": { "deviceId": "local", "instanceId": "g16-zexit5-f09bdac8", "worldId": "55568f8561a2f87019219b8131bafa205de4b997eab02251c92111f371ff5066", "roleId": "worker" }, "params": { "handoffId": "f91b4dba-f3d8-453e-b541-d69c23a6922f" } } },
+  "response": {
+    "commitSequence": 51,
+    "role": { "deviceId": "local", "instanceId": "g16-zexit5-f09bdac8", "worldId": "55568f8561a2f87019219b8131bafa205de4b997eab02251c92111f371ff5066", "roleId": "worker" },
+    "paused": false,
+    "occupancyGeneration": 2,
+    "summaryHandoff": { "handoffId": "f91b4dba-f3d8-453e-b541-d69c23a6922f", "phase": "applied", "occupancyGeneration": 2 }
   }
 }
 ```
@@ -109,20 +112,13 @@
 
 ```json
 {
-  "request": {
-    "method": "conversation.deliveryStatus",
-    "target": { "deviceId": "local", "instanceId": "g16-c236-6d115271", "worldId": "paired-a", "roleId": "editor" },
-    "params": { "source": { "deviceId": "local", "instanceId": "g16-c236-6d115271", "worldId": "paired-a" }, "sourceGeneration": 1, "commandId": "peer-assignment" }
-  },
+  "request": { "method": "conversation.deliveryStatus", "target": { "deviceId": "local", "instanceId": "g16-c236-525e3192", "worldId": "paired-a", "roleId": "editor" }, "params": { "source": { "deviceId": "local", "instanceId": "g16-c236-525e3192", "worldId": "paired-a" }, "sourceGeneration": 1, "commandId": "peer-assignment" } },
   "response": {
     "messages": [],
     "processed": [],
     "corrections": [],
-    "position": { "target": { "deviceId": "local", "instanceId": "g16-c236-6d115271", "worldId": "paired-a", "roleId": "editor" }, "filter": { "source": { "deviceId": "local", "instanceId": "g16-c236-6d115271", "worldId": "paired-a" }, "sourceGeneration": 1, "commandId": "peer-assignment" }, "watermark": 11, "connectionGeneration": 1, "complete": true, "snapshotId": "[\"local\",\"g16-c236-6d115271\",\"paired-a\",1,\"peer-assignment\"]" },
-    "peerDeliveries": [{
-      "mail": { "source": { "deviceId": "local", "instanceId": "g16-c236-6d115271", "worldId": "paired-a" }, "target": { "deviceId": "peer-b", "instanceId": "inst-b", "worldId": "paired-b" }, "sourceGeneration": 1, "sourceSequence": 1, "commandId": "peer-assignment", "sourceCommitSequence": 5, "paramsDigest": "3ce0eafad5789a14a63564ba8c2819dd4a4a8c741e974da2c1156802eab33949", "targetCommitSequence": 4 },
-      "confirmedThrough": 1, "gaps": [], "state": "processed", "completedPosition": { "commitSequence": 6, "ordinal": 0 }, "waitingForPeer": false, "sendStatus": "confirmed", "attachments": []
-    }]
+    "position": { "target": { "deviceId": "local", "instanceId": "g16-c236-525e3192", "worldId": "paired-a", "roleId": "editor" }, "filter": { "source": { "deviceId": "local", "instanceId": "g16-c236-525e3192", "worldId": "paired-a" }, "sourceGeneration": 1, "commandId": "peer-assignment" }, "watermark": 11, "connectionGeneration": 1, "complete": true, "snapshotId": "[\"local\",\"g16-c236-525e3192\",\"paired-a\",1,\"peer-assignment\"]" },
+    "peerDeliveries": [{ "mail": { "source": { "deviceId": "local", "instanceId": "g16-c236-525e3192", "worldId": "paired-a" }, "target": { "deviceId": "peer-b", "instanceId": "inst-b", "worldId": "paired-b" }, "sourceGeneration": 1, "sourceSequence": 1, "commandId": "peer-assignment", "sourceCommitSequence": 5, "paramsDigest": "4a7b58d2b243bb8675d6ae7b802eae6036069376a874ae8add94dc5d57f116e8", "targetCommitSequence": 4 }, "confirmedThrough": 1, "gaps": [], "state": "processed", "completedPosition": { "commitSequence": 6, "ordinal": 0 }, "waitingForPeer": false, "sendStatus": "confirmed", "attachments": [] }]
   }
 }
 ```
@@ -133,11 +129,11 @@
 {
   "world": { "deviceId": "mac", "instanceId": "instance", "worldId": "studio" },
   "executor": { "deviceId": "worker", "instanceId": "blue" },
-  "role": { "deviceId": "mac", "instanceId": "instance", "worldId": "studio", "roleId": "38ce89e4-bf23-42cb-8c01-495df5722e0d" },
-  "vendorSessionId": "0ed1f5a9-f24d-44b4-b901-eb4359107831",
-  "round1": { "attemptId": "c69c20af-886d-48dc-b64f-f5e6feb02bfd", "launchId": "ec6631d9-a9fa-4110-8740-9ec1a182a6f9", "generation": 1, "reply": "noted" },
-  "round2": { "attemptId": "3282ee44-1711-45c3-9bec-3a9b11ca6d4e", "launchId": "9c8f39ef-093e-418f-8f42-21e030fc6612", "generation": 2, "reply": "word: 青柠" },
-  "resumedEvents": [{ "pid": 27950, "driver": "codex", "event": "resumed", "thread": "0ed1f5a9-f24d-44b4-b901-eb4359107831", "otherHolders": [] }],
+  "role": { "deviceId": "mac", "instanceId": "instance", "worldId": "studio", "roleId": "cc3ee200-5541-4b3f-8df5-42b9778677d8" },
+  "vendorSessionId": "1337ff90-23ec-4cdb-b010-ab9a9df12f16",
+  "round1": { "attemptId": "64da773f-7540-42f1-975a-cc032353a0a3", "launchId": "b130c151-b4b2-4653-bc1c-37991e27e538", "generation": 1, "reply": "noted" },
+  "round2": { "attemptId": "3458e84a-1ae6-4a18-8925-8bcc26ab2a6d", "launchId": "21e74cb2-5141-4d0c-9c9e-b9e9f32905f8", "generation": 2, "reply": "word: 青柠" },
+  "resumedEvents": [{ "pid": 16564, "driver": "codex", "event": "resumed", "thread": "1337ff90-23ec-4cdb-b010-ab9a9df12f16", "otherHolders": [] }],
   "usageOutputTokens": [[7], [7]]
 }
 ```
@@ -625,8 +621,9 @@ G01 交付共用读口与包导出。G06 负责非聊天鉴权和私答读取，
 - **写面**　`apps/driver-host/test/stage-3/task-3f-08/field.test.ts`、`apps/engine/test/stage-2/task-2/organization.test.ts`、`apps/engine/test/stage-3/task-3f-04/appointments.test.ts`、`apps/engine/test/stage-3/task-3f-07/field.test.ts`、`apps/engine/test/stage-3/task-3f-08/field.test.ts`、`apps/engine/test/stage-3/task-i10/system-messages.test.ts`、`apps/engine/test/stage-3/task-i16/{round-updates.test.ts,subscription.test.ts}`、`apps/engine/test/stage-3/task-i17/agents.test.ts`、`apps/engine/test/stage-3/task-i18/relay.test.ts`、`apps/engine/test/stage-3/task-i19/organization-notice.test.ts`、`apps/engine/test/stage-3/task-i7/agents.test.ts`、`apps/engine/test/stage-3/task-i9/{avatars.test.ts,groups.test.ts}`、`apps/engine/test/stage-3/task-ichain/appointments.test.ts`、`apps/engine/test/stage-3/task-iorg/organization.test.ts`、`apps/supervisor/test/slice-3g-16/**`、`apps/supervisor/test/stage-3/task-3f-08/field.test.ts`、`apps/supervisor/test/stage-3/task-3f-10/field.test.ts`、`apps/supervisor/test/stage-3/task-3g-16/**`、`docs/blueprint/stages/Stage-3G.md`、`fixtures/field-regressions/{U01.json,U02.json,U03.json,U04a.json,U04b.json,U05.json,U06a.json,U06b.json,U06c.json,U07a.json,U07b.json,U07c.json,U07d.json,U07f.json,U07g.json,U08.json,U09.json,U10.json,U11.json,U12.json,U13.json,U14.json,U15.json,U16.json,U17.json,U18.json,U19a.json,U19b.json,U20.json,U21.json,U22.json}`、`packages/command-runtime/test/stage-3/task-i13/settings.test.ts`、`packages/sqlite-store/test/stage-2/task-i45/inbox-time.test.ts`、`packages/system-integrations/test/stage-3/task-3f-09/field.test.ts`、`scripts/test-3f-performance.mjs`。按 F12 最终条目逐项复核；只改实际受影响的既有断言及条目。在蓝图第 5、10、12 节登记实际联验结果。
 - **动作**　接 F12 最终账本逐条登记原动作与原失效条件，交第 5 节实际接口、构建摘要和产品应锁版本。本片先交本地小规模跨片复核和可重放样例，含 G18 两个普通轮复用远端厂商会话的双实例记录。调度在含 G15、G18 的最终候选单独调用第 10 节段末矩阵、核 F11 同候选证据、实跑批准/双机/产品端现场；产品锁版联调后才安排重装。
 - **本地证明与完成标志**　本地用独立实例重放第 5 节样例、公开 CLI/MCP 和场景短断言；本地核 F12 全部 enforced 和外仓条目；阶段退出时调度另核完整七格和现场回证。以最终真删分支重跑两端原号、聊天断点和隐私读权。F 中登记真实账号、本人、原生平台与桌面版本/用例/结果；某项待验就明列缺项，交付蓝图与阶段通过分别记。
-- **当前实现进度（Task-G16 第 3 轮，基于 `14d5608` / G18 已合入）**
+- **当前实现进度（Task-G16 第 4 轮，基于 `d6834b5` / G18 与 #26 已合入）**
   - **已完成**：(1) 协调 500：更新 `performance-health.json` 为 `s3g-s3`（`cdd3b983`），改造 `scripts/test-3f-performance.mjs` 由对照树自驱采样汇总并校验对照根目录与 `mock` 隔离（`task-3g-16/performance-reference.test.ts`）；(2) 协调 505：将 `wire.test.ts`、`credits.test.ts` 内联编译移入 `build:test-fixtures` 并登记历史 C 层性能排查；(3) 契约第 236 行与第 5 节：共享跨平台 `slice-harness.ts` 与 `paired-proof.ts`，移除 darwin 跳过与旧结构副本，经 Owner CLI / Role CLI / MCP HTTP / 配对双机（含双端 `letterCompletion`、过期 `inFlight` 不回退、撤信任重启查终态）与真实抓取报文实证（`task-3g-16/contract-236-and-mcp.test.ts`、`slice-3g-16/four-surfaces-delivery-status.slice.test.ts`）；(4) 零节点世界全退出：覆盖退出 1–4、8（`slice-3g-16/zero-node-work-and-deletion.slice.test.ts`）、退出 6 与 U11 真恢复加 `hostReconnect` 后验（`slice-3g-16/zero-node-recovery.slice.test.ts`）及退出 5 三入口三模式（`slice-3g-16/g18-zero-node-exit5-surfaces.slice.test.ts`）加全读端×全身份真删重开矩阵（`task-3g-16/per-reader-post-deletion.test.ts`）；(5) 原 G18 延后三项（已于本轮补齐）：`slice-3g-16/g18-remote-rounds-and-handoff.slice.test.ts`、`g18-remote-exit5-modes.slice.test.ts`、`g18-remote-summary-and-failure.slice.test.ts`、`g18-remote-summary-fallback.slice.test.ts` 与 `g18-zero-node-exit5-surfaces.slice.test.ts`（共用 `g18-ledger-check.ts` 核对 `budget.reservation`/`budget.permitUse`/全量 `budget.posting`×`budget.ledger` 零差额）；(6) 完成 F12 31 份 `fixtures/field-regressions/U01..U22.json` 对账（含 `U01/U02/U06a/U06c/U07b/U07g/U12` 二次复核与 `U10` 双清零 `delivery`/`roundDelivery` 对齐）。
+  - **第 4 轮改正**：(a) 切片夹具把 `vendorEnv` 写进生成的 vendor 脚本（win32、POSIX 两支），持停门控 `RAWDESK_FINISH_GATE` 真正到达模拟厂商；夹具另在 vendor 侧记每个 `turn/completed`（`vendor-completions`），用例按厂商侧在开轮数确认轮被悬停。(b) 零节点退出 2 改为：门控悬停 analyst 一轮期间发 `g-msg-reply` 到 `group/team`；岗位往 `owner/analyst` 发信被拒 `INVALID_ARGUMENT`（#26）；放开后本轮终稿 `roundReply` 只进 `owner/analyst`、`g-msg-reply` 只进群且记在该轮终态之前、无回环轮。(c) 零节点退出 6 边界 B 按 `execution.mailIntent.intentId` 沿原号核对：重启后 attempt 为 `needsReconciliation`、`recoveryStatus.state` 为 `rechecking`、`check` 回 `unknown`、`abandon` 回 `abandoned`、同号重放同一回执；放弃后原信、投递和输入记录保留，不随下一轮重发；边界 A 核两笔预留 `released`/`settled` 与 1 笔 `permitUse`。两处门控与原号各做反证：去掉门控注入两份切片均红，原号改回 `attemptId` 边界 B 报 `INVALID_ARGUMENT params.originalRequestId` 变红。
   - **阶段待验项（交 F 阶段）**：第 10 节三家真实账号、macOS/Windows/Linux 原生本人端到端实跑、段末六格+96 封离线积压格及 `U07f`/`U07g` 闭源桌面锁版联验。
 - **依赖**　G02、G07、G12、G13、G15、G17、G18
 - **派给谁**　Hydrogen。
@@ -704,24 +701,24 @@ F12 的全部 enforced 条目由流水线实际执行。G04 对 U04a/U18/U22，G
 2. **对照树自驱约束**：`scripts/test-3f-performance.mjs --mode confirm` 真采样路径必须校验对照树自带 `scripts/test-3f-performance.mjs` 与 `node_modules/vitest/vitest.mjs`；以对照树自身为 `cwd` 调用对照树自己的 `sampleBatch`、`summarizeBatch` 与 `summarizeRun`（仅对注入 mock `readBatch` 的单元测试免检外部目录布局），候选不得用自身夹具或原始字段契约解析对照树原始样本，仅按 `max(业务线, 对照同项 × 1.2)` 判分。
 3. **重校触发时机**：每逢新 Stage 首片改变创建/五读/开轮热路径协议、或某片末通过更高稳态表现的新构建合入主线并进入下一片片末前，由片末或指定对齐任务将该片末全绿且实测过线的构建树摘要及三批样本写入 `performance-health.json`（保留原 F11 `quick` 规则与 `U03/U14` 业务红线不变）。
 
-### G18 合入后（`14d5608`）本单实测、测速、原生与 F12 登记及既有 C 层基线记录
+### G16 第 4 轮（`d6834b5` 加第 4 轮改动）本单实测、测速、原生与 F12 登记及既有 C 层基线记录
 
-> 以下按基线严格区分：**G18 合入后（`14d5608`）第 3 轮最新实测值** 与 **G18 合入前（`40dc231`）既有全仓 C 层基线分析**；含段末完整六格+离线积压格的最终候选读数由调度方段末在 `run-bench.mjs` 统一重跑。
+> 第 4 轮读数在 `d6834b5c8394dc80802514e891613fe5fb0dcac7` 加本轮改动（只改测试与本蓝图）上于 2026-12-08 18:57–19:02 实跑，`artifactDigest=59183742f6bc1cc43e275c1ded10b52917940261b11807e96fb8861ea1ad76e7`；同机另有其他任务在跑，各项旁注当时负载（1/5/15 分钟）。G18 合入前（`40dc231`）的全仓 C 层排查只作历史参考。段末六格与离线积压格由调度方在最终候选上用 `run-bench.mjs` 跑。
 
-- **G18 合入后（`14d5608`、`artifactDigest=488a995ed4e4126511a8f1c2cd0136748cc7ec35c28a561854988555d00f0730`）第 3 轮最新实测**：
-  - **构建与单测**：`pnpm build && pnpm build:test-fixtures`（含 `RawDeskUpdaterTests 0.96s`、`RawDeskKeyAgent 0.13s`、严格 `tsc -b` 0 错误）退出码 `0`；G16 核心 4 份与 `system-messages.test.ts` 联合 4 文件 14 用例耗时 **`2.05s`**（受影响全量 7 单测文件 18 用例耗时 **`2.43s`**，每文件均 `≤5s`）。
-  - **全部 8 份 G16 切片串行实跑**（`--maxWorkers=1 --fileParallelism=false`，`8/8` 全部通过，总 **`120.58s`**，每文件均 `≤30s`）：`four-surfaces-delivery-status` **`7.72s`**、`zero-node-recovery` **`8.36s`**、`zero-node-work-and-deletion` **`12.20s`**、`g18-remote-rounds-and-handoff` **`13.31s`**、`g18-zero-node-exit5-surfaces` **`15.18s`**、`g18-remote-exit5-modes` **`18.86s`**、`g18-remote-summary-and-failure` **`20.20s`**、`g18-remote-summary-fallback` **`21.53s`**。
-  - **F11 测速证据（`14d5608` 后同候选）**：
-    - `performance.slice.test.ts` 单跑 **`9.39s`**；
-    - 独立 `quick`（多工作树高负载 `[9.32, 11.62, 12.18]` 下）：`medianColdMs=340.88ms`、`medianHotP50Ms=90.77ms`、`p99Ms=202.76ms`、`durationMs=8.10s`，返 **`code=2 / action=confirm`**（触发高负载复核）；
-    - 独立 `confirm`（`--reference ../s3g-s3`，三批交替，负载 `[8.84, 11.44, 12.11]`）：候选 `medianColdMs=361.08ms`、`medianHotP50Ms=96.67ms`、`p99Ms=256.80ms` 对照 `s3g-s3`（`cdd3b983` / `81056d5b`）`medianColdMs=316.79ms`、`medianHotP50Ms=76.77ms`、`p99Ms=184.87ms`，均在 `max(业务红线, 对照×1.2)`（冷 `380.15ms`、热 `100ms`）内，判定 **`code=0 / action=accept（有效样本过线）`**，耗时 `70.17s`。
+- **构建与本单测试**：
+  - `pnpm build` 与 `pnpm build:test-fixtures` 退出码 `0`（`RawDeskKeyAgent` `0.10s`、`RawDeskUpdaterTests` `0.83s`，增量）。
+  - 3 份普通测试 `apps/supervisor/test/stage-3/task-3g-16/*.test.ts` 合跑 `1.12s`，4 个用例全过，单文件均 `< 0.6s`。
+  - 8 份切片逐个单独跑，全过，跑后按进程表核过无残留：`zero-node-work-and-deletion` `9.11s`（收紧 #26 拒收断言后重跑）、`zero-node-recovery` `6.89s`、`four-surfaces-delivery-status` `6.16s`、`g18-remote-rounds-and-handoff` `12.23s`、`g18-remote-exit5-modes` `17.60s`、`g18-remote-summary-and-failure` `16.61s`、`g18-remote-summary-fallback` `17.08s`、`g18-zero-node-exit5-surfaces` `6.15s`（负载 `13.05 → 8.27`）。
+- **B 门禁**：`node scripts/test.mjs --built --changed HEAD` 共 `30.9s`（负载 `7.69 / 9.18 / 9.75`）。静态检查、常跑集 15 文件 147 用例、受影响 71 文件 253 用例、F12 `enforced=29 pendingOwner=0 externalProductPending=2` 全过；F11 quick 退出码 `2`（待复核）：`medianColdMs=306.57ms`（第 0 批超 300 线）、`medianHotP50Ms=57.26ms`、`p99Ms=64.62ms`，负载 `10.07 / 9.55 / 9.86`。
+- **F11 confirm**：`node scripts/test-3f-performance.mjs --mode confirm --revision d6834b5… --artifact . --reference ../s3g-s3` 退出码 `0`、`accept`（有效样本过线），耗时 `64.44s`，负载 `7.73 / 9.00 / 9.65`。候选 `medianColdMs=325.24ms`、`medianHotP50Ms=90.25ms`、`p99Ms=148.94ms`；对照 `s3g-s3`（`cdd3b983` / `81056d5b`）`medianColdMs=353.49ms`、`medianHotP50Ms=59.15ms`、`p99Ms=157.56ms`；判线冷 `max(300, 353.49×1.2)=424.19ms`、热 `max(100, 59.15×1.2)=100ms`。
+
 - **G18 合入前（`40dc231`）全仓默认两轮 C 层排查记录（历史参考，未扩改 G16 写面外文件）**：
   - G16 改动前 `e5fdd9f` 空闲基线（383 文件）：总 `263.315s`（静态检查 `3.384s` + R1 302 单测 `35.79s` + R2 81 切片 `210.29s` + `cargo test` `13.75s`），其中 `wire.test.ts` `20,164ms`、`credits.test.ts` `7,017ms`；
   - 移出两处单测内联编译至 `build:test-fixtures` 后，合跑两文件降至 `1.44s`。加入 G16 首版 5 份测试（388 文件，`env -u VITEST_MAX_WORKERS`）默认两轮总 **`324.54s`（`5m24.54s`）**（静态 `3.369s`、R1 305 单测/1345 用例 `34.534s`、R2 83 切片 `maxWorkers=2` `276.520s`、`cargo test` `10.116s`）；
   - **仍超 5 分钟的最慢既有文件清单（全部在 G16 写面外，依裁决仅列明交调度方）**：
     - 第 2 轮最慢切片：`packages/system-integrations/test/task-22/managed-tools.slice.test.ts` (`31,084ms`, 35 tests)、`apps/supervisor/test/stage-2/task-wire/mailbox-accounts.slice.test.ts` (`30,312ms`)、`apps/supervisor/test/stage-2/task-wire/mailbox-wakeups.slice.test.ts` (`28,953ms`)、`packages/system-integrations/test/slice-3f-09/install.slice.test.ts` (`22,803ms`)、`apps/supervisor/test/stage-2/task-wire/mailbox-children.slice.test.ts` (`22,677ms`)、`apps/supervisor/test/stage-2/task-wire/mailbox.slice.test.ts` (`20,440ms`)、`apps/supervisor/test/stage-3/slice-7/remote-permission-receipt.slice.test.ts` (`19,464ms`)、`apps/supervisor/test/stage-3/slice-7/remote-native-permission.slice.test.ts` (`18,852ms`)、`apps/supervisor/test/slice-i16/agy.slice.test.ts` (`18,837ms`)、`apps/supervisor/test/two-instances.slice.test.ts` (`18,254ms`)、`apps/supervisor/test/slice-i16/codex.slice.test.ts` (`17,282ms`)、`apps/engine/test/stage-3/slice-8/remote-replay.slice.test.ts` (`17,279ms`)、`apps/supervisor/test/stage-3/slice-6/remote-open.slice.test.ts` (`16,975ms`)、`apps/supervisor/test/stage-2/task-wire/mailbox-recycle.slice.test.ts` (`14,856ms`)、`apps/supervisor/test/slice-i16/claude.slice.test.ts` (`14,701ms`)、`apps/supervisor/test/stage-3/slice-7/remote-approval.slice.test.ts` (`14,156ms`)、`apps/supervisor/test/stage-3/slice-7/remote-merge.slice.test.ts` (`12,877ms`)、`apps/supervisor/test/slice-2/codex-secret-form.slice.test.ts` (`12,214ms`)。
     - 第 1 轮超过 5 秒的最慢文件：`apps/supervisor/test/stage-2/task-wire/mailbox.test.ts` (`26,172ms`)、`packages/command-runtime/test/stage-2/task-6/independent-clients.test.ts` (`25,888ms`)、`packages/command-runtime/test/stage-3/task-7/peer-mail.test.ts` (`18,489ms`)、`packages/command-runtime/test/task-21/managed-action.test.ts` (`17,407ms`)、`apps/engine/test/stage-3/task-16/placement.test.ts` (`13,183ms`)、`apps/engine/test/task-29/handoff.test.ts` (`12,436ms`)、`apps/engine/test/stage-3/task-11/upload.test.ts` (`12,222ms`)。
-- **原生确认、B 门禁与 F12 回归复核（第 3 轮对账后，在最终全改定后复跑官方 B 门禁）**：`fixtures/field-regressions/U01..U22.json` 全量 31 条（`enforced=29`、`externalProductPending=2`：`U07f`/`U07g`）已完成 1-for-1 对账与实跑；macOS `RawDeskKeyAgent`（`0.13s`）、`RawDeskUpdaterTests`（`0.96s`）通过 `pnpm build:test-fixtures` 编译，Windows/Linux 真机本人确认与闭源桌面锁版联验交 F 阶段实跑。
+- **原生确认与 F12**：`fixtures/field-regressions/U01..U22.json` 共 31 条（`enforced=29`、`externalProductPending=2`：`U07f`/`U07g`），本轮 B 门禁中 29 条全部实跑通过；macOS `RawDeskKeyAgent`、`RawDeskUpdaterTests` 经 `pnpm build:test-fixtures` 编译通过。Windows/Linux 真机本人确认与闭源桌面锁版联验交 F 阶段实跑。
 
 ## 11. Exception Routing
 

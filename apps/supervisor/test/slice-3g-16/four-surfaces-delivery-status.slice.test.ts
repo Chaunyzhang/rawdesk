@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import { createServer as createHttpServer } from 'node:http';
 import { dirname, join } from 'node:path';
 import type { ConversationSnapshot, RoleAddress, WireCommandEnvelope, WorldAddress } from '@rawdesk/contracts/base';
@@ -33,7 +33,6 @@ it('verifies contract 236 four surfaces (Owner CLI, Role CLI, MCP session.query,
   const { home, instance, root, workspace, hosts, holderErrors, cli, tryCli, cmd, until, openReadDb, restartEngine, dispose } = h;
   let mcpServer: ReturnType<typeof createHttpServer> | undefined;
   const mcpCtx = new AsyncLocalStorage<{ token: string }>();
-  const captured: Record<string, unknown> = {};
 
   try {
     const created = await cmd<{
@@ -180,11 +179,6 @@ it('verifies contract 236 four surfaces (Owner CLI, Role CLI, MCP session.query,
     expect(mcpInFlightRes.isError).toBe(false);
     expect((mcpInFlightRes.data as DeliveryStatus).messages).toHaveLength(1);
 
-    captured.ownerCliInFlight = {
-      request: { method: 'conversation.deliveryStatus', target: reviewer, params: { commandId: cmdFlight } },
-      response: cliInFlight,
-    };
-
     // Resume reviewer -> real vendor consumes m-flight -> G15 letterCompletion deletes transport rows in engine DB.
     await cmd('occupancy.resume', reviewer, {}, 1);
     await until(() => {
@@ -209,11 +203,6 @@ it('verifies contract 236 four surfaces (Owner CLI, Role CLI, MCP session.query,
     const mcpProcessedRes = await callMcp(rawToken, 'conversation_delivery_status', { target: reviewer, params: { commandId: cmdFlight } });
     expect(mcpProcessedRes.isError).toBe(false);
     expect((mcpProcessedRes.data as DeliveryStatus).processed).toEqual(cliProcessed.processed);
-
-    captured.mcpProcessed = {
-      request: { tool: 'conversation_delivery_status', arguments: { target: reviewer, params: { commandId: cmdFlight } } },
-      response: mcpProcessedRes.data,
-    };
 
     // Wait for reviewer's round 1 to reach idle and final-collection to record memory.original for its reply,
     // then send Owner correction (`m-corr` with `causeKind: 'correction', causeId: actionSourceId`).
@@ -323,11 +312,6 @@ it('verifies contract 236 four surfaces (Owner CLI, Role CLI, MCP session.query,
       expect(view.peerDeliveries![0]).not.toHaveProperty('roles');
     }
 
-    captured.pairedCli = {
-      request: { method: 'conversation.deliveryStatus', target: pairRole, params: pairedLookup },
-      response: pairOwner,
-    };
-
     // Cross-world authorization check on BOTH Role CLI (`raw` -> `pairedA`) and MCP (`rawToken` -> `pairedA`): must return ACCESS_DENIED.
     const crossCli = await tryCli(['conversation', 'delivery-status'], pairRole, pairedLookup, { token: rawToken, role: raw });
     expect(crossCli.ok).toBe(false);
@@ -336,10 +320,6 @@ it('verifies contract 236 four surfaces (Owner CLI, Role CLI, MCP session.query,
     const crossMcp = await callMcp(rawToken, 'conversation_delivery_status', { target: pairRole, params: pairedLookup });
     expect(crossMcp.isError).toBe(true);
     expect(JSON.stringify(crossMcp.data)).toContain('ACCESS_DENIED');
-
-    if (process.env.RAWDESK_CAPTURE_SAMPLES_FILE) {
-      writeFileSync(process.env.RAWDESK_CAPTURE_SAMPLES_FILE, JSON.stringify(captured, null, 2));
-    }
 
     expect(holderErrors).toEqual([]);
   } finally {

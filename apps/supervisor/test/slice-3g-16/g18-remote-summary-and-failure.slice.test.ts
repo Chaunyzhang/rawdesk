@@ -55,4 +55,11 @@ it('audits busy summary waiting, buffered mail, draft fidelity, Gen 2 input, and
   const gen2Turn = nodes.events('codex').find(e => e.event === 'turn' && e.thread === sumGen2Thread)!;
   expect(gen2Turn.inputs).toEqual([expect.objectContaining({ messageId: bufferedMail, text: 'remember 青柑' })]);
   assertThreeWayLedgerZeroDiff(nodes.rows, rSum.roleId, 3);
+  // Which generation and account each of the three holds belongs to: the held round and the summary round on Gen 1, the first Gen 2 round.
+  const bills = nodes.rows('budget.reservation').filter(r => r.value.permit?.binding?.round?.role?.roleId === rSum.roleId)
+    .map(r => [r.value.permit.binding.round.occupancyGeneration, r.value.permit.binding.accountRef, r.value.permit.consumptionId, r.value.state]);
+  expect(bills.map(([gen, acc, , state]) => [gen, acc, state]).sort()).toEqual([
+    [1, account, 'settled'], [1, account, 'settled'], [2, account, 'settled'],
+  ]);
+  expect(bills.find(([gen]) => gen === 2)![2]).toBe('round/' + sumAnswer.round.attemptId);
 }), 30_000);

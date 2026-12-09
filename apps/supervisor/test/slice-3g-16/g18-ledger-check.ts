@@ -72,6 +72,7 @@ export function assertThreeWayLedgerZeroDiff(
 
   // Reconcile EVERY settled budget.posting across the entire world against EVERY budget.ledger bucket (zero diff).
   const allPostings = rows('budget.posting');
+  expect(allPostings.length).toBeGreaterThanOrEqual(expectedRoundCount);
   const postedByLedger = new Map<string, number>();
   for (const p of allPostings) {
     const k = JSON.stringify(p.value.scope);

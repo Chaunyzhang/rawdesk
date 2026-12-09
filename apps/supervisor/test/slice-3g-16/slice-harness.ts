@@ -28,8 +28,32 @@ export interface SliceHarnessOptions {
   estimatedMicros?: number;
   contextCapacity?: { model: string; contextTokens: number; outputReserveTokens: number; estimateMarginTokens: number };
   vendorEnv?: Record<string, string>;
-  mockTreeControl?: boolean;
+  /** Letter rounds also end with the last agentMessage as Codex's terminal final_answer (stock vendor.cjs does this only for occurrences). */
+  finalAnswerOnMail?: boolean;
 }
+
+// Wraps the Codex app-server fixture's stdout. Every turn/completed is first logged to vendor-completions in the vendor's
+// working directory, so a test can see from the vendor side that a turn is still held. With finalAnswer, the turn's last
+// agentMessage is also put into turn/completed as phase 'final_answer' (Codex app-server does this; the driver takes
+// finalText only from there). The stock fixture does that only for occurrence wakes.
+const codexStdoutShim = (finalAnswer: boolean) => `if (process.argv[2] === 'app-server') {
+  const write = process.stdout.write.bind(process.stdout);
+  const last = new Map();
+  process.stdout.write = (chunk, ...rest) => {
+    const frame = JSON.parse(String(chunk));
+    const p = frame.params;
+    if (${finalAnswer} && frame.method === 'item/completed' && p.item.type === 'agentMessage') last.set(p.turnId, p.item);
+    if (frame.method === 'turn/completed') {
+      require('node:fs').appendFileSync(require('node:path').join(process.cwd(), 'vendor-completions'),
+        JSON.stringify({ pid: process.pid, thread: p.threadId, turnId: p.turnId, status: p.turn.status }) + '\\n');
+      const item = last.get(p.turnId);
+      last.delete(p.turnId);
+      if (item && !p.turn.items.some(i => i.phase === 'final_answer')) p.turn = { ...p.turn, items: [...p.turn.items, { ...item, phase: 'final_answer' }] };
+    }
+    return write(JSON.stringify(frame) + '\\n', ...rest);
+  };
+}
+`;
 
 export async function startSliceSupervisor(options: SliceHarnessOptions = {}) {
   const supervisorMod = (name: string) => import(join(repo, 'apps/supervisor/target/src', name + '.js'));
@@ -56,7 +80,6 @@ export async function startSliceSupervisor(options: SliceHarnessOptions = {}) {
     USERPROFILE: home,
     TMPDIR: tmpdir(),
     RAWDESK_INSTANCE_ROOT: root,
-    ...(options.vendorEnv ?? {}),
   };
   const key = randomUUID();
   const bin = join(root, 'bin');
@@ -110,7 +133,11 @@ export async function startSliceSupervisor(options: SliceHarnessOptions = {}) {
   const socketPath = socketRoot = socketDirectory(endpoint);
   const fixtureDir = join(repo, 'apps/supervisor/test/stage-2/task-wire');
   installApprovalPrograms(repo, bin);
-  const vendorScriptText = readFileSync(join(fixtureDir, 'vendor.cjs'), 'utf8');
+  // The supervisor starts driver-host and the vendor with a whitelisted environment (hostSystemEnvironment),
+  // so vendor switches must live inside the generated vendor script itself, on both platform branches.
+  const vendorScriptText = (options.vendorEnv ? 'Object.assign(process.env, ' + JSON.stringify(options.vendorEnv) + ');\n' : '') +
+    codexStdoutShim(options.finalAnswerOnMail === true) +
+    readFileSync(join(fixtureDir, 'vendor.cjs'), 'utf8');
   if (process.platform === 'win32') {
     writeFileSync(join(bin, platform.script), vendorScriptText);
   } else {
@@ -328,6 +355,14 @@ export async function startSliceSupervisor(options: SliceHarnessOptions = {}) {
     return existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) : [];
   };
 
+  // Vendor-side turn ledger: turns a vendor process started (vendor-inputs) minus turns it completed (vendor-completions).
+  const vendorCompletions = () => {
+    const file = join(officeDir, 'vendor-completions');
+    return existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line) as { pid: number; thread: string; turnId: string; status: string }) : [];
+  };
+  const openVendorTurns = (pid: number) =>
+    (vendorRounds() as { pid: number }[]).filter(r => r.pid === pid).length - vendorCompletions().filter(c => c.pid === pid).length;
+
   const openReadDb = (worldId: string) => new DatabaseSync(platform.layout.worldDatabase(root, worldId), { readOnly: true });
 
   const stopAndRelease = async (signal?: NodeJS.Signals) => {
@@ -402,7 +437,7 @@ export async function startSliceSupervisor(options: SliceHarnessOptions = {}) {
     get launch() { return currentLaunch; },
     platform, repo, home, instance, root, endpoint, env, bin, configDir, officeDir, zeroPresets,
     workspace, hosts, holderErrors, failures, gitTools,
-    client, cmd, tryCmd, query, cli, tryCli, until, vendorRounds, openReadDb, restartEngine, stopAndRelease, startAfterStop, dispose,
+    client, cmd, tryCmd, query, cli, tryCli, until, vendorRounds, vendorCompletions, openVendorTurns, openReadDb, restartEngine, stopAndRelease, startAfterStop, dispose,
     get engine() { return engine; },
     get spawnedPids() { return spawnedPids; },
     recordFailure(error: unknown) { failures.push(error); },

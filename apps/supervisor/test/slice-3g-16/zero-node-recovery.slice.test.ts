@@ -18,6 +18,19 @@ it('Exit 6 & U11: zero-node crash/disconnect recovery holding world budget reser
   writeFileSync(holdRates, '');
   writeFileSync(gateFile, '');
 
+  const rounds = (messageId: string) => h.vendorRounds()
+    .map((r: { body: { inputs: { messageId?: string }[] } }) => r.body.inputs.map(i => i.messageId))
+    .filter((ids: (string | undefined)[]) => ids.includes(messageId));
+  const ledger = (worldId: string) => {
+    const db = h.openReadDb(worldId);
+    try {
+      const reservations = (db.prepare("SELECT value_json FROM current_rows WHERE domain='budget.reservation'").all() as { value_json: string }[])
+        .map(r => String(JSON.parse(r.value_json).state)).sort();
+      const permitUses = Number((db.prepare("SELECT count(*) n FROM current_rows WHERE domain='budget.permitUse'").get() as { n: number }).n);
+      return { reservations, permitUses };
+    } finally { db.close(); }
+  };
+
   try {
     const created = await h.cmd<{ world: WorldAddress; roles: { address: RoleAddress }[] }>(
       'organization.create', h.instance, { presetId: 'default', workspace: h.workspace });
@@ -87,8 +100,7 @@ it('Exit 6 & U11: zero-node crash/disconnect recovery holding world budget reser
         expect(n("SELECT count(*) n FROM memory_message_completions WHERE message_id='rec-pre-1'")).toBe(1);
       } finally { db.close(); }
     });
-    expect(h.vendorRounds().filter((r: { body: { inputs: { messageId?: string }[] } }) =>
-      r.body.inputs.some(i => i.messageId === 'rec-pre-1'))).toHaveLength(1);
+    expect(rounds('rec-pre-1')).toHaveLength(1);
     const replayPre = await h.cmd('conversation.send', world, {
       ...scope, conversationId: 'desk/raw', recipients: [raw], mentions: [raw], messageId: 'rec-pre-1',
       body: '边界 A：占预算开轮前断连', workspace: h.workspace,
@@ -96,6 +108,8 @@ it('Exit 6 & U11: zero-node crash/disconnect recovery holding world budget reser
     expect(replayPre.status).toBe('received');
     const budgetAfterA = await h.query<{ world: { used: number; reserved: number } }>('budget.read', world, {});
     expect(budgetAfterA.world).toMatchObject({ used: 20, reserved: 0 });
+    // The killed pre-send attempt released its hold; the recovered attempt settled; exactly one permit was consumed.
+    expect(ledger(world.worldId)).toEqual({ reservations: ['released', 'settled'], permitUses: 1 });
 
     // Boundary B: Post-send / delivery confirmation unknown while holding second world budget reservation.
     rmSync(gateFile, { force: true });
@@ -104,9 +118,10 @@ it('Exit 6 & U11: zero-node crash/disconnect recovery holding world budget reser
       ...scope, conversationId: 'desk/raw', recipients: [raw], mentions: [raw], messageId: 'rec-unk-2',
       body: '边界 B：外部已收包但投递/终态未确认断连', workspace: h.workspace,
     }, undefined, cmdUnk2);
-    await h.until(() => {
-      expect(h.vendorRounds().filter((r: { body: { inputs: { messageId?: string }[] } }) =>
-        r.body.inputs.some(i => i.messageId === 'rec-unk-2'))).toHaveLength(1);
+    const unkPid = await h.until(() => {
+      const inputs = h.vendorRounds().filter((r: { body: { inputs: { messageId?: string }[] } }) => r.body.inputs.some(i => i.messageId === 'rec-unk-2'));
+      expect(inputs).toHaveLength(1);
+      return (inputs[0] as { pid: number }).pid;
     });
     await h.until(() => {
       const db = h.openReadDb(world.worldId);
@@ -117,49 +132,74 @@ it('Exit 6 & U11: zero-node crash/disconnect recovery holding world budget reser
       } finally { db.close(); }
     });
 
-    // Crash/kill mid-turn before turn/completed confirms delivery outcome.
+    // Crash/kill mid-turn: the vendor (held by the finish gate) has not completed the turn, before or after the kill.
+    expect(h.openVendorTurns(unkPid)).toBe(1);
     await h.stopAndRelease('SIGKILL');
-    let unkRound: unknown;
-    let unkRequestId = '';
+    expect(h.openVendorTurns(unkPid)).toBe(1);
+    let unkRound: Record<string, unknown>;
+    let unkRequestId: string;
     {
       const db = h.openReadDb(world.worldId);
       try {
-        const attemptRows = db.prepare("SELECT id, value_json FROM current_rows WHERE domain='occupancy.attempt'").all() as
-          { id: string; value_json: string }[];
-        const inRound = attemptRows.map(r => JSON.parse(r.value_json)).find(v => v.state === 'inRound' || v.state === 'needsReconciliation');
-        expect(inRound).toBeTruthy();
-        unkRound = inRound.binding.round;
-        unkRequestId = inRound.binding.round.attemptId;
+        const attempts = (db.prepare("SELECT value_json FROM current_rows WHERE domain='occupancy.attempt'").all() as { value_json: string }[])
+          .map(r => JSON.parse(r.value_json));
+        const inRound = attempts.filter(v => v.state === 'inRound');
+        expect(inRound).toHaveLength(1);
+        expect(inRound[0].terminalSourceId).toBeUndefined();
+        unkRound = inRound[0].binding.round;
+        // The original request id of a mail round is the intent's own id, not the attempt id.
+        const intent = db.prepare("SELECT value_json FROM current_rows WHERE domain='execution.mailIntent' AND id=?")
+          .get(String(unkRound.attemptId)) as { value_json: string };
+        const parsed = JSON.parse(intent.value_json) as { intentId: string; round: unknown; messageIds: string[] };
+        expect(parsed).toMatchObject({ round: unkRound, messageIds: ['rec-unk-2'] });
+        expect(parsed.intentId).not.toBe(unkRound.attemptId);
+        unkRequestId = parsed.intentId;
         // Original records preserved on unknown outcome.
         expect(db.prepare("SELECT id FROM current_rows WHERE domain='conversations.message' AND id='rec-unk-2'").get()).toBeDefined();
       } finally { db.close(); }
     }
 
-    // Boot Engine 3 cleanly: unknown turn is NOT duplicated externally (still 1 send); reconcile explicitly + verify settled ledger & U11 preserved!
+    // Boot Engine 3: the cut-off round is marked uncertain, never resent, and the account shows it is being rechecked.
     writeFileSync(gateFile, '');
     await h.startAfterStop();
-    const recStatus = await h.query<{ state?: string }>('occupancy.recoveryStatus', raw, {});
-    expect(recStatus).toBeDefined();
-    expect(h.vendorRounds().filter((r: { body: { inputs: { messageId?: string }[] } }) =>
-      r.body.inputs.some(i => i.messageId === 'rec-unk-2'))).toHaveLength(1);
-
-    // Reconcile (abandon lost in-flight turn if still needsReconciliation) and verify budget settled with 0 reserved & 2 total permitUses.
-    const reconciled = await h.tryCmd('actions.reconcile', raw, {
-      round: unkRound as Record<string, unknown>, originalRequestId: unkRequestId, disposition: 'abandon',
-    });
-    if (reconciled.status === 'applied') {
-      expect(reconciled.result).toMatchObject({ state: 'abandoned', originalRequestId: unkRequestId });
-    }
-    const unkDeliveryStatus = await h.query<DeliveryStatus>('conversation.deliveryStatus', raw, { commandId: cmdUnk2 });
-    expect(unkDeliveryStatus).toBeDefined();
-    const budgetAfterB = await h.query<{ world: { used: number; reserved: number } }>('budget.read', world, {});
-    expect(budgetAfterB.world).toMatchObject({ used: 40, reserved: 0 });
-    {
+    await h.until(() => {
       const db = h.openReadDb(world.worldId);
       try {
-        expect(Number((db.prepare("SELECT count(*) n FROM current_rows WHERE domain='budget.permitUse'").get() as { n: number }).n)).toBe(2);
+        const row = db.prepare("SELECT value_json FROM current_rows WHERE domain='occupancy.attempt' AND id=?").get(String(unkRound.attemptId)) as
+          { value_json: string };
+        expect(JSON.parse(row.value_json)).toMatchObject({ state: 'needsReconciliation' });
       } finally { db.close(); }
-    }
+    });
+    const recStatus = await h.query<{ state: string }>('occupancy.recoveryStatus', raw, {});
+    expect(recStatus.state).toBe('rechecking');
+    expect(rounds('rec-unk-2')).toHaveLength(1);
+
+    // Delivery status of the uncertain letter: still listed under its original command, nothing processed.
+    // (The engine reports the first-input letter of a round as 'queued' here; noted to the dispatcher in the G16 reply.)
+    const unkLetter = { commandId: cmdUnk2, message: { messageId: 'rec-unk-2', conversationId: 'desk/raw', role: raw }, state: 'queued' };
+    const beforeAbandon = await h.query<DeliveryStatus>('conversation.deliveryStatus', raw, { commandId: cmdUnk2 });
+    expect(beforeAbandon.messages).toEqual([unkLetter]);
+    expect(beforeAbandon.processed).toEqual([]);
+
+    // Reconcile along the original request id: check says unknown, abandon records abandoned, replaying the same command returns it again.
+    const checked = await h.cmd('actions.reconcile', raw, { round: unkRound, originalRequestId: unkRequestId, disposition: 'check' });
+    expect(checked.result).toMatchObject({ state: 'unknown', round: unkRound, originalRequestId: unkRequestId });
+    const abandonId = randomUUID();
+    const abandoned = await h.cmd('actions.reconcile', raw, { round: unkRound, originalRequestId: unkRequestId, disposition: 'abandon' },
+      undefined, abandonId);
+    expect(abandoned.result).toMatchObject({ state: 'abandoned', round: unkRound, originalRequestId: unkRequestId, sourceRef: abandonId });
+    const replayed = await h.cmd('actions.reconcile', raw, { round: unkRound, originalRequestId: unkRequestId, disposition: 'abandon' },
+      undefined, abandonId);
+    expect(replayed).toEqual(abandoned);
+
+    const unkDeliveryStatus = await h.query<DeliveryStatus>('conversation.deliveryStatus', raw, { commandId: cmdUnk2 });
+    expect(unkDeliveryStatus.messages).toEqual([unkLetter]);
+    expect(unkDeliveryStatus.processed).toEqual([]);
+    expect(unkDeliveryStatus.corrections).toEqual([]);
+    // The abandoned round's hold was settled at the pre-round estimate (no valid vendor usage), one more permit used.
+    const budgetAfterB = await h.query<{ world: { used: number; reserved: number } }>('budget.read', world, {});
+    expect(budgetAfterB.world).toMatchObject({ used: 40, reserved: 0 });
+    expect(ledger(world.worldId)).toEqual({ reservations: ['released', 'settled', 'settled'], permitUses: 2 });
 
     // Post-recovery sanity + U11 verification: new mail to RAW processes & clears; U11 helper reminder stays active across restarts!
     await h.cmd('conversation.send', world, {
@@ -173,7 +213,24 @@ it('Exit 6 & U11: zero-node crash/disconnect recovery holding world budget reser
         expect(n("SELECT count(*) n FROM current_rows WHERE domain='conversations.message' AND id='rec-post-3'")).toBe(0);
         expect(n("SELECT count(*) n FROM memory_message_completions WHERE message_id='rec-post-3'")).toBe(1);
       } finally { db.close(); }
+      expect(ledger(world.worldId)).toEqual({ reservations: ['released', 'settled', 'settled', 'settled'], permitUses: 3 });
     });
+    // The abandoned letter is not resent with the next round: it stays bound to its original attempt, records intact.
+    expect(rounds('rec-unk-2')).toHaveLength(1);
+    expect(rounds('rec-post-3')).toEqual([['rec-post-3']]);
+    {
+      const db = h.openReadDb(world.worldId);
+      try {
+        const value = (domain: string, id: string) => {
+          const row = db.prepare('SELECT value_json FROM current_rows WHERE domain=? AND id=?').get(domain, id) as { value_json: string } | undefined;
+          return row && JSON.parse(row.value_json);
+        };
+        expect(value('conversations.message', 'rec-unk-2')).toBeDefined();
+        expect(value('conversations.delivery', JSON.stringify(['rec-unk-2', 'raw']))).toMatchObject({ status: 'pending' });
+        expect(value('execution.mailInput', JSON.stringify(['rec-unk-2', 'raw']))).toMatchObject({ attemptId: unkRound.attemptId });
+        expect(Number((db.prepare("SELECT count(*) n FROM memory_message_completions WHERE message_id='rec-unk-2'").get() as { n: number }).n)).toBe(0);
+      } finally { db.close(); }
+    }
     const msgsFinal = await h.query<SystemMessagePage>('system.messages', world, {});
     expect(msgsFinal.messages.find(m => m.kind === 'execution.accountMissing' && m.itemId.includes('"helper"'))?.state).toBe('active');
     expect(h.holderErrors).toEqual([]);

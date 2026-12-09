@@ -320,14 +320,11 @@ it('verifies all read paths with real visibility guards, read-only DB and finalR
     expect(execute(writer, { protocolMajor: 1, commandId: 'post-blind-1', method: 'conversation.send', target: realWorld,
       params: { kind: 'blindReply', conversationId: 'blind/review', replyId: 'br-1', body: '待揭示裁判初评。' } },
     rawCaller, groupOps2['conversation.send']).status).toBe('received');
-    const unrevealedTs = clockMs;
     expect(execute(writer, { protocolMajor: 1, commandId: 'post-blind-2', method: 'conversation.send', target: realWorld,
       params: { kind: 'blindReply', conversationId: 'blind/review', replyId: 'br-2', body: '未揭示个人保密评审。' } },
     leaderCaller, groupOps2['conversation.send']).status).toBe('received');
-    const latestBlindTs = clockMs;
-    void unrevealedTs;
 
-    // Pre-reveal contrast: collector(raw) sees latestBlindTs, author(leader) sees latestBlindTs, outsider member sees null!
+    // Pre-reveal: outsider's quorum wait on raw's blind reply stays pending (it cannot see unrevealed blind replies).
     expect(execute(writer, { protocolMajor: 1, commandId: 'cmd-wait-blind-out', method: 'wakeups.wait', target: outsider,
       params: { waitId: 'wait-blind-out', scope: realScope, condition: { kind: 'quorum', sources: [raw.roleId], count: 1, dedupeKey: 'authorId' },
         conversationId: 'blind/review' } },
@@ -352,7 +349,6 @@ it('verifies all read paths with real visibility guards, read-only DB and finalR
         messageId: 'msg-reveal-1', recipients: [leader] } },
     rawCaller, groupOps2['conversation.send']).status).toBe('applied');
     const latestBlindConvTs = clockMs;
-    void latestBlindTs;
 
     // Mark all remaining unconsumed deliveries consumed so letterCompletion deletes EVERY mail!
     writer.commit({ protocolMajor: 1, commandId: 'consume-rest', method: 'test.consumeRest', target: realWorld, params: {} }, realOwner, tx => {
@@ -514,7 +510,7 @@ it('verifies all read paths with real visibility guards, read-only DB and finalR
       request: { protocolMajor: 1, commandId: 'ar-foreign', method: 'assignments.read', target: { ...host, worldId: 'other-world' }, params: { assignmentId } },
     })).rejects.toMatchObject({ error: { code: 'ACCESS_DENIED' } });
 
-    // memory.graph through REAL finalReader across reply, dispatchDelivery, corrects & blind exclusion!
+    // memory.graph through REAL finalReader across reply, dispatchDelivery, corrects, and the blind reveal (below).
     const grpGraph = await finalReader.request({
       kind: 'graph', caller: leaderCaller, trustedOwner: false,
       request: { protocolMajor: 1, commandId: 'g-reply', method: 'memory.graph', target: realWorld,
@@ -545,6 +541,21 @@ it('verifies all read paths with real visibility guards, read-only DB and finalR
         params: { recordId: rootRecId, direction: 'both' } },
     }) as GraphResult;
     expect(foreignGraph.items).toEqual([]);
+
+    // Blind replies are never memory originals, so memory.graph cannot reach unrevealed br-2 at all. The reveal of br-1 is an
+    // ordinary letter to leader only: leader and raw see it in memory.graph, the outsider member of blind/review does not.
+    const revealRecId = originalId({ holder: host, sourceId: 'msg-reveal-1' });
+    const revealGraph = (caller: typeof rawCaller, commandId: string) => finalReader.request({
+      kind: 'graph', caller, trustedOwner: false,
+      request: { protocolMajor: 1, commandId, method: 'memory.graph', target: realWorld, params: { recordId: revealRecId, direction: 'both' } },
+    }) as Promise<GraphResult>;
+    const [revealLeader, revealRaw, revealOutsider] = await Promise.all([
+      revealGraph(leaderCaller, 'g-reveal-leader'), revealGraph(rawCaller, 'g-reveal-raw'), revealGraph(outsiderCaller, 'g-reveal-outsider'),
+    ]);
+    expect(revealLeader.items.map(i => i.body)).toEqual(['待揭示裁判初评。']);
+    expect(revealRaw.items.map(i => i.body)).toEqual(['待揭示裁判初评。']);
+    expect(revealOutsider.items).toEqual([]);
+    expect([revealLeader, revealRaw, revealOutsider].flatMap(g => g.items.map(i => i.body))).not.toContain('未揭示个人保密评审。');
 
     // approvals.read on pending approval after mail clear (via real finalReader, stored card + ACCESS_DENIED check)!
     const approvalCard = await finalReader.request({

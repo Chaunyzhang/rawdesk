@@ -161,6 +161,18 @@ it('covers zero-node world-scope Exit 5 (replace, bindAccount, selectAgent x sum
         expect(Number((db.prepare("SELECT count(*) n FROM current_rows WHERE domain='occupancy.attempt' AND value_json->>'$.binding.round.role.roleId'='worker' AND value_json->>'$.binding.round.occupancyGeneration'=2 AND value_json->>'$.state'='idle'").get() as { n: number }).n)).toBe(1);
       } finally { db.close(); }
     });
+    // The Gen 1 summary itself (the summary round's reply, caused by this handoff) is still in memory.original.
+    {
+      const db = openReadDb(world.worldId);
+      try {
+        const summaries = (db.prepare("SELECT value_json FROM current_rows WHERE domain='memory.original' AND value_json->>'$.causeId'=? AND value_json->>'$.kind'='reply'")
+          .all(repPending.actionId) as { value_json: string }[]).map(r => JSON.parse(r.value_json));
+        expect(summaries).toEqual([expect.objectContaining({
+          kind: 'reply', body: 'reviewed', conversationId: 'owner/worker',
+          round: expect.objectContaining({ role: worker, occupancyGeneration: 1 }),
+        })]);
+      } finally { db.close(); }
+    }
 
     // 2) Role CLI (`RAWDESK_ROLE = raw`): `occupancy.bindAccount` (`mode: 'carry'`, Gen 2 -> Gen 3).
     const binding = accountBindingRef(worker, worldScope);

@@ -1,4 +1,3 @@
-import { writeFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import { assertThreeWayLedgerZeroDiff, loadG18LiveHelpers } from './g18-ledger-check.js';
 
@@ -30,17 +29,4 @@ it('records dual-instance G18 remote session reuse across two ordinary rounds', 
     .map(r => r.value.reading.tokens.output);
   expect([usage(r1.id), usage(r2.id)]).toEqual([[7], [7]]);
   assertThreeWayLedgerZeroDiff(nodes.rows, role.roleId, 2);
-
-  if (process.env.RAWDESK_CAPTURE_G18_SAMPLE) {
-    writeFileSync(process.env.RAWDESK_CAPTURE_G18_SAMPLE, JSON.stringify({
-      world: nodes.world,
-      executor: nodes.executor,
-      role,
-      vendorSessionId: r1.handle.vendorSessionId,
-      round1: { attemptId: r1.id, launchId: r1.attempt.tree.launchId, generation: r1.handle.vendorConnectionGeneration, reply: r1.reply },
-      round2: { attemptId: r2.id, launchId: r2.attempt.tree.launchId, generation: r2.handle.vendorConnectionGeneration, reply: r2.reply },
-      resumedEvents: events.filter(e => e.event === 'resumed'),
-      usageOutputTokens: [usage(r1.id), usage(r2.id)],
-    }, null, 2));
-  }
 }), 30_000);

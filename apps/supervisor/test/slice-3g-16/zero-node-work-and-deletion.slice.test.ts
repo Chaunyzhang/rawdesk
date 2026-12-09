@@ -28,6 +28,7 @@ it('runs zero-node exits 1-4 and 8 cleanly with real worktree/artifact digests, 
   const h = await startSliceSupervisor({
     tag: 'znode',
     vendorEnv: { RAWDESK_FINISH_GATE: '1' },
+    finalAnswerOnMail: true,
   });
   // Allow turns to finish immediately until Exit 2 holds analyst's d-msg-1 turn explicitly.
   const gateFile = join(h.officeDir, 'finish-replay');
@@ -135,8 +136,8 @@ it('runs zero-node exits 1-4 and 8 cleanly with real worktree/artifact digests, 
     });
     const analystToken = await tokenOf('analyst');
 
-    // Exit 2: 3-role group mentioning ONLY raw (observer stays unwoken!); then direct msg to analyst held open while analyst sends
-    // explicit conversation.send (group/team, no loopback) AND terminal reply to owner/analyst!
+    // Exit 2: 3-role group mentioning ONLY raw (observer stays unwoken); then a direct msg to analyst whose round is held open while
+    // analyst posts to group/team. The round's final reply goes only to owner/analyst, the post only to the group, with no loopback.
     await h.cmd('conversation.open', world, {
       conversationId: 'group/team', members: [raw, analyst, observer].map(asRoleMember),
     });
@@ -147,38 +148,82 @@ it('runs zero-node exits 1-4 and 8 cleanly with real worktree/artifact digests, 
       r.body.self.roleId === 'raw' && r.body.inputs.some(i => i.messageId === 'g-msg-1'))).toBe(true));
     expect(h.vendorRounds().filter((r: { body: { self: { roleId: string } } }) => r.body.self.roleId === 'observer')).toEqual([]);
 
-    // Hold analyst's next direct turn open so analyst executes one explicit group post + terminal report in the SAME live round.
-    const analystRoundsBefore = h.vendorRounds().filter((r: { body: { self: { roleId: string } } }) => r.body.self.roleId === 'analyst').length;
+    // Hold analyst's d-msg-1 round at the vendor (finish-replay gate) and post g-msg-reply to the group from INSIDE that live round.
+    const analystRounds = () => h.vendorRounds().filter((r: { body: { self: { roleId: string } } }) => r.body.self.roleId === 'analyst');
+    const analystRoundsBefore = analystRounds().length;
     rmSync(gateFile, { force: true });
     await h.cli(['conversation', 'send'], world, {
       ...scope, conversationId: 'direct/' + JSON.stringify([analyst.roleId, raw.roleId].sort()),
-      recipients: [analyst], mentions: [analyst], messageId: 'd-msg-1', body: '请同轮给群发进展并回 owner 汇报', workspace: h.workspace,
+      recipients: [analyst], mentions: [analyst], messageId: 'd-msg-1', body: '请同轮给群发进展，结果直接回给老板', workspace: h.workspace,
     }, { token: rawToken, role: raw });
-    await h.until(() => expect(h.vendorRounds().some((r: { body: { self: { roleId: string }; inputs: { messageId?: string }[] } }) =>
-      r.body.self.roleId === 'analyst' && r.body.inputs.some(i => i.messageId === 'd-msg-1'))).toBe(true));
+    const analystPid = await h.until(() => {
+      const input = analystRounds().find((r: { body: { inputs: { messageId?: string }[] } }) => r.body.inputs.some(i => i.messageId === 'd-msg-1'));
+      expect(input).toBeDefined();
+      return (input as { pid: number }).pid;
+    });
+    const heldAttemptId = await h.until(() => {
+      const db = h.openReadDb(world.worldId);
+      try {
+        const intents = (db.prepare("SELECT value_json FROM current_rows WHERE domain='execution.mailIntent'").all() as { value_json: string }[])
+          .map(r => JSON.parse(r.value_json) as { intentId: string; round: { attemptId: string; role: RoleAddress }; messageIds: string[] });
+        const intent = intents.find(i => i.round.role.roleId === 'analyst' && i.messageIds.includes('d-msg-1'));
+        expect(intent).toBeDefined();
+        const attempt = db.prepare("SELECT value_json FROM current_rows WHERE domain='occupancy.attempt' AND id=?").get(intent!.round.attemptId) as
+          { value_json: string } | undefined;
+        expect(JSON.parse(attempt!.value_json)).toMatchObject({ state: 'inRound' });
+        expect(JSON.parse(attempt!.value_json).terminalSourceId).toBeUndefined();
+        return intent!.round.attemptId;
+      } finally { db.close(); }
+    });
+    type RoundLog = { rounds: { round: { attemptId: string }; items: { messageId?: string; body?: string; activity?: { kind: string } }[] }[] };
+    const heldRound = async () => (await h.query<RoundLog>('conversation.readRounds', analyst, {})).rounds.find(r => r.round.attemptId === heldAttemptId)!.items;
     await h.cli(['conversation', 'send'], world, {
       kind: 'post', conversationId: 'group/team', messageId: 'g-msg-reply', body: '乙同轮显式群内同步：已核对完成', mentions: [raw],
     }, { token: analystToken, role: analyst });
-    await h.cli(['conversation', 'send'], world, {
+    // #26: a role cannot write into its owner conversation; the round's own reply is the only way to talk to the owner.
+    const ownerSend = await h.tryCli(['conversation', 'send'], world, {
       ...scope, conversationId: 'owner/' + analyst.roleId, recipients: [], messageId: 'rep-owner-1',
-      body: '乙同轮向老板显式汇报：群内同步已发出', workspace: h.workspace,
+      body: '乙同轮向老板显式汇报', workspace: h.workspace,
     }, { token: analystToken, role: analyst });
+    expect(ownerSend.ok).toBe(false);
+    expect(ownerSend.ok ? '' : ownerSend.stdout + ownerSend.stderr).toMatch(/INVALID_ARGUMENT[\s\S]*params\.recipients|params\.recipients[\s\S]*INVALID_ARGUMENT/);
+    {
+      const db = h.openReadDb(world.worldId);
+      try {
+        const attempt = db.prepare("SELECT value_json FROM current_rows WHERE domain='occupancy.attempt' AND id=?").get(heldAttemptId) as { value_json: string };
+        expect(JSON.parse(attempt.value_json)).toMatchObject({ state: 'inRound' });
+        expect(JSON.parse(attempt.value_json).terminalSourceId).toBeUndefined();
+      } finally { db.close(); }
+    }
+    // Vendor-side proof of the hold: the analyst's vendor process has not completed the d-msg-1 turn after both sends.
+    expect(h.openVendorTurns(analystPid)).toBe(1);
+    expect((await heldRound()).some(i => i.activity?.kind === 'terminal')).toBe(false);
     writeFileSync(gateFile, '');
+    await h.until(() => expect(h.openVendorTurns(analystPid)).toBe(0));
     await h.until(() => expect(h.vendorRounds().some((r: { body: { self: { roleId: string }; inputs: { messageId?: string }[] } }) =>
       r.body.self.roleId === 'raw' && r.body.inputs.some(i => i.messageId === 'g-msg-reply'))).toBe(true));
-    // Assert zero loopback back onto analyst, terminal speech in readRounds, and owner report only in owner/analyst.
-    expect(h.vendorRounds().filter((r: { body: { self: { roleId: string } } }) => r.body.self.roleId === 'analyst').length)
-      .toBe(analystRoundsBefore + 1);
+    type Entry = ConversationSnapshot['entries'][number];
+    const isHeldReply = (e: Entry) => e.kind === 'roundReply' && e.value.round?.attemptId === heldAttemptId;
+    const isMessage = (id: string) => (e: Entry) => e.kind === 'message' && e.value.messageId === id;
     await h.until(async () => {
-      const rounds = await h.query<{ rounds: { items: { body: string; conversationId?: string }[] }[] }>('conversation.readRounds', analyst, {});
-      expect(rounds.rounds.flatMap(r => r.items).some(i => i.body === 'reviewed')).toBe(true);
       const ownerAnalystChat = await h.query<ConversationSnapshot>('conversation.read', analyst, { conversationId: 'owner/analyst' });
-      expect(ownerAnalystChat.entries.some(e => e.kind === 'message' && e.value.messageId === 'rep-owner-1')).toBe(true);
-      expect(ownerAnalystChat.entries.some(e => e.kind === 'message' && e.value.messageId === 'g-msg-reply')).toBe(false);
+      expect(ownerAnalystChat.entries.filter(isHeldReply).map(e => (e.value as { body: string; conversationId: string })))
+        .toEqual([expect.objectContaining({ body: 'reviewed', conversationId: 'owner/analyst' })]);
+      expect(ownerAnalystChat.entries.some(isMessage('g-msg-reply'))).toBe(false);
+      expect(ownerAnalystChat.entries.some(isMessage('rep-owner-1'))).toBe(false);
     });
+    // The group post was made inside the held round: it is recorded in that round before the round's terminal.
+    const heldItems = await heldRound();
+    const postAt = heldItems.findIndex(i => i.messageId === 'g-msg-reply');
+    const terminalAt = heldItems.findIndex(i => i.activity?.kind === 'terminal');
+    expect(postAt).toBeGreaterThanOrEqual(0);
+    expect(terminalAt).toBeGreaterThan(postAt);
     const teamChat = await h.query<ConversationSnapshot>('conversation.read', raw, { conversationId: 'group/team' });
-    expect(teamChat.entries.some(e => e.kind === 'message' && e.value.messageId === 'g-msg-reply')).toBe(true);
-    expect(teamChat.entries.some(e => e.kind === 'message' && e.value.messageId === 'rep-owner-1')).toBe(false);
+    expect(teamChat.entries.filter(isMessage('g-msg-reply'))).toHaveLength(1);
+    expect(teamChat.entries.some(isHeldReply)).toBe(false);
+    expect(teamChat.entries.some(e => e.kind === 'roundReply')).toBe(false);
+    // No loopback: analyst's own group post does not wake analyst again; only the single held round ran.
+    expect(analystRounds().length).toBe(analystRoundsBefore + 1);
 
     // Finally wake observer explicitly -> observer's FIRST wake, and observer still reads g-msg-1!
     await h.cli(['conversation', 'send'], world, {
