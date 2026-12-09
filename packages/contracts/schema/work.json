@@ -95,6 +95,18 @@
           "x-result": {"$ref": "#/definitions/AssignmentView"}
         },
         {
+          "description": "Hand a task to a worker in one step: create a temporary worker of the caller's business unless params.to names an existing role, dispatch the task to it, and record the claim for a worker created here.",
+          "properties": {
+            "method": {"const": "assignments.delegate"},
+            "target": {"$ref": "base.json#/definitions/RoleAddress"},
+            "params": {"$ref": "#/definitions/DelegateParams"}
+          },
+          "x-kind": "command",
+          "x-owner": "assignments",
+          "x-callers": ["role"],
+          "x-result": {"$ref": "#/definitions/DelegateResult"}
+        },
+        {
           "description": "Claim the observed version for the addressed worker.",
           "properties": {
             "method": {"const": "assignments.claim"},
@@ -395,6 +407,39 @@
         "deviceId": {"type": "string", "minLength": 1}
       },
       "required": ["presetRoleKey", "displayName"]
+    },
+    "DelegateParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "task": {"type": "string", "minLength": 1, "maxLength": 80, "description": "Short title. Names a worker created for it and heads the dispatch."},
+        "prompt": {"type": "string", "minLength": 1, "description": "The task the worker receives."},
+        "to": {"type": "string", "minLength": 1, "description": "An existing role in this world: its roleId or an installed preset role key. Omit to create a temporary worker."},
+        "preset": {"type": "string", "minLength": 1, "description": "Preset role key for a created worker. Defaults to worker."},
+        "workspace": {"$ref": "base.json#/definitions/WorkspaceRef"}
+      },
+      "required": ["task", "prompt"],
+      "not": {"required": ["to", "preset"]}
+    },
+    "DelegateResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "worker": {"$ref": "base.json#/definitions/RoleAddress"},
+        "displayName": {"type": "string", "minLength": 1},
+        "created": {"type": "boolean"},
+        "assignmentId": {"type": "string", "minLength": 1},
+        "conversationId": {"type": "string", "minLength": 1},
+        "claimed": {"type": "boolean"},
+        "reasonCode": {"$ref": "#/definitions/RoleNotReadyReason"},
+        "reason": {"type": "string", "minLength": 1},
+        "retryAtMs": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
+      },
+      "required": ["worker", "displayName", "created", "assignmentId", "conversationId", "claimed"],
+      "allOf": [
+        {"if": {"required": ["reasonCode"]}, "then": {"required": ["reason"]}},
+        {"if": {"required": ["retryAtMs"]}, "then": {"properties": {"reasonCode": {"const": "quotaExhausted"}}, "required": ["reasonCode"]}}
+      ]
     },
     "CloseWorkerParams": {
       "type": "object",
