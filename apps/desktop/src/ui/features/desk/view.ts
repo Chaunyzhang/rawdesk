@@ -6,7 +6,7 @@ import type { BudgetSnapshot, OccupancyStatus } from '@rawdesk/contracts/round';
 import type { OrganizationRelation, RoleSettings } from '@rawdesk/contracts/organization';
 import type { Stage } from '@rawdesk/contracts/update';
 import type { AssignmentView } from '@rawdesk/contracts/work';
-import type { AgentSource, ChatWorld, World } from './fixtures.js';
+import type { AgentSeat, AgentSource, ChatWorld, PermissionMode, World } from './fixtures.js';
 import { repeats, type Repeat } from './ops.js';
 import { nodeOf, supervises } from './scope.js';
 import { toolInput, workText } from './work-text.js';
@@ -246,14 +246,21 @@ function businessName(w: World, id: string): string | undefined {
   return objects.find((o) => o.subject.kind === 'node' && o.subject.id === businessId)?.values.displayName ?? '未命名业务';
 }
 
-/** 岗位选用的 Agent（设置里选中那套配置的 harness 原名）；Worker 自己没设就跟上级 */
-function harnessName(w: World, id: string): string | undefined {
-  const objects = w.organization.worlds[0]?.structure?.objects ?? [];
+/**
+ * 岗位用的 Agent（agents.bindings）：哪家、哪个登录、模型、思考强度、权限模式；临时 Worker 自己没选就跟派它的岗位。
+ * 还没选 Agent 的是 undefined
+ */
+export function agentOf(w: World, id: string): AgentSeat | undefined {
+  const own = w.seats?.get(id);
+  if (own?.driverId) return own;
   const parent = w.workers.workers.find((x) => x.worker.role.roleId === id)?.worker.initiatorRole.roleId;
-  const settingsOf = (roleId: string | undefined) => objects.find((o) => o.subject.kind === 'role' && o.subject.id === roleId)?.settings;
-  const settings = settingsOf(id)?.configurations?.length ? settingsOf(id) : settingsOf(parent);
-  const configs = settings?.configurations ?? [];
-  return (configs.find((c) => c.name === settings?.selectedConfiguration) ?? configs[0])?.harness;
+  const inherited = parent ? w.seats?.get(parent) : undefined;
+  return inherited?.driverId ? inherited : undefined;
+}
+
+/** 岗位用的哪家 Agent（driverId）：侧栏、成员列表画这家的图标 */
+function harnessName(w: World, id: string): string | undefined {
+  return agentOf(w, id)?.driverId;
 }
 
 // ---------- 卡 ----------
@@ -298,6 +305,51 @@ export interface CardView {
   answer?: string;
   /** 能不能直接回答：引擎自己发的通知（execution.*、runtime.*、budget.*）不能，只能去对话 */
   answerable?: boolean;
+  /** 只能在卡上选、不能另写回复：Agent 问这一步能不能执行（execution.permissionPending） */
+  choiceOnly?: boolean;
+}
+
+/**
+ * Agent 在岗位选的权限模式下问老板能不能执行某一步（选了会问的模式才有）：卡上两项回答，送给引擎的是 allow / deny。
+ * 卡上带 permissionRequest：哪一轮、哪次工具调用、工具名和完整入参
+ */
+export const permissionAsk = 'execution.permissionPending';
+export const permissionAnswers = [
+  { value: 'allow', label: '允许' },
+  { value: 'deny', label: '拒绝' },
+] as const;
+
+/**
+ * 卡上写成一句话加要执行的内容：命令给命令、读写文件给路径，别的给整理过的入参。
+ * 一行写得下的命令、路径直接接在这句话里（“请求运行 `git push origin main`”），多行、太长的才另起代码块。
+ * 工具名和入参取 permissionRequest；旧条目没有它时从正文（“工具名，换行，入参 JSON”）里读
+ */
+const inlineMax = 80;
+function permissionReport(item: InboxItem): string {
+  let tool = item.permissionRequest?.toolName ?? '';
+  let input: Record<string, unknown> | undefined = item.permissionRequest?.input;
+  let raw = '';
+  if (!item.permissionRequest) {
+    const [head = '', ...rest] = item.body.split('\n');
+    tool = head;
+    raw = rest.join('\n').trim();
+    try {
+      input = raw ? (JSON.parse(raw) as Record<string, unknown>) : undefined;
+    } catch {
+      input = undefined;
+    }
+  }
+  if (input && !Object.keys(input).length) input = undefined;
+  const head = `请求执行 \`${tool || '工具'}\``;
+  const command = typeof input?.['command'] === 'string' ? input['command'] : undefined;
+  const path = [input?.['file_path'], input?.['path'], input?.['notebook_path']].find((v): v is string => typeof v === 'string');
+  const shown = command ?? path ?? (input ? JSON.stringify(input, null, 2) : raw);
+  if (!shown) return head;
+  const oneLine = !shown.includes('\n') && !shown.includes('`') && shown.length <= inlineMax;
+  if (oneLine && command) return `请求运行 \`${command}\``;
+  if (oneLine && path) return `${head}：\`${path}\``;
+  const fence = shown.includes('```') ? '````' : '```';
+  return `${head}\n\n${fence}${command ? 'sh' : input && !path ? 'json' : ''}\n${shown}\n${fence}`;
 }
 
 /** 引擎自己发的系统消息种类（不进“找老板的事”，按 main owner.json SystemMessageKind 枚举，不含 execution.formPending） */
@@ -319,6 +371,10 @@ export function cardView(w: World, item: InboxItem, card?: ApprovalCard): CardVi
   };
   const last = item.responses?.findLast((r) => r.kind !== 'withdraw');
   const answer = item.status === 'resolved' ? (last?.option ?? last?.body) : undefined;
+  if (item.kind === permissionAsk) {
+    const chosen = permissionAnswers.find((a) => a.value === answer)?.label;
+    return { ...base, report: permissionReport(item), options: permissionAnswers.map((a) => a.label), ...(chosen ? { answer: chosen } : {}), answerable: true, choiceOnly: true };
+  }
   if (!card) return { ...base, report: item.body, ...(item.options?.length ? { options: item.options } : {}), ...(answer ? { answer } : {}), answerable: !notice(item.kind) };
   const b = card.action.binding;
   const pr = b.target.kind === 'pullRequestMerge' ? b.target : undefined;
@@ -637,8 +693,10 @@ export interface ChatView {
   asks: CardView[];
   /** 这个岗位还开着的系统提醒（execution.*）：对话页顶上的横幅 */
   reminders: ReminderView[];
-  /** 下一轮用的模型（正在用的那套配置）；临时 Worker 没有，输入框旁不显示（Spec §3 对话 · 切模型） */
+  /** 下一轮用的 Agent 和模型（agents.bindings）；临时 Worker 没有，输入框旁不显示（Spec §3 对话 · 切模型） */
   model?: { harness: string; model: string; effort: string };
+  /** 岗位选的那家 Agent 能选的权限模式和现在选的哪种（current 空 = 没选，Agent 照它原来的设置跑）；那家没报就没有 */
+  permission?: { modes: PermissionMode[]; current: string };
   /** 就地连接 Agent 的进度（见 ChatWorld.connect）：pending = 正在连；done = 这个窗口里刚连上，引擎的“缺账号”提醒还开着也不算没连上 */
   connect?: 'pending' | 'done';
   /** 在卡上点了登录：pending = 等终端里登录完；done = 登录完了（重读本机 Agent） */
@@ -1244,7 +1302,10 @@ export function chatView(w: World): ChatView {
     const card = i.kind === 'approval' ? w.approvals.get(i.itemId) : undefined;
     // 批准类按卡上记的轮；别的事处理完了（老板答了、岗位撤了）留在问它的那一轮里，不然一答就整张不见、只剩老板那句回答（老板 2026-12-08：“卡没有了”）。
     // 还没处理的照旧接在消息流最后（asks）
-    const roundId = card?.round?.roundId ?? (i.status === 'resolved' && i.kind !== 'approval' && !notice(i.kind) ? askedIn.get(i.itemId) : undefined);
+    // 请求权限卡带着它问的是哪一轮（permissionRequest.round）
+    const roundId =
+      card?.round?.roundId ??
+      (i.status === 'resolved' && i.kind !== 'approval' && !notice(i.kind) ? (i.permissionRequest?.round.roundId ?? askedIn.get(i.itemId)) : undefined);
     if (!roundId) continue;
     cardsByRound.set(roundId, [...(cardsByRound.get(roundId) ?? []), cardView(w, i, card)]);
   }
@@ -1287,6 +1348,7 @@ export function chatView(w: World): ChatView {
     asks,
     reminders,
     ...modelOf(w, c.roleId),
+    ...permissionOf(w, c.roleId),
     ...(c.connect ? { connect: c.connect } : {}),
     ...(c.login ? { login: c.login } : {}),
     ...(c.scans ? { scans: c.scans } : {}),
@@ -1294,14 +1356,21 @@ export function chatView(w: World): ChatView {
   };
 }
 
-/** 岗位正在用的那套配置：选中的，没选就第一套；一套都没有时是账号默认（model 空） */
+/** 下一轮用的 Agent 和模型（agents.bindings）；没选 Agent 时按 Claude Code、模型空（账号默认）。临时 Worker 不显示 */
 function modelOf(w: World, roleId: string): { model: NonNullable<ChatView['model']> } | Record<string, never> {
   if (w.workers.workers.some((x) => x.worker.role.roleId === roleId)) return {};
   const object = w.organization.worlds[0]?.structure?.objects.find((o) => o.subject.kind === 'role' && o.subject.id === roleId);
   if (!object) return {};
-  const configs = object.settings?.configurations ?? [];
-  const used = configs.find((c) => c.name === object.settings?.selectedConfiguration) ?? configs[0];
-  return { model: { harness: used?.harness ?? 'claude', model: used?.model ?? '', effort: used?.reasoningEffort ?? '' } };
+  const used = agentOf(w, roleId);
+  return { model: { harness: used?.driverId ?? 'claude', model: used?.model ?? '', effort: used?.reasoningEffort ?? '' } };
+}
+
+/** 岗位选的那家 Agent 能选的权限模式和现在选的哪种；那家没报（或还没选 Agent）就没有，界面不出。临时 Worker 不显示 */
+function permissionOf(w: World, roleId: string): { permission: NonNullable<ChatView['permission']> } | Record<string, never> {
+  if (w.workers.workers.some((x) => x.worker.role.roleId === roleId)) return {};
+  const seat = w.seats?.get(roleId);
+  const modes = seat?.driverId ? w.permissionModes?.get(seat.driverId) : undefined;
+  return seat && modes?.length ? { permission: { modes, current: seat.permissionMode ?? '' } } : {};
 }
 
 // ---------- 停靠栏：派单与交货 ----------
@@ -1436,6 +1505,10 @@ export interface RolePanelView {
   skills: string[];
   /** 这次登记过的账号（绑账号时选；接口查不到以前登记的，Chaunyzhang/rawdesk#7） */
   accounts: { accountRef: string; driverId: string }[];
+  /** 岗位用的 Agent（agents.bindings）：哪家、哪个登录、模型、思考强度、权限模式；还没选的是 undefined */
+  agent?: AgentSeat;
+  /** 各家 Agent 能选的权限模式（agents.list），按 driverId；没报的那家不出“权限模式” */
+  permissionModes: Record<string, PermissionMode[]>;
   /** 本机登记的文件夹：装技能、选默认目录时从这里挑 */
   folders: FolderView[];
   /** 上级岗位 ID；空 = 没有上级 */
@@ -1498,7 +1571,7 @@ const fieldNames: Record<string, string> = {
   prompt: '提示词',
   soul: '个性',
   businessRules: '业务规则',
-  configurations: 'Agent 配置',
+  configurations: '岗位配置',
   selectedConfiguration: '当前配置',
   skills: '技能',
 };
@@ -1595,6 +1668,8 @@ export function rolePanelView(w: World, roleId: string): RolePanelView {
     ...(inherited ? { inherited } : {}),
     ...(owner !== roleId ? { parent: { id: owner, name: roleName(w, owner) } } : {}),
     accounts: (manage?.accounts ?? []).map((a) => ({ accountRef: a.accountRef, driverId: a.driverId })),
+    ...(agentOf(w, roleId) ? { agent: agentOf(w, roleId)! } : {}),
+    permissionModes: Object.fromEntries(w.permissionModes ?? []),
     businessId: businessId ?? '',
     places: [
       { id: '', name: '世界直属' },
@@ -1786,8 +1861,10 @@ export interface BusinessSettingsView {
   roots: { key: string; path: string; preferred: boolean; ref: WorkspaceRef; kind: 'folder' | 'repository' }[];
   folders: FolderView[];
   grants: GrantView[];
-  /** 业务规则：引擎现在按岗位存（RoleSettings.businessRules），改放到业务上之前只读（Chaunyzhang/rawdesk#20）；列出写了规则的岗位，按成员顺序 */
-  rules: { roleId: string; name: string; text: string }[];
+  /** 业务规则（节点设置 NodeSettings.businessRules）：业务里的岗位在这个业务的轮里都读它；没写是空 */
+  rules: string;
+  /** 业务设置的版本（改业务规则时带上） */
+  settingsVersion: number;
   revisions: RevisionView[];
   errors: { grants?: string; budget?: string; revisions?: string };
 }
@@ -1808,7 +1885,6 @@ export function businessSettingsView(w: World, id: string): BusinessSettingsView
     const parent = w.workers.workers.find((y) => y.worker.role.roleId === x.id)?.worker.initiatorRole.roleId ?? '';
     return { id: x.id, name: x.name, status: x.status, harness: x.harness, parent: { id: parent, name: roleName(w, parent) } };
   });
-  const settingsOf = (roleId: string) => objects.find((o) => o.subject.kind === 'role' && o.subject.id === roleId)?.settings;
   const usage = usageView(w);
   const budget = usage.businesses.find((b) => b.id === id);
   const m = w.manage;
@@ -1824,10 +1900,8 @@ export function businessSettingsView(w: World, id: string): BusinessSettingsView
     roots: (roots?.roots ?? []).filter((r) => r.workspace).map((r) => ({ key: refKey(r.workspace), path: pathOf(w, r.workspace), preferred: refKey(r.workspace) === preferred, ref: r.workspace, kind: r.kind })),
     folders: foldersOf(w),
     grants: grantsView(w, id),
-    rules: roles.flatMap((r) => {
-      const text = settingsOf(r.id)?.businessRules?.trim();
-      return text ? [{ roleId: r.id, name: r.name, text }] : [];
-    }),
+    rules: node?.settings?.businessRules ?? '',
+    settingsVersion: node?.settingsVersion ?? 0,
     revisions: revisionsOf(w, `node:${id}`),
     errors: {
       ...(m?.errors.grants ? { grants: m.errors.grants } : {}),

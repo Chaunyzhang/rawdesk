@@ -139,7 +139,8 @@ export function sendRequest(company: CreatedOrganization, draft: Draft): Command
       // The role is named, so it wakes even after others joined the conversation.
       recipients: [draft.recipient],
       mentions: [draft.recipient],
-      workspace: company.workspace,
+      // The world may have no workspace (optional in the contract); then the message carries none.
+      ...(company.workspace ? { workspace: company.workspace } : {}),
       ...(draft.correctionOf === undefined ? {} : { causeKind: 'correction', causeId: draft.correctionOf }),
     },
   };
@@ -300,8 +301,9 @@ export function startShell(connect: ConnectLocal, argv: readonly string[] = proc
   function deskFor(company: CreatedOrganization | undefined): DeskState {
     if (!company) return { instanceId: instance.instanceId };
     companies.set(company.world.worldId, company);
-    const root = readWorkspaceRoots(instance.instanceRoot).find(entry =>
-      entry.ownerDeviceId === company.workspace.ownerDeviceId && entry.rootId === company.workspace.rootId);
+    const workspace = company.workspace;
+    const root = workspace && readWorkspaceRoots(instance.instanceRoot).find(entry =>
+      entry.ownerDeviceId === workspace.ownerDeviceId && entry.rootId === workspace.rootId);
     return { instanceId: instance.instanceId, company, ...(root ? { workspacePath: root.localPath } : {}) };
   }
 

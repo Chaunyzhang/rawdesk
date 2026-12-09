@@ -2,7 +2,7 @@ import { BriefcaseBusiness, FolderOpen, History, KeyRound, ScrollText } from 'lu
 import { useState, type ReactNode } from 'react';
 import type { WorkspaceRef } from '@rawdesk/contracts/base';
 import type { WorkspaceRoots } from '@rawdesk/contracts/organization';
-import { AgentLogo, Button, EmptyState, FormRow, Input, Select, StatusDot, Switch, Tag, Text, useSubmit } from '../shared/ui/index.js';
+import { AgentLogo, Button, EmptyState, FormRow, Input, Select, StatusDot, Switch, Tag, Text, TextArea, useSubmit } from '../shared/ui/index.js';
 import { useActions, type BusinessSection, type BusinessSettingsView } from '../features/desk/index.js';
 import { useAgentIcons } from '../shared/api/index.js';
 import { Block, Entry, Form, Line, NoFolder, Problem, RevisionList, SettingsFrame, spent, type FrameSection } from './SettingsDialog.js';
@@ -208,28 +208,24 @@ function BusinessBasics({ view }: { view: BusinessSettingsView }) {
   );
 }
 
-/**
- * 业务规则：引擎现在按岗位存（各岗位设置里的 businessRules），改放到业务上之前这里只读（Chaunyzhang/rawdesk#20）：
- * 一个写了规则的岗位一组，组名是岗位名，右边“在岗位设置里改…”去那个岗位的指令
- */
+/** 业务规则（业务自己的设置 NodeSettings.businessRules）：业务里的岗位在这个业务的轮里都读它，下一轮生效 */
 function BusinessRules({ view }: { view: BusinessSettingsView }) {
-  const act = useActions();
-  if (!view.rules.length) return <EmptyState icon={ScrollText} title="暂无业务规则" />;
+  const run = useActions()?.engine;
+  const [rules, setRules] = useState(view.rules);
   return (
-    <>
-      {view.rules.map((r) => (
-        <Block key={r.roleId} title={r.name}>
-          <Line
-            name={<Text role="reading">{r.text}</Text>}
-            end={
-              <Button size="sm" onClick={() => act?.roleSettings('instructions', r.roleId)}>
-                在岗位设置里改…
-              </Button>
-            }
-          />
-        </Block>
-      ))}
-    </>
+    <Block>
+      <Form
+        action={
+          <Button size="sm" variant="primary" disabled={rules === view.rules} onClick={() => run?.({ kind: 'business.rules', businessId: view.id, rules })}>
+            保存
+          </Button>
+        }
+      >
+        <FormRow stacked label="业务规则">
+          <TextArea framed label="业务规则" rows={8} value={rules} placeholder="这个业务里所有岗位都要遵守的规则" onChange={(e) => setRules(e.target.value)} />
+        </FormRow>
+      </Form>
+    </Block>
   );
 }
 
@@ -265,7 +261,7 @@ export function BusinessSettingsDialog({ section, view }: { section: BusinessSec
       closeLabel="关闭业务设置"
       up={act && { label: '世界设置', onClick: () => act.company('basics') }}
     >
-      {view.missing ? <Text tone="secondary">无法读取业务</Text> : <Page key={`${section}:${view.id}:${view.version}`} view={view} />}
+      {view.missing ? <Text tone="secondary">无法读取业务</Text> : <Page key={`${section}:${view.id}:${view.version}:${view.settingsVersion}`} view={view} />}
     </SettingsFrame>
   );
 }

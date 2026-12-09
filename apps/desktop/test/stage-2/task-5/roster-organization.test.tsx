@@ -549,10 +549,10 @@ it('adds, selects and removes named configurations, edits relations, prefers a r
     field(tree, label)[0]!.props.onChange!({ target: { value } });
     tree = render(props(api, twoRoots));
   };
-  for (const [name, model] of [['日常', 'claude-sonnet-5-5'], ['难题', 'claude-opus-5-5']] as const) {
+  // A configuration holds a name and a role description; the Agent and model are chosen with occupancy.selectAgent.
+  for (const [name, description] of [['日常', '日常跟进'], ['难题', '只接难题']] as const) {
     type('配置名', name);
-    type('Harness', 'claude-code');
-    type('模型', model);
+    type('岗位说明', description);
     buttons(tree, '加配置')[0]!.props.onClick!();
     tree = render(props(api, twoRoots));
   }
@@ -600,7 +600,7 @@ it('adds, selects and removes named configurations, edits relations, prefers a r
       method: 'organization.reviseSettings', target: company, expectedVersion: 7, params: {
         subject: { kind: 'role', id: 'pm-a' }, settings: {
           soul: '旧人设', skills: [{ packageId: 'review', version: '1.0.0' }],
-          configurations: [{ name: '难题', harness: 'claude-code', model: 'claude-opus-5-5' }], selectedConfiguration: '难题',
+          configurations: [{ name: '难题', roleDescription: '只接难题' }], selectedConfiguration: '难题',
         },
       },
     },

@@ -1,4 +1,4 @@
-import { Bell, ChevronDown, ChevronUp, ClipboardList, FileWarning, Gauge, GitMerge, KeyRound, MessageCircleQuestion, MessageSquare, Paperclip, Scale, ShieldAlert, TriangleAlert, Wallet, type LucideIcon } from 'lucide-react';
+import { Bell, ChevronDown, ChevronUp, ClipboardList, FileWarning, Gauge, GitMerge, KeyRound, MessageCircleQuestion, MessageSquare, Paperclip, Scale, ShieldAlert, ShieldQuestionMark, TriangleAlert, Wallet, type LucideIcon } from 'lucide-react';
 import { Copier } from './Copier.js';
 import { Button, Icon, IconButton, Markdown, markdownText, Tag, Text, TextArea } from '../shared/ui/index.js';
 import { useActions, type CardView } from '../features/desk/index.js';
@@ -24,6 +24,7 @@ const kindTable: Record<string, { name: string; ask: string; icon: LucideIcon }>
   'execution.VENDOR_ERROR': { name: '模型服务出错', ask: '说模型服务出错了', icon: TriangleAlert },
   'execution.formPending': { name: '有张表等你填', ask: '有张表等你填', icon: ClipboardList },
   'execution.invalidReport': { name: '汇报格式不对', ask: '交的汇报格式不对', icon: FileWarning },
+  'execution.permissionPending': { name: '请求权限', ask: '请求执行一步操作', icon: ShieldQuestionMark },
   'runtime.failed': { name: '运行出错', ask: '说运行出错了', icon: TriangleAlert },
   'runtime.buildFailed': { name: '构建失败', ask: '说构建失败了', icon: TriangleAlert },
 };
@@ -90,7 +91,9 @@ export function subjectOf(card: CardView): string {
     const repo = a.repository?.split('/').at(-1) ?? '';
     return `批准合并 ${repo} #${a.pullRequest}${a.targetBranch ? ` 到 ${a.targetBranch}` : ''}`;
   }
-  const text = markdownText(card.report);
+  // 取正文第一段的第一句：后面的代码块、列表留在汇报里（请求权限卡第一段是“请求执行 Bash”，命令在下面的代码块）
+  const first = card.report.split(/\n\s*\n/).find((p) => p.trim()) ?? card.report;
+  const text = markdownText(first);
   return text.split(/[。！？!?\n]/).find((p) => p.trim())?.trim() ?? text;
 }
 
@@ -147,10 +150,16 @@ export function CardLinks({ card, go }: { card: CardView; go?: boolean }) {
   );
 }
 
-/** 汇报就是标题那一句（缺账号卡的正文就是“未配置执行账号”）：标题下面不再重复一遍 */
-function onlySubject(card: CardView, subject: string): boolean {
-  if (card.approval) return false;
-  return markdownText(card.report).trim().replace(/[。！？!?.\s]+$/u, '') === subject;
+/**
+ * 标题下面写的汇报：标题那一句不再重复。汇报就是那一句（缺账号卡的正文就是“未配置执行账号”）时不写；
+ * 第一段就是那一句（请求权限卡的“请求执行 Bash”）时从第二段写起
+ */
+function reportOf(card: CardView, subject: string): string {
+  if (card.approval) return card.report;
+  const bare = (md: string) => markdownText(md).trim().replace(/[。！？!?.\s]+$/u, '');
+  if (bare(card.report) === subject) return '';
+  const [first = '', ...rest] = card.report.split(/\n\s*\n/);
+  return bare(first) === subject ? rest.join('\n\n').trim() : card.report;
 }
 
 /**
@@ -161,7 +170,9 @@ export function DecisionCard({ card, detail }: { card: CardView; detail?: boolea
   const act = useActions();
   const [unfolded, setUnfolded] = useState(false);
   const [allReplies, setAllReplies] = useState(false);
-  const { box, over } = useClamp(card.report);
+  const subject = subjectOf(card);
+  const report = reportOf(card, subject);
+  const { box, over } = useClamp(report);
   const a = card.approval;
   const pending = a?.state === 'pending';
   const replies = pending ? (allReplies ? a.options : a.options.slice(0, replyCapacity)) : [];
@@ -176,11 +187,10 @@ export function DecisionCard({ card, detail }: { card: CardView; detail?: boolea
     else act?.option(card.id, text);
   };
   /** 非批准的事在抽屉里直接写回答（Spec §3 找老板的事 · 抽屉里回答） */
-  const write = detail && !a && card.status === 'open' && card.answerable;
+  // Agent 问能不能执行某一步（choiceOnly）：只在卡上选允许或拒绝，不另写回复
+  const write = detail && !a && card.status === 'open' && card.answerable && !card.choiceOnly;
   /** 能回的才有“自己回复…”；引擎发的提醒（execution.*、runtime.*）回不了，卡底不出“去对话”，一个回答都没有时整排不出 */
-  const reply = !!a || !!card.answerable;
-  const subject = subjectOf(card);
-  const same = onlySubject(card, subject);
+  const reply = !!a || (!!card.answerable && !card.choiceOnly);
   const head = detail ? (
     <header className={styles['detailHead']}>
       <Text role="title" as="h2">{subject}</Text>
@@ -232,10 +242,10 @@ export function DecisionCard({ card, detail }: { card: CardView; detail?: boolea
           <Tag tone="warning" icon={ShieldAlert}>不可逆</Tag>
         </div>
       )}
-      {!same && (
+      {report && (
         <div className={styles['report']} data-ui-slot="">
           <div ref={box} className={unfolded || detail ? undefined : styles['clamp']} {...(over && !unfolded ? { 'data-over': '' } : {})} data-ui-item="">
-            <Markdown>{card.report}</Markdown>
+            <Markdown>{report}</Markdown>
           </div>
           {!detail && (over || unfolded) && (
             <div data-ui-item="">

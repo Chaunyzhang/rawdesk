@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type {
   CommandError, WorldAddress, CreatedOrganization, ExecutionScope, MessageAuthor, NamedConfiguration, OrganizationChanges,
-  OrganizationObject, OrganizationRelation, OrganizationSubject, Receipt, RegisteredWorkspaceRoot, RoleSettings, RoleSummary,
+  ObjectSettings, OrganizationObject, OrganizationRelation, OrganizationSubject, Receipt, RegisteredWorkspaceRoot, RoleSummary,
   SkillRef, SnapshotPosition, WorkspaceRef, WorkspaceRoot, WorkspaceRoots,
 } from '@rawdesk/contracts/base';
 import type { DeskState, MailApi, Outcome } from '../preload/mail.js';
@@ -19,7 +19,7 @@ const words = {
     displayName: '名称', responsibility: '职责', defaultRoot: '默认工作目录', scopeDefault: '按作用域默认', relations: '关系',
     relationKind: '关系类型', relationTo: '对象', relationResponsibility: '关系职责', remove: '删除', addRelation: '加关系', saveOrganization: '保存组织', archive: '撤岗',
     soul: '人设（SOUL.md）', prompt: '提示词', businessRules: '业务规则', configurations: '具名配置', selected: '选用',
-    configName: '配置名', harness: 'Harness', model: '模型', reasoningEffort: '推理强度', roleDescription: '岗位说明',
+    configName: '配置名', roleDescription: '岗位说明',
     addConfiguration: '加配置', skills: 'Skill', addSkill: '加 Skill', saveSettings: '保存设定', saveBusinessRules: '保存业务规则',
     settingsState: (version: number) => `设定版本 ${version} · 已提交，生效待证`,
     noSettings: '还没有岗位设定',
@@ -50,7 +50,7 @@ const words = {
     relations: 'Relations', relationKind: 'Relation', relationTo: 'To', relationResponsibility: 'Relation responsibility', remove: 'Remove', addRelation: 'Add relation',
     saveOrganization: 'Save organization', archive: 'Archive role',
     soul: 'Persona (SOUL.md)', prompt: 'Prompt', businessRules: 'Business rules', configurations: 'Named configurations',
-    selected: 'Use', configName: 'Name', harness: 'Harness', model: 'Model', reasoningEffort: 'Reasoning effort',
+    selected: 'Use', configName: 'Name',
     roleDescription: 'Role description', addConfiguration: 'Add configuration', skills: 'Skills', addSkill: 'Add Skill',
     saveSettings: 'Save settings', saveBusinessRules: 'Save business rules',
     settingsState: (version: number) => `Settings version ${version} · committed, not yet shown in effect`,
@@ -86,7 +86,7 @@ type Company = { target: WorldAddress };
 export type OrganizationAction = Company & (
   | { method: 'organization.update'; params: Subject & ({ changes: OrganizationChanges } | { restoreVersion: number }); expectedVersion: number }
   | { method: 'organization.archive'; params: Subject; expectedVersion: number }
-  | { method: 'organization.reviseSettings'; params: Subject & ({ settings: RoleSettings } | { restoreVersion: number }); expectedVersion: number }
+  | { method: 'organization.reviseSettings'; params: Subject & ({ settings: ObjectSettings } | { restoreVersion: number }); expectedVersion: number }
   | { method: 'organization.create'; params: { kind: 'role'; id: string; displayName: string; executionScope: ExecutionScope }; expectedVersion: 0 }
   | { method: 'extensions.installSkill'; params: { source: WorkspaceRef } }
   | { method: 'extensions.updateSkill'; params: { packageId: string; source: WorkspaceRef } }
@@ -149,7 +149,7 @@ export function scopeLabel(company: CreatedOrganization, object: OrganizationObj
 // root as the company workspace.
 export function rootsOf(company: CreatedOrganization, business: OrganizationObject): WorkspaceRoots | undefined {
   if (business.values.roots) return business.values.roots;
-  if (businessesOf(company).length !== 1) return undefined;
+  if (businessesOf(company).length !== 1 || !company.workspace) return undefined;
   return { preferredRoot: company.workspace, roots: [{ kind: 'folder', workspace: company.workspace }] };
 }
 
@@ -334,7 +334,7 @@ function History({ company, api, runner, busy, object, settings, locale }: Omit<
 }
 
 // A cleared field is undefined until the settings are sent.
-type DraftSettings = { [Field in keyof RoleSettings]?: RoleSettings[Field] | undefined };
+type DraftSettings = { [Field in keyof ObjectSettings]?: ObjectSettings[Field] | undefined };
 type RoleDraft = {
   displayName: string; responsibility: string; defaultRoot: WorkspaceRef | undefined; relations: OrganizationRelation[];
   settings: DraftSettings;
@@ -343,7 +343,7 @@ type RoleDraft = {
   skill: string;
 };
 
-const emptyConfiguration: NamedConfiguration = { name: '', harness: '', model: '' };
+const emptyConfiguration: NamedConfiguration = { name: '' };
 
 export const roleDraft = (object: OrganizationObject): RoleDraft => ({
   displayName: object.values.displayName ?? '', responsibility: object.values.responsibility ?? '',
@@ -365,10 +365,10 @@ export function valueChanges(object: OrganizationObject, draft: RoleDraft): Orga
 }
 
 // The whole settings object is sent. Fields left empty that were never set are left out.
-export function settingsChanges(object: OrganizationObject, draft: RoleDraft): RoleSettings | undefined {
+export function settingsChanges(object: OrganizationObject, draft: RoleDraft): ObjectSettings | undefined {
   const before = object.settings ?? {};
   const settings = Object.fromEntries(Object.entries(draft.settings).filter(([field, value]) => value !== undefined
-    && (field in before || (Array.isArray(value) ? value.length > 0 : value !== '')))) as RoleSettings;
+    && (field in before || (Array.isArray(value) ? value.length > 0 : value !== '')))) as ObjectSettings;
   return Object.keys(settings).length > 0 && !same(settings, before) ? settings : undefined;
 }
 
@@ -404,11 +404,10 @@ function RoleForm({ company, api, runner, busy, folders, skills, locale, object 
   }
 
   function addConfiguration() {
-    const { name, harness, model, reasoningEffort, roleDescription } = draft.configuration;
-    if (!name || !harness || !model) return;
-    const configuration: NamedConfiguration = {
-      name, harness, model, ...(reasoningEffort ? { reasoningEffort } : {}), ...(roleDescription ? { roleDescription } : {}),
-    };
+    // Which Agent, model and effort a role uses is chosen with occupancy.selectAgent, not stored here.
+    const { name, roleDescription } = draft.configuration;
+    if (!name) return;
+    const configuration: NamedConfiguration = { name, ...(roleDescription ? { roleDescription } : {}) };
     setDraft(previous => ({
       ...previous, configuration: emptyConfiguration,
       settings: { ...previous.settings, configurations: [...configurations.filter(entry => entry.name !== name), configuration] },
@@ -473,7 +472,6 @@ function RoleForm({ company, api, runner, busy, folders, skills, locale, object 
       <p>{object.settingsVersion ? text.settingsState(object.settingsVersion) : text.noSettings}</p>
       {field(text.soul, draft.settings.soul ?? '', soul => editSettings({ soul }), true)}
       {field(text.prompt, draft.settings.prompt ?? '', prompt => editSettings({ prompt }), true)}
-      {field(text.businessRules, draft.settings.businessRules ?? '', businessRules => editSettings({ businessRules }), true)}
       <p>{text.configurations}</p>
       <ul>
         {configurations.map(configuration => (
@@ -481,8 +479,7 @@ function RoleForm({ company, api, runner, busy, folders, skills, locale, object 
             <label>
               <input type="radio" name={`configuration-${object.subject.id}`} checked={draft.settings.selectedConfiguration === configuration.name}
                 onChange={() => editSettings({ selectedConfiguration: configuration.name })} />
-              {text.selected} {configuration.name} · {configuration.harness} · {configuration.model}
-              {configuration.reasoningEffort ? ` · ${configuration.reasoningEffort}` : ''}
+              {text.selected} {configuration.name}{configuration.roleDescription ? ` · ${configuration.roleDescription}` : ''}
             </label>{' '}
             <button type="button" onClick={() => editSettings({
               configurations: configurations.filter(entry => entry.name !== configuration.name),
@@ -492,9 +489,6 @@ function RoleForm({ company, api, runner, busy, folders, skills, locale, object 
         ))}
       </ul>
       {field(text.configName, draft.configuration.name, name => edit({ configuration: { ...draft.configuration, name } }))}
-      {field(text.harness, draft.configuration.harness, harness => edit({ configuration: { ...draft.configuration, harness } }))}
-      {field(text.model, draft.configuration.model, model => edit({ configuration: { ...draft.configuration, model } }))}
-      {field(text.reasoningEffort, draft.configuration.reasoningEffort ?? '', reasoningEffort => edit({ configuration: { ...draft.configuration, reasoningEffort } }))}
       {field(text.roleDescription, draft.configuration.roleDescription ?? '', roleDescription => edit({ configuration: { ...draft.configuration, roleDescription } }))}
       <button type="button" onClick={addConfiguration}>{text.addConfiguration}</button>
       <p>{text.skills}</p>
@@ -541,7 +535,7 @@ function BusinessRules({ company, runner, busy, business, locale }: Pick<FormPro
       </label>
       <button type="button" disabled={busy || !changed} onClick={() => void runner.run({
         method: 'organization.reviseSettings', ...versioned(company, business),
-        params: { subject: business.subject, settings: { ...business.settings, businessRules: rules } },
+        params: { subject: business.subject, settings: { businessRules: rules } },
       })}>{text.saveBusinessRules}</button>
     </>
   );

@@ -39,8 +39,8 @@ export function RolePanel({ view, status, task }: { view: RolePanelView; status:
   // 临时 Worker 的设置只有定时
   const edit = (section: RoleSection) => (view.worker && section !== 'wakes' ? undefined : () => act?.roleSettings(section));
   // 存的是精确型号：写 Agent 的叫法（Opus 5.5），问不到模型表时照存的写
-  const chosen = view.settings.configurations?.find((c) => c.name === view.settings.selectedConfiguration) ?? view.settings.configurations?.[0];
-  const named = findModel(useAgentModels(chosen?.harness), chosen?.model);
+  const agent = view.agent;
+  const named = findModel(useAgentModels(agent?.driverId), agent?.model);
   if (view.missing) {
     return (
       <div className={styles['panel']}>
@@ -49,10 +49,8 @@ export function RolePanel({ view, status, task }: { view: RolePanelView; status:
     );
   }
 
-  const configs = view.settings.configurations ?? [];
-  const agent = configs.find((c) => c.name === view.settings.selectedConfiguration) ?? configs[0];
-  const engine = agent
-    ? [harnessName(agent.harness), named?.name ?? (agent.model || 'Agent 默认模型'), ...(agent.reasoningEffort ? [`思考${effortName(agent.reasoningEffort)}`] : [])].join(' · ')
+  const engine = agent?.driverId
+    ? [harnessName(agent.driverId), named?.name ?? (agent.model || 'Agent 默认模型'), ...(agent.reasoningEffort ? [`思考${effortName(agent.reasoningEffort)}`] : [])].join(' · ')
     : '未设置';
   const brief = task && !task.none ? firstLine(task.brief) : '';
   const delivered = task && !task.none ? task.deliveries.length : 0;

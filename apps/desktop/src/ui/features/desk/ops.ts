@@ -41,13 +41,19 @@ export type EngineOp =
   | { kind: 'role.supervisor'; roleId: string; supervisorId?: string }
   | { kind: 'role.defaultRoot'; roleId: string; root: WorkspaceRef }
   | { kind: 'role.settings'; roleId: string; settings: RoleSettings }
-  /** 只换正在用的那套配置的模型或思考强度（输入框旁的模型按钮）；effort 空 = 跟 Agent 默认 */
+  /** 只换模型或思考强度（输入框旁的模型按钮）；Agent、登录、权限模式照旧。effort 空 = 跟 Agent 默认 */
   | { kind: 'role.model'; roleId: string; model?: string; effort?: string }
   | { kind: 'role.pause' | 'role.resume' | 'role.reset' | 'worker.close'; roleId: string }
-  | { kind: 'role.bind'; roleId: string; accountRef: string; driverId: string; model?: string }
+  /**
+   * 岗位设置里选 Agent（occupancy.selectAgent）：哪家、哪个登录、模型、思考强度、权限模式一次交齐。
+   * loginRef 空 = 这家 Agent 的默认登录；model、effort 空 = 跟 Agent 默认；permissionMode 空 = 不选（Agent 照它原来的设置跑）
+   */
+  | { kind: 'role.agent'; roleId: string; driverId: string; loginRef?: string; model?: string; effort?: string; permissionMode?: string }
+  /** 只换 Agent 自己的权限模式；mode 空 = 不选。Agent、登录、模型、思考强度照旧 */
+  | { kind: 'role.permission'; roleId: string; mode: string }
   /**
    * 没连上 Agent 的岗位就地连上（对话里的“未连接”卡）：用本机这家 Agent 的登录（shared/api 的 agentLogins），
-   * 登记成账号、绑给岗位，模型和思考强度存进岗位正在用的那套配置；effort 空 = 跟 Agent 默认
+   * 引擎登记成账号、绑给岗位，模型和思考强度一起选上；effort 空 = 跟 Agent 默认
    */
   | { kind: 'role.connect'; roleId: string; driverId: string; model: string; effort?: string }
   /** 本机这家 Agent 没登录：在“终端”里跑它自己的登录（引擎给出命令），跑完引擎重新扫描；roleId 是从哪个对话点的（记“正在登录”） */
@@ -82,6 +88,8 @@ export type EngineOp =
   // 业务设置
   | { kind: 'business.rename'; businessId: string; name: string }
   | { kind: 'business.roots'; businessId: string; roots: WorkspaceRoots }
+  /** 业务规则（节点设置 NodeSettings.businessRules）：业务里的岗位在这个业务的轮里都读它 */
+  | { kind: 'business.rules'; businessId: string; rules: string }
   | { kind: 'grant.set'; businessId: string; credentialRef: string; granted: boolean }
   // 派单（老板以派单那个岗位的名义做）
   | { kind: 'assignment.withdraw'; assignmentId: string; reason: string }

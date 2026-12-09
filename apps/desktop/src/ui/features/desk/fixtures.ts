@@ -376,12 +376,45 @@ export interface OrgShape {
 
 // ---------- 三组 ----------
 
-/** agents.bindings 里岗位的 Agent 从哪来 */
+/**
+ * agents.bindings 里一个岗位的 Agent：用哪家、哪个登录、什么模型和思考强度、什么权限模式。
+ * 引擎把这些都放在岗位的 Agent 绑定上（岗位设置里不再存），改的时候用 occupancy.selectAgent 一次交齐
+ */
 export interface AgentSeat {
   bindingVersion: number;
   occupancyGeneration: number;
   scope: ExecutionScope;
+  /** 选的哪家 Agent（driverId）；还没选的没有 */
+  driverId?: string;
+  /** 用这家 Agent 的哪个登录（引擎登记的 accountRef）；读不到的没有 */
+  loginRef?: string;
+  /** 模型；没有 = 跟 Agent 默认 */
+  model?: string;
+  /** 思考强度；没有 = 跟 Agent 默认 */
+  reasoningEffort?: string;
+  /** Agent 自己的权限模式；没选（Agent 照它原来的设置跑，它要确认的事 RawDesk 自动同意）的没有 */
+  permissionMode?: string;
 }
+
+/**
+ * Agent 自己的一种权限模式（agents.list 里那家 Agent 的模型表 permissionModes）：Claude Code 的 Default、Plan……
+ * asks = 这个模式下 Agent 做某些事前会先问，问题作为审批卡交给老板
+ */
+export interface PermissionMode {
+  mode: string;
+  name: string;
+  description?: string;
+  asks: boolean;
+  isDefault?: boolean;
+}
+
+/** Claude Code 报的权限模式（照 driver-claude 的 permission-modes.ts） */
+const claudeModes: PermissionMode[] = [
+  { mode: 'default', name: 'Default', description: 'Ask before edits and commands.', asks: true, isDefault: true },
+  { mode: 'acceptEdits', name: 'Accept edits', description: 'Make file edits without asking; ask before commands.', asks: true },
+  { mode: 'plan', name: 'Plan mode', description: 'Read and plan without changing anything; ask before carrying out the plan.', asks: true },
+  { mode: 'bypassPermissions', name: 'Bypass permissions', description: 'Run every tool without asking.', asks: false },
+];
 
 export type AgentSource = 'missing' | 'legacy' | 'explicit' | 'unavailable' | 'suspectedIdentityChange';
 
@@ -396,6 +429,8 @@ export interface World {
   agents?: Map<string, AgentSource>;
   /** 每个岗位的 Agent 绑定（agents.bindings）：换 Agent、换账号的命令要带 bindingVersion（契约要求 expectedVersion），在岗代次、范围也以它为准 */
   seats?: Map<string, AgentSeat>;
+  /** 每家 Agent 能选的权限模式（agents.list），按 driverId；引擎不报（没扫到、这家没有）就没有，界面不出权限模式 */
+  permissionModes?: Map<string, PermissionMode[]>;
   workers: WorkerList;
   inbox: InboxSnapshot;
   /** 引擎自己发给老板的系统消息（system.messages：报错、提醒、通知），独立于“找老板的事”（老板 2026-12-06） */
@@ -509,11 +544,11 @@ function world(a: Amount, org: OrgShape): World {
       archived: false,
       values: { displayName: businessNames[b] ?? `业务 ${b + 1}`, executionScope: { scope: 'node', worldId, scopeId: `business-${b}` } },
     })),
-    ...roles.map((x, i): OrganizationObject => ({
+    ...roles.map((x): OrganizationObject => ({
       subject: { kind: 'role', id: x.id },
       version: 1,
       archived: false,
-      settings: { selectedConfiguration: 'daily', configurations: [{ name: 'daily', harness: harnessCycle[i % harnessCycle.length] ?? 'claude', model: 'default' }] },
+      settings: { selectedConfiguration: 'daily', configurations: [{ name: 'daily' }] },
       values: {
         displayName: x.displayName,
         executionScope: x.business ? { scope: 'node', worldId, scopeId: x.business } : { scope: 'world', worldId },
@@ -572,10 +607,20 @@ function world(a: Amount, org: OrgShape): World {
   }
   for (let i = 0; i < a.resolved; i++) items.push(inboxItem(`resolved-${i}`, 'material', 'ceo', 'ceo-chat', `resolved-${i}-source`, filler(40, i), 'resolved'));
 
+  // 岗位用的 Agent 在 Agent 绑定上（agents.bindings），岗位设置里不存
+  const seats = new Map<string, AgentSeat>(
+    roles.map((x, i) => [
+      x.id,
+      { bindingVersion: 1, occupancyGeneration: x.state === 'none' ? 0 : 1, scope: x.business ? { scope: 'node', worldId, scopeId: x.business } : { scope: 'world', worldId }, driverId: harnessCycle[i % harnessCycle.length] ?? 'claude', loginRef: `login-${i % 2}`, model: 'default' },
+    ]),
+  );
+
   return {
     now,
     organization: { worlds: [created] },
     occupancy: occupancyMap,
+    seats,
+    permissionModes: new Map([['claude', claudeModes]]),
     workers,
     inbox: { items, position: position('inbox') },
     approvals,

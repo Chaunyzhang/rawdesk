@@ -1,6 +1,5 @@
 import { Bot, Clock, FolderOpen, History, Puzzle, ScrollText, UserRound } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
-import type { NamedConfiguration, RoleSettings } from '@rawdesk/contracts/organization';
 import { Button, Dialog, FormRow, Input, Select, Switch, Text, TextArea, useSubmit } from '../shared/ui/index.js';
 import { useActions, type RolePanelView, effortsOf, findModel, harnesses, modelsOf, repeats, type Repeat, type RoleSection } from '../features/desk/index.js';
 import { useAgentModels } from '../shared/api/index.js';
@@ -179,41 +178,45 @@ function Folders({ view }: { view: RolePanelView }) {
   );
 }
 
-/** 只改正在用的那套配置（多套配置不露出来）；一套都没有时存成“日常” */
-function usedConfig(settings: RoleSettings) {
-  const configs = settings.configurations ?? [];
-  const used = configs.find((c) => c.name === settings.selectedConfiguration) ?? configs[0];
-  return { configs, used };
-}
+/** 没选权限模式时那一项：Agent 照它原来的设置跑，它要确认的操作 RawDesk 自动同意；不可逆操作照旧要老板批准 */
+const autoMode = { mode: '', name: '自动批准', description: 'Agent 要确认的操作自动同意；不可逆操作仍需你批准。' };
 
+/**
+ * 岗位用的 Agent（引擎放在岗位的 Agent 绑定上，occupancy.selectAgent 一次交齐）：哪家、哪个登录、模型、思考强度、权限模式。
+ * 权限模式是那家 Agent 自己的（Claude Code 的 Default、Plan……），选了会问的模式，Agent 动手前老板收件箱里出一张审批卡；那家没报就不出这一行
+ */
 function Agent({ view }: { view: RolePanelView }) {
   const run = useActions()?.engine;
-  const { configs, used } = usedConfig(view.settings);
-  const [agent, setAgent] = useState<NamedConfiguration>(used ?? { name: '日常', harness: 'claude', model: '' });
-  const [accountRef, setAccountRef] = useState('');
-  const accounts = view.accounts.filter((a) => a.driverId === agent.harness);
-  const changed = JSON.stringify(agent) !== JSON.stringify(used ?? { name: '日常', harness: 'claude', model: '' });
-  const check = useSubmit();
-  const missingModel = changed && !agent.model.trim() ? '请选择模型' : undefined;
-  const save = () => {
-    if (changed && agent.model.trim()) {
-      const next = { ...agent, model: agent.model.trim() };
-      const configurations = used ? configs.map((c) => (c === used ? next : c)) : [...configs, next];
-      run?.({ kind: 'role.settings', roleId: view.roleId, settings: { ...view.settings, configurations, selectedConfiguration: next.name } });
-    }
-    if (accountRef) run?.({ kind: 'role.bind', roleId: view.roleId, accountRef, driverId: agent.harness, ...(agent.model.trim() ? { model: agent.model.trim() } : {}) });
+  const saved = {
+    driverId: view.agent?.driverId ?? 'claude',
+    loginRef: view.agent?.loginRef ?? '',
+    model: view.agent?.model ?? '',
+    effort: view.agent?.reasoningEffort ?? '',
+    permissionMode: view.agent?.permissionMode ?? '',
   };
+  const [agent, setAgent] = useState(saved);
+  const accounts = view.accounts.filter((a) => a.driverId === agent.driverId);
+  // 正在用的登录不在这次登记过的里面（接口查不到以前登记的，Chaunyzhang/rawdesk#7）也列上，下拉里看得到
+  const logins = [...accounts.map((a) => a.accountRef), ...(agent.loginRef && !accounts.some((a) => a.accountRef === agent.loginRef) ? [agent.loginRef] : [])];
+  const modes = view.permissionModes[agent.driverId] ?? [];
+  // 菜单只写 Agent 自己的叫法（灰字位置放不下说明）；选中那种的说明写在“权限模式”下面
+  const mode = [autoMode, ...modes].find((m) => m.mode === agent.permissionMode) ?? autoMode;
+  const changed = JSON.stringify(agent) !== JSON.stringify(saved) || !view.agent;
+  const check = useSubmit();
+  // 换了一家 Agent 要重选模型；同一家留空就是 Agent 默认模型
+  const missingModel = agent.driverId !== view.agent?.driverId && !agent.model.trim() ? '请选择模型' : undefined;
+  const save = () => run?.({ kind: 'role.agent', roleId: view.roleId, ...agent, model: agent.model.trim() });
   // 模型表问 Agent 本身：写 Agent 的叫法、菜单右边灰字是精确型号，存精确型号；老的别名（sonnet）对得上就显示成它指向的那个。
   // 问不到时退回常用别名，再没有就手填
-  const models = useAgentModels(agent.harness);
+  const models = useAgentModels(agent.driverId);
   const listed = models?.length ? models : undefined;
   const found = findModel(listed, agent.model);
-  const aliases = [...new Set([...(modelsOf[agent.harness] ?? []), ...(agent.model ? [agent.model] : [])])];
+  const aliases = [...new Set([...(modelsOf[agent.driverId] ?? []), ...(agent.model ? [agent.model] : [])])];
   return (
     <Block>
       <Form
         action={
-          <Button size="sm" variant="primary" disabled={!changed && !accountRef} onClick={() => check.submit([missingModel], save)}>
+          <Button size="sm" variant="primary" disabled={!changed} onClick={() => check.submit([missingModel], save)}>
             保存
           </Button>
         }
@@ -221,17 +224,16 @@ function Agent({ view }: { view: RolePanelView }) {
         <FormRow label="Agent">
           <Select
             label="Agent"
-            value={agent.harness}
+            value={agent.driverId}
             options={harnesses}
-            onChange={(harness) => {
-              // 换 Agent：模型清空重选（参考 Copilot、Cline 先选服务商再选模型），账号回到默认
-              setAgent({ ...agent, harness, model: '' });
-              setAccountRef('');
-            }}
+            onChange={(driverId) =>
+              // 换 Agent：模型、思考强度清空重选（参考 Copilot、Cline 先选服务商再选模型），登录回到默认，权限模式各家不同也清掉
+              setAgent({ driverId, loginRef: '', model: '', effort: '', permissionMode: '' })
+            }
           />
         </FormRow>
         <FormRow label="Agent 登录">
-          <Select label="Agent 登录" value={accountRef} options={[{ value: '', label: '默认' }, ...accounts.map((a) => ({ value: a.accountRef, label: a.accountRef }))]} onChange={setAccountRef} />
+          <Select label="Agent 登录" value={agent.loginRef} options={[{ value: '', label: '默认' }, ...logins.map((ref) => ({ value: ref, label: ref }))]} onChange={(loginRef) => setAgent({ ...agent, loginRef })} />
         </FormRow>
         <FormRow label="模型" error={check.show(missingModel)}>
           {models === undefined ? (
@@ -240,24 +242,29 @@ function Agent({ view }: { view: RolePanelView }) {
             <Select
               label="模型"
               value={found?.id ?? agent.model}
-              placeholder="选择模型"
+              placeholder="Agent 默认模型"
               options={[...listed.map((m) => ({ value: m.id, label: m.name, hint: m.id })), ...(agent.model && !found ? [{ value: agent.model, label: agent.model }] : [])]}
               onChange={(model) => setAgent({ ...agent, model })}
             />
-          ) : modelsOf[agent.harness]?.length ? (
-            <Select label="模型" value={agent.model} options={aliases.map((m) => ({ value: m, label: m }))} onChange={(model) => setAgent({ ...agent, model })} />
+          ) : modelsOf[agent.driverId]?.length ? (
+            <Select label="模型" value={agent.model} placeholder="Agent 默认模型" options={aliases.map((m) => ({ value: m, label: m }))} onChange={(model) => setAgent({ ...agent, model })} />
           ) : (
             <Input label="模型" value={agent.model} placeholder="例如 gpt-5" onChange={(e) => setAgent({ ...agent, model: e.target.value })} />
           )}
         </FormRow>
         <FormRow label="思考强度">
-          <Select
-            label="思考强度"
-            value={agent.reasoningEffort ?? ''}
-            options={effortsOf(listed ? found?.efforts : undefined)}
-            onChange={(v) => setAgent(v ? { ...agent, reasoningEffort: v } : (Object.fromEntries(Object.entries(agent).filter(([k]) => k !== 'reasoningEffort')) as NamedConfiguration))}
-          />
+          <Select label="思考强度" value={agent.effort} options={effortsOf(listed ? found?.efforts : undefined)} onChange={(effort) => setAgent({ ...agent, effort })} />
         </FormRow>
+        {modes.length > 0 && (
+          <FormRow label="权限模式" hint={mode.description}>
+            <Select
+              label="权限模式"
+              value={agent.permissionMode}
+              options={[autoMode, ...modes].map((m) => ({ value: m.mode, label: m.name }))}
+              onChange={(permissionMode) => setAgent({ ...agent, permissionMode })}
+            />
+          </FormRow>
+        )}
       </Form>
     </Block>
   );
@@ -266,8 +273,7 @@ function Agent({ view }: { view: RolePanelView }) {
 /** 更换账号（occupancy.replace）：开过会话才有；上下文 保留 / 清空 */
 function Replace({ view }: { view: RolePanelView }) {
   const run = useActions()?.engine;
-  const { used } = usedConfig(view.settings);
-  const harness = used?.harness ?? 'claude';
+  const harness = view.agent?.driverId ?? 'claude';
   const accounts = view.accounts.filter((a) => a.driverId === harness);
   const [picked, setAccountRef] = useState('');
   // 没挑过或挑的那个已经不在了，就用第一个：下拉里永远是真账号
@@ -287,7 +293,7 @@ function Replace({ view }: { view: RolePanelView }) {
           <Button
             size="sm"
             variant="primary"
-            onClick={() => run?.({ kind: 'role.replace', roleId: view.roleId, accountRef, driverId: harness, ...(used?.model ? { model: used.model } : {}), mode })}
+            onClick={() => run?.({ kind: 'role.replace', roleId: view.roleId, accountRef, driverId: harness, ...(view.agent?.model ? { model: view.agent.model } : {}), mode })}
           >
             更换
           </Button>
@@ -323,39 +329,43 @@ function AgentPage({ view }: { view: RolePanelView }) {
 }
 
 function Instructions({ view }: { view: RolePanelView }) {
-  const run = useActions()?.engine;
+  const act = useActions();
   const [prompt, setPrompt] = useState(view.settings.prompt ?? '');
   const [soul, setSoul] = useState(view.settings.soul ?? '');
-  const [rules, setRules] = useState(view.settings.businessRules ?? '');
-  const changed = prompt !== (view.settings.prompt ?? '') || soul !== (view.settings.soul ?? '') || (!!view.business && rules !== (view.settings.businessRules ?? ''));
-  const save = () =>
-    run?.({
-      kind: 'role.settings',
-      roleId: view.roleId,
-      settings: { ...view.settings, prompt, soul, ...(view.business ? { businessRules: rules } : {}) },
-    });
+  const changed = prompt !== (view.settings.prompt ?? '') || soul !== (view.settings.soul ?? '');
+  const save = () => act?.engine({ kind: 'role.settings', roleId: view.roleId, settings: { ...view.settings, prompt, soul } });
   return (
-    <Block>
-      <Form
-        action={
-          <Button size="sm" variant="primary" disabled={!changed} onClick={save}>
-            保存
-          </Button>
-        }
-      >
-        <FormRow stacked label="提示词">
-          <TextArea framed label="提示词" rows={8} value={prompt} onChange={(e) => setPrompt(e.target.value)} />
-        </FormRow>
-        <FormRow stacked label="个性">
-          <TextArea framed label="个性" rows={3} value={soul} onChange={(e) => setSoul(e.target.value)} />
-        </FormRow>
-        {view.business && (
-          <FormRow stacked label="业务规则">
-            <TextArea framed label="业务规则" rows={4} value={rules} onChange={(e) => setRules(e.target.value)} />
+    <>
+      <Block>
+        <Form
+          action={
+            <Button size="sm" variant="primary" disabled={!changed} onClick={save}>
+              保存
+            </Button>
+          }
+        >
+          <FormRow stacked label="提示词">
+            <TextArea framed label="提示词" rows={8} value={prompt} onChange={(e) => setPrompt(e.target.value)} />
           </FormRow>
-        )}
-      </Form>
-    </Block>
+          <FormRow stacked label="个性">
+            <TextArea framed label="个性" rows={3} value={soul} onChange={(e) => setSoul(e.target.value)} />
+          </FormRow>
+        </Form>
+      </Block>
+      {/* 业务规则是业务自己的（节点设置），业务里的岗位都读它：在业务设置里改 */}
+      {view.business && view.businessId && (
+        <Block title="业务规则">
+          <Line
+            name={`由“${view.business}”统一设置，业务里所有岗位都遵守`}
+            end={
+              <Button size="sm" onClick={() => act?.business({ id: view.businessId, section: 'rules' })}>
+                在业务设置里改…
+              </Button>
+            }
+          />
+        </Block>
+      )}
+    </>
   );
 }
 
@@ -649,7 +659,7 @@ export function RoleSettingsDialog({ section, view }: { section: RoleSection; vi
       closeLabel="关闭岗位设置"
       up={up}
     >
-      {view.missing ? <Text tone="secondary">无法读取岗位</Text> : <Page key={`${current}:${view.roleId}:${view.objectVersion}:${view.settingsVersion}:${view.supervisor}`} view={view} />}
+      {view.missing ? <Text tone="secondary">无法读取岗位</Text> : <Page key={`${current}:${view.roleId}:${view.objectVersion}:${view.settingsVersion}:${view.agent?.bindingVersion ?? 0}:${view.supervisor}`} view={view} />}
     </SettingsFrame>
   );
 }

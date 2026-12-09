@@ -1,13 +1,13 @@
 import type { ApprovalCard } from '@rawdesk/contracts/approval';
-import type { CommandError, CreatedOrganization, RoleAddress } from '@rawdesk/contracts/base';
+import type { CommandError, CreatedOrganization, ExecutionScope, RoleAddress } from '@rawdesk/contracts/base';
 import type { InboxItem, SystemMessage } from '@rawdesk/contracts/owner';
 import type { BudgetSnapshot, OccupancyStatus } from '@rawdesk/contracts/round';
 import { agentLogin, desk, pickDirectory } from '../../shared/api/index.js';
 import type { PickedFolder } from './actions.js';
-import { emptyManage, position, worlds, type AgentSeat, type AgentSource, type ChatWorld, type ManageData, type Sending, type World } from './fixtures.js';
+import { emptyManage, position, worlds, type AgentSeat, type AgentSource, type ChatWorld, type ManageData, type PermissionMode, type Sending, type World } from './fixtures.js';
 import { effortName, harnessName } from './agents.js';
 import { errorText, repeats, type EngineOp, type Notice, type Repeat, type Subject } from './ops.js';
-import { analyzeSubagents, relayOf, supervision } from './view.js';
+import { analyzeSubagents, permissionAnswers, permissionAsk, relayOf, supervision } from './view.js';
 import { dispatchedIn } from './dispatch.js';
 import { staleDraft, type SeenDraft } from './draft-gate.js';
 import type { NotificationStatus, WakeStatus } from '@rawdesk/contracts/collaboration';
@@ -371,13 +371,56 @@ export class RealDesk {
     } else this.manage.errors.notifications = `无法读取通知设置：${errorText(x.error)}`;
   }
 
-  /** 岗位选没选 Agent（agents.bindings）：没选的对话里出“未连接”卡，不用等唤醒它失败才知道 */
+  /**
+   * 岗位用的 Agent（agents.bindings）：没选的对话里出“未连接”卡，不用等唤醒它失败才知道。
+   * 用哪家、模型、思考强度、权限模式按 Agent 看（view: agents）才有；用的哪个登录只在默认看法的 selection 里，两种一起读。
+   * 各家能选的权限模式在 agents.list 里
+   */
   private async readAgents(company: CreatedOrganization) {
-    const x = await desk.harness().query({ method: 'agents.bindings', target: company.world, params: {} });
-    if (!x.ok) return;
-    const { roles } = x.value as { roles: (AgentSeat & { role: RoleAddress; source: AgentSource })[] };
-    this.world.agents = new Map(roles.map((r) => [r.role.roleId, r.source]));
-    this.world.seats = new Map(roles.map((r) => [r.role.roleId, { bindingVersion: r.bindingVersion, occupancyGeneration: r.occupancyGeneration, scope: r.scope }]));
+    type Row = { role: RoleAddress; source: AgentSource; bindingVersion: number; occupancyGeneration: number; scope: ExecutionScope };
+    type Chosen = { agent?: { driverId: string }; model?: string | null; reasoningEffort?: string | null; permissionMode?: string | null };
+    const [plain, chosen, listed] = await Promise.all([
+      desk.harness().query({ method: 'agents.bindings', target: company.world, params: {} }),
+      desk.harness().query({ method: 'agents.bindings', target: company.world, params: { view: 'agents' } }),
+      desk.harness().query({ method: 'agents.list', target: company.world, params: { view: 'agents' } }),
+    ]);
+    if (plain.ok) {
+      const { roles } = plain.value as { roles: (Row & { selection?: { accountRef: string } })[] };
+      const agents = new Map(chosen.ok ? (chosen.value as { roles: (Row & Chosen)[] }).roles.map((r) => [r.role.roleId, r] as const) : []);
+      this.world.agents = new Map(roles.map((r) => [r.role.roleId, r.source]));
+      this.world.seats = new Map(
+        roles.map((r) => {
+          const a = agents.get(r.role.roleId);
+          const seat: AgentSeat = {
+            bindingVersion: r.bindingVersion,
+            occupancyGeneration: r.occupancyGeneration,
+            scope: r.scope,
+            ...(a?.agent ? { driverId: a.agent.driverId } : {}),
+            ...(r.selection?.accountRef ? { loginRef: r.selection.accountRef } : {}),
+            ...(a?.model ? { model: a.model } : {}),
+            ...(a?.reasoningEffort ? { reasoningEffort: a.reasoningEffort } : {}),
+            ...(a?.permissionMode ? { permissionMode: a.permissionMode } : {}),
+          };
+          return [r.role.roleId, seat];
+        }),
+      );
+    }
+    if (listed.ok) {
+      type Mode = { mode: string; displayName?: string; description?: string; asks: boolean; isDefault?: boolean };
+      const { catalog = [] } = listed.value as { catalog?: { agent: { driverId: string }; models?: { permissionModes?: Mode[] } }[] };
+      this.world.permissionModes = new Map(
+        catalog.flatMap((c) => {
+          const modes: PermissionMode[] = (c.models?.permissionModes ?? []).map((m) => ({
+            mode: m.mode,
+            name: m.displayName ?? m.mode,
+            asks: m.asks,
+            ...(m.description ? { description: m.description } : {}),
+            ...(m.isDefault ? { isDefault: true } : {}),
+          }));
+          return modes.length ? [[c.agent.driverId, modes] as const] : [];
+        }),
+      );
+    }
   }
 
   private async readWorkers(company: CreatedOrganization) {
@@ -566,29 +609,50 @@ export class RealDesk {
   }
 
   /**
-   * 就地连接（EngineOp role.connect）：occupancy.selectAgent 给岗位选这台机器上的那家 Agent 和模型（引擎自己把本机登录登记成账号、绑给岗位），
-   * 思考强度接口里没有，存进正在用的那套配置（Agent、模型也一并写进去，岗位设置里看到的和实际用的一样）。选上以后引擎下一次扫等着的唤醒就会接着跑
+   * 给岗位选 Agent（occupancy.selectAgent）：哪家、哪个登录、模型、思考强度、权限模式。
+   * 引擎把这一次给的当成岗位用的全部，没带的模型、思考强度、权限模式会清掉；所以只改一样时，调用方把其余几样从 agents.bindings 读到的照抄过来。
+   * 开过会话的带着上下文换（carry）
    */
-  private async connect(company: CreatedOrganization, op: Extract<EngineOp, { kind: 'role.connect' }>, role: RoleAddress | undefined, roleObject: ReturnType<RealDesk['object']>, generation: number) {
-    if (!role) return { ok: false as const, text: '无法连接：找不到这个岗位' };
+  private selectAgent(
+    company: CreatedOrganization,
+    roleId: string,
+    role: RoleAddress | undefined,
+    roleObject: ReturnType<RealDesk['object']>,
+    generation: number,
+    pick: { driverId: string; loginRef?: string | undefined; model?: string | undefined; effort?: string | undefined; permissionMode?: string | undefined },
+  ) {
     const { deviceId, instanceId } = company.world;
-    const seat = this.world.seats?.get(op.roleId);
+    const seat = this.world.seats?.get(roleId);
     const scope = seat?.scope ?? roleObject?.values.executionScope ?? worldScope(company.world.worldId);
     const occupancyGeneration = seat?.occupancyGeneration ?? generation;
-    const selected = await this.command(
+    return this.command(
       'harness',
       'occupancy.selectAgent',
       role,
-      { agent: { driverId: op.driverId, execution: { deviceId, instanceId } }, model: op.model || null, scope, occupancyGeneration, ...(occupancyGeneration > 0 ? { mode: 'carry' } : {}) },
+      {
+        agent: { driverId: pick.driverId, execution: { deviceId, instanceId } },
+        ...(pick.loginRef ? { loginRef: pick.loginRef } : {}),
+        model: pick.model || null,
+        reasoningEffort: pick.effort || null,
+        permissionMode: pick.permissionMode || null,
+        scope,
+        occupancyGeneration,
+        ...(occupancyGeneration > 0 ? { mode: 'carry' } : {}),
+      },
       seat?.bindingVersion ?? 0,
     );
-    if (!selected.ok) return selected;
-    const settings = roleObject?.settings ?? {};
-    const configs = settings.configurations ?? [];
-    const name = configs.find((c) => c.name === settings.selectedConfiguration)?.name ?? configs[0]?.name ?? '日常';
-    const next = { name, harness: op.driverId, model: op.model, ...(op.effort ? { reasoningEffort: op.effort as NonNullable<(typeof configs)[number]['reasoningEffort']> } : {}) };
-    const configurations = configs.some((c) => c.name === name) ? configs.map((c) => (c.name === name ? next : c)) : [...configs, next];
-    return this.command('organization', 'organization.reviseSettings', company.world, { subject: { kind: 'role', id: op.roleId }, settings: { ...settings, configurations, selectedConfiguration: name } }, roleObject?.settingsVersion ?? 0);
+  }
+
+  /**
+   * 就地连接（EngineOp role.connect）：给岗位选这台机器上的那家 Agent、模型和思考强度（引擎自己把本机登录登记成账号、绑给岗位）。
+   * 选上以后引擎下一次扫等着的唤醒就会接着跑
+   */
+  private async connect(company: CreatedOrganization, op: Extract<EngineOp, { kind: 'role.connect' }>, role: RoleAddress | undefined, roleObject: ReturnType<RealDesk['object']>, generation: number) {
+    if (!role) return { ok: false as const, text: '无法连接：找不到这个岗位' };
+    // 原来选过同一家才留着它的权限模式；换了一家，那家的模式名对不上
+    const seat = this.world.seats?.get(op.roleId);
+    const permissionMode = seat?.driverId === op.driverId ? seat.permissionMode : undefined;
+    return this.selectAgent(company, op.roleId, role, roleObject, generation, { driverId: op.driverId, model: op.model, effort: op.effort, permissionMode });
   }
 
   /** 岗位或临时 Worker 的完整地址 */
@@ -939,23 +1003,19 @@ export class RealDesk {
         outcome = await this.command('organization', 'organization.reviseSettings', company.world, { subject, settings: op.settings }, roleObject?.settingsVersion ?? 0);
         done = '已保存，下一轮生效';
         break;
-      case 'role.model': {
-        const settings = roleObject?.settings ?? {};
-        const configs = [...(settings.configurations ?? [])];
-        let name = configs.some((c) => c.name === settings.selectedConfiguration) ? settings.selectedConfiguration : configs[0]?.name;
-        if (!name) {
-          name = '日常';
-          configs.push({ name, harness: 'claude', model: op.model ?? 'sonnet' });
-        }
-        const next = configs.map((c) => {
-          if (c.name !== name) return c;
-          const { reasoningEffort, ...rest } = c;
-          const effort = op.effort === undefined ? reasoningEffort : op.effort || undefined;
-          return { ...rest, ...(op.model ? { model: op.model } : {}), ...(effort ? { reasoningEffort: effort } : {}) };
-        });
-        outcome = await this.command('organization', 'organization.reviseSettings', company.world, { subject, settings: { ...settings, configurations: next, selectedConfiguration: name } }, roleObject?.settingsVersion ?? 0);
-        const used = next.find((c) => c.name === name);
-        done = `已切换到 ${used?.model ?? ''}${used?.reasoningEffort ? ` · ${effortName(used.reasoningEffort)}` : ''}，下一轮生效`;
+      case 'role.model':
+      case 'role.permission': {
+        // 只改一样：Agent、登录和另外几样照 agents.bindings 读到的抄过去，不然引擎会把它们清掉
+        const seat = this.world.seats?.get(op.roleId);
+        if (!seat?.driverId) return this.say({ tone: 'error', text: '无法切换：这个岗位还没连接 Agent' });
+        const model = op.kind === 'role.model' && op.model ? op.model : seat.model;
+        const effort = op.kind === 'role.model' && op.effort !== undefined ? op.effort : seat.reasoningEffort;
+        const permissionMode = op.kind === 'role.permission' ? op.mode : seat.permissionMode;
+        outcome = await this.selectAgent(company, op.roleId, role, roleObject, generation, { driverId: seat.driverId, loginRef: seat.loginRef, model, effort, permissionMode });
+        done =
+          op.kind === 'role.permission'
+            ? `已切换到 ${this.world.permissionModes?.get(seat.driverId)?.find((m) => m.mode === op.mode)?.name ?? '自动批准'}，下一轮生效`
+            : `已切换到 ${model || 'Agent 默认模型'}${effort ? ` · ${effortName(effort)}` : ''}，下一轮生效`;
         break;
       }
       case 'role.pause':
@@ -986,15 +1046,10 @@ export class RealDesk {
         done = '已收回 Worker';
         break;
       }
-      case 'role.bind': {
-        const seat = this.world.seats?.get(op.roleId);
-        const scope = seat?.scope ?? roleObject?.values.executionScope ?? worldScope(company.world.worldId);
-        const occupancyGeneration = seat?.occupancyGeneration ?? generation;
-        const selection = { accountRef: op.accountRef, driverId: op.driverId, ...(op.model ? { model: op.model } : {}) };
-        outcome = await this.command('harness', 'occupancy.bindAccount', role, { selection, scope, occupancyGeneration, ...(occupancyGeneration > 0 ? { mode: 'carry' } : {}) }, seat?.bindingVersion ?? 0);
-        done = '已绑定 Agent';
+      case 'role.agent':
+        outcome = await this.selectAgent(company, op.roleId, role, roleObject, generation, op);
+        done = `已选用 ${harnessName(op.driverId)}，下一轮生效`;
         break;
-      }
       case 'agent.login': {
         const mark = (state?: 'pending' | 'done') => {
           const chat = this.chatOf(op.roleId);
@@ -1101,7 +1156,16 @@ export class RealDesk {
         done = '已更新权限标签';
         break;
       case 'role.replace': {
-        const selection = { accountRef: op.accountRef, driverId: op.driverId, ...(op.model ? { model: op.model } : {}) };
+        // 换的是同一家的另一个登录：思考强度、权限模式照旧带上（selection 是整份换掉的）
+        const seat = this.world.seats?.get(op.roleId);
+        const same = seat?.driverId === op.driverId;
+        const selection = {
+          accountRef: op.accountRef,
+          driverId: op.driverId,
+          ...(op.model ? { model: op.model } : {}),
+          ...(same && seat.reasoningEffort ? { reasoningEffort: seat.reasoningEffort } : {}),
+          ...(same && seat.permissionMode ? { permissionMode: seat.permissionMode } : {}),
+        };
         outcome = await this.command('harness', 'occupancy.replace', role, { occupancyGeneration: generation, selection, mode: op.mode });
         done = op.mode === 'carry' ? '已更换 Agent，保留上下文' : '已更换 Agent，清空上下文';
         break;
@@ -1189,6 +1253,12 @@ export class RealDesk {
         done = '已更新名称';
         break;
       }
+      case 'business.rules': {
+        const object = this.object('node', op.businessId);
+        outcome = await this.command('organization', 'organization.reviseSettings', company.world, { subject: { kind: 'node', id: op.businessId }, settings: { businessRules: op.rules } }, object?.settingsVersion ?? 0);
+        done = '已保存，下一轮生效';
+        break;
+      }
       case 'business.roots': {
         const object = this.object('node', op.businessId);
         outcome = await this.command('organization', 'organization.update', company.world, { subject: { kind: 'node', id: op.businessId }, changes: { roots: op.roots } }, object?.version);
@@ -1224,9 +1294,12 @@ export class RealDesk {
       case 'item.answer': {
         const item = this.world.inbox.items.find((i) => i.itemId === op.itemId);
         if (!item) return;
+        // Agent 在它自己的权限模式下问的（execution.permissionPending）：针对的是那次工具调用，回 allow / deny
+        const permission = item.kind === permissionAsk;
+        const option = permission ? permissionAnswers.find((a) => a.label === op.option)?.value : op.option;
         const params = {
-          kind: item.kind === 'decision' ? 'decision' : 'answer', itemId: item.itemId, messageId: id(), causeKind: 'message', causeId: item.sourceId,
-          ...(op.option ? { option: op.option } : {}), ...(op.body ? { body: op.body } : {}),
+          kind: item.kind === 'decision' ? 'decision' : 'answer', itemId: item.itemId, messageId: id(), causeKind: permission ? 'action' : 'message', causeId: item.sourceId,
+          ...(option ? { option } : {}), ...(op.body ? { body: op.body } : {}),
         };
         outcome = await this.command('collaboration', 'inbox.reply', company.world, params, item.version);
         done = '已发送';
