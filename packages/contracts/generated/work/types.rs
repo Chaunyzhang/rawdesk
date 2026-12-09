@@ -864,7 +864,35 @@ pub struct DelegateResult {
 
     pub display_name: String,
 
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason_code: Option<RoleNotReadyReason>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_at_ms: Option<i64>,
+
     pub worker: RoleAddress,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RoleNotReadyReason {
+    #[serde(rename = "agentUnavailable")]
+    AgentUnavailable,
+
+    #[serde(rename = "loginRequired")]
+    LoginRequired,
+
+    #[serde(rename = "notConnected")]
+    NotConnected,
+
+    #[serde(rename = "quotaExhausted")]
+    QuotaExhausted,
+
+    #[serde(rename = "rateLimited")]
+    RateLimited,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1284,25 +1312,6 @@ pub struct DispatchParams {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub world_id: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum RoleNotReadyReason {
-    #[serde(rename = "agentUnavailable")]
-    AgentUnavailable,
-
-    #[serde(rename = "loginRequired")]
-    LoginRequired,
-
-    #[serde(rename = "notConnected")]
-    NotConnected,
-
-    #[serde(rename = "quotaExhausted")]
-    QuotaExhausted,
-
-    #[serde(rename = "rateLimited")]
-    RateLimited,
 }
 
 /// Current ownership. The first winning claim and the original return mailbox remain

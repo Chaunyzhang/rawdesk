@@ -463,21 +463,30 @@ function noteDispatchRound(tx: TransactionReader, caller: AuthenticatedCaller, o
 // params.to is a roleId of this world or the role key of an installed preset (leader, pm). Display names have no index.
 function delegateTarget(tx: TransactionReader, to: string): RoleAddress {
   const direct = { ...tx.world, roleId: to };
-  if (hasRole(tx, direct)) return direct;
-  for (const { presetId } of readInstalledPresets(tx)) {
-    const role = { ...tx.world, roleId: stablePresetObjectId(tx.world.worldId, presetId, 'role', to) };
-    if (hasRole(tx, role)) return role;
+  if (hasRole(tx, direct)) {
+    if (!canReceiveOffer(tx, direct)) throw invalid('params.to');
+    return direct;
   }
-  throw invalid('params.to');
+  const matches: RoleAddress[] = [];
+  for (const { presetId, manifest } of readInstalledPresets(tx)) {
+    if (!manifest.roles.some(role => role.key === to)) continue;
+    const role = { ...tx.world, roleId: stablePresetObjectId(tx.world.worldId, presetId, 'role', to) };
+    if (canReceiveOffer(tx, role) && !matches.some(existing => existing.roleId === role.roleId)) {
+      matches.push(role);
+    }
+  }
+  if (matches.length !== 1) throw invalid('params.to');
+  return matches[0]!;
 }
 
 // One commit for what a role otherwise does in three calls: spawn a worker, dispatch to it, and the worker's claim.
 // A worker created here exists for this task alone, so its claim is recorded with the dispatch and it can deliver
 // as soon as it wakes. An existing role still claims for itself.
 function delegate(tx: TransactionReader, request: WorkRequest<'assignments.delegate'>, caller: AuthenticatedCaller,
-  workers: ReturnType<typeof workerPort>) {
+  workers: ReturnType<typeof workerPort>, services: AssignmentServices) {
   ownRole(caller, request.target);
   const { task, prompt, to, preset, workspace } = request.params;
+  if (to !== undefined && preset !== undefined) throw invalid('params.preset');
   const pending = new Map<string, VersionedRow>();
   const key = ({ domain, id }: RowRef) => JSON.stringify([domain, id]);
   const staged: TransactionReader = { ...tx, readRow(row) { return pending.get(key(row)) ?? tx.readRow(row); } };
@@ -488,8 +497,15 @@ function delegate(tx: TransactionReader, request: WorkRequest<'assignments.deleg
   const changes: DomainChanges[] = [];
   let worker: RoleAddress;
   if (to === undefined) {
-    const spawned = workers.spawn(tx, { ...request, method: 'organization.spawnWorker',
-      params: { presetRoleKey: preset ?? 'worker', displayName: task } } as WorkRequest<'organization.spawnWorker'>, caller);
+    let spawned;
+    try {
+      spawned = workers.spawn(tx, { ...request, method: 'organization.spawnWorker',
+        params: { presetRoleKey: preset ?? 'worker', displayName: task } } as WorkRequest<'organization.spawnWorker'>, caller);
+    } catch (reason) {
+      const err = reason as Partial<CommandError> | null;
+      if (err?.code === 'INVALID_ARGUMENT' && err.location === 'params.presetRoleKey') throw invalid('params.preset');
+      throw reason;
+    }
     if ('error' in spawned) return spawned;
     changes.push(stage(spawned.changes));
     worker = spawned.result.role;
@@ -507,10 +523,26 @@ function delegate(tx: TransactionReader, request: WorkRequest<'assignments.deleg
   noteDispatchRound(tx, caller, sent.result.origin);
   const { assignmentId, origin } = sent.result;
   if (to === undefined) changes.push(work.claim(staged, assignmentId, 1, request.commandId, participant(staged, worker, caller)).changes);
+  const readiness = services.roleReadiness?.(staged, worker, readExecutionScope(tx.world.worldId, sent.result));
   const seat = organizationObject(staged, { kind: 'role', id: worker.roleId });
-  const displayName = typeof seat?.values.displayName === 'string' ? seat.values.displayName : task;
-  return { result: { worker, displayName, created: to === undefined, assignmentId, conversationId: origin.conversationId,
-    claimed: to === undefined }, changes: combine(...changes) };
+  const rawName = seat?.values.displayName;
+  const displayName = typeof rawName === 'string' && rawName.length > 0 ? rawName : (to === undefined ? task : worker.roleId);
+  return {
+    result: {
+      worker,
+      displayName,
+      created: to === undefined,
+      assignmentId,
+      conversationId: origin.conversationId,
+      claimed: to === undefined,
+      ...(readiness && !readiness.ready && {
+        reasonCode: readiness.reasonCode,
+        reason: readiness.reason,
+        ...(readiness.retryAtMs !== undefined && { retryAtMs: readiness.retryAtMs }),
+      }),
+    },
+    changes: combine(...changes),
+  };
 }
 
 // Install with execute() on the world writer. The shared command runtime owns CAS,
@@ -554,7 +586,7 @@ export function assignmentHandlers(services: AssignmentServices) {
         },
       };
     }),
-    'assignments.delegate': handler('assignments.delegate', (tx, request, caller) => delegate(tx, request, caller, workers)),
+    'assignments.delegate': handler('assignments.delegate', (tx, request, caller) => delegate(tx, request, caller, workers, services)),
     'assignments.claim': handler('assignments.claim', (tx, request, caller) => {
       ownRole(caller, request.target);
       const { assignment } = work.readAssignment(tx, request.params.assignmentId);

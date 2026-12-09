@@ -110,7 +110,8 @@ const descriptions: Record<string, string> = {
   'assignments.delegate': '把一件事交给 Worker，一次调用完成：不填 to 就在你的业务里新建一个临时 Worker（名字取 task），派单并替它领好单；' +
     '它做完交货时会作为一封信叫醒你。params 示例 {"task":"查预设模板在哪调","prompt":"只读调查，交回模板文件位置和改法"}。' +
     '接着给同一个 Worker 派活，to 填上次返回的 worker.roleId；交给已有岗位，to 填它的 roleId 或预设岗位名（如 leader、pm）。' +
-    'preset 是新建时用的预设岗位，默认 worker。不用填 target。',
+    'preset 是新建时用的预设岗位，默认 worker。不用填 target。' +
+    '定向派给本世界岗位时，若对方暂时不能开工，单子仍会收下，回执会当场附带 reasonCode、reason（额度用完且知道时间时另带 retryAtMs）。',
   'assignments.deliver': '交货回原单。assignmentId 是叫醒你的那封派单信的 causeId；没有登记的成果 artifacts 填 []。不用填 target。',
   'assignments.dispatch': '只是把一件事交给人做，用 assignments_delegate 更省事。target 可不填。给当前世界的 PM 派活的 params 示例 ' +
     '{"offeredTo":{"deviceId":"设备ID","instanceId":"实例ID","worldId":"世界ID","roleId":"pm"},' +

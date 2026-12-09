@@ -513,8 +513,13 @@ export type DelegateResult = {
     conversationId: string;
     created:        boolean;
     displayName:    string;
+    reason?:        string;
+    reasonCode?:    RoleNotReadyReason;
+    retryAtMs?:     number;
     worker:         RoleAddress;
 }
+
+export type RoleNotReadyReason = "notConnected" | "agentUnavailable" | "loginRequired" | "quotaExhausted" | "rateLimited";
 
 export type CloseWorkerParams = {
     occupancyGeneration: number;
@@ -764,8 +769,6 @@ export type DispatchParams = {
     workspace:      WorkspaceRef;
     worldId?:       string;
 }
-
-export type RoleNotReadyReason = "notConnected" | "agentUnavailable" | "loginRequired" | "quotaExhausted" | "rateLimited";
 
 /**
  * Current ownership. The first winning claim and the original return mailbox remain
