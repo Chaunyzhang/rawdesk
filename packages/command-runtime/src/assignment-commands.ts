@@ -16,7 +16,7 @@ import { assignOccupant, type OccupantSettings } from '@rawdesk/occupancy/attemp
 import { closeOccupant, dispatchRef, dispatchStatus, executionScope, occupancyOf, setDispatch } from '@rawdesk/occupancy/close-worker';
 import { archiveWorker, canReceiveOffer, hasRole, isClosedWorker, roleScope, spawnWorker } from '@rawdesk/organization/workers';
 import { mailWakeupRef, markMailPending } from '@rawdesk/wakeups/mail';
-import { groupFields, organizationObject, organizationRef, roleAssignmentRelations, validateGroupSelection } from '@rawdesk/organization/relations';
+import { groupFields, organizationObject, roleAssignmentRelations, validateGroupSelection } from '@rawdesk/organization/relations';
 import { readNodeScopeCapabilities } from '@rawdesk/organization/world';
 import { appointCreatedRole, organizationReadPort } from './organization-commands.js';
 import { admitRound } from './admit-round.js';
@@ -53,9 +53,9 @@ function invalid(location: string, message = location) {
 
 type OwnerFields = { scope?: 'world' | 'node'; worldId?: string; scopeId?: string };
 
-export function workScope(tx: TransactionReader, fields: OwnerFields & { businessId?: unknown }, role?: RoleAddress): ExecutionScope {
+export function workScope(tx: TransactionReader, fields: OwnerFields, role?: RoleAddress): ExecutionScope {
   const worldId = tx.world.worldId;
-  if (fields.scope === undefined && fields.worldId === undefined && fields.scopeId === undefined && fields.businessId === undefined) {
+  if (fields.scope === undefined && fields.worldId === undefined && fields.scopeId === undefined) {
     if (role) {
       const current = executionScope(tx, role);
       if (current) return current;
@@ -74,14 +74,8 @@ export function workScope(tx: TransactionReader, fields: OwnerFields & { busines
 
 export function assertSelectableExecutionScope(tx: TransactionReader, owner: ExecutionScope, location = 'params.scope.scopeId') {
   if (owner.scope !== 'node') return owner;
-  const hasOrgContext = Boolean(
-    tx.readRow(organizationRef({ kind: 'world', id: tx.world.worldId })) ??
-    tx.readRow(organizationRef({ kind: 'node', id: owner.scopeId })),
-  );
-  if (hasOrgContext) {
-    const caps = readNodeScopeCapabilities(tx, owner.scopeId);
-    if (!caps || caps.archived || !caps.canCarryExecutionScope) throw invalid(location);
-  }
+  const caps = readNodeScopeCapabilities(tx, owner.scopeId);
+  if (!caps || caps.archived || !caps.canCarryExecutionScope) throw invalid(location);
   return owner;
 }
 
@@ -231,8 +225,8 @@ function sessionOwnerFields(caller: AuthenticatedCaller): OwnerFields {
   return (caller as AuthenticatedCaller & { session?: SessionToken }).session ?? {};
 }
 
-function hasOwnership(fields: OwnerFields & { businessId?: unknown }) {
-  return fields.scope !== undefined || fields.scopeId !== undefined || fields.worldId !== undefined || fields.businessId !== undefined;
+function hasOwnership(fields: OwnerFields) {
+  return fields.scope !== undefined || fields.scopeId !== undefined || fields.worldId !== undefined;
 }
 
 function dispatchOwnership(tx: TransactionReader, target: RoleAddress, fields: OwnerFields) {

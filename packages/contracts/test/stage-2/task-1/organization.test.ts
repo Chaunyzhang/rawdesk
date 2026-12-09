@@ -32,7 +32,7 @@ it('exposes one create tool, with distinct target/argument pairs and receipts', 
     target: instance, params: { workspace } };
   const add: CreateMemberRequest = { method: 'organization.create', protocolMajor: 1, commandId: 'create-role',
     target: world, expectedVersion: 0, params: { kind: 'role', id: 'editor', displayName: '编辑', executionScope: ownership } };
-  const node: CreateMemberRequest = { ...add, params: { ...add.params, kind: 'node' } };
+  const node: CreateMemberRequest = { ...add, params: { ...add.params, kind: 'node', carriesBudget: true, carriesCredentials: true } };
   const requests: CommandEnvelope<'organization.create'>[] = [create, add, node];
   for (const request of requests) expect(base()(request)).toBe(true);
   for (const request of [

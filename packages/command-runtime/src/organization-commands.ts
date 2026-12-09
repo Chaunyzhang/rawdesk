@@ -209,9 +209,6 @@ function changeObject(tx: WriteReader, request: Mutation, caller: OrganizationCa
     state.archived = true;
   } else if (request.method === 'organization.update') {
     const incoming = request.params.changes as Record<string, unknown> | undefined;
-    if (incoming && Object.hasOwn(incoming, 'installedPresets')) {
-      return failure(commandId, 'INVALID_ARGUMENT', 'params.changes.installedPresets');
-    }
     const { avatar } = request.params;
     const restoredAvatar = restored?.avatar;
     if ((avatar || restoredAvatar) && subject.kind !== 'role') {
@@ -282,9 +279,6 @@ function changeObject(tx: WriteReader, request: Mutation, caller: OrganizationCa
       if (subject.kind === 'role') {
         if (Object.hasOwn(settings, 'rules')) {
           return failure(commandId, 'INVALID_ARGUMENT', prefix + 'rules');
-        }
-        if (Object.hasOwn(settings, 'businessRules')) {
-          return failure(commandId, 'INVALID_ARGUMENT', prefix + 'businessRules');
         }
         const invalid = validateSettings(settings as RoleSettings, skill => !!tx.readRow(skillVersionRef(skill)));
         if (invalid) return failure(commandId, 'INVALID_ARGUMENT', prefix + invalid);

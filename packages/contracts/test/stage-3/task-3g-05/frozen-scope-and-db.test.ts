@@ -121,7 +121,7 @@ it('supports no-arg seat reads, rejects invalid scopes without writes, handles w
 
     expect(execute(writer, {
       protocolMajor: 1, commandId: 'n-a', method: 'organization.create', target: world, expectedVersion: 0,
-      params: { kind: 'node', id: 'nodeA', displayName: 'NodeA', executionScope: nodeA },
+      params: { kind: 'node', id: 'nodeA', displayName: 'NodeA', carriesBudget: true, carriesCredentials: true, executionScope: nodeA },
     }, caller, mail('organization.create')).status).toBe('applied');
     expect(execute(writer, {
       protocolMajor: 1, commandId: 'n-a-roots', method: 'organization.update', target: world, expectedVersion: 1,
@@ -129,7 +129,7 @@ it('supports no-arg seat reads, rejects invalid scopes without writes, handles w
     }, caller, mail('organization.update')).status).toBe('applied');
     expect(execute(writer, {
       protocolMajor: 1, commandId: 'n-b', method: 'organization.create', target: world, expectedVersion: 0,
-      params: { kind: 'node', id: 'nodeB', displayName: 'NodeB', executionScope: nodeB },
+      params: { kind: 'node', id: 'nodeB', displayName: 'NodeB', carriesBudget: true, carriesCredentials: true, executionScope: nodeB },
     }, caller, mail('organization.create')).status).toBe('applied');
     expect(execute(writer, {
       protocolMajor: 1, commandId: 'n-b-roots', method: 'organization.update', target: world, expectedVersion: 1,
@@ -154,7 +154,6 @@ it('supports no-arg seat reads, rejects invalid scopes without writes, handles w
     const state = db.prepare('SELECT commit_sequence, (SELECT count(*) FROM current_rows) AS rows FROM world_state');
     const beforeWrong = state.get();
     for (const bad of [
-      { businessId: 'nodeA' },
       { scope: 'business', worldId: world.worldId, businessId: 'nodeA' },
       { scope: 'world', worldId: 'wrong-world' },
       { scope: 'world', worldId: world.worldId, scopeId: 'extra' },

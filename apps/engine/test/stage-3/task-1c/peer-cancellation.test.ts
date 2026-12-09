@@ -52,7 +52,11 @@ function open(root: string, world: WorldAddress) {
   const workspace = { ownerDeviceId: world.deviceId, rootId: 'office', relativePath: '.' };
   commit('fixture.organization', tx => tx.apply({ rows: [
     peerChange('organization.world', world.worldId, { office: workspace }),
-    peerChange('organization.node', 'work', { carriesBudget: true, carriesCredentials: true, workspace }),
+    peerChange('organization.node', 'work', {
+      workspace,
+      organization: { archived: false, kind: 'node', carriesBudget: true, carriesCredentials: true,
+        values: { executionScope: { scope: 'node', worldId: world.worldId, scopeId: 'work' } } },
+    }),
     peerChange('organization.role', 'author', { displayName: 'Author', scope: 'node', worldId: world.worldId, scopeId: 'work' }),
     peerChange('organization.role', 'other', { displayName: 'Other', scope: 'node', worldId: world.worldId, scopeId: 'work' }),
     peerChange('occupancy.current', 'author', { occupancyGeneration: 1, sessionId: 'active' }),

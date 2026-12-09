@@ -60,8 +60,7 @@ it('opens separate frozen rounds for public dispatch and mail to the same role a
       from: { kind: 'role' as const, id: editor.roleId }, to: { kind: 'node' as const, id }, responsibility: 'duty ' + id }));
     f.write(tx => {
       for (const edge of edges) put(tx, { domain: 'organization.node', id: edge.to.id }, {
-        carriesBudget: true, carriesCredentials: true,
-        organization: { archived: false, carriesBudget: true, carriesCredentials: true, values: { executionScope: scope, relations: [edge] } } });
+        organization: { archived: false, kind: 'node', carriesBudget: true, carriesCredentials: true, values: { executionScope: scope, relations: [edge] } } });
       f.configure(tx, editor, scope, 'editor', 2);
       const login = registerAccount(tx, { driverId: 'claude', configRef: 'fixture', execution: host, authMode: 'subscription' });
       tx.apply(login.changes);

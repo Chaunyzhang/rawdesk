@@ -12,17 +12,21 @@ import {
 } from '../../../src/org.js';
 import { organizationObject, organizationRef, type OrganizationReader, type OrganizationRow } from '../../../src/relations.js';
 import {
+  assertBuiltinRawIntact,
   BUILTIN_RAW_DEFAULT_PROMPT,
   BUILTIN_RAW_DEFAULT_RESPONSIBILITY,
   BUILTIN_RAW_DISPLAY_NAME,
   BUILTIN_RAW_EMPTY_WORLD_PROMPT,
   BUILTIN_RAW_ROLE_ID,
   createEmptyWorld,
+  isBuiltinRawSubject,
   readNodeScopeCapabilities,
   scopeCarriesBudget,
   scopeCarriesCredentials,
   scopeCarriesExecution,
+  stampCreatedMember,
 } from '../../../src/world.js';
+import type { OrganizationSubject } from '@rawdesk/contracts/organization';
 
 const validateOrg = getValidator('#/definitions/Org');
 const validateApplyResult = getValidator('#/definitions/OrganizationApplyResult');
@@ -48,7 +52,7 @@ function applyChangesToMap(rows: Map<string, OrganizationRow>, writes: readonly 
 }
 
 describe('Task-H01 empty world creation, verbatim RAW prompt, apply atomicity, and capabilities', () => {
-  it('1. creates an empty world containing only world, office, and built-in RAW, rejecting presetId', () => {
+  it('1. creates an empty world containing only world, office, and built-in RAW, rejecting unknown keys via allowedKeys', () => {
     const req: CreateWorldRequest = {
       protocolMajor: 1,
       commandId: 'cmd-empty-world',
@@ -85,10 +89,10 @@ describe('Task-H01 empty world creation, verbatim RAW prompt, apply atomicity, a
 
     expect(() =>
       createEmptyWorld(
-        { ...req, params: { workspace: office, presetId: 'default' } } as unknown as CreateWorldRequest,
+        { ...req, params: { workspace: office, extraOption: 'unsupported' } } as unknown as CreateWorldRequest,
         caller,
       ),
-    ).toThrowError(expect.objectContaining({ code: 'INVALID_ARGUMENT', location: 'params.presetId' }));
+    ).toThrowError(expect.objectContaining({ code: 'INVALID_ARGUMENT', location: 'params.extraOption' }));
   });
 
   it('2. preserves BUILTIN_RAW_DEFAULT_PROMPT byte-for-byte from base + legacy overlay and defines empty-world prompt', () => {
@@ -134,6 +138,7 @@ describe('Task-H01 empty world creation, verbatim RAW prompt, apply atomicity, a
           kind: 'unit',
           carriesBudget: true,
           carriesCredentials: false,
+          responsibility: '统筹预算与核算范围',
           rules: '先对齐验收条件',
           executionScope: { key: 'budget-only' },
         },
@@ -164,6 +169,7 @@ describe('Task-H01 empty world creation, verbatim RAW prompt, apply atomicity, a
           executionScope: { key: 'budget-only' },
           responsibility: '统筹与拆解',
           prompt: '负责拆解与复核。',
+          soul: '像资深搭档一样主动推进',
           defaultHelperRole: { key: 'exec' },
         },
         {
@@ -229,8 +235,31 @@ describe('Task-H01 empty world creation, verbatim RAW prompt, apply atomicity, a
     const leadObj = organizationObject(reader, { kind: 'role', id: expectedLeadId })!;
     expect(validateObj(leadObj)).toBe(true);
     expect(leadObj.orgId).toBe(expectedOrgId);
+    expect(leadObj.settings?.soul).toBe('像资深搭档一样主动推进');
     expect(leadObj.settings?.defaultHelperRoleId).toBe(expectedExecId);
     expect(organizationRef({ kind: 'node', id: expectedBudgetNodeId }).domain).toBe('organization.node');
+
+    // Persisted responsibility, default office roots on scope-carrying nodes, and single-place storage inside `organization`.
+    const budgetNodeObj = organizationObject(reader, { kind: 'node', id: expectedBudgetNodeId })!;
+    const credNodeObj = organizationObject(reader, { kind: 'node', id: expectedCredNodeId })!;
+    expect(budgetNodeObj.values.responsibility).toBe('统筹预算与核算范围');
+    expect(budgetNodeObj.values.roots).toEqual({
+      preferredRoot: office,
+      roots: [{ kind: 'folder', workspace: office }],
+    });
+    expect(credNodeObj.values.roots).toEqual({
+      preferredRoot: office,
+      roots: [{ kind: 'folder', workspace: office }],
+    });
+    const budgetNodeRow = rows.get(`organization.node\0${expectedBudgetNodeId}`)!.value;
+    expect('carriesBudget' in budgetNodeRow).toBe(false);
+    expect('carriesCredentials' in budgetNodeRow).toBe(false);
+    expect('orgId' in budgetNodeRow).toBe(false);
+    expect('kind' in budgetNodeRow).toBe(false);
+    const orgRawRow = rows.get(`organization.org\0${expectedOrgId}`)!.value;
+    expect('displayName' in orgRawRow).toBe(false);
+    expect('archived' in orgRawRow).toBe(false);
+    expect('revision' in orgRawRow).toBe(false);
 
     // Capabilities read directly from node flags; world root is always budget=true, credentials=false
     expect(readNodeScopeCapabilities(reader, expectedBudgetNodeId)).toEqual({
@@ -274,17 +303,20 @@ describe('Task-H01 empty world creation, verbatim RAW prompt, apply atomicity, a
       }),
     ).toThrowError(expect.objectContaining({ code: 'WRITE_CONFLICT' }));
 
-    // Different requestId with omitted plugin produces independent IDs and plugin === null
-    const second = applyOrganizationSteps(reader, {
-      requestId: 'req-apply-2',
-      steps: [{ op: 'org', key: 'studio', displayName: '第二工作室' }],
+    // Re-applying identical steps with a new requestId in the SAME world produces distinct addresses for every entity.
+    const sameStepsSecond = applyOrganizationSteps(reader, {
+      requestId: 'req-apply-same-steps-2',
+      steps: applyParams.steps,
     });
-    const secondOrgId = second.result.keys.studio!;
-    expect(secondOrgId).not.toBe(expectedOrgId);
-    applyChangesToMap(rows, second.rows);
-    const secondOrg = readOrg(reader, secondOrgId);
-    expect(validateOrg(secondOrg), JSON.stringify(validateOrg.errors)).toBe(true);
-    expect(secondOrg?.plugin).toBeUndefined();
+    expect(sameStepsSecond.rows.length).toBeGreaterThan(0);
+    for (const [k, v] of Object.entries(first.result.keys)) {
+      expect(sameStepsSecond.result.keys[k]).toBeDefined();
+      expect(sameStepsSecond.result.keys[k]).not.toBe(v);
+    }
+    applyChangesToMap(rows, sameStepsSecond.rows);
+    const sameStepsOrg = readOrg(reader, sameStepsSecond.result.keys.studio!);
+    expect(validateOrg(sameStepsOrg), JSON.stringify(validateOrg.errors)).toBe(true);
+    expect(sameStepsOrg?.plugin).toBeUndefined();
   });
 
   it('4. rolls back cleanly on invalid step without committing partial rows, and rejects inactive capability nodes', () => {
@@ -340,5 +372,149 @@ describe('Task-H01 empty world creation, verbatim RAW prompt, apply atomicity, a
     expect(scopeCarriesBudget(reader, { scope: 'node', worldId: world.worldId, scopeId: passiveNodeId })).toBe(false);
     expect(scopeCarriesCredentials(reader, { scope: 'node', worldId: world.worldId, scopeId: passiveNodeId })).toBe(false);
     expect(scopeCarriesExecution(reader, { scope: 'node', worldId: world.worldId, scopeId: passiveNodeId })).toBe(false);
+    expect(organizationObject(reader, { kind: 'node', id: passiveNodeId })?.values.roots).toBeUndefined();
+  });
+
+  it('5. enforces built-in RAW invariants and validates stampCreatedMember capability/placement requirements', () => {
+    const empty = createEmptyWorld({
+      protocolMajor: 1,
+      commandId: 'cmd-invariants',
+      method: 'organization.create',
+      target: instance,
+      params: { workspace: office },
+    }, caller);
+    const world = empty.result.world;
+    const rows = new Map<string, OrganizationRow>();
+    applyChangesToMap(rows, empty.changes.rows);
+    const applied = applyOrganizationSteps(memoryReader(world.worldId, rows), {
+      requestId: 'req-inv',
+      steps: [
+        { op: 'org', key: 'studio', displayName: '测试组织' },
+        { op: 'node', key: 'unit', org: { key: 'studio' }, displayName: '主单元', kind: 'unit', carriesBudget: true, carriesCredentials: true, executionScope: { key: 'unit' } },
+        { op: 'node', key: 'dept', org: { key: 'studio' }, displayName: '纯部门', kind: 'department', carriesBudget: false, carriesCredentials: false, executionScope: 'world' },
+        { op: 'role', key: 'helper', org: { key: 'studio' }, displayName: '协助岗', executionScope: { key: 'unit' }, responsibility: '协助', prompt: '协助完成任务' },
+      ],
+    });
+    applyChangesToMap(rows, applied.rows);
+    const reader = memoryReader(world.worldId, rows);
+    const orgId = applied.result.keys.studio!;
+    const unitId = applied.result.keys.unit!;
+    const deptId = applied.result.keys.dept!;
+    const helperId = applied.result.keys.helper!;
+
+    // Built-in RAW invariants
+    const rawObj = organizationObject(reader, { kind: 'role', id: BUILTIN_RAW_ROLE_ID })!;
+    expect(isBuiltinRawSubject(rawObj.subject as OrganizationSubject)).toBe(true);
+    const validRawEdit = {
+      ...rawObj,
+      version: 2,
+      values: { ...rawObj.values, responsibility: '更新后的管家职责' },
+      settings: { prompt: '老板修改后的提醒文字' },
+      settingsVersion: 2,
+    };
+    expect(() => assertBuiltinRawIntact(validRawEdit, world.worldId)).not.toThrow();
+    expect(() => assertBuiltinRawIntact({ ...validRawEdit, archived: true }, world.worldId)).toThrowError(
+      expect.objectContaining({ code: 'INVALID_ARGUMENT', location: 'params.subject' }),
+    );
+    expect(() =>
+      assertBuiltinRawIntact({ ...validRawEdit, values: { ...validRawEdit.values, displayName: 'Renamed' } }, world.worldId),
+    ).toThrowError(expect.objectContaining({ code: 'INVALID_ARGUMENT', location: 'params.changes.displayName' }));
+    expect(() =>
+      assertBuiltinRawIntact(
+        { ...validRawEdit, values: { ...validRawEdit.values, executionScope: { scope: 'node', worldId: world.worldId, scopeId: unitId } } },
+        world.worldId,
+      ),
+    ).toThrowError(expect.objectContaining({ code: 'INVALID_ARGUMENT', location: 'params.changes.executionScope' }));
+    expect(() =>
+      assertBuiltinRawIntact(
+        { ...validRawEdit, values: { ...validRawEdit.values, permissionTags: ['owner-private'] } },
+        world.worldId,
+      ),
+    ).toThrowError(expect.objectContaining({ code: 'INVALID_ARGUMENT', location: 'params.changes.permissionTags' }));
+
+    // stampCreatedMember validations (explicit capability flags required for node, reserved ids, blank name, placement checks)
+    const createdRole = stampCreatedMember(reader, {
+      kind: 'role',
+      id: 'advisor',
+      orgId,
+      displayName: '顾问',
+      executionScope: { scope: 'node', worldId: world.worldId, scopeId: unitId },
+      defaultHelperRoleId: helperId,
+    });
+    expect(createdRole.organization.orgId).toBe(orgId);
+    expect(createdRole.organization.settings?.defaultHelperRoleId).toBe(helperId);
+
+    const createdNode = stampCreatedMember(reader, {
+      kind: 'node',
+      id: 'budget-node',
+      displayName: '显式预算节点',
+      carriesBudget: true,
+      carriesCredentials: false,
+      executionScope: { scope: 'node', worldId: world.worldId, scopeId: 'budget-node' },
+    });
+    expect(createdNode.organization.carriesBudget).toBe(true);
+    expect(createdNode.organization.carriesCredentials).toBe(false);
+
+    expect(() =>
+      stampCreatedMember(reader, {
+        kind: 'node',
+        id: 'missing-flags',
+        displayName: '缺标记',
+        executionScope: { scope: 'world', worldId: world.worldId },
+      } as never),
+    ).toThrowError(expect.objectContaining({ code: 'INVALID_ARGUMENT', location: 'params.carriesBudget' }));
+    expect(() =>
+      stampCreatedMember(reader, {
+        kind: 'node',
+        id: 'missing-cred',
+        displayName: '缺凭据标记',
+        carriesBudget: true,
+        executionScope: { scope: 'world', worldId: world.worldId },
+      } as never),
+    ).toThrowError(expect.objectContaining({ code: 'INVALID_ARGUMENT', location: 'params.carriesCredentials' }));
+    expect(() =>
+      stampCreatedMember(reader, {
+        kind: 'role',
+        id: 'blank-name',
+        displayName: '   ',
+        executionScope: { scope: 'world', worldId: world.worldId },
+      }),
+    ).toThrowError(expect.objectContaining({ code: 'INVALID_ARGUMENT', location: 'params.displayName' }));
+    expect(() =>
+      stampCreatedMember(reader, {
+        kind: 'node',
+        id: 'world',
+        displayName: 'Reserved',
+        carriesBudget: false,
+        carriesCredentials: false,
+        executionScope: { scope: 'world', worldId: world.worldId },
+      }),
+    ).toThrowError(expect.objectContaining({ code: 'INVALID_ARGUMENT', location: 'params.id' }));
+    expect(() =>
+      stampCreatedMember(reader, {
+        kind: 'role',
+        id: BUILTIN_RAW_ROLE_ID,
+        displayName: BUILTIN_RAW_DISPLAY_NAME,
+        executionScope: { scope: 'world', worldId: world.worldId },
+      }),
+    ).toThrowError(expect.objectContaining({ code: 'INVALID_ARGUMENT', location: 'params.id' }));
+    expect(() =>
+      stampCreatedMember(reader, {
+        kind: 'node',
+        id: 'self-dept',
+        displayName: '纯部门节点',
+        carriesBudget: false,
+        carriesCredentials: false,
+        executionScope: { scope: 'node', worldId: world.worldId, scopeId: 'self-dept' },
+      }),
+    ).toThrowError(expect.objectContaining({ code: 'INVALID_ARGUMENT', location: 'params.executionScope.scopeId' }));
+    expect(() =>
+      stampCreatedMember(reader, {
+        kind: 'role',
+        id: 'bad-scope-role',
+        displayName: '越权范围岗',
+        executionScope: { scope: 'node', worldId: world.worldId, scopeId: deptId },
+      }),
+    ).toThrowError(expect.objectContaining({ code: 'INVALID_ARGUMENT', location: 'params.executionScope.scopeId' }));
   });
 });

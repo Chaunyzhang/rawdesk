@@ -32,7 +32,7 @@ import { operations as originalOps } from '@rawdesk/contracts/original/operation
 import { getValidator as originalValidator } from '@rawdesk/contracts/original/validate';
 import { checkHarnessCaller, type HarnessRequest } from '@rawdesk/command-runtime/harness-ports';
 import type { CollaborationRequest } from '@rawdesk/command-runtime/collaboration-ports';
-import { hasOrganizationRowContext, scopeCarriesBudget } from '@rawdesk/organization/world';
+import { scopeCarriesBudget } from '@rawdesk/organization/world';
 import { wakeReadDomains, wakeStatus } from '../execution/triggers.js';
 import { operations as allOwnerOps } from '@rawdesk/contracts/owner/operations';
 import { getValidator as ownerValidator } from '@rawdesk/contracts/owner/validate';
@@ -369,9 +369,7 @@ export function worldReaders(options: Start, control: ReturnType<typeof controls
       const reader = { world, readRow: (ref: { domain: string; id: string }) => rowMap.get(JSON.stringify([ref.domain, ref.id])) };
       const carryNodeBudget = params.scope !== 'node'
         ? true
-        : typeof params.scopeId === 'string'
-          ? scopeCarriesBudget(reader, { scope: 'node', worldId: world.worldId, scopeId: params.scopeId })
-          : !hasOrganizationRowContext(reader, '');
+        : typeof params.scopeId === 'string' && scopeCarriesBudget(reader, { scope: 'node', worldId: world.worldId, scopeId: params.scopeId });
       const currency = snapshot.rows.filter(row => row.ref.domain === 'budget.ledger' || row.ref.domain === 'budget.limit').map(row => row.row.value.scope as LedgerScope)
         .find(scope => (scope.kind === 'world' && scope.scopeId === world.worldId) ||
           (params.scope === 'node' && scope.kind === 'node' && scope.scopeId === params.scopeId))?.currency ?? 'USD';

@@ -198,7 +198,7 @@ it('serves default queries, concise org summaries with revisions, avatars, notif
 
       // U18 default node creation ("Skill实验室"). Consume its system notice so beforeRestartSysWatermark sits after 'lab'.
       expect(await client.command(req('organization.create', {
-        kind: 'node', id: 'lab', displayName: 'Skill实验室',
+        kind: 'node', id: 'lab', carriesBudget: true, carriesCredentials: true, displayName: 'Skill实验室',
         executionScope: { scope: 'node', worldId: world.worldId, scopeId: 'lab' },
       }, world, { expectedVersion: 0 }) as Parameters<typeof client.command>[0])).toMatchObject({ status: 'applied', result: { kind: 'node', id: 'lab', version: 1 } });
       const labSysUpdate = await nextWithin(sysSub as AsyncIterator<SystemMessageUpdate>, 'system.subscribe lab');

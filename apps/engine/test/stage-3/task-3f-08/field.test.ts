@@ -404,17 +404,17 @@ it('enforces U07c speech attribution and dedup, unavailable fields, visibility s
     const beforeRole = db.prepare("SELECT value_json FROM current_rows WHERE domain='organization.role' AND id='raw'").get();
     const badSelection = await callMcp('organization_create', {
       target: createdWorld, expectedVersion: 0,
-      params: { kind: 'node', id: 'lab', displayName: 'Skill实验室', executionScope: { scope: 'node', worldId: createdWorld.worldId, scopeId: 'lab' }, selection: { accountRef: 'a' } },
+      params: { kind: 'node', id: 'lab', displayName: 'Skill实验室', carriesBudget: true, carriesCredentials: true, executionScope: { scope: 'node', worldId: createdWorld.worldId, scopeId: 'lab' }, selection: { accountRef: 'a' } },
     }, true);
     expect(badSelection).toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: '/params/kind' }, hint: expect.stringContaining('selection') });
     const missingBiz = await callMcp('organization_create', {
       target: createdWorld, expectedVersion: 0,
-      params: { kind: 'node', id: 'lab', displayName: 'Skill实验室', executionScope: { scope: 'node', worldId: createdWorld.worldId } },
+      params: { kind: 'node', id: 'lab', displayName: 'Skill实验室', carriesBudget: true, carriesCredentials: true, executionScope: { scope: 'node', worldId: createdWorld.worldId } },
     }, true);
     expect(missingBiz).toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: '/params/executionScope/scopeId' } });
     const created = await callMcp('organization_create', {
       target: createdWorld, expectedVersion: 0,
-      params: { kind: 'node', id: 'lab', displayName: 'Skill实验室', executionScope: { scope: 'node', worldId: createdWorld.worldId, scopeId: 'lab' } },
+      params: { kind: 'node', id: 'lab', displayName: 'Skill实验室', carriesBudget: true, carriesCredentials: true, executionScope: { scope: 'node', worldId: createdWorld.worldId, scopeId: 'lab' } },
     });
     expect(created).toMatchObject({ status: 'applied', result: { kind: 'node', id: 'lab', version: 1 } });
     expect(db.prepare("SELECT value_json FROM current_rows WHERE domain='organization.role' AND id='raw'").get()).toEqual(beforeRole);

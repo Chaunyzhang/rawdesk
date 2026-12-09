@@ -167,8 +167,7 @@ export function openWorlds(options: EngineStart, assembly: EngineAssembly, defau
     let runtime;
     const create = request.method === 'organization.create' && request as CommandEnvelope<'organization.create'>;
     if (create && isCreateWorldRequest(create)) {
-      const rawParams = create.params as Record<string, unknown>;
-      if (('presetId' in rawParams && rawParams.presetId !== undefined) || create.params.workspace.ownerDeviceId !== caller.source.deviceId) {
+      if (create.params.workspace.ownerDeviceId !== caller.source.deviceId) {
         throw localFailure('INVALID_ARGUMENT', id);
       }
       runtime = openWorld(worldAddressFor(create, caller).worldId, true)!;

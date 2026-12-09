@@ -610,6 +610,8 @@ describe('Task-org1 engine proofs (#20 & #22)', () => {
           id: 'biz-two',
           displayName: '独立业务二',
           nodeType: 'unit',
+          carriesBudget: true,
+          carriesCredentials: true,
           executionScope: { scope: 'node', worldId: f.world.worldId, scopeId: 'biz-two' },
           roots: { preferredRoot: secondNodeRoot, roots: [{ kind: 'folder', workspace: secondNodeRoot }] },
         },

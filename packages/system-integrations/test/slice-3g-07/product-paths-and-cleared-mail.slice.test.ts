@@ -126,6 +126,14 @@ async function startEngine(dir: string, instanceId: string, worldId: string, set
     openWorldDatabase(opts: { path: string; world: WorldAddress }): DatabaseSync;
   };
   const db = openWorldDatabase({ path: dbPath, world });
+  const putOrgRow = db.prepare('INSERT INTO current_rows (domain, id, version, value_json, commit_sequence) VALUES (?, ?, 1, ?, 0)');
+  putOrgRow.run('organization.world', world.worldId, JSON.stringify({
+    world, organization: { archived: false, values: { executionScope: { scope: 'world', worldId: world.worldId }, relations: [] } },
+  }));
+  putOrgRow.run('organization.node', 'sales', JSON.stringify({
+    organization: { archived: false, kind: 'node', carriesBudget: true, carriesCredentials: true,
+      values: { executionScope: { scope: 'node', worldId: world.worldId, scopeId: 'sales' } } },
+  }));
   setupDb?.(db, world);
   writeFileSync(join(root, 'local-identity.json'), JSON.stringify({ instance, key: randomUUID() }));
 
@@ -273,6 +281,14 @@ it.runIf(process.platform === 'darwin')('runs real CLI confirmation saves, deskt
     };
     const cppDb = openCppCliDb({ path: ':memory:', world });
     try {
+      const putCppOrgRow = cppDb.prepare('INSERT INTO current_rows (domain, id, version, value_json, commit_sequence) VALUES (?, ?, 1, ?, 0)');
+      putCppOrgRow.run('organization.world', world.worldId, JSON.stringify({
+        world, organization: { archived: false, values: { executionScope: { scope: 'world', worldId: world.worldId }, relations: [] } },
+      }));
+      putCppOrgRow.run('organization.node', 'sales', JSON.stringify({
+        organization: { archived: false, kind: 'node', carriesBudget: true, carriesCredentials: true,
+          values: { executionScope: { scope: 'node', worldId: world.worldId, scopeId: 'sales' } } },
+      }));
       const cppWriter = cppTx(cppDb, world);
       const cppPoint = Buffer.from(cppRecord.publicKey, 'base64');
       const cppRegistered = {

@@ -345,11 +345,10 @@ describe('Task-G04 world creation to live roster unit proofs (task-3g-04)', () =
     const worldScope = { scope: 'world' as const, worldId: h.world.worldId };
     const validateMemberParams = getValidator('#/definitions/CreateMemberParams');
     for (const [badInput, expectedLoc] of [
-      [{ kind: 'node' as const, id: 'bad-node-1', displayName: 'Bad1', executionScope: worldScope, presetRoleKey: 'pm' }, 'params.presetRoleKey'],
-      [{ kind: 'node' as const, id: 'bad-node-2', displayName: 'Bad2', executionScope: worldScope, permissionTags: ['read'] }, 'params.permissionTags'],
-      [{ kind: 'node' as const, id: 'bad-node-3', displayName: 'Bad3', executionScope: worldScope, defaultRoot: h.workspace }, 'params.defaultRoot'],
-      [{ kind: 'node' as const, id: 'bad-node-4', displayName: 'Bad4', executionScope: worldScope, selection: { accountRef: 'acc', driverId: 'codex', model: 'm' } }, 'params.selection'],
-      [{ kind: 'role' as const, id: 'bad-role-1', displayName: 'BadR1', executionScope: worldScope, nodeKind: 'business' }, 'params.nodeKind'],
+      [{ kind: 'node' as const, id: 'bad-node-1', displayName: 'Bad1', executionScope: worldScope }, 'params.carriesBudget'],
+      [{ kind: 'node' as const, id: 'bad-node-2', displayName: 'Bad2', carriesBudget: true, carriesCredentials: true, executionScope: worldScope, permissionTags: ['read'] }, 'params.permissionTags'],
+      [{ kind: 'node' as const, id: 'bad-node-3', displayName: 'Bad3', carriesBudget: true, carriesCredentials: true, executionScope: worldScope, defaultRoot: h.workspace }, 'params.defaultRoot'],
+      [{ kind: 'node' as const, id: 'bad-node-4', displayName: 'Bad4', carriesBudget: true, carriesCredentials: true, executionScope: worldScope, selection: { accountRef: 'acc', driverId: 'codex', model: 'm' } }, 'params.selection'],
       [{ kind: 'role' as const, id: 'bad-role-2', displayName: 'BadR2', executionScope: worldScope, roots: { preferredRoot: h.workspace, roots: [{ kind: 'folder' as const, workspace: h.workspace }] } }, 'params.roots'],
     ] as const) {
       expect(validateMemberParams(badInput)).toBe(false);

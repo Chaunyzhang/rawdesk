@@ -10,7 +10,7 @@ import { prepareOccupant, type OccupantSettings } from '@rawdesk/occupancy/attem
 import type { TransactionReader, WriteTransaction } from '@rawdesk/command-runtime/ports';
 import { skillVersions } from '@rawdesk/command-runtime/skill-commands';
 import { hasActiveOrg } from '@rawdesk/organization/org';
-import { groupFields, organizationObject, organizationRef, roleAssignmentRelations } from '@rawdesk/organization/relations';
+import { groupFields, organizationObject, roleAssignmentRelations } from '@rawdesk/organization/relations';
 import { BUILTIN_RAW_EMPTY_WORLD_PROMPT, BUILTIN_RAW_ROLE_ID } from '@rawdesk/organization/world';
 
 export interface RoleSelection {
@@ -45,8 +45,7 @@ export function settingsFor(tx: TransactionReader, role: RoleAddress, selection:
     const { packageId, version, name, purpose, digest, installedPath } = installed;
     return { packageId, version, name, purpose, digest, installedPath };
   });
-  const worldRow = tx.readRow(organizationRef({ kind: 'world', id: tx.world.worldId }));
-  const emptyWorldHint = role.roleId === BUILTIN_RAW_ROLE_ID && worldRow && !hasActiveOrg(tx)
+  const emptyWorldHint = role.roleId === BUILTIN_RAW_ROLE_ID && !hasActiveOrg(tx)
     ? BUILTIN_RAW_EMPTY_WORLD_PROMPT
     : undefined;
   const prompt = [seat.values.responsibility, ...relations.map(edge => edge.responsibility), settings?.soul, settings?.prompt,

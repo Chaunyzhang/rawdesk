@@ -56,7 +56,7 @@ export function mailHandlers(_presets: string | undefined, world: WorldAddress, 
       const conversationId = mailConversation(request, caller, tx, systemNotice);
       const role = request.params.recipients[0];
       const raw = request.params as Record<string, unknown>;
-      const explicit = raw.scope !== undefined || raw.scopeId !== undefined || raw.worldId !== undefined || raw.businessId !== undefined;
+      const explicit = raw.scope !== undefined || raw.scopeId !== undefined || raw.worldId !== undefined;
       const rawOwner = workScope(tx, explicit ? request.params : session ?? {}, role);
       const owner = systemNotice ? rawOwner : assertSelectableExecutionScope(tx, rawOwner);
       const directory = workDirectory(tx, owner, role, request.params.workspace);

@@ -105,9 +105,11 @@ function fixture() {
   }
   write(tx => {
     put(tx, { domain: 'organization.world', id: world.worldId }, { office: workspace });
+    const bizRoots = { preferredRoot: workspace, roots: [{ kind: 'folder', workspace }] };
     put(tx, { domain: 'organization.node', id: 'biz' }, {
-      carriesBudget: true, carriesCredentials: true,
-      roots: { preferredRoot: workspace, roots: [{ kind: 'folder', workspace }] },
+      roots: bizRoots,
+      organization: { archived: false, kind: 'node', carriesBudget: true, carriesCredentials: true,
+        values: { executionScope: { scope: 'node', worldId: world.worldId, scopeId: 'biz' }, roots: bizRoots } },
     });
     for (const role of [pm, worker]) {
       put(tx, { domain: 'organization.role', id: role.roleId }, { address: role });

@@ -35,47 +35,14 @@ export function organizationObject(tx: OrganizationReader, subject: Organization
   const worker = subject.kind === 'role' ? organizationWorker(tx, subject.id) : undefined;
   const closed = includeWorkerClosure && worker?.archived === true;
   const saved = value.organization as Omit<OrganizationObject, 'version' | 'subject'> | undefined;
-  if (saved) {
-    const orgId = saved.orgId ?? (typeof value.orgId === 'string' ? value.orgId : undefined);
-    const kind = saved.kind ?? (subject.kind === 'node' && typeof value.kind === 'string' ? value.kind : undefined);
-    const carriesBudget = saved.carriesBudget ?? (subject.kind === 'node' && typeof value.carriesBudget === 'boolean' ? value.carriesBudget : undefined);
-    const carriesCredentials = saved.carriesCredentials ?? (subject.kind === 'node' && typeof value.carriesCredentials === 'boolean' ? value.carriesCredentials : undefined);
-    return {
-      ...saved,
-      subject,
-      version,
-      archived: saved.archived || closed,
-      ...(orgId !== undefined && { orgId }),
-      ...(kind !== undefined && { kind }),
-      ...(carriesBudget !== undefined && { carriesBudget }),
-      ...(carriesCredentials !== undefined && { carriesCredentials }),
-    };
-  }
+  if (saved) return { ...saved, subject, version, archived: saved.archived || closed };
 
   const worldId = tx.world.worldId;
   if (subject.kind === 'world') return;
-  if (subject.kind === 'org') {
-    return {
-      subject,
-      version,
-      archived: value.archived === true,
-      values: { displayName: typeof value.displayName === 'string' ? value.displayName : subject.id },
-    };
-  }
   let values: OrganizationChanges;
   if (subject.kind === 'node') {
     values = { executionScope: { scope: 'node', worldId, scopeId: subject.id },
       ...(value.roots ? { roots: value.roots as WorkspaceRoots } : {}) };
-    return {
-      subject,
-      version,
-      archived: value.archived === true,
-      ...(typeof value.orgId === 'string' && { orgId: value.orgId }),
-      ...(typeof value.kind === 'string' && { kind: value.kind }),
-      ...(typeof value.carriesBudget === 'boolean' && { carriesBudget: value.carriesBudget }),
-      ...(typeof value.carriesCredentials === 'boolean' && { carriesCredentials: value.carriesCredentials }),
-      values,
-    };
   } else {
     const scopeId = typeof value.scopeId === 'string' ? value.scopeId : undefined;
     values = { executionScope: scopeId === undefined ? { scope: 'world', worldId } :
@@ -84,13 +51,7 @@ export function organizationObject(tx: OrganizationReader, subject: Organization
       ...(typeof value.responsibility === 'string' && { responsibility: value.responsibility }),
       ...(Array.isArray(value.permissionTags) && { permissionTags: value.permissionTags as string[] }) };
   }
-  return {
-    subject,
-    version,
-    archived: value.archived === true || closed,
-    ...(typeof value.orgId === 'string' && { orgId: value.orgId }),
-    values,
-  };
+  return { subject, version, archived: value.archived === true || closed, values };
 }
 
 export function roleRelations(relations: readonly OrganizationRelation[], roleId: string): OrganizationRelation[] {
@@ -148,9 +109,6 @@ export function organizationValue(tx: OrganizationReader, state: OrganizationObj
     return {
       ...orgPrior,
       id: subject.id,
-      ...(displayName !== undefined && { displayName }),
-      revision: state.version,
-      archived: state.archived,
       organization,
     };
   }
@@ -160,17 +118,11 @@ export function organizationValue(tx: OrganizationReader, state: OrganizationObj
       ...node,
       organization,
       world: tx.world,
-      archived: state.archived,
-      ...(state.orgId !== undefined && { orgId: state.orgId }),
-      ...(state.kind !== undefined && { kind: state.kind }),
-      ...(state.carriesBudget !== undefined && { carriesBudget: state.carriesBudget }),
-      ...(state.carriesCredentials !== undefined && { carriesCredentials: state.carriesCredentials }),
       ...(roots && { roots, workspace: roots.preferredRoot }),
     };
   }
   const { scope: _scope, worldId: _worldId, scopeId: _scopeId, responsibility: _responsibility, permissionTags: _permissionTags, ...role } = prior ?? {};
   return { ...role, address: { ...tx.world, roleId: subject.id }, organization, archived: state.archived,
-    ...(state.orgId !== undefined && { orgId: state.orgId }),
     displayName, ...(responsibility !== undefined && { responsibility }), ...(permissionTags && { permissionTags }),
     ...(executionScope && { scope: executionScope.scope, worldId: executionScope.worldId }),
     ...(executionScope?.scope === 'node' && { scopeId: executionScope.scopeId }) };
@@ -196,7 +148,10 @@ export function roleAssignmentRelations(tx: OrganizationReader, role: RoleAddres
   const scopeNode = scopeNodeId ? { kind: 'node' as const, id: scopeNodeId } : undefined;
   const roleOrgId = organizationObject(tx, roleSubject)?.orgId;
   const scopeOrgId = scopeNode ? organizationObject(tx, scopeNode)?.orgId : undefined;
-  const orgSubjects: OrganizationSubject[] = [...new Set([roleOrgId, scopeOrgId].filter((id): id is string => typeof id === 'string'))]
+  const activeOrgIds = roleOrgId === undefined
+    ? ((tx.readRow({ domain: 'organization.orgIndex', id: tx.world.worldId })?.value.activeOrgIds as string[] | undefined) ?? [])
+    : [];
+  const orgSubjects: OrganizationSubject[] = [...new Set([roleOrgId, scopeOrgId, ...activeOrgIds].filter((id): id is string => typeof id === 'string'))]
     .map(id => ({ kind: 'org' as const, id }));
   const subjects: OrganizationSubject[] = [world, ...orgSubjects, roleSubject, ...(scopeNode ? [scopeNode] : [])];
   const includeGroups = !!(groupId || relationId) || mode === 'assignment';

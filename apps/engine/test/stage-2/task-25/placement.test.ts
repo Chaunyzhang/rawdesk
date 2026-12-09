@@ -201,9 +201,11 @@ it('resumes the original handoff from disk after release loses its reply, and pu
     });
     p.commit('test.world', tx => {
       put(tx, { domain: 'organization.world', id: world.worldId }, { office: studio });
+      const aRoots = { preferredRoot: studio, roots: [{ kind: 'folder', workspace: studio }] };
       put(tx, { domain: 'organization.node', id: 'a' }, {
-        carriesBudget: true, carriesCredentials: true,
-        roots: { preferredRoot: studio, roots: [{ kind: 'folder', workspace: studio }] },
+        roots: aRoots,
+        organization: { archived: false, kind: 'node', carriesBudget: true, carriesCredentials: true,
+          values: { executionScope: scope, roots: aRoots } },
       });
       put(tx, { domain: 'organization.role', id: editor.roleId }, { address: editor, displayName: '编辑', ...scope });
     });

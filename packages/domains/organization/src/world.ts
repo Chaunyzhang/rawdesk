@@ -125,7 +125,7 @@ export function worldAddressFor(command: CreateWorldRequest, caller: CreationCal
 
 export function isRowArchived(value: Record<string, unknown>): boolean {
   const org = value.organization as { archived?: boolean } | undefined;
-  return org?.archived === true || value.archived === true;
+  return org ? org.archived === true : value.archived === true;
 }
 
 export function buildNodeStorageRow(
@@ -166,11 +166,6 @@ export function buildNodeStorageRow(
         version: 1,
         value: {
           world,
-          archived: false,
-          ...(capabilities.orgId !== undefined && { orgId: capabilities.orgId }),
-          kind: capabilities.kind,
-          carriesBudget: capabilities.carriesBudget,
-          carriesCredentials: capabilities.carriesCredentials,
           ...(fields.roots !== undefined && { roots: fields.roots, workspace: fields.roots.preferredRoot }),
           organization: storedOrg,
         },
@@ -224,7 +219,6 @@ export function buildRoleStorageRow(
           address,
           archived: false,
           ...(fields.builtin && { builtin: true, origin: 'builtin' }),
-          ...(fields.orgId !== undefined && { orgId: fields.orgId }),
           displayName,
           scope: executionScope.scope,
           worldId: executionScope.worldId,
@@ -246,9 +240,6 @@ export function createEmptyWorld(
   changes: { rows: WorldRowWrite[]; events: Omit<ActivityEvent, 'commitSequence'>[] };
 } {
   const rawParams = command.params as Record<string, unknown>;
-  if ('presetId' in rawParams && rawParams.presetId !== undefined) {
-    throw organizationError('INVALID_ARGUMENT', 'params.presetId', 'presetId is no longer accepted when creating a world');
-  }
   const allowedKeys = new Set(['workspace']);
   for (const key of Object.keys(rawParams)) {
     if (!allowedKeys.has(key) && rawParams[key] !== undefined) {
@@ -367,48 +358,36 @@ export function canNodeCarryExecutionScope(carriesBudget: boolean, carriesCreden
   return carriesBudget || carriesCredentials;
 }
 
-export function hasOrganizationRowContext(tx: OrganizationReader, nodeId?: string): boolean {
-  return Boolean(
-    tx.readRow(organizationRef({ kind: 'world', id: tx.world.worldId })) ??
-    (nodeId ? tx.readRow(organizationRef({ kind: 'node', id: nodeId })) : undefined),
-  );
-}
-
 export function scopeCarriesBudget(tx: OrganizationReader, scope: ExecutionScope | undefined): boolean {
   if (!scope) return false;
   if (scope.scope === 'world') return true;
-  if (!hasOrganizationRowContext(tx, scope.scopeId)) return true;
   return readNodeScopeCapabilities(tx, scope.scopeId)?.carriesBudget ?? false;
 }
 
 export function scopeCarriesCredentials(tx: OrganizationReader, scope: ExecutionScope): boolean {
   if (scope.scope === 'world') return false;
-  if (!hasOrganizationRowContext(tx, scope.scopeId)) return true;
   return readNodeScopeCapabilities(tx, scope.scopeId)?.carriesCredentials ?? false;
 }
 
 export function scopeCarriesExecution(tx: OrganizationReader, scope: ExecutionScope): boolean {
   if (scope.scope === 'world') return true;
-  if (!hasOrganizationRowContext(tx, scope.scopeId)) return true;
   return readNodeScopeCapabilities(tx, scope.scopeId)?.canCarryExecutionScope ?? false;
 }
 
 export function readNodeScopeCapabilities(tx: OrganizationReader, nodeId: string): NodeScopeCapabilities | undefined {
   const row = tx.readRow(organizationRef({ kind: 'node', id: nodeId }));
   if (!row) return undefined;
-  const archived = isRowArchived(row.value);
-  const obj = row.value.organization as { orgId?: unknown; kind?: unknown; carriesBudget?: unknown; carriesCredentials?: unknown } | undefined;
-  const orgId = typeof row.value.orgId === 'string' ? row.value.orgId : typeof obj?.orgId === 'string' ? obj.orgId : undefined;
-  const kind = typeof row.value.kind === 'string' ? row.value.kind : typeof obj?.kind === 'string' ? obj.kind : undefined;
-  const rawBudget = row.value.carriesBudget ?? obj?.carriesBudget;
-  const rawCredentials = row.value.carriesCredentials ?? obj?.carriesCredentials;
-  const carriesBudget = rawBudget === true;
-  const carriesCredentials = rawCredentials === true;
+  const org = row.value.organization as {
+    archived?: unknown; orgId?: unknown; kind?: unknown; carriesBudget?: unknown; carriesCredentials?: unknown;
+  } | undefined;
+  if (!org) return undefined;
+  const carriesBudget = org.carriesBudget === true;
+  const carriesCredentials = org.carriesCredentials === true;
   return {
     nodeId,
-    archived,
-    ...(orgId !== undefined && { orgId }),
-    ...(kind !== undefined && { kind }),
+    archived: org.archived === true,
+    ...(typeof org.orgId === 'string' && { orgId: org.orgId }),
+    ...(typeof org.kind === 'string' && { kind: org.kind }),
     carriesBudget,
     carriesCredentials,
     canCarryExecutionScope: canNodeCarryExecutionScope(carriesBudget, carriesCredentials),
@@ -436,12 +415,6 @@ export function stampCreatedMember(tx: OrganizationReader, input: CreateMemberPa
   requireNonEmptyString(input.id, 'params.id');
   requireNonEmptyString(input.displayName, 'params.displayName');
   optionalString(input.responsibility, 'params.responsibility');
-  const extra = input as Record<string, unknown>;
-  for (const retired of ['presetId', 'presetRoleKey', 'nodeKind']) {
-    if (extra[retired] !== undefined) {
-      throw organizationError('INVALID_ARGUMENT', `params.${retired}`, `${retired} is no longer accepted`);
-    }
-  }
   if (input.kind === 'node') {
     if (input.permissionTags !== undefined) {
       throw organizationError('INVALID_ARGUMENT', 'params.permissionTags', 'permissionTags is only allowed for kind="role"');
@@ -497,8 +470,14 @@ export function stampCreatedMember(tx: OrganizationReader, input: CreateMemberPa
   const selfScopedNode = input.kind === 'node' && executionScope.scope === 'node' && executionScope.scopeId === input.id;
 
   if (input.kind === 'node') {
-    const carriesBudget = input.carriesBudget ?? true;
-    const carriesCredentials = input.carriesCredentials ?? true;
+    if (typeof input.carriesBudget !== 'boolean') {
+      throw organizationError('INVALID_ARGUMENT', 'params.carriesBudget', 'Expected boolean carriesBudget');
+    }
+    if (typeof input.carriesCredentials !== 'boolean') {
+      throw organizationError('INVALID_ARGUMENT', 'params.carriesCredentials', 'Expected boolean carriesCredentials');
+    }
+    const carriesBudget = input.carriesBudget;
+    const carriesCredentials = input.carriesCredentials;
     const nodeType = input.nodeType !== undefined ? requireNonEmptyString(input.nodeType, 'params.nodeType') : 'node';
     if (input.rules !== undefined) optionalString(input.rules, 'params.rules');
     if (selfScopedNode && !canNodeCarryExecutionScope(carriesBudget, carriesCredentials)) {

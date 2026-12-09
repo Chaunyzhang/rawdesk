@@ -14,7 +14,6 @@ import { findSubagent, parentSubagent } from '@rawdesk/occupancy/subagents';
 import type { HostSession, VendorRoundRef } from '@rawdesk/contracts/driver';
 import type { RoundAttempt } from '@rawdesk/contracts/round';
 import { hasRole } from '@rawdesk/organization/workers';
-import { organizationRef } from '@rawdesk/organization/relations';
 import { canCarryCredentialGrant, readNodeScopeCapabilities } from '@rawdesk/organization/world';
 import { approvalItem, setApprovalItemStatus } from '@rawdesk/owner-inbox/approval-item';
 import { record as recordInboxItem } from '@rawdesk/owner-inbox/item';
@@ -140,15 +139,9 @@ function bindingNow(tx: ApprovalReader, live: LiveManagedAction, ruleVersion: nu
       return { state: 'targetChanged', reason: '这项工作所属世界不支持世界级凭据授权。' };
     }
     if (scope.scope === 'node') {
-      const hasOrgContext = Boolean(
-        tx.readRow(organizationRef({ kind: 'world', id: tx.world.worldId })) ??
-        tx.readRow(organizationRef({ kind: 'node', id: scope.scopeId })),
-      );
-      if (hasOrgContext) {
-        const caps = readNodeScopeCapabilities(tx, scope.scopeId);
-        if (!caps || !caps.carriesCredentials) {
-          return { state: 'targetChanged', reason: '这项工作所属节点不支持凭据授权。' };
-        }
+      const caps = readNodeScopeCapabilities(tx, scope.scopeId);
+      if (!caps || !caps.carriesCredentials) {
+        return { state: 'targetChanged', reason: '这项工作所属节点不支持凭据授权。' };
       }
     }
     const grant = tx.readRow(grantRef({ ...scope, execution: binding.execution, credentialRef: credential.credentialRef }));

@@ -93,8 +93,13 @@ function fixture(directory: string, overrides?: AccountCommandPorts) {
     write(tx => {
       put(tx, { domain: 'organization.world', id: world.worldId }, { office: workspace });
       const roots = { preferredRoot: workspace, roots: [{ kind: 'folder', workspace }] };
-      put(tx, { domain: 'organization.node', id: scope.scopeId }, { carriesBudget: true, carriesCredentials: true, roots });
-      put(tx, { domain: 'organization.node', id: 'new-business' }, { carriesBudget: true, carriesCredentials: true, roots });
+      put(tx, { domain: 'organization.node', id: scope.scopeId }, {
+        roots, organization: { archived: false, kind: 'node', carriesBudget: true, carriesCredentials: true, values: { executionScope: scope, roots } },
+      });
+      put(tx, { domain: 'organization.node', id: 'new-business' }, {
+        roots, organization: { archived: false, kind: 'node', carriesBudget: true, carriesCredentials: true,
+          values: { executionScope: { scope: 'node', worldId: world.worldId, scopeId: 'new-business' }, roots } },
+      });
       put(tx, { domain: 'organization.role', id: role.roleId },
         { address: role, ...scope });
       put(tx, { domain: 'organization.role', id: 'new-role' }, { ...scope });

@@ -418,7 +418,7 @@ it('keeps each assignment and its rework on the directory it froze after 乙 mov
     const root = (rootId: string): WorkspaceRef => ({ ownerDeviceId: instance.deviceId, rootId, relativePath: '.' });
     w.start([]);
     for (const [id, scope] of [['nodeA', nodeA], ['nodeB', nodeB]] as const) {
-      const node = w.run('organization.create', w.world, { kind: 'node', id, nodeType: 'unit', displayName: id, executionScope: scope }, owner, 0);
+      const node = w.run('organization.create', w.world, { kind: 'node', id, nodeType: 'unit', carriesBudget: true, carriesCredentials: true, displayName: id, executionScope: scope }, owner, 0);
       expect(node, JSON.stringify(node)).toMatchObject({ status: 'applied' });
       const rooted = w.run('organization.update', w.world, { subject: { kind: 'node', id },
         changes: { roots: { preferredRoot: root('root-' + id), roots: [{ kind: 'folder', workspace: root('root-' + id) }] } } }, owner, 1);

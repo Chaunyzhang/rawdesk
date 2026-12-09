@@ -207,18 +207,12 @@ function setupHarness(options?: { withPeerMailStub?: boolean }) {
     });
     const rootsA = { preferredRoot: studio, roots: [{ kind: 'folder', workspace: studio }, { kind: 'repository', workspace: repo }] };
     put(tx, { domain: 'organization.node', id: 'a' }, {
-      kind: 'node',
-      carriesBudget: true,
-      carriesCredentials: true,
       workspace: studio,
       roots: rootsA,
       organization: { archived: false, kind: 'node', carriesBudget: true, carriesCredentials: true, settingsVersion: 1, settings: { rules: '规则A' }, values: { executionScope: scopeA, roots: rootsA } },
     });
     const rootsB = { preferredRoot: shop, roots: [{ kind: 'folder', workspace: shop }] };
     put(tx, { domain: 'organization.node', id: 'b' }, {
-      kind: 'node',
-      carriesBudget: true,
-      carriesCredentials: true,
       workspace: shop,
       roots: rootsB,
       organization: { archived: false, kind: 'node', carriesBudget: true, carriesCredentials: true, settingsVersion: 1, settings: { rules: '规则B' }, values: { executionScope: scopeB, roots: rootsB } },

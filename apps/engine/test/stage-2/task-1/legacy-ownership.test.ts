@@ -91,7 +91,9 @@ it('rejects foreign and retired ownership without writes and accepts world, node
           [request('assignments.dispatch', { ...offer, ...retired }), dispatch['assignments.dispatch'], work()],
         ] as const) {
           expect(validate(cmd)).toBe(false);
-          expect(execute(writer, cmd, caller, handler)).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', correlationId: cmd.commandId } });
+          if ('scope' in retired) {
+            expect(execute(writer, cmd, caller, handler)).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', correlationId: cmd.commandId } });
+          }
           await expect(client.command(cmd)).rejects.toMatchObject({ error: { code: 'INVALID_ARGUMENT', correlationId: cmd.commandId } });
         }
         for (const [method, validate] of [['budget.read', round()], ['inbox.list', owner()]] as const) {

@@ -84,7 +84,7 @@ it('RAW builds Skill实验室 and its reporting lines, appoints an Agent and del
 
     const scope = { scope: 'node', worldId: world.worldId, scopeId: 'lab' };
     const node = { kind: 'node', id: 'lab' };
-    const member = { ...node, displayName: 'Skill实验室', executionScope: scope };
+    const member = { ...node, carriesBudget: true, carriesCredentials: true, displayName: 'Skill实验室', executionScope: scope };
     const args = { target: world, expectedVersion: 0, params: member };
     const { displayName, ...unnamed } = member;
     for (const [bad, location, hint] of [

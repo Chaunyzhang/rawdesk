@@ -134,7 +134,7 @@ it('preserves organization revisions, work and mail for the flat organization', 
       const project = { kind: 'node' as const, id: 'campaign' };
       const projectScope = { ...businessScope, scopeId: project.id };
       assert.equal(success(run(makeRequest('organization.create', world, 'add-node',
-        { ...project, displayName: '项目', executionScope: projectScope }, 0), leadCaller)).version, 1);
+        { ...project, displayName: '项目', carriesBudget: true, carriesCredentials: true, executionScope: projectScope }, 0), leadCaller)).version, 1);
       assert.equal((revision(project, 1).state.values.executionScope as { scopeId?: string } | undefined)?.scopeId, project.id);
       assert.equal(success(run(add, leadCaller)).version, 1);
       assert.ok(read('organization.role', subject.id));

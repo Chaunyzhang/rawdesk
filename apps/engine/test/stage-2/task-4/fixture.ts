@@ -69,14 +69,12 @@ export function fixture(db = openWorldDatabase({ path: ':memory:', world })) {
     });
     const roots = { preferredRoot: studio, roots: [{ kind: 'folder', workspace: studio }, { kind: 'repository', workspace: repo }] };
     put(tx, { domain: 'organization.node', id: 'a' }, {
-      kind: 'node', carriesBudget: true, carriesCredentials: true,
       workspace: studio, roots,
       organization: { archived: false, kind: 'node', carriesBudget: true, carriesCredentials: true,
         settingsVersion: 1, settings: { rules: '制作规则' }, values: { executionScope: business('a'), roots } },
     });
     const shopRoots = { preferredRoot: shop, roots: [{ kind: 'folder', workspace: shop }] };
     put(tx, { domain: 'organization.node', id: 'b' }, {
-      kind: 'node', carriesBudget: true, carriesCredentials: true,
       workspace: shop, roots: shopRoots,
       organization: { archived: false, kind: 'node', carriesBudget: true, carriesCredentials: true,
         values: { executionScope: business('b'), roots: shopRoots } },

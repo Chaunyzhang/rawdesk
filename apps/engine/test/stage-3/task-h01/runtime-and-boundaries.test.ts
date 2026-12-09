@@ -15,7 +15,9 @@ import { operations as orgOperations } from '@rawdesk/contracts/organization/ope
 import { getValidator as workValidator } from '@rawdesk/contracts/work/validate';
 import { accountBindingChange, registerAccount } from '@rawdesk/occupancy/accounts';
 import { companyLikeApplySteps, companyLikeIds } from '@rawdesk/organization/fixtures/company-like';
-import { BUILTIN_RAW_DEFAULT_PROMPT, BUILTIN_RAW_EMPTY_WORLD_PROMPT, BUILTIN_RAW_ROLE_ID, worldAddressFor } from '@rawdesk/organization/world';
+import { organizationObject } from '@rawdesk/organization/relations';
+import { nodeWorkspace } from '@rawdesk/organization/workers';
+import { BUILTIN_RAW_ROLE_ID, worldAddressFor } from '@rawdesk/organization/world';
 import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
@@ -138,19 +140,35 @@ describe('Task-H01 runtime prompts, delegate helpers, capability gates, and tool
         `world:${world.worldId}`,
       ].sort());
 
+      const baselineResponsibility =
+        '承接老板交办，作为贴身管家主动跟进世界内各事项进展，及时提醒待办、阻塞与需要老板拍板的事。';
+      const baselineDefaultPrompt = [
+        '你是这个世界的贴身管家 RAW。保持贴身管家口吻，主动跟进事务进展，及时汇报结果并提醒待办、阻塞和需要拍板的事项。',
+        '本轮正式回复只进入你与老板的对话（owner/raw）。开工前先向老板说清还缺哪些材料；遇到需要老板判断的冲突或不可逆动作前，先在聊天里汇报做了什么、为什么这样做、结果和风险。',
+        '需要细节时再查历史原文，不编造未核实的事实。',
+        '',
+        '关注这个世界的整体目标和各项业务的进展摘要。要帮手时用 assignments_delegate 派 Worker：一次调用就派出去，老板看得见、能插话，做完会叫醒你；通常不推荐使用厂商原生子代理。派出的临时 Worker 交货后不再需要，就用 occupancy_close 收回。给其他岗位（包括叫醒你的岗位）传结果，用 conversation_send 写明收件人；在群里发言用 conversation_send 的 kind=post。回老板的话：第一句先说结论，办到哪了、要老板做什么。用大白话，不写文件路径、行号、代码里的名字、内部状态名和编号，老板要看再给。多件事分点，每段不超过四句，长的加小标题。Worker 或子代理交回的技术笔记，先消化，再用自己的话转述，不原样转。',
+      ].join('\n');
+      const baselineEmptyWorldPrompt =
+        '世界里还没有组织时，先告诉老板这个世界现在只有你；老板可以点「＋」选模板建组织，也可以直接告诉你想建什么，你用模板工具来建。';
+
       const beforeRawSettings = settingsFor(readTx(), raw, { scope: worldScope });
-      expect(beforeRawSettings.prompt).toContain(BUILTIN_RAW_DEFAULT_PROMPT);
-      expect(beforeRawSettings.prompt).toContain(BUILTIN_RAW_EMPTY_WORLD_PROMPT);
+      expect(beforeRawSettings.prompt).toBe([baselineResponsibility, baselineDefaultPrompt, baselineEmptyWorldPrompt].join('\n\n'));
       expect(beforeRawSettings.rulesVersion).toBeUndefined();
 
-      // Apply company-like organization atomically with explicit node rules
+      // Apply organization atomically with explicit node responsibility, node rules, and role soul
       const rules = '先核对文件再回答。\n禁编造事实。';
+      const steps = companyLikeApplySteps({ rules, includeRawLink: true }).map(step => {
+        if (step.op === 'node' && step.key === 'main') return { ...step, responsibility: '主单元总体职责' };
+        if (step.op === 'role' && step.key === 'coordinator') return { ...step, soul: '保持直接清晰的协助风格。' };
+        return step;
+      });
       const applyReceipt = execute(writer, {
         protocolMajor: 1,
         commandId: 'cmd-apply-company',
         method: 'organization.apply',
         target: world,
-        params: { requestId: 'apply-company', steps: companyLikeApplySteps({ rules, includeRawLink: true }) },
+        params: { requestId: 'apply-company', steps },
       }, owner, mutations['organization.apply']);
       expect(applyReceipt.status).toBe('applied');
 
@@ -158,13 +176,21 @@ describe('Task-H01 runtime prompts, delegate helpers, capability gates, and tool
       const coordinator: RoleAddress = { ...world, roleId: ids.coordinatorId };
       const nodeScope: ExecutionScope = { scope: 'node', worldId: world.worldId, scopeId: ids.nodeId };
 
-      // Empty-world prompt is now gone from RAW, leaving baseline RAW prompt (+ link responsibility if linked) byte-aligned
+      // Empty-world prompt is now gone from RAW, leaving exact baseline RAW prompt (+ link responsibility)
       const afterRawSettings = settingsFor(readTx(), raw, { scope: worldScope });
-      expect(afterRawSettings.prompt).not.toContain(BUILTIN_RAW_EMPTY_WORLD_PROMPT);
-      expect(afterRawSettings.prompt).toContain(BUILTIN_RAW_DEFAULT_PROMPT);
+      const expectedAfterPrompt = [baselineResponsibility, '世界统筹协作衔接', baselineDefaultPrompt].join('\n\n');
+      expect(afterRawSettings.prompt).toBe(expectedAfterPrompt);
+      expect(createHash('sha256').update(afterRawSettings.prompt, 'utf8').digest('hex')).toBe(
+        createHash('sha256').update(expectedAfterPrompt, 'utf8').digest('hex'),
+      );
 
-      // Coordinator receives node rules & rulesVersion
+      // Coordinator receives soul, node rules & rulesVersion; carrying node defaults roots to office
+      const nodeState = organizationObject(readTx(), { kind: 'node', id: ids.nodeId })!;
+      expect(nodeState.values.responsibility).toBe('主单元总体职责');
+      expect(nodeState.values.roots).toEqual({ preferredRoot: office, roots: [{ kind: 'folder', workspace: office }] });
+      expect(nodeWorkspace(readTx(), ids.nodeId)).toEqual(office);
       const coordSettings = settingsFor(readTx(), coordinator, { scope: nodeScope });
+      expect(coordSettings.prompt).toContain('保持直接清晰的协助风格。');
       expect(coordSettings.prompt).toContain(rules);
       expect(coordSettings.rulesVersion).toBe(1);
       expect((await currentRoster()).structure?.orgs).toEqual([
@@ -446,5 +472,53 @@ describe('Task-H01 runtime prompts, delegate helpers, capability gates, and tool
     const spawnTool = registry.tools.find(tool => tool.name === 'organization_spawn_worker')!;
     expect(delegateTool.description).not.toMatch(/presetId|presetRoleKey|template-/i);
     expect(spawnTool.description).not.toMatch(/presetRoleKey|presetId|template-/i);
+  });
+
+  it('5. leaves all organization domains and applyReceipt unchanged in SQLite when step 3 fails during organization.apply', () => {
+    const { db, writer, world, mutations } = createWorldEnv();
+    try {
+      const domainCounts = () =>
+        Object.fromEntries(
+          [
+            'organization.org',
+            'organization.node',
+            'organization.role',
+            'organization.relation',
+            'organization.applyReceipt',
+            'organization.revision',
+            'organization.orgIndex',
+          ].map(domain => [
+            domain,
+            Number((db.prepare('SELECT count(*) AS n FROM current_rows WHERE domain=?').get(domain) as { n: number }).n),
+          ]),
+        );
+      const beforeCounts = domainCounts();
+      const beforeSeq = (db.prepare('SELECT commit_sequence FROM world_state').get() as { commit_sequence: number }).commit_sequence;
+
+      const failed = execute(
+        writer,
+        {
+          protocolMajor: 1,
+          commandId: 'cmd-apply-step3-fail',
+          method: 'organization.apply',
+          target: world,
+          params: {
+            requestId: 'req-step3-fail',
+            steps: [
+              { op: 'org', key: 'o1', displayName: '回滚组织' },
+              { op: 'node', key: 'n1', org: { key: 'o1' }, displayName: '节点', kind: 'unit', carriesBudget: true, carriesCredentials: false, executionScope: { key: 'n1' } },
+              { op: 'role', key: 'r1', org: { key: 'o1' }, displayName: '岗一', executionScope: { key: 'n1' }, responsibility: '职责', prompt: '提示词', defaultHelperRole: { key: 'missing' } },
+            ],
+          },
+        },
+        owner,
+        mutations['organization.apply'],
+      );
+      expect(failed).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT' } });
+      expect(domainCounts()).toEqual(beforeCounts);
+      expect((db.prepare('SELECT commit_sequence FROM world_state').get() as { commit_sequence: number }).commit_sequence).toBe(beforeSeq);
+    } finally {
+      db.close();
+    }
   });
 });

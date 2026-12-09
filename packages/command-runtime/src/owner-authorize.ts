@@ -14,7 +14,6 @@ import type {
 import { changeWorldTrust, trustRef, type worldPairings } from '@rawdesk/privacy/device-trust';
 import { resolveGrantItems } from '@rawdesk/owner-inbox/item';
 import { canCarryCredentialGrant, readNodeScopeCapabilities } from '@rawdesk/organization/world';
-import { organizationRef } from '@rawdesk/organization/relations';
 import { grantDomains, grantRef, grantTargetId, listGrants, setGrant, type GrantRowsSnapshot } from '@rawdesk/privacy/grant';
 import { execute } from './execute.js';
 import type { AuthenticatedCaller, DomainChanges, RowRef, TransactionPort, TransactionReader, WriteTransaction } from './ports.js';
@@ -341,15 +340,9 @@ export function grantChanges(tx: TransactionReader, grant: SetResourceGrantParam
     }
   } else {
     const scopeId = typeof grant.scopeId === 'string' ? grant.scopeId : '';
-    const hasOrgContext = Boolean(
-      tx.readRow(organizationRef({ kind: 'world', id: tx.world.worldId })) ??
-      tx.readRow(organizationRef({ kind: 'node', id: scopeId })),
-    );
-    if (hasOrgContext) {
-      const caps = scopeId ? readNodeScopeCapabilities(tx, scopeId) : undefined;
-      if (!caps || caps.archived || !caps.carriesCredentials) {
-        throw new OwnerDenial('INVALID_ARGUMENT', 'grant.scopeId');
-      }
+    const caps = scopeId ? readNodeScopeCapabilities(tx, scopeId) : undefined;
+    if (!caps || caps.archived || !caps.carriesCredentials) {
+      throw new OwnerDenial('INVALID_ARGUMENT', 'grant.scopeId');
     }
   }
   return { rows: [...setGrant(tx, grant, decision).rows,

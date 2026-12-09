@@ -15,6 +15,7 @@ import type {
   OrganizationSubject,
   PluginSource,
   RoleSettings,
+  WorkspaceRoots,
 } from '@rawdesk/contracts/organization';
 import { organizationObject, organizationRef, type OrganizationReader } from './relations.js';
 import {
@@ -23,8 +24,10 @@ import {
   buildRoleStorageRow,
   canNodeCarryExecutionScope,
   isRowArchived,
+  optionalString,
   organizationError,
   parsePermissionTags,
+  readNodeScopeCapabilities,
   requireNonEmptyString,
   type WorldRowWrite,
 } from './world.js';
@@ -50,22 +53,17 @@ export function stableOrgObjectId(worldId: string, orgId: string, kind: 'node' |
 
 export function toOrgRecord(version: number, value: Record<string, unknown>): Org {
   const organization = value.organization as { archived?: boolean; values?: { displayName?: string } } | undefined;
-  const archived = isRowArchived(value);
-  const displayName = typeof value.displayName === 'string'
-    ? value.displayName
-    : typeof organization?.values?.displayName === 'string'
-      ? organization.values.displayName
-      : String(value.id ?? '');
   const rawPlugin = value.plugin as Partial<PluginSource> | undefined;
   const plugin = rawPlugin && typeof rawPlugin.id === 'string' && typeof rawPlugin.version === 'string'
     ? { id: rawPlugin.id, version: rawPlugin.version }
     : undefined;
+  const id = String(value.id ?? '');
   return {
-    id: String(value.id ?? ''),
-    displayName,
+    id,
+    displayName: organization?.values?.displayName ?? id,
     ...(plugin !== undefined && { plugin }),
     revision: version,
-    archived,
+    archived: organization?.archived === true,
   };
 }
 
@@ -191,6 +189,7 @@ export function applyOrganizationSteps(
       if (nodeStep.rules !== undefined && typeof nodeStep.rules !== 'string') {
         throw organizationError('INVALID_ARGUMENT', `${loc}.rules`, 'Expected string rules');
       }
+      optionalString(nodeStep.responsibility, `${loc}.responsibility`);
       definedNodes.set(key, { step: nodeStep, index: i, nodeId: '', orgId: '' });
     } else if (step.op === 'role') {
       const roleStep = step as ApplyRoleStep;
@@ -204,6 +203,7 @@ export function applyOrganizationSteps(
       if (typeof roleStep.prompt !== 'string') {
         throw organizationError('INVALID_ARGUMENT', `${loc}.prompt`, 'Expected string prompt');
       }
+      optionalString(roleStep.soul, `${loc}.soul`);
       if (roleStep.permissionTags !== undefined) parsePermissionTags(roleStep.permissionTags, `${loc}.permissionTags`);
       if (roleStep.executionScope === undefined) {
         throw organizationError('INVALID_ARGUMENT', `${loc}.executionScope`, 'Expected executionScope');
@@ -272,14 +272,11 @@ export function applyOrganizationSteps(
       }
       return;
     }
-    const row = tx.readRow(organizationRef({ kind: 'node', id: nodeId }));
-    if (!row || isRowArchived(row.value)) {
+    const caps = readNodeScopeCapabilities(tx, nodeId);
+    if (!caps || caps.archived) {
       throw organizationError('INVALID_ARGUMENT', location, `Unknown or archived execution scope node: ${nodeId}`);
     }
-    const orgMeta = row.value.organization as { carriesBudget?: unknown; carriesCredentials?: unknown } | undefined;
-    const budget = (row.value.carriesBudget ?? orgMeta?.carriesBudget) === true;
-    const cred = (row.value.carriesCredentials ?? orgMeta?.carriesCredentials) === true;
-    if (!canNodeCarryExecutionScope(budget, cred)) {
+    if (!caps.canCarryExecutionScope) {
       throw organizationError('INVALID_ARGUMENT', location, 'Target node cannot carry execution scope');
     }
   }
@@ -340,17 +337,22 @@ export function applyOrganizationSteps(
     throw organizationError('INVALID_ARGUMENT', location + '.id', `Unknown or archived endpoint id: ${parsed.id}`);
   }
 
+  const worldOffice = organizationObject(tx, { kind: 'world', id: worldId })?.values.office;
   const nodeWrites: WorldRowWrite[] = [];
   const roleWrites: WorldRowWrite[] = [];
   const touchedSubjects: OrganizationSubject[] = [];
 
   for (const [, entry] of definedNodes) {
     const loc = `params.steps[${entry.index}]`;
+    const carriesScope = canNodeCarryExecutionScope(entry.step.carriesBudget, entry.step.carriesCredentials);
     const executionScope: ExecutionScope = entry.step.executionScope !== undefined
       ? resolveScopeRef(entry.step.executionScope, `${loc}.executionScope`)
-      : canNodeCarryExecutionScope(entry.step.carriesBudget, entry.step.carriesCredentials)
+      : carriesScope
         ? { scope: 'node', worldId, scopeId: entry.nodeId }
         : { scope: 'world', worldId };
+    const defaultRoots: WorkspaceRoots | undefined = carriesScope && worldOffice
+      ? { preferredRoot: worldOffice, roots: [{ kind: 'folder', workspace: worldOffice }] }
+      : undefined;
 
     const built = buildNodeStorageRow(tx.world, entry.nodeId, entry.step.displayName, executionScope, {
       orgId: entry.orgId,
@@ -358,6 +360,8 @@ export function applyOrganizationSteps(
       carriesBudget: entry.step.carriesBudget,
       carriesCredentials: entry.step.carriesCredentials,
     }, {
+      ...(entry.step.responsibility !== undefined && { responsibility: entry.step.responsibility }),
+      ...(defaultRoots !== undefined && { roots: defaultRoots }),
       ...(entry.step.rules !== undefined && { rules: entry.step.rules }),
     });
     nodeWrites.push(built.row);
@@ -375,6 +379,7 @@ export function applyOrganizationSteps(
       : undefined;
     const roleSettings: RoleSettings = {
       prompt: entry.step.prompt,
+      ...(entry.step.soul !== undefined && { soul: entry.step.soul }),
       ...(defaultHelperRoleId !== undefined && { defaultHelperRoleId }),
     };
     const built = buildRoleStorageRow(tx.world, entry.roleId, entry.step.displayName, executionScope, {
@@ -442,10 +447,7 @@ export function applyOrganizationSteps(
         version: 1,
         value: {
           id: entry.orgId,
-          displayName: entry.step.displayName,
           ...(plugin !== undefined && { plugin }),
-          revision: 1,
-          archived: false,
           organization: orgObj,
         },
       },
@@ -472,7 +474,7 @@ export function applyOrganizationSteps(
       expectedVersion: row.version,
       next: {
         version: nextVersion,
-        value: { ...row.value, revision: nextVersion, organization: nextOrgObj },
+        value: { ...row.value, organization: nextOrgObj },
       },
     });
     touchedSubjects.push({ kind: 'org', id: orgId });

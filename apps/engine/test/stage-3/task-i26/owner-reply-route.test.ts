@@ -161,7 +161,7 @@ it('rejects role conversation_send to owner via real MCP with zero writes while 
     const rawSecret = f.grantSession(f.raw);
     const node = { kind: 'node', id: 'lab' };
     expect(await f.callTool(rawSecret, 'organization_create', {
-      target: f.world, expectedVersion: 0, params: { ...node, displayName: '实验室', executionScope: f.scope },
+      target: f.world, expectedVersion: 0, params: { ...node, carriesBudget: true, carriesCredentials: true, displayName: '实验室', executionScope: f.scope },
     })).toMatchObject({ status: 'applied' });
     const folder = { ...f.workspace, relativePath: 'lab' };
     expect(await f.callTool(rawSecret, 'organization_update', {
