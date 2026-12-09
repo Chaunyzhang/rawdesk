@@ -40,7 +40,7 @@ flowchart TB
 | 模板插件包 | `plugins/template-company/`；用户目录 `<数据根>/plugins/` | 只有文件：插件清单、模板说明、岗位文件、介绍 | 带代码 |
 | 进程组装 | `apps/engine/src/main.ts` | 启动插件登记，按各插件清单加载，接上约束询问端口和插件工具 | 写判断；按名字引用某个插件 |
 
-守卫：引擎各包的源码和契约里 `git grep` 不到 `template-runner`、`template-company`、`plugins/`、`leader`、`pm`、`worker`、`business`、`业务`、`presetId`（大小写不敏感，限定为标识符和字符串，测试和本段文档除外）。删掉 `plugins/` 目录后，引擎包的构建和测试照样全过。
+守卫：引擎各包的源码和契约里 `git grep` 不到 `template-runner`、`template-company`、`plugins/`、`leader`、`pm`、`business`、`业务`、`preset`（大小写不敏感，限定为标识符和字符串，测试和本段文档除外）。删掉 `plugins/` 目录后，引擎包的构建和测试照样全过。两处例外（协调 586）：`worker` 不在守卫词里，临时 Worker（`organization.spawnWorker`、`organization.worker`）是引擎自己的派帮手机制，不是公司模板的岗位；RAW 内置提示词是产品的字，要求逐字不变，其中「各项业务」等字样不算违反守卫，是否改写交产品定。
 
 ## 架构增量
 
