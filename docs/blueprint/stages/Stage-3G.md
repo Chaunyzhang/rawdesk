@@ -211,6 +211,7 @@ flowchart LR
 | `apps/engine/test/stage-2/task-25/placement.test.ts` | G04 → G05 → G18 |
 | `apps/engine/src/execution/{peer-placement.ts,round-control.ts}`、`apps/supervisor/src/peer-round-route.ts`、`apps/engine/test/stage-3/task-3g-18/**`、`apps/engine/test/slice-3g-18/**` | G18 |
 | `apps/engine/test/slice-3g-18/memory-vendor.cjs` | G18 → RES1 |
+| `apps/engine/test/slice-3g-18/**`（含 `live.ts`、`two-nodes.ts`、`memory-vendor.cjs`；只改测试的等待方式和起停顺序，不放宽时限和断言，协调 556） | G18 → RES1 → SL18 |
 | `apps/supervisor/src/start-tree.ts`、`packages/process-platform/native/macos/process-identity.c`、`packages/process-platform/native/linux/identity.rs`、`packages/driver-codex/src/app-server.ts`、`apps/supervisor/test/stage-3/task-res1/**`（G18 复审后转单，协调 542：厂商秒退时续开被拒不丢、Codex 错线程按原因报） | RES1 |
 | `packages/process-platform/src/{darwin/process-identity.ts,process-identity.ts,tree-identity.ts}`、`apps/driver-host/src/reattach.ts`、`apps/tree-proxy/src/control.rs`、`packages/driver-codex/test/stage-3/task-res1/**`、`apps/driver-host/test/stage-3/task-res1/**`（RES1 盘点后补，协调 546） | RES1 |
 | `apps/engine/test/stage-3/task-i26/**`（开源仓 #26：给老板说话只留一条路，协调 543） | I26 |
