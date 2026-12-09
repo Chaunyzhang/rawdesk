@@ -1,4 +1,4 @@
-import { mkdir } from 'node:fs/promises';
+import { mkdir, symlink } from 'node:fs/promises';
 import { homedir, tmpdir, userInfo } from 'node:os';
 import { posix, win32 } from 'node:path';
 import type { AccountState } from '../generated/driver/types.js';
@@ -57,8 +57,25 @@ export async function prepareAgentEnvironment(driver: string, configDir: string,
     for (const dir of [env.HOME, env.APPDATA, env.LOCALAPPDATA, env.XDG_CONFIG_HOME, env.XDG_DATA_HOME, managedCodex && configDir]) {
       if (dir) await mkdir(dir, { recursive: true, mode: 0o700 });
     }
+    // agy keeps its Google login in the macOS login keychain and finds it through $HOME/Library/Keychains.
+    // The private home hides personal rules and plugins, not this computer's login (boss 2026-12-06, #17).
+    if (driver === 'agy' && platform === 'darwin') {
+      await mkdir(posix.join(env.HOME!, 'Library'), { recursive: true, mode: 0o700 });
+      await symlink(posix.join(personalHome, 'Library', 'Keychains'), posix.join(env.HOME!, 'Library', 'Keychains')).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'EEXIST') throw error;
+      });
+    }
   }
   return env;
+}
+
+// agy reads --app-data-dir under the .gemini folder of the home it runs with, and refuses an absolute path
+// ("must not be absolute"). Name the same directory relative to that home.
+export function agyDataArguments(env: Record<string, string | undefined>, configDir: string, platform = process.platform) {
+  const path = platform === 'win32' ? win32 : posix;
+  const home = platform === 'win32' ? env.USERPROFILE ?? env.HOME : env.HOME;
+  if (!home) throw Error('Antigravity needs a home directory to find its data directory');
+  return ['--app-data-dir', path.relative(path.join(home, '.gemini'), configDir)];
 }
 
 export async function officialEnvironment(driver: string, configDir: string, instanceRoot: string, login = false) {
@@ -85,6 +102,7 @@ export async function officialLogin(agent: Pick<LocalAgent, 'registration' | 'ex
   cwd: string): Promise<AgentLoginLaunch | undefined> {
   const { execution, driverId, authMode } = agent.registration;
   if (authMode !== 'subscription' || !Object.hasOwn(localAgentNames, driverId)) return;
-  const args = driverId === 'claude' ? ['auth', 'login'] : driverId === 'codex' ? ['login'] : ['acp', '--login', '--app-data-dir', agent.configDir];
-  return { execution, executable: agent.executable, args, cwd, env: await officialEnvironment(driverId, agent.configDir, cwd, true) };
+  const env = await officialEnvironment(driverId, agent.configDir, cwd, true);
+  const args = driverId === 'claude' ? ['auth', 'login'] : driverId === 'codex' ? ['login'] : ['acp', '--login', ...agyDataArguments(env, agent.configDir)];
+  return { execution, executable: agent.executable, args, cwd, env };
 }
