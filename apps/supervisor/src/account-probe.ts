@@ -7,7 +7,7 @@ import { isDeepStrictEqual as equal } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { sameWorld, sameInstance } from '@rawdesk/contracts/devices';
 import type { WorldAddress } from '@rawdesk/contracts/base';
-import { loginObservationFor, type AccountProbeResult, type AgentModel, type RegisteredAccount } from '@rawdesk/contracts/harness';
+import { loginObservationFor, type AccountProbeResult, type AgentModel, type AgentPermissionMode, type RegisteredAccount } from '@rawdesk/contracts/harness';
 import type { TreeRef, VendorRoundRef } from '@rawdesk/contracts/driver';
 import { sameProcess, readProcessSnapshot, verifyTreeIdentity } from '@rawdesk/process-platform/process-identity';
 import { challengeTree } from './control.js';
@@ -32,7 +32,7 @@ export async function installedModels(instanceRoot: string, versionRoot: string,
   const stdout = await probeOutput(process.execPath,
     [join(versionRoot, 'bin/driver-host.js'), '--models', JSON.stringify(config)],
     { cwd: instanceRoot, env: { ...hostSystemEnvironment(), PATH: process.env.PATH, HOME: home, USERPROFILE: home }, signal, timeout: 10000 });
-  return JSON.parse(stdout) as { models: AgentModel[]; observedAtMs: number; sourceRef: string };
+  return JSON.parse(stdout) as { models: AgentModel[]; permissionModes?: AgentPermissionMode[]; observedAtMs: number; sourceRef: string };
 }
 
 type Probe = { account: RegisteredAccount; tree: TreeRef; session: VendorRoundRef; recovery?: boolean; liveProbe?: boolean };

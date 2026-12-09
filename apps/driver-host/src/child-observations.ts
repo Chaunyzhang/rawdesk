@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
-import { advanceResultBaseline, childRequestKey, claudeRequests, dropChildRequest, enqueue, type ClaudeChildRequest, type HeldVendorTurn,
+import { advanceResultBaseline, childRequestKey, claudeRequests, dropApprovedPreToolUse, dropAttemptOwnerAnswers,
+  dropChildRequest, dropOwnerAnswer, enqueue, hasApprovedPreToolUse, type ClaudeChildRequest, type HeldVendorTurn,
   type ModelUsageDifferences } from './checkpoint.js';
 import type { HostSession, SubagentRef, SubagentReport, VendorRoundRef } from '@rawdesk/contracts/driver';
 import { CodexMeter, type Evidence, type MeterCheckpoint } from '@rawdesk/driver-codex/events';
@@ -231,13 +232,15 @@ type ControlFrame = { type: string; request_id?: string; request?: Record<string
 // Call in the raw-frame checkpoint, before the SDK sees the bytes. Returns true when
 // the callback is not the open round's own: a background subagent's call, or a call
 // with no open round. The SDK's later callback then reads this entry.
-export function claudeControlRequest(state: SessionCheckpoint, msg: ControlFrame, observedAtMs: number, session?: HostSession): boolean {
+export function claudeControlRequest(state: SessionCheckpoint, msg: ControlFrame, observedAtMs: number, session?: HostSession,
+  asksOwner = false): boolean {
   const id = msg.request_id;
   if (msg.type === 'control_cancel_request') {
     const found = claudeRequests(state).filter(([, entry]) => entry.vendorRequestId === id);
     for (const [key, entry] of found) {
       dropChildRequest(state, key);
-      if (entry.state === 'waiting' && entry.kind === 'claudePreToolUse') claudeVendorReply(state, entry, 'cancelled');
+      dropOwnerAnswer(state, key);
+      if (entry.state === 'waiting' && (entry.kind === 'claudePreToolUse' || entry.ownerAsk)) claudeVendorReply(state, entry, 'cancelled');
     }
     return found.length > 0;
   }
@@ -273,10 +276,27 @@ export function claudeControlRequest(state: SessionCheckpoint, msg: ControlFrame
   const selfTurn = !found && !!state.selfWake?.turn && !state.selfWake.turn.joined;
   if (!pre) {
     // An allowed direct git/gh call asks again with the wrapper's rewritten input.
-    const admitted = claudeRequests(state).some(([, prior]) => prior.kind === 'claudePreToolUse' && prior.state === 'admitted' &&
-      prior.toolCallId === toolCallId && (prior.parameterDigest === digest || prior.updatedDigest === digest) &&
-      isDeepStrictEqual(prior.target, target));
-    if (!admitted) return deny(selfTurn ? 'vendorTurnNotAdopted' : 'parentEnded');
+    const prior = claudeRequests(state).find(([, p]) => p.kind === 'claudePreToolUse' && p.state === 'admitted' &&
+      p.toolCallId === toolCallId && (p.parameterDigest === digest || p.updatedDigest === digest) &&
+      isDeepStrictEqual(p.target, target))?.[1];
+    if (!prior) return deny(selfTurn ? 'vendorTurnNotAdopted' : 'parentEnded');
+    if (asksOwner && !prior.ownerApproved) {
+      const child = found?.child.child ?? prior.child;
+      const permit = found?.child.permit ?? prior.permit;
+      if (!found || !child) return deny(selfTurn ? 'vendorTurnNotAdopted' : 'parentEnded');
+      entry.child = child;
+      entry.topChild = found.top.child.taskId;
+      if (permit) entry.permit = permit;
+      entry.ownerAsk = true;
+      (state.childPermissions ??= {})[key] = entry;
+      const reportFrom = reportSession(state, session);
+      // The engine pairs the child with the request before the card can open.
+      if (reportFrom) enqueueHarnessReport(state, { kind: 'driver.subagent', session: reportFrom, target: found.child.target,
+        child, event: 'approvalPending', requestId: id, sourceRef: target.vendorSessionId + '/' + id + '/child' });
+      enqueue(state, [{ kind: 'driver.approvalPending', target, vendorRequestId: id, toolCallId, parameterDigest: digest,
+        toolName: tool, input, sourceRef: target.vendorSessionId + '/' + id, ownerAsk: true, brakeChecked: true }]);
+      return true;
+    }
     (state.childPermissions ??= {})[key] = entry;
     return true;
   }
@@ -292,15 +312,16 @@ export function claudeControlRequest(state: SessionCheckpoint, msg: ControlFrame
   return true;
 }
 
-// Before its round's terminal: a PreToolUse the round registered as its own, from a subagent that has since gone to the
-// background, becomes that subagent's request. The engine pairs it with the child before the terminal arrives, so the
-// terminal leaves its card open; the waiting callback reads the child entry from then on.
-export function moveBackgroundRequests(state: SessionCheckpoint, session?: HostSession) {
+// Before its round's terminal: a PreToolUse or ownerAsk can_use_tool the round registered as its own,
+// from a subagent that has since gone to the background, becomes that subagent's request. The engine pairs it
+// with the child before the terminal arrives, so the terminal leaves its card open; the waiting callback reads
+// the child entry from then on.
+export function moveBackgroundRequests(state: SessionCheckpoint, session?: HostSession, asksOwner = false) {
   const round = state.active as PreToolRound | undefined;
   const from = reportSession(state, session);
-  if (!round?.preToolUse?.length || !from) return;
+  if (!round || !from) return;
   const { live } = round;
-  for (const hook of [...round.preToolUse]) {
+  for (const hook of [...(round.preToolUse ?? [])]) {
     const request = live.pendingRequests.find(item => item.vendorRequestId === hook.vendorRequestId);
     const { toolCallId, parameterDigest } = request ?? {};
     if (!request || !toolCallId || !parameterDigest) continue;
@@ -314,20 +335,41 @@ export function moveBackgroundRequests(state: SessionCheckpoint, session?: HostS
       child: found.child.child, topChild: found.top.child.taskId, ...(found.child.permit && { permit: found.child.permit }),
       cwd: hook.cwd, deadlineMs: hook.deadlineMs };
     live.pendingRequests = live.pendingRequests.filter(item => item !== request);
-    round.preToolUse = round.preToolUse.filter(item => item !== hook);
+    round.preToolUse = round.preToolUse!.filter(item => item !== hook);
     enqueueHarnessReport(state, { kind: 'driver.subagent', session: from, target: live.target, child: found.child.child,
       event: 'approvalPending', requestId: hook.vendorRequestId, sourceRef: live.target.vendorSessionId + '/' + hook.vendorRequestId + '/child' });
+  }
+  if (!asksOwner) return;
+  const hookIds = new Set((round.preToolUse ?? []).map(hook => hook.vendorRequestId));
+  for (const request of [...live.pendingRequests]) {
+    if (hookIds.has(request.vendorRequestId)) continue;
+    const { toolCallId, parameterDigest } = request;
+    if (!toolCallId || !parameterDigest) continue;
+    if (hasApprovedPreToolUse(state, live.target.round.attemptId, toolCallId, parameterDigest)) continue;
+    const found = backgroundChild(state, toolCallId);
+    const call = state.activityOwners?.calls['/' + toolCallId];
+    if (!found || !call || !isDeepStrictEqual(found.child.target, live.target)) continue;
+    const key = childRequestKey(live.target, request.vendorRequestId);
+    if (state.childPermissions?.[key]) continue;
+    (state.childPermissions ??= {})[key] = { kind: 'claudeCanUseTool', state: 'waiting', target: live.target,
+      vendorRequestId: request.vendorRequestId, toolCallId, toolName: call.name, parameterDigest, ownerAsk: true,
+      child: found.child.child, topChild: found.top.child.taskId, ...(found.child.permit && { permit: found.child.permit }) };
+    live.pendingRequests = live.pendingRequests.filter(item => item !== request);
+    enqueueHarnessReport(state, { kind: 'driver.subagent', session: from, target: live.target, child: found.child.child,
+      event: 'approvalPending', requestId: request.vendorRequestId, sourceRef: live.target.vendorSessionId + '/' + request.vendorRequestId + '/child' });
   }
 }
 
 // The PreToolUse answer left the host. allow and unlisted keep the entry for can_use_tool.
-export function answerClaudeHook(state: SessionCheckpoint, vendorRequestId: string, outcome: 'allow' | 'deny', updatedDigest?: string) {
+export function answerClaudeHook(state: SessionCheckpoint, vendorRequestId: string, outcome: 'allow' | 'deny',
+  updatedDigest?: string, ownerApproved = false) {
   const found = claudeRequests(state).find(([, entry]) => entry.vendorRequestId === vendorRequestId && entry.kind === 'claudePreToolUse');
   if (!found || found[1].state !== 'waiting') return;
   const [key, entry] = found;
   if (outcome === 'allow') {
     entry.state = 'admitted';
     if (updatedDigest && updatedDigest !== entry.parameterDigest) entry.updatedDigest = updatedDigest;
+    if (ownerApproved) entry.ownerApproved = true;
   } else dropChildRequest(state, key);
   claudeVendorReply(state, entry, outcome === 'allow' ? 'acknowledged' : 'rejected');
 }
@@ -337,7 +379,10 @@ export function answeredClaudeRequest(state: SessionCheckpoint, vendorRequestId:
   for (const [key, entry] of claudeRequests(state)) {
     if (entry.vendorRequestId !== vendorRequestId) continue;
     if (entry.kind === 'claudeCanUseTool') {
+      const saved = state.ownerAnswers?.[key];
       delete state.childPermissions![key];
+      dropOwnerAnswer(state, key);
+      if (entry.ownerAsk) claudeVendorReply(state, entry, !ok ? 'disconnected' : saved?.decision === 'allow' ? 'acknowledged' : 'rejected');
       if (!ok) continue;
       for (const [other, prior] of claudeRequests(state)) {
         if (prior.kind === 'claudePreToolUse' && prior.state === 'admitted' && prior.toolCallId === entry.toolCallId &&
@@ -356,19 +401,27 @@ export function withdrawClaudeRequests(state: SessionCheckpoint, outcome: 'disco
   for (const [key, entry] of claudeRequests(state)) {
     if (only && !only(entry)) continue;
     delete state.childPermissions![key];
-    if (entry.kind === 'claudePreToolUse' && entry.state === 'waiting') claudeVendorReply(state, entry, outcome);
+    dropOwnerAnswer(state, key);
+    if (entry.state === 'waiting' && (entry.kind === 'claudePreToolUse' || entry.ownerAsk)) claudeVendorReply(state, entry, outcome);
   }
   if (state.childPermissions && !Object.keys(state.childPermissions).length) delete state.childPermissions;
 }
 
 // A tool result without a second callback, or the subagent's own end, closes its admitted calls.
 function closeClaudeRequests(state: SessionCheckpoint, reports: Parameters<typeof enqueue>[1]) {
-  if (!state.childPermissions) return;
   for (const report of reports) {
-    if (report.kind === 'driver.toolResult')
-      withdrawClaudeRequests(state, 'cancelled', entry => entry.state === 'admitted' && entry.toolCallId === report.toolCallId &&
-        isDeepStrictEqual(entry.target.round, report.target.round));
+    if (report.kind === 'driver.vendorReply') {
+      dropOwnerAnswer(state, childRequestKey(report.target, report.vendorRequestId));
+    } else if (report.kind === 'driver.toolResult') {
+      dropApprovedPreToolUse(state, item => item.attemptId === report.target.round.attemptId && item.toolCallId === report.toolCallId);
+      if (state.childPermissions) withdrawClaudeRequests(state, 'cancelled', entry => entry.state === 'admitted' &&
+        entry.toolCallId === report.toolCallId && isDeepStrictEqual(entry.target.round, report.target.round));
+    } else if (report.kind === 'driver.terminal') {
+      dropApprovedPreToolUse(state, item => item.attemptId === report.target.round.attemptId);
+      dropAttemptOwnerAnswers(state, report.target.round.attemptId, key => !!state.childPermissions?.[key]);
+    }
   }
+  if (!state.childPermissions) return;
   const ended = Object.values(state.children ?? {}).filter(child => child.ended).map(child => child.child.taskId);
   if (ended.length) withdrawClaudeRequests(state, 'cancelled', entry => !!entry.child &&
     (ended.includes(entry.child.taskId) || (!!entry.topChild && ended.includes(entry.topChild))) &&

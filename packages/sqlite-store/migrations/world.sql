@@ -1078,6 +1078,7 @@ SELECT b.id, b.version, b.commit_sequence,
     'driverId', a.value_json->>'$.registration.driverId', 'execution', a.value_json->'$.registration.execution')) AS seat,
   b.value_json->'$.selection.model' AS model,
   b.value_json->'$.selection.reasoningEffort' AS effort,
+  b.value_json->'$.selection.permissionMode' AS permission_mode,
   json_array(a.value_json->>'$.registration.execution.deviceId',a.value_json->>'$.registration.execution.instanceId',
     a.value_json->>'$.registration.driverId',b.id) AS login_route,
   json_object('loginRef',a.id) AS login
@@ -1086,9 +1087,11 @@ WHERE b.domain='occupancy.accountBinding';
 
 CREATE VIEW occupancy_agent_rows AS
 SELECT id AS binding_id,'occupancy.agentBinding' AS domain,id,version,
-  CASE WHEN effort IS NULL THEN agent ELSE json_set(agent,'$.reasoningEffort',json(effort)) END AS value_json,commit_sequence
-FROM (SELECT id,version,commit_sequence,effort,
-  CASE WHEN model IS NULL THEN seat ELSE json_set(seat,'$.model',json(model)) END AS agent FROM occupancy_binding_upgrade)
+  CASE WHEN permission_mode IS NULL THEN agent ELSE json_set(agent,'$.permissionMode',json(permission_mode)) END AS value_json,commit_sequence
+FROM (SELECT id,version,commit_sequence,permission_mode,
+  CASE WHEN effort IS NULL THEN agent ELSE json_set(agent,'$.reasoningEffort',json(effort)) END AS agent
+  FROM (SELECT id,version,commit_sequence,effort,permission_mode,
+    CASE WHEN model IS NULL THEN seat ELSE json_set(seat,'$.model',json(model)) END AS agent FROM occupancy_binding_upgrade))
 UNION ALL
 SELECT id,'occupancy.agentLoginRoute',login_route,version,login,commit_sequence FROM occupancy_binding_upgrade;
 
@@ -2301,4 +2304,4 @@ BEGIN
   ON CONFLICT DO NOTHING;
 END;
 
-PRAGMA user_version = 20;
+PRAGMA user_version = 21;

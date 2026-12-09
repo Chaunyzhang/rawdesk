@@ -105,8 +105,13 @@ export type DriverCapabilities = {
     formReply:             boolean;
     interrupt:             boolean;
     intervene:             boolean;
-    permissionReply:       boolean;
-    stopSubagent:          boolean;
+    /**
+     * Without permissionReply, the host still takes a permission reply for a request it
+     * reported with ownerAsk.
+     */
+    ownerAskReply?:  boolean;
+    permissionReply: boolean;
+    stopSubagent:    boolean;
 }
 
 export type DriverCheckpointKind = "driver.checkpoint";
@@ -227,9 +232,19 @@ export type InputConsumed = {
 export type InputConsumedKind = "driver.consumed";
 
 export type ApprovalPending = {
-    header:          FrameHeader;
-    input?:          { [key: string]: unknown };
-    kind:            ApprovalPendingKind;
+    /**
+     * An earlier callback of this same call already checked the owner's irreversible list
+     * (Claude's can_use_tool after PreToolUse).
+     */
+    brakeChecked?: boolean;
+    header:        FrameHeader;
+    input?:        { [key: string]: unknown };
+    kind:          ApprovalPendingKind;
+    /**
+     * The Agent asks the user about this call under the permission mode the role chose. An
+     * unlisted call then waits for the owner's answer instead of being allowed.
+     */
+    ownerAsk?:       boolean;
     parameterDigest: string;
     sourceRef:       string;
     target:          VendorRoundRef;
@@ -589,6 +604,10 @@ export type RoundBinding = {
     execution:            InstanceAddress;
     grantVersion:         number;
     model:                string;
+    /**
+     * The Agent's own permission mode for this round; absent when none was chosen.
+     */
+    permissionMode?: string;
     /**
      * Reasoning effort for this model; absent uses the vendor default.
      */

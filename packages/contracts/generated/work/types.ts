@@ -326,6 +326,10 @@ export type RoundBinding = {
     grantVersion:         number;
     model:                string;
     /**
+     * The Agent's own permission mode for this round; absent when none was chosen.
+     */
+    permissionMode?: string;
+    /**
      * Reasoning effort for this model; absent uses the vendor default.
      */
     reasoningEffort?: string;

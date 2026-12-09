@@ -743,17 +743,22 @@ export type InboxItem = {
      * Kinds produced by RawDesk are listed in examples. Readers preserve other nonempty values
      * for compatibility.
      */
-    kind:        string;
-    materials?:  MaterialRequest[];
-    options?:    string[];
-    origin?:     MailboxRef;
-    receipt?:    ReceiptRef;
-    recipient?:  MessageAuthor;
-    recordId?:   string;
-    resolution?: Resolution;
-    responses?:  ItemResponse[];
-    scope:       ScopeKind;
-    scopeId?:    string;
+    kind:       string;
+    materials?: MaterialRequest[];
+    options?:   string[];
+    origin?:    MailboxRef;
+    /**
+     * Original tool call reference and full input for an execution.permissionPending card, so
+     * the owner can inspect the complete request and jump straight to the round and tool call.
+     */
+    permissionRequest?: PermissionRequestRef;
+    receipt?:           ReceiptRef;
+    recipient?:         MessageAuthor;
+    recordId?:          string;
+    resolution?:        Resolution;
+    responses?:         ItemResponse[];
+    scope:              ScopeKind;
+    scopeId?:           string;
     /**
      * For organization.changed this is the activity event ID. Its data.revisions lists the
      * changed subjects, their new and previous versions and the author. Use revisions.read for
@@ -769,6 +774,34 @@ export type InboxItem = {
     version?:     number;
     visibility:   Visibility;
     worldId:      string;
+}
+
+/**
+ * Original tool call reference and full input for an execution.permissionPending card, so
+ * the owner can inspect the complete request and jump straight to the round and tool call.
+ *
+ * Original tool call identity and full input attached to an execution.permissionPending
+ * card.
+ */
+export type PermissionRequestRef = {
+    child?:          SubagentRef;
+    input:           { [key: string]: unknown };
+    round:           RoundRef;
+    toolCallId:      string;
+    toolName:        string;
+    vendorRequestId: string;
+}
+
+/**
+ * A native task ID is scoped to the vendor instance, session and its use generation. The
+ * enclosing target names the original parent round. For a nested task, parentTaskId and
+ * parentTaskGeneration identify its native parent in the same vendor instance and session.
+ */
+export type SubagentRef = {
+    parentTaskGeneration?: number;
+    parentTaskId?:         string;
+    taskGeneration:        number;
+    taskId:                string;
 }
 
 export type Resolution = "answered" | "withdrawn";

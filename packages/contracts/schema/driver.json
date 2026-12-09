@@ -112,7 +112,8 @@
         "intervene": {"type": "boolean"},
         "stopSubagent": {"type": "boolean"},
         "accountProbe": {"type": "boolean"},
-        "accountIdentityAnchor": {"type": "boolean"}
+        "accountIdentityAnchor": {"type": "boolean"},
+        "ownerAskReply": {"description": "Without permissionReply, the host still takes a permission reply for a request it reported with ownerAsk.", "type": "boolean"}
       },
       "required": ["permissionReply", "formReply", "interrupt", "intervene", "stopSubagent", "accountProbe", "accountIdentityAnchor"]
     },
@@ -186,7 +187,9 @@
         "vendorRequestId": {"type": "string", "minLength": 1},
         "toolCallId": {"type": "string", "minLength": 1},
         "parameterDigest": {"type": "string", "minLength": 1},
-        "sourceRef": {"type": "string", "minLength": 1}
+        "sourceRef": {"type": "string", "minLength": 1},
+        "ownerAsk": {"description": "The Agent asks the user about this call under the permission mode the role chose. An unlisted call then waits for the owner's answer instead of being allowed.", "const": true},
+        "brakeChecked": {"description": "An earlier callback of this same call already checked the owner's irreversible list (Claude's can_use_tool after PreToolUse).", "const": true}
       },
       "required": ["kind", "header", "target", "vendorRequestId", "toolCallId", "parameterDigest", "sourceRef"]
     },

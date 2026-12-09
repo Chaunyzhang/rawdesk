@@ -432,6 +432,8 @@ export function organizationHandlers(preset: WorldPreset, prepareAvatar?: Prepar
       const rows: RowChange[] = [stamped.row];
       if (kind === 'role') {
         const requested = request.params.selection;
+        if (caller.principal === 'role' && requested?.permissionMode !== undefined)
+          return failure(wire.commandId, 'ACCESS_DENIED', 'params.selection.permissionMode');
         const inherited = caller.session && creatorSelection(tx, caller.session.role, readExecutionScope(tx.world.worldId, caller.session));
         const selection = requested ?? inherited;
         if (selection) {

@@ -17,7 +17,7 @@ import type { HostPeer, OpenRound } from './host-session.js';
 import type { startTree } from './start-tree.js';
 
 export interface VendorConfig {
-  model?: string; officialDefaultModel?: boolean; reasoningEffort?: string; account?: RegisteredAccount; driverVersion: string; executable: string; configDir: string; sharedRoot?: string;
+  model?: string; officialDefaultModel?: boolean; reasoningEffort?: string; permissionMode?: string; account?: RegisteredAccount; driverVersion: string; executable: string; configDir: string; sharedRoot?: string;
 }
 
 export type TransferTree = (replacement: HostPeer, activate: () => Promise<void>) => Promise<void>;
@@ -122,7 +122,8 @@ export function vendorHosts(instanceRoot: string, local: InstanceAddress, record
     const { pool, capacity } = await capacityFor(versionRoot);
     const request = { tree: open.tree, account, compatibilityVersion: config.driverVersion, hostBuildRoot: versionRoot, executable: config.executable,
       sessionConfiguration: JSON.stringify({ model: config.model, officialDefaultModel: config.officialDefaultModel ?? false,
-        ...(config.reasoningEffort && { reasoningEffort: config.reasoningEffort }) }) };
+        ...(config.reasoningEffort && { reasoningEffort: config.reasoningEffort }),
+        ...(config.permissionMode && { permissionMode: config.permissionMode }) }) };
     async function reserve(resume: boolean, stopped: () => boolean) {
       const launchId = open.tree.launchId;
       try {

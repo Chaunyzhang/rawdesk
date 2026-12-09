@@ -457,6 +457,20 @@
         "required": ["controlId", "decisionId"]
       }
     },
+    "PermissionRequestRef": {
+      "description": "Original tool call identity and full input attached to an execution.permissionPending card.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "round": {"$ref": "round.json#/definitions/RoundRef"},
+        "toolCallId": {"type": "string", "minLength": 1},
+        "vendorRequestId": {"type": "string", "minLength": 1},
+        "toolName": {"type": "string", "minLength": 1},
+        "input": {"type": "object", "additionalProperties": true},
+        "child": {"$ref": "driver.json#/definitions/SubagentRef"}
+      },
+      "required": ["round", "toolCallId", "vendorRequestId", "toolName", "input"]
+    },
     "InboxItem": {
       "description": "The role chat and the unified inbox display this same item ID. Owner-private items require the trusted control connection.",
       "type": "object",
@@ -490,7 +504,7 @@
           "examples": [
             "approval", "budget.alert", "decision", "execution.ACCOUNT_LOGIN_REQUIRED",
             "execution.ACCOUNT_QUOTA_EXHAUSTED", "execution.VENDOR_ERROR", "execution.accountMissing",
-            "execution.formPending", "execution.invalidReport", "material", "organization.changed",
+            "execution.formPending", "execution.invalidReport", "execution.permissionPending", "material", "organization.changed",
             "question", "runtime.failed"
           ]
         },
@@ -504,6 +518,10 @@
           "minLength": 1
         },
         "body": {"type": "string"},
+        "permissionRequest": {
+          "description": "Original tool call reference and full input for an execution.permissionPending card, so the owner can inspect the complete request and jump straight to the round and tool call.",
+          "$ref": "#/definitions/PermissionRequestRef"
+        },
         "createdAtMs": {
           "description": "Unix time in milliseconds at the engine write.",
           "type": "integer", "minimum": 0, "maximum": 9007199254740991

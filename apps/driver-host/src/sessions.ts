@@ -38,6 +38,9 @@ export interface SessionProtocol {
   engine: EngineLink;
   accountProbe?: boolean;
   identityAnchor?: boolean;
+  // The permissionReply encoder takes only replies to requests this host reported with ownerAsk.
+  // A function lets a session advertise ownerAskReply only when its chosen permission mode asks.
+  ownerAskOnly?: boolean | (() => boolean);
   prepareOpen(frame: OpenRound, current: () => void): Promise<PreparedOpen>;
   // Open a round on a vendor turn this session holds. Only a protocol that holds such turns has it.
   prepareAdopt?(frame: AdoptVendorTurn, current: () => void): Promise<PreparedOpen>;
@@ -50,8 +53,10 @@ export interface SessionProtocol {
 }
 
 function protocolCapabilities(protocol: SessionProtocol): D.DriverCapabilities {
+  const ownerAsk = typeof protocol.ownerAskOnly === 'function' ? protocol.ownerAskOnly() : !!protocol.ownerAskOnly;
   return {
-    permissionReply: !!protocol.encoders.permissionReply,
+    permissionReply: !!protocol.encoders.permissionReply && protocol.ownerAskOnly === undefined,
+    ...(ownerAsk && protocol.encoders.permissionReply && { ownerAskReply: true }),
     formReply: !!protocol.encoders.formReply,
     interrupt: !!protocol.encoders.interrupt,
     intervene: !!protocol.encoders.intervene,
@@ -61,14 +66,19 @@ function protocolCapabilities(protocol: SessionProtocol): D.DriverCapabilities {
   };
 }
 
-export function claudeProtocol(session: HostedSession<OpenRound>): SessionProtocol {
+export function claudeProtocol(session: HostedSession<OpenRound>, asksOwner?: boolean | (() => boolean)): SessionProtocol {
   return {
     engine: session.engine,
     accountProbe: true,
     identityAnchor: true,
+    // Claude's own questions under a mode that asks; PreToolUse answers stay on the SDK callback.
+    // When no asking mode is chosen, ownerAskReply is omitted so handshake capabilities stay unchanged.
+    ownerAskOnly: asksOwner ?? (() => session.asksOwner()),
     prepareOpen: (frame, current) => session.prepareOpen(frame, current),
     prepareAdopt: (frame, current) => session.prepareOpen(frame, current),
-    encoders: { async stopSubagent(frame) {
+    encoders: { async permissionReply(frame) {
+      return session.answerOwner(frame);
+    }, async stopSubagent(frame) {
       if (frame.intent.kind !== 'stopSubagent') throw Error('Expected original child stop');
       return session.stopTask(frame.intent.child.taskId, frame.header.requestId);
     }, async intervene(frame, connection) {
@@ -263,8 +273,11 @@ class SessionEndpoint {
       if (intent.kind === 'stopSubagent') return Object.values(state.children ?? {}).find(entry => !entry.ended && entry.permit &&
         equal(entry.child, intent.child) && equal(entry.target, frame.target) && frame.originalRequestId === entry.child.taskId);
       const record = state.childPermissions?.[childKey];
-      // A Claude entry answers through its SDK callback, never through a reply frame.
-      if (intent.kind !== 'permissionReply' || !record || record.kind !== undefined || !equal(intent.child, record.child) || !equal(frame.target, record.target) ||
+      // Claude PreToolUse answers through its SDK callback, never through a reply frame.
+      // A background subagent's can_use_tool under a mode that asks answers through permissionReply.
+      const replyable = record && (record.kind === undefined ||
+        (record.kind === 'claudeCanUseTool' && record.state === 'waiting' && record.ownerAsk === true));
+      if (intent.kind !== 'permissionReply' || !replyable || !equal(intent.child, record.child) || !equal(frame.target, record.target) ||
           record.toolCallId !== intent.toolCallId || record.parameterDigest !== frame.parameterDigest) return;
       return record;
     };
@@ -329,7 +342,8 @@ class SessionEndpoint {
           return;
         }
         claim.receipt = evidence;
-        if (intent.kind === 'permissionReply' && next.childPermissions) delete next.childPermissions[childKey];
+        if (intent.kind === 'permissionReply' && next.childPermissions?.[childKey]?.kind === undefined && next.childPermissions)
+          delete next.childPermissions[childKey];
         const round = next.protocolRound;
         if (!round || !equal(round.target, frame.target)) return;
         if (intent.kind === 'permissionReply') round.pendingRequests = round.pendingRequests.filter(item => item.vendorRequestId !== frame.originalRequestId);

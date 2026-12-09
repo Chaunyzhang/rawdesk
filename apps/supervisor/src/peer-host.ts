@@ -139,6 +139,7 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
     if (!equal(names, context.credentialNames) || selected.driverVersion !== permit.binding.driverVersion) throw localFailure('WRITE_CONFLICT');
     const config = { executable: selected.executable, configDir: selected.configDir, account, driverVersion: selected.driverVersion,
       model: permit.binding.model, ...(permit.binding.reasoningEffort && { reasoningEffort: permit.binding.reasoningEffort }),
+      ...(permit.binding.permissionMode && { permissionMode: permit.binding.permissionMode }),
       accountRef: account.accountRef, accountConfigVersion: String(account.version), authMode: selected.authMode,
       officialDefaultModel: selected.officialDefaultModel, systemPrompt: context.systemPrompt, settingsVersion: context.settingsVersion,
       ...(selected.sharedRoot && { sharedRoot: selected.sharedRoot }) };

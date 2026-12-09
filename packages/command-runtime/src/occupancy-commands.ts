@@ -40,8 +40,8 @@ export interface OccupancyCommandPorts extends Omit<AccountCommandPorts, 'handof
   closeWorker: CommandHandler;
 }
 
-export function placementFailure(commandId: string, code: ErrorCode, location: string): FailedReceipt {
-  return { commandId, status: 'failed', error: { code, location, correlationId: commandId,
+export function placementFailure(commandId: string, code: ErrorCode, location: string, hint?: string): FailedReceipt {
+  return { commandId, status: 'failed', ...(hint && { hint }), error: { code, location, correlationId: commandId,
     retry: code === 'WRITE_CONFLICT' || code === 'EFFECT_UNKNOWN' ? 'reconcileFirst' :
       code === 'INVALID_ARGUMENT' ? 'correctInput' : 'none' } };
 }
@@ -71,15 +71,18 @@ function previousSelection(tx: TransactionReader, role: RoleAddress, scope: Exec
   if (selected?.accountRef === current.accountRef) return selected;
   const driverId = readRegisteredAccount(tx, current.accountRef)?.account.registration.driverId;
   return { accountRef: current.accountRef, model: current.model, ...(current.reasoningEffort && { reasoningEffort: current.reasoningEffort }),
+    ...(current.permissionMode && { permissionMode: current.permissionMode }),
     ...(driverId && { driverId }) };
 }
 
 export function occupancyHandlers(services: OccupancyCommandPorts) {
   function decide(tx: TransactionReader, request: Request, caller: AuthenticatedCaller, accountIntent?: AccountBinding) {
     const { target: role, commandId, method, params } = request;
-    const fail = (code: ErrorCode, location: string) => placementFailure(commandId, code, location);
+    const fail = (code: ErrorCode, location: string, hint?: string) => placementFailure(commandId, code, location, hint);
     const denied = checkHarnessCaller(request, caller);
     if (denied) return fail(denied, 'target');
+    if (caller.principal === 'role' && !accountIntent && 'selection' in params && params.selection?.permissionMode !== undefined)
+      return fail('ACCESS_DENIED', 'params.selection.permissionMode');
     const legacyClose = method === 'occupancy.close' && !('kind' in request.params);
     if (!legacyClose && !canAppointRole(tx, role)) return fail('NOT_FOUND', 'target.roleId');
     const current = tx.readRow(currentRef(role))?.value;
@@ -112,7 +115,8 @@ export function occupancyHandlers(services: OccupancyCommandPorts) {
       const previousDriver = occupied && readRegisteredAccount(tx, occupied.accountRef)?.account.registration.driverId;
       const previous = explicit ? readAccountBinding(tx, role, oldScope)?.selection ??
         (occupied && { accountRef: occupied.accountRef, model: occupied.model,
-          ...(occupied.reasoningEffort && { reasoningEffort: occupied.reasoningEffort }), ...(previousDriver && { driverId: previousDriver }) }) :
+          ...(occupied.reasoningEffort && { reasoningEffort: occupied.reasoningEffort }),
+          ...(occupied.permissionMode && { permissionMode: occupied.permissionMode }), ...(previousDriver && { driverId: previousDriver }) }) :
         previousSelection(tx, role, oldScope, occupied);
       const requested = accountIntent?.selection ?? ('selection' in params ? params.selection : undefined) ?? previous;
       if (!requested) return fail('NOT_FOUND', 'params.selection.accountRef');
@@ -125,12 +129,17 @@ export function occupancyHandlers(services: OccupancyCommandPorts) {
       if (registered?.suspectedIdentitySourceRef) return fail('EFFECT_UNKNOWN', 'account.identity');
       const driverId = registered?.account.registration.driverId ?? previous?.driverId;
       if (requested.driverId !== undefined && driverId !== requested.driverId) return fail('INVALID_ARGUMENT', 'params.selection.driverId');
+      const priorDriver = previous?.driverId ?? previousDriver ??
+        (previous && readRegisteredAccount(tx, previous.accountRef)?.account.registration.driverId);
+      if (caller.principal === 'role' && !accountIntent &&
+          typeof previous?.permissionMode === 'string' && priorDriver && driverId && driverId !== priorDriver)
+        return fail('ACCESS_DENIED', 'params.selection.accountRef');
       const merged = selectAccount({ ...requested, ...(driverId && { driverId }) },
         previous?.driverId === driverId || requested.accountRef === previous?.accountRef ? previous : undefined);
       // Only a selection this command names is checked. The role's own selection was checked when it was made.
       const named = !accountIntent && 'selection' in params && params.selection !== undefined;
       const checked = accountIntent?.selection ?? (named ? checkSelection(merged, registered && services.modelFacts?.(tx, registered.account)) : merged);
-      if ('invalid' in checked) return fail('INVALID_ARGUMENT', 'params.selection.' + checked.invalid);
+      if ('invalid' in checked) return fail('INVALID_ARGUMENT', 'params.selection.' + checked.invalid, checked.hint);
       const selection = checked;
       const mode = 'mode' in params && params.mode ? params.mode : 'clear';
       const deviceId = 'deviceId' in params ? params.deviceId : undefined;
@@ -144,7 +153,8 @@ export function occupancyHandlers(services: OccupancyCommandPorts) {
       if (settings.accountRef !== selection.accountRef || (deviceId && settings.execution.deviceId !== deviceId) ||
           (registered && !sameInstance(registered.account.registration.execution, settings.execution)) ||
           (typeof selection.model === 'string' && settings.model !== selection.model) ||
-          settings.reasoningEffort !== (selection.reasoningEffort ?? undefined))
+          settings.reasoningEffort !== (selection.reasoningEffort ?? undefined) ||
+          settings.permissionMode !== (selection.permissionMode ?? undefined))
         return fail('INVALID_ARGUMENT', 'params.selection');
       const binding = registered && (accountIntent ?? { role, scope, selection,
         version: (existingBinding?.version ?? 0) + 1, occupancyGeneration: record.generation });

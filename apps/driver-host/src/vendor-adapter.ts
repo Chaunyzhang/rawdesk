@@ -2,11 +2,11 @@ import { isDeepStrictEqual as equal } from 'node:util';
 import { codexAccountStatus } from './account-probe.js';
 import { randomUUID } from 'node:crypto';
 import type { ApprovalPending, HostSession, TerminalFailure, VendorRoundRef } from '@rawdesk/contracts/driver';
-import type { AgentModel, AuthenticatedRoundLink, ExecutionFrame, LiveExecution, SessionObservation } from '@rawdesk/contracts/harness';
+import type { AgentModel, AgentPermissionMode, AuthenticatedRoundLink, ExecutionFrame, LiveExecution, SessionObservation } from '@rawdesk/contracts/harness';
 import type { TreeOutput } from '@rawdesk/contracts/tree';
 import { AgyConnection } from '@rawdesk/driver-agy/acp';
 import { nonEmptyString, type Observation } from '@rawdesk/driver-agy/events';
-import { agyModelTable } from '@rawdesk/driver-agy/models';
+import { agyAsksOwner, agyModeTable, agyModelTable } from '@rawdesk/driver-agy/models';
 import { CodexAppServer, initializeCodex, openCodexThread, type CodexStdio } from '@rawdesk/driver-codex/app-server';
 import { fields, type Fields, type Evidence, type TurnBinding } from '@rawdesk/driver-codex/events';
 
@@ -17,6 +17,8 @@ interface Ports {
   session: HostSession; accountRef: string; cwd: string; systemPrompt: string; model?: string; url: string;
   // Codex takes it on each turn. agy carries the effort in its model ID; a selection never sets one for agy.
   reasoningEffort?: string;
+  // The Agent's own permission mode the role chose. Absent: the Agent's usual setup, and RawDesk answers its questions.
+  permissionMode?: string;
   live(frame: ExecutionFrame): { link: AuthenticatedRoundLink; execution: LiveExecution };
   resolveCredential?(ref: string, frame: ExecutionFrame): string | undefined | Promise<string | undefined>;
   childSession?(id: string): VendorRoundRef | undefined;
@@ -25,7 +27,7 @@ interface Ports {
   permissionsClosed?(): 'cancelled' | 'disconnected' | undefined;
   milestone(step: object): Promise<void>;
   // The model list agy reported while opening. Called before a model is set, so a wrong name still leaves the list.
-  observedModels?(observed: { models: AgentModel[]; sourceRef: string; executableVersion?: string }): void;
+  observedModels?(observed: { models: AgentModel[]; permissionModes?: AgentPermissionMode[]; sourceRef: string; executableVersion?: string }): void;
 }
 export class NativeResumeRefused extends Error {
   constructor(readonly reason: 'missingSession' | 'incompatible' | 'sessionMismatch', readonly sourceRef: string) { super(reason); }
@@ -86,7 +88,7 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
   };
   const generation = p.generation ?? p.resume?.generation ?? 1;
   let outputSequence = 0;
-  const agy = driver === 'agy' ? new AgyConnection({ session: p.session, vendorConnectionGeneration: generation, ...(p.childSession && { childSession: p.childSession }), ...(p.childTarget && { childTarget: p.childTarget }),
+  const agy = driver === 'agy' ? new AgyConnection({ session: p.session, vendorConnectionGeneration: generation, ...(agyAsksOwner(p.permissionMode) && { ownerAsk: true }), ...(p.childSession && { childSession: p.childSession }), ...(p.childTarget && { childTarget: p.childTarget }),
     resumeRefused: refused,
     resumedOther(id, sourceRef) { if (p.resume) pending.get(id)?.reject(new NativeResumeRefused('sessionMismatch', sourceRef)); },
     authorize(frame) { const { link, execution } = p.live(frame); return { link, live: execution }; },
@@ -216,16 +218,23 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
         if (typeof sessionId !== 'string') throw Error('Missing ACP session id');
         await p.milestone({ phase: 'sessionReady', sourceRef: ready.evidence.sourceRef, vendorSessionId: sessionId });
         const models = agyModelTable(ready.result.models, !resumeId);
+        const permissionModes = agyModeTable(ready.result.modes, !resumeId);
         const version = agy.handshake?.executableVersion;
-        if (models) p.observedModels?.({ models, sourceRef: ready.evidence.sourceRef, ...(version && { executableVersion: version }) });
+        if (models) p.observedModels?.({ models, ...(permissionModes && { permissionModes }), sourceRef: ready.evidence.sourceRef, ...(version && { executableVersion: version }) });
         let model = ready.result.models && fields(ready.result.models).currentModelId;
         if (p.model && model !== p.model) { await request(agy.setModel(sessionId, p.model)); model = p.model; }
+        const mode = ready.result.modes && fields(ready.result.modes).currentModeId;
+        if (p.permissionMode) {
+          if (mode !== p.permissionMode) await request(agy.setMode(sessionId, p.permissionMode));
+        } else if (resumeId && mode !== 'default' && permissionModes?.some(row => row.mode === 'default')) {
+          await request(agy.setMode(sessionId, 'default'));
+        }
         actualModel = nonEmptyString(model) ? model : undefined;
         return { sessionId, resumable: !!(agy.handshake?.resume || agy.handshake?.load), version,
           model: actualModel, handshake: agy.handshake!, modes: ready.result.modes, configOptions: ready.result.configOptions, sourceRef: ready.evidence.sourceRef };
       }
       await initializeCodex(io);
-      const thread = await openCodexThread(io, { cwd: p.cwd, ...(p.model && { model: p.model }), baseInstructions: p.systemPrompt,
+      const thread = await openCodexThread(io, { cwd: p.cwd, ...(p.model && { model: p.model }), ...(p.permissionMode && { permissionMode: p.permissionMode }), baseInstructions: p.systemPrompt,
         skillPaths: [], roleMcp: { name: 'rawdesk', url: p.url } }, p.resume?.vendorSessionId);
       codex = new CodexAppServer(io, { session: p.session, accountRef: p.accountRef, vendorConnectionGeneration: generation,
         live: p.live, claim: () => undefined, // SessionEndpoint persisted the claim before dispatch.
@@ -234,7 +243,7 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
         sessionEvent() { /* Captured in the verified raw stream even when no turn owns this frame. */ },
         credential: (ref, frame) => frame && p.resolveCredential?.(ref, frame),
       }, thread.threadId, p.resume ? 'resume' : 'start', p.meterCheckpoint,
-      typeof thread.model === 'string' && thread.model ? thread.model : undefined, p.reasoningEffort);
+      typeof thread.model === 'string' && thread.model ? thread.model : undefined, p.reasoningEffort, p.permissionMode);
       return { sessionId: thread.threadId, resumable: thread.persisted, version: typeof thread.cliVersion === 'string' ? thread.cliVersion : undefined,
         model: thread.model, cwd: thread.cwd, sandbox: thread.sandbox, approvalPolicy: thread.approvalPolicy,
         approvalsReviewer: thread.approvalsReviewer, sourceRef: thread.evidence.sourceRef };

@@ -23,7 +23,7 @@ export interface Prompt {
   cancelled: boolean;
 }
 export type PendingApproval = Omit<ApprovalPending, 'header'>;
-export function permissionRequest(id: RpcId, params: Fields, target: VendorRoundRef, sourceRef: string) {
+export function permissionRequest(id: RpcId, params: Fields, target: VendorRoundRef, sourceRef: string, ownerAsk?: boolean) {
   const tool = object(params.toolCall);
   if (id === '' || !nonEmptyString(tool?.toolCallId) || !nonEmptyString(tool.name) || !Array.isArray(params.options)) {
     throw new Error('Invalid session/request_permission toolCall or options');
@@ -33,7 +33,8 @@ export function permissionRequest(id: RpcId, params: Fields, target: VendorRound
   // Preserve the JSON-RPC ID type. A server request and a client prompt may have the same ID.
   const report: PendingApproval = { kind: 'driver.approvalPending', vendorRequestId: String(id),
     toolCallId: tool.toolCallId, toolName: tool.name, input, sourceRef, target,
-    parameterDigest: createHash('sha256').update(canonicalJson({ tool: tool.name, input })).digest('hex') };
+    parameterDigest: createHash('sha256').update(canonicalJson({ tool: tool.name, input })).digest('hex'),
+    ...(ownerAsk && { ownerAsk: true as const }) };
   return { report, id, options: params.options.map(object) };
 }
 

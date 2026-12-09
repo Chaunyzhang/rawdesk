@@ -6,9 +6,11 @@ import { checkExecutionFrame, type AuthenticatedRoundLink, type ExecutionFrame, 
 import { negotiate, sessionParameters, type AgySessionConfig } from './capabilities.js';
 import { nonEmptyString, object, permissionRequest, permissionResult, promptTerminal, type AgyPermission, type Fields,
   type Observation, type Prompt, type RpcId } from './events.js';
+import { agyModeTable } from './models.js';
 
 interface Session {
   models: string[];
+  modes?: string[];
   active?: Prompt;
   changing?: number;
   recovery?: { id: number; responseSequence?: number };
@@ -17,7 +19,7 @@ interface Session {
 }
 function session(): Session { return { models: [], tools: new Map() }; }
 
-type Setup = 'initialize' | 'session/new' | 'session/resume' | 'session/load' | 'session/set_model';
+type Setup = 'initialize' | 'session/new' | 'session/resume' | 'session/load' | 'session/set_model' | 'session/set_mode';
 type Pending = { method: Setup; sessionId?: string } | { method: 'session/prompt'; prompt: Prompt };
 export interface AcpHost {
   resumeRefused?(id: RpcId, error: unknown, sourceRef: string): void;
@@ -27,6 +29,8 @@ export interface AcpHost {
   childTarget?(sessionId: string, callId: string): VendorRoundRef | undefined;
   session: HostSession;
   vendorConnectionGeneration: number;
+  // A permission mode that asks was chosen for the role: agy's own questions go to the owner.
+  ownerAsk?: boolean;
   // The host supplies its independently authenticated live state and consumed permit.
   authorize(frame: ExecutionFrame): { link: AuthenticatedRoundLink; live: LiveExecution };
   // Enqueue one complete frame on this exact managed pipe in the current serial turn.
@@ -105,6 +109,15 @@ export class AgyConnection implements TrustedExecutionPort {
     return this.request({ method: 'session/set_model', sessionId }, { sessionId, modelId });
   }
 
+  // ACP session modes: only modes retained in s.modes (filtered by models.ts) may be selected.
+  setMode(sessionId: string, modeId: string) {
+    const s = this.sessions.get(sessionId);
+    if (!s || s.active || s.recovery || s.changing || s.ambiguousTail || !s.modes?.includes(modeId))
+      throw new Error('ACP mode not available at this boundary');
+    s.changing = this.nextId + 1;
+    return this.request({ method: 'session/set_mode', sessionId }, { sessionId, modeId });
+  }
+
   async execute(frame: ExecutionFrame): Promise<SendEvidence> {
     const { link, live } = this.host.authorize(frame);
     const error = checkExecutionFrame(link, frame, live);
@@ -121,6 +134,7 @@ export class AgyConnection implements TrustedExecutionPort {
       const pending = this.permissions.get(frame.originalRequestId);
       if (!pending || !equal(target, pending.report.target) || intent.toolCallId !== pending.report.toolCallId ||
           frame.parameterDigest !== pending.report.parameterDigest) return notSent;
+      if (intent.basis === 'ownerAnswer' && !pending.report.ownerAsk) throw new Error('ACCESS_DENIED');
       const cancel = ['expired', 'cancelled', 'invalid'].includes(intent.basis);
       const result = permissionResult(pending, intent.decision, cancel);
       this.permissions.delete(frame.originalRequestId);
@@ -215,7 +229,7 @@ export class AgyConnection implements TrustedExecutionPort {
         return s?.recovery ? [control, ...this.disconnect('Live ACP control interleaved with recovery')] : [control];
       }
       if (!owner && s?.ambiguousTail) throw new Error('Ambiguous permission after interrupted prompt');
-      const req = permissionRequest(id, params, owner ?? s!.active!.target, sourceRef);
+      const req = permissionRequest(id, params, owner ?? s!.active!.target, sourceRef, this.host.ownerAsk);
       if (this.permissions.has(req.report.vendorRequestId)) throw new Error('Duplicate live ACP permission id');
       this.permissions.set(req.report.vendorRequestId, req);
       const tracked = s!.tools.get(req.report.toolCallId);
@@ -242,7 +256,7 @@ export class AgyConnection implements TrustedExecutionPort {
     if (pending.method === 'initialize') {
       if (!result || frame.error) return [response, ...this.disconnect('ACP initialize failed')];
       this.negotiated = negotiate(result);
-    } else if (pending.method === 'session/set_model') {
+    } else if (pending.method === 'session/set_model' || pending.method === 'session/set_mode') {
       delete this.sessions.get(pending.sessionId!)!.changing;
     } else {
       const sessionId = pending.sessionId ?? result?.sessionId;
@@ -258,6 +272,9 @@ export class AgyConnection implements TrustedExecutionPort {
       if (result.models !== undefined) {
         const models = object(result.models)?.availableModels;
         s.models = Array.isArray(models) ? models.map(item => object(item)?.modelId).filter(nonEmptyString) : [];
+      }
+      if (result.modes !== undefined) {
+        s.modes = (agyModeTable(result.modes, false) ?? []).map(row => row.mode);
       }
       if (s.recovery) {
         if (s.recovery.id !== id) return [response, ...this.disconnect('Overlapping ACP session responses')];

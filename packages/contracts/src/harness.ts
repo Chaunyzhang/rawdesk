@@ -85,7 +85,7 @@ export type LiveExecution = Omit<ExecutionFrame, 'kind' | 'header' | 'intent'> &
   form?: D.FormPending;
   permission?: { basis: 'ownerDecision'; binding: ActionBinding; decision: ApprovalDecision;
     child?: D.SubagentRef; consumption?: ApprovalConsumption; nowMs: number }
-    | { basis: 'notListed' | 'expired' | 'cancelled' | 'invalid'; request: D.ApprovalPending; child?: D.SubagentRef };
+    | { basis: 'notListed' | 'ownerAnswer' | 'expired' | 'cancelled' | 'invalid'; request: D.ApprovalPending; child?: D.SubagentRef };
 };
 
 // Both frames have already passed their schema, including protocolMajor and requestId.
@@ -186,6 +186,7 @@ export function checkExecutionFrame(link: AuthenticatedRoundLink, frame: Executi
   if (!permission || permission.basis !== frame.intent.basis || !equal(permission.child, frame.intent.child)) return 'ACCESS_DENIED';
   if (permission.basis !== 'ownerDecision') {
     const { request } = permission;
+    if (permission.basis === 'ownerAnswer' && !request.ownerAsk) return 'ACCESS_DENIED';
     if (request.vendorRequestId !== frame.originalRequestId || request.toolCallId !== frame.intent.toolCallId || request.parameterDigest !== frame.parameterDigest ||
         !equal(request.target, frame.target)) return 'ACCESS_DENIED';
     return;

@@ -1261,6 +1261,11 @@ pub struct InboxItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub origin: Option<MailboxRef>,
 
+    /// Original tool call reference and full input for an execution.permissionPending card, so
+    /// the owner can inspect the complete request and jump straight to the round and tool call.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permission_request: Option<PermissionRequestRef>,
+
     #[serde(skip_serializing_if = "Option::is_none")]
     pub receipt: Option<ReceiptRef>,
 
@@ -1300,6 +1305,45 @@ pub struct InboxItem {
     pub visibility: Visibility,
 
     pub world_id: String,
+}
+
+/// Original tool call reference and full input for an execution.permissionPending card, so
+/// the owner can inspect the complete request and jump straight to the round and tool call.
+///
+/// Original tool call identity and full input attached to an execution.permissionPending
+/// card.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionRequestRef {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub child: Option<SubagentRef>,
+
+    pub input: HashMap<String, Option<serde_json::Value>>,
+
+    pub round: RoundRef,
+
+    pub tool_call_id: String,
+
+    pub tool_name: String,
+
+    pub vendor_request_id: String,
+}
+
+/// A native task ID is scoped to the vendor instance, session and its use generation. The
+/// enclosing target names the original parent round. For a nested task, parentTaskId and
+/// parentTaskGeneration identify its native parent in the same vendor instance and session.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentRef {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_task_generation: Option<i64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_task_id: Option<String>,
+
+    pub task_generation: i64,
+
+    pub task_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
