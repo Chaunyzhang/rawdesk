@@ -241,6 +241,7 @@ export function createTransactionEngine(
     let changed = false;
     // Letter completions take the commit's first ordinals; their transaction creates no facts.
     let completions = 0;
+    // Code that writes directly to current_rows via SQL (bypassing tx.apply) must not read that row back via tx.readRow in the same transaction.
     const txRowCache = new Map<string, CachedRow | null>();
     const stagedRows = new Map<string, { ref: RowRef; next: VersionedRow }>();
     const stagedEvents: Omit<ActivityEvent, 'commitSequence'>[] = [];
@@ -638,7 +639,6 @@ export function createTransactionEngine(
               (ref.domain === 'execution.mailInput' && typeof prevForReview?.value.attemptId === 'string' &&
                 rawVal.attemptId == null);
             if (!insertedNew) putRow.run(ref.domain, ref.id, next.version, serializedNext, commitSequence);
-            txRowCache.delete(key);
             let parsedNext: VersionedRow | undefined;
             stagedRows.set(key, {
               ref,
@@ -651,7 +651,7 @@ export function createTransactionEngine(
             } else if (closedWorkerReconciled) {
               const [msgId, roleId] = JSON.parse(ref.id) as [unknown, unknown];
               if (typeof msgId === 'string' && typeof roleId === 'string' &&
-                  readCommitted({ domain: 'organization.worker', id: roleId })?.value.archived === true) {
+                  readEffective({ domain: 'organization.worker', id: roleId })?.value.archived === true) {
                 enqueueMailReview().run(msgId);
               }
             }
@@ -662,7 +662,6 @@ export function createTransactionEngine(
             }
             deleteFact.run(ref.domain, ref.id);
             const key = rowKey(ref.domain, ref.id);
-            txRowCache.delete(key);
             stagedRows.delete(key);
           }
           for (const event of changes.events ?? []) {

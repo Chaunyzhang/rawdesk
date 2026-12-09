@@ -413,7 +413,13 @@ export function applyPendingMemoryReconciliation(
       const batchWritten = new Map<string, VersionedRow>();
       const batchTx: WriteTransaction = {
         ...tx,
-        readRow: (ref: RowRef) => batchWritten.get(JSON.stringify([ref.domain, ref.id])) ?? tx.readRow(ref),
+        readRow: (ref: RowRef) => {
+          const hit = batchWritten.get(JSON.stringify([ref.domain, ref.id]));
+          if (hit) return hit;
+          // Query SQLite directly without touching txRowCache so missing rows followed by putRow never leave stale negatives.
+          const row = stmts.readRow().get(ref.domain, ref.id) as { version: number; value_json: string } | undefined;
+          return row ? { version: Number(row.version), value: JSON.parse(String(row.value_json)) } : undefined;
+        },
       };
 
       // Phase 1 trial: blind originals & memory.original endpoints.

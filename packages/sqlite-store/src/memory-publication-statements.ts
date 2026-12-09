@@ -247,6 +247,7 @@ function buildStatements(db: DatabaseSync) {
   return {
     putRow,
     insertNewRow,
+    readRow: lazy(db, 'SELECT version, value_json FROM current_rows WHERE domain=? AND id=?'),
     hasPendingAny: lazy(db, 'SELECT 1 FROM memory_pending_sources LIMIT 1'),
     hasDomainRow: lazy(db, 'SELECT 1 FROM current_rows WHERE domain=? LIMIT 1'),
     hasBlindCommitted: lazy(db, 'SELECT 1 FROM memory_blind_originals WHERE conversation_id=? AND reply_id=?'),
