@@ -39,7 +39,7 @@ export interface ClaudeBootstrap {
   method: 'open' | 'adoptLive'; open: HarnessOpen; challenge: TreeChallenge; registration: EngineEndpointRegistration;
   config: {
     accountRef: string; accountConfigVersion: string; executable: string; configDir: string; model: string;
-    officialDefaultModel?: boolean;
+    officialDefaultModel?: boolean; reasoningEffort?: string; permissionMode?: string;
     systemPrompt: string; settingsVersion: string; account?: RegisteredAccount; authMode?: 'subscription' | 'apiKey'
   }; cwd: string; sockets: string; checkpoint: string; wrapperPath: string;
   workspaceIdentity: ResolvedWorkspace; credentialNames?: Record<string, string>;

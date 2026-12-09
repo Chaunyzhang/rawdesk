@@ -27,10 +27,13 @@ export interface IdleRound {
   configuration: string; systemPrompt?: string; through: number; cliSecret: string; occupancyGeneration: number;
 }
 
-// An open applies the occupant's model and effort. The profile can already carry a newer selection.
-function seated<T extends { reasoningEffort?: string }>(config: T, model: string, effort: unknown) {
-  const { reasoningEffort: _selected, ...rest } = config;
-  return { ...rest, model, ...(typeof effort === 'string' && { reasoningEffort: effort }) };
+// An open applies the occupant's model, effort and permission mode. The profile can already carry a newer selection.
+function seated<T extends { reasoningEffort?: string; permissionMode?: string }>(config: T, model: string,
+  seat: { reasoningEffort?: unknown; permissionMode?: unknown }) {
+  const { reasoningEffort: _selected, permissionMode: _mode, ...rest } = config;
+  const { reasoningEffort: effort, permissionMode: mode } = seat;
+  return { ...rest, model, ...(typeof effort === 'string' && { reasoningEffort: effort }),
+    ...(typeof mode === 'string' && { permissionMode: mode }) };
 }
 
 // The summary round continues the original session: on its live idle tree when that tree still matches,
@@ -61,7 +64,7 @@ function prepareSummaryInput({ options, db, idle, now = Date.now }: Pick<LocalRo
   const grants = canCarryCredentials ? Object.keys(credentials).map(credentialRef =>
     tx.readRow(grantRef({ ...scope, execution: options.instance, credentialRef }))?.version ?? 0) : [];
   const configuration = JSON.stringify([round.sessionId, round.occupancyGeneration, scope, seat.settingsVersion,
-    workspace, seat.model, seat.reasoningEffort, config.executable, config.configDir, config.accountConfigVersion,
+    workspace, seat.model, seat.reasoningEffort, seat.permissionMode, config.executable, config.configDir, config.accountConfigVersion,
     config.accountRef, config.driverVersion, config.sharedRoot, config.officialDefaultModel, config.authMode, credentials, grants]);
   const previous = idle.get(role.roleId);
   const reuse = previous?.configuration === configuration && previous.occupancyGeneration === seat.occupancyGeneration ? previous : undefined;
@@ -90,7 +93,7 @@ function prepareSummaryInput({ options, db, idle, now = Date.now }: Pick<LocalRo
       value: { contents: canonicalOwnerJSON(config) } } }] });
     // A different idle tree of this session must exit before a new tree resumes the vendor session.
     return { intent, scope, request, credentials, configuration, reuse, previous, systemPrompt: reuse?.systemPrompt ?? input.prompt,
-      config: seated(config, seat.model, seat.reasoningEffort), budget };
+      config: seated(config, seat.model, seat), budget };
   };
   return { request, budget, accountRef: config.accountRef, finish };
 }
@@ -151,6 +154,7 @@ export function prepareLocalInput({ options, db, idle, now }: Pick<LocalRoundDep
     execution: options.instance, accountRef: config.accountRef, accountConfigVersion: config.accountConfigVersion,
     accountWindowIds: config.windows.map(window => window.windowId), model,
     ...(config.reasoningEffort && { reasoningEffort: config.reasoningEffort }),
+    ...(config.permissionMode && { permissionMode: config.permissionMode }),
     driverVersion: config.driverVersion, grantVersion: 0, ruleVersion: 0,
   }, { hotReload: false, ...(appointed && !config.officialDefaultModel && { selectedModel: model }) });
   if (!holder) return;
@@ -169,7 +173,7 @@ export function prepareLocalInput({ options, db, idle, now }: Pick<LocalRoundDep
   const grants = canCarryCredentials ? Object.keys(credentials).map(credentialRef =>
     tx.readRow(grantRef({ ...scope, execution: options.instance, credentialRef }))?.version ?? 0) : [];
   const configuration = JSON.stringify([round.sessionId, round.occupancyGeneration, scope, bound.settingsVersion,
-    workspace, bound.model, bound.reasoningEffort, config.executable, config.configDir, config.accountConfigVersion,
+    workspace, bound.model, bound.reasoningEffort, bound.permissionMode, config.executable, config.configDir, config.accountConfigVersion,
     config.accountRef, config.driverVersion, config.sharedRoot, config.officialDefaultModel, config.authMode, credentials, grants]);
   const previous = idle.get(role.roleId);
   const priorIntent = typeof currentId === 'string' ? tx.readRow({ domain: 'execution.mailIntent', id: currentId })?.value as MailIntent | undefined : undefined;
@@ -203,7 +207,7 @@ export function prepareLocalInput({ options, db, idle, now }: Pick<LocalRoundDep
     const retiringTree = previous ?? (recoveryTree && !isDeepStrictEqual(recoveryTree, intent.tree)
       ? { tree: recoveryTree, occupancyGeneration: round.occupancyGeneration } : undefined);
     return { intent, scope, request, credentials, configuration, reuse, previous: retiringTree, systemPrompt,
-      config: seated(config, boundModel, bound.reasoningEffort), budget };
+      config: seated(config, boundModel, bound), budget };
   };
   return { request, budget, accountRef: config.accountRef, finish };
 }
@@ -233,6 +237,7 @@ export function preparePeerInput(db: DatabaseSync, tx: WriteTransaction, role: R
     execution: profile.execution, accountRef: profile.accountRef, accountConfigVersion: profile.accountConfigVersion,
     driverVersion: link.driverVersion ?? profile.driverVersion, model: seat.model, accountWindowIds: profile.accountWindowIds,
     ...(seat.reasoningEffort && { reasoningEffort: seat.reasoningEffort }),
+    ...(seat.permissionMode && { permissionMode: seat.permissionMode }),
     grantVersion: 0, ruleVersion: 0 }, { hotReload: false, selectedModel: seat.model }));
   const bound = tx.readRow({ domain: 'occupancy.current', id: role.roleId })?.value;
   if (!holder || holder.occupancyGeneration !== seat.occupancyGeneration ||

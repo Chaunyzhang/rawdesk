@@ -143,7 +143,7 @@ export function accountHandlers(ports: AccountCommandPorts) {
     decide(tx, wire, caller) {
       if (wire.method !== 'occupancy.selectAgent' || !validate(wire)) return failure(wire.commandId, 'INVALID_ARGUMENT', 'params');
       const request = wire as HarnessRequest<'occupancy.selectAgent'>;
-      const { commandId, target, params: { agent, scope, occupancyGeneration, mode, model, reasoningEffort } } = request;
+      const { commandId, target, params: { agent, scope, occupancyGeneration, mode, model, reasoningEffort, permissionMode } } = request;
       const denied = checkHarnessCaller(request, caller);
       if (denied) return failure(commandId, denied, 'target');
       const prior = readAccountBinding(tx, target, scope)?.selection;
@@ -158,12 +158,13 @@ export function accountHandlers(ports: AccountCommandPorts) {
         return rows.find(row => row.ref.domain === ref.domain && row.ref.id === ref.id)?.next ?? tx.readRow(ref);
       } };
       const selection = { accountRef: registered.result.accountRef, driverId: agent.driverId, ...(model !== undefined && { model }),
-        ...(reasoningEffort !== undefined && { reasoningEffort }) };
+        ...(reasoningEffort !== undefined && { reasoningEffort }), ...(permissionMode !== undefined && { permissionMode }) };
       const decision = bind.decide(staged, { ...request, method: 'occupancy.bindAccount',
         params: { scope, occupancyGeneration, selection, ...(mode && { mode }) } }, caller);
-      // This command takes the model and effort at the top of its params.
-      if ('error' in decision) return decision.error.location === 'params.selection.reasoningEffort'
-        ? failure(commandId, decision.error.code, 'params.reasoningEffort') : decision;
+      // This command takes the model, effort and permission mode at the top of its params.
+      if ('error' in decision) return decision.error.location === 'params.selection.reasoningEffort' ||
+        decision.error.location === 'params.selection.permissionMode'
+        ? failure(commandId, decision.error.code, decision.error.location.replace('selection.', '')) : decision;
       const { handoffId } = decision.result;
       return { changes: { ...decision.changes, rows: [...rows, ...(decision.changes.rows ?? [])] },
         status: decision.status, ...(handoffId && { actionId: handoffId }), result: { role: target, occupancyGeneration,

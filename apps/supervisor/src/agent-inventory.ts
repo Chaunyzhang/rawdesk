@@ -3,7 +3,7 @@ import { readFile, rename } from 'node:fs/promises';
 import { join, win32 } from 'node:path';
 import { localFailure } from '@rawdesk/device-transport/local';
 import type { InstanceAddress } from '@rawdesk/contracts/base';
-import type { AgentModel, AgentModelTable, LocalAgentList } from '@rawdesk/contracts/harness';
+import type { AgentModel, AgentModelTable, AgentPermissionMode, LocalAgentList } from '@rawdesk/contracts/harness';
 import { getValidator } from '@rawdesk/contracts/harness/validate';
 import { installedModels } from './account-probe.js';
 import { discoverAgents } from './agent-discovery.js';
@@ -88,7 +88,8 @@ async function publishProfiles(root: string, versionRoot: string, found: Found) 
 export type ModelEntry = { driverId: string; executable: string; configDir: string; executableVersion?: string; driverVersion?: string;
   subjectId?: string; table: AgentModelTable };
 type ModelRecord = { entries: Record<string, ModelEntry> };
-export type ProbeModels = (agent: Found[number]['agent']) => Promise<{ models: AgentModel[]; observedAtMs: number; sourceRef: string }>;
+export type ProbeModels = (agent: Found[number]['agent']) => Promise<{ models: AgentModel[]; permissionModes?: AgentPermissionMode[];
+  observedAtMs: number; sourceRef: string }>;
 
 export const agentModelsPath = (root: string) => join(root, 'agent-models.json');
 const modelWrites = new Map<string, Promise<unknown>>();
@@ -177,7 +178,8 @@ export async function refreshModels(root: string, found: Found, force: boolean, 
     else if (!answers.has(configRef)) table = prior?.table ?? before[configRef]?.table ?? unavailable('probeFailed');
     else {
       const answer = answers.get(configRef);
-      if (answer) table = { state: 'listed', models: answer.models, observedAtMs: answer.observedAtMs, sourceRef: answer.sourceRef,
+      if (answer) table = { state: 'listed', models: answer.models,
+        ...(answer.permissionModes?.length && { permissionModes: answer.permissionModes }), observedAtMs: answer.observedAtMs, sourceRef: answer.sourceRef,
         ...(agent.version && { executableVersion: agent.version }) };
       // A failed refresh of the same login and version keeps the last list, marked stale.
       else table = same && prior.table.state === 'listed' ? { ...prior.table, stale: true, reason: 'probeFailed' } : unavailable('probeFailed');
@@ -189,7 +191,8 @@ export async function refreshModels(root: string, found: Found, force: boolean, 
 // A session of this installation reported its list while opening. Only a non-empty list is recorded.
 // A restored session marks no default; the default a new session reported stays while that model is listed.
 export function recordObservedModels(root: string, installation: { configRef: string; driverId: string; executable: string;
-  configDir: string; driverVersion: string }, observed: { models: AgentModel[]; sourceRef: string; observedAtMs: number; executableVersion?: string }) {
+  configDir: string; driverVersion: string }, observed: { models: AgentModel[]; permissionModes?: AgentPermissionMode[]; sourceRef: string;
+  observedAtMs: number; executableVersion?: string }) {
   if (!observed.models.length) return Promise.resolve();
   const { configRef, ...installed } = installation;
   return updateModels(root, entries => {
@@ -201,7 +204,8 @@ export function recordObservedModels(root: string, installation: { configRef: st
       : observed.models;
     return { ...entries, [configRef]: { ...installed, ...(executableVersion && { executableVersion }),
       ...(prior?.subjectId && { subjectId: prior.subjectId }),
-      table: { state: 'listed', models, observedAtMs: observed.observedAtMs, sourceRef: observed.sourceRef,
+      table: { state: 'listed', models, ...(observed.permissionModes?.length && { permissionModes: observed.permissionModes }),
+        observedAtMs: observed.observedAtMs, sourceRef: observed.sourceRef,
         ...(executableVersion && { executableVersion }) } } };
   });
 }

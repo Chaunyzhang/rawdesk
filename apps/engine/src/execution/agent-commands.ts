@@ -114,9 +114,9 @@ export function roleAgentBindings(_root: string, world: WorldAddress, page: Worl
     const { current } = occupancyOf(tx, role, false);
     const scope = requestedScope && readExecutionScope(world.worldId, requestedScope);
     const effective = roleAgent(tx, role, scope);
-    const { agent, model, reasoningEffort, selection } = effective;
+    const { agent, model, reasoningEffort, permissionMode, selection } = effective;
     roles.push({ ...(agentView && agent && { agent, ...(model !== undefined && { model }),
-      ...(reasoningEffort !== undefined && { reasoningEffort }) }), role, scope: effective.selectionScope,
+      ...(reasoningEffort !== undefined && { reasoningEffort }), ...(permissionMode !== undefined && { permissionMode }) }), role, scope: effective.selectionScope,
       displayName: info.values.displayName ?? '未命名岗位', source: effective.source,
       ...(!agentView && selection && { selection }), bindingVersion: effective.version,
       occupancyGeneration: current?.sessionId ? Number(current.occupancyGeneration) : 0 });

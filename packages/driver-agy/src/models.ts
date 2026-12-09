@@ -1,4 +1,4 @@
-import type { AgentModel } from '@rawdesk/contracts/harness';
+import type { AgentModel, AgentPermissionMode } from '@rawdesk/contracts/harness';
 
 type Fields = Record<string, unknown>;
 const text = (value: unknown) => typeof value === 'string' && value ? value : undefined;
@@ -21,6 +21,27 @@ export function agyModelTable(models: unknown, newSession: boolean): AgentModel[
   }
   if (!table.size) return;
   const current = newSession ? text(state.currentModelId) : undefined;
+  if (current && table.has(current)) table.get(current)!.isDefault = true;
+  return [...table.values()];
+}
+
+// The modes field of an ACP session/new, session/resume or session/load reply: agy's own permission modes.
+// Each of them asks before some actions, so RawDesk puts those questions to the owner once a mode is chosen.
+// Only a new session's currentModeId is the mode agy starts in.
+export function agyModeTable(modes: unknown, newSession: boolean): AgentPermissionMode[] | undefined {
+  const state = object(modes);
+  if (!state || !Array.isArray(state.availableModes)) return;
+  const table = new Map<string, AgentPermissionMode>();
+  for (const item of state.availableModes) {
+    const row = object(item);
+    const mode = text(row?.id);
+    if (!mode || table.has(mode)) continue;
+    const displayName = text(row!.name);
+    table.set(mode, { mode, asks: true, ...(displayName && { displayName }),
+      ...(typeof row!.description === 'string' && { description: row!.description }) });
+  }
+  if (!table.size) return;
+  const current = newSession ? text(state.currentModeId) : undefined;
   if (current && table.has(current)) table.get(current)!.isDefault = true;
   return [...table.values()];
 }

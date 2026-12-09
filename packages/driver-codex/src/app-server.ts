@@ -1,4 +1,4 @@
-import { codexThreadPolicy } from './capabilities.js';
+import { codexAsksOwner, codexSandbox, codexThreadPolicy } from './capabilities.js';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual as equal } from 'node:util';
 import { canonicalJson } from '@rawdesk/contracts/base';
@@ -30,7 +30,9 @@ export async function initializeCodex(io: CodexStdio) {
   return response;
 }
 export type ThreadSettings = { cwd: string; model?: string; baseInstructions: string;
-  skillPaths: readonly string[]; roleMcp: { name: string; url: string } };
+  skillPaths: readonly string[]; roleMcp: { name: string; url: string };
+  // The role's chosen preset (codexPermissionModes). Absent runs Full Access, as before.
+  permissionMode?: string };
 export class CodexResumeRefused extends Error {
   constructor(readonly reason: 'sessionMismatch', readonly sourceRef: string, message = 'Codex resumed a different thread') {
     super(message);
@@ -41,7 +43,7 @@ export async function openCodexThread(io: CodexStdio, settings: ThreadSettings, 
   const baseInstructions = [settings.baseInstructions, ...skillPaths].join('\n');
   const { result, evidence } = await io.request(resumeId ? 'thread/resume' : 'thread/start', {
     ...(resumeId && { threadId: resumeId }), cwd: settings.cwd, ...(settings.model && { model: settings.model }),
-    ...codexThreadPolicy, baseInstructions,
+    ...codexThreadPolicy, sandbox: codexSandbox(settings.permissionMode), baseInstructions,
     config: { ['mcp_servers.' + roleMcp.name]: { url: roleMcp.url, enabled: true } },
   });
   const thread = fields(result.thread);
@@ -129,7 +131,9 @@ export class CodexAppServer implements TrustedExecutionPort {
   constructor(private readonly io: CodexStdio, private readonly host: CodexHost,
     readonly threadId: string, origin: 'start' | 'resume', checkpoint?: MeterCheckpoint, private threadModel?: string,
     // The selected reasoning effort. turn/start takes it; thread/start and thread/resume have no such field.
-    private readonly effort?: string) {
+    private readonly effort?: string,
+    // The role's chosen preset: which of Codex's own requests go to the owner.
+    private readonly permissionMode?: string) {
     if (checkpoint && checkpoint.threadId !== threadId) throw Error('Codex checkpoint thread mismatch');
     this.meter = new CodexMeter(checkpoint ?? { threadId }, origin === 'start');
   }
@@ -241,7 +245,8 @@ export class CodexAppServer implements TrustedExecutionPort {
         if (!questions) return this.unsupported(frame, evidence, binding.target);
         report = { kind: 'driver.formPending', ...base, session: this.host.session, fields: questions };
       } else if (permissionMethods.has(method)) {
-        report = { kind: 'driver.approvalPending', ...base, toolCallId: string(p.itemId), toolName: method, input: p };
+        report = { kind: 'driver.approvalPending', ...base, toolCallId: string(p.itemId), toolName: method, input: p,
+          ...(codexAsksOwner(this.permissionMode, method, p) && { ownerAsk: true as const }) };
       } else return this.unsupported(frame, evidence, binding.target);
       const prior = this.pending.get(vendorRequestId);
       if (prior && !prior.closed) {

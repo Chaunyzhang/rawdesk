@@ -71,6 +71,7 @@ function previousSelection(tx: TransactionReader, role: RoleAddress, scope: Exec
   if (selected?.accountRef === current.accountRef) return selected;
   const driverId = readRegisteredAccount(tx, current.accountRef)?.account.registration.driverId;
   return { accountRef: current.accountRef, model: current.model, ...(current.reasoningEffort && { reasoningEffort: current.reasoningEffort }),
+    ...(current.permissionMode && { permissionMode: current.permissionMode }),
     ...(driverId && { driverId }) };
 }
 
@@ -112,7 +113,8 @@ export function occupancyHandlers(services: OccupancyCommandPorts) {
       const previousDriver = occupied && readRegisteredAccount(tx, occupied.accountRef)?.account.registration.driverId;
       const previous = explicit ? readAccountBinding(tx, role, oldScope)?.selection ??
         (occupied && { accountRef: occupied.accountRef, model: occupied.model,
-          ...(occupied.reasoningEffort && { reasoningEffort: occupied.reasoningEffort }), ...(previousDriver && { driverId: previousDriver }) }) :
+          ...(occupied.reasoningEffort && { reasoningEffort: occupied.reasoningEffort }),
+          ...(occupied.permissionMode && { permissionMode: occupied.permissionMode }), ...(previousDriver && { driverId: previousDriver }) }) :
         previousSelection(tx, role, oldScope, occupied);
       const requested = accountIntent?.selection ?? ('selection' in params ? params.selection : undefined) ?? previous;
       if (!requested) return fail('NOT_FOUND', 'params.selection.accountRef');
@@ -144,7 +146,8 @@ export function occupancyHandlers(services: OccupancyCommandPorts) {
       if (settings.accountRef !== selection.accountRef || (deviceId && settings.execution.deviceId !== deviceId) ||
           (registered && !sameInstance(registered.account.registration.execution, settings.execution)) ||
           (typeof selection.model === 'string' && settings.model !== selection.model) ||
-          settings.reasoningEffort !== (selection.reasoningEffort ?? undefined))
+          settings.reasoningEffort !== (selection.reasoningEffort ?? undefined) ||
+          settings.permissionMode !== (selection.permissionMode ?? undefined))
         return fail('INVALID_ARGUMENT', 'params.selection');
       const binding = registered && (accountIntent ?? { role, scope, selection,
         version: (existingBinding?.version ?? 0) + 1, occupancyGeneration: record.generation });

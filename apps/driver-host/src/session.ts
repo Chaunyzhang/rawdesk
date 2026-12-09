@@ -3,9 +3,9 @@ import { isDeepStrictEqual } from 'node:util';
 import { canonicalJson, type EngineEndpointRegistration } from '@rawdesk/contracts/base';
 import type * as D from '@rawdesk/contracts/driver';
 import { getValidator } from '@rawdesk/contracts/driver/validate';
-import { openRoundDigest, type OpenRound, type SendEvidence } from '@rawdesk/contracts/harness';
+import { openRoundDigest, type ExecutionFrame, type OpenRound, type SendEvidence } from '@rawdesk/contracts/harness';
 import type { TreeIdentityReport, TreeOutput } from '@rawdesk/contracts/tree';
-import { parameterDigest, withdrawRequest, type AppliedConfig } from '@rawdesk/driver-claude/events';
+import { claudeAsksOwner, parameterDigest, withdrawRequest, type AppliedConfig } from '@rawdesk/driver-claude/events';
 import type { ClaudeLaunchEvidence } from '@rawdesk/driver-claude/capabilities';
 import { sendClaudeMail, translateClaudeControlLine } from '@rawdesk/driver-claude/control';
 import { claudeDriverVersion, startClaude, type SessionConfig, type TreeProcessPort,
@@ -454,7 +454,9 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
     signal.addEventListener('abort', onAbort, { once: true });
     try {
       signal.throwIfAborted();
-      const decision = await Promise.race([this.ports.decide(round.live.target, { ...call, signal }), aborted.promise]);
+      // In a mode that asks, the owner answers this call (the report carried ownerAsk); otherwise the host allows it.
+      const asked = claudeAsksOwner(this.config?.permissionMode) ? this.ownerAnswer(call.requestId) : undefined;
+      const decision = await Promise.race([asked ?? this.ports.decide(round.live.target, { ...call, signal }), aborted.promise]);
       signal.throwIfAborted();
       const live = this.store.snapshot().active?.live;
       if (!isDeepStrictEqual(live?.target, round.live.target) ||
@@ -472,7 +474,34 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
         this.engine.flush();
       }
       throw error;
-    } finally { signal.removeEventListener('abort', onAbort); }
+    } finally {
+      signal.removeEventListener('abort', onAbort);
+      this.ownerAnswers.delete(call.requestId);
+    }
+  }
+
+  // The owner's answers to Claude's own questions, by vendor request. An answer that arrives before the
+  // callback (a reattached CLI sends can_use_tool again) waits here for it.
+  private ownerAnswers = new Map<string, PromiseWithResolvers<'allow' | 'deny'>>();
+
+  private ownerAnswer(id: string): Promise<PermissionDecision> {
+    let waiting = this.ownerAnswers.get(id);
+    if (!waiting) this.ownerAnswers.set(id, waiting = Promise.withResolvers<'allow' | 'deny'>());
+    return waiting.promise.then(answer => answer === 'allow' ? { behavior: 'allow' }
+      : { behavior: 'deny', message: '老板没有同意这一步，未执行。' });
+  }
+
+  // The engine's ownerAnswer reply for a request still pending on this round.
+  answerOwner(frame: ExecutionFrame): SendEvidence {
+    const { intent } = frame;
+    if (intent.kind !== 'permissionReply' || intent.basis !== 'ownerAnswer') throw new Error('Expected an owner answer');
+    const live = this.store.snapshot().active?.live;
+    if (!live?.pendingRequests.some(item => item.vendorRequestId === frame.originalRequestId && item.toolCallId === intent.toolCallId))
+      return { state: 'notSent', sourceRef: frame.header.requestId };
+    let waiting = this.ownerAnswers.get(frame.originalRequestId);
+    if (!waiting) this.ownerAnswers.set(frame.originalRequestId, waiting = Promise.withResolvers<'allow' | 'deny'>());
+    waiting.resolve(intent.decision);
+    return { state: 'possiblySent', sourceRef: frame.header.requestId };
   }
 
   // can_use_tool after a background subagent's PreToolUse was allowed. Its R1 entry was admitted.

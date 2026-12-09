@@ -38,6 +38,8 @@ export interface SessionProtocol {
   engine: EngineLink;
   accountProbe?: boolean;
   identityAnchor?: boolean;
+  // The permissionReply encoder takes only replies to requests this host reported with ownerAsk.
+  ownerAskOnly?: boolean;
   prepareOpen(frame: OpenRound, current: () => void): Promise<PreparedOpen>;
   encoders: Partial<Record<Command, Encoder>>;
   output?: ProtocolOutput;
@@ -49,7 +51,8 @@ export interface SessionProtocol {
 
 function protocolCapabilities(protocol: SessionProtocol): D.DriverCapabilities {
   return {
-    permissionReply: !!protocol.encoders.permissionReply,
+    permissionReply: !!protocol.encoders.permissionReply && !protocol.ownerAskOnly,
+    ...(protocol.ownerAskOnly && protocol.encoders.permissionReply && { ownerAskReply: true }),
     formReply: !!protocol.encoders.formReply,
     interrupt: !!protocol.encoders.interrupt,
     intervene: !!protocol.encoders.intervene,
@@ -64,8 +67,12 @@ export function claudeProtocol(session: HostedSession<OpenRound>): SessionProtoc
     engine: session.engine,
     accountProbe: true,
     identityAnchor: true,
+    // Claude's own questions under a mode that asks; PreToolUse answers stay on the SDK callback.
+    ownerAskOnly: true,
     prepareOpen: (frame, current) => session.prepareOpen(frame, current),
-    encoders: { async stopSubagent(frame) {
+    encoders: { async permissionReply(frame) {
+      return session.answerOwner(frame);
+    }, async stopSubagent(frame) {
       if (frame.intent.kind !== 'stopSubagent') throw Error('Expected original child stop');
       return session.stopTask(frame.intent.child.taskId, frame.header.requestId);
     }, async intervene(frame, connection) {

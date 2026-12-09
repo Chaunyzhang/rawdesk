@@ -3,8 +3,8 @@ import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { officialEnvironment } from '@rawdesk/contracts/harness';
-import { listClaudeModels } from '@rawdesk/driver-claude/models';
-import { codexLaunchArgs } from '@rawdesk/driver-codex/capabilities';
+import { claudePermissionModes, listClaudeModels } from '@rawdesk/driver-claude/models';
+import { codexLaunchArgs, codexPermissionModes } from '@rawdesk/driver-codex/capabilities';
 import { listCodexModels } from '@rawdesk/driver-codex/models';
 
 type Config = { driverId: string; executable: string; configDir: string };
@@ -60,6 +60,9 @@ export async function queryInstalledModels(input: string) {
       environment: await officialEnvironment('claude', config.configDir, cwd) });
   } else if (config.driverId === 'codex') models = await codexModels(config, cwd);
   else throw Error('This Agent has no model query');
+  // Claude and Codex fix their permission modes in the driver; neither reports them.
+  const permissionModes = config.driverId === 'claude' ? claudePermissionModes :
+    codexPermissionModes.map(({ sandbox: _sandbox, ...mode }) => mode);
   const method = config.driverId === 'claude' ? 'initialize' : 'model/list';
-  process.stdout.write(JSON.stringify({ models, observedAtMs, sourceRef: config.driverId + '/' + method + '/' + randomUUID() }));
+  process.stdout.write(JSON.stringify({ models, permissionModes, observedAtMs, sourceRef: config.driverId + '/' + method + '/' + randomUUID() }));
 }

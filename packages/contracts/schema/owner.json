@@ -490,7 +490,7 @@
           "examples": [
             "approval", "budget.alert", "decision", "execution.ACCOUNT_LOGIN_REQUIRED",
             "execution.ACCOUNT_QUOTA_EXHAUSTED", "execution.VENDOR_ERROR", "execution.accountMissing",
-            "execution.formPending", "execution.invalidReport", "material", "organization.changed",
+            "execution.formPending", "execution.invalidReport", "execution.permissionPending", "material", "organization.changed",
             "question", "runtime.failed"
           ]
         },
