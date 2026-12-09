@@ -101,7 +101,6 @@ function roster(world: WorldAddress, snapshot: WorldSnapshot): CreatedOrganizati
     .map(object => ({ address: { ...world, roleId: object.subject.id }, displayName: object.values.displayName! }));
   const worldObject = objects.find(item => item.subject.kind === 'world');
   const workspace = (worldObject?.values.office ?? organization.row.value.office) as WorkspaceRef | undefined;
-  if (!workspace) throw new Error('Missing organization workspace');
   const installedPresets = readInstalledPresets(reader).map(entry => ({
     presetId: entry.presetId,
     version: entry.version,
@@ -112,7 +111,7 @@ function roster(world: WorldAddress, snapshot: WorldSnapshot): CreatedOrganizati
     world,
     version: organization.row.version,
     roles,
-    workspace,
+    ...(workspace !== undefined && { workspace }),
     structure: {
       objects,
       ...(installedPresets.length > 0 && { installedPresets }),

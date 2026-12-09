@@ -4,7 +4,7 @@ import type { CommandError, WorldAddress, ExecutionScope, FailedReceipt, Message
 import type { HarnessSelection } from '@rawdesk/contracts/harness';
 import { accountBindingRef, inheritedBindingChange, readAccountBinding, readRegisteredAccount } from '@rawdesk/occupancy/accounts';
 import type {
-  OrganizationObject, OrganizationRevision, OrganizationSubject, RevisionList, RoleAvatarRef, RoleSettings,
+  ObjectSettings, OrganizationObject, OrganizationRevision, OrganizationSubject, RevisionList, RoleAvatarRef, RoleSettings,
 } from '@rawdesk/contracts/organization';
 import type { InboxItem } from '@rawdesk/contracts/owner';
 import type { SessionToken } from '@rawdesk/contracts/work';
@@ -77,7 +77,7 @@ function changedFields(previous: OrganizationObject | undefined, state: Organiza
   if (previous?.archived !== state.archived && (previous || state.archived)) changes.push('archived');
   const oldSettings = previous?.settings ?? {};
   const newSettings = state.settings ?? {};
-  const settings = new Set([...Object.keys(oldSettings), ...Object.keys(newSettings)] as (keyof RoleSettings)[]);
+  const settings = new Set([...Object.keys(oldSettings), ...Object.keys(newSettings)] as (keyof ObjectSettings)[]);
   changes.push(...[...settings].filter(key => !isDeepStrictEqual(oldSettings[key], newSettings[key])).map(key => 'settings.' + key));
   return changes;
 }
@@ -264,7 +264,26 @@ function changeObject(tx: WriteReader, request: Mutation, caller: OrganizationCa
       if (next) state.avatar = next;
       else delete state.avatar;
     }
-    state.values = restored?.values ?? { ...previous.values, ...request.params.changes };
+    const nextValues: Record<string, unknown> = { ...previous.values };
+    if (!restored && incoming) {
+      for (const [key, value] of Object.entries(incoming)) {
+        if (value === undefined) continue;
+        if ((key === 'office' && subject.kind !== 'world') ||
+            (key === 'roots' && subject.kind !== 'node') ||
+            (key === 'defaultRoot' && subject.kind !== 'role')) {
+          return failure(commandId, 'INVALID_ARGUMENT', 'params.changes.' + key);
+        }
+        if (value === null) {
+          if (key !== 'office' && key !== 'roots' && key !== 'defaultRoot') {
+            return failure(commandId, 'INVALID_ARGUMENT', 'params.changes.' + key);
+          }
+          delete nextValues[key];
+        } else {
+          nextValues[key] = value;
+        }
+      }
+    }
+    state.values = restored?.values ?? (nextValues as OrganizationObject['values']);
     state.archived = restored?.archived ?? previous.archived;
     if (restored && !state.archived && subject.kind === 'role' && organizationWorker(tx, subject.id)?.archived) {
       return failure(commandId, 'INVALID_ARGUMENT', 'params.restoreVersion.archived');
@@ -286,10 +305,25 @@ function changeObject(tx: WriteReader, request: Mutation, caller: OrganizationCa
       }
     }
   } else {
+    if (subject.kind === 'world') return failure(commandId, 'INVALID_ARGUMENT', 'params.subject');
     const settings = restored ? restored.settings : request.params.settings;
+    const prefix = restored ? 'params.restoreVersion.' : 'params.settings.';
     if (settings) {
-      const invalid = validateSettings(settings, skill => !!tx.readRow(skillVersionRef(skill)));
-      if (invalid) return failure(commandId, 'INVALID_ARGUMENT', (restored ? 'params.restoreVersion.' : 'params.settings.') + invalid);
+      if (subject.kind === 'role') {
+        if (Object.hasOwn(settings, 'businessRules')) {
+          return failure(commandId, 'INVALID_ARGUMENT', prefix + 'businessRules');
+        }
+        const invalid = validateSettings(settings as RoleSettings, skill => !!tx.readRow(skillVersionRef(skill)));
+        if (invalid) return failure(commandId, 'INVALID_ARGUMENT', prefix + invalid);
+      } else {
+        const extra = Object.keys(settings).find(key => key !== 'businessRules');
+        if (extra !== undefined) {
+          return failure(commandId, 'INVALID_ARGUMENT', prefix + extra);
+        }
+        if (typeof settings.businessRules !== 'string') {
+          return failure(commandId, 'INVALID_ARGUMENT', prefix + 'businessRules');
+        }
+      }
       state.settings = settings;
       if (restored || !isDeepStrictEqual(settings, previous.settings)) state.settingsVersion = state.version;
     } else {
@@ -457,7 +491,7 @@ export const organizationReadPort: OrganizationReadPort = {
   settings(tx, role, scope, _relationId, version) {
     if (!sameWorld(tx.world, role) || scope.worldId !== tx.world.worldId) return;
     const state = atVersion(tx, { kind: 'role', id: role.roleId }, version);
-    return state?.settings && { version: state.settingsVersion!, value: state.settings };
+    return state?.settings && { version: state.settingsVersion!, value: state.settings as RoleSettings };
   },
 };
 
