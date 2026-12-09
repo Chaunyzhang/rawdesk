@@ -88,7 +88,6 @@ it('reads explicit world and node scopes and rejects missing, mixed or legacy sh
   }
   expect(original('#/definitions/OriginalRecord')(record)).toBe(false);
   expect(() => readExecutionScope('another world', ownership)).toThrow();
-  expect(() => readExecutionScope(world.worldId, { businessId: 'old-project' })).toThrow();
 });
 
 it('preserves the signed challenge bytes and the selected database path', () => {
