@@ -141,7 +141,7 @@ const marked = (status: string): status is 'waiting' | 'running' => status === '
  * 成员：业务里的岗位（负责人在前，按上下级排，同侧栏二级页）和临时 Worker。行首是用的那家 Agent，下面一行写“负责人”“上级 X”（负责人的上级在业务外，比如 CEO，也写）、
  * Worker 写“临时 Worker · X 派出”；点了开那个人的岗位设置（Worker 的岗位设置写“设置沿用 X”）
  */
-function Member({ id, name, line, status, harness }: { id: string; name: string; line: string; status: string; harness: string }) {
+function Member({ id, name, line, status, harness }: { id: string; name: string; line: string; status: string; harness?: string | undefined }) {
   const act = useActions();
   const icons = useAgentIcons();
   return (
@@ -155,7 +155,7 @@ function Member({ id, name, line, status, harness }: { id: string; name: string;
         </>
       }
     >
-      <AgentLogo harness={harness} src={icons[harness as keyof typeof icons]} />
+      {harness && <AgentLogo harness={harness} src={icons[harness as keyof typeof icons]} />}
       <span className={styles['who']}>
         <Text tone="primary" truncate>{name}</Text>
         <Text role="caption" tone="tertiary" truncate>{line}</Text>

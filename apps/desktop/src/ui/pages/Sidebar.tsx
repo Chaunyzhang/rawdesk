@@ -26,7 +26,7 @@ function Role({ row, current, templates }: { row: RoleRow; current: string; temp
     <>
       <ListRow
         onClick={() => act?.open(row.id)}
-        leading={<AgentLogo harness={row.harness} src={icons[row.harness as keyof typeof icons]} />}
+        leading={row.harness ? <AgentLogo harness={row.harness} src={icons[row.harness as keyof typeof icons]} /> : <span aria-hidden="true" />}
         trailing={<Mark status={row.status} />}
         {...(row.id === current ? { selected: true } : {})}
         {...(act ? { action: menu.button, active: menu.active, onContextMenu: menu.context } : {})}
@@ -50,7 +50,7 @@ function Workers({ rows, current }: { rows: WorkerRow[]; current: string }) {
         <ListRow
           key={row.id}
           onClick={() => act?.open(row.id)}
-          leading={<AgentLogo harness={row.harness} src={icons[row.harness as keyof typeof icons]} />}
+          leading={row.harness ? <AgentLogo harness={row.harness} src={icons[row.harness as keyof typeof icons]} /> : <span aria-hidden="true" />}
           trailing={<Mark status={row.status} />}
           {...(row.id === current ? { selected: true } : {})}
         >

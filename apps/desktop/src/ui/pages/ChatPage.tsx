@@ -377,7 +377,7 @@ export function ChatPage({ sidebar, chat, detail, role, modal, focus = 0 }: { si
               <Button variant="ghost" size="sm" onClick={() => setPages(pages + 1)}>更早的 {earlier} 轮</Button>
             </div>
           )}
-          {shown.length === 0 && (
+          {shown.length === 0 && chat.agent !== 'missing' && (
             <div className={styles['empty']}>
               <EmptyState icon={Bot} title={`和 ${chat.role.name} 说点什么`} />
             </div>
@@ -403,6 +403,27 @@ export function ChatPage({ sidebar, chat, detail, role, modal, focus = 0 }: { si
                 </Surface>
               ))}
             </section>
+          )}
+          {chat.agent === 'missing' && (
+            <div className={styles['empty']}>
+              <Surface variant="panel" className={styles['unconnected']}>
+                <EmptyState
+                  icon={Bot}
+                  title="未连接 Agent"
+                  action={
+                    <Button
+                      variant="primary"
+                      onClick={() => {
+                        if (chat.roleId) act?.open(chat.roleId);
+                        act?.roleSettings('agent');
+                      }}
+                    >
+                      连接…
+                    </Button>
+                  }
+                />
+              </Surface>
+            </div>
           )}
         </div>
       </div>

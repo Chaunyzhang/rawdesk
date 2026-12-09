@@ -41,7 +41,7 @@ function RoleLine({ role, view, note, worker }: { role: OrgRole; view: OrgView; 
     <div className={styles[`depth${Math.min(role.depth, 3)}`]}>
       <ListRow
         onClick={() => act?.open(role.id)}
-        leading={<AgentLogo harness={role.harness} src={icons[role.harness as keyof typeof icons]} />}
+        leading={role.harness ? <AgentLogo harness={role.harness} src={icons[role.harness as keyof typeof icons]} /> : <span aria-hidden="true" />}
         trailing={<StatusDot status={role.status} />}
         {...(act ? { action: menu.button, active: menu.active, onContextMenu: menu.context } : {})}
       >

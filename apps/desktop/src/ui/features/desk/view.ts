@@ -55,8 +55,8 @@ export interface RoleRow extends RoleView {
   workers: number;
   /** 在组里第几层：0 是组里没有上级的，下级每层 +1（架构页按层缩进；侧栏不缩进，老板 2026-12-06） */
   depth: number;
-  /** 用的哪家 Agent（harness 原名，没选过当 claude）：侧栏行首画这家的图标 */
-  harness: string;
+  /** 用的哪家 Agent（harness 原名）；没选 Agent 时没有，侧栏和架构页行首留空 */
+  harness?: string;
 }
 
 /** 侧栏只标这两种（老板 2026-12-04 定，Spec §7）；待核对、暂停、在等、空闲都不标 */
@@ -65,8 +65,8 @@ const sidebarMarks: readonly SidebarMark[] = ['waiting', 'running'];
 
 /** 侧栏里的一个临时 Worker（老板 2026-12-06：在“临时 Worker”块里逐个列出没归档的） */
 export interface WorkerRow extends RoleView {
-  /** 用的哪家 Agent：自己没设就跟派它的岗位 */
-  harness: string;
+  /** 用的哪家 Agent：自己没设就跟派它的岗位；都没选 Agent 时没有 */
+  harness?: string;
   /** 派它的岗位名 */
   parent: string;
 }
@@ -159,12 +159,15 @@ export function sidebarView(w: World, level?: string): SidebarView {
   for (const x of w.workers.workers) if (!x.worker.archived) dispatched.set(x.worker.initiatorRole.roleId, (dispatched.get(x.worker.initiatorRole.roleId) ?? 0) + 1);
 
   const roles = org?.roles ?? [];
-  const row = (id: string, depth: number): RoleRow => ({
-    ...view(id, roles.find((r) => r.address.roleId === id)?.displayName ?? id),
-    workers: dispatched.get(id) ?? 0,
-    depth,
-    harness: harnessName(w, id) ?? 'claude',
-  });
+  const row = (id: string, depth: number): RoleRow => {
+    const harness = harnessName(w, id);
+    return {
+      ...view(id, roles.find((r) => r.address.roleId === id)?.displayName ?? id),
+      workers: dispatched.get(id) ?? 0,
+      depth,
+      ...(harness ? { harness } : {}),
+    };
+  };
   /** 一组岗位按上下级排：先放组里没有上级（或上级不在组里）的，每个后面接它在组里的下级 */
   const ordered = (ids: string[]): RoleRow[] => {
     const inGroup = new Set(ids);
@@ -190,11 +193,12 @@ export function sidebarView(w: World, level?: string): SidebarView {
     .filter((x) => !x.worker.archived)
     .map((x) => {
       const id = x.worker.role.roleId;
+      const harness = harnessName(w, id);
       const row: WorkerRow = {
         id,
         name: x.displayName,
         status: agentStatus(w.occupancy.get(id) ?? x.occupancy),
-        harness: harnessName(w, id) ?? 'claude',
+        ...(harness ? { harness } : {}),
         parent: roleName(w, x.worker.initiatorRole.roleId),
       };
       return { row, business: businessOf.get(ownerOf(w, id)) };
@@ -251,10 +255,12 @@ function businessName(w: World, id: string): string | undefined {
  * 还没选 Agent 的是 undefined
  */
 export function agentOf(w: World, id: string): AgentSeat | undefined {
+  if (w.agents?.get(id) === 'missing') return undefined;
   const own = w.seats?.get(id);
   if (own?.driverId) return own;
   const parent = w.workers.workers.find((x) => x.worker.role.roleId === id)?.worker.initiatorRole.roleId;
-  const inherited = parent ? w.seats?.get(parent) : undefined;
+  if (!parent || w.agents?.get(parent) === 'missing') return undefined;
+  const inherited = w.seats?.get(parent);
   return inherited?.driverId ? inherited : undefined;
 }
 
@@ -693,7 +699,7 @@ export interface ChatView {
   asks: CardView[];
   /** 这个岗位还开着的系统提醒（execution.*）：对话页顶上的横幅 */
   reminders: ReminderView[];
-  /** 下一轮用的 Agent 和模型（agents.bindings）；临时 Worker 没有，输入框旁不显示（Spec §3 对话 · 切模型） */
+  /** 下一轮用的 Agent 和模型（agents.bindings）；还没选 Agent 和临时 Worker 没有，输入框旁不显示（Spec §3 对话 · 切模型） */
   model?: { harness: string; model: string; effort: string };
   /** 岗位选的那家 Agent 能选的权限模式和现在选的哪种（current 空 = 没选，Agent 照它原来的设置跑）；那家没报就没有 */
   permission?: { modes: PermissionMode[]; current: string };
@@ -1356,13 +1362,14 @@ export function chatView(w: World): ChatView {
   };
 }
 
-/** 下一轮用的 Agent 和模型（agents.bindings）；没选 Agent 时按 Claude Code、模型空（账号默认）。临时 Worker 不显示 */
+/** 下一轮用的 Agent 和模型（agents.bindings）；岗位没选 Agent（取不到 driverId）和临时 Worker 不给，输入框旁不显示 */
 function modelOf(w: World, roleId: string): { model: NonNullable<ChatView['model']> } | Record<string, never> {
   if (w.workers.workers.some((x) => x.worker.role.roleId === roleId)) return {};
   const object = w.organization.worlds[0]?.structure?.objects.find((o) => o.subject.kind === 'role' && o.subject.id === roleId);
   if (!object) return {};
   const used = agentOf(w, roleId);
-  return { model: { harness: used?.driverId ?? 'claude', model: used?.model ?? '', effort: used?.reasoningEffort ?? '' } };
+  if (!used?.driverId) return {};
+  return { model: { harness: used.driverId, model: used.model ?? '', effort: used.reasoningEffort ?? '' } };
 }
 
 /** 岗位选的那家 Agent 能选的权限模式和现在选的哪种；那家没报（或还没选 Agent）就没有，界面不出。临时 Worker 不显示 */
@@ -1828,8 +1835,8 @@ export function companySettingsView(w: World): CompanySettingsView {
 
 /** 业务里的一个岗位（业务设置 › 基本 › 成员） */
 export interface MemberView extends RoleView {
-  /** 用的哪家 Agent（harness 原名） */
-  harness: string;
+  /** 用的哪家 Agent（harness 原名）；没选 Agent 时没有 */
+  harness?: string;
   /** 负责人：业务里没有上级（或上级不在这个业务里）的岗位 */
   leader: boolean;
   /** 上级岗位（可以在业务外，比如公司直属的 CEO）；没有是 undefined */
@@ -1838,8 +1845,8 @@ export interface MemberView extends RoleView {
 
 /** 业务里的一个临时 Worker（业务设置 › 基本 › 成员）：设置沿用派它的岗位 */
 export interface MemberWorkerView extends RoleView {
-  /** 用的哪家 Agent：自己没设就跟派它的岗位 */
-  harness: string;
+  /** 用的哪家 Agent：自己没设就跟派它的岗位；都没选 Agent 时没有 */
+  harness?: string;
   /** 派它的岗位 */
   parent: { id: string; name: string };
 }
@@ -1879,11 +1886,11 @@ export function businessSettingsView(w: World, id: string): BusinessSettingsView
   const boss = (roleId: string) => edges.find((e) => e.to.id === roleId)?.from.id;
   const roles: MemberView[] = (group?.roles ?? []).map((r) => {
     const up = boss(r.id);
-    return { id: r.id, name: r.name, status: r.status, harness: r.harness, leader: r.depth === 0, ...(up ? { supervisor: { id: up, name: roleName(w, up) } } : {}) };
+    return { id: r.id, name: r.name, status: r.status, ...(r.harness ? { harness: r.harness } : {}), leader: r.depth === 0, ...(up ? { supervisor: { id: up, name: roleName(w, up) } } : {}) };
   });
   const workers: MemberWorkerView[] = (group?.workers ?? []).map((x) => {
     const parent = w.workers.workers.find((y) => y.worker.role.roleId === x.id)?.worker.initiatorRole.roleId ?? '';
-    return { id: x.id, name: x.name, status: x.status, harness: x.harness, parent: { id: parent, name: roleName(w, parent) } };
+    return { id: x.id, name: x.name, status: x.status, ...(x.harness ? { harness: x.harness } : {}), parent: { id: parent, name: roleName(w, parent) } };
   });
   const usage = usageView(w);
   const budget = usage.businesses.find((b) => b.id === id);
@@ -2040,7 +2047,7 @@ export function statsView(_w: World, range: StatsRange): StatsView {
 /** 架构页上的一个岗位：和侧栏同一种行（Agent 图标、按上下级缩进） */
 export interface OrgRole extends RoleView {
   depth: number;
-  harness: string;
+  harness?: string;
 }
 
 export interface OrgView {
@@ -2060,22 +2067,25 @@ export function orgView(w: World): OrgView {
   const s = sidebarView(w);
   const roles = [...s.top, ...s.businesses.flatMap((b) => b.roles)];
   const nameOf = (id: string) => roles.find((r) => r.id === id)?.name ?? id;
-  const harnessOf = (id: string) => roles.find((r) => r.id === id)?.harness ?? 'claude';
-  const strip = ({ id, name, status, depth, harness }: RoleRow): OrgRole => ({ id, name, status, depth, harness });
+  const harnessOf = (id: string) => roles.find((r) => r.id === id)?.harness;
+  const strip = ({ id, name, status, depth, harness }: RoleRow): OrgRole => ({ id, name, status, depth, ...(harness ? { harness } : {}) });
   return {
     company: s.company,
     top: s.top.map(strip),
     businesses: s.businesses.map((b) => ({ id: b.id, name: b.name, roles: b.roles.map(strip) })),
     workers: w.workers.workers
       .filter((x) => !x.worker.archived)
-      .map((x) => ({
-        id: x.worker.role.roleId,
-        name: x.displayName,
-        status: agentStatus(x.occupancy),
-        depth: 0,
-        harness: harnessOf(x.worker.initiatorRole.roleId),
-        parent: nameOf(x.worker.initiatorRole.roleId),
-      })),
+      .map((x) => {
+        const harness = harnessName(w, x.worker.role.roleId) ?? harnessOf(x.worker.initiatorRole.roleId);
+        return {
+          id: x.worker.role.roleId,
+          name: x.displayName,
+          status: agentStatus(x.occupancy),
+          depth: 0,
+          ...(harness ? { harness } : {}),
+          parent: nameOf(x.worker.initiatorRole.roleId),
+        };
+      }),
     templates: roles.map((r) => ({ id: r.id, name: r.name })),
     models: Object.fromEntries(roles.map((r) => [r.id, modelOf(w, r.id).model?.model ?? ''])),
   };

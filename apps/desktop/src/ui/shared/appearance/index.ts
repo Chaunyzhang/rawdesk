@@ -152,4 +152,4 @@ const subscribe = (f: () => void) => {
 };
 
 /** 当前的外观选择和实际生效的深浅、动效；换了就重画 */
-export const useAppearance = (): Appearance => useSyncExternalStore(subscribe, () => state);
+export const useAppearance = (): Appearance => useSyncExternalStore(subscribe, () => state, () => state);
