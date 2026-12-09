@@ -6,6 +6,7 @@ import type { CommandEnvelope, WorldAddress, InstanceAddress, WorkspaceRef } fro
 import { controlClockMs } from '@rawdesk/diagnostics/control-timing';
 import type { engineAt } from '@rawdesk/device-transport/local';
 import { mailboxPlatform, deliverySample } from '../../stage-2/task-wire/mailbox-platform.js';
+import { mailboxCompanyIds } from '../../stage-2/task-wire/mailbox-proof.js';
 import { expect } from 'vitest';
 
 type Client = ReturnType<typeof engineAt>;
@@ -57,7 +58,7 @@ export type ProgressWait = <T>(files: string[], label: string, check: () => T) =
 
 export async function measureDeliveries(client: Client, world: WorldAddress, workspace: WorkspaceRef, db: DatabaseSync, root: string, hotCount: number, waitFor: ProgressWait) {
   const role = { ...world, roleId: 'raw' }, cfg = join(root, 'account');
-  const scopeId = createHash('sha256').update(JSON.stringify([world.worldId, 'default', 'node', 'business'])).digest('hex');
+  const scopeId = mailboxCompanyIds(world.worldId).nodeId;
   const completed = db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='occupancy.attempt' AND value_json->>'$.terminalSourceId' IS NOT NULL");
   const samples: Record<string, number>[] = [];
   const evidence = [];

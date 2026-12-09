@@ -13,7 +13,7 @@ import type {
 } from '@rawdesk/contracts/owner';
 import { changeWorldTrust, trustRef, type worldPairings } from '@rawdesk/privacy/device-trust';
 import { resolveGrantItems } from '@rawdesk/owner-inbox/item';
-import { canCarryCredentialGrant, readInstalledPresets, readNodeScopeCapabilities } from '@rawdesk/organization/world-preset';
+import { canCarryCredentialGrant, readNodeScopeCapabilities } from '@rawdesk/organization/world';
 import { grantDomains, grantRef, grantTargetId, listGrants, setGrant, type GrantRowsSnapshot } from '@rawdesk/privacy/grant';
 import { execute } from './execute.js';
 import type { AuthenticatedCaller, DomainChanges, RowRef, TransactionPort, TransactionReader, WriteTransaction } from './ports.js';
@@ -275,9 +275,9 @@ export function settingsWrite<Result extends Record<string, unknown>>(
         }
       }
       try {
-        const business = apply(tx, decisionId);
-        return { status: 'applied', result: business.result, changes: {
-          ...business.changes, rows: [...rows, ...business.changes.rows ?? []],
+        const outcome = apply(tx, decisionId);
+        return { status: 'applied', result: outcome.result, changes: {
+          ...outcome.changes, rows: [...rows, ...outcome.changes.rows ?? []],
         } };
       } catch (error) {
         if (error instanceof Error && 'code' in error && typeof error.code === 'string' && Object.hasOwn(domainRetry, error.code))
@@ -310,9 +310,9 @@ function applyOwnerChange(writer: TransactionPort, command: WireCommandEnvelope,
       const expected = challengeRequest(command, target.targetId);
       const { decision, changes } = ownerAuthorization(command, caller, control, target, now)
         .consume(tx, control!, expected, command.params.proof as SignedProof);
-      let business: DomainChanges | FailedReceipt;
+      let outcome: DomainChanges | FailedReceipt;
       try {
-        business = change(tx, decision);
+        outcome = change(tx, decision);
       } catch (error) {
         // Domain ports that return only changes may throw a wire error code. Keep
         // database and programming errors on the transaction's rollback path.
@@ -321,10 +321,10 @@ function applyOwnerChange(writer: TransactionPort, command: WireCommandEnvelope,
         const location = 'location' in error && typeof error.location === 'string' ? error.location : command.method;
         return failed(command.commandId, error.code as ErrorCode, location);
       }
-      if ('error' in business) return business;
+      if ('error' in outcome) return outcome;
       return {
         status: 'applied', result: { decisionId: decision.decisionId, version: expected.targetVersion + 1 },
-        changes: { ...business, rows: [...changes.rows!, ...(business.rows ?? [])] },
+        changes: { ...outcome, rows: [...changes.rows!, ...(outcome.rows ?? [])] },
       };
     },
   });
@@ -334,17 +334,15 @@ export function grantChanges(tx: TransactionReader, grant: SetResourceGrantParam
   if (grant.worldId !== tx.world.worldId) {
     throw new OwnerDenial('INVALID_ARGUMENT', 'grant.worldId');
   }
-  const installed = readInstalledPresets(tx);
-  if (installed.length > 0) {
-    if (grant.scope === 'world') {
-      if (!canCarryCredentialGrant(installed, { kind: 'world' })) {
-        throw new OwnerDenial('INVALID_ARGUMENT', 'grant.scope');
-      }
-    } else {
-      const caps = typeof grant.scopeId === 'string' ? readNodeScopeCapabilities(tx, grant.scopeId) : undefined;
-      if (!caps || !caps.canCarryCredential) {
-        throw new OwnerDenial('INVALID_ARGUMENT', 'grant.scopeId');
-      }
+  if (grant.scope === 'world') {
+    if (!canCarryCredentialGrant({ kind: 'world' })) {
+      throw new OwnerDenial('INVALID_ARGUMENT', 'grant.scope');
+    }
+  } else {
+    const scopeId = typeof grant.scopeId === 'string' ? grant.scopeId : '';
+    const caps = scopeId ? readNodeScopeCapabilities(tx, scopeId) : undefined;
+    if (!caps || caps.archived || !caps.carriesCredentials) {
+      throw new OwnerDenial('INVALID_ARGUMENT', 'grant.scopeId');
     }
   }
   return { rows: [...setGrant(tx, grant, decision).rows,

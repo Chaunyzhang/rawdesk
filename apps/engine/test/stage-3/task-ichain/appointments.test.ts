@@ -108,7 +108,7 @@ it('copies the creator’s registered selection, accepts an explicit replacement
     sessions: {} as never, artifacts: {} as never })['organization.spawnWorker'];
   for (const [id, expected, placement] of [['default-worker', parent, {}], ['chosen-worker', override, { ...host, selection: override }]] as const) {
     const receipt = execute(f.writer, { protocolMajor: 1, commandId: id, method: 'organization.spawnWorker', target: editor,
-      params: { displayName: id, presetRoleKey: editor.roleId, ...placement } }, actor, spawn);
+      params: { displayName: id, baseRoleId: editor.roleId, ...placement } }, actor, spawn);
     if ('error' in receipt) throw Error(JSON.stringify(receipt.error));
     const worker = (receipt.result as Worker).role;
     f.write(tx => {

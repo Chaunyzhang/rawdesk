@@ -7,7 +7,7 @@ import type {
 } from '@rawdesk/contracts/organization';
 import type { OperationTypes } from '@rawdesk/contracts/organization/operations';
 import type { SessionToken } from '@rawdesk/contracts/work';
-import type { InstalledPresetRecord } from '@rawdesk/organization/world-preset';
+import type { Org } from '@rawdesk/contracts/organization';
 import type { AuthenticatedCaller, TransactionReader } from './ports.js';
 
 type VersionedMethod = 'organization.update' | 'organization.archive' | 'organization.reviseSettings';
@@ -59,9 +59,9 @@ export interface OrganizationRows {
     world: WorldAddress;
     office?: WorkspaceRef;
     builtinRawRoleId: string;
-    installedPresets: InstalledPresetRecord[];
   };
-  'organization.business': { world: WorldAddress; workspace?: WorkspaceRef; roots?: WorkspaceRoots };
+  'organization.org': Org;
+  'organization.node': { world: WorldAddress; workspace?: WorkspaceRef; roots?: WorkspaceRoots };
   'organization.revision': OrganizationRevision;
   'extensions.skillVersion': InstalledSkillVersion;
 }

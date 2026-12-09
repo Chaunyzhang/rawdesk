@@ -1,8 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { expect, afterEach, describe, it } from 'vitest';
 import { registered } from '@rawdesk/artifact-store/delivery';
 import { accountHandlers } from '@rawdesk/command-runtime/account-commands';
 import { assignmentHandlers, workDirectory } from '@rawdesk/command-runtime/assignment-commands';
@@ -32,13 +31,12 @@ import type { OrganizationRevision, RevisionList } from '@rawdesk/contracts/orga
 import type { SessionToken, Worker } from '@rawdesk/contracts/work';
 import { assignOccupant } from '@rawdesk/occupancy/attempt';
 import { accountBindingChange, registerAccount } from '@rawdesk/occupancy/accounts';
-import { worldAddressFor } from '@rawdesk/organization/preset';
+import { companyLikeApplySteps, companyLikeIds } from '@rawdesk/organization/fixtures/company-like';
 import { organizationObject, organizationRef } from '@rawdesk/organization/relations';
 import {
   BUILTIN_RAW_ROLE_ID,
-  defaultWorldPreset,
-  stablePresetObjectId,
-} from '@rawdesk/organization/world-preset';
+  worldAddressFor,
+} from '@rawdesk/organization/world';
 import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
 import { openWorldDatabase, watermark } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
@@ -52,7 +50,6 @@ import { groups, worldSessions } from '../../../src/runtime/readers.js';
 import { readRoster } from '../../../src/runtime/world-runtime.js';
 import { readWorldView } from '../../../src/runtime/world-views.js';
 
-const presetsDir = fileURLToPath(new URL('../../../../../presets/', import.meta.url));
 const instance = { deviceId: 'mac-org1', instanceId: 'inst-org1' };
 const owner: AuthenticatedCaller = {
   source: instance,
@@ -109,7 +106,7 @@ function setupWorld(worldTag: string) {
     commandId: 'create-' + worldTag,
     method: 'organization.create',
     target: instance,
-    params: { presetId: 'default', workspace: office },
+    params: { workspace: office },
   };
   const world = worldAddressFor(createReq, owner);
   const db = openWorldDatabase({ path: ':memory:', world });
@@ -123,7 +120,7 @@ function setupWorld(worldTag: string) {
     endpoint: { instanceRoot: root, instanceId: instance.instanceId },
     launch: 'launch-' + worldTag,
     buildId: 'build-org1',
-    presets: presetsDir,
+    presets: '',
     build: { buildId: 'build-org1', artifactDigest: 'a'.repeat(64) },
     previous: [],
   };
@@ -141,7 +138,7 @@ function setupWorld(worldTag: string) {
   writeFileSync(join(root, 'execution.json'), JSON.stringify({ accounts: { claude: profile } }));
 
   const mail = mailHandlers(
-    presetsDir,
+    undefined,
     world,
     root,
     () => ({ kind: 'account', accountRef: 'acct-default', model: 'model-1' }),
@@ -164,11 +161,21 @@ function setupWorld(worldTag: string) {
   };
   const created = exec(createReq, owner);
   expect(created.status).toBe('applied');
+  const applyRequestId = 'org1-' + worldTag;
+  const applied = exec({
+    protocolMajor: 1,
+    commandId: 'apply-' + worldTag,
+    method: 'organization.apply',
+    target: world,
+    params: { requestId: applyRequestId, steps: companyLikeApplySteps() },
+  }, owner);
+  expect(applied.status).toBe('applied');
 
-  const businessNodeId = stablePresetObjectId(world.worldId, 'default', 'node', 'business');
-  const leaderId = stablePresetObjectId(world.worldId, 'default', 'role', 'leader');
-  const pmId = stablePresetObjectId(world.worldId, 'default', 'role', 'pm');
-  const workerId = stablePresetObjectId(world.worldId, 'default', 'role', 'worker');
+  const ids = companyLikeIds(world.worldId, applyRequestId);
+  const businessNodeId = ids.nodeId;
+  const leaderId = ids.leadId;
+  const pmId = ids.coordinatorId;
+  const workerId = ids.executorId;
   const businessScope: ExecutionScope = { scope: 'node', worldId: world.worldId, scopeId: businessNodeId };
   const worldScope: ExecutionScope = { scope: 'world', worldId: world.worldId };
   const roleAddr = (roleId: string): RoleAddress => ({ ...world, roleId });
@@ -254,12 +261,12 @@ function setupWorld(worldTag: string) {
 }
 
 describe('Task-org1 engine proofs (#20 & #22)', () => {
-  it('#20 injects node businessRules exactly once for Leader, PM, Worker, and spawned temp Worker; rejects role businessRules via handlers & MCP', async () => {
+  it('#20 injects node rules exactly once for Leader, PM, Worker, and spawned temp Worker; rejects role rules via handlers & MCP', async () => {
     const f = setupWorld('rules-20');
-    const orgCmd = organizationHandlers(defaultWorldPreset);
+    const orgCmd = organizationHandlers();
     const nodeRule = '【业务规则-ORG1-唯一】外发数据必须附带原始单号与来源。';
 
-    // 1. Set businessRules on the business node.
+    // 1. Set rules on the node.
     const setRule = execute(
       f.writer,
       {
@@ -270,7 +277,7 @@ describe('Task-org1 engine proofs (#20 & #22)', () => {
         expectedVersion: 1,
         params: {
           subject: { kind: 'node', id: f.businessNodeId },
-          settings: { businessRules: nodeRule },
+          settings: { rules: nodeRule },
         },
       },
       owner,
@@ -278,7 +285,7 @@ describe('Task-org1 engine proofs (#20 & #22)', () => {
     );
     expect(setRule).toMatchObject({ status: 'applied', result: { version: 2 } });
 
-    // 2. Spawn a temporary Worker under the same business node (by leader session).
+    // 2. Spawn a temporary Worker under the same node (by leader session).
     const leaderToken = f.asRole(f.leader, f.businessScope, 'leader');
     const leaderCaller = sessionCaller(leaderToken.session);
     const spawnRes = f.exec(
@@ -289,7 +296,7 @@ describe('Task-org1 engine proofs (#20 & #22)', () => {
         target: f.leader,
         params: {
           displayName: '临时核查专员',
-          presetRoleKey: 'worker',
+          baseRoleId: f.worker.roleId,
         },
       },
       leaderCaller,
@@ -327,8 +334,8 @@ describe('Task-org1 engine proofs (#20 & #22)', () => {
         return { commandId: 'read-' + tag, status: 'applied', commitSequence: rtx.commitSequence, result: {} };
       });
       expect(countOccurrences(seenInput!.prompt, nodeRule)).toBe(expectedCount);
-      if (expectedCount === 1) expect(seenInput!.businessRulesVersion).toBe(2);
-      else expect(seenInput!.businessRulesVersion).toBeUndefined();
+      if (expectedCount === 1) expect(seenInput!.rulesVersion).toBe(2);
+      else expect(seenInput!.rulesVersion).toBeUndefined();
 
       if (expectedCount === 1) {
         const mailCmd: WireCommandEnvelope = {
@@ -373,7 +380,7 @@ describe('Task-org1 engine proofs (#20 & #22)', () => {
         ...prevLeaderRow.value,
         organization: {
           ...prevLeaderOrg,
-          settings: { ...(prevLeaderOrg.settings ?? {}), businessRules: '禁止读取的旧岗位规则' },
+          settings: { ...(prevLeaderOrg.settings ?? {}), rules: '禁止读取的旧岗位规则', businessRules: '禁止读取的旧岗位规则' },
         },
       });
       const promptAfter = settingsFor(wtx, f.leader, { scope: f.businessScope }).prompt;
@@ -395,14 +402,14 @@ describe('Task-org1 engine proofs (#20 & #22)', () => {
           method: 'organization.reviseSettings',
           target: f.world,
           expectedVersion: leaderVer(),
-          params: { subject: { kind: 'role', id: f.leader.roleId }, settings: { businessRules: 'illegal' } },
+          params: { subject: { kind: 'role', id: f.leader.roleId }, settings: { rules: 'illegal' } },
         },
         owner,
         orgCmd['organization.reviseSettings'],
       ),
     ).toMatchObject({
       status: 'failed',
-      error: { code: 'INVALID_ARGUMENT', location: 'params.settings.businessRules' },
+      error: { code: 'INVALID_ARGUMENT', location: 'params.settings.rules' },
     });
     expect(
       execute(
@@ -413,7 +420,7 @@ describe('Task-org1 engine proofs (#20 & #22)', () => {
           method: 'organization.reviseSettings',
           target: f.world,
           expectedVersion: 2,
-          params: { subject: { kind: 'node', id: f.businessNodeId }, settings: { businessRules: 'ok', prompt: 'illegal' } },
+          params: { subject: { kind: 'node', id: f.businessNodeId }, settings: { rules: 'ok', prompt: 'illegal' } },
         },
         owner,
         orgCmd['organization.reviseSettings'],
@@ -447,7 +454,7 @@ describe('Task-org1 engine proofs (#20 & #22)', () => {
           values: { displayName: '负责人' },
           archived: false,
           settingsVersion: 99,
-          settings: { prompt: '正常', businessRules: '历史遗留坏规则' },
+          settings: { prompt: '正常', rules: '历史遗留坏规则' },
           version: 99,
         },
         summary: {
@@ -456,7 +463,7 @@ describe('Task-org1 engine proofs (#20 & #22)', () => {
           previousVersion: 1,
           author: { ...f.world, kind: 'owner', subjectId: 'boss' },
           itemId: 'rev-bad',
-          changedFields: ['settings.businessRules'],
+          changedFields: ['settings.rules'],
         },
       });
       return { commandId: 'seed-bad-rev', status: 'applied', commitSequence: wtx.commitSequence, result: {} };
@@ -478,7 +485,7 @@ describe('Task-org1 engine proofs (#20 & #22)', () => {
       ),
     ).toMatchObject({
       status: 'failed',
-      error: { code: 'INVALID_ARGUMENT', location: 'params.restoreVersion.businessRules' },
+      error: { code: 'INVALID_ARGUMENT', location: 'params.restoreVersion.rules' },
     });
     expect(f.commitSeq()).toBe(seqBeforeRestore);
     expect(beforeSeq).toBeLessThan(seqBeforeRestore);
@@ -512,26 +519,28 @@ describe('Task-org1 engine proofs (#20 & #22)', () => {
     };
 
     const mcpSeqBefore = f.commitSeq();
-    for (const badSettings of [{ businessRules: '禁止' }, { prompt: '正常', businessRules: '混合禁止' }]) {
-      const mcpErr = await mcpCall(
-        'organization_revise_settings',
-        {
-          target: f.world,
-          expectedVersion: leaderVer(),
-          params: { subject: { kind: 'role', id: f.leader.roleId }, settings: badSettings },
-        },
-        true,
-      );
-      expect(mcpErr).toMatchObject({
-        error: { code: 'INVALID_ARGUMENT', location: '/params/settings/businessRules' },
-      });
+    for (const badField of ['rules', 'businessRules'] as const) {
+      for (const badSettings of [{ [badField]: '禁止' }, { prompt: '正常', [badField]: '混合禁止' }]) {
+        const mcpErr = await mcpCall(
+          'organization_revise_settings',
+          {
+            target: f.world,
+            expectedVersion: leaderVer(),
+            params: { subject: { kind: 'role', id: f.leader.roleId }, settings: badSettings },
+          },
+          true,
+        );
+        expect(mcpErr).toMatchObject({
+          error: { code: 'INVALID_ARGUMENT', location: `/params/settings/${badField}` },
+        });
+      }
     }
     expect(f.commitSeq()).toBe(mcpSeqBefore);
 
     const mcpNodeOk = await mcpCall('organization_revise_settings', {
       target: f.world,
       expectedVersion: 2,
-      params: { subject: { kind: 'node', id: f.businessNodeId }, settings: { businessRules: nodeRule } },
+      params: { subject: { kind: 'node', id: f.businessNodeId }, settings: { rules: nodeRule } },
     });
     expect(mcpNodeOk).toMatchObject({ status: 'applied', result: { version: 3 } });
 
@@ -600,7 +609,9 @@ describe('Task-org1 engine proofs (#20 & #22)', () => {
           kind: 'node',
           id: 'biz-two',
           displayName: '独立业务二',
-          nodeKind: 'business',
+          nodeType: 'unit',
+          carriesBudget: true,
+          carriesCredentials: true,
           executionScope: { scope: 'node', worldId: f.world.worldId, scopeId: 'biz-two' },
           roots: { preferredRoot: secondNodeRoot, roots: [{ kind: 'folder', workspace: secondNodeRoot }] },
         },
@@ -880,7 +891,7 @@ describe('Task-org1 engine proofs (#20 & #22)', () => {
         commandId: 'spawn-n2-worker',
         method: 'organization.spawnWorker',
         target: node2LeadAddr,
-        params: { displayName: '二组专员', presetRoleKey: 'worker' },
+        params: { displayName: '二组专员', baseRoleId: f.worker.roleId },
       },
       node2Caller,
     );

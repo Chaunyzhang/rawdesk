@@ -14,6 +14,8 @@ import type { OccupancyStatus } from '@rawdesk/contracts/round';
 import { engineAt, listenLocal, socketDirectory } from '@rawdesk/device-transport/local';
 import { expect, it, vi } from 'vitest';
 
+const { companyLikeApplySteps, companyLikeIds } = await import(new URL('../../../../../packages/domains/organization/test/fixtures/company-like.ts', import.meta.url).href);
+
 const repo = fileURLToPath(new URL('../../../../../', import.meta.url));
 const run = promisify(execFile);
 
@@ -122,7 +124,7 @@ it.skipIf(process.platform !== 'darwin')('configures and reads wakeups through t
     });
     engineExited = once(engine, 'exit');
     const ready = Promise.race([once(engine, 'message'), engineExited.then(() => { throw Error('Engine exited before registration'); })]);
-    engine.send({ instance, endpoint, launch, presets: join(repo, 'presets'), previous: [], buildId: instance.instanceId,
+    engine.send({ instance, endpoint, launch, presets: '', previous: [], buildId: instance.instanceId,
       build: { buildId: 'test', artifactDigest: '1'.repeat(64) } });
     await ready;
 
@@ -134,11 +136,13 @@ it.skipIf(process.platform !== 'darwin')('configures and reads wakeups through t
       expect(receipt).toMatchObject({ status: expect.stringMatching(/^(applied|received)$/) });
       return { result: receipt.result as T, commitSequence: receipt.commitSequence };
     }
-    const { result: { world, roles } } = await setup<{ world: WorldAddress; roles: { address: RoleAddress; displayName: string }[] }>(
-      'organization.create', instance, { presetId: 'default', workspace });
-    const roleBy = (displayName: string) => roles.find(entry => entry.displayName === displayName)!.address;
-    const pm = roleBy('PM');
-    const leader = roleBy('Leader');
+    const { result: { world } } = await setup<{ world: WorldAddress; roles: { address: RoleAddress; displayName: string }[] }>(
+      'organization.create', instance, { workspace });
+    const applyRequestId = 'wakeups-org';
+    await setup('organization.apply', world, { requestId: applyRequestId, steps: companyLikeApplySteps() });
+    const ids = companyLikeIds(world.worldId, applyRequestId);
+    const pm = { ...world, roleId: ids.coordinatorId };
+    const leader = { ...world, roleId: ids.leadId };
     const bindings = await client.query({ protocolMajor: 1, commandId: randomUUID(), method: 'agents.bindings', target: world, params: {} }) as {
       roles: { role: RoleAddress; scope: { scope: 'world'; worldId: string } | { scope: 'node'; worldId: string; scopeId: string } }[];
     };

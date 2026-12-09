@@ -11,7 +11,7 @@ import {
 import { occupancyOf } from '@rawdesk/occupancy/close-worker';
 import { organizationObject } from '@rawdesk/organization/relations';
 import { canAppointRole } from '@rawdesk/organization/workers';
-import { readInstalledPresets, readNodeScopeCapabilities } from '@rawdesk/organization/world-preset';
+import { readNodeScopeCapabilities } from '@rawdesk/organization/world';
 import type { CommandHandler } from './execute.js';
 import { checkHarnessCaller, type HarnessRequest } from './harness-ports.js';
 import type { AuthenticatedCaller, DomainChanges, TransactionReader } from './ports.js';
@@ -89,10 +89,10 @@ export function accountHandlers(ports: AccountCommandPorts) {
     const scope = readExecutionScope(tx.world.worldId, request.params.scope);
     if (!canAppointRole(tx, target)) return failure(commandId, 'NOT_FOUND', 'target.roleId');
     if (scope.scope === 'node') {
-      const business = organizationObject(tx, { kind: 'node', id: scope.scopeId });
-      if (!business || business.archived) return failure(commandId, 'NOT_FOUND', 'params.scope.scopeId');
-      const installed = readInstalledPresets(tx);
-      if (installed.length > 0 && !readNodeScopeCapabilities(tx, scope.scopeId)?.canCarryExecutionScope) {
+      const node = organizationObject(tx, { kind: 'node', id: scope.scopeId });
+      if (!node || node.archived) return failure(commandId, 'NOT_FOUND', 'params.scope.scopeId');
+      const caps = readNodeScopeCapabilities(tx, scope.scopeId);
+      if (!caps || !caps.canCarryExecutionScope) {
         return failure(commandId, 'INVALID_ARGUMENT', 'params.scope.scopeId');
       }
     }

@@ -26,7 +26,7 @@ const { accountHandlers } = engineRequire('@rawdesk/command-runtime/account-comm
   accountHandlers: (ports: unknown) => Record<string, unknown>;
 };
 const { organizationHandlers } = engineRequire('@rawdesk/command-runtime/organization-commands') as {
-  organizationHandlers: (preset: unknown) => Record<string, unknown>;
+  organizationHandlers: () => Record<string, unknown>;
 };
 const { executeSetGrant, issueOwnerChallenge } = engineRequire('@rawdesk/command-runtime/owner-authorize') as {
   issueOwnerChallenge: (writer: unknown, command: unknown, caller: unknown, control: unknown, now?: () => number) => { status: string; result?: Record<string, unknown> };
@@ -45,13 +45,10 @@ const { assignOccupant } = engineRequire('@rawdesk/occupancy/attempt') as {
 const { registerAccount } = engineRequire('@rawdesk/occupancy/accounts') as {
   registerAccount: (tx: unknown, reg: Record<string, unknown>) => { result: { accountRef: string }; changes: { rows: unknown[] } };
 };
-const { worldAddressFor } = engineRequire('@rawdesk/organization/preset') as {
+const { worldAddressFor, readNodeScopeCapabilities, canCarryCredentialGrant } = engineRequire('@rawdesk/organization/world') as {
   worldAddressFor: (req: unknown, caller: unknown) => { deviceId: string; instanceId: string; worldId: string };
-};
-const { parseWorldPreset, readNodeScopeCapabilities, canCarryCredentialGrant } = engineRequire('@rawdesk/organization/world-preset') as {
-  parseWorldPreset: (raw: unknown) => Record<string, unknown>;
-  readNodeScopeCapabilities: (tx: unknown, nodeId: string) => { canCarryBudget: boolean; canCarryCredential: boolean; canCarryExecutionScope: boolean } | undefined;
-  canCarryCredentialGrant: (installed: unknown, target: { kind: 'world' } | { kind: 'node'; presetId: string; nodeKind: string }) => boolean;
+  readNodeScopeCapabilities: (tx: unknown, nodeId: string) => { carriesBudget: boolean; carriesCredentials: boolean; canCarryExecutionScope: boolean } | undefined;
+  canCarryCredentialGrant: (tx: unknown, target: { kind: 'world' } | { kind: 'node'; scopeId: string }) => boolean;
 };
 const { grantRef, grantTargetId } = engineRequire('@rawdesk/privacy/grant') as {
   grantRef: (scope: Record<string, unknown>) => { domain: string; id: string };
@@ -72,7 +69,7 @@ const { canCarryScopeCredentials } = engineRequire(join(repoRoot, 'apps/engine/t
   canCarryScopeCredentials: (tx: unknown, scope: Record<string, unknown>) => boolean;
 };
 const { mailHandlers } = engineRequire(join(repoRoot, 'apps/engine/target/src/runtime/mail-routes.js')) as {
-  mailHandlers: (presets: string, world: unknown) => (method: string) => unknown;
+  mailHandlers: (presets: string | undefined, world: unknown) => (method: string) => unknown;
 };
 const { triggerHandlers } = engineRequire(join(repoRoot, 'apps/engine/target/src/execution/triggers.js')) as {
   triggerHandlers: (now: () => number) => Record<string, unknown>;
@@ -109,7 +106,7 @@ it('verifies generated TS/Rust Worker has provenance without parent and zero leg
   const legacyBusinessInference: string[] = [];
   for (const file of srcFiles) {
     const text = readFileSync(file, 'utf8');
-    expect(text, file).not.toMatch(/<'legacy'>|<'wire'>|x-legacy|legacyFields|domain:\s*['"]organization\.node['"]/);
+    expect(text, file).not.toMatch(/<'legacy'>|<'wire'>|x-legacy|legacyFields|domain:\s*['"]organization\.business['"]/);
     for (const line of text.split('\n')) {
       if (/\bbusinessId\b/.test(line) && !/(?:===|!==)\s*undefined|\bbusinessId\?:\s*unknown|\?\.\s*businessId/.test(line)) {
         // Explicit negative check strings inside review/settings-review JSON property lookups are allowed.
@@ -123,29 +120,17 @@ it('verifies generated TS/Rust Worker has provenance without parent and zero leg
 });
 
 it.each([
-  { label: 'dual', budget: true, cred: true, worldRoot: 'world' as const, nodeKind: 'unit' },
-  { label: 'budgetOnly', budget: true, cred: false, worldRoot: undefined, nodeKind: 'unit' },
-  { label: 'credentialOnly', budget: false, cred: true, worldRoot: 'world' as const, nodeKind: 'unit' },
-  { label: 'neither', budget: false, cred: false, worldRoot: undefined, nodeKind: 'unit' },
-  { label: 'worldRootOmittedVsWorld', budget: true, cred: true, worldRoot: undefined, nodeKind: 'unit' },
-])('enforces all five template capability cells for $label with accurate ledgers, versions and zero-write refusals', ctx => {
+  { label: 'dual', budget: true, cred: true, nodeType: 'unit' },
+  { label: 'budgetOnly', budget: true, cred: false, nodeType: 'unit' },
+  { label: 'credentialOnly', budget: false, cred: true, nodeType: 'unit' },
+  { label: 'neither', budget: false, cred: false, nodeType: 'unit' },
+])('enforces all node capability cells for $label with accurate ledgers, versions and zero-write refusals', ctx => {
   const source = { deviceId: 'mac', instanceId: 'g05-cap' };
   const caller = { source, principal: 'owner' as const, subjectId: 'owner', sourceGeneration: 1 };
   const workspace = { ownerDeviceId: source.deviceId, rootId: 'ws', relativePath: '.' };
-  const preset = parseWorldPreset({
-    id: 'matrix-' + ctx.label,
-    version: 1,
-    nodeKinds: ['unit'],
-    budgetNodeKinds: ctx.budget ? ['unit'] : [],
-    credentialNodeKinds: ctx.cred ? ['unit'] : [],
-    ...(ctx.worldRoot && { credentialRoot: ctx.worldRoot }),
-    nodes: [],
-    roles: [{ key: 'worker', displayName: 'Worker', responsibility: 'do work', executionScope: { kind: 'world' } }],
-    relations: [],
-  });
   const createWorldCmd = {
     protocolMajor: 1, commandId: 'create-world', method: 'organization.create', target: source,
-    params: { presetId: String(preset.id), workspace },
+    params: { workspace },
   };
   const actualWorld = worldAddressFor(createWorldCmd, caller);
   const actualWorldId = actualWorld.worldId;
@@ -153,7 +138,7 @@ it.each([
   const writer = worldTransactions(db, actualWorld);
   const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
   const control = { address: source, controlId: 'ctrl-1', publicKey };
-  const orgHandlers = organizationHandlers(preset);
+  const orgHandlers = organizationHandlers();
   const units = () => ({ worldCurrency: 'USD', creditsCurrency: 'CREDIT' });
   const budget = createBudgetPort();
 
@@ -162,19 +147,19 @@ it.each([
     const nodeScope = { scope: 'node' as const, worldId: actualWorldId, scopeId: 'u1' };
     const createNode = execute(writer, {
       protocolMajor: 1, commandId: 'create-node', method: 'organization.create', target: actualWorld, expectedVersion: 0,
-      params: { kind: 'node', id: 'u1', nodeKind: ctx.nodeKind, displayName: 'Unit1', executionScope: nodeScope },
+      params: { kind: 'node', id: 'u1', nodeType: ctx.nodeType, carriesBudget: ctx.budget, carriesCredentials: ctx.cred, displayName: 'Unit1', executionScope: nodeScope },
     }, caller, orgHandlers['organization.create']);
     if (!ctx.budget && !ctx.cred) {
       expect(createNode).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT' } });
       expect(execute(writer, {
         protocolMajor: 1, commandId: 'create-node-world', method: 'organization.create', target: actualWorld, expectedVersion: 0,
-        params: { kind: 'node', id: 'u1', nodeKind: ctx.nodeKind, displayName: 'Unit1', executionScope: { scope: 'world', worldId: actualWorldId } },
+        params: { kind: 'node', id: 'u1', nodeType: ctx.nodeType, carriesBudget: ctx.budget, carriesCredentials: ctx.cred, displayName: 'Unit1', executionScope: { scope: 'world', worldId: actualWorldId } },
       }, caller, orgHandlers['organization.create']).status).toBe('applied');
     } else {
       expect(createNode.status).toBe('applied');
     }
 
-    // Create role in u1: allowed iff nodeKind carries at least budget or cred.
+    // Create role in u1: allowed iff node carries at least budget or cred.
     const roleId = 'r1';
     const roleAddr = { ...actualWorld, roleId };
     const createRole = execute(writer, {
@@ -190,14 +175,13 @@ it.each([
     // Check capability reader directly inside tx.
     writer.commit({ protocolMajor: 1, method: 'test.cap', commandId: 'cap-1', target: actualWorld, params: {} }, caller, tx => {
       const caps = readNodeScopeCapabilities(tx, 'u1')!;
-      expect(caps).toMatchObject({ canCarryBudget: ctx.budget, canCarryCredential: ctx.cred, canCarryExecutionScope: ctx.budget || ctx.cred });
-      expect(canCarryCredentialGrant((tx.readRow({ domain: 'organization.world', id: actualWorldId })!.value.installedPresets as unknown[]), { kind: 'world' }))
-        .toBe(ctx.worldRoot === 'world');
+      expect(caps).toMatchObject({ carriesBudget: ctx.budget, carriesCredentials: ctx.cred, canCarryExecutionScope: ctx.budget || ctx.cred });
+      expect(canCarryCredentialGrant(tx, { kind: 'world' })).toBe(false);
       expect(canCarryScopeCredentials(tx, nodeScope)).toBe(ctx.cred);
       return { status: 'applied', commandId: 'cap-1', commitSequence: tx.commitSequence, result: {} };
     });
 
-    // 1. World-root credential grant check (credentialRoot = 'world' vs 'node')
+    // 1. World-root credential grant check (world never carries credentials)
     const worldGrant = { scope: 'world' as const, worldId: actualWorldId, execution: source, credentialRef: 'api/world', granted: true };
     const worldTarget = grantTargetId(worldGrant);
     const wGrantCmd = {
@@ -211,12 +195,8 @@ it.each([
     }, caller, control, () => 1_000).result!;
     wGrantCmd.params.proof = { challenge: wChallenge, signature: sign('sha256', Buffer.from(canonicalJson(wChallenge)), privateKey).toString('base64') };
     const wGrantRes = executeSetGrant(writer, wGrantCmd, caller, control, () => 1_100);
-    if (ctx.worldRoot === 'world') {
-      expect(wGrantRes).toMatchObject({ status: 'applied', result: { version: 1 } });
-    } else {
-      expect(wGrantRes).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'grant.scope' } });
-      expect(db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain IN ('privacy.grant','owner.decision')").get()?.n).toBe(0);
-    }
+    expect(wGrantRes).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'grant.scope' } });
+    expect(db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain IN ('privacy.grant','owner.decision')").get()?.n).toBe(0);
 
     // 2. Node credential grant check
     const nodeGrant = { ...nodeScope, execution: source, credentialRef: 'api/node', granted: true };
@@ -324,7 +304,7 @@ it.each([
         sessions: { revoke: () => ({ rows: [] }) },
         artifacts: { registered: () => [] },
       });
-      const mail = mailHandlers(join(repoRoot, 'presets'), actualWorld);
+      const mail = mailHandlers(undefined, actualWorld);
       const triggers = triggerHandlers(() => 1_000);
       const counts = () => db.prepare(`SELECT domain, count(*) AS n FROM current_rows
         WHERE domain IN ('budget.reservation','budget.ledger','occupancy.current','occupancy.accountBinding',

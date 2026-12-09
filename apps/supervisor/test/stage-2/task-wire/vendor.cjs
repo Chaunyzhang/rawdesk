@@ -11,8 +11,9 @@ const agyData = () => {
   return resolve(process.env.HOME, '.gemini', arg);
 };
 let thread = randomUUID();
-const roleIdFor = (worldId, key) => createHash('sha256').update(JSON.stringify([worldId, 'default', 'role', key])).digest('hex');
-const isLeaderRole = self => self.roleId === roleIdFor(self.worldId, 'leader');
+const orgIdFor = (worldId, reqId) => createHash('sha256').update(JSON.stringify(['organization.org', worldId, reqId, 'company'])).digest('hex');
+const roleIdFor = (worldId, reqId, key) => createHash('sha256').update(JSON.stringify(['organization.role', worldId, orgIdFor(worldId, reqId), key])).digest('hex');
+const isLeaderRole = self => ['mailbox-proof-org', 'wakeups-org'].some(reqId => self.roleId === roleIdFor(self.worldId, reqId, 'lead'));
 const interruptRoles = new Set((process.env.RAWDESK_INTERRUPT_ROLES ?? '').split(',').filter(Boolean));
 const isInterruptRole = self => isLeaderRole(self) || interruptRoles.has('*') || interruptRoles.has(self.roleId);
 const grants = () => [process.env.SOURCE_ALLOWED === 'fixture-allowed', process.env.SOURCE_DENIED !== undefined];

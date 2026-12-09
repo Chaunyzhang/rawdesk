@@ -167,7 +167,7 @@ it('keeps the creation provenance on both the new role and Worker until an expli
   mailHandlers(options.presets, world, f.root, creatorAgent(f.root))('organization.create'));
   const unused = (): never => { throw Error('Unexpected worker service'); };
   const spawn = execute(f.writer, { protocolMajor: 1, commandId: 'worker', method: 'organization.spawnWorker', target: editor,
-    params: { displayName: '临时编辑', presetRoleKey: editor.roleId } }, caller,
+    params: { displayName: '临时编辑', baseRoleId: editor.roleId } }, caller,
   assignmentHandlers({ settingsFor: assignmentSettings(options, world), sessions: { revoke: unused }, artifacts: { registered: unused } })['organization.spawnWorker']);
   if ('error' in create || 'error' in spawn) throw Error(JSON.stringify([create, spawn]));
   for (const [seat, receipt] of [[role, create], [(spawn.result as Worker).role, spawn]] as const) {

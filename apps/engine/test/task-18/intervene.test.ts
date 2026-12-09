@@ -90,8 +90,11 @@ function fixture() {
   }
   write(tx => {
     put(tx, { domain: 'organization.world', id: world.worldId }, { office: workspace });
-    put(tx, { domain: 'organization.business', id: 'biz' }, {
-      roots: { preferredRoot: workspace, roots: [{ kind: 'folder', workspace }] },
+    const bizRoots = { preferredRoot: workspace, roots: [{ kind: 'folder', workspace }] };
+    put(tx, { domain: 'organization.node', id: 'biz' }, {
+      roots: bizRoots,
+      organization: { archived: false, kind: 'node', carriesBudget: true, carriesCredentials: true,
+        values: { executionScope: { scope: 'node', worldId: world.worldId, scopeId: 'biz' }, roots: bizRoots } },
     });
     put(tx, { domain: 'organization.role', id: role.roleId }, { address: role, scope: 'node', worldId: world.worldId, scopeId: 'biz' });
     tx.apply(assignOccupant(tx, role, { execution: local, sessionId: round.sessionId, driverVersion: 'sdk', settingsVersion: 'settings',

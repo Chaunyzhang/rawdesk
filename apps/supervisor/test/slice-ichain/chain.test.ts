@@ -129,7 +129,8 @@ it('runs a new business from the owner through RAW, PM and a temporary worker an
     expect(first).toMatchObject({ result: { deliveries: [{ status: 'pending' }] } });
     const ceo = await open(raw, start);
     for (const [kind, id, displayName] of [['node', 'studio', '工作室'], ['role', leader.roleId, 'Leader'], ['role', pm.roleId, 'PM']]) {
-      await ceo.tool('organization_create', world, { kind, id, displayName, executionScope: scope }, 0);
+      await ceo.tool('organization_create', world,
+        { kind, id, displayName, executionScope: scope, ...(kind === 'node' ? { carriesBudget: true, carriesCredentials: true } : {}) }, 0);
     }
     const parent = (await ceo.tool('assignments_dispatch', raw, { ...offer, ...scope, workspace, offeredTo: pm })).result.assignment;
     const offered = await query('conversation.read', pm);
@@ -160,7 +161,7 @@ it('runs a new business from the owner through RAW, PM and a temporary worker an
     };
     const mainClaim = await claim(manager, pm, parent.assignmentId);
     await manager.tool('conversation_send', world, { ...accepted, recipients: [raw] }, manager.received.memberVersion);
-    const spawned = (await manager.tool('organization_spawn_worker', pm, { presetRoleKey: 'worker', displayName: '验收员' })).result;
+    const spawned = (await manager.tool('organization_spawn_worker', pm, { baseRoleId: pm.roleId, displayName: '验收员' })).result;
     expect(spawned).toMatchObject({ scope: scope.scope, worldId: scope.worldId, scopeId: scope.scopeId, initiatorRole: pm });
     const worker: RoleAddress = spawned.role;
     const sub = (await manager.tool('assignments_dispatch', pm,

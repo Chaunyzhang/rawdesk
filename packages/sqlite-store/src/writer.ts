@@ -179,7 +179,7 @@ export function createTransactionEngine(
     AND principal=? AND subject_id=? AND source_generation=? AND command_id=? AND request_digest=?`);
   const advance = db.prepare('UPDATE world_state SET commit_sequence=? WHERE singleton=1');
 
-  const roleNodes = lazy(db, `SELECT id FROM current_rows n WHERE domain='organization.business'
+  const roleNodes = lazy(db, `SELECT id FROM current_rows n WHERE domain='organization.node'
     AND EXISTS (SELECT 1 FROM json_each(n.value_json, '$.organization.values.relations') e
       WHERE (e.value ->> '$.from.kind', e.value ->> '$.from.id')=('role',?)
          OR (e.value ->> '$.to.kind', e.value ->> '$.to.id')=('role',?))`);
@@ -198,7 +198,7 @@ export function createTransactionEngine(
     ON CONFLICT DO NOTHING`);
   const enqueueMailReview = lazy(db, 'INSERT INTO mail_completion_reviews(message_id) VALUES (?) ON CONFLICT DO NOTHING');
   const edgeRoles = lazy(db, `SELECT e.value AS edge FROM current_rows n, json_each(n.value_json, '$.organization.values.relations') e
-    WHERE domain IN ('organization.world','organization.business','organization.role') AND e.value->>'$.relationId'=?`);
+    WHERE domain IN ('organization.world','organization.org','organization.node','organization.role') AND e.value->>'$.relationId'=?`);
   const mappedMsgFull = lazy(db, `SELECT message_id, record_id, holder_device_id, holder_instance_id, source_id, conversation_id,
     sender_json, recipients_json, scope, scope_id, world_id, occurred_at_ms, command_id, member_version, cause_kind, cause_id, commit_sequence
     FROM memory_message_map WHERE message_id=?`);

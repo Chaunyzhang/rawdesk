@@ -7,7 +7,7 @@ import type { BudgetLimit, BudgetPosting, LedgerBalance, Repricing, TokenUsage }
 import { operations as round, type OperationTypes as RoundOperations } from '@rawdesk/contracts/round/operations';
 import { budgetConflict, ledgerId, limitTarget, quantity } from '@rawdesk/budget/limits';
 import type { PriceLookup } from '@rawdesk/budget/settle';
-import { canCarryBudgetLimit, readInstalledPresets, readNodeScopeCapabilities } from '@rawdesk/organization/world-preset';
+import { canCarryBudgetLimit, readNodeScopeCapabilities } from '@rawdesk/organization/world';
 import { OwnerDenial, settingsWrite, type SettingDecision, type RegisteredOwnerControl } from './owner-authorize.js';
 import type { AuthenticatedCaller, DomainChanges, TransactionPort, TransactionReader } from './ports.js';
 import type { BudgetPort } from './round-ports.js';
@@ -93,16 +93,14 @@ export function accountingLimitChanges(tx: TransactionReader, limit: SaveAccount
   const target = limitTarget(scope);
   if (scope.kind === 'world' && scope.scopeId !== tx.world.worldId)
     throw new OwnerDenial('INSTANCE_MISMATCH', 'budget.limit.world');
-  const installed = readInstalledPresets(tx);
-  if (installed.length > 0) {
-    if (scope.kind === 'world' && !canCarryBudgetLimit(installed, { kind: 'world' })) {
+  if (scope.kind === 'world') {
+    if (!canCarryBudgetLimit({ kind: 'world' })) {
       throw new OwnerDenial('INVALID_ARGUMENT', 'budget.limit.world');
     }
-    if (scope.kind === 'node') {
-      const caps = readNodeScopeCapabilities(tx, scope.scopeId);
-      if (!caps || !caps.canCarryBudget) {
-        throw new OwnerDenial('INVALID_ARGUMENT', 'budget.limit.node');
-      }
+  } else if (scope.kind === 'node') {
+    const caps = readNodeScopeCapabilities(tx, scope.scopeId);
+    if (!caps || caps.archived || !caps.carriesBudget) {
+      throw new OwnerDenial('INVALID_ARGUMENT', 'budget.limit.node');
     }
   }
   if (scope.kind === 'accountMoney' || scope.kind === 'accountCredits') {

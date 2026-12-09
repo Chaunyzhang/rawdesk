@@ -17,7 +17,7 @@ it('delivers legacy desktop and rootless scoped chat into a running Worker and r
   const f = fixture();
   try {
     f.write(tx => put(tx, { domain: 'organization.worker', id: editor.roleId }, { role: editor, initiatorRole: ceo, commandId: 'spawn', archived: false,
-      version: 1, presetRoleKey: 'editor', scope: 'node', worldId: world.worldId, scopeId: 'a', displayName: '编辑' }));
+      version: 1, baseRoleId: 'editor', scope: 'node', worldId: world.worldId, scopeId: 'a', displayName: '编辑' }));
     expect(f.offer(scope, 'dispatch', checkout).status).toBe('applied');
     const first = f.open(editor, scope, checkout);
     f.accept(first.frame);

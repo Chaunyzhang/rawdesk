@@ -53,10 +53,8 @@ it('rejects incomplete baselines and reuses the first verified publication after
   try {
     const source = join(root, 'sources');
     await mkdir(source);
-    const preset = new URL('../../../../presets/default/', import.meta.url);
     const files = new Map<string, Buffer>([
       ['report', Buffer.from('delivery')], ['sealed.zst', zstdCompressSync(Buffer.from('sealed segment bytes'))],
-      ['preset', await readFile(new URL('world.json', preset))], ['leader', await readFile(new URL('roles/leader.json', preset))],
       ['settings', Buffer.from('managed role configuration v1')], ['account', Buffer.from('managed account options v2')],
     ]);
     for (const [name, bytes] of files) await writeFile(join(source, name), bytes);
@@ -77,8 +75,8 @@ it('rejects incomplete baselines and reuses the first verified publication after
     const role = { ...world, roleId: 'leader' };
     put('occupancy.current', 'leader', { role, execution: holder, sessionId: 'session',
       accountRef: 'profile', accountConfigVersion: '2', settingsVersion: '1' });
-    put('organization.world', world.worldId, { world, presetId: 'default', presetVersion: 1 });
-    put('organization.role', 'leader', { address: role, key: 'leader', presetId: 'default', presetVersion: 1 });
+    put('organization.world', world.worldId, { world });
+    put('organization.role', 'leader', { address: role, key: 'leader' });
 
     const updateId = 'update-27';
     put('runtime.updateTicket', 'consumed', { updateId, world, consumption: { consumptionId: 'consumed' } });
@@ -104,7 +102,7 @@ it('rejects incomplete baselines and reuses the first verified publication after
       write: async mutation => commit(tx => applyBaselineMutation(tx, mutation)),
       configurationFile: async config => {
         assert.equal(config.version, config.kind === 'account' ? '2' : '1');
-        const file = config.roleKey ?? config.kind;
+        const file = config.kind;
         return { file, digest: sha256(files.get(file)!) };
       },
       pinReferences: (list, destination) => {
@@ -114,7 +112,7 @@ it('rejects incomplete baselines and reuses the first verified publication after
       updater: { signBaseline: async manifest => {
         signCalls++;
         assert.deepEqual(manifest.references.map(ref => ref.kind).sort(),
-          ['asset', 'configuration', 'configuration', 'configuration', 'configuration', 'segment']);
+          ['asset', 'configuration', 'configuration', 'segment']);
         if (fault === 'missing') await unlink(join(directory, manifest.references[0]!.ref));
         if (fault === 'omit') return signed({ ...manifest, references: manifest.references.slice(1) });
         if (fault === 'cut') {

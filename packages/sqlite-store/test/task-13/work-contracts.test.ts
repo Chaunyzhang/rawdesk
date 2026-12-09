@@ -355,7 +355,7 @@ it('preserves the classified terminal evidence for the original interrupted roun
 });
 
 it('exposes the generation needed to close a worker before its first round', () => {
-  const view = { worker: { role: worker, version: 1, ...nodeScope, commandId: 'spawn', initiatorRole: parent, presetRoleKey: 'worker', archived: false },
+  const view = { worker: { role: worker, version: 1, ...nodeScope, commandId: 'spawn', initiatorRole: parent, baseRoleId: parent.roleId, archived: false },
     displayName: '工程岗', conversationId: mail.params.conversationId, occupancy: { role: worker, paused: false, commitSequence: 4 },
     occupancyGeneration: 1 } satisfies WorkerView;
   const validate = validateWork('#/definitions/WorkerView');

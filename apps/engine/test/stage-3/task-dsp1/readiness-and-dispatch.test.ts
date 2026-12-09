@@ -18,7 +18,7 @@ import type { AssignmentView } from '@rawdesk/contracts/work';
 import { accountBindingChange, readAccountBinding, readRegisteredAccount, registerAccount } from '@rawdesk/occupancy/accounts';
 import { assignOccupant } from '@rawdesk/occupancy/attempt';
 import { accountStatusRef, readAccountStatus } from '@rawdesk/occupancy/account-status';
-import { BUILTIN_RAW_DEFAULT_RESPONSIBILITY, BUILTIN_RAW_DISPLAY_NAME, BUILTIN_RAW_ROLE_ID } from '@rawdesk/organization/world-preset';
+import { BUILTIN_RAW_DEFAULT_RESPONSIBILITY, BUILTIN_RAW_DISPLAY_NAME, BUILTIN_RAW_ROLE_ID } from '@rawdesk/organization/world';
 import { grantRef } from '@rawdesk/privacy/grant';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
@@ -206,20 +206,16 @@ function setupHarness(options?: { withPeerMailStub?: boolean }) {
       organization: { archived: false, values: { executionScope: globalScope, office, relations: [] } },
     });
     const rootsA = { preferredRoot: studio, roots: [{ kind: 'folder', workspace: studio }, { kind: 'repository', workspace: repo }] };
-    put(tx, { domain: 'organization.business', id: 'a' }, {
-      origin: 'custom',
-      nodeKind: 'business',
+    put(tx, { domain: 'organization.node', id: 'a' }, {
       workspace: studio,
       roots: rootsA,
-      organization: { archived: false, settingsVersion: 1, settings: { businessRules: '规则A' }, values: { executionScope: scopeA, roots: rootsA } },
+      organization: { archived: false, kind: 'node', carriesBudget: true, carriesCredentials: true, settingsVersion: 1, settings: { rules: '规则A' }, values: { executionScope: scopeA, roots: rootsA } },
     });
     const rootsB = { preferredRoot: shop, roots: [{ kind: 'folder', workspace: shop }] };
-    put(tx, { domain: 'organization.business', id: 'b' }, {
-      origin: 'custom',
-      nodeKind: 'business',
+    put(tx, { domain: 'organization.node', id: 'b' }, {
       workspace: shop,
       roots: rootsB,
-      organization: { archived: false, settingsVersion: 1, settings: { businessRules: '规则B' }, values: { executionScope: scopeB, roots: rootsB } },
+      organization: { archived: false, kind: 'node', carriesBudget: true, carriesCredentials: true, settingsVersion: 1, settings: { rules: '规则B' }, values: { executionScope: scopeB, roots: rootsB } },
     });
     put(tx, { domain: 'organization.role', id: ceo.roleId }, {
       ...defaultSeat,

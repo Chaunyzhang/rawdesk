@@ -298,7 +298,8 @@ async function prepareTemplate(onCreated?: (dir: string) => void) {
     await copyFile(process.execPath, node, constants.COPYFILE_FICLONE);
     writeFileSync(join(bin, 'engine.js'), 'await import(' + JSON.stringify(pathToFileURL(join(checkout, 'apps/engine/target/src/main.js')).href) + ');');
     programs(bin);
-    cpSync(join(checkout, 'presets'), join(stage, 'presets'), { recursive: true });
+    mkdirSync(join(stage, 'apps/supervisor/config'), { recursive: true });
+    copyFileSync(join(checkout, 'apps/supervisor/config/agent-profiles.json'), join(stage, 'apps/supervisor/config/agent-profiles.json'));
     const format = { artifactDigestFormat: 'portable-v2' as const,
       executablePaths: [layout.versionFiles.node, 'bin/process-identity', 'bin/rawdesk-tree-proxy', 'bin/vendor'] };
     const identity = { buildId: 'g18-proof', artifactDigest: await modules.artifactDigest(stage, format) };
@@ -699,7 +700,7 @@ function liveNodes(p: { world: WorldAddress; w: Site; x: Site; start(site: Site)
     async spawn(accountRef: string, driver: Driver, execution: InstanceAddress = executor, displayName = 'Memory worker') {
       const receipt = await cli(['organization', 'spawn-worker'], { ...world, roleId: 'editor' }, { ...execution,
         workspace: { ownerDeviceId: execution.deviceId, rootId: 'docs', relativePath: '.' },
-        selection: { accountRef, driverId: driver, model: 'remote-model' }, displayName, presetRoleKey: 'editor' });
+        selection: { accountRef, driverId: driver, model: 'remote-model' }, displayName, baseRoleId: 'editor' });
       expect(receipt).toMatchObject({ status: 'applied' });
       return receipt.result.role as RoleAddress;
     },

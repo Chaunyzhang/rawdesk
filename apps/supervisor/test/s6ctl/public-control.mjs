@@ -13,6 +13,7 @@ import { getValidator } from '@rawdesk/contracts/intervention/validate';
 import { connectLocal, socketDirectory } from '@rawdesk/device-transport/local';
 import { install, until } from './disposable.mjs';
 import { claudeDriverVersion } from '../../../../packages/driver-claude/target/src/sdk.js';
+import { companyLikeApplySteps, companyLikeIds } from '../../../../packages/domains/organization/target/test/fixtures/company-like.js';
 import { launchAgent, renderLaunchAgent } from '../../target/src/launchd.js';
 
 const task = process.env.S6CTL;
@@ -95,9 +96,12 @@ test('ordinary CLI receives a durable original-ID OS reply with the SDK stopped,
       executable: join(task, 'bin/pressure-cli'), configDir, model: 'fixture-model', driverVersion: claudeDriverVersion,
       currency: 'USD', estimatedMicros: 10000, estimateSource: 'fixture',
       windows: [{ windowId: 'five_hour', reservedBps: 1 }] } } }));
-    const created = cli('organization.create', client.instance, { presetId: 'default', workspace: workspaceRef }).result;
+    const created = cli('organization.create', client.instance, { workspace: workspaceRef }).result;
     const world = created.world;
-    const role = created.roles.find(entry => entry.displayName === 'PM').address;
+    const apply = await client.command({ protocolMajor: 1, commandId: randomUUID(), method: 'organization.apply', target: world,
+      params: { requestId: 's6ctl-org', steps: companyLikeApplySteps() } });
+    assert.equal(apply.status, 'applied');
+    const role = { ...world, roleId: companyLikeIds(world.worldId, 's6ctl-org').coordinatorId };
     const reg = await client.command({ protocolMajor: 1, commandId: randomUUID(), method: 'occupancy.registerAccount', target: world,
       params: { execution: client.instance, driverId: 'claude', configRef: 'official', authMode: 'subscription' } });
     assert.equal(reg.status, 'applied');

@@ -10,7 +10,7 @@ import { localPrices } from '@rawdesk/budget/prices';
 import { correct, correctUnsentSettlement, priceUsage, recordMeter, settle, type BudgetMeter, type PriceLookup } from '@rawdesk/budget/settle';
 import { readRegisteredAccount } from '@rawdesk/occupancy/accounts';
 import { bind, checkHolder, finishAttempt, releaseUnsentAttempt, start } from '@rawdesk/occupancy/attempt';
-import { readInstalledPresets, readNodeScopeCapabilities } from '@rawdesk/organization/world-preset';
+import { readNodeScopeCapabilities } from '@rawdesk/organization/world';
 import { budgetAlert } from '@rawdesk/owner-inbox/budget-alert';
 import { record } from '@rawdesk/owner-inbox/item';
 import type { DomainChanges, TransactionReader } from './ports.js';
@@ -52,13 +52,12 @@ export function createBudgetPort(readState: ReadBudgetAccountState = committedAc
         ...(quote.pricingVersion && { pricingVersion: quote.pricingVersion }),
         ...(quote.pricedModel && { pricedModel: quote.pricedModel }) };
     }
-    const installed = binding.scope === 'node' ? readInstalledPresets(tx) : [];
-    if (installed.length > 0 && binding.scope === 'node') {
+    if (binding.scope === 'node') {
       const caps = typeof binding.scopeId === 'string' ? readNodeScopeCapabilities(tx, binding.scopeId) : undefined;
       if (!caps?.canCarryExecutionScope) {
         throw Object.assign(new Error('binding.scopeId'), { code: 'INVALID_ARGUMENT', retry: 'correctInput', location: 'binding.scopeId' });
       }
-      estimate = { ...estimate, nodeBudget: caps.canCarryBudget };
+      estimate = { ...estimate, nodeBudget: caps.carriesBudget };
     }
     const vendor = registration?.driverId ?? table?.vendor;
     const decision = (mode === 'running' ? recordRunningConsumption : reserve)(tx, estimate, { ...(vendor && { vendor }), ...(registration && { authMode: registration.authMode }),

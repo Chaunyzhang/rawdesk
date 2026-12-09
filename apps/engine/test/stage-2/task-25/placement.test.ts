@@ -201,8 +201,11 @@ it('resumes the original handoff from disk after release loses its reply, and pu
     });
     p.commit('test.world', tx => {
       put(tx, { domain: 'organization.world', id: world.worldId }, { office: studio });
-      put(tx, { domain: 'organization.business', id: 'a' }, {
-        roots: { preferredRoot: studio, roots: [{ kind: 'folder', workspace: studio }] },
+      const aRoots = { preferredRoot: studio, roots: [{ kind: 'folder', workspace: studio }] };
+      put(tx, { domain: 'organization.node', id: 'a' }, {
+        roots: aRoots,
+        organization: { archived: false, kind: 'node', carriesBudget: true, carriesCredentials: true,
+          values: { executionScope: scope, roots: aRoots } },
       });
       put(tx, { domain: 'organization.role', id: editor.roleId }, { address: editor, displayName: '编辑', ...scope });
     });
@@ -500,7 +503,7 @@ it('preserves the original untagged H-4 Worker receipt, archive and worktree his
   const spawned = assignmentHandlers({ settingsFor: () => ({ ...account, relationVersion: 1, settingsVersion: '1' }),
     artifacts: { registered: unused }, sessions: { revoke: unused } });
   const worker = result(execute(p.writer, { method: 'organization.spawnWorker', target: editor, commandId: 'spawn', protocolMajor: 1,
-    params: { presetRoleKey: editor.roleId, displayName: '编辑替班' } }, owner, spawned['organization.spawnWorker']));
+    params: { baseRoleId: editor.roleId, displayName: '编辑替班' } }, owner, spawned['organization.spawnWorker']));
   const role = worker.role as RoleAddress;
   const directory = { workspace: repo, volumeId: 'volume', fileId: 'directory' };
   const worktree = { worktreeId: 'checkout', holder: host, worker: role, state: 'active', version: 1,

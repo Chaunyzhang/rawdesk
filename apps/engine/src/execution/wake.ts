@@ -22,7 +22,7 @@ import type { BudgetPort } from '@rawdesk/command-runtime/round-ports';
 import { dispatchStatus, occupancyOf } from '@rawdesk/occupancy/close-worker';
 import { bind } from '@rawdesk/occupancy/attempt';
 import { grantRef } from '@rawdesk/privacy/grant';
-import { canCarryCredentialGrant, readInstalledPresets, readNodeScopeCapabilities } from '@rawdesk/organization/world-preset';
+import { scopeCarriesCredentials } from '@rawdesk/organization/world';
 import { isClosedWorker } from '@rawdesk/organization/workers';
 import { withinWorkspace } from '@rawdesk/conversations/mailbox';
 import { requestsWake } from '@rawdesk/conversations/members';
@@ -611,10 +611,7 @@ export function prepareMailWake(db: DatabaseSync, tx: WriteTransaction, budget: 
   if (workspace.ownerDeviceId !== execution.deviceId) throw new Error('Workspace differs from the execution device');
   const versions = new Map<string, number>();
   let grantVersion = 0;
-  const installed = readInstalledPresets(tx);
-  const canCarryCredentials = installed.length > 0
-    ? (scope.scope === 'world' ? canCarryCredentialGrant(installed, { kind: 'world' }) : readNodeScopeCapabilities(tx, scope.scopeId)?.canCarryCredential ?? false)
-    : scope.scope === 'node';
+  const canCarryCredentials = scopeCarriesCredentials(tx, scope);
   const credentialOwner = request.credentialScope ?? readExecutionScope(tx.world.worldId, binding);
   for (const credentialRef of new Set(canCarryCredentials && isDeepStrictEqual(scope, credentialOwner) ? request.credentialRefs : [])) {
     const grant = tx.readRow(grantRef({ ...scope, execution, credentialRef }));

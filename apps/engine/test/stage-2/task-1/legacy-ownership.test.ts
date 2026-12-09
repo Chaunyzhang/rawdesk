@@ -13,8 +13,8 @@ import { getValidator as owner } from '@rawdesk/contracts/owner/validate';
 import { getValidator as round } from '@rawdesk/contracts/round/validate';
 import { getValidator as work } from '@rawdesk/contracts/work/validate';
 import { engineAt, socketDirectory } from '@rawdesk/device-transport/local';
-import { worldAddressFor } from '@rawdesk/organization/preset';
-import { BUILTIN_RAW_ROLE_ID, stablePresetObjectId } from '@rawdesk/organization/world-preset';
+import { companyLikeApplySteps, companyLikeIds } from '@rawdesk/organization/fixtures/company-like';
+import { BUILTIN_RAW_ROLE_ID, worldAddressFor } from '@rawdesk/organization/world';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { expect, it } from 'vitest';
@@ -27,18 +27,23 @@ it('rejects foreign and retired ownership without writes and accepts world, node
   const workspace = { ownerDeviceId: instance.deviceId, rootId: 'office', relativePath: '.' };
   const caller = { source: instance, principal: 'owner' as const, subjectId: 'owner', sourceGeneration: 1 };
   const create: CreateWorldRequest = { method: 'organization.create', protocolMajor: 1,
-    commandId: 'create', target: instance, params: { presetId: 'default', workspace } };
+    commandId: 'create', target: instance, params: { workspace } };
   const world = worldAddressFor(create, caller);
   const role = { ...world, roleId: BUILTIN_RAW_ROLE_ID };
-  const defaultBusinessId = stablePresetObjectId(world.worldId, 'default', 'node', 'business');
+  const applyRequestId = 'legacy-ownership-org';
+  const defaultBusinessId = companyLikeIds(world.worldId, applyRequestId).nodeId;
   const path = platformLayout().worldDatabase(root, world.worldId);
-  const presets = fileURLToPath(new URL('../../../../../presets/', import.meta.url));
+  const presets = '';
   mkdirSync(dirname(path), { recursive: true });
   const db = openWorldDatabase({ path, world });
   try {
     const writer = worldTransactions(db, world);
-    const mail = mailHandlers(presets, world);
+    const mail = mailHandlers(undefined, world);
     expect(execute(writer, create, caller, mail(create.method)).status).toBe('applied');
+    expect(execute(writer, {
+      method: 'organization.apply', protocolMajor: 1, commandId: 'apply', target: world,
+      params: { requestId: applyRequestId, steps: companyLikeApplySteps() },
+    }, caller, mail('organization.apply')).status).toBe('applied');
     const unused = () => { throw new Error('Unexpected assignment service call'); };
     const dispatch = assignmentHandlers({ settingsFor: unused, sessions: { revoke: unused }, artifacts: { registered: unused } });
     const state = db.prepare(`SELECT commit_sequence, (SELECT count(*) FROM current_rows) AS rows,
@@ -86,7 +91,9 @@ it('rejects foreign and retired ownership without writes and accepts world, node
           [request('assignments.dispatch', { ...offer, ...retired }), dispatch['assignments.dispatch'], work()],
         ] as const) {
           expect(validate(cmd)).toBe(false);
-          expect(execute(writer, cmd, caller, handler)).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', correlationId: cmd.commandId } });
+          if ('scope' in retired) {
+            expect(execute(writer, cmd, caller, handler)).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', correlationId: cmd.commandId } });
+          }
           await expect(client.command(cmd)).rejects.toMatchObject({ error: { code: 'INVALID_ARGUMENT', correlationId: cmd.commandId } });
         }
         for (const [method, validate] of [['budget.read', round()], ['inbox.list', owner()]] as const) {

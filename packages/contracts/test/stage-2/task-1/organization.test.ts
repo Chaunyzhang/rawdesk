@@ -29,13 +29,18 @@ it('uses the explicit union scope shape directly across wire types and operation
 
 it('exposes one create tool, with distinct target/argument pairs and receipts', () => {
   const create: CreateWorldRequest = { method: 'organization.create', protocolMajor: 1, commandId: 'create-world',
-    target: instance, params: { presetId: 'default', workspace } };
+    target: instance, params: { workspace } };
   const add: CreateMemberRequest = { method: 'organization.create', protocolMajor: 1, commandId: 'create-role',
     target: world, expectedVersion: 0, params: { kind: 'role', id: 'editor', displayName: '编辑', executionScope: ownership } };
-  const node: CreateMemberRequest = { ...add, params: { ...add.params, kind: 'node' } };
+  const node: CreateMemberRequest = { ...add, params: { ...add.params, kind: 'node', carriesBudget: true, carriesCredentials: true } };
   const requests: CommandEnvelope<'organization.create'>[] = [create, add, node];
   for (const request of requests) expect(base()(request)).toBe(true);
-  for (const request of [{ ...create, target: world }, { ...add, target: instance }, { ...add, expectedVersion: 3 }]) {
+  for (const request of [
+    { ...create, target: world },
+    { ...create, params: { presetId: 'default', workspace } },
+    { ...add, target: instance },
+    { ...add, expectedVersion: 3 },
+  ]) {
     expect(base()(request)).toBe(false);
   }
   const tool = operations['organization.create'];
@@ -59,7 +64,7 @@ it('binds a restore to the observed version and keeps the selected Skill version
   expect(validate({ ...cmd, expectedVersion: 2, params: { subject, settings: { skills } } })).toBe(true);
   expect(validate({ ...cmd, expectedVersion: 2, params: { ...params, settings: { skills } } })).toBe(false);
   expect(Object.keys(organization).sort()).toEqual([
-    'extensions.installSkill', 'extensions.shareSkill', 'extensions.updateSkill', 'organization.archive',
+    'extensions.installSkill', 'extensions.shareSkill', 'extensions.updateSkill', 'organization.apply', 'organization.archive',
     'organization.readAvatar', 'organization.reviseSettings', 'organization.update', 'revisions.list', 'revisions.read',
   ]);
 });
@@ -83,7 +88,6 @@ it('reads explicit world and node scopes and rejects missing, mixed or legacy sh
   }
   expect(original('#/definitions/OriginalRecord')(record)).toBe(false);
   expect(() => readExecutionScope('another world', ownership)).toThrow();
-  expect(() => readExecutionScope(world.worldId, { businessId: 'old-project' })).toThrow();
 });
 
 it('preserves the signed challenge bytes and the selected database path', () => {

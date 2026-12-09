@@ -3,13 +3,13 @@ import { once } from 'node:events';
 import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { localIpcPath, socketDirectory } from '@rawdesk/device-transport/local';
 import { controlClockMs } from '@rawdesk/diagnostics/control-timing';
 import { expect, it } from 'vitest';
 import { mailboxPlatform, deliverySample } from '../../stage-2/task-wire/mailbox-platform.js';
-import { sampleDeliveryTiming } from '../../stage-2/task-wire/mailbox-proof.js';
+import { mailboxCompanyIds, sampleDeliveryTiming } from '../../stage-2/task-wire/mailbox-proof.js';
 import { proxyName } from '../slice-7/approval-programs.js';
 import { firstWorldPage } from '../slice-i14/performance.js';
 
@@ -18,7 +18,7 @@ async function sampleOneDelivery(artifactRoot?: string) {
     firstPage: firstWorldPage,
     async deliveries(client, world, workspace, db, root, waitFor) {
       const role = { ...world, roleId: 'raw' };
-      const scopeId = createHash('sha256').update(JSON.stringify([world.worldId, 'default', 'node', 'business'])).digest('hex');
+      const scopeId = mailboxCompanyIds(world.worldId).nodeId;
       const commandId = randomUUID(), messageId = randomUUID();
       const correlationId = createHash('sha256').update(JSON.stringify([world.worldId, messageId])).digest('hex');
       const before = controlClockMs();
@@ -62,8 +62,10 @@ it('samples the engine and driver host from the selected reference directory', a
     const supervisor = join(reference, 'apps/supervisor');
     mkdirSync(join(supervisor, 'target'), { recursive: true });
     cpSync(join(checkout, 'apps/supervisor/target/src'), join(supervisor, 'target/src'), { recursive: true });
-    for (const dir of ['apps/supervisor/node_modules', 'apps/driver-host', 'presets'])
+    for (const dir of ['apps/supervisor/node_modules', 'apps/driver-host', 'apps/supervisor/config']) {
+      mkdirSync(dirname(join(reference, dir)), { recursive: true });
       symlinkSync(join(checkout, dir), join(reference, dir), 'junction');
+    }
     if (process.platform === 'win32') copyFileSync(join(checkout, 'apps/tree-proxy/target/release', proxyName), join(bin, proxyName));
     else symlinkSync(join(checkout, 'apps/tree-proxy/target/release', proxyName), join(bin, proxyName));
     const launches = join(reference, 'launches');

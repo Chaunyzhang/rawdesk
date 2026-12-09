@@ -30,8 +30,7 @@ const [
   { issueSessionToken, sessionCaller, sessionDigest },
   { originalId },
   { waitHandlers, recheckWait },
-  { BUILTIN_RAW_ROLE_ID },
-  { worldAddressFor },
+  { BUILTIN_RAW_ROLE_ID, worldAddressFor },
   { mailHandlers },
   { letterCompletion },
   { createFinalReaders },
@@ -55,8 +54,7 @@ const [
   'packages/command-runtime/src/session-caller.ts',
   'packages/command-runtime/src/work-ports.ts',
   'packages/command-runtime/src/wait-commands.ts',
-  'packages/domains/organization/src/world-preset.ts',
-  'packages/domains/organization/src/preset.ts',
+  'packages/domains/organization/src/world.ts',
   'apps/engine/src/server.ts',
   'apps/engine/src/runtime/final-collection.ts',
   'apps/engine/src/runtime/final-reader.ts',
@@ -71,17 +69,13 @@ const [
   'apps/engine/src/memory/mail-evidence.ts',
 ].map(load));
 
-const presets = fileURLToPath(new URL('../../../../../presets/', import.meta.url));
-const preset = { id: 'zero-node-proof', version: 1, nodeKinds: [], budgetNodeKinds: [], credentialNodeKinds: [],
-  nodes: [], roles: [], relations: [] };
-
 it('verifies all read paths with real visibility guards, read-only DB and finalReader after real G15 deletion and reopen', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'rd-g16-per-reader-'));
   const host = { deviceId: 'dev-g16', instanceId: 'inst-g16' };
   const workspace = { ownerDeviceId: host.deviceId, rootId: 'office', relativePath: '.' };
   const realOwner = { source: host, principal: 'owner' as const, subjectId: 'owner', sourceGeneration: 1 };
   const createCmd = { protocolMajor: 1 as const, commandId: 'create-world', method: 'organization.create' as const, target: host,
-    params: { presetId: preset.id, workspace } };
+    params: { workspace } };
   const realWorld = worldAddressFor(createCmd, realOwner);
   const dbPath = platformLayout().worldDatabase(dir, realWorld.worldId);
   mkdirSync(dirname(dbPath), { recursive: true });
@@ -94,8 +88,8 @@ it('verifies all read paths with real visibility guards, read-only DB and finalR
     let clockMs = 10_000;
     const now = () => ++clockMs;
     let writer = worldTransactions(db, realWorld);
-    const org2 = organizationHandlers(preset);
-    const mail2 = mailHandlers(presets, realWorld, dir);
+    const org2 = organizationHandlers();
+    const mail2 = mailHandlers(undefined, realWorld, dir);
     const send2 = interventionMailHandler(mail2('conversation.send'));
     // Wire REAL visibility checks — zero `() => true` bypasses!
     const trusted = (c: { principal: string; source?: { deviceId: string; instanceId: string } }) =>
@@ -392,7 +386,7 @@ it('verifies all read paths with real visibility guards, read-only DB and finalR
     readers = createFinalReaders(new URL('../../../../../apps/engine/target/src/main.js', import.meta.url));
     const finalReader = readers.finalReader({
       instance: host, endpoint: { instanceRoot: dir, instanceId: host.instanceId }, buildId: 'test',
-      launch: 'engine', presets, previous: [], build: { buildId: 'test', artifactDigest: '1'.repeat(64) },
+      launch: 'engine', presets: '', previous: [], build: { buildId: 'test', artifactDigest: '1'.repeat(64) },
     }, realWorld.worldId);
 
     // Pure read-only query helper (NO write transaction / NO test.read commit!).

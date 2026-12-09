@@ -30,7 +30,7 @@ it.each(['codex', 'claude'])('F-08 spawns a Worker with the explicit %s parent a
     const spawn = assignmentHandlers({ settingsFor: assignmentSettings({ instance: host, endpoint: { instanceRoot: root } } as never, world),
       sessions: {} as never, artifacts: {} as never })['organization.spawnWorker'];
     const receipt = execute(f.writer, { protocolMajor: 1, commandId: 'spawn', method: 'organization.spawnWorker', target: editor,
-      params: { presetRoleKey: editor.roleId, displayName: 'Writer' } }, owner, spawn);
+      params: { baseRoleId: editor.roleId, displayName: 'Writer' } }, owner, spawn);
     expect(receipt.status).toBe('applied');
     if ('error' in receipt) throw Error(receipt.error.location);
     f.write(tx => expect(readAccountBinding(tx, receipt.result.role as typeof editor, scope)?.selection).toEqual(selection));
@@ -40,9 +40,9 @@ it.each(['codex', 'claude'])('F-08 spawns a Worker with the explicit %s parent a
 it('F-15 sends the failure message in the world office when the business has no workspace', () => {
   const f = fixture();
   onTestFinished(() => f.db.close());
-  const mail = mailHandlers(new URL('../../../../../presets/', import.meta.url).pathname, world);
+  const mail = mailHandlers(undefined, world);
   f.write(tx => {
-    put(tx, { domain: 'organization.business', id: 'a' }, { organization: { archived: false, values: { executionScope: business('a') } } });
+    put(tx, { domain: 'organization.node', id: 'a' }, { organization: { archived: false, values: { executionScope: business('a') } } });
     failureNotice(tx, mail, owner, 'update', editor, 'failed', '换版失败');
     expect(tx.readRow({ domain: 'conversations.message', id: 'failed' })?.value.workspace).toEqual(office);
     expect(tx.readRow({ domain: 'owner-inbox.item', id: 'failed' })?.value).toMatchObject(business('a'));

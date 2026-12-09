@@ -45,7 +45,7 @@ export function selectProjects(files, workspace) {
       add('plugins/template-runner', 'changed ' + file);
     }
     else if (/^(package\.json|pnpm-(lock|workspace)\.yaml|tsconfig[^/]*\.json)$/.test(file) ||
-      file.startsWith('scripts/') || file.startsWith('presets/') || file.startsWith('fixtures/')) {
+      file.startsWith('scripts/') || file.startsWith('fixtures/')) {
       for (const { dir } of workspace) add(dir, 'shared project input ' + file);
       add(proxy, 'shared project input ' + file);
     }

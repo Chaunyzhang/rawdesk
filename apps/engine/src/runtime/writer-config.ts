@@ -5,7 +5,6 @@ import { canonicalOwnerJSON } from '@rawdesk/command-runtime/owner-authorize';
 import type { WriteTransaction } from '@rawdesk/command-runtime/ports';
 import { platformLayout, type WorldAddress, type WireCommandEnvelope } from '@rawdesk/contracts/base';
 import type { BuildRef, ProxyWatermark, SignedBuild, VersionSelection, WriterIdentity } from '@rawdesk/contracts/update';
-import { presetConfigDocument } from '@rawdesk/organization/preset';
 import type { ConfigurationVersion } from '@rawdesk/sqlite-store/backup/verify';
 import { openWorldDatabase, type WorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { openRuntimeDatabase } from '@rawdesk/sqlite-store/writer-epoch';
@@ -61,9 +60,9 @@ export function worldFile(options: Pick<Start, 'endpoint'>, worldId: string) {
 // Keep the managed bytes with the version that was actually used. In an older
 // world a missing version can be recovered only from an exactly matching source.
 export function configurationBytes(tx: WriteTransaction, options: Start, version: ConfigurationVersion, db?: import('node:sqlite').DatabaseSync) {
-  const { kind, ownerId, roleKey } = version;
+  const { kind, ownerId } = version;
   if (!isDeepStrictEqual(version.execution, options.instance)) throw new Error('Configuration belongs to another execution instance');
-  const ref = { domain: 'backups.configuration', id: JSON.stringify([kind, ownerId, version.version, roleKey ?? null]) };
+  const ref = { domain: 'backups.configuration', id: JSON.stringify([kind, ownerId, version.version, null]) };
   const stored = tx.readRow(ref);
   if (stored) return String(stored.value.contents);
   // Stage-2 records the resolved prompt and registered execution profile on
@@ -86,16 +85,10 @@ export function configurationBytes(tx: WriteTransaction, options: Start, version
     }
   }
   let contents: string;
-  if (kind === 'account') return;
-  if (kind === 'settings') {
-    const role = tx.readRow({ domain: 'organization.role', id: ownerId });
-    if (!role || String(role.version) !== version.version) return;
-    contents = canonicalOwnerJSON(role.value);
-  } else {
-    const document = presetConfigDocument(options.presets, ownerId, version.version, roleKey);
-    if (document === undefined) return;
-    contents = document;
-  }
+  if (kind !== 'settings') return;
+  const role = tx.readRow({ domain: 'organization.role', id: ownerId });
+  if (!role || String(role.version) !== version.version) return;
+  contents = canonicalOwnerJSON(role.value);
   tx.apply({ rows: [{ ref, expectedVersion: 0, next: { version: 1, value: { contents } } }] });
   return contents;
 }

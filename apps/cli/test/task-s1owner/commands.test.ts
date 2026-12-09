@@ -33,6 +33,14 @@ it.runIf(process.platform === 'darwin')('runs owner commands through the CLI ent
     const path = macOSLayout.worldDatabase(root, target.worldId);
     mkdirSync(dirname(path), { recursive: true });
     db = engineRequire('@rawdesk/sqlite-store/world-db').openWorldDatabase({ path, world: target }) as DatabaseSync;
+    const putOrgRow = db.prepare('INSERT INTO current_rows (domain, id, version, value_json, commit_sequence) VALUES (?, ?, 1, ?, 0)');
+    putOrgRow.run('organization.world', target.worldId, JSON.stringify({
+      world: target, organization: { archived: false, values: { executionScope: { scope: 'world', worldId: target.worldId }, relations: [] } },
+    }));
+    putOrgRow.run('organization.node', 'sales', JSON.stringify({
+      organization: { archived: false, kind: 'node', carriesBudget: true, carriesCredentials: true,
+        values: { executionScope: { scope: 'node', worldId: target.worldId, scopeId: 'sales' } } },
+    }));
     writeFileSync(join(root, 'local-identity.json'), JSON.stringify({ instance, key: randomUUID() }));
     const app = join(dir, 'apps/cli');
     mkdirSync(join(dir, 'bin'));
@@ -55,7 +63,7 @@ it.runIf(process.platform === 'darwin')('runs owner commands through the CLI ent
     child.stderr!.on('data', chunk => { stderr += chunk; });
     closed = once(child, 'close');
     const ready = Promise.race([once(child, 'message'), closed.then(() => { throw new Error(stderr); })]);
-    child.send({ instance, endpoint, launch, presets: join(repo, 'presets'), previous: [], buildId: 'test',
+    child.send({ instance, endpoint, launch, presets: '', previous: [], buildId: 'test',
       build: { buildId: 'test', artifactDigest: '1'.repeat(64) } });
     await ready;
     let selected: string = launch;

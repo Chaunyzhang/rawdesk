@@ -16,11 +16,13 @@ const [
   { groups },
   { editor },
   { put },
+  { companyLikeApplySteps, companyLikeIds },
 ] = await Promise.all([
   'apps/engine/src/mcp/server.ts',
   'apps/engine/src/runtime/readers.ts',
   'apps/engine/test/stage-3/task-9/fixture.ts',
   'apps/engine/src/execution/wake.ts',
+  'packages/domains/organization/test/fixtures/company-like.ts',
 ].map(load));
 
 const sha256 = (value: string) => createHash('sha256').update(value, 'utf8').digest('hex');
@@ -28,7 +30,6 @@ const sha256 = (value: string) => createHash('sha256').update(value, 'utf8').dig
 it('verifies contract 236 four surfaces (Owner CLI, Role CLI, MCP session.query, Paired A/B) and Section 5 CLI', async () => {
   const h = await startSliceSupervisor({
     tag: 'c236',
-    includeCompanyPreset: true,
   });
   const { home, instance, root, workspace, hosts, holderErrors, cli, tryCli, cmd, until, openReadDb, restartEngine, dispose } = h;
   let mcpServer: ReturnType<typeof createHttpServer> | undefined;
@@ -39,20 +40,24 @@ it('verifies contract 236 four surfaces (Owner CLI, Role CLI, MCP session.query,
       world: WorldAddress;
       roles: { address: RoleAddress; displayName: string }[];
       structure: { objects: { subject: { kind: string; id: string } }[] };
-    }>('organization.create', instance, { presetId: 'default', workspace });
+    }>('organization.create', instance, { workspace });
     const world = created.result.world;
     const raw = created.result.roles.find(r => r.displayName === 'RAW')!.address;
-    const nodeObj = created.result.structure.objects.find(o => o.subject.kind === 'node')!;
+    await cmd('organization.apply', world, {
+      requestId: 'c236-company-like',
+      steps: companyLikeApplySteps(),
+    });
+    const nodeId = companyLikeIds(world.worldId, 'c236-company-like').nodeId;
     const worldScope = { scope: 'world' as const, worldId: world.worldId };
-    const nodeScope = { scope: 'node' as const, worldId: world.worldId, scopeId: nodeObj.subject.id };
+    const nodeScope = { scope: 'node' as const, worldId: world.worldId, scopeId: nodeId };
 
     // Section 5 CLI sanity checks: `--node` shorthands + `organization list-workers`.
     const budgetNode = await cli<{ node: { scope: { kind: string; scopeId: string } }; world: { scope: { kind: string; scopeId: string } } }>(
-      ['budget', 'read', '--node', nodeObj.subject.id],
+      ['budget', 'read', '--node', nodeId],
     );
-    expect(budgetNode.node.scope).toMatchObject({ kind: 'node', scopeId: nodeObj.subject.id });
+    expect(budgetNode.node.scope).toMatchObject({ kind: 'node', scopeId: nodeId });
     expect(budgetNode.world.scope).toMatchObject({ kind: 'world', scopeId: world.worldId });
-    const inboxNode = await cli<{ items: unknown[] }>(['inbox', 'list', '--node', nodeObj.subject.id]);
+    const inboxNode = await cli<{ items: unknown[] }>(['inbox', 'list', '--node', nodeId]);
     expect(Array.isArray(inboxNode.items)).toBe(true);
     const workers = await cli<{ workers: unknown[] }>(['organization', 'list-workers'], world, {});
     expect(Array.isArray(workers.workers)).toBe(true);

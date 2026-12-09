@@ -9,7 +9,7 @@ import { getValidator as workValidator } from '@rawdesk/contracts/work/validate'
 import type { DelegateResult, SessionToken } from '@rawdesk/contracts/work';
 import { accountBindingChange, registerAccount } from '@rawdesk/occupancy/accounts';
 import { accountStatusRef } from '@rawdesk/occupancy/account-status';
-import { defaultWorldPreset, parseWorldPreset, stablePresetObjectId } from '@rawdesk/organization/world-preset';
+import { organizationRef } from '@rawdesk/organization/relations';
 import { checkRoleReadiness } from '../../../src/execution/role-readiness.js';
 import { assignmentSettings } from '../../../src/execution/round-config.js';
 import { callCli, createSessionTools, sessionHttpReply } from '../../../src/mcp/server.js';
@@ -24,11 +24,24 @@ function studioWorld(options?: { nowMs?: number }) {
   const f = fixture();
   const root = mkdtempSync(join(tmpdir(), 'delegate-'));
   onTestFinished(() => { f.db.close(); rmSync(root, { recursive: true, force: true }); });
-  const template = (key: string, presetId = defaultWorldPreset.id) =>
-    ({ ...world, roleId: stablePresetObjectId(world.worldId, presetId, 'role', key) });
+  const workerBase = { ...world, roleId: 'worker-base' };
+  const template = (key: string, suffix = 'org-1') =>
+    ({ ...world, roleId: `${suffix}-${key}` });
   let accountRef = '';
   f.write(tx => {
-    f.configure(tx, template('worker'), global, '干活', 1);
+    f.configure(tx, workerBase, business('a'), '干活', 1);
+    const editorRow = tx.readRow(organizationRef({ kind: 'role', id: editor.roleId }))!;
+    const editorOrg = editorRow.value.organization as { settings: Record<string, unknown> };
+    tx.apply({
+      rows: [{
+        ref: organizationRef({ kind: 'role', id: editor.roleId }),
+        expectedVersion: editorRow.version,
+        next: {
+          version: editorRow.version + 1,
+          value: { ...editorRow.value, organization: { ...editorOrg, settings: { ...editorOrg.settings, defaultHelperRoleId: workerBase.roleId } } },
+        },
+      }],
+    });
     const registered = registerAccount(tx, { driverId: 'claude', configRef: 'profile', authMode: 'subscription', execution: host });
     accountRef = registered.result.accountRef;
     tx.apply(registered.changes);
@@ -53,7 +66,7 @@ function studioWorld(options?: { nowMs?: number }) {
       { source: host, subjectId: editor.roleId, principal: 'role', sourceGeneration: 1 }, handlers['occupancy.close']);
   const rows = (domain: string) => (f.db.prepare('SELECT id, value_json FROM current_rows WHERE domain = ?').all(domain) as
     { id: string; value_json: string }[]).map(row => ({ id: row.id, value: JSON.parse(row.value_json) }));
-  return { f, delegate, closeWorker, rows, template, accountRef };
+  return { f, delegate, closeWorker, rows, template, workerBase, accountRef };
 }
 
 it('creates a worker in the caller’s business, dispatches to it and records its claim in one commit', () => {
@@ -85,7 +98,7 @@ it('surfaces DSP1 readiness reasons for notConnected existing roles and unready 
   f.write(tx => f.configure(tx, pm, business('a'), '需求', 1));
 
   // 1. Existing role with no connected Agent -> notConnected (no retryAtMs).
-  const notConnected = delegate(editor, { task: '核对需求', prompt: '把需求清单对一遍', to: 'pm' }, 'dsp1-not-connected');
+  const notConnected = delegate(editor, { task: '核对需求', prompt: '把需求清单对一遍', to: pm.roleId }, 'dsp1-not-connected');
   if ('error' in notConnected) throw Error(JSON.stringify(notConnected.error));
   const ncResult = notConnected.result as DelegateResult;
   expect(validateDelegateResult(ncResult), JSON.stringify(validateDelegateResult.errors)).toBe(true);
@@ -149,7 +162,7 @@ it('surfaces DSP1 readiness reasons for notConnected existing roles and unready 
   });
 });
 
-it('hands work to an existing role by roleId or preset role key, falls back displayName to roleId, and leaves the claim to it', () => {
+it('hands work to an existing role by roleId, falls back displayName to roleId, and leaves the claim to it', () => {
   const { f, delegate, rows, template } = studioWorld();
   const pm = template('pm');
   f.write(tx => {
@@ -176,7 +189,7 @@ it('hands work to an existing role by roleId or preset role key, falls back disp
       }],
     });
   });
-  const byKey = delegate(editor, { task: '核对需求', prompt: '把需求清单对一遍', to: 'pm' }, 'to-pm');
+  const byKey = delegate(editor, { task: '核对需求', prompt: '把需求清单对一遍', to: pm.roleId }, 'to-pm');
   if ('error' in byKey) throw Error(JSON.stringify(byKey.error));
   expect(byKey.result).toMatchObject({ worker: pm, displayName: pm.roleId, created: false, claimed: false });
   const byId = delegate(ceo, { task: '出封面', prompt: '按制作规则出封面', to: 'editor' }, 'to-editor');
@@ -192,22 +205,24 @@ it('hands work to an existing role by roleId or preset role key, falls back disp
   expect(rows('organization.worker')).toEqual([]);
 });
 
-it('handles archived roles, multi-preset ambiguity, invalid preset, to+preset conflict, and never leaks params.offeredTo', () => {
-  const { f, delegate, closeWorker, rows, template } = studioWorld();
+it('handles archived roles, missing defaultHelperRoleId, invalid preset, to+preset conflict, and never leaks params.offeredTo', () => {
+  const { f, delegate, closeWorker, rows, template, workerBase } = studioWorld();
   // Cross-business workspace refusal rolls back worker creation and assignment.
   expect(delegate(editor, { task: '整理', prompt: '整理目录', workspace: shop })).toMatchObject({ status: 'failed' });
   expect(rows('organization.worker')).toEqual([]);
   expect(rows('assignments.assignment')).toEqual([]);
 
-  // Unknown target, self by roleId, self by preset key.
+  // Unknown target, self by roleId, and omitted preset on caller without defaultHelperRoleId.
   expect(delegate(editor, { task: '整理', prompt: '整理目录', to: 'nobody' }, 'nobody'))
     .toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.to' } });
   expect(delegate(editor, { task: '整理', prompt: '整理目录', to: 'editor' }, 'self'))
     .toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.to' } });
+  expect(delegate(ceo, { task: '缺少默认帮手', prompt: '未配置 defaultHelperRoleId 时不传 preset 应报错' }, 'missing-helper'))
+    .toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.preset' } });
 
-  const pmDefault = template('pm', defaultWorldPreset.id);
-  f.write(tx => f.configure(tx, pmDefault, business('a'), '需求1', 1));
-  expect(delegate(pmDefault, { task: '自派', prompt: '自己派给自己', to: 'pm' }, 'self-preset'))
+  const pmRole = template('pm');
+  f.write(tx => f.configure(tx, pmRole, business('a'), '需求1', 1));
+  expect(delegate(pmRole, { task: '自派', prompt: '自己派给自己', to: pmRole.roleId }, 'self-role-id'))
     .toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.to' } });
 
   // Closed worker (exact roleId) -> params.to (never params.offeredTo).
@@ -230,50 +245,7 @@ it('handles archived roles, multi-preset ambiguity, invalid preset, to+preset co
   expect(delegate(editor, { task: '派已归档', prompt: '应报 params.to', to: archivedRole.roleId }, 'to-archived'))
     .toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.to' } });
 
-  // Multi-preset ambiguity: two installed presets both define active 'pm' -> params.to.
-  const secondPreset = parseWorldPreset({
-    ...defaultWorldPreset,
-    id: 'second-preset',
-    relations: [],
-    roles: [defaultWorldPreset.roles.find(r => r.key === 'pm')!],
-  });
-  const pmSecond = template('pm', secondPreset.id);
-  f.write(tx => {
-    const worldRow = tx.readRow({ domain: 'organization.world', id: world.worldId })!;
-    const installed = worldRow.value.installedPresets as unknown[];
-    tx.apply({
-      rows: [{
-        ref: { domain: 'organization.world', id: world.worldId },
-        expectedVersion: worldRow.version,
-        next: {
-          version: worldRow.version + 1,
-          value: { ...worldRow.value, installedPresets: [...installed, { presetId: secondPreset.id, version: secondPreset.version, manifest: secondPreset }] },
-        },
-      }],
-    });
-    f.configure(tx, pmSecond, business('a'), '需求2', 1);
-  });
-  expect(delegate(editor, { task: '歧义预设', prompt: '同名两个应报歧义', to: 'pm' }, 'ambiguous-preset'))
-    .toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.to' } });
-  // Passing exact roleId still disambiguates.
-  expect(delegate(editor, { task: '指定ID', prompt: '按精确 roleId 派', to: pmSecond.roleId }, 'explicit-second-pm'))
-    .toMatchObject({ status: 'applied', result: { worker: pmSecond, created: false } });
-
-  // If the first preset's pm is archived while the second preset's pm is active, preset lookup picks the single active one.
-  f.write(tx => {
-    const row = tx.readRow({ domain: 'organization.role', id: pmDefault.roleId })!;
-    tx.apply({
-      rows: [{
-        ref: { domain: 'organization.role', id: pmDefault.roleId },
-        expectedVersion: row.version,
-        next: { version: row.version + 1, value: { ...row.value, archived: true } },
-      }],
-    });
-  });
-  expect(delegate(editor, { task: '仅剩第二个活跃', prompt: '跳过已归档的第一个', to: 'pm' }, 'single-active-pm'))
-    .toMatchObject({ status: 'applied', result: { worker: pmSecond, created: false } });
-
-  // Invalid preset (nonexistent, builtin 'raw', and archived template) -> params.preset (never params.presetRoleKey).
+  // Invalid preset (nonexistent, builtin 'raw', and archived role) -> params.preset (never params.baseRoleId).
   expect(delegate(editor, { task: '非法预设', prompt: '不存在的预设', preset: 'nonexistent' }, 'bad-preset'))
     .toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.preset' } });
   expect(delegate(editor, { task: '内置预设', prompt: '不能用 raw 当模板', preset: 'raw' }, 'raw-preset'))
@@ -282,14 +254,14 @@ it('handles archived roles, multi-preset ambiguity, invalid preset, to+preset co
     .toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.preset' } });
 
   // Both to and preset supplied for an EXISTING non-self role -> handler rejects at params.preset.
-  expect(delegate(ceo, { task: '同时传', prompt: '已有岗位不准同时给 preset', to: 'editor', preset: 'worker' }, 'both-existing'))
+  expect(delegate(ceo, { task: '同时传', prompt: '已有岗位不准同时给 preset', to: 'editor', preset: workerBase.roleId }, 'both-existing'))
     .toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.preset' } });
 });
 
 it('redacts params.prompt in command_receipts.request_json while detecting prompt changes on replay as WRITE_CONFLICT', () => {
-  const { f, delegate } = studioWorld();
+  const { f, delegate, workerBase } = studioWorld();
   const secretPrompt = 'TOP_SECRET_DELEGATE_PROMPT_正文';
-  const params = { task: '剥离正文测试', prompt: secretPrompt, preset: 'worker', workspace: studio };
+  const params = { task: '剥离正文测试', prompt: secretPrompt, preset: workerBase.roleId, workspace: studio };
   const first = delegate(editor, params, 'cmd-redact-delegate');
   expect(first).toMatchObject({ status: 'applied' });
 
@@ -301,7 +273,7 @@ it('redacts params.prompt in command_receipts.request_json while detecting promp
   const stored = JSON.parse(row!.request_json) as { method: string; params: Record<string, unknown> };
   expect(stored.method).toBe('assignments.delegate');
   expect(stored.params).not.toHaveProperty('prompt');
-  expect(stored.params).toEqual({ task: '剥离正文测试', preset: 'worker', workspace: studio });
+  expect(stored.params).toEqual({ task: '剥离正文测试', preset: workerBase.roleId, workspace: studio });
 
   // Also check when `to` is provided instead of `preset`.
   const second = delegate(ceo, { task: '带to剥离', prompt: 'SECRET_WITH_TO', to: 'editor', workspace: office }, 'cmd-redact-to');

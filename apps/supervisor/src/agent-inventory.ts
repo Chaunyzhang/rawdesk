@@ -25,7 +25,7 @@ async function publishProfiles(root: string, versionRoot: string, found: Found) 
   const path = join(root, 'execution.json');
   const [prior, defaults] = await Promise.all([
     readRecord<{ accounts?: Record<string, Profile>; localAgents?: Inventory['agents']; agentLoginObservations?: unknown; agentSubjects?: unknown; agentBalances?: unknown }>(path),
-    readRecord<Defaults>(join(versionRoot, 'presets/default/agent-profiles.json')),
+    readRecord<Defaults>(join(versionRoot, 'apps/supervisor/config/agent-profiles.json')),
   ]);
   if (!found.length && !prior?.localAgents?.length) return;
   if (found.length && !defaults) throw Error('工作台缺少 Agent 默认配置。');

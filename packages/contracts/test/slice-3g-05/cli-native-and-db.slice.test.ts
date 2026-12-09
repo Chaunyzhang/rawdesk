@@ -16,12 +16,13 @@ const engineRequire = createRequire(new URL('../../../../apps/engine/package.jso
 const { execute } = engineRequire('@rawdesk/command-runtime/execute') as {
   execute: (writer: unknown, command: unknown, caller: unknown, handler: unknown) => { status: string; result?: Record<string, unknown> };
 };
-const { worldAddressFor } = engineRequire('@rawdesk/organization/preset') as {
+const { worldAddressFor, BUILTIN_RAW_ROLE_ID } = engineRequire('@rawdesk/organization/world') as {
   worldAddressFor: (req: unknown, caller: unknown) => { deviceId: string; instanceId: string; worldId: string };
-};
-const { BUILTIN_RAW_ROLE_ID, stablePresetObjectId } = engineRequire('@rawdesk/organization/world-preset') as {
   BUILTIN_RAW_ROLE_ID: string;
-  stablePresetObjectId: (worldId: string, presetId: string, kind: 'node' | 'role', key: string) => string;
+};
+const { companyLikeApplySteps, companyLikeIds } = engineRequire('@rawdesk/organization/fixtures/company-like') as {
+  companyLikeApplySteps: () => unknown[];
+  companyLikeIds: (worldId: string, requestId: string) => { nodeId: string };
 };
 const { openWorldDatabase, worldSchemaVersion } = engineRequire('@rawdesk/sqlite-store/world-db') as {
   openWorldDatabase: (opts: { path: string; world: unknown }) => DatabaseSync;
@@ -40,7 +41,7 @@ const { engineAt, listenLocal, localInstanceRoot, socketDirectory } = engineRequ
   socketDirectory: (endpoint: { instanceId: string; instanceRoot: string }) => string;
 };
 const { mailHandlers } = engineRequire(join(repoRoot, 'apps/engine/target/src/runtime/mail-routes.js')) as {
-  mailHandlers: (presets: string, world: unknown) => (method: string) => unknown;
+  mailHandlers: (presets: string | undefined, world: unknown) => (method: string) => unknown;
 };
 const { bindOwnerClient } = engineRequire(join(repoRoot, 'packages/system-integrations/target/src/native-owner/service.js')) as {
   bindOwnerClient: (instance: unknown, root: string, opts: unknown) => {
@@ -104,12 +105,13 @@ it('handles real CLI --node/world/no-arg queries against a live engine, refuses 
   const endpoint = { instanceId, instanceRoot: root };
   const workspace = { ownerDeviceId: instance.deviceId, rootId: 'office', relativePath: '.' };
   const caller = { source: instance, principal: 'owner' as const, subjectId: 'owner', sourceGeneration: 1 };
-  const create = { method: 'organization.create', protocolMajor: 1, commandId: 'create', target: instance, params: { presetId: 'default', workspace } };
+  const create = { method: 'organization.create', protocolMajor: 1, commandId: 'create', target: instance, params: { workspace } };
   const world = worldAddressFor(create, caller);
   const rawRole = { ...world, roleId: BUILTIN_RAW_ROLE_ID };
-  const alphaId = stablePresetObjectId(world.worldId, 'default', 'node', 'business');
+  const applyRequestId = 'g05-slice-org';
+  const alphaId = companyLikeIds(world.worldId, applyRequestId).nodeId;
   const dbPath = worldDbPath(root, world.worldId);
-  const presets = join(repoRoot, 'presets');
+  const presets = '';
   try {
     mkdirSync(dirname(dbPath), { recursive: true });
   const db = openWorldDatabase({ path: dbPath, world });
@@ -118,8 +120,12 @@ it('handles real CLI --node/world/no-arg queries against a live engine, refuses 
   let supervisorListener: { close: () => Promise<void> } | undefined;
   try {
     const writer = worldTransactions(db, world);
-    const mail = mailHandlers(presets, world);
+    const mail = mailHandlers(undefined, world);
     expect(execute(writer, create, caller, mail('organization.create')).status).toBe('applied');
+    expect(execute(writer, {
+      method: 'organization.apply', protocolMajor: 1, commandId: 'apply', target: world,
+      params: { requestId: applyRequestId, steps: companyLikeApplySteps() },
+    }, caller, mail('organization.apply')).status).toBe('applied');
     db.prepare('INSERT INTO current_rows(domain,id,version,value_json,commit_sequence) VALUES(?,?,1,?,10)')
       .run('budget.limit', JSON.stringify(['node', alphaId, null]), JSON.stringify({ scope: { kind: 'node', scopeId: alphaId, currency: 'USD' }, limit: 12345 }));
     db.close();

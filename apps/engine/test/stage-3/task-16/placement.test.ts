@@ -219,7 +219,7 @@ it('retains the original hold and claimed mail while a remote handoff awaits the
 it('routes each legacy and qualified placement through the public session tool exactly once', async () => {
   const base = { accountRef: 'account' };
   const methods = [
-    ['organization.spawnWorker', { displayName: 'Worker', presetRoleKey: 'editor' }],
+    ['organization.spawnWorker', { displayName: 'Worker', baseRoleId: 'editor' }],
     ['occupancy.start', { occupancyGeneration: 0 }],
     ['occupancy.replace', { occupancyGeneration: 1, mode: 'clear', selection: base }],
   ] as const;

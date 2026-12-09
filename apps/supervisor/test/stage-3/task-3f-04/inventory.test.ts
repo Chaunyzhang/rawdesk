@@ -13,8 +13,8 @@ it.each([true, false])('keeps one Windows installation and its original login re
     const configDir = 'C:\\Users\\Fixture\\Profile', executable = 'C:\\Programs\\Claude.exe';
     const path = join(root, 'execution.json');
     const defaults = { currency: 'USD', estimatedMicros: 1, estimateSource: 'test', reservedBps: 1, models: { claude: 'default' } };
-    mkdirSync(join(root, 'presets', 'default'), { recursive: true });
-    writeFileSync(join(root, 'presets', 'default', 'agent-profiles.json'), JSON.stringify(defaults));
+    mkdirSync(join(root, 'apps/supervisor/config'), { recursive: true });
+    writeFileSync(join(root, 'apps/supervisor/config/agent-profiles.json'), JSON.stringify(defaults));
     if (manual) writeFileSync(path, JSON.stringify({ accounts: { OriginalKey: { ...defaults, configDir, executable,
       driverId: 'claude', driverVersion: 'driver', model: 'original', windows: [] } } }));
     Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
@@ -50,8 +50,8 @@ it('reuses the Windows discovery key after an intervening empty scan', async () 
     const agent: LocalAgent = { registration, name: 'Claude Code', state: 'unknown', version: '1', driverVersion: 'driver',
       configDir: 'C:\\Fixture\\Claude', executable: 'C:\\Programs\\Claude.exe' };
     const path = join(root, 'execution.json');
-    mkdirSync(join(root, 'presets', 'default'), { recursive: true });
-    writeFileSync(join(root, 'presets', 'default', 'agent-profiles.json'), JSON.stringify({ models: { claude: 'default' } }));
+    mkdirSync(join(root, 'apps/supervisor/config'), { recursive: true });
+    writeFileSync(join(root, 'apps/supervisor/config/agent-profiles.json'), JSON.stringify({ models: { claude: 'default' } }));
     Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
     const alternate = { ...agent, configDir: agent.configDir.toUpperCase() + '\\', registration: { ...registration, configRef: 'variant' } };
     const scans = [[agent], [], [alternate]];

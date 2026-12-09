@@ -36,7 +36,20 @@ const batch = (...changes: ApplySettingsParams['changes']) => ({
 });
 let db: ReturnType<typeof openWorldDatabase>;
 let writer: ReturnType<typeof worldTransactions>;
-beforeEach(() => { db = openWorldDatabase({ path: ':memory:', world: target }); writer = worldTransactions(db, target); });
+beforeEach(() => {
+  db = openWorldDatabase({ path: ':memory:', world: target });
+  const putOrgRow = db.prepare('INSERT INTO current_rows (domain, id, version, value_json, commit_sequence) VALUES (?, ?, 1, ?, 0)');
+  putOrgRow.run('organization.world', target.worldId, JSON.stringify({
+    world: target, organization: { archived: false, values: { executionScope: { scope: 'world', worldId: target.worldId }, relations: [] } },
+  }));
+  for (const nodeId of ['销售', 'sales']) {
+    putOrgRow.run('organization.node', nodeId, JSON.stringify({
+      organization: { archived: false, kind: 'node', carriesBudget: true, carriesCredentials: true,
+        values: { executionScope: { scope: 'node', worldId: target.worldId, scopeId: nodeId } } },
+    }));
+  }
+  writer = worldTransactions(db, target);
+});
 afterEach(() => db.close());
 const rows = (domain: string) => db.prepare('SELECT value_json FROM current_rows WHERE domain=? ORDER BY id').all(domain)
   .map(row => JSON.parse(String(row.value_json)));

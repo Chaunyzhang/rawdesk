@@ -8,11 +8,9 @@ import {
 import type { OrganizationObject, OrganizationSubject } from '@rawdesk/contracts/organization';
 import { isWorkspaceOperation, localFailure } from '@rawdesk/device-transport/local';
 import { markCommand } from '@rawdesk/diagnostics/control-timing';
-import { loadWorldPresetDirectory, worldAddressFor, type WorldPreset } from '@rawdesk/organization/preset';
 import { organizationObject } from '@rawdesk/organization/relations';
-import {
-  BUILTIN_RAW_ROLE_ID, readInstalledPresets, readPresetProvenance, readWorldRelationsProvenance, toContractProvenance,
-} from '@rawdesk/organization/world-preset';
+import { toOrgRecord } from '@rawdesk/organization/org';
+import { BUILTIN_RAW_ROLE_ID, worldAddressFor } from '@rawdesk/organization/world';
 import { startWorldReader, type WorldRead, type WorldSnapshot } from '@rawdesk/sqlite-store/read-worker';
 import { incompleteWorldInstall } from '@rawdesk/sqlite-store/world-db';
 import { startWorldWriter } from '@rawdesk/sqlite-store/writer';
@@ -32,10 +30,6 @@ export interface ReadContext {
   signal: AbortSignal;
   readonly worldIds?: readonly string[];
   world(id: string): ReadWorld;
-}
-
-export function presetManifest(directory: string): WorldPreset {
-  return loadWorldPresetDirectory(directory, 'default');
 }
 
 function worldRuntime(world: WorldAddress, path: string, presets: string, assembly: EngineAssembly, defaultWriter: URL, ready: boolean): WorldRuntime {
@@ -80,16 +74,14 @@ function roster(world: WorldAddress, snapshot: WorldSnapshot): CreatedOrganizati
   const reader = { world, readRow: (ref: { domain: string; id: string }) =>
     snapshot.rows.find(item => item.ref.domain === ref.domain && item.ref.id === ref.id)?.row };
   const kinds: Readonly<Record<string, OrganizationSubject['kind']>> = {
-    'organization.world': 'world', 'organization.business': 'node', 'organization.role': 'role',
+    'organization.world': 'world', 'organization.org': 'org', 'organization.node': 'node', 'organization.role': 'role',
   };
   const objects: OrganizationObject[] = snapshot.rows.flatMap(({ ref }) => {
     const kind = kinds[ref.domain];
     if (!kind) return [];
     const subject = { kind, id: ref.id } as const;
     const object = organizationObject(reader, subject);
-    if (!object) return [];
-    const provenance = readPresetProvenance(reader, subject);
-    return [provenance ? { ...object, provenance: toContractProvenance(provenance) } : object];
+    return object ? [object] : [];
   });
   const roles = objects
     .filter(object => object.subject.kind === 'role' && !object.archived)
@@ -101,28 +93,25 @@ function roster(world: WorldAddress, snapshot: WorldSnapshot): CreatedOrganizati
     .map(object => ({ address: { ...world, roleId: object.subject.id }, displayName: object.values.displayName! }));
   const worldObject = objects.find(item => item.subject.kind === 'world');
   const workspace = (worldObject?.values.office ?? organization.row.value.office) as WorkspaceRef | undefined;
-  const installedPresets = readInstalledPresets(reader).map(entry => ({
-    presetId: entry.presetId,
-    version: entry.version,
-    manifest: entry.manifest,
-  }));
-  const relationProvenances = readWorldRelationsProvenance(reader);
+  const orgs = snapshot.rows
+    .filter(({ ref }) => ref.domain === 'organization.org')
+    .map(({ row }) => toOrgRecord(row.version, row.value))
+    .sort((a, b) => a.id.localeCompare(b.id));
   return {
     world,
     version: organization.row.version,
     roles,
     ...(workspace !== undefined && { workspace }),
     structure: {
+      orgs,
       objects,
-      ...(installedPresets.length > 0 && { installedPresets }),
-      ...(relationProvenances.length > 0 && { relationProvenances }),
     },
   };
 }
 
 export async function readRoster(world: WorldAddress, runtime: Pick<ReadWorld, 'read'>) {
   const snapshot = await runtime.read({ domains: [
-    'organization.world', 'organization.business', 'organization.role', 'organization.worker', 'organization.relation',
+    'organization.world', 'organization.org', 'organization.node', 'organization.role', 'organization.worker', 'organization.relation',
   ] });
   return roster(world, snapshot);
 }
@@ -178,7 +167,7 @@ export function openWorlds(options: EngineStart, assembly: EngineAssembly, defau
     let runtime;
     const create = request.method === 'organization.create' && request as CommandEnvelope<'organization.create'>;
     if (create && isCreateWorldRequest(create)) {
-      if (create.params.workspace.ownerDeviceId !== caller.source.deviceId || create.params.presetId !== presetManifest(options.presets).id) {
+      if (create.params.workspace.ownerDeviceId !== caller.source.deviceId) {
         throw localFailure('INVALID_ARGUMENT', id);
       }
       runtime = openWorld(worldAddressFor(create, caller).worldId, true)!;
