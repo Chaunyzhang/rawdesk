@@ -22,7 +22,7 @@ function session(): Session { return { models: [], tools: new Map() }; }
 
 function stripHome(text: string) {
   const home = homedir().replace(/[\\/]+$/, '');
-  if (!home || /^[A-Za-z]:$/.test(home)) return text;
+  if (!home) return text;
   const escaped = home.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   return text.replace(new RegExp(`(^|[\\s'"\`(=,:])${escaped}(?=$|[\\s'"\`),:;\\\\/])`, 'g'), '$1~');
 }

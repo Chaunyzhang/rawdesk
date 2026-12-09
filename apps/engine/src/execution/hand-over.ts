@@ -24,7 +24,7 @@ export type ReleaseTreePort = (seat: Pick<MailIntent['round'], 'role' | 'occupan
 export type HandOverDeps = {
   db: DatabaseSync;
   options: Start;
-  state: Pick<WriterState, 'closing' | 'relinquished'> & Partial<Pick<WriterState, 'active'>>;
+  state: Pick<WriterState, 'closing' | 'relinquished'>;
   commit: Commit;
   schedule(): void;
   releaseTree?: ReleaseTreePort | undefined;
@@ -32,25 +32,39 @@ export type HandOverDeps = {
 
 const inFlightHandOvers = new WeakMap<DatabaseSync, Set<string>>();
 
-function readCurrentRow(db: DatabaseSync, domain: string, id: string) {
-  const row = db.prepare('SELECT value_json FROM current_rows WHERE domain=? AND id=?').get(domain, id);
-  return row && JSON.parse(String(row.value_json));
+function dbReader(db: DatabaseSync, world: MailIntent['round']['role']) {
+  const stmt = db.prepare('SELECT version, value_json FROM current_rows WHERE domain=? AND id=?');
+  return {
+    world,
+    readRow(ref: { domain: string; id: string }) {
+      const row = stmt.get(ref.domain, ref.id);
+      return row && { version: Number(row.version), value: JSON.parse(String(row.value_json)) };
+    },
+  };
 }
 
-function closedSeatOrWorker(db: DatabaseSync, role: MailIntent['round']['role']) {
-  const state = readCurrentRow(db, placementRef(role).domain, role.roleId)?.state;
-  if (state === 'pendingHandoff' || state === 'closed') return true;
-  return !!readCurrentRow(db, 'organization.role', role.roleId) &&
-    readCurrentRow(db, 'organization.worker', role.roleId)?.archived === true;
+function reconcilableTarget(db: DatabaseSync, instance: InstanceAddress, attemptId: string) {
+  const readRow = db.prepare('SELECT version, value_json FROM current_rows WHERE domain=? AND id=?');
+  const get = (domain: string, id: string) => {
+    const row = readRow.get(domain, id);
+    return row && JSON.parse(String(row.value_json));
+  };
+  const attempt = get(attemptRef(attemptId).domain, attemptId) as RoundAttempt | undefined;
+  const intent = get(intentRef(attemptId).domain, attemptId) as MailIntent | undefined;
+  if (!attempt || !intent || intent.summary || attempt.terminalSourceId ||
+      attempt.state !== 'needsReconciliation' || !sameInstance(attempt.binding.execution, instance)) return;
+  const { role } = intent.round;
+  const reader = dbReader(db, role);
+  const placementState = reader.readRow(placementRef(role))?.value.state;
+  if (placementState === 'pendingHandoff' || placementState === 'closed' || isClosedWorker(reader, role)) return;
+  return { reader, intent };
 }
 
 function recordProcessStopFailed(tx: WriteTransaction, attemptId: string, reason: string) {
   const attempt = tx.readRow(attemptRef(attemptId))?.value as RoundAttempt | undefined;
   const intent = tx.readRow(intentRef(attemptId))?.value as MailIntent | undefined;
-  if (!attempt || !intent || intent.summary || attempt.terminalSourceId ||
-      attempt.state !== 'needsReconciliation' || !sameInstance(attempt.binding.execution, tx.world)) return;
   const itemId = processStopFailedItemId(attemptId);
-  if (tx.readRow({ domain: 'owner-inbox.item', id: itemId })?.value.status === 'open') return;
+  if (!attempt || !intent || tx.readRow({ domain: 'owner-inbox.item', id: itemId })?.value.status === 'open') return;
   const { role } = intent.round;
   const roleName = organizationName(tx, 'role', role.roleId) ?? '这个岗位';
   const scope = readExecutionScope(role.worldId, attempt.binding);
@@ -115,17 +129,14 @@ export async function handOverAttempt(deps: HandOverDeps, attemptId: string) {
   let active = inFlightHandOvers.get(db);
   if (!active) inFlightHandOvers.set(db, active = new Set());
   if (active.has(attemptId)) return false;
-  const attempt = readCurrentRow(db, attemptRef(attemptId).domain, attemptId) as RoundAttempt | undefined;
-  const intent = readCurrentRow(db, intentRef(attemptId).domain, attemptId) as MailIntent | undefined;
-  if (!attempt || !intent || intent.summary || attempt.terminalSourceId ||
-      attempt.state !== 'needsReconciliation' || !sameInstance(attempt.binding.execution, options.instance) ||
-      closedSeatOrWorker(db, intent.round.role)) return false;
-  const { round } = intent;
+  const target = reconcilableTarget(db, options.instance, attemptId);
+  if (!target) return false;
+  const { round } = target.intent;
   active.add(attemptId);
   try {
     try {
       await (releaseTree ?? (seat => holder(options, 'releaseTree', seat)))({
-        role: round.role, occupancyGeneration: round.occupancyGeneration, tree: intent.tree,
+        role: round.role, occupancyGeneration: round.occupancyGeneration, tree: target.intent.tree,
       });
     } catch (error) {
       if (state.closing || state.relinquished) return false;
@@ -137,10 +148,7 @@ export async function handOverAttempt(deps: HandOverDeps, attemptId: string) {
     }
     if (state.closing || state.relinquished) return false;
     const outcome = commit('execution.handOver', tx => {
-      const current = tx.readRow(attemptRef(attemptId))?.value as RoundAttempt | undefined;
-      if (current?.state !== 'needsReconciliation') return;
-      const placementState = tx.readRow(placementRef(round.role))?.value.state;
-      if (placementState === 'pendingHandoff' || placementState === 'closed' || isClosedWorker(tx, round.role)) return;
+      if (tx.readRow(attemptRef(attemptId))?.value.state !== 'needsReconciliation') return;
       return handOverRound(db, tx, attemptId);
     });
     if (outcome !== 'handedOver') return false;
@@ -152,16 +160,13 @@ export async function handOverAttempt(deps: HandOverDeps, attemptId: string) {
 }
 
 function shouldHandOverOrphan(db: DatabaseSync, instance: InstanceAddress, attemptId: string) {
-  const attempt = readCurrentRow(db, attemptRef(attemptId).domain, attemptId) as RoundAttempt | undefined;
-  const intent = readCurrentRow(db, intentRef(attemptId).domain, attemptId) as MailIntent | undefined;
-  if (!attempt || !intent || intent.summary || attempt.state !== 'needsReconciliation' || attempt.terminalSourceId ||
-      !sameInstance(attempt.binding.execution, instance)) return false;
-  const { round } = attempt.binding;
-  if (closedSeatOrWorker(db, round.role)) return false;
-  const seat = readCurrentRow(db, 'occupancy.current', round.role.roleId);
-  const stopReminder = readCurrentRow(db, 'owner-inbox.item', processStopFailedItemId(attemptId));
+  const target = reconcilableTarget(db, instance, attemptId);
+  if (!target) return false;
+  const { reader, intent: { round } } = target;
+  const seat = reader.readRow({ domain: 'occupancy.current', id: round.role.roleId })?.value;
+  const stopReminder = reader.readRow({ domain: 'owner-inbox.item', id: processStopFailedItemId(attemptId) })?.value;
   return seat?.occupancyGeneration !== round.occupancyGeneration || seat?.sessionId !== round.sessionId || seat?.attemptId !== attemptId ||
-    readCurrentRow(db, reconnectRef(attemptId).domain, attemptId)?.hostLost === true ||
+    reader.readRow(reconnectRef(attemptId))?.value.hostLost === true ||
     (stopReminder?.kind === 'execution.processStopFailed' && stopReminder?.status === 'open');
 }
 

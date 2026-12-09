@@ -443,7 +443,7 @@ it('keeps what agy said when it refuses to open a session', () => {
 
 it('replaces only full $HOME path segments with ~ in vendor refusals', () => {
   const home = homedir().replace(/[\\/]+$/, '');
-  if (!home || /^[A-Za-z]:$/.test(home)) return;
+  if (!home) return;
   const matched = join(home, '.gemini', 'antigravity');
   const sibling = home + '2/.gemini/antigravity';
   const refused = pipe();

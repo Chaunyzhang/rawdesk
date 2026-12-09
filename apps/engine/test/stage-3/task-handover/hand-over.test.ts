@@ -39,14 +39,12 @@ import { header, link, running, scope } from '../../stage-2/task-11/fixture.js';
 function setup(f = fixture()) {
   onTestFinished(() => f.db.close());
   const row = (domain: string, id: string) => f.write(tx => tx.readRow({ domain, id })?.value);
-  const cards = () => f.db.prepare(`SELECT id FROM current_rows WHERE domain='owner-inbox.item'
-    AND value_json ->> '$.kind'='execution.invalidReport' AND value_json ->> '$.status'='open'`).all();
   const systemMessages = () => f.write(tx => readWorldView(f.db, tx, {
     request: { protocolMajor: 1, commandId: 'sys', target: world, method: 'system.messages', params: {} },
     caller: owner, trustedOwner: true,
   }) as SystemMessagePage).messages;
   const wakeStatus = () => row(mailWakeupRef(editor).domain, mailWakeupRef(editor).id)?.status;
-  return { ...f, row, cards, systemMessages, wake: wakeStatus };
+  return { ...f, row, systemMessages, wake: wakeStatus };
 }
 
 it('gives a round whose result went unrecorded to the role\'s next round with a note, and shows the boss nothing', () => {
@@ -56,7 +54,7 @@ it('gives a round whose result went unrecorded to the role\'s next round with a 
   const id = lost.round.attemptId;
   f.write(tx => markUnconfirmed(tx, { attemptId: id, reason: 'Driver connection closed' }));
   expect(f.row('occupancy.attempt', id)).toMatchObject({ state: 'needsReconciliation' });
-  expect(f.cards()).toEqual([]);
+  expect(f.systemMessages()).toEqual([]);
 
   expect(f.write(tx => handOverRound(f.db, tx, id))).toBe('handedOver');
   const delivery = deliveryRef('first-letter', editor.roleId).id;
@@ -94,7 +92,7 @@ it('gives a round whose result went unrecorded to the role\'s next round with a 
   expect(note.kind).toBe('occurrence');
   expect(note.prompt).toContain('- first-letter');
   expect(note.prompt).not.toContain('second-letter');
-  expect(f.cards()).toEqual([]);
+  expect(f.systemMessages()).toEqual([]);
 });
 
 it('carries the note again when the round that carried it never went out', () => {
@@ -150,7 +148,7 @@ it('hands a round left starting by a reset to the incoming session', async () =>
   expect(f.row('occupancy.attempt', starting.round.attemptId)).toMatchObject({ state: 'terminated' });
   expect(f.row('execution.mailInput', delivery)?.attemptId).toBeNull();
   expect(f.row('conversations.roundDelivery', delivery)).toMatchObject({ state: 'nextRound' });
-  expect(f.cards()).toEqual([]);
+  expect(f.systemMessages()).toEqual([]);
   expect(f.wake()).toBe('pending');
   const incoming = f.open(editor, scope, repo, false, { ...account, accountRef });
   expect(incoming.round.occupancyGeneration).toBe(starting.round.occupancyGeneration + 1);
@@ -207,7 +205,6 @@ it('raises an owner reminder when stopping the original process fails, retries o
       category: 'reminder',
       state: 'cleared',
     })]);
-    expect(f.cards()).toEqual([]);
   } finally {
     scheduler.close();
   }
@@ -359,7 +356,7 @@ it('stops the process tree and hands over when open-round wake() loses its conne
   expect(schedule).toHaveBeenCalledTimes(1);
 });
 
-it('keeps markUnconfirmed synchronous while stopping the tree and handing over asynchronously with in-flight deduplication', async () => {
+it('keeps markUnconfirmed synchronous while stopping the tree and handing over asynchronously via schedule() with in-flight deduplication', async () => {
   const f = running();
   f.post(scope, 'reconnect-letter', repo, editor);
   const mail = f.write(tx => takeHarnessMail(f.db, tx, f.round, link, 'inRound'))!;
@@ -369,15 +366,18 @@ it('keeps markUnconfirmed synchronous while stopping the tree and handing over a
   onTestFinished(() => committed.close());
   const gate = Promise.withResolvers<void>();
   const releaseTree = vi.fn(() => gate.promise);
-  const schedule = vi.fn();
+  const wakeRole = vi.fn(async () => {});
   const commit = worldCommit(f.writer, world, owner);
   const options = { instance: host, launch: 'reconnect-engine', buildId: 'build', previous: [], presets: '',
     endpoint: { instanceRoot: '', instanceId: host.instanceId }, build: { buildId: 'build', artifactDigest: '1'.repeat(64) } } as Start;
   const state = { active: true, closing: false, relinquished: false };
+  const scheduler = mailSchedule({ options, world, db: f.db, state, commit, committed,
+    forget() {}, liveControls: new Map(), releaseTree, wake: wakeRole });
+  onTestFinished(() => scheduler.close());
   const actions = roundWriterActions({ db: f.db, commit,
     identity: { world, writerEpoch: 2, engineLaunchId: 'replacement', build: { buildId: 'build', artifactDigest: 'b'.repeat(64) } },
     root: '', liveControls: new Map(), controlForRound: (() => { throw new Error('unused'); }) as never,
-    tools: {} as never, sessions: {} as never, committed, schedule, options, state, releaseTree });
+    tools: {} as never, sessions: {} as never, committed, schedule: scheduler.schedule });
   const observation = actions.registerHostObservation!({
     round: f.round, tree: f.frame.tree, connectionGeneration: 1, engineLaunchId: f.frame.header.engineLaunchId,
   });
@@ -387,8 +387,9 @@ it('keeps markUnconfirmed synchronous while stopping the tree and handing over a
   expect(f.row('execution.reconnect', id)).toMatchObject({ hostLost: true });
   await vi.waitFor(() => expect(releaseTree).toHaveBeenCalledTimes(1));
 
-  // Concurrent recovery sweep must deduplicate while releaseTree is still in flight.
-  const duplicate = handOverOrphanedRounds({ db: f.db, options, state, commit, schedule, releaseTree });
+  // Concurrent schedule sweeps must deduplicate while releaseTree is still in flight.
+  scheduler.schedule();
+  const duplicate = handOverOrphanedRounds({ db: f.db, options, state, commit, schedule: scheduler.schedule, releaseTree });
   expect(releaseTree).toHaveBeenCalledTimes(1);
   gate.resolve();
   await duplicate;
@@ -397,7 +398,7 @@ it('keeps markUnconfirmed synchronous while stopping the tree and handing over a
   expect(f.row('execution.mailInput', deliveryRef('reconnect-letter', editor.roleId).id)?.attemptId).toBeNull();
   expect(f.row('execution.mailInput', deliveryRef('start', editor.roleId).id)?.attemptId).toBe(id);
   expect(f.row(mailWakeupRef(editor).domain, mailWakeupRef(editor).id)?.status).toBe('pending');
-  expect(schedule).toHaveBeenCalledTimes(1);
+  await vi.waitFor(() => expect(wakeRole).toHaveBeenCalledWith(editor, undefined, undefined));
 });
 
 it('skips closed seats and retired temporary workers during startup cleanup', async () => {
