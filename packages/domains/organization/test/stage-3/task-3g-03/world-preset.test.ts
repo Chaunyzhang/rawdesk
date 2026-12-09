@@ -287,7 +287,7 @@ describe('world-preset parsing, instantiation, and provenance', () => {
       nodeKinds: ['department', 'vault'],
       budgetNodeKinds: [],
       credentialNodeKinds: ['vault'],
-      nodes: [{ key: 'vault-1', nodeKind: 'vault', displayName: '默认凭据域' }],
+      nodes: [{ key: 'vault-1', nodeKind: 'vault', displayName: '默认凭据域', rules: '不编造缺失凭据。' }],
       roles: [
         {
           key: 'auditor',
@@ -298,12 +298,31 @@ describe('world-preset parsing, instantiation, and provenance', () => {
           contextHint: '先读原始记录再下结论。',
           escalationHint: '发现违规直接回报老板。',
           soul: '严谨客观。',
-          businessRules: '不编造缺失凭据。',
           permissionTags: ['audit-read'],
         },
       ],
       relations: [],
     };
+    const richInit = instantiateWorldPreset(richTemplatePreset, { world: worldB, office });
+    expect(richInit.nodes[0]?.organization.settings).toEqual({
+      businessRules: '不编造缺失凭据。',
+    });
+    assertOrganizationValid(
+      emptyWorldReader(worldB, richInit.rows),
+      [
+        richInit.world.organization,
+        richInit.raw.organization,
+        ...richInit.nodes.map(node => node.organization),
+        ...richInit.roles.map(role => role.organization),
+      ],
+      richInit.relations.map(r => r.relation),
+    );
+    expect(() =>
+      parseWorldPreset({
+        ...richTemplatePreset,
+        roles: [{ ...richTemplatePreset.roles[0]!, businessRules: '不编造缺失凭据。' } as never],
+      }),
+    ).toThrow(/roles\[0\]\.businessRules|businessRules/);
 
     // Multi-preset world: minimalPeerWorldPreset (no nodeKinds) first, richTemplatePreset (credential-only) appended second.
     const flatInit = instantiateWorldPreset(minimalPeerWorldPreset, { world: worldA, office });
@@ -333,7 +352,7 @@ describe('world-preset parsing, instantiation, and provenance', () => {
     rows = [...rows, vaultNode.row];
     reader = emptyWorldReader(worldA, rows);
 
-    // Apply presetRoleKey WITHOUT overrides: inherits responsibility, permissionTags, and full RoleSettings (soul/prompt/businessRules).
+    // Apply presetRoleKey WITHOUT overrides: inherits responsibility, permissionTags, and RoleSettings (soul/prompt).
     const inheritedRole = stampCreatedMember(reader, {
       kind: 'role',
       id: 'auditor-1',
@@ -354,7 +373,6 @@ describe('world-preset parsing, instantiation, and provenance', () => {
     expect(inheritedRole.organization.settings).toEqual({
       soul: '严谨客观。',
       prompt: '核查提交与凭据记录。\n先读原始记录再下结论。\n发现违规直接回报老板。',
-      businessRules: '不编造缺失凭据。',
     });
     expect(inheritedRole.row.next.value.key).toBe('auditor');
     expect('roleKey' in inheritedRole.row.next.value).toBe(false);

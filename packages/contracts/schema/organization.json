@@ -255,15 +255,35 @@
       "additionalProperties": false,
       "properties": {
         "name": {"type": "string", "minLength": 1},
-        "harness": {"type": "string", "minLength": 1},
         "model": {"type": "string", "minLength": 1},
-        "reasoningEffort": {"type": "string", "minLength": 1},
         "roleDescription": {"type": "string"}
       },
-      "required": ["name", "harness", "model"]
+      "required": ["name", "model"]
     },
     "RoleSettings": {
       "description": "Desired settings. The occupancy records their observed application independently.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "soul": {"type": "string"},
+        "prompt": {"type": "string"},
+        "configurations": {"type": "array", "items": {"$ref": "#/definitions/NamedConfiguration"}},
+        "selectedConfiguration": {"type": "string", "minLength": 1},
+        "skills": {"type": "array", "items": {"$ref": "#/definitions/SkillRef"}, "uniqueItems": true}
+      },
+      "minProperties": 1
+    },
+    "NodeSettings": {
+      "description": "Business rules on a node.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "businessRules": {"type": "string"}
+      },
+      "required": ["businessRules"]
+    },
+    "ObjectSettings": {
+      "description": "Stored or revised object settings, narrowed by subject.kind to RoleSettings or NodeSettings.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -277,7 +297,7 @@
       "minProperties": 1
     },
     "OrganizationChanges": {
-      "description": "Editable fields. A supplied roots or relations collection replaces the collection for this object.",
+      "description": "Stored object values. A supplied roots or relations collection replaces the collection for this object.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -292,6 +312,22 @@
       },
       "minProperties": 1
     },
+    "UpdateOrganizationChanges": {
+      "description": "Editable fields for organization.update. Passing null for office, roots, or defaultRoot removes the field to inherit from the parent layer.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "displayName": {"type": "string", "minLength": 1},
+        "executionScope": {"$ref": "base.json#/definitions/ExecutionScope"},
+        "responsibility": {"type": "string"},
+        "permissionTags": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "office": {"oneOf": [{"$ref": "base.json#/definitions/WorkspaceRef"}, {"type": "null"}]},
+        "roots": {"oneOf": [{"$ref": "#/definitions/WorkspaceRoots"}, {"type": "null"}]},
+        "defaultRoot": {"oneOf": [{"$ref": "base.json#/definitions/WorkspaceRef"}, {"type": "null"}]},
+        "relations": {"type": "array", "items": {"$ref": "#/definitions/OrganizationRelation"}}
+      },
+      "minProperties": 1
+    },
     "OrganizationObject": {
       "description": "Each object has one revision sequence. A relationship or settings change increments version by one. settingsVersion is the object revision at which its settings last changed.",
       "type": "object",
@@ -302,12 +338,26 @@
         "archived": {"type": "boolean"},
         "values": {"$ref": "#/definitions/OrganizationChanges"},
         "settingsVersion": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
-        "settings": {"$ref": "#/definitions/RoleSettings"},
+        "settings": {"$ref": "#/definitions/ObjectSettings"},
         "avatar": {"$ref": "#/definitions/RoleAvatarRef"},
         "provenance": {"$ref": "#/definitions/ObjectProvenance"}
       },
       "required": ["subject", "version", "archived", "values"],
-      "dependencies": {"settings": ["settingsVersion"], "settingsVersion": ["settings"]}
+      "dependencies": {"settings": ["settingsVersion"], "settingsVersion": ["settings"]},
+      "allOf": [
+        {
+          "if": {"properties": {"subject": {"properties": {"kind": {"const": "role"}}, "required": ["kind"]}}, "required": ["subject"]},
+          "then": {"properties": {"settings": {"$ref": "#/definitions/RoleSettings"}}}
+        },
+        {
+          "if": {"properties": {"subject": {"properties": {"kind": {"const": "node"}}, "required": ["kind"]}}, "required": ["subject"]},
+          "then": {"properties": {"settings": {"$ref": "#/definitions/NodeSettings"}}}
+        },
+        {
+          "if": {"properties": {"subject": {"properties": {"kind": {"const": "world"}}, "required": ["kind"]}}, "required": ["subject"]},
+          "then": {"not": {"required": ["settings"]}}
+        }
+      ]
     },
     "InstalledPresetSummary": {
       "type": "object",
@@ -391,7 +441,7 @@
       "additionalProperties": false,
       "properties": {
         "subject": {"$ref": "#/definitions/OrganizationSubject"},
-        "changes": {"$ref": "#/definitions/OrganizationChanges"},
+        "changes": {"$ref": "#/definitions/UpdateOrganizationChanges"},
         "restoreVersion": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
         "avatar": {"$ref": "#/definitions/RoleAvatarChange"}
       },
@@ -443,11 +493,25 @@
       "additionalProperties": false,
       "properties": {
         "subject": {"$ref": "#/definitions/OrganizationSubject"},
-        "settings": {"$ref": "#/definitions/RoleSettings"},
+        "settings": {"$ref": "#/definitions/ObjectSettings"},
         "restoreVersion": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
       },
       "required": ["subject"],
-      "oneOf": [{"required": ["settings"]}, {"required": ["restoreVersion"]}]
+      "oneOf": [{"required": ["settings"]}, {"required": ["restoreVersion"]}],
+      "allOf": [
+        {
+          "if": {"properties": {"subject": {"properties": {"kind": {"const": "role"}}, "required": ["kind"]}}, "required": ["subject"]},
+          "then": {"properties": {"settings": {"$ref": "#/definitions/RoleSettings"}}}
+        },
+        {
+          "if": {"properties": {"subject": {"properties": {"kind": {"const": "node"}}, "required": ["kind"]}}, "required": ["subject"]},
+          "then": {"properties": {"settings": {"$ref": "#/definitions/NodeSettings"}}}
+        },
+        {
+          "if": {"properties": {"subject": {"properties": {"kind": {"const": "world"}}, "required": ["kind"]}}, "required": ["subject"]},
+          "then": {"properties": {"subject": {"properties": {"kind": {"enum": ["node", "role"]}}}}}
+        }
+      ]
     },
     "SubjectParams": {
       "type": "object",

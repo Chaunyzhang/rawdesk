@@ -251,13 +251,14 @@ flowchart LR
 | `packages/domains/organization/test/slice-3g-03/**`、`packages/domains/organization/test/stage-3/task-3g-03/**` | G03 |
 | `packages/domains/organization/src/world-preset.ts` | G03 → G04 → G05 → G12 → ORG1 ∥ DLG1（并行例外，协调 550：DLG1 只改内嵌预设的 contextHint 一句） |
 | `apps/engine/src/runtime/writer-config.ts`、`apps/engine/test/slice-3g-04/**`、`apps/engine/test/stage-3/task-3g-04/**`、`apps/tree-proxy/src/delivery_timing.rs`、`packages/command-runtime/src/skill-commands.ts`、`packages/domains/organization/src/settings.ts`、`presets/default/roles/{ceo.json,worker.json}` | G04 |
-| `packages/command-runtime/src/organization-ports.ts`、`packages/domains/organization/src/preset.ts` | G04 → G05 |
+| `packages/command-runtime/src/organization-ports.ts` | G04 → G05 |
+| `packages/domains/organization/src/preset.ts` | G04 → G05 → ORG1（协调 552：`applyWorldPreset` 返回类型收窄为必带 workspace） |
 | `apps/engine/src/runtime/world-runtime.ts` | G04 → G05 → ORG1（协调 548：世界清掉 office 后读组织不再报错） |
 | `packages/contracts/schema/organization.json` | G04 → G05 → ORG1 |
 | `packages/sqlite-store/src/world-db.ts` | G04 → G05 → G06 → G18 |
 | `packages/contracts/generated/**` | G04 → G05 → G06 → G10 → G11 → G14 → G18 → DSP1 ∥ ORG1 ∥ I23 ∥ DLG1（并行例外，协调 544、550：各自只重生成自己改的 schema 对应的生成物，合入时冲突由调度方重跑 gen:contracts） |
 | `packages/sqlite-store/migrations/world.sql` | G04 → G05 → G06 → G10 → G11 → G14 → G15 → G18 |
-| `packages/sqlite-store/src/writer.ts` | G04 → G05 → G06 → G08 → G15 → G18 |
+| `packages/sqlite-store/src/writer.ts` | G04 → G05 → G06 → G08 → G15 → G18 → DLG1（协调 551：回执剥 assignments.delegate 的 prompt） |
 | `packages/sqlite-store/src/memory-publication*.ts`（G06 从 writer.ts 拆出的记忆发布与补记，包内私有，不进 package.json 导出） | G06 → G11 → G12 → G15 |
 | `apps/supervisor/test/stage-2/task-wire/mailbox-proof.ts` | G04 → G05 → G10 → G11（G10 只适配其中的 activity.query/activity.subscribe，五读负载仍按 G04 → G05 → G11） |
 | `apps/supervisor/test/stage-2/task-wire/placement.ts` | G15 |

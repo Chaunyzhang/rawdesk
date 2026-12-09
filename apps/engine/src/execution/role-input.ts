@@ -44,7 +44,7 @@ export function settingsFor(tx: TransactionReader, role: RoleAddress, selection:
     return { packageId, version, name, purpose, digest, installedPath };
   });
   const prompt = [seat.values.responsibility, ...relations.map(edge => edge.responsibility), settings?.soul, settings?.prompt,
-    businessRules, scope.scope === 'node' && settings?.businessRules, configuration?.roleDescription,
+    businessRules, configuration?.roleDescription,
     ...skills.map(skill => `${skill.name}（${skill.packageId}，${skill.version}）\n${skill.purpose}\n${skill.installedPath}`),
   ].filter(Boolean).join('\n\n');
   const roleSettingsVersion = roleSettings?.version ?? 0;
