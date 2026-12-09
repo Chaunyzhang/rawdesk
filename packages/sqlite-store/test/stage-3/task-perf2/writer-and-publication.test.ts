@@ -68,13 +68,57 @@ it('updates tx.readRow within the same transaction after tx.apply', () => {
         ],
       });
       const afterChained = tx.readRow({ domain: 'test.kv', id: 'k-same' });
-      return { status: 'applied', commandId: 'cmd-same-tx', result: { before: before ?? null, afterInsert, afterUpdate, afterChained }, commitSequence: tx.commitSequence };
-    }) as { result: { before: unknown; afterInsert: unknown; afterUpdate: unknown; afterChained: unknown } };
+
+      // Trigger-mutated row after an earlier tx.apply staged it: expectedVersion check must read the live DB version bumped by inbox_time_update.
+      const inboxId = JSON.stringify(['k', 'x']);
+      tx.apply({
+        rows: [{
+          ref: { domain: 'owner-inbox.item', id: inboxId }, expectedVersion: 0,
+          next: { version: 1, value: { itemId: inboxId, kind: 'k', status: 'open', a: 1 } },
+        }],
+      });
+      tx.apply({
+        rows: [{
+          ref: { domain: 'owner-inbox.time', id: inboxId }, expectedVersion: 1,
+          next: { version: 2, value: { createdAtMs: 1 } },
+        }],
+      });
+      tx.apply({
+        rows: [{
+          ref: { domain: 'owner-inbox.item', id: inboxId }, expectedVersion: 1,
+          next: { version: 2, value: { itemId: inboxId, kind: 'k', status: 'open', a: 2 } },
+        }],
+      });
+      const seenTime = tx.readRow({ domain: 'owner-inbox.time', id: inboxId })!;
+      tx.apply({
+        rows: [{
+          ref: { domain: 'owner-inbox.time', id: inboxId }, expectedVersion: seenTime.version,
+          next: { version: seenTime.version + 1, value: { createdAtMs: 2 } },
+        }],
+      });
+      const afterTriggerWrite = tx.readRow({ domain: 'owner-inbox.time', id: inboxId });
+
+      return {
+        status: 'applied',
+        commandId: 'cmd-same-tx',
+        result: {
+          before: before ?? null,
+          afterInsert,
+          afterUpdate,
+          afterChained,
+          seenTriggerVersion: seenTime.version,
+          afterTriggerWrite,
+        },
+        commitSequence: tx.commitSequence,
+      };
+    }) as { result: { before: unknown; afterInsert: unknown; afterUpdate: unknown; afterChained: unknown; seenTriggerVersion: number; afterTriggerWrite: { version: number; value: unknown } } };
 
     expect(res.result.before).toBeNull();
     expect(res.result.afterInsert).toEqual({ version: 1, value: { step: 1 } });
     expect(res.result.afterUpdate).toEqual({ version: 2, value: { step: 2 } });
     expect(res.result.afterChained).toEqual({ version: 4, value: { step: 4 } });
+    expect(res.result.seenTriggerVersion).toBe(3);
+    expect(res.result.afterTriggerWrite).toEqual({ version: 4, value: { createdAtMs: 2 } });
   } finally {
     db.close();
   }

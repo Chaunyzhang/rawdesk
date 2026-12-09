@@ -259,6 +259,10 @@ export function createTransactionEngine(
       return entry;
     };
 
+    const readDbRow = (ref: RowRef): VersionedRow | undefined => {
+      const row = read.get(ref.domain, ref.id);
+      return row && { version: Number(row.version), value: JSON.parse(String(row.value_json)) };
+    };
     const readCommitted = (ref: RowRef): VersionedRow | undefined => {
       const entry = readRawCommitted(ref.domain, ref.id);
       return entry ? { version: entry.version, value: JSON.parse(entry.valueJson) } : undefined;
@@ -617,8 +621,9 @@ export function createTransactionEngine(
                 }
                 insertedNew = true;
               } else {
-                // Check stagedRows before txRowCache so chained updates to the same key within one apply() see the prior write.
-                const cur = readEffective(ref)?.version ?? 0;
+                // Read SQLite directly (bypassing stagedRows and txRowCache) so chained writes and trigger updates inside apply() see live DB versions.
+                const existingRow = read.get(ref.domain, ref.id);
+                const cur = existingRow ? Number(existingRow.version) : 0;
                 if (cur !== expectedVersion) {
                   throw new RowVersionConflict(`${ref.domain}/${ref.id}`);
                 }
@@ -629,10 +634,10 @@ export function createTransactionEngine(
               }
             }
             if (ref.domain === 'owner-inbox.item' && !ownerItemExistedBefore.has(ref.id)) {
-              ownerItemExistedBefore.set(ref.id, insertedNew ? false : (stagedRows.has(key) || readRawCommitted('owner-inbox.item', ref.id) !== null));
+              ownerItemExistedBefore.set(ref.id, insertedNew ? false : read.get('owner-inbox.item', ref.id) !== undefined);
             }
             const prevForReview = !insertedNew && (ref.domain === 'organization.worker' || ref.domain === 'conversations.roundDelivery' ||
-              ref.domain === 'execution.mailInput') ? readEffective(ref) : undefined;
+              ref.domain === 'execution.mailInput') ? readDbRow(ref) : undefined;
             const closedWorkerTransition = ref.domain === 'organization.worker' && rawVal.archived === true &&
               prevForReview?.value.archived !== true;
             const closedWorkerReconciled = (ref.domain === 'conversations.roundDelivery' &&
@@ -652,7 +657,7 @@ export function createTransactionEngine(
             } else if (closedWorkerReconciled) {
               const [msgId, roleId] = JSON.parse(ref.id) as [unknown, unknown];
               if (typeof msgId === 'string' && typeof roleId === 'string' &&
-                  readEffective({ domain: 'organization.worker', id: roleId })?.value.archived === true) {
+                  readDbRow({ domain: 'organization.worker', id: roleId })?.value.archived === true) {
                 enqueueMailReview().run(msgId);
               }
             }
