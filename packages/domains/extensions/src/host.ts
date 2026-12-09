@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import type { ErrorCode } from '@rawdesk/contracts/base';
 import type {
@@ -31,7 +31,7 @@ export type PluginCallerContext = {
   principal: 'owner' | 'role';
   subjectId: string;
   commandId: string;
-  callerKey?: string;
+  callerKey: string;
   applyOrganization(params: {
     asPlugin: { id: string; version: string };
     requestId: string;
@@ -158,11 +158,7 @@ export function createPluginHost(options: { preinstalledDir?: string; userDir: s
             location: formatted.location,
             reason: formatted.hint ?? formatted.message,
           });
-          try {
-            provider.module.setDependents(accepted);
-          } catch {
-            // Preserve valid dependents list on best-effort basis.
-          }
+          provider.module.setDependents(accepted);
         }
       }
       return { accepted, rejected };
@@ -492,8 +488,8 @@ export function createPluginHost(options: { preinstalledDir?: string; userDir: s
           const requestId = createHash('sha256')
             .update(JSON.stringify([
               'tools.call.apply',
-              caller.callerKey ?? `${caller.principal}:${caller.subjectId}`,
-              caller.commandId || randomUUID(),
+              caller.callerKey,
+              caller.commandId,
               applySeq,
             ]))
             .digest('hex');

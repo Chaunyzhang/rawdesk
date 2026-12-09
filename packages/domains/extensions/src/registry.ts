@@ -217,7 +217,7 @@ function readUninstalledIds(userDir: string): { ids: Set<string>; error?: Plugin
         ids: new Set(),
         error: {
           location: UNINSTALLED_FILE,
-          reason: '【待产品定】卸载记录文件 .uninstalled.json 格式无效，无法确认预装插件卸载状态。',
+          reason: '【待产品定】卸载记录文件 .uninstalled.json 格式无效，无法确认预装插件卸载状态；目前需手动检查或删除该文件后再执行卸载或装回。',
         },
       };
     }
@@ -228,7 +228,7 @@ function readUninstalledIds(userDir: string): { ids: Set<string>; error?: Plugin
           ids: new Set(),
           error: {
             location: UNINSTALLED_FILE,
-            reason: '【待产品定】卸载记录文件 .uninstalled.json 包含非法的插件标识。',
+            reason: '【待产品定】卸载记录文件 .uninstalled.json 包含非法的插件标识；目前需手动检查或删除该文件后再执行卸载或装回。',
           },
         };
       }
@@ -240,7 +240,7 @@ function readUninstalledIds(userDir: string): { ids: Set<string>; error?: Plugin
       ids: new Set(),
       error: {
         location: UNINSTALLED_FILE,
-        reason: `【待产品定】卸载记录文件 .uninstalled.json 读取失败：${error instanceof Error ? error.message : String(error)}`,
+        reason: `【待产品定】卸载记录文件 .uninstalled.json 读取失败：${error instanceof Error ? error.message : String(error)}；目前需手动检查或删除该文件后再执行卸载或装回。`,
       },
     };
   }

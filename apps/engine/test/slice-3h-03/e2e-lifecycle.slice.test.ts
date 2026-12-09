@@ -368,7 +368,7 @@ describe('Slice-3H-03 E2E Exits 1, 2, 4, 5 on real engine process', () => {
 
     // Send a real DM before uninstalling template-company, then snapshot roster, bindings, and chats.
     const workerRoleA: RoleAddress = { ...world, roleId: keysA['role:worker']! };
-    await client2.command({
+    const chatSendRcpt = await client2.command({
       protocolMajor: 1,
       commandId: 'pm-chat-e4',
       method: 'session.command',
@@ -384,6 +384,7 @@ describe('Slice-3H-03 E2E Exits 1, 2, 4, 5 on real engine process', () => {
         },
       },
     });
+    expect(chatSendRcpt.status).toBe('received');
 
     const stripSnapshot = (snap: unknown) => {
       if (!snap || typeof snap !== 'object') return snap;
@@ -403,10 +404,12 @@ describe('Slice-3H-03 E2E Exits 1, 2, 4, 5 on real engine process', () => {
     }));
     const chatPmBefore = stripSnapshot(await client2.query({
       protocolMajor: 1, commandId: 'e4-chat-pm-before', method: 'conversation.read', target: pmRole, params: {},
-    }));
+    })) as { entries: Array<{ kind?: string; value?: { messageId?: string; body?: string } }> };
     const chatWorkerBefore = stripSnapshot(await client2.query({
       protocolMajor: 1, commandId: 'e4-chat-w-before', method: 'conversation.read', target: workerRoleA, params: {},
-    }));
+    })) as { entries: Array<{ kind?: string; value?: { messageId?: string; body?: string } }> };
+    expect(chatPmBefore.entries.some(e => e.kind === 'message' && e.value?.messageId === 'msg-exit4-keep' && e.value?.body === '卸载前聊天记录留痕')).toBe(true);
+    expect(chatWorkerBefore.entries.some(e => e.kind === 'message' && e.value?.messageId === 'msg-exit4-keep' && e.value?.body === '卸载前聊天记录留痕')).toBe(true);
 
     // Exit 4: Uninstall template-company -> orgs/roles/bindings/workers/chats untouched item by item, list reflects uninstall, orgChart flat, then restore!
     const uninstalled = await client2.command({

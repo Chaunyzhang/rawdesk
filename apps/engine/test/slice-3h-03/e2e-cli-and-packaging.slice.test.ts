@@ -145,13 +145,21 @@ describe('Slice-3H-03 CLI subcommands, relative path install, corrupted .uninsta
       '--input', '{"templateId":"template-company","name":"研发"}',
     ])).toMatchObject({ status: 'applied' });
 
-    // Ruling #2: cli: null operations remain blocked on generic --target CLI entrypoint.
-    await expect(runCli([
-      'plugins', 'install',
-      '--instance', instance.instanceId,
-      '--target', JSON.stringify(instance),
-      '--params', '{"path":"/tmp/x"}',
-    ])).rejects.toThrow();
+    // Ruling #2: --target branch (cli/main.ts:137) precedes plugins subcommand (:158) and rejects cli: null with INVALID_ARGUMENT.
+    let targetRejected: { stderr?: string } | undefined;
+    try {
+      await runCli([
+        'plugins', 'install',
+        '--instance', instance.instanceId,
+        '--target', JSON.stringify(instance),
+        '--params', '{"path":"/tmp/x"}',
+      ]);
+    } catch (error) {
+      targetRejected = error as { stderr?: string };
+    }
+    expect(targetRejected?.stderr).toContain("code: 'INVALID_ARGUMENT'");
+    expect(targetRejected?.stderr).toContain("location: 'local'");
+    expect(targetRejected?.stderr).not.toContain('ERR_PARSE_ARGS');
 
     expect(seen).toEqual([
       { kind: 'query', method: 'plugins.list', target: instance, params: { includeUninstalled: true } },

@@ -207,7 +207,15 @@ async function bootEngine(
   mkdirSync(dispatchDir, { recursive: true });
   const dispatchSockets = new Set<Socket>();
   const extraCleanups: Array<() => Promise<void> | void> = [];
-  const mcpChannels = new Map<string, Promise<McpCaller>>();
+  const mcpChannels = new Map<string, PromiseWithResolvers<McpCaller>>();
+  const ensureChannel = (roleId: string) => {
+    let deferred = mcpChannels.get(roleId);
+    if (!deferred) {
+      deferred = Promise.withResolvers<McpCaller>();
+      mcpChannels.set(roleId, deferred);
+    }
+    return deferred;
+  };
 
   const dispatchServer = createServer(sock => {
     dispatchSockets.add(sock);
@@ -226,7 +234,9 @@ async function bootEngine(
         };
         const roleId = packet.open?.permit?.binding?.round?.role?.roleId;
         if (roleId && packet.open?.tree && packet.challenge) {
-          mcpChannels.set(roleId, attachTreeMcpChannel(endpoint, sock, packet, fn => extraCleanups.push(fn)));
+          const deferred = ensureChannel(roleId);
+          attachTreeMcpChannel(endpoint, sock, packet, fn => extraCleanups.push(fn))
+            .then(deferred.resolve, deferred.reject);
         }
       } catch {
         // Ignore malformed packets on teardown.
@@ -237,6 +247,7 @@ async function bootEngine(
     dispatchServer.listen(localIpcPath(dispatchDir, 'dispatch-' + launch + '.sock'), resolveListen),
   );
   const closeDispatch = async () => {
+    for (const d of mcpChannels.values()) d.reject(new Error('Dispatch server closed'));
     for (const sock of dispatchSockets) sock.destroy();
     dispatchSockets.clear();
     while (extraCleanups.length) {
@@ -280,13 +291,8 @@ async function bootEngine(
   writeFileSync(join(root, 'current-launch'), launch + '\n');
   return {
     client: engineAt(endpoint, launch),
-    async waitForMcpChannel(roleId: string): Promise<McpCaller> {
-      const start = Date.now();
-      while (!mcpChannels.has(roleId)) {
-        if (Date.now() - start > 10_000) throw new Error(`Timed out waiting for MCP open on role ${roleId}`);
-        await new Promise(res => setTimeout(res, 20));
-      }
-      return await mcpChannels.get(roleId)!;
+    waitForMcpChannel(roleId: string): Promise<McpCaller> {
+      return ensureChannel(roleId).promise;
     },
     async stop() {
       if (!stopped && child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
