@@ -73,6 +73,8 @@ export interface ClaudeChildRequest {
   toolCallId: string;
   toolName: string;
   parameterDigest: string;
+  // An allowed direct git/gh call: the digest of the wrapper's rewritten input its can_use_tool carries.
+  updatedDigest?: string;
   child?: SubagentRef;
   topChild?: string;
   permit?: RoundPermit;
@@ -85,6 +87,12 @@ export const childRequestKey = (target: LiveRound['target'], vendorRequestId: st
 export function claudeRequests(state: Pick<SessionCheckpoint, 'childPermissions'>) {
   return Object.entries(state.childPermissions ?? {}).flatMap(([key, entry]) =>
     entry.kind ? [[key, entry] as [string, ClaudeChildRequest]] : []);
+}
+// Remove one callback entry; an empty map is removed too, so an idle checkpoint has no field.
+export function dropChildRequest(state: Pick<SessionCheckpoint, 'childPermissions'>, key: string) {
+  if (!state.childPermissions) return;
+  delete state.childPermissions[key];
+  if (!Object.keys(state.childPermissions).length) delete state.childPermissions;
 }
 export function waitingClaudeHook(state: Pick<SessionCheckpoint, 'childPermissions'>) {
   return claudeRequests(state).some(([, entry]) => entry.state === 'waiting');

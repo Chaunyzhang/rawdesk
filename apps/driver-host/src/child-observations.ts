@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { advanceResultBaseline, childRequestKey, claudeRequests, enqueue, type ClaudeChildRequest, type ModelUsageDifferences } from './checkpoint.js';
+import { advanceResultBaseline, childRequestKey, claudeRequests, dropChildRequest, enqueue, type ClaudeChildRequest, type ModelUsageDifferences } from './checkpoint.js';
 import type { HostSession, SubagentRef, SubagentReport, VendorRoundRef } from '@rawdesk/contracts/driver';
 import { CodexMeter, type Evidence, type MeterCheckpoint } from '@rawdesk/driver-codex/events';
 import { parameterDigest, resultUsageSnapshot, tokens } from '@rawdesk/driver-claude/events';
@@ -219,7 +219,9 @@ function claudeVendorReply(state: SessionCheckpoint, entry: ClaudeChildRequest, 
 export function denialActivity(state: SessionCheckpoint, entry: ClaudeChildRequest, code: DenyCode) {
   enqueue(state, [{ kind: 'driver.activity', target: entry.target, sourceRef: entry.target.vendorSessionId + '/' + entry.vendorRequestId + '/denied',
     activity: { kind: 'approval', toolCallId: entry.toolCallId, toolName: entry.toolName },
-    body: entry.child ? childDenialActivity(entry.child.taskId, entry.toolName, code) : denialText(code) }]);
+    // The round's own refused callbacks keep the existing approval-activity body: the request and the reason.
+    body: entry.child ? childDenialActivity(entry.child.taskId, entry.toolName, code) :
+      JSON.stringify({ vendorRequestId: entry.vendorRequestId, reason: denialText(code) }) }]);
 }
 
 type ControlFrame = { type: string; request_id?: string; request?: Record<string, any> };
@@ -232,7 +234,7 @@ export function claudeControlRequest(state: SessionCheckpoint, msg: ControlFrame
   if (msg.type === 'control_cancel_request') {
     const found = claudeRequests(state).filter(([, entry]) => entry.vendorRequestId === id);
     for (const [key, entry] of found) {
-      delete state.childPermissions![key];
+      dropChildRequest(state, key);
       if (entry.state === 'waiting' && entry.kind === 'claudePreToolUse') claudeVendorReply(state, entry, 'cancelled');
     }
     return found.length > 0;
@@ -246,9 +248,12 @@ export function claudeControlRequest(state: SessionCheckpoint, msg: ControlFrame
   if (typeof toolCallId !== 'string' || !toolCallId || typeof tool !== 'string' || !tool || !input || typeof input !== 'object' ||
       Array.isArray(input) || (pre && (source.session_id !== state.vendorSessionId || typeof source.cwd !== 'string'))) return false;
   const found = backgroundChild(state, toolCallId, typeof source.agent_id === 'string' ? source.agent_id : undefined);
-  if (!found && state.active) return false;
   const owners = state.activityOwners;
-  const target = found?.child.target ?? owners?.calls['/' + toolCallId]?.target ?? state.selfWake?.parent?.target;
+  const owner = owners?.calls['/' + toolCallId]?.target;
+  // While another round is open, only a call recorded on an earlier round is refused here (T1);
+  // the open round's own calls stay with it.
+  if (!found && state.active && (!owner || isDeepStrictEqual(owner, state.active.live.target))) return false;
+  const target = found?.child.target ?? owner ?? state.selfWake?.parent?.target;
   if (!target) return false;
   const key = childRequestKey(target, id);
   if (state.childPermissions?.[key]) return true;
@@ -265,8 +270,10 @@ export function claudeControlRequest(state: SessionCheckpoint, msg: ControlFrame
   };
   const selfTurn = !found && !!state.selfWake?.turn && !state.selfWake.turn.joined;
   if (!pre) {
+    // An allowed direct git/gh call asks again with the wrapper's rewritten input.
     const admitted = claudeRequests(state).some(([, prior]) => prior.kind === 'claudePreToolUse' && prior.state === 'admitted' &&
-      prior.toolCallId === toolCallId && prior.parameterDigest === digest && isDeepStrictEqual(prior.target, target));
+      prior.toolCallId === toolCallId && (prior.parameterDigest === digest || prior.updatedDigest === digest) &&
+      isDeepStrictEqual(prior.target, target));
     if (!admitted) return deny(selfTurn ? 'vendorTurnNotAdopted' : 'parentEnded');
     (state.childPermissions ??= {})[key] = entry;
     return true;
@@ -284,15 +291,14 @@ export function claudeControlRequest(state: SessionCheckpoint, msg: ControlFrame
 }
 
 // The PreToolUse answer left the host. allow and unlisted keep the entry for can_use_tool.
-export function answerClaudeHook(state: SessionCheckpoint, vendorRequestId: string, outcome: 'allow' | 'deny') {
+export function answerClaudeHook(state: SessionCheckpoint, vendorRequestId: string, outcome: 'allow' | 'deny', updatedDigest?: string) {
   const found = claudeRequests(state).find(([, entry]) => entry.vendorRequestId === vendorRequestId && entry.kind === 'claudePreToolUse');
   if (!found || found[1].state !== 'waiting') return;
   const [key, entry] = found;
-  if (outcome === 'allow') entry.state = 'admitted';
-  else {
-    delete state.childPermissions![key];
-    if (!Object.keys(state.childPermissions!).length) delete state.childPermissions;
-  }
+  if (outcome === 'allow') {
+    entry.state = 'admitted';
+    if (updatedDigest && updatedDigest !== entry.parameterDigest) entry.updatedDigest = updatedDigest;
+  } else dropChildRequest(state, key);
   claudeVendorReply(state, entry, outcome === 'allow' ? 'acknowledged' : 'rejected');
 }
 

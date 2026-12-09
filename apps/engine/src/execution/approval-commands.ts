@@ -35,7 +35,7 @@ import { submitApprovalReport } from './approval-request.js';
 import { failure, broker } from './broker.js';
 import { ingestInterventionReport } from './intervene.js';
 import { launchRef } from './peer-placement.js';
-import { liveChildRequest, nativePermission } from './provider-requests.js';
+import { endedRoundMeterSession, liveChildRequest, nativePermission } from './provider-requests.js';
 import type { LiveControl } from './round-control.js';
 import { managedToolAdmission } from './managed-tool-admission.js';
 import { attemptRef, intentRef, put, type MailIntent } from './wake.js';
@@ -80,7 +80,7 @@ function originalTool(tx: ApprovalReader, source: ManagedToolSource, id: string)
 
 // The original round's own call may run only while that round is open; a background
 // subagent's call only while the subagent and its seat are live.
-function originalDenial(tx: ApprovalReader, source: ManagedToolSource): ChildDenial | undefined {
+export function originalDenial(tx: ApprovalReader, source: ManagedToolSource): ChildDenial | undefined {
   const { request, actionId } = source.binding;
   if (request.kind !== 'vendor') return;
   const child = childRequestLiveness(tx, request.target, request.vendorRequestId, actionId);
@@ -143,7 +143,9 @@ export function reportWithApprovals(db: ReportArgs[0], tx: ReportArgs[1], budget
       commitSequence: Number(prior?.commitSequence ?? tx.commitSequence) };
   }
   if (report.kind === 'driver.subagent') return ingestSubagentReport(db, tx, budget, link, tree, report);
-  const ack = ingestInterventionReport(db, tx, budget, link, tree, report);
+  const meterSession = report.kind === 'driver.meterReading' ? endedRoundMeterSession(tx, link, report) : undefined;
+  const ack = ingestInterventionReport(db, tx, budget, link, tree,
+    meterSession && report.kind === 'driver.meterReading' ? { ...report, session: meterSession } : report);
   if (report.kind === 'driver.toolResult') recordRemoteToolReport(db, tx, report);
   if (report.kind === 'driver.vendorReply') closeChildPermission(tx, report);
   if (report.kind === 'driver.terminal') recordTerminalAccountState(tx, report);

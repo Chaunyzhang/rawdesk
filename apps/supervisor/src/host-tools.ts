@@ -346,6 +346,18 @@ export function toolSessions({ sockets, hosts, gitTools, ledger, signalFor }: {
         else delete source.credentialRef;
         original.source = source;
         const gate = await ledgerCall<Gate>(original, 'admit', source, { beforeWait });
+        if (gate.kind === 'denied') {
+          // The subagent stopped or its seat changed after the hook was allowed. Close the consumed
+          // approval as not applied, so neither the approval nor this call stays open.
+          const permission = original.permission;
+          if (permission && permission.phase === 'fresh') {
+            permission.phase = 'claimed';
+            await ledger.record({ actionId: id, consumptionId: permission.dispatch.consumption.consumptionId,
+              state: 'notApplied', reason: '原工具请求已关闭。' });
+          }
+          void forgetTool(original);
+          return gate;
+        }
         if (gate.kind === 'card') original.card = gate.card;
         const permission = original.permission;
         if (gate.kind === 'card' && permission?.phase === 'fresh' && !gate.card.result &&

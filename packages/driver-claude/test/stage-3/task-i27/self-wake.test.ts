@@ -96,3 +96,41 @@ it('ends round C when the joined self turn is interrupted with nothing queued be
   expect(end).toEqual([expect.objectContaining({ target: C, state: 'interrupted' })]);
   expect(h.state.active).toBeUndefined();
 });
+
+const stream = (uuid: string, event: object, extra: object = {}) => ({ type: 'stream_event', uuid, parent_tool_use_id: null, event, ...extra });
+
+it('keeps a streamed round its own while a notification is still pending (review 2a #1.1)', () => {
+  const h = connection();
+  h.output(notification('n-1', 'run-1'));
+  h.open();
+  h.output({ type: 'user', uuid: promptId, isReplay: true, message: { role: 'user', content: 'C input' } });
+  // includePartialMessages: only the first stream event names the input; the deltas do not.
+  h.output(stream('s-1', { type: 'message_start', message: { id: 'msg-C', model: 'model', usage: {} } }, { user_message_uuid: promptId }));
+  expect(h.output(stream('s-2', { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'C ' } })))
+    .toEqual([expect.objectContaining({ kind: 'driver.speechDraft', target: C })]);
+  expect(h.session.selfWake?.turn).toBeUndefined();
+  expect(h.state.active?.interventionMail?.joined).toBeUndefined();
+  h.output({ ...say('c-1', 'C answer.'), user_message_uuid: promptId });
+  // A result without the echo still ends C: it is C's own.
+  expect(terminals(h.output(result('r-C', 'C answer.')))).toEqual([expect.objectContaining({ target: C, state: 'completed' })]);
+  expect(h.session.selfWake?.pending).toEqual(['run-1']);
+});
+
+it('takes the notification its origin frame names when a self turn joins a round (review 2a #1.2)', () => {
+  const h = connection();
+  h.output(notification('n-1', 'run-1'));
+  h.output(notification('n-2', 'run-2'));
+  h.open();
+  h.output(origin('o-2', 'run-2'));
+  expect(h.session.selfWake?.turn).toMatchObject({ keys: ['run-2'], joined: 'C' });
+  h.output(say('w-1', 'Second task done.'));
+  expect(terminals(h.output(result('r-1', 'Second task done.')))).toEqual([]);
+  expect(h.session.selfWake?.pending).toEqual(['run-1']);
+  expect(h.session.selfWake?.done).toEqual(['run-2']);
+
+  // An origin frame without a run ID still starts a joined turn when nothing was pending.
+  const bare = connection();
+  bare.open();
+  bare.output({ type: 'user', uuid: 'o-bare', parent_tool_use_id: null, origin: { kind: 'task-notification' }, message: { role: 'user', content: 'done' } });
+  expect(bare.session.selfWake?.turn).toMatchObject({ joined: 'C', keys: [] });
+});

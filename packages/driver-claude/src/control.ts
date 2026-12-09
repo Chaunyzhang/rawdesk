@@ -109,7 +109,9 @@ function mainContent(msg: Frame) {
   if (msg.type !== 'user' || ('isReplay' in msg && msg.isReplay)) return false;
   return originKey(msg) !== undefined || (Array.isArray(msg.message?.content) && msg.message.content.some(block => block.type === 'tool_result'));
 }
-type ActiveRound = ClaudeRound & { interventionMail?: MailProgress };
+// ownInput: a main-line frame already named this attempt's input, so later unnumbered frames
+// (such as stream deltas) belong to it and not to a turn of the CLI's own.
+type ActiveRound = ClaudeRound & { interventionMail?: MailProgress; ownInput?: true };
 
 // Persist in the host's active attempt before putting the UUID into the SDK queue.
 // The checkpoint serializes registration with processing a result and removing active.
@@ -273,12 +275,16 @@ function translateFrame(round: ActiveRound | undefined, config: Parameters<typeo
     }
     const wake = session.selfWake;
     const attemptId = round.live.target.round.attemptId;
+    if (!owner && (!('parent_tool_use_id' in msg) || !msg.parent_tool_use_id) &&
+        (('user_message_uuid' in msg && msg.user_message_uuid === round.promptId) ||
+         ('user_message_uuids' in msg && !!msg.user_message_uuids?.includes(round.promptId)))) round.ownInput = true;
     if (wake?.turn && !wake.turn.joined) {
       // The CLI's own turn was still running when this attempt opened. Its remaining frames precede this input.
       wake.turn.joined = attemptId;
       (round.interventionMail ??= { batches: [], originalFinished: false, results: [] }).joined = true;
-    } else if (wake && !wake.turn && !round.consumed && wake.pending?.length && main && !numbered(msg)) {
-      wake.turn = { id: msg.session_id + '/' + msg.uuid, keys: [], joined: attemptId };
+    } else if (wake && !wake.turn && !round.consumed && !round.ownInput && (wake.pending?.length || originKey(msg) !== undefined) &&
+        main && !numbered(msg)) {
+      wake.turn = { id: msg.session_id + '/' + msg.uuid, keys: originKey(msg) ? [originKey(msg)!] : [], joined: attemptId };
       (round.interventionMail ??= { batches: [], originalFinished: false, results: [] }).joined = true;
     }
     closingJoined = wake?.turn?.joined === attemptId && msg.type === 'result' && !numbered(msg);

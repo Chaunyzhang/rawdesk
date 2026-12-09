@@ -9,7 +9,7 @@ import { checkExecutionFrame, checkOpenRound, isSpeechDraft, openRoundDigest, ty
 import type { FrameHeader, ProcessIdentity, StreamACK, TreeChallenge, TreeIdentityReport, TreeOutput } from '@rawdesk/contracts/tree';
 import { verifyTreeIdentity, type TreeInventoryIdentity } from '@rawdesk/process-platform/process-identity';
 import type { PreToolRound } from '@rawdesk/driver-claude/pre-tool';
-import { CheckpointFile, enqueue, enqueueHarnessReport, liveRound, waitingClaudeHook, type ProtocolMapping, type SeatBinding, type SessionCheckpoint } from './checkpoint.js';
+import { CheckpointFile, claudeRequests, enqueue, enqueueHarnessReport, liveRound, waitingClaudeHook, type ProtocolMapping, type SeatBinding, type SessionCheckpoint } from './checkpoint.js';
 import { checkHeader, EngineLink, type EngineConnection } from './engine-link.js';
 import { HostedSession, openOnce, type PreparedOpen } from './session.js';
 import { CodexResumeRefused } from '@rawdesk/driver-codex/app-server';
@@ -198,9 +198,13 @@ class SessionEndpoint {
 
   approvalChanged(connection: EngineConnection, header: FrameHeader, request: VendorInvocation) {
     this.protocol.engine.require(connection, header);
-    const live = liveRound(this.store.snapshot());
-    if (!this.protocol.approvalChanged || !live || !equal(live.target, request.target) ||
-        !live.pendingRequests.some(item => item.vendorRequestId === request.vendorRequestId && item.toolCallId === request.toolCallId)) {
+    const state = this.store.snapshot();
+    const live = liveRound(state);
+    // A background subagent's PreToolUse still waits on its ended round.
+    const child = claudeRequests(state).some(([, entry]) => entry.kind === 'claudePreToolUse' && entry.state === 'waiting' &&
+      equal(entry.target, request.target) && entry.vendorRequestId === request.vendorRequestId && entry.toolCallId === request.toolCallId);
+    if (!this.protocol.approvalChanged || (!child && (!live || !equal(live.target, request.target) ||
+        !live.pendingRequests.some(item => item.vendorRequestId === request.vendorRequestId && item.toolCallId === request.toolCallId)))) {
       throw new Error('No matching live permission callback');
     }
     // This is a wakeup. The original callback re-reads the world's decision.

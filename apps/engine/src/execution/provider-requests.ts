@@ -171,8 +171,26 @@ export function closeProviderRequests(db: DatabaseSync, tx: TransactionReader, a
 export function liveChildRequest(tx: Pick<TransactionReader, 'world' | 'readRow'>, actionId: string) {
   const request = (tx.readRow({ domain: 'approvals.action', id: actionId })?.value as ManagedAction | undefined)?.binding.request;
   if (request?.kind !== 'vendor' || !request.target || !request.vendorRequestId) return false;
-  const child = childRequestLiveness(tx, request.target, request.vendorRequestId);
+  // With the action, an acknowledged call that consumed its approval is still running.
+  const child = childRequestLiveness(tx, request.target, request.vendorRequestId, actionId);
   return !!child && 'attempt' in child;
+}
+
+// The CLI's own turn after round A ended is metered on A from whichever host now serves the
+// seat. That host was witnessed on the seat's current attempt, not on A. Accept it on the same
+// tree and vendor process, and record it under A's original host session.
+export function endedRoundMeterSession(tx: TransactionReader, link: AuthenticatedRoundLink, report: D.UsageReport) {
+  const { round } = report.target;
+  const id = round.attemptId;
+  const original = tx.readRow(sessionRef(id))?.value as D.HostSession | undefined;
+  if (!original || !equal(original.tree, report.session.tree) || original.vendorInstanceId !== report.session.vendorInstanceId ||
+      !tx.readRow(attemptRef(id))?.value.terminalSourceId || witnessedProviderSession(tx, id, report.session)) return;
+  const holder = tx.readRow({ domain: 'occupancy.current', id: round.role.roleId })?.value;
+  const serving = holder?.attemptId;
+  if (!holder || typeof serving !== 'string' || serving === id || !equal(holder.role, round.role) || holder.sessionId !== round.sessionId ||
+      holder.occupancyGeneration !== round.occupancyGeneration || !equal(tx.readRow(intentRef(serving))?.value.tree, original.tree) ||
+      !currentRoundLink(tx, serving, link) || !witnessedProviderSession(tx, serving, report.session)) return;
+  return original;
 }
 
 // Index the original observation; the approval, decision and consumption still belong to the action ledger.

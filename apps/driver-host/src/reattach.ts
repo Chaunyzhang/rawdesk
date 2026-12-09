@@ -12,6 +12,7 @@ import { denyPreToolUse, type PreToolRound, type PreToolUseHooks } from '@rawdes
 import { attachClaude, listedPermissions, type AttachedPipe } from '@rawdesk/driver-claude/reattach';
 import { claudeDriverVersion, type PermissionCall, type PermissionDecision, type SessionConfig } from '@rawdesk/driver-claude/sdk';
 import { CheckpointFile, claudeRequests, enqueueHarnessReport, enqueue, reconcileResultUsage, waitingClaudeHook, type ModelUsageDifferences, type SessionCheckpoint } from './checkpoint.js';
+import { denialText } from './subagent-text.js';
 import { answeredClaudeRequest, claudeControlRequest, claudeSelfWake, recordClaudeReports, reportSession, withdrawClaudeRequests } from './child-observations.js';
 import { checkHeader } from './engine-link.js';
 
@@ -149,6 +150,8 @@ export function reattachSession(store: CheckpointFile, verified: TreeIdentityRep
   const lostHookIds = new Set([...oldHooks.map(hook => hook.vendorRequestId), ...childHooks.map(([, entry]) => entry.vendorRequestId)]);
   const lostTools = new Set([...inherited.filter(req => lostHookIds.has(req.vendorRequestId)).map(req => req.toolCallId),
     ...childHooks.map(([, entry]) => entry.toolCallId)]);
+  // Only callbacks the old host recorded are reconciled against the CLI's initialize reply.
+  const inheritedChild = new Set(claudeRequests(initial).map(([key]) => key));
   const deciding = new Set<string>();
   const handoff = new SessionHandoff(store, pipe);
   function current(call: PermissionCall) {
@@ -182,6 +185,11 @@ export function reattachSession(store: CheckpointFile, verified: TreeIdentityRep
     }] }, io: work => handoff.io(work), disconnected: reason => handoff.disconnect(reason),
     async permission(call) {
       call = { ...call, signal: AbortSignal.any([call.signal, handoff.signal]) };
+      // A can_use_tool the host refused at record time: answer it, so answered() clears it.
+      const refused = claudeRequests(store.snapshot()).find(([, entry]) => entry.kind === 'claudeCanUseTool' &&
+        entry.state === 'denied' && entry.vendorRequestId === call.requestId)?.[1];
+      if (refused && refused.toolCallId === call.toolUseId && refused.parameterDigest === parameterDigest(call.tool, call.input))
+        return { behavior: 'deny', message: denialText(refused.reason ?? 'parentEnded') };
       const original = current(call);
       if (!original || deciding.has(call.requestId)) return null;
       deciding.add(call.requestId);
@@ -226,13 +234,15 @@ export function reattachSession(store: CheckpointFile, verified: TreeIdentityRep
           if (msg.type === 'control_response') {
             const listed = listedPermissions(msg, initializeId);
             if (listed && initializeId) {
-              // The CLI lists only can_use_tool. A subagent's PreToolUse ended with the old host;
-              // an answered one stays only while its can_use_tool is still listed.
-              const kept = (toolCallId: string, digest: string, id?: string) => listed.some(req => req.toolCallId === toolCallId &&
-                req.parameterDigest === digest && (id === undefined || req.vendorRequestId === id));
-              withdrawClaudeRequests(state, 'disconnected', entry => entry.kind === 'claudeCanUseTool'
-                ? !kept(entry.toolCallId, entry.parameterDigest, entry.vendorRequestId)
-                : entry.state !== 'admitted' || !kept(entry.toolCallId, entry.parameterDigest));
+              // Only the old host's callbacks. The CLI lists only can_use_tool, so an inherited one stays
+              // while it is listed. An unanswered PreToolUse ended with the old host. An answered (admitted)
+              // one stays for its can_use_tool, which may come after this reply; its tool result, the
+              // subagent's end or a cancel clears it.
+              const inheritedNow = new Set(claudeRequests(state).filter(([key]) => inheritedChild.has(key)).map(([, entry]) => entry));
+              withdrawClaudeRequests(state, 'disconnected', entry => inheritedNow.has(entry) && (entry.kind === 'claudeCanUseTool'
+                ? !listed.some(req => req.vendorRequestId === entry.vendorRequestId && req.toolCallId === entry.toolCallId &&
+                  req.parameterDigest === entry.parameterDigest)
+                : entry.state !== 'admitted'));
             }
             if (listed && initializeId && target) {
               // The CLI can cancel the orphan or end its round before replying

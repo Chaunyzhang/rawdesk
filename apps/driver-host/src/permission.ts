@@ -4,7 +4,7 @@ import { getValidator } from '@rawdesk/contracts/approval/validate';
 import { parameterDigest, withdrawRequest } from '@rawdesk/driver-claude/events';
 import { allowPreToolUse, denyPreToolUse, preToolUseHooks, wrapperInput, type PreToolCall, type PreToolDecision,
   type PreToolRound, type PreToolUseHooks } from '@rawdesk/driver-claude/pre-tool';
-import { claudeRequests, enqueue, type CheckpointFile, type ClaudeChildRequest, type SessionCheckpoint } from './checkpoint.js';
+import { claudeRequests, dropChildRequest, enqueue, type CheckpointFile, type ClaudeChildRequest, type SessionCheckpoint } from './checkpoint.js';
 import { answerClaudeHook, denialActivity } from './child-observations.js';
 import { denialText, isDenyCode, type DenyCode } from './subagent-text.js';
 
@@ -147,7 +147,9 @@ export class ClaudePermissions {
     const decision = await this.decideOriginal(action, call);
     // The engine closes the child's approval occupancy on this reply; can_use_tool still follows an allow.
     const allowed = decision === 'unlisted' || decision.hookSpecificOutput.permissionDecision === 'allow';
-    await this.store.update(state => answerClaudeHook(state, action.request.vendorRequestId, allowed ? 'allow' : 'deny'));
+    const updated = decision !== 'unlisted' && 'updatedInput' in decision.hookSpecificOutput ? decision.hookSpecificOutput.updatedInput : undefined;
+    await this.store.update(state => answerClaudeHook(state, action.request.vendorRequestId, allowed ? 'allow' : 'deny',
+      updated ? parameterDigest(call.tool, updated) : undefined));
     this.flush();
     return decision;
   }
@@ -260,7 +262,7 @@ export class ClaudePermissions {
           enqueue(state, [{ kind: 'driver.vendorReply', target: request.target,
             vendorRequestId: id, outcome: 'timedOut', sourceRef: call.sessionId + '/' + id + '/timedOut' }]);
           const child = this.childEntry(state, request);
-          if (child) delete state.childPermissions![child[0]];
+          if (child) dropChildRequest(state, child[0]);
         });
         this.flush();
         return denyPreToolUse(expiredReason);
@@ -272,7 +274,7 @@ export class ClaudePermissions {
         const active = state.active;
         const child = this.childEntry(state, request);
         if (child) {
-          delete state.childPermissions![child[0]];
+          dropChildRequest(state, child[0]);
           enqueue(state, [{ kind: 'driver.vendorReply', target: request.target, vendorRequestId: id, outcome: 'disconnected',
             sourceRef: request.target.vendorSessionId + '/' + id + '/disconnected' }]);
           denialActivity(state, child[1], 'executionDisconnected');
