@@ -89,7 +89,7 @@ it('verifies all read paths with real visibility guards, read-only DB and finalR
     const now = () => ++clockMs;
     let writer = worldTransactions(db, realWorld);
     const org2 = organizationHandlers();
-    const mail2 = mailHandlers(undefined, realWorld, dir);
+    const mail2 = mailHandlers(realWorld, dir);
     const send2 = interventionMailHandler(mail2('conversation.send'));
     // Wire REAL visibility checks — zero `() => true` bypasses!
     const trusted = (c: { principal: string; source?: { deviceId: string; instanceId: string } }) =>
@@ -386,7 +386,7 @@ it('verifies all read paths with real visibility guards, read-only DB and finalR
     readers = createFinalReaders(new URL('../../../../../apps/engine/target/src/main.js', import.meta.url));
     const finalReader = readers.finalReader({
       instance: host, endpoint: { instanceRoot: dir, instanceId: host.instanceId }, buildId: 'test',
-      launch: 'engine', presets: '', previous: [], build: { buildId: 'test', artifactDigest: '1'.repeat(64) },
+      launch: 'engine', previous: [], build: { buildId: 'test', artifactDigest: '1'.repeat(64) },
     }, realWorld.worldId);
 
     // Pure read-only query helper (NO write transaction / NO test.read commit!).

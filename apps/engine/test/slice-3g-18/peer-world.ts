@@ -49,7 +49,7 @@ export function remoteWorld(root: string, executor: PeerIdentity, peer: PeerExec
   });
   const unused = (): never => { throw Error('Unexpected service'); };
   const assignments = assignmentHandlers({ settingsFor: assignmentSettings(options, world, db), sessions: { revoke: unused }, artifacts: { registered: unused } });
-  const mail = interventionMailHandler(mailHandlers(fileURLToPath(new URL('../../../../presets/', import.meta.url)), world)('conversation.send'));
+  const mail = interventionMailHandler(mailHandlers(world)('conversation.send'));
   const committed = new BroadcastChannel(randomUUID());
   const state = { active: true, closing: false, relinquished: false }, liveControls = new Map();
   const schedule = () => {};

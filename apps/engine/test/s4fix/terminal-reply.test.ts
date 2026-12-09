@@ -67,7 +67,7 @@ function fixture() {
     return write(tx => readWorldView(db, tx, { request: { method: 'conversation.deliveryStatus', target: role, protocolMajor: 1,
       commandId: 'delivery-status', params: { conversationId } }, caller: owner, trustedOwner: true }));
   }
-  const send = interventionMailHandler(mailHandlers(fileURLToPath(new URL('../../../../presets', import.meta.url)), world)('conversation.send'));
+  const send = interventionMailHandler(mailHandlers(world)('conversation.send'));
   function sendMail(messageId: string, recipient: RoleAddress, caller = owner, conversation = conversationId) {
     const receipt = execute(writer, { method: 'conversation.send', target: world,
       protocolMajor: 1, commandId: 'send/' + messageId, params: { messageId, conversationId: conversation, workspace,

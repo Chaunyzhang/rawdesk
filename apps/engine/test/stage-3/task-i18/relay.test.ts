@@ -30,7 +30,7 @@ it('#18 keeps the Leader and temporary Worker reports with their owners and wake
     tx.apply(worker.changes);
     return worker.result.role;
   });
-  const handler = interventionMailHandler(mailHandlers(undefined, world)('conversation.send'));
+  const handler = interventionMailHandler(mailHandlers(world)('conversation.send'));
   const send = (from: RoleAddress, to: RoleAddress, messageId: string, body: string, conversationId?: string) =>
     execute(f.writer, { method: 'conversation.send', target: world, commandId: messageId, protocolMajor: 1,
       params: { messageId, recipients: [to], body, ...(conversationId && { conversationId }) } },
@@ -112,7 +112,7 @@ it('#18 routes explicit local mail by its participants even with no conversation
   onTestFinished(() => f.db.close());
   const pm = { ...world, roleId: 'pm' };
   f.write(tx => f.configure(tx, pm, business('a'), 'PM', 1));
-  const handler = interventionMailHandler(mailHandlers(undefined, world)('conversation.send'));
+  const handler = interventionMailHandler(mailHandlers(world)('conversation.send'));
   const validate = getValidator('#/definitions/SendMailParams');
   function send(sender: RoleAddress, recipients: RoleAddress[], messageId: string, conversationId?: string) {
     const params = { body: messageId, messageId, recipients, ...(conversationId && { conversationId }) };
@@ -135,7 +135,7 @@ it.each(['all', 'mentioned'] as const)('#18 writes pending wakes for %s direct r
   onTestFinished(() => f.db.close());
   const pm = { ...world, roleId: 'pm' };
   f.write(tx => f.configure(tx, pm, business('a'), 'PM', 1));
-  const handler = interventionMailHandler(mailHandlers(undefined, world)('conversation.send'));
+  const handler = interventionMailHandler(mailHandlers(world)('conversation.send'));
   const messageId = 'brief';
   const sent = execute(f.writer, { method: 'conversation.send', target: world, commandId: messageId, protocolMajor: 1,
     params: { body: '核对结果', messageId, recipients: [pm, editor, ceo], ...(mode === 'mentioned' && { mentions: [pm] }) } },
@@ -162,7 +162,7 @@ it('#18 validates a direct letter’s group for each role it wakes', () => {
   const pm = { ...world, roleId: 'pm' };
   f.write(tx => f.configure(tx, pm, business('a'), 'PM', 1, [{ kind: 'collaborates', relationId: 'review',
     from: { kind: 'role', id: pm.roleId }, to: { kind: 'node', id: 'a' }, responsibility: '核对' }]));
-  const send = mailHandlers(undefined, world)('conversation.send');
+  const send = mailHandlers(world)('conversation.send');
   const letter = (id: string, mentions?: RoleAddress[]) => execute(f.writer, {
     method: 'conversation.send', target: world, commandId: id, protocolMajor: 1,
     params: { messageId: id, body: '请核对', recipients: [pm, editor], groupId: 'a', ...(mentions && { mentions }) },

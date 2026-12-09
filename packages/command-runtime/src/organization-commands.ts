@@ -33,6 +33,7 @@ import { record } from '@rawdesk/owner-inbox/item';
 import { organizationName } from '@rawdesk/owner-inbox/system-messages';
 import { bindRegisteredAccount } from './account-commands.js';
 import type { CommandHandler } from './execute.js';
+import { enforceConstraints, subjectOrgId, type ConstraintPort } from './constraint-port.js';
 import {
   checkOrganizationCreate, revisionRef, skillVersionRef, type OrganizationReadPort, type OrganizationRequest,
 } from './organization-ports.js';
@@ -188,7 +189,34 @@ function recordChange(tx: WriteReader, request: { commandId: string }, caller: O
   };
 }
 
-function changeObject(tx: WriteReader, request: Mutation, caller: OrganizationCaller, prepareAvatar?: PrepareAvatar) {
+function edgeSignature(rel: { relationId: string; kind: string; from: OrganizationSubject; to: OrganizationSubject }) {
+  return JSON.stringify([rel.relationId, rel.kind, rel.from, rel.to]);
+}
+
+function checkEdgeConstraint(
+  constraints: ConstraintPort | undefined,
+  tx: WriteReader,
+  caller: OrganizationCaller,
+  commandId: string,
+  op: 'link' | 'unlink',
+  subject: OrganizationSubject,
+  subjectPrevious: OrganizationObject,
+  edges: NonNullable<OrganizationObject['values']['relations']>,
+): FailedReceipt | undefined {
+  if (edges.length === 0) return undefined;
+  const callerOrg = caller.principal === 'role' ? subjectOrgId(tx, { kind: 'role', id: caller.subjectId }) : undefined;
+  const baseOrg = subject.kind === 'org' ? subject.id : subjectPrevious.orgId;
+  const orgIds = [callerOrg, baseOrg, ...edges.flatMap(edge => [
+    edge.orgId,
+    subjectOrgId(tx, edge.from),
+    subjectOrgId(tx, edge.to),
+  ])];
+  const targetIds = edges.flatMap(edge => [edge.from.id, edge.to.id]);
+  return enforceConstraints(constraints, tx, caller, commandId, { op, orgIds, targetIds });
+}
+
+function changeObject(tx: WriteReader, request: Mutation, caller: OrganizationCaller,
+  prepareAvatar?: PrepareAvatar, constraints?: ConstraintPort) {
   const { target, params, expectedVersion, commandId } = request;
   if (!canAccess(tx, target, caller)) return failure(commandId, 'ACCESS_DENIED', 'organization.caller');
   const { subject } = params;
@@ -319,6 +347,26 @@ function changeObject(tx: WriteReader, request: Mutation, caller: OrganizationCa
   }
   const change = recordChange(tx, request, caller, [state], previous, restoredFrom);
   if (!change) return failure(commandId, 'INVALID_ARGUMENT', 'organization.sourceRole');
+  const callerOrg = caller.principal === 'role' ? subjectOrgId(tx, { kind: 'role', id: caller.subjectId }) : undefined;
+  if (request.method === 'organization.archive') {
+    const blocked = enforceConstraints(constraints, tx, caller, commandId, {
+      op: 'archive',
+      orgIds: [callerOrg, subjectOrgId(tx, subject)],
+      targetIds: [subject.id],
+    });
+    if (blocked) return blocked;
+  } else if (request.method === 'organization.update') {
+    const prevEdges = previous.values.relations ?? [];
+    const nextEdges = state.values.relations ?? [];
+    const prevSigs = new Set(prevEdges.map(edgeSignature));
+    const nextSigs = new Set(nextEdges.map(edgeSignature));
+    const added = nextEdges.filter(edge => !prevSigs.has(edgeSignature(edge)));
+    const removed = prevEdges.filter(edge => !nextSigs.has(edgeSignature(edge)));
+    const blockedAdd = checkEdgeConstraint(constraints, tx, caller, commandId, 'link', subject, previous, added);
+    if (blockedAdd) return blockedAdd;
+    const blockedRemove = checkEdgeConstraint(constraints, tx, caller, commandId, 'unlink', subject, previous, removed);
+    if (blockedRemove) return blockedRemove;
+  }
   const orgIndexUpdate = subject.kind === 'org' && state.archived !== previous.archived
     ? orgIndexChange(tx, state.archived ? [] : [subject.id], state.archived ? [subject.id] : [])
     : undefined;
@@ -345,6 +393,7 @@ export function organizationHandlers(
   prepareAvatar?: PrepareAvatar,
   creatorSelection: CreatorAgent = (tx, role, scope) => readAccountBinding(tx, role, scope)?.selection,
   callerPlugin?: (caller: OrganizationCaller) => PluginSource | undefined,
+  constraints?: ConstraintPort,
 ) {
   const create: CommandHandler = {
     versionedRow(wire) {
@@ -422,6 +471,12 @@ export function organizationHandlers(
             rows.push(inheritedBindingChange({ ...tx.world, roleId: id }, readExecutionScope(tx.world.worldId, executionScope)));
         }
       }
+      const blocked = enforceConstraints(constraints, tx, caller, wire.commandId, {
+        op: 'createMember',
+        orgIds: [caller.principal === 'role' ? subjectOrgId(tx, { kind: 'role', id: caller.subjectId }) : undefined, state.orgId],
+        targetIds: [id],
+      });
+      if (blocked) return blocked;
       return { status: 'applied', result: { kind, id, version: state.version },
         changes: { rows: [...rows, ...change.changes.rows], events: change.changes.events } };
     },
@@ -448,6 +503,56 @@ export function organizationHandlers(
       const states = outcome.touchedSubjects.map(subject => organizationObject(seeded, subject)!).filter(Boolean);
       const change = recordChange(seeded, request, caller, states, subject => organizationObject(tx, subject));
       if (!change) return failure(wire.commandId, 'INVALID_ARGUMENT', 'organization.sourceRole');
+      if (plugin === undefined && caller.principal === 'role') {
+        const callerOrg = subjectOrgId(tx, { kind: 'role', id: caller.subjectId });
+        const memberOrgIds: (string | undefined)[] = [];
+        const memberTargets: string[] = [];
+        const linkOrgIds: (string | undefined)[] = [];
+        const linkTargets: string[] = [];
+        const resolveExistingOrg = (ref: { key?: string; id?: string }): string | undefined =>
+          (typeof ref.id === 'string' ? ref.id : undefined);
+        const resolveExistingTarget = (ref: { key?: string; id?: string }): { orgId?: string; id?: string } => {
+          if (typeof ref.id !== 'string') return {};
+          for (const kind of ['role', 'node', 'org'] as const) {
+            const obj = organizationObject(tx, { kind, id: ref.id });
+            if (obj) {
+              const targetOrg = kind === 'org' ? ref.id : obj.orgId;
+              return { ...(targetOrg !== undefined && { orgId: targetOrg }), id: ref.id };
+            }
+          }
+          return { id: ref.id };
+        };
+        for (const step of request.params.steps) {
+          if ((step.op === 'node' || step.op === 'role') && step.org && step.key) {
+            const orgId = resolveExistingOrg(step.org);
+            if (orgId !== undefined) {
+              memberOrgIds.push(callerOrg, orgId);
+              memberTargets.push(outcome.result.keys[step.key] ?? step.key);
+            }
+          } else if (step.op === 'link' && step.org && step.from && step.to) {
+            const explicitOrg = resolveExistingOrg(step.org);
+            const fromInfo = resolveExistingTarget(step.from);
+            const toInfo = resolveExistingTarget(step.to);
+            if (explicitOrg !== undefined || fromInfo.orgId !== undefined || toInfo.orgId !== undefined) {
+              linkOrgIds.push(callerOrg, explicitOrg, fromInfo.orgId, toInfo.orgId);
+              if (fromInfo.id) linkTargets.push(fromInfo.id);
+              if (toInfo.id) linkTargets.push(toInfo.id);
+            }
+          }
+        }
+        const blockedMember = enforceConstraints(constraints, tx, caller, wire.commandId, {
+          op: 'createMember',
+          orgIds: memberOrgIds,
+          targetIds: memberTargets,
+        });
+        if (blockedMember) return blockedMember;
+        const blockedLink = enforceConstraints(constraints, tx, caller, wire.commandId, {
+          op: 'link',
+          orgIds: linkOrgIds,
+          targetIds: linkTargets,
+        });
+        if (blockedLink) return blockedLink;
+      }
       return {
         status: 'applied',
         result: outcome.result,
@@ -463,7 +568,7 @@ export function organizationHandlers(
       versionedRow: wire => organizationRef((wire as Mutation).params.subject),
       decide(tx, wire, caller) {
         if (wire.method !== method) throw new Error('Wrong organization handler');
-        return changeObject(tx, wire as Mutation, caller, prepareAvatar);
+        return changeObject(tx, wire as Mutation, caller, prepareAvatar, constraints);
       },
     };
   }

@@ -54,6 +54,7 @@ export type PluginManifest = {
   entry?: string;
   provides?: string[];
   requires?: string[];
+  capabilities?: string[];
 };
 
 export type InstalledPlugin = {

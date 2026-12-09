@@ -468,7 +468,6 @@ describe('Stage-3G Task-G11 end-to-end slice', () => {
       buildId: 'g11-coll',
       launch,
       previous: [],
-      presets: '',
       build: { buildId: 'g11-coll', artifactDigest: '3'.repeat(64) },
     };
 

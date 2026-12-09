@@ -354,7 +354,7 @@ export function applyAccountBalance(tx: WriteTransaction, accountRef: string, ob
 }
 
 export const accountProfileSnapshotRef = (binding: Pick<LaunchProfile, 'accountRef' | 'accountConfigVersion'>) =>
-  ({ domain: 'backups.configuration', id: JSON.stringify(['account', binding.accountRef, binding.accountConfigVersion, null]) });
+  ({ domain: 'backups.configuration', id: JSON.stringify(['account', binding.accountRef, binding.accountConfigVersion]) });
 
 export interface OriginalAccountSnapshot {
   intent: MailIntent;

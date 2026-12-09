@@ -257,11 +257,8 @@ it.each(['approvals.approve', 'approvals.reject'] as const)('%s signs world and 
     const foreign = { ...role, worldId: 'another-world' };
     const { scopeId: _drop, ...nodeWithoutId } = nodeAction;
     for (const binding of [
-      { ...baseAction, businessId: 'news' },
-      { ...worldAction, businessId: 'news' },
       { ...baseAction, scope: 'business', worldId: world.worldId },
       { ...worldAction, scopeId: 'news' },
-      { ...worldAction, originalAction: { ...worldAction.originalAction, businessId: 'news' } },
       { ...worldAction, originalAction: { ...worldAction.originalAction, scopeId: 'extra' } },
       nodeWithoutId,
     ]) {
@@ -276,14 +273,11 @@ it.each(['approvals.approve', 'approvals.reject'] as const)('%s signs world and 
       await expect(decide(binding)).rejects.toThrow('OWNER_DIGEST_MISMATCH');
     }
     for (const binding of [
-      { ...baseAction, businessId: 'news' },
-      { ...worldAction, businessId: 'news' },
       { ...baseAction, scope: 'business', worldId: world.worldId },
       { ...worldAction, scopeId: 'news' },
       nodeWithoutId,
       { ...worldAction, mailbox: { ...worldAction.mailbox, role: foreign } },
       { ...worldAction, originalAction: { ...worldAction.originalAction, round: { ...round, role: foreign } } },
-      { ...worldAction, originalAction: { ...worldAction.originalAction, businessId: 'news' } },
       { ...worldAction, originalAction: { ...worldAction.originalAction, worldId: foreign.worldId } },
       { ...worldAction, originalAction: { ...worldAction.originalAction, scopeId: 'extra' } },
       { ...worldAction, worldId: foreign.worldId },

@@ -138,7 +138,8 @@ if (wrapper) {
     instance: { type: 'string' }, target: { type: 'string' }, params: { type: 'string' },
     'command-id': { type: 'string' }, 'expected-version': { type: 'string' },
   } });
-  const selected = Object.entries(catalog).find(([, op]) => op.cli?.join(' ') === positionals.join(' '));
+  const selected = Object.entries(catalog).find(([method, op]) =>
+    (op.cli?.join(' ') ?? method.replace('.', ' ')) === positionals.join(' '));
   if (!values.instance || !values.target || !selected) throw localFailure('INVALID_ARGUMENT');
   const [method, op] = selected;
   if (op.kind === 'subscription' || !(op.callers as readonly string[]).includes('owner')) throw localFailure('ACCESS_DENIED');
@@ -154,6 +155,73 @@ if (wrapper) {
   console.log(JSON.stringify(await send({ protocolMajor: 1, commandId, method,
     target, params: JSON.parse(values.params ?? '{}'),
     ...(values['expected-version'] !== undefined && { expectedVersion: Number(values['expected-version']) }) })));
+} else if (runtimeArgs.positionals[0] === 'plugins' || runtimeArgs.positionals[0] === 'tools') {
+  const { values, positionals } = parseArgs({
+    allowPositionals: true,
+    options: {
+      instance: { type: 'string' },
+      world: { type: 'string' },
+      path: { type: 'string' },
+      id: { type: 'string' },
+      plugin: { type: 'string' },
+      name: { type: 'string' },
+      input: { type: 'string' },
+      params: { type: 'string' },
+      'include-uninstalled': { type: 'boolean' },
+      'command-id': { type: 'string' },
+    },
+  });
+  const [group, action, arg] = positionals;
+  const commandId = values['command-id'] ?? randomUUID();
+  const id = values.instance ?? process.env.RAWDESK_INSTANCE_ID ?? process.env.RAWDESK_INSTANCE;
+  if (!id || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(id)) throw localFailure('INSTANCE_MISMATCH', commandId);
+  checkInstance(id);
+  const client = await openInstance(id, scopedEndpoint(id).instanceRoot);
+  const query = client.query as (request: Wire) => Promise<unknown>;
+  const command = client.command as (request: Wire) => Promise<unknown>;
+  if (group === 'plugins' && action === 'list') {
+    console.log(JSON.stringify(await query({
+      protocolMajor: 1, commandId, method: 'plugins.list', target: client.instance,
+      params: { ...(values['include-uninstalled'] && { includeUninstalled: true }) },
+    })));
+  } else if (group === 'plugins' && action === 'install') {
+    const pluginPath = values.path ?? arg;
+    if (!pluginPath) throw localFailure('INVALID_ARGUMENT', commandId);
+    console.log(JSON.stringify(await command({
+      protocolMajor: 1, commandId, method: 'plugins.install', target: client.instance,
+      params: { path: pluginPath },
+    })));
+  } else if (group === 'plugins' && (action === 'uninstall' || action === 'restore')) {
+    const pluginId = values.id ?? arg;
+    if (!pluginId) throw localFailure('INVALID_ARGUMENT', commandId);
+    console.log(JSON.stringify(await command({
+      protocolMajor: 1, commandId, method: `plugins.${action}`, target: client.instance,
+      params: { id: pluginId },
+    })));
+  } else if (group === 'tools' && action === 'list') {
+    console.log(JSON.stringify(await query({
+      protocolMajor: 1, commandId, method: 'tools.list', target: client.instance,
+      params: { ...(values.plugin && { pluginId: values.plugin }) },
+    })));
+  } else if (group === 'tools' && action === 'call') {
+    const parsedParams = values.params ? JSON.parse(values.params) as Record<string, unknown> : {};
+    const toolName = values.name ?? arg ?? (typeof parsedParams.name === 'string' ? parsedParams.name : undefined);
+    if (!toolName) throw localFailure('INVALID_ARGUMENT', commandId);
+    const parsedInput = values.input !== undefined ? JSON.parse(values.input) : parsedParams.input;
+    const params: Record<string, unknown> = {
+      ...parsedParams,
+      name: toolName,
+      ...((values.plugin ?? parsedParams.pluginId) !== undefined && { pluginId: values.plugin ?? parsedParams.pluginId }),
+      ...(parsedInput !== undefined && { input: parsedInput }),
+    };
+    const target = values.world ? { ...client.instance, worldId: values.world } : client.instance;
+    console.log(JSON.stringify(await command({
+      protocolMajor: 1, commandId, method: 'tools.call', target, params,
+    })));
+  } else {
+    process.stderr.write('【待产品定】用法: rawdesk plugins <list|install|uninstall|restore> | rawdesk tools <list|call>\n');
+    throw localFailure('INVALID_ARGUMENT', commandId);
+  }
 } else {
   const { values, positionals } = parseArgs({
     allowPositionals: true, options: {

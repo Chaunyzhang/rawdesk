@@ -73,7 +73,7 @@ function seedWorld() {
   const db = openWorldDatabase({ path: join(dir, 'world.sqlite'), world, testSkipFullfsync: true });
   dbs.push(db);
   const writer = worldTransactions(db, world);
-  const mail = mailHandlers(undefined, world, workspaceRoot);
+  const mail = mailHandlers(world, workspaceRoot);
   const unused = (): never => { throw new Error('Unexpected assignment service'); };
   const assignments = assignmentHandlers({ settingsFor: unused, artifacts: { registered: unused }, sessions: { revoke: unused } });
   const mutations = worldMutations(db, mail, c => c.principal === 'owner');

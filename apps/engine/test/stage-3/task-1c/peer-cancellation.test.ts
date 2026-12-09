@@ -244,7 +244,7 @@ it('shows an offline return in the local conversation and in the role represente
     }, second.owner, handlers(second.peerMail)['assignments.deliver']);
     const mail = result<PeerMailRecord>(filed);
     const sameName = { conversationId: 'project' };
-    const local = interventionMailHandler(mailHandlers(fileURLToPath(new URL('../../../../../presets', import.meta.url)), target)('conversation.send'));
+    const local = interventionMailHandler(mailHandlers(target)('conversation.send'));
     result(execute(second.writer, { method: 'conversation.send', protocolMajor: 1, commandId: 'local', target,
       params: { ...sameName, messageId: 'local-draft', body: '本地稿', recipients: [recipient], workspace: second.workspace } }, second.owner, local));
     const localView = second.deliveryStatus(sameName, recipient, second.owner);

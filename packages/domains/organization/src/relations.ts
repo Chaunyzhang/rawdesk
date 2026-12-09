@@ -42,22 +42,7 @@ export function organizationObject(tx: OrganizationReader, subject: Organization
   const closed = includeWorkerClosure && worker?.archived === true;
   const saved = value.organization as Omit<OrganizationObject, 'version' | 'subject'> | undefined;
   if (saved) return { ...saved, subject, version, archived: saved.archived || closed };
-
-  const worldId = tx.world.worldId;
-  if (subject.kind === 'world') return;
-  let values: OrganizationChanges;
-  if (subject.kind === 'node') {
-    values = { executionScope: { scope: 'node', worldId, scopeId: subject.id },
-      ...(value.roots ? { roots: value.roots as WorkspaceRoots } : {}) };
-  } else {
-    const scopeId = typeof value.scopeId === 'string' ? value.scopeId : undefined;
-    values = { executionScope: scopeId === undefined ? { scope: 'world', worldId } :
-      { scope: 'node', worldId, scopeId },
-      ...(typeof value.displayName === 'string' && { displayName: value.displayName }),
-      ...(typeof value.responsibility === 'string' && { responsibility: value.responsibility }),
-      ...(Array.isArray(value.permissionTags) && { permissionTags: value.permissionTags as string[] }) };
-  }
-  return { subject, version, archived: value.archived === true || closed, values };
+  return undefined;
 }
 
 export function roleRelations(relations: readonly OrganizationRelation[], roleId: string): OrganizationRelation[] {
@@ -141,7 +126,7 @@ export function groupFields({ groupId, relationId }: GroupSelection): GroupSelec
   return { ...(groupId && { groupId }), ...(relationId && { relationId }) };
 }
 
-// Relations can belong to the world, business, group node or role. Only nodes
+// Relations can belong to the world, org, node or role. Only nodes
 // in the selected execution scope can supply this round's group responsibility.
 export function roleAssignmentRelations(tx: OrganizationReader, role: RoleAddress,
   scope: NonNullable<OrganizationChanges['executionScope']>, selection: GroupSelection, mode: 'assignment' | 'mail' = 'assignment'):

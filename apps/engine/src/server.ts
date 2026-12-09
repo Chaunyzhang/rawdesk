@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { dirname } from 'node:path';
+import { basename, dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { isMainThread, workerData, type MessagePort } from 'node:worker_threads';
 import { operations, type InstanceAddress, type WireCommandEnvelope } from '@rawdesk/contracts/base';
@@ -23,7 +24,13 @@ export interface EngineStart {
   instance: InstanceAddress;
   launch: string;
   buildId: string;
-  presets: string;
+  pluginsDir?: string;
+}
+
+export function defaultPreinstalledPluginsDir(): string {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const levelsUp = basename(dirname(here)) === 'target' ? ['..', '..', '..', '..'] : ['..', '..', '..'];
+  return resolve(here, ...levelsUp, 'plugins');
 }
 
 type OperationKind = 'command' | 'query' | 'subscription';
@@ -42,7 +49,7 @@ export interface EngineAssembly {
   writerData?: Record<string, unknown>;
 }
 
-if (!isMainThread && workerData?.rawdeskMailWriter) serveWorldWriter(mailHandlers(workerData.presets, workerData.world, dirname(workerData.path)));
+if (!isMainThread && workerData?.rawdeskMailWriter) serveWorldWriter(mailHandlers(workerData.world, dirname(workerData.path)));
 
 export async function startEngine(options: EngineStart, assembly: EngineAssembly = {}) {
   const { instance, endpoint, launch, buildId } = options;

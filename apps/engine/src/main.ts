@@ -6,13 +6,20 @@ import { peerRpcWriter, sessionWorkspaceAuthority } from './mcp/peer-rpc.js';
 import { once } from 'node:events';
 import { existsSync, realpathSync } from 'node:fs';
 import type { Socket } from 'node:net';
-import { basename, dirname } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { BroadcastChannel, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { executionDeliveries } from './execution/peer-delivery.js';
+import { createWorldConstraintPort, orgSnapshotFromState } from '@rawdesk/command-runtime/constraint-port';
 import type { CommandHandler } from '@rawdesk/command-runtime/execute';
 import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
-import type { WorldAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
+import type { Receipt, WorldAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
+import type { OrganizationObject, OrganizationRelation, PluginSource } from '@rawdesk/contracts/organization';
 import { localFailure } from '@rawdesk/device-transport/local';
+import { createPluginHost } from '@rawdesk/extensions/host';
+import type { ApplyReceipt } from '@rawdesk/extensions/plugin-api';
+import { PluginRegistryError } from '@rawdesk/extensions/registry';
+import { readOrg } from '@rawdesk/organization/org';
+import { organizationObject, type OrganizationReader } from '@rawdesk/organization/relations';
 import { watermark } from '@rawdesk/sqlite-store/world-db';
 import {
   notifyDecisions, notifyRemoteDecision, approvalRequestCommand, approvalDecisionCommands, managedToolActions,
@@ -53,7 +60,8 @@ import {
 import { runtimeActions } from './runtime/writer-actions.js';
 import { type WorldCommand, worldCommit, serveWriterCommands, startWorldCommits, waitForWriters, writerControl } from './runtime/writer-commands.js';
 import { type Start, privateMethod, privateWriterGroup } from './runtime/writer-config.js';
-import { startEngine, type EngineAssembly } from './server.js';
+import { PLUGIN_RELOAD_METHOD, pluginErrorReceipt } from './runtime/world-runtime.js';
+import { defaultPreinstalledPluginsDir, startEngine, type EngineAssembly } from './server.js';
 
 const entry = new URL(import.meta.url);
 const binding = workerData?.worldBinding ? await worldBinding(workerData.worldBinding) : workerData;
@@ -73,13 +81,51 @@ function assemble(options: Start): EngineAssembly {
   };
 }
 
-function worldWriter(options: Start, world: WorldAddress) {
+async function worldWriter(options: Start, world: WorldAddress) {
   const { db, identity, cut, bound, state, collection, committed, writer: inboxWriter, publish, recoverOnOpen } =
     startWorldCommits(options, world, binding, finalReaders);
   const writer = peerMailCommits(artifactLeaseCommits(inboxWriter, options, world, (peer): void => peerArtifacts.unpaired(peer)), (): void => peerMail.notify());
   const control = controls(options, binding.enrollment);
   const root = options.endpoint.instanceRoot;
-  const mail = mailHandlers(options.presets, world, dirname(binding.path), creatorAgent(root));
+  const pluginHost = createPluginHost({
+    preinstalledDir: options.pluginsDir ?? defaultPreinstalledPluginsDir(),
+    userDir: join(root, 'plugins'),
+  });
+  await pluginHost.ready;
+  const pluginCallers = new WeakMap<AuthenticatedCaller, PluginSource>();
+  function readOrgSnapshot(tx: Pick<OrganizationReader, 'world' | 'readRow'>, orgId: string) {
+    const org = readOrg(tx, orgId);
+    if (!org) return undefined;
+    const rows = db.prepare(
+      "SELECT domain, id FROM current_rows WHERE domain IN ('organization.node', 'organization.role', 'organization.org', 'organization.relation')",
+    ).all() as Array<{ domain: string; id: string }>;
+    const objects: OrganizationObject[] = [];
+    const relations: OrganizationRelation[] = [];
+    for (const row of rows) {
+      const current = tx.readRow({ domain: row.domain, id: row.id });
+      if (!current) continue;
+      if (row.domain === 'organization.relation') {
+        relations.push(current.value as OrganizationRelation);
+        continue;
+      }
+      const subjectKind = row.domain === 'organization.org' ? 'org'
+        : row.domain === 'organization.node' ? 'node' : 'role';
+      const obj = organizationObject(tx, { kind: subjectKind, id: row.id });
+      if (obj) objects.push(obj);
+    }
+    return orgSnapshotFromState(org, objects, relations);
+  }
+  const constraints = createWorldConstraintPort(
+    (tx, orgId) => readOrgSnapshot(tx, orgId),
+    pluginHost.constraintPort().check,
+  );
+  const mail = mailHandlers(
+    world,
+    dirname(binding.path),
+    creatorAgent(root),
+    caller => pluginCallers.get(caller),
+    constraints,
+  );
   const idle = new Map<string, IdleRound>();
   const sockets = new Set<Socket>();
   const actor: AuthenticatedCaller = { source: options.instance, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 };
@@ -101,7 +147,8 @@ function worldWriter(options: Start, world: WorldAddress) {
   const routes = mailCommands({
     executionDelivery: delivery.record, sessions, peerMail: peerMail.services, settingsFor: assignmentSettings(options, world, db),
     roleReadiness: (tx, role, scope) => checkRoleReadiness(tx, role, scope, { instance: options.instance, instanceRoot: root }),
-  }, () => worldMutations(db, mail, control.localOwner, peerMail.services));
+    constraints,
+  }, () => worldMutations(db, mail, control.localOwner, peerMail.services, constraints));
   const mutations = new Map<string, CommandHandler>(Object.entries({
     ...routes.assignments, ...worldPricing(db, root), ...routes.handlers, 'occupancy.interrupt': interruptHandler,
   }));
@@ -128,9 +175,57 @@ function worldWriter(options: Start, world: WorldAddress) {
   writeHandlers.set('organization.archive', archiveClosesWorker(db, mutations.get('organization.archive')!, placement.handlers,
     () => { committed.postMessage(watermark(db)); setImmediate(schedule); }));
   writeHandlers.set('approvals.request', approvalRequestCommand({ options, world, db, writer, committed, decisionsChanged }));
+  const applyHandler = writeHandlers.get('organization.apply')!;
+  const dbReader = {
+    world,
+    readRow(ref: { domain: string; id: string }) {
+      const row = db.prepare('SELECT version, value_json FROM current_rows WHERE domain=? AND id=?').get(ref.domain, ref.id) as
+        { version: number; value_json: string } | undefined;
+      return row ? { version: row.version, value: JSON.parse(row.value_json) } : undefined;
+    },
+  };
+  writeHandlers.set('tools.call', async (command, caller) => {
+    try {
+      const params = command.params as { pluginId?: string; name: string; input?: unknown };
+      const result = await pluginHost.callTool(params, {
+        principal: caller.principal === 'role' ? 'role' : 'owner',
+        subjectId: caller.subjectId,
+        async applyOrganization({ asPlugin, requestId, steps }) {
+          const taggedCaller: AuthenticatedCaller = { ...caller };
+          pluginCallers.set(taggedCaller, asPlugin);
+          const applyCommand: WireCommandEnvelope = {
+            protocolMajor: 1,
+            commandId: requestId,
+            method: 'organization.apply',
+            target: world,
+            params: { requestId, steps },
+          };
+          const receipt = await applyHandler(applyCommand, taggedCaller) as Receipt & { result?: unknown };
+          if ('error' in receipt) throw receipt;
+          return receipt.result as ApplyReceipt;
+        },
+        async readOrganization(orgId) {
+          const snapshot = readOrgSnapshot(dbReader, orgId);
+          if (!snapshot) {
+            throw new PluginRegistryError('NOT_FOUND', 'orgId', `Organization not found: ${orgId}`,
+              `【待产品定】未找到组织 ${orgId}。`);
+          }
+          return snapshot;
+        },
+      });
+      return { commandId: command.commandId, status: 'applied', commitSequence: watermark(db), result };
+    } catch (reason) {
+      return pluginErrorReceipt(command.commandId, reason);
+    }
+  });
+  const pluginToolSource = {
+    list: () => pluginHost.listTools(),
+    findByMcpName: (mcpName: string) => pluginHost.findToolByMcpName(mcpName),
+  };
   const cliTools = createSessionTools(groups, writeHandlers);
   const readContext = sessionReadContext(world, reader.read);
-  const tools = createSessionTools(groups, new Map([...readTools(worldReaders(options, control, finalReaders), readContext), ...writeHandlers]));
+  const tools = createSessionTools(groups, new Map([...readTools(worldReaders(options, control, finalReaders), readContext), ...writeHandlers]),
+    pluginToolSource);
   const wakeDeps = { peer,
     options, world, db, commit, state, idle, sockets, liveControls, tools, sessions, committed, controlForRound, schedule,
     probes, prepareWake: prepareMailWake,
@@ -156,6 +251,10 @@ function worldWriter(options: Start, world: WorldAddress) {
     ...Object.entries(approvalDecisionCommands({ options, world, db, writer, committed, decisionsChanged, schedule })),
   ]);
   commands.set(privateMethod, writerControl(identity, db, actions));
+  commands.set(PLUGIN_RELOAD_METHOD, async command => {
+    await pluginHost.reload();
+    return { status: 'applied', commandId: command.commandId, commitSequence: watermark(db), result: {} };
+  });
   commands.set('session.command', (command, caller) => callCli(cliTools, sessions, String(command.params.secret), caller.source,
     options.instance, command.params.command as WireCommandEnvelope, sessionWorkspaceAuthority(commit)));
 
@@ -166,7 +265,7 @@ function worldWriter(options: Start, world: WorldAddress) {
 
 if (!isMainThread && binding.finalReader) serveFinalReader(binding);
 else if (!isMainThread && binding.runtimeControl) serveRuntimeControl(parentPort!, binding.endpoint, binding.key, binding.toolPath);
-else if (!isMainThread) worldWriter(binding.options, binding.world);
+else if (!isMainThread) await worldWriter(binding.options, binding.world);
 else {
   if (!process.send) throw new Error('Engine requires supervisor registration');
   const [options] = await once(process, 'message') as [Start];

@@ -120,7 +120,6 @@ function setupWorld(worldTag: string) {
     endpoint: { instanceRoot: root, instanceId: instance.instanceId },
     launch: 'launch-' + worldTag,
     buildId: 'build-org1',
-    presets: '',
     build: { buildId: 'build-org1', artifactDigest: 'a'.repeat(64) },
     previous: [],
   };
@@ -138,7 +137,6 @@ function setupWorld(worldTag: string) {
   writeFileSync(join(root, 'execution.json'), JSON.stringify({ accounts: { claude: profile } }));
 
   const mail = mailHandlers(
-    undefined,
     world,
     root,
     () => ({ kind: 'account', accountRef: 'acct-default', model: 'model-1' }),

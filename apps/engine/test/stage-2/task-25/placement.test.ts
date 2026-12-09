@@ -200,14 +200,22 @@ it('resumes the original handoff from disk after release loses its reply, and pu
       throw new Error('release acknowledgement lost');
     });
     p.commit('test.world', tx => {
-      put(tx, { domain: 'organization.world', id: world.worldId }, { office: studio });
+      put(tx, { domain: 'organization.world', id: world.worldId }, {
+        office: studio,
+        organization: { archived: false, values: { executionScope: { scope: 'world', worldId: world.worldId }, office: studio } },
+      });
       const aRoots = { preferredRoot: studio, roots: [{ kind: 'folder', workspace: studio }] };
       put(tx, { domain: 'organization.node', id: 'a' }, {
         roots: aRoots,
         organization: { archived: false, kind: 'node', carriesBudget: true, carriesCredentials: true,
           values: { executionScope: scope, roots: aRoots } },
       });
-      put(tx, { domain: 'organization.role', id: editor.roleId }, { address: editor, displayName: '编辑', ...scope });
+      put(tx, { domain: 'organization.role', id: editor.roleId }, {
+        address: editor,
+        displayName: '编辑',
+        ...scope,
+        organization: { archived: false, values: { displayName: '编辑', executionScope: scope } },
+      });
     });
     const a = p.registered('source', 'source-login'), b = p.registered('target', 'other-login');
     const first = result(p.command('occupancy.start', editor, { occupancyGeneration: 0, selection: { accountRef: a, model: 'source-primary' } }));

@@ -11,6 +11,14 @@
     "./plugin-api": {
       "types": "./target/src/plugin-api.d.ts",
       "default": "./target/src/plugin-api.js"
+    },
+    "./registry": {
+      "types": "./target/src/registry.d.ts",
+      "default": "./target/src/registry.js"
+    },
+    "./host": {
+      "types": "./target/src/host.d.ts",
+      "default": "./target/src/host.js"
     }
   },
   "dependencies": {

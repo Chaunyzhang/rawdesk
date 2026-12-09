@@ -40,7 +40,7 @@ it.each(['codex', 'claude'])('F-08 spawns a Worker with the explicit %s parent a
 it('F-15 sends the failure message in the world office when the business has no workspace', () => {
   const f = fixture();
   onTestFinished(() => f.db.close());
-  const mail = mailHandlers(undefined, world);
+  const mail = mailHandlers(world);
   f.write(tx => {
     put(tx, { domain: 'organization.node', id: 'a' }, { organization: { archived: false, values: { executionScope: business('a') } } });
     failureNotice(tx, mail, owner, 'update', editor, 'failed', '换版失败');

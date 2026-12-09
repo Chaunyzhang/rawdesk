@@ -38,7 +38,7 @@ it('rejects foreign and retired ownership without writes and accepts world, node
   const db = openWorldDatabase({ path, world });
   try {
     const writer = worldTransactions(db, world);
-    const mail = mailHandlers(undefined, world);
+    const mail = mailHandlers(world);
     expect(execute(writer, create, caller, mail(create.method)).status).toBe('applied');
     expect(execute(writer, {
       method: 'organization.apply', protocolMajor: 1, commandId: 'apply', target: world,
@@ -61,7 +61,7 @@ it('rejects foreign and retired ownership without writes and accepts world, node
     try {
       const ready = Promise.race([once(child, 'message').then(([registration]) => registration),
         exited.then(() => { throw new Error('Engine exited before registration'); })]);
-      child.send({ instance, endpoint, launch, presets, previous: [], buildId: basename(root),
+      child.send({ instance, endpoint, launch, previous: [], buildId: basename(root),
         build: { buildId: 'test', artifactDigest: '1'.repeat(64) } });
       await expect(ready).resolves.toEqual({ ...instance, engineLaunchId: launch });
       const client = engineAt(endpoint, launch);

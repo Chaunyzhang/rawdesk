@@ -40,7 +40,7 @@ it('resolves cleared approvals, assignments, pending SAVEPOINT sources & blind r
   const options: Start = {
     instance: host,
     endpoint: { instanceRoot: dir, instanceId: host.instanceId },
-    buildId: 'b', launch: 'engine', previous: [], presets: '',
+    buildId: 'b', launch: 'engine', previous: [],
     build: { buildId: 'b', artifactDigest: '1'.repeat(64) },
   };
   mkdirSync(dirname(path), { recursive: true });

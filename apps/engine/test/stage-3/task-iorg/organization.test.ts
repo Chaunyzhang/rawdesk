@@ -23,7 +23,7 @@ it('RAW builds Skill实验室 and its reporting lines, appoints an Agent and del
   const db = openWorldDatabase({ path: ':memory:', world });
   try {
     const writer = worldTransactions(db, world, checkSessionWrite);
-    const mail = mailHandlers(undefined, world);
+    const mail = mailHandlers(world);
     expect(execute(writer, seed, owner, mail('organization.create')).status).toBe('applied');
     const raw = issueSessionToken({ role: role('raw'), execution: instance, sessionId: 'raw', occupancyGeneration: 1,
       scope: 'world', worldId: world.worldId, tree: { treeId: 'raw', launchId: 'launch', treeGeneration: 1 } });

@@ -516,3 +516,76 @@ export type SharedSkill = {
     digest:      string;
     skill:       SkillRef;
 }
+
+export type ListPluginsParams = {
+    includeUninstalled?: boolean;
+}
+
+export type PluginListResult = {
+    plugins: PluginInfo[];
+}
+
+export type PluginInfo = {
+    available:        boolean;
+    description:      string;
+    id:               string;
+    kind:             PluginKind;
+    missingRequires?: string[];
+    name:             string;
+    provides?:        string[];
+    requires?:        string[];
+    source:           PluginSourceKind;
+    version:          string;
+}
+
+export type PluginKind = "template" | "module";
+
+export type PluginSourceKind = "preinstalled" | "user";
+
+export type InstallPluginParams = {
+    path: string;
+}
+
+export type PluginRefParams = {
+    id: string;
+}
+
+export type PluginMutationResult = {
+    plugin: PluginInfo;
+}
+
+export type UninstallPluginResult = {
+    id:          string;
+    uninstalled: boolean;
+}
+
+export type ListToolsParams = {
+    pluginId?: string;
+}
+
+export type PluginToolList = {
+    tools: PluginToolDef[];
+}
+
+export type PluginToolDef = {
+    description: string;
+    inputSchema: { [key: string]: unknown };
+    mcpName:     string;
+    name:        string;
+    pluginId:    string;
+    pluginName:  string;
+}
+
+export type CallPluginToolParams = {
+    input?:    { [key: string]: unknown };
+    name:      string;
+    pluginId?: string;
+}
+
+export type CallPluginToolResult = {
+    name:     string;
+    output:   { [key: string]: unknown };
+    pluginId: string;
+}
+
+export type PluginToolTarget = import("../base/types.js").WorldAddress | import("../base/types.js").InstanceAddress;

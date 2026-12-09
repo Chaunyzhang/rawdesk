@@ -182,7 +182,7 @@ export async function startSupervisor(endpoint: LocalEndpoint, versionRoot: stri
       }
       else onMessage(message, child);
     });
-    child.send({ endpoint, instance, launch: launchId, buildId: basename(directory), presets: join(directory, 'presets'), ...bootstrap },
+    child.send({ endpoint, instance, launch: launchId, buildId: basename(directory), ...bootstrap },
       error => { if (error) ready.reject(error); });
     try { await ready.promise; } catch (error) {
       if (children.get(launchId) === child) children.delete(launchId);

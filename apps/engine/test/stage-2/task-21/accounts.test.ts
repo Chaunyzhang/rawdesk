@@ -87,7 +87,7 @@ function fixture(directory: string, overrides?: AccountCommandPorts) {
   function send(messageId: string) {
     const request: WireCommandEnvelope = { protocolMajor: 1, method: 'conversation.send', commandId: 'send/' + messageId,
       target: world, params: { messageId, conversationId, workspace, body: '继续这件事', recipients: [role], mentions: [role] } };
-    return execute(writer, request, owner, mailHandlers(undefined, world)(request.method));
+    return execute(writer, request, owner, mailHandlers(world)(request.method));
   }
   try {
     write(tx => {

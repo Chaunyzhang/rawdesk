@@ -229,7 +229,7 @@ it.each(rollbackCuts)('keeps original requests across same-build restart and ret
       return true;
     });
     writeFileSync(join(instanceRoot, 'local-identity.json'), JSON.stringify({ instance, key: randomUUID() }));
-    const mail = mailHandlers(join(dirname(findPackageJSON('./', import.meta.url)!), '../../presets'), world)('conversation.send');
+    const mail = mailHandlers(world)('conversation.send');
     let published = old.engineLaunchId;
     let transfer: { ready: ReturnType<typeof Promise.withResolvers<void>>; waiting: ReturnType<typeof Promise.withResolvers<void>>;
       staleOnce: boolean } | undefined;

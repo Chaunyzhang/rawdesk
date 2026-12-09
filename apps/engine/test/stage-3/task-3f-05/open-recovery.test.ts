@@ -46,7 +46,7 @@ it.each([false, true])('K048a K056 restart after local dispatch before tree iden
   const wake = vi.fn(async () => {});
   const releaseTree = vi.fn(async () => {});
   const scheduler = mailSchedule({ options: { instance: host, launch: 'new-engine', buildId: 'build', previous: [],
-    presets: '', endpoint: { instanceRoot: '', instanceId: host.instanceId }, build: { buildId: 'build', artifactDigest: '1'.repeat(64) } },
+    endpoint: { instanceRoot: '', instanceId: host.instanceId }, build: { buildId: 'build', artifactDigest: '1'.repeat(64) } },
     world, db, state, commit, committed: { postMessage() {} },
     forget() {}, liveControls: new Map(), releaseTree, wake });
   try {
@@ -75,7 +75,7 @@ it.each([false, true])('K048a K056 restart after local dispatch before tree iden
       expect(disposition('abandon')).toMatchObject({ result: { state: 'abandoned' } });
     }
     const presets = fileURLToPath(new URL('../../../../../presets/', import.meta.url));
-    const send = interventionMailHandler(mailHandlers(presets, world)('conversation.send'));
+    const send = interventionMailHandler(mailHandlers(world)('conversation.send'));
     expect(execute(writer, { commandId: 'neighbor', protocolMajor: 1, method: 'conversation.send', target: world,
       params: { ...global, conversationId: 'desk/ceo', recipients: [ceo], messageId: 'neighbor-mail', body: 'another role', workspace: office } },
     owner, send).status).toBe('received');

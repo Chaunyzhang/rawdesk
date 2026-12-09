@@ -1,5 +1,6 @@
 import type { BroadcastChannel } from 'node:worker_threads';
 import { peerSendHandler, type PeerMailServices } from '@rawdesk/command-runtime/assignment-commands';
+import type { ConstraintPort } from '@rawdesk/command-runtime/constraint-port';
 import type { DatabaseSync } from 'node:sqlite';
 import { groupHandlers } from '@rawdesk/command-runtime/group-commands';
 import { inboxHandlers } from '@rawdesk/command-runtime/inbox-commands';
@@ -31,10 +32,10 @@ export function waitServices(db: DatabaseSync, now = Date.now): WaitServices {
 }
 
 export function worldMutations(db: DatabaseSync, mail: ReturnType<typeof mailHandlers>,
-  trustedOwner: (caller: AuthenticatedCaller) => boolean, peerMail?: PeerMailServices) {
-  const groups = groupHandlers({ trustedOwner, readBlindReply: (...args) => readBlindReply(db, ...args) });
+  trustedOwner: (caller: AuthenticatedCaller) => boolean, peerMail?: PeerMailServices, constraints?: ConstraintPort) {
+  const groups = groupHandlers({ trustedOwner, readBlindReply: (...args) => readBlindReply(db, ...args), ...(constraints !== undefined && { constraints }) });
   const ordinary = interventionMailHandler(mail('conversation.send'));
-  const remote = peerMail && peerSendHandler(peerMail);
+  const remote = peerMail && peerSendHandler(peerMail, constraints);
   const post = interventionMailHandler(groups['conversation.send']);
   return {
     ...groups, ...inboxHandlers({ trustedOwner, canReadSource: (_tx, ...args) => canReadEvidence(db, ...args) }),
