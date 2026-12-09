@@ -1,4 +1,4 @@
-import { mkdir, symlink } from 'node:fs/promises';
+import { lstat, mkdir, readlink, symlink, unlink } from 'node:fs/promises';
 import { homedir, tmpdir, userInfo } from 'node:os';
 import { posix, win32 } from 'node:path';
 import type { AccountState } from '../generated/driver/types.js';
@@ -61,12 +61,33 @@ export async function prepareAgentEnvironment(driver: string, configDir: string,
     // The private home hides personal rules and plugins, not this computer's login (boss 2026-12-06, #17).
     if (driver === 'agy' && platform === 'darwin') {
       await mkdir(posix.join(env.HOME!, 'Library'), { recursive: true, mode: 0o700 });
-      await symlink(posix.join(personalHome, 'Library', 'Keychains'), posix.join(env.HOME!, 'Library', 'Keychains')).catch((error: NodeJS.ErrnoException) => {
-        if (error.code !== 'EEXIST') throw error;
-      });
+      await ensureKeychainLink(posix.join(personalHome, 'Library', 'Keychains'), posix.join(env.HOME!, 'Library', 'Keychains'));
     }
   }
   return env;
+}
+
+async function ensureKeychainLink(target: string, link: string) {
+  const expected = posix.resolve(target);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      await symlink(target, link);
+      return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      const info = await lstat(link).catch((err: NodeJS.ErrnoException) => {
+        if (err.code === 'ENOENT') return undefined;
+        throw err;
+      });
+      if (!info) continue;
+      if (!info.isSymbolicLink()) throw Error(`Antigravity keychain path is not a symlink: ${link}`);
+      if (posix.resolve(posix.dirname(link), await readlink(link)) === expected) return;
+      await unlink(link).catch((err: NodeJS.ErrnoException) => {
+        if (err.code !== 'ENOENT') throw err;
+      });
+    }
+  }
+  await symlink(target, link);
 }
 
 // agy reads --app-data-dir under the .gemini folder of the home it runs with, and refuses an absolute path
@@ -75,7 +96,9 @@ export function agyDataArguments(env: Record<string, string | undefined>, config
   const path = platform === 'win32' ? win32 : posix;
   const home = platform === 'win32' ? env.USERPROFILE ?? env.HOME : env.HOME;
   if (!home) throw Error('Antigravity needs a home directory to find its data directory');
-  return ['--app-data-dir', path.relative(path.join(home, '.gemini'), configDir)];
+  const relative = path.relative(path.join(home, '.gemini'), configDir);
+  if (path.isAbsolute(relative)) throw Error(`数据目录和主目录不在同一个盘: ${configDir} (${home})`);
+  return ['--app-data-dir', relative];
 }
 
 export async function officialEnvironment(driver: string, configDir: string, instanceRoot: string, login = false) {

@@ -3,7 +3,7 @@ import type { RoleAddress } from '@rawdesk/contracts/base';
 import { execution, setup as remotePlacement } from '../task-16/fixture.js';
 import { openLoginItems, seat } from '../../stage-2/task-23/fixture.js';
 import { scope } from '../../stage-2/task-11/fixture.js';
-import { existsSync, mkdirSync, mkdtempSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { expect, it, vi } from 'vitest';
@@ -360,8 +360,33 @@ it('names the agy data directory relative to the home each agy process runs with
     mkdirSync(join(user, 'Library', 'Keychains'), { recursive: true });
     const instance = join(root, 'instance');
     for (let i = 0; i < 2; i++) await prepareAgentEnvironment('agy', dir, user, instance, 'darwin');
-    expect(readlinkSync(join(instance, 'agent-homes', 'agy', 'Library', 'Keychains'))).toBe(join(user, 'Library', 'Keychains'));
+    const keychainLink = join(instance, 'agent-homes', 'agy', 'Library', 'Keychains');
+    expect(readlinkSync(keychainLink)).toBe(join(user, 'Library', 'Keychains'));
+
+    // Replaces a symlink pointing elsewhere, but refuses and preserves an existing regular directory or file.
+    rmSync(keychainLink);
+    symlinkSync(join(root, 'elsewhere'), keychainLink);
+    await prepareAgentEnvironment('agy', dir, user, instance, 'darwin');
+    expect(readlinkSync(keychainLink)).toBe(join(user, 'Library', 'Keychains'));
+
+    rmSync(keychainLink);
+    mkdirSync(keychainLink, { recursive: true });
+    writeFileSync(join(keychainLink, 'keep.txt'), 'keep');
+    await expect(prepareAgentEnvironment('agy', dir, user, instance, 'darwin')).rejects.toThrow(keychainLink);
+    expect(readFileSync(join(keychainLink, 'keep.txt'), 'utf8')).toBe('keep');
+
+    rmSync(keychainLink, { recursive: true });
+    writeFileSync(keychainLink, 'keep-file');
+    await expect(prepareAgentEnvironment('agy', dir, user, instance, 'darwin')).rejects.toThrow(keychainLink);
+    expect(readFileSync(keychainLink, 'utf8')).toBe('keep-file');
   } finally { vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }); }
+});
+
+it('rejects a Windows agy data directory on a different drive from home', () => {
+  expect(agyDataArguments({ USERPROFILE: 'D:\\Users\\Owner' }, 'D:\\Raw Desk\\official-data', 'win32'))
+    .toEqual(['--app-data-dir', '..\\..\\..\\Raw Desk\\official-data']);
+  expect(() => agyDataArguments({ USERPROFILE: 'C:\\Users\\Owner' }, 'D:\\Raw Desk\\official-data', 'win32'))
+    .toThrow('数据目录和主目录不在同一个盘');
 });
 
 it('keeps the writer alive when a login refresh races its handoff', () => {
