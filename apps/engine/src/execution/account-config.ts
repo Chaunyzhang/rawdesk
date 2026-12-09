@@ -39,7 +39,7 @@ type ExecutionDocument = Record<string, unknown> & {
 type Cached = { document?: ExecutionDocument; error?: unknown };
 const configurations = new Map<string, Cached>();
 
-export function refreshExecutionConfig(root: string) {
+function readExecutionDocument(root: string): Cached {
   const value: Cached = {};
   try {
     const document = JSON.parse(readFileSync(join(root, 'execution.json'), 'utf8'));
@@ -49,6 +49,11 @@ export function refreshExecutionConfig(root: string) {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') value.error = error;
   }
+  return value;
+}
+
+export function refreshExecutionConfig(root: string) {
+  const value = readExecutionDocument(root);
   configurations.set(root, value);
   return value;
 }
@@ -88,26 +93,30 @@ export function watchRoundProfiles(root: string, channel: BroadcastChannel, wake
   return { ...profiles, rescanned: profiles.publish };
 }
 
-function cachedConfig(root: string) {
-  const cached = configurations.get(root) ?? refreshExecutionConfig(root);
+function cachedConfig(root: string, fresh = false) {
+  const cached = fresh ? readExecutionDocument(root) : configurations.get(root) ?? refreshExecutionConfig(root);
   if (cached.error) throw cached.error;
   return cached;
 }
 
-export function installedAgent(root: string, ref: AgentRef) {
-  const list = cachedConfig(root).document?.localAgents;
+function installedFromDocument(document: ExecutionDocument | undefined, ref: AgentRef) {
+  const list = document?.localAgents;
   return Array.isArray(list) ? list.find(a => sameAgent(a.registration, ref)) : undefined;
+}
+
+export function installedAgent(root: string, ref: AgentRef, fresh = false) {
+  return installedFromDocument(cachedConfig(root, fresh).document, ref);
 }
 
 export function defaultLogin(installed: LocalAgent): { registration: LocalAgent['registration'] } {
   return { registration: installed.registration };
 }
 
-export function discoveredLogin(root: string, login: RegisteredAccount) {
-  const agent = installedAgent(root, login.registration);
+export function discoveredLogin(root: string, login: RegisteredAccount, fresh = false) {
+  const document = cachedConfig(root, fresh).document;
+  const agent = installedFromDocument(document, login.registration);
   if (!agent || agent.registration.authMode !== login.registration.authMode || agent.registration.configRef !== login.registration.configRef) return;
   const key = agent.registration.configRef;
-  const document = cachedConfig(root).document;
   const evidence = document?.agentLoginObservations?.[key];
   const capabilities = evidence && evidence.sourceRef === agent.observation?.sourceRef &&
     evidence.observedAtMs === agent.observation?.observedAtMs ? evidence.capabilities : undefined;
@@ -142,13 +151,13 @@ export type LaunchProfile = ExecutionConfig & { authMode?: RegisteredAccount['re
   account?: RegisteredAccount; officialDefaultModel?: boolean; sharedRoot?: string };
 
 // Config refs select holder-installed profiles. Public commands never supply executable paths.
-export function explicitProfile(root: string, account: RegisteredAccount, selection: HarnessSelection): LaunchProfile | undefined {
+export function explicitProfile(root: string, account: RegisteredAccount, selection: HarnessSelection, fresh = false): LaunchProfile | undefined {
   const { configRef, driverId, authMode } = account.registration;
-  const { document } = cachedConfig(root);
+  const { document } = cachedConfig(root, fresh);
   if (!document) return;
   const entry = Object.hasOwn(document.accounts ?? {}, configRef) ? document.accounts?.[configRef] : undefined;
   if (entry?.discovered && Array.isArray(document.localAgents)) {
-    const installed = installedAgent(root, account.registration);
+    const installed = installedFromDocument(document, account.registration);
     if (!installed || installed.state === 'unavailable') return;
   }
   if (entry?.authMode !== undefined && entry.authMode !== authMode) return;

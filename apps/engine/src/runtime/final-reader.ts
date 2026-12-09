@@ -78,7 +78,8 @@ export function createFinalReaders(entry: URL, sharedPort?: MessagePort, takePre
     const path = worldFile(options, worldId);
     const current = finalReaders.get(path);
     if (current) return current;
-    const data = { path, world: { ...options.instance, worldId }, channel: options.launch + '/' + worldId, finalReader: true };
+    const data = { path, world: { ...options.instance, worldId }, channel: options.launch + '/' + worldId,
+      instanceRoot: options.endpoint.instanceRoot, finalReader: true };
     const worker = takePreloaded?.(data) ?? new Worker(entry, { workerData: data });
     const reader = worldThreadClient<FinalQuery, unknown>(worker);
     finalReaders.set(path, reader);
@@ -105,7 +106,7 @@ export function createFinalReaders(entry: URL, sharedPort?: MessagePort, takePre
 }
 export type FinalReaders = ReturnType<typeof createFinalReaders>;
 
-export function serveFinalReader(options: WorldDatabase & { channel?: string }) {
+export function serveFinalReader(options: WorldDatabase & { channel?: string; instanceRoot?: string }) {
   const db = new DatabaseSync(options.path, { readOnly: true });
   const { world } = options;
   const notices = options.channel && new BroadcastChannel(options.channel);
@@ -359,7 +360,7 @@ export function serveFinalReader(options: WorldDatabase & { channel?: string }) 
               const closed = summaryTerminal(role, handoffId);
               return occupancyStatus(page, role, { handoffId, ...(closed && { closed }) });
             }
-            return readWorldView(db, tx, query, roundUpdates);
+            return readWorldView(db, tx, query, roundUpdates, options.instanceRoot);
           } catch (reason) { throw failure(reason, query.request.commandId); }
         case 'roundActivity': return readRoundActivity(db, query.request, query.caller,
           source => canReadEvidence(db, conversationViewer(world, query.caller, query.trustedOwner),
