@@ -26,8 +26,9 @@ function publicFixture(f: Fixture) {
   const register = async (driverId: string) => (await f.cmd('occupancy.registerAccount', f.world, {
     driverId, authMode: 'subscription', configRef: driverId, execution: f.local })).result.accountRef as string;
   const select = (accountRef: string) => ({ accountRef, model: 'fixture-model' });
-  const bind = (target: RoleAddress, account: string) => f.cmd('occupancy.bindAccount', target,
-    { scope: f.scope, occupancyGeneration: 0, selection: select(account) }, 0);
+  const bind = (target: RoleAddress, account: string) => f.cmd('occupancy.selectAgent', target,
+    { scope: f.scope, occupancyGeneration: 0, agent: { execution: f.local, driverId: row('occupancy.account', account).registration.driverId },
+      loginRef: account, model: 'fixture-model' }, 0);
   const mail = (target: RoleAddress, id: string) => f.cmd('conversation.send', f.world,
     { ...f.scope, workspace: f.workspace, recipients: [target], mentions: [target], conversationId: target.roleId, messageId: id, body: id });
   // The round that took the letter: its opening input, or the batch added to the live round. Both outlive the deleted letter.
@@ -225,15 +226,15 @@ export async function proveAccountAdmission(f: Fixture, release: (host: Host) =>
   expect((await status(a)).session.vendorSessionId).toBe(activeSession.vendorSessionId);
   expect(publicFixture(f).token(a)).toBe(activeToken);
   expect(row('occupancy.accountStatus', f.accountRef)).not.toHaveProperty('credits');
-  const switched = await f.cmd('occupancy.bindAccount', a, { scope: f.scope, mode: 'clear', occupancyGeneration: 1,
-    selection: select(other) }, 1);
+  const switched = await f.cmd('occupancy.selectAgent', a, { scope: f.scope, mode: 'clear', occupancyGeneration: 1,
+    agent: { execution: f.local, driverId: 'codex' }, loginRef: other, model: 'fixture-model' }, 1);
   expect(switched).toMatchObject({ status: 'applied', result: { occupancyGeneration: 2 } });
   const id = randomUUID(); await mail(a, id);
   expect((await done(a, id)).binding.accountRef).toBe(other);
   const api = (await f.cmd('occupancy.registerAccount', f.world, { driverId: 'codex', authMode: 'apiKey',
     execution: f.local, configRef: 'codex-api' })).result.accountRef;
-  const switchedToKey = await f.cmd('occupancy.bindAccount', a, { scope: f.scope, mode: 'clear', occupancyGeneration: 2,
-    selection: select(api) }, 2);
+  const switchedToKey = await f.cmd('occupancy.selectAgent', a, { scope: f.scope, mode: 'clear', occupancyGeneration: 2,
+    agent: { execution: f.local, driverId: 'codex' }, loginRef: api, model: 'fixture-model' }, 2);
   expect(switchedToKey).toMatchObject({ result: { occupancyGeneration: 3 } });
   await mail(a, 'explicit-api');
   const apiRound = await done(a, 'explicit-api');

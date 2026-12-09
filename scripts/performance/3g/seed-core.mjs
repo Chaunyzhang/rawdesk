@@ -156,7 +156,12 @@ export async function buildWorld({
     canReadSource: (_tx, viewer, source) => mods.groupRead.canReadMailSource(db, viewer, source),
     now,
   });
-  const accounts = mods.accountCommands.accountHandlers({});
+  const accounts = mods.accountCommands.accountHandlers({
+    agentLogin(tx, _agent, _prev, loginRef) {
+      const account = loginRef ? tx.readRow({ domain: 'occupancy.account', id: loginRef })?.value : undefined;
+      return account?.registration ? { registration: account.registration, accountRef: account.accountRef } : undefined;
+    },
+  });
   const ordinarySend = mods.interveneMod.interventionMailHandler(mailHandlerFor('conversation.send'));
   const groupPostSend = mods.interveneMod.interventionMailHandler(groups['conversation.send']);
 
@@ -164,7 +169,7 @@ export async function buildWorld({
     'organization.create': mailHandlerFor('organization.create'),
     'organization.update': mailHandlerFor('organization.update'),
     'occupancy.registerAccount': accounts['occupancy.registerAccount'],
-    'occupancy.bindAccount': accounts['occupancy.bindAccount'],
+    'occupancy.selectAgent': accounts['occupancy.selectAgent'],
     ...groups,
     ...inbox,
     'conversation.send': {
@@ -264,19 +269,23 @@ export async function buildWorld({
     authMode: 'subscription',
   });
   const accountRef = regReceipt.result.accountRef;
-  const selection = { accountRef, driverId: 'claude', model: profile.model };
+  const agent = { execution: instance, driverId: 'claude' };
 
   for (const rid of roleIds) {
-    runCmd('occupancy.bindAccount', { ...world, roleId: rid }, {
+    runCmd('occupancy.selectAgent', { ...world, roleId: rid }, {
       scope: bizScope,
       occupancyGeneration: 0,
-      selection,
+      agent,
+      loginRef: accountRef,
+      model: profile.model,
     }, ownerCaller, 0);
   }
-  runCmd('occupancy.bindAccount', { ...world, roleId: rawId }, {
+  runCmd('occupancy.selectAgent', { ...world, roleId: rawId }, {
     scope: worldScope,
     occupancyGeneration: 0,
-    selection,
+    agent,
+    loginRef: accountRef,
+    model: profile.model,
   }, ownerCaller, 0);
 
   if (basePort.flush) basePort.flush();

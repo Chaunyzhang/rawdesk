@@ -94,14 +94,13 @@ export type PlacementReceipt = {
     state:               CloseOccupancyResultState;
 }
 
-/**
- * On an occupied role the caller explicitly chooses a handoff mode.
- */
-export type BindAccountParams = {
-    mode?:               Mode;
+export type AccountBinding = {
+    handoffId?:          string;
     occupancyGeneration: number;
+    role:                RoleAddress;
     scope:               ExecutionScope;
     selection:           HarnessSelection;
+    version:             number;
 }
 
 /**
@@ -114,15 +113,6 @@ export type ExecutionScope = {
     scope:    ScopeKind;
     scopeId?: string;
     worldId:  string;
-}
-
-export type AccountBinding = {
-    handoffId?:          string;
-    occupancyGeneration: number;
-    role:                RoleAddress;
-    scope:               ExecutionScope;
-    selection:           HarnessSelection;
-    version:             number;
 }
 
 export type StopSubagentParams = {
@@ -769,6 +759,7 @@ export type OutcomeState = "replied" | "notReceived";
 
 export type SelectAgentParams = {
     agent:               AgentRef;
+    loginRef?:           string;
     mode?:               Mode;
     model?:              null | string;
     occupancyGeneration: number;

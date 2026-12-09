@@ -21,8 +21,9 @@ export async function proveWakeups(f: {
   const role = (key: string) => ({ ...world, roleId: key === 'raw' ? 'raw'
     : createHash('sha256').update(JSON.stringify([world.worldId, 'default', 'role', key])).digest('hex') });
   const pm = role('pm'), lead = role('leader');
-  for (const target of [pm, lead]) await f.cmd('occupancy.bindAccount', target,
-    { scope, occupancyGeneration: 0, selection: { accountRef: f.accountRef, driverId: 'codex', model: 'fixture-model' } }, 0);
+  for (const target of [pm, lead]) await f.cmd('occupancy.selectAgent', target,
+    { scope, occupancyGeneration: 0, agent: { execution: { deviceId: world.deviceId, instanceId: world.instanceId }, driverId: 'codex' },
+      loginRef: f.accountRef, model: 'fixture-model' }, 0);
   const cli = async (command: string, target: typeof pm, params: object, token?: string) => {
     const { stdout } = await promisify(execFile)(process.execPath, [fileURLToPath(new URL('../../../../../apps/cli/target/src/main.js', import.meta.url)), 'wakeups', command,
       '--instance', world.instanceId, '--target', JSON.stringify(target), '--params', JSON.stringify(params)],
@@ -181,8 +182,8 @@ export async function proveWaitRecovery(scenario: string, f: {
   const { world, scope, workspace, root, hosts, db, cmd, accountRef, driver, unblock } = f;
   const presetRole = (key: string) => ({ ...world, roleId: createHash('sha256').update(JSON.stringify([world.worldId, 'default', 'role', key])).digest('hex') });
   const role = presetRole('leader'), pm = presetRole('pm');
-  for (const target of [pm, role]) await cmd('occupancy.bindAccount', target, { scope, occupancyGeneration: 0,
-    selection: { accountRef, driverId: driver, model: 'fixture-model' } }, 0);
+  for (const target of [pm, role]) await cmd('occupancy.selectAgent', target, { scope, occupancyGeneration: 0,
+    agent: { execution: { deviceId: world.deviceId, instanceId: world.instanceId }, driverId: driver }, loginRef: accountRef, model: 'fixture-model' }, 0);
   if (scenario === 'agy-load') writeFileSync(join(root, 'load-only'), '');
   const body = scenario === 'wait-resident' ? 'resident' : 'collect';
   const rows = (name: string): any[] => existsSync(join(root, name))

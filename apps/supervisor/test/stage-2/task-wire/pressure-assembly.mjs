@@ -305,7 +305,8 @@ export async function openPressureGroup({ trees: size, hotPercent }, { recyclePr
       const roleId = roleIdFor(name);
       progress('open ' + roleId);
       const role = { ...world, roleId }, workspace = { ...workspaceRef, relativePath: name };
-      await cmd('occupancy.bindAccount', role, { scope: { ...scope, worldId: world.worldId }, occupancyGeneration: 0, selection: { accountRef, driverId: 'claude', model: 'pressure-fixture' } }, 0);
+      await cmd('occupancy.selectAgent', role, { scope: { ...scope, worldId: world.worldId }, occupancyGeneration: 0,
+        agent: { execution: local, driverId: 'claude' }, loginRef: accountRef, model: 'pressure-fixture' }, 0);
       await cmd('conversation.send', world, { ...scope, worldId: world.worldId, workspace, recipients: [role], mentions: [role], messageId: roleId,
         conversationId: roleId, body: i === 0 ? 'pressure-card' : 'pressure-hold' });
       const work = join(root, 'work', name);

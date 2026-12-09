@@ -128,10 +128,15 @@ it('keeps existing worker and interrupt calls and exposes the versioned selector
   expect(work()(placed)).toBe(false);
   expect(intervention()(byAttempt)).toBe(false);
   expect(harness()({ ...byAttempt, params: { ...byAttempt.params, ...lookup.params } })).toBe(false);
-  expect(Object.keys(operations).sort()).toEqual(['actions.reconcile','agents.bindings','agents.list','agents.login','agents.rescan','occupancy.bindAccount','occupancy.capabilities',
+  expect(Object.keys(operations).sort()).toEqual(['actions.reconcile','agents.bindings','agents.list','agents.login','agents.rescan','occupancy.capabilities',
     'occupancy.capacity','occupancy.close','occupancy.interruptStatus','occupancy.recoveryStatus',
     'occupancy.registerAccount','occupancy.replace','occupancy.reset','occupancy.selectAgent','occupancy.start','occupancy.stopSubagent']);
   expect(operations['occupancy.selectAgent'].mcp).toBe('occupancy_select_agent');
+  const execution = { deviceId: role.deviceId, instanceId: role.instanceId };
+  expect(harness()({ ...base, method: 'occupancy.selectAgent', expectedVersion: 0,
+    params: { agent: { driverId: 'codex', execution }, loginRef: 'acc-1', scope: { scope: 'world', worldId: role.worldId }, occupancyGeneration: 0 } })).toBe(true);
+  expect(harness()({ ...base, method: 'occupancy.selectAgent', expectedVersion: 0,
+    params: { agent: { driverId: 'codex', execution }, loginRef: '', scope: { scope: 'world', worldId: role.worldId }, occupancyGeneration: 0 } })).toBe(false);
   expect(operations['agents.login'].mcp).toBeNull();
   expect(operations['occupancy.close'].mcp).toBe('occupancy_close');
   const replace = { ...base, method: 'occupancy.replace',

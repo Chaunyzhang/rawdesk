@@ -10,7 +10,7 @@ import { sessionCaller } from '@rawdesk/command-runtime/session-caller';
 import { execute } from '@rawdesk/command-runtime/execute';
 import { type AgentBindings, type HarnessSelection } from '@rawdesk/contracts/harness';
 import type { Worker } from '@rawdesk/contracts/work';
-import { accountBindingChange, accountBindingRef, registerAccount } from '@rawdesk/occupancy/accounts';
+import { accountBindingChange, accountBindingRef, readRegisteredAccount, registerAccount } from '@rawdesk/occupancy/accounts';
 import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { worldCommit } from '../../../src/runtime/writer-commands.js';
@@ -128,16 +128,24 @@ it('reads a v15 write through 016 and leaves the original admission intact acros
   const reserved = ledgers.all();
   expect(await f.lookup()).toMatchObject({ selection: { accountRef: original, model: 'original' } });
   const alt = { ...f.registration, configRef: 'other' };
-  const handlers = accountHandlers({ agentLogin: () => ({ registration: alt }) });
+  const handlers = accountHandlers({
+    agentLogin(tx, _agent, _prev, loginRef) {
+      if (loginRef) {
+        const account = readRegisteredAccount(tx, loginRef)?.account;
+        return account && { registration: account.registration, accountRef: account.accountRef };
+      }
+      return { registration: alt };
+    },
+  });
   const select = execute(f.writer, { protocolMajor: 1, target: ceo, commandId: 'new', method: 'occupancy.selectAgent', expectedVersion: 0,
     params: { agent: { driverId: 'codex', execution: host }, scope: home, occupancyGeneration: 0 } }, owner, handlers['occupancy.selectAgent']);
   expect(select.status).toBe('applied');
   const raw = f.write(tx => tx.readRow(accountBindingRef(ceo, home))!.value);
   expect(raw.selection).toMatchObject({ driverId: 'codex' });
   expect(raw).not.toHaveProperty('agent');
-  const old = execute(f.writer, { protocolMajor: 1, target: ceo, commandId: 'old', method: 'occupancy.bindAccount', expectedVersion: 1,
-    params: { scope: home, selection: { accountRef: original }, occupancyGeneration: 0 } }, owner, handlers['occupancy.bindAccount']);
-  expect(old.status).toBe('applied');
+  const reselected = execute(f.writer, { protocolMajor: 1, target: ceo, commandId: 'reselect', method: 'occupancy.selectAgent', expectedVersion: 1,
+    params: { scope: home, agent: { driverId: 'codex', execution: host }, loginRef: original, occupancyGeneration: 0 } }, owner, handlers['occupancy.selectAgent']);
+  expect(reselected.status).toBe('applied');
   // Reappointment at the source seat must never change which login or workspace admitted the old mail.
   f.write(tx => tx.apply(accountBindingChange({ role: editor, scope: home, occupancyGeneration: 1, version: 2,
     selection: raw.selection as HarnessSelection })));
@@ -168,8 +176,9 @@ it('keeps the creation provenance on both the new role and Worker until an expli
     const rows = f.db.prepare("SELECT DISTINCT commit_sequence FROM current_rows WHERE id=? AND domain IN ('occupancy.accountBinding','organization.inheritedAgent')");
     expect(rows.all(accountBindingRef(seat, home).id)).toEqual([{ commit_sequence: receipt.commitSequence }]);
   }
-  const replace = execute(f.writer, { protocolMajor: 1, method: 'occupancy.bindAccount', commandId: 'reappoint', target: role,
-    expectedVersion: 1, params: { scope: home, selection: { accountRef }, occupancyGeneration: 0 } }, owner, accountHandlers({})['occupancy.bindAccount']);
+  const replace = execute(f.writer, { protocolMajor: 1, method: 'occupancy.selectAgent', commandId: 'reappoint', target: role,
+    expectedVersion: 1, params: { scope: home, agent: { driverId: 'codex', execution: host }, loginRef: accountRef, occupancyGeneration: 0 } },
+  owner, accountHandlers({ agentLogin: () => ({ registration: f.registration, accountRef }) })['occupancy.selectAgent']);
   expect(replace.status).toBe('applied');
   expect(f.write(tx => roleAgent(tx, role))).toMatchObject({ provenance: 'explicit', version: 2, selection: { accountRef } });
 });
