@@ -14,6 +14,12 @@ export type OrganizationReader = {
   readRow(ref: { domain: string; id: string }): OrganizationRow | undefined;
 };
 
+export const ORG_INDEX_DOMAIN = 'organization.orgIndex';
+
+export function orgIndexRef(worldId: string) {
+  return { domain: ORG_INDEX_DOMAIN, id: worldId };
+}
+
 export function organizationRef(subject: OrganizationSubject) {
   return { domain: 'organization.' + subject.kind, id: subject.id };
 }
@@ -86,8 +92,8 @@ export function validateOrganizationValues(tx: OrganizationReader, subject: Orga
   if (relations && new Set(relations.map(edge => edge.relationId)).size !== relations.length) return 'relations.relationId';
   for (const { from, to, orgId } of relations ?? []) {
     if (orgId !== undefined) {
-      const orgRow = tx.readRow(organizationRef({ kind: 'org', id: orgId }));
-      if (!orgRow || orgRow.value.archived === true) return 'relations.orgId';
+      const org = organizationObject(tx, { kind: 'org', id: orgId });
+      if (!org || org.archived) return 'relations.orgId';
     }
     if ([from, to].some(endpoint => !isDeepStrictEqual(endpoint, subject) &&
         ((endpoint.kind === 'world' && endpoint.id !== tx.world.worldId) || !tx.readRow(organizationRef(endpoint))))) {
@@ -149,7 +155,7 @@ export function roleAssignmentRelations(tx: OrganizationReader, role: RoleAddres
   const roleOrgId = organizationObject(tx, roleSubject)?.orgId;
   const scopeOrgId = scopeNode ? organizationObject(tx, scopeNode)?.orgId : undefined;
   const activeOrgIds = roleOrgId === undefined
-    ? ((tx.readRow({ domain: 'organization.orgIndex', id: tx.world.worldId })?.value.activeOrgIds as string[] | undefined) ?? [])
+    ? ((tx.readRow(orgIndexRef(tx.world.worldId))?.value.activeOrgIds as string[] | undefined) ?? [])
     : [];
   const orgSubjects: OrganizationSubject[] = [...new Set([roleOrgId, scopeOrgId, ...activeOrgIds].filter((id): id is string => typeof id === 'string'))]
     .map(id => ({ kind: 'org' as const, id }));

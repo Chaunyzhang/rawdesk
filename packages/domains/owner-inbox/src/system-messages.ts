@@ -13,7 +13,7 @@ export const agentItem = (item: Item) =>
 export function organizationName(tx: Reader, domain: 'role' | 'node' | 'org', id: string) {
   const value = tx.readRow({ domain: 'organization.' + domain, id })?.value;
   const saved = value?.organization as { values?: { displayName?: string } } | undefined;
-  return saved?.values?.displayName || (typeof value?.displayName === 'string' && value.displayName) || undefined;
+  return saved?.values?.displayName || (domain === 'role' && typeof value?.displayName === 'string' ? value.displayName : undefined);
 }
 
 export function agentName(tx: Reader, accountRef: string | undefined, driverId?: string) {

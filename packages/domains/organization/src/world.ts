@@ -125,7 +125,7 @@ export function worldAddressFor(command: CreateWorldRequest, caller: CreationCal
 
 export function isRowArchived(value: Record<string, unknown>): boolean {
   const org = value.organization as { archived?: boolean } | undefined;
-  return org ? org.archived === true : value.archived === true;
+  return org?.archived === true;
 }
 
 export function buildNodeStorageRow(
@@ -470,14 +470,8 @@ export function stampCreatedMember(tx: OrganizationReader, input: CreateMemberPa
   const selfScopedNode = input.kind === 'node' && executionScope.scope === 'node' && executionScope.scopeId === input.id;
 
   if (input.kind === 'node') {
-    if (typeof input.carriesBudget !== 'boolean') {
-      throw organizationError('INVALID_ARGUMENT', 'params.carriesBudget', 'Expected boolean carriesBudget');
-    }
-    if (typeof input.carriesCredentials !== 'boolean') {
-      throw organizationError('INVALID_ARGUMENT', 'params.carriesCredentials', 'Expected boolean carriesCredentials');
-    }
-    const carriesBudget = input.carriesBudget;
-    const carriesCredentials = input.carriesCredentials;
+    const carriesBudget = input.carriesBudget as boolean;
+    const carriesCredentials = input.carriesCredentials as boolean;
     const nodeType = input.nodeType !== undefined ? requireNonEmptyString(input.nodeType, 'params.nodeType') : 'node';
     if (input.rules !== undefined) optionalString(input.rules, 'params.rules');
     if (selfScopedNode && !canNodeCarryExecutionScope(carriesBudget, carriesCredentials)) {

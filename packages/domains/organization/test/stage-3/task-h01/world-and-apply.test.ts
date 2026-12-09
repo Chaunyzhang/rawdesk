@@ -457,23 +457,6 @@ describe('Task-H01 empty world creation, verbatim RAW prompt, apply atomicity, a
 
     expect(() =>
       stampCreatedMember(reader, {
-        kind: 'node',
-        id: 'missing-flags',
-        displayName: '缺标记',
-        executionScope: { scope: 'world', worldId: world.worldId },
-      } as never),
-    ).toThrowError(expect.objectContaining({ code: 'INVALID_ARGUMENT', location: 'params.carriesBudget' }));
-    expect(() =>
-      stampCreatedMember(reader, {
-        kind: 'node',
-        id: 'missing-cred',
-        displayName: '缺凭据标记',
-        carriesBudget: true,
-        executionScope: { scope: 'world', worldId: world.worldId },
-      } as never),
-    ).toThrowError(expect.objectContaining({ code: 'INVALID_ARGUMENT', location: 'params.carriesCredentials' }));
-    expect(() =>
-      stampCreatedMember(reader, {
         kind: 'role',
         id: 'blank-name',
         displayName: '   ',

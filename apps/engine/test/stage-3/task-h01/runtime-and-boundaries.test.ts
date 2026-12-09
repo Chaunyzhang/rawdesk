@@ -15,7 +15,7 @@ import { operations as orgOperations } from '@rawdesk/contracts/organization/ope
 import { getValidator as workValidator } from '@rawdesk/contracts/work/validate';
 import { accountBindingChange, registerAccount } from '@rawdesk/occupancy/accounts';
 import { companyLikeApplySteps, companyLikeIds } from '@rawdesk/organization/fixtures/company-like';
-import { organizationObject } from '@rawdesk/organization/relations';
+import { organizationObject, validateOrganizationValues } from '@rawdesk/organization/relations';
 import { nodeWorkspace } from '@rawdesk/organization/workers';
 import { BUILTIN_RAW_ROLE_ID, worldAddressFor } from '@rawdesk/organization/world';
 import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
@@ -180,9 +180,6 @@ describe('Task-H01 runtime prompts, delegate helpers, capability gates, and tool
       const afterRawSettings = settingsFor(readTx(), raw, { scope: worldScope });
       const expectedAfterPrompt = [baselineResponsibility, '世界统筹协作衔接', baselineDefaultPrompt].join('\n\n');
       expect(afterRawSettings.prompt).toBe(expectedAfterPrompt);
-      expect(createHash('sha256').update(afterRawSettings.prompt, 'utf8').digest('hex')).toBe(
-        createHash('sha256').update(expectedAfterPrompt, 'utf8').digest('hex'),
-      );
 
       // Coordinator receives soul, node rules & rulesVersion; carrying node defaults roots to office
       const nodeState = organizationObject(readTx(), { kind: 'node', id: ids.nodeId })!;
@@ -227,6 +224,45 @@ describe('Task-H01 runtime prompts, delegate helpers, capability gates, and tool
       }, owner, mutations['organization.reviseSettings']);
       expect(restored.status).toBe('applied');
       expect(settingsFor(readTx(), coordinator, { scope: nodeScope }).prompt).not.toContain('更新后的提示词');
+
+      // Archiving an org stores `archived` only inside `organization` and blocks attaching new relations with that orgId.
+      const archiveOrg = execute(writer, {
+        protocolMajor: 1,
+        commandId: 'cmd-archive-org',
+        method: 'organization.archive',
+        target: world,
+        expectedVersion: 1,
+        params: { subject: { kind: 'org', id: ids.orgId } },
+      }, owner, mutations['organization.archive']);
+      expect(archiveOrg.status).toBe('applied');
+      const archivedOrgRow = readTx().readRow({ domain: 'organization.org', id: ids.orgId })!;
+      expect('archived' in archivedOrgRow.value).toBe(false);
+      expect(organizationObject(readTx(), { kind: 'org', id: ids.orgId })?.archived).toBe(true);
+      const relationWithArchivedOrg = {
+        relationId: 'rel-archived-org',
+        orgId: ids.orgId,
+        kind: 'link' as const,
+        from: { kind: 'role' as const, id: BUILTIN_RAW_ROLE_ID },
+        to: { kind: 'role' as const, id: ids.coordinatorId },
+        responsibility: '已归档组织拦截测试',
+      };
+      expect(validateOrganizationValues(readTx(), { kind: 'world', id: world.worldId }, { relations: [relationWithArchivedOrg] })).toBe('relations.orgId');
+      const worldRowBeforeFail = readTx().readRow({ domain: 'organization.world', id: world.worldId })!;
+      const attachToArchivedOrg = execute(writer, {
+        protocolMajor: 1,
+        commandId: 'cmd-link-archived-org',
+        method: 'organization.update',
+        target: world,
+        expectedVersion: worldRowBeforeFail.version,
+        params: {
+          subject: { kind: 'world', id: world.worldId },
+          changes: { relations: [relationWithArchivedOrg] },
+        },
+      }, owner, mutations['organization.update']);
+      expect(attachToArchivedOrg).toMatchObject({
+        status: 'failed',
+        error: { code: 'INVALID_ARGUMENT', location: 'params.changes.relations.orgId' },
+      });
     } finally {
       db.close();
     }

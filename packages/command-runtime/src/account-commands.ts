@@ -11,7 +11,7 @@ import {
 import { occupancyOf } from '@rawdesk/occupancy/close-worker';
 import { organizationObject } from '@rawdesk/organization/relations';
 import { canAppointRole } from '@rawdesk/organization/workers';
-import { isRowArchived, readNodeScopeCapabilities } from '@rawdesk/organization/world';
+import { readNodeScopeCapabilities } from '@rawdesk/organization/world';
 import type { CommandHandler } from './execute.js';
 import { checkHarnessCaller, type HarnessRequest } from './harness-ports.js';
 import type { AuthenticatedCaller, DomainChanges, TransactionReader } from './ports.js';

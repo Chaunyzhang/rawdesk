@@ -17,7 +17,7 @@ import type {
   RoleSettings,
   WorkspaceRoots,
 } from '@rawdesk/contracts/organization';
-import { organizationObject, organizationRef, type OrganizationReader } from './relations.js';
+import { ORG_INDEX_DOMAIN, organizationObject, organizationRef, orgIndexRef, type OrganizationReader } from './relations.js';
 import {
   BUILTIN_RAW_ROLE_ID,
   buildNodeStorageRow,
@@ -32,12 +32,8 @@ import {
   type WorldRowWrite,
 } from './world.js';
 
-export const ORG_INDEX_DOMAIN = 'organization.orgIndex';
+export { ORG_INDEX_DOMAIN, orgIndexRef } from './relations.js';
 export const APPLY_RECEIPT_DOMAIN = 'organization.applyReceipt';
-
-export function orgIndexRef(worldId: string) {
-  return { domain: ORG_INDEX_DOMAIN, id: worldId };
-}
 
 export function applyReceiptRef(requestId: string) {
   return { domain: APPLY_RECEIPT_DOMAIN, id: requestId };
