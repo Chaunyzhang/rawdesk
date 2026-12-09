@@ -153,7 +153,7 @@ export function requeueUnsentMail(tx: WriteTransaction, intent: MailIntent) {
       returned ||= requestsWake(mail, role, membership);
     }
   }
-  if (returned) {
+  if (returned && !isClosedWorker(tx, role)) {
     const ref = mailWakeupRef(role);
     const marker = tx.readRow(ref)?.value;
     if (marker && marker.status !== 'pending') put(tx, ref, { ...marker, status: 'pending' });

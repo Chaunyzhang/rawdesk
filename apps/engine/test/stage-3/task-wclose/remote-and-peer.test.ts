@@ -93,11 +93,14 @@ it('retries archiving a remote-execution Worker after remote peer release failur
     params: { subject: { kind: 'role', id: worker.roleId } }, expectedVersion: version,
   };
 
-  // Remote peer offline: archive commits and returns the saved receipt carrying actionId (not throwing).
+  // Remote peer offline: archive commits, logs the release error, and returns the saved receipt carrying actionId.
+  const errLog = vi.spyOn(console, 'error').mockImplementation(() => {});
   const firstAttempt = await archive(cmd, owner);
   expect(firstAttempt).toMatchObject({
     status: 'applied', actionId: expect.any(String), result: { subject: { kind: 'role', id: worker.roleId }, changedFields: ['archived'] },
   });
+  expect(errLog).toHaveBeenCalledWith('Occupancy handoff', firstAttempt.actionId, expect.any(Error));
+  errLog.mockRestore();
   expect(placement.pending()).toEqual([firstAttempt.actionId]);
 
   // Remote peer back online: retrying with the original commandId completes release & clears wakes.

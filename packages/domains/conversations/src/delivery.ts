@@ -111,15 +111,19 @@ export function consumedTransport(tx: Reader, world: WorldAddress, mail: Message
         !isDeepStrictEqual(value.recipient, role))) return;
     if (receipt) rows.push({ ref, expectedVersion: receipt.version });
     const round = tx.readRow(roundDeliveryRef(mail.messageId, role));
-    if (round && owed && (round.value as MessageDelivery).state !== 'consumed') return;
+    const roundState = (round?.value as MessageDelivery | undefined)?.state;
+    if (round && ((owed && roundState !== 'consumed') || (closedWorker && roundState === 'needsReconciliation'))) return;
     if (round) rows.push({ ref: roundDeliveryRef(mail.messageId, role), expectedVersion: round.version });
     const inputRef = { domain: 'execution.mailInput', id: ref.id };
     const input = tx.readRow(inputRef);
     const { attemptId, promptId } = (input?.value ?? {}) as { attemptId?: string | null; promptId?: string };
-    if (owed && typeof attemptId === 'string') {
+    if (typeof attemptId === 'string') {
       const batch = tx.readRow(promptId === undefined ? { domain: 'execution.openInput', id: attemptId }
         : { domain: 'execution.mailBatch', id: promptId });
-      if ((batch?.value.letters as FrozenLetters | undefined)?.[mail.messageId]?.state !== 'consumed') return;
+      const batchState = (batch?.value.letters as FrozenLetters | undefined)?.[mail.messageId]?.state;
+      if (owed && batchState !== 'consumed') return;
+      if (closedWorker && batchState !== 'consumed' &&
+          tx.readRow({ domain: 'occupancy.attempt', id: attemptId })?.value.state !== 'released') return;
     }
     if (input) rows.push({ ref: inputRef, expectedVersion: input.version });
   }

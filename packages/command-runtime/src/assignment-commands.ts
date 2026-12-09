@@ -176,7 +176,7 @@ function workerPort(services: AssignmentServices) {
       const event = { kind: 'occupancy.closed', eventId: JSON.stringify(['occupancy.closed', request.target.roleId, generation]),
         commandId: request.commandId, target: request.target, data: { occupancyGeneration: generation } };
       return { result: archived.result, changes: combine({ events: [event] }, archived.changes, closeOccupant(tx, request.target, generation),
-        services.sessions.revoke(tx, request.target, generation), leaveGroups(tx as WriteTransaction, request.target)) };
+        services.sessions.revoke(tx, request.target, generation), leaveGroups(tx, request.target)) };
     },
     setDispatch(tx, request) {
       if (!hasRole(tx, request.target)) throw invalid('target.roleId');
@@ -435,12 +435,12 @@ type MutationRequest<M extends Mutation | 'conversation.send'> = M extends Mutat
   (M extends 'assignments.dispatch' ? LocalDispatch | PeerDispatch : M extends 'assignments.deliver' ? PeerDeliver : never) : PeerSend;
 
 function handler<M extends Mutation | 'conversation.send', Result extends Record<string, unknown>>(
-  method: M, decide: (tx: TransactionReader, request: MutationRequest<M>, caller: AuthenticatedCaller) =>
+  method: M, decide: (tx: WriteTransaction, request: MutationRequest<M>, caller: AuthenticatedCaller) =>
     { result: Result; changes: DomainChanges; status?: 'received' | 'applied' } | FailedReceipt, versionedRow?: (request: MutationRequest<M>) => RowRef,
 ): CommandHandler {
   return {
     ...(versionedRow && { versionedRow: wire => versionedRow(wire as MutationRequest<M>) }),
-    decide(tx, wire, caller) {
+    decide(tx: WriteTransaction, wire, caller) {
       if (wire.method !== method) throw new Error('Wrong command handler');
       try {
         const decision = decide(tx, wire as MutationRequest<M>, caller);

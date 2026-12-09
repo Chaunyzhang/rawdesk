@@ -196,6 +196,7 @@ export function createTransactionEngine(
       AND d.value_json ->> '$.recipient.instanceId'=?
       AND d.value_json ->> '$.messageId' IS NOT NULL
     ON CONFLICT DO NOTHING`);
+  const enqueueMailReview = lazy(db, 'INSERT INTO mail_completion_reviews(message_id) VALUES (?) ON CONFLICT DO NOTHING');
   const edgeRoles = lazy(db, `SELECT e.value AS edge FROM current_rows n, json_each(n.value_json, '$.organization.values.relations') e
     WHERE domain IN ('organization.world','organization.business','organization.role') AND e.value->>'$.relationId'=?`);
   const mappedMsgFull = lazy(db, `SELECT message_id, record_id, holder_device_id, holder_instance_id, source_id, conversation_id,
@@ -602,12 +603,24 @@ export function createTransactionEngine(
               ownerItemExistedBefore.set(ref.id, read.get('owner-inbox.item', ref.id) !== undefined);
             }
             const storedNext = JSON.parse(JSON.stringify(next.value)) as Record<string, unknown>;
+            const prevForReview = ref.domain === 'organization.worker' || ref.domain === 'conversations.roundDelivery' ||
+              ref.domain === 'execution.mailInput' ? readCommitted(ref) : undefined;
             const closedWorkerTransition = ref.domain === 'organization.worker' && storedNext.archived === true &&
-              readCommitted(ref)?.value.archived !== true;
+              prevForReview?.value.archived !== true;
+            const closedWorkerReconciled = (ref.domain === 'conversations.roundDelivery' &&
+                prevForReview?.value.state === 'needsReconciliation' && storedNext.state !== 'needsReconciliation') ||
+              (ref.domain === 'execution.mailInput' && typeof prevForReview?.value.attemptId === 'string' &&
+                storedNext.attemptId == null);
             putRow.run(ref.domain, ref.id, next.version, JSON.stringify(storedNext), commitSequence);
             stagedRows.set(rowKey(ref.domain, ref.id), { ref, next: { version: next.version, value: storedNext } });
             if (closedWorkerTransition) {
               enqueueClosedWorkerMailReviews().run(ref.id, world.worldId, world.deviceId, world.instanceId);
+            } else if (closedWorkerReconciled) {
+              const [msgId, roleId] = JSON.parse(ref.id) as [unknown, unknown];
+              if (typeof msgId === 'string' && typeof roleId === 'string' &&
+                  readCommitted({ domain: 'organization.worker', id: roleId })?.value.archived === true) {
+                enqueueMailReview().run(msgId);
+              }
             }
           }
           for (const { ref, expectedVersion } of changes.deletes ?? []) {

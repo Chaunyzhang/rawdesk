@@ -447,10 +447,11 @@ export function placementExecution(db: DatabaseSync, writer: TransactionPort, co
     // A summary handoff answers with its ID at once. A closed handoff already has its terminal receipt.
     if (typeof id !== 'string' || command.method === 'occupancy.start' || !open.get(id)) return receipt;
     try { await worker.resume(id); }
-    catch {
-      // The world commit is durable (carrying its handoff actionId); return the saved receipt instead of
-      // reporting an already-committed command as failed. Callers check progress via occupancy.status
-      // and retry with the original commandId or let startup recovery drive the remaining release.
+    catch (error) {
+      // The world commit is durable (carrying its handoff actionId); log the error and return the saved
+      // receipt instead of reporting an already-committed command as failed. Callers check progress via
+      // occupancy.status and retry with the original commandId or let startup recovery drive the remaining release.
+      console.error('Occupancy handoff', id, error);
       return receipt;
     }
     const row = stored.get(command.target.worldId!, caller.source.deviceId, caller.principal, caller.subjectId, caller.sourceGeneration, command.commandId);

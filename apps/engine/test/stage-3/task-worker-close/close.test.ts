@@ -19,7 +19,9 @@ import { membershipVersionRef } from '@rawdesk/command-runtime/collaboration-por
 import { readBlindReply, readGroupDeliveryStatus, readGroupMailbox } from '@rawdesk/sqlite-store/group-read';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { archiveClosesWorker, archiveWorkerHandler } from '../../../src/execution/archive-worker.js';
+import { confirmTree } from '../../../src/execution/dispatch.js';
 import { placementExecution, placementRunner } from '../../../src/execution/handoff-worker.js';
+import { ingestInterventionReport, interventionMailHandler, mailNotSent, takeInterventionMail } from '../../../src/execution/intervene.js';
 import type { ReleaseSeat } from '../../../src/execution/peer-placement.js';
 import { occurrenceReady, recoverWakeWork, registeredSources } from '../../../src/execution/triggers.js';
 import { occupancyStatus, put, refreshWake } from '../../../src/execution/wake.js';
@@ -237,13 +239,16 @@ it('archives and closes an open Worker atomically, rejects during handoff/summar
   expect(s.f.db.prepare("SELECT COUNT(*) AS n FROM current_rows WHERE domain='owner-inbox.item'").get()?.n).toBe(0);
   s.commit('clear.summary', tx => tx.apply({ deletes: [{ ref: { domain: 'occupancy.summary', id: s.worker.roleId }, expectedVersion: 1 }] }));
 
-  // Release fails on first attempt: already-committed archive returns the saved receipt with actionId (does not throw),
-  // handoff stays pendingHandoff (trackable via actionId / occupancy.status), and retrying with the SAME commandId finishes release.
+  // Release fails on first attempt: already-committed archive logs the release error and returns the saved receipt
+  // with actionId (does not throw), handoff stays pendingHandoff, and retrying with the SAME commandId finishes release.
+  const errLog = vi.spyOn(console, 'error').mockImplementation(() => {});
   failOnce = true;
   const pendingArchive = await s.archive(cmd('archive', version), owner);
   expect(pendingArchive).toMatchObject({
     status: 'applied', actionId: expect.any(String), result: { subject, changedFields: ['archived'] },
   });
+  expect(errLog).toHaveBeenCalledWith('Occupancy handoff', pendingArchive.actionId, expect.any(Error));
+  errLog.mockRestore();
   expect(s.placement.pending()).toEqual([pendingArchive.actionId]);
   expect(s.read('occupancy.placement', s.worker.roleId)?.value).toEqual({ handoffId: pendingArchive.actionId, state: 'pendingHandoff' });
   expect(s.read('occupancy.handoff', pendingArchive.actionId!)).toBeDefined();
@@ -310,14 +315,37 @@ it('archives and closes an open Worker atomically, rejects during handoff/summar
   expect(s.release.mock.calls.length).toBe(callsBefore);
 });
 
-it('tears down an in-flight round and clears all wakeups and triggers when closing a Worker', async () => {
+it('tears down an in-flight round, keeps reconciling mail until settled, and deactivates wakeups/triggers', async () => {
   const s = studioWithWorker();
-  // Send mail so the Worker wakes and opens an in-flight round.
-  expect(s.run(s.mail('conversation.send'), 'conversation.send', world, {
+  // Send opening mail and open an in-flight round (vendor round opened, input consumption still unconfirmed).
+  const sendWithIntervention = interventionMailHandler(s.mail('conversation.send'));
+  expect(s.run(sendWithIntervention, 'conversation.send', world, {
     ...business('a'), recipients: [s.worker], messageId: 'm-inflight', body: '开工', workspace: studio,
   }).status).toBe('received');
   const opened = s.f.open(s.worker, business('a'), studio);
-  s.f.accept(opened.frame);
+  const { header, tree, workspace, permit: { binding } } = opened.frame;
+  const link = { local: host, peer: host, ...header };
+  const target = { round: opened.round, vendorSessionId: opened.round.sessionId, vendorConnectionGeneration: 1 };
+  s.f.write(tx => {
+    confirmTree(tx, opened.round.attemptId, link, { kind: 'tree.identity', tree, header, challenge: 'nonce',
+      bootId: 'boot', executableDigest: 'a'.repeat(64), fileDescriptorLimit: 1024, unconfirmedBytes: 0, positions: [],
+      agent: { pid: 22, parentPid: 21, processGroupId: 21, startedAtUnixMicros: 2 },
+      proxy: { pid: 21, parentPid: 1, processGroupId: 21, startedAtUnixMicros: 1 } });
+    ingestInterventionReport(s.f.db, tx, s.f.budget, link, tree, { kind: 'driver.roundOpenedV2',
+      header: { ...header, requestId: 'open/' + opened.round.attemptId }, target, openRequestId: header.requestId,
+      sourceRef: 'open/' + opened.round.attemptId, workspaceIdentity: { workspace, volumeId: 'volume', fileId: workspace.relativePath },
+      session: { tree, driverLaunchId: 'host-1', vendorInstanceId: 'vendor-1' },
+      runtime: { execution: host, driverId: 'claude', platform: process.platform, authMode: 'subscription',
+        accountRef: binding.accountRef, accountConfigVersion: binding.accountConfigVersion,
+        actualDriverVersion: binding.driverVersion, configurationDigest: 'cfg' },
+      actualModel: binding.model });
+  });
+  // Also send a mid-round intervention mail and dispatch it into this in-flight round.
+  expect(s.run(sendWithIntervention, 'conversation.send', world, {
+    ...business('a'), recipients: [s.worker], messageId: 'm-midround', body: '补一条中途消息', workspace: studio,
+  }).status).toBe('received');
+  const batch = s.f.write(tx => takeInterventionMail(s.f.db, tx, opened.round, 'inRound'))!;
+  expect(batch.messageIds).toEqual(['m-midround']);
   const token = sessionFor(s, s.worker, 'tok-inflight');
   const scope = business('a');
   const srcOccId = JSON.stringify(['source', 'src-1', 'ev-1']);
@@ -410,6 +438,40 @@ it('tears down an in-flight round and clears all wakeups and triggers when closi
   // Even a late refreshWake keeps wakeups.mail idle for a retired Worker.
   expect(s.commit('late.refresh', tx => refreshWake(s.f.db, tx, s.worker))).toBe(false);
   expect(s.read('wakeups.mail', s.worker.roleId)?.value.status).toBe('idle');
+
+  // Reconciling in-flight deliveries must NOT be deleted by letterCompletion until reconciliation settles.
+  const letters = letterCompletion(s.f.db, world);
+  const runCompletion = () => {
+    const done = [];
+    while (letters.queued()) done.push(...letters.complete(s.writer, owner).completed);
+    return done;
+  };
+  expect(runCompletion()).toEqual([]);
+  for (const id of ['m-inflight', 'm-midround']) {
+    const key = JSON.stringify([id, s.worker.roleId]);
+    expect(s.read('conversations.message', id)).toBeDefined();
+    expect(s.read('conversations.delivery', key)).toBeDefined();
+    expect(s.read('conversations.roundDelivery', key)?.value).toMatchObject({ state: 'needsReconciliation' });
+    expect(s.read('execution.mailInput', key)?.value).toMatchObject({ attemptId: opened.round.attemptId });
+  }
+
+  // Finish reconciliation for both letters: late driver.consumed on m-inflight and mailNotSent on m-midround.
+  s.f.write(tx => {
+    ingestInterventionReport(s.f.db, tx, s.f.budget, link, tree, {
+      kind: 'driver.consumed', header: { ...header, requestId: 'late-echo/' + opened.round.attemptId }, target,
+      messageIds: ['m-inflight'], vendorRequestId: 'input/' + opened.round.attemptId, evidenceRef: 'echo/' + opened.round.attemptId,
+    });
+    mailNotSent(tx, batch.promptId, 'not-sent/' + batch.promptId);
+  });
+  expect(s.read('wakeups.mail', s.worker.roleId)?.value.status).toBe('idle');
+  expect(runCompletion().map(c => c.messageId).sort()).toEqual(['m-inflight', 'm-midround']);
+  for (const id of ['m-inflight', 'm-midround']) {
+    const key = JSON.stringify([id, s.worker.roleId]);
+    expect(s.read('conversations.message', id)).toBeUndefined();
+    expect(s.read('conversations.delivery', key)).toBeUndefined();
+    expect(s.read('conversations.roundDelivery', key)).toBeUndefined();
+    expect(s.read('execution.mailInput', key)).toBeUndefined();
+  }
 });
 
 it('blocks direct mail, mentions, blind reveal, rework, delivery, and inbox sends to a closed Worker while keeping blind groups editable', async () => {
