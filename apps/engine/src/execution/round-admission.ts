@@ -145,11 +145,34 @@ type PeerWake = {
 };
 
 const receiptRef = (id: string) => ({ domain: 'execution.peerReceipt', id });
-const awaitingPeerReceipts = new WeakMap<DatabaseSync, Set<string>>();
+type PendingReceiptState = {
+  attempts: Set<string>;
+  byRole: Map<string, { attemptId: string; generation: number }>;
+};
+const awaitingPeerReceipts = new WeakMap<DatabaseSync, PendingReceiptState>();
+
+function receiptState(db: DatabaseSync) {
+  let state = awaitingPeerReceipts.get(db);
+  if (!state) awaitingPeerReceipts.set(db, state = { attempts: new Set(), byRole: new Map() });
+  return state;
+}
 
 export function consumeAwaitingPeerReceipt(db: DatabaseSync, attemptId?: string) {
   if (!attemptId) return false;
-  return awaitingPeerReceipts.get(db)?.delete(attemptId) ?? false;
+  return awaitingPeerReceipts.get(db)?.attempts.delete(attemptId) ?? false;
+}
+
+export function consumeAwaitingRoleReceipt(db: DatabaseSync, roleId: string, generation?: number) {
+  const state = awaitingPeerReceipts.get(db);
+  const entry = state?.byRole.get(roleId);
+  if (!entry) return;
+  if (generation !== undefined && entry.generation !== generation) {
+    if (entry.generation < generation) state!.byRole.delete(roleId);
+    return;
+  }
+  state!.byRole.delete(roleId);
+  state!.attempts.delete(entry.attemptId);
+  return entry.attemptId;
 }
 export const resumeRefusedRef = (round: Pick<RoundRef, 'role' | 'sessionId' | 'occupancyGeneration'>, vendorSessionId: string) =>
   ({ domain: 'execution.resumeRefused', id: JSON.stringify([round.role.roleId, round.sessionId, round.occupancyGeneration, vendorSessionId]) });
@@ -485,7 +508,9 @@ async function remoteReceipt(deps: PeerWake, link: PeerRoute | PeerLink, launch:
     const receipt = tx.readRow(receiptRef(original.originalId));
     if (!receipt) {
       // Only a queued open waiting on the executor's consume callback can unblock immediately when peerReceipt lands.
-      awaitingReceipt = !!tx.readRow({ domain: 'execution.peerAdmission', id: original.originalId })?.value.link;
+      awaitingReceipt = status !== 'stale' && observation.state === 'received' &&
+        authenticated(tx, launch.permit.binding.execution, link) &&
+        !!tx.readRow({ domain: 'execution.peerAdmission', id: original.originalId })?.value.link;
       return 'retry';
     }
     // Mail refused for missing source-tree evidence waits for the five-second retry to check that tree again.
@@ -493,17 +518,21 @@ async function remoteReceipt(deps: PeerWake, link: PeerRoute | PeerLink, launch:
       observation.evidence.rejection.error.location === 'execution.resume.sourceTree' ? 'retry' : 'rejected';
   });
   if (result === 'rejected' && deps.schedule) setImmediate(deps.schedule);
+  const { role, occupancyGeneration } = launch.permit.binding.round;
+  const state = awaitingPeerReceipts.get(deps.db);
   if (result === 'retry') {
     if (awaitingReceipt) {
-      let pending = awaitingPeerReceipts.get(deps.db);
-      if (!pending) awaitingPeerReceipts.set(deps.db, pending = new Set());
-      pending.add(original.originalId);
+      const next = receiptState(deps.db);
+      next.attempts.add(original.originalId);
+      next.byRole.set(role.roleId, { attemptId: original.originalId, generation: occupancyGeneration });
     } else {
-      awaitingPeerReceipts.get(deps.db)?.delete(original.originalId);
+      state?.attempts.delete(original.originalId);
+      if (state?.byRole.get(role.roleId)?.attemptId === original.originalId) state.byRole.delete(role.roleId);
     }
     return 'retry' as const;
   }
-  awaitingPeerReceipts.get(deps.db)?.delete(original.originalId);
+  state?.attempts.delete(original.originalId);
+  if (state?.byRole.get(role.roleId)?.attemptId === original.originalId) state.byRole.delete(role.roleId);
 }
 
 // An asynchronous connect or lookup may overlap a replacement. Re-read the seat

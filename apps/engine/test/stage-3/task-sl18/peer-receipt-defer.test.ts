@@ -5,8 +5,10 @@ import { consumePermit } from '@rawdesk/budget/reserve';
 import { rejectRound } from '@rawdesk/command-runtime/admit-round';
 import type { Receipt, RoleAddress } from '@rawdesk/contracts/base';
 import { returnUnsentDelivery, roundDeliveryRef } from '@rawdesk/conversations/delivery';
+import { trustRef } from '@rawdesk/privacy/device-trust';
 import { wake } from '../../../src/execution/open-round.js';
 import { reconcileRetiredLaunch } from '../../../src/execution/prepare-round.js';
+import { consumeAwaitingPeerReceipt, consumeAwaitingRoleReceipt } from '../../../src/execution/round-admission.js';
 import { budgetFor } from '../../../src/execution/round-config.js';
 import { mailSchedule } from '../../../src/execution/schedule.js';
 import { attemptRef, intentRef, put, requeueUnsentMail, type MailIntent } from '../../../src/execution/wake.js';
@@ -14,7 +16,7 @@ import { createSessionIdentity } from '../../../src/mcp/identity.js';
 import { createSessionTools } from '../../../src/mcp/server.js';
 import { publicGroups } from '../../../src/runtime/operation-groups.js';
 import { editor } from '../../stage-2/task-4/fixture.js';
-import { setup, unused } from '../task-16/fixture.js';
+import { execution, setup, unused } from '../task-16/fixture.js';
 
 function applied(receipt: Receipt) {
   expect(receipt).toMatchObject({ status: 'applied' });
@@ -296,6 +298,103 @@ it('preserves the 5s retry backoff for offline disconnect and resume.sourceTree 
     await vi.advanceTimersByTimeAsync(200);
     expect(f.lookups).toHaveLength(1);
     expect(f.frames).toHaveLength(4);
+  } finally {
+    s.close();
+    vi.useRealTimers();
+  }
+});
+
+it('does not back off the new generation seat or leak old awaitingPeerReceipts on mid-open occupancy.replace', async () => {
+  const f = setup();
+  applied(await f.run('occupancy.start', editor, { ...f.params, occupancyGeneration: 0 }));
+  vi.useFakeTimers();
+  const s = createScheduler(f);
+  try {
+    const baseOpen = f.deps.peer!.open.bind(f.deps.peer);
+    let releaseFirstOpen!: () => void;
+    let interceptFirst = true;
+    f.deps.peer!.open = async (channel, frame, context) => {
+      const outcome = await baseOpen(channel, frame, context);
+      if (interceptFirst) {
+        interceptFirst = false;
+        await new Promise<void>(resolve => { releaseFirstOpen = resolve; });
+      }
+      return outcome;
+    };
+
+    expect(f.post(editor, 'gen1-in-flight').status).toBe('received');
+    s.schedule();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.frames).toHaveLength(1);
+    const gen1Attempt = f.frames[0]!.launch.permit.binding.round.attemptId;
+
+    // Replace the seat while gen-1 peer.open is still in flight, then queue gen-2 mail immediately.
+    applied(await f.run('occupancy.replace', editor, { ...f.params, occupancyGeneration: 1, mode: 'clear' }));
+    expect(f.post(editor, 'gen2-immediate').status).toBe('received');
+
+    releaseFirstOpen();
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Gen-2 opens without waiting 5000ms on a stale gen-1 deferral, and gen-1 attempt is not leaked.
+    expect(f.frames).toHaveLength(2);
+    expect(f.frames[1]!.launch.permit.binding.round.occupancyGeneration).toBe(2);
+    expect(consumeAwaitingPeerReceipt(f.deps.db, gen1Attempt)).toBe(false);
+    expect(consumeAwaitingRoleReceipt(f.deps.db, editor.roleId)).toBeUndefined();
+
+    // Settling both attempts leaves zero retry timers.
+    settleRound(f, 0, 1);
+    settleRound(f, 1, 1);
+    s.schedule();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    s.close();
+    vi.useRealTimers();
+  }
+});
+
+it('records awaitingPeerReceipts only when remoteReceipt observation is authenticated received', async () => {
+  const f = setup();
+  applied(await f.run('occupancy.start', editor, { ...f.params, occupancyGeneration: 0 }));
+  vi.useFakeTimers();
+  const s = createScheduler(f);
+  try {
+    expect(f.post(editor, 'initial-open').status).toBe('received');
+    s.schedule();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.frames).toHaveLength(1);
+    const launch1 = f.frames[0]!.launch;
+    const attempt1 = launch1.permit.binding.round.attemptId;
+
+    // Retire gen 1 so subsequent checks invoke remoteReceipt via reconcileRetiredLaunch without auto-consuming.
+    applied(await f.run('occupancy.replace', editor, { ...f.params, occupancyGeneration: 1, mode: 'clear' }));
+    expect(consumeAwaitingPeerReceipt(f.deps.db, attempt1)).toBe(false);
+
+    // 1. execution.peerAdmission.link already exists from the initial open, yet lookup returns unknown: must NOT mark awaitingReceipt.
+    f.behavior.known = false;
+    expect(await reconcileRetiredLaunch(f.deps, launch1)).toBe('retry');
+    expect(consumeAwaitingPeerReceipt(f.deps.db, attempt1)).toBe(false);
+    expect(consumeAwaitingRoleReceipt(f.deps.db, editor.roleId)).toBeUndefined();
+
+    // 2. Authenticated received lookup DOES record awaitingReceipt until consumed.
+    f.behavior.known = true;
+    expect(await reconcileRetiredLaunch(f.deps, launch1)).toBe('retry');
+    expect(consumeAwaitingPeerReceipt(f.deps.db, attempt1)).toBe(true);
+    expect(consumeAwaitingPeerReceipt(f.deps.db, attempt1)).toBe(false);
+
+    // 3. lookup returns accepted, but device trust rotates in-flight so settle fails authentication: must NOT mark awaitingReceipt.
+    const baseLookup = f.deps.peer!.lookup.bind(f.deps.peer);
+    let breakAuthInFlight = true;
+    const originalTrust = f.commit('readTrust', tx => tx.readRow(trustRef(execution))!.value);
+    f.deps.peer!.lookup = async (channel, original) => {
+      const outcome = await baseLookup(channel, original);
+      if (breakAuthInFlight) {
+        breakAuthInFlight = false;
+        f.commit('rotateTrust', tx => put(tx, trustRef(execution), { ...originalTrust, connectionGeneration: 2 }));
+      }
+      return outcome;
+    };
+    expect(await reconcileRetiredLaunch(f.deps, launch1)).toBe('retry');
+    expect(consumeAwaitingPeerReceipt(f.deps.db, attempt1)).toBe(false);
   } finally {
     s.close();
     vi.useRealTimers();

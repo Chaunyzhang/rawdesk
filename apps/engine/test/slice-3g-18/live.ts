@@ -161,13 +161,14 @@ mkdirSync(threadDir, { recursive: true });
 const read = () => Number(readFileSync(file, 'utf8')) || 0;
 const real = Date.now;
 let offset = read();
+let ackedOffset = offset;
 let closed = false;
 Date.now = () => real() + offset;
 const timers = new Map(), set = globalThis.setTimeout, clear = globalThis.clearTimeout;
 const syncState = () => {
   if (closed) return;
   const next = threadFile + '.next';
-  writeFileSync(next, JSON.stringify({ pid: process.pid, threadId, offset, timers: [...timers.values()].map(entry => entry.delay) }));
+  writeFileSync(next, JSON.stringify({ pid: process.pid, threadId, offset: ackedOffset, timers: [...timers.values()].map(entry => entry.delay) }));
   renameSync(next, threadFile);
 };
 syncState();
@@ -198,14 +199,18 @@ const onClock = () => {
   const next = read();
   if (next === offset) return;
   offset = next;
-  for (const [timer, entry] of [...timers]) {
-    if (!timers.has(timer)) continue;
-    if (entry.due <= Date.now()) {
-      appendFileSync(file + '-fired', entry.delay + '\\n');
-      entry.run();
+  try {
+    for (const [timer, entry] of [...timers]) {
+      if (!timers.has(timer)) continue;
+      if (entry.due <= Date.now()) {
+        appendFileSync(file + '-fired', entry.delay + '\\n');
+        entry.run();
+      }
     }
+  } finally {
+    ackedOffset = offset;
+    syncState();
   }
-  syncState();
 };
 watchFile(file, { interval: 10, persistent: false }, onClock);
 process.once('exit', () => {
@@ -344,7 +349,8 @@ function sharedTemplate() {
 }
 
 type LiveSession = Awaited<ReturnType<typeof startLive>>;
-async function startLive(template: Template, register?: (session: LiveSession) => void) {
+async function startLive(template: Template, register?: (session: LiveSession) => void, abortSignal?: AbortSignal) {
+  if (abortSignal?.aborted) throw Error('Live setup aborted');
   const { modules: { installLocalIdentity, versionDirectory, selectDirectory, readInventory, runOwnerCli, claudeVersion }, toolsPath } = template;
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'rd-g18-live-')));
   const world: WorldAddress = { ...fixtureWorld };
@@ -492,10 +498,17 @@ async function startLive(template: Template, register?: (session: LiveSession) =
     clock: clocks.get(w)!.clock, clockThreads: clocks.get(w)!.clockThreads,
     enginePidFile: join(w.instanceRoot, 'proof-engine.pid'), readInventory });
   const session = { nodes, running, cleanup, setDeadline(signal: AbortSignal) { currentDeadline = signal; } };
+  const onAbort = () => { void cleanup(); };
+  abortSignal?.addEventListener('abort', onAbort, { once: true });
+  if (abortSignal?.aborted) {
+    abortSignal.removeEventListener('abort', onAbort);
+    await cleanup();
+    throw Error('Live setup aborted');
+  }
   register?.(session);
 
   try {
-    if (disposed) throw Error('Live setup aborted');
+    if (disposed || abortSignal?.aborted) throw Error('Live setup aborted');
     const database = layout.worldDatabase(w.instanceRoot, world.worldId);
     mkdirSync(dirname(database), { recursive: true });
     copyFileSync(template.seedDb, database, constants.COPYFILE_FICLONE);
@@ -504,6 +517,7 @@ async function startLive(template: Template, register?: (session: LiveSession) =
     cloneTree(template.versionDir, installedVersion);
     copyFileSync(template.publicKeyPath, join(w.instanceRoot, 'build-public-key.x963'), constants.COPYFILE_FICLONE);
     await selectDirectory(w.instanceRoot, template.identity);
+    if (disposed || abortSignal?.aborted) throw Error('Live setup aborted');
     versionRoots.set(w, installedVersion);
 
     const executorBin = join(x.instanceRoot, 'bin');
@@ -515,20 +529,42 @@ async function startLive(template: Template, register?: (session: LiveSession) =
       ...(site.mode === 'world' ? { worldId: world.worldId } : { allowedWorlds: [world] }) }));
 
     await Promise.all(sites.map(start));
+    if (disposed || abortSignal?.aborted) throw Error('Live setup aborted');
     await pair();
+    if (disposed || abortSignal?.aborted) throw Error('Live setup aborted');
     return session;
   } catch (error) {
     await cleanup();
     throw error;
+  } finally {
+    abortSignal?.removeEventListener('abort', onAbort);
   }
 }
 
 const suiteSessions = new WeakMap<object, LiveSession>();
+const suiteAborts = new WeakMap<object, AbortController>();
+const closedContexts = new WeakSet<object>();
 function createLimiter(limit: number) {
   let active = 0;
   const waiting: (() => void)[] = [];
-  return async <T>(run: () => Promise<T>) => {
-    if (active >= limit) await new Promise<void>(resolve => waiting.push(resolve));
+  return async <T>(run: () => Promise<T>, abortSignal?: AbortSignal) => {
+    if (abortSignal?.aborted) throw Error('Live setup aborted');
+    if (active >= limit) {
+      await new Promise<void>((resolve, reject) => {
+        const wakeUp = () => {
+          abortSignal?.removeEventListener('abort', onAbort);
+          resolve();
+        };
+        const onAbort = () => {
+          const idx = waiting.indexOf(wakeUp);
+          if (idx >= 0) waiting.splice(idx, 1);
+          reject(Error('Live setup aborted'));
+        };
+        abortSignal?.addEventListener('abort', onAbort, { once: true });
+        waiting.push(wakeUp);
+      });
+    }
+    if (abortSignal?.aborted) throw Error('Live setup aborted');
     active++;
     try { return await run(); }
     finally {
@@ -548,11 +584,26 @@ export function liveSuite() {
     built?.dispose();
   }, 15_000);
   beforeEach(async ctx => {
+    const controller = new AbortController();
+    if (closedContexts.has(ctx)) controller.abort();
+    suiteAborts.set(ctx, controller);
     const ready = template ?? await preparing!;
-    const session = await bootSlot(() => startLive(ready, created => suiteSessions.set(ctx, created)));
+    if (controller.signal.aborted || closedContexts.has(ctx)) throw Error('Live setup aborted');
+    const session = await bootSlot(
+      () => startLive(ready, created => suiteSessions.set(ctx, created), controller.signal),
+      controller.signal,
+    );
+    if (controller.signal.aborted || closedContexts.has(ctx)) {
+      suiteSessions.delete(ctx);
+      await session.cleanup();
+      throw Error('Live setup aborted');
+    }
     suiteSessions.set(ctx, session);
   }, 30_000);
   afterEach(async ctx => {
+    closedContexts.add(ctx);
+    suiteAborts.get(ctx)?.abort();
+    suiteAborts.delete(ctx);
     const session = suiteSessions.get(ctx);
     suiteSessions.delete(ctx);
     await session?.cleanup();

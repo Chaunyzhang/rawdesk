@@ -18,7 +18,7 @@ import { recheckWait } from '@rawdesk/command-runtime/wait-commands';
 import type { Commit, WriterState } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
 import { explicitProfile } from './account-config.js';
-import { consumeAwaitingPeerReceipt, reconcileInterruptedOpens } from './round-admission.js';
+import { consumeAwaitingPeerReceipt, consumeAwaitingRoleReceipt, reconcileInterruptedOpens } from './round-admission.js';
 import { roleAgent } from './role-agent.js';
 import { broker, BrokerNotConnected } from './broker.js';
 import { waitServices } from './world-commands.js';
@@ -61,7 +61,7 @@ export function mailSchedule(deps: {
   const deferred = new Set<string>();
   const deferredReceipts = new Map<string, { roleId?: string; attemptId: string }>();
   let retryPeers: NodeJS.Timeout | undefined;
-  const currentSeatAttempt = db.prepare("SELECT value_json->>'$.attemptId' AS attemptId FROM current_rows WHERE domain='occupancy.current' AND id=?");
+  const currentSeatAttempt = db.prepare("SELECT value_json->>'$.attemptId' AS attemptId, json_extract(value_json, '$.occupancyGeneration') AS generation FROM current_rows WHERE domain='occupancy.current' AND id=?");
   const unreceiptedSeatAttempt = db.prepare(`SELECT 1 FROM current_rows c
     JOIN current_rows l ON l.domain='execution.remoteLaunch' AND l.id=c.value_json->>'$.attemptId'
     JOIN current_rows a ON a.domain='occupancy.attempt' AND a.id=l.id
@@ -135,9 +135,12 @@ export function mailSchedule(deps: {
   // A received reply waits for its target check instead, which resumes the handoff itself.
   const settledSummary = db.prepare("SELECT 1 FROM current_rows WHERE domain='occupancy.summary' AND id=? AND value_json->'$.outcome.reason' IS NOT NULL");
   const settled = (role: RoleAddress) => { if (settledSummary.get(role.roleId)) setImmediate(schedule); };
-  const seatAttemptId = (roleId: string) => {
-    const id = currentSeatAttempt.get(roleId)?.attemptId;
-    return typeof id === 'string' ? id : undefined;
+  const seatAttempt = (roleId: string) => {
+    const row = currentSeatAttempt.get(roleId);
+    return {
+      attemptId: typeof row?.attemptId === 'string' ? row.attemptId : undefined,
+      generation: typeof row?.generation === 'number' ? row.generation : undefined,
+    };
   };
   function launch(role: RoleAddress, unsent?: MailIntent, occurrence?: Occurrence) {
     if (!onPeer(role)) {
@@ -147,12 +150,27 @@ export function mailSchedule(deps: {
     const key = 'seat/' + role.roleId;
     if (pendingPeers.has(role.roleId) || deferred.has(key)) return;
     pendingPeers.add(role.roleId);
-    consumeAwaitingPeerReceipt(db, seatAttemptId(role.roleId));
+    const before = seatAttempt(role.roleId);
+    consumeAwaitingPeerReceipt(db, before.attemptId);
+    consumeAwaitingRoleReceipt(db, role.roleId, before.generation);
     void wake(role, unsent, occurrence).then(result => {
-      const attemptId = seatAttemptId(role.roleId);
-      const awaiting = consumeAwaitingPeerReceipt(db, attemptId);
-      if (!settlePeerAttempt(key, result, attemptId, awaiting, () => unreceiptedSeatAttempt.get(role.roleId, attemptId!), role.roleId))
+      const current = seatAttempt(role.roleId);
+      const recordedId = consumeAwaitingRoleReceipt(db, role.roleId, before.generation);
+      const attemptId = recordedId ?? current.attemptId;
+      const awaiting = consumeAwaitingPeerReceipt(db, attemptId) || !!recordedId;
+      const superseded = before.generation !== undefined && current.generation !== undefined && current.generation !== before.generation;
+      if (result === 'retry' && superseded) {
+        deferredReceipts.delete(key);
+        deferred.delete(key);
+        clearIdleRetry();
+        setImmediate(schedule);
         settled(role);
+        return;
+      }
+      if (!settlePeerAttempt(key, result, attemptId, awaiting, () => unreceiptedSeatAttempt.get(role.roleId, attemptId!), role.roleId)) {
+        if (result === 'retry') setImmediate(schedule);
+        settled(role);
+      }
     }).catch(error => report(error, role.roleId)).finally(() => pendingPeers.delete(role.roleId));
   }
   function drive(work: ReturnType<typeof recoverWakeWork>, localOccurrences = false) {
@@ -170,13 +188,16 @@ export function mailSchedule(deps: {
         AND NOT EXISTS (SELECT 1 FROM current_rows c WHERE c.domain='occupancy.current' AND c.value_json->>'$.attemptId'=l.id)
         AND NOT EXISTS (SELECT 1 FROM current_rows r WHERE r.domain='execution.peerReceipt' AND r.id=l.id)`).all();
       for (const row of retired) {
+        const launch = JSON.parse(String(row.value_json)) as Launch;
         const id = String(row.id);
         const key = 'retired/' + id;
         if (reconciling.has(id) || deferred.has(key)) continue;
         reconciling.add(id);
         consumeAwaitingPeerReceipt(db, id);
-        void deps.reconcileRetired(JSON.parse(String(row.value_json))).then(result => {
+        void deps.reconcileRetired(launch).then(result => {
           const awaiting = consumeAwaitingPeerReceipt(db, id);
+          const { role, occupancyGeneration } = launch.permit.binding.round;
+          if (!pendingPeers.has(role.roleId)) consumeAwaitingRoleReceipt(db, role.roleId, occupancyGeneration);
           settlePeerAttempt(key, result, id, awaiting, () => unreceiptedRetiredAttempt.get(id));
         }).catch(report).finally(() => reconciling.delete(id));
       }

@@ -63,7 +63,17 @@ export async function refusalCase(nodes: Live, driver: 'codex' | 'agy' | 'claude
   await nodes.settled(nodes.replies(M).at(-1)!.round.attemptId);
   // 3. A restarted world host schedules R from its own startup.
   await nodes.restart(nodes.w);
+  if (nodes.timers().includes(5000)) await nodes.advance(5000);
   await nodes.round(M, 'recall');
+  // Startup recovery can launch R slightly before connectPeer() finishes, arming a 5s retry that stays in
+  // deferred on the controlled clock. Advance it until cleared and let M finish a round so R's connected run settles.
+  await nodes.until(async () => {
+    if (nodes.timers().includes(5000)) {
+      await nodes.advance(5000);
+      await nodes.round(M, 'recall');
+    }
+    expect(nodes.timers()).not.toContain(5000);
+  }, 8000, 100);
   expect(counts()).toEqual([2, 2, 1]);
   expect(items()).toHaveLength(1);
   expect(nodes.events(driver).filter(entry => entry.event === 'started').map(entry => entry.thread).sort())
