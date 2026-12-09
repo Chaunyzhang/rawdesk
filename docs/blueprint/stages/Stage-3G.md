@@ -120,6 +120,8 @@ flowchart LR
 |---|---|
 | `apps/engine/test/stage-2/task-25/placement.test.ts` | G04 → G05 → G18 |
 | `apps/engine/src/execution/{peer-placement.ts,round-control.ts}`、`apps/supervisor/src/peer-round-route.ts`、`apps/engine/test/stage-3/task-3g-18/**`、`apps/engine/test/slice-3g-18/**` | G18 |
+| `apps/tree-proxy/src/process.rs`、`packages/driver-agy/src/acp.ts`、`apps/driver-host/src/vendor-adapter.ts`（G18 复审后补，协调 539：macOS 组长已退未回收时退树、agy 续开回别的会话号时报可区分的拒绝） | G18 |
+| `apps/engine/src/execution/role-readiness.ts`（新建）、`apps/engine/test/stage-3/task-dsp1/**`（派单回执写明岗位不能开工的原因，协调 540） | DSP1 |
 | `apps/engine/src/execution/prepare-round.ts`、`apps/engine/src/{main.ts,server.ts}`、`apps/engine/src/mcp/server.ts`、`apps/engine/src/runtime/operation-groups.ts`、`apps/engine/test/slice-3g-01/**`、`apps/engine/test/stage-3/task-3g-01/**`、`packages/sqlite-store/package.json` | G01 |
 | `apps/engine/src/runtime/mail-routes.ts` | G01 → G04 → G05 → G11 |
 | `packages/sqlite-store/src/source-visibility.ts` | G01 → G05 → G06 → G11 |
@@ -130,7 +132,7 @@ flowchart LR
 | `packages/sqlite-store/src/work-source.ts` | G01 → G05 → G08 |
 | `apps/engine/src/runtime/activity-page.ts` | G01 → G05 → G10 |
 | `apps/engine/src/runtime/readers.ts`、`packages/sqlite-store/src/conversation-page.ts` | G01 → G05 → G11 |
-| `packages/sqlite-store/src/delivery-status.ts` | G01 → G05 → G14 → G15 |
+| `packages/sqlite-store/src/delivery-status.ts` | G01 → G05 → G14 → G15 → DSP1 |
 | `apps/supervisor/test/slice-3g-02/**`、`apps/supervisor/test/stage-3/task-3g-02/**` | G02 |
 | `apps/supervisor/test/stage-3/task-3g-02/performance-3g.test.ts` | G02 → G15 |
 | `apps/supervisor/test/slice-3g-02/performance-3g.slice.test.ts` | G02 → G15 |
@@ -144,22 +146,23 @@ flowchart LR
 | `packages/domains/organization/src/world-preset.ts` | G03 → G04 → G05 → G12 |
 | `apps/engine/src/runtime/writer-config.ts`、`apps/engine/test/slice-3g-04/**`、`apps/engine/test/stage-3/task-3g-04/**`、`apps/tree-proxy/src/delivery_timing.rs`、`packages/command-runtime/src/skill-commands.ts`、`packages/domains/organization/src/settings.ts`、`presets/default/roles/{ceo.json,worker.json}` | G04 |
 | `apps/engine/src/runtime/world-runtime.ts`、`packages/command-runtime/src/organization-ports.ts`、`packages/contracts/schema/organization.json`、`packages/domains/organization/src/preset.ts` | G04 → G05 |
-| `packages/sqlite-store/src/world-db.ts` | G04 → G05 → G06 |
-| `packages/contracts/generated/**` | G04 → G05 → G06 → G10 → G11 → G14 → G18 |
+| `packages/sqlite-store/src/world-db.ts` | G04 → G05 → G06 → G18 |
+| `packages/contracts/generated/**` | G04 → G05 → G06 → G10 → G11 → G14 → G18 → DSP1 |
 | `packages/sqlite-store/migrations/world.sql` | G04 → G05 → G06 → G10 → G11 → G14 → G15 → G18 |
 | `packages/sqlite-store/src/writer.ts` | G04 → G05 → G06 → G08 → G15 → G18 |
 | `packages/sqlite-store/src/memory-publication*.ts`（G06 从 writer.ts 拆出的记忆发布与补记，包内私有，不进 package.json 导出） | G06 → G11 → G12 → G15 |
 | `apps/supervisor/test/stage-2/task-wire/mailbox-proof.ts` | G04 → G05 → G10 → G11（G10 只适配其中的 activity.query/activity.subscribe，五读负载仍按 G04 → G05 → G11） |
 | `apps/supervisor/test/stage-2/task-wire/placement.ts` | G15 |
 | `apps/supervisor/test/stage-3/slice-i14/performance.ts` | G04 → G05 → G11 |
-| `apps/engine/src/mcp/tool-schema.ts` | G04 → G05 → G11 → G12 → G14 → G18 |
+| `apps/engine/src/mcp/tool-schema.ts` | G04 → G05 → G11 → G12 → G14 → G18 → DSP1 |
 | `apps/engine/src/execution/role-input.ts`、`packages/command-runtime/src/organization-commands.ts`、`packages/domains/organization/src/{relations.ts,workers.ts}` | G04 → G05 → G12 |
 | `presets/default/roles/{leader.json,pm.json,raw.json}` | G04 → G12 |
 | `presets/default/world.json` | G04 → G12 |
 | `packages/domains/organization/test/task-3/preset.test.ts` | G12 |
 | `packages/domains/organization/test/stage-3/task-3g-03/test-presets.ts` | G03 → G12 |
 | `fixtures/field-regressions/{U04a.json,U18.json,U22.json}` | G04 → G16 |
-| `apps/cli/src/owner.ts`、`apps/driver-host/src/{checkpoint.ts,session.ts}`、`apps/engine/src/execution/{account-config.ts,approval-request.ts,boundary-credentials.ts,broker.ts,failure-notice.ts,peer-approval.ts,peer-grants.ts}`、`apps/engine/src/mcp/peer-rpc.ts`、`apps/supervisor/src/{host-tools.ts,peer-decisions.ts}`、`packages/artifact-store/src/{delivery.ts,raw-segments.ts}`、`packages/command-runtime/src/{owner-authorize.ts,pricing-ports.ts,session-caller.ts}`、`packages/contracts/schema/{accounting.json,approval.json,driver.json,owner.json,tree.json,update.json,work.json}`、`packages/contracts/src/{base.ts,device-operations.ts,devices.ts,harness.ts,owner.ts,remote-execution.ts}`、`packages/contracts/test/slice-3g-05/**`、`packages/contracts/test/stage-3/task-3g-05/**`、`packages/domains/approvals/src/decision.ts`、`packages/domains/occupancy/src/accounts.ts`、`packages/domains/owner-inbox/src/{approval-item.ts,budget-alert.ts,notifications.ts,questions.ts,system-messages.ts}`、`packages/domains/privacy/src/{grant.ts,injection.ts,source-credentials.ts}`、`packages/search-views/src/inbox-page.ts`、`packages/system-integrations/src/git/{managed-tools.ts,merge.ts}`、`packages/system-integrations/src/native-owner/challenge.ts`、`scripts/gen-contracts.mjs` | G05 |
+| `apps/cli/src/owner.ts`、`apps/driver-host/src/{checkpoint.ts,session.ts}`、`apps/engine/src/execution/{approval-request.ts,boundary-credentials.ts,broker.ts,failure-notice.ts,peer-approval.ts,peer-grants.ts}`、`apps/engine/src/mcp/peer-rpc.ts`、`apps/supervisor/src/{host-tools.ts,peer-decisions.ts}`、`packages/artifact-store/src/{delivery.ts,raw-segments.ts}`、`packages/command-runtime/src/{owner-authorize.ts,pricing-ports.ts,session-caller.ts}`、`packages/contracts/schema/{accounting.json,approval.json,driver.json,owner.json,tree.json,update.json}`、`packages/contracts/src/{base.ts,device-operations.ts,devices.ts,harness.ts,owner.ts,remote-execution.ts}`、`packages/contracts/test/slice-3g-05/**`、`packages/contracts/test/stage-3/task-3g-05/**`、`packages/domains/approvals/src/decision.ts`、`packages/domains/occupancy/src/accounts.ts`、`packages/domains/owner-inbox/src/{approval-item.ts,budget-alert.ts,notifications.ts,questions.ts,system-messages.ts}`、`packages/domains/privacy/src/{grant.ts,injection.ts,source-credentials.ts}`、`packages/search-views/src/inbox-page.ts`、`packages/system-integrations/src/git/{managed-tools.ts,merge.ts}`、`packages/system-integrations/src/native-owner/challenge.ts`、`scripts/gen-contracts.mjs` | G05 |
+| `apps/engine/src/execution/account-config.ts`、`packages/contracts/schema/work.json` | G05 → DSP1 |
 | `apps/cli/src/main.ts`、`apps/engine/src/execution/{open-round.ts,placement.ts,schedule.ts}`、`packages/contracts/schema/{harness.json,round.json}` | G05 → G18 |
 | `apps/driver-host/src/sessions.ts`、`apps/engine/src/execution/reconnect-actions.ts`、`apps/supervisor/src/peer-host.ts`、`packages/domains/occupancy/src/attempt.ts` | G05 → G13 → G18 |
 | `apps/engine/src/execution/round-messages.ts` | G05 → G13 |
@@ -172,7 +175,8 @@ flowchart LR
 | `apps/engine/src/execution/approval-commands.ts`、`apps/engine/src/memory/mail-evidence.ts`、`packages/contracts/schema/original.json`、`packages/domains/memory/src/originals.ts` | G05 → G06 |
 | `apps/engine/src/memory/consume-final.ts` | G05 → G06 → G12 |
 | `packages/command-runtime/src/{collaboration-ports.ts,inbox-commands.ts}` | G05 → G06 → G08 |
-| `packages/command-runtime/src/assignment-commands.ts`、`packages/search-views/src/original-links.ts` | G05 → G06 → G08 → G12 |
+| `packages/command-runtime/src/assignment-commands.ts` | G05 → G06 → G08 → G12 → DSP1 |
+| `packages/search-views/src/original-links.ts` | G05 → G06 → G08 → G12 |
 | `apps/engine/src/execution/handoff-material.ts` | G05 → G06 → G08 → G12 → G18 |
 | `apps/engine/src/execution/round-activity.ts` | G05 → G06 → G09 |
 | `apps/engine/src/execution/ingest.ts` | G05 → G06 → G09 → G12 → G15 → G18 |
@@ -185,20 +189,23 @@ flowchart LR
 | `packages/command-runtime/src/wait-commands.ts` | G05 → G08 → G11 |
 | `apps/engine/src/execution/{peer-artifacts.ts,peer-delivery.ts,peer-mail-read.ts}` | G05 → G08 → G14 |
 | `apps/engine/src/execution/{round-boundary.ts,triggers.ts}`、`packages/domains/conversations/src/members.ts`、`packages/domains/wakeups/src/mail.ts` | G05 → G09 |
-| `apps/engine/src/execution/round-preparation.ts` | G05 → G09 → G18 |
+| `apps/engine/src/execution/round-preparation.ts` | G05 → G09 → G18 → DSP1 |
 | `apps/engine/src/execution/handoff-worker.ts` | G05 → G09 → G12 → G18 |
 | `apps/engine/src/execution/intervene.ts` | G05 → G09 → G12 → G14 → G15 |
 | `apps/engine/src/execution/account-recovery.ts` | G05 → G09 → G13 |
-| `apps/engine/src/execution/{dispatch.ts,peer-round-actions.ts,round-admission.ts}` | G05 → G09 → G13 → G18 |
+| `apps/engine/src/execution/{dispatch.ts,peer-round-actions.ts}` | G05 → G09 → G13 → G18 |
+| `apps/engine/src/execution/round-admission.ts` | G05 → G09 → G13 → G18 → DSP1 |
 | `apps/engine/src/execution/provider-requests.ts` | G05 → G09 → G13 → G15 |
 | `packages/domains/conversations/src/{delivery.ts,mailbox.ts}` | G05 → G09 → G15 |
 | `packages/contracts/schema/base.json` | G05 → G10 → G11 |
 | `fixtures/field-regressions/U14.json`、`scripts/test-3f-performance.mjs` | G05 → G11 → G16 |
+| `apps/supervisor/test/stage-3/slice-i14/performance-health.json`、`packages/system-integrations/test/stage-2/task-32/credits.test.ts`、`packages/contracts/test/task-6/wire.test.ts`、`scripts/build.mjs`（G16 盘点后补，协调 541：测速健康对照换树、C 层压回 5 分钟） | G16 |
 | `apps/engine/src/execution/{agent-commands.ts,role-agent.ts,round-config.ts,subagent-reports.ts}`、`packages/domains/assignments/src/{todos.ts,work.ts}`、`packages/domains/occupancy/src/close-worker.ts` | G05 → G12 |
 | `packages/command-runtime/src/{harness-ports.ts,occupancy-commands.ts}` | G05 → G12 → G18 |
 | `packages/command-runtime/src/{admit-round.ts,pricing-commands.ts,round-ports.ts}`、`packages/domains/budget/src/{limits.ts,prices.ts,reserve.ts}` | G05 → G13 |
 | `packages/command-runtime/src/account-commands.ts` | G05 → G13 → G18 |
-| `apps/engine/src/execution/{peer-receive.ts,remote-evidence.ts}`、`apps/supervisor/src/peer-delivery.ts`、`packages/contracts/schema/{devices.json,intervention.json}`、`packages/domains/devices/src/ports.ts` | G05 → G14 |
+| `apps/engine/src/execution/{peer-receive.ts,remote-evidence.ts}`、`apps/supervisor/src/peer-delivery.ts`、`packages/contracts/schema/devices.json`、`packages/domains/devices/src/ports.ts` | G05 → G14 |
+| `packages/contracts/schema/intervention.json` | G05 → G14 → DSP1 |
 | `apps/engine/src/execution/peer-mail.ts`、`packages/command-runtime/src/peer-inbox.ts` | G05 → G14 → G15 |
 | `packages/command-runtime/src/peer-outbox.ts` | G05 → G08 → G14 → G15 |
 | `fixtures/field-regressions/U13.json` | G05 → G16 |
@@ -220,7 +227,8 @@ flowchart LR
 | `apps/engine/src/execution/world-commands.ts`、`apps/engine/test/slice-3g-11/**`、`apps/engine/test/stage-3/task-3g-11/**` | G11 |
 | `apps/engine/test/slice-3g-11/chat-pagination-and-reconciliation.slice.test.ts` | G11 → G15 |
 | `packages/contracts/test/stage-3/task-3g-05/frozen-scope-and-db.test.ts` | G05 → G11 |
-| `packages/sqlite-store/test/stage-3/task-3g-06/{atomic-publication.test.ts,blind-and-visibility.test.ts,savepoint-reconciliation.test.ts}`、`packages/sqlite-store/test/slice-3g-06/memory-publication.slice.test.ts` | G06 → G11 |
+| `packages/sqlite-store/test/stage-3/task-3g-06/atomic-publication.test.ts` | G06 → G11 → G18 |
+| `packages/sqlite-store/test/stage-3/task-3g-06/{blind-and-visibility.test.ts,savepoint-reconciliation.test.ts}`、`packages/sqlite-store/test/slice-3g-06/memory-publication.slice.test.ts` | G06 → G11 |
 | `apps/engine/test/stage-3/task-3g-08/waits-and-inbox.test.ts` | G08 → G11 |
 | `packages/sqlite-store/test/slice-3g-10/activity-stream.slice.test.ts` | G10 → G11 |
 | `apps/engine/test/stage-2/task-19/triggers.test.ts`、`apps/engine/test/slice-3f-01/world-runtime.slice.test.ts`、`apps/engine/test/stage-3/slice-i14/first-install.slice.test.ts`、`apps/supervisor/test/slice-3f-07/paired-chain.slice.test.ts`、`apps/supervisor/test/stage-3/slice-3/mail.slice.test.ts` | G11 |
@@ -235,7 +243,7 @@ flowchart LR
 | `apps/engine/src/runtime/device-routes.ts`、`apps/supervisor/src/peer-mail.ts`、`apps/supervisor/test/slice-3g-14/**`、`apps/supervisor/test/stage-3/task-3g-14/**`、`packages/domains/devices/src/routes.ts` | G14 → G15 |
 | `packages/sqlite-store/test/slice-3g-15/**`、`packages/sqlite-store/test/stage-3/task-3g-15/**` | G15 |
 | `apps/supervisor/test/slice-3g-16/**`、`apps/supervisor/test/stage-3/task-3g-16/**`、`docs/blueprint/stages/Stage-3G.md`、`fixtures/field-regressions/{U01.json,U02.json,U04b.json,U05.json,U06a.json,U06b.json,U06c.json,U07a.json,U07b.json,U07c.json,U07d.json,U07f.json,U07g.json,U08.json,U09.json,U11.json,U12.json,U16.json,U17.json}` | G16 |
-| `packages/sqlite-store/test/stage-3/task-del2/schema-ddl.test.ts` | G04 → G05 |
+| `packages/sqlite-store/test/stage-3/task-del2/schema-ddl.test.ts` | G04 → G05 → G18 |
 | `packages/sqlite-store/test/stage-3/task-del2/legacy-schema-snapshot.json` | G04（删除） |
 | `apps/engine/test/stage-2/task-ov2/artifact.test.ts` | G04 → G05 → G06 |
 | `apps/engine/test/stage-2/task-wire/public.test.ts` | G04 → G05 → G06 → G10 → G11 |
@@ -274,7 +282,8 @@ flowchart LR
 | `apps/engine/test/stage-3/task-1c/peer-cancellation.test.ts`、`packages/contracts/test/stage-3/task-1c/peer-cancellation.test.ts` | G05 → G14 → G15 |
 | `apps/engine/test/stage-2/task-2/organization-writer.ts`、`apps/supervisor/test/stage-2/task-wire/vendor.cjs`、`apps/supervisor/test/s6ctl/public-control.mjs`、`apps/engine/test/stage-3/slice-8/remote-replay.slice.test.ts` | G04 |
 | `apps/supervisor/test/stage-2/task-wire/pressure-assembly.mjs` | G04 → G05 → G12 |
-| `apps/supervisor/test/stage-2/task-wire/wakeups.ts`、`packages/contracts/test/stage-3/task-1a/migration.test.ts`、`packages/contracts/test/stage-3/task-1b/migration.test.ts`、`apps/engine/test/task-29/handoff.test.ts`、`apps/engine/test/stage-3/task-19/remote-approval.test.ts`、`packages/command-runtime/test/task-21/managed-action.test.ts`、`packages/system-integrations/test/task-22/managed-tools.slice.test.ts` | G04 → G05 |
+| `packages/contracts/test/stage-3/task-1a/migration.test.ts`、`packages/contracts/test/stage-3/task-1b/migration.test.ts` | G04 → G05 → G18 |
+| `apps/supervisor/test/stage-2/task-wire/wakeups.ts`、`apps/engine/test/task-29/handoff.test.ts`、`apps/engine/test/stage-3/task-19/remote-approval.test.ts`、`packages/command-runtime/test/task-21/managed-action.test.ts`、`packages/system-integrations/test/task-22/managed-tools.slice.test.ts` | G04 → G05 |
 | `apps/engine/test/slice-3g-01/read-split.slice.test.ts` | G01 → G05 → G06 → G10 → G11 → G15 |
 | `apps/engine/test/stage-3/task-3g-01/read-split.test.ts` | G01 → G05 → G06 → G10 → G11 → G15 |
 | `packages/domains/organization/test/stage-3/task-3g-03/world-preset.test.ts` | G03 → G05 → G12 |
