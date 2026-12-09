@@ -11,7 +11,7 @@ import type { Assignment, Delivery } from '@rawdesk/contracts/work';
 import { sameWorld } from '@rawdesk/conversations/members';
 import type { AuthenticatedCaller, RowRef, VersionedRow } from '@rawdesk/command-runtime/ports';
 import {
-  appendOriginal, correctedMatter, explicitRelation, letterOriginal, originalId, originalRecord, supplementing,
+  correctedMatter, explicitRelation, letterOriginal, originalId, originalRecord, supplementing,
   type LetterRows, type SourceKey,
 } from '@rawdesk/command-runtime/work-ports';
 import {
@@ -33,6 +33,8 @@ function letterRows(
   stmts: MemoryStatements,
   stagedRows: ReadonlyMap<string, { ref: RowRef; next: VersionedRow }>,
   readEffective: EffectiveReader,
+  hasPendingSources: boolean,
+  hasDeliveryRows: boolean,
 ): LetterRows {
   const key = (row: MapRow) => row && {
     holder: { deviceId: String(row.holder_device_id), instanceId: String(row.holder_instance_id) }, sourceId: String(row.source_id),
@@ -40,9 +42,9 @@ function letterRows(
   return {
     readRow: readEffective,
     mapped: messageId => key(stmts.findMappedMessage().get(messageId) as MapRow),
-    pending: messageId => key(stmts.findPendingMessage().get(messageId) as MapRow),
+    pending: messageId => hasPendingSources ? key(stmts.findPendingMessage().get(messageId) as MapRow) : undefined,
     delivery: messageId => findRowEffective<Delivery>(stagedRows, 'assignments.delivery', val => val.mail?.messageId === messageId,
-      () => stmts.findDeliveryByMsg().get(messageId) as { value_json?: unknown } | undefined),
+      hasDeliveryRows ? () => stmts.findDeliveryByMsg().get(messageId) as { value_json?: unknown } | undefined : undefined),
   };
 }
 
@@ -56,7 +58,10 @@ export function publishStagedMemory(ctx: PublishMemoryContext): void {
     stagedBlindReplies, ownerItemExistedBefore, sourceHints, readEffective, onMemoryStage,
   } = ctx;
   const stmts = memoryStatements(db);
-  const letters = letterRows(stmts, stagedRows, readEffective);
+  const hasPendingSources = ctx.hasPendingSources ?? (stmts.hasPendingAny().get() !== undefined);
+  const hasDeliveryRows = ctx.hasDeliveryRows ?? (stmts.hasDomainRow().get('assignments.delivery') !== undefined);
+  const hasAssignmentRows = ctx.hasAssignmentRows ?? (stmts.hasDomainRow().get('assignments.assignment') !== undefined);
+  const letters = letterRows(stmts, stagedRows, readEffective, hasPendingSources, hasDeliveryRows);
   const canonTuple = (wId: string, key: string) => JSON.stringify([wId, key]);
 
   // Step 1: Allocate deterministic ordinals outside SAVEPOINT memory_pub so createdOrdinal survives rollback.
@@ -66,23 +71,29 @@ export function publishStagedMemory(ctx: PublishMemoryContext): void {
   const ownerItemCreates: { sortKey: string; ref: RowRef; value: Record<string, unknown> }[] = [];
   const otherChanges: { sortKey: string; domain: string; id: string; itemValue?: Record<string, unknown> }[] = [];
 
-  for (const { ref, next } of stagedRows.values()) {
+  for (const entry of stagedRows.values()) {
+    const { ref } = entry;
     if (ref.domain === 'conversations.message') {
-      if (!stmts.hasEntry().get('message', world.worldId, ref.id) && !stmts.findPendingMessage().get(ref.id)) {
-        msgCreates.push({ sortKey: canonTuple(world.worldId, ref.id), ref, value: next.value });
+      if (!stmts.hasEntry().get('message', world.worldId, ref.id) &&
+          (!hasPendingSources || !stmts.findPendingMessage().get(ref.id))) {
+        msgCreates.push({ sortKey: canonTuple(world.worldId, ref.id), ref, value: entry.next.value });
         continue;
       }
-    } else if (ref.domain === 'execution.finalEvidence' && next.value.kind === 'reply') {
-      const round = next.value.round as { attemptId?: unknown } | undefined;
-      if (round && typeof round.attemptId === 'string') {
-        const entryKey = JSON.stringify([round.attemptId, ref.id]);
-        if (!stmts.hasEntry().get('roundReply', world.worldId, entryKey)) {
-          roundReplyCreates.push({ sortKey: canonTuple(world.worldId, entryKey), ref, value: next.value, attemptId: round.attemptId });
-          continue;
+    } else if (ref.domain === 'execution.finalEvidence') {
+      const next = entry.next;
+      if (next.value.kind === 'reply') {
+        const round = next.value.round as { attemptId?: unknown } | undefined;
+        if (round && typeof round.attemptId === 'string') {
+          const entryKey = JSON.stringify([round.attemptId, ref.id]);
+          if (next.version === 1 || !stmts.hasEntry().get('roundReply', world.worldId, entryKey)) {
+            roundReplyCreates.push({ sortKey: canonTuple(world.worldId, entryKey), ref, value: next.value, attemptId: round.attemptId });
+            continue;
+          }
         }
       }
     } else if (ref.domain === 'owner-inbox.item') {
       const existed = ownerItemExistedBefore.get(ref.id) ?? false;
+      const next = entry.next;
       if (!existed && !stmts.hasEntry().get('ownerItem', world.worldId, ref.id)) {
         ownerItemCreates.push({ sortKey: canonTuple(world.worldId, ref.id), ref, value: next.value });
         continue;
@@ -196,9 +207,9 @@ export function publishStagedMemory(ctx: PublishMemoryContext): void {
     } }).session;
 
     const revealByMessageId = new Map<string, { conversationId: string; replyId: string }>();
-    for (const { ref, next } of stagedRows.values()) {
-      if (ref.domain === 'conversations.revealDelivery') {
-        const rd = next.value as { conversationId?: unknown; replyId?: unknown; mail?: { messageId?: unknown } };
+    for (const entry of stagedRows.values()) {
+      if (entry.ref.domain === 'conversations.revealDelivery') {
+        const rd = entry.next.value as { conversationId?: unknown; replyId?: unknown; mail?: { messageId?: unknown } };
         if (typeof rd.mail?.messageId === 'string' && typeof rd.conversationId === 'string' && typeof rd.replyId === 'string') {
           revealByMessageId.set(rd.mail.messageId, { conversationId: rd.conversationId, replyId: rd.replyId });
         }
@@ -264,7 +275,7 @@ export function publishStagedMemory(ctx: PublishMemoryContext): void {
 
       const delivery = findRowEffective<Delivery>(
         stagedRows, 'assignments.delivery', val => val.mail?.messageId === mail.messageId,
-        () => stmts.findDeliveryByMsg().get(mail.messageId) as { value_json?: unknown } | undefined,
+        hasDeliveryRows ? () => stmts.findDeliveryByMsg().get(mail.messageId) as { value_json?: unknown } | undefined : undefined,
       );
       if (delivery && sameWorld(delivery.mail.role, world) && delivery.commandId === mail.commandId) {
         const holder = holderOf(delivery.mail.role);
@@ -310,7 +321,7 @@ export function publishStagedMemory(ctx: PublishMemoryContext): void {
 
       const dispatch = findRowEffective<Assignment>(
         stagedRows, 'assignments.assignment', val => val.origin?.messageId === mail.messageId,
-        () => stmts.findAssignmentByMsg().get(mail.messageId) as { value_json?: unknown } | undefined,
+        hasAssignmentRows ? () => stmts.findAssignmentByMsg().get(mail.messageId) as { value_json?: unknown } | undefined : undefined,
       );
       if (dispatch && sameWorld(dispatch.origin.role, world) && dispatch.dispatchCommandId === mail.commandId) {
         const holder = holderOf(dispatch.origin.role);
@@ -486,10 +497,12 @@ export function publishStagedMemory(ctx: PublishMemoryContext): void {
       });
     }
 
-    for (const { ref, next } of stagedRows.values()) {
+    for (const entry of stagedRows.values()) {
+      const { ref } = entry;
       if (ref.domain === 'memory.roundSource') {
-        const source = next.value as unknown as OriginalSource;
-        if (stmts.hasOriginal().get(originalId({ holder: holderOf(source.holder), sourceId: source.sourceId }))) continue;
+        const source = entry.next.value as unknown as OriginalSource;
+        const roundRecId = originalId({ holder: holderOf(source.holder), sourceId: source.sourceId });
+        if (entry.next.version > 1 && stmts.hasOriginal().get(roundRecId)) continue;
         const ev = readEffective({ domain: 'execution.finalEvidence', id: source.sourceId })?.value as
           (OriginalSource & {
             kind: 'action' | 'result'; body: string; occurredAtMs: number; conversationId?: string;
@@ -533,9 +546,9 @@ export function publishStagedMemory(ctx: PublishMemoryContext): void {
       }
 
       if (ref.domain === 'approvals.approval') {
-        const approval = next.value as unknown as Approval;
+        const approval = entry.next.value as unknown as Approval;
         const action = readEffective({ domain: 'approvals.action', id: approval.actionId })?.value as ManagedAction | undefined;
-        if (next.version > 1 || (action && stmts.hasOriginal()
+        if (entry.next.version > 1 || (action && stmts.hasOriginal()
           .get(originalId({ holder: holderOf(action.binding.mailbox.role), sourceId: approval.approvalId })))) continue;
         if (!action) throw new Error(`Missing source approvals.action/${approval.actionId}`);
         const mailId = action.binding.mailbox.messageId;
@@ -570,7 +583,7 @@ export function publishStagedMemory(ctx: PublishMemoryContext): void {
       }
 
       if (ref.domain === 'approvals.decision') {
-        const decision = next.value as unknown as ApprovalDecision;
+        const decision = entry.next.value as unknown as ApprovalDecision;
         if (decision.outcome !== 'rejected') continue;
         const ownerDec = readEffective({ domain: 'owner.decision', id: decision.decisionId })?.value as
           { decidedAtMs?: number; commandId?: string } | undefined;
@@ -649,7 +662,6 @@ export function publishStagedMemory(ctx: PublishMemoryContext): void {
     });
 
     if (publications.length || blinds.length) {
-      const txAdapter = { world, readRow: readEffective };
       for (const b of blinds) {
         onMemoryStage?.({
           stage: 'blindReply',
@@ -663,20 +675,44 @@ export function publishStagedMemory(ctx: PublishMemoryContext): void {
         }, b.createdCommitSequence, b.createdOrdinal);
       }
 
-      // Phase 1: endpoints & mappings
+      // Phase 1: endpoints & mappings (`insertNewRow` skips pre-read when row is new; checks equality only on conflict).
+      const writtenOriginalIds = new Set<string>();
+      const seenOriginalValues = new Map<string, Record<string, unknown>>();
+      const writtenRelationIds = new Set<string>();
+      const seenRelationValues = new Map<string, Record<string, unknown>>();
       for (const pub of publications) {
         const manualKey = JSON.stringify(['memory.original', pub.record.recordId]);
-        if (!stagedRows.has(manualKey)) {
+        if (!stagedRows.has(manualKey) && !writtenOriginalIds.has(pub.record.recordId)) {
           onMemoryStage?.({
             stage: 'original',
             sourceId: pub.record.sourceId,
             recordId: pub.record.recordId,
             category: pub.category,
           });
-          const changes = appendOriginal(txAdapter, pub.record, []);
-          for (const row of changes.rows) {
-            const val = JSON.parse(JSON.stringify(row.next.value));
-            stmts.putRow.run(row.ref.domain, row.ref.id, row.next.version, JSON.stringify(val), commitSequence);
+          const origRec = pub.record as unknown as Record<string, unknown>;
+          seenOriginalValues.set(pub.record.recordId, origRec);
+          writtenOriginalIds.add(pub.record.recordId);
+          const info = stmts.insertNewRow.run(
+            'memory.original', pub.record.recordId, 1, JSON.stringify(origRec), commitSequence,
+          );
+          if (info.changes === 0) {
+            const existing = readEffective({ domain: 'memory.original', id: pub.record.recordId });
+            if (!isDeepStrictEqual(existing?.value, origRec)) {
+              throw new Error('Conflicting immutable memory source: ' + pub.record.recordId);
+            }
+          }
+        } else if (!stagedRows.has(manualKey)) {
+          onMemoryStage?.({
+            stage: 'original',
+            sourceId: pub.record.sourceId,
+            recordId: pub.record.recordId,
+            category: pub.category,
+          });
+          const origRec = pub.record as unknown as Record<string, unknown>;
+          const prevOrig = seenOriginalValues.get(pub.record.recordId)
+            ?? readEffective({ domain: 'memory.original', id: pub.record.recordId })?.value;
+          if (!isDeepStrictEqual(prevOrig, origRec)) {
+            throw new Error('Conflicting immutable memory source: ' + pub.record.recordId);
           }
         }
         if (pub.messageMap) writeMessageMapRow(stmts, pub.messageMap);
@@ -699,11 +735,33 @@ export function publishStagedMemory(ctx: PublishMemoryContext): void {
           recordId: pub.record.recordId,
           category: pub.category,
         });
-        const relChanges = appendOriginal(txAdapter, pub.record, pub.relations)
-          .rows.filter((r: { ref: RowRef }) => r.ref.domain === 'memory.relation');
-        for (const row of relChanges) {
-          if (!stagedRows.has(JSON.stringify(['memory.relation', row.ref.id]))) {
-            stmts.putRow.run(row.ref.domain, row.ref.id, row.next.version, JSON.stringify(row.next.value), commitSequence);
+        for (const rel of pub.relations) {
+          const relObj = rel as unknown as Record<string, unknown>;
+          const prevRel = seenRelationValues.get(rel.edgeId);
+          if (prevRel !== undefined) {
+            if (!isDeepStrictEqual(prevRel, relObj)) {
+              throw new Error('Conflicting immutable memory source: ' + rel.edgeId);
+            }
+            continue;
+          }
+          seenRelationValues.set(rel.edgeId, relObj);
+          const manualRelKey = JSON.stringify(['memory.relation', rel.edgeId]);
+          if (!stagedRows.has(manualRelKey) && !writtenRelationIds.has(rel.edgeId)) {
+            writtenRelationIds.add(rel.edgeId);
+            const info = stmts.insertNewRow.run(
+              'memory.relation', rel.edgeId, 1, JSON.stringify(relObj), commitSequence,
+            );
+            if (info.changes === 0) {
+              const existing = readEffective({ domain: 'memory.relation', id: rel.edgeId });
+              if (!isDeepStrictEqual(existing?.value, relObj)) {
+                throw new Error('Conflicting immutable memory source: ' + rel.edgeId);
+              }
+            }
+          } else {
+            const existing = readEffective({ domain: 'memory.relation', id: rel.edgeId });
+            if (!isDeepStrictEqual(existing?.value, relObj)) {
+              throw new Error('Conflicting immutable memory source: ' + rel.edgeId);
+            }
           }
         }
       }
@@ -713,6 +771,7 @@ export function publishStagedMemory(ctx: PublishMemoryContext): void {
   } catch (error) {
     if (db.isTransaction) db.exec('ROLLBACK TO memory_pub; RELEASE memory_pub');
     const errMsg = error instanceof Error ? error.message : String(error);
+    ctx.onPendingRecorded?.();
     recordPendingFromStaged(
       stmts, ctx, msgCreates, msgOrdinals, roundReplyCreates, replyOrdinals,
       blindCreates, blindOrdinals, otherOrdinals, errMsg,

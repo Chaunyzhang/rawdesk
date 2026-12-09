@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { orderedUuid } from '@rawdesk/command-runtime/round-ports';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { canonicalOwnerJSON } from '@rawdesk/command-runtime/owner-authorize';
@@ -20,7 +20,7 @@ import { checkRoleReadiness } from './role-readiness.js';
 import { prepareRoleSession, settingsFor, type RoleSelection } from './role-input.js';
 import type { LocalMail, LocalRoundDeps } from './round-admission.js';
 import { budgetFor } from './round-config.js';
-import { attemptRef, settleSummary, type MailIntent, type WakeRequest } from './wake.js';
+import { attemptRef, markFreshWakeRequest, settleSummary, type MailIntent, type WakeRequest } from './wake.js';
 
 export interface IdleRound {
   tree: OpenRoundV2['tree']; generation: number; proxyHeader: OpenRoundV2['header'];
@@ -55,7 +55,7 @@ function prepareSummaryInput({ options, db, idle, now = Date.now }: Pick<LocalRo
     settleSummary(tx, summary, { reason: 'sessionUnavailable' });
     return;
   }
-  const round = { role, attemptId: randomUUID(), roundId: randomUUID(), sessionId: seat.sessionId, occupancyGeneration: seat.occupancyGeneration };
+  const round = { role, attemptId: orderedUuid(), roundId: orderedUuid(), sessionId: seat.sessionId, occupancyGeneration: seat.occupancyGeneration };
   const installed = readInstalledPresets(tx);
   const canCarryCredentials = installed.length > 0
     ? (scope.scope === 'world' ? canCarryCredentialGrant(installed, { kind: 'world' }) : readNodeScopeCapabilities(tx, scope.scopeId)?.canCarryCredential ?? false)
@@ -75,17 +75,17 @@ function prepareSummaryInput({ options, db, idle, now = Date.now }: Pick<LocalRo
   }
   const resume = last && { vendorSessionId: last.vendorSessionId, generation: last.vendorConnectionGeneration + 1 };
   const input = appointedInput(settingsFor(tx, role, selected), account);
-  const request: WakeRequest = {
+  const request: WakeRequest = markFreshWakeRequest({
     round, ...(resume && { resume }), summary: { handoffId: summary.handoffId, nowMs: now() },
-    tree: reuse?.tree ?? { treeId: randomUUID(), launchId: randomUUID(), treeGeneration: 1 },
+    tree: reuse?.tree ?? { treeId: orderedUuid(), launchId: orderedUuid(), treeGeneration: 1 },
     workspace, ...(config.account && { launchProfile: config }), credentialRefs: Object.keys(credentials), estimate: {
-      intentId: randomUUID(), currency: config.currency,
+      intentId: orderedUuid(), currency: config.currency,
       estimatedMicros: config.estimatedMicros, ...(config.estimatedCredits && { estimatedCredits: config.estimatedCredits }), windows: config.windows, basis: {
         kind: 'estimated', observedAtMs: Date.now(), confidence: 'low',
         reason: '本机 Agent 的轮前用量预估', sourceRef: config.estimateSource,
       },
     },
-  };
+  });
   const budget = budgetFor();
   const finish = (intent: MailIntent) => {
     const ref = accountProfileSnapshotRef(config);
@@ -158,7 +158,7 @@ export function prepareLocalInput({ options, db, idle, now }: Pick<LocalRoundDep
     driverVersion: config.driverVersion, grantVersion: 0, ruleVersion: 0,
   }, { hotReload: false, ...(appointed && !config.officialDefaultModel && { selectedModel: model }) });
   if (!holder) return;
-  const round = unsent?.round ?? { role, attemptId: randomUUID(), roundId: randomUUID(),
+  const round = unsent?.round ?? { role, attemptId: orderedUuid(), roundId: orderedUuid(),
     sessionId: holder.sessionId, occupancyGeneration: holder.occupancyGeneration };
   const bound = prior?.binding ?? tx.readRow({ domain: 'occupancy.current', id: role.roleId })?.value;
   if (!bound || typeof bound.model !== 'string' || bound.accountRef !== config.accountRef || bound.accountConfigVersion !== config.accountConfigVersion ||
@@ -187,15 +187,16 @@ export function prepareLocalInput({ options, db, idle, now }: Pick<LocalRoundDep
   }
   const request: WakeRequest = {
     round, ...(resume && { resume }), ...(trigger && { occurrence: trigger }), ...(mailWake && { mailSelection: mailWake }),
-    tree: unsent?.tree ?? reuse?.tree ?? { treeId: randomUUID(), launchId: randomUUID(), treeGeneration: 1 },
+    tree: unsent?.tree ?? reuse?.tree ?? { treeId: orderedUuid(), launchId: orderedUuid(), treeGeneration: 1 },
     workspace, roleInput: input, ...(appointed && { launchProfile: config }), credentialRefs: Object.keys(credentials), estimate: {
-      intentId: unsent?.intentId ?? randomUUID(), currency: config.currency,
+      intentId: unsent?.intentId ?? orderedUuid(), currency: config.currency,
       estimatedMicros: config.estimatedMicros, ...(config.estimatedCredits && { estimatedCredits: config.estimatedCredits }), windows: config.windows, basis: {
         kind: 'estimated', observedAtMs: Date.now(), confidence: 'low',
         reason: '本机 Agent 的轮前用量预估', sourceRef: config.estimateSource,
       },
     },
   };
+  if (!unsent) markFreshWakeRequest(request);
   const budget = budgetFor();
   const finish = (intent: MailIntent) => {
     const ref = accountProfileSnapshotRef(config);
@@ -243,7 +244,7 @@ export function preparePeerInput(db: DatabaseSync, tx: WriteTransaction, role: R
   if (!holder || holder.occupancyGeneration !== seat.occupancyGeneration ||
       bound?.accountConfigVersion !== (unsent ? seat.accountConfigVersion : profile.accountConfigVersion)) return;
   const round = unsent?.round ?? { role, sessionId: holder.sessionId, occupancyGeneration: holder.occupancyGeneration,
-    roundId: randomUUID(), attemptId: randomUUID() };
-  const tree = unsent?.tree ?? { launchId: randomUUID(), treeId: randomUUID(), treeGeneration: 1 };
+    roundId: orderedUuid(), attemptId: orderedUuid() };
+  const tree = unsent?.tree ?? { launchId: orderedUuid(), treeId: orderedUuid(), treeGeneration: 1 };
   return { account, profile, estimate, windows, input, round, tree };
 }

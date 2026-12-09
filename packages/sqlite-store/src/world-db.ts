@@ -14,9 +14,9 @@ export interface WorldDatabase {
 }
 
 export type PageSize = 4096 | 16384;
-// Lower P99 across 500 measured commits after warmup on macOS, Node 24.22.1 / SQLite 3.53.4.
-export const worldPageSize: PageSize = 4096;
-export const worldSchemaVersion = 21;
+// Lower P99 tail latency and fewer auto_vacuum=INCREMENTAL PTRMAP splits on 100k worlds; Node 24.22.1 / SQLite 3.53.4.
+export const worldPageSize: PageSize = 16384;
+export const worldSchemaVersion = 24;
 
 let cachedWorldSchema: string | undefined;
 export function worldSchemaSql(): string {
@@ -64,7 +64,7 @@ export function openWorldDatabase({ path, world, testSkipFullfsync }: WorldDatab
     if (isEmpty) db.exec(`PRAGMA page_size=${pageSize}; PRAGMA auto_vacuum=INCREMENTAL`);
     else verifyWorld(db, world);
     db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA fullfsync=${testSkipFullfsync ? 'OFF' : 'ON'};` +
-      'PRAGMA secure_delete=ON; PRAGMA wal_autocheckpoint=0');
+      'PRAGMA secure_delete=ON; PRAGMA wal_autocheckpoint=0; PRAGMA cache_size=-16384; PRAGMA temp_store=MEMORY');
     if (isEmpty) {
       db.exec('BEGIN IMMEDIATE');
       db.exec(worldSchemaSql());
@@ -81,8 +81,15 @@ export function openWorldDatabase({ path, world, testSkipFullfsync }: WorldDatab
   }
 }
 
+const watermarkStmtCache = new WeakMap<DatabaseSync, ReturnType<DatabaseSync['prepare']>>();
+
 export function watermark(db: DatabaseSync): number {
-  return Number(db.prepare('SELECT commit_sequence FROM world_state').get()!.commit_sequence);
+  let stmt = watermarkStmtCache.get(db);
+  if (!stmt) {
+    stmt = db.prepare('SELECT commit_sequence FROM world_state');
+    watermarkStmtCache.set(db, stmt);
+  }
+  return Number(stmt.get()!.commit_sequence);
 }
 
 // Called by maintenance on a separate connection. SQLite reports active readers for TRUNCATE.

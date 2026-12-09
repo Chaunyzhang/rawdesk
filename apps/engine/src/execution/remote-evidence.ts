@@ -1,6 +1,7 @@
 import { sendWaitingReason } from './peer-mail-read.js';
-import type { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync, StatementSync } from 'node:sqlite';
 import { isDeepStrictEqual as equal } from 'node:util';
+import { watermark } from '@rawdesk/sqlite-store/world-db';
 import { approvalIdFor } from '@rawdesk/approvals/decision';
 import type { StoredReservation } from '@rawdesk/budget/reserve';
 import type { ActionResult, Approval, ApprovalDecision, ManagedAction } from '@rawdesk/contracts/approval';
@@ -35,12 +36,37 @@ type GrantSelection = { world: WorldAddress; round: RoundRef; execution: Instanc
   resources: { credentialRef: string; resourceKind: 'credential' | 'browserIdentity'; version: number }[] };
 
 // Called by the original activity reader in its read transaction.
-export function remoteActivity(db: DatabaseSync, world: WorldAddress, viewer: ConversationViewer) {
+export function remoteActivity(db: DatabaseSync, world: WorldAddress, viewer: ConversationViewer,
+  options?: { staticSnapshot?: boolean }) {
   const trusted = viewer.author.kind === 'owner' && viewer.trustedOwner;
+  const staticSnapshot = options?.staticSnapshot === true;
   const byKey = db.prepare('SELECT version, value_json FROM current_rows WHERE domain=? AND id=?');
-  const byRound = (domain: string, path: string, id: string) => db.prepare(
-    `SELECT id, value_json FROM current_rows WHERE domain=? AND value_json ->> '${path}'=? ORDER BY commit_sequence,id`
-  ).all(domain, id);
+  const byRoundStmts = new Map<string, StatementSync>();
+  const byRound = (domain: string, path: string, id: string) => {
+    const key = domain + '\0' + path;
+    let stmt = byRoundStmts.get(key);
+    if (!stmt) {
+      stmt = db.prepare(`SELECT id, value_json FROM current_rows WHERE domain=? AND value_json ->> '${path}'=? ORDER BY commit_sequence,id`);
+      byRoundStmts.set(key, stmt);
+    }
+    return stmt.all(domain, id);
+  };
+  const hasAnyRemoteLaunchStmt = db.prepare("SELECT 1 FROM current_rows WHERE domain='execution.remoteLaunch' LIMIT 1");
+  const totalChangesStmt = db.prepare('SELECT total_changes() AS n');
+  let cachedLaunchWm = -1;
+  let cachedLaunchTc = -1;
+  let cachedHasLaunch: boolean | undefined;
+  const hasRemoteLaunch = () => {
+    if (staticSnapshot && cachedHasLaunch !== undefined) return cachedHasLaunch;
+    const wm = staticSnapshot ? 0 : watermark(db);
+    const tc = !staticSnapshot && db.isTransaction ? Number(totalChangesStmt.get()!.n) : 0;
+    if (cachedHasLaunch === undefined || (!staticSnapshot && (wm !== cachedLaunchWm || tc !== cachedLaunchTc))) {
+      cachedLaunchWm = wm;
+      cachedLaunchTc = tc;
+      cachedHasLaunch = hasAnyRemoteLaunchStmt.get() !== undefined;
+    }
+    return cachedHasLaunch;
+  };
   const read = <T>(domain: string, id: string): T | undefined => {
     const row = byKey.get(domain, id);
     return row && JSON.parse(String(row.value_json)) as T;
@@ -51,6 +77,7 @@ export function remoteActivity(db: DatabaseSync, world: WorldAddress, viewer: Co
   } };
 
   function readRoleEvidence(role: RoleAddress, round: RoundRef, reader: Reader) {
+    if (!hasRemoteLaunch()) return;
     const id = round.attemptId;
     const launch = read<Launch>('execution.remoteLaunch', id);
     if (!launch || !equal(role, round.role) || !equal(round, launch.permit.binding.round)) return;
@@ -202,6 +229,7 @@ export function remoteActivity(db: DatabaseSync, world: WorldAddress, viewer: Co
   function projectEvent(event: ActivityEvent, reader: Reader, firstPage: boolean) {
     if (event.kind === 'devices.deliveryChanged') return deliveryEvent(event, reader, firstPage);
     if (firstPage && event.kind === 'round.dispatch' && typeof event.data.attemptId === 'string' && 'roleId' in event.target) {
+      if (!hasRemoteLaunch()) return event;
       const intent = read<MailIntent>('execution.mailIntent', event.data.attemptId);
       if (intent && intent.commandId === event.commandId) {
         const evidence = readRoleEvidence(event.target as RoleAddress, intent.round, reader);

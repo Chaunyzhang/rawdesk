@@ -34,6 +34,10 @@ export interface PublishMemoryContext {
   onMemoryStage?: ((event: MemoryStageEvent) => void) | undefined;
   // Ordinals the writer already gave this commit's letter completions.
   firstOrdinal?: number;
+  hasPendingSources?: boolean;
+  hasDeliveryRows?: boolean;
+  hasAssignmentRows?: boolean;
+  onPendingRecorded?: () => void;
 }
 
 /** Looks up a row first in staged transaction writes, then in the backing SQLite fallback query. */

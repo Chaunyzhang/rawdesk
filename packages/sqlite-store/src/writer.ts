@@ -163,6 +163,7 @@ export function createTransactionEngine(
   const receipt = db.prepare(`SELECT request_digest, receipt_json FROM command_receipts
     WHERE world_id=? AND source_device_id=? AND principal=? AND subject_id=? AND source_generation=? AND command_id=?`);
   const putRow = stmts.putRow;
+  const insertNewRow = stmts.insertNewRow;
   const putEvent = db.prepare('INSERT INTO events(event_id, commit_sequence, event_json) VALUES (?, ?, ?)');
   const putAction = db.prepare(`INSERT INTO outbox(action_id, command_id, kind, payload_json, commit_sequence)
     VALUES (?, ?, ?, ?, ?)`);
@@ -178,6 +179,88 @@ export function createTransactionEngine(
   const replacedReceipt = db.prepare(`UPDATE command_receipts SET receipt_json=? WHERE world_id=? AND source_device_id=?
     AND principal=? AND subject_id=? AND source_generation=? AND command_id=? AND request_digest=?`);
   const advance = db.prepare('UPDATE world_state SET commit_sequence=? WHERE singleton=1');
+  const cacheStamp = db.prepare('SELECT (SELECT commit_sequence FROM world_state) AS seq, data_version AS dv, total_changes() AS tc FROM pragma_data_version');
+
+  type CachedRow = { version: number; valueJson: string };
+  const TRIGGER_INVALIDATED_DOMAINS: Record<string, readonly string[]> = {
+    'conversations.membership': ['conversations.membershipVersion'],
+    'owner-inbox.item': ['owner-inbox.time'],
+    'owner-inbox.systemDetails': ['owner-inbox.time'],
+    'budget.ledger': ['owner-inbox.item', 'owner-inbox.time'],
+    'occupancy.accountBinding': ['owner-inbox.item', 'owner-inbox.time', 'occupancy.agentBinding', 'occupancy.agentLoginRoute'],
+    'occupancy.accountStatus': ['owner-inbox.item', 'owner-inbox.time'],
+  };
+  const committedCache = new Map<string, Map<string, CachedRow | null>>();
+  const knownDomainNonEmpty = new Map<string, boolean>();
+  let cachedCount = 0;
+  let verifiedDv = -1;
+  let verifiedTc = -1;
+  let pendingMayExist = true;
+
+  const cacheSet = (domain: string, id: string, entry: CachedRow | null) => {
+    let byId = committedCache.get(domain);
+    if (!byId) {
+      byId = new Map<string, CachedRow | null>();
+      committedCache.set(domain, byId);
+    }
+    if (!byId.has(id)) cachedCount++;
+    byId.set(id, entry);
+  };
+  const invalidateDomain = (domain: string) => {
+    const prev = committedCache.get(domain);
+    if (prev) {
+      cachedCount -= prev.size;
+      committedCache.delete(domain);
+    }
+  };
+  const invalidateTriggerTargets = (domain: string) => {
+    const targets = TRIGGER_INVALIDATED_DOMAINS[domain];
+    if (!targets) return;
+    for (const target of targets) {
+      if (knownDomainNonEmpty.get(target) === false) knownDomainNonEmpty.delete(target);
+      invalidateDomain(target);
+    }
+  };
+  const clearCache = () => {
+    committedCache.clear();
+    knownDomainNonEmpty.clear();
+    cachedCount = 0;
+    verifiedDv = -1;
+    verifiedTc = -1;
+    pendingMayExist = true;
+  };
+  const readStamp = () => {
+    const r = cacheStamp.get() as { seq: number; dv: number; tc: number };
+    return { seq: Number(r.seq), dv: Number(r.dv), tc: Number(r.tc) };
+  };
+  const syncCacheBeforeTx = (dv: number, tc: number) => {
+    if (dv !== verifiedDv || tc !== verifiedTc || cachedCount > 2048) {
+      committedCache.clear();
+      cachedCount = 0;
+      if (dv !== verifiedDv || tc !== verifiedTc) {
+        knownDomainNonEmpty.clear();
+        pendingMayExist = true;
+      }
+    }
+  };
+  const hasPendingSourcesNow = () => {
+    if (!pendingMayExist) return false;
+    pendingMayExist = stmts.hasPendingAny().get() !== undefined;
+    return pendingMayExist;
+  };
+  const domainHasCommittedRows = (domain: string) => {
+    let nonEmpty = knownDomainNonEmpty.get(domain);
+    if (nonEmpty === undefined) {
+      nonEmpty = stmts.hasDomainRow().get(domain) !== undefined;
+      knownDomainNonEmpty.set(domain, nonEmpty);
+    }
+    return nonEmpty;
+  };
+  const markCacheVerified = () => {
+    const { dv, tc } = readStamp();
+    verifiedDv = dv;
+    verifiedTc = tc;
+  };
 
   const roleNodes = lazy(db, `SELECT id FROM current_rows n WHERE domain='organization.business'
     AND EXISTS (SELECT 1 FROM json_each(n.value_json, '$.organization.values.relations') e
@@ -234,7 +317,12 @@ export function createTransactionEngine(
     caller: AuthenticatedCaller,
     commitSequence: number,
     run: (tx: WriteTransaction) => Receipt<Result>,
+    precheckedCache = false,
   ): { result: Receipt<Result>; changed: boolean } {
+    if (!precheckedCache) {
+      const { dv, tc } = readStamp();
+      syncCacheBeforeTx(dv, tc);
+    }
     let changed = false;
     // Letter completions take the commit's first ordinals; their transaction creates no facts.
     let completions = 0;
@@ -244,16 +332,25 @@ export function createTransactionEngine(
     const ownerItemExistedBefore = new Map<string, boolean>();
     const sourceHints = new Map<string, MemorySourceContext>();
 
+    const readRawCommitted = (domain: string, id: string): CachedRow | null => {
+      const byId = committedCache.get(domain);
+      if (byId && byId.has(id)) return byId.get(id)!;
+      if (!domainHasCommittedRows(domain)) return null;
+      const row = read.get(domain, id);
+      const entry = row ? { version: Number(row.version), valueJson: String(row.value_json) } : null;
+      cacheSet(domain, id, entry);
+      return entry;
+    };
+
     const rowKey = (domain: string, id: string) => JSON.stringify([domain, id]);
+    const readCommitted = (ref: RowRef): VersionedRow | undefined => {
+      const entry = readRawCommitted(ref.domain, ref.id);
+      return entry ? { version: entry.version, value: JSON.parse(entry.valueJson) } : undefined;
+    };
     const readEffective = (ref: RowRef): VersionedRow | undefined => {
       const staged = stagedRows.get(rowKey(ref.domain, ref.id));
       if (staged) return staged.next;
-      const row = read.get(ref.domain, ref.id);
-      return row && { version: Number(row.version), value: JSON.parse(String(row.value_json)) };
-    };
-    const readCommitted = (ref: RowRef): VersionedRow | undefined => {
-      const row = read.get(ref.domain, ref.id);
-      return row && { version: Number(row.version), value: JSON.parse(String(row.value_json)) };
+      return readCommitted(ref);
     };
 
     const tx: WriteTransaction = {
@@ -589,30 +686,55 @@ export function createTransactionEngine(
               stagedBlindReplies.set(blindKey, JSON.parse(JSON.stringify(value)));
               continue;
             }
+            const key = rowKey(ref.domain, ref.id);
+            const rawVal = next.value;
+            const serializedNext = JSON.stringify(rawVal);
+            let insertedNew = false;
             if (expectedVersion !== undefined) {
-              const cur = tx.readRow(ref)?.version ?? 0;
-              if (cur !== expectedVersion) {
-                throw new RowVersionConflict(`${ref.domain}/${ref.id}`);
-              }
-              if (ref.domain === 'conversations.message' && expectedVersion === 0) {
-                const used = stmts.findMappedMessage().get(ref.id) || stmts.findPendingMessage().get(ref.id);
-                if (used) throw new RowVersionConflict(`${ref.domain}/${ref.id}`);
+              const byId = committedCache.get(ref.domain);
+              const cacheKnown = stagedRows.has(key) || (byId !== undefined && byId.has(ref.id));
+              if (expectedVersion === 0 && !cacheKnown) {
+                if (ref.domain === 'conversations.message') {
+                  const used = stmts.findMappedMessage().get(ref.id) || (hasPendingSourcesNow() && stmts.findPendingMessage().get(ref.id));
+                  if (used) throw new RowVersionConflict(`${ref.domain}/${ref.id}`);
+                }
+                if (insertNewRow.run(ref.domain, ref.id, next.version, serializedNext, commitSequence).changes !== 1) {
+                  throw new RowVersionConflict(`${ref.domain}/${ref.id}`);
+                }
+                insertedNew = true;
+              } else {
+                const cur = tx.readRow(ref)?.version ?? 0;
+                if (cur !== expectedVersion) {
+                  throw new RowVersionConflict(`${ref.domain}/${ref.id}`);
+                }
+                if (ref.domain === 'conversations.message' && expectedVersion === 0) {
+                  const used = stmts.findMappedMessage().get(ref.id) || (hasPendingSourcesNow() && stmts.findPendingMessage().get(ref.id));
+                  if (used) throw new RowVersionConflict(`${ref.domain}/${ref.id}`);
+                }
               }
             }
             if (ref.domain === 'owner-inbox.item' && !ownerItemExistedBefore.has(ref.id)) {
-              ownerItemExistedBefore.set(ref.id, read.get('owner-inbox.item', ref.id) !== undefined);
+              ownerItemExistedBefore.set(ref.id, insertedNew ? false : readRawCommitted('owner-inbox.item', ref.id) !== null);
             }
-            const storedNext = JSON.parse(JSON.stringify(next.value)) as Record<string, unknown>;
-            const prevForReview = ref.domain === 'organization.worker' || ref.domain === 'conversations.roundDelivery' ||
-              ref.domain === 'execution.mailInput' ? readCommitted(ref) : undefined;
-            const closedWorkerTransition = ref.domain === 'organization.worker' && storedNext.archived === true &&
+            const prevForReview = !insertedNew && (ref.domain === 'organization.worker' || ref.domain === 'conversations.roundDelivery' ||
+              ref.domain === 'execution.mailInput') ? readCommitted(ref) : undefined;
+            const closedWorkerTransition = ref.domain === 'organization.worker' && rawVal.archived === true &&
               prevForReview?.value.archived !== true;
             const closedWorkerReconciled = (ref.domain === 'conversations.roundDelivery' &&
-                prevForReview?.value.state === 'needsReconciliation' && storedNext.state !== 'needsReconciliation') ||
+                prevForReview?.value.state === 'needsReconciliation' && rawVal.state !== 'needsReconciliation') ||
               (ref.domain === 'execution.mailInput' && typeof prevForReview?.value.attemptId === 'string' &&
-                storedNext.attemptId == null);
-            putRow.run(ref.domain, ref.id, next.version, JSON.stringify(storedNext), commitSequence);
-            stagedRows.set(rowKey(ref.domain, ref.id), { ref, next: { version: next.version, value: storedNext } });
+                rawVal.attemptId == null);
+            if (!insertedNew) putRow.run(ref.domain, ref.id, next.version, serializedNext, commitSequence);
+            knownDomainNonEmpty.set(ref.domain, true);
+            cacheSet(ref.domain, ref.id, { version: next.version, valueJson: serializedNext });
+            invalidateTriggerTargets(ref.domain);
+            let parsedNext: VersionedRow | undefined;
+            stagedRows.set(key, {
+              ref,
+              get next() {
+                return (parsedNext ??= { version: next.version, value: JSON.parse(serializedNext) as Record<string, unknown> });
+              },
+            });
             if (closedWorkerTransition) {
               enqueueClosedWorkerMailReviews().run(ref.id, world.worldId, world.deviceId, world.instanceId);
             } else if (closedWorkerReconciled) {
@@ -628,10 +750,16 @@ export function createTransactionEngine(
               throw new RowVersionConflict(`${ref.domain}/${ref.id}`);
             }
             deleteFact.run(ref.domain, ref.id);
+            cacheSet(ref.domain, ref.id, null);
+            invalidateTriggerTargets(ref.domain);
             stagedRows.delete(rowKey(ref.domain, ref.id));
           }
           for (const event of changes.events ?? []) {
             putEvent.run(event.eventId, commitSequence, JSON.stringify({ ...event, commitSequence }));
+            if (event.kind === 'budget.threshold') {
+              if (knownDomainNonEmpty.get('owner-inbox.budgetActive') === false) knownDomainNonEmpty.delete('owner-inbox.budgetActive');
+              invalidateDomain('owner-inbox.budgetActive');
+            }
             stagedEvents.push(event);
           }
           for (const action of changes.outbox ?? []) {
@@ -646,6 +774,7 @@ export function createTransactionEngine(
         } catch (error) {
           // A conditional write may fail after earlier changes in the same decision.
           if (db.isTransaction) db.exec('ROLLBACK TO domain_changes; RELEASE domain_changes');
+          clearCache();
           throw error;
         }
       },
@@ -690,6 +819,9 @@ export function createTransactionEngine(
     if (!changed) return { result, changed: false };
 
     const nowMs = (options.now ?? Date.now)();
+    const hasPending = hasPendingSourcesNow();
+    const hasDeliveries = domainHasCommittedRows('assignments.delivery');
+    const hasAssignments = domainHasCommittedRows('assignments.assignment');
     publishStagedMemory({
       db,
       world,
@@ -705,11 +837,20 @@ export function createTransactionEngine(
       readEffective,
       onMemoryStage: options.onMemoryStage,
       firstOrdinal: completions,
+      hasPendingSources: hasPending,
+      hasDeliveryRows: hasDeliveries,
+      hasAssignmentRows: hasAssignments,
+      onPendingRecorded: () => { pendingMayExist = true; },
     });
+    invalidateDomain('memory.original');
+    invalidateDomain('memory.relation');
+    if (knownDomainNonEmpty.get('memory.original') === false) knownDomainNonEmpty.delete('memory.original');
+    if (knownDomainNonEmpty.get('memory.relation') === false) knownDomainNonEmpty.delete('memory.relation');
+    if (!precheckedCache) markCacheVerified();
     return { result, changed: true };
   }
 
-  return { runInActiveTransaction, advance };
+  return { runInActiveTransaction, advance, readStamp, syncCacheBeforeTx, markCacheVerified, clearCache };
 }
 
 export function worldTransactions(
@@ -733,15 +874,17 @@ export function worldTransactions(
       let commitCalledAtMs = lockAcquiredAtMs;
       let commitReturnedAtMs = lockAcquiredAtMs;
       try {
-        const seq = watermark(db) + 1;
-        const outcome = engine.runInActiveTransaction(command, caller, seq, run);
+        const { seq, dv, tc } = engine.readStamp();
+        engine.syncCacheBeforeTx(dv, tc);
+        const outcome = engine.runInActiveTransaction(command, caller, seq + 1, run, true);
         if (outcome.changed) {
-          engine.advance.run(seq);
+          engine.advance.run(seq + 1);
           commitCalledAtMs = monotonicNow(lockAcquiredAtMs);
           db.exec('COMMIT');
           commitReturnedAtMs = monotonicNow(commitCalledAtMs);
           committed = true;
-          commitSequence = seq;
+          commitSequence = seq + 1;
+          engine.markCacheVerified();
         } else {
           commitCalledAtMs = monotonicNow(lockAcquiredAtMs);
           db.exec('ROLLBACK');
@@ -754,6 +897,7 @@ export function worldTransactions(
           db.exec('ROLLBACK');
           commitReturnedAtMs = monotonicNow(commitCalledAtMs);
         }
+        engine.clearCache();
         throw error;
       } finally {
         options.onTransactionTiming?.({
@@ -797,6 +941,7 @@ export function batchWorldTransactions(
     if (inBatch) {
       if (dirty) engine.advance.run(seq);
       db.exec('COMMIT');
+      engine.markCacheVerified();
       inBatch = false;
       dirty = false;
     }
@@ -817,12 +962,15 @@ export function batchWorldTransactions(
           seq = nextSeq;
           dirty = true;
           db.exec('RELEASE cmd_tx');
+          engine.markCacheVerified();
         } else {
           db.exec('ROLLBACK TO cmd_tx; RELEASE cmd_tx');
+          engine.clearCache();
         }
         return outcome.result;
       } catch (error) {
         if (db.isTransaction) db.exec('ROLLBACK TO cmd_tx; RELEASE cmd_tx');
+        engine.clearCache();
         throw error;
       }
     },

@@ -248,10 +248,11 @@ export function recoverWakeWork(db: DatabaseSync, nowMs: number) {
     ORDER BY value_json ->> '$.dueAtMs', id`).all(nowMs).map(row => JSON.parse(String(row.value_json)));
   const mail: RoleAddress[] = db.prepare(`SELECT value_json -> '$.recipient' AS role FROM current_rows
     WHERE domain='wakeups.mail' AND value_json ->> '$.status'='pending' ORDER BY id`).all().map(row => JSON.parse(String(row.role)));
-  const unsent = db.prepare(`SELECT a.id AS id FROM outbox action JOIN current_rows a
-    ON a.domain='occupancy.attempt' AND a.id=action.payload_json ->> '$.attemptId'
-    WHERE action.kind IN ('execution.openRound', 'execution.openOccurrence')
+  const unsent = db.prepare(`SELECT a.id AS id FROM current_rows a CROSS JOIN outbox action
+    ON CAST(action.payload_json ->> '$.attemptId' AS TEXT)=a.id
+    WHERE a.domain='occupancy.attempt'
       AND a.value_json ->> '$.state'='starting' AND a.value_json ->> '$.inputState'='intentRecorded'
+      AND action.kind IN ('execution.openRound', 'execution.openOccurrence')
       AND ${activeWorkerSql("a.value_json ->> '$.binding.round.role.roleId'")}
     ORDER BY action.commit_sequence, a.id`)
     .all().map(row => String(row.id));

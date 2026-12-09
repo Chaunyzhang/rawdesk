@@ -37,7 +37,7 @@ it('preserves the original order and approval, and joins the same remote attempt
     put('owner-inbox.item', itemId, item, 8);
     put('approvals.approval', approvalId, approval, 8);
 
-    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(21);
+    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(24);
     for (const [domain, id, value] of [
       ['assignments.assignment', order.assignmentId, order], ['approvals.action', actionId, action],
       ['approvals.approval', approvalId, approval], ['owner-inbox.item', itemId, item],

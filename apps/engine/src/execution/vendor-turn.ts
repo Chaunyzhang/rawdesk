@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { orderedUuid } from '@rawdesk/command-runtime/round-ports';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { canonicalOwnerJSON } from '@rawdesk/command-runtime/owner-authorize';
@@ -233,14 +234,14 @@ export function prepareAdoption({ db, idle, prepareWake, now = Date.now }: Adopt
     ? (scope.scope === 'world' ? canCarryCredentialGrant(installed, { kind: 'world' }) : readNodeScopeCapabilities(tx, scope.scopeId)?.canCarryCredential ?? false)
     : scope.scope === 'node';
   const credentials = canCarryCredentials ? profile.credentials?.[scope.scope === 'world' ? 'world' : scope.scopeId] ?? {} : {};
-  const round = unsent?.round ?? { role, attemptId: randomUUID(), roundId: randomUUID(), sessionId: seat.sessionId,
+  const round = unsent?.round ?? { role, attemptId: orderedUuid(), roundId: orderedUuid(), sessionId: seat.sessionId,
     occupancyGeneration: seat.occupancyGeneration };
   const request: WakeRequest = {
     round, tree: row.tree, workspace, ...(parent.intent.launchProfile && { launchProfile: parent.intent.launchProfile }),
     credentialRefs: Object.keys(credentials), vendorTurn: { id: vendorTurnId, parentRound: row.parentRound, scope,
       commandId: parent.intent.commandId },
     estimate: {
-      intentId: unsent?.intentId ?? randomUUID(), currency: profile.currency, estimatedMicros: profile.estimatedMicros,
+      intentId: unsent?.intentId ?? orderedUuid(), currency: profile.currency, estimatedMicros: profile.estimatedMicros,
       ...(profile.estimatedCredits && { estimatedCredits: profile.estimatedCredits }), windows: profile.windows,
       basis: { kind: 'estimated', observedAtMs: now(), confidence: 'low', reason: '本机 Agent 的轮前用量预估', sourceRef: profile.estimateSource },
     },

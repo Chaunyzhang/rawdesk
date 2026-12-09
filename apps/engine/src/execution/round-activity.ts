@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync, StatementSync } from 'node:sqlite';
 import type { ActivityEvent, Message, RoleAddress } from '@rawdesk/contracts/base';
 import type { ManagedAction } from '@rawdesk/contracts/approval';
 import type { ActivityDetail, OriginalRecord, ReadRoundsParams, RoundActivityItem, RoundActivitySnapshot, RoundActivityView, VendorTurnCause } from '@rawdesk/contracts/original';
@@ -16,9 +16,36 @@ import { attemptBatchesSql, attemptBatchKeys, attemptRef, intentRef, put, type R
 
 type Event = Omit<ActivityEvent, 'commitSequence'> & { commitSequence?: number };
 
+type ControlStmts = {
+  mappedByMsg: StatementSync;
+  originalAuthor: StatementSync;
+  pendingByMsg: StatementSync;
+  interruptReceipt: StatementSync;
+};
+const controlStmtsCache = new WeakMap<DatabaseSync, ControlStmts>();
+function controlStmts(db: DatabaseSync): ControlStmts {
+  let cached = controlStmtsCache.get(db);
+  if (!cached) {
+    cached = {
+      mappedByMsg: db.prepare(`SELECT record_id, conversation_id, sender_json
+        FROM memory_message_map WHERE message_id=?`),
+      originalAuthor: db.prepare(`SELECT value_json ->> '$.author' AS author FROM current_rows
+        WHERE domain='memory.original' AND id=?`),
+      pendingByMsg: db.prepare(`SELECT record_id, conversation_id, payload_json FROM memory_pending_sources
+        WHERE message_id=? AND category IN ('message','assignment','delivery','correction') LIMIT 1`),
+      interruptReceipt: db.prepare(`SELECT principal,subject_id FROM command_receipts
+        WHERE command_id=? AND request_json ->> '$.method'='occupancy.interrupt'
+          AND request_json ->> '$.params.round.attemptId'=? LIMIT 1`),
+    };
+    controlStmtsCache.set(db, cached);
+  }
+  return cached;
+}
+
 // Anchor the exact committed transition in the same source feed as driver reports.
 // Memory indexes the anchor independently of the originating business transaction.
 export function collectControlEvent(db: DatabaseSync, tx: WriteTransaction, event: Event, caller: AuthenticatedCaller, observedAtMs: number) {
+  const cs = controlStmts(db);
   let round: RoundRef | undefined;
   let mail: Message | undefined;
   let approval: ManagedAction | undefined;
@@ -29,8 +56,7 @@ export function collectControlEvent(db: DatabaseSync, tx: WriteTransaction, even
   let mailContext: { sender?: Message['sender']; conversationId?: string } | undefined;
   if (event.kind === 'conversations.roundDelivery' && event.causeId) {
     mail = tx.readRow({ domain: 'conversations.message', id: event.causeId })?.value as Message | undefined;
-    const mapped = db.prepare(`SELECT record_id, conversation_id, sender_json
-      FROM memory_message_map WHERE message_id=?`).get(event.causeId) as {
+    const mapped = cs.mappedByMsg.get(event.causeId) as {
       record_id?: unknown; conversation_id?: unknown; sender_json?: unknown;
     } | undefined;
     if (mail) {
@@ -40,8 +66,7 @@ export function collectControlEvent(db: DatabaseSync, tx: WriteTransaction, even
         : originalId(messageSource(db, tx.world, mail.messageId));
     } else if (mapped?.record_id) {
       mailRecordId = String(mapped.record_id);
-      const originalAuthor = db.prepare(`SELECT value_json ->> '$.author' AS author FROM current_rows
-        WHERE domain='memory.original' AND id=?`).get(mailRecordId) as { author?: unknown } | undefined;
+      const originalAuthor = cs.originalAuthor.get(mailRecordId) as { author?: unknown } | undefined;
       const author = originalAuthor?.author && typeof originalAuthor.author === 'string'
         ? JSON.parse(originalAuthor.author) as Message['sender']
         : typeof mapped.sender_json === 'string'
@@ -52,9 +77,7 @@ export function collectControlEvent(db: DatabaseSync, tx: WriteTransaction, even
         ...(author && { sender: author }),
       };
     } else {
-      const pending = db.prepare(`SELECT record_id, conversation_id, payload_json FROM memory_pending_sources
-        WHERE message_id=? AND category IN ('message','assignment','delivery','correction') LIMIT 1`)
-        .get(event.causeId) as { record_id?: unknown; conversation_id?: unknown; payload_json?: unknown } | undefined;
+      const pending = cs.pendingByMsg.get(event.causeId) as { record_id?: unknown; conversation_id?: unknown; payload_json?: unknown } | undefined;
       if (pending?.record_id) {
         mailRecordId = String(pending.record_id);
         let pendingSender: Message['sender'] | undefined;
@@ -81,25 +104,40 @@ export function collectControlEvent(db: DatabaseSync, tx: WriteTransaction, even
   if (!attempt) return;
   const conversationId = mailContext?.conversationId ?? tx.readRow(intentRef(round.attemptId))?.value.conversationId as string | undefined;
   // Later vendor acknowledgements carry the original interrupt command ID.
-  const initiating = event.kind === 'occupancy.interrupt' && db.prepare(`SELECT principal,subject_id FROM command_receipts
-    WHERE command_id=? AND request_json ->> '$.method'='occupancy.interrupt'
-      AND request_json ->> '$.params.round.attemptId'=? LIMIT 1`).get(event.commandId, round.attemptId);
+  const initiating = event.kind === 'occupancy.interrupt'
+    ? cs.interruptReceipt.get(event.commandId, round.attemptId)
+    : undefined;
   const author = mailContext?.sender ?? { ...tx.world, kind: initiating ? initiating.principal as Message['sender']['kind'] : caller.principal,
     subjectId: initiating ? String(initiating.subject_id) : caller.subjectId };
   const owner = originalOwnership(tx.world.worldId, attempt.binding);
   const source: OriginalSource = { ...owner, holder: { deviceId: tx.world.deviceId, instanceId: tx.world.instanceId },
     sourceId: event.eventId, originalRef: event.eventId, round, settingsVersion: attempt.binding.settingsVersion,
     commandId: event.commandId, causeId: event.causeId ?? event.commandId };
-  put(tx, { domain: 'execution.finalEvidence', id: source.sourceId }, { ...source, kind: 'result', author,
-    activity: { kind: event.kind === 'occupancy.interrupt' ? 'interrupt' : event.kind === 'conversations.roundDelivery' ? 'intervention' : 'approval' },
-    sourceSequence: event.commitSequence ?? tx.commitSequence, ...owner, occurredAtMs: observedAtMs, ...(conversationId && { conversationId }),
-    ...(approval && { approvalAction: approval.binding.originalAction }),
-    body: JSON.stringify({
-      ...event.data,
-      ...(event.causeId && mailContext && { messageId: event.causeId }),
-      ...(mailRecordId && { recordId: mailRecordId }),
-    }) });
-  put(tx, ref, source);
+  const evRef = { domain: 'execution.finalEvidence', id: source.sourceId };
+  const evVersion = tx.readRow(evRef)?.version ?? 0;
+  tx.apply({
+    rows: [
+      {
+        ref: evRef,
+        expectedVersion: evVersion,
+        next: {
+          version: evVersion + 1,
+          value: {
+            ...source, kind: 'result', author,
+            activity: { kind: event.kind === 'occupancy.interrupt' ? 'interrupt' : event.kind === 'conversations.roundDelivery' ? 'intervention' : 'approval' },
+            sourceSequence: event.commitSequence ?? tx.commitSequence, ...owner, occurredAtMs: observedAtMs, ...(conversationId && { conversationId }),
+            ...(approval && { approvalAction: approval.binding.originalAction }),
+            body: JSON.stringify({
+              ...event.data,
+              ...(event.causeId && mailContext && { messageId: event.causeId }),
+              ...(mailRecordId && { recordId: mailRecordId }),
+            }),
+          },
+        },
+      },
+      { ref, expectedVersion: 0, next: { version: 1, value: source } },
+    ],
+  });
 }
 
 type Source = Pick<RoundActivityItem, 'round' | 'holder' | 'sourceId' | 'body' | 'conversationId'> & {
