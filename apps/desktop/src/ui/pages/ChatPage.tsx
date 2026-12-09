@@ -300,6 +300,10 @@ export function ChatPage({ sidebar, chat, detail, role, modal, focus = 0 }: { si
   const caret = useRef<number>(undefined);
   const stick = useRef(true);
   const stop = running && draft.trim() === '';
+  const openAgent = () => {
+    if (chat.roleId) act?.open(chat.roleId);
+    act?.roleSettings('agent');
+  };
   const submit = () => {
     if (stop) return act?.interrupt();
     if (!draft.trim()) return;
@@ -407,21 +411,11 @@ export function ChatPage({ sidebar, chat, detail, role, modal, focus = 0 }: { si
           {chat.agent === 'missing' && (
             <div className={styles['empty']}>
               <Surface variant="panel" className={styles['unconnected']}>
-                <EmptyState
-                  icon={Bot}
-                  title="未连接 Agent"
-                  action={
-                    <Button
-                      variant="primary"
-                      onClick={() => {
-                        if (chat.roleId) act?.open(chat.roleId);
-                        act?.roleSettings('agent');
-                      }}
-                    >
-                      连接…
-                    </Button>
-                  }
-                />
+                <Icon icon={Bot} size="md" />
+                <Text role="title" as="p">未连接 Agent</Text>
+                <Button variant="primary" onClick={openAgent}>
+                  连接…
+                </Button>
               </Surface>
             </div>
           )}
@@ -466,7 +460,15 @@ export function ChatPage({ sidebar, chat, detail, role, modal, focus = 0 }: { si
               </span>
             )}
             <span className={styles['grow']} />
-            {chat.model && chat.roleId && <ModelButton model={chat.model} roleId={chat.roleId} />}
+            {chat.model && chat.roleId ? (
+              <ModelButton model={chat.model} roleId={chat.roleId} />
+            ) : (
+              chat.agent === 'missing' && (
+                <Button variant="ghost" size="sm" onClick={openAgent}>
+                  <Text role="caption" tone="secondary">暂无 Agent</Text>
+                </Button>
+              )
+            )}
             {/* 只有一个键：Agent 在干活、输入框空着时是停止（打断这一轮），有字就是发送（插话） */}
             {stop ? (
               <IconButton icon={Square} label="停止" variant="primary" size="lg" round onClick={submit} />

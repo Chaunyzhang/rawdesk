@@ -155,7 +155,7 @@ function Member({ id, name, line, status, harness }: { id: string; name: string;
         </>
       }
     >
-      {harness && <AgentLogo harness={harness} src={icons[harness as keyof typeof icons]} />}
+      {harness ? <AgentLogo harness={harness} src={icons[harness as keyof typeof icons]} /> : <span className={styles['iconSlot']} aria-hidden="true" />}
       <span className={styles['who']}>
         <Text tone="primary" truncate>{name}</Text>
         <Text role="caption" tone="tertiary" truncate>{line}</Text>

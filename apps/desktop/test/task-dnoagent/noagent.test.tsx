@@ -33,7 +33,14 @@ function roleButtonHtml(html: string, name: string): string {
   return found;
 }
 
-it('hides vendor logo, hides model selector, shows unconnected Agent card without welcome text when source is missing', () => {
+function nodeText(node: ReactNode): string {
+  if (typeof node === 'string' || typeof node === 'number') return String(node);
+  if (Array.isArray(node)) return node.map(nodeText).join('');
+  if (isValidElement(node)) return nodeText((node.props as { children?: ReactNode }).children);
+  return '';
+}
+
+it('hides vendor logo, shows no-Agent button in composer and unconnected Agent card without welcome text when source is missing', () => {
   withWindow();
   const base = worlds.zero;
   const roleId = base.chat.roleId; // 'ceo' (RAW)
@@ -60,7 +67,7 @@ it('hides vendor logo, hides model selector, shows unconnected Agent card withou
   expect(org.top[0]?.harness).toBeUndefined();
   const orgHtml = renderToStaticMarkup(<OrgPage sidebar={sb} org={w.org} view={org} />);
   const orgBtn = roleButtonHtml(orgHtml, org.top[0]!.name);
-  expect(orgBtn).toContain('<span aria-hidden="true"></span>');
+  expect(orgBtn).toMatch(/class="[^"]*leading[^"]*"><span aria-hidden="true"><\/span><\/span>/);
   expect(orgBtn).not.toContain('<img');
   expect(orgBtn).not.toContain('lucide-bot');
   expect(orgBtn).not.toContain('claude');
@@ -70,7 +77,7 @@ it('hides vendor logo, hides model selector, shows unconnected Agent card withou
   expect(chat.agent).toBe('missing');
   expect(chat.model).toBeUndefined();
 
-  // 3. 对话页渲染「未连接 Agent」和主按钮「连接…」，使用通用 Bot 图标，不出欢迎语，不显示模型按钮，输入框照常可发
+  // 3. 对话页正中渲染「未连接 Agent」和主按钮「连接…」，右下角模型位置渲染「暂无 Agent」按钮、没有 ModelButton，不出欢迎语，输入框照常可发
   const chatHtml = renderToStaticMarkup(<ChatPage sidebar={sb} chat={chat} />);
   expect(chatHtml).toContain('未连接 Agent');
   expect(chatHtml).toContain('连接…');
@@ -80,13 +87,22 @@ it('hides vendor logo, hides model selector, shows unconnected Agent card withou
   expect(chatHtml).not.toContain('切换模型');
   expect(chatHtml).not.toContain('默认模型');
   expect(chatHtml).toContain('<textarea');
+
   // 卡里只有「未连接 Agent」和「连接…」两样字，没有解释句
-  const cardMatch = chatHtml.match(/<div class="[^"]*unconnected[^"]*"[\s\S]*?<\/button><\/div><\/div>/);
+  const cardMatch = chatHtml.match(/<div class="[^"]*unconnected[^"]*"[\s\S]*?<\/button><\/div>/);
   expect(cardMatch).not.toBeNull();
   const cardText = cardMatch![0].replace(/<[^>]+>/g, '|').split('|').filter(Boolean);
   expect(cardText).toEqual(['未连接 Agent', '连接…']);
 
-  // 4. 点「连接…」按 RoleMenu 写法先 act.open(roleId) 再 act.roleSettings('agent')，且卡里只有标题和主按钮两样字
+  // 输入框右下角模型位置是「暂无 Agent」按钮，不画厂商图标、不写模型名、没有下拉箭头
+  const noAgentBtnHtml = roleButtonHtml(chatHtml, '暂无 Agent');
+  expect(noAgentBtnHtml).not.toContain('<img');
+  expect(noAgentBtnHtml).not.toContain('<svg');
+  expect(noAgentBtnHtml).not.toContain('切换模型');
+  expect(noAgentBtnHtml).not.toContain('默认模型');
+  expect(noAgentBtnHtml.replace(/<[^>]+>/g, '')).toBe('暂无 Agent');
+
+  // 4. 点「连接…」和点「暂无 Agent」都先 act.open(roleId) 再 act.roleSettings('agent')
   const calls: unknown[][] = [];
   const actions = {
     open: (id: string) => calls.push(['open', id]),
@@ -94,7 +110,7 @@ it('hides vendor logo, hides model selector, shows unconnected Agent card withou
   } as unknown as Actions;
 
   let connectBtn: { variant?: string; onClick?: () => void } | undefined;
-  let cardTitle: string | undefined;
+  let noAgentBtn: { variant?: string; size?: string; onClick?: () => void } | undefined;
   const walk = (node: ReactNode): void => {
     if (Array.isArray(node)) {
       node.forEach(walk);
@@ -102,12 +118,10 @@ it('hides vendor logo, hides model selector, shows unconnected Agent card withou
     }
     if (!isValidElement(node)) return;
     const props = node.props as Record<string, unknown>;
-    if (props['title'] === '未连接 Agent' && 'action' in props) {
-      cardTitle = String(props['title']);
-      walk(props['action'] as ReactNode);
-    }
-    if (props['children'] === '连接…' && typeof props['onClick'] === 'function') {
-      connectBtn = props as { variant?: string; onClick?: () => void };
+    if (typeof props['onClick'] === 'function') {
+      const label = nodeText(props['children'] as ReactNode);
+      if (label === '连接…') connectBtn = props as { variant?: string; onClick?: () => void };
+      if (label === '暂无 Agent') noAgentBtn = props as { variant?: string; size?: string; onClick?: () => void };
     }
     if ('children' in props) walk(props['children'] as ReactNode);
   };
@@ -124,34 +138,24 @@ it('hides vendor logo, hides model selector, shows unconnected Agent card withou
     </ActionsContext.Provider>,
   );
 
-  expect(cardTitle).toBe('未连接 Agent');
   expect(connectBtn?.variant).toBe('primary');
   connectBtn?.onClick?.();
   expect(calls).toEqual([
     ['open', roleId],
     ['roleSettings', 'agent'],
   ]);
+
+  calls.length = 0;
+  expect(noAgentBtn?.variant).toBe('ghost');
+  expect(noAgentBtn?.size).toBe('sm');
+  noAgentBtn?.onClick?.();
+  expect(calls).toEqual([
+    ['open', roleId],
+    ['roleSettings', 'agent'],
+  ]);
 });
 
-it('leaves unavailable and suspectedIdentityChange unchanged (no unconnected card)', () => {
-  withWindow();
-  for (const source of ['unavailable', 'suspectedIdentityChange'] as const) {
-    const base = worlds.zero;
-    const roleId = base.chat.roleId;
-    const w: World = {
-      ...base,
-      agents: new Map<string, AgentSource>([[roleId, source]]),
-    };
-    const chat = chatView(w);
-    expect(chat.agent).toBe(source);
-    const html = renderToStaticMarkup(<ChatPage sidebar={sidebarView(w)} chat={chat} />);
-    expect(html).not.toContain('未连接 Agent');
-    expect(html).not.toContain('连接…');
-    expect(html).toContain(`和 ${chat.role.name} 说点什么`);
-  }
-});
-
-it('also hides vendor logo in business settings member row when a business role has source missing', () => {
+it('hides vendor logo and reserves an icon-sm spacer in business settings member row when a business role has source missing', () => {
   withWindow();
   const base = worlds.typical;
   const businessId = 'business-0';
@@ -169,13 +173,14 @@ it('also hides vendor logo in business settings member row when a business role 
   expect(target.harness).toBeUndefined();
   const html = renderToStaticMarkup(<BusinessSettingsDialog section="basics" view={view} />);
   const rows = html.split(target.name);
-  // Leader 这一行前面紧邻的容器里没有 AgentLogo（无 lucide-bot / <img>）
+  // Leader 这一行前面紧邻的是宽度 var(--icon-sm) 的空占位（.iconSlot），没有 AgentLogo（无 lucide-bot / <img>）
   const beforeLeader = rows[0]!.slice(-200);
+  expect(beforeLeader).toMatch(/<span class="[^"]*iconSlot[^"]*" aria-hidden="true"><\/span>/);
   expect(beforeLeader).not.toContain('lucide-bot');
   expect(beforeLeader).not.toContain('<img');
 });
 
-it('keeps vendor icon, model selector, and welcome text with no unconnected card when source is explicit', () => {
+it('keeps vendor icon, model selector, and welcome text with no unconnected card or no-Agent button when source is explicit', () => {
   withWindow();
   const base = worlds.zero;
   const roleId = base.chat.roleId;
@@ -200,9 +205,29 @@ it('keeps vendor icon, model selector, and welcome text with no unconnected card
   expect(chatHtml).toContain('切换模型');
   expect(chatHtml).not.toContain('未连接 Agent');
   expect(chatHtml).not.toContain('连接…');
+  expect(chatHtml).not.toContain('暂无 Agent');
 });
 
-it('shows no unconnected card before agents bindings are loaded or when the role is absent from World.agents', () => {
+it('leaves unavailable and suspectedIdentityChange unchanged (no unconnected card or no-Agent button)', () => {
+  withWindow();
+  for (const source of ['unavailable', 'suspectedIdentityChange'] as const) {
+    const base = worlds.zero;
+    const roleId = base.chat.roleId;
+    const w: World = {
+      ...base,
+      agents: new Map<string, AgentSource>([[roleId, source]]),
+    };
+    const chat = chatView(w);
+    expect(chat.agent).toBe(source);
+    const html = renderToStaticMarkup(<ChatPage sidebar={sidebarView(w)} chat={chat} />);
+    expect(html).not.toContain('未连接 Agent');
+    expect(html).not.toContain('连接…');
+    expect(html).not.toContain('暂无 Agent');
+    expect(html).toContain(`和 ${chat.role.name} 说点什么`);
+  }
+});
+
+it('shows no unconnected card or no-Agent button before agents bindings are loaded or when the role is absent from World.agents', () => {
   withWindow();
   const base = worlds.zero;
 
@@ -217,6 +242,7 @@ it('shows no unconnected card before agents bindings are loaded or when the role
   const unloadedHtml = renderToStaticMarkup(<ChatPage sidebar={sidebarView(unloaded)} chat={unloadedChat} />);
   expect(unloadedHtml).not.toContain('未连接 Agent');
   expect(unloadedHtml).not.toContain('连接…');
+  expect(unloadedHtml).not.toContain('暂无 Agent');
   expect(unloadedHtml).toContain(`和 ${unloadedChat.role.name} 说点什么`);
 
   // 情形二：World.agents 存在但不含当前岗位
@@ -229,49 +255,76 @@ it('shows no unconnected card before agents bindings are loaded or when the role
   const absentHtml = renderToStaticMarkup(<ChatPage sidebar={sidebarView(absent)} chat={absentChat} />);
   expect(absentHtml).not.toContain('未连接 Agent');
   expect(absentHtml).not.toContain('连接…');
+  expect(absentHtml).not.toContain('暂无 Agent');
 });
 
-it('shows neither unconnected card nor model selector for a temporary worker, and does not fall back to claude when parent has no Agent', () => {
+it('shows neither unconnected card nor model/no-Agent button for a temporary worker even when the worker itself has source missing', () => {
   withWindow();
   const base = worlds.typical;
   const worker = base.workers.workers[0]!;
   const workerId = worker.worker.role.roleId;
   const parentId = worker.worker.initiatorRole.roleId;
-
-  // 父岗位没连 Agent 时，临时 Worker 也没有厂商图标、没有模型选择、不出未连接卡
-  const seats = new Map(base.seats);
-  seats.delete(parentId);
-  seats.delete(workerId);
-  const w: World = {
-    ...base,
-    agents: new Map<string, AgentSource>([[parentId, 'missing']]),
-    seats,
-    chat: {
-      ...base.chat,
-      roleId: workerId,
-      rounds: { ...base.chat.rounds, rounds: [] },
-      conversation: { ...base.chat.conversation, messages: [], deliveries: [] },
-      deliveries: { ...base.chat.deliveries, messages: [], corrections: [], processed: [] },
-    },
+  const emptyWorkerChat = {
+    ...base.chat,
+    roleId: workerId,
+    rounds: { ...base.chat.rounds, rounds: [] },
+    conversation: { ...base.chat.conversation, messages: [], deliveries: [] },
+    deliveries: { ...base.chat.deliveries, messages: [], corrections: [], processed: [] },
   };
 
-  const sb = sidebarView(w, 'business-0');
-  const workerRow = [...sb.workers, ...sb.businesses.flatMap((b) => b.workers)].find((x) => x.id === workerId)!;
-  expect(workerRow.harness).toBeUndefined();
-  expect(orgView(w).workers.find((x) => x.id === workerId)?.harness).toBeUndefined();
+  // 情形一：引擎 agents.bindings 列出临时 Worker 且其自身 source 为 missing（父岗位已连 explicit Agent）
+  const ownMissingSeats = new Map(base.seats);
+  ownMissingSeats.set(workerId, { bindingVersion: 0, occupancyGeneration: 0, scope: { scope: 'world', worldId } });
+  const ownMissing: World = {
+    ...base,
+    agents: new Map<string, AgentSource>([
+      [parentId, 'explicit'],
+      [workerId, 'missing'],
+    ]),
+    seats: ownMissingSeats,
+    chat: emptyWorkerChat,
+  };
+  const ownMissingSb = sidebarView(ownMissing, 'business-0');
+  const ownMissingWorkerRow = [...ownMissingSb.workers, ...ownMissingSb.businesses.flatMap((b) => b.workers)].find((x) => x.id === workerId)!;
+  expect(ownMissingWorkerRow.harness).toBe(base.seats?.get(parentId)?.driverId);
+  const ownMissingChat = chatView(ownMissing);
+  expect(ownMissingChat.agent).toBeUndefined();
+  expect(ownMissingChat.model).toBeUndefined();
+  const ownMissingHtml = renderToStaticMarkup(<ChatPage sidebar={ownMissingSb} chat={ownMissingChat} />);
+  expect(ownMissingHtml).not.toContain('未连接 Agent');
+  expect(ownMissingHtml).not.toContain('连接…');
+  expect(ownMissingHtml).not.toContain('暂无 Agent');
+  expect(ownMissingHtml).not.toContain('切换模型');
+  expect(ownMissingHtml).toContain(`和 ${ownMissingChat.role.name} 说点什么`);
 
-  const chat = chatView(w);
-  expect(chat.agent).toBeUndefined();
-  expect(chat.model).toBeUndefined();
-
-  const html = renderToStaticMarkup(<ChatPage sidebar={sb} chat={chat} />);
-  expect(html).not.toContain('未连接 Agent');
-  expect(html).not.toContain('连接…');
-  expect(html).not.toContain('切换模型');
-  expect(html).toContain(`和 ${chat.role.name} 说点什么`);
+  // 情形二：父岗位与临时 Worker 均为 missing 时，Worker 不兜底成 claude，也不出卡、不出「暂无 Agent」、不出模型选择
+  const bothMissingSeats = new Map(base.seats);
+  bothMissingSeats.delete(parentId);
+  bothMissingSeats.delete(workerId);
+  const bothMissing: World = {
+    ...base,
+    agents: new Map<string, AgentSource>([
+      [parentId, 'missing'],
+      [workerId, 'missing'],
+    ]),
+    seats: bothMissingSeats,
+    chat: emptyWorkerChat,
+  };
+  const bothMissingSb = sidebarView(bothMissing, 'business-0');
+  const bothMissingWorkerRow = [...bothMissingSb.workers, ...bothMissingSb.businesses.flatMap((b) => b.workers)].find((x) => x.id === workerId)!;
+  expect(bothMissingWorkerRow.harness).toBeUndefined();
+  expect(orgView(bothMissing).workers.find((x) => x.id === workerId)?.harness).toBeUndefined();
+  const bothMissingChat = chatView(bothMissing);
+  expect(bothMissingChat.agent).toBeUndefined();
+  expect(bothMissingChat.model).toBeUndefined();
+  const bothMissingHtml = renderToStaticMarkup(<ChatPage sidebar={bothMissingSb} chat={bothMissingChat} />);
+  expect(bothMissingHtml).not.toContain('未连接 Agent');
+  expect(bothMissingHtml).not.toContain('连接…');
+  expect(bothMissingHtml).not.toContain('暂无 Agent');
+  expect(bothMissingHtml).not.toContain('切换模型');
 });
 
-it('re-reads agents.bindings after saving role.agent in RealDesk so the unconnected card closes automatically', async () => {
+it('re-reads agents.bindings after saving role.agent in RealDesk so the unconnected card and no-Agent button clear automatically', async () => {
   vi.useFakeTimers();
   const worldAddr = { deviceId: 'dev-1', instanceId: 'inst-1', worldId: 'world-1' };
   const worldScope = { scope: 'world' as const, worldId: worldAddr.worldId };
@@ -369,12 +422,16 @@ it('re-reads agents.bindings after saving role.agent in RealDesk so the unconnec
   expect(chatView(before).agent).toBe('missing');
   expect(chatView(before).model).toBeUndefined();
   expect(sidebarView(before).top[0]?.harness).toBeUndefined();
+  const beforeHtml = renderToStaticMarkup(<ChatPage sidebar={sidebarView(before)} chat={chatView(before)} />);
+  expect(beforeHtml).toContain('未连接 Agent');
+  expect(beforeHtml).toContain('暂无 Agent');
+  expect(beforeHtml).not.toContain('切换模型');
 
   const readsBefore = bindingsReads;
   await desk.engine({ kind: 'role.agent', roleId: 'raw', driverId: 'claude', loginRef: '', model: 'claude-opus-5-5', effort: '', permissionMode: '' });
   await flush();
 
-  // 保存后：自动重读 agents.bindings，source 不再是 missing，模型与厂商出现、卡收起
+  // 保存后：自动重读 agents.bindings，source 不再是 missing，模型与厂商出现、卡和「暂无 Agent」收起
   expect(bindingsReads).toBeGreaterThan(readsBefore);
   const after = desk.worldFor('raw');
   expect(chatView(after).agent).toBe('explicit');
@@ -382,5 +439,6 @@ it('re-reads agents.bindings after saving role.agent in RealDesk so the unconnec
   expect(sidebarView(after).top[0]?.harness).toBe('claude');
   const afterHtml = renderToStaticMarkup(<ChatPage sidebar={sidebarView(after)} chat={chatView(after)} />);
   expect(afterHtml).not.toContain('未连接 Agent');
+  expect(afterHtml).not.toContain('暂无 Agent');
   expect(afterHtml).toContain('切换模型');
 });

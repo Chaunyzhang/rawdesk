@@ -255,8 +255,7 @@ function businessName(w: World, id: string): string | undefined {
  * 还没选 Agent 的是 undefined
  */
 export function agentOf(w: World, id: string): AgentSeat | undefined {
-  if (w.agents?.get(id) === 'missing') return undefined;
-  const own = w.seats?.get(id);
+  const own = w.agents?.get(id) === 'missing' ? undefined : w.seats?.get(id);
   if (own?.driverId) return own;
   const parent = w.workers.workers.find((x) => x.worker.role.roleId === id)?.worker.initiatorRole.roleId;
   if (!parent || w.agents?.get(parent) === 'missing') return undefined;
@@ -709,7 +708,7 @@ export interface ChatView {
   login?: 'pending' | 'done';
   /** 重新扫描过几次本机 Agent（见 ChatWorld.scans） */
   scans?: number;
-  /** 这个岗位选的 Agent 从哪来（World.agents）：missing = 还没选，unavailable = 选的那家这台机器上用不了；没读到就没有 */
+  /** 这个岗位选的 Agent 从哪来（World.agents）：missing = 还没选，unavailable = 选的那家这台机器上用不了；没读到和临时 Worker 没有 */
   agent?: AgentSource;
 }
 
@@ -1318,6 +1317,7 @@ export function chatView(w: World): ChatView {
   const mine = items.filter((i) => i.status === 'open' && i.sourceRole.roleId === c.roleId);
   const asks = mine.filter((i) => i.kind !== 'approval' && !notice(i.kind)).map((i) => cardView(w, i));
   const reminders = openSystemReminders(w).filter((r) => isRoleSystemKind(r.kind) && r.roleId === c.roleId);
+  const isWorker = w.workers.workers.some((x) => x.worker.role.roleId === c.roleId);
   const correcting = c.correcting ? c.rounds.rounds.flatMap((r) => r.items).find((i) => i.sourceId === c.correcting)?.body : undefined;
   return {
     roleId: c.roleId,
@@ -1358,7 +1358,7 @@ export function chatView(w: World): ChatView {
     ...(c.connect ? { connect: c.connect } : {}),
     ...(c.login ? { login: c.login } : {}),
     ...(c.scans ? { scans: c.scans } : {}),
-    ...(w.agents?.has(c.roleId) ? { agent: w.agents.get(c.roleId)! } : {}),
+    ...(!isWorker && w.agents?.has(c.roleId) ? { agent: w.agents.get(c.roleId)! } : {}),
   };
 }
 

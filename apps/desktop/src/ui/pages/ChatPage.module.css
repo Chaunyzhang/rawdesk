@@ -67,10 +67,14 @@
   padding-block: var(--space-12);
 }
 
-/* 未连接 Agent 卡：宽同停靠栏，内边距取已有间距变量 */
+/* 未连接 Agent 卡：对话区正中，宽同停靠栏，内边距与间距取已有变量 */
 .unconnected {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-4);
   width: min(var(--layout-inspector), 100%);
-  padding: var(--space-6) var(--space-8);
+  padding: var(--space-8);
 }
 
 .dockline {

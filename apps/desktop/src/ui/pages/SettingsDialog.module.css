@@ -142,6 +142,13 @@
   min-width: 0;
 }
 
+/* 成员行没有厂商图标时的空占位：与 AgentLogo sm 同宽，名字和其他行左边对齐 */
+.iconSlot {
+  flex: none;
+  width: var(--icon-sm);
+  height: var(--icon-sm);
+}
+
 /* 登记过的账号：缩进到名字的位置 */
 .account {
   display: flex;
