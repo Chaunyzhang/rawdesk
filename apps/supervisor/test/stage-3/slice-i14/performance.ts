@@ -6,7 +6,7 @@ import type { CommandEnvelope, WorldAddress, InstanceAddress, WorkspaceRef } fro
 import { controlClockMs } from '@rawdesk/diagnostics/control-timing';
 import type { engineAt } from '@rawdesk/device-transport/local';
 import { mailboxPlatform, deliverySample } from '../../stage-2/task-wire/mailbox-platform.js';
-import { expect, vi } from 'vitest';
+import { expect } from 'vitest';
 
 type Client = ReturnType<typeof engineAt>;
 const query = (client: Client, method: string, target: InstanceAddress, commandId = randomUUID()) =>
@@ -53,7 +53,9 @@ export async function firstWorldPage(...args: Parameters<typeof measureFirstPage
   await measureFirstPage(...args);
 }
 
-export async function measureDeliveries(client: Client, world: WorldAddress, workspace: WorkspaceRef, db: DatabaseSync, root: string, hotCount: number) {
+export type ProgressWait = <T>(files: string[], label: string, check: () => T) => Promise<T>;
+
+export async function measureDeliveries(client: Client, world: WorldAddress, workspace: WorkspaceRef, db: DatabaseSync, root: string, hotCount: number, waitFor: ProgressWait) {
   const role = { ...world, roleId: 'raw' }, cfg = join(root, 'account');
   const scopeId = createHash('sha256').update(JSON.stringify([world.worldId, 'default', 'node', 'business'])).digest('hex');
   const completed = db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='occupancy.attempt' AND value_json->>'$.terminalSourceId' IS NOT NULL");
@@ -72,16 +74,16 @@ export async function measureDeliveries(client: Client, world: WorldAddress, wor
     const receipt = await client.command(command);
     expect(receipt).toMatchObject({ commandId: command.commandId, status: 'received', result: { messageId,
       deliveries: [expect.objectContaining({ messageId, recipient: role })] } });
-    const prompt = await vi.waitFor(() => {
+    const prompt = await waitFor([join(cfg, 'raw.ndjson')], 'raw prompt ' + (i + 1), () => {
       const prompts = lines(join(cfg, 'raw.ndjson')).filter(row => row.prompt);
       expect(prompts).toHaveLength(i + 1);
       return prompts[i]!;
-    }, { timeout: 6000, interval: 10 });
+    });
     pid ??= prompt.pid;
     proxy ??= prompt.proxy;
     expect([prompt.pid, prompt.proxy]).toEqual([pid, proxy]);
     writeFileSync(join(cfg, 'finish-' + prompt.prompt), '');
-    await vi.waitFor(() => expect(completed.get()!.n).toBe(i + 1), { timeout: 4000, interval: 10 });
+    await waitFor([], 'completed attempt ' + (i + 1), () => expect(completed.get()!.n).toBe(i + 1));
     sent.push({ command, receipt, startedMs, completedMs: controlClockMs() });
   }
   // Read diagnostics after all sends. A background log flush must not pace the workload.
@@ -91,14 +93,14 @@ export async function measureDeliveries(client: Client, world: WorldAddress, wor
     const correlationId = createHash('sha256').update(JSON.stringify([world.worldId, messageId])).digest('hex');
     const stages = ['received', 'committed', 'openStarted', 'budgetReserved', 'dispatchCommitted', i ? 'sessionReused' : 'sessionIssued',
       'socketConnected', 'dispatched', 'hostReceived', 'driver.checkpoint', 'credentials', 'consume', 'confirm', 'stdinWritten'];
-    const rows = await vi.waitFor(() => {
+    const rows = await waitFor([mailboxPlatform().deliveryLog(root)], 'delivery timing ' + (i + 1), () => {
       const log = readFileSync(mailboxPlatform().deliveryLog(root), 'utf8');
       const marks = deliverySample(log, correlationId);
       expect(marks).toBeDefined();
       const found = log.trim().split('\n').map(line => JSON.parse(line)).filter(row => row.correlationId === correlationId);
       expect(found.length).toBeGreaterThanOrEqual(stages.length);
       return found;
-    }, { timeout: 4000, interval: 10 });
+    });
     const sample: Record<string, number> = {};
     const times = stages.map(stage => {
       const match = rows.filter(row => row.stage === stage);
@@ -142,6 +144,6 @@ export async function measureDeliveries(client: Client, world: WorldAddress, wor
   return { warmup: evidence[0]!, hot: evidence.slice(1), processes };
 }
 
-export async function idleDeliveries(client: Client, world: WorldAddress, workspace: WorkspaceRef, db: DatabaseSync, root: string) {
-  await measureDeliveries(client, world, workspace, db, root, 20);
+export async function idleDeliveries(client: Client, world: WorldAddress, workspace: WorkspaceRef, db: DatabaseSync, root: string, waitFor: ProgressWait) {
+  await measureDeliveries(client, world, workspace, db, root, 20, waitFor);
 }
