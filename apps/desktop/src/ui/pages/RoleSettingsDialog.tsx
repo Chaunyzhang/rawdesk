@@ -1,7 +1,7 @@
 import { Bot, Clock, FolderOpen, History, Puzzle, ScrollText, UserRound } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { Button, Dialog, FormRow, Input, Select, Switch, Text, TextArea, useSubmit } from '../shared/ui/index.js';
-import { useActions, type RolePanelView, effortsOf, findModel, harnesses, modelsOf, repeats, type Repeat, type RoleSection } from '../features/desk/index.js';
+import { DEFAULT_NODE_KIND_LABEL, useActions, type RolePanelView, effortsOf, findModel, harnesses, modelsOf, repeats, type Repeat, type RoleSection } from '../features/desk/index.js';
 import { useAgentModels } from '../shared/api/index.js';
 import { Block, Entry, Form, Line, NoFolder, RevisionList, SettingsFrame, type FrameSection } from './SettingsDialog.js';
 
@@ -44,9 +44,8 @@ function Basics({ view }: { view: RolePanelView }) {
 }
 
 /**
- * 所属业务、上级：同一组两行，选了就生效（老板 2026-12-06：单选的下拉不配保存）。
- * 所属业务：公司直属或某个业务（岗位对象的 executionScope）；换了以后上级要是不在新业务，引擎那边一并去掉，到“上级”重挑。
- * 上级：同一业务的岗位和公司直属岗位里挑（不含自己和自己的下级），或者“无”。
+ * 所属范围、上级：同一组两行，选了就生效。
+ * 所属范围：世界直属或某个承载范围的节点（岗位对象的 executionScope）；换了以后上级要是不在新范围，引擎那边一并去掉。
  */
 function Placement({ view }: { view: RolePanelView }) {
   const run = useActions()?.engine;
@@ -54,9 +53,9 @@ function Placement({ view }: { view: RolePanelView }) {
   const [boss, setBoss] = useState(view.supervisor);
   return (
     <Block>
-      <FormRow label="所属业务">
+      <FormRow label="所属范围">
         <Select
-          label="所属业务"
+          label="所属范围"
           value={where}
           options={view.places.map((p) => ({ value: p.id, label: p.name }))}
           onChange={(id) => {
@@ -137,20 +136,20 @@ function BasicsPage({ view }: { view: RolePanelView }) {
   );
 }
 
-/** 沿用的是哪一层：“业务「网站」” / “公司「一人公司」” */
-const layerOf = (from: 'business' | 'company', name: string) => `${from === 'business' ? '业务' : '世界'}「${name}」`;
+/** 沿用的是哪一层：“节点类别「名称」” / “世界「名称」” */
+const layerOf = (from: 'node' | 'company', name: string, kindLabel?: string) => `${from === 'node' ? (kindLabel ?? DEFAULT_NODE_KIND_LABEL) : '世界'}「${name}」`;
 
 /**
- * 工作目录：这个岗位的默认目录（引擎只许岗位有默认目录），从本机登记的目录（设置 › 文件访问）里挑，选了就生效。
- * 没设时沿用上一层（老板 2026-12-06：下层没设的沿用上一层，写明从哪一层沿用来的）：按钮上写占位字“沿用业务「网站」”，不当假选项；
- * 下面一行小字写沿用来的目录。自己设了以后改不回沿用（引擎不能清掉 defaultRoot）。本机一个目录都没登记时只写一行 + “添加目录…”。
+ * 工作目录：这个岗位的默认目录，从本机登记的目录（设置 › 文件访问）里挑，选了就生效。
+ * 没设时沿用上一层，并写明从哪一层沿用。
  */
 function Folders({ view }: { view: RolePanelView }) {
   const run = useActions()?.engine;
   const [root, setRoot] = useState(view.defaultRoot);
   const from = view.inherited;
-  const follow = from ? `沿用${layerOf(from.from, from.name)}` : view.business ? '沿用业务' : '沿用世界';
-  const note = view.defaultRoot ? undefined : from ? `沿用${layerOf(from.from, from.name)}的工作目录：${from.path}` : '业务和世界都没设工作目录';
+  const nodeKind = view.nodeKindLabel ?? DEFAULT_NODE_KIND_LABEL;
+  const follow = from ? `沿用${layerOf(from.from, from.name, from.kindLabel)}` : view.business ? `沿用${nodeKind}` : '沿用世界';
+  const note = view.defaultRoot ? undefined : from ? `沿用${layerOf(from.from, from.name, from.kindLabel)}的工作目录：${from.path}` : `${nodeKind}和世界都没设工作目录`;
   const options = [
     ...(view.defaultRoot && !view.folders.some((f) => f.key === view.defaultRoot) ? [{ value: view.defaultRoot, label: view.workdir ?? view.defaultRoot }] : []),
     ...view.folders.map((f) => ({ value: f.key, label: f.path })),
@@ -352,19 +351,22 @@ function Instructions({ view }: { view: RolePanelView }) {
           </FormRow>
         </Form>
       </Block>
-      {/* 业务规则是业务自己的（节点设置），业务里的岗位都读它：在业务设置里改 */}
-      {view.business && view.businessId && (
-        <Block title="业务规则">
-          <Line
-            name={`由“${view.business}”统一设置，业务里所有岗位都遵守`}
-            end={
-              <Button size="sm" onClick={() => act?.business({ id: view.businessId, section: 'rules' })}>
-                在业务设置里改…
-              </Button>
-            }
-          />
-        </Block>
-      )}
+      {/* 节点规则（NodeSettings.rules）：该节点里的岗位都读它，在节点设置里改 */}
+      {view.business && view.businessId && (() => {
+        const nodeKind = view.nodeKindLabel ?? DEFAULT_NODE_KIND_LABEL;
+        return (
+          <Block title={`${nodeKind}规则`}>
+            <Line
+              name={`由“${view.business}”统一设置，此${nodeKind}下所有岗位都遵守`}
+              end={
+                <Button size="sm" onClick={() => act?.business({ id: view.businessId, section: 'rules' })}>
+                  {`在${nodeKind}设置里改…`}
+                </Button>
+              }
+            />
+          </Block>
+        );
+      })()}
     </>
   );
 }
@@ -612,7 +614,7 @@ function Wakes({ view }: { view: RolePanelView }) {
             <Select label="重复" value={wake.repeat} options={repeats} onChange={(repeat) => setWake({ ...wake, repeat })} />
           </FormRow>
           <FormRow label="任务" error={check.show(missingPrompt)}>
-            <Input label="任务" value={wake.prompt} placeholder="例如 汇总昨天各业务的进度" onChange={(e) => setWake({ ...wake, prompt: e.target.value })} />
+            <Input label="任务" value={wake.prompt} placeholder="例如 汇总昨天的工作进度" onChange={(e) => setWake({ ...wake, prompt: e.target.value })} />
           </FormRow>
         </Form>
       </Block>
@@ -645,7 +647,8 @@ export function RoleSettingsDialog({ section, view }: { section: RoleSection; vi
   const act = useActions();
   const shown = view.worker ? sections.filter((s) => s.key === 'basics' || s.key === 'wakes') : sections;
   const current = shown.some((s) => s.key === section) ? section : (shown[0]?.key ?? 'basics');
-  const up = !act || view.worker ? undefined : view.businessId ? { label: '业务设置', onClick: () => act.business({ id: view.businessId, section: 'basics' }) } : { label: '世界设置', onClick: () => act.company('basics') };
+  const nodeKind = view.nodeKindLabel ?? DEFAULT_NODE_KIND_LABEL;
+  const up = !act || view.worker ? undefined : view.businessId ? { label: `${nodeKind}设置`, onClick: () => act.business({ id: view.businessId, section: 'basics' }) } : { label: '世界设置', onClick: () => act.company('basics') };
   const Page = pages[current];
   return (
     <SettingsFrame

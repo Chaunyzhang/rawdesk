@@ -37,13 +37,31 @@
   padding-inline: var(--space-3);
 }
 
-/* 一张卡：公司直属、一个业务、临时 Worker 各一张，同宽；里面是和侧栏同一种岗位行 */
+/* 一张卡：世界直属、一个组织、一个树节点岗位、临时 Worker 同宽 */
 .card {
   display: flex;
   flex: none;
   flex-direction: column;
   width: var(--layout-org-card);
   padding: var(--space-2);
+}
+
+.cardBody {
+  display: flex;
+  flex-direction: column;
+}
+
+.meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 0 var(--space-2) var(--space-1);
+}
+
+.nodes {
+  display: flex;
+  flex-direction: column;
 }
 
 /* 老板：一张只有一行的卡，宽度随字 */

@@ -1,4 +1,4 @@
-import { BriefcaseBusiness, FolderOpen, History, KeyRound, ScrollText } from 'lucide-react';
+import { FolderOpen, History, KeyRound, Layers, ScrollText } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import type { WorkspaceRef } from '@rawdesk/contracts/base';
 import type { WorkspaceRoots } from '@rawdesk/contracts/organization';
@@ -8,17 +8,15 @@ import { useAgentIcons } from '../shared/api/index.js';
 import { Block, Entry, Form, Line, NoFolder, Problem, RevisionList, SettingsFrame, spent, type FrameSection } from './SettingsDialog.js';
 import styles from './SettingsDialog.module.css';
 
-/**
- * 业务设置的分区（Spec §3 业务设置弹窗；老板 2026-12-06 按主体分层）：基本（名称、成员、预算）、工作目录、凭据、业务规则、修改记录。
- * 预算在这里只显示本业务那一行，上限在公司设置 › 用量里改
- */
-const sections: readonly FrameSection<BusinessSection>[] = [
-  { key: 'basics', icon: BriefcaseBusiness, label: '基本' },
-  { key: 'folders', icon: FolderOpen, label: '工作目录' },
-  { key: 'grants', icon: KeyRound, label: '凭据' },
-  { key: 'rules', icon: ScrollText, label: '业务规则' },
-  { key: 'history', icon: History, label: '修改记录' },
-];
+function sectionsOf(view: BusinessSettingsView): FrameSection<BusinessSection>[] {
+  return [
+    { key: 'basics', icon: Layers, label: '基本' },
+    { key: 'folders', icon: FolderOpen, label: '工作目录' },
+    ...(view.carriesCredentials ? [{ key: 'grants' as const, icon: KeyRound, label: '凭据' }] : []),
+    { key: 'rules', icon: ScrollText, label: `${view.kindLabel}规则` },
+    { key: 'history', icon: History, label: '修改记录' },
+  ];
+}
 
 function BusinessName({ view }: { view: BusinessSettingsView }) {
   const run = useActions()?.engine;
@@ -118,9 +116,10 @@ function BusinessFolders({ view }: { view: BusinessSettingsView }) {
   );
 }
 
-/** 凭据：这个业务用到的每个凭据一个开关（ScopeGrant.granted；老板 2026-12-04 定用开关不用“移除”）；改动要老板本人确认 */
+/** 凭据：这个节点用到的每个凭据一个开关（ScopeGrant.granted）；改动要老板本人确认 */
 function BusinessGrants({ view }: { view: BusinessSettingsView }) {
   const run = useActions()?.engine;
+  if (!view.carriesCredentials) return <Text tone="secondary">{`该${view.kindLabel}不承载凭据`}</Text>;
   if (view.errors.grants) return <Problem text={view.errors.grants} />;
   if (!view.grants.length) return <EmptyState icon={KeyRound} title="暂无凭据" />;
   return (
@@ -179,14 +178,14 @@ function Members({ view }: { view: BusinessSettingsView }) {
   );
 }
 
-/** 预算：只显示本业务那一行（已用、上限），“调整…”去公司设置 › 用量（钱的上限只在那里改） */
+/** 预算：只显示本节点那一行（已用、上限），“调整…”去世界设置 › 用量 */
 function Budget({ view }: { view: BusinessSettingsView }) {
   const act = useActions();
   const b = view.budget;
   return (
     <Block title="预算">
       <Line
-        name="本业务"
+        name={`本${view.kindLabel}`}
         line={b ? spent(b) : (view.errors.budget ?? '暂无记录')}
         end={
           <Button size="sm" onClick={() => act?.company('usage')}>
@@ -203,15 +202,16 @@ function BusinessBasics({ view }: { view: BusinessSettingsView }) {
     <>
       <BusinessName view={view} />
       <Members view={view} />
-      <Budget view={view} />
+      {view.carriesBudget && <Budget view={view} />}
     </>
   );
 }
 
-/** 业务规则（业务自己的设置 NodeSettings.businessRules）：业务里的岗位在这个业务的轮里都读它，下一轮生效 */
+/** 节点规则（NodeSettings.rules）：该节点里的岗位在轮里都读它，下一轮生效 */
 function BusinessRules({ view }: { view: BusinessSettingsView }) {
   const run = useActions()?.engine;
   const [rules, setRules] = useState(view.rules);
+  const label = `${view.kindLabel}规则`;
   return (
     <Block>
       <Form
@@ -221,8 +221,8 @@ function BusinessRules({ view }: { view: BusinessSettingsView }) {
           </Button>
         }
       >
-        <FormRow stacked label="业务规则">
-          <TextArea framed label="业务规则" rows={8} value={rules} placeholder="这个业务里所有岗位都要遵守的规则" onChange={(e) => setRules(e.target.value)} />
+        <FormRow stacked label={label}>
+          <TextArea framed label={label} rows={8} value={rules} placeholder={`这个${view.kindLabel}里所有岗位都要遵守的规则`} onChange={(e) => setRules(e.target.value)} />
         </FormRow>
       </Form>
     </Block>
@@ -242,26 +242,28 @@ const pages: Record<BusinessSection, (p: { view: BusinessSettingsView }) => Reac
 };
 
 /**
- * 业务设置弹窗（Spec §3）：和岗位设置弹窗同一个框（`SettingsFrame`）。入口：业务菜单“业务设置…”（侧栏业务二级页的“⋯”、首页业务行右键、架构页业务卡头）。
- * 上一层是公司（左栏标题前的“‹”开公司设置）。
- * 每个分区自己保存；保存后引擎回新版本，分区按新版本重新读（key 带版本）。
+ * 节点设置弹窗：按模板给的节点类别名（拿不到时为“节点”）展示名称、成员、预算、工作目录、凭据、规则和修改记录。
  */
 export function BusinessSettingsDialog({ section, view }: { section: BusinessSection; view: BusinessSettingsView }) {
   const act = useActions();
-  const Page = pages[section];
+  const shown = sectionsOf(view);
+  const current = shown.some((s) => s.key === section) ? section : 'basics';
+  const Page = pages[current];
+  const fallbackName = `未命名${view.kindLabel}`;
+  const heading = view.name || fallbackName;
   return (
     <SettingsFrame
       frame="business-settings"
-      label={`业务设置 · ${view.name || '未命名业务'}`}
-      heading={view.name || '未命名业务'}
-      groups={[{ sections }]}
-      current={section}
+      label={`${view.kindLabel}设置 · ${heading}`}
+      heading={heading}
+      groups={[{ sections: shown }]}
+      current={current}
       onPick={(key) => act?.business({ id: view.id, section: key })}
       onClose={() => act?.business(undefined)}
-      closeLabel="关闭业务设置"
+      closeLabel={`关闭${view.kindLabel}设置`}
       up={act && { label: '世界设置', onClick: () => act.company('basics') }}
     >
-      {view.missing ? <Text tone="secondary">无法读取业务</Text> : <Page key={`${section}:${view.id}:${view.version}:${view.settingsVersion}`} view={view} />}
+      {view.missing ? <Text tone="secondary">{`无法读取${view.kindLabel}`}</Text> : <Page key={`${current}:${view.id}:${view.version}:${view.settingsVersion}`} view={view} />}
     </SettingsFrame>
   );
 }

@@ -3,10 +3,10 @@ import type { Message, WorkspaceRef } from '@rawdesk/contracts/base';
 import type { RoundActivityItem, RoundActivityView } from '@rawdesk/contracts/original';
 import type { InboxItem, SystemMessage } from '@rawdesk/contracts/owner';
 import type { BudgetSnapshot, OccupancyStatus } from '@rawdesk/contracts/round';
-import type { OrganizationRelation, RoleSettings } from '@rawdesk/contracts/organization';
+import type { OrganizationRelation, PluginScanError, RoleSettings } from '@rawdesk/contracts/organization';
 import type { Stage } from '@rawdesk/contracts/update';
 import type { AssignmentView } from '@rawdesk/contracts/work';
-import type { AgentSeat, AgentSource, ChatWorld, PermissionMode, World } from './fixtures.js';
+import type { AgentSeat, AgentSource, ChatWorld, OrgChartRoleNode, PermissionMode, TemplateInfo, TemplatePluginItem, World } from './fixtures.js';
 import { repeats, type Repeat } from './ops.js';
 import { nodeOf, supervises } from './scope.js';
 import { toolInput, workText } from './work-text.js';
@@ -41,6 +41,19 @@ export function agentStatus(o: OccupancyStatus | undefined): AgentStatus {
   return 'idle';
 }
 
+// ---------- 节点类别名 ----------
+
+/** 拿不到模板给的节点类别名时的占位通用词 */
+export const DEFAULT_NODE_KIND_LABEL = '节点';
+
+/** 从已安装且可用的模板元数据查节点类别显示名；模板卸了或未声明时用占位通用词 */
+export function kindLabelOf(w: World, pluginId: string | undefined, kind: string | undefined): string {
+  if (!pluginId || !kind) return DEFAULT_NODE_KIND_LABEL;
+  const template = w.manage?.templates?.find((t) => t.id === pluginId);
+  const displayName = template?.nodeKinds.find((nk) => nk.kind === kind)?.displayName?.trim();
+  return displayName || DEFAULT_NODE_KIND_LABEL;
+}
+
 // ---------- 侧栏 ----------
 
 export interface RoleView {
@@ -51,11 +64,11 @@ export interface RoleView {
 
 /** 侧栏里的一个岗位 */
 export interface RoleRow extends RoleView {
-  /** 它派出的、没归档的临时 Worker 个数（侧栏不再用：Worker 在“临时 Worker”块里逐个列出） */
+  /** 它派出的、没归档的临时 Worker 个数 */
   workers: number;
-  /** 在组里第几层：0 是组里没有上级的，下级每层 +1（架构页按层缩进；侧栏不缩进，老板 2026-12-06） */
+  /** 在组里第几层：0 是顶层，下级每层 +1 */
   depth: number;
-  /** 用的哪家 Agent（harness 原名）；没选 Agent 时没有，侧栏和架构页行首留空 */
+  /** 用的哪家 Agent（harness 原名）；没选 Agent 时没有，侧栏和组织图行首留空 */
   harness?: string;
 }
 
@@ -63,7 +76,7 @@ export interface RoleRow extends RoleView {
 export type SidebarMark = 'waiting' | 'running';
 const sidebarMarks: readonly SidebarMark[] = ['waiting', 'running'];
 
-/** 侧栏里的一个临时 Worker（老板 2026-12-06：在“临时 Worker”块里逐个列出没归档的） */
+/** 侧栏里的一个临时 Worker */
 export interface WorkerRow extends RoleView {
   /** 用的哪家 Agent：自己没设就跟派它的岗位；都没选 Agent 时没有 */
   harness?: string;
@@ -71,34 +84,60 @@ export interface WorkerRow extends RoleView {
   parent: string;
 }
 
-/** 一个业务：首页上是一行，点进去是它的二级页 */
-export interface BusinessGroup {
+/** 组织下的一个活跃节点 */
+export interface OrgNodeSummary {
   id: string;
-  /** 预设新建的业务没有名字（接口缺，Spec §3），这时是 undefined */
   name: string | undefined;
-  /** 业务里的岗位：负责人在前，按上下级排 */
+  kind?: string;
+  kindLabel: string;
+  carriesBudget: boolean;
+  carriesCredentials: boolean;
   roles: RoleRow[];
-  /** 派它的岗位在这个业务里、没归档的临时 Worker，按派出先后（引擎列表的顺序） */
-  workers: WorkerRow[];
-  /** 首页业务行上的标记：业务里（含 Worker）最急的那种（等你 > 在干活）；都没有就是 undefined */
-  mark?: SidebarMark;
-  /** 当前对话的人在这个业务里（含 Worker）：首页上这一行算选中 */
-  here: boolean;
 }
 
+/** 一个组织（或未归属组织的独立节点）：首页上是一行，点进去是它的二级页 */
+export interface OrgGroup {
+  id: string;
+  kind: 'org' | 'node';
+  name: string | undefined;
+  pluginId?: string;
+  /** 组织下的活跃节点 */
+  nodes: OrgNodeSummary[];
+  /** 属于本组织但不归属具体节点的岗位 */
+  orgRoles: RoleRow[];
+  /** 组织里的全部岗位 */
+  roles: RoleRow[];
+  /** 派它的岗位在这个组织里、没归档的临时 Worker，按派出先后 */
+  workers: WorkerRow[];
+  /** 首页组织行上的标记：组织里（含 Worker）最急的那种（等你 > 在干活）；都没有就是 undefined */
+  mark?: SidebarMark;
+  /** 当前对话的人在这个组织里（含 Worker）：首页上这一行算选中 */
+  here: boolean;
+  /** 主节点 ID（优先承载预算或凭据的第一个节点，否则第一个活跃节点） */
+  primaryNodeId?: string;
+}
+
+export type BusinessGroup = OrgGroup;
+
 export interface SidebarView {
-  /** 预设新建的公司也没有名字，同上 */
   company: string | undefined;
   /** 要老板处理的总数（接口只给分页列表，没有总数：这里数的是已加载的那一页） */
   inbox: number;
-  /** 侧栏在哪一层（老板 2026-12-06：首页 + 业务二级页）：undefined 是首页，否则是业务 id */
+  /** 侧栏在哪一层：undefined 是首页，否则是组织 id */
   level: string | undefined;
-  /** 公司级岗位（默认预设里是 CEO） */
+  /** 世界级岗位（例如 RAW，不属于任何组织） */
   top: RoleRow[];
-  /** 公司级岗位派出的、没归档的临时 Worker，按派出先后 */
+  /** 世界级岗位派出的、没归档的临时 Worker，按派出先后 */
   workers: WorkerRow[];
-  businesses: BusinessGroup[];
-  /** 在业务二级页时，这个业务以外“等你”的岗位和 Worker 个数（返回钮上的角标）；首页是 0 */
+  /** 世界里的活跃组织列表 */
+  orgs: OrgGroup[];
+  /** 与 orgs 相同，保留字段名兼容现有视图读取 */
+  businesses: OrgGroup[];
+  /** 当前已安装且可用的组织模板列表（templates.list） */
+  templates: TemplateInfo[];
+  templatesLoaded: boolean;
+  templatesError?: string;
+  /** 在组织二级页时，这个组织以外“等你”的岗位和 Worker 个数（返回钮上的角标）；首页是 0 */
   away: number;
   current: string;
   /** 侧栏收起了：只留左边一条细栏和展开按钮 */
@@ -124,28 +163,57 @@ function ownerOf(w: Pick<World, 'workers'>, roleId: string): string {
 }
 
 /**
- * 一个人在侧栏哪一层（老板 2026-12-06）：业务岗位是那个业务，临时 Worker 算派它的岗位所在业务，
- * 公司级（和业务已归档的）是 undefined，即首页
+ * 一个人在侧栏哪一层：属于某个活跃组织时是该组织 id，临时 Worker 随派它的正式岗位，
+ * 世界级（如 RAW）和已归档组织的是 undefined，即首页。
  */
 export function levelOf(w: Pick<World, 'organization' | 'workers'>, roleId: string): string | undefined {
-  const objects = w.organization.worlds[0]?.structure?.objects ?? [];
+  const structure = w.organization.worlds[0]?.structure;
+  const objects = structure?.objects ?? [];
+  const activeOrgIds = new Set((structure?.orgs ?? []).filter((o) => !o.archived).map((o) => o.id));
   const owner = ownerOf(w, roleId);
-  const business = nodeOf(objects.find((o) => o.subject.kind === 'role' && o.subject.id === owner)?.values.executionScope);
-  return objects.some((o) => o.subject.kind === 'node' && o.subject.id === business && !o.archived) ? business : undefined;
+  const roleObj = objects.find((o) => o.subject.kind === 'role' && o.subject.id === owner);
+  if (roleObj?.orgId && activeOrgIds.has(roleObj.orgId)) return roleObj.orgId;
+  const scopeNodeId = nodeOf(roleObj?.values.executionScope);
+  if (scopeNodeId) {
+    const nodeObj = objects.find((o) => o.subject.kind === 'node' && o.subject.id === scopeNodeId && !o.archived);
+    if (nodeObj?.orgId && activeOrgIds.has(nodeObj.orgId)) return nodeObj.orgId;
+    if (nodeObj && !nodeObj.orgId) return nodeObj.subject.id;
+  }
+  return undefined;
 }
 
 /**
- * 侧栏照组织画（Spec §7；老板 2026-12-06 改成首页 + 业务二级页，不缩进、不折叠）：
- *   - 首页：公司级岗位 → 公司级岗位派出的临时 Worker → 一个业务一行；
- *   - 业务二级页：业务里的岗位（负责人在前，按上下级排：组里没有上级的在前，下级紧跟在上级后面）→ 业务里的临时 Worker。
- * 位置不随状态变、不按最近排；临时 Worker 归派它的岗位所在那一层。level 是路由里侧栏在哪一层，业务已不在（归档了）就回首页。
+ * 侧栏按组织列：
+ *   - 首页：世界级岗位（RAW 等）→ 世界级临时 Worker → 每个组织一行；
+ *   - 组织二级页：该组织的节点与岗位 → 该组织的临时 Worker。
  */
 export function sidebarView(w: World, level?: string): SidebarView {
-  const org = w.organization.worlds[0];
-  const objects = org?.structure?.objects ?? [];
+  const worldSnap = w.organization.worlds[0];
+  const objects = worldSnap?.structure?.objects ?? [];
+  const activeOrgs = (worldSnap?.structure?.orgs ?? []).filter((o) => !o.archived);
+  const activeOrgIds = new Set(activeOrgs.map((o) => o.id));
+  const activeNodes = objects.filter((o) => o.subject.kind === 'node' && !o.archived);
+  const nodeById = new Map(activeNodes.map((n) => [n.subject.id, n]));
   const view = (id: string, name: string): RoleView => ({ id, name, status: agentStatus(w.occupancy.get(id)) });
 
-  const businessOf = new Map(objects.filter((o) => o.subject.kind === 'role').map((o) => [o.subject.id, nodeOf(o.values.executionScope)]));
+  const roleNodeOf = new Map<string, string | undefined>();
+  const roleGroupOf = new Map<string, string | undefined>();
+  for (const o of objects) {
+    if (o.subject.kind !== 'role') continue;
+    const scopeNodeId = nodeOf(o.values.executionScope);
+    const scopeNode = scopeNodeId ? nodeById.get(scopeNodeId) : undefined;
+    roleNodeOf.set(o.subject.id, scopeNode?.subject.id);
+    if (o.orgId && activeOrgIds.has(o.orgId)) {
+      roleGroupOf.set(o.subject.id, o.orgId);
+    } else if (scopeNode?.orgId && activeOrgIds.has(scopeNode.orgId)) {
+      roleGroupOf.set(o.subject.id, scopeNode.orgId);
+    } else if (scopeNode && !scopeNode.orgId) {
+      roleGroupOf.set(o.subject.id, scopeNode.subject.id);
+    } else {
+      roleGroupOf.set(o.subject.id, undefined);
+    }
+  }
+
   const below = new Map<string, string[]>();
   const hasBoss = new Set<string>();
   for (const o of objects) {
@@ -158,7 +226,7 @@ export function sidebarView(w: World, level?: string): SidebarView {
   const dispatched = new Map<string, number>();
   for (const x of w.workers.workers) if (!x.worker.archived) dispatched.set(x.worker.initiatorRole.roleId, (dispatched.get(x.worker.initiatorRole.roleId) ?? 0) + 1);
 
-  const roles = org?.roles ?? [];
+  const roles = worldSnap?.roles ?? [];
   const row = (id: string, depth: number): RoleRow => {
     const harness = harnessName(w, id);
     return {
@@ -168,7 +236,7 @@ export function sidebarView(w: World, level?: string): SidebarView {
       ...(harness ? { harness } : {}),
     };
   };
-  /** 一组岗位按上下级排：先放组里没有上级（或上级不在组里）的，每个后面接它在组里的下级 */
+  /** 按关系排一组岗位：先放组里没有上级（或上级不在组里）的，下级紧跟其后 */
   const ordered = (ids: string[]): RoleRow[] => {
     const inGroup = new Set(ids);
     const out: [string, number][] = [];
@@ -181,55 +249,143 @@ export function sidebarView(w: World, level?: string): SidebarView {
       const bosses = [...below.entries()].filter(([, v]) => v.includes(id)).map(([k]) => k);
       if (!hasBoss.has(id) || !bosses.some((b) => inGroup.has(b))) visit(id, 0);
     }
-    for (const id of ids) visit(id, 0); // 上下级成环时兜底，一个都不丢
+    for (const id of ids) visit(id, 0);
     return out.map(([id, depth]) => row(id, depth));
   };
 
-  // 临时 Worker 在引擎的岗位表里也有一条（5815fe8 实测：RAW 用 Leader 模板开的 Worker 在 roles 里）：只画在“临时 Worker”下，不再当正式岗位画一遍（老板 2026-12-08：“出现两个……选中也是同时选中两个”）
+  /** 若模板给出了组织图树，按树序排；模板已卸（templateInstalled === false）则平铺 */
+  const orderedForOrg = (orgId: string, ids: string[]): RoleRow[] => {
+    const chart = w.manage?.orgCharts.get(orgId);
+    if (chart && !chart.templateInstalled) return ids.map((id) => row(id, 0));
+    if (chart?.templateInstalled && chart.trees.length > 0) {
+      const inGroup = new Set(ids);
+      const out: [string, number][] = [];
+      const seen = new Set<string>();
+      const walk = (n: OrgChartRoleNode, depth: number) => {
+        if (inGroup.has(n.roleId) && !seen.has(n.roleId)) {
+          seen.add(n.roleId);
+          out.push([n.roleId, depth]);
+        }
+        for (const child of n.children) walk(child, depth + 1);
+      };
+      for (const root of chart.trees) walk(root, 0);
+      for (const id of ids) if (!seen.has(id)) out.push([id, 0]);
+      return out.map(([id, depth]) => row(id, depth));
+    }
+    return ordered(ids);
+  };
+
+  // 临时 Worker 只画在“临时 Worker”下，不当正式岗位画一遍
   const workerIds = new Set(w.workers.workers.map((x) => x.worker.role.roleId));
   const ids = roles.map((r) => r.address.roleId).filter((id) => !workerIds.has(id));
-  // 临时 Worker 按派它的正式岗位分到公司级或某个业务；引擎没单独给 Worker 的状态时用列表里带的
   const workers = w.workers.workers
     .filter((x) => !x.worker.archived)
     .map((x) => {
       const id = x.worker.role.roleId;
       const harness = harnessName(w, id);
-      const row: WorkerRow = {
+      const item: WorkerRow = {
         id,
         name: x.displayName,
         status: agentStatus(w.occupancy.get(id) ?? x.occupancy),
         ...(harness ? { harness } : {}),
         parent: roleName(w, x.worker.initiatorRole.roleId),
       };
-      return { row, business: businessOf.get(ownerOf(w, id)) };
+      return { row: item, group: roleGroupOf.get(ownerOf(w, id)) };
     });
+
   const here = levelOf(w, w.chat.roleId);
-  const top = ordered(ids.filter((id) => businessOf.get(id) === undefined));
-  const businesses: BusinessGroup[] = objects
-    .filter((o) => o.subject.kind === 'node' && !o.archived)
-    .map((o) => {
-      const rows = ordered(ids.filter((id) => businessOf.get(id) === o.subject.id));
-      const crew = workers.filter((x) => x.business === o.subject.id).map((x) => x.row);
+  const top = ordered(ids.filter((id) => roleGroupOf.get(id) === undefined));
+
+  const orgGroups: OrgGroup[] = activeOrgs.map((o) => {
+    const groupRoleIds = ids.filter((id) => roleGroupOf.get(id) === o.id);
+    const allRows = orderedForOrg(o.id, groupRoleIds);
+    const rowById = new Map(allRows.map((r) => [r.id, r]));
+    const orgNodes: OrgNodeSummary[] = activeNodes
+      .filter((n) => n.orgId === o.id)
+      .map((n) => ({
+        id: n.subject.id,
+        name: n.values.displayName,
+        ...(n.kind ? { kind: n.kind } : {}),
+        kindLabel: kindLabelOf(w, o.plugin?.id, n.kind),
+        carriesBudget: n.carriesBudget !== false,
+        carriesCredentials: n.carriesCredentials !== false,
+        roles: allRows.filter((r) => roleNodeOf.get(r.id) === n.subject.id),
+      }));
+    const assignedNodeIds = new Set(orgNodes.map((n) => n.id));
+    const orgRoles = groupRoleIds
+      .filter((id) => {
+        const nid = roleNodeOf.get(id);
+        return !nid || !assignedNodeIds.has(nid);
+      })
+      .flatMap((id) => (rowById.has(id) ? [rowById.get(id)!] : []));
+    const crew = workers.filter((x) => x.group === o.id).map((x) => x.row);
+    const mark = sidebarMarks.find((m) => [...allRows, ...crew].some((x) => x.status === m));
+    const primaryNodeId = orgNodes.find((n) => n.carriesBudget || n.carriesCredentials)?.id ?? orgNodes[0]?.id;
+    return {
+      id: o.id,
+      kind: 'org',
+      name: o.displayName,
+      ...(o.plugin?.id ? { pluginId: o.plugin.id } : {}),
+      nodes: orgNodes,
+      orgRoles,
+      roles: allRows,
+      workers: crew,
+      ...(mark ? { mark } : {}),
+      here: here === o.id,
+      ...(primaryNodeId ? { primaryNodeId } : {}),
+    };
+  });
+
+  // 未归属任何组织的独立活跃节点（如手工构建的测试世界）
+  const standaloneNodes: OrgGroup[] = activeNodes
+    .filter((n) => !n.orgId)
+    .map((n) => {
+      const rows = ordered(ids.filter((id) => roleGroupOf.get(id) === n.subject.id));
+      const crew = workers.filter((x) => x.group === n.subject.id).map((x) => x.row);
       const mark = sidebarMarks.find((m) => [...rows, ...crew].some((x) => x.status === m));
       return {
-        id: o.subject.id,
-        name: o.values.displayName,
+        id: n.subject.id,
+        kind: 'node',
+        name: n.values.displayName,
+        nodes: [
+          {
+            id: n.subject.id,
+            name: n.values.displayName,
+            ...(n.kind ? { kind: n.kind } : {}),
+            kindLabel: DEFAULT_NODE_KIND_LABEL,
+            carriesBudget: n.carriesBudget !== false,
+            carriesCredentials: n.carriesCredentials !== false,
+            roles: rows,
+          },
+        ],
+        orgRoles: [],
         roles: rows,
         workers: crew,
         ...(mark ? { mark } : {}),
-        here: here === o.subject.id,
+        here: here === n.subject.id,
+        primaryNodeId: n.subject.id,
       };
     });
-  const topWorkers = workers.filter((x) => x.business === undefined).map((x) => x.row);
-  const at = businesses.some((b) => b.id === level) ? level : undefined;
-  const elsewhere = [...top, ...topWorkers, ...businesses.filter((b) => b.id !== at).flatMap((b) => [...b.roles, ...b.workers])];
+
+  const orgs = [...orgGroups, ...standaloneNodes];
+  const topWorkers = workers.filter((x) => x.group === undefined).map((x) => x.row);
+  const at = orgs.some((g) => g.id === level)
+    ? level
+    : level
+      ? orgs.find((g) => g.nodes.some((n) => n.id === level))?.id
+      : undefined;
+  const elsewhere = [...top, ...topWorkers, ...orgs.filter((g) => g.id !== at).flatMap((g) => [...g.roles, ...g.workers])];
   return {
     company: objects.find((o) => o.subject.kind === 'world')?.values.displayName,
     inbox: inboxItems(w).filter((i) => i.status === 'open').length,
     level: at,
     top,
     workers: topWorkers,
-    businesses,
+    orgs,
+    businesses: orgs,
+    templates: w.manage?.templates ?? [],
+    templatesLoaded: w.manage?.templates !== undefined,
+    ...(w.manage?.errors.templates ? { templatesError: w.manage.errors.templates } : {}),
     away: at === undefined ? 0 : elsewhere.filter((x) => x.status === 'waiting').length,
     current: w.chat.roleId,
   };
@@ -240,14 +396,26 @@ const roleName = (w: World, id: string) =>
   w.workers.workers.find((x) => x.worker.role.roleId === id)?.displayName ??
   id;
 
-/** 岗位属于哪个业务（Worker 算派它的岗位的）：业务没名字时写“未命名业务”，公司级岗位没有业务 */
+/** 岗位属于哪个组织（或独立节点）；世界级岗位没有 */
 function businessName(w: World, id: string): string | undefined {
-  const objects = w.organization.worlds[0]?.structure?.objects ?? [];
+  const structure = w.organization.worlds[0]?.structure;
+  const objects = structure?.objects ?? [];
+  const orgs = structure?.orgs ?? [];
   const parent = w.workers.workers.find((x) => x.worker.role.roleId === id)?.worker.initiatorRole.roleId;
   const role = objects.find((o) => o.subject.kind === 'role' && o.subject.id === (parent ?? id));
-  const businessId = nodeOf(role?.values.executionScope);
-  if (businessId === undefined) return undefined;
-  return objects.find((o) => o.subject.kind === 'node' && o.subject.id === businessId)?.values.displayName ?? '未命名业务';
+  const orgId = role?.orgId;
+  if (orgId) {
+    const org = orgs.find((o) => o.id === orgId && !o.archived);
+    if (org) return org.displayName || '未命名组织';
+  }
+  const nodeId = nodeOf(role?.values.executionScope);
+  if (nodeId === undefined) return undefined;
+  const node = objects.find((o) => o.subject.kind === 'node' && o.subject.id === nodeId);
+  if (node?.orgId) {
+    const org = orgs.find((o) => o.id === node.orgId && !o.archived);
+    if (org) return org.displayName || '未命名组织';
+  }
+  return node?.values.displayName ?? `未命名${DEFAULT_NODE_KIND_LABEL}`;
 }
 
 /**
@@ -609,6 +777,8 @@ export interface AskView {
    * 开轮那句话、已经送到的、刚发出去还在等回执的都不写。
    */
   delivery?: 'inject' | 'afterRound' | 'waitStart' | 'unconfirmed' | 'failed';
+  /** 发送失败原因（如插件约束拒绝时携带的插件提示） */
+  failReason?: string;
 }
 
 /**
@@ -1290,7 +1460,13 @@ export function chatView(w: World): ChatView {
   // 岗位空闲时它就是开下一轮的那句，“思考中”同时出来。回执报错的写“未发送”
   const waiting = (c.sending ?? []).filter((p) => !shown.has(p.messageId));
   for (const p of waiting) {
-    const a: AskView = { id: p.messageId, text: p.text, side: 'owner', ...(p.failed ? { delivery: 'failed' as const } : {}) };
+    const a: AskView = {
+      id: p.messageId,
+      text: p.text,
+      side: 'owner',
+      ...(p.failed ? { delivery: 'failed' as const } : {}),
+      ...(p.failReason ? { failReason: p.failReason } : {}),
+    };
     // 岗位正跑着一轮时先显示的话也放进这一轮（模型还没动手就算开轮那批、不写；动过手就是插话、写“待插入”），引擎数据出来后位置不变
     if (p.failed) queued.push(a);
     else if (opening) into(opening, a);
@@ -1498,8 +1674,14 @@ export interface RolePanelView {
   /** 临时 Worker：没有自己的组织对象和设置，只有运行控制和“收回” */
   worker: boolean;
   responsibility: string;
-  /** 业务岗位才有业务规则 */
+  /** 所属组织 ID */
+  orgId?: string;
+  /** 所属组织名 */
+  orgName?: string;
+  /** 所属节点名 */
   business?: string;
+  /** 所属节点的类别名（由模板提供，拿不到时为“节点”） */
+  nodeKindLabel?: string;
   objectVersion: number;
   settingsVersion: number;
   settings: RoleSettings;
@@ -1526,17 +1708,13 @@ export interface RolePanelView {
   defaultRoot: string;
   /** 实际干活的目录：岗位默认目录 > 业务首选目录 > 公司办公目录 */
   workdir?: string;
-  /**
-   * 岗位自己没设默认目录时，实际沿用的是哪一层的（老板 2026-12-06：下层没设的沿用上一层，界面写明从哪一层沿用来）：
-   * 业务岗位沿用业务的默认目录（引擎里叫首选），业务没有、或公司直属的沿用公司的默认目录（办公目录）；哪层都没有是 undefined。
-   * 自己设了以后改不回沿用：引擎不能清掉 defaultRoot（OrganizationChanges 只能给新值）
-   */
-  inherited?: { path: string; from: 'business' | 'company'; name: string };
+  /** 岗位自己没设默认目录时，实际沿用的是哪一层的 */
+  inherited?: { path: string; from: 'node' | 'company'; name: string; kindLabel?: string };
   /** 临时 Worker：不单独设置，设置沿用派它的正式岗位（Worker 再派的顺着往上找到正式岗位），点了去那个岗位的岗位设置 */
   parent?: { id: string; name: string };
-  /** 放在哪个业务；空 = 公司直属 */
+  /** 放在哪个节点；空 = 世界直属 */
   businessId: string;
-  /** 能放在哪：公司直属（id 空）+ 每个业务 */
+  /** 能放在哪：世界直属（id 空）+ 可承载范围的节点 */
   places: { id: string; name: string }[];
   permissionTags: string[];
   /** 会话开过没有：换个账号接手要有会话可接 */
@@ -1568,8 +1746,8 @@ const states: Record<string, string> = {
 const fieldNames: Record<string, string> = {
   displayName: '名称',
   responsibility: '职责',
-  relations: '上下级',
-  executionScope: '所属业务',
+  relations: '链接',
+  executionScope: '所属范围',
   permissionTags: '权限',
   roots: '工作目录',
   defaultRoot: '默认目录',
@@ -1577,7 +1755,8 @@ const fieldNames: Record<string, string> = {
   settings: '设置',
   prompt: '提示词',
   soul: '个性',
-  businessRules: '业务规则',
+  rules: '规则',
+  defaultHelperRoleId: '默认帮手',
   configurations: '岗位配置',
   selectedConfiguration: '当前配置',
   skills: '技能',
@@ -1605,7 +1784,10 @@ const revisionsOf = (w: World, key: string): RevisionView[] =>
 const repeatText = (rule?: string) => (!rule ? '只一次' : repeats.find((r) => r.rule === rule)?.label ?? rule);
 
 export function rolePanelView(w: World, roleId: string): RolePanelView {
-  const objects = w.organization.worlds[0]?.structure?.objects ?? [];
+  const structure = w.organization.worlds[0]?.structure;
+  const objects = structure?.objects ?? [];
+  const orgs = (structure?.orgs ?? []).filter((o) => !o.archived);
+  const orgById = new Map(orgs.map((o) => [o.id, o]));
   const object = objects.find((o) => o.subject.kind === 'role' && o.subject.id === roleId);
   const worker = w.workers.workers.find((x) => x.worker.role.roleId === roleId);
   const occupancy = w.occupancy.get(roleId);
@@ -1614,9 +1796,12 @@ export function rolePanelView(w: World, roleId: string): RolePanelView {
   const paused = dispatch?.paused ?? occupancy?.paused ?? false;
   const attempt = occupancy?.attempt?.state;
   const wake = manage?.wakes.get(roleId);
-  const businessId = nodeOf(object?.values.executionScope);
-  const node = businessId === undefined ? undefined : objects.find((o) => o.subject.kind === 'node' && o.subject.id === businessId);
-  const business = businessId === undefined ? undefined : node?.values.displayName ?? '未命名业务';
+  const nodeId = nodeOf(object?.values.executionScope);
+  const node = nodeId === undefined ? undefined : objects.find((o) => o.subject.kind === 'node' && o.subject.id === nodeId);
+  const orgId = object?.orgId ?? node?.orgId;
+  const orgRecord = orgId ? orgById.get(orgId) : undefined;
+  const nodeKindLabel = node ? kindLabelOf(w, orgRecord?.plugin?.id, node.kind) : undefined;
+  const business = nodeId === undefined ? undefined : node?.values.displayName ?? `未命名${nodeKindLabel ?? DEFAULT_NODE_KIND_LABEL}`;
   const edges = supervision(objects);
   const below = new Set([roleId]);
   for (let grew = true; grew; ) {
@@ -1637,11 +1822,23 @@ export function rolePanelView(w: World, roleId: string): RolePanelView {
   const inherited: RolePanelView['inherited'] = own
     ? undefined
     : preferred
-      ? { path: pathOf(w, preferred), from: 'business', name: business ?? '未命名业务' }
+      ? { path: pathOf(w, preferred), from: 'node', name: business ?? `未命名${nodeKindLabel ?? DEFAULT_NODE_KIND_LABEL}`, ...(nodeKindLabel ? { kindLabel: nodeKindLabel } : {}) }
       : office
         ? { path: pathOf(w, office), from: 'company', name: company?.values.displayName ?? '世界' }
         : undefined;
   const owner = worker ? ownerOf(w, roleId) : roleId;
+  const scopeNodes = objects.filter(
+    (o) =>
+      o.subject.kind === 'node' &&
+      !o.archived &&
+      (o.subject.id === nodeId || o.carriesBudget !== false || o.carriesCredentials !== false) &&
+      (!o.orgId || orgById.has(o.orgId)),
+  );
+  const placeLabel = (n: Objects[number]) => {
+    const nOrg = n.orgId ? orgById.get(n.orgId) : undefined;
+    const label = n.values.displayName ?? `未命名${kindLabelOf(w, nOrg?.plugin?.id, n.kind)}`;
+    return nOrg?.displayName && nOrg.displayName !== label ? `${nOrg.displayName} · ${label}` : label;
+  };
   return {
     roleId,
     name: roleName(w, roleId),
@@ -1649,7 +1846,9 @@ export function rolePanelView(w: World, roleId: string): RolePanelView {
     // 临时 Worker 也有自己的岗位对象，按 Worker 列表认
     worker: !!worker,
     responsibility: object?.values.responsibility ?? '',
+    ...(orgRecord ? { orgId: orgRecord.id, orgName: orgRecord.displayName } : {}),
     ...(business ? { business } : {}),
+    ...(nodeKindLabel ? { nodeKindLabel } : {}),
     objectVersion: object?.version ?? 0,
     settingsVersion: object?.settingsVersion ?? 0,
     settings: object?.settings ?? {},
@@ -1668,7 +1867,10 @@ export function rolePanelView(w: World, roleId: string): RolePanelView {
     supervisor: edges.find((e) => e.to.id === roleId)?.from.id ?? '',
     supervisors: objects
       .filter((o) => o.subject.kind === 'role' && !o.archived && !temporary.has(o.subject.id) && !below.has(o.subject.id))
-      .filter((o) => nodeOf(o.values.executionScope) === undefined || nodeOf(o.values.executionScope) === businessId)
+      .filter((o) => {
+        if (orgId) return !o.orgId || o.orgId === orgId;
+        return nodeOf(o.values.executionScope) === undefined || nodeOf(o.values.executionScope) === nodeId;
+      })
       .map((o) => ({ id: o.subject.id, name: o.values.displayName ?? o.subject.id })),
     defaultRoot: own ? refKey(own) : '',
     ...(where ? { workdir: pathOf(w, where) } : {}),
@@ -1677,11 +1879,8 @@ export function rolePanelView(w: World, roleId: string): RolePanelView {
     accounts: (manage?.accounts ?? []).map((a) => ({ accountRef: a.accountRef, driverId: a.driverId })),
     ...(agentOf(w, roleId) ? { agent: agentOf(w, roleId)! } : {}),
     permissionModes: Object.fromEntries(w.permissionModes ?? []),
-    businessId: businessId ?? '',
-    places: [
-      { id: '', name: '世界直属' },
-      ...objects.filter((o) => o.subject.kind === 'node' && !o.archived).map((o) => ({ id: o.subject.id, name: o.values.displayName ?? '未命名业务' })),
-    ],
+    businessId: nodeId ?? '',
+    places: [{ id: '', name: '世界直属' }, ...scopeNodes.map((n) => ({ id: n.subject.id, name: placeLabel(n) }))],
     permissionTags: object?.values.permissionTags ?? [],
     started: (occupancy?.occupancyGeneration ?? 0) > 0,
     wakeRules: (wake?.schedules ?? []).map((s) => ({
@@ -1708,11 +1907,15 @@ export function rolePanelView(w: World, roleId: string): RolePanelView {
 export interface SettingsView {
   runtime?: { build?: string; stage?: string; previous?: string };
   notifications?: { enabled: boolean; sound: boolean };
-  /** 文件访问：允许 RawDesk 访问的文件夹（本机登记的目录；公司、业务、岗位的工作目录都从这里挑） */
+  /** 文件访问：允许 RawDesk 访问的文件夹 */
   folders: FolderView[];
-  /** Agent 登录（原“账号”） */
+  /** Agent 登录 */
   accounts: { accountRef: string; driver: string; configRef: string; authMode: string }[];
-  errors: Partial<Record<'runtime' | 'notifications', string>>;
+  /** 模板插件列表（plugins.list 里 kind === 'template' 的项） */
+  templates: TemplatePluginItem[];
+  pluginsLoaded: boolean;
+  pluginErrors: PluginScanError[];
+  errors: Partial<Record<'runtime' | 'notifications' | 'plugins', string>>;
 }
 
 /**
@@ -1753,9 +1956,13 @@ export function settingsView(w: World): SettingsView {
     ...(m?.notifications ? { notifications: m.notifications.settings } : {}),
     folders: foldersOf(w),
     accounts: (m?.accounts ?? []).map((a) => ({ accountRef: a.accountRef, driver: a.driverId, configRef: a.configRef, authMode: a.authMode === 'apiKey' ? 'API 密钥' : '订阅' })),
+    templates: (m?.plugins ?? []).filter((p) => p.kind === 'template'),
+    pluginsLoaded: m?.plugins !== undefined,
+    pluginErrors: m?.pluginErrors ?? [],
     errors: {
       ...(m?.errors.runtime ? { runtime: m.errors.runtime } : {}),
       ...(m?.errors.notifications ? { notifications: m.errors.notifications } : {}),
+      ...(m?.errors.plugins ? { plugins: m.errors.plugins } : {}),
     },
   };
 }
@@ -1831,19 +2038,19 @@ export function companySettingsView(w: World): CompanySettingsView {
   };
 }
 
-// ---------- 业务设置弹窗（Spec §3 业务设置弹窗） ----------
+// ---------- 节点设置弹窗 ----------
 
-/** 业务里的一个岗位（业务设置 › 基本 › 成员） */
+/** 节点里的一个岗位 */
 export interface MemberView extends RoleView {
   /** 用的哪家 Agent（harness 原名）；没选 Agent 时没有 */
   harness?: string;
-  /** 负责人：业务里没有上级（或上级不在这个业务里）的岗位 */
+  /** 负责人：组里没有上级（或上级不在这个范围里）的岗位 */
   leader: boolean;
-  /** 上级岗位（可以在业务外，比如公司直属的 CEO）；没有是 undefined */
+  /** 上级岗位；没有是 undefined */
   supervisor?: { id: string; name: string };
 }
 
-/** 业务里的一个临时 Worker（业务设置 › 基本 › 成员）：设置沿用派它的岗位 */
+/** 节点里的一个临时 Worker：设置沿用派它的岗位 */
 export interface MemberWorkerView extends RoleView {
   /** 用的哪家 Agent：自己没设就跟派它的岗位；都没选 Agent 时没有 */
   harness?: string;
@@ -1853,45 +2060,75 @@ export interface MemberWorkerView extends RoleView {
 
 export interface BusinessSettingsView {
   id: string;
-  /** 业务名；预设新建的没有名字时是空的 */
+  /** 节点名 */
   name: string;
   missing?: boolean;
-  /** 业务对象的版本（改名、改工作目录时带上） */
+  /** 节点类别（模板给的原始 kind） */
+  kind?: string;
+  /** 节点类别显示名（来自已装模板；模板已卸或未声明时为“节点”） */
+  kindLabel: string;
+  /** 该节点是否承载预算 */
+  carriesBudget: boolean;
+  /** 该节点是否承载凭据 */
+  carriesCredentials: boolean;
+  /** 所属组织 ID / 名称 */
+  orgId?: string;
+  orgName?: string;
+  /** 节点对象的版本（改名、改工作目录时带上） */
   version: number;
-  /** 公司名（路径“公司 › 业务”用） */
+  /** 世界名 */
   company: string;
-  /** 成员：业务里的岗位（负责人在前，按上下级排，同侧栏二级页）和派它们的岗位在这个业务里、没归档的临时 Worker */
+  /** 成员：归属这个节点的岗位和派它们的岗位在这个节点里、没归档的临时 Worker */
   members: { roles: MemberView[]; workers: MemberWorkerView[] };
-  /** 本业务的预算那一行（只显示，上限在公司设置 › 用量里改）；没读到是 undefined */
+  /** 本节点的预算那一行（只显示，上限在世界设置 › 用量里改）；没读到是 undefined */
   budget?: MoneyLine;
-  /** 业务的工作目录：可以几个，一个是首选（WorkspaceRoots） */
+  /** 节点的工作目录：可以几个，一个是首选（WorkspaceRoots） */
   roots: { key: string; path: string; preferred: boolean; ref: WorkspaceRef; kind: 'folder' | 'repository' }[];
   folders: FolderView[];
   grants: GrantView[];
-  /** 业务规则（节点设置 NodeSettings.businessRules）：业务里的岗位在这个业务的轮里都读它；没写是空 */
+  /** 节点规则（NodeSettings.rules）；没写是空 */
   rules: string;
-  /** 业务设置的版本（改业务规则时带上） */
+  /** 节点设置的版本（改规则时带上） */
   settingsVersion: number;
   revisions: RevisionView[];
   errors: { grants?: string; budget?: string; revisions?: string };
 }
 
 export function businessSettingsView(w: World, id: string): BusinessSettingsView {
-  const objects = objectsOf(w);
+  const structure = w.organization.worlds[0]?.structure;
+  const objects = structure?.objects ?? [];
   const node = objects.find((o) => o.subject.kind === 'node' && o.subject.id === id);
+  const orgRecord = node?.orgId ? (structure?.orgs ?? []).find((o) => o.id === node.orgId && !o.archived) : undefined;
+  const kindLabel = kindLabelOf(w, orgRecord?.plugin?.id, node?.kind);
   const roots = node?.values.roots;
   const preferred = roots?.preferredRoot && refKey(roots.preferredRoot);
-  const group = sidebarView(w, id).businesses.find((b) => b.id === id);
+  const sb = sidebarView(w, orgRecord?.id ?? id);
+  const group = sb.orgs.find((g) => g.nodes.some((n) => n.id === id));
+  const nodeSummary = group?.nodes.find((n) => n.id === id);
   const edges = supervision(objects);
   const boss = (roleId: string) => edges.find((e) => e.to.id === roleId)?.from.id;
-  const roles: MemberView[] = (group?.roles ?? []).map((r) => {
+  const nodeRoleRows = nodeSummary?.roles ?? [];
+  const nodeRoleIds = new Set(nodeRoleRows.map((r) => r.id));
+  const roles: MemberView[] = nodeRoleRows.map((r) => {
     const up = boss(r.id);
-    return { id: r.id, name: r.name, status: r.status, ...(r.harness ? { harness: r.harness } : {}), leader: r.depth === 0, ...(up ? { supervisor: { id: up, name: roleName(w, up) } } : {}) };
+    return {
+      id: r.id,
+      name: r.name,
+      status: r.status,
+      ...(r.harness ? { harness: r.harness } : {}),
+      leader: r.depth === 0,
+      ...(up ? { supervisor: { id: up, name: roleName(w, up) } } : {}),
+    };
   });
-  const workers: MemberWorkerView[] = (group?.workers ?? []).map((x) => {
-    const parent = w.workers.workers.find((y) => y.worker.role.roleId === x.id)?.worker.initiatorRole.roleId ?? '';
-    return { id: x.id, name: x.name, status: x.status, ...(x.harness ? { harness: x.harness } : {}), parent: { id: parent, name: roleName(w, parent) } };
-  });
+  const workers: MemberWorkerView[] = (group?.workers ?? [])
+    .filter((x) => {
+      const owner = ownerOf(w, x.id);
+      return nodeRoleIds.has(owner);
+    })
+    .map((x) => {
+      const parent = w.workers.workers.find((y) => y.worker.role.roleId === x.id)?.worker.initiatorRole.roleId ?? '';
+      return { id: x.id, name: x.name, status: x.status, ...(x.harness ? { harness: x.harness } : {}), parent: { id: parent, name: roleName(w, parent) } };
+    });
   const usage = usageView(w);
   const budget = usage.businesses.find((b) => b.id === id);
   const m = w.manage;
@@ -1899,15 +2136,19 @@ export function businessSettingsView(w: World, id: string): BusinessSettingsView
     id,
     name: node?.values.displayName ?? '',
     ...(node ? {} : { missing: true }),
+    ...(node?.kind ? { kind: node.kind } : {}),
+    kindLabel,
+    carriesBudget: node?.carriesBudget !== false,
+    carriesCredentials: node?.carriesCredentials !== false,
+    ...(orgRecord ? { orgId: orgRecord.id, orgName: orgRecord.displayName } : {}),
     version: node?.version ?? 0,
     company: objects.find((o) => o.subject.kind === 'world')?.values.displayName ?? '',
     members: { roles, workers },
     ...(budget ? { budget } : {}),
-    // 引擎给旧业务补的目录可能没有引用，不列
     roots: (roots?.roots ?? []).filter((r) => r.workspace).map((r) => ({ key: refKey(r.workspace), path: pathOf(w, r.workspace), preferred: refKey(r.workspace) === preferred, ref: r.workspace, kind: r.kind })),
     folders: foldersOf(w),
     grants: grantsView(w, id),
-    rules: node?.settings?.businessRules ?? '',
+    rules: node?.settings?.rules ?? '',
     settingsVersion: node?.settingsVersion ?? 0,
     revisions: revisionsOf(w, `node:${id}`),
     errors: {
@@ -1918,10 +2159,10 @@ export function businessSettingsView(w: World, id: string): BusinessSettingsView
   };
 }
 
-// ---------- 用量（Spec §3 公司设置 · 用量） ----------
+// ---------- 用量 ----------
 
 export interface MoneyLine {
-  /** 业务 ID 或账号引用；公司那一行是公司 ID */
+  /** 节点 ID 或账号引用；世界那一行是世界 ID */
   id: string;
   name: string;
   scope: 'company' | 'business' | 'account';
@@ -1961,8 +2202,16 @@ const line = (b: Balance, name: string, scope: MoneyLine['scope']): MoneyLine =>
 
 export function usageView(w: World): UsageView {
   const m = w.manage;
-  const objects = w.organization.worlds[0]?.structure?.objects ?? [];
-  const name = (id: string) => objects.find((o) => o.subject.kind === 'node' && o.subject.id === id)?.values.displayName ?? '未命名业务';
+  const structure = w.organization.worlds[0]?.structure;
+  const objects = structure?.objects ?? [];
+  const orgs = structure?.orgs ?? [];
+  const name = (id: string) => {
+    const node = objects.find((o) => o.subject.kind === 'node' && o.subject.id === id);
+    const org = node?.orgId ? orgs.find((o) => o.id === node.orgId && !o.archived) : undefined;
+    const nodeName = node?.values.displayName;
+    if (org?.displayName && nodeName && org.displayName !== nodeName) return `${org.displayName} · ${nodeName}`;
+    return nodeName ?? org?.displayName ?? `未命名${kindLabelOf(w, org?.plugin?.id, node?.kind)}`;
+  };
   const company = m?.budget?.world;
   return {
     ...(company ? { company: line(company, '整个世界', 'company') } : {}),
@@ -2042,37 +2291,189 @@ export function statsView(_w: World, range: StatsRange): StatsView {
   };
 }
 
-// ---------- 架构（Spec §3 架构） ----------
+// ---------- 组织图 ----------
 
-/** 架构页上的一个岗位：和侧栏同一种行（Agent 图标、按上下级缩进） */
+/** 组织图上的一个岗位 */
 export interface OrgRole extends RoleView {
   depth: number;
   harness?: string;
 }
 
+/** 组织图树形节点（对应 templates.orgChart 的 trees） */
+export interface OrgTreeRole extends OrgRole {
+  nodeId?: string;
+  nodeName?: string;
+  nodeKindLabel?: string;
+  children: OrgTreeRole[];
+}
+
+export interface OrgChartNodeItem {
+  id: string;
+  name: string | undefined;
+  kind?: string;
+  kindLabel: string;
+  carriesBudget: boolean;
+  carriesCredentials: boolean;
+}
+
+export interface OrgChartGroup {
+  id: string;
+  kind: 'org' | 'node';
+  name: string | undefined;
+  pluginId?: string;
+  /** 模板在且给了树时为 tree；模板卸了或拿不到树时为 flat（平铺） */
+  mode: 'tree' | 'flat';
+  templateInstalled: boolean;
+  nodes: OrgChartNodeItem[];
+  trees: OrgTreeRole[];
+  flatRoles: OrgRole[];
+  roles: OrgRole[];
+}
+
 export interface OrgView {
   company: string | undefined;
-  /** 公司直属岗位（CEO） */
+  /** 世界直属岗位（如 RAW） */
   top: OrgRole[];
+  /** 每个组织的组织图（按 templates.orgChart 给的树画，模板卸了平铺） */
+  orgs: OrgChartGroup[];
+  /** 与 orgs 对应的简化列表，保留字段名兼容现有读取 */
   businesses: { id: string; name: string | undefined; roles: OrgRole[] }[];
   /** 临时 Worker：挂在派它的岗位下（图标跟它的上级） */
   workers: (OrgRole & { parent: string })[];
   /** 每个岗位下一轮用的模型（次要色小字；没配置的空） */
   models: Record<string, string>;
-  /** 能当 Worker 模板的岗位（spawnWorker 的 presetRoleKey 是组织里已有岗位的 ID） */
+  /** 能当 Worker 参考的岗位（spawnWorker 的 baseRoleId） */
   templates: { id: string; name: string }[];
 }
 
 export function orgView(w: World): OrgView {
   const s = sidebarView(w);
-  const roles = [...s.top, ...s.businesses.flatMap((b) => b.roles)];
-  const nameOf = (id: string) => roles.find((r) => r.id === id)?.name ?? id;
-  const harnessOf = (id: string) => roles.find((r) => r.id === id)?.harness;
+  const objects = objectsOf(w);
+  const roles = [...s.top, ...s.orgs.flatMap((g) => g.roles)];
+  const roleById = new Map(roles.map((r) => [r.id, r]));
+  const nameOf = (id: string) => roleById.get(id)?.name ?? id;
+  const harnessOf = (id: string) => roleById.get(id)?.harness;
   const strip = ({ id, name, status, depth, harness }: RoleRow): OrgRole => ({ id, name, status, depth, ...(harness ? { harness } : {}) });
+  const edges = supervision(objects);
+
+  const buildTreesFromEdges = (groupRoles: RoleRow[]): OrgTreeRole[] => {
+    const ids = new Set(groupRoles.map((r) => r.id));
+    const kids = new Map<string, string[]>();
+    const hasParent = new Set<string>();
+    for (const e of edges) {
+      if (!ids.has(e.from.id) || !ids.has(e.to.id)) continue;
+      kids.set(e.from.id, [...(kids.get(e.from.id) ?? []), e.to.id]);
+      hasParent.add(e.to.id);
+    }
+    const build = (id: string, depth: number, seen: Set<string>): OrgTreeRole => {
+      const r = roleById.get(id)!;
+      const nextSeen = new Set(seen);
+      nextSeen.add(id);
+      const children = (kids.get(id) ?? []).filter((c) => !nextSeen.has(c)).map((c) => build(c, depth + 1, nextSeen));
+      return { ...strip(r), depth, children };
+    };
+    const roots = groupRoles.filter((r) => !hasParent.has(r.id));
+    const start = roots.length ? roots : groupRoles;
+    return start.map((r) => build(r.id, 0, new Set()));
+  };
+
+  const orgs: OrgChartGroup[] = s.orgs.map((g) => {
+    const nodeMap = new Map(g.nodes.map((n) => [n.id, n]));
+    if (g.kind === 'node') {
+      const stripped = g.roles.map(strip);
+      return {
+        id: g.id,
+        kind: 'node',
+        name: g.name,
+        mode: 'tree',
+        templateInstalled: true,
+        nodes: g.nodes.map((n) => ({
+          id: n.id,
+          name: n.name,
+          ...(n.kind ? { kind: n.kind } : {}),
+          kindLabel: n.kindLabel,
+          carriesBudget: n.carriesBudget,
+          carriesCredentials: n.carriesCredentials,
+        })),
+        trees: buildTreesFromEdges(g.roles),
+        flatRoles: stripped.map((r) => ({ ...r, depth: 0 })),
+        roles: stripped,
+      };
+    }
+
+    const chart = w.manage?.orgCharts.get(g.id);
+    const templateInstalled = chart
+      ? chart.templateInstalled
+      : g.pluginId && w.manage?.templates
+        ? w.manage.templates.some((t) => t.id === g.pluginId)
+        : false;
+    const nodes: OrgChartNodeItem[] = g.nodes.map((n) => ({
+      id: n.id,
+      name: n.name,
+      ...(n.kind ? { kind: n.kind } : {}),
+      kindLabel: templateInstalled ? n.kindLabel : DEFAULT_NODE_KIND_LABEL,
+      carriesBudget: n.carriesBudget,
+      carriesCredentials: n.carriesCredentials,
+    }));
+    const stripped = g.roles.map(strip);
+    const flatRoles = stripped.map((r) => ({ ...r, depth: 0 }));
+
+    if (templateInstalled && chart && chart.trees.length > 0) {
+      const groupRoleIds = new Set(g.roles.map((r) => r.id));
+      const visited = new Set<string>();
+      const mapTree = (n: OrgChartRoleNode, depth: number): OrgTreeRole | undefined => {
+        if (n.archived || !groupRoleIds.has(n.roleId) || visited.has(n.roleId)) return undefined;
+        visited.add(n.roleId);
+        const r = roleById.get(n.roleId)!;
+        const nid = nodeOf(n.executionScope);
+        const nInfo = nid ? nodeMap.get(nid) : undefined;
+        const children = n.children.map((c) => mapTree(c, depth + 1)).filter((c): c is OrgTreeRole => c !== undefined);
+        return {
+          ...strip(r),
+          depth,
+          ...(nid ? { nodeId: nid } : {}),
+          ...(nInfo?.name ? { nodeName: nInfo.name } : {}),
+          ...(nInfo ? { nodeKindLabel: nInfo.kindLabel } : {}),
+          children,
+        };
+      };
+      const trees = chart.trees.map((root) => mapTree(root, 0)).filter((t): t is OrgTreeRole => t !== undefined);
+      for (const r of g.roles) {
+        if (!visited.has(r.id)) trees.push({ ...strip(r), depth: 0, children: [] });
+      }
+      return {
+        id: g.id,
+        kind: 'org',
+        name: g.name,
+        ...(g.pluginId ? { pluginId: g.pluginId } : {}),
+        mode: 'tree',
+        templateInstalled: true,
+        nodes,
+        trees,
+        flatRoles,
+        roles: stripped,
+      };
+    }
+
+    return {
+      id: g.id,
+      kind: 'org',
+      name: g.name,
+      ...(g.pluginId ? { pluginId: g.pluginId } : {}),
+      mode: 'flat',
+      templateInstalled,
+      nodes,
+      trees: [],
+      flatRoles,
+      roles: flatRoles,
+    };
+  });
+
   return {
     company: s.company,
     top: s.top.map(strip),
-    businesses: s.businesses.map((b) => ({ id: b.id, name: b.name, roles: b.roles.map(strip) })),
+    orgs,
+    businesses: orgs.map((g) => ({ id: g.id, name: g.name, roles: g.roles })),
     workers: w.workers.workers
       .filter((x) => !x.worker.archived)
       .map((x) => {

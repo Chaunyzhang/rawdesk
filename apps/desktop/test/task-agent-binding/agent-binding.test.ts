@@ -26,7 +26,7 @@ const org: CreatedOrganization = {
   structure: {
     objects: [
       { subject: { kind: 'world', id: worldAddr.worldId }, version: 1, archived: false, values: { displayName: '我的世界', executionScope: worldScope } },
-      { subject: { kind: 'node', id: 'site' }, version: 2, archived: false, settingsVersion: 5, settings: { businessRules: '先写测试' }, values: { displayName: '网站', executionScope: nodeScope } },
+      { subject: { kind: 'node', id: 'site' }, version: 2, archived: false, settingsVersion: 5, settings: { rules: '先写测试' }, values: { displayName: '网站', executionScope: nodeScope } },
       { subject: { kind: 'role', id: 'raw' }, version: 1, archived: false, values: { displayName: 'RAW', executionScope: worldScope } },
       { subject: { kind: 'role', id: 'pm' }, version: 1, archived: false, values: { displayName: 'PM', executionScope: nodeScope } },
       { subject: { kind: 'role', id: 'new' }, version: 1, archived: false, values: { displayName: '新岗位', executionScope: worldScope } },
@@ -284,7 +284,7 @@ it('business rules live on the business (node settings) and are saved there', as
       target: worldAddr,
       commandId: expect.any(String),
       expectedVersion: 5,
-      params: { subject: { kind: 'node', id: 'site' }, settings: { businessRules: '先写测试，再合并' } },
+      params: { subject: { kind: 'node', id: 'site' }, settings: { rules: '先写测试，再合并' } },
     },
   ]);
 });

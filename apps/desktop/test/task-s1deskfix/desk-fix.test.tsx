@@ -68,7 +68,7 @@ function workApi(failRole?: string): { api: WorkApi; asked: string[] } {
         // Two pages: a closed worker whose last round had no quota window comes on the second.
         const view = (role: RoleAddress, archived: boolean, last?: RoundBinding) => ({
           conversationId: `owner/${role.roleId}`, displayName: '补验 Worker',
-          worker: { role, initiatorRole: at('leader'), presetRoleKey: 'worker', archived, scope: 'node', worldId: company.worldId, scopeId: 'business', version: 2 },
+          worker: { role, initiatorRole: at('leader'), baseRoleId: 'worker', archived, scope: 'node', worldId: company.worldId, scopeId: 'business', version: 2 },
           occupancy: { role, paused: false, commitSequence: 900, ...(last && { attempt: { state: 'idle', binding: last } }) },
         });
         return request.params.cursor === undefined

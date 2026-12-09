@@ -1,7 +1,7 @@
-import { Bell, ChevronLeft, FolderOpen, History, Palette, UserRound, X, type LucideIcon } from 'lucide-react';
+import { Bell, Blocks, ChevronLeft, FolderOpen, History, Palette, UserRound, X, type LucideIcon } from 'lucide-react';
 import { Children, useState, type ReactNode } from 'react';
-import { AgentLogo, Button, Dialog, FormRow, Icon, IconButton, Input, ListRow, SectionLabel, Segmented, Surface, Swatches, Switch, Text, ThemeTiles, useEscape, useSubmit } from '../shared/ui/index.js';
-import { useActions, type MoneyLine, type RevisionView, type SettingsSection, type SettingsView, type Subject } from '../features/desk/index.js';
+import { AgentLogo, Button, Dialog, FormRow, Icon, IconButton, Input, ListRow, SectionLabel, Segmented, Surface, Swatches, Switch, Tag, Text, ThemeTiles, useEscape, useSubmit } from '../shared/ui/index.js';
+import { useActions, type MoneyLine, type RevisionView, type SettingsSection, type SettingsView, type Subject, type TemplatePluginItem } from '../features/desk/index.js';
 import { baseSkin, setSkin, useSkin } from '../shared/skin/index.js';
 import { accents, motionModes, setAccent, setMotion, setTextSize, setThemeMode, textSizes, themeModes, useAppearance } from '../shared/appearance/index.js';
 import { notify, openNotifySettings, useAgentIcons, useNotifyStatus } from '../shared/api/index.js';
@@ -22,6 +22,7 @@ export const settingsSections: readonly FrameSection<SettingsSection>[] = [
   { key: 'appearance', icon: Palette, label: '外观' },
   { key: 'notifications', icon: Bell, label: '通知' },
   { key: 'agents', icon: UserRound, label: 'Agent 登录' },
+  { key: 'templates', icon: Blocks, label: '模板' },
   { key: 'files', icon: FolderOpen, label: '文件访问' },
   { key: 'versions', icon: History, label: '版本' },
 ];
@@ -332,13 +333,125 @@ function Versions({ view }: { view: SettingsView }) {
 }
 
 /**
- * 设置 · 文件访问（原本机的“工作目录”，老板 2026-12-06 改名）：允许 RawDesk 访问的文件夹。公司、业务、岗位上的“工作目录”都从这里挑，
- * 那几处仍叫工作目录
+ * 设置 · 模板：列出 plugins.list 里的组织模板，显示名称、介绍、可用状态（不可用时显示原因）；
+ * 支持卸载（先确认并说明已有组织会保留）、装回已卸载的预装模板、从本地文件夹安装。
+ */
+function Templates({ view }: { view: SettingsView }) {
+  const act = useActions();
+  const [uninstalling, setUninstalling] = useState<TemplatePluginItem>();
+  const installed = view.templates.filter((t) => t.status !== 'uninstalled');
+  const uninstalled = view.templates.filter((t) => t.status === 'uninstalled');
+
+  const installFromFolder = async () => {
+    const dir = await act?.pickPath();
+    if (dir) act?.engine({ kind: 'plugin.install', path: dir });
+  };
+
+  return (
+    <>
+      <Block title="已安装模板" note="卸载模板不会删除已创建的组织和历史记录；预装模板卸载后可随时装回。">
+        {view.errors.plugins ? (
+          <Entry>
+            <Problem text={view.errors.plugins} />
+          </Entry>
+        ) : installed.length === 0 ? (
+          <Entry>
+            <Text role="secondary" tone="tertiary">
+              {view.pluginsLoaded ? '暂无已安装模板' : '正在读取模板列表…'}
+            </Text>
+          </Entry>
+        ) : (
+          installed.map((tpl) => (
+            <Entry
+              key={tpl.id}
+              end={
+                <Button size="sm" onClick={() => setUninstalling(tpl)}>
+                  卸载…
+                </Button>
+              }
+            >
+              <span className={styles['who']}>
+                <span className={styles['tplHead']}>
+                  <Text tone="primary">{tpl.name}</Text>
+                  <Text role="caption" tone="tertiary" numeric>{`v${tpl.version}`}</Text>
+                  <Tag tone={tpl.status === 'available' ? 'field' : 'warning'}>
+                    {tpl.status === 'available' ? '可用' : '不可用'}
+                  </Tag>
+                </span>
+                {tpl.description && <Text role="caption" tone="tertiary">{tpl.description}</Text>}
+                {tpl.status === 'unavailable' && (
+                  <Text role="caption" tone="danger">
+                    {tpl.reason ? `不可用原因：${tpl.reason}` : '当前不可用'}
+                  </Text>
+                )}
+              </span>
+            </Entry>
+          ))
+        )}
+        <Entry
+          end={
+            <Button size="sm" onClick={() => void installFromFolder()}>
+              从文件夹安装…
+            </Button>
+          }
+        />
+      </Block>
+
+      {uninstalled.length > 0 && (
+        <Block title="已卸载的预装模板">
+          {uninstalled.map((tpl) => (
+            <Entry
+              key={tpl.id}
+              end={
+                <Button size="sm" onClick={() => act?.engine({ kind: 'plugin.restore', id: tpl.id })}>
+                  装回
+                </Button>
+              }
+            >
+              <span className={styles['who']}>
+                <span className={styles['tplHead']}>
+                  <Text tone="primary">{tpl.name}</Text>
+                  <Text role="caption" tone="tertiary" numeric>{`v${tpl.version}`}</Text>
+                  <Tag>已卸载</Tag>
+                </span>
+                {tpl.description && <Text role="caption" tone="tertiary">{tpl.description}</Text>}
+              </span>
+            </Entry>
+          ))}
+        </Block>
+      )}
+
+      {view.pluginErrors.length > 0 && (
+        <Block title="插件扫描异常">
+          {view.pluginErrors.map((err, i) => (
+            <Line key={`${err.location}-${i}`} name={err.location} line={err.reason} />
+          ))}
+        </Block>
+      )}
+
+      {uninstalling && (
+        <Dialog
+          title={`卸载「${uninstalling.name}」？`}
+          confirm="卸载"
+          onClose={() => setUninstalling(undefined)}
+          onConfirm={() => act?.engine({ kind: 'plugin.uninstall', id: uninstalling.id })}
+        >
+          <Text tone="secondary">
+            卸载后，已按此模板创建的组织、岗位和聊天记录都会保留；只是新建组织时不再列出该模板，其组织图树形布局和规则约束也会停用。
+          </Text>
+        </Dialog>
+      )}
+    </>
+  );
+}
+
+/**
+ * 设置 · 文件访问：允许 RawDesk 访问的文件夹。世界、节点、岗位上的“工作目录”都从这里挑。
  */
 function Files({ view }: { view: SettingsView }) {
   const act = useActions();
   return (
-    <Block note="世界、业务、岗位的工作目录都从这些文件夹里挑">
+    <Block note="世界、节点、岗位的工作目录都从这些文件夹里挑">
       {view.folders.length ? (
         view.folders.map((f) => (
           <Entry key={f.id}>
@@ -402,6 +515,7 @@ const pages: Record<SettingsSection, (p: { view: SettingsView }) => ReactNode> =
   appearance: Appearance,
   notifications: Notifications,
   agents: Accounts,
+  templates: Templates,
   files: Files,
   versions: Versions,
 };

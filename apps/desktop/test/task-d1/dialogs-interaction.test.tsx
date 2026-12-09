@@ -1,0 +1,269 @@
+import { isValidElement, type ReactElement, type ReactNode } from 'react';
+import { beforeEach, expect, it, vi } from 'vitest';
+import type { Actions } from '../../src/ui/features/desk/actions.js';
+import type { EngineOp } from '../../src/ui/features/desk/ops.js';
+import type { SettingsView } from '../../src/ui/features/desk/view.js';
+import type { TemplateInfo } from '../../src/ui/features/desk/fixtures.js';
+
+const hooks = vi.hoisted(() => ({
+  slots: new Map<string, unknown[]>(),
+  current: [] as unknown[],
+  index: 0,
+  effects: [] as (() => void)[],
+  actions: undefined as Actions | undefined,
+}));
+
+vi.mock('react', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('react')>();
+  const slot = <T,>(create: () => T): T => {
+    const at = hooks.index++;
+    if (!(at in hooks.current)) hooks.current[at] = create();
+    return hooks.current[at] as T;
+  };
+  return {
+    ...actual,
+    useRef: (initial: unknown) => slot(() => ({ current: initial })),
+    useState: (initial: unknown) => {
+      const box = slot(() => ({ value: typeof initial === 'function' ? (initial as () => unknown)() : initial }));
+      return [
+        box.value,
+        (next: unknown) => {
+          box.value = typeof next === 'function' ? (next as (value: unknown) => unknown)(box.value) : next;
+        },
+      ];
+    },
+    useEffect: (run: () => void, deps?: unknown[]) => {
+      const at = hooks.index++;
+      const prev = hooks.current[at] as { deps?: unknown[] } | undefined;
+      if (!prev || !deps || !prev.deps || deps.some((d, i) => d !== prev.deps![i])) {
+        hooks.current[at] = { deps };
+        hooks.effects.push(run);
+      }
+    },
+    useContext: () => hooks.actions,
+  };
+});
+
+vi.mock('react-dom', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('react-dom')>();
+  return {
+    ...actual,
+    createPortal: (node: ReactNode) => node,
+  };
+});
+
+const { AddRoleDialog, CreateOrgDialog } = await import('../../src/ui/pages/BusinessMenu.js');
+const { SettingsDialog } = await import('../../src/ui/pages/SettingsDialog.js');
+
+type Props = {
+  children?: ReactNode;
+  onClick?: (e?: unknown) => void;
+  onChange?: (e: { target: { value: string } }) => void;
+  onSubmit?: (e: { preventDefault: () => void }) => void;
+  'aria-label'?: string;
+  type?: string;
+};
+
+function expand(node: ReactNode, path: string): ReactNode {
+  if (Array.isArray(node)) return node.map((child, i) => expand(child, `${path}/${isValidElement(child) && child.key !== null ? child.key : i}`));
+  if (!isValidElement<Props>(node)) return node;
+  if (typeof node.type === 'function') {
+    const id = `${path}<${node.type.name}:${node.key ?? ''}>`;
+    if (!hooks.slots.has(id)) hooks.slots.set(id, []);
+    const [saved, savedIndex] = [hooks.current, hooks.index];
+    hooks.current = hooks.slots.get(id)!;
+    hooks.index = 0;
+    const out = (node.type as (p: unknown) => ReactNode)(node.props);
+    [hooks.current, hooks.index] = [saved, savedIndex];
+    return expand(out, id);
+  }
+  const children = expand(node.props.children, `${path}/${typeof node.type === 'string' ? node.type : 'f'}`);
+  return { ...node, props: { ...node.props, children } } as ReactElement<Props>;
+}
+
+function renderTree(el: ReactElement): ReactNode {
+  hooks.effects = [];
+  const tree = expand(el, 'root');
+  for (const run of hooks.effects.splice(0)) run();
+  return tree;
+}
+
+function textOf(node: ReactNode): string {
+  if (typeof node === 'string' || typeof node === 'number') return String(node);
+  if (Array.isArray(node)) return node.map(textOf).join('');
+  if (isValidElement<Props>(node)) return textOf(node.props.children);
+  return '';
+}
+
+function findAll(node: ReactNode, pred: (el: ReactElement<Props>) => boolean): ReactElement<Props>[] {
+  if (Array.isArray(node)) return node.flatMap((c) => findAll(c, pred));
+  if (!isValidElement<Props>(node)) return [];
+  return [...(pred(node) ? [node] : []), ...findAll(node.props.children, pred)];
+}
+
+beforeEach(() => {
+  hooks.slots.clear();
+  hooks.effects = [];
+  (globalThis as { document?: unknown }).document = { body: {} };
+  (globalThis as { addEventListener?: unknown }).addEventListener = () => {};
+  (globalThis as { removeEventListener?: unknown }).removeEventListener = () => {};
+});
+
+it('CreateOrgDialog lists templates, calls refreshTemplates, selects one, fills name, and dispatches org.create', () => {
+  const ops: EngineOp[] = [];
+  let refreshed = 0;
+  let closed = 0;
+  hooks.actions = {
+    engine: (op: EngineOp) => ops.push(op),
+    refreshTemplates: () => {
+      refreshed += 1;
+    },
+  } as unknown as Actions;
+
+  const templates: TemplateInfo[] = [
+    {
+      id: 'template-company',
+      version: '0.1.0',
+      name: '公司模板',
+      description: '公司结构模板',
+      readme: '',
+      defaultName: '公司',
+      nodeKinds: [{ kind: 'business', displayName: '业务', carriesBudget: true, carriesCredentials: true }],
+      roles: [{ key: 'leader', displayName: 'Leader', responsibility: '负责推进', terminal: false }],
+    },
+    {
+      id: 'template-lab',
+      version: '0.2.0',
+      name: '实验室模板',
+      description: '科研项目模板',
+      readme: '',
+      defaultName: '实验室',
+      nodeKinds: [],
+      roles: [{ key: 'pi', displayName: '课题负责', responsibility: '主导方向', terminal: false }],
+    },
+  ];
+
+  const ui = () => <CreateOrgDialog templates={templates} loaded onClose={() => { closed += 1; }} />;
+  let tree = renderTree(ui());
+  expect(refreshed).toBe(1);
+  expect(textOf(tree)).toContain('公司模板');
+  expect(textOf(tree)).toContain('实验室模板');
+
+  // 选中第二个模板
+  const labBtn = findAll(tree, (el) => el.type === 'button' && textOf(el).includes('实验室模板'))[0]!;
+  labBtn.props.onClick?.();
+  tree = renderTree(ui());
+
+  // 填组织名称
+  const nameInput = findAll(tree, (el) => el.type === 'input' && el.props['aria-label'] === '组织名称')[0]!;
+  nameInput.props.onChange?.({ target: { value: 'AI 实验室' } });
+  tree = renderTree(ui());
+
+  // 提交表单
+  const form = findAll(tree, (el) => el.type === 'form')[0]!;
+  form.props.onSubmit?.({ preventDefault: () => {} });
+
+  expect(ops).toEqual([{ kind: 'org.create', templateId: 'template-lab', name: 'AI 实验室' }]);
+  expect(closed).toBe(1);
+});
+
+it('CreateOrgDialog explains empty template state and routes to Settings -> Templates', () => {
+  const settingsCalls: (string | undefined)[] = [];
+  let closed = 0;
+  hooks.actions = {
+    refreshTemplates: () => {},
+    settings: (s?: string) => settingsCalls.push(s),
+  } as unknown as Actions;
+
+  const tree = renderTree(<CreateOrgDialog templates={[]} loaded onClose={() => { closed += 1; }} />);
+  const txt = textOf(tree);
+  expect(txt).toContain('暂无可用的组织模板');
+  expect(txt).toContain('前往模板设置…');
+
+  const gotoBtn = findAll(tree, (el) => el.type === 'button' && textOf(el) === '前往模板设置…')[0]!;
+  gotoBtn.props.onClick?.();
+  expect(closed).toBe(1);
+  expect(settingsCalls).toEqual(['templates']);
+});
+
+it('SettingsDialog Templates section confirms uninstall (keeping orgs), restores preinstalled, and installs from picked folder', async () => {
+  const ops: EngineOp[] = [];
+  hooks.actions = {
+    engine: (op: EngineOp) => ops.push(op),
+    pickPath: async () => '/Users/demo/custom-template',
+    settings: () => {},
+  } as unknown as Actions;
+
+  const view: SettingsView = {
+    folders: [],
+    accounts: [],
+    pluginsLoaded: true,
+    pluginErrors: [],
+    errors: {},
+    templates: [
+      { id: 'template-company', version: '0.1.0', name: '公司模板', description: '预装公司模板', kind: 'template', source: 'preinstalled', status: 'available' },
+      { id: 'template-broken', version: '0.1.0', name: '坏模板', description: '缺依赖', kind: 'template', source: 'user', status: 'unavailable', reason: '缺少 template-runner@2' },
+      { id: 'template-old', version: '0.1.0', name: '旧预装模板', description: '已卸', kind: 'template', source: 'preinstalled', status: 'uninstalled' },
+    ],
+  };
+
+  const ui = () => <SettingsDialog section="templates" view={view} />;
+  let tree = renderTree(ui());
+
+  // 1. 点“卸载…”先弹确认框并说明组织保留，确认后发出 plugin.uninstall
+  const uninstallBtn = findAll(tree, (el) => el.type === 'button' && textOf(el) === '卸载…')[0]!;
+  uninstallBtn.props.onClick?.();
+  tree = renderTree(ui());
+  const dialogText = textOf(tree);
+  expect(dialogText).toContain('卸载「公司模板」？');
+  expect(dialogText).toContain('都会保留');
+  const form = findAll(tree, (el) => el.type === 'form')[0]!;
+  form.props.onSubmit?.({ preventDefault: () => {} });
+  tree = renderTree(ui());
+
+  // 2. 点“装回”发出 plugin.restore
+  const restoreBtn = findAll(tree, (el) => el.type === 'button' && textOf(el) === '装回')[0]!;
+  restoreBtn.props.onClick?.();
+
+  // 3. 点“从文件夹安装…”调 pickPath 并发出 plugin.install
+  const installBtn = findAll(tree, (el) => el.type === 'button' && textOf(el) === '从文件夹安装…')[0]!;
+  installBtn.props.onClick?.();
+  await Promise.resolve();
+  await Promise.resolve();
+
+  expect(ops).toEqual([
+    { kind: 'plugin.uninstall', id: 'template-company' },
+    { kind: 'plugin.restore', id: 'template-old' },
+    { kind: 'plugin.install', path: '/Users/demo/custom-template' },
+  ]);
+});
+
+it('AddRoleDialog defaults to the current organization and its scope-carrying node', () => {
+  const ops: EngineOp[] = [];
+  hooks.actions = { engine: (op: EngineOp) => ops.push(op) } as unknown as Actions;
+
+  const org = {
+    top: [{ id: 'raw', name: 'RAW' }],
+    orgs: [
+      {
+        id: 'org-1',
+        kind: 'org' as const,
+        name: '跨境电商',
+        nodes: [{ id: 'node-1', name: '默认业务', kindLabel: '业务', carriesBudget: true, carriesCredentials: true }],
+        roles: [{ id: 'r1', name: 'Leader' }],
+      },
+    ],
+  };
+
+  const ui = () => <AddRoleDialog org={org} orgId="org-1" onClose={() => {}} />;
+  let tree = renderTree(ui());
+  findAll(tree, (el) => el.type === 'input' && el.props['aria-label'] === '名称')[0]!.props.onChange?.({ target: { value: '运营' } });
+  tree = renderTree(ui());
+  findAll(tree, (el) => el.type === 'input' && el.props['aria-label'] === '职责')[0]!.props.onChange?.({ target: { value: '负责投放复盘' } });
+  tree = renderTree(ui());
+  findAll(tree, (el) => el.type === 'form')[0]!.props.onSubmit?.({ preventDefault: () => {} });
+
+  expect(ops).toEqual([
+    { kind: 'org.addRole', orgId: 'org-1', nodeId: 'node-1', name: '运营', responsibility: '负责投放复盘' },
+  ]);
+});

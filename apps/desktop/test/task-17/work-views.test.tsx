@@ -52,7 +52,7 @@ const worker = (roleId: string, generation: number, version: number, archived = 
   conversationId: `owner/${roleId}`,
   displayName: 'Worker',
   occupancy: status(at(roleId), generation),
-  worker: { archived, scope: 'node', worldId: company.worldId, scopeId: 'business', initiatorRole: at('pm'), commandId: `spawn-${roleId}`, presetRoleKey: 'worker', role: at(roleId), version },
+  worker: { archived, scope: 'node', worldId: company.worldId, scopeId: 'business', initiatorRole: at('pm'), commandId: `spawn-${roleId}`, baseRoleId: 'worker', role: at(roleId), version },
 });
 
 // Two workers with the same name and different role ids.
@@ -92,7 +92,7 @@ it('lists roles and two same-name workers with their running state, and each ope
 
 it('spawns a worker under the chosen parent with the preset role', () => {
   expect(spawnAction(at('pm'), 'Worker', 'worker')).toEqual({
-    method: 'organization.spawnWorker', target: at('pm'), params: { displayName: 'Worker', presetRoleKey: 'worker' },
+    method: 'organization.spawnWorker', target: at('pm'), params: { displayName: 'Worker', baseRoleId: 'worker' },
   });
 });
 

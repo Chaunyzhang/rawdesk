@@ -142,6 +142,10 @@ const kindOf = (catalog: Catalog, method: unknown) =>
   typeof method === 'string' && Object.hasOwn(catalog, method) ? catalog[method]!.kind : undefined;
 
 const carriedError = (reason: unknown) => (reason as { error?: CommandError } | undefined)?.error;
+const carriedHint = (reason: unknown): string | undefined =>
+  typeof (reason as { hint?: unknown } | undefined)?.hint === 'string'
+    ? (reason as { hint: string }).hint
+    : undefined;
 
 // The renderer names the operation; the envelope is built here from its fields only.
 type AnyRequest = { method: string; target: unknown; params: unknown; expectedVersion?: number; commandId?: string };
@@ -195,9 +199,10 @@ function mountView(shell: Pick<Shell, 'instance' | 'handle' | 'client'>, name: k
     if ('code' in local) return { commandId, status: 'failed', error: local };
     return asViewClient(local).command(envelope(request, commandId)).catch((reason): FailedReceipt => {
       const error = carriedError(reason);
+      const hint = carriedHint(reason);
       return error && error.code !== 'EFFECT_UNKNOWN'
-        ? { commandId, status: 'failed', error }
-        : { commandId, status: 'needsReconciliation', error: error ?? localError('EFFECT_UNKNOWN', 'sameCommand') };
+        ? { commandId, status: 'failed', error, ...(hint !== undefined ? { hint } : {}) }
+        : { commandId, status: 'needsReconciliation', error: error ?? localError('EFFECT_UNKNOWN', 'sameCommand'), ...(hint !== undefined ? { hint } : {}) };
     });
   });
 }

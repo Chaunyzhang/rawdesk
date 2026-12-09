@@ -155,6 +155,9 @@ const rawdeskTools: Record<string, string> = {
   inbox_request_material: '找老板要材料',
   approvals_request: '申请审批',
   organization_spawn_worker: '新建临时 Worker',
+  templates_list: '查看模板',
+  templates_createOrganization: '创建组织',
+  templates_orgChart: '查看组织图',
 };
 
 /** 无 mcp__rawdesk__ 前缀时（Codex / Antigravity 裸名）只认明确属于 RawDesk 契约的工具名 */
@@ -181,11 +184,18 @@ const knownRawdeskTools = new Set<string>([
   'approvals_read',
   'organization_read',
   'organization_create',
+  'organization_apply',
   'organization_update',
   'organization_archive',
   'organization_revise_settings',
   'organization_list_workers',
   'organization_read_avatar',
+  'plugins_list',
+  'plugins_install',
+  'plugins_uninstall',
+  'plugins_restore',
+  'tools_list',
+  'tools_call',
   'occupancy_status',
   'occupancy_pause',
   'occupancy_resume',
@@ -281,6 +291,9 @@ const rawdeskAreas: Record<string, string> = {
   revisions: '修改记录',
   system: '系统提醒',
   runtime: '运行时',
+  plugins: '插件',
+  tools: '插件工具',
+  templates: '模板',
 };
 
 function rawdeskTool(tool: string, input: Input | undefined, nameOf?: (roleId: string) => string, targetName?: string): string {
@@ -296,7 +309,7 @@ function rawdeskTool(tool: string, input: Input | undefined, nameOf?: (roleId: s
   const resolved = who && nameOf ? nameOf(who) : undefined;
   const name = resolved && resolved !== who ? resolved : targetName && !looksLikeId(targetName) ? targetName : undefined;
   if (known && name) return `${known}给 ${name}`;
-  const label = title ?? text(params?.['displayName']);
+  const label = title ?? text(params?.['displayName']) ?? text(params?.['name']);
   if (known) return label && !looksLikeId(label) ? `${known} ${oneLine(label, 40)}` : known;
   const [area = '', verb = ''] = tool.split('_');
   const what = own(rawdeskAreas, area) ?? 'RawDesk';

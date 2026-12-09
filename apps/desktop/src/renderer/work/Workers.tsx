@@ -139,8 +139,8 @@ export const closeAction = (view: WorkerView): WorkAction | undefined => {
     };
 };
 
-export const spawnAction = (parent: RoleAddress, displayName: string, presetRoleKey: string): WorkAction =>
-  ({ method: 'organization.spawnWorker', target: parent, params: { displayName, presetRoleKey } });
+export const spawnAction = (parent: RoleAddress, displayName: string, baseRoleId: string): WorkAction =>
+  ({ method: 'organization.spawnWorker', target: parent, params: { displayName, baseRoleId } });
 
 const sameRole = (a: RoleAddress, b: RoleAddress) => a.deviceId === b.deviceId && a.instanceId === b.instanceId
   && a.worldId === b.worldId && a.roleId === b.roleId;
@@ -218,19 +218,19 @@ function SpawnForm({ roles, locale, busy, onRun }: {
   const text = words[locale];
   const [parentId, setParentId] = useState(roles[0]?.address.roleId ?? '');
   const [displayName, setDisplayName] = useState('');
-  const [presetRoleKey, setPresetRoleKey] = useState('worker');
+  const [baseRoleId, setBaseRoleId] = useState('worker');
   const parent = roles.find(role => role.address.roleId === parentId) ?? roles[0];
   return (
     <form onSubmit={event => {
       event.preventDefault();
-      if (parent && displayName.trim() && presetRoleKey.trim()) onRun(spawnAction(parent.address, displayName.trim(), presetRoleKey.trim()));
+      if (parent && displayName.trim() && baseRoleId.trim()) onRun(spawnAction(parent.address, displayName.trim(), baseRoleId.trim()));
     }}>
       <label>{text.parent} <select value={parent?.address.roleId ?? ''} onChange={event => setParentId(event.target.value)}>
         {roles.map(role => <option key={role.address.roleId} value={role.address.roleId}>{role.displayName}</option>)}
       </select></label>
       <label>{text.name} <input value={displayName} onChange={event => setDisplayName(event.target.value)} /></label>
-      <label>{text.preset} <input value={presetRoleKey} onChange={event => setPresetRoleKey(event.target.value)} /></label>
-      <button type="submit" disabled={busy || !parent || !displayName.trim() || !presetRoleKey.trim()}>{text.spawn}</button>
+      <label>{text.preset} <input value={baseRoleId} onChange={event => setBaseRoleId(event.target.value)} /></label>
+      <button type="submit" disabled={busy || !parent || !displayName.trim() || !baseRoleId.trim()}>{text.spawn}</button>
     </form>
   );
 }

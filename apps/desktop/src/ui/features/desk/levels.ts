@@ -21,11 +21,11 @@ export class Levels {
     return 'level' in change ? next : { ...next, level };
   }
 
-  /** 进业务时打开谁：上次在这个业务里看的人（还在这个业务里的话），否则负责人（组里第一个岗位）；业务里没岗位是 undefined（主区不动） */
-  entry(w: World, businessId: string): string | undefined {
-    const group = sidebarView(w, businessId).businesses.find((b) => b.id === businessId);
+  /** 进组织（或独立节点）时打开谁：上次在这里看的人（还在这里的话），否则第一个岗位；里面没岗位是 undefined（主区不动） */
+  entry(w: World, groupId: string): string | undefined {
+    const group = sidebarView(w, groupId).orgs.find((o) => o.id === groupId);
     if (!group) return undefined;
-    const last = this.last.get(businessId);
+    const last = this.last.get(groupId);
     return [...group.roles, ...group.workers].some((p) => p.id === last) ? last : group.roles[0]?.id;
   }
 }

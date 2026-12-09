@@ -6,7 +6,7 @@ import type { GrantSnapshot, InboxItem, InboxSnapshot, SystemMessage } from '@ra
 import type { BudgetSnapshot, OccupancyStatus, RoundAttemptState, RoundRef } from '@rawdesk/contracts/round';
 import type { NotificationStatus, WakeStatus } from '@rawdesk/contracts/collaboration';
 import type { LiveResource } from '@rawdesk/contracts/driver';
-import type { RevisionSummary } from '@rawdesk/contracts/organization';
+import type { Org, PluginScanError, RevisionSummary } from '@rawdesk/contracts/organization';
 import type { AssignmentView, WorkerList } from '@rawdesk/contracts/work';
 import type { MailSnapshot } from '../../shared/api/index.js';
 import { filler } from './filler.js';
@@ -167,6 +167,7 @@ export interface Sending {
   text: string;
   correctionOf?: string;
   failed?: boolean;
+  failReason?: string;
 }
 
 /** 发消息工具在 Claude Code 里的名字：岗位之间传话（老板 2026-12-06：画成左边气泡） */
@@ -455,6 +456,91 @@ export interface World {
   manage?: ManageData;
 }
 
+/** 模板里声明的一种节点类别（来自 templates.list） */
+export interface TemplateNodeKindInfo {
+  kind: string;
+  displayName?: string;
+  carriesBudget: boolean;
+  carriesCredentials: boolean;
+}
+
+/** 模板里声明的一个岗位摘要（来自 templates.list） */
+export interface TemplateRoleSummary {
+  key: string;
+  displayName: string;
+  responsibility: string;
+  terminal: boolean;
+}
+
+/** 可用组织模板（来自 tools.call 的 templates.list） */
+export interface TemplateInfo {
+  id: string;
+  version: string;
+  name: string;
+  description: string;
+  readme: string;
+  defaultName: string;
+  nodeKinds: TemplateNodeKindInfo[];
+  roles: TemplateRoleSummary[];
+}
+
+/** 组织图里的岗位树节点（来自 tools.call 的 templates.orgChart） */
+export interface OrgChartRoleNode {
+  roleId: string;
+  displayName: string;
+  responsibility?: string;
+  executionScope?: { scope: 'world' | 'node'; worldId: string; scopeId?: string };
+  terminal?: boolean;
+  archived: boolean;
+  children: OrgChartRoleNode[];
+}
+
+/** 一个组织的组织图返回数据（来自 tools.call 的 templates.orgChart） */
+export interface OrgChartData {
+  templateInstalled: boolean;
+  org: { id: string; displayName: string; plugin?: { id: string; version: string }; archived: boolean };
+  templateId: string | null;
+  hierarchyLinkKinds: string[];
+  trees: OrgChartRoleNode[];
+  nodes: {
+    id: string;
+    displayName: string;
+    orgId?: string;
+    kind: string;
+    carriesBudget: boolean;
+    carriesCredentials: boolean;
+    responsibility?: string;
+    rules?: string;
+    executionScope?: { scope: 'world' | 'node'; worldId: string; scopeId?: string };
+    archived: boolean;
+  }[];
+  roles?: {
+    id: string;
+    displayName: string;
+    orgId?: string;
+    executionScope?: { scope: 'world' | 'node'; worldId: string; scopeId?: string };
+    responsibility?: string;
+    permissionTags?: string[];
+    defaultHelperRoleId?: string;
+    archived: boolean;
+  }[];
+  otherLinks: OrganizationRelation[];
+}
+
+/** 设置里的模板插件项（来自 plugins.list 合并已装和已卸预装） */
+export interface TemplatePluginItem {
+  id: string;
+  version: string;
+  name: string;
+  description: string;
+  kind: 'template' | 'module';
+  source: 'preinstalled' | 'user';
+  status: 'available' | 'unavailable' | 'uninstalled';
+  reason?: string;
+  location?: string;
+  missingRequires?: string[];
+}
+
 /** 管理类读数（老板 2026-12-05：引擎支持的能力都要有界面可以操作） */
 export interface ManageData {
   /** occupancy.dispatchStatus：派活暂停没有，按岗位 */
@@ -469,18 +555,37 @@ export interface ManageData {
   notifications?: NotificationStatus;
   /** 这台机器上登记过的工作目录（主进程 organization:folders） */
   folders: RegisteredWorkspaceRoot[];
-  /** budget.read：公司一份，业务各一份 */
+  /** budget.read：世界一份，节点各一份 */
   budget?: BudgetSnapshot;
   businessBudgets: Map<string, BudgetSnapshot>;
   /** 这次登记过的账号（接口查不到已登记的账号，Chaunyzhang/rawdesk#7） */
   accounts: { accountRef: string; driverId: string; configRef: string; authMode: string }[];
   /** occupancy.recoveryStatus 的 blockers：这一轮还活着的资源（子 Agent 要从这里拿编号和父轮），按岗位 */
   live: Map<string, LiveResource[]>;
+  /** 可用组织模板（tools.call templates.list）；undefined 表示尚未加载 */
+  templates?: TemplateInfo[];
+  /** 插件列表（plugins.list，含已卸载的预装插件）；undefined 表示尚未加载 */
+  plugins?: TemplatePluginItem[];
+  /** 插件目录扫描错误 */
+  pluginErrors: PluginScanError[];
+  /** 各组织的组织图（tools.call templates.orgChart），按 orgId */
+  orgCharts: Map<string, OrgChartData>;
   /** 读不出来的原因（一句人话），按区块 */
-  errors: Partial<Record<'rules' | 'grants' | 'budget' | 'runtime' | 'notifications' | 'wakes' | 'revisions', string>>;
+  errors: Partial<Record<'rules' | 'grants' | 'budget' | 'runtime' | 'notifications' | 'wakes' | 'revisions' | 'plugins' | 'templates', string>>;
 }
 
-export const emptyManage = (): ManageData => ({ dispatch: new Map(), wakes: new Map(), revisions: new Map(), folders: [], businessBudgets: new Map(), accounts: [], live: new Map(), errors: {} });
+export const emptyManage = (): ManageData => ({
+  dispatch: new Map(),
+  wakes: new Map(),
+  revisions: new Map(),
+  folders: [],
+  businessBudgets: new Map(),
+  accounts: [],
+  live: new Map(),
+  pluginErrors: [],
+  orgCharts: new Map(),
+  errors: {},
+});
 
 /** 业务名：前三个是产品定义第 9 节的三件真事，后面的给超多那组测数量和截断 */
 const businessNames = ['网站', '企业订单', '平台改进', '跨境电商独立站的投放与运营', '客服', '内容', '招聘', '财务'];
@@ -533,21 +638,42 @@ function world(a: Amount, org: OrgShape): World {
     state: solo ? ('none' as const) : (stateCycle[i % stateCycle.length] ?? 'none'),
   }));
   const occupancyMap = new Map(roles.map((x) => [x.address.roleId, occupancy(x.address.roleId, x.state)]));
-  const relations: OrganizationRelation[] = roles.flatMap((x) =>
-    x.boss ? [{ relationId: `link:${x.boss}:${x.id}`, kind: 'link', from: { kind: 'role', id: x.boss }, to: { kind: 'role', id: x.id } }] : [],
-  );
+  const orgs: Org[] = a.businesses.map((_, b) => ({
+    id: `org-${b}`,
+    displayName: businessNames[b] ?? `组织 ${b + 1}`,
+    plugin: { id: 'template-company', version: '0.1.0' },
+    revision: 1,
+    archived: false,
+  }));
+  const orgByNode = new Map(a.businesses.map((_, b) => [`business-${b}`, `org-${b}`]));
+  const relations: OrganizationRelation[] = roles.flatMap((x) => {
+    if (!x.boss) return [];
+    const orgId = x.business ? orgByNode.get(x.business) : undefined;
+    return [{ relationId: `link:${x.boss}:${x.id}`, ...(orgId ? { orgId } : {}), kind: 'link', from: { kind: 'role', id: x.boss }, to: { kind: 'role', id: x.id } }];
+  });
   const objects: OrganizationObject[] = [
-    { subject: { kind: 'world', id: worldId }, version: 1, archived: false, values: { displayName: '我的世界', executionScope: { scope: 'world', worldId }, relations } },
+    { subject: { kind: 'world', id: worldId }, version: 1, archived: false, values: { displayName: '我的世界', executionScope: { scope: 'world', worldId }, relations: relations.filter((e) => !e.orgId) } },
+    ...orgs.map((o): OrganizationObject => ({
+      subject: { kind: 'org', id: o.id },
+      version: 1,
+      archived: false,
+      values: { displayName: o.displayName, relations: relations.filter((e) => e.orgId === o.id) },
+    })),
     ...a.businesses.map((_, b): OrganizationObject => ({
       subject: { kind: 'node', id: `business-${b}` },
       version: 1,
       archived: false,
-      values: { displayName: businessNames[b] ?? `业务 ${b + 1}`, executionScope: { scope: 'node', worldId, scopeId: `business-${b}` } },
+      orgId: `org-${b}`,
+      kind: 'business',
+      carriesBudget: true,
+      carriesCredentials: true,
+      values: { displayName: businessNames[b] ?? `节点 ${b + 1}`, executionScope: { scope: 'node', worldId, scopeId: `business-${b}` } },
     })),
     ...roles.map((x): OrganizationObject => ({
       subject: { kind: 'role', id: x.id },
       version: 1,
       archived: false,
+      ...(x.business ? { orgId: orgByNode.get(x.business)! } : {}),
       settings: { selectedConfiguration: 'daily', configurations: [{ name: 'daily' }] },
       values: {
         displayName: x.displayName,
@@ -561,7 +687,7 @@ function world(a: Amount, org: OrgShape): World {
     version: 1,
     workspace,
     roles: roles.map(({ address, displayName }) => ({ address, displayName })),
-    structure: { objects },
+    structure: { orgs, objects },
   };
   const dispatcher = (i: number) =>
     roles.length === 1 ? 'ceo' : i < a.crowd ? (roles[1]?.id ?? 'ceo') : (roles[2 + (((i - a.crowd) * 3) % Math.max(1, roles.length - 2))]?.id ?? 'ceo');
@@ -577,7 +703,7 @@ function world(a: Amount, org: OrgShape): World {
         displayName: `临时 Worker ${i + 1}`,
         conversationId: `${id}-chat`,
         occupancy: status,
-        worker: { role: role(id), initiatorRole: role(dispatcher(i)), commandId: `${id}-spawn`, presetRoleKey: 'engineer', archived: false, version: 1, worldId, scope: 'world' },
+        worker: { role: role(id), initiatorRole: role(dispatcher(i)), commandId: `${id}-spawn`, baseRoleId: roles.at(-1)?.id ?? 'ceo', archived: false, version: 1, worldId, scope: 'world' },
       };
     }),
   };
@@ -630,6 +756,132 @@ function world(a: Amount, org: OrgShape): World {
     grants: grants(a.rules),
     org,
   };
+}
+
+export const sampleTemplates: TemplateInfo[] = [
+  {
+    id: 'template-company',
+    version: '0.1.0',
+    name: '公司模板',
+    description: '按业务、部门与 Leader / PM / Worker 协作的公司组织模板。',
+    readme: '适合需要分层分工和独立预算、凭据范围的团队组织。',
+    defaultName: '公司',
+    nodeKinds: [
+      { kind: 'business', displayName: '业务', carriesBudget: true, carriesCredentials: true },
+      { kind: 'department', displayName: '部门', carriesBudget: false, carriesCredentials: false },
+    ],
+    roles: [
+      { key: 'leader', displayName: 'Leader', responsibility: '负责整体目标与推进', terminal: false },
+      { key: 'pm', displayName: 'PM', responsibility: '拆解需求并组织交付', terminal: false },
+      { key: 'worker', displayName: 'Worker', responsibility: '执行具体任务并提交成果', terminal: true },
+    ],
+  },
+];
+
+export const samplePlugins: TemplatePluginItem[] = [
+  {
+    id: 'template-company',
+    version: '0.1.0',
+    name: '公司模板',
+    description: '按业务、部门与 Leader / PM / Worker 协作的公司组织模板。',
+    kind: 'template',
+    source: 'preinstalled',
+    status: 'available',
+  },
+  {
+    id: 'template-studio-broken',
+    version: '0.1.0',
+    name: '工作室模板（示例）',
+    description: '演示不可用状态的用户模板插件。',
+    kind: 'template',
+    source: 'user',
+    status: 'unavailable',
+    reason: '缺少所需接口：template-runner@2。',
+    location: 'plugin.json.requires',
+    missingRequires: ['template-runner@2'],
+  },
+];
+
+/** 根据模拟世界里的组织结构，生成与 template-runner 相同形状的 orgChart 树（仅用于浏览器预览） */
+export function buildSampleOrgCharts(created: CreatedOrganization | undefined, installedIds: ReadonlySet<string>): Map<string, OrgChartData> {
+  const map = new Map<string, OrgChartData>();
+  const structure = created?.structure;
+  if (!structure?.orgs?.length) return map;
+  const objects = structure.objects;
+  for (const org of structure.orgs) {
+    if (org.archived) continue;
+    const orgObj = objects.find((o) => o.subject.kind === 'org' && o.subject.id === org.id);
+    const nodes = objects
+      .filter((o) => o.subject.kind === 'node' && !o.archived && o.orgId === org.id)
+      .map((o) => ({
+        id: o.subject.id,
+        displayName: o.values.displayName ?? o.subject.id,
+        orgId: org.id,
+        kind: o.kind ?? 'node',
+        carriesBudget: o.carriesBudget === true,
+        carriesCredentials: o.carriesCredentials === true,
+        ...(o.values.executionScope ? { executionScope: o.values.executionScope } : {}),
+        archived: o.archived,
+      }));
+    const orgRoles = objects.filter((o) => o.subject.kind === 'role' && !o.archived && o.orgId === org.id);
+    const rels = orgObj?.values.relations ?? [];
+    const pluginId = org.plugin?.id ?? null;
+    const installed = !!pluginId && installedIds.has(pluginId);
+    if (!installed) {
+      map.set(org.id, {
+        templateInstalled: false,
+        org: { id: org.id, displayName: org.displayName, ...(org.plugin ? { plugin: org.plugin } : {}), archived: org.archived },
+        templateId: pluginId,
+        hierarchyLinkKinds: [],
+        trees: [],
+        nodes,
+        roles: orgRoles.map((r) => ({ id: r.subject.id, displayName: r.values.displayName ?? r.subject.id, orgId: org.id, archived: r.archived })),
+        otherLinks: rels,
+      });
+      continue;
+    }
+    const roleIds = new Set(orgRoles.map((r) => r.subject.id));
+    const roleMap = new Map(orgRoles.map((r) => [r.subject.id, r]));
+    const childrenByParent = new Map<string, string[]>();
+    const parentCount = new Map<string, number>();
+    for (const r of orgRoles) {
+      childrenByParent.set(r.subject.id, []);
+      parentCount.set(r.subject.id, 0);
+    }
+    const otherLinks: OrganizationRelation[] = [];
+    for (const e of rels) {
+      if (e.kind === 'link' && e.from.kind === 'role' && e.to.kind === 'role' && roleIds.has(e.from.id) && roleIds.has(e.to.id)) {
+        childrenByParent.get(e.from.id)!.push(e.to.id);
+        parentCount.set(e.to.id, (parentCount.get(e.to.id) ?? 0) + 1);
+      } else {
+        otherLinks.push(e);
+      }
+    }
+    const buildNode = (roleId: string, path: Set<string>): OrgChartRoleNode => {
+      const r = roleMap.get(roleId)!;
+      const next = new Set(path);
+      next.add(roleId);
+      return {
+        roleId,
+        displayName: r.values.displayName ?? roleId,
+        ...(r.values.responsibility ? { responsibility: r.values.responsibility } : {}),
+        ...(r.values.executionScope ? { executionScope: r.values.executionScope } : {}),
+        archived: r.archived,
+        children: (childrenByParent.get(roleId) ?? []).filter((id) => !next.has(id)).map((id) => buildNode(id, next)),
+      };
+    };
+    const roots = orgRoles.filter((r) => (parentCount.get(r.subject.id) ?? 0) === 0);
+    map.set(org.id, {
+      templateInstalled: true,
+      org: { id: org.id, displayName: org.displayName, ...(org.plugin ? { plugin: org.plugin } : {}), archived: org.archived },
+      templateId: pluginId,
+      hierarchyLinkKinds: ['link'],
+      trees: (roots.length ? roots : orgRoles).map((r) => buildNode(r.subject.id, new Set())),
+      nodes,
+      otherLinks,
+    });
+  }
+  return map;
 }
 
 export const worlds = {

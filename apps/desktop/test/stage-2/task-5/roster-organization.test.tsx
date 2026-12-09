@@ -411,7 +411,7 @@ it('keeps the engine error and the original command id until the same change com
 
 it('edits and restores business rules on the business itself', async () => {
   const { api, sent } = fakeApi();
-  const rules = withObject(organization, { ...objects[1]!, settingsVersion: 4, settings: { businessRules: '先写测试' } });
+  const rules = withObject(organization, { ...objects[1]!, settingsVersion: 4, settings: { rules: '先写测试' } });
   let tree = render(props(api, rules));
   expect(textOf(tree)).toContain('设定版本 4 · 已提交，生效待证');
   expect(buttons(tree, '保存业务规则')[0]!.props.disabled).toBe(true);
@@ -430,7 +430,7 @@ it('edits and restores business rules on the business itself', async () => {
   expect(sent.map(({ commandId: _, ...action }) => action)).toEqual([
     {
       method: 'organization.reviseSettings', target: company, expectedVersion: 4,
-      params: { subject: { kind: 'node', id: 'biz-a' }, settings: { businessRules: '先写测试，再合并' } },
+      params: { subject: { kind: 'node', id: 'biz-a' }, settings: { rules: '先写测试，再合并' } },
     },
     { method: 'organization.reviseSettings', target: company, expectedVersion: 4, params: { subject: { kind: 'node', id: 'biz-a' }, restoreVersion: 6 } },
   ]);

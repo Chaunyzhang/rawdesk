@@ -54,6 +54,7 @@ export function deskActions(): Actions {
     reply: (roleId) => d.reply(roleId),
     pickFolder: () => d.pickFolder(),
     pickPath: () => d.pickPath(),
+    refreshTemplates: () => void d.refreshTemplates(),
     engine: (op) => void d.engine(op),
   };
   return actions;

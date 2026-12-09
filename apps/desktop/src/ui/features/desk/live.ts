@@ -5,7 +5,7 @@ import type { MessageDelivery } from '@rawdesk/contracts/intervention';
 import type { RoundActivityItem, RoundActivityView } from '@rawdesk/contracts/original';
 import type { InboxItem } from '@rawdesk/contracts/owner';
 import type { RoundAttemptState, RoundRef } from '@rawdesk/contracts/round';
-import { emptyManage, type ManageData } from './fixtures.js';
+import { buildSampleOrgCharts, emptyManage, samplePlugins, sampleTemplates, type ManageData } from './fixtures.js';
 import type { BusinessTarget, CompanySection, DockPanel, EngineOp, Notice, RoleSection } from './ops.js';
 import type { PickedFolder } from './actions.js';
 import { Levels } from './levels.js';
@@ -21,8 +21,8 @@ import { worldId, device, inboxItem, workspace, item, message, now, occupancy, p
 
 export type Page = 'chat' | 'inbox' | 'org' | 'stats';
 export type InboxTab = 'pending' | 'done';
-/** 本机设置（“设置”窗口，⌘,）的分区：换一家公司还在的（老板 2026-12-06）。agents 是 Agent 登录（原“账号”），files 是文件访问（原本机的“工作目录”） */
-export type SettingsSection = 'appearance' | 'notifications' | 'agents' | 'files' | 'versions';
+/** 本机设置（“设置”窗口，⌘,）的分区：换一个世界还在的。agents 是 Agent 登录，files 是文件访问，templates 是模板 */
+export type SettingsSection = 'appearance' | 'notifications' | 'agents' | 'files' | 'templates' | 'versions';
 
 export interface Route {
   page: Page;
@@ -256,6 +256,9 @@ export class LiveDesk {
       { version: 1, grant: { scope: 'node', worldId, scopeId: 'business-0', execution: device, credentialRef: 'Vercel 部署令牌', granted: true } },
       { version: 1, grant: { scope: 'node', worldId, scopeId: 'business-0', execution: device, credentialRef: 'Stripe 正式密钥', granted: false } },
     ];
+    this.manage.templates = structuredClone(sampleTemplates);
+    this.manage.plugins = structuredClone(samplePlugins);
+    this.manage.orgCharts = buildSampleOrgCharts(this.world.organization.worlds[0], new Set(this.manage.templates.map((t) => t.id)));
     this.route = { page: 'chat', roleId: 'ceo', inboxTab: 'pending', dock: false, sidebar: true, focus: 0 };
     this.seed();
   }
@@ -366,9 +369,14 @@ export class LiveDesk {
 
   private picks = 0;
 
-  /** 选本机路径（预览里没有系统选目录框）：假装选了一个账号档案目录 */
+  /** 选本机路径（预览里没有系统选目录框）：假装选了一个目录 */
   pickPath(): Promise<string | undefined> {
-    return Promise.resolve('~/.rawdesk-claude-work');
+    return Promise.resolve('~/rawdesk-templates/custom');
+  }
+
+  /** 预览模式模板列表已在内存中，刷新为无操作 */
+  refreshTemplates(): Promise<void> {
+    return Promise.resolve();
   }
 
   /** “自己回复”：去它的对话，光标放进输入框 */
@@ -671,12 +679,99 @@ export class LiveDesk {
     last.push(...last.splice(last.indexOf(leader), 1));
   }
 
-  /** 预览里的管理类操作不改测试数据，只说一句（真引擎在 real.ts）；通知开关记下来，好在预览里看通知卡 */
+  /** 预览里的管理类操作：模板装卸、按模板建组织、通知开关在内存里即时生效，其余给出预览提示 */
   engine(op: EngineOp) {
+    let text = `预览中不可更改（${op.kind}）`;
     if (op.kind === 'notifications') {
       this.manage.notifications = { settings: { enabled: op.enabled, sound: op.sound }, version: (this.manage.notifications?.version ?? 0) + 1 };
+      text = '已保存（预览）';
+    } else if (op.kind === 'org.create') {
+      const tpl = this.manage.templates?.find((t) => t.id === op.templateId);
+      const created = this.world.organization.worlds[0];
+      if (tpl && created?.structure) {
+        const orgId = nextId('org');
+        const nodeId = nextId('node');
+        const kindDef = tpl.nodeKinds[0];
+        created.structure.orgs = [
+          ...(created.structure.orgs ?? []),
+          { id: orgId, displayName: op.name, plugin: { id: tpl.id, version: tpl.version }, revision: 1, archived: false },
+        ];
+        const newRoles = tpl.roles.map((r) => ({
+          id: nextId(`role-${r.key}`),
+          displayName: r.displayName,
+          responsibility: r.responsibility,
+        }));
+        const rels = newRoles.map((r, i) => ({
+          relationId: nextId('rel'),
+          orgId,
+          kind: 'link',
+          from: { kind: 'role' as const, id: i === 0 ? 'ceo' : newRoles[i - 1]!.id },
+          to: { kind: 'role' as const, id: r.id },
+        }));
+        created.structure.objects.push(
+          { subject: { kind: 'org', id: orgId }, version: 1, archived: false, values: { displayName: op.name, relations: rels } },
+          ...(kindDef
+            ? [{
+                subject: { kind: 'node' as const, id: nodeId },
+                version: 1,
+                archived: false,
+                orgId,
+                kind: kindDef.kind,
+                carriesBudget: kindDef.carriesBudget,
+                carriesCredentials: kindDef.carriesCredentials,
+                values: { displayName: op.name, executionScope: { scope: 'node' as const, worldId, scopeId: nodeId } },
+              }]
+            : []),
+          ...newRoles.map((r) => ({
+            subject: { kind: 'role' as const, id: r.id },
+            version: 1,
+            archived: false,
+            orgId,
+            values: {
+              displayName: r.displayName,
+              responsibility: r.responsibility,
+              executionScope: kindDef ? { scope: 'node' as const, worldId, scopeId: nodeId } : { scope: 'world' as const, worldId },
+            },
+          })),
+        );
+        for (const r of newRoles) {
+          created.roles.push({ address: role(r.id), displayName: r.displayName });
+          this.world.occupancy.set(r.id, occupancy(r.id, 'none'));
+        }
+        this.manage.orgCharts = buildSampleOrgCharts(created, new Set((this.manage.templates ?? []).map((t) => t.id)));
+        text = `已创建组织“${op.name}”`;
+      }
+    } else if (op.kind === 'plugin.uninstall') {
+      this.manage.plugins = (this.manage.plugins ?? []).flatMap((p) =>
+        p.id !== op.id ? [p] : p.source === 'preinstalled' ? [{ ...p, status: 'uninstalled' as const }] : [],
+      );
+      this.manage.templates = (this.manage.templates ?? []).filter((t) => t.id !== op.id);
+      this.manage.orgCharts = buildSampleOrgCharts(this.world.organization.worlds[0], new Set(this.manage.templates.map((t) => t.id)));
+      text = '已卸载模板';
+    } else if (op.kind === 'plugin.restore') {
+      this.manage.plugins = (this.manage.plugins ?? []).map((p) => (p.id === op.id ? { ...p, status: 'available' as const } : p));
+      const base = sampleTemplates.find((t) => t.id === op.id);
+      if (base && !(this.manage.templates ?? []).some((t) => t.id === op.id)) {
+        this.manage.templates = [...(this.manage.templates ?? []), structuredClone(base)];
+      }
+      this.manage.orgCharts = buildSampleOrgCharts(this.world.organization.worlds[0], new Set((this.manage.templates ?? []).map((t) => t.id)));
+      text = '已装回模板';
+    } else if (op.kind === 'plugin.install') {
+      const name = op.path.split('/').filter(Boolean).pop() ?? 'custom-template';
+      const id = `user-${name}`;
+      if (!(this.manage.plugins ?? []).some((p) => p.id === id)) {
+        this.manage.plugins = [
+          ...(this.manage.plugins ?? []),
+          { id, version: '0.1.0', name, description: `从 ${op.path} 安装的模板`, kind: 'template', source: 'user', status: 'available' },
+        ];
+        this.manage.templates = [
+          ...(this.manage.templates ?? []),
+          { id, version: '0.1.0', name, description: `从 ${op.path} 安装的模板`, readme: '', defaultName: name, nodeKinds: [], roles: [{ key: 'member', displayName: '成员', responsibility: '协作执行', terminal: false }] },
+        ];
+      }
+      text = '已安装模板';
     }
-    this.notice = { tone: 'ok', text: op.kind === 'notifications' ? '已保存（预览）' : `预览中不可更改（${op.kind}）` };
+    this.notice = { tone: 'ok', text };
     clearTimeout(this.noticeTimer);
     this.noticeTimer = setTimeout(() => {
       this.notice = undefined;

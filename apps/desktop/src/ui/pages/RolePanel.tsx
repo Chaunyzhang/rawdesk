@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { Bot, BriefcaseBusiness, Clock, FolderOpen, PackageCheck, Puzzle, type LucideIcon } from 'lucide-react';
+import { Bot, Clock, FolderOpen, Layers, PackageCheck, Puzzle, type LucideIcon } from 'lucide-react';
 import { Button, Icon, ListRow, Rule, StatusDot, Text, type AgentStatus } from '../shared/ui/index.js';
 import { useActions, type AssignmentDetailView, type RolePanelView, effortName, findModel, harnessName, type RoleSection } from '../features/desk/index.js';
 import { useAgentModels } from '../shared/api/index.js';
@@ -85,7 +85,7 @@ export function RolePanel({ view, status, task }: { view: RolePanelView; status:
             <Row icon={Bot} quiet={!agent} onClick={edit('agent')}>{engine}</Row>
             <Row icon={FolderOpen} quiet={!view.workdir} onClick={edit('folders')}>{view.workdir ?? '未设置'}</Row>
             {view.business && (
-              <Row icon={BriefcaseBusiness} onClick={act && view.businessId ? () => act.business({ id: view.businessId, section: 'basics' }) : undefined}>
+              <Row icon={Layers} onClick={act && view.businessId ? () => act.business({ id: view.businessId, section: 'basics' }) : undefined}>
                 {view.business}
               </Row>
             )}

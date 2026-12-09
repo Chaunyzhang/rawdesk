@@ -66,7 +66,16 @@
   flex-direction: column;
 }
 
-/* 业务行行尾：最急的标记 + › */
+/* 一个组织都没有时，侧栏组织区正中的“新建组织…”入口 */
+.emptyOrg {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-4);
+}
+
+/* 组织行行尾：最急的标记 + › */
 .end {
   display: flex;
   flex: none;

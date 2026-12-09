@@ -129,7 +129,7 @@ export function StatsPage({ sidebar, stats, modal }: { sidebar: SidebarView; sta
               <Dots columns={52} rows={7} className={styles['wall'] ?? ''} />
             </div>
           </Widget>
-          <Widget size="xl" title="算力流向" aside="业务 → 模型" frame="stats-flow">
+          <Widget size="xl" title="算力流向" aside="组织 → 模型" frame="stats-flow">
             <div className={styles['row']}>
               <div className={styles['flow']} aria-hidden="true">
                 {[3, 4].map((count, side) => (

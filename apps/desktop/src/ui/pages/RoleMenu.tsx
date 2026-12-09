@@ -76,14 +76,14 @@ function SpawnDialog({ target, templates, onClose }: { target: RoleMenuTarget; t
   const check = useSubmit();
   const [name, setName] = useState('');
   const [template, setTemplate] = useState('');
-  const pick = template || templates.find((t) => t.id === 'worker')?.id || templates.at(-1)?.id || '';
+  const pick = template || templates.at(-1)?.id || '';
   const errors = { name: name.trim() ? undefined : '请输入名称', pick: pick ? undefined : '暂无可参照的岗位' };
   return (
     <Dialog
       title={`${target.name}派一个临时 Worker`}
       confirm="派出"
       onClose={onClose}
-      onConfirm={() => check.submit([errors.name, errors.pick], () => act?.engine({ kind: 'worker.spawn', parentRoleId: target.id, displayName: name.trim(), presetRoleKey: pick }))}
+      onConfirm={() => check.submit([errors.name, errors.pick], () => act?.engine({ kind: 'worker.spawn', parentRoleId: target.id, displayName: name.trim(), baseRoleId: pick }))}
     >
       <FormRow label="名称" error={check.show(errors.name)}>
         <Input label="名称" value={name} placeholder="例如 资料检索" onChange={(e) => setName(e.target.value)} />

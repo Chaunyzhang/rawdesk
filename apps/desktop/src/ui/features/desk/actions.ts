@@ -63,8 +63,10 @@ export interface Actions {
    * 选在已登记目录里面的换算成那个目录 + 相对路径（最深的那个登记目录），不在的顺手登记成新目录（relativePath 是 .）；取消是 undefined
    */
   pickFolder(): Promise<PickedFolder | undefined>;
-  /** 选本机的一个目录（账号档案这类，只要路径、不登记）：弹系统选目录框，能看到隐藏目录；取消是 undefined */
+  /** 选本机的一个目录（模板文件夹、账号档案这类，只要路径、不登记）：弹系统选目录框，能看到隐藏目录；取消是 undefined */
   pickPath(): Promise<string | undefined>;
+  /** 刷新可用组织模板列表（打开「新建组织…」弹窗时调用） */
+  refreshTemplates(): void;
   /** 对引擎做一件管理类的事（岗位设置、设置、用量、架构），结果用提示条告诉老板 */
   engine(op: EngineOp): void;
 }

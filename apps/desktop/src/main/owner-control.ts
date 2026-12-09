@@ -115,7 +115,13 @@ export function nativeFailure(reason: unknown, location: string): CommandError &
 const carriedError = (reason: unknown): CommandError | undefined =>
   (reason as { error?: CommandError } | undefined)?.error;
 
-const failed = (commandId: string, error: CommandError): FailedReceipt => ({ commandId, status: 'failed', error });
+const carriedHint = (reason: unknown): string | undefined =>
+  typeof (reason as { hint?: unknown } | undefined)?.hint === 'string'
+    ? (reason as { hint: string }).hint
+    : undefined;
+
+const failed = (commandId: string, error: CommandError, hint?: string): FailedReceipt =>
+  ({ commandId, status: 'failed', error, ...(hint !== undefined ? { hint } : {}) });
 
 // The proof of a first submission was consumed or lost with it. The owner checks the state, then makes a new change.
 const unknownOutcome = (commandId: string, error?: CommandError): FailedReceipt =>
@@ -260,7 +266,8 @@ export function createOwnerControl(
       expectedVersion: change.expectedVersion,
     }).catch((reason): FailedReceipt => {
       const error = carriedError(reason);
-      if (error && error.code !== 'EFFECT_UNKNOWN') return failed(change.commandId, error);
+      const hint = carriedHint(reason);
+      if (error && error.code !== 'EFFECT_UNKNOWN') return failed(change.commandId, error, hint);
       forget(local);
       return unknownOutcome(change.commandId, error);
     });

@@ -14,7 +14,6 @@ import { mailChannels, mailSnapshot, mailUpdate, type DeskState, type Draft, typ
 import type { PickedFolder } from '../preload/desk.js';
 
 export const protocolMajor = 1;
-export const defaultPresetId = 'default';
 
 export interface DesktopInstance {
   instanceId: string;
@@ -123,7 +122,6 @@ export function createCompanyRequest(
   return {
     protocolMajor, commandId: randomUUID(), method: 'organization.create', target: instance,
     params: {
-      presetId: defaultPresetId,
       workspace: { ownerDeviceId: root.ownerDeviceId, rootId: root.rootId, relativePath: '.' },
     },
   };
@@ -178,11 +176,16 @@ const localError = (code: ErrorCode, retry: Retry): CommandError =>
 const carriedError = (reason: unknown): CommandError | undefined =>
   (reason as { error?: CommandError } | undefined)?.error;
 
+const carriedHint = (reason: unknown): string | undefined =>
+  typeof (reason as { hint?: unknown } | undefined)?.hint === 'string'
+    ? (reason as { hint: string }).hint
+    : undefined;
+
 // Without a definite failure the outcome is unknown. Resending the same command reads the original receipt.
-const failedCommand = (commandId: string, error: CommandError | undefined): FailedReceipt =>
+const failedCommand = (commandId: string, error: CommandError | undefined, hint?: string): FailedReceipt =>
   error && error.code !== 'EFFECT_UNKNOWN'
-    ? { commandId, status: 'failed', error }
-    : { commandId, status: 'needsReconciliation', error: error ?? localError('EFFECT_UNKNOWN', 'sameCommand') };
+    ? { commandId, status: 'failed', error, ...(hint !== undefined ? { hint } : {}) }
+    : { commandId, status: 'needsReconciliation', error: error ?? localError('EFFECT_UNKNOWN', 'sameCommand'), ...(hint !== undefined ? { hint } : {}) };
 
 // The roster's organization form. The preload passes the renderer's request through unchanged; the envelope
 // is built here. 'chooseFolder' resolves to the registered root of the folder the owner picked, or to
@@ -335,7 +338,7 @@ export function startShell(connect: ConnectLocal, argv: readonly string[] = proc
     const request = unsettledCreate?.params.workspace.rootId === root.rootId
       ? unsettledCreate : createCompanyRequest(local.instance, root);
     const receipt = await local.command(request)
-      .catch(reason => failedCommand(request.commandId, failure(local, reason)));
+      .catch(reason => failedCommand(request.commandId, failure(local, reason), carriedHint(reason)));
     unsettledCreate = receipt.status === 'needsReconciliation' ? request : undefined;
     if ('error' in receipt) return { ok: false, error: receipt.error };
     if (!('world' in receipt.result)) return { ok: false, error: localError('PROTOCOL_UNSUPPORTED', 'none') };
@@ -383,7 +386,7 @@ export function startShell(connect: ConnectLocal, argv: readonly string[] = proc
     const local = await client();
     if ('code' in local) return { commandId, status: 'failed', error: local };
     return (local as unknown as AnyClient).command(organizationEnvelope(request, commandId))
-      .catch(reason => failedCommand(commandId, failure(local, reason)));
+      .catch(reason => failedCommand(commandId, failure(local, reason), carriedHint(reason)));
   }
 
   async function send(draft: Draft): Promise<Receipt<SentMessage>> {
@@ -394,7 +397,7 @@ export function startShell(connect: ConnectLocal, argv: readonly string[] = proc
     const local = await client();
     if ('code' in local) return { commandId: draft.commandId, status: 'failed', error: local };
     const request = sendRequest(company, draft);
-    return local.command(request).catch(reason => failedCommand(request.commandId, failure(local, reason)));
+    return local.command(request).catch(reason => failedCommand(request.commandId, failure(local, reason), carriedHint(reason)));
   }
 
   async function read(role: RoleAddress, view: MailView, cursor?: string): Promise<Outcome<MailSnapshot>> {

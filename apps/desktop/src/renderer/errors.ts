@@ -34,6 +34,14 @@ const errorText: Record<ErrorCode, Text> = {
     zh: '外部服务（如 GitHub）连不上或未登录，这次操作没有执行',
     en: 'An external service such as GitHub is unreachable or not signed in. Nothing was done.',
   },
+  CONSTRAINT_REJECTED: {
+    zh: '当前操作被组织约束拒绝',
+    en: 'This operation was rejected by an organization constraint.',
+  },
+  CONSTRAINT_UNAVAILABLE: {
+    zh: '组织约束检查不可用，这次操作没有执行',
+    en: 'Organization constraint checking is unavailable. Nothing was done.',
+  },
 };
 
 export const isErrorCode = (code: unknown): code is ErrorCode => typeof code === 'string' && Object.hasOwn(errorText, code);
@@ -41,6 +49,7 @@ export const isErrorCode = (code: unknown): code is ErrorCode => typeof code ===
 // A native failure keeps its own reason key. A version mismatch also names the version found and the one required.
 export interface FailureDetail {
   reason?: string;
+  hint?: string;
   version?: number;
   requiredVersion?: number;
 }
@@ -60,6 +69,9 @@ const versionText = (version: number, requiredVersion: number, locale: Locale) =
   locale === 'zh' ? `（当前版本 ${version}，需要版本 ${requiredVersion}）` : ` (version ${version} found, version ${requiredVersion} required)`;
 
 export function errorMessage(error: Pick<CommandError, 'code' | 'retry'> & FailureDetail, locale: Locale): string {
+  if ((error.code === 'CONSTRAINT_REJECTED' || error.code === 'CONSTRAINT_UNAVAILABLE') && error.hint?.trim()) {
+    return error.hint.replace(/^【待产品定】/, '').trim() || error.hint.trim();
+  }
   const hint = retryText[error.retry][locale];
   let text = errorText[error.code][locale];
   if (error.version !== undefined && error.requiredVersion !== undefined) {

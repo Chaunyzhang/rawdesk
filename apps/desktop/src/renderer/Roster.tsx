@@ -523,8 +523,8 @@ function BusinessRules({ company, runner, busy, business, locale }: Pick<FormPro
   business: OrganizationObject;
 }) {
   const text = words[locale];
-  const [rules, setRules] = useState(business.settings?.businessRules ?? '');
-  const changed = rules !== (business.settings?.businessRules ?? '');
+  const [rules, setRules] = useState(business.settings?.rules ?? '');
+  const changed = rules !== (business.settings?.rules ?? '');
   const label = `${text.businessRules} ${business.subject.id}`;
   return (
     <>
@@ -535,7 +535,7 @@ function BusinessRules({ company, runner, busy, business, locale }: Pick<FormPro
       </label>
       <button type="button" disabled={busy || !changed} onClick={() => void runner.run({
         method: 'organization.reviseSettings', ...versioned(company, business),
-        params: { subject: business.subject, settings: { businessRules: rules } },
+        params: { subject: business.subject, settings: { rules } },
       })}>{text.saveBusinessRules}</button>
     </>
   );

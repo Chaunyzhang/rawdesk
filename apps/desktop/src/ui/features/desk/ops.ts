@@ -24,9 +24,9 @@ export interface BusinessTarget {
   section: BusinessSection;
 }
 
-/** 一个组织对象（岗位、业务、公司） */
+/** 一个组织对象（岗位、节点、组织、世界） */
 export interface Subject {
-  kind: 'company' | 'node' | 'role';
+  kind: 'company' | 'org' | 'node' | 'role';
   id: string;
 }
 
@@ -85,10 +85,10 @@ export type EngineOp =
   | { kind: 'runtime.rollback' }
   | { kind: 'folder.add' }
   | { kind: 'rules.set'; rules: IrreversibleRule[] }
-  // 业务设置
+  // 节点设置
   | { kind: 'business.rename'; businessId: string; name: string }
   | { kind: 'business.roots'; businessId: string; roots: WorkspaceRoots }
-  /** 业务规则（节点设置 NodeSettings.businessRules）：业务里的岗位在这个业务的轮里都读它 */
+  /** 节点规则（NodeSettings.rules）：该节点里的岗位在轮里都读它 */
   | { kind: 'business.rules'; businessId: string; rules: string }
   | { kind: 'grant.set'; businessId: string; credentialRef: string; granted: boolean }
   // 派单（老板以派单那个岗位的名义做）
@@ -100,11 +100,14 @@ export type EngineOp =
   // 用量
   /** 钱的上限是百万分之一货币单位；账号窗口是万分比 */
   | { kind: 'limit.set'; scope: { kind: 'business' | 'company'; scopeId: string } | { kind: 'accountWindow'; scopeId: string; windowId: string }; limit: number }
-  // 架构
-  | { kind: 'org.addBusiness'; name: string }
-  | { kind: 'org.addRole'; businessId?: string; name: string; responsibility: string; supervisorId?: string }
+  // 组织与插件模板
+  | { kind: 'org.create'; templateId: string; name: string }
+  | { kind: 'org.addRole'; orgId?: string; nodeId?: string; name: string; responsibility: string; supervisorId?: string }
   | { kind: 'org.archive'; subject: Subject }
-  | { kind: 'worker.spawn'; parentRoleId: string; displayName: string; presetRoleKey: string };
+  | { kind: 'worker.spawn'; parentRoleId: string; displayName: string; baseRoleId: string }
+  | { kind: 'plugin.install'; path: string }
+  | { kind: 'plugin.uninstall'; id: string }
+  | { kind: 'plugin.restore'; id: string };
 
 /** 定时的重复方式（参考 ChatGPT、Claude 定时任务的选项） */
 export type Repeat = 'once' | 'daily' | 'weekdays' | 'weekly' | 'monthly';
@@ -135,11 +138,19 @@ const codes: Record<string, string> = {
   EXTERNAL_UNAVAILABLE: '外部服务暂不可用',
   NOT_FOUND: '对象不存在',
   PEER_IDENTITY_MISMATCH: '对方设备身份不符',
+  CONSTRAINT_REJECTED: '操作被组织约束拒绝',
+  CONSTRAINT_UNAVAILABLE: '组织约束检查不可用，操作未执行',
 };
 
-/** 引擎错误翻成一句人话；本人确认模块缺失单独说（开发版没有，Chaunyzhang/rawdesk#7） */
-export function errorText(error: CommandError | undefined): string {
-  if (!error) return '操作失败';
+const cleanHint = (hint: string | undefined): string | undefined => {
+  const trimmed = hint?.trim();
+  if (!trimmed) return undefined;
+  return trimmed.replace(/^【待产品定】/, '').trim() || trimmed;
+};
+
+/** 引擎错误翻成一句人话；本人确认模块缺失单独说（开发版没有，Chaunyzhang/rawdesk#7）；约束拒绝与插件报错直接展示插件给出的原因 */
+export function errorText(error: CommandError | undefined, hint?: string): string {
+  if (!error) return cleanHint(hint) ?? '操作失败';
   const reason = (error as { reason?: string }).reason;
   if (reason === 'MODULE_NOT_FOUND') return '开发版不支持本人确认，请使用打包版';
   if (error.location === 'desktop.owner-enroll') return '本人确认未通过';
@@ -154,7 +165,10 @@ export function errorText(error: CommandError | undefined): string {
       ? `当前系统暂不支持从窗口拉起终端登录，请在终端里运行：${command}`
       : '当前系统暂不支持从窗口拉起终端登录，请在终端里手动运行 Agent 登录命令';
   }
+  const detail = cleanHint(hint ?? (error as { hint?: string }).hint);
+  if (detail && (error.code === 'CONSTRAINT_REJECTED' || error.code === 'CONSTRAINT_UNAVAILABLE')) return detail;
   if (error.location === 'params.source') return '未找到技能包：路径错误或缺少 SKILL.md';
+  if (detail) return detail;
   const text = codes[error.code];
   return text ? `${text}（${error.location}）` : `操作失败（${error.code}）`;
 }

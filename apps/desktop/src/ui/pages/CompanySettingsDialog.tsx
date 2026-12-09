@@ -132,7 +132,7 @@ function Usage({ view }: { view: CompanySettingsView }) {
   if (u.error || !u.company) return <Problem text={u.error ?? '暂无用量'} />;
   return (
     <>
-      <Block title="世界和业务">
+      <Block title="世界和节点">
         {u.company && <Limit key={`${u.company.id}:${u.company.limit ?? ''}`} line={u.company} />}
         {u.businesses.map((b) => (
           <Limit key={`${b.id}:${b.limit ?? ''}`} line={b} />

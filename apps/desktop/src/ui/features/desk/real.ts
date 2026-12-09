@@ -4,7 +4,7 @@ import type { InboxItem, SystemMessage } from '@rawdesk/contracts/owner';
 import type { BudgetSnapshot, OccupancyStatus } from '@rawdesk/contracts/round';
 import { agentLogin, desk, pickDirectory } from '../../shared/api/index.js';
 import type { PickedFolder } from './actions.js';
-import { emptyManage, position, worlds, type AgentSeat, type AgentSource, type ChatWorld, type ManageData, type PermissionMode, type Sending, type World } from './fixtures.js';
+import { emptyManage, position, worlds, type AgentSeat, type AgentSource, type ChatWorld, type ManageData, type OrgChartData, type PermissionMode, type Sending, type TemplateInfo, type TemplatePluginItem, type World } from './fixtures.js';
 import { effortName, harnessName } from './agents.js';
 import { errorText, repeats, type EngineOp, type Notice, type Repeat, type Subject } from './ops.js';
 import { analyzeSubagents, permissionAnswers, permissionAsk, relayOf, supervision } from './view.js';
@@ -13,7 +13,7 @@ import { staleDraft, type SeenDraft } from './draft-gate.js';
 import type { NotificationStatus, WakeStatus } from '@rawdesk/contracts/collaboration';
 import type { RecoveryStatus } from '@rawdesk/contracts/harness';
 import type { AssignmentView } from '@rawdesk/contracts/work';
-import type { OrganizationRelation, RevisionSummary } from '@rawdesk/contracts/organization';
+import type { OrganizationRelation, PluginInfo, PluginListResult, RevisionSummary } from '@rawdesk/contracts/organization';
 import type { Route } from './live.js';
 import { Levels } from './levels.js';
 import { engineSubject, ledgerKind, nodeOf, nodeScope, scopeOf, supervises, worldScope } from './scope.js';
@@ -106,6 +106,9 @@ export class RealDesk {
   /** 同一样东西两遍读撞上（推送补读和整遍轮询）：先发出去的晚回来，不能盖掉后发出去的。key → 已用上的最新一遍的号 */
   private ticket = 0;
   private landed = new Map<string, number>();
+  /** 上次拉取模板列表与组织图时的插件/组织指纹，避免每次 1.5s 轮询重复发 tools.call */
+  private pluginFingerprint = '';
+  private orgChartFingerprint = '';
 
   constructor() {
     const base = structuredClone(worlds.typical);
@@ -212,7 +215,8 @@ export class RealDesk {
     clearTimeout(this.timer);
     try {
       await Promise.all([this.readOrganization(company), this.readWorkers(company), this.readAgents(company), this.readInbox(company), this.readChat(this.route.roleId), this.readAssignment(company, this.route.roleId), this.readManage(company), this.readNotifications(company)]);
-      await this.readOccupancy(company);
+      const latest = this.company ?? company;
+      await Promise.all([this.readOccupancy(latest), this.readPluginsAndTemplates(latest)]);
       this.world.now = Date.now();
       this.changed();
     } catch (error) {
@@ -691,17 +695,27 @@ export class RealDesk {
   }
 
   private async deliver(role: RoleAddress, chat: ChatWorld, sending: Sending) {
-    let error: unknown;
+    let error: CommandError | undefined;
+    let hint: string | undefined;
+    let failed = false;
     try {
       const receipt = await desk.mail().send({ commandId: sending.commandId, messageId: sending.messageId, body: sending.text, recipient: role, ...(sending.correctionOf ? { correctionOf: sending.correctionOf } : {}) });
-      if ('error' in receipt) error = receipt.error;
+      if ('error' in receipt) {
+        failed = true;
+        error = receipt.error;
+        hint = receipt.hint;
+      }
     } catch (reason) {
-      error = reason;
+      failed = true;
+      console.error('发送没成功', reason);
     }
-    if (error !== undefined) {
-      console.error('发送没成功', error);
-      chat.sending = (chat.sending ?? []).map((p) => (p.messageId === sending.messageId ? { ...p, failed: true } : p));
-      this.changed();
+    if (failed) {
+      if (error) console.error('发送没成功', error);
+      const isConstraint = error?.code === 'CONSTRAINT_REJECTED' || error?.code === 'CONSTRAINT_UNAVAILABLE';
+      const failReason = isConstraint || hint ? errorText(error, hint) : undefined;
+      chat.sending = (chat.sending ?? []).map((p) => (p.messageId === sending.messageId ? { ...p, failed: true, ...(failReason ? { failReason } : {}) } : p));
+      if (isConstraint && failReason) this.say({ tone: 'error', text: failReason });
+      else this.changed();
     }
     void this.refresh();
   }
@@ -760,9 +774,17 @@ export class RealDesk {
     return x.value;
   }
 
-  /** 选本机路径（账号档案）：只回路径，不登记 */
+  /** 选本机路径（模板文件夹、账号档案）：只回路径，不登记 */
   pickPath(): Promise<string | undefined> {
     return pickDirectory();
+  }
+
+  /** 主动刷新可用模板列表（打开「新建组织…」弹窗时调用） */
+  async refreshTemplates(): Promise<void> {
+    const company = this.company;
+    if (!company) return;
+    await this.readTemplates(company);
+    this.changed();
   }
 
   reply(roleId: string) {
@@ -888,10 +910,129 @@ export class RealDesk {
     );
   }
 
-  /** 组织里的业务 ID */
+  /** 读取插件列表、可用模板及各组织的组织图 */
+  private async readPluginsAndTemplates(company: CreatedOrganization) {
+    const instance = { deviceId: company.world.deviceId, instanceId: company.world.instanceId };
+    const needUninstalled = this.route.settings === 'templates';
+    const [activeRes, allRes] = await Promise.all([
+      desk.organization().query({ method: 'plugins.list', target: instance, params: {} }),
+      needUninstalled ? desk.organization().query({ method: 'plugins.list', target: instance, params: { includeUninstalled: true } }) : Promise.resolve(undefined),
+    ]);
+    if (!activeRes.ok) {
+      if (needUninstalled) this.manage.errors.plugins = `无法读取模板列表：${errorText(activeRes.error)}`;
+      return;
+    }
+    const activeVal = activeRes.value as Partial<PluginListResult> | undefined;
+    if (!Array.isArray(activeVal?.plugins)) return;
+
+    const activePlugins: PluginInfo[] = activeVal.plugins;
+    const activeIds = new Set(activePlugins.map((p) => p.id));
+    const merged: TemplatePluginItem[] = activePlugins.map((p) => ({
+      id: p.id,
+      version: p.version,
+      name: p.name,
+      description: p.description,
+      kind: p.kind,
+      source: p.source,
+      status: p.available ? 'available' : 'unavailable',
+      ...(p.reason ? { reason: p.reason } : {}),
+      ...(p.location ? { location: p.location } : {}),
+      ...(p.missingRequires?.length ? { missingRequires: p.missingRequires } : {}),
+    }));
+    const allVal = allRes?.ok ? (allRes.value as Partial<PluginListResult> | undefined) : undefined;
+    if (Array.isArray(allVal?.plugins)) {
+      for (const p of allVal.plugins) {
+        if (activeIds.has(p.id)) continue;
+        merged.push({
+          id: p.id,
+          version: p.version,
+          name: p.name,
+          description: p.description,
+          kind: p.kind,
+          source: p.source,
+          status: 'uninstalled',
+          ...(p.reason ? { reason: p.reason } : {}),
+          ...(p.location ? { location: p.location } : {}),
+        });
+      }
+    } else if (this.manage.plugins) {
+      // 非设置页轮询没带 includeUninstalled：保留上次读到的已卸预装项（若现已重新装回则去掉）
+      for (const prev of this.manage.plugins) {
+        if (prev.status === 'uninstalled' && !activeIds.has(prev.id)) merged.push(prev);
+      }
+    }
+    this.manage.plugins = merged;
+    this.manage.pluginErrors = Array.isArray(allVal?.errors) ? allVal.errors : Array.isArray(activeVal.errors) ? activeVal.errors : [];
+    delete this.manage.errors.plugins;
+
+    const fingerprint = JSON.stringify(activePlugins.map((p) => [p.id, p.version, p.available]));
+    const hasAvailableTemplate = activePlugins.some((p) => p.kind === 'template' && p.available);
+    const hasAvailableModule = activePlugins.some((p) => p.kind === 'module' && p.available);
+    if (fingerprint !== this.pluginFingerprint || this.manage.templates === undefined) {
+      this.pluginFingerprint = fingerprint;
+      if (hasAvailableTemplate && hasAvailableModule) {
+        await this.readTemplates(company);
+      } else {
+        this.manage.templates = [];
+        delete this.manage.errors.templates;
+      }
+    }
+
+    const activeOrgs = (company.structure?.orgs ?? []).filter((o) => !o.archived);
+    const activeOrgIds = new Set(activeOrgs.map((o) => o.id));
+    for (const id of [...this.manage.orgCharts.keys()]) {
+      if (!activeOrgIds.has(id)) this.manage.orgCharts.delete(id);
+    }
+    if (!activeOrgs.length) {
+      this.orgChartFingerprint = '';
+      return;
+    }
+    if (!hasAvailableModule) {
+      this.manage.orgCharts.clear();
+      this.orgChartFingerprint = `${fingerprint}|none`;
+      return;
+    }
+    const orgFp = `${fingerprint}|${activeOrgs.map((o) => `${o.id}:${o.revision}:${o.plugin?.id ?? ''}`).join(',')}`;
+    if (this.route.page === 'org' || orgFp !== this.orgChartFingerprint || activeOrgs.some((o) => !this.manage.orgCharts.has(o.id))) {
+      this.orgChartFingerprint = orgFp;
+      await this.readOrgCharts(company, activeOrgs.map((o) => o.id));
+    }
+  }
+
+  private async readTemplates(company: CreatedOrganization) {
+    const res = await this.command('organization', 'tools.call', company.world, { name: 'templates.list', input: {} });
+    if (!res.ok) {
+      this.manage.templates = [];
+      this.manage.errors.templates = errorText(res.error, res.hint);
+      return;
+    }
+    const out = (res.value as { output?: { templates?: unknown } } | undefined)?.output;
+    this.manage.templates = Array.isArray(out?.templates) ? (out.templates as TemplateInfo[]) : [];
+    delete this.manage.errors.templates;
+  }
+
+  private async readOrgCharts(company: CreatedOrganization, orgIds: string[]) {
+    await Promise.all(
+      orgIds.map(async (orgId) => {
+        const res = await this.command('organization', 'tools.call', company.world, { name: 'templates.orgChart', input: { orgId } });
+        if (!res.ok) {
+          this.manage.orgCharts.delete(orgId);
+          return;
+        }
+        const output = (res.value as { output?: OrgChartData } | undefined)?.output;
+        if (output && typeof output.templateInstalled === 'boolean') {
+          this.manage.orgCharts.set(orgId, output);
+        } else {
+          this.manage.orgCharts.delete(orgId);
+        }
+      }),
+    );
+  }
+
+  /** 组织里承载预算的节点 ID */
   private businesses(): string[] {
     const objects = this.company?.structure?.objects ?? [];
-    return objects.filter((o) => o.subject.kind === 'node' && !o.archived).map((o) => o.subject.id);
+    return objects.filter((o) => o.subject.kind === 'node' && !o.archived && o.carriesBudget !== false).map((o) => o.subject.id);
   }
 
   private object(kind: Subject['kind'], objectId: string) {
@@ -917,8 +1058,10 @@ export class RealDesk {
   private async command(view: 'organization' | 'harness' | 'collaboration' | 'work', method: string, target: unknown, params: unknown, expectedVersion?: number) {
     const request = { method, target, params, commandId: id(), ...(expectedVersion === undefined ? {} : { expectedVersion }) };
     const api = view === 'organization' ? desk.organization() : view === 'harness' ? desk.harness() : view === 'collaboration' ? desk.collaboration() : desk.work();
-    const receipt = (await (api.command as (r: unknown) => Promise<{ error?: CommandError; result?: unknown }>)(request)) ?? {};
-    return receipt.error ? { ok: false as const, error: receipt.error } : { ok: true as const, value: receipt.result };
+    const receipt = (await (api.command as (r: unknown) => Promise<{ error?: CommandError; hint?: string; result?: unknown }>)(request)) ?? {};
+    return receipt.error
+      ? { ok: false as const, error: receipt.error, ...(receipt.hint ? { hint: receipt.hint } : {}) }
+      : { ok: true as const, value: receipt.result };
   }
 
   /** 要老板本人确认的改动：主进程先算出要签的内容，再弹系统确认 */
@@ -929,14 +1072,16 @@ export class RealDesk {
     if (!preview.ok) return { ok: false as const, error: preview.error };
     const result = await desk.owner().confirm(change, preview.value.digest);
     if ('status' in result && result.status === 'cancelled') return { ok: false as const, error: undefined, cancelled: true };
-    return 'error' in result && result.error ? { ok: false as const, error: result.error } : { ok: true as const, value: result };
+    return 'error' in result && result.error
+      ? { ok: false as const, error: result.error, ...(result.hint ? { hint: result.hint } : {}) }
+      : { ok: true as const, value: result };
   }
 
   /**
-   * 换上级（Spec §3 接口对照 · 岗位设置 · 上级）：替换公司对象 relations 里指向这个岗位的那条（预设建的都存在那里）；
+   * 换上级：优先写在岗位所属组织对象（org）的 relations 上，不属于组织时写在世界对象上；
    * 岗位自己身上也有指向它的就先去掉，保证一个岗位只有一个上级。
    */
-  private async setSupervisor(company: CreatedOrganization, roleId: string, supervisorId: string | undefined) {
+  private async setSupervisor(company: CreatedOrganization, roleId: string, supervisorId: string | undefined, explicitOrgId?: string) {
     const target = company.world;
     const pointsHere = (e: OrganizationRelation) => e.kind === supervises && e.to.kind === 'role' && e.to.id === roleId;
     const self = this.object('role', roleId);
@@ -945,12 +1090,15 @@ export class RealDesk {
       const x = await this.command('organization', 'organization.update', target, { subject: { kind: 'role', id: roleId }, changes: { relations: selfEdges.filter((e) => !pointsHere(e)) } }, self.version);
       if (!x.ok) return x;
     }
-    const owner = this.object('company', target.worldId);
-    const kept = (owner?.values.relations ?? []).filter((e) => !pointsHere(e));
+    const orgId = explicitOrgId ?? self?.orgId;
+    const orgObj = orgId ? this.object('org', orgId) : undefined;
+    const holder = orgObj ?? this.object('company', target.worldId);
+    const holderSubject = orgObj ? { kind: 'org' as const, id: orgId! } : { kind: 'world' as const, id: target.worldId };
+    const kept = (holder?.values.relations ?? []).filter((e) => !pointsHere(e));
     const edge: OrganizationRelation[] = supervisorId
-      ? [{ relationId: JSON.stringify([supervises, supervisorId, roleId]), kind: supervises, from: { kind: 'role', id: supervisorId }, to: { kind: 'role', id: roleId } }]
+      ? [{ relationId: JSON.stringify([supervises, supervisorId, roleId]), ...(orgId ? { orgId } : {}), kind: supervises, from: { kind: 'role', id: supervisorId }, to: { kind: 'role', id: roleId } }]
       : [];
-    return this.command('organization', 'organization.update', target, { subject: { kind: 'world', id: target.worldId }, changes: { relations: [...kept, ...edge] } }, owner?.version);
+    return this.command('organization', 'organization.update', target, { subject: holderSubject, changes: { relations: [...kept, ...edge] } }, holder?.version);
   }
 
   /** 这个岗位最近一单（停靠栏读过的那张） */
@@ -980,7 +1128,7 @@ export class RealDesk {
   async engine(op: EngineOp) {
     const company = this.company;
     if (!company) return;
-    let outcome: { ok: boolean; error?: CommandError | undefined; cancelled?: boolean };
+    let outcome: { ok: boolean; error?: CommandError | undefined; hint?: string | undefined; cancelled?: boolean };
     let done = '已完成';
     const role = 'roleId' in op ? this.address(op.roleId) : undefined;
     const roleObject = 'roleId' in op ? this.object('role', op.roleId) : undefined;
@@ -1137,16 +1285,16 @@ export class RealDesk {
         const worldId = company.world.worldId;
         const executionScope = scopeOf(worldId, op.businessId);
         outcome = await this.command('organization', 'organization.update', company.world, { subject, changes: { executionScope } }, roleObject?.version);
-        done = op.businessId ? '已更新所属业务' : '已改为世界直属';
+        done = op.businessId ? '已更新所属范围' : '已改为世界直属';
         if (outcome.ok) {
-          // 上级要是不在新业务、也不是公司直属，一并去掉，到“上级”重挑
+          // 上级要是不在新的范围、也不是世界直属，一并去掉，到“上级”重挑
           await this.readOrganization(company);
           const objects = this.company?.structure?.objects ?? [];
           const boss = supervision(objects).find((e) => e.to.id === op.roleId)?.from.id;
-          const bossBusiness = boss ? nodeOf(objects.find((o) => o.subject.kind === 'role' && o.subject.id === boss)?.values.executionScope) : undefined;
-          if (boss && bossBusiness !== undefined && bossBusiness !== op.businessId) {
+          const bossNode = boss ? nodeOf(objects.find((o) => o.subject.kind === 'role' && o.subject.id === boss)?.values.executionScope) : undefined;
+          if (boss && bossNode !== undefined && bossNode !== op.businessId) {
             const cut = await this.setSupervisor(this.company ?? company, op.roleId, undefined);
-            done = cut.ok ? `${done}，已移除原上级` : `${done}，无法移除原上级：${errorText(cut.error)}`;
+            done = cut.ok ? `${done}，已移除原上级` : `${done}，无法移除原上级：${errorText(cut.error, cut.hint)}`;
           }
         }
         break;
@@ -1255,7 +1403,7 @@ export class RealDesk {
       }
       case 'business.rules': {
         const object = this.object('node', op.businessId);
-        outcome = await this.command('organization', 'organization.reviseSettings', company.world, { subject: { kind: 'node', id: op.businessId }, settings: { businessRules: op.rules } }, object?.settingsVersion ?? 0);
+        outcome = await this.command('organization', 'organization.reviseSettings', company.world, { subject: { kind: 'node', id: op.businessId }, settings: { rules: op.rules } }, object?.settingsVersion ?? 0);
         done = '已保存，下一轮生效';
         break;
       }
@@ -1318,28 +1466,46 @@ export class RealDesk {
         done = '已更新上限';
         break;
       }
-      case 'org.addBusiness': {
-        const businessId = `business-${id().slice(0, 8)}`;
-        outcome = await this.command('organization', 'organization.create', company.world, { kind: 'node', id: businessId, displayName: op.name, nodeKind: 'business', executionScope: nodeScope(company.world.worldId, businessId) }, 0);
-        done = `已创建业务“${op.name}”`;
+      case 'org.create': {
+        outcome = await this.command('organization', 'tools.call', company.world, {
+          name: 'templates.createOrganization',
+          input: { templateId: op.templateId, name: op.name },
+        });
+        if (outcome.ok) this.orgChartFingerprint = '';
+        done = `已创建组织“${op.name}”`;
         break;
       }
       case 'org.addRole': {
-        const executionScope = scopeOf(company.world.worldId, op.businessId);
+        const executionScope = scopeOf(company.world.worldId, op.nodeId);
         const roleId = `role-${id().slice(0, 8)}`;
-        outcome = await this.command('organization', 'organization.create', company.world, { kind: 'role', id: roleId, displayName: op.name, executionScope, ...(op.responsibility ? { responsibility: op.responsibility } : {}) }, 0);
+        outcome = await this.command(
+          'organization',
+          'organization.create',
+          company.world,
+          {
+            kind: 'role',
+            id: roleId,
+            ...(op.orgId ? { orgId: op.orgId } : {}),
+            displayName: op.name,
+            executionScope,
+            ...(op.responsibility ? { responsibility: op.responsibility } : {}),
+          },
+          0,
+        );
         done = `已创建岗位“${op.name}”`;
-        // 建岗位不收上下级（Spec §3 接口缺），建完再改一次公司的关系表
         if (outcome.ok && op.supervisorId) {
           await this.readOrganization(company);
-          const linked = await this.setSupervisor(company, roleId, op.supervisorId);
-          if (!linked.ok) done = `已创建岗位“${op.name}”，无法设置上级：${errorText(linked.error)}`;
+          const linked = await this.setSupervisor(this.company ?? company, roleId, op.supervisorId, op.orgId);
+          if (!linked.ok) done = `已创建岗位“${op.name}”，无法设置上级：${errorText(linked.error, linked.hint)}`;
         }
+        if (outcome.ok) this.orgChartFingerprint = '';
         break;
       }
       case 'org.archive': {
         const object = this.object(op.subject.kind, op.subject.id);
-        outcome = await this.command('organization', 'organization.archive', company.world, { subject: engineSubject(op.subject) }, object?.version);
+        const version = object?.version ?? (op.subject.kind === 'org' ? company.structure?.orgs?.find((o) => o.id === op.subject.id)?.revision : undefined);
+        outcome = await this.command('organization', 'organization.archive', company.world, { subject: engineSubject(op.subject) }, version);
+        if (outcome.ok) this.orgChartFingerprint = '';
         done = '已归档';
         break;
       }
@@ -1353,13 +1519,43 @@ export class RealDesk {
       }
       case 'worker.spawn': {
         const parent = this.address(op.parentRoleId);
-        outcome = await this.command('work', 'organization.spawnWorker', parent, { displayName: op.displayName, presetRoleKey: op.presetRoleKey });
+        outcome = await this.command('work', 'organization.spawnWorker', parent, { displayName: op.displayName, baseRoleId: op.baseRoleId });
         done = `已派出临时 Worker“${op.displayName}”`;
+        break;
+      }
+      case 'plugin.install': {
+        const instance = { deviceId: company.world.deviceId, instanceId: company.world.instanceId };
+        outcome = await this.command('organization', 'plugins.install', instance, { path: op.path });
+        if (outcome.ok) {
+          this.pluginFingerprint = '';
+          this.orgChartFingerprint = '';
+        }
+        done = '已安装模板';
+        break;
+      }
+      case 'plugin.uninstall': {
+        const instance = { deviceId: company.world.deviceId, instanceId: company.world.instanceId };
+        outcome = await this.command('organization', 'plugins.uninstall', instance, { id: op.id });
+        if (outcome.ok) {
+          this.pluginFingerprint = '';
+          this.orgChartFingerprint = '';
+        }
+        done = '已卸载模板';
+        break;
+      }
+      case 'plugin.restore': {
+        const instance = { deviceId: company.world.deviceId, instanceId: company.world.instanceId };
+        outcome = await this.command('organization', 'plugins.restore', instance, { id: op.id });
+        if (outcome.ok) {
+          this.pluginFingerprint = '';
+          this.orgChartFingerprint = '';
+        }
+        done = '已装回模板';
         break;
       }
     }
     if (outcome.cancelled) this.say({ tone: 'error', text: '已取消，未更改' });
-    else this.say(outcome.ok ? { tone: 'ok', text: done } : { tone: 'error', text: errorText(outcome.error) });
+    else this.say(outcome.ok ? { tone: 'ok', text: done } : { tone: 'error', text: errorText(outcome.error, outcome.hint) });
     void this.refresh();
   }
 }

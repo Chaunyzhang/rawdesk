@@ -35,10 +35,10 @@ function Ask({ ask }: { ask: AskView }) {
       <Surface variant={agent ? 'relay' : 'bubble'} className={styles['ask']}>
         <Text role="reading">{ask.text}</Text>
       </Surface>
-      {/* 发送回执报错：红字“未发送”，旁边“重试”（同一个命令再发一次，引擎收过的不会发两遍） */}
+      {/* 发送回执报错：红字“未发送”或插件拒绝原因，旁边“重试”（同一个命令再发一次，引擎收过的不会发两遍） */}
       {ask.delivery === 'failed' ? (
         <span className={styles['failed']}>
-          <Text role="caption" tone="danger">{deliveries.failed}</Text>
+          <Text role="caption" tone="danger">{ask.failReason ?? deliveries.failed}</Text>
           <Button variant="ghost" size="xs" onClick={() => act?.resend(ask.id)}>
             重试
           </Button>
