@@ -1,7 +1,7 @@
 const { createInterface } = require('node:readline');
 const { createHash, randomUUID } = require('node:crypto');
 const { appendFileSync, existsSync, readFileSync } = require('node:fs');
-const { join } = require('node:path');
+const { isAbsolute, join, resolve } = require('node:path');
 let thread = randomUUID();
 const roleIdFor = (worldId, key) => createHash('sha256').update(JSON.stringify([worldId, 'default', 'role', key])).digest('hex');
 const isLeaderRole = self => self.roleId === roleIdFor(self.worldId, 'leader');
@@ -11,8 +11,14 @@ const grants = () => [process.env.SOURCE_ALLOWED === 'fixture-allowed', process.
 const codex = process.argv[2] === 'app-server';
 const send = frame => process.stdout.write(JSON.stringify(codex ? frame : { jsonrpc: '2.0', ...frame }) + '\n');
 const log = (name, value) => appendFileSync(join(process.cwd(), name), JSON.stringify(value) + '\n');
+// Like agy 1.5.27: --app-data-dir is resolved under $HOME/.gemini and an absolute path is refused.
+const dataIndex = process.argv.indexOf('--app-data-dir');
+if (!codex && dataIndex >= 0 && isAbsolute(process.argv[dataIndex + 1])) {
+  process.stderr.write('must not be absolute: ' + process.argv[dataIndex + 1] + '\n');
+  process.exit(1);
+}
 if (process.argv[2] === 'usage') {
-  const dir = process.argv.at(-1);
+  const dir = resolve(process.env.HOME, '.gemini', process.argv.at(-1));
   if (process.argv.slice(2, -1).join(' ') !== 'usage --json --app-data-dir') throw Error('Expected zero-turn usage');
   log('agy-usage', { dir });
   if (existsSync(join(dir, 'logged-out'))) process.exit(1);

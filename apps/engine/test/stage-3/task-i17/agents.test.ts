@@ -5,12 +5,12 @@ import { openLoginItems, seat } from '../../stage-2/task-23/fixture.js';
 import { scope } from '../../stage-2/task-11/fixture.js';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, posix, win32 } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { ledgerId, readLedger } from '@rawdesk/budget/limits';
 import { accountHandlers } from '@rawdesk/command-runtime/account-commands';
 import { execute } from '@rawdesk/command-runtime/execute';
-import { agentEnvironment, officialEnvironment, officialLogin, type LocalAgent, type LocalAgentList } from '@rawdesk/contracts/harness';
+import { agentEnvironment, agyDataDirArgument, officialEnvironment, officialLogin, type LocalAgent, type LocalAgentList } from '@rawdesk/contracts/harness';
 import { assignOccupant } from '@rawdesk/occupancy/attempt';
 import { accountBindingChange, registerAccount, readRegisteredAccount, readAgentBinding, readAccountBinding } from '@rawdesk/occupancy/accounts';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
@@ -108,7 +108,16 @@ it.each(['win32', 'darwin', 'linux'] as const)('selects the native work customiz
     expect(env.HOME).toBe([root, 'agent-homes', driver].join(platform === 'win32' ? '\\' : '/'));
     if (platform === 'win32') expect(env.USERPROFILE).toBe(env.HOME);
     if (driver === 'codex') expect(env.CODEX_HOME).toBe(dir);
+    if (driver === 'agy') {
+      // agy 1.5.27 refuses an absolute --app-data-dir and resolves it under $HOME/.gemini.
+      const path = platform === 'win32' ? win32 : posix;
+      const arg = agyDataDirArgument(dir, env, platform);
+      expect(path.isAbsolute(arg)).toBe(false);
+      expect(path.resolve(env.HOME!, '.gemini', arg)).toBe(dir);
+    }
   }
+  if (platform === 'win32')
+    expect(() => agyDataDirArgument('E:\\Login', { HOME: 'D:\\Raw Desk\\agent-homes\\agy' }, platform)).toThrow();
   if (platform === 'win32')
     expect(agentEnvironment('claude', user.toUpperCase() + '\\.CLAUDE', user, root, platform)).toEqual({});
   expect(agentEnvironment('claude', root, user, root, platform)).toEqual({ CLAUDE_CONFIG_DIR: root });
@@ -329,6 +338,7 @@ it.each(['codex', 'agy'])('prepares work directories before first use and retain
     expect(existsSync(home)).toBe(false);
     const launch = await officialLogin({ executable: driver, configDir: dir, registration: { execution: host, driverId: driver,
       configRef: 'vendor', authMode: 'subscription' } }, root);
+    if (driver === 'agy') expect(launch?.args).toEqual(['acp', '--login', '--app-data-dir', join('..', 'vendor')]);
     expect(launch?.env).toMatchObject({ HOME: root, USERPROFILE: root, APPDATA: join(root, 'browser', 'APPDATA'),
       LOCALAPPDATA: join(root, 'browser', 'LOCALAPPDATA'), XDG_CONFIG_HOME: join(root, 'browser', 'XDG_CONFIG_HOME'), XDG_DATA_HOME: join(root, 'browser', 'XDG_DATA_HOME') });
     const subdirs = process.platform === 'win32' ? ['AppData/Roaming', 'AppData/Local'] : ['.config', '.local/share'];
@@ -336,6 +346,7 @@ it.each(['codex', 'agy'])('prepares work directories before first use and retain
     rmSync(home, { recursive: true });
     const work = await officialEnvironment(driver, dir, root);
     expect(work.HOME).toBe(home);
+    if (driver === 'agy') expect(agyDataDirArgument(dir, work)).toBe(join('..', '..', '..', 'vendor'));
     for (const path of subdirs) expect(existsSync(join(home, path))).toBe(true);
   } finally { vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }); }
 });

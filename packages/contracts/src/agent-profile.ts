@@ -81,10 +81,22 @@ export async function officialEnvironment(driver: string, configDir: string, ins
   return env;
 }
 
+// agy resolves --app-data-dir under $HOME/.gemini. Since 1.5.27 it refuses an absolute path,
+// so pass the data directory relative to the HOME this launch actually receives.
+export function agyDataDirArgument(configDir: string, env: Readonly<Record<string, string>>, platform = process.platform) {
+  const path = platform === 'win32' ? win32 : posix;
+  if (!env.HOME) throw Error('Antigravity launch has no HOME');
+  const relative = path.relative(path.join(env.HOME, '.gemini'), configDir);
+  if (path.isAbsolute(relative)) throw Error('Antigravity data directory is not reachable from HOME');
+  return relative || '.';
+}
+
 export async function officialLogin(agent: Pick<LocalAgent, 'registration' | 'executable' | 'configDir'>,
   cwd: string): Promise<AgentLoginLaunch | undefined> {
   const { execution, driverId, authMode } = agent.registration;
   if (authMode !== 'subscription' || !Object.hasOwn(localAgentNames, driverId)) return;
-  const args = driverId === 'claude' ? ['auth', 'login'] : driverId === 'codex' ? ['login'] : ['acp', '--login', '--app-data-dir', agent.configDir];
-  return { execution, executable: agent.executable, args, cwd, env: await officialEnvironment(driverId, agent.configDir, cwd, true) };
+  const env = await officialEnvironment(driverId, agent.configDir, cwd, true);
+  const args = driverId === 'claude' ? ['auth', 'login'] : driverId === 'codex' ? ['login'] :
+    ['acp', '--login', '--app-data-dir', agyDataDirArgument(agent.configDir, env)];
+  return { execution, executable: agent.executable, args, cwd, env };
 }

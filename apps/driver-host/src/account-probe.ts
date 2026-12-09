@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { loginObservationFor, officialEnvironment, type AccountProbeResult, type LoginObservationCapabilities } from '@rawdesk/contracts/harness';
+import { agyDataDirArgument, loginObservationFor, officialEnvironment, type AccountProbeResult, type LoginObservationCapabilities } from '@rawdesk/contracts/harness';
 import { loginObservation as claudeLogin } from '@rawdesk/driver-claude/login-observation';
 import { loginObservation as codexLogin } from '@rawdesk/driver-codex/login-observation';
 import { loginObservation as agyLogin } from '@rawdesk/driver-agy/login-observation';
@@ -72,8 +72,9 @@ export async function agyAccountStatus(config: Config, cwd: string, version: str
   const args = quotaArguments(version);
   let stdout: string;
   try {
-    ({ stdout } = await run(config.executable, [...args, '--app-data-dir', config.configDir],
-      { cwd, env: await officialEnvironment('agy', config.configDir, instanceRoot), timeout: 5000 }));
+    const env = await officialEnvironment('agy', config.configDir, instanceRoot);
+    ({ stdout } = await run(config.executable, [...args, '--app-data-dir', agyDataDirArgument(config.configDir, env)],
+      { cwd, env, timeout: 5000 }));
   } catch (reason) {
     // Generic network failures and an unavailable credential service give no login evidence.
     const result = reason as { code?: number; stdout?: string; stderr?: string };

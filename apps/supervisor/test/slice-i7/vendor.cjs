@@ -1,5 +1,5 @@
 const { appendFileSync, existsSync, writeFileSync } = require('node:fs');
-const { basename, dirname, join } = require('node:path');
+const { basename, dirname, isAbsolute, join, resolve } = require('node:path');
 const { createInterface } = require('node:readline');
 
 const driver = basename(process.argv[1]).split('.')[0];
@@ -10,9 +10,13 @@ const send = value => console.log(JSON.stringify(value));
 
 const loginTest = existsSync('exercise-login');
 const privateHome = join(process.cwd(), 'agent-homes', driver);
-const dataArg = args[args.indexOf('--app-data-dir') + 1];
+// Like agy 1.5.27: the data directory is resolved under $HOME/.gemini and an absolute path is refused.
+const dataArg = args.includes('--app-data-dir') ? args[args.indexOf('--app-data-dir') + 1] : undefined;
+if (dataArg !== undefined && isAbsolute(dataArg)) { console.error('must not be absolute: ' + dataArg); process.exit(1); }
+const dataDir = dataArg === undefined ? undefined : resolve(process.env.HOME, '.gemini', dataArg);
 const config = driver === 'claude' ? join(process.cwd(), '.claude') :
-  driver === 'codex' ? join(privateHome, '.codex') : (dataArg && basename(dataArg) === 'official-data' && basename(dirname(dirname(dataArg))) === 'agy-subscription' ? dataArg : privateHome);
+  driver === 'codex' ? join(privateHome, '.codex') : (dataDir && basename(dataDir) === 'official-data' && basename(dirname(dirname(dataDir))) === 'agy-subscription' ? dataDir : privateHome);
+const agyMatches = (...expected) => matches(...expected, dataArg) && dataDir === config;
 const marker = join(config, 'fixture-signed-in');
 
 const interactive = matches('auth', 'login') || matches('login') || args.includes('--login');
@@ -25,7 +29,7 @@ if (loginTest) {
   if (driver === 'codex' && process.env.CODEX_HOME !== config) throw Error('Unexpected Codex home');
 }
 if (loginTest && (driver === 'claude' && matches('auth', 'login') || driver === 'codex' && matches('login') ||
-    driver === 'agy' && matches('acp', '--login', '--app-data-dir', config))) {
+    driver === 'agy' && agyMatches('acp', '--login', '--app-data-dir'))) {
   writeFileSync(marker, 'interactive fixture');
 } else if (matches('--version')) {
   if (driver === 'agy' && existsSync('version-unavailable')) process.exit(1);
@@ -35,7 +39,7 @@ if (loginTest && (driver === 'claude' && matches('auth', 'login') || driver === 
   const loggedIn = existsSync(loginTest ? marker : 'signed-in');
   send({ loggedIn, ...(loggedIn && { email: 'fixture@example.invalid' }) });
   process.exitCode = loggedIn ? 0 : 1;
-} else if (driver === 'agy' && matches('usage', '--json', '--app-data-dir', config)) {
+} else if (driver === 'agy' && agyMatches('usage', '--json', '--app-data-dir')) {
   if (loginTest && !existsSync(marker)) { console.error('not logged in'); process.exit(1); }
   if (existsSync('usage-unavailable')) process.exit(1);
   send({ status: 'SUCCESS', num_turns: 0, command: { name: 'usage', data: { groups: [{ name: 'group',

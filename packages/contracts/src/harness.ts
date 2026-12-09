@@ -18,7 +18,7 @@ import { operations as workOperations } from '../generated/work/operations.js';
 import { operations as interventionOperations } from '../generated/intervention/operations.js';
 
 export type * from '../generated/harness/types.js';
-export { agentEnvironment, prepareAgentEnvironment, localAgentNames, officialEnvironment, officialLogin } from './agent-profile.js';
+export { agentEnvironment, agyDataDirArgument, prepareAgentEnvironment, localAgentNames, officialEnvironment, officialLogin } from './agent-profile.js';
 export { loginObservationFor, type AccountProbeResult, type LoginObservationCapabilities } from './agent-profile.js';
 export { schemaFile } from '../generated/harness/operations.js';
 export type { HarnessCapabilities, RuntimeIdentity, RoundOpenedV2, HostSession, HandoffStatus } from '../generated/driver/types.js';
