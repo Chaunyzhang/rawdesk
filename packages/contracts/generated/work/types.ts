@@ -535,8 +535,11 @@ export type AssignmentView = {
     claim?:          AssignmentClaim;
     deliveries:      DeliveryView[];
     graph?:          TodoGraph;
+    reason?:         string;
+    reasonCode?:     RoleNotReadyReason;
     recordId?:       string;
     remoteOriginal?: RemoteAssignmentRef;
+    retryAtMs?:      number;
     state?:          AssignmentState;
     todos?:          Todo[];
     version:         number;
@@ -731,6 +734,8 @@ export type DispatchParams = {
     workspace:      WorkspaceRef;
     worldId?:       string;
 }
+
+export type RoleNotReadyReason = "notConnected" | "agentUnavailable" | "loginRequired" | "quotaExhausted" | "rateLimited";
 
 /**
  * Current ownership. The first winning claim and the original return mailbox remain
