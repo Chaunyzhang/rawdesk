@@ -40,17 +40,11 @@ export function loginModelFacts(root: string, instance: InstanceAddress, account
   const fields = entry && typeof entry === 'object' ? entry as { driverId?: unknown; table?: unknown } : undefined;
   const table = fields?.driverId === driverId && validTable(fields.table) ? fields.table as AgentModelTable : undefined;
   if (table?.state !== 'listed') return {};
-  // The model this login's profile launches for an omitted or a null selection. 'official-default' and the
-  // flag mean the vendor picks, which is the list's default row. Claude still launches the profile model for null.
-  const launched = (model?: null) => {
-    // An unreadable execution.json leaves the launched model unknown, like a missing list: nothing is refused for it.
-    let profile;
-    try { profile = explicitProfile(root, account, { accountRef: account.accountRef, ...(model === null && { model: null }) }); }
-    catch { return; }
-    if (!profile || profile.model === 'official-default' || profile.officialDefaultModel && driverId !== 'claude') return;
-    return profile.model;
-  };
-  const omitted = launched();
-  const officialDefault = driverId === 'claude' ? launched(null) : undefined;
-  return { table, ...(omitted && { omitted }), ...(officialDefault && { officialDefault }) };
+  // The model this login's profile launches when a selection names none. 'official-default' and the flag mean
+  // the vendor picks, which is the list's default row, as for a null model.
+  let profile;
+  // An unreadable execution.json leaves the launched model unknown. Like an unreadable list, nothing is checked then.
+  try { profile = explicitProfile(root, account, { accountRef: account.accountRef }); } catch { return {}; }
+  const omitted = profile && profile.model !== 'official-default' && !profile.officialDefaultModel ? profile.model : undefined;
+  return { table, ...(omitted && { omitted }) };
 }

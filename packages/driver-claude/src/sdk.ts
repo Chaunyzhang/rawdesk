@@ -20,7 +20,8 @@ export interface SessionConfig {
   executable: string;
   configDir: string;
   cwd: string;
-  model: string;
+  // Absent when the owner chose the official default: no --model is passed and Claude uses its own default.
+  model?: string;
   // The selected effort. The SDK passes it to the CLI as --effort. A custom model can carry a level the SDK type
   // does not list; the CLI decides what to do with it.
   reasoningEffort?: string;
@@ -150,7 +151,7 @@ export function startClaude(config: SessionConfig, sessionId: string, port: Tree
     env,
     // The append belongs to this query. To change it, reopen at a round
     // boundary with the new settings and resume the original session.
-    model: config.model, ...(config.reasoningEffort && { effort: config.reasoningEffort as EffortLevel }),
+    ...(config.model && { model: config.model }), ...(config.reasoningEffort && { effort: config.reasoningEffort as EffortLevel }),
     systemPrompt: { type: 'preset', preset: 'claude_code', append: config.systemPrompt },
     tools: { type: 'preset', preset: 'claude_code' }, mcpServers: {}, strictMcpConfig: true, settingSources: [],
     settings: { autoMemoryEnabled: false }, includePartialMessages: true,

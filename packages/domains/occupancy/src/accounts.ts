@@ -148,9 +148,8 @@ export function selectAccount(selection: HarnessSelection, previous?: HarnessSel
 }
 
 // What the engine knows about one login's models: the list its Agent reported, and the model it
-// launches when the selection names none. officialDefault is set where a null model still launches a
-// named model (Claude until it can omit the model); otherwise the list's default row applies.
-export type ModelFacts = { table?: AgentModelTable; omitted?: string; officialDefault?: string };
+// launches when the selection names none. A null model leaves the choice to the vendor: the list's default row.
+export type ModelFacts = { table?: AgentModelTable; omitted?: string };
 
 // Applied to the merged selection at every entry that chooses a role's Agent. A model the list knows,
 // by its ID or an alias, is stored as its exact ID. An effort is refused only when it cannot take effect:
@@ -163,7 +162,7 @@ export function checkSelection(selection: HarnessSelection, facts?: ModelFacts):
   const { reasoningEffort } = selection;
   if (typeof reasoningEffort === 'string') {
     if (selection.driverId === 'agy') return { invalid: 'reasoningEffort' };
-    const launched = selection.model === null ? facts?.officialDefault : selection.model ?? facts?.omitted;
+    const launched = selection.model === null ? undefined : selection.model ?? facts?.omitted;
     const row = launched === undefined ? rows.find(model => model.isDefault) : find(launched);
     if (row && !row.efforts.includes(reasoningEffort)) return { invalid: 'reasoningEffort' };
   }

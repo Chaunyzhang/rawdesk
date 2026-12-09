@@ -36,7 +36,8 @@ function setup() {
   const registration = { execution: host, driverId: 'claude', authMode: 'subscription' as const, configRef: 'claude' };
   const paths = { executable: join(root, 'claude'), configDir: join(root, '.claude') };
   writeFileSync(join(root, 'execution.json'), JSON.stringify({
-    accounts: { claude: { driverId: 'claude', ...paths, model: 'sonnet', driverVersion: 'sdk', currency: 'USD', estimatedMicros: 0,
+    // The profile launches haiku when a selection names no model; the list's default row is sonnet.
+    accounts: { claude: { driverId: 'claude', ...paths, model: 'haiku', driverVersion: 'sdk', currency: 'USD', estimatedMicros: 0,
       estimateSource: 'fixture', windows: [] } },
     localAgents: [{ name: 'Claude', state: 'available', version: '1.0.0', ...paths, registration }] }));
   writeFileSync(join(root, 'agent-models.json'), JSON.stringify({ entries: { claude: { driverId: 'claude', ...paths, table } } }));
@@ -53,7 +54,7 @@ function setup() {
   });
   const pick = (model: string): HarnessSelection => ({ accountRef, model, reasoningEffort: 'high' });
   const pinned = { accountRef, driverId: 'claude', model: 'claude-sonnet-x', reasoningEffort: 'high' };
-  return { ...f, root, options, commit, placement: placement.handlers, accountRef, pick, pinned, registration };
+  return { ...f, root, options, commit, placement: placement.handlers, accountRef, pick, pinned };
 }
 
 it('checks bindAccount and selectAgent against the login list and keeps the chosen effort through to the round', async () => {
@@ -119,14 +120,16 @@ it('checks occupancy.start, organization.create and organization.spawnWorker aga
   });
 });
 
-// Ruling r5, item 4: a null model with an effort is checked through loginModelFacts and the real execution.json.
-it('checks a null model on bindAccount against the model the login actually launches', async () => {
+// Ruling r5 item 4 and r7 item 5: through loginModelFacts and the real execution.json, a null model is checked
+// against the list's default row (sonnet) and an omitted model against the profile model (haiku).
+it('checks a null model against the default row and an omitted model against the profile model on bindAccount', async () => {
   const f = setup();
-  const bind = (commandId: string, reasoningEffort: string) => f.placement.get('occupancy.bindAccount')!({ protocolMajor: 1, commandId,
-    method: 'occupancy.bindAccount', target: ceo, expectedVersion: 0,
-    params: { scope: global, selection: { accountRef: f.accountRef, model: null, reasoningEffort }, occupancyGeneration: 0 } }, owner);
-  expect(await bind('null-medium', 'medium')).toMatchObject(refused('params.selection.reasoningEffort'));
-  expect(await bind('null-high', 'high')).toMatchObject({ status: 'applied' });
+  const bind = (commandId: string, selection: Partial<HarnessSelection>) => f.placement.get('occupancy.bindAccount')!({ protocolMajor: 1,
+    commandId, method: 'occupancy.bindAccount', target: ceo, expectedVersion: 0,
+    params: { scope: global, selection: { accountRef: f.accountRef, ...selection }, occupancyGeneration: 0 } }, owner);
+  expect(await bind('null-medium', { model: null, reasoningEffort: 'medium' })).toMatchObject(refused('params.selection.reasoningEffort'));
+  expect(await bind('omitted-high', { reasoningEffort: 'high' })).toMatchObject(refused('params.selection.reasoningEffort'));
+  expect(await bind('null-high', { model: null, reasoningEffort: 'high' })).toMatchObject({ status: 'applied' });
   expect(f.write(tx => readAccountBinding(tx, ceo, global)?.selection)).toEqual(
     { accountRef: f.accountRef, driverId: 'claude', model: null, reasoningEffort: 'high' });
 });
@@ -147,11 +150,11 @@ it('refuses a replacement that only names a model the kept effort does not fit, 
   expect(successor).toContainEqual({ accountRef: f.accountRef, driverId: 'claude', model: 'claude-haiku-x', reasoningEffort: null });
 });
 
-// Ruling r5, item 1: no list or a non-subscription login means nothing to check, and a damaged execution.json does not fail the check.
+// Ruling r5 item 1 and r7 item 1: no list, a non-subscription login or a damaged execution.json means nothing is checked.
 it('reads no launch facts without a listed table or for an API-key login, and survives a damaged execution.json', async () => {
   const f = setup();
   const account = f.write(tx => readRegisteredAccount(tx, f.accountRef))!.account;
-  expect(loginModelFacts(f.root, host, account)).toEqual({ table, omitted: 'sonnet', officialDefault: 'sonnet' });
+  expect(loginModelFacts(f.root, host, account)).toEqual({ table, omitted: 'haiku' });
   const apiKey = { ...account, registration: { ...account.registration, authMode: 'apiKey' as const } };
   expect(loginModelFacts(f.root, host, apiKey)).toEqual({});
   writeFileSync(join(f.root, 'agent-models.json'), JSON.stringify({ entries: { claude: { driverId: 'claude',
@@ -160,9 +163,10 @@ it('reads no launch facts without a listed table or for an API-key login, and su
   refreshExecutionConfig(f.root);
   expect(loginModelFacts(f.root, host, account)).toEqual({});
   writeFileSync(join(f.root, 'agent-models.json'), JSON.stringify({ entries: { claude: { driverId: 'claude', table } } }));
-  expect(loginModelFacts(f.root, host, account)).toEqual({ table });
+  expect(loginModelFacts(f.root, host, account)).toEqual({});
+  // medium fits neither the default row nor haiku; with the launched model unknown it is not checked.
   expect(await f.placement.get('occupancy.bindAccount')!({ protocolMajor: 1, commandId: 'damaged', method: 'occupancy.bindAccount',
-    target: ceo, expectedVersion: 0, params: { scope: global, selection: { accountRef: f.accountRef, reasoningEffort: 'high' }, occupancyGeneration: 0 } },
+    target: ceo, expectedVersion: 0, params: { scope: global, selection: { accountRef: f.accountRef, reasoningEffort: 'medium' }, occupancyGeneration: 0 } },
   owner)).toMatchObject({ status: 'applied' });
 });
 
