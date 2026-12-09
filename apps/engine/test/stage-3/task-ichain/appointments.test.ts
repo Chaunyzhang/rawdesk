@@ -83,7 +83,7 @@ it('copies the creator’s registered selection, accepts an explicit replacement
     return { accountRef: entry.result.accountRef, driverId, model: driverId + '-model' };
   })) as [HarnessSelection, HarnessSelection];
   f.write(tx => tx.apply(accountBindingChange({ role: ceo, scope: global, selection: parent, version: 1, occupancyGeneration: 0 })));
-  const handler = mailHandlers(presets, world, f.root, creatorAgent(f.root))('organization.create');
+  const handler = mailHandlers(world, f.root, creatorAgent(f.root))('organization.create');
   const scope = business('b');
   function create(id: string, selection?: HarnessSelection) {
     return execute(f.writer, { protocolMajor: 1, method: 'organization.create', commandId: id, expectedVersion: 0, target: world,
@@ -119,7 +119,7 @@ it('copies the creator’s registered selection, accepts an explicit replacement
 });
 
 it('returns the same conversationId error with and without a membership version', () => {
-  const f = setup(), send = mailHandlers(presets, world)('conversation.send');
+  const f = setup(), send = mailHandlers(world)('conversation.send');
   for (const recipients of [[], [{ ...editor, worldId: 'elsewhere' }]]) {
     for (const expectedVersion of [undefined, 0]) {
       const commandId = 'invalid-' + recipients.length + '-' + expectedVersion;

@@ -47,7 +47,7 @@ export function fixture(db = openWorldDatabase({ path: ':memory:', world })) {
     if ('error' in receipt) throw receipt.error;
     return value;
   }
-  const send = interventionMailHandler(mailHandlers(undefined, world)('conversation.send'));
+  const send = interventionMailHandler(mailHandlers(world)('conversation.send'));
   const assignments = assignmentHandlers({ settingsFor: service, sessions: { revoke: service }, artifacts: { registered: service } });
   function post(scope: ExecutionScope | undefined, messageId: string, workspace?: WorkspaceRef, target = ceo) {
     return execute(writer, { commandId: messageId, protocolMajor: 1, method: 'conversation.send', target: world,

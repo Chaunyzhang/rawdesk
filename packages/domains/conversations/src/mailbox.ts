@@ -73,8 +73,7 @@ export function sendMessage(command: CommandEnvelope<'conversation.send'>, conte
   const memberVersion = expanded ? previousVersion + 1 : previousVersion;
   let owner: ReturnType<typeof readExecutionScope>;
   try {
-    owner = params.scope !== undefined || params.worldId !== undefined || params.scopeId !== undefined ||
-        ('businessId' in params && (params as { businessId?: unknown }).businessId !== undefined)
+    owner = params.scope !== undefined || params.worldId !== undefined || params.scopeId !== undefined
       ? readExecutionScope(command.target.worldId, params)
       : { scope: 'world', worldId: command.target.worldId };
   } catch {

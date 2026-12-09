@@ -447,7 +447,6 @@ export function inboxViews(tx: ReadRows, items: readonly InboxItem[], viewer: Co
     return agentCard(item) ? visible(item) : undefined;
   }
   function list(params: ListInboxParams = {}) {
-    if ('businessId' in params && (params as { businessId?: unknown }).businessId !== undefined) fail('INVALID_ARGUMENT', 'params.scope');
     if (params.worldId !== undefined && params.worldId !== tx.world.worldId) fail('INVALID_ARGUMENT', 'params.worldId');
     if (params.cursor !== undefined) fail('INVALID_ARGUMENT', 'params.cursor');
     return items.filter(item => belongsInInbox(item) &&

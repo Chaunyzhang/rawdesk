@@ -43,7 +43,7 @@ function setup() {
   writeFileSync(join(root, 'agent-models.json'), JSON.stringify({ entries: { claude: { driverId: 'claude', ...paths, table } } }));
   refreshExecutionConfig(root);
   const options = { instance: host, endpoint: { instanceRoot: root, instanceId: host.instanceId }, launch: 'e', buildId: 'b',
-    presets: '', build: { buildId: 'b', artifactDigest: 'b'.repeat(64) }, previous: [] };
+    build: { buildId: 'b', artifactDigest: 'b'.repeat(64) }, previous: [] };
   const commit = worldCommit(f.writer, world, owner);
   const placement = worldPlacement({ options, db: f.db, writer: f.writer, commit, closeWorker: f.assignments['occupancy.close'],
     liveControls: new Map(), idle: new Map(), profilesChanged() {}, committed: { postMessage() {} }, schedule() {}, toolDescriptions: () => '' });
@@ -96,7 +96,7 @@ it('checks occupancy.start, organization.create and organization.spawnWorker aga
   expect(f.write(tx => tx.readRow({ domain: 'occupancy.current', id: editor.roleId })?.value))
     .toMatchObject({ accountRef: f.accountRef, model: 'claude-sonnet-x', reasoningEffort: 'high' });
 
-  const create = mailHandlers(presets, world, f.root, creatorAgent(f.root))('organization.create');
+  const create = mailHandlers(world, f.root, creatorAgent(f.root))('organization.create');
   const scope = business('b');
   const appoint = (id: string, selection: HarnessSelection) => execute(f.writer, { protocolMajor: 1, method: 'organization.create',
     commandId: id, expectedVersion: 0, target: world, params: { kind: 'role', id, displayName: id, executionScope: scope, selection } }, actor, create);
@@ -166,7 +166,7 @@ it('reads no launch facts without a listed table or for an API-key login, and su
   writeFileSync(join(f.root, 'agent-models.json'), JSON.stringify({ entries: { claude: { driverId: 'claude', table } } }));
   expect(loginModelFacts(f.root, host, account)).toEqual({});
   // medium fits neither the default row nor haiku; with the launched model unknown it is not checked.
-  const create = mailHandlers(presets, world, f.root, creatorAgent(f.root))('organization.create');
+  const create = mailHandlers(world, f.root, creatorAgent(f.root))('organization.create');
   expect(execute(f.writer, { protocolMajor: 1, commandId: 'damaged', method: 'organization.create',
     target: world, expectedVersion: 0, params: { kind: 'role', id: 'damaged-role', displayName: 'damaged-role',
       executionScope: global, selection: { accountRef: f.accountRef, reasoningEffort: 'medium' } } },

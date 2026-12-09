@@ -41,7 +41,7 @@ const { engineAt, listenLocal, localInstanceRoot, socketDirectory } = engineRequ
   socketDirectory: (endpoint: { instanceId: string; instanceRoot: string }) => string;
 };
 const { mailHandlers } = engineRequire(join(repoRoot, 'apps/engine/target/src/runtime/mail-routes.js')) as {
-  mailHandlers: (presets: string | undefined, world: unknown) => (method: string) => unknown;
+  mailHandlers: (world: unknown) => (method: string) => unknown;
 };
 const { bindOwnerClient } = engineRequire(join(repoRoot, 'packages/system-integrations/target/src/native-owner/service.js')) as {
   bindOwnerClient: (instance: unknown, root: string, opts: unknown) => {
@@ -120,7 +120,7 @@ it('handles real CLI --node/world/no-arg queries against a live engine, refuses 
   let supervisorListener: { close: () => Promise<void> } | undefined;
   try {
     const writer = worldTransactions(db, world);
-    const mail = mailHandlers(undefined, world);
+    const mail = mailHandlers(world);
     expect(execute(writer, create, caller, mail('organization.create')).status).toBe('applied');
     expect(execute(writer, {
       method: 'organization.apply', protocolMajor: 1, commandId: 'apply', target: world,
@@ -141,7 +141,7 @@ it('handles real CLI --node/world/no-arg queries against a live engine, refuses 
       once(child, 'message').then(([reg]) => reg),
       exited.then(() => { throw new Error('Engine exited prematurely'); }),
     ]);
-    child.send({ instance, endpoint, launch, presets, previous: [], buildId: instanceId, build: { buildId: 'g05', artifactDigest: '1'.repeat(64) } });
+    child.send({ instance, endpoint, launch, previous: [], buildId: instanceId, build: { buildId: 'g05', artifactDigest: '1'.repeat(64) } });
     await expect(ready).resolves.toEqual({ ...instance, engineLaunchId: launch });
     supervisorListener = await listenLocal(endpoint, 'supervisor', async function* () {
       yield { ...instance, engineLaunchId: launch };
@@ -209,7 +209,7 @@ it('handles real CLI --node/world/no-arg queries against a live engine, refuses 
       v17Exit.then(() => { throw new Error('v17 engine exited early: ' + v17Stderr); }),
     ]);
     v17Child.send({
-      instance: { deviceId: 'mac', instanceId: v17Id }, endpoint: v17Endpoint, launch: v17Launch, presets, previous: [],
+      instance: { deviceId: 'mac', instanceId: v17Id }, endpoint: v17Endpoint, launch: v17Launch, previous: [],
       buildId: v17Id, build: { buildId: 'g05', artifactDigest: '1'.repeat(64) },
     });
     await v17Ready;

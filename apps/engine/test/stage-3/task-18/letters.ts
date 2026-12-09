@@ -31,7 +31,7 @@ export function letters(store: ReturnType<typeof proofWorld>, peer: PeerIdentity
   });
   const assignments = assignmentHandlers({ peerMail: mailbox.services, sessions: worldSessions(db), artifacts: { registered: () => undefined },
     settingsFor() { throw Error('Unexpected placement'); } });
-  const commands = { ...assignments, ...worldMutations(db, mailHandlers(presets, world), () => true, mailbox.services) };
+  const commands = { ...assignments, ...worldMutations(db, mailHandlers(world), () => true, mailbox.services) };
   const handlers = new Map(Object.entries(commands).map(([name, handler]) => [name,
     async (request: WireCommandEnvelope, caller: AuthenticatedCaller) => execute(writer, request, caller, handler)]));
   const ports = { operations, async *deliver(_kind, wire, hello) {

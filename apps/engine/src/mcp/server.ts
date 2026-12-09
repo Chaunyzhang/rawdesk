@@ -29,25 +29,42 @@ function object(value: unknown): value is ObjectValue {
 }
 
 export type SessionTargetCheck = (command: WireCommandEnvelope, session: SessionToken) => void | Promise<void>;
-export function createSessionTools(groups: readonly SessionOperationGroup[], handlers: ReadonlyMap<string, Handler>) {
+export interface PluginToolSource {
+  list(): readonly { mcpName: string; description: string; inputSchema: Record<string, unknown>; pluginId: string; name: string }[];
+  findByMcpName(mcpName: string): { pluginId: string; name: string } | undefined;
+}
+export function createSessionTools(groups: readonly SessionOperationGroup[], handlers: ReadonlyMap<string, Handler>, pluginTools?: PluginToolSource) {
   const byMethod = new Map<string, { check(command: WireCommandEnvelope): void; handler: Handler }>();
   const byName = new Map<string, string>();
   const targets = new Map<string, TargetDefault>();
-  const tools = [];
+  const baseTools: { name: string; description: string; inputSchema: Record<string, unknown>; _meta?: Record<string, unknown> }[] = [];
   for (const { operations, getValidator } of groups) {
     const schema = getValidator().schema as { $id: string; allOf: [unknown, { oneOf: MethodBranch[] }] };
     for (const item of sessionOperations(operations, method => handlers.has(method))) {
       const branch = schema.allOf[1].oneOf.find(branch => branch.properties.method.const === item.method)!;
       const { inputSchema, description, check, target } = sessionTool(branch, getValidator, schema.$id, item.operation.description);
-      // Claude Code reads this per-tool hint; other vendors ignore unknown _meta keys.
-      tools.push({ name: item.mcp, description, inputSchema, ...(upfrontTools.has(item.method) && { _meta: { 'anthropic/alwaysLoad': true } }) });
+      if (!pluginTools || (item.method !== 'tools.list' && item.method !== 'tools.call')) {
+        // Claude Code reads this per-tool hint; other vendors ignore unknown _meta keys.
+        baseTools.push({ name: item.mcp, description, inputSchema, ...(upfrontTools.has(item.method) && { _meta: { 'anthropic/alwaysLoad': true } }) });
+        byName.set(item.mcp, item.method);
+      }
       if (target) targets.set(item.method, target);
-      byName.set(item.mcp, item.method);
       byMethod.set(item.method, { check, handler: handlers.get(item.method)! });
     }
   }
   return {
-    tools, byName,
+    get tools() {
+      if (!pluginTools) return baseTools;
+      return [
+        ...baseTools,
+        ...pluginTools.list().map(tool => ({
+          name: tool.mcpName,
+          description: tool.description,
+          inputSchema: tool.inputSchema,
+        })),
+      ];
+    },
+    byName, pluginTools,
     // MCP only: the address a tool call left out, taken from the authenticated session. CLI envelopes stay as sent.
     defaultTarget(method: string, session: SessionToken) {
       const { deviceId, instanceId, worldId, roleId } = session.role;
@@ -98,14 +115,27 @@ async function rpc(tools: ReturnType<typeof createSessionTools>, session: Sessio
     case 'tools/call': {
       if (!object(params) || typeof params.name !== 'string') return rpcError(id, -32602, 'Missing tool name');
       const method = tools.byName.get(params.name);
-      if (!method) return rpcError(id, -32602, 'Unknown tool');
-      const args = params.arguments;
+      const pluginTool = method ? undefined : tools.pluginTools?.findByMcpName(params.name);
+      if (!method && !pluginTool) return rpcError(id, -32602, 'Unknown tool');
+      const args = pluginTool && params.arguments === undefined ? {} : params.arguments;
       if (!object(args)) return rpcError(id, -32602, 'Expected an object at /arguments');
-      for (const key of ['protocolMajor', 'method']) {
-        if (Object.hasOwn(args, key)) return rpcError(id, -32602, 'Unexpected tool argument', invalid('/' + key, commandId).error);
+      if (method) {
+        for (const key of ['protocolMajor', 'method']) {
+          if (Object.hasOwn(args, key)) return rpcError(id, -32602, 'Unexpected tool argument', invalid('/' + key, commandId).error);
+        }
       }
-      const target = Object.hasOwn(args, 'target') ? undefined : tools.defaultTarget(method, session);
-      const command = { commandId, ...args, ...(target && { target }), protocolMajor: 1, method };
+      const command = pluginTool
+        ? {
+            commandId,
+            protocolMajor: 1,
+            method: 'tools.call',
+            target: { deviceId: session.role.deviceId, instanceId: session.role.instanceId, worldId: session.role.worldId },
+            params: { pluginId: pluginTool.pluginId, name: pluginTool.name, input: args },
+          }
+        : (() => {
+            const target = Object.hasOwn(args, 'target') ? undefined : tools.defaultTarget(method!, session);
+            return { commandId, ...args, ...(target && { target }), protocolMajor: 1, method: method! };
+          })();
       try {
         const wire = mcpToolCommand(command as WireCommandEnvelope);
         const result = await tools.call(wire, session, verifyWorkspace);

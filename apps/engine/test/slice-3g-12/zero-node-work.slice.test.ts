@@ -62,7 +62,7 @@ function smallWorld() {
   let db = openWorldDatabase({ path, world, testSkipFullfsync: true });
   let writer = worldTransactions(db, world, checkPlacementWrite);
   const org = organizationHandlers();
-  const mail = mailHandlers(undefined, world, join(dir, 'office'));
+  const mail = mailHandlers(world, join(dir, 'office'));
   const send = interventionMailHandler(mail('conversation.send'));
   // A temporary post starts on the settings frozen at its creation request; closing it revokes its tokens.
   const assignments = assignmentHandlers({
@@ -175,7 +175,7 @@ function smallWorld() {
   // The real read worker on the reopened file.
   function reader() {
     const options: Start = { instance, endpoint: { instanceRoot: dir, instanceId: instance.instanceId },
-      buildId: 'b', launch: 'engine', previous: [], presets: '', build: { buildId: 'b', artifactDigest: '1'.repeat(64) } };
+      buildId: 'b', launch: 'engine', previous: [], build: { buildId: 'b', artifactDigest: '1'.repeat(64) } };
     readers ??= createFinalReaders(new URL('../../target/src/main.js', import.meta.url));
     return readers.finalReader(options, world.worldId);
   }

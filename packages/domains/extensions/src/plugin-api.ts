@@ -153,7 +153,7 @@ export type OrgSnapshot = {
 
 /** Restricted host port provided to loaded module plugins. */
 export type PluginHost = {
-  apply(asPlugin: string, requestId: string, steps: ApplyStep[]): Promise<ApplyReceipt>;
+  apply(asPlugin: string, steps: ApplyStep[]): Promise<ApplyReceipt>;
   readOrg(orgId: string): Promise<OrgSnapshot>;
 };
 

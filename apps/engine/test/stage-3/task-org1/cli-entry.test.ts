@@ -112,7 +112,7 @@ describe('Task-org1 public CLI & desktop local-socket IPC proofs (#20 & #22)', (
     const db = openWorldDatabase({ path: ':memory:', world });
     cleanups.push(() => db.close());
     const writer = worldTransactions(db, world, checkSessionWrite);
-    const mail = mailHandlers(undefined, world, endpoint.instanceRoot);
+    const mail = mailHandlers(world, endpoint.instanceRoot);
     const mutations = { ...worldMutations(db, mail, c => c.principal === 'owner'), ...accountHandlers({}) };
     expect(execute(writer, createReq, owner, mail('organization.create')).status).toBe('applied');
     const applyRequestId = 'cli-company-like';

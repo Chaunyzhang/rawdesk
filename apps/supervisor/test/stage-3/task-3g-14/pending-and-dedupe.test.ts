@@ -32,7 +32,7 @@ function reviewer(site: Site) {
     const ref = { domain: 'organization.world', id: site.world.worldId }, world = tx.readRow(ref);
     tx.apply({ rows: [
       { ref, expectedVersion: world.version, next: { version: world.version + 1, value: { ...world.value, roleIds: [...world.value.roleIds, role.roleId] } } },
-      { ref: { domain: 'organization.role', id: role.roleId }, expectedVersion: 0, next: { version: 1, value: { displayName: 'Reviewer', scope: 'world' } } },
+      { ref: { domain: 'organization.role', id: role.roleId }, expectedVersion: 0, next: { version: 1, value: { displayName: 'Reviewer', scope: 'world', organization: { archived: false, values: { displayName: 'Reviewer', executionScope: { scope: 'world', worldId: site.world.worldId } } } } } },
       { ref: { domain: 'occupancy.current', id: role.roleId }, expectedVersion: 0, next: { version: 1, value: { occupancyGeneration: 1, sessionId: 'reviewer' } } },
     ] });
   });

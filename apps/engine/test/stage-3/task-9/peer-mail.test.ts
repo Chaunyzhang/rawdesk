@@ -159,7 +159,7 @@ function open(root: string, local: ReturnType<typeof identity>, remote: ReturnTy
   function call(method: string, commandId: string, params: Record<string, unknown>, override?: string, expectedVersion?: number) {
     const assignments = assignmentHandlers({ peerMail: mailbox.services, sessions, artifacts: { registered: () => undefined },
       settingsFor() { throw new Error('Unexpected placement'); } });
-    const commands = { ...assignments, ...worldMutations(db, mailHandlers(presets, world), () => true, mailbox.services) };
+    const commands = { ...assignments, ...worldMutations(db, mailHandlers(world), () => true, mailbox.services) };
     const handlers = new Map<string, (request: WireCommandEnvelope, caller: AuthenticatedCaller) => Promise<unknown>>(Object.entries(commands).map(([name, handler]) => [name, async (request: WireCommandEnvelope, caller: AuthenticatedCaller) =>
       execute(writer, request, caller, handler)]));
     for (const name of ['assignments.read', 'conversation.read', 'conversation.deliveryStatus']) handlers.set(name, async (wire, caller) => read(wire, caller));

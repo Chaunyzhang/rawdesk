@@ -105,10 +105,6 @@ export function resolvePathArg(value, baseDir) {
   return isAbsolute(value) ? resolve(value) : resolve(baseDir ?? process.cwd(), value);
 }
 
-export function resolvePresetsDir(_artifactRoot, _repoRoot = defaultRepoRoot()) {
-  return '';
-}
-
 export const ENGINE_MODULE_PATHS = Object.freeze({
   worldDb: 'packages/sqlite-store/target/src/world-db.js',
   writerMod: 'packages/sqlite-store/target/src/writer.js',

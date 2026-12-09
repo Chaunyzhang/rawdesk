@@ -204,7 +204,7 @@ it('claims one interrupt after the original cancelReady and reads its reply and 
 
 it('sends the owner first and advances only the letters named by each vendor receipt', () => {
   const f = running();
-  const mail = interventionMailHandler(mailHandlers(fileURLToPath(new URL('../../../../../presets', import.meta.url)), world)('conversation.send'));
+  const mail = interventionMailHandler(mailHandlers(world)('conversation.send'));
   const colleague = execute(f.writer, { protocolMajor: 1, method: 'conversation.send', commandId: 'colleague', target: world,
     params: { ...scope, conversationId: 'other', recipients: [editor], messageId: 'colleague', body: 'review', workspace: repo } },
     { ...owner, principal: 'role', subjectId: ceo.roleId }, mail);

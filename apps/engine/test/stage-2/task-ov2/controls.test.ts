@@ -50,7 +50,7 @@ it('F-04 shows the owner-only inbox item before hardware enrollment', async () =
 
 function work(f: ReturnType<typeof running>, { liveControls = new Map(), broadcast = vi.fn(), postMessage = vi.fn() }:
   { liveControls?: Parameters<typeof workCommands>[0]['liveControls']; broadcast?: () => void; postMessage?: (value: number) => void } = {}) {
-  const mutations = worldMutations(f.db, mailHandlers(new URL('../../../../../presets/', import.meta.url).pathname, world), caller => caller.principal === 'owner');
+  const mutations = worldMutations(f.db, mailHandlers(world), caller => caller.principal === 'owner');
   return workCommands({ options, world, db: f.db, writer: f.writer, liveControls, decisionsChanged: broadcast,
     artifactStore: {} as never, commit: worldCommit(f.writer, world, owner), committed: { postMessage } as never,
     schedule() {}, mutations: new Map(Object.entries({ ...mutations, 'occupancy.interrupt': interruptHandler })) });

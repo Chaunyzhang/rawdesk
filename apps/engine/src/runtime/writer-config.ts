@@ -62,7 +62,7 @@ export function worldFile(options: Pick<Start, 'endpoint'>, worldId: string) {
 export function configurationBytes(tx: WriteTransaction, options: Start, version: ConfigurationVersion, db?: import('node:sqlite').DatabaseSync) {
   const { kind, ownerId } = version;
   if (!isDeepStrictEqual(version.execution, options.instance)) throw new Error('Configuration belongs to another execution instance');
-  const ref = { domain: 'backups.configuration', id: JSON.stringify([kind, ownerId, version.version, null]) };
+  const ref = { domain: 'backups.configuration', id: JSON.stringify([kind, ownerId, version.version]) };
   const stored = tx.readRow(ref);
   if (stored) return String(stored.value.contents);
   // Stage-2 records the resolved prompt and registered execution profile on

@@ -122,7 +122,7 @@ export function setup() {
     return method === 'organization.spawnWorker' ? execute(writer, command, owner, assignments[method]) :
       placed.handlers.get(method)!(command, owner);
   }
-  const mail = interventionMailHandler(mailHandlers(presets, world)('conversation.send'));
+  const mail = interventionMailHandler(mailHandlers(world)('conversation.send'));
   function post(target: RoleAddress, id: string) {
     return execute(writer, { commandId: id, protocolMajor: 1, method: 'conversation.send', target: world,
       params: { ...business('a'), conversationId: 'desk/' + target.roleId, recipients: [target], messageId: id, body: id,

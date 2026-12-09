@@ -24,7 +24,7 @@ it('uses the office, freezes the submitted settings and reopens an unsent intent
     });
     const settings = join(root, 'execution.json');
     const options = { instance: host, endpoint: { instanceRoot: root, instanceId: host.instanceId },
-      launch: 'e', buildId: 'b', presets: '', build: { buildId: 'b', artifactDigest: 'b'.repeat(64) }, previous: [] };
+      launch: 'e', buildId: 'b', build: { buildId: 'b', artifactDigest: 'b'.repeat(64) }, previous: [] };
     const deps = { options, world, db: f.db, commit: worldCommit(f.writer, world, owner), idle: new Map(), prepareWake: prepareMailWake };
     expect(f.post(global, 'office-mail').status).toBe('received');
     f.write(tx => put(tx, { domain: 'occupancy.placement', id: ceo.roleId }, { state: 'active' }));
@@ -67,7 +67,7 @@ it('opens separate frozen rounds for public dispatch and mail to the same role a
       tx.apply(accountBindingChange({ role: editor, scope, selection: { accountRef: login.result.accountRef }, version: 1, occupancyGeneration: 0 }));
     });
     const options = { instance: host, endpoint: { instanceRoot: root, instanceId: host.instanceId }, launch: 'e', buildId: 'b',
-      presets: '', build: { buildId: 'b', artifactDigest: 'b'.repeat(64) }, previous: [] };
+      build: { buildId: 'b', artifactDigest: 'b'.repeat(64) }, previous: [] };
     writeFileSync(join(root, 'execution.json'), JSON.stringify({ accounts: { fixture: { driverId: 'claude', executable: '/fixture', configDir: root, model: 'model',
       driverVersion: 'fixture', currency: 'USD', estimatedMicros: 0, estimateSource: 'fixture', windows: [] } } }));
     const deps = { options, world, db: f.db, commit: worldCommit(f.writer, world, owner), idle: new Map(), prepareWake: prepareMailWake };
@@ -78,7 +78,7 @@ it('opens separate frozen rounds for public dispatch and mail to the same role a
     expect(dispatch('A', { groupId: 'write' })).toMatchObject({ result: { assignment: { groupId: 'write' } } });
     const openOffer = dispatch('open offer', { offeredTo: undefined, relationId: 'missing' });
     expect(openOffer).toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: 'params.relationId' } });
-    const mail = mailHandlers(options.presets, world)('conversation.send');
+    const mail = mailHandlers(world)('conversation.send');
     expect(execute(f.writer, { commandId: 'B', protocolMajor: 1, method: 'conversation.send', target: world,
       params: { ...scope, relationId: 'duty-check', recipients: [editor], mentions: [editor], workspace: repo, messageId: 'B', conversationId: 'work', body: 'check' } }, owner, mail).status).toBe('received');
     for (const [id, group, other] of [['A', 'write', 'check'], ['B', 'check', 'write']] as const) {
@@ -117,7 +117,7 @@ it('opens ungrouped delivery, inbox and revealed mail for a role in two groups',
             to: { kind: 'node', id }, responsibility: 'group duty ' + id }] } } });
       }
     });
-    const handlers = { ...f.assignments, ...worldMutations(f.db, mailHandlers(fileURLToPath(new URL('../../../../../presets', import.meta.url)), world), () => true) };
+    const handlers = { ...f.assignments, ...worldMutations(f.db, mailHandlers(world), () => true) };
     const cmd = (method: keyof typeof handlers, id: string, params: Record<string, unknown>, target = world, caller: AuthenticatedCaller = owner, version?: number) =>
       execute(f.writer, { method, protocolMajor: 1, commandId: id, target, params, ...(version !== undefined && { expectedVersion: version }) },
         caller, handlers[method]);

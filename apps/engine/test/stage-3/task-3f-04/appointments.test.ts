@@ -31,7 +31,7 @@ function setup(db?: DatabaseSync) {
   const f = fixture(db), root = mkdtempSync(join(tmpdir(), 'rd-f04-appointment-'));
   onTestFinished(() => { f.db.close(); rmSync(root, { recursive: true, force: true }); });
   const options = { instance: host, endpoint: { instanceRoot: root, instanceId: host.instanceId }, launch: 'engine',
-    buildId: 'build', presets: '', previous: [], build: { buildId: 'build', artifactDigest: 'a'.repeat(64) } };
+    buildId: 'build', previous: [], build: { buildId: 'build', artifactDigest: 'a'.repeat(64) } };
   const deps = { options, world, db: f.db, commit: worldCommit(f.writer, world, owner), idle: new Map(), prepareWake: prepareMailWake };
   const registration = { driverId: 'codex', execution: host, configRef: 'installed', authMode: 'subscription' as const };
   const profile = { executable: 'fixture', configDir: join(root, 'original-directory'), accountRef: 'stage-1', accountConfigVersion: 'rev-A',
@@ -158,13 +158,13 @@ it('reads a v15 write through 016 and leaves the original admission intact acros
 
 it('keeps the creation provenance on both the new role and Worker until an explicit reappointment', () => {
   const f = setup(), accountRef = f.configure();
-  const options = { ...f.deps.options, presets: fileURLToPath(new URL('../../../../../presets/', import.meta.url)) };
+  const options = { ...f.deps.options };
   const caller = sessionCaller({ ...home, role: editor, execution: host, revoked: false, sessionId: 'creator',
     occupancyGeneration: 1, tokenDigest: 'a'.repeat(64), tree: { treeId: 't', launchId: 'l', treeGeneration: 1 } });
   const role = { ...world, roleId: 'new-role' };
   const create = execute(f.writer, { protocolMajor: 1, method: 'organization.create', commandId: 'new-role', target: world,
     expectedVersion: 0, params: { kind: 'role', id: role.roleId, displayName: '编辑', executionScope: home } }, caller,
-  mailHandlers(options.presets, world, f.root, creatorAgent(f.root))('organization.create'));
+  mailHandlers(world, f.root, creatorAgent(f.root))('organization.create'));
   const unused = (): never => { throw Error('Unexpected worker service'); };
   const spawn = execute(f.writer, { protocolMajor: 1, commandId: 'worker', method: 'organization.spawnWorker', target: editor,
     params: { displayName: '临时编辑', baseRoleId: editor.roleId } }, caller,

@@ -380,7 +380,7 @@ it('enforces U07c speech attribution and dedup, unavailable fields, visibility s
   const db = openWorldDatabase({ path: ':memory:', world: createdWorld });
   try {
     const writer = worldTransactions(db, createdWorld, checkSessionWrite);
-    const mail = mailHandlers(undefined, createdWorld);
+    const mail = mailHandlers(createdWorld);
     expect(execute(writer, createCmd, owner, mail('organization.create')).status).toBe('applied');
     const rawRole = { ...createdWorld, roleId: 'raw' };
     const raw = issueSessionToken({ role: rawRole, execution: host, sessionId: 'raw', occupancyGeneration: 1,

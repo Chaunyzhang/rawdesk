@@ -414,11 +414,11 @@
         "task": {"type": "string", "minLength": 1, "maxLength": 80, "description": "Short title. Names a temporary role created for it and heads the dispatch."},
         "prompt": {"type": "string", "minLength": 1, "description": "The task the recipient role receives."},
         "to": {"type": "string", "minLength": 1, "description": "An existing role ID in this world. Omit to create a temporary role."},
-        "preset": {"type": "string", "minLength": 1, "description": "Optional base role ID for a created temporary role. Defaults to the initiator's defaultHelperRoleId."},
+        "baseRoleId": {"type": "string", "minLength": 1, "description": "Optional base role ID for a created temporary role. Defaults to the initiator's defaultHelperRoleId."},
         "workspace": {"$ref": "base.json#/definitions/WorkspaceRef"}
       },
       "required": ["task", "prompt"],
-      "not": {"required": ["to", "preset"]}
+      "not": {"required": ["to", "baseRoleId"]}
     },
     "DelegateResult": {
       "type": "object",

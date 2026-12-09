@@ -55,7 +55,7 @@ function createWorldEnv() {
   const world = worldAddressFor(createCmd, owner);
   const db = openWorldDatabase({ path: ':memory:', world });
   const writer = worldTransactions(db, world);
-  const mail = mailHandlers(undefined, world, dir);
+  const mail = mailHandlers(world, dir);
   const mutations = worldMutations(db, mail, caller => caller.principal === 'owner');
   const readTx = () => ({
     world,
@@ -267,7 +267,7 @@ describe('Task-H01 runtime prompts, delegate helpers, capability gates, and tool
     }
   });
 
-  it('2. uses initiator defaultHelperRoleId on delegate without preset, requires it if missing, and requires baseRoleId on spawnWorker', () => {
+  it('2. uses initiator defaultHelperRoleId on delegate without baseRoleId, requires it if missing, and requires baseRoleId on spawnWorker', () => {
     const { dir, db, writer, world, mutations, readTx } = createWorldEnv();
     try {
       const applyReceipt = execute(writer, {
@@ -329,7 +329,7 @@ describe('Task-H01 runtime prompts, delegate helpers, capability gates, and tool
           checkRoleReadiness(tx, targetRole, scope, { instance, instanceRoot: dir, nowMs: FIXED_NOW_MS }),
       });
 
-      // Coordinator omits preset -> uses defaultHelperRoleId (ids.executorId)
+      // Coordinator omits baseRoleId -> uses defaultHelperRoleId (ids.executorId)
       const okDelegate = execute(writer, {
         protocolMajor: 1,
         commandId: 'del-ok',
@@ -343,7 +343,7 @@ describe('Task-H01 runtime prompts, delegate helpers, capability gates, and tool
         baseRoleId: ids.executorId,
       });
 
-      // Executor has NO defaultHelperRoleId and omits preset -> INVALID_ARGUMENT at params.preset (no 'worker' fallback)
+      // Executor has NO defaultHelperRoleId and omits baseRoleId -> INVALID_ARGUMENT at params.baseRoleId (no 'worker' fallback)
       const missingHelperDelegate = execute(writer, {
         protocolMajor: 1,
         commandId: 'del-missing',
@@ -353,7 +353,7 @@ describe('Task-H01 runtime prompts, delegate helpers, capability gates, and tool
       }, { source: instance, principal: 'role', subjectId: executor.roleId, sourceGeneration: 1 }, assignHandlers['assignments.delegate']);
       expect(missingHelperDelegate).toMatchObject({
         status: 'failed',
-        error: { code: 'INVALID_ARGUMENT', location: 'params.preset' },
+        error: { code: 'INVALID_ARGUMENT', location: 'params.baseRoleId' },
       });
 
       // spawnWorker requires baseRoleId and rejects presetRoleKey

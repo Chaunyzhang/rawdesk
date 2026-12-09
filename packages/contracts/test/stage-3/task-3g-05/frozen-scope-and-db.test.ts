@@ -69,7 +69,7 @@ const { worldTransactions } = engineRequire('@rawdesk/sqlite-store/writer') as {
   };
 };
 const { mailHandlers } = engineRequire(join(repoRoot, 'apps/engine/target/src/runtime/mail-routes.js')) as {
-  mailHandlers: (presets: string | undefined, world: unknown) => (method: string) => unknown;
+  mailHandlers: (world: unknown) => (method: string) => unknown;
 };
 const { readWorldView } = engineRequire(join(repoRoot, 'apps/engine/target/src/runtime/world-views.js')) as {
   readWorldView: (db: DatabaseSync, tx: unknown, opts: { caller: unknown; trustedOwner: boolean; request: Record<string, unknown> }) => Record<string, unknown>;
@@ -108,7 +108,7 @@ it('supports no-arg seat reads, rejects invalid scopes without writes, handles w
     const writer = worldTransactions(db, world);
     const createdWorld = execute(writer, createWorldCmd, caller, org['organization.create']);
     expect(createdWorld.status).toBe('applied');
-    const mail = mailHandlers(undefined, world);
+    const mail = mailHandlers(world);
     const applyRequestId = 'g05-frozen-org';
     expect(execute(writer, {
       protocolMajor: 1, commandId: 'apply-company', method: 'organization.apply', target: world,
@@ -491,7 +491,7 @@ it('keeps non-empty old v17 DB bytes unchanged, validates fresh empty path, and 
     // Legacy owner challenge targets & signatures are rejected across both JS & review layers.
     const cfg = JSON.stringify({ address: source, mode: 'world', kind: 'test' });
     for (const [op, targetId, params, binding] of [
-      ['approvals.approve', 'card', { approvalId: 'card', actionId: 'act', bindingDigest: createHash('sha256').update('{}').digest('hex') }, canonicalJson({ actionId: 'act', execution: source, mailbox: { role: { ...world, roleId: 'ed' }, conversationId: 'c', messageId: 'm' }, originalAction: { round: { role: { ...world, roleId: 'ed' }, occupancyGeneration: 1, sessionId: 's', roundId: 'r', attemptId: 'a' }, holder: source, sourceId: 'x', commandId: 'y', causeId: 'z', settingsVersion: '1', originalRef: 'o' }, businessId: 'legacy' })],
+      ['approvals.approve', 'card', { approvalId: 'card', actionId: 'act', bindingDigest: createHash('sha256').update('{}').digest('hex') }, canonicalJson({ actionId: 'act', execution: source, mailbox: { role: { ...world, roleId: 'ed' }, conversationId: 'c', messageId: 'm' }, originalAction: { round: { role: { ...world, roleId: 'ed' }, occupancyGeneration: 1, sessionId: 's', roundId: 'r', attemptId: 'a' }, holder: source, sourceId: 'x', commandId: 'y', causeId: 'z', settingsVersion: '1', originalRef: 'o' }, scope: 'business', worldId: world.worldId })],
       ['budget.setLimit', 'budget.limit:business:legacy', { limit: { scope: { kind: 'business', scopeId: 'legacy', currency: 'USD' }, limit: 100 } }, ''],
     ] as const) {
       const details = canonicalJson({ method: op, target: world, expectedVersion: 0, params });

@@ -79,11 +79,10 @@ function createWorldHarness(commandId = 'create-world') {
     endpoint: { instanceId: instance.instanceId, instanceRoot: dir },
     launch: 'launch-3g04',
     previous: [],
-    presets: '',
     buildId: build.buildId,
     build,
   };
-  const mail = mailHandlers(undefined, world, officeRoot);
+  const mail = mailHandlers(world, officeRoot);
   const org = organizationHandlers();
   let writer = worldTransactions(db, world);
 

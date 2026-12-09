@@ -205,20 +205,20 @@ it('hands work to an existing role by roleId, falls back displayName to roleId, 
   expect(rows('organization.worker')).toEqual([]);
 });
 
-it('handles archived roles, missing defaultHelperRoleId, invalid preset, to+preset conflict, and never leaks params.offeredTo', () => {
+it('handles archived roles, missing defaultHelperRoleId, invalid baseRoleId, to+baseRoleId conflict, and never leaks params.offeredTo', () => {
   const { f, delegate, closeWorker, rows, template, workerBase } = studioWorld();
   // Cross-business workspace refusal rolls back worker creation and assignment.
   expect(delegate(editor, { task: '整理', prompt: '整理目录', workspace: shop })).toMatchObject({ status: 'failed' });
   expect(rows('organization.worker')).toEqual([]);
   expect(rows('assignments.assignment')).toEqual([]);
 
-  // Unknown target, self by roleId, and omitted preset on caller without defaultHelperRoleId.
+  // Unknown target, self by roleId, and omitted baseRoleId on caller without defaultHelperRoleId.
   expect(delegate(editor, { task: '整理', prompt: '整理目录', to: 'nobody' }, 'nobody'))
     .toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.to' } });
   expect(delegate(editor, { task: '整理', prompt: '整理目录', to: 'editor' }, 'self'))
     .toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.to' } });
-  expect(delegate(ceo, { task: '缺少默认帮手', prompt: '未配置 defaultHelperRoleId 时不传 preset 应报错' }, 'missing-helper'))
-    .toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.preset' } });
+  expect(delegate(ceo, { task: '缺少默认帮手', prompt: '未配置 defaultHelperRoleId 时不传 baseRoleId 应报错' }, 'missing-helper'))
+    .toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.baseRoleId' } });
 
   const pmRole = template('pm');
   f.write(tx => f.configure(tx, pmRole, business('a'), '需求1', 1));
@@ -245,23 +245,23 @@ it('handles archived roles, missing defaultHelperRoleId, invalid preset, to+pres
   expect(delegate(editor, { task: '派已归档', prompt: '应报 params.to', to: archivedRole.roleId }, 'to-archived'))
     .toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.to' } });
 
-  // Invalid preset (nonexistent, builtin 'raw', and archived role) -> params.preset (never params.baseRoleId).
-  expect(delegate(editor, { task: '非法预设', prompt: '不存在的预设', preset: 'nonexistent' }, 'bad-preset'))
-    .toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.preset' } });
-  expect(delegate(editor, { task: '内置预设', prompt: '不能用 raw 当模板', preset: 'raw' }, 'raw-preset'))
-    .toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.preset' } });
-  expect(delegate(editor, { task: '已归档预设', prompt: '模板已归档应报 params.preset', preset: archivedRole.roleId }, 'archived-preset'))
-    .toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.preset' } });
+  // Invalid baseRoleId (nonexistent, builtin 'raw', and archived role) -> params.baseRoleId.
+  expect(delegate(editor, { task: '非法底板', prompt: '不存在的底板岗位', baseRoleId: 'nonexistent' }, 'bad-preset'))
+    .toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.baseRoleId' } });
+  expect(delegate(editor, { task: '内置底板', prompt: '不能用 raw 当模板', baseRoleId: 'raw' }, 'raw-preset'))
+    .toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.baseRoleId' } });
+  expect(delegate(editor, { task: '已归档底板', prompt: '模板已归档应报 params.baseRoleId', baseRoleId: archivedRole.roleId }, 'archived-preset'))
+    .toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.baseRoleId' } });
 
-  // Both to and preset supplied for an EXISTING non-self role -> handler rejects at params.preset.
-  expect(delegate(ceo, { task: '同时传', prompt: '已有岗位不准同时给 preset', to: 'editor', preset: workerBase.roleId }, 'both-existing'))
-    .toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.preset' } });
+  // Both to and baseRoleId supplied for an EXISTING non-self role -> handler rejects at params.baseRoleId.
+  expect(delegate(ceo, { task: '同时传', prompt: '已有岗位不准同时给 baseRoleId', to: 'editor', baseRoleId: workerBase.roleId }, 'both-existing'))
+    .toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.baseRoleId' } });
 });
 
 it('redacts params.prompt in command_receipts.request_json while detecting prompt changes on replay as WRITE_CONFLICT', () => {
   const { f, delegate, workerBase } = studioWorld();
   const secretPrompt = 'TOP_SECRET_DELEGATE_PROMPT_正文';
-  const params = { task: '剥离正文测试', prompt: secretPrompt, preset: workerBase.roleId, workspace: studio };
+  const params = { task: '剥离正文测试', prompt: secretPrompt, baseRoleId: workerBase.roleId, workspace: studio };
   const first = delegate(editor, params, 'cmd-redact-delegate');
   expect(first).toMatchObject({ status: 'applied' });
 
@@ -273,9 +273,9 @@ it('redacts params.prompt in command_receipts.request_json while detecting promp
   const stored = JSON.parse(row!.request_json) as { method: string; params: Record<string, unknown> };
   expect(stored.method).toBe('assignments.delegate');
   expect(stored.params).not.toHaveProperty('prompt');
-  expect(stored.params).toEqual({ task: '剥离正文测试', preset: workerBase.roleId, workspace: studio });
+  expect(stored.params).toEqual({ task: '剥离正文测试', baseRoleId: workerBase.roleId, workspace: studio });
 
-  // Also check when `to` is provided instead of `preset`.
+  // Also check when `to` is provided instead of `baseRoleId`.
   const second = delegate(ceo, { task: '带to剥离', prompt: 'SECRET_WITH_TO', to: 'editor', workspace: office }, 'cmd-redact-to');
   expect(second).toMatchObject({ status: 'applied' });
   const toRow = f.db.prepare('SELECT request_json FROM command_receipts WHERE command_id = ?')
@@ -339,10 +339,10 @@ it('lists the hand-off tools upfront, validates MCP target/schema boundaries, an
     { method: 'organization.read', target: host },
   ]);
 
-  // Schema rejects to + preset on MCP without reaching handler.
+  // Schema rejects to + baseRoleId on MCP without reaching handler.
   const bothMcp = await rpc('tools/call', {
     name: 'assignments_delegate',
-    arguments: { params: { task: '同时传', prompt: '应拒', to: 'editor', preset: 'worker' } },
+    arguments: { params: { task: '同时传', prompt: '应拒', to: 'editor', baseRoleId: 'worker' } },
   });
   expect(bothMcp.isError).toBe(true);
   expect(JSON.parse(bothMcp.content[0].text)).toMatchObject({ error: { code: 'INVALID_ARGUMENT' } });

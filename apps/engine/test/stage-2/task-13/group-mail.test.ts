@@ -57,7 +57,7 @@ function openBlind(f: ReturnType<typeof groupFixture>, members = [editor, review
 }
 
 function sendLegacy(f: ReturnType<typeof groupFixture>, conversationId: string, id: string, caller: AuthenticatedCaller = owner) {
-  const send = interventionMailHandler(mailHandlers(fileURLToPath(new URL('../../../../../presets', import.meta.url)), world)('conversation.send'));
+  const send = interventionMailHandler(mailHandlers(world)('conversation.send'));
   return execute(f.writer, { method: 'conversation.send', target: world, protocolMajor: 1, commandId: id,
     params: { conversationId, workspace: studio, body: id, messageId: id, recipients: [editor] } }, caller, send);
 }

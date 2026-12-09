@@ -41,7 +41,6 @@ async function bootEngine(
   instance: { deviceId: string; instanceId: string },
   endpoint: LocalEndpoint,
   launch: string,
-  presets: string,
   previous: { world: WorldAddress; build: { buildId: string; artifactDigest: string }; engineLaunchId: string; writerEpoch: number }[] = [],
 ) {
   const child: ChildProcess = fork(new URL('../../target/src/main.js', import.meta.url), ['--instance=' + instance.instanceId],
@@ -51,7 +50,7 @@ async function bootEngine(
   child.stderr!.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
   const started = once(child, 'message');
   child.send({
-    instance, endpoint, launch, buildId: basename(root), previous, presets,
+    instance, endpoint, launch, buildId: basename(root), previous, 
     build: { buildId: '3f08', artifactDigest: '1'.repeat(64) },
   });
   await Promise.race([started, closed.then(() => { throw Error(stderr || 'Engine exited before registration'); })]);
@@ -68,7 +67,6 @@ it('serves default queries, concise org summaries with revisions, avatars, notif
   const root = mkdtempSync(join(tmpdir(), 'rd-3f08-views-'));
   const instance = { deviceId: 'local', instanceId: basename(root) };
   const endpoint = { instanceRoot: root, instanceId: instance.instanceId };
-  const presets = '';
   const workspace = { ownerDeviceId: instance.deviceId, rootId: 'office', relativePath: '.' };
   const createCmd: CreateWorldRequest = {
     protocolMajor: 1, commandId: 'seed-world', method: 'organization.create',
@@ -89,7 +87,7 @@ it('serves default queries, concise org summaries with revisions, avatars, notif
   let pmSecret = '';
   try {
     const writer = worldTransactions(seeded, world, checkSessionWrite);
-    const mail = mailHandlers(undefined, world, dirname(dbPath));
+    const mail = mailHandlers(world, dirname(dbPath));
     expect(execute(writer, createCmd, owner, mail('organization.create')).status).toBe('applied');
     expect(execute(writer, {
       protocolMajor: 1, commandId: 'seed-apply', method: 'organization.apply', target: world,
@@ -114,7 +112,7 @@ it('serves default queries, concise org summaries with revisions, avatars, notif
   let secondEngine: Awaited<ReturnType<typeof bootEngine>> | undefined;
   try {
     // ── Phase 1: First Engine launch ────────────────────────────────────────────
-    firstEngine = await bootEngine(root, instance, endpoint, 'slice-3f-08-a', presets);
+    firstEngine = await bootEngine(root, instance, endpoint, 'slice-3f-08-a');
     const client = firstEngine.client;
 
     const roster = await client.query(req('organization.read', {}, instance) as Parameters<typeof client.query>[0]) as {
@@ -261,7 +259,7 @@ it('serves default queries, concise org summaries with revisions, avatars, notif
     firstEngine = undefined;
 
     // ── Phase 2: Restarted Engine on SAME root ──────────────────────────────────
-    secondEngine = await bootEngine(root, instance, endpoint, 'slice-3f-08-b', presets, [
+    secondEngine = await bootEngine(root, instance, endpoint, 'slice-3f-08-b', [
       { world, build: { buildId: '3f08', artifactDigest: '1'.repeat(64) }, engineLaunchId: 'slice-3f-08-a', writerEpoch: 1 },
     ]);
     const client2 = secondEngine.client;

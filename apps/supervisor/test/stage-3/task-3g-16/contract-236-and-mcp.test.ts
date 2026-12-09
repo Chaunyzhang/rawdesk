@@ -60,7 +60,7 @@ it('serves contract line 236 queries via MCP HTTP & paired PeerMailAcknowledgeme
     dbA = openWorldDatabase({ path: dbPath, world: realWorld, testSkipFullfsync: true });
     const realWriter = worldTransactions(dbA, realWorld);
     const realScope = { scope: 'world' as const, worldId: realWorld.worldId };
-    const mail = mailHandlers(undefined, realWorld, dir);
+    const mail = mailHandlers(realWorld, dir);
     const send = interventionMailHandler(mail('conversation.send'));
     const orgCmd = organizationHandlers();
     expect(execute(realWriter, createCmd, realOwner, orgCmd['organization.create']).status).toBe('applied');

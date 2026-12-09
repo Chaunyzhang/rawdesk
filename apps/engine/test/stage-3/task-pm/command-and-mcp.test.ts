@@ -74,7 +74,7 @@ function setup(withAgyList = false) {
   }));
   refreshExecutionConfig(root);
   const options = { instance: host, endpoint: { instanceRoot: root, instanceId: host.instanceId }, launch: 'e', buildId: 'b',
-    presets: '', build: { buildId: 'b', artifactDigest: 'b'.repeat(64) }, previous: [] };
+    build: { buildId: 'b', artifactDigest: 'b'.repeat(64) }, previous: [] };
   const commit = worldCommit(f.writer, world, owner);
   const placement = worldPlacement({ options, db: f.db, writer: f.writer, commit, closeWorker: f.assignments['occupancy.close'],
     liveControls: new Map(), idle: new Map(), profilesChanged() {}, committed: { postMessage() {} }, schedule() {}, toolDescriptions: () => '' });
@@ -201,7 +201,7 @@ it('rejects role callers supplying permissionMode (string or null) at all four e
   expect(switchedEditor).not.toHaveProperty('permissionMode');
 
   // 3. organization.create (kind='role') by role: string & null -> ACCESS_DENIED; omitted inherits ceo's mode.
-  const create = mailHandlers(presets, world, f.root, creatorAgent(f.root))('organization.create');
+  const create = mailHandlers(world, f.root, creatorAgent(f.root))('organization.create');
   const scope = business('b');
   for (const [id, permissionMode] of [['create-str', 'bypassPermissions'], ['create-null', null]] as const) {
     expect(execute(f.writer, { protocolMajor: 1, commandId: id, expectedVersion: 0, target: world, method: 'organization.create',

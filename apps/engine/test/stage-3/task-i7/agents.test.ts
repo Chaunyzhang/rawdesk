@@ -35,7 +35,18 @@ it('reads a discovered Agent, registers and binds it, and prepares a real round 
       scope: 'world',
       responsibility: BUILTIN_RAW_DEFAULT_RESPONSIBILITY,
     };
-    f.write(tx => put(tx, { domain: 'organization.role', id: ceo.roleId }, { ...defaultSeat, address: ceo }));
+    f.write(tx => put(tx, { domain: 'organization.role', id: ceo.roleId }, {
+      ...defaultSeat,
+      address: ceo,
+      organization: {
+        archived: false,
+        values: {
+          displayName: defaultSeat.displayName,
+          executionScope: { scope: 'world', worldId: world.worldId },
+          responsibility: defaultSeat.responsibility,
+        },
+      },
+    }));
     const options = { instance: host, endpoint: { instanceRoot: root, instanceId: host.instanceId },
       launch: 'e', buildId: 'b', presets: '', build: { buildId: 'b', artifactDigest: 'b'.repeat(64) }, previous: [] };
     const registration = { execution: host, driverId: 'codex', authMode: 'subscription' as const, configRef: 'found-codex' };

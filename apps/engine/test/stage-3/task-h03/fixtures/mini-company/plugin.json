@@ -1,0 +1,8 @@
+{
+  "id": "mini-company",
+  "version": "0.1.0",
+  "name": "Mini Company Fixture",
+  "description": "File-only template without constraints",
+  "kind": "template",
+  "requires": ["test-runner@1"]
+}

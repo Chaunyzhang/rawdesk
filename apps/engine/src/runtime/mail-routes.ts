@@ -5,7 +5,9 @@ import { roleAvatars } from '@rawdesk/artifact-store/role-avatars';
 import { registered } from '@rawdesk/artifact-store/delivery';
 import { assertSelectableExecutionScope, assignmentHandlers, workScope, workDirectory } from '@rawdesk/command-runtime/assignment-commands';
 import type { CommandHandler } from '@rawdesk/command-runtime/execute';
+import { enforceConstraints, subjectOrgId, type ConstraintPort } from '@rawdesk/command-runtime/constraint-port';
 import { organizationHandlers, type CreatorAgent } from '@rawdesk/command-runtime/organization-commands';
+import type { PluginSource } from '@rawdesk/contracts/organization';
 import { cancelPeerMailHandler } from '@rawdesk/command-runtime/peer-outbox';
 import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
 import type {
@@ -25,9 +27,15 @@ import { validateChatExclusivePosition } from '@rawdesk/sqlite-store/group-read'
 import { failure } from '../execution/broker.js';
 import type { ReadContext } from './world-runtime.js';
 
-export function mailHandlers(_presets: string | undefined, world: WorldAddress, worldDirectory?: string,
-  creatorSelection?: CreatorAgent) {
-  const organization = organizationHandlers(worldDirectory === undefined ? undefined : roleAvatars(worldDirectory).prepare, creatorSelection);
+export function mailHandlers(world: WorldAddress, worldDirectory?: string,
+  creatorSelection?: CreatorAgent, callerPlugin?: (caller: AuthenticatedCaller) => PluginSource | undefined,
+  constraints?: ConstraintPort) {
+  const organization = organizationHandlers(
+    worldDirectory === undefined ? undefined : roleAvatars(worldDirectory).prepare,
+    creatorSelection,
+    callerPlugin,
+    constraints,
+  );
   type OriginalSend = CommandEnvelope<'conversation.send'>;
   type LocalSend = Omit<OriginalSend, 'params'> & { params: OriginalSend['params'] | (DirectMessageParams & { conversationId?: never }) };
   function mailConversation(wire: WireCommandEnvelope, caller: AuthenticatedCaller, tx: Parameters<CommandHandler['decide']>[0], systemNotice: boolean) {
@@ -71,6 +79,20 @@ export function mailHandlers(_presets: string | undefined, world: WorldAddress, 
         ...(membership && { membership: { version: membership.version, value: membership.value as ConversationMembership } }),
       });
       validateGroupSelection(tx, owner, params, decision.wakeRecipients);
+      if (!systemNotice) {
+        const localTargets = [...request.params.recipients, ...(request.params.mentions ?? []), ...decision.wakeRecipients].filter(
+          recipient => recipient.deviceId === tx.world.deviceId && recipient.instanceId === tx.world.instanceId && recipient.worldId === tx.world.worldId,
+        );
+        const blocked = enforceConstraints(constraints, tx, caller, request.commandId, {
+          op: 'send',
+          orgIds: [
+            caller.principal === 'role' ? subjectOrgId(tx, { kind: 'role', id: caller.subjectId }) : undefined,
+            ...localTargets.map(recipient => subjectOrgId(tx, { kind: 'role', id: recipient.roleId })),
+          ],
+          targetIds: localTargets.map(recipient => recipient.roleId),
+        });
+        if (blocked) return blocked;
+      }
       const wakes = decision.wakeRecipients.flatMap(recipient =>
         markMailPending(decision.message, recipient, tx.readRow(mailWakeupRef(recipient))?.version ?? 0).rows);
       return { status: 'received', result: decision.result,
