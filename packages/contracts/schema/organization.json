@@ -255,10 +255,9 @@
       "additionalProperties": false,
       "properties": {
         "name": {"type": "string", "minLength": 1},
-        "model": {"type": "string", "minLength": 1},
         "roleDescription": {"type": "string"}
       },
-      "required": ["name", "model"]
+      "required": ["name"]
     },
     "RoleSettings": {
       "description": "Desired settings. The occupancy records their observed application independently.",

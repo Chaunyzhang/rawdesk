@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { RoleAddress } from '@rawdesk/contracts/base';
-import type { AccountBinding, AccountRegistration, AgentBinding, AgentRef, HarnessSelection, RegisteredAccount } from '@rawdesk/contracts/harness';
+import type { AccountBinding, AccountRegistration, AgentBinding, AgentModelTable, AgentRef, HarnessSelection, RegisteredAccount } from '@rawdesk/contracts/harness';
 
 type AccountReader = {
   readRow(ref: { domain: string; id: string }): { version: number; value: Record<string, unknown> } | undefined;
@@ -108,12 +108,13 @@ export function readAppointmentBinding(tx: AccountReader, role: RoleAddress, sco
   const ref = accountBindingRef(role, scope);
   const appointed = readAgentBinding(tx, role, scope);
   if (!appointed) return { appointed, binding: tx.readRow(ref)?.value as AccountBinding | undefined };
-  const { agent: { execution, driverId }, model, ...placement } = appointed;
+  const { agent: { execution, driverId }, model, reasoningEffort, ...placement } = appointed;
   const id = JSON.stringify([execution.deviceId, execution.instanceId, driverId, ref.id]);
   const route = tx.readRow({ domain: 'occupancy.agentLoginRoute', id });
   const loginRef = route?.version === appointed.version ? route.value.loginRef : undefined;
   const binding: AccountBinding | undefined = typeof loginRef === 'string' ? { ...placement,
-    selection: { accountRef: loginRef, driverId, ...(model !== undefined && { model }) } } : undefined;
+    selection: { accountRef: loginRef, driverId, ...(model !== undefined && { model }),
+      ...(reasoningEffort !== undefined && { reasoningEffort }) } } : undefined;
   return { appointed, binding };
 }
 
@@ -137,9 +138,34 @@ export function accountBindingChange(binding: AccountBinding) {
   return { rows: [rowChange(accountBindingRef(effective.role, effective.scope), effective.version - 1, effective)] };
 }
 
+// An omitted model or effort keeps the previous one for the same Agent and is cleared for another.
 export function selectAccount(selection: HarnessSelection, previous?: HarnessSelection): HarnessSelection {
-  const { model: requested, ...rest } = selection;
+  const { model: requested, reasoningEffort: effort, ...rest } = selection;
   const compatible = !previous?.driverId || !rest.driverId || previous.driverId === rest.driverId;
   const model = requested === undefined && compatible ? previous?.model : requested;
-  return { ...rest, ...(model !== undefined && { model }) };
+  const reasoningEffort = effort === undefined && compatible ? previous?.reasoningEffort : effort;
+  return { ...rest, ...(model !== undefined && { model }), ...(reasoningEffort !== undefined && { reasoningEffort }) };
+}
+
+// What the engine knows about one login's models: the list its Agent reported, and the model it
+// launches when the selection names none. officialDefault is set where a null model still launches a
+// named model (Claude until it can omit the model); otherwise the list's default row applies.
+export type ModelFacts = { table?: AgentModelTable; omitted?: string; officialDefault?: string };
+
+// Applied to the merged selection at every entry that chooses a role's Agent. A model the list knows,
+// by its ID or an alias, is stored as its exact ID. An effort is refused only when it cannot take effect:
+// agy carries the effort in its model ID and takes no effort parameter, and a listed model takes only
+// its listed efforts. A model the list does not know, and a null effort, are accepted.
+export function checkSelection(selection: HarnessSelection, facts?: ModelFacts): HarnessSelection | { invalid: 'reasoningEffort' } {
+  const rows = facts?.table?.state === 'listed' ? facts.table.models : [];
+  const find = (name: string) => rows.find(row => row.model === name || row.aliases?.includes(name));
+  const listed = typeof selection.model === 'string' ? find(selection.model) : undefined;
+  const { reasoningEffort } = selection;
+  if (typeof reasoningEffort === 'string') {
+    if (selection.driverId === 'agy') return { invalid: 'reasoningEffort' };
+    const launched = selection.model === null ? facts?.officialDefault : selection.model ?? facts?.omitted;
+    const row = launched === undefined ? rows.find(model => model.isDefault) : find(launched);
+    if (row && !row.efforts.includes(reasoningEffort)) return { invalid: 'reasoningEffort' };
+  }
+  return listed ? { ...selection, model: listed.model } : selection;
 }
