@@ -22,7 +22,7 @@ import { appointCreatedRole, organizationReadPort } from './organization-command
 import { admitRound } from './admit-round.js';
 import { recordedAssignmentAction, type CollaborationRequest } from './collaboration-ports.js';
 import type { CommandHandler } from './execute.js';
-import type { AuthenticatedCaller, DomainChanges, RowRef, TransactionReader, VersionedRow } from './ports.js';
+import type { AuthenticatedCaller, DomainChanges, RowRef, TransactionReader, VersionedRow, WriteTransaction } from './ports.js';
 import type { ArtifactPort, SessionCallPort, WorkerPort, WorkRequest } from './work-ports.js';
 import { enqueuePeerMail, joinMailChanges as combine, pairedRoute, peerChange, peerFailure, peerLetter, peerManifests,
   type PeerMailServices, type PeerRoute } from './peer-outbox.js';
@@ -176,7 +176,7 @@ function workerPort(services: AssignmentServices) {
       const event = { kind: 'occupancy.closed', eventId: JSON.stringify(['occupancy.closed', request.target.roleId, generation]),
         commandId: request.commandId, target: request.target, data: { occupancyGeneration: generation } };
       return { result: archived.result, changes: combine({ events: [event] }, archived.changes, closeOccupant(tx, request.target, generation),
-        services.sessions.revoke(tx, request.target, generation), leaveGroups(tx, request.target)) };
+        services.sessions.revoke(tx, request.target, generation), leaveGroups(tx as WriteTransaction, request.target)) };
     },
     setDispatch(tx, request) {
       if (!hasRole(tx, request.target)) throw invalid('target.roleId');
@@ -187,8 +187,7 @@ function workerPort(services: AssignmentServices) {
 
 // A closed Worker leaves every group it sat in, so the group no longer posts to it or shows it as a member.
 // Its earlier messages stay; the membership history keeps who was there when.
-function leaveGroups(tx: TransactionReader, role: RoleAddress): DomainChanges {
-  if (!tx.roleGroups) throw new Error('TransactionReader.roleGroups is required');
+function leaveGroups(tx: Pick<WriteTransaction, 'roleGroups' | 'readRow'>, role: RoleAddress): DomainChanges {
   const self = memberKey(asMember(role));
   return { rows: tx.roleGroups(role.roleId).flatMap(conversationId => {
     const row = tx.readRow(membershipRef(conversationId));
@@ -268,7 +267,7 @@ function dispatchAssignment(tx: TransactionReader, request: Omit<LocalDispatch, 
       if (member.kind !== 'role' || (!sameWorld(member, tx.world) && !sameWorld(member, peer.route.target))) continue;
       const { deviceId, instanceId, worldId, subjectId: roleId } = member;
       const role = { deviceId, instanceId, worldId, roleId };
-      if (!participants.some(p => isDeepStrictEqual(p, role))) participants.push(role);
+      if (!isClosedWorker(tx, role) && !participants.some(p => isDeepStrictEqual(p, role))) participants.push(role);
     }
     const original: RemoteAssignmentRef = { assignmentId: dispatch.result.assignmentId, origin, assignee: offeredTo,
       ownershipVersion: 1, participants };
@@ -347,8 +346,9 @@ function returnPeerDelivery(tx: TransactionReader, services: AssignmentServices,
   const attachments = peerManifests(tx, caller, peer, assets);
   const recipients = [...original.participants];
   if (!recipients.some(r => isDeepStrictEqual(r, original.origin.role))) recipients.push(original.origin.role);
+  const addressed = addressedParticipants(recipients, initiator).filter(role => !isClosedWorker(tx, role));
   const letter = peerLetter(tx, commandId, initiator, { ...owner, conversationId: saved.conversationId,
-    messageId: delivery.messageId, body: delivery.body, recipients: addressedParticipants(recipients, initiator), mentions: [original.origin.role],
+    messageId: delivery.messageId, body: delivery.body, recipients: addressed, mentions: [original.origin.role],
     causeKind: 'assignment', causeId: remoteAssignmentKey(original) }, workDirectory(tx, owner, sender.role), { address: route.target }, saved.memberVersion);
   const out = enqueuePeerMail(tx, peer.index, route, { kind: 'delivery', original, delivery: filed, attachments,
     message: { ...letter.message, causeId: original.assignmentId, conversationId: original.origin.conversationId } });

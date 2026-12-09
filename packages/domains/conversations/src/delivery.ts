@@ -94,6 +94,7 @@ type FrozenLetters = Record<string, { state?: string } | undefined>;
 // The per-role transport rows of a letter once every local recipient that owes it as input has consumed it:
 // the receipt with the frozen member version, the in-round delivery and the input binding whose original batch
 // records the consumption. The origin copy of an assignment only files history for a role other than the offered one.
+// A closed temporary Worker takes no further rounds, so its unread deliveries do not hold up whole-letter completion.
 export function consumedTransport(tx: Reader, world: WorldAddress, mail: Message) {
   const assignment = mail.causeId === undefined ? undefined
     : tx.readRow({ domain: 'assignments.assignment', id: mail.causeId })?.value as Assignment | undefined;
@@ -101,7 +102,8 @@ export function consumedTransport(tx: Reader, world: WorldAddress, mail: Message
   const rows: { ref: { domain: string; id: string }; expectedVersion: number }[] = [];
   for (const role of mail.recipients) {
     if (!sameWorld(role, world)) continue;
-    const owed = !origin || isDeepStrictEqual(origin.offeredTo, role);
+    const closedWorker = tx.readRow({ domain: 'organization.worker', id: role.roleId })?.value.archived === true;
+    const owed = !closedWorker && (!origin || isDeepStrictEqual(origin.offeredTo, role));
     const ref = { domain: 'conversations.delivery', id: JSON.stringify([mail.messageId, role.roleId]) };
     const receipt = tx.readRow(ref);
     const value = receipt?.value as RecipientReceipt | undefined;

@@ -179,8 +179,6 @@ export function occupancyHandlers(services: OccupancyCommandPorts) {
       return { domain: wire.params?.kind === 'placement' ? 'organization.role' : 'organization.worker', id: String(wire.target.roleId) };
     } } satisfies Pick<CommandHandler, 'versionedRow'>),
     decide(tx, wire, caller) {
-      if (method === 'occupancy.close' && wire.method === method && wire.params?.kind === 'placement' && wire.expectedVersion === undefined)
-        return placementFailure(wire.commandId, 'INVALID_ARGUMENT', 'expectedVersion');
       if (wire.method !== method || !(method === 'occupancy.start' || method === 'occupancy.replace' ? devicesValidator('#') : validRequest)(wire)) return placementFailure(wire.commandId, 'INVALID_ARGUMENT', 'params');
       return decide(tx, wire as HarnessRequest<Method>, caller);
     } };

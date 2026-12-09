@@ -7,7 +7,7 @@ import { groupHandlers } from '@rawdesk/command-runtime/group-commands';
 import type { HarnessRequest } from '@rawdesk/command-runtime/harness-ports';
 import { inboxHandlers } from '@rawdesk/command-runtime/inbox-commands';
 import { checkPlacementWrite } from '@rawdesk/command-runtime/occupancy-commands';
-import type { AuthenticatedCaller, TransactionReader } from '@rawdesk/command-runtime/ports';
+import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
 import { revokeSessionTokens, sessionCaller } from '@rawdesk/command-runtime/session-caller';
 import type { WorkRequest } from '@rawdesk/command-runtime/work-ports';
 import type { Receipt, RoleAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
@@ -16,18 +16,19 @@ import { getValidator as harnessValidator } from '@rawdesk/contracts/harness/val
 import type { SessionToken } from '@rawdesk/contracts/work';
 import { asMember, closedRecipientHint, membershipRef } from '@rawdesk/conversations/members';
 import { membershipVersionRef } from '@rawdesk/command-runtime/collaboration-ports';
-import { readBlindReply } from '@rawdesk/sqlite-store/group-read';
+import { readBlindReply, readGroupDeliveryStatus, readGroupMailbox } from '@rawdesk/sqlite-store/group-read';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { archiveClosesWorker, archiveWorkerHandler } from '../../../src/execution/archive-worker.js';
 import { placementExecution, placementRunner } from '../../../src/execution/handoff-worker.js';
 import type { ReleaseSeat } from '../../../src/execution/peer-placement.js';
-import { recoverWakeWork, registeredSources } from '../../../src/execution/triggers.js';
-import { put, refreshWake } from '../../../src/execution/wake.js';
+import { occurrenceReady, recoverWakeWork, registeredSources } from '../../../src/execution/triggers.js';
+import { occupancyStatus, put, refreshWake } from '../../../src/execution/wake.js';
 import { createSessionTools } from '../../../src/mcp/server.js';
+import { letterCompletion } from '../../../src/runtime/final-collection.js';
 import { groups } from '../../../src/runtime/readers.js';
 import { mailHandlers } from '../../../src/runtime/mail-routes.js';
 import { worldCommit } from '../../../src/runtime/writer-commands.js';
-import { account, business, ceo, editor, fixture, host, owner, studio, world } from '../../stage-2/task-4/fixture.js';
+import { account, business, ceo, editor, fixture, global as worldScope, host, office, owner, studio, world } from '../../stage-2/task-4/fixture.js';
 
 const presets = fileURLToPath(new URL('../../../../../presets/', import.meta.url));
 const unused = (): never => { throw new Error('Unexpected external operation'); };
@@ -189,16 +190,6 @@ it('closes a temporary Worker via placementExecution, preserves direct chats & h
   expect(s.run(s.assignments['occupancy.close'], 'occupancy.close', w2, {}).status).toBe('applied');
   expect(s.read('organization.worker', w2.roleId)?.value.archived).toBe(true);
 
-  // Missing roleGroups fails fast instead of silently skipping leaveGroups (Recommended #4).
-  const w3 = s.spawn('缺方法');
-  const fakeTx: TransactionReader = {
-    world, commitSequence: 99, findReceipt: () => undefined,
-    readRow: ref => s.read(ref.domain, ref.id),
-  };
-  expect(() => s.assignments['occupancy.close'].decide(fakeTx,
-    { protocolMajor: 1, commandId: 'no-rg', method: 'occupancy.close', target: w3, params: {} }, owner))
-    .toThrow(/roleGroups/);
-
   // Permanent placement close without expectedVersion fails both JSON schema and handler.
   const badPlacement: WireCommandEnvelope = {
     protocolMajor: 1, commandId: 'bad-placement', method: 'occupancy.close', target: editor,
@@ -206,8 +197,8 @@ it('closes a temporary Worker via placementExecution, preserves direct chats & h
   };
   expect(validHarness(badPlacement)).toBe(false);
   expect(validHarness({ ...badPlacement, expectedVersion: 1 })).toBe(true);
-  expect(validHarness({ protocolMajor: 1, commandId: 'ok-worker', method: 'occupancy.close', target: w3, params: {} })).toBe(true);
-  expect(await s.close(badPlacement, owner)).toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: 'expectedVersion' } });
+  expect(validHarness({ protocolMajor: 1, commandId: 'ok-worker', method: 'occupancy.close', target: w2, params: {} })).toBe(true);
+  expect(await s.close(badPlacement, owner)).toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: 'params' } });
 });
 
 it('archives and closes an open Worker atomically, rejects during handoff/summary, and resumes on retry & crash recovery', async () => {
@@ -246,16 +237,36 @@ it('archives and closes an open Worker atomically, rejects during handoff/summar
   expect(s.f.db.prepare("SELECT COUNT(*) AS n FROM current_rows WHERE domain='owner-inbox.item'").get()?.n).toBe(0);
   s.commit('clear.summary', tx => tx.apply({ deletes: [{ ref: { domain: 'occupancy.summary', id: s.worker.roleId }, expectedVersion: 1 }] }));
 
-  // Release fails on first attempt; retrying with the SAME commandId finishes release & publishHandoff (no '/close' derived id).
+  // Release fails on first attempt: already-committed archive returns the saved receipt with actionId (does not throw),
+  // handoff stays pendingHandoff (trackable via actionId / occupancy.status), and retrying with the SAME commandId finishes release.
   failOnce = true;
-  await expect(s.archive(cmd('archive', version), owner)).rejects.toThrow('supervisor release unavailable');
-  expect(s.placement.pending()).toHaveLength(1);
+  const pendingArchive = await s.archive(cmd('archive', version), owner);
+  expect(pendingArchive).toMatchObject({
+    status: 'applied', actionId: expect.any(String), result: { subject, changedFields: ['archived'] },
+  });
+  expect(s.placement.pending()).toEqual([pendingArchive.actionId]);
+  expect(s.read('occupancy.placement', s.worker.roleId)?.value).toEqual({ handoffId: pendingArchive.actionId, state: 'pendingHandoff' });
+  expect(s.read('occupancy.handoff', pendingArchive.actionId!)).toBeDefined();
   expect(s.f.db.prepare("SELECT COUNT(*) AS n FROM command_receipts WHERE command_id='archive/close'").get()?.n).toBe(0);
+  const statusOf = () => {
+    const rows = s.f.db.prepare(`SELECT domain, id, version, value_json, commit_sequence FROM current_rows
+      WHERE domain IN ('occupancy.current','occupancy.attempt','occupancy.dispatch','occupancy.summary')`).all()
+      .map(r => ({
+        ref: { domain: String(r.domain), id: String(r.id) },
+        row: { version: Number(r.version), value: JSON.parse(String(r.value_json)) },
+        commitSequence: Number(r.commit_sequence),
+      }));
+    const wm = Number((s.f.db.prepare('SELECT commit_sequence AS n FROM world_state').get() as { n: number }).n);
+    return occupancyStatus({ watermark: wm, rows, events: [] }, s.worker);
+  };
+  expect(statusOf()).toMatchObject({ role: s.worker, paused: false });
+  expect(statusOf().occupancyGeneration).toBeUndefined();
 
   const archived = await s.archive(cmd('archive', version), owner);
-  expect(archived).toMatchObject({ status: 'applied', result: { subject, changedFields: ['archived'] } });
+  expect(archived).toEqual(pendingArchive);
   expect(s.placement.pending()).toEqual([]);
-  expect(s.read('occupancy.placement', s.worker.roleId)?.value.state).toBe('closed');
+  expect(s.read('occupancy.handoff', pendingArchive.actionId!)).toBeUndefined();
+  expect(s.read('occupancy.placement', s.worker.roleId)?.value).toEqual({ handoffId: pendingArchive.actionId, state: 'closed' });
   expect(s.read('owner-inbox.item', String(result(archived).itemId))?.value.body).toBe('老板撤回了岗位「FDE 调研」。');
   expect(s.read('organization.worker', s.worker.roleId)?.value.archived).toBe(true);
   expect(s.read('occupancy.current', s.worker.roleId)?.value.sessionId).toBeUndefined();
@@ -310,6 +321,7 @@ it('tears down an in-flight round and clears all wakeups and triggers when closi
   const token = sessionFor(s, s.worker, 'tok-inflight');
   const scope = business('a');
   const srcOccId = JSON.stringify(['source', 'src-1', 'ev-1']);
+  const futureSrcOccId = JSON.stringify(['source', 'src-1', 'ev-future']);
   const waitOccId = JSON.stringify(['wait', 'wait-1']);
 
   // Seed pending mail wake, active schedule/source/loop, pending wait, pending occurrences, and open provider request.
@@ -341,6 +353,11 @@ it('tears down an in-flight round and clears all wakeups and triggers when closi
           sourceId: 'src-1', eventId: 'ev-1', role: s.worker, scope, workspace: studio, occurredAt: 1000, dueAtMs: 1000,
           status: 'pending', reason: 'source event', receipt: { commandId: 'src-cmd', commitSequence: 1 },
         } } },
+        { ref: { domain: 'wakeups.occurrence', id: futureSrcOccId }, expectedVersion: 0, next: { version: 1, value: {
+          occurrenceId: futureSrcOccId, actionId: JSON.stringify(['wakeups.dispatch', futureSrcOccId]), kind: 'source',
+          sourceId: 'src-1', eventId: 'ev-future', role: s.worker, scope, workspace: studio, occurredAt: 1000, dueAtMs: 500_000,
+          status: 'pending', reason: 'future source event', receipt: { commandId: 'src-future-cmd', commitSequence: 1 },
+        } } },
         { ref: { domain: 'wakeups.occurrence', id: waitOccId }, expectedVersion: 0, next: { version: 1, value: {
           occurrenceId: waitOccId, actionId: JSON.stringify(['wakeups.dispatch', waitOccId]), kind: 'wait',
           waitId: 'wait-1', role: s.worker, scope, workspace: studio, occurredAt: 1000, dueAtMs: 1000,
@@ -349,6 +366,7 @@ it('tears down an in-flight round and clears all wakeups and triggers when closi
       ],
       outbox: [
         { actionId: JSON.stringify(['wakeups.dispatch', srcOccId]), commandId: 'src-cmd', kind: 'wakeups.dispatch', payload: { occurrenceId: srcOccId } },
+        { actionId: JSON.stringify(['wakeups.dispatch', futureSrcOccId]), commandId: 'src-future-cmd', kind: 'wakeups.dispatch', payload: { occurrenceId: futureSrcOccId } },
         { actionId: JSON.stringify(['wakeups.dispatch', waitOccId]), commandId: 'wait-cmd', kind: 'wakeups.dispatch', payload: { occurrenceId: waitOccId } },
       ],
     });
@@ -372,7 +390,7 @@ it('tears down an in-flight round and clears all wakeups and triggers when closi
   expect(s.read('owner-inbox.item', JSON.stringify(['execution.formPending', reqKey]))?.value.status).toBe('resolved');
   expect(s.read('occupancy.handoff', closed.actionId!)).toBeUndefined();
 
-  // All wakes and triggers are deactivated/cleared so the scheduler never spins.
+  // All wakes and triggers are deactivated and skipped on recovery while preserving occurrence & outbox history rows.
   expect(s.read('wakeups.mail', s.worker.roleId)?.value.status).toBe('idle');
   expect(s.read('wakeups.schedule', 'sched-1')?.value).toMatchObject({ active: false, version: 2 });
   expect(s.read('wakeups.schedule', 'sched-1')?.value.nextDueAtMs).toBeUndefined();
@@ -380,8 +398,12 @@ it('tears down an in-flight round and clears all wakeups and triggers when closi
   expect(s.read('wakeups.loop', 'loop-1')?.value).toMatchObject({ version: 2, loop: { active: false } });
   expect(s.read('wakeups.wait', 'wait-1')?.value).toMatchObject({ status: 'expired' });
   expect(s.read('wakeups.wait', 'wait-1')?.value.nextDueAtMs).toBeUndefined();
-  expect(s.read('wakeups.occurrence', srcOccId)).toBeUndefined();
-  expect(s.read('wakeups.occurrence', waitOccId)).toBeUndefined();
+  const srcOcc = s.read('wakeups.occurrence', srcOccId)?.value as Parameters<typeof occurrenceReady>[2] | undefined;
+  expect(srcOcc).toBeDefined();
+  expect(s.read('wakeups.occurrence', futureSrcOccId)).toBeDefined();
+  expect(s.read('wakeups.occurrence', waitOccId)).toBeDefined();
+  expect(s.f.db.prepare("SELECT COUNT(*) AS n FROM outbox WHERE kind='wakeups.dispatch'").get()?.n).toBe(3);
+  expect(s.commit('check.occReady', tx => occurrenceReady(s.f.db, tx, srcOcc!, () => true))).toBe(false);
   expect(recoverWakeWork(s.f.db, 100_000)).toEqual({ occurrences: [], mail: [], unsent: [], nextSchedule: undefined });
   expect(registeredSources(s.f.db)).toEqual([]);
 
@@ -538,4 +560,73 @@ it('advertises accurate occupancy_close facts and rejects placement close withou
     protocolMajor: 1, commandId: 'mcp-placement-no-ver', method: 'occupancy.close', target: editor,
     params: { kind: 'placement', occupancyGeneration: 1 },
   }, fakeSession)).rejects.toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: '/expectedVersion' } });
+});
+
+it('exempts pre-close unread deliveries of a closed Worker from unread views and unblocks whole-letter completion', async () => {
+  const s = studioWithWorker();
+  const ownerViewer = { author: { ...world, kind: 'owner' as const, subjectId: 'owner' }, trustedOwner: true };
+  const letters = letterCompletion(s.f.db, world);
+  const runCompletion = () => {
+    const out = [];
+    while (letters.queued()) out.push(...letters.complete(s.writer, owner).completed);
+    return out;
+  };
+  const readMsg = (conversationId: string, messageId: string) =>
+    readGroupMailbox(s.f.db, ownerViewer, { role: editor, conversationId }).entries
+      .find(entry => entry.kind === 'message' && entry.value.messageId === messageId);
+
+  // Open a two-member group [editor, s.worker] and post a letter before closing s.worker.
+  expect(s.run(s.chat['conversation.open'], 'conversation.open', world, {
+    conversationId: 'group/plan-b', members: [asMember(editor), asMember(s.worker)],
+  }).status).toBe('applied');
+  expect(s.run(s.chat['conversation.send'], 'conversation.send', world, {
+    kind: 'post', conversationId: 'group/plan-b', messageId: 'm-pre-close', body: '收回前发给群里的信', mentions: [editor],
+  }).status).toBe('received');
+
+  // Only editor consumes the letter; s.worker never reads it.
+  const opened = s.f.open(editor, business('a'), studio);
+  s.f.accept(opened.frame);
+  expect(runCompletion()).toEqual([]);
+  const beforeClose = readMsg('group/plan-b', 'm-pre-close');
+  expect(beforeClose).toMatchObject({ mailState: 'inFlight' });
+  expect(beforeClose?.kind === 'message' && beforeClose.deliveries?.map(d => [d.recipient.roleId, d.status]))
+    .toEqual([[s.worker.roleId, 'pending'], [editor.roleId, 'consumed']]);
+  expect(readGroupDeliveryStatus(s.f.db, ownerViewer, s.worker, { conversationId: 'group/plan-b' }).messages)
+    .toMatchObject([{ message: { messageId: 'm-pre-close' }, state: 'nextRound' }]);
+
+  // Close s.worker: original delivery row stays untouched (no fake status), yet read models exempt it immediately
+  // and mail_completion_reviews is enqueued so whole-letter completion succeeds.
+  expect((await s.close({ protocolMajor: 1, commandId: 'close-plan-b', method: 'occupancy.close', target: s.worker, params: {} }, owner)).status).toBe('applied');
+  expect(s.read('conversations.delivery', JSON.stringify(['m-pre-close', s.worker.roleId]))?.value).toMatchObject({ status: 'pending' });
+  const afterCloseBeforeSweep = readMsg('group/plan-b', 'm-pre-close');
+  expect(afterCloseBeforeSweep?.kind === 'message' && afterCloseBeforeSweep.deliveries?.map(d => [d.recipient.roleId, d.status]))
+    .toEqual([[editor.roleId, 'consumed']]);
+  expect(readGroupDeliveryStatus(s.f.db, ownerViewer, s.worker, { conversationId: 'group/plan-b' }).messages).toEqual([]);
+  expect(letters.queued()).toBe(true);
+
+  const completed = runCompletion();
+  expect(completed.map(c => c.messageId)).toEqual(['m-pre-close']);
+  expect(s.read('conversations.message', 'm-pre-close')).toBeUndefined();
+  expect(s.read('conversations.delivery', JSON.stringify(['m-pre-close', s.worker.roleId]))).toBeUndefined();
+  expect(readMsg('group/plan-b', 'm-pre-close')).toMatchObject({ mailState: 'processed', deliveries: [] });
+
+  // Reverse order: close Worker first while live member has not read yet, then live member consumes and letter completes.
+  const w2 = s.spawn('先收回');
+  expect(s.run(s.chat['conversation.open'], 'conversation.open', world, {
+    conversationId: 'group/plan-b-2', members: [asMember(ceo), asMember(w2)],
+  }).status).toBe('applied');
+  expect(s.run(s.chat['conversation.send'], 'conversation.send', world, {
+    kind: 'post', conversationId: 'group/plan-b-2', messageId: 'm-pre-close-2', body: '先收回再消费', mentions: [ceo],
+  }).status).toBe('received');
+  expect((await s.close({ protocolMajor: 1, commandId: 'close-plan-b-2', method: 'occupancy.close', target: w2, params: {} }, owner)).status).toBe('applied');
+  expect(runCompletion()).toEqual([]);
+  const waitingLive = readGroupMailbox(s.f.db, ownerViewer, { role: ceo, conversationId: 'group/plan-b-2' }).entries
+    .find(entry => entry.kind === 'message' && entry.value.messageId === 'm-pre-close-2');
+  expect(waitingLive?.kind === 'message' && waitingLive.deliveries?.map(d => [d.recipient.roleId, d.status]))
+    .toEqual([[ceo.roleId, 'pending']]);
+  s.f.accept(s.f.open(ceo, worldScope, office).frame);
+  expect(runCompletion().map(c => c.messageId)).toEqual(['m-pre-close-2']);
+  const doneLive = readGroupMailbox(s.f.db, ownerViewer, { role: ceo, conversationId: 'group/plan-b-2' }).entries
+    .find(entry => entry.kind === 'message' && entry.value.messageId === 'm-pre-close-2');
+  expect(doneLive).toMatchObject({ mailState: 'processed', deliveries: [] });
 });

@@ -214,6 +214,18 @@ function createEntryProjector(
   };
   const inbox = inboxViews(tx, [], viewer, (reader, source) => canReadMailSource(db, reader, source));
 
+  const closedWorkerCache = new Map<string, boolean>();
+  function isClosedWorker(role: RoleAddress): boolean {
+    if (!sameWorld(role, dbWorld)) return false;
+    const cached = closedWorkerCache.get(role.roleId);
+    if (cached !== undefined) return cached;
+    const row = rowStmt.get('organization.worker', role.roleId) as { value_json?: unknown } | undefined;
+    const closed = typeof row?.value_json === 'string' &&
+      (JSON.parse(row.value_json) as { archived?: unknown }).archived === true;
+    closedWorkerCache.set(role.roleId, closed);
+    return closed;
+  }
+
   function readDeliveries(messageId: string, recipients: readonly RoleAddress[], expectedVersion?: number): ConversationDelivery[] {
     if (!recipients.length) return [];
     const allowed = new Set<string>();
@@ -231,6 +243,7 @@ function createEntryProjector(
       ]))) {
         continue;
       }
+      if (val.status !== 'consumed' && isClosedWorker(val.recipient)) continue;
       items.push({
         messageId: val.messageId,
         recipient: val.recipient,
@@ -451,6 +464,8 @@ function pendingFilterForChat(roleId: string, conversationId?: string) {
 }
 
 export function mailWakesRole(db: DatabaseSync, role: RoleAddress, mail: Message) {
+  if (sameWorld(readWorldState(db, role), role) &&
+      stored<{ archived?: boolean }>(db, 'organization.worker', role.roleId)?.archived === true) return false;
   if (!roleDelivery(db, role, mail) || stored(db, 'execution.mailSource', mail.messageId)) return false;
   const ref = membershipVersionRef(mail.conversationId, mail.memberVersion);
   const snapshot = stored<MembershipSnapshot>(db, ref.domain, ref.id);
@@ -798,6 +813,8 @@ export function readGroupDeliveryStatus(db: DatabaseSync, viewer: ConversationVi
   if (sameWorld(viewer.author, role)) {
     const dbWorld = readWorldState(db, role);
     const access = createSourceAccess(db, dbWorld, viewer);
+    const closedWorker = sameWorld(dbWorld, role) &&
+      stored<{ archived?: boolean }>(db, 'organization.worker', role.roleId)?.archived === true;
     const key = lookup.commandId === undefined ? 'conversationId' : 'commandId';
     const letters = db.prepare(`SELECT m.value_json AS mail, d.value_json AS delivery,
         e.value_json AS evidence, c.value_json AS correction, a.id AS dispatch_id, a.value_json ->> '$.offeredTo.roleId' AS offered_to
@@ -813,8 +830,10 @@ export function readGroupDeliveryStatus(db: DatabaseSync, viewer: ConversationVi
       if (!isDeepStrictEqual(delivery.recipient, role) || delivery.memberVersion !== mail.memberVersion ||
           !access.mailIsVisible(mail.messageId) ||
           !canReadMailSource(db, viewer, { holder: mail.sender, sourceId: mail.messageId })) continue;
-      if (row.evidence) messages.push(JSON.parse(String(row.evidence)));
-      else if (delivery.status !== 'consumed' && (row.dispatch_id == null || row.offered_to === role.roleId)) {
+      if (row.evidence) {
+        const evidence = JSON.parse(String(row.evidence)) as MessageDelivery;
+        if (!closedWorker || evidence.state === 'consumed') messages.push(evidence);
+      } else if (!closedWorker && delivery.status !== 'consumed' && (row.dispatch_id == null || row.offered_to === role.roleId)) {
         const evidence = queuedDelivery(mail, role);
         messages.push(mailWakesRole(db, role, mail) ? evidence : { ...evidence, state: 'nextRound' });
       }

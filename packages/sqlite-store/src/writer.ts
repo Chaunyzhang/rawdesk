@@ -187,6 +187,15 @@ export function createTransactionEngine(
     AND c.value_json->>'$.kind' IS NOT NULL AND EXISTS (SELECT 1 FROM json_each(c.value_json, '$.members') m
       WHERE m.value->>'$.kind'='role' AND m.value->>'$.subjectId'=? AND m.value->>'$.worldId'=?
         AND m.value->>'$.deviceId'=? AND m.value->>'$.instanceId'=?)`);
+  const enqueueClosedWorkerMailReviews = lazy(db, `INSERT INTO mail_completion_reviews(message_id)
+    SELECT DISTINCT d.value_json ->> '$.messageId' FROM current_rows d
+    WHERE d.domain='conversations.delivery'
+      AND d.value_json ->> '$.recipient.roleId'=?
+      AND d.value_json ->> '$.recipient.worldId'=?
+      AND d.value_json ->> '$.recipient.deviceId'=?
+      AND d.value_json ->> '$.recipient.instanceId'=?
+      AND d.value_json ->> '$.messageId' IS NOT NULL
+    ON CONFLICT DO NOTHING`);
   const edgeRoles = lazy(db, `SELECT e.value AS edge FROM current_rows n, json_each(n.value_json, '$.organization.values.relations') e
     WHERE domain IN ('organization.world','organization.business','organization.role') AND e.value->>'$.relationId'=?`);
   const mappedMsgFull = lazy(db, `SELECT message_id, record_id, holder_device_id, holder_instance_id, source_id, conversation_id,
@@ -593,8 +602,13 @@ export function createTransactionEngine(
               ownerItemExistedBefore.set(ref.id, read.get('owner-inbox.item', ref.id) !== undefined);
             }
             const storedNext = JSON.parse(JSON.stringify(next.value)) as Record<string, unknown>;
+            const closedWorkerTransition = ref.domain === 'organization.worker' && storedNext.archived === true &&
+              readCommitted(ref)?.value.archived !== true;
             putRow.run(ref.domain, ref.id, next.version, JSON.stringify(storedNext), commitSequence);
             stagedRows.set(rowKey(ref.domain, ref.id), { ref, next: { version: next.version, value: storedNext } });
+            if (closedWorkerTransition) {
+              enqueueClosedWorkerMailReviews().run(ref.id, world.worldId, world.deviceId, world.instanceId);
+            }
           }
           for (const { ref, expectedVersion } of changes.deletes ?? []) {
             if (deleteRow.run(ref.domain, ref.id, expectedVersion).changes !== 1) {

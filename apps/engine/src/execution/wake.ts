@@ -232,8 +232,8 @@ export function hasPendingWake(db: DatabaseSync, role: RoleAddress): boolean {
   return readInFlightMailbox(db, role).some(entry => entry.wakes);
 }
 
-// A retired temporary Worker receives no further rounds; clear its mail wake marker,
-// active schedules/sources/loops, pending waits and un-dispatched occurrences so the scheduler never spins.
+// A retired temporary Worker receives no further rounds; mark its mail wake idle and deactivate its
+// schedules/sources/loops and pending waits without deleting wakeups.occurrence or outbox history rows.
 export function clearRetiredWorkerWakes(db: DatabaseSync, tx: WriteTransaction, role: RoleAddress) {
   const mailRef = mailWakeupRef(role);
   const marker = tx.readRow(mailRef);
@@ -264,18 +264,6 @@ export function clearRetiredWorkerWakes(db: DatabaseSync, tx: WriteTransaction, 
     const { nextDueAtMs: _due, ...rest } = wait;
     put(tx, { domain: 'wakeups.wait', id: String(row.id) }, { ...rest, status: 'expired' });
   }
-  const hasOutbox = db.prepare('SELECT 1 FROM outbox WHERE action_id=?');
-  const deletes: { ref: RowRef; expectedVersion: number }[] = [];
-  const outboxDeletes: string[] = [];
-  for (const row of db.prepare(`SELECT id, version, value_json FROM current_rows
-      WHERE domain='wakeups.occurrence' AND value_json ->> '$.status'='pending'
-        AND value_json ->> '$.round' IS NULL AND value_json ->> '$.role.roleId'=?`).all(role.roleId)) {
-    const occ = JSON.parse(String(row.value_json)) as WakeOccurrence;
-    if (!isDeepStrictEqual(occ.role, role)) continue;
-    deletes.push({ ref: occurrenceRef(String(row.id)), expectedVersion: Number(row.version) });
-    if (hasOutbox.get(occ.actionId)) outboxDeletes.push(occ.actionId);
-  }
-  if (deletes.length) tx.apply({ deletes, ...(outboxDeletes.length && { outboxDeletes }) });
 }
 
 // Unconfirmed input stays bound to its original attempt for reconciliation.
