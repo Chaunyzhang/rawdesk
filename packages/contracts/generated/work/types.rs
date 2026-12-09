@@ -948,10 +948,19 @@ pub struct AssignmentView {
     pub graph: Option<TodoGraph>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason_code: Option<RoleNotReadyReason>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub record_id: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remote_original: Option<RemoteAssignmentRef>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_at_ms: Option<i64>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub state: Option<AssignmentState>,
@@ -1275,6 +1284,25 @@ pub struct DispatchParams {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub world_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RoleNotReadyReason {
+    #[serde(rename = "agentUnavailable")]
+    AgentUnavailable,
+
+    #[serde(rename = "loginRequired")]
+    LoginRequired,
+
+    #[serde(rename = "notConnected")]
+    NotConnected,
+
+    #[serde(rename = "quotaExhausted")]
+    QuotaExhausted,
+
+    #[serde(rename = "rateLimited")]
+    RateLimited,
 }
 
 /// Current ownership. The first winning claim and the original return mailbox remain
