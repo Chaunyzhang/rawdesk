@@ -19,7 +19,7 @@
   "applicableFrom": "184d375",
   "proof": {
     "red": "原 #14 的两例实测 205/418 ms（成功回执日志至 Claude queue-operation，现场提交未载）；同机 i14 第二轮 r2-final1（基线 8f23952 加交接改动）20 次引擎收信至代理写入的最近秩 P50 为 113.84 ms。4ad2bf5 开工前该编号 pendingOwner，B 无同号终点强制检查。交接回放删去 stdinWritten 时返回证据错误。",
-    "green": "F11 主线合入 f280e38（原 i14 628763e；候选 4ad2bf5+F11 实测热 P50 66.05 ms / 4eecf60 收口快测 P50 65.18 ms <= 100 ms）：同树交接五次原号与 stdinWritten 时间戳一致，D 切片 20 次与 confirm 口径在 4eecf60 通过。",
+    "green": "F11 主线合入 f280e38（原 i14 628763e；候选 4ad2bf5+F11 实测热 P50 66.05 ms / 4eecf60 收口快测 P50 65.18 ms <= 100 ms）：同树交接五次原号与 stdinWritten 时间戳一致，D 切片 20 次与 confirm 口径在 4eecf60 通过。 Stage-3G G02/G16（G18 合入前 int2）：按 Stage-3G 热路径口径与协调 500 复验；performance-health.json 切换为 s3g-s3（cdd3b983），由 scripts/test-3f-performance.mjs 调对照树自身脚本与 vitest 完成 confirm 对照通过。",
     "capture": "apps/supervisor/test/stage-3/slice-i14/performance-quick.json"
   }
 }

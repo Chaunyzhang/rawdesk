@@ -19,6 +19,6 @@
   "applicableFrom": "184d375",
   "proof": {
     "red": "287affd~1（bb605cb）：无 role-avatars 持久化存储、organization.update 头像字段与 organization.readAvatar 读口，桌面无法保存和恢复岗位头像（注：早于 184d375 world 改名）。",
-    "green": "原修 287affd（i9），4eecf60（F08）D 切片 views.slice.test.ts 实测 PNG 上传、停启 Engine 后按持久化 ref 原字节读回一致；B 用例 task-i9/avatars.test.ts 在 4eecf60 通过。"
+    "green": "原修 287affd（i9），4eecf60（F08）D 切片 views.slice.test.ts 实测 PNG 上传、停启 Engine 后按持久化 ref 原字节读回一致；B 用例 task-i9/avatars.test.ts 在 4eecf60 通过。 Stage-3G G04/G06/G11/G16 在 build/int2 复验头像保存与修订恢复 B 用例通过。"
   }
 }

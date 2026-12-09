@@ -19,6 +19,6 @@
   "applicableFrom": "184d375",
   "proof": {
     "red": "f9093e7~1（628763e）：新建业务岗位及临时 Worker 在创建/派单事务未继承创建者有效任命，导致新建岗位无法开工（注：早于 184d375 company→world 改名）。",
-    "green": "原修 f9093e7（ichain），43412ff（F04）与 9508d0d（del1）清理旧格式后由 task-ichain/appointments.test.ts 与 D 切片 chain.test.ts 在 4eecf60 验证通过。"
+    "green": "原修 f9093e7（ichain），43412ff（F04）与 9508d0d（del1）清理旧格式后由 task-ichain/appointments.test.ts 与 D 切片 chain.test.ts 在 4eecf60 验证通过。 Stage-3G G12/G16 在 build/int2 复验新建节点与临时岗继承创建者任命通过。"
   }
 }
