@@ -1,10 +1,18 @@
 const { createInterface } = require('node:readline');
 const { appendFileSync, readFileSync } = require('node:fs');
-const { join } = require('node:path');
+const { isAbsolute, join, resolve } = require('node:path');
 const { randomUUID } = require('node:crypto');
 
 const codex = process.argv[2] === 'app-server';
-const config = codex ? process.env.CODEX_HOME : process.argv.at(-1);
+// Like agy 1.5.27: --app-data-dir is named relative to $HOME/.gemini, and an absolute one is refused.
+const agyData = () => {
+  const at = process.argv.indexOf('--app-data-dir');
+  if (at < 0) return process.argv.at(-1);
+  const arg = process.argv[at + 1];
+  if (isAbsolute(arg)) { console.error('must not be absolute: ' + arg); process.exit(1); }
+  return resolve(process.env.HOME, '.gemini', arg);
+};
+const config = codex ? process.env.CODEX_HOME : agyData();
 const session = randomUUID(), turn = randomUUID(), permissionId = 101;
 const emit = frame => process.stdout.write(JSON.stringify(codex ? frame : { jsonrpc: '2.0', ...frame }) + '\n');
 let prompt, pending = false;

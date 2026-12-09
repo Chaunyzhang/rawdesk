@@ -70,10 +70,10 @@ export async function claudeAccountStatus(config: Config, cwd: string) {
 
 export async function agyAccountStatus(config: Config, cwd: string, version: string, instanceRoot = cwd) {
   const args = quotaArguments(version);
+  const env = await officialEnvironment('agy', config.configDir, instanceRoot);
   let stdout: string;
   try {
-    ({ stdout } = await run(config.executable, [...args, '--app-data-dir', config.configDir],
-      { cwd, env: await officialEnvironment('agy', config.configDir, instanceRoot), timeout: 5000 }));
+    ({ stdout } = await run(config.executable, args, { cwd, env, timeout: 5000 }));
   } catch (reason) {
     // Generic network failures and an unavailable credential service give no login evidence.
     const result = reason as { code?: number; stdout?: string; stderr?: string };
