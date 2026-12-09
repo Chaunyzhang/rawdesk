@@ -19,6 +19,6 @@
   "applicableFrom": "184d375",
   "proof": {
     "red": "8f67b81~1（4cd2b1f）：仅订阅信箱表变化，轮内工具/发言提交未即时唤醒订阅；6fd7476 在 F08 前 B 测显示 activity.subscribe 未被同岗 roundChanged 唤醒并超时（5000ms）。",
-    "green": "原修 8f67b81（i16），4eecf60（F08）补强 BroadcastChannel 同岗唤醒与 Engine 停启后 activity.subscribe 水位追平；B 用例 subscription.test.ts 与 task-3f-08/field.test.ts 在 4eecf60 通过。"
+    "green": "原修 8f67b81（i16），4eecf60（F08）补强 BroadcastChannel 同岗唤醒与 Engine 停启后 activity.subscribe 水位追平；B 用例 subscription.test.ts 与 task-3f-08/field.test.ts 在 4eecf60 通过。 Stage-3G G10/G11/G16 在 build/int2 复验位置游标与首增量草稿时间戳 B 用例通过。"
   }
 }

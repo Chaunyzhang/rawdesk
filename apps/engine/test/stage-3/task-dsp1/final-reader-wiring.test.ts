@@ -49,7 +49,7 @@ const roleSettings = {
   soul: '岗位人设',
   prompt: '岗位提示',
   skills: [],
-  configurations: [{ name: 'daily', harness: 'claude', model: 'model', reasoningEffort: 'high', roleDescription: '岗位说明' }],
+  configurations: [{ name: 'daily', harness: 'claude', reasoningEffort: 'high', roleDescription: '岗位说明' }],
   selectedConfiguration: 'daily',
 };
 

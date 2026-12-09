@@ -20,7 +20,7 @@
   "applicableFrom": "184d375",
   "proof": {
     "red": "5af573f 的上一版顺序。恢复先封顶层再改名，用同一 Swift 断言复现失败，见 Task-F09 U01-red.log。",
-    "green": "F09 主线合入 4ad2bf5（原修复 5af573f）：同一 Swift B 断言（含 testPublishedFirstTargetRecoversItsSealAndRejectsLinks 与 testResumeMacValidatesBeforeSealing）及 D 切片 install.slice.test.ts 在 4eecf60 通过。"
+    "green": "F09 主线合入 4ad2bf5（原修复 5af573f）：同一 Swift B 断言（含 testPublishedFirstTargetRecoversItsSealAndRejectsLinks 与 testResumeMacValidatesBeforeSealing）及 D 切片 install.slice.test.ts 在 4eecf60 通过。 Stage-3G G16 在 build/int2 复验 B 用例通过。"
   },
   "platforms": [
     "darwin"

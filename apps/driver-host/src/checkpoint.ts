@@ -7,6 +7,7 @@ import type { FormPending, HostSession, LiveRound, RoleAddress, RoundOpenedV2, R
 import type { HarnessReport, SendEvidence } from '@rawdesk/contracts/harness';
 import type { InstanceAddress, TreeOutput } from '@rawdesk/contracts/tree';
 import { usageEpoch, type ClaudeRound, type ModelUsageSnapshot, type ResultUsage, type RoundReport } from '@rawdesk/driver-claude/events';
+import type { ActivityOwners, SelfWake } from '@rawdesk/driver-claude/control';
 
 export type ProtocolMapping = string | number | boolean | null | ProtocolMapping[] | { [key: string]: ProtocolMapping };
 
@@ -41,8 +42,11 @@ export interface SessionCheckpoint {
   admission?: { requestId: string; digest: string; permit: RoundPermit; receipt: SendEvidence; platformBudgetPending?: true;
     opened?: Omit<RoundOpenedV2, 'header'> };
   // Claude's existing active.live and its SDK mappings stay in their original location.
-  childPermissions?: Record<string, { child: import('@rawdesk/contracts/driver').SubagentRef; target: LiveRound['target']; permit: RoundPermit;
-    toolCallId: string; parameterDigest: string }>;
+  // Keyed by JSON.stringify([attemptId, vendorRequestId]). agy entries have no kind.
+  childPermissions?: Record<string, AgyChildPermission | ClaudeChildRequest>;
+  selfWake?: SelfWake;
+  // Written by the Claude translator alongside the raw cursor.
+  activityOwners?: ActivityOwners;
   runningOpening?: Omit<RoundOpenedV2, 'header'>;
   protocolRound?: LiveRound;
   children?: import('./child-observations.js').ChildIndex;
@@ -52,6 +56,46 @@ export interface SessionCheckpoint {
   commands?: { id: string; key: string; digest: string; receipt: SendEvidence }[];
   extraReports?: { id: string; report: WithoutHeader<ExtraReport>; order: number }[];
   reportOrder?: number;
+}
+
+type SubagentRef = import('@rawdesk/contracts/driver').SubagentRef;
+export interface AgyChildPermission { kind?: undefined; child: SubagentRef; target: LiveRound['target']; permit: RoundPermit;
+  toolCallId: string; parameterDigest: string }
+// A Claude callback that no live round owns: a background subagent's call after its round ended,
+// or the CLI's own turn. PreToolUse (R1) and its later can_use_tool (R2) share the tool call ID.
+export interface ClaudeChildRequest {
+  kind: 'claudePreToolUse' | 'claudeCanUseTool';
+  // waiting: the vendor callback is unanswered. admitted: R1 answered allow, its tool may still run.
+  // denied: the host refuses it without asking the engine.
+  state: 'waiting' | 'admitted' | 'denied';
+  target: LiveRound['target'];
+  vendorRequestId: string;
+  toolCallId: string;
+  toolName: string;
+  parameterDigest: string;
+  // An allowed direct git/gh call: the digest of the wrapper's rewritten input its can_use_tool carries.
+  updatedDigest?: string;
+  child?: SubagentRef;
+  topChild?: string;
+  permit?: RoundPermit;
+  cwd?: string;
+  deadlineMs?: number;
+  reason?: import('./subagent-text.js').DenyCode;
+}
+export const childRequestKey = (target: LiveRound['target'], vendorRequestId: string) =>
+  JSON.stringify([target.round.attemptId, vendorRequestId]);
+export function claudeRequests(state: Pick<SessionCheckpoint, 'childPermissions'>) {
+  return Object.entries(state.childPermissions ?? {}).flatMap(([key, entry]) =>
+    entry.kind ? [[key, entry] as [string, ClaudeChildRequest]] : []);
+}
+// Remove one callback entry; an empty map is removed too, so an idle checkpoint has no field.
+export function dropChildRequest(state: Pick<SessionCheckpoint, 'childPermissions'>, key: string) {
+  if (!state.childPermissions) return;
+  delete state.childPermissions[key];
+  if (!Object.keys(state.childPermissions).length) delete state.childPermissions;
+}
+export function waitingClaudeHook(state: Pick<SessionCheckpoint, 'childPermissions'>) {
+  return claudeRequests(state).some(([, entry]) => entry.state === 'waiting');
 }
 
 export function liveRound(state: SessionCheckpoint) { return state.active?.live ?? state.protocolRound; }
@@ -194,6 +238,13 @@ export function reconcileResultUsage(state: SessionCheckpoint, consumptionId: st
   if (!previous || (previous.resultIndex !== undefined && current.resultIndex !== undefined &&
       current.resultIndex !== previous.resultIndex + 1)) return [];
   return differences(consumptionId, previous, { ...snapshot, basis, sourceSequence, previousSourceId: previous.sourceId }) ?? [];
+}
+
+// With no attempt open, the next result's difference must not include this one.
+export function advanceResultBaseline(state: SessionCheckpoint, current: ResultUsage | undefined) {
+  if (!current) { delete state.previousResultUsage; return; }
+  const { basis, sourceSequence, ...snapshot } = current;
+  state.previousResultUsage = snapshot;
 }
 
 export function enqueue(state: SessionCheckpoint, reports: RoundReport[]) {

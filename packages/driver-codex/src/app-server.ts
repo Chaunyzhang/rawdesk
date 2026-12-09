@@ -31,6 +31,11 @@ export async function initializeCodex(io: CodexStdio) {
 }
 export type ThreadSettings = { cwd: string; model?: string; baseInstructions: string;
   skillPaths: readonly string[]; roleMcp: { name: string; url: string } };
+export class CodexResumeRefused extends Error {
+  constructor(readonly reason: 'sessionMismatch', readonly sourceRef: string, message = 'Codex resumed a different thread') {
+    super(message);
+  }
+}
 export async function openCodexThread(io: CodexStdio, settings: ThreadSettings, resumeId?: string) {
   const { roleMcp, skillPaths } = settings;
   const baseInstructions = [settings.baseInstructions, ...skillPaths].join('\n');
@@ -41,7 +46,7 @@ export async function openCodexThread(io: CodexStdio, settings: ThreadSettings, 
   });
   const thread = fields(result.thread);
   const threadId = string(thread.id);
-  if (resumeId && threadId !== resumeId) throw Error('Codex resumed a different thread');
+  if (resumeId && threadId !== resumeId) throw new CodexResumeRefused('sessionMismatch', evidence.sourceRef);
   return { threadId, persisted: typeof thread.path === 'string' && thread.path.length > 0, history: Array.isArray(thread.turns) ? thread.turns : [], evidence,
     cliVersion: thread.cliVersion, model: result.model, cwd: result.cwd, sandbox: result.sandbox,
     approvalPolicy: result.approvalPolicy, approvalsReviewer: result.approvalsReviewer };
@@ -122,7 +127,9 @@ export class CodexAppServer implements TrustedExecutionPort {
   private readonly awaitingBinding: { frame: Fields; evidence: Evidence }[] = [];
   account?: AccountSnapshot;
   constructor(private readonly io: CodexStdio, private readonly host: CodexHost,
-    readonly threadId: string, origin: 'start' | 'resume', checkpoint?: MeterCheckpoint, private threadModel?: string) {
+    readonly threadId: string, origin: 'start' | 'resume', checkpoint?: MeterCheckpoint, private threadModel?: string,
+    // The selected reasoning effort. turn/start takes it; thread/start and thread/resume have no such field.
+    private readonly effort?: string) {
     if (checkpoint && checkpoint.threadId !== threadId) throw Error('Codex checkpoint thread mismatch');
     this.meter = new CodexMeter(checkpoint ?? { threadId }, origin === 'start');
   }
@@ -316,7 +323,7 @@ export class CodexAppServer implements TrustedExecutionPort {
     if (intent.kind === 'submit') {
       this.starting++;
       try {
-        const { result, evidence } = await this.io.request('turn/start', { threadId, input }, requestId);
+        const { result, evidence } = await this.io.request('turn/start', { threadId, input, ...(this.effort && { effort: this.effort }) }, requestId);
         const opened = { ...target, vendorRoundId: string(fields(result.turn).id) };
         this.host.bindTurn({ target: opened, consumptionId: frame.permit.consumptionId,
           ...(this.threadModel && { model: this.threadModel }) });

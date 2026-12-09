@@ -17,7 +17,7 @@ import { localIpcPath, localFailure } from '@rawdesk/device-transport/local';
 import type { openDevInstance } from './dev-instance.js';
 import { attachDriver } from './host-reconnect.js';
 import { hostStreams } from './host-streams.js';
-import type { hostTools } from './host-tools.js';
+import { sameSeat, type hostTools } from './host-tools.js';
 import type { hostTrees } from './host-trees.js';
 import { readRecord } from './inventory.js';
 import type { WriterCall } from './runtime/engine-control.js';
@@ -155,9 +155,8 @@ export function hostSessions(deps: {
         throw error;
       }
     }
-    if (previous && isDeepStrictEqual(previous.open.permit.binding.round, open.permit.binding.round)) {
-      tools.adopt(previous, current);
-    }
+    // The next round on the same seat inherits the calls of the last one, including its background subagents'.
+    if (previous && sameSeat(previous.open.permit.binding.round, open.permit.binding.round)) tools.adopt(previous, current);
     if (!previous) {
       const bridge = createServer(peer => {
         peer.on('error', () => peer.destroy());

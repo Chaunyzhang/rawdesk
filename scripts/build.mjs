@@ -44,8 +44,10 @@ function publishFixtureExecutable(source, destination) {
 
 const updaterScratch = join(root, 'apps/supervisor/target/test/stage-3/task-6/updater');
 const keyAgentFixture = join(root, 'packages/system-integrations/target/test/task-s1owner');
+const wireFixture = join(root, 'packages/contracts/target/test/task-6');
 const fixtures = {
   'pressure-proof': join(root, 'apps/tree-proxy/target', process.platform === 'win32' ? 'pressure-proof.exe' : 'pressure-proof'),
+  'task6-wire-proof': join(wireFixture, process.platform === 'win32' ? 'task6-wire-proof.exe' : 'task6-wire-proof'),
   'confirmation-proof': join(keyAgentFixture, 'confirmation-proof'),
   'key-agent-build': join(keyAgentFixture, '.build/debug'),
   'updater-build': join(updaterScratch, 'build/debug'),
@@ -116,6 +118,16 @@ export function buildTestFixtures() {
   if (!harness) throw Error('Cargo did not emit the tree-proxy proof executable');
   mkdirSync(target, { recursive: true });
   publishFixtureExecutable(harness, fixtures['pressure-proof']);
+
+  const wireOutput = execFileSync('cargo', ['build', '--locked', '--manifest-path',
+    'packages/contracts/test/task-6/wire-peer/Cargo.toml', '--message-format=json'], {
+    cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'],
+  });
+  const wireExe = wireOutput.trim().split('\n').map(line => JSON.parse(line))
+    .find(message => message.executable && message.target?.name === 'task6-wire-proof')?.executable;
+  if (!wireExe) throw Error('Cargo did not emit the task6-wire-proof executable');
+  mkdirSync(wireFixture, { recursive: true });
+  publishFixtureExecutable(wireExe, fixtures['task6-wire-proof']);
 
   if (process.platform !== 'darwin') return;
   const pkg = join(root, 'packages/system-integrations');

@@ -20,6 +20,6 @@
   "applicableFrom": "184d375",
   "proof": {
     "red": "8f67b81~1（4cd2b1f）：轮活动投影缺少独立的 speechSource 来源归类；且 F08 4eecf60 前 6fd7476 在多段同文本及 memory.original 与 finalEvidence 重复时缺端到端去重断言（早期契约早于 184d375 world 改名）。",
-    "green": "原修 8f67b81（i16），08800c4（i18）分清 reply/message，4eecf60（F08）补强去重并在 task-i16/round-updates.test.ts、task-3f-08/field.test.ts 及 D 切片通过。"
+    "green": "原修 8f67b81（i16），08800c4（i18）分清 reply/message，4eecf60（F08）补强去重并在 task-i16/round-updates.test.ts、task-3f-08/field.test.ts 及 D 切片通过。 Stage-3G G06/G11/G16 在 build/int2 复验 reply/message/action 分源及原件去重 B 用例通过。"
   }
 }

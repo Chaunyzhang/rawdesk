@@ -124,10 +124,10 @@ describe('ORG1 domain schemas and preset isolation (#20 / #22 / NamedConfigurati
   });
 
   it('removes harness and reasoningEffort from NamedConfiguration', () => {
-    expect(validateNamedConfig({ name: '日常', model: 'm-1', roleDescription: '处理日常' })).toBe(true);
-    expect(validateNamedConfig({ name: '极简', model: 'm-2' })).toBe(true);
-    expect(schemaPaths(validateNamedConfig, { name: '旧1', harness: 'codex', model: 'm-1' })).toContain(':additionalProperties:harness');
-    expect(schemaPaths(validateNamedConfig, { name: '旧2', model: 'm-1', reasoningEffort: 'high' })).toContain(
+    expect(validateNamedConfig({ name: '日常', roleDescription: '处理日常' })).toBe(true);
+    expect(validateNamedConfig({ name: '极简' })).toBe(true);
+    expect(schemaPaths(validateNamedConfig, { name: '旧1', harness: 'codex' })).toContain(':additionalProperties:harness');
+    expect(schemaPaths(validateNamedConfig, { name: '旧2', reasoningEffort: 'high' })).toContain(
       ':additionalProperties:reasoningEffort',
     );
   });

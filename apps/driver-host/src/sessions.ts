@@ -9,9 +9,10 @@ import { checkExecutionFrame, checkOpenRound, isSpeechDraft, openRoundDigest, ty
 import type { FrameHeader, ProcessIdentity, StreamACK, TreeChallenge, TreeIdentityReport, TreeOutput } from '@rawdesk/contracts/tree';
 import { verifyTreeIdentity, type TreeInventoryIdentity } from '@rawdesk/process-platform/process-identity';
 import type { PreToolRound } from '@rawdesk/driver-claude/pre-tool';
-import { CheckpointFile, enqueue, enqueueHarnessReport, liveRound, type ProtocolMapping, type SeatBinding, type SessionCheckpoint } from './checkpoint.js';
+import { CheckpointFile, claudeRequests, enqueue, enqueueHarnessReport, liveRound, waitingClaudeHook, type ProtocolMapping, type SeatBinding, type SessionCheckpoint } from './checkpoint.js';
 import { checkHeader, EngineLink, type EngineConnection } from './engine-link.js';
 import { HostedSession, openOnce, type PreparedOpen } from './session.js';
+import { CodexResumeRefused } from '@rawdesk/driver-codex/app-server';
 import { NativeResumeRefused } from './vendor-adapter.js';
 
 type IssuedOpen = Parameters<typeof checkOpenRound>[2];
@@ -174,8 +175,7 @@ function belongsToSeat(round: D.RoundRef, seat: SeatBinding) {
 // The vendor refused the original session before any input was sent. Name the
 // refusal at this boundary so the executor can return it in a notSent receipt.
 function resumeRefusal(error: unknown) {
-  const kind = error instanceof NativeResumeRefused ? error.reason :
-    error instanceof Error && error.message === 'Codex resumed a different thread' ? 'sessionMismatch' : undefined;
+  const kind = error instanceof NativeResumeRefused || error instanceof CodexResumeRefused ? error.reason : undefined;
   return kind ? new Error('Resume refused: ' + kind) : error;
 }
 
@@ -198,9 +198,13 @@ class SessionEndpoint {
 
   approvalChanged(connection: EngineConnection, header: FrameHeader, request: VendorInvocation) {
     this.protocol.engine.require(connection, header);
-    const live = liveRound(this.store.snapshot());
-    if (!this.protocol.approvalChanged || !live || !equal(live.target, request.target) ||
-        !live.pendingRequests.some(item => item.vendorRequestId === request.vendorRequestId && item.toolCallId === request.toolCallId)) {
+    const state = this.store.snapshot();
+    const live = liveRound(state);
+    // A background subagent's PreToolUse still waits on its ended round.
+    const child = claudeRequests(state).some(([, entry]) => entry.kind === 'claudePreToolUse' && entry.state === 'waiting' &&
+      equal(entry.target, request.target) && entry.vendorRequestId === request.vendorRequestId && entry.toolCallId === request.toolCallId);
+    if (!this.protocol.approvalChanged || (!child && (!live || !equal(live.target, request.target) ||
+        !live.pendingRequests.some(item => item.vendorRequestId === request.vendorRequestId && item.toolCallId === request.toolCallId)))) {
       throw new Error('No matching live permission callback');
     }
     // This is a wakeup. The original callback re-reads the world's decision.
@@ -208,8 +212,11 @@ class SessionEndpoint {
   }
 
   hasPendingHook() {
-    const round: PreToolRound | undefined = this.store.snapshot().active;
-    return !!round?.preToolUse?.some(hook => round.live.pendingRequests.some(item => item.vendorRequestId === hook.vendorRequestId));
+    const state = this.store.snapshot();
+    const round: PreToolRound | undefined = state.active;
+    // A subagent's answered PreToolUse can still be running its tool; only an unanswered callback holds the CLI.
+    return !!round?.preToolUse?.some(hook => round.live.pendingRequests.some(item => item.vendorRequestId === hook.vendorRequestId)) ||
+      waitingClaudeHook(state);
   }
 
   open(connection: EngineConnection, input: OpenRound) {
@@ -246,7 +253,8 @@ class SessionEndpoint {
       if (intent.kind === 'stopSubagent') return Object.values(state.children ?? {}).find(entry => !entry.ended && entry.permit &&
         equal(entry.child, intent.child) && equal(entry.target, frame.target) && frame.originalRequestId === entry.child.taskId);
       const record = state.childPermissions?.[childKey];
-      if (intent.kind !== 'permissionReply' || !record || !equal(intent.child, record.child) || !equal(frame.target, record.target) ||
+      // A Claude entry answers through its SDK callback, never through a reply frame.
+      if (intent.kind !== 'permissionReply' || !record || record.kind !== undefined || !equal(intent.child, record.child) || !equal(frame.target, record.target) ||
           record.toolCallId !== intent.toolCallId || record.parameterDigest !== frame.parameterDigest) return;
       return record;
     };

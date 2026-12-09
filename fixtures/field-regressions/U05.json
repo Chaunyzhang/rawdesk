@@ -7,7 +7,7 @@
   "owner": "F08",
   "b": {
     "path": "packages/sqlite-store/test/stage-2/task-i45/inbox-time.test.ts",
-    "name": "reads legacy inbox rows and timestamps changes even when written in the old row format"
+    "name": "timestamps inbox items written without optional times across read, reopen and update"
   },
   "assertion": "已有，收件项创建时间在重读后保持首次提交时间。",
   "d": "读侧（apps/engine/test/slice-3f-08/views.slice.test.ts），建项后重启并核相同创建时间。",
@@ -19,6 +19,6 @@
   "applicableFrom": "184d375",
   "proof": {
     "red": "62e994e~1（e71093d）：owner-inbox 尚未持久化 createdAtMs/updatedAtMs 触发器与投影字段，重开收件项无法显示初次提交时间（注：早于 184d375 改名）。",
-    "green": "原修 62e994e，573bb36（del2）将触发器合入 world.sql 并保留现状测试、4eecf60（F08）D 切片核停启 Engine 后 createdAtMs 不变；B 用例 inbox-time.test.ts（含 close + openRuntimeDatabase 重开）在 4eecf60 通过。"
+    "green": "原修 62e994e，573bb36（del2）将触发器合入 world.sql 并保留现状测试、4eecf60（F08）D 切片核停启 Engine 后 createdAtMs 不变；B 用例 inbox-time.test.ts（含 close + openRuntimeDatabase 重开）在 4eecf60 通过。 Stage-3G G16（G18 合入前 int2）将用例与样例统一为 raw / owner/raw，在 build/int2 复验缺失 createdAtMs/updatedAtMs 行经触发器与重开后补全通过。"
   }
 }

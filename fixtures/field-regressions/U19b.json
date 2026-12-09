@@ -20,6 +20,6 @@
   "applicableFrom": "184d375",
   "proof": {
     "red": "f9093e7~1（628763e）：世界级派单给仅在业务内任命的 PM 时，开轮只在来信 world 范围查找任命并报 missing 长期 queued（注：早于 184d375 company→world 改名）。",
-    "green": "原修 f9093e7（ichain），43412ff（F04）写入独立 B 用例 task-3f-04/appointments.test.ts（U19b 016 world mail）、ea29b4d（F05）接通恢复与 9508d0d（del1）更新夹具，在 4eecf60 通过。"
+    "green": "原修 f9093e7（ichain），43412ff（F04）写入独立 B 用例 task-3f-04/appointments.test.ts（U19b 016 world mail）、ea29b4d（F05）接通恢复与 9508d0d（del1）更新夹具，在 4eecf60 通过。 Stage-3G G12/G16 在 build/int2 复验 world/node 派单按有效任命开轮通过。"
   }
 }

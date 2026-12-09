@@ -13,7 +13,7 @@ import { approvalFor, approvalIdFor, approvalRef, consume, rules, matchesRule } 
 import { checkHarnessCaller, type HarnessRequest } from '@rawdesk/command-runtime/harness-ports';
 import type { CommandHandler } from '@rawdesk/command-runtime/execute';
 import { currentHandoff, currentWriter } from '@rawdesk/command-runtime/activation';
-import { recheckManagedApproval, interceptManagedAction, refreshManagedApproval, type LiveManagedAction } from '@rawdesk/command-runtime/managed-action';
+import { childRequestLiveness, recheckManagedApproval, interceptManagedAction, refreshManagedApproval, type LiveManagedAction } from '@rawdesk/command-runtime/managed-action';
 import type { DomainChanges, TransactionReader, WriteTransaction } from '@rawdesk/command-runtime/ports';
 import type { AuthenticatedRoundLink } from '@rawdesk/command-runtime/round-ports';
 import type { ActionResult, ApprovalDecision, ManagedAction } from '@rawdesk/contracts/approval';
@@ -159,12 +159,40 @@ export function closeProviderRequests(db: DatabaseSync, tx: TransactionReader, a
   for (const request of requests) {
     if (request.form) rows.push(...resolvedForm(tx, String(request.id)));
     if (typeof request.action === 'string') {
-      if (nativePermission(tx, request.action)?.child) continue;
+      if (nativePermission(tx, request.action)?.child || liveChildRequest(tx, request.action)) continue;
       const id = approvalIdFor(request.action);
       if (tx.readRow(approvalRef(id))) rows.push(...(refreshManagedApproval(tx, id, () => undefined, nowMs).rows ?? []));
     }
   }
   return rows;
+}
+
+// A hook-based background subagent (no reply header) keeps its card after its round's terminal while it runs.
+export function liveChildRequest(tx: Pick<TransactionReader, 'world' | 'readRow'>, actionId: string) {
+  const request = (tx.readRow({ domain: 'approvals.action', id: actionId })?.value as ManagedAction | undefined)?.binding.request;
+  if (request?.kind !== 'vendor' || !request.target || !request.vendorRequestId) return false;
+  // With the action, an acknowledged call that consumed its approval is still running.
+  const child = childRequestLiveness(tx, request.target, request.vendorRequestId, actionId);
+  return !!child && 'attempt' in child;
+}
+
+// The CLI's own turn after round A ended is metered on A from whichever host now serves the
+// seat. That host was witnessed on the seat's current attempt, not on A. Accept it on the same
+// tree and vendor process, and record it under A's original host session.
+export function endedRoundMeterSession(tx: TransactionReader, link: AuthenticatedRoundLink, report: D.UsageReport) {
+  const { round } = report.target;
+  const id = round.attemptId;
+  const original = tx.readRow(sessionRef(id))?.value as D.HostSession | undefined;
+  if (!original || !equal(original.tree, report.session.tree) || original.vendorInstanceId !== report.session.vendorInstanceId ||
+      !tx.readRow(attemptRef(id))?.value.terminalSourceId || witnessedProviderSession(tx, id, report.session)) return;
+  const holder = tx.readRow({ domain: 'occupancy.current', id: round.role.roleId })?.value;
+  const serving = holder?.attemptId;
+  if (!holder || typeof serving !== 'string' || serving === id || !equal(holder.role, round.role) || holder.sessionId !== round.sessionId ||
+      holder.occupancyGeneration !== round.occupancyGeneration || !equal(tx.readRow(intentRef(serving))?.value.tree, original.tree) ||
+      !currentRoundLink(tx, serving, link) ||
+      // A host handshaken for the next round may flush this reading before that round reports its opening.
+      !(witnessedProviderSession(tx, serving, report.session) || confirmedProviderHost(tx, serving, report.session))) return;
+  return original;
 }
 
 // Index the original observation; the approval, decision and consumption still belong to the action ledger.

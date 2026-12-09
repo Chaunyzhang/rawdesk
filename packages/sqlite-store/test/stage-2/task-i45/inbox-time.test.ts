@@ -11,9 +11,9 @@ import { openRuntimeDatabase } from '@rawdesk/sqlite-store/writer-epoch';
 
 const world = { worldId: 'publisher', deviceId: 'device', instanceId: 'instance' };
 const owner = { ...world, kind: 'owner' as const, subjectId: 'owner' };
-const sourceRole = { ...world, roleId: 'ceo' };
+const sourceRole = { ...world, roleId: 'raw' };
 
-it('reads legacy inbox rows and timestamps changes even when written in the old row format', () => {
+it('timestamps inbox items written without optional times across read, reopen and update', () => {
   const directory = mkdtempSync(join(tmpdir(), 'rawdesk-inbox-time-'));
   const path = join(directory, 'world.sqlite');
   let db: DatabaseSync | undefined;
@@ -22,7 +22,7 @@ it('reads legacy inbox rows and timestamps changes even when written in the old 
     expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(worldSchemaVersion);
 
     const untimed: InboxItem = { itemId: 'new', kind: 'runtime.failed', sourceId: 'new',
-      body: '历史变更', scope: 'node', worldId: world.worldId, scopeId: 'print', visibility: 'node', status: 'open', sourceRole, conversationId: 'owner/ceo' };
+      body: '历史变更', scope: 'node', worldId: world.worldId, scopeId: 'print', visibility: 'node', status: 'open', sourceRole, conversationId: 'owner/raw' };
     const dated: InboxItem = { ...untimed, itemId: 'dated', sourceId: 'dated',
       createdAtMs: 1_700_000_000_000, updatedAtMs: 1_700_000_000_100 };
     function put(item: InboxItem, sequence: number) {
