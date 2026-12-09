@@ -7,7 +7,8 @@ const table: AgentModelTable = { state: 'listed', observedAtMs: 1, sourceRef: 'c
   { model: 'claude-sonnet-x', aliases: ['sonnet'], efforts: ['low', 'high'], isDefault: true },
   { model: 'claude-haiku-x', aliases: ['haiku'], efforts: [] },
 ] };
-const claude: ModelFacts = { table, omitted: 'sonnet', officialDefault: 'sonnet' };
+// The login's profile names haiku, which is not the list's default row.
+const claude: ModelFacts = { table, omitted: 'haiku' };
 const codex: ModelFacts = { table: { ...table, models: [
   { model: 'gpt-x', efforts: ['medium', 'xhigh'], isDefault: true }, { model: 'gpt-mini', efforts: ['low'] }] } };
 const pick = (selection: Partial<HarnessSelection>, facts?: ModelFacts) =>
@@ -65,14 +66,14 @@ it('refuses a kept effort the newly named model does not take, and keeps it wher
     .toMatchObject({ model: 'claude-sonnet-x', reasoningEffort: 'high' });
 });
 
-it('checks an omitted or null model against the model that actually launches', () => {
-  // Claude launches its profile model for both; the profile names sonnet.
+it('checks a null model against the list default row and an omitted model against the profile model', () => {
+  // For null every vendor, Claude included, picks its own model: the row the list marks as default.
   expect(pick({ model: null, reasoningEffort: 'high' }, claude)).toMatchObject({ model: null, reasoningEffort: 'high' });
   expect(pick({ model: null, reasoningEffort: 'medium' }, claude)).toEqual(refused);
-  expect(pick({ reasoningEffort: 'medium' }, { ...claude, omitted: 'haiku' })).toEqual(refused);
-  // Null reads the official-default model even where an omitted model would launch another.
-  expect(pick({ model: null, reasoningEffort: 'high' }, { ...claude, omitted: 'haiku' })).toMatchObject({ reasoningEffort: 'high' });
-  // Codex picks its own default for null and for an omitted official-default profile: the list's default row.
+  // An omitted model launches the profile model, haiku, which takes no effort.
+  expect(pick({ reasoningEffort: 'high' }, claude)).toEqual(refused);
+  expect(pick({ reasoningEffort: null }, claude)).toMatchObject({ reasoningEffort: null });
+  // Codex likewise, and an official-default profile leaves an omitted model to the list's default row.
   expect(pick({ driverId: 'codex', model: null, reasoningEffort: 'xhigh' }, codex)).toMatchObject({ reasoningEffort: 'xhigh' });
   expect(pick({ driverId: 'codex', model: null, reasoningEffort: 'low' }, codex)).toEqual(refused);
   expect(pick({ driverId: 'codex', reasoningEffort: 'low' }, { ...codex, omitted: 'gpt-mini' })).toMatchObject({ reasoningEffort: 'low' });
