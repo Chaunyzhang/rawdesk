@@ -89,18 +89,29 @@ it('reattaches to the running CLI without --model for the official default and w
   const cwd = home();
   for (const model of [undefined, 'claude-sonnet-x']) {
     const output = new PassThrough({ objectMode: true });
+    const queriesBefore = queries.length;
     spawned.length = 0;
-    const attached = attachClaude({ executable: process.execPath, cwd, systemPrompt: 'prompt', ...(model && { model }) }, 'session', {
-      tree, header, output: output as AsyncIterable<TreeOutput>, write: async () => {}, acknowledge: async () => {},
-      detach: async () => { output.end(); }, hasUnreadOutput: () => false,
-    }, {
-      hooks: { PreToolUse: [{ hooks: [] }] }, record: async () => [], permission: async () => null, answered: async () => {}, disconnected: () => {}, io: work => work(),
-    });
-    void attached.initialized.catch(() => {});
-    await vi.waitFor(() => expect(spawned).toHaveLength(1));
-    expect(flags(spawned[0]!, '--model')).toEqual(model ? ['--model=' + model] : []);
-    queries.pop()!.close();
-    await attached.detach();
-    await attached.finished.catch(() => {});
+    let attached: ReturnType<typeof attachClaude> | undefined;
+    try {
+      attached = attachClaude({ executable: process.execPath, cwd, systemPrompt: 'prompt', ...(model && { model }) }, 'session', {
+        tree, header, output: output as AsyncIterable<TreeOutput>, write: async () => {}, acknowledge: async () => {},
+        detach: async () => { output.end(); }, hasUnreadOutput: () => false,
+      }, {
+        hooks: { PreToolUse: [{ hooks: [] }] }, record: async () => [], permission: async () => null, answered: async () => {}, disconnected: () => {}, io: work => work(),
+      });
+      void attached.initialized.catch(() => {});
+      await vi.waitFor(() => expect(spawned).toHaveLength(1));
+      expect(flags(spawned[0]!, '--model')).toEqual(model ? ['--model=' + model] : []);
+    } finally {
+      while (queries.length > queriesBefore) queries.pop()!.close();
+      try {
+        if (attached) {
+          await attached.detach();
+          await attached.finished.catch(() => {});
+        }
+      } finally {
+        output.end();
+      }
+    }
   }
 });

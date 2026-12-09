@@ -113,7 +113,7 @@ export const operations = {
     "mcp": null
   },
   "conversation.send": {
-    "description": "给本世界的岗位直接传话，recipients 填一个或多个完整岗位地址，并提供 messageId 和 body。引擎按参与岗位确定会话。默认叫醒其他收件岗位，指定 mentions 时只叫醒被点名的收件岗位。给老板传话填 recipients=[]。群内显式发言用 kind=post，只叫醒 mentions 点名的岗位。也支持跨世界信、盲评答复和揭示。",
+    "description": "给本世界的岗位直接传话，recipients 填一个或多个完整岗位地址，并提供 messageId 和 body。引擎按参与岗位确定会话。默认叫醒其他收件岗位，指定 mentions 时只叫醒被点名的收件岗位。给老板的话直接写在这一轮的回复里，不要用这个工具。群内显式发言用 kind=post，只叫醒 mentions 点名的岗位。也支持跨世界信、盲评答复和揭示。",
     "kind": "command",
     "owner": "conversations",
     "callers": [

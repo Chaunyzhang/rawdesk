@@ -48,7 +48,7 @@
           "x-result": {"$ref": "#/definitions/OrganizationSnapshot"}
         },
         {
-          "description": "Commit a message. An empty recipient list sends only to the world owner in this conversation and creates no role delivery.",
+          "description": "Commit a message. An empty recipient list is rejected from roles and accepted only from the owner with an explicit conversationId, recording the owner's message in that conversation with no role delivery or wakeup.",
           "properties": {
             "method": {"const": "conversation.send"},
             "target": {"$ref": "#/definitions/WorldAddress"},
@@ -391,7 +391,7 @@
         "workspace": {"$ref": "#/definitions/WorkspaceRef"},
         "recipients": {
           "type": "array",
-          "description": "Recipient roles. An empty list sends only to the world owner in this conversation.",
+          "description": "Recipient roles. In local mail, an empty list is rejected from roles and accepted only from the owner with an explicit conversationId, recording the owner's message in that conversation with no role delivery or wakeup.",
           "uniqueItems": true,
           "items": {"$ref": "#/definitions/RoleAddress"}
         },
