@@ -24,42 +24,77 @@ const crossChunkBytes = () => {
 // The slice also compares an actual staged file with git ls-files --stage.
 const emptyIndex = Buffer.from('44495243000000020000000039d890139ee5356c7ef572216cebcd27aa41f9df', 'hex');
 
+function createOfficePair() {
+  const root = mkdtempSync(join(tmpdir(), 'rd-attachment-'));
+  const sites = new Map<string, ReturnType<typeof office>>();
+  const open = (local: WorldAddress, remote: WorldAddress) => {
+    const site = office(root, local, peer(remote), {
+      async control() { return { peer: peer(remote), trustVersion: 1, connectionGeneration: 1, sourceGeneration: 1, commandVersions: controlMethods }; },
+      async send(target, generation, w) {
+        if (target.worldId !== remote.worldId || generation !== 1) throw localFailure('WRITE_CONFLICT');
+        return sites.get(remote.worldId)!.mail.incoming({
+          method: w.method,
+          hello: { source: peer(local), target: peer(remote), protocolMajors: [1], sourceGeneration: 1, connectionGeneration: generation, channel: 'control' },
+          payload: w.params.payload,
+        });
+      },
+      async chunk() { throw new Error('Old endpoint has no chunk methods'); },
+    });
+    sites.set(local.worldId, site);
+    return site;
+  };
+  const a = open(A, B);
+  const b = open(B, A);
+  const dirB = join(b.options.endpoint.instanceRoot, 'worlds', 'world-' + B.worldId, 'artifacts', 'chunks');
+  const dirA = join(a.options.endpoint.instanceRoot, 'worlds', 'world-' + A.worldId, 'artifacts', 'chunks');
+  mkdirSync(dirB, { recursive: true });
+  mkdirSync(dirA, { recursive: true });
+  return {
+    root, a, b, dirA, dirB,
+    async close() {
+      try { await Promise.all([...sites.values()].map(s => s.close())); }
+      finally { rmSync(root, { recursive: true, force: true }); }
+    },
+  };
+}
+
+const assignment = (s: ReturnType<typeof office>, original: unknown) =>
+  s.call(wire('assignments.read', s.role, { original }));
+const readB = (b: ReturnType<typeof office>, asset: unknown, offset = 0, caller: AuthenticatedCaller = b.owner, mode = 'stream', length = 4) =>
+  b.call(wire('artifacts.read', B, { asset, offset, length, mode }), caller);
+const registerB = (b: ReturnType<typeof office>, transfer: ChunkManifest, caller: AuthenticatedCaller = b.owner, target = b.role) =>
+  b.call(wire('artifacts.register', target, { transfer }), caller);
+const letterByMessage = (site: ReturnType<typeof office>, messageId: string): { manifests: ChunkManifest[]; attachments: Array<{ state: string; readyReceipt?: unknown }> } =>
+  JSON.parse(String(site.db.prepare("SELECT value_json FROM current_rows WHERE domain='devices.peerLetter' AND json_extract(value_json,'$.messageId')=?").get(messageId)!.value_json));
+
 it('uses the devices artifact contracts in the installed CLI catalog', async () => {
   const { catalog } = await import(new URL('../../../../cli/target/src/tool.js', import.meta.url).href);
   for (const method of ['artifacts.read', 'artifacts.register'] as const) expect(catalog[method]).toEqual(deviceOperations[method]);
 });
 
 describe('peer attachment filing, reading, and copy authority', () => {
-  let root: string;
-  let sites: Map<string, ReturnType<typeof office>>;
+  let pair: ReturnType<typeof createOfficePair>;
   let a: ReturnType<typeof office>;
   let b: ReturnType<typeof office>;
   let indexPath: string;
-  let dirB: string;
-  let dirA: string;
   let seq = 0;
   let sharedBytes: Buffer;
   let shared: { asset: Awaited<ReturnType<typeof a.source>>; manifest: ChunkManifest };
 
-  const assignment = (s: ReturnType<typeof office>, original: unknown) =>
-    s.call(wire('assignments.read', s.role, { original }));
-  const readB = (asset: unknown, offset = 0, caller: AuthenticatedCaller = b.owner, mode = 'stream', length = 4) =>
-    b.call(wire('artifacts.read', B, { asset, offset, length, mode }), caller);
-  const registerB = (transfer: ChunkManifest, caller: AuthenticatedCaller = b.owner, target = b.role) =>
-    b.call(wire('artifacts.register', target, { transfer }), caller);
-  const letterByMessage = (site: ReturnType<typeof office>, messageId: string): { manifests: ChunkManifest[]; attachments: Array<{ state: string; readyReceipt?: unknown }> } =>
-    JSON.parse(String(site.db.prepare("SELECT value_json FROM current_rows WHERE domain='devices.peerLetter' AND json_extract(value_json,'$.messageId')=?").get(messageId)!.value_json));
-
-  async function dispatchAndRegisterOnB(bytes: Buffer, caller: AuthenticatedCaller = b.owner) {
+  async function dispatchAndRegisterOnB(
+    targetPair: ReturnType<typeof createOfficePair>,
+    bytes: Buffer,
+    caller: AuthenticatedCaller = targetPair.b.owner,
+  ) {
     const id = ++seq;
     const messageId = `brief-${id}`;
-    const asset = await a.source(bytes, `material-${id}.bin`);
-    const dispatch = { workspace: a.workspace, conversationId: `remote-${id}`, messageId, body: 'material', offeredTo: editor(B) };
-    const { remoteOriginal: original } = await a.call(wire('assignments.dispatch', a.role, { dispatch, attachments: [asset] }));
-    await a.mail.kick();
-    const manifest = letterByMessage(b, messageId).manifests[0]!;
+    const asset = await targetPair.a.source(bytes, `material-${id}.bin`);
+    const dispatch = { workspace: targetPair.a.workspace, conversationId: `remote-${id}`, messageId, body: 'material', offeredTo: editor(B) };
+    const { remoteOriginal: original } = await targetPair.a.call(wire('assignments.dispatch', targetPair.a.role, { dispatch, attachments: [asset] }));
+    await targetPair.a.mail.kick();
+    const manifest = letterByMessage(targetPair.b, messageId).manifests[0]!;
     const { chunks, ...ref } = manifest;
-    const receiver = createChunkReceiver(dirB);
+    const receiver = createChunkReceiver(targetPair.dirB);
     await receiver.open(manifest);
     let offset = 0;
     for (const chunk of chunks) {
@@ -67,53 +102,28 @@ describe('peer attachment filing, reading, and copy authority', () => {
       offset += chunk.length;
     }
     await receiver.finish(ref);
-    await registerB(manifest, caller);
-    await b.mail.kick();
+    await registerB(targetPair.b, manifest, caller);
+    await targetPair.b.mail.kick();
     return { asset, original, manifest, messageId };
   }
 
   beforeAll(async () => {
-    root = mkdtempSync(join(tmpdir(), 'rd-attachment-'));
-    sites = new Map();
-    const open = (local: WorldAddress, remote: WorldAddress) => {
-      const site = office(root, local, peer(remote), {
-        async control() { return { peer: peer(remote), trustVersion: 1, connectionGeneration: 1, sourceGeneration: 1, commandVersions: controlMethods }; },
-        async send(target, generation, w) {
-          if (target.worldId !== remote.worldId || generation !== 1) throw localFailure('WRITE_CONFLICT');
-          return sites.get(remote.worldId)!.mail.incoming({
-            method: w.method,
-            hello: { source: peer(local), target: peer(remote), protocolMajors: [1], sourceGeneration: 1, connectionGeneration: generation, channel: 'control' },
-            payload: w.params.payload,
-          });
-        },
-        async chunk() { throw new Error('Old endpoint has no chunk methods'); },
-      });
-      sites.set(local.worldId, site);
-      return site;
-    };
-    a = open(A, B);
-    b = open(B, A);
+    pair = createOfficePair();
+    ({ a, b } = pair);
     indexPath = join(a.sourceRoot, '.git', 'index');
     mkdirSync(join(a.sourceRoot, '.git'), { recursive: true });
     writeFileSync(indexPath, emptyIndex);
-    dirB = join(b.options.endpoint.instanceRoot, 'worlds', 'world-' + B.worldId, 'artifacts', 'chunks');
-    dirA = join(a.options.endpoint.instanceRoot, 'worlds', 'world-' + A.worldId, 'artifacts', 'chunks');
-    mkdirSync(dirB, { recursive: true });
-    mkdirSync(dirA, { recursive: true });
     sharedBytes = crossChunkBytes();
-    shared = await dispatchAndRegisterOnB(sharedBytes);
+    shared = await dispatchAndRegisterOnB(pair, sharedBytes);
   });
 
   afterAll(async () => {
-    if (!sites) return;
-    try { await Promise.all([...sites.values()].map(s => s.close())); }
-    finally { rmSync(root, { recursive: true, force: true }); }
+    if (pair) await pair.close();
   });
 
   it('reads local registered bytes and rejects holder mismatches and raw path attachments', async () => {
     const bytes = Buffer.from('local-material-last-range');
     const sourceFile = join(a.sourceRoot, 'material.bin');
-    writeFileSync(sourceFile, bytes);
     const asset = await a.source(bytes, 'material.bin');
     const old = await a.call(wire('artifacts.read', A, { ref: asset.version, offset: bytes.length - 10 }));
     expect(Buffer.from(old.bytesBase64, 'base64').toString()).toBe('last-range');
@@ -150,33 +160,33 @@ describe('peer attachment filing, reading, and copy authority', () => {
     const manifest = letterByMessage(b, 'brief-multi').manifests[0]!;
     const { chunks, ...ref } = manifest;
     expect(chunks).toHaveLength(2);
-    const receiver = createChunkReceiver(dirB);
+    const receiver = createChunkReceiver(pair.dirB);
     await receiver.open(manifest);
     await expect(receiver.write({ transfer: ref, chunk: chunks[0]! }, Buffer.from('bad'))).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     await receiver.write({ transfer: ref, chunk: chunks[0]! }, bytes.subarray(0, chunks[0]!.length));
-    await expect(registerB(manifest)).rejects.toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
-    await expect(readB(asset)).rejects.toMatchObject({ error: { code: 'NOT_FOUND' } });
+    await expect(registerB(b, manifest)).rejects.toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
+    await expect(readB(b, asset)).rejects.toMatchObject({ error: { code: 'NOT_FOUND' } });
     expect(letterByMessage(b, 'brief-multi').attachments[0]!.state).toBe('pending');
 
     await receiver.write({ transfer: ref, chunk: chunks[1]! }, bytes.subarray(chunks[1]!.offset));
     await receiver.finish(ref);
-    const published = join(dirB, (await receiver.published(ref))!.contentRef);
+    const published = join(pair.dirB, (await receiver.published(ref))!.contentRef);
     writeFileSync(published, Buffer.alloc(bytes.length));
-    await expect(registerB(manifest)).rejects.toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
+    await expect(registerB(b, manifest)).rejects.toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
     expect(letterByMessage(b, 'brief-multi').attachments[0]!.state).toBe('pending');
     writeFileSync(published, bytes);
 
     const seat = b.session();
-    await expect(registerB(manifest, seat, { ...b.role, roleId: 'unrelated' })).rejects.toMatchObject({ error: { code: 'ACCESS_DENIED' } });
+    await expect(registerB(b, manifest, seat, { ...b.role, roleId: 'unrelated' })).rejects.toMatchObject({ error: { code: 'ACCESS_DENIED' } });
     const localVersionsBefore = Number(b.db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='artifacts.version'").get()?.n ?? 0);
-    await registerB(manifest, seat);
+    await registerB(b, manifest, seat);
     await b.mail.kick();
     expect(letterByMessage(b, 'brief-multi').attachments[0]).toMatchObject({ state: 'ready', readyReceipt: { commitSequence: expect.any(Number) } });
     expect(await assignment(a, original)).toMatchObject({ attachments: [asset] });
     expect(await assignment(b, original)).toMatchObject({ attachments: [asset] });
     expect(b.db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='artifacts.version'").get()?.n).toBe(localVersionsBefore);
     expect(b.db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='artifacts.version' AND json_extract(id,'$[0]')=?").get(A.deviceId)?.n).toBe(0);
-    await expect(registerB({ ...manifest, asset: { ...asset, version: { ...asset.version, digest: hash('other contents') } } }, seat))
+    await expect(registerB(b, { ...manifest, asset: { ...asset, version: { ...asset.version, digest: hash('other contents') } } }, seat))
       .rejects.toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
     expect(readFileSync(indexPath).equals(emptyIndex)).toBe(true);
     expect(readFileSync(join(a.sourceRoot, 'multi-chunk.bin')).equals(bytes)).toBe(true);
@@ -184,7 +194,7 @@ describe('peer attachment filing, reading, and copy authority', () => {
 
   it('propagates returned delivery attachments once the original sender registers them', async () => {
     const seat = b.session();
-    const { asset: first, original } = await dispatchAndRegisterOnB(Buffer.from('initial attachment'), seat);
+    const { asset: first, original } = await dispatchAndRegisterOnB(pair, Buffer.from('initial attachment'), seat);
     const returned = Buffer.from('revised attachment');
     const second = await b.source(returned);
     await b.call(wire('assignments.deliver', b.role, { original, delivery: { assignmentId: original.assignmentId,
@@ -194,7 +204,7 @@ describe('peer attachment filing, reading, and copy authority', () => {
 
     const received = letterByMessage(a, 'revision').manifests[0]!;
     const { chunks: blocks, ...returnedRef } = received;
-    const receiverA = createChunkReceiver(dirA);
+    const receiverA = createChunkReceiver(pair.dirA);
     await receiverA.open(received);
     await receiverA.write({ transfer: returnedRef, chunk: blocks[0]! }, returned);
     await receiverA.finish(returnedRef);
@@ -207,26 +217,26 @@ describe('peer attachment filing, reading, and copy authority', () => {
   it('streams cross-chunk byte ranges while the source peer is offline and reports unavailable path reasons', async () => {
     b.artifacts.changed({ state: 'offline', peer: peer(A), trustVersion: 1, connectionGeneration: 1 });
     const start = sharedBytes.length - 10;
-    expect(await readB(shared.asset, start)).toMatchObject({ offset: start, byteLength: sharedBytes.length, nextOffset: start + 4,
+    expect(await readB(b, shared.asset, start)).toMatchObject({ offset: start, byteLength: sharedBytes.length, nextOffset: start + 4,
       bytesBase64: Buffer.from('last').toString('base64'), digest: hash('last'), complete: false });
-    expect(await readB(shared.asset, sharedBytes.length - 2)).toMatchObject({ bytesBase64: Buffer.from('ge').toString('base64'), complete: true,
+    expect(await readB(b, shared.asset, sharedBytes.length - 2)).toMatchObject({ bytesBase64: Buffer.from('ge').toString('base64'), complete: true,
       nextOffset: sharedBytes.length, digest: hash('ge') });
-    expect(await readB(shared.asset, sharedBytes.length)).toMatchObject({ complete: true, digest: hash(''), bytesBase64: '' });
-    expect(await readB(shared.asset, 0, b.owner, 'path')).toMatchObject({ pathUnavailableReason: 'noVendorSession' });
+    expect(await readB(b, shared.asset, sharedBytes.length)).toMatchObject({ complete: true, digest: hash(''), bytesBase64: '' });
+    expect(await readB(b, shared.asset, 0, b.owner, 'path')).toMatchObject({ pathUnavailableReason: 'noVendorSession' });
 
     const executor = { deviceId: 'executor', instanceId: 'agent' };
     b.commit('fixture.executor', tx => tx.apply({ rows: [{ ref: { domain: 'devices.trust', id: JSON.stringify([executor.deviceId, executor.instanceId]) },
       expectedVersion: 0, next: { version: 1, value: { paired: true, connectionGeneration: 1, decisionId: 'executor',
         peer: { mode: 'executor', address: executor, fingerprint: hash('executor'), allowedWorlds: [B] } } } }] }));
     const remote = b.session(executor);
-    expect(await readB(shared.asset, 0, remote, 'path')).toMatchObject({ pathUnavailableReason: 'sessionOnAnotherInstance' });
+    expect(await readB(b, shared.asset, 0, remote, 'path')).toMatchObject({ pathUnavailableReason: 'sessionOnAnotherInstance' });
   });
 
   it('issues read-only copy leases that survive rolled-back revokes and clean up on revoke or expiry', async () => {
     const seat = b.session();
     const start = sharedBytes.length - 10;
 
-    const { readOnlyCopy: copy } = await readB(shared.asset, 0, seat, 'path');
+    const { readOnlyCopy: copy } = await readB(b, shared.asset, 0, seat, 'path');
     expect(copy.expiresAtMs).toBeGreaterThan(Date.now());
     expect(readFileSync(copy.path).equals(sharedBytes)).toBe(true);
     if (process.platform !== 'win32') expect(statSync(copy.path).mode & 0o222).toBe(0);
@@ -241,28 +251,31 @@ describe('peer attachment filing, reading, and copy authority', () => {
     });
     expect(receipt.status).toBe('failed');
     expect(existsSync(copy.path)).toBe(true);
-    expect(await readB(shared.asset, start, seat)).toMatchObject({ bytesBase64: Buffer.from('last').toString('base64') });
+    expect(await readB(b, shared.asset, start, seat)).toMatchObject({ bytesBase64: Buffer.from('last').toString('base64') });
 
     b.revoke(seat.session.tokenDigest);
     expect(existsSync(copy.path)).toBe(false);
-    await expect(registerB(shared.manifest, seat)).rejects.toMatchObject({ error: { code: 'ACCESS_DENIED' } });
-    await expect(readB(shared.asset, start, seat)).rejects.toMatchObject({ error: { code: 'ACCESS_DENIED' } });
+    await expect(registerB(b, shared.manifest, seat)).rejects.toMatchObject({ error: { code: 'ACCESS_DENIED' } });
+    await expect(readB(b, shared.asset, start, seat)).rejects.toMatchObject({ error: { code: 'ACCESS_DENIED' } });
 
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
     try {
-      const expiring = (await readB(shared.asset, 0, b.session(), 'path')).readOnlyCopy;
+      const expiring = (await readB(b, shared.asset, 0, b.session(), 'path')).readOnlyCopy;
       vi.advanceTimersByTime(expiring.expiresAtMs - Date.now());
       expect(existsSync(expiring.path)).toBe(false);
     } finally { vi.useRealTimers(); }
   });
 
   it('removes active copy leases and denies reads once the source peer is unpaired', async () => {
-    const start = sharedBytes.length - 10;
-    const { readOnlyCopy: next } = await readB(shared.asset, 0, b.session(), 'path');
+    const isolated = createOfficePair();
     try {
-      b.trust(false, 1);
+      const bytes = Buffer.from('unpair-copy-last-range');
+      const { asset } = await dispatchAndRegisterOnB(isolated, bytes);
+      const start = bytes.length - 10;
+      const { readOnlyCopy: next } = await readB(isolated.b, asset, 0, isolated.b.session(), 'path');
+      isolated.b.trust(false, 1);
       expect(existsSync(next.path)).toBe(false);
-      for (const offset of [0, start]) await expect(readB(shared.asset, offset)).rejects.toMatchObject({ error: { code: 'ACCESS_DENIED' } });
-    } finally { b.trust(true, 1); }
+      for (const offset of [0, start]) await expect(readB(isolated.b, asset, offset)).rejects.toMatchObject({ error: { code: 'ACCESS_DENIED' } });
+    } finally { await isolated.close(); }
   });
 });
