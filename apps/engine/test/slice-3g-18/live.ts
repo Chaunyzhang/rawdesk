@@ -2,15 +2,15 @@ import { spawn, execFile } from 'node:child_process';
 import { createHash, generateKeyPairSync, randomUUID, sign, type KeyObject } from 'node:crypto';
 import { once } from 'node:events';
 import { appendFileSync, constants, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync,
-  realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+  realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { copyFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { devNull, tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { expect, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, expect, vi } from 'vitest';
 import { canonicalJson, platformLayout, type InstanceAddress, type RoleAddress, type WireCommandEnvelope, type WorldAddress } from '@rawdesk/contracts/base';
 import { ownerChallengeBytes } from '@rawdesk/contracts/owner';
 import { connectLocal, connectSupervisor, socketDirectory } from '@rawdesk/device-transport/local';
@@ -28,6 +28,36 @@ const vendorScript = fileURLToPath(new URL('./memory-vendor.cjs', import.meta.ur
 export const drivers = ['codex', 'claude', 'agy'] as const;
 export type Driver = typeof drivers[number];
 const capacity = { model: 'remote-model', contextTokens: 1000000, outputReserveTokens: 1000, estimateMarginTokens: 500 };
+const fixtureWorld: WorldAddress = { deviceId: 'mac', instanceId: 'instance', worldId: 'studio' };
+
+let modulesPromise: Promise<{
+  installLocalIdentity: (endpoint: object, device: string) => unknown;
+  artifactDigest: (directory: string, format: { artifactDigestFormat: 'portable-v2'; executablePaths: string[] }) => Promise<string>;
+  versionDirectory: (build: { buildId: string; artifactDigest: string }) => string;
+  selectDirectory: (root: string, build: { buildId: string; artifactDigest: string }) => Promise<unknown>;
+  cachedProgram: (checkout: string, name: 'process-identity' | 'boot-probe.dylib' | 'rawdesk-file-publish' | 'vendor.exe') => string;
+  installApprovalPrograms: (checkout: string, bin: string) => void;
+  readInventory: (root: string) => Promise<any[]>;
+  runOwnerCli: (...args: any[]) => Promise<any>;
+  claudeVersion: string;
+}> | undefined;
+
+function loadModules() {
+  return modulesPromise ??= (async () => {
+    const [{ installLocalIdentity }, { artifactDigest }, { versionDirectory, selectDirectory },
+      { cachedProgram, installApprovalPrograms }, { readInventory }] = await Promise.all([
+      'apps/supervisor/src/start.ts',
+      'apps/supervisor/src/runtime/artifact-digest.ts',
+      'apps/supervisor/src/runtime/launcher.ts',
+      'apps/supervisor/test/stage-3/slice-7/approval-programs.ts',
+      'apps/supervisor/src/inventory.ts',
+    ].map(load));
+    const { runOwnerCli } = createRequire(join(checkout, 'apps/cli/package.json'))('./target/src/owner.js');
+    const claudeVersion = createRequire(join(checkout, 'apps/driver-host/package.json'))('@rawdesk/driver-claude/sdk').claudeDriverVersion as string;
+    return { installLocalIdentity, artifactDigest, versionDirectory, selectDirectory, cachedProgram, installApprovalPrograms,
+      readInventory, runOwnerCli, claudeVersion };
+  })();
+}
 
 function keyPair() {
   const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
@@ -36,8 +66,42 @@ function keyPair() {
 }
 const hash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 
+// Expose only git and gh (plus standard system dirs) so world startup's agent discovery
+// never spawns user-installed Claude/Codex/agy binaries during local fixture tests.
+function toolPath(dir: string) {
+  mkdirSync(dir, { recursive: true });
+  const exe = (name: string) => process.platform === 'win32' ? name + '.exe' : name;
+  const search = (process.env.PATH ?? '').split(delimiter).filter(Boolean);
+  const dirs: string[] = [];
+  let count = 0;
+  for (const name of ['git', 'gh']) {
+    const file = exe(name);
+    const found = search.map(entry => join(entry, file)).find(candidate => existsSync(candidate));
+    if (!found) continue;
+    count++;
+    const dest = join(dir, file);
+    try { symlinkSync(found, dest); if (!dirs.includes(dir)) dirs.push(dir); }
+    catch { const parent = dirname(found); if (!dirs.includes(parent)) dirs.push(parent); }
+  }
+  if (count < 2) return process.env.PATH ?? '';
+  const system = process.platform === 'win32'
+    ? [process.env.SystemRoot ? join(process.env.SystemRoot, 'System32') : 'C:\\Windows\\System32']
+    : ['/usr/bin', '/bin'];
+  return [...dirs, ...system].join(delimiter);
+}
+
+function cloneTree(from: string, to: string) {
+  mkdirSync(to, { recursive: true });
+  for (const entry of readdirSync(from, { withFileTypes: true })) {
+    const src = join(from, entry.name), dst = join(to, entry.name);
+    if (entry.isDirectory()) cloneTree(src, dst);
+    else copyFileSync(src, dst, constants.COPYFILE_FICLONE);
+  }
+}
+
 type Site = ReturnType<typeof installation>;
-function installation(root: string, address: InstanceAddress, mode: 'world' | 'executor', installLocalIdentity: (endpoint: object, device: string) => unknown) {
+function installation(root: string, address: InstanceAddress, mode: 'world' | 'executor',
+  installLocalIdentity: (endpoint: object, device: string) => unknown, pathEnv: string) {
   const home = join(root, mode), instanceRoot = layout.instanceRoot(home, address.instanceId);
   const endpoint = { instanceRoot, instanceId: address.instanceId };
   installLocalIdentity(endpoint, address.deviceId);
@@ -49,15 +113,15 @@ function installation(root: string, address: InstanceAddress, mode: 'world' | 'e
   const roots = [{ rootId: 'docs', ownerDeviceId: address.deviceId, localPath: docs },
     ...(mode === 'world' ? ['office', 'studio', 'repo', 'shop'].map(rootId => ({ rootId, ownerDeviceId: address.deviceId, localPath: docs })) : [])];
   writeFileSync(join(instanceRoot, 'workspace-roots.json'), JSON.stringify(roots));
-  const env: NodeJS.ProcessEnv = { HOME: home, PATH: process.env.PATH, TMPDIR: tmpdir(), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: devNull,
+  const env: NodeJS.ProcessEnv = { HOME: home, PATH: pathEnv, TMPDIR: tmpdir(), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: devNull,
     RAWDESK_NOFILE: '65536', RAWDESK_HANDLE_CAPACITY: '65536', RAWDESK_INSTANCE_MODE: mode, RAWDESK_INSTANCE_ROOT: instanceRoot };
   return { id: address.instanceId, address, mode, home, endpoint, instanceRoot, env, control };
 }
 
 // Accounts named after their driver. Each has its own vendor directory under the site's home.
-function installAccounts(site: Site, bin: string, claudeVersion: string) {
+function installAccounts(site: Site, bin: string, claudeVersion: string, writeVendor = true) {
   const executable = join(bin, 'vendor');
-  writeFileSync(executable, '#!' + process.execPath + '\nrequire(' + JSON.stringify(vendorScript) + ');\n', { mode: 0o700 });
+  if (writeVendor) writeFileSync(executable, '#!' + process.execPath + '\nrequire(' + JSON.stringify(vendorScript) + ');\n', { mode: 0o700 });
   const accounts = Object.fromEntries(drivers.map(driverId => {
     const configDir = join(site.home, 'vendor-' + driverId);
     mkdirSync(configDir);
@@ -73,29 +137,56 @@ function installAccounts(site: Site, bin: string, claudeVersion: string) {
 function guardian(site: Site) {
   const clock = join(site.instanceRoot, 'proof-clock'), preload = join(site.instanceRoot, 'proof-clock.cjs');
   writeFileSync(clock, '0');
+  writeFileSync(clock + '-timers', '[]');
+  writeFileSync(clock + '-ack', '');
   writeFileSync(preload, `// Real time plus an offset the test moves forward. Timers of a second or more follow the offset:
 // moving it runs the timers that became due, logs their delays, then acknowledges the offset.
-const { appendFileSync, readFileSync, watchFile } = require('node:fs');
+const { appendFileSync, readFileSync, renameSync, watchFile, writeFileSync } = require('node:fs');
 const file = ${JSON.stringify(clock)};
 const read = () => Number(readFileSync(file, 'utf8')) || 0;
 const real = Date.now;
 let offset = read();
 Date.now = () => real() + offset;
 const timers = new Map(), set = globalThis.setTimeout, clear = globalThis.clearTimeout;
+const syncTimers = () => {
+  const next = file + '-timers.next';
+  writeFileSync(next, JSON.stringify([...timers.values()].map(entry => entry.delay)));
+  renameSync(next, file + '-timers');
+};
+syncTimers();
 globalThis.setTimeout = function (callback, delay, ...args) {
   if (typeof callback !== 'function' || !(delay >= 1000)) return set(callback, delay, ...args);
-  const timer = set(() => { timers.delete(timer); callback(...args); }, delay);
-  timers.set(timer, { due: Date.now() + delay, delay, run() { clear(timer); timers.delete(timer); callback(...args); } });
+  const timer = {
+    unref() { return this; },
+    ref() { return this; },
+    hasRef() { return false; },
+    refresh() {
+      const entry = timers.get(timer);
+      if (entry) entry.due = Date.now() + entry.delay;
+      return this;
+    },
+    [Symbol.dispose]() {
+      if (timers.delete(timer)) syncTimers();
+    },
+  };
+  timers.set(timer, { due: Date.now() + delay, delay, run() { timers.delete(timer); syncTimers(); callback(...args); } });
+  syncTimers();
   return timer;
 };
-globalThis.clearTimeout = timer => { timers.delete(timer); return clear(timer); };
+globalThis.clearTimeout = timer => {
+  if (timers.delete(timer)) { syncTimers(); return; }
+  return clear(timer);
+};
 watchFile(file, { interval: 10, persistent: false }, () => {
   const next = read();
   if (next === offset) return;
   offset = next;
-  for (const entry of [...timers.values()]) if (entry.due <= Date.now()) {
-    appendFileSync(file + '-fired', entry.delay + '\\n');
-    entry.run();
+  for (const [timer, entry] of [...timers]) {
+    if (!timers.has(timer)) continue;
+    if (entry.due <= Date.now()) {
+      appendFileSync(file + '-fired', entry.delay + '\\n');
+      entry.run();
+    }
   }
   appendFileSync(file + '-ack', offset + '\\n');
 });
@@ -126,7 +217,7 @@ child.fork = (file, ...rest) => {
 const spawnChild = child.spawn;
 child.spawn = (command, ...rest) => {
   const options = rest.find(item => item && typeof item === 'object' && !Array.isArray(item));
-  if (typeof command === 'string' && command.endsWith('/rawdesk-tree-proxy') && options?.env)
+  if (process.platform === 'darwin' && typeof command === 'string' && command.endsWith('/rawdesk-tree-proxy') && options?.env)
     options.env = { ...options.env, DYLD_INSERT_LIBRARIES: join(dirname(command), 'boot-probe.dylib') };
   const spawned = spawnChild(command, ...rest);
   record(basename(String(command)), spawned.pid);
@@ -159,29 +250,20 @@ function signal(pid: number, value: 0 | 'SIGKILL') {
   catch (error) { if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false; throw error; }
 }
 
-export async function live(proof: (nodes: Live) => Promise<void>, timeoutMs = 27_000) {
-  const [{ installLocalIdentity }, { artifactDigest }, { versionDirectory, selectDirectory }, { cachedProgram, installApprovalPrograms },
-    { readInventory }] = await Promise.all(['apps/supervisor/src/start.ts', 'apps/supervisor/src/runtime/artifact-digest.ts',
-    'apps/supervisor/src/runtime/launcher.ts', 'apps/supervisor/test/stage-3/slice-7/approval-programs.ts', 'apps/supervisor/src/inventory.ts'].map(load));
-  const { runOwnerCli } = createRequire(join(checkout, 'apps/cli/package.json'))('./target/src/owner.js');
-  const claudeVersion = createRequire(join(checkout, 'apps/driver-host/package.json'))('@rawdesk/driver-claude/sdk').claudeDriverVersion as string;
-  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'rd-g18-live-')));
-  const world: WorldAddress = { ...fixtureWorld };
-  const sites = [installation(root, { deviceId: world.deviceId, instanceId: world.instanceId }, 'world', installLocalIdentity),
-    installation(root, { deviceId: 'worker', instanceId: 'blue' }, 'executor', installLocalIdentity)] as const;
-  const [w, x] = sites;
-  const running = new Map<Site, { child: ReturnType<typeof spawn>; exited: Promise<unknown>; stderr: string[] }>();
-  const deadline = AbortSignal.timeout(timeoutMs);
-  let generation = 1, pairedPeer: unknown, pairedAddress = '';
-
-  // The world database starts with the seeded organization of the in-process fixtures.
-  const database = layout.worldDatabase(w.instanceRoot, world.worldId);
-  mkdirSync(dirname(database), { recursive: true });
-  fixture(openWorldDatabase({ path: database, world })).db.close();
-
-  // The world host runs a signed version directory. The executor runs from its instance root.
-  async function build(site: Site) {
-    const stage = join(site.instanceRoot, 'staging'), bin = join(stage, 'bin');
+type Template = Awaited<ReturnType<typeof prepareTemplate>>;
+async function prepareTemplate(onCreated?: (dir: string) => void) {
+  const modules = await loadModules();
+  const templateRoot = realpathSync.native(mkdtempSync(join(tmpdir(), 'rd-g18-tpl-')));
+  onCreated?.(templateRoot);
+  try {
+    const toolsPath = toolPath(join(templateRoot, 'tools'));
+    const programs = (bin: string) => {
+      modules.installApprovalPrograms(checkout, bin);
+      copyFileSync(modules.cachedProgram(checkout, 'rawdesk-file-publish'), join(bin, 'rawdesk-file-publish'));
+      writeFileSync(join(bin, 'driver-host.js'), 'import(' + JSON.stringify(pathToFileURL(join(checkout, 'apps/driver-host/target/src/main.js')).href) + ');');
+      writeFileSync(join(bin, 'vendor'), '#!' + process.execPath + '\nrequire(' + JSON.stringify(vendorScript) + ');\n', { mode: 0o700 });
+    };
+    const stage = join(templateRoot, 'staging'), bin = join(stage, 'bin');
     const node = join(stage, layout.versionFiles.node);
     mkdirSync(dirname(node), { recursive: true });
     mkdirSync(bin, { recursive: true });
@@ -191,29 +273,61 @@ export async function live(proof: (nodes: Live) => Promise<void>, timeoutMs = 27
     cpSync(join(checkout, 'presets'), join(stage, 'presets'), { recursive: true });
     const format = { artifactDigestFormat: 'portable-v2' as const,
       executablePaths: [layout.versionFiles.node, 'bin/process-identity', 'bin/rawdesk-tree-proxy', 'bin/vendor'] };
-    const identity = { buildId: 'g18-proof', artifactDigest: await artifactDigest(stage, format) };
+    const identity = { buildId: 'g18-proof', artifactDigest: await modules.artifactDigest(stage, format) };
     const manifest = { build: identity, engineVersion: 1, platform: process.platform, arch: process.arch, ...format,
       sourceRepository: 'fixture/rawdesk', sourceCommit: 'a'.repeat(40), sourceTree: 'b'.repeat(40) };
     const signer = keyPair(), bytes = Buffer.from(canonicalJson(manifest));
-    writeFileSync(join(site.instanceRoot, 'build-public-key.x963'), signer.point);
+    const publicKeyPath = join(templateRoot, 'build-public-key.x963');
+    writeFileSync(publicKeyPath, signer.point);
     writeFileSync(join(stage, 'build-manifest.json'), JSON.stringify({ manifest, proof: { manifestDigest: hash(bytes),
       publicKeyRef: 'sha256:' + hash(signer.point), signature: sign('sha256', bytes, signer.privateKey).toString('base64') } }));
-    const destination = join(site.instanceRoot, versionDirectory(identity));
-    mkdirSync(dirname(destination), { recursive: true });
-    renameSync(stage, destination);
-    await selectDirectory(site.instanceRoot, identity);
-    return destination;
+    const versionDir = join(templateRoot, 'version');
+    renameSync(stage, versionDir);
+
+    const executorBin = join(templateRoot, 'executor-bin');
+    mkdirSync(executorBin);
+    programs(executorBin);
+
+    const seedDb = join(templateRoot, 'seed.db');
+    fixture(openWorldDatabase({ path: seedDb, world: fixtureWorld })).db.close();
+
+    return {
+      modules, toolsPath, identity, versionDir, publicKeyPath, executorBin, seedDb,
+      dispose: () => rmSync(templateRoot, { recursive: true, force: true }),
+    };
+  } catch (error) {
+    rmSync(templateRoot, { recursive: true, force: true });
+    throw error;
   }
-  function programs(bin: string) {
-    installApprovalPrograms(checkout, bin);
-    copyFileSync(cachedProgram(checkout, 'rawdesk-file-publish'), join(bin, 'rawdesk-file-publish'));
-    writeFileSync(join(bin, 'driver-host.js'), 'import(' + JSON.stringify(pathToFileURL(join(checkout, 'apps/driver-host/target/src/main.js')).href) + ');');
-    writeFileSync(join(bin, 'vendor'), '#!' + process.execPath + '\nrequire(' + JSON.stringify(vendorScript) + ');\n', { mode: 0o700 });
-  }
-  const versionRoots = new Map<Site, string>();
+}
+
+let sharedTemplatePromise: Promise<Template> | undefined;
+let sharedTemplateDir: string | undefined;
+function disposeSharedTemplate() {
+  const dir = sharedTemplateDir;
+  sharedTemplateDir = undefined;
+  sharedTemplatePromise = undefined;
+  if (dir) rmSync(dir, { recursive: true, force: true });
+}
+process.once('exit', disposeSharedTemplate);
+try { afterAll(disposeSharedTemplate); } catch {}
+function sharedTemplate() {
+  return sharedTemplatePromise ??= prepareTemplate(dir => { sharedTemplateDir = dir; });
+}
+
+type LiveSession = Awaited<ReturnType<typeof startLive>>;
+async function startLive(template: Template, register?: (session: LiveSession) => void) {
+  const { modules: { installLocalIdentity, versionDirectory, selectDirectory, readInventory, runOwnerCli, claudeVersion }, toolsPath } = template;
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'rd-g18-live-')));
+  const world: WorldAddress = { ...fixtureWorld };
+  const sites = [installation(root, { deviceId: world.deviceId, instanceId: world.instanceId }, 'world', installLocalIdentity, toolsPath),
+    installation(root, { deviceId: 'worker', instanceId: 'blue' }, 'executor', installLocalIdentity, toolsPath)] as const;
+  const [w, x] = sites;
+  const running = new Map<Site, { child: ReturnType<typeof spawn>; exited: Promise<unknown>; stderr: string[] }>();
+  let generation = 1, pairedPeer: unknown, pairedAddress = '';
+  let currentDeadline = AbortSignal.timeout(27_000);
   const clocks = new Map(sites.map(site => [site, guardian(site)]));
-  for (const site of sites) writeFileSync(join(site.instanceRoot, 'pairing.json'), JSON.stringify({ host: '127.0.0.1', port: 0, loopback: true,
-    ...(site.mode === 'world' ? { worldId: world.worldId } : { allowedWorlds: [world] }) }));
+  const versionRoots = new Map<Site, string>();
 
   async function start(site: Site) {
     const cwd = versionRoots.get(site)!;
@@ -235,8 +349,10 @@ export async function live(proof: (nodes: Live) => Promise<void>, timeoutMs = 27
     const { child, exited } = current;
     if (child.exitCode === null && child.signalCode === null) {
       if (child.connected) child.send('stop', () => {});
-      const grace = new Promise(resolve => setTimeout(resolve, 3000).unref());
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const grace = new Promise(resolve => { timer = setTimeout(resolve, 3000).unref(); });
       await Promise.race([exited, grace]);
+      clearTimeout(timer);
       if (child.exitCode === null && child.signalCode === null) signal(-child.pid!, 'SIGKILL');
       await exited;
     }
@@ -244,7 +360,11 @@ export async function live(proof: (nodes: Live) => Promise<void>, timeoutMs = 27
     if (existsSync(engine)) {
       const pid = Number(readFileSync(engine, 'utf8'));
       if (signal(pid, 0)) {
-        await vi.waitFor(() => expect(signal(pid, 0)).toBe(false), { timeout: 3000, interval: 20 }).catch(() => signal(pid, 'SIGKILL'));
+        await vi.waitFor(() => expect(signal(pid, 0)).toBe(false), { timeout: 3000, interval: 20 })
+          .catch(async () => {
+            signal(pid, 'SIGKILL');
+            await vi.waitFor(() => expect(signal(pid, 0)).toBe(false), { timeout: 3000, interval: 20 });
+          });
       }
       rmSync(engine);
     }
@@ -271,53 +391,121 @@ export async function live(proof: (nodes: Live) => Promise<void>, timeoutMs = 27
       signOwnerChallenge: async (_: unknown, challenge: Parameters<typeof ownerChallengeBytes>[0]) =>
         ({ challenge, signature: sign('sha256', ownerChallengeBytes(challenge), site.control.privateKey as KeyObject).toString('base64') }),
     });
-    await approve(w, exchange);
-    await approve(x, pending.find((item: { pairingId: string }) => item.pairingId === exchange.pairingId));
+    await Promise.all([
+      approve(w, exchange),
+      approve(x, pending.find((item: { pairingId: string }) => item.pairingId === exchange.pairingId)),
+    ]);
     await connectPeer();
   }
 
-  async function cleanup() {
-    await Promise.allSettled(sites.map(stop));
-    const pids = new Set<number>();
-    for (const site of sites) {
-      const file = join(site.instanceRoot, 'proof-children');
-      if (existsSync(file)) for (const line of readFileSync(file, 'utf8').trim().split('\n')) if (line) pids.add(Number(line.split(' ')[0]));
-      for (const entry of await readInventory(site.instanceRoot).catch(() => []))
-        for (const process of [entry.agent, entry.proxy]) if (process?.pid) pids.add(process.pid);
-    }
-    for (const site of sites) for (const name of readdirSync(site.home).filter(name => name.startsWith('vendor-'))) {
-      const events = join(site.home, name, 'vendor-events');
-      if (existsSync(events)) for (const line of readFileSync(events, 'utf8').trim().split('\n')) pids.add(JSON.parse(line).pid);
-    }
-    for (const pid of pids) signal(pid, 'SIGKILL');
-    await vi.waitFor(() => { for (const pid of pids) expect(signal(pid, 0), 'process ' + pid).toBe(false); }, { timeout: 3000, interval: 20 });
-    for (const site of sites) rmSync(socketDirectory(site.endpoint), { recursive: true, force: true });
-    rmSync(root, { recursive: true, force: true });
+  let cleaning: Promise<void> | undefined;
+  function cleanup() {
+    return cleaning ??= (async () => {
+      await Promise.allSettled(sites.map(stop));
+      const pids = new Set<number>();
+      for (const site of sites) {
+        const file = join(site.instanceRoot, 'proof-children');
+        if (existsSync(file)) for (const line of readFileSync(file, 'utf8').trim().split('\n')) if (line) pids.add(Number(line.split(' ')[0]));
+        for (const entry of await readInventory(site.instanceRoot).catch(() => []))
+          for (const process of [entry.agent, entry.proxy]) if (process?.pid) pids.add(process.pid);
+      }
+      for (const site of sites) for (const name of readdirSync(site.home).filter(name => name.startsWith('vendor-'))) {
+        const events = join(site.home, name, 'vendor-events');
+        if (existsSync(events)) for (const line of readFileSync(events, 'utf8').trim().split('\n')) pids.add(JSON.parse(line).pid);
+      }
+      for (const pid of pids) signal(pid, 'SIGKILL');
+      await vi.waitFor(() => { for (const pid of pids) expect(signal(pid, 0), 'process ' + pid).toBe(false); }, { timeout: 3000, interval: 20 });
+      for (const site of sites) rmSync(socketDirectory(site.endpoint), { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true });
+    })();
   }
 
+  const nodes = liveNodes({ world, w, x, start, stop, connectPeer, getDeadline: () => currentDeadline,
+    clock: clocks.get(w)!.clock, readInventory });
+  const session = { nodes, running, cleanup, setDeadline(signal: AbortSignal) { currentDeadline = signal; } };
+  register?.(session);
+
   try {
-    versionRoots.set(w, await build(w));
+    const database = layout.worldDatabase(w.instanceRoot, world.worldId);
+    mkdirSync(dirname(database), { recursive: true });
+    copyFileSync(template.seedDb, database, constants.COPYFILE_FICLONE);
+
+    const installedVersion = join(w.instanceRoot, versionDirectory(template.identity));
+    cloneTree(template.versionDir, installedVersion);
+    copyFileSync(template.publicKeyPath, join(w.instanceRoot, 'build-public-key.x963'), constants.COPYFILE_FICLONE);
+    await selectDirectory(w.instanceRoot, template.identity);
+    versionRoots.set(w, installedVersion);
+
     const executorBin = join(x.instanceRoot, 'bin');
-    mkdirSync(executorBin);
-    programs(executorBin);
+    cloneTree(template.executorBin, executorBin);
     versionRoots.set(x, x.instanceRoot);
-    installAccounts(x, executorBin, claudeVersion);
-    installAccounts(w, join(versionRoots.get(w)!, 'bin'), claudeVersion);
+    installAccounts(x, executorBin, claudeVersion, false);
+    installAccounts(w, join(installedVersion, 'bin'), claudeVersion, false);
+    for (const site of sites) writeFileSync(join(site.instanceRoot, 'pairing.json'), JSON.stringify({ host: '127.0.0.1', port: 0, loopback: true,
+      ...(site.mode === 'world' ? { worldId: world.worldId } : { allowedWorlds: [world] }) }));
+
     await Promise.all(sites.map(start));
     await pair();
-    const nodes = liveNodes({ world, w, x, start, stop, connectPeer, deadline, clock: clocks.get(w)!.clock, readInventory });
-    await Promise.race([proof(nodes), new Promise<never>((_, reject) => deadline.addEventListener('abort',
-      () => reject(Error('Live proof timed out\n' + [...running.values()].flatMap(entry => entry.stderr).join(''))), { once: true }))]);
-  } finally { await cleanup(); }
+    return session;
+  } catch (error) {
+    await cleanup();
+    throw error;
+  }
 }
 
-const fixtureWorld: WorldAddress = { deviceId: 'mac', instanceId: 'instance', worldId: 'studio' };
+const suiteSessions = new WeakMap<object, LiveSession>();
+export function liveSuite() {
+  let template: Template | undefined;
+  let preparing: Promise<Template> | undefined;
+  beforeAll(async () => { template = await (preparing = prepareTemplate()); });
+  afterAll(async () => {
+    const built = template ?? await preparing?.catch(() => undefined);
+    template = undefined; preparing = undefined;
+    built?.dispose();
+  });
+  beforeEach(async ctx => {
+    const ready = template ?? await preparing!;
+    const session = await startLive(ready, created => suiteSessions.set(ctx, created));
+    suiteSessions.set(ctx, session);
+  });
+  afterEach(async ctx => {
+    const session = suiteSessions.get(ctx);
+    suiteSessions.delete(ctx);
+    await session?.cleanup();
+  });
+}
+
+async function runProof(session: LiveSession, proof: (nodes: Live) => Promise<void>, timeoutMs: number) {
+  const deadline = AbortSignal.timeout(timeoutMs);
+  session.setDeadline(deadline);
+  await Promise.race([proof(session.nodes), new Promise<never>((_, reject) => deadline.addEventListener('abort',
+    () => reject(Error('Live proof timed out\n' + [...session.running.values()].flatMap(entry => entry.stderr).join(''))), { once: true }))]);
+}
+
+export async function live(proof: (nodes: Live) => Promise<void>, timeoutMs?: number): Promise<void>;
+export async function live(ctx: object, proof: (nodes: Live) => Promise<void>, timeoutMs?: number): Promise<void>;
+export async function live(
+  ctxOrProof: object | ((nodes: Live) => Promise<void>),
+  proofOrTimeout?: ((nodes: Live) => Promise<void>) | number,
+  maybeTimeout?: number,
+) {
+  if (typeof proofOrTimeout !== 'function') {
+    const timeoutMs = typeof proofOrTimeout === 'number' ? proofOrTimeout : 27_000;
+    const session = await startLive(await sharedTemplate());
+    try { return await runProof(session, ctxOrProof as (nodes: Live) => Promise<void>, timeoutMs); }
+    finally { await session.cleanup(); }
+  }
+  const session = suiteSessions.get(ctxOrProof);
+  if (!session) throw Error('live(ctx, proof) requires liveSuite() in this suite');
+  return runProof(session, proofOrTimeout, maybeTimeout ?? 27_000);
+}
+
 export function wire(target: object, method: string, params: Record<string, unknown> = {}, commandId: string = randomUUID()) {
   return { protocolMajor: 1, target, method, commandId, params } as WireCommandEnvelope;
 }
 
 function liveNodes(p: { world: WorldAddress; w: Site; x: Site; start(site: Site): Promise<void>; stop(site: Site): Promise<void>;
-  connectPeer(): Promise<void>; deadline: AbortSignal; clock: string; readInventory(root: string): Promise<any[]> }) {
+  connectPeer(): Promise<void>; getDeadline(): AbortSignal; clock: string; readInventory(root: string): Promise<any[]> }) {
   const { world, w, x } = p;
   const database = layout.worldDatabase(w.instanceRoot, world.worldId);
   const executor = x.address;
@@ -349,8 +537,19 @@ function liveNodes(p: { world: WorldAddress; w: Site; x: Site; start(site: Site)
     expect(receipt).toMatchObject({ status: 'received' });
     return messageId;
   }
+  async function settled(attemptId: string) {
+    const attempt = row('occupancy.attempt', attemptId);
+    if (!attempt?.tree?.launchId) return;
+    const site = attempt.binding?.execution?.deviceId === w.address.deviceId && attempt.binding?.execution?.instanceId === w.address.instanceId ? w : x;
+    const checkpoint = join(site.instanceRoot, 'trees', attempt.tree.launchId, 'driver.json');
+    await until(() => {
+      expect(existsSync(checkpoint)).toBe(true);
+      const state = JSON.parse(readFileSync(checkpoint, 'utf8'));
+      expect([state.reports.length, state.extraReports?.length ?? 0, !!state.active, !!state.protocolRound]).toEqual([0, 0, false, false]);
+    });
+  }
   return {
-    world, executor, w, x, rows, row, cli, until,
+    world, executor, w, x, rows, row, cli, until, settled,
     // The owner's command through the public CLI. Status reads use the CLI's own occupancy status words.
     status: async (role: RoleAddress, handoffId?: string) => JSON.parse((await run(process.execPath, [join(checkout, 'apps/cli/target/src/main.js'),
       'occupancy', 'status', '--instance', w.id, '--world', world.worldId, '--role', role.roleId, ...(handoffId ? ['--handoff', handoffId] : [])],
@@ -378,6 +577,7 @@ function liveNodes(p: { world: WorldAddress; w: Site; x: Site; start(site: Site)
         return all.at(-1)!;
       }, 15_000);
       const id = reply.round.attemptId as string;
+      await settled(id);
       return { messageId, id, reply: reply.body as string, attempt: row('occupancy.attempt', id), handle: row('execution.vendorRound', id) };
     },
     // The vendor's own log of processes, sessions and turns for one account directory.
@@ -405,6 +605,10 @@ function liveNodes(p: { world: WorldAddress; w: Site; x: Site; start(site: Site)
       await until(() => p.connectPeer(), 8000);
     },
     stop: p.stop, start: p.start, connectPeer: p.connectPeer,
+    timers(): number[] {
+      try { return JSON.parse(readFileSync(p.clock + '-timers', 'utf8')); }
+      catch { return []; }
+    },
     // Move the world engine's clock forward and wait until it has run the timers that became due. Returns their delays.
     async advance(ms: number) {
       const fired = () => existsSync(p.clock + '-fired') ? readFileSync(p.clock + '-fired', 'utf8').trim().split('\n').map(Number) : [];
@@ -416,7 +620,7 @@ function liveNodes(p: { world: WorldAddress; w: Site; x: Site; start(site: Site)
       await until(() => expect(readFileSync(p.clock + '-ack', 'utf8').trim().split('\n')).toContain(String(offset)), 3000);
       return fired().slice(before);
     },
-    deadline: p.deadline,
+    get deadline() { return p.getDeadline(); },
   };
 }
 export type Live = ReturnType<typeof liveNodes>;

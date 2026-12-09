@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
+import { constants, copyFileSync, mkdirSync } from 'node:fs';
 import { BroadcastChannel } from 'node:worker_threads';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -28,13 +28,17 @@ import type { PeerExecutionPort, Launch, PeerLink } from '../../src/execution/pe
 import { business, world, editor, fixture, host, owner, studio } from '../stage-2/task-4/fixture.js';
 
 // A world writer whose remote role runs several ordinary rounds through the formal open entry.
-export function remoteWorld(root: string, executor: PeerIdentity, peer: PeerExecutionPort) {
+export function remoteWorld(root: string, executor: PeerIdentity, peer: PeerExecutionPort, seedDb?: string) {
   const execution = executor.address;
   // The world file sits where the engine's own readers open it.
   const options = { instance: host, endpoint: { instanceRoot: root, instanceId: host.instanceId }, launch: 'host-process', buildId: 'engine-build' } as Start;
-  const path = worldFile(options, world.worldId), seed = fixture();
+  const path = worldFile(options, world.worldId);
   mkdirSync(dirname(path), { recursive: true });
-  try { seed.db.prepare('VACUUM INTO ?').run(path); } finally { seed.db.close(); }
+  if (seedDb) copyFileSync(seedDb, path, constants.COPYFILE_FICLONE);
+  else {
+    const seed = fixture();
+    try { seed.db.prepare('VACUUM INTO ?').run(path); } finally { seed.db.close(); }
+  }
   const db = openWorldDatabase({ path, world }), writer = worldTransactions(db, world);
   const commit = worldCommit(writer, world, owner);
   const account = commit('register', tx => {

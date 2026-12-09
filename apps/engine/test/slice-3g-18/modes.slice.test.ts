@@ -1,7 +1,9 @@
 import { expect, it } from 'vitest';
 import { business } from '../stage-2/task-4/fixture.js';
 import { accountBindingRef } from '@rawdesk/occupancy/accounts';
-import { live, type Live } from './live.js';
+import { live, liveSuite, type Live } from './live.js';
+
+liveSuite();
 
 // The other two handoff ways through the CLI. A new appointment starts its own vendor session: the original handle
 // is not resumed, so the earlier word is out of reach of the vendor; only the handed-over material carries it.
@@ -15,7 +17,7 @@ async function successor(nodes: Live, role: Awaited<ReturnType<Live['spawn']>>) 
   return { next, instructions: nodes.events('codex').find(entry => entry.event === 'instructions' && entry.thread === next.handle.vendorSessionId)!.text as string };
 }
 
-it.concurrent('changes the Agent with the original material (carry)', () => live(async nodes => {
+it.concurrent('changes the Agent with the original material (carry)', ctx => live(ctx, async nodes => {
   const account = await nodes.registerAccount('codex');
   const role = await nodes.spawn(account, 'codex');
   const first = await nodes.round(role, 'remember 青柠');
@@ -29,7 +31,7 @@ it.concurrent('changes the Agent with the original material (carry)', () => live
   expect(instructions).toContain('remember 青柠');
 }), 30_000);
 
-it.concurrent('replaces the Agent from settings only (clear)', () => live(async nodes => {
+it.concurrent('replaces the Agent from settings only (clear)', ctx => live(ctx, async nodes => {
   const account = await nodes.registerAccount('codex');
   const role = await nodes.spawn(account, 'codex');
   const first = await nodes.round(role, 'remember 青柠');
@@ -45,7 +47,7 @@ it.concurrent('replaces the Agent from settings only (clear)', () => live(async 
 
 // The seat never opened a round, so there is no original session to write in. The handoff fails as
 // sessionNotEstablished: no vendor process starts and nothing is reserved; the original appointment stays.
-it.concurrent('fails a summary at once when the original session was never established', () => live(async nodes => {
+it.concurrent('fails a summary at once when the original session was never established', ctx => live(ctx, async nodes => {
   const account = await nodes.registerAccount('codex');
   const role = await nodes.spawn(account, 'codex');
   const reservations = nodes.rows('budget.reservation').length;

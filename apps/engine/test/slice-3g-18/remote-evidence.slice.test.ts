@@ -1,12 +1,14 @@
 import { expect, it } from 'vitest';
 import { roundDeliveryRef } from '@rawdesk/conversations/delivery';
-import { live } from './live.js';
+import { live, liveSuite } from './live.js';
+
+liveSuite();
 
 // The second remote round of a seat meets a vendor that does not keep to the original session.
 
 // Before the permit is spent, the vendor resumes another session. The executor returns an authenticated notSent receipt:
 // nothing reached the vendor, the permit stays unspent and the letter goes back to the queue.
-it.concurrent.each(['codex', 'agy'] as const)('returns the letter when %s resumes another session before the input', driver => live(async nodes => {
+it.concurrent.for(['codex', 'agy'] as const)('returns the letter when %s resumes another session before the input', { timeout: 30_000 }, (driver, ctx) => live(ctx, async nodes => {
   const role = await nodes.spawn(await nodes.registerAccount(driver), driver);
   const first = await nodes.round(role, 'remember 青柠');
   nodes.mode(driver, 'mismatch');
@@ -29,11 +31,11 @@ it.concurrent.each(['codex', 'agy'] as const)('returns the letter when %s resume
   expect(items.map(row => row.value.body)).toEqual([expect.stringContaining('执行机上的厂商续开的不是原会话')]);
   expect(items[0]!.value.body).toContain('来信已放回队列');
   expect(nodes.replies(role).map(reply => reply.body)).toEqual(['noted']);
-}), 30_000);
+}));
 
 // After the input was taken in the original session, Claude's reply and result name another session.
 // The world host takes none of it: no reply, no terminal, and the round keeps the original handle.
-it.concurrent('does not take a Claude reply from another session after the input', () => live(async nodes => {
+it.concurrent('does not take a Claude reply from another session after the input', ctx => live(ctx, async nodes => {
   const role = await nodes.spawn(await nodes.registerAccount('claude'), 'claude');
   const first = await nodes.round(role, 'remember 青柠');
   nodes.mode('claude', 'other-session');
@@ -57,7 +59,7 @@ it.concurrent('does not take a Claude reply from another session after the input
 
 // The vendor exits after the input arrived, without an answer. Whether the input was sent is unknown, so the
 // attempt waits for reconciliation by its own ID: a later schedule opens no other attempt for this seat.
-it.concurrent('waits for the original attempt when the send result is unknown', () => live(async nodes => {
+it.concurrent('waits for the original attempt when the send result is unknown', ctx => live(ctx, async nodes => {
   const account = await nodes.registerAccount('codex');
   const role = await nodes.spawn(account, 'codex');
   await nodes.round(role, 'remember 青柠');

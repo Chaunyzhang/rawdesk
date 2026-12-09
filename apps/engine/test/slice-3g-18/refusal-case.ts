@@ -46,19 +46,21 @@ export async function refusalCase(nodes: Live, driver: 'codex' | 'agy' | 'claude
   // retry fires on the controlled clock and drives both seats.
   await nodes.stop(nodes.x);
   await nodes.send(M, 'recall');
+  await nodes.until(() => expect(nodes.timers()).toContain(5000));
   await nodes.start(nodes.x);
   await nodes.until(() => nodes.connectPeer(), 8000);
   const marker = nodes.replies(M).length;
   expect(await nodes.advance(5000)).toContain(5000);
   // M's own round may wait for the restarted executor to show M's old tree; each further retry is one more step of the clock.
   await nodes.until(async () => {
-    if (nodes.replies(M).length === marker) await nodes.advance(5000);
+    if (nodes.replies(M).length === marker && nodes.timers().includes(5000)) await nodes.advance(5000);
     expect(nodes.replies(M)).toHaveLength(marker + 1);
   }, 15_000, 250);
   // Whether M met its old tree still without an archive stream depends on timing; remote-source.slice.test.ts proves
   // that wait. Here M's schedules add nothing beside their rounds: no owner item, no reservation without its attempt.
   expect(nodes.rows('owner-inbox.item').filter(row => attemptsOf(M).some(entry => entry.id === row.value.sourceId))).toEqual([]);
   expect(reservationsOf(M)).toHaveLength(attemptsOf(M).length);
+  await nodes.settled(nodes.replies(M).at(-1)!.round.attemptId);
   // 3. A restarted world host schedules R from its own startup.
   await nodes.restart(nodes.w);
   await nodes.round(M, 'recall');

@@ -3,7 +3,9 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { summaryTitle } from '@rawdesk/occupancy/handoff-input';
-import { live, type Live } from './live.js';
+import { live, liveSuite, type Live } from './live.js';
+
+liveSuite();
 
 type Role = Awaited<ReturnType<Live['spawn']>>;
 async function summarize(nodes: Live, role: Role, accountRef: string, placement?: object, commandId = randomUUID()) {
@@ -17,7 +19,7 @@ const output = (nodes: Live, attemptId: string) => nodes.rows('budget.usage').fi
 
 // The two instance roots swap the handing-over and taking-over sides. The world host's own seat lost its live tree;
 // its summary resumes the original handle on a new local tree, and the successor starts on the executor.
-it.concurrent('hands a local seat that lost its tree over to an Agent on the executor', () => live(async nodes => {
+it.concurrent('hands a local seat that lost its tree over to an Agent on the executor', ctx => live(ctx, async nodes => {
   const local = await nodes.registerAccount('codex', nodes.w.address), remote = await nodes.registerAccount('codex');
   const role = await nodes.spawn(local, 'codex', nodes.w.address);
   const first = await nodes.round(role, 'remember 青柠');
@@ -51,7 +53,7 @@ it.concurrent('hands a local seat that lost its tree over to an Agent on the exe
 
 // The executor's seat hands over to an Agent on the world host. The old remote tree exits before the summary tree
 // holds the session, the launch changes, the vendor session stays and its connection generation grows.
-it.concurrent('hands a remote seat over to an Agent on the world host', () => live(async nodes => {
+it.concurrent('hands a remote seat over to an Agent on the world host', ctx => live(ctx, async nodes => {
   const local = await nodes.registerAccount('codex', nodes.w.address), remote = await nodes.registerAccount('codex');
   const role = await nodes.spawn(remote, 'codex');
   const first = await nodes.round(role, 'remember 青柠');
@@ -72,7 +74,7 @@ it.concurrent('hands a remote seat over to an Agent on the world host', () => li
 
 // After the summary was registered, the remote target's model changes on the executor. Taking the draft checks the
 // target once more over the executor link: the handoff fails with capacityUnknown and nothing is published.
-it.concurrent('fails a summary whose remote target changed model after registration', () => live(async nodes => {
+it.concurrent('fails a summary whose remote target changed model after registration', ctx => live(ctx, async nodes => {
   const account = await nodes.registerAccount('codex');
   const role = await nodes.spawn(account, 'codex');
   await nodes.round(role, 'remember 青柠');
