@@ -179,7 +179,8 @@ function sameWorld(tx: TransactionReader, role: RoleAddress, scope: ExecutionSco
 export function resolveAccountConfig(tx: TransactionReader, role: RoleAddress, scope: ExecutionScope) {
   if (!sameWorld(tx, role, scope)) return { source: 'missing' } as const;
   const { binding, appointed } = readAppointmentBinding(tx, role, scope);
-  if (appointed && !binding) return { source: 'unavailable', binding, agent: appointed.agent, version: appointed.version, model: appointed.model } as const;
+  if (appointed && !binding) return { source: 'unavailable', binding, agent: appointed.agent, version: appointed.version, model: appointed.model,
+    reasoningEffort: appointed.reasoningEffort } as const;
   if (binding) {
     const registered = readRegisteredAccount(tx, binding.selection.accountRef);
     const agent = appointed?.agent;

@@ -39,9 +39,24 @@ export interface ClaudeBootstrap {
   method: 'open' | 'adoptLive'; open: HarnessOpen; challenge: TreeChallenge; registration: EngineEndpointRegistration;
   config: {
     accountRef: string; accountConfigVersion: string; executable: string; configDir: string; model: string;
+    officialDefaultModel?: boolean;
     systemPrompt: string; settingsVersion: string; account?: RegisteredAccount; authMode?: 'subscription' | 'apiKey'
   }; cwd: string; sockets: string; checkpoint: string; wrapperPath: string;
   workspaceIdentity: ResolvedWorkspace; credentialNames?: Record<string, string>;
+}
+
+// For the official default the permit still names the profile model, and the launch leaves it out so Claude
+// uses its own default. A flag next to a model other than the permit's keeps that model; the session refuses it.
+export function claudeLaunchConfig<Config extends ClaudeBootstrap['config']>(config: Config, permitModel: string) {
+  const { model, officialDefaultModel, ...rest } = config;
+  return officialDefaultModel === true && model === permitModel ? { ...rest, officialDefaultModel: true } : { ...rest, model };
+}
+
+// The launch evidence tells an official-default launch (no model) from any named model.
+export function claudeConfigurationDigest(config: ClaudeBootstrap['config'], permitModel: string, args: readonly string[]) {
+  const launched = claudeLaunchConfig(config, permitModel);
+  return createHash('sha256').update(canonicalJson([config.executable, config.configDir, 'model' in launched ? launched.model : null,
+    config.authMode, args])).digest('hex');
 }
 
 type HostMessage = { remoteApproval?: boolean; id?: string; method?: string; result?: unknown; error?: string };
@@ -218,8 +233,8 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
       if (!boot.config.authMode) return;
       const previous = openings.get(boot);
       if (previous) return previous;
-      const { executable, configDir, model, authMode } = boot.config;
-      const configurationDigest = createHash('sha256').update(canonicalJson([executable, configDir, model, authMode, launch.args])).digest('hex');
+      const { authMode } = boot.config;
+      const configurationDigest = claudeConfigurationDigest(boot.config, boot.open.permit.binding.model, launch.args);
       const opening = { session: { tree: open.tree, driverLaunchId, vendorInstanceId }, launch,
         runtime: { execution: open.permit.binding.execution, driverId: 'claude', ...(installed.actualHostBuild && { actualHostBuild: installed.actualHostBuild }), platform: process.platform + '-' + process.arch, authMode, configurationDigest } };
       openings.set(boot, opening);
@@ -228,7 +243,7 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
     async resolve() {
       const { environment, systemPrompt } = await readCredentials(boot.open, !!pipe || !!boot.recovery, boot.config.systemPrompt);
       return {
-        ...boot.config, systemPrompt, ...((initial.resume || initial.recovery?.config?.resumeSession) && { resumeSession: true }),
+        ...claudeLaunchConfig(boot.config, boot.open.permit.binding.model), systemPrompt, ...((initial.resume || initial.recovery?.config?.resumeSession) && { resumeSession: true }),
         cwd: boot.cwd, environment: { ...(process.env.PATH && { PATH: process.env.PATH }), ...environment }, workspaceIdentity: boot.workspaceIdentity,
         tree: open.tree, driverVersion: claudeDriverVersion, grantVersion: boot.open.permit.binding.grantVersion
       };
@@ -282,7 +297,7 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
     async attach(identity) {
       pipe = await openAttachedPipe(initial.sockets, open.tree, header);
       launchEnvironment = initial.recovery!.environment;
-      const config = initial.recovery!.config ?? { ...boot.config, cwd: boot.cwd, tree: open.tree,
+      const config = initial.recovery!.config ?? { ...claudeLaunchConfig(boot.config, boot.open.permit.binding.model), cwd: boot.cwd, tree: open.tree,
         ...(initial.resume && { resumeSession: true }), workspaceIdentity: boot.workspaceIdentity, environment: initial.recovery!.environment,
         driverVersion: claudeDriverVersion, grantVersion: boot.open.permit.binding.grantVersion };
       try { await session.reattach(identity, config, pipe, initial.recovery!.launch); }
