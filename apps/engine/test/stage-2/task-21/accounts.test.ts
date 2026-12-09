@@ -12,9 +12,9 @@ import type { AuthenticatedCaller, WriteTransaction } from '@rawdesk/command-run
 import { checkSessionWrite, registerSessionToken, revokeSessionTokens, sessionCaller } from '@rawdesk/command-runtime/session-caller';
 import type { ExecutionScope, Receipt, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import type { RoundRef, RoundTerminal } from '@rawdesk/contracts/driver';
-import type { AccountBinding, AccountRegistration, HarnessSelection, RegisteredAccount } from '@rawdesk/contracts/harness';
+import type { AccountRegistration, AgentSelectionReceipt, HarnessSelection, RegisteredAccount } from '@rawdesk/contracts/harness';
 import { getValidator } from '@rawdesk/contracts/harness/validate';
-import { accountBindingChange, selectAccount, readAccountBinding, type AccountIdentityEvidence } from '@rawdesk/occupancy/accounts';
+import { accountBindingChange, readAccountBinding, readRegisteredAccount, selectAccount, type AccountIdentityEvidence } from '@rawdesk/occupancy/accounts';
 import { assignOccupant } from '@rawdesk/occupancy/attempt';
 import { closeOccupant } from '@rawdesk/occupancy/close-worker';
 import { openWorldDatabase, watermark } from '@rawdesk/sqlite-store/world-db';
@@ -45,7 +45,13 @@ function outcome<T extends Record<string, unknown>>(receipt: Receipt<T>) {
 function fixture(directory: string, overrides?: AccountCommandPorts) {
   const db = openWorldDatabase({ world, path: join(directory, 'world.sqlite') });
   const writer = worldTransactions(db, world, checkSessionWrite);
-  const handlers = accountHandlers({ ...overrides });
+  const handlers = accountHandlers({
+    agentLogin(tx, _agent, _previous, loginRef) {
+      const account = loginRef ? readRegisteredAccount(tx, loginRef)?.account : undefined;
+      return account && { registration: account.registration, accountRef: account.accountRef };
+    },
+    ...overrides,
+  });
   function write<T>(fn: (tx: WriteTransaction) => T): T {
     let result!: T;
     writer.commit({ protocolMajor: 1, method: 'execution.test', commandId: 'local', target: world, params: {} }, owner, tx => {
@@ -59,13 +65,17 @@ function fixture(directory: string, overrides?: AccountCommandPorts) {
       caller, handlers['occupancy.registerAccount']);
   }
   function bind(commandId: string, selection: HarnessSelection, expectedVersion: number,
-    options: Partial<HarnessRequest<'occupancy.bindAccount'>['params']> = {}) {
-    const request: HarnessRequest<'occupancy.bindAccount'> = { protocolMajor: 1, method: 'occupancy.bindAccount',
-      commandId, target: role, expectedVersion, params: { scope, selection, occupancyGeneration: 0, ...options } };
+    options: Partial<HarnessRequest<'occupancy.selectAgent'>['params']> = {}) {
+    const driverId = selection.driverId ?? write(tx => readRegisteredAccount(tx, selection.accountRef)?.account.registration.driverId) ?? 'claude';
+    const request: HarnessRequest<'occupancy.selectAgent'> = { protocolMajor: 1, method: 'occupancy.selectAgent',
+      commandId, target: role, expectedVersion, params: { scope, agent: { execution: local, driverId }, loginRef: selection.accountRef,
+        ...(selection.model !== undefined && { model: selection.model }),
+        ...(selection.reasoningEffort !== undefined && { reasoningEffort: selection.reasoningEffort }),
+        occupancyGeneration: 0, ...options } };
     return execute(writer, request, owner, handlers[request.method]);
   }
-  function route(request: WireCommandEnvelope, method: 'occupancy.registerAccount' | 'occupancy.bindAccount', caller = owner) {
-    return execute<AccountBinding | RegisteredAccount>(writer, request, caller, handlers[method]);
+  function route(request: WireCommandEnvelope, method: 'occupancy.registerAccount' | 'occupancy.selectAgent', caller = owner) {
+    return execute<AgentSelectionReceipt | RegisteredAccount>(writer, request, caller, handlers[method]);
   }
   function place(accountRef: string, sessionId: string) {
     write(tx => tx.apply(assignOccupant(tx, role, {
@@ -134,7 +144,8 @@ it('requires explicit registered selections per scope and strips credential secr
     expect(new Set([a, b, api]).size).toBe(3);
 
     const firstBinding = f.bind('bind-a', { accountRef: a, model: 'old-model' }, 0);
-    expect(outcome(firstBinding)).toMatchObject({ version: 1, selection: { model: 'old-model' } });
+    expect(outcome(firstBinding)).toMatchObject({ role, occupancyGeneration: 0, state: 'selected' });
+    expect(f.write(tx => readAccountBinding(tx, role, scope))).toMatchObject({ version: 1, selection: { model: 'old-model' } });
     expect(f.bind('bind-a', { accountRef: a, model: 'old-model' }, 0)).toEqual(firstBinding);
     expect(f.bind('stale', { accountRef: b }, 0)).toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
     f.write(tx => {
@@ -142,10 +153,13 @@ it('requires explicit registered selections per scope and strips credential secr
       expect(resolveAccountConfig(tx, { ...role, roleId: 'new-role' }, scope).source).toBe('missing');
     });
 
-    expect(outcome(f.bind('default', { accountRef: a, model: null }, 1)).selection.model).toBeNull();
-    expect(outcome(f.bind('unchanged', { accountRef: a }, 2)).selection.model).toBeNull();
+    expect(outcome(f.bind('default', { accountRef: a, model: null }, 1))).toMatchObject({ state: 'selected' });
+    expect(f.write(tx => readAccountBinding(tx, role, scope))?.selection.model).toBeNull();
+    expect(outcome(f.bind('unchanged', { accountRef: a }, 2))).toMatchObject({ state: 'selected' });
+    expect(f.write(tx => readAccountBinding(tx, role, scope))?.selection.model).toBeNull();
     expect(f.bind('empty-string', { accountRef: a, model: '' }, 3)).toMatchObject({ error: { code: 'INVALID_ARGUMENT' } });
-    expect(outcome(f.bind('api', { accountRef: api, model: 'requested-model' }, 3)).selection.model).toBe('requested-model');
+    expect(outcome(f.bind('api', { accountRef: api, model: 'requested-model' }, 3))).toMatchObject({ state: 'selected' });
+    expect(f.write(tx => readAccountBinding(tx, role, scope))?.selection.model).toBe('requested-model');
     expect(f.resolve()).toMatchObject({ source: 'explicit', binding: { version: 4, selection: { accountRef: api } },
       account: { registration: { authMode: 'apiKey' } } });
     const loaded = explicitProfile(directory, registeredA, { accountRef: a });
@@ -174,7 +188,8 @@ it('uses trusted evidence to link aliases and holds the original binding on conf
     const alias = outcome(f.register('alias', observe('profile-b', 'vendor/alias', 'identity-a')));
     expect(alias).toEqual(a);
     expect(outcome(f.register('same-alias', registration('profile-b')))).toEqual(a);
-    expect(outcome(f.bind('bind-before-proof', { accountRef: spoof.accountRef }, 0)).selection.model).toBeUndefined();
+    expect(outcome(f.bind('bind-before-proof', { accountRef: spoof.accountRef }, 0))).toMatchObject({ state: 'selected' });
+    expect(f.write(tx => readAccountBinding(tx, role, scope))?.selection.model).toBeUndefined();
     expect(outcome(f.register('verify-later', observe('profile-c', 'vendor/c', 'identity-a')))).toEqual(a);
     expect(f.resolve()).toMatchObject({ source: 'explicit', binding: { selection: { accountRef: spoof.accountRef } },
       account: spoof });
@@ -250,10 +265,10 @@ it('keeps an exhausted account and delegates only an explicit live switch with t
 
     const operation = { occupancyGeneration: 1, mode: 'carry' } as const;
     const receipt = f.bind('switch', { accountRef: b }, 1, operation);
-    expect(receipt).toMatchObject({ status: 'received', result: { handoffId: 'handoff', selection: { accountRef: b } } });
+    expect(receipt).toMatchObject({ status: 'received', result: { state: 'pendingHandoff', handoffId: 'handoff' } });
     expect(f.bind('switch', { accountRef: b }, 1, operation)).toEqual(receipt);
     expect(handoffs).toEqual([expect.objectContaining({ mode: 'carry', originalOccupant: expect.objectContaining({ accountRef: a }),
-      previousSelection: expect.objectContaining({ accountRef: a }), binding: expect.objectContaining({ version: 2 }) })]);
+      previousSelection: expect.objectContaining({ accountRef: a }), binding: expect.objectContaining({ version: 2, selection: expect.objectContaining({ accountRef: b }) }) })]);
     expect(f.write(tx => readAccountBinding(tx, role, scope))?.selection.accountRef).toBe(a);
   }, { ports: { handoff: (_tx, intent) => {
     handoffs.push(intent);
@@ -313,18 +328,19 @@ it('binds a closed placement with the public empty generation and rejects a stal
     expect(f.bind('stale-carry', { accountRef: a }, 0, { occupancyGeneration: 1, mode: 'carry' }))
       .toMatchObject({ error: { code: 'WRITE_CONFLICT', location: 'params.occupancyGeneration' } });
     expect(f.bind('bind-empty', { accountRef: a }, 0, { occupancyGeneration: closedStatus.occupancyGeneration ?? 0 }))
-      .toMatchObject({ status: 'applied', result: { version: 1, occupancyGeneration: 0 } });
+      .toMatchObject({ status: 'applied', result: { state: 'selected', occupancyGeneration: 0 } });
+    expect(f.write(tx => readAccountBinding(tx, role, scope))).toMatchObject({ version: 1, occupancyGeneration: 0 });
   }, { ports: { handoff: () => { throw new Error('The closed placement cannot start a handoff'); } } });
 });
 
 it('rejects malformed scope before a binding version lookup', () => {
   withWorld(f => {
-    const request = { protocolMajor: 1, method: 'occupancy.bindAccount', commandId: 'bad-scope', target: role,
-      params: { selection: { accountRef: 'account' }, occupancyGeneration: 0 } };
+    const request = { protocolMajor: 1, method: 'occupancy.selectAgent', commandId: 'bad-scope', target: role,
+      params: { agent: { execution: local, driverId: 'claude' }, loginRef: 'account', occupancyGeneration: 0 } };
     for (const invalidScope of [undefined, null, 'business', {}]) {
       for (const expectedVersion of [0, 3]) {
         expect(() => f.route({ ...request, expectedVersion, params: { ...request.params, scope: invalidScope } },
-          'occupancy.bindAccount')).toThrow(expect.objectContaining({
+          'occupancy.selectAgent')).toThrow(expect.objectContaining({
           error: expect.objectContaining({ code: 'INVALID_ARGUMENT', location: 'params' }),
         }));
       }
@@ -337,10 +353,12 @@ it('drops a previous driver model on a switch while honoring an explicitly reque
   withWorld(f => {
     const codex = outcome(f.register('reg-codex', { ...registration('codex-profile'), driverId: 'codex' })).accountRef;
     const agy = outcome(f.register('reg-agy', { ...registration('agy-profile'), driverId: 'agy' })).accountRef;
-    const receipt = outcome(f.bind('switch-legacy-driver', { accountRef: codex }, 0));
-    expect(receipt.selection).toEqual({ accountRef: codex, driverId: 'codex' });
-    expect(outcome(f.bind('select-codex-model', { accountRef: codex, model: 'codex-model' }, 1)).selection.model).toBe('codex-model');
-    expect(outcome(f.bind('switch-agy-driver', { accountRef: agy, model: 'agy-model' }, 2)).selection.model).toBe('agy-model');
+    expect(outcome(f.bind('switch-legacy-driver', { accountRef: codex }, 0))).toMatchObject({ state: 'selected' });
+    expect(f.write(tx => readAccountBinding(tx, role, scope))?.selection).toEqual({ accountRef: codex, driverId: 'codex' });
+    expect(outcome(f.bind('select-codex-model', { accountRef: codex, model: 'codex-model' }, 1))).toMatchObject({ state: 'selected' });
+    expect(f.write(tx => readAccountBinding(tx, role, scope))?.selection.model).toBe('codex-model');
+    expect(outcome(f.bind('switch-agy-driver', { accountRef: agy, model: 'agy-model' }, 2))).toMatchObject({ state: 'selected' });
+    expect(f.write(tx => readAccountBinding(tx, role, scope))?.selection.model).toBe('agy-model');
 
     const omitted = { accountRef: agy, driverId: 'agy', model: undefined } as unknown as HarnessSelection;
     expect(selectAccount(omitted, { accountRef: codex, driverId: 'codex', model: 'codex-model' })).not.toHaveProperty('model');
@@ -360,11 +378,11 @@ it('checks the entry method, accepts a same-world session and rejects foreign or
     const outside = sessionCaller({ ...foreign, tokenDigest: 'foreign-token', revoked: false });
     const account = outcome(f.register('agent-register', registration('agent-profile'), agent));
     expect(getValidator('#/definitions/RegisteredAccount')(account)).toBe(true);
-    const bind: HarnessRequest<'occupancy.bindAccount'> = { protocolMajor: 1, method: 'occupancy.bindAccount',
+    const select: HarnessRequest<'occupancy.selectAgent'> = { protocolMajor: 1, method: 'occupancy.selectAgent',
       commandId: 'agent-bind', target: role, expectedVersion: 0,
-      params: { scope, selection: { accountRef: account.accountRef }, occupancyGeneration: 0 } };
-    expect(getValidator('#/definitions/AccountBinding')(outcome(f.route(bind, bind.method, agent)))).toBe(true);
-    expect(() => f.route({ ...bind, commandId: 'outside-bind', expectedVersion: 1 }, bind.method, outside))
+      params: { scope, agent: { execution: local, driverId: 'claude' }, loginRef: account.accountRef, occupancyGeneration: 0 } };
+    expect(getValidator('#/definitions/AgentSelectionReceipt')(outcome(f.route(select, select.method, agent)))).toBe(true);
+    expect(() => f.route({ ...select, commandId: 'outside-bind', expectedVersion: 1 }, select.method, outside))
       .toThrow(expect.objectContaining({ error: expect.objectContaining({ code: 'ACCESS_DENIED' }) }));
     f.write(tx => tx.apply(revokeSessionTokens(tx, ['peer-token'])));
     expect(() => f.register('revoked-register', registration('revoked-profile'), agent))
@@ -372,7 +390,7 @@ it('checks the entry method, accepts a same-world session and rejects foreign or
 
     const register: HarnessRequest<'occupancy.registerAccount'> = { protocolMajor: 1, method: 'occupancy.registerAccount',
       commandId: 'wrong-entry', target: world, params: registration('misrouted-profile') };
-    expect(f.route(register, 'occupancy.bindAccount')).toMatchObject({ error: { code: 'INVALID_ARGUMENT' } });
+    expect(f.route(register, 'occupancy.selectAgent')).toMatchObject({ error: { code: 'INVALID_ARGUMENT' } });
     const start: HarnessRequest<'occupancy.start'> = { protocolMajor: 1, method: 'occupancy.start',
       commandId: 'wrong-register-entry', target: role, params: { occupancyGeneration: 0 } };
     expect(f.route(start, 'occupancy.registerAccount')).toMatchObject({ error: { code: 'INVALID_ARGUMENT' } });

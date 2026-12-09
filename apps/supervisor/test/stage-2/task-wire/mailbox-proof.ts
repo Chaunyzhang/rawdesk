@@ -454,8 +454,8 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
     db = new DatabaseSync(layout.worldDatabase(root, world.worldId), { readOnly: true });
     const role = (key: string) => ({ ...world, roleId: presetRoleId(world.worldId, key) });
     const scope = { scope: 'node', worldId: world.worldId, scopeId: businessId };
-    const select = (target: typeof world) => cmd('occupancy.selectAgent', target, { scope, agent: { execution: local, driverId: driver },
-      model: 'fixture-model', occupancyGeneration: 0 }, 0);
+    const select = (target: typeof world, loginRef?: string) => cmd('occupancy.selectAgent', target, { scope, agent: { execution: local, driverId: driver },
+      ...(loginRef && { loginRef }), model: 'fixture-model', occupancyGeneration: 0 }, 0);
     let accountRef: string;
     if (directSelection) {
       expect(db.prepare("SELECT id FROM current_rows WHERE domain='occupancy.account'").get()).toBeUndefined();
@@ -466,7 +466,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
         configRef: 'official', authMode: scenario === 'pricing' ? 'apiKey' : 'subscription' })).result.accountRef;
     }
     if (timing) {
-      await cmd('occupancy.bindAccount', role('raw'), { scope, occupancyGeneration: 0, selection: { accountRef, driverId: driver, model: 'fixture-model' } }, 0);
+      await select(role('raw'), accountRef);
       await probes.deliveries(client, world, workspace, db, root);
       expect(errors, errors.join('\n')).toEqual([]);
       return;
@@ -486,8 +486,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
     };
     if (exercise) {
       const targetRole = role('pm');
-      await cmd('occupancy.bindAccount', targetRole, { scope, occupancyGeneration: 0,
-        selection: { accountRef, driverId: driver, model: 'fixture-model' } }, 0);
+      await select(targetRole, accountRef);
       await exercise.run({ client, world, role: targetRole, workspace, scope, root, db });
       expect(errors).toEqual([]);
       return;
@@ -515,7 +514,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
           return relay(session, message);
         });
       }
-      await cmd('occupancy.bindAccount', targetRole, { scope, occupancyGeneration: 0, selection: { accountRef, driverId: driver, model: 'fixture-model' } }, 0);
+      await select(targetRole, accountRef);
       await cmd('conversation.send', world, { ...scope, workspace, recipients: [targetRole], mentions: [targetRole],
         messageId: 'form-mail', conversationId: 'forms', body: 'secret form' });
       const formRow = db.prepare("SELECT value_json FROM current_rows WHERE domain='execution.providerRequest' AND value_json->>'$.form.vendorRequestId'='310'");
@@ -568,7 +567,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
     }
     if (scenario === 'pricing') {
       const targetRole = role('pm');
-      await cmd('occupancy.bindAccount', targetRole, { scope, occupancyGeneration: 0, selection: { accountRef, driverId: driver, model: 'fixture-model' } }, 0);
+      await select(targetRole, accountRef);
       const discovery = await listenLocal(endpoint, 'supervisor', async function* (frame) {
         if (frame.kind === 'discover') yield registration;
       });
@@ -625,8 +624,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
           target: world, params: { roleId: targetRole.roleId } } as any);
         return page.events.find((e: any) => e.kind === 'activity.roleSnapshot').data;
       };
-      await cmd('occupancy.bindAccount', targetRole, { scope, occupancyGeneration: 0,
-        selection: { accountRef, driverId: driver, model: 'fixture-model' } }, 0);
+      await select(targetRole, accountRef);
       const mail = (id: string) => cmd('conversation.send', world, { ...scope, workspace, recipients: [targetRole], mentions: [targetRole],
         messageId: id, conversationId: 'children', body: id });
       await mail('start-child');
@@ -723,8 +721,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
           target: world, params: { roleId: targetRole.roleId } } as any);
         return snapshot.events.find((e: any) => e.kind === 'activity.roleSnapshot').data;
       };
-      await cmd('occupancy.bindAccount', targetRole, { scope, occupancyGeneration: 0,
-        selection: { accountRef, driverId: driver, model: 'fixture-model' } }, 0);
+      await select(targetRole, accountRef);
       await cmd('conversation.send', world, { ...scope, workspace, recipients: [targetRole], mentions: [targetRole],
         messageId: 'tool-mail', conversationId: 'shell', body: 'start a background shell' });
       const live = { kind: 'tool', requestId: 'shell-1', state: 'live' };
@@ -801,7 +798,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
       const targetRole = role(id);
       if (directSelection) {
         if (id !== 'pm') await select(targetRole);
-      } else await cmd('occupancy.bindAccount', targetRole, { scope, occupancyGeneration: 0, selection: { accountRef, driverId: driver, model: 'fixture-model' } }, 0);
+      } else await select(targetRole, accountRef);
       await cmd('conversation.send', world, { ...scope, workspace, recipients: [targetRole], mentions: [targetRole], messageId: id, conversationId: id, body: 'mail-' + targetRole.roleId });
     }
     const state = () => db!.prepare("SELECT value_json FROM current_rows WHERE domain IN ('occupancy.attempt','execution.reconnect')").all().map(r => JSON.parse(String(r.value_json)));
@@ -929,7 +926,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
     cancelAllocation = true;
     const newRole = role('raw');
     if (directSelection) await select(newRole);
-    else await cmd('occupancy.bindAccount', newRole, { scope, occupancyGeneration: 0, selection: { accountRef, driverId: driver, model: 'fixture-model' } }, 0);
+    else await select(newRole, accountRef);
     await sendMail('raw', 'cancelled-allocation', 'close before open');
     await vi.waitFor(() => {
       expect(registrations.length).toBeGreaterThan(1);

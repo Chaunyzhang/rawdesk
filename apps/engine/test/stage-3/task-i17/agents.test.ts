@@ -44,22 +44,27 @@ it('upgrades a version 14 database with an outstanding subscription hold, settle
     writeFileSync(join(root, 'execution.json'), JSON.stringify({ accounts: { manual: { driverId: 'codex', authMode: 'subscription',
       executable: join(root, 'old-codex'), configDir: join(root, 'old-profile'), driverVersion: 'old-driver', model: 'old-model',
       estimatedMicros: 1, estimateSource: 'old-estimate', currency: 'USD', windows: [{ windowId: 'week', reservedBps: 7 }] } } }));
-    const commands = accountHandlers({});
+    const commands = accountHandlers({
+      agentLogin(tx, _agent, _prev, loginRef) {
+        const found = loginRef ? readRegisteredAccount(tx, loginRef)?.account : undefined;
+        return found && { registration: found.registration, accountRef: found.accountRef };
+      },
+    });
     const registration = { driverId: 'codex', execution: host, authMode: 'subscription', configRef: 'manual' };
     const registered = execute(f.writer, { protocolMajor: 1, target: world, commandId: 'reg', method: 'occupancy.registerAccount',
       params: registration }, owner, commands['occupancy.registerAccount']);
     if ('error' in registered) throw registered.error;
     const { accountRef } = registered.result;
-    const oldBind = { protocolMajor: 1, target: ceo, commandId: 'bind', expectedVersion: 0, method: 'occupancy.bindAccount',
-      params: { scope: global, selection: { accountRef, model: 'old-model' }, occupancyGeneration: 0 } };
-    expect(execute(f.writer, oldBind, owner, commands['occupancy.bindAccount']).status).toBe('applied');
+    const ceoSelect = { protocolMajor: 1, target: ceo, commandId: 'bind', expectedVersion: 0, method: 'occupancy.selectAgent',
+      params: { scope: global, agent: { driverId: 'codex', execution: host }, loginRef: accountRef, model: 'old-model', occupancyGeneration: 0 } };
+    expect(execute(f.writer, ceoSelect, owner, commands['occupancy.selectAgent']).status).toBe('applied');
     const secondLogin = execute(f.writer, { protocolMajor: 1, target: world, commandId: 'reg-alt', method: 'occupancy.registerAccount',
       params: { ...registration, configRef: 'second-login' } }, owner, commands['occupancy.registerAccount']);
     if ('error' in secondLogin) throw secondLogin.error;
     const alternate = secondLogin.result.accountRef;
-    const editorBinding = { ...oldBind, commandId: 'editor-bind', target: editor,
-      params: { scope: business('a'), selection: { accountRef: alternate }, occupancyGeneration: 0 } };
-    expect(execute(f.writer, editorBinding, owner, commands['occupancy.bindAccount']).status).toBe('applied');
+    const editorBinding = { ...ceoSelect, commandId: 'editor-bind', target: editor,
+      params: { scope: business('a'), agent: { driverId: 'codex', execution: host }, loginRef: alternate, occupancyGeneration: 0 } };
+    expect(execute(f.writer, editorBinding, owner, commands['occupancy.selectAgent']).status).toBe('applied');
     const window = { kind: 'accountWindow' as const, scopeId: accountRef, windowId: 'week' };
     const id = ledgerId(window);
     f.write(tx => {
@@ -79,11 +84,6 @@ it('upgrades a version 14 database with an outstanding subscription hold, settle
       agent: { execution: host, driverId: 'codex' }, model: 'old-model', version: 1, occupancyGeneration: 0 });
     expect(f.write(tx => readAccountBinding(tx, ceo, global)?.selection.accountRef)).toBe(accountRef);
     expect(f.write(tx => readAgentBinding(tx, editor, business('a')))).not.toHaveProperty('model');
-    // A previous writer still using bindAccount can publish a nullable default model after upgrade.
-    const oldUpdate = { ...editorBinding, expectedVersion: 1, commandId: 'legacy-editor-default',
-      params: { ...editorBinding.params, selection: { accountRef: alternate, model: null } } };
-    expect(execute(f.writer, oldUpdate, owner, commands['occupancy.bindAccount']).status).toBe('applied');
-    expect(f.write(tx => readAgentBinding(tx, editor, business('a')))).toMatchObject({ agent: { driverId: 'codex', execution: host }, model: null, version: 2 });
     expect(f.write(tx => readAccountBinding(tx, editor, business('a'))!.selection.accountRef)).toBe(alternate);
     f.finish(first);
     expect(balance()).toMatchObject({ used: 27, reserved: 0, limit: 75 });
@@ -96,13 +96,6 @@ it('upgrades a version 14 database with an outstanding subscription hold, settle
     f.finish(second);
     expect(balance()).toMatchObject({ used: 34, reserved: 0, limit: 75 });
     expect(db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='budget.ledger' AND value_json->>'$.scope.kind'='accountWindow'").get()?.n).toBe(1);
-    // A legacy writer can recreate a binding while its Agent projection still exists.
-    const idBefore = JSON.stringify([editor.roleId, 'node', 'a']);
-    const binding = db.prepare("SELECT * FROM current_rows WHERE domain='occupancy.accountBinding' AND id=?").get(idBefore)!;
-    db.prepare('DELETE FROM current_rows WHERE domain=? AND id=?').run(binding.domain!, idBefore);
-    db.prepare('INSERT INTO current_rows(domain,id,version,value_json,commit_sequence) VALUES(?,?,?,?,?)')
-      .run(binding.domain!, idBefore, binding.version!, binding.value_json!, binding.commit_sequence!);
-    expect(f.write(tx => readAgentBinding(tx, editor, business('a')))?.version).toBe(2);
   } finally { db.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -237,6 +230,24 @@ it('opens the specified default or alternate login on a cold cache and refuses k
     for (const ref of [foreign, 'absent']) await expect(login(ref)).rejects.toMatchObject({ error: { code: 'NOT_FOUND' } });
     const list = await read('agents.list', { view: 'agents' }) as LocalAgentList;
     expect(list.catalog![0]!.logins.filter(l => l.loginRef === defaultAlias)).toHaveLength(1);
+
+    // occupancy.selectAgent shares the same loginRef check (default, alternate, apiKey vs foreign/absent/unconfigured).
+    const unconfigured = known({ ...reg, configRef: 'missing-profile' });
+    refreshExecutionConfig(root);
+    const h = accountHandlers({ agentLogin: (tx, req, prior, loginRef) => selectLocalLogin(root, tx, req, prior, loginRef) });
+    const pick = (target: RoleAddress, scopeArg: typeof global | ReturnType<typeof business>, loginRef: string, version: number, id: string) =>
+      execute(f.writer, { protocolMajor: 1, method: 'occupancy.selectAgent', commandId: id, target, expectedVersion: version,
+        params: { agent, loginRef, scope: scopeArg, occupancyGeneration: 0 } }, owner, h['occupancy.selectAgent']);
+    expect(pick(ceo, global, defaultAlias, 0, 'sel-def')).toMatchObject({ status: 'applied', result: { state: 'selected', occupancyGeneration: 0 } });
+    expect(f.write(tx => readAccountBinding(tx, ceo, global)?.selection.accountRef)).toBe(defaultAlias);
+    expect(pick(ceo, global, alt, 1, 'sel-alt')).toMatchObject({ status: 'applied', result: { state: 'selected', occupancyGeneration: 0 } });
+    expect(f.write(tx => readAccountBinding(tx, ceo, global)?.selection.accountRef)).toBe(alt);
+    expect(pick(editor, business('a'), key, 0, 'sel-key')).toMatchObject({ status: 'applied', result: { state: 'selected', occupancyGeneration: 0 } });
+    expect(f.write(tx => readAccountBinding(tx, editor, business('a'))?.selection.accountRef)).toBe(key);
+    expect(f.write(tx => tx.readRow({ domain: 'occupancy.current', id: ceo.roleId }))).toBeUndefined();
+    for (const bad of [foreign, 'absent', unconfigured]) {
+      expect(pick(ceo, global, bad, 2, 'bad-' + bad)).toMatchObject({ status: 'failed', error: { code: 'NOT_FOUND', location: 'params.loginRef' } });
+    }
   } finally { vi.unstubAllEnvs(); f.db.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -411,7 +422,13 @@ it('selects the unique remote login, probes carry capacity, and rejects ambiguou
   const carried = await select(editor, { model: 'carry-model', occupancyGeneration: 1, mode: 'carry' }, binding.version);
   expect(f.connects.at(-1)).toBe('carry-model');
   expect(carried, JSON.stringify(carried)).toMatchObject({ status: 'applied', result: { state: 'active', occupancyGeneration: 2 } });
-  f.commit('registerAlt', tx => tx.apply(registerAccount(tx, { execution, driverId: 'codex', authMode: 'subscription',
-    configRef: 'another' }).changes));
+  const another = f.commit('registerAlt', tx => {
+    const saved = registerAccount(tx, { execution, driverId: 'codex', authMode: 'subscription', configRef: 'another' });
+    tx.apply(saved.changes);
+    return saved.result.accountRef;
+  });
   expect(await select(ceo, { occupancyGeneration: 0 }, 0)).toMatchObject({ error: { code: 'NOT_FOUND' } });
+  expect(await select(ceo, { loginRef: another, occupancyGeneration: 0 }, 0)).toMatchObject({ status: 'applied', result: { state: 'selected', occupancyGeneration: 0 } });
+  expect(f.commit('readAlt', tx => readAccountBinding(tx, ceo, business('a'))?.selection.accountRef)).toBe(another);
+  expect(await select(ceo, { loginRef: 'absent', occupancyGeneration: 0 }, 1)).toMatchObject({ error: { code: 'NOT_FOUND', location: 'params.loginRef' } });
 });

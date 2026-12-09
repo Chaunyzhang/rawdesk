@@ -17,10 +17,10 @@ import type { AuthenticatedCaller, DomainChanges, TransactionReader } from './po
 import { checkSessionWrite, sameInstance } from './session-caller.js';
 
 type Method = 'occupancy.start' | 'occupancy.replace' | 'occupancy.reset' | 'occupancy.close';
-type Request = HarnessRequest<Method | 'occupancy.bindAccount'>;
+type Request = HarnessRequest<Method | 'occupancy.selectAgent'>;
 const validRequest = getValidator('#');
 const operations = { 'occupancy.start': 'start', 'occupancy.replace': 'replace', 'occupancy.reset': 'reset',
-  'occupancy.close': 'close', 'occupancy.bindAccount': 'bindAccount' } as const;
+  'occupancy.close': 'close', 'occupancy.selectAgent': 'selectAgent' } as const;
 
 export type PlacementTarget = {
   handoffId: string; commandId: string; role: RoleAddress; scope: ExecutionScope; mode: Mode;

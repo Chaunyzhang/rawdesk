@@ -34,7 +34,15 @@ it('RAW builds Skill实验室 and its reporting lines, appoints an Agent and del
       return { commandId: 'session', status: 'applied', commitSequence: tx.commitSequence, result: {} };
     });
 
-    const commands = { ...worldMutations(db, mail, caller => caller.principal === 'owner'), ...accountHandlers({}) };
+    const commands = { ...worldMutations(db, mail, caller => caller.principal === 'owner'), ...accountHandlers({
+      agentLogin(tx, _agent, _prev, loginRef) {
+        const account = loginRef ? tx.readRow({ domain: 'occupancy.account', id: loginRef })?.value as {
+          registration?: { execution: typeof instance; driverId: string; configRef: string; authMode: 'subscription' | 'apiKey' };
+          accountRef?: string;
+        } | undefined : undefined;
+        return account?.registration ? { registration: account.registration, ...(account.accountRef !== undefined && { accountRef: account.accountRef }) } : undefined;
+      },
+    }) };
     type Handler = (wire: WireCommandEnvelope, caller: ReturnType<typeof sessionCaller>) => Promise<unknown>;
     const handlers = new Map<string, Handler>(Object.entries(commands).map(([method, handler]) =>
       [method, async (wire, caller) => execute(writer, wire, caller, handler)]));
@@ -119,9 +127,9 @@ it('RAW builds Skill实验室 and its reporting lines, appoints an Agent and del
     const registered = await call('occupancy_register_account', { target: world,
       params: { execution: instance, driverId: 'fixture', configRef: 'demo', authMode: 'subscription' } });
     const leader = role('lab-leader');
-    const selection = { accountRef: registered.result.accountRef };
-    expect(await call('occupancy_bind_account', { target: leader, expectedVersion: 0, params: { scope, selection, occupancyGeneration: 0 } }))
-      .toMatchObject({ status: 'applied', result: { role: leader, selection, scope } });
+    expect(await call('occupancy_select_agent', { target: leader, expectedVersion: 0,
+      params: { scope, agent: { execution: instance, driverId: 'fixture' }, loginRef: registered.result.accountRef, occupancyGeneration: 0 } }))
+      .toMatchObject({ status: 'applied', result: { role: leader, state: 'selected', occupancyGeneration: 0 } });
     const letter = { ...scope, messageId: 'welcome', conversationId: 'lab-chat', body: '请开始第一项实验。', recipients: [leader] };
     // #18: read the direct conversation returned by the engine.
     const sent = await call('conversation_send', { target: world, params: letter });

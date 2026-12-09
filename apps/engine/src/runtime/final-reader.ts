@@ -117,7 +117,7 @@ export function serveFinalReader(options: WorldDatabase & { channel?: string; in
   const byKey = db.prepare('SELECT * FROM current_rows WHERE domain=? AND id=?');
   // A closed summary handoff leaves only the terminal receipt of the command that started it, on this role.
   const closedSummary = db.prepare(`SELECT receipt_json FROM command_receipts WHERE world_id=? AND receipt_json->>'$.actionId'=?
-    AND request_json->>'$.method' IN ('occupancy.replace','occupancy.bindAccount','occupancy.selectAgent')
+    AND request_json->>'$.method' IN ('occupancy.replace','occupancy.selectAgent')
     AND request_json->>'$.params.mode'='summary' AND request_json->>'$.target.worldId'=? AND request_json->>'$.target.deviceId'=?
     AND request_json->>'$.target.instanceId'=? AND request_json->>'$.target.roleId'=?`);
   function summaryTerminal(role: RoleAddress, handoffId: string): SummaryHandoffStatus | undefined {

@@ -4,11 +4,11 @@ import { ledgerId, rowChange } from '@rawdesk/budget/limits';
 import { releaseUnsentPermit } from '@rawdesk/budget/reserve';
 import { reconcileReservation } from '@rawdesk/budget/settle';
 import { clearBudgetReminder } from '@rawdesk/owner-inbox/system-messages';
-import { accountBindingChange } from '@rawdesk/occupancy/accounts';
+import { accountBindingChange, readAccountBinding, readRegisteredAccount } from '@rawdesk/occupancy/accounts';
 import { assignOccupant, bind } from '@rawdesk/occupancy/attempt';
 import { accountHandlers } from '../../../src/account-commands.js';
 import { execute } from '../../../src/execute.js';
-import { basis, boss, business, world, editor, fixture, global, ordinary, scope } from './fixture.js';
+import { basis, boss, business, device, world, editor, fixture, global, ordinary, scope } from './fixture.js';
 
 it('enforces the account money limit across business and office while another bound account can still open', () => {
   const f = fixture();
@@ -39,6 +39,10 @@ it('enforces the account money limit across business and office while another bo
       rowChange('organization.business', business.scopeId, 0, {}),
       ...accountBindingChange({ role: active.role, scope: roleScope, selection: { accountRef: a }, version: 1, occupancyGeneration: 0 }).rows] }));
     const handler = accountHandlers({
+      agentLogin(tx, _agent, _prev, loginRef) {
+        const account = loginRef ? readRegisteredAccount(tx, loginRef)?.account : undefined;
+        return account && { registration: account.registration, accountRef: account.accountRef };
+      },
       // Exercise the real owner's command. Stand in for Task-25 at its committed handoff boundary.
       handoff(tx, intent) {
         expect(intent.previousSelection?.accountRef).toBe(a);
@@ -48,10 +52,11 @@ it('enforces the account money limit across business and office while another bo
         return { handoffId: 'owner-switch', changes: { rows: [...accountBindingChange(intent.binding).rows, ...occupant.rows] } };
       },
     });
-    const change = execute(f.writer, { method: 'occupancy.bindAccount', protocolMajor: 1, commandId: 'owner-switch', target: active.role,
-      expectedVersion: 1, params: { scope: roleScope,
-        selection: { accountRef: b }, occupancyGeneration: 1, mode: 'carry' } }, boss, handler['occupancy.bindAccount']);
-    expect(change).toMatchObject({ status: 'received', result: { selection: { accountRef: b } } });
+    const change = execute(f.writer, { method: 'occupancy.selectAgent', protocolMajor: 1, commandId: 'owner-switch', target: active.role,
+      expectedVersion: 1, params: { scope: roleScope, agent: { driverId: 'codex', execution: device },
+        loginRef: b, occupancyGeneration: 1, mode: 'carry' } }, boss, handler['occupancy.selectAgent']);
+    expect(change).toMatchObject({ status: 'received', result: { state: 'pendingHandoff', handoffId: 'owner-switch' } });
+    expect(f.write(tx => readAccountBinding(tx, active.role, roleScope)?.selection.accountRef)).toBe(b);
     expect(f.admit(switched, { estimatedMicros: 17 }).admitted).toBe(true);
     f.finish(switched);
     const after = f.read({ ...scope, accountRef: b, includeAccountLimits: true, consumptionId: 'round/after-switch' });

@@ -20,7 +20,7 @@ const [
 
 const sha256 = (value: string) => createHash('sha256').update(value, 'utf8').digest('hex');
 
-it('covers zero-node world-scope Exit 5 (replace, bindAccount, selectAgent x summary/carry/clear) via Owner CLI, Role CLI, and MCP', async () => {
+it('covers zero-node world-scope Exit 5 (replace, selectAgent x summary/carry/clear) via Owner CLI, Role CLI, and MCP', async () => {
   const h = await startSliceSupervisor({
     tag: 'zexit5',
     contextCapacity: { model: 'fixture-model', contextTokens: 1000000, outputReserveTokens: 1000, estimateMarginTokens: 500 },
@@ -95,7 +95,6 @@ it('covers zero-node world-scope Exit 5 (replace, bindAccount, selectAgent x sum
     };
     const tools = createSessionTools(groups, new Map([
       ['occupancy.selectAgent', wrapSession('command')],
-      ['occupancy.bindAccount', wrapSession('command')],
       ['occupancy.replace', wrapSession('command')],
       ['occupancy.status', wrapSession('query')],
     ]));
@@ -174,7 +173,7 @@ it('covers zero-node world-scope Exit 5 (replace, bindAccount, selectAgent x sum
       } finally { db.close(); }
     }
 
-    // 2) Role CLI (`RAWDESK_ROLE = raw`): `occupancy.bindAccount` (`mode: 'carry'`, Gen 2 -> Gen 3).
+    // 2) Role CLI (`RAWDESK_ROLE = raw`): `occupancy.selectAgent` (`mode: 'carry'`, `loginRef`, Gen 2 -> Gen 3).
     const binding = accountBindingRef(worker, worldScope);
     const readBindingVersion = () => {
       const db = openReadDb(world.worldId);
@@ -183,10 +182,12 @@ it('covers zero-node world-scope Exit 5 (replace, bindAccount, selectAgent x sum
         return row?.version ?? 0;
       } finally { db.close(); }
     };
-    const bindRes = await cli<{ status: string; result: { occupancyGeneration: number } }>(['occupancy', 'bind-account'], worker, {
+    const bindRes = await cli<{ status: string; result: { occupancyGeneration: number } }>(['occupancy', 'select-agent'], worker, {
       scope: worldScope,
       occupancyGeneration: 2,
-      selection: { accountRef, driverId: 'codex', model: 'fixture-model' },
+      agent: { driverId: 'codex', execution: instance },
+      loginRef: accountRef,
+      model: 'fixture-model',
       mode: 'carry',
     }, { token: rawToken, role: raw, expectedVersion: readBindingVersion() });
     expect(bindRes.status).toBe('applied');

@@ -49,7 +49,13 @@ function proof(target: { capacity?: CarryTarget; encoder?: HandoffEncoder; withT
   const releases: unknown[] = [];
   const services: Services & Pick<AccountCommandPorts, 'agentLogin'> = {
     closeWorker: old['occupancy.close'], now: () => clock.now, canReadArtifact: () => true,
-    agentLogin: (_tx, agent) => ({ registration: { ...agent, configRef: 'login-' + agent.driverId, authMode: 'subscription' } }),
+    agentLogin: (tx, agent, _prev, loginRef) => {
+      if (loginRef !== undefined) {
+        const found = readRegisteredAccount(tx, loginRef)?.account;
+        return found && { registration: found.registration, accountRef: found.accountRef };
+      }
+      return { registration: { ...agent, configRef: 'login-' + agent.driverId, authMode: 'subscription' } };
+    },
     resolveTarget(_tx, wanted) {
       const driverId = wanted.account?.registration.driverId ?? 'fixture';
       return { ...account, accountRef: wanted.selection.accountRef, driverId, model: wanted.selection.model ?? driverId + '-default',
@@ -80,8 +86,6 @@ function proof(target: { capacity?: CarryTarget; encoder?: HandoffEncoder; withT
       ...(options.version !== undefined && { expectedVersion: options.version }) } as WireCommandEnvelope, owner);
   const entries = {
     replace: (mode: string | undefined, id?: string) => send('occupancy.replace', { occupancyGeneration: 1, selection: { accountRef: next }, ...(mode && { mode }) }, { id }),
-    bindAccount: (mode: string | undefined, id?: string) => send('occupancy.bindAccount', { scope, occupancyGeneration: 1, selection: { accountRef: next },
-      ...(mode && { mode }) }, { id, version: 0 }),
     selectAgent: (mode: string | undefined, id?: string) => send('occupancy.selectAgent', { scope, occupancyGeneration: 1,
       agent: { driverId: 'chosen', execution: host }, ...(mode && { mode }) }, { id, version: 0 }),
   };
@@ -148,7 +152,7 @@ function openSummary(p: Proof, handoffId: string) {
 
 const failedAt = (reason: string) => ({ status: 'failed', error: { location: 'handoff.summary.' + reason, retry: reason === 'accountOffline' ? 'loginAgain' : 'correctInput' } });
 
-it.each(['replace', 'bindAccount', 'selectAgent'] as const)('accepts carry, summary and clear on an occupied seat through %s', async entry => {
+it.each(['replace', 'selectAgent'] as const)('accepts carry, summary and clear on an occupied seat through %s', async entry => {
   for (const mode of ['carry', 'summary', 'clear']) {
     const p = proof();
     const receipt = await p.entries[entry](mode);
@@ -168,13 +172,12 @@ it.each(['replace', 'bindAccount', 'selectAgent'] as const)('accepts carry, summ
       expect(p.row('occupancy.handoff', id)).toBeUndefined();
     }
   }
-  // The three entries share one enumeration, and the placed replace follows the same reference.
+  // The two entries share one enumeration, and the placed replace follows the same reference.
   const replace = devicesValidator('#');
   const harness = harnessValidator('#');
   const wire = (method: string, params: Record<string, unknown>) => ({ protocolMajor: 1, commandId: 'c', method, target: editor, params,
     ...(method !== 'occupancy.replace' && { expectedVersion: 0 }) });
   const params = { replace: { occupancyGeneration: 1, selection: { accountRef: 'a' } },
-    bindAccount: { scope, occupancyGeneration: 1, selection: { accountRef: 'a' } },
     selectAgent: { scope, occupancyGeneration: 1, agent: { driverId: 'd', execution: host } } }[entry];
   const check = entry === 'replace' ? replace : harness;
   const method = 'occupancy.' + entry;
@@ -187,12 +190,12 @@ it.each(['replace', 'bindAccount', 'selectAgent'] as const)('accepts carry, summ
 it('requires an explicit mode on an occupied seat and allows omitting it for a first binding or Agent', async () => {
   const p = proof();
   // The shared request schema requires a mode once the seat has a generation.
-  for (const entry of ['replace', 'bindAccount', 'selectAgent'] as const)
+  for (const entry of ['replace', 'selectAgent'] as const)
     expect(await p.entries[entry](undefined)).toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: 'params' } });
   expect(p.row('occupancy.current', editor.roleId)).toMatchObject({ occupancyGeneration: 1, sessionId: 'old' });
   const idle = { ...editor, roleId: 'idle' };
   p.f.write(tx => p.f.configure(tx, idle, scope, '空岗', 1));
-  expect(await p.send('occupancy.bindAccount', { scope, occupancyGeneration: 0, selection: { accountRef: 'unknown' } }, { version: 0, target: idle }))
+  expect(await p.send('occupancy.selectAgent', { scope, occupancyGeneration: 0, agent: { driverId: 'first', execution: host }, loginRef: 'unknown' }, { version: 0, target: idle }))
     .toMatchObject({ error: { code: 'NOT_FOUND' } });
   const selected = await p.send('occupancy.selectAgent', { scope, occupancyGeneration: 0, agent: { driverId: 'first', execution: host } },
     { version: 0, target: idle });
@@ -338,7 +341,7 @@ it('fails on its deadlines, without target capacity, and when the original sessi
   // No capacity evidence for the target: the handoff fails under its ID before any round.
   const unknown = proof({});
   establish(unknown);
-  await unknown.entries.bindAccount('summary', 'unknown');
+  await unknown.entries.selectAgent('summary', 'unknown');
   unknown.advance();
   expect(unknown.stored('unknown')).toMatchObject(failedAt('capacityUnknown'));
 

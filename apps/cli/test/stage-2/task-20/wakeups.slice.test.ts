@@ -145,8 +145,8 @@ it.skipIf(process.platform !== 'darwin')('configures and reads wakeups through t
     const scope = bindings.roles.find(entry => entry.role.roleId === pm.roleId)!.scope;
     const { result: { accountRef } } = await setup<{ accountRef: string }>('occupancy.registerAccount', world,
       { execution: instance, driverId: 'codex', configRef: 'fixture', authMode: 'subscription' });
-    for (const role of [pm, leader]) await setup('occupancy.bindAccount', role,
-      { scope, occupancyGeneration: 0, selection: { accountRef, driverId: 'codex', model: 'fixture-model' } }, 0);
+    for (const role of [pm, leader]) await setup('occupancy.selectAgent', role,
+      { scope, occupancyGeneration: 0, agent: { execution: instance, driverId: 'codex' }, loginRef: accountRef, model: 'fixture-model' }, 0);
 
     async function cli<T>(args: string[], target: RoleAddress, params: object,
       { id, version, token }: { id?: string; version?: number; token?: string } = {}): Promise<T> {

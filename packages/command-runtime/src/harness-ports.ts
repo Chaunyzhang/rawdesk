@@ -33,7 +33,7 @@ export type HarnessRequest<M extends keyof HarnessOperations = keyof HarnessOper
     ? RequestEnvelope<K, HarnessOperations[K]['target'], WorkOperations['occupancy.close']['params'] & { kind?: never }>
       | (RequestEnvelope<K, HarnessOperations[K]['target'], ClosePlacementParams> & { expectedVersion: number })
     : RequestEnvelope<K, HarnessOperations[K]['target'], HarnessOperations[K]['params']>
-      & (K extends 'occupancy.bindAccount' | 'occupancy.selectAgent' ? { expectedVersion: number } : unknown);
+      & (K extends 'occupancy.selectAgent' ? { expectedVersion: number } : unknown);
 }[M];
 
 // The receiving connection supplies the principal. A role or the owner can operate
@@ -51,7 +51,7 @@ export function checkHarnessCaller(
         !sameInstance(caller.source, token.execution) || !sameInstance(token.role, target) ||
         ('worldId' in target && token.role.worldId !== target.worldId)) return 'ACCESS_DENIED';
   }
-  if ((request.method === 'occupancy.bindAccount' || request.method === 'occupancy.selectAgent') && request.params.scope.worldId !== request.target.worldId) return 'INVALID_ARGUMENT';
+  if (request.method === 'occupancy.selectAgent' && request.params.scope.worldId !== request.target.worldId) return 'INVALID_ARGUMENT';
   if (request.method === 'occupancy.stopSubagent' && !equal(request.params.parent.round.role, target)) return 'INVALID_ARGUMENT';
   if ((request.method === 'occupancy.interrupt' || request.method === 'actions.reconcile') && !equal(request.params.round.role, target)) return 'INVALID_ARGUMENT';
 }
