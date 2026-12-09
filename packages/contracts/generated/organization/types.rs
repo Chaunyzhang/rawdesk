@@ -118,6 +118,10 @@ pub struct HarnessSelection {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+
+    /// Reasoning effort for the selected model; null selects the vendor default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
 }
 
 /// The stable ID and first committed version of the new node or role.
@@ -175,8 +179,6 @@ pub struct RoleSettings {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NamedConfiguration {
-    pub model: String,
-
     pub name: String,
 
     #[serde(skip_serializing_if = "Option::is_none")]

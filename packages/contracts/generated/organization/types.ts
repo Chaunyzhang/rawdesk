@@ -66,6 +66,10 @@ export type HarnessSelection = {
     accountRef: string;
     driverId?:  string;
     model?:     null | string;
+    /**
+     * Reasoning effort for the selected model; null selects the vendor default.
+     */
+    reasoningEffort?: null | string;
 }
 
 /**
@@ -104,7 +108,6 @@ export type RoleSettings = {
 }
 
 export type NamedConfiguration = {
-    model:            string;
     name:             string;
     roleDescription?: string;
 }

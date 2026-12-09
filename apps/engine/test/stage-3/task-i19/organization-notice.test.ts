@@ -19,8 +19,8 @@ async function checkEdit(byOwner: boolean) {
   const f = fixture();
   try {
     const subject = { kind: 'role' as const, id: editor.roleId };
-    const before = { prompt: '整理需求', configurations: [{ name: '日常', model: '旧模型' }] };
-    const settings = { prompt: '安排访谈', configurations: [{ name: '日常', model: '新模型' }] };
+    const before = { prompt: '整理需求', configurations: [{ name: '日常', roleDescription: '旧模型' }] };
+    const settings = { prompt: '安排访谈', configurations: [{ name: '日常', roleDescription: '新模型' }] };
     f.write(tx => {
       f.configure(tx, raw, global, 'RAW', 1);
       for (const [role, name] of [[raw, 'RAW'], [editor, 'PM']] as const) {
