@@ -524,7 +524,9 @@ async function remoteReceipt(deps: PeerWake, link: PeerRoute | PeerLink, launch:
     if (awaitingReceipt) {
       const next = receiptState(deps.db);
       next.attempts.add(original.originalId);
-      next.byRole.set(role.roleId, { attemptId: original.originalId, generation: occupancyGeneration });
+      const existing = next.byRole.get(role.roleId);
+      if (!existing || existing.generation <= occupancyGeneration)
+        next.byRole.set(role.roleId, { attemptId: original.originalId, generation: occupancyGeneration });
     } else {
       state?.attempts.delete(original.originalId);
       if (state?.byRole.get(role.roleId)?.attemptId === original.originalId) state.byRole.delete(role.roleId);

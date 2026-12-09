@@ -24,7 +24,13 @@ function applied(receipt: Receipt) {
   return receipt.result;
 }
 
-function createScheduler(f: ReturnType<typeof setup>) {
+function createScheduler(
+  f: ReturnType<typeof setup>,
+  hooks?: {
+    wrapWake?: (run: () => Promise<void | 'retry'>) => Promise<void | 'retry'>;
+    wrapReconcile?: (run: () => Promise<void | 'retry'>) => Promise<void | 'retry'>;
+  },
+) {
   const committed = new BroadcastChannel(randomUUID());
   const deps = {
     ...f.deps,
@@ -42,8 +48,14 @@ function createScheduler(f: ReturnType<typeof setup>) {
     ...deps,
     forget: unused,
     liveControls: new Map(),
-    wake: (role, intent, occurrence) => wake(deps, role, intent, occurrence),
-    reconcileRetired: launch => reconcileRetiredLaunch(deps, launch),
+    wake: (role, intent, occurrence) => {
+      const run = () => wake(deps, role, intent, occurrence);
+      return hooks?.wrapWake ? hooks.wrapWake(run) : run();
+    },
+    reconcileRetired: launch => {
+      const run = () => reconcileRetiredLaunch(deps, launch);
+      return hooks?.wrapReconcile ? hooks.wrapReconcile(run) : run();
+    },
   });
   return {
     ...scheduled,
@@ -396,6 +408,104 @@ it('records awaitingPeerReceipts only when remoteReceipt observation is authenti
     expect(await reconcileRetiredLaunch(f.deps, launch1)).toBe('retry');
     expect(consumeAwaitingPeerReceipt(f.deps.db, attempt1)).toBe(false);
   } finally {
+    s.close();
+    vi.useRealTimers();
+  }
+});
+
+it('keeps newer byRole attempt tracking when an older generation reconcileRetired finishes before gen-2 wake settles', async () => {
+  const f = setup();
+  applied(await f.run('occupancy.start', editor, { ...f.params, occupancyGeneration: 0 }));
+  vi.useFakeTimers();
+
+  let holdGen2Wake = false;
+  let onGen2AfterWake: (() => Promise<void>) | undefined;
+  let resolveReconcile!: () => void;
+  const reconcileDone = new Promise<void>(resolve => { resolveReconcile = resolve; });
+  let resolveGen2WakeDone!: () => void;
+  const gen2WakeDone = new Promise<void>(resolve => { resolveGen2WakeDone = resolve; });
+  let interceptReconcile = false;
+
+  const s = createScheduler(f, {
+    async wrapWake(run) {
+      const result = await run();
+      if (holdGen2Wake && onGen2AfterWake) {
+        holdGen2Wake = false;
+        await onGen2AfterWake();
+        queueMicrotask(() => queueMicrotask(() => resolveGen2WakeDone()));
+      }
+      return result;
+    },
+    async wrapReconcile(run) {
+      const result = await run();
+      if (interceptReconcile) {
+        interceptReconcile = false;
+        resolveReconcile();
+      }
+      return result;
+    },
+  });
+
+  try {
+    // 1. Open gen-1 attempt1 cleanly.
+    expect(f.post(editor, 'm1-gen1').status).toBe('received');
+    s.schedule();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.frames).toHaveLength(1);
+    const attempt1 = f.frames[0]!.launch.permit.binding.round.attemptId;
+
+    // 2. Replace seat to gen-2 so attempt1 becomes retired while remaining starting/unreceipted.
+    applied(await f.run('occupancy.replace', editor, { ...f.params, occupancyGeneration: 1, mode: 'clear' }));
+
+    // Hold gen-1 reconcileRetired lookup until gen-2 remoteReceipt has written byRole(gen=2).
+    const baseLookup = f.deps.peer!.lookup.bind(f.deps.peer);
+    let holdFirstLookup = true;
+    let releaseGen1Lookup!: () => void;
+    let markLookupEntered!: () => void;
+    const lookupEntered = new Promise<void>(resolve => { markLookupEntered = resolve; });
+    f.deps.peer!.lookup = async (channel, original) => {
+      const outcome = await baseLookup(channel, original);
+      if (holdFirstLookup) {
+        holdFirstLookup = false;
+        const gate = new Promise<void>(resolve => { releaseGen1Lookup = resolve; });
+        markLookupEntered();
+        await gate;
+      }
+      return outcome;
+    };
+
+    // After gen-2 wake finishes remoteReceipt (writing byRole gen=2) and before launch.then consumes it:
+    // replace seat again to gen-3, let gen-1 reconcileRetired complete, then resume gen-2 wake.then.
+    holdGen2Wake = true;
+    interceptReconcile = true;
+    onGen2AfterWake = async () => {
+      applied(await f.run('occupancy.replace', editor, { ...f.params, occupancyGeneration: 2, mode: 'clear' }));
+      expect(f.post(editor, 'm3-gen3').status).toBe('received');
+      await lookupEntered;
+      releaseGen1Lookup();
+      await reconcileDone;
+    };
+
+    expect(f.post(editor, 'm2-gen2').status).toBe('received');
+    s.schedule();
+    await gen2WakeDone;
+
+    expect(f.frames).toHaveLength(2);
+    const attempt2 = f.frames[1]!.launch.permit.binding.round.attemptId;
+    expect(f.frames[1]!.launch.permit.binding.round.occupancyGeneration).toBe(2);
+
+    // Gen-1 reconcileRetired must NOT have overwritten byRole(gen=2), so launch(gen-2).then consumed attempt2
+    // BEFORE setImmediate(schedule) can even inspect retired attempts.
+    expect(consumeAwaitingPeerReceipt(f.deps.db, attempt2)).toBe(false);
+    expect(consumeAwaitingRoleReceipt(f.deps.db, editor.roleId)).toBeUndefined();
+
+    // Flushing setImmediate(schedule) opens gen-3 immediately cleanly.
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.frames).toHaveLength(3);
+    expect(f.frames[2]!.launch.permit.binding.round.occupancyGeneration).toBe(3);
+    expect(consumeAwaitingPeerReceipt(f.deps.db, attempt1)).toBe(false);
+  } finally {
+    vi.clearAllTimers();
     s.close();
     vi.useRealTimers();
   }

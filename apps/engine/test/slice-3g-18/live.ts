@@ -547,9 +547,10 @@ const closedContexts = new WeakSet<object>();
 function createLimiter(limit: number) {
   let active = 0;
   const waiting: (() => void)[] = [];
+  const wakeNext = () => { if (active < limit) waiting.shift()?.(); };
   return async <T>(run: () => Promise<T>, abortSignal?: AbortSignal) => {
-    if (abortSignal?.aborted) throw Error('Live setup aborted');
-    if (active >= limit) {
+    if (abortSignal?.aborted) { wakeNext(); throw Error('Live setup aborted'); }
+    while (active >= limit) {
       await new Promise<void>((resolve, reject) => {
         const wakeUp = () => {
           abortSignal?.removeEventListener('abort', onAbort);
@@ -558,18 +559,19 @@ function createLimiter(limit: number) {
         const onAbort = () => {
           const idx = waiting.indexOf(wakeUp);
           if (idx >= 0) waiting.splice(idx, 1);
+          wakeNext();
           reject(Error('Live setup aborted'));
         };
         abortSignal?.addEventListener('abort', onAbort, { once: true });
         waiting.push(wakeUp);
       });
+      if (abortSignal?.aborted) { wakeNext(); throw Error('Live setup aborted'); }
     }
-    if (abortSignal?.aborted) throw Error('Live setup aborted');
     active++;
     try { return await run(); }
     finally {
       active--;
-      waiting.shift()?.();
+      wakeNext();
     }
   };
 }
