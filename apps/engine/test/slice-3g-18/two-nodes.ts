@@ -67,7 +67,11 @@ async function createTemplate() {
   }
 }
 function getTemplate() {
-  return templatePromise ??= createTemplate();
+  return templatePromise ??= createTemplate().catch(error => {
+    templatePromise = undefined;
+    templateDir = undefined;
+    throw error;
+  });
 }
 
 export type Open = { frame: RemoteOpenRound; context: PeerOpenContext };

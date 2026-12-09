@@ -1,0 +1,303 @@
+import { randomUUID } from 'node:crypto';
+import { BroadcastChannel } from 'node:worker_threads';
+import { expect, it, vi } from 'vitest';
+import { consumePermit } from '@rawdesk/budget/reserve';
+import { rejectRound } from '@rawdesk/command-runtime/admit-round';
+import type { Receipt, RoleAddress } from '@rawdesk/contracts/base';
+import { returnUnsentDelivery, roundDeliveryRef } from '@rawdesk/conversations/delivery';
+import { wake } from '../../../src/execution/open-round.js';
+import { reconcileRetiredLaunch } from '../../../src/execution/prepare-round.js';
+import { budgetFor } from '../../../src/execution/round-config.js';
+import { mailSchedule } from '../../../src/execution/schedule.js';
+import { attemptRef, intentRef, put, requeueUnsentMail, type MailIntent } from '../../../src/execution/wake.js';
+import { createSessionIdentity } from '../../../src/mcp/identity.js';
+import { createSessionTools } from '../../../src/mcp/server.js';
+import { publicGroups } from '../../../src/runtime/operation-groups.js';
+import { editor } from '../../stage-2/task-4/fixture.js';
+import { setup, unused } from '../task-16/fixture.js';
+
+function applied(receipt: Receipt) {
+  expect(receipt).toMatchObject({ status: 'applied' });
+  if ('error' in receipt) throw Error(receipt.error.location);
+  return receipt.result;
+}
+
+function createScheduler(f: ReturnType<typeof setup>) {
+  const committed = new BroadcastChannel(randomUUID());
+  const deps = {
+    ...f.deps,
+    committed,
+    sockets: new Set<import('node:net').Socket>(),
+    liveControls: new Map(),
+    sessions: createSessionIdentity(unused, unused),
+    tools: createSessionTools(publicGroups, new Map()),
+    messages: new Map(),
+    controlForRound: unused,
+    probes: { observe: unused, pending: () => undefined, recover: unused },
+    schedule: () => scheduled.schedule(),
+  };
+  const scheduled = mailSchedule({
+    ...deps,
+    forget: unused,
+    liveControls: new Map(),
+    wake: (role, intent, occurrence) => wake(deps, role, intent, occurrence),
+    reconcileRetired: launch => reconcileRetiredLaunch(deps, launch),
+  });
+  return {
+    ...scheduled,
+    close() {
+      scheduled.close();
+      committed.close();
+    },
+  };
+}
+
+function settleRound(f: ReturnType<typeof setup>, index: number, generation = 1) {
+  const { launch } = f.frames[index]!;
+  const { permit, header } = launch;
+  const attemptId = permit.binding.round.attemptId;
+  f.commit('consumeAndTerminal', tx => {
+    tx.apply(consumePermit(tx, permit));
+    put(tx, { domain: 'execution.peerReceipt', id: attemptId }, { state: 'accepted', requestId: header.requestId });
+    put(tx, { domain: 'execution.vendorRound', id: attemptId }, {
+      round: permit.binding.round,
+      vendorSessionId: 'session-1',
+      vendorConnectionGeneration: generation,
+    });
+    const attempt = tx.readRow(attemptRef(attemptId))!.value as Record<string, unknown>;
+    put(tx, attemptRef(attemptId), {
+      ...attempt,
+      state: 'idle',
+      inputState: 'consumed',
+      terminalSourceId: 'terminal-' + index,
+    });
+    tx.apply(budgetFor().settle(tx, permit.consumptionId, {
+      kind: 'driver.terminal',
+      header: { ...header, receiver: header.sender, sender: header.receiver },
+      target: { round: permit.binding.round, vendorSessionId: 'session-1', vendorConnectionGeneration: generation },
+      state: 'completed',
+      sourceRef: 'terminal-' + index,
+    }));
+  });
+}
+
+it('opens the second round at once after peerReceipt (accepted) lands and clears the idle 5s timer', async () => {
+  const f = setup();
+  applied(await f.run('occupancy.start', editor, { ...f.params, occupancyGeneration: 0 }));
+  vi.useFakeTimers();
+  const s = createScheduler(f);
+  try {
+    expect(f.post(editor, 'm1').status).toBe('received');
+    s.schedule();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.frames).toHaveLength(1);
+    // Queued open returned accepted before consume, so one 5s retry timer is armed initially.
+    expect(vi.getTimerCount()).toBe(1);
+
+    settleRound(f, 0, 1);
+    s.schedule();
+    // Receipt landed with no deferred seat left: idle 5s timer must be cleared immediately.
+    expect(vi.getTimerCount()).toBe(0);
+
+    expect(f.post(editor, 'm2').status).toBe('received');
+    s.schedule();
+    await vi.advanceTimersByTimeAsync(0);
+    // Second round opens immediately without waiting 5000ms.
+    expect(f.frames).toHaveLength(2);
+    expect(vi.getTimerCount()).toBe(1);
+
+    settleRound(f, 1, 2);
+    s.schedule();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    s.close();
+    vi.useRealTimers();
+  }
+});
+
+it('clears seat deferral when queued open later receives a rejected peerReceipt or loses its unreceipted launch', async () => {
+  const f = setup();
+  applied(await f.run('occupancy.start', editor, { ...f.params, occupancyGeneration: 0 }));
+  vi.useFakeTimers();
+  const s = createScheduler(f);
+  try {
+    // 1. Rejected peerReceipt releases deferred seat immediately so the requeued letter opens at once.
+    expect(f.post(editor, 'retry-after-reject').status).toBe('received');
+    s.schedule();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.frames).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(1);
+
+    const first = f.frames[0]!.launch;
+    const attempt1 = first.permit.binding.round.attemptId;
+    f.commit('peerRejected', tx => {
+      const rejection = {
+        kind: 'driver.openRejected' as const,
+        dispatch: 'notSent' as const,
+        attemptId: attempt1,
+        permitId: first.permit.permitId,
+        header: {
+          ...first.header,
+          sender: first.header.receiver,
+          receiver: first.header.sender,
+        },
+        error: {
+          code: 'PROTOCOL_UNSUPPORTED' as const,
+          retry: 'none' as const,
+          location: 'execution.openRound',
+          correlationId: first.header.requestId,
+        },
+      };
+      tx.apply(rejectRound(tx, first, rejection));
+      const intent = tx.readRow(intentRef(attempt1))!.value as MailIntent;
+      requeueUnsentMail(tx, intent);
+      for (const messageId of intent.messageIds) {
+        if (!tx.readRow(roundDeliveryRef(messageId, intent.round.role))?.value.round) continue;
+        const change = returnUnsentDelivery(tx, messageId, intent.round);
+        if (change) tx.apply(change);
+      }
+      put(tx, { domain: 'execution.peerReceipt', id: attempt1 }, { state: 'rejected', requestId: first.header.requestId });
+    });
+    s.schedule();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.frames).toHaveLength(2);
+    settleRound(f, 1, 1);
+    s.schedule();
+    expect(vi.getTimerCount()).toBe(0);
+
+    // 2. Removing the unreceipted original launch (replaced seat without pending receipt) also clears deferral immediately.
+    expect(f.post(editor, 'pre-replace').status).toBe('received');
+    s.schedule();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.frames).toHaveLength(3);
+    expect(vi.getTimerCount()).toBe(1);
+
+    const pendingLaunch = f.frames[2]!.launch;
+    const pendingAttempt = pendingLaunch.permit.binding.round.attemptId;
+    f.commit('dropAwaitingAttempt', tx => {
+      tx.apply(rejectRound(tx, pendingLaunch, {
+        kind: 'driver.openRejected',
+        dispatch: 'notSent',
+        attemptId: pendingAttempt,
+        permitId: pendingLaunch.permit.permitId,
+        header: { ...pendingLaunch.header, sender: pendingLaunch.header.receiver, receiver: pendingLaunch.header.sender },
+        error: { code: 'PROTOCOL_UNSUPPORTED', retry: 'none', location: 'execution.openRound', correlationId: pendingLaunch.header.requestId },
+      }));
+      const intent = tx.readRow(intentRef(pendingAttempt))!.value as MailIntent;
+      requeueUnsentMail(tx, intent);
+      for (const messageId of intent.messageIds) {
+        if (!tx.readRow(roundDeliveryRef(messageId, intent.round.role))?.value.round) continue;
+        const change = returnUnsentDelivery(tx, messageId, intent.round);
+        if (change) tx.apply(change);
+      }
+    });
+    applied(await f.run('occupancy.replace', editor, { ...f.params, occupancyGeneration: 1, mode: 'clear' }));
+    s.schedule();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.frames).toHaveLength(4);
+    expect(f.frames[3]!.launch.permit.binding.round.occupancyGeneration).toBe(2);
+    settleRound(f, 3, 1);
+    s.schedule();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    s.close();
+    vi.useRealTimers();
+  }
+});
+
+it('preserves the 5s retry backoff for offline disconnect and resume.sourceTree refusals', async () => {
+  const f = setup();
+  const worker = applied(await f.run('organization.spawnWorker', editor, { ...f.spawn, ...f.params })).role as RoleAddress;
+  vi.useFakeTimers();
+  const s = createScheduler(f);
+  try {
+    // Establish one settled round first, ensuring no leftover 5s timer stays armed before disconnect.
+    expect(f.post(worker, 'r1').status).toBe('received');
+    s.schedule();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.frames).toHaveLength(1);
+    settleRound(f, 0, 1);
+    s.schedule();
+    expect(vi.getTimerCount()).toBe(0);
+
+    // Offline disconnect must still defer for the full 5000ms backoff.
+    f.behavior.online = false;
+    expect(f.post(worker, 'offline').status).toBe('received');
+    s.schedule();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.frames).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(1);
+
+    const connectsBefore = f.connects.length;
+    f.behavior.online = true;
+    await vi.advanceTimersByTimeAsync(4900);
+    expect(f.connects).toHaveLength(connectsBefore);
+    expect(f.frames).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(200);
+    expect(f.connects.length).toBeGreaterThan(connectsBefore);
+    expect(f.frames).toHaveLength(2);
+    settleRound(f, 1, 2);
+    s.schedule();
+    expect(vi.getTimerCount()).toBe(0);
+
+    // execution.resume.sourceTree writes a rejected peerReceipt, yet its sourceTree retry must still wait 5000ms.
+    const open = f.deps.peer!.open.bind(f.deps.peer);
+    let rejectSourceTree = true;
+    f.deps.peer!.open = async (channel, frame, context) => {
+      if (!rejectSourceTree) return open(channel, frame, context);
+      rejectSourceTree = false;
+      await open(channel, frame, context);
+      const { header, permit } = frame.launch;
+      return {
+        launch: frame.launch,
+        state: 'rejected',
+        rejection: {
+          kind: 'driver.openRejected',
+          dispatch: 'notSent',
+          attemptId: permit.binding.round.attemptId,
+          permitId: permit.permitId,
+          header: {
+            protocolMajor: 1,
+            sender: channel.execution,
+            receiver: { deviceId: channel.world.deviceId, instanceId: channel.world.instanceId },
+            requestId: header.requestId,
+            engineLaunchId: channel.engineLaunchId,
+            connectionGeneration: channel.connectionGeneration,
+          },
+          error: {
+            code: 'WRITE_CONFLICT',
+            retry: 'none',
+            location: 'execution.resume.sourceTree',
+            correlationId: header.requestId,
+          },
+        },
+      };
+    };
+    const lookup = f.deps.peer!.lookup.bind(f.deps.peer);
+    let retired = false;
+    f.deps.peer!.lookup = async (channel, original) => {
+      f.behavior.reject = retired;
+      const found = await lookup(channel, original);
+      f.behavior.reject = false;
+      return found.state === 'rejected' && retired ? { ...found, sourceRetired: true } : found;
+    };
+
+    expect(f.post(worker, 'source-tree-wait').status).toBe('received');
+    s.schedule();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.frames).toHaveLength(3);
+    expect(vi.getTimerCount()).toBe(1);
+
+    retired = true;
+    await vi.advanceTimersByTimeAsync(4900);
+    expect(f.lookups).toHaveLength(0);
+    expect(f.frames).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(f.lookups).toHaveLength(1);
+    expect(f.frames).toHaveLength(4);
+  } finally {
+    s.close();
+    vi.useRealTimers();
+  }
+});

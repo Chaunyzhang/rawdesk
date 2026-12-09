@@ -145,6 +145,12 @@ type PeerWake = {
 };
 
 const receiptRef = (id: string) => ({ domain: 'execution.peerReceipt', id });
+const awaitingPeerReceipts = new WeakMap<DatabaseSync, Set<string>>();
+
+export function consumeAwaitingPeerReceipt(db: DatabaseSync, attemptId?: string) {
+  if (!attemptId) return false;
+  return awaitingPeerReceipts.get(db)?.delete(attemptId) ?? false;
+}
 export const resumeRefusedRef = (round: Pick<RoundRef, 'role' | 'sessionId' | 'occupancyGeneration'>, vendorSessionId: string) =>
   ({ domain: 'execution.resumeRefused', id: JSON.stringify([round.role.roleId, round.sessionId, round.occupancyGeneration, vendorSessionId]) });
 const refusalReasons: Record<string, string> = {
@@ -473,16 +479,31 @@ async function remoteReceipt(deps: PeerWake, link: PeerRoute | PeerLink, launch:
     ({ observation } = await recovery.lookup(original));
   }
   if (!activeWriter(deps)) return;
+  let awaitingReceipt = false;
   const result = publish(deps, 'execution.remoteReceipt', tx => {
     const status = recovery.settle(tx, { original, observation });
     const receipt = tx.readRow(receiptRef(original.originalId));
-    if (!receipt) return 'retry';
+    if (!receipt) {
+      // Only a queued open waiting on the executor's consume callback can unblock immediately when peerReceipt lands.
+      awaitingReceipt = !!tx.readRow({ domain: 'execution.peerAdmission', id: original.originalId })?.value.link;
+      return 'retry';
+    }
     // Mail refused for missing source-tree evidence waits for the five-second retry to check that tree again.
     if (status === 'applied' && receipt.value.state === 'rejected') return observation.evidence?.state === 'rejected' &&
       observation.evidence.rejection.error.location === 'execution.resume.sourceTree' ? 'retry' : 'rejected';
   });
   if (result === 'rejected' && deps.schedule) setImmediate(deps.schedule);
-  if (result === 'retry') return 'retry' as const;
+  if (result === 'retry') {
+    if (awaitingReceipt) {
+      let pending = awaitingPeerReceipts.get(deps.db);
+      if (!pending) awaitingPeerReceipts.set(deps.db, pending = new Set());
+      pending.add(original.originalId);
+    } else {
+      awaitingPeerReceipts.get(deps.db)?.delete(original.originalId);
+    }
+    return 'retry' as const;
+  }
+  awaitingPeerReceipts.get(deps.db)?.delete(original.originalId);
 }
 
 // An asynchronous connect or lookup may overlap a replacement. Re-read the seat

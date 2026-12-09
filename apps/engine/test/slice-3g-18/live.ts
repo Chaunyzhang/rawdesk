@@ -66,24 +66,34 @@ function keyPair() {
 }
 const hash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 
-// Expose only git and gh (plus standard system dirs) so world startup's agent discovery
-// never spawns user-installed Claude/Codex/agy binaries during local fixture tests.
+// Isolate user PATH entries so world startup does not scan user-installed CLIs;
+// hardcoded system paths may still exist, and fixture tests override PATH per test account.
 function toolPath(dir: string) {
   mkdirSync(dir, { recursive: true });
   const exe = (name: string) => process.platform === 'win32' ? name + '.exe' : name;
   const search = (process.env.PATH ?? '').split(delimiter).filter(Boolean);
   const dirs: string[] = [];
-  let count = 0;
+  let linked = false;
   for (const name of ['git', 'gh']) {
     const file = exe(name);
-    const found = search.map(entry => join(entry, file)).find(candidate => existsSync(candidate));
+    let found: string | undefined;
+    for (const entry of search) {
+      if (existsSync(join(entry, '.rawdesk-wrapper'))) continue;
+      const candidate = join(entry, file);
+      if (!existsSync(candidate)) continue;
+      try {
+        const target = realpathSync(candidate);
+        if (existsSync(join(dirname(target), '.rawdesk-wrapper'))) continue;
+      } catch {}
+      found = candidate;
+      break;
+    }
     if (!found) continue;
-    count++;
     const dest = join(dir, file);
-    try { symlinkSync(found, dest); if (!dirs.includes(dir)) dirs.push(dir); }
+    try { symlinkSync(found, dest); linked = true; }
     catch { const parent = dirname(found); if (!dirs.includes(parent)) dirs.push(parent); }
   }
-  if (count < 2) return process.env.PATH ?? '';
+  if (linked) dirs.unshift(dir);
   const system = process.platform === 'win32'
     ? [process.env.SystemRoot ? join(process.env.SystemRoot, 'System32') : 'C:\\Windows\\System32']
     : ['/usr/bin', '/bin'];
@@ -136,24 +146,31 @@ function installAccounts(site: Site, bin: string, claudeVersion: string, writeVe
 // the supervisor starts, and gives the engine a clock the test can move forward.
 function guardian(site: Site) {
   const clock = join(site.instanceRoot, 'proof-clock'), preload = join(site.instanceRoot, 'proof-clock.cjs');
+  const clockThreads = join(site.instanceRoot, 'proof-clock-threads');
   writeFileSync(clock, '0');
-  writeFileSync(clock + '-timers', '[]');
-  writeFileSync(clock + '-ack', '');
+  mkdirSync(clockThreads, { recursive: true });
   writeFileSync(preload, `// Real time plus an offset the test moves forward. Timers of a second or more follow the offset:
-// moving it runs the timers that became due, logs their delays, then acknowledges the offset.
-const { appendFileSync, readFileSync, renameSync, watchFile, writeFileSync } = require('node:fs');
+// each worker thread stores its own offset and timers atomically to avoid cross-thread races.
+const { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, unwatchFile, watchFile, writeFileSync } = require('node:fs');
+const { join } = require('node:path');
+const { threadId } = require('node:worker_threads');
 const file = ${JSON.stringify(clock)};
+const threadDir = ${JSON.stringify(clockThreads)};
+const threadFile = join(threadDir, process.pid + '-' + threadId + '.json');
+mkdirSync(threadDir, { recursive: true });
 const read = () => Number(readFileSync(file, 'utf8')) || 0;
 const real = Date.now;
 let offset = read();
+let closed = false;
 Date.now = () => real() + offset;
 const timers = new Map(), set = globalThis.setTimeout, clear = globalThis.clearTimeout;
-const syncTimers = () => {
-  const next = file + '-timers.next';
-  writeFileSync(next, JSON.stringify([...timers.values()].map(entry => entry.delay)));
-  renameSync(next, file + '-timers');
+const syncState = () => {
+  if (closed) return;
+  const next = threadFile + '.next';
+  writeFileSync(next, JSON.stringify({ pid: process.pid, threadId, offset, timers: [...timers.values()].map(entry => entry.delay) }));
+  renameSync(next, threadFile);
 };
-syncTimers();
+syncState();
 globalThis.setTimeout = function (callback, delay, ...args) {
   if (typeof callback !== 'function' || !(delay >= 1000)) return set(callback, delay, ...args);
   const timer = {
@@ -166,18 +183,18 @@ globalThis.setTimeout = function (callback, delay, ...args) {
       return this;
     },
     [Symbol.dispose]() {
-      if (timers.delete(timer)) syncTimers();
+      if (timers.delete(timer)) syncState();
     },
   };
-  timers.set(timer, { due: Date.now() + delay, delay, run() { timers.delete(timer); syncTimers(); callback(...args); } });
-  syncTimers();
+  timers.set(timer, { due: Date.now() + delay, delay, run() { timers.delete(timer); syncState(); callback(...args); } });
+  syncState();
   return timer;
 };
 globalThis.clearTimeout = timer => {
-  if (timers.delete(timer)) { syncTimers(); return; }
+  if (timers.delete(timer)) { syncState(); return; }
   return clear(timer);
 };
-watchFile(file, { interval: 10, persistent: false }, () => {
+const onClock = () => {
   const next = read();
   if (next === offset) return;
   offset = next;
@@ -188,7 +205,13 @@ watchFile(file, { interval: 10, persistent: false }, () => {
       entry.run();
     }
   }
-  appendFileSync(file + '-ack', offset + '\\n');
+  syncState();
+};
+watchFile(file, { interval: 10, persistent: false }, onClock);
+process.once('exit', () => {
+  closed = true;
+  unwatchFile(file, onClock);
+  try { rmSync(threadFile, { force: true }); } catch {}
 });
 `);
   const wrapper = join(site.instanceRoot, 'guardian.mjs');
@@ -242,7 +265,7 @@ process.once('disconnect', () => {
   process.emit('SIGTERM');
 });
 await import(${JSON.stringify(entry)});`);
-  return { wrapper, clock };
+  return { wrapper, clock, clockThreads };
 }
 
 function signal(pid: number, value: 0 | 'SIGKILL') {
@@ -312,7 +335,12 @@ function disposeSharedTemplate() {
 process.once('exit', disposeSharedTemplate);
 try { afterAll(disposeSharedTemplate); } catch {}
 function sharedTemplate() {
-  return sharedTemplatePromise ??= prepareTemplate(dir => { sharedTemplateDir = dir; });
+  return sharedTemplatePromise ??= prepareTemplate(dir => { sharedTemplateDir = dir; })
+    .catch(error => {
+      sharedTemplatePromise = undefined;
+      sharedTemplateDir = undefined;
+      throw error;
+    });
 }
 
 type LiveSession = Awaited<ReturnType<typeof startLive>>;
@@ -323,74 +351,97 @@ async function startLive(template: Template, register?: (session: LiveSession) =
   const sites = [installation(root, { deviceId: world.deviceId, instanceId: world.instanceId }, 'world', installLocalIdentity, toolsPath),
     installation(root, { deviceId: 'worker', instanceId: 'blue' }, 'executor', installLocalIdentity, toolsPath)] as const;
   const [w, x] = sites;
+  const socketDirs = sites.map(site => socketDirectory(site.endpoint));
   const running = new Map<Site, { child: ReturnType<typeof spawn>; exited: Promise<unknown>; stderr: string[] }>();
+  const trackedPids = new Set<number>();
+  let disposed = false;
+  const shutdown = new AbortController();
+  const aborted = new Promise<never>((_, reject) => {
+    shutdown.signal.addEventListener('abort', () => reject(Error('Live setup aborted')), { once: true });
+  });
+  void aborted.catch(() => {});
   let generation = 1, pairedPeer: unknown, pairedAddress = '';
-  let currentDeadline = AbortSignal.timeout(27_000);
+  let currentDeadline = new AbortController().signal;
   const clocks = new Map(sites.map(site => [site, guardian(site)]));
   const versionRoots = new Map<Site, string>();
 
   async function start(site: Site) {
+    if (disposed) throw Error('Live setup aborted');
     const cwd = versionRoots.get(site)!;
     const child = spawn(process.execPath, [clocks.get(site)!.wrapper, '--instance=' + site.id], {
       cwd, env: site.env, detached: true, stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
+    if (child.pid) trackedPids.add(child.pid);
     const exited = once(child, 'exit'), stderr: string[] = [];
     child.stderr?.on('data', part => stderr.push(String(part)));
     running.set(site, { child, exited, stderr });
+    if (disposed) {
+      if (child.pid) { signal(-child.pid, 'SIGKILL'); signal(child.pid, 'SIGKILL'); }
+      throw Error('Live setup aborted');
+    }
     const died = exited.then(() => { throw Error(site.id + ' exited\n' + stderr.join('')); });
     void died.catch(() => {});
-    await Promise.race([vi.waitFor(() => connectSupervisor(site.endpoint), { timeout: 8000, interval: 20 }), died]);
-    if (site.mode === 'world') await Promise.race([vi.waitFor(() => connectLocal(site.endpoint), { timeout: 8000, interval: 20 }), died]);
+    await Promise.race([vi.waitFor(() => {
+      if (disposed) throw Error('Live setup aborted');
+      return connectSupervisor(site.endpoint);
+    }, { timeout: 8000, interval: 20 }), died, aborted]);
+    if (site.mode === 'world') await Promise.race([vi.waitFor(() => {
+      if (disposed) throw Error('Live setup aborted');
+      return connectLocal(site.endpoint);
+    }, { timeout: 8000, interval: 20 }), died, aborted]);
   }
   // Stop a supervisor as the launcher does. Its hosts and vendor trees stay; the engine is stopped with it.
   async function stop(site: Site) {
     const current = running.get(site);
-    if (!current) return;
-    running.delete(site);
-    const { child, exited } = current;
-    if (child.exitCode === null && child.signalCode === null) {
-      if (child.connected) child.send('stop', () => {});
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const grace = new Promise(resolve => { timer = setTimeout(resolve, 3000).unref(); });
-      await Promise.race([exited, grace]);
-      clearTimeout(timer);
-      if (child.exitCode === null && child.signalCode === null) signal(-child.pid!, 'SIGKILL');
-      await exited;
+    if (current) {
+      running.delete(site);
+      const { child, exited } = current;
+      if (child.exitCode === null && child.signalCode === null) {
+        if (child.connected) child.send('stop', () => {});
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const grace = new Promise(resolve => { timer = setTimeout(resolve, 3000).unref(); });
+        await Promise.race([exited, grace]);
+        clearTimeout(timer);
+        if (child.exitCode === null && child.signalCode === null) signal(-child.pid!, 'SIGKILL');
+        await exited;
+      }
     }
     const engine = join(site.instanceRoot, 'proof-engine.pid');
     if (existsSync(engine)) {
       const pid = Number(readFileSync(engine, 'utf8'));
-      if (signal(pid, 0)) {
+      if (pid && signal(pid, 0)) {
         await vi.waitFor(() => expect(signal(pid, 0)).toBe(false), { timeout: 3000, interval: 20 })
           .catch(async () => {
             signal(pid, 'SIGKILL');
             await vi.waitFor(() => expect(signal(pid, 0)).toBe(false), { timeout: 3000, interval: 20 });
           });
       }
-      rmSync(engine);
+      rmSync(engine, { force: true });
     }
   }
   const call = async (site: Site, method: string, params: Record<string, unknown> = {}) =>
-    ((await connectSupervisor(site.endpoint)).query as (wire: WireCommandEnvelope) => Promise<any>)(wire(site.address, method, params));
+    ((await Promise.race([connectSupervisor(site.endpoint), aborted])).query as (wire: WireCommandEnvelope) => Promise<any>)(wire(site.address, method, params));
   // The executor listens on a new loopback port after each start; the world host connects to the current one.
   async function connectPeer() {
+    if (disposed) throw Error('Live setup aborted');
     pairedAddress = 'wss://127.0.0.1:' + (await call(x, 'pairing.info')).port;
     await call(w, 'pairing.connect', { address: pairedAddress, peer: pairedPeer, generation: ++generation });
   }
   async function pair() {
+    if (disposed) throw Error('Live setup aborted');
     const { port, self: peer } = await call(x, 'pairing.info');
     pairedAddress = 'wss://127.0.0.1:' + port;
     pairedPeer = peer;
     const { code } = await call(x, 'pairing.offer');
     const exchange = await call(w, 'pairing.exchange', { address: pairedAddress, peer, code, generation: 1 });
     const { pending } = await call(x, 'pairing.info');
-    const approve = (site: Site, request: unknown) => runOwnerCli(['owner', 'pair', '--instance', site.id,
+    const approve = (site: Site, request: unknown) => Promise.race([runOwnerCli(['owner', 'pair', '--instance', site.id,
       ...(site.mode === 'world' ? ['--world', world.worldId] : []), '--params', JSON.stringify(request), '--expected-version', '0'],
     (id: string) => expect(id).toBe(site.id), {
       connectLocal: () => connectLocal(site.endpoint), connectSupervisor: () => connectSupervisor(site.endpoint),
       ensureOwnerRegistration: async () => {},
       signOwnerChallenge: async (_: unknown, challenge: Parameters<typeof ownerChallengeBytes>[0]) =>
         ({ challenge, signature: sign('sha256', ownerChallengeBytes(challenge), site.control.privateKey as KeyObject).toString('base64') }),
-    });
+    }), aborted]);
     await Promise.all([
       approve(w, exchange),
       approve(x, pending.find((item: { pairingId: string }) => item.pairingId === exchange.pairingId)),
@@ -398,34 +449,53 @@ async function startLive(template: Template, register?: (session: LiveSession) =
     await connectPeer();
   }
 
-  let cleaning: Promise<void> | undefined;
-  function cleanup() {
-    return cleaning ??= (async () => {
-      await Promise.allSettled(sites.map(stop));
-      const pids = new Set<number>();
-      for (const site of sites) {
-        const file = join(site.instanceRoot, 'proof-children');
-        if (existsSync(file)) for (const line of readFileSync(file, 'utf8').trim().split('\n')) if (line) pids.add(Number(line.split(' ')[0]));
-        for (const entry of await readInventory(site.instanceRoot).catch(() => []))
-          for (const process of [entry.agent, entry.proxy]) if (process?.pid) pids.add(process.pid);
+  async function sweep() {
+    await Promise.allSettled(sites.map(stop));
+    const pids = new Set<number>(trackedPids);
+    for (const site of sites) {
+      const engine = join(site.instanceRoot, 'proof-engine.pid');
+      if (existsSync(engine)) {
+        const pid = Number(readFileSync(engine, 'utf8'));
+        if (pid) pids.add(pid);
       }
-      for (const site of sites) for (const name of readdirSync(site.home).filter(name => name.startsWith('vendor-'))) {
+      const file = join(site.instanceRoot, 'proof-children');
+      if (existsSync(file)) for (const line of readFileSync(file, 'utf8').trim().split('\n')) if (line) pids.add(Number(line.split(' ')[0]));
+      for (const entry of await readInventory(site.instanceRoot).catch(() => []))
+        for (const process of [entry.agent, entry.proxy]) if (process?.pid) pids.add(process.pid);
+    }
+    for (const site of sites) {
+      if (!existsSync(site.home)) continue;
+      for (const name of readdirSync(site.home).filter(name => name.startsWith('vendor-'))) {
         const events = join(site.home, name, 'vendor-events');
-        if (existsSync(events)) for (const line of readFileSync(events, 'utf8').trim().split('\n')) pids.add(JSON.parse(line).pid);
+        if (existsSync(events)) for (const line of readFileSync(events, 'utf8').trim().split('\n')) if (line) pids.add(JSON.parse(line).pid);
       }
-      for (const pid of pids) signal(pid, 'SIGKILL');
-      await vi.waitFor(() => { for (const pid of pids) expect(signal(pid, 0), 'process ' + pid).toBe(false); }, { timeout: 3000, interval: 20 });
-      for (const site of sites) rmSync(socketDirectory(site.endpoint), { recursive: true, force: true });
-      rmSync(root, { recursive: true, force: true });
-    })();
+    }
+    for (const pid of pids) {
+      if (!pid) continue;
+      if (trackedPids.has(pid)) signal(-pid, 'SIGKILL');
+      signal(pid, 'SIGKILL');
+    }
+    await vi.waitFor(() => { for (const pid of pids) if (pid) expect(signal(pid, 0), 'process ' + pid).toBe(false); }, { timeout: 3000, interval: 20 });
+    for (const dir of socketDirs) rmSync(dir, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
+  }
+
+  let cleaning = Promise.resolve();
+  function cleanup() {
+    disposed = true;
+    shutdown.abort();
+    // Serialize sweeps instead of memoizing once: if cleanup raced an unwinding startLive, the second sweep catches late children.
+    return cleaning = cleaning.then(sweep, sweep);
   }
 
   const nodes = liveNodes({ world, w, x, start, stop, connectPeer, getDeadline: () => currentDeadline,
-    clock: clocks.get(w)!.clock, readInventory });
+    clock: clocks.get(w)!.clock, clockThreads: clocks.get(w)!.clockThreads,
+    enginePidFile: join(w.instanceRoot, 'proof-engine.pid'), readInventory });
   const session = { nodes, running, cleanup, setDeadline(signal: AbortSignal) { currentDeadline = signal; } };
   register?.(session);
 
   try {
+    if (disposed) throw Error('Live setup aborted');
     const database = layout.worldDatabase(w.instanceRoot, world.worldId);
     mkdirSync(dirname(database), { recursive: true });
     copyFileSync(template.seedDb, database, constants.COPYFILE_FICLONE);
@@ -454,25 +524,39 @@ async function startLive(template: Template, register?: (session: LiveSession) =
 }
 
 const suiteSessions = new WeakMap<object, LiveSession>();
+function createLimiter(limit: number) {
+  let active = 0;
+  const waiting: (() => void)[] = [];
+  return async <T>(run: () => Promise<T>) => {
+    if (active >= limit) await new Promise<void>(resolve => waiting.push(resolve));
+    active++;
+    try { return await run(); }
+    finally {
+      active--;
+      waiting.shift()?.();
+    }
+  };
+}
 export function liveSuite() {
   let template: Template | undefined;
   let preparing: Promise<Template> | undefined;
-  beforeAll(async () => { template = await (preparing = prepareTemplate()); });
+  const bootSlot = createLimiter(1);
+  beforeAll(async () => { template = await (preparing = prepareTemplate()); }, 30_000);
   afterAll(async () => {
     const built = template ?? await preparing?.catch(() => undefined);
     template = undefined; preparing = undefined;
     built?.dispose();
-  });
+  }, 15_000);
   beforeEach(async ctx => {
     const ready = template ?? await preparing!;
-    const session = await startLive(ready, created => suiteSessions.set(ctx, created));
+    const session = await bootSlot(() => startLive(ready, created => suiteSessions.set(ctx, created)));
     suiteSessions.set(ctx, session);
-  });
+  }, 30_000);
   afterEach(async ctx => {
     const session = suiteSessions.get(ctx);
     suiteSessions.delete(ctx);
     await session?.cleanup();
-  });
+  }, 15_000);
 }
 
 async function runProof(session: LiveSession, proof: (nodes: Live) => Promise<void>, timeoutMs: number) {
@@ -505,7 +589,7 @@ export function wire(target: object, method: string, params: Record<string, unkn
 }
 
 function liveNodes(p: { world: WorldAddress; w: Site; x: Site; start(site: Site): Promise<void>; stop(site: Site): Promise<void>;
-  connectPeer(): Promise<void>; getDeadline(): AbortSignal; clock: string; readInventory(root: string): Promise<any[]> }) {
+  connectPeer(): Promise<void>; getDeadline(): AbortSignal; clock: string; clockThreads: string; enginePidFile: string; readInventory(root: string): Promise<any[]> }) {
   const { world, w, x } = p;
   const database = layout.worldDatabase(w.instanceRoot, world.worldId);
   const executor = x.address;
@@ -606,10 +690,10 @@ function liveNodes(p: { world: WorldAddress; w: Site; x: Site; start(site: Site)
     },
     stop: p.stop, start: p.start, connectPeer: p.connectPeer,
     timers(): number[] {
-      try { return JSON.parse(readFileSync(p.clock + '-timers', 'utf8')); }
-      catch { return []; }
+      const states = readClockThreads(p.clockThreads, p.enginePidFile);
+      return states.flatMap(entry => entry.timers);
     },
-    // Move the world engine's clock forward and wait until it has run the timers that became due. Returns their delays.
+    // Move the world engine's clock forward and wait until every live engine thread has processed it. Returns their delays.
     async advance(ms: number) {
       const fired = () => existsSync(p.clock + '-fired') ? readFileSync(p.clock + '-fired', 'utf8').trim().split('\n').map(Number) : [];
       const before = fired().length;
@@ -617,10 +701,30 @@ function liveNodes(p: { world: WorldAddress; w: Site; x: Site; start(site: Site)
       const next = p.clock + '.next';
       writeFileSync(next, String(offset));
       renameSync(next, p.clock);
-      await until(() => expect(readFileSync(p.clock + '-ack', 'utf8').trim().split('\n')).toContain(String(offset)), 3000);
+      await until(() => {
+        const states = readClockThreads(p.clockThreads, p.enginePidFile);
+        expect(states.length).toBeGreaterThan(0);
+        expect(states.every(entry => entry.offset >= offset)).toBe(true);
+      }, 3000);
       return fired().slice(before);
     },
     get deadline() { return p.getDeadline(); },
   };
+}
+function readClockThreads(clockThreads: string, enginePidFile: string): { pid: number; offset: number; timers: number[] }[] {
+  try {
+    const pid = Number(readFileSync(enginePidFile, 'utf8'));
+    if (!pid || !signal(pid, 0) || !existsSync(clockThreads)) return [];
+    const prefix = pid + '-';
+    const out: { pid: number; offset: number; timers: number[] }[] = [];
+    for (const name of readdirSync(clockThreads)) {
+      if (!name.startsWith(prefix) || !name.endsWith('.json')) continue;
+      try {
+        const parsed = JSON.parse(readFileSync(join(clockThreads, name), 'utf8'));
+        if (parsed?.pid === pid && Array.isArray(parsed.timers) && typeof parsed.offset === 'number') out.push(parsed);
+      } catch {}
+    }
+    return out;
+  } catch { return []; }
 }
 export type Live = ReturnType<typeof liveNodes>;
