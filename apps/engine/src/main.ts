@@ -37,6 +37,7 @@ import { type LiveControl, roundControls } from './execution/round-control.js';
 import { roundLinkMessages, roundPermitMessages, liveRoundReportMessages } from './execution/round-messages.js';
 import { mailSchedule } from './execution/schedule.js';
 import { prepareMailWake } from './execution/wake.js';
+import { checkRoleReadiness } from './execution/role-readiness.js';
 import { workCommands } from './execution/work-commands.js';
 import { workspaceCommands } from './execution/peer-workspaces.js';
 import { callCli, createSessionTools } from './mcp/server.js';
@@ -98,6 +99,7 @@ function worldWriter(options: Start, world: WorldAddress) {
   const delivery = executionDeliveries(options, world, db, commit, writer);
   const routes = mailCommands({
     executionDelivery: delivery.record, sessions, peerMail: peerMail.services, settingsFor: assignmentSettings(options, world, db),
+    roleReadiness: (tx, role, scope) => checkRoleReadiness(tx, role, scope, { instance: options.instance, instanceRoot: root }),
   }, () => worldMutations(db, mail, control.localOwner, peerMail.services));
   const mutations = new Map<string, CommandHandler>(Object.entries({
     ...routes.assignments, ...worldPricing(db, root), ...routes.handlers, 'occupancy.interrupt': interruptHandler,
