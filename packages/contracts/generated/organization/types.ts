@@ -93,6 +93,38 @@ export type InstalledSkillVersion = {
 }
 
 /**
+ * Desired settings. The occupancy records their observed application independently.
+ */
+export type RoleSettings = {
+    configurations?:        NamedConfiguration[];
+    prompt?:                string;
+    selectedConfiguration?: string;
+    skills?:                SkillRef[];
+    soul?:                  string;
+}
+
+export type NamedConfiguration = {
+    model:            string;
+    name:             string;
+    roleDescription?: string;
+}
+
+/**
+ * An exact installed content version, independent of the current package pointer.
+ */
+export type SkillRef = {
+    packageId: string;
+    version:   string;
+}
+
+/**
+ * Business rules on a node.
+ */
+export type NodeSettings = {
+    businessRules: string;
+}
+
+/**
  * The current objects of the world next to the Stage-1 role list and preferred workspace.
  */
 export type OrganizationStructure = {
@@ -115,7 +147,7 @@ export type OrganizationObject = {
     archived:         boolean;
     avatar?:          RoleAvatarRef;
     provenance?:      ObjectProvenance;
-    settings?:        RoleSettings;
+    settings?:        ObjectSettings;
     settingsVersion?: number;
     subject:          OrganizationSubject;
     values:           OrganizationChanges;
@@ -174,31 +206,16 @@ export type RawOverlayProvenance = {
 export type RawOverlayProvenanceOrigin = "preset";
 
 /**
- * Desired settings. The occupancy records their observed application independently.
+ * Stored or revised object settings, narrowed by subject.kind to RoleSettings or
+ * NodeSettings.
  */
-export type RoleSettings = {
+export type ObjectSettings = {
     businessRules?:         string;
     configurations?:        NamedConfiguration[];
     prompt?:                string;
     selectedConfiguration?: string;
     skills?:                SkillRef[];
     soul?:                  string;
-}
-
-export type NamedConfiguration = {
-    harness:          string;
-    model:            string;
-    name:             string;
-    reasoningEffort?: string;
-    roleDescription?: string;
-}
-
-/**
- * An exact installed content version, independent of the current package pointer.
- */
-export type SkillRef = {
-    packageId: string;
-    version:   string;
 }
 
 /**
@@ -210,8 +227,8 @@ export type OrganizationSubject = {
 }
 
 /**
- * Editable fields. A supplied roots or relations collection replaces the collection for
- * this object.
+ * Stored object values. A supplied roots or relations collection replaces the collection
+ * for this object.
  */
 export type OrganizationChanges = {
     defaultRoot?:    WorkspaceRef;
@@ -254,7 +271,7 @@ export type RelationProvenanceOrigin = "preset" | "custom";
  */
 export type UpdateOrganizationParams = {
     avatar?:         RoleAvatarChange;
-    changes?:        OrganizationChanges;
+    changes?:        UpdateOrganizationChanges;
     restoreVersion?: number;
     subject:         OrganizationSubject;
 }
@@ -265,6 +282,21 @@ export type UpdateOrganizationParams = {
 export type RoleAvatarChange = {
     bytesBase64?: string;
     clear?:       boolean;
+}
+
+/**
+ * Editable fields for organization.update. Passing null for office, roots, or defaultRoot
+ * removes the field to inherit from the parent layer.
+ */
+export type UpdateOrganizationChanges = {
+    defaultRoot?:    WorkspaceRef | null;
+    displayName?:    string;
+    executionScope?: ExecutionScope;
+    office?:         WorkspaceRef | null;
+    permissionTags?: string[];
+    relations?:      OrganizationRelation[];
+    responsibility?: string;
+    roots?:          WorkspaceRoots | null;
 }
 
 export type ReadRoleAvatarParams = {
@@ -283,7 +315,7 @@ export type RoleAvatarImage = {
  */
 export type ReviseSettingsParams = {
     restoreVersion?: number;
-    settings?:       RoleSettings;
+    settings?:       ObjectSettings;
     subject:         OrganizationSubject;
 }
 

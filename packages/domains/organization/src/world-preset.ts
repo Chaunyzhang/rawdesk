@@ -4,7 +4,9 @@ import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { ExecutionScope, RoleAddress, WorldAddress, WorkspaceRef } from '@rawdesk/contracts/base';
 import type {
+  NodeSettings,
   ObjectProvenance as ContractObjectProvenance,
+  ObjectSettings,
   OrganizationObject,
   OrganizationRelation,
   OrganizationSubject,
@@ -48,7 +50,6 @@ export type PresetRoleDefinition = {
   contextHint?: string;
   escalationHint?: string;
   soul?: string;
-  businessRules?: string;
   permissionTags?: readonly string[];
   terminal?: boolean;
 };
@@ -258,7 +259,7 @@ export type StampedMember = {
 };
 
 const NODE_TEXT_FIELDS = ['responsibility', 'rules'] as const;
-const ROLE_TEXT_FIELDS = ['responsibility', 'prompt', 'contextHint', 'escalationHint', 'soul', 'businessRules'] as const;
+const ROLE_TEXT_FIELDS = ['responsibility', 'prompt', 'contextHint', 'escalationHint', 'soul'] as const;
 const RAW_OVERLAY_FIELDS = ['prompt', 'contextHint', 'escalationHint'] as const;
 
 function presetError(code: 'INVALID_ARGUMENT' | 'NOT_FOUND' | 'WRITE_CONFLICT', location: string, message: string) {
@@ -660,16 +661,15 @@ function resolveEndpointSubject(
 }
 
 function buildPresetRoleSettings(
-  role: Pick<ParsedPresetRole, 'prompt' | 'contextHint' | 'escalationHint' | 'soul' | 'businessRules'>,
+  role: Pick<ParsedPresetRole, 'prompt' | 'contextHint' | 'escalationHint' | 'soul'>,
 ): RoleSettings | undefined {
   const prompt = joinNonEmpty([role.prompt, role.contextHint, role.escalationHint]);
-  if (prompt === undefined && role.soul === undefined && role.businessRules === undefined) {
+  if (prompt === undefined && role.soul === undefined) {
     return undefined;
   }
   return {
     ...(role.soul !== undefined && { soul: role.soul }),
     ...(prompt !== undefined && { prompt }),
-    ...(role.businessRules !== undefined && { businessRules: role.businessRules }),
   };
 }
 
@@ -688,7 +688,7 @@ function orgSnapshot(org: OrganizationObject) {
 function makeOrgObject(
   subject: OrganizationSubject,
   values: Record<string, unknown>,
-  settings?: RoleSettings,
+  settings?: ObjectSettings,
 ): OrganizationObject {
   return {
     subject,
@@ -708,6 +708,7 @@ function buildNodeRow(
   fields: { responsibility?: string; roots?: WorkspaceRoots; rules?: string },
 ) {
   const subject: OrganizationSubject = { kind: 'node', id };
+  const nodeSettings: NodeSettings | undefined = fields.rules !== undefined ? { businessRules: fields.rules } : undefined;
   const organization = makeOrgObject(
     subject,
     {
@@ -716,7 +717,7 @@ function buildNodeRow(
       ...(fields.responsibility !== undefined && { responsibility: fields.responsibility }),
       ...(fields.roots !== undefined && { roots: fields.roots }),
     },
-    fields.rules !== undefined ? { businessRules: fields.rules } : undefined,
+    nodeSettings,
   );
   const row = rowWrite(subject, {
     world,
