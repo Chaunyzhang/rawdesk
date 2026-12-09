@@ -179,7 +179,7 @@ export function liveChildRequest(tx: Pick<TransactionReader, 'world' | 'readRow'
 // The CLI's own turn after round A ended is metered on A from whichever host now serves the
 // seat. That host was witnessed on the seat's current attempt, not on A. Accept it on the same
 // tree and vendor process, and record it under A's original host session.
-export function endedRoundMeterSession(tx: TransactionReader, link: AuthenticatedRoundLink, report: D.UsageReport) {
+export function endedRoundMeterSession(tx: TransactionReader, link: AuthenticatedRoundLink, report: Pick<D.UsageReport, 'target' | 'session'>) {
   const { round } = report.target;
   const id = round.attemptId;
   const original = tx.readRow(sessionRef(id))?.value as D.HostSession | undefined;

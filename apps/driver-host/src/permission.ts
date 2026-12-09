@@ -111,6 +111,26 @@ export class ClaudePermissions {
   remoteDisconnected() { this.remoteLoss.abort(); }
 
   private handshake?: PromiseWithResolvers<void>;
+  private held = new Set<() => void>();
+
+  // The host adopted, joined or declined a held vendor turn. Its waiting callbacks read the checkpoint again.
+  heldReleased() {
+    for (const wake of [...this.held]) wake();
+  }
+
+  // A callback of a turn the engine has not decided on yet waits until the held output is replayed.
+  async whileHeld(toolUseId: string, signal: AbortSignal) {
+    while (this.store.snapshot().vendorTurn?.calls.includes(toolUseId)) {
+      signal.throwIfAborted();
+      const released = Promise.withResolvers<void>();
+      const wake = () => released.resolve();
+      this.held.add(wake);
+      signal.addEventListener('abort', wake, { once: true });
+      try { await released.promise; }
+      finally { this.held.delete(wake); signal.removeEventListener('abort', wake); }
+    }
+    signal.throwIfAborted();
+  }
 
   constructor(private store: Pick<CheckpointFile, 'snapshot' | 'update'>, private disconnected: AbortSignal,
     private admit: Admit, private flush: () => void,
@@ -137,14 +157,16 @@ export class ClaudePermissions {
   }
 
   private async decide(call: PreToolCall): Promise<PreToolDecision> {
+    await this.whileHeld(call.toolUseId, AbortSignal.any([call.signal, this.disconnected]));
     let action: ClaudeToolAction;
     try { action = originalAction(this.store.snapshot(), call); }
     catch (error) {
       if (error instanceof HostDenial) return denyPreToolUse(denialText(error.reason));
       throw error;
     }
-    if (!action.child) return this.decideOriginal(action, call);
     const decision = await this.decideOriginal(action, call);
+    // decideOriginal marks the action when its request became a background subagent's while it waited.
+    if (!action.child) return decision;
     // The engine closes the child's approval occupancy on this reply; can_use_tool still follows an allow.
     const allowed = decision === 'unlisted' || decision.hookSpecificOutput.permissionDecision === 'allow';
     const updated = decision !== 'unlisted' && 'updatedInput' in decision.hookSpecificOutput ? decision.hookSpecificOutput.updatedInput : undefined;
@@ -181,6 +203,8 @@ export class ClaudePermissions {
       const live = originalAction(this.store.snapshot(), call);
       if (!isDeepStrictEqual(live.request, request) || live.parameterDigest !== action.parameterDigest ||
           live.cwd !== action.cwd || live.deadlineMs !== action.deadlineMs) throw new Error('Claude request changed');
+      // The same request moved to its subagent before the round's terminal (6.6). It is asked and answered as the subagent's.
+      if (live.child) action.child = true;
     };
     try {
       while (!signal.aborted && Date.now() < expiresAtMs) {

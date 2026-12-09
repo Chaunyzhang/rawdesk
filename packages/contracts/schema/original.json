@@ -84,9 +84,22 @@
             "reason": {"type": "string", "enum": ["厂商未提供"]}
           },
           "required": ["field", "reason"]
-        }}
+        }},
+        "vendorTurn": {"$ref": "#/definitions/VendorTurnCause"}
       },
       "required": ["round", "state", "items", "unavailable"]
+    },
+    "VendorTurnCause": {
+      "description": "This round carries a turn the vendor started on its own after parentRound ended. adopted: the round was opened for that turn. joined: the turn ran on this round before its own input.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "parentRound": {"$ref": "round.json#/definitions/RoundRef"},
+        "vendorTurnId": {"type": "string", "minLength": 1},
+        "taskIds": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "disposition": {"type": "string", "enum": ["adopted", "joined"]}
+      },
+      "required": ["parentRound", "vendorTurnId", "taskIds", "disposition"]
     },
     "RoundActivitySnapshot": {
       "type": "object",

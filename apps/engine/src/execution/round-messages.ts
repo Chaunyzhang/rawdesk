@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { BroadcastChannel } from 'node:worker_threads';
 import type { AuthenticatedRoundLink } from '@rawdesk/command-runtime/round-ports';
 import { readExecutionScope, type WorldAddress, type RoleAddress } from '@rawdesk/contracts/base';
-import { openRoundDigest, type OpenRound, type OpenRoundV2 } from '@rawdesk/contracts/harness';
+import { hostOpenDigest, type HostOpen } from '@rawdesk/contracts/harness';
 import type { ControlResponse, DriverCheckpoint } from '@rawdesk/contracts/driver';
 import { getValidator as driverValidator } from '@rawdesk/contracts/driver/validate';
 import type { TreeChallenge } from '@rawdesk/contracts/tree';
@@ -19,7 +19,7 @@ import type { LiveControl } from './round-control.js';
 import { put, type MailIntent } from './wake.js';
 
 export type RoundMessageContext = ({ state: WriterState } | { writer: WriterState }) & {
-  frame: OpenRound;
+  frame: HostOpen;
   challenge: TreeChallenge;
   handshaken: boolean;
   checkpoint?: DriverCheckpoint;
@@ -126,7 +126,7 @@ export const roundReportMessages: Record<string, RoundMessageHandler> = {
       context.handshaken = true;
       context.checkpoint = checkpoint;
       const frame = context.frame;
-      const parameterDigest = openRoundDigest(frame);
+      const parameterDigest = hostOpenDigest(frame);
       const issued = commit('execution.hostCommands', tx => {
         const sent = tx.readRow({ domain: 'execution.send', id: intent.round.attemptId })?.value;
         if (!sent || !isDeepStrictEqual(sent.header, frame.header) || sent.parameterDigest !== parameterDigest)
@@ -135,11 +135,13 @@ export const roundReportMessages: Record<string, RoundMessageHandler> = {
         put(tx, { domain: 'execution.hostCommands', id: intent.tree.launchId }, {
           tree: intent.tree, driverLaunchId: checkpoint.driverLaunchId, link, capabilities: checkpoint.capabilities,
         });
-        const v2: OpenRoundV2 = { ...frame, kind: 'driver.openRoundV2', parameterDigest };
-        return { originalRequestId: frame.header.requestId, parameterDigest, kind: v2.kind, permit: v2.permit,
-          tree: v2.tree, workspace: v2.workspace, inputs: v2.inputs };
+        const { permit, tree, workspace } = frame;
+        // An adoption is issued with its vendor turn in place of inputs.
+        return frame.kind === 'driver.adoptVendorTurn'
+          ? { originalRequestId: frame.header.requestId, parameterDigest, kind: frame.kind, permit, tree, workspace, vendorTurnId: frame.vendorTurnId }
+          : { originalRequestId: frame.header.requestId, parameterDigest, kind: 'driver.openRoundV2' as const, permit, tree, workspace, inputs: frame.inputs };
       });
-      return { id, result: { issued, open: { ...frame, kind: 'driver.openRoundV2', parameterDigest } } };
+      return { id, result: { issued, open: { ...frame, parameterDigest } } };
     }
     requireRoundHandshake(context);
     if (!params || !driverValidator()(params)) throw new InvalidDriverReport('Invalid driver report');
@@ -168,7 +170,8 @@ export const roundReportMessages: Record<string, RoundMessageHandler> = {
       context.schedule?.();
     }
     if (report.kind === 'driver.roundOpenedV2' || report.kind === 'driver.accountState') context.observeAccount?.(report.target);
-    if (report.kind === 'driver.vendorReply' || report.kind === 'driver.subagent' || (report.kind === 'driver.activity' && report.activity.kind === 'backgroundTask'))
+    if (report.kind === 'driver.vendorReply' || report.kind === 'driver.subagent' || report.kind === 'driver.vendorTurn' ||
+        (report.kind === 'driver.activity' && report.activity.kind === 'backgroundTask'))
       context.schedule?.();
     if (report.kind === 'driver.roundOpenedV2') liveControls.set(roleId, controls);
     if (report.kind === 'driver.roundOpenedV2' || report.kind === 'driver.cancelReady' || report.kind === 'driver.toolResult')

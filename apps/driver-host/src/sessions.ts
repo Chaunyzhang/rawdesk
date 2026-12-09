@@ -4,8 +4,8 @@ import { canonicalJson } from '@rawdesk/contracts/base';
 import type { VendorInvocation } from '@rawdesk/contracts/approval';
 import type * as D from '@rawdesk/contracts/driver';
 import { getValidator } from '@rawdesk/contracts/driver/validate';
-import { checkExecutionFrame, checkOpenRound, isSpeechDraft, openRoundDigest, type ExecutionFrame, type LiveExecution,
-  type OpenRound, type SendEvidence, type SessionObservation } from '@rawdesk/contracts/harness';
+import { checkAdoptVendorTurn, checkExecutionFrame, checkOpenRound, isSpeechDraft, openRoundDigest, type AdoptVendorTurn, type ExecutionFrame,
+  type HostOpen, type LiveExecution, type OpenRound, type SendEvidence, type SessionObservation } from '@rawdesk/contracts/harness';
 import type { FrameHeader, ProcessIdentity, StreamACK, TreeChallenge, TreeIdentityReport, TreeOutput } from '@rawdesk/contracts/tree';
 import { verifyTreeIdentity, type TreeInventoryIdentity } from '@rawdesk/process-platform/process-identity';
 import type { PreToolRound } from '@rawdesk/driver-claude/pre-tool';
@@ -15,7 +15,7 @@ import { HostedSession, openOnce, type PreparedOpen } from './session.js';
 import { CodexResumeRefused } from '@rawdesk/driver-codex/app-server';
 import { NativeResumeRefused } from './vendor-adapter.js';
 
-type IssuedOpen = Parameters<typeof checkOpenRound>[2];
+type IssuedOpen = Parameters<typeof checkOpenRound>[2] | (Parameters<typeof checkAdoptVendorTurn>[2] & { kind: 'driver.adoptVendorTurn' });
 type Command = Exclude<ExecutionFrame['intent']['kind'], 'submit'>;
 type Encoder = (frame: ExecutionFrame, connection: EngineConnection) => Promise<SendEvidence>;
 
@@ -39,6 +39,8 @@ export interface SessionProtocol {
   accountProbe?: boolean;
   identityAnchor?: boolean;
   prepareOpen(frame: OpenRound, current: () => void): Promise<PreparedOpen>;
+  // Open a round on a vendor turn this session holds. Only a protocol that holds such turns has it.
+  prepareAdopt?(frame: AdoptVendorTurn, current: () => void): Promise<PreparedOpen>;
   encoders: Partial<Record<Command, Encoder>>;
   output?: ProtocolOutput;
   approvalChanged?(request: VendorInvocation): void;
@@ -65,6 +67,7 @@ export function claudeProtocol(session: HostedSession<OpenRound>): SessionProtoc
     accountProbe: true,
     identityAnchor: true,
     prepareOpen: (frame, current) => session.prepareOpen(frame, current),
+    prepareAdopt: (frame, current) => session.prepareOpen(frame, current),
     encoders: { async stopSubagent(frame) {
       if (frame.intent.kind !== 'stopSubagent') throw Error('Expected original child stop');
       return session.stopTask(frame.intent.child.taskId, frame.header.requestId);
@@ -107,6 +110,7 @@ const observations = {
   'driver.meterReading': true, 'driver.formPending': true, 'driver.accepted': true, 'driver.consumed': true,
   'driver.cancelReady': true, 'driver.approvalPending': true, 'driver.vendorReply': true, 'driver.activity': true,
   'driver.toolProgress': true, 'driver.toolResult': true, 'driver.usage': true, 'driver.terminal': true, 'driver.speechDraft': true,
+  'driver.vendorTurn': true,
 } satisfies Record<SessionObservation['kind'], true>;
 
 export class HostedSessions {
@@ -215,26 +219,32 @@ class SessionEndpoint {
     const state = this.store.snapshot();
     const round: PreToolRound | undefined = state.active;
     // A subagent's answered PreToolUse can still be running its tool; only an unanswered callback holds the CLI.
+    // A held vendor turn's callbacks wait for the engine's decision.
     return !!round?.preToolUse?.some(hook => round.live.pendingRequests.some(item => item.vendorRequestId === hook.vendorRequestId)) ||
-      waitingClaudeHook(state);
+      waitingClaudeHook(state) || !!state.vendorTurn?.calls.length;
   }
 
-  open(connection: EngineConnection, input: OpenRound) {
+  open(connection: EngineConnection, input: HostOpen) {
     const frame = structuredClone(input);
     const current = () => this.protocol.engine.require(connection, frame.header);
     return this.protocol.io(async () => {
       current();
-      if (frame.kind !== 'driver.openRoundV2') throw new Error('INVALID_ARGUMENT');
+      if (frame.kind !== 'driver.openRoundV2' && (frame.kind !== 'driver.adoptVendorTurn' || !this.protocol.prepareAdopt))
+        throw new Error('INVALID_ARGUMENT');
       const expected = await this.authority.issuedOpen(frame.header.requestId);
       current();
       if (!expected || !equal(frame.tree, this.address.tree) || !belongsToSeat(frame.permit.binding.round, this.seat) ||
           frame.permit.binding.driverVersion !== this.seat.driverVersion) throw new Error('No issued open for this host session');
-      const error = checkOpenRound({ ...connection, connectionGeneration: connection.generation }, frame, expected);
+      const link = { ...connection, connectionGeneration: connection.generation };
+      const error = frame.kind === 'driver.adoptVendorTurn'
+        ? ('kind' in expected && expected.kind === 'driver.adoptVendorTurn' ? checkAdoptVendorTurn(link, frame, expected) : 'ACCESS_DENIED')
+        : ('inputs' in expected ? checkOpenRound(link, frame, expected) : 'ACCESS_DENIED');
       if (error) throw new Error(error);
+      const prepare = () => frame.kind === 'driver.adoptVendorTurn' ? this.protocol.prepareAdopt!(frame, current) : this.protocol.prepareOpen(frame, current);
 
       const state = this.store.snapshot();
       const receipt = await openOnce(this.store, frame, current, permit => this.authority.consumePermit(permit),
-        () => this.protocol.prepareOpen(frame, current).catch(error => { throw resumeRefusal(error); }));
+        () => prepare().catch(error => { throw resumeRefusal(error); }));
       if (receipt.state === 'notSent') {
         const saved = this.store.snapshot().admission;
         if (saved?.requestId !== frame.header.requestId || !equal(saved.permit, frame.permit)) throw new Error('Original admission changed');

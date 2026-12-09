@@ -13,7 +13,8 @@ import { attachClaude, listedPermissions, type AttachedPipe } from '@rawdesk/dri
 import { claudeDriverVersion, type PermissionCall, type PermissionDecision, type SessionConfig } from '@rawdesk/driver-claude/sdk';
 import { CheckpointFile, claudeRequests, enqueueHarnessReport, enqueue, reconcileResultUsage, waitingClaudeHook, type ModelUsageDifferences, type SessionCheckpoint } from './checkpoint.js';
 import { denialText } from './subagent-text.js';
-import { answeredClaudeRequest, claudeControlRequest, claudeSelfWake, recordClaudeReports, reportSession, withdrawClaudeRequests } from './child-observations.js';
+import { answeredClaudeRequest, claudeControlRequest, claudeSelfWake, moveBackgroundRequests, recordClaudeReports, reportSession,
+  withdrawClaudeRequests } from './child-observations.js';
 import { checkHeader } from './engine-link.js';
 
 function pendingHook(round?: PreToolRound) {
@@ -60,7 +61,8 @@ export class SessionHandoff {
     for (;;) {
       this.signal.throwIfAborted();
       const state = this.store.snapshot();
-      if (!this.busy && !this.pipe.hasUnreadOutput() && !pendingHook(state.active) && !waitingClaudeHook(state)) {
+      // A held turn's callbacks wait in this host for the engine's decision; the successor could not answer them.
+      if (!this.busy && !this.pipe.hasUnreadOutput() && !pendingHook(state.active) && !waitingClaudeHook(state) && !state.vendorTurn?.calls.length) {
         if (prepare) {
           await Promise.race([prepare(), this.ended.promise]);
           prepare = undefined;
@@ -132,6 +134,10 @@ export function reattachSession(store: CheckpointFile, verified: TreeIdentityRep
   pipe: AttachedPipe, ports: {
     hooks: PreToolUseHooks;
     opening?(): AppliedConfig['opening'];
+    // Holds a line of a turn the CLI started on its own until the engine decides on it.
+    hold?(state: SessionCheckpoint, line: string, sequence: number, observedAtMs: number): boolean;
+    // A callback of a held turn waits until its line is replayed on a round or on the ended round.
+    whileHeld?(toolUseId: string, signal: AbortSignal): Promise<void>;
     decide(target: VendorRoundRef, call: PermissionCall): Promise<PermissionDecision>;
     modelUsageDifferences: ModelUsageDifferences;
     flush(): void;
@@ -185,6 +191,7 @@ export function reattachSession(store: CheckpointFile, verified: TreeIdentityRep
     }] }, io: work => handoff.io(work), disconnected: reason => handoff.disconnect(reason),
     async permission(call) {
       call = { ...call, signal: AbortSignal.any([call.signal, handoff.signal]) };
+      await ports.whileHeld?.(call.toolUseId, call.signal);
       // A can_use_tool the host refused at record time: answer it, so answered() clears it.
       const refused = claudeRequests(store.snapshot()).find(([, entry]) => entry.kind === 'claudeCanUseTool' &&
         entry.state === 'denied' && entry.vendorRequestId === call.requestId)?.[1];
@@ -222,12 +229,15 @@ export function reattachSession(store: CheckpointFile, verified: TreeIdentityRep
           const round = state.active;
           const opening = ports.opening?.();
           const observedAtMs = Date.now();
+          // The CLI's reply to this host's initialize is the recovery's own, never part of a held turn.
+          if (msg.type !== 'control_response' && ports.hold?.(state, line, frame.sequence, observedAtMs)) continue;
           if (claudeControlRequest(state, msg, observedAtMs, reportSession(state, opening?.session))) continue;
           const turn = state.selfWake?.turn?.id;
           const applied = opening ? { ...config, opening,
             accountState: (fact: Omit<import('@rawdesk/contracts/driver').AccountReport, 'header'>) => enqueueHarnessReport(state, fact) } : config;
           const reports = translateClaudeControlLine(round, applied, line, frame.sequence, observedAtMs,
             round ? reading => reconcileResultUsage(state, round.live.consumptionId, reading, ports.modelUsageDifferences) : undefined, state);
+          if (reports.some(report => report.kind === 'driver.terminal')) moveBackgroundRequests(state, opening?.session);
           recordClaudeReports(state, reports, line, frame.sequence, opening?.session);
           if (reports.some(report => report.kind === 'driver.terminal')) delete state.active;
           if (!round) claudeSelfWake(state, line, turn, frame.sequence, observedAtMs, ports.modelUsageDifferences, opening?.session);

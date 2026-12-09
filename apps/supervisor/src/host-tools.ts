@@ -121,6 +121,9 @@ export function toolSessions({ sockets, hosts, gitTools, ledger, signalFor }: {
     for (const call of toolCalls.values()) {
       if (call.host !== host || !isDeepStrictEqual(report.target?.round, call.source.round)) continue;
       const request = call.source.binding.request;
+      // A call registered as its round's own became its background subagent's before that round's terminal (6.6).
+      if (report.kind === 'driver.subagent' && report.event === 'approvalPending' && call.hook && request.kind === 'vendor' &&
+          report.requestId === request.vendorRequestId) call.hook.child = true;
       // A background Bash may report its tool result before the wrapper has started.
       // The same holds for the reply that closes a subagent's allowed callback.
       if ((report.kind === 'driver.toolResult' || (report.kind === 'driver.vendorReply' && report.outcome === 'acknowledged')) &&
@@ -222,6 +225,8 @@ export function toolSessions({ sockets, hosts, gitTools, ledger, signalFor }: {
       toolCalls.set(binding.actionId, call);
     }
     if (call.host !== host || !isDeepStrictEqual(call.source.binding, binding)) throw localFailure('WRITE_CONFLICT');
+    // The host asks again for the same call as its background subagent's (6.6).
+    if (hook.child && call.hook && !call.hook.child) call.hook.child = true;
     if (call.released && !call.permission) return { kind: 'unlisted' };
     if (call.released) throw localFailure('WRITE_CONFLICT');
     if (call.permission) return { kind: 'dispatch', dispatch: call.permission.dispatch };

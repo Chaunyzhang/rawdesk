@@ -103,6 +103,9 @@ pub struct RoundActivityView {
     pub terminal_source_id: Option<String>,
 
     pub unavailable: Vec<Unavailable>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vendor_turn: Option<VendorTurnCause>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -311,6 +314,29 @@ pub struct Unavailable {
 pub enum Reason {
     #[serde(rename = "厂商未提供")]
     Empty,
+}
+
+/// This round carries a turn the vendor started on its own after parentRound ended. adopted:
+/// the round was opened for that turn. joined: the turn ran on this round before its own
+/// input.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VendorTurnCause {
+    pub disposition: Disposition,
+
+    pub parent_round: RoundRef,
+
+    pub task_ids: Vec<String>,
+
+    pub vendor_turn_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Disposition {
+    Adopted,
+
+    Joined,
 }
 
 /// UTF-8 slice of the serialized item or progress reading for the requested source.

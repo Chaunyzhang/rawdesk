@@ -1,9 +1,11 @@
 import { isDeepStrictEqual } from 'node:util';
-import { advanceResultBaseline, childRequestKey, claudeRequests, dropChildRequest, enqueue, type ClaudeChildRequest, type ModelUsageDifferences } from './checkpoint.js';
+import { advanceResultBaseline, childRequestKey, claudeRequests, dropChildRequest, enqueue, type ClaudeChildRequest, type HeldVendorTurn,
+  type ModelUsageDifferences } from './checkpoint.js';
 import type { HostSession, SubagentRef, SubagentReport, VendorRoundRef } from '@rawdesk/contracts/driver';
 import { CodexMeter, type Evidence, type MeterCheckpoint } from '@rawdesk/driver-codex/events';
 import { parameterDigest, resultUsageSnapshot, tokens } from '@rawdesk/driver-claude/events';
 import type { SessionCheckpoint } from './checkpoint.js';
+import type { PreToolRound } from '@rawdesk/driver-claude/pre-tool';
 import { enqueueHarnessReport } from './checkpoint.js';
 import { childDenialActivity, denialText, selfTurnRecorded, type DenyCode } from './subagent-text.js';
 
@@ -290,6 +292,34 @@ export function claudeControlRequest(state: SessionCheckpoint, msg: ControlFrame
   return true;
 }
 
+// Before its round's terminal: a PreToolUse the round registered as its own, from a subagent that has since gone to the
+// background, becomes that subagent's request. The engine pairs it with the child before the terminal arrives, so the
+// terminal leaves its card open; the waiting callback reads the child entry from then on.
+export function moveBackgroundRequests(state: SessionCheckpoint, session?: HostSession) {
+  const round = state.active as PreToolRound | undefined;
+  const from = reportSession(state, session);
+  if (!round?.preToolUse?.length || !from) return;
+  const { live } = round;
+  for (const hook of [...round.preToolUse]) {
+    const request = live.pendingRequests.find(item => item.vendorRequestId === hook.vendorRequestId);
+    const { toolCallId, parameterDigest } = request ?? {};
+    if (!request || !toolCallId || !parameterDigest) continue;
+    const found = backgroundChild(state, toolCallId);
+    const call = state.activityOwners?.calls['/' + toolCallId];
+    if (!found || !call || !isDeepStrictEqual(found.child.target, live.target)) continue;
+    const key = childRequestKey(live.target, hook.vendorRequestId);
+    if (state.childPermissions?.[key]) continue;
+    (state.childPermissions ??= {})[key] = { kind: 'claudePreToolUse', state: 'waiting', target: live.target,
+      vendorRequestId: hook.vendorRequestId, toolCallId, toolName: call.name, parameterDigest,
+      child: found.child.child, topChild: found.top.child.taskId, ...(found.child.permit && { permit: found.child.permit }),
+      cwd: hook.cwd, deadlineMs: hook.deadlineMs };
+    live.pendingRequests = live.pendingRequests.filter(item => item !== request);
+    round.preToolUse = round.preToolUse.filter(item => item !== hook);
+    enqueueHarnessReport(state, { kind: 'driver.subagent', session: from, target: live.target, child: found.child.child,
+      event: 'approvalPending', requestId: hook.vendorRequestId, sourceRef: live.target.vendorSessionId + '/' + hook.vendorRequestId + '/child' });
+  }
+}
+
 // The PreToolUse answer left the host. allow and unlisted keep the entry for can_use_tool.
 export function answerClaudeHook(state: SessionCheckpoint, vendorRequestId: string, outcome: 'allow' | 'deny', updatedDigest?: string) {
   const found = claudeRequests(state).find(([, entry]) => entry.vendorRequestId === vendorRequestId && entry.kind === 'claudePreToolUse');
@@ -352,13 +382,14 @@ function backgroundAlive(state: SessionCheckpoint, entry: ClaudeChildRequest) {
 // After the line's translation. A turn the CLI started with no open round: tell the
 // owner once on the ended round, and charge its result to that round's consumption.
 export function claudeSelfWake(state: SessionCheckpoint, line: string, turnBefore: string | undefined, sequence: number,
-  observedAtMs: number, differences: ModelUsageDifferences, session?: HostSession) {
+  observedAtMs: number, differences: ModelUsageDifferences, session?: HostSession, declined?: { turnId: string; notice: string }) {
   if (state.active) return;
   const wake = state.selfWake;
   const parent = wake?.parent;
   if (wake?.turn && !wake.turn.joined && wake.turn.id !== turnBefore && parent) {
+    // A turn the engine declined says why; one never offered to the engine says it was not adopted.
     enqueue(state, [{ kind: 'driver.activity', target: parent.target, sourceRef: wake.turn.id + '/selfWake',
-      activity: { kind: 'vendorEvent' }, body: selfTurnRecorded }]);
+      activity: { kind: 'vendorEvent' }, body: declined?.turnId === wake.turn.id ? declined.notice : selfTurnRecorded }]);
   }
   const msg = JSON.parse(line);
   if (msg.type !== 'result' || msg.session_id !== state.vendorSessionId || !msg.uuid || msg.user_message_uuid || msg.user_message_uuids?.length) return;
@@ -383,6 +414,18 @@ function reconcileSelfWake(state: SessionCheckpoint, consumptionId: string, snap
       snapshot.resultIndex !== previous.resultIndex + 1)) return [];
   const { basis, sourceSequence, ...current } = snapshot;
   return differences(consumptionId, previous, { ...current, basis, sourceSequence, previousSourceId: previous.sourceId }) ?? [];
+}
+
+// Hold one line of a turn waiting for the engine's decision. Its tool callbacks wait with it.
+// A streaming increment is a draft: the complete message that follows it carries the same text, so it is not kept.
+export function holdVendorLine(held: HeldVendorTurn, line: string, sequence: number, observedAtMs: number) {
+  const msg = JSON.parse(line);
+  if (msg?.type === 'stream_event') return;
+  held.lines.push({ line, sequence, observedAtMs });
+  const req = msg?.type === 'control_request' ? msg.request : undefined;
+  const call = req?.subtype === 'can_use_tool' ? req.tool_use_id :
+    req?.subtype === 'hook_callback' && req.input?.hook_event_name === 'PreToolUse' ? req.input.tool_use_id : undefined;
+  if (typeof call === 'string' && call && !held.calls.includes(call)) held.calls.push(call);
 }
 
 // The supervisor's check before a background subagent's approved tool runs. While the

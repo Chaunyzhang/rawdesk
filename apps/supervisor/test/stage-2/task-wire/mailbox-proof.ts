@@ -27,6 +27,8 @@ import { reapFixtureProcesses, recordFixtureProcess, witnessFixtureFamily } from
 import { dispatchControls, hostDispatch } from '../../../src/host-dispatch.js';
 import { launchMessages, reportMessages } from '../../../src/host-messages.js';
 import { hostSessions, type Host } from '../../../src/host-session.js';
+import { hostTools } from '../../../src/host-tools.js';
+import { resolveGitTools } from '@rawdesk/system-integrations/git/resolve';
 
 const spawnedTrees = vi.hoisted(() => new Map<string, Map<ChildProcess, Promise<void>>>());
 
@@ -146,8 +148,12 @@ type ChainFixture = { world: WorldAddress; workspace: WorkspaceRef; cfg: string;
 
 type MailboxExercise = {
   driver: 'claude' | 'codex' | 'agy'; program: string;
+  // Off by default: the supervisor's tool sessions are stubs and no tool hook is answered.
+  // On: the real host tools answer the vendor's tool hooks and approval checks through the engine.
+  tools?: true;
   run(f: { client: ReturnType<typeof engineAt>; world: WorldAddress; role: RoleAddress; workspace: WorkspaceRef;
-    scope: { scope: string; worldId: string; scopeId: string }; root: string; db: DatabaseSync }): Promise<void>;
+    scope: { scope: string; worldId: string; scopeId: string }; root: string; db: DatabaseSync;
+    authorise(method: string, targetId: string, params: Record<string, unknown>, expectedVersion: number): Promise<void> }): Promise<void>;
 };
 export const proveMailbox = (scenario: string) => runMailbox(scenario);
 export const proveWorldChain = (chain: (fixture: ChainFixture) => Promise<void>) => runMailbox('world-chain', chain);
@@ -212,10 +218,15 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
     if (cancelAllocation) resolvingSeats.clear();
     return async () => { forgotten.push(pid); };
   };
+  const toolWriters = new Map();
+  const realTools = exercise?.tools && hostTools({ sockets, hosts, gitTools: await resolveGitTools(), writers: toolWriters, transfers: new Map(),
+    writerCall: (_writer, action, value) => privateCall(action, value as object), local,
+    supervisor: { endpointFor: () => supervisor.endpointFor() } as any });
   const services = { instanceRoot: root, local, sockets, hosts, stopping, onError, writers: new Map(), transfers: new Map(),
     development: undefined, retire() {}, writerCall: async () => { throw Error('Unexpected handoff'); },
-    releaseSeatTree: async () => {}, tools: { forgetHost() {}, adopt() {}, closeToolReports() {} } };
-  const messages = new Map(Object.entries({ ...supervisorRuntime.launchMessages(services), ...supervisorRuntime.reportMessages({ ...services, closeToolReports: services.tools.closeToolReports } as any) }));
+    releaseSeatTree: async () => {}, tools: realTools || { forgetHost() {}, adopt() {}, closeToolReports() {} } };
+  const messages = new Map(Object.entries({ ...supervisorRuntime.launchMessages(services), ...realTools && realTools.messages,
+    ...supervisorRuntime.reportMessages({ ...services, closeToolReports: services.tools.closeToolReports } as any) }));
   const originalV2 = Promise.withResolvers<Host>();
   const waitingLookup = Promise.withResolvers<string>();
   const terminal = Promise.withResolvers<void>();
@@ -279,7 +290,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
   }
   const serveHost = supervisorRuntime.hostSessions({ ...services, messages } as any);
   const serve = supervisorRuntime.hostDispatch({ ...services, releaseSeatTree: releaseTree, key, resolvingSeats, recordHost, serveHost, handlers: new Map(Object.entries({ ...supervisorRuntime.dispatchControls(services as any), treeControl, holder,
-      approval: (_notification: unknown, socket: Socket) => { socket.end(JSON.stringify({ value: null }) + '\n'); } })),
+      approval: realTools ? realTools.approval : (_notification: unknown, socket: Socket) => { socket.end(JSON.stringify({ value: null }) + '\n'); } })),
     ...(scenario === 'agy-child' && { verifyBuild(build: { buildId: string; artifactDigest: string }) {
       if (build.buildId !== 'v1' || build.artifactDigest !== '1'.repeat(64)) throw Error('Untrusted build');
       return Promise.resolve();
@@ -477,6 +488,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
       if (receipt.error) throw Error(JSON.stringify(receipt.error));
       return receipt.result;
     };
+    if (realTools) toolWriters.set(world.worldId, { world, engineLaunchId: launch });
     const authorise = async (method: string, targetId: string, params: Record<string, unknown>, expectedVersion: number) => {
       const command = { protocolMajor: 1, method, commandId: randomUUID(), target: world, params, expectedVersion };
       const { result: challenge } = await cmd('owner.challenge', world, challengeRequest(command, targetId));
@@ -487,7 +499,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
     if (exercise) {
       const targetRole = role('pm');
       await select(targetRole, accountRef);
-      await exercise.run({ client, world, role: targetRole, workspace, scope, root, db });
+      await exercise.run({ client, world, role: targetRole, workspace, scope, root, db, authorise });
       expect(errors).toEqual([]);
       return;
     }
