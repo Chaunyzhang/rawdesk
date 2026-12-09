@@ -5,7 +5,7 @@ import { cachedProgram, proxyName } from '../../stage-3/slice-7/approval-program
 import { execFile, execFileSync, fork, type ChildProcess } from 'node:child_process';
 import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import { once } from 'node:events';
-import { copyFileSync, cpSync, existsSync, mkdirSync, symlinkSync, unlinkSync, mkdtempSync, readFileSync, readdirSync, rmSync, unwatchFile, watchFile, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, symlinkSync, unlinkSync, mkdtempSync, readFileSync, readdirSync, rmSync, unwatchFile, watch, watchFile, writeFileSync } from 'node:fs';
 import { createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -46,16 +46,17 @@ async function timingSupervisor(root: string) {
 }
 const localSupervisor = { hostTrees, hostDispatch, dispatchControls, launchMessages, reportMessages, hostSessions };
 
-const progressStallMs = 60_000;
+const progressStallMs = 20_000;
 class ProgressStall extends Error {}
 
-async function waitForProgress(db: DatabaseSync, files: string[], engine: ReturnType<typeof fork>, label: string, check: () => unknown) {
+async function waitForProgress<T>(db: DatabaseSync, files: string[], engine: ReturnType<typeof fork>, label: string, check: () => T): Promise<T> {
   let revision = 0, last: unknown;
   let fatal: Error | undefined;
   const readVersion = db.prepare('PRAGMA data_version');
   let databaseVersion = readVersion.get()!.data_version;
   let change = Promise.withResolvers<void>();
   const closed = Promise.withResolvers<never>();
+  void closed.promise.catch(() => {});
   const stop = (error: Error) => { fatal ??= error; closed.reject(fatal); };
   const exited = () => stop(Error('Engine exited before ' + label));
   const progressed = () => {
@@ -72,20 +73,35 @@ async function waitForProgress(db: DatabaseSync, files: string[], engine: Return
       const version = readVersion.get()!.data_version;
       if (version !== databaseVersion) { databaseVersion = version; progressed(); }
     } catch (error) { stop(Error('Could not read progress before ' + label, { cause: error })); }
-  }, 50);
-  for (const file of files) watchFile(file, { interval: 50 }, progressed);
+  }, 15);
+  const watchers: ReturnType<typeof watch>[] = [];
+  const watchedDirs = new Set<string>();
+  for (const file of files) {
+    watchFile(file, { interval: 50 }, progressed);
+    const dir = dirname(file);
+    if (!watchedDirs.has(dir) && existsSync(dir)) {
+      watchedDirs.add(dir);
+      try {
+        const watcher = watch(dir, { persistent: false }, (_event, name) => {
+          if (!name || files.some(f => dirname(f) === dir && basename(f) === String(name))) progressed();
+        });
+        watcher.on('error', () => {});
+        watchers.push(watcher);
+      } catch {}
+    }
+  }
   engine.once('exit', exited);
   if (engine.exitCode !== null || engine.signalCode !== null) exited();
   try {
     for (;;) {
       const seen = revision;
       try {
-        await Promise.race([closed.promise, Promise.resolve().then(() => {
+        const value = await Promise.race([closed.promise, Promise.resolve().then(() => {
           if (fatal) throw fatal;
           return check();
         })]);
         if (fatal) throw fatal;
-        return;
+        return value;
       } catch (error) {
         if (fatal) throw fatal;
         if (error instanceof ProgressStall) throw error;
@@ -95,6 +111,7 @@ async function waitForProgress(db: DatabaseSync, files: string[], engine: Return
     }
   } finally {
     engine.off('exit', exited);
+    for (const watcher of watchers) watcher.close();
     for (const file of files) unwatchFile(file, progressed);
     clearInterval(commits);
     clearTimeout(idle);
@@ -158,7 +175,10 @@ type MailboxExercise = {
 export const proveMailbox = (scenario: string) => runMailbox(scenario);
 export const proveWorldChain = (chain: (fixture: ChainFixture) => Promise<void>) => runMailbox('world-chain', chain);
 
-type TimingProbes = { firstPage: typeof firstWorldPage; deliveries: typeof idleDeliveries };
+type TimingProbes = {
+  firstPage: typeof firstWorldPage;
+  deliveries(...args: Parameters<typeof idleDeliveries>): Promise<unknown>;
+};
 
 // The caller chooses its batch size and collects observations inside the callbacks,
 // while the instance, database, authenticated client and native tree are still live.
@@ -361,13 +381,15 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
       : ['waiting-tool','claude-child'].includes(scenario) ? 'apps/supervisor/test/stage-2/task-wire/background.cjs'
       : driver === 'claude' ? 'apps/supervisor/test/s1fix/fixture-cli.cjs' : 'apps/supervisor/test/stage-2/task-wire/vendor.cjs';
     installed(vendorScript, exercise?.program ?? join(fixtureRoot, program));
-    copyFileSync(join(checkout, packaged ? 'bin' : 'apps/tree-proxy/target/release', proxyName), join(bin, proxyName));
+    const installNative = (source: string, target: string) =>
+      process.platform === 'win32' ? copyFileSync(source, target) : symlinkSync(source, target);
+    installNative(join(checkout, packaged ? 'bin' : 'apps/tree-proxy/target/release', proxyName), join(bin, proxyName));
     const helpers = process.platform === 'darwin' ? ['process-identity', 'boot-probe.dylib'] as const
       : process.platform === 'win32' ? ['vendor.exe'] as const : [];
-    for (const name of helpers) copyFileSync(cachedProgram(fixtureRoot, name), join(bin, name));
+    for (const name of helpers) installNative(cachedProgram(fixtureRoot, name), join(bin, name));
     if (scenario === 'agy-child') {
       mkdirSync(buildRoot, { recursive: true });
-      cpSync(bin, join(buildRoot, 'bin'), { recursive: true });
+      cpSync(bin, join(buildRoot, 'bin'), { recursive: true, verbatimSymlinks: true });
       writeFileSync(join(buildRoot, 'build-manifest.json'), JSON.stringify({ manifest: { build: { buildId: 'v1', artifactDigest: '1'.repeat(64) } } }));
       servingVersion = buildRoot;
       unlinkSync(join(bin, 'vendor')); symlinkSync(join(servingVersion, 'bin/vendor'), join(bin, 'vendor'));
@@ -478,7 +500,8 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
     }
     if (timing) {
       await select(role('raw'), accountRef);
-      await probes.deliveries(client, world, workspace, db, root);
+      await probes.deliveries(client, world, workspace, db, root,
+        (files, label, check) => waitForProgress(db!, files, engine!, label, check));
       expect(errors, errors.join('\n')).toEqual([]);
       return;
     }
@@ -950,14 +973,14 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
     }, { timeout: 10000 });
   } finally {
     if (clockShifted) vi.mocked(Date.now).mockRestore();
-    closing = true;
     launchGate.resolve();
-    await Promise.allSettled([...hosts.values()].map(host => host.start));
-    for (const host of hosts.values()) { host.closing = true; host.child.kill?.('SIGTERM'); }
-    for (const socket of connections) socket.destroy();
     try {
       await stopEngine();
     } finally {
+      closing = true;
+      await Promise.allSettled([...hosts.values()].map(host => host.start));
+      for (const host of hosts.values()) { host.closing = true; host.child.kill?.('SIGTERM'); }
+      for (const socket of connections) socket.destroy();
       try {
         // Capture even a detached proxy whose first inventory write never finished.
         for (const child of trees.keys()) {
