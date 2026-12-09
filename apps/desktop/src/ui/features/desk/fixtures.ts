@@ -1,5 +1,5 @@
 import type { ApprovalCard, IrreversibleRule, RuleSet } from '@rawdesk/contracts/approval';
-import type { CreatedOrganization, RegisteredWorkspaceRoot, Message, OrganizationObject, OrganizationRelation, OrganizationSnapshot, RoleAddress, SnapshotPosition } from '@rawdesk/contracts/base';
+import type { CreatedOrganization, ExecutionScope, RegisteredWorkspaceRoot, Message, OrganizationObject, OrganizationRelation, OrganizationSnapshot, RoleAddress, SnapshotPosition } from '@rawdesk/contracts/base';
 import type { DeliveryStatus, MessageDelivery } from '@rawdesk/contracts/intervention';
 import type { RoundActivityItem, RoundActivitySnapshot, RoundActivityView } from '@rawdesk/contracts/original';
 import type { GrantSnapshot, InboxItem, InboxSnapshot } from '@rawdesk/contracts/owner';
@@ -137,8 +137,8 @@ export interface ChatWorld {
   /** 老板正在纠正的那件事（还没发出去，只是输入框里选中了它）：RoundActivityItem.sourceId */
   correcting?: string;
   /**
-   * 模型正在说、还没说完的那一段（累计文本），按轮号存。接口里还没有（Chaunyzhang/rawdesk#16：引擎只记完整 speech），
-   * 先只有模拟引擎给；完整的 speech 一记下就删掉这一项。
+   * 模型正在说、还没说完的那一段（累计文本），按轮号存。真引擎从对话推送的 speechDraft 来（5815fe8 起有，Chaunyzhang/rawdesk#16），
+   * draftCleared 或那一轮不再跑就删；模拟引擎自己逐字吐。
    */
   drafts?: Record<string, string>;
   /** 老板刚发出去、引擎数据里还没有的话（先显示、后确认，只有真引擎有；见 Sending） */
@@ -150,6 +150,10 @@ export interface ChatWorld {
   elsewhere?: { messages: Message[]; deliveries: DeliveryStatus['messages'] };
   /** 就地连接（EngineOp role.connect）：pending = 正在登记、绑定；done = 这个窗口里已经连上（旧引擎的“缺账号”提醒不会自己撤，Chaunyzhang/rawdesk#11） */
   connect?: 'pending' | 'done';
+  /** 在这个对话的“未连接”卡上点了登录（EngineOp agent.login）：pending = 等终端里登录完；done = 登录完、引擎已重新扫描 */
+  login?: 'pending' | 'done';
+  /** 在这个对话里让引擎重新扫描过几次本机 Agent（EngineOp agent.rescan）；变了页面就重读 */
+  scans?: number;
 }
 
 /**
@@ -373,6 +377,12 @@ export interface OrgShape {
 // ---------- 三组 ----------
 
 /** agents.bindings 里岗位的 Agent 从哪来 */
+export interface AgentSeat {
+  bindingVersion: number;
+  occupancyGeneration: number;
+  scope: ExecutionScope;
+}
+
 export type AgentSource = 'missing' | 'legacy' | 'explicit' | 'unavailable' | 'suspectedIdentityChange';
 
 export interface World {
@@ -384,6 +394,8 @@ export interface World {
    * 没读到（模拟引擎、旧数据）就没有这一项
    */
   agents?: Map<string, AgentSource>;
+  /** 每个岗位的 Agent 绑定（agents.bindings）：换 Agent、换账号的命令要带 bindingVersion（契约要求 expectedVersion），在岗代次、范围也以它为准 */
+  seats?: Map<string, AgentSeat>;
   workers: WorkerList;
   inbox: InboxSnapshot;
   /** approvals.read 的结果，按收件箱条目 ID */
@@ -391,6 +403,8 @@ export interface World {
   chat: ChatWorld;
   /** 停靠栏“派单与交货”看的那一单：当前岗位最近一单，没有就空着 */
   assignment?: AssignmentView;
+  /** 对话里派出去的单子现在怎么样了（assignments.read），按单号：工作现场“派单给 X”那一行带的状态 */
+  dispatches?: Map<string, AssignmentView>;
   rules: RuleSet;
   grants: GrantSnapshot;
   org: OrgShape;
@@ -461,7 +475,7 @@ function world(a: Amount, org: OrgShape): World {
   // 岗位名照默认预设：业务的头一个是 Leader，单数位 PM，双数位 Worker；同一业务里重名的加序号；超多那组有一个超长名字测截断
   const named = new Map<string, number>();
   const roleName = (x: (typeof plan)[number]) => {
-    if (!x.business) return 'CEO';
+    if (!x.business) return 'RAW';
     if (x.id === 'b0-r3' && a.businesses.length > 4) return '前端与设计系统 PM（负责落地页和组件库）';
     const j = Number(x.id.split('-r')[1]);
     const base = j === 0 ? 'Leader' : j % 2 === 1 ? 'PM' : 'Worker';

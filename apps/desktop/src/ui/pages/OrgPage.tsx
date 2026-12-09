@@ -108,7 +108,7 @@ function Chart({ view }: { view: OrgView }) {
           {view.top.length ? (
             <TreeItem
               node={
-                <Card head={<SectionLabel>公司直属</SectionLabel>}>
+                <Card head={<SectionLabel>世界直属</SectionLabel>}>
                   {view.top.map((r) => (
                     <RoleLine key={r.id} role={r} view={view} />
                   ))}

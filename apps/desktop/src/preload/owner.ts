@@ -1,7 +1,7 @@
 import { contextBridge, ipcRenderer, type IpcRenderer } from 'electron';
 import type { WorldAddress, Receipt, RoleAddress } from '@rawdesk/contracts/base';
 import type {
-  GrantSnapshot, InboxItem, InboxSnapshot, ListGrantsParams, ListInboxParams, SetGrantParams, SetLimitParams,
+  GrantSnapshot, InboxItem, InboxSnapshot, ListGrantsParams, ListInboxParams, SetGrantParams, SetLimitParams, SystemMessagePage,
 } from '@rawdesk/contracts/owner';
 import type { BudgetSnapshot, ReadBudgetParams, RoundBinding } from '@rawdesk/contracts/round';
 import type { Outcome } from './mail.js';
@@ -9,6 +9,7 @@ import type { Outcome } from './mail.js';
 // The only channels for owner items, budget and grant reads and owner-confirmed changes. No channel signs.
 export const ownerChannels = {
   inboxList: 'owner:inbox-list',
+  systemMessages: 'owner:system-messages',
   inboxRead: 'owner:inbox-read',
   budget: 'owner:budget',
   grants: 'owner:grants',
@@ -58,6 +59,8 @@ export interface BudgetView {
 
 export interface OwnerApi {
   inboxList(company: WorldAddress, params: ListInboxParams): Promise<Outcome<InboxSnapshot>>;
+  // The engine's own notices to the owner (a role without an Agent, a failed runtime, a budget alert), apart from the agents' items.
+  systemMessages(company: WorldAddress, params: ListInboxParams): Promise<Outcome<SystemMessagePage>>;
   inboxRead(company: WorldAddress, itemId: string): Promise<Outcome<InboxItem>>;
   budget(source: BudgetSource): Promise<Outcome<BudgetView>>;
   // One page of a business's grants with their row versions.
@@ -76,6 +79,7 @@ declare global {
 export function createOwnerApi(ipc: Pick<IpcRenderer, 'invoke'>): OwnerApi {
   return {
     inboxList: (company, params) => ipc.invoke(ownerChannels.inboxList, company, params),
+    systemMessages: (company, params) => ipc.invoke(ownerChannels.systemMessages, company, params),
     inboxRead: (company, itemId) => ipc.invoke(ownerChannels.inboxRead, company, itemId),
     budget: source => ipc.invoke(ownerChannels.budget, source),
     grants: (company, params) => ipc.invoke(ownerChannels.grants, company, params),

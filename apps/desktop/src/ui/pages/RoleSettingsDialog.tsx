@@ -139,7 +139,7 @@ function BasicsPage({ view }: { view: RolePanelView }) {
 }
 
 /** 沿用的是哪一层：“业务「网站」” / “公司「一人公司」” */
-const layerOf = (from: 'business' | 'company', name: string) => `${from === 'business' ? '业务' : '公司'}「${name}」`;
+const layerOf = (from: 'business' | 'company', name: string) => `${from === 'business' ? '业务' : '世界'}「${name}」`;
 
 /**
  * 工作目录：这个岗位的默认目录（引擎只许岗位有默认目录），从本机登记的目录（设置 › 文件访问）里挑，选了就生效。
@@ -150,8 +150,8 @@ function Folders({ view }: { view: RolePanelView }) {
   const run = useActions()?.engine;
   const [root, setRoot] = useState(view.defaultRoot);
   const from = view.inherited;
-  const follow = from ? `沿用${layerOf(from.from, from.name)}` : view.business ? '沿用业务' : '沿用公司';
-  const note = view.defaultRoot ? undefined : from ? `沿用${layerOf(from.from, from.name)}的工作目录：${from.path}` : '业务和公司都没设工作目录';
+  const follow = from ? `沿用${layerOf(from.from, from.name)}` : view.business ? '沿用业务' : '沿用世界';
+  const note = view.defaultRoot ? undefined : from ? `沿用${layerOf(from.from, from.name)}的工作目录：${from.path}` : '业务和世界都没设工作目录';
   const options = [
     ...(view.defaultRoot && !view.folders.some((f) => f.key === view.defaultRoot) ? [{ value: view.defaultRoot, label: view.workdir ?? view.defaultRoot }] : []),
     ...view.folders.map((f) => ({ value: f.key, label: f.path })),
@@ -635,7 +635,7 @@ export function RoleSettingsDialog({ section, view }: { section: RoleSection; vi
   const act = useActions();
   const shown = view.worker ? sections.filter((s) => s.key === 'basics' || s.key === 'wakes') : sections;
   const current = shown.some((s) => s.key === section) ? section : (shown[0]?.key ?? 'basics');
-  const up = !act || view.worker ? undefined : view.businessId ? { label: '业务设置', onClick: () => act.business({ id: view.businessId, section: 'basics' }) } : { label: '公司设置', onClick: () => act.company('basics') };
+  const up = !act || view.worker ? undefined : view.businessId ? { label: '业务设置', onClick: () => act.business({ id: view.businessId, section: 'basics' }) } : { label: '世界设置', onClick: () => act.company('basics') };
   const Page = pages[current];
   return (
     <SettingsFrame

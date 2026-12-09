@@ -44,6 +44,9 @@ export interface MailUpdate extends MailEntries {
   commitSequence: number;
   // The previously shown draft is gone (the round ended or the subscription resumed).
   draftCleared?: boolean;
+  // Some round of this role changed (a new activity item, a state change). An update that carries only
+  // a draft has neither entries nor round changes, so the desk can show it without reading again.
+  roundsChanged?: boolean;
 }
 
 function splitEntries(entries: readonly ConversationEntry[], speechDraft: SpeechDraft | undefined): MailEntries {
@@ -68,6 +71,7 @@ export const mailUpdate = (update: ConversationUpdate): MailUpdate => ({
   ...splitEntries(update.entries, update.speechDraft),
   commitSequence: update.through.commitSequence,
   ...(update.draftCleared ? { draftCleared: true } : {}),
+  ...(update.roundChanges?.length ? { roundsChanged: true } : {}),
 });
 
 export interface DeskState {

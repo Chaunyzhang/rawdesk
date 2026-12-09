@@ -66,14 +66,28 @@ function Relay({ reply }: { reply: ReplyView }) {
 const ends = { terminated: '已中止', needsReconciliation: '待核对' } as const;
 
 /**
- * 正在说的那段往外放字：收到的先攒着，每帧放出积压的 1/6（至少 1 个字），积压多就追得快，引擎一阵一阵地来也是匀的。
- * 刚挂上时已经收到的直接显示，只有后来的才一点点出；少动效或者不是正在说的，收到多少显示多少。
+ * 正在说的那段往外放字：收到的先攒着，按帧往外放，每帧至少 1 个字。
+ * 速度朝“约 0.2 秒放完积压”走（每帧最多 8 个字），但每帧只改五分之一：引擎一下推来一大段时慢慢提速，快追上时慢慢减速，不会一帧冲出半行再急刹
+ * （原来每帧直接放积压的 1/6，Pro 会话逐帧采样最多一帧 18 个字，2026-12-08）。
+ * 刚挂上时已经收到的直接显示，只有后来的才一点点出；少动效或者从没在说的（翻到的旧回复），收到多少显示多少。
+ * 说完时同一个位置换成整段，还没放完的接着放完再停，不一下蹦出来（同日采样：说完那一刻还差 85 个字，一下蹦出两行多）。
  */
-function useReveal(text: string, on: boolean): string {
+function useReveal(text: string, live: boolean, instant: boolean): string {
   const [shown, setShown] = useState(text.length);
+  const [streamed, setStreamed] = useState(live);
+  if (live && !streamed) setStreamed(true);
+  const on = streamed && !instant;
+  const pace = useRef({ speed: 1, carry: 0 });
   useEffect(() => {
     if (!on || shown >= text.length) return;
-    const frame = requestAnimationFrame(() => setShown((n) => Math.min(text.length, n + Math.max(1, Math.ceil((text.length - n) / 6)))));
+    const frame = requestAnimationFrame(() => {
+      const p = pace.current;
+      p.speed += ((text.length - shown) / 12 - p.speed) * 0.2;
+      p.carry += Math.min(8, Math.max(1, p.speed));
+      const step = Math.floor(p.carry);
+      p.carry -= step;
+      setShown(Math.min(text.length, shown + step));
+    });
     return () => cancelAnimationFrame(frame);
   }, [text, on, shown]);
   return on ? text.slice(0, shown) : text;
@@ -94,12 +108,13 @@ const settled = (part: string) => part.replace(dangling, '$1');
  */
 function Reply({ md, live }: { md: string; live: boolean }) {
   const { reduced } = useAppearance();
-  const revealed = useReveal(md, live && !reduced);
-  const text = live ? settled(revealed) : revealed;
+  const revealed = useReveal(md, live, reduced);
+  const going = live || revealed.length < md.length;
+  const text = going ? settled(revealed) : md;
   return (
-    <div className={styles['reply']} {...(live ? { 'aria-busy': true } : {})}>
+    <div className={styles['reply']} {...(going ? { 'aria-busy': true } : {})}>
       <Markdown>{text}</Markdown>
-      <div className={styles['replyTools']}>{!live && <Copier text={md} label="复制回复" />}</div>
+      <div className={styles['replyTools']}>{!going && <Copier text={md} label="复制回复" />}</div>
     </div>
   );
 }

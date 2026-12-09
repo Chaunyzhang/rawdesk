@@ -7,7 +7,7 @@ import { errorMessage, receiptLabel, type Locale } from './errors.js';
 
 const words = {
   zh: {
-    business: '业务预算', company: '公司全局预算', window: '订阅账号额度', noRound: '这个岗位现在没有在跑的轮次，暂时没有适用的预算。',
+    business: '业务预算', company: '世界全局预算', window: '订阅账号额度', noRound: '这个岗位现在没有在跑的轮次，暂时没有适用的预算。',
     round: '本轮', account: '账号', model: '模型', used: '已用', reserved: '在途预留', correction: '订正', limit: '上限', noLimit: '未设上限', zeroLimit: '上限为 0，这个范围已停新派单',
     share: '已用加在途占上限', reported: '厂商回报', estimated: '估算', confidence: '可信度', basisSource: '来源', reason: '依据', at: '读数时间',
     edit: '改上限', review: '核对后本人确认', closeEditor: '收起', loading: '正在读取…', retry: '重新读取', newLimit: '新上限', invalid: '金额最多 6 位小数，百分比最多 2 位小数且不超过 100%',

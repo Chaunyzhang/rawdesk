@@ -1,4 +1,4 @@
-import { BriefcaseBusiness, Building2, ChartColumn, ChevronLeft, ChevronRight, Inbox, Network, PanelLeftClose, Plus, Search, Settings, UserPlus } from 'lucide-react';
+import { BriefcaseBusiness, Globe, ChartColumn, ChevronLeft, ChevronRight, Inbox, Network, PanelLeftClose, Plus, Search, Settings, UserPlus } from 'lucide-react';
 import { useState, type MouseEvent } from 'react';
 import { Material } from '../shared/material/index.js';
 import { useActions, type BusinessGroup, type RoleRow, type SidebarMark, type SidebarView, type WorkerRow } from '../features/desk/index.js';
@@ -208,9 +208,9 @@ export function Sidebar({ shape, current }: { shape: SidebarView; current: strin
           <Workers rows={inside.workers} current={at} />
         </div>
       ) : (
-        <div className={styles['org']} aria-label="公司">
+        <div className={styles['org']} aria-label="世界">
           {shape.top.length > 0 && (
-            <section className={styles['group']} aria-label="公司级岗位">
+            <section className={styles['group']} aria-label="世界级岗位">
               {shape.top.map((row) => (
                 <Role key={row.id} row={row} current={at} templates={templates} />
               ))}
@@ -228,10 +228,10 @@ export function Sidebar({ shape, current }: { shape: SidebarView; current: strin
       )}
       <Surface as="footer" variant="none" className={styles['foot']}>
         <Rule />
-        {/* 设置按主体分层（老板 2026-12-06）：公司设置是这家公司的配置，设置是本机的（⌘,）；业务、岗位的设置从它们的“⋯”进 */}
+        {/* 设置按主体分层（老板 2026-12-06）：世界设置是这个世界的配置，设置是本机的（⌘,）；业务、岗位的设置从它们的“⋯”进 */}
         <nav className={styles['nav']} aria-label="设置">
-          <ListRow leading={<Icon icon={Building2} />} onClick={() => act?.company('basics')}>
-            <Text tone="primary">公司设置</Text>
+          <ListRow leading={<Icon icon={Globe} />} onClick={() => act?.company('basics')}>
+            <Text tone="primary">世界设置</Text>
           </ListRow>
           <ListRow leading={<Icon icon={Settings} />} onClick={() => act?.settings('appearance')}>
             <Text tone="primary">设置</Text>

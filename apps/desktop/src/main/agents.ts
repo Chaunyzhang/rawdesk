@@ -1,12 +1,17 @@
 import { execFile, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { app, nativeImage } from 'electron';
-import { agentChannels, type AgentIcons, type AgentLogin, type AgentModel } from '../preload/agents.js';
-import type { Shell } from './shell.js';
+import type { CommandError } from '@rawdesk/contracts/base';
+import type { AgentLoginLaunch } from '@rawdesk/contracts/harness';
+import { agentChannels, type AgentIcons, type AgentLogin, type AgentModel, type AgentState } from '../preload/agents.js';
+import type { Outcome } from '../preload/mail.js';
+import { protocolMajor, type Shell } from './shell.js';
 
 // Where each agent's icon lives on this Mac. A CLI-only install (claude, codex on PATH) has no icon, so only app
 // bundles count; the first place that exists wins. Codex ships its own icon inside the ChatGPT app.
@@ -72,11 +77,41 @@ async function executionProfile(instanceRoot: string): Promise<Record<string, un
   return document && typeof document === 'object' && !Array.isArray(document) ? (document as Record<string, unknown>) : undefined;
 }
 
+// The agents the engine found on this machine (engine cd27a34 onward): each with its executable, login directory,
+// registration and what the last scan read (available, loginRequired, ...).
+interface LocalAgent {
+  executable: string;
+  configDir: string;
+  driverId: string;
+  configRef: string;
+  authMode: AgentLogin['authMode'];
+  state: AgentState;
+}
+
+const states: readonly AgentState[] = ['available', 'loginRequired', 'exhausted', 'unknown', 'unavailable'];
+
+function localAgents(document: Record<string, unknown>): LocalAgent[] {
+  if (!Array.isArray(document.localAgents)) return [];
+  const found: LocalAgent[] = [];
+  for (const entry of document.localAgents as unknown[]) {
+    if (!entry || typeof entry !== 'object') continue;
+    const { executable, configDir, state, registration } = entry as Record<string, unknown>;
+    const { driverId, configRef, authMode } = (registration && typeof registration === 'object' ? registration : {}) as Record<string, unknown>;
+    if (typeof executable !== 'string' || typeof configDir !== 'string' || typeof driverId !== 'string' || typeof configRef !== 'string') continue;
+    found.push({
+      executable, configDir, driverId, configRef,
+      authMode: authMode === 'apiKey' ? 'apiKey' : 'subscription',
+      state: states.includes(state as AgentState) ? (state as AgentState) : 'unknown',
+    });
+  }
+  return found;
+}
+
 export async function agentLogins(instanceRoot: string): Promise<AgentLogin[]> {
   const document = await executionProfile(instanceRoot);
   if (!document) return [];
   const { configDir, accounts } = document;
-  const logins: AgentLogin[] = [];
+  const logins: AgentLogin[] = localAgents(document).map(({ driverId, configRef, authMode, state }) => ({ driverId, configRef, authMode, state }));
   if (typeof configDir === 'string' && configDir) logins.push({ driverId: 'claude', configRef: configDir, authMode: 'subscription' });
   if (accounts && typeof accounts === 'object' && !Array.isArray(accounts)) {
     for (const [configRef, entry] of Object.entries(accounts as Record<string, { driverId?: unknown; authMode?: unknown }>)) {
@@ -98,7 +133,10 @@ const modelCache = new Map<string, { at: number; models: Promise<AgentModel[]> }
 export async function agentModels(instanceRoot: string, driverId: string): Promise<AgentModel[]> {
   if (driverId !== 'claude') return [];
   const document = await executionProfile(instanceRoot);
-  const { executable, configDir } = document ?? {};
+  // The engine's own find first (signed in before not signed in); the Stage-1 profile names one Claude Code login.
+  const found = localAgents(document ?? {}).filter(a => a.driverId === driverId && a.state !== 'unavailable')
+    .sort((a, b) => Number(b.state === 'available') - Number(a.state === 'available'))[0];
+  const { executable, configDir } = found ?? document ?? {};
   if (typeof executable !== 'string' || typeof configDir !== 'string' || !isAbsolute(executable) || !isAbsolute(configDir)) return [];
   const key = `${executable}\n${configDir}`;
   const kept = modelCache.get(key);
@@ -186,8 +224,69 @@ function modelList(raw: ClaudeModel[]): AgentModel[] {
   return list;
 }
 
-export function mountAgents(shell: Pick<Shell, 'handle' | 'instance'>): void {
+// Signing an agent in runs the agent's own login (claude auth login, codex login) as the engine names it (agents.login).
+// It opens the browser and may ask for the code shown there, so it runs in Terminal, in a script that leaves its exit
+// status behind when it ends. Then the engine scans the local agents again (agents.rescan), so the new sign-in shows.
+// macOS only for now; a login left open is given up after a quarter of an hour.
+const loginWait = 15 * 60_000;
+const quote = (text: string) => `'${text.replace(/'/g, `'\\''`)}'`;
+
+export function loginScript(launch: Pick<AgentLoginLaunch, 'executable' | 'args' | 'cwd' | 'env'>, status: string): string {
+  const env = Object.entries(launch.env).map(([key, value]) => quote(`${key}=${value}`));
+  return [
+    '#!/bin/sh',
+    `cd ${quote(launch.cwd)} || exit 1`,
+    `/usr/bin/env -i "TERM=$TERM" ${[...env, quote(launch.executable), ...launch.args.map(quote)].join(' ')}`,
+    'code=$?',
+    `echo "$code" > ${quote(status)}`,
+    'exit "$code"',
+    '',
+  ].join('\n');
+}
+
+type Client = { query(request: never): Promise<unknown>; command(request: never): Promise<unknown> };
+
+async function agentLogin(shell: Pick<Shell, 'client'>, target: unknown, driverId: unknown, quit: AbortSignal): Promise<Outcome<true>> {
+  const error = (code: CommandError['code'], retry: CommandError['retry']): CommandError =>
+    ({ code, retry, location: 'desktop.agents', correlationId: randomUUID() });
+  const failed = (code: CommandError['code'], retry: CommandError['retry']): Outcome<true> => ({ ok: false, error: error(code, retry) });
+  if (process.platform !== 'darwin') return failed('PROTOCOL_UNSUPPORTED', 'none');
+  if (!target || typeof target !== 'object' || typeof driverId !== 'string') return failed('INVALID_ARGUMENT', 'correctInput');
+  const local = await shell.client();
+  if ('code' in local) return { ok: false, error: local };
+  const client = local as unknown as Client;
+  const carried = (reason: unknown) => (reason as { error?: CommandError } | undefined)?.error;
+  let launch: AgentLoginLaunch;
+  try {
+    launch = (await client.query({ protocolMajor, commandId: randomUUID(), method: 'agents.login', target,
+      params: { agent: { driverId, execution: local.instance } } } as never)) as AgentLoginLaunch;
+  } catch (reason) {
+    return { ok: false, error: carried(reason) ?? error('HOST_OFFLINE', 'sameCommand') };
+  }
+  const dir = await mkdtemp(join(tmpdir(), 'rawdesk-login-'));
+  try {
+    const status = join(dir, 'status');
+    const script = join(dir, 'login.command');
+    await writeFile(script, loginScript(launch, status), { mode: 0o700 });
+    await run('/usr/bin/open', ['-a', 'Terminal', script]);
+    let code: string | undefined;
+    for (const until = Date.now() + loginWait; code === undefined && Date.now() < until && !quit.aborted;) {
+      await delay(1000, undefined, { signal: quit }).catch(() => {});
+      code = await readFile(status, 'utf8').then(text => text.trim(), () => undefined);
+    }
+    // Scan again either way: the owner may have signed in some other way meanwhile.
+    await client.command({ protocolMajor, commandId: randomUUID(), method: 'agents.rescan', target, params: {} } as never).catch(() => {});
+    return code === '0' ? { ok: true, value: true } : failed('ACCOUNT_LOGIN_REQUIRED', 'loginAgain');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+export function mountAgents(shell: Pick<Shell, 'handle' | 'instance' | 'client'>): void {
+  const quit = new AbortController();
+  app.once('will-quit', () => quit.abort());
   shell.handle(agentChannels.icons, () => agentIcons());
   shell.handle(agentChannels.logins, () => agentLogins(shell.instance.instanceRoot));
   shell.handle(agentChannels.models, (_, driverId: string) => agentModels(shell.instance.instanceRoot, String(driverId)));
+  shell.handle(agentChannels.login, (_, target: unknown, driverId: unknown) => agentLogin(shell, target, driverId, quit.signal));
 }

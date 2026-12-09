@@ -1,4 +1,4 @@
-import { Building2, Gauge, History, Puzzle, ShieldAlert } from 'lucide-react';
+import { Globe, Gauge, History, Puzzle, ShieldAlert } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { Button, EmptyState, FormRow, Input, Meter, Select, Text, useSubmit } from '../shared/ui/index.js';
 import { useActions, type CompanySection, type CompanySettingsView, type MoneyLine } from '../features/desk/index.js';
@@ -10,7 +10,7 @@ import styles from './SettingsDialog.module.css';
  * 基本（名称、默认目录）、用量（公司、业务、账号三种上限都在这里改）、审批规则、技能库、修改记录
  */
 export const companySections: readonly FrameSection<CompanySection>[] = [
-  { key: 'basics', icon: Building2, label: '基本' },
+  { key: 'basics', icon: Globe, label: '基本' },
   { key: 'usage', icon: Gauge, label: '用量' },
   { key: 'rules', icon: ShieldAlert, label: '审批规则' },
   { key: 'skills', icon: Puzzle, label: '技能库' },
@@ -23,7 +23,7 @@ function CompanyBasics({ view }: { view: CompanySettingsView }) {
   const check = useSubmit();
   const [name, setName] = useState(view.name);
   const [office, setOffice] = useState(view.office);
-  const missing = name.trim() ? undefined : '请输入公司名';
+  const missing = name.trim() ? undefined : '请输入世界名称';
   // 不放“未设置”这种假选项：没设时按钮上写占位字；现在的目录不在本机登记的里时照样列出来（选它等于不改）
   const options = [
     ...(view.office && !view.folders.some((f) => f.key === view.office) ? [{ value: view.office, label: view.officePath ?? view.office }] : []),
@@ -44,8 +44,8 @@ function CompanyBasics({ view }: { view: CompanySettingsView }) {
             </Button>
           }
         >
-          <FormRow label="公司名" error={check.show(missing)}>
-            <Input label="公司名" value={name} placeholder="未命名" onChange={(e) => setName(e.target.value)} />
+          <FormRow label="世界名称" error={check.show(missing)}>
+            <Input label="世界名称" value={name} placeholder="未命名" onChange={(e) => setName(e.target.value)} />
           </FormRow>
         </Form>
       </Block>
@@ -132,7 +132,7 @@ function Usage({ view }: { view: CompanySettingsView }) {
   if (u.error || !u.company) return <Problem text={u.error ?? '暂无用量'} />;
   return (
     <>
-      <Block title="公司和业务">
+      <Block title="世界和业务">
         {u.company && <Limit key={`${u.company.id}:${u.company.limit ?? ''}`} line={u.company} />}
         {u.businesses.map((b) => (
           <Limit key={`${b.id}:${b.limit ?? ''}`} line={b} />
@@ -266,15 +266,15 @@ export function CompanySettingsDialog({ section, view }: { section: CompanySecti
   return (
     <SettingsFrame
       frame="company-settings"
-      label={`公司设置 · ${view.name || '未命名公司'}`}
-      heading={view.name || '未命名公司'}
+      label={`世界设置 · ${view.name || '未命名世界'}`}
+      heading={view.name || '未命名世界'}
       groups={[{ sections: companySections }]}
       current={section}
       onPick={(key) => act?.company(key)}
       onClose={() => act?.company(undefined)}
-      closeLabel="关闭公司设置"
+      closeLabel="关闭世界设置"
     >
-      {view.missing ? <Text tone="secondary">无法读取公司</Text> : <Page key={`${section}:${view.version}:${view.office}`} view={view} />}
+      {view.missing ? <Text tone="secondary">无法读取世界</Text> : <Page key={`${section}:${view.version}:${view.office}`} view={view} />}
     </SettingsFrame>
   );
 }
