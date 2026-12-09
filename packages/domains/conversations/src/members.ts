@@ -23,12 +23,20 @@ export function asMember({ deviceId, instanceId, worldId, roleId }: RoleAddress)
   return { deviceId, instanceId, worldId, kind: 'role', subjectId: roleId };
 }
 
+export const roleOwnerReplyHint = '给老板的话直接写在这一轮的回复里';
+
+export function rejectRoleOwnerReply(location: string): never {
+  throw Object.assign(new Error(roleOwnerReplyHint), {
+    code: 'INVALID_ARGUMENT', location, retry: 'correctInput', hint: roleOwnerReplyHint,
+  });
+}
+
 // The world database supplies the namespace. JSON preserves arbitrary role IDs
 // (including slashes), and sorting gives both callers the same dialogue.
 export function directConversation(sender: MessageAuthor, recipients: readonly RoleAddress[], requested: string | undefined,
   read: (ref: ReturnType<typeof membershipRef>) => { value: Record<string, unknown> } | undefined): string {
   if (sender.kind === 'role' && recipients.every(role => sameWorld(sender, role))) {
-    if (!recipients.length) return 'owner/' + sender.subjectId;
+    if (!recipients.length) rejectRoleOwnerReply('params.recipients');
     const ids = [sender.subjectId, ...recipients.map(role => role.roleId)];
     const participants = (recipients.length === 1 ? ids : [...new Set(ids)]).sort();
     return 'direct/' + JSON.stringify(participants);

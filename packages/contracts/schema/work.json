@@ -578,6 +578,10 @@
       },
       "required": ["delivery", "artifacts"]
     },
+    "RoleNotReadyReason": {
+      "type": "string",
+      "enum": ["notConnected", "agentUnavailable", "loginRequired", "quotaExhausted", "rateLimited"]
+    },
     "AssignmentView": {
       "type": "object",
       "additionalProperties": false,
@@ -599,9 +603,16 @@
         "claim": {"$ref": "#/definitions/AssignmentClaim"},
         "worktrees": {"type": "array", "items": {"$ref": "#/definitions/Worktree"}},
         "deliveries": {"type": "array", "items": {"$ref": "#/definitions/DeliveryView"}},
-        "recordId": {"type": "string", "minLength": 1}
+        "recordId": {"type": "string", "minLength": 1},
+        "reasonCode": {"$ref": "#/definitions/RoleNotReadyReason"},
+        "reason": {"type": "string", "minLength": 1},
+        "retryAtMs": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
       },
-      "required": ["assignment", "version", "worktrees", "deliveries"]
+      "required": ["assignment", "version", "worktrees", "deliveries"],
+      "allOf": [
+        {"if": {"required": ["reasonCode"]}, "then": {"required": ["reason"]}},
+        {"if": {"required": ["retryAtMs"]}, "then": {"properties": {"reasonCode": {"const": "quotaExhausted"}}, "required": ["reasonCode"]}}
+      ]
     },
     "DispatchParams": {
       "type": "object",

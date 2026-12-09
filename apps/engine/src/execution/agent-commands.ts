@@ -21,6 +21,7 @@ import type { Start } from '../runtime/writer-config.js';
 import type { Commit } from '../runtime/writer-commands.js';
 import { installedAgent, discoveredLogin, refreshExecutionConfig, defaultLogin, explicitProfile, watchRoundProfiles } from './account-config.js';
 import { roleAgent } from './role-agent.js';
+import { agentModelTables } from './agent-models.js';
 import { nextMailSelection } from './wake.js';
 import { broker, BrokerNotConnected } from './broker.js';
 
@@ -124,6 +125,7 @@ export function roleAgentBindings(_root: string, world: WorldAddress, page: Worl
 
 function catalog(root: string, tx: TransactionReader, agents: LocalAgent[], registered: RegisteredAccount[], bindings: AccountBinding[]): AgentStatus[] {
   const { deviceId, instanceId } = tx.world;
+  const modelTable = agentModelTables(root);
   return Object.entries(localAgentNames).map(([driverId, name]) => {
     const agent: AgentRef = { driverId, execution: { deviceId, instanceId } };
     const installed = agents.find(a => sameAgent(a.registration, agent));
@@ -152,7 +154,7 @@ function catalog(root: string, tx: TransactionReader, agents: LocalAgent[], regi
       return { loginRef, authMode, state: status, ...(placements.length && { placements }), ...(authenticated !== undefined && { authenticated }) };
     });
     const login = primary && logins.find(l => l.loginRef === primary.accountRef);
-    return { agent, name, installed: !!installed, state, logins, ...(primary && { defaultLoginRef: primary.accountRef }), ...(installed?.version && { version: installed.version }),
+    return { agent, name, installed: !!installed, state, logins, models: modelTable(installed), ...(primary && { defaultLoginRef: primary.accountRef }), ...(installed?.version && { version: installed.version }),
       ...(login?.authenticated !== undefined && { authenticated: login.authenticated }),
       ...(!installed ? { reason: '这台设备上没找到这个 Agent。' } : installed.state === state && installed.reason ? { reason: installed.reason } : {}) };
   });

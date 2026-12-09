@@ -669,8 +669,39 @@
       "properties": {
         "agent": {"$ref": "#/definitions/AgentRef"}, "name": {"type": "string"}, "installed": {"type": "boolean"},
         "version": {"type": "string"}, "state": {"type": "string", "enum": ["available", "loginRequired", "exhausted", "cooldown", "unknown", "unavailable"]}, "reason": {"type": "string"},
-        "authenticated": {"type": "boolean"}, "defaultLoginRef": {"type": "string"}, "logins": {"type": "array", "items": {"$ref": "#/definitions/AgentLoginStatus"}}
+        "authenticated": {"type": "boolean"}, "defaultLoginRef": {"type": "string"}, "logins": {"type": "array", "items": {"$ref": "#/definitions/AgentLoginStatus"}},
+        "models": {"$ref": "#/definitions/AgentModelTable"}
       }, "required": ["agent", "name", "installed", "state", "logins"]
+    },
+    "AgentModel": {
+      "description": "One model as this Agent reports it. model is the exact identifier a role stores; aliases are other names the Agent accepts for it. Fields the Agent did not report are absent.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "model": {"type": "string", "minLength": 1}, "displayName": {"type": "string", "minLength": 1},
+        "aliases": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+        "efforts": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+        "defaultEffort": {"type": "string", "minLength": 1}, "isDefault": {"type": "boolean"},
+        "contextWindow": {"type": "integer", "minimum": 1}, "description": {"type": "string"}
+      }, "required": ["model", "efforts"]
+    },
+    "AgentModelTableReason": {"type": "string", "enum": ["notInstalled", "loginRequired", "notObserved", "probeFailed"]},
+    "AgentModelTable": {
+      "description": "The Agent's model list for the default login on this device. unavailable carries no models and says why. A listed table whose latest refresh failed for the same login and version is kept with stale and the failure reason; observedAtMs stays the time of the last successful listing.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "state": {"type": "string", "enum": ["listed", "unavailable"]},
+        "reason": {"$ref": "#/definitions/AgentModelTableReason"}, "stale": {"const": true},
+        "observedAtMs": {"type": "integer", "minimum": 0}, "sourceRef": {"type": "string", "minLength": 1},
+        "executableVersion": {"type": "string", "minLength": 1},
+        "models": {"type": "array", "items": {"$ref": "#/definitions/AgentModel"}}
+      }, "required": ["state", "models"],
+      "allOf": [
+        {"if": {"properties": {"state": {"const": "unavailable"}}}, "then": {"required": ["reason"], "not": {"required": ["stale"]},
+          "properties": {"models": {"maxItems": 0}}}},
+        {"if": {"properties": {"state": {"const": "listed"}}}, "then": {"required": ["observedAtMs", "sourceRef"]}},
+        {"if": {"required": ["stale"]}, "then": {"required": ["reason"], "properties": {"reason": {"const": "probeFailed"}}},
+          "else": {"if": {"properties": {"state": {"const": "listed"}}}, "then": {"not": {"required": ["reason"]}}}}
+      ]
     },
     "AgentScanTime": {
       "type": "object", "additionalProperties": false,
