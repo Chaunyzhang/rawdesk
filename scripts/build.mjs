@@ -287,7 +287,7 @@ export function buildTestFixtures(only) {
   buildIfChanged('device-protocol-proof', [fixtures['device-protocol-proof']], [
     join(pkg, 'test/devices/device-proof.swift'), ...supportObjs, ...ipcObjs,
     join(builtAgent, 'Modules/KeyAgentSupport.swiftmodule'),
-  ], () => execFileSync('/usr/bin/xcrun', ['swiftc', '-parse-as-library', '-package-name', 'task_s1owner',
+  ], () => execFileSync('/usr/bin/xcrun', ['swiftc', '-parse-as-library', '-package-name', 'key_agent',
     '-module-cache-path', join(builtAgent, 'ModuleCache'), '-I', join(builtAgent, 'Modules'),
     '-I', join(builtAgent, 'KeyAgentIPC.build'), join(pkg, 'test/devices/device-proof.swift'),
     ...supportObjs, ...ipcObjs, '-framework', 'Security', '-o', fixtures['device-protocol-proof']], { stdio: 'inherit' }));
