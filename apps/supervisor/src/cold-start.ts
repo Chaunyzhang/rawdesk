@@ -1,6 +1,6 @@
 import { driverDeclaration } from './driver-declaration.js';
 import { randomUUID } from 'node:crypto';
-import { existsSync, watch, type FSWatcher } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { realpath, stat, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -91,14 +91,6 @@ const nextPhase = {
   reserved: 'created', created: 'initialized', initialized: 'sessionReady', sessionReady: 'ready',
 } as const;
 
-const releaseWaiters = new Map<string, Set<() => void>>();
-
-function notifyReleased(directory: string) {
-  const waiters = releaseWaiters.get(directory);
-  if (!waiters) return;
-  for (const wake of [...waiters]) wake();
-}
-
 export class ColdStarts {
   private readonly directory: string;
 
@@ -133,8 +125,7 @@ export class ColdStarts {
       throw new Error('Cold-start launch identity differs');
     }
     const directory = this.rootDirectory(entry);
-    let released = false;
-    const outcome = await withInventoryLock(directory, async () => {
+    return withInventoryLock(directory, async () => {
       let launch = (await this.read(tree.launchId))!;
       const holderFile = join(directory, 'holder.json');
       const holder = await readRecord<Holder>(holderFile);
@@ -145,14 +136,12 @@ export class ColdStarts {
         // A holder published before its reservation cannot have started a process.
         if (terminal || current.phase === 'queued') {
           await unlink(holderFile);
-          released = true;
         } else {
           const ended = await this.ended(current);
           if (ended) {
             const updated = { ...current, phase: ended === 'unstarted' ? 'queued' : 'exited' } as const;
             await publishRecord(file, updated);
             await unlink(holderFile);
-            released = true;
             if (file === launchFile) launch = updated;
           } else if (file === launchFile) {
             return { kind: 'existing', launch } as const;
@@ -169,8 +158,6 @@ export class ColdStarts {
       await publishRecord(launchFile, reserved);
       return { kind: 'start', launch: reserved } as const;
     }, this.local.versionRoot);
-    if (released && outcome.kind !== 'start') notifyReleased(directory);
-    return outcome;
   }
 
   private async ended(launch: ColdLaunch) {
@@ -211,7 +198,6 @@ export class ColdStarts {
 
   private async finishHolder(launch: ColdLaunch, finish: (current: ColdLaunch) => Promise<ColdLaunch | undefined>) {
     const directory = this.rootDirectory(launch);
-    let released = false;
     await withInventoryLock(directory, async () => {
       const holderFile = join(directory, 'holder.json');
       const holder = await readRecord<Holder>(holderFile);
@@ -221,9 +207,7 @@ export class ColdStarts {
       if (!updated) return;
       await publishRecord(this.launchFile(launch.execution, launch.tree.launchId), updated);
       await unlink(holderFile);
-      released = true;
     }, this.local.versionRoot);
-    if (released) notifyReleased(directory);
   }
 
   private async recordEarlyExit(launch: ColdLaunch, entry: InventoryEntry, header: FrameHeader) {
@@ -280,7 +264,7 @@ export class ColdStarts {
     const verified: TreeIdentityReport = await this.recover(launchId, proof);
     const launch = (await this.read(launchId))!;
     const directory = this.rootDirectory(launch);
-    const updated = await withInventoryLock(directory, async () => {
+    return withInventoryLock(directory, async () => {
       const current = (await this.read(launchId))!;
       const previous = current.evidence.find(step => step.phase === milestone.phase);
       if (previous && isDeepStrictEqual(previous, milestone)) return current;
@@ -295,38 +279,25 @@ export class ColdStarts {
       if (updated.phase === 'ready') await unlink(holderFile);
       return updated;
     }, this.local.versionRoot);
-    if (updated.phase === 'ready') notifyReleased(directory);
-    return updated;
   }
 
   private waitForHolder(directory: string, signal?: AbortSignal) {
     signal?.throwIfAborted();
+    if (!existsSync(join(directory, 'holder.json'))) return Promise.resolve();
     return new Promise<void>((resolve, reject) => {
       let done = false;
-      let watcher: FSWatcher | undefined;
-      const wake = () => finish();
-      const onAbort = () => finish(signal!.reason);
-      let waiters = releaseWaiters.get(directory);
-      if (!waiters) releaseWaiters.set(directory, waiters = new Set());
-      waiters.add(wake);
-      const recheck = setInterval(wake, 200).unref();
-      function finish(error?: unknown) {
+      const finish = (error?: unknown) => {
         if (done) return;
         done = true;
         clearInterval(recheck);
-        watcher?.close();
-        waiters!.delete(wake);
-        if (!waiters!.size) releaseWaiters.delete(directory);
         signal?.removeEventListener('abort', onAbort);
         if (error !== undefined) reject(error);
         else resolve();
-      }
+      };
+      const onAbort = () => finish(signal!.reason);
+      // Periodic recheck detects both cross-process holder releases and crashed holders reaped via ended().
+      const recheck = setInterval(() => finish(), 200).unref();
       signal?.addEventListener('abort', onAbort, { once: true });
-      try {
-        watcher = watch(directory, { persistent: false }, wake);
-        watcher.on('error', () => { watcher?.close(); watcher = undefined; });
-      } catch { /* Periodic recheck handles dead holders even without directory watch. */ }
-      if (!existsSync(join(directory, 'holder.json'))) wake();
     });
   }
 
@@ -343,7 +314,6 @@ export class ColdStarts {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       });
     }, this.local.versionRoot);
-    notifyReleased(directory);
   }
 
   // Model discovery probes on agy must serialize against managed cold starts on the same shared state root.

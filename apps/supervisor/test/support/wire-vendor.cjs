@@ -1,6 +1,6 @@
 const { createInterface } = require('node:readline');
 const { createHash, randomUUID } = require('node:crypto');
-const { appendFileSync, existsSync, readFileSync, watch } = require('node:fs');
+const { appendFileSync, existsSync, readFileSync, watch, writeFileSync } = require('node:fs');
 const { dirname, isAbsolute, join, resolve } = require('node:path');
 function whenGate(file, expectedExists, onReady) {
   const ready = () => existsSync(file) === expectedExists;
@@ -45,6 +45,21 @@ if (process.argv[2] === 'usage') {
 if (process.argv[2] === '--version') { process.stdout.write('agy 1.5.27'); return; }
 let interrupt, steer, permission;
 let initialized = false, childSession;
+const agyProbe = !codex && !['usage', '--version'].includes(process.argv[2]) && existsSync(join(process.cwd(), 'agy-probe'));
+if (agyProbe) {
+  const args = process.argv.slice(2);
+  const dataIdx = args.indexOf('--app-data-dir');
+  const appDataDir = dataIdx >= 0 ? args[dataIdx + 1] : undefined;
+  log('agy-log.ndjson', { pid: process.pid, argv: args, home: process.env.HOME ?? null, appDataDir: appDataDir ?? null, cwd: process.cwd() });
+  const expectedPrefix = ['acp', '--stdio', '--disable-telemetry', '--include-default-customizations=false', '--app-data-dir'];
+  if (args.length !== 6 || JSON.stringify(args.slice(0, 5)) !== JSON.stringify(expectedPrefix) || !appDataDir || !process.env.HOME) {
+    log('agy-log.ndjson', { violation: 'badArgs', args });
+    process.exit(2);
+  }
+  agyData();
+  // Keep alive across stdin EOF like a resident ACP server so model-probe reaping is exercised.
+  watch(process.cwd());
+}
 function callbacks(turnId, finish) {
   const ask = id => {
     const operation = id === 101 ? 'inspect' : 'publish';
@@ -65,6 +80,7 @@ function callbacks(turnId, finish) {
 }
 createInterface({ input: process.stdin }).on('line', line => {
   const { id, method, params, result } = JSON.parse(line);
+  if (agyProbe) log('agy-log.ndjson', { received: method ?? null, id: id ?? null, params: params ?? null });
   if (!method) {
     if (!permission) throw Error('Reply without a pending server request');
     return permission(id, result);
@@ -112,6 +128,37 @@ createInterface({ input: process.stdin }).on('line', line => {
     thread = params.sessionId;
     log('restores', { method, thread, pid: process.pid });
     send({ method: 'session/update', params: { sessionId: thread, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'history' } } } });
+  }
+  if (method === 'session/new' && agyProbe) {
+    if (!params?.cwd || !Array.isArray(params.mcpServers) || params.mcpServers.length !== 0 || params._meta !== undefined) {
+      log('agy-log.ndjson', { violation: 'badSessionNewParams', params });
+      process.exit(3);
+    }
+    if (existsSync(join(process.cwd(), 'agy-hang'))) return;
+    const payload = {
+      sessionId: thread,
+      models: {
+        currentModelId: 'gemini-4-hydrogen-high',
+        availableModels: [
+          { modelId: 'gemini-4-hydrogen-high', name: 'Gemini 4 Hydrogen (High)', description: 'reasoning' },
+          { modelId: 'gemini-4-carbon-medium', name: 'Gemini 4 Carbon (Medium)' },
+        ],
+      },
+      modes: {
+        currentModeId: 'default',
+        availableModes: [
+          { id: 'default', name: 'Default', description: 'Ask before irreversible actions' },
+          { id: 'plan', name: 'Plan', description: 'Read-only planning' },
+          { id: 'auto', name: 'Auto', description: 'Unverified mode' },
+        ],
+      },
+    };
+    if (existsSync(join(process.cwd(), 'agy-hold'))) {
+      writeFileSync(join(process.cwd(), 'agy-holding'), String(process.pid));
+      whenGate(join(process.cwd(), 'agy-release'), true, () => response(payload));
+      return;
+    }
+    return response(payload);
   }
   if (method === 'session/new' && existsSync(join(process.cwd(), 'missing-native'))) log('carry-settings', { params, thread });
   if (['session/new','session/resume','session/load'].includes(method)) return response({ sessionId: thread, models: { currentModelId: 'fixture-model', availableModels: [{ modelId: 'fixture-model' }] } });

@@ -14,8 +14,8 @@ import { resolveProfileCapacity, validCapacitySpec, type RegisteredAccount } fro
 import type { CommandHandler } from '@rawdesk/command-runtime/execute';
 import type { TransactionPort } from '@rawdesk/command-runtime/ports';
 import { sameInstance } from '@rawdesk/command-runtime/session-caller';
-import { canonicalJson } from '@rawdesk/contracts/base';
-import { readRegisteredAccount, registerAccount, sameAgent, type AccountIdentityEvidence } from '@rawdesk/occupancy/accounts';
+import { canonicalJson, readExecutionScope } from '@rawdesk/contracts/base';
+import { readAccountBinding, readRegisteredAccount, registerAccount, sameAgent, seatExecutionScope, type AccountIdentityEvidence } from '@rawdesk/occupancy/accounts';
 import { calibrationFor } from '@rawdesk/occupancy/handoff-input';
 import { watermark } from '@rawdesk/sqlite-store/world-db';
 import type { LiveControl } from './round-control.js';
@@ -158,7 +158,16 @@ export function worldPlacement({ db, writer, commit, options, peer, closeWorker,
               ('deviceId' in params && params.deviceId && params.deviceId !== execution.deviceId) || ('instanceId' in params && !sameInstance(params, execution)) ||
               ('selection' in params && params.selection.driverId && params.selection.driverId !== driverId)) return;
           const selectedModel = 'selection' in params ? params.selection.model : params.model;
-          const model = selectedModel === undefined && prior?.account.registration.driverId === driverId ? seat.model : selectedModel;
+          const seatScope = seatExecutionScope(request.target, readExecutionScope(request.target.worldId,
+            'scope' in params ? params.scope : seat));
+          const binding = selectedModel === undefined ? readAccountBinding(tx, request.target, seatScope)?.selection : undefined;
+          const sameSeatBinding = binding && (!('selection' in params) || ('instanceId' in params && !sameInstance(params, tx.world)) ||
+            binding.accountRef === String(seat.accountRef));
+          const priorDriver = sameSeatBinding
+            ? binding.driverId ?? readRegisteredAccount(tx, binding.accountRef)?.account.registration.driverId
+            : prior?.account.registration.driverId;
+          const model = selectedModel !== undefined ? selectedModel : priorDriver !== driverId ? undefined :
+            sameSeatBinding ? binding.model : ('scope' in params ? undefined : seat.model);
           return { world: tx.world, execution, account: account.account,
             model: typeof model === 'string' ? model : 'official-default' };
         });

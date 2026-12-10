@@ -12,7 +12,7 @@ import { localAgentNames, officialLogin, type AccountBinding, type AgentBindings
   type LocalAgent, type LocalAgentList, type RegisteredAccount } from '@rawdesk/contracts/harness';
 import { localFailure } from '@rawdesk/device-transport/local';
 import { occupancyOf } from '@rawdesk/occupancy/close-worker';
-import { readRegisteredAccount, registerAccount, sameAgent } from '@rawdesk/occupancy/accounts';
+import { readRegisteredAccount, registerAccount, sameAgent, seatExecutionScope } from '@rawdesk/occupancy/accounts';
 import { accountAuthenticated, observeAccountStatus, readAccountStatus } from '@rawdesk/occupancy/account-status';
 import { organizationObject } from '@rawdesk/organization/relations';
 import type { WorldSnapshot } from '@rawdesk/sqlite-store/read-worker';
@@ -48,8 +48,9 @@ export function worldAgentProfiles(options: Start, db: DatabaseSync, commit: Com
         for (const role of roles.values()) {
           const mail = nextMailSelection(db, tx, role);
           if (!mail) continue;
-          const agent = roleAgent(tx, role, mail.scope, true);
-          if (agent.source === 'explicit') placements.set(agent.account.accountRef, { role, scope: mail.scope });
+          const scope = seatExecutionScope(role, mail.scope);
+          const agent = roleAgent(tx, role, scope, true);
+          if (agent.source === 'explicit') placements.set(agent.account.accountRef, { role, scope });
         }
         for (const { id } of accounts.all()) {
           const login = readRegisteredAccount(tx, String(id));

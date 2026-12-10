@@ -25,13 +25,14 @@ import { placementExecution } from '../../src/execution/handoff-worker.js';
 import { ingestInterventionReport } from '../../src/execution/intervene.js';
 import type { PeerExecutionPort } from '../../src/execution/peer-placement.js';
 import { worldPlacement } from '../../src/execution/placement.js';
+import { prepareRound } from '../../src/execution/prepare-round.js';
 import { prepareMailWake, put } from '../../src/execution/wake.js';
 import { createSessionTools } from '../../src/mcp/server.js';
 import { controls, maxControlIdBytes } from '../../src/runtime/owner-control.js';
 import { groups, readTools, sessionReadContext, worldReaders } from '../../src/runtime/readers.js';
 import { readWorldView } from '../../src/runtime/world-views.js';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
-import { business, ceo, editor, fixture, host, owner, studio, world } from '../support/world.js';
+import { business, ceo, editor, fixture, global as worldScope, host, office, owner, studio, world } from '../support/world.js';
 
 vi.mock('../../src/execution/broker.js', async importOriginal => ({
   ...(await importOriginal<typeof import('../../src/execution/broker.js')>()),
@@ -559,4 +560,119 @@ it('uses canonical model capacity and calibration when agent-models.json remaps 
     error: { code: 'PROTOCOL_UNSUPPORTED', location: 'handoff.summary.capacityUnknown', retry: 'correctInput' },
   });
   expect(unverifiedSum).not.toHaveProperty('actionId');
+});
+
+it('uses official-default capacity rather than local seat.model when switching same driver to remote without a model', async () => {
+  const remoteExecution = { deviceId: 'linux', instanceId: 'remote-same-driver' };
+  const remoteWorkspace = { ownerDeviceId: remoteExecution.deviceId, rootId: 'builds', relativePath: '.' };
+  const subject = {
+    peer: { address: remoteExecution, fingerprint: 'a'.repeat(64), mode: 'executor' as const, allowedWorlds: [world] },
+    connectionGeneration: 1,
+  };
+  const connects: (string | undefined)[] = [];
+  let officialDefaultKnown = true;
+  const peer: PeerExecutionPort = {
+    async connect(w, e, accountRef, model) {
+      expect([w.worldId, e]).toEqual([world.worldId, remoteExecution]);
+      connects.push(model);
+      const contextCapacity = model === 'official-default'
+        ? (officialDefaultKnown
+            ? { model: 'claude-opus-5-5', contextTokens: 500_000, outputReserveTokens: 64_000, estimateMarginTokens: 10_000 }
+            : undefined)
+        : { model: model ?? 'sonnet', contextTokens: 1_000_000, outputReserveTokens: 128_000, estimateMarginTokens: 10_000 };
+      return {
+        accountRef, world, execution: remoteExecution, subject, trustVersion: 1, engineLaunchId: 'e',
+        connectionGeneration: 1, commandVersions: { 'execution.openRound': 1 }, driverVersion: '0.3.316',
+        estimate: { estimatedMicros: 5, windows: [] },
+        ...(contextCapacity && { contextCapacity }),
+      };
+    },
+    async open() { throw new Error('unused'); },
+    async lookup() { throw new Error('unused'); },
+    async release(_link, seat) { return { released: seat }; },
+  };
+  const s = await setupPublished({ peer });
+  const remoteClaude = s.commit('pairRemoteClaude', tx => {
+    put(tx, trustRef(remoteExecution), { ...subject, paired: true, decisionId: 'pair-remote-claude' });
+    const rc = registerAccount(tx, { execution: remoteExecution, driverId: 'claude', configRef: 'remote-claude', authMode: 'subscription' });
+    tx.apply(rc.changes);
+    return rc.result.accountRef;
+  });
+
+  function runLocalDefaultRound(role: RoleAddress, scope: ReturnType<typeof business> | typeof worldScope, workspace = studio) {
+    const postReceipt = s.f.post(scope, 'wake-' + role.roleId + '-' + randomUUID(), workspace, role);
+    expect(postReceipt, JSON.stringify(postReceipt)).toMatchObject({ status: 'received' });
+    const prepared = prepareRound({ options: s.options as never, world, db: s.f.db, commit: s.commit, idle: new Map(), prepareWake: prepareMailWake }, role);
+    if (!prepared) throw new Error('Expected prepared local round');
+    s.f.write(tx => {
+      const header = { sender: host, receiver: host, protocolMajor: 1, requestId: prepared.request.round.attemptId, engineLaunchId: 'e', connectionGeneration: 1 };
+      const link = { local: host, peer: host, ...header };
+      const frame = takeOpen(tx, prepared.request.round.attemptId, link, { header, kind: 'tree.challenge', challenge: 'nonce', tree: prepared.request.tree }, 'b')!;
+      consumeOpenPermit(tx, s.f.budget, frame.permit);
+      confirmTree(tx, prepared.request.round.attemptId, link, { kind: 'tree.identity', tree: prepared.request.tree, header, challenge: 'nonce', bootId: 'boot',
+        executableDigest: 'a'.repeat(64), fileDescriptorLimit: 1024, unconfirmedBytes: 0, positions: [],
+        agent: { pid: 22, parentPid: 21, processGroupId: 21, startedAtUnixMicros: 2 },
+        proxy: { pid: 21, parentPid: 1, processGroupId: 21, startedAtUnixMicros: 1 } });
+      const target = { round: prepared.request.round, vendorSessionId: 'vendor-' + prepared.request.round.sessionId, vendorConnectionGeneration: 1 };
+      ingestInterventionReport(s.f.db, tx, s.f.budget, link, prepared.request.tree, { kind: 'driver.roundOpenedV2', openRequestId: frame.header.requestId,
+        header: { ...frame.header, sender: host, receiver: host, requestId: randomUUID() }, target, sourceRef: 'open/' + prepared.request.round.attemptId,
+        session: { tree: prepared.request.tree, driverLaunchId: 'host-1', vendorInstanceId: 'vendor-1' },
+        workspaceIdentity: { workspace, fileId: workspace.relativePath, volumeId: 'volume' },
+        runtime: { execution: host, driverId: 'claude', platform: process.platform, authMode: 'subscription',
+          accountRef: frame.permit.binding.accountRef, accountConfigVersion: frame.permit.binding.accountConfigVersion,
+          actualDriverVersion: frame.permit.binding.driverVersion, configurationDigest: 'cfg' },
+        actualModel: frame.permit.binding.model } as Parameters<typeof ingestInterventionReport>[5]);
+      ingestInterventionReport(s.f.db, tx, s.f.budget, link, prepared.request.tree, { kind: 'driver.terminal', target,
+        header: { ...frame.header, sender: host, receiver: host, requestId: randomUUID() },
+        sourceRef: 'end/' + prepared.request.round.attemptId, state: 'completed', finalText: 'noted' });
+    });
+  }
+
+  // 1. Summary (carryContext: false) via occupancy.replace after local default selectAgent (omitting model -> seat.model='sonnet', binding.model=undefined).
+  expect(await s.run('occupancy.selectAgent', editor, {
+    scope: business('a'), agent: { driverId: 'claude', execution: host }, occupancyGeneration: 0,
+  }, 'select-editor-default', 0)).toMatchObject({ status: 'applied', result: { state: 'selected' } });
+  runLocalDefaultRound(editor, business('a'));
+  expect(s.row('occupancy.current', editor.roleId)).toMatchObject({ model: 'sonnet', occupancyGeneration: 1 });
+
+  const sumHandoff = await s.run('occupancy.replace', editor, {
+    ...remoteExecution, occupancyGeneration: 1, carryContext: false, selection: { accountRef: remoteClaude }, workspace: remoteWorkspace,
+  }, 'remote-same-driver-summary') as Receipt & { actionId: string };
+  expect(sumHandoff, JSON.stringify(sumHandoff)).toMatchObject({ status: 'received', result: { state: 'pendingHandoff' } });
+  expect(connects.at(-1)).toBe('official-default');
+  await completeSummaryRound(s, sumHandoff.actionId, 1, '总结：同驱动远端省略模型交接', editor);
+  expect(connects).toEqual(['official-default', 'official-default']);
+  expect(s.row('occupancy.current', editor.roleId)).toMatchObject({
+    occupancyGeneration: 2, execution: remoteExecution, model: 'official-default',
+  });
+  const sumInput = s.row('occupancy.handoffInput', sumHandoff.actionId)!.input as Parameters<typeof handoffPrompt>[0] & {
+    budget: { contextTokens: number };
+  };
+  expect(sumInput.budget.contextTokens).toBe(500_000);
+  expect(handoffPrompt(sumInput)).toContain(summaryTitle + '总结：同驱动远端省略模型交接');
+
+  // 2. Carry (carryContext: true) via occupancy.replace after local default selectAgent: must probe official-default (not seat.model 'sonnet').
+  expect(await s.run('occupancy.selectAgent', ceo, {
+    scope: worldScope, agent: { driverId: 'claude', execution: host }, occupancyGeneration: 0,
+  }, 'select-ceo-default', 0)).toMatchObject({ status: 'applied', result: { state: 'selected' } });
+  runLocalDefaultRound(ceo, worldScope, office);
+  expect(s.row('occupancy.current', ceo.roleId)).toMatchObject({ model: 'sonnet', occupancyGeneration: 1 });
+
+  officialDefaultKnown = false;
+  const unknownCarry = await s.run('occupancy.replace', ceo, {
+    ...remoteExecution, occupancyGeneration: 1, carryContext: true,
+    selection: { accountRef: remoteClaude }, workspace: remoteWorkspace,
+  }, 'remote-same-driver-carry-unknown');
+  expect(unknownCarry).toMatchObject({ status: 'failed', error: { code: 'PROTOCOL_UNSUPPORTED', location: 'handoff.targetCapacity' } });
+  expect(connects.at(-1)).toBe('official-default');
+
+  officialDefaultKnown = true;
+  const carryHandoff = await s.run('occupancy.replace', ceo, {
+    ...remoteExecution, occupancyGeneration: 1, carryContext: true,
+    selection: { accountRef: remoteClaude }, workspace: remoteWorkspace,
+  }, 'remote-same-driver-carry') as Receipt & { actionId: string };
+  expect(carryHandoff, JSON.stringify(carryHandoff)).toMatchObject({ status: 'applied', result: { occupancyGeneration: 2 } });
+  expect(connects.at(-1)).toBe('official-default');
+  const carryInput = s.row('occupancy.handoffInput', carryHandoff.actionId)!.input as { budget: { contextTokens: number } };
+  expect(carryInput.budget.contextTokens).toBe(500_000);
 });

@@ -196,8 +196,9 @@ export function prepareLocalInput({ options, db, idle, now }: Pick<LocalRoundDep
     priorIntent?.round.occupancyGeneration === round.occupancyGeneration;
   const releasedResume = sameSession && wait?.disposition === 'released' ? wait.resume as MailIntent['resume'] :
     sameSession && typeof currentId === 'string' && tx.readRow(attemptRef(currentId))?.value.state === 'released' ? priorIntent?.resume : undefined;
+  const waitRetained = sameSession && wait?.disposition === 'retained' && !previous;
   const reuse = !unsent?.resume && !releasedResume && previous?.configuration === configuration ? previous : undefined;
-  const last = unsent?.resume || releasedResume || reuse ? undefined : latestVendorRound(db, role, round.sessionId, round.occupancyGeneration);
+  const last = unsent?.resume || releasedResume || reuse || waitRetained ? undefined : latestVendorRound(db, role, round.sessionId, round.occupancyGeneration);
   const lastSource = last && (tx.readRow(intentRef(last.round.attemptId))?.value as MailIntent | undefined);
   const resume = unsent?.resume ?? releasedResume ?? (last && {
     vendorSessionId: last.vendorSessionId,

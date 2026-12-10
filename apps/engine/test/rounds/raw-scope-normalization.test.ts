@@ -7,33 +7,30 @@ import { appointCreatedRole } from '@rawdesk/command-runtime/organization-comman
 import { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
 import type { AccountCommandPorts } from '@rawdesk/command-runtime/account-commands';
 import { execute } from '@rawdesk/command-runtime/execute';
-import { assignOccupant } from '@rawdesk/occupancy/attempt';
 import {
   accountBindingChange,
   accountBindingRef,
-  agentBindingRef,
   readAccountBinding,
-  readAgentBinding,
   registerAccount,
   seatExecutionScope,
 } from '@rawdesk/occupancy/accounts';
 import type { ExecutionScope, RoleAddress } from '@rawdesk/contracts/base';
+import type { AgentBindings } from '@rawdesk/contracts/harness';
+import type { SystemMessagePage } from '@rawdesk/contracts/owner';
 import { companyLikeApplySteps, companyLikeIds } from '@rawdesk/organization/fixtures/company-like';
 import { BUILTIN_RAW_ROLE_ID, worldAddressFor } from '@rawdesk/organization/world';
-import { openWorldDatabase, watermark } from '@rawdesk/sqlite-store/world-db';
+import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
+import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { explicitProfile, refreshExecutionConfig, selectLocalLogin } from '../../src/execution/account-config.js';
-import { roleAgentBindings } from '../../src/execution/agent-commands.js';
+import { agentReaders, worldAgentProfiles } from '../../src/execution/agent-commands.js';
 import { placementExecution } from '../../src/execution/handoff-worker.js';
-import { prepareRound } from '../../src/execution/prepare-round.js';
-import { roleAgent } from '../../src/execution/role-agent.js';
-import type { IdleRound } from '../../src/execution/round-preparation.js';
-import { prepareMailWake } from '../../src/execution/wake.js';
+import { readWorldView } from '../../src/runtime/world-views.js';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
 import { mailHandlers } from '../../src/server.js';
 import { host, office, owner } from '../support/world.js';
 
-function createRawScopeEnv() {
+function createRawScopeEnv(agentState: 'available' | 'loginRequired' = 'available') {
   const root = mkdtempSync(join(tmpdir(), 'rd-raw-scope-'));
   const officeDir = join(root, 'office');
   const create = {
@@ -85,11 +82,15 @@ function createRawScopeEnv() {
     accounts: { primary: profile },
     localAgents: [{
       name: 'claude',
-      state: 'available',
+      state: agentState,
+      authenticated: agentState === 'available',
       version: '1.0.0',
       executable: profile.executable,
       configDir: profile.configDir,
       registration: { execution: host, driverId: 'claude', authMode: 'subscription', configRef: 'primary' },
+      ...(agentState === 'loginRequired' && {
+        observation: { accountRef: 'primary', state: 'loginRequired', observedAtMs: 1000, sourceRef: 'scan/1' },
+      }),
     }],
   }));
   refreshExecutionConfig(root);
@@ -111,7 +112,6 @@ function createRawScopeEnv() {
     previous: [],
     build: { buildId: 'build-1', artifactDigest: '1'.repeat(64) },
   };
-  const idle = new Map<string, IdleRound>();
   const noExternal = () => { throw Error('Unexpected service'); };
   const closeWorker = assignmentHandlers({ settingsFor: noExternal, sessions: { revoke: noExternal }, artifacts: { registered: noExternal } })['occupancy.close'];
   const services: Parameters<typeof placementExecution>[3] & Pick<AccountCommandPorts, 'agentLogin'> = {
@@ -137,7 +137,7 @@ function createRawScopeEnv() {
   const placement = placementExecution(db, writer, commit, services, async () => {});
 
   return {
-    root, db, writer, handlers, commit, options, idle, placement, worldAddr, raw, lead, worldScope, nodeScope, accountRef,
+    root, db, writer, handlers, commit, options, placement, worldAddr, raw, lead, worldScope, nodeScope, accountRef,
   };
 }
 
@@ -155,157 +155,36 @@ describe('built-in raw scope normalization', () => {
     expect(seatExecutionScope(lead, worldScope)).toEqual(worldScope);
   });
 
-  it('normalizes node-scoped selectAgent writes for raw onto world, clears missing reminder, and keeps session on model change', async () => {
+  it('normalizes an unknown node scope for raw on occupancy.selectAgent while returning NOT_FOUND for non-raw roles', async () => {
     const f = createRawScopeEnv();
     const select = f.placement.handlers.get('occupancy.selectAgent')!;
+    const missingNode: ExecutionScope = { scope: 'node', worldId: f.worldAddr.worldId, scopeId: 'missing-node' };
 
-    expect(execute(f.writer, {
-      protocolMajor: 1,
-      commandId: 'send-before-account',
-      method: 'conversation.send',
-      target: f.worldAddr,
-      params: {
-        ...f.nodeScope,
-        conversationId: 'owner/raw',
-        recipients: [f.raw],
-        messageId: 'msg-before-account',
-        body: 'check missing account notice',
-        workspace: office,
-      },
-    }, owner, f.handlers('conversation.send')).status).toBe('received');
-
-    expect(prepareRound({
-      options: f.options, world: f.worldAddr, db: f.db, commit: f.commit, idle: f.idle, prepareWake: prepareMailWake,
-    }, f.raw)).toBeUndefined();
-
-    const missingId = JSON.stringify(['execution.accountMissing', null, BUILTIN_RAW_ROLE_ID]);
-    expect(f.commit('read.missing', tx => tx.readRow({ domain: 'owner-inbox.item', id: missingId })?.value.status)).toBe('open');
-
-    // Assigning RAW while passing a business node scope stores at world scope and clears the world reminder.
-    const first = await select({
+    expect(await select({
       protocolMajor: 1,
       commandId: randomUUID(),
       method: 'occupancy.selectAgent',
       target: f.raw,
       expectedVersion: 0,
       params: {
-        scope: f.nodeScope,
+        scope: missingNode,
         agent: { execution: host, driverId: 'claude' },
         model: 'model-v1',
         occupancyGeneration: 0,
       },
-    }, owner);
-    expect(first).toMatchObject({ status: 'applied', result: { state: 'selected', occupancyGeneration: 0 } });
+    }, owner)).toMatchObject({ status: 'applied', result: { state: 'selected', occupancyGeneration: 0 } });
 
-    f.commit('check.rows', tx => {
-      expect(readAccountBinding(tx, f.raw, f.worldScope)).toMatchObject({
-        scope: f.worldScope,
-        version: 1,
-        selection: { accountRef: f.accountRef, model: 'model-v1' },
-      });
-      expect(readAgentBinding(tx, f.raw, f.worldScope)).toMatchObject({
-        scope: f.worldScope,
-        version: 1,
-      });
-      expect(tx.readRow(accountBindingRef(f.raw, f.nodeScope))).toBeUndefined();
-      expect(tx.readRow(agentBindingRef(f.raw, f.nodeScope))).toBeUndefined();
-      expect(tx.readRow({ domain: 'owner-inbox.item', id: missingId })?.value.status).toBe('resolved');
-      expect(roleAgent(tx, f.raw, f.nodeScope)).toMatchObject({
-        selectionScope: f.worldScope,
-        version: 1,
-      });
-    });
-
-    const bindings = roleAgentBindings(f.root, f.worldAddr, {
-      watermark: watermark(f.db),
-      events: [],
-      rows: f.db.prepare('SELECT domain, id, version, commit_sequence, value_json FROM current_rows').all().map((row: any) => ({
-        ref: { domain: String(row.domain), id: String(row.id) },
-        row: { version: Number(row.version), value: JSON.parse(String(row.value_json)) },
-        commitSequence: Number(row.commit_sequence),
-      })),
-    }, f.nodeScope, true);
+    const signal = new AbortController().signal;
+    const read = snapshotReader(f.db);
+    const reader = agentReaders(f.options)['agents.bindings']!;
+    const bindings = (await reader({
+      method: 'agents.bindings', protocolMajor: 1, target: f.worldAddr, commandId: 'read-bindings', params: { scope: missingNode },
+    }, { signal, caller: owner, world: () => ({ changed: signal, read: async (q = {}) => read(q) }) })[Symbol.asyncIterator]().next()).value as AgentBindings;
     expect(bindings.roles.find(r => r.role.roleId === BUILTIN_RAW_ROLE_ID)).toMatchObject({
       scope: f.worldScope,
       bindingVersion: 1,
-      model: 'model-v1',
+      selection: { accountRef: f.accountRef, model: 'model-v1' },
     });
-
-    // Version check uses normalized world row even when called with a node scope.
-    expect(await select({
-      protocolMajor: 1,
-      commandId: randomUUID(),
-      method: 'occupancy.selectAgent',
-      target: f.raw,
-      expectedVersion: 0,
-      params: {
-        scope: f.nodeScope,
-        agent: { execution: host, driverId: 'claude' },
-        model: 'model-v1',
-        occupancyGeneration: 0,
-      },
-    }, owner)).toMatchObject({ status: 'failed', error: { code: 'WRITE_CONFLICT' } });
-
-    // Even when occupied at world scope, model-only change via node scope preserves sessionId.
-    f.commit('seed.occupant', tx => {
-      tx.apply(assignOccupant(tx, f.raw, {
-        scope: f.worldScope.scope,
-        worldId: f.worldScope.worldId,
-        model: 'model-v1',
-        execution: host,
-        accountRef: f.accountRef,
-        accountConfigVersion: '1',
-        accountWindowIds: ['w'],
-        driverVersion: 'drv-v1',
-        grantVersion: 0,
-        relationVersion: 1,
-        ruleVersion: 0,
-        settingsVersion: '1',
-        sessionId: 'raw-session-1',
-      }, 0));
-    });
-
-    const modelUpdate = await select({
-      protocolMajor: 1,
-      commandId: randomUUID(),
-      method: 'occupancy.selectAgent',
-      target: f.raw,
-      expectedVersion: 1,
-      params: {
-        scope: f.nodeScope,
-        agent: { execution: host, driverId: 'claude' },
-        model: 'claude-opus-4-6',
-        occupancyGeneration: 1,
-      },
-    }, owner);
-    expect(modelUpdate).toMatchObject({
-      status: 'applied',
-      result: { state: 'active', sessionId: 'raw-session-1', occupancyGeneration: 1 },
-    });
-
-    f.commit('check.updated', tx => {
-      expect(readAccountBinding(tx, f.raw, f.worldScope)).toMatchObject({
-        scope: f.worldScope,
-        version: 2,
-        selection: { accountRef: f.accountRef, model: 'claude-opus-4-6' },
-      });
-      expect(tx.readRow(accountBindingRef(f.raw, f.nodeScope))).toBeUndefined();
-    });
-
-    // Unknown node scopeId is still normalized for raw (no new error), while non-raw roles still reject it.
-    expect(await select({
-      protocolMajor: 1,
-      commandId: randomUUID(),
-      method: 'occupancy.selectAgent',
-      target: f.raw,
-      expectedVersion: 2,
-      params: {
-        scope: { scope: 'node', worldId: f.worldAddr.worldId, scopeId: 'missing-node' },
-        agent: { execution: host, driverId: 'claude' },
-        model: 'model-v1',
-        occupancyGeneration: 1,
-      },
-    }, owner)).toMatchObject({ status: 'applied' });
 
     expect(await select({
       protocolMajor: 1,
@@ -314,7 +193,7 @@ describe('built-in raw scope normalization', () => {
       target: f.lead,
       expectedVersion: 0,
       params: {
-        scope: { scope: 'node', worldId: f.worldAddr.worldId, scopeId: 'missing-node' },
+        scope: missingNode,
         agent: { execution: host, driverId: 'claude' },
         model: 'model-v1',
         occupancyGeneration: 0,
@@ -342,7 +221,64 @@ describe('built-in raw scope normalization', () => {
         tx.apply(appointed);
       }
       expect(readAccountBinding(tx, f.raw, f.worldScope)).toMatchObject({ scope: f.worldScope, version: 1 });
-      expect(tx.readRow(accountBindingRef(f.raw, f.nodeScope))).toBeUndefined();
+      expect(readAccountBinding(tx, f.raw, f.nodeScope)).toBeUndefined();
     });
+  });
+
+  it('attributes discovered login failures for raw with queued node-scoped mail onto world scope', async () => {
+    const f = createRawScopeEnv('loginRequired');
+    const select = f.placement.handlers.get('occupancy.selectAgent')!;
+    expect(await select({
+      protocolMajor: 1,
+      commandId: randomUUID(),
+      method: 'occupancy.selectAgent',
+      target: f.raw,
+      expectedVersion: 0,
+      params: {
+        scope: f.nodeScope,
+        agent: { execution: host, driverId: 'claude' },
+        loginRef: f.accountRef,
+        occupancyGeneration: 0,
+      },
+    }, owner)).toMatchObject({ status: 'applied' });
+
+    expect(execute(f.writer, {
+      protocolMajor: 1,
+      commandId: 'send-node-mail-to-raw',
+      method: 'conversation.send',
+      target: f.worldAddr,
+      params: {
+        ...f.nodeScope,
+        conversationId: 'owner/raw',
+        recipients: [f.raw],
+        messageId: 'msg-node-mail-to-raw',
+        body: 'check login notice scope',
+        workspace: office,
+      },
+    }, owner, f.handlers('conversation.send')).status).toBe('received');
+
+    const profiles = worldAgentProfiles(f.options, f.db, f.commit, () => true, () => {});
+    try {
+      profiles.rescanned();
+    } finally {
+      profiles.close();
+    }
+
+    const read = snapshotReader(f.db);
+    const sys = readWorldView(f.db, {
+      world: f.worldAddr,
+      readRow: ref => read({ domains: [ref.domain] }).rows.find(r => r.ref.id === ref.id)?.row,
+    }, {
+      request: { protocolMajor: 1, method: 'system.messages', commandId: 'read-sys', target: f.worldAddr, params: {} },
+      caller: owner,
+      trustedOwner: true,
+    }) as SystemMessagePage;
+    const loginNotice = sys.messages.find(m => m.kind === 'execution.ACCOUNT_LOGIN_REQUIRED' && m.sourceRole?.roleId === BUILTIN_RAW_ROLE_ID);
+    expect(loginNotice).toMatchObject({
+      kind: 'execution.ACCOUNT_LOGIN_REQUIRED',
+      scope: 'world',
+      state: 'active',
+    });
+    expect(loginNotice?.scopeId).toBeUndefined();
   });
 });

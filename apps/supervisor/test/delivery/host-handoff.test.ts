@@ -105,3 +105,50 @@ it.each(['exit', 'unconfirmed', 'invalidDriverReport'])('handles %s before the n
     try { await serving; } finally { await rm(root, { recursive: true, force: true }); }
   }
 });
+
+it('releases an un-opened verified tree when the host exits after the engine socket has ended', async () => {
+  const f = running(), { tree, header } = f.frame, { round } = f;
+  const root = await mkdtemp(join(process.platform === 'darwin' ? '/tmp' : tmpdir(), 'rd-host-open-'));
+  const sockets = process.platform === 'win32' ? join(root, 'rd-S-1-5-21-' + 'a'.repeat(20)) : root;
+  const opened = Promise.withResolvers<void>();
+  const end = Promise.withResolvers<IteratorResult<string>>();
+  const socket = Object.assign(new EventEmitter(), { writableEnded: false, end: vi.fn(() => { socket.writableEnded = true; }) });
+  const child = Object.assign(new EventEmitter(), { connected: true, disconnect() {},
+    send: vi.fn((packet: { method?: string }) => { if (packet.method === 'open') opened.resolve(); }) });
+  const current: Host = {
+    child, socket: socket as never, tree, header, open: f.frame,
+    seat: { role: round.role, occupancyGeneration: round.occupancyGeneration },
+    verified: true, generation: 1,
+    registration: { ...local.host, engineLaunchId: header.engineLaunchId },
+    environment: {}, credentialNames: {},
+  };
+  const hosts = new Map<string, Host>(), writers = new Map<string, WriterIdentity>(), transfers = new Map();
+  const tools = { ...toolSessions({ sockets, hosts, gitTools: { git: 'git', gh: 'gh' }, ledger: vi.fn() }), approval: vi.fn() };
+  const releaseSeatTree = vi.fn(async () => {});
+  const onError = vi.fn();
+  const serve = hostSessions({
+    instanceRoot: root, sockets, local: local.host, hosts, writers, transfers, writerCall: vi.fn(), onError,
+    stopping: () => false, development: undefined, retire() {}, releaseSeatTree,
+    tools, messages: new Map(),
+  });
+  let serving: Promise<void> | undefined;
+  try {
+    await mkdir(join(sockets, tree.launchId), { recursive: true });
+    serving = serve(current, undefined, root, {
+      lines: { next: () => end.promise }, config: {}, wrapperPath: root,
+      workspace: { cwd: root, workspaceIdentity: { workspace: f.frame.workspace, volumeId: 'disk', fileId: 'root' } },
+      challenge: f.row('execution.send', round.attemptId).challenge,
+    } satisfies OriginalDispatch);
+    await Promise.race([opened.promise, serving]);
+    socket.writableEnded = true;
+    child.emit('exit');
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(releaseSeatTree).toHaveBeenCalledTimes(1);
+    expect(releaseSeatTree).toHaveBeenCalledWith({ ...current.seat, tree });
+    expect(onError).not.toHaveBeenCalled();
+  } finally {
+    current.closing = true;
+    end.resolve({ done: true, value: undefined });
+    try { await serving; } finally { await rm(root, { recursive: true, force: true }); }
+  }
+});

@@ -481,6 +481,16 @@ describe('Initial vendor price tables and token-based billing', () => {
       });
       expect(snap.consumption?.priceTables).toEqual([]);
       expect(snap.consumption?.usage[0]?.pricedModel).toBeUndefined();
+      expect(snap.world.basis).toMatchObject({
+        kind: 'estimated',
+        sourceRef: 'local-profile-custom',
+        reason: '无可比价格，保留本地估算及原用量（本机 Agent 的轮前用量预估）',
+      });
+      expect(snap.consumption?.usage[0]?.basis).toMatchObject({
+        kind: 'estimated',
+        sourceRef: 'local-profile-custom',
+        reason: '无可比价格，保留本地估算及原用量（本机 Agent 的轮前用量预估）',
+      });
     } finally {
       f.close();
     }

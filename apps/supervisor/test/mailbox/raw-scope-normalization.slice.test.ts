@@ -120,8 +120,8 @@ macTest('normalizes raw agent selection from a node scope onto world scope, emit
 
     // 3. Model-only update via occupancy.selectAgent with a node scope and no carryContext preserves sessionId & vendorSessionId.
     const statusBeforeUpdate = await f.query('occupancy.status', raw, {}) as { occupancyGeneration?: number };
-    const gen = statusBeforeUpdate.occupancyGeneration ?? 1;
-    expect(gen).toBe(1);
+    expect(statusBeforeUpdate.occupancyGeneration).toBe(1);
+    const gen = statusBeforeUpdate.occupancyGeneration!;
     expect(await f.cmd('occupancy.selectAgent', raw, {
       scope: nodeScope,
       agent: { execution: f.local, driverId: 'claude' },

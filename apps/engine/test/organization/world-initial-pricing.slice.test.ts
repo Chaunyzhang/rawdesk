@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, onTestFailed } from 'vitest';
-import { macOSLayout, type CreatedOrganization, type WorkspaceRef } from '@rawdesk/contracts/base';
+import { platformLayout, type CreatedOrganization, type WorkspaceRef } from '@rawdesk/contracts/base';
 import { engineAt, localInstanceRoot, type LocalEndpoint } from '@rawdesk/device-transport/local';
 import { testEnvironment } from '../../../../packages/system-integrations/test/test-environment.mjs';
 
@@ -102,7 +102,7 @@ describe('Engine initial price tables on real organization.create', () => {
     expect(created.status).toBe('applied');
     const world = created.result.world;
 
-    const worldDbPath = macOSLayout.worldDatabase(root, world.worldId);
+    const worldDbPath = platformLayout().worldDatabase(root, world.worldId);
     const db = new DatabaseSync(worldDbPath, { readOnly: true });
     try {
       const catalogs = db

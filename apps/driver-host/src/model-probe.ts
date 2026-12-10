@@ -13,7 +13,8 @@ import { listCodexModels } from '@rawdesk/driver-codex/models';
 
 type Config = { driverId: string; executable: string; configDir: string; timeoutMs?: number };
 
-function killProcessTree(child: ChildProcess) {
+// On Windows taskkill /T stops wrapper descendants; on POSIX the direct child shares this process group.
+function killVendorProcess(child: ChildProcess) {
   if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
   if (process.platform === 'win32' && process.env.SystemRoot) {
     execFile(join(process.env.SystemRoot, 'System32', 'taskkill.exe'), ['/PID', String(child.pid), '/T', '/F'],
@@ -42,7 +43,7 @@ async function withJsonRpcStdio<T>(
   const frames = lines[Symbol.asyncIterator]();
   child.on('error', () => lines.close());
   child.stdin.on('error', () => lines.close());
-  const timer = setTimeout(() => killProcessTree(child), timeoutMs).unref();
+  const timer = setTimeout(() => killVendorProcess(child), timeoutMs).unref();
   const send = (frame: object) => { child.stdin.write(JSON.stringify(frame) + '\n'); };
   async function request(frame: { id: string | number; method: string; params?: unknown; jsonrpc?: '2.0' }) {
     send(frame);
@@ -50,7 +51,8 @@ async function withJsonRpcStdio<T>(
       const line = await frames.next();
       if (line.done) throw Error(`${label} closed`);
       const trimmed = line.value.trim();
-      if (!trimmed || !trimmed.startsWith('{')) continue;
+      // Matches live Codex (vendor-adapter.ts) and agy (acp.ts) stdio readers: ignore blank or non-JSON diagnostic lines.
+      if (!trimmed.startsWith('{')) continue;
       const reply = JSON.parse(trimmed);
       if (reply.id !== frame.id) continue;
       const result = object(reply.result);
@@ -67,7 +69,7 @@ async function withJsonRpcStdio<T>(
     // Return only after the vendor process has exited, so no vendor process outlives the probe.
     if (child.pid && child.exitCode === null && child.signalCode === null) {
       const exited = once(child, 'exit');
-      killProcessTree(child);
+      killVendorProcess(child);
       await exited;
     }
   }
