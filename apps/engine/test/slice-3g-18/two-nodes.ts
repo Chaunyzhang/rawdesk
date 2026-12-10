@@ -79,13 +79,16 @@ export type Open = { frame: RemoteOpenRound; context: PeerOpenContext };
 export type Callback = { method: string; params: any; launch: RemoteOpenRound['launch']; peer: any };
 
 export async function waitCheckpointSettled(checkpoint: string, timeoutMs = 10_000) {
+  const readState = () => existsSync(checkpoint) ? readFileSync(checkpoint, 'utf8') : undefined;
   const check = () => {
-    if (!existsSync(checkpoint)) return false;
+    const raw = readState();
+    if (!raw) return false;
     try {
-      const state = JSON.parse(readFileSync(checkpoint, 'utf8'));
+      const state = JSON.parse(raw);
       return state.reports.length === 0 && (state.extraReports?.length ?? 0) === 0 && !state.active && !state.protocolRound;
-    } catch {
-      return false;
+    } catch (err) {
+      if (err instanceof SyntaxError) return false;
+      throw err;
     }
   };
   if (check()) return;
@@ -94,25 +97,46 @@ export async function waitCheckpointSettled(checkpoint: string, timeoutMs = 10_0
   mkdirSync(treesDir, { recursive: true });
   await new Promise<void>((resolve, reject) => {
     let dirWatcher: ReturnType<typeof watch> | undefined;
+    let fileWatcher: ReturnType<typeof watch> | undefined;
     let treeWatcher: ReturnType<typeof watch> | undefined;
     const stop = () => {
       clearTimeout(timer);
+      fileWatcher?.close();
       dirWatcher?.close();
       treeWatcher?.close();
     };
-    const timer = setTimeout(() => { stop(); reject(Error('Checkpoint did not settle in ' + timeoutMs + 'ms: ' + checkpoint)); }, timeoutMs); // test-rules: allow 外部进程检查点事件超时兜底
+    const timer = setTimeout(() => {
+      const state = readState() ?? 'missing';
+      stop();
+      reject(Error('Checkpoint did not settle in ' + timeoutMs + 'ms: ' + checkpoint + ' (' + state + ')'));
+    }, timeoutMs); // test-rules: allow 外部进程检查点事件超时兜底
+    const attachFile = () => {
+      if (fileWatcher || !existsSync(checkpoint)) return;
+      fileWatcher = watch(checkpoint, { persistent: false }, eventType => {
+        if (eventType === 'rename') {
+          fileWatcher?.close();
+          fileWatcher = undefined;
+        }
+        evaluate();
+      });
+      fileWatcher.on('error', () => {
+        fileWatcher?.close();
+        fileWatcher = undefined;
+      });
+    };
     const evaluate = () => {
       try {
         if (!dirWatcher && existsSync(dir)) {
-          dirWatcher = watch(dir, () => evaluate());
+          dirWatcher = watch(dir, { persistent: false }, () => { attachFile(); evaluate(); });
         }
+        attachFile();
         if (check()) { stop(); resolve(); }
       } catch (err) {
         stop();
         reject(err);
       }
     };
-    treeWatcher = watch(treesDir, evaluate);
+    treeWatcher = watch(treesDir, { persistent: false }, evaluate);
     evaluate();
   });
 }
@@ -167,10 +191,9 @@ export async function twoNodes(
     const lines = createInterface({ input: socket });
     socket.once('close', () => lines.close());
     lines.once('line', line => {
-      try {
-        const msg = JSON.parse(line) as { pid?: number };
-        if (typeof msg.pid === 'number') vendorExits.set(msg.pid, done.promise);
-      } catch {}
+      const msg = JSON.parse(line) as { pid?: number };
+      if (typeof msg.pid !== 'number') throw Error('Expected numeric vendor pid in ' + line);
+      vendorExits.set(msg.pid, done.promise);
     });
   });
   async function call(method: string, params: object) {
@@ -253,9 +276,18 @@ export async function twoNodes(
   }
   async function waitTreeDead(entry: { agent?: { pid: number }; proxy?: { pid: number } }) {
     const waits: Promise<unknown>[] = [];
-    if (entry.agent?.pid && vendorExits.has(entry.agent.pid)) waits.push(vendorExits.get(entry.agent.pid)!);
-    if (entry.proxy?.pid && proxyProcesses?.has(entry.proxy.pid)) waits.push(proxyProcesses.get(entry.proxy.pid)!);
-    if (waits.length) await Promise.all(waits);
+    if (entry.agent?.pid !== undefined) {
+      const wait = vendorExits.get(entry.agent.pid);
+      if (!wait) throw Error('waitTreeDead: unregistered agent pid ' + entry.agent.pid);
+      waits.push(wait);
+    }
+    if (entry.proxy?.pid !== undefined) {
+      const wait = proxyProcesses?.get(entry.proxy.pid);
+      if (!wait) throw Error('waitTreeDead: unregistered proxy pid ' + entry.proxy.pid);
+      waits.push(wait);
+    }
+    if (!waits.length) throw Error('waitTreeDead: entry has neither agent nor proxy pid');
+    await Promise.all(waits);
   }
   const attemptOf = (open: Open) => open.frame.launch.permit.binding.round.attemptId;
   return { fixture, opens, calls, lookups, callback, live, waitTreeDead, left, executor, execRoot, configDir, attemptOf,

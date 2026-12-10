@@ -231,7 +231,8 @@ it('preserves notifications, avatar, open inbox items, group members, and catch-
       }
 
       const pmAskCmdId = randomUUID();
-      expect(await client.command({
+      const askBeforeMs = Date.now();
+      const askReceipt = await client.command({
         protocolMajor: 1, commandId: pmAskCmdId, method: 'session.command', target: pmRole,
         params: {
           secret: pmSecret,
@@ -243,14 +244,18 @@ it('preserves notifications, avatar, open inbox items, group members, and catch-
             },
           },
         },
-      } as Parameters<typeof client.command>[0])).toMatchObject({ status: 'applied' });
+      } as Parameters<typeof client.command>[0]) as { status: string; result?: { createdAtMs?: number } };
+      const askAfterMs = Date.now();
+      expect(askReceipt).toMatchObject({ status: 'applied' });
+      expect(askReceipt.result?.createdAtMs).toBeGreaterThanOrEqual(askBeforeMs);
+      expect(askReceipt.result?.createdAtMs).toBeLessThanOrEqual(askAfterMs);
 
       const inboxPage = await client.query(req('inbox.list', {}) as Parameters<typeof client.query>[0]) as InboxSnapshot;
       expect(inboxPage.items).toHaveLength(1);
       askedItem = inboxPage.items[0]!;
       expect(askedItem.itemId).toBe('ask-pm-1');
       expect(askedItem.status).toBe('open');
-      expect(askedItem.createdAtMs).toBeGreaterThan(0);
+      expect(askedItem.createdAtMs).toBe(askReceipt.result!.createdAtMs);
       askedVersion = askedItem.version!;
       beforeRestartInboxWatermark = inboxPage.position.watermark;
 
@@ -545,7 +550,8 @@ it('ignores owner-authored inbox.ask commands while surfacing role-authored asks
       void pendingAlert.catch(() => {});
 
       const pmAskCmdId = randomUUID();
-      expect(await client.command({
+      const askBeforeMs = Date.now();
+      const askReceipt = await client.command({
         protocolMajor: 1, commandId: pmAskCmdId, method: 'session.command', target: pmRole,
         params: {
           secret: pmSecret,
@@ -557,14 +563,20 @@ it('ignores owner-authored inbox.ask commands while surfacing role-authored asks
             },
           },
         },
-      } as Parameters<typeof client.command>[0])).toMatchObject({ status: 'applied' });
+      } as Parameters<typeof client.command>[0]) as { status: string; result?: { createdAtMs?: number } };
+      const askAfterMs = Date.now();
+      expect(askReceipt).toMatchObject({ status: 'applied' });
+      expect(askReceipt.result?.createdAtMs).toBeGreaterThanOrEqual(askBeforeMs);
+      expect(askReceipt.result?.createdAtMs).toBeLessThanOrEqual(askAfterMs);
 
       const alert = await pendingAlert;
-      expect(alert.items).toEqual([expect.objectContaining({ itemId: 'ask-pm-1', status: 'open', body: '请老板确认方案' })]);
+      expect(alert.items).toEqual([expect.objectContaining({
+        itemId: 'ask-pm-1', status: 'open', body: '请老板确认方案', createdAtMs: askReceipt.result!.createdAtMs,
+      })]);
 
       const page = await client.query(req('inbox.list', {}) as Parameters<typeof client.query>[0]) as InboxSnapshot;
       expect(page.items).toEqual([expect.objectContaining({ itemId: 'ask-pm-1', status: 'open', body: '请老板确认方案' })]);
-      expect(page.items[0]!.createdAtMs).toBeGreaterThan(0);
+      expect(page.items[0]!.createdAtMs).toBe(askReceipt.result!.createdAtMs);
     } finally {
       await inboxSub.return?.();
     }

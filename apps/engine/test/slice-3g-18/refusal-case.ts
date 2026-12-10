@@ -14,11 +14,11 @@ async function setupRefusedHandle(nodes: Live, driver: 'codex' | 'agy' | 'claude
   rmSync(thread);
   const recall = await nodes.send(R, 'recall');
   const refusedRef = JSON.stringify([R.roleId, first.handle.round.sessionId, 1, first.handle.vendorSessionId]);
-  const record = await nodes.until(() => nodes.row('execution.resumeRefused', refusedRef) ?? expect.fail('no refusal yet'));
+  const record = await nodes.until(() => nodes.row('execution.resumeRefused', refusedRef) ?? expect.fail('no refusal yet'), 10_000, 'resumeRefused record');
   const id = record.attemptId as string, refused = nodes.row('occupancy.attempt', id);
   expect(record).toMatchObject({ generation: 2, error: { code: 'NOT_FOUND', location: 'execution.resume.sessionMissing' } });
   // Authenticated notSent with an unconsumed permit: attempt and reservation released, the letter back in the queue.
-  await nodes.until(() => expect(nodes.row('occupancy.attempt', id)).toMatchObject({ state: 'released' }));
+  await nodes.until(() => expect(nodes.row('occupancy.attempt', id)).toMatchObject({ state: 'released' }), 10_000, 'refused attempt released');
   const launch = nodes.launchRecord(refused.tree.launchId);
   expect(launch).toMatchObject({ phase: 'rejected', refusal: { code: 'NOT_FOUND', location: 'execution.resume.sessionMissing' } });
   expect(nodes.row('budget.permitUse', launch.launch.permit.permitId)).toBeUndefined();
@@ -36,49 +36,76 @@ async function setupRefusedHandle(nodes: Live, driver: 'codex' | 'agy' | 'claude
   return { R, M, first, thread, saved, recall, refusedRef, id, attemptsOf, reservationsOf, counts, items };
 }
 
-// The vendor lost the first thread of seat R. Every later schedule of R must reuse the refusal: the immediate one,
-// the five-second retry, the reconnect and a restarted world host. A second seat M on the same executor gives each
-// of those schedules a visible round, so the test waits for M's reply instead of a clock.
-export async function refusalReuseCase(nodes: Live, driver: 'codex' | 'agy' | 'claude') {
-  const { R, M, first, attemptsOf, reservationsOf, counts, items } = await setupRefusedHandle(nodes, driver);
-  // 1. The immediate schedule of another letter to R.
-  await nodes.send(R, 'later');
-  await nodes.round(M, 'recall');
-  // 2. The five-second retry: with the executor down, M's schedule arms it. The reconnect drives R, then the
-  // retry fires on the controlled clock and drives both seats.
-  await nodes.stop(nodes.x);
-  await nodes.send(M, 'recall');
-  await nodes.until(() => expect(nodes.timers()).toContain(5000));
-  await nodes.start(nodes.x);
-  await nodes.connectPeer();
-  const marker = nodes.replies(M).length;
-  expect(await nodes.advance(5000)).toContain(5000);
-  // M's own round may wait for the restarted executor to show M's old tree; each further retry is one more step of the clock.
-  await nodes.until(async () => {
-    if (nodes.replies(M).length === marker && nodes.timers().includes(5000)) await nodes.advance(5000);
-    expect(nodes.replies(M)).toHaveLength(marker + 1);
-  }, 15_000);
+type RefusedSetup = Awaited<ReturnType<typeof setupRefusedHandle>>;
+
+function assertRefusedReused(nodes: Live, driver: 'codex' | 'agy' | 'claude', setup: RefusedSetup) {
+  const { M, first, attemptsOf, reservationsOf, counts, items } = setup;
   // M's schedules add nothing beside their rounds: no owner item, no reservation without its attempt.
   expect(nodes.rows('owner-inbox.item').filter(row => attemptsOf(M).some(entry => entry.id === row.value.sourceId))).toEqual([]);
   expect(reservationsOf(M)).toHaveLength(attemptsOf(M).length);
-  await nodes.settled(nodes.replies(M).at(-1)!.round.attemptId);
-  // 3. A restarted world host schedules R from its own startup.
+  expect(counts()).toEqual([2, 2, 1]);
+  expect(items()).toHaveLength(1);
+  expect(nodes.events(driver).filter(entry => entry.event === 'started').map(entry => entry.thread).sort())
+    .toEqual([first.handle.vendorSessionId, nodes.rows('execution.vendorRound').find(row => row.value.round.role.roleId === M.roleId)!.value.vendorSessionId].sort());
+}
+
+// The vendor lost the first thread of seat R. Each schedule of R must reuse the refusal: immediate,
+// reconnect, five-second retry, and restarted world host. A second seat M on the same executor gives each
+// schedule a visible round so the test waits for M's reply instead of a timer.
+export async function refusalImmediateCase(nodes: Live, driver: 'codex' | 'agy' | 'claude') {
+  const setup = await setupRefusedHandle(nodes, driver);
+  await nodes.send(setup.R, 'later');
+  await nodes.round(setup.M, 'recall');
+  assertRefusedReused(nodes, driver, setup);
+}
+
+export async function refusalReconnectCase(nodes: Live, driver: 'codex' | 'agy' | 'claude') {
+  const setup = await setupRefusedHandle(nodes, driver);
+  await nodes.send(setup.R, 'later');
+  await nodes.stop(nodes.x);
+  await nodes.start(nodes.x);
+  await nodes.connectPeer();
+  await nodes.round(setup.M, 'recall');
+  assertRefusedReused(nodes, driver, setup);
+}
+
+export async function refusalRetryCase(nodes: Live, driver: 'codex' | 'agy' | 'claude') {
+  const setup = await setupRefusedHandle(nodes, driver);
+  await nodes.send(setup.R, 'later');
+  // With the executor down, M's schedule arms the 5s retry; reconnect drives R and the clock retry drives both seats.
+  await nodes.stop(nodes.x);
+  await nodes.send(setup.M, 'recall');
+  await nodes.until(() => expect(nodes.timers()).toContain(5000), 10_000, '5s retry timer');
+  await nodes.start(nodes.x);
+  await nodes.connectPeer();
+  const marker = nodes.replies(setup.M).length;
+  expect(await nodes.advance(5000)).toContain(5000);
+  // M's own round may wait for the restarted executor to show M's old tree; each further retry is one more step of the clock.
+  await nodes.until(async () => {
+    if (nodes.replies(setup.M).length === marker && nodes.timers().includes(5000)) await nodes.advance(5000);
+    expect(nodes.replies(setup.M)).toHaveLength(marker + 1);
+  }, 15_000, 'marker reply after retry');
+  await nodes.settled(nodes.replies(setup.M).at(-1)!.round.attemptId);
+  assertRefusedReused(nodes, driver, setup);
+}
+
+export async function refusalRestartCase(nodes: Live, driver: 'codex' | 'agy' | 'claude') {
+  const setup = await setupRefusedHandle(nodes, driver);
+  await nodes.send(setup.R, 'later');
+  // A restarted world host schedules R from its own startup.
   await nodes.restart(nodes.w);
   if (nodes.timers().includes(5000)) await nodes.advance(5000);
-  await nodes.round(M, 'recall');
+  await nodes.round(setup.M, 'recall');
   // Startup recovery can launch R slightly before connectPeer() finishes, arming a 5s retry that stays in
   // deferred on the controlled clock. Advance it until cleared and let M finish a round so R's connected run settles.
   await nodes.until(async () => {
     if (nodes.timers().includes(5000)) {
       await nodes.advance(5000);
-      await nodes.round(M, 'recall');
+      await nodes.round(setup.M, 'recall');
     }
     expect(nodes.timers()).not.toContain(5000);
-  }, 8000);
-  expect(counts()).toEqual([2, 2, 1]);
-  expect(items()).toHaveLength(1);
-  expect(nodes.events(driver).filter(entry => entry.event === 'started').map(entry => entry.thread).sort())
-    .toEqual([first.handle.vendorSessionId, nodes.rows('execution.vendorRound').find(row => row.value.round.role.roleId === M.roleId)!.value.vendorSessionId].sort());
+  }, 8000, 'startup retry timer cleared');
+  assertRefusedReused(nodes, driver, setup);
 }
 
 // After the owner restores the thread and resumes dispatch, one round checks the original handle, takes both queued
@@ -93,7 +120,7 @@ export async function refusalRepairCase(nodes: Live, driver: 'codex' | 'agy' | '
     const reply = nodes.replies(R).at(-1)!;
     expect(reply.round.attemptId).not.toBe(first.id);
     return reply;
-  }, 15_000);
+  }, 15_000, 'checked reply after resume');
   expect(checked.body).toBe('word: 青柠');
   expect(attemptsOf(R)).toHaveLength(3);
   const verified = nodes.row('execution.vendorRound', checked.round.attemptId);

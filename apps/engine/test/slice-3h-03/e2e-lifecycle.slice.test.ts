@@ -76,7 +76,7 @@ async function bootEngine(
 }
 
 describe('Engine empty-plugin world lifecycle across restart', () => {
-  it('boots without plugins/ dir, creates a RAW-only world, preserves it across restart, and rejects legacy presetId', async () => {
+  it('boots without plugins/ dir, creates a RAW-only world, preserves it across restart, and rejects unknown param presetId', async () => {
     const home = makeTmp('rd-3h03-e1-');
     const instanceId = 'e1-' + basename(home);
     const root = localInstanceRoot(home, instanceId);

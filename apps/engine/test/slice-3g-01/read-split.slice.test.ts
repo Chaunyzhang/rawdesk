@@ -193,7 +193,7 @@ async function bootEngineInProcess(
   };
 }
 
-describe('Stage-3G read/write separation end-to-end slice', () => {
+describe('read/write separation end-to-end', () => {
   it('holds initial default reads until the first world writer binds and starts only one final reader worker', async () => {
     const h = createSplitHarness('rawdesk-slice-3g01-first-');
     const enrollment = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT + maxControlIdBytes + 65);

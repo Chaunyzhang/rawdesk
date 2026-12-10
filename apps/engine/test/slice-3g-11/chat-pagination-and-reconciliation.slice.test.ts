@@ -187,7 +187,7 @@ async function seedAndBootEngine(
   };
 }
 
-describe('Stage-3G chat pagination, query plans, and reconciliation slice', () => {
+describe('chat pagination, query plans, and reconciliation', () => {
   it('executes hot mailbox, round activity, and chat triggers through indexes without table scans or temp B-trees', () => {
     const dir = mkdtempSync(join(tmpdir(), 'rd-g11-plan-'));
     const dbPath = join(dir, 'world.sqlite');

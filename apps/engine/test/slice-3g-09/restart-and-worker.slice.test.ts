@@ -135,7 +135,7 @@ function createRestartHarness(prefix: string) {
   };
 }
 
-it('keeps duplicate consumed reports idempotent after reopen with deleted mail rows and exhausts budget without killing active rounds', () => {
+it('keeps duplicate consumed reports idempotent after reopen with deleted mail rows', () => {
   const h = createRestartHarness('rawdesk-slice-3g09-reopen-');
   try {
     h.f.write(tx => ingestInterventionReport(h.f.db, tx, h.f.budget, h.link1, h.round1.frame.tree, {
@@ -166,7 +166,23 @@ it('keeps duplicate consumed reports idempotent after reopen with deleted mail r
     reopened.write(tx => ingestInterventionReport(reopened.db, tx, reopened.budget, h.link1, h.round1.frame.tree, {
       kind: 'driver.terminal', header: header('slice-term-1'), target: h.target1, state: 'completed', sourceRef: 'term/slice-1',
     }));
+  } finally {
+    h.cleanup();
+  }
+});
 
+it('exhausts budget without killing active rounds after reopen', () => {
+  const h = createRestartHarness('rawdesk-slice-3g09-budget-');
+  try {
+    h.f.write(tx => ingestInterventionReport(h.f.db, tx, h.f.budget, h.link1, h.round1.frame.tree, {
+      kind: 'driver.consumed', header: header('slice-con-all'), target: h.target1, vendorRequestId: 'slice-open-req',
+      messageIds: ['w-origin', 'w-batch-2'], evidenceRef: 'ev/slice-con-all',
+    }));
+    h.f.write(tx => ingestInterventionReport(h.f.db, tx, h.f.budget, h.link1, h.round1.frame.tree, {
+      kind: 'driver.terminal', header: header('slice-term-1'), target: h.target1, state: 'completed', sourceRef: 'term/slice-1',
+    }));
+
+    const reopened = h.reopen();
     expect(reopened.post(scope, 'w-active-2', undefined, h.tempWorker).status).toBe('received');
     const round2 = reopened.open(h.tempWorker, scope, h.checkout);
     reopened.accept(round2.frame);
