@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import type { WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { connectLocal } from '@rawdesk/device-transport/local';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
-import { expect, it, vi } from 'vitest';
+import { expect, it } from 'vitest';
 import { pair, repo, wire, withInstances, type Guardian, type Site } from '../slice-5/instances.js';
 
 const engine = createRequire(join(repo, 'apps/engine/package.json'));
@@ -42,35 +42,58 @@ function seat(site: Site) {
 }
 
 // This relay never terminates TLS. Cut every socket before forwarding A's first bytes
-// after its delivery transaction commits, so B cannot have received that confirmation.
-async function relay(port: number, committed: () => boolean) {
+// after A has recorded the returned delivery publicly, so B cannot have received that confirmation.
+async function relay(port: number, committed: () => Promise<boolean>, onStateChange: () => void) {
   const sockets = new Set<Socket>();
   let armed = false;
   let dropped = false;
-  function cut() { for (const socket of sockets) socket.destroy(); }
+  function cut() {
+    for (const socket of sockets) socket.destroy();
+    onStateChange();
+  }
   const server = createServer(local => {
     const remote = createConnection({ host: '127.0.0.1', port });
     for (const [socket, other] of [[local, remote], [remote, local]] as const) {
       sockets.add(socket);
-      socket.on('error', () => other.destroy());
-      socket.once('close', () => { sockets.delete(socket); other.destroy(); });
+      socket.on('error', () => { other.destroy(); onStateChange(); });
+      socket.once('close', () => { sockets.delete(socket); other.destroy(); onStateChange(); });
     }
     remote.pipe(local);
+    let queue = Promise.resolve();
     local.on('data', chunk => {
-      if (armed && committed()) {
-        armed = false;
-        cut();
-        dropped = true;
-      } else remote.write(chunk);
+      if (!armed) {
+        if (!remote.destroyed) remote.write(chunk);
+        return;
+      }
+      local.pause();
+      queue = queue.then(async () => {
+        if (dropped || local.destroyed || remote.destroyed) return;
+        if (armed && await committed()) {
+          armed = false;
+          dropped = true;
+          cut();
+          return;
+        }
+        if (!remote.destroyed) remote.write(chunk);
+      }).finally(() => {
+        if (!local.destroyed && !dropped) local.resume();
+      });
     });
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  return { address: 'wss://127.0.0.1:' + (server.address() as AddressInfo).port, cut, get dropped() { return dropped; },
-    arm() { armed = true; }, async close() {
+  return {
+    address: 'wss://127.0.0.1:' + (server.address() as AddressInfo).port,
+    cut,
+    get dropped() { return dropped; },
+    arm() { armed = true; },
+    async close() {
       const done = once(server, 'close');
-      server.close(); cut(); await done;
-    } };
+      server.close();
+      cut();
+      await done;
+    },
+  };
 }
 
 async function roleCli(site: Guardian, token: string, args: string[], params: object, id: string, target: Site['world'] = role(site)) {
@@ -79,100 +102,172 @@ async function roleCli(site: Guardian, token: string, args: string[], params: ob
   { ...site.env, RAWDESK_SESSION_TOKEN: token, RAWDESK_ROLE: JSON.stringify(role(site)) });
 }
 
-function positions(db: DatabaseSync, id: string) {
-  return db.prepare('SELECT domain, stream_id, params_digest, source_sequence, source_commit_sequence, target_commit_sequence FROM peer_mail_positions WHERE command_id=?').all(id);
-}
-function wakes(db: DatabaseSync) {
-  return db.prepare("SELECT id, version, value_json ->> '$.messageId' AS message FROM current_rows WHERE domain='wakeups.mail'").all();
-}
-
 it('returns an offline delivery to the issuing seat once after losing its first acknowledgement', async () => {
   let author: string, editor: string;
   await withInstances('world', async (a, b, resources) => {
-    const left = resources.use(new DatabaseSync(a.database, { readOnly: true }));
-    const right = resources.use(new DatabaseSync(b.database, { readOnly: true }));
-    left.exec('PRAGMA busy_timeout=5000');
-    right.exec('PRAGMA busy_timeout=5000');
+    const connA = await connectLocal(a.endpoint);
+    const connB = await connectLocal(b.endpoint);
+    const readA = connA.query as (w: WireCommandEnvelope) => Promise<any>;
+    const readB = connB.query as (w: WireCommandEnvelope) => Promise<any>;
+
+    let rev = 0;
+    const listeners = new Set<() => void>();
+    const bump = () => {
+      rev++;
+      for (const fn of [...listeners]) fn();
+    };
+    const subAbort = new AbortController();
+    const eventsA: Array<{ kind: string; eventId?: string }> = [];
+    const eventsB: Array<{ kind: string; eventId?: string }> = [];
+    const watchActivity = (conn: Awaited<ReturnType<typeof connectLocal>>, target: Site['world'], sink: typeof eventsA) => {
+      void (async () => {
+        let iter: AsyncIterator<unknown> | undefined;
+        const onAbort = () => { void iter?.return?.(); };
+        subAbort.signal.addEventListener('abort', onAbort, { once: true });
+        try {
+          const stream = conn.subscribe(wire(target, 'activity.subscribe', { after: { commitSequence: 0, atCommitEnd: true } }) as any);
+          iter = (stream as AsyncIterable<unknown>)[Symbol.asyncIterator]();
+          for (;;) {
+            const step = await iter.next();
+            if (step.done || subAbort.signal.aborted) break;
+            const batch = step.value as { events?: typeof eventsA };
+            if (batch.events?.length) sink.push(...batch.events);
+            bump();
+          }
+        } catch {} finally { subAbort.signal.removeEventListener('abort', onAbort); }
+      })();
+    };
+    watchActivity(connA, a.world, eventsA);
+    watchActivity(connB, b.world, eventsB);
+    resources.defer(() => subAbort.abort());
+
+    const waitUntil = async <T>(label: string, read: () => Promise<T>, timeoutMs = 6_000): Promise<T> => {
+      const deadline = Date.now() + timeoutMs;
+      let lastError: unknown;
+      for (;;) {
+        const seen = rev;
+        try { return await read(); }
+        catch (err) { lastError = err; }
+        const leftMs = deadline - Date.now();
+        if (leftMs <= 0) throw Error(`${label}: ${lastError instanceof Error ? lastError.message : String(lastError)}`);
+        if (rev !== seen) continue;
+        await new Promise<void>(resolve => {
+          const wake = () => { clearTimeout(t); listeners.delete(wake); resolve(); };
+          const t = setTimeout(wake, leftMs);
+          t.unref();
+          listeners.add(wake);
+        });
+      }
+    };
+
+    const status = (site: Site, query: typeof readA, commandId: string) =>
+      query(wire(role(site), 'conversation.deliveryStatus', { commandId }));
+
     const { port } = await b.call(wire(b.address, 'pairing.info'));
     if (resources.disposed) throw Error('Slice instance closed');
-    const listening = relay(port, () => positions(left, 'return').length === 1);
-    resources.defer(async () => (await listening).close());
-    const link = await listening;
+    const link = await relay(port, async () => {
+      const ds = await status(a, readA, 'return');
+      return ds.peerDeliveries?.some((d: { mail?: { commandId?: string } }) => d.mail?.commandId === 'return') ?? false;
+    }, bump);
+    resources.defer(async () => link.close());
+
     const reconnect = await pair(a, b, link.address);
-    const read = async (s: Site) => (await connectLocal(s.endpoint)).query as (w: WireCommandEnvelope) => Promise<any>;
-    const readA = await read(a), readB = await read(b);
     const offered = await roleCli(a, author, ['assignments', 'dispatch'], { dispatch: { conversationId: 'draft',
       messageId: 'brief', body: 'Revise the draft', offeredTo: role(b), workspace: workspace(a) } }, 'dispatch');
     const original = offered.result.remoteOriginal;
     expect(original).toMatchObject({ origin: { role: role(a), messageId: 'brief' }, assignee: role(b) });
-    const status = (site: Site, query: typeof readA, commandId: string) =>
-      query(wire(role(site), 'conversation.deliveryStatus', { commandId }));
-    await vi.waitFor(async () => expect(await status(a, readA, 'dispatch')).toMatchObject({
-      peerDeliveries: [{ confirmedThrough: 1, gaps: [], waitingForPeer: false }] }), { timeout: 3000 });
+
+    await waitUntil('dispatch confirmed at A', async () => {
+      expect(await status(a, readA, 'dispatch')).toMatchObject({
+        peerDeliveries: [{ confirmedThrough: 1, gaps: [], waitingForPeer: false }],
+      });
+    });
     const inbox = await readB(wire(role(b), 'conversation.read'));
-    expect(inbox.entries).toMatchObject([{ kind: 'message', value: { messageId: 'brief', body: 'Revise the draft', mentions: [role(b)] } }]);
+    expect(inbox.entries).toMatchObject([{ kind: 'message', mailState: 'inFlight',
+      deliveries: [{ messageId: 'brief', recipient: role(b), status: 'pending' }],
+      value: { messageId: 'brief', body: 'Revise the draft', mentions: [role(b)] } }]);
     const received = await readB(wire(role(b), 'assignments.read', { assignmentId: inbox.entries[0].value.causeId }));
     expect(received.remoteOriginal).toEqual(original);
-    const bWake = wakes(right);
-    expect(bWake).toEqual([{ id: 'editor', version: 1, message: 'brief' }]);
+
     link.cut();
-    await Promise.all(([[a, b], [b, a]] as const).map(([local, peer]) => vi.waitFor(async () => {
+    await Promise.all(([[a, b], [b, a]] as const).map(([local, peer]) => waitUntil('peer offline', async () => {
       const snapshot = await local.call(wire(local.world, 'devices.status', { peer: peer.address }));
       expect(snapshot.devices).toMatchObject([{ state: 'offline', connectionGeneration: 2, peer: { address: peer.address } }]);
-    }, { timeout: 3000 })));
+    })));
+
     const filed = await roleCli(b, editor, ['assignments', 'deliver'], { original: received.remoteOriginal, delivery: {
       assignmentId: original.assignmentId, messageId: 'revision', body: 'Revised text', artifacts: [],
     } }, 'return');
     expect(filed.result).toMatchObject({ source: b.world, target: a.world, sourceSequence: 1, commandId: 'return' });
     expect(filed.result).not.toHaveProperty('targetCommitSequence');
-    expect(positions(left, 'return')).toEqual([]);
+    expect((await status(a, readA, 'return')).peerDeliveries).toBeUndefined();
     expect(await status(b, readB, 'return')).toMatchObject({
       peerDeliveries: [{ waitingForPeer: true, waitingReason: 'peerOffline', sendStatus: 'queued' }],
     });
+
     const newMail = await roleCli(b, editor, ['conversation', 'send'], { destination: a.world, message: {
       conversationId: 'followup', messageId: 'followup', body: 'Later request', recipients: [role(a)], workspace: workspace(b),
     } }, 'offline-request', b.world);
     const cancel = { source: b.world, target: a.world, sourceGeneration: newMail.result.sourceGeneration, commandId: 'offline-request' };
-    await vi.waitFor(async () => expect(await status(b, readB, cancel.commandId)).toMatchObject({
-      peerDeliveries: [{ waitingForPeer: true, waitingReason: 'peerOffline', sendStatus: 'queued' }] }), { timeout: 3000 });
+    await waitUntil('offline-request queued at B', async () => {
+      expect(await status(b, readB, cancel.commandId)).toMatchObject({
+        peerDeliveries: [{ waitingForPeer: true, waitingReason: 'peerOffline', sendStatus: 'queued' }],
+      });
+    });
     expect(await roleCli(b, editor, ['devices', 'cancel-mail'], cancel, 'cancel')).toMatchObject({ result: { status: 'cancelled' } });
     expect(await status(b, readB, cancel.commandId)).toMatchObject({ peerDeliveries: [{ waitingForPeer: false, sendStatus: 'cancelled' }] });
+
     link.arm();
     try { await reconnect(3); }
     catch (reason) {
       // The deliberate cut can also interrupt the chunks handshake after control delivered the return.
       if (!link.dropped || (reason as { error?: { code: string } })?.error?.code !== 'HOST_OFFLINE') throw reason;
     }
-    await vi.waitFor(() => expect(link.dropped).toBe(true), { timeout: 3000 });
-    const beforeReplay = positions(left, 'return');
-    expect(beforeReplay).toMatchObject([{ domain: 'devices.peerInbox', target_commit_sequence: expect.any(Number) }]);
-    expect(await status(b, readB, 'return')).toMatchObject({ peerDeliveries: [{ waitingForPeer: true, sendStatus: 'possiblySent' }] });
-    const aWake = wakes(left);
-    expect(aWake).toEqual([{ id: 'editor', version: 1, message: 'revision' }]);
+    await waitUntil('relay dropped acknowledgement', async () => { expect(link.dropped).toBe(true); });
+
+    const aStatusBeforeReplay = await status(a, readA, 'return');
+    expect(aStatusBeforeReplay).toMatchObject({
+      peerDeliveries: [{ confirmedThrough: 1, mail: { commandId: 'return', sourceSequence: 1 } }],
+    });
+    const bStatusBeforeReplay = await status(b, readB, 'return');
+    expect(bStatusBeforeReplay).toMatchObject({ peerDeliveries: [{ waitingForPeer: true, sendStatus: 'possiblySent' }] });
+    const aDeliveriesBefore = await readA(wire(role(a), 'assignments.read', { original }));
+    const aDeliveredEventsBefore = eventsA.filter(e => e.kind === 'assignments.delivered');
+    expect(aDeliveredEventsBefore).toHaveLength(1);
+    const actABefore = await readA(wire(a.world, 'activity.query', { roleId: 'editor' }));
+    const roleSnapABefore = actABefore.events.find((e: { kind: string }) => e.kind === 'activity.roleSnapshot')!.data;
+    expect(roleSnapABefore.unreadDeliveries.count).toBe(1);
+
     await reconnect(4);
-    await vi.waitFor(async () => expect(await status(b, readB, 'return')).toMatchObject({
-      peerDeliveries: [{ confirmedThrough: 1, gaps: [], waitingForPeer: false }] }), { timeout: 3000 });
-    for (const [id, sender, receiver] of [['dispatch', left, right], ['return', right, left]] as const) {
-      const source = positions(sender, id), target = positions(receiver, id);
-      expect(source).toMatchObject([{ domain: 'devices.peerOutbox', source_sequence: 1,
-        source_commit_sequence: expect.any(Number), target_commit_sequence: expect.any(Number) }]);
-      expect(target).toEqual([{ ...source[0], domain: 'devices.peerInbox' }]);
-    }
+    await waitUntil('return confirmed at B after reconnect', async () => {
+      expect(await status(b, readB, 'return')).toMatchObject({
+        peerDeliveries: [{ confirmedThrough: 1, gaps: [], waitingForPeer: false }],
+      });
+    });
+
+    const aStatusAfterReplay = await status(a, readA, 'return');
+    expect({ messages: aStatusAfterReplay.messages, peerDeliveries: aStatusAfterReplay.peerDeliveries }).toEqual({
+      messages: aStatusBeforeReplay.messages,
+      peerDeliveries: aStatusBeforeReplay.peerDeliveries,
+    });
+    const aDeliveriesAfter = await readA(wire(role(a), 'assignments.read', { original }));
+    expect(aDeliveriesAfter.deliveries).toEqual(aDeliveriesBefore.deliveries);
+    expect(eventsA.filter(e => e.kind === 'assignments.delivered')).toHaveLength(1);
+    const actAAfter = await readA(wire(a.world, 'activity.query', { roleId: 'editor' }));
+    expect(actAAfter.events.find((e: { kind: string }) => e.kind === 'activity.roleSnapshot')!.data.unreadDeliveries)
+      .toEqual(roleSnapABefore.unreadDeliveries);
+
     const mailbox = await readA(wire(role(a), 'conversation.read', { conversationId: 'draft' }));
     expect(mailbox.entries).toMatchObject([
       { kind: 'message', value: { messageId: 'brief' } },
       { kind: 'message', value: { messageId: 'revision', body: 'Revised text',
         causeId: original.assignmentId, mentions: [role(a)], sender: { worldId: b.id, subjectId: 'editor' } } },
     ]);
-    expect((await readA(wire(role(a), 'assignments.read', { original }))).deliveries).toMatchObject([
+    expect(aDeliveriesAfter.deliveries).toMatchObject([
       { delivery: { assignmentId: original.assignmentId, sender: { role: role(b) } }, message: { messageId: 'revision' } },
     ]);
     expect((await readB(wire(role(b), 'conversation.read'))).entries.filter((e: { kind: string; value: { messageId?: string } }) =>
       e.kind === 'message' && e.value.messageId === 'brief')).toHaveLength(1);
-    expect(positions(left, 'return')).toEqual(beforeReplay);
-    expect(wakes(left)).toEqual(aWake);
-    expect(wakes(right)).toEqual(bWake);
-    expect(positions(left, 'offline-request')).toEqual([]);
-    expect(left.prepare("SELECT count(*) AS n FROM events WHERE event_json ->> '$.kind'='assignments.delivered'").get()).toEqual({ n: 1 });
+    expect((await status(a, readA, 'offline-request')).peerDeliveries).toBeUndefined();
   }, (a, b) => { author = seat(a); editor = seat(b); });
-}, 29_000);
+}, 15_000);

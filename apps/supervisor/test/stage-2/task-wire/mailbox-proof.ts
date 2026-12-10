@@ -5,7 +5,7 @@ import { cachedProgram, proxyName } from '../../stage-3/slice-7/approval-program
 import { execFile, execFileSync, fork, type ChildProcess } from 'node:child_process';
 import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import { once } from 'node:events';
-import { copyFileSync, cpSync, existsSync, mkdirSync, symlinkSync, unlinkSync, mkdtempSync, readFileSync, readdirSync, rmSync, unwatchFile, watch, watchFile, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, symlinkSync, unlinkSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, watch, writeFileSync } from 'node:fs';
 import { createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -47,54 +47,73 @@ async function timingSupervisor(root: string) {
 const localSupervisor = { hostTrees, hostDispatch, dispatchControls, launchMessages, reportMessages, hostSessions };
 
 const progressStallMs = 20_000;
-class ProgressStall extends Error {}
 
-async function waitForProgress<T>(db: DatabaseSync, files: string[], engine: ReturnType<typeof fork>, label: string, check: () => T): Promise<T> {
-  let revision = 0, last: unknown;
+function createSignalHub() {
+  let revision = 0;
+  let next = Promise.withResolvers<void>();
+  const bump = () => {
+    revision++;
+    next.resolve();
+    next = Promise.withResolvers<void>();
+  };
+  return {
+    bump,
+    currentRevision: () => revision,
+    changed: () => next.promise,
+  };
+}
+
+async function waitForEvents<T>(
+  hub: ReturnType<typeof createSignalHub>,
+  extraDirs: string[],
+  files: string[],
+  engine: () => ReturnType<typeof fork> | undefined,
+  label: string,
+  check: () => T | Promise<T>,
+  timeoutMs = progressStallMs,
+): Promise<T> {
+  let last: unknown;
   let fatal: Error | undefined;
-  const readVersion = db.prepare('PRAGMA data_version');
-  let databaseVersion = readVersion.get()!.data_version;
-  let change = Promise.withResolvers<void>();
   const closed = Promise.withResolvers<never>();
   void closed.promise.catch(() => {});
-  const stop = (error: Error) => { fatal ??= error; closed.reject(fatal); };
-  const exited = () => stop(Error('Engine exited before ' + label));
-  const progressed = () => {
-    revision++;
-    change.resolve();
-    change = Promise.withResolvers<void>();
-    idle.refresh();
+  const stop = (error: Error) => {
+    fatal ??= error;
+    closed.reject(fatal);
   };
-  // Limit a stalled fixture, even when it never emits the next expected event.
-  const idle = setTimeout(() => stop(Error('No progress before ' + label, { cause: last })), progressStallMs);
-  // SQLite can commit into its existing WAL without an observable file stat change.
-  const commits = setInterval(() => {
-    try {
-      const version = readVersion.get()!.data_version;
-      if (version !== databaseVersion) { databaseVersion = version; progressed(); }
-    } catch (error) { stop(Error('Could not read progress before ' + label, { cause: error })); }
-  }, 15);
+  const exited = () => stop(Error('Engine exited before ' + label));
+  const idle = setTimeout(() => stop(Error('No progress before ' + label, { cause: last })), timeoutMs);
+  const currentRev = hub.currentRevision;
   const watchers: ReturnType<typeof watch>[] = [];
   const watchedDirs = new Set<string>();
+  const watchDir = (dir: string) => {
+    if (watchedDirs.has(dir) || !existsSync(dir)) return;
+    watchedDirs.add(dir);
+    try {
+      const watcher = watch(dir, { persistent: false }, () => {
+        idle.refresh();
+        hub.bump();
+      });
+      watcher.on('error', () => {});
+      watchers.push(watcher);
+    } catch {}
+  };
+  for (const dir of extraDirs) watchDir(dir);
   for (const file of files) {
-    watchFile(file, { interval: 50 }, progressed);
-    const dir = dirname(file);
-    if (!watchedDirs.has(dir) && existsSync(dir)) {
-      watchedDirs.add(dir);
-      try {
-        const watcher = watch(dir, { persistent: false }, (_event, name) => {
-          if (!name || files.some(f => dirname(f) === dir && basename(f) === String(name))) progressed();
-        });
-        watcher.on('error', () => {});
-        watchers.push(watcher);
-      } catch {}
-    }
+    try {
+      watchDir(existsSync(file) && statSync(file).isDirectory() ? file : dirname(file));
+    } catch { watchDir(dirname(file)); }
   }
-  engine.once('exit', exited);
-  if (engine.exitCode !== null || engine.signalCode !== null) exited();
+  const proc = engine();
+  proc?.once('exit', exited);
+  if (proc && (proc.exitCode !== null || proc.signalCode !== null)) exited();
   try {
     for (;;) {
-      const seen = revision;
+      const seen = currentRev();
+      for (const file of files) {
+        try {
+          watchDir(existsSync(file) && statSync(file).isDirectory() ? file : dirname(file));
+        } catch { watchDir(dirname(file)); }
+      }
       try {
         const value = await Promise.race([closed.promise, Promise.resolve().then(() => {
           if (fatal) throw fatal;
@@ -104,16 +123,13 @@ async function waitForProgress<T>(db: DatabaseSync, files: string[], engine: Ret
         return value;
       } catch (error) {
         if (fatal) throw fatal;
-        if (error instanceof ProgressStall) throw error;
         last = error;
       }
-      if (revision === seen) await Promise.race([change.promise, closed.promise]);
+      if (currentRev() === seen) await Promise.race([hub.changed(), closed.promise]);
     }
   } finally {
-    engine.off('exit', exited);
+    proc?.off('exit', exited);
     for (const watcher of watchers) watcher.close();
-    for (const file of files) unwatchFile(file, progressed);
-    clearInterval(commits);
     clearTimeout(idle);
   }
 }
@@ -176,7 +192,7 @@ const presetObjectId = (worldId: string, kind: 'node' | 'role', key: string) =>
 const presetRoleId = (worldId: string, key: string) =>
   key === 'raw' ? 'raw' : presetObjectId(worldId, 'role', key);
 
-export const mailboxTitle = 'drives %s through a public H-39 mailbox and the real engine report writer';
+export const mailboxTitle = 'drives %s through the public mailbox and engine report writer';
 
 type ChainFixture = { world: WorldAddress; workspace: WorkspaceRef; cfg: string; client: ReturnType<typeof engineAt> };
 
@@ -185,9 +201,24 @@ type MailboxExercise = {
   // Off by default: the supervisor's tool sessions are stubs and no tool hook is answered.
   // On: the real host tools answer the vendor's tool hooks and approval checks through the engine.
   tools?: true;
-  run(f: { client: ReturnType<typeof engineAt>; world: WorldAddress; role: RoleAddress; workspace: WorkspaceRef;
-    scope: { scope: string; worldId: string; scopeId: string }; root: string; db: DatabaseSync;
-    authorise(method: string, targetId: string, params: Record<string, unknown>, expectedVersion: number): Promise<void> }): Promise<void>;
+  run(f: {
+    client: ReturnType<typeof engineAt>;
+    world: WorldAddress;
+    role: RoleAddress;
+    roleFor(id: string): RoleAddress;
+    workspace: WorkspaceRef;
+    scope: { scope: string; worldId: string; scopeId: string };
+    root: string;
+    accountRef: string;
+    db: DatabaseSync;
+    hub: ReturnType<typeof createSignalHub>;
+    waitUntil<T>(label: string, check: () => T | Promise<T>, options?: { timeoutMs?: number; files?: readonly string[] }): Promise<T>;
+    hasCancelReady(attemptId: string): boolean;
+    query(method: string, target: any, params: object): Promise<any>;
+    cmd(method: string, target: any, params: object): Promise<any>;
+    select(target: RoleAddress, ref?: string): Promise<void>;
+    authorise(method: string, targetId: string, params: Record<string, unknown>, expectedVersion: number): Promise<void>;
+  }): Promise<void>;
 };
 export const proveMailbox = (scenario: string) => runMailbox(scenario);
 export const proveWorldChain = (chain: (fixture: ChainFixture) => Promise<void>) => runMailbox('world-chain', chain);
@@ -244,8 +275,9 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
   spawnedTrees.set(local.instanceId, trees);
   let closing = false;
   const stopping = () => closing;
+  const hub = createSignalHub();
   const errors: unknown[] = [];
-  const onError = (error: unknown) => errors.push(String(error));
+  const onError = (error: unknown) => { errors.push(String(error)); hub.bump(); };
   const resolvingSeats = new Set();
   const registrations: number[] = [], forgotten: number[] = [];
   let cancelAllocation = false;
@@ -253,7 +285,8 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
     await recordFixtureProcess(root, pid);
     registrations.push(pid);
     if (cancelAllocation) resolvingSeats.clear();
-    return async () => { forgotten.push(pid); };
+    hub.bump();
+    return async () => { forgotten.push(pid); hub.bump(); };
   };
   const toolWriters = new Map();
   const realTools = exercise?.tools && hostTools({ sockets, hosts, gitTools: await resolveGitTools(), writers: toolWriters, transfers: new Map(),
@@ -325,9 +358,50 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
       return launchTree(session, msg);
     });
   }
+  const cancelReadyTargets = new Map<string, any>();
+  const cancelReadyAttempts = new Set<string>();
+  const consumedCounts = new Map<string, number>();
+  const accountStateCounts = new Map<string, number>();
+  const roundRuntimes = new Map<string, any>();
+  let roundOpenedRuntime: unknown;
+  for (const [name, fn] of [...messages]) {
+    messages.set(name, async (s, m) => {
+      try {
+        return await fn(s, m);
+      } finally {
+        if (name === 'report' && m?.params) {
+          const fact = m.params as Record<string, any>;
+          if (fact.kind === 'driver.cancelReady' && fact.target?.round?.role?.roleId) {
+            cancelReadyTargets.set(fact.target.round.role.roleId, fact.target);
+            if (fact.target.round.attemptId) cancelReadyAttempts.add(fact.target.round.attemptId);
+          } else if (fact.kind === 'driver.consumed' && fact.target?.round?.attemptId) {
+            const id = fact.target.round.attemptId;
+            consumedCounts.set(id, (consumedCounts.get(id) ?? 0) + 1);
+          } else if (fact.kind === 'driver.accountState' && fact.target?.round?.attemptId) {
+            const id = fact.target.round.attemptId;
+            accountStateCounts.set(id, (accountStateCounts.get(id) ?? 0) + 1);
+          } else if (fact.kind === 'driver.roundOpenedV2' && fact.runtime) {
+            roundOpenedRuntime = fact.runtime;
+            if (fact.target?.round?.attemptId) roundRuntimes.set(fact.target.round.attemptId, fact.runtime);
+          }
+        }
+        hub.bump();
+      }
+    });
+  }
   const serveHost = supervisorRuntime.hostSessions({ ...services, messages } as any);
-  const serve = supervisorRuntime.hostDispatch({ ...services, releaseSeatTree: releaseTree, key, resolvingSeats, recordHost, serveHost, handlers: new Map(Object.entries({ ...supervisorRuntime.dispatchControls(services as any), treeControl, holder,
-      approval: realTools ? realTools.approval : (_notification: unknown, socket: Socket) => { socket.end(JSON.stringify({ value: null }) + '\n'); } })),
+  const rawHandlers: Record<string, any> = {
+    ...supervisorRuntime.dispatchControls(services as any), treeControl, holder,
+    approval: realTools ? realTools.approval : (_notification: unknown, socket: Socket) => { socket.end(JSON.stringify({ value: null }) + '\n'); },
+  };
+  for (const [name, fn] of Object.entries(rawHandlers)) {
+    rawHandlers[name] = async (...args: unknown[]) => {
+      try { return await fn(...args); } finally { hub.bump(); }
+    };
+  }
+  const serve = supervisorRuntime.hostDispatch({ ...services, releaseSeatTree: async (...args: any[]) => {
+    try { return await releaseTree(...(args as [any])); } finally { hub.bump(); }
+  }, key, resolvingSeats, recordHost, serveHost, handlers: new Map(Object.entries(rawHandlers)),
     ...(scenario === 'agy-child' && { verifyBuild(build: { buildId: string; artifactDigest: string }) {
       if (build.buildId !== 'v1' || build.artifactDigest !== '1'.repeat(64)) throw Error('Untrusted build');
       return Promise.resolve();
@@ -370,7 +444,36 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
     socket.on('readable', readable);
   });
   let engine: ReturnType<typeof fork> | undefined, db: DatabaseSync | undefined;
+  let worldAbort: AbortController | undefined;
+  let subscribedWorld: WorldAddress | undefined;
+  function attachWorldStreams(targetWorld: WorldAddress) {
+    subscribedWorld = targetWorld;
+    worldAbort?.abort();
+    const ac = new AbortController();
+    worldAbort = ac;
+    const streamClient = engineAt(endpoint, launch);
+    const pump = (method: string, params: object) => {
+      void (async () => {
+        let iter: AsyncIterator<unknown> | undefined;
+        const onAbort = () => { void iter?.return?.(); };
+        ac.signal.addEventListener('abort', onAbort, { once: true });
+        try {
+          iter = (streamClient.subscribe({ protocolMajor: 1, commandId: randomUUID(), method, target: targetWorld, params } as any) as AsyncIterable<unknown>)[Symbol.asyncIterator]();
+          for (;;) {
+            const step = await iter.next();
+            if (step.done || ac.signal.aborted) break;
+            hub.bump();
+          }
+        } catch {} finally { ac.signal.removeEventListener('abort', onAbort); }
+      })();
+    };
+    pump('activity.subscribe', { after: { commitSequence: 0, atCommitEnd: true } });
+    pump('inbox.subscribe', { afterSequence: 0 });
+    pump('system.subscribe', { afterSequence: 0 });
+  }
   async function stopEngine() {
+    worldAbort?.abort();
+    worldAbort = undefined;
     if (!engine || engine.exitCode !== null || engine.signalCode !== null) return;
     const stoppingEngine = engine;
     const done = once(stoppingEngine, 'exit');
@@ -473,6 +576,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
         engine.send({ instance: local, endpoint, launch, presets: '', previous: [], initial, buildId: basename(root),
           build: { buildId: 'test', artifactDigest: '1'.repeat(64) } });
         await wait('engine registration', ready);
+        if (subscribedWorld) attachWorldStreams(subscribedWorld);
       } finally { abort.abort(); }
     };
     await startEngine();
@@ -486,9 +590,12 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
       if (failure instanceof Error) throw failure;
       throw Error(method + ' ' + JSON.stringify(failure));
     };
-    const cmd = (method: string, target: any, params: object, version?: number) => client.command({ protocolMajor: 1,
-      commandId: randomUUID(), method, target, params, ...(version !== undefined && { expectedVersion: version }) } as any)
-      .catch(commandFailure(method)) as Promise<any>;
+    const cmd = async (method: string, target: any, params: object, version?: number) => {
+      try {
+        return await client.command({ protocolMajor: 1, commandId: randomUUID(), method, target, params, ...(version !== undefined && { expectedVersion: version }) } as any)
+          .catch(commandFailure(method)) as Promise<any>;
+      } finally { hub.bump(); }
+    };
     const createStarted = controlClockMs();
     const creation = await client.command({ protocolMajor: 1, commandId: createCommandId, method: 'organization.create', target: local,
       params: { workspace } } as any).catch(commandFailure('organization.create')) as any;
@@ -497,6 +604,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
     expect(world.worldId).toBe(predictedWorldId);
     if (timing) await probes.firstPage(client, world, root, createStarted, controlClockMs());
     if (chain) {
+      attachWorldStreams(world);
       await chain({ client, world, workspace, cfg });
       expect(errors).toEqual([]);
       return;
@@ -505,24 +613,37 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
       requestId: MAILBOX_ORG_APPLY_ID,
       steps: companyLikeApplySteps({ includeRawLink: true }),
     });
-    db = new DatabaseSync(layout.worldDatabase(root, world.worldId), { readOnly: true });
+    const worldDbPath = layout.worldDatabase(root, world.worldId);
+    if (timing || exercise) db = new DatabaseSync(worldDbPath, { readOnly: true });
+    if (!timing) attachWorldStreams(world);
+    const extraWatchDirs = [dirname(worldDbPath)];
+    const waitUntil = <T>(label: string, check: () => T | Promise<T>, options?: { files?: string[]; timeoutMs?: number }) =>
+      waitForEvents(hub, extraWatchDirs, options?.files ?? [], () => engine, label, check, options?.timeoutMs);
+    const roleView = async (target: typeof world) => {
+      const page: any = await client.query({ protocolMajor: 1, commandId: randomUUID(), method: 'activity.query',
+        target: world, params: { roleId: target.roleId } } as any);
+      return page.events.find((e: any) => e.kind === 'activity.roleSnapshot').data;
+    };
     const role = (key: string) => ({ ...world, roleId: presetRoleId(world.worldId, key) });
     const scope = { scope: 'node', worldId: world.worldId, scopeId: businessId };
     const select = (target: typeof world, loginRef?: string) => cmd('occupancy.selectAgent', target, { scope, agent: { execution: local, driverId: driver },
       ...(loginRef && { loginRef }), model: 'fixture-model', occupancyGeneration: 0 }, 0);
     let accountRef: string;
     if (directSelection) {
-      expect(db.prepare("SELECT id FROM current_rows WHERE domain='occupancy.account'").get()).toBeUndefined();
+      const bindingsBefore: any = await client.query({ protocolMajor: 1, commandId: randomUUID(), method: 'agents.bindings', target: world, params: {} } as any);
+      expect(bindingsBefore.roles.every((r: any) => !r.agent && !r.selection)).toBe(true);
       expect((await select(role('pm'))).result.state).toBe('selected');
-      accountRef = String(db.prepare("SELECT id FROM current_rows WHERE domain='occupancy.account'").get()!.id);
+      const recovery: any = await client.query({ protocolMajor: 1, commandId: randomUUID(), method: 'occupancy.recoveryStatus', target: role('pm'), params: {} } as any);
+      accountRef = recovery.account.accountRef;
     } else {
       accountRef = (await cmd('occupancy.registerAccount', world, { execution: local, driverId: driver,
         configRef: 'official', authMode: scenario === 'pricing' ? 'apiKey' : 'subscription' })).result.accountRef;
     }
     if (timing) {
       await select(role('raw'), accountRef);
-      await probes.deliveries(client, world, workspace, db, root,
-        (files, label, check) => waitForProgress(db!, files, engine!, label, check));
+      attachWorldStreams(world);
+      await probes.deliveries(client, world, workspace, db!, root,
+        (files, label, check) => waitUntil(label, check, { files }));
       expect(errors, errors.join('\n')).toEqual([]);
       return;
     }
@@ -537,13 +658,20 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
       const command = { protocolMajor: 1, method, commandId: randomUUID(), target: world, params, expectedVersion };
       const { result: challenge } = await cmd('owner.challenge', world, challengeRequest(command, targetId));
       const proof = { challenge, signature: sign('sha256', Buffer.from(canonicalOwnerJSON(challenge)), keys.privateKey).toString('base64') };
-      const receipt = await client.command({ ...command, params: { ...params, proof } } as any).catch(commandFailure(method));
-      expect(receipt).toMatchObject({ status: 'applied' });
+      try {
+        const receipt = await client.command({ ...command, params: { ...params, proof } } as any).catch(commandFailure(method));
+        expect(receipt).toMatchObject({ status: 'applied' });
+      } finally { hub.bump(); }
     };
     if (exercise) {
       const targetRole = role('pm');
       await select(targetRole, accountRef);
-      await exercise.run({ client, world, role: targetRole, workspace, scope, root, db, authorise });
+      const queryFn = (method: string, target: any, params: object) =>
+        client.query({ protocolMajor: 1, commandId: randomUUID(), method, target, params } as any);
+      await exercise.run({
+        client, world, role: targetRole, roleFor: role, workspace, scope, root, accountRef, db: db!, hub,
+        waitUntil, hasCancelReady: (attemptId: string) => cancelReadyAttempts.has(attemptId), query: queryFn, cmd, select, authorise,
+      });
       expect(errors).toEqual([]);
       return;
     }
@@ -573,8 +701,8 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
       await select(targetRole, accountRef);
       await cmd('conversation.send', world, { ...scope, workspace, recipients: [targetRole], mentions: [targetRole],
         messageId: 'form-mail', conversationId: 'forms', body: 'secret form' });
-      const formRow = db.prepare("SELECT value_json FROM current_rows WHERE domain='execution.providerRequest' AND value_json->>'$.form.vendorRequestId'='310'");
-      await waitForProgress(db, [], engine!, 'Codex form', () => expect(formRow.get()).toBeDefined());
+      const getForm = async () => (await roleView(targetRole)).providerRequests?.find((p: any) => p.vendorRequestId === '310');
+      await waitUntil('Codex form', async () => expect(await getForm()).toBeDefined());
       const list = (): Promise<{ items: InboxItem[] }> => client.query({ protocolMajor: 1, commandId: randomUUID(), method: 'inbox.list', target: world, params: {} });
       const item = (await list()).items.find(row => row.kind === 'execution.formPending');
       if (!item) throw Error('Owner inbox is missing the Codex form');
@@ -583,7 +711,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
         const receipt = await cmd('inbox.reply', world, { kind: 'answer', itemId: item.itemId, messageId: randomUUID(),
           causeKind: 'action', causeId: item.sourceId, body: JSON.stringify([{ fieldId: 'key', credentialRef }]) }, 1);
         expect(receipt.status).toBe('received');
-        return JSON.parse(String(formRow.get()!.value_json)).answer.receipt.state;
+        return (await getForm())?.answerReceipt?.state;
       };
       const witness = join(root, 'form-replies');
       if (revoke) {
@@ -593,28 +721,33 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
         expect(existsSync(witness)).toBe(false);
       }
       expect(await reply('allowed')).toBe('possiblySent');
-      const terminalRow = db.prepare("SELECT value_json->>'$.terminalSourceId' AS source FROM current_rows WHERE domain='occupancy.attempt' AND id=?");
-      const attemptId = JSON.parse(String(formRow.get()!.value_json)).attemptId;
-      await waitForProgress(db, [witness], engine!, 'original Codex response and terminal', () => {
+      await waitUntil('original Codex response and terminal', async () => {
+        expect(existsSync(witness)).toBe(true);
         expect(readFileSync(witness, 'utf8').trim()).toBe('310');
-        expect(terminalRow.get(attemptId)?.source).toBeTruthy();
-      });
-      const saved = JSON.stringify([readCheckpoint([...hosts.values()][0]!), db.prepare('SELECT value_json FROM current_rows').all(),
-        db.prepare('SELECT event_json FROM events').all(), db.prepare('SELECT request_json, receipt_json FROM command_receipts').all()]);
-      expect(saved.includes('fixture-allowed')).toBe(false);
-      expect(saved.includes('fixture-ungranted')).toBe(false);
+        expect((await roleView(targetRole)).terminalSourceId).toBeTruthy();
+      }, { files: [witness] });
+      const worldDir = dirname(worldDbPath);
+      const diskFiles = [JSON.stringify(readCheckpoint([...hosts.values()][0]!)),
+        ...readdirSync(worldDir).map(name => readFileSync(join(worldDir, name), 'latin1'))].join('\n');
+      expect(diskFiles.includes('fixture-allowed')).toBe(false);
+      expect(diskFiles.includes('fixture-ungranted')).toBe(false);
       expect(errors).toEqual([]);
       return;
     }
     if (scenario === 'placement' || scenario === 'accounts' || scenario.endsWith('-account')) {
       const roleCall = async (secret: string, method: string, target: typeof world, params: object, expectedVersion?: number) => {
         const commandId = randomUUID();
-        return client.command({ protocolMajor: 1, commandId, method: 'session.command', target, params: { secret, command:
-          { protocolMajor: 1, commandId, method, target, params, ...(expectedVersion !== undefined && { expectedVersion }) } } } as any);
+        try {
+          return await client.command({ protocolMajor: 1, commandId, method: 'session.command', target, params: { secret, command:
+            { protocolMajor: 1, commandId, method, target, params, ...(expectedVersion !== undefined && { expectedVersion }) } } } as any);
+        } finally { hub.bump(); }
       };
       const query = (method: string, target: typeof world, params: object) => client.query({ protocolMajor: 1,
         commandId: randomUUID(), method, target, params } as any);
-      const f = { world, scope, workspace, root, db, hosts, local, cmd, query, roleCall, authorise, accountRef };
+      const f = { world, scope, workspace, root, hosts, local, driver, cmd, query, roleCall, authorise, accountRef,
+        waitUntil, activity: (roleId: string) => roleView({ ...world, roleId }),
+        roundRuntime: (attemptId: string) => roundRuntimes.get(attemptId),
+        accountStateCount: (attemptId: string) => accountStateCounts.get(attemptId) ?? 0 };
       if (scenario === 'placement') await provePlacement(f);
       else if (scenario === 'accounts') await proveAccountAdmission(f, host => releaseTree({ ...host.seat, tree: host.tree }));
       else await proveVendorRecovery(f, driver, host => releaseTree({ ...host.seat, tree: host.tree }));
@@ -631,6 +764,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
         const { stdout } = await promisify(execFile)(process.execPath, [join(checkout, 'apps/cli/target/src/main.js'), group, action,
           '--instance', local.instanceId, '--target', JSON.stringify(world), '--params', JSON.stringify(params)],
           { env: { PATH: process.env.PATH, HOME: home, RAWDESK_INSTANCE_ROOT: root } });
+        hub.bump();
         return JSON.parse(stdout);
       }
       try {
@@ -642,25 +776,23 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
         ]);
         await cmd('conversation.send', world, { ...scope, workspace, recipients: [targetRole], mentions: [targetRole],
           messageId: 'priced', conversationId: 'pricing', body: 'meter sample' });
-        const usage = await vi.waitFor(() => {
-          const row = db!.prepare("SELECT value_json FROM current_rows WHERE domain='budget.usage'").get();
-          expect(row).toBeTruthy();
-          return JSON.parse(String(row!.value_json));
-        }, { timeout: 15000 });
-        const { consumptionId, model } = usage.reading;
-        const read = () => cli('budget', 'read', { ...scope, accountRef, includeAccountLimits: true, consumptionId });
-        const before = await vi.waitFor(async () => {
-          const statement = await read();
+        const before = await waitUntil('pricing settlement', async () => {
+          const view = await roleView(targetRole);
+          expect(view.terminalSourceId).toBeTruthy();
+          const statement = await cli('budget', 'read', { ...scope, accountRef, includeAccountLimits: true, consumptionId: 'round/' + view.round.attemptId });
+          expect(statement.consumption?.usage?.length).toBeGreaterThan(0);
           expect(statement.consumption.postings.filter((p: any) => p.kind === 'used').map((p: any) => [p.scope.kind, p.amount]).sort())
             .toEqual([['accountMoney', 33], ['node', 33], ['world', 33]]);
           return statement;
-        }, { timeout: 15000 });
+        }, { timeoutMs: 15_000 });
+        const { consumptionId } = before.consumption;
+        const { model } = before.consumption.usage[0].reading;
         expect(before.consumption.usage).toContainEqual(expect.objectContaining({ amount: 33, pricedModel: 'b',
           meterSequence: expect.any(Number), reading: expect.objectContaining({ tokens: { input: 3, cacheRead: 2, cacheCreation: 1, output: 3 } }) }));
         const exact = [{ model, rates: { input: 2000000, output: 3000000, cacheRead: 1000000, cacheCreation: 1000000 } }];
         await publish('exact', exact);
         await publish('exact', exact);
-        const after = await read();
+        const after = await cli('budget', 'read', { ...scope, accountRef, includeAccountLimits: true, consumptionId });
         expect(after.consumption.postings.filter((p: any) => p.repricing).map((p: any) => [p.scope.kind, p.amount]).sort())
           .toEqual([['accountMoney', -15], ['node', -15], ['world', -15]]);
         expect(after.consumption.originalEstimate).toEqual(before.consumption.originalEstimate);
@@ -668,30 +800,32 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
       } finally { await discovery.close(); }
       return;
     }
-    const terminalState = (attemptId: string) => db!.prepare(`SELECT r.value_json->>'$.fact.state' AS state
-        FROM current_rows a JOIN current_rows r ON r.domain='execution.report'
-        AND r.value_json->>'$.fact.target.round.attemptId'=a.id
-        AND r.value_json->>'$.fact.sourceRef'=a.value_json->>'$.terminalSourceId'
-        WHERE a.domain='occupancy.attempt' AND a.id=? AND r.value_json->>'$.fact.kind'='driver.terminal'`).get(attemptId)?.state;
+    const readRound = async (target: typeof world, attemptId: string) => {
+      const snap: any = await client.query({ protocolMajor: 1, commandId: randomUUID(), method: 'conversation.readRounds',
+        target, params: { attemptId } } as any);
+      return snap.rounds[0];
+    };
+    const terminalState = async (target: typeof world, attemptId: string) => {
+      const round = await readRound(target, attemptId);
+      const item = round?.items?.find((i: any) => i.activity?.kind === 'terminal');
+      return item ? JSON.parse(item.body) as { kind: string; state: string; error?: { code?: string } } : undefined;
+    };
     if (scenario.endsWith('-child')) {
       const targetRole = role('pm');
-      const activity = async () => {
-        const page: any = await client.query({ protocolMajor: 1, commandId: randomUUID(), method: 'activity.query',
-          target: world, params: { roleId: targetRole.roleId } } as any);
-        return page.events.find((e: any) => e.kind === 'activity.roleSnapshot').data;
-      };
+      const activity = () => roleView(targetRole);
       await select(targetRole, accountRef);
       const mail = (id: string) => cmd('conversation.send', world, { ...scope, workspace, recipients: [targetRole], mentions: [targetRole],
         messageId: id, conversationId: 'children', body: id });
       await mail('start-child');
-      await vi.waitFor(async () => {
+      await waitUntil('child blocker and terminal', async () => {
         const view = await activity();
         expect(view.terminalSourceId).toBeTruthy();
         expect(view.blockingCalls).toContainEqual(expect.objectContaining({ kind: 'subagent', requestId: 'native-child' }));
-      }, { timeout: 10000 });
+      }, { timeoutMs: 10_000 });
       const original = (await activity()).children.find((child: any) => child.child.taskId === 'native-child');
       const stopped = await cmd('occupancy.stopSubagent', targetRole, { parent: original.target, subagentId: original.subagentId });
       expect(stopped.result).toMatchObject({ parent: original.target, subagentId: original.subagentId, impact: 'unknown' });
+      const childStops = join(root, 'child-stops');
       if (driver === 'agy') {
         // The calibration uses a separate fake ACP peer. Observe both the exact child
         // destination and a subsequent completed parent prompt before publishing a sample.
@@ -702,49 +836,51 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
             { jsonrpc: '2.0', id: 2, method: 'session/resume', params: { sessionId: 'calibration', cwd: root, mcpServers: [] } },
             { ...parent, id: 3, params: { ...parent.params, prompt: [{ text: JSON.stringify({ self: { roleId: 'calibration' }, inputs: [{ body: 'start-child' }] }) }] } },
             probe, parent].map(frame => JSON.stringify(frame)).join('\n') + '\n' });
-        expect(readFileSync(join(root, 'child-stops'), 'utf8')).toContain('native-child');
+        expect(readFileSync(childStops, 'utf8')).toContain('native-child');
         expect(output.trim().split('\n').map(s => JSON.parse(s))).toContainEqual(expect.objectContaining({ id: 42, result: { stopReason: 'end_turn' } }));
-        const row = db.prepare("SELECT value_json->'$.fact.runtime' AS runtime FROM current_rows WHERE domain='execution.report' AND value_json->>'$.fact.kind'='driver.roundOpenedV2'").get()!;
-        const runtime = JSON.parse(String(row.runtime));
-        writeFileSync(join(servingVersion, 'subagent-stop-measurements.json'), JSON.stringify([{ runtime, feature: 'subagent.independentStop',
+        expect(roundOpenedRuntime).toBeDefined();
+        writeFileSync(join(servingVersion, 'subagent-stop-measurements.json'), JSON.stringify([{ runtime: roundOpenedRuntime, feature: 'subagent.independentStop',
           state: 'supported', sourceRef: 'fixture/acp/independent-cancel-and-parent-42' }]));
         await authorise('approvals.setRules', 'approvals.rules:' + world.worldId,
           { rules: [{ ruleId: 'publish', operation: 'shell', parameters: { command: 'publish' } }] }, 0);
         const sent = await cmd('occupancy.stopSubagent', targetRole, { parent: original.target, subagentId: original.subagentId });
         expect(sent.result).toMatchObject({ state: 'requested', impact: 'childOnly' });
-        await vi.waitFor(() => expect(readFileSync(join(root, 'child-stops'), 'utf8').trim().split('\n')).toHaveLength(2));
+        await waitUntil('independent child stop', () => expect(readFileSync(childStops, 'utf8').trim().split('\n')).toHaveLength(2), { files: [childStops] });
       }
-      const maxSeq = Number(db.prepare('SELECT max(commit_sequence) AS n FROM current_rows').get()!.n);
+      const beforeSub: any = await client.query({ protocolMajor: 1, commandId: randomUUID(), method: 'activity.query', target: world, params: { roleId: targetRole.roleId } } as any);
+      const maxSeq = beforeSub.position.watermark;
       const stream = client.subscribe({ protocolMajor: 1, commandId: randomUUID(), method: 'activity.subscribe', target: world,
         params: { roleId: targetRole.roleId, after: { commitSequence: maxSeq, atCommitEnd: true } } } as any);
       let update: any;
-      const watch = (async () => {
+      const watchStream = (async () => {
         for await (const batch of stream as AsyncIterable<any>) {
           const hit = (batch.events ?? []).find((event: any) =>
             event.kind === 'activity.roleSnapshot' && event.data.round?.attemptId !== original.target.round.attemptId);
           if (hit) {
             update = hit.data;
+            hub.bump();
             break;
           }
         }
       })();
-      void watch.catch(() => {});
+      void watchStream.catch(() => {});
       await mail('finish-child');
       if (driver === 'agy') {
-        const action = await vi.waitFor(() => {
-          const row = db!.prepare("SELECT value_json FROM current_rows WHERE domain='approvals.action'").get();
-          expect(row).toBeDefined();
-          return JSON.parse(String(row!.value_json));
-        }, { timeout: 8000 });
-        expect(action.binding.originalAction.round).toEqual(original.target.round);
-        const approvalId = 'approval/' + action.binding.actionId;
-        const card: any = await client.query({ protocolMajor: 1, commandId: randomUUID(), method: 'approvals.read',
-          target: world, params: { approvalId } } as any);
-        expect(card.approval.state).toBe('pending');
+        const card = await waitUntil('child permission approval', async () => {
+          const { items } = await client.query({ protocolMajor: 1, commandId: randomUUID(), method: 'inbox.list', target: world, params: {} }) as { items: InboxItem[] };
+          const pending = items.find(i => (i.kind === 'approval' || i.kind === 'execution.permissionPending') && i.status === 'open');
+          expect(pending).toBeDefined();
+          const read: any = await client.query({ protocolMajor: 1, commandId: randomUUID(), method: 'approvals.read',
+            target: world, params: { approvalId: 'approval/' + pending!.sourceId } } as any);
+          expect(read.approval.state).toBe('pending');
+          return read;
+        }, { timeoutMs: 8_000 });
+        expect(card.action.binding.originalAction.round).toEqual(original.target.round);
         expect(readFileSync(join(root, 'late-permission'), 'utf8')).not.toContain('"id":223');
-        await authorise('approvals.approve', approvalId, { approvalId, actionId: action.binding.actionId, bindingDigest: action.bindingDigest }, card.version);
+        await authorise('approvals.approve', card.approval.approvalId, { approvalId: card.approval.approvalId,
+          actionId: card.action.binding.actionId, bindingDigest: card.action.bindingDigest }, card.version);
       }
-      await vi.waitFor(async () => {
+      await waitUntil('child round finished', async () => {
         const view = await activity();
         expect(update?.chat).toEqual(view.chat);
         expect(view.round.attemptId).not.toBe(original.target.round.attemptId);
@@ -752,12 +888,15 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
         const resource = view.resources.find((r: any) => r.resource.subagentId === original.subagentId);
         expect(resource.resource.target.round).toEqual(original.target.round);
         if (driver === 'codex') {
-          const rows = db!.prepare("SELECT value_json FROM current_rows WHERE domain='budget.usage' AND value_json->>'$.child'=1").all();
-          expect(rows.map(r => JSON.parse(String(r.value_json)))).toMatchObject([{ parentInclusion: 'unknown', reading: { tokens: { output: 5 } } }]);
+          const ledger: any = await client.query({ protocolMajor: 1, commandId: randomUUID(), method: 'budget.read', target: world,
+            params: { ...scope, accountRef, includeAccountLimits: true, consumptionId: 'round/' + original.target.round.attemptId } } as any);
+          expect(ledger.consumption.usage).toMatchObject([{ parentInclusion: 'unknown', reading: { tokens: { output: 5 } } }]);
         }
         if (driver === 'claude') {
-          const usage = db!.prepare("SELECT value_json FROM current_rows WHERE domain='budget.usage' AND value_json->>'$.reading.model'='fixture-child-model'").get();
-          expect(JSON.parse(String(usage?.value_json))).toMatchObject({ child: true, parentInclusion: 'unknown', reading: { tokens: { input: 6, output: 2 } } });
+          const ledger: any = await client.query({ protocolMajor: 1, commandId: randomUUID(), method: 'budget.read', target: world,
+            params: { ...scope, accountRef, includeAccountLimits: true, consumptionId: 'round/' + original.target.round.attemptId } } as any);
+          expect(ledger.consumption.usage).toContainEqual(expect.objectContaining({ parentInclusion: 'unknown',
+            reading: expect.objectContaining({ model: 'fixture-child-model', tokens: { input: 6, output: 2 } }) }));
         }
         if (driver !== 'agy') expect(resource.end).toMatchObject({ kind: 'terminal', outcome: 'completed' });
         else {
@@ -767,32 +906,29 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
           const answers = readFileSync(join(root, 'late-permission'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
           expect(answers).toMatchObject([{ id: 222, result: { outcome: { optionId: 'yes' } } }, { id: 223, result: { outcome: { optionId: 'yes' } } }]);
         }
-      }, { timeout: 10000 });
+      }, { timeoutMs: 10_000, files: [join(root, 'late-permission')] });
       return;
     }
     if (scenario === 'waiting-tool') {
       const targetRole = role('pm');
-      const activity = async () => {
-        const snapshot: any = await client.query({ protocolMajor: 1, commandId: randomUUID(), method: 'activity.query',
-          target: world, params: { roleId: targetRole.roleId } } as any);
-        return snapshot.events.find((e: any) => e.kind === 'activity.roleSnapshot').data;
-      };
+      const activity = () => roleView(targetRole);
       await select(targetRole, accountRef);
       await cmd('conversation.send', world, { ...scope, workspace, recipients: [targetRole], mentions: [targetRole],
         messageId: 'tool-mail', conversationId: 'shell', body: 'start a background shell' });
       const live = { kind: 'tool', requestId: 'shell-1', state: 'live' };
-      await vi.waitFor(async () => expect((await activity()).blockingCalls).toContainEqual(expect.objectContaining(live)), { timeout: 8000 });
+      await waitUntil('live tool call', async () => expect((await activity()).blockingCalls).toContainEqual(expect.objectContaining(live)), { timeoutMs: 8_000 });
       const receipt = await cmd('wakeups.wait', targetRole, { scope, waitId: 'shell', conversationId: 'shell',
         condition: { kind: 'deadline', atMs: Date.now() } });
       expect(receipt.result.round).toMatchObject({ role: targetRole });
-      await vi.waitFor(() => expect(existsSync(join(root, 'parent-interrupted'))).toBe(true));
-      await vi.waitFor(async () => {
+      const interruptedFlag = join(root, 'parent-interrupted');
+      await waitUntil('parent interrupted witness', () => expect(existsSync(interruptedFlag)).toBe(true), { files: [interruptedFlag] });
+      await waitUntil('waiting idle after interrupt', async () => {
         const view = await activity();
         expect(view.attemptState).toBe('idle');
         expect(view.terminalSourceId).toBeTruthy();
         expect(view.blockingCalls).toContainEqual(expect.objectContaining(live));
-      }, { timeout: 8000 });
-      expect(terminalState(receipt.result.round.attemptId)).toBe('interrupted');
+      }, { timeoutMs: 8_000 });
+      expect((await terminalState(targetRole, receipt.result.round.attemptId))?.state).toBe('interrupted');
       const wake = () => client.query({ protocolMajor: 1, commandId: randomUUID(), method: 'wakeups.status', target: targetRole,
         params: { waitId: 'shell' } } as any) as Promise<any>;
       expect((await wake()).occurrences).toMatchObject([{ status: 'pending' }]);
@@ -800,22 +936,22 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
       process.kill(pid, 0);
       await cmd('conversation.send', world, { ...scope, workspace, recipients: [targetRole], mentions: [targetRole],
         messageId: 'owner-followup', conversationId: 'shell', body: 'check the running shell' });
-      await vi.waitFor(async () => {
+      await waitUntil('owner followup completes', async () => {
         const next = await activity();
         expect(next.round.attemptId).not.toBe(receipt.result.round.attemptId);
         expect(next.terminalSourceId).toBeTruthy();
         expect(next.blockingCalls).toContainEqual(expect.objectContaining(live));
-      }, { timeout: 8000 });
+      }, { timeoutMs: 8_000 });
       expect((await wake()).occurrences).toMatchObject([{ status: 'pending' }]);
       process.kill(pid, 'SIGTERM');
-      await vi.waitFor(async () => {
+      await waitUntil('waiting occurrence dispatched', async () => {
         const [occurrence] = (await wake()).occurrences;
         expect(occurrence.status).toBe('dispatched');
         const successor = await activity();
         expect(successor.round).toEqual(occurrence.round);
         expect(successor.terminalSourceId).toBeTruthy();
         expect(successor.blockingCalls).not.toContainEqual(expect.objectContaining(live));
-      }, { timeout: 10000 });
+      }, { timeoutMs: 10_000 });
       expect(errors).toEqual([]);
       return;
     }
@@ -824,11 +960,12 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
         condition: { kind: 'deadline', atMs: Date.now() + 120000 } });
       expect(registered.result.round).toEqual(round);
     };
+    const query = (method: string, target: typeof world, params: object) => client.query({ protocolMajor: 1,
+      commandId: randomUUID(), method, target, params } as any);
     if (['agy-load','wait-exited','wait-resident','concurrent','clock-race'].includes(scenario)) {
-      await proveWaitRecovery(scenario, { world, scope, workspace, root, hosts, db, cmd, accountRef, driver, async activity(roleId) {
-        const page: any = await client.query({ protocolMajor: 1, commandId: randomUUID(), method: 'activity.query', target: world, params: { roleId } } as any);
-        return page.events.find((e: any) => e.kind === 'activity.roleSnapshot').data;
-      }, unblock: launchGate.resolve });
+      await proveWaitRecovery(scenario, { world, scope, workspace, root, hosts, cmd, query, accountRef, driver,
+        activity: roleId => roleView({ ...world, roleId }), unblock: launchGate.resolve,
+        waitUntil, cancelReadyTarget: roleId => cancelReadyTargets.get(roleId) });
       if (scenario === 'clock-race') expect(clockShifted).toBe(true);
       expect(errors).toEqual([]);
       return;
@@ -838,14 +975,17 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
         if (frame.kind === 'discover') yield registration;
       });
       try {
-        await proveWakeups({ world, scope, workspace, root, home, cmd, authorise, hosts, db, accountRef, async restart() {
-          const exited = once(engine!, 'exit');
-          engine!.kill('SIGKILL'); await exited;
-          // The normal supervisor has completed discovery and now registers the original writer.
-          rmSync(join(sockets, macOSLayout.engineSocket(launch)), { force: true });
-          await startEngine([world]);
-          await privateCall('run', {});
-        } });
+        await proveWakeups({ world, scope, workspace, root, home, cmd, query, authorise, hosts, accountRef,
+          waitUntil, activity: roleId => roleView({ ...world, roleId }),
+          consumedCount: attemptId => consumedCounts.get(attemptId) ?? 0,
+          async restart() {
+            const exited = once(engine!, 'exit');
+            engine!.kill('SIGKILL'); await exited;
+            // The normal supervisor has completed discovery and now registers the original writer.
+            rmSync(join(sockets, macOSLayout.engineSocket(launch)), { force: true });
+            await startEngine([world]);
+            await privateCall('run', {});
+          } });
       } finally { await discovery.close(); }
       expect(errors).toEqual([]);
       return;
@@ -857,23 +997,27 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
       } else await select(targetRole, accountRef);
       await cmd('conversation.send', world, { ...scope, workspace, recipients: [targetRole], mentions: [targetRole], messageId: id, conversationId: id, body: 'mail-' + targetRole.roleId });
     }
-    const state = () => db!.prepare("SELECT value_json FROM current_rows WHERE domain IN ('occupancy.attempt','execution.reconnect')").all().map(r => JSON.parse(String(r.value_json)));
     if (driver === 'claude') {
       const host = await originalV2.promise;
       const { round } = host.open.permit.binding;
-      const row = (domain: string, id: string) => JSON.parse(String(db!.prepare('SELECT value_json FROM current_rows WHERE domain=? AND id=?').get(domain, id)?.value_json ?? 'null'));
-      await vi.waitFor(() => expect(row('execution.vendorRound', round.attemptId)).toBeTruthy());
+      const identity = await waitUntil('active host identity and session', async () => {
+        const rec: any = await query('occupancy.recoveryStatus', round.role, {});
+        expect(rec.session?.vendorSessionId).toBeTruthy();
+        const cap: any = await query('occupancy.capacity', local as any, {});
+        const tree = cap.activeTrees.find((t: any) => t.activeRound?.attemptId === round.attemptId);
+        expect(tree).toBeDefined();
+        return tree;
+      });
       const { request } = await privateCall('beginReconnect', { attemptId: round.attemptId });
-      const { identity } = row('execution.send', round.attemptId);
       reconnect = { request, identity: { ...identity, header: request.header, challenge: request.challenge, activeRound: round },
         link: { local, peer: local, engineLaunchId: launch, connectionGeneration: request.header.connectionGeneration } };
       host.child.send({ method: 'reattach', registration, challenge: { ...request, kind: 'driver.handshake' } });
-      await vi.waitFor(() => {
+      await waitUntil('handoff attached and drained', () => {
         expect(errors).toEqual([]);
         expect(handoffFacts).toContain('attached');
         expect(handoffFacts).toContain('driver.accepted');
         expect(readCheckpoint(host).extraReports ?? []).toHaveLength(0);
-      }, { timeout: 5000 });
+      }, { timeoutMs: 5_000 });
       const reply = await cmd('conversation.send', world, { ...scope, workspace, recipients: [round.role], mentions: [round.role],
         conversationId: 'pm', messageId: 'late', body: 'late intervention' });
       expect(reply.error).toBeUndefined();
@@ -883,11 +1027,16 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
       await terminal.promise;
       lookup!();
       expect(await controlled.promise).toMatchObject({ result: { state: 'notSent', sourceRef: requestId } });
-      await vi.waitFor(() => {
-        const intents = db!.prepare("SELECT value_json FROM current_rows WHERE domain='execution.mailIntent'").all().map(r => JSON.parse(String(r.value_json)));
-        expect(intents.some(i => i.round.attemptId !== round.attemptId && i.messageIds.includes('late'))).toBe(true);
-      }, { timeout: 5000 });
-      await vi.waitFor(() => expect(handoffFacts).toContain('retire'));
+      await waitUntil('late mail routed to successor round', async () => {
+        const view = await roleView(round.role);
+        if (view.round?.attemptId && view.round.attemptId !== round.attemptId &&
+            view.openRequest?.messageIds?.includes('late')) return;
+        const ds: any = await query('conversation.deliveryStatus', round.role, { conversationId: 'pm' });
+        const matched = ds.messages?.some((m: any) => m.message.messageId === 'late' && m.round && m.round.attemptId !== round.attemptId) ||
+          ds.processed?.some((p: any) => p.messageId === 'late');
+        expect(matched).toBe(true);
+      }, { timeoutMs: 5_000 });
+      await waitUntil('old host retire', () => expect(handoffFacts).toContain('retire'));
       expect(handoffFacts.filter(f => f === 'driver.roundOpenedV2')).toHaveLength(1);
       expect(errors).toEqual([]);
       return;
@@ -895,36 +1044,43 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
     const sampleDir = join(root, 'host-measurements');
     const leader = role('leader');
     const pmRole = role('pm');
-    const cancelReady = () => db!.prepare("SELECT value_json FROM current_rows WHERE domain='execution.cancelReady' AND value_json ->> '$.target.round.role.roleId'=?").get(leader.roleId);
-    await vi.waitFor(() => expect(cancelReady()).toBeDefined(), { timeout: 10000 });
-    const { target } = JSON.parse(String(cancelReady()!.value_json));
+    const target = await waitUntil('leader cancelReady', () => {
+      const ready = cancelReadyTargets.get(leader.roleId);
+      expect(ready).toBeDefined();
+      return ready;
+    }, { timeoutMs: 10_000 });
     const sendMail = async (key: string, id: string, body: string) => {
       const recipient = role(key);
       expect(await cmd('conversation.send', world, { ...scope, workspace, recipients: [recipient], mentions: [recipient],
         messageId: id, conversationId: key, body })).toMatchObject({ status: 'received' });
     };
     const readLines = (name: string) => existsSync(join(root, name))
-      ? readFileSync(join(root, name), 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
+      ? readFileSync(join(root, name), 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) : [];
+    const steeredFile = join(root, 'steered');
     if (driver === 'codex') {
       await sendMail('leader', 'steer', 'priority ' + 'x'.repeat(135000));
-      await vi.waitFor(() => expect(readLines('steered')[0]?.text).toContain('x'.repeat(135000)), { timeout: 10000 });
+      await waitUntil('steered mail witness', () => expect(readLines('steered')[0]?.text).toContain('x'.repeat(135000)),
+        { timeoutMs: 10_000, files: [steeredFile] });
     }
     const interrupt = await cmd('occupancy.interrupt', leader, { round: target.round });
     expect(interrupt.error).toBeUndefined();
-    await vi.waitFor(() => {
+    const pmFirstAttemptId = await waitUntil('both initial rounds completed', async () => {
       expect(errors).toEqual([]);
-      expect(state().filter(r => r.terminalSourceId), JSON.stringify(state())).toHaveLength(2);
+      const [leadView, pmView] = await Promise.all([roleView(leader), roleView(pmRole)]);
+      expect(leadView.terminalSourceId).toBeTruthy();
+      expect(pmView.terminalSourceId).toBeTruthy();
       expect(existsSync(sampleDir)).toBe(true);
-      const deliveries = state().filter(r => r.binding?.round.role.roleId === pmRole.roleId);
-      expect(deliveries[0].inputState).toBe('consumed');
-      const reply = db!.prepare("SELECT value_json FROM current_rows WHERE domain='occupancy.interrupt'").get();
-      expect(JSON.parse(String(reply?.value_json)).terminal).toBeTruthy();
-    }, { timeout: 15000, interval: 100 });
-    expect(terminalState(target.round.attemptId)).toBe('interrupted');
+      const pmDelivery: any = await query('conversation.deliveryStatus', pmRole, { conversationId: 'pm' });
+      expect(pmDelivery.processed.some((p: any) => p.messageId === 'pm') ||
+        pmDelivery.messages.some((m: any) => m.message.messageId === 'pm' && m.state === 'consumed')).toBe(true);
+      const intr: any = await query('occupancy.interruptStatus', leader, { attemptId: target.round.attemptId });
+      expect(intr.terminal).toBeTruthy();
+      return pmView.round.attemptId as string;
+    }, { timeoutMs: 15_000, files: [sampleDir] });
+    expect((await terminalState(leader, target.round.attemptId))?.state).toBe('interrupted');
     if (driver === 'codex') {
       // This turn saw only a user echo, a steer receipt and an interrupted terminal.
-      expect(db.prepare(`SELECT 1 FROM current_rows WHERE domain='execution.report'
-        AND value_json->>'$.fact.kind'='driver.consumed' AND value_json->>'$.fact.target.round.attemptId'=?`).get(target.round.attemptId)).toBeUndefined();
+      expect(consumedCounts.get(target.round.attemptId) ?? 0).toBe(0);
     }
     const shared = [...hosts.values()];
     expect(shared).toHaveLength(2);
@@ -949,49 +1105,70 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
     const leadHost = shared.find(h => h.seat.role.roleId === leader.roleId)!;
     const pmHost = shared.find(h => h.seat.role.roleId === pmRole.roleId)!;
     await release({ ...leadHost.seat, tree: leadHost.tree });
+    hub.bump();
     expect(pmHost.child.connected).toBe(true);
     expect(forgotten).toEqual([]);
     writeFileSync(join(bin, 'partial-sample'), '');
     await sendMail('pm', 'second', 'callbacks');
-    const actions = () => db!.prepare("SELECT value_json FROM current_rows WHERE domain='approvals.action'").all().map(r => JSON.parse(String(r.value_json)));
-    await vi.waitFor(() => expect(actions()).toHaveLength(1), { timeout: 10000 });
+    const card = await waitUntil('pm approval card pending', async () => {
+      const { items } = await query('inbox.list', world, {}) as { items: InboxItem[] };
+      const pending = items.find(i => (i.kind === 'approval' || i.kind === 'execution.permissionPending') && i.status === 'open');
+      expect(pending).toBeDefined();
+      const read: any = await query('approvals.read', world, { approvalId: 'approval/' + pending!.sourceId });
+      expect(read.approval.state).toBe('pending');
+      return read;
+    }, { timeoutMs: 10_000, files: [join(root, 'permission-replies'), join(root, 'vendor-inputs')] });
     expect(readLines('permission-replies')).toMatchObject([{ id: 101, result: driver === 'codex' ? { decision: 'accept' } : { outcome: { optionId: 'yes' } } }]);
     const pmInputs = readLines('vendor-inputs').filter(r => r.body.self.roleId === pmRole.roleId);
     expect(pmInputs).toHaveLength(2);
     const inventory = join(deviceInventoryRoot(root, local.instanceId), 'host-pool', inventoryKey([local.deviceId]));
     const allocations = () => readdirSync(inventory).filter(n => n.endsWith('.json')).map(n => JSON.parse(readFileSync(join(inventory, n), 'utf8')));
-    await vi.waitFor(() => expect(allocations().find(r => r.tree.launchId === pmHost.tree.launchId)?.state).toBe('hot'));
+    await waitUntil('pm host warm/hot state', () => expect(allocations().find(r => r.tree.launchId === pmHost.tree.launchId)?.state).toBe('hot'), { files: [inventory] });
     expect(pmInputs[1]).toMatchObject({ thread: pmInputs[0].thread, pid: pmInputs[0].pid });
-    const action = actions()[0];
-    const approvalId = 'approval/' + action.binding.actionId;
-    const card: any = await client.query({ protocolMajor: 1, commandId: randomUUID(), method: 'approvals.read', target: world, params: { approvalId } } as any);
-    expect(card.approval.state).toBe('pending');
-    await authorise('approvals.approve', approvalId, { approvalId, actionId: action.binding.actionId, bindingDigest: action.bindingDigest }, card.version);
-    await vi.waitFor(() => expect(state().filter(r => r.terminalSourceId)).toHaveLength(3), { timeout: 10000 });
+    await authorise('approvals.approve', card.approval.approvalId, { approvalId: card.approval.approvalId,
+      actionId: card.action.binding.actionId, bindingDigest: card.action.bindingDigest }, card.version);
+    const pmSecondAttemptId = await waitUntil('pm second round terminal', async () => {
+      const view = await roleView(pmRole);
+      expect(view.round.attemptId).not.toBe(pmFirstAttemptId);
+      expect(view.terminalSourceId).toBeTruthy();
+      return view.round.attemptId as string;
+    }, { timeoutMs: 10_000, files: [join(root, 'permission-replies')] });
     expect(readLines('permission-replies').map(r => r.id)).toEqual([101, 102]);
     expect(readLines('permission-replies')[1].result).toEqual(driver === 'codex' ? { decision: 'accept' } : { outcome: { outcome: 'selected', optionId: 'yes' } });
     if (driver === 'agy') {
       await sendMail('pm', 'failure', 'provider error');
-      await vi.waitFor(() => expect(db!.prepare("SELECT value_json FROM current_rows WHERE domain='execution.report' AND value_json->>'$.fact.error.code'='VENDOR_ERROR'").get()).toBeDefined(), { timeout: 10000 });
-      expect(state().filter(r => r.terminalSourceId)).toHaveLength(4);
+      await waitUntil('agy VENDOR_ERROR terminal', async () => {
+        const view = await roleView(pmRole);
+        expect(view.round.attemptId).not.toBe(pmSecondAttemptId);
+        expect(view.terminalSourceId).toBeTruthy();
+        const term = await terminalState(pmRole, view.round.attemptId);
+        expect(term?.error?.code).toBe('VENDOR_ERROR');
+      }, { timeoutMs: 10_000 });
     }
     await release({ ...pmHost.seat, tree: pmHost.tree });
-    await vi.waitFor(() => expect(forgotten).toEqual(registrations));
+    hub.bump();
+    await waitUntil('forgotten registrations cleared', () => expect(forgotten).toEqual(registrations));
     expect(registrations).toHaveLength(1);
     // Cancel the newly reserved seat while development registration is in flight, before the tree opens.
     cancelAllocation = true;
     const newRole = role('raw');
     if (directSelection) await select(newRole);
     else await select(newRole, accountRef);
+    const budgetBeforeCancel: any = await query('budget.read', world, { ...scope, accountRef, includeAccountLimits: true });
     await sendMail('raw', 'cancelled-allocation', 'close before open');
-    await vi.waitFor(() => {
+    await waitUntil('cancelled allocation released without permit use', async () => {
       expect(registrations.length).toBeGreaterThan(1);
       expect(forgotten).toContain(registrations[1]);
       expect(allocations().every(r => r.state === 'released')).toBe(true);
-      const cancelled = state().find(r => r.binding?.round.role.roleId === newRole.roleId);
-      expect(cancelled?.state).toBe('released');
-      expect(db!.prepare("SELECT 1 FROM current_rows WHERE domain='budget.permitUse' AND value_json->>'$.attemptId'=?").get(cancelled.binding.round.attemptId)).toBeUndefined();
-    }, { timeout: 10000 });
+      const rounds: any = await query('conversation.readRounds', newRole, {});
+      expect(rounds.rounds).toHaveLength(1);
+      expect(rounds.rounds[0].state).toBe('released');
+      const cancelledId = rounds.rounds[0].round.attemptId;
+      const b: any = await query('budget.read', world, { ...scope, accountRef, includeAccountLimits: true, consumptionId: 'round/' + cancelledId });
+      expect(b.world.reserved).toBe(0);
+      expect(b.world.used).toBe(budgetBeforeCancel.world.used);
+      expect(b.consumption?.postings ?? []).toEqual([]);
+    }, { timeoutMs: 10_000, files: [inventory] });
   } finally {
     if (clockShifted) vi.mocked(Date.now).mockRestore();
     launchGate.resolve();
@@ -1017,6 +1194,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
         }));
       }
       finally {
+        worldAbort?.abort();
         spawnedTrees.delete(local.instanceId);
         server.close();
         db?.close();

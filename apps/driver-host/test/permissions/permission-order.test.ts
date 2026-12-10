@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import { executionDigest, type ExecutionFrame } from '@rawdesk/contracts/harness';
 import { vendorAdapter } from '../../src/vendor-adapter.js';
-import { device, header, setup } from '../stage-2/task-7/fixtures.js';
+import { device, header, setup } from '../sessions/fixtures.js';
 
 it('reports and closes each permission in order when two arrive in one ACP read on a closed approval channel', async () => {
   const { tree, round, permit, open } = setup('editor', 'fixture');

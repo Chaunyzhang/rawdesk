@@ -6,20 +6,19 @@
   "status": "enforced",
   "owner": "F11",
   "b": {
-    "path": "scripts/test-3f-performance.mjs",
-    "name": "U03"
+    "path": "apps/engine/test/performance/first-page-and-delivery-work.test.ts",
+    "name": "first-page and idle-delivery work bounds > creates a world and serves the five initial reads with bounded SQLite work and minimal schema closure"
   },
-  "assertion": "新增，快测一冷，验证真实五读均完成且总耗时 ≤300 ms。",
-  "d": "测速（apps/supervisor/test/stage-3/slice-i14/performance.slice.test.ts），每批新世界对照五种返回和分段时刻。",
+  "assertion": "验证 organization.json 校验闭包不含 harness.json，且新建世界与首页五读按有界语句数和零历史表扫描完成，毫秒仅记录不设限。",
+  "d": "多进程切片（apps/supervisor/test/stage-3/slice-i14/performance.slice.test.ts），验证真实进程建世界与首页五读完备、只读查询计划无全表扫描，毫秒仅记录。",
   "f": {
     "status": "待原现场核验",
     "evidence": null,
-    "required": "原机建世界提交、首页五次首次返回和分段时间。"
+    "required": "原机建世界提交、首页五次首次返回和工作量读数。"
   },
   "applicableFrom": "184d375",
   "proof": {
-    "red": "c1fa5ab 同一创建及五读在其原夹具实测 376.35 ms。f3d75da 的独立构建恢复同一 organization→harness 反引后，B 快测 392.71 ms，退出 2。",
-    "green": "F11 主线合入 f280e38（原 i14 628763e；候选 4ad2bf5+F11 实测冷 258.95 ms / 4eecf60 收口基线快测中位 253.14 ms <= 300 ms）：持久化创建回执与引擎接收号一致，三批切片与 confirm 口径冻结在 4eecf60 通过。 Stage-3G G02/G16（G18 合入前 int2）：按 Stage-3G 五读/RAW 默认世界口径与协调 500 复验；performance-health.json 切换为 s3g-s3（cdd3b983），由 scripts/test-3f-performance.mjs 调对照树自身脚本与 vitest 完成 confirm 对照通过。",
-    "capture": "apps/supervisor/test/stage-3/slice-i14/performance-quick.json"
+    "red": "c1fa5ab 同一创建及五读在旧 organization→harness 反引下退化（f3d75da 复现反引后编译超范围导致快测失败）。",
+    "green": "当前纯逻辑 B 用例（first-page-and-delivery-work.test.ts）与 D 切片（performance.slice.test.ts）证明 organization.json schemaFiles 仅含组织闭包不含 harness.json，新建世界与首页五读在 0 与 80 条历史消息下语句数与返回行数保持一致且零历史表全扫。"
   }
 }

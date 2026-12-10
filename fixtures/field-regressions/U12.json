@@ -6,8 +6,8 @@
   "status": "enforced",
   "owner": "F08",
   "b": {
-    "path": "apps/driver-host/test/stage-3/task-3f-08/field.test.ts",
-    "name": "U12 attributes vendor receipts only to the acknowledged input across Claude, Codex and Agy and leaves unacknowledged writes pending"
+    "path": "apps/driver-host/test/sessions/vendor-receipts-and-speech.test.ts",
+    "name": "attributes vendor receipts only to the acknowledged input across Claude, Codex and Agy and leaves unacknowledged writes pending"
   },
   "assertion": "新增，逐家给单条可归因回执，只有该输入被标收到，单有写入仍未知。",
   "d": "厂商（apps/supervisor/test/slice-i16/{claude,codex,agy}.slice.test.ts），真宿主分别走三家受控协议的接收回执。",

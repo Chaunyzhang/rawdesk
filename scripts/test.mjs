@@ -266,7 +266,7 @@ async function runB(values) {
   const noSlice = Boolean(values['no-slice']);
   try {
     const commonSet = new Set([...commonTests, localProof]);
-    const { projects, fields, quick, selectedSet, runCargo, needsFixtures } = await timed('summary', () => {
+    const { projects, fields, selectedSet, runCargo, needsFixtures } = await timed('summary', () => {
       const tree = git(['rev-parse', '--verify', '--end-of-options', values.changed + '^{tree}']).trim();
       const files = changedFiles(tree);
       const workspace = workspaceProjects();
@@ -360,7 +360,6 @@ async function runB(values) {
       }).catch(error => errors.push(part + ' ' + error.message));
     }
     await timed('summary', () => checkFieldResults(fields, results)).catch(error => errors.push(error.message));
-    if (quick) console.log('U03/U14：毫秒快测不在 B 跑，干活量判定另有测速改写单');
   } catch (error) { errors.push(error.message); }
   finally {
     if (ctx) await timed('summary', () => ctx.close());
