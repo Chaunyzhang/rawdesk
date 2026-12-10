@@ -78,7 +78,7 @@ it('differences raw thread totals across turns, restores the checkpoint, and lea
   expect(early).not.toHaveProperty('reading');
 });
 
-it('keeps the interrupted round and its late command result on the original pair', () => {
+it('keeps the interrupted round, declined tool, and late command result on their original rounds', () => {
   const samples = stream('late-item');
   const { driver } = rig('sample-2');
   const records = samples.flatMap((f, i) => driver.observe(f, { ...evidence, sequence: i + 1 }));
@@ -86,6 +86,8 @@ it('keeps the interrupted round and its late command result on the original pair
     'driver.toolResult', 'driver.terminal', 'driver.toolResult']);
   expect(records[1]).toMatchObject({ state: 'interrupted', target: { vendorRoundId: 'sample-3' } });
   expect(records[1]).not.toHaveProperty('reading');
+  expect(records[3]).toMatchObject({ kind: 'driver.toolResult', toolCallId: 'sample-4', target: { vendorRoundId: 'sample-5' } });
+  expect(JSON.parse((records[3] as { body: string }).body)).toMatchObject({ status: 'declined' });
   expect(records[4]).toMatchObject({ state: 'completed', target: { vendorRoundId: 'sample-5' } });
   expect(records[5]).toMatchObject({ target: { vendorRoundId: 'sample-3' }, toolCallId: 'sample-1' });
   for (const r of records) expect(getValidator()(r)).toBe(true);
@@ -140,7 +142,7 @@ it('sends only the verified intent, marks steer accepted and claims interrupt on
   const send = frame(t, { kind: 'intervene', inputs: [mail] });
   grant(send);
   vi.mocked(io.request).mockResolvedValue({ result: { turnId: 'one' }, evidence });
-  await expect(driver.execute({ ...send, parameterDigest: 'wrong' })).rejects.toThrow();
+  await expect(driver.execute({ ...send, parameterDigest: 'wrong' })).rejects.toThrow('ACCESS_DENIED');
   await driver.execute(send);
   expect(io.request).toHaveBeenCalledWith('turn/steer', expect.objectContaining({ expectedTurnId: 'one' }), header.requestId);
   expect(reports.map(r => r.kind)).toEqual(['driver.accepted']);
@@ -171,7 +173,7 @@ it('answers an unlisted or expired permission once on its original numeric RPC i
     await driver.execute(f);
     expect(io.respond).toHaveBeenCalledWith(0, { decision: basis === 'expired' ? 'decline' : 'accept' });
     expect(driver.observe(resolved!, evidence)).toMatchObject([{ kind: 'driver.activity', body: expect.stringContaining('serverRequest/resolved') }]);
-    await expect(driver.execute(f)).rejects.toThrow();
+    await expect(driver.execute(f)).rejects.toThrow('Codex request no longer matches');
     expect(io.respond).toHaveBeenCalledOnce();
   }
 });
@@ -183,8 +185,8 @@ it('declines only unanswered permissions when the original peer disconnects', as
   const sent = ask(0, 'item/commandExecution/requestApproval');
   const command = ask(1, 'item/commandExecution/requestApproval');
   const permission = ask(2, 'item/permissions/requestApproval');
-  const [form] = driver.observe({ id: 3, method: 'item/tool/requestUserInput', params: { ...params,
-    questions: [{ id: 'answer', question: 'Name?' }] } }, evidence) as [FormPending];
+  const [, form] = driver.observe({ id: 3, method: 'mcpServer/elicitation/request', params: { threadId: 'thread', turnId: 'turn',
+    mode: 'form', message: 'Name?', requestedSchema: { type: 'object', properties: { answer: { type: 'string' } } } } }, evidence) as [unknown, FormPending];
   const f = frame(sent.target, { kind: 'permissionReply', actionId: 'action', toolCallId: sent.toolCallId,
     basis: 'notListed', decision: 'allow' }, sent.vendorRequestId, sent.parameterDigest);
   grant(f, { permission: { basis: 'notListed', request: sent } });
@@ -196,21 +198,23 @@ it('declines only unanswered permissions when the original peer disconnects', as
   const answer = frame(form.target, { kind: 'formReply', answers: [{ fieldId: 'answer', text: 'ok' }] }, form.vendorRequestId, form.parameterDigest);
   grant(answer, { form });
   await driver.execute(answer);
-  expect(io.respond).toHaveBeenLastCalledWith(3, { answers: { answer: { answers: ['ok'] } } });
+  expect(io.respond).toHaveBeenLastCalledWith(3, { action: 'accept', content: { answer: 'ok' }, _meta: null });
 });
 
-it('keeps a secret as a field name until the trusted reply and preserves ordinary option ids', async () => {
+it('keeps a secret form field name until the trusted reply and rejects non-secret requestUserInput questions', async () => {
   const { driver, grant, io } = rig('thread');
   const [form] = driver.observe({ id: 'q', method: 'item/tool/requestUserInput', params: { threadId: 'thread', turnId: 'turn',
-    questions: [{ id: 'secret', question: 'private label', isSecret: true }, { id: 'color', question: 'color?',
-      isSecret: false, options: [{ label: 'red' }] }] } }, evidence) as [FormPending];
+    questions: [{ id: 'secret', question: 'private label', isSecret: true }] } }, evidence) as [FormPending];
   expect(getValidator()(form)).toBe(true);
   expect(JSON.stringify(form)).not.toContain('private label');
-  const f = frame(form.target, { kind: 'formReply', answers: [{ fieldId: 'secret', credentialRef: 'vault/ref' },
-    { fieldId: 'color', optionId: 'red' }] }, form.vendorRequestId, form.parameterDigest);
+  const f = frame(form.target, { kind: 'formReply', answers: [{ fieldId: 'secret', credentialRef: 'vault/ref' }] },
+    form.vendorRequestId, form.parameterDigest);
   grant(f, { form });
   await driver.execute(f);
-  expect(io.respond).toHaveBeenCalledWith('q', { answers: { secret: { answers: ['private-value'] }, color: { answers: ['red'] } } });
+  expect(io.respond).toHaveBeenCalledWith('q', { answers: { secret: { answers: ['private-value'] } } });
+  expect(driver.observe({ id: 'non-secret', method: 'item/tool/requestUserInput', params: { threadId: 'thread', turnId: 'turn',
+    questions: [{ id: 'color', question: 'color?', isSecret: false, options: [{ label: 'red' }] }] } }, evidence).every(r => r.kind === 'driver.activity')).toBe(true);
+  expect(io.finishRequest).toHaveBeenCalledWith('non-secret', { error: { code: -32601, message: 'Unsupported Codex request: item/tool/requestUserInput' } });
 });
 
 it('uses only global MCP names for disable overrides and reports unmeasured child capabilities as unknown', async () => {
@@ -384,21 +388,6 @@ it('accepts a reused form request ID after the original turn has ended', () => {
   expect(ask('second')).toMatchObject([{ kind: 'driver.formPending', target: target('t', 'second') }]);
 });
 
-it('preserves the question header and sends other text under the original vendor question ID', async () => {
-  const { driver, io, grant } = rig('t');
-  const [form] = driver.observe({ id: 0, method: 'item/tool/requestUserInput', params: { threadId: 't', turnId: 'one',
-    questions: [{ id: 'color', header: 'Palette', question: 'Which color?', isOther: true, options: [{ label: 'Red' }] },
-      { id: 'color.other', question: 'Separate question' }] } }, evidence);
-  if (form?.kind !== 'driver.formPending') throw Error('missing form');
-  expect(form.fields).toMatchObject([{ fieldId: 'color', kind: 'choice', label: 'Palette — Which color?' },
-    { kind: 'text', label: expect.stringContaining('其他') }, { fieldId: 'color.other' }]);
-  const reply = frame(form.target, { kind: 'formReply', answers: [{ fieldId: form.fields[1]!.fieldId, text: 'Teal' },
-    { fieldId: 'color.other', text: 'Independent' }] }, form.vendorRequestId, form.parameterDigest);
-  grant(reply, { form });
-  await driver.execute(reply);
-  expect(io.respond).toHaveBeenCalledWith(0, { answers: { color: { answers: ['Teal'] }, 'color.other': { answers: ['Independent'] } } });
-});
-
 it('publishes contract window readings for queries and sparse notifications with the original basis', async () => {
   const { driver, io, host, reports } = rig('t');
   vi.mocked(host.activeTurn).mockReturnValue({ target: target('t', 'one'), consumptionId: 'c' });
@@ -441,14 +430,4 @@ it('advertises approval as observed only for the measured reference runtime', ()
   expect(codexCapabilities(runtime, 'init').features.preExecutionApproval)
     .toEqual({ state: 'observedOnly', sourceRef: 'fixtures/provider-streams/codex/README.md' });
   expect(codexCapabilities({ ...runtime, actualExecutableVersion: 'unmeasured' }, 'init').features.preExecutionApproval).toBeUndefined();
-});
-
-it('keeps a declined Codex tool separate from the terminals of the two recorded turns', () => {
-  const { driver } = rig('sample-2');
-  const frames = stream('late-item');
-  const reports = frames.map((f, i) => driver.observe(f, { ...evidence, sequence: i + 1 }));
-  expect(reports[1]).toMatchObject([{ kind: 'driver.terminal', state: 'interrupted', target: { vendorRoundId: 'sample-3' } }]);
-  expect(reports[3]).toMatchObject([{ kind: 'driver.toolResult', toolCallId: 'sample-4', target: { vendorRoundId: 'sample-5' } }]);
-  expect(JSON.parse((reports[3]![0] as { body: string }).body)).toMatchObject({ status: 'declined' });
-  expect(reports[4]).toMatchObject([{ kind: 'driver.terminal', state: 'completed', target: { vendorRoundId: 'sample-5' } }]);
 });

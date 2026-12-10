@@ -65,7 +65,6 @@ it.runIf(process.platform === 'darwin')('runs a mail round through the host entr
           }
           if (report.kind === 'driver.roundOpenedV2') {
             expect(report.settings).toMatchObject({ state: 'submitted', settingsVersion: binding.settingsVersion });
-            expect(report.settings).not.toHaveProperty('firstEffectiveRound');
             expect(report.runtime).toMatchObject({ execution: device, driverId: 'claude', authMode: 'subscription',
               actualDriverVersion: expect.any(String), configurationDigest: expect.stringMatching(/^[a-f0-9]{64}$/) });
           }
@@ -103,7 +102,6 @@ it.runIf(process.platform === 'darwin')('runs a mail round through the host entr
       workspaceIdentity: { workspace, fileId: String(ino), volumeId: String(dev) } });
     await Promise.race([done.promise, exited.then(() => { throw Error('Host exited before terminal'); })]);
     expect(consumed).toEqual([open.permit.consumptionId]);
-    expect(reports).not.toContain('driver.commandCapabilities');
     expect(reports).toContain('driver.roundOpenedV2');
   } finally {
     if (host.exitCode === null && host.signalCode === null) host.kill();

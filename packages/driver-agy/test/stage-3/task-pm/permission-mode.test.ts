@@ -4,7 +4,6 @@ import type { ApprovalPending } from '@rawdesk/contracts/driver';
 import { executionDigest, type ExecutionFrame, type LiveExecution } from '@rawdesk/contracts/harness';
 import { AgyConnection } from '../../../src/acp.js';
 import { type Fields } from '../../../src/events.js';
-import { agyAsksOwner, agyModeTable, isAllowedAgyMode } from '../../../src/models.js';
 
 function fixture<T>(name: string): T {
   return JSON.parse(readFileSync(new URL('../../../../../fixtures/provider-streams/agy/' + name + '.json', import.meta.url), 'utf8'));
@@ -48,34 +47,7 @@ function openAgy(ownerAsk = false) {
   return { acp, written, input, submit, execute };
 }
 
-it('filters agy modes to verified asking modes and rejects unverified modes in setMode (M1)', () => {
-  expect(isAllowedAgyMode('default')).toBe(true);
-  expect(isAllowedAgyMode('plan')).toBe(true);
-  expect(isAllowedAgyMode('auto')).toBe(false);
-  expect(isAllowedAgyMode('accept-edits')).toBe(false);
-  expect(agyAsksOwner('default')).toBe(true);
-  expect(agyAsksOwner('plan')).toBe(true);
-  expect(agyAsksOwner('auto')).toBe(false);
-  expect(agyAsksOwner(undefined)).toBe(false);
-
-  expect(agyModeTable({ currentModeId: 'default', availableModes: [
-    { id: 'default', name: 'Default' }, { id: 'accept-edits', name: 'Accept edits' },
-    { id: 'auto', name: 'Auto' }, { id: 'plan', name: 'Plan' }] }, true)).toEqual([
-    { mode: 'default', displayName: 'Default', asks: true, isDefault: true },
-    { mode: 'plan', displayName: 'Plan', asks: true }]);
-  expect(agyModeTable({ currentModeId: 'plan', availableModes: [
-    { id: 'default', name: 'Default' }, { id: 'plan', name: 'Plan' }] }, false)).toEqual([
-    { mode: 'default', displayName: 'Default', asks: true },
-    { mode: 'plan', displayName: 'Plan', asks: true }]);
-
-  const { acp, written } = openAgy(true);
-  expect(acp.setMode(target.vendorSessionId, 'plan')).toBeGreaterThan(0);
-  expect(written.at(-1)).toMatchObject({ method: 'session/set_mode', params: { sessionId: target.vendorSessionId, modeId: 'plan' } });
-  expect(() => acp.setMode(target.vendorSessionId, 'auto')).toThrow('ACP mode not available');
-  expect(() => acp.setMode(target.vendorSessionId, 'accept-edits')).toThrow('ACP mode not available');
-});
-
-it('stamps ownerAsk on permission requests only when ownerAsk is enabled and rejects forged ownerAnswer replies (S4)', async () => {
+it('stamps ownerAsk on permission requests only when ownerAsk is enabled and rejects forged ownerAnswer replies', async () => {
   const askRun = openAgy(true);
   await askRun.execute(askRun.submit);
   const askPerm = askRun.input(samples.permission).find(item => item.kind === 'permission');

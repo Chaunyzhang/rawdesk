@@ -78,29 +78,17 @@ export interface CodexHost {
 }
 
 type Pending = { id: RpcId; method: string; params: Fields; report: ApprovalPending | FormPending;
-  otherQuestions: Map<string, string>; sent?: boolean; closed?: boolean };
+  sent?: boolean; closed?: boolean };
 const permissionMethods = new Set(['item/commandExecution/requestApproval', 'item/fileChange/requestApproval', 'item/permissions/requestApproval']);
 
-function requestedFields(p: Fields, otherQuestions: Map<string, string>): RequestedField[] {
+// Secret questions are still consumed via item/tool/requestUserInput; Codex's built-in non-secret UI prompt is disabled.
+function requestedFields(p: Fields): RequestedField[] {
   if (!Array.isArray(p.questions) || !p.questions.length) throw Error('Missing Codex questions');
-  const questions = p.questions.map(fields);
-  const ids = new Set(questions.map(q => string(q.id)));
-  return questions.flatMap((q): RequestedField[] => {
+  return p.questions.map(raw => {
+    const q = fields(raw);
     const fieldId = string(q.id);
-    if (q.isSecret === true) return [{ kind: 'secret', fieldId, label: fieldId }];
-    const label = [q.header, string(q.question)].filter(Boolean).join(' — ');
-    if (!Array.isArray(q.options) || !q.options.length) return [{ kind: 'text', fieldId, label }];
-    const options = q.options.map(o => {
-      const option = fields(o);
-      return { optionId: string(option.label), label: [option.label, option.description].filter(Boolean).join(' — ') };
-    });
-    const choice: RequestedField = { kind: 'choice', fieldId, label, options: [options[0]!, ...options.slice(1)] };
-    if (!q.isOther) return [choice];
-    let otherId = fieldId + '.other';
-    while (ids.has(otherId)) otherId += '.other';
-    ids.add(otherId);
-    otherQuestions.set(otherId, fieldId);
-    return [choice, { kind: 'text', fieldId: otherId, label: label + '（其他）' }];
+    if (q.isSecret !== true) throw Error('Unsupported non-secret Codex question');
+    return { kind: 'secret', fieldId, label: fieldId };
   });
 }
 
@@ -237,12 +225,11 @@ export class CodexAppServer implements TrustedExecutionPort {
       const vendorRequestId = JSON.stringify(id);
       const parameterDigest = createHash('sha256').update(canonicalJson({ method, params: p })).digest('hex');
       const base = { vendorRequestId, parameterDigest, target: binding.target, header: evidence.header, sourceRef: evidence.sourceRef };
-      const otherQuestions = new Map<string, string>();
       let report: ApprovalPending | FormPending;
       if (method === 'item/tool/requestUserInput' || method === 'mcpServer/elicitation/request') {
         let questions: RequestedField[] | undefined;
         try {
-          questions = method === 'item/tool/requestUserInput' ? requestedFields(p, otherQuestions) : elicitedFields(p);
+          questions = method === 'item/tool/requestUserInput' ? requestedFields(p) : elicitedFields(p);
         } catch {
           return this.unsupported(frame, evidence, binding.target);
         }
@@ -257,7 +244,7 @@ export class CodexAppServer implements TrustedExecutionPort {
         if (prior.report.parameterDigest !== parameterDigest) throw Error('Codex reused a live request id');
         return [];
       }
-      this.pending.set(vendorRequestId, { id, method, params: p, report, otherQuestions });
+      this.pending.set(vendorRequestId, { id, method, params: p, report });
       if (method !== 'mcpServer/elicitation/request') return [report];
       const activityEvidence = { ...evidence, header: { ...evidence.header,
         requestId: JSON.stringify([evidence.header.requestId, 'driver.activity']) } };
@@ -393,10 +380,8 @@ export class CodexAppServer implements TrustedExecutionPort {
         } else if (field.kind === 'choice' && field.options?.some(o => o.optionId === a.optionId)) value = a.optionId;
         else if (field.kind === 'text') value = a.text;
         if (value === undefined) throw Error('Invalid Codex answer');
-        if (pending.method === 'item/tool/requestUserInput') {
-          const questionId = pending.otherQuestions.get(a.fieldId) ?? a.fieldId;
-          (answers[questionId] ??= { answers: [] }).answers.push(value);
-        } else content[a.fieldId] = value;
+        if (pending.method === 'item/tool/requestUserInput') (answers[a.fieldId] ??= { answers: [] }).answers.push(value);
+        else content[a.fieldId] = value;
       }
       result = pending.method === 'item/tool/requestUserInput' ? { answers } : { action: 'accept', content, _meta: null };
     }
