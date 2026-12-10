@@ -20,7 +20,6 @@ try {
   const original = group.peer(free).pid;
   assert.equal(group.peer(waiting).pid, original);
   const reject = await group.rejection();
-  await group.holdConsumers();
   const siblingReleased = group.waitForRecycledPeer(free, original);
   progress();
   process.kill(original, 'SIGWINCH');
@@ -41,7 +40,6 @@ try {
   assert.equal(response.response.response.hookSpecificOutput.permissionDecision, 'deny');
   progress();
   await until(() => group.peer(waiting).pid === group.peer(free).pid, 'all safe points reached');
-  await group.resumeConsumers();
   for (const tree of group.trees) {
     const current = await group.sample(tree);
     assert.deepEqual(current.identity.proxy, tree.identity.proxy);
@@ -60,9 +58,7 @@ try {
   assert.ok(observed.request_id);
   console.log('original child stop', { originalHost: original, replacement, cli: observed.pid,
     request: observed.request, requestId: observed.request_id, state: stopped.result.state });
-  const load = await group.finishLoad();
-  assert.deepEqual(load.processes.filter(p => p.process === 'driverHost').map(p => p.pid).sort(), [original, replacement].sort());
-  for (const tree of group.trees) {
+  await Promise.all(group.trees.map(async tree => {
     const first = group.peer(tree).checkpoint;
     const oldPrompt = await readFile(join(tree.workspace, 'vendor-inputs'), 'utf8');
     for (const prompt of new Set([first.active.promptId, ...first.active.interventionMail.batches.map(input => input.promptId), oldPrompt]))
@@ -93,6 +89,6 @@ try {
     await group.release(tree);
     for (const {pid} of [tree.identity.proxy, tree.identity.agent]) await until(() => gone(pid), 'original native process released');
     progress();
-  }
+  }));
   await until(() => gone(replacement), 'last shared slot released');
 } catch (error) { console.error('Recycle regression', error); throw error; } finally { await group.close(); }

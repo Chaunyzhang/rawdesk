@@ -46,10 +46,24 @@ async function fixture(dir: string) {
     consumePermit: consume, execution: id => commands.get(id),
   });
   const reports: Parameters<EngineConnection['deliver']>[0][] = [];
-  let connection: EngineConnection = { local: device, peer: device, generation: 1, engineLaunchId: 'engine', async deliver(report) {
-    reports.push(report);
-    if (report.kind === 'driver.checkpoint') return {};
-  } };
+  const reportWaiters: ((report: Parameters<EngineConnection['deliver']>[0]) => boolean)[] = [];
+  const drainedWaiters: (() => void)[] = [];
+  let connection: EngineConnection = { local: device, peer: device, generation: 1, engineLaunchId: 'engine',
+    async deliver(report) {
+      reports.push(report);
+      for (let i = reportWaiters.length - 1; i >= 0; i--) {
+        if (reportWaiters[i]!(report)) reportWaiters.splice(i, 1);
+      }
+      if (report.kind === 'driver.checkpoint') return {};
+    },
+    drained() {
+      for (const resolve of drainedWaiters.splice(0)) resolve();
+    } };
+  const nextDrained = () => new Promise<void>(resolve => drainedWaiters.push(resolve));
+  const waitForReport = (match: (report: Parameters<EngineConnection['deliver']>[0]) => boolean) =>
+    reports.some(match) ? Promise.resolve() : new Promise<void>(resolve => {
+      reportWaiters.push(report => { if (!match(report)) return false; resolve(); return true; });
+    });
   const handshake = () => endpoint.handshake(connection, { kind: 'driver.handshake', tree, header: header('connect', connection.generation), challenge: 'q' });
   await handshake();
   function reconnect() {
@@ -80,7 +94,7 @@ async function fixture(dir: string) {
     return callbacks.record(frame);
   }
   return { store, hosted, start, launch, publish, send, consume, detach, endpoint, begin, intervene, output, reports,
-    disconnect: () => endpoint.disconnect(connection), reconnect };
+    disconnect: () => endpoint.disconnect(connection), reconnect, nextDrained, waitForReport };
 }
 
 async function withHost(work: (host: Awaited<ReturnType<typeof fixture>>) => Promise<void>) {
@@ -142,8 +156,10 @@ it('delivers a concurrent result once after an unsent intervention rolls back an
   expect(state.active).toBeUndefined();
   const terminals = state.reports.filter(({ report }) => report.kind === 'driver.terminal');
   expect(terminals).toMatchObject([{ report: { state: 'completed', finalText: 'done', target: { round: { attemptId: 'attempt-1' } } } }]);
+  const drained = h.nextDrained();
   await h.reconnect();
-  await vi.waitFor(() => expect(h.store.snapshot().reports).toEqual([]));
+  await drained;
+  expect(h.store.snapshot().reports).toEqual([]);
   expect(h.reports.filter(r => r.kind === 'driver.terminal')).toMatchObject([{ header: { requestId: terminals[0]!.id } }]);
   expect(await h.begin(2)).toMatchObject({ state: 'possiblySent', sourceRef: 'open-2' });
   expect(h.store.snapshot().active?.live.target.round.attemptId).toBe('attempt-2');
@@ -151,6 +167,7 @@ it('delivers a concurrent result once after an unsent intervention rolls back an
 }));
 
 it('reports the platform budget for each permit when the warm round has no second init', () => withHost(async h => {
+  const secondNotice = h.waitForReport(r => r.kind === 'driver.activity' && r.sourceRef === 'usage-2/api-budget');
   for (const n of [1, 2]) {
     await h.begin(n);
     if (n === 1) await h.output({ type: 'system', subtype: 'init', model: 'model' });
@@ -158,11 +175,10 @@ it('reports the platform budget for each permit when the warm round has no secon
     await h.output({ type: 'result', subtype: 'success', result: 'ok' });
     expect(h.store.snapshot().active).toBeUndefined();
   }
-  await vi.waitFor(() => {
-    const notices = h.reports.filter(r => r.kind === 'driver.activity' && r.sourceRef.endsWith('/api-budget'));
-    expect(notices).toMatchObject([1, 2].map(n => ({ sourceRef: 'usage-' + n + '/api-budget', activity: { kind: 'vendorEvent' },
-      target: { round: { attemptId: 'attempt-' + n } } })));
-  });
+  await secondNotice;
+  const notices = h.reports.filter(r => r.kind === 'driver.activity' && r.sourceRef.endsWith('/api-budget'));
+  expect(notices).toMatchObject([1, 2].map(n => ({ sourceRef: 'usage-' + n + '/api-budget', activity: { kind: 'vendorEvent' },
+    target: { round: { attemptId: 'attempt-' + n } } })));
   expect(h.start).toHaveBeenCalledTimes(1);
   expect(h.consume).toHaveBeenCalledTimes(2);
 }));

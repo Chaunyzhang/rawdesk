@@ -9,21 +9,23 @@ import { twoNodes, type Callback } from './two-nodes.js';
 import { world } from '../stage-2/task-4/fixture.js';
 
 const hostProcesses = vi.hoisted(() => new Map<ChildProcess, Promise<unknown>>());
-vi.mock('node:child_process', async original => (await import('./host-shims.js')).childProcessShim(await original(), hostProcesses));
+const proxyProcesses = vi.hoisted(() => new Map<number, Promise<unknown>>());
+vi.mock('node:child_process', async original => (await import('./host-shims.js')).childProcessShim(await original(), hostProcesses, proxyProcesses));
 const memory = vi.hoisted(() => ({ available: 1024 ** 3 }));
 vi.mock('node:os', async original => ({ ...await original<typeof import('node:os')>(), freemem: () => memory.available }));
 
 // The first tree exited before the second round resumed the session. The executor keeps the first launch as evidence;
 // a reconnect resumes the read stream only for the tree that now holds the session.
 it('resumes only the new tree\'s read stream after a reconnect', async () => {
-  const nodes = await twoNodes(hostProcesses);
+  const nodes = await twoNodes(hostProcesses, undefined, proxyProcesses);
   try {
     const { fixture } = nodes;
     const role = fixture.spawn();
     const first = await nodes.round(role, 'remember 青柠');
     const original = (await nodes.inventory()).find(entry => entry.tree.launchId === first.frame.launch.tree.launchId)!;
     for (const pid of [original.agent.pid, original.proxy.pid]) process.kill(pid, 'SIGKILL');
-    await vi.waitFor(async () => expect(await nodes.live(original)).toBe(false), { timeout: 5000, interval: 20 });
+    await nodes.waitTreeDead(original);
+    expect(await nodes.live(original)).toBe(false);
     const second = await nodes.round(role, 'recall');
     expect(second.reply).toBe('word: 青柠');
     expect(nodes.launchRecord(first.frame.launch.tree.launchId)).toMatchObject({ phase: 'retired' });
@@ -39,7 +41,7 @@ it('resumes only the new tree\'s read stream after a reconnect', async () => {
 // either by the live failed callback or, when that callback is lost, by the lookup of the original launch.
 it.each(['failed', 'lookup'])('returns mail and opens no blank session when the vendor refuses the handle (%s first)', async first => {
   let replay: Callback | undefined;
-  const nodes = await twoNodes(hostProcesses, call => first === 'lookup' && call.method === 'failed' && !replay && !!(replay = call));
+  const nodes = await twoNodes(hostProcesses, call => first === 'lookup' && call.method === 'failed' && !replay && !!(replay = call), proxyProcesses);
   try {
     const { fixture } = nodes;
     const role = fixture.spawn();

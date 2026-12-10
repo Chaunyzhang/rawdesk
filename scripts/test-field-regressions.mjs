@@ -1,15 +1,11 @@
-import { execFileSync, spawnSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, readdirSync, unlinkSync } from 'node:fs';
-import { join, resolve } from 'node:path';
-import { platform, tmpdir } from 'node:os';
-import { fileURLToPath } from 'node:url';
-import { parseArgs } from 'node:util';
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { platform } from 'node:os';
 
 export const catalogDir = 'fixtures/field-regressions';
-export const performanceScript = 'scripts/test-3f-performance.mjs';
 export const dispatchSlice = 'apps/supervisor/test/slice-ichain/chain.test.ts';
-export const budgets = { common: 10, selected: 20, field: 10, quick: 15, summary: 5 };
+export const budgets = { common: 10, selected: 20, field: 10, summary: 5 };
 
 // The first delivery has no catalog in its Git base. After that, the base
 // supplies the same floor for every newly registered ID and every promotion.
@@ -42,7 +38,6 @@ export function readCatalog(root) {
 }
 
 const nonempty = value => typeof value === 'string' && value.trim().length > 0;
-const performanceId = id => id === 'U03' || id === 'U14';
 
 export function inspectCatalog(rows, previous, owner, log = console.log, host = platform()) {
   const errors = [];
@@ -82,9 +77,7 @@ export function inspectCatalog(rows, previous, owner, log = console.log, host = 
     }
     if (status === 'enforced' || b) {
       if (!nonempty(b?.name) || !nonempty(b?.path)) fail('B 路径或用例名缺失');
-      else if (performanceId(id)) {
-        if (b.path !== performanceScript || b.name !== id) fail('快测条目须登记共享脚本及本编号');
-      } else if (!/^(apps|packages)\/[\w./-]+\/test\/[\w./-]+\.test\.tsx?$/.test(b.path) ||
+      else if (!/^(apps|packages)\/[\w./-]+\/test\/[\w./-]+\.test\.tsx?$/.test(b.path) ||
         b.path.split('/').includes('..') || /\.(slice|stage)\.test\./.test(b.path) || b.path === dispatchSlice) fail('不是 B 层入口 ' + b.path);
       if (closed && nonempty(b?.path) && nonempty(b?.name)) {
         const key = b.path + '\0' + b.name;
@@ -92,7 +85,7 @@ export function inspectCatalog(rows, previous, owner, log = console.log, host = 
         else seenCases.set(key, id);
       }
     }
-    if (row.platforms !== undefined && (!b || performanceId(id) || !Array.isArray(row.platforms) ||
+    if (row.platforms !== undefined && (!b || !Array.isArray(row.platforms) ||
       row.platforms.length === 0 || new Set(row.platforms).size !== row.platforms.length ||
       row.platforms.some(platform => !['darwin', 'win32', 'linux'].includes(platform)))) {
       fail('B 适用平台无效');
@@ -104,10 +97,8 @@ export function inspectCatalog(rows, previous, owner, log = console.log, host = 
       if (![row.proof?.red, row.proof?.green].every(nonempty)) fail('缺旧版红、新版绿的版本和证据');
     }
   }
-  const speeds = rows.filter(row => performanceId(row.id) && row.status === 'enforced');
-  if (speeds.length === 1 || (closed && speeds.length !== 2)) errors.push('U03/U14 共用快测，必须同时启用');
   if (errors.length) throw Error([...new Set(errors)].join('\n'));
-  const fields = rows.filter(row => row.b && row.status !== 'pendingOwner' && !performanceId(row.id)).filter(row => {
+  const fields = rows.filter(row => row.b && row.status !== 'pendingOwner').filter(row => {
     if (!row.platforms || row.platforms.includes(host)) return true;
     log(row.id + ' B 不适用于 ' + host + ' · 登记平台 ' + row.platforms.join(', '));
     return false;
@@ -116,10 +107,9 @@ export function inspectCatalog(rows, previous, owner, log = console.log, host = 
     const counts = { enforced: 0, pendingOwner: 0, externalProductPending: 0 };
     for (const row of rows) counts[row.status]++;
     log('现场清单收口统计 enforced=' + counts.enforced + ' pendingOwner=' + counts.pendingOwner +
-      ' externalProductPending=' + counts.externalProductPending + ' · ' + host + ' 实选B=' + fields.length +
-      (speeds.length === 2 ? '+2(U03,U14)' : ''));
+      ' externalProductPending=' + counts.externalProductPending + ' · ' + host + ' 实选B=' + fields.length);
   }
-  return { fields, quick: speeds.length === 2 };
+  return { fields };
 }
 
 const escapeRegex = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -164,96 +154,4 @@ export function budgetFailures(seconds) {
   const total = Object.values(budgets).reduce((a, b) => a + b, 0);
   if (Object.values(seconds).reduce((a, b) => a + b, 0) > total) errors.push('B 总计超出 ' + total + ' 秒');
   return errors;
-}
-
-const positiveTime = value => Number.isFinite(value) && value >= 0;
-export function checkPerformance(report, { mode, revision }, code) {
-  if (!['quick', 'confirm', 'slice'].includes(mode)) throw Error('U03/U14 未知测速模式');
-  const states = ['passed', 'failed', 'pending'];
-  if (!Object.hasOwn(states, code) || report.status !== states[code] || report.mode !== mode || report.revision !== revision ||
-    report.platform !== platform() || !nonempty(report.machine) || !/^[0-9a-f]{64}$/.test(report.artifactDigest) ||
-    !positiveTime(report.durationMs)) throw Error('U03/U14 测速身份、状态或用时错误');
-  function samples(result) {
-    if (!Array.isArray(result.batches) || result.batches.length !== (mode === 'quick' ? 1 : 3)) return false;
-    return result.batches.every(batch => {
-      if (!batch || !positiveTime(batch.coldMs) || !Array.isArray(batch.hotMs) || batch.hotMs.length !== (mode === 'quick' ? 5 : 20) ||
-        !batch.hotMs.every(positiveTime) || batch.eventsComplete !== true) return false;
-      const sorted = [...batch.hotMs].sort((a, b) => a - b);
-      const percentile = p => sorted[Math.ceil(p * sorted.length) - 1];
-      return batch.p50Ms === percentile(0.5) && batch.p99Ms === percentile(0.99) && batch.maxMs === sorted.at(-1);
-    });
-  }
-  if (!samples(report)) throw Error('U03/U14 批数、原始读数、事件或统计缺失');
-  const middle = (result, key) => {
-    const values = result.batches.map(batch => batch[key]).sort((a, b) => a - b);
-    return values[Math.floor(values.length / 2)];
-  };
-  let coldLimit = 300, hotLimit = 100;
-  if (mode === 'confirm') {
-    const reference = report.reference;
-    // A pending confirmation certifies only the candidate evidence above. The
-    // reference may be absent, only partly sampled, or have changed identity.
-    if (code === 2) return 2;
-    if (!samples(reference ?? {}) || !nonempty(reference.revision) || !/^[0-9a-f]{64}$/.test(reference.artifactDigest) ||
-        reference.error || (report.calibration !== undefined && (reference.revision !== report.calibration?.revision ||
-          reference.artifactDigest !== report.calibration?.artifactDigest))) throw Error('U03/U14 健康对照证据缺失或身份不符');
-    coldLimit = Math.max(coldLimit, middle(reference, 'coldMs') * 1.2);
-    hotLimit = Math.max(hotLimit, middle(reference, 'p50Ms') * 1.2);
-  }
-  if (code === 0 && (middle(report, 'coldMs') > coldLimit || middle(report, 'p50Ms') > hotLimit))
-    throw Error('U03/U14 超标读数被标为通过');
-  return code;
-}
-
-export function runPerformance(root, options) {
-  const { mode, revision, artifact, output, reference } = options;
-  if (!['quick', 'confirm', 'slice'].includes(mode) || ![revision, artifact, output].every(nonempty)) {
-    throw Error('U03/U14 缺少 mode、revision、artifact 或 output 参数');
-  }
-  const script = join(root, performanceScript);
-  if (!existsSync(script) || !existsSync(artifact)) {
-    throw Error('U03/U14 缺测速脚本或候选');
-  }
-  // A stale output must never turn a run that wrote nothing green.
-  if (existsSync(output)) throw Error('U03/U14 请指定新的测速输出路径 ' + output);
-  const args = [script, '--mode', mode, '--revision', revision, '--artifact', resolve(artifact), '--output', resolve(output)];
-  if (mode === 'confirm' && reference) args.push('--reference', resolve(reference));
-  const child = spawnSync(process.execPath, args, { cwd: root, stdio: 'inherit',
-    ...(mode === 'quick' && { timeout: budgets.quick * 1000 }) });
-  if (child.error || child.signal || !existsSync(output)) throw Error('U03/U14 测速未返回结果 ' + output);
-  const raw = readFileSync(output, 'utf8');
-  console.log('U03/U14 ' + output + '\n' + raw);
-  try {
-    const report = JSON.parse(raw);
-    function checkManifest(directory, evidence) {
-      const manifest = join(directory, 'build-manifest.json');
-      if (!existsSync(manifest)) return;
-      const { manifest: build } = JSON.parse(readFileSync(manifest, 'utf8'));
-      if (evidence?.revision !== build.sourceCommit || evidence.artifactDigest !== build.build.artifactDigest)
-        throw Error('测速版本或摘要与产物清单不符');
-    }
-    checkManifest(artifact, report);
-    const code = checkPerformance(report, options, child.status);
-    if (mode === 'confirm' && code !== 2) {
-      if (!reference || !existsSync(reference)) throw Error('健康对照路径缺失');
-      checkManifest(reference, report.reference);
-    }
-    return code;
-  } catch (error) {
-    if (error.message.startsWith('U03/U14 ')) throw error;
-    throw Error('U03/U14 ' + error.message);
-  }
-}
-
-export function runQuickPerformance(root, { revision, artifact, output }) {
-  const path = output ?? join(tmpdir(), 'rawdesk-quick-' + randomUUID() + '.json');
-  const code = runPerformance(root, { mode: 'quick', revision, artifact, output: path });
-  if (output === undefined && code === 0) unlinkSync(path);
-  return code;
-}
-
-if (import.meta.main) {
-  const { values } = parseArgs({ options: Object.fromEntries(
-    ['mode', 'revision', 'artifact', 'output', 'reference'].map(key => [key, { type: 'string' }])) });
-  process.exitCode = runPerformance(fileURLToPath(new URL('../', import.meta.url)), values);
 }

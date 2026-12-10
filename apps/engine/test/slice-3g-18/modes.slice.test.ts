@@ -24,7 +24,7 @@ it.concurrent('changes the Agent with the original material (carry)', ctx => liv
   const scope = business('a'), binding = accountBindingRef(role, scope);
   const receipt = await nodes.cli(['occupancy', 'select-agent'], role, { scope, occupancyGeneration: 1,
     agent: { driverId: 'codex', execution: nodes.executor }, mode: 'carry' }, { expectedVersion: nodes.rows(binding.domain).find(row => row.id === binding.id)!.version });
-  expect(receipt.status).not.toBe('failed');
+  expect(receipt.status).toBe('applied');
   const { next, instructions } = await successor(nodes, role);
   expect(next.handle.vendorSessionId).not.toBe(first.handle.vendorSessionId);
   expect(next.reply).toBe('word: unknown');
@@ -37,7 +37,7 @@ it.concurrent('replaces the Agent from settings only (clear)', ctx => live(ctx, 
   const first = await nodes.round(role, 'remember 青柠');
   const receipt = await nodes.cli(['occupancy', 'replace'], role, { occupancyGeneration: 1,
     selection: { accountRef: account, driverId: 'codex', model: 'remote-model' }, mode: 'clear' });
-  expect(receipt.status).not.toBe('failed');
+  expect(receipt.status).toBe('applied');
   const { next, instructions } = await successor(nodes, role);
   expect(next.handle.vendorSessionId).not.toBe(first.handle.vendorSessionId);
   expect(next.reply).toBe('word: unknown');
@@ -55,7 +55,7 @@ it.concurrent('fails a summary at once when the original session was never estab
   const commandId = (await import('node:crypto')).randomUUID();
   const sent = await nodes.cli(['occupancy', 'replace'], role, params, { commandId }).catch((error: Error) => error);
   const id = sent instanceof Error ? undefined : sent.actionId as string;
-  if (id) await nodes.until(async () => expect((await nodes.status(role, id)).summaryHandoff).toMatchObject({ phase: 'failed', reason: 'sessionNotEstablished' }), 15_000, 200);
+  if (id) await nodes.until(async () => expect((await nodes.status(role, id)).summaryHandoff).toMatchObject({ phase: 'failed', reason: 'sessionNotEstablished' }), 15_000);
   await expect(nodes.cli(['occupancy', 'replace'], role, params, { commandId })).rejects.toThrow(/NOT_FOUND[\s\S]*handoff\.summary\.sessionNotEstablished/);
   expect(nodes.row('occupancy.current', role.roleId)).toMatchObject({ occupancyGeneration: 1 });
   expect(nodes.rows('budget.reservation')).toHaveLength(reservations);

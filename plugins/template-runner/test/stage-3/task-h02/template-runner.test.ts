@@ -21,7 +21,6 @@ import runner, {
   loadTemplate,
   orgChart,
   TemplateValidationError,
-  toAddNodeSteps,
   toAddRoleSteps,
   toCreateOrgSteps,
 } from '../../../src/index.js';
@@ -518,6 +517,5 @@ describe('Task-H02 (adapted to H04) template-runner, template-company, and const
     await expect(
       instanceRunner.callTool('templates.createOrganization', { templateId: 'template-company', name: ' ' }, host),
     ).rejects.toThrow();
-    expect(toAddNodeSteps).toBeDefined();
   });
 });

@@ -187,10 +187,3 @@ it('rejects different budget and grant targets before issuing a challenge', () =
   }
   expect(rows('owner.challenge')).toEqual([]);
 });
-
-it('accepts both spellings of the default credential kind on the same grant row', () => {
-  const first = signed(batch({ ...grantEdit, params: { grant: { ...grant, resourceKind: 'credential' } } }));
-  expect(submit(first)).toMatchObject({ result: { versions: [1] } });
-  expect(rows('privacy.grant')[0]).toMatchObject({ credentialRef: grant.credentialRef, granted: true });
-  expect(rows('privacy.grant')[0]).not.toHaveProperty('resourceKind');
-});

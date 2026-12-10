@@ -37,7 +37,7 @@ it('exposes one create tool, with distinct target/argument pairs and receipts', 
   for (const request of requests) expect(base()(request)).toBe(true);
   for (const request of [
     { ...create, target: world },
-    { ...create, params: { presetId: 'default', workspace } },
+    { ...create, params: { workspace: { ...workspace, relativePath: '../outside' } } },
     { ...add, target: instance },
     { ...add, expectedVersion: 3 },
   ]) {
@@ -63,14 +63,9 @@ it('binds a restore to the observed version and keeps the selected Skill version
   const skills = [{ packageId: 'proofreading', version: '1.2' }];
   expect(validate({ ...cmd, expectedVersion: 2, params: { subject, settings: { skills } } })).toBe(true);
   expect(validate({ ...cmd, expectedVersion: 2, params: { ...params, settings: { skills } } })).toBe(false);
-  expect(Object.keys(organization).sort()).toEqual([
-    'extensions.installSkill', 'extensions.shareSkill', 'extensions.updateSkill', 'organization.apply', 'organization.archive',
-    'organization.readAvatar', 'organization.reviseSettings', 'organization.update', 'plugins.install', 'plugins.list',
-    'plugins.restore', 'plugins.uninstall', 'revisions.list', 'revisions.read', 'tools.call', 'tools.list',
-  ]);
 });
 
-it('reads explicit world and node scopes and rejects missing, mixed or legacy shapes', () => {
+it('reads explicit world and node scopes and rejects missing or mixed fields', () => {
   const record = { recordId: 'm', holder: instance, sourceId: 'mail', kind: 'message', role,
     author: { ...world, kind: 'role', subjectId: role.roleId }, commandId: 'send', occurredAtMs: 7, body: '原话\n' };
   const node = { scope: 'node', worldId: world.worldId, scopeId: 'node-project' } as const;
@@ -82,8 +77,7 @@ it('reads explicit world and node scopes and rejects missing, mixed or legacy sh
   }
   expect(round('#/definitions/ReadBudgetParams')({})).toBe(true);
   for (const invalid of [{ scope: 'world' }, { ...ownership, scopeId: 'node-project' },
-    { scope: 'node', worldId: world.worldId }, { ...node, scopeId: '' }, { businessId: 'old-project' },
-    { scope: 'business', worldId: world.worldId, businessId: 'old-project' }]) {
+    { scope: 'node', worldId: world.worldId }, { ...node, scopeId: '' }]) {
     expect(original('#/definitions/OriginalRecord')({ ...record, ...invalid })).toBe(false);
     expect(round('#/definitions/ReadBudgetParams')(invalid)).toBe(false);
   }

@@ -1,5 +1,13 @@
 let initialized = false;
 // A local stream-json peer. Its shell child outlives the original Claude turn.
+if (process.argv[2] === '--version') {
+  process.stdout.write('1.0.0\n');
+  process.exit(0);
+}
+if (process.argv[2] === 'auth') {
+  process.stdout.write(JSON.stringify({ loggedIn: true, email: 'fixture@example.invalid' }) + '\n');
+  process.exit(0);
+}
 const { spawn } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const fs = require('node:fs');

@@ -6,7 +6,7 @@
   "status": "enforced",
   "owner": "F08",
   "b": {
-    "path": "apps/engine/test/stage-3/task-iorg/organization.test.ts",
+    "path": "apps/engine/test/organization/mcp-organization.test.ts",
     "name": "RAW builds Skill实验室 and its reporting lines, appoints an Agent and delivers mail to the new Leader"
   },
   "assertion": "已有，岗位用最少参数建业务，参数错时指出正确分支。",

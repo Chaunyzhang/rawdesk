@@ -1,7 +1,7 @@
 // A Claude stream-json peer. Only the SDK's actual user input can produce a
 // receipt. Each simulated Agent calls the MCP endpoint supplied to its own process.
 const { createHash, randomUUID } = require('node:crypto');
-const { appendFileSync, existsSync, readFileSync, renameSync, unwatchFile, watchFile, writeFileSync } = require('node:fs');
+const { appendFileSync, existsSync, readFileSync, renameSync, watch, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { createInterface } = require('node:readline');
 
@@ -49,18 +49,19 @@ createInterface({ input: process.stdin }).on('line', line => {
       writeFileSync(reply + '.tmp', JSON.stringify(response), { mode: 0o600 });
       renameSync(reply + '.tmp', reply);
     }
+    let done = false;
     function finish() {
-      if (!existsSync(file)) return;
-      unwatchFile(file, finish);
-      unwatchFile(instruction, call);
+      if (done || !existsSync(file)) return;
+      done = true;
+      watcher.close();
       send({ type: 'result', subtype: 'success', uuid: randomUUID(), session_id: msg.session_id, user_message_uuid: msg.uuid,
         is_error: false, result: '本轮处理完毕。', usage: {}, modelUsage: {}, permission_denials: [] });
     }
-    watchFile(file, { interval: 20 }, finish);
-    watchFile(instruction, { interval: 15 }, call);
+    const watcher = watch(dir, { persistent: false }, () => { void call(); finish(); });
     log({ id: msg.uuid, body: msg.message.content });
     send({ type: 'system', subtype: 'init', uuid: randomUUID(), session_id: msg.session_id,
       model: 'fixture-model', tools: [], mcp_servers: [] });
+    void call();
     finish();
   }
 });

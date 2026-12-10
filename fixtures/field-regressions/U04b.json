@@ -6,7 +6,7 @@
   "status": "enforced",
   "owner": "F08",
   "b": {
-    "path": "apps/engine/test/stage-2/task-2/organization.test.ts",
+    "path": "apps/engine/test/organization/organization.test.ts",
     "name": "1. creates the default world with initial revisions and preserves credential grants when tags change",
     "nodeAssertMethods": [
       "equal",

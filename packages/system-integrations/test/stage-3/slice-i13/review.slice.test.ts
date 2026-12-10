@@ -100,7 +100,6 @@ function reviewCases() {
       { execution: { ...grant.execution, instanceId: '别处' } }, { credentialRef: '别的凭据' }, { resourceKind: 'browserIdentity' },
       { granted: 'false' }, { resourceKind: '未知' }, { extra: true }].map(patch => batch([grantEdit({ ...grant, ...patch })])),
     batch([grantEdit(worldGrant, grant)]),
-    batch([grantEdit({ ...worldGrant, scope: 'world' }, { ...worldGrant, scope: 'business' })]),
     batch([grantEdit({ ...grant, credentialRef: '' }, { ...grant, credentialRef: '' })]),
     batch([{ ...reviewRule, params: { rules: [{ ...rule, extra: true }] } }]),
   ];
@@ -161,8 +160,8 @@ it.runIf(process.platform === 'darwin')('reviews the same bytes in the macOS sig
     signed: true, bytes: Buffer.from(single.challenge).toString('base64'),
     prompt: '确认 budget.setLimit，目标 budget.limit:world:studio，版本 3（实例 test）',
   });
-  const { kind, ...legacy } = JSON.parse(challenge);
-  expect(review({ challenge: canonicalJson(legacy), shown: hash(details) })).toMatchObject({ signed: false });
+  const { kind, ...withoutKind } = JSON.parse(challenge);
+  expect(review({ challenge: canonicalJson(withoutKind), shown: hash(details) })).toMatchObject({ signed: false });
 });
 
 it.runIf(process.platform === 'darwin')('enrolls a desktop credential and signs a batch in the compiled Windows/Linux addon with a temporary test vault', async () => {

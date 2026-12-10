@@ -1,21 +1,24 @@
 import { spawn, execFile } from 'node:child_process';
 import { createHash, generateKeyPairSync, randomUUID, sign, type KeyObject } from 'node:crypto';
 import { once } from 'node:events';
-import { appendFileSync, constants, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync,
-  realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, constants, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync,
+  readSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
 import { copyFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { devNull, tmpdir } from 'node:os';
+import { createServer, type Socket } from 'node:net';
+import { devNull, endianness, tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, vi } from 'vitest';
 import { canonicalJson, platformLayout, type InstanceAddress, type RoleAddress, type WireCommandEnvelope, type WorldAddress } from '@rawdesk/contracts/base';
 import { ownerChallengeBytes } from '@rawdesk/contracts/owner';
-import { connectLocal, connectSupervisor, socketDirectory } from '@rawdesk/device-transport/local';
+import { connectLocal, connectSupervisor, localIpcPath, socketDirectory } from '@rawdesk/device-transport/local';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { business, fixture, studio } from '../stage-2/task-4/fixture.js';
+import { waitCheckpointSettled } from './two-nodes.js';
 
 // Two independent instance roots on one machine: a world host and an executor, each run by the official supervisor
 // and engine from its own home, paired over loopback. Owner commands go through the public CLI. The executor runs
@@ -151,8 +154,8 @@ function guardian(site: Site) {
   mkdirSync(clockThreads, { recursive: true });
   writeFileSync(preload, `// Real time plus an offset the test moves forward. Timers of a second or more follow the offset:
 // each worker thread stores its own offset and timers atomically to avoid cross-thread races.
-const { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, unwatchFile, watchFile, writeFileSync } = require('node:fs');
-const { join } = require('node:path');
+const { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, watch, writeFileSync } = require('node:fs');
+const { dirname, join } = require('node:path');
 const { threadId } = require('node:worker_threads');
 const file = ${JSON.stringify(clock)};
 const threadDir = ${JSON.stringify(clockThreads)};
@@ -212,11 +215,12 @@ const onClock = () => {
     syncState();
   }
 };
-watchFile(file, { interval: 10, persistent: false }, onClock);
+const clockWatcher = watch(dirname(file), { persistent: false }, () => onClock());
+onClock();
 process.once('exit', () => {
   closed = true;
-  unwatchFile(file, onClock);
-  try { rmSync(threadFile, { force: true }); } catch {}
+  clockWatcher.close();
+  rmSync(threadFile, { force: true });
 });
 `);
   const wrapper = join(site.instanceRoot, 'guardian.mjs');
@@ -229,6 +233,10 @@ import { appendFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 const root = ${JSON.stringify(site.instanceRoot)};
 const record = (name, pid) => pid && appendFileSync(join(root, 'proof-children'), pid + ' ' + name + '\\n');
+const notify = msg => {
+  if (!process.connected) return;
+  try { process.send(msg); } catch (err) { if (!err || err.code !== 'ERR_IPC_CHANNEL_CLOSED') throw err; }
+};
 const fork = child.fork;
 child.fork = (file, ...rest) => {
   const engine = basename(file) === 'engine.js';
@@ -240,6 +248,15 @@ child.fork = (file, ...rest) => {
   const forked = fork(file, ...rest);
   record(basename(file), forked.pid);
   if (engine && forked.pid) writeFileSync(join(root, 'proof-engine.pid'), String(forked.pid));
+  forked.on('message', m => {
+    if (m && typeof m === 'object' && 'engineLaunchId' in m && m.engineLaunchId) {
+      setImmediate(() => notify({ engineReady: m.engineLaunchId }));
+    }
+  });
+  if (forked.pid) {
+    notify({ childStarted: forked.pid });
+    forked.once('exit', () => notify({ childExited: forked.pid }));
+  }
   return forked;
 };
 const spawnChild = child.spawn;
@@ -249,6 +266,10 @@ child.spawn = (command, ...rest) => {
     options.env = { ...options.env, DYLD_INSERT_LIBRARIES: join(dirname(command), 'boot-probe.dylib') };
   const spawned = spawnChild(command, ...rest);
   record(basename(String(command)), spawned.pid);
+  if (spawned.pid) {
+    notify({ childStarted: spawned.pid });
+    spawned.once('exit', () => notify({ childExited: spawned.pid }));
+  }
   return spawned;
 };
 const runSync = child.execFileSync;
@@ -369,15 +390,196 @@ async function startLive(template: Template, register?: (session: LiveSession) =
   void aborted.catch(() => {});
   let generation = 1, pairedPeer: unknown, pairedAddress = '';
   let currentDeadline = new AbortController().signal;
+  let waitingFor: string | undefined;
   const clocks = new Map(sites.map(site => [site, guardian(site)]));
   const versionRoots = new Map<Site, string>();
 
+  const childExits = new Map<number, ReturnType<typeof Promise.withResolvers<void>>>();
+  const recordChildStarted = (pid: number) => {
+    if (!childExits.has(pid)) childExits.set(pid, Promise.withResolvers<void>());
+  };
+  const resolveChildExited = (pid: number) => {
+    let entry = childExits.get(pid);
+    if (!entry) {
+      entry = Promise.withResolvers<void>();
+      childExits.set(pid, entry);
+    }
+    entry.resolve();
+  };
+  const vendorSockets = new Set<Socket>();
+  const vendorExits = new Map<number, Promise<void>>();
+  const vendorExitServer = createServer(socket => {
+    vendorSockets.add(socket);
+    const done = Promise.withResolvers<void>();
+    socket.on('error', err => {
+      if ((err as NodeJS.ErrnoException).code !== 'ECONNRESET') throw err;
+    });
+    socket.once('close', () => { vendorSockets.delete(socket); done.resolve(); bumpHub(); });
+    const lines = createInterface({ input: socket });
+    socket.once('close', () => lines.close());
+    let registered = false;
+    lines.on('line', line => {
+      if (!registered) {
+        registered = true;
+        const msg = JSON.parse(line) as { pid?: number };
+        if (typeof msg.pid !== 'number') throw Error('Expected numeric vendor pid in ' + line);
+        vendorExits.set(msg.pid, done.promise);
+      }
+      bumpHub();
+    });
+  });
+
+  let eventSeq = 0;
+  const hubWaiters = new Set<() => void>();
+  const bumpHub = () => {
+    eventSeq++;
+    for (const wake of [...hubWaiters]) {
+      hubWaiters.delete(wake);
+      wake();
+    }
+  };
+  const database = layout.worldDatabase(w.instanceRoot, world.worldId);
+  const watchers: { dbDir?: FSWatcher | undefined; wal?: FSWatcher | undefined; clock?: FSWatcher | undefined } = {};
+  let walSyncTimer: ReturnType<typeof setTimeout> | undefined;
+  let walSyncDeadline = 0;
+  let walNotifiedBytes = -1;
+  const walPendingPublish = (): boolean => {
+    const wal = database + '-wal';
+    const shm = database + '-shm';
+    let walFd: number | undefined;
+    let shmFd: number | undefined;
+    try {
+      const walSize = statSync(wal).size;
+      if (walSize < 32) return false;
+      walFd = openSync(wal, 'r');
+      const hdr = Buffer.allocUnsafe(24);
+      if (readSync(walFd, hdr, 0, 24, 0) < 24) return false;
+      const pageSize = hdr.readUInt32BE(8);
+      if (!pageSize) return false;
+      const stride = pageSize + 24;
+      if ((walSize - 32) % stride !== 0) return true;
+      const frames = (walSize - 32) / stride;
+      if (frames <= 0) return false;
+      const salt1 = hdr.readUInt32BE(16), salt2 = hdr.readUInt32BE(20);
+      const fhdr = Buffer.allocUnsafe(16);
+      if (readSync(walFd, fhdr, 0, 16, 32 + (frames - 1) * stride) < 16) return false;
+      if (fhdr.readUInt32BE(8) !== salt1 || fhdr.readUInt32BE(12) !== salt2) return false;
+      if (fhdr.readUInt32BE(4) === 0) return false;
+      shmFd = openSync(shm, 'r');
+      const shdr = Buffer.allocUnsafe(20);
+      if (readSync(shmFd, shdr, 0, 20, 0) < 20) return false;
+      const mxFrame = endianness() === 'BE' ? shdr.readUInt32BE(16) : shdr.readUInt32LE(16);
+      return mxFrame < frames;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
+      throw err;
+    } finally {
+      if (walFd !== undefined) closeSync(walFd);
+      if (shmFd !== undefined) closeSync(shmFd);
+    }
+  };
+  const scheduleWalNotify = () => {
+    if (disposed) return;
+    if (!walPendingPublish()) {
+      walNotifiedBytes = existsSync(database + '-wal') ? statSync(database + '-wal').size : -1;
+      if (walSyncTimer) { clearTimeout(walSyncTimer); walSyncTimer = undefined; }
+      bumpHub();
+      return;
+    }
+    if (walSyncTimer) return;
+    walSyncDeadline = Date.now() + 250; // test-rules: allow SQLite F_FULLFSYNC 等待上限保护
+    const tick = () => {
+      walSyncTimer = undefined;
+      if (disposed) return;
+      if (!walPendingPublish() || Date.now() >= walSyncDeadline) { // test-rules: allow 判断 SQLite wal-index 发布超时
+        walNotifiedBytes = existsSync(database + '-wal') ? statSync(database + '-wal').size : -1;
+        bumpHub();
+        return;
+      }
+      walSyncTimer = setTimeout(tick, 4).unref(); // test-rules: allow 等待 SQLite F_FULLFSYNC 完成并写入 wal-index
+    };
+    walSyncTimer = setTimeout(tick, 4).unref(); // test-rules: allow 等待 SQLite F_FULLFSYNC 完成并写入 wal-index
+  };
+  const attachDbFiles = () => {
+    const file = database + '-wal';
+    if (disposed || watchers.wal || !existsSync(file)) return;
+    const watcher = watch(file, { persistent: false }, eventType => {
+      scheduleWalNotify();
+      if (eventType === 'rename') {
+        watcher.close();
+        if (watchers.wal === watcher) watchers.wal = undefined;
+        setImmediate(attachDbFiles);
+      }
+    });
+    watcher.on('error', err => {
+      watcher.close();
+      if (watchers.wal === watcher) watchers.wal = undefined;
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    });
+    watchers.wal = watcher;
+  };
+  const attachLiveWatches = () => {
+    if (!watchers.dbDir) {
+      watchers.dbDir = watch(dirname(database), { persistent: false }, () => {
+        attachDbFiles();
+        scheduleWalNotify();
+      });
+      watchers.dbDir.on('error', () => {
+        watchers.dbDir?.close();
+        watchers.dbDir = undefined;
+      });
+    }
+    attachDbFiles();
+    if (!watchers.clock) {
+      watchers.clock = watch(clocks.get(w)!.clockThreads, { persistent: false }, () => bumpHub());
+      watchers.clock.on('error', () => {
+        watchers.clock?.close();
+        watchers.clock = undefined;
+      });
+    }
+  };
+
+  async function waitForSupervisor(site: Site, died: Promise<never>) {
+    if (process.platform !== 'win32') {
+      const sock = localIpcPath(socketDirectory(site.endpoint), 's.sock');
+      if (!existsSync(sock)) {
+        const ready = Promise.withResolvers<void>();
+        const watcher = watch(socketDirectory(site.endpoint), { persistent: false }, () => {
+          if (existsSync(sock)) ready.resolve();
+        });
+        try {
+          if (!existsSync(sock)) await Promise.race([ready.promise, died, aborted]);
+        } finally {
+          watcher.close();
+        }
+      }
+    }
+    await Promise.race([
+      vi.waitFor(() => {
+        if (disposed) throw Error('Live setup aborted');
+        return connectSupervisor(site.endpoint);
+      }, { timeout: 10_000, interval: 20 }),
+      died,
+      aborted,
+    ]);
+  }
+
   async function start(site: Site) {
     if (disposed) throw Error('Live setup aborted');
+    mkdirSync(socketDirectory(site.endpoint), { recursive: true });
     const cwd = versionRoots.get(site)!;
     const child = spawn(process.execPath, [clocks.get(site)!.wrapper, '--instance=' + site.id], {
       cwd, env: site.env, detached: true, stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
     if (child.pid) trackedPids.add(child.pid);
+    const engReady = Promise.withResolvers<void>();
+    child.on('message', (msg: { engineReady?: string; childStarted?: number; childExited?: number }) => {
+      if (msg?.engineReady) engReady.resolve();
+      if (typeof msg?.childStarted === 'number') recordChildStarted(msg.childStarted);
+      if (typeof msg?.childExited === 'number') {
+        resolveChildExited(msg.childExited);
+        bumpHub();
+      }
+    });
     const exited = once(child, 'exit'), stderr: string[] = [];
     child.stderr?.on('data', part => stderr.push(String(part)));
     running.set(site, { child, exited, stderr });
@@ -387,14 +589,12 @@ async function startLive(template: Template, register?: (session: LiveSession) =
     }
     const died = exited.then(() => { throw Error(site.id + ' exited\n' + stderr.join('')); });
     void died.catch(() => {});
-    await Promise.race([vi.waitFor(() => {
-      if (disposed) throw Error('Live setup aborted');
-      return connectSupervisor(site.endpoint);
-    }, { timeout: 8000, interval: 20 }), died, aborted]);
-    if (site.mode === 'world') await Promise.race([vi.waitFor(() => {
-      if (disposed) throw Error('Live setup aborted');
-      return connectLocal(site.endpoint);
-    }, { timeout: 8000, interval: 20 }), died, aborted]);
+    await waitForSupervisor(site, died);
+    if (site.mode === 'world') {
+      await Promise.race([engReady.promise, died, aborted]);
+      await Promise.race([connectLocal(site.endpoint), died, aborted]);
+      attachDbFiles();
+    }
   }
   // Stop a supervisor as the launcher does. Its hosts and vendor trees stay; the engine is stopped with it.
   async function stop(site: Site) {
@@ -405,7 +605,7 @@ async function startLive(template: Template, register?: (session: LiveSession) =
       if (child.exitCode === null && child.signalCode === null) {
         if (child.connected) child.send('stop', () => {});
         let timer: ReturnType<typeof setTimeout> | undefined;
-        const grace = new Promise(resolve => { timer = setTimeout(resolve, 3000).unref(); });
+        const grace = new Promise(resolve => { timer = setTimeout(resolve, 3000).unref(); }); // test-rules: allow 外部子进程正常退出超时后转强杀
         await Promise.race([exited, grace]);
         clearTimeout(timer);
         if (child.exitCode === null && child.signalCode === null) signal(-child.pid!, 'SIGKILL');
@@ -416,11 +616,15 @@ async function startLive(template: Template, register?: (session: LiveSession) =
     if (existsSync(engine)) {
       const pid = Number(readFileSync(engine, 'utf8'));
       if (pid && signal(pid, 0)) {
-        await vi.waitFor(() => expect(signal(pid, 0)).toBe(false), { timeout: 3000, interval: 20 })
-          .catch(async () => {
-            signal(pid, 'SIGKILL');
-            await vi.waitFor(() => expect(signal(pid, 0)).toBe(false), { timeout: 3000, interval: 20 });
-          });
+        const waitExit = childExits.get(pid)?.promise;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([waitExit ?? new Promise<void>(r => { timer = setTimeout(r, 3000).unref(); }), // test-rules: allow 外部引擎进程优雅退出超时兜底
+          new Promise<void>(r => { timer ??= setTimeout(r, 3000).unref(); })]); // test-rules: allow 外部引擎进程优雅退出超时兜底
+        clearTimeout(timer);
+        if (signal(pid, 0)) {
+          signal(pid, 'SIGKILL');
+          if (waitExit) await Promise.race([waitExit, new Promise(r => setTimeout(r, 500).unref())]); // test-rules: allow 强杀外部引擎进程后等待退出兜底
+        }
       }
       rmSync(engine, { force: true });
     }
@@ -457,6 +661,11 @@ async function startLive(template: Template, register?: (session: LiveSession) =
   }
 
   async function sweep() {
+    if (walSyncTimer) { clearTimeout(walSyncTimer); walSyncTimer = undefined; }
+    watchers.dbDir?.close(); watchers.dbDir = undefined;
+    watchers.wal?.close(); watchers.wal = undefined;
+    watchers.clock?.close(); watchers.clock = undefined;
+    hubWaiters.clear();
     await Promise.allSettled(sites.map(stop));
     const pids = new Set<number>(trackedPids);
     for (const site of sites) {
@@ -477,12 +686,24 @@ async function startLive(template: Template, register?: (session: LiveSession) =
         if (existsSync(events)) for (const line of readFileSync(events, 'utf8').trim().split('\n')) if (line) pids.add(JSON.parse(line).pid);
       }
     }
+    const pendingExits: Promise<unknown>[] = [];
     for (const pid of pids) {
       if (!pid) continue;
       if (trackedPids.has(pid)) signal(-pid, 'SIGKILL');
       signal(pid, 'SIGKILL');
+      const vWait = vendorExits.get(pid);
+      if (vWait) pendingExits.push(vWait);
+      const cWait = childExits.get(pid)?.promise;
+      if (cWait) pendingExits.push(cWait);
     }
-    await vi.waitFor(() => { for (const pid of pids) if (pid) expect(signal(pid, 0), 'process ' + pid).toBe(false); }, { timeout: 3000, interval: 20 });
+    if (pendingExits.length) {
+      let t: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([Promise.allSettled(pendingExits), new Promise(r => { t = setTimeout(r, 1500).unref(); })]); // test-rules: allow 测试清理等待子进程退出超时兜底
+      clearTimeout(t);
+    }
+    for (const sock of vendorSockets) sock.destroy();
+    vendorSockets.clear();
+    await new Promise<void>(r => vendorExitServer.close(() => r()));
     for (const dir of socketDirs) rmSync(dir, { recursive: true, force: true });
     rmSync(root, { recursive: true, force: true });
   }
@@ -497,8 +718,47 @@ async function startLive(template: Template, register?: (session: LiveSession) =
 
   const nodes = liveNodes({ world, w, x, start, stop, connectPeer, getDeadline: () => currentDeadline,
     clock: clocks.get(w)!.clock, clockThreads: clocks.get(w)!.clockThreads,
-    enginePidFile: join(w.instanceRoot, 'proof-engine.pid'), readInventory });
-  const session = { nodes, running, cleanup, setDeadline(signal: AbortSignal) { currentDeadline = signal; } };
+    enginePidFile: join(w.instanceRoot, 'proof-engine.pid'), readInventory,
+    waitEvent(beforeSeq, timeoutMs, signalArg, what) {
+      const walPath = database + '-wal';
+      const curWalBytes = existsSync(walPath) ? statSync(walPath).size : -1;
+      if (curWalBytes !== walNotifiedBytes || walPendingPublish()) {
+        scheduleWalNotify();
+      }
+      if (eventSeq !== beforeSeq) return Promise.resolve();
+      return new Promise<void>((resolve, reject) => {
+        const clean = () => {
+          clearTimeout(timer);
+          hubWaiters.delete(onEvent);
+          signalArg.removeEventListener('abort', onAbort);
+        };
+        const onEvent = () => { clean(); resolve(); };
+        const onAbort = () => { clean(); reject(Error('Live proof aborted while waiting for ' + what)); };
+        const timer = setTimeout(() => { clean(); reject(Error('Timed out after ' + timeoutMs + 'ms waiting for ' + what)); }, timeoutMs); // test-rules: allow 事件监听等待超时兜底
+        hubWaiters.add(onEvent);
+        if (signalArg.aborted) onAbort();
+        else signalArg.addEventListener('abort', onAbort, { once: true });
+      });
+    },
+    getSeq: () => eventSeq,
+    setWaiting(label?: string) { waitingFor = label; },
+    waitTreeExit: async (entry: { agent?: { pid: number }; proxy?: { pid: number } }) => {
+      const waits: Promise<unknown>[] = [];
+      if (entry.agent?.pid !== undefined) {
+        const wait = vendorExits.get(entry.agent.pid);
+        if (!wait) throw Error('waitTreeExit: unregistered agent pid ' + entry.agent.pid);
+        waits.push(wait);
+      }
+      if (entry.proxy?.pid !== undefined) {
+        const wait = childExits.get(entry.proxy.pid)?.promise;
+        if (!wait) throw Error('waitTreeExit: unregistered proxy pid ' + entry.proxy.pid);
+        waits.push(wait);
+      }
+      if (!waits.length) throw Error('waitTreeExit: entry has neither agent nor proxy pid');
+      await Promise.all(waits);
+    },
+  });
+  const session = { nodes, running, cleanup, setDeadline(signal: AbortSignal) { currentDeadline = signal; }, getWaiting: () => waitingFor };
   const onAbort = () => { void cleanup(); };
   abortSignal?.addEventListener('abort', onAbort, { once: true });
   if (abortSignal?.aborted) {
@@ -510,7 +770,6 @@ async function startLive(template: Template, register?: (session: LiveSession) =
 
   try {
     if (disposed || abortSignal?.aborted) throw Error('Live setup aborted');
-    const database = layout.worldDatabase(w.instanceRoot, world.worldId);
     mkdirSync(dirname(database), { recursive: true });
     copyFileSync(template.seedDb, database, constants.COPYFILE_FICLONE);
 
@@ -526,6 +785,11 @@ async function startLive(template: Template, register?: (session: LiveSession) =
     versionRoots.set(x, x.instanceRoot);
     installAccounts(x, executorBin, claudeVersion, false);
     installAccounts(w, join(installedVersion, 'bin'), claudeVersion, false);
+    for (const dir of socketDirs) mkdirSync(dir, { recursive: true });
+    const exitSockPath = localIpcPath(socketDirs[0]!, 'v-exit.sock');
+    await once(vendorExitServer.listen(exitSockPath), 'listening');
+    for (const site of sites) for (const d of drivers) writeFileSync(join(site.home, 'vendor-' + d, 'exit.sock.path'), exitSockPath);
+    attachLiveWatches();
     for (const site of sites) writeFileSync(join(site.instanceRoot, 'pairing.json'), JSON.stringify({ host: '127.0.0.1', port: 0, loopback: true,
       ...(site.mode === 'world' ? { worldId: world.worldId } : { allowedWorlds: [world] }) }));
 
@@ -617,7 +881,8 @@ async function runProof(session: LiveSession, proof: (nodes: Live) => Promise<vo
   const deadline = AbortSignal.timeout(timeoutMs);
   session.setDeadline(deadline);
   await Promise.race([proof(session.nodes), new Promise<never>((_, reject) => deadline.addEventListener('abort',
-    () => reject(Error('Live proof timed out\n' + [...session.running.values()].flatMap(entry => entry.stderr).join(''))), { once: true }))]);
+    () => reject(Error('Live proof timed out' + (session.getWaiting() ? ' while waiting for ' + session.getWaiting() : '') +
+      '\n' + [...session.running.values()].flatMap(entry => entry.stderr).join(''))), { once: true }))]);
 }
 
 export async function live(proof: (nodes: Live) => Promise<void>, timeoutMs?: number): Promise<void>;
@@ -643,11 +908,17 @@ export function wire(target: object, method: string, params: Record<string, unkn
 }
 
 function liveNodes(p: { world: WorldAddress; w: Site; x: Site; start(site: Site): Promise<void>; stop(site: Site): Promise<void>;
-  connectPeer(): Promise<void>; getDeadline(): AbortSignal; clock: string; clockThreads: string; enginePidFile: string; readInventory(root: string): Promise<any[]> }) {
+  connectPeer(): Promise<void>; getDeadline(): AbortSignal; clock: string; clockThreads: string; enginePidFile: string; readInventory(root: string): Promise<any[]>;
+  waitEvent(beforeSeq: number, timeoutMs: number, signal: AbortSignal, what: string): Promise<void>; getSeq(): number; setWaiting(label?: string): void;
+  waitTreeExit(entry: { agent?: { pid: number }; proxy?: { pid: number } }): Promise<void> }) {
   const { world, w, x } = p;
   const database = layout.worldDatabase(w.instanceRoot, world.worldId);
   const executor = x.address;
-  const reader = () => new DatabaseSync(database, { readOnly: true });
+  const reader = () => {
+    const db = new DatabaseSync(database, { readOnly: true });
+    db.exec('PRAGMA busy_timeout=500;');
+    return db;
+  };
   function rows(domain: string) {
     const db = reader();
     try {
@@ -666,7 +937,52 @@ function liveNodes(p: { world: WorldAddress; w: Site; x: Site; start(site: Site)
     return JSON.parse(stdout);
   }
   const vendorDir = (site: Site, driver: Driver) => join(site.home, 'vendor-' + driver);
-  const until = <T>(assert: () => T | Promise<T>, timeout = 10_000, interval = 20) => vi.waitFor(assert, { timeout, interval });
+  async function until<T>(assert: () => T | Promise<T>, timeout = 10_000, what?: string): Promise<T> {
+    const signalArg = p.getDeadline();
+    const label = what ?? 'condition';
+    const end = Date.now() + timeout; // test-rules: allow 计算事件等待剩余截止时间
+    p.setWaiting(label);
+    try {
+      for (;;) {
+        const beforeSeq = p.getSeq();
+        try {
+          return await assert();
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          const detail = (what ?? message) + (what ? ': ' + message : '');
+          p.setWaiting(detail);
+          if (signalArg.aborted) {
+            throw Error('Aborted while waiting for ' + detail, { cause: err });
+          }
+          const remaining = end - Date.now(); // test-rules: allow 计算事件等待剩余超时 milliseconds
+          if (remaining <= 0) {
+            throw Error('Timed out after ' + timeout + 'ms waiting for ' + detail, { cause: err });
+          }
+          if (p.getSeq() !== beforeSeq) continue;
+          try {
+            await p.waitEvent(beforeSeq, remaining, signalArg, detail);
+          } catch (waitErr) {
+            if (signalArg.aborted) {
+              throw Error('Aborted while waiting for ' + detail, { cause: waitErr });
+            }
+            let passedOnFallback = false;
+            try {
+              await assert();
+              passedOnFallback = true;
+            } catch (finalErr) {
+              const finalMsg = finalErr instanceof Error ? finalErr.message : String(finalErr);
+              throw Error('Timed out after ' + timeout + 'ms waiting for ' + (what ? what + ': ' + finalMsg : finalMsg), { cause: finalErr });
+            }
+            if (passedOnFallback) {
+              throw Error('Missed wakeup: waited ' + timeout + 'ms for ' + detail + ' before timeout fallback succeeded');
+            }
+          }
+        }
+      }
+    } finally {
+      p.setWaiting(undefined);
+    }
+  }
   const replies = (role: RoleAddress) => rows('execution.finalEvidence')
     .filter(entry => entry.value.kind === 'reply' && entry.value.round.role.roleId === role.roleId).map(entry => entry.value);
   async function send(role: RoleAddress, body: string, messageId: string = randomUUID()) {
@@ -679,15 +995,10 @@ function liveNodes(p: { world: WorldAddress; w: Site; x: Site; start(site: Site)
     const attempt = row('occupancy.attempt', attemptId);
     if (!attempt?.tree?.launchId) return;
     const site = attempt.binding?.execution?.deviceId === w.address.deviceId && attempt.binding?.execution?.instanceId === w.address.instanceId ? w : x;
-    const checkpoint = join(site.instanceRoot, 'trees', attempt.tree.launchId, 'driver.json');
-    await until(() => {
-      expect(existsSync(checkpoint)).toBe(true);
-      const state = JSON.parse(readFileSync(checkpoint, 'utf8'));
-      expect([state.reports.length, state.extraReports?.length ?? 0, !!state.active, !!state.protocolRound]).toEqual([0, 0, false, false]);
-    });
+    await waitCheckpointSettled(join(site.instanceRoot, 'trees', attempt.tree.launchId, 'driver.json'));
   }
   return {
-    world, executor, w, x, rows, row, cli, until, settled,
+    world, executor, w, x, rows, row, cli, until, settled, waitTreeExit: p.waitTreeExit,
     // The owner's command through the public CLI. Status reads use the CLI's own occupancy status words.
     status: async (role: RoleAddress, handoffId?: string) => JSON.parse((await run(process.execPath, [join(checkout, 'apps/cli/target/src/main.js'),
       'occupancy', 'status', '--instance', w.id, '--world', world.worldId, '--role', role.roleId, ...(handoffId ? ['--handoff', handoffId] : [])],
@@ -713,7 +1024,7 @@ function liveNodes(p: { world: WorldAddress; w: Site; x: Site; start(site: Site)
         const all = replies(role);
         expect(all.length).toBe(before + 1);
         return all.at(-1)!;
-      }, 15_000);
+      }, 15_000, 'reply to "' + body + '"');
       const id = reply.round.attemptId as string;
       await settled(id);
       return { messageId, id, reply: reply.body as string, attempt: row('occupancy.attempt', id), handle: row('execution.vendorRound', id) };
@@ -740,7 +1051,7 @@ function liveNodes(p: { world: WorldAddress; w: Site; x: Site; start(site: Site)
     async restart(site: Site) {
       await p.stop(site);
       await p.start(site);
-      await until(() => p.connectPeer(), 8000);
+      await p.connectPeer();
     },
     stop: p.stop, start: p.start, connectPeer: p.connectPeer,
     timers(): number[] {
@@ -759,26 +1070,27 @@ function liveNodes(p: { world: WorldAddress; w: Site; x: Site; start(site: Site)
         const states = readClockThreads(p.clockThreads, p.enginePidFile);
         expect(states.length).toBeGreaterThan(0);
         expect(states.every(entry => entry.offset >= offset)).toBe(true);
-      }, 3000);
+      }, 3000, 'clock advance to ' + offset + 'ms');
       return fired().slice(before);
     },
     get deadline() { return p.getDeadline(); },
   };
 }
 function readClockThreads(clockThreads: string, enginePidFile: string): { pid: number; offset: number; timers: number[] }[] {
-  try {
-    const pid = Number(readFileSync(enginePidFile, 'utf8'));
-    if (!pid || !signal(pid, 0) || !existsSync(clockThreads)) return [];
-    const prefix = pid + '-';
-    const out: { pid: number; offset: number; timers: number[] }[] = [];
-    for (const name of readdirSync(clockThreads)) {
-      if (!name.startsWith(prefix) || !name.endsWith('.json')) continue;
-      try {
-        const parsed = JSON.parse(readFileSync(join(clockThreads, name), 'utf8'));
-        if (parsed?.pid === pid && Array.isArray(parsed.timers) && typeof parsed.offset === 'number') out.push(parsed);
-      } catch {}
+  if (!existsSync(enginePidFile) || !existsSync(clockThreads)) return [];
+  const pid = Number(readFileSync(enginePidFile, 'utf8'));
+  if (!pid || !signal(pid, 0)) return [];
+  const prefix = pid + '-';
+  const out: { pid: number; offset: number; timers: number[] }[] = [];
+  for (const name of readdirSync(clockThreads)) {
+    if (!name.startsWith(prefix) || !name.endsWith('.json')) continue;
+    try {
+      const parsed = JSON.parse(readFileSync(join(clockThreads, name), 'utf8'));
+      if (parsed?.pid === pid && Array.isArray(parsed.timers) && typeof parsed.offset === 'number') out.push(parsed);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
     }
-    return out;
-  } catch { return []; }
+  }
+  return out;
 }
 export type Live = ReturnType<typeof liveNodes>;

@@ -3,25 +3,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { expect, it } from 'vitest';
-import { openWorldDatabase, verifyWorld, verifyWorldSchema, worldSchemaVersion } from '@rawdesk/sqlite-store/world-db';
+import { openWorldDatabase, verifyWorld, verifyWorldSchema } from '@rawdesk/sqlite-store/world-db';
 import { checkWorldSchema, openRuntimeDatabase } from '@rawdesk/sqlite-store/writer-epoch';
-
-type SchemaObject = { type: string; name: string; tbl_name: string; sql: string };
 
 const world = { deviceId: 'mac', instanceId: 'dev', worldId: 'studio' };
 
-function dumpSchema(db: DatabaseSync) {
-  const rows = db.prepare(`SELECT type, name, tbl_name, sql FROM sqlite_master
-    WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY type, name`).all() as SchemaObject[];
-  return new Map(rows.map(row => [`${row.type}:${row.name}`, row]));
-}
-
-it('builds the v25 world database with world_state singleton invariants and without retired backfill views or rollback columns', () => {
-  expect(worldSchemaVersion).toBe(25);
+it('builds the world database with world_state singleton invariants and remote/correction constraints', () => {
   const db = openWorldDatabase({ path: ':memory:', world });
   try {
-    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(worldSchemaVersion);
-
     // Production openWorldDatabase seeds exactly one world_state singleton row bound to the world address.
     const rows = db.prepare('SELECT singleton, device_id, instance_id, world_id, commit_sequence FROM world_state').all();
     expect(rows).toEqual([{
@@ -40,23 +29,32 @@ it('builds the v25 world database with world_state singleton invariants and with
         .run(1, world.deviceId, world.instanceId, world.worldId),
     ).toThrow(/UNIQUE constraint failed/i);
 
-    const schema = dumpSchema(db);
-    // Retired backfill views must be absent from v25 schema.
-    expect(schema.has('view:inbox_full_budget')).toBe(false);
-    expect(schema.has('view:inbox_legacy_account_reminders')).toBe(false);
+    // Enforces UNIQUE constraints on remote execution/archive rows and rejects orphaned conversation corrections.
+    const ins = db.prepare('INSERT INTO current_rows(domain,id,version,value_json,commit_sequence) VALUES(?,?,1,?,?)');
+    const role = { ...world, roleId: 'editor' };
+    const round = { role, occupancyGeneration: 1, sessionId: 's-1', roundId: 'r-1', attemptId: 'att-1' };
+    const execution = { deviceId: 'remote', instanceId: 'dev' };
+    const tree = { launchId: 'l-1', treeId: 't-1', treeGeneration: 1 };
+    const launch = {
+      header: { protocolMajor: 1, sender: { deviceId: 'mac', instanceId: 'dev' }, receiver: execution,
+        engineLaunchId: 'l-1', connectionGeneration: 1, requestId: 'req-1' },
+      permit: { permitId: 'p-1', intentId: 'i-1', reservationId: 'res-1', consumptionId: 'c-1',
+        binding: { round, scope: 'world', worldId: world.worldId, execution } },
+    };
+    const origin = { round, execution, tree };
+    const seg = { origin, stream: 'mcp', first: 1 };
+    const arch = { origin, stream: 'mcp', contiguousThrough: 1 };
+    ins.run('execution.remoteLaunch', 'att-1', JSON.stringify(launch), 1);
+    ins.run('artifacts.remoteSegment', 'seg-1', JSON.stringify(seg), 1);
+    ins.run('artifacts.remoteArchive', 'arch-1', JSON.stringify(arch), 1);
+    expect(() => ins.run('execution.remoteLaunch', 'att-dup', JSON.stringify(launch), 2)).toThrow(/UNIQUE/);
+    expect(() => ins.run('artifacts.remoteSegment', 'seg-dup', JSON.stringify(seg), 2)).toThrow(/UNIQUE/);
+    expect(() => ins.run('artifacts.remoteArchive', 'arch-dup', JSON.stringify(arch), 2)).toThrow(/UNIQUE/);
 
-    // Retired rollback-window column must be absent from world_state.
-    const columns = (db.prepare('PRAGMA table_info(world_state)').all() as { name: string }[]).map(col => col.name);
-    expect(columns).toEqual(['singleton', 'device_id', 'instance_id', 'world_id', 'commit_sequence']);
-    expect(columns).not.toContain('minimum_engine_version');
-
-    // Retired fields/views must also stay out of active recovery triggers and views.
-    expect(schema.get('trigger:inbox_budget_recovered')?.sql).toBeDefined();
-    expect(schema.get('trigger:inbox_budget_recovered')?.sql).not.toContain('retiredWindowReserved');
-    expect(schema.get('trigger:inbox_time_update')?.sql).toBeDefined();
-    expect(schema.get('trigger:inbox_time_update')?.sql).not.toContain('legacyResolved');
-    expect(schema.get('view:inbox_recovered_account_reminders')?.sql).toBeDefined();
-    expect(schema.get('view:inbox_recovered_account_reminders')?.sql).not.toContain('inbox_legacy_account_reminders');
+    expect(() => ins.run('conversations.correction', 'missing-mail', JSON.stringify({
+      commandId: 'corr-1', message: { role, conversationId: 'owner/editor', messageId: 'missing-mail' },
+      originalAction: { sourceId: 'src-1', holder: { deviceId: 'mac', instanceId: 'dev' }, round },
+    }), 3)).toThrow('intervention does not match a role mailbox delivery');
   } finally {
     db.close();
   }

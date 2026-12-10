@@ -6,7 +6,7 @@
   "status": "enforced",
   "owner": "F08",
   "b": {
-    "path": "apps/engine/test/stage-3/task-i9/avatars.test.ts",
+    "path": "apps/engine/test/organization/avatars.test.ts",
     "name": "copies the avatar, preserves it across old settings saves, and supports clearing and revision reads"
   },
   "assertion": "已有，岗位头像保留资产引用及版本，重读返回相同内容。",

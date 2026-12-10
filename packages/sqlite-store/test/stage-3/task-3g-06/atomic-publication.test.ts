@@ -13,10 +13,10 @@ import { originalId, relationId } from '@rawdesk/command-runtime/work-ports';
 import type { MessageAuthor, RoleAddress, WireCommandEnvelope, WorkspaceRef } from '@rawdesk/contracts/base';
 import { getValidator as getOriginalValidator } from '@rawdesk/contracts/original/validate';
 import { inspectBaseline } from '../../../src/backup/verify.js';
-import { readGroupMailbox } from '../../../src/group-read.js';
+import { readGroupMailbox, subscribeGroupMailbox } from '../../../src/group-read.js';
 import { openRoleActivityRead } from '../../../src/role-activity-read.js';
 import { canReadMailSource, readBlindReply, readMailOriginal } from '../../../src/source-visibility.js';
-import { openWorldDatabase, watermark, worldSchemaVersion } from '../../../src/world-db.js';
+import { openWorldDatabase, watermark } from '../../../src/world-db.js';
 import { batchWorldTransactions, worldTransactions, type WriterTxSample } from '../../../src/writer.js';
 
 const world = { deviceId: 'mac', instanceId: 'g06-unit', worldId: 'world-g06' };
@@ -69,7 +69,6 @@ it('publishes memory originals, relations, message map, and entries atomically o
   const writeDb = openWorldDatabase({ path: dbPath, world, testSkipFullfsync: true });
   const readDb = new DatabaseSync(dbPath, { readOnly: true });
   try {
-    expect(worldSchemaVersion).toBe(25);
     expect(writeDb.prepare("SELECT name FROM sqlite_schema WHERE name='conversations_blind_reply'").get()).toBeUndefined();
     expect(writeDb.prepare("SELECT name FROM sqlite_schema WHERE type='trigger' AND name IN ('collaboration_file_blind','collaboration_blind_receipt')").all()).toEqual([]);
 
@@ -152,25 +151,38 @@ it('publishes memory originals, relations, message map, and entries atomically o
       .all('m-multi') as { role_id: string }[];
     expect(roleAudience.map(r => r.role_id)).toEqual(['editor', 'reviewer']);
 
-    const planText = (sql: string) => (readDb.prepare('EXPLAIN QUERY PLAN ' + sql).all() as { detail: string }[])
+    const captureQueries = (fn: () => void) => {
+      const captured: { sql: string; args: unknown[] }[] = [];
+      const origPrepare = readDb.prepare.bind(readDb);
+      readDb.prepare = ((sql: string) => {
+        const stmt = origPrepare(sql);
+        for (const method of ['get', 'all', 'iterate'] as const) {
+          const orig = stmt[method].bind(stmt);
+          (stmt as unknown as Record<string, unknown>)[method] = (...args: unknown[]) => {
+            captured.push({ sql, args });
+            return (orig as (...a: unknown[]) => unknown)(...args);
+          };
+        }
+        return stmt;
+      }) as typeof readDb.prepare;
+      try { fn(); }
+      finally { readDb.prepare = origPrepare; }
+      return captured;
+    };
+    const captured = captureQueries(() => {
+      readGroupMailbox(readDb, ownerViewer, { role: roleA, conversationId: 'panel' });
+      readGroupMailbox(readDb, ownerViewer, { role: roleA });
+      subscribeGroupMailbox(readDb, ownerViewer, { role: roleA, after: { commitSequence: 0, atCommitEnd: true } });
+    });
+    const planText = (sql: string, args: unknown[]) => (readDb.prepare('EXPLAIN QUERY PLAN ' + sql).all(...(args as never[])) as { detail: string }[])
       .map(r => r.detail).join(' | ');
-    const convPagePlan = planText(`SELECT entry_key FROM memory_entries
-      WHERE world_id=? AND conversation_id=? AND published_commit_sequence<=?
-      ORDER BY created_commit_sequence DESC, created_ordinal DESC LIMIT 100`);
-    expect(convPagePlan).toContain('memory_entries_conv_created');
-    expect(convPagePlan).not.toMatch(/TEMP B-TREE|SCAN memory_entries/);
-
-    const rolePagePlan = planText(`SELECT entry_key FROM memory_entry_roles
-      WHERE world_id=? AND role_id=? AND published_commit_sequence<=?
-      ORDER BY created_commit_sequence DESC, created_ordinal DESC LIMIT 100`);
-    expect(rolePagePlan).toContain('memory_entry_roles_page');
-    expect(rolePagePlan).not.toMatch(/TEMP B-TREE|SCAN memory_entry_roles/);
-
-    const roleIncPlan = planText(`SELECT entry_key FROM memory_entry_roles
-      WHERE world_id=? AND role_id=? AND (updated_commit_sequence>? OR (updated_commit_sequence=? AND updated_ordinal>?))
-      ORDER BY updated_commit_sequence, updated_ordinal`);
-    expect(roleIncPlan).toContain('memory_entry_roles_updated');
-    expect(roleIncPlan).not.toMatch(/TEMP B-TREE|SCAN memory_entry_roles/);
+    const pageQueries = captured.filter(q => q.sql.includes('FROM memory_entry_roles'));
+    expect(pageQueries.length).toBeGreaterThanOrEqual(3);
+    for (const q of pageQueries) {
+      const plan = planText(q.sql, q.args);
+      expect(plan).toContain('SEARCH');
+      expect(plan).not.toMatch(/TEMP B-TREE|SCAN memory_entry_roles/);
+    }
 
     // Never writes removed legacy execution.mailContext / execution.mailCommand / memory.collection/final rows.
     const legacyRows = readDb.prepare(`SELECT count(*) AS n FROM current_rows

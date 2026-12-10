@@ -95,14 +95,6 @@ it.runIf(process.platform === 'darwin')('carries enrollment, approval bindings, 
     expect(verify({ presenceError: 'OWNER_CANCELLED' })).toMatchObject({ signed: false, error: 'OWNER_CANCELLED' });
     const altered = invoke(program, { instance: 'test', challenge, digest, details, binding: binding + ' ' });
     expect(verify({ packet: altered.packet })).toMatchObject({ signed: false, error: 'OWNER_DIGEST_MISMATCH' });
-    const legacyBinding = canonicalJson({ actionId: 'action', operation: 'merge', target: { repository: 'org/example' } });
-    const legacyDetails = canonicalJson({ method, target: world, expectedVersion: 1,
-      params: { actionId: 'action', bindingDigest: hash(legacyBinding) } });
-    const legacyChallenge = canonicalJson({ world, controlId: 'owner', challengeId: 'nonce', expiresAtMs: Number.MAX_SAFE_INTEGER,
-      request: { operation: method, operationDigest: hash(legacyDetails), targetId: 'row', targetVersion: 1 } });
-    const legacyWire = invoke(program, { instance: world.instanceId, challenge: legacyChallenge, digest: hash(legacyDetails),
-      details: legacyDetails, binding: legacyBinding });
-    expect(invoke(verifier, { challenge: legacyChallenge, packet: legacyWire.packet })).toMatchObject({ signed: false });
 
     const credentialDigest = 'ab'.repeat(32), instance = 'dev-wire';
     const enroll = invoke(program, { instance, operation: 'enroll', credentialDigest });
