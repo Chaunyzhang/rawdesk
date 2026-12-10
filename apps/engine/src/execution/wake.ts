@@ -659,18 +659,26 @@ export function prepareMailWake(db: DatabaseSync, tx: WriteTransaction, budget: 
   const notice = handOverNotice(tx, round, mail);
   const intent: MailIntent = { round, tree, ...(request.resume && { resume: request.resume }), execution, workspace, scope, ...(roleInput && { roleInput }), ...(request.launchProfile && { launchProfile: request.launchProfile }), ...origin,
     ...(notice && { notice }), credentials: [...versions], intentId: estimate.intentId, messageIds: mail.map(message => message.messageId) };
-  put(tx, intentRef(round.attemptId), intent);
-  const kind = trigger ? 'execution.openOccurrence' : 'execution.openRound';
-  tx.apply({ outbox: [{ actionId: JSON.stringify([kind, round.attemptId]), kind,
-    commandId: origin.commandId, payload: { attemptId: round.attemptId, launchId: tree.launchId } }] });
-  if (trigger) put(tx, occurrenceRef(trigger.occurrence.occurrenceId), { ...trigger.occurrence, round, inputPosition: 0 });
-  if (summary) put(tx, summaryRef(round.role), { ...summary, phase: 'opening', attemptId: round.attemptId,
-    writeUntil: request.summary!.nowMs + summaryWriteMs });
+  const rowWrite = (ref: RowRef, value: Record<string, unknown>) => {
+    const version = tx.readRow(ref)?.version ?? 0;
+    return { ref, expectedVersion: version, next: { version: version + 1, value } };
+  };
+  const rowsToWrite = [rowWrite(intentRef(round.attemptId), intent)];
+  if (trigger) rowsToWrite.push(rowWrite(occurrenceRef(trigger.occurrence.occurrenceId), { ...trigger.occurrence, round, inputPosition: 0 }));
+  if (summary) rowsToWrite.push(rowWrite(summaryRef(round.role), { ...summary, phase: 'opening', attemptId: round.attemptId,
+    writeUntil: request.summary!.nowMs + summaryWriteMs }));
   for (const message of mail) {
-    put(tx, inputRef(deliveryRef(message.messageId, round.role.roleId)), { attemptId: round.attemptId });
+    rowsToWrite.push(rowWrite(inputRef(deliveryRef(message.messageId, round.role.roleId)), { attemptId: round.attemptId }));
   }
-  if (marker && selectedEntries.some(entry => entry.wakes))
-    put(tx, mailWakeupRef(round.role), { ...marker.value, status: 'inRound' });
+  if (marker && selectedEntries.some(entry => entry.wakes)) {
+    rowsToWrite.push(rowWrite(mailWakeupRef(round.role), { ...marker.value, status: 'inRound' }));
+  }
+  const kind = trigger ? 'execution.openOccurrence' : 'execution.openRound';
+  tx.apply({
+    rows: rowsToWrite,
+    outbox: [{ actionId: JSON.stringify([kind, round.attemptId]), kind,
+      commandId: origin.commandId, payload: { attemptId: round.attemptId, launchId: tree.launchId } }],
+  });
   return intent;
 }
 

@@ -160,7 +160,7 @@ export function startClaude(config: SessionConfig, sessionId: string, port: Tree
     ...(config.permissionMode && { permissionMode: config.permissionMode as PermissionMode }),
     ...(config.permissionMode === 'bypassPermissions' && { allowDangerouslySkipPermissions: true }),
     systemPrompt: { type: 'preset', preset: 'claude_code', append: config.systemPrompt },
-    tools: { type: 'preset', preset: 'claude_code' }, mcpServers: {}, strictMcpConfig: true, settingSources: [],
+    tools: { type: 'preset', preset: 'claude_code' }, disallowedTools: ['AskUserQuestion'], mcpServers: {}, strictMcpConfig: true, settingSources: [],
     settings: { autoMemoryEnabled: false }, includePartialMessages: true,
     ...(maxBudgetUsd !== undefined && { maxBudgetUsd }),
     extraArgs: { 'system-prompt-snapshot': 'off', 'replay-user-messages': null },
@@ -179,7 +179,7 @@ export function startClaude(config: SessionConfig, sessionId: string, port: Tree
       // setting switches from this spawn and refer to the prompt by digest.
       const args = options.args.flatMap((arg, index) => {
         if (['--strict-mcp-config', '--replay-user-messages', '--allow-dangerously-skip-permissions'].includes(arg)) return [arg];
-        if (['--setting-sources=', '--max-budget-usd=', '--effort=', '--permission-mode='].some(flag => arg.startsWith(flag))) return [arg];
+        if (['--setting-sources=', '--max-budget-usd=', '--effort=', '--permission-mode=', '--disallowedTools='].some(flag => arg.startsWith(flag))) return [arg];
         if (['--setting-sources', '--system-prompt-snapshot', '--max-budget-usd', '--settings', '--permission-mode'].includes(arg))
           return [arg, options.args[index + 1] ?? ''];
         return [];

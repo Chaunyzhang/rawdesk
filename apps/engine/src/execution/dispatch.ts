@@ -76,9 +76,12 @@ function takeSend<F extends HostOpen>(tx: WriteTransaction, attemptId: string, l
   const permit = tx.readRow({ domain: 'budget.reservation', id: intent.intentId })!.value.permit as RoundPermit;
   const header = { ...request.header, requestId: permit.intentId };
   const open = frame(intent, { tree: intent.tree, workspace: intent.workspace, header, permit });
-  put(tx, { domain: 'execution.send', id: attemptId }, { header, challenge: request, buildId, parameterDigest: hostOpenDigest(open) });
-  tx.apply({ events: [{ eventId: JSON.stringify(['round.dispatch', attemptId]), kind: 'round.dispatch',
-    target: intent.round.role, commandId: intent.commandId, causeId: intent.causeId, data: { attemptId, buildId } }] });
+  tx.apply({
+    rows: [{ ref: { domain: 'execution.send', id: attemptId }, expectedVersion: 0,
+      next: { version: 1, value: { header, challenge: request, buildId, parameterDigest: hostOpenDigest(open) } } }],
+    events: [{ eventId: JSON.stringify(['round.dispatch', attemptId]), kind: 'round.dispatch',
+      target: intent.round.role, commandId: intent.commandId, causeId: intent.causeId, data: { attemptId, buildId } }],
+  });
   put(tx, attemptRef(attemptId), { ...attempt, tree: intent.tree, inputState: 'possiblySent' });
   return open;
 }

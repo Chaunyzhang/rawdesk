@@ -8,6 +8,7 @@ export type ApplyStep =
       op: 'node';
       key: string;
       org: Ref;
+      parent?: Ref;
       displayName: string;
       kind: string;
       carriesBudget: boolean;
@@ -20,6 +21,8 @@ export type ApplyStep =
       op: 'role';
       key: string;
       org: Ref;
+      node?: Ref;
+      kind?: string;
       displayName: string;
       executionScope: Ref | 'world';
       responsibility: string;
@@ -36,6 +39,11 @@ export type ApplyStep =
       from: Ref;
       to: Ref;
       responsibility?: string;
+    }
+  | {
+      op: 'helper';
+      role: Ref;
+      helper: Ref;
     };
 
 export type ApplyReceipt = {
@@ -113,6 +121,7 @@ export type OrgNodeSnapshot = {
   id: string;
   displayName: string;
   orgId?: string;
+  parentId?: string;
   kind: string;
   carriesBudget: boolean;
   carriesCredentials: boolean;
@@ -126,6 +135,8 @@ export type OrgRoleSnapshot = {
   id: string;
   displayName: string;
   orgId?: string;
+  nodeId?: string;
+  kind?: string;
   executionScope?: OrgExecutionScope;
   responsibility?: string;
   permissionTags?: string[];

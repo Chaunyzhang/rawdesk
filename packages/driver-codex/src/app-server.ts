@@ -44,7 +44,11 @@ export async function openCodexThread(io: CodexStdio, settings: ThreadSettings, 
   const { result, evidence } = await io.request(resumeId ? 'thread/resume' : 'thread/start', {
     ...(resumeId && { threadId: resumeId }), cwd: settings.cwd, ...(settings.model && { model: settings.model }),
     ...codexThreadPolicy, sandbox: codexSandbox(settings.permissionMode), baseInstructions,
-    config: { ['mcp_servers.' + roleMcp.name]: { url: roleMcp.url, enabled: true } },
+    config: {
+      ['mcp_servers.' + roleMcp.name]: { url: roleMcp.url, enabled: true },
+      'features.default_mode_request_user_input': false,
+      'tools.experimental_request_user_input': { enabled: false },
+    },
   });
   const thread = fields(result.thread);
   const threadId = string(thread.id);

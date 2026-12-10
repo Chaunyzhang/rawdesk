@@ -211,7 +211,7 @@ export function readRoleActivity(db: DatabaseSync, viewer: Viewer, read: Activit
   try {
     const { scope, cursor } = read;
     const connectionGeneration = typeof read.connectionGeneration === 'function' ? read.connectionGeneration() : read.connectionGeneration;
-    const reader = openRoleActivityRead(db, scope, viewer);
+    const reader = openRoleActivityRead(db, scope, viewer, { staticSnapshot: true });
     const { committedThrough, collection, organizationVersion } = reader;
     const boundary = eventBoundary(read, committedThrough);
     const snapshotId = boundary.snapshotId ?? read.snapshotId;
@@ -291,7 +291,7 @@ export function readActivityUpdates(db: DatabaseSync, viewer: Viewer, read: Acti
   try {
     const { scope } = read;
     const connectionGeneration = typeof read.connectionGeneration === 'function' ? read.connectionGeneration() : read.connectionGeneration;
-    const reader = openRoleActivityRead(db, scope, viewer);
+    const reader = openRoleActivityRead(db, scope, viewer, { staticSnapshot: true });
     const watermark = reader.committedThrough;
     if (afterPos.commitSequence > watermark) {
       return { events: [], from: afterPos, through: afterPos, caughtUp: true };

@@ -6,7 +6,7 @@ import { atLimit, readLedger, ledgerId } from '@rawdesk/budget/limits';
 import { rejectRound } from '@rawdesk/command-runtime/admit-round';
 import { workScope } from '@rawdesk/command-runtime/assignment-commands';
 import type { TransactionReader, WriteTransaction } from '@rawdesk/command-runtime/ports';
-import { checkInboundHeader } from '@rawdesk/command-runtime/round-ports';
+import { checkInboundHeader, orderedUuid } from '@rawdesk/command-runtime/round-ports';
 import { readExecutionScope, type CommandError, type ExecutionScope, type WorldAddress, type RoleAddress } from '@rawdesk/contracts/base';
 import { sameInstance } from '@rawdesk/contracts/devices';
 import { checkRemoteOpenRound, type RemoteOpenRound } from '@rawdesk/contracts/devices/execution';
@@ -358,7 +358,7 @@ function prepareRemote(deps: PeerWake, tx: WriteTransaction, role: RoleAddress, 
     credentialRefs: requested.filter(item => item.resourceKind !== 'browserIdentity').map(item => item.credentialRef),
     ...(summary ? { summary: { handoffId: summary.handoffId, nowMs: (deps.now ?? Date.now)() } } : { roleInput: input }),
     ...(mailWake && { mailSelection: mailWake }), ...(trigger && { occurrence: trigger }), estimate: {
-      intentId: unsent?.intentId ?? randomUUID(), estimatedMicros: estimate.estimatedMicros, currency,
+      intentId: unsent?.intentId ?? orderedUuid(), estimatedMicros: estimate.estimatedMicros, currency,
       ...(estimate.tokens && { tokens: estimate.tokens }), ...(estimate.estimatedCredits && { estimatedCredits: estimate.estimatedCredits }), windows: windows.map(w => w!),
       basis: { kind: 'estimated', observedAtMs: Date.now(), confidence: 'low',
         sourceRef: profile.accountRef, reason: '执行机轮前用量预估' } } });
@@ -570,7 +570,7 @@ export async function drivePeerRound(deps: PeerWake, role: RoleAddress, unsent?:
           (typeof status.retryAtMs !== 'number' || Date.now() >= status.retryAtMs ||
            ownerRequestedRecheck(tx, role, { accountRef: seat.accountRef, sourceRef: String(status.sourceRef) })))) {
         await deps.probes.recover({ round: { role, sessionId: seat.sessionId, occupancyGeneration: seat.occupancyGeneration,
-          roundId: randomUUID(), attemptId: randomUUID() }, tree: { treeId: randomUUID(), launchId: randomUUID(), treeGeneration: 1 },
+          roundId: orderedUuid(), attemptId: orderedUuid() }, tree: { treeId: orderedUuid(), launchId: orderedUuid(), treeGeneration: 1 },
           ...(occurrence && { occurrence: { ...occurrence, boundary: round => safeWakeBoundary(deps.db, tx, round) } }) }, budgetFor());
         if (!activeWriter(deps)) return 'handled';
       }

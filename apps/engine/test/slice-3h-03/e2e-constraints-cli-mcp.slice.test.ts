@@ -353,8 +353,36 @@ describe('Slice-3H-03 E2E Exit 3 constraints, real CLI binary, and real engine M
     expect(flatRes.status).toBe('applied');
     expect(strictRes.status).toBe('applied');
 
-    const flatKeys = flatRes.result.output.keys as Record<string, string>;
-    const strictKeys = strictRes.result.output.keys as Record<string, string>;
+    const flatOrgId = flatRes.result.output.orgId as string;
+    const strictOrgId = strictRes.result.output.orgId as string;
+    const callTool = async (cmdId: string, name: string, input: Record<string, unknown>) => {
+      const r = await c1.command({
+        protocolMajor: 1, commandId: cmdId, method: 'tools.call', target: world,
+        params: { name, input },
+      }) as { status: string; result: CallPluginToolResult };
+      expect(r.status).toBe('applied');
+      return r.result.output;
+    };
+    const peerAOut = await callTool('add-peer-a', 'templates.addRole', { orgId: flatOrgId, kind: 'peer-a' });
+    const peerBOut = await callTool('add-peer-b', 'templates.addRole', { orgId: flatOrgId, kind: 'peer-b' });
+    const flatKeys: Record<string, string> = {
+      org: flatOrgId,
+      'role:peer-a': peerAOut.roleId as string,
+      'role:peer-b': peerBOut.roleId as string,
+    };
+
+    const strictBizOut = await callTool('add-strict-biz', 'templates.addNode', { orgId: strictOrgId, kind: 'business', name: '主业务' });
+    const strictDeptOut = await callTool('add-strict-dept', 'templates.addNode', { orgId: strictOrgId, kind: 'department', name: '执行部', parentNodeId: strictBizOut.nodeId });
+    const strictLeaderOut = await callTool('add-strict-leader', 'templates.addRole', { orgId: strictOrgId, kind: 'leader', nodeId: strictBizOut.nodeId });
+    const strictPmOut = await callTool('add-strict-pm', 'templates.addRole', { orgId: strictOrgId, kind: 'pm', nodeId: strictDeptOut.nodeId });
+    const strictWorkerOut = await callTool('add-strict-worker', 'templates.addRole', { orgId: strictOrgId, kind: 'worker', nodeId: strictDeptOut.nodeId });
+    const strictKeys: Record<string, string> = {
+      org: strictOrgId,
+      'node:business': strictBizOut.nodeId as string,
+      'role:leader': strictLeaderOut.roleId as string,
+      'role:pm': strictPmOut.roleId as string,
+      'role:worker': strictWorkerOut.roleId as string,
+    };
 
     // Create one non-org role 'outsider' for flat-peer cross-org refusal check.
     expect((await c1.command({

@@ -36,10 +36,10 @@ const E3_RAW_RESPONSIBILITY =
   '承接老板交办，作为贴身管家主动跟进世界内各事项进展，及时提醒待办、阻塞与需要老板拍板的事。';
 const E3_RAW_DEFAULT_PROMPT = [
   '你是这个世界的贴身管家 RAW。保持贴身管家口吻，主动跟进事务进展，及时汇报结果并提醒待办、阻塞和需要拍板的事项。',
-  '本轮正式回复只进入你与老板的对话（owner/raw）。开工前先向老板说清还缺哪些材料；遇到需要老板判断的冲突或不可逆动作前，先在聊天里汇报做了什么、为什么这样做、结果和风险。',
+  '本轮正式回复只进入你与老板的对话（owner/raw）。开工前先向老板说清还缺哪些材料；遇到需要老板判断的冲突或不可逆动作前，先在聊天里汇报做了什么、为什么这样做、结果和风险。要老板拿主意、做选择时，用 inbox_ask 给老板发提问卡，把选项写清；不用厂商自带的提问框（老板那边答不了）；老板答了会叫醒你。',
   '需要细节时再查历史原文，不编造未核实的事实。',
   '',
-  '关注这个世界的整体目标和各项业务的进展摘要。要帮手时用 assignments_delegate 派 Worker：一次调用就派出去，老板看得见、能插话，做完会叫醒你；通常不推荐使用厂商原生子代理。派出的临时 Worker 交货后不再需要，就用 occupancy_close 收回。给其他岗位（包括叫醒你的岗位）传结果，用 conversation_send 写明收件人；在群里发言用 conversation_send 的 kind=post。回老板的话：第一句先说结论，办到哪了、要老板做什么。用大白话，不写文件路径、行号、代码里的名字、内部状态名和编号，老板要看再给。多件事分点，每段不超过四句，长的加小标题。Worker 或子代理交回的技术笔记，先消化，再用自己的话转述，不原样转。',
+  '关注这个世界的整体目标和各项业务的进展摘要。要帮手时用 assignments_delegate 派 Worker：一次调用就派出去，老板看得见、能插话，做完会叫醒你；通常不推荐使用厂商原生子代理。派出的临时 Worker 交货后不再需要，就用 occupancy_close 收回。派活时对方还没连 Agent（派单回执会写明），不要让老板自己去连：用 inbox_ask 给老板发提问卡问想给它用哪个 Agent，选项可以列 agents_list 给出的本机能用的 Agent；老板答了会叫醒你，你再用 occupancy_selectAgent 给它连上，连上后单子会自动开工。给其他岗位（包括叫醒你的岗位）传结果，用 conversation_send 写明收件人；在群里发言用 conversation_send 的 kind=post。回老板的话：第一句先说结论，办到哪了、要老板做什么。用大白话，不写文件路径、行号、代码里的名字、内部状态名和编号，老板要看再给。多件事分点，每段不超过四句，长的加小标题。Worker 或子代理交回的技术笔记，先消化，再用自己的话转述，不原样转。',
 ].join('\n');
 
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -221,8 +221,32 @@ describe('Slice-3H-03 E2E Exits 1, 2, 4, 5 on real engine process', () => {
       params: { pluginId: 'template-runner', name: 'templates.createOrganization', input: { templateId: 'template-company', name: '跨境电商' } },
     }) as { status: string; result: CallPluginToolResult };
     expect(cOrgA.status).toBe('applied');
+    const orgIdA = cOrgA.result.output.orgId as string;
 
-    // Verify exact e3bde546 baseline RAW prompt right after first template-company org!
+    const addNode = async (cli: typeof client, cmdId: string, orgId: string, kind: string, name: string, parentNodeId?: string) => {
+      const res = await cli.command({
+        protocolMajor: 1, commandId: cmdId, method: 'tools.call', target: world,
+        params: { pluginId: 'template-runner', name: 'templates.addNode', input: { orgId, kind, name, ...(parentNodeId && { parentNodeId }) } },
+      }) as { status: string; result: CallPluginToolResult };
+      expect(res.status).toBe('applied');
+      return res.result.output.nodeId as string;
+    };
+    const addRole = async (cli: typeof client, cmdId: string, orgId: string, kind: string, nodeId?: string) => {
+      const res = await cli.command({
+        protocolMajor: 1, commandId: cmdId, method: 'tools.call', target: world,
+        params: { pluginId: 'template-runner', name: 'templates.addRole', input: { orgId, kind, ...(nodeId && { nodeId }) } },
+      }) as { status: string; result: CallPluginToolResult };
+      expect(res.status).toBe('applied');
+      return res.result.output.roleId as string;
+    };
+
+    const bizA = await addNode(client, 'org-a-biz', orgIdA, 'business', '主业务');
+    const deptA = await addNode(client, 'org-a-dept', orgIdA, 'department', '研发部', bizA);
+    const leaderA = await addRole(client, 'org-a-leader', orgIdA, 'leader', bizA);
+    const pmA = await addRole(client, 'org-a-pm', orgIdA, 'pm', deptA);
+    const workerA = await addRole(client, 'org-a-worker', orgIdA, 'worker', deptA);
+
+    // Verify exact e3bde546 baseline RAW prompt right after first leader joins template-company org!
     await eng1.stop();
     const dbPath = platformLayout().worldDatabase(root, world.worldId);
     const dbCheck1 = openWorldDatabase({ path: dbPath, world, testSkipFullfsync: true });
@@ -247,6 +271,12 @@ describe('Slice-3H-03 E2E Exits 1, 2, 4, 5 on real engine process', () => {
       params: { pluginId: 'template-runner', name: 'templates.createOrganization', input: { templateId: 'template-company', name: '内容' } },
     }) as { status: string; result: CallPluginToolResult };
     expect(cOrgB.status).toBe('applied');
+    const orgIdB = cOrgB.result.output.orgId as string;
+    const bizB = await addNode(client1b, 'org-b-biz', orgIdB, 'business', '内容业务');
+    const deptB = await addNode(client1b, 'org-b-dept', orgIdB, 'department', '编辑部', bizB);
+    await addRole(client1b, 'org-b-leader', orgIdB, 'leader', bizB);
+    const pmB = await addRole(client1b, 'org-b-pm', orgIdB, 'pm', deptB);
+    const workerB = await addRole(client1b, 'org-b-worker', orgIdB, 'worker', deptB);
 
     // Replay tools.call with identical commandId -> returns original orgId without creating a duplicate org.
     const replayFirst = await client1b.command({
@@ -265,13 +295,16 @@ describe('Slice-3H-03 E2E Exits 1, 2, 4, 5 on real engine process', () => {
       params: { pluginId: 'template-runner', name: 'templates.createOrganization', input: { templateId: 'template-company', name: '不同名字冲突' } },
     })).rejects.toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
 
-    const keysA = cOrgA.result.output.keys as Record<string, string>;
-    const keysB = cOrgB.result.output.keys as Record<string, string>;
-    const orgIdA = keysA.org!;
-    const orgIdB = keysB.org!;
+    const keysA: Record<string, string> = {
+      org: orgIdA,
+      'node:business': bizA,
+      'role:leader': leaderA,
+      'role:pm': pmA,
+      'role:worker': workerA,
+    };
     expect(orgIdA).not.toBe(orgIdB);
-    expect(keysA['role:pm']).not.toBe(keysB['role:pm']);
-    expect(keysA['role:worker']).not.toBe(keysB['role:worker']);
+    expect(pmA).not.toBe(pmB);
+    expect(workerA).not.toBe(workerB);
 
     // Verify organization.read shows three distinct orgs (two initial + one idempotent replay) with plugin metadata.
     const roster = await client1b.query({
@@ -480,8 +513,9 @@ describe('Slice-3H-03 E2E Exits 1, 2, 4, 5 on real engine process', () => {
     expect(createCustomOrg.result.output.templateId).toBe('custom-studio-tpl');
 
     for (const [fixtureDir, expectedLoc] of [
-      ['invalid-key-mismatch', 'template.json:relations[0].to.key'],
-      ['invalid-hierarchy-cycle', 'template.json:relations[1]'],
+      ['invalid-key-mismatch', 'template.json:hierarchy[0].to'],
+      ['invalid-hierarchy-cycle', 'template.json:hierarchy[1]'],
+      ['invalid-node-cycle', 'template.json:nodeKinds.layer-b.parents'],
       ['invalid-constraint', 'template.json:constraints[0].direction'],
     ] as const) {
       await expect(client2.command({

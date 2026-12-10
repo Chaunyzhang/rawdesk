@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { EngineEndpointRegistration, ErrorCode, InstanceAddress } from '@rawdesk/contracts/base';
 import type * as Driver from '@rawdesk/contracts/driver';
 import type * as Owner from '@rawdesk/contracts/owner';
@@ -65,6 +66,12 @@ export interface RoundRows {
   'owner-inbox.item': Owner.InboxItem;
 }
 
+export function orderedUuid(): string {
+  const raw = randomUUID();
+  const msHex = Math.trunc(Date.now()).toString(16).padStart(12, '0').slice(-12);
+  return `${msHex.slice(0, 8)}-${msHex.slice(8, 12)}-7${raw.slice(15)}`;
+}
+
 export interface ReserveRoundInput {
   intentId: string;
   binding: Round.RoundBinding;
@@ -74,6 +81,8 @@ export interface ReserveRoundInput {
   basis: Round.UsageBasis;
   pricingVersion?: string;
   nodeBudget?: boolean;
+  permitId?: string;
+  reservationId?: string;
 }
 
 export type ReservationDecision =

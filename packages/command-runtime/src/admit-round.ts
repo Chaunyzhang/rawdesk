@@ -15,8 +15,9 @@ import { budgetAlert } from '@rawdesk/owner-inbox/budget-alert';
 import { record } from '@rawdesk/owner-inbox/item';
 import type { DomainChanges, TransactionReader } from './ports.js';
 import type { PricingPort } from './pricing-ports.js';
-import type {
-  AuthenticatedOwnerControl, BudgetPort, OwnerAuthorizationPort, ReservationDecision, RoundOccupancyPort,
+import {
+  orderedUuid,
+  type AuthenticatedOwnerControl, type BudgetPort, type OwnerAuthorizationPort, type ReservationDecision, type RoundOccupancyPort,
 } from './round-ports.js';
 
 export function withBudgetAlerts(tx: TransactionReader, changes: DomainChanges): DomainChanges {
@@ -93,7 +94,12 @@ export function admitRound(
   tx: TransactionReader, budget: BudgetPort, target: RoundRef, input: Omit<ReservationInput, 'binding'>,
 ): ReservationDecision {
   const binding = occupancy.bind(tx, target);
-  const decision = budget.reserve(tx, { ...input, binding });
+  const decision = budget.reserve(tx, {
+    ...input,
+    binding,
+    permitId: input.permitId ?? orderedUuid(),
+    reservationId: input.reservationId ?? orderedUuid(),
+  });
   if (!decision.admitted) return decision;
   const attempt = occupancy.start(tx, decision.permit);
   return { ...decision, changes: { ...decision.changes, rows: [...(decision.changes.rows ?? []), ...(attempt.rows ?? [])] } };
@@ -107,7 +113,12 @@ export function admitStartedRound(
   const admitted = admitRound(tx, budget, target, input);
   if (admitted.admitted || !budget.recordRunning) return admitted;
   const binding = occupancy.bind(tx, target);
-  const decision = budget.recordRunning(tx, { ...input, binding });
+  const decision = budget.recordRunning(tx, {
+    ...input,
+    binding,
+    permitId: input.permitId ?? orderedUuid(),
+    reservationId: input.reservationId ?? orderedUuid(),
+  });
   if (!decision.admitted) return decision;
   const attempt = occupancy.start(tx, decision.permit);
   return { ...decision, changes: { ...decision.changes, rows: [...(decision.changes.rows ?? []), ...(attempt.rows ?? [])] } };
