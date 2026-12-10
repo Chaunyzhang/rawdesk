@@ -116,7 +116,7 @@ Not Applicable — 不做开放市场定价和获客决策。已知事实：老�
 
 ```text
 Requirement-1 引擎核心
-Requirement: 原生接入 Claude Code、Codex、agy（全部走本机订阅账号，经官方 SDK / ACP 接口连接）；岗位和担任岗位的 Agent 分开，随时自由切换模型/Harness/Agent（任务做到一半也能切并接着干），换 Agent 时选是否携带上下文：携带即无感交接，不携带即带摘要的新会话；清空上下文单独放在上下文管理里；支持动态拉起大量并行 Worker；提供通用定时与外部事件唤醒原语（如 GitHub 新 issue）；能连续运行几个月，重启后接着做。
+Requirement: 原生接入 Claude Code、Codex、agy（全部走本机订阅账号，经官方 SDK / ACP 接口连接）；岗位和担任岗位的 Agent 分开，随时自由切换模型/Harness/Agent（任务做到一半也能切并接着干），换 Agent 时只有一个开关「是否携带上下文」：携带即无感交接，不携带即带摘要的新会话；清空上下文单独放在上下文管理里；支持动态拉起大量并行 Worker；提供通用定时与外部事件唤醒原语（如 GitHub 新 issue）；能连续运行几个月，重启后接着做。
 Product Rationale: 三件事都要持续几周到几个月。
 Related Outcome / Rule: Outcome 1–3；Rule 8
 Horizon: Current
