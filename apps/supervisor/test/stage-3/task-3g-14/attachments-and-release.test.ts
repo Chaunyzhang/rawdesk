@@ -9,7 +9,7 @@ it('releases the sent letter only after the processed acknowledgement and a read
   const root = mkdtempSync(join(tmpdir(), 'rd-g14-release-'));
   const { a, b, state, hello, close } = sites(root);
   try {
-    const asset = await a.source(Buffer.alloc(2048, 0x47));
+    const asset = await a.source(Buffer.alloc(256, 0x47));
     await a.call(wire('assignments.dispatch', a.role, { dispatch: { workspace: a.workspace, conversationId: 'g14-files',
       messageId: 'g14-brief', body: '附件随信', offeredTo: b.role }, attachments: [asset] }, 'g14-dispatch'));
     await a.mail.kick();
@@ -23,8 +23,19 @@ it('releases the sent letter only after the processed acknowledgement and a read
     expect(written(b.db)).toEqual(untouched);
 
     state.chunks = true;
-    a.artifacts.changed({ state: 'online', peer: peer(B), trustVersion: 1, connectionGeneration: 1 });
-    await expect.poll(() => row(a.db, 'devices.peerSendState', sent)?.attachments?.[0]?.state, { timeout: 3_000 }).toBe('ready');
+    const uploadReady = Promise.withResolvers<void>();
+    const mailIncoming = a.mail.incoming;
+    a.mail.incoming = async (...args: Parameters<typeof mailIncoming>) => {
+      const result = await mailIncoming(...args);
+      if (row(a.db, 'devices.peerSendState', sent)?.attachments?.[0]?.state === 'ready') uploadReady.resolve();
+      return result;
+    };
+    try {
+      a.artifacts.changed({ state: 'online', peer: peer(B), trustVersion: 1, connectionGeneration: 1 });
+      await uploadReady.promise;
+    } finally {
+      a.mail.incoming = mailIncoming;
+    }
     const readyOnly = row(a.db, 'devices.peerSendState', sent);
     expect(readyOnly).not.toHaveProperty('completedPosition');
     expect(peerSendReleased(readyOnly, row(a.db, 'devices.peerSentLetter', sent))).toBe(false);

@@ -437,7 +437,8 @@ export function mailSchedule(deps: {
     const configured = db.prepare(`SELECT 1 FROM current_rows WHERE domain IN
       ('wakeups.schedule','wakeups.wait','wakeups.loop','wakeups.source','wakeups.occurrence')
       OR domain='execution.pendingAccountRecheck' AND value_json->>'$.pending'=1
-      OR domain='occupancy.accountStatus' AND value_json->>'$.state' IN ('loginRequired','exhausted','cooldown') LIMIT 1`).get();
+      OR domain='occupancy.accountStatus' AND value_json->>'$.state' IN ('loginRequired','exhausted','cooldown')
+      OR domain='execution.unsentStreak' AND json_extract(value_json, '$.nextRetryAtMs') IS NOT NULL LIMIT 1`).get();
     if (configured) {
       if (!polling) polling = start();
       else polling.kick();

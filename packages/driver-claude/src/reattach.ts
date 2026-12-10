@@ -1,3 +1,4 @@
+import type { ClaudeContent } from './sdk.js';
 import { randomUUID, type UUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { PassThrough, Readable, Writable } from 'node:stream';
@@ -103,7 +104,7 @@ export function attachClaude(config: Pick<SessionConfig, 'executable' | 'cwd' | 
     initialized: sdk.initializationResult(), finished, detach,
     stopTask: (id: string) => sdk.stopTask(id),
     async interrupt() { await sdk.interrupt(); },
-    send(uuid: UUID, body: string) {
+    send(uuid: UUID, body: ClaudeContent) {
       prompt.write({ type: 'user', uuid, session_id: sessionId, parent_tool_use_id: null,
         message: { role: 'user', content: body } } satisfies SDKUserMessage);
     },

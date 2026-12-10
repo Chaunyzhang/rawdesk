@@ -544,6 +544,7 @@ export type PeerMailContentKind = "message" | "dispatch" | "delivery";
  * Every scoped record carries an explicit world or node scope in this world.
  */
 export type Message = {
+    attachments?:   MessageAttachment[];
     body:           string;
     causeId?:       string;
     causeKind?:     MessageCauseKind;
@@ -568,6 +569,36 @@ export type Message = {
     sender:      MessageAuthor;
     workspace?:  WorkspaceRef;
     worldId:     string;
+}
+
+/**
+ * A file the owner attached to a message. Read it with artifacts.read under the message's
+ * visibility; byteLength and asset.version.digest cover the whole file.
+ */
+export type MessageAttachment = {
+    asset:      AttachmentAsset;
+    byteLength: number;
+    mediaType:  string;
+    name:       string;
+}
+
+/**
+ * The same shape as work.json ScopedArtifactRef: one immutable version on its holder,
+ * opened under the current authorization for scope.
+ */
+export type AttachmentAsset = {
+    scope:   ExecutionScope;
+    version: AttachmentVersion;
+}
+
+/**
+ * The same shape as work.json ArtifactVersionRef. digest is SHA-256 of the whole file.
+ */
+export type AttachmentVersion = {
+    artifactId: string;
+    digest:     string;
+    holder:     InstanceAddress;
+    version:    number;
 }
 
 /**
@@ -676,6 +707,31 @@ export type RecipientReceipt = {
 export type Status = "pending" | "received" | "consumed";
 
 export type ConversationMailState = "inFlight" | "processed";
+
+/**
+ * Pieces go in order from offset 0, at most 256 KiB each. A piece already received is
+ * accepted again unchanged. The last piece checks the whole-file digest and, for png, jpeg,
+ * gif and webp, that the bytes really are that image.
+ */
+export type UploadAttachmentParams = {
+    byteLength:  number;
+    bytesBase64: string;
+    digest:      string;
+    mediaType:   string;
+    name:        string;
+    offset:      number;
+    uploadId:    string;
+}
+
+/**
+ * received counts the bytes kept so far. attachment is present once the whole file is
+ * verified and stored; its asset is world-scoped until a message binds it.
+ */
+export type UploadAttachmentResult = {
+    attachment?: MessageAttachment;
+    received:    number;
+    uploadId:    string;
+}
 
 /**
  * One binary payload of exactly chunk.length bytes follows this header on the authenticated

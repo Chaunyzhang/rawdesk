@@ -17,7 +17,7 @@ import { grantRef } from '@rawdesk/privacy/grant';
 import { injectCredentials, type AuthenticatedExecution } from '@rawdesk/privacy/injection';
 import { releaseUnsentAttempt } from '@rawdesk/occupancy/attempt';
 import { scopeCarriesCredentials } from '@rawdesk/organization/world';
-import { detailsRef, organizationName } from '@rawdesk/owner-inbox/system-messages';
+import { detailsRef, openReminder, organizationName } from '@rawdesk/owner-inbox/system-messages';
 import { record } from '@rawdesk/owner-inbox/item';
 import { reconcileReservation } from '@rawdesk/budget/settle';
 import { occurrenceRef } from '@rawdesk/wakeups/occurrences';
@@ -25,6 +25,7 @@ import { InvalidDriverReport, invalidReportItemId } from './ingest.js';
 import { lostRoundRef } from './hand-over.js';
 import { rememberProviderHost } from './provider-requests.js';
 import { attemptRef, intentRef, put, reconnectRef, requeueUnsentMail, type MailIntent } from './wake.js';
+import { countUnsent, unsentBody, unsentKind, unsentReminderId } from './unsent-streak.js';
 
 export function consumeOpenPermit(tx: WriteTransaction, budget: BudgetPort, permit: RoundPermit) {
   const use = tx.readRow({ domain: 'budget.permitUse', id: permit.permitId });
@@ -92,8 +93,9 @@ export function takeOpen(tx: WriteTransaction, attemptId: string, link: Authenti
     const inputs = intent.messageIds.map(messageId => {
       const mail = tx.readRow({ domain: 'conversations.message', id: messageId })?.value as Message | undefined;
       if (typeof mail?.body !== 'string') throw new Error('Missing original input');
-      const { conversationId, sender, recipients, workspace, causeKind, causeId, body } = mail;
-      return { messageId, conversationId, sender, recipients, workspace: workspace ?? intent.workspace, ...(causeKind && { causeKind }), ...(causeId && { causeId }), body };
+      const { conversationId, sender, recipients, workspace, causeKind, causeId, body, attachments } = mail;
+      return { messageId, conversationId, sender, recipients, workspace: workspace ?? intent.workspace, ...(causeKind && { causeKind }), ...(causeId && { causeId }), body,
+        ...(attachments?.length && { attachments }) };
     });
     let roundInputs: HarnessOpen['inputs'];
     // Letters taken over from a round whose outcome is unknown come after a note telling the Agent to check them first.
@@ -270,7 +272,7 @@ export function requireReconnectedReport(tx: WriteTransaction, id: string, link:
     throw new Error('Report is outside the confirmed reconnect');
 }
 
-export function markUnconfirmed(tx: WriteTransaction, send: UnconfirmedSend & { hostLost?: boolean }) {
+export function markUnconfirmed(tx: WriteTransaction, send: UnconfirmedSend & { hostLost?: boolean }, nowMs = Date.now()) {
   const { attemptId, reason } = send;
   const ref = attemptRef(attemptId);
   const attempt = tx.readRow(ref)?.value as RoundAttempt | undefined;
@@ -307,7 +309,20 @@ export function markUnconfirmed(tx: WriteTransaction, send: UnconfirmedSend & { 
     return;
   }
   const roleName = organizationName(tx, 'role', intent.round.role.roleId) ?? '这个岗位';
-  const body = send.invalidFormat ? roleName + ' 交回的汇报格式不对，没能记下。' : unsent ? roleName + ' 这一轮没能发出去，已放回队列。' :
+  // Unsent rounds of one role share one counted reminder (including invalidFormat); remote attempts keep invalidReport.
+  if (unsent) {
+    const streak = countUnsent(tx, intent.round.role, nowMs);
+    const noticeId = unsentReminderId(intent.round.role.roleId);
+    const body = unsentBody(roleName, streak.count, streak.nextRetryAtMs);
+    const details = { reason, attemptId, unsent: true, hostLost: send.hostLost === true,
+      invalidFormat: send.invalidFormat === true, unsentCount: streak.count,
+      ...(streak.nextRetryAtMs !== undefined && { nextRetryAtMs: streak.nextRetryAtMs }) };
+    tx.apply(openReminder(tx, { itemId: noticeId, sourceId: attemptId, kind: unsentKind,
+      ...readExecutionScope(intent.round.role.worldId, attempt.binding), sourceRole: intent.round.role,
+      conversationId: intent.conversationId, body, status: 'open', visibility: 'owner' }, details));
+    return;
+  }
+  const body = send.invalidFormat ? roleName + ' 交回的汇报格式不对，没能记下。' :
     roleName + ' 这一轮的执行结果没能记下，还需要核对。';
   const details = { reason, bodyAtFailure: body, attemptId, unsent, hostLost: send.hostLost === true, invalidFormat: send.invalidFormat === true };
   const noticeRef = { domain: 'owner-inbox.item', id: itemId };

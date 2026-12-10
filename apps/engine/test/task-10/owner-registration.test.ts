@@ -1,49 +1,32 @@
-import { fork } from 'node:child_process';
 import { createECDH, createHash, randomUUID } from 'node:crypto';
-import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { engineAt, socketDirectory } from '@rawdesk/device-transport/local';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
+import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { expect, it, onTestFinished } from 'vitest';
-import { testEnvironment } from '../../../../packages/system-integrations/test/test-environment.mjs';
+import { controls, maxControlIdBytes, ownerControlCommands } from '../../src/runtime/owner-control.js';
 
 const point = createECDH('prime256v1').generateKeys();
-const launch = 'owner-registration';
 
-function startWithControl(controlId: unknown) {
-  const root = mkdtempSync(join(tmpdir(), 'owner-registration-'));
+function setupControlFixture(controlId: unknown) {
+  const root = mkdtempSync(join(tmpdir(), 'owner-reg-unit-'));
   const instance = { deviceId: 'test', instanceId: basename(root) };
   const endpoint = { instanceRoot: root, instanceId: instance.instanceId };
   const world = { ...instance, worldId: 'sample' };
-  const directory = join(root, 'worlds/world-sample');
-  mkdirSync(directory, { recursive: true });
-  openWorldDatabase({ world, path: join(directory, 'world.sqlite') }).close();
-  writeFileSync(join(root, 'local-identity.json'), JSON.stringify({ instance, key: randomUUID() }));
+  mkdirSync(root, { recursive: true });
   writeFileSync(join(root, 'owner-control.json'), JSON.stringify({ controlId, publicKey: point.toString('base64') }));
-
-  const child = fork(new URL('../../target/src/main.js', import.meta.url), ['--instance=' + instance.instanceId], {
-    cwd: root, execArgv: [], env: testEnvironment(), stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
-  });
-  let stderr = '';
-  child.stderr!.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
-  const closed = once(child, 'close');
-  onTestFinished(async () => {
-    if (child.exitCode === null && child.signalCode === null) child.kill();
-    await closed;
-    rmSync(socketDirectory(endpoint), { recursive: true, force: true });
+  const db = openWorldDatabase({ world, path: ':memory:', testSkipFullfsync: true });
+  onTestFinished(() => {
+    db.close();
     rmSync(root, { recursive: true, force: true });
   });
-  const registration = Promise.race([
-    once(child, 'message').then(([value]) => value),
-    closed.then(() => { throw new Error(stderr || 'Engine exited before registration'); }),
-  ]);
-  child.send({ instance, endpoint, launch, buildId: basename(root), previous: [],
-    presets: fileURLToPath(new URL('../../../../presets', import.meta.url)),
-    build: { buildId: 'test-build', artifactDigest: '1'.repeat(64) } });
-  return { world, endpoint, instance, registration };
+  const shared = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT + maxControlIdBytes + 65);
+  const control = controls({ instance, endpoint } as never, shared);
+  const writer = worldTransactions(db, world);
+  const challenge = ownerControlCommands(writer, () => {})['owner.challenge']!;
+  const owner = { source: instance, principal: 'owner' as const, subjectId: 'owner', sourceGeneration: 1 };
+  return { world, control, challenge, owner };
 }
 
 it.each([
@@ -51,17 +34,27 @@ it.each([
   ['UUID', randomUUID()],
   ['one NUL byte', '\0'],
   ['128 bytes spanning all ASCII values', String.fromCharCode(...Array.from({ length: 128 }, (_, i) => i))],
-])('preserves the registered control ID in the writer challenge (%s)', async (_label, controlId) => {
-  const { world, endpoint, instance, registration } = startWithControl(controlId);
-  await expect(registration).resolves.toEqual({ ...instance, engineLaunchId: launch });
-  const receipt = await engineAt(endpoint, launch).command({ method: 'owner.challenge', protocolMajor: 1,
-    commandId: randomUUID(), target: world, params: { operation: 'privacy.setGrant',
-      operationDigest: 'a'.repeat(64), targetId: 'sample/ref', targetVersion: 0 } });
+])('loads a valid control ID and preserves it in the writer challenge (%s)', (_label, controlId) => {
+  const { world, control, challenge, owner } = setupControlFixture(controlId);
+  control.load();
+  const registered = control.forCaller(owner);
+  expect(registered?.controlId).toBe(controlId);
+  const receipt = challenge({
+    method: 'owner.challenge',
+    protocolMajor: 1,
+    commandId: randomUUID(),
+    target: world,
+    params: { operation: 'privacy.setGrant', operationDigest: 'a'.repeat(64), targetId: 'sample/ref', targetVersion: 0 },
+  }, owner, registered);
   expect(receipt).toMatchObject({ status: 'applied', result: { controlId } });
 });
 
 it.each([
-  ['empty string', ''], ['129 bytes', 'a'.repeat(129)], ['non-ASCII character', '\u0080'], ['non-string', 42],
-])('refuses the control ID at engine startup (%s)', async (_label, controlId) => {
-  await expect(startWithControl(controlId).registration).rejects.toThrow('ACCESS_DENIED');
+  ['empty string', ''],
+  ['129 bytes', 'a'.repeat(129)],
+  ['non-ASCII character', '\u0080'],
+  ['non-string', 42],
+])('rejects an invalid control ID when loading owner controls (%s)', (_label, controlId) => {
+  const { control } = setupControlFixture(controlId);
+  expect(() => control.load()).toThrow(expect.objectContaining({ error: expect.objectContaining({ code: 'ACCESS_DENIED' }) }));
 });

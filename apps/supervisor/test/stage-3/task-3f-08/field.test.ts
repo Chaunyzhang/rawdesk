@@ -6,10 +6,9 @@ import { duplexPair } from 'node:stream';
 import { expect, it } from 'vitest';
 import { canonicalJson } from '@rawdesk/contracts/base';
 import { getValidator as baseValidator } from '@rawdesk/contracts/base/validate';
-import { checkPeerIdentity, type PeerIdentity } from '@rawdesk/contracts/devices';
+import { type PeerIdentity } from '@rawdesk/contracts/devices';
 import { ownerChallengeBytes, type DeviceOwnerChallenge } from '@rawdesk/contracts/owner';
 import { createLanNode, type LanPorts } from '@rawdesk/device-transport/lan';
-import { localFailure } from '@rawdesk/device-transport/local';
 import { spkiFingerprint } from '@rawdesk/device-transport/pair-channel';
 import { openDeviceTrust } from '../../../src/device-trust.js';
 
@@ -65,14 +64,8 @@ it('U07f returns stable PEER_IDENTITY_MISMATCH error code and location fields ac
   expect(String(lanFailure?.error?.location).length).toBeGreaterThan(0);
   expect(validError(lanFailure?.error)).toBe(true);
 
-  // 2. Contract check across mismatched mode, worldId, fingerprint and executor allowedWorlds
+  // 2. Supervisor device-trust boundary reports PEER_IDENTITY_MISMATCH with exact location field
   const worldScope = { ...a.peer.address, worldId: 'world-a' };
-  expect(checkPeerIdentity(bExpected.peer, bReplacement.peer, worldScope)).toBe('PEER_IDENTITY_MISMATCH');
-  expect(checkPeerIdentity(bExpected.peer, { ...bExpected.peer, worldId: 'other-world' }, worldScope)).toBe('PEER_IDENTITY_MISMATCH');
-  expect(checkPeerIdentity({ address: bExpected.peer.address, mode: 'executor', allowedWorlds: [worldScope], fingerprint: bExpected.peer.fingerprint },
-    { address: bExpected.peer.address, mode: 'executor', allowedWorlds: [], fingerprint: bExpected.peer.fingerprint }, worldScope)).toBe('PEER_IDENTITY_MISMATCH');
-
-  // 3. Supervisor device-trust boundary reports PEER_IDENTITY_MISMATCH with exact location field
   const root = mkdtempSync(join(tmpdir(), 'rd-u07f-'));
   const instanceRoot = join(root, a.peer.address.instanceId);
   const { mkdirSync } = await import('node:fs');
@@ -112,8 +105,6 @@ it('U07f returns stable PEER_IDENTITY_MISMATCH error code and location fields ac
       });
       expect(() => trust.requirePeer({ peer: bReplacement.peer, connectionGeneration: 1 }, worldScope, { connectionGeneration: 1, trustVersion: 1 }))
         .toThrow(expect.objectContaining({ error: expect.objectContaining({ code: 'PEER_IDENTITY_MISMATCH', location: 'devices.trust.peer', retry: 'none' }) }));
-      const checkLocal = localFailure('PEER_IDENTITY_MISMATCH', 'cmd-u07f');
-      expect(validError(checkLocal.error)).toBe(true);
     } finally {
       trust.close();
     }

@@ -15,7 +15,7 @@ export interface WorldDatabase {
 
 export type PageSize = 4096 | 16384;
 export const worldPageSize: PageSize = 4096;
-export const worldSchemaVersion = 24;
+export const worldSchemaVersion = 25;
 
 let cachedWorldSchema: string | undefined;
 export function worldSchemaSql(): string {

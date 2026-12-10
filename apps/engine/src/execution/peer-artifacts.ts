@@ -1,4 +1,5 @@
 import { executionFileRef, type ExecutionFile } from './peer-delivery.js';
+import { locateMessageAttachment } from './message-attachments.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, constants, createReadStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -38,7 +39,7 @@ const validHello = deviceValidator('#/definitions/PeerHello');
 const validTransfer = deviceValidator('#/definitions/ChunkTransferRef');
 type Reader = Pick<TransactionReader, 'world' | 'readRow'>;
 type Letter = { messageId: string; attachments: PeerAttachmentEvidence[]; manifests: ChunkManifest[] };
-type FileRef = { contentRef: string; byteLength: number; peers: InstanceAddress[] };
+type FileRef = { contentRef: string; byteLength: number; peers: InstanceAddress[]; name?: string };
 type Received = { asset: ScopedArtifactRef; contentRef: string; byteLength: number; letters: string[] };
 type Lease = { expiresAtMs: number; token: string; peers: InstanceAddress[] };
 function denied(): never { throw localFailure('ACCESS_DENIED'); }
@@ -116,19 +117,23 @@ function receivedKey(asset: ScopedArtifactRef) {
 function locate(db: DatabaseSync, tx: Reader, asset: ScopedArtifactRef, caller: AuthenticatedCaller): FileRef {
   const session = currentSession(tx, caller);
   const version = asset.version;
+  let activityView: ReturnType<typeof visible> | undefined;
+  const view = () => (activityView ??= visible(db, tx.world, caller));
   if (sameInstance(version.holder, tx.world)) {
+    const attached = locateMessageAttachment(tx, asset, session, id => view().mailIsVisible(id));
+    if (attached) return attached;
     const received = tx.readRow(executionFileRef(asset))?.value as ExecutionFile | undefined;
     if (received) {
       const a = value<Assignment>(tx, 'assignments.assignment', received.assignmentId);
       if (!a || !equal(received.asset, asset) || !equal(asset.scope, readExecutionScope(tx.world.worldId, a)) ||
           (session && session.scope !== 'world' && (a.scope !== 'node' || session.scopeId !== a.scopeId))) denied();
-      const view = visible(db, tx.world, caller);
-      if (!view.canReadId(version.artifactId) || !view.canReadId(a.assignmentId) || !view.mailIsVisible(a.origin.messageId)) denied();
+      const v = view();
+      if (!v.canReadId(version.artifactId) || !v.canReadId(a.assignmentId) || !v.mailIsVisible(a.origin.messageId)) denied();
       for (const r of db.prepare("SELECT value_json FROM current_rows WHERE domain='artifacts.deliveryReceipt' AND value_json->>'$.assignmentId'=?").iterate(a.assignmentId)) {
         const link = JSON.parse(String(r.value_json));
         if (!link.attachments?.some((item: ScopedArtifactRef) => equal(item, asset))) continue;
         const delivery = value<Delivery>(tx, 'assignments.delivery', link.deliveryId);
-        if (!delivery || !view.canReadId(delivery.deliveryId) || !view.mailIsVisible(delivery.mail.messageId)) denied();
+        if (!delivery || !v.canReadId(delivery.deliveryId) || !v.mailIsVisible(delivery.mail.messageId)) denied();
       }
       return { contentRef: received.contentRef, byteLength: received.byteLength, peers: [] };
     }
@@ -137,14 +142,14 @@ function locate(db: DatabaseSync, tx: Reader, asset: ScopedArtifactRef, caller: 
     const assignment = value<Assignment>(tx, 'assignments.assignment', artifact.assignmentId);
     if (!assignment || !equal(asset.scope, readExecutionScope(tx.world.worldId, assignment)) ||
         (session && session.scope !== 'world' && (assignment.scope !== 'node' || session.scopeId !== assignment.scopeId))) denied();
-    const view = visible(db, tx.world, caller);
+    const v = view();
     const id = JSON.stringify([version.holder.deviceId, version.holder.instanceId, version.artifactId, version.version]);
-    if (!view.canReadId(id) || !view.canReadId(version.artifactId) || !view.canReadId(artifact.assignmentId) ||
-        !view.mailIsVisible(assignment.origin.messageId)) denied();
+    if (!v.canReadId(id) || !v.canReadId(version.artifactId) || !v.canReadId(artifact.assignmentId) ||
+        !v.mailIsVisible(assignment.origin.messageId)) denied();
     for (const row of db.prepare("SELECT value_json FROM current_rows WHERE domain='assignments.delivery' AND value_json->>'$.assignmentId'=?").iterate(artifact.assignmentId)) {
       const delivery = JSON.parse(String(row.value_json)) as Delivery;
       if (delivery.artifacts.some(ref => equal(ref, version)) &&
-          (!view.canReadId(delivery.deliveryId) || !view.mailIsVisible(delivery.mail.messageId))) denied();
+          (!v.canReadId(delivery.deliveryId) || !v.mailIsVisible(delivery.mail.messageId))) denied();
     }
     return { contentRef: artifact.contentRef, byteLength: artifact.byteLength, peers: [] };
   }
@@ -227,10 +232,42 @@ async function readRange(file: string, offset: number, count: number) {
     return bytes;
   } finally { await fd.close(); }
 }
+const windowsReservedName = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i;
+
+// A file name safe on both POSIX and Windows: no separators, control or disallowed characters,
+// trailing dots/spaces, leading dots or reserved DOS device names.
+export function safeName(name: string) {
+  const cleaned = name
+    .replace(/[/\\<>:"|?*\u0000-\u001f\u007f]/g, '_')
+    .replace(/^\.+/, '_')
+    .replace(/[. ]+$/, '');
+  const guarded = windowsReservedName.test(cleaned) ? '_' + cleaned : cleaned;
+  const bounded = guarded.slice(0, 200).replace(/[. ]+$/, '');
+  return bounded || 'attachment';
+}
+
 function removeLease(dir: string, id: string) {
-  const file = join(dir, id);
-  try { chmodSync(file, 0o600); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
-  rmSync(file, { force: true }); rmSync(file + '.json', { force: true });
+  const target = join(dir, id);
+  if (existsSync(target)) {
+    const walk = (entry: string) => {
+      let entries: string[];
+      try { entries = readdirSync(entry); }
+      catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === 'ENOTDIR') {
+          try { chmodSync(entry, 0o600); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
+          return;
+        }
+        if (code === 'ENOENT') return;
+        throw error;
+      }
+      try { chmodSync(entry, 0o700); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
+      for (const child of entries) walk(join(entry, child));
+    };
+    walk(target);
+    rmSync(target, { recursive: true, force: true });
+  }
+  rmSync(target + '.json', { force: true });
 }
 function cleanLeases(dir: string, remove: (lease: Lease) => boolean, rearm = false) {
   if (!existsSync(dir)) return;
@@ -280,25 +317,26 @@ export async function readPeerArtifact(options: Start, world: WorldAddress, para
     else if (!sameInstance(session.execution, options.instance)) result.pathUnavailableReason = 'sessionOnAnotherInstance';
     else {
       const dir = join(root, 'leases'), leaseId = randomUUID(), expiresAtMs = Date.now() + 5 * 60_000;
-      const path = join(dir, leaseId);
+      const metaBase = join(dir, leaseId);
+      const copyPath = file.name ? join(metaBase, safeName(file.name)) : metaBase;
       let metadataCreated = false;
       try {
-        mkdirSync(dir, { recursive: true, mode: 0o700 });
+        mkdirSync(file.name ? metaBase : dir, { recursive: true, mode: 0o700 });
         const lease: Lease = { expiresAtMs, peers: file.peers, token: session.tokenDigest };
-        writeFileSync(path + '.tmp', JSON.stringify(lease), { mode: 0o600, flag: 'wx' });
+        writeFileSync(metaBase + '.tmp', JSON.stringify(lease), { mode: 0o600, flag: 'wx' });
         metadataCreated = true;
-        renameSync(path + '.tmp', path + '.json');
-        await copyFile(source, path, constants.COPYFILE_EXCL);
-        await chmod(path, 0o400);
+        renameSync(metaBase + '.tmp', metaBase + '.json');
+        await copyFile(source, copyPath, constants.COPYFILE_EXCL);
+        await chmod(copyPath, 0o400);
         if (!equal(file, await authorize())) denied();
-        if (!existsSync(path + '.json') || Date.now() >= expiresAtMs) denied();
-        result.readOnlyCopy = { path, leaseId, expiresAtMs };
+        if (!existsSync(metaBase + '.json') || Date.now() >= expiresAtMs) denied();
+        result.readOnlyCopy = { path: copyPath, leaseId, expiresAtMs };
         setTimeout(() => removeLease(dir, leaseId), expiresAtMs - Date.now()).unref();
         return result;
       } catch (error) {
         if (metadataCreated) {
           removeLease(dir, leaseId);
-          rmSync(path + '.tmp', { force: true });
+          rmSync(metaBase + '.tmp', { force: true });
         }
         if ((error as { error?: unknown }).error) throw error;
         result.pathUnavailableReason = 'copyUnavailable';

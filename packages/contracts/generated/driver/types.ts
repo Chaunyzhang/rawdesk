@@ -1,6 +1,26 @@
 // Generated from packages/contracts/schema/driver.json by scripts/gen-contracts.mjs. Do not edit.
 
+/**
+ * Prepared round inputs with local read-only attachment paths and inline images handed to a
+ * driver.
+ */
+export type PreparedInputs = {
+    images: PreparedImage[];
+    inputs: unknown[];
+}
+
+/**
+ * Host-prepared inline image for a driver turn. Base64 data is omitted when the driver
+ * reads by path.
+ */
+export type PreparedImage = {
+    data?:     string;
+    mediaType: string;
+    path:      string;
+}
+
 export type RoundInput = {
+    attachments?:   MessageAttachment[];
     body:           string;
     causeId?:       string;
     causeKind?:     MessageCauseKind;
@@ -9,6 +29,55 @@ export type RoundInput = {
     recipients:     RoleAddress[];
     sender:         MessageAuthor;
     workspace:      WorkspaceRef;
+}
+
+/**
+ * A file the owner attached to a message. Read it with artifacts.read under the message's
+ * visibility; byteLength and asset.version.digest cover the whole file.
+ */
+export type MessageAttachment = {
+    asset:      AttachmentAsset;
+    byteLength: number;
+    mediaType:  string;
+    name:       string;
+}
+
+/**
+ * The same shape as work.json ScopedArtifactRef: one immutable version on its holder,
+ * opened under the current authorization for scope.
+ */
+export type AttachmentAsset = {
+    scope:   ExecutionScope;
+    version: AttachmentVersion;
+}
+
+/**
+ * A workspace is selected separately. World work omits scopeId; node work identifies the
+ * world and node.
+ *
+ * Every scoped record carries an explicit world or node scope in this world.
+ */
+export type ExecutionScope = {
+    scope:    ScopeKind;
+    scopeId?: string;
+    worldId:  string;
+}
+
+export type ScopeKind = "world" | "node";
+
+/**
+ * The same shape as work.json ArtifactVersionRef. digest is SHA-256 of the whole file.
+ */
+export type AttachmentVersion = {
+    artifactId: string;
+    digest:     string;
+    holder:     InstanceAddress;
+    version:    number;
+}
+
+export type InstanceAddress = {
+    deviceId:   string;
+    instanceId: string;
 }
 
 /**
@@ -66,11 +135,6 @@ export type FrameHeader = {
     receiver:             InstanceAddress;
     requestId:            string;
     sender:               InstanceAddress;
-}
-
-export type InstanceAddress = {
-    deviceId:   string;
-    instanceId: string;
 }
 
 export type DriverHandshakeKind = "driver.handshake";
@@ -529,20 +593,6 @@ export type OccurrenceInput = {
 export type OccurrenceInputKind = "occurrence";
 
 /**
- * A workspace is selected separately. World work omits scopeId; node work identifies the
- * world and node.
- *
- * Every scoped record carries an explicit world or node scope in this world.
- */
-export type ExecutionScope = {
-    scope:    ScopeKind;
-    scopeId?: string;
-    worldId:  string;
-}
-
-export type ScopeKind = "world" | "node";
-
-/**
  * Negotiated open for a batch that can include an occurrence. A peer with no occurrence
  * input support retains the occurrence for a later dispatch.
  */
@@ -565,6 +615,7 @@ export type OpenRoundV2 = {
  * supplies this turn’s input.
  */
 export type HarnessInput = {
+    attachments?:    MessageAttachment[];
     body?:           string;
     causeId?:        string;
     causeKind?:      MessageCauseKind;

@@ -161,7 +161,7 @@ export function takeInterventionMail(db: DatabaseSync, tx: WriteTransaction, rou
   if (mode === 'inRound' && !isDeepStrictEqual(target?.round, round)) return;
   const rows = db.prepare(interventionMailSql).all(
     round.role.roleId, round.role.worldId, round.role.deviceId, round.role.instanceId);
-  const inputs: Pick<Message, 'messageId' | 'body' | 'sender' | 'conversationId'>[] = [];
+  const inputs: Pick<Message, 'messageId' | 'body' | 'sender' | 'conversationId' | 'attachments'>[] = [];
   const promptId = randomUUID();
   const intent = tx.readRow(intentRef(round.attemptId))?.value as MailIntent | undefined;
   const owner = intent?.scope ?? readExecutionScope(tx.world.worldId, attempt.binding);
@@ -179,7 +179,8 @@ export function takeInterventionMail(db: DatabaseSync, tx: WriteTransaction, rou
     } else {
       tx.apply(recordDelivery(tx, { ...queued, round, state: 'dispatching' }));
       put(tx, inputRef(deliveryRef(mail.messageId, round.role.roleId)), { attemptId: round.attemptId, promptId });
-      inputs.push({ messageId: mail.messageId, body: mail.body, sender: mail.sender, conversationId: mail.conversationId });
+      inputs.push({ messageId: mail.messageId, body: mail.body, sender: mail.sender, conversationId: mail.conversationId,
+        ...(mail.attachments?.length && { attachments: mail.attachments }) });
     }
   }
   if (!inputs.length || !target) return;
@@ -333,9 +334,9 @@ function interventionInput(tx: TransactionReader, intent: MailIntent, session: D
   const inputs = batch.messageIds.map(id => {
     const mail = tx.readRow({ domain: 'conversations.message', id })?.value as Message | undefined;
     if (!mail) throw new InvalidDriverReport('Missing intervention mail input ' + id);
-    const { messageId, body, conversationId, recipients, sender, causeId, causeKind } = mail;
+    const { messageId, body, conversationId, recipients, sender, causeId, causeKind, attachments } = mail;
     return { messageId, body, conversationId, recipients, sender, workspace: mail.workspace ?? intent.workspace,
-      ...(causeId && { causeId }), ...(causeKind && { causeKind }) };
+      ...(causeId && { causeId }), ...(causeKind && { causeKind }), ...(attachments?.length && { attachments }) };
   }).sort((a, b) => Number(b.sender.kind === 'owner') - Number(a.sender.kind === 'owner'));
   const permit = tx.readRow({ domain: 'budget.reservation', id: intent.intentId })!.value.permit as D.RoundPermit;
   return { session, target: batch.target!, permit, originalRequestId: batch.promptId!,

@@ -18,6 +18,8 @@ type MailContext = {
   membership?: { version: number; value: ConversationMembership };
   // Supplied by the writer from the pairing (and, on receive, the authenticated letter).
   peer?: { address: WorldAddress; workspace?: WorkspaceRef; frozenMembership?: boolean };
+  // Only mail-routes populates pre-verified, bound owner attachments here; params.attachments is always rejected.
+  attachments?: Message['attachments'];
 };
 
 // A root can itself be a subdirectory of the registered device root.
@@ -36,7 +38,10 @@ export function sendMessage(command: CommandEnvelope<'conversation.send'>, conte
   const invalidArgument = (location: string, message: string) => Object.assign(new Error(message), {
     code: 'INVALID_ARGUMENT', location, retry: 'correctInput', correlationId: command.commandId,
   } satisfies CommandError);
-  const { workspace: _requestedWorkspace, ...fields } = params;
+  const { workspace: _requestedWorkspace, attachments: rawAttachments, ...fields } = params as typeof params & { attachments?: Message['attachments'] };
+  if (rawAttachments !== undefined) {
+    throw invalidArgument('params.attachments', 'Message attachments must be bound by the mail route');
+  }
   const selected = params.workspace ?? workspace;
   const peer = context.peer;
   const peerWorkspace = peer?.workspace && withinWorkspace(peer.workspace, selected);
@@ -82,6 +87,7 @@ export function sendMessage(command: CommandEnvelope<'conversation.send'>, conte
   const localWorkspace = peerWorkspace ? undefined : params.workspace;
   const message = {
     ...fields, ...owner, ...(localWorkspace && { workspace: localWorkspace }),
+    ...(context.attachments?.length ? { attachments: context.attachments.map(item => ({ ...item })) } : {}),
     sender, commandId: command.commandId, commitSequence, memberVersion,
   } satisfies Message;
   const deliveries: RecipientReceipt[] = localRecipients.map(recipient => ({

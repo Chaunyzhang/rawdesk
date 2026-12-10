@@ -829,6 +829,9 @@ pub enum PeerMailContentKind {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Message {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<Vec<MessageAttachment>>,
+
     pub body: String,
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -874,6 +877,42 @@ pub struct Message {
     pub workspace: Option<WorkspaceRef>,
 
     pub world_id: String,
+}
+
+/// A file the owner attached to a message. Read it with artifacts.read under the message's
+/// visibility; byteLength and asset.version.digest cover the whole file.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageAttachment {
+    pub asset: AttachmentAsset,
+
+    pub byte_length: i32,
+
+    pub media_type: String,
+
+    pub name: String,
+}
+
+/// The same shape as work.json ScopedArtifactRef: one immutable version on its holder,
+/// opened under the current authorization for scope.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AttachmentAsset {
+    pub scope: ExecutionScope,
+
+    pub version: AttachmentVersion,
+}
+
+/// The same shape as work.json ArtifactVersionRef. digest is SHA-256 of the whole file.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentVersion {
+    pub artifact_id: String,
+
+    pub digest: String,
+
+    pub holder: InstanceAddress,
+
+    pub version: i64,
 }
 
 /// Stable occurrence, reused across connections. A sequence starts at 1 for each directed
@@ -1051,6 +1090,40 @@ pub enum ConversationMailState {
     InFlight,
 
     Processed,
+}
+
+/// Pieces go in order from offset 0, at most 256 KiB each. A piece already received is
+/// accepted again unchanged. The last piece checks the whole-file digest and, for png, jpeg,
+/// gif and webp, that the bytes really are that image.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UploadAttachmentParams {
+    pub byte_length: i32,
+
+    pub bytes_base64: String,
+
+    pub digest: String,
+
+    pub media_type: String,
+
+    pub name: String,
+
+    pub offset: i64,
+
+    pub upload_id: String,
+}
+
+/// received counts the bytes kept so far. attachment is present once the whole file is
+/// verified and stored; its asset is world-scoped until a message binds it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UploadAttachmentResult {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachment: Option<MessageAttachment>,
+
+    pub received: i64,
+
+    pub upload_id: String,
 }
 
 /// One binary payload of exactly chunk.length bytes follows this header on the authenticated

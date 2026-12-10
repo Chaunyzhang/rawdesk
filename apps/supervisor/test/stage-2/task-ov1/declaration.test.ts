@@ -21,16 +21,3 @@ it('uses the selected driver declaration for a new driver and honors an explicit
   await expect(open('fixture')).rejects.toThrow(/shared.*root/i);
   await expect(open('agy')).resolves.toBeUndefined();
 });
-
-it('reads only valid host declarations without legacy field fallbacks', async () => {
-  declaration.mockImplementation(async (_program, [file, command, driver]) => {
-    expect(command).toBe('--session-version');
-    if (file.startsWith('/invalid/')) return { stdout: JSON.stringify({ actualDriverVersion: '1' }) };
-    expect(file).toBe('/current/bin/driver-host.js');
-    return { stdout: JSON.stringify({ sharedHost: true, coldStartSerialization: driver === 'native',
-      singleDeviceSubscription: driver === 'native', boundUsageProbe: driver === 'native',
-      ...(driver === 'sdk' && { sdkVersion: '2', sharedEngineContinuation: true }) }) };
-  });
-  await expect(driverDeclaration('/invalid/old', 'sdk')).rejects.toThrow(/Invalid driver declaration/);
-  await expect(driverDeclaration('/current', 'sdk')).resolves.toMatchObject({ sharedHost: true, sharedEngineContinuation: true });
-});

@@ -17,23 +17,3 @@ export async function bindReplacementHost(controlSocket: string, verified: TreeI
     if (Buffer.concat(chunks).toString() !== 'ok') throw new Error('Proxy rejected replacement host');
   } finally { socket.destroy(); }
 }
-
-interface DriverBuild { vendor: string; version: string }
-interface SessionToRecycle<T> {
-  // Runs in the old host. Returns its durable position at the instant it releases this session.
-  releaseAtSafePoint(): Promise<T>;
-}
-export async function recycleHost<T>(build: DriverBuild, sessions: readonly SessionToRecycle<T>[], ports: {
-  startReplacement(build: DriverBuild): Promise<{ reattach(session: T): Promise<void> }>;
-  // Subscribe to the existing host memory limit while draining. Its only action here is a warning.
-  memory?: { onLimit(notify: (rssBytes: number) => void): () => void; warn(rssBytes: number): void };
-  exitOldHost(): Promise<void>;
-}) {
-  const { memory } = ports;
-  const unsubscribe = memory?.onLimit(bytes => memory.warn(bytes));
-  const replacement = await ports.startReplacement(build);
-  // A failed transfer leaves the old host alive and still subject to memory warnings.
-  await Promise.all(sessions.map(async session => replacement.reattach(await session.releaseAtSafePoint())));
-  await ports.exitOldHost();
-  unsubscribe?.();
-}

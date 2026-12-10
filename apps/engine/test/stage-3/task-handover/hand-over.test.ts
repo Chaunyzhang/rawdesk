@@ -162,8 +162,16 @@ it('raises an owner reminder when stopping the original process fails, retries o
   const lost = f.open(editor, scope, repo);
   const id = lost.round.attemptId;
   f.write(tx => markUnconfirmed(tx, { attemptId: id, reason: 'Driver connection closed' }));
-  const commit = worldCommit(f.writer, world, owner);
-  const options = { instance: host, launch: 'new-engine', buildId: 'build', previous: [], presets: '',
+  const baseCommit = worldCommit(f.writer, world, owner);
+  const stopFailed = Promise.withResolvers<void>();
+  const handedOver = Promise.withResolvers<void>();
+  const commit: typeof baseCommit = (method, run, caller) => {
+    const value = baseCommit(method, run, caller);
+    if (method === 'execution.processStopFailed') stopFailed.resolve();
+    if (method === 'execution.handOver') handedOver.resolve();
+    return value;
+  };
+  const options = { instance: host, launch: 'new-engine', buildId: 'build', previous: [],
     endpoint: { instanceRoot: '', instanceId: host.instanceId }, build: { buildId: 'build', artifactDigest: '1'.repeat(64) } } as Start;
   const state = { active: true, closing: false, relinquished: false };
   let failStop = true;
@@ -178,7 +186,8 @@ it('raises an owner reminder when stopping the original process fails, retries o
 
     f.write(tx => tx.apply({ rows: [{ ref: { domain: 'execution.reconnect', id }, expectedVersion: 0, next: { version: 1, value: { hostLost: true } } }] }));
     scheduler.recover();
-    await vi.waitFor(() => expect(f.row('owner-inbox.item', processStopFailedItemId(id))).toMatchObject({ status: 'open' }));
+    await stopFailed.promise;
+    expect(f.row('owner-inbox.item', processStopFailedItemId(id))).toMatchObject({ status: 'open' });
     expect(releaseTree).toHaveBeenCalledTimes(1);
     expect(f.row('occupancy.attempt', id)).toMatchObject({ state: 'needsReconciliation' });
     expect(f.row('execution.mailInput', deliveryRef('orphan', editor.roleId).id)?.attemptId).toBe(id);
@@ -194,7 +203,8 @@ it('raises an owner reminder when stopping the original process fails, retries o
     // Next schedule retries stopping the tree; once stopped, handover commits and clears the reminder.
     failStop = false;
     scheduler.schedule();
-    await vi.waitFor(() => expect(f.row('occupancy.attempt', id)).toMatchObject({ state: 'terminated' }));
+    await handedOver.promise;
+    expect(f.row('occupancy.attempt', id)).toMatchObject({ state: 'terminated' });
     expect(releaseTree).toHaveBeenCalledTimes(2);
     expect(f.row('execution.mailInput', deliveryRef('orphan', editor.roleId).id)?.attemptId).toBeNull();
     expect(f.wake()).toBe('pending');
@@ -248,7 +258,7 @@ it('closes out an adopted vendor turn on unknown outcome after stopping the tree
   expect(f.row('owner-inbox.item', formItem)).toMatchObject({ status: 'open' });
   const releaseTree = vi.fn(async () => {});
   const schedule = vi.fn();
-  const options = { instance: host, launch: 'engine-adopted', buildId: 'build', previous: [], presets: '',
+  const options = { instance: host, launch: 'engine-adopted', buildId: 'build', previous: [],
     endpoint: { instanceRoot: '', instanceId: host.instanceId }, build: { buildId: 'build', artifactDigest: '1'.repeat(64) } } as Start;
   const ok = await handOverAttempt({ db: f.db, options, state: { closing: false, relinquished: false },
     commit: worldCommit(f.writer, world, owner), schedule, releaseTree }, adoptedId);
@@ -287,7 +297,7 @@ it('stops the process tree and hands over when open-round wake() loses its conne
       estimateSource: 'estimate', windows: [{ windowId: 'w', reservedBps: 1 }] } },
   }));
   f.post(scope, 'open-failure-letter', repo, editor);
-  const options = { instance: host, launch: 'open-fail-launch', buildId: 'build', previous: [], presets: '',
+  const options = { instance: host, launch: 'open-fail-launch', buildId: 'build', previous: [],
     endpoint: { instanceRoot: root, instanceId: host.instanceId }, build: { buildId: 'build', artifactDigest: '1'.repeat(64) } } as Start;
   mkdirSync(socketDirectory(options.endpoint), { recursive: true });
   const sockPath = localIpcPath(socketDirectory(options.endpoint), 'dispatch-' + options.launch + '.sock');
@@ -365,10 +375,18 @@ it('keeps markUnconfirmed synchronous while stopping the tree and handing over a
   const committed = new BroadcastChannel('handover-reconnect');
   onTestFinished(() => committed.close());
   const gate = Promise.withResolvers<void>();
-  const releaseTree = vi.fn(() => gate.promise);
-  const wakeRole = vi.fn(async () => {});
-  const commit = worldCommit(f.writer, world, owner);
-  const options = { instance: host, launch: 'reconnect-engine', buildId: 'build', previous: [], presets: '',
+  const releaseStarted = Promise.withResolvers<void>();
+  const releaseTree = vi.fn(() => { releaseStarted.resolve(); return gate.promise; });
+  const woke = Promise.withResolvers<void>();
+  const wakeRole = vi.fn(async () => { woke.resolve(); });
+  const baseCommit = worldCommit(f.writer, world, owner);
+  const handedOver = Promise.withResolvers<void>();
+  const commit: typeof baseCommit = (method, run, caller) => {
+    const value = baseCommit(method, run, caller);
+    if (method === 'execution.handOver') handedOver.resolve();
+    return value;
+  };
+  const options = { instance: host, launch: 'reconnect-engine', buildId: 'build', previous: [],
     endpoint: { instanceRoot: '', instanceId: host.instanceId }, build: { buildId: 'build', artifactDigest: '1'.repeat(64) } } as Start;
   const state = { active: true, closing: false, relinquished: false };
   const scheduler = mailSchedule({ options, world, db: f.db, state, commit, committed,
@@ -385,7 +403,8 @@ it('keeps markUnconfirmed synchronous while stopping the tree and handing over a
   expect(result).toEqual({ outcome: 'applied' });
   expect(f.row('occupancy.attempt', id)).toMatchObject({ state: 'needsReconciliation' });
   expect(f.row('execution.reconnect', id)).toMatchObject({ hostLost: true });
-  await vi.waitFor(() => expect(releaseTree).toHaveBeenCalledTimes(1));
+  await releaseStarted.promise;
+  expect(releaseTree).toHaveBeenCalledTimes(1);
 
   // Concurrent schedule sweeps must deduplicate while releaseTree is still in flight.
   scheduler.schedule();
@@ -393,12 +412,14 @@ it('keeps markUnconfirmed synchronous while stopping the tree and handing over a
   expect(releaseTree).toHaveBeenCalledTimes(1);
   gate.resolve();
   await duplicate;
-  await vi.waitFor(() => expect(f.row('occupancy.attempt', id)).toMatchObject({ state: 'terminated' }));
+  await handedOver.promise;
+  expect(f.row('occupancy.attempt', id)).toMatchObject({ state: 'terminated' });
   expect(releaseTree).toHaveBeenCalledTimes(1);
   expect(f.row('execution.mailInput', deliveryRef('reconnect-letter', editor.roleId).id)?.attemptId).toBeNull();
   expect(f.row('execution.mailInput', deliveryRef('start', editor.roleId).id)?.attemptId).toBe(id);
   expect(f.row(mailWakeupRef(editor).domain, mailWakeupRef(editor).id)?.status).toBe('pending');
-  await vi.waitFor(() => expect(wakeRole).toHaveBeenCalledWith(editor, undefined, undefined));
+  await woke.promise;
+  expect(wakeRole).toHaveBeenCalledWith(editor, undefined, undefined);
 });
 
 it('skips closed seats and retired temporary workers during startup cleanup', async () => {
@@ -418,7 +439,7 @@ it('skips closed seats and retired temporary workers during startup cleanup', as
     put(tx, { domain: 'organization.worker', id: temp.roleId }, { role: temp, version: 1, archived: true });
   });
   const releaseTree = vi.fn(async () => {});
-  const options = { instance: host, launch: 'cleanup-engine', buildId: 'build', previous: [], presets: '',
+  const options = { instance: host, launch: 'cleanup-engine', buildId: 'build', previous: [],
     endpoint: { instanceRoot: '', instanceId: host.instanceId }, build: { buildId: 'build', artifactDigest: '1'.repeat(64) } } as Start;
   await handOverOrphanedRounds({ db: f.db, options, state: { closing: false, relinquished: false },
     commit: worldCommit(f.writer, world, owner), schedule() {}, releaseTree });
@@ -461,7 +482,7 @@ it('skips handover commit and stop-failed reminder when seat, worker, or attempt
       const gate = Promise.withResolvers<void>();
       const releaseTree = vi.fn(() => gate.promise);
       const schedule = vi.fn();
-      const options = { instance: host, launch: 'race-engine', buildId: 'build', previous: [], presets: '',
+      const options = { instance: host, launch: 'race-engine', buildId: 'build', previous: [],
         endpoint: { instanceRoot: '', instanceId: host.instanceId }, build: { buildId: 'build', artifactDigest: '1'.repeat(64) } } as Start;
       const pending = handOverAttempt({ db: f.db, options, state: { closing: false, relinquished: false },
         commit: worldCommit(f.writer, world, owner), schedule, releaseTree }, id);

@@ -156,7 +156,7 @@ export function claudeReceivedPrompt(msg: SDKMessage, promptId: string): boolean
   // was allocated by this host before submit. Tool results have their own UUID.
   return ('isReplay' in msg && msg.isReplay) || (msg.message?.role === 'user' &&
     (typeof msg.message.content === 'string' || (Array.isArray(msg.message.content) &&
-      msg.message.content.length > 0 && msg.message.content.every(block => block.type === 'text'))));
+      msg.message.content[0]?.type === 'text' && msg.message.content.every(block => block.type === 'text' || block.type === 'image'))));
 }
 
 export function claudeInputEcho(msg: SDKMessage, promptId: string): boolean {
