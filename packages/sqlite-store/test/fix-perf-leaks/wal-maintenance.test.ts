@@ -6,13 +6,18 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { Worker } from 'node:worker_threads';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { startWalMaintenance, walMoveBytes } from '@rawdesk/sqlite-store/wal-maintenance';
-import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
+import { afterEach, beforeEach, expect, it } from 'vitest';
+import {
+  applyWalCheckpoint, planWalMaintenance, startWalMaintenance, type WalMaintenanceState,
+} from '@rawdesk/sqlite-store/wal-maintenance';
+import { checkpointWorld, openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { world } from '../task-2/letter.js';
 
-// The world writer keeps wal_autocheckpoint=0; before this maintenance nothing shrank the WAL
-// (a dev world reached a 4 KiB database beside a 301 MB WAL after 1.5 days).
+const MiB = 1024 * 1024;
+const moveBytes = 64 * MiB;
+const alertBytes = 512 * MiB;
+const quietMs = 30_000;
+
 let dir: string;
 let path: string;
 let db: DatabaseSync;
@@ -40,22 +45,84 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-it('moves a WAL past 64 MiB while the writer keeps committing, and truncates it once the world is quiet', async () => {
-  const maintenance = startWalMaintenance(path, { checkMs: 50, quietMs: 400 });
+it('plans PASSIVE, idle TRUNCATE, and 512 MiB alerts without wall-clock waits', () => {
+  let state: WalMaintenanceState = { seenAt: 0, unmoved: false, alerted: false };
+
+  // Below 64 MiB with a fresh write: wait for quiet window.
+  let plan = planWalMaintenance({ size: 10 * MiB, mtimeMs: 1_000 }, 1_000, state);
+  expect(plan).toMatchObject({ action: 'none', alert: false });
+  state = plan.state;
+
+  // Past 64 MiB with a new write: run PASSIVE.
+  plan = planWalMaintenance({ size: moveBytes, mtimeMs: 6_000 }, 6_000, state);
+  expect(plan).toMatchObject({ action: 'passive', alert: false });
+  // Moving every frame clears unmoved so checks 5s later with no new writes do not repeat PASSIVE.
+  state = applyWalCheckpoint(plan.state, { busy: 0, log: 1000, checkpointed: 1000 });
+  plan = planWalMaintenance({ size: moveBytes, mtimeMs: 6_000 }, 11_000, state);
+  expect(plan).toMatchObject({ action: 'none', alert: false });
+
+  // New write past 64 MiB where PASSIVE leaves frames behind keeps retrying PASSIVE until caught up.
+  plan = planWalMaintenance({ size: moveBytes + MiB, mtimeMs: 16_000 }, 16_000, plan.state);
+  expect(plan).toMatchObject({ action: 'passive', alert: false });
+  state = applyWalCheckpoint(plan.state, { busy: 0, log: 1200, checkpointed: 900 });
+  plan = planWalMaintenance({ size: moveBytes + MiB, mtimeMs: 16_000 }, 21_000, state);
+  expect(plan).toMatchObject({ action: 'passive', alert: false });
+  state = applyWalCheckpoint(plan.state, { busy: 0, log: 1200, checkpointed: 1200 });
+  plan = planWalMaintenance({ size: moveBytes + MiB, mtimeMs: 16_000 }, 26_000, state);
+  expect(plan).toMatchObject({ action: 'none', alert: false });
+
+  // Reaching quietMs runs PASSIVE+TRUNCATE (not before quietMs).
+  plan = planWalMaintenance({ size: moveBytes + MiB, mtimeMs: 16_000 }, 16_000 + quietMs - 1, plan.state);
+  expect(plan).toMatchObject({ action: 'none', alert: false });
+  plan = planWalMaintenance({ size: moveBytes + MiB, mtimeMs: 16_000 }, 16_000 + quietMs, plan.state);
+  expect(plan).toMatchObject({ action: 'passive+truncate', alert: false });
+
+  // Exact 512 MiB does not alert; crossing it alerts once until reset.
+  plan = planWalMaintenance({ size: alertBytes, mtimeMs: 50_000 }, 50_000, plan.state);
+  expect(plan).toMatchObject({ action: 'passive', alert: false });
+  plan = planWalMaintenance({ size: alertBytes + 1, mtimeMs: 55_000 }, 55_000, plan.state);
+  expect(plan).toMatchObject({ action: 'passive', alert: true });
+  plan = planWalMaintenance({ size: alertBytes + MiB, mtimeMs: 60_000 }, 60_000, plan.state);
+  expect(plan).toMatchObject({ action: 'passive', alert: false });
+
+  // Truncating to 0 resets alert state before early return so crossing 512 MiB later alerts again.
+  plan = planWalMaintenance({ size: 0, mtimeMs: 90_000 }, 90_000, plan.state);
+  expect(plan).toMatchObject({ action: 'none', alert: false, state: { alerted: false } });
+  plan = planWalMaintenance({ size: alertBytes + 1, mtimeMs: 95_000 }, 95_000, plan.state);
+  expect(plan).toMatchObject({ action: 'passive', alert: true });
+});
+
+it('moves frames on PASSIVE without truncating, and waits for an active reader before TRUNCATE', () => {
+  commit(5);
+  const dbBefore = statSync(path).size;
+  const walBefore = walBytes();
+  expect(walBefore).toBeGreaterThan(0);
+
+  const passive = checkpointWorld(path, 'PASSIVE', true);
+  expect(Number(passive.log)).toBeGreaterThan(0);
+  expect(Number(passive.checkpointed)).toBe(Number(passive.log));
+  expect(statSync(path).size).toBeGreaterThan(dbBefore);
+  expect(walBytes()).toBe(walBefore);
+  expect(rows()).toBe(5);
+
+  const reader = new DatabaseSync(path, { readOnly: true });
   try {
-    // Steady small commits, never quiet for 400 ms, until the frames have moved into the database.
-    const deadline = Date.now() + 15_000;
-    while (statSync(path).size < walMoveBytes / 2) {
-      expect(Date.now()).toBeLessThan(deadline);
-      commit(20);
-      await new Promise(resolve => setTimeout(resolve, 20));
-    }
-    // Moved by PASSIVE while the writer kept committing: the WAL was not truncated.
-    expect(walBytes()).toBeGreaterThanOrEqual(walMoveBytes);
-    await vi.waitFor(() => expect(walBytes()).toBe(0), { timeout: 5000, interval: 50 });
-    expect(rows()).toBe(sequence);
-  } finally { await maintenance.close(); }
-}, 30_000);
+    reader.exec('BEGIN');
+    expect(Number(reader.prepare('SELECT count(*) AS n FROM current_rows').get()!.n)).toBe(5);
+    commit(5);
+
+    const blocked = checkpointWorld(path, 'TRUNCATE', true);
+    expect(Number(blocked.busy)).toBe(1);
+    expect(walBytes()).toBeGreaterThan(0);
+    expect(Number(reader.prepare('SELECT count(*) AS n FROM current_rows').get()!.n)).toBe(5);
+
+    reader.exec('COMMIT');
+    const truncated = checkpointWorld(path, 'TRUNCATE', true);
+    expect(Number(truncated.busy)).toBe(0);
+    expect(walBytes()).toBe(0);
+    expect(rows()).toBe(10);
+  } finally { reader.close(); }
+});
 
 it('finishes close() in a thread that has nothing else keeping it alive', async () => {
   // The world writer closes it last on shutdown; an unref'd maintenance worker let such a thread exit before close() returned.
@@ -63,30 +130,38 @@ it('finishes close() in a thread that has nothing else keeping it alive', async 
   const thread = new Worker(`(async () => {
     const { startWalMaintenance } = await import(${JSON.stringify(module)});
     const { parentPort, workerData } = require('node:worker_threads');
-    await startWalMaintenance(workerData).close();
+    await startWalMaintenance(workerData, { testSkipFullfsync: true }).close();
     parentPort.postMessage('closed');
   })();`, { eval: true, workerData: path });
   const messages: unknown[] = [];
   thread.on('message', message => messages.push(message));
-  await once(thread, 'exit');
+  const [code] = await once(thread, 'exit');
+  expect(code).toBe(0);
   expect(messages).toEqual(['closed']);
 });
 
-it('waits for a reader on an older snapshot before truncating', async () => {
-  commit(5);
-  const reader = new DatabaseSync(path, { readOnly: true });
-  try {
-    reader.exec('BEGIN');
-    expect(Number(reader.prepare('SELECT count(*) AS n FROM current_rows').get()!.n)).toBe(5);
-    commit(5);
-    const maintenance = startWalMaintenance(path, { checkMs: 50, quietMs: 200 });
-    try {
-      await new Promise(resolve => setTimeout(resolve, 800));
-      expect(walBytes()).toBeGreaterThan(0);
-      expect(Number(reader.prepare('SELECT count(*) AS n FROM current_rows').get()!.n)).toBe(5);
-      reader.exec('COMMIT');
-      await vi.waitFor(() => expect(walBytes()).toBe(0), { timeout: 5000, interval: 50 });
-      expect(rows()).toBe(10);
-    } finally { await maintenance.close(); }
-  } finally { reader.close(); }
-}, 30_000);
+it('keeps its caller thread alive and returns normally from close() when the maintenance worker throws', async () => {
+  const module = pathToFileURL(createRequire(import.meta.url).resolve('@rawdesk/sqlite-store/wal-maintenance')).href;
+  const thread = new Worker(`(async () => {
+    const { startWalMaintenance } = await import(${JSON.stringify(module)});
+    const { parentPort, workerData } = require('node:worker_threads');
+    let failed = () => {};
+    const errorLogged = new Promise(resolve => { failed = resolve; });
+    console.error = (...args) => {
+      if (args[0] === 'WAL maintenance stopped') failed();
+    };
+    const keepAlive = setInterval(() => {}, 1000);
+    const maintenance = startWalMaintenance(workerData, { testSkipFullfsync: true });
+    await errorLogged;
+    clearInterval(keepAlive);
+    // Let any unhandledRejection from the error event fire before close() is called.
+    await new Promise(resolve => setImmediate(resolve));
+    await maintenance.close();
+    parentPort.postMessage('closed');
+  })();`, { eval: true, workerData: join(dir, 'bad\0world.sqlite') });
+  const messages: unknown[] = [];
+  thread.on('message', message => messages.push(message));
+  const [code] = await once(thread, 'exit');
+  expect(code).toBe(0);
+  expect(messages).toEqual(['closed']);
+});

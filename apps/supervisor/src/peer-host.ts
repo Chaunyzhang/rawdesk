@@ -463,6 +463,7 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
         if (!child.connected && hosts.get(id) === current) hosts.delete(id);
         return replay();
       } finally {
+        signal.removeEventListener('abort', stop);
         bound.removeEventListener('abort', failed);
         child.off('message', attached).off('exit', failed).off('disconnect', failed);
       }

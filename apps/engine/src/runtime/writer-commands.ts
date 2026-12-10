@@ -57,7 +57,7 @@ export function serveWriterCommands(commands: ReadonlyMap<string, WorldCommand>,
   ownerFor: (caller: AuthenticatedCaller) => RegisteredOwnerControl | undefined,
   lifetime: { close?(): void; state: WriterState; sockets: Set<Socket>; pending: ReadonlyMap<string, Promise<unknown>>;
     collection: { close(): Promise<void> }; committed: BroadcastChannel; db: DatabaseSync; instanceRoot?: string;
-    walMaintenance?: { close(): Promise<void> } }, port?: MessagePort) {
+    walMaintenance: { close(): Promise<void> } }, port?: MessagePort) {
   const settings = channel('rawdesk.writer-settings');
   if (settings.hasSubscribers) {
     const pragma = (key: string) => lifetime.db.prepare('PRAGMA ' + key).get()?.[key];
@@ -85,9 +85,11 @@ export function serveWriterCommands(commands: ReadonlyMap<string, WorldCommand>,
     await Promise.allSettled(lifetime.pending.values());
     try { await lifetime.collection.close(); }
     finally {
-      await lifetime.walMaintenance?.close();
-      lifetime.committed.close();
-      lifetime.db.close();
+      try { await lifetime.walMaintenance.close(); }
+      finally {
+        lifetime.committed.close();
+        lifetime.db.close();
+      }
     }
   // SQLite commits are synchronous on this worker. Public operations (including forwarded MCP)
   // may wait for supervisor RPCs whose durable receipts return over this same port.
@@ -114,7 +116,7 @@ export function startWorldCommits(options: Start, world: WorldAddress, binding: 
   if (state.active && !previous) collection.register(identity);
   if (state.active) collection.start();
   const committed = new BroadcastChannel(options.launch + '/' + world.worldId);
-  const walMaintenance = startWalMaintenance(binding.path);
+  const walMaintenance = startWalMaintenance(binding.path, { testSkipFullfsync: binding.testSkipFullfsync });
   const inboxRows = db.prepare("SELECT 1 FROM current_rows WHERE domain='owner-inbox.item' AND commit_sequence=? LIMIT 1");
   const publish = (sequence: number) => committed.postMessage(sequence);
   const writer = publishInboxChanges(collection.writer, sequence => !!inboxRows.get(sequence), publish);
