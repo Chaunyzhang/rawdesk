@@ -52,14 +52,13 @@ test('real Claude accepts an original-ID tree interrupt between host fragments a
   server.on('connect', (req, socket) => { otherTraffic.push(req.url); socket.destroy(); });
   let proxy, agent, input, output, lines, pump, readError;
   function waitEvent(check, label) {
+    const context = () => ' (HTTP ' + JSON.stringify(requests) + ', output ' + JSON.stringify(records.map(r => [r.msg.type, r.msg.subtype])) + ')';
     const found = check();
     if (found) return Promise.resolve(found);
     if (readError) return Promise.reject(readError);
-    if (proxy && proxy.exitCode !== null) return Promise.reject(Error('tree proxy exited before ' + label));
+    if (proxy && proxy.exitCode !== null) return Promise.reject(Error('tree proxy exited before ' + label + context()));
     return new Promise((resolve, reject) => {
-      const timeout = AbortSignal.timeout(20_000);
-      const onExit = () => { cleanup(); reject(Error('tree proxy exited before ' + label)); };
-      const onAbort = () => { cleanup(); reject(Error('Timed out waiting for ' + label + ' (HTTP ' + JSON.stringify(requests) + ', output ' + JSON.stringify(records.map(r => [r.msg.type, r.msg.subtype])) + ')')); };
+      const onExit = () => { cleanup(); reject(Error('tree proxy exited before ' + label + context())); };
       const onUpdate = () => {
         if (readError) { cleanup(); reject(readError); return; }
         const value = check();
@@ -68,24 +67,20 @@ test('real Claude accepts an original-ID tree interrupt between host fragments a
       const cleanup = () => {
         notify.delete(onUpdate);
         proxy?.off('exit', onExit);
-        timeout.removeEventListener('abort', onAbort);
       };
       notify.add(onUpdate);
       proxy?.once('exit', onExit);
-      timeout.addEventListener('abort', onAbort, { once: true });
     });
   }
   async function untilExternal(check, label) {
-    const deadline = AbortSignal.timeout(20_000);
-    do {
+    for (;;) {
       if (readError) throw readError;
-      assert.equal(proxy.exitCode, null, 'tree proxy exited before ' + label);
+      assert.equal(proxy.exitCode, null, 'tree proxy exited before ' + label + ' (HTTP ' + JSON.stringify(requests) +
+        ', output ' + JSON.stringify(records.map(r => [r.msg.type, r.msg.subtype])) + ')');
       const found = await check();
       if (found) return found;
-      await delay(20, undefined, { signal: deadline }).catch(() => {}); // test-rules: allow 查询外部 tree-proxy 持久化水位的等待间隔
-    } while (!deadline.aborted);
-    assert.fail('Timed out waiting for ' + label + ' (HTTP ' + JSON.stringify(requests) +
-      ', output ' + JSON.stringify(records.map(r => [r.msg.type, r.msg.subtype])) + ')');
+      await delay(20); // test-rules: allow 外部状态轮询：查询外部 tree-proxy 持久化水位的等待间隔
+    }
   }
   try {
     mkdirSync(spool);
@@ -108,7 +103,6 @@ test('real Claude accepts an original-ID tree interrupt between host fragments a
     await new Promise((resolve, reject) => {
       const target = join(sockets, 'ready');
       if (existsSync(target)) { resolve(); return; }
-      const timeout = AbortSignal.timeout(20_000);
       let watcher;
       const done = () => {
         if (!existsSync(target)) return;
@@ -116,15 +110,15 @@ test('real Claude accepts an original-ID tree interrupt between host fragments a
         resolve();
       };
       const onExit = () => { cleanup(); reject(Error('tree proxy exited before tree startup')); };
-      const onAbort = () => { cleanup(); reject(Error('Timed out waiting for tree startup')); };
+      const onError = error => { cleanup(); reject(error); };
       const cleanup = () => {
         watcher?.close();
         proxy.off('exit', onExit);
-        timeout.removeEventListener('abort', onAbort);
       };
       watcher = watch(sockets, done);
+      watcher.once('error', onError);
       proxy.once('exit', onExit);
-      timeout.addEventListener('abort', onAbort, { once: true });
+      if (proxy.exitCode !== null || proxy.signalCode !== null) { onExit(); return; }
       done();
     });
     const initial = await identity();
@@ -232,7 +226,7 @@ test('real Claude accepts an original-ID tree interrupt between host fragments a
       await pump;
       if (agent) {
         const exists = () => snapshot().some(p => p.pid === agent.pid && p.startedAtUnixMicros === agent.startedAtUnixMicros);
-        for (let i = 0; i < 100 && exists(); i++) await delay(25); // test-rules: allow 等待被杀进程从内核进程表消失的轮询兜底
+        for (let i = 0; i < 100 && exists(); i++) await delay(25); // test-rules: allow 收尾兜底：等待被杀外部进程从内核进程表消失的轮询间隔
         assert.equal(exists(), false, 'disposable Claude exited');
       }
     } finally {

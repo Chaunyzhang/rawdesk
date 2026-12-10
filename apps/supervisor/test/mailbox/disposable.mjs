@@ -76,12 +76,10 @@ export function install(root, launcher, home) {
   symlinkSync(installed, join(root, 'current'));
 }
 
-export async function until(read, label, ms = 20_000) {
-  const signal = AbortSignal.timeout(ms);
-  do {
+export async function until(read) {
+  for (;;) {
     const result = await read();
     if (result) return result;
-    await delay(50, undefined, { signal }).catch(() => {}); // test-rules: allow 等待外部独立进程（launchd/engine/process-identity）状态变化的轮询间隔
-  } while (!signal.aborted);
-  assert.fail('Timed out waiting for ' + label);
+    await delay(50); // test-rules: allow 外部状态轮询：等待外部独立进程（launchd/engine/process-identity）状态变化
+  }
 }

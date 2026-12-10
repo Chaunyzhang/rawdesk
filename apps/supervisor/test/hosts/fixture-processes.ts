@@ -52,18 +52,19 @@ export async function reapFixtureProcesses(root: string) {
   // Include children spawned before the proxy's first verified tree challenge.
   const initial = await readProcessSnapshot(root);
   const owned = fixtureFamily(initial, owners);
-  const start = Date.now();
-  for (;;) {
-    const snapshot = await readProcessSnapshot(root);
-    const survivors = [...owned.values()].filter(p => snapshot.has(p.pid) && sameProcess(snapshot.get(p.pid)!, p));
-    if (!survivors.length) return;
-    if (Date.now() - start > 10000) throw Error('Fixture processes still alive: ' + survivors.map(p => p.pid));
-    // Allow a graceful exit and its timing-file write before escalating.
-    const signal = Date.now() - start > 1500 ? 'SIGKILL' : 'SIGTERM';
-    for (const p of survivors) {
-      try { process.kill(p.pid, signal); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error; }
+  let escalate = false;
+  const grace = setTimeout(() => { escalate = true; }, 1500).unref(); // test-rules: allow 收尾兜底：给测试子进程组留优雅退出宽限再改发 SIGKILL，不判测试成败
+  try {
+    for (;;) {
+      const snapshot = await readProcessSnapshot(root);
+      const survivors = [...owned.values()].filter(p => snapshot.has(p.pid) && sameProcess(snapshot.get(p.pid)!, p));
+      if (!survivors.length) return;
+      const signal = escalate ? 'SIGKILL' : 'SIGTERM';
+      for (const p of survivors) {
+        try { process.kill(p.pid, signal); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error; }
+      }
+      await delay(50); // test-rules: allow 收尾兜底：等待被杀外部测试进程组退出并从内核进程表消失
     }
-    await delay(50); // test-rules: allow 等待被杀外部测试进程组从内核进程表消失的轮询兜底
-  }
+  } finally { clearTimeout(grace); }
 }

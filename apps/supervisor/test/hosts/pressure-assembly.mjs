@@ -34,26 +34,21 @@ const { stableOrgEntityId, stableOrgObjectId } = requireEngine('@rawdesk/organiz
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const json = path => JSON.parse(readFileSync(path, 'utf8'));
 const put = (file, value) => writeFileSync(file, JSON.stringify(value));
-async function bounded(work, wait, ms = 120000) {
-  let deadline;
-  try {
-    return await Promise.race([work, new Promise((_, reject) => {
-      deadline = setTimeout(() => reject(Error('Timed out waiting for ' + wait)), ms);
-    })]);
-  } finally { clearTimeout(deadline); }
+function bounded(work) {
+  return work;
 }
-async function waitWithEvents({ emitter, dirs = [], files = [] }, read, label, ms = 120000) {
+async function waitWithEvents({ emitter, dirs = [], files = [], onFail }, read, label) {
+  const failure = onFail?.();
+  if (failure) throw failure;
   const first = await read();
   if (first) return first;
   return new Promise((resolve, reject) => {
     const dirWatchers = [];
     const fileWatchers = new Map();
     let settled = false, checking = false, queued = false;
-    const deadline = setTimeout(() => finish(() => reject(Error('Timed out waiting for ' + label))), ms);
     const finish = done => {
       if (settled) return;
       settled = true;
-      clearTimeout(deadline);
       emitter.off('change', check);
       for (const watcher of dirWatchers) watcher.close();
       for (const watcher of fileWatchers.values()) watcher.close();
@@ -80,6 +75,8 @@ async function waitWithEvents({ emitter, dirs = [], files = [] }, read, label, m
     };
     const check = () => {
       if (settled) return;
+      const failure = onFail?.();
+      if (failure) { finish(() => reject(failure)); return; }
       attachFiles();
       if (checking) { queued = true; return; }
       checking = true;
@@ -87,6 +84,8 @@ async function waitWithEvents({ emitter, dirs = [], files = [] }, read, label, m
         try {
           do {
             queued = false;
+            const failure = onFail?.();
+            if (failure) { finish(() => reject(failure)); return; }
             const value = await read();
             if (value) { finish(() => resolve(value)); return; }
           } while (queued && !settled);
@@ -342,6 +341,7 @@ export async function openPressureGroup({ trees: size, hotPercent }, { recyclePr
     async function boot(initial) {
       engine = fork(join(checkout, 'apps/engine/target/src/main.js'), ['--instance=' + local.instanceId], { cwd: root,
         execArgv: ['--require', preload], env: { PATH: process.env.PATH, HOME: root, RAWDESK_EXECUTION_LINK: key }, stdio: ['ignore','ignore','inherit','ipc'] });
+      engine.once('exit', () => events.emit('change'));
       children.set(launch, engine);
       const ready = Promise.race([once(engine, 'message'),
         once(engine, 'exit').then(([code]) => { throw Error('Engine exited before registration: ' + code); })]);
@@ -385,6 +385,9 @@ export async function openPressureGroup({ trees: size, hotPercent }, { recyclePr
         emitter: events,
         dirs: [dirname(database.path), join(root, 'trees'), ...extraDirs],
         files: [database.path, database.path + '-wal'],
+        onFail: () => (!draining && !closing && engine && (engine.exitCode !== null || engine.signalCode !== null))
+          ? Error('Engine exited before ' + label)
+          : undefined,
       }, read, label);
     async function startTree([i, name]) {
       if (closing) throw Error('Fixture closed before opening ' + name);

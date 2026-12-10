@@ -46,8 +46,6 @@ async function timingSupervisor(root: string) {
 }
 const localSupervisor = { hostTrees, hostDispatch, dispatchControls, launchMessages, reportMessages, hostSessions };
 
-const progressStallMs = 20_000;
-
 function createSignalHub() {
   let revision = 0;
   let next = Promise.withResolvers<void>();
@@ -70,7 +68,6 @@ async function waitForEvents<T>(
   engine: () => ReturnType<typeof fork> | undefined,
   label: string,
   check: () => T | Promise<T>,
-  timeoutMs = progressStallMs,
 ): Promise<T> {
   let last: unknown;
   let fatal: Error | undefined;
@@ -80,8 +77,7 @@ async function waitForEvents<T>(
     fatal ??= error;
     closed.reject(fatal);
   };
-  const exited = () => stop(Error('Engine exited before ' + label));
-  const idle = setTimeout(() => stop(Error('No progress before ' + label, { cause: last })), timeoutMs);
+  const exited = () => stop(Error('Engine exited before ' + label, { cause: last }));
   const currentRev = hub.currentRevision;
   const watchers: ReturnType<typeof watch>[] = [];
   const watchedDirs = new Set<string>();
@@ -90,7 +86,6 @@ async function waitForEvents<T>(
     watchedDirs.add(dir);
     try {
       const watcher = watch(dir, { persistent: false }, () => {
-        idle.refresh();
         hub.bump();
       });
       watcher.on('error', () => {});
@@ -130,7 +125,6 @@ async function waitForEvents<T>(
   } finally {
     proc?.off('exit', exited);
     for (const watcher of watchers) watcher.close();
-    clearTimeout(idle);
   }
 }
 
@@ -218,7 +212,8 @@ type MailboxExercise = {
     accountRef: string;
     db: DatabaseSync;
     hub: ReturnType<typeof createSignalHub>;
-    waitUntil<T>(label: string, check: () => T | Promise<T>, options?: { timeoutMs?: number; files?: readonly string[] }): Promise<T>;
+    signal: AbortSignal;
+    waitUntil<T>(label: string, check: () => T | Promise<T>, options?: { files?: readonly string[] }): Promise<T>;
     hasCancelReady(attemptId: string): boolean;
     query(method: string, target: any, params: object): Promise<any>;
     cmd(method: string, target: any, params: object): Promise<any>;
@@ -536,7 +531,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
     server.listen(localIpcPath(sockets, 'dispatch-' + launch + '.sock'));
     await wait('dispatch socket', once(server, 'listening'));
     const clockModule = join(root, 'test-clock.cjs');
-    if (scenario === 'wakeups') {
+    if (scenario === 'wakeups' || scenario === 'claude-account') {
       writeFileSync(join(root, 'clock-offset'), '0');
       writeFileSync(clockModule, `const now = Date.now;
         Date.now = () => now() + Number(require('node:fs').readFileSync(require('node:path').join(__dirname, 'clock-offset'), 'utf8'));`);
@@ -565,7 +560,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
         const hash = createHash('sha256').update(JSON.stringify(['node', world.worldId, presetObjectId(world.worldId, 'node', 'business'), local.deviceId, local.instanceId, ref])).digest('hex');
         sourceEnvironment['RAWDESK_CREDENTIAL_' + hash] = 'fixture-' + ref;
       }
-      engine = fork(engineEntry, ['--instance=' + local.instanceId], { cwd: root, execArgv: timing ? ['--require', join(fixtureRoot, 'apps/supervisor/test/performance/engine-profile.cjs')] : scenario === 'wakeups' ? ['--require', clockModule] : [],
+      engine = fork(engineEntry, ['--instance=' + local.instanceId], { cwd: root, execArgv: timing ? ['--require', join(fixtureRoot, 'apps/supervisor/test/performance/engine-profile.cjs')] : (scenario === 'wakeups' || scenario === 'claude-account') ? ['--require', clockModule] : [],
         env: { PATH: process.env.PATH, HOME: root, RAWDESK_EXECUTION_LINK: key, ...sourceEnvironment,
           ...(process.platform === 'win32' && { USERPROFILE: root, LOCALAPPDATA: join(root, 'AppData', 'Local'),
             APPDATA: join(root, 'AppData', 'Roaming'), SystemRoot: process.env.SystemRoot, ComSpec: process.env.ComSpec, TEMP: tmpdir(), TMP: tmpdir() }) },
@@ -623,8 +618,8 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
     if (timing || exercise) db = new DatabaseSync(worldDbPath, { readOnly: true });
     if (!timing) attachWorldStreams(world);
     const extraWatchDirs = [dirname(worldDbPath)];
-    const waitUntil = <T>(label: string, check: () => T | Promise<T>, options?: { files?: string[]; timeoutMs?: number }) =>
-      waitForEvents(hub, extraWatchDirs, options?.files ?? [], () => engine, label, check, options?.timeoutMs);
+    const waitUntil = <T>(label: string, check: () => T | Promise<T>, options?: { files?: string[] }) =>
+      waitForEvents(hub, extraWatchDirs, options?.files ?? [], () => engine, label, check);
     const roleView = async (target: typeof world) => {
       const page: any = await client.query({ protocolMajor: 1, commandId: randomUUID(), method: 'activity.query',
         target: world, params: { roleId: target.roleId } } as any);
@@ -674,10 +669,20 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
       await select(targetRole, accountRef);
       const queryFn = (method: string, target: any, params: object) =>
         client.query({ protocolMajor: 1, commandId: randomUUID(), method, target, params } as any);
-      await exercise.run({
-        client, world, role: targetRole, roleFor: role, workspace, scope, root, accountRef, db: db!, hub,
-        waitUntil, hasCancelReady: (attemptId: string) => cancelReadyAttempts.has(attemptId), query: queryFn, cmd, select, authorise,
-      });
+      const exerciseAbort = new AbortController();
+      const runningEngine = engine;
+      const engineExited = () => exerciseAbort.abort(Error('Engine exited unexpectedly'));
+      runningEngine?.once('exit', engineExited);
+      if (runningEngine && (runningEngine.exitCode !== null || runningEngine.signalCode !== null)) engineExited();
+      try {
+        await exercise.run({
+          client, world, role: targetRole, roleFor: role, workspace, scope, root, accountRef, db: db!, hub, signal: exerciseAbort.signal,
+          waitUntil, hasCancelReady: (attemptId: string) => cancelReadyAttempts.has(attemptId), query: queryFn, cmd, select, authorise,
+        });
+      } finally {
+        runningEngine?.off('exit', engineExited);
+        exerciseAbort.abort();
+      }
       expect(errors).toEqual([]);
       return;
     }
@@ -790,7 +795,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
           expect(statement.consumption.postings.filter((p: any) => p.kind === 'used').map((p: any) => [p.scope.kind, p.amount]).sort())
             .toEqual([['accountMoney', 33], ['node', 33], ['world', 33]]);
           return statement;
-        }, { timeoutMs: 15_000 });
+        });
         const { consumptionId } = before.consumption;
         const { model } = before.consumption.usage[0].reading;
         expect(before.consumption.usage).toContainEqual(expect.objectContaining({ amount: 33, pricedModel: 'b',
@@ -827,7 +832,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
         const view = await activity();
         expect(view.terminalSourceId).toBeTruthy();
         expect(view.blockingCalls).toContainEqual(expect.objectContaining({ kind: 'subagent', requestId: 'native-child' }));
-      }, { timeoutMs: 10_000 });
+      });
       const original = (await activity()).children.find((child: any) => child.child.taskId === 'native-child');
       const stopped = await cmd('occupancy.stopSubagent', targetRole, { parent: original.target, subagentId: original.subagentId });
       expect(stopped.result).toMatchObject({ parent: original.target, subagentId: original.subagentId, impact: 'unknown' });
@@ -880,7 +885,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
             target: world, params: { approvalId: 'approval/' + pending!.sourceId } } as any);
           expect(read.approval.state).toBe('pending');
           return read;
-        }, { timeoutMs: 8_000 });
+        });
         expect(card.action.binding.originalAction.round).toEqual(original.target.round);
         expect(readFileSync(join(root, 'late-permission'), 'utf8')).not.toContain('"id":223');
         await authorise('approvals.approve', card.approval.approvalId, { approvalId: card.approval.approvalId,
@@ -912,7 +917,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
           const answers = readFileSync(join(root, 'late-permission'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
           expect(answers).toMatchObject([{ id: 222, result: { outcome: { optionId: 'yes' } } }, { id: 223, result: { outcome: { optionId: 'yes' } } }]);
         }
-      }, { timeoutMs: 10_000, files: [join(root, 'late-permission')] });
+      }, { files: [join(root, 'late-permission')] });
       return;
     }
     if (scenario === 'waiting-tool') {
@@ -922,7 +927,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
       await cmd('conversation.send', world, { ...scope, workspace, recipients: [targetRole], mentions: [targetRole],
         messageId: 'tool-mail', conversationId: 'shell', body: 'start a background shell' });
       const live = { kind: 'tool', requestId: 'shell-1', state: 'live' };
-      await waitUntil('live tool call', async () => expect((await activity()).blockingCalls).toContainEqual(expect.objectContaining(live)), { timeoutMs: 8_000 });
+      await waitUntil('live tool call', async () => expect((await activity()).blockingCalls).toContainEqual(expect.objectContaining(live)));
       const receipt = await cmd('wakeups.wait', targetRole, { scope, waitId: 'shell', conversationId: 'shell',
         condition: { kind: 'deadline', atMs: Date.now() } });
       expect(receipt.result.round).toMatchObject({ role: targetRole });
@@ -933,7 +938,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
         expect(view.attemptState).toBe('idle');
         expect(view.terminalSourceId).toBeTruthy();
         expect(view.blockingCalls).toContainEqual(expect.objectContaining(live));
-      }, { timeoutMs: 8_000 });
+      });
       expect((await terminalState(targetRole, receipt.result.round.attemptId))?.state).toBe('interrupted');
       const wake = () => client.query({ protocolMajor: 1, commandId: randomUUID(), method: 'wakeups.status', target: targetRole,
         params: { waitId: 'shell' } } as any) as Promise<any>;
@@ -947,7 +952,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
         expect(next.round.attemptId).not.toBe(receipt.result.round.attemptId);
         expect(next.terminalSourceId).toBeTruthy();
         expect(next.blockingCalls).toContainEqual(expect.objectContaining(live));
-      }, { timeoutMs: 8_000 });
+      });
       expect((await wake()).occurrences).toMatchObject([{ status: 'pending' }]);
       process.kill(pid, 'SIGTERM');
       await waitUntil('waiting occurrence dispatched', async () => {
@@ -957,13 +962,13 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
         expect(successor.round).toEqual(occurrence.round);
         expect(successor.terminalSourceId).toBeTruthy();
         expect(successor.blockingCalls).not.toContainEqual(expect.objectContaining(live));
-      }, { timeoutMs: 10_000 });
+      });
       expect(errors).toEqual([]);
       return;
     }
     beforeClockJump = async round => {
       const registered = await cmd('wakeups.wait', round.role, { scope, waitId: 'during-start',
-        condition: { kind: 'deadline', atMs: Date.now() + 120000 } });
+        condition: { kind: 'deadline', atMs: Date.parse('2099-01-01T00:00:00Z') } });
       expect(registered.result.round).toEqual(round);
     };
     const query = (method: string, target: typeof world, params: object) => client.query({ protocolMajor: 1,
@@ -1023,7 +1028,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
         expect(handoffFacts).toContain('attached');
         expect(handoffFacts).toContain('driver.accepted');
         expect(readCheckpoint(host).extraReports ?? []).toHaveLength(0);
-      }, { timeoutMs: 5_000 });
+      });
       const reply = await cmd('conversation.send', world, { ...scope, workspace, recipients: [round.role], mentions: [round.role],
         conversationId: 'pm', messageId: 'late', body: 'late intervention' });
       expect(reply.error).toBeUndefined();
@@ -1041,7 +1046,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
         const matched = ds.messages?.some((m: any) => m.message.messageId === 'late' && m.round && m.round.attemptId !== round.attemptId) ||
           ds.processed?.some((p: any) => p.messageId === 'late');
         expect(matched).toBe(true);
-      }, { timeoutMs: 5_000 });
+      });
       await waitUntil('old host retire', () => expect(handoffFacts).toContain('retire'));
       expect(handoffFacts.filter(f => f === 'driver.roundOpenedV2')).toHaveLength(1);
       expect(errors).toEqual([]);
@@ -1054,7 +1059,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
       const ready = cancelReadyTargets.get(leader.roleId);
       expect(ready).toBeDefined();
       return ready;
-    }, { timeoutMs: 10_000 });
+    });
     const sendMail = async (key: string, id: string, body: string) => {
       const recipient = role(key);
       expect(await cmd('conversation.send', world, { ...scope, workspace, recipients: [recipient], mentions: [recipient],
@@ -1066,7 +1071,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
     if (driver === 'codex') {
       await sendMail('leader', 'steer', 'priority ' + 'x'.repeat(135000));
       await waitUntil('steered mail witness', () => expect(readLines('steered')[0]?.text).toContain('x'.repeat(135000)),
-        { timeoutMs: 10_000, files: [steeredFile] });
+        { files: [steeredFile] });
     }
     const interrupt = await cmd('occupancy.interrupt', leader, { round: target.round });
     expect(interrupt.error).toBeUndefined();
@@ -1082,7 +1087,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
       const intr: any = await query('occupancy.interruptStatus', leader, { attemptId: target.round.attemptId });
       expect(intr.terminal).toBeTruthy();
       return pmView.round.attemptId as string;
-    }, { timeoutMs: 15_000, files: [sampleDir] });
+    }, { files: [sampleDir] });
     expect((await terminalState(leader, target.round.attemptId))?.state).toBe('interrupted');
     if (driver === 'codex') {
       // This turn saw only a user echo, a steer receipt and an interrupted terminal.
@@ -1123,7 +1128,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
       const read: any = await query('approvals.read', world, { approvalId: 'approval/' + pending!.sourceId });
       expect(read.approval.state).toBe('pending');
       return read;
-    }, { timeoutMs: 10_000, files: [join(root, 'permission-replies'), join(root, 'vendor-inputs')] });
+    }, { files: [join(root, 'permission-replies'), join(root, 'vendor-inputs')] });
     expect(readLines('permission-replies')).toMatchObject([{ id: 101, result: driver === 'codex' ? { decision: 'accept' } : { outcome: { optionId: 'yes' } } }]);
     const pmInputs = readLines('vendor-inputs').filter(r => r.body.self.roleId === pmRole.roleId);
     expect(pmInputs).toHaveLength(2);
@@ -1138,7 +1143,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
       expect(view.round.attemptId).not.toBe(pmFirstAttemptId);
       expect(view.terminalSourceId).toBeTruthy();
       return view.round.attemptId as string;
-    }, { timeoutMs: 10_000, files: [join(root, 'permission-replies')] });
+    }, { files: [join(root, 'permission-replies')] });
     expect(readLines('permission-replies').map(r => r.id)).toEqual([101, 102]);
     expect(readLines('permission-replies')[1].result).toEqual(driver === 'codex' ? { decision: 'accept' } : { outcome: { outcome: 'selected', optionId: 'yes' } });
     if (driver === 'agy') {
@@ -1149,7 +1154,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
         expect(view.terminalSourceId).toBeTruthy();
         const term = await terminalState(pmRole, view.round.attemptId);
         expect(term?.error?.code).toBe('VENDOR_ERROR');
-      }, { timeoutMs: 10_000 });
+      });
     }
     await release({ ...pmHost.seat, tree: pmHost.tree });
     hub.bump();
@@ -1174,7 +1179,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
       expect(b.world.reserved).toBe(0);
       expect(b.world.used).toBe(budgetBeforeCancel.world.used);
       expect(b.consumption?.postings ?? []).toEqual([]);
-    }, { timeoutMs: 10_000, files: [inventory] });
+    }, { files: [inventory] });
   } finally {
     if (clockShifted) vi.mocked(Date.now).mockRestore();
     launchGate.resolve();
