@@ -531,7 +531,7 @@ Slice-9 · Requirement-8、16，退出 6、7 · **Reasoning: Medium (5)**
 
 Slice-10 · Decision-1、3，宿主容量与回调连续性 · **Reasoning: Medium (7)**
 
-- **目标与写面**　复用 `apps/driver-host/src/{session,checkpoint}.ts` 和 `packages/driver-claude/src/sdk.ts`、Stage-1 正式 permission/reattach 及原树代理，通过 7、8、22、27 的接口装载与回收会话。新增 `apps/driver-host/test/stage-2/sdk-capacity.ts` 可独立运行的实验入口。正式分配使用 22 的容量参数，经接线录入实测取值。 **新增依据**　原宿主回收证据没有给出真实 SDK 每个会话的内存和回调结果。
+- **目标与写面**　复用 `apps/driver-host/src/{session,checkpoint}.ts` 和 `packages/driver-claude/src/sdk.ts`、Stage-1 正式 permission/reattach 及原树代理，通过 7、8、22、27 的接口装载与回收会话。新增 `apps/driver-host/test/capacity/sdk-capacity.ts` 可独立运行的实验入口。正式分配使用 22 的容量参数，经接线录入实测取值。 **新增依据**　原宿主回收证据没有给出真实 SDK 每个会话的内存和回调结果。
 - **动作**　在同一真实宿主跑两个会话，投 MB 级结果帧并测每个会话的 RSS 和回调尾延迟。保留同一宿主里的两种待答，安全点逐会话移交。移交当刻再检查新来的 PreToolUse。旧宿主只留待答会话直到答完/到期，新宿主立即接其余会话，包括已证能在同一 CLI 重发的 canUseTool。保存原请求号、代次、回调截止和独立标记，全部移交后旧宿主才退出。计划回收的原号续答只记入该组。强杀后接回按接口协调 73 单列，受测组合的原请求只记 `unconfirmed`，查工具零标记，Agent 重调后用新请求和新卡。其他组合缺实测则保留未知。
 - **本地证明与完成标志**　用两个会话证明测量时钟、RSS 归属、事件配对和标记计数正确。正式容量取内存达标、回调能连续处理并经实测的会话数，两档均超标时补测较小档并保留原两档结果。Slice-10 交两档实表、保持连续/到期拒绝的结果、满足资源目标的实测宿主会话容量及超标组原因。进程边界不足才按 Decision-1 升级。
 
