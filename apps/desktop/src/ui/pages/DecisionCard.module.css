@@ -49,14 +49,6 @@
   flex: 1;
 }
 
-/* 头行中间“这件事是什么”：占满剩下的宽度，太长截断 */
-.subject {
-  display: flex;
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-}
-
 /* 头行里事情种类和还剩多久不换行不压缩，挤的时候只截断名字 */
 .fixed {
   flex: none;

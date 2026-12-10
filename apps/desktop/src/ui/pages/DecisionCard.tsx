@@ -132,7 +132,7 @@ function useClamp(content: string) {
 
 /**
  * 一件要老板出面的事：一张卡就是一个完整对象（IX-1），聊天里和“找老板的事”里是同一张、同一种头行。
- * 四层：头行（种类图标 · 这件事是什么 · 谁，最右一格还剩多久和两个入口叠放）→ 批准类要批准的对象 → 汇报 → 回答一列。
+ * 四层：头行（种类图标，最右一格还剩多久和入口）→ 批准类要批准的对象 → 汇报 → 回答一列。
  * 回答一个一行、等宽同高、文字左对齐，前面编号 ①②③④，平时没有框，悬停垫浅底：批准、驳回、Agent 给的快捷回复，最后“自己回复”；拍过板的换成结果一行。
  * 卡自己不加框不加底色（§7 方案 C）；找老板的事里它放在右边详情面板里（照抄 Linear 收件箱，老板 2026-12-04）。
  */
@@ -171,7 +171,8 @@ export function DecisionCard({ card, detail }: { card: CardView; detail?: boolea
   const [unfolded, setUnfolded] = useState(false);
   const [allReplies, setAllReplies] = useState(false);
   const subject = subjectOf(card);
-  const report = reportOf(card, subject);
+  // 对话里的卡没有标题，正文照原样全写；抽屉里标题写全，正文不再重复标题那一句
+  const report = detail ? reportOf(card, subject) : card.report;
   const { box, over } = useClamp(report);
   const a = card.approval;
   const pending = a?.state === 'pending';
@@ -211,14 +212,12 @@ export function DecisionCard({ card, detail }: { card: CardView; detail?: boolea
     </header>
   ) : (
     <header className={styles['head']}>
-      <Icon icon={kindIcon(card.kind)} tone="secondary" />
-      {/* 只有一个标题：黑体写这件事是什么，太长截断；悬停看全句和事情种类（老板 2026-12-04：黑体就是标题，后面不要小字标题） */}
-      <span className={styles['subject']} title={`${kindOf(card.kind).name}：${subject}`}>
-        <Text role="item" truncate>{subject}</Text>
+      {/* 对话里的卡不写发送人、不写标题（老板 2026-12-09：「我都在这个对话栏里了，就不要显示这个卡片谁发的。标题甚至还和正文重复了。」选「不要标题，直接显示正文」）；
+          悬停图标看事情种类 */}
+      <span className={styles['fixed']} title={kindOf(card.kind).name}>
+        <Icon icon={kindIcon(card.kind)} tone="secondary" />
       </span>
-      <span className={styles['fixed']}>
-        <Text tone="secondary">{card.business ? `${card.business} · ${card.from}` : card.from}</Text>
-      </span>
+      <span className={styles['grow']} />
       {pending && (
         <span className={styles['fixed']}>
           <Text role="caption" tone="tertiary" numeric>{left(a.expiresIn)}</Text>

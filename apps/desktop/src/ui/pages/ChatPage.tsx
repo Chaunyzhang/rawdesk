@@ -304,12 +304,20 @@ export function ChatPage({ sidebar, chat, detail, role, modal, focus = 0 }: { si
     if (chat.roleId) act?.open(chat.roleId);
     act?.roleSettings('agent');
   };
+  // 发出去的那一刻：发完输入框清空、岗位开工，同一个键当场变成停止，1 秒内不响应，免得多按一下停掉刚开的这一轮
+  // （老板 2026-12-09：「我发出去消息，过一会这个就没了，然后也没有回复」，选「回车不再停止，再加 1 秒保护」）
+  const sentAt = useRef(0);
   const submit = () => {
-    if (stop) return act?.interrupt();
     if (!draft.trim()) return;
     act?.send(draft);
+    sentAt.current = Date.now();
     setDraft('');
     stick.current = true;
+  };
+  /** 停止只有点停止键这一条路，回车不停 */
+  const halt = () => {
+    if (Date.now() - sentAt.current < 1000) return;
+    act?.interrupt();
   };
   const keys = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -469,9 +477,9 @@ export function ChatPage({ sidebar, chat, detail, role, modal, focus = 0 }: { si
                 </Button>
               )
             )}
-            {/* 只有一个键：Agent 在干活、输入框空着时是停止（打断这一轮），有字就是发送（插话） */}
+            {/* 只有一个键：Agent 在干活、输入框空着时是停止（打断这一轮，只能点，回车不停），有字就是发送（插话） */}
             {stop ? (
-              <IconButton icon={Square} label="停止" variant="primary" size="lg" round onClick={submit} />
+              <IconButton icon={Square} label="停止" variant="primary" size="lg" round onClick={halt} />
             ) : (
               <IconButton icon={ArrowUp} label="发送" variant="primary" size="lg" round onClick={submit} disabled={!draft.trim() && !!act} />
             )}
