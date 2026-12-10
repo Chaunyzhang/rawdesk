@@ -297,8 +297,8 @@ export function ingestReport(db: DatabaseSync, tx: WriteTransaction, budget: Bud
       confirmWorkspaceIdentity(tx, intent.workspace, report.workspaceIdentity);
       // An adopted turn has no input to wait for: the vendor already took it, as the turn's ID shows.
       if (intent.vendorTurn) inputState = 'consumed';
-      // Only clear once a round carrying queued mail actually opens; occurrence/summary/adopted turns do not flush mail.
-      if (intent.messageIds.length > 0) clearUnsent(tx, intent.round.role);
+      // Opening a mail or occurrence round shows dispatch works again; summary and adopted turns do not count.
+      if (!intent.summary && !intent.vendorTurn) clearUnsent(tx, intent.round.role);
       break;
     case 'driver.accepted':
     case 'driver.consumed':

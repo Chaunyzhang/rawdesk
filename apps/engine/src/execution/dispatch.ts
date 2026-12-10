@@ -157,7 +157,7 @@ export function confirmTree(tx: WriteTransaction, attemptId: string, link: Authe
   put(tx, ref, { ...send, identity });
 }
 
-type UnconfirmedSend = { attemptId: string; reason: string; invalidFormat?: boolean; originalLink?: HarnessOpen['header']; nowMs?: number };
+type UnconfirmedSend = { attemptId: string; reason: string; invalidFormat?: boolean; originalLink?: HarnessOpen['header'] };
 
 function originalSend(tx: WriteTransaction, id: string) {
   const intent = tx.readRow(intentRef(id))?.value as MailIntent | undefined;
@@ -271,7 +271,7 @@ export function requireReconnectedReport(tx: WriteTransaction, id: string, link:
     throw new Error('Report is outside the confirmed reconnect');
 }
 
-export function markUnconfirmed(tx: WriteTransaction, send: UnconfirmedSend & { hostLost?: boolean }, nowMs = send.nowMs ?? Date.now()) {
+export function markUnconfirmed(tx: WriteTransaction, send: UnconfirmedSend & { hostLost?: boolean }, nowMs = Date.now()) {
   const { attemptId, reason } = send;
   const ref = attemptRef(attemptId);
   const attempt = tx.readRow(ref)?.value as RoundAttempt | undefined;

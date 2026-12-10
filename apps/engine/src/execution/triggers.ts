@@ -249,7 +249,7 @@ export function recoverWakeWork(db: DatabaseSync, nowMs: number) {
   const rawMail = db.prepare(`SELECT value_json -> '$.recipient' AS role, commit_sequence AS seq FROM current_rows
     WHERE domain='wakeups.mail' AND value_json ->> '$.status'='pending' ORDER BY id`).all()
     .map(row => ({ role: JSON.parse(String(row.role)) as RoleAddress, seq: Number(row.seq) }));
-  const rawUnsent = db.prepare(`SELECT a.id AS id FROM current_rows a CROSS JOIN outbox action
+  const unsent = db.prepare(`SELECT a.id AS id FROM current_rows a CROSS JOIN outbox action
     ON CAST(action.payload_json ->> '$.attemptId' AS TEXT)=a.id
     WHERE a.domain='occupancy.attempt'
       AND a.value_json ->> '$.state'='starting' AND a.value_json ->> '$.inputState'='intentRecorded'
@@ -264,14 +264,15 @@ export function recoverWakeWork(db: DatabaseSync, nowMs: number) {
     WHERE domain='wakeups.occurrence' AND value_json->>'$.status'='pending' AND value_json->>'$.round' IS NULL
     AND value_json->>'$.dueAtMs'>? AND ${currentOccurrence} AND ${activeWorkerSql("o.value_json ->> '$.role.roleId'")}`).get(nowMs)?.due;
   const held = new Map<string, { nextRetryAtMs: number; seq: number; earlyByDispatch: boolean }>();
+  const dispatchQuery = db.prepare(`SELECT commit_sequence AS seq, value_json FROM current_rows
+    WHERE domain='occupancy.dispatch' AND id=?`);
   for (const row of db.prepare(`SELECT id, commit_sequence AS seq, value_json FROM current_rows
     WHERE domain='execution.unsentStreak'`).all()) {
     const value = JSON.parse(String(row.value_json)) as { count?: number; nextRetryAtMs?: number };
     if (!value.count || typeof value.nextRetryAtMs !== 'number' || value.nextRetryAtMs <= nowMs) continue;
     const roleId = String(row.id);
     const streakSeq = Number(row.seq);
-    const dispatchRow = db.prepare(`SELECT commit_sequence AS seq, value_json FROM current_rows
-      WHERE domain='occupancy.dispatch' AND id=?`).get(roleId);
+    const dispatchRow = dispatchQuery.get(roleId);
     const paused = dispatchRow && (JSON.parse(String(dispatchRow.value_json)) as { paused?: boolean }).paused;
     const earlyByDispatch = !!dispatchRow && paused === false && Number(dispatchRow.seq) > streakSeq;
     held.set(roleId, { nextRetryAtMs: value.nextRetryAtMs, seq: streakSeq, earlyByDispatch });
@@ -279,11 +280,7 @@ export function recoverWakeWork(db: DatabaseSync, nowMs: number) {
   const due: (number | unknown)[] = [nextSchedule, future];
   let occurrences = rawOccurrences;
   let mail = rawMail.map(entry => entry.role);
-  let unsent = rawUnsent;
   if (held.size > 0) {
-    const mailSeqByRole = new Map(rawMail.map(entry => [entry.role.roleId, entry.seq]));
-    const earlyMail = (roleId: string, hold: { seq: number; earlyByDispatch: boolean }) =>
-      hold.earlyByDispatch || (mailSeqByRole.get(roleId) ?? -1) > hold.seq;
     occurrences = rawOccurrences.filter(occurrence => {
       const hold = held.get(occurrence.role.roleId);
       if (!hold || hold.earlyByDispatch) return true;
@@ -296,15 +293,6 @@ export function recoverWakeWork(db: DatabaseSync, nowMs: number) {
       due.push(hold.nextRetryAtMs);
       return false;
     }).map(entry => entry.role);
-    const attemptRole = db.prepare(`SELECT value_json ->> '$.binding.round.role.roleId' AS roleId
-      FROM current_rows WHERE domain='occupancy.attempt' AND id=?`);
-    unsent = rawUnsent.filter(id => {
-      const roleId = attemptRole.get(id)?.roleId;
-      const hold = typeof roleId === 'string' ? held.get(roleId) : undefined;
-      if (!hold || earlyMail(String(roleId), hold)) return true;
-      due.push(hold.nextRetryAtMs);
-      return false;
-    });
   }
   const nextDue = due.filter((value): value is number => typeof value === 'number');
   // Turns the CLI started on its own, still to adopt, retry or decline. They go before the roles' other work.
