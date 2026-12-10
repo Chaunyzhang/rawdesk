@@ -58,12 +58,15 @@ function isAlive(pid: number): boolean {
 }
 
 function createSignalHub() {
+  let revision = 0;
   let next = Promise.withResolvers<void>();
   return {
     bump() {
+      revision++;
       next.resolve();
       next = Promise.withResolvers<void>();
     },
+    currentRevision: () => revision,
     changed: () => next.promise,
   };
 }
@@ -71,16 +74,19 @@ function createSignalHub() {
 async function waitForCondition<T>(
   hub: ReturnType<typeof createSignalHub>,
   watchDirs: readonly string[],
+  engine: () => ReturnType<typeof fork> | undefined,
   label: string,
   check: () => T | Promise<T>,
-  timeoutMs = 20_000,
 ): Promise<T> {
   let last: unknown;
-  const signal = AbortSignal.timeout(timeoutMs);
-  const aborted = Promise.withResolvers<never>();
-  void aborted.promise.catch(() => {});
-  const onAbort = () => aborted.reject(Error('No progress before ' + label, { cause: last }));
-  signal.addEventListener('abort', onAbort, { once: true });
+  let fatal: Error | undefined;
+  const closed = Promise.withResolvers<never>();
+  void closed.promise.catch(() => {});
+  const stop = (error: Error) => {
+    fatal ??= error;
+    closed.reject(fatal);
+  };
+  const exited = () => stop(Error('Engine exited before ' + label, { cause: last }));
   const watchers: ReturnType<typeof watch>[] = [];
   const watched = new Set<string>();
   const ensureWatches = () => {
@@ -94,19 +100,28 @@ async function waitForCondition<T>(
       } catch {}
     }
   };
+  const proc = engine();
+  proc?.once('exit', exited);
+  if (proc && (proc.exitCode !== null || proc.signalCode !== null)) exited();
   try {
     for (;;) {
+      const seen = hub.currentRevision();
       ensureWatches();
       try {
-        return await check();
+        const value = await Promise.race([closed.promise, Promise.resolve().then(() => {
+          if (fatal) throw fatal;
+          return check();
+        })]);
+        if (fatal) throw fatal;
+        return value;
       } catch (err) {
+        if (fatal) throw fatal;
         last = err;
       }
-      if (signal.aborted) onAbort();
-      await Promise.race([hub.changed(), aborted.promise]);
+      if (hub.currentRevision() === seen) await Promise.race([hub.changed(), closed.promise]);
     }
   } finally {
-    signal.removeEventListener('abort', onAbort);
+    proc?.off('exit', exited);
     for (const w of watchers) w.close();
   }
 }
@@ -355,7 +370,7 @@ async function withRealStack(fn: (ctx: {
 
     const watchDirs = [dirname(worldDbPath), ...Object.values(cfgDirs)];
     const waitUntil = <T>(label: string, check: () => T | Promise<T>) =>
-      waitForCondition(hub, watchDirs, label, check);
+      waitForCondition(hub, watchDirs, () => engine, label, check);
 
     const releaseHostForRole = async (roleId: string) => {
       const matched = [...hosts.values()].filter(h => h.seat.role.roleId === roleId);
@@ -397,7 +412,7 @@ async function withRealStack(fn: (ctx: {
     closing = true;
     if (engine && engine.exitCode === null && engine.signalCode === null) {
       const done = once(engine, 'exit');
-      const force = setTimeout(() => engine?.kill('SIGKILL'), 3_000); // test-rules: allow 子进程收尾强杀兜底
+      const force = setTimeout(() => engine?.kill('SIGKILL'), 3_000); // test-rules: allow 收尾兜底：给子进程留优雅退出宽限再强杀，不判测试成败
       force.unref();
       try { engine.kill(); await done; } finally { clearTimeout(force); }
     }
@@ -411,7 +426,7 @@ async function withRealStack(fn: (ctx: {
     await Promise.all([...trees].map(async ([child, exited]) => {
       if (!child.pid || child.exitCode !== null || child.signalCode !== null) return exited;
       child.kill();
-      const force = setTimeout(() => child.kill('SIGKILL'), 1_500); // test-rules: allow 子进程收尾强杀兜底
+      const force = setTimeout(() => child.kill('SIGKILL'), 1_500); // test-rules: allow 收尾兜底：给子进程组留优雅退出宽限再强杀，不判测试成败
       force.unref();
       try { await exited; } finally { clearTimeout(force); }
     }));
