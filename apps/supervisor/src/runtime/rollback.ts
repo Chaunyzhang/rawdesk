@@ -31,7 +31,8 @@ function writerLaunch({ engineLaunchId, writerEpoch }: WriterIdentity): WriterLa
 export class RuntimeSupervisor {
   private pending = Promise.resolve();
   constructor(readonly root: string, readonly instance: InstanceAddress, private readonly ports: RuntimePorts,
-    private readonly timing = { handoffMs: 60_000, observationMs: 60_000, probeIntervalMs: 1_000 }) {
+    private readonly timing = { handoffMs: 60_000, observationMs: 60_000, probeIntervalMs: 1_000 },
+    private readonly options?: { testSkipSync?: boolean }) {
     if (basename(root) !== instance.instanceId) throw localFailure('INSTANCE_MISMATCH');
   }
 
@@ -78,7 +79,7 @@ export class RuntimeSupervisor {
       const rejected = journal.rejected ??= [];
       if (!rejected.some(row => row.observation.updateId === updateId)) {
         rejected.push({ candidate, initiatingRoleId, observation: { updateId, writer, outcome: 'failed', observedAtMs: Date.now(), reason } });
-        await saveJournal(this.root, journal);
+        await saveJournal(this.root, journal, this.options);
       }
       await this.deliverRejections(journal);
     });
@@ -90,7 +91,7 @@ export class RuntimeSupervisor {
       try { await this.ports.notifyFailure(item.observation, item.initiatingRoleId); }
       catch (error) { console.error('Preparation failure notification', item.observation.updateId, error); continue; }
       item.delivered = true;
-      await saveJournal(this.root, journal);
+      await saveJournal(this.root, journal, this.options);
     }
   }
 
@@ -131,7 +132,7 @@ export class RuntimeSupervisor {
       const state = await readExecution(this.ports.activation, record);
       if (!same(state.writer, previousWriter)) throw localFailure('WRITE_CONFLICT');
       journal.updates.push(record);
-      await saveJournal(this.root, journal);
+      await saveJournal(this.root, journal, this.options);
       await this.ports.cut?.('prepared');
       await this.advance(journal, record);
     });
@@ -159,7 +160,7 @@ export class RuntimeSupervisor {
           if (status.stage !== 'rolledBack' || !status.writer) throw localFailure('EFFECT_UNKNOWN');
           await this.ports.activated(status, join(this.root, versionDirectory(status.writer.build)));
           delete record.rollbackActivationPending;
-          await saveJournal(this.root, journal);
+          await saveJournal(this.root, journal, this.options);
         }
         return this.deliverFailure(journal, record);
       }
@@ -209,7 +210,7 @@ export class RuntimeSupervisor {
           // the old attempt against the actual acquisition or restarted epoch.
           attempt.previousWriter = state.writer;
           attempt.nextEngineLaunchId = randomUUID();
-          await saveJournal(this.root, journal);
+          await saveJournal(this.root, journal, this.options);
         }
       }
       const { previousWriter: writer, nextBuild: build, nextEngineLaunchId: engineLaunchId } = attempt;
@@ -241,7 +242,7 @@ export class RuntimeSupervisor {
     for (;;) {
       if (record.rollbackReason) await this.prepareHealthy(journal, record);
       try {
-        await selectWriter(this.root, journal, record, this.ports, this.timing.handoffMs);
+        await selectWriter(this.root, journal, record, this.ports, this.timing.handoffMs, this.options);
         break;
       } catch (error) {
         if (!(error instanceof HandoffTimeout)) throw error;
@@ -266,11 +267,11 @@ export class RuntimeSupervisor {
         command.result = active;
       }
     }
-    await saveJournal(this.root, journal);
+    await saveJournal(this.root, journal, this.options);
     await this.ports.activated(active, join(this.root, versionDirectory(writer.build)));
     if (record.rollbackActivationPending) {
       delete record.rollbackActivationPending;
-      await saveJournal(this.root, journal);
+      await saveJournal(this.root, journal, this.options);
     }
     await this.recordCompleted(journal);
     await this.deliverFailure(journal, record);
@@ -304,7 +305,7 @@ export class RuntimeSupervisor {
       }
     }
     if (changed) {
-      try { await saveJournal(this.root, journal); }
+      try { await saveJournal(this.root, journal, this.options); }
       catch (error) { console.error('Rollback event receipt could not be saved', error); }
     }
   }
@@ -341,7 +342,7 @@ export class RuntimeSupervisor {
     if (record.failure && !record.failureDelivered && record.observation?.outcome === 'rolledBack') {
       await this.ports.notifyFailure(record.failure, record.initiatingRoleId);
       record.failureDelivered = true;
-      await saveJournal(this.root, journal);
+      await saveJournal(this.root, journal, this.options);
     }
   }
 
@@ -358,7 +359,7 @@ export class RuntimeSupervisor {
     record.rollbackCut = { attempt: { previousWriter, nextBuild, nextEngineLaunchId }, ...(revoked && { revoked }) };
     delete record.selection;
     record.attempt = { previousWriter: state.writer, nextBuild: record.healthy, nextEngineLaunchId: randomUUID() };
-    await saveJournal(this.root, journal);
+    await saveJournal(this.root, journal, this.options);
   }
 
   private async beginRollback(journal: Journal, record: UpdateRecord, reason: string, failed: boolean, crashRef?: string) {
@@ -396,7 +397,7 @@ export class RuntimeSupervisor {
           const state = await readExecution(this.ports.activation, record);
           if (!isActivated(record.selection, state)) throw localFailure('EFFECT_UNKNOWN');
           record.observation = { updateId: id, writer, outcome: 'healthy', observedAtMs: Date.now() };
-          await saveJournal(this.root, journal);
+          await saveJournal(this.root, journal, this.options);
         }
       });
       return this.status(id);
@@ -447,11 +448,11 @@ export class RuntimeSupervisor {
           const status = await updateStatus(this.root, this.instance, this.ports, record);
           if (status.stage !== 'rolledBack' || !status.writer) throw localFailure('EFFECT_UNKNOWN', commandId);
           command.result = status;
-          await saveJournal(this.root, journal);
+          await saveJournal(this.root, journal, this.options);
           await this.recordCompleted(journal);
         } else {
           // A new rollback persists this binding together with its launch intent.
-          if (record.rollbackReason) await saveJournal(this.root, journal);
+          if (record.rollbackReason) await saveJournal(this.root, journal, this.options);
           await this.beginRollback(journal, record, 'Rollback requested by ' + caller.subjectId, false);
         }
         if (!command.result) throw localFailure('EFFECT_UNKNOWN', request.commandId);

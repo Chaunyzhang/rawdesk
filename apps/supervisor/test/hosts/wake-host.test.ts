@@ -2,28 +2,22 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { HostSession, VendorRoundRef } from '@rawdesk/contracts/driver';
-import { expect, it, vi } from 'vitest';
+import * as processIdentity from '@rawdesk/process-platform/process-identity';
+import { afterEach, expect, it, vi } from 'vitest';
+import * as control from '../../src/control.js';
 import type { Host } from '../../src/host-session.js';
 import { publishRecord, saveEntry } from '../../src/inventory.js';
 import { wakeHost } from '../../src/wake-host.js';
 import { originalRound } from '../support/original-round.js';
 
-const { challengeTree, readProcessSnapshot } = vi.hoisted(() => ({
-  challengeTree: vi.fn(),
-  readProcessSnapshot: vi.fn(),
-}));
+const challengeTree = vi.fn();
+const readProcessSnapshot = vi.fn();
 
-vi.mock('../../src/control.js', async importOriginal => ({
-  ...await importOriginal<typeof import('../../src/control.js')>(),
-  challengeTree,
-}));
-
-vi.mock('@rawdesk/process-platform/process-identity', async importOriginal => ({
-  ...await importOriginal<typeof import('@rawdesk/process-platform/process-identity')>(),
-  readProcessSnapshot,
-}));
+afterEach(() => vi.restoreAllMocks());
 
 async function setupWait(extraReports: unknown[]) {
+  vi.spyOn(control, 'challengeTree').mockImplementation((...args) => challengeTree(...args));
+  vi.spyOn(processIdentity, 'readProcessSnapshot').mockImplementation((...args) => readProcessSnapshot(...args));
   const root = await mkdtemp(join(tmpdir(), 'rd-wake-host-'));
   const { frame: { launch } } = originalRound();
   const { tree, permit, header } = launch;

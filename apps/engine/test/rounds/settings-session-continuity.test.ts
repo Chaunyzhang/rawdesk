@@ -28,6 +28,7 @@ import { releaseWaitRounds } from '../../src/execution/wait-boundary.js';
 import { prepareMailWake, put, refreshWake, type MailIntent } from '../../src/execution/wake.js';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
 import { mailHandlers } from '../../src/server.js';
+import { borrowMemoryWorldDb } from '../support/db-pool.js';
 import { business, editor, fixture, global, host, office, owner, repo, studio, world } from '../support/world.js';
 
 function engineEnv(driverId: 'claude' | 'codex' | 'agy' = 'claude') {
@@ -36,7 +37,7 @@ function engineEnv(driverId: 'claude' | 'codex' | 'agy' = 'claude') {
   const create = { method: 'organization.create', protocolMajor: 1, commandId: 'create-world', target: host,
     params: { workspace: office } } as const;
   const worldAddr = worldAddressFor(create, owner);
-  const db = openWorldDatabase({ world: worldAddr, path: join(root, 'world.sqlite'), testSkipFullfsync: true });
+  const db = borrowMemoryWorldDb(worldAddr, false).db;
   onTestFinished(() => {
     try { db.close(); } finally { rmSync(root, { recursive: true, force: true }); }
   });

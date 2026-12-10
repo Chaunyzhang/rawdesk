@@ -1,12 +1,12 @@
-import { forkDriverHost } from './host-platform.js';
-import { driverDeclaration } from './driver-declaration.js';
+import * as hostPlatform from './host-platform.js';
+import * as driverDeclarationMod from './driver-declaration.js';
 import { SharedTreePeer } from './shared-tree-peer.js';
 import type { ChildProcess } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { bootId } from '@rawdesk/process-platform/process-identity';
+import * as processIdentity from '@rawdesk/process-platform/process-identity';
 import type { RegisteredAccount } from '@rawdesk/contracts/harness';
 import type { InstanceAddress, TreeChallenge, TreeIdentityReport } from '@rawdesk/contracts/tree';
 import { recordObservedModels } from './agent-inventory.js';
@@ -23,7 +23,7 @@ export interface VendorConfig {
 export type TransferTree = (replacement: HostPeer, activate: () => Promise<void>) => Promise<void>;
 type RecordHost = (pid: number, versionRoot: string) => Promise<() => Promise<void>>;
 function sharedProcess(versionRoot: string, hostLaunchId: string, instanceId: string, overLimit: (rss: number) => void, recordHost?: RecordHost) {
-  const child = forkDriverHost(join(versionRoot, 'bin/driver-host.js'), ['--shared-host', hostLaunchId],
+  const child = hostPlatform.forkDriverHost(join(versionRoot, 'bin/driver-host.js'), ['--shared-host', hostLaunchId],
     { PATH: process.env.PATH, TMPDIR: tmpdir(), RAWDESK_INSTANCE_ID: instanceId }, versionRoot);
   const registered = recordHost?.(child.pid!, versionRoot).then(async forget => {
     if (child.exitCode !== null || child.signalCode !== null) { await forget(); throw Error('Shared host exited'); }
@@ -75,7 +75,7 @@ export function vendorHosts(instanceRoot: string, local: InstanceAddress, record
   const holders = new Map<string, Promise<{ pool: HostPool; capacity: ReturnType<typeof holderCapacity> }>>();
   const children = new Map<string, ReturnType<typeof sharedProcess>>();
   async function holder(versionRoot: string) {
-    const boot = await bootId(versionRoot);
+    const boot = await processIdentity.bootId(versionRoot);
     const capacity = holderCapacity(instanceRoot, versionRoot);
     return { capacity, pool: new HostPool({ instanceRoot, versionRoot, execution: local, bootId: boot }, capacity) };
   }
@@ -114,7 +114,7 @@ export function vendorHosts(instanceRoot: string, local: InstanceAddress, record
     const account = config.account;
     if (!account) return;
     const driverId = account.registration.driverId;
-    const capabilities = await driverDeclaration(versionRoot, driverId);
+    const capabilities = await driverDeclarationMod.driverDeclaration(versionRoot, driverId);
     if (!capabilities.sharedHost) return;
     if (capabilities.coldStartSerialization && !config.sharedRoot)
       throw Error('Missing ' + driverId + ' shared state root in the holder profile');

@@ -15,7 +15,7 @@ import type { AuthenticatedCaller, TransactionPort, WriteTransaction } from '../
 
 const engine = createRequire(new URL('../../../../apps/engine/package.json', import.meta.url));
 const { openWorldDatabase } = engine('@rawdesk/sqlite-store/world-db') as {
-  openWorldDatabase(options: { path: string; world: WorldAddress; testSkipFullfsync: true }): DatabaseSync;
+  openWorldDatabase(options: { path: string; world: WorldAddress; testSkipFullfsync?: true; testSkipSync?: true }): DatabaseSync;
 };
 const { worldTransactions } = engine('@rawdesk/sqlite-store/writer') as { worldTransactions(db: DatabaseSync, world: WorldAddress): TransactionPort };
 const { readGroupMailbox, mailWakesRole } = engine('@rawdesk/sqlite-store/group-read') as {
@@ -57,54 +57,98 @@ function rows<T>(db: DatabaseSync, domain: string): T[] {
     .map(r => JSON.parse(String(r.value_json)) as T);
 }
 
-type FixtureOptions = { workspaceDeviceId?: string; otherRoutes?: AuthenticatedMailLink[] };
+type FixtureOptions = { workspaceDeviceId?: string; otherRoutes?: AuthenticatedMailLink[]; disk?: boolean };
 type Actor = Pick<AuthenticatedCaller, 'principal' | 'subjectId'>;
 const boss: Actor = { principal: 'owner', subjectId: 'boss' };
 
-const seededMailDbs = new Map<string, Buffer>();
-function mailSeedBytes(world: WorldAddress, office: { ownerDeviceId: string; rootId: string; relativePath: string }, workspace: { ownerDeviceId: string; rootId: string; relativePath: string }) {
-  const key = JSON.stringify([world, workspace]);
-  const cached = seededMailDbs.get(key);
-  if (cached) return cached;
-  const dir = mkdtempSync(join(tmpdir(), 'rawdesk-s3-7-seed-'));
-  try {
-    const dbPath = join(dir, 'seed.sqlite');
-    const flatPath = join(dir, 'flat.sqlite');
-    const db = openWorldDatabase({ path: dbPath, world, testSkipFullfsync: true });
+interface MailMemSlot {
+  db: DatabaseSync;
+  rawClose: DatabaseSync['close'];
+  rawPrepare: DatabaseSync['prepare'];
+  rawExec: DatabaseSync['exec'];
+  resetSql: string;
+}
+const mailMemPool: MailMemSlot[] = [];
+
+function borrowMailMemDb(world: WorldAddress): DatabaseSync {
+  let slot: MailMemSlot | undefined;
+  while (mailMemPool.length > 0 && !slot) {
+    const c = mailMemPool.pop()!;
+    if (!c.db.isOpen || c.db.prepare !== c.rawPrepare || c.db.exec !== c.rawExec) {
+      try { if (c.db.isOpen) c.rawClose.call(c.db); } catch {}
+      continue;
+    }
     try {
-      const writer = worldTransactions(db, world);
-      const actor: AuthenticatedCaller = { source: { deviceId: world.deviceId, instanceId: world.instanceId },
-        principal: 'role', subjectId: 'editor', sourceGeneration: 1 };
-      const commit = worldCommit(writer, world, actor);
-      const put = (domain: string, id: string, value: Record<string, unknown>) => ({ ref: { domain, id }, expectedVersion: 0, next: { version: 1, value } });
-      commit('fixture.organization', tx => tx.apply({ rows: [
-        put('organization.world', world.worldId, { office }),
-        put('organization.node', 'work', {
-          roots: { preferredRoot: workspace, roots: [{ kind: 'folder', workspace }] },
-          organization: { archived: false, kind: 'node', carriesBudget: true, carriesCredentials: true,
-            values: { executionScope: { scope: 'node', worldId: world.worldId, scopeId: 'work' },
-              roots: { preferredRoot: workspace, roots: [{ kind: 'folder', workspace }] } } },
-        }),
-        ...['editor', 'reader'].flatMap(id => [put('organization.role', id, { displayName: id, scope: 'node', worldId: world.worldId, scopeId: 'work' }),
-          put('occupancy.current', id, { occupancyGeneration: 1, sessionId: 'session-' + id })]),
-      ] }));
-      db.prepare('VACUUM INTO ?').run(flatPath);
-    } finally { db.close(); }
-    const bytes = readFileSync(flatPath);
-    seededMailDbs.set(key, bytes);
-    return bytes;
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+      if (c.db.isTransaction) c.rawExec.call(c.db, 'ROLLBACK');
+      c.rawExec.call(c.db, c.resetSql);
+      c.rawPrepare.call(c.db, 'UPDATE world_state SET device_id=?, instance_id=?, world_id=?, commit_sequence=0 WHERE singleton=1')
+        .run(world.deviceId, world.instanceId, world.worldId);
+      slot = c;
+    } catch {
+      try { if (c.db.isOpen) c.rawClose.call(c.db); } catch {}
+    }
+  }
+  if (!slot) {
+    const db = openWorldDatabase({ path: ':memory:', world, testSkipFullfsync: true });
+    const rawClose = db.close, rawPrepare = db.prepare, rawExec = db.exec;
+    const tables = (rawPrepare.call(db,
+      "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != 'world_state'")
+      .all() as { name: string }[]).map(r => r.name);
+    const resetSql = 'BEGIN IMMEDIATE;\n' + tables.map(t => `DELETE FROM "${t}";`).join('\n') + '\nCOMMIT;';
+    slot = { db, rawClose, rawPrepare, rawExec, resetSql };
+  }
+  const active = slot;
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    if (!active.db.isOpen || active.db.prepare !== active.rawPrepare || active.db.exec !== active.rawExec) {
+      try { if (active.db.isOpen) active.rawClose.call(active.db); } catch {}
+      return;
+    }
+    mailMemPool.push(active);
+  };
+  Object.defineProperty(active.db, 'close', { configurable: true, writable: true, value: release });
+  return active.db;
+}
+
+function seedOrganization(db: DatabaseSync, world: WorldAddress,
+  office: { ownerDeviceId: string; rootId: string; relativePath: string },
+  workspace: { ownerDeviceId: string; rootId: string; relativePath: string }) {
+  const writer = worldTransactions(db, world);
+  const actor: AuthenticatedCaller = { source: { deviceId: world.deviceId, instanceId: world.instanceId },
+    principal: 'role', subjectId: 'editor', sourceGeneration: 1 };
+  const commit = worldCommit(writer, world, actor);
+  const put = (domain: string, id: string, value: Record<string, unknown>) => ({ ref: { domain, id }, expectedVersion: 0, next: { version: 1, value } });
+  commit('fixture.organization', tx => tx.apply({ rows: [
+    put('organization.world', world.worldId, { office }),
+    put('organization.node', 'work', {
+      roots: { preferredRoot: workspace, roots: [{ kind: 'folder', workspace }] },
+      organization: { archived: false, kind: 'node', carriesBudget: true, carriesCredentials: true,
+        values: { executionScope: { scope: 'node', worldId: world.worldId, scopeId: 'work' },
+          roots: { preferredRoot: workspace, roots: [{ kind: 'folder', workspace }] } } },
+    }),
+    ...['editor', 'reader'].flatMap(id => [put('organization.role', id, { displayName: id, scope: 'node', worldId: world.worldId, scopeId: 'work' }),
+      put('occupancy.current', id, { occupancyGeneration: 1, sessionId: 'session-' + id })]),
+  ] }));
 }
 
 function open(root: string, link: AuthenticatedMailLink, options: FixtureOptions = {}) {
   const world = link.source;
-  const path = join(root, world.instanceId);
-  mkdirSync(path, { recursive: true });
-  const dbPath = join(path, 'world.sqlite');
   const office = { ownerDeviceId: world.deviceId, rootId: 'office', relativePath: '.' };
   const workspace = options.workspaceDeviceId ? { ...office, ownerDeviceId: options.workspaceDeviceId, rootId: 'execution' } : office;
-  if (!existsSync(dbPath)) writeFileSync(dbPath, mailSeedBytes(world, office, workspace));
-  const db = openWorldDatabase({ path: dbPath, world, testSkipFullfsync: true });
+  let db: DatabaseSync;
+  if (options.disk) {
+    const path = join(root, world.instanceId);
+    mkdirSync(path, { recursive: true });
+    const dbPath = join(path, 'world.sqlite');
+    const existed = existsSync(dbPath);
+    db = openWorldDatabase({ path: dbPath, world, testSkipSync: true });
+    if (!existed) seedOrganization(db, world, office, workspace);
+  } else {
+    db = borrowMailMemDb(world);
+    seedOrganization(db, world, office, workspace);
+  }
   const writer = worldTransactions(db, world);
   const actor: AuthenticatedCaller = { source: { deviceId: world.deviceId, instanceId: world.instanceId },
     principal: 'role', subjectId: 'editor', sourceGeneration: 1 };
@@ -135,8 +179,8 @@ it('commits the offline return locally, then files it once at the original role 
   const root = mkdtempSync(join(tmpdir(), 'rawdesk-s3-7-'));
   let first: ReturnType<typeof open> | undefined, second: ReturnType<typeof open> | undefined;
   try {
-    first = open(root, ab);
-    second = open(root, ba);
+    first = open(root, ab, { disk: true });
+    second = open(root, ba, { disk: true });
     const dispatch = { conversationId: 'project', messageId: 'brief', body: '修改原稿', offeredTo: b, workspace: first.workspace };
     expect(first.call('assignments.dispatch', 'local-only', dispatch)).toMatchObject({ error: { location: 'params.offeredTo' } });
     const sent = first.call('assignments.dispatch', 'assign', { dispatch, attachments: [manifest.asset] });
@@ -168,8 +212,8 @@ it('commits the offline return locally, then files it once at the original role 
     expect(rows(second.db, 'assignments.peerDelivery')).toMatchObject([{ delivery: { assignmentId: original.assignmentId } }]);
     expect(second.call('assignments.deliver', 'return', { original, delivery })).toEqual(filed);
     second.db.close();
-    second = open(root, ba);
-    first = open(root, ab);
+    second = open(root, ba, { disk: true });
+    first = open(root, ab, { disk: true });
     const id = peerOutboxKey(mail);
     const returned = second.mailbox.prepare(ba, id)!;
     const stale = { ...returned.content, original: { ...original, ownershipVersion: 2 } };
@@ -203,8 +247,8 @@ it('keeps holes, member copies and wakeups independent for 1/3/3/2 and two sourc
   const root = mkdtempSync(join(tmpdir(), 'rawdesk-s3-7-'));
   let first: ReturnType<typeof open> | undefined, second: ReturnType<typeof open> | undefined;
   try {
-    first = open(root, ab);
-    second = open(root, ba);
+    first = open(root, ab, { disk: true });
+    second = open(root, ba, { disk: true });
     const sender = first, receiver = second;
     function send(seq: number) {
       const receipt = sender.call('conversation.send', 'send-' + seq, { destination: B,

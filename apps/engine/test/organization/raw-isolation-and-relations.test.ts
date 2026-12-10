@@ -19,6 +19,7 @@ import { BUILTIN_RAW_ROLE_ID, worldAddressFor } from '@rawdesk/organization/worl
 import { openWorldDatabase, watermark } from '@rawdesk/sqlite-store/world-db';
 import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
+import { borrowMemoryWorldDb } from '../support/db-pool.js';
 import { refreshExecutionConfig, selectLocalLogin } from '../../src/execution/account-config.js';
 import { confirmTree, consumeOpenPermit, prepareDispatch } from '../../src/execution/dispatch.js';
 import { placementExecution } from '../../src/execution/handoff-worker.js';
@@ -85,7 +86,7 @@ function createPluginWorldEnv() {
 
   const createReq = { protocolMajor: 1 as const, commandId: 'create-world', method: 'organization.create' as const, target: instance, params: { workspace: office } };
   const world: WorldAddress = worldAddressFor(createReq, owner);
-  const db = openWorldDatabase({ world, path: join(dir, 'world.sqlite'), testSkipFullfsync: true });
+  const db = borrowMemoryWorldDb(world, false).db;
   onTestFinished(() => {
     try { db.close(); } finally { if (existsSync(dir)) rmSync(dir, { recursive: true, force: true }); }
   });

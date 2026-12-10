@@ -14,7 +14,7 @@ import { device, header, setup } from './fixtures.js';
 
 async function fixture(dir: string) {
   const { seat, tree, open, mail, workspace, permit } = setup('A', sdk.claudeDriverVersion);
-  const store = await CheckpointFile.load(join(dir, 'state'), tree, 1, 'vendor-A');
+  const store = await CheckpointFile.load(join(dir, 'state'), tree, 1, 'vendor-A', { testSkipSync: true });
   const written = vi.fn(), detach = vi.fn(async () => {});
   const launch = vi.fn(() => ({ events: new EventEmitter(), output: (async function* () {})(), killed: false,
     exitCode: null, kill: () => false, endInput: async () => {} }));

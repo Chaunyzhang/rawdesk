@@ -1,6 +1,9 @@
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
+
+export const runExecFile = promisify(execFile);
 
 // Status helpers may start a vendor CLI themselves. A probe owns that whole tree.
 export async function probeOutput(program: string, args: string[], options: {

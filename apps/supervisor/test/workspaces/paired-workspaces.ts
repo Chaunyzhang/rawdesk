@@ -43,7 +43,7 @@ export function workspaceNetwork() {
       writeFileSync(configPath, JSON.stringify([{ rootId: 'docs', ownerDeviceId: name, localPath: files }]));
       const endpoint = { instanceId: name, instanceRoot };
       let pairing: Awaited<ReturnType<typeof startPairing>> | undefined;
-      const host = workspaceFilesHost(endpoint, directory, () => pairing);
+      const host = workspaceFilesHost(endpoint, directory, () => pairing, { testSkipSync: true });
       cleanup.push(async () => { await pairing?.close(); await host.close(); });
       const remote = host.remote(here.peer.address);
       const url = 'wss://127.0.0.1:' + ++port + '/';

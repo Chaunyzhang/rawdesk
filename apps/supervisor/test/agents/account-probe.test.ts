@@ -3,20 +3,24 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { VendorRoundRef } from '@rawdesk/contracts/driver';
 import type { RegisteredAccount } from '@rawdesk/contracts/harness';
-import { expect, it, vi } from 'vitest';
+import * as processIdentity from '@rawdesk/process-platform/process-identity';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { probeHostAccount } from '../../src/account-probe.js';
 import { publishRecord, saveEntry } from '../../src/inventory.js';
+import * as probeProcess from '../../src/probe-process.js';
 
-const { execute, snapshot } = vi.hoisted(() => ({ execute: vi.fn(), snapshot: vi.fn() }));
-vi.mock('node:child_process', async importOriginal => ({ ...await importOriginal<typeof import('node:child_process')>(),
-  execFile: Object.assign(() => {}, { [Symbol.for('nodejs.util.promisify.custom')]: execute }),
-}));
-vi.mock('../../src/probe-process.js', () => ({
-  probeOutput: async (...args: unknown[]) => (await execute(...args)).stdout,
-}));
-vi.mock('@rawdesk/process-platform/process-identity', async importOriginal => ({
-  ...await importOriginal<typeof import('@rawdesk/process-platform/process-identity')>(), readProcessSnapshot: snapshot,
-}));
+const execute = vi.fn();
+const snapshot = vi.fn();
+
+beforeEach(() => {
+  execute.mockReset();
+  snapshot.mockReset();
+  vi.spyOn(probeProcess, 'runExecFile').mockImplementation(execute as never);
+  vi.spyOn(probeProcess, 'probeOutput').mockImplementation(async (...args) => (await execute(...args)).stdout);
+  vi.spyOn(processIdentity, 'readProcessSnapshot').mockImplementation(snapshot);
+});
+
+afterEach(() => { vi.restoreAllMocks(); });
 
 it('probes a recovered account once its tree has exited and retains a tree with a surviving descendant', async () => {
   const root = await mkdtemp(join(tmpdir(), 'rd-2t-probe-'));

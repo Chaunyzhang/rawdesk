@@ -261,12 +261,13 @@ function sourcePage(snapshot: RoundActivitySnapshot, sourceId: string, max: numb
   const filter = progress ? { ...snapshot.position.filter, atSourceSequence: progress.sourceSequence } : snapshot.position.filter;
   const page: RoundActivitySnapshot = { rounds: [], position: { ...snapshot.position, filter, complete: false },
     sourceChunk: chunk, nextPart: Number.MAX_SAFE_INTEGER };
+  const baseBytes = jsonBytes(page) - 2;
   // Size the actual JSON, including escaped quotes, backslashes and control characters.
   let low = 0, high = Math.min(bytes.length - offset, max);
   while (low < high) {
     const n = Math.ceil((low + high) / 2);
-    chunk.text = bytes.toString('utf8', offset, offset + n);
-    if (jsonBytes(page) <= max) low = n;
+    const text = bytes.toString('utf8', offset, offset + n);
+    if (baseBytes + Buffer.byteLength(JSON.stringify(text)) <= max) low = n;
     else high = n - 1;
   }
   let end = offset + low;
@@ -354,16 +355,10 @@ export function toolProgressSource(holder: RoleAddress, sourceId: string, { roun
     activity: { kind: 'toolResult' as const, ...(reading.toolCallId && { toolCallId: reading.toolCallId }) } };
 }
 
-export function canReadRound(db: DatabaseSync, caller: AuthenticatedCaller, target: RoleAddress) {
-  if (caller.principal === 'owner') return true;
-  const session = (caller as AuthenticatedCaller & { session?: SessionToken }).session;
-  if (!session || session.role.roleId !== caller.subjectId || session.role.worldId !== target.worldId ||
-      session.role.deviceId !== target.deviceId || session.role.instanceId !== target.instanceId) return false;
-  const get = db.prepare('SELECT value_json FROM current_rows WHERE domain=? AND id=?');
-  const token = get.get('session.token', session.tokenDigest);
-  return !!token && JSON.parse(String(token.value_json)).revoked === false;
-}
-
+const lazyRoundStmt = (db: DatabaseSync, sql: string) => {
+  let compiled: ReturnType<DatabaseSync['prepare']> | undefined;
+  return () => (compiled ??= db.prepare(sql));
+};
 const sourceDomains = "('execution.finalEvidence','execution.mailSource','memory.original','execution.toolProgress')";
 
 export function roundActivitySourcesSql(bySourceId = false) {
@@ -377,12 +372,76 @@ export const roundInterventionEventsSql = `SELECT value_json ->> '$.body' AS bod
   WHERE domain IN ${sourceDomains} AND value_json ->> '$.round.attemptId'=?
     AND domain='execution.finalEvidence' AND value_json ->> '$.activity.kind'='intervention'`;
 
+const attemptRowsSql = `SELECT id,value_json,commit_sequence FROM current_rows WHERE domain='occupancy.attempt'
+    AND value_json ->> '$.binding.round.role.roleId'=?`;
+const changedSql = `SELECT id AS attempt FROM current_rows WHERE domain='occupancy.attempt' AND commit_sequence>?
+      AND value_json ->> '$.binding.round.role.roleId'=?
+      UNION SELECT value_json ->> '$.round.attemptId' FROM current_rows
+      WHERE domain IN ${sourceDomains} AND commit_sequence>? AND value_json ->> '$.round.role.roleId'=?
+      UNION SELECT id FROM current_rows WHERE domain='execution.roundVendorTurn' AND commit_sequence>?
+      AND value_json ->> '$.round.role.roleId'=?`;
+
+function buildRoundActivityStmts(db: DatabaseSync) {
+  return {
+    token: lazyRoundStmt(db, 'SELECT value_json FROM current_rows WHERE domain=? AND id=?'),
+    sourceAttempt: lazyRoundStmt(db, `SELECT value_json ->> '$.round.attemptId' AS attempt FROM current_rows
+      WHERE domain IN ${sourceDomains} AND (id=? OR value_json ->> '$.sourceId'=?)
+      AND value_json ->> '$.round.role.roleId'=? LIMIT 1`),
+    attemptsChanged: lazyRoundStmt(db, `SELECT a.id,a.value_json,a.commit_sequence FROM (${changedSql}) c CROSS JOIN current_rows a
+      WHERE a.domain='occupancy.attempt' AND a.id=c.attempt AND a.value_json ->> '$.binding.round.role.roleId'=? ORDER BY a.rowid`),
+    attemptsChangedById: lazyRoundStmt(db, `SELECT a.id,a.value_json,a.commit_sequence FROM (${changedSql}) c CROSS JOIN current_rows a
+      WHERE a.domain='occupancy.attempt' AND a.id=c.attempt AND a.value_json ->> '$.binding.round.role.roleId'=?
+      AND a.id=? ORDER BY a.rowid`),
+    attemptById: lazyRoundStmt(db, attemptRowsSql + ' AND id=?'),
+    cursorBoundary: lazyRoundStmt(db, `SELECT rowid AS boundary FROM current_rows WHERE domain='occupancy.attempt'
+      AND id=? AND value_json ->> '$.binding.round.role.roleId'=?`),
+    attemptsPage: lazyRoundStmt(db, attemptRowsSql + ' ORDER BY rowid DESC LIMIT ?'),
+    attemptsPageBefore: lazyRoundStmt(db, attemptRowsSql + ' AND rowid<? ORDER BY rowid DESC LIMIT ?'),
+    vendorTurn: lazyRoundStmt(db, "SELECT value_json,commit_sequence FROM current_rows WHERE domain='execution.roundVendorTurn' AND id=?"),
+    sourcesAll: lazyRoundStmt(db, roundActivitySourcesSql(false)),
+    sourcesById: lazyRoundStmt(db, roundActivitySourcesSql(true)),
+    readRow: lazyRoundStmt(db, 'SELECT value_json FROM current_rows WHERE domain=? AND id=?'),
+    attemptBatch: lazyRoundStmt(db, attemptBatchesSql),
+    interventionEvents: lazyRoundStmt(db, roundInterventionEventsSql),
+    originalCommit: lazyRoundStmt(db, `SELECT commit_sequence,value_json ->> '$.origin.messageId' AS dispatch_mail,
+    value_json ->> '$.mail.messageId' AS delivery_mail,value_json ->> '$.actionId' AS action_id FROM current_rows WHERE domain=? AND id=?`),
+    mappedMessage: lazyRoundStmt(db, `SELECT message_id, conversation_id, sender_json, recipients_json,
+    author_kind, author_subject_id, world_id, commit_sequence FROM memory_message_map WHERE message_id=?`),
+    pendingMessage: lazyRoundStmt(db, `SELECT created_commit_sequence AS commit_sequence FROM memory_pending_sources
+    WHERE message_id=? AND category IN ('message','assignment','delivery','correction') LIMIT 1`),
+    sentLetter: lazyRoundStmt(db, `SELECT m.value_json FROM current_rows m
+    WHERE m.domain='conversations.message' AND m.id=? AND m.value_json ->> '$.sender.kind'='role'
+    AND (m.value_json ->> '$.sender.deviceId',m.value_json ->> '$.sender.instanceId',
+      m.value_json ->> '$.sender.worldId',m.value_json ->> '$.sender.subjectId')=(?,?,?,?)
+    AND NOT EXISTS (SELECT 1 FROM current_rows old WHERE old.domain='execution.mailSource' AND old.id=m.id)`),
+  };
+}
+
+const roundActivityStmtCache = new WeakMap<DatabaseSync, { prepare: DatabaseSync['prepare']; stmts: ReturnType<typeof buildRoundActivityStmts> }>();
+function roundActivityStmts(db: DatabaseSync) {
+  const cached = roundActivityStmtCache.get(db);
+  if (cached && cached.prepare === db.prepare) return cached.stmts;
+  const stmts = buildRoundActivityStmts(db);
+  roundActivityStmtCache.set(db, { prepare: db.prepare, stmts });
+  return stmts;
+}
+
+export function canReadRound(db: DatabaseSync, caller: AuthenticatedCaller, target: RoleAddress) {
+  if (caller.principal === 'owner') return true;
+  const session = (caller as AuthenticatedCaller & { session?: SessionToken }).session;
+  if (!session || session.role.roleId !== caller.subjectId || session.role.worldId !== target.worldId ||
+      session.role.deviceId !== target.deviceId || session.role.instanceId !== target.instanceId) return false;
+  const token = roundActivityStmts(db).token().get('session.token', session.tokenDigest);
+  return !!token && JSON.parse(String(token.value_json)).revoked === false;
+}
+
 // Called inside the world's read transaction. Source commits give the order.
 // A late original or child report changes its original round at the new watermark.
 export function readRoundActivity(db: DatabaseSync, request: WorkRequest<'conversation.readRounds'>, caller: AuthenticatedCaller,
   visible: (source: Pick<Source, 'holder' | 'sourceId'> & Partial<Source>) => boolean = () => true): RoundActivitySnapshot {
   const { target, params } = request;
   if (!canReadRound(db, caller, target)) throw localFailure('ACCESS_DENIED', request.commandId);
+  const stmts = roundActivityStmts(db);
   const position: RoundActivitySnapshot['position'] = { target, filter: params, connectionGeneration: 1,
     complete: true, watermark: watermark(db), snapshotId: request.commandId };
   const { afterSequence, cursor, sourceId } = params;
@@ -393,12 +452,8 @@ export function readRoundActivity(db: DatabaseSync, request: WorkRequest<'conver
   if (!sourceId && !params.part && params.atWatermark !== undefined && params.atWatermark !== position.watermark)
     throw pageConflict(request.commandId, 'atWatermark');
   const role = target.roleId;
-  const attemptRows = `SELECT id,value_json,commit_sequence FROM current_rows WHERE domain='occupancy.attempt'
-    AND value_json ->> '$.binding.round.role.roleId'=?`;
   if (sourceId && !attemptId) {
-    const source = db.prepare(`SELECT value_json ->> '$.round.attemptId' AS attempt FROM current_rows
-      WHERE domain IN ${sourceDomains} AND (id=? OR value_json ->> '$.sourceId'=?)
-      AND value_json ->> '$.round.role.roleId'=? LIMIT 1`).get(sourceId, sourceId, role);
+    const source = stmts.sourceAttempt().get(sourceId, sourceId, role);
     if (!source && params.part) throw pageConflict(request.commandId, 'part');
     if (!source) return { position, rounds: [] };
     attemptId = String(source.attempt);
@@ -407,26 +462,19 @@ export function readRoundActivity(db: DatabaseSync, request: WorkRequest<'conver
   if (afterSequence !== undefined) {
     if (cursor !== undefined) throw localFailure('INVALID_ARGUMENT', request.commandId);
     // The sequence index restricts this pass to new commits, including late child work.
-    const changed = `SELECT id AS attempt FROM current_rows WHERE domain='occupancy.attempt' AND commit_sequence>?
-      AND value_json ->> '$.binding.round.role.roleId'=?
-      UNION SELECT value_json ->> '$.round.attemptId' FROM current_rows
-      WHERE domain IN ${sourceDomains} AND commit_sequence>? AND value_json ->> '$.round.role.roleId'=?
-      UNION SELECT id FROM current_rows WHERE domain='execution.roundVendorTurn' AND commit_sequence>?
-      AND value_json ->> '$.round.role.roleId'=?`;
-    attempts = db.prepare(`SELECT a.id,a.value_json,a.commit_sequence FROM (${changed}) c CROSS JOIN current_rows a
-      WHERE a.domain='occupancy.attempt' AND a.id=c.attempt AND a.value_json ->> '$.binding.round.role.roleId'=?
-      ${attemptId ? 'AND a.id=?' : ''} ORDER BY a.rowid`)
-      .all(afterSequence, role, afterSequence, role, afterSequence, role, role, ...(attemptId ? [attemptId] : []));
+    attempts = attemptId
+      ? stmts.attemptsChangedById().all(afterSequence, role, afterSequence, role, afterSequence, role, role, attemptId)
+      : stmts.attemptsChanged().all(afterSequence, role, afterSequence, role, afterSequence, role, role);
   } else if (attemptId) {
     if (cursor !== undefined) throw localFailure('INVALID_ARGUMENT', request.commandId);
-    attempts = db.prepare(attemptRows + ' AND id=?').all(role, attemptId);
+    attempts = stmts.attemptById().all(role, attemptId);
   } else {
-    const before = cursor && db.prepare(`SELECT rowid AS boundary FROM current_rows WHERE domain='occupancy.attempt'
-      AND id=? AND value_json ->> '$.binding.round.role.roleId'=?`).get(cursor, role);
+    const before = cursor && stmts.cursorBoundary().get(cursor, role);
     if (cursor && !before) throw localFailure('INVALID_ARGUMENT', request.commandId);
     const pageSize = 20;
-    attempts = db.prepare(attemptRows + (before ? ' AND rowid<?' : '') + ' ORDER BY rowid DESC LIMIT ?')
-      .all(role, ...(before ? [before.boundary!] : []), pageSize + 1);
+    attempts = before
+      ? stmts.attemptsPageBefore().all(role, before.boundary!, pageSize + 1)
+      : stmts.attemptsPage().all(role, pageSize + 1);
     if (attempts.length > pageSize) {
       attempts.pop();
       position.complete = false;
@@ -436,7 +484,7 @@ export function readRoundActivity(db: DatabaseSync, request: WorkRequest<'conver
   }
   const rounds = new Map<string, { view: RoundActivityView; sequence: number; items: Map<string, RoundActivityItem> }>();
   // A round opened for a turn the CLI started on its own, or a round that turn ran on, names that turn.
-  const vendorTurnStmt = db.prepare("SELECT value_json,commit_sequence FROM current_rows WHERE domain='execution.roundVendorTurn' AND id=?");
+  const vendorTurnStmt = stmts.vendorTurn();
   for (const r of attempts) {
     const { binding: { round }, state, terminalSourceId } = JSON.parse(String(r.value_json)) as RoundAttempt;
     const cause = vendorTurnStmt.get(round.attemptId);
@@ -451,11 +499,12 @@ export function readRoundActivity(db: DatabaseSync, request: WorkRequest<'conver
   }
   if (!rounds.size && params.part) throw pageConflict(request.commandId, 'part');
   if (!rounds.size) return { position, rounds: [] };
-  const rows = db.prepare(roundActivitySourcesSql(Boolean(params.sourceId))).iterate(
-    JSON.stringify([...rounds.keys()]), ...(params.sourceId ? [params.sourceId, params.sourceId] : []));
-  const readRowStmt = db.prepare('SELECT value_json FROM current_rows WHERE domain=? AND id=?');
-  const attemptBatchStmt = db.prepare(attemptBatchesSql);
-  const interventionEventsStmt = db.prepare(roundInterventionEventsSql);
+  const rows = params.sourceId
+    ? stmts.sourcesById().iterate(JSON.stringify([...rounds.keys()]), params.sourceId, params.sourceId)
+    : stmts.sourcesAll().iterate(JSON.stringify([...rounds.keys()]));
+  const readRowStmt = stmts.readRow();
+  const attemptBatchStmt = stmts.attemptBatch();
+  const interventionEventsStmt = stmts.interventionEvents();
   const deliveredCorrections = new Map<string, Set<string>>();
   function isDeliveredCorrection(targetAttemptId: string, correctionId: string) {
     const input = readRowStmt.get('execution.mailInput', JSON.stringify([correctionId, role])) as { value_json?: unknown } | undefined;
@@ -492,12 +541,9 @@ export function readRoundActivity(db: DatabaseSync, request: WorkRequest<'conver
     }
     return delivered.has(correctionId);
   }
-  const originalCommit = db.prepare(`SELECT commit_sequence,value_json ->> '$.origin.messageId' AS dispatch_mail,
-    value_json ->> '$.mail.messageId' AS delivery_mail,value_json ->> '$.actionId' AS action_id FROM current_rows WHERE domain=? AND id=?`);
-  const mappedMessage = db.prepare(`SELECT message_id, conversation_id, sender_json, recipients_json,
-    author_kind, author_subject_id, world_id, commit_sequence FROM memory_message_map WHERE message_id=?`);
-  const pendingMessage = db.prepare(`SELECT created_commit_sequence AS commit_sequence FROM memory_pending_sources
-    WHERE message_id=? AND category IN ('message','assignment','delivery','correction') LIMIT 1`);
+  const originalCommit = stmts.originalCommit();
+  const mappedMessage = stmts.mappedMessage();
+  const pendingMessage = stmts.pendingMessage();
   function messageCommitSequence(messageId: unknown) {
     if (typeof messageId !== 'string') return;
     return originalCommit.get('conversations.message', messageId)?.commit_sequence
@@ -517,11 +563,7 @@ export function readRoundActivity(db: DatabaseSync, request: WorkRequest<'conver
     if (source.kind === 'rejection') return originalCommit.get('approvals.decision', source.sourceId)?.commit_sequence;
     return messageCommitSequence(source.sourceId);
   }
-  const sentLetter = db.prepare(`SELECT m.value_json FROM current_rows m
-    WHERE m.domain='conversations.message' AND m.id=? AND m.value_json ->> '$.sender.kind'='role'
-    AND (m.value_json ->> '$.sender.deviceId',m.value_json ->> '$.sender.instanceId',
-      m.value_json ->> '$.sender.worldId',m.value_json ->> '$.sender.subjectId')=(?,?,?,?)
-    AND NOT EXISTS (SELECT 1 FROM current_rows old WHERE old.domain='execution.mailSource' AND old.id=m.id)`);
+  const sentLetter = stmts.sentLetter();
   function outgoingLetter(source: Source): Pick<Message, 'messageId' | 'conversationId' | 'recipients'> | undefined {
     if (source.author?.kind !== 'role' || source.author.subjectId !== role) return;
     let id;

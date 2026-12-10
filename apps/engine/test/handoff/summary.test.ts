@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import type { AccountCommandPorts } from '@rawdesk/command-runtime/account-commands';
 import { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
@@ -15,10 +15,9 @@ import { accountBindingChange, readRegisteredAccount, registerAccount } from '@r
 import { assignOccupant, type Occupant } from '@rawdesk/occupancy/attempt';
 import type { FirstInput, SummaryHandoff } from '@rawdesk/occupancy/handoff';
 import { summaryHandoffInput, summaryRoom, type CarryTarget, type HandoffEncoder } from '@rawdesk/occupancy/handoff-input';
-import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
+import type { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { createSessionTools, sessionHttpReply } from '../../src/mcp/server.js';
-import { createFinalReaders } from '../../src/runtime/final-reader.js';
 import { publicGroups } from '../../src/runtime/operation-groups.js';
 import { refreshExecutionConfig } from '../../src/execution/account-config.js';
 import { confirmTree, consumeOpenPermit, takeOpen } from '../../src/execution/dispatch.js';
@@ -33,6 +32,8 @@ import type { Start } from '../../src/runtime/writer-config.js';
 import { available, prepareMailWake, type MailIntent } from '../../src/execution/wake.js';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
 import { account, business, editor, fixture, host, owner, studio, world } from '../support/world.js';
+import { borrowDiskWorldDb } from '../support/db-pool.js';
+import { borrowFinalReaders } from '../support/office.js';
 
 const scope = business('a');
 const capacity: CarryTarget = { configurationDigest: 'target-config', contextTokens: 6000, outputReserveTokens: 100,
@@ -44,10 +45,9 @@ const estimate = (intentId: string) => ({ intentId, currency: 'USD', estimatedMi
 
 type Services = Parameters<typeof placementExecution>[3];
 // The world writer with the placement commands, a fake target resolver and a controllable clock.
-function proof(target: { capacity?: CarryTarget; encoder?: HandoffEncoder; withTarget?: Services['withTarget'] } = { capacity }, local?: string, dbPath?: string) {
-  if (dbPath) mkdirSync(dirname(dbPath), { recursive: true });
-  const f = fixture(dbPath ? openWorldDatabase({ path: dbPath, world, testSkipFullfsync: true }) : undefined);
-  onTestFinished(() => f.db.close());
+function proof(target: { capacity?: CarryTarget; encoder?: HandoffEncoder; withTarget?: Services['withTarget'] } = { capacity }, local?: string, pooledDb?: ReturnType<typeof openWorldDatabase>) {
+  const f = fixture(pooledDb);
+  if (!pooledDb) onTestFinished(() => f.db.close());
   const writer = worldTransactions(f.db, world, checkPlacementWrite);
   const commit = worldCommit(writer, world, owner);
   const old = assignmentHandlers({ settingsFor: unused, artifacts: { registered: unused }, sessions: { revoke: unused } });
@@ -567,11 +567,10 @@ it('builds successor prompt from prior material for carryContext=true, summary-o
 });
 
 it('reads terminal applied and failed summary handoff statuses from occupancy.status for carryContext=false', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'rd-sum-reader-'));
-  const dbPath = platformLayout().worldDatabase(dir, world.worldId);
-  const p = proof({ capacity }, dir, dbPath);
-  const readers = createFinalReaders(new URL('../../target/src/main.js', import.meta.url));
-  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  const subPath = platformLayout().worldDatabase('.', world.worldId).replace(/^\.\//, '');
+  const { root: dir, db: pooledDb, release } = borrowDiskWorldDb('summary:' + world.worldId, world, subPath, [], false);
+  const p = proof({ capacity }, dir, pooledDb);
+  const readers = borrowFinalReaders();
   try {
     establish(p);
 
@@ -631,7 +630,7 @@ it('reads terminal applied and failed summary handoff statuses from occupancy.st
     expect((await readStatus(failedId)).summaryHandoff).toEqual({ handoffId: failedId, phase: 'failed', reason: 'accountOffline' });
     expect((await readStatus(carryId)).summaryHandoff).toBeUndefined();
   } finally {
-    await readers.closeFinalReaders();
+    release();
   }
 });
 

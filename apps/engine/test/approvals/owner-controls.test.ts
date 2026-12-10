@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { interceptManagedAction } from '@rawdesk/command-runtime/managed-action';
 import { grantRef } from '@rawdesk/privacy/grant';
 import { expect, it, onTestFinished, vi } from 'vitest';
+import { runWithTestCredentials } from '../../src/execution/peer-grants.js';
 import { readWorldView } from '../../src/runtime/world-views.js';
 import { controls, maxControlIdBytes } from '../../src/runtime/owner-control.js';
 import { worldReaders } from '../../src/runtime/readers.js';
@@ -16,10 +17,9 @@ import { nativePermission, takeNativePermissions } from '../../src/execution/pro
 import { put, reconnectRef } from '../../src/execution/wake.js';
 import { world, editor, host, owner } from '../support/world.js';
 import { header, link, requested, running, signedDecision } from '../support/role-commands.js';
-import * as transport from '../../src/execution/broker.js';
 
-vi.mock('../../src/execution/broker.js', async original => ({ ...await original<typeof transport>(), broker: vi.fn() }));
-const options = { instance: host, endpoint: { instanceRoot: '/unused-ov2-fixture' } } as never;
+const mockBroker = vi.fn();
+const options = { instance: host, endpoint: { instanceRoot: '/unused-ov2-fixture' }, testBroker: mockBroker } as never;
 
 function formFixture() {
   const f = running();
@@ -72,7 +72,7 @@ it('returns a correlated error for an unknown issued command on the live round',
 
 it.each([{ instanceId: 'other' }, { deviceId: 'other' }])('rejects a form reply addressed to %o', async other => {
   const f = formFixture();
-  const send = vi.mocked(transport.broker).mockReset().mockResolvedValue({ state: 'vendorAccepted', sourceRef: 'unused' });
+  const send = mockBroker.mockReset().mockResolvedValue({ state: 'vendorAccepted', sourceRef: 'unused' });
   const command = { ...formAnswer(f), target: { ...world, ...other } };
   const reply = work(f).handlers.get(command.method)!;
   const write = vi.spyOn(f.writer, 'commit');
@@ -86,43 +86,43 @@ it.each([{ instanceId: 'other' }, { deviceId: 'other' }])('rejects a form reply 
 it.each([false, true])('answers through the original host and verifies the live grant (revoked=%s)', async revoked => {
   const f = formFixture();
   const key = createHash('sha256').update(JSON.stringify(['node', world.worldId, 'a', host.deviceId, host.instanceId, 'ref'])).digest('hex');
-  vi.stubEnv('RAWDESK_CREDENTIAL_' + key, 'fixture-only-value');
-  onTestFinished(() => { vi.unstubAllEnvs(); });
-  const command = formAnswer(f);
-  const postMessage = vi.fn();
-  let intent, protectedResult, refused;
-  const send = vi.mocked(transport.broker).mockReset().mockImplementation(async (_o, payload: any) => {
-    const { frame } = payload.control.message;
-    intent = f.write(tx => issuedIntervention(tx, frame.header.requestId, f.round, link))?.intent;
-    if (revoked) f.write(tx => put(tx, grantRef({ execution: host, scope: 'node', worldId: world.worldId, scopeId: 'a', credentialRef: 'ref' }), { granted: false }));
-    const query = { requestId: frame.header.requestId, resolveFormCredentials: true as const };
-    try { protectedResult = f.write(tx => lookupIssuedIntervention(tx, query, f.round, link)); }
-    catch (error) { refused = error; return { state: 'notSent', sourceRef: frame.header.requestId }; }
-    return { state: 'vendorAccepted', sourceRef: 'vendor/response' };
+  return runWithTestCredentials({ ['RAWDESK_CREDENTIAL_' + key]: 'fixture-only-value' }, async () => {
+    const command = formAnswer(f);
+    const postMessage = vi.fn();
+    let intent, protectedResult, refused;
+    const send = mockBroker.mockReset().mockImplementation(async (_o, payload: any) => {
+      const { frame } = payload.control.message;
+      intent = f.write(tx => issuedIntervention(tx, frame.header.requestId, f.round, link))?.intent;
+      if (revoked) f.write(tx => put(tx, grantRef({ execution: host, scope: 'node', worldId: world.worldId, scopeId: 'a', credentialRef: 'ref' }), { granted: false }));
+      const query = { requestId: frame.header.requestId, resolveFormCredentials: true as const };
+      try { protectedResult = f.write(tx => lookupIssuedIntervention(tx, query, f.round, link)); }
+      catch (error) { refused = error; return { state: 'notSent', sourceRef: frame.header.requestId }; }
+      return { state: 'vendorAccepted', sourceRef: 'vendor/response' };
+    });
+    const reply = work(f, { postMessage }).handlers.get(command.method)!;
+    const receipt = await reply(command, owner);
+    expect(receipt.status).toBe('received');
+    if ('error' in receipt) throw Error(receipt.error.location);
+    expect(postMessage.mock.calls[0]).toEqual([receipt.commitSequence]);
+    expect(postMessage.mock.invocationCallOrder[0]).toBeLessThan(send.mock.invocationCallOrder[0]!);
+    expect(postMessage.mock.calls[1]![0]).toBeGreaterThan(receipt.commitSequence);
+    expect(intent).toEqual({ kind: 'formReply', answers });
+    if (revoked) {
+      expect(refused).toBeDefined();
+      expect(protectedResult).toBeUndefined();
+    } else expect(protectedResult).toMatchObject({ credentials: [['ref', 'fixture-only-value']] });
+    expect(f.row('owner-inbox.item', f.itemId)?.status).toBe(revoked ? 'open' : 'resolved');
+    const persisted = [...f.db.prepare('SELECT value_json FROM current_rows').all(), ...f.db.prepare('SELECT event_json FROM events').all()];
+    expect(JSON.stringify(persisted)).not.toContain('fixture-only-value');
+    await reply(command, owner);
+    expect(send).toHaveBeenCalledTimes(1);
   });
-  const reply = work(f, { postMessage }).handlers.get(command.method)!;
-  const receipt = await reply(command, owner);
-  expect(receipt.status).toBe('received');
-  if ('error' in receipt) throw Error(receipt.error.location);
-  expect(postMessage.mock.calls[0]).toEqual([receipt.commitSequence]);
-  expect(postMessage.mock.invocationCallOrder[0]).toBeLessThan(send.mock.invocationCallOrder[0]!);
-  expect(postMessage.mock.calls[1]![0]).toBeGreaterThan(receipt.commitSequence);
-  expect(intent).toEqual({ kind: 'formReply', answers });
-  if (revoked) {
-    expect(refused).toBeDefined();
-    expect(protectedResult).toBeUndefined();
-  } else expect(protectedResult).toMatchObject({ credentials: [['ref', 'fixture-only-value']] });
-  expect(f.row('owner-inbox.item', f.itemId)?.status).toBe(revoked ? 'open' : 'resolved');
-  const persisted = [...f.db.prepare('SELECT value_json FROM current_rows').all(), ...f.db.prepare('SELECT event_json FROM events').all()];
-  expect(JSON.stringify(persisted)).not.toContain('fixture-only-value');
-  await reply(command, owner);
-  expect(send).toHaveBeenCalledTimes(1);
 });
 
 it('wakes only the interrupted attempt', async () => {
   const f = running();
   requested(f);
-  const send = vi.mocked(transport.broker).mockReset().mockResolvedValue({});
+  const send = mockBroker.mockReset().mockResolvedValue({});
   const permissions = vi.fn(), other = vi.fn(), broadcast = vi.fn();
   const controls = new Map([[editor.roleId, { attemptId: f.round.attemptId, permissions, drive: () => undefined }],
     ['other', { attemptId: 'other', permissions: other, drive: () => undefined }]]);
@@ -137,7 +137,7 @@ it('wakes only the interrupted attempt', async () => {
 
 it('rejects an unauthenticated decision before contacting the holder', async () => {
   const f = running();
-  const send = vi.mocked(transport.broker).mockReset().mockRejectedValue(Error('unexpected observation'));
+  const send = mockBroker.mockReset().mockRejectedValue(Error('unexpected observation'));
   const commands = approvalDecisionCommands({ options, world, db: f.db, writer: f.writer, committed: {} as never,
     decisionsChanged() {}, schedule() {} });
   const receipt = await commands['approvals.reject']!({ protocolMajor: 1, method: 'approvals.reject', commandId: 'reject',
@@ -178,7 +178,7 @@ it.each([
     if (state === 'expired') clock.mockReturnValue(f.action.binding.expiresAtMs);
   }
   const { signed, control, approvalId } = signedDecision(f, 'reject', Date.now);
-  const send = vi.mocked(transport.broker).mockReset();
+  const send = mockBroker.mockReset();
   const commands = approvalDecisionCommands({ options, world, db: f.db, writer: f.writer,
     committed: { postMessage() {} } as never, decisionsChanged() {}, schedule() {} });
   const receipt = await commands['approvals.reject']!(signed, owner, control);

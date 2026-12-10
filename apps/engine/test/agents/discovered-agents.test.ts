@@ -18,8 +18,7 @@ import { publicGroups } from '../../src/runtime/operation-groups.js';
 import { BUILTIN_RAW_DEFAULT_RESPONSIBILITY, BUILTIN_RAW_DISPLAY_NAME, BUILTIN_RAW_ROLE_ID } from '@rawdesk/organization/world';
 import { business, ceo, world, fixture, global, host, owner } from '../support/world.js';
 
-const scan = vi.hoisted(() => vi.fn());
-vi.mock('../../src/execution/broker.js', async importOriginal => ({ ...await importOriginal<object>(), broker: scan }));
+const scan = vi.fn();
 
 it('reads a discovered Agent, registers and binds it, and prepares a real round from the cached profile', async () => {
   const root = mkdtempSync(join(tmpdir(), 'rawdesk-i7-engine-'));
@@ -48,7 +47,7 @@ it('reads a discovered Agent, registers and binds it, and prepares a real round 
       },
     }));
     const options = { instance: host, endpoint: { instanceRoot: root, instanceId: host.instanceId },
-      launch: 'e', buildId: 'b', build: { buildId: 'b', artifactDigest: 'b'.repeat(64) }, previous: [] };
+      launch: 'e', buildId: 'b', build: { buildId: 'b', artifactDigest: 'b'.repeat(64) }, previous: [], testBroker: scan };
     const registration = { execution: host, driverId: 'codex', authMode: 'subscription' as const, configRef: 'found-codex' };
     const entry = { executable: join(root, 'codex'), configDir: join(root, '.codex'), driverId: 'codex',
       driverVersion: '0.1.0', model: 'official-default', windows: [], estimatedMicros: 10000, currency: 'USD', estimateSource: 'preset' };

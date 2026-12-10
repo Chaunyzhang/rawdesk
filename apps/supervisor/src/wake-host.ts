@@ -8,8 +8,8 @@ import { readLocalSource } from '@rawdesk/system-integrations/sources/local-comm
 import { localIpcPath, localFailure } from '@rawdesk/device-transport/local';
 import type { HostSession, StreamPosition, VendorRoundRef } from '@rawdesk/contracts/driver';
 import type { TreeRef } from '@rawdesk/contracts/tree';
-import { readProcessSnapshot, sameProcess, verifyTreeIdentity } from '@rawdesk/process-platform/process-identity';
-import { challengeTree } from './control.js';
+import * as processIdentity from '@rawdesk/process-platform/process-identity';
+import * as control from './control.js';
 import type { Host } from './host-session.js';
 import { publishRecord, readLaunch, readRecord, recordedIdentity } from './inventory.js';
 import type { hostTrees } from './host-trees.js';
@@ -62,12 +62,12 @@ export function wakeHost(instanceRoot: string, local: InstanceAddress, sockets: 
       if (retired()) continue;
       if (!host.verified || !entry?.proxy || !entry.agent) return { generation: current, ready: false };
       const challenge = { kind: 'tree.challenge' as const, tree: host.tree, challenge: randomUUID(), header: { ...host.header, requestId: randomUUID() } };
-      const reply = await challengeTree(entry.controlSocket, challenge).catch(() => undefined);
+      const reply = await control.challengeTree(entry.controlSocket, challenge).catch(() => undefined);
       if (retired()) continue;
       if (!reply) return { generation: current, ready: false };
-      const snapshot = await readProcessSnapshot(versionRoot);
+      const snapshot = await processIdentity.readProcessSnapshot(versionRoot);
       if (retired()) continue;
-      if (!verifyTreeIdentity(snapshot, recordedIdentity(entry), challenge, reply)) return { generation: current, ready: false };
+      if (!processIdentity.verifyTreeIdentity(snapshot, recordedIdentity(entry), challenge, reply)) return { generation: current, ready: false };
       checked.set(host, current);
     }
     return { generation: current, ready: current === generation };
@@ -89,8 +89,8 @@ export function wakeHost(instanceRoot: string, local: InstanceAddress, sockets: 
       return { disposition: 'retained', forgetTree: true };
     const entry = await readLaunch(instanceRoot, tree.launchId);
     if (!entry?.proxy || !entry.agent || !equal(entry.execution, local) || !equal(entry.tree, tree)) return { disposition: 'retained', forgetTree: true };
-    const processes = await readProcessSnapshot(versionRoot);
-    const alive = (p: NonNullable<typeof entry.agent>) => processes.has(p.pid) && sameProcess(processes.get(p.pid)!, p);
+    const processes = await processIdentity.readProcessSnapshot(versionRoot);
+    const alive = (p: NonNullable<typeof entry.agent>) => processes.has(p.pid) && processIdentity.sameProcess(processes.get(p.pid)!, p);
     const file = join(instanceRoot, 'trees', tree.launchId, 'wait-release.json');
     const cut = { target, session, sourceRef: JSON.stringify([tree.launchId, 'wait-release', round.attemptId]),
       proxy: entry.proxy, agent: entry.agent, through: checkpoint.contiguousThrough };
@@ -101,10 +101,10 @@ export function wakeHost(instanceRoot: string, local: InstanceAddress, sockets: 
     if (proxyLive || agentLive) {
       if (!reusable) return { disposition: 'retained', forgetTree: true };
       if (checkpoint.resumableSession !== target.vendorSessionId) return { disposition: 'retained' };
-      const identity = await challengeTree(localIpcPath(join(sockets, tree.launchId), 'control.sock'), { kind: 'tree.challenge', tree,
+      const identity = await control.challengeTree(localIpcPath(join(sockets, tree.launchId), 'control.sock'), { kind: 'tree.challenge', tree,
         challenge: randomUUID(), header: { ...host.header, requestId: randomUUID() } }).catch(() => undefined);
-      if (!identity || !equal(identity.activeRound, round) || !identity.agent || !sameProcess(identity.agent, entry.agent) ||
-          !sameProcess(identity.proxy, entry.proxy)) return { disposition: 'retained', forgetTree: true };
+      if (!identity || !equal(identity.activeRound, round) || !identity.agent || !processIdentity.sameProcess(identity.agent, entry.agent) ||
+          !processIdentity.sameProcess(identity.proxy, entry.proxy)) return { disposition: 'retained', forgetTree: true };
       if (!checkpointIdle(checkpoint, session, target, identity.positions)) return { disposition: 'blocked' };
       await publishRecord(file, { cut, positions: identity.positions });
       if (hosts.get(tree.launchId) !== host || host.closing) return { disposition: 'blocked' };

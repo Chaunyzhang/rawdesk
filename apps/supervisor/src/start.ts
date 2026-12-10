@@ -1,11 +1,13 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { fork, type ChildProcess } from 'node:child_process';
 import { randomUUID, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { fstatSync, linkSync, mkdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { platformLayout, type EngineEndpointRegistration } from '@rawdesk/contracts/base';
+import * as localTransport from '@rawdesk/device-transport/local';
 import {
-  listenLocal, localFailure, readLocalIdentity, socketPath, type LocalEndpoint,
+  localFailure, readLocalIdentity, socketPath, type LocalEndpoint,
 } from '@rawdesk/device-transport/local';
 import type { UpdateStatus } from '@rawdesk/contracts/update';
 import { operations } from '@rawdesk/contracts/update/operations';
@@ -15,9 +17,16 @@ import { versionDirectory } from './runtime/launcher.js';
 import { localLog } from '@rawdesk/diagnostics/local-log';
 
 import { instanceConfiguration, startPairing, type PairOptions } from './pairing.js';
-import { combinePreviewOperations, portPreviewHost } from '@rawdesk/device-transport/port-preview';
-import { listenerReader } from '@rawdesk/system-integrations/ports/listeners';
-import { bindDeviceIdentity } from '@rawdesk/system-integrations/native-owner/service';
+import * as portPreviewMod from '@rawdesk/device-transport/port-preview';
+import { combinePreviewOperations } from '@rawdesk/device-transport/port-preview';
+import * as listeners from '@rawdesk/system-integrations/ports/listeners';
+import * as nativeOwnerService from '@rawdesk/system-integrations/native-owner/service';
+
+const testSupervisorEnv = new AsyncLocalStorage<Record<string, string | undefined>>();
+
+export function runWithTestSupervisorEnv<T>(env: Record<string, string | undefined>, fn: () => T): T {
+  return testSupervisorEnv.run(env, fn);
+}
 
 export class CandidatePreflightError extends Error {}
 
@@ -68,15 +77,17 @@ export async function startSupervisor(endpoint: LocalEndpoint, versionRoot: stri
       }
     }
   }
+  const envStore = testSupervisorEnv.getStore();
+  const effectiveEnv = envStore ? { ...process.env, ...envStore } : process.env;
   const exited = Promise.withResolvers<void>();
   const log = localLog(endpoint.instanceRoot, basename(versionRoot), 'supervisor', randomUUID());
-  const actualNofile = Number(process.platform === 'win32' ? process.env.RAWDESK_HANDLE_CAPACITY : process.env.RAWDESK_NOFILE);
+  const actualNofile = Number(process.platform === 'win32' ? effectiveEnv.RAWDESK_HANDLE_CAPACITY : effectiveEnv.RAWDESK_NOFILE);
   if (!Number.isSafeInteger(actualNofile) || actualNofile < 1) throw new Error('Missing launcher descriptor limit');
   if (process.platform !== 'win32' && actualNofile < 65536) {
     log({ commandId: randomUUID(), result: 'nofile-limited', durationMs: 0 });
     process.stderr.write(`RawDesk: descriptor limit ${actualNofile}/65536; local start slots reduced proportionally.\n`);
   }
-  const lockFd = process.env.RAWDESK_SUPERVISOR_LOCK_FD;
+  const lockFd = effectiveEnv.RAWDESK_SUPERVISOR_LOCK_FD;
   if (process.platform !== 'win32' && lockFd !== undefined) {
     const held = fstatSync(Number(lockFd));
     const lock = statSync(join(endpoint.instanceRoot, 'supervisor.lock'));
@@ -85,15 +96,15 @@ export async function startSupervisor(endpoint: LocalEndpoint, versionRoot: stri
   }
   const changes = new Set<(status: UpdateStatus) => void>();
   const validate = getValidator();
-  const config = instanceConfiguration(endpoint, instance);
-  const preview = portPreviewHost(instance, listenerReader());
+  const config = instanceConfiguration(endpoint, instance, effectiveEnv);
+  const preview = portPreviewMod.portPreviewHost(instance, listeners.listenerReader());
   const basePairing = typeof pairingOptions === 'function' ? pairingOptions(config) : pairingOptions;
   const identity = basePairing?.identity ?? (config.kind === 'production'
-    ? { open: () => bindDeviceIdentity(config, endpoint.instanceRoot).open() } : undefined);
+    ? { open: () => nativeOwnerService.bindDeviceIdentity(config, endpoint.instanceRoot).open() } : undefined);
   const pairing = await startPairing(endpoint, config, {
     ...basePairing, ...(identity && { identity }), remote: combinePreviewOperations(basePairing?.remote, preview.remote),
   }, preview);
-  const listener = await listenLocal(endpoint, 'supervisor', async function* ({ kind, worldId, mailWriter, request }, source, signal) {
+  const listener = await localTransport.listenLocal(endpoint, 'supervisor', async function* ({ kind, worldId, mailWriter, request }, source, signal) {
     if (kind === 'executorSession' && config.mode === 'executor' && basePairing?.sessionRpc) {
       yield await basePairing.sessionRpc(request, source, signal);
       return;
@@ -156,7 +167,7 @@ export async function startSupervisor(endpoint: LocalEndpoint, versionRoot: stri
     } finally { changes.delete(deliver); }
   }, pairing.preview).catch(async error => { await pairing.close(); throw error; });
 
-  const env: NodeJS.ProcessEnv = { ...process.env, RAWDESK_EXECUTION_LINK: key };
+  const env: NodeJS.ProcessEnv = { ...effectiveEnv, RAWDESK_EXECUTION_LINK: key };
   delete env.RAWDESK_SUPERVISOR_LOCK_FD;
   async function launch(directory: string, launchId: string, bootstrap: object,
     onMessage: (message: any, child: ChildProcess) => void) {

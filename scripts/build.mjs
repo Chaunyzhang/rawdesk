@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, globSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -32,6 +32,25 @@ export function cargo(task) {
   }
 }
 
+export async function cargoAsync(task) {
+  const manifests = ['packages/contracts/generated/rust/Cargo.toml', 'apps/tree-proxy/Cargo.toml']
+    .filter(manifest => existsSync(join(root, manifest)));
+  const results = await Promise.all(manifests.map(manifest => new Promise((done, reject) => {
+    const args = [task, ...(task === 'build' ? ['--release'] : []), '--locked', '--manifest-path', manifest];
+    const chunks = [];
+    const child = spawn('cargo', args, { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
+    child.stdout.on('data', d => chunks.push([process.stdout, d]));
+    child.stderr.on('data', d => chunks.push([process.stderr, d]));
+    child.on('error', reject);
+    child.on('exit', code => {
+      for (const [stream, chunk] of chunks) stream.write(chunk);
+      if (code === 0) done();
+      else reject(Error('cargo ' + args.join(' ') + ' exited ' + code));
+    });
+  })));
+  return results;
+}
+
 function publishFixtureExecutable(source, destination) {
   if (existsSync(destination) && readFileSync(source).equals(readFileSync(destination))) return;
   // A replacement Mach-O needs its own inode for the new code signature.
@@ -50,7 +69,7 @@ const keyAgentFixture = join(root, 'packages/system-integrations/target/test/key
 const wireFixture = join(root, 'packages/contracts/target/test/wire-peer');
 const ownerSigningFixture = join(root, 'packages/system-integrations/target/test/owner-signing');
 const deviceFixture = join(root, 'packages/system-integrations/target/test/devices');
-const installFixture = join(root, 'packages/system-integrations/target/test/install');
+const installFixture = join(root, 'packages/system-integrations/target/test-fixtures/install');
 const processIdentityFixture = join(root, 'packages/process-platform/target/test');
 const fixtures = {
   'wire-peer-proof': join(wireFixture, process.platform === 'win32' ? 'wire-peer-proof.exe' : 'wire-peer-proof'),

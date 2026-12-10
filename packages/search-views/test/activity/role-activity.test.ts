@@ -34,46 +34,72 @@ const change = (domain: string, id: string, value: Record<string, unknown>, vers
 const event = (kind: string, target: RoleAddress, id: string, data: Record<string, unknown> = {}) =>
   ({ kind, target, eventId: id, commandId: 'command-' + id, data });
 
-let baseWorldBytes: Buffer | undefined;
-function getBaseWorldBytes() {
-  if (baseWorldBytes) return baseWorldBytes;
-  const directory = mkdtempSync(join(tmpdir(), 'rawdesk-role-activity-seed-'));
-  try {
-    const seedPath = join(directory, 'seed.sqlite');
-    const flatPath = join(directory, 'flat.sqlite');
-    const db = openWorldDatabase({ path: seedPath, world, testSkipFullfsync: true });
-    try {
-      const writer = worldTransactions(db, world);
-      const caller = { source: world, principal: 'owner' as const, subjectId: 'owner', sourceGeneration: 1 };
-      writer.commit({ target: world, commandId: 'organization', method: 'fixture', protocolMajor: 1, params: {} }, caller, tx => {
-        tx.apply({ rows: [
-          change('organization.world', world.worldId, { roleIds: ['lead', 'worker', 'reviewer'] }),
-          ...[lead, worker, reviewer].map(role => change('organization.role', role.roleId, { displayName: role.roleId })),
-          change('organization.worker', worker.roleId, { role: worker, scope: 'node', worldId: world.worldId, scopeId: 'film', version: 1, archived: false }),
-          change('workspaces.worktree', 'checkout', { worktreeId: 'checkout', worker, state: 'active', version: 1,
-            holder: world, repository: { workspace }, checkout: { workspace, volumeId: 'volume', fileId: 'directory' } }),
-        ] });
-        return { status: 'applied', commandId: 'organization', result: {}, commitSequence: tx.commitSequence };
-      });
-      db.prepare('VACUUM INTO ?').run(flatPath);
-    } finally { db.close(); }
-    baseWorldBytes = readFileSync(flatPath);
-    return baseWorldBytes;
-  } finally { rmSync(directory, { recursive: true, force: true }); }
+interface RoleActivityPoolSlot {
+  directory: string;
+  db: DatabaseSync;
+  reader: DatabaseSync;
+  rawPrepare: DatabaseSync['prepare'];
+  rawExec: DatabaseSync['exec'];
+  resetSql: string;
 }
 
+const activityPool: RoleActivityPoolSlot[] = [];
+const activityPoolRoots: string[] = [];
+process.once('exit', () => {
+  for (const slot of activityPool.splice(0)) {
+    try { if (slot.reader.isOpen) slot.reader.close(); } catch {}
+    try { if (slot.db.isOpen) slot.db.close(); } catch {}
+  }
+  for (const dir of activityPoolRoots.splice(0)) {
+    try { rmSync(dir, { recursive: true, force: true }); } catch {}
+  }
+});
+
 function fixture(run: (f: ReturnType<typeof setup>) => void) {
-  const directory = mkdtempSync(join(tmpdir(), 'rawdesk-role-activity-'));
-  onTestFinished(() => rmSync(directory, { recursive: true, force: true }));
-  try {
-    const path = join(directory, 'world.sqlite');
-    writeFileSync(path, getBaseWorldBytes());
-    const db = openWorldDatabase({ path, world, testSkipFullfsync: true });
+  let slot: RoleActivityPoolSlot | undefined;
+  while (activityPool.length > 0 && !slot) {
+    const c = activityPool.pop()!;
+    if (!c.db.isOpen || !c.reader.isOpen || c.db.prepare !== c.rawPrepare || c.db.exec !== c.rawExec) {
+      try { if (c.reader.isOpen) c.reader.close(); } catch {}
+      try { if (c.db.isOpen) c.db.close(); } catch {}
+      rmSync(c.directory, { recursive: true, force: true });
+      continue;
+    }
     try {
-      const reader = new DatabaseSync(path, { readOnly: true });
-      try { run(setup(db, reader, false)); } finally { reader.close(); }
-    } finally { db.close(); }
-  } finally { rmSync(directory, { recursive: true, force: true }); }
+      if (c.db.isTransaction) c.rawExec.call(c.db, 'ROLLBACK');
+      c.rawExec.call(c.db, c.resetSql);
+      slot = c;
+    } catch {
+      try { if (c.reader.isOpen) c.reader.close(); } catch {}
+      try { if (c.db.isOpen) c.db.close(); } catch {}
+      rmSync(c.directory, { recursive: true, force: true });
+    }
+  }
+  if (!slot) {
+    const directory = mkdtempSync(join(tmpdir(), 'rawdesk-role-activity-'));
+    activityPoolRoots.push(directory);
+    const path = join(directory, 'world.sqlite');
+    const db = openWorldDatabase({ path, world, testSkipFullfsync: true });
+    const rawPrepare = db.prepare, rawExec = db.exec;
+    const tables = (rawPrepare.call(db,
+      "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != 'world_state'")
+      .all() as { name: string }[]).map(r => r.name);
+    const resetSql = 'BEGIN IMMEDIATE;\n' + tables.map(t => `DELETE FROM "${t}";`).join('\n') +
+      '\nUPDATE world_state SET commit_sequence=0 WHERE singleton=1;\nCOMMIT;';
+    const reader = new DatabaseSync(path, { readOnly: true });
+    slot = { directory, db, reader, rawPrepare, rawExec, resetSql };
+  }
+  try {
+    run(setup(slot.db, slot.reader, true));
+  } finally {
+    if (slot.db.isOpen && slot.reader.isOpen && slot.db.prepare === slot.rawPrepare && slot.db.exec === slot.rawExec) {
+      activityPool.push(slot);
+    } else {
+      try { if (slot.reader.isOpen) slot.reader.close(); } catch {}
+      try { if (slot.db.isOpen) slot.db.close(); } catch {}
+      rmSync(slot.directory, { recursive: true, force: true });
+    }
+  }
 }
 
 function setup(db: DatabaseSync, reader: DatabaseSync, seedOrg = true) {

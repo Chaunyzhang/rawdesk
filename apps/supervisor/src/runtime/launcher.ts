@@ -2,7 +2,7 @@ import { replaceFile, syncDirectory } from '@rawdesk/process-platform/files';
 export { syncDirectory };
 import { spawn } from 'node:child_process';
 import { createHash, createPublicKey, randomUUID, verify } from 'node:crypto';
-import { lstat, open, readFile, readlink, realpath, rm, symlink } from 'node:fs/promises';
+import { lstat, open, readFile, readlink, realpath, rename, rm, symlink } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative } from 'node:path';
 import { canonicalJson, platformLayout } from '@rawdesk/contracts/base';
 import type { BuildRef, NativeInstallPort, SignedBuild, VersionSelection } from '@rawdesk/contracts/update';
@@ -80,19 +80,19 @@ export async function selectedDirectory(root: string) {
   }
 }
 
-export async function selectDirectory(root: string, build: BuildRef) {
-  return publishPointer(root, checkedTarget(versionDirectory(build)));
+export async function selectDirectory(root: string, build: BuildRef, options?: { testSkipSync?: boolean }) {
+  return publishPointer(root, checkedTarget(versionDirectory(build)), Boolean(options?.testSkipSync));
 }
 
-async function publishPointer(root: string, target: string) {
+async function publishPointer(root: string, target: string, skipSync = false) {
   const current = join(root, platformLayout().instanceFiles.current);
   const temp = current + '.' + randomUUID();
   try {
     if (process.platform === 'win32') {
       const file = await open(temp, 'wx');
-      try { await file.writeFile(target); await file.sync(); } finally { await file.close(); }
+      try { await file.writeFile(target); if (!skipSync) await file.sync(); } finally { await file.close(); }
     } else await symlink(target, temp);
-    await replaceFile(temp, current, join(root, target));
+    await (skipSync ? rename(temp, current) : replaceFile(temp, current, join(root, target)));
   } finally { await rm(temp, { force: true }); }
 }
 

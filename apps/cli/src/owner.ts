@@ -73,7 +73,9 @@ async function decision(client: OwnerClient, target: WorldAddress, approvalId: s
 
 const ownerServices = { connectLocal, connectSupervisor, ensureOwnerRegistration, signOwnerChallenge };
 
-export async function runOwnerCli(args: string[], checkInstance: (id: string) => void, services = ownerServices) {
+type OwnerCliServices = typeof ownerServices & { instanceRoot?: string };
+
+export async function runOwnerCli(args: string[], checkInstance: (id: string) => void, services: OwnerCliServices = ownerServices) {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
     instance: { type: 'string' }, world: { type: 'string' }, approval: { type: 'string' }, reason: { type: 'string' },
     params: { type: 'string' }, 'expected-version': { type: 'string' }, 'command-id': { type: 'string' }, json: { type: 'boolean' },
@@ -83,7 +85,7 @@ export async function runOwnerCli(args: string[], checkInstance: (id: string) =>
   const trust = command === 'pair' || command === 'unpair';
   if (!instanceId || (!values.world && !trust) || values.world === '' || group !== 'owner' || positionals.length !== 2) throw invalid();
   checkInstance(instanceId);
-  const endpoint = { instanceId, instanceRoot: process.env.RAWDESK_INSTANCE_ROOT ?? localInstanceRoot(homedir(), instanceId) };
+  const endpoint = { instanceId, instanceRoot: services.instanceRoot ?? process.env.RAWDESK_INSTANCE_ROOT ?? localInstanceRoot(homedir(), instanceId) };
   const client = values.world === undefined ? await services.connectSupervisor(endpoint) : await services.connectLocal(endpoint);
   const world = values.world === undefined ? undefined : { ...client.instance, worldId: values.world };
   const target = world ?? client.instance;

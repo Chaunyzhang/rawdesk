@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { modelUsageDifferences } from '@rawdesk/contracts/round';
 import type { TreeIdentityReport, TreeOutput } from '@rawdesk/contracts/tree';
-import { attachClaude } from '@rawdesk/driver-claude/reattach';
+import * as claudeReattach from '@rawdesk/driver-claude/reattach';
 import { expect, it, vi } from 'vitest';
 import { CheckpointFile } from '../../src/checkpoint.js';
 import { ClaudePermissions } from '../../src/permission.js';
@@ -11,17 +11,13 @@ import { reattachSession } from '../../src/reattach.js';
 import { HostedSessions } from '../../src/sessions.js';
 import { device, header, setup } from '../sessions/fixtures.js';
 
-vi.mock('@rawdesk/driver-claude/reattach', async importOriginal => ({
-  ...await importOriginal<typeof import('@rawdesk/driver-claude/reattach')>(),
-  attachClaude: vi.fn(() => ({})),
-}));
-
 it('passes an approval change to a subagent callback that waits on an ended round', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'i27-changed-'));
   const { tree, seat, round, workspace } = setup('i27', 'v1');
-  const store = await CheckpointFile.load(join(dir, 'state'), tree, 1, 'vendor-A');
+  const store = await CheckpointFile.load(join(dir, 'state'), tree, 1, 'vendor-A', { testSkipSync: true });
   const promptId = '00000000-0000-4000-8000-000000000001';
   const target = { round, vendorSessionId: 'vendor-A', vendorConnectionGeneration: 1 };
+  const attach = vi.spyOn(claudeReattach, 'attachClaude').mockReturnValue({} as never);
   try {
     const changed = vi.fn();
     const admit = vi.fn(async () => ({ kind: 'unlisted' as const }));
@@ -45,7 +41,7 @@ it('passes an approval change to a subagent callback that waits on an ended roun
       hasUnreadOutput: () => false, detach: async () => {} }, {
       hooks: permissions.hooks, decide: async () => ({ behavior: 'allow' }), modelUsageDifferences, flush: vi.fn(),
     });
-    const callbacks = vi.mocked(attachClaude).mock.lastCall![3];
+    const callbacks = attach.mock.lastCall![3];
     let sequence = 0;
     const record = (body: object) => callbacks.record({ kind: 'tree.output', tree, header: header('frame-' + ++sequence),
       stream: 'stdout', bytesBase64: Buffer.from(JSON.stringify({ session_id: 'vendor-A', ...body }) + '\n').toString('base64'),
@@ -78,7 +74,7 @@ it('passes an approval change to a subagent callback that waits on an ended roun
     await callbacks.hooks.PreToolUse[0].hooks[0]!(hook, 'child-tool', { signal: new AbortController().signal });
     expect(() => endpoint.approvalChanged(connection, header('changed'), request)).toThrow('No matching live permission callback');
   } finally {
-    vi.mocked(attachClaude).mockClear();
+    attach.mockRestore();
     await store.release();
     await rm(dir, { recursive: true, force: true });
   }

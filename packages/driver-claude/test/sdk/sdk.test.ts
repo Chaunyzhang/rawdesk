@@ -7,22 +7,18 @@ import { expect, it, vi } from 'vitest';
 import { claudeMaxBudgetUsd } from '../../src/capabilities.js';
 import { startClaude, type SessionConfig } from '../../src/sdk.js';
 
-const { query, initializationResult, setMcpServers } = vi.hoisted(() => {
-  const initializationResult = vi.fn(async () => ({}));
-  const setMcpServers = vi.fn(async (_servers: unknown) => ({ added: ['rawdesk'], errors: {} }));
-  const query = vi.fn((_request: { prompt: AsyncIterable<unknown>; options: Options }) => ({
-    initializationResult, setMcpServers, async *[Symbol.asyncIterator]() {},
-  }));
-  return { query, initializationResult, setMcpServers };
-});
-vi.mock('@anthropic-ai/claude-agent-sdk', () => ({ query }));
+const initializationResult = vi.fn(async () => ({}));
+const setMcpServers = vi.fn(async (_servers: unknown) => ({ added: ['rawdesk'], errors: {} }));
+const query = vi.fn((_request: { prompt: AsyncIterable<unknown>; options: Options }) => ({
+  initializationResult, setMcpServers, async *[Symbol.asyncIterator]() {},
+}));
 
 it('checks the holder file identity and records actual safe launch flags before publishing MCP on the SDK query', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'rawdesk-claude-task8-'));
   try {
     const info = await stat(cwd, { bigint: true });
     const config: SessionConfig = { cwd, model: 'main-model', systemPrompt: 'Use /fixture/skills/review/2.',
-      executable: '/fixture/claude', configDir: '/fixture/config', environment: {},
+      executable: '/fixture/claude', configDir: '/fixture/config', environment: {}, testQuery: query as never,
       workspaceIdentity: { workspace: { ownerDeviceId: 'desk', rootId: 'work', relativePath: '.' },
         volumeId: String(info.dev), fileId: String(info.ino) }, apiBudget: { remainingUsd: 0.25, scope: 'session', baselineUsd: 0.75 } };
     const launch = vi.fn(() => ({

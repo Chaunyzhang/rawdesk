@@ -26,7 +26,7 @@ import type { MCPRequest } from '@rawdesk/contracts/tree';
 import { getValidator as treeValidator } from '@rawdesk/contracts/tree/validate';
 import { executorSessionMethod, isWorkspaceTool, localFailure, siblingEndpoint } from '@rawdesk/device-transport/local';
 import { LanPeerFailure } from '@rawdesk/device-transport/lan';
-import { bootId, readProcessSnapshot, socketPeerPid } from '@rawdesk/process-platform/process-identity';
+import * as processIdentity from '@rawdesk/process-platform/process-identity';
 import { inventoryKey, publishRecord, readInventory, readLaunch, readRecord } from './inventory.js';
 import type { PeerLaunch } from './peer-executor.js';
 import { reconnectTree, registerTreeController } from './reconnect.js';
@@ -249,7 +249,7 @@ export function executorSessionRpc(root: string, local: InstanceAddress, version
       // Drain only a negotiated connection. A silent proxy cannot hold the next generation.
       const cancelGreeting = () => { if (!receivedGreeting) socket.destroy(); };
       signal.addEventListener('abort', cancelGreeting, { once: true });
-      const verifyPeer = socketPeerPid(versionRoot, socket).then(pid => {
+      const verifyPeer = processIdentity.socketPeerPid(versionRoot, socket).then(pid => {
         if (pid !== proxyPid) throw localFailure('ACCESS_DENIED');
       });
       if (signal.aborted) cancelGreeting();
@@ -293,7 +293,7 @@ export function executorSessionRpc(root: string, local: InstanceAddress, version
     const link = await currentLink(route, live, world, local, signal);
     const entries = await readInventory(root);
     const bindings = await records<SavedBinding>(bindingsDir);
-    let snapshot: Promise<[string, Awaited<ReturnType<typeof readProcessSnapshot>>]> | undefined;
+    let snapshot: Promise<[string, Awaited<ReturnType<typeof processIdentity.readProcessSnapshot>>]> | undefined;
     await Promise.allSettled(bindings.filter(saved => sameWorld(worldOf(saved.origin), world)).map(async saved => {
       if (live.signal.aborted || lifetime.signal.aborted) return;
       const { origin } = saved;
@@ -305,7 +305,7 @@ export function executorSessionRpc(root: string, local: InstanceAddress, version
       const { launch } = original;
       const current = sessions.get(launchId);
       if (current?.attachment?.generation === live.connectionGeneration) return;
-      const [boot, processes] = await (snapshot ??= Promise.all([bootId(versionRoot), readProcessSnapshot(versionRoot)]));
+      const [boot, processes] = await (snapshot ??= Promise.all([processIdentity.bootId(versionRoot), processIdentity.readProcessSnapshot(versionRoot)]));
       const header = { ...launch.header, engineLaunchId: link.engineLaunchId, connectionGeneration: link.connectionGeneration, requestId: randomUUID() };
       await reconnectTree(entry, { bootId: boot, processes, execution: local },
         { request: { kind: 'tree.challenge', header, tree: launch.tree, challenge: randomUUID() },

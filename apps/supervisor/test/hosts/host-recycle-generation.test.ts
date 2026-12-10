@@ -11,13 +11,10 @@ import { transferLiveTree } from '../../src/host-recycle.js';
 import { hostRequest } from '../../src/host-session.js';
 import { saveEntry } from '../../src/inventory.js';
 import { SharedTreePeer } from '../../src/shared-tree-peer.js';
+import * as processIdentity from '@rawdesk/process-platform/process-identity';
 import { originalRound } from '../support/original-round.js';
 
-const processState = vi.hoisted(() => ({ snapshot: new Map() }));
-vi.mock(import('@rawdesk/process-platform/process-identity'), async original => ({
-  ...await original(),
-  readProcessSnapshot: async () => processState.snapshot,
-}));
+const processState = { snapshot: new Map() };
 
 function carrier(pid = 2002) {
   type Packet = { method: string; id: string; challenge?: { challenge: string } };
@@ -57,6 +54,7 @@ it('completes recycle only on the replacement carrier and the original adopt req
   const controlSocket = join(root, 'control.sock');
   const hostSocket = siblingEndpoint(controlSocket, 'host.sock');
   const { frame: { launch, inputs }, link } = originalRound();
+  const snapSpy = vi.spyOn(processIdentity, 'readProcessSnapshot').mockImplementation(async () => processState.snapshot);
   const round = launch.permit.binding.round;
   const header = { ...launch.header };
   const proxy = { pid: 1001, parentPid: 1, processGroupId: 1001, startedAtUnixMicros: 11 };
@@ -189,6 +187,7 @@ it('completes recycle only on the replacement carrier and the original adopt req
     expect(await runCase(link.engineLaunchId)).toEqual(['released', 'activated', 'resumeReports']);
     expect(await runCase('engine-next')).toEqual(['released', 'activated', 'reattach']);
   } finally {
+    snapSpy.mockRestore();
     await Promise.all([
       new Promise<void>(resolve => controlServer.close(() => resolve())),
       new Promise<void>(resolve => hostServer.close(() => resolve())),

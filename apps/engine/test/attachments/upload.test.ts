@@ -33,8 +33,15 @@ function offices(root: string, sites: Map<string, ReturnType<typeof office>>) {
   const stats = { acknowledgements: 0, ackBytes: 0 };
   let online = false, generation = 1;
   let intercept: Intercept | undefined;
-  const chunkRoot = join(root, B.instanceId, 'worlds', 'world-' + B.worldId, 'artifacts', 'chunks');
-  const receiver = createChunkReceiver(chunkRoot);
+  let chunkRoot: string | undefined;
+  let receiverInstance: ReturnType<typeof createChunkReceiver> | undefined;
+  function getReceiver() {
+    if (receiverInstance) return receiverInstance;
+    const target = sites.get(B.worldId) ?? open(B, A);
+    chunkRoot = join(target.options.endpoint.instanceRoot, 'worlds', 'world-' + B.worldId, 'artifacts', 'chunks');
+    mkdirSync(chunkRoot, { recursive: true });
+    return (receiverInstance = createChunkReceiver(chunkRoot, { syncDirectory: async () => {}, syncFile: async () => {} }));
+  }
   function open(local: WorldAddress, remote: WorldAddress) {
     const hello = (channel: 'control' | 'chunks', gen: number): PeerHello => ({ source: peer(local), target: peer(remote),
       protocolMajors: [1], sourceGeneration: 1, connectionGeneration: gen, channel });
@@ -69,9 +76,9 @@ function offices(root: string, sites: Map<string, ReturnType<typeof office>>) {
         const payload = wire.params.payload;
         let progress: ChunkProgress;
         switch (wire.method) {
-          case 'artifacts.chunk.open': progress = await receiver.open(payload as ChunkManifest, signal); break;
-          case 'artifacts.chunk.write': progress = await receiver.write(payload as ChunkWriteHeader, bytes!, signal); break;
-          case 'artifacts.chunk.finish': progress = await receiver.finish(payload as ChunkTransferRef, signal); break;
+          case 'artifacts.chunk.open': progress = await getReceiver().open(payload as ChunkManifest, signal); break;
+          case 'artifacts.chunk.write': progress = await getReceiver().write(payload as ChunkWriteHeader, bytes!, signal); break;
+          case 'artifacts.chunk.finish': progress = await getReceiver().finish(payload as ChunkTransferRef, signal); break;
           default: throw localFailure('PROTOCOL_UNSUPPORTED');
         }
         if (progress.ready || wire.method !== 'artifacts.chunk.write') await engine.incoming({ ...input, progress });
@@ -82,7 +89,7 @@ function offices(root: string, sites: Map<string, ReturnType<typeof office>>) {
     return site;
   }
   const a = open(A, B), b = open(B, A);
-  mkdirSync(chunkRoot, { recursive: true });
+  void getReceiver();
   return { a, b, ready: ready.promise, requests, stats, intercept(fn: Intercept) { intercept = fn; },
     async submit(blocks: number, caller: Parameters<typeof a.call>[1] = a.owner) {
       const bytes = Buffer.alloc(blocks * 256 * 1024, 0x25);

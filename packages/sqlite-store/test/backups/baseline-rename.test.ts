@@ -1,4 +1,4 @@
-import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, rename as fsRename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
@@ -8,20 +8,13 @@ import { prepareBaseline, type BaselinePreparation } from '../../src/backup/snap
 import { openWorldDatabase } from '../../src/world-db.js';
 import { world } from '../letter.js';
 
-const { replaceCandidate } = vi.hoisted(() => ({ replaceCandidate: vi.fn() }));
-vi.mock('node:fs/promises', async importOriginal => {
-  const fs = await importOriginal<typeof import('node:fs/promises')>();
-  return { ...fs, async rename(from: string, to: string) {
-    if (basename(from) === 'candidate') await replaceCandidate(from, to);
-    await fs.rename(from, to);
-  } };
-});
+const replaceCandidate = vi.fn();
 
 it.each(['same world', 'another world', 'missing directory'])('handles Windows EPERM with %s', async residual => {
   const root = await mkdtemp(join(tmpdir(), 'rd-2t-baseline-'));
   const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
   const updateId = 'interrupted-baseline';
-  const database: BaselinePreparation['database'] = { world, path: join(root, 'source.sqlite'), testSkipFullfsync: true };
+  const database: BaselinePreparation['database'] = { world, path: join(root, 'source.sqlite'), testSkipSync: true };
   const old = join(root, baselinePaths(updateId).database);
   const marker = join(dirname(old), 'old-candidate');
   const eperm = Object.assign(new Error('Windows rename denied'), { code: 'EPERM' });
@@ -52,6 +45,10 @@ it.each(['same world', 'another world', 'missing directory'])('handles Windows E
       write: async request => ({ state: request.operation === 'claim' ? 'claimed' : 'released' }),
       configurationFile: async () => { throw new Error('No configuration in fixture'); },
       pinReferences: async () => [], updater: { signBaseline },
+      testRename: (async (from, to) => {
+        if (basename(String(from)) === 'candidate') await replaceCandidate(from, to);
+        await fsRename(from, to);
+      }) as NonNullable<BaselinePreparation['testRename']>,
     };
     Object.defineProperty(process, 'platform', { value: 'win32' });
     if (residual === 'same world') {

@@ -30,6 +30,8 @@ export interface WorkspaceFilesOptions {
   publish?: Publish;
   // Bound to the authenticated, fully verified upload on this holder.
   readUpload?(manifest: ChunkManifest): Promise<Uint8Array>;
+  /** Test-only flag to skip fsync and use NORMAL WAL sync on local workspace storage. */
+  testSkipSync?: boolean;
 }
 
 // The transport supplies a stable source for remote requests. Reconnection
@@ -73,8 +75,9 @@ export function createWorkspaceFiles(options: WorkspaceFilesOptions) {
   mkdirSync(store, { recursive: true, mode: 0o700 });
   if (realpathSync.native(store) !== join(realpathSync.native(instanceRoot), 'workspace-files')) denied();
   const storeVolume = String(statSync(store, { bigint: true }).dev);
-  const journal = new FileJournal(store);
-  const guard = createPathGuard(instanceRoot, options.protectedRoots, (parent, name) => journal.hidesStage(parent, name));
+  const skipSync = Boolean(options.testSkipSync);
+  const journal = new FileJournal(store, skipSync);
+  const guard = createPathGuard(instanceRoot, options.protectedRoots, (parent, name) => journal.hidesStage(parent, name), skipSync);
   const native = nativePublish(platform, options.versionRoot);
   const publish = options.publish ?? native;
   const storeKey = realpathSync.native(store);
@@ -253,7 +256,7 @@ export function createWorkspaceFiles(options: WorkspaceFilesOptions) {
       }
       if (intent.displaced) {
         if (sameContents(current, intent.proposed) && sameContents(stage, intent.displaced)) {
-          const area = stageArea(store, t.parent, intent.stageOnTarget);
+          const area = stageArea(store, t.parent, intent.stageOnTarget, skipSync);
           try {
             await native({ parent: t.parent, name: t.name, stage: area.path(intent.stage), stagedDirectory: area.fd,
               base: current.identity, proposed: stage.identity });
@@ -300,7 +303,7 @@ export function createWorkspaceFiles(options: WorkspaceFilesOptions) {
       return await withTarget(intent.location, t => locked(locks.pending, targetLocks(t), async () => {
         const receipt = await reconcile(key, id, intent, t);
         if (receipt.state !== 'unknown') {
-          const area = stageArea(store, t.parent, intent.stageOnTarget);
+          const area = stageArea(store, t.parent, intent.stageOnTarget, skipSync);
           try {
             const owned = [intent.proposed.identity, ...(intent.current ? [intent.current.identity] : []),
               ...(intent.displaced ? [intent.displaced.identity] : [])];
@@ -379,7 +382,7 @@ export function createWorkspaceFiles(options: WorkspaceFilesOptions) {
 
     async function stageWrite(t: Target, bytes: Buffer) {
       const stageOnTarget = storeVolume !== t.parent.id.volumeId || (process.platform === 'linux' && !!base);
-      const stage = '.rawdesk-' + randomUUID(), area = stageArea(store, t.parent, stageOnTarget);
+      const stage = '.rawdesk-' + randomUUID(), area = stageArea(store, t.parent, stageOnTarget, skipSync);
       const owned: FileIdentity[] = [];
       try {
         if (stageOnTarget) journal.reserveStage(t.parent.id, stage);

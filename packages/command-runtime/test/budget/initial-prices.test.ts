@@ -1,4 +1,3 @@
-import { createRequire } from 'node:module';
 import { generateKeyPairSync, sign } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
@@ -23,14 +22,7 @@ import type { AuthenticatedCaller, TransactionPort, WriteTransaction } from '../
 import { accountingReadDomains, isValidPriceTableShape, pricingHandlers } from '../../src/pricing-commands.js';
 import { executeAccountingLimit } from '../../src/pricing-ports.js';
 
-const engine = createRequire(new URL('../../../../apps/engine/package.json', import.meta.url));
-const { openWorldDatabase, watermark } = engine('@rawdesk/sqlite-store/world-db') as {
-  openWorldDatabase(options: { path: string; world: WorldAddress }): DatabaseSync;
-  watermark(db: DatabaseSync): number;
-};
-const { worldTransactions } = engine('@rawdesk/sqlite-store/writer') as {
-  worldTransactions(db: DatabaseSync, world: WorldAddress): TransactionPort;
-};
+import { borrowMemoryDb, watermark, worldTransactions } from '../support/world.js';
 
 const device = { deviceId: 'host', instanceId: 'initial-pricing-test' };
 const owner: AuthenticatedCaller = { source: device, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 };
@@ -52,7 +44,7 @@ function createSeededWorldFixture(seedName = 'world-init') {
   const worldScope: LedgerScope = { kind: 'world', scopeId: world.worldId, currency: 'USD' };
   const unitId = 'unit-main';
   const unitScope: LedgerScope = { kind: 'node', scopeId: unitId, currency: 'USD' };
-  const db = openWorldDatabase({ path: ':memory:', world });
+  const db = borrowMemoryDb(world);
   const writer = worldTransactions(db, world);
   const created = execute(writer, createCmd, owner, organizationHandlers()['organization.create']);
   expect(created.status).toBe('applied');

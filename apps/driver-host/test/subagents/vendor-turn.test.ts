@@ -1,24 +1,8 @@
 import { EventEmitter } from 'node:events';
-import { mkdtemp, rename, rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, onTestFinished, vi } from 'vitest';
-
-vi.mock('node:fs/promises', async original => {
-  const actual = await original<typeof import('node:fs/promises')>();
-  return {
-    ...actual,
-    open: async (...args: Parameters<typeof actual.open>) => {
-      const fd = await actual.open(...args);
-      fd.sync = async () => {};
-      return fd;
-    },
-  };
-});
-vi.mock('@rawdesk/process-platform/files', () => ({
-  replaceFile: (from: string, to: string) => rename(from, to),
-  syncDirectory: async () => {},
-}));
 import { adoptDigest, openRoundDigest, type AdoptVendorTurn, type DeclineVendorTurn } from '@rawdesk/contracts/harness';
 import type { TreeOutput } from '@rawdesk/contracts/tree';
 import * as sdk from '@rawdesk/driver-claude/sdk';
@@ -45,7 +29,7 @@ const declineNotices: Record<DeclineVendorTurn['reason'] | 'vendorClosed', strin
 async function hosted(adopts = true) {
   const dir = await mkdtemp(join(tmpdir(), 'rd-i27-turn-'));
   const { seat, tree, open, workspace, permit } = setup('A', sdk.claudeDriverVersion);
-  const store = await CheckpointFile.load(join(dir, 'state'), tree, 1, 'vendor-A');
+  const store = await CheckpointFile.load(join(dir, 'state'), tree, 1, 'vendor-A', { testSkipSync: true });
   const interrupt = vi.fn(async () => {});
   const ended = Promise.withResolvers<void>();
   onTestFinished(async () => { await store.release(); vi.restoreAllMocks(); await rm(dir, { recursive: true, force: true }); });

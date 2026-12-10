@@ -5,20 +5,13 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import type { TreeOutput } from '@rawdesk/contracts/tree';
 import { expect, it, onTestFinished, vi } from 'vitest';
+import * as claudeSdk from '@anthropic-ai/claude-agent-sdk';
 import { translateClaudeControlLine } from '../../src/control.js';
 import { claudeAsksOwner, type AppliedConfig, type ClaudeRound } from '../../src/events.js';
 import { claudePermissionModes } from '../../src/models.js';
 import { startClaude } from '../../src/sdk.js';
 
-const { queries } = vi.hoisted(() => ({ queries: [] as { close(): void }[] }));
-vi.mock('@anthropic-ai/claude-agent-sdk', async importOriginal => {
-  const sdk = await importOriginal<typeof import('@anthropic-ai/claude-agent-sdk')>();
-  return { ...sdk, query: (request: Parameters<typeof sdk.query>[0]) => {
-    const live = sdk.query(request);
-    queries.push(live);
-    return live;
-  } };
-});
+const queries: { close(): void }[] = [];
 
 const site = { deviceId: 'desk', instanceId: 'instance' };
 const role = { ...site, worldId: 'world', roleId: 'editor' };
@@ -37,9 +30,7 @@ const ask = JSON.stringify({ type: 'control_request', request_id: 'ask', request
 
 async function launchClaude(permissionMode?: string) {
   const cwd = mkdtempSync(join(tmpdir(), 'rawdesk-pm-claude-'));
-  vi.stubEnv('HOME', cwd);
-  vi.stubEnv('USERPROFILE', cwd);
-  onTestFinished(() => { vi.unstubAllEnvs(); rmSync(cwd, { recursive: true, force: true }); });
+  onTestFinished(() => { rmSync(cwd, { recursive: true, force: true }); });
   const output = new PassThrough({ objectMode: true });
   let sequence = 0;
   const events = new EventEmitter();
@@ -49,7 +40,11 @@ async function launchClaude(permissionMode?: string) {
   const initRequests: Record<string, unknown>[] = [];
   const hook = vi.fn(async () => ({}));
   const session = startClaude({ cwd, configDir: cwd, executable: process.execPath, environment: {}, systemPrompt: 'prompt',
-    ...(permissionMode && { permissionMode }) },
+    ...(permissionMode && { permissionMode }), testHome: cwd, testQuery: request => {
+      const live = claudeSdk.query(request);
+      queries.push(live);
+      return live;
+    } },
     '00000000-0000-4000-8000-000000000034', {
       tree, header, launch: child, acknowledge: async () => {},
       async write(frame) {

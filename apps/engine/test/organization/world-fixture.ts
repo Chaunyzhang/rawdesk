@@ -18,6 +18,7 @@ import { readWorldView } from '../../src/runtime/world-views.js';
 import type { Start } from '../../src/runtime/writer-config.js';
 import { createSessionTools } from '../../src/mcp/server.js';
 import { mailHandlers, readRoster } from '../../src/server.js';
+import { borrowDiskWorldDb } from '../support/db-pool.js';
 
 export function worldProof() {
   const instance = { deviceId: 'i9-host', instanceId: 'i9-dev' };
@@ -36,12 +37,10 @@ export function worldProof() {
     worker: ids.executorId,
   };
   const roleIdOf = (key: string) => presetRoleIds[key] ?? key;
-  const directory = mkdtempSync(join(tmpdir(), 'rd-i9-'));
-  let db: ReturnType<typeof openWorldDatabase> | undefined;
-  onTestFinished(() => {
-    try { db?.close(); } finally { rmSync(directory, { recursive: true, force: true }); }
-  });
-  const database = db = openWorldDatabase({ world, path: join(directory, 'world.sqlite'), testSkipFullfsync: true });
+  const borrowed = borrowDiskWorldDb('world-fixture:' + world.worldId, world, 'world.sqlite', [], false);
+  const directory = borrowed.root;
+  const database = borrowed.db;
+  onTestFinished(() => borrowed.release());
   const writer = worldTransactions(database, world, checkSessionWrite);
   const handler = mailHandlers(world, directory);
   expect(execute(writer, create, owner, handler(create.method)).status).toBe('applied');

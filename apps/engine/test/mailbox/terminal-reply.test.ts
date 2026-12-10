@@ -19,6 +19,7 @@ import { ingestInterventionReport, interventionMailHandler, takeInterventionMail
 import { deliveryRef, prepareMailWake, put, roleWorkspace } from '../../src/execution/wake.js';
 import { readWorldView } from '../../src/runtime/world-views.js';
 import { mailHandlers } from '../../src/server.js';
+import { borrowDiskWorldDb } from '../support/db-pool.js';
 
 const local = { deviceId: 'desk', instanceId: 'test' };
 const world = { ...local, worldId: 'studio' };
@@ -38,15 +39,13 @@ const vendorTarget = (round: RoundRef) => ({ round, vendorSessionId: round.sessi
 const messageRef = (id: string) => ({ domain: 'conversations.message', id });
 
 function fixture() {
-  const directory = mkdtempSync(join(tmpdir(), 's4fix-'));
-  const options = { world, path: join(directory, 'world.sqlite'), testSkipFullfsync: true as const };
-  const db = openWorldDatabase(options);
+  const { path, db, release } = borrowDiskWorldDb('terminal-reply:' + world.worldId, world, 'world.sqlite', [], false);
+  const options = { world, path, testSkipFullfsync: true as const };
   const writer = worldTransactions(db, world);
   const reader = startWorldReader(options);
   onTestFinished(async () => {
     await reader.close();
-    db.close();
-    rmSync(directory, { recursive: true });
+    release();
   });
   const budget = createBudgetPort();
   function write<T>(run: (tx: WriteTransaction) => T): T {

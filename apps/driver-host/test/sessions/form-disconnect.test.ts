@@ -1,5 +1,5 @@
 import { EventEmitter, once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rename, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Duplex } from 'node:stream';
@@ -12,6 +12,21 @@ import { device, header, setup } from './fixtures.js';
 
 const { connect } = vi.hoisted(() => ({ connect: vi.fn() }));
 vi.mock('node:net', async original => ({ ...await original<typeof import('node:net')>(), createConnection: connect }));
+vi.mock('node:fs/promises', async original => {
+  const actual = await original<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    open: async (...args: Parameters<typeof actual.open>) => {
+      const fd = await actual.open(...args);
+      fd.sync = async () => {};
+      return fd;
+    },
+  };
+});
+vi.mock('@rawdesk/process-platform/files', () => ({
+  replaceFile: (from: string, to: string) => rename(from, to),
+  syncDirectory: async () => {},
+}));
 
 it.each(['disconnect', 'reattach', 'open', 'report failure'])('releases an unanswered credential query on %s', async mode => {
   const dir = await mkdtemp(join(tmpdir(), 'rd-form-link-'));

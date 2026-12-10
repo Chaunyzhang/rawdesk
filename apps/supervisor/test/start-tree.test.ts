@@ -4,19 +4,17 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { expect, it, vi } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import type { TreeChallenge } from '@rawdesk/contracts/tree';
+import * as processIdentity from '@rawdesk/process-platform/process-identity';
 import { saveEntry } from '../src/inventory.js';
 import { startTree } from '../src/start-tree.js';
 
-// Fix the boot ID used to look up the existing launch. The control socket is real.
-vi.mock('node:child_process', async importOriginal => ({
-  ...await importOriginal<typeof import('node:child_process')>(),
-  execFile: (_file: string, _args: string[], done: (error: null, result: { stdout: string }) => void) =>
-    done(null, { stdout: 'boot' }),
-}));
+afterEach(() => { vi.restoreAllMocks(); });
 
 it('rejects a stale identity reply on the startup control connection before checking processes', async () => {
+  // Fix the boot ID used to look up the existing launch. The control socket is real.
+  vi.spyOn(processIdentity, 'bootId').mockResolvedValue('boot');
   const root = await mkdtemp(join(tmpdir(), 'tree-'));
   const controlSocket = join(root, 'proxy.sock');
   const controller = { deviceId: 'world', instanceId: 'prod' };

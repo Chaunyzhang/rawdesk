@@ -9,8 +9,7 @@ import { agentReaders } from '../../src/execution/agent-commands.js';
 import { publicGroups } from '../../src/runtime/operation-groups.js';
 import { fixture, host, owner, world } from '../support/world.js';
 
-const broker = vi.hoisted(() => vi.fn());
-vi.mock('../../src/execution/broker.js', async importOriginal => ({ ...await importOriginal<object>(), broker }));
+const broker = vi.fn();
 
 const validList = getValidator('#/definitions/LocalAgentList');
 let root: string;
@@ -25,7 +24,7 @@ async function list(params: Record<string, unknown>) {
   const f = fixture();
   try {
     const options = { instance: host, endpoint: { instanceRoot: root, instanceId: host.instanceId }, launch: 'e', buildId: 'b',
-      build: { buildId: 'b', artifactDigest: 'b'.repeat(64) }, previous: [] };
+      build: { buildId: 'b', artifactDigest: 'b'.repeat(64) }, previous: [], testBroker: broker };
     const reader = snapshotReader(f.db);
     const signal = new AbortController().signal;
     const ctx = { signal, caller: owner, world: () => ({ changed: signal, read: async (q = {}) => reader(q) }) };

@@ -28,7 +28,7 @@ const tables = () => Object.fromEntries(Object.entries(JSON.parse(readFileSync(a
 // Each inventory instance stands for one supervisor start. The scan list and probe answers are set per step.
 function inventory(scan: () => Scan[] | Promise<Scan[]>, probe: ProbeModels, signal = stop.signal) {
   return startAgentInventory(root, root, execution, signal, async () => (await scan()).map(({ agent, subject }) =>
-    ({ agent: structuredClone(agent), subject, loginObservation: undefined, balance: undefined, windowIds: undefined })), probe);
+    ({ agent: structuredClone(agent), subject, loginObservation: undefined, balance: undefined, windowIds: undefined })), probe, { testSkipSync: true });
 }
 const answer = (sourceRef: string) => ({ models: [sonnet], observedAtMs: 1, sourceRef });
 
@@ -133,11 +133,11 @@ it('records the list an agy session reported, skips rescan while current, and re
   const installation = { configRef: 'ref-agy', driverId: 'agy', executable: '/bin/agy', configDir: '/config/agy', driverVersion: 'd1' };
   // A session scan and a reported list land in either order without losing the other's change.
   await Promise.all([
-    recordObservedModels(root, installation, { models: [gemini], sourceRef: 'acp/new', observedAtMs: 50, executableVersion: '1.5.27' }),
+    recordObservedModels(root, installation, { models: [gemini], sourceRef: 'acp/new', observedAtMs: 50, executableVersion: '1.5.27' }, { testSkipSync: true }),
     live.rescan(true),
   ]);
   // A restored session without a list leaves the recorded one alone.
-  await recordObservedModels(root, installation, { models: [], sourceRef: 'acp/load', observedAtMs: 60, executableVersion: '1.5.27' });
+  await recordObservedModels(root, installation, { models: [], sourceRef: 'acp/load', observedAtMs: 60, executableVersion: '1.5.27' }, { testSkipSync: true });
   await inventory(() => found, probe).list();
   const table = tables()['ref-agy'];
   expect(validTable(table)).toBe(true);
@@ -291,7 +291,7 @@ it('keeps the default a new agy session reported when a restored session lists t
   const installation = { configRef: 'ref-agy', driverId: 'agy', executable: '/bin/agy', configDir: '/config/agy', driverVersion: 'd1' };
   const low: AgentModel = { model: 'gemini-x-low', efforts: [] };
   const record = (models: AgentModel[], sourceRef: string, executableVersion = '1.5.27') =>
-    recordObservedModels(root, installation, { models, sourceRef, observedAtMs: 1, executableVersion });
+    recordObservedModels(root, installation, { models, sourceRef, observedAtMs: 1, executableVersion }, { testSkipSync: true });
   const models = () => (tables()['ref-agy'] as { models: AgentModel[] }).models;
   await record([{ ...gemini, isDefault: true }, low], 'acp/new');
   await record([gemini, low], 'acp/load');

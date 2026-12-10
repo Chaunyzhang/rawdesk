@@ -4,7 +4,7 @@ import { directoryEntry, holdStage } from './directory-entry.js';
 import { identity, missing, type OpenObject } from './guard.js';
 import type { FileIdentity } from '@rawdesk/contracts/work';
 
-export function stageArea(store: string, parent: OpenObject, onTarget: boolean) {
+export function stageArea(store: string, parent: OpenObject, onTarget: boolean, skipSync = false) {
   const directory = onTarget ? parent.path : store;
   const fd = onTarget ? parent.fd : process.platform === 'darwin' ? openSync(store, 'r') : undefined;
   const pinned = onTarget && process.platform === 'linux' ? '/proc/' + process.pid + '/fd/' + fd : directory;
@@ -20,7 +20,7 @@ export function stageArea(store: string, parent: OpenObject, onTarget: boolean) 
       }
       const file = openSync(join(pinned, name), 'wx', mode);
       try {
-        writeFileSync(file, bytes); fsyncSync(file);
+        writeFileSync(file, bytes); if (!skipSync) fsyncSync(file);
         const info = fstatSync(file, { bigint: true });
         return { id: identity(info), stamp: info.ctimeNs };
       } catch (error) {

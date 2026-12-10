@@ -1,19 +1,20 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it, onTestFinished, vi } from 'vitest';
+import * as processIdentity from '@rawdesk/process-platform/process-identity';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { probeHostAccount } from '../../src/account-probe.js';
+import * as driverDeclarationMod from '../../src/driver-declaration.js';
 import { publishRecord, saveEntry } from '../../src/inventory.js';
+import * as probeProcess from '../../src/probe-process.js';
 
-vi.mock('../../src/driver-declaration.js', () => ({ driverDeclaration: async () => ({}) }));
-vi.mock('@rawdesk/process-platform/process-identity', async original => ({
-  ...await original<object>(), readProcessSnapshot: async () => new Map(),
-}));
-vi.mock('../../src/probe-process.js', () => ({
-  probeOutput: async () => JSON.stringify({ state: { accountRef: 'original', state: 'unknown' }, authenticated: true }),
-}));
+afterEach(() => vi.restoreAllMocks());
 
 it('checks the registration version of a named accounts profile', async () => {
+  vi.spyOn(driverDeclarationMod, 'driverDeclaration').mockResolvedValue({});
+  vi.spyOn(processIdentity, 'readProcessSnapshot').mockResolvedValue(new Map());
+  vi.spyOn(probeProcess, 'probeOutput').mockResolvedValue(
+    JSON.stringify({ state: { accountRef: 'original', state: 'unknown' }, authenticated: true }));
   const root = await mkdtemp(join(tmpdir(), 'rd-f04-probe-'));
   onTestFinished(() => rm(root, { recursive: true, force: true }));
   const configDir = join(root, 'profile'), execution = { instanceId: 'engine', deviceId: 'dev' };

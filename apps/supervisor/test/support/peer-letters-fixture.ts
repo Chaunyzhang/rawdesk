@@ -113,8 +113,8 @@ export function sites(root: string) {
     return site;
   }
   const a = open(A, B), b = open(B, A);
-  for (const world of [A, B]) {
-    const chunkRoot = join(root, world.instanceId, 'worlds', 'world-' + world.worldId, 'artifacts', 'chunks');
+  for (const [world, site] of [[A, a], [B, b]] as const) {
+    const chunkRoot = join(site.options.endpoint.instanceRoot, 'worlds', 'world-' + world.worldId, 'artifacts', 'chunks');
     mkdirSync(chunkRoot, { recursive: true });
     receivers.set(world.worldId, createChunkReceiver(chunkRoot));
   }

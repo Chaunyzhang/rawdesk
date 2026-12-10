@@ -80,7 +80,7 @@ export function checkWriterEpoch(identity: WriterIdentity): CheckWriteAuthority 
 // Opening an existing live database verifies the current schema without running DDL.
 // First installation uses openWorldDatabase.
 export function openRuntimeDatabase(options: WorldDatabase, { initializeEmpty = false } = {}) {
-  const { path, world } = options;
+  const { path, world, testSkipFullfsync, testSkipSync } = options;
   const db = new DatabaseSync(pathToFileURL(path).href + '?mode=rw');
   try {
     db.exec('PRAGMA busy_timeout=500');
@@ -91,7 +91,7 @@ export function openRuntimeDatabase(options: WorldDatabase, { initializeEmpty = 
       return openWorldDatabase(options);
     }
     verifyWorld(db, world);
-    db.exec('PRAGMA synchronous=FULL; PRAGMA fullfsync=ON;' +
+    db.exec(`PRAGMA synchronous=${testSkipSync ? 'OFF' : 'FULL'}; PRAGMA fullfsync=${testSkipSync || testSkipFullfsync ? 'OFF' : 'ON'};` +
       'PRAGMA secure_delete=ON; PRAGMA wal_autocheckpoint=0');
     return db;
   } catch (error) {

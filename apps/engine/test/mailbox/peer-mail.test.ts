@@ -45,12 +45,13 @@ const manifest: ChunkManifest = { uploadId: 'upload-brief', byteLength: 3, chunk
   asset: { scope: { scope: 'world', worldId: A.worldId }, version: { artifactId: 'brief', version: 1, holder: authorA.peer.address, digest } } };
 const { peerMailRoutes } = await import(new URL('../../../supervisor/src/peer-mail.ts', import.meta.url).href);
 const withoutWriter: Pick<LanPorts, 'operations' | 'deliver'> = peerMailRoutes().remote;
+let sharedReadWorkers: ReturnType<typeof createFinalReaders> | undefined;
+process.once('exit', () => { void sharedReadWorkers?.closeFinalReaders(); });
 
 function open(root: string, local: ReturnType<typeof identity>, remote: ReturnType<typeof identity>,
   world: WorldAddress, sourceGeneration: number, dial?: Parameters<typeof createLanNode>[3]) {
   const store = proofWorld(root, world);
   const { db, workspace, owner } = store;
-  let readWorkers: ReturnType<typeof createFinalReaders> | undefined;
   let autoNotify = true;
   const writer = peerMailCommits(store.writer, () => { if (autoNotify) mailbox.notify(); });
   const commit = worldCommit(writer, world, owner);
@@ -151,8 +152,8 @@ function open(root: string, local: ReturnType<typeof identity>, remote: ReturnTy
   const node = createLanNode(local.peer, local.identity, ports, dial, sourceGeneration);
   function read(wire: WireCommandEnvelope, caller: AuthenticatedCaller) {
     if (wire.method === 'assignments.read') {
-      readWorkers ??= createFinalReaders(new URL('../../target/src/main.js', import.meta.url));
-      return readWorkers.finalReader(store.options, world.worldId).request({
+      sharedReadWorkers ??= createFinalReaders(new URL('../../target/src/main.js', import.meta.url));
+      return sharedReadWorkers.finalReader(store.options, world.worldId).request({
         kind: 'assignment', request: wire as AssignmentRead, caller, trustedOwner: caller.principal === 'owner',
       });
     }
@@ -197,9 +198,7 @@ function open(root: string, local: ReturnType<typeof identity>, remote: ReturnTy
       await mailbox.kick();
     },
     replace() { secret = token(2, secret); }, drop(commandId: string, connected: Promise<void>) { droppedReply = { commandId, connected }; },
-    async close() { mailbox.close(); try { await node.close(); } finally {
-      try { await readWorkers?.closeFinalReaders(); } finally { await store.close(); }
-    } },
+    async close() { mailbox.close(); try { await node.close(); } finally { await store.close(); } },
     workspace,
   };
 }

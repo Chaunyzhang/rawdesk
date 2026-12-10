@@ -24,11 +24,12 @@ function configFile<T>(root: string, name: string): T | undefined {
   try { return JSON.parse(readFileSync(join(root, name), 'utf8')); }
   catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
 }
-export function instanceConfiguration(endpoint: LocalEndpoint, address: InstanceAddress): InstanceConfiguration {
+export function instanceConfiguration(endpoint: LocalEndpoint, address: InstanceAddress,
+  env: Record<string, string | undefined> = process.env): InstanceConfiguration {
   const config = configFile<InstanceConfiguration>(endpoint.instanceRoot, 'instance-config.json') ??
     { address, kind: address.instanceId === 'prod' ? 'production' : 'test', mode: 'world' };
   if (!baseValidator('#/definitions/InstanceConfiguration')(config) || !equal(config.address, address) ||
-    (process.env.RAWDESK_INSTANCE_MODE !== undefined && process.env.RAWDESK_INSTANCE_MODE !== config.mode))
+    (env.RAWDESK_INSTANCE_MODE !== undefined && env.RAWDESK_INSTANCE_MODE !== config.mode))
     throw localFailure('INSTANCE_MISMATCH');
   return config;
 }

@@ -5,10 +5,11 @@ import type { DriverHandshake } from '@rawdesk/contracts/driver';
 import type { EngineEndpointRegistration } from '@rawdesk/contracts/base';
 import type { ExecutionFrame } from '@rawdesk/contracts/harness';
 import { HostedSessions } from './sessions.js';
-import { vendorSession, type VendorBoot } from './vendor-session.js';
+import * as vendorSessionMod from './vendor-session.js';
+import type { VendorBoot } from './vendor-session.js';
 
-export function serveSharedHost(hostLaunchId: string) {
-  type Session = Awaited<ReturnType<typeof vendorSession>>;
+export function serveSharedHost(hostLaunchId: string, expectedInstanceId = process.env.RAWDESK_INSTANCE_ID) {
+  type Session = Awaited<ReturnType<typeof vendorSessionMod.vendorSession>>;
   type Slot = { session: Promise<Session>; pending: Map<string, PromiseWithResolvers<unknown> & { method: string }> };
   const trees = new Map<string, Slot>();
   let hosts: HostedSessions | undefined;
@@ -33,7 +34,7 @@ export function serveSharedHost(hostLaunchId: string) {
     let slot = trees.get(treeId);
     if (message.method === 'open' || message.method === 'adoptLive') {
       const { driverId, execution } = message.config.account.registration;
-      if (treeId !== message.open.tree.launchId || execution.instanceId !== process.env.RAWDESK_INSTANCE_ID ||
+      if (treeId !== message.open.tree.launchId || execution.instanceId !== expectedInstanceId ||
           execution.deviceId !== message.open.header.receiver.deviceId || message.open.header.receiver.instanceId !== execution.instanceId)
         throw Error('Wrong tree or execution instance');
       hosts ??= new HostedSessions(driverId, message.config.driverVersion, hostLaunchId);
@@ -66,7 +67,7 @@ export function serveSharedHost(hostLaunchId: string) {
             if (rpc.method === 'issuedIntervention') rpc.reject(Error('Engine disconnected'));
           }
         }
-        slot = { pending, session: vendorSession(message, hosts, call, reason =>
+        slot = { pending, session: vendorSessionMod.vendorSession(message, hosts, call, reason =>
           send(treeId, { method: 'unconfirmed', params: { reason: String(reason) } }), engineDetached) };
         trees.set(treeId, slot);
       }

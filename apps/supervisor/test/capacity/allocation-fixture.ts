@@ -17,7 +17,7 @@ export async function fixture(run: (root: string, a: LocalInventory, b: LocalInv
   const processes = new Map([[process.pid, ownProcess(process.pid)]]);
   const local = (instanceId: string): LocalInventory => ({
     execution: { deviceId: 'device', instanceId }, instanceRoot: join(root, 'instances', instanceId),
-    versionRoot: root, bootId: 'boot', processes: async () => processes,
+    versionRoot: root, bootId: 'boot', processes: async () => processes, testInProcessLock: true,
   });
   try {
     // The inventory lock runs the installed tree proxy from the version root.

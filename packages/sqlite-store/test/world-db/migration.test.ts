@@ -20,7 +20,7 @@ function seedFirstLetter(options: WorldDatabase) {
 
 it('opens an existing world with its first letter, and enforces round identities in the real writer', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'rawdesk-round-'));
-  const options = { path: join(dir, 'world.sqlite'), world };
+  const options = { path: join(dir, 'world.sqlite'), world, testSkipSync: true as const };
   try {
     const first = seedFirstLetter(options);
     expect(first).toMatchObject({ status: 'received', commitSequence: 1 });
@@ -93,7 +93,7 @@ it('opens an existing world with its first letter, and enforces round identities
       expect(message.get('rolled-back')).toBeUndefined();
     } finally { db.close(); }
 
-    const fresh = openWorldDatabase({ path: join(dir, 'fresh.sqlite'), world });
+    const fresh = openWorldDatabase({ path: join(dir, 'fresh.sqlite'), world, testSkipSync: true });
     fresh.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });

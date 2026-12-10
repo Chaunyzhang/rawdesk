@@ -32,6 +32,10 @@ export interface SessionConfig {
   apiBudget?: ClaudeApiBudget;
   // Already selected on the holder. Never inherit the shared host's environment.
   environment: Record<string, string>;
+  /** Test-only override for the SDK query entrypoint. Production callers leave this unset. */
+  testQuery?: typeof query;
+  /** Test-only override for the resolved home directory. Production callers use `os.homedir()`. */
+  testHome?: string;
 }
 
 export interface ProxyChild {
@@ -152,7 +156,7 @@ export function startClaude(config: SessionConfig, sessionId: string, port: Tree
     throw new Error('Claude requires resolved local paths');
   }
   const { username } = userInfo();
-  const home = homedir();
+  const home = config.testHome ?? homedir();
   const env: Record<string, string> = { ...config.environment, HOME: home, USER: username,
     LOGNAME: username, ...sessionEnvironment };
   if (relative(config.configDir, join(home, '.claude')) === '') delete env.CLAUDE_CONFIG_DIR;
@@ -161,7 +165,7 @@ export function startClaude(config: SessionConfig, sessionId: string, port: Tree
   let launch: ClaudeLaunchEvidence | undefined;
   let nativeSessionId: string | undefined;
   const maxBudgetUsd = claudeMaxBudgetUsd(config.apiBudget);
-  const sdk = query({ prompt: input, options: {
+  const sdk = (config.testQuery ?? query)({ prompt: input, options: {
     ...(config.resumeSession ? { resume: sessionId } : { sessionId }), cwd: config.cwd, pathToClaudeCodeExecutable: config.executable,
     ...(callbacks.hooks && { hooks: callbacks.hooks }),
     env,

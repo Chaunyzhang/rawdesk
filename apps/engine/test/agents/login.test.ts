@@ -15,14 +15,13 @@ import { accountAuthenticated, accountStatusRef, observeAccountStatus, readAccou
 import { seat } from '../support/login-seat.js';
 import { business, ceo, editor, fixture, global, host, office, owner, repo, world } from '../support/world.js';
 
-const broker = vi.hoisted(() => vi.fn());
-vi.mock('../../src/execution/broker.js', async original => ({ ...await original<object>(), broker }));
+const broker = vi.fn();
 function setup() {
   const root = mkdtempSync(join(tmpdir(), 'rd-f04-login-'));
   const f = fixture();
   onTestFinished(() => { f.db.close(); rmSync(root, { recursive: true, force: true }); });
   const options = { instance: host, endpoint: { instanceRoot: root, instanceId: host.instanceId }, launch: root,
-    previous: [], build: { buildId: 'b', artifactDigest: 'a'.repeat(64) }, buildId: 'b' };
+    previous: [], build: { buildId: 'b', artifactDigest: 'a'.repeat(64) }, buildId: 'b', testBroker: broker };
   const read = snapshotReader(f.db), signal = new AbortController().signal;
   const ctx = { signal, caller: owner, world: () => ({ changed: signal, read: async (q = {}) => read(q) }) };
   async function list() {

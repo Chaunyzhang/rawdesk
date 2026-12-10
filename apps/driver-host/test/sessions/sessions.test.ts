@@ -17,7 +17,7 @@ const caps = { permissionReply: false, formReply: false, interrupt: false, inter
 async function createSessionRig() {
   const dir = await mkdtemp(join(tmpdir(), 'rd-sessions-'));
   const { seat, tree, round, open, permit, workspace } = setup('A', 'version');
-  const store = await CheckpointFile.load(join(dir, 'checkpoint'), tree, 1, 'vendor-A');
+  const store = await CheckpointFile.load(join(dir, 'checkpoint'), tree, 1, 'vendor-A', { testSkipSync: true });
   onTestFinished(async () => { await store.release().catch(() => {}); await rm(dir, { recursive: true, force: true }); });
   const engine = new EngineLink(store, 'host', async () => ({ ...device, engineLaunchId: 'engine' }), () => true);
   const pool = new HostedSessions('driver', 'version', 'host');
@@ -42,9 +42,12 @@ async function createSessionRig() {
     io: work => work(), releaseAtSafePoint: async () => {},
     output: { header: id => header(id), map: () => ({ reports: outputs, mapping: { original: round.attemptId } }),
       async acknowledge(ack) {
-        const disk = (await CheckpointFile.load(join(dir, 'checkpoint'), tree, 1)).snapshot();
-        expect(disk.contiguousThrough).toBeGreaterThanOrEqual(ack.position.contiguousThrough);
-        expect(disk.mapping).toEqual({ original: round.attemptId });
+        const check = await CheckpointFile.load(join(dir, 'checkpoint'), tree, 1, undefined, { testSkipSync: true });
+        try {
+          const disk = check.snapshot();
+          expect(disk.contiguousThrough).toBeGreaterThanOrEqual(ack.position.contiguousThrough);
+          expect(disk.mapping).toEqual({ original: round.attemptId });
+        } finally { await check.release(); }
         acks.push(ack);
       } },
   };
@@ -89,9 +92,10 @@ async function createSessionRig() {
 
 it('rejects a mismatched seat and replays retained opening reports once after handshake', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'rd-opened-'));
+  let store: CheckpointFile | undefined;
   try {
     const { tree, round, permit, open, workspace, seat } = setup('A', 'version');
-    const store = await CheckpointFile.load(join(dir, 'state'), tree, 1, 'vendor-A');
+    store = await CheckpointFile.load(join(dir, 'state'), tree, 1, 'vendor-A', { testSkipSync: true });
     const target = { round, vendorSessionId: 'vendor-A', vendorConnectionGeneration: 1 };
     const id = open.header.requestId;
     await store.update(state => {
@@ -116,14 +120,15 @@ it('rejects a mismatched seat and replays retained opening reports once after ha
     expect(store.snapshot().reports).toHaveLength(0);
     expect(facts.map(f => f.kind)).toEqual(['driver.checkpoint', 'driver.roundOpenedV2', 'driver.cancelReady']);
     expect(facts[1]).toMatchObject({ kind: 'driver.roundOpenedV2', openRequestId: id, sourceRef: 'raw/init' });
-  } finally { await rm(dir, { recursive: true, force: true }); }
+  } finally { await store?.release().catch(() => {}); await rm(dir, { recursive: true, force: true }); }
 });
 
 it('rejects conflicting handshakes while connecting, replays roundOpenedV2 under new generation, and supersedes stale handshakes', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'rd-handshake-'));
+  let store: CheckpointFile | undefined;
   try {
     const { tree, round, permit, open, workspace, seat } = setup('A', 'version');
-    const store = await CheckpointFile.load(join(dir, 'state'), tree, 1, 'vendor-A');
+    store = await CheckpointFile.load(join(dir, 'state'), tree, 1, 'vendor-A', { testSkipSync: true });
     const id = open.header.requestId;
     await store.update(state => {
       state.admission = { requestId: id, digest: openRoundDigest(open), permit, receipt: { state: 'possiblySent', sourceRef: id } };
@@ -170,7 +175,7 @@ it('rejects conflicting handshakes while connecting, replays roundOpenedV2 under
     ack3.resolve();
     await expect(superseded).rejects.toThrow('Handshake superseded');
     expect(obsoleteCallback).not.toHaveBeenCalled();
-  } finally { await rm(dir, { recursive: true, force: true }); }
+  } finally { await store?.release().catch(() => {}); await rm(dir, { recursive: true, force: true }); }
 });
 
 it('validates open requests, rejects incompatible form updates, and replays unacknowledged forms with original requestId', async () => {

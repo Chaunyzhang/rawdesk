@@ -38,6 +38,7 @@ import { groups, worldSessions } from '../../src/runtime/readers.js';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
 import type { Start } from '../../src/runtime/writer-config.js';
 import { readWorldView } from '../../src/runtime/world-views.js';
+import { borrowMemoryWorldDb } from '../support/db-pool.js';
 
 const host = { deviceId: 'mac', instanceId: 'dsp1-test' };
 const world = { ...host, worldId: 'studio' };
@@ -79,7 +80,7 @@ afterEach(() => {
 
 function setupHarness(options?: { withPeerMailStub?: boolean }) {
   const root = mkdtempSync(join(tmpdir(), 'rawdesk-dsp1-'));
-  const db = openWorldDatabase({ path: ':memory:', world });
+  const db = borrowMemoryWorldDb(world, false).db;
   cleanup.push(() => {
     db.close();
     rmSync(root, { recursive: true, force: true });

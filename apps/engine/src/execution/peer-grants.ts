@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual as equal } from 'node:util';
 import type { TransactionReader, WriteTransaction } from '@rawdesk/command-runtime/ports';
@@ -11,6 +12,13 @@ import { browserRuntimeReason, grantRef, isCredentialKind, type CredentialScope 
 import { injectNamedCredential } from '@rawdesk/privacy/injection';
 import { attemptRef, intentRef, put, type MailIntent } from './wake.js';
 
+const testCredentialStore = new AsyncLocalStorage<Record<string, string | undefined>>();
+
+/** Test-only scoped `RAWDESK_CREDENTIAL_*` overrides so tests avoid mutating process-wide `process.env`. */
+export function runWithTestCredentials<T>(vars: Record<string, string | undefined>, fn: () => T): T {
+  return testCredentialStore.run(vars, fn);
+}
+
 // Callers first validate the frozen grant on the authenticated execution.
 export function scopedCredentialValue(worldId: string, scope: CredentialScope) {
   if (!isCredentialKind(scope.resourceKind)) return;
@@ -19,7 +27,10 @@ export function scopedCredentialValue(worldId: string, scope: CredentialScope) {
   const key = createHash('sha256').update(JSON.stringify([
     scope.scope, worldId, scopeId, execution.deviceId, execution.instanceId, credentialRef,
   ])).digest('hex');
-  return process.env['RAWDESK_CREDENTIAL_' + key];
+  const envKey = 'RAWDESK_CREDENTIAL_' + key;
+  const scoped = testCredentialStore.getStore();
+  if (scoped && Object.hasOwn(scoped, envKey)) return scoped[envKey];
+  return process.env[envKey];
 }
 
 export function canCarryScopeCredentials(tx: TransactionReader, scope: ExecutionScope) {

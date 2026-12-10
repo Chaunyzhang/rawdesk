@@ -9,8 +9,9 @@ export interface WorldDatabase {
   path: string;
   world: WorldAddress;
   readerPort?: MessagePort;
-  // Logic tests still use SQLite transactions and synchronous=FULL.
+  // Logic tests still use SQLite transactions and synchronous=FULL unless testSkipSync is enabled.
   testSkipFullfsync?: true;
+  testSkipSync?: true;
 }
 
 export type PageSize = 4096 | 16384;
@@ -55,14 +56,49 @@ export function verifyWorld(db: DatabaseSync, world: WorldAddress): void {
       row.world_id !== world.worldId) throw new Error('World database address mismatch');
 }
 
-export function openWorldDatabase({ path, world, testSkipFullfsync }: WorldDatabase, pageSize = worldPageSize): DatabaseSync {
-  const db = new DatabaseSync(path);
+type SerializableDatabase = DatabaseSync & {
+  serialize(dbName?: string): Uint8Array;
+  deserialize(bytes: Uint8Array, dbName?: string): void;
+};
+
+const memoryTemplates = new Map<number, Uint8Array>();
+
+function memoryTemplate(pageSize: PageSize): Uint8Array {
+  const existing = memoryTemplates.get(pageSize);
+  if (existing) return existing;
+  const seed = new DatabaseSync(':memory:') as SerializableDatabase;
   try {
+    seed.exec(`PRAGMA page_size=${pageSize}; PRAGMA auto_vacuum=INCREMENTAL`);
+    seed.exec('BEGIN IMMEDIATE');
+    seed.exec(worldSchemaSql());
+    seed.exec("INSERT INTO world_state(singleton, device_id, instance_id, world_id) VALUES(1, '', '', '')");
+    seed.exec(`PRAGMA user_version=${worldSchemaVersion}`);
+    seed.exec('COMMIT');
+    const bytes = seed.serialize();
+    memoryTemplates.set(pageSize, bytes);
+    return bytes;
+  } finally {
+    seed.close();
+  }
+}
+
+export function openWorldDatabase({ path, world, testSkipFullfsync, testSkipSync }: WorldDatabase, pageSize = worldPageSize): DatabaseSync {
+  const db = new DatabaseSync(path);
+  const syncPragma = `PRAGMA synchronous=${testSkipSync ? 'OFF' : 'FULL'}; PRAGMA fullfsync=${testSkipSync || testSkipFullfsync ? 'OFF' : 'ON'};`;
+  try {
+    if (path === ':memory:') {
+      (db as SerializableDatabase).deserialize(memoryTemplate(pageSize));
+      db.exec(`PRAGMA busy_timeout=500; ${syncPragma}` +
+        'PRAGMA secure_delete=ON; PRAGMA wal_autocheckpoint=0');
+      db.prepare('UPDATE world_state SET device_id=?, instance_id=?, world_id=? WHERE singleton=1')
+        .run(world.deviceId, world.instanceId, world.worldId);
+      return db;
+    }
     db.exec('PRAGMA busy_timeout=500');
     const isEmpty = emptyWorldSchema(db);
     if (isEmpty) db.exec(`PRAGMA page_size=${pageSize}; PRAGMA auto_vacuum=INCREMENTAL`);
     else verifyWorld(db, world);
-    db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA fullfsync=${testSkipFullfsync ? 'OFF' : 'ON'};` +
+    db.exec(`PRAGMA journal_mode=WAL; ${syncPragma}` +
       'PRAGMA secure_delete=ON; PRAGMA wal_autocheckpoint=0');
     if (isEmpty) {
       db.exec('BEGIN IMMEDIATE');
@@ -92,10 +128,10 @@ export function watermark(db: DatabaseSync): number {
 }
 
 // Called by maintenance on a separate connection. SQLite reports active readers for TRUNCATE.
-export function checkpointWorld(path: string, mode: 'PASSIVE' | 'TRUNCATE' = 'PASSIVE', testSkipFullfsync?: boolean) {
+export function checkpointWorld(path: string, mode: 'PASSIVE' | 'TRUNCATE' = 'PASSIVE', testSkipFullfsync?: boolean, testSkipSync?: boolean) {
   const db = new DatabaseSync(path);
   try {
-    db.exec(`PRAGMA synchronous=FULL; PRAGMA fullfsync=${testSkipFullfsync ? 'OFF' : 'ON'}`);
+    db.exec(`PRAGMA synchronous=${testSkipSync ? 'OFF' : 'FULL'}; PRAGMA fullfsync=${testSkipSync || testSkipFullfsync ? 'OFF' : 'ON'}`);
     return db.prepare(`PRAGMA wal_checkpoint(${mode})`).get()!;
   } finally {
     db.close();

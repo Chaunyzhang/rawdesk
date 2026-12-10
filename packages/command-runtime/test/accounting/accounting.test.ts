@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { expect, it } from 'vitest';
+import { borrowMemoryDb } from '../support/world.js';
 import { ledgerId, limitTarget, readBudget, readLedger, rowChange, saveLedger, type BudgetChanges } from '@rawdesk/budget/limits';
 import { consumePermit, reserve } from '@rawdesk/budget/reserve';
 import { correct, priceUsage, reconcileReservation, type PriceTable } from '@rawdesk/budget/settle';
@@ -101,7 +102,7 @@ it('keeps business and two window ledgers writable alongside both account limits
 });
 
 it('binds the credits flag, amount, unit, account and rule version to a single audited owner decision', () => {
-  const db = openWorldDatabase({ path: ':memory:', world });
+  const db = borrowMemoryDb(world);
   try {
     const writer = worldTransactions(db, world);
     const rule = (creditsEnabled?: boolean): BudgetLimit => ({ scope: credits, limit: 500, ...(creditsEnabled !== undefined && { creditsEnabled }) });
@@ -191,7 +192,7 @@ const consumptionId = 'round/one', sourceId = 'meter/5';
 const reading = { consumptionId, model: 'new', sourceId, sourceSequence: 5, basis, tokens };
 
 it('records each normalized source and price adjustment once per scope, retaining the original quote and old meter corrections', () => {
-  const db = openWorldDatabase({ path: ':memory:', world });
+  const db = borrowMemoryDb(world);
   try {
     const writer = worldTransactions(db, world);
     const publish = (table: PublishedPriceTable): AccountingRequest<'pricing.publish'> =>
@@ -274,7 +275,7 @@ it.each([
   { sourceId, output: 6, lateDelta: 1, net: 4 },
   { sourceId: 'meter/7', output: 2, lateDelta: 2, net: 5 },
 ])('settles a late reading from $sourceId against repriced usage (net $net)', scenario => {
-  const db = openWorldDatabase({ path: ':memory:', world });
+  const db = borrowMemoryDb(world);
   try {
     const writer = worldTransactions(db, world);
     charge(writer, basis, 'one', 11);
@@ -298,7 +299,7 @@ it.each([
 });
 
 it('binds price rows to their vendor, currency and version', () => {
-  const db = openWorldDatabase({ path: ':memory:', world });
+  const db = borrowMemoryDb(world);
   try {
     const writer = worldTransactions(db, world);
     const table = { vendor: 'vendor', currency: 'USD', version: 'v1', sourceRef: 'catalog', tokensPerUnit: 1_000_000,
@@ -316,7 +317,7 @@ it('checks the currency and effective period when preparing a price correction',
     tokensPerUnit: 1_000_000, effectiveFromMs: 20, effectiveUntilMs: 30 };
   const basis: UsageBasis = { kind: 'reported', sourceRef: 'source', observedAtMs: 22 };
   const quote = { consumptionId: 'c', scope: money, basis, repricing: { previousNetMicros: 8, recalculatedMicros: 5 } };
-  const db = openWorldDatabase({ path: ':memory:', world });
+  const db = borrowMemoryDb(world);
   try {
     transaction(worldTransactions(db, world), tx => {
       const first = prepareRepricing(tx, table, 20, quote)!;
@@ -329,7 +330,7 @@ it('checks the currency and effective period when preparing a price correction',
 });
 
 it('carries each account ledger identity through an 80 percent budget alert', () => {
-  const db = openWorldDatabase({ path: ':memory:', world });
+  const db = borrowMemoryDb(world);
   try {
     const writer = worldTransactions(db, world);
     for (const scope of [money, credits]) {

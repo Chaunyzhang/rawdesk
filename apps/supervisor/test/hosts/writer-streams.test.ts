@@ -6,13 +6,8 @@ import { expect, it, vi } from 'vitest';
 import type { WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { inventoryKey, publishRecord, saveEntry } from '../../src/inventory.js';
 import { peerRoundRoute } from '../../src/peer-round-route.js';
+import * as processIdentity from '@rawdesk/process-platform/process-identity';
 import { originalRound } from '../support/original-round.js';
-
-vi.mock(import('@rawdesk/process-platform/process-identity'), async original => ({
-  ...await original(),
-  bootId: async () => 'current-boot',
-  readProcessSnapshot: async () => new Map(),
-}));
 
 function framedSegment(sequence: bigint, text: string) {
   const payload = Buffer.from(text);
@@ -26,6 +21,8 @@ function framedSegment(sequence: bigint, text: string) {
 }
 
 it('stops the old writer stream on handoff and stops the active stream when the route closes', async () => {
+  const boot = vi.spyOn(processIdentity, 'bootId').mockResolvedValue('current-boot');
+  const snap = vi.spyOn(processIdentity, 'readProcessSnapshot').mockResolvedValue(new Map());
   const { frame: { launch }, link, context: { account } } = originalRound();
   const root = mkdtempSync(join(tmpdir(), 'rd-streams20-'));
   const control = new AbortController(), channel = new AbortController();
@@ -115,6 +112,8 @@ it('stops the old writer stream on handoff and stops the active stream when the 
     await secondStopped.promise;
     expect(seenEngines).toHaveLength(2);
   } finally {
+    boot.mockRestore();
+    snap.mockRestore();
     await route.close();
     rmSync(root, { recursive: true, force: true });
   }

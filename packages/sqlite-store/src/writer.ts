@@ -156,45 +156,39 @@ function lazy(db: DatabaseSync, sql: string): () => StatementSync {
   return () => (compiled ??= db.prepare(sql));
 }
 
-export function createTransactionEngine(
-  db: DatabaseSync,
-  world: WorldAddress,
-  checkWriteAuthority: CheckWriteAuthority = () => {},
-  options: WriterOptions = {},
-) {
-  const stmts = memoryStatements(db);
-  const read = db.prepare('SELECT version, value_json FROM current_rows WHERE domain=? AND id=?');
-  const receipt = db.prepare(`SELECT request_digest, receipt_json FROM command_receipts
+function buildWriterStatements(db: DatabaseSync) {
+  const readStmt = db.prepare('SELECT version, value_json FROM current_rows WHERE domain=? AND id=?');
+  const receiptStmt = db.prepare(`SELECT request_digest, receipt_json FROM command_receipts
     WHERE world_id=? AND source_device_id=? AND principal=? AND subject_id=? AND source_generation=? AND command_id=?`);
-  const putRow = stmts.putRow;
-  const insertNewRow = stmts.insertNewRow;
-  const putEvent = db.prepare('INSERT INTO events(event_id, commit_sequence, event_json) VALUES (?, ?, ?)');
-  const putAction = db.prepare(`INSERT INTO outbox(action_id, command_id, kind, payload_json, commit_sequence)
-    VALUES (?, ?, ?, ?, ?)`);
-  const deleteRow = db.prepare('DELETE FROM current_rows WHERE domain=? AND id=? AND version=?');
-  const deleteFact = db.prepare('DELETE FROM memory_fact_ordinals WHERE fact_domain=? AND fact_key=?');
-  const deleteAction = db.prepare('DELETE FROM outbox WHERE action_id=?');
-  const deleteReview = db.prepare('DELETE FROM mail_completion_reviews WHERE message_id=?');
-  const putCompletion = db.prepare(`INSERT INTO memory_message_completions(world_id, message_id, conversation_id, commit_sequence, ordinal)
-    VALUES (?, ?, ?, ?, ?)`);
-  const putReceipt = db.prepare(`INSERT INTO command_receipts(world_id, source_device_id, principal, subject_id,
+  const putReceiptStmt = db.prepare(`INSERT INTO command_receipts(world_id, source_device_id, principal, subject_id,
     source_generation, command_id, request_digest, request_json, caller_json, receipt_json, commit_sequence)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-  const replacedReceipt = db.prepare(`UPDATE command_receipts SET receipt_json=? WHERE world_id=? AND source_device_id=?
-    AND principal=? AND subject_id=? AND source_generation=? AND command_id=? AND request_digest=?`);
-  const advance = db.prepare('UPDATE world_state SET commit_sequence=? WHERE singleton=1');
-
-  type CachedRow = { version: number; valueJson: string };
-
-  const roleNodes = lazy(db, `SELECT id FROM current_rows n WHERE domain='organization.node'
+  const advanceStmt = db.prepare('UPDATE world_state SET commit_sequence=? WHERE singleton=1');
+  return {
+    read: () => readStmt,
+    receipt: () => receiptStmt,
+    putEvent: lazy(db, 'INSERT INTO events(event_id, commit_sequence, event_json) VALUES (?, ?, ?)'),
+    putAction: lazy(db, `INSERT INTO outbox(action_id, command_id, kind, payload_json, commit_sequence)
+    VALUES (?, ?, ?, ?, ?)`),
+    deleteRow: lazy(db, 'DELETE FROM current_rows WHERE domain=? AND id=? AND version=?'),
+    deleteFact: lazy(db, 'DELETE FROM memory_fact_ordinals WHERE fact_domain=? AND fact_key=?'),
+    deleteAction: lazy(db, 'DELETE FROM outbox WHERE action_id=?'),
+    deleteReview: lazy(db, 'DELETE FROM mail_completion_reviews WHERE message_id=?'),
+    putCompletion: lazy(db, `INSERT INTO memory_message_completions(world_id, message_id, conversation_id, commit_sequence, ordinal)
+    VALUES (?, ?, ?, ?, ?)`),
+    putReceipt: () => putReceiptStmt,
+    replacedReceipt: lazy(db, `UPDATE command_receipts SET receipt_json=? WHERE world_id=? AND source_device_id=?
+    AND principal=? AND subject_id=? AND source_generation=? AND command_id=? AND request_digest=?`),
+    advance: () => advanceStmt,
+    roleNodes: lazy(db, `SELECT id FROM current_rows n WHERE domain='organization.node'
     AND EXISTS (SELECT 1 FROM json_each(n.value_json, '$.organization.values.relations') e
       WHERE (e.value ->> '$.from.kind', e.value ->> '$.from.id')=('role',?)
-         OR (e.value ->> '$.to.kind', e.value ->> '$.to.id')=('role',?))`);
-  const roleGroupRows = lazy(db, `SELECT id FROM current_rows c WHERE domain='conversations.membership'
+         OR (e.value ->> '$.to.kind', e.value ->> '$.to.id')=('role',?))`),
+    roleGroupRows: lazy(db, `SELECT id FROM current_rows c WHERE domain='conversations.membership'
     AND c.value_json->>'$.kind' IS NOT NULL AND EXISTS (SELECT 1 FROM json_each(c.value_json, '$.members') m
       WHERE m.value->>'$.kind'='role' AND m.value->>'$.subjectId'=? AND m.value->>'$.worldId'=?
-        AND m.value->>'$.deviceId'=? AND m.value->>'$.instanceId'=?)`);
-  const enqueueClosedWorkerMailReviews = lazy(db, `INSERT INTO mail_completion_reviews(message_id)
+        AND m.value->>'$.deviceId'=? AND m.value->>'$.instanceId'=?)`),
+    enqueueClosedWorkerMailReviews: lazy(db, `INSERT INTO mail_completion_reviews(message_id)
     SELECT DISTINCT d.value_json ->> '$.messageId' FROM current_rows d
     WHERE d.domain='conversations.delivery'
       AND d.value_json ->> '$.recipient.roleId'=?
@@ -202,39 +196,71 @@ export function createTransactionEngine(
       AND d.value_json ->> '$.recipient.deviceId'=?
       AND d.value_json ->> '$.recipient.instanceId'=?
       AND d.value_json ->> '$.messageId' IS NOT NULL
-    ON CONFLICT DO NOTHING`);
-  const enqueueMailReview = lazy(db, 'INSERT INTO mail_completion_reviews(message_id) VALUES (?) ON CONFLICT DO NOTHING');
-  const edgeRoles = lazy(db, `SELECT e.value AS edge FROM current_rows n, json_each(n.value_json, '$.organization.values.relations') e
-    WHERE domain IN ('organization.world','organization.org','organization.node','organization.role') AND e.value->>'$.relationId'=?`);
-  const mappedMsgFull = lazy(db, `SELECT message_id, record_id, holder_device_id, holder_instance_id, source_id, conversation_id,
+    ON CONFLICT DO NOTHING`),
+    enqueueMailReview: lazy(db, 'INSERT INTO mail_completion_reviews(message_id) VALUES (?) ON CONFLICT DO NOTHING'),
+    edgeRoles: lazy(db, `SELECT e.value AS edge FROM current_rows n, json_each(n.value_json, '$.organization.values.relations') e
+    WHERE domain IN ('organization.world','organization.org','organization.node','organization.role') AND e.value->>'$.relationId'=?`),
+    mappedMsgFull: lazy(db, `SELECT message_id, record_id, holder_device_id, holder_instance_id, source_id, conversation_id,
     sender_json, recipients_json, scope, scope_id, world_id, occurred_at_ms, command_id, member_version, cause_kind, cause_id, commit_sequence
-    FROM memory_message_map WHERE message_id=?`);
-  const pendingMsgFull = lazy(db, `SELECT world_id, holder_device_id, holder_instance_id, source_id, record_id, scope, scope_id,
+    FROM memory_message_map WHERE message_id=?`),
+    pendingMsgFull: lazy(db, `SELECT world_id, holder_device_id, holder_instance_id, source_id, record_id, scope, scope_id,
     conversation_id, created_commit_sequence, payload_json
-    FROM memory_pending_sources WHERE message_id=? AND category IN ('message','assignment','delivery','correction') LIMIT 1`);
-  const pendingByRecFull = lazy(db, `SELECT holder_device_id, holder_instance_id, source_id, record_id, world_id, role_id
-    FROM memory_pending_sources WHERE record_id=? LIMIT 1`);
-  const readMsgWithSeq = lazy(db, `SELECT commit_sequence FROM current_rows WHERE domain='conversations.message' AND id=?`);
-  const roleMappedMailAll = lazy(db, `SELECT m.message_id, m.conversation_id, m.sender_json, m.recipients_json, m.cause_kind, m.cause_id, m.commit_sequence
+    FROM memory_pending_sources WHERE message_id=? AND category IN ('message','assignment','delivery','correction') LIMIT 1`),
+    pendingByRecFull: lazy(db, `SELECT holder_device_id, holder_instance_id, source_id, record_id, world_id, role_id
+    FROM memory_pending_sources WHERE record_id=? LIMIT 1`),
+    readMsgWithSeq: lazy(db, `SELECT commit_sequence FROM current_rows WHERE domain='conversations.message' AND id=?`),
+    roleMappedMailAll: lazy(db, `SELECT m.message_id, m.conversation_id, m.sender_json, m.recipients_json, m.cause_kind, m.cause_id, m.commit_sequence
     FROM memory_entry_roles r JOIN memory_message_map m ON m.message_id=r.entry_key
-    WHERE r.world_id=? AND r.role_id=? AND r.category='message'`);
-  const roleMappedMailConv = lazy(db, `SELECT m.message_id, m.conversation_id, m.sender_json, m.recipients_json, m.cause_kind, m.cause_id, m.commit_sequence
+    WHERE r.world_id=? AND r.role_id=? AND r.category='message'`),
+    roleMappedMailConv: lazy(db, `SELECT m.message_id, m.conversation_id, m.sender_json, m.recipients_json, m.cause_kind, m.cause_id, m.commit_sequence
     FROM memory_entry_roles r JOIN memory_message_map m ON m.message_id=r.entry_key
-    WHERE r.world_id=? AND r.role_id=? AND r.conversation_id=? AND r.category='message'`);
-  const roleDeliveryMailAll = lazy(db, `SELECT m.value_json, m.commit_sequence
+    WHERE r.world_id=? AND r.role_id=? AND r.conversation_id=? AND r.category='message'`),
+    roleDeliveryMailAll: lazy(db, `SELECT m.value_json, m.commit_sequence
     FROM current_rows d JOIN current_rows m ON m.domain='conversations.message' AND m.id=d.value_json ->> '$.messageId'
-    WHERE d.domain='conversations.delivery' AND d.value_json ->> '$.recipient.roleId'=?`);
-  const roleDeliveryMailConv = lazy(db, `SELECT m.value_json, m.commit_sequence
+    WHERE d.domain='conversations.delivery' AND d.value_json ->> '$.recipient.roleId'=?`),
+    roleDeliveryMailConv: lazy(db, `SELECT m.value_json, m.commit_sequence
     FROM current_rows d JOIN current_rows m ON m.domain='conversations.message' AND m.id=d.value_json ->> '$.messageId'
-    WHERE d.domain='conversations.delivery' AND d.value_json ->> '$.recipient.roleId'=? AND m.value_json ->> '$.conversationId'=?`);
-  const rolePendingMailAll = lazy(db, `SELECT message_id, conversation_id, role_id, created_commit_sequence, payload_json
+    WHERE d.domain='conversations.delivery' AND d.value_json ->> '$.recipient.roleId'=? AND m.value_json ->> '$.conversationId'=?`),
+    rolePendingMailAll: lazy(db, `SELECT message_id, conversation_id, role_id, created_commit_sequence, payload_json
     FROM memory_pending_sources
-    WHERE world_id=? AND category IN ('message','assignment','delivery','correction') AND message_id IS NOT NULL`);
-  const rolePendingMailConv = lazy(db, `SELECT message_id, conversation_id, role_id, created_commit_sequence, payload_json
+    WHERE world_id=? AND category IN ('message','assignment','delivery','correction') AND message_id IS NOT NULL`),
+    rolePendingMailConv: lazy(db, `SELECT message_id, conversation_id, role_id, created_commit_sequence, payload_json
     FROM memory_pending_sources
-    WHERE world_id=? AND conversation_id=? AND category IN ('message','assignment','delivery','correction') AND message_id IS NOT NULL`);
-  const pendingBlindAll = lazy(db, `SELECT * FROM memory_pending_blind_replies WHERE world_id=? ORDER BY created_commit_sequence, conversation_id, reply_id`);
-  const pendingBlindConv = lazy(db, `SELECT * FROM memory_pending_blind_replies WHERE conversation_id=? AND world_id=? ORDER BY created_commit_sequence, conversation_id, reply_id`);
+    WHERE world_id=? AND conversation_id=? AND category IN ('message','assignment','delivery','correction') AND message_id IS NOT NULL`),
+    pendingBlindAll: lazy(db, `SELECT * FROM memory_pending_blind_replies WHERE world_id=? ORDER BY created_commit_sequence, conversation_id, reply_id`),
+    pendingBlindConv: lazy(db, `SELECT * FROM memory_pending_blind_replies WHERE conversation_id=? AND world_id=? ORDER BY created_commit_sequence, conversation_id, reply_id`),
+  };
+}
+
+const writerStatementCache = new WeakMap<DatabaseSync, { prepare: DatabaseSync['prepare']; stmts: ReturnType<typeof buildWriterStatements> }>();
+
+function writerStatements(db: DatabaseSync) {
+  const cached = writerStatementCache.get(db);
+  if (cached && cached.prepare === db.prepare) return cached.stmts;
+  const stmts = buildWriterStatements(db);
+  writerStatementCache.set(db, { prepare: db.prepare, stmts });
+  return stmts;
+}
+
+export function createTransactionEngine(
+  db: DatabaseSync,
+  world: WorldAddress,
+  checkWriteAuthority: CheckWriteAuthority = () => {},
+  options: WriterOptions = {},
+) {
+  const stmts = memoryStatements(db);
+  const wstmts = writerStatements(db);
+  const { putRow } = stmts;
+  const {
+    read, receipt, putEvent, putAction, deleteRow, deleteFact, deleteAction, deleteReview,
+    putCompletion, putReceipt, replacedReceipt, advance,
+    roleNodes, roleGroupRows, enqueueClosedWorkerMailReviews, enqueueMailReview, edgeRoles,
+    mappedMsgFull, pendingMsgFull, pendingByRecFull, readMsgWithSeq,
+    roleMappedMailAll, roleMappedMailConv, roleDeliveryMailAll, roleDeliveryMailConv,
+    rolePendingMailAll, rolePendingMailConv, pendingBlindAll, pendingBlindConv,
+  } = wstmts;
+
+  type CachedRow = { version: number; valueJson: string };
 
   function runInActiveTransaction<Result extends Record<string, unknown>>(
     command: WireCommandEnvelope,
@@ -257,14 +283,14 @@ export function createTransactionEngine(
     const readRawCommitted = (domain: string, id: string): CachedRow | null => {
       const key = rowKey(domain, id);
       if (txRowCache.has(key)) return txRowCache.get(key)!;
-      const row = read.get(domain, id);
+      const row = read().get(domain, id);
       const entry = row ? { version: Number(row.version), valueJson: String(row.value_json) } : null;
       txRowCache.set(key, entry);
       return entry;
     };
 
     const readDbRow = (ref: RowRef): VersionedRow | undefined => {
-      const row = read.get(ref.domain, ref.id);
+      const row = read().get(ref.domain, ref.id);
       return row && { version: Number(row.version), value: JSON.parse(String(row.value_json)) };
     };
     const readCommitted = (ref: RowRef): VersionedRow | undefined => {
@@ -589,7 +615,7 @@ export function createTransactionEngine(
         sourceHints.set(sourceId, { ...prev, ...context });
       },
       findReceipt(key) {
-        const row = receipt.get(...keyValues(key));
+        const row = receipt().get(...keyValues(key));
         return row && { requestDigest: String(row.request_digest), receipt: JSON.parse(String(row.receipt_json)) };
       },
       apply(changes) {
@@ -613,34 +639,22 @@ export function createTransactionEngine(
             const key = rowKey(ref.domain, ref.id);
             const rawVal = next.value;
             const serializedNext = JSON.stringify(rawVal);
-            let insertedNew = false;
             if (expectedVersion !== undefined) {
-              if (expectedVersion === 0 && !stagedRows.has(key) && !txRowCache.get(key)) {
-                if (ref.domain === 'conversations.message') {
-                  const used = stmts.findMappedMessage().get(ref.id) || stmts.findPendingMessage().get(ref.id);
-                  if (used) throw new RowVersionConflict(`${ref.domain}/${ref.id}`);
-                }
-                if (insertNewRow.run(ref.domain, ref.id, next.version, serializedNext, commitSequence).changes !== 1) {
-                  throw new RowVersionConflict(`${ref.domain}/${ref.id}`);
-                }
-                insertedNew = true;
-              } else {
-                // Read SQLite directly (bypassing stagedRows and txRowCache) so chained writes and trigger updates inside apply() see live DB versions.
-                const existingRow = read.get(ref.domain, ref.id);
-                const cur = existingRow ? Number(existingRow.version) : 0;
-                if (cur !== expectedVersion) {
-                  throw new RowVersionConflict(`${ref.domain}/${ref.id}`);
-                }
-                if (ref.domain === 'conversations.message' && expectedVersion === 0) {
-                  const used = stmts.findMappedMessage().get(ref.id) || stmts.findPendingMessage().get(ref.id);
-                  if (used) throw new RowVersionConflict(`${ref.domain}/${ref.id}`);
-                }
+              // Read SQLite directly (bypassing stagedRows and txRowCache) so chained writes and trigger updates inside apply() see live DB versions.
+              const existingRow = read().get(ref.domain, ref.id);
+              const cur = existingRow ? Number(existingRow.version) : 0;
+              if (cur !== expectedVersion) {
+                throw new RowVersionConflict(`${ref.domain}/${ref.id}`);
+              }
+              if (ref.domain === 'conversations.message' && expectedVersion === 0) {
+                const used = stmts.findMappedMessage().get(ref.id) || stmts.findPendingMessage().get(ref.id);
+                if (used) throw new RowVersionConflict(`${ref.domain}/${ref.id}`);
               }
             }
             if (ref.domain === 'owner-inbox.item' && !ownerItemExistedBefore.has(ref.id)) {
-              ownerItemExistedBefore.set(ref.id, insertedNew ? false : read.get('owner-inbox.item', ref.id) !== undefined);
+              ownerItemExistedBefore.set(ref.id, expectedVersion === 0 ? false : read().get('owner-inbox.item', ref.id) !== undefined);
             }
-            const prevForReview = !insertedNew && (ref.domain === 'organization.worker' || ref.domain === 'conversations.roundDelivery' ||
+            const prevForReview = expectedVersion !== 0 && (ref.domain === 'organization.worker' || ref.domain === 'conversations.roundDelivery' ||
               ref.domain === 'execution.mailInput') ? readDbRow(ref) : undefined;
             const closedWorkerTransition = ref.domain === 'organization.worker' && rawVal.archived === true &&
               prevForReview?.value.archived !== true;
@@ -648,7 +662,7 @@ export function createTransactionEngine(
                 prevForReview?.value.state === 'needsReconciliation' && rawVal.state !== 'needsReconciliation') ||
               (ref.domain === 'execution.mailInput' && typeof prevForReview?.value.attemptId === 'string' &&
                 rawVal.attemptId == null);
-            if (!insertedNew) putRow.run(ref.domain, ref.id, next.version, serializedNext, commitSequence);
+            putRow.run(ref.domain, ref.id, next.version, serializedNext, commitSequence);
             let parsedNext: VersionedRow | undefined;
             stagedRows.set(key, {
               ref,
@@ -667,27 +681,27 @@ export function createTransactionEngine(
             }
           }
           for (const { ref, expectedVersion } of changes.deletes ?? []) {
-            if (deleteRow.run(ref.domain, ref.id, expectedVersion).changes !== 1) {
+            if (deleteRow().run(ref.domain, ref.id, expectedVersion).changes !== 1) {
               throw new RowVersionConflict(`${ref.domain}/${ref.id}`);
             }
-            deleteFact.run(ref.domain, ref.id);
+            deleteFact().run(ref.domain, ref.id);
             const key = rowKey(ref.domain, ref.id);
             stagedRows.delete(key);
           }
           for (const event of changes.events ?? []) {
-            putEvent.run(event.eventId, commitSequence, JSON.stringify({ ...event, commitSequence }));
+            putEvent().run(event.eventId, commitSequence, JSON.stringify({ ...event, commitSequence }));
             stagedEvents.push(event);
           }
           if (changes.rows?.length || changes.deletes?.length || changes.events?.length) {
             txRowCache.clear();
           }
           for (const action of changes.outbox ?? []) {
-            putAction.run(action.actionId, action.commandId, action.kind, JSON.stringify(action.payload), commitSequence);
+            putAction().run(action.actionId, action.commandId, action.kind, JSON.stringify(action.payload), commitSequence);
           }
           for (const actionId of changes.outboxDeletes ?? []) {
-            if (deleteAction.run(actionId).changes !== 1) throw new RowVersionConflict(`outbox/${actionId}`);
+            if (deleteAction().run(actionId).changes !== 1) throw new RowVersionConflict(`outbox/${actionId}`);
           }
-          for (const messageId of changes.reviewedMail ?? []) deleteReview.run(messageId);
+          for (const messageId of changes.reviewedMail ?? []) deleteReview().run(messageId);
           db.exec('RELEASE domain_changes');
           changed = true;
         } catch (error) {
@@ -699,20 +713,20 @@ export function createTransactionEngine(
       },
       saveReceipt(key, record: StoredReceipt) {
         const storedCommand = redactCommandForReceipt(command);
-        putReceipt.run(
+        putReceipt().run(
           ...keyValues(key), record.requestDigest, JSON.stringify(storedCommand),
           JSON.stringify(caller), JSON.stringify(record.receipt), commitSequence,
         );
         changed = true;
       },
       replaceReceipt(key, record: StoredReceipt) {
-        if (replacedReceipt.run(JSON.stringify(record.receipt), ...keyValues(key), record.requestDigest).changes !== 1)
+        if (replacedReceipt().run(JSON.stringify(record.receipt), ...keyValues(key), record.requestDigest).changes !== 1)
           throw new RowVersionConflict('command_receipts/' + key.commandId);
         changed = true;
       },
       completeMail(messageId, conversationId) {
         const position = { commitSequence, ordinal: completions++ };
-        putCompletion.run(world.worldId, messageId, conversationId, commitSequence, position.ordinal);
+        putCompletion().run(world.worldId, messageId, conversationId, commitSequence, position.ordinal);
         changed = true;
         return position;
       },
@@ -784,7 +798,7 @@ export function worldTransactions(
         const seq = watermark(db) + 1;
         const outcome = engine.runInActiveTransaction(command, caller, seq, run);
         if (outcome.changed) {
-          engine.advance.run(seq);
+          engine.advance().run(seq);
           commitCalledAtMs = monotonicNow(lockAcquiredAtMs);
           db.exec('COMMIT');
           commitReturnedAtMs = monotonicNow(commitCalledAtMs);
@@ -843,7 +857,7 @@ export function batchWorldTransactions(
 
   function flushBatch() {
     if (inBatch) {
-      if (dirty) engine.advance.run(seq);
+      if (dirty) engine.advance().run(seq);
       db.exec('COMMIT');
       inBatch = false;
       dirty = false;

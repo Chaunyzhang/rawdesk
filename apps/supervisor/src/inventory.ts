@@ -4,7 +4,7 @@ import { once } from 'node:events';
 import { createReadStream } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { link, mkdir, open, readFile, rename, unlink, readdir } from 'node:fs/promises';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import type { InstanceAddress, ProcessIdentity, TreeIdentityReport, TreeRef } from '@rawdesk/contracts/tree';
 import { nativeProgram, type TreeInventoryIdentity } from '@rawdesk/process-platform/process-identity';
 import { syncDirectory } from '@rawdesk/process-platform/files';
@@ -53,16 +53,16 @@ export async function readInventory(root: string): Promise<InventoryEntry[]> {
 
 // Publish a fully persisted launch reservation before spawn. A second caller or
 // a recovering supervisor must inspect that exact launch rather than fork again.
-export function saveEntry(root: string, entry: InventoryEntry, create: boolean) {
-  return publishRecord(entryFile(root, entry.tree.launchId), entry, create);
+export function saveEntry(root: string, entry: InventoryEntry, create: boolean, skipSync = false) {
+  return publishRecord(entryFile(root, entry.tree.launchId), entry, create, skipSync);
 }
 
-export async function publishRecord<T>(file: string, entry: T, create = false) {
+export async function publishRecord<T>(file: string, entry: T, create = false, skipSync = false) {
   await mkdir(dirname(file), { recursive: true, mode: 0o700 });
   const temp = file + '.' + randomUUID();
   const fd = await open(temp, 'wx', 0o600);
   try {
-    try { await fd.writeFile(JSON.stringify(entry)); await fd.sync(); }
+    try { await fd.writeFile(JSON.stringify(entry)); if (!skipSync) await fd.sync(); }
     finally { await fd.close(); }
     if (create) {
       try { await link(temp, file); }
@@ -72,7 +72,7 @@ export async function publishRecord<T>(file: string, entry: T, create = false) {
         return { created: false, entry: existing };
       }
     } else await rename(temp, file);
-    await syncDirectory(dirname(file));
+    if (!skipSync) await syncDirectory(dirname(file));
     return { created: create, entry };
   } finally { await unlink(temp).catch(error => { if (error.code !== 'ENOENT') throw error; }); }
 }
@@ -96,8 +96,24 @@ export function processIsLive(processes: ReadonlyMap<number, ProcessIdentity>, i
 
 // A kernel lock follows the native helper's file handle. Closing the input
 // (including on guardian death) releases it without a stale PID lockfile.
-export async function withInventoryLock<T>(directory: string, run: () => Promise<T>, versionRoot?: string): Promise<T> {
+const inProcessLocks = new Map<string, Promise<unknown>>();
+
+export async function withInventoryLock<T>(
+  directory: string,
+  run: () => Promise<T>,
+  lockOptions?: string | { versionRoot?: string; inProcess?: boolean },
+): Promise<T> {
+  const inProcess = typeof lockOptions === 'object' ? Boolean(lockOptions.inProcess) : false;
+  const versionRoot = typeof lockOptions === 'string' ? lockOptions : lockOptions?.versionRoot;
   await mkdir(directory, { recursive: true, mode: 0o700 });
+  if (inProcess) {
+    const key = resolve(directory);
+    const previous = inProcessLocks.get(key) ?? Promise.resolve();
+    const pending = previous.catch(() => {}).then(run);
+    inProcessLocks.set(key, pending);
+    try { return await pending; }
+    finally { if (inProcessLocks.get(key) === pending) inProcessLocks.delete(key); }
+  }
   const path = join(directory, 'write.lock');
   if (process.platform !== 'win32') {
     // flock follows the open file description inherited from this process.

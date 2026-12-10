@@ -9,7 +9,7 @@ import { join, resolve } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { accountHandlers } from '@rawdesk/command-runtime/account-commands';
 import { execute } from '@rawdesk/command-runtime/execute';
-import { agentEnvironment, agyDataArguments, officialEnvironment, officialLogin, prepareAgentEnvironment, type LocalAgent, type LocalAgentList } from '@rawdesk/contracts/harness';
+import { agentEnvironment, agyDataArguments, officialEnvironment, officialLogin, prepareAgentEnvironment, runWithTestProfileEnv, type LocalAgent, type LocalAgentList } from '@rawdesk/contracts/harness';
 import { assignOccupant } from '@rawdesk/occupancy/attempt';
 import { accountBindingChange, registerAccount, readRegisteredAccount, readAgentBinding, readAccountBinding } from '@rawdesk/occupancy/accounts';
 import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
@@ -108,12 +108,11 @@ it('keeps the ledger ID and configuration revision of a handwritten single-login
   } finally { f.db.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
-const scan = vi.hoisted(() => vi.fn());
-vi.mock('../../src/execution/broker.js', async original => ({ ...await original<object>(), broker: scan }));
+const scan = vi.fn();
 
 function publicReaders(root: string, f: ReturnType<typeof fixture>) {
   const options = { instance: host, endpoint: { instanceRoot: root, instanceId: host.instanceId }, launch: root,
-    previous: [], build: { buildId: 'b', artifactDigest: 'a'.repeat(64) }, buildId: 'b' };
+    previous: [], build: { buildId: 'b', artifactDigest: 'a'.repeat(64) }, buildId: 'b', testBroker: scan };
   const readers = agentReaders(options), reader = snapshotReader(f.db);
   const signal = new AbortController().signal;
   const ctx = { signal, caller: owner, world: () => ({ changed: signal, read: async (q = {}) => reader(q) }) };
@@ -126,52 +125,53 @@ function publicReaders(root: string, f: ReturnType<typeof fixture>) {
 it('opens the specified default or alternate login on a cold cache and refuses keys and foreign references', async () => {
   const root = mkdtempSync(join(tmpdir(), 'rawdesk-i17-login-')), f = fixture();
   try {
-    vi.stubEnv('HOME', root); vi.stubEnv('USERPROFILE', root);
-    const { read } = publicReaders(root, f);
-    const agent = { execution: host, driverId: 'claude' };
-    const reg = { ...agent, configRef: 'default', authMode: 'subscription' as const };
-    const profile = { configDir: join(root, 'default'), executable: join(root, 'claude'), model: 'manual',
-      windows: [], driverVersion: '1', currency: 'USD', estimatedMicros: 1, estimateSource: 'fixture' };
-    const installed = { registration: reg, state: 'available', name: 'Claude Code', configDir: profile.configDir, executable: profile.executable };
-    scan.mockResolvedValue({ scannedAtMs: 1, agents: [installed] });
-    const known = (cfg: typeof reg | Omit<typeof reg, 'authMode'> & { authMode: 'apiKey' }) => f.write(tx => {
-      const saved = registerAccount(tx, cfg);
-      tx.apply(saved.changes); return saved.result.accountRef;
-    });
-    const alt = known({ ...reg, configRef: 'alternate' }), key = known({ ...reg, configRef: 'key', authMode: 'apiKey' });
-    const foreign = known({ ...reg, driverId: 'codex' });
-    const doc = { localAgents: [installed], accounts: {
-      default: { ...profile, driverId: 'claude' },
-      alternate: { ...profile, driverId: 'claude', configDir: join(root, 'alternate') },
-      key: { ...profile, driverId: 'claude', authMode: 'apiKey' } } };
-    writeFileSync(join(root, 'execution.json'), JSON.stringify(doc));
-    const login = (loginRef: string) => read('agents.login', { agent, loginRef });
-    const defaultAlias = known(reg);
-    expect(await login(defaultAlias)).toMatchObject({ executable: profile.executable, env: { CLAUDE_CONFIG_DIR: profile.configDir } });
-    expect(await login(alt)).toMatchObject({ env: { CLAUDE_CONFIG_DIR: doc.accounts.alternate.configDir } });
-    await expect(login(key)).rejects.toMatchObject({ error: { code: 'PROTOCOL_UNSUPPORTED' } });
-    for (const ref of [foreign, 'absent']) await expect(login(ref)).rejects.toMatchObject({ error: { code: 'NOT_FOUND' } });
-    const list = await read('agents.list', { view: 'agents' }) as LocalAgentList;
-    expect(list.catalog![0]!.logins.filter(l => l.loginRef === defaultAlias)).toHaveLength(1);
+    await runWithTestProfileEnv({ HOME: root, USERPROFILE: root }, async () => {
+      const { read } = publicReaders(root, f);
+      const agent = { execution: host, driverId: 'claude' };
+      const reg = { ...agent, configRef: 'default', authMode: 'subscription' as const };
+      const profile = { configDir: join(root, 'default'), executable: join(root, 'claude'), model: 'manual',
+        windows: [], driverVersion: '1', currency: 'USD', estimatedMicros: 1, estimateSource: 'fixture' };
+      const installed = { registration: reg, state: 'available', name: 'Claude Code', configDir: profile.configDir, executable: profile.executable };
+      scan.mockResolvedValue({ scannedAtMs: 1, agents: [installed] });
+      const known = (cfg: typeof reg | Omit<typeof reg, 'authMode'> & { authMode: 'apiKey' }) => f.write(tx => {
+        const saved = registerAccount(tx, cfg);
+        tx.apply(saved.changes); return saved.result.accountRef;
+      });
+      const alt = known({ ...reg, configRef: 'alternate' }), key = known({ ...reg, configRef: 'key', authMode: 'apiKey' });
+      const foreign = known({ ...reg, driverId: 'codex' });
+      const doc = { localAgents: [installed], accounts: {
+        default: { ...profile, driverId: 'claude' },
+        alternate: { ...profile, driverId: 'claude', configDir: join(root, 'alternate') },
+        key: { ...profile, driverId: 'claude', authMode: 'apiKey' } } };
+      writeFileSync(join(root, 'execution.json'), JSON.stringify(doc));
+      const login = (loginRef: string) => read('agents.login', { agent, loginRef });
+      const defaultAlias = known(reg);
+      expect(await login(defaultAlias)).toMatchObject({ executable: profile.executable, env: { CLAUDE_CONFIG_DIR: profile.configDir } });
+      expect(await login(alt)).toMatchObject({ env: { CLAUDE_CONFIG_DIR: doc.accounts.alternate.configDir } });
+      await expect(login(key)).rejects.toMatchObject({ error: { code: 'PROTOCOL_UNSUPPORTED' } });
+      for (const ref of [foreign, 'absent']) await expect(login(ref)).rejects.toMatchObject({ error: { code: 'NOT_FOUND' } });
+      const list = await read('agents.list', { view: 'agents' }) as LocalAgentList;
+      expect(list.catalog![0]!.logins.filter(l => l.loginRef === defaultAlias)).toHaveLength(1);
 
-    // occupancy.selectAgent shares the same loginRef check (default, alternate, apiKey vs foreign/absent/unconfigured).
-    const unconfigured = known({ ...reg, configRef: 'missing-profile' });
-    refreshExecutionConfig(root);
-    const h = accountHandlers({ agentLogin: (tx, req, prior, loginRef) => selectLocalLogin(root, tx, req, prior, loginRef) });
-    const pick = (target: RoleAddress, scopeArg: typeof global | ReturnType<typeof business>, loginRef: string, version: number, id: string) =>
-      execute(f.writer, { protocolMajor: 1, method: 'occupancy.selectAgent', commandId: id, target, expectedVersion: version,
-        params: { agent, loginRef, scope: scopeArg, occupancyGeneration: 0 } }, owner, h['occupancy.selectAgent']);
-    expect(pick(ceo, global, defaultAlias, 0, 'sel-def')).toMatchObject({ status: 'applied', result: { state: 'selected', occupancyGeneration: 0 } });
-    expect(f.write(tx => readAccountBinding(tx, ceo, global)?.selection.accountRef)).toBe(defaultAlias);
-    expect(pick(ceo, global, alt, 1, 'sel-alt')).toMatchObject({ status: 'applied', result: { state: 'selected', occupancyGeneration: 0 } });
-    expect(f.write(tx => readAccountBinding(tx, ceo, global)?.selection.accountRef)).toBe(alt);
-    expect(pick(editor, business('a'), key, 0, 'sel-key')).toMatchObject({ status: 'applied', result: { state: 'selected', occupancyGeneration: 0 } });
-    expect(f.write(tx => readAccountBinding(tx, editor, business('a'))?.selection.accountRef)).toBe(key);
-    expect(f.write(tx => tx.readRow({ domain: 'occupancy.current', id: ceo.roleId }))).toBeUndefined();
-    for (const bad of [foreign, 'absent', unconfigured]) {
-      expect(pick(ceo, global, bad, 2, 'bad-' + bad)).toMatchObject({ status: 'failed', error: { code: 'NOT_FOUND', location: 'params.loginRef' } });
-    }
-  } finally { vi.unstubAllEnvs(); f.db.close(); rmSync(root, { recursive: true, force: true }); }
+      // occupancy.selectAgent shares the same loginRef check (default, alternate, apiKey vs foreign/absent/unconfigured).
+      const unconfigured = known({ ...reg, configRef: 'missing-profile' });
+      refreshExecutionConfig(root);
+      const h = accountHandlers({ agentLogin: (tx, req, prior, loginRef) => selectLocalLogin(root, tx, req, prior, loginRef) });
+      const pick = (target: RoleAddress, scopeArg: typeof global | ReturnType<typeof business>, loginRef: string, version: number, id: string) =>
+        execute(f.writer, { protocolMajor: 1, method: 'occupancy.selectAgent', commandId: id, target, expectedVersion: version,
+          params: { agent, loginRef, scope: scopeArg, occupancyGeneration: 0 } }, owner, h['occupancy.selectAgent']);
+      expect(pick(ceo, global, defaultAlias, 0, 'sel-def')).toMatchObject({ status: 'applied', result: { state: 'selected', occupancyGeneration: 0 } });
+      expect(f.write(tx => readAccountBinding(tx, ceo, global)?.selection.accountRef)).toBe(defaultAlias);
+      expect(pick(ceo, global, alt, 1, 'sel-alt')).toMatchObject({ status: 'applied', result: { state: 'selected', occupancyGeneration: 0 } });
+      expect(f.write(tx => readAccountBinding(tx, ceo, global)?.selection.accountRef)).toBe(alt);
+      expect(pick(editor, business('a'), key, 0, 'sel-key')).toMatchObject({ status: 'applied', result: { state: 'selected', occupancyGeneration: 0 } });
+      expect(f.write(tx => readAccountBinding(tx, editor, business('a'))?.selection.accountRef)).toBe(key);
+      expect(f.write(tx => tx.readRow({ domain: 'occupancy.current', id: ceo.roleId }))).toBeUndefined();
+      for (const bad of [foreign, 'absent', unconfigured]) {
+        expect(pick(ceo, global, bad, 2, 'bad-' + bad)).toMatchObject({ status: 'failed', error: { code: 'NOT_FOUND', location: 'params.loginRef' } });
+      }
+    });
+  } finally { f.db.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
 it('projects a verified Claude login before writer refresh and blocks a changed official subject before reservation', async () => {
@@ -245,22 +245,28 @@ it('keeps a Claude quota reminder through sign-in until an official quota recove
 it.each(['codex', 'agy'])('prepares work directories before first use and retains host browser paths for %s login', async driver => {
   const root = mkdtempSync(join(tmpdir(), 'rawdesk-i17-env-'));
   try {
-    vi.stubEnv('HOME', root); vi.stubEnv('USERPROFILE', root);
-    for (const key of ['XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'APPDATA', 'LOCALAPPDATA']) vi.stubEnv(key, join(root, 'browser', key));
-    const dir = join(root, 'vendor');
-    const home = join(root, 'agent-homes', driver);
-    expect(existsSync(home)).toBe(false);
-    const launch = await officialLogin({ executable: driver, configDir: dir, registration: { execution: host, driverId: driver,
-      configRef: 'vendor', authMode: 'subscription' } }, root);
-    expect(launch?.env).toMatchObject({ HOME: root, USERPROFILE: root, APPDATA: join(root, 'browser', 'APPDATA'),
-      LOCALAPPDATA: join(root, 'browser', 'LOCALAPPDATA'), XDG_CONFIG_HOME: join(root, 'browser', 'XDG_CONFIG_HOME'), XDG_DATA_HOME: join(root, 'browser', 'XDG_DATA_HOME') });
-    const subdirs = process.platform === 'win32' ? ['AppData/Roaming', 'AppData/Local'] : ['.config', '.local/share'];
-    for (const path of subdirs) expect(existsSync(join(home, path))).toBe(true);
-    rmSync(home, { recursive: true });
-    const work = await officialEnvironment(driver, dir, root);
-    expect(work.HOME).toBe(home);
-    for (const path of subdirs) expect(existsSync(join(home, path))).toBe(true);
-  } finally { vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }); }
+    await runWithTestProfileEnv({
+      HOME: root, USERPROFILE: root,
+      XDG_CONFIG_HOME: join(root, 'browser', 'XDG_CONFIG_HOME'),
+      XDG_DATA_HOME: join(root, 'browser', 'XDG_DATA_HOME'),
+      APPDATA: join(root, 'browser', 'APPDATA'),
+      LOCALAPPDATA: join(root, 'browser', 'LOCALAPPDATA'),
+    }, async () => {
+      const dir = join(root, 'vendor');
+      const home = join(root, 'agent-homes', driver);
+      expect(existsSync(home)).toBe(false);
+      const launch = await officialLogin({ executable: driver, configDir: dir, registration: { execution: host, driverId: driver,
+        configRef: 'vendor', authMode: 'subscription' } }, root);
+      expect(launch?.env).toMatchObject({ HOME: root, USERPROFILE: root, APPDATA: join(root, 'browser', 'APPDATA'),
+        LOCALAPPDATA: join(root, 'browser', 'LOCALAPPDATA'), XDG_CONFIG_HOME: join(root, 'browser', 'XDG_CONFIG_HOME'), XDG_DATA_HOME: join(root, 'browser', 'XDG_DATA_HOME') });
+      const subdirs = process.platform === 'win32' ? ['AppData/Roaming', 'AppData/Local'] : ['.config', '.local/share'];
+      for (const path of subdirs) expect(existsSync(join(home, path))).toBe(true);
+      rmSync(home, { recursive: true });
+      const work = await officialEnvironment(driver, dir, root);
+      expect(work.HOME).toBe(home);
+      for (const path of subdirs) expect(existsSync(join(home, path))).toBe(true);
+    });
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 // agy 1.5.27 reads --app-data-dir under $HOME/.gemini and exits with "must not be absolute" on an absolute path;
@@ -268,43 +274,44 @@ it.each(['codex', 'agy'])('prepares work directories before first use and retain
 it('names the agy data directory relative to the home each agy process runs with, and lets the private home reach the login keychain', async () => {
   const root = mkdtempSync(join(tmpdir(), 'rawdesk-agy-data-'));
   try {
-    vi.stubEnv('HOME', root); vi.stubEnv('USERPROFILE', root);
-    const dir = join(root, 'device-inventory', 'agy-subscription', 'pin', 'official-data');
-    const login = await officialLogin({ executable: 'agy', configDir: dir, registration: { execution: host, driverId: 'agy',
-      configRef: 'vendor', authMode: 'subscription' } }, root);
-    const work = await officialEnvironment('agy', dir, root);
-    for (const [env, args] of [[login!.env, login!.args.slice(2)], [work, agyDataArguments(work, dir)]] as const) {
-      expect(args[0]).toBe('--app-data-dir');
-      expect(args[1]!.startsWith('/') || /^[A-Za-z]:/.test(args[1]!)).toBe(false);
-      expect(resolve(env.HOME!, '.gemini', args[1]!)).toBe(dir);
-    }
-    expect(login!.args.slice(0, 2)).toEqual(['acp', '--login']);
-    if (process.platform !== 'win32') {
-      const user = join(root, 'user');
-      mkdirSync(join(user, 'Library', 'Keychains'), { recursive: true });
-      const instance = join(root, 'instance');
-      for (let i = 0; i < 2; i++) await prepareAgentEnvironment('agy', dir, user, instance, 'darwin');
-      const keychainLink = join(instance, 'agent-homes', 'agy', 'Library', 'Keychains');
-      expect(readlinkSync(keychainLink)).toBe(join(user, 'Library', 'Keychains'));
+    await runWithTestProfileEnv({ HOME: root, USERPROFILE: root }, async () => {
+      const dir = join(root, 'device-inventory', 'agy-subscription', 'pin', 'official-data');
+      const login = await officialLogin({ executable: 'agy', configDir: dir, registration: { execution: host, driverId: 'agy',
+        configRef: 'vendor', authMode: 'subscription' } }, root);
+      const work = await officialEnvironment('agy', dir, root);
+      for (const [env, args] of [[login!.env, login!.args.slice(2)], [work, agyDataArguments(work, dir)]] as const) {
+        expect(args[0]).toBe('--app-data-dir');
+        expect(args[1]!.startsWith('/') || /^[A-Za-z]:/.test(args[1]!)).toBe(false);
+        expect(resolve(env.HOME!, '.gemini', args[1]!)).toBe(dir);
+      }
+      expect(login!.args.slice(0, 2)).toEqual(['acp', '--login']);
+      if (process.platform !== 'win32') {
+        const user = join(root, 'user');
+        mkdirSync(join(user, 'Library', 'Keychains'), { recursive: true });
+        const instance = join(root, 'instance');
+        for (let i = 0; i < 2; i++) await prepareAgentEnvironment('agy', dir, user, instance, 'darwin');
+        const keychainLink = join(instance, 'agent-homes', 'agy', 'Library', 'Keychains');
+        expect(readlinkSync(keychainLink)).toBe(join(user, 'Library', 'Keychains'));
 
-      // Replaces a symlink pointing elsewhere, but refuses and preserves an existing regular directory or file.
-      rmSync(keychainLink);
-      symlinkSync(join(root, 'elsewhere'), keychainLink);
-      await prepareAgentEnvironment('agy', dir, user, instance, 'darwin');
-      expect(readlinkSync(keychainLink)).toBe(join(user, 'Library', 'Keychains'));
+        // Replaces a symlink pointing elsewhere, but refuses and preserves an existing regular directory or file.
+        rmSync(keychainLink);
+        symlinkSync(join(root, 'elsewhere'), keychainLink);
+        await prepareAgentEnvironment('agy', dir, user, instance, 'darwin');
+        expect(readlinkSync(keychainLink)).toBe(join(user, 'Library', 'Keychains'));
 
-      rmSync(keychainLink);
-      mkdirSync(keychainLink, { recursive: true });
-      writeFileSync(join(keychainLink, 'keep.txt'), 'keep');
-      await expect(prepareAgentEnvironment('agy', dir, user, instance, 'darwin')).rejects.toThrow(keychainLink);
-      expect(readFileSync(join(keychainLink, 'keep.txt'), 'utf8')).toBe('keep');
+        rmSync(keychainLink);
+        mkdirSync(keychainLink, { recursive: true });
+        writeFileSync(join(keychainLink, 'keep.txt'), 'keep');
+        await expect(prepareAgentEnvironment('agy', dir, user, instance, 'darwin')).rejects.toThrow(keychainLink);
+        expect(readFileSync(join(keychainLink, 'keep.txt'), 'utf8')).toBe('keep');
 
-      rmSync(keychainLink, { recursive: true });
-      writeFileSync(keychainLink, 'keep-file');
-      await expect(prepareAgentEnvironment('agy', dir, user, instance, 'darwin')).rejects.toThrow(keychainLink);
-      expect(readFileSync(keychainLink, 'utf8')).toBe('keep-file');
-    }
-  } finally { vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }); }
+        rmSync(keychainLink, { recursive: true });
+        writeFileSync(keychainLink, 'keep-file');
+        await expect(prepareAgentEnvironment('agy', dir, user, instance, 'darwin')).rejects.toThrow(keychainLink);
+        expect(readFileSync(keychainLink, 'utf8')).toBe('keep-file');
+      }
+    });
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 it('rejects a Windows agy data directory on a different drive from home', () => {
@@ -333,7 +340,7 @@ it.each([
   const f = fixture();
   const root = mkdtempSync(join(tmpdir(), 'rawdesk-i17-terminal-'));
   const options = { instance: host, endpoint: { instanceRoot: root, instanceId: host.instanceId },
-    launch: root, buildId: 'b', build: { buildId: 'b', artifactDigest: 'b'.repeat(64) }, previous: [] };
+    launch: root, buildId: 'b', build: { buildId: 'b', artifactDigest: 'b'.repeat(64) }, previous: [], testBroker: scan };
   const changed = vi.fn();
   const broker = scan.mockResolvedValue({ scannedAtMs: 2000 });
   const profiles = worldAgentProfiles(options, f.db, worldCommit(f.writer, world, owner), () => true, changed);

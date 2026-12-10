@@ -32,6 +32,7 @@ import { pendingOccurrenceSelection, prepareMailWake, put, refreshWake } from '.
 import { registerPeerSession } from '../../src/mcp/peer-rpc.js';
 import { mailHandlers } from '../../src/server.js';
 import type { Start } from '../../src/runtime/writer-config.js';
+import { borrowDiskWorldDb } from '../support/db-pool.js';
 
 const setBudget = (tx: Parameters<typeof setLimit>[0], scope: LedgerScope, limit: number) =>
   setLimit(tx, { scope, limit }, {
@@ -54,19 +55,15 @@ const repo = { ownerDeviceId: 'mac', rootId: 'repo', relativePath: '.' };
 const remoteOffice = { ownerDeviceId: 'linux', rootId: 'remote-office', relativePath: '.' };
 
 function setupEnv() {
-  const dir = mkdtempSync(join(tmpdir(), 'rd-in-sess-'));
+  const create = { protocolMajor: 1 as const, commandId: 'create', method: 'organization.create' as const, target: host, params: { workspace: office } };
+  const worldAddr: WorldAddress = worldAddressFor(create, owner);
+  const { root: dir, db, release } = borrowDiskWorldDb('in-session-controls:' + worldAddr.worldId, worldAddr, 'world.sqlite', [], false);
   const officeDir = join(dir, 'office');
   const repoDir = join(dir, 'repo');
   mkdirSync(officeDir, { recursive: true });
   mkdirSync(repoDir, { recursive: true });
-
-  const create = { protocolMajor: 1 as const, commandId: 'create', method: 'organization.create' as const, target: host, params: { workspace: office } };
-  const worldAddr: WorldAddress = worldAddressFor(create, owner);
   const options = { instance: host, launch: 'launch-in-session', buildId: 'build-1', endpoint: { instanceId: host.instanceId, instanceRoot: dir } } as Start;
-  const db = openWorldDatabase({ world: worldAddr, path: join(dir, 'world.sqlite'), testSkipFullfsync: true });
-  onTestFinished(() => {
-    try { db.close(); } finally { rmSync(dir, { recursive: true, force: true }); }
-  });
+  onTestFinished(() => release());
 
   const claudeModels = [
     { model: 'claude-sonnet-x', aliases: ['sonnet'], efforts: ['low', 'medium', 'high'], isDefault: true },

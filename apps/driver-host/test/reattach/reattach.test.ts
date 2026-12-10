@@ -3,23 +3,20 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { modelUsageDifferences } from '@rawdesk/contracts/round';
 import type { TreeIdentityReport, TreeOutput } from '@rawdesk/contracts/tree';
-import { attachClaude } from '@rawdesk/driver-claude/reattach';
+import * as claudeReattach from '@rawdesk/driver-claude/reattach';
 import { sendClaudeMail } from '@rawdesk/driver-claude/control';
 import { expect, it, vi } from 'vitest';
 import { CheckpointFile } from '../../src/checkpoint.js';
 import { ClaudePermissions } from '../../src/permission.js';
 import { reattachSession } from '../../src/reattach.js';
 
-vi.mock('@rawdesk/driver-claude/reattach', async importOriginal => ({
-  ...await importOriginal<typeof import('@rawdesk/driver-claude/reattach')>(),
-  attachClaude: vi.fn(() => ({})),
-}));
-
 it('checkpoints an original approval and a proxy queue receipt on the attached pipe, once per sequence', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'rawdesk-claude-reattach-'));
+  const attach = vi.spyOn(claudeReattach, 'attachClaude').mockReturnValue({} as never);
+  let store: CheckpointFile | undefined;
   try {
     const tree = { launchId: 'launch', treeId: 'tree', treeGeneration: 1 };
-    const store = await CheckpointFile.load(join(dir, 'checkpoint'), tree, 1);
+    store = await CheckpointFile.load(join(dir, 'checkpoint'), tree, 1, undefined, { testSkipSync: true });
     const site = { deviceId: 'desk', instanceId: 'instance' };
     const role = { ...site, worldId: 'world', roleId: 'editor' };
     const round = { role, sessionId: 'rawdesk-session', occupancyGeneration: 2, roundId: 'round', attemptId: 'current' };
@@ -48,7 +45,7 @@ it('checkpoints an original approval and a proxy queue receipt on the attached p
     }, { tree, header, output: (async function* () {})(), write: async () => {}, acknowledge: async () => {},
       hasUnreadOutput: () => false, detach: async () => {},
     }, { hooks: permissions.hooks, decide, modelUsageDifferences, flush: () => {} });
-    const callbacks = vi.mocked(attachClaude).mock.lastCall![3];
+    const callbacks = attach.mock.lastCall![3];
     const frame = (sequence: number, body: object): TreeOutput => ({
       kind: 'tree.output', tree, header: header('frame-' + sequence), stream: 'stdout',
       bytesBase64: Buffer.from(JSON.stringify(body) + '\n').toString('base64'), sequence, continued: false,
@@ -86,6 +83,8 @@ it('checkpoints an original approval and a proxy queue receipt on the attached p
     expect(receipt.target).toEqual(target);
     expect(JSON.parse(receipt.body)).toMatchObject({ requestId: 'tree-interrupt', inputs: [{ promptId: batch, state: 'stillQueued' }] });
   } finally {
+    attach.mockRestore();
+    await store?.release();
     await rm(dir, { recursive: true, force: true });
   }
 });

@@ -4,7 +4,7 @@ import { createReadStream } from 'node:fs';
 import { link, mkdir, open, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { Worker, parentPort, workerData } from 'node:worker_threads';
+import { Worker, parentPort, workerData, type WorkerOptions } from 'node:worker_threads';
 import { createZstdCompress, crc32 } from 'node:zlib';
 import { isDeepStrictEqual } from 'node:util';
 import { readExecutionScope, type ExecutionScope } from '@rawdesk/contracts/base';
@@ -142,7 +142,7 @@ export function registerSegment(tx: WriteTransaction, segment: ArchivedSegment):
 
 // Each caller owns the worker for its reader or supervisor lifetime. Compression
 // and publication complete on the worker before the writer records the range.
-export function segmentArchiver(root: string) {
+export function segmentArchiver(root: string, testWorker?: (script: URL, options: WorkerOptions) => Worker) {
   let worker: Worker | undefined, failure: Error | undefined;
   let pending: ReturnType<typeof Promise.withResolvers<ArchivedSegment>> | undefined;
   let closed = false, queue = Promise.resolve();
@@ -153,7 +153,8 @@ export function segmentArchiver(root: string) {
   async function compress(input: SealedSegment) {
     if (failure) throw failure;
     if (!worker) {
-      worker = new Worker(new URL(import.meta.url), { workerData: { rawDeskArchiveRoot: root } });
+      const workerOptions: WorkerOptions = { workerData: { rawDeskArchiveRoot: root } };
+      worker = testWorker ? testWorker(new URL(import.meta.url), workerOptions) : new Worker(new URL(import.meta.url), workerOptions);
       worker.on('message', (reply: { segment: ArchivedSegment; error?: unknown }) => {
         if (reply.error) pending?.reject(reply.error); else pending?.resolve(reply.segment);
       });
@@ -188,8 +189,8 @@ export async function archiveSealedSegments(root: string, segments: AsyncIterabl
   commit(segment: ArchivedSegment): Promise<StreamPosition>;
   header(tree: TreeRef): FrameHeader;
   acknowledge(ack: StreamACK): Promise<void>;
-}) {
-  const worker = segmentArchiver(root);
+}, testWorker?: (script: URL, options: WorkerOptions) => Worker) {
+  const worker = segmentArchiver(root, testWorker);
   try {
     for await (const input of segments) {
       const position = await ports.commit(await worker.store(input));

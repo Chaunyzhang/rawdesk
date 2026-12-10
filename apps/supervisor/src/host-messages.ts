@@ -12,7 +12,7 @@ import type { hostTools } from './host-tools.js';
 import type { WriterCall } from './runtime/engine-control.js';
 import { nativeProgram } from '@rawdesk/process-platform/process-identity';
 import { managedToolShellEnvironment } from '@rawdesk/system-integrations/git/managed-tools';
-import { startTree } from './start-tree.js';
+import * as startTreeMod from './start-tree.js';
 
 export function holderLaunchMessages(deps: { local: InstanceAddress; instanceRoot: string; stopping(): boolean }) {
   const { local, instanceRoot, stopping } = deps;
@@ -48,7 +48,7 @@ export function holderLaunchMessages(deps: { local: InstanceAddress; instanceRoo
         ...(process.platform === 'darwin' && { identityProgram: join(versionRoot, 'bin/process-identity') }),
       };
       if (stopping() || current.closing) throw localFailure('HOST_OFFLINE');
-      const starting = (current.vendor?.start ?? startTree)(challenge, { ...open.header, requestId: challenge.header.requestId }, {
+      const starting = (current.vendor?.start ?? startTreeMod.startTree)(challenge, { ...open.header, requestId: challenge.header.requestId }, {
         instanceRoot, versionRoot, executable: nativeProgram(versionRoot), args: [],
         controlSocket: localIpcPath(dir, 'control.sock'), environment: { RAWDESK_TREE_LAUNCH: JSON.stringify(bootstrap) },
         proxyHeader: requestId => ({ ...(previous?.header ?? challenge.header), requestId }),

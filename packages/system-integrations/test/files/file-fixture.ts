@@ -1,9 +1,9 @@
-import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { afterAll, beforeAll } from 'vitest';
+import { beforeAll } from 'vitest';
 import type { WorkspaceLocation } from '@rawdesk/contracts/work';
 import { createWorkspaceFiles, type PlatformFiles, type Publish } from '../../src/files/conditional.js';
 
@@ -19,14 +19,17 @@ export const platform: PlatformFiles = await import(pathToFileURL(supervisor.res
 const fastPlatform: PlatformFiles = { ...platform, syncDirectory: async () => {} };
 export let versionRoot: string;
 beforeAll(async () => {
+  if (versionRoot && (process.platform !== 'darwin' || existsSync(join(versionRoot, 'bin/rawdesk-file-publish')))) return;
   versionRoot = mkdtempSync(join(tmpdir(), 'rd-workspace-native-'));
+  process.once('exit', () => {
+    try { rmSync(versionRoot, { recursive: true, force: true }); } catch {}
+  });
   if (process.platform !== 'darwin') return;
   mkdirSync(join(versionRoot, 'bin'));
   const repo = fileURLToPath(new URL('../../../../', import.meta.url));
   const { cachedProgram } = await import(pathToFileURL(join(repo, 'apps/supervisor/test/support/approval-programs.ts')).href);
   copyFileSync(cachedProgram(repo, 'rawdesk-file-publish'), join(versionRoot, 'bin/rawdesk-file-publish'));
 });
-afterAll(() => rmSync(versionRoot, { recursive: true, force: true }));
 
 export async function fixture(run: (f: { wide: string; data: string; keys: string; vault: string;
   openFiles(publish?: Publish, filesPlatform?: PlatformFiles): ReturnType<typeof createWorkspaceFiles> }) => Promise<void>, local = holder) {
@@ -37,6 +40,7 @@ export async function fixture(run: (f: { wide: string; data: string; keys: strin
     for (const dir of [data, keys, vault]) mkdirSync(dir);
     function openFiles(publish?: Publish, filesPlatform?: PlatformFiles) {
       const f = createWorkspaceFiles({ instanceRoot: data, holder: local, platform: filesPlatform ?? fastPlatform, versionRoot, protectedRoots: [keys, vault],
+        testSkipSync: true,
         async resolve(ref) {
           if (ref.ownerDeviceId !== local.deviceId || ref.rootId !== 'office' || ref.relativePath !== '.') throw Error('unregistered root');
           return { realPath: wide, identity: { workspace: ref, ...directory(wide) } };

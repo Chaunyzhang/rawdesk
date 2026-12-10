@@ -27,6 +27,7 @@ import { RoundUpdates, type DraftInput } from '../../src/runtime/round-updates.j
 import { worldReaders } from '../../src/runtime/readers.js';
 import { conversationViewer, readWorldView } from '../../src/runtime/world-views.js';
 import { ceo as task11Ceo, editor as task11Editor, owner as task11Owner, world as task11World } from '../support/world.js';
+import { borrowMemoryWorldDb } from '../support/db-pool.js';
 import { header as task11Header, link as task11Link, running as startTask11Running } from '../support/role-commands.js';
 
 const world = { deviceId: 'mac-g11b', instanceId: 'inst-g11b', worldId: 'world-g11b' };
@@ -57,7 +58,7 @@ afterEach(() => {
 });
 
 function createDb(): DatabaseSync {
-  const db = openWorldDatabase({ path: ':memory:', world, testSkipFullfsync: true });
+  const db = borrowMemoryWorldDb(world, false).db;
   openDbs.push(db);
   return db;
 }

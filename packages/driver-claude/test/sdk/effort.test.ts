@@ -5,27 +5,21 @@ import { tmpdir } from 'node:os';
 import { PassThrough } from 'node:stream';
 import type { TreeOutput } from '@rawdesk/contracts/tree';
 import { expect, it, onTestFinished, vi } from 'vitest';
+import * as claudeSdk from '@anthropic-ai/claude-agent-sdk';
 import { attachClaude } from '../../src/reattach.js';
 import { startClaude } from '../../src/sdk.js';
 
 // The real SDK builds the CLI command line. The wrapper only records the argv it spawns with.
-const { queries, notifySpawn, waitForSpawn } = vi.hoisted(() => {
-  const waiters: ((args: string[]) => void)[] = [];
-  return { queries: [] as { close(): void }[],
-    notifySpawn(args: string[]) { waiters.shift()?.(args); },
-    waitForSpawn() { return new Promise<string[]>(resolve => waiters.push(resolve)); },
-  };
-});
-vi.mock('@anthropic-ai/claude-agent-sdk', async importOriginal => {
-  const sdk = await importOriginal<typeof import('@anthropic-ai/claude-agent-sdk')>();
-  return { ...sdk, query: (request: Parameters<typeof sdk.query>[0]) => {
-    const spawn = request.options?.spawnClaudeCodeProcess;
-    const live = sdk.query({ ...request, options: { ...request.options,
-      ...(spawn && { spawnClaudeCodeProcess: (options: Parameters<typeof spawn>[0]) => { notifySpawn(options.args); return spawn(options); } }) } });
-    queries.push(live);
-    return live;
-  } };
-});
+const waiters: ((args: string[]) => void)[] = [];
+const queries: { close(): void }[] = [];
+function waitForSpawn() { return new Promise<string[]>(resolve => waiters.push(resolve)); }
+function wrappedQuery(request: Parameters<typeof claudeSdk.query>[0]) {
+  const spawn = request.options?.spawnClaudeCodeProcess;
+  const live = claudeSdk.query({ ...request, options: { ...request.options,
+    ...(spawn && { spawnClaudeCodeProcess: (options: Parameters<typeof spawn>[0]) => { waiters.shift()?.(options.args); return spawn(options); } }) } });
+  queries.push(live);
+  return live;
+}
 
 const tree = { launchId: 'launch', treeId: 'tree', treeGeneration: 1 };
 const site = { deviceId: 'device', instanceId: 'instance' };
@@ -34,9 +28,7 @@ const header = (requestId: string) => ({ requestId, sender: site, receiver: site
 
 function home() {
   const cwd = mkdtempSync(join(tmpdir(), 'rawdesk-i23-effort-'));
-  vi.stubEnv('HOME', cwd);
-  vi.stubEnv('USERPROFILE', cwd);
-  onTestFinished(() => { vi.unstubAllEnvs(); rmSync(cwd, { recursive: true, force: true }); });
+  onTestFinished(() => { rmSync(cwd, { recursive: true, force: true }); });
   return cwd;
 }
 
@@ -50,7 +42,7 @@ async function launch(selected: { model?: string; reasoningEffort?: string }) {
   const exit = () => { setImmediate(() => events.emit('exit', 0, null)); return true; };
   const child = vi.fn((_options: { args: string[] }) => ({ events, output: output as AsyncIterable<TreeOutput>,
     killed: false, exitCode: null, kill: exit, endInput: async () => { exit(); } }));
-  const session = startClaude({ cwd, configDir: cwd, executable: process.execPath, environment: {}, systemPrompt: 'prompt', ...selected },
+  const session = startClaude({ cwd, configDir: cwd, executable: process.execPath, environment: {}, systemPrompt: 'prompt', ...selected, testQuery: wrappedQuery, testHome: cwd },
     '00000000-0000-4000-8000-000000000023', {
       tree, header, launch: child, acknowledge: async () => {},
       async write(frame) {
@@ -99,7 +91,7 @@ it('reattaches to the running CLI without --model for the official default and w
     let attached: ReturnType<typeof attachClaude> | undefined;
     try {
       const spawnArgs = waitForSpawn();
-      attached = attachClaude({ executable: process.execPath, cwd, systemPrompt: 'prompt', ...(model && { model }) }, 'session', {
+      attached = attachClaude({ executable: process.execPath, cwd, systemPrompt: 'prompt', ...(model && { model }), testQuery: wrappedQuery }, 'session', {
         tree, header, output: output as AsyncIterable<TreeOutput>, write: async () => {}, acknowledge: async () => {},
         detach: async () => { output.end(); }, hasUnreadOutput: () => false,
       }, {

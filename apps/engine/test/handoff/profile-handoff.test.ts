@@ -34,18 +34,12 @@ import { readWorldView } from '../../src/runtime/world-views.js';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
 import { business, ceo, editor, fixture, global as worldScope, host, office, owner, studio, world } from '../support/world.js';
 
-vi.mock('../../src/execution/broker.js', async importOriginal => ({
-  ...(await importOriginal<typeof import('../../src/execution/broker.js')>()),
-  broker: async () => ({}),
-  holder: async () => {},
-}));
-
 function productionToolsJson(f: ReturnType<typeof fixture>, root: string) {
   const read = snapshotReader(f.db);
   const context = sessionReadContext(world, async query => read(query));
   const options = { instance: host, launch: 'tools-probe', buildId: 'b',
     build: { buildId: 'b', version: '0.1.0', platform: process.platform, arch: process.arch }, previous: [],
-    endpoint: { instanceId: host.instanceId, instanceRoot: root } } as unknown as Parameters<typeof worldReaders>[0];
+    endpoint: { instanceId: host.instanceId, instanceRoot: root }, testBroker: async () => ({}) } as unknown as Parameters<typeof worldReaders>[0];
   const control = controls(options, new SharedArrayBuffer(4 + maxControlIdBytes + 64));
   const readers = worldReaders(options, control, {
     finalReader: () => ({
@@ -164,7 +158,8 @@ async function setupPublished(options?: {
   const writer = worldTransactions(f.db, world, checkPlacementWrite);
   const commit = worldCommit(writer, world, owner);
   const clock = { now: 1_000_000 };
-  const placementOptions = { instance: host, launch: 'e', buildId: 'b', endpoint: { instanceRoot: root, instanceId: host.instanceId } };
+  const placementOptions = { instance: host, launch: 'e', buildId: 'b', endpoint: { instanceRoot: root, instanceId: host.instanceId },
+    testBroker: async () => ({}) };
   const placement = worldPlacement({
     db: f.db, writer, commit, options: placementOptions as never, committed: bc, schedule() {}, profilesChanged() {},
     ...(options?.peer && { peer: options.peer }),

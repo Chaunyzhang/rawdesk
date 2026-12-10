@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -9,8 +10,14 @@ import { getValidator } from '@rawdesk/contracts/base/validate';
 import type { DeviceOwnerChallenge, OwnerChallenge } from '@rawdesk/contracts/owner';
 import { localFailure, type LocalEndpoint } from '@rawdesk/device-transport/local';
 import { syncDirectory } from '@rawdesk/process-platform/files';
-import { bindOwnerClient } from '@rawdesk/system-integrations/native-owner/service';
+import * as nativeOwnerService from '@rawdesk/system-integrations/native-owner/service';
 import { cliInstanceAddress } from './tool.js';
+
+const testOwnerEnv = new AsyncLocalStorage<{ RAWDESK_INSTANCE_MODE?: string | undefined }>();
+
+export function runWithTestOwnerEnv<T>(env: { RAWDESK_INSTANCE_MODE?: string | undefined }, fn: () => T): T {
+  return testOwnerEnv.run(env, fn);
+}
 
 const executable = fileURLToPath(new URL('../../../../bin/rawdesk-owner', import.meta.url));
 type Registration = { controlId: string; publicKey: string };
@@ -26,11 +33,14 @@ function nativeClient(endpoint: LocalEndpoint) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     config = { address, kind: address.instanceId === 'prod' ? 'production' : 'test', mode: 'world' };
   }
+  const envStore = testOwnerEnv.getStore();
+  const instanceMode = envStore && Object.hasOwn(envStore, 'RAWDESK_INSTANCE_MODE')
+    ? envStore.RAWDESK_INSTANCE_MODE : process.env.RAWDESK_INSTANCE_MODE;
   if (!getValidator('#/definitions/InstanceConfiguration')(config) || !isDeepStrictEqual(config.address, address) ||
-      (process.env.RAWDESK_INSTANCE_MODE !== undefined && process.env.RAWDESK_INSTANCE_MODE !== config.mode)) {
+      (instanceMode !== undefined && instanceMode !== config.mode)) {
     throw localFailure('INSTANCE_MISMATCH');
   }
-  return bindOwnerClient(config, endpoint.instanceRoot);
+  return nativeOwnerService.bindOwnerClient(config, endpoint.instanceRoot);
 }
 
 async function invoke(endpoint: LocalEndpoint, operation: string, input = ''): Promise<Reply> {

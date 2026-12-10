@@ -5,21 +5,21 @@ import { createSessionTools } from '../../src/mcp/server.js';
 import { observedCapabilities } from '../../src/execution/capabilities.js';
 import { business, world, editor, host, repo } from '../support/world.js';
 import { running } from '../support/role-commands.js';
-import * as transport from '../../src/execution/broker.js';
+import { BrokerNotConnected } from '../../src/execution/broker.js';
 import type { HarnessRequest } from '@rawdesk/command-runtime/harness-ports';
 
-vi.mock('../../src/execution/broker.js', async original => ({ ...await original<typeof transport>(), broker: vi.fn() }));
+const brokerFn = vi.fn();
 it('dispatches the MCP queries to the original role observation and execution holder', async () => {
   const f = running();
   f.report({ ...f.permission, toolName: 'publish' });
   const token = { ...f.round, role: editor, execution: host, tokenDigest: 'fixture', tree: f.session.tree, revoked: false, ...business('a') };
-  const readers = worldReaders({ instance: host } as never, { localOwner: () => false } as never, { finalReader: () => ({
+  const readers = worldReaders({ instance: host, testBroker: brokerFn } as never, { localOwner: () => false } as never, { finalReader: () => ({
     request: ({ request }: { request: HarnessRequest<'occupancy.capabilities'> }) => observedCapabilities(f.db, request, () => true),
   }) } as never);
   const handlers = readTools(readers, { world: () => ({}), signal: new AbortController().signal } as never);
   const tools = createSessionTools(groups, handlers);
   const capacity = { activeTrees: [], queuedLaunchIds: [], execution: host };
-  vi.mocked(transport.broker).mockResolvedValue(capacity);
+  brokerFn.mockResolvedValue(capacity);
   for (const [method, target] of [['occupancy.capacity', host], ['occupancy.capabilities', editor]] as const) {
     const command = { protocolMajor: 1, commandId: 'q', method, target, params: {} };
     expect(tools.byName.get(method.replace('.', '_'))).toBe(method);
@@ -28,8 +28,8 @@ it('dispatches the MCP queries to the original role observation and execution ho
     const result = await tools.call(command, token);
     if (method === 'occupancy.capacity') {
       expect(result).toEqual(capacity);
-      expect(transport.broker).toHaveBeenCalledWith(expect.anything(), { occupancy: { method, target, params: {} } });
-      vi.mocked(transport.broker).mockRejectedValueOnce(new transport.BrokerNotConnected('offline'));
+      expect(brokerFn).toHaveBeenCalledWith(expect.anything(), { occupancy: { method, target, params: {} } }, undefined);
+      brokerFn.mockRejectedValueOnce(new BrokerNotConnected('offline'));
       await expect(tools.call(command, token)).rejects.toMatchObject({ error: { code: 'HOST_OFFLINE', correlationId: 'q' } });
     } else expect(result).toMatchObject({ runtime: { accountRef: f.frame.permit.binding.accountRef }, runtimeSourceRef: 'raw/open',
       features: { open: { state: 'observedOnly' }, preExecutionApproval: { state: 'observedOnly', sourceRef: f.permission.sourceRef } }, subagents: { output: { state: 'unknown' } } });

@@ -14,8 +14,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, onTestFailed, onTestFinished, vi } from 'vitest';
 import { canonicalJson, platformLayout, type InstanceAddress, type RoleAddress, type WireCommandEnvelope, type WorldAddress } from '@rawdesk/contracts/base';
+import type { ProcessIdentity } from '@rawdesk/contracts/tree';
 import { ownerChallengeBytes } from '@rawdesk/contracts/owner';
 import { connectLocal, connectSupervisor, localIpcPath, socketDirectory } from '@rawdesk/device-transport/local';
+import { readProcessSnapshot, sameProcess } from '@rawdesk/process-platform/process-identity';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { business, fixture, studio } from './world.js';
 import { waitCheckpointSettled } from '../remote/two-nodes.js';
@@ -870,7 +872,7 @@ function createLimiter(limit: number) {
 export function liveSuite() {
   let template: Template | undefined;
   let preparing: Promise<Template> | undefined;
-  const bootSlot = createLimiter(1);
+  const bootSlot = createLimiter(4);
   beforeAll(async () => { template = await (preparing = prepareTemplate()); }, 30_000);
   afterAll(async () => {
     const built = template ?? await preparing?.catch(() => undefined);
@@ -1075,8 +1077,13 @@ function liveNodes(p: { world: WorldAddress; w: Site; x: Site; start(site: Site)
       return name && JSON.parse(readFileSync(join(dir, name), 'utf8'));
     },
     inventory: (site: Site = x) => p.readInventory(site.instanceRoot),
-    async live(entry: { agent?: { pid: number }; proxy?: { pid: number } }) {
-      return [entry.agent, entry.proxy].some(process => process && signal(process.pid, 0));
+    async live(entry: { agent?: Partial<ProcessIdentity> & { pid: number }; proxy?: Partial<ProcessIdentity> & { pid: number } }) {
+      const snapshot = await readProcessSnapshot(x.instanceRoot);
+      return [entry.agent, entry.proxy].some(proc => {
+        if (!proc) return false;
+        const current = snapshot.get(proc.pid);
+        return !!current && (proc.startedAtUnixMicros !== undefined ? sameProcess(current, proc as ProcessIdentity) : true);
+      });
     },
     // Restart a whole supervisor with its engine. The world host then reconnects to the executor.
     async restart(site: Site) {

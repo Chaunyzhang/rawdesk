@@ -28,7 +28,7 @@ const sha256 = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex
 
 it('rejects incomplete baselines and reuses the first verified publication after later writes', async () => {
   const root = await mkdtemp(join(tmpdir(), 'rawdesk-baseline-'));
-  const database = { world, path: join(root, 'live.sqlite') };
+  const database = { world, path: join(root, 'live.sqlite'), testSkipSync: true as const };
   const db = openWorldDatabase(database);
   const writer = worldTransactions(db, world);
   let command = 0;

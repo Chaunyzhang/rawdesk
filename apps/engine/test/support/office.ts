@@ -30,6 +30,14 @@ export const wire = (method: string, target: WireCommandEnvelope['target'], para
   ({ protocolMajor: 1, method, target, params, commandId });
 const unused = (): never => { throw new Error('Unexpected fixture service'); };
 
+const builtMain = new URL('../../target/src/main.js', import.meta.url);
+const readerEntry = existsSync(builtMain) ? builtMain : new URL('../../src/main.js', import.meta.url);
+let sharedReaders: ReturnType<typeof createFinalReaders> | undefined;
+process.once('exit', () => { void sharedReaders?.closeFinalReaders(); });
+export function borrowFinalReaders() {
+  return sharedReaders ??= createFinalReaders(readerEntry);
+}
+
 export function office(root: string, world: WorldAddress, other: PeerIdentity, transport: ArtifactTransport & PeerMailTransport) {
   const store = proofWorld(root, world);
   const { options, db, owner, workspace } = store;
@@ -61,7 +69,7 @@ export function office(root: string, world: WorldAddress, other: PeerIdentity, t
   const identity = { workspace, volumeId: String(resolved.dev), fileId: String(resolved.ino) };
   const head = 'a'.repeat(40);
   const artifactStore = createDeliveryStore({ holder: options.instance, root: join(options.endpoint.instanceRoot, 'worlds',
-    'world-' + world.worldId, 'artifacts'), worktrees: {
+    'world-' + world.worldId, 'artifacts'), testSkipSync: true, worktrees: {
     async identify(tree) {
       const st = statSync(sourceRoot, { bigint: true });
       if (tree.checkout.volumeId !== String(st.dev) || tree.checkout.fileId !== String(st.ino) || tree.baseCommit !== head) unused();
@@ -75,14 +83,12 @@ export function office(root: string, world: WorldAddress, other: PeerIdentity, t
   const work = workCommands({ options, world, db, writer, commit, peerArtifacts: artifacts, artifactStore,
     mutations: new Map(Object.entries({ ...assignments, 'conversation.send': peerSendHandler(mail.services) })),
     committed: before, schedule() {}, decisionsChanged() {}, liveControls: new Map() });
-  let readers: ReturnType<typeof createFinalReaders> | undefined;
   let queries: ReturnType<typeof worldReaders> | undefined;
   const context = sessionReadContext(world, async q => snapshotReader(db)(q));
   const getQueries = () => {
     if (queries) return queries;
-    const built = new URL('../../target/src/main.js', import.meta.url);
-    readers = createFinalReaders(existsSync(built) ? built : new URL('../../src/main.js', import.meta.url));
-    queries = worldReaders(options, controls(options, new SharedArrayBuffer(256)), readers);
+    sharedReaders ??= createFinalReaders(readerEntry);
+    queries = worldReaders(options, controls(options, new SharedArrayBuffer(256)), sharedReaders);
     return queries;
   };
   async function call(w: WireCommandEnvelope, caller: AuthenticatedCaller = owner): Promise<any> {
@@ -136,5 +142,5 @@ export function office(root: string, world: WorldAddress, other: PeerIdentity, t
   return { ...store, role, commit, trust, artifacts, mail, call, source, sourceRoot, session,
     reconnect(connectionGeneration: number) { commit('fixture.reconnect', tx => tx.apply(reconnectWorldPeer(tx, { peer: other, connectionGeneration }, { ...other.address, worldId: other.worldId! }))); },
     revoke(token: string) { commit('fixture.revoke', tx => tx.apply(revokeSessionTokens(tx, [token]))); },
-    async close() { state.closing = true; mail.close(); await mail.kick(); before.close(); await readers?.closeFinalReaders(); await store.close(); } };
+    async close() { state.closing = true; mail.close(); await mail.kick(); before.close(); await store.close(); } };
 }

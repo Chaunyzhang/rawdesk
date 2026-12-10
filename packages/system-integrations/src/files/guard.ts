@@ -37,7 +37,7 @@ export interface OpenObject {
 }
 
 export function createPathGuard(instanceRoot: string, extra: readonly string[] = [],
-  hidesStage?: (parent: FileIdentity, name: string) => boolean) {
+  hidesStage?: (parent: FileIdentity, name: string) => boolean, skipSync = false) {
   function isStage(path: string) {
     const name = process.platform === 'linux' ? basename(path) : basename(path).toLowerCase();
     if (!name.startsWith('.rawdesk-')) return false;
@@ -93,7 +93,8 @@ export function createPathGuard(instanceRoot: string, extra: readonly string[] =
     // restarts. Keep object identities only, including birth time for reuse.
     const db = new DatabaseSync(join(directory, 'protected-identities.sqlite'));
     try {
-      db.exec('PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL; PRAGMA fullfsync=ON; CREATE TABLE IF NOT EXISTS zones(id TEXT PRIMARY KEY)');
+      db.exec(skipSync ? 'PRAGMA busy_timeout=5000; PRAGMA synchronous=OFF; PRAGMA journal_mode=MEMORY; CREATE TABLE IF NOT EXISTS zones(id TEXT PRIMARY KEY)'
+        : 'PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL; PRAGMA fullfsync=ON; CREATE TABLE IF NOT EXISTS zones(id TEXT PRIMARY KEY)');
       const insert = db.prepare('INSERT OR IGNORE INTO zones VALUES (?)');
       for (const id of protectedIds) if (!recorded.has(id)) insert.run(id);
       recorded = new Set(db.prepare('SELECT id FROM zones').all().map(row => String(row.id)));

@@ -1,9 +1,9 @@
 import { execFile, fork } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
+import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
 import { createServer, type Socket } from 'node:net';
-import { tmpdir } from 'node:os';
+import { endianness, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
@@ -94,6 +94,8 @@ it.skipIf(process.platform !== 'darwin')('configures and reads wakeups through t
   let dispatch: ReturnType<typeof createServer> | undefined;
   let socketRoot: string | undefined;
   let dbWatcher: FSWatcher | undefined;
+  let walWatcher: FSWatcher | undefined;
+  let walNotifier: { stale: () => boolean; schedule: () => void; dispose: () => void } | undefined;
   let stopActivityStream: (() => Promise<void>) | undefined;
   try {
     mkdirSync(bin, { recursive: true });
@@ -127,8 +129,9 @@ it.skipIf(process.platform !== 'darwin')('configures and reads wakeups through t
 
     const supervisor = { endpointFor: () => registration, children: new Map() };
     const onError = (error: unknown) => holderErrors.push(String(error));
+    let disposing: Promise<void> | undefined;
     const services = { instanceRoot: root, versionRoot: root, local: instance, sockets: socketPath, hosts,
-      writers: new Map(), transfers: new Map(), stopping: () => false, supervisor, resolvingSeats: new Set(),
+      writers: new Map(), transfers: new Map(), stopping: () => !!disposing, supervisor, resolvingSeats: new Set(),
       development: undefined, onError, retire() {}, writerCall: async () => { throw Error('Unexpected writer handoff'); },
       tools: { forgetHost() {}, adopt() {}, closeToolReports() {} } };
     const { releaseSeatTree, treeControl, holder } = hostTrees(services);
@@ -138,14 +141,13 @@ it.skipIf(process.platform !== 'darwin')('configures and reads wakeups through t
     const serve = hostDispatch({ ...services, key, releaseSeatTree, recordHost, serveHost, handlers: new Map(Object.entries({
       ...dispatchControls(services), holder, treeControl,
     })) });
-    let disposing: Promise<void> | undefined;
     const dispose = (recordErrors: boolean) => {
       if (disposing) return disposing;
       disposing = (async () => {
         async function cleanup(action: () => unknown) {
           try { await action(); } catch (error) { if (recordErrors) failures.push(error); }
         }
-        await cleanup(async () => { dbWatcher?.close(); });
+        await cleanup(async () => { dbWatcher?.close(); walWatcher?.close(); walNotifier?.dispose(); });
         await cleanup(async () => { await stopActivityStream?.(); });
         await cleanup(async () => {
           if (engine?.exitCode === null && engine.signalCode === null) {
@@ -250,6 +252,10 @@ it.skipIf(process.platform !== 'darwin')('configures and reads wakeups through t
     const status = (target: RoleAddress, params: WakeStatusParams, token?: string) =>
       cli<WakeStatus>(['wakeups', 'status'], target, params, token ? { token } : {});
     const occupancy = (role: RoleAddress) => cli<OccupancyStatus>(['occupancy', 'status'], role, {});
+    const directStatus = (target: RoleAddress, params: WakeStatusParams) =>
+      client.query({ protocolMajor: 1, commandId: randomUUID(), method: 'wakeups.status', target, params }) as Promise<WakeStatus>;
+    const directOccupancy = (role: RoleAddress) =>
+      client.query({ protocolMajor: 1, commandId: randomUUID(), method: 'occupancy.status', target: role, params: {} }) as Promise<OccupancyStatus>;
     let eventSeq = 0;
     const waiters = new Set<() => void>();
     const bump = () => {
@@ -257,7 +263,85 @@ it.skipIf(process.platform !== 'darwin')('configures and reads wakeups through t
       for (const wake of [...waiters]) wake();
     };
     engine.once('exit', bump);
-    dbWatcher = watch(dirname(macOSLayout.worldDatabase(root, world.worldId)), bump);
+    const worldDb = macOSLayout.worldDatabase(root, world.worldId);
+    const wal = worldDb + '-wal';
+    const shm = worldDb + '-shm';
+    let walTimer: ReturnType<typeof setTimeout> | undefined;
+    let notifiedBytes = -1;
+    const isWalPending = (): boolean => {
+      let walFd: number | undefined;
+      let shmFd: number | undefined;
+      try {
+        const walSize = statSync(wal).size;
+        if (walSize < 32) return false;
+        walFd = openSync(wal, 'r');
+        const hdr = Buffer.allocUnsafe(24);
+        if (readSync(walFd, hdr, 0, 24, 0) < 24) return false;
+        const pageSize = hdr.readUInt32BE(8);
+        if (!pageSize) return false;
+        const stride = pageSize + 24;
+        if ((walSize - 32) % stride !== 0) return true;
+        const frames = (walSize - 32) / stride;
+        if (frames <= 0) return false;
+        const salt1 = hdr.readUInt32BE(16), salt2 = hdr.readUInt32BE(20);
+        const fhdr = Buffer.allocUnsafe(16);
+        if (readSync(walFd, fhdr, 0, 16, 32 + (frames - 1) * stride) < 16) return false;
+        if (fhdr.readUInt32BE(8) !== salt1 || fhdr.readUInt32BE(12) !== salt2) return false;
+        if (fhdr.readUInt32BE(4) === 0) return false;
+        shmFd = openSync(shm, 'r');
+        const shdr = Buffer.allocUnsafe(20);
+        if (readSync(shmFd, shdr, 0, 20, 0) < 20) return false;
+        const mxFrame = endianness() === 'BE' ? shdr.readUInt32BE(16) : shdr.readUInt32LE(16);
+        return mxFrame < frames;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
+        throw err;
+      } finally {
+        if (walFd !== undefined) closeSync(walFd);
+        if (shmFd !== undefined) closeSync(shmFd);
+      }
+    };
+    const publishWal = () => {
+      notifiedBytes = existsSync(wal) ? statSync(wal).size : -1;
+      bump();
+    };
+    walNotifier = {
+      schedule: () => {
+        if (disposing) return;
+        if (!isWalPending()) {
+          if (walTimer) { clearTimeout(walTimer); walTimer = undefined; }
+          publishWal();
+          return;
+        }
+        if (walTimer) return;
+        const poll = () => {
+          walTimer = undefined;
+          if (disposing) return;
+          if (!isWalPending()) {
+            publishWal();
+            return;
+          }
+          walTimer = setTimeout(poll, 4).unref(); // test-rules: allow 外部状态轮询：等待跨进程 SQLite F_FULLFSYNC 写入 wal-index
+        };
+        poll();
+      },
+      stale: () => (existsSync(wal) ? statSync(wal).size : -1) !== notifiedBytes || isWalPending(),
+      dispose: () => { if (walTimer) { clearTimeout(walTimer); walTimer = undefined; } },
+    };
+    const attachWalWatch = () => {
+      if (disposing || walWatcher || !existsSync(wal)) return;
+      walWatcher = watch(wal, { persistent: false }, eventType => {
+        walNotifier?.schedule();
+        if (eventType === 'rename') {
+          walWatcher?.close();
+          walWatcher = undefined;
+          setImmediate(attachWalWatch);
+        }
+      });
+      walWatcher.on('error', () => { walWatcher?.close(); walWatcher = undefined; });
+    };
+    dbWatcher = watch(dirname(worldDb), () => { attachWalWatch(); walNotifier?.schedule(); });
+    attachWalWatch();
     const sub = client.subscribe({ protocolMajor: 1, commandId: randomUUID(), method: 'activity.subscribe',
       target: world, params: { after: { commitSequence: 0, atCommitEnd: true } } })[Symbol.asyncIterator]();
     let streamClosed = false;
@@ -284,6 +368,7 @@ it.skipIf(process.platform !== 'darwin')('configures and reads wakeups through t
         try { return await assert(); }
         catch (error) {
           if (engine?.exitCode !== null || engine.signalCode !== null) throw error;
+          if (walNotifier?.stale()) walNotifier.schedule();
           if (eventSeq === seen) {
             await new Promise<void>(resolve => {
               const wake = () => { waiters.delete(wake); resolve(); };
@@ -300,8 +385,7 @@ it.skipIf(process.platform !== 'darwin')('configures and reads wakeups through t
     }
     const vendorInputs = () => vendorRounds().flatMap(round => round.body.inputs);
     async function dispatched(role: RoleAddress, filters: WakeStatusParams, evidence: Partial<WakeOccurrence>) {
-      const occurrence = await until(async () => {
-        const view = await status(role, filters);
+      const checkOccurrence = (view: WakeStatus, occState: OccupancyStatus) => {
         expect(view.occurrences).toHaveLength(1);
         const occurrence = view.occurrences[0]!;
         expect(occurrence).toMatchObject({ ...evidence, status: 'dispatched', round: { role }, inputPosition: 0 });
@@ -313,11 +397,14 @@ it.skipIf(process.platform !== 'darwin')('configures and reads wakeups through t
             ...(occurrence.prompt !== undefined && { prompt: occurrence.prompt }),
             ...(reason !== undefined && { reason }) }),
         ]);
-        expect((await occupancy(role)).attempt).toMatchObject({
+        expect(occState.attempt).toMatchObject({
           binding: { round: occurrence.round }, terminalSourceId: expect.any(String),
         });
         return occurrence;
-      });
+      };
+      const polled = await until(async () => checkOccurrence(await directStatus(role, filters), await directOccupancy(role)));
+      const occurrence = checkOccurrence(await status(role, filters), await occupancy(role));
+      expect(occurrence).toEqual(polled);
       expect((await status(role, { occurrenceId: occurrence.occurrenceId })).occurrences).toEqual([occurrence]);
       // #18: scheduled and wait-triggered turns both report into the role's owner chat.
       const reports = await cli<ConversationSnapshot>(['conversation', 'read'], role, { conversationId: 'owner/' + role.roleId });
@@ -337,15 +424,16 @@ it.skipIf(process.platform !== 'darwin')('configures and reads wakeups through t
     async function begin(conversationId: string, causeId: string) {
       await openConversation(conversationId);
       await post(conversationId, conversationId + '-first', causeId, true);
-      return until(async () => {
+      await until(async () => {
         expect(vendorInputs().some(input => input.messageId === conversationId + '-first')).toBe(true);
-        const active = (await occupancy(leader)).attempt;
-        expect(active).toMatchObject({ state: 'inRound' });
-        const token = [...hosts.values()].find(host => host.seat.role.roleId === leader.roleId &&
-          host.tree.launchId === active?.tree?.launchId)?.environment.RAWDESK_SESSION_TOKEN;
-        expect(token).toBeTruthy();
-        return { round: active!.binding.round, token: token! };
+        expect((await directOccupancy(leader)).attempt).toMatchObject({ state: 'inRound' });
       });
+      const active = (await occupancy(leader)).attempt;
+      expect(active).toMatchObject({ state: 'inRound' });
+      const token = [...hosts.values()].find(host => host.seat.role.roleId === leader.roleId &&
+        host.tree.launchId === active?.tree?.launchId)?.environment.RAWDESK_SESSION_TOKEN;
+      expect(token).toBeTruthy();
+      return { round: active!.binding.round, token: token! };
     }
 
     const expiredRound = await begin('deadline', 'trigger');
@@ -367,14 +455,15 @@ it.skipIf(process.platform !== 'darwin')('configures and reads wakeups through t
     clock('2026-11-01T08:36:00Z');
     // Replaying the receipt also kicks the scan after the clock moves past the due time.
     expect(await createRule()).toEqual(creation);
-    const due = await until(async () => {
-      const view = await status(pm, { ruleId: rule.ruleId });
+    const checkDue = (view: WakeStatus) => {
       expect(view.pauseReason).toBe('Role dispatch paused');
       expect(view.occurrences).toMatchObject([{ status: 'pending', scheduledAt: '2026-11-01T01:35:00-07:00', prompt: rule.prompt }]);
       expect(view.occurrences[0]?.round).toBeUndefined();
       expect(vendorInputs()).toMatchObject([{ messageId: 'deadline-first' }]);
       return view.occurrences[0]!;
-    });
+    };
+    await until(async () => checkDue(await directStatus(pm, { ruleId: rule.ruleId })));
+    const due = checkDue(await status(pm, { ruleId: rule.ruleId }));
     expect(await cli(['occupancy', 'resume'], pm, {}, { version: 1 })).toMatchObject({ status: 'applied' });
     const scheduled = await dispatched(pm, { ruleId: rule.ruleId }, { kind: 'schedule', ruleVersion: 4, receipt: due.receipt });
     expect(await cli(['wakeups', 'remove'], pm, { ruleId: rule.ruleId }, { version: 4, token: scheduleToken }))
@@ -419,10 +508,13 @@ it.skipIf(process.platform !== 'darwin')('configures and reads wakeups through t
     });
     const duplicate = await post('answers', 'answers-duplicate', 'first', false);
     await until(async () => {
-      const view = await status(leader, { waitId: 'answers' });
+      const view = await directStatus(leader, { waitId: 'answers' });
       expect(view).toMatchObject({ waits: [{ status: 'pending', seenSources: ['first'], missingSources: ['second'] }], occurrences: [] });
       expect(view.waits[0]!.seenThrough).toBeGreaterThanOrEqual(duplicate.commitSequence);
     });
+    const afterDup = await status(leader, { waitId: 'answers' });
+    expect(afterDup).toMatchObject({ waits: [{ status: 'pending', seenSources: ['first'], missingSources: ['second'] }], occurrences: [] });
+    expect(afterDup.waits[0]!.seenThrough).toBeGreaterThanOrEqual(duplicate.commitSequence);
     await post('answers', 'answers-second', 'second', false);
     const satisfied = await dispatched(leader, { waitId: 'answers' }, { kind: 'wait', reason: 'Waiting condition satisfied' });
     const completed = await status(leader, { waitId: 'answers' });
@@ -447,12 +539,14 @@ it.skipIf(process.platform !== 'darwin')('configures and reads wakeups through t
     expect(await subscribe()).toEqual(subscription);
     expect(await cli(['wakeups', 'update'], pm, { kind: 'source', active: true, source }, { version: firstPage.sources[0]!.version }))
       .toMatchObject({ status: 'applied' });
-    const secondPage = await until(async () => {
-      const view = await status(pm, { sourceId: source.sourceId });
+    await until(async () => {
+      const view = await directStatus(pm, { sourceId: source.sourceId });
       expect(view.sources).toMatchObject([{ cursor: 2 }]);
       expect(view.occurrences).toEqual([fromSource]);
-      return view;
     });
+    const secondPage = await status(pm, { sourceId: source.sourceId });
+    expect(secondPage.sources).toMatchObject([{ cursor: 2 }]);
+    expect(secondPage.occurrences).toEqual([fromSource]);
     expect(await cli(['wakeups', 'remove'], pm, { sourceId: source.sourceId }, { version: secondPage.sources[0]!.version }))
       .toMatchObject({ status: 'applied' });
     expect(vendorInputs().flatMap(input => input.occurrenceId ? [input.occurrenceId] : []).sort())

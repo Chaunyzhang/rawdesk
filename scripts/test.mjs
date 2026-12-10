@@ -1,10 +1,11 @@
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, readFileSync, statSync } from 'node:fs';
-import { isAbsolute, join, posix, relative, sep } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
 import { configDefaults } from 'vitest/config';
-import { createVitest, startVitest } from 'vitest/node';
-import { activeProjects, buildTestFixtures, buildTypeScript, cargo, fixtureNames, root, run } from './build.mjs';
+import { BaseSequencer, createVitest, startVitest } from 'vitest/node';
+import { activeProjects, buildTestFixtures, buildTypeScript, cargo, cargoAsync, fixtureNames, root, run } from './build.mjs';
 import {
   allPureLogicTests, buildReverseImportGraph, commonChecks, commonTests, isDocFile, isProcessSliceTest,
   isPureLogicTest, isRootBuildConfig, isStageTest, isWorkspaceTestFile, mailboxSliceTest, selectProjects,
@@ -241,6 +242,123 @@ function logSelectedFiles(entries, cargoFiles) {
   );
 }
 
+const heavyLogicHints = new Map([
+  ['apps/supervisor/test/performance/small-db-proofs.test.ts', 1350],
+  ['apps/supervisor/test/hosts/peer-admission.test.ts', 1100],
+  ['apps/engine/test/attachments/attachments.test.ts', 770],
+  ['apps/engine/test/runtime/build-handoff.test.ts', 710],
+  ['apps/engine/test/assignments/final-reader-wiring.test.ts', 620],
+  ['apps/engine/test/handoff/summary.test.ts', 570],
+  ['packages/command-runtime/test/mailbox/peer-mail.test.ts', 560],
+  ['apps/engine/test/attachments/upload.test.ts', 550],
+  ['apps/supervisor/test/workspaces/workspace-files.test.ts', 530],
+  ['packages/system-integrations/test/worktrees/worktree-holder.test.ts', 480],
+  ['apps/engine/test/remote/peer-round.test.ts', 460],
+  ['packages/system-integrations/test/files/file-exchange.test.ts', 455],
+  ['apps/supervisor/test/agents/executor-startup.test.ts', 435],
+  ['apps/supervisor/test/install/first-install.test.ts', 430],
+  ['apps/supervisor/test/hosts/process-identity.test.ts', 415],
+  ['apps/engine/test/handoff/peer-placement.test.ts', 380],
+  ['apps/supervisor/test/hosts/executor-rpc.test.ts', 355],
+  ['apps/engine/test/wakeups/triggers.test.ts', 350],
+  ['apps/supervisor/test/performance/scheduling-and-load.test.ts', 345],
+  ['apps/engine/test/performance/first-page-and-delivery-work.test.ts', 335],
+  ['apps/engine/test/handoff/summary-room-placement.test.ts', 330],
+  ['apps/supervisor/test/pairing/trust.test.ts', 325],
+  ['packages/command-runtime/test/approvals/managed-action.test.ts', 320],
+  ['apps/engine/test/mailbox/peer-mail.test.ts', 320],
+  ['apps/engine/test/organization/organization.test.ts', 310],
+  ['apps/supervisor/test/capacity/allocation.test.ts', 305],
+]);
+
+function ensureCompileCache() {
+  if (process.env.NODE_COMPILE_CACHE) return;
+  const cacheDir = join(tmpdir(), 'rawdesk-vitest-compile-cache');
+  mkdirSync(cacheDir, { recursive: true });
+  process.env.NODE_COMPILE_CACHE = cacheDir;
+}
+
+function classifyLogicProjects(files, setupFiles, exclude, maxWorkers) {
+  const sourceCache = new Map();
+  const readSource = file => {
+    let text = sourceCache.get(file);
+    if (text !== undefined) return text;
+    try { text = readFileSync(file, 'utf8'); } catch { text = ''; }
+    sourceCache.set(file, text);
+    return text;
+  };
+  const testClosureText = entry => {
+    const seen = new Set();
+    const stack = [resolve(root, entry)];
+    let combined = '';
+    while (stack.length) {
+      const file = stack.pop();
+      if (seen.has(file)) continue;
+      seen.add(file);
+      const text = readSource(file);
+      combined += '\n' + text;
+      const dir = dirnameRelative(file);
+      for (const match of text.matchAll(/['"`]((?:\.{1,2}\/|test\/)[^'"`\n]+?)['"`]/g)) {
+        const raw = match[1];
+        if (!raw.startsWith('.')) continue;
+        const base = resolve(dir, raw);
+        for (const candidate of [base, base.replace(/\.js$/, '.ts'), base + '.ts']) {
+          if (existsSync(candidate) && candidate.includes('/test/')) stack.push(candidate);
+        }
+      }
+    }
+    return combined;
+  };
+  function dirnameRelative(file) {
+    const i = file.lastIndexOf(sep);
+    return i >= 0 ? file.slice(0, i) : root;
+  }
+
+  const isoForks = new Set();
+  const envForks = new Set();
+  const isoThreads = new Set();
+  for (const rel of files) {
+    const text = testClosureText(rel);
+    const needsForks = rel.endsWith('receipt-index.test.ts');
+    const needsEnv = /\bvi\.(stubEnv|unstubAllEnvs)\b/.test(text);
+    const needsMockIso = /\bvi\.(mock|doMock|unmock|resetModules|importActual|stubGlobal|unstubAllGlobals)\b/.test(text)
+      || rel === 'packages/contracts/test/validation/validation.test.ts';
+    if (needsForks || (needsEnv && needsMockIso)) isoForks.add(rel);
+    else if (needsEnv) envForks.add(rel);
+    else if (needsMockIso) isoThreads.add(rel);
+  }
+
+  class LptSequencer extends BaseSequencer {
+    async sort(specs) {
+      return [...specs].sort((a, b) => {
+        const ra = portable(a.moduleId);
+        const rb = portable(b.moduleId);
+        const ha = heavyLogicHints.get(ra) ?? (ra.startsWith('apps/') ? 100 : 10);
+        const hb = heavyLogicHints.get(rb) ?? (rb.startsWith('apps/') ? 100 : 10);
+        if (ha !== hb) return hb - ha;
+        return ra.localeCompare(rb);
+      });
+    }
+  }
+
+  const workerOption = maxWorkers !== undefined ? { maxWorkers } : {};
+  const projectConfig = (name, include, pool, isolate) => ({
+    test: { name, include, exclude, pool, isolate, setupFiles, ...workerOption, sequence: { sequencer: LptSequencer } },
+    esbuild: { sourcemap: false, target: 'node24' },
+  });
+  const list = files;
+  const isoForkFiles = list.filter(f => isoForks.has(f));
+  const envForkFiles = list.filter(f => envForks.has(f));
+  const isoThreadFiles = list.filter(f => isoThreads.has(f));
+  const cleanFiles = list.filter(f => !isoForks.has(f) && !envForks.has(f) && !isoThreads.has(f));
+  return [
+    isoForkFiles.length && projectConfig('iso-forks', isoForkFiles, 'forks', true),
+    envForkFiles.length && projectConfig('env-forks', envForkFiles, 'forks', false),
+    isoThreadFiles.length && projectConfig('iso-threads', isoThreadFiles, 'threads', true),
+    cleanFiles.length && projectConfig('clean', cleanFiles, 'threads', false),
+  ].filter(Boolean);
+}
+
 async function staticChecks() {
   for (const [program, args] of commonChecks) {
     await new Promise((done, reject) => {
@@ -316,12 +434,18 @@ async function runB(values) {
     const cases = {};
     for (const { b } of fields) (cases[b.path] ??= []).push(b);
     const groups = { common: [], selected: [], field: [] };
+    ensureCompileCache();
+    const envWorkers = process.env.VITEST_MAX_WORKERS ? Number(process.env.VITEST_MAX_WORKERS) : undefined;
+    const logicInclude = [...new Set([...commonSet, ...selectedLogic, ...fields.map(row => row.b.path)])];
+    const logicExclude = [...configDefaults.exclude, stageTests, ...(noSlice ? [sliceTests, dispatchSlice, mailboxSliceTest] : [])];
+    const logicSetup = [join(root, catalogDir, 'assertion-count.mjs')];
+    const logicProjects = classifyLogicProjects(logicInclude, logicSetup, logicExclude, envWorkers);
     await timed('summary', async () => {
       ctx = await createVitest('test', {
         root, run: true, watch: false,
-        include: [...new Set([...commonSet, ...selectedLogic, ...fields.map(row => row.b.path)])],
-        exclude: [...configDefaults.exclude, stageTests, ...(noSlice ? [sliceTests, dispatchSlice, mailboxSliceTest] : [])],
-        setupFiles: [join(root, catalogDir, 'assertion-count.mjs')], provide: { fieldRoot: root, fieldCases: cases },
+        ...(envWorkers !== undefined && { maxWorkers: envWorkers }),
+        setupFiles: logicSetup, provide: { fieldRoot: root, fieldCases: cases },
+        projects: logicProjects,
       });
       await ctx.init();
       for (const spec of await ctx.globTestSpecifications()) {
@@ -342,8 +466,9 @@ async function runB(values) {
 
     for (const part of ['common', 'selected', 'field']) {
       await timed(part, async () => {
-        // Static checks can use the time while the mailbox and replay tests run.
+        // Static checks and Rust unit tests can use idle cores while the 2-worker Vitest logic tests run.
         const checks = part === 'common' ? staticChecks().catch(error => errors.push(error.message)) : undefined;
+        const cargoRun = part === 'selected' && runCargo ? cargoAsync('test').catch(error => errors.push(error.message)) : undefined;
         try {
           const specs = groups[part];
           let filesCount = specs.length;
@@ -373,8 +498,7 @@ async function runB(values) {
             } finally { await sliceCtx.close(); }
           }
           if (filesCount) console.log(part + ' files=' + filesCount + ' completedCases=' + completed);
-        } finally { await checks; }
-        if (part === 'selected' && runCargo) cargo('test');
+        } finally { await Promise.all([checks, cargoRun]); }
       }).catch(error => errors.push(part + ' ' + error.message));
     }
     await timed('summary', () => checkFieldResults(fields, results)).catch(error => errors.push(error.message));
@@ -407,13 +531,17 @@ async function main() {
   if (!built) buildTypeScript(projects);
   if (full) buildTestFixtures();
   if (!stage && !common) for (const [program, args] of commonChecks) run(program, args);
+  ensureCompileCache();
+  const envWorkers = process.env.VITEST_MAX_WORKERS ? Number(process.env.VITEST_MAX_WORKERS) : undefined;
   const include = stage ? projects.map(dir => portable(dir) + '/test/' + stageTests)
     : common ? [...commonTests, localProof] : [...projects.map(dir => pattern(portable(dir))), localProof, 'scripts/test/field-regressions/*.slice.test.ts'];
   const exclude = [...configDefaults.exclude, ...(stage ? [] : [stageTests])];
-  const vitest = options => startVitest('test', [], { root, run: true, watch: false, ...options });
+  const vitest = options => startVitest('test', [], { root, run: true, watch: false, ...(envWorkers !== undefined && { maxWorkers: envWorkers }), ...options });
   let checkError;
   const checks = common ? staticChecks().catch(error => { checkError = error; }) : undefined;
-  if (full && !process.env.VITEST_MAX_WORKERS) {
+  if (common) {
+    await vitest({ projects: classifyLogicProjects(include, [], exclude, envWorkers) });
+  } else if (full && !process.env.VITEST_MAX_WORKERS) {
     // Without VITEST_MAX_WORKERS Vitest uses one worker per core, less one. Logic files keep that default; files that
     // start engines, hosts and proxies (*.slice.test.ts and test/slice-*/) then run on 2 workers, the
     // count every pipeline gate uses for slices on a shared 15-core Mac. One per core overloads the machine.

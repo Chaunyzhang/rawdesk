@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { RegisteredAccount } from '@rawdesk/contracts/harness';
 import type { FrameHeader, InstanceAddress, ProcessIdentity, TreeIdentityReport, TreeRef } from '@rawdesk/contracts/tree';
-import { readProcessSnapshot, verifyTreeIdentity } from '@rawdesk/process-platform/process-identity';
+import * as processIdentity from '@rawdesk/process-platform/process-identity';
 import { challengeTree } from './control.js';
 import {
   deviceInventoryRoot, instanceInventoryRoot, inventoryKey, processIsLive, publishRecord, readLaunch, readRecord,
@@ -20,7 +20,12 @@ export type LocalInventory = {
   execution: InstanceAddress;
   bootId: string;
   processes?(): Promise<ReadonlyMap<number, ProcessIdentity>>;
+  testInProcessLock?: boolean;
 };
+
+function lockOpts(local: LocalInventory) {
+  return local.testInProcessLock ? { versionRoot: local.versionRoot, inProcess: true } : local.versionRoot;
+}
 
 export type ReconnectProof = {
   binding: Parameters<typeof reconnectTree>[2];
@@ -28,7 +33,7 @@ export type ReconnectProof = {
 };
 
 export function snapshot(local: LocalInventory) {
-  return local.processes?.() ?? readProcessSnapshot(local.versionRoot);
+  return local.processes?.() ?? processIdentity.readProcessSnapshot(local.versionRoot);
 }
 
 export async function directoryIdentity(path: string) {
@@ -49,7 +54,7 @@ export async function withAccountConfiguration<T>(local: LocalInventory, account
     await bindSubscription(local, registration.driverId, source);
   }
   const key = inventoryKey([local.execution.deviceId, registration.driverId, ...source]);
-  return withInventoryLock(join(root, 'account-configuration', key), change, local.versionRoot);
+  return withInventoryLock(join(root, 'account-configuration', key), change, lockOpts(local));
 }
 
 export function subscriptionDirectory(instanceRoot: string, execution: InstanceAddress, driverId: string) {
@@ -62,9 +67,9 @@ export async function bindSubscription(local: LocalInventory, driverId: string, 
   await withInventoryLock(directory, async () => {
     const file = join(directory, 'source.json');
     const selected = await readRecord<typeof source>(file);
-    if (!selected) await publishRecord(file, source);
+    if (!selected) await publishRecord(file, source, false, Boolean(local.testInProcessLock));
     else if (!isDeepStrictEqual(selected, source)) throw new Error('This device already has an ' + driverId + ' subscription source');
-  }, local.versionRoot);
+  }, lockOpts(local));
 }
 
 export type ColdMilestone =
@@ -120,7 +125,7 @@ export class ColdStarts {
     const rootIdentity = await directoryIdentity(sharedRoot);
     const launchFile = this.launchFile(execution, tree.launchId);
     const { entry } = await publishRecord<ColdLaunch>(launchFile,
-      { tree, execution, driverId, rootIdentity, phase: 'queued', bootId, evidence: [] }, true);
+      { tree, execution, driverId, rootIdentity, phase: 'queued', bootId, evidence: [] }, true, Boolean(this.local.testInProcessLock));
     if (entry.driverId !== driverId || !isDeepStrictEqual(entry.tree, tree) || !isDeepStrictEqual(entry.rootIdentity, rootIdentity)) {
       throw new Error('Cold-start launch identity differs');
     }
@@ -140,7 +145,7 @@ export class ColdStarts {
           const ended = await this.ended(current);
           if (ended) {
             const updated = { ...current, phase: ended === 'unstarted' ? 'queued' : 'exited' } as const;
-            await publishRecord(file, updated);
+            await publishRecord(file, updated, false, Boolean(this.local.testInProcessLock));
             await unlink(holderFile);
             if (file === launchFile) launch = updated;
           } else if (file === launchFile) {
@@ -154,10 +159,10 @@ export class ColdStarts {
       const supervisor = (await snapshot(this.local)).get(process.pid);
       if (!supervisor) throw new Error('Cannot establish supervisor process identity');
       const reserved = { ...launch, bootId, supervisor, phase: 'reserved' } as const;
-      await publishRecord(holderFile, { execution, tree });
-      await publishRecord(launchFile, reserved);
+      await publishRecord(holderFile, { execution, tree }, false, Boolean(this.local.testInProcessLock));
+      await publishRecord(launchFile, reserved, false, Boolean(this.local.testInProcessLock));
       return { kind: 'start', launch: reserved } as const;
-    }, this.local.versionRoot);
+    }, lockOpts(this.local));
   }
 
   private async ended(launch: ColdLaunch) {
@@ -205,9 +210,9 @@ export class ColdStarts {
       const current = (await this.read(launch.tree.launchId))!;
       const updated = await finish(current);
       if (!updated) return;
-      await publishRecord(this.launchFile(launch.execution, launch.tree.launchId), updated);
+      await publishRecord(this.launchFile(launch.execution, launch.tree.launchId), updated, false, Boolean(this.local.testInProcessLock));
       await unlink(holderFile);
-    }, this.local.versionRoot);
+    }, lockOpts(this.local));
   }
 
   private async recordEarlyExit(launch: ColdLaunch, entry: InventoryEntry, header: FrameHeader) {
@@ -224,7 +229,7 @@ export class ColdStarts {
     if (!response?.agent) return;
     const { agent, ...proxyReport } = response;
     const processes = await snapshot(this.local);
-    if (!verifyTreeIdentity(processes, recordedIdentity(entry), request, proxyReport) ||
+    if (!processIdentity.verifyTreeIdentity(processes, recordedIdentity(entry), request, proxyReport) ||
         agent.parentPid !== proxy.pid || processIsLive(processes, agent)) return;
 
     await this.finishHolder(launch, async current => {
@@ -232,7 +237,7 @@ export class ColdStarts {
       const latest = await readLaunch(this.local.instanceRoot, entry.tree.launchId);
       if (!latest || !isDeepStrictEqual({ ...latest, agent: undefined }, { ...entry, agent: undefined }) ||
           (latest.agent && !isDeepStrictEqual(latest.agent, agent))) return;
-      await saveEntry(this.local.instanceRoot, { ...latest, agent }, false);
+      await saveEntry(this.local.instanceRoot, { ...latest, agent }, false, Boolean(this.local.testInProcessLock));
       return { ...current, phase: 'exited' };
     });
   }
@@ -254,7 +259,7 @@ export class ColdStarts {
       throw error;
     });
     if (!verified.agent) throw new Error('Cannot establish official process identity');
-    if (!entry.agent) await saveEntry(this.local.instanceRoot, { ...entry, agent: verified.agent }, false);
+    if (!entry.agent) await saveEntry(this.local.instanceRoot, { ...entry, agent: verified.agent }, false, Boolean(this.local.testInProcessLock));
     return verified;
   }
 
@@ -275,10 +280,10 @@ export class ColdStarts {
           ('sourceRef' in milestone && !milestone.sourceRef) ||
           (milestone.phase === 'sessionReady' && !milestone.vendorSessionId)) throw new Error('Cold-start milestone does not match its holder');
       const updated = { ...current, phase: milestone.phase, evidence: [...current.evidence, milestone] };
-      await publishRecord(this.launchFile(current.execution, launchId), updated);
+      await publishRecord(this.launchFile(current.execution, launchId), updated, false, Boolean(this.local.testInProcessLock));
       if (updated.phase === 'ready') await unlink(holderFile);
       return updated;
-    }, this.local.versionRoot);
+    }, lockOpts(this.local));
   }
 
   private waitForHolder(directory: string, signal?: AbortSignal) {
@@ -313,7 +318,7 @@ export class ColdStarts {
       await unlink(launchFile).catch(error => {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       });
-    }, this.local.versionRoot);
+    }, lockOpts(this.local));
   }
 
   // Model discovery probes on agy must serialize against managed cold starts on the same shared state root.
@@ -351,7 +356,7 @@ export class ColdStarts {
               if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
             });
           }
-        }, this.local.versionRoot).catch(() => {});
+        }, lockOpts(this.local)).catch(() => {});
       }
     }
   }

@@ -31,8 +31,11 @@ export async function holder<K extends keyof Holder>(options: Start, method: K, 
 }
 export class BrokerNotConnected extends Error {}
 
-export async function broker<T>(options: Start, payload: object, signal?: AbortSignal): Promise<T> {
+export type TestBroker = (options: Start, payload: object, signal?: AbortSignal) => Promise<unknown>;
+
+export async function broker<T>(options: Start & { testBroker?: TestBroker }, payload: object, signal?: AbortSignal): Promise<T> {
   if (signal?.aborted) throw new BrokerNotConnected('Dispatch was cancelled before connect', { cause: signal.reason });
+  if (options.testBroker) return await options.testBroker(options, payload, signal) as T;
   const socket = connectWithSignal({ path: localIpcPath(socketDirectory(options.endpoint), 'dispatch-' + options.launch + '.sock') }, signal);
   try {
     try { await once(socket, 'connect'); }

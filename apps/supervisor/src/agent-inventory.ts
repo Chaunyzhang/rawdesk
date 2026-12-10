@@ -57,7 +57,7 @@ function buildModelCapacities(declared: Record<string, DeclaredModelCapacity>, t
   return map;
 }
 
-async function publishProfiles(root: string, versionRoot: string, found: Found) {
+async function publishProfiles(root: string, versionRoot: string, found: Found, skipSync = false) {
   const path = join(root, 'execution.json');
   const [prior, defaults, modelRecord] = await Promise.all([
     readRecord<{ accounts?: Record<string, Profile>; localAgents?: Inventory['agents']; agentLoginObservations?: unknown; agentSubjects?: unknown; agentBalances?: unknown }>(path),
@@ -140,7 +140,7 @@ async function publishProfiles(root: string, versionRoot: string, found: Found) 
   if (!isDeepStrictEqual(accounts, prior?.accounts) || !isDeepStrictEqual(localAgents, prior?.localAgents) ||
       !isDeepStrictEqual(agentLoginObservations, prior?.agentLoginObservations) ||
       !isDeepStrictEqual(agentSubjects, prior?.agentSubjects) || !isDeepStrictEqual(agentBalances, prior?.agentBalances))
-    await publishRecord(path, { ...prior, accounts, localAgents, agentSubjects, agentBalances, agentLoginObservations });
+    await publishRecord(path, { ...prior, accounts, localAgents, agentSubjects, agentBalances, agentLoginObservations }, false, skipSync);
 }
 
 // The model list each discovered Agent reported, keyed by the installation's configRef.
@@ -178,11 +178,11 @@ async function readModels(root: string): Promise<ModelRecord> {
 }
 
 // Inventory scans and opened sessions both record lists. Each change applies to the latest file in turn.
-export function updateModels(root: string, change: (entries: ModelRecord['entries']) => ModelRecord['entries']) {
+export function updateModels(root: string, change: (entries: ModelRecord['entries']) => ModelRecord['entries'], skipSync = false) {
   const run: Promise<void> = (modelWrites.get(root) ?? Promise.resolve()).catch(() => {}).then(async () => {
     const prior = await readModels(root);
     const entries = change({ ...prior.entries });
-    if (!isDeepStrictEqual(entries, prior.entries)) await publishRecord(agentModelsPath(root), { entries });
+    if (!isDeepStrictEqual(entries, prior.entries)) await publishRecord(agentModelsPath(root), { entries }, false, skipSync);
   }).finally(() => { if (modelWrites.get(root) === run) modelWrites.delete(root); });
   modelWrites.set(root, run);
   return run;
@@ -208,7 +208,7 @@ function sameInstallation(prior: ModelEntry | undefined, next: Omit<ModelEntry, 
 // agy has no session-free model query, so it opens a bare ACP session (initialize + session/new, no prompt) once per
 // installation, login and version; explicit rescans keep an existing listed table instead of adding another empty session to history.
 // A shutdown during the questions leaves the file as it was.
-export async function refreshModels(root: string, found: Found, force: boolean, probe: ProbeModels, signal?: AbortSignal) {
+export async function refreshModels(root: string, found: Found, force: boolean, probe: ProbeModels, signal?: AbortSignal, skipSync = false) {
   const { entries: before } = await readModels(root);
   const asked = new Map<string, Promise<Awaited<ReturnType<ProbeModels>> | undefined>>();
   for (const { agent, subject } of found) {
@@ -246,14 +246,14 @@ export async function refreshModels(root: string, found: Found, force: boolean, 
       else table = same && prior.table.state === 'listed' ? { ...prior.table, stale: true, reason: 'probeFailed' } : unavailable('probeFailed');
     }
     return [configRef, { ...kept, table }];
-  })));
+  })), skipSync);
 }
 
 // A session of this installation reported its list while opening. Only a non-empty list is recorded.
 // A restored session marks no default; the default a new session reported stays while that model is listed.
 export function recordObservedModels(root: string, installation: { configRef: string; driverId: string; executable: string;
   configDir: string; driverVersion: string }, observed: { models: AgentModel[]; permissionModes?: AgentPermissionMode[]; sourceRef: string;
-  observedAtMs: number; executableVersion?: string }) {
+  observedAtMs: number; executableVersion?: string }, options?: { testSkipSync?: boolean }) {
   if (!observed.models.length) return Promise.resolve();
   const { configRef, ...installed } = installation;
   return updateModels(root, entries => {
@@ -280,13 +280,15 @@ export function recordObservedModels(root: string, installation: { configRef: st
       table: { state: 'listed', models, ...(permissionModes?.length && { permissionModes }),
         observedAtMs: observed.observedAtMs, sourceRef: observed.sourceRef,
         ...(executableVersion && { executableVersion }) } } };
-  });
+  }, Boolean(options?.testSkipSync));
 }
 
 export function startAgentInventory(root: string, versionRoot: string, instance: InstanceAddress,
   signal: AbortSignal, discover = () => discoverAgents(root, versionRoot, instance, signal),
   probeModels: ProbeModels = agent => installedModels(root, versionRoot,
-    { driverId: agent.registration.driverId, executable: agent.executable, configDir: agent.configDir }, signal, undefined, { execution: instance })) {
+    { driverId: agent.registration.driverId, executable: agent.executable, configDir: agent.configDir }, signal, undefined, { execution: instance }),
+  options?: { testSkipSync?: boolean }) {
+  const skipSync = Boolean(options?.testSkipSync);
   let current: Inventory | undefined;
   let pending: Promise<Inventory> | undefined;
   // The scan in flight. An explicit rescan joins it while its model lists are not yet being refreshed.
@@ -307,15 +309,15 @@ export function startAgentInventory(root: string, versionRoot: string, instance:
     scan = own;
     pending = discover().then(async found => {
       signal.throwIfAborted();
-      await publishProfiles(root, versionRoot, found);
+      await publishProfiles(root, versionRoot, found, skipSync);
       own.refreshing = true;
       // The lists are written before a rescan returns, so the next agents.list reads them.
-      await refreshModels(root, found, own.force, probeModels, signal).catch(error => {
+      await refreshModels(root, found, own.force, probeModels, signal, skipSync).catch(error => {
         if (signal.aborted) throw signal.reason;
         console.error('Agent model lists', error);
       });
       signal.throwIfAborted();
-      await publishProfiles(root, versionRoot, found);
+      await publishProfiles(root, versionRoot, found, skipSync);
       current = { scannedAtMs: Date.now(), agents: found.map(({ agent }) => agent) };
       return current;
     }).catch(error => {

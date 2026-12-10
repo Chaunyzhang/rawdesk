@@ -12,7 +12,7 @@ const dirs: string[] = [];
 function database() {
   const dir = mkdtempSync(join(tmpdir(), 'rawdesk-transaction-'));
   dirs.push(dir);
-  return { world, path: join(dir, 'world.sqlite') };
+  return { world, path: join(dir, 'world.sqlite'), testSkipSync: true as const };
 }
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 

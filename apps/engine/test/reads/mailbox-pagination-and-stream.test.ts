@@ -26,6 +26,7 @@ import { mailboxReaders } from '../../src/runtime/mail-routes.js';
 import { worldReaders } from '../../src/runtime/readers.js';
 import { RoundUpdates } from '../../src/runtime/round-updates.js';
 import { conversationViewer, readWorldView } from '../../src/runtime/world-views.js';
+import { borrowMemoryWorldDb } from '../support/db-pool.js';
 
 const world = { deviceId: 'mac-g11', instanceId: 'inst-g11', worldId: 'world-g11' };
 const host = { deviceId: world.deviceId, instanceId: world.instanceId };
@@ -51,7 +52,7 @@ afterEach(() => {
 });
 
 function createDb(): DatabaseSync {
-  const db = openWorldDatabase({ path: ':memory:', world, testSkipFullfsync: true });
+  const db = borrowMemoryWorldDb(world, false).db;
   openDbs.push(db);
   return db;
 }

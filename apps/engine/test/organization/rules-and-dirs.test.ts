@@ -40,6 +40,7 @@ import {
 import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
 import { openWorldDatabase, watermark } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
+import { borrowMemoryWorldDb } from '../support/db-pool.js';
 import { settingsFor } from '../../src/execution/role-input.js';
 import { assignmentSettings } from '../../src/execution/round-config.js';
 import { nextMailSelection, put } from '../../src/execution/wake.js';
@@ -109,7 +110,7 @@ function setupWorld(worldTag: string) {
     params: { workspace: office },
   };
   const world = worldAddressFor(createReq, owner);
-  const db = openWorldDatabase({ path: ':memory:', world });
+  const db = borrowMemoryWorldDb(world, false).db;
   cleanup.push(() => {
     db.close();
     rmSync(root, { recursive: true, force: true });

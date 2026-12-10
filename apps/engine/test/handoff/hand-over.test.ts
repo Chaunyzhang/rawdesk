@@ -32,6 +32,7 @@ import { prepareAdoption } from '../../src/execution/vendor-turn.js';
 import { deliveryRef, prepareMailWake, put } from '../../src/execution/wake.js';
 import { readWorldView } from '../../src/runtime/world-views.js';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
+import { borrowMemoryWorldDb } from '../support/db-pool.js';
 import type { Start } from '../../src/runtime/writer-config.js';
 import { account, business, ceo, editor, fixture, host, owner, repo, world } from '../support/world.js';
 import { header, link, running, scope } from '../support/role-commands.js';
@@ -114,7 +115,7 @@ it('carries the note again when the round that carried it never went out', () =>
 });
 
 it('hands a round left starting by a reset to the incoming session', async () => {
-  const f = setup(fixture(openWorldDatabase({ path: ':memory:', world })));
+  const f = setup(fixture(borrowMemoryWorldDb(world, false).db));
   const writer = worldTransactions(f.db, world, checkPlacementWrite);
   let accountRef = '';
   writer.commit({ protocolMajor: 1, commandId: 'register', method: 'test.register', target: world, params: {} }, owner, tx => {
@@ -278,7 +279,7 @@ it('closes out an adopted vendor turn on unknown outcome after stopping the tree
 it('stops the process tree and hands over when open-round wake() loses its connection after permit consumption', async () => {
   const root = mkdtempSync(join(process.platform === 'darwin' ? '/tmp' : tmpdir(), 'rd-handover-open-'));
   onTestFinished(() => rmSync(root, { recursive: true, force: true }));
-  const f = setup(fixture(openWorldDatabase({ path: ':memory:', world })));
+  const f = setup(fixture(borrowMemoryWorldDb(world, false).db));
   const writer = worldTransactions(f.db, world, checkPlacementWrite);
   const commit = worldCommit(writer, world, owner);
   let accountRef = '';

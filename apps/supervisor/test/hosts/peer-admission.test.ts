@@ -3,73 +3,70 @@ import { createServer } from 'node:net';
 import { appendFile, link as linkFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { localIpcPath, socketDirectory } from '@rawdesk/device-transport/local';
+import * as processIdentity from '@rawdesk/process-platform/process-identity';
 import { nativeProgram } from '@rawdesk/process-platform/process-identity';
+import * as hostPlatform from '../../src/host-platform.js';
 import { peerExecutor } from '../../src/peer-executor.js';
 import { officialPeerHost } from '../../src/peer-host.js';
+import * as probeProcess from '../../src/probe-process.js';
+import * as startTreeMod from '../../src/start-tree.js';
 import { originalRound } from '../support/original-round.js';
 
-const launchState = vi.hoisted(() => ({
+const launchState = {
   scriptEntryWithNode: true,
   started: [] as Array<Record<string, unknown>>,
   nextCarrier: undefined as undefined | ((message: Record<string, any>, reply: (msg: object) => void, close: () => void) => void),
-}));
+};
 
-vi.mock('node:child_process', async original => {
-  const { promisify } = await import('node:util');
-  return {
-    ...await original<typeof import('node:child_process')>(),
-    fork: () => {
-      const events = new EventEmitter();
-      const carrier = Object.assign(events, {
-        pid: process.pid,
-        connected: true,
-        exitCode: null as number | null,
-        signalCode: null as NodeJS.Signals | null,
-        unref: vi.fn(),
-        disconnect() {
-          if (!this.connected) return;
-          this.connected = false;
-          events.emit('disconnect');
-        },
-        kill() {
-          if (this.exitCode !== null) return true;
-          this.exitCode = 0;
-          this.connected = false;
-          queueMicrotask(() => events.emit('exit', 0, null));
-          return true;
-        },
-        send(packet: Record<string, any>) {
-          if (packet?.message?.method === 'releaseSession') {
-            queueMicrotask(() => carrier.kill());
-            return true;
-          }
-          launchState.nextCarrier?.(packet, msg => queueMicrotask(() => carrier.emit('message', { treeId: packet.treeId, message: msg })), () => carrier.kill());
-          return true;
-        },
-      });
-      return carrier;
-    },
-    execFile: Object.assign(vi.fn(), {
-      [promisify.custom]: async (program: string, argsOrOpts: readonly string[] | object = []) => {
-        const args = Array.isArray(argsOrOpts) ? argsOrOpts : [];
-        if (program === '/usr/sbin/sysctl') return { stdout: args.includes('-n') ? '1024 4096 100' : 'boot' };
-        if (program.endsWith('/bin/process-identity')) {
-          return { stdout: args.includes('--count') ? '10' : JSON.stringify([{
-            pid: process.pid, parentPid: process.ppid, processGroupId: process.pid, startedAtUnixMicros: 1, rssBytes: 1024,
-          }]) };
-        }
-        return { stdout: JSON.stringify({ sharedHost: true, scriptEntryWithNode: launchState.scriptEntryWithNode }) };
+beforeEach(() => {
+  vi.spyOn(hostPlatform, 'forkDriverHost').mockImplementation(() => {
+    const events = new EventEmitter();
+    const carrier = Object.assign(events, {
+      pid: process.pid,
+      connected: true,
+      exitCode: null as number | null,
+      signalCode: null as NodeJS.Signals | null,
+      unref: vi.fn(),
+      disconnect() {
+        if (!this.connected) return;
+        this.connected = false;
+        events.emit('disconnect');
       },
-    }),
-  };
-});
-
-vi.mock('../../src/start-tree.js', async original => ({
-  ...await original<typeof import('../../src/start-tree.js')>(),
-  startTree: async (request: { tree: unknown; challenge: unknown }, expected: { sender: unknown; receiver: unknown },
-    host: { environment: NodeJS.ProcessEnv }) => {
+      kill() {
+        if (this.exitCode !== null) return true;
+        this.exitCode = 0;
+        this.connected = false;
+        queueMicrotask(() => events.emit('exit', 0, null));
+        return true;
+      },
+      send(packet: Record<string, any>) {
+        if (packet?.message?.method === 'releaseSession') {
+          queueMicrotask(() => carrier.kill());
+          return true;
+        }
+        launchState.nextCarrier?.(packet, msg => queueMicrotask(() => carrier.emit('message', { treeId: packet.treeId, message: msg })), () => carrier.kill());
+        return true;
+      },
+    });
+    return carrier as never;
+  });
+  vi.spyOn(probeProcess, 'runExecFile').mockImplementation((async (program: string, argsOrOpts: readonly string[] | object = []) => {
+    const args = Array.isArray(argsOrOpts) ? argsOrOpts : [];
+    if (program === '/usr/sbin/sysctl') return { stdout: args.includes('-n') ? '1024 4096 100' : 'boot', stderr: '' };
+    if (program.endsWith('/bin/process-identity')) {
+      return { stdout: args.includes('--count') ? '10' : JSON.stringify([{
+        pid: process.pid, parentPid: process.ppid, processGroupId: process.pid, startedAtUnixMicros: 1, rssBytes: 1024,
+      }]), stderr: '' };
+    }
+    return { stdout: JSON.stringify({ sharedHost: true, scriptEntryWithNode: launchState.scriptEntryWithNode }), stderr: '' };
+  }) as never);
+  vi.spyOn(processIdentity, 'bootId').mockResolvedValue('boot');
+  vi.spyOn(processIdentity, 'readProcessSnapshot').mockResolvedValue(new Map([[process.pid, {
+    pid: process.pid, parentPid: process.ppid, processGroupId: process.pid, startedAtUnixMicros: 1,
+  }]]));
+  vi.spyOn(startTreeMod, 'startTree').mockImplementation(async (request, expected, host) => {
     launchState.started.push(JSON.parse(host.environment.RAWDESK_TREE_LAUNCH!));
     return {
       kind: 'tree.identity',
@@ -84,8 +81,10 @@ vi.mock('../../src/start-tree.js', async original => ({
       proxy: { pid: process.pid, parentPid: process.ppid, processGroupId: process.pid, startedAtUnixMicros: 1 },
       agent: { pid: process.pid, parentPid: process.ppid, processGroupId: process.pid, startedAtUnixMicros: 1 },
     };
-  },
-}));
+  });
+});
+
+afterEach(() => { vi.restoreAllMocks(); });
 
 it('registers one launch before acknowledgement and keeps the original input across concurrent replay and reconnect', async () => {
   const root = await mkdtemp(join(tmpdir(), 'rd-peer-'));

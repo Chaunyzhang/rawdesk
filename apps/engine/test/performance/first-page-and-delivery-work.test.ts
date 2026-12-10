@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -19,8 +18,9 @@ import type {
 import * as orgValidate from '@rawdesk/contracts/organization/validate';
 import { registerAccount, accountBindingChange } from '@rawdesk/occupancy/accounts';
 import { BUILTIN_RAW_ROLE_ID, worldAddressFor } from '@rawdesk/organization/world';
+import { refreshExecutionConfig } from '../../src/execution/account-config.js';
 import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
-import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
+import { borrowDiskWorldDb } from '../support/db-pool.js';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { confirmTree, consumeOpenPermit, prepareDispatch } from '../../src/execution/dispatch.js';
 import { ingestInterventionReport, interventionMailHandler } from '../../src/execution/intervene.js';
@@ -79,9 +79,6 @@ afterEach(() => {
 });
 
 function createWorldEnv(prefix: string) {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
-  const officeRoot = join(dir, 'office');
-  mkdirSync(officeRoot, { recursive: true });
   const instance = { deviceId: 'mac-work', instanceId: 'inst-work-' + prefix };
   const owner: AuthenticatedCaller = { source: instance, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 };
   const workspace: WorkspaceRef = { ownerDeviceId: instance.deviceId, rootId: 'office', relativePath: '.' };
@@ -93,12 +90,12 @@ function createWorldEnv(prefix: string) {
     params: { workspace },
   };
   const world = worldAddressFor(createRequest, owner);
-  const dbPath = join(dir, 'world.sqlite');
-  const db = openWorldDatabase({ path: dbPath, world, testSkipFullfsync: true });
-  cleanups.push(() => {
-    try { db.close(); } catch {}
-    rmSync(dir, { recursive: true, force: true });
-  });
+  const borrowed = borrowDiskWorldDb('first-page', world, 'world.sqlite', ['office'], false);
+  const dir = borrowed.root;
+  const officeRoot = join(dir, 'office');
+  mkdirSync(officeRoot, { recursive: true });
+  const { db } = borrowed;
+  cleanups.push(() => { borrowed.release(); });
   const writer = worldTransactions(db, world);
   const commit = worldCommit(writer, world, owner);
   const org = organizationHandlers();
@@ -282,6 +279,7 @@ function setupIdleRoleForDelivery(env: ReturnType<typeof createWorldEnv>) {
       },
     },
   }));
+  refreshExecutionConfig(dir);
 
   exec('organization.create', instance, { workspace }, env.createRequest.commandId);
   const accountRef = commit('fixture.bindRaw', tx => {

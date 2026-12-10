@@ -19,6 +19,7 @@ import { groups, worldSessions } from '../../src/runtime/readers.js';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
 import { readWorldView } from '../../src/runtime/world-views.js';
 import { mailHandlers } from '../../src/server.js';
+import { borrowMemoryWorldDb } from '../support/db-pool.js';
 
 function countRows(db: DatabaseSync, domain: string) {
   return Number((db.prepare('SELECT count(*) AS n FROM current_rows WHERE domain=?').get(domain) as { n: number }).n);
@@ -33,7 +34,7 @@ function setupMcpWorld(instance = { deviceId: 'host', instanceId: 'engine' }, pe
   };
   const world = worldAddressFor(seed, owner);
   const role = (roleId: string): RoleAddress => ({ ...world, roleId });
-  const db = openWorldDatabase({ path: ':memory:', world, testSkipFullfsync: true });
+  const db = borrowMemoryWorldDb(world).db;
   const writer = worldTransactions(db, world, checkSessionWrite);
   const mail = mailHandlers(world);
   expect(execute(writer, seed, owner, mail('organization.create')).status).toBe('applied');

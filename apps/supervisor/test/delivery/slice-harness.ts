@@ -263,17 +263,14 @@ export async function startSliceSupervisor(options: SliceHarnessOptions = {}) {
     instanceRoot: root, versionRoot: root, local: instance, sockets: socketPath,
     writers, hosts, writerCall, treePositions, stopping: () => tearingDown, serveHost,
   });
-  const hostPids = new Set<number>();
   const hostIdentities = new Map<number, ProcessIdentity>();
   const serve = hostDispatch({
     ...services, key, releaseSeatTree, serveHost,
     recordHost: async (pid: number) => {
-      hostPids.add(pid);
       const id = (await readProcessSnapshot(root).catch(() => undefined))?.get(pid);
       if (id) hostIdentities.set(pid, id);
       await recordFixtureProcess(root, pid);
       return async () => {
-        hostPids.delete(pid);
         hostIdentities.delete(pid);
       };
     },
@@ -392,7 +389,6 @@ export async function startSliceSupervisor(options: SliceHarnessOptions = {}) {
         }
       });
       await cleanup(() => reapFixtureProcesses(root));
-      hostPids.clear();
       hostIdentities.clear();
       await cleanup(() => { if (socketRoot) rmSync(socketRoot, { recursive: true, force: true }); });
       await cleanup(() => rmSync(home, { recursive: true, force: true }));

@@ -36,7 +36,7 @@ interface Callbacks {
   io<T>(work: () => Promise<T>): Promise<T>;
 }
 
-export function attachClaude(config: Pick<SessionConfig, 'executable' | 'cwd' | 'model' | 'systemPrompt'>,
+export function attachClaude(config: Pick<SessionConfig, 'executable' | 'cwd' | 'model' | 'systemPrompt' | 'testQuery'>,
   sessionId: string, pipe: AttachedPipe, callbacks: Callbacks) {
   const prompt = new PassThrough({ objectMode: true });
   const events = new EventEmitter();
@@ -81,7 +81,7 @@ export function attachClaude(config: Pick<SessionConfig, 'executable' | 'cwd' | 
     }
   }
 
-  const sdk = query({ prompt, options: {
+  const sdk = (config.testQuery ?? query)({ prompt, options: {
     sessionId, cwd: config.cwd, ...(config.model && { model: config.model }), pathToClaudeCodeExecutable: config.executable,
     systemPrompt: { type: 'preset', preset: 'claude_code', append: config.systemPrompt },
     settingSources: [], strictMcpConfig: true, hooks: callbacks.hooks,

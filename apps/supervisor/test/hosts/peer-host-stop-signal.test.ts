@@ -6,33 +6,32 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { localIpcPath, socketDirectory } from '@rawdesk/device-transport/local';
 import { afterEach, expect, it, vi } from 'vitest';
+import * as processIdentity from '@rawdesk/process-platform/process-identity';
+import * as reconnect from '../../src/reconnect.js';
 import { publishRecord, saveEntry } from '../../src/inventory.js';
 import { officialPeerHost } from '../../src/peer-host.js';
 import { originalRound } from '../support/original-round.js';
 
-const { mockReconnect } = vi.hoisted(() => ({ mockReconnect: vi.fn() }));
-
-vi.mock(import('@rawdesk/process-platform/process-identity'), async original => ({
-  ...await original(),
-  bootId: async () => 'executor-boot',
-  socketPeerPid: async () => process.pid,
-  readProcessSnapshot: async () => new Map([[process.pid, {
-    pid: process.pid, parentPid: process.ppid, processGroupId: process.pid, startedAtUnixMicros: 1,
-  }]]),
-}));
-
-vi.mock('../../src/reconnect.js', () => ({
-  reconnectTree: mockReconnect,
-  registerTreeController: async () => process.pid,
-}));
+const mockReconnect = vi.fn();
 
 const cleanup: Array<() => Promise<void> | void> = [];
 
 afterEach(async () => {
-  while (cleanup.length) await cleanup.pop()!();
+  try {
+    while (cleanup.length) await cleanup.pop()!();
+  } finally {
+    vi.restoreAllMocks();
+  }
 });
 
 it.each(['succeeds', 'fails'])('removes the abort stop listener on signal in finally when reattach %s', async outcome => {
+  vi.spyOn(processIdentity, 'bootId').mockResolvedValue('executor-boot');
+  vi.spyOn(processIdentity, 'socketPeerPid').mockResolvedValue(process.pid);
+  vi.spyOn(processIdentity, 'readProcessSnapshot').mockResolvedValue(new Map([[process.pid, {
+    pid: process.pid, parentPid: process.ppid, processGroupId: process.pid, startedAtUnixMicros: 1,
+  }]]));
+  vi.spyOn(reconnect, 'reconnectTree').mockImplementation((...args) => mockReconnect(...args));
+  vi.spyOn(reconnect, 'registerTreeController').mockResolvedValue(process.pid);
   const scratch = await mkdtemp(join(tmpdir(), 'rd-stop-signal-'));
   const { frame, link, context } = originalRound(), { launch } = frame;
   const root = join(scratch, 'instances', link.execution.instanceId);

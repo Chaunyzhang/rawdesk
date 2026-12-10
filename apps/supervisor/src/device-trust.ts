@@ -48,9 +48,9 @@ function resultOf(entry: AppliedEntry) {
 
 // Owned by the one local supervisor. The listener supplies the authenticated
 // caller separately from the wire request. No engine or world store is opened.
-export function openDeviceTrust(endpoint: LocalEndpoint, now = Date.now) {
+export function openDeviceTrust(endpoint: LocalEndpoint, now = Date.now, options?: { testSkipSync?: boolean }) {
   const { instance } = readLocalIdentity(endpoint);
-  const log = deviceTrustLog(endpoint.instanceRoot, instance);
+  const log = deviceTrustLog(endpoint.instanceRoot, instance, options);
   const codes = pairingCodes(now);
   const exchanges = new Map<string, { pairingId: string; expiresAtMs: number; subject: TrustSubject; trustVersion: number }>();
 

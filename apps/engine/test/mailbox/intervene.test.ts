@@ -23,6 +23,7 @@ import { dispatchIntervention, finishTreeControl, ingestControlResponse, ingestI
   mailUnconfirmed, recordTreeControl, takeInterrupt, takeInterventionMail } from '../../src/execution/intervene.js';
 import { prepareMailWake, put } from '../../src/execution/wake.js';
 import { readWorldView } from '../../src/runtime/world-views.js';
+import { borrowDiskWorldDb } from '../support/db-pool.js';
 
 const local = { deviceId: 'desk', instanceId: 'test' };
 const world = { ...local, worldId: 'studio' };
@@ -43,12 +44,11 @@ const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const close of cleanup.splice(0)) await close(); });
 
 function fixture() {
-  const dir = mkdtempSync(join(tmpdir(), 'task18-'));
-  const options = { world, path: join(dir, 'world.sqlite') };
-  const db = openWorldDatabase({ ...options, testSkipFullfsync: true });
+  const { root: dir, path, db, release } = borrowDiskWorldDb('intervene:' + world.worldId, world, 'world.sqlite', [], false);
+  const options = { world, path };
   const writer = worldTransactions(db, world);
   const reader = startWorldReader(options);
-  cleanup.push(async () => { await reader.close(); db.close(); rmSync(dir, { recursive: true }); });
+  cleanup.push(async () => { await reader.close(); release(); });
   const read = (domain: string, id: string) => {
     const row = db.prepare('SELECT value_json FROM current_rows WHERE domain=? AND id=?').get(domain, id);
     return row && JSON.parse(String(row.value_json));

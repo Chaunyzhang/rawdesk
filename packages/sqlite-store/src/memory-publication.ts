@@ -689,7 +689,7 @@ export function publishStagedMemory(ctx: PublishMemoryContext): void {
           const key = canonTuple(row.ref.domain, row.ref.id);
           if (stagedRows.has(key)) continue;
           writtenRows.set(key, row.next);
-          const info = stmts.insertNewRow.run(
+          const info = stmts.insertNewRow().run(
             row.ref.domain, row.ref.id, row.next.version, JSON.stringify(row.next.value), commitSequence,
           );
           if (info.changes === 0) {

@@ -128,7 +128,7 @@ async function openRelayGate() {
   const identityProbe = vi.spyOn(processIdentity, 'socketPeerPid').mockResolvedValue(process.pid);
   const processRef = { pid: process.pid, parentPid: process.ppid, processGroupId: process.pid, startedAtUnixMicros: 1 };
   await saveEntry(endpoint.instanceRoot, { tree: launch.tree, execution, controller: host, bootId: 'fixture',
-    executableDigest: '0'.repeat(64), controlSocket: localIpcPath(treeSockets, 'control.sock'), proxy: processRef, agent: processRef }, true);
+    executableDigest: '0'.repeat(64), controlSocket: localIpcPath(treeSockets, 'control.sock'), proxy: processRef, agent: processRef }, true, true);
 
   let left!: ReturnType<typeof createLanNode>, right!: typeof left;
   const hostRoute = peerRoundRoute(staged.options.endpoint, root, () => ({
@@ -366,7 +366,7 @@ it.each(['detach', 'unbind', 'missing-greeting', 'drain-handshake'] as const)(
     const bind = () => service.bind({ launch, cli: sha(secret), mcp: sha(mcpSecret) });
     try {
       await saveEntry(endpoint.instanceRoot, { tree: launch.tree, execution, controller: host, bootId: 'fixture',
-        executableDigest: '0'.repeat(64), controlSocket: localIpcPath(treeSockets, 'control.sock'), proxy: processRef, agent: processRef }, true);
+        executableDigest: '0'.repeat(64), controlSocket: localIpcPath(treeSockets, 'control.sock'), proxy: processRef, agent: processRef }, true, true);
       await once(proxy.listen(localIpcPath(treeSockets, 'm-remote.sock')), 'listening');
       service.start();
       const bound = bind().catch((error: unknown) => error);

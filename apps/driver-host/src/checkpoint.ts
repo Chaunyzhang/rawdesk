@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, open, readFile } from 'node:fs/promises';
+import { mkdir, open, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { replaceFile } from '@rawdesk/process-platform/files';
 import { isDeepStrictEqual } from 'node:util';
@@ -171,9 +171,10 @@ export class CheckpointFile {
   private savedBytes?: string;
   private released = false;
   private opening = false;
-  private constructor(readonly file: string, private state: SessionCheckpoint) {}
+  private constructor(readonly file: string, private state: SessionCheckpoint, private readonly skipSync = false) {}
 
-  static async load(file: string, tree: TreeRef, vendorConnectionGeneration: number, vendorSessionId?: string) {
+  static async load(file: string, tree: TreeRef, vendorConnectionGeneration: number, vendorSessionId?: string,
+      options?: { testSkipSync?: boolean }) {
     let state: SessionCheckpoint;
     try {
       state = JSON.parse(await readFile(file, 'utf8')) as SessionCheckpoint;
@@ -189,7 +190,7 @@ export class CheckpointFile {
         (vendorSessionId !== undefined && state.vendorSessionId !== vendorSessionId)) {
       throw new Error('Checkpoint belongs to another vendor connection');
     }
-    return new CheckpointFile(resolve(file), state);
+    return new CheckpointFile(resolve(file), state, options?.testSkipSync ?? false);
   }
 
   snapshot() {
@@ -240,10 +241,15 @@ export class CheckpointFile {
       const bytes = JSON.stringify(durable);
       if (bytes !== this.savedBytes) {
         const temp = this.file + '.next';
-        const fd = await open(temp, 'w', 0o600);
-        try { await fd.writeFile(bytes); await fd.sync(); }
-        finally { await fd.close(); }
-        await replaceFile(temp, this.file);
+        if (this.skipSync) {
+          await writeFile(temp, bytes, { mode: 0o600 });
+          await rename(temp, this.file);
+        } else {
+          const fd = await open(temp, 'w', 0o600);
+          try { await fd.writeFile(bytes); await fd.sync(); }
+          finally { await fd.close(); }
+          await replaceFile(temp, this.file);
+        }
         this.savedBytes = bytes;
       }
       this.state = next;
