@@ -208,6 +208,7 @@ export function readWorldView(db: DatabaseSync, tx: Pick<TransactionReader, 'wor
       ...views,
       prepareBatch(batch: readonly PreparedInboxRow[], isSystem: boolean) {
         preloaded.clear();
+        if (!batch.length) return;
         const sourceRefs: RecordSourceRef[] = [];
         for (const entry of batch) {
           const { item } = entry;

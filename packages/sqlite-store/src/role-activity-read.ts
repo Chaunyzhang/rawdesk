@@ -149,7 +149,8 @@ function buildRoleActivityStatements(db: DatabaseSync) {
        CROSS JOIN current_rows cr ON cr.domain='occupancy.accountBinding' AND cr.id = j.value) AS bindings_json,
       (SELECT json_group_array(json_object('rid', (j.value ->> '$[0]'), 'seq', cr.commit_sequence, 'id', cr.id, 'val', cr.value_json))
        FROM json_each($livePairs) j
-       CROSS JOIN current_rows cr ON cr.domain='occupancy.liveResource'
+       CROSS JOIN current_rows cr
+       WHERE cr.domain='occupancy.liveResource'
          AND cr.value_json ->> '$.resource.target.round.role.roleId' = (j.value ->> '$[0]')
          AND cr.value_json ->> '$.resource.target.round.occupancyGeneration' = (j.value ->> '$[1]')) AS resources_json,
       (SELECT json_group_array(json_object('d', cr.domain, 'id', cr.id, 'v', cr.version, 'c', cr.commit_sequence, 'val', cr.value_json))
@@ -157,7 +158,8 @@ function buildRoleActivityStatements(db: DatabaseSync) {
        CROSS JOIN current_rows cr ON cr.domain IN ('assignments.assignment','assignments.claim','assignments.state','assignments.graph') AND cr.id = j.value) AS work_heads_json,
       (SELECT json_group_array(json_object('d', cr.domain, 'id', cr.id, 'v', cr.version, 'c', cr.commit_sequence, 'seq', cr.commit_sequence, 'aid', j.value, 'val', cr.value_json))
        FROM json_each($workIds) j
-       CROSS JOIN current_rows cr ON cr.domain IN ('assignments.delivery','assignments.action','assignments.todo','assignments.graph')
+       CROSS JOIN current_rows cr
+       WHERE cr.domain IN ('assignments.delivery','assignments.action','assignments.todo','assignments.graph')
          AND json_extract(cr.value_json,'$.assignmentId') = j.value) AS work_links_json`),
     rolesDetailBatch: lazy(db, `SELECT
       (SELECT json_group_array(json_object('id', cr.id, 'val', cr.value_json))
@@ -226,20 +228,20 @@ function buildRoleActivityStatements(db: DatabaseSync) {
       FROM json_each(?) j
       CROSS JOIN current_rows cr ON cr.domain IN ('organization.role','organization.worker') AND cr.id = j.value`),
     roleChangesScoped: lazy(db, `SELECT COALESCE(json_group_array(json_object(
-         'seq', c.commit_sequence,
-         'rnk', (SELECT COUNT(*) FROM activity_role_changes c2 WHERE c2.commit_sequence = c.commit_sequence AND c2.role_id < c.role_id),
-         'base', (SELECT COALESCE(MAX(ae.ordinal) + 1, 0) FROM activity_events ae WHERE ae.commit_sequence = c.commit_sequence)
+         'seq', rc.commit_sequence,
+         'rnk', (SELECT COUNT(*) FROM activity_role_changes rc2 WHERE rc2.commit_sequence = rc.commit_sequence AND rc2.role_id < rc.role_id),
+         'base', (SELECT COALESCE(MAX(ae.ordinal) + 1, 0) FROM activity_events ae WHERE ae.commit_sequence = rc.commit_sequence)
        )), '[]') AS rows_json
        FROM (
          SELECT commit_sequence, role_id
          FROM activity_role_changes
          WHERE role_id = ? AND commit_sequence >= ? AND commit_sequence <= ?
          ORDER BY commit_sequence ASC
-       ) c`),
-    roleChangesAtCommit: lazy(db, `SELECT COALESCE(json_group_array(c.role_id), '[]') AS rids_json
+       ) rc`),
+    roleChangesAtCommit: lazy(db, `SELECT COALESCE(json_group_array(rc.role_id), '[]') AS rids_json
       FROM (
         SELECT role_id FROM activity_role_changes WHERE commit_sequence = ? ORDER BY role_id ASC LIMIT -1 OFFSET ?
-      ) c`),
+      ) rc`),
     roleChangesFirst: lazy(db, `WITH chunk AS (
         SELECT c.commit_sequence AS seq, c.role_id AS rid,
                (SELECT COALESCE(MAX(ae.ordinal) + 1, 0) FROM activity_events ae WHERE ae.commit_sequence = c.commit_sequence) AS base

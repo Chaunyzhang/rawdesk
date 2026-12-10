@@ -30,6 +30,9 @@ const PAGE_SIZE = 100;
 const SCAN_BATCH = 105;
 const SUB_CHUNK_INIT = PAGE_SIZE + 4;
 const CHAT_PENDING_CATEGORIES = new Set(['message', 'roundReply', 'blindReply', 'assignment', 'delivery', 'correction']);
+const AGENT_ITEM_KINDS = new Set([
+  'question', 'decision', 'material', 'approval', 'execution.formPending', 'execution.permissionPending',
+]);
 
 export interface ChatReadQuery {
   role: RoleAddress;
@@ -235,11 +238,8 @@ function createEntryProjector(
     ),
     all_pend_msgs AS (
       SELECT value AS id FROM json_each($msgIds)
-      UNION
+      UNION ALL
       SELECT mid FROM blind_rev_msgs
-    ),
-    in_flight_rids AS (
-      SELECT DISTINCT value_json ->> '$.recipient.roleId' AS rid FROM in_flight_delivs
     )
     SELECT
       (SELECT json_group_array(p.message_id)
@@ -320,8 +320,8 @@ function createEntryProjector(
        LEFT JOIN current_rows oo ON oo.domain = 'owner-inbox.origin' AND oo.id = oi.id
        LEFT JOIN current_rows omem ON omem.domain = 'memory.original' AND (oi.value_json ->> '$.recordId') IS NOT NULL AND omem.id = (oi.value_json ->> '$.recordId')) AS owner_json,
       (SELECT json_group_array(ow.id)
-       FROM in_flight_rids rids
-       CROSS JOIN current_rows ow ON ow.domain = 'organization.worker' AND ow.id = rids.rid
+       FROM in_flight_delivs del
+       CROSS JOIN current_rows ow ON ow.domain = 'organization.worker' AND ow.id = (del.value_json ->> '$.recipient.roleId')
        WHERE (ow.value_json ->> '$.archived') = 1) AS closed_workers_json`);
 
   const tx: Pick<TransactionReader, 'world' | 'readRow'> = {
@@ -370,6 +370,8 @@ function createEntryProjector(
     }
     return items.sort(deliveryPosition);
   }
+
+  let didPrefetchSources = false;
 
   function projectBatch(rows: readonly RoleEntryRow[]): (ConversationEntry | undefined)[] {
     if (!rows.length) return [];
@@ -494,6 +496,7 @@ function createEntryProjector(
         }[]) : [])) {
       const item = JSON.parse(oi.ival) as InboxItem;
       ownerItemMap.set(oi.id, item);
+      if (!AGENT_ITEM_KINDS.has(item.kind)) continue;
       preloadedTx.set(`owner-inbox.item\0${oi.id}`, { version: oi.iv, value: item as unknown as Record<string, unknown> });
       preloadedTx.set(`owner-inbox.time\0${oi.id}`, oi.tval ? { version: 1, value: JSON.parse(oi.tval) } : null);
       const originVal = oi.oval ? (JSON.parse(oi.oval) as Record<string, unknown>) : null;
@@ -535,7 +538,10 @@ function createEntryProjector(
       }
     }
 
-    const { mappedRows } = access.prefetchSourceBatch({ messageIds: prefetchMsgs, sourceRefs });
+    if (prefetchMsgs.length > 0 || sourceRefs.length > 0) didPrefetchSources = true;
+    const { mappedRows } = prefetchMsgs.length > 0 || sourceRefs.length > 0
+      ? access.prefetchSourceBatch({ messageIds: prefetchMsgs, sourceRefs })
+      : { mappedRows: new Map<string, Record<string, unknown>>() };
 
     return rows.map((row): ConversationEntry | undefined => {
       const createdPosition: FactPosition = {
@@ -697,7 +703,7 @@ function createEntryProjector(
     });
   }
 
-  return { projectBatch, hasPendingSources: () => access.hasPendingSources() };
+  return { projectBatch, hasPendingSources: () => didPrefetchSources && access.hasPendingSources(), canSkipWatermarkCheck: () => didPrefetchSources };
 }
 
 function pendingFilterForChat(roleId: string, conversationId?: string) {
@@ -843,7 +849,7 @@ export function readGroupMailbox(
 
     entriesDesc.reverse();
 
-    const collection = batchPreloaded && !projector.hasPendingSources()
+    const collection = batchPreloaded && projector.canSkipWatermarkCheck() && !projector.hasPendingSources()
       ? pageW
       : derivedOriginalsWatermark(db, pageW, {
           viewer,
@@ -1011,7 +1017,7 @@ export function subscribeGroupMailbox(
         ? { commitSequence: W, atCommitEnd: true }
         : taken.at(-1)!.position;
 
-      const collection = batchPreloaded && !projector.hasPendingSources()
+      const collection = batchPreloaded && projector.canSkipWatermarkCheck() && !projector.hasPendingSources()
         ? W
         : derivedOriginalsWatermark(db, W, {
             viewer,
