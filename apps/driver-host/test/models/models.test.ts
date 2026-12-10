@@ -70,7 +70,7 @@ describe('Codex model/list', () => {
 
 describe('agy session models', () => {
   // Recorded from agy 1.5.22 session/new on a real login.
-  const recorded = JSON.parse(readFileSync(new URL('../../../../../fixtures/provider-streams/agy/session.json', import.meta.url), 'utf8'));
+  const recorded = JSON.parse(readFileSync(new URL('../../../../fixtures/provider-streams/agy/session.json', import.meta.url), 'utf8'));
   const models = recorded.opened.result.models;
 
   it('reads the recorded list; a current model outside the list is not the default', () => {

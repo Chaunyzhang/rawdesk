@@ -8,9 +8,9 @@ import { canonicalJson, type WireCommandEnvelope } from '@rawdesk/contracts/base
 import type { LocalClient } from '@rawdesk/device-transport/local';
 import { ownerChallengeBytes, type OwnerChallenge, type SettingsChange } from '@rawdesk/contracts/owner';
 import { bindOwnerClient } from '@rawdesk/system-integrations/native-owner/service';
-import { runOwnerCli } from '../../../src/owner.js';
+import { runOwnerCli } from '../../src/owner.js';
 
-const fromEngine = createRequire(new URL('../../../../engine/package.json', import.meta.url));
+const fromEngine = createRequire(new URL('../../../engine/package.json', import.meta.url));
 const { executeSettings } = fromEngine('@rawdesk/command-runtime/owner-settings');
 const { issueOwnerChallenge } = fromEngine('@rawdesk/command-runtime/owner-authorize');
 const { executeAccountingLimit } = fromEngine('@rawdesk/command-runtime/pricing-ports');

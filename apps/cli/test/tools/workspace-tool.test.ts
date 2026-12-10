@@ -1,6 +1,6 @@
 import type { WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { expect, it, vi } from 'vitest';
-import { runToolCli, sessionTarget } from '../../../src/tool.js';
+import { runToolCli, sessionTarget } from '../../src/tool.js';
 
 it('connects the scoped CLI to the local instance and carries the selected holder inside the world envelope', async () => {
   const local = { deviceId: 'local', instanceId: 'station' }, remote = { deviceId: 'other', instanceId: 'holder' };

@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import type { FrameHeader } from '@rawdesk/contracts/harness';
-import { openCodexThread, type CodexStdio } from '../../../src/app-server.js';
-import type { Fields } from '../../../src/events.js';
+import { openCodexThread, type CodexStdio } from '../../src/app-server.js';
+import type { Fields } from '../../src/events.js';
 
 const site = { deviceId: 'mac', instanceId: 'instance' };
 const evidence = {

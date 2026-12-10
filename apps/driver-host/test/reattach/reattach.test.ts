@@ -6,9 +6,9 @@ import type { TreeIdentityReport, TreeOutput } from '@rawdesk/contracts/tree';
 import { attachClaude } from '@rawdesk/driver-claude/reattach';
 import { sendClaudeMail } from '@rawdesk/driver-claude/control';
 import { expect, it, vi } from 'vitest';
-import { CheckpointFile } from '../../../src/checkpoint.js';
-import { ClaudePermissions } from '../../../src/permission.js';
-import { reattachSession } from '../../../src/reattach.js';
+import { CheckpointFile } from '../../src/checkpoint.js';
+import { ClaudePermissions } from '../../src/permission.js';
+import { reattachSession } from '../../src/reattach.js';
 
 vi.mock('@rawdesk/driver-claude/reattach', async importOriginal => ({
   ...await importOriginal<typeof import('@rawdesk/driver-claude/reattach')>(),

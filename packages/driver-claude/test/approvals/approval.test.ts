@@ -1,9 +1,9 @@
 import type { SDKControlResponse, PreToolUseHookInput } from '@anthropic-ai/claude-agent-sdk';
 import { expect, it } from 'vitest';
-import { translateClaudeControlLine } from '../../../src/control.js';
-import { type AppliedConfig, type ClaudeRound } from '../../../src/events.js';
-import { allowPreToolUse, preToolUseHooks } from '../../../src/pre-tool.js';
-import { listedPermissions } from '../../../src/reattach.js';
+import { translateClaudeControlLine } from '../../src/control.js';
+import { type AppliedConfig, type ClaudeRound } from '../../src/events.js';
+import { allowPreToolUse, preToolUseHooks } from '../../src/pre-tool.js';
+import { listedPermissions } from '../../src/reattach.js';
 
 const role = { deviceId: 'desk', instanceId: 'instance', worldId: 'world', roleId: 'editor' };
 const target = { round: { role, sessionId: 'seat-session', occupancyGeneration: 1, roundId: 'round', attemptId: 'original' },

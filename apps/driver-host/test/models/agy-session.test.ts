@@ -1,12 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import type { AgentModel } from '@rawdesk/contracts/harness';
-import { vendorAdapter } from '../../../src/vendor-adapter.js';
-import { header, setup } from '../../stage-2/task-7/fixtures.js';
+import { vendorAdapter } from '../../src/vendor-adapter.js';
+import { header, setup } from '../stage-2/task-7/fixtures.js';
 
 type Message = Record<string, unknown>;
 type Observed = { models: AgentModel[]; sourceRef: string; executableVersion?: string };
-const recorded = JSON.parse(readFileSync(new URL('../../../../../fixtures/provider-streams/agy/session.json', import.meta.url), 'utf8'));
+const recorded = JSON.parse(readFileSync(new URL('../../../../fixtures/provider-streams/agy/session.json', import.meta.url), 'utf8'));
 
 // Opens one agy session through the production adapter and answers with the given session/new result.
 // With a model asked for, the adapter then sends session/set_model, and setModel answers that request.
