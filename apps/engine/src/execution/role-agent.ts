@@ -3,7 +3,7 @@ import type { AgentRef } from '@rawdesk/contracts/harness';
 import type { RoleInput } from './role-input.js';
 import { readExecutionScope, type ExecutionScope, type RoleAddress } from '@rawdesk/contracts/base';
 import { workScope } from '@rawdesk/command-runtime/assignment-commands';
-import { inheritedBindingRef } from '@rawdesk/occupancy/accounts';
+import { inheritedBindingRef, seatExecutionScope } from '@rawdesk/occupancy/accounts';
 import { occupancyOf } from '@rawdesk/occupancy/close-worker';
 import { organizationObject } from '@rawdesk/organization/relations';
 import { resolveAccountConfig } from './account-config.js';
@@ -11,9 +11,7 @@ import { resolveAccountConfig } from './account-config.js';
 // A supplied query scope is exact. Opening work may use a home appointment,
 // but the work itself always keeps the scope from its mail or occurrence.
 export function roleAgent(tx: TransactionReader, role: RoleAddress, scope?: ExecutionScope, useHomeScope = false) {
-  if (scope && role.roleId === 'raw') {
-    scope = { scope: 'world', worldId: role.worldId };
-  }
+  if (scope) scope = seatExecutionScope(role, scope);
   function at(selectionScope: ExecutionScope) {
     const result = resolveAccountConfig(tx, role, selectionScope);
     const binding = 'binding' in result ? result.binding : undefined;

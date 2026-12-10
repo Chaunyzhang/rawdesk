@@ -4,7 +4,7 @@ import { decidePricePublication } from './pricing-commands.js';
 import { isCreateWorldRequest, readExecutionScope } from '@rawdesk/contracts/base';
 import type { CommandError, WorldAddress, ExecutionScope, FailedReceipt, MessageAuthor, RoleAddress, WorkspaceRef } from '@rawdesk/contracts/base';
 import type { HarnessSelection, RegisteredAccount } from '@rawdesk/contracts/harness';
-import { accountBindingRef, inheritedBindingChange, readAccountBinding, readRegisteredAccount, type ModelFacts } from '@rawdesk/occupancy/accounts';
+import { accountBindingRef, inheritedBindingChange, readAccountBinding, readRegisteredAccount, seatExecutionScope, type ModelFacts } from '@rawdesk/occupancy/accounts';
 import type {
   ObjectSettings, OrganizationObject, OrganizationRevision, OrganizationSubject, RevisionList, RoleAvatarRef, RoleSettings,
 } from '@rawdesk/contracts/organization';
@@ -55,7 +55,7 @@ export function appointCreatedRole(tx: WriteReader, commandId: string, role: Rol
   facts?: (account: RegisteredAccount) => ModelFacts | undefined) {
   const registered = readRegisteredAccount(tx, selection.accountRef);
   if (!registered) return failure(commandId, 'NOT_FOUND', 'params.selection.accountRef');
-  const decision = bindRegisteredAccount(commandId, registered, { role, scope, selection, version: 1, occupancyGeneration }, () => previous, facts);
+  const decision = bindRegisteredAccount(commandId, registered, { role, scope: seatExecutionScope(role, scope), selection, version: 1, occupancyGeneration }, () => previous, facts);
   return 'error' in decision ? decision : decision.changes;
 }
 type PrepareAvatar = (bytesBase64: string) => { ref: RoleAvatarRef; publish(): void };

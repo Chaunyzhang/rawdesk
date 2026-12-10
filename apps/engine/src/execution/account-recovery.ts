@@ -19,7 +19,7 @@ import type { RoundAttempt, WindowReading } from '@rawdesk/contracts/round';
 import type { TransactionReader, WriteTransaction } from '@rawdesk/command-runtime/ports';
 import { checkInboundHeader, type AuthenticatedRoundLink, type BudgetPort } from '@rawdesk/command-runtime/round-ports';
 import { accountIsStopped, accountStatusRef, observeAccountStatus, readAccountStatus } from '@rawdesk/occupancy/account-status';
-import { readRegisteredAccount, registerAccount, type AccountIdentityEvidence } from '@rawdesk/occupancy/accounts';
+import { readRegisteredAccount, registerAccount, seatExecutionScope, type AccountIdentityEvidence } from '@rawdesk/occupancy/accounts';
 import { placementRef } from '@rawdesk/occupancy/attempt';
 import { occupancyOf } from '@rawdesk/occupancy/close-worker';
 import { agentName, clearReminder, failureBody, openReminder, organizationName } from '@rawdesk/owner-inbox/system-messages';
@@ -401,7 +401,7 @@ export function readOriginalAccountSnapshot(tx: TransactionReader, round: MailIn
       !equal(binding.execution, intent.execution) || attempt?.tree && !equal(attempt.tree, intent.tree)) return;
   let scope: ExecutionScope;
   try { scope = readExecutionScope(tx.world.worldId, binding); } catch { return; }
-  const expectedRoleScope: ExecutionScope = round.role.roleId === 'raw' ? { scope: 'world', worldId: round.role.worldId } : scope;
+  const expectedRoleScope = seatExecutionScope(round.role, scope);
   if (intent.scope && !equal(intent.scope, scope) || intent.roleInput &&
       (!equal(intent.roleInput.scope, expectedRoleScope) || !equal(intent.roleInput.workspace, intent.workspace))) return;
   const contents = !intent.launchProfile && tx.readRow(accountProfileSnapshotRef(binding))?.value.contents;
@@ -514,7 +514,7 @@ function recheckSelection(db: DatabaseSync, tx: TransactionReader, request: Wake
   const occurrence = request.occurrence && occurrenceSelection(db, tx, round.role, request.occurrence);
   const mail = !request.occurrence && nextMail(db, tx, round.role);
   const wake = occurrence || (mail && mail.selection);
-  const seatScope = wake && (round.role.roleId === 'raw' ? { scope: 'world' as const, worldId: round.role.worldId } : wake.scope);
+  const seatScope = wake && seatExecutionScope(round.role, wake.scope);
   if (!wake || !seatScope || (roleInput && (!equal(roleInput.scope, seatScope) || !equal(roleInput.workspace, wake.workspace)))) return;
   const source = mail ? { domain: 'conversations.message', id: mail.first.messageId } : occurrenceRef(request.occurrence!.id);
   const target = recheckTarget(db, tx, round.role, seatScope);

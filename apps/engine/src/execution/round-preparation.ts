@@ -5,11 +5,11 @@ import { canonicalOwnerJSON } from '@rawdesk/command-runtime/owner-authorize';
 import type { WriteTransaction } from '@rawdesk/command-runtime/ports';
 import type { ExecutionScope, RoleAddress, WorkspaceRef } from '@rawdesk/contracts/base';
 import type { OpenRoundV2 } from '@rawdesk/contracts/driver';
-import { readRegisteredAccount } from '@rawdesk/occupancy/accounts';
+import { readRegisteredAccount, seatExecutionScope } from '@rawdesk/occupancy/accounts';
 import { currentRef, type Occupant } from '@rawdesk/occupancy/attempt';
 import { dispatchStatus } from '@rawdesk/occupancy/close-worker';
 import { claimHandoffInput, type SummaryHandoff } from '@rawdesk/occupancy/handoff';
-import { BUILTIN_RAW_ROLE_ID, scopeCarriesCredentials } from '@rawdesk/organization/world';
+import { scopeCarriesCredentials } from '@rawdesk/organization/world';
 import { clearAgentMissing } from '@rawdesk/owner-inbox/system-messages';
 import { grantRef } from '@rawdesk/privacy/grant';
 import { explicitProfile, missingAccountNotice, windowsForAccount, windowsForIds, type LaunchProfile } from './account-config.js';
@@ -43,7 +43,7 @@ function seated<T extends { reasoningEffort?: string; permissionMode?: string }>
 function prepareSummaryInput({ options, db, idle, now = Date.now }: Pick<LocalRoundDeps, 'options' | 'db' | 'idle' | 'now'>,
   tx: WriteTransaction, role: RoleAddress, { selected, summary }: LocalMail & { summary: SummaryHandoff }) {
   const { scope, workspace } = selected;
-  const seatScope: ExecutionScope = role.roleId === BUILTIN_RAW_ROLE_ID ? { scope: 'world', worldId: role.worldId } : scope;
+  const seatScope = seatExecutionScope(role, scope);
   const seat = tx.readRow(currentRef(role))?.value as Occupant | undefined;
   if (!seat || seat.sessionId !== summary.session.sessionId || seat.occupancyGeneration !== summary.record.generation) return;
   const account = roleAgent(tx, role, seatScope, true);
@@ -116,7 +116,7 @@ export function prepareLocalInput({ options, db, idle, now }: Pick<LocalRoundDep
   if (source.summary) return prepareSummaryInput({ options, db, idle, ...(now && { now }) }, tx, role, { ...source, summary: source.summary });
   const { selected, mailWake, prior, currentId, wait, trigger } = source;
   const { scope, workspace } = selected;
-  const seatScope: ExecutionScope = role.roleId === 'raw' ? { scope: 'world', worldId: role.worldId } : scope;
+  const seatScope = seatExecutionScope(role, scope);
   const original = unsent && readOriginalAccountSnapshot(tx, unsent.round);
   if (unsent && (!original || original.intent.intentId !== unsent.intentId || !isDeepStrictEqual(unsent.tree, original.intent.tree) ||
       !isDeepStrictEqual(selected.scope, original.scope) || !isDeepStrictEqual(selected.workspace, original.intent.workspace))) return;
@@ -258,7 +258,7 @@ export function preparePeerInput(db: DatabaseSync, tx: WriteTransaction, role: R
   if (unsent && (!original?.account || original.intent.intentId !== unsent.intentId || !isDeepStrictEqual(unsent.tree, original.intent.tree) ||
       !isDeepStrictEqual(selected.scope, original.scope) || !isDeepStrictEqual(selected.workspace, original.intent.workspace))) return;
   if (original) unsent = original.intent;
-  const seatScope: ExecutionScope = role.roleId === 'raw' ? { scope: 'world', worldId: role.worldId } : selected.scope;
+  const seatScope = seatExecutionScope(role, selected.scope);
   const appointed = !unsent ? roleAgent(tx, role, seatScope, true) : undefined;
   if (appointed && appointed.source !== 'missing' && appointed.source !== 'explicit') return;
   const account = original?.account ?? readRegisteredAccount(tx, seat.accountRef)?.account;
