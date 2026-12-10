@@ -345,16 +345,18 @@ Slice 预算按 5 个 Task 计：B 共 5 分钟，C 2 分钟，D 5 分钟，E 5 
 
 压力、容量和真实账号测试不挡单次合入，只挡阶段退出，每个阶段跑一次。施工者的沙箱跑不了的测试，不能作为 Task 的完成标志：施工者须给出能在沙箱里跑的缩小版，否则写明交阶段验收运行。
 
+**测试和问题登记分开。** 老板 2026-12-10「Bug 数量可以增长，但测试数量不应该跟着 Bug 数量线性增长」「历史问题登记是历史问题登记，测试是保护当前产品行为」。真实使用中发现的新问题：已有测试能覆盖就强化它；现有行为没有保护才加一个最小测试；同一根因的合成一个；功能删了测试跟着删；机器或外部环境故障不加业务回归测试。
+
 **常跑集。** 每次 B 都跑，只放不起进程的关键守卫，合计 ≤ 10 秒：契约生成一致、依赖边界（含引擎不引用 `plugins/`）、三个刹车的领域用例（80% 提醒一次、100% 停新轮、凭据只注入所属业务、批准只消费一次）、固定种子的随机故障模拟（200 步）、三家回放夹具核对活动读口逐项返回原始输入与结果、插话与打断的引擎用例。未实测的能力在回放中保持「未知」。
 
-增量 `pnpm build` 后，B 用 `pnpm test --built --changed <基线提交> --proof <证明表里的测试文件>`，常跑集可单独用 `pnpm test --built --common`，C 用 `pnpm test --built --changed <Slice 起点提交> --no-slice`，D 按 Slice 用 `pnpm exec vitest run <测试文件路径>`，F 的 `*.stage.test.ts` 用 `pnpm test --built --stage`。`pnpm build` 不构建测试夹具；D 层要跑用夹具的切片，先跑 `pnpm build:test-fixtures`（`pnpm test` 会自动构建）。整仓 `pnpm test --built` 只在阶段验收跑一次。它不设 `VITEST_MAX_WORKERS` 时分两轮跑：先按 Vitest 默认（核数减一路）跑纯逻辑文件，再用 2 路跑 `*.slice.test.ts`；设了这个变量就按变量的路数一轮跑完。
+增量 `pnpm build` 后，B 用 `pnpm test --built --changed <基线提交> --proof <证明表里的测试文件>`，常跑集可单独用 `pnpm test --built --common`，C 用 `pnpm test --built --changed <Slice 起点提交> --no-slice`，D 按 Slice 用 `pnpm exec vitest run <测试文件路径>`，F 的 `*.stage.test.ts` 用 `pnpm test --built --stage`。`pnpm build` 不构建测试夹具。B 只准备选中测试（含它们引到的测试辅助文件）点名的夹具，只改引擎代码的一单不编原生程序、不打安装包（老板 2026-12-10「不要把复杂性从测试转移到构建」）；整仓全量和 `pnpm build:test-fixtures` 准备全部，D 层要跑用夹具的切片先跑后者。同一份代码只验证一次：门槛在本单改动上测过，审查不重跑门槛已跑过的测试，合入不重测；整仓 `pnpm test --built` 只在阶段验收跑一次，失败的文件修好后只补跑这些文件和被跳过的部分。它不设 `VITEST_MAX_WORKERS` 时分两轮跑：先按 Vitest 默认（核数减一路）跑纯逻辑文件，再用 2 路跑 `*.slice.test.ts`；设了这个变量就按变量的路数一轮跑完。
 
-**Stage-3F 现场回归。** B 的入口沿用上面的 `--built --changed`。常跑与静态检查、改动选测、现场短断言、登记与汇总的时间预算分别为 10、20、10、5 秒，总预算 45 秒。共享机上任一段或总墙钟耗时超过预算时，打印告警与各段秒数，供后续优化。交付仍按实际测试结果判定。门槛输出提交、平台、各段用时及每个编号的实跑结果。选测或常跑已执行过的文件按同一份用例结果回填。只改文档或单个现场条目也运行常跑集和全部已启用的现场断言。改 `fixtures/field-regressions/` 单独登记，普通共享夹具沿用全仓选测。多进程切片含 `apps/supervisor/test/delivery/world-chain.slice.test.ts` 由 D 运行。
+**Stage-3F 现场回归。** B 的入口沿用上面的 `--built --changed`。常跑与静态检查、改动选测、现场短断言、登记与汇总的时间预算分别为 10、20、10、5 秒，总预算 45 秒。共享机上任一段或总墙钟耗时超过预算时，打印告警与各段秒数，供后续优化。交付仍按实际测试结果判定。门槛输出提交、平台、各段用时及每个编号的实跑结果。选测或常跑已执行过的文件按同一份用例结果回填。现场条目上的测试和别的测试一样按改动选：改到它保护的代码、改了它自己的登记或本单是它的责任单时才跑；改了登记机制本身（`scripts/test-field-regressions.mjs` 或登记目录里非条目文件）才全跑。只改文档也跑常跑集。改 `fixtures/field-regressions/` 单独登记，普通共享夹具沿用全仓选测。多进程切片含 `apps/supervisor/test/delivery/world-chain.slice.test.ts` 由 D 运行。
 
 - 每个编号对应 `fixtures/field-regressions/U*.json`。保留脱敏来源、原操作、观察到的故障、适用起点、B 断言目标、D 场景和 F 原现场的回证状态。新问题沿用下一编号登记。B 的通过数与 F 的原现场回证分别记录。
 - 责任 Task 在自己的条目把 `b` 填为仓库相对 `path` 和 Vitest 完整 `name`（嵌套套件用 ` > `），把旧版与候选的版本、相同操作和实际输出分别记入 `proof.red`、`proof.green`，连同用例在同一提交把 `status` 从 `pendingOwner` 升为 `enforced`。普通并行单列出待补项。B 从 `build/task-fNN` 或 `build/task-iNN` 取责任单，在集成或分离 HEAD 上用 `--owner FNN` 指定。责任单仍有缺口、登记删除、已启用项降级、用例匹配数异于一、断言为零、失败或跳过均报编号。F12 收口检查所有责任单。
 - U07f/U07g 的责任单须先交公开边界用例。保留 `externalProductPending` 时，B 每次实际运行已登记的边界。产品仓维护者回传锁定 `product.revision`、`product.caseName`、`product.result`，结果为 `passed` 才可升态。
-- U03/U14 通过 `fixtures/field-regressions/{U03,U14}.json` 按 `enforced` 条目分别登记 B 层纯逻辑干活量用例与 D 层实进程切片（`apps/supervisor/test/stage-3/slice-i14/performance.slice.test.ts`）。原共享快测脚本（`scripts/test-3f-performance.mjs`）及 `--mode quick|confirm|slice`、`--reference` 门禁流程已移除。
+- U03/U14 通过 `fixtures/field-regressions/{U03,U14}.json` 按 `enforced` 条目分别登记 B 层纯逻辑干活量用例与 D 层实进程切片（`apps/supervisor/test/performance/first-page-and-delivery.slice.test.ts`）。原共享快测脚本（`scripts/test-3f-performance.mjs`）及 `--mode quick|confirm|slice`、`--reference` 门禁流程已移除。
 - U03 验证 `organization.json` 校验闭包不含 `harness.json`，以及新世界创建与首页五读在有无历史消息时的 SQLite 语句数、读写行数有界且不扫历史表；U14 验证空闲常驻岗位收信到原树写入全链路的 SQLite 语句数与读写行数为不随历史增长的定数且零历史表扫。
 - 过不过只看上述干活量与结构约束（见 [Stage-3G 契约](stages/Stage-3G.md)）；冷值、五读与热交接等毫秒耗时仅作只读记录，不设毫秒门槛，不判成败。
 

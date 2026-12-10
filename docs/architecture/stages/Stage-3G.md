@@ -357,7 +357,7 @@ F05 与 F07 共同使用 F01 已冻结的 `PendingRecovery`。各域登记原世
 
 **老板收件箱与系统消息首页。** `inbox.list`、`system.messages` 在各格分别记计划、语句数、返回行数和内存。语句数和行数不多于健康对照同项，内存不超过对照同项的 1.2 倍；没有同协议健康样本时，对照改前同格。毫秒读数照记。
 
-**F11 合入判定。** U03/U14 改由 `fixtures/field-regressions/{U03,U14}.json` 分别指向 B 层纯逻辑干活量用例（`apps/engine/test/performance/first-page-and-delivery-work.test.ts`）与 D 层多进程切片（`apps/supervisor/test/stage-3/slice-i14/performance.slice.test.ts`）直接判定，已移除 `scripts/test-3f-performance.mjs` 及 `--mode quick|confirm|slice`、`--reference` 门禁对照流程。U03 验 `organization.json` 闭包不反引 `harness.json` 且建世界与首页五读语句数、行数有界并零历史表扫；U14 验空闲岗位收信到原树写入全链路的 SQLite 语句数与读写行数为不随历史增长的定数并零历史表扫。片末 D 层在真进程全链路验五读齐全、1 次热身与 2 次热投递均按原号单投递并清理代理进程，同时核对真实库只读计划无全扫与每轮行数无泄漏；毫秒读数只记录，不判过不过。段末在真删信候选上仍按上文六格与离线积压格以干活量和内存判定。
+**F11 合入判定。** U03/U14 改由 `fixtures/field-regressions/{U03,U14}.json` 分别指向 B 层纯逻辑干活量用例（`apps/engine/test/performance/first-page-and-delivery-work.test.ts`）与 D 层多进程切片（`apps/supervisor/test/performance/first-page-and-delivery.slice.test.ts`）直接判定，已移除 `scripts/test-3f-performance.mjs` 及 `--mode quick|confirm|slice`、`--reference` 门禁对照流程。U03 验 `organization.json` 闭包不反引 `harness.json` 且建世界与首页五读语句数、行数有界并零历史表扫；U14 验空闲岗位收信到原树写入全链路的 SQLite 语句数与读写行数为不随历史增长的定数并零历史表扫。片末 D 层在真进程全链路验五读齐全、1 次热身与 2 次热投递均按原号单投递并清理代理进程，同时核对真实库只读计划无全扫与每轮行数无泄漏；毫秒读数只记录，不判过不过。段末在真删信候选上仍按上文六格与离线积压格以干活量和内存判定。
 
 ### 直接交给蓝图的施工分工
 

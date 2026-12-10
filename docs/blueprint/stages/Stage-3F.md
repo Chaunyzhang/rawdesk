@@ -49,7 +49,7 @@
 | 岗位任命与登录 · 架构 | `execution/account-config.ts:40,96,117,134` 读旧档、登记项与执行参数。`packages/domains/occupancy/src/accounts.ts:91` 是范围绑定。`packages/command-runtime/src/organization-commands.ts:32,44` 记录旧式继承。`execution/role-agent.ts:19` 按岗位归属回查，`agent-commands.ts:48,63` 另做了一遍。`placement.ts:59`、`round-config.ts:25` 依赖其结果。i17 已合入的 `016-role-agents.sql:3,14,23,30` 将旧写入投影为任命和登录去向。登录、额度只说明可用性。原轮快照证明当时实际使用者。五种输入承担不同职责。见 U07a、U11、U17、U19b、U20、R-ichain-r1-01/02/04、R-ichain-r2-02、R-i17-r1-02、R-i10-r1-02。 | F04、F05 |
 | 接续、版本与契约 · 架构 | `apps/driver-host/src/claude-host.ts:210` 对程序、目录、模型、认证方式及 `launch.args` 求摘要。`packages/driver-claude/src/sdk.ts:150,167` 只采集特定的设置参数，流式开关已从证据参数剔除。`apps/supervisor/src/runtime/session-version.ts:310` 还核实际程序、驱动、账号、执行环境等。i16、i17 先后把展示/未验证开关写进旧兼容身份证据。固定持钥服务另有旧取消返回、单项签注与可加字段的兼容问题。见 R-i16-r1-01、R-i17-r1-01、R-i13-r2-01/02/03、K100。 | F02、F06、F09 |
 | 改一处牵动多处 · 架构 | 以 12-04 00:00 洛杉矶时间起算，沿基线可达的非合并提交，`apps/engine/src/main.ts` 32 次、`execution/prepare-round.ts` 18 次、`apps/engine/src/server.ts` 13 次、`apps/engine/src/mcp/server.ts` 6 次、`apps/supervisor/test/mailbox/mailbox-proof.ts` 10 次。入口已有组装，`main.ts:82,105` 与 `server.ts:83,243` 仍会因无关业务登记/编排同改。协调 362、377、382/384 记录 ichain 三次冲突。`packages/contracts/schema/organization.json:145` 已去掉对 harness 的反引。同机 234→381→256 ms，不能归为数据库变慢。见 H362、K057、R-ichain-r2-01。 | F01、F02、F10、F11 |
-| 测试与门槛 · 测试体系设计，夹具失真属施工质量 | `scripts/test.mjs:90` 的按改动选测排除 `.slice.test.ts`，`scripts/test-common.mjs:1` 有固定集，包含 SQLite 故障重放。切片已接正式树代理、真 SDK 和三家脱敏协议样本。部分样本为缩小构造，近期本机验收缺真实账号闭环。12-04 四轮夹具盖住真实终态、连接代次、接手和单停。i14 测速见 `apps/supervisor/test/stage-3/slice-i14/performance.slice.test.ts:5`。两项都未强制进 B。见 K195b、K201a、K201j、K203a、K205、K209a、Ggit1、Gfault、Gspeed。 | F03、F10、F11、F12 |
+| 测试与门槛 · 测试体系设计，夹具失真属施工质量 | `scripts/test.mjs:90` 的按改动选测排除 `.slice.test.ts`，`scripts/test-common.mjs:1` 有固定集，包含 SQLite 故障重放。切片已接正式树代理、真 SDK 和三家脱敏协议样本。部分样本为缩小构造，近期本机验收缺真实账号闭环。12-04 四轮夹具盖住真实终态、连接代次、接手和单停。i14 测速见 `apps/supervisor/test/performance/first-page-and-delivery.slice.test.ts:5`。两项都未强制进 B。见 K195b、K201a、K201j、K203a、K205、K209a、Ggit1、Gfault、Gspeed。 | F03、F10、F11、F12 |
 | 消息与事务 · 架构边界，局部映射属施工质量 | `packages/command-runtime/src/assignment-commands.ts:160,233` 固定实际收件岗位。`apps/engine/src/execution/peer-mail.ts:234` 区分握手前后。`packages/domains/owner-inbox/src/system-messages.ts:44` 与 `015-system-messages.sql:78` 的双写曾在同一事务冲突。外部成果、原命令和回执必须在唯一写者处关联。见 U19a、K296b、K298a、K300a、R-i10-r1-02。 | F04、F07 |
 | 授权与身份 · 权威边界属架构，处理器漏校验属施工质量 | `execution/peer-approval.ts:60`、`runtime/device-routes.ts:28`、`packages/system-integrations/src/native-owner/settings-review.ts:124`。撤配对、原轮终止与旧宿主迟到时，以原调用与当下授权共同判定。见 K204b、K300b、R-s3-overall-04、R-s3-19-0049-02、R-i13-r1-02。 | F06、F07、F09 |
 | 投影与控制入口 · 架构边界与施工质量 | `apps/engine/src/mcp/tool-schema.ts:145`、`runtime/company-views.ts:125`、`runtime/round-updates.ts:117`、`packages/command-runtime/src/inbox-commands.ts:365`。错误定位、发起者、订阅水位和草稿曾按不同来源推断。见 U04a/b、U05、U07c、U09～U11、U15、U18、Gi10、R-i16-r1-02。 | F07、F08 |
@@ -271,7 +271,7 @@ B 列标「已有」时，从账本回归栏的具名文件选中本行对应的
 | 读侧 | F08 新建 `apps/engine/test/reads/views.slice.test.ts`，从正式命令/订阅接口写入、重开并核提交水位。 |
 | 厂商 | F08 复用 `apps/supervisor/test/slice-i16/{claude,codex,agy}.slice.test.ts`，每家核原输入、草稿、正式段落与终态。 |
 | 回收 | F10 复用 `apps/supervisor/test/stage-2/task-wire/mailbox-recycle.slice.test.ts`，核回收、换代与下一封信。 |
-| 测速 | F11 复用 `apps/supervisor/test/stage-3/slice-i14/performance.slice.test.ts`，每片三批完整读数。 |
+| 测速 | F11 复用 `apps/supervisor/test/performance/first-page-and-delivery.slice.test.ts`，每片三批完整读数。 |
 | 产品 | F09 核安装和开发包，F08 核公开读口。产品侧以同一开发版启动桌面重跑，回传提交、用例名与结果。 |
 
 | 现场编号 | 第一波状态 / 责任 | B 轻量断言 | D 实进程验证 |
