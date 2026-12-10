@@ -36,7 +36,8 @@ function setup() {
   writeFileSync(join(root, 'execution.json'), JSON.stringify({
     // The profile launches haiku when a selection names no model; the list's default row is sonnet.
     accounts: { claude: { driverId: 'claude', ...paths, model: 'haiku', driverVersion: 'sdk', currency: 'USD', estimatedMicros: 0,
-      estimateSource: 'fixture', windows: [] } },
+      estimateSource: 'fixture', windows: [],
+      contextCapacity: { model: 'claude-haiku-x', contextTokens: 16000, outputReserveTokens: 256, estimateMarginTokens: 256 } } },
     localAgents: [{ name: 'Claude', state: 'available', version: '1.0.0', ...paths, registration }] }));
   writeFileSync(join(root, 'agent-models.json'), JSON.stringify({ entries: { claude: { driverId: 'claude', ...paths, table } } }));
   refreshExecutionConfig(root);
@@ -140,7 +141,7 @@ it('refuses a replacement that only names a model the kept effort does not fit, 
     method, target: editor, params }, owner);
   expect(await send('start', 'occupancy.start', { occupancyGeneration: 0, selection: f.pick('sonnet') })).toMatchObject({ status: 'applied' });
   const replace = (commandId: string, selection: HarnessSelection) =>
-    send(commandId, 'occupancy.replace', { occupancyGeneration: 1, selection, mode: 'clear' });
+    send(commandId, 'occupancy.replace', { occupancyGeneration: 1, selection, carryContext: true });
   expect(await replace('haiku', { accountRef: f.accountRef, model: 'haiku' })).toMatchObject(refused('params.selection.reasoningEffort'));
   const accepted = await replace('haiku-default', { accountRef: f.accountRef, model: 'haiku', reasoningEffort: null });
   expect(accepted).not.toHaveProperty('error');

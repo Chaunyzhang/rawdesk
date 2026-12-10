@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import type { AccountCommandPorts } from '@rawdesk/command-runtime/account-commands';
 import { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
 import { checkPlacementWrite } from '@rawdesk/command-runtime/occupancy-commands';
-import type { Receipt, RoleAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
+import { registerSessionToken } from '@rawdesk/command-runtime/session-caller';
+import { platformLayout, type Receipt, type RoleAddress, type WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { getValidator as devicesValidator } from '@rawdesk/contracts/devices/validate';
 import { getValidator as harnessValidator } from '@rawdesk/contracts/harness/validate';
 import { roundDeliveryRef } from '@rawdesk/conversations/delivery';
@@ -14,7 +15,11 @@ import { accountBindingChange, readRegisteredAccount, registerAccount } from '@r
 import { assignOccupant, type Occupant } from '@rawdesk/occupancy/attempt';
 import type { FirstInput, SummaryHandoff } from '@rawdesk/occupancy/handoff';
 import { summaryHandoffInput, summaryRoom, type CarryTarget, type HandoffEncoder } from '@rawdesk/occupancy/handoff-input';
+import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
+import { createSessionTools, sessionHttpReply } from '../../src/mcp/server.js';
+import { createFinalReaders } from '../../src/runtime/final-reader.js';
+import { publicGroups } from '../../src/runtime/operation-groups.js';
 import { refreshExecutionConfig } from '../../src/execution/account-config.js';
 import { confirmTree, consumeOpenPermit, takeOpen } from '../../src/execution/dispatch.js';
 import { handoffPrompt } from '../../src/execution/handoff-material.js';
@@ -39,8 +44,9 @@ const estimate = (intentId: string) => ({ intentId, currency: 'USD', estimatedMi
 
 type Services = Parameters<typeof placementExecution>[3];
 // The world writer with the placement commands, a fake target resolver and a controllable clock.
-function proof(target: { capacity?: CarryTarget; encoder?: HandoffEncoder; withTarget?: Services['withTarget'] } = { capacity }, local?: string) {
-  const f = fixture();
+function proof(target: { capacity?: CarryTarget; encoder?: HandoffEncoder; withTarget?: Services['withTarget'] } = { capacity }, local?: string, dbPath?: string) {
+  if (dbPath) mkdirSync(dirname(dbPath), { recursive: true });
+  const f = fixture(dbPath ? openWorldDatabase({ path: dbPath, world, testSkipFullfsync: true }) : undefined);
   onTestFinished(() => f.db.close());
   const writer = worldTransactions(f.db, world, checkPlacementWrite);
   const commit = worldCommit(writer, world, owner);
@@ -85,9 +91,10 @@ function proof(target: { capacity?: CarryTarget; encoder?: HandoffEncoder; withT
     placement.handlers.get(method)!({ method, commandId: options.id ?? randomUUID(), protocolMajor: 1, target: options.target ?? editor, params,
       ...(options.version !== undefined && { expectedVersion: options.version }) } as WireCommandEnvelope, owner);
   const entries = {
-    replace: (mode: string | undefined, id?: string) => send('occupancy.replace', { occupancyGeneration: 1, selection: { accountRef: next }, ...(mode && { mode }) }, { id }),
-    selectAgent: (mode: string | undefined, id?: string) => send('occupancy.selectAgent', { scope, occupancyGeneration: 1,
-      agent: { driverId: 'chosen', execution: host }, ...(mode && { mode }) }, { id, version: 0 }),
+    replace: (carryContext: boolean | undefined, id?: string) => send('occupancy.replace',
+      { occupancyGeneration: 1, selection: { accountRef: next }, ...(carryContext !== undefined && { carryContext }) }, { id }),
+    selectAgent: (carryContext: boolean | undefined, id?: string) => send('occupancy.selectAgent',
+      { scope, occupancyGeneration: 1, agent: { driverId: 'chosen', execution: host }, ...(carryContext !== undefined && { carryContext }) }, { id, version: 0 }),
   };
   const row = (domain: string, id: string) => f.write(tx => tx.readRow({ domain, id })?.value);
   const stored = (commandId: string) => JSON.parse(String(f.db.prepare('SELECT receipt_json FROM command_receipts WHERE command_id=?').get(commandId)!.receipt_json)) as Receipt;
@@ -152,27 +159,27 @@ function openSummary(p: Proof, handoffId: string) {
 
 const failedAt = (reason: string) => ({ status: 'failed', error: { location: 'handoff.summary.' + reason, retry: reason === 'accountOffline' ? 'loginAgain' : 'correctInput' } });
 
-it.each(['replace', 'selectAgent'] as const)('accepts carry, summary and clear on an occupied seat through %s', async entry => {
-  for (const mode of ['carry', 'summary', 'clear']) {
+it.each(['replace', 'selectAgent'] as const)('accepts boolean carryContext (true=carry, false=summary) and rejects old mode on an occupied seat through %s', async entry => {
+  for (const carryContext of [true, false]) {
     const p = proof();
-    const receipt = await p.entries[entry](mode);
-    expect(receipt).toMatchObject({ status: mode === 'summary' ? 'received' : 'applied', actionId: expect.any(String) });
+    const receipt = await p.entries[entry](carryContext);
+    expect(receipt).toMatchObject({ status: carryContext ? 'applied' : 'received', actionId: expect.any(String) });
     const id = String((receipt as { actionId: string }).actionId);
-    if (mode === 'summary') {
+    if (!carryContext) {
       // The outgoing Agent keeps its seat, session and tokens. Only ordinary dispatch is held.
       expect(p.row('occupancy.summary', editor.roleId)).toMatchObject({ handoffId: id, phase: 'waiting', session: { sessionId: 'old' } });
       expect(p.row('occupancy.current', editor.roleId)).toMatchObject({ occupancyGeneration: 1, sessionId: 'old' });
       expect(p.row('occupancy.dispatch', editor.roleId)).toMatchObject({ paused: true });
       expect(p.row('occupancy.handoff', id)).toBeUndefined();
       // Any second change waits for this handoff to close.
-      expect(await p.entries.replace('clear')).toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
+      expect(await p.entries.replace(true)).toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
     } else {
       expect(p.row('occupancy.current', editor.roleId)).toMatchObject({ occupancyGeneration: 2 });
-      expect(p.row('occupancy.handoffInput', id)).toMatchObject({ input: { mode } });
+      expect(p.row('occupancy.handoffInput', id)).toMatchObject({ input: { mode: 'carry' } });
       expect(p.row('occupancy.handoff', id)).toBeUndefined();
     }
   }
-  // The two entries share one enumeration, and the placed replace follows the same reference.
+  // Both entries share the carryContext boolean schema and reject the removed mode enum.
   const replace = devicesValidator('#');
   const harness = harnessValidator('#');
   const wire = (method: string, params: Record<string, unknown>) => ({ protocolMajor: 1, commandId: 'c', method, target: editor, params,
@@ -181,17 +188,20 @@ it.each(['replace', 'selectAgent'] as const)('accepts carry, summary and clear o
     selectAgent: { scope, occupancyGeneration: 1, agent: { driverId: 'd', execution: host } } }[entry];
   const check = entry === 'replace' ? replace : harness;
   const method = 'occupancy.' + entry;
-  for (const mode of ['carry', 'summary', 'clear']) expect(check(wire(method, { ...params, mode }))).toBe(true);
-  expect(check(wire(method, { ...params, mode: 'notes' }))).toBe(false);
-  if (entry === 'replace') expect(replace(wire(method, { ...params, mode: 'summary', deviceId: host.deviceId, instanceId: host.instanceId,
+  for (const carryContext of [true, false]) expect(check(wire(method, { ...params, carryContext }))).toBe(true);
+  expect(check(wire(method, { ...params, carryContext: 'true' }))).toBe(false);
+  for (const oldMode of ['carry', 'summary', 'clear']) {
+    expect(check(wire(method, { ...params, mode: oldMode }))).toBe(false);
+  }
+  if (entry === 'replace') expect(replace(wire(method, { ...params, carryContext: false, deviceId: host.deviceId, instanceId: host.instanceId,
     workspace: studio }))).toBe(true);
 });
 
-it('requires an explicit mode on an occupied seat and allows omitting it for a first binding or Agent', async () => {
+it('requires an explicit carryContext on an occupied seat change and allows omitting it for a first binding or Agent', async () => {
   const p = proof();
-  // occupancy.replace requires mode on the device schema; occupancy.selectAgent rejects missing mode when changing account.
+  // occupancy.replace requires carryContext on the device schema; occupancy.selectAgent rejects missing carryContext when changing account.
   expect(await p.entries.replace(undefined)).toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: 'params' } });
-  expect(await p.entries.selectAgent(undefined)).toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: 'params.mode' } });
+  expect(await p.entries.selectAgent(undefined)).toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: 'params.carryContext' } });
   expect(p.row('occupancy.current', editor.roleId)).toMatchObject({ occupancyGeneration: 1, sessionId: 'old' });
   const idle = { ...editor, roleId: 'idle' };
   p.f.write(tx => p.f.configure(tx, idle, scope, '空岗', 1));
@@ -223,7 +233,7 @@ it('writes the summary in the original session, keeps mail queued and hands the 
   const p = proof();
   establish(p);
   p.f.post(scope, 'waiting', studio, editor);
-  const receipt = await p.entries.replace('summary', 'switch');
+  const receipt = await p.entries.replace(false, 'switch');
   const id = String((receipt as { actionId: string }).actionId);
   expect(p.advance()).toBe(p.clock.now + 30 * minute);
   // Ordinary dispatch stays held: an ordinary wake admits nothing.
@@ -250,7 +260,7 @@ it('writes the summary in the original session, keeps mail queued and hands the 
   expect(p.row('occupancy.handoff', id)).toBeUndefined();
   const terminalReceipt = p.stored('switch');
   expect(terminalReceipt).toMatchObject({ status: 'applied', actionId: id, result: { state: 'active', occupancyGeneration: 2 } });
-  expect(await p.entries.replace('summary', 'switch')).toEqual(terminalReceipt);
+  expect(await p.entries.replace(false, 'switch')).toEqual(terminalReceipt);
   const first = p.row('occupancy.handoffInput', id)!.input as FirstInput;
   expect(first).toMatchObject({ mode: 'summary', handoffId: id, input: { body: heading + reply } });
   expect(handoffPrompt(first)).toContain(heading + reply);
@@ -286,7 +296,7 @@ it.each([
   const paused = reason === 'interrupted' || reason === 'inputTooLarge';
   if (paused) p.f.write(tx => tx.apply({ rows: [{ ref: { domain: 'occupancy.dispatch', id: editor.roleId }, expectedVersion: 0,
     next: { version: 1, value: { role: editor, paused: true, version: 1 } } }] }));
-  const receipt = await p.entries.replace('summary', 'switch');
+  const receipt = await p.entries.replace(false, 'switch');
   const id = String((receipt as { actionId: string }).actionId);
   const writing = openSummary(p, id)!;
   report(p, writing, openedReport(writing));
@@ -295,14 +305,14 @@ it.each([
   expect(p.row('occupancy.summary', editor.roleId)).toMatchObject({ phase: 'opening' });
   p.advance();
   expect(p.stored('switch')).toMatchObject({ ...failedAt(reason), actionId: id });
-  expect(await p.entries.replace('summary', 'switch')).toEqual(p.stored('switch'));
+  expect(await p.entries.replace(false, 'switch')).toEqual(p.stored('switch'));
   expect(p.row('occupancy.summary', editor.roleId)).toBeUndefined();
   expect(p.row('occupancy.current', editor.roleId)).toMatchObject({ occupancyGeneration: 1, sessionId: 'old' });
-  // The owner's earlier setting is kept; the initiator can choose carry or clear at once.
+  // The owner's earlier setting is kept; the initiator can choose carryContext: true without automatic fallback.
   expect(p.row('occupancy.dispatch', editor.roleId)).toMatchObject({ paused });
   if (reason === 'inputTooLarge') expect(p.f.db.prepare("SELECT 1 FROM current_rows WHERE domain='execution.finalEvidence' AND value_json->>'$.kind'='reply' AND value_json->>'$.body'=?")
     .get(fields.finalText)).toBeDefined();
-  expect(await p.entries.replace('clear')).toMatchObject({ status: 'applied', result: { occupancyGeneration: 2 } });
+  expect(await p.entries.replace(true)).toMatchObject({ status: 'applied', result: { occupancyGeneration: 2 } });
 });
 
 it('fails on its deadlines, without target capacity, and when the original session refuses to continue', async () => {
@@ -311,7 +321,7 @@ it('fails on its deadlines, without target capacity, and when the original sessi
   busy.f.post(scope, 'first', studio, editor);
   const running = open(busy)!;
   report(busy, running, openedReport(running));
-  const waiting = await busy.entries.replace('summary', 'wait');
+  const waiting = await busy.entries.replace(false, 'wait');
   expect(openSummary(busy, String((waiting as { actionId: string }).actionId))).toBeUndefined();
   busy.clock.now += 30 * minute - 1;
   busy.advance();
@@ -328,7 +338,7 @@ it('fails on its deadlines, without target capacity, and when the original sessi
   // Writing: the summary round opened but produced nothing in time. Late evidence is kept on the round only.
   const slow = proof();
   establish(slow);
-  const late = await slow.entries.replace('summary', 'slow');
+  const late = await slow.entries.replace(false, 'slow');
   const writing = openSummary(slow, String((late as { actionId: string }).actionId))!;
   slow.clock.now += 10 * minute;
   slow.advance();
@@ -341,7 +351,7 @@ it('fails on its deadlines, without target capacity, and when the original sessi
   // No capacity evidence for the target: rejected before acceptance without pausing dispatch.
   const unknown = proof({});
   establish(unknown);
-  const rejectedUnknown = await unknown.entries.selectAgent('summary', 'unknown');
+  const rejectedUnknown = await unknown.entries.selectAgent(false, 'unknown');
   expect(rejectedUnknown).toMatchObject(failedAt('capacityUnknown'));
   expect(rejectedUnknown).not.toHaveProperty('actionId');
   expect(unknown.row('occupancy.summary', editor.roleId)).toBeUndefined();
@@ -351,7 +361,7 @@ it('fails on its deadlines, without target capacity, and when the original sessi
   // The target leaves no room for any summary: rejected before acceptance without pausing dispatch.
   const tight = proof({ capacity: { ...capacity, contextTokens: 200 } });
   establish(tight);
-  const full = await tight.entries.replace('summary', 'tight');
+  const full = await tight.entries.replace(false, 'tight');
   expect(full).toMatchObject(failedAt('inputTooLarge'));
   expect(full).not.toHaveProperty('actionId');
   expect(tight.row('occupancy.summary', editor.roleId)).toBeUndefined();
@@ -362,7 +372,7 @@ it('fails on its deadlines, without target capacity, and when the original sessi
   // The executor proved the original session cannot continue: the session is reported unavailable.
   const refused = proof();
   establish(refused);
-  const gone = await refused.entries.selectAgent('summary', 'gone');
+  const gone = await refused.entries.selectAgent(false, 'gone');
   const opened = openSummary(refused, String((gone as { actionId: string }).actionId))!;
   refused.f.write(tx => recordResumeRefusal(tx, tx.readRow({ domain: 'execution.mailIntent', id: opened.round.attemptId })!.value as MailIntent,
     { code: 'NOT_FOUND', location: 'execution.resume.sessionMissing', correlationId: 'x', retry: 'none' }));
@@ -382,7 +392,7 @@ it('prepares the local summary round in the original session: the live idle tree
     const prepared = source && prepareLocalInput({ options, db: p.f.db, idle }, tx, editor, source);
     return prepared && { request: prepared.request, finished: prepared.finish({} as MailIntent) };
   });
-  const id = async (commandId: string) => String((await p.entries.replace('summary', commandId) as { actionId: string }).actionId);
+  const id = async (commandId: string) => String((await p.entries.replace(false, commandId) as { actionId: string }).actionId);
 
   // The original generation never opened a vendor session: the handoff fails with no round, attempt or reservation.
   await id('never');
@@ -438,7 +448,7 @@ it('prepares the local summary round in the original session: the live idle tree
 it('records the successor seat placement only when the summary handoff begins', async () => {
   const p = proof();
   establish(p);
-  const params = { occupancyGeneration: 1, selection: { accountRef: p.next }, mode: 'summary', deviceId: host.deviceId, instanceId: host.instanceId, workspace: studio };
+  const params = { occupancyGeneration: 1, selection: { accountRef: p.next }, carryContext: false, deviceId: host.deviceId, instanceId: host.instanceId, workspace: studio };
   const seat = () => p.row('execution.seatPlacement', JSON.stringify([editor.roleId, 2]));
   const run = async (commandId: string, fields: Record<string, unknown>) => {
     const id = String((await p.send('occupancy.replace', params, { id: commandId }) as { actionId: string }).actionId);
@@ -464,7 +474,7 @@ it('waits for the target check of a received reply without launching the seat ag
   const answered = new Promise<void>(resolve => { answer = resolve; });
   const p = proof({ capacity, withTarget: async (_summary, check) => { await answered; return check(); } });
   establish(p);
-  const id = String((await p.entries.replace('summary', 'switch') as { actionId: string }).actionId);
+  const id = String((await p.entries.replace(false, 'switch') as { actionId: string }).actionId);
   p.advance();
   const writing = openSummary(p, id)!;
   report(p, writing, openedReport(writing));
@@ -491,4 +501,207 @@ it('waits for the target check of a received reply without launching the seat ag
   scheduler.schedule();
   expect(launches).toEqual([editor.roleId, editor.roleId]);
   expect(available(p.f.db, editor).map(m => m.messageId)).toEqual(['waiting']);
+});
+
+it('builds successor prompt from prior material for carryContext=true, summary-only for carryContext=false, and blank context for occupancy.reset', async () => {
+  const p = proof();
+  const initial = establish(p);
+  // 1. carryContext=true on occupancy.selectAgent carries prior original reply into the successor's prompt while preserving mailbox & memory.
+  const carried = await p.send('occupancy.selectAgent', {
+    scope, occupancyGeneration: 1, agent: { driverId: 'chosen', execution: host }, carryContext: true,
+  }, { version: 0 });
+  expect(carried).toMatchObject({ status: 'applied', result: { state: 'active', occupancyGeneration: 2 } });
+  const carryInput = p.row('occupancy.handoffInput', String((carried as { actionId: string }).actionId))!.input as FirstInput;
+  expect(carryInput.mode).toBe('carry');
+  expect((carryInput.mode === 'clear' ? carryInput : carryInput.input).memoryTools).toEqual(['memory.graph']);
+  expect(handoffPrompt(carryInput)).toContain('first done');
+
+  // 2. Establish generation 2 session, keep unread mail across summary handoff, and verify carryContext=false sends summary only.
+  expect(p.f.post(scope, 'gen2-work', studio, editor)).toMatchObject({ status: 'received' });
+  const gen2 = open(p, undefined, 'sess-gen2')!;
+  report(p, gen2, openedReport(gen2));
+  report(p, gen2, terminal(gen2, { state: 'completed', finalText: '第二任工作原文绝不能直接带走' }));
+  expect(p.f.post(scope, 'keep-mail', studio, editor)).toMatchObject({ status: 'received' });
+
+  const summarized = await p.send('occupancy.replace', {
+    occupancyGeneration: 2, selection: { accountRef: p.next }, carryContext: false,
+  }, { id: 'sum-gen2' });
+  expect(summarized).toMatchObject({ status: 'received', result: { state: 'pendingHandoff' } });
+  const sumId = String((summarized as { actionId: string }).actionId);
+  const writing = open(p, tx => {
+    const cur = tx.readRow({ domain: 'occupancy.current', id: editor.roleId })!.value as Occupant;
+    const round = { role: editor, sessionId: String(cur.sessionId), occupancyGeneration: 2,
+      attemptId: randomUUID(), roundId: randomUUID() };
+    return prepareMailWake(p.f.db, tx, p.f.budget, { round, tree: { treeId: round.attemptId, launchId: round.attemptId, treeGeneration: 1 },
+      workspace: studio, credentialRefs: [], summary: { handoffId: sumId, nowMs: p.clock.now }, resume: { vendorSessionId: 'sess-gen2', generation: 2 },
+      estimate: estimate(round.attemptId) });
+  }, 'sess-gen2')!;
+  report(p, writing, openedReport(writing));
+  const summaryText = '交接给下任的新进度';
+  report(p, writing, terminal(writing, { state: 'completed', finalText: summaryText }));
+  p.advance();
+  await p.placement.resume(sumId);
+
+  expect(p.row('occupancy.current', editor.roleId)).toMatchObject({ occupancyGeneration: 3 });
+  const sumInput = p.row('occupancy.handoffInput', sumId)!.input as FirstInput;
+  expect(sumInput.mode).toBe('summary');
+  const sumPrompt = handoffPrompt(sumInput);
+  expect(sumPrompt).toContain(heading + summaryText);
+  expect(sumPrompt).not.toContain('第二任工作原文绝不能直接带走');
+  expect(sumPrompt).not.toContain('first done');
+  expect(available(p.f.db, editor).map(m => m.messageId)).toEqual(['keep-mail']);
+  expect((sumInput.mode === 'clear' ? sumInput : sumInput.input).memoryTools).toEqual(['memory.graph']);
+  expect(initial.tree.launchId).toBeTruthy();
+
+  // 3. Independent occupancy.reset clears context (neither prior original nor prior summary), opens new session, and keeps mailbox + memory.
+  const reset = await p.send('occupancy.reset', { occupancyGeneration: 3 });
+  expect(reset).toMatchObject({ status: 'applied', result: { state: 'active', occupancyGeneration: 4 } });
+  const resetInput = p.row('occupancy.handoffInput', String((reset as { actionId: string }).actionId))!.input as FirstInput;
+  expect(resetInput.mode).toBe('clear');
+  const resetPrompt = handoffPrompt(resetInput);
+  expect(resetPrompt).not.toContain(summaryText);
+  expect(resetPrompt).not.toContain('第二任工作原文绝不能直接带走');
+  expect(resetPrompt).not.toContain('first done');
+  expect((resetInput.mode === 'clear' ? resetInput : resetInput.input).memoryTools).toEqual(['memory.graph']);
+  expect(available(p.f.db, editor).map(m => m.messageId)).toEqual(['keep-mail']);
+});
+
+it('reads terminal applied and failed summary handoff statuses from occupancy.status for carryContext=false', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rd-sum-reader-'));
+  const dbPath = platformLayout().worldDatabase(dir, world.worldId);
+  const p = proof({ capacity }, dir, dbPath);
+  const readers = createFinalReaders(new URL('../../target/src/main.js', import.meta.url));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  try {
+    establish(p);
+
+    // 1. Closed carryContext=false via occupancy.replace -> applied generation 2.
+    const appliedCmd = await p.send('occupancy.replace', {
+      occupancyGeneration: 1, selection: { accountRef: p.next }, carryContext: false,
+    }, { id: 'status-applied' });
+    expect(appliedCmd).toMatchObject({ status: 'received' });
+    const appliedId = String((appliedCmd as { actionId: string }).actionId);
+    const writing = openSummary(p, appliedId)!;
+    report(p, writing, openedReport(writing));
+    report(p, writing, terminal(writing, { state: 'completed', finalText: '交接摘要内容' }));
+    p.advance();
+    await p.placement.resume(appliedId);
+
+    // 2. carryContext=true handoff is NOT returned as a summaryHandoff by occupancy.status({ handoffId }).
+    const carryCmd = await p.send('occupancy.replace', {
+      occupancyGeneration: 2, selection: { accountRef: p.next }, carryContext: true,
+    }, { id: 'status-carry' });
+    expect(carryCmd).toMatchObject({ status: 'applied' });
+    const carryId = String((carryCmd as { actionId: string }).actionId);
+
+    // 3. Closed carryContext=false via occupancy.selectAgent that fails -> failed reason reported truthfully without fallback.
+    expect(p.f.post(scope, 'gen3-work', studio, editor)).toMatchObject({ status: 'received' });
+    const gen3 = open(p, undefined, 'sess-gen3')!;
+    report(p, gen3, openedReport(gen3));
+    report(p, gen3, terminal(gen3, { state: 'completed', finalText: 'gen3 ok' }));
+    const currentSeat = p.row('occupancy.current', editor.roleId) as Occupant;
+    const failedCmd = await p.send('occupancy.selectAgent', {
+      scope, occupancyGeneration: 3, agent: { driverId: 'chosen', execution: host }, carryContext: false,
+    }, { id: 'status-failed', version: 3 });
+    expect(failedCmd, JSON.stringify(failedCmd)).toMatchObject({ status: 'received' });
+    const failedId = String((failedCmd as { actionId: string }).actionId);
+    p.f.write(tx => {
+      const statusRef = { domain: 'occupancy.accountStatus', id: currentSeat.accountRef };
+      const version = tx.readRow(statusRef)?.version ?? 0;
+      tx.apply({ rows: [{ ref: statusRef, expectedVersion: version, next: { version: version + 1, value: { accountRef: currentSeat.accountRef, state: 'loginRequired' } } }] });
+    });
+    const options = { instance: host, endpoint: { instanceRoot: dir, instanceId: host.instanceId }, launch: 'rd-reader', buildId: 'b',
+      build: { buildId: 'b', artifactDigest: 'a'.repeat(64) }, previous: [] } as Start;
+    expect(p.f.write(tx => {
+      const source = selectLocalMail(p.f.db, tx, editor);
+      return source && prepareLocalInput({ options, db: p.f.db, idle: new Map() }, tx, editor, source);
+    })).toBeUndefined();
+    p.advance();
+    expect(p.stored('status-failed')).toMatchObject(failedAt('accountOffline'));
+
+    const client = readers.finalReader(options, world.worldId);
+    const readStatus = (handoffId: string) => client.request({
+      kind: 'public',
+      caller: owner,
+      trustedOwner: true,
+      request: { protocolMajor: 1, commandId: 'q-' + handoffId, method: 'occupancy.status', target: editor, params: { handoffId } },
+    }) as Promise<{ summaryHandoff?: { handoffId: string; phase: string; occupancyGeneration?: number; reason?: string } }>;
+
+    expect((await readStatus(appliedId)).summaryHandoff).toEqual({ handoffId: appliedId, phase: 'applied', occupancyGeneration: 2 });
+    expect((await readStatus(failedId)).summaryHandoff).toEqual({ handoffId: failedId, phase: 'failed', reason: 'accountOffline' });
+    expect((await readStatus(carryId)).summaryHandoff).toBeUndefined();
+  } finally {
+    await readers.closeFinalReaders();
+  }
+});
+
+it('exposes boolean carryContext and independent occupancy.reset over MCP while preserving same-account edits and rejecting legacy mode', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rd-sum-mcp-'));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  const p = proof({ capacity }, dir);
+  const tools = createSessionTools(publicGroups, p.placement.handlers);
+  const byName = new Map((tools.tools as Array<{ name: string; description: string; inputSchema: Record<string, unknown> }>).map(t => [t.name, t]));
+
+  const mcpReplace = byName.get('occupancy_replace')!;
+  const mcpSelect = byName.get('occupancy_select_agent')!;
+  const mcpReset = byName.get('occupancy_reset')!;
+  for (const tool of [mcpReplace, mcpSelect, mcpReset]) {
+    const schemaText = JSON.stringify(tool.inputSchema);
+    expect(schemaText).not.toContain('"enum":["carry","summary","clear"]');
+    expect(tool.description).not.toContain('clear');
+  }
+  expect(JSON.stringify(mcpReplace.inputSchema)).toContain('"carryContext"');
+  expect(JSON.stringify(mcpSelect.inputSchema)).toContain('"carryContext"');
+  expect(mcpSelect.description).toContain('carryContext');
+  expect(mcpSelect.description).toContain('occupancy_reset');
+
+  const session = {
+    ...scope, role: { ...world, roleId: 'ceo' }, execution: host, occupancyGeneration: 1, sessionId: 'ceo-sess',
+    tree: { launchId: 'ceo-launch', treeId: 'ceo-tree', treeGeneration: 1 }, tokenDigest: 'secret-token', revoked: false,
+  };
+  p.f.write(tx => tx.apply(registerSessionToken(session, session.tokenDigest)));
+  let rpcSeq = 0;
+  async function callMcpTool<T>(name: string, args: Record<string, unknown>, expectRpcError = false): Promise<T> {
+    const id = ++rpcSeq;
+    const body = JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } });
+    const http = 'POST /secret-path HTTP/1.1\r\nContent-Length: ' + Buffer.byteLength(body) + '\r\n\r\n' + body;
+    const encoded = await sessionHttpReply(tools, { bytesBase64: Buffer.from(http).toString('base64'), commandId: 'http-' + id }, () => session);
+    const json = JSON.parse(Buffer.from(encoded, 'base64').toString().split('\r\n\r\n')[1]!);
+    if (expectRpcError) {
+      expect(json.error || json.result?.isError).toBeTruthy();
+      return (json.error ?? json.result) as T;
+    }
+    expect(json.result.isError, JSON.stringify(json.result)).toBe(false);
+    return JSON.parse(json.result.content[0].text) as T;
+  }
+
+  // Legacy mode rejected by schema validation before handler execution.
+  await callMcpTool('occupancy_replace', { target: editor, params: { occupancyGeneration: 1, selection: { accountRef: p.next }, mode: 'clear' } }, true);
+  await callMcpTool('occupancy_select_agent', { target: editor, expectedVersion: 1, params: { agent: { driverId: 'claude', execution: host }, scope, occupancyGeneration: 1, mode: 'carry' } }, true);
+
+  // Same-vendor/account in-session edit without carryContext preserves the existing session and does NOT trigger handoff.
+  const kept = await callMcpTool<{ status: string; result: { state: string; sessionId: string; occupancyGeneration: number } }>('occupancy_select_agent', {
+    target: editor, expectedVersion: 1, params: { agent: { driverId: 'claude', execution: host }, loginRef: (p.seat as { accountRef: string }).accountRef, scope, occupancyGeneration: 1, reasoningEffort: 'high' },
+  });
+  expect(kept).toMatchObject({ status: 'applied', result: { state: 'active', sessionId: 'old', occupancyGeneration: 1 } });
+
+  // Account/driver switch without carryContext is rejected at params.carryContext.
+  await callMcpTool('occupancy_select_agent', {
+    target: editor, expectedVersion: 2, params: { agent: { driverId: 'chosen', execution: host }, scope, occupancyGeneration: 1 },
+  }, true);
+
+  // carryContext=true via occupancy_replace and independent occupancy_reset via MCP both succeed.
+  expect(p.f.post(scope, 'mcp-mail', studio, editor)).toMatchObject({ status: 'received' });
+  const replaced = await callMcpTool<{ status: string; result: { occupancyGeneration: number } }>('occupancy_replace', {
+    target: editor, params: { occupancyGeneration: 1, selection: { accountRef: p.next }, carryContext: true },
+  });
+  expect(replaced).toMatchObject({ status: 'applied', result: { occupancyGeneration: 2 } });
+
+  const reset = await callMcpTool<{ status: string; result: { occupancyGeneration: number; sessionId: string; handoffId: string } }>('occupancy_reset', {
+    target: editor, params: { occupancyGeneration: 2 },
+  });
+  expect(reset).toMatchObject({ status: 'applied', result: { occupancyGeneration: 3 } });
+  expect(reset.result.sessionId).not.toBe('old');
+  expect(p.row('occupancy.handoffInput', reset.result.handoffId)).toMatchObject({ input: { mode: 'clear' } });
+  expect(available(p.f.db, editor).map(m => m.messageId)).toEqual(['mcp-mail']);
 });

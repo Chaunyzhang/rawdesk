@@ -23,7 +23,7 @@ it.concurrent('changes the Agent with the original material (carry)', ctx => liv
   const first = await nodes.round(role, 'remember 青柠');
   const scope = business('a'), binding = accountBindingRef(role, scope);
   const receipt = await nodes.cli(['occupancy', 'select-agent'], role, { scope, occupancyGeneration: 1,
-    agent: { driverId: 'codex', execution: nodes.executor }, mode: 'carry' }, { expectedVersion: nodes.rows(binding.domain).find(row => row.id === binding.id)!.version });
+    agent: { driverId: 'codex', execution: nodes.executor }, carryContext: true }, { expectedVersion: nodes.rows(binding.domain).find(row => row.id === binding.id)!.version });
   expect(receipt.status).toBe('applied');
   const { next, instructions } = await successor(nodes, role);
   expect(next.handle.vendorSessionId).not.toBe(first.handle.vendorSessionId);
@@ -31,12 +31,13 @@ it.concurrent('changes the Agent with the original material (carry)', ctx => liv
   expect(instructions).toContain('remember 青柠');
 }), 30_000);
 
-it.concurrent('replaces the Agent from settings only (clear)', ctx => live(ctx, async nodes => {
+it.concurrent('clears prior context from settings only through occupancy.reset CLI and rejects legacy mode', ctx => live(ctx, async nodes => {
   const account = await nodes.registerAccount('codex');
   const role = await nodes.spawn(account, 'codex');
   const first = await nodes.round(role, 'remember 青柠');
-  const receipt = await nodes.cli(['occupancy', 'replace'], role, { occupancyGeneration: 1,
-    selection: { accountRef: account, driverId: 'codex', model: 'remote-model' }, mode: 'clear' });
+  await expect(nodes.cli(['occupancy', 'replace'], role, { occupancyGeneration: 1,
+    selection: { accountRef: account, driverId: 'codex', model: 'remote-model' }, mode: 'clear' })).rejects.toThrow(/INVALID_ARGUMENT/);
+  const receipt = await nodes.cli(['occupancy', 'reset'], role, { occupancyGeneration: 1 });
   expect(receipt.status).toBe('applied');
   const { next, instructions } = await successor(nodes, role);
   expect(next.handle.vendorSessionId).not.toBe(first.handle.vendorSessionId);
@@ -51,7 +52,7 @@ it.concurrent('fails a summary at once when the original session was never estab
   const account = await nodes.registerAccount('codex');
   const role = await nodes.spawn(account, 'codex');
   const reservations = nodes.rows('budget.reservation').length;
-  const params = { occupancyGeneration: 1, selection: { accountRef: account, driverId: 'codex', model: 'remote-model' }, mode: 'summary' };
+  const params = { occupancyGeneration: 1, selection: { accountRef: account, driverId: 'codex', model: 'remote-model' }, carryContext: false };
   const commandId = (await import('node:crypto')).randomUUID();
   const sent = await nodes.cli(['occupancy', 'replace'], role, params, { commandId }).catch((error: Error) => error);
   const id = sent instanceof Error ? undefined : sent.actionId as string;

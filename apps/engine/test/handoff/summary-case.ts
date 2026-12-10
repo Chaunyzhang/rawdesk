@@ -14,7 +14,7 @@ export async function summaryCase(nodes: Live, driver: Driver) {
   const first = await nodes.round(role, 'remember 青柠');
   nodes.mode(driver, 'hold');
   const commandId = randomUUID();
-  const params = { occupancyGeneration: 1, selection: { accountRef: account, driverId: driver, model: 'remote-model' }, mode: 'summary' };
+  const params = { occupancyGeneration: 1, selection: { accountRef: account, driverId: driver, model: 'remote-model' }, carryContext: false };
   const received = await nodes.cli(['occupancy', 'replace'], role, params, { commandId });
   expect(received).toMatchObject({ status: 'received', result: { state: 'pendingHandoff' } });
   const id = received.actionId as string;

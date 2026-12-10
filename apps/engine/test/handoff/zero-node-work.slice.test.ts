@@ -353,7 +353,7 @@ it('exit 4: deliveries, rework and the owner correction come back from the origi
   } finally { await w.close(); }
 });
 
-it('exit 5: after a pause and two replacements, carry and clear, 乙 keeps its mail and only carry brings its work', async () => {
+it('after a pause, replacement with carryContext and reset, 乙 keeps its mail and only carry brings its work', async () => {
   const w = smallWorld();
   try {
     const [jia, yi, bing] = w.start() as [RoleAddress, RoleAddress, RoleAddress];
@@ -376,7 +376,7 @@ it('exit 5: after a pause and two replacements, carry and clear, 乙 keeps its m
     letter('before-replace');
     expect(mailbox(w, yi)).toEqual(['fix', 'while-paused', 'before-replace']);
 
-    // 丙 replaces 乙's Agent on this machine twice: first carrying its progress, then clearing it.
+    // 丙 replaces 乙's Agent carrying its progress (carryContext: true), then clears 乙's context via occupancy.reset.
     const bingToken: SessionToken = { ...w.worldScope, role: bing, execution: instance, occupancyGeneration: 1, sessionId: 'bing-session',
       tree: { launchId: 'bing', treeId: 'bing', treeGeneration: 1 }, tokenDigest: 'bing-key', revoked: false };
     w.write(tx => tx.apply(registerSessionToken(bingToken, bingToken.tokenDigest)));
@@ -386,27 +386,29 @@ it('exit 5: after a pause and two replacements, carry and clear, 乙 keeps its m
       return registered.result.accountRef;
     });
     const handoffInput = (id: string) => JSON.stringify(w.row('occupancy.handoffInput', id));
-    const replace = async (occupancyGeneration: number, mode: 'carry' | 'clear') => result(await w.placement().get('occupancy.replace')!(
-      { protocolMajor: 1, method: 'occupancy.replace', commandId: 'replace-' + mode, target: yi,
-        params: { occupancyGeneration, selection: { accountRef }, mode } }, sessionCaller(bingToken)));
-    const carried = await replace(1, 'carry');
+    const replace = async (occupancyGeneration: number, carryContext: boolean) => result(await w.placement().get('occupancy.replace')!(
+      { protocolMajor: 1, method: 'occupancy.replace', commandId: 'replace-' + String(carryContext), target: yi,
+        params: { occupancyGeneration, selection: { accountRef }, carryContext } }, sessionCaller(bingToken)));
+    const carried = await replace(1, true);
     expect(carried).toMatchObject({ role: yi, state: 'active', occupancyGeneration: 2 });
     expect(handoffInput(String(carried.handoffId))).toContain('整理报表');
     expect(handoffInput(String(carried.handoffId))).toContain('标题保持中文');
     letter('after-carry');
     expect(mailbox(w, yi)).toEqual(['fix', 'while-paused', 'before-replace', 'after-carry']);
-    const cleared = await replace(2, 'clear');
-    expect(cleared).toMatchObject({ role: yi, state: 'active', occupancyGeneration: 3 });
-    expect(handoffInput(String(cleared.handoffId))).toContain('"mode":"clear"');
-    expect(handoffInput(String(cleared.handoffId))).not.toContain('整理报表');
-    expect(handoffInput(String(cleared.handoffId))).not.toContain('标题保持中文');
-    letter('after-clear');
+    const resetReceipt = result(await w.placement().get('occupancy.reset')!(
+      { protocolMajor: 1, method: 'occupancy.reset', commandId: 'reset-yi', target: yi, params: { occupancyGeneration: 2 } },
+      sessionCaller(bingToken)));
+    expect(resetReceipt).toMatchObject({ role: yi, state: 'active', occupancyGeneration: 3 });
+    expect(handoffInput(String(resetReceipt.handoffId))).toContain('"mode":"clear"');
+    expect(handoffInput(String(resetReceipt.handoffId))).not.toContain('整理报表');
+    expect(handoffInput(String(resetReceipt.handoffId))).not.toContain('标题保持中文');
+    letter('after-reset');
 
     w.reopen();
     expect(w.row('occupancy.current', yi.roleId)).toMatchObject({ role: yi, occupancyGeneration: 3, accountRef });
-    expect(mailbox(w, yi)).toEqual(['fix', 'while-paused', 'before-replace', 'after-carry', 'after-clear']);
+    expect(mailbox(w, yi)).toEqual(['fix', 'while-paused', 'before-replace', 'after-carry', 'after-reset']);
     // The new occupant opens on the original role's mailbox.
-    expect(w.open(yi, { ...account, accountRef }).inputs).toEqual(['fix', 'while-paused', 'before-replace', 'after-carry', 'after-clear']);
+    expect(w.open(yi, { ...account, accountRef }).inputs).toEqual(['fix', 'while-paused', 'before-replace', 'after-carry', 'after-reset']);
   } finally { await w.close(); }
 });
 

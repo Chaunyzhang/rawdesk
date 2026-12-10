@@ -51,7 +51,7 @@ it('opens local work and explicitly replaces an offline remote seat before its f
   });
   const inputs = vi.spyOn(roleInput, 'settingsFor');
   try {
-    applied(await f.run('occupancy.replace', editor, { occupancyGeneration: 1, mode: 'clear', selection: { accountRef: localAccount } }));
+    applied(await f.run('occupancy.replace', editor, { occupancyGeneration: 1, carryContext: true, selection: { accountRef: localAccount } }));
     expect(inputs.mock.results.map(call => call.value.workspace)).toEqual([studio, studio]);
   } finally { inputs.mockRestore(); }
   expect(f.row('occupancy.current', editor.roleId)).toMatchObject({ execution: host, occupancyGeneration: 2 });
@@ -199,16 +199,16 @@ it('retains the original hold and claimed mail while a remote handoff awaits the
   f.behavior.drop = true;
   await f.wake(editor);
   f.behavior.online = false;
-  const replacement = { ...f.params, occupancyGeneration: 1, mode: 'clear' };
+  const resetParams = { occupancyGeneration: 1 };
   const id = randomUUID();
-  const result = await f.run('occupancy.replace', editor, replacement, id);
+  const result = await f.run('occupancy.reset', editor, resetParams, id);
   expect(result).toMatchObject({ status: 'received', result: { state: 'pendingHandoff' } });
   const { permit } = f.frames[0]!.launch;
   expect(f.row('occupancy.current', editor.roleId).occupancyGeneration).toBe(1);
   expect(f.row('budget.reservation', permit.intentId).state).toBe('reserved');
   expect(f.row('execution.mailInput', JSON.stringify(['in-flight', editor.roleId])).attemptId).toBe(permit.binding.round.attemptId);
   f.behavior.online = true;
-  applied(await f.run('occupancy.replace', editor, replacement, id));
+  applied(await f.run('occupancy.reset', editor, resetParams, id));
   expect(f.row('occupancy.current', editor.roleId).occupancyGeneration).toBe(2);
   await reconcileRetiredLaunch(f.deps, f.frames[0]!.launch);
   expect(f.lookups).toEqual([f.frames[0]!.launch]);
@@ -221,7 +221,7 @@ it('routes each qualified placement through the public session tool exactly once
   const methods = [
     ['organization.spawnWorker', { displayName: 'Worker', baseRoleId: 'editor' }],
     ['occupancy.start', { occupancyGeneration: 0 }],
-    ['occupancy.replace', { occupancyGeneration: 1, mode: 'clear', selection: base }],
+    ['occupancy.replace', { occupancyGeneration: 1, carryContext: true, selection: base }],
   ] as const;
   const seen: string[] = [];
   const tools = createSessionTools(publicGroups, new Map(methods.map(([method]) => [method, async command => {
@@ -241,11 +241,11 @@ it('routes each qualified placement through the public session tool exactly once
 it('uses observed target model capacity for a qualified carry replacement', async () => {
   const f = setup();
   applied(await f.run('occupancy.start', editor, { ...f.params, occupancyGeneration: 0 }));
-  const replacement = { ...f.params, occupancyGeneration: 1, mode: 'carry' };
+  const replacement = { ...f.params, occupancyGeneration: 1, carryContext: true };
   expect(await f.run('occupancy.replace', editor, replacement)).toMatchObject({ error: { code: 'PROTOCOL_UNSUPPORTED' } });
   f.link.contextCapacity = { model: 'remote-model', contextTokens: 20000, outputReserveTokens: 1000, estimateMarginTokens: 1000 };
   const successor = applied(await f.run('occupancy.replace', editor, {
-    selection: { accountRef: f.selection.accountRef }, occupancyGeneration: 1, mode: 'carry' }));
+    selection: { accountRef: f.selection.accountRef }, occupancyGeneration: 1, carryContext: true }));
   expect(f.connects.at(-1)).toBe('remote-model');
   expect(successor).toMatchObject({ state: 'active', occupancyGeneration: 2 });
   expect(f.row('occupancy.current', editor.roleId)).toMatchObject({ model: 'remote-model', driverVersion: 'observed-1' });
@@ -361,7 +361,8 @@ it('recovers a retired rejection through the scheduler and returns the original 
   f.behavior.drop = true;
   await f.wake(editor);
   const { launch } = f.frames[0]!, { round } = launch.permit.binding;
-  applied(await f.run('occupancy.replace', editor, { ...f.params, occupancyGeneration: 1, mode: 'clear' }));
+  f.link.contextCapacity = { model: 'remote-model', contextTokens: 20000, outputReserveTokens: 1000, estimateMarginTokens: 1000 };
+  applied(await f.run('occupancy.replace', editor, { ...f.params, occupancyGeneration: 1, carryContext: true }));
   const ref = roundDeliveryRef('returned', editor);
   expect(f.row(ref.domain, ref.id).state).toBe('needsReconciliation');
   f.commit('pause-successor', tx => tx.apply(setDispatch(tx, editor, true, dispatchStatus(tx, editor).version).changes));

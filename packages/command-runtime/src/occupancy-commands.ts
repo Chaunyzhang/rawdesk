@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { readExecutionScope, type ErrorCode, type ExecutionScope, type FailedReceipt, type RoleAddress } from '@rawdesk/contracts/base';
-import type { AccountBinding, HarnessSelection, Mode, RegisteredAccount } from '@rawdesk/contracts/harness';
+import type { AccountBinding, HarnessSelection, RegisteredAccount } from '@rawdesk/contracts/harness';
 import { getValidator as devicesValidator } from '@rawdesk/contracts/devices/validate';
 import type { WorkspaceRef } from '@rawdesk/contracts/base';
 import { getValidator } from '@rawdesk/contracts/harness/validate';
@@ -23,7 +23,7 @@ const operations = { 'occupancy.start': 'start', 'occupancy.replace': 'replace',
   'occupancy.close': 'close', 'occupancy.selectAgent': 'selectAgent' } as const;
 
 export type PlacementTarget = {
-  handoffId: string; commandId: string; role: RoleAddress; scope: ExecutionScope; mode: Mode;
+  handoffId: string; commandId: string; role: RoleAddress; scope: ExecutionScope; mode: 'carry' | 'summary' | 'clear';
   selection: HarnessSelection; account?: RegisteredAccount; deviceId?: string; instanceId?: string; workspace?: WorkspaceRef; generation: number; sourceWatermark: number;
 };
 
@@ -142,7 +142,13 @@ export function occupancyHandlers(services: OccupancyCommandPorts) {
       const checked = accountIntent?.selection ?? (named ? checkSelection(merged, registered && services.modelFacts?.(tx, registered.account)) : merged);
       if ('invalid' in checked) return fail('INVALID_ARGUMENT', 'params.selection.' + checked.invalid, checked.hint);
       const selection = checked;
-      const mode = 'mode' in params && params.mode ? params.mode : 'clear';
+      const carryContext = 'carryContext' in params ? params.carryContext : undefined;
+      if ((method === 'occupancy.replace' || method === 'occupancy.selectAgent') && typeof carryContext !== 'boolean') {
+        return fail('INVALID_ARGUMENT', 'params.carryContext');
+      }
+      const mode: PlacementTarget['mode'] = method === 'occupancy.start' || method === 'occupancy.reset'
+        ? 'clear'
+        : carryContext ? 'carry' : 'summary';
       const deviceId = 'deviceId' in params ? params.deviceId : undefined;
       const placed = { ...('instanceId' in params && { instanceId: params.instanceId, workspace: params.workspace }),
         ...(deviceId && { deviceId }), ...(registered && { account: registered.account }) };
@@ -175,7 +181,7 @@ export function occupancyHandlers(services: OccupancyCommandPorts) {
     }
     if (input && 'waitUntil' in input) {
       // The outgoing Agent writes the summary in its own session. Nothing is revoked or released until it is ready.
-      if (!occupied || !summaryTarget || !oldScope) return fail('INVALID_ARGUMENT', 'params.mode');
+      if (!occupied || !summaryTarget || !oldScope) return fail('INVALID_ARGUMENT', 'params.carryContext');
       const summary: SummaryHandoff = { handoffId, record, target: summaryTarget, ...input, phase: 'waiting',
         session: { sessionId: occupied.sessionId, accountRef: occupied.accountRef, execution: occupied.execution, scope: oldScope } };
       return { status: 'received' as const, result: placementReceipt(record), actionId: handoffId,

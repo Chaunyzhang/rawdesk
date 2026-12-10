@@ -46,7 +46,7 @@
           "x-result": {"$ref": "#/definitions/PlacementReceipt"}
         },
         {
-          "description": "Replace an occupant with the explicitly selected account and handoff mode.",
+          "description": "Replace an occupant with the explicitly selected account and context-carry toggle.",
           "properties": {
             "method": {"const": "occupancy.replace"},
             "target": {"$ref": "base.json#/definitions/RoleAddress"},
@@ -257,10 +257,10 @@
       "properties": {
         "occupancyGeneration": {"$ref": "round.json#/definitions/RoundRef/properties/occupancyGeneration"},
         "selection": {"$ref": "#/definitions/HarnessSelection"},
-        "mode": {"description": "carry hands over the original material, summary has the outgoing Agent write a summary in its own session, clear starts from settings only.", "type": "string", "enum": ["carry", "summary", "clear"]},
+        "carryContext": {"description": "When true, carry the previous original material into the successor's prompt; when false, have the outgoing Agent write a handoff summary in its own session and hand over only that summary.", "type": "boolean"},
         "deviceId": {"type": "string", "minLength": 1}
       },
-      "required": ["occupancyGeneration", "selection", "mode"]
+      "required": ["occupancyGeneration", "selection", "carryContext"]
     },
     "ResetOccupancyParams": {
       "type": "object",
@@ -524,11 +524,11 @@
       "type": "object", "additionalProperties": false,
       "properties": {
         "occupancyGeneration": {"$ref": "#/definitions/ReplaceOccupancyParams/properties/occupancyGeneration"},
-        "selection": {"$ref": "#/definitions/HarnessSelection"}, "mode": {"$ref": "#/definitions/ReplaceOccupancyParams/properties/mode"},
+        "selection": {"$ref": "#/definitions/HarnessSelection"}, "carryContext": {"$ref": "#/definitions/ReplaceOccupancyParams/properties/carryContext"},
         "deviceId": {"$ref": "base.json#/definitions/InstanceAddress/properties/deviceId"}, "instanceId": {"$ref": "base.json#/definitions/InstanceAddress/properties/instanceId"},
         "workspace": {"$ref": "base.json#/definitions/WorkspaceRef"}
       },
-      "required": ["occupancyGeneration", "selection", "mode", "deviceId", "instanceId"]
+      "required": ["occupancyGeneration", "selection", "carryContext", "deviceId", "instanceId"]
     },
     "RemoteOpenRound": {
       "description": "Negotiate execution.openRound on the authenticated control channel. An unconfirmed open is looked up by the original request and launch.",
@@ -605,7 +605,7 @@
         "permissionMode": {"description": "The Agent's own permission mode, by the ID the Agent reports; null clears it, so the Agent starts in its usual setup and RawDesk answers its permission questions.", "type": ["string", "null"], "minLength": 1},
         "scope": {"$ref": "base.json#/definitions/ExecutionScope"},
         "occupancyGeneration": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
-        "mode": {"$ref": "#/definitions/ReplaceOccupancyParams/properties/mode"}
+        "carryContext": {"$ref": "#/definitions/ReplaceOccupancyParams/properties/carryContext"}
       }, "required": ["agent", "scope", "occupancyGeneration"]
     },
     "AgentBinding": {

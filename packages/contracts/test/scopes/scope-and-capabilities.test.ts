@@ -292,7 +292,7 @@ it.each([
 
       expect(execute(writer, {
         protocolMajor: 1, commandId: 'bind-u1', method: 'occupancy.selectAgent', target: rWorld, expectedVersion: 0,
-        params: { scope: nodeScope, occupancyGeneration: 0, mode: 'carry', agent: { driverId: 'codex', execution: source }, loginRef: accountRef, model: 'm1' },
+        params: { scope: nodeScope, occupancyGeneration: 0, agent: { driverId: 'codex', execution: source }, loginRef: accountRef, model: 'm1' },
       }, caller, accPort['occupancy.selectAgent'])).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.scope.scopeId' } });
 
       expect(execute(writer, {

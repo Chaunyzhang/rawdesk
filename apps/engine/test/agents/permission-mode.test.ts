@@ -56,8 +56,10 @@ function setup(withAgyList = false) {
   const agyPaths = { executable: join(root, 'agy'), configDir: join(root, '.agy') };
   writeFileSync(join(root, 'execution.json'), JSON.stringify({
     accounts: {
-      claude: { driverId: 'claude', ...claudePaths, model: 'claude-sonnet-x', driverVersion: 'sdk', currency: 'USD', estimatedMicros: 0, estimateSource: 'fixture', windows: [] },
-      agy: { driverId: 'agy', ...agyPaths, model: 'gemini-x', driverVersion: 'acp', currency: 'USD', estimatedMicros: 0, estimateSource: 'fixture', windows: [] },
+      claude: { driverId: 'claude', ...claudePaths, model: 'claude-sonnet-x', driverVersion: 'sdk', currency: 'USD', estimatedMicros: 0, estimateSource: 'fixture', windows: [],
+        contextCapacity: { model: 'claude-sonnet-x', contextTokens: 16000, outputReserveTokens: 256, estimateMarginTokens: 256 } },
+      agy: { driverId: 'agy', ...agyPaths, model: 'gemini-x', driverVersion: 'acp', currency: 'USD', estimatedMicros: 0, estimateSource: 'fixture', windows: [],
+        contextCapacity: { model: 'gemini-x', contextTokens: 16000, outputReserveTokens: 256, estimateMarginTokens: 256 } },
     },
     localAgents: [
       { name: 'Claude', state: 'available', version: '1.0.0', ...claudePaths, registration: claudeReg },
@@ -159,21 +161,21 @@ it('rejects role callers supplying permissionMode (string or null) at all four e
   expect(await f.placement.get('occupancy.start')!({ protocolMajor: 1, commandId: 'start-ceo', method: 'occupancy.start',
     target: ceo, params: { occupancyGeneration: 0, selection: { accountRef: f.claudeRef, model: 'sonnet', permissionMode: 'default' } } }, owner))
     .toMatchObject({ status: 'applied' });
-  // r2 audit: occupied role cannot clear its live permissionMode by calling selectAgent on another scope without a mode.
+  // r2 audit: occupied role cannot drop its live permissionMode by calling selectAgent on another scope.
   expect(await f.placement.get('occupancy.selectAgent')!({ protocolMajor: 1, commandId: 'sel-cross-scope', method: 'occupancy.selectAgent',
     target: ceo, expectedVersion: 0, params: { agent: { driverId: 'agy', execution: host }, scope: business('a'),
-      occupancyGeneration: 1, mode: 'clear' } }, editorActor))
+      occupancyGeneration: 1, carryContext: true } }, editorActor))
     .toMatchObject({ status: 'failed', error: { code: 'ACCESS_DENIED', location: 'params.agent' } });
   expect(f.write(tx => tx.readRow({ domain: 'occupancy.current', id: ceo.roleId })?.value))
     .toMatchObject({ accountRef: f.claudeRef, permissionMode: 'default' });
   expect(f.write(tx => readAccountBinding(tx, ceo, business('a')))).toBeUndefined();
   for (const [id, permissionMode] of [['rep-str', 'bypassPermissions'], ['rep-null', null]] as const) {
     expect(await f.placement.get('occupancy.replace')!({ protocolMajor: 1, commandId: id, method: 'occupancy.replace',
-      target: ceo, params: { occupancyGeneration: 1, mode: 'clear', selection: { accountRef: f.claudeRef, permissionMode } } }, roleActor))
+      target: ceo, params: { occupancyGeneration: 1, carryContext: true, selection: { accountRef: f.claudeRef, permissionMode } } }, roleActor))
       .toMatchObject({ status: 'failed', error: { code: 'ACCESS_DENIED', location: 'params.selection.permissionMode' } });
   }
   expect(await f.placement.get('occupancy.replace')!({ protocolMajor: 1, commandId: 'rep-switch-driver', method: 'occupancy.replace',
-    target: ceo, params: { occupancyGeneration: 1, mode: 'clear', selection: { accountRef: f.agyRef } } }, roleActor))
+    target: ceo, params: { occupancyGeneration: 1, carryContext: true, selection: { accountRef: f.agyRef } } }, roleActor))
     .toMatchObject({ status: 'failed', error: { code: 'ACCESS_DENIED', location: 'params.selection.accountRef' } });
   expect(f.write(tx => tx.readRow({ domain: 'occupancy.current', id: ceo.roleId })?.value))
     .toMatchObject({ accountRef: f.claudeRef, permissionMode: 'default' });
@@ -182,7 +184,7 @@ it('rejects role callers supplying permissionMode (string or null) at all four e
 
   // r1 M1: owner switching vendor is unaffected on both selectAgent and replace (clears old vendor's permissionMode).
   const ownerReplace = await f.placement.get('occupancy.replace')!({ protocolMajor: 1, commandId: 'owner-rep-switch', method: 'occupancy.replace',
-    target: ceo, params: { occupancyGeneration: 1, mode: 'clear', selection: { accountRef: f.agyRef } } }, owner);
+    target: ceo, params: { occupancyGeneration: 1, carryContext: true, selection: { accountRef: f.agyRef } } }, owner);
   expect(ownerReplace).not.toHaveProperty('error');
   const successor = f.db.prepare("SELECT value_json->'$.successor.selection' AS selection FROM current_rows WHERE domain='occupancy.handoff'")
     .all().map(row => JSON.parse(String(row.selection)));

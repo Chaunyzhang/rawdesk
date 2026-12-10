@@ -97,7 +97,7 @@ Codex 的 `thread/resume` 响应在 `thread.turns` 返回历史轮。首个新�
 
 ## 账号与故障
 
-岗位按执行设备、实例和驱动选择 Agent，可另选模型。守护启动时查找本机的 Claude Code、Codex 和 agy，老板也能点「重新查找」。`agents.list` 的 Agent 视图列出安装情况、程序版本以及该 Agent 下各个登录的状态和额度窗口。窗口带厂商来源和观测时间，缺测显示未知。岗位用 `occupancy.selectAgent` 一次选好。在岗换 Agent 沿用带进度或清上下文的交接规则。
+岗位按执行设备、实例和驱动选择 Agent，可另选模型。守护启动时查找本机的 Claude Code、Codex 和 agy，老板也能点「重新查找」。`agents.list` 的 Agent 视图列出安装情况、程序版本以及该 Agent 下各个登录的状态和额度窗口。窗口带厂商来源和观测时间，缺测显示未知。岗位用 `occupancy.selectAgent` 一次选好。在岗换 Agent 通过 `carryContext` 开关决定携带原文或仅带摘要，清空上下文单独走 `occupancy.reset`。
 
 岗位工作会话隔开老板个人的规则、记忆、插件和全局 MCP。Claude Code 和 agy 沿用已有官方登录；新发现的 Codex 在 RawDesk 指定的单独目录中完成一次官方登录。各厂商已验证的范围见下文。
 

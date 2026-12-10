@@ -121,8 +121,23 @@ it('exposes the expanded close and interrupt selectors under the public harness 
   expect(operations['agents.login'].mcp).toBeNull();
   expect(operations['occupancy.close'].mcp).toBe('occupancy_close');
   const replace = { ...base, method: 'occupancy.replace',
-    params: { mode: 'carry', selection: { accountRef: 'official' }, occupancyGeneration: 3 } };
+    params: { carryContext: true, selection: { accountRef: 'official' }, occupancyGeneration: 3 } };
   expect(harness()(replace)).toBe(true);
+  expect(harness()({ ...replace, params: { carryContext: false, selection: { accountRef: 'official' }, occupancyGeneration: 3 } })).toBe(true);
+  expect(harness()({ ...replace, params: { selection: { accountRef: 'official' }, occupancyGeneration: 3 } })).toBe(false);
+  expect(harness()({ ...replace, params: { carryContext: 'true', selection: { accountRef: 'official' }, occupancyGeneration: 3 } })).toBe(false);
+  for (const oldMode of ['carry', 'summary', 'clear']) {
+    expect(harness()({ ...replace, params: { mode: oldMode, selection: { accountRef: 'official' }, occupancyGeneration: 3 } })).toBe(false);
+    expect(harness()({ ...replace, params: { carryContext: true, mode: oldMode, selection: { accountRef: 'official' }, occupancyGeneration: 3 } })).toBe(false);
+  }
+  const selectBase = { ...base, method: 'occupancy.selectAgent', expectedVersion: 1,
+    params: { scope: { scope: 'world', worldId: role.worldId }, agent: { execution: { deviceId: 'mac', instanceId: 'i1' }, driverId: 'claude' }, occupancyGeneration: 1 } };
+  expect(harness()(selectBase)).toBe(true);
+  expect(harness()({ ...selectBase, params: { ...selectBase.params, carryContext: true } })).toBe(true);
+  expect(harness()({ ...selectBase, params: { ...selectBase.params, carryContext: false } })).toBe(true);
+  for (const oldMode of ['carry', 'summary', 'clear']) {
+    expect(harness()({ ...selectBase, params: { ...selectBase.params, mode: oldMode } })).toBe(false);
+  }
   expect(harness()({ ...replace, params: { ...replace.params, caller: role } })).toBe(false);
 
   const worker: Worker = {

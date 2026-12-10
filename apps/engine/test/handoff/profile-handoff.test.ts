@@ -330,7 +330,7 @@ it('completes Claude model-switch carry and summary via published profile + 91 t
 
   // Switch Claude sonnet -> opus with carry (no fake capacity injected anywhere).
   const carryRes = await s.run('occupancy.replace', editor, {
-    occupancyGeneration: 1, mode: 'carry', selection: { accountRef: s.claudeAcc, model: 'opus' },
+    occupancyGeneration: 1, carryContext: true, selection: { accountRef: s.claudeAcc, model: 'opus' },
   }, 'carry-cmd');
   expect(carryRes).toMatchObject({ status: 'applied', result: { occupancyGeneration: 2 } });
   const carryId = (carryRes as { actionId: string }).actionId;
@@ -347,7 +347,7 @@ it('completes Claude model-switch carry and summary via published profile + 91 t
 
   // Switch Claude opus -> official-default (model: null) with summary via calibrated 91 tools.
   const sumReq = await s.run('occupancy.replace', editor, {
-    occupancyGeneration: 2, mode: 'summary', selection: { accountRef: s.claudeAcc, model: null },
+    occupancyGeneration: 2, carryContext: false, selection: { accountRef: s.claudeAcc, model: null },
   }, 'sum-cmd') as Receipt & { actionId: string };
   expect(sumReq).toMatchObject({ status: 'received', result: { state: 'pendingHandoff' } });
   const summaryRow = s.row('occupancy.summary', editor.roleId) as { capacity: { unit: string }; prompt: string };
@@ -363,22 +363,22 @@ it('completes Claude model-switch carry and summary via published profile + 91 t
 
   // Calibrated 200k Claude Sonnet 4.6 still leaves room with 91 real tools for both carry and summary.
   const s200Carry = await s.run('occupancy.replace', editor, {
-    occupancyGeneration: 3, mode: 'carry', selection: { accountRef: s.claudeAcc, model: 'claude-sonnet-4-6' },
+    occupancyGeneration: 3, carryContext: true, selection: { accountRef: s.claudeAcc, model: 'claude-sonnet-4-6' },
   }, 'carry-200k');
   expect(s200Carry).toMatchObject({ status: 'applied', result: { occupancyGeneration: 4 } });
   const s200Sum = await s.run('occupancy.replace', editor, {
-    occupancyGeneration: 4, mode: 'summary', selection: { accountRef: s.claudeAcc, model: 'claude-sonnet-4-6' },
+    occupancyGeneration: 4, carryContext: false, selection: { accountRef: s.claudeAcc, model: 'claude-sonnet-4-6' },
   }, 'sum-200k');
   expect(s200Sum).toMatchObject({ status: 'received', result: { state: 'pendingHandoff' } });
 });
 
-it('rejects summary before acceptance without pausing dispatch when capacity is unknown or too tight, while clear succeeds and pause state holds', async () => {
+it('rejects summary before acceptance without pausing dispatch when capacity is unknown or too tight, while occupancy.reset keeps pause state and legacy mode is rejected', async () => {
   const s = await setupPublished();
   expect(await s.run('occupancy.start', editor, { occupancyGeneration: 0, selection: { accountRef: s.claudeAcc } })).toMatchObject({ status: 'applied' });
 
   // 1. Codex capacity unknown -> summary fails before acceptance; dispatch stays unpaused.
   const codexSummary = await s.run('occupancy.replace', editor, {
-    occupancyGeneration: 1, mode: 'summary', selection: { accountRef: s.codexAcc },
+    occupancyGeneration: 1, carryContext: false, selection: { accountRef: s.codexAcc },
   }, 'sum-codex');
   expect(codexSummary).toMatchObject({
     status: 'failed',
@@ -391,7 +391,7 @@ it('rejects summary before acceptance without pausing dispatch when capacity is 
   // 2. Unverified future Claude model -> summary fails before acceptance via selectAgent too; dispatch stays unpaused.
   const unverifiedSummary = await s.run('occupancy.selectAgent', editor, {
     agent: { driverId: 'claude', execution: host }, scope: business('a'), occupancyGeneration: 1,
-    mode: 'summary', model: 'claude-unverified-future',
+    carryContext: false, model: 'claude-unverified-future',
   }, 'sum-future', 1);
   expect(unverifiedSummary).toMatchObject({
     status: 'failed',
@@ -401,7 +401,7 @@ it('rejects summary before acceptance without pausing dispatch when capacity is 
 
   // 3. Claude Opus 4.6 (200k window, 64k output reserve) leaves no summary room with 91 tools -> inputTooLarge before acceptance!
   const opus46Summary = await s.run('occupancy.replace', editor, {
-    occupancyGeneration: 1, mode: 'summary', selection: { accountRef: s.claudeAcc, model: 'claude-opus-4-6' },
+    occupancyGeneration: 1, carryContext: false, selection: { accountRef: s.claudeAcc, model: 'claude-opus-4-6' },
   }, 'sum-opus46');
   expect(opus46Summary).toMatchObject({
     status: 'failed',
@@ -411,13 +411,17 @@ it('rejects summary before acceptance without pausing dispatch when capacity is 
   expect(s.row('occupancy.summary', editor.roleId)).toBeUndefined();
   expect((s.row('occupancy.dispatch', editor.roleId) as { paused?: boolean } | undefined)?.paused ?? false).toBe(false);
 
-  // 4. Pause/resume dispatch remains intact, and clear handoff still works even to uncalibrated Codex.
+  // 4. Pause/resume dispatch remains intact; legacy mode: 'clear' is rejected and uncalibrated carry fails, while occupancy.reset succeeds and preserves pause.
   expect(execute(s.writer, { protocolMajor: 1, commandId: 'pause', method: 'occupancy.pause', target: editor, expectedVersion: 0, params: {} },
     owner, s.f.assignments['occupancy.pause']).status).toBe('applied');
   expect(s.row('occupancy.dispatch', editor.roleId)).toMatchObject({ paused: true, version: 1 });
   expect(await s.run('occupancy.replace', editor, {
     occupancyGeneration: 1, mode: 'clear', selection: { accountRef: s.codexAcc },
-  }, 'clear-codex')).toMatchObject({ status: 'applied', result: { occupancyGeneration: 2 } });
+  }, 'legacy-clear')).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT' } });
+  expect(await s.run('occupancy.replace', editor, {
+    occupancyGeneration: 1, carryContext: true, selection: { accountRef: s.codexAcc },
+  }, 'carry-codex-uncalibrated')).toMatchObject({ status: 'failed', error: { code: 'PROTOCOL_UNSUPPORTED', location: 'handoff.targetCapacity' } });
+  expect(await s.run('occupancy.reset', editor, { occupancyGeneration: 1 }, 'reset-paused')).toMatchObject({ status: 'applied', result: { occupancyGeneration: 2 } });
   expect(s.row('occupancy.dispatch', editor.roleId)).toMatchObject({ paused: true, version: 1 });
   expect(execute(s.writer, { protocolMajor: 1, commandId: 'resume', method: 'occupancy.resume', target: editor, expectedVersion: 1, params: {} },
     owner, s.f.assignments['occupancy.resume']).status).toBe('applied');
@@ -463,7 +467,7 @@ it('uses official-default on remote summary with model null and cross-driver omi
   expect(await s.run('occupancy.start', ceo, { occupancyGeneration: 0, selection: { accountRef: s.claudeAcc } })).toMatchObject({ status: 'applied' });
   establishRound(s, 'remember 柚子', 'noted', true, ceo);
   const crossCarry = await s.run('occupancy.replace', ceo, {
-    ...remoteExecution, occupancyGeneration: 1, mode: 'carry', selection: { accountRef: remoteCodex }, workspace: remoteWorkspace,
+    ...remoteExecution, occupancyGeneration: 1, carryContext: true, selection: { accountRef: remoteCodex }, workspace: remoteWorkspace,
   }, 'cross-carry-omitted');
   expect(crossCarry, JSON.stringify(crossCarry)).toMatchObject({ status: 'applied', result: { occupancyGeneration: 2 } });
   expect(connects.at(-1)).toBe('official-default');
@@ -473,7 +477,7 @@ it('uses official-default on remote summary with model null and cross-driver omi
   expect(await s.run('occupancy.start', editor, { occupancyGeneration: 0, selection: { accountRef: s.claudeAcc } })).toMatchObject({ status: 'applied' });
   establishRound(s, 'remember 青柠', 'noted', true, editor);
   const remoteSum = await s.run('occupancy.replace', editor, {
-    ...remoteExecution, occupancyGeneration: 1, mode: 'summary', selection: { accountRef: remoteClaude, model: null }, workspace: remoteWorkspace,
+    ...remoteExecution, occupancyGeneration: 1, carryContext: false, selection: { accountRef: remoteClaude, model: null }, workspace: remoteWorkspace,
   }, 'remote-sum-null') as Receipt & { actionId: string };
   expect(remoteSum).toMatchObject({ status: 'received', result: { state: 'pendingHandoff' } });
   expect(connects.at(-1)).toBe('official-default');
@@ -501,14 +505,14 @@ it('falls back to utf8 bytes rather than profile.model calibration when official
   establishRound(s, 'remember 青柠', 'noted', true);
 
   const carryRes = await s.run('occupancy.replace', editor, {
-    occupancyGeneration: 1, mode: 'carry', selection: { accountRef: s.claudeAcc, model: null },
+    occupancyGeneration: 1, carryContext: true, selection: { accountRef: s.claudeAcc, model: null },
   }, 'carry-uncal-default') as Receipt & { actionId: string };
   expect(carryRes).toMatchObject({ status: 'applied', result: { occupancyGeneration: 2 } });
   const carryInput = s.row('occupancy.handoffInput', carryRes.actionId)!.input as { measurement: { version: string } };
   expect(carryInput.measurement.version).toBe('utf8-bytes-v1');
 
   const sumRes = await s.run('occupancy.replace', editor, {
-    occupancyGeneration: 2, mode: 'summary', selection: { accountRef: s.claudeAcc, model: null },
+    occupancyGeneration: 2, carryContext: false, selection: { accountRef: s.claudeAcc, model: null },
   }, 'sum-uncal-default');
   expect(sumRes).toMatchObject({ status: 'received', result: { state: 'pendingHandoff' } });
   const summaryRow = s.row('occupancy.summary', editor.roleId) as { capacity: { unit: string } };
@@ -528,7 +532,7 @@ it('uses canonical model capacity and calibration when agent-models.json remaps 
 
   // Cross-driver carry omitting model (uses stale execution.json entry.model='sonnet'): must pick 200k + claude-sonnet-4-6 calibration, not stale 1M sonnet.
   const carryRes = await s.run('occupancy.replace', editor, {
-    occupancyGeneration: 1, mode: 'carry', selection: { accountRef: s.claudeAcc },
+    occupancyGeneration: 1, carryContext: true, selection: { accountRef: s.claudeAcc },
   }, 'carry-remapped-sonnet') as Receipt & { actionId: string };
   expect(carryRes).toMatchObject({ status: 'applied', result: { occupancyGeneration: 2 } });
   const carryInput = s.row('occupancy.handoffInput', carryRes.actionId)!.input as {
@@ -537,10 +541,9 @@ it('uses canonical model capacity and calibration when agent-models.json remaps 
   expect(carryInput.budget.contextTokens).toBe(200_000);
   expect(carryInput.measurement.version).toBe('claude-2.1.316-sonnet-4-6-v1');
 
-  // Switch back to Codex cleanly, then check summary with explicit remapped 'haiku' AND omitted 'haiku' profile.model.
-  expect(await s.run('occupancy.replace', editor, {
-    occupancyGeneration: 2, mode: 'clear', selection: { accountRef: s.codexAcc },
-  }, 'back-to-codex')).toMatchObject({ status: 'applied', result: { occupancyGeneration: 3 } });
+  // Reset cleanly on generation 2, then check summary with explicit remapped 'haiku' AND omitted 'haiku' profile.model.
+  expect(await s.run('occupancy.reset', editor, { occupancyGeneration: 2 }, 'reset-before-remapped-haiku'))
+    .toMatchObject({ status: 'applied', result: { occupancyGeneration: 3 } });
   const { readFileSync } = await import('node:fs');
   const execDoc = JSON.parse(readFileSync(join(s.root, 'execution.json'), 'utf8'));
   execDoc.accounts['claude-local'].model = 'haiku';
@@ -549,7 +552,7 @@ it('uses canonical model capacity and calibration when agent-models.json remaps 
 
   // 'haiku' remapped to unverified claude-sonnet-6-unverified: omitting model (uses entry.model='haiku') must reject before acceptance, not use stale 1M haiku.
   const unverifiedSum = await s.run('occupancy.replace', editor, {
-    occupancyGeneration: 3, mode: 'summary', selection: { accountRef: s.claudeAcc },
+    occupancyGeneration: 3, carryContext: false, selection: { accountRef: s.claudeAcc },
   }, 'sum-remapped-haiku');
   expect(unverifiedSum).toMatchObject({
     status: 'failed',

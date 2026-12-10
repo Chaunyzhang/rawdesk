@@ -21,7 +21,7 @@ export const operations = {
     "mcp": "occupancy_start"
   },
   "occupancy.replace": {
-    "description": "Replace an occupant with the explicitly selected account and handoff mode.",
+    "description": "Replace an occupant with the explicitly selected account and context-carry toggle.",
     "kind": "command",
     "owner": "occupancy",
     "callers": [

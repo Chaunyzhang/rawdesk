@@ -142,28 +142,17 @@ pub struct HarnessSelection {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReplaceOccupancyParams {
+    /// When true, carry the previous original material into the successor's prompt; when false,
+    /// have the outgoing Agent write a handoff summary in its own session and hand over only
+    /// that summary.
+    pub carry_context: bool,
+
     #[serde(skip_serializing_if = "Option::is_none")]
     pub device_id: Option<String>,
-
-    /// carry hands over the original material, summary has the outgoing Agent write a summary in
-    /// its own session, clear starts from settings only.
-    pub mode: Mode,
 
     pub occupancy_generation: i64,
 
     pub selection: HarnessSelection,
-}
-
-/// carry hands over the original material, summary has the outgoing Agent write a summary in
-/// its own session, clear starts from settings only.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Mode {
-    Carry,
-
-    Clear,
-
-    Summary,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1224,11 +1213,11 @@ pub struct PlacedStartOccupancyParams {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlacedReplaceOccupancyParams {
+    pub carry_context: bool,
+
     pub device_id: String,
 
     pub instance_id: String,
-
-    pub mode: Mode,
 
     pub occupancy_generation: i64,
 
@@ -1488,10 +1477,10 @@ pub struct SelectAgentParams {
     pub agent: AgentRef,
 
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub login_ref: Option<String>,
+    pub carry_context: Option<bool>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub mode: Option<Mode>,
+    pub login_ref: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,

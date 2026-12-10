@@ -383,7 +383,7 @@ function setupHarness(options?: { withPeerMailStub?: boolean }) {
         occupancyGeneration,
         agent: { execution: host, driverId },
         ...(model !== undefined && { model }),
-        ...(existing && { mode: 'clear' }),
+        ...(occupancyGeneration > 0 && { carryContext: true }),
       },
     });
     expect(receipt).toMatchObject({ status: 'applied' });

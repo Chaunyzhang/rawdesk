@@ -18,7 +18,7 @@ it('keeps original placement commands usable and routes qualified device, accoun
   const selection = { accountRef: 'account-7' };
   const spawn = { baseRoleId: 'editor', displayName: 'Editor' };
   const start = { occupancyGeneration: 0 };
-  const replace = { occupancyGeneration: 4, selection, mode: 'carry' };
+  const replace = { occupancyGeneration: 4, selection, carryContext: true };
   for (const [method, params, original] of [
     ['organization.spawnWorker', spawn, work], ['occupancy.start', start, harness], ['occupancy.replace', replace, harness],
   ] as const) {
@@ -29,6 +29,10 @@ it('keeps original placement commands usable and routes qualified device, accoun
     expect(devices()(placed)).toBe(true);
     expect(original()(placed)).toBe(false);
   }
+  for (const mode of ['carry', 'summary', 'clear']) {
+    expect(devices()(command('occupancy.replace', role, { occupancyGeneration: 4, selection, ...placement, mode }))).toBe(false);
+  }
+  expect(devices()(command('occupancy.replace', role, { occupancyGeneration: 4, selection, ...placement }))).toBe(false);
   const params = { ...spawn, ...placement, selection };
   const account = { accountRef: 'account-7', version: 2, registration: { execution, driverId: 'official', configRef: 'cfg', authMode: 'subscription' } } as const;
   expect(checkExecutionPlacement(execution, account, params)).toBeUndefined();

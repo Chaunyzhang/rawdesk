@@ -137,8 +137,8 @@ export function worldPlacement({ db, writer, commit, options, peer, closeWorker,
     const accountChange = method === 'occupancy.registerAccount' || method === 'occupancy.selectAgent';
     if (accountChange || method === 'occupancy.replace' || method === 'occupancy.start') refreshExecutionConfig(root);
     let link: PeerLink | undefined;
-    // Carry and summary both measure against the remote target's own capacity, observed on its current link.
-    const measured = command.params.mode === 'carry' || command.params.mode === 'summary';
+    // Both carryContext=true (carry) and carryContext=false (summary) measure against the remote target's capacity.
+    const measured = typeof command.params.carryContext === 'boolean';
     if (peer && measured && (method === 'occupancy.replace' && getValidator('#')(command) ||
         method === 'occupancy.selectAgent' && harnessValidator('#')(command))) {
       const request = command as HarnessRequest<'occupancy.replace' | 'occupancy.selectAgent'>;

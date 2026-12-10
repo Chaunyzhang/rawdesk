@@ -53,7 +53,7 @@ it('enforces the account money limit across business and office while another bo
     });
     const change = execute(f.writer, { method: 'occupancy.selectAgent', protocolMajor: 1, commandId: 'owner-switch', target: active.role,
       expectedVersion: 1, params: { scope: roleScope, agent: { driverId: 'codex', execution: device },
-        loginRef: b, occupancyGeneration: 1, mode: 'carry' } }, boss, handler['occupancy.selectAgent']);
+        loginRef: b, occupancyGeneration: 1, carryContext: true } }, boss, handler['occupancy.selectAgent']);
     expect(change).toMatchObject({ status: 'received', result: { state: 'pendingHandoff', handoffId: 'owner-switch' } });
     expect(f.write(tx => readAccountBinding(tx, active.role, roleScope)?.selection.accountRef)).toBe(b);
     expect(f.admit(switched, { estimatedMicros: 17 }).admitted).toBe(true);
