@@ -18,10 +18,14 @@ const TARGET_FILE_RE = /(?:\.test\.(?:ts|tsx|mjs)|\.spec\.(?:ts|tsx|js|jsx|mjs|c
 const IGNORED_PATH_RE = /(?:^|\/)(?:node_modules|target|dist)\//;
 const TYPE_DECL_RE = /\.d\.(?:ts|mts|cts)$/;
 const TASK_DIR_RE = /(?:^|\/)test\/(?:[^/]+\/)*(?:stage-|slice-|task-|s\d|fix-)[^/]*\//i;
-const ALLOW_COMMENT_RE = /^\/\/\s*test-rules:\s*allow\s+\S/;
+// 放行只认三类理由（老板 12-10「做干净为止」）：子进程到点不退才强杀、只记录不判、等没有事件可等的外部状态
+const ALLOW_COMMENT_RE = /^\/\/\s*test-rules:\s*allow\s+(?:收尾兜底|只记录|外部状态轮询)[：:]/;
 
 const WALL_CLOCK_CALL_RE = /\b(?:setInterval|sleep|delay|expect\.poll)\s*\(/g;
 const SET_TIMEOUT_RE = /\bsetTimeout\s*\(/g;
+// 到点就判失败：固定时限的中止信号、按当前时间算截止、计时器回调里报错。这类不能放行
+const DEADLINE_RE = /\bAbortSignal\.timeout\s*\(|\bDate\.now\(\)\s*\+/g;
+const FAILS_ON_TIMER_RE = /\breject\s*\(|\bthrow\b|\bError\s*\(/;
 const FAKE_TIMERS_RE = /\bvi\.useFakeTimers\b/;
 const NUMERIC_LITERAL_RE = /^[+-]?\s*(?:0[xX][\da-fA-F](?:_?[\da-fA-F])*|0[bB][01](?:_?[01])*|0[oO][0-7](?:_?[0-7])*|(?:\d(?:_?\d)*(?:\.(?:\d(?:_?\d)*)?)?|\.\d(?:_?\d)*)(?:[eE][+-]?\d(?:_?\d)*)?)n?$/;
 const TIMING_MS_RE = /\b(?:performance\.now\s*\(|process\.hrtime\b)/g;
@@ -424,9 +428,9 @@ function checkFileLines(parsed, lineFilter) {
   const seen = new Set();
   const hits = [];
 
-  function report(lineNo, rule) {
+  function report(lineNo, rule, allowable = true) {
     if (lineFilter && !lineFilter.has(lineNo)) return;
-    if (allowedLines.has(lineNo)) return;
+    if (allowable && allowedLines.has(lineNo)) return;
     const key = `${lineNo}\0${rule}`;
     if (seen.has(key)) return;
     seen.add(key);
@@ -437,11 +441,16 @@ function checkFileLines(parsed, lineFilter) {
   for (const m of code.matchAll(WALL_CLOCK_CALL_RE)) {
     report(indexToLine(lineStarts, m.index), RULES.wallClock);
   }
+  for (const m of code.matchAll(DEADLINE_RE)) report(indexToLine(lineStarts, m.index), RULES.wallClock, false);
   if (!FAKE_TIMERS_RE.test(codeNoStr)) {
     for (const m of code.matchAll(SET_TIMEOUT_RE)) {
       const open = m.index + m[0].length - 1;
       const args = extractCallArgsFromCode(code, open);
       if (args.length < 2) continue;
+      if (FAILS_ON_TIMER_RE.test(code.slice(args[0].start, args[0].end))) {
+        report(indexToLine(lineStarts, m.index), RULES.wallClock, false);
+        continue;
+      }
       const rawArg2 = code.slice(args[1].start, args[1].end);
       if (!NUMERIC_LITERAL_RE.test(rawArg2.trim())) continue;
       const callLine = indexToLine(lineStarts, m.index);
