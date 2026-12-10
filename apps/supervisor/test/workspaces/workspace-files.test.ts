@@ -4,7 +4,7 @@ import { checkWorkspaceTransferReceipt, type WorkspaceTransferReceipt } from '@r
 import type { TransferWorkspaceParams, WorkspaceFileContents, WorkspaceListing } from '@rawdesk/contracts/work';
 import { localFailure } from '@rawdesk/device-transport/local';
 import { expect, it } from 'vitest';
-import { address, route, wire, workspaceNetwork } from '../stage-3/task-13/paired-workspaces.js';
+import { address, route, wire, workspaceNetwork } from './paired-workspaces.js';
 
 it('copies a selected directory file and resumes only the missing block through real paired channels', async () => {
   const network = workspaceNetwork();

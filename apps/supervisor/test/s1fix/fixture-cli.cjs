@@ -11,6 +11,19 @@ const observe = data => fs.appendFileSync(join(dir, role + '.ndjson'), JSON.stri
   pid: process.pid, proxy: process.ppid, cwd: process.cwd(), ...data,
 }) + '\n', { mode: 0o600 });
 const send = body => process.stdout.write(JSON.stringify(body) + '\n');
+function whenExists(filePath, onReady) {
+  if (fs.existsSync(filePath)) { onReady(); return; }
+  let done = false;
+  const check = () => {
+    if (done || !fs.existsSync(filePath)) return;
+    done = true;
+    watcher.close();
+    onReady();
+  };
+  const watcher = fs.watch(dir, { persistent: false }, check);
+  check();
+}
+
 let preToolHook, ranView = false;
 createInterface({ input: process.stdin }).on('line', line => {
   const msg = JSON.parse(line);
@@ -21,14 +34,12 @@ createInterface({ input: process.stdin }).on('line', line => {
       response = { commands: [], agents: [], models: [], account: {}, output_style: 'default', available_output_styles: ['default'] };
     } else if (msg.request.subtype === 'mcp_set_servers') {
       if (fs.existsSync(join(dir, 'reject-' + role))) {
-        const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 60000)'], { stdio: 'ignore' });
+        const child = spawn(process.execPath, ['-e', 'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0)'], { stdio: 'ignore' });
         observe({ rejected: true, child: child.pid });
-        const waiting = setInterval(() => {
-          if (!fs.existsSync(join(dir, 'allow-reject'))) return;
-          clearInterval(waiting);
+        whenExists(join(dir, 'allow-reject'), () => {
           send({ type: 'control_response', response: { subtype: 'success', request_id: msg.request_id,
             response: { added: [], removed: [], errors: { rawdesk: 'fixture startup rejection' } } } });
-        }, 20);
+        });
         return;
       } else {
         // This URL is the test instance's proxy listener, scoped to the live round.
@@ -64,12 +75,10 @@ createInterface({ input: process.stdin }).on('line', line => {
       send({ type: 'control_request', request_id: randomUUID(), request: { subtype: 'can_use_tool', tool_name: 'Read',
         input: { file_path: 'README.md' }, tool_use_id: randomUUID() } });
     }
-    const timer = setInterval(() => {
-      if (!fs.existsSync(join(dir, 'finish-' + msg.uuid))) return;
-      clearInterval(timer);
+    whenExists(join(dir, 'finish-' + msg.uuid), () => {
       send({ type: 'result', subtype: 'success', uuid: randomUUID(), session_id: msg.session_id,
-      user_message_uuid: msg.uuid, is_error: false, result: role + ' completed in ' + process.cwd(),
+        user_message_uuid: msg.uuid, is_error: false, result: role + ' completed in ' + process.cwd(),
         usage: {}, modelUsage: {}, permission_denials: [] });
-    }, 20);
+    });
   }
 });

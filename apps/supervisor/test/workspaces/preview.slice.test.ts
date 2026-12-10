@@ -5,10 +5,10 @@ import { writeFileSync } from 'node:fs';
 import { request, type IncomingMessage } from 'node:http';
 import { delimiter, join } from 'node:path';
 import type { ListenerEndpoint } from '@rawdesk/contracts/devices';
-import { withCleanup, stopChild } from '../stage-3/slice-5/processes.js';
+import { withCleanup, stopChild } from './processes.js';
 import { connectPortPreview, type PortPreviewSession } from '@rawdesk/device-transport/local';
 import { expect, it } from 'vitest';
-import { pair, repo, withInstances, type Site } from '../stage-3/slice-5/instances.js';
+import { pair, repo, withInstances, type Site } from './instances.js';
 
 class MarkerBindError extends Error {
   constructor(readonly code: string, address: string, port: number) {

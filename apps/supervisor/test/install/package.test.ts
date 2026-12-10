@@ -8,7 +8,7 @@ import { canonicalJson } from '@rawdesk/contracts/base';
 import type { BuildManifest, FirstInstallInput, NativeInstallPort } from '@rawdesk/contracts/update';
 import { artifactDigest } from '../../src/runtime/artifact-digest.js';
 import { enrollBuildKey, firstInstallerFor } from '../../src/runtime/first-install.js';
-import { withRoot } from '../stage-3/task-6/fixture.js';
+import { withRoot } from './install-root.js';
 
 const addon = 'bin/rawdesk_owner.node';
 // Only the fields the packer reads. No target executable runs on the build host.

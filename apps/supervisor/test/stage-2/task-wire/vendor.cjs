@@ -1,7 +1,20 @@
 const { createInterface } = require('node:readline');
 const { createHash, randomUUID } = require('node:crypto');
-const { appendFileSync, existsSync, readFileSync } = require('node:fs');
-const { isAbsolute, join, resolve } = require('node:path');
+const { appendFileSync, existsSync, readFileSync, watch } = require('node:fs');
+const { dirname, isAbsolute, join, resolve } = require('node:path');
+function whenGate(file, expectedExists, onReady) {
+  const ready = () => existsSync(file) === expectedExists;
+  if (ready()) { onReady(); return; }
+  let done = false;
+  const check = () => {
+    if (done || !ready()) return;
+    done = true;
+    watcher.close();
+    onReady();
+  };
+  const watcher = watch(dirname(file), { persistent: false }, check);
+  check();
+}
 // Like agy 1.5.27: --app-data-dir is named relative to $HOME/.gemini, and an absolute one is refused.
 const agyData = () => {
   const at = process.argv.indexOf('--app-data-dir');
@@ -70,8 +83,7 @@ createInterface({ input: process.stdin }).on('line', line => {
     const reply = () => response({ requiresOpenaiAuth: true, account: require('node:fs').existsSync(file) ? null :
       { type: 'chatgpt', email: process.env.CODEX_HOME + '@fixture' } });
     const gate = join(process.env.CODEX_HOME, 'hold-identity');
-    if (!existsSync(gate)) return reply();
-    const timer = setInterval(() => { if (!existsSync(gate)) { clearInterval(timer); reply(); } }, 10);
+    whenGate(gate, false, reply);
     return;
   }
   if (method === 'account/rateLimits/read') {
@@ -79,11 +91,7 @@ createInterface({ input: process.stdin }).on('line', line => {
     const gate = join(process.env.CODEX_HOME, 'hold-rates');
     if (existsSync(gate)) {
       send({ method: 'account/rateLimits/updated', params: { rateLimits: {} } });
-      const timer = setInterval(() => {
-        if (existsSync(gate)) return;
-        clearInterval(timer);
-        response({ ordinaryUsageAllowed: false, rateLimits: { credits: { hasCredits: true, unlimited: false, balance: '1' } } });
-      }, 10);
+      whenGate(gate, false, () => response({ ordinaryUsageAllowed: false, rateLimits: { credits: { hasCredits: true, unlimited: false, balance: '1' } } }));
       return;
     }
     return response(require('node:fs').existsSync(file) ? JSON.parse(require('node:fs').readFileSync(file)) :
@@ -165,8 +173,7 @@ createInterface({ input: process.stdin }).on('line', line => {
       log('steered', { turn: turn.id, text: params.input[0].text });
     };
     if (body.inputs[0].prompt === 'one loop') {
-      const fs = require('node:fs');
-      const timer = setInterval(() => { if (fs.existsSync(join(process.cwd(), 'finish-loop'))) { clearInterval(timer); finish('completed'); } }, 10);
+      whenGate(join(process.cwd(), 'finish-loop'), true, () => finish('completed'));
     } else if (body.inputs[0].body === 'secret form') {
       permission = (id, result) => {
         if (id !== 310 || JSON.stringify(result) !== JSON.stringify({ answers: { key: { answers: ['fixture-allowed'] } } }))
@@ -194,7 +201,7 @@ createInterface({ input: process.stdin }).on('line', line => {
         };
         send({ id: 410, method: 'item/commandExecution/requestApproval', params: { threadId: thread, turnId: turn.id, itemId: 'old-tool', command: 'publish' } });
       }
-      const timer = setInterval(() => { if (!existsSync(gate)) { clearInterval(timer); finish('completed'); } }, 10);
+      whenGate(gate, false, () => finish('completed'));
     } else if (body.inputs[0].body === 'callbacks') callbacks(turn.id, () => finish('completed'));
     else if (isInterruptRole(body.self) && body.inputs[0].kind !== 'occurrence') interrupt = (p, acknowledge) => {
       if (p.threadId !== thread || p.turnId !== turn.id) throw Error('Wrong original Codex turn');
@@ -205,17 +212,11 @@ createInterface({ input: process.stdin }).on('line', line => {
     else if (body.inputs[0].body === 'ordinary') send({ method: 'turn/completed', params: { threadId: thread, turnId: turn.id,
       turn: { ...turn, status: 'failed', error: { codexErrorInfo: 'usageLimitExceeded', message: 'fixture ordinary quota exhausted' } } } });
     else if (process.env.RAWDESK_FINISH_GATE === '1') {
-      const fs = require('node:fs');
-      const gate = join(process.cwd(), 'finish-replay');
-      const finishReplay = () => {
-        if (!fs.existsSync(gate)) return;
-        fs.unwatchFile(gate, finishReplay);
+      whenGate(join(process.cwd(), 'finish-replay'), true, () => {
         send({ method: 'thread/tokenUsage/updated', params: { threadId: thread, turnId: turn.id,
           tokenUsage: { total: { totalTokens: 12, inputTokens: 5, cachedInputTokens: 2, outputTokens: 7 } } } });
         finish('completed');
-      };
-      fs.watchFile(gate, { interval: 15 }, finishReplay);
-      finishReplay();
+      });
     } else finish('completed');
   } else {
     if (body.inputs[0].body === 'start-child') {

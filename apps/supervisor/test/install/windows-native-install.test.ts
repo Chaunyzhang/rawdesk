@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import type { ServiceInstallInput } from '@rawdesk/contracts/update';
 import { registerService } from '../../src/runtime/native-install.js';
-import { withRoot } from '../stage-3/task-6/fixture.js';
+import { withRoot } from './install-root.js';
 
 const { issue, whoami } = vi.hoisted(() => ({ issue: vi.fn(), whoami: vi.fn() }));
 vi.mock('@rawdesk/system-integrations/native-owner/service', async original => ({

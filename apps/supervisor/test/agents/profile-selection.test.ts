@@ -4,7 +4,7 @@ import { expect, it } from 'vitest';
 import { officialPeerHost, peerScriptInterpreter } from '../../src/peer-host.js';
 import { driverDeclaration } from '../../src/driver-declaration.js';
 import { originalRound } from '../stage-3/task-17/fixture.js';
-import { withRoot } from '../stage-3/task-6/fixture.js';
+import { withRoot } from '../install/install-root.js';
 
 it('selects the configured account and pins Node according to the installed driver declaration', () => withRoot(async root => {
   const { context: { account }, link } = originalRound();

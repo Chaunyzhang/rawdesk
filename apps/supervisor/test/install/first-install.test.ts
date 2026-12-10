@@ -9,7 +9,7 @@ import type { BuildManifest, BuildTarget, FirstInstallInput, NativeInstallPort, 
 import { artifactDigest } from '../../src/runtime/artifact-digest.js';
 import { enrollBuildKey, firstInstallerFor } from '../../src/runtime/first-install.js';
 import { installedBuildVerifier } from '../../src/runtime/launcher.js';
-import { withRoot } from '../stage-3/task-6/fixture.js';
+import { withRoot } from './install-root.js';
 
 // Exercise Windows cleanup semantics and normalization-sensitive directory listings on APFS.
 vi.mock('node:fs/promises', async importOriginal => {

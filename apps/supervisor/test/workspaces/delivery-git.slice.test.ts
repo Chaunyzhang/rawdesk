@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { workspaceFilesHost } from '../../src/workspace-files.js';
-import { repository, git } from '../stage-3/task-13/paired-workspaces.js';
+import { repository, git } from './paired-workspaces.js';
 
 it('imports the exact commit offline, preserves the checkout, and verifies local PR refs in a registered remote', async () => {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'rd-delivery-git-')));
