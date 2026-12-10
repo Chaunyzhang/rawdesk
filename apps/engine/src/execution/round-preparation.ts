@@ -98,8 +98,10 @@ function prepareSummaryInput({ options, db, idle, now = Date.now }: Pick<LocalRo
     const ref = accountProfileSnapshotRef(config);
     if (!tx.readRow(ref)) tx.apply({ rows: [{ ref, expectedVersion: 0, next: { version: 1,
       value: { contents: canonicalOwnerJSON(config) } } }] });
-    // A different idle tree of this session must exit before a new tree resumes the vendor session.
-    return { intent, scope, request, credentials, configuration, reuse, previous, systemPrompt: reuse?.systemPrompt ?? input.prompt,
+    // A different idle or cold-resumed tree of this session must exit before a new tree resumes the vendor session.
+    const retiringTree = previous ?? (resume?.sourceTree && !isDeepStrictEqual(resume.sourceTree, intent.tree)
+      ? { tree: resume.sourceTree, occupancyGeneration: round.occupancyGeneration } : undefined);
+    return { intent, scope, request, credentials, configuration, reuse, previous: retiringTree, systemPrompt: reuse?.systemPrompt ?? input.prompt,
       config: seated(config, seat.model, seat), budget };
   };
   return { request, budget, accountRef: config.accountRef, finish };
@@ -198,7 +200,8 @@ export function prepareLocalInput({ options, db, idle, now }: Pick<LocalRoundDep
   let verifyResume: (() => void) | undefined;
   if (refused) {
     const record = refused.value as { generation: number; dispatchVersion: number };
-    if (last && last.vendorConnectionGeneration >= record.generation) {
+    const verified = last ?? latestVendorRound(db, role, round.sessionId, round.occupancyGeneration);
+    if (verified && verified.vendorConnectionGeneration >= record.generation) {
       verifyResume = () => tx.apply({ deletes: [{ ref: refusedRef!, expectedVersion: refused.version }] });
     } else {
       const dispatch = dispatchStatus(tx, role).version;
@@ -230,8 +233,9 @@ export function prepareLocalInput({ options, db, idle, now }: Pick<LocalRoundDep
     const first = claimHandoffInput(tx, round)?.input;
     const systemPrompt = reuse?.systemPrompt ?? (first ? handoffPrompt(first) : input.prompt);
     const recoveryTree = unsent?.resume && tx.readRow({ domain: 'execution.accountRecovery', id: round.attemptId })?.value.tree as OpenRoundV2['tree'] | undefined;
-    const retiringTree = previous ?? (recoveryTree && !isDeepStrictEqual(recoveryTree, intent.tree)
-      ? { tree: recoveryTree, occupancyGeneration: round.occupancyGeneration } : undefined);
+    const fallbackTree = recoveryTree ?? resume?.sourceTree;
+    const retiringTree = previous ?? (fallbackTree && !isDeepStrictEqual(fallbackTree, intent.tree)
+      ? { tree: fallbackTree, occupancyGeneration: round.occupancyGeneration } : undefined);
     return { intent, scope, request, credentials, configuration, reuse, previous: retiringTree, systemPrompt,
       config: seated(config, boundModel, bound), budget };
   };

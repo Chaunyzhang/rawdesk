@@ -37,6 +37,7 @@ import { prepareAdoption } from './vendor-turn.js';
 import type { LiveControl, roundControls } from './round-control.js';
 import { requireRoundHandshake, type RoundMessageContext, type RoundMessageHandler } from './round-messages.js';
 import { attemptRef, put, type prepareMailWake, type MailIntent, type WakeRequest } from './wake.js';
+import { releaseExitedResources } from './subagent-reports.js';
 
 export function forgetWaitTree(idle: Map<string, IdleRound>, roleId: string, launchId: string) {
   if (idle.get(roleId)?.tree.launchId === launchId) idle.delete(roleId);
@@ -119,6 +120,16 @@ export async function wake(deps: {
     // Only the attempt that committed takeOpen can retire the prior tree or issue the new token.
     if (previous && !isDeepStrictEqual(previous.tree, intent.tree)) {
       await holder(options, 'releaseTree', { role, occupancyGeneration: previous.occupancyGeneration, tree: previous.tree });
+      commit('session.retireTree', tx => {
+        const previousSessionId = (db.prepare(`SELECT value_json ->> '$.sessionId' AS sessionId FROM current_rows
+          WHERE domain='session.token' AND value_json ->> '$.tree.launchId'=? LIMIT 1`)
+          .get(previous.tree.launchId) as { sessionId?: string } | undefined)?.sessionId ?? intent.round.sessionId;
+        releaseExitedResources(db, tx, previousSessionId, previous.tree, 'tree/' + previous.tree.launchId);
+        const tokens = db.prepare(`SELECT id FROM current_rows WHERE domain='session.token'
+          AND value_json ->> '$.tree.launchId'=? AND value_json ->> '$.revoked'=0`)
+          .all(previous.tree.launchId);
+        if (tokens.length) tx.apply(revokeSessionTokens(tx, tokens.map(token => String(token.id))));
+      });
     }
     idle.delete(role.roleId);
     const cliSecret = reuse?.cliSecret ?? commit('session.issue', tx => {
@@ -375,8 +386,6 @@ export async function wake(deps: {
       if (idle.get(role.roleId)?.generation === link.connectionGeneration &&
         idle.get(role.roleId)?.tree.launchId === intent.tree.launchId) idle.delete(role.roleId);
       stopWatching();
-      sockets.delete(socket);
-      socket.destroy();
       try { await archiving; }
       catch (error) {
         if (openError === undefined) {
@@ -388,6 +397,9 @@ export async function wake(deps: {
           });
           throw error;
         }
+      } finally {
+        sockets.delete(socket);
+        socket.destroy();
       }
     }
   };

@@ -125,7 +125,7 @@ function signedProof(
 }
 
 describe('runtime prompts, delegate helpers, capability gates, and tool schema', () => {
-  it('1. appends empty-world hint to RAW iff no active org exists, removes it on apply, and injects node rules + rulesVersion', async () => {
+  it('1. keeps empty-world hint verbatim in RAW settings after org apply without concatenating relation responsibilities, and injects node rules + rulesVersion', async () => {
     const { db, writer, world, mutations, readTx, currentRoster } = createWorldEnv();
     try {
       const raw: RoleAddress = { ...world, roleId: BUILTIN_RAW_ROLE_ID };

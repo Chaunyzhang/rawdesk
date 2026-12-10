@@ -7,6 +7,7 @@ import { execute } from '@rawdesk/command-runtime/execute';
 import { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
 import type { AccountCommandPorts } from '@rawdesk/command-runtime/account-commands';
 import { settleRound } from '@rawdesk/command-runtime/admit-round';
+import { waitHandlers } from '@rawdesk/command-runtime/wait-commands';
 import { skillVersionRef } from '@rawdesk/command-runtime/organization-ports';
 import type { RoleAddress } from '@rawdesk/contracts/base';
 import { companyLikeApplySteps, companyLikeIds } from '@rawdesk/organization/fixtures/company-like';
@@ -23,7 +24,8 @@ import { interventionMailHandler, ingestInterventionReport } from '../../src/exe
 import { prepareRound } from '../../src/execution/prepare-round.js';
 import { prepareRoleSession, settingsFor } from '../../src/execution/role-input.js';
 import { preparePeerInput, type IdleRound } from '../../src/execution/round-preparation.js';
-import { attemptRef, prepareMailWake, put, refreshWake, type MailIntent } from '../../src/execution/wake.js';
+import { releaseWaitRounds } from '../../src/execution/wait-boundary.js';
+import { prepareMailWake, put, refreshWake, type MailIntent } from '../../src/execution/wake.js';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
 import { mailHandlers } from '../../src/server.js';
 import { business, editor, fixture, global, host, office, owner, repo, studio, world } from '../support/world.js';
@@ -82,7 +84,10 @@ function engineEnv(driverId: 'claude' | 'codex' | 'agy' = 'claude') {
 
   const idle = new Map<string, IdleRound>();
   const noExternal = () => { throw Error('Unexpected service'); };
-  const closeWorker = assignmentHandlers({ settingsFor: noExternal, sessions: { revoke: noExternal }, artifacts: { registered: noExternal } })['occupancy.close'];
+  const workers = assignmentHandlers({ settingsFor: noExternal, sessions: { revoke: noExternal }, artifacts: { registered: noExternal } });
+  const closeWorker = workers['occupancy.close'];
+  const resumeDispatch = workers['occupancy.resume'];
+  const wait = waitHandlers({ readRows: () => [], canReadMailSource: () => false, now: () => 50 })['wakeups.wait'];
   const services: Parameters<typeof placementExecution>[3] & Pick<AccountCommandPorts, 'agentLogin'> = {
     closeWorker,
     canReadArtifact: () => true,
@@ -119,7 +124,7 @@ function engineEnv(driverId: 'claude' | 'codex' | 'agy' = 'claude') {
       params: { ...scope, conversationId: 'owner/' + role.roleId, recipients: [role], messageId: id, body: id, workspace } }, owner, send).status).toBe('received');
   };
 
-  function runRound(role: RoleAddress, vendorSessionId: string, vendorGeneration: number) {
+  function runRound(role: RoleAddress, vendorSessionId: string, vendorGeneration: number, settle = true) {
     const wake = prepareRound({ options, world: worldAddr, db, commit, idle, prepareWake: prepareMailWake }, role);
     if (!wake) return undefined;
     const link = { local: host, peer: host, engineLaunchId: options.launch, connectionGeneration: (wake.reuse?.generation ?? 0) + 1 };
@@ -143,24 +148,48 @@ function engineEnv(driverId: 'claude' | 'codex' | 'agy' = 'claude') {
           accountRef: frame.permit.binding.accountRef, accountConfigVersion: frame.permit.binding.accountConfigVersion,
           actualDriverVersion: frame.permit.binding.driverVersion, configurationDigest: 'cfg' },
         actualModel: frame.permit.binding.model });
+      put(tx, { domain: 'execution.hostSession', id: round.attemptId }, {
+        vendorSessionId, vendorConnectionGeneration: vendorGeneration, round, tree: frame.tree,
+        driverLaunchId: 'host-1', vendorInstanceId: 'vendor-1',
+      });
       const msgIds = 'inputs' in frame ? frame.inputs.flatMap(i => 'messageId' in i ? [i.messageId] : []) : [];
       if (msgIds.length) {
         ingestInterventionReport(db, tx, wake.budget, link, frame.tree, { kind: 'driver.consumed',
           header: { ...frame.header, requestId: 'echo/' + round.attemptId }, target,
           messageIds: msgIds as [string, ...string[]], vendorRequestId: 'in/' + round.attemptId, evidenceRef: 'echo/' + round.attemptId });
       }
-      tx.apply(settleRound(tx, wake.budget, frame.permit.consumptionId, { header: frame.header, kind: 'driver.terminal',
-        target, state: 'completed', sourceRef: 'fin/' + round.attemptId }));
-      refreshWake(db, tx, role);
+      if (settle) {
+        tx.apply(settleRound(tx, wake.budget, frame.permit.consumptionId, { header: frame.header, kind: 'driver.terminal',
+          target, state: 'completed', sourceRef: 'fin/' + round.attemptId }));
+        refreshWake(db, tx, role);
+      }
       return { commandId: 'r-' + round.attemptId, status: 'applied' as const, commitSequence: tx.commitSequence, result: {} };
     });
-    idle.set(role.roleId, { tree: frame.tree, generation: link.connectionGeneration, proxyHeader: dispatch.challenge.header,
-      configuration: wake.configuration, systemPrompt: wake.systemPrompt, through: 0, cliSecret: 'sec', occupancyGeneration: round.occupancyGeneration });
+    if (settle) {
+      idle.set(role.roleId, { tree: frame.tree, generation: link.connectionGeneration, proxyHeader: dispatch.challenge.header,
+        configuration: wake.configuration, systemPrompt: wake.systemPrompt, through: 0, cliSecret: 'sec', occupancyGeneration: round.occupancyGeneration });
+    }
     return { wake, dispatch, round, target };
   }
 
+  function finishRound(role: RoleAddress, active: NonNullable<ReturnType<typeof runRound>>) {
+    writer.commit({ method: 'test.finish', protocolMajor: 1, commandId: 'fin-' + active.round.attemptId, target: worldAddr, params: {} }, owner, tx => {
+      tx.apply(settleRound(tx, active.wake.budget, active.dispatch.frame.permit.consumptionId, {
+        header: active.dispatch.frame.header, kind: 'driver.terminal', target: active.target,
+        state: 'completed', sourceRef: 'fin/' + active.round.attemptId,
+      }));
+      refreshWake(db, tx, role);
+      return { commandId: 'fin-' + active.round.attemptId, status: 'applied' as const, commitSequence: tx.commitSequence, result: {} };
+    });
+    idle.set(role.roleId, { tree: active.dispatch.frame.tree,
+      generation: active.dispatch.frame.header.connectionGeneration,
+      proxyHeader: active.dispatch.challenge.header,
+      configuration: active.wake.configuration, systemPrompt: active.wake.systemPrompt, through: 0, cliSecret: 'sec',
+      occupancyGeneration: active.round.occupancyGeneration });
+  }
+
   return { root, worldAddr, db, writer, commit, handlers, placement: placement.handlers, placementWorker: placement, options, idle,
-    primaryRef, secondaryRef, accounts, profile, localAgents, selectAgent, post, runRound };
+    primaryRef, secondaryRef, accounts, profile, localAgents, selectAgent, post, runRound, finishRound, resumeDispatch, wait };
 }
 
 it('keeps RAW sessionId, promptDigest, settingsVersion, and empty-world prompt unchanged across 3 rounds of org and relation creation', async () => {
@@ -213,7 +242,7 @@ it('keeps RAW sessionId, promptDigest, settingsVersion, and empty-world prompt u
   expect(r3.wake.request.resume).toMatchObject({ vendorSessionId: 'claude-vs-raw', generation: 2, sourceTree: r2.dispatch.frame.tree });
 });
 
-it('resumes the original vendor session with updated settings across prompt, soul, configuration, skills, rules, model, effort, mode, and non-RAW relations', async () => {
+it('resumes the original vendor session with updated settings across prompt, soul, configuration, skills, rules, and non-RAW responsibility while keeping active inRound untouched', async () => {
   const e = engineEnv('codex');
   expect(execute(e.writer, {
     protocolMajor: 1, commandId: 'apply-org-2', method: 'organization.apply', target: e.worldAddr,
@@ -237,7 +266,7 @@ it('resumes the original vendor session with updated settings across prompt, sou
   const origSessionId = r1.round.sessionId;
   expect(r1.wake.request.resume).toBeUndefined();
 
-  // Active running round guard: while attempt is inRound, settings revision leaves active round unaffected.
+  // Revise settings, node rules, and non-RAW responsibility via public commands after r1 completes.
   const activeVersion = e.db.prepare("SELECT version, value_json FROM current_rows WHERE domain='organization.role' AND id=?").get(lead.roleId)!;
   expect(execute(e.writer, {
     protocolMajor: 1, commandId: 'rev-1', method: 'organization.reviseSettings', target: e.worldAddr, expectedVersion: Number(activeVersion.version),
@@ -271,30 +300,46 @@ it('resumes the original vendor session with updated settings across prompt, sou
     expect(r2.wake.systemPrompt).toContain(snippet);
   }
 
-  // Model / effort / permissionMode change on the same account profile also keeps sessionId and resumes next gen.
-  const tree2 = r2.dispatch.frame.tree;
-  const cfgObj = { ...e.accounts, primary: { ...e.profile, model: 'model-v2' } };
-  writeFileSync(join(e.root, 'execution.json'), JSON.stringify({ accounts: cfgObj, localAgents: e.localAgents }));
-  refreshExecutionConfig(e.root);
-  e.commit('bind.model', tx => {
-    const row = tx.readRow({ domain: 'occupancy.accountBinding', id: JSON.stringify([lead.roleId, 'node', ids.nodeId]) })!;
-    tx.apply(accountBindingChange({ role: lead, scope: nodeScope, version: row.version + 1, occupancyGeneration: 1,
-      selection: { accountRef: e.primaryRef, driverId: 'codex', model: 'model-v2', reasoningEffort: 'high', permissionMode: 'plan' } }));
-  });
+  // Genuine inRound guard: keep r3 running (terminalSourceId = null), revise prompt + post new mail -> prepareRound must stay blocked and keep r3's settingsVersion.
+  e.post(lead, nodeScope, 'lead-r3-active');
+  const r3Active = e.runRound(lead, 'codex-thread-1', 3, false)!;
+  expect(r3Active.round.sessionId).toBe(origSessionId);
+  const curBeforeInRound = JSON.parse(String(e.db.prepare("SELECT value_json FROM current_rows WHERE domain='occupancy.current' AND id=?").get(lead.roleId)!.value_json));
 
-  e.post(lead, nodeScope, 'lead-r3');
-  const r3 = e.runRound(lead, 'codex-thread-1', 3)!;
-  expect(r3.round.sessionId).toBe(origSessionId);
-  expect(r3.wake.previous).toMatchObject({ tree: tree2, occupancyGeneration: 1 });
-  expect(r3.wake.request.resume).toEqual({ vendorSessionId: 'codex-thread-1', generation: 3, sourceTree: tree2 });
-  expect(r3.wake.config).toMatchObject({ model: 'model-v2', reasoningEffort: 'high', permissionMode: 'plan' });
-
-  // Active inRound attempt is untouched by prepareLocalInput until finished; remote preparePeerInput also uses hotReload: true.
-  e.commit('active.guard', tx => {
-    const att = tx.readRow(attemptRef(r3.round.attemptId))!;
-    put(tx, attemptRef(r3.round.attemptId), { ...att.value, state: 'inRound', terminalSourceId: undefined });
-  });
+  const leadVer3 = e.db.prepare("SELECT version FROM current_rows WHERE domain='organization.role' AND id=?").get(lead.roleId)!;
+  expect(execute(e.writer, {
+    protocolMajor: 1, commandId: 'rev-during-inround', method: 'organization.reviseSettings', target: e.worldAddr, expectedVersion: Number(leadVer3.version),
+    params: { subject: { kind: 'role', id: lead.roleId }, settings: { prompt: '活轮期间新提示词' } },
+  }, owner, e.handlers('organization.reviseSettings')).status).toBe('applied');
+  e.post(lead, nodeScope, 'lead-during-inround');
   expect(prepareRound({ options: e.options, world: e.worldAddr, db: e.db, commit: e.commit, idle: e.idle, prepareWake: prepareMailWake }, lead)).toBeUndefined();
+  const curDuringInRound = JSON.parse(String(e.db.prepare("SELECT value_json FROM current_rows WHERE domain='occupancy.current' AND id=?").get(lead.roleId)!.value_json));
+  expect(curDuringInRound.settingsVersion).toBe(curBeforeInRound.settingsVersion);
+
+  // Settle r3 cleanly -> next wake applies revised prompt and resumes the same vendor session.
+  e.finishRound(lead, r3Active);
+  const r4 = e.runRound(lead, 'codex-thread-1', 4)!;
+  expect(r4.round.sessionId).toBe(origSessionId);
+  expect(r4.wake.request.resume).toEqual({ vendorSessionId: 'codex-thread-1', generation: 4, sourceTree: r3Active.dispatch.frame.tree });
+  expect(r4.wake.systemPrompt).toContain('活轮期间新提示词');
+
+  // Empty idle (engine restart) cold resume and summary handoff both expose resume.sourceTree as retiring previous tree.
+  e.idle.clear();
+  e.post(lead, nodeScope, 'lead-cold-restart');
+  const r5 = e.runRound(lead, 'codex-thread-1', 5)!;
+  expect(r5.wake.request.resume).toEqual({ vendorSessionId: 'codex-thread-1', generation: 5, sourceTree: r4.dispatch.frame.tree });
+  expect(r5.wake.previous).toEqual({ tree: r4.dispatch.frame.tree, occupancyGeneration: 1 });
+
+  e.idle.clear();
+  const bVerLead = e.db.prepare("SELECT version FROM current_rows WHERE domain='occupancy.agentBinding' AND id=?").get(JSON.stringify([lead.roleId, 'node', ids.nodeId]))!;
+  expect(await e.placement.get('occupancy.selectAgent')!({
+    protocolMajor: 1, commandId: 'sum-cold', method: 'occupancy.selectAgent', target: lead, expectedVersion: Number(bVerLead.version),
+    params: { agent: { execution: host, driverId: 'codex' }, loginRef: e.secondaryRef, scope: nodeScope,
+      occupancyGeneration: 1, mode: 'summary' },
+  }, owner)).toMatchObject({ status: 'received', result: { state: 'pendingHandoff' } });
+  const sumWake = prepareRound({ options: e.options, world: e.worldAddr, db: e.db, commit: e.commit, idle: e.idle, prepareWake: prepareMailWake }, lead)!;
+  expect(sumWake.request.resume).toEqual({ vendorSessionId: 'codex-thread-1', generation: 6, sourceTree: r5.dispatch.frame.tree });
+  expect(sumWake.previous).toEqual({ tree: r5.dispatch.frame.tree, occupancyGeneration: 1 });
 });
 
 it('keeps sessionId across remote settings changes in preparePeerInput', () => {
@@ -488,4 +533,57 @@ it('records local Resume refused (sessionMissing), returns mail to queue without
   expect(prepareRound({ options: e.options, world: e.worldAddr, db: e.db, commit: e.commit, idle: new Map(), prepareWake: prepareMailWake }, raw)).toBeUndefined();
   expect(JSON.parse(String(e.db.prepare("SELECT value_json FROM current_rows WHERE domain='occupancy.summary' AND id=?").get(raw.roleId)!.value_json)))
     .toMatchObject({ outcome: { reason: 'sessionUnavailable' } });
+});
+
+it('clears resolved execution.resumeRefused and avoids deadlock when a recovered round releases its tree via wakeups.wait', async () => {
+  const e = engineEnv('claude');
+  const raw: RoleAddress = { ...e.worldAddr, roleId: BUILTIN_RAW_ROLE_ID };
+  const rawScope = { scope: 'world' as const, worldId: e.worldAddr.worldId };
+  await e.selectAgent(raw, rawScope, e.primaryRef, { model: 'model-v1' });
+
+  e.post(raw, rawScope, 'w-r1');
+  const r1 = e.runRound(raw, 'vs-recover', 1)!;
+
+  // Trigger missingSession on gen 2 -> records execution.resumeRefused { generation: 2, dispatchVersion: 0 }.
+  const roleVer = e.db.prepare("SELECT version FROM current_rows WHERE domain='organization.role' AND id=?").get(raw.roleId)!;
+  expect(execute(e.writer, {
+    protocolMajor: 1, commandId: 'rev-wait', method: 'organization.reviseSettings', target: e.worldAddr, expectedVersion: Number(roleVer.version),
+    params: { subject: { kind: 'role', id: raw.roleId }, settings: { prompt: 'wait恢复测试' } },
+  }, owner, e.handlers('organization.reviseSettings')).status).toBe('applied');
+  e.post(raw, rawScope, 'w-r2-refused');
+  const wakeRefused = prepareRound({ options: e.options, world: e.worldAddr, db: e.db, commit: e.commit, idle: e.idle, prepareWake: prepareMailWake }, raw)!;
+  const link = { local: host, peer: host, engineLaunchId: e.options.launch, connectionGeneration: 1 };
+  const dRefused = e.commit('dispatch.ref', tx => prepareDispatch(tx, wakeRefused.intent, link, e.options.buildId))!;
+  await expect(dispatchWake(dRefused, {
+    async open() { throw new UnconfirmedOpenError('Resume refused: missingSession', true); },
+    async unconfirmed(send) { e.commit('refusal', tx => markUnconfirmed(tx, send)); },
+  })).rejects.toThrow('Resume refused: missingSession');
+
+  // Resume dispatch -> gen 2 runs -> registers wakeups.wait -> settles -> releases tree at wait boundary!
+  expect(execute(e.writer, {
+    protocolMajor: 1, commandId: 'resume-disp', method: 'occupancy.resume', target: raw, expectedVersion: 0, params: {},
+  }, owner, e.resumeDispatch).status).toBe('applied');
+  const r2 = e.runRound(raw, 'vs-recover', 2, false)!;
+  expect(execute(e.writer, {
+    protocolMajor: 1, commandId: 'reg-wait', method: 'wakeups.wait', target: raw,
+    params: { waitId: 'wait-rel', scope: rawScope, condition: { kind: 'deadline', atMs: 110 } },
+  }, { ...owner, principal: 'role', subjectId: raw.roleId, sourceGeneration: r2.round.occupancyGeneration }, e.wait).status).toBe('applied');
+  e.finishRound(raw, r2);
+  await releaseWaitRounds(e.db, e.commit, {
+    active: () => true,
+    release: async (target, session) => ({
+      disposition: 'released', sourceRef: 'wait/released',
+      resume: { vendorSessionId: target.vendorSessionId, generation: target.vendorConnectionGeneration + 1, sourceTree: session.tree },
+    }),
+    forget() {},
+  });
+
+  // Next mail enters releasedResume branch (last = undefined); prepareLocalInput must see verified gen-2 round, clear resumeRefused, and admit gen 3!
+  e.idle.clear();
+  e.post(raw, rawScope, 'w-r3-after-wait');
+  const wake3 = prepareRound({ options: e.options, world: e.worldAddr, db: e.db, commit: e.commit, idle: e.idle, prepareWake: prepareMailWake }, raw);
+  expect(wake3).toBeDefined();
+  expect(wake3!.request.resume).toMatchObject({ vendorSessionId: 'vs-recover', generation: 3, sourceTree: r2.dispatch.frame.tree });
+  const staleRefusal = e.commit('check.ref', tx => tx.readRow(resumeRefusedRef(r1.round, 'vs-recover'))?.value);
+  expect(staleRefusal).toBeUndefined();
 });

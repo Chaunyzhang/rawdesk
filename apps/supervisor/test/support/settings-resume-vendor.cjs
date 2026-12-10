@@ -63,17 +63,20 @@ if (driver === 'claude') {
   const resumeId = argVal('--resume');
   const sessionId = argVal('--session-id');
   const modelName = argVal('--model') || 'fixture-model';
+  const sid = resumeId || sessionId;
+  const sessionFile = join(sessionsDir, sid);
+  let sessionState = { resultIndex: 0, models: {} };
   if (resumeId) {
-    if (!existsSync(join(sessionsDir, resumeId))) {
+    if (!existsSync(sessionFile)) {
       frame('missingRefusal', { sessionId: resumeId });
       process.stderr.write('No conversation found with session ID: ' + resumeId + '\n');
       process.exit(1);
     }
+    sessionState = JSON.parse(readFileSync(sessionFile, 'utf8'));
   } else if (sessionId) {
-    writeFileSync(join(sessionsDir, sessionId), 'active\n', { mode: 0o600 });
+    writeFileSync(sessionFile, JSON.stringify(sessionState), { mode: 0o600 });
   }
 
-  let resultIndex = 0;
   const send = body => process.stdout.write(JSON.stringify(body) + '\n');
   createInterface({ input: process.stdin }).on('line', line => {
     const msg = JSON.parse(line);
@@ -94,12 +97,41 @@ if (driver === 'claude') {
     send({ type: 'system', subtype: 'init', uuid: randomUUID(), session_id: msg.session_id, model: modelName, tools: [], mcp_servers: [] });
     send({ ...msg, isReplay: true });
     const complete = () => {
-      const idx = resultIndex++;
-      const totalIn = (idx + 1) * 11;
-      const totalCacheRead = (idx + 1) * 3;
-      const totalCacheCreate = (idx + 1) * 2;
-      const totalOut = (idx + 1) * 5;
-      const totalCost = (idx + 1) * 0.012;
+      const turnIn = 11, turnCacheRead = 3, turnCacheCreate = 2, turnOut = 5, turnCost = 0.012;
+      send({
+        type: 'assistant',
+        uuid: randomUUID(),
+        session_id: msg.session_id,
+        user_message_uuid: msg.uuid,
+        parent_tool_use_id: null,
+        request_id: 'req_' + randomUUID(),
+        message: {
+          id: 'msg_' + randomUUID(),
+          type: 'message',
+          role: 'assistant',
+          model: modelName,
+          content: [{ type: 'text', text: 'ok ' + msg.uuid }],
+          usage: {
+            input_tokens: turnIn,
+            cache_read_input_tokens: turnCacheRead,
+            cache_creation_input_tokens: turnCacheCreate,
+            output_tokens: turnOut,
+          },
+        },
+      });
+      const idx = sessionState.resultIndex++;
+      const prev = sessionState.models[modelName] ?? {
+        inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, costUSD: 0,
+      };
+      sessionState.models[modelName] = {
+        inputTokens: prev.inputTokens + turnIn,
+        outputTokens: prev.outputTokens + turnOut,
+        cacheReadInputTokens: prev.cacheReadInputTokens + turnCacheRead,
+        cacheCreationInputTokens: prev.cacheCreationInputTokens + turnCacheCreate,
+        costUSD: prev.costUSD + turnCost,
+      };
+      writeFileSync(sessionFile, JSON.stringify(sessionState), { mode: 0o600 });
+      const totalCost = Object.values(sessionState.models).reduce((sum, entry) => sum + entry.costUSD, 0);
       frame('result', { sessionId: msg.session_id, uuid: msg.uuid, resultIndex: idx });
       send({
         type: 'result',
@@ -112,20 +144,12 @@ if (driver === 'claude') {
         result: 'ok ' + msg.uuid,
         total_cost_usd: totalCost,
         usage: {
-          input_tokens: totalIn,
-          cache_read_input_tokens: totalCacheRead,
-          cache_creation_input_tokens: totalCacheCreate,
-          output_tokens: totalOut,
+          input_tokens: turnIn,
+          cache_read_input_tokens: turnCacheRead,
+          cache_creation_input_tokens: turnCacheCreate,
+          output_tokens: turnOut,
         },
-        modelUsage: {
-          [modelName]: {
-            inputTokens: totalIn,
-            outputTokens: totalOut,
-            cacheReadInputTokens: totalCacheRead,
-            cacheCreationInputTokens: totalCacheCreate,
-            costUSD: totalCost,
-          },
-        },
+        modelUsage: sessionState.models,
         permission_denials: [],
       });
     };

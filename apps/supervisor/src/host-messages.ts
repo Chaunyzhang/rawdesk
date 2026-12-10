@@ -95,7 +95,7 @@ export function reportMessages(deps: {
   closeToolReports: ReturnType<typeof hostTools>['closeToolReports']; writerCall: WriterCall; onError(error: unknown): void;
 }): Record<string, HostMessageHandler> {
   const { closeToolReports, writerCall, onError } = deps;
-  const failure: HostMessageHandler = async ({ current, original, opening, send, releaseOpen, handedOver, reportLoss }, message) => {
+  const failure: HostMessageHandler = async ({ current, original, opening, beginOpenFailure, send, releaseOpen, handedOver, reportLoss }, message) => {
     const observation = current.observation;
     const source = hostObservationRequest(current);
     const failedOpen = message.params?.openFailed === true;
@@ -104,11 +104,22 @@ export function reportMessages(deps: {
     if (handedOver()) {
       if (failedOpen) await releaseOpen();
       await reportLoss(String(message.params?.reason || message.method), observation, source).catch(onError);
+      if (failedOpen) current.socket?.end();
     } else {
+      if (failedOpen) beginOpenFailure?.();
       send(message);
-      if (failedOpen) await releaseOpen();
+      if (failedOpen) {
+        const sock = current.socket;
+        if (sock) {
+          const closed = typeof sock.once === 'function' && !sock.closed && !sock.destroyed
+            ? new Promise<void>(resolve => sock.once('close', () => resolve()))
+            : undefined;
+          await closed;
+          sock.end();
+        }
+        await releaseOpen();
+      }
     }
-    if (failedOpen) current.socket?.end();
   };
   const relay: HostMessageHandler = ({ send }, message) => send(message);
   return {

@@ -123,26 +123,37 @@ it('drains spooled output frames even if input-ack.sock closes early on stdin wr
   }
 });
 
-it('initializes previousResultUsage for fresh resumed Claude queries so the first resumed round records usage', async () => {
+it('does not reset previousResultUsage on resumed Claude queries so cumulative history is never double-billed', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'rd-res-usage-'));
   const { tree, round } = setup('claude-resume-usage', claudeDriverVersion);
   try {
-    const freshResumed = await CheckpointFile.load(join(dir, 'fresh.json'), tree, 2, 'orig-vs', true);
-    const snapshot = resultUsageSnapshot({
+    const resumed = await CheckpointFile.load(join(dir, 'resumed.json'), tree, 2, 'orig-vs');
+    expect(resumed.snapshot().previousResultUsage).toBeUndefined();
+    const target = { round, vendorSessionId: 'orig-vs', vendorConnectionGeneration: 2 };
+    const snap1 = resultUsageSnapshot({
       type: 'result', subtype: 'success', uuid: 'r-1', session_id: 'orig-vs', is_error: false,
-      result: 'done', duration_ms: 1, duration_api_ms: 1, num_turns: 1, total_cost_usd: 0.01,
-      usage: {}, modelUsage: { 'claude-sonnet': { inputTokens: 120, outputTokens: 30, cacheReadInputTokens: 10, cacheCreationInputTokens: 5, webSearchRequests: 0, costUSD: 0.01 } },
-      permission_denials: [], result_index: 0,
-    } as never, { round, vendorSessionId: 'orig-vs', vendorConnectionGeneration: 2 }, { kind: 'reported', observedAtMs: 1, sourceRef: 'src/1' }, 1)!;
-    let readings: ReturnType<typeof reconcileResultUsage> = [];
-    await freshResumed.update(state => {
-      readings = reconcileResultUsage(state, 'round/' + round.attemptId, snapshot, modelUsageDifferences);
+      result: 'done-1', duration_ms: 1, duration_api_ms: 1, num_turns: 2, total_cost_usd: 0.02,
+      usage: {}, modelUsage: { 'claude-sonnet': { inputTokens: 170, outputTokens: 45, cacheReadInputTokens: 12, cacheCreationInputTokens: 6, webSearchRequests: 0, costUSD: 0.02 } },
+      permission_denials: [], result_index: 1,
+    } as never, target, { kind: 'reported', observedAtMs: 1, sourceRef: 'src/1' }, 1)!;
+    let firstReadings: ReturnType<typeof reconcileResultUsage> = [];
+    await resumed.update(state => {
+      firstReadings = reconcileResultUsage(state, 'round/' + round.attemptId, snap1, modelUsageDifferences);
     });
-    expect(readings).toHaveLength(1);
-    expect(readings[0]!.tokens).toEqual({ input: 120, output: 30, cacheRead: 10, cacheCreation: 5 });
+    expect(firstReadings).toEqual([]);
 
-    const adoptedWithoutBaseline = await CheckpointFile.load(join(dir, 'adopt.json'), tree, 2, 'orig-vs', false);
-    expect(adoptedWithoutBaseline.snapshot().previousResultUsage).toBeUndefined();
+    const snap2 = resultUsageSnapshot({
+      type: 'result', subtype: 'success', uuid: 'r-2', session_id: 'orig-vs', is_error: false,
+      result: 'done-2', duration_ms: 1, duration_api_ms: 1, num_turns: 3, total_cost_usd: 0.03,
+      usage: {}, modelUsage: { 'claude-sonnet': { inputTokens: 210, outputTokens: 60, cacheReadInputTokens: 15, cacheCreationInputTokens: 8, webSearchRequests: 0, costUSD: 0.03 } },
+      permission_denials: [], result_index: 2,
+    } as never, target, { kind: 'reported', observedAtMs: 2, sourceRef: 'src/2' }, 2)!;
+    let secondReadings: ReturnType<typeof reconcileResultUsage> = [];
+    await resumed.update(state => {
+      secondReadings = reconcileResultUsage(state, 'round/' + round.attemptId, snap2, modelUsageDifferences);
+    });
+    expect(secondReadings).toHaveLength(1);
+    expect(secondReadings[0]!.tokens).toEqual({ input: 40, output: 15, cacheRead: 3, cacheCreation: 2 });
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
