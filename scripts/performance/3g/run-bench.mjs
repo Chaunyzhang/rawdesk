@@ -9,11 +9,15 @@ import {
   BEFORE_BASELINE,
   captureHostEnvironment,
   captureLoadSnapshot,
+  computeLoadLimit,
   CONTRACT_THRESHOLDS,
+  DEFAULT_LOAD_CPU_RATIO,
   defaultRepoRoot,
   evaluateStage3gVerdict,
   identifyArtifact,
+  isLoadExceeded,
   isMainModule,
+  MAX_BATCH_LOAD_RETRIES,
   median,
   parseCliArgs,
   round3,
@@ -99,17 +103,23 @@ function summarizePercentilesAcrossBatches(statsList) {
   return { raw, rounded };
 }
 
-function aggregateBatches({ tier, op, coldProbe, batches }) {
+function aggregateBatches({ tier, op, coldProbe, batches, loadRetries = 0, invalidatedAttempts = [] }) {
   const firstOk = batches[0];
-  const timingSummary = summarizePercentilesAcrossBatches(batches.map(b => b.timingMsRaw ?? b.timingMs));
+  const machineBusy = batches.some(b => b.machineBusy === true);
+  const timingSummary = machineBusy ? null : summarizePercentilesAcrossBatches(batches.map(b => b.timingMsRaw ?? b.timingMs));
 
+  const subMetrics = {};
+  const subMetricsRaw = {};
   const subKeys = new Set();
   for (const b of batches) {
     for (const k of Object.keys(b.subMetricsRaw ?? b.subMetrics ?? {})) subKeys.add(k);
   }
-  const subMetrics = {};
-  const subMetricsRaw = {};
   for (const k of subKeys) {
+    if (machineBusy) {
+      const sampleCount = batches.reduce((acc, b) => acc + (b.subMetrics?.[k]?.n ?? 0), 0);
+      subMetrics[k] = { timingDiscarded: true, n: sampleCount };
+      continue;
+    }
     const summ = summarizePercentilesAcrossBatches(
       batches.map(b => b.subMetricsRaw?.[k] ?? b.subMetrics?.[k]),
     );
@@ -119,22 +129,23 @@ function aggregateBatches({ tier, op, coldProbe, batches }) {
     }
   }
 
+  const writerSegments = {};
   const writerOps = new Set();
   for (const b of batches) {
     for (const k of Object.keys(b.writerSegments ?? {})) writerOps.add(k);
   }
-  const writerSegments = {};
   for (const wOp of writerOps) {
     const entries = batches.map(b => b.writerSegments?.[wOp]).filter(Boolean);
     if (!entries.length) continue;
     // A transaction type whose every sample rolled back has no committed timings in any batch.
-    const segment = field => summarizePercentilesAcrossBatches(entries.map(e => e[`${field}Raw`] ?? e[field]));
+    const segment = field => (machineBusy ? null : summarizePercentilesAcrossBatches(entries.map(e => e[`${field}Raw`] ?? e[field])));
     const [waitSumm, sqlSumm, fsyncSumm, totalSumm] = ['waitLockMs', 'sqlMs', 'fsyncMs', 'totalMs'].map(segment);
     writerSegments[wOp] = {
       count: entries.reduce((acc, e) => acc + (e.count ?? 0), 0),
       rollbackCount: entries.reduce((acc, e) => acc + (e.rollbackCount ?? 0), 0),
       commitSequences: entries.flatMap(e => e.commitSequences ?? []),
       timingSource: entries[0].timingSource,
+      ...(machineBusy && { timingDiscarded: true }),
       waitLockMs: waitSumm?.rounded ?? null,
       sqlMs: sqlSumm?.rounded ?? null,
       fsyncMs: fsyncSumm?.rounded ?? null,
@@ -146,9 +157,23 @@ function aggregateBatches({ tier, op, coldProbe, batches }) {
     };
   }
 
+  const normalizedColdProbe = coldProbe
+    ? (machineBusy
+      ? {
+          ...coldProbe,
+          timingDiscarded: true,
+          timingValid: false,
+          timingMs: null,
+          timingMsRaw: null,
+          rawTimingsMs: [],
+          rawTimingsMsRaw: [],
+        }
+      : coldProbe)
+    : null;
+
   const maxRssMBRaw = median(batches.map(b => b.memory.maxRssMBRaw ?? b.memory.maxRssMB));
   const peakHeapUsedMBRaw = median(batches.map(b => b.memory.peakHeapUsedMBRaw ?? b.memory.peakHeapUsedMB));
-  const peakSampledRssMB = median(batches.map(b => b.memory.peakSampledRssMB));
+  const peakSampledRssMB = median(batches.map(b => b.memory.peakSampledRssMB ?? b.memory.maxRssMBRaw ?? b.memory.maxRssMB));
 
   const sendCommitSequences = batches.flatMap(b => b.sendCommitSequences ?? []);
   const batchLoads = batches.map(b => b.load).filter(Boolean);
@@ -173,16 +198,22 @@ function aggregateBatches({ tier, op, coldProbe, batches }) {
     dbBytes: firstOk.dbBytes,
     walBytes: firstOk.walBytes,
     finalWatermark: firstOk.finalWatermark,
-    coldProbe: coldProbe ?? null,
-    timingMs: timingSummary.rounded,
-    timingMsRaw: timingSummary.raw,
-    rawTimingsMs: batches.flatMap(b => b.rawTimingsMs ?? []),
-    rawTimingsMsRaw: batches.flatMap(b => b.rawTimingsMsRaw ?? b.rawTimingsMs ?? []),
-    ...(Object.keys(subMetrics).length && { subMetrics, subMetricsRaw }),
+    coldProbe: normalizedColdProbe,
+    machineBusy,
+    ...(machineBusy && { machineBusyLabel: '机器忙', timingDiscarded: true, timingValid: false }),
+    loadRetries,
+    ...(invalidatedAttempts.length > 0 && { invalidatedAttempts }),
+    timingMs: timingSummary?.rounded ?? null,
+    timingMsRaw: timingSummary?.raw ?? null,
+    rawTimingsMs: machineBusy ? [] : batches.flatMap(b => b.rawTimingsMs ?? []),
+    rawTimingsMsRaw: machineBusy ? [] : batches.flatMap(b => b.rawTimingsMsRaw ?? b.rawTimingsMs ?? []),
+    ...(Object.keys(subMetrics).length && { subMetrics }),
+    ...(Object.keys(subMetricsRaw).length && { subMetricsRaw }),
     ...(Object.keys(writerSegments).length && { writerSegments }),
     ...(sendCommitSequences.length && { sendCommitSequences }),
     ...(batchLoads.length && { batchLoads }),
     queryStats: batches.find(b => b.queryStats)?.queryStats ?? null,
+    txQueryStats: batches.find(b => b.txQueryStats)?.txQueryStats ?? null,
     resultSummary,
     memory: {
       maxRssMB: Number(maxRssMBRaw.toFixed(2)),
@@ -191,8 +222,108 @@ function aggregateBatches({ tier, op, coldProbe, batches }) {
       peakHeapUsedMB: Number(peakHeapUsedMBRaw.toFixed(2)),
       peakHeapUsedMBRaw,
     },
-    batches,
+    batches: machineBusy
+      ? batches.map(b => ({ ...b, timingMs: null, timingMsRaw: null, rawTimingsMs: [], rawTimingsMsRaw: [], timingDiscarded: true }))
+      : batches,
   };
+}
+
+function buildExecutionTierGroups(targetTierSpecs) {
+  const groups = [];
+  const used = new Set();
+  for (let i = 0; i < targetTierSpecs.length; i += 1) {
+    const t = targetTierSpecs[i];
+    if (used.has(t.name)) continue;
+    const msgCount = Number(t.messageCount ?? t.msgCount);
+    if (!t.offlineBacklog && (msgCount === 1000 || msgCount === 100_000)) {
+      const peerMsgCount = msgCount === 1000 ? 100_000 : 1000;
+      const partner = targetTierSpecs.find(
+        cand => !cand.offlineBacklog && cand.rolesCount === t.rolesCount && Number(cand.messageCount ?? cand.msgCount) === peerMsgCount,
+      );
+      if (partner && !used.has(partner.name)) {
+        const pair1k = msgCount === 1000 ? t : partner;
+        const pair100k = msgCount === 100_000 ? t : partner;
+        used.add(pair1k.name);
+        used.add(pair100k.name);
+        groups.push({ roleCount: t.rolesCount, tiers: [pair1k, pair100k], interleaved: true });
+        continue;
+      }
+    }
+    used.add(t.name);
+    groups.push({ roleCount: t.rolesCount, tiers: [t], interleaved: false });
+  }
+  return groups;
+}
+
+async function runBatchWithLoadRetry({
+  role,
+  tier,
+  op,
+  b,
+  loadSampler,
+  cpuCount,
+  loadCpuRatio,
+  maxRetries,
+  invokeWorker,
+}) {
+  const invalidated = [];
+  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    const preLoad = await loadSampler({ phase: 'before', role, tier, op, batch: b, attempt });
+    const res = await invokeWorker(attempt);
+    const postLoad = await loadSampler({ phase: 'after', role, tier, op, batch: b, attempt });
+    if (res?.error) {
+      return { error: res, attempts: attempt + 1, retriesUsed: attempt, machineBusy: false, invalidated };
+    }
+    const loadSnapshots = [
+      preLoad,
+      res.load?.before,
+      res.load?.after,
+      postLoad,
+    ].filter(Boolean);
+    const maxLoad1m = loadSnapshots.reduce(
+      (mx, snap) => Math.max(mx, Number(snap?.loadavg?.[0] ?? 0)),
+      0,
+    );
+    const exceeded = loadSnapshots.some(snap => isLoadExceeded(snap, cpuCount, loadCpuRatio));
+    const batchRecord = {
+      ...res,
+      load: {
+        before: res.load?.before ?? preLoad,
+        after: res.load?.after ?? postLoad,
+        orchestratorBefore: preLoad,
+        orchestratorAfter: postLoad,
+      },
+      attempt,
+    };
+    if (!exceeded) {
+      return {
+        accepted: batchRecord,
+        attempts: attempt + 1,
+        retriesUsed: attempt,
+        machineBusy: false,
+        maxLoad1m,
+        invalidated,
+      };
+    }
+    invalidated.push({
+      attempt,
+      maxLoad1m,
+      loadLimit: computeLoadLimit(cpuCount, loadCpuRatio),
+      preLoad1m: Number(preLoad?.loadavg?.[0] ?? 0),
+      postLoad1m: Number(postLoad?.loadavg?.[0] ?? 0),
+    });
+    if (attempt === maxRetries) {
+      return {
+        accepted: { ...batchRecord, machineBusy: true },
+        attempts: attempt + 1,
+        retriesUsed: attempt,
+        machineBusy: true,
+        maxLoad1m,
+        invalidated,
+      };
+    }
+  }
+  throw new Error('Unreachable retry state');
 }
 
 export async function runBench(options = {}) {
@@ -207,6 +338,17 @@ export async function runBench(options = {}) {
     outputPath,
     referencePath,
     referenceReport: inlineReferenceReport,
+    referenceArtifactRoot,
+    referenceRevision,
+    referenceNodePath,
+    referenceWorkerPath,
+    referenceDbDir,
+    workerRunner,
+    referenceWorkerRunner,
+    loadSampler = captureLoadSnapshot,
+    cpuCount: requestedCpuCount,
+    loadCpuRatio = DEFAULT_LOAD_CPU_RATIO,
+    maxLoadRetries = MAX_BATCH_LOAD_RETRIES,
     tiers: requestedTiers,
     ops: requestedOps,
     batches = 3,
@@ -217,6 +359,7 @@ export async function runBench(options = {}) {
     skipSeed = false,
     skipEquivalence = false,
     skipExplain = false,
+    allowMissingExplain = false,
     overwrite = false,
     requireAllStandardTiers = (!requestedTiers?.length && !requestedOps?.length),
     beforeBaseline = BEFORE_BASELINE,
@@ -227,6 +370,9 @@ export async function runBench(options = {}) {
   assertAllowedPath(repoRoot, 'repoRoot');
   assertAllowedPath(artifactRoot, 'artifactRoot');
   assertAllowedPath(workerPath, 'workerPath');
+  if (referenceArtifactRoot) assertAllowedPath(referenceArtifactRoot, 'referenceArtifactRoot');
+  if (referenceWorkerPath) assertAllowedPath(referenceWorkerPath, 'referenceWorkerPath');
+  if (referenceDbDir) assertAllowedPath(referenceDbDir, 'referenceDbDir');
   if (requestedWorkDir) assertAllowedPath(requestedWorkDir, 'workDir');
   if (requestedDbDir) assertAllowedPath(requestedDbDir, 'dbDir');
   if (outputPath) {
@@ -241,8 +387,12 @@ export async function runBench(options = {}) {
   const beforeIdentity = await identifyArtifact(artifactRoot, {
     expectedRevision: revision,
   });
+  const hasLiveReference = Boolean(referenceArtifactRoot || referenceWorkerRunner);
+  const refBeforeIdentity = referenceArtifactRoot
+    ? await identifyArtifact(referenceArtifactRoot, { expectedRevision: referenceRevision })
+    : null;
 
-  const referenceReport = inlineReferenceReport
+  const staticReferenceReport = inlineReferenceReport
     ?? (referencePath ? JSON.parse(readFileSync(referencePath, 'utf8')) : null);
 
   let ephemeralWorkDir;
@@ -262,7 +412,8 @@ export async function runBench(options = {}) {
     const opsFor = tierSpec => (requestedOps?.length ? requestedOps
       : tierSpec.offlineBacklog ? [...ALL_OPS, OFFLINE_CELL.op] : [...ALL_OPS]);
     const hostEnvironment = captureHostEnvironment();
-    const initialLoad = captureLoadSnapshot();
+    const effectiveCpuCount = Number(requestedCpuCount ?? hostEnvironment.cpuCount);
+    const initialLoad = await loadSampler({ phase: 'initial' });
 
     // 2. Equivalence check (25 msgs, 5 roles, byte-for-byte real vs fast)
     let equivalence = null;
@@ -307,107 +458,194 @@ export async function runBench(options = {}) {
       });
     }
 
-    // 5. Execute per-process measurements
+    // 5. Execute per-process measurements (interleaved across 1k/100k per role tier & candidate/reference per batch)
     const runs = [];
+    const refRuns = [];
     const loadLogs = [];
-    for (const tierSpec of targetTierSpecs) {
-      const tier = tierSpec.name;
-      const beforeLoad = captureLoadSnapshot();
-      if (verbose) console.log(`\n=== TIER ${tier} === ${beforeLoad.uptimeText}`);
+    const batchSchedule = [];
+    const invokeCandidate = workerRunner ?? runWorkerProcess;
+    const invokeReference = referenceWorkerRunner ?? invokeCandidate;
+    const invoke = (role, params) => (role === 'reference' ? invokeReference(params) : invokeCandidate(params));
+    const tierGroups = buildExecutionTierGroups(targetTierSpecs);
 
-      for (const op of opsFor(tierSpec)) {
-        let coldProbe = null;
-        if (!skipCold) {
-          coldProbe = runWorkerProcess({
-            nodePath,
-            workerPath,
-            repoRoot,
-            artifactRoot,
-            dbDir,
-            workDir: workerTmpDir,
-            tier,
-            op,
-            iters: 1,
-            warmup: 0,
-            cold: true,
-            noQueryStats: true,
-            timeoutMs,
-          });
-          if (coldProbe.error) {
-            if (verbose) console.log(`  [${tier}] ${op}: COLD PROBE ERROR -> ${coldProbe.error}`);
-            runs.push({
-              tier,
-              op,
-              counts: seededMetaByTier[tier]?.counts,
-              dbBytes: seededMetaByTier[tier]?.dbBytes ?? 0,
-              walBytes: seededMetaByTier[tier]?.walBytes ?? 0,
-              coldProbe,
-              error: coldProbe.error,
-              timedOut: Boolean(coldProbe.timedOut),
+    const makeWorkerParams = (role, { tier, op, cold, noQueryStats }) => {
+      if (role === 'reference') {
+        return {
+          role: 'reference',
+          nodePath: referenceNodePath ?? nodePath,
+          workerPath: referenceWorkerPath ?? workerPath,
+          repoRoot,
+          artifactRoot: referenceArtifactRoot ?? artifactRoot,
+          dbDir: referenceDbDir ?? dbDir,
+          workDir: workerTmpDir,
+          tier,
+          op,
+          iters,
+          warmup,
+          cold,
+          noQueryStats,
+          timeoutMs,
+        };
+      }
+      return {
+        role: 'candidate',
+        nodePath,
+        workerPath,
+        repoRoot,
+        artifactRoot,
+        dbDir,
+        workDir: workerTmpDir,
+        tier,
+        op,
+        iters,
+        warmup,
+        cold,
+        noQueryStats,
+        timeoutMs,
+      };
+    };
+
+    for (const group of tierGroups) {
+      const beforeLoad = await loadSampler({ phase: 'group-before', tiers: group.tiers.map(t => t.name) });
+      if (verbose) {
+        console.log(`\n=== TIER GROUP [${group.tiers.map(t => t.name).join(', ')}] === ${beforeLoad.uptimeText ?? ''} (loadLimit=${round3(computeLoadLimit(effectiveCpuCount, loadCpuRatio))})`);
+      }
+
+      const groupOps = [];
+      for (const t of group.tiers) {
+        for (const op of opsFor(t)) {
+          if (!groupOps.includes(op)) groupOps.push(op);
+        }
+      }
+
+      for (const op of groupOps) {
+        const activeTiers = group.tiers.filter(t => opsFor(t).includes(op));
+        const stateByKey = new Map();
+        for (const t of activeTiers) {
+          for (const role of (hasLiveReference ? ['candidate', 'reference'] : ['candidate'])) {
+            stateByKey.set(`${role}::${t.name}`, {
+              role,
+              tier: t.name,
+              coldProbe: null,
+              batches: [],
+              loadRetries: 0,
+              invalidatedAttempts: [],
+              error: null,
             });
-            continue;
-          }
-          if (verbose) {
-            console.log(`  [${tier}] ${op} (cold): ${coldProbe.timingMs.p50}ms maxRSS=${coldProbe.memory.maxRssMB}MB`);
           }
         }
 
-        const batchResults = [];
-        let batchFailure = null;
+        // 5a. Cold probes first
+        if (!skipCold) {
+          for (const t of activeTiers) {
+            for (const role of (hasLiveReference ? ['candidate', 'reference'] : ['candidate'])) {
+              const st = stateByKey.get(`${role}::${t.name}`);
+              const cp = await invoke(role, makeWorkerParams(role, { tier: t.name, op, cold: true, noQueryStats: true }));
+              if (cp?.error) {
+                st.error = cp;
+                if (verbose) console.log(`  [${t.name}/${role}] ${op}: COLD PROBE ERROR -> ${cp.error}`);
+              } else {
+                st.coldProbe = cp;
+                if (verbose) {
+                  console.log(`  [${t.name}/${role}] ${op} (cold): ${cp.timingMs?.p50}ms maxRSS=${cp.memory?.maxRssMB}MB`);
+                }
+              }
+            }
+          }
+        }
+
+        // 5b. Interleaved batches (1k b0 -> [ref] -> 100k b0 -> [ref] -> 1k b1 -> ...)
         for (let b = 0; b < batches; b += 1) {
-          const batchRes = runWorkerProcess({
-            nodePath,
-            workerPath,
-            repoRoot,
-            artifactRoot,
-            dbDir,
-            workDir: workerTmpDir,
-            tier,
-            op,
-            iters,
-            warmup,
-            cold: false,
-            noQueryStats: b > 0, // collect queryStats once on batch 0
-            timeoutMs,
-          });
-          if (batchRes.error) {
-            batchFailure = batchRes;
-            break;
+          for (const t of activeTiers) {
+            for (const role of (hasLiveReference ? ['candidate', 'reference'] : ['candidate'])) {
+              const st = stateByKey.get(`${role}::${t.name}`);
+              if (st.error) continue;
+              const outcome = await runBatchWithLoadRetry({
+                role,
+                tier: t.name,
+                op,
+                b,
+                loadSampler,
+                cpuCount: effectiveCpuCount,
+                loadCpuRatio,
+                maxRetries: maxLoadRetries,
+                invokeWorker: attempt => invoke(
+                  role,
+                  makeWorkerParams(role, { tier: t.name, op, cold: false, noQueryStats: b > 0, attempt }),
+                ),
+              });
+              batchSchedule.push({
+                role,
+                tier: t.name,
+                op,
+                batch: b,
+                attempts: outcome.attempts,
+                retriesUsed: outcome.retriesUsed,
+                machineBusy: outcome.machineBusy,
+                ...(outcome.maxLoad1m !== undefined && { maxLoad1m: round3(outcome.maxLoad1m) }),
+                ...(outcome.invalidated.length > 0 && { invalidated: outcome.invalidated }),
+              });
+              st.loadRetries += outcome.retriesUsed;
+              if (outcome.invalidated.length > 0) {
+                st.invalidatedAttempts.push(...outcome.invalidated.map(inv => ({ batch: b, ...inv })));
+              }
+              if (outcome.error) {
+                st.error = outcome.error;
+                if (verbose) console.log(`  [${t.name}/${role}] ${op}: BATCH ERROR -> ${outcome.error.error}`);
+              } else {
+                st.batches.push(outcome.accepted);
+              }
+            }
           }
-          batchResults.push(batchRes);
         }
 
-        if (batchFailure || batchResults.length === 0) {
-          if (verbose) console.log(`  [${tier}] ${op}: BATCH ERROR -> ${batchFailure?.error}`);
-          runs.push({
-            tier,
-            op,
-            counts: seededMetaByTier[tier]?.counts,
-            dbBytes: seededMetaByTier[tier]?.dbBytes ?? 0,
-            walBytes: seededMetaByTier[tier]?.walBytes ?? 0,
-            coldProbe,
-            batches: batchResults,
-            error: batchFailure?.error ?? 'No batch results',
-            timedOut: Boolean(batchFailure?.timedOut),
-          });
-          continue;
-        }
-
-        const aggregated = aggregateBatches({ tier, op, coldProbe, batches: batchResults });
-        runs.push(aggregated);
-        if (verbose) {
-          console.log(`  [${tier}] ${op} (${batches}x median, n=${iters}/batch): P50=${aggregated.timingMs.p50}ms P95=${aggregated.timingMs.p95}ms P99=${aggregated.timingMs.p99}ms maxRSS=${aggregated.memory.maxRssMB}MB heap=${aggregated.memory.peakHeapUsedMB}MB`);
-          if (aggregated.subMetrics) {
-            for (const [k, v] of Object.entries(aggregated.subMetrics)) {
-              console.log(`      ${k}: P50=${v.p50}ms P95=${v.p95}ms P99=${v.p99}ms`);
+        for (const t of activeTiers) {
+          for (const role of (hasLiveReference ? ['candidate', 'reference'] : ['candidate'])) {
+            const st = stateByKey.get(`${role}::${t.name}`);
+            const dest = role === 'reference' ? refRuns : runs;
+            if (st.error || st.batches.length === 0) {
+              dest.push({
+                tier: t.name,
+                op,
+                counts: seededMetaByTier[t.name]?.counts,
+                dbBytes: seededMetaByTier[t.name]?.dbBytes ?? 0,
+                walBytes: seededMetaByTier[t.name]?.walBytes ?? 0,
+                coldProbe: st.coldProbe,
+                batches: st.batches,
+                loadRetries: st.loadRetries,
+                ...(st.invalidatedAttempts.length > 0 && { invalidatedAttempts: st.invalidatedAttempts }),
+                error: st.error?.error ?? 'No batch results',
+                timedOut: Boolean(st.error?.timedOut),
+              });
+              continue;
+            }
+            const aggregated = aggregateBatches({
+              tier: t.name,
+              op,
+              coldProbe: st.coldProbe,
+              batches: st.batches,
+              loadRetries: st.loadRetries,
+              invalidatedAttempts: st.invalidatedAttempts,
+            });
+            dest.push(aggregated);
+            if (verbose) {
+              const msText = aggregated.machineBusy
+                ? '[机器忙: timings discarded]'
+                : `P50=${aggregated.timingMs?.p50}ms P95=${aggregated.timingMs?.p95}ms P99=${aggregated.timingMs?.p99}ms`;
+              console.log(`  [${t.name}/${role}] ${op} (${batches}x median, n=${iters}/batch${st.loadRetries ? `, retries=${st.loadRetries}` : ''}): ${msText} maxRSS=${aggregated.memory.maxRssMB}MB heap=${aggregated.memory.peakHeapUsedMB}MB`);
+              if (!aggregated.machineBusy && aggregated.subMetrics) {
+                for (const [k, v] of Object.entries(aggregated.subMetrics)) {
+                  console.log(`      ${k}: P50=${v.p50}ms P95=${v.p95}ms P99=${v.p99}ms`);
+                }
+              }
             }
           }
         }
       }
 
-      const afterLoad = captureLoadSnapshot();
-      loadLogs.push({ tier, beforeLoad, afterLoad });
-      if (verbose) console.log(`=== FINISHED ${tier} === ${afterLoad.uptimeText}`);
+      const afterLoad = await loadSampler({ phase: 'group-after', tiers: group.tiers.map(t => t.name) });
+      loadLogs.push({ tier: group.tiers.map(t => t.name).join('+'), beforeLoad, afterLoad });
+      if (verbose) console.log(`=== FINISHED [${group.tiers.map(t => t.name).join(', ')}] === ${afterLoad.uptimeText ?? ''}`);
     }
 
     // 6. Verify artifact identity AFTER sampling
@@ -415,6 +653,33 @@ export async function runBench(options = {}) {
       expectedRevision: revision,
     });
     assertSameArtifactIdentity(beforeIdentity, afterIdentity);
+    let refAfterIdentity = null;
+    if (referenceArtifactRoot && refBeforeIdentity) {
+      refAfterIdentity = await identifyArtifact(referenceArtifactRoot, {
+        expectedRevision: referenceRevision,
+      });
+      assertSameArtifactIdentity(refBeforeIdentity, refAfterIdentity);
+    }
+
+    const effectiveReferenceReport = staticReferenceReport ?? (hasLiveReference
+      ? {
+          schemaVersion: 'stage-3g.v1',
+          artifactRoot: referenceArtifactRoot ?? artifactRoot,
+          identity: refBeforeIdentity && refAfterIdentity
+            ? {
+                expectedRevision: refBeforeIdentity.expectedRevision,
+                resolvedRevision: refBeforeIdentity.resolvedRevision,
+                revisionMatch: refBeforeIdentity.revisionMatch && refAfterIdentity.revisionMatch,
+                beforeDigest: refBeforeIdentity.artifactDigest,
+                afterDigest: refAfterIdentity.artifactDigest,
+                verifiedBefore: true,
+                verifiedAfter: true,
+              }
+            : null,
+          explain,
+          runs: refRuns,
+        }
+      : null);
 
     const report = {
       schemaVersion: 'stage-3g.v1',
@@ -428,6 +693,10 @@ export async function runBench(options = {}) {
         itersPerBatch: iters,
         warmupPerBatch: warmup,
         timeoutMs,
+        interleaved: true,
+        loadLimit1m: round3(computeLoadLimit(effectiveCpuCount, loadCpuRatio)),
+        loadCpuRatio,
+        maxLoadRetries,
       },
       identity: {
         expectedRevision: beforeIdentity.expectedRevision,
@@ -438,22 +707,28 @@ export async function runBench(options = {}) {
         verifiedBefore: true,
         verifiedAfter: true,
       },
-      hostEnvironment,
+      hostEnvironment: {
+        ...hostEnvironment,
+        cpuCount: effectiveCpuCount,
+      },
       initialLoad,
-      finalLoad: captureLoadSnapshot(),
+      finalLoad: await loadSampler({ phase: 'final' }),
       loadLogs,
+      batchSchedule,
       equivalence,
       explain: explain ? { generatedAt: explain.generatedAt, tiers: explain.tiers } : null,
       tiersMeta: seededMetaByTier,
       runs,
+      ...(hasLiveReference && { referenceRuns: refRuns }),
     };
 
     const verdict = evaluateStage3gVerdict(report, {
-      referenceReport,
+      referenceReport: effectiveReferenceReport,
       beforeBaseline,
       thresholds,
       requireAllStandardTiers,
       requireOfflineCell: requireAllStandardTiers,
+      allowMissingExplain,
     });
     report.verdict = verdict;
 
@@ -491,6 +766,11 @@ if (isMainModule(import.meta.url)) {
     dbDir: options['db-dir'],
     outputPath: options.output,
     referencePath: options.reference,
+    referenceArtifactRoot: options['reference-artifact'],
+    referenceRevision: options['reference-revision'],
+    referenceNodePath: options['reference-node'],
+    referenceWorkerPath: options['reference-worker'],
+    referenceDbDir: options['reference-db-dir'],
     ...(tiers.length && { tiers }),
     ...(ops.length && { ops }),
     ...(options.batches !== undefined && { batches: Number(options.batches) }),

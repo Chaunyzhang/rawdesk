@@ -11,6 +11,7 @@ import {
   instrumentWriterDatabase,
   isMainModule,
   loadEngineModules,
+  mergeQueryStatsSnapshots,
   parseCliArgs,
   percentiles,
   readDatabaseMetrics,
@@ -261,17 +262,30 @@ export async function runBenchWorker(options) {
   const sendCommitSequences = [];
   let lastResultSummary = {};
   let queryStats = null;
+  let txQueryStats = null;
   let hotRu = null;
   let loadBefore = null;
   let loadAfter = null;
   let workDirToCleanup;
 
+  async function cleanupRoundWorld(w) {
+    try { w?.qs?.restore(); } catch { /* ignore */ }
+    try { w?.writerInst?.restore(); } catch { /* ignore */ }
+    try { w?.helperDb?.close(); } catch { /* ignore */ }
+    try { w?.db?.close(); } catch { /* ignore */ }
+    if (w?.workDir && existsSync(w.workDir)) {
+      rmSync(w.workDir, { recursive: true, force: true });
+    }
+  }
+
   try {
     // A work copy of the tier with its own world writer. Every write commits through the collection port like the
     // engine; a transaction run under `measure(op, ...)` records its writer four timestamps under that op.
-    const openRoundWorld = () => {
+    const openRoundWorld = ({ instrumentQs = false } = {}) => {
       const { workDir, workRoot, workDb } = makeWorkCopy();
       const db = mods.worldDb.openWorldDatabase({ path: workDb, world });
+      const qs = instrumentQs ? instrumentQueryStats(db) : null;
+      const helperDb = instrumentQs ? new DatabaseSync(workDb, { readOnly: true }) : null;
       const writerInst = instrumentWriterDatabase(db);
       let measuredOp = null;
       const wire = () => {
@@ -287,8 +301,12 @@ export async function runBenchWorker(options) {
       };
       let seqId = 0;
       const w = {
+        workRoot,
         workDir,
+        workDb,
         db,
+        qs,
+        helperDb,
         writerInst,
         wiring: wire(),
         rewire() { w.wiring = wire(); },
@@ -325,21 +343,35 @@ export async function runBenchWorker(options) {
     // round then reports every letter it took as consumed and ends. With `timed`, each step's writer transaction is
     // recorded under its own op. With `untilReceived`, the round stops once open and its input accepted by the vendor:
     // its letters are received and stay in flight.
-    const driveRound = async (w, role, label, timed, untilReceived = false) => {
+    const driveRound = async (w, role, label, timed, untilReceived = false, onStepQs = undefined) => {
       const step = (txOp, fn) => (timed ? w.measure(txOp, fn) : fn());
+      const captureStep = (stepName, fn) => {
+        if (!w.qs || !onStepQs) return fn();
+        w.qs.reset();
+        const out = fn();
+        onStepQs(stepName, w.qs.snapshot());
+        return out;
+      };
       const tStart = performance.now();
       const tr0 = performance.now();
-      const wakeWork = mods.triggersMod.recoverWakeWork(w.db, Date.now());
+      const wakeWork = captureStep('_recoverWakeWork', () => mods.triggersMod.recoverWakeWork(w.db, Date.now()));
       const tr1 = performance.now();
       if (!wakeWork.mail.some(r => r.roleId === role.roleId)) {
         throw new Error(`Expected pending mail wakeup for ${role.roleId}`);
       }
 
-      const peerRes = await mods.roundAdmission.drivePeerRound({ world, db: w.db, commit: (m, fn) => w.writeTx(m, fn) }, role);
+      let peerRes;
+      if (w.qs && onStepQs) {
+        w.qs.reset();
+        peerRes = await mods.roundAdmission.drivePeerRound({ world, db: w.db, commit: (m, fn) => w.writeTx(m, fn) }, role);
+        onStepQs('_drivePeerRound', w.qs.snapshot());
+      } else {
+        peerRes = await mods.roundAdmission.drivePeerRound({ world, db: w.db, commit: (m, fn) => w.writeTx(m, fn) }, role);
+      }
       if (peerRes !== 'local') throw new Error(`Expected local seat, got ${peerRes}`);
 
       const tp0 = performance.now();
-      const prepared = step('execution.prepare', () => w.writeTx('execution.prepare', tx => {
+      const prepared = captureStep('execution.prepare', () => step('execution.prepare', () => w.writeTx('execution.prepare', tx => {
         const withinWriter = (_m, decide) => decide(tx);
         const plan = mods.prepareRoundMod.prepareRound(
           { options: w.startOptions, world, db: w.db, commit: withinWriter, idle: new Map(), prepareWake: mods.wakeMod.prepareMailWake },
@@ -349,13 +381,13 @@ export async function runBenchWorker(options) {
         const link = { local: instance, peer: instance, engineLaunchId: w.startOptions.launch, connectionGeneration: (plan.reuse?.generation ?? 0) + 1 };
         const dispatch = mods.dispatchMod.prepareDispatch(tx, plan.intent, link, w.startOptions.buildId);
         return dispatch && { ...plan, link, dispatch };
-      }));
+      })));
       const tp1 = performance.now();
 
       const { intent, dispatch, link } = prepared;
       const round = intent.round;
       const ts0 = performance.now();
-      step('session.issue', () => w.writeTx('session.issue', tx => {
+      captureStep('session.issue', () => step('session.issue', () => w.writeTx('session.issue', tx => {
         const issued = mods.sessionCaller.issueSessionToken({
           role,
           execution: intent.execution,
@@ -366,12 +398,12 @@ export async function runBenchWorker(options) {
         });
         tx.apply(issued.changes);
         return issued.secret;
-      }));
+      })));
       const ts1 = performance.now();
       const tEnd = performance.now();
 
       const target = { round, vendorSessionId: round.sessionId, vendorConnectionGeneration: link.connectionGeneration };
-      w.writeTx('execution.openRound', tx => {
+      captureStep('_executionOpenRound', () => w.writeTx('execution.openRound', tx => {
         mods.dispatchMod.consumeOpenPermit(tx, w.budget, dispatch.frame.permit);
         mods.dispatchMod.confirmTree(tx, round.attemptId, link, {
           kind: 'tree.identity',
@@ -395,7 +427,7 @@ export async function runBenchWorker(options) {
           buildRoundOpenedV2Report({ dispatch, intent, startOptions: w.startOptions, instance, target, round }),
           Date.now(),
         );
-      });
+      }));
       if (untilReceived) {
         w.writeTx('execution.report', tx => {
           mods.interveneMod.ingestInterventionReport(w.db, tx, w.budget, link, intent.tree, {
@@ -411,7 +443,7 @@ export async function runBenchWorker(options) {
       }
 
       const tc0 = performance.now();
-      step('driver.consumed', () => w.writeTx('execution.report', tx => {
+      captureStep('driver.consumed', () => step('driver.consumed', () => w.writeTx('execution.report', tx => {
         mods.interveneMod.ingestInterventionReport(w.db, tx, w.budget, link, intent.tree, {
           kind: 'driver.consumed',
           header: { ...dispatch.challenge.header, requestId: `echo/${round.attemptId}` },
@@ -420,11 +452,11 @@ export async function runBenchWorker(options) {
           vendorRequestId: `vr/${round.attemptId}`,
           evidenceRef: `ev/${round.attemptId}`,
         }, Date.now());
-      }));
+      })));
       const tc1 = performance.now();
 
       const tt0 = performance.now();
-      step('driver.terminal', () => w.writeTx('execution.report', tx => {
+      captureStep('driver.terminal', () => step('driver.terminal', () => w.writeTx('execution.report', tx => {
         mods.interveneMod.ingestInterventionReport(w.db, tx, w.budget, link, intent.tree, {
           kind: 'driver.terminal',
           header: { ...dispatch.challenge.header, requestId: `term/${round.attemptId}` },
@@ -433,7 +465,7 @@ export async function runBenchWorker(options) {
           sourceRef: `src/${round.attemptId}`,
           finalText: `Bench reply ${label}`,
         }, Date.now());
-      }));
+      })));
       const tt1 = performance.now();
       return {
         intent,
@@ -552,23 +584,80 @@ export async function runBenchWorker(options) {
       writerMeasuredSamples.push(...w.writerInst.samples());
       w.writerInst.restore();
 
-      const meanMs = timings.reduce((a, b) => a + b, 0) / Math.max(1, timings.length);
       if (collectStats) {
-        const diagBudgetMs = timeoutMs / 4;
-        if (meanMs > diagBudgetMs) {
-          queryStats = {
-            skipped: true,
-            reason: `mean iteration ${round3(meanMs)}ms exceeded diagnostic pass guard ${round3(diagBudgetMs)}ms (timeoutMs=${timeoutMs})`,
+        const diagW = openRoundWorld({ instrumentQs: true });
+        try {
+          const diagHelper = diagW.helperDb;
+          const diagOrg = resolveOrgIds(diagHelper);
+          const diagCeo = roleAddr(diagOrg.rawId);
+          const diagLetters = mods.finalCollection.letterCompletion(diagW.db, world);
+          const diagReviewKeys = diagHelper.prepare('SELECT message_id FROM mail_completion_reviews ORDER BY message_id');
+          const diagLetterRow = diagHelper.prepare("SELECT 1 FROM current_rows WHERE domain='conversations.message' AND id=?");
+          const stepSnaps = {};
+          const allSnaps = [];
+          const runDiagWake = async label => {
+            const msgId = `bench-wake-msg-${label}`;
+            if (diagW.qs) diagW.qs.reset();
+            const sendRcpt = mods.executeMod.execute(diagW.wiring.colPort, {
+              protocolMajor: 1,
+              method: 'conversation.send',
+              commandId: `bench-send-${label}`,
+              target: world,
+              params: {
+                ...diagOrg.bizScope,
+                workspace: office,
+                recipients: [diagCeo],
+                mentions: [diagCeo],
+                messageId: msgId,
+                conversationId: `owner/${diagOrg.rawId}`,
+                body: `Wake ping #${label}`,
+              },
+            }, ownerCaller, diagW.wiring.sendHandler);
+            if ('error' in sendRcpt) throw new Error(`send failed: ${JSON.stringify(sendRcpt.error)}`);
+            if (label !== 'setup') {
+              const sendSnap = diagW.qs.snapshot();
+              stepSnaps['conversation.send'] = sendSnap;
+              allSnaps.push(sendSnap);
+            }
+            const { intent } = await driveRound(diagW, diagCeo, label, false, false, label === 'setup'
+              ? undefined
+              : (stepName, snap) => {
+                  allSnaps.push(snap);
+                  if (!stepName.startsWith('_')) {
+                    stepSnaps[stepName] = snap;
+                  }
+                });
+            if (op === 'envelope_delete' && label === 'setup') {
+              while (diagLetters.queued()) diagLetters.complete(diagW.wiring.baseWriter, ownerCaller);
+              return;
+            }
+            if (op === 'envelope_delete') {
+              if (intent.messageIds.length !== 1 || intent.messageIds[0] !== msgId) {
+                throw new Error(`Expected the round to take only ${msgId}, got [${intent.messageIds.join(', ')}]`);
+              }
+              const keys = diagReviewKeys.all().map(row => row.message_id);
+              if (keys.length !== 1 || keys[0] !== msgId) throw new Error(`Expected only ${msgId} under review, got [${keys.join(', ')}]`);
+              diagW.qs.reset();
+              const done = diagLetters.complete(diagW.wiring.baseWriter, ownerCaller);
+              const delSnap = diagW.qs.snapshot();
+              const [letter] = done.completed;
+              if (done.completed.length !== 1 || letter.messageId !== msgId || diagLetters.queued() || diagLetterRow.get(msgId)) {
+                throw new Error(`Deletion of ${msgId} did not complete exactly that letter: ${JSON.stringify(done.completed)}`);
+              }
+              stepSnaps['envelope.delete'] = delSnap;
+              queryStats = delSnap;
+              txQueryStats = { 'envelope.delete': delSnap };
+            } else {
+              queryStats = mergeQueryStatsSnapshots(allSnaps);
+              txQueryStats = stepSnaps;
+            }
           };
-        } else {
-          const qs = instrumentQueryStats(db);
-          w.rewire();
-          letters = mods.finalCollection.letterCompletion(db, world);
-          qs.reset();
-          // For envelope_delete only the deletion transaction is counted.
-          await executeWakeIteration(warmup + iters, false, op === 'envelope_delete' ? () => qs.reset() : undefined);
-          queryStats = qs.snapshot();
-          qs.restore();
+          if (op === 'envelope_delete') {
+            await runDiagWake('setup');
+          }
+          await runDiagWake('diag');
+        } finally {
+          await cleanupRoundWorld(diagW);
         }
       }
       db.close();
@@ -642,6 +731,60 @@ export async function runBenchWorker(options) {
       writerMeasuredSamples.push(...w.writerInst.samples());
       w.writerInst.restore();
       db.close();
+      if (collectStats) {
+        const diagW = openRoundWorld({ instrumentQs: true });
+        try {
+          const diagHelper = diagW.helperDb;
+          const { bizScope: dScope, rawId: dRawId, leaderId: dLeaderId, pmId: dPmId } = resolveOrgIds(diagHelper);
+          const diagRoles = [dRawId, dLeaderId, dPmId].map(roleAddr);
+          const diagLetters = mods.finalCollection.letterCompletion(diagW.db, world);
+          const diagReviewKeys = diagHelper.prepare('SELECT message_id FROM mail_completion_reviews ORDER BY message_id');
+          const diagLetterRow = diagHelper.prepare("SELECT 1 FROM current_rows WHERE domain='conversations.message' AND id=?");
+          const drainDiag = () => {
+            while (diagLetters.queued()) {
+              if (diagLetters.complete(diagW.wiring.baseWriter, ownerCaller).completed.length) throw new Error('A letter went before its last consumption');
+            }
+          };
+          const runDiagMulti = async label => {
+            const msgId = `bench-multi-msg-${label}`;
+            const rcpt = mods.executeMod.execute(diagW.wiring.colPort, {
+              protocolMajor: 1,
+              method: 'conversation.send',
+              commandId: `bench-multi-${label}`,
+              target: world,
+              params: { ...dScope, workspace: office, recipients: diagRoles, mentions: diagRoles, messageId: msgId,
+                conversationId: `multi-${label}`, body: `Three-role letter #${label}` },
+            }, ownerCaller, diagW.wiring.sendHandler);
+            if ('error' in rcpt) throw new Error(`send failed: ${JSON.stringify(rcpt.error)}`);
+            for (const [n, role] of diagRoles.entries()) {
+              const { intent } = await driveRound(diagW, role, `${label}/${n}`, false);
+              if (label !== 'setup' && (intent.messageIds.length !== 1 || intent.messageIds[0] !== msgId)) {
+                throw new Error(`Expected ${role.roleId}'s round to take only ${msgId}, got [${intent.messageIds.join(', ')}]`);
+              }
+              if (n < diagRoles.length - 1) drainDiag();
+            }
+            if (label === 'setup') {
+              while (diagLetters.queued()) diagLetters.complete(diagW.wiring.baseWriter, ownerCaller);
+              return;
+            }
+            const keys = diagReviewKeys.all().map(row => row.message_id);
+            if (keys.length !== 1 || keys[0] !== msgId) throw new Error(`Expected only ${msgId} under review, got [${keys.join(', ')}]`);
+            diagW.qs.reset();
+            const done = diagLetters.complete(diagW.wiring.baseWriter, ownerCaller);
+            const delSnap = diagW.qs.snapshot();
+            const [letter] = done.completed;
+            if (done.completed.length !== 1 || letter.messageId !== msgId || diagLetters.queued() || diagLetterRow.get(msgId)) {
+              throw new Error(`Deletion of ${msgId} did not complete exactly that letter: ${JSON.stringify(done.completed)}`);
+            }
+            queryStats = delSnap;
+            txQueryStats = { 'envelope.delete': delSnap };
+          };
+          await runDiagMulti('setup');
+          await runDiagMulti('diag');
+        } finally {
+          await cleanupRoundWorld(diagW);
+        }
+      }
     } else if (op === 'offline_recovery') {
       // The offline backlog cell: one role was stopped while 96 letters waited, one of them mentioning it. Each sample
       // takes a fresh copy, runs that role's next round and then the deletions, and checks the contract's gate: the
@@ -655,19 +798,20 @@ export async function runBenchWorker(options) {
       const tx_offline_consumed = [];
       const tx_offline_delete = [];
 
-      const recoverOnce = async (label, recordMetrics, qsFor) => {
-        const w = openRoundWorld();
+      const recoverOnce = async (label, recordMetrics, captureWorkStats = false) => {
+        const w = openRoundWorld({ instrumentQs: captureWorkStats });
         workDirToCleanup = w.workDir;
         const { db } = w;
+        const inspectDb = w.helperDb ?? db;
         try {
           const letters = mods.finalCollection.letterCompletion(db, world);
-          const inFlight = db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='conversations.message'");
-          const letterRow = db.prepare("SELECT value_json FROM current_rows WHERE domain='conversations.message' AND id=?");
-          const waiting = db.prepare(`SELECT json_extract(id, '$[0]') AS messageId, value_json ->> '$.status' AS status
+          const inFlight = inspectDb.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='conversations.message'");
+          const letterRow = inspectDb.prepare("SELECT value_json FROM current_rows WHERE domain='conversations.message' AND id=?");
+          const waiting = inspectDb.prepare(`SELECT json_extract(id, '$[0]') AS messageId, value_json ->> '$.status' AS status
             FROM current_rows WHERE domain='conversations.delivery' AND json_extract(id, '$[1]')=? ORDER BY messageId`);
-          const original = db.prepare(`SELECT o.value_json FROM memory_message_map m
+          const original = inspectDb.prepare(`SELECT o.value_json FROM memory_message_map m
             JOIN current_rows o ON o.domain='memory.original' AND o.id=m.record_id WHERE m.message_id=?`);
-          const openInput = db.prepare("SELECT value_json FROM current_rows WHERE domain='execution.openInput' AND id=?");
+          const openInput = inspectDb.prepare("SELECT value_json FROM current_rows WHERE domain='execution.openInput' AND id=?");
 
           const before = waiting.all(role.roleId);
           if (before.some(row => row.status === 'consumed') || JSON.stringify(before.map(row => row.messageId)) !== JSON.stringify(backlogIds)) {
@@ -675,24 +819,50 @@ export async function runBenchWorker(options) {
           }
           const bodies = new Map(backlogIds.map(id => [id, JSON.parse(String(letterRow.get(id).value_json)).body]));
           const inFlightBefore = Number(inFlight.get().n);
-          const qs = qsFor?.(db);
+
+          const stepSnaps = {};
+          const allSnaps = [];
+          const deleteSnaps = [];
 
           const tStart = performance.now();
-          const { intent, ms } = await driveRound(w, role, label, recordMetrics);
+          const { intent, ms } = await driveRound(
+            w,
+            role,
+            label,
+            recordMetrics,
+            false,
+            captureWorkStats
+              ? (stepName, snap) => {
+                  allSnaps.push(snap);
+                  if (!stepName.startsWith('_')) {
+                    stepSnaps[stepName] = snap;
+                  }
+                }
+              : undefined,
+          );
           const consumed = JSON.parse(String(openInput.get(intent.round.attemptId).value_json)).letters;
           const afterRound = waiting.all(role.roleId);
           const td0 = performance.now();
           const batches = [];
           while (letters.queued()) {
+            if (captureWorkStats && w.qs) w.qs.reset();
             const done = recordMetrics
               ? w.measure('envelope.delete', () => letters.complete(w.wiring.baseWriter, ownerCaller))
               : letters.complete(w.wiring.baseWriter, ownerCaller);
+            if (captureWorkStats && w.qs) {
+              const delSnap = w.qs.snapshot();
+              deleteSnaps.push(delSnap);
+              allSnaps.push(delSnap);
+            }
             batches.push(done.completed);
           }
           const tDone = performance.now();
-          if (qs) {
-            queryStats = qs.snapshot();
-            qs.restore();
+          if (captureWorkStats && w.qs) {
+            if (deleteSnaps.length > 0) {
+              stepSnaps['envelope.delete'] = deleteSnaps.length === 1 ? deleteSnaps[0] : mergeQueryStatsSnapshots(deleteSnaps);
+            }
+            queryStats = mergeQueryStatsSnapshots(allSnaps);
+            txQueryStats = stepSnaps;
           }
 
           if (JSON.stringify([...intent.messageIds].sort()) !== JSON.stringify(backlogIds)) {
@@ -735,6 +905,8 @@ export async function runBenchWorker(options) {
         } finally {
           writerMeasuredSamples.push(...w.writerInst.samples());
           w.writerInst.restore();
+          try { w.qs?.restore(); } catch { /* ignore */ }
+          try { w.helperDb?.close(); } catch { /* ignore */ }
           db.close();
           rmSync(w.workDir, { recursive: true, force: true });
           workDirToCleanup = undefined;
@@ -743,7 +915,7 @@ export async function runBenchWorker(options) {
 
       loadBefore = captureLoadSnapshot();
       for (let i = 0; i < warmup + iters; i += 1) {
-        await recoverOnce(i, i >= warmup);
+        await recoverOnce(i, i >= warmup, false);
         sampleMem();
       }
       loadAfter = captureLoadSnapshot();
@@ -752,11 +924,7 @@ export async function runBenchWorker(options) {
       subRaw.offline_consumed = tx_offline_consumed;
       subRaw.offline_delete = tx_offline_delete;
       if (collectStats) {
-        await recoverOnce(warmup + iters, false, db => {
-          const qs = instrumentQueryStats(db);
-          qs.reset();
-          return qs;
-        });
+        await recoverOnce('diag', false, true);
       }
     } else if (op.startsWith('subscribe_push_')) {
       const { workDir, workDb } = makeWorkCopy();
@@ -874,21 +1042,69 @@ export async function runBenchWorker(options) {
       writerMeasuredSamples.push(...writerInst.samples());
       writerInst.restore();
 
-      const meanMs = timings.reduce((a, b) => a + b, 0) / Math.max(1, timings.length);
       if (collectStats) {
-        const diagBudgetMs = timeoutMs / 4;
-        if (meanMs > diagBudgetMs) {
-          queryStats = {
-            skipped: true,
-            reason: `mean iteration ${round3(meanMs)}ms exceeded diagnostic pass guard ${round3(diagBudgetMs)}ms (timeoutMs=${timeoutMs})`,
-          };
-        } else {
-          const qsRead = instrumentQueryStats(readDb);
-          wiring = createPushWiring();
+        const diagCopy = makeWorkCopy();
+        const diagWriteDb = mods.worldDb.openWorldDatabase({ path: diagCopy.workDb, world });
+        const diagReadDb = new DatabaseSync(diagCopy.workDb, { readOnly: true });
+        const diagHelperDb = new DatabaseSync(diagCopy.workDb, { readOnly: true });
+        const qsWrite = instrumentQueryStats(diagWriteDb);
+        const qsRead = instrumentQueryStats(diagReadDb);
+        try {
+          const diagBaseWriter = mods.writerMod.worldTransactions(diagWriteDb, world, mods.sessionCaller.checkSessionWrite);
+          const diagColPort = createCollectionCommit(diagWriteDb, diagBaseWriter);
+          const diagMailHandlerFor = mods.serverMod.mailHandlers(world);
+          const diagSendHandler = mods.interveneMod.interventionMailHandler(diagMailHandlerFor('conversation.send'));
+          const diagReadCtx = makeReadCtx(diagReadDb);
+          const diagIds = resolveOrgIds(diagHelperDb);
+          const diagCeo = roleAddr(diagIds.rawId);
+          const diagLeader = roleAddr(diagIds.leaderId);
+          const diagRecipient = op === 'subscribe_push_unrelated' ? diagLeader : diagCeo;
+          const diagSendConv = op === 'subscribe_push_unrelated' ? `owner/${diagIds.leaderId}` : `owner/${diagIds.rawId}`;
+          const diagSubParams = op === 'subscribe_push_whole'
+            ? after => ({ after: { commitSequence: after, atCommitEnd: true } })
+            : after => ({ conversationId: `owner/${diagIds.rawId}`, after: { commitSequence: after, atCommitEnd: true } });
+          const diagPrevWatermark = mods.worldDb.watermark(diagHelperDb);
+
+          qsWrite.reset();
+          const diagRcpt = mods.executeMod.execute(diagColPort, {
+            protocolMajor: 1,
+            method: 'conversation.send',
+            commandId: 'bench-sub-diag',
+            target: world,
+            params: {
+              ...diagIds.bizScope,
+              workspace: office,
+              recipients: [diagRecipient],
+              mentions: [diagRecipient],
+              messageId: 'bench-sub-msg-diag',
+              conversationId: diagSendConv,
+              body: 'Subscribe push #diag',
+            },
+          }, ownerCaller, diagSendHandler);
+          if ('error' in diagRcpt) throw new Error(`send failed: ${JSON.stringify(diagRcpt.error)}`);
+          const sendSnap = qsWrite.snapshot();
+
           qsRead.reset();
-          executePushIteration(warmup + iters, false);
+          runPublicView(diagReadDb, diagReadCtx, {
+            request: {
+              protocolMajor: 1,
+              method: 'conversation.subscribe',
+              commandId: 'cmd-sub-diag',
+              target: diagCeo,
+              params: diagSubParams(diagPrevWatermark),
+            },
+            caller: ownerCaller,
+            trustedOwner: true,
+          });
           queryStats = qsRead.snapshot();
-          qsRead.restore();
+          txQueryStats = { 'conversation.send': sendSnap };
+        } finally {
+          try { qsRead.restore(); } catch { /* ignore */ }
+          try { qsWrite.restore(); } catch { /* ignore */ }
+          try { diagHelperDb.close(); } catch { /* ignore */ }
+          try { diagReadDb.close(); } catch { /* ignore */ }
+          try { diagWriteDb.close(); } catch { /* ignore */ }
+          if (existsSync(diagCopy.workDir)) rmSync(diagCopy.workDir, { recursive: true, force: true });
         }
       }
       readDb.close();
@@ -974,9 +1190,9 @@ export async function runBenchWorker(options) {
         trustedOwner: true,
       });
 
-      const runOnce = (i, activeCtx = ctx) => {
+      const runOnce = (i, activeCtx = ctx, activeDb = db) => {
         if (op === 'read_owner_ceo') {
-          const res = runPublicView(db, activeCtx, {
+          const res = runPublicView(activeDb, activeCtx, {
             request: { protocolMajor: 1, method: 'conversation.read', commandId: `r-${i}`, target: ceo, params: { conversationId: ownerConv } },
             caller: ownerCaller,
             trustedOwner: true,
@@ -989,7 +1205,7 @@ export async function runBenchWorker(options) {
           };
         }
         if (op === 'read_group0') {
-          const res = runPublicView(db, activeCtx, {
+          const res = runPublicView(activeDb, activeCtx, {
             request: { protocolMajor: 1, method: 'conversation.read', commandId: `r-${i}`, target: ceo, params: { conversationId: 'group-0' } },
             caller: ownerCaller,
             trustedOwner: true,
@@ -1001,7 +1217,7 @@ export async function runBenchWorker(options) {
           };
         }
         if (op === 'read_whole_mailbox') {
-          const res = runPublicView(db, activeCtx, {
+          const res = runPublicView(activeDb, activeCtx, {
             request: { protocolMajor: 1, method: 'conversation.read', commandId: `r-${i}`, target: ceo, params: {} },
             caller: ownerCaller,
             trustedOwner: true,
@@ -1019,7 +1235,7 @@ export async function runBenchWorker(options) {
           const entries = [];
           let after = { commitSequence: gap50.after, atCommitEnd: true };
           for (let page = 0; ; page += 1) {
-            const res = runPublicView(db, activeCtx, {
+            const res = runPublicView(activeDb, activeCtx, {
               request: { protocolMajor: 1, method: 'conversation.subscribe', commandId: `r-${i}-${page}`, target: ceo, params: { ...scope, after } },
               caller: ownerCaller,
               trustedOwner: true,
@@ -1034,7 +1250,7 @@ export async function runBenchWorker(options) {
           return gap50View(entries);
         }
         if (op === 'catchup_cold_subscribe') {
-          const res = runPublicView(db, activeCtx, {
+          const res = runPublicView(activeDb, activeCtx, {
             request: { protocolMajor: 1, method: 'conversation.subscribe', commandId: `r-${i}`, target: ceo, params: { conversationId: ownerConv, after: { commitSequence: 0, atCommitEnd: true } } },
             caller: ownerCaller,
             trustedOwner: true,
@@ -1045,7 +1261,7 @@ export async function runBenchWorker(options) {
           };
         }
         if (op === 'catchup_cold_inbox') {
-          const res = runPublicView(db, activeCtx, {
+          const res = runPublicView(activeDb, activeCtx, {
             request: { protocolMajor: 1, method: 'inbox.subscribe', commandId: `r-${i}`, target: world, params: { afterSequence: 0 } },
             caller: ownerCaller,
             trustedOwner: true,
@@ -1055,11 +1271,11 @@ export async function runBenchWorker(options) {
         }
         if (op === 'catchup_cold_activity') {
           // Only the first bounded batch from zero is timed; the whole catch-up is recorded once per process.
-          const res = runActivityQuery(db, activeCtx, activityRequest(`r-${i}`, fromStart));
+          const res = runActivityQuery(activeDb, activeCtx, activityRequest(`r-${i}`, fromStart));
           return { events: res.events.length, caughtUp: res.caughtUp, through: res.through };
         }
         if (op === 'activity_world') {
-          const res = runActivityQuery(db, activeCtx, {
+          const res = runActivityQuery(activeDb, activeCtx, {
             request: { protocolMajor: 1, method: 'activity.query', commandId: `r-${i}`, target: world, params: {} },
             caller: ownerCaller,
             trustedOwner: true,
@@ -1068,7 +1284,7 @@ export async function runBenchWorker(options) {
           return { roleSnapshots, events: res.events.length, complete: res.position.complete };
         }
         if (op === 'activity_ceo') {
-          const res = runActivityQuery(db, activeCtx, {
+          const res = runActivityQuery(activeDb, activeCtx, {
             request: { protocolMajor: 1, method: 'activity.query', commandId: `r-${i}`, target: world, params: { roleId: rawId } },
             caller: ownerCaller,
             trustedOwner: true,
@@ -1077,7 +1293,7 @@ export async function runBenchWorker(options) {
           return { roleSnapshots, events: res.events.length, complete: res.position.complete };
         }
         if (op === 'inbox_list') {
-          const res = runPublicView(db, activeCtx, {
+          const res = runPublicView(activeDb, activeCtx, {
             request: { protocolMajor: 1, method: 'inbox.list', commandId: `r-${i}`, target: world, params: {} },
             caller: ownerCaller,
             trustedOwner: true,
@@ -1085,7 +1301,7 @@ export async function runBenchWorker(options) {
           return { items: res.items.length, complete: res.position.complete };
         }
         if (op === 'system_messages') {
-          const res = runPublicView(db, activeCtx, {
+          const res = runPublicView(activeDb, activeCtx, {
             request: { protocolMajor: 1, method: 'system.messages', commandId: `r-${i}`, target: world, params: {} },
             caller: ownerCaller,
             trustedOwner: true,
@@ -1109,21 +1325,17 @@ export async function runBenchWorker(options) {
       loadAfter = captureLoadSnapshot();
       hotRu = process.resourceUsage();
 
-      const meanMs = timings.reduce((a, b) => a + b, 0) / Math.max(1, timings.length);
       if (collectStats) {
-        const diagBudgetMs = timeoutMs / 4;
-        if (meanMs > diagBudgetMs) {
-          queryStats = {
-            skipped: true,
-            reason: `mean iteration ${round3(meanMs)}ms exceeded diagnostic pass guard ${round3(diagBudgetMs)}ms (timeoutMs=${timeoutMs})`,
-          };
-        } else {
-          const qs = instrumentQueryStats(db);
-          const diagCtx = makeReadCtx(db);
+        const diagDb = new DatabaseSync(readPath, { readOnly: true });
+        const qs = instrumentQueryStats(diagDb);
+        try {
+          const diagCtx = makeReadCtx(diagDb);
           qs.reset();
-          runOnce(warmup + iters, diagCtx);
+          runOnce(warmup + iters, diagCtx, diagDb);
           queryStats = qs.snapshot();
-          qs.restore();
+        } finally {
+          try { qs.restore(); } catch { /* ignore */ }
+          diagDb.close();
         }
       }
       if (op === 'catchup_cold_activity' && collectStats) {
@@ -1178,6 +1390,7 @@ export async function runBenchWorker(options) {
     ...(writerSegments && { writerSegments }),
     ...(sendCommitSequences.length && { sendCommitSequences }),
     ...(queryStats && { queryStats }),
+    ...(txQueryStats && { txQueryStats }),
     load: { before: loadBefore, after: loadAfter },
     resultSummary: lastResultSummary,
     memory: {

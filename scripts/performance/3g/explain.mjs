@@ -113,10 +113,16 @@ export function buildHotExplainQueries({ meta, sampleMsg, after, rawId = 'raw' }
     },
     {
       name: '6. [wake] triggers.ts recoverWakeWork() unsent outbox',
-      sql: `SELECT a.id AS id FROM outbox action JOIN current_rows a
-        ON a.domain='occupancy.attempt' AND a.id=action.payload_json ->> '$.attemptId'
-        WHERE action.kind IN ('execution.openRound', 'execution.openOccurrence')
-          AND a.value_json ->> '$.state'='starting' AND a.value_json ->> '$.inputState'='intentRecorded' ORDER BY action.commit_sequence, a.id`,
+      sql: `SELECT a.id AS id FROM current_rows a CROSS JOIN outbox action
+        ON CAST(action.payload_json ->> '$.attemptId' AS TEXT)=a.id
+        WHERE a.domain='occupancy.attempt'
+          AND a.value_json ->> '$.state'='starting' AND a.value_json ->> '$.inputState'='intentRecorded'
+          AND action.kind IN ('execution.openRound', 'execution.openOccurrence')
+          AND NOT EXISTS (
+            SELECT 1 FROM current_rows w WHERE w.domain='organization.worker'
+              AND w.id=a.value_json ->> '$.binding.round.role.roleId' AND w.value_json ->> '$.archived'=1
+          )
+        ORDER BY action.commit_sequence, a.id`,
       params: [],
     },
     {

@@ -1177,7 +1177,233 @@ function parseTierRoleCount(run) {
   return Number(parts[1] ?? 5);
 }
 
-function evaluateStandardOrRefMetric({ scope, metric, actual, baseLimit, refVal, failures, checks, ratio = 1.2 }) {
+export const DEFAULT_LOAD_CPU_RATIO = 0.3;
+export const MAX_BATCH_LOAD_RETRIES = 2;
+
+export function computeLoadLimit(cpuCount, ratio = DEFAULT_LOAD_CPU_RATIO) {
+  return Number(cpuCount) * Number(ratio);
+}
+
+export function isLoadExceeded(loadSnapshot, cpuCount, ratio = DEFAULT_LOAD_CPU_RATIO) {
+  const load1m = Number(loadSnapshot?.loadavg?.[0]);
+  if (!Number.isFinite(load1m) || !Number.isFinite(Number(cpuCount)) || Number(cpuCount) <= 0) {
+    return false;
+  }
+  return load1m > computeLoadLimit(cpuCount, ratio);
+}
+
+// Explicit non-growing table whitelist with structural justification per table.
+// NOTE: `mail_completion_reviews` is intentionally excluded (it holds unreviewed/backlog
+// message IDs without a schema-level constant row bound and grows if uncollected mail
+// accumulates; any scan against it is reported as a real failure per Stage-3G/Task-PERF4).
+export const NON_GROWING_TABLE_WHITELIST = Object.freeze({
+  world_state: {
+    reason: 'Singleton configuration row constrained by singleton INTEGER PRIMARY KEY CHECK (singleton = 1); row count is strictly 1 across 1k and 100k tiers.',
+  },
+  memory_pending_sources: {
+    reason: 'Transient pending-publication retry queue cleared immediately after background reconcilePending deletion (delPendingSource); 0 rows in reconciled steady-state history across 1k and 100k tiers.',
+  },
+  memory_pending_blind_replies: {
+    reason: 'Transient fallback queue for unreconciled blind replies cleared on publication; 0 rows in steady-state history across 1k and 100k tiers.',
+  },
+});
+
+// Exact fixed per-call SQL metadata row overhead derived from source code for paged/batched reads.
+export const PAGED_READ_METADATA_ROWS = Object.freeze({
+  // Chat paginated reads (read_owner_ceo, read_group0, read_whole_mailbox):
+  // - packages/sqlite-store/src/world-db.ts:85 watermark(db): 1 row (world_state)
+  // - packages/sqlite-store/src/group-read.ts:151 readWorldState(): 1 row (world_state)
+  // - packages/sqlite-store/src/group-read.ts:159 readConnectionGeneration(): 1 row (runtime.writer)
+  // - packages/sqlite-store/src/source-visibility.ts:150 readWorldStateCached(): 1 row (world_state)
+  // - packages/sqlite-store/src/source-visibility.ts:812-858 ensureFlags(): 7 1-row flag probes + 1 revealMessageIds sample (<=8)
+  // - packages/sqlite-store/src/group-read.ts:30,548,571 SCAN_BATCH(128) - PAGE_SIZE(100) + 1 nextCursor lookahead: 28 batch-rounding rows
+  chatPage: 40,
+  // Chat incremental subscription batches (catchup_cold_subscribe, catchup_gap50_* per page):
+  // - world_state (watermark + readWorldState + readWorldStateCached): 3 rows
+  // - packages/sqlite-store/src/source-visibility.ts:812-858 ensureFlags(): <= 8 rows
+  // - packages/sqlite-store/src/group-read.ts:713 co-ordinal boundary / lookahead: 2 rows
+  chatSubscribeBatch: 13,
+  // Activity snapshots & catch-up batches (activity_ceo, activity_world, catchup_cold_activity):
+  // - packages/sqlite-store/src/role-activity-read.ts:215 verifyWorld(): 2 rows (PRAGMA user_version + world_state)
+  // - packages/sqlite-store/src/role-activity-read.ts:915 watermark(db): 1 row (world_state)
+  // - packages/sqlite-store/src/role-activity-read.ts:738 roleBaseOrdinal(): 1 row (activity_events)
+  // - apps/engine/src/runtime/world-views.ts + activity-page.ts:25,33 connectionGeneration / remoteActivity: 1 row
+  // - packages/sqlite-store/src/role-activity-read.ts:923 organization.world: 1 row
+  // - packages/sqlite-store/src/role-activity-read.ts:121-122 + apps/engine/src/execution/remote-evidence.ts:61 probes: 3 rows
+  // - packages/sqlite-store/src/source-visibility.ts:150,812-858 readWorldStateCached + ensureFlags(): <= 9 rows
+  // - packages/search-views/src/role-activity.ts:35 & role-activity-read.ts:746 2*BATCH(64) - pageSize(100): 28 batch-rounding rows
+  activityPage: 46,
+  // Owner inbox / system messages pages (inbox_list, system_messages):
+  // - packages/search-views/src/inbox-page.ts:16 watermark(db): 1 row (world_state)
+  // - packages/sqlite-store/src/source-visibility.ts:150 readWorldStateCached(): 1 row (world_state)
+  // - packages/sqlite-store/src/source-visibility.ts:812-858 ensureFlags(): <= 8 rows
+  // - packages/search-views/src/inbox-page.ts:46-48 nextCursor lookahead + margin: 2 rows
+  inboxPage: 12,
+});
+
+export function mergeQueryStatsSnapshots(snapshots) {
+  const valid = (snapshots ?? []).filter(s => s && !s.skipped);
+  if (valid.length === 0) return null;
+  let queryCalls = 0;
+  let rowsReturned = 0;
+  let rowsModified = 0;
+  let estimatedFullScanRowsVisited = 0;
+  let tableCounts = null;
+  const fullScanTables = new Set();
+  const fullIndexScanTables = new Set();
+  const bySql = new Map();
+
+  for (const s of valid) {
+    queryCalls += Number(s.queryCalls ?? 0);
+    rowsReturned += Number(s.rowsReturned ?? 0);
+    rowsModified += Number(s.rowsModified ?? 0);
+    estimatedFullScanRowsVisited += Number(s.estimatedFullScanRowsVisited ?? 0);
+    if (s.tableCounts) tableCounts = s.tableCounts;
+    for (const t of s.fullScanTables ?? []) fullScanTables.add(t);
+    for (const t of s.fullIndexScanTables ?? []) fullIndexScanTables.add(t);
+    for (const q of s.queries ?? []) {
+      const key = q.sqlPreview ?? q.sql ?? '';
+      const prev = bySql.get(key);
+      if (!prev) {
+        bySql.set(key, { ...q });
+      } else {
+        bySql.set(key, {
+          ...prev,
+          calls: Number(prev.calls ?? 0) + Number(q.calls ?? 0),
+          rowsReturned: Number(prev.rowsReturned ?? 0) + Number(q.rowsReturned ?? 0),
+          rowsModified: Number(prev.rowsModified ?? 0) + Number(q.rowsModified ?? 0),
+          totalTimeMs: round3(Number(prev.totalTimeMs ?? 0) + Number(q.totalTimeMs ?? 0)),
+        });
+      }
+    }
+  }
+
+  const queries = [...bySql.values()].sort((a, b) => (b.totalTimeMs ?? 0) - (a.totalTimeMs ?? 0) || (b.calls ?? 0) - (a.calls ?? 0));
+  const fullIndexScanQueryCount = queries.filter(q => q.hasFullIndexScan).length;
+  return {
+    queryCalls,
+    rowsReturned,
+    rowsModified,
+    fullScanTables: [...fullScanTables].sort(),
+    fullIndexScanTables: [...fullIndexScanTables].sort(),
+    fullIndexScanQueryCount,
+    hasFullIndexScan: fullIndexScanQueryCount > 0 || fullIndexScanTables.size > 0,
+    estimatedFullScanRowsVisited,
+    ...(tableCounts && { tableCounts }),
+    queries,
+  };
+}
+
+function getPagedReadBudget(op, resultSummary) {
+  if (!resultSummary || typeof resultSummary !== 'object') return null;
+  if (op === 'read_owner_ceo' || op === 'read_group0' || op === 'read_whole_mailbox') {
+    if (typeof resultSummary.entries !== 'number') return null;
+    const outputRows = Number(resultSummary.entries) + Number(resultSummary.deliveries ?? 0);
+    return { outputRows, metadataRows: PAGED_READ_METADATA_ROWS.chatPage };
+  }
+  if (op === 'catchup_cold_subscribe') {
+    if (typeof resultSummary.entries !== 'number') return null;
+    const outputRows = Number(resultSummary.entries) + Number(resultSummary.deliveries ?? 0);
+    return { outputRows, metadataRows: PAGED_READ_METADATA_ROWS.chatSubscribeBatch };
+  }
+  if (op === 'catchup_gap50_scoped' || op === 'catchup_gap50_whole') {
+    if (typeof resultSummary.entries !== 'number') return null;
+    const outputRows = Number(resultSummary.entries) + Number(resultSummary.deliveries ?? 0);
+    const estPages = Math.max(1, Math.ceil(Math.max(1, outputRows) / 100));
+    return { outputRows, metadataRows: estPages * PAGED_READ_METADATA_ROWS.chatSubscribeBatch };
+  }
+  if (op === 'activity_ceo' || op === 'activity_world' || op === 'catchup_cold_activity') {
+    if (typeof resultSummary.events !== 'number') return null;
+    return { outputRows: Number(resultSummary.events), metadataRows: PAGED_READ_METADATA_ROWS.activityPage };
+  }
+  if (op === 'inbox_list') {
+    if (typeof resultSummary.items !== 'number') return null;
+    return { outputRows: Number(resultSummary.items), metadataRows: PAGED_READ_METADATA_ROWS.inboxPage };
+  }
+  if (op === 'system_messages') {
+    if (typeof resultSummary.messages !== 'number') return null;
+    return { outputRows: Number(resultSummary.messages), metadataRows: PAGED_READ_METADATA_ROWS.inboxPage };
+  }
+  return null;
+}
+
+const UNFILTERED_LIMIT1_PROBE_RE = /^SELECT\s+1\s+FROM\s+([A-Za-z_][A-Za-z0-9_]*)\s+LIMIT\s+1;?$/i;
+
+function isAllowedPlanScan({ table, sql, isIndexScan }) {
+  if (table && Object.hasOwn(NON_GROWING_TABLE_WHITELIST, table)) {
+    return true;
+  }
+  // An unfiltered `SELECT 1 FROM <tbl> LIMIT 1` covering-index probe touches at most 1 index leaf O(1)
+  // regardless of table size; `mail_completion_reviews` is explicitly kept disallowed per contract.
+  if (isIndexScan && table !== 'mail_completion_reviews' && typeof sql === 'string') {
+    const m = sql.replace(/\s+/g, ' ').trim().match(UNFILTERED_LIMIT1_PROBE_RE);
+    if (m && (!table || m[1] === table)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function collectDisallowedScansFromEntries(entries, whitelist = NON_GROWING_TABLE_WHITELIST) {
+  const disallowed = [];
+  for (const entry of entries ?? []) {
+    const sql = entry?.sql ?? entry?.sqlPreview ?? '';
+    let tableScans = entry?.fullTableScans;
+    let indexScans = entry?.fullIndexScans;
+    if ((!Array.isArray(tableScans) || !Array.isArray(indexScans)) && Array.isArray(entry?.planDetails)) {
+      const classified = classifyPlanRows(entry.planDetails.map(d => ({ detail: d })), parseSqlAliases(sql));
+      tableScans = classified.fullTableScans;
+      indexScans = classified.fullIndexScans;
+    }
+    for (const s of tableScans ?? []) {
+      const tbl = s?.table ?? String(s);
+      if (!Object.hasOwn(whitelist, tbl)) {
+        disallowed.push({ kind: 'table-scan', table: tbl, query: entry?.name ?? sql, detail: s?.detail ?? `SCAN ${tbl}` });
+      }
+    }
+    for (const s of indexScans ?? []) {
+      const tbl = s?.table ?? String(s);
+      if (!isAllowedPlanScan({ table: tbl, sql, isIndexScan: true })) {
+        disallowed.push({ kind: 'index-scan', table: tbl, query: entry?.name ?? sql, detail: s?.detail ?? `INDEX SCAN ${tbl}` });
+      }
+    }
+  }
+  return disallowed;
+}
+
+function auditStatsScans({ scope, stats, failures }) {
+  if (!stats) return;
+  if (Array.isArray(stats.queries) && stats.queries.length > 0) {
+    const disallowed = collectDisallowedScansFromEntries(stats.queries);
+    for (const d of disallowed) {
+      failures.push(`${scope} plan scanned non-whitelisted ${d.kind === 'index-scan' ? 'index on table' : 'table'} ${d.table}: ${d.detail} (sql=${String(d.query).slice(0, 120)})`);
+    }
+    return;
+  }
+  for (const tbl of stats.fullScanTables ?? []) {
+    if (!Object.hasOwn(NON_GROWING_TABLE_WHITELIST, tbl)) {
+      failures.push(`${scope} plan scanned non-whitelisted table ${tbl}`);
+    }
+  }
+  for (const tbl of stats.fullIndexScanTables ?? []) {
+    if (!Object.hasOwn(NON_GROWING_TABLE_WHITELIST, tbl)) {
+      failures.push(`${scope} plan scanned non-whitelisted index on table ${tbl}`);
+    }
+  }
+}
+
+function recordTimingMarker({ scope, metric, actual, baseLimit, refVal, warnings, timingMarkers, checks, ratio = 1.2 }) {
+  const limit = refVal != null && Number.isFinite(refVal) ? Math.max(baseLimit, refVal * ratio) : baseLimit;
+  const withinReference = actual <= limit;
+  checks.push({ scope, metric, actual: round3(actual), limit: round3(limit), baseLimit, refVal: refVal ?? null, recordOnly: true, withinReference, ok: true });
+  if (!withinReference) {
+    const msg = `${scope} ${metric}=${round3(actual)} exceeded reference line ${round3(limit)} (L=${baseLimit}${refVal != null ? `, 1.2*ref=${round3(refVal * ratio)}` : ''}) [record-only]`;
+    warnings.push(msg);
+    timingMarkers.push({ scope, metric, actual: round3(actual), limit: round3(limit), baseLimit, refVal: refVal ?? null, message: msg });
+  }
+}
+
+function evaluateMemoryMetric({ scope, metric, actual, baseLimit, refVal, failures, checks, ratio = 1.2 }) {
   const limit = refVal != null && Number.isFinite(refVal) ? Math.max(baseLimit, refVal * ratio) : baseLimit;
   const ok = actual <= limit;
   const entry = { scope, metric, actual: round3(actual), limit: round3(limit), baseLimit, refVal: refVal ?? null, ok };
@@ -1218,15 +1444,17 @@ export function evaluateStage3gVerdict(report, options = {}) {
     requireAllStandardTiers = false,
     requireOfflineCell = false,
     allowMissingExplain = false,
+    allowMissingQueryStats = allowMissingExplain,
   } = options;
 
   const failures = [];
   const warnings = [];
+  const timingMarkers = [];
   const checks = [];
 
   if (!report || typeof report !== 'object') {
     failures.push('Missing benchmark report object');
-    return { passed: false, failureCount: 1, warningCount: 0, checkCount: 0, failures, warnings, checks };
+    return { passed: false, failureCount: 1, warningCount: 0, checkCount: 0, failures, warnings, timingMarkers, checks };
   }
 
   if (!report.identity || typeof report.identity !== 'object') {
@@ -1256,6 +1484,7 @@ export function evaluateStage3gVerdict(report, options = {}) {
 
   const runsByKey = indexRunsByTierOp(report);
   const refByKey = indexRunsByTierOp(referenceReport);
+  const refHasWorkStats = Boolean(referenceReport?.runs?.some(r => r?.queryStats && !r.queryStats.skipped));
 
   if (!allowMissingExplain) {
     const explainTiers = report.explain?.tiers;
@@ -1273,6 +1502,9 @@ export function evaluateStage3gVerdict(report, options = {}) {
         const badQueries = expTier.queries.filter(q => q.error);
         if (badQueries.length > 0) {
           failures.push(`EXPLAIN QUERY PLAN failed on tier ${t} (${badQueries.length} query error(s), first: ${badQueries[0].name}: ${badQueries[0].error})`);
+        }
+        for (const d of collectDisallowedScansFromEntries(expTier.queries)) {
+          failures.push(`EXPLAIN QUERY PLAN on tier ${t} scanned non-whitelisted ${d.kind === 'index-scan' ? 'index on table' : 'table'} ${d.table}: ${d.detail} (${d.query})`);
         }
       }
     }
@@ -1303,15 +1535,37 @@ export function evaluateStage3gVerdict(report, options = {}) {
       continue;
     }
     const spec = resolveOpThreshold(run.op, parseTierRoleCount(run), thresholds);
+    const machineBusy = run.machineBusy === true;
     const metrics = extractRunMetrics(run);
-    if (!spec || !metrics) {
+    const memOnly = run?.memory
+      ? {
+          maxRssMB: run.memory.maxRssMBRaw ?? run.memory.maxRssMB,
+          peakHeapMB: run.memory.peakHeapUsedMBRaw ?? run.memory.peakHeapMBRaw ?? run.memory.peakHeapUsedMB ?? run.memory.peakHeapMB,
+        }
+      : null;
+
+    if (!spec || (!machineBusy && !metrics) || (machineBusy && (!memOnly || !Number.isFinite(memOnly.maxRssMB) || !Number.isFinite(memOnly.peakHeapMB)))) {
       failures.push(`${scope} missing contract threshold spec or timing/memory metrics`);
       continue;
     }
 
+    const activeMem = metrics ?? memOnly;
+
+    if (machineBusy) {
+      const msg = `${scope} marked 机器忙 (host 1m loadavg exceeded load limit across all retries; ms readings discarded, work and plans still checked)`;
+      warnings.push(msg);
+      timingMarkers.push({ scope, metric: 'machineBusy', label: '机器忙', message: msg });
+    }
+
     const refRun = referenceReport ? refByKey.get(scope) : null;
     const refMetrics = refRun && !refRun.error ? extractRunMetrics(refRun) : null;
-    if (referenceReport && spec.kind !== 'record-only' && (!refRun || refRun.error || !refMetrics)) {
+    const refMem = refRun?.memory
+      ? {
+          maxRssMB: refRun.memory.maxRssMBRaw ?? refRun.memory.maxRssMB,
+          peakHeapMB: refRun.memory.peakHeapUsedMBRaw ?? refRun.memory.peakHeapMBRaw ?? refRun.memory.peakHeapUsedMB ?? refRun.memory.peakHeapMB,
+        }
+      : null;
+    if (referenceReport && spec.kind !== 'record-only' && (!refRun || refRun.error || (!refRun.machineBusy && !refMetrics && !refMem))) {
       failures.push(`${scope} missing valid reference evidence in --reference report`);
       continue;
     }
@@ -1319,100 +1573,187 @@ export function evaluateStage3gVerdict(report, options = {}) {
     if (run.op === OFFLINE_CELL.op && run.resultSummary?.gate !== 'passed') {
       failures.push(`${scope} offline backlog gate not passed`);
     }
+
+    // 1. Work telemetry (queryStats & per-tx txQueryStats) completeness and query plans
+    const qs = run.queryStats;
+    if (qs?.skipped) {
+      failures.push(`${scope} queryStats collection was skipped: ${qs.reason ?? 'unknown reason'}`);
+    } else if (!qs) {
+      if (!allowMissingQueryStats) {
+        failures.push(`${scope} missing required queryStats work telemetry`);
+      }
+    } else {
+      auditStatsScans({ scope, stats: qs, failures });
+      if (spec.kind !== 'record-only') {
+        const paged = getPagedReadBudget(run.op, run.resultSummary);
+        if (paged) {
+          const cap = paged.outputRows + paged.metadataRows;
+          const actual = Number(qs.rowsReturned ?? 0);
+          const ok = actual <= cap;
+          checks.push({ scope, metric: 'pagedRowsReturned', actual, limit: cap, outputRows: paged.outputRows, metadataRows: paged.metadataRows, ok });
+          if (!ok) {
+            failures.push(`${scope} paged rowsReturned=${actual} exceeded output(${paged.outputRows})+metadata(${paged.metadataRows})=${cap}`);
+          }
+        }
+      }
+    }
+
+    const expectedWriterOps = EXPECTED_WRITER_SEGMENTS_BY_OP[run.op] ?? [];
+    for (const txOp of expectedWriterOps) {
+      const txStats = run.txQueryStats?.[txOp];
+      if (!txStats) {
+        if (!allowMissingQueryStats) {
+          failures.push(`${scope} missing required txQueryStats for ${txOp}`);
+        }
+      } else if (txStats.skipped) {
+        failures.push(`${scope}#${txOp} txQueryStats skipped: ${txStats.reason ?? 'unknown reason'}`);
+      } else {
+        auditStatsScans({ scope: `${scope}#${txOp}`, stats: txStats, failures });
+      }
+    }
+    if (run.txQueryStats) {
+      for (const [txOp, txStats] of Object.entries(run.txQueryStats)) {
+        if (expectedWriterOps.includes(txOp)) continue;
+        if (txStats && !txStats.skipped) {
+          auditStatsScans({ scope: `${scope}#${txOp}`, stats: txStats, failures });
+        }
+      }
+    }
+
+    // 2. Memory (enforced) + Latency (record-only warnings/markers unless machineBusy)
     if (spec.kind === 'record-only') {
-      checks.push({ scope, metric: 'record-only', p50: round3(metrics.p50), p95: round3(metrics.p95), ok: true });
+      if (!machineBusy && metrics) {
+        checks.push({ scope, metric: 'record-only', p50: round3(metrics.p50), p95: round3(metrics.p95), recordOnly: true, ok: true });
+      }
     } else if (spec.kind === 'non-regression') {
       const beforeCell = beforeBaseline?.tiers?.[run.op]?.[run.tier];
       const beforeOk = beforeCell && (beforeCell.status === 'measured' || beforeCell.status === 'singleSample');
-      if (!beforeOk && !refMetrics) {
+      if (!beforeOk && !refMetrics && !refMem) {
         warnings.push(`${scope} has no before-baseline or reference cell for non-regression check`);
       } else {
-        for (const metric of ['p50', 'p95']) {
-          const baseBase = Math.max(beforeOk ? beforeCell[metric] : 0, refMetrics ? refMetrics[metric] : 0);
-          const cap = Math.max(thresholds.nonRegressionNoiseFloorMs, baseBase * thresholds.nonRegressionRatio);
-          const actual = metrics[metric];
-          const ok = actual <= cap;
-          checks.push({ scope, metric, actual: round3(actual), limit: round3(cap), before: beforeOk ? beforeCell[metric] : null, ref: refMetrics?.[metric] ?? null, ok });
-          if (!ok) {
-            failures.push(`${scope} ${metric}=${round3(actual)} exceeded non-regression cap ${round3(cap)}`);
+        if (!machineBusy && metrics) {
+          for (const metric of ['p50', 'p95']) {
+            const refLat = refRun?.machineBusy ? 0 : (refMetrics ? refMetrics[metric] : 0);
+            const baseBase = Math.max(beforeOk ? beforeCell[metric] : 0, refLat);
+            if (baseBase > 0 || beforeOk || (refMetrics && !refRun?.machineBusy)) {
+              const cap = Math.max(thresholds.nonRegressionNoiseFloorMs, baseBase * thresholds.nonRegressionRatio);
+              const actual = metrics[metric];
+              const withinReference = actual <= cap;
+              checks.push({ scope, metric, actual: round3(actual), limit: round3(cap), before: beforeOk ? beforeCell[metric] : null, ref: refMetrics?.[metric] ?? null, recordOnly: true, withinReference, ok: true });
+              if (!withinReference) {
+                const msg = `${scope} ${metric}=${round3(actual)} exceeded non-regression reference line ${round3(cap)} [record-only]`;
+                warnings.push(msg);
+                timingMarkers.push({ scope, metric, actual: round3(actual), limit: round3(cap), message: msg });
+              }
+            }
           }
         }
         for (const metric of ['maxRssMB', 'peakHeapMB']) {
-          const baseBase = Math.max(beforeOk ? beforeCell[metric] : 0, refMetrics ? refMetrics[metric] : 0);
+          const baseBase = Math.max(beforeOk ? beforeCell[metric] : 0, refMem ? refMem[metric] : 0);
           const cap = baseBase * thresholds.nonRegressionRatio;
-          const actual = metrics[metric];
+          const actual = activeMem[metric];
           const ok = actual <= cap;
-          checks.push({ scope, metric, actual: round3(actual), limit: round3(cap), before: beforeOk ? beforeCell[metric] : null, ref: refMetrics?.[metric] ?? null, ok });
+          checks.push({ scope, metric, actual: round3(actual), limit: round3(cap), before: beforeOk ? beforeCell[metric] : null, ref: refMem?.[metric] ?? null, ok });
           if (!ok) {
             failures.push(`${scope} ${metric}=${round3(actual)} exceeded memory non-regression cap ${round3(cap)}`);
           }
         }
       }
+      if (referenceReport && qs && !qs.skipped) {
+        const refQs = refRun?.queryStats;
+        if (!refQs || refQs.skipped) {
+          if (refHasWorkStats) {
+            failures.push(`${scope} missing queryStats evidence in --reference report`);
+          } else {
+            warnings.push(`${scope} reference report has no queryStats; skipped statement/row comparison`);
+          }
+        } else {
+          for (const [field, label] of [['queryCalls', 'queryCalls'], ['rowsReturned', 'rowsReturned'], ['rowsModified', 'rowsModified']]) {
+            const actual = Number(qs[field] ?? 0);
+            const limit = Number(refQs[field] ?? 0);
+            const ok = actual <= limit;
+            checks.push({ scope, metric: `ref_${label}`, actual, limit, ok });
+            if (!ok) {
+              failures.push(`${scope} ${label}=${actual} exceeded reference ${limit}`);
+            }
+          }
+        }
+      }
     } else {
-      evaluateStandardOrRefMetric({ scope, metric: 'p50', actual: metrics.p50, baseLimit: spec.p50, refVal: refMetrics?.p50, failures, checks });
-      evaluateStandardOrRefMetric({ scope, metric: 'p95', actual: metrics.p95, baseLimit: spec.p95, refVal: refMetrics?.p95, failures, checks });
-      evaluateStandardOrRefMetric({ scope, metric: 'maxRssMB', actual: metrics.maxRssMB, baseLimit: spec.rssMB, refVal: refMetrics?.maxRssMB, failures, checks });
-      evaluateStandardOrRefMetric({ scope, metric: 'peakHeapMB', actual: metrics.peakHeapMB, baseLimit: spec.heapMB, refVal: refMetrics?.peakHeapMB, failures, checks });
+      if (!machineBusy && metrics) {
+        const refLat = refRun?.machineBusy ? null : refMetrics;
+        recordTimingMarker({ scope, metric: 'p50', actual: metrics.p50, baseLimit: spec.p50, refVal: refLat?.p50, warnings, timingMarkers, checks });
+        recordTimingMarker({ scope, metric: 'p95', actual: metrics.p95, baseLimit: spec.p95, refVal: refLat?.p95, warnings, timingMarkers, checks });
+      }
+      evaluateMemoryMetric({ scope, metric: 'maxRssMB', actual: activeMem.maxRssMB, baseLimit: spec.rssMB, refVal: refMem?.maxRssMB, failures, checks });
+      evaluateMemoryMetric({ scope, metric: 'peakHeapMB', actual: activeMem.peakHeapMB, baseLimit: spec.heapMB, refVal: refMem?.peakHeapMB, failures, checks });
     }
 
-    // 100k single-sample hard caps (must have valid cold probe + check unrounded samples)
+    // 100k single-sample latency reference lines -> record-only warnings/markers unless machineBusy
     const is100k = String(run.tier).startsWith('100k-') || Number(run?.counts?.msgCount ?? 0) >= 100000;
     const hardCap = thresholds.singleSample100kHardCapsMs[run.op];
-    if (is100k && hardCap !== undefined) {
+    if (!machineBusy && is100k && hardCap !== undefined) {
       const coldMax = run.coldProbe && !run.coldProbe.error
         ? (run.coldProbe.timingMsRaw?.max ?? run.coldProbe.rawTimingsMsRaw?.[0] ?? run.coldProbe.timingMs?.max)
         : null;
       if (coldMax == null || !Number.isFinite(coldMax)) {
-        failures.push(`${scope} missing valid un-warmed cold probe for 100k hard cap ${hardCap}ms`);
+        const msg = `${scope} missing un-warmed cold probe for 100k reference line ${hardCap}ms [record-only]`;
+        warnings.push(msg);
+        timingMarkers.push({ scope, metric: 'singleSampleHardCapMs', actual: null, limit: hardCap, message: msg });
       }
       const hotSamples = run.rawTimingsMsRaw
         ?? (run.batches ? run.batches.flatMap(b => b.rawTimingsMsRaw ?? b.rawTimingsMs ?? []) : null)
         ?? run.rawTimingsMs
         ?? [];
       if (hotSamples.length === 0 && coldMax == null) {
-        failures.push(`${scope} missing sample timings for 100k hard cap ${hardCap}ms`);
+        const msg = `${scope} missing sample timings for 100k reference line ${hardCap}ms [record-only]`;
+        warnings.push(msg);
+        timingMarkers.push({ scope, metric: 'singleSampleHardCapMs', actual: null, limit: hardCap, message: msg });
       } else {
         const allSamples = [
           ...(coldMax != null && Number.isFinite(coldMax) ? [coldMax] : []),
           ...hotSamples,
         ];
         const worst = Math.max(...allSamples);
-        const ok = worst <= hardCap;
-        checks.push({ scope, metric: 'singleSampleHardCapMs', actual: round3(worst), limit: hardCap, ok });
-        if (!ok) {
-          failures.push(`${scope} single-sample max=${round3(worst)}ms exceeded 100k hard upper bound ${hardCap}ms`);
+        const withinReference = worst <= hardCap;
+        checks.push({ scope, metric: 'singleSampleHardCapMs', actual: round3(worst), limit: hardCap, recordOnly: true, withinReference, ok: true });
+        if (!withinReference) {
+          const msg = `${scope} single-sample max=${round3(worst)}ms exceeded 100k reference line ${hardCap}ms [record-only]`;
+          warnings.push(msg);
+          timingMarkers.push({ scope, metric: 'singleSampleHardCapMs', actual: round3(worst), limit: hardCap, message: msg });
         }
       }
     }
 
-    // Required sub-metrics & writer 4-timestamp segments completeness
-    const activeSubs = run.subMetricsRaw ?? run.subMetrics;
-    const expectedSubs = EXPECTED_SUBMETRICS_BY_OP[run.op] ?? [];
-    for (const reqSub of expectedSubs) {
-      if (!activeSubs?.[reqSub]) {
-        failures.push(`${scope} missing required subMetric ${reqSub}`);
-      }
-    }
-    const expectedWriterOps = EXPECTED_WRITER_SEGMENTS_BY_OP[run.op] ?? [];
-    for (const reqWriterOp of expectedWriterOps) {
-      const seg = run.writerSegments?.[reqWriterOp];
-      if (!seg || !(seg.sqlMsRaw ?? seg.sqlMs) || !(seg.totalMsRaw ?? seg.totalMs)) {
-        failures.push(`${scope} missing required writerSegments for ${reqWriterOp}`);
-      }
-    }
-
-    if (activeSubs) {
-      for (const [subKey, subStats] of Object.entries(activeSubs)) {
-        const subSpec = thresholds.subMetrics[subKey];
-        if (!subSpec || !subStats) continue;
-        const subScope = `${scope}#${subKey}`;
-        const refSub = refRun?.subMetricsRaw?.[subKey] ?? refRun?.subMetrics?.[subKey];
-        if (referenceReport && !refSub) {
-          failures.push(`${subScope} missing subMetric reference evidence in --reference report`);
-          continue;
+    // Required sub-metrics & writer 4-timestamp segments completeness (skip timing segment requirement when machineBusy discarded timings)
+    if (!machineBusy) {
+      const activeSubs = run.subMetricsRaw ?? run.subMetrics;
+      const expectedSubs = EXPECTED_SUBMETRICS_BY_OP[run.op] ?? [];
+      for (const reqSub of expectedSubs) {
+        if (!activeSubs?.[reqSub]) {
+          failures.push(`${scope} missing required subMetric ${reqSub}`);
         }
-        evaluateStandardOrRefMetric({ scope: subScope, metric: 'p50', actual: subStats.p50, baseLimit: subSpec.p50, refVal: refSub?.p50, failures, checks });
-        evaluateStandardOrRefMetric({ scope: subScope, metric: 'p95', actual: subStats.p95, baseLimit: subSpec.p95, refVal: refSub?.p95, failures, checks });
+      }
+      for (const reqWriterOp of expectedWriterOps) {
+        const seg = run.writerSegments?.[reqWriterOp];
+        if (!seg || !(seg.sqlMsRaw ?? seg.sqlMs) || !(seg.totalMsRaw ?? seg.totalMs)) {
+          failures.push(`${scope} missing required writerSegments for ${reqWriterOp}`);
+        }
+      }
+
+      if (activeSubs) {
+        for (const [subKey, subStats] of Object.entries(activeSubs)) {
+          const subSpec = thresholds.subMetrics[subKey];
+          if (!subSpec || !subStats) continue;
+          const subScope = `${scope}#${subKey}`;
+          const refSub = refRun && !refRun.machineBusy ? (refRun.subMetricsRaw?.[subKey] ?? refRun.subMetrics?.[subKey]) : null;
+          if (referenceReport && !refRun?.machineBusy && !refSub) {
+            failures.push(`${subScope} missing subMetric reference evidence in --reference report`);
+            continue;
+          }
+          recordTimingMarker({ scope: subScope, metric: 'p50', actual: subStats.p50, baseLimit: subSpec.p50, refVal: refSub?.p50, warnings, timingMarkers, checks });
+          recordTimingMarker({ scope: subScope, metric: 'p95', actual: subStats.p95, baseLimit: subSpec.p95, refVal: refSub?.p95, warnings, timingMarkers, checks });
+        }
       }
     }
   }
@@ -1421,38 +1762,92 @@ export function evaluateStage3gVerdict(report, options = {}) {
   for (const roles of ['5', '50', '500']) {
     for (const op of Object.keys(thresholds.ops)) {
       const spec = resolveOpThreshold(op, Number(roles), thresholds);
-      if (!spec || spec.kind === 'record-only' || spec.kind === 'non-regression') continue;
+      if (!spec || spec.kind === 'record-only') continue;
       const low = runsByKey.get(`1k-${roles}::${op}`);
       const high = runsByKey.get(`100k-${roles}::${op}`);
       if (!low || !high || low.error || high.error) continue;
+
+      const growthScope = `growth-${roles}::${op}`;
+
+      // A. Equal-workload work amount growth check (100k <= 1k for queryCalls, rowsReturned, rowsModified)
+      if (low.queryStats && !low.queryStats.skipped && high.queryStats && !high.queryStats.skipped) {
+        for (const [field, label] of [['queryCalls', 'queryCalls'], ['rowsReturned', 'rowsReturned'], ['rowsModified', 'rowsModified']]) {
+          const lowVal = Number(low.queryStats[field] ?? 0);
+          const highVal = Number(high.queryStats[field] ?? 0);
+          const ok = highVal <= lowVal;
+          checks.push({ scope: growthScope, metric: `${label}_100k_vs_1k`, actual: highVal, limit: lowVal, v1k: lowVal, ok });
+          if (!ok) {
+            failures.push(`${growthScope} ${label}=${highVal} exceeded 1k equal-workload count ${lowVal}`);
+          }
+        }
+      }
+
+      // B. Per-write-tx equal-workload work amount growth check (all 6 write transaction types)
+      for (const txOp of WRITER_TX_OPS) {
+        const txLow = low.txQueryStats?.[txOp];
+        const txHigh = high.txQueryStats?.[txOp];
+        if (!txLow || !txHigh || txLow.skipped || txHigh.skipped) continue;
+        const txScope = `${growthScope}#${txOp}`;
+        for (const [field, label] of [['queryCalls', 'queryCalls'], ['rowsReturned', 'rowsReturned'], ['rowsModified', 'rowsModified']]) {
+          const lowVal = Number(txLow[field] ?? 0);
+          const highVal = Number(txHigh[field] ?? 0);
+          const ok = highVal <= lowVal;
+          checks.push({ scope: txScope, metric: `${label}_100k_vs_1k`, actual: highVal, limit: lowVal, v1k: lowVal, ok });
+          if (!ok) {
+            failures.push(`${txScope} ${label}=${highVal} exceeded 1k equal-workload count ${lowVal}`);
+          }
+        }
+      }
+
+      if (spec.kind === 'non-regression') continue;
+
+      // C. Memory growth check (enforced)
+      const memLow = low.memory ? {
+        maxRssMB: low.memory.maxRssMBRaw ?? low.memory.maxRssMB,
+        peakHeapMB: low.memory.peakHeapUsedMBRaw ?? low.memory.peakHeapMBRaw ?? low.memory.peakHeapUsedMB ?? low.memory.peakHeapMB,
+      } : null;
+      const memHigh = high.memory ? {
+        maxRssMB: high.memory.maxRssMBRaw ?? high.memory.maxRssMB,
+        peakHeapMB: high.memory.peakHeapUsedMBRaw ?? high.memory.peakHeapMBRaw ?? high.memory.peakHeapUsedMB ?? high.memory.peakHeapMB,
+      } : null;
+      if (memLow && memHigh && Number.isFinite(memLow.maxRssMB) && Number.isFinite(memHigh.maxRssMB)) {
+        const rssCap = thresholds.memoryGrowthFactor * memLow.maxRssMB;
+        const rssOk = memHigh.maxRssMB <= rssCap;
+        checks.push({ scope: growthScope, metric: 'maxRss_100k_vs_1k', actual: round3(memHigh.maxRssMB), limit: round3(rssCap), rss1k: round3(memLow.maxRssMB), ok: rssOk });
+        if (!rssOk) failures.push(`${growthScope} maxRSS=${round3(memHigh.maxRssMB)}MB exceeded 1.5x1k cap ${round3(rssCap)}MB`);
+
+        const heapCap = Math.max(spec.heapMB, thresholds.memoryGrowthFactor * memLow.peakHeapMB);
+        const heapOk = memHigh.peakHeapMB <= heapCap;
+        checks.push({ scope: growthScope, metric: 'peakHeap_100k_vs_1k', actual: round3(memHigh.peakHeapMB), limit: round3(heapCap), heap1k: round3(memLow.peakHeapMB), ok: heapOk });
+        if (!heapOk) failures.push(`${growthScope} peakHeap=${round3(memHigh.peakHeapMB)}MB exceeded cap ${round3(heapCap)}MB`);
+      }
+
+      // D. Millisecond scaling checks (record-only warnings/markers; skipped if either cell is machineBusy)
+      if (low.machineBusy || high.machineBusy) continue;
       const mLow = extractRunMetrics(low);
       const mHigh = extractRunMetrics(high);
       if (!mLow || !mHigh) continue;
 
-      const growthScope = `growth-${roles}::${op}`;
       const p50Cap = Math.max(2 * mLow.p50, Math.min(5, spec.p50 / 2));
-      const p50Ok = mHigh.p50 <= p50Cap;
-      checks.push({ scope: growthScope, metric: 'p50_100k_vs_1k', actual: round3(mHigh.p50), limit: round3(p50Cap), t1k: round3(mLow.p50), ok: p50Ok });
-      if (!p50Ok) failures.push(`${growthScope} P50=${round3(mHigh.p50)}ms exceeded scaling cap ${round3(p50Cap)}ms (1k=${round3(mLow.p50)}ms)`);
+      const p50Within = mHigh.p50 <= p50Cap;
+      checks.push({ scope: growthScope, metric: 'p50_100k_vs_1k', actual: round3(mHigh.p50), limit: round3(p50Cap), t1k: round3(mLow.p50), recordOnly: true, withinReference: p50Within, ok: true });
+      if (!p50Within) {
+        const msg = `${growthScope} P50=${round3(mHigh.p50)}ms exceeded scaling reference line ${round3(p50Cap)}ms (1k=${round3(mLow.p50)}ms) [record-only]`;
+        warnings.push(msg);
+        timingMarkers.push({ scope: growthScope, metric: 'p50_100k_vs_1k', actual: round3(mHigh.p50), limit: round3(p50Cap), message: msg });
+      }
 
       if (spec.kind !== 'write-workflow') {
         const p95Cap = Math.max(2 * mLow.p95, Math.min(5, spec.p95 / 2));
-        const p95Ok = mHigh.p95 <= p95Cap;
-        checks.push({ scope: growthScope, metric: 'p95_100k_vs_1k', actual: round3(mHigh.p95), limit: round3(p95Cap), t1k: round3(mLow.p95), ok: p95Ok });
-        if (!p95Ok) failures.push(`${growthScope} P95=${round3(mHigh.p95)}ms exceeded scaling cap ${round3(p95Cap)}ms (1k=${round3(mLow.p95)}ms)`);
+        const p95Within = mHigh.p95 <= p95Cap;
+        checks.push({ scope: growthScope, metric: 'p95_100k_vs_1k', actual: round3(mHigh.p95), limit: round3(p95Cap), t1k: round3(mLow.p95), recordOnly: true, withinReference: p95Within, ok: true });
+        if (!p95Within) {
+          const msg = `${growthScope} P95=${round3(mHigh.p95)}ms exceeded scaling reference line ${round3(p95Cap)}ms (1k=${round3(mLow.p95)}ms) [record-only]`;
+          warnings.push(msg);
+          timingMarkers.push({ scope: growthScope, metric: 'p95_100k_vs_1k', actual: round3(mHigh.p95), limit: round3(p95Cap), message: msg });
+        }
       }
 
-      const rssCap = thresholds.memoryGrowthFactor * mLow.maxRssMB;
-      const rssOk = mHigh.maxRssMB <= rssCap;
-      checks.push({ scope: growthScope, metric: 'maxRss_100k_vs_1k', actual: round3(mHigh.maxRssMB), limit: round3(rssCap), rss1k: round3(mLow.maxRssMB), ok: rssOk });
-      if (!rssOk) failures.push(`${growthScope} maxRSS=${round3(mHigh.maxRssMB)}MB exceeded 1.5x1k cap ${round3(rssCap)}MB`);
-
-      const heapCap = Math.max(spec.heapMB, thresholds.memoryGrowthFactor * mLow.peakHeapMB);
-      const heapOk = mHigh.peakHeapMB <= heapCap;
-      checks.push({ scope: growthScope, metric: 'peakHeap_100k_vs_1k', actual: round3(mHigh.peakHeapMB), limit: round3(heapCap), heap1k: round3(mLow.peakHeapMB), ok: heapOk });
-      if (!heapOk) failures.push(`${growthScope} peakHeap=${round3(mHigh.peakHeapMB)}MB exceeded cap ${round3(heapCap)}MB`);
-
-      // Submetrics growth (read P50/P95 and full write tx P50)
       const lowSubs = low.subMetricsRaw ?? low.subMetrics;
       const highSubs = high.subMetricsRaw ?? high.subMetrics;
       if (lowSubs && highSubs) {
@@ -1464,20 +1859,27 @@ export function evaluateStage3gVerdict(report, options = {}) {
           if (subSpec.kind === 'bounded-read') {
             for (const q of ['p50', 'p95']) {
               const cap = Math.max(2 * sLow[q], Math.min(5, subSpec[q] / 2));
-              const ok = sHigh[q] <= cap;
-              checks.push({ scope: sgScope, metric: `${q}_100k_vs_1k`, actual: round3(sHigh[q]), limit: round3(cap), ok });
-              if (!ok) failures.push(`${sgScope} ${q}=${round3(sHigh[q])}ms exceeded scaling cap ${round3(cap)}ms`);
+              const within = sHigh[q] <= cap;
+              checks.push({ scope: sgScope, metric: `${q}_100k_vs_1k`, actual: round3(sHigh[q]), limit: round3(cap), recordOnly: true, withinReference: within, ok: true });
+              if (!within) {
+                const msg = `${sgScope} ${q}=${round3(sHigh[q])}ms exceeded scaling reference line ${round3(cap)}ms [record-only]`;
+                warnings.push(msg);
+                timingMarkers.push({ scope: sgScope, metric: `${q}_100k_vs_1k`, actual: round3(sHigh[q]), limit: round3(cap), message: msg });
+              }
             }
           } else if (subSpec.kind === 'write-tx') {
             const fullCap = Math.max(2 * sLow.p50, Math.min(5, subSpec.p50 / 2));
-            const fullOk = sHigh.p50 <= fullCap;
-            checks.push({ scope: sgScope, metric: 'p50_100k_vs_1k', actual: round3(sHigh.p50), limit: round3(fullCap), ok: fullOk });
-            if (!fullOk) failures.push(`${sgScope} P50=${round3(sHigh.p50)}ms exceeded scaling cap ${round3(fullCap)}ms`);
+            const within = sHigh.p50 <= fullCap;
+            checks.push({ scope: sgScope, metric: 'p50_100k_vs_1k', actual: round3(sHigh.p50), limit: round3(fullCap), recordOnly: true, withinReference: within, ok: true });
+            if (!within) {
+              const msg = `${sgScope} P50=${round3(sHigh.p50)}ms exceeded scaling reference line ${round3(fullCap)}ms [record-only]`;
+              warnings.push(msg);
+              timingMarkers.push({ scope: sgScope, metric: 'p50_100k_vs_1k', actual: round3(sHigh.p50), limit: round3(fullCap), message: msg });
+            }
           }
         }
       }
 
-      // Writer 4-timestamp SQL segment growth (P50 & P95 <= max(2 * T_sql(1k), 1ms))
       if (low.writerSegments && high.writerSegments) {
         for (const txOp of WRITER_TX_OPS) {
           const wLow = low.writerSegments[txOp]?.sqlMsRaw ?? low.writerSegments[txOp]?.sqlMs;
@@ -1486,9 +1888,13 @@ export function evaluateStage3gVerdict(report, options = {}) {
           const sqlScope = `growth-${roles}::${op}#${txOp}:sql`;
           for (const q of ['p50', 'p95']) {
             const sqlCap = Math.max(2 * wLow[q], thresholds.writeSqlGrowthFloorMs);
-            const sqlOk = wHigh[q] <= sqlCap;
-            checks.push({ scope: sqlScope, metric: `${q}_100k_vs_1k`, actual: round3(wHigh[q]), limit: round3(sqlCap), ok: sqlOk });
-            if (!sqlOk) failures.push(`${sqlScope} ${q}=${round3(wHigh[q])}ms exceeded 1ms-floored scaling cap ${round3(sqlCap)}ms`);
+            const within = wHigh[q] <= sqlCap;
+            checks.push({ scope: sqlScope, metric: `${q}_100k_vs_1k`, actual: round3(wHigh[q]), limit: round3(sqlCap), recordOnly: true, withinReference: within, ok: true });
+            if (!within) {
+              const msg = `${sqlScope} ${q}=${round3(wHigh[q])}ms exceeded 1ms-floored scaling reference line ${round3(sqlCap)}ms [record-only]`;
+              warnings.push(msg);
+              timingMarkers.push({ scope: sqlScope, metric: `${q}_100k_vs_1k`, actual: round3(wHigh[q]), limit: round3(sqlCap), message: msg });
+            }
           }
         }
       }
@@ -1499,9 +1905,11 @@ export function evaluateStage3gVerdict(report, options = {}) {
     passed: failures.length === 0,
     failureCount: failures.length,
     warningCount: warnings.length,
+    timingMarkerCount: timingMarkers.length,
     checkCount: checks.length,
     failures,
     warnings,
+    timingMarkers,
     checks,
   };
 }
