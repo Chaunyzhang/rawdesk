@@ -1,12 +1,11 @@
 import { installApprovalPrograms, proxyName } from '../support/approval-programs.js';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, watch, writeFileSync } from 'node:fs';
 import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { duplexPair } from 'node:stream';
-import { setImmediate as nextEvent } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { expect, it, vi } from 'vitest';
@@ -144,12 +143,21 @@ it('keeps a real remote tree, loses one reply, rejects two offline calls and rec
     void gone.catch(() => {});
     let diagnostic = '';
     child.stderr?.on('data', chunk => { diagnostic += chunk; });
-    const readyDeadline = AbortSignal.timeout(3_000);
-    while (!existsSync(ready)) {
-      if (child.exitCode !== null || child.signalCode !== null) throw Error('Native proxy failed: ' + diagnostic);
-      readyDeadline.throwIfAborted();
-      await nextEvent();
-    }
+    await new Promise<void>((resolve, reject) => {
+      if (existsSync(ready)) { resolve(); return; }
+      const onExit = () => { cleanup(); reject(Error('Native proxy failed: ' + diagnostic)); };
+      const check = () => { if (existsSync(ready)) { cleanup(); resolve(); } };
+      const watcher = watch(dir, check);
+      const onError = (error: Error) => { cleanup(); reject(error); };
+      const cleanup = () => {
+        watcher.close();
+        child.off('exit', onExit);
+      };
+      watcher.once('error', onError);
+      child.once('exit', onExit);
+      if (child.exitCode !== null || child.signalCode !== null) { onExit(); return; }
+      check();
+    });
     const identityReport = await challengeTree(controlSocket, {
       kind: 'tree.challenge', header: launch.header, tree: launch.tree, challenge: 'rpc-fixture',
     });
@@ -182,7 +190,7 @@ it('keeps a real remote tree, loses one reply, rejects two offline calls and rec
     } });
     await first.installed.bind({ launch, cli: sha(secret), mcp: sha(url.pathname.slice(1)) });
     const mcp = (name: string, params: object, id: string, commandId: string, target: object = editor(A)) => fetch(url, {
-      method: 'POST', signal: AbortSignal.any([abort.signal, AbortSignal.timeout(4_000)]),
+      method: 'POST', signal: abort.signal,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: { commandId, target, params } } }),
     }).then(async response => ({ status: response.status, payload: await response.json() }));
@@ -227,10 +235,12 @@ it('keeps a real remote tree, loses one reply, rejects two offline calls and rec
     await supervisor.close();
     const second = await serveGuardian();
     guardian = second.installed; supervisor = second.guardian;
-    const lookupTimeout = AbortSignal.timeout(4_000);
-    const lookupReceipt = await Promise.race([lookedUp.promise, once(lookupTimeout, 'abort').then(() => {
-      throw Error('Reconnection did not query the original request: ' + operations.join(', '));
-    })]);
+    const lookupReceipt = await Promise.race([
+      lookedUp.promise,
+      gone.then(() => {
+        throw Error(`Native proxy exited (${child.signalCode ?? child.exitCode}) before reconnection queried original request: ${operations.join(', ')}`);
+      }),
+    ]);
     expect(lookupReceipt).toMatchObject({ outcome: { state: 'replied', originalRequestId: 'lost-note' } });
     expect(await command(['organization', 'read'], 'new-cli', host, {})).toEqual({ worlds: [A.worldId] });
     const resumed = await mcp('organization_read', {}, 'new-mcp', 'resumed-mcp', host);

@@ -21,13 +21,15 @@ it.each(['peerManagedTool', 'managedTool'])('keeps disconnect available during a
   const post = (id: number, name: string) => port2.postMessage({ id, input: { command: {
     commandId: String(id), method: 'runtime.writerControl', params: { action: name },
   } } });
+  const controller = new AbortController();
   try {
     post(1, action);
     await observed.promise;
-    const next = once(port2, 'message', { signal: AbortSignal.timeout(1500) });
+    const next = once(port2, 'message', { signal: controller.signal });
     post(2, 'peerDisconnected');
     expect((await next)[0]).toEqual({ id: 2, result: 'peerDisconnected' });
   } finally {
+    controller.abort();
     release.resolve();
     port2.postMessage(null);
     await closed.promise;

@@ -10,10 +10,10 @@ export async function mismatchRefusalCase(nodes: Live, driver: 'codex' | 'agy') 
   nodes.mode(driver, 'mismatch');
   const letter = await nodes.send(role, 'recall');
   const refusedRef = JSON.stringify([role.roleId, first.handle.round.sessionId, 1, first.handle.vendorSessionId]);
-  const record = await nodes.until(() => nodes.row('execution.resumeRefused', refusedRef) ?? expect.fail('no receipt yet'), 10_000, 'resumeRefused record');
+  const record = await nodes.until(() => nodes.row('execution.resumeRefused', refusedRef) ?? expect.fail('no receipt yet'), 'resumeRefused record');
   expect(record.error).toMatchObject({ code: 'PEER_IDENTITY_MISMATCH', location: 'execution.resume.vendorSessionId' });
   const id = record.attemptId as string;
-  await nodes.until(() => expect(nodes.row('occupancy.attempt', id)).toMatchObject({ state: 'released' }), 10_000, 'refused attempt released');
+  await nodes.until(() => expect(nodes.row('occupancy.attempt', id)).toMatchObject({ state: 'released' }), 'refused attempt released');
   const launch = nodes.launchRecord(nodes.row('occupancy.attempt', id).tree.launchId);
   expect(launch).toMatchObject({ phase: 'rejected', refusal: { code: 'PEER_IDENTITY_MISMATCH' } });
   expect(nodes.row('budget.permitUse', launch.launch.permit.permitId)).toBeUndefined();

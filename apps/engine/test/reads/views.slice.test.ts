@@ -28,18 +28,14 @@ import { testEnvironment } from '../../../../packages/system-integrations/test/t
 const png = 'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAACXBIWXMAAAABAAAAAQBPJcTWAAAAF0lEQVR4nGP4w8BAEiJN9aiGUQ1DSgMA9a78AVcOhtgAAAAASUVORK5CYII=';
 const engineEntry = new URL('../../target/src/main.js', import.meta.url);
 
-async function nextWithin<T>(iter: AsyncIterator<T>, label: string, timeoutMs = 5000): Promise<T> {
-  let timer: NodeJS.Timeout | undefined;
-  try {
-    const result = await Promise.race([
-      iter.next(),
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(Error(label + ' timed out')), timeoutMs);
-      }),
-    ]);
-    if (result.done) throw Error(label + ' ended unexpectedly');
-    return result.value;
-  } finally { clearTimeout(timer); }
+async function nextEvent<T>(iter: AsyncIterator<T>, label: string, failed?: Promise<never>): Promise<T> {
+  const result = await (failed
+    ? Promise.race([iter.next(), failed.catch(err => {
+        throw Error(`${label}: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
+      })])
+    : iter.next());
+  if (result.done) throw Error(label + ' ended unexpectedly');
+  return result.value;
 }
 
 function seedViewWorld(prefix: string) {
@@ -102,6 +98,12 @@ async function bootEngineProcess(
   const closed = once(child, 'close');
   let stderr = '';
   child.stderr!.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+  let stopping = false;
+  const exited: Promise<never> = closed.then(([code, sig]) => {
+    if (!stopping) throw Error(`Engine exited unexpectedly (code=${code ?? 'null'}, signal=${sig ?? 'null'}): ${stderr}`);
+    return new Promise<never>(() => {});
+  });
+  void exited.catch(() => {});
   const started = once(child, 'message');
   child.send({
     instance, endpoint, launch, buildId: basename(root), previous,
@@ -110,7 +112,9 @@ async function bootEngineProcess(
   await Promise.race([started, closed.then(() => { throw Error(stderr || 'Engine exited before registration'); })]);
   return {
     client: engineAt(endpoint, launch),
+    exited,
     async stop() {
+      stopping = true;
       if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
       await closed;
     },
@@ -188,7 +192,7 @@ it('preserves notifications, avatar, open inbox items, group members, and catch-
     let beforeRestartInboxWatermark = 0;
 
     try {
-      const initialSysLive = await nextWithin(sysSub as AsyncIterator<SystemMessageUpdate>, 'system.subscribe initial');
+      const initialSysLive = await nextEvent(sysSub as AsyncIterator<SystemMessageUpdate>, 'system.subscribe initial', firstEngine.exited);
       expect(initialSysLive.messages.map(m => m.body)).toEqual([
         '老板创建了世界，包含 0 个节点和 1 个岗位（RAW）。',
         '老板新增了组织「测试组织」。',
@@ -221,7 +225,7 @@ it('preserves notifications, avatar, open inbox items, group members, and catch-
 
       let sawLabNotice = false;
       while (!sawLabNotice) {
-        const update = await nextWithin(sysSub as AsyncIterator<SystemMessageUpdate>, 'system.subscribe pre-restart');
+        const update = await nextEvent(sysSub as AsyncIterator<SystemMessageUpdate>, 'system.subscribe pre-restart', firstEngine.exited);
         const labMsg = update.messages.find(m => m.body === '老板新增了节点「Skill实验室」。');
         if (labMsg) {
           labItemId = labMsg.itemId;
@@ -314,22 +318,22 @@ it('preserves notifications, avatar, open inbox items, group members, and catch-
     }) as Parameters<typeof client2.subscribe>[0])[Symbol.asyncIterator]();
     try {
       for (;;) {
-        const primed = await nextWithin(actSub as AsyncIterator<ActivityUpdate>, 'activity.subscribe primed');
+        const primed = await nextEvent(actSub as AsyncIterator<ActivityUpdate>, 'activity.subscribe primed', secondEngine.exited);
         if (primed.caughtUp) {
           expect(primed.through.commitSequence).toBeGreaterThanOrEqual(actBefore.position.watermark);
           break;
         }
       }
-      const primedInbox = await nextWithin(reconnectedInbox as AsyncIterator<InboxUpdate>, 'restarted inbox.subscribe primed');
+      const primedInbox = await nextEvent(reconnectedInbox as AsyncIterator<InboxUpdate>, 'restarted inbox.subscribe primed', secondEngine.exited);
       expect(primedInbox.items.map(i => ({ itemId: i.itemId, status: i.status }))).toEqual([{ itemId: 'ask-pm-1', status: 'open' }]);
-      const primedSys = await nextWithin(reconnectedSys as AsyncIterator<SystemMessageUpdate>, 'restarted system.subscribe primed');
+      const primedSys = await nextEvent(reconnectedSys as AsyncIterator<SystemMessageUpdate>, 'restarted system.subscribe primed', secondEngine.exited);
       expect(primedSys.messages.filter(m => m.kind === 'organization.changed').map(m => ({ itemId: m.itemId, body: m.body }))).toEqual([
         { itemId: labItemId, body: '老板新增了节点「Skill实验室」。' },
       ]);
 
-      const pendingActEvent = nextWithin(actSub as AsyncIterator<ActivityUpdate>, 'live activity.subscribe wakeup');
-      const pendingInboxLive = nextWithin(reconnectedInbox as AsyncIterator<InboxUpdate>, 'restarted inbox.subscribe');
-      const pendingSysLive = nextWithin(reconnectedSys as AsyncIterator<SystemMessageUpdate>, 'restarted system.subscribe');
+      const pendingActEvent = nextEvent(actSub as AsyncIterator<ActivityUpdate>, 'live activity.subscribe wakeup', secondEngine.exited);
+      const pendingInboxLive = nextEvent(reconnectedInbox as AsyncIterator<InboxUpdate>, 'restarted inbox.subscribe', secondEngine.exited);
+      const pendingSysLive = nextEvent(reconnectedSys as AsyncIterator<SystemMessageUpdate>, 'restarted system.subscribe', secondEngine.exited);
       void pendingActEvent.catch(() => {});
       void pendingInboxLive.catch(() => {});
       void pendingSysLive.catch(() => {});
@@ -372,9 +376,9 @@ it('preserves notifications, avatar, open inbox items, group members, and catch-
         afterSequence: beforeRestartSysWatermark,
       }) as Parameters<typeof client2.subscribe>[0])[Symbol.asyncIterator]();
       try {
-        const inboxCatchUp = await nextWithin(inboxResumed as AsyncIterator<InboxUpdate>, 'resumed inbox.subscribe catch-up');
+        const inboxCatchUp = await nextEvent(inboxResumed as AsyncIterator<InboxUpdate>, 'resumed inbox.subscribe catch-up', secondEngine.exited);
         expect(inboxCatchUp.items.map(i => ({ itemId: i.itemId, status: i.status }))).toEqual([{ itemId: 'ask-pm-1', status: 'resolved' }]);
-        const sysCatchUp = await nextWithin(sysResumed as AsyncIterator<SystemMessageUpdate>, 'resumed system.subscribe catch-up');
+        const sysCatchUp = await nextEvent(sysResumed as AsyncIterator<SystemMessageUpdate>, 'resumed system.subscribe catch-up', secondEngine.exited);
         expect(sysCatchUp.messages.filter(m => m.kind === 'organization.changed').map(m => ({ itemId: m.itemId, body: m.body }))).toEqual([
           { itemId: postRestartEdit.result.itemId, body: '老板更新了岗位「PM-更新」的提示词。' },
         ]);
@@ -401,7 +405,7 @@ it('preserves notifications, avatar, open inbox items, group members, and catch-
       try {
         const caught: ActivityEvent[] = [];
         for (;;) {
-          const batch = await nextWithin(actResumed as AsyncIterator<ActivityUpdate>, 'resumed activity.subscribe catch-up');
+          const batch = await nextEvent(actResumed as AsyncIterator<ActivityUpdate>, 'resumed activity.subscribe catch-up', secondEngine.exited);
           caught.push(...batch.events);
           if (batch.caughtUp) break;
         }
@@ -479,7 +483,7 @@ it('emits concise system notices with revisions for large prompts and new nodes 
 
     const sysSub = client.subscribe(req('system.subscribe', { afterSequence: 0 }) as Parameters<typeof client.subscribe>[0])[Symbol.asyncIterator]();
     try {
-      const initialLive = await nextWithin(sysSub as AsyncIterator<SystemMessageUpdate>, 'system.subscribe initial');
+      const initialLive = await nextEvent(sysSub as AsyncIterator<SystemMessageUpdate>, 'system.subscribe initial');
       expect(initialLive.messages.map(m => m.body)).toEqual([
         '老板创建了世界，包含 0 个节点和 1 个岗位（RAW）。',
         '老板新增了组织「测试组织」。',
@@ -492,7 +496,7 @@ it('emits concise system notices with revisions for large prompts and new nodes 
       const pmSubject = { kind: 'role' as const, id: pmId };
       const largePrompt = '详尽职责-' + 'p'.repeat(1200);
 
-      const pendingPromptNotice = nextWithin(sysSub as AsyncIterator<SystemMessageUpdate>, 'prompt revise notice');
+      const pendingPromptNotice = nextEvent(sysSub as AsyncIterator<SystemMessageUpdate>, 'prompt revise notice');
       void pendingPromptNotice.catch(() => {});
       const reviseReceipt = await client.command(req('organization.reviseSettings',
         { subject: pmSubject, settings: { prompt: largePrompt } }, world, { expectedVersion: pmObj.version }) as Parameters<typeof client.command>[0]) as {
@@ -513,7 +517,7 @@ it('emits concise system notices with revisions for large prompts and new nodes 
         state: { version: pmObj.version + 1, settings: { prompt: largePrompt } },
       });
 
-      const pendingLabNotice = nextWithin(sysSub as AsyncIterator<SystemMessageUpdate>, 'lab node notice');
+      const pendingLabNotice = nextEvent(sysSub as AsyncIterator<SystemMessageUpdate>, 'lab node notice');
       void pendingLabNotice.catch(() => {});
       const labReceipt = await client.command(req('organization.create', {
         kind: 'node', id: 'lab', carriesBudget: true, carriesCredentials: true, displayName: 'Skill实验室',
@@ -546,7 +550,7 @@ it('ignores owner-authored inbox.ask commands while surfacing role-authored asks
 
     const inboxSub = client.subscribe(req('inbox.subscribe', { afterSequence: 0 }) as Parameters<typeof client.subscribe>[0])[Symbol.asyncIterator]();
     try {
-      const pendingAlert = nextWithin(inboxSub as AsyncIterator<InboxUpdate>, 'inbox.subscribe pm ask');
+      const pendingAlert = nextEvent(inboxSub as AsyncIterator<InboxUpdate>, 'inbox.subscribe pm ask');
       void pendingAlert.catch(() => {});
 
       const pmAskCmdId = randomUUID();

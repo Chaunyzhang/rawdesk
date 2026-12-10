@@ -66,7 +66,8 @@ it('retains a disconnected original across a gap, failed commit and held chunk w
   const db = openWorldDatabase({ path: join(worldRoot, 'world.sqlite'), world });
   const commit = worldCommit(worldTransactions(db, world), world,
     { principal: 'owner', source: header.sender, subjectId: 'owner', sourceGeneration: 1 });
-  const stop = new AbortController(), signal = AbortSignal.any([stop.signal, AbortSignal.timeout(18_000)]);
+  const stop = new AbortController(), { signal } = stop;
+  let cleaning = false;
   async function ipc(name: string, request: object, cancellation = signal) {
     const socket = createConnection({ path: localIpcPath(dir, name), signal: cancellation });
     try {
@@ -110,6 +111,9 @@ it('retains a disconnected original across a gap, failed commit and held chunk w
     writeFileSync(configFile, JSON.stringify({ treeUnconfirmedBytes: 1024 }));
     await once(guardian.listen(localIpcPath(sockets, 's.sock')), 'listening', { signal });
     driver = spawn(process.execPath, ['-e', driverScript], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
+    driver.once('exit', (code, sig) => {
+      if (!cleaning) stop.abort(Error(`driver exited unexpectedly (code=${code ?? 'null'}, signal=${sig ?? 'null'})`));
+    });
     const readyFile = join(dir, 'ready'), ready = Promise.withResolvers<void>();
     const observe = () => { if (existsSync(readyFile)) ready.resolve(); };
     watchFile(readyFile, { interval: 10 }, observe);
@@ -122,6 +126,9 @@ it('retains a disconnected original across a gap, failed commit and held chunk w
             "require('node:fs').writeFileSync('agent.pid', String(process.pid)); require('node:readline').createInterface({input:process.stdin}).on('line', s => {if (/^[123]$/.test(s)) console.log(s)})"],
           cwd: executorRoot, env: { SystemRoot: process.env.SystemRoot } }) } });
       await Promise.race([ready.promise, once(proxy, 'exit', { signal }).then(() => { throw Error('proxy exited before ready'); })]);
+      proxy.once('exit', (code, sig) => {
+        if (!cleaning) stop.abort(Error(`proxy exited unexpectedly (code=${code ?? 'null'}, signal=${sig ?? 'null'})`));
+      });
     } finally { unwatchFile(readyFile, observe); }
     const connected = once(driver, 'message', { signal });
     driver.send({ open: true, inputPath: localIpcPath(dir, 'input-ack.sock'), outputPath: localIpcPath(dir, 'output.sock'), tree, header });
@@ -233,11 +240,14 @@ it('retains a disconnected original across a gap, failed commit and held chunk w
       expect(db.prepare("SELECT id FROM current_rows WHERE domain='artifacts.remoteArchive' AND value_json->>'$.stream'='mcpRequest'").get()).toBeUndefined();
     } finally { lines.close(); mcp.destroy(); }
   } finally {
+    cleaning = true;
     unblock.resolve();
     if (proxy?.pid && proxy.exitCode === null && !proxy.signalCode) {
       const exit = once(proxy, 'exit');
+      const releaseCancel = new AbortController();
+      const releaseFallback = setTimeout(() => releaseCancel.abort(), 2000).unref(); // test-rules: allow 收尾兜底：释放树代理超时后转强杀
       const released = await ipc('release.sock', { tree, role: round.role, occupancyGeneration: round.occupancyGeneration },
-        AbortSignal.timeout(2000)).catch(() => '');
+        releaseCancel.signal).catch(() => '').finally(() => clearTimeout(releaseFallback));
       if (released !== 'ok') {
         const pidFile = join(executorRoot, 'agent.pid');
         if (existsSync(pidFile)) {

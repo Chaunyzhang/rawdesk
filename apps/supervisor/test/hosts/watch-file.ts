@@ -5,14 +5,19 @@ export function waitForFile<T>(
   filePath: string,
   read: () => T | undefined,
   label: string,
-  timeoutMs = 8_000,
+  signal?: AbortSignal,
 ): Promise<T> {
+  if (signal?.aborted) return Promise.reject(Error(`${label} aborted waiting for ${filePath}`, { cause: signal.reason }));
   const immediate = read();
   if (immediate !== undefined) return Promise.resolve(immediate);
   const targetName = basename(filePath);
   return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      cleanup();
+      reject(Error(`${label} aborted waiting for ${filePath}`, { cause: signal?.reason }));
+    };
     const cleanup = () => {
-      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
       watcher.close();
     };
     const check = () => {
@@ -27,13 +32,10 @@ export function waitForFile<T>(
         reject(error);
       }
     };
-    const watcher = watch(dirname(filePath), (_event, name) => {
+    const watcher = watch(dirname(filePath), { persistent: false }, (_event, name) => {
       if (!name || String(name) === targetName) check();
     });
-    const timer = setTimeout(() => { // test-rules: allow 等待外部测试进程写出信号文件的兜底超时
-      cleanup();
-      reject(Error(`${label} timed out waiting for ${filePath}`));
-    }, timeoutMs);
+    signal?.addEventListener('abort', onAbort, { once: true });
     watcher.on('error', error => {
       cleanup();
       reject(error);

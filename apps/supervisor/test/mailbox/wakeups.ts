@@ -9,7 +9,7 @@ import type { Host } from '../../src/host-session.js';
 import { expect } from 'vitest';
 import { mailboxCompanyIds } from './mailbox-proof.js';
 
-type WaitUntil = <T>(label: string, check: () => T | Promise<T>, options?: { files?: string[]; timeoutMs?: number }) => Promise<T>;
+type WaitUntil = <T>(label: string, check: () => T | Promise<T>, options?: { files?: string[] }) => Promise<T>;
 
 export async function proveWakeups(f: {
   world: WorldAddress; scope: { scope: string; worldId: string; scopeId: string }; workspace: WorkspaceRef; root: string; home: string;
@@ -42,7 +42,7 @@ export async function proveWakeups(f: {
   }
   const inputs = () => lines('vendor-inputs').flatMap(row => row.body.inputs.map((input: object) => ({ ...input, pid: row.pid, thread: row.thread })));
   const until = <T>(check: () => T | Promise<T>, files: string[] = []) =>
-    f.waitUntil('wakeups step', check, { files, timeoutMs: 8_000 });
+    f.waitUntil('wakeups step', check, { files });
   const pageReady = join(root, 'page-ready');
   const pollCursors = join(root, 'poll-cursors');
   const vendorInputs = join(root, 'vendor-inputs');
@@ -109,7 +109,7 @@ export async function proveWakeups(f: {
     for (const item of items) expect(inputs().filter(i => i.occurrenceId === item.occurrenceId && i.prompt === rule.prompt)).toHaveLength(1);
   }, [vendorInputs]);
 
-  writeFileSync(join(root, 'clock-offset'), '0');
+  clock('2026-11-01T10:00:00Z');
   await f.cmd('conversation.open', world, { conversationId: 'replies', members: [
     { ...world, kind: 'owner', subjectId: 'owner' }, { ...world, kind: 'role', subjectId: lead.roleId },
   ] });
@@ -124,7 +124,7 @@ export async function proveWakeups(f: {
   const token = host.environment.RAWDESK_SESSION_TOKEN!;
   expect(token).toBeTruthy();
   const original = host.open.permit.binding.round;
-  const deadline = Date.now() + 120_000;
+  const deadline = Date.parse('2026-11-01T10:02:00Z');
   const wait = await cli('wait', lead, { scope, waitId: 'collect', conversationId: 'replies', condition: { kind: 'anyOf', conditions: [
     { kind: 'quorum', count: 2, sources: ['source-a','source-b'], dedupeKey: 'sourceId' },
     { kind: 'deadline', atMs: deadline },
@@ -163,6 +163,7 @@ export async function proveWakeups(f: {
     expect(new Set(inputs().filter(i => i.messageId === 'duplicate' || i.messageId === 'second').map(i => i.pid))).toEqual(new Set([next[0].pid]));
   }, [vendorInputs]);
 
+  writeFileSync(join(root, 'clock-offset'), '0');
   const pmHost = [...f.hosts.values()].find(h => h.seat.role.roleId === pm.roleId)!;
   await cli('set-loop', pm, { scope, loopId: 'follow', prompt: 'one loop', active: true }, pmHost.environment.RAWDESK_SESSION_TOKEN);
   await f.cmd('conversation.send', world, { ...scope, workspace, recipients: [pm], mentions: [pm],
@@ -227,11 +228,11 @@ export async function proveWaitRecovery(scenario: string, f: {
   if (scenario === 'concurrent' || scenario === 'clock-race') {
     try {
       if (scenario === 'concurrent') await f.waitUntil('unverified host ready',
-        () => expect([...hosts.values()].some(h => h.seat.role.roleId === role.roleId && !h.verified)).toBe(true), { timeoutMs: 8_000 });
+        () => expect([...hosts.values()].some(h => h.seat.role.roleId === role.roleId && !h.verified)).toBe(true));
       await cmd('wakeups.subscribeSource', pm, { sourceId: 'concurrent', scope, workspace, executable: process.execPath,
         argv: ['-e', 'console.log(JSON.stringify({events:[{eventId:"first",occurredAt:1,payload:{}}],nextCursor:1}))'], credentialRefs: [] });
       await f.waitUntil('occurrence input', () => expect(rows('vendor-inputs').filter(r => r.body.inputs[0].kind === 'occurrence')).toHaveLength(1),
-        { timeoutMs: 8_000, files: [vendorInputs] });
+        { files: [vendorInputs] });
       if (scenario === 'concurrent') {
         expect([...hosts.values()].find(h => h.seat.role.roleId === role.roleId)?.verified).toBe(false);
       } else {
@@ -246,7 +247,7 @@ export async function proveWaitRecovery(scenario: string, f: {
         const ready = f.cancelReadyTarget(role.roleId);
         expect(ready).toBeDefined();
         return ready;
-      }, { timeoutMs: 8_000 });
+      });
       await cmd('occupancy.interrupt', role, { round: target.round });
     }
     const inbox = await f.query('inbox.list', world, {});
@@ -254,10 +255,10 @@ export async function proveWaitRecovery(scenario: string, f: {
     const sys = await f.query('system.messages', world, {});
     expect(sys.messages.filter((m: any) => m.kind === 'execution.invalidReport')).toHaveLength(0);
   } else {
-    await f.waitUntil('cancelReady before wait', () => expect(f.cancelReadyTarget(role.roleId)).toBeDefined(), { timeoutMs: 10_000 });
+    await f.waitUntil('cancelReady before wait', () => expect(f.cancelReadyTarget(role.roleId)).toBeDefined());
     await cmd('wakeups.wait', role, { scope, waitId: 'wait', conversationId: 'collect',
       condition: { kind: 'deadline', atMs: Date.now() } });
-    await f.waitUntil('two vendor inputs', () => expect(rows('vendor-inputs')).toHaveLength(2), { timeoutMs: 10_000, files: [vendorInputs] });
+    await f.waitUntil('two vendor inputs', () => expect(rows('vendor-inputs')).toHaveLength(2), { files: [vendorInputs] });
     const [first, next] = rows('vendor-inputs');
     expect(rows('interrupts')).toEqual([{ thread: first.thread, status: 'cancelled' }]);
     expect(next.body.inputs[0].kind).toBe('occurrence');
@@ -287,5 +288,5 @@ export async function proveWaitRecovery(scenario: string, f: {
     const ledger = await f.query('budget.read', world, { ...scope, accountRef, includeAccountLimits: true });
     expect(ledger.world.reserved).toBe(0);
     expect(ledger.node.reserved).toBe(0);
-  }, { timeoutMs: 8_000 });
+  });
 }
