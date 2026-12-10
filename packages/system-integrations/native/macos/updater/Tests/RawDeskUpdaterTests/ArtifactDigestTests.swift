@@ -363,7 +363,7 @@ import Testing
     @Test func testMacPackerMatchesTargetGoldenBytes() throws {
         var repo = URL(fileURLWithPath: #filePath)
         for _ in 0..<8 { repo.deleteLastPathComponent() }
-        let vectors = try parse(Data(contentsOf: repo.appendingPathComponent("apps/supervisor/test/stage-3/task-6/digest-vectors.json")))
+        let vectors = try parse(Data(contentsOf: repo.appendingPathComponent("apps/supervisor/test/install/digest-vectors.json")))
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("rawdesk-s3-6-" + UUID().uuidString)
         try createDirectory(root)
         defer { try? FileManager.default.removeItem(at: root) }

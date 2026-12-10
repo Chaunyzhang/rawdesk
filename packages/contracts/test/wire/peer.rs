@@ -16,7 +16,7 @@ fn stage3_pair_and_install_wire_keeps_signed_fields() {
         assert_eq!(to_value(decoded).unwrap(), params);
     }
 
-    let fixture: Value = serde_json::from_str(include_str!("../../../../../fixtures/upgrades/manifest-signatures.json")).unwrap();
+    let fixture: Value = serde_json::from_str(include_str!("../../../../fixtures/upgrades/manifest-signatures.json")).unwrap();
     let original = &fixture["build"];
     let decoded: SignedPlatformBuild = from_value(original.clone()).unwrap();
     assert_eq!(to_value(decoded).unwrap(), *original);
