@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { canonicalJson, type ExecutionScope } from '@rawdesk/contracts/base';
 import type {
+  ApplyHelperStep,
   ApplyLinkStep,
   ApplyNodeStep,
   ApplyOrgStep,
@@ -17,7 +18,15 @@ import type {
   RoleSettings,
   WorkspaceRoots,
 } from '@rawdesk/contracts/organization';
-import { ORG_INDEX_DOMAIN, organizationObject, organizationRef, orgIndexRef, type OrganizationReader } from './relations.js';
+import {
+  ORG_INDEX_DOMAIN,
+  organizationObject,
+  organizationRef,
+  organizationValue,
+  orgIndexRef,
+  type OrganizationReader,
+  type OrganizationRow,
+} from './relations.js';
 import {
   BUILTIN_RAW_ROLE_ID,
   buildNodeStorageRow,
@@ -43,8 +52,17 @@ export function stableOrgEntityId(worldId: string, requestId: string, localKey: 
   return createHash('sha256').update(JSON.stringify(['organization.org', worldId, requestId, localKey])).digest('hex');
 }
 
-export function stableOrgObjectId(worldId: string, orgId: string, kind: 'node' | 'role' | 'relation', localKey: string): string {
-  return createHash('sha256').update(JSON.stringify(['organization.' + kind, worldId, orgId, localKey])).digest('hex');
+export function stableOrgObjectId(
+  worldId: string,
+  orgId: string,
+  kind: 'node' | 'role' | 'relation',
+  localKey: string,
+  requestId?: string,
+): string {
+  const parts = requestId === undefined
+    ? ['organization.' + kind, worldId, orgId, localKey]
+    : ['organization.' + kind, worldId, orgId, requestId, localKey];
+  return createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 }
 
 export function toOrgRecord(version: number, value: Record<string, unknown>): Org {
@@ -147,10 +165,25 @@ export function applyOrganizationSteps(
 
   const worldId = tx.world.worldId;
   const definedOrgs = new Map<string, { step: ApplyOrgStep; index: number; orgId: string }>();
-  const definedNodes = new Map<string, { step: ApplyNodeStep; index: number; nodeId: string; orgId: string }>();
-  const definedRoles = new Map<string, { step: ApplyRoleStep; index: number; roleId: string; orgId: string }>();
+  const definedNodes = new Map<string, {
+    step: ApplyNodeStep;
+    index: number;
+    nodeId: string;
+    orgId: string;
+    isNewOrg: boolean;
+    parentId?: string;
+  }>();
+  const definedRoles = new Map<string, {
+    step: ApplyRoleStep;
+    index: number;
+    roleId: string;
+    orgId: string;
+    isNewOrg: boolean;
+    nodeId?: string;
+  }>();
   const allDefinedKeys = new Set<string>();
   const links: { step: ApplyLinkStep; index: number }[] = [];
+  const helperSteps: { step: ApplyHelperStep; index: number }[] = [];
 
   for (let i = 0; i < params.steps.length; i++) {
     const step = params.steps[i]!;
@@ -186,13 +219,17 @@ export function applyOrganizationSteps(
         throw organizationError('INVALID_ARGUMENT', `${loc}.rules`, 'Expected string rules');
       }
       optionalString(nodeStep.responsibility, `${loc}.responsibility`);
-      definedNodes.set(key, { step: nodeStep, index: i, nodeId: '', orgId: '' });
+      definedNodes.set(key, { step: nodeStep, index: i, nodeId: '', orgId: '', isNewOrg: false });
     } else if (step.op === 'role') {
       const roleStep = step as ApplyRoleStep;
       const key = requireNonEmptyString(roleStep.key, `${loc}.key`);
       if (allDefinedKeys.has(key)) throw organizationError('INVALID_ARGUMENT', `${loc}.key`, `Duplicate local key ${key}`);
       allDefinedKeys.add(key);
       requireNonEmptyString(roleStep.displayName, `${loc}.displayName`);
+      if (roleStep.kind !== undefined) requireNonEmptyString(roleStep.kind, `${loc}.kind`);
+      if (roleStep.terminal !== undefined && typeof roleStep.terminal !== 'boolean') {
+        throw organizationError('INVALID_ARGUMENT', `${loc}.terminal`, 'Expected boolean terminal');
+      }
       if (typeof roleStep.responsibility !== 'string') {
         throw organizationError('INVALID_ARGUMENT', `${loc}.responsibility`, 'Expected string responsibility');
       }
@@ -204,7 +241,7 @@ export function applyOrganizationSteps(
       if (roleStep.executionScope === undefined) {
         throw organizationError('INVALID_ARGUMENT', `${loc}.executionScope`, 'Expected executionScope');
       }
-      definedRoles.set(key, { step: roleStep, index: i, roleId: '', orgId: '' });
+      definedRoles.set(key, { step: roleStep, index: i, roleId: '', orgId: '', isNewOrg: false });
     } else if (step.op === 'link') {
       const linkStep = step as ApplyLinkStep;
       requireNonEmptyString(linkStep.kind, `${loc}.kind`);
@@ -212,6 +249,9 @@ export function applyOrganizationSteps(
         throw organizationError('INVALID_ARGUMENT', `${loc}.responsibility`, 'Expected string responsibility');
       }
       links.push({ step: linkStep, index: i });
+    } else if (step.op === 'helper') {
+      const helperStep = step as ApplyHelperStep;
+      helperSteps.push({ step: helperStep, index: i });
     } else {
       throw organizationError('INVALID_ARGUMENT', `${loc}.op`, `Unsupported apply step op: ${String((step as { op?: unknown }).op)}`);
     }
@@ -238,25 +278,89 @@ export function applyOrganizationSteps(
 
   for (const [key, entry] of definedNodes) {
     const loc = `params.steps[${entry.index}]`;
-    const { orgId } = resolveOrgRef(entry.step.org, `${loc}.org`);
-    const nodeId = stableOrgObjectId(worldId, orgId, 'node', key);
+    const { orgId, isNew } = resolveOrgRef(entry.step.org, `${loc}.org`);
+    const nodeId = stableOrgObjectId(worldId, orgId, 'node', key, isNew ? undefined : requestId);
     if (nodeId === 'world' || tx.readRow(organizationRef({ kind: 'node', id: nodeId }))) {
       throw organizationError('WRITE_CONFLICT', `${loc}.key`, `Node ${nodeId} already exists`);
     }
     entry.orgId = orgId;
+    entry.isNewOrg = isNew;
     entry.nodeId = nodeId;
     keys[key] = nodeId;
   }
 
+  const pendingNodeById = new Map<string, (typeof definedNodes extends Map<string, infer V> ? V : never)>();
+  for (const entry of definedNodes.values()) {
+    pendingNodeById.set(entry.nodeId, entry);
+  }
+
+  for (const entry of definedNodes.values()) {
+    if (entry.step.parent === undefined) continue;
+    const loc = `params.steps[${entry.index}].parent`;
+    const parsed = parseApplyRef(entry.step.parent, loc);
+    if ('key' in parsed) {
+      const pending = definedNodes.get(parsed.key);
+      if (!pending) throw organizationError('INVALID_ARGUMENT', `${loc}.key`, `Unknown local parent node key: ${parsed.key}`);
+      if (pending.orgId !== entry.orgId) {
+        throw organizationError('INVALID_ARGUMENT', `${loc}.key`, 'Parent node belongs to a different organization');
+      }
+      entry.parentId = pending.nodeId;
+    } else {
+      const existing = organizationObject(tx, { kind: 'node', id: parsed.id });
+      if (!existing || existing.archived) {
+        throw organizationError('INVALID_ARGUMENT', `${loc}.id`, `Unknown or archived parent node: ${parsed.id}`);
+      }
+      if (existing.orgId !== entry.orgId) {
+        throw organizationError('INVALID_ARGUMENT', `${loc}.id`, 'Parent node belongs to a different organization');
+      }
+      entry.parentId = parsed.id;
+    }
+  }
+
+  for (const entry of definedNodes.values()) {
+    if (entry.parentId === undefined) continue;
+    const visited = new Set<string>([entry.nodeId]);
+    let cursor: string | undefined = entry.parentId;
+    while (cursor !== undefined) {
+      if (visited.has(cursor)) {
+        throw organizationError('INVALID_ARGUMENT', `params.steps[${entry.index}].parent`, 'Node parent cycle detected');
+      }
+      visited.add(cursor);
+      const pending = pendingNodeById.get(cursor);
+      cursor = pending ? pending.parentId : organizationObject(tx, { kind: 'node', id: cursor })?.parentId;
+    }
+  }
+
   for (const [key, entry] of definedRoles) {
     const loc = `params.steps[${entry.index}]`;
-    const { orgId } = resolveOrgRef(entry.step.org, `${loc}.org`);
-    const roleId = stableOrgObjectId(worldId, orgId, 'role', key);
+    const { orgId, isNew } = resolveOrgRef(entry.step.org, `${loc}.org`);
+    const roleId = stableOrgObjectId(worldId, orgId, 'role', key, isNew ? undefined : requestId);
     if (roleId === BUILTIN_RAW_ROLE_ID || tx.readRow(organizationRef({ kind: 'role', id: roleId }))) {
       throw organizationError('WRITE_CONFLICT', `${loc}.key`, `Role ${roleId} already exists`);
     }
     entry.orgId = orgId;
+    entry.isNewOrg = isNew;
     entry.roleId = roleId;
+    if (entry.step.node !== undefined) {
+      const parsed = parseApplyRef(entry.step.node, `${loc}.node`);
+      if ('key' in parsed) {
+        const pending = definedNodes.get(parsed.key);
+        if (!pending) throw organizationError('INVALID_ARGUMENT', `${loc}.node.key`, `Unknown local node key: ${parsed.key}`);
+        if (pending.orgId !== orgId) {
+          throw organizationError('INVALID_ARGUMENT', `${loc}.node.key`, 'Role node belongs to a different organization');
+        }
+        entry.nodeId = pending.nodeId;
+      } else {
+        const existing = organizationObject(tx, { kind: 'node', id: parsed.id });
+        if (!existing || existing.archived) {
+          throw organizationError('INVALID_ARGUMENT', `${loc}.node.id`, `Unknown or archived node: ${parsed.id}`);
+        }
+        if (existing.orgId !== orgId) {
+          throw organizationError('INVALID_ARGUMENT', `${loc}.node.id`, 'Role node belongs to a different organization');
+        }
+        entry.nodeId = parsed.id;
+      }
+    }
     keys[key] = roleId;
   }
 
@@ -360,10 +464,14 @@ export function applyOrganizationSteps(
       ...(defaultRoots !== undefined && { roots: defaultRoots }),
       ...(entry.step.rules !== undefined && { rules: entry.step.rules }),
     });
+    if (entry.parentId !== undefined) {
+      (built.row.next.value.organization as Record<string, unknown>).parentId = entry.parentId;
+    }
     nodeWrites.push(built.row);
     touchedSubjects.push(built.subject);
   }
 
+  const pendingRoleRowById = new Map<string, WorldRowWrite>();
   for (const [, entry] of definedRoles) {
     const loc = `params.steps[${entry.index}]`;
     const executionScope = resolveScopeRef(entry.step.executionScope, `${loc}.executionScope`);
@@ -377,6 +485,7 @@ export function applyOrganizationSteps(
       prompt: entry.step.prompt,
       ...(entry.step.soul !== undefined && { soul: entry.step.soul }),
       ...(defaultHelperRoleId !== undefined && { defaultHelperRoleId }),
+      ...(entry.step.terminal !== undefined && { terminal: entry.step.terminal }),
     };
     const built = buildRoleStorageRow(tx.world, entry.roleId, entry.step.displayName, executionScope, {
       orgId: entry.orgId,
@@ -384,7 +493,11 @@ export function applyOrganizationSteps(
       ...(permissionTags !== undefined && { permissionTags }),
       settings: roleSettings,
     });
+    const orgObj = built.row.next.value.organization as Record<string, unknown>;
+    if (entry.step.kind !== undefined) orgObj.kind = entry.step.kind;
+    if (entry.nodeId !== undefined) orgObj.nodeId = entry.nodeId;
     roleWrites.push(built.row);
+    pendingRoleRowById.set(entry.roleId, built.row);
     touchedSubjects.push(built.subject);
   }
 
@@ -394,13 +507,19 @@ export function applyOrganizationSteps(
 
   for (const { step, index } of links) {
     const loc = `params.steps[${index}]`;
-    const { orgId } = resolveOrgRef(step.org, `${loc}.org`);
+    const { orgId, isNew } = resolveOrgRef(step.org, `${loc}.org`);
     const from = resolveEndpoint(step.from, `${loc}.from`);
     const to = resolveEndpoint(step.to, `${loc}.to`);
     const tupleKey = JSON.stringify([orgId, step.kind, from, to]);
     const ordinal = linkTupleCount.get(tupleKey) ?? 0;
     linkTupleCount.set(tupleKey, ordinal + 1);
-    const relationId = stableOrgObjectId(worldId, orgId, 'relation', JSON.stringify([step.kind, from, to, ordinal]));
+    const relationId = stableOrgObjectId(
+      worldId,
+      orgId,
+      'relation',
+      JSON.stringify([step.kind, from, to, ordinal]),
+      isNew ? undefined : requestId,
+    );
     if (tx.readRow({ domain: 'organization.relation', id: relationId })) {
       throw organizationError('WRITE_CONFLICT', loc, `Relation ${relationId} already exists`);
     }
@@ -425,6 +544,48 @@ export function applyOrganizationSteps(
   const orgWrites: WorldRowWrite[] = [];
   const newOrgIds: string[] = [];
   let maxRevision = 0;
+
+  const updatedExistingRoles = new Map<string, { row: OrganizationRow; obj: OrganizationObject; helperRoleId: string }>();
+  for (const { step, index } of helperSteps) {
+    const loc = `params.steps[${index}]`;
+    const helperRoleId = resolveHelperRoleRef(step.helper, `${loc}.helper`);
+
+    const parsedRole = parseApplyRef(step.role, `${loc}.role`);
+    if ('key' in parsedRole) {
+      const pending = definedRoles.get(parsedRole.key);
+      if (!pending) throw organizationError('INVALID_ARGUMENT', `${loc}.role.key`, `Unknown local role key: ${parsedRole.key}`);
+      const orgObj = pendingRoleRowById.get(pending.roleId)!.next.value.organization as { settings: RoleSettings };
+      orgObj.settings = { ...orgObj.settings, defaultHelperRoleId: helperRoleId };
+    } else {
+      const ref = organizationRef({ kind: 'role', id: parsedRole.id });
+      const row = tx.readRow(ref);
+      const prevObj = organizationObject(tx, { kind: 'role', id: parsedRole.id });
+      if (!row || !prevObj || prevObj.archived) {
+        throw organizationError('INVALID_ARGUMENT', `${loc}.role.id`, `Unknown or archived role: ${parsedRole.id}`);
+      }
+      updatedExistingRoles.set(parsedRole.id, { row, obj: prevObj, helperRoleId });
+    }
+  }
+
+  for (const [roleId, entry] of updatedExistingRoles) {
+    const nextVersion = entry.row.version + 1;
+    const nextState: OrganizationObject = {
+      ...entry.obj,
+      version: nextVersion,
+      settingsVersion: nextVersion,
+      settings: { ...entry.obj.settings, defaultHelperRoleId: entry.helperRoleId },
+    };
+    roleWrites.push({
+      ref: organizationRef({ kind: 'role', id: roleId }),
+      expectedVersion: entry.row.version,
+      next: {
+        version: nextVersion,
+        value: organizationValue(tx, nextState),
+      },
+    });
+    touchedSubjects.push({ kind: 'role', id: roleId });
+    if (nextVersion > maxRevision) maxRevision = nextVersion;
+  }
 
   for (const [, entry] of definedOrgs) {
     const orgLinks = linksByOrg.get(entry.orgId) ?? [];

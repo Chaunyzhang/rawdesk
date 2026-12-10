@@ -102,6 +102,7 @@ const fieldLabels: Record<string, string> = {
   'settings.soul': '人设',
   'settings.prompt': '提示词',
   'settings.defaultHelperRoleId': '默认帮手岗位',
+  'settings.terminal': '是否末端',
   'settings.rules': '规则',
   'settings.configurations': '模型配置',
   'settings.selectedConfiguration': '选用的模型配置',

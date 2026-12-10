@@ -13,26 +13,12 @@ export type TemplateNodeKindDef = {
   displayName?: string;
   carriesBudget: boolean;
   carriesCredentials: boolean;
+  parents: string[];
 };
 
-export type TemplateNodeDef = {
-  key: string;
-  kind: string;
-  displayName: string;
-  responsibility?: string;
-  rules?: string;
-  executionScope: string;
-};
-
-export type TemplateEndpoint = {
-  kind: 'role' | 'node';
-  key: string;
-};
-
-export type TemplateRelationDef = {
-  kind: string;
-  from: TemplateEndpoint;
-  to: TemplateEndpoint;
+export type TemplateHierarchyRule = {
+  from: string;
+  to: string;
   responsibility?: string;
 };
 
@@ -47,7 +33,7 @@ export type TemplateRoleDef = {
   key: string;
   displayName: string;
   responsibility: string;
-  executionScope: string;
+  placedIn: string[];
   terminal: boolean;
   permissionTags?: string[];
   soul?: string;
@@ -57,9 +43,8 @@ export type TemplateRoleDef = {
 export type TemplateDefinition = {
   displayName: string;
   nodeKinds: Record<string, TemplateNodeKindDef>;
-  nodes: TemplateNodeDef[];
-  roles: TemplateRoleDef[];
-  relations: TemplateRelationDef[];
+  roleKinds: TemplateRoleDef[];
+  hierarchy: TemplateHierarchyRule[];
   hierarchyLinkKinds: string[];
   defaultHelperRole?: string;
   constraints: TemplateConstraintRule[];
@@ -75,6 +60,8 @@ export type LoadedTemplate = {
 export type OrgChartRoleNode = {
   roleId: string;
   displayName: string;
+  kind?: string;
+  nodeId?: string;
   responsibility?: string;
   executionScope?: OrgExecutionScope;
   terminal?: boolean;

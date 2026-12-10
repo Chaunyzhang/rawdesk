@@ -69,6 +69,7 @@ export function orgSnapshotFromState(
         id: obj.subject.id,
         displayName: obj.values.displayName ?? obj.subject.id,
         ...(obj.orgId !== undefined && { orgId: obj.orgId }),
+        ...(obj.parentId !== undefined && { parentId: obj.parentId }),
         kind: obj.kind ?? 'node',
         carriesBudget: obj.carriesBudget === true,
         carriesCredentials: obj.carriesCredentials === true,
@@ -82,10 +83,13 @@ export function orgSnapshotFromState(
         id: obj.subject.id,
         displayName: obj.values.displayName ?? obj.subject.id,
         ...(obj.orgId !== undefined && { orgId: obj.orgId }),
+        ...(obj.kind !== undefined && { kind: obj.kind }),
+        ...(obj.nodeId !== undefined && { nodeId: obj.nodeId }),
         ...(obj.values.executionScope !== undefined && { executionScope: toOrgExecutionScope(obj.values.executionScope) }),
         ...(obj.values.responsibility !== undefined && { responsibility: obj.values.responsibility }),
         ...(obj.values.permissionTags !== undefined && { permissionTags: obj.values.permissionTags }),
         ...(obj.settings?.defaultHelperRoleId !== undefined && { defaultHelperRoleId: obj.settings.defaultHelperRoleId }),
+        ...(obj.settings?.terminal !== undefined && { terminal: obj.settings.terminal }),
         archived: obj.archived,
       });
     }
