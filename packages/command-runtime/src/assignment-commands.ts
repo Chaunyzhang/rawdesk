@@ -463,6 +463,10 @@ function handler<M extends Mutation | 'conversation.send', Result extends Record
 export function peerSendHandler(services: PeerMailServices, constraints?: ConstraintPort): CommandHandler {
   return handler('conversation.send', (tx, wire, caller) => {
     const { message, destination, attachments } = wire.params;
+    if (message.attachments !== undefined) {
+      return { commandId: wire.commandId, status: 'failed',
+        error: { code: 'INVALID_ARGUMENT', location: 'params.message.attachments', correlationId: wire.commandId, retry: 'correctInput' } };
+    }
     const { route } = pairedRoute(tx, services, destination);
     const role = caller.principal === 'role' ? { ...tx.world, roleId: caller.subjectId } : undefined;
     if (role) requireRole(tx, caller, role);

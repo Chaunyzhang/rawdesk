@@ -53,7 +53,7 @@ function monotonicNow(min = 0): number {
 }
 
 /**
- * Strips mail, blind-reply, and inbox-reply message bodies before saving `command_receipts.request_json`.
+ * Strips mail, blind-reply, and inbox-reply message bodies, and uploaded attachment bytes, before saving `command_receipts.request_json`.
  * Callers compute `request_digest` over the unredacted canonical request before calling `saveReceipt`.
  */
 export function redactCommandForReceipt(command: WireCommandEnvelope): WireCommandEnvelope {
@@ -91,6 +91,10 @@ export function redactCommandForReceipt(command: WireCommandEnvelope): WireComma
         return { ...command, params: rest };
       }
       return command;
+    }
+    case 'artifacts.upload': {
+      const { bytesBase64: _bytes, ...rest } = params as Record<string, unknown>;
+      return { ...command, params: rest };
     }
     case 'assignments.delegate': {
       if ('prompt' in params) {
