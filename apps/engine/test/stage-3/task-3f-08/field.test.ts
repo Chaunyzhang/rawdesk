@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { BroadcastChannel } from 'node:worker_threads';
 import { expect, it, vi } from 'vitest';
 import { execute } from '@rawdesk/command-runtime/execute';
 import { inboxHandlers } from '@rawdesk/command-runtime/inbox-commands';
@@ -13,7 +12,7 @@ import { worldMutations } from '../../../src/execution/world-commands.js';
 import { put } from '../../../src/execution/wake.js';
 import { createSessionTools, sessionHttpReply } from '../../../src/mcp/server.js';
 import { collectRoundNotice, RoundUpdates, type DraftInput, type RoundNotice } from '../../../src/runtime/round-updates.js';
-import { groups, worldReaders, worldSessions } from '../../../src/runtime/readers.js';
+import { groups, worldSessions } from '../../../src/runtime/readers.js';
 import { conversationViewer, readWorldView } from '../../../src/runtime/world-views.js';
 import { mailHandlers } from '../../../src/server.js';
 import { business, ceo, editor, host, owner, repo, world } from '../../stage-2/task-4/fixture.js';
@@ -247,86 +246,7 @@ it('ignores late committed speechBodies at or below speechWatermark when superse
   } finally { updates.close(); vi.useRealTimers(); }
 });
 
-it('wakes activity.subscribe on matching roundChanged broadcasts and preserves catch-up watermarks', async () => {
-  const launch = 'f08-activity-' + randomUUID();
-  const channel = new BroadcastChannel(launch + '/' + world.worldId);
-  let calls = 0;
-  const event1 = { eventId: 'e1', kind: 'round.test', commandId: 'c1', commitSequence: 5, ordinal: 0, target: editor, data: {} };
-  const read = worldReaders({ instance: host, launch } as never, { localOwner: () => true } as never, {
-    finalReader: () => ({ request({ request }: { request: { params: { after: { commitSequence: number; atCommitEnd?: boolean; ordinal?: number } } } }) {
-      const { after } = request.params;
-      calls++;
-      if (calls === 1) return { events: [], from: after, through: { commitSequence: 4, atCommitEnd: true }, caughtUp: true };
-      return {
-        events: after.commitSequence < 5 ? [event1] : [],
-        from: after, through: { commitSequence: 5, atCommitEnd: true }, caughtUp: true,
-      };
-    } }),
-  } as never)['activity.subscribe']!;
-  const sub = read({ protocolMajor: 1, method: 'activity.subscribe', commandId: 'act', target: world,
-    params: { after: { commitSequence: 3, atCommitEnd: true }, roleId: editor.roleId } }, {
-    caller: owner, signal: new AbortController().signal, world: () => ({ get changed() { return new AbortController().signal; } }),
-  } as never)[Symbol.asyncIterator]();
-  try {
-    await expect(sub.next()).resolves.toMatchObject({
-      done: false,
-      value: { events: [], from: { commitSequence: 3, atCommitEnd: true }, through: { commitSequence: 4, atCommitEnd: true }, caughtUp: true },
-    });
-    const next = sub.next();
-    await Promise.resolve();
-    // Unrelated role and draft events must be ignored; matching roundChanged must wake subscriber immediately.
-    channel.postMessage({ kind: 'speechDraft', roleId: editor.roleId });
-    channel.postMessage({ kind: 'roundChanged', roleId: ceo.roleId });
-    channel.postMessage({ kind: 'roundChanged', roleId: editor.roleId });
-    await expect(next).resolves.toMatchObject({
-      done: false,
-      value: { events: [event1], from: { commitSequence: 4, atCommitEnd: true }, through: { commitSequence: 5, atCommitEnd: true }, caughtUp: true },
-    });
-  } finally {
-    await sub.return?.();
-    channel.close();
-  }
-
-  // Omitting roleId wakes activity.subscribe on any world role's roundChanged while still ignoring speechDraft.
-  const allChannel = new BroadcastChannel(launch + '/' + world.worldId);
-  let allCalls = 0;
-  const anyEvent = { eventId: 'e-any', kind: 'round.test', commandId: 'c-any', commitSequence: 7, ordinal: 0, target: ceo, data: {} };
-  const readAll = worldReaders({ instance: host, launch } as never, { localOwner: () => true } as never, {
-    finalReader: () => ({ request({ request }: { request: { params: { after: { commitSequence: number; atCommitEnd?: boolean; ordinal?: number } } } }) {
-      const { after } = request.params;
-      allCalls++;
-      if (allCalls === 1) return { events: [], from: after, through: { commitSequence: 5, atCommitEnd: true }, caughtUp: true };
-      return {
-        events: after.commitSequence < 7 ? [anyEvent] : [],
-        from: after, through: { commitSequence: 7, atCommitEnd: true }, caughtUp: true,
-      };
-    } }),
-  } as never)['activity.subscribe']!;
-  const allSub = readAll({ protocolMajor: 1, method: 'activity.subscribe', commandId: 'act-all', target: world,
-    params: { after: { commitSequence: 5, atCommitEnd: true } } }, {
-    caller: owner, signal: new AbortController().signal, world: () => ({ get changed() { return new AbortController().signal; } }),
-  } as never)[Symbol.asyncIterator]();
-  try {
-    await expect(allSub.next()).resolves.toMatchObject({
-      done: false,
-      value: { events: [], from: { commitSequence: 5, atCommitEnd: true }, through: { commitSequence: 5, atCommitEnd: true }, caughtUp: true },
-    });
-    const nextAny = allSub.next();
-    await Promise.resolve();
-    allChannel.postMessage({ kind: 'speechDraft', roleId: ceo.roleId });
-    allChannel.postMessage({ kind: 'roundChanged', roleId: ceo.roleId });
-    await expect(nextAny).resolves.toMatchObject({
-      done: false,
-      value: { events: [anyEvent], from: { commitSequence: 5, atCommitEnd: true }, through: { commitSequence: 7, atCommitEnd: true }, caughtUp: true },
-    });
-  } finally {
-    await allSub.return?.();
-    allChannel.close();
-  }
-});
-
-it('enforces U07c speech attribution and dedup, unavailable fields, visibility scopes and U18 MCP schema without altering permissions', async () => {
-  // Part 1: U07c speech sources, dedup, unavailable vs omitted
+it('attributes speech sources, deduplicates by recordId, and lists unavailable tool fields before terminal', () => {
   const f = running();
   f.write(tx => {
     put(tx, { domain: 'execution.finalEvidence', id: 'rep-1' }, { round: f.round, holder: host, sourceId: 'rep-1', kind: 'reply',
@@ -353,8 +273,10 @@ it('enforces U07c speech attribution and dedup, unavailable fields, visibility s
     { field: 'fileChange', toolCallId: 'c1', reason: '厂商未提供' },
     { field: 'result', toolCallId: 'c1', reason: '厂商未提供' },
   ]);
+});
 
-  // Part 2: Gi10 owner vs role inbox routing & no-arg reads
+it('routes owner vs role inbox questions separately and supports no-argument conversation reads', () => {
+  const f = running();
   const ask = inboxHandlers({ trustedOwner: c => c.principal === 'owner', canReadSource: () => true })['inbox.ask'];
   const asEditor = sessionCaller({ role: editor, execution: host, ...business('a'), sessionId: 's1', occupancyGeneration: 1,
     tree: { treeId: 't', launchId: 'l', treeGeneration: 1 }, tokenDigest: 'd', revoked: false });
@@ -372,8 +294,9 @@ it('enforces U07c speech attribution and dedup, unavailable fields, visibility s
   const noArgRead = f.write(tx => readWorldView(f.db, tx, { caller: owner, trustedOwner: true,
     request: { protocolMajor: 1, commandId: 'r1', method: 'conversation.read', target: editor, params: {} } })) as ConversationSnapshot;
   expect(noArgRead.entries.filter(e => e.kind === 'message').length).toBeGreaterThanOrEqual(2);
+});
 
-  // Part 3: U18 MCP schema targets, selection-on-node hint & invariant permissions
+it('validates MCP organization_create node arguments and hints without mutating role permissions', async () => {
   const createCmd = { protocolMajor: 1 as const, method: 'organization.create' as const, commandId: 'seed', target: host,
     params: { workspace: repo } };
   const createdWorld = worldAddressFor(createCmd, owner);

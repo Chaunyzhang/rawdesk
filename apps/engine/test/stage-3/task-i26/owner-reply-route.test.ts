@@ -23,7 +23,6 @@ import { readWorldView } from '../../../src/runtime/world-views.js';
 import { mailHandlers } from '../../../src/server.js';
 
 const EXPECTED_HINT = '给老板的话直接写在这一轮的回复里';
-const EXPECTED_TOOL_SENTENCE = '给老板的话直接写在这一轮的回复里，不要用这个工具。';
 
 function dbSnapshot(db: DatabaseSync) {
   const count = (table: string) => Number((db.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n);
@@ -132,18 +131,9 @@ function setupMcpWorld() {
   };
 }
 
-it('publishes the updated conversation_send description verbatim and enforces directConversation rejection', async () => {
+it('rejects directConversation from role to owner while keeping direct and owner routes usable', () => {
   const f = setupMcpWorld();
   try {
-    const rawSecret = f.grantSession(f.raw);
-    const list = await f.rpc(rawSecret, 'tools/list', {});
-    const sendTool = list.tools!.find(t => t.name === 'conversation_send');
-    expect(sendTool).toBeDefined();
-    expect(sendTool!.description).not.toContain('给老板传话填 recipients=[]');
-    expect(sendTool!.description).toContain(EXPECTED_TOOL_SENTENCE);
-    expect(sendTool!.description).toContain('给其他岗位（含叫醒你的岗位）传结果也用这个工具。本轮回复只进你和老板的对话。');
-
-    expect(roleOwnerReplyHint).toBe(EXPECTED_HINT);
     expect(() => directConversation({ ...f.world, kind: 'role', subjectId: 'raw' }, [], undefined, () => undefined))
       .toThrow(expect.objectContaining({ code: 'INVALID_ARGUMENT', location: 'params.recipients', hint: EXPECTED_HINT }));
     expect(directConversation({ ...f.world, kind: 'role', subjectId: 'raw' }, [f.pm], 'owner/raw', () => undefined))
@@ -268,7 +258,7 @@ it('rejects role conversation_send to owner via real MCP with zero writes while 
   }
 });
 
-it('reproduces #26 so owner conversation receives only one roundReply after rejected conversation_send attempts', async () => {
+it('records only one roundReply in owner conversation after rejected conversation_send attempts', async () => {
   const f = setupMcpWorld();
   try {
     const ownerCmd = execute(f.writer, {

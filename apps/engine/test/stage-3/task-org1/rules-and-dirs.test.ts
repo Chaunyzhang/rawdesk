@@ -258,21 +258,17 @@ function setupWorld(worldTag: string) {
   };
 }
 
-describe('Task-org1 engine proofs (#20 & #22)', () => {
-  it('#20 injects node rules exactly once for Leader, PM, Worker, and spawned temp Worker; rejects role rules via handlers & MCP', async () => {
-    const f = setupWorld('rules-20');
+describe('node rules and working directory resolution', () => {
+  function setNodeRule(f: ReturnType<typeof setupWorld>, nodeRule: string, expectedVersion = 1) {
     const orgCmd = organizationHandlers();
-    const nodeRule = '【业务规则-ORG1-唯一】外发数据必须附带原始单号与来源。';
-
-    // 1. Set rules on the node.
-    const setRule = execute(
+    const res = execute(
       f.writer,
       {
         protocolMajor: 1,
-        commandId: 'node-rule-1',
+        commandId: `node-rule-${expectedVersion}`,
         method: 'organization.reviseSettings',
         target: f.world,
-        expectedVersion: 1,
+        expectedVersion,
         params: {
           subject: { kind: 'node', id: f.businessNodeId },
           settings: { rules: nodeRule },
@@ -281,9 +277,79 @@ describe('Task-org1 engine proofs (#20 & #22)', () => {
       owner,
       orgCmd['organization.reviseSettings'],
     );
-    expect(setRule).toMatchObject({ status: 'applied', result: { version: 2 } });
+    expect(res).toMatchObject({ status: 'applied', result: { version: expectedVersion + 1 } });
+    return res;
+  }
 
-    // 2. Spawn a temporary Worker under the same node (by leader session).
+  function makeMcpCaller(f: ReturnType<typeof setupWorld>) {
+    const mutations = { ...f.mutations, ...accountHandlers({}) };
+    type Handler = (wire: WireCommandEnvelope, caller: ReturnType<typeof sessionCaller>) => Promise<unknown>;
+    const handlers = new Map<string, Handler>(
+      Object.entries(mutations).map(([method, h]) => [method, async (wire, c) => execute(f.writer, wire, c, h)]),
+    );
+    for (const method of ['revisions.list', 'revisions.read']) {
+      handlers.set(method, async (request, c) => readWorldView(f.db, f.reader, { request, caller: c, trustedOwner: false }));
+    }
+    const tools = createSessionTools(groups, handlers);
+    const rawToken = f.asRole(f.raw, f.worldScope, 'raw');
+    let rpcSeq = 0;
+    return async (name: string, args: object, expectError = false) => {
+      const id = ++rpcSeq;
+      const body = JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } });
+      const http = `POST /${rawToken.secret} HTTP/1.1\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`;
+      const encoded = await sessionHttpReply(
+        tools,
+        { bytesBase64: Buffer.from(http).toString('base64'), commandId: 'mcp-' + id },
+        path => f.sessions.authenticate(sessionDigest(path), instance),
+      );
+      const [, json] = Buffer.from(encoded, 'base64').toString().split('\r\n\r\n');
+      const result = JSON.parse(json!).result as { isError?: boolean; content: Array<{ text: string }> };
+      const payload = JSON.parse(result.content[0]!.text) as Record<string, unknown>;
+      expect(Boolean(result.isError), JSON.stringify(payload)).toBe(expectError);
+      return payload;
+    };
+  }
+
+  function resolveViaMailAndWorkDir(f: ReturnType<typeof setupWorld>, tag: string): WorkspaceRef {
+    f.db.prepare("DELETE FROM current_rows WHERE domain LIKE 'conversations.%' OR domain LIKE 'wakeups.%'").run();
+    expect(
+      execute(
+        f.writer,
+        {
+          protocolMajor: 1,
+          commandId: 'send-' + tag,
+          method: 'conversation.send',
+          target: f.world,
+          params: {
+            ...f.businessScope,
+            recipients: [f.leader],
+            conversationId: `owner/${f.leader.roleId}`,
+            messageId: 'm-' + tag,
+            body: '请确认当前默认工作目录。',
+          },
+        },
+        owner,
+        f.mail('conversation.send'),
+      ).status,
+    ).toBe('received');
+    let workDir!: WorkspaceRef;
+    let mailDir!: WorkspaceRef;
+    f.writer.commit({ protocolMajor: 1, commandId: 'probe-' + tag, method: 'organization.read', target: f.world, params: {} }, owner, wtx => {
+      workDir = workDirectory(wtx, f.businessScope, f.leader).workspace;
+      const mailSel = nextMailSelection(f.db, wtx, f.leader)!;
+      mailDir = settingsFor(wtx, f.leader, mailSel).workspace;
+      return { commandId: 'probe-' + tag, status: 'applied', commitSequence: wtx.commitSequence, result: {} };
+    });
+    expect(mailDir).toEqual(workDir);
+    return workDir;
+  }
+
+  it('injects node rules once for node roles and temp workers while isolating world roles and ignoring stale role rules', () => {
+    const f = setupWorld('rules-inject');
+    const orgCmd = organizationHandlers();
+    const nodeRule = '【业务规则-ORG1-唯一】外发数据必须附带原始单号与来源。';
+    setNodeRule(f, nodeRule);
+
     const leaderToken = f.asRole(f.leader, f.businessScope, 'leader');
     const leaderCaller = sessionCaller(leaderToken.session);
     const spawnRes = f.exec(
@@ -302,7 +368,6 @@ describe('Task-org1 engine proofs (#20 & #22)', () => {
     expect(spawnRes, JSON.stringify(spawnRes)).toMatchObject({ status: 'applied' });
     const tempWorker = spawnedWorkerRole(spawnRes);
 
-    // 3. Create a world-scoped role to confirm business node rules do NOT leak across scope.
     const createWorldRole = execute(
       f.writer,
       {
@@ -324,7 +389,6 @@ describe('Task-org1 engine proofs (#20 & #22)', () => {
     expect(createWorldRole.status).toBe('applied');
     const worldRole = f.roleAddr(createdSubjectId(createWorldRole));
 
-    // 4. Verify Leader, PM, Worker, and spawned temp Worker all get node businessRules EXACTLY ONCE via settingsFor AND conversation.send -> nextMailSelection -> settingsFor; world-scoped role gets 0 copies.
     const checkPromptCount = (role: RoleAddress, scope: ExecutionScope, expectedCount: number, tag: string) => {
       let seenInput: ReturnType<typeof settingsFor> | undefined;
       f.writer.commit({ protocolMajor: 1, commandId: 'read-' + tag, method: 'organization.reviseSettings', target: f.world, params: {} }, owner, rtx => {
@@ -369,7 +433,6 @@ describe('Task-org1 engine proofs (#20 & #22)', () => {
     checkPromptCount(tempWorker, f.businessScope, 1, 'temp-worker');
     checkPromptCount(worldRole, f.worldScope, 0, 'world-role');
 
-    // 5. Verify stale legacy role settings.businessRules (even if manually seeded in row) is never read by role-input.ts.
     const leaderRoleRef = organizationRef({ kind: 'role', id: f.leader.roleId });
     const prevLeaderRow = f.reader.readRow(leaderRoleRef)!;
     const prevLeaderOrg = prevLeaderRow.value.organization as { settings?: Record<string, unknown>; [k: string]: unknown };
@@ -387,10 +450,14 @@ describe('Task-org1 engine proofs (#20 & #22)', () => {
       put(wtx, leaderRoleRef, prevLeaderRow.value);
       return { commandId: 'seed-stale-role-rule', status: 'applied', commitSequence: wtx.commitSequence, result: {} };
     });
+  });
 
-    // 6. Direct command handler checks (bypassing AJV): role businessRules rejected, node non-businessRules rejected, world reviseSettings rejected, bad restoreVersion rejected.
+  it('rejects role rules, disallowed node or world settings, and restores carrying rules in command handlers', () => {
+    const f = setupWorld('rules-handlers');
+    const orgCmd = organizationHandlers();
+    setNodeRule(f, '【业务规则-ORG1-唯一】外发数据必须附带原始单号与来源。');
     const leaderVer = () => organizationObject(f.reader, { kind: 'role', id: f.leader.roleId })!.version;
-    const beforeSeq = f.commitSeq();
+
     expect(
       execute(
         f.writer,
@@ -445,6 +512,7 @@ describe('Task-org1 engine proofs (#20 & #22)', () => {
       status: 'failed',
       error: { code: 'INVALID_ARGUMENT', location: 'params.subject' },
     });
+
     f.writer.commit({ protocolMajor: 1, commandId: 'seed-bad-rev', method: 'organization.reviseSettings', target: f.world, params: {} }, owner, wtx => {
       put(wtx, revisionRef({ kind: 'role', id: f.leader.roleId }, 99), {
         state: {
@@ -486,35 +554,14 @@ describe('Task-org1 engine proofs (#20 & #22)', () => {
       error: { code: 'INVALID_ARGUMENT', location: 'params.restoreVersion.rules' },
     });
     expect(f.commitSeq()).toBe(seqBeforeRestore);
-    expect(beforeSeq).toBeLessThan(seqBeforeRestore);
+  });
 
-    // 7. MCP public entrypoint verification: rejects role businessRules (standalone & mixed) with /params/settings/businessRules & zero DB writes; node update with office preserves params.changes.office hint.
-    const mutations = { ...f.mutations, ...accountHandlers({}) };
-    type Handler = (wire: WireCommandEnvelope, caller: ReturnType<typeof sessionCaller>) => Promise<unknown>;
-    const handlers = new Map<string, Handler>(
-      Object.entries(mutations).map(([method, h]) => [method, async (wire, c) => execute(f.writer, wire, c, h)]),
-    );
-    for (const method of ['revisions.list', 'revisions.read']) {
-      handlers.set(method, async (request, c) => readWorldView(f.db, f.reader, { request, caller: c, trustedOwner: false }));
-    }
-    const tools = createSessionTools(groups, handlers);
-    const rawToken = f.asRole(f.raw, f.worldScope, 'raw');
-    let rpcSeq = 0;
-    const mcpCall = async (name: string, args: object, expectError = false) => {
-      const id = ++rpcSeq;
-      const body = JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } });
-      const http = `POST /${rawToken.secret} HTTP/1.1\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`;
-      const encoded = await sessionHttpReply(
-        tools,
-        { bytesBase64: Buffer.from(http).toString('base64'), commandId: 'mcp-' + id },
-        path => f.sessions.authenticate(sessionDigest(path), instance),
-      );
-      const [, json] = Buffer.from(encoded, 'base64').toString().split('\r\n\r\n');
-      const result = JSON.parse(json!).result as { isError?: boolean; content: Array<{ text: string }> };
-      const payload = JSON.parse(result.content[0]!.text) as Record<string, unknown>;
-      expect(Boolean(result.isError), JSON.stringify(payload)).toBe(expectError);
-      return payload;
-    };
+  it('validates rules, wrong-layer hints, non-directory nulls, and root clearing through MCP tools', async () => {
+    const f = setupWorld('rules-mcp');
+    const nodeRule = '【业务规则-ORG1-唯一】外发数据必须附带原始单号与来源。';
+    setNodeRule(f, nodeRule);
+    const mcpCall = makeMcpCaller(f);
+    const leaderVer = () => organizationObject(f.reader, { kind: 'role', id: f.leader.roleId })!.version;
 
     const mcpSeqBefore = f.commitSeq();
     for (const badField of ['rules', 'businessRules'] as const) {
@@ -556,7 +603,6 @@ describe('Task-org1 engine proofs (#20 & #22)', () => {
       hint: expect.stringContaining('changes.roots'),
     });
 
-    // MCP #22 proof: reject non-directory null (/params/changes/displayName) with zero DB writes, and allow clearing directory with null cleanly.
     const mcpUpdateSeqBefore = f.commitSeq();
     const mcpNonDirNull = await mcpCall(
       'organization_update',
@@ -590,62 +636,7 @@ describe('Task-org1 engine proofs (#20 & #22)', () => {
     expect('defaultRoot' in (roleRowAfterMcpClear.value.organization as { values: Record<string, unknown> }).values).toBe(false);
   });
 
-  it('#22 clears role defaultRoot, node roots, and world office with null, falls back layer by layer on both mail wake and assignments.dispatch, rejects non-directory nulls and wrong layers, and restores cleanly', async () => {
-    const f = setupWorld('dirs-22');
-    const nodeRoot = makeWorkspace('node-root-1');
-    const roleRoot = makeWorkspace('node-root-1', 'role-subdir');
-    const secondNodeRoot = makeWorkspace('second-node-root');
-
-    // Create a second node with its own roots so we prove world.office=null leaves other node-rooted scopes working.
-    const addNode2 = f.exec(
-      {
-        protocolMajor: 1,
-        commandId: 'add-node-2',
-        method: 'organization.create',
-        target: f.world,
-        params: {
-          kind: 'node',
-          id: 'biz-two',
-          displayName: '独立业务二',
-          nodeType: 'unit',
-          carriesBudget: true,
-          carriesCredentials: true,
-          executionScope: { scope: 'node', worldId: f.world.worldId, scopeId: 'biz-two' },
-          roots: { preferredRoot: secondNodeRoot, roots: [{ kind: 'folder', workspace: secondNodeRoot }] },
-        },
-      },
-    );
-    expect(addNode2.status).toBe('applied');
-    const node2Id = createdSubjectId(addNode2);
-    const node2Lead = f.exec(
-      {
-        protocolMajor: 1,
-        commandId: 'add-node2-lead',
-        method: 'organization.create',
-        target: f.world,
-        params: {
-          kind: 'role',
-          id: 'node2-leader',
-          displayName: '二组长',
-          executionScope: { scope: 'node', worldId: f.world.worldId, scopeId: node2Id },
-          responsibility: '二组执行',
-        },
-      },
-    );
-    expect(node2Lead.status).toBe('applied');
-    const node2LeadAddr = f.roleAddr(createdSubjectId(node2Lead));
-    f.writer.commit({ protocolMajor: 1, commandId: 'bind-n2-lead', method: 'organization.create', target: f.world, params: {} }, owner, tx => {
-      tx.apply(accountBindingChange({
-        role: node2LeadAddr,
-        scope: { scope: 'node', worldId: f.world.worldId, scopeId: node2Id },
-        version: 1,
-        occupancyGeneration: 0,
-        selection: { accountRef: f.accountRef, driverId: 'claude', model: f.model },
-      }));
-      return { commandId: 'bind-n2-lead', status: 'applied', commitSequence: tx.commitSequence, result: {} };
-    });
-
-    // Explicitly set node roots and role defaultRoot on businessNode + leader.
+  function configureNodeAndRoleRoots(f: ReturnType<typeof setupWorld>, nodeRoot: WorkspaceRef, roleRoot: WorkspaceRef) {
     expect(
       execute(
         f.writer,
@@ -683,48 +674,114 @@ describe('Task-org1 engine proofs (#20 & #22)', () => {
         f.mail('organization.update'),
       ),
     ).toMatchObject({ status: 'applied', result: { version: 2 } });
+  }
 
+  function clearDirectoryLayers(f: ReturnType<typeof setupWorld>) {
+    expect(
+      execute(
+        f.writer,
+        {
+          protocolMajor: 1,
+          commandId: 'clear-role-defaultRoot',
+          method: 'organization.update',
+          target: f.world,
+          expectedVersion: 2,
+          params: { subject: { kind: 'role', id: f.leader.roleId }, changes: { defaultRoot: null } },
+        },
+        owner,
+        f.mail('organization.update'),
+      ),
+    ).toMatchObject({ status: 'applied', result: { version: 3 } });
+
+    expect(
+      execute(
+        f.writer,
+        {
+          protocolMajor: 1,
+          commandId: 'clear-node-roots',
+          method: 'organization.update',
+          target: f.world,
+          expectedVersion: 2,
+          params: { subject: { kind: 'node', id: f.businessNodeId }, changes: { roots: null } },
+        },
+        owner,
+        f.mail('organization.update'),
+      ),
+    ).toMatchObject({ status: 'applied', result: { version: 3 } });
+
+    expect(
+      execute(
+        f.writer,
+        {
+          protocolMajor: 1,
+          commandId: 'clear-world-office',
+          method: 'organization.update',
+          target: f.world,
+          expectedVersion: 1,
+          params: { subject: { kind: 'world', id: f.world.worldId }, changes: { office: null } },
+        },
+        owner,
+        f.mail('organization.update'),
+      ),
+    ).toMatchObject({ status: 'applied', result: { version: 2 } });
+  }
+
+  it('falls back working directories from role defaultRoot to node roots to world office as layers are cleared', async () => {
+    const f = setupWorld('dirs-fallback');
+    const nodeRoot = makeWorkspace('node-root-1');
+    const roleRoot = makeWorkspace('node-root-1', 'role-subdir');
+    const secondNodeRoot = makeWorkspace('second-node-root');
+
+    const addNode2 = f.exec({
+      protocolMajor: 1,
+      commandId: 'add-node-2',
+      method: 'organization.create',
+      target: f.world,
+      params: {
+        kind: 'node',
+        id: 'biz-two',
+        displayName: '独立业务二',
+        nodeType: 'unit',
+        carriesBudget: true,
+        carriesCredentials: true,
+        executionScope: { scope: 'node', worldId: f.world.worldId, scopeId: 'biz-two' },
+        roots: { preferredRoot: secondNodeRoot, roots: [{ kind: 'folder', workspace: secondNodeRoot }] },
+      },
+    });
+    expect(addNode2.status).toBe('applied');
+    const node2Id = createdSubjectId(addNode2);
+    const node2Lead = f.exec({
+      protocolMajor: 1,
+      commandId: 'add-node2-lead',
+      method: 'organization.create',
+      target: f.world,
+      params: {
+        kind: 'role',
+        id: 'node2-leader',
+        displayName: '二组长',
+        executionScope: { scope: 'node', worldId: f.world.worldId, scopeId: node2Id },
+        responsibility: '二组执行',
+      },
+    });
+    expect(node2Lead.status).toBe('applied');
+    const node2LeadAddr = f.roleAddr(createdSubjectId(node2Lead));
+    f.writer.commit({ protocolMajor: 1, commandId: 'bind-n2-lead', method: 'organization.create', target: f.world, params: {} }, owner, tx => {
+      tx.apply(accountBindingChange({
+        role: node2LeadAddr,
+        scope: { scope: 'node', worldId: f.world.worldId, scopeId: node2Id },
+        version: 1,
+        occupancyGeneration: 0,
+        selection: { accountRef: f.accountRef, driverId: 'claude', model: f.model },
+      }));
+      return { commandId: 'bind-n2-lead', status: 'applied', commitSequence: tx.commitSequence, result: {} };
+    });
+
+    configureNodeAndRoleRoots(f, nodeRoot, roleRoot);
     const leaderSession = f.asRole(f.leader, f.businessScope, 'leader-dir');
     const leaderCaller = sessionCaller(leaderSession.session);
 
-    const resolveViaMailAndWorkDir = (tag: string): WorkspaceRef => {
-      f.db.prepare("DELETE FROM current_rows WHERE domain LIKE 'conversations.%' OR domain LIKE 'wakeups.%'").run();
-      expect(
-        execute(
-          f.writer,
-          {
-            protocolMajor: 1,
-            commandId: 'send-' + tag,
-            method: 'conversation.send',
-            target: f.world,
-            params: {
-              ...f.businessScope,
-              recipients: [f.leader],
-              conversationId: `owner/${f.leader.roleId}`,
-              messageId: 'm-' + tag,
-              body: '请确认当前默认工作目录。',
-            },
-          },
-          owner,
-          f.mail('conversation.send'),
-        ).status,
-      ).toBe('received');
-      let workDir!: WorkspaceRef;
-      let mailDir!: WorkspaceRef;
-      f.writer.commit({ protocolMajor: 1, commandId: 'probe-' + tag, method: 'organization.read', target: f.world, params: {} }, owner, wtx => {
-        workDir = workDirectory(wtx, f.businessScope, f.leader).workspace;
-        const mailSel = nextMailSelection(f.db, wtx, f.leader)!;
-        mailDir = settingsFor(wtx, f.leader, mailSel).workspace;
-        return { commandId: 'probe-' + tag, status: 'applied', commitSequence: wtx.commitSequence, result: {} };
-      });
-      expect(mailDir).toEqual(workDir);
-      return workDir;
-    };
+    expect(resolveViaMailAndWorkDir(f, '0-role')).toEqual(roleRoot);
 
-    // Level 3 active -> role.defaultRoot wins.
-    expect(resolveViaMailAndWorkDir('0-role')).toEqual(roleRoot);
-
-    // Clear 1: role.defaultRoot = null -> falls back to node.roots.preferredRoot.
     expect(
       execute(
         f.writer,
@@ -744,28 +801,17 @@ describe('Task-org1 engine proofs (#20 & #22)', () => {
     expect('defaultRoot' in roleRowAfterClear.value).toBe(false);
     expect('defaultRoot' in (roleRowAfterClear.value.organization as { values: Record<string, unknown> }).values).toBe(false);
     expect(organizationObject(f.reader, { kind: 'role', id: f.leader.roleId })?.values.defaultRoot).toBeUndefined();
-
-    expect(resolveViaMailAndWorkDir('1-node')).toEqual(nodeRoot);
+    expect(resolveViaMailAndWorkDir(f, '1-node')).toEqual(nodeRoot);
     expect(
-      f.exec(
-        {
-          protocolMajor: 1,
-          commandId: 'dispatch-node-root-ok',
-          method: 'assignments.dispatch',
-          target: f.leader,
-          params: {
-            offeredTo: f.pm,
-            workspace: nodeRoot,
-            conversationId: 'peer/leader-pm',
-            messageId: 'assign-1',
-            body: '在业务目录下执行。',
-          },
-        },
-        leaderCaller,
-      ).status,
+      f.exec({
+        protocolMajor: 1,
+        commandId: 'dispatch-node-root-ok',
+        method: 'assignments.dispatch',
+        target: f.leader,
+        params: { offeredTo: f.pm, workspace: nodeRoot, conversationId: 'peer/leader-pm', messageId: 'assign-1', body: '在业务目录下执行。' },
+      }, leaderCaller).status,
     ).toBe('applied');
 
-    // Clear 2: node.roots = null -> falls back to world.office!
     expect(
       execute(
         f.writer,
@@ -785,46 +831,26 @@ describe('Task-org1 engine proofs (#20 & #22)', () => {
     expect('roots' in nodeRowAfterClear.value).toBe(false);
     expect('roots' in (nodeRowAfterClear.value.organization as { values: Record<string, unknown> }).values).toBe(false);
     expect(organizationObject(f.reader, { kind: 'node', id: f.businessNodeId })?.values.roots).toBeUndefined();
-
-    expect(resolveViaMailAndWorkDir('2-office')).toEqual(f.office);
+    expect(resolveViaMailAndWorkDir(f, '2-office')).toEqual(f.office);
     expect(
-      f.exec(
-        {
-          protocolMajor: 1,
-          commandId: 'dispatch-old-noderoot-fail',
-          method: 'assignments.dispatch',
-          target: f.leader,
-          params: {
-            offeredTo: f.pm,
-            workspace: nodeRoot,
-            conversationId: 'peer/leader-pm',
-            messageId: 'assign-2-fail',
-            body: '尝试用已清除的业务目录派单。',
-          },
-        },
-        leaderCaller,
-      ),
+      f.exec({
+        protocolMajor: 1,
+        commandId: 'dispatch-old-noderoot-fail',
+        method: 'assignments.dispatch',
+        target: f.leader,
+        params: { offeredTo: f.pm, workspace: nodeRoot, conversationId: 'peer/leader-pm', messageId: 'assign-2-fail', body: '尝试用已清除的业务目录派单。' },
+      }, leaderCaller),
     ).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.workspace' } });
     expect(
-      f.exec(
-        {
-          protocolMajor: 1,
-          commandId: 'dispatch-office-fallback-ok',
-          method: 'assignments.dispatch',
-          target: f.leader,
-          params: {
-            offeredTo: f.pm,
-            workspace: f.office,
-            conversationId: 'peer/leader-pm',
-            messageId: 'assign-2-ok',
-            body: '回退到世界办公室派单。',
-          },
-        },
-        leaderCaller,
-      ).status,
+      f.exec({
+        protocolMajor: 1,
+        commandId: 'dispatch-office-fallback-ok',
+        method: 'assignments.dispatch',
+        target: f.leader,
+        params: { offeredTo: f.pm, workspace: f.office, conversationId: 'peer/leader-pm', messageId: 'assign-2-ok', body: '回退到世界办公室派单。' },
+      }, leaderCaller).status,
     ).toBe('applied');
 
-    // Clear 3: world.office = null -> workDirectory & settingsFor fail params.workspace; organization.read succeeds with omitted workspace; node2 with own roots still works!
     expect(
       execute(
         f.writer,
@@ -852,69 +878,51 @@ describe('Task-org1 engine proofs (#20 & #22)', () => {
     expect('workspace' in roster!).toBe(false);
 
     f.writer.commit({ protocolMajor: 1, commandId: 'probe-3-empty', method: 'organization.read', target: f.world, params: {} }, owner, wtx => {
-      expect(() => workDirectory(wtx, f.businessScope, f.leader)).toThrow(
-        expect.objectContaining({ code: 'INVALID_ARGUMENT', location: 'params.workspace' }),
-      );
-      expect(() => settingsFor(wtx, f.leader, { scope: f.businessScope })).toThrow(
-        expect.objectContaining({ code: 'INVALID_ARGUMENT', location: 'params.workspace' }),
-      );
+      expect(() => workDirectory(wtx, f.businessScope, f.leader)).toThrow(expect.objectContaining({ code: 'INVALID_ARGUMENT', location: 'params.workspace' }));
+      expect(() => settingsFor(wtx, f.leader, { scope: f.businessScope })).toThrow(expect.objectContaining({ code: 'INVALID_ARGUMENT', location: 'params.workspace' }));
       expect(workDirectory(wtx, { scope: 'node', worldId: f.world.worldId, scopeId: node2Id }, node2LeadAddr).workspace).toEqual(secondNodeRoot);
       return { commandId: 'probe-3-empty', status: 'applied', commitSequence: wtx.commitSequence, result: {} };
     });
 
     expect(
-      f.exec(
-        {
-          protocolMajor: 1,
-          commandId: 'dispatch-office-cleared-fail',
-          method: 'assignments.dispatch',
-          target: f.leader,
-          params: {
-            offeredTo: f.pm,
-            workspace: f.office,
-            conversationId: 'peer/leader-pm',
-            messageId: 'assign-3-fail',
-            body: '办公室已清除，应拒。',
-          },
-        },
-        leaderCaller,
-      ),
+      f.exec({
+        protocolMajor: 1,
+        commandId: 'dispatch-office-cleared-fail',
+        method: 'assignments.dispatch',
+        target: f.leader,
+        params: { offeredTo: f.pm, workspace: f.office, conversationId: 'peer/leader-pm', messageId: 'assign-3-fail', body: '办公室已清除，应拒。' },
+      }, leaderCaller),
     ).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.workspace' } });
 
     const node2Session = f.asRole(node2LeadAddr, { scope: 'node', worldId: f.world.worldId, scopeId: node2Id }, 'n2lead');
     const node2Caller = sessionCaller(node2Session.session);
-    const spawnInNode2 = f.exec(
-      {
-        protocolMajor: 1,
-        commandId: 'spawn-n2-worker',
-        method: 'organization.spawnWorker',
-        target: node2LeadAddr,
-        params: { displayName: '二组专员', baseRoleId: f.worker.roleId },
-      },
-      node2Caller,
-    );
+    const spawnInNode2 = f.exec({
+      protocolMajor: 1,
+      commandId: 'spawn-n2-worker',
+      method: 'organization.spawnWorker',
+      target: node2LeadAddr,
+      params: { displayName: '二组专员', baseRoleId: f.worker.roleId },
+    }, node2Caller);
     expect(spawnInNode2, JSON.stringify(spawnInNode2)).toMatchObject({ status: 'applied' });
     const node2Worker = spawnedWorkerRole(spawnInNode2);
     expect(
-      f.exec(
-        {
-          protocolMajor: 1,
-          commandId: 'dispatch-node2-ok',
-          method: 'assignments.dispatch',
-          target: node2LeadAddr,
-          params: {
-            offeredTo: node2Worker,
-            workspace: secondNodeRoot,
-            conversationId: 'peer/n2-lead-w',
-            messageId: 'assign-n2-ok',
-            body: '二组自有 roots 照常派单。',
-          },
-        },
-        node2Caller,
-      ).status,
+      f.exec({
+        protocolMajor: 1,
+        commandId: 'dispatch-node2-ok',
+        method: 'assignments.dispatch',
+        target: node2LeadAddr,
+        params: { offeredTo: node2Worker, workspace: secondNodeRoot, conversationId: 'peer/n2-lead-w', messageId: 'assign-n2-ok', body: '二组自有 roots 照常派单。' },
+      }, node2Caller).status,
     ).toBe('applied');
+  });
 
-    // Non-directory nulls & wrong-layer directory fields rejected cleanly without commit.
+  it('rejects null on non-directory fields and wrong-layer directory updates without committing', () => {
+    const f = setupWorld('dirs-reject');
+    const nodeRoot = makeWorkspace('node-root-1');
+    const roleRoot = makeWorkspace('node-root-1', 'role-subdir');
+    configureNodeAndRoleRoots(f, nodeRoot, roleRoot);
+    clearDirectoryLayers(f);
+
     const seqBeforeRejects = f.commitSeq();
     for (const key of ['displayName', 'responsibility', 'permissionTags', 'executionScope', 'relations']) {
       expect(
@@ -959,8 +967,15 @@ describe('Task-org1 engine proofs (#20 & #22)', () => {
       ).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.changes.' + field } });
     }
     expect(f.commitSeq()).toBe(seqBeforeRejects);
+  });
 
-    // Revision history records the clear cleanly with NO null stored, and restoreVersion brings back each layer & dispatch!
+  it('records cleared directory fields cleanly in revisions and restores directory dispatch layer by layer', async () => {
+    const f = setupWorld('dirs-restore');
+    const nodeRoot = makeWorkspace('node-root-1');
+    const roleRoot = makeWorkspace('node-root-1', 'role-subdir');
+    configureNodeAndRoleRoots(f, nodeRoot, roleRoot);
+    clearDirectoryLayers(f);
+
     const listRevs = (subject: { kind: 'world' | 'node' | 'role'; id: string }): RevisionList =>
       organizationRevisionReaders['revisions.list'](
         f.reader,
@@ -977,33 +992,26 @@ describe('Task-org1 engine proofs (#20 & #22)', () => {
       );
 
     expect(listRevs({ kind: 'role', id: f.leader.roleId }).revisions[0]).toMatchObject({
-      version: 3,
-      previousVersion: 2,
-      changedFields: ['defaultRoot'],
-      author: { kind: 'owner', subjectId: 'boss' },
+      version: 3, previousVersion: 2, changedFields: ['defaultRoot'], author: { kind: 'owner', subjectId: 'boss' },
     });
     expect(readRev({ kind: 'role', id: f.leader.roleId }, 2).state.values.defaultRoot).toEqual(roleRoot);
-    const revRoleClear = readRev({ kind: 'role', id: f.leader.roleId }, 3);
-    expect('defaultRoot' in revRoleClear.state.values).toBe(false);
+    expect('defaultRoot' in readRev({ kind: 'role', id: f.leader.roleId }, 3).state.values).toBe(false);
 
     expect(listRevs({ kind: 'node', id: f.businessNodeId }).revisions[0]).toMatchObject({
-      version: 3,
-      previousVersion: 2,
-      changedFields: ['roots'],
-      author: { kind: 'owner', subjectId: 'boss' },
+      version: 3, previousVersion: 2, changedFields: ['roots'], author: { kind: 'owner', subjectId: 'boss' },
     });
     expect('roots' in readRev({ kind: 'node', id: f.businessNodeId }, 3).state.values).toBe(false);
 
     expect(listRevs({ kind: 'world', id: f.world.worldId }).revisions[0]).toMatchObject({
-      version: 2,
-      previousVersion: 1,
-      changedFields: ['office'],
-      author: { kind: 'owner', subjectId: 'boss' },
+      version: 2, previousVersion: 1, changedFields: ['office'], author: { kind: 'owner', subjectId: 'boss' },
     });
     expect(readRev({ kind: 'world', id: f.world.worldId }, 1).state.values.office).toEqual(f.office);
     expect('office' in readRev({ kind: 'world', id: f.world.worldId }, 2).state.values).toBe(false);
 
-    // Restore world office (v1), node roots (v2), role defaultRoot (v2) step by step!
+    const snapReader = snapshotReader(f.db);
+    const leaderSession = f.asRole(f.leader, f.businessScope, 'leader-dir');
+    const leaderCaller = sessionCaller(leaderSession.session);
+
     expect(
       execute(
         f.writer,
@@ -1021,7 +1029,7 @@ describe('Task-org1 engine proofs (#20 & #22)', () => {
     ).toMatchObject({ status: 'applied', result: { version: 3, restoredFrom: 1 } });
     const restoredRoster = await readRoster(f.world, { read: async query => snapReader(query ?? {}) });
     expect(restoredRoster?.workspace).toEqual(f.office);
-    expect(resolveViaMailAndWorkDir('4-restored-office')).toEqual(f.office);
+    expect(resolveViaMailAndWorkDir(f, '4-restored-office')).toEqual(f.office);
 
     expect(
       execute(
@@ -1039,22 +1047,13 @@ describe('Task-org1 engine proofs (#20 & #22)', () => {
       ),
     ).toMatchObject({ status: 'applied', result: { version: 4, restoredFrom: 2 } });
     expect(
-      f.exec(
-        {
-          protocolMajor: 1,
-          commandId: 'dispatch-restored-noderoot-ok',
-          method: 'assignments.dispatch',
-          target: f.leader,
-          params: {
-            offeredTo: f.pm,
-            workspace: nodeRoot,
-            conversationId: 'peer/leader-pm',
-            messageId: 'assign-4-restored-ok',
-            body: '节点根目录恢复后派单恢复。',
-          },
-        },
-        leaderCaller,
-      ).status,
+      f.exec({
+        protocolMajor: 1,
+        commandId: 'dispatch-restored-noderoot-ok',
+        method: 'assignments.dispatch',
+        target: f.leader,
+        params: { offeredTo: f.pm, workspace: nodeRoot, conversationId: 'peer/leader-pm', messageId: 'assign-4-restored-ok', body: '节点根目录恢复后派单恢复。' },
+      }, leaderCaller).status,
     ).toBe('applied');
 
     expect(
@@ -1072,6 +1071,6 @@ describe('Task-org1 engine proofs (#20 & #22)', () => {
         f.mail('organization.update'),
       ),
     ).toMatchObject({ status: 'applied', result: { version: 4, restoredFrom: 2 } });
-    expect(resolveViaMailAndWorkDir('5-restored-role')).toEqual(roleRoot);
+    expect(resolveViaMailAndWorkDir(f, '5-restored-role')).toEqual(roleRoot);
   });
 });

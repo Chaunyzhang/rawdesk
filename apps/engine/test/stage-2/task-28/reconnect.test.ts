@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it, vi } from 'vitest';
+import { expect, it } from 'vitest';
 import type { DriverCheckpoint, FormPending, SubagentReport } from '@rawdesk/contracts/driver';
 import type { TreeIdentityReport } from '@rawdesk/contracts/tree';
 import { beginRoundReconnect, confirmRoundReconnect, requireReconnectedReport } from '../../../src/execution/dispatch.js';
@@ -57,7 +57,9 @@ it('drains host 2 observations on host 3, retains the original child, and addres
     const next = await load();
     expect(next.snapshot().extraReports).toHaveLength(2);
     const engine = new EngineLink(next, host3.driverLaunchId, async () => ({ ...third.local, engineLaunchId: third.engineLaunchId }), () => true);
+    const drained = Promise.withResolvers<void>();
     await engine.handshake({ ...third, generation: third.connectionGeneration,
+      drained() { drained.resolve(); },
       async deliver(report: DriverCheckpoint | FormPending | SubagentReport) {
         if (report.kind === 'driver.checkpoint') {
           f.write(tx => confirmRoundReconnect(tx, id, third, { ...original, activeRound: round, header: request.header, challenge: request.challenge }, report));
@@ -67,7 +69,8 @@ it('drains host 2 observations on host 3, retains the original child, and addres
         else { start = report; f.write(tx => ingestSubagentReport(f.db, tx, f.budget, third, tree, report)); }
       } }, { kind: 'driver.handshake', tree, challenge: request.challenge, header: request.header },
     { permissionReply: false, formReply: false, interrupt: false, intervene: false, stopSubagent: false, accountProbe: false, accountIdentityAnchor: false });
-    await vi.waitFor(() => expect(next.snapshot().extraReports).toHaveLength(0), { timeout: 5000 });
+    await drained.promise;
+    expect(next.snapshot().extraReports).toHaveLength(0);
     engine.release();
     expect(queued.session).toEqual(host2);
     expect(start.session).toEqual(host2);

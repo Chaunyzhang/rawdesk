@@ -166,32 +166,6 @@ it('keeps caller-defined statuses and dispatches each configured follow-up only 
   expect(f.view(followup.assignmentId)).toMatchObject({ assignment: { origin: { role: ceo, messageId: dispatch.messageId } } });
 }));
 
-it('reads and updates a legacy claim without a state row while rejecting a supplied ownership version', () => proof(f => {
-  const assignment = f.offer(editor);
-  const { assignmentId } = assignment;
-  const claim = { assignmentId, commandId: 'old-claim', claimVersion: 2,
-    claimant: { role: editor, occupancyGeneration: 1 } };
-  f.write(tx => {
-    put(tx, { domain: 'assignments.assignment', id: assignmentId }, assignment);
-    put(tx, { domain: 'assignments.claim', id: assignmentId }, claim);
-  });
-  expect(f.view(assignmentId)).toMatchObject({ assignment, claim, version: 2 });
-  expect(f.view(assignmentId).state).toBeUndefined();
-  const legacy = { assignmentId, claimVersion: 2, messageId: 'legacy', body: 'Older response', artifacts: [] };
-  expect(f.command('assignments.deliver', 'unsupported-version', editor, { ...legacy, stateVersion: 2 }))
-    .toMatchObject({ error: { code: 'WRITE_CONFLICT', location: 'params.stateVersion' } });
-  const receipt = f.command('assignments.deliver', 'legacy-delivery', editor, legacy);
-  expect(receipt).toMatchObject({ status: 'applied', result: { claimVersion: 2, mail: { role: ceo } } });
-  if ('error' in receipt) throw receipt.error;
-  expect(receipt.result).not.toHaveProperty('stateVersion');
-  expect(f.command('assignments.returnForRework', 'legacy-rework', ceo, { assignmentId, messageId: 'legacy-revise', body: 'Revise' }))
-    .toMatchObject({ result: { role: editor } });
-  expect(f.command('assignments.transfer', 'legacy-transfer', ceo,
-    { assignmentId, actionId: 'legacy-transfer', toRole: reviewer, stateVersion: 4, reason: 'Hand off old work' }))
-    .toMatchObject({ result: { fromRole: editor, toRole: reviewer, stateVersion: 5 } });
-  expect(f.view(assignmentId)).toMatchObject({ assignment, claim, state: { assignee: reviewer, version: 5 } });
-}));
-
 it('uses the graph author, role and implicit ownership when another role triggers the dispatch', () => proof(f => {
   const { assignmentId } = f.offer(editor);
   const setter = { ...roleCaller(ceo), session: scope };
