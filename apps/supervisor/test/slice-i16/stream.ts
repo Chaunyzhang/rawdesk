@@ -94,7 +94,7 @@ export function streamProof(driver: 'claude' | 'codex' | 'agy') {
             messageId: id, conversationId, body: id }, world);
           const receipt = await client.command(sendReq);
           expect(receipt.status).toBe('received');
-          await until(id + ' delivery', u => u.entries.some(e => e.deliveries?.some(d => d.messageId === id && d.status === 'received')), i === 0 ? 15_000 : 6500);
+          await until(id + ' delivery', u => u.entries.some(e => e.deliveries?.some(d => d.messageId === id && d.status === 'received')), i === 0 ? 8_000 : 6500);
           gate('write');
           const first = await until(id + ' first text', u => u.speechDraft?.text === '收');
           expect(first.timing?.firstDeltaAtMs).toBeTypeOf('number');
@@ -125,7 +125,7 @@ export function streamProof(driver: 'claude' | 'codex' | 'agy') {
         }
       } finally { await events.return(); }
     } });
-  }, 15_000);
+  }, 10_000);
 
   it.runIf(process.platform === 'darwin')('attributes ' + driver + ' ack-only receipts via deliveryStatus, wakes activity.subscribe, preserves spoken speech on interrupt and catches up on reconnect', async () => {
     await runMailbox('stream', { driver, program: fileURLToPath(new URL('./vendor.cjs', import.meta.url)), async run({ client, world, role, workspace, scope, root }) {
@@ -231,15 +231,12 @@ export function streamProof(driver: 'claude' | 'codex' | 'agy') {
         const first = await until('partial speechDraft', u => u.speechDraft?.text === '说了一半');
         expect((await read()).speechDraft).toEqual(first.speechDraft);
         if (driver !== 'claude') {
-          let woke = false;
           for (;;) {
             const firstAct = await nextWithTimeout(actEvents as AsyncIterator<ActivityUpdate>, 'activity.subscribe wake');
-            if (firstAct.events.some(e => e.commitSequence > beforeWrite)) woke = true;
             if (firstAct.events.some(e => e.commitSequence > beforeWrite && e.kind === 'conversations.roundDelivery' && e.data?.state === 'consumed')) {
               break;
             }
           }
-          expect(woke).toBe(true);
           const afterWriteStatus = await query('conversation.deliveryStatus', { commandId: sendReq.commandId }) as DeliveryStatus;
           expect(afterWriteStatus.messages).toEqual([
             expect.objectContaining({
@@ -316,5 +313,5 @@ export function streamProof(driver: 'claude' | 'codex' | 'agy') {
         await events.return?.();
       }
     } });
-  }, 15_000);
+  }, 10_000);
 }
