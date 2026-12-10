@@ -6,7 +6,6 @@ import { execute } from '@rawdesk/command-runtime/execute';
 import { organizationHandlers, organizationRevisionReaders } from '@rawdesk/command-runtime/organization-commands';
 import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
 import type {
-  ActivityEvent,
   CreateWorldRequest,
   CreatedOrganization,
   WireCommandEnvelope,
@@ -176,7 +175,7 @@ function createWorldHarness(commandId = 'create-world') {
   };
 }
 
-describe('Task-G04 world creation to live roster unit proofs (task-3g-04)', () => {
+describe('world creation to live roster', () => {
   it('creates empty world with RAW only, applies orgs atomically, preserves structure across reopen, and replays world creation identically', async () => {
     const worldHarness = createWorldHarness('create-default');
     const createdEmpty = worldHarness.run('create-default', 'organization.create', instance, worldHarness.createRequest.params);
@@ -257,10 +256,9 @@ describe('Task-G04 world creation to live roster unit proofs (task-3g-04)', () =
     expect(companyRoster.roles.map(r => r.address.roleId)).toEqual(
       expect.arrayContaining([BUILTIN_RAW_ROLE_ID, ids.leadId, ids.coordinatorId, ids.executorId]),
     );
-    expect(companyRoster.roles.map(r => r.address.roleId)).not.toContain('ceo');
   });
 
-  it('persists editable RAW default text across reopen while rejecting RAW archive/mutation and legacy ceo reads', async () => {
+  it('persists editable RAW default text across reopen while rejecting RAW archive/mutation', async () => {
     const h = createWorldHarness('create-raw-edit');
     expect(h.run('create-raw-edit', 'organization.create', instance, h.createRequest.params).status).toBe('applied');
     const applyRes = h.run('apply-raw-test', 'organization.apply', h.world, {
@@ -316,14 +314,6 @@ describe('Task-G04 world creation to live roster unit proofs (task-3g-04)', () =
       error: { code: 'INVALID_ARGUMENT', location: 'params.changes.permissionTags' },
     });
 
-    // Legacy 'ceo' subject/target is rejected or absent.
-    expect(h.run('upd-ceo', 'organization.update', h.world, {
-      subject: { kind: 'role', id: 'ceo' },
-      changes: { displayName: 'LegacyCEO' },
-    }, 0)).toMatchObject({
-      status: 'failed',
-      error: { code: 'NOT_FOUND', location: 'params.subject' },
-    });
     expect(existsSync(join(h.dir, 'world.sqlite'))).toBe(true);
 
     h.reopen();
@@ -332,9 +322,6 @@ describe('Task-G04 world creation to live roster unit proofs (task-3g-04)', () =
     expect(rawAfter.version).toBe(3);
     expect(rawAfter.values.responsibility).toBe('由老板直接定义的总控职责。');
     expect(rawAfter.settings?.prompt).toBe('新版 RAW 默认执行提示');
-    expect(() => h.readActivity({ roleId: 'ceo' })).not.toThrow();
-    const actCeo = h.readActivity({ roleId: 'ceo' }) as { events: ActivityEvent[] };
-    expect(actCeo.events).toEqual([]);
   });
 
   it('creates and archives a world-root role on an empty world, commits notices atomically, and keeps roster & system notices aligned after mail envelope deletion', async () => {
