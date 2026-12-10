@@ -307,7 +307,8 @@
         "soul": {"type": "string"},
         "permissionTags": {"type": "array", "items": {"type": "string", "minLength": 1}},
         "terminal": {"type": "boolean"},
-        "defaultHelperRole": {"$ref": "#/definitions/ApplyRef"}
+        "defaultHelperRole": {"$ref": "#/definitions/ApplyRef"},
+        "upfrontTools": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true}
       },
       "required": ["op", "key", "org", "displayName", "executionScope", "responsibility", "prompt"]
     },
@@ -378,6 +379,7 @@
         "responsibility": {"type": "string"},
         "permissionTags": {"type": "array", "items": {"type": "string", "minLength": 1}},
         "defaultHelperRoleId": {"type": "string", "minLength": 1},
+        "upfrontTools": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
         "roots": {"$ref": "#/definitions/WorkspaceRoots"},
         "defaultRoot": {"$ref": "base.json#/definitions/WorkspaceRef"},
         "selection": {"$ref": "base.json#/definitions/HarnessSelection"}
@@ -394,7 +396,8 @@
               "anyOf": [
                 {"required": ["permissionTags"]},
                 {"required": ["defaultRoot"]},
-                {"required": ["defaultHelperRoleId"]}
+                {"required": ["defaultHelperRoleId"]},
+                {"required": ["upfrontTools"]}
               ]
             }
           }
@@ -507,7 +510,8 @@
         "defaultHelperRoleId": {"type": "string", "minLength": 1},
         "configurations": {"type": "array", "items": {"$ref": "#/definitions/NamedConfiguration"}},
         "selectedConfiguration": {"type": "string", "minLength": 1},
-        "skills": {"type": "array", "items": {"$ref": "#/definitions/SkillRef"}, "uniqueItems": true}
+        "skills": {"type": "array", "items": {"$ref": "#/definitions/SkillRef"}, "uniqueItems": true},
+        "upfrontTools": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true}
       },
       "minProperties": 1
     },
@@ -532,7 +536,8 @@
         "rules": {"type": "string"},
         "configurations": {"type": "array", "items": {"$ref": "#/definitions/NamedConfiguration"}},
         "selectedConfiguration": {"type": "string", "minLength": 1},
-        "skills": {"type": "array", "items": {"$ref": "#/definitions/SkillRef"}, "uniqueItems": true}
+        "skills": {"type": "array", "items": {"$ref": "#/definitions/SkillRef"}, "uniqueItems": true},
+        "upfrontTools": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true}
       },
       "minProperties": 1
     },

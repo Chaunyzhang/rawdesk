@@ -21,6 +21,7 @@ import type {
   WorkspaceRoots,
 } from '@rawdesk/contracts/organization';
 import { organizationObject, organizationRef, type OrganizationReader } from './relations.js';
+import { invalidUpfrontTools } from './settings.js';
 
 export const BUILTIN_RAW_ROLE_ID = 'raw';
 export const BUILTIN_RAW_DISPLAY_NAME = 'RAW';
@@ -39,6 +40,38 @@ export const BUILTIN_RAW_DEFAULT_PROMPT = [
 
 export const BUILTIN_RAW_EMPTY_WORLD_PROMPT =
   '世界里还没有组织时，先告诉老板这个世界现在只有你；老板可以点「＋」选模板建组织，也可以直接告诉你想建什么，你用模板工具来建。';
+
+// Engine-defined upfront MCP tool lists (discovery tools are added at the MCP session layer).
+export const BUILTIN_COMMON_UPFRONT_TOOLS = [
+  'conversation_send',
+  'conversation_read',
+  'inbox_ask',
+  'assignments_deliver',
+  'assignments_read',
+  'memory_graph',
+  'activity_query',
+] as const;
+
+export const BUILTIN_RAW_UPFRONT_TOOLS = [
+  ...BUILTIN_COMMON_UPFRONT_TOOLS,
+  'organization_read',
+  'organization_create',
+  'organization_update',
+  'occupancy_select_agent',
+  'occupancy_replace',
+  'occupancy_reset',
+  'agents_list',
+  'budget_read',
+  'inbox_list',
+  'inbox_read',
+  'assignments_dispatch',
+  'assignments_delegate',
+] as const;
+
+export function resolveRoleUpfrontTools(settings?: Pick<RoleSettings, 'upfrontTools'>): string[] {
+  if (settings?.upfrontTools !== undefined) return [...new Set(settings.upfrontTools)];
+  return [...BUILTIN_COMMON_UPFRONT_TOOLS];
+}
 
 export type WorldRowWrite = {
   ref: { domain: string; id: string };
@@ -281,7 +314,7 @@ export function createEmptyWorld(
   const rawRole = buildRoleStorageRow(world, BUILTIN_RAW_ROLE_ID, BUILTIN_RAW_DISPLAY_NAME,
     { scope: 'world', worldId: world.worldId }, {
       responsibility: BUILTIN_RAW_DEFAULT_RESPONSIBILITY,
-      settings: { prompt: BUILTIN_RAW_DEFAULT_PROMPT },
+      settings: { prompt: BUILTIN_RAW_DEFAULT_PROMPT, upfrontTools: [...BUILTIN_RAW_UPFRONT_TOOLS] },
       builtin: true,
     });
 
@@ -425,6 +458,9 @@ export function stampCreatedMember(tx: OrganizationReader, input: CreateMemberPa
     if (input.defaultHelperRoleId !== undefined) {
       throw organizationError('INVALID_ARGUMENT', 'params.defaultHelperRoleId', 'defaultHelperRoleId is only allowed for kind="role"');
     }
+    if (input.upfrontTools !== undefined) {
+      throw organizationError('INVALID_ARGUMENT', 'params.upfrontTools', 'upfrontTools is only allowed for kind="role"');
+    }
     if (input.selection !== undefined) {
       throw organizationError('INVALID_ARGUMENT', 'params.selection', 'selection is only allowed for kind="role"');
     }
@@ -506,8 +542,15 @@ export function stampCreatedMember(tx: OrganizationReader, input: CreateMemberPa
   if (input.defaultHelperRoleId !== undefined) {
     validateHelperRoleReference(tx, input.defaultHelperRoleId, 'params.defaultHelperRoleId');
   }
-  const settings: RoleSettings | undefined = input.defaultHelperRoleId !== undefined
-    ? { defaultHelperRoleId: input.defaultHelperRoleId }
+  if (input.upfrontTools !== undefined) {
+    const reason = invalidUpfrontTools(input.upfrontTools);
+    if (reason) throw organizationError('INVALID_ARGUMENT', 'params.upfrontTools', reason);
+  }
+  const settings: RoleSettings | undefined = (input.defaultHelperRoleId !== undefined || input.upfrontTools !== undefined)
+    ? {
+        ...(input.defaultHelperRoleId !== undefined && { defaultHelperRoleId: input.defaultHelperRoleId }),
+        ...(input.upfrontTools !== undefined && { upfrontTools: [...input.upfrontTools] }),
+      }
     : undefined;
   const built = buildRoleStorageRow(tx.world, input.id, input.displayName, executionScope, {
     ...(input.orgId !== undefined && { orgId: input.orgId }),

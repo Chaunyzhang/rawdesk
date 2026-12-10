@@ -276,6 +276,7 @@ function parseRoleKinds(
     'terminal',
     'permissionTags',
     'soul',
+    'upfrontTools',
   ];
 
   const roleKinds: TemplateRoleDef[] = [];
@@ -312,6 +313,9 @@ function parseRoleKinds(
       ? undefined
       : parseUniqueStringArray(frontmatter.permissionTags, file, 'frontmatter.permissionTags');
     const soul = optionalString(frontmatter.soul, file, 'frontmatter.soul');
+    const upfrontTools = frontmatter.upfrontTools === undefined
+      ? undefined
+      : parseUniqueStringArray(frontmatter.upfrontTools, file, 'frontmatter.upfrontTools');
     if (body.trim().length === 0) {
       throw new TemplateValidationError(file, 'body', '岗位提示词正文不能为空');
     }
@@ -324,6 +328,7 @@ function parseRoleKinds(
       terminal,
       ...(permissionTags !== undefined && { permissionTags }),
       ...(soul !== undefined && { soul }),
+      ...(upfrontTools !== undefined && { upfrontTools }),
       prompt: body,
     });
   }

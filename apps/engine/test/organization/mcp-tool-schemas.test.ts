@@ -166,17 +166,32 @@ function createMcpHarness() {
   };
 }
 
+async function catalogToolsViaDiscovery(h: ReturnType<typeof createMcpHarness>): Promise<ListedTool[]> {
+  const listed = (await h.rpc('tools/list', {})).result.tools as ListedTool[];
+  expect(listed.map(t => t.name)).toEqual(expect.arrayContaining(['tools_search', 'tools_describe', 'tools_call', 'conversation_send']));
+  const allCatalogTools: ListedTool[] = [...listed];
+  const seenNames = new Set(listed.map(t => t.name));
+  const missingNames = h.tools.tools.map(t => t.name).filter(name => !seenNames.has(name));
+  for (let i = 0; i < missingNames.length; i += 20) {
+    const desc = await h.callTool('tools_describe', { names: missingNames.slice(i, i + 20) });
+    expect(desc.isError).toBe(false);
+    allCatalogTools.push(...(desc.payload.tools as ListedTool[]));
+  }
+  expect(allCatalogTools.length).toBe(h.tools.tools.length + 3);
+  return allCatalogTools;
+}
+
 it('factors repeated sub-schemas into local definitions while preserving validation and nested error paths', async () => {
   const h = createMcpHarness();
   try {
-    const listReply = await h.rpc('tools/list', {});
-    const listed = listReply.result.tools as ListedTool[];
-    const byName = new Map(listed.map(tool => [tool.name, tool]));
+    // 1. Check all preloaded tools + all catalog tools via tools_describe (since roles only preload their upfront list in tools/list).
+    const allCatalogTools = await catalogToolsViaDiscovery(h);
+    const byName = new Map(allCatalogTools.map(tool => [tool.name, tool]));
 
-    // Every advertised schema compiles standalone with Ajv.
+    // Every advertised & described schema compiles standalone with Ajv.
     const Ajv = createRequire(import.meta.resolve('@rawdesk/contracts/base'))('ajv');
     const ajv = new Ajv({ strict: false });
-    for (const tool of listed) expect(() => ajv.compile(tool.inputSchema), tool.name).not.toThrow();
+    for (const tool of allCatalogTools) expect(() => ajv.compile(tool.inputSchema), tool.name).not.toThrow();
 
     // Repeated structures inside a single tool move into top-level definitions with $ref links.
     const send = byName.get('conversation_send')!;
@@ -244,8 +259,8 @@ it('factors repeated sub-schemas into local definitions while preserving validat
 it('keeps optional commandId in schemas and honors Agent-supplied commandId for idempotent retries', async () => {
   const h = createMcpHarness();
   try {
-    const listed = (await h.rpc('tools/list', {})).result.tools as ListedTool[];
-    for (const tool of listed) {
+    const allCatalogTools = await catalogToolsViaDiscovery(h);
+    for (const tool of allCatalogTools) {
       expect(tool.inputSchema.properties, tool.name).toHaveProperty('commandId');
       expect(tool.inputSchema.required ?? [], tool.name).not.toContain('commandId');
     }
@@ -281,13 +296,13 @@ it('keeps optional commandId in schemas and honors Agent-supplied commandId for 
 it('keeps expectedVersion only on version-checked operations and enforces required vs omitted rules', async () => {
   const h = createMcpHarness();
   try {
-    const listed = (await h.rpc('tools/list', {})).result.tools as ListedTool[];
+    const allCatalogTools = await catalogToolsViaDiscovery(h);
     const expectedMcpNames = new Set(
       [...EXPECTED_VERSION_METHODS].map(m => [...h.tools.byName.entries()].find(([, v]) => v === m)?.[0]).filter(Boolean),
     );
     expect(expectedMcpNames.size).toBe(EXPECTED_VERSION_METHODS.size);
 
-    for (const tool of listed) {
+    for (const tool of allCatalogTools) {
       const hasEv = Boolean(tool.inputSchema.properties && 'expectedVersion' in tool.inputSchema.properties);
       expect(hasEv, tool.name).toBe(expectedMcpNames.has(tool.name));
       if (!hasEv) expect(tool.inputSchema.not, tool.name).toBeUndefined();
@@ -347,8 +362,7 @@ it('keeps expectedVersion only on version-checked operations and enforces requir
 it('removes optional target from selfTarget schemas while preserving target on cross-role tools and CLI calls', async () => {
   const h = createMcpHarness();
   try {
-    const listed = (await h.rpc('tools/list', {})).result.tools as ListedTool[];
-    const byName = new Map(listed.map(tool => [tool.name, tool]));
+    const byName = new Map(h.tools.tools.map(tool => [tool.name, tool]));
 
     for (const name of SELF_TARGET_TOOLS) {
       const schema = byName.get(name)!.inputSchema;
@@ -448,8 +462,7 @@ it('returns structured WRITE_CONFLICT instead of -32603 when assignments_deliver
 it('preserves all public peer-world branches and passes tool descriptions through without slimming edits', async () => {
   const h = createMcpHarness();
   try {
-    const listed = (await h.rpc('tools/list', {})).result.tools as ListedTool[];
-    const byName = new Map(listed.map(tool => [tool.name, tool]));
+    const byName = new Map(h.tools.tools.map(tool => [tool.name, tool]));
 
     // Cross-world / remote-executor branches remain exposed on public Role sessions.
     expect(JSON.stringify(byName.get('conversation_send')!.inputSchema)).toContain('"destination"');

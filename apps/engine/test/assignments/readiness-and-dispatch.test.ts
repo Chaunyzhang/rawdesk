@@ -548,8 +548,12 @@ describe('role readiness at dispatch and deliveryStatus', () => {
   it('publishes readiness notes on assignments_dispatch and conversation_delivery_status without breaking existing schema markers', async () => {
     const h = setupHarness();
     const { tools: listed } = await h.rpc('tools/list', {});
-    const dispatchTool = (listed as Array<{ name: string; description: string }>).find(t => t.name === 'assignments_dispatch')!;
-    const statusTool = (listed as Array<{ name: string; description: string }>).find(t => t.name === 'conversation_delivery_status')!;
+    const { tools: described } = await h.callMcp<{ tools: Array<{ name: string; description: string }> }>(
+      'tools_describe',
+      { names: ['assignments_dispatch', 'conversation_delivery_status'] },
+    );
+    const dispatchTool = described.find(t => t.name === 'assignments_dispatch')!;
+    const statusTool = described.find(t => t.name === 'conversation_delivery_status')!;
     const sendTool = (listed as Array<{ name: string; description: string }>).find(t => t.name === 'conversation_send')!;
 
     expect(dispatchTool.description).toMatch(/params 示例 \{.+?\}。/);
