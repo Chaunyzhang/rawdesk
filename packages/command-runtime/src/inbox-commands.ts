@@ -19,7 +19,7 @@ import { configureNotifications, notificationSettingsRef, notificationStatus, re
 import { appendResponse, inboxItemRef, isQuestion, openQuestion } from '@rawdesk/owner-inbox/questions';
 import { mailWakeupRef, markMailPending } from '@rawdesk/wakeups/mail';
 import { assertSelectableExecutionScope, workDirectory, workScope } from './assignment-commands.js';
-import { membershipVersionRef, type CollaborationRequest } from './collaboration-ports.js';
+import { ensureFreshMailDelivery, membershipVersionRef, type CollaborationRequest } from './collaboration-ports.js';
 import type { CommandDecision, CommandHandler } from './execute.js';
 import type { AuthenticatedCaller, DomainChanges, MessageOriginFact, TransactionPort, TransactionReader } from './ports.js';
 
@@ -195,6 +195,7 @@ function post(tx: TransactionReader, commandId: string, caller: SessionCaller, s
     ...(round && attempt && { round, settingsVersion: attempt.binding.settingsVersion }),
     ...(replyTo && { replyTo }),
   });
+  ensureFreshMailDelivery(tx, sent.message, commandId, sent.wakeRecipients);
   const wakes = sent.wakeRecipients.flatMap(address => markMailPending(sent.message, address, tx.readRow(mailWakeupRef(address))?.version ?? 0).rows);
   const queued = sent.wakeRecipients.map(address => recordDelivery(tx, queuedDelivery(sent.message, address)));
   const rows: NonNullable<DomainChanges['rows']> = [...sent.changes.rows, ...wakes, ...queued.flatMap(change => change.rows)];
