@@ -18,15 +18,11 @@ function validInput(input: HookInput, toolUseId: string | undefined): input is P
     input.tool_input !== null && typeof input.tool_input === 'object' && !Array.isArray(input.tool_input);
 }
 
-export const claudeVendorQuestionTool = 'AskUserQuestion';
-export const claudeVendorQuestionDenial = '不要使用厂商自带提问框 AskUserQuestion，请改用 inbox_ask 给老板发提问卡。';
-
 // Call inside the raw-frame checkpoint transaction, before yielding the bytes to the SDK.
 export function recordPreToolUse(round: PreToolRound, frame: SDKControlRequest, observedAtMs: number): Omit<ApprovalPending, 'header'>[] {
   const req = frame.request;
   if (req.subtype !== 'hook_callback' || !validInput(req.input, req.tool_use_id)) return [];
   const input = req.input;
-  if (input.tool_name === claudeVendorQuestionTool) return [];
   const { target, pendingRequests } = round.live;
   const vendorRequestId = frame.request_id;
   const toolCallId = input.tool_use_id;
@@ -93,7 +89,6 @@ export function preToolUseHooks(decide: (call: PreToolCall) => Promise<PreToolDe
       if (!validInput(input, toolUseId)) throw new Error('Invalid Claude PreToolUse request');
       const { signal } = context;
       signal.throwIfAborted();
-      if (input.tool_name === claudeVendorQuestionTool) return denyPreToolUse(claudeVendorQuestionDenial);
       const decision = await decide({ sessionId: input.session_id, toolUseId: input.tool_use_id, cwd: input.cwd,
         tool: input.tool_name, input: input.tool_input, signal });
       signal.throwIfAborted();

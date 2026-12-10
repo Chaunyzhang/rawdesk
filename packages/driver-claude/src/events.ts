@@ -4,7 +4,7 @@ import type * as D from '@rawdesk/contracts/driver';
 import { observeActivity, type ActivityOwners } from './activity.js';
 import { claudeOpened, type ClaudeOpeningContext, type ClaudeWindow, type ClaudeWindowUnit } from './capabilities.js';
 import { claudePermissionModes } from './permission-modes.js';
-import { claudeVendorQuestionTool, recordPreToolUse } from './pre-tool.js';
+import { recordPreToolUse } from './pre-tool.js';
 
 type WithoutHeader<T> = T extends unknown ? Omit<T, 'header'> : never;
 export type RoundReport = WithoutHeader<D.RoundOpenedV2 | D.VendorAccepted | D.InputConsumed |
@@ -321,7 +321,6 @@ export function translateLine(round: ClaudeRound, config: AppliedConfig, line: s
   const req = msg.request;
   if (req.subtype === 'hook_callback') return recordPreToolUse(round, msg, observedAtMs);
   if (req.subtype !== 'can_use_tool') return [];
-  if (req.tool_name === claudeVendorQuestionTool) return [];
   const vendorRequestId = msg.request_id;
   const toolCallId = req.tool_use_id;
   const digest = parameterDigest(req.tool_name, req.input);
