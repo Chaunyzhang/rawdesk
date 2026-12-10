@@ -92,5 +92,5 @@ export function locateMessageAttachment(tx: Reader, asset: ScopedArtifactRef, se
   const matched = row.messages.find(m => equal(m.scope, scope) &&
     (!session || session.scope === 'world' || (scope.scope === 'node' && session.scopeId === scope.scopeId)) && mailIsVisible(m.messageId));
   if (!matched) throw localFailure('ACCESS_DENIED');
-  return { contentRef: attachmentContentRef(digest), byteLength: row.byteLength, peers: [], ...(matched.name && { name: matched.name }) };
+  return { contentRef: attachmentContentRef(digest), byteLength: row.byteLength, peers: [], name: matched.name };
 }

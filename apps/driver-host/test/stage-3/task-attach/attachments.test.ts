@@ -108,8 +108,8 @@ it('leases read-only paths directly via connectLocal session.query -> artifacts.
     inputs: [{ kind: 'occurrence' }, {
       messageId: 'm', body: '看',
       attachments: [
-        { name: 'shot.png', mediaType: 'image/png', byteLength: png.length, path: shotPath, shownAsImage: true },
-        { name: 'report.pdf', mediaType: 'application/pdf', byteLength: pdf.length, path: pdfPath },
+        { ...attachment(png, 'shot.png', 'image/png'), path: shotPath, shownAsImage: true },
+        { ...attachment(pdf, 'report.pdf', 'application/pdf'), path: pdfPath },
       ],
     }],
   });

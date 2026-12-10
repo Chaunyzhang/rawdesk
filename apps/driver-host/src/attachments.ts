@@ -74,9 +74,7 @@ async function kept(instanceRoot: string, attachment: MessageAttachment, expecte
   if (info.size !== attachment.byteLength) {
     throw new Error(`Attachment size mismatch for ${digest}: expected ${attachment.byteLength}, got ${info.size}`);
   }
-  if (await digestOf(path) !== digest) {
-    throw new Error(`Attachment digest mismatch for ${digest}`);
-  }
+  // The leased copy handed to the Agent is digest-checked below; the stored original only needs to exist.
   return { path, digest };
 }
 
@@ -86,9 +84,7 @@ function createLeaseReader(instanceRoot: string, options: PrepareAttachmentOptio
     const secret = options.environment?.RAWDESK_SESSION_TOKEN;
     if (!secret) throw new Error('Read-only copy unavailable: noVendorSession');
     const commandId = randomUUID();
-    const root = options.environment?.RAWDESK_INSTANCE_ROOT ?? instanceRoot;
-    const instanceId = options.environment?.RAWDESK_INSTANCE ?? options.expected.instance.instanceId;
-    clientPromise ??= connectLocal({ instanceId, instanceRoot: root });
+    clientPromise ??= connectLocal({ instanceId: options.expected.instance.instanceId, instanceRoot });
     const client = await clientPromise;
     if (!sameInstance(client.instance, options.expected.instance)) {
       throw localFailure('INSTANCE_MISMATCH', commandId);
@@ -141,7 +137,8 @@ export async function prepareAttachments(checkpointFile: string, inputs: readonl
         if (imageMode === 'path') images.push({ mediaType, path: copyPath });
         else images.push({ mediaType, path: copyPath, data: (await readFile(copyPath)).toString('base64') });
       }
-      attachments.push({ name, mediaType, byteLength, path: copyPath, ...(canInline && { shownAsImage: true }) });
+      // The path is a lease that expires; the asset lets the Agent read it again with artifacts_read.
+      attachments.push({ name, mediaType, byteLength, asset, path: copyPath, ...(canInline && { shownAsImage: true }) });
     }
     shown.push({ ...input as object, attachments });
   }
