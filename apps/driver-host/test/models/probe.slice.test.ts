@@ -12,7 +12,14 @@ const host = fileURLToPath(new URL('../../target/src/main.js', import.meta.url))
 // The SDK starts a .mjs script with node on every platform. The Codex fixture is started directly.
 const claude = fileURLToPath(new URL('fake-claude.mjs', import.meta.url));
 const codex = () => { const path = fileURLToPath(new URL('fake-codex.cjs', import.meta.url)); chmodSync(path, 0o700); return path; };
-const agy = () => { const path = fileURLToPath(new URL('fake-agy.cjs', import.meta.url)); chmodSync(path, 0o700); return path; };
+const wireVendor = fileURLToPath(new URL('../../../supervisor/test/support/wire-vendor.cjs', import.meta.url));
+const agy = (dir: string) => {
+  const path = join(dir, 'agy');
+  writeFileSync(path, '#!' + process.execPath + '\nrequire(' + JSON.stringify(wireVendor) + ');\n');
+  chmodSync(path, 0o700);
+  writeFileSync(join(dir, 'agy-probe'), '');
+  return path;
+};
 // What the supervisor gives a probe: the system variables Windows needs, PATH and the owner's home.
 const environment = (home: string) => {
   const system = ['SystemRoot', 'ComSpec', 'PATHEXT', 'TEMP', 'TMP', 'APPDATA', 'LOCALAPPDATA'];
@@ -27,14 +34,16 @@ const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catc
 const lines = (file: string) => existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
 
 // Run driver-host as the supervisor does: cwd is the instance root, HOME is the owner's home.
-async function probe(driverId: string, executable: string, configDir?: (home: string) => string) {
+async function probe(driverId: string, executable: string | ((root: string) => string), configDir?: (home: string) => string, setupRoot?: (root: string) => void) {
   const root = mkdtempSync(join(tmpdir(), 'rawdesk-i23-probe-'));
   roots.push(root);
   const home = join(root, 'home');
   mkdirSync(home);
   const dir = configDir?.(home) ?? join(root, 'config');
   mkdirSync(dir, { recursive: true });
-  const result = await run(process.execPath, [host, '--models', JSON.stringify({ driverId, executable, configDir: dir })],
+  setupRoot?.(root);
+  const exe = typeof executable === 'function' ? executable(root) : executable;
+  const result = await run(process.execPath, [host, '--models', JSON.stringify({ driverId, executable: exe, configDir: dir })],
     { cwd: root, env: environment(home), timeout: 20000 })
     .then(({ stdout }) => ({ output: JSON.parse(stdout) }), error => ({ error: error as { code?: number } }));
   const log = lines(join(root, driverId + '-log.ndjson'));
@@ -72,8 +81,8 @@ it('asks Claude through initialize only, without a session file, MCP or personal
 });
 
 // The Codex fixture is a script started directly, which Windows cannot execute without its native wrapper.
-it.skipIf(process.platform === 'win32')('asks Codex only for initialize and model/list in its own home, pages to the end, and reaps the app-server', async () => {
-  const result = await probe('codex', codex());
+it.skipIf(process.platform === 'win32')('asks Codex only for initialize and model/list in its own home, ignores diagnostic stdout lines, pages to the end, and reaps the app-server', async () => {
+  const result = await probe('codex', codex(), undefined, root => writeFileSync(join(root, 'codex-banner'), ''));
   expect('output' in result, JSON.stringify(result)).toBe(true);
   const { output } = result as { output: { models: { model: string }[]; sourceRef: string } };
   expect(output.models).toEqual([
@@ -106,7 +115,7 @@ it('fails within its deadline when Claude never answers, leaving no CLI behind',
 }, 5000);
 
 it.skipIf(process.platform === 'win32')('opens a bare ACP session for agy with initialize and session/new only, sends no prompt, and reaps the process', async () => {
-  const result = await probe('agy', agy());
+  const result = await probe('agy', agy);
   expect('output' in result, JSON.stringify(result)).toBe(true);
   const { output } = result as { output: { models: unknown[]; permissionModes?: unknown[]; sourceRef: string } };
   for (const model of output.models) expect(validModel(model)).toBe(true);
@@ -138,7 +147,7 @@ it.skipIf(process.platform === 'win32')('fails within its deadline when agy neve
   const root = mkdtempSync(join(tmpdir(), 'rawdesk-agy-hang-'));
   roots.push(root);
   writeFileSync(join(root, 'agy-hang'), '');
-  const config = { driverId: 'agy', executable: agy(), configDir: join(root, 'config'), timeoutMs: 500 };
+  const config = { driverId: 'agy', executable: agy(root), configDir: join(root, 'config'), timeoutMs: 500 };
   mkdirSync(config.configDir);
   const outcome = await run(process.execPath, [host, '--models', JSON.stringify(config)],
     { cwd: root, env: environment(root), timeout: 5000 }).then(

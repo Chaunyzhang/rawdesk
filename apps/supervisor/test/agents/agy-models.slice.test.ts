@@ -22,7 +22,7 @@ vi.mock('@rawdesk/process-platform/process-identity', async importOriginal => ({
 }));
 
 const checkout = fileURLToPath(new URL('../../../../', import.meta.url));
-const fakeAgySource = fileURLToPath(new URL('../../../driver-host/test/models/fake-agy.cjs', import.meta.url));
+const wireVendorSource = fileURLToPath(new URL('../support/wire-vendor.cjs', import.meta.url));
 const validTable = getValidator('#/definitions/AgentModelTable');
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
@@ -75,8 +75,9 @@ it.skipIf(process.platform === 'win32')('probes agy once per version and login, 
     `await import(${JSON.stringify(pathToFileURL(join(checkout, 'apps/driver-host/target/src/main.js')).href)});\n`,
   );
   const agyExe = join(bin, 'agy');
-  copyFileSync(fakeAgySource, agyExe);
+  writeFileSync(agyExe, '#!' + process.execPath + '\nrequire(' + JSON.stringify(wireVendorSource) + ');\n');
   chmodSync(agyExe, 0o700);
+  writeFileSync(join(root, 'agy-probe'), '');
 
   const execution = { deviceId: 'device', instanceId: 'main' };
   const otherExecution = { deviceId: 'device', instanceId: 'other' };
@@ -223,6 +224,15 @@ it.skipIf(process.platform === 'win32')('probes agy once per version and login, 
     await waitForCount(launchesDir, 2);
     expect((await otherCold.read(seatTree.launchId))?.phase).toBe('sessionReady');
     expect(starts()).toHaveLength(4);
+
+    // Aborting a queued probe rejects with its abort reason and leaves the managed holder intact.
+    const aborted = new AbortController();
+    const abortReason = Error('scan stopped');
+    const abortedProbe = startAgentInventory(root, root, execution, aborted.signal, discover).list();
+    const abortExpectation = expect(abortedProbe).rejects.toBe(abortReason);
+    aborted.abort(abortReason);
+    await abortExpectation;
+    expect((await otherCold.read(seatTree.launchId))?.phase).toBe('sessionReady');
 
     await otherCold.advance(seatTree.launchId, { phase: 'ready', sourceRef: 'ready' }, proof);
     await queuedScan;
