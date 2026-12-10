@@ -23,8 +23,8 @@ try {
   carrier.disconnect();
   for (const { identity } of group.trees) {
     const peer = createConnection(join(socketDirectory(group.endpoint), identity.tree.launchId, 'sdk.sock'));
-    peer.setTimeout(8000, () => peer.destroy(Error('Retained guardian timeout')));
-    const [line] = await once(createInterface({ input: peer }), 'line');
+    const [line] = await Promise.race([once(createInterface({ input: peer }), 'line'),
+      once(peer, 'close').then(() => { throw Error('Guardian closed before sending retained'); })]);
     const { method, params } = JSON.parse(line);
     assert.equal(method, 'retained');
     assert.equal(params.sharedHost, true);

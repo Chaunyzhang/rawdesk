@@ -153,7 +153,7 @@ async function sampledRss(group: CapacityGroup, report: GroupResult, phaseHosts:
   const samplingError = (error: unknown) => { report.issues.push('RSS: ' + String(error)); };
   const nextSample = () => new Promise<void>(resolve => {
     const onAbort = () => { clearTimeout(timer); resolve(); };
-    const timer = setTimeout(() => { stop.signal.removeEventListener('abort', onAbort); resolve(); }, rssSampleIntervalMs); // test-rules: allow 周期采集宿主进程峰值 RSS，单测用 vi.useFakeTimers 推进
+    const timer = setTimeout(() => { stop.signal.removeEventListener('abort', onAbort); resolve(); }, rssSampleIntervalMs); // test-rules: allow 只记录：周期采集宿主进程峰值 RSS 写进报告，不判成败；单测用 vi.useFakeTimers 推进
     stop.signal.addEventListener('abort', onAbort, { once: true });
   });
   const monitor = (async () => {

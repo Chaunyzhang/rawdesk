@@ -11,7 +11,7 @@ import type { Launch, PeerRoute } from '../../src/execution/peer-placement.js';
 import { put } from '../../src/execution/wake.js';
 
 it('commits only authenticated original ranges, deduplicates retries and fills the gap', () => {
-  const launch: Launch = JSON.parse(readFileSync(new URL('../../../../packages/contracts/test/stage-3/task-1b/wire.json', import.meta.url), 'utf8')).remoteOpen.launch;
+  const launch: Launch = JSON.parse(readFileSync(new URL('../../../../packages/contracts/test/execution/remote-wire.json', import.meta.url), 'utf8')).remoteOpen.launch;
   const { tree, permit, header } = launch, { round, execution } = permit.binding;
   const { worldId } = round.role, world = { ...header.sender, worldId };
   const db = openWorldDatabase({ path: ':memory:', world });
