@@ -168,10 +168,10 @@ export function executorSessionRpc(root: string, local: InstanceAddress, version
         throw rpcError('EFFECT_UNKNOWN', id);
       }
       if (claimed) await forget(file);
-      const error = (reason as { error?: unknown })?.error;
+      const { error, hint } = (reason as { error?: unknown; hint?: unknown }) ?? {};
       if (callSignal.aborted || !route.live(world) || (validError(error) && error.code === 'HOST_OFFLINE'))
         throw rpcError('HOST_OFFLINE', id);
-      if (validError(error)) throw { error: { ...error, correlationId: id } };
+      if (validError(error)) throw { error: { ...error, correlationId: id }, ...(typeof hint === 'string' && { hint }) };
       throw rpcError('EFFECT_UNKNOWN', id);
     } finally {
       sending.delete(file);
@@ -409,10 +409,12 @@ export function executorSessionRpc(root: string, local: InstanceAddress, version
           try { decoded = JSON.parse(Buffer.from(encoded, 'base64').toString()); }
           catch { throw rpcError('EFFECT_UNKNOWN', id); }
           if (decoded?.ok === true) return { value: decoded.value };
-          if (decoded?.ok === false && validError(decoded.error)) return { error: decoded.error };
+          if (decoded?.ok === false && validError(decoded.error))
+            return { error: decoded.error, ...(typeof decoded.hint === 'string' && { hint: decoded.hint }) };
           throw rpcError('EFFECT_UNKNOWN', id);
         });
-      if ('error' in response) throw { error: response.error };
+      if ('error' in response)
+        throw { error: response.error, ...(typeof response.hint === 'string' && { hint: response.hint }) };
       return response.value;
     },
   };
