@@ -12,7 +12,7 @@ import { canonicalJson, readExecutionScope, type WorldAddress, type Receipt, typ
 import { sameWorld, sameInstance } from '@rawdesk/contracts/devices';
 import { getValidator as deviceValidator } from '@rawdesk/contracts/devices/validate';
 import type { RemoteLaunchPermit } from '@rawdesk/contracts/round';
-import type { Assignment, Delivery, DeliverParams, RegisterExecutionFileParams, ScopedArtifactRef, SessionToken, Worktree } from '@rawdesk/contracts/work';
+import type { Assignment, AssignmentState, Delivery, DeliverParams, RegisterExecutionFileParams, ScopedArtifactRef, SessionToken, Worktree } from '@rawdesk/contracts/work';
 import { localFailure } from '@rawdesk/device-transport/local';
 import { openRoleActivityRead } from '@rawdesk/sqlite-store/role-activity-read';
 import type { Commit } from '../runtime/writer-commands.js';
@@ -71,6 +71,12 @@ export function executionDeliveries(options: Start, world: WorldAddress, db: Dat
     const view = openRoleActivityRead(db, { world }, { author: { ...world, kind: caller.principal, subjectId: caller.subjectId },
       trustedOwner: isLocalOwner(caller, world) });
     if (!view.canReadId(assignment.assignmentId) || !view.mailIsVisible(assignment.origin.messageId)) return denied();
+    if (!('executionFile' in p)) {
+      const state = tx.readRow({ domain: 'assignments.state', id: assignment.assignmentId })?.value as AssignmentState | undefined;
+      if (state && (state.status === 'withdrawn' || !equal(state.assignee, role))) {
+        throw { error: { ...localFailure('WRITE_CONFLICT', wire.commandId, 'assignment.assignee').error, retry: 'reconcileFirst' } };
+      }
+    }
     const request = { world, launch, assignmentId: assignment.assignmentId, commandId: wire.commandId, scope };
     const remoteSource = { origin: { round, execution, tree }, originalRequestId: wire.commandId, consumptionId: permit.consumptionId };
     const key = JSON.stringify([round.attemptId, wire.commandId]);

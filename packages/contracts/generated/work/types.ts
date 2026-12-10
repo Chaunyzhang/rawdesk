@@ -90,7 +90,8 @@ export type PeerDeliverParams = {
 /**
  * The receiver loads the original return mailbox and registered artifact versions. Use
  * reported for the author's commit, tests or PR. Older text-only deliveries are also
- * readable.
+ * readable. When assignments.state exists, deliveries from another role or after withdrawal
+ * fail with WRITE_CONFLICT at assignment.assignee.
  */
 export type DeliverParams = {
     artifacts:     ArtifactVersionRef[];

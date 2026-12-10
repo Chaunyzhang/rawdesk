@@ -101,6 +101,9 @@ export function deliver(assignment: Assignment, claim: AssignmentClaim | undefin
   if (params.stateVersion !== undefined && params.stateVersion !== state?.version) throw conflict('params.stateVersion');
   const { claimVersion } = params;
   if (claimVersion !== undefined && claimVersion !== claim?.claimVersion) throw conflict('params.claimVersion');
+  if (state && (state.status === 'withdrawn' || !isDeepStrictEqual(state.assignee, sender.role))) {
+    throw conflict('assignment.assignee');
+  }
   if (artifacts.some(item => item.assignmentId !== assignment.assignmentId)) throw invalid('params.artifacts');
   const { assignmentId } = assignment;
   const mail: MailboxRef = { ...assignment.origin, messageId: params.messageId };
