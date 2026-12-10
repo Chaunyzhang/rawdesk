@@ -40,8 +40,24 @@ export function incompleteWorldInstall(path: string) {
   } catch { return false; } // Surface existing database errors through the ordinary reader.
 }
 
+type WorldVerifyStmts = {
+  userVersion: ReturnType<DatabaseSync['prepare']>;
+  worldState?: ReturnType<DatabaseSync['prepare']>;
+};
+
+const worldVerifyStmts = new WeakMap<DatabaseSync, WorldVerifyStmts>();
+
+function verifyStmts(db: DatabaseSync): WorldVerifyStmts {
+  let cached = worldVerifyStmts.get(db);
+  if (!cached) {
+    cached = { userVersion: db.prepare('PRAGMA user_version') };
+    worldVerifyStmts.set(db, cached);
+  }
+  return cached;
+}
+
 export function verifyWorldSchema(db: DatabaseSync): number {
-  const version = Number(db.prepare('PRAGMA user_version').get()!.user_version);
+  const version = Number(verifyStmts(db).userVersion.get()!.user_version);
   if (version !== worldSchemaVersion) {
     throw new Error(`这不是当前版本建的库（数据库版本 ${version}，当前需要 ${worldSchemaVersion}）`);
   }
@@ -50,7 +66,9 @@ export function verifyWorldSchema(db: DatabaseSync): number {
 
 export function verifyWorld(db: DatabaseSync, world: WorldAddress): void {
   verifyWorldSchema(db);
-  const row = db.prepare('SELECT device_id, instance_id, world_id FROM world_state').get();
+  const stmts = verifyStmts(db);
+  stmts.worldState ??= db.prepare('SELECT device_id, instance_id, world_id FROM world_state');
+  const row = stmts.worldState.get();
   if (row?.device_id !== world.deviceId || row.instance_id !== world.instanceId ||
       row.world_id !== world.worldId) throw new Error('World database address mismatch');
 }
