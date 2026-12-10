@@ -4,7 +4,7 @@ import type { WorldAddress } from '@rawdesk/contracts/base';
 import type { PeerIdentity } from '@rawdesk/contracts/devices';
 import { rpc } from './ipc.js';
 
-const fixture = await import(pathToFileURL(join(process.argv[2]!, 'apps/engine/target/test/stage-3/task-11/office.js')).href);
+const fixture = await import(pathToFileURL(join(process.argv[2]!, 'apps/engine/target/test/support/office.js')).href);
 let site: ReturnType<typeof fixture.office>, other: PeerIdentity, world: WorldAddress;
 const host = rpc(packet => process.send!(packet), async (method, p) => {
   switch (method) {

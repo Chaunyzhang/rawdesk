@@ -62,7 +62,7 @@ let cliWireFn!: (wire: unknown) => boolean;
 
 beforeAll(async () => {
   [fixtureApi, cliToolApi, { cliWire: cliWireFn }] = await Promise.all([
-    import(pathToFileURL(join(repo, 'apps/engine/test/stage-3/task-18/fixture.ts')).href),
+    import(pathToFileURL(join(repo, 'apps/engine/test/support/execution.ts')).href),
     import(pathToFileURL(join(repo, 'apps/cli/src/tool.ts')).href),
     import(pathToFileURL(join(repo, 'apps/engine/src/runtime/readers.ts')).href),
   ]);

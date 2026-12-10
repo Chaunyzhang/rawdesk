@@ -11,8 +11,8 @@ import { currentProviderSession, replaceProviderHost } from '../../src/execution
 import { roundReportMessages, type RoundMessageContext } from '../../src/execution/round-messages.js';
 import { sessionResources } from '../../src/execution/subagent-reports.js';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
-import { account as defaultAccount, host, world, editor, owner, repo } from '../stage-2/task-4/fixture.js';
-import { header, link, running, scope } from '../stage-2/task-11/fixture.js';
+import { account as defaultAccount, host, world, editor, owner, repo } from '../support/world.js';
+import { header, link, running, scope } from '../support/role-commands.js';
 
 function activeRound() {
   const f = running(false, base => base.write(tx => {
@@ -108,7 +108,7 @@ it('sends occupancy.stopSubagent for the original child to the replacement after
   expect(f.current()).toEqual(f.replacement);
 
   const options = { instance: link.local, endpoint: { instanceRoot: '/fixture', instanceId: link.local.instanceId },
-    launch: link.engineLaunchId, previous: [], presets: '', buildId: 'b', build: { buildId: 'b', artifactDigest: 'b'.repeat(64) } };
+    launch: link.engineLaunchId, previous: [], buildId: 'b', build: { buildId: 'b', artifactDigest: 'b'.repeat(64) } };
   const dispatch = vi.spyOn(broker, 'broker')
     .mockImplementationOnce(async (_options, payload) => {
       expect(payload).toEqual({ wakeHost: { world, childStopMeasurement: { session: f.replacement, runtime } } });

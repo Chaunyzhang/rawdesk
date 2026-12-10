@@ -1,7 +1,6 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { expect, it, onTestFinished } from 'vitest';
 import { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
 import { execute } from '@rawdesk/command-runtime/execute';
@@ -19,9 +18,8 @@ import { prepareMailWake } from '../../src/execution/wake.js';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
 import { mailHandlers } from '../../src/server.js';
 import type { Worker } from '@rawdesk/contracts/work';
-import { business, ceo, editor, fixture, global, host, owner, world } from '../stage-2/task-4/fixture.js';
+import { business, ceo, editor, fixture, global, host, owner, world } from '../support/world.js';
 
-const presets = fileURLToPath(new URL('../../../../presets/', import.meta.url));
 const actor = sessionCaller({ ...global, role: ceo, tokenDigest: '1'.repeat(64), execution: host, revoked: false,
   occupancyGeneration: 1, sessionId: 's', tree: { treeId: 't', launchId: 'l', treeGeneration: 1 } });
 // The login's recorded list: sonnet takes low and high, haiku takes no effort.

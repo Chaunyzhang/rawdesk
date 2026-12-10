@@ -10,7 +10,7 @@ import { worldThreadClient } from '@rawdesk/sqlite-store/world-db';
 import type { FinalReaders } from '../../src/runtime/final-reader.js';
 import { serveWriterCommands, startWorldCommits } from '../../src/runtime/writer-commands.js';
 import type { Start } from '../../src/runtime/writer-config.js';
-import { host, world } from '../stage-2/task-4/fixture.js';
+import { host, world } from '../support/world.js';
 
 const dirs: string[] = [];
 const activeWorkers = () => (process.report.getReport() as { workers?: unknown[] }).workers?.length ?? 0;

@@ -1,7 +1,6 @@
 import { existsSync, globSync, readFileSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import ts from 'typescript';
-import { performanceScript } from './test-field-regressions.mjs';
 
 export const commonTests = [
   'apps/engine/test/mailbox/relay.test.ts',
@@ -11,11 +10,11 @@ export const commonTests = [
   'apps/engine/test/organization/plugin-contracts-and-boundaries.test.ts',
   'apps/engine/test/mailbox/intervene.test.ts',
   'packages/command-runtime/test/budget/accounts.test.ts',
-  'packages/domains/privacy/test/task-10/injection.test.ts',
-  'packages/driver-agy/test/stage-2/task-10/acp.test.ts',
+  'packages/domains/privacy/test/injection/injection.test.ts',
+  'packages/driver-agy/test/acp/acp.test.ts',
   'packages/driver-claude/test/control/control.test.ts',
-  'packages/driver-codex/test/stage-2/task-9/codex.test.ts',
-  'packages/search-views/test/stage-2/task-29/role-activity.test.ts',
+  'packages/driver-codex/test/protocol/codex.test.ts',
+  'packages/search-views/test/activity/role-activity.test.ts',
   'packages/sqlite-store/test/transactions/fault-replay.test.ts',
 ];
 
@@ -30,7 +29,7 @@ const proxy = 'apps/tree-proxy';
 export const mailboxSliceTest = 'apps/supervisor/test/mailbox/codex-round-trip.slice.test.ts';
 // These inputs are exercised by the gate and its own proofs. Build and
 // packaging scripts remain shared inputs to the workspace projects.
-const gateScripts = new Set(['scripts/test.mjs', 'scripts/test-common.mjs', 'scripts/test-field-regressions.mjs', performanceScript]);
+const gateScripts = new Set(['scripts/test.mjs', 'scripts/test-common.mjs', 'scripts/test-field-regressions.mjs']);
 
 export const isStageTest = path => /\.stage\.(?:test|spec)\.tsx?$/.test(path);
 export const isProcessSliceTest = path => /\.slice\.(?:test|spec)\.tsx?$/.test(path);

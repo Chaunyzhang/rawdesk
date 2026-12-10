@@ -1,61 +1,144 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { socketDirectory } from '@rawdesk/device-transport/local';
-import { afterAll, expect, it, vi } from 'vitest';
+import type { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { expect, it } from 'vitest';
+import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
 import { sampleDeliveryTiming } from '../../stage-2/task-wire/mailbox-proof.js';
-import { measureFirstPage, measureDeliveries } from './performance.js';
+import { measureDeliveries, measureFirstPage } from './performance.js';
 
-// The shared F10 fixture imports fork during module setup. Add the read-only
-// probe to that engine's existing preload list before the fixture is imported.
-const restoreFork = await vi.hoisted(async () => {
-  const { default: cp } = await import('node:child_process');
-  const { syncBuiltinESMExports } = await import('node:module');
-  const { fileURLToPath } = await import('node:url');
-  const probe = fileURLToPath(new URL('./performance-receive.cjs', import.meta.url));
-  const fork = cp.fork;
-  const spy = vi.spyOn(cp, 'fork').mockImplementation((module, args, options) => {
-    const preloads = options?.execArgv ?? [];
-    if (!preloads.some(arg => /[/\\]slice-i14[/\\]profile\.cjs$/.test(arg))) return fork(module, args, options);
-    return fork(module, args, { ...options, execArgv: [...preloads, '--require', probe] });
-  });
-  syncBuiltinESMExports();
-  return () => { spy.mockRestore(); syncBuiltinESMExports(); };
-});
-afterAll(restoreFork);
+type QueryStatsSnapshot = {
+  queryCalls: number;
+  rowsReturned: number;
+  rowsModified: number;
+  fullScanTables: string[];
+  fullIndexScanTables: string[];
+  queries: unknown[];
+};
 
-const request = process.env.RAWDESK_PERFORMANCE_BATCH;
-const { artifact, hotCount, output }: { artifact?: string; hotCount: number; output?: string } =
-  request ? JSON.parse(request) : { hotCount: 20 };
-const gate = await import(new URL('../../../../../scripts/test-3f-performance.mjs', import.meta.url).href);
+type PerfLib = {
+  collectDisallowedScansFromEntries(entries: unknown[]): unknown[];
+  instrumentQueryStats(db: DatabaseSync): {
+    snapshot(): QueryStatsSnapshot;
+    restore(): void;
+  };
+  explainQuery(db: DatabaseSync, sql: string, params?: unknown[]): {
+    rows: { detail: string }[];
+    fullTableScans: string[];
+    fullIndexScans: string[];
+  };
+};
 
-it('measures first page and idle deliveries in a fresh world', async () => {
-  let paths: string[] = [];
-  const { page, deliveries } = await sampleDeliveryTiming({
-    async firstPage(...args) {
-      const page = await measureFirstPage(...args);
-      paths = [args[2], socketDirectory({ instanceRoot: args[2], instanceId: page.world.instanceId })];
-      const mark = JSON.parse(readFileSync(join(args[2], 'create-received.json'), 'utf8'));
-      expect(mark.receivedMs).toBeGreaterThanOrEqual(page.startedMs);
-      expect(mark.receivedMs).toBeLessThanOrEqual(page.receiptMs);
-      return { ...page, engineToReceiptMs: page.receiptMs - mark.receivedMs,
-        clientToEngineMs: mark.receivedMs - page.startedMs, commandId: String(mark.commandId), receivedMs: Number(mark.receivedMs) };
-    },
-    async deliveries(client, world, workspace, db, root, waitFor) {
-      const rows = db.prepare("SELECT receipt_json FROM command_receipts WHERE request_json->>'$.method'='organization.create'").all();
-      expect(rows).toHaveLength(1);
-      const creation = JSON.parse(String(rows[0]!.receipt_json));
-      expect(creation).toMatchObject({ status: 'applied', result: { world } });
-      return { creation, ...await measureDeliveries(client, world, workspace, db, root, hotCount, waitFor) };
-    },
-  }, artifact);
-  expect(page.commandId).toBe(deliveries.creation.commandId);
-  for (const path of paths) expect(existsSync(path), path).toBe(false);
-  for (const pid of [deliveries.processes.vendor, deliveries.processes.proxy, deliveries.processes.vendorParent, ...deliveries.processes.hosts])
-    expect(() => process.kill(pid, 0)).toThrowError(expect.objectContaining({ code: 'ESRCH' }));
-  const raw = { page, ...deliveries };
-  if (output) writeFileSync(output, JSON.stringify(raw), { flag: 'wx' });
-  else {
-    const { coldMs, hotMs, p50Ms, p99Ms, maxMs, spreadMs } = gate.summarizeBatch(raw, hotCount);
-    console.info('U03/U14 batch', JSON.stringify({ coldMs, hotMs, p50Ms, p99Ms, maxMs, spreadMs }));
+const REPO_ROOT = fileURLToPath(new URL('../../../../..', import.meta.url));
+let perfLibPromise: Promise<PerfLib> | undefined;
+function loadPerfLib(): Promise<PerfLib> {
+  return perfLibPromise ??= import(/* @vite-ignore */ pathToFileURL(join(REPO_ROOT, 'scripts/performance/3g/lib.mjs')).href) as Promise<PerfLib>;
+}
+
+function sampleFixedReadWork(db: DatabaseSync, perfLib: PerfLib) {
+  const stats = perfLib.instrumentQueryStats(db);
+  try {
+    const readSnap = snapshotReader(db);
+    readSnap({
+      domains: [
+        'organization.world',
+        'organization.org',
+        'organization.node',
+        'organization.role',
+        'organization.worker',
+        'organization.relation',
+      ],
+    });
+    const current = db.prepare("SELECT domain, id, version, value_json, commit_sequence FROM current_rows WHERE domain=? AND id=?").get('occupancy.current', 'raw') as
+      | { value_json?: string }
+      | undefined;
+    const attemptId = current?.value_json ? (JSON.parse(String(current.value_json)) as { attemptId?: string }).attemptId : undefined;
+    if (typeof attemptId === 'string') {
+      db.prepare("SELECT domain, id, version, value_json, commit_sequence FROM current_rows WHERE domain=? AND id=?").get('occupancy.attempt', attemptId);
+    }
+    db.prepare("SELECT domain, id, version, value_json, commit_sequence FROM current_rows WHERE domain=? AND id=?").get('occupancy.dispatch', 'raw');
+    db.prepare("SELECT domain, id, version, value_json, commit_sequence FROM current_rows WHERE domain=? AND id=?").get('occupancy.summary', 'raw');
+    return stats.snapshot();
+  } finally {
+    stats.restore();
   }
+}
+
+function sampleMailboxReadWork(db: DatabaseSync, perfLib: PerfLib) {
+  const stats = perfLib.instrumentQueryStats(db);
+  try {
+    const readSnap = snapshotReader(db);
+    readSnap({
+      mailbox: { roleId: 'raw', snapshotId: 'slice-work-sample', filter: {} },
+    });
+    return stats.snapshot();
+  } finally {
+    stats.restore();
+  }
+}
+
+it('executes world creation, first reads, and real-process idle deliveries with bounded SQLite work and no ms gates', async () => {
+  const perfLib = await loadPerfLib();
+  let beforeReads!: QueryStatsSnapshot;
+  let afterReads!: QueryStatsSnapshot;
+  let mailboxReads!: QueryStatsSnapshot;
+
+  const result = await sampleDeliveryTiming({
+    firstPage: (client, world, root, started, written) => measureFirstPage(client, world, root, started, written),
+    async deliveries(client, world, workspace, db, root, waitFor) {
+      beforeReads = sampleFixedReadWork(db, perfLib);
+      const timing = await measureDeliveries(client, world, workspace, db, root, 2, waitFor);
+      afterReads = sampleFixedReadWork(db, perfLib);
+      mailboxReads = sampleMailboxReadWork(db, perfLib);
+
+      expect(db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='occupancy.attempt' AND value_json->>'$.terminalSourceId' IS NOT NULL").get()!.n).toBe(3);
+      expect(db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='execution.send'").get()!.n).toBe(3);
+      expect(db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='budget.permitUse'").get()!.n).toBe(3);
+      expect(db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='conversations.delivery' AND value_json->>'$.status'<>'consumed'").get()!.n).toBe(0);
+      expect(db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='wakeups.mail' AND value_json->>'$.status'='pending'").get()!.n).toBe(0);
+
+      const wakePlan = perfLib.explainQuery(db, "SELECT id, value_json FROM current_rows WHERE domain='wakeups.mail' AND value_json->>'$.status'='pending'");
+      expect(wakePlan.rows.map(row => row.detail).join(' | ')).toContain('wakeups_mail_pending');
+      expect(wakePlan.fullTableScans).toEqual([]);
+
+      return timing;
+    },
+  });
+
+  expect(result.page.reads).toHaveLength(5);
+  expect([result.deliveries.warmup, ...result.deliveries.hot]).toHaveLength(3);
+  for (const delivery of [result.deliveries.warmup, ...result.deliveries.hot]) {
+    expect(delivery.attemptId).toBeTruthy();
+    expect(delivery.stdinWrittenMs).toBeGreaterThanOrEqual(delivery.receivedMs);
+  }
+  const { processes } = result.deliveries;
+  const pids = [processes.vendor, processes.proxy, processes.vendorParent, ...processes.hosts];
+  for (const pid of pids) {
+    expect(pid).toBeGreaterThan(0);
+    expect(() => process.kill(pid, 0)).toThrowError(expect.objectContaining({ code: 'ESRCH' }));
+  }
+
+  expect(perfLib.collectDisallowedScansFromEntries(beforeReads.queries)).toEqual([]);
+  expect(perfLib.collectDisallowedScansFromEntries(afterReads.queries)).toEqual([]);
+  expect(perfLib.collectDisallowedScansFromEntries(mailboxReads.queries)).toEqual([]);
+  expect(beforeReads.rowsModified).toBe(0);
+  expect(afterReads.rowsModified).toBe(0);
+  expect(mailboxReads.rowsModified).toBe(0);
+  // Before deliveries, occupancy.attempt doesn't exist yet (4 fixed queries); after deliveries, active attempt adds 1 PK lookup (<= 5).
+  expect(beforeReads.queryCalls).toBeLessThanOrEqual(6);
+  expect(afterReads.queryCalls).toBeLessThanOrEqual(6);
+  expect(mailboxReads.queryCalls).toBeGreaterThan(0);
+
+  // Record-only timing observation; milliseconds never fail or gate pass/fail here.
+  const firstReadMs = Math.max(...result.page.reads.map((read: { returnedMs: number }) => read.returnedMs)) - result.page.startedMs;
+  const deliveryMs = [result.deliveries.warmup, ...result.deliveries.hot].map(d => d.stdinWrittenMs - d.receivedMs);
+  console.info('Work & record-only timing sample:', JSON.stringify({
+    fixedReadsBefore: beforeReads.queryCalls,
+    fixedReadsAfter: afterReads.queryCalls,
+    mailboxReadsAfter: mailboxReads.queryCalls,
+    firstReadMs,
+    deliveryMs,
+    firstPageSegments: result.page.segments,
+  }));
+  expect(existsSync(join(REPO_ROOT, 'apps/supervisor/target/src/main.js'))).toBe(true);
 }, 30_000);

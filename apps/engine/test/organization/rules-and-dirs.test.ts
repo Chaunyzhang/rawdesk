@@ -441,7 +441,7 @@ describe('node rules and working directory resolution', () => {
         ...prevLeaderRow.value,
         organization: {
           ...prevLeaderOrg,
-          settings: { ...(prevLeaderOrg.settings ?? {}), rules: '禁止读取的旧岗位规则', businessRules: '禁止读取的旧岗位规则' },
+          settings: { ...(prevLeaderOrg.settings ?? {}), rules: '禁止读取的旧岗位规则' },
         },
       });
       const promptAfter = settingsFor(wtx, f.leader, { scope: f.businessScope }).prompt;
@@ -564,21 +564,19 @@ describe('node rules and working directory resolution', () => {
     const leaderVer = () => organizationObject(f.reader, { kind: 'role', id: f.leader.roleId })!.version;
 
     const mcpSeqBefore = f.commitSeq();
-    for (const badField of ['rules', 'businessRules'] as const) {
-      for (const badSettings of [{ [badField]: '禁止' }, { prompt: '正常', [badField]: '混合禁止' }]) {
-        const mcpErr = await mcpCall(
-          'organization_revise_settings',
-          {
-            target: f.world,
-            expectedVersion: leaderVer(),
-            params: { subject: { kind: 'role', id: f.leader.roleId }, settings: badSettings },
-          },
-          true,
-        );
-        expect(mcpErr).toMatchObject({
-          error: { code: 'INVALID_ARGUMENT', location: `/params/settings/${badField}` },
-        });
-      }
+    for (const badSettings of [{ rules: '禁止' }, { prompt: '正常', rules: '混合禁止' }]) {
+      const mcpErr = await mcpCall(
+        'organization_revise_settings',
+        {
+          target: f.world,
+          expectedVersion: leaderVer(),
+          params: { subject: { kind: 'role', id: f.leader.roleId }, settings: badSettings },
+        },
+        true,
+      );
+      expect(mcpErr).toMatchObject({
+        error: { code: 'INVALID_ARGUMENT', location: '/params/settings/rules' },
+      });
     }
     expect(f.commitSeq()).toBe(mcpSeqBefore);
 

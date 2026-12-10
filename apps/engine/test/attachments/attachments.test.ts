@@ -10,8 +10,8 @@ import type { ChunkManifest } from '@rawdesk/contracts/work';
 import { operations as deviceOperations } from '@rawdesk/contracts/devices/operations';
 import { localFailure } from '@rawdesk/device-transport/local';
 import { artifactLeaseCommits } from '../../src/execution/peer-artifacts.js';
-import { A, B, editor } from '../stage-3/task-9/fixture.js';
-import { hash, office, peer, wire } from '../stage-3/task-11/office.js';
+import { A, B, editor } from '../support/attachments-world.js';
+import { hash, office, peer, wire } from '../support/office.js';
 
 const controlMethods = { 'devices.receiveMail': 1, 'devices.acknowledgeMail': 1 };
 // 256 KiB chunk boundary plus 6 tail bytes so 'last-range' spans chunk 0 -> chunk 1.

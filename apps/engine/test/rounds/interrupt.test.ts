@@ -15,13 +15,13 @@ import { ingestInterventionReport, interruptHandler, recordTreeControl } from '.
 import { roundControls, type LiveControl } from '../../src/execution/round-control.js';
 import { workCommands } from '../../src/execution/work-commands.js';
 import { worldCommit, serveWriterCommands, type WorldCommand } from '../../src/runtime/writer-commands.js';
-import { ceo, world, fixture, global, host, office, owner } from '../stage-2/task-4/fixture.js';
+import { ceo, world, fixture, global, host, office, owner } from '../support/world.js';
 
 // Stage-2 shipped on macOS. The writer fixture listens on a Unix-domain dispatch socket.
 it.runIf(process.platform === 'darwin')('commits a live interrupt and its returning supervisor receipt through the same world writer', async () => {
   const root = mkdtempSync(join(tmpdir(), 'brake-'));
   const endpoint = { instanceId: basename(root), instanceRoot: root };
-  const options = { endpoint, launch: 'link', instance: host, previous: [], presets: '', buildId: 'b',
+  const options = { endpoint, launch: 'link', instance: host, previous: [], buildId: 'b',
     build: { buildId: 'b', artifactDigest: 'b'.repeat(64) } };
   const f = fixture();
   const { port1, port2 } = new MessageChannel();

@@ -11,8 +11,8 @@ import type { IdleRound } from '../../src/execution/round-preparation.js';
 import { recoverWakeWork } from '../../src/execution/triggers.js';
 import { adoptionOpening, confirmDecline, prepareAdoption, settleVendorTurn, takeDecline, vendorTurnRef } from '../../src/execution/vendor-turn.js';
 import { attemptRef, intentRef, prepareMailWake, put, type MailIntent } from '../../src/execution/wake.js';
-import { editor, host, owner } from '../stage-2/task-4/fixture.js';
-import { header, link, running, scope } from '../stage-2/task-11/fixture.js';
+import { editor, host, owner } from '../support/world.js';
+import { header, link, running, scope } from '../support/role-commands.js';
 
 // Round A ended. The CLI then started a turn of its own, and the host announced it on A.
 function ended() {

@@ -33,8 +33,8 @@ import { deliveryRef, prepareMailWake, put } from '../../src/execution/wake.js';
 import { readWorldView } from '../../src/runtime/world-views.js';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
 import type { Start } from '../../src/runtime/writer-config.js';
-import { account, business, ceo, editor, fixture, host, owner, repo, world } from '../stage-2/task-4/fixture.js';
-import { header, link, running, scope } from '../stage-2/task-11/fixture.js';
+import { account, business, ceo, editor, fixture, host, owner, repo, world } from '../support/world.js';
+import { header, link, running, scope } from '../support/role-commands.js';
 
 function setup(f = fixture()) {
   onTestFinished(() => f.db.close());

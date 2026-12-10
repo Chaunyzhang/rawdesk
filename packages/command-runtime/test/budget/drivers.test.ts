@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { expect, it } from 'vitest';
 import { modelUsageDifferences, type TokenUsage, type UsageReading } from '@rawdesk/contracts/round';
-import { basis, comparable, fixture, global, scope } from '../stage-2/task-32/fixture.js';
+import { basis, comparable, fixture, global, scope } from '../support/world.js';
 
 // Load the adapters through the same installed subpaths as the driver host.
 const host = createRequire(new URL('../../../../apps/driver-host/package.json', import.meta.url));

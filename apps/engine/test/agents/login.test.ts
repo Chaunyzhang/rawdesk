@@ -12,8 +12,8 @@ import { intentRef, put, type MailIntent } from '../../src/execution/wake.js';
 import { agentReaders } from '../../src/execution/agent-commands.js';
 import { agentBindingRef, readRegisteredAccount, registerAccount } from '@rawdesk/occupancy/accounts';
 import { accountAuthenticated, accountStatusRef, observeAccountStatus, readAccountStatus } from '@rawdesk/occupancy/account-status';
-import { seat } from '../stage-2/task-23/fixture.js';
-import { business, ceo, editor, fixture, global, host, office, owner, repo, world } from '../stage-2/task-4/fixture.js';
+import { seat } from '../support/login-seat.js';
+import { business, ceo, editor, fixture, global, host, office, owner, repo, world } from '../support/world.js';
 
 const broker = vi.hoisted(() => vi.fn());
 vi.mock('../../src/execution/broker.js', async original => ({ ...await original<object>(), broker }));

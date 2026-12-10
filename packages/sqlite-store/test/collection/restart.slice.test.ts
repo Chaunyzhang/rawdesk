@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { openWorldDatabase } from '../../src/world-db.js';
 import { worldTransactions } from '../../src/writer.js';
-import { business, census, changed, echo, editor, fixture, owner, sender, studio, tables, world } from '../stage-3/task-3g-15/fixture.js';
+import { business, census, changed, echo, editor, fixture, owner, sender, studio, tables, world } from './fixture.js';
 
 const load = (path: string) => import(new URL('../../../../' + path, import.meta.url).href);
 const [{ createBudgetPort }] = await Promise.all(['packages/command-runtime/src/admit-round.ts'].map(load));

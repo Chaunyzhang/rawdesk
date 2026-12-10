@@ -6,7 +6,7 @@ import { issueSessionToken } from '@rawdesk/command-runtime/session-caller';
 import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
 import { controls, maxControlIdBytes } from '../../src/runtime/owner-control.js';
 import { cliWire, worldReaders, sessionReadContext } from '../../src/runtime/readers.js';
-import { A, B, editor, execution, host, pairPorts, proofWorld, tree } from '../stage-3/task-18/fixture.js';
+import { A, B, editor, execution, host, pairPorts, proofWorld, tree } from '../support/execution.js';
 
 it('checks the session world and the paired holder before admitting a scoped workspace query', async () => {
   const root = mkdtempSync(join(tmpdir(), 'rd-session-query-'));

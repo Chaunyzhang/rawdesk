@@ -6,8 +6,8 @@ import { ingestSubagentReport } from '../../src/execution/subagent-reports.js';
 import { put } from '../../src/execution/wake.js';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
 import { mailSchedule } from '../../src/execution/schedule.js';
-import { world, editor, owner } from '../stage-2/task-4/fixture.js';
-import { header, link, running } from '../stage-2/task-11/fixture.js';
+import { world, editor, owner } from '../support/world.js';
+import { header, link, running } from '../support/role-commands.js';
 import { readApprovalCard } from '@rawdesk/command-runtime/managed-action';
 import { lookupTool } from '../../src/execution/approval-commands.js';
 

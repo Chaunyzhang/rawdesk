@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isChallengeControl, type LocalOwnerControl, type OwnerChallenge } from '@rawdesk/contracts/owner';
 import { expect, it } from 'vitest';
-import { testUpdater } from '../slice-3f-09/updater-proof.js';
+import { testUpdater } from './updater-proof.js';
 
 const { macDesktopInputs } = await import(new URL('../../../../scripts/package-macos.mjs', import.meta.url).href);
 const { validateDesktopStyleInputs } = await import(new URL('../../../../scripts/desktop-style-inputs.mjs', import.meta.url).href);
@@ -13,7 +13,7 @@ const { developmentOwnerLayout } =
   await import(new URL('../../../../scripts/build-owner-proof.mjs', import.meta.url).href);
 
 function withRoot(check: (root: string) => void) {
-  const root = mkdtempSync(join(tmpdir(), 'rd-f09-field-'));
+  const root = mkdtempSync(join(tmpdir(), 'rd-install-field-'));
   try { check(root); }
   finally { rmSync(root, { recursive: true, force: true }); }
 }

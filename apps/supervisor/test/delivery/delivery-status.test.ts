@@ -12,7 +12,7 @@ const load = (path: string) => import(new URL('../../../../' + path, import.meta
 const [{ fixture, editor, ceo, host, owner, repo, world }, { header, scope }, { execute }, { mailHandlers },
   { interventionMailHandler, ingestInterventionReport }, { readWorldView },
   { applyPendingCollection, readPendingChanges, resolvePendingChange }, { mailEvidence }, { put }] = await Promise.all([
-  'apps/engine/test/stage-2/task-4/fixture.ts', 'apps/engine/test/stage-2/task-11/fixture.ts', 'packages/command-runtime/src/execute.ts',
+  'apps/engine/test/support/world.ts', 'apps/engine/test/support/role-commands.ts', 'packages/command-runtime/src/execute.ts',
   'apps/engine/src/server.ts', 'apps/engine/src/execution/intervene.ts', 'apps/engine/src/runtime/world-views.ts',
   'apps/engine/src/memory/consume-final.ts', 'apps/engine/src/memory/mail-evidence.ts', 'apps/engine/src/execution/wake.ts',
 ].map(load));

@@ -5,7 +5,7 @@ import type { worldTransactions } from '@rawdesk/sqlite-store/writer';
 export type Writer = ReturnType<typeof worldTransactions>;
 export type Transaction = Parameters<Parameters<Writer['commit']>[2]>[0];
 export const load = (path: string) => import(new URL('../../../../' + path, import.meta.url).href);
-export const local = await load('apps/engine/test/stage-2/task-4/fixture.ts');
+export const local = await load('apps/engine/test/support/world.ts');
 const [{ prepareRoleSession, settingsFor }, { prepareMailWake }, { prepareDispatch }] = await Promise.all([
   'apps/engine/src/execution/role-input.ts', 'apps/engine/src/execution/wake.ts', 'apps/engine/src/execution/dispatch.ts',
 ].map(load));

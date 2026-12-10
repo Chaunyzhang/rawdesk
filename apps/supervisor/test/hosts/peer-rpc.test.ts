@@ -14,7 +14,7 @@ import { identity, trust } from '../stage-3/task-17/lan-fixture.js';
 it('looks up one admitted command across link and writer changes and refuses unauthorized workspace targets', async () => {
   const repo = fileURLToPath(new URL('../../../../', import.meta.url));
   const { A, execution, frameFor, host, hostSession, mcpSecret, origin, pairPorts, proofWorld, sha } = await import(
-    pathToFileURL(join(repo, 'apps/engine/test/stage-3/task-18/fixture.ts')).href);
+    pathToFileURL(join(repo, 'apps/engine/test/support/execution.ts')).href);
   const root = mkdtempSync(join(tmpdir(), 'rd-rpc-'));
   const world = proofWorld(root, A);
   const holderIdentity = identity(), executorIdentity = identity();

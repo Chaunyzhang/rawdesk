@@ -6,11 +6,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { execute } from '@rawdesk/command-runtime/execute';
 import { checkpointWorld, openWorldDatabase, watermark, type PageSize } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
-import { caller, world, letter, letterHandler } from './task-2/letter.js';
+import { caller, world, letter, letterHandler } from './letter.js';
 
-const warmup = 50;
 const count = 500;
-const total = warmup + count;
 const dir = mkdtempSync(join(tmpdir(), 'rawdesk-pages-'));
 function candidate(size: PageSize) {
   const path = join(dir, `${size}.sqlite`);
@@ -20,7 +18,7 @@ function candidate(size: PageSize) {
 const candidates = [candidate(4096), candidate(16384)];
 try {
   // Alternate the first writer so both page sizes see the same workload over the same interval.
-  for (let i = 1; i <= total; i++) {
+  for (let i = 1; i <= count; i++) {
     const command = letter(i);
     for (const c of (i % 2 ? candidates : [...candidates].reverse())) {
       const receipt = execute(c.writer, command, caller, letterHandler);
@@ -34,11 +32,11 @@ try {
         page_size: size, auto_vacuum: 2, journal_mode: 'wal', synchronous: 2, fullfsync: 1,
         secure_delete: 1, wal_autocheckpoint: 0,
       })) assert.equal(db.prepare(`PRAGMA ${pragma}`).get()?.[pragma], value);
-      assert.equal(watermark(reader), total);
-      assert.equal(reader.prepare("SELECT version FROM current_rows WHERE domain='wakeups' AND id='ceo'").get()?.version, total);
+      assert.equal(watermark(reader), count);
+      assert.equal(reader.prepare("SELECT version FROM current_rows WHERE domain='wakeups' AND id='ceo'").get()?.version, count);
       const read = reader.prepare('SELECT value_json FROM current_rows WHERE domain=? AND id=?');
       const receipt = reader.prepare('SELECT receipt_json FROM command_receipts WHERE commit_sequence=?');
-      for (let i = 1; i <= total; i++) {
+      for (let i = 1; i <= count; i++) {
         const { params } = letter(i);
         assert.equal(JSON.parse(String(read.get('messages', params.messageId)?.value_json)).body, params.body);
         const delivery = JSON.parse(String(read.get('mailbox', params.messageId)?.value_json));
@@ -56,7 +54,7 @@ try {
   });
   results.sort((a, b) => a.walBytes - b.walBytes || a.pageSize - b.pageSize);
   console.log(JSON.stringify({ node: process.version, sqlite: process.versions.sqlite, platform: process.platform,
-    warmup, count, results, selectedPageSize: results[0]!.pageSize }, null, 2));
+    count, results, smallerWalPageSize: results[0]!.pageSize }, null, 2));
 } finally {
   for (const { db } of candidates) db.close();
   rmSync(dir, { recursive: true, force: true });

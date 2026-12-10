@@ -15,7 +15,6 @@ async function importPerfModule(name: string) {
 describe('performance harness artifact identity and query-plan instrumentation', () => {
   it('verifies candidate identity via full SHA equality and build-manifest tampering rejection', async () => {
     const lib = await importPerfModule('lib.mjs');
-    const { host } = await import(/* @vite-ignore */ pathToFileURL(join(REPO_ROOT, 'scripts/test-3f-performance.mjs')).href);
     const { artifactDigest } = await import(/* @vite-ignore */ pathToFileURL(join(REPO_ROOT, 'apps/supervisor/target/src/runtime/artifact-digest.js')).href);
 
     const before = await lib.identifyArtifact(REPO_ROOT);
@@ -45,8 +44,8 @@ describe('performance harness artifact identity and query-plan instrumentation',
       writeFileSync(join(tempPkg, 'build-manifest.json'), JSON.stringify({
         manifest: {
           sourceCommit: fakeSha,
-          platform: host.platform,
-          arch: host.arch,
+          platform: process.platform,
+          arch: process.arch,
           ...digestFormat,
           build: { artifactDigest: digest },
         },

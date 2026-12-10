@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import type { SessionToken } from '@rawdesk/contracts/work';
 import { createSessionTools, sessionHttpReply } from '../../src/mcp/server.js';
 import { groups } from '../../src/runtime/readers.js';
-import { business, editor, host } from '../stage-2/task-4/fixture.js';
+import { business, editor, host } from '../support/world.js';
 
 it('exposes inbox_ask in MCP tools/list with optional target', async () => {
   const stub = async () => ({ commandId: 'stub', status: 'applied' as const, commitSequence: 1, result: {} });

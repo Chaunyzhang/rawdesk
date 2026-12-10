@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { expect, it } from 'vitest';
 import { incompleteWorldInstall, verifyWorld, worldSchemaVersion } from '../../src/world-db.js';
 import { openRuntimeDatabase } from '../../src/writer-epoch.js';
-import { world } from '../task-2/letter.js';
+import { world } from '../letter.js';
 
 it('rediscovers only published schemas and retries an interrupted first creation', () => {
   const dir = mkdtempSync(join(tmpdir(), 'rd-first-install-'));

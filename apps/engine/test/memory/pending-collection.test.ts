@@ -9,7 +9,7 @@ import {
   applyPendingCollection, missingSourceError, readPendingChanges, readPendingWatermark, reconcilePending, resolvePendingChange,
 } from '../../src/memory/consume-final.js';
 import { mailEvidence } from '../../src/memory/mail-evidence.js';
-import { business, ceo, editor, fixture, host, repo, world } from '../stage-2/task-4/fixture.js';
+import { business, ceo, editor, fixture, host, repo, world } from '../support/world.js';
 
 it('a pending entry without its prerequisite cannot block a readable sibling in the same commit', async () => {
   const f = fixture();
@@ -130,7 +130,7 @@ it('a technical failure reading one original leaves the durable pending watermar
 it.each(['recover', 'close'] as const)('startCollection can %s after an in-flight read fails without another commit', async outcome => {
   const f = fixture();
   const options = { instance: host, launch: 'engine', endpoint: { instanceRoot: '', instanceId: host.instanceId },
-    buildId: 'build', previous: [], presets: '', build: { buildId: 'build', artifactDigest: '1'.repeat(64) } };
+    buildId: 'build', previous: [], build: { buildId: 'build', artifactDigest: '1'.repeat(64) } };
   const scope = business('a');
   const unexpected = (): never => { throw Error('Unexpected original source'); };
   const evidence = { mail: mailEvidence(f.db, world.worldId), round: unexpected, approval: unexpected, owner: unexpected, event: () => [] };

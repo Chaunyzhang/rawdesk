@@ -3,7 +3,7 @@ import { closeOccupant } from '@rawdesk/occupancy/close-worker';
 import { recordSettingsEvidence, settingsStatus } from '@rawdesk/occupancy/applied-settings';
 import { prepareRoleSession, settingsFor } from '../../src/execution/role-input.js';
 import { put } from '../../src/execution/wake.js';
-import { account, business, ceo, editor, fixture, global, repo, studio } from '../stage-2/task-4/fixture.js';
+import { account, business, ceo, editor, fixture, global, repo, studio } from '../support/world.js';
 
 it.each(['released', 'archived role', 'closed worker'] as const)('preserves the holder row for a %s seat on a stale wake', state => {
   const f = fixture();

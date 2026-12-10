@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { readGroupMailbox } from '../../src/group-read.js';
 import { worldTransactions } from '../../src/writer.js';
-import { business, census, changed, completion, echo, editor, ceo, fixture, group, owner, reconcile, sender, studio, tables, world } from '../stage-3/task-3g-15/fixture.js';
+import { business, census, changed, completion, echo, editor, ceo, fixture, group, owner, reconcile, sender, studio, tables, world } from './fixture.js';
 
 const transport = (n: number, roles = 1) => ({ message: n, deliveries: n * roles, roundDeliveries: n * roles });
 const gone = { reviews: 0, message: 0, deliveries: 0, roundDeliveries: 0, inputs: 0, ordinals: 0, completions: 1 };

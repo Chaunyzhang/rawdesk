@@ -2,8 +2,8 @@ import { createHash } from 'node:crypto';
 import { canonicalJson } from '@rawdesk/contracts/base';
 import { expect, it, vi } from 'vitest';
 import { localFailure } from '@rawdesk/device-transport/local';
-import { business, editor, fixture, owner, host, shop } from '../stage-2/task-4/fixture.js';
-import { world, opened, deliveryCommands, peer, setExecutionTrust } from '../stage-3/task-21/fixture.js';
+import { business, editor, fixture, owner, host, shop } from '../support/world.js';
+import { world, opened, deliveryCommands, peer, setExecutionTrust } from '../support/remote-route.js';
 
 it('keeps unreceived objects out of the mailbox and accepts text and reported test results', async () => {
   const f = fixture();

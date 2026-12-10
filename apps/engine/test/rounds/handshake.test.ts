@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import { openRoundDigest } from '@rawdesk/contracts/harness';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
 import { roundReportMessages, type RoundMessageContext } from '../../src/execution/round-messages.js';
-import { ceo, world, fixture, global, host, office, owner } from '../stage-2/task-4/fixture.js';
+import { ceo, world, fixture, global, host, office, owner } from '../support/world.js';
 
 it('correlates the checkpoint and V2 open with the issued world permit', async () => {
   const f = fixture();

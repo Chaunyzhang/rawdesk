@@ -4,7 +4,6 @@ import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { desktopEnrollmentBytes } from '@rawdesk/contracts/owner';
 import { engineAt, socketDirectory } from '@rawdesk/device-transport/local';
@@ -33,7 +32,6 @@ it('saves through the public engine and world writer and reads back the removal 
   try {
     const started = once(child, 'message');
     child.send({ instance, endpoint, launch, buildId: basename(root), previous: [],
-      presets: fileURLToPath(new URL('../../../../presets', import.meta.url)),
       build: { buildId: 'i13', artifactDigest: '1'.repeat(64) } });
     await Promise.race([started, closed.then(() => { throw Error(stderr || 'Engine exited before registration'); })]);
     const client = engineAt(endpoint, launch);

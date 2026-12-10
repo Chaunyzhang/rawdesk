@@ -6,7 +6,7 @@ import type { OpenRoundRejected } from '@rawdesk/contracts/driver';
 import type { PendingOriginal, PendingRecovery } from '../../src/execution/pending-recovery.js';
 import { authenticated, launchRef, type Launch, type PeerExecutionPort, type PeerLink } from '../../src/execution/peer-placement.js';
 import { attemptRef } from '../../src/execution/wake.js';
-import { editor, world } from '../stage-2/task-4/fixture.js';
+import { editor, world } from '../support/world.js';
 import { setup } from '../handoff/peer-placement-fixture.js';
 
 type Opening = PendingOriginal<'openRound', Launch>;

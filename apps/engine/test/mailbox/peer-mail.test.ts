@@ -29,7 +29,7 @@ import { worldCommit } from '../../src/runtime/writer-commands.js';
 import { mailHandlers } from '../../src/server.js';
 import { watermark } from '@rawdesk/sqlite-store/world-db';
 import { readPendingChanges, readPendingWatermark } from '../../src/memory/consume-final.js';
-import { A, B, editor, proofWorld } from '../stage-3/task-9/fixture.js';
+import { A, B, editor, proofWorld } from '../support/attachments-world.js';
 
 function identity({ worldId, ...address }: WorldAddress) {
   const { privateKey: key, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
@@ -43,7 +43,6 @@ const authorA = identity(A), authorB = identity(B);
 const digest = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad';
 const manifest: ChunkManifest = { uploadId: 'upload-brief', byteLength: 3, chunks: [{ offset: 0, length: 3, digest }],
   asset: { scope: { scope: 'world', worldId: A.worldId }, version: { artifactId: 'brief', version: 1, holder: authorA.peer.address, digest } } };
-const presets = resolve(import.meta.dirname, '../../../../presets');
 const { peerMailRoutes } = await import(new URL('../../../supervisor/src/peer-mail.ts', import.meta.url).href);
 const withoutWriter: Pick<LanPorts, 'operations' | 'deliver'> = peerMailRoutes().remote;
 

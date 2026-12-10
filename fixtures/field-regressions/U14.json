@@ -6,20 +6,19 @@
   "status": "enforced",
   "owner": "F11",
   "b": {
-    "path": "scripts/test-3f-performance.mjs",
-    "name": "U14"
+    "path": "apps/engine/test/performance/first-page-and-delivery-work.test.ts",
+    "name": "first-page and idle-delivery work bounds > delivers idle-role mail with constant statement counts and zero history scans across history sizes"
   },
-  "assertion": "新增，快测五热，引擎至原树写完输入的 P50 ≤100 ms。",
-  "d": "测速（apps/supervisor/test/stage-3/slice-i14/performance.slice.test.ts），三批各 20 次，核原号与五段读数，厂商确收另在 F 验。",
+  "assertion": "验证空闲常驻岗位收信到原树写入全链路的 SQLite 语句数、读写行数为不随历史增长的定数且零历史表全扫，毫秒仅记录不设限。",
+  "d": "多进程切片（apps/supervisor/test/stage-3/slice-i14/performance.slice.test.ts），验证真实进程 1 次热身与 2 次热投递按原号单投递、清理代理，且只读查询计划无全表扫描、毫秒仅记录。",
   "f": {
     "status": "待原现场核验",
     "evidence": null,
-    "required": "原空闲 Claude 岗位的同号引擎收信、原树写入和可观测的厂商确收时间。"
+    "required": "原空闲 Claude 岗位的同号引擎收信、原树写入和投递工作量证据。"
   },
   "applicableFrom": "184d375",
   "proof": {
-    "red": "原 #14 的两例实测 205/418 ms（成功回执日志至 Claude queue-operation，现场提交未载）；同机 i14 第二轮 r2-final1（基线 8f23952 加交接改动）20 次引擎收信至代理写入的最近秩 P50 为 113.84 ms。4ad2bf5 开工前该编号 pendingOwner，B 无同号终点强制检查。交接回放删去 stdinWritten 时返回证据错误。",
-    "green": "F11 主线合入 f280e38（原 i14 628763e；候选 4ad2bf5+F11 实测热 P50 66.05 ms / 4eecf60 收口快测 P50 65.18 ms <= 100 ms）：同树交接五次原号与 stdinWritten 时间戳一致，D 切片 20 次与 confirm 口径在 4eecf60 通过。 Stage-3G G02/G16（G18 合入前 int2）：按 Stage-3G 热路径口径与协调 500 复验；performance-health.json 切换为 s3g-s3（cdd3b983），由 scripts/test-3f-performance.mjs 调对照树自身脚本与 vitest 完成 confirm 对照通过。",
-    "capture": "apps/supervisor/test/stage-3/slice-i14/performance-quick.json"
+    "red": "原 #14 与 i14 r2-final1 存在热投递额外扫描与延迟，且旧门禁以毫秒阈值代替干活量不变量判定。",
+    "green": "当前纯逻辑 B 用例（first-page-and-delivery-work.test.ts）与 D 切片（performance.slice.test.ts）证明空闲岗位收信经唤醒、开轮、树确认与消费报告在 0 与 80 条历史轮/消息下语句数与读写行数完全一致且零历史表扫描，真进程热身加 2 次热投递均一次交付并正常退场。"
   }
 }

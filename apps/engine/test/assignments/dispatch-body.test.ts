@@ -3,7 +3,7 @@ import { execute } from '@rawdesk/command-runtime/execute';
 import type { AssignmentView } from '@rawdesk/contracts/work';
 import type { ConversationSnapshot } from '@rawdesk/contracts/base';
 import { readWorldView } from '../../src/runtime/world-views.js';
-import { business, fixture, global, office, owner, world } from '../stage-2/task-4/fixture.js';
+import { business, fixture, global, office, owner, world } from '../support/world.js';
 
 const raw = { ...world, roleId: 'raw' };
 

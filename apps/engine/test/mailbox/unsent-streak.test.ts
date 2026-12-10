@@ -25,8 +25,8 @@ import { unsentReminderId, unsentStreakRef } from '../../src/execution/unsent-st
 import { prepareAdoption } from '../../src/execution/vendor-turn.js';
 import { clearRetiredWorkerWakes, prepareMailWake, put, seatWorkspace, type MailIntent, type WakeRequest } from '../../src/execution/wake.js';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
-import { account, editor, fixture, host, owner, repo, studio, world } from '../stage-2/task-4/fixture.js';
-import { header, link, scope } from '../stage-2/task-11/fixture.js';
+import { account, editor, fixture, host, owner, repo, studio, world } from '../support/world.js';
+import { header, link, scope } from '../support/role-commands.js';
 
 const reminderId = unsentReminderId(editor.roleId);
 const backoffStepsMs = [60_000, 300_000, 1_800_000, 3_600_000, 3_600_000] as const;

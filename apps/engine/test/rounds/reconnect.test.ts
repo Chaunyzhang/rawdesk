@@ -5,8 +5,8 @@ import type { TreeIdentityReport } from '@rawdesk/contracts/tree';
 import { beginRoundReconnect, confirmRoundReconnect } from '../../src/execution/dispatch.js';
 import { ingestInterventionReport, interruptHandler, takeHarnessInterrupt, takeHarnessMail } from '../../src/execution/intervene.js';
 import { currentRoundLink, takeFormReply, takePermissionReply } from '../../src/execution/provider-requests.js';
-import { editor, owner, repo } from '../stage-2/task-4/fixture.js';
-import { decide, header, link, requested, running, scope } from '../stage-2/task-11/fixture.js';
+import { editor, owner, repo } from '../support/world.js';
+import { decide, header, link, requested, running, scope } from '../support/role-commands.js';
 
 it('keeps original requests live after a confirmed replacement host without another roundOpened', () => {
   const f = running();

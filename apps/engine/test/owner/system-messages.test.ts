@@ -8,7 +8,7 @@ import { accountBindingChange } from '@rawdesk/occupancy/accounts';
 import { clearAgentMissing, clearBudgetReminder } from '@rawdesk/owner-inbox/system-messages';
 import { readWorldView } from '../../src/runtime/world-views.js';
 import { put } from '../../src/execution/wake.js';
-import { business, world, editor, fixture, owner } from '../stage-2/task-4/fixture.js';
+import { business, world, editor, fixture, owner } from '../support/world.js';
 
 function setup() {
   const f = fixture();

@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { admitRound, admitStartedRound } from '../../src/admit-round.js';
 import { orderedUuid } from '../../src/round-ports.js';
-import { basis, comparable, fixture } from '../stage-2/task-32/fixture.js';
+import { basis, comparable, fixture } from '../support/world.js';
 
 const UUID_V7_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 

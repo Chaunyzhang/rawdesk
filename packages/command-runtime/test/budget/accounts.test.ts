@@ -8,7 +8,7 @@ import { accountBindingChange, readAccountBinding, readRegisteredAccount } from 
 import { assignOccupant, bind } from '@rawdesk/occupancy/attempt';
 import { accountHandlers } from '../../src/account-commands.js';
 import { execute } from '../../src/execute.js';
-import { basis, boss, business, device, world, editor, fixture, global, ordinary, scope } from '../stage-2/task-32/fixture.js';
+import { basis, boss, business, device, world, editor, fixture, global, ordinary, scope } from '../support/world.js';
 
 it('enforces the account money limit across business and office while another bound account can still open', () => {
   const f = fixture();

@@ -8,7 +8,7 @@ import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { readRoundActivity } from '../../src/execution/round-activity.js';
 import { ingestReport } from '../../src/execution/ingest.js';
 import { roleWorkspace } from '../../src/execution/wake.js';
-import { ceo, fixture, global, host, office, owner as fixtureOwner } from '../stage-2/task-4/fixture.js';
+import { ceo, fixture, global, host, office, owner as fixtureOwner } from '../support/world.js';
 
 const holder = { deviceId: 'mac', instanceId: 'instance' };
 const world = { ...holder, worldId: 'world' };

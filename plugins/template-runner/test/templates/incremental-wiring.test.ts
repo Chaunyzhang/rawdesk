@@ -158,7 +158,7 @@ function createFakeHost(worldId: string, dependents: readonly InstalledPlugin[])
 
 describe('template-runner empty org, incremental addNode/addRole, and auto-wiring', () => {
   it('validates parents/placedIn/hierarchy/node-parent-cycle in loadTemplate', () => {
-    const tmp = makeTmp('rd-h04-bad-');
+    const tmp = makeTmp('rd-tpl-bad-');
     cpSync(companyDir, tmp, { recursive: true });
     // Unknown placedIn target in roles/pm.md
     writeFileSync(
@@ -176,7 +176,7 @@ describe('template-runner empty org, incremental addNode/addRole, and auto-wirin
     expect((caught as TemplateValidationError).location).toBe('frontmatter.placedIn[0]');
 
     // Self-parent node cycle
-    const tmpCycle = makeTmp('rd-h04-selfcycle-');
+    const tmpCycle = makeTmp('rd-tpl-selfcycle-');
     cpSync(companyDir, tmpCycle, { recursive: true });
     const tpl = JSON.parse(readFileSync(join(tmpCycle, 'template.json'), 'utf8'));
     tpl.nodeKinds.business.parents = ['business'];

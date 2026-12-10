@@ -119,10 +119,12 @@ it('accepts world, node, and default seat requests across mail, dispatch, budget
     });
     const budget = await read(request('budget.read', fields));
     if (fields.scope === 'world') expect(budget).not.toHaveProperty('node');
-    else expect(budget).toHaveProperty('node');
-    await expect(read(request('inbox.list', fields))).resolves.toMatchObject({ items: expect.any(Array) });
+    else expect(budget).toMatchObject({ node: { scope: { kind: 'node', scopeId: defaultNodeId } } });
+    expect(await read(request('inbox.list', fields))).toMatchObject({ items: [] });
   }
 
   expect(execute(writer, request('conversation.send', { ...letter, workspace }), caller, mail('conversation.send')).status).toBe('received');
-  expect(execute(writer, request('assignments.dispatch', offer), caller, dispatch['assignments.dispatch']).status).toBe('applied');
+  expect(execute(writer, request('assignments.dispatch', offer), caller, dispatch['assignments.dispatch'])).toMatchObject({
+    status: 'applied', result: { assignment: { scope: 'world', worldId: world.worldId } },
+  });
 });

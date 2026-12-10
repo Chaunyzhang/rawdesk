@@ -11,7 +11,7 @@ import { createSessionTools } from '../../src/mcp/server.js';
 import { groups } from '../../src/runtime/readers.js';
 import { readWorldView } from '../../src/runtime/world-views.js';
 import { put } from '../../src/execution/wake.js';
-import { editor, fixture, global, host, office, owner, world } from '../stage-2/task-4/fixture.js';
+import { editor, fixture, global, host, office, owner, world } from '../support/world.js';
 
 const raw = { ...world, roleId: 'raw' };
 

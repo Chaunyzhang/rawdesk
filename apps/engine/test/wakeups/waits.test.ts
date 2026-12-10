@@ -16,7 +16,7 @@ import { canReadMailSource, readBlindReply } from '@rawdesk/sqlite-store/group-r
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { waitOccurrenceId } from '@rawdesk/wakeups/occurrences';
 import { attemptRef, put } from '../../src/execution/wake.js';
-import { business, ceo, world, editor, fixture, global, host, office, owner, studio } from '../stage-2/task-4/fixture.js';
+import { business, ceo, world, editor, fixture, global, host, office, owner, studio } from '../support/world.js';
 
 const panel = 'review';
 const reviewer = { ...world, roleId: 'reviewer' };

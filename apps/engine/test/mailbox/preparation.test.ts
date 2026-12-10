@@ -9,7 +9,7 @@ import { refreshExecutionConfig } from '../../src/execution/account-config.js';
 import { prepareRound } from '../../src/execution/prepare-round.js';
 import { prepareMailWake, put } from '../../src/execution/wake.js';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
-import { ceo, world, fixture, global, host, office, owner } from '../stage-2/task-4/fixture.js';
+import { ceo, world, fixture, global, host, office, owner } from '../support/world.js';
 
 it('uses the office, freezes the submitted settings and reopens an unsent intent against its original account version', () => {
   const root = mkdtempSync(join(tmpdir(), 'wire-preparation-'));
@@ -48,7 +48,7 @@ it('uses the office, freezes the submitted settings and reopens an unsent intent
 });
 
 it('opens separate frozen rounds for public dispatch and mail to the same role and root in two groups', async () => {
-  const { editor, business, repo } = await import('../stage-2/task-4/fixture.js');
+  const { editor, business, repo } = await import('../support/world.js');
   const { execute } = await import('@rawdesk/command-runtime/execute');
   const { mailHandlers } = await import('../../src/server.js');
   const { fileURLToPath } = await import('node:url');
@@ -102,7 +102,7 @@ it('opens separate frozen rounds for public dispatch and mail to the same role a
 });
 
 it('opens ungrouped delivery, inbox and revealed mail for a role in two groups', async () => {
-  const { editor, business, repo, studio } = await import('../stage-2/task-4/fixture.js');
+  const { editor, business, repo, studio } = await import('../support/world.js');
   const { execute } = await import('@rawdesk/command-runtime/execute');
   const { worldMutations } = await import('../../src/execution/world-commands.js');
   const { mailHandlers } = await import('../../src/server.js');

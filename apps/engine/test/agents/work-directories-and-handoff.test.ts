@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import type { RoleAddress } from '@rawdesk/contracts/base';
 import { execution, setup as remotePlacement } from '../handoff/peer-placement-fixture.js';
-import { openLoginItems, seat } from '../stage-2/task-23/fixture.js';
-import { scope } from '../stage-2/task-11/fixture.js';
+import { openLoginItems, seat } from '../support/login-seat.js';
+import { scope } from '../support/role-commands.js';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -20,7 +20,7 @@ import { worldCommit } from '../../src/runtime/writer-commands.js';
 import { prepareRound } from '../../src/execution/prepare-round.js';
 import { nextMailSelection, prepareMailWake, put } from '../../src/execution/wake.js';
 import { placementExecution } from '../../src/execution/handoff-worker.js';
-import { account, business, ceo, world, editor, fixture, global, host, owner, repo } from '../stage-2/task-4/fixture.js';
+import { account, business, ceo, world, editor, fixture, global, host, owner, repo } from '../support/world.js';
 
 it.each(['win32', 'darwin', 'linux'] as const)('selects the native work customization directories on %s', platform => {
   const root = platform === 'win32' ? 'D:\\Raw Desk' : '/tmp/raw desk';

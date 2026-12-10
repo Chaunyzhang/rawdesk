@@ -10,7 +10,7 @@ import { ingestSubagentReport, sessionResources } from '../../src/execution/suba
 import { put } from '../../src/execution/wake.js';
 import { workCommands } from '../../src/execution/work-commands.js';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
-import { editor, execution, fixture, host, link, opened, owner, world } from '../stage-3/task-21/fixture.js';
+import { editor, execution, fixture, host, link, opened, owner, world } from '../support/remote-route.js';
 
 // A colleague with no organization link to editor asks to stop one of editor's vendor children.
 // The caller is any authenticated same-world role. The parent round, the original child,

@@ -98,7 +98,11 @@ function projectRole(db: DatabaseSync, reader: Reader, facts: RoleFacts, { readH
       !blockerMap.size && !originalRequests?.pending) state = 'idleReleased';
     else if (waits.length) state = 'waitingCondition';
   }
-  const access = { canRead: reader.canRead, canFollow: () => true };
+  const access = {
+    canRead: reader.canRead,
+    canFollow: () => true,
+    ...(reader.readOriginal && { readOriginal: reader.readOriginal }),
+  };
   const remoteExecution = round && readRoleEvidence?.(role, round, reader);
   return {
     role, chat: chat(role), state, archived,

@@ -15,7 +15,7 @@ import {
 } from '../../src/execution/wake.js';
 import { applyPendingCollection, readPendingChanges, resolvePendingChange } from '../../src/memory/consume-final.js';
 import { mailEvidence } from '../../src/memory/mail-evidence.js';
-import { account, business, ceo, editor, fixture, global, host, office, owner, repo, shop, studio, world } from '../stage-2/task-4/fixture.js';
+import { account, business, ceo, editor, fixture, global, host, office, owner, repo, shop, studio, world } from '../support/world.js';
 
 const reviewer: RoleAddress = { ...world, roleId: 'reviewer' };
 const foreignEditor: RoleAddress = { deviceId: host.deviceId, instanceId: 'other-inst', worldId: world.worldId, roleId: editor.roleId };

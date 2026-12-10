@@ -5,7 +5,7 @@ import type { Receipt } from '@rawdesk/contracts/base';
 import { registerAccount } from '@rawdesk/occupancy/accounts';
 import type { calibrationFor } from '@rawdesk/occupancy/handoff-input';
 import { refreshExecutionConfig } from '../../src/execution/account-config.js';
-import { business, editor, host } from '../stage-2/task-4/fixture.js';
+import { business, editor, host } from '../support/world.js';
 import { execution, setup } from './peer-placement-fixture.js';
 
 // The shipped table is empty. The test puts its own entries in front of the real lookup without changing worldPlacement.

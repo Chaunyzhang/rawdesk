@@ -23,8 +23,8 @@ import { agentReaders } from '../../src/execution/agent-commands.js';
 import { consumeOpenPermit, takeOpen } from '../../src/execution/dispatch.js';
 import { prepareRound } from '../../src/execution/prepare-round.js';
 import { prepareMailWake, put } from '../../src/execution/wake.js';
-import { header, link } from '../stage-2/task-11/fixture.js';
-import { business, ceo, editor, fixture, global, host, office, owner, repo, world } from '../stage-2/task-4/fixture.js';
+import { header, link } from '../support/role-commands.js';
+import { business, ceo, editor, fixture, global, host, office, owner, repo, world } from '../support/world.js';
 
 const home = business('a');
 function setup(db?: DatabaseSync) {

@@ -3,7 +3,6 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { expect, onTestFinished } from 'vitest';
 import { wake } from '../../src/execution/open-round.js';
 import { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
@@ -24,11 +23,10 @@ import { mailHandlers } from '../../src/server.js';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
 import type { Start } from '../../src/runtime/writer-config.js';
 import { publicGroups } from '../../src/runtime/operation-groups.js';
-import { business, world, editor, fixture, host, owner, studio } from '../stage-2/task-4/fixture.js';
+import { business, world, editor, fixture, host, owner, studio } from '../support/world.js';
 
 export const execution = { deviceId: 'linux', instanceId: 'blue' };
 export const workspace = { ownerDeviceId: execution.deviceId, rootId: 'builds', relativePath: '.' };
-const presets = fileURLToPath(new URL('../../../../presets/', import.meta.url));
 export const unused = (): never => { throw Error('Unexpected service call'); };
 
 export function setup() {

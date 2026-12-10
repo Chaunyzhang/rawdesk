@@ -19,7 +19,7 @@ import { ingestInterventionReport } from '../../src/execution/intervene.js';
 import { put } from '../../src/execution/wake.js';
 import { committedMail } from '../../src/memory/consume-final.js';
 import { roundReplyEntry } from '../../src/execution/message-source.js';
-import { business, ceo, world, editor, fixture, host, owner, shop, studio } from '../stage-2/task-4/fixture.js';
+import { business, ceo, world, editor, fixture, host, owner, shop, studio } from '../support/world.js';
 
 const author = (role = ceo): MessageAuthor => ({ ...world, kind: 'role', subjectId: role.roleId });
 const source = (sourceId: string) => ({ kind: 'original', sourceId, holder: host } as const);

@@ -27,7 +27,7 @@ import { recoverWakeWork } from '../../src/execution/triggers.js';
 import type { Start } from '../../src/runtime/writer-config.js';
 import { available, prepareMailWake, type MailIntent } from '../../src/execution/wake.js';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
-import { account, business, editor, fixture, host, owner, studio, world } from '../stage-2/task-4/fixture.js';
+import { account, business, editor, fixture, host, owner, studio, world } from '../support/world.js';
 
 const scope = business('a');
 const capacity: CarryTarget = { configurationDigest: 'target-config', contextTokens: 6000, outputReserveTokens: 100,

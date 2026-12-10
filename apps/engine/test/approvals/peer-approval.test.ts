@@ -16,7 +16,7 @@ import { put } from '../../src/execution/wake.js';
 import { deviceWriter } from '../../src/runtime/device-routes.js';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
 import type { Start } from '../../src/runtime/writer-config.js';
-import { editor, fixture, host, link, opened, owner, route, world } from '../stage-3/task-21/fixture.js';
+import { editor, fixture, host, link, opened, owner, route, world } from '../support/remote-route.js';
 
 async function pending() {
   const f = fixture();

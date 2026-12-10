@@ -9,7 +9,7 @@ import { deliveryStore } from '../../src/execution/broker.js';
 import { put } from '../../src/execution/wake.js';
 import { worldMutations } from '../../src/execution/world-commands.js';
 import { mailHandlers } from '../../src/runtime/mail-routes.js';
-import { ceo, world, editor, fixture, global, host, owner, repo, business } from '../stage-2/task-4/fixture.js';
+import { ceo, world, editor, fixture, global, host, owner, repo, business } from '../support/world.js';
 
 it('lets a world seat read business delivery bytes and respects blind source visibility', async () => {
   const f = fixture();

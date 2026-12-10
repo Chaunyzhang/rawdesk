@@ -115,7 +115,7 @@ beforeAll(async () => {
     { occupancyStatus },
     { publicAccountRecovery },
   ] = await Promise.all([
-    loadEngine('test/stage-3/task-17/world.ts'),
+    loadEngine('test/support/peer-world.ts'),
     loadEngine('src/runtime/activity-page.ts'),
     loadEngine('src/runtime/world-views.ts'),
     loadEngine('src/runtime/readers.ts'),

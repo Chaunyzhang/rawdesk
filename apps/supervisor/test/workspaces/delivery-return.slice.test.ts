@@ -19,7 +19,7 @@ import { git, repository } from './paired-workspaces.js';
 
 it('returns a version and commit on the paired execution link and opens both from the original office after revocation', async () => {
   const { world, editor, fixture, host, owner, deliveryCommands, execution, opened, setExecutionTrust,
-    worldFile, worldReaders, createFinalReaders } = await import(new URL('../../../engine/test/stage-3/task-21/fixture.ts', import.meta.url).href);
+    worldFile, worldReaders, createFinalReaders } = await import(new URL('../../../engine/test/support/remote-route.ts', import.meta.url).href);
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'rd-executor-return-')));
   const f = fixture(), readers = createFinalReaders(new URL('../../../engine/target/src/main.js', import.meta.url));
   const a = worldKeys(world), b = identity();

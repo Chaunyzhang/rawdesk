@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, globSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, globSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -47,6 +48,10 @@ const updaterScratch = join(root, 'apps/supervisor/target/test/stage-3/task-6/up
 const supervisorFixture = join(root, 'apps/supervisor/target/test/fixtures');
 const keyAgentFixture = join(root, 'packages/system-integrations/target/test/task-s1owner');
 const wireFixture = join(root, 'packages/contracts/target/test/task-6');
+const ownerSigningFixture = join(root, 'packages/system-integrations/target/test/owner-signing');
+const deviceFixture = join(root, 'packages/system-integrations/target/test/devices');
+const installFixture = join(root, 'packages/system-integrations/target/test/install');
+const processIdentityFixture = join(root, 'packages/process-platform/target/test');
 const fixtures = {
   'task6-wire-proof': join(wireFixture, process.platform === 'win32' ? 'task6-wire-proof.exe' : 'task6-wire-proof'),
   'confirmation-proof': join(keyAgentFixture, 'confirmation-proof'),
@@ -54,12 +59,20 @@ const fixtures = {
   'updater-build': join(updaterScratch, 'build/debug'),
   'updater-tests': join(updaterScratch, 'build/debug/RawDeskUpdaterPackageTests.xctest'),
   'vendor.exe': join(supervisorFixture, 'vendor.exe'),
-  'process-identity': join(supervisorFixture, 'process-identity'),
   'boot-probe.dylib': join(supervisorFixture, 'boot-probe.dylib'),
   'rawdesk-file-publish': join(supervisorFixture, 'rawdesk-file-publish'),
   'rawdesk-launcher': join(supervisorFixture, 'rawdesk-launcher'),
   'rawdesk-launcher-cold-start': join(supervisorFixture, 'rawdesk-launcher-cold-start'),
   'cold-start-probe': join(supervisorFixture, 'cold-start-probe'),
+  'dev-owner-proof': join(ownerSigningFixture, 'dev-owner/owner-proof.node'),
+  'owner-proof-wire': join(ownerSigningFixture, 'owner-proof-wire'),
+  'owner-review-header': join(ownerSigningFixture, 'review-source.h'),
+  'owner-test-vault': join(ownerSigningFixture, 'owner-test-vault.node'),
+  'owner-reply-addon': join(ownerSigningFixture, 'owner-reply.node'),
+  'device-protocol-proof': join(deviceFixture, 'device-protocol-proof'),
+  'mac-device-addon': join(deviceFixture, 'rawdesk_owner.node'),
+  'open-source-package': join(installFixture, 'open-source-package'),
+  'process-identity': join(processIdentityFixture, 'process-identity'),
 };
 
 function buildCachedProgram(name, sourceRel, key, compile) {
@@ -131,7 +144,7 @@ function updaterSwift(command, ...args) {
 // Tests build these fixtures before they run. Product builds never need them.
 export function buildTestFixtures() {
   const wireOutput = execFileSync('cargo', ['build', '--locked', '--manifest-path',
-    'packages/contracts/test/task-6/wire-peer/Cargo.toml', '--message-format=json'], {
+    'packages/contracts/test/wire/wire-peer/Cargo.toml', '--message-format=json'], {
     cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'],
   });
   const wireExe = wireOutput.trim().split('\n').map(line => JSON.parse(line))
@@ -149,7 +162,6 @@ export function buildTestFixtures() {
 
   if (process.platform !== 'darwin') return;
   for (const [name, sourceRel, flags] of [
-    ['process-identity', 'packages/process-platform/native/macos/process-identity.c', ['-std=c17', '-O2', '-lproc']],
     ['boot-probe.dylib', 'apps/supervisor/test/hosts/boot-probe.c', ['-dynamiclib']],
     ['rawdesk-file-publish', 'packages/system-integrations/native/macos/files/publish.c', ['-Wall', '-Wextra', '-Werror']],
     ['rawdesk-launcher', 'apps/supervisor/native/launcher.c', ['-std=c17', '-Wall', '-Wextra', '-Werror']],
@@ -167,7 +179,7 @@ export function buildTestFixtures() {
   const fixture = keyAgentFixture;
   const entry = 'Sources/RawDeskKeyAgent/main.swift';
   for (const file of ['Package.swift', ...globSync('Sources/**/*.*', { cwd: source })]) {
-    const input = file === entry ? join(pkg, 'test/task-s1owner/main.swift') : join(source, file);
+    const input = file === entry ? join(pkg, 'test/key-agent/confirmation-main.swift') : join(source, file);
     const destination = join(fixture, file);
     if (existsSync(destination) && readFileSync(input).equals(readFileSync(destination))) continue;
     mkdirSync(dirname(destination), { recursive: true });
@@ -181,6 +193,152 @@ export function buildTestFixtures() {
   execFileSync('/usr/bin/swift', args, { ...options, stdio: 'inherit' });
   const bin = execFileSync('/usr/bin/swift', [...args, '--show-bin-path'], { ...options, encoding: 'utf8' }).trim();
   publishFixtureExecutable(join(bin, 'RawDeskKeyAgent'), fixtures['confirmation-proof']);
+
+  const buildIfChanged = (name, outputs, inputs, build, extra = '') => {
+    const stamp = join(dirname(outputs[0]), '.' + name + '.stamp');
+    const hash = createHash('sha256').update(process.version + '\0' + process.arch + '\0' + extra);
+    for (const item of inputs) {
+      hash.update('\0' + item);
+      if (existsSync(item)) hash.update(readFileSync(item));
+    }
+    const digest = hash.digest('hex');
+    if (outputs.every(existsSync) && existsSync(stamp) && readFileSync(stamp, 'utf8') === digest) return;
+    mkdirSync(dirname(outputs[0]), { recursive: true });
+    build();
+    writeFileSync(stamp, digest);
+  };
+
+  if (['engine', 'supervisor', 'cli', 'driver-host'].some(app => !existsSync(join(root, 'apps', app, 'target/src/main.js'))) ||
+      !existsSync(join(pkg, 'target/src/native-owner/review.js'))) {
+    buildTypeScript(activeProjects());
+  }
+  if (!existsSync(join(root, 'apps/tree-proxy/target/release/rawdesk-tree-proxy'))) cargo('build');
+
+  const nodeHeaders = join(dirname(process.execPath), '../include/node');
+  const macNative = join(pkg, 'native/macos');
+  const ipc = join(macNative, 'key-agent/Sources/KeyAgentIPC');
+  const ipcHeaders = globSync('include/*.h', { cwd: ipc }).sort().map(file => join(ipc, file));
+  const ownerNative = join(pkg, 'native/owner');
+
+  const devOut = dirname(fixtures['dev-owner-proof']);
+  const devRoot = join(devOut, 'dev-fixture root');
+  rmSync(join(ownerSigningFixture, 'dev-fixture root'), { recursive: true, force: true });
+  mkdirSync(devRoot, { recursive: true });
+  const canonicalDevRoot = realpathSync.native(devRoot);
+  buildIfChanged('dev-owner-proof', [fixtures['dev-owner-proof']], [
+    join(root, 'scripts/build-owner-proof.mjs'), join(ipc, 'paths.c'), ...ipcHeaders,
+    join(macNative, 'owner/owner-proof.mm'), join(macNative, 'owner/dev-owner.mm'),
+  ], () => execFileSync(process.execPath, ['--input-type=module', '-e',
+    "import { buildDevOwner } from './scripts/build-owner-proof.mjs'; buildDevOwner(process.argv[1], { instance: 'dev-fixture', root: process.argv[2], cdhash: '0'.repeat(40) });",
+    devOut, canonicalDevRoot], { cwd: root, stdio: 'inherit' }), canonicalDevRoot);
+
+  buildIfChanged('owner-proof-wire', [fixtures['owner-proof-wire']], [
+    join(ipc, 'paths.c'), ...ipcHeaders, join(macNative, 'owner/dev-owner.mm'),
+    join(macNative, 'owner/dev-owner.h'), join(pkg, 'test/owner-signing/owner-proof-wire.mm'),
+  ], () => {
+    const pathsObj = join(ownerSigningFixture, 'wire-paths.o');
+    const clang = args => execFileSync('/usr/bin/xcrun', ['clang', '-fblocks', '-I', join(ipc, 'include'), ...args], { stdio: 'inherit' });
+    try {
+      clang(['-c', join(ipc, 'paths.c'), '-o', pathsObj]);
+      clang(['-fobjc-arc', '-std=c++17', '-DRD_DEV_INSTANCE="dev-wire"', '-DRD_DEV_ROOT_B64=""',
+        '-DRD_DEV_CDHASH="' + '0'.repeat(40) + '"', '-I', join(macNative, 'owner'),
+        join(pkg, 'test/owner-signing/owner-proof-wire.mm'), join(macNative, 'owner/dev-owner.mm'), pathsObj,
+        '-lc++', '-framework', 'Foundation', '-framework', 'Security', '-framework', 'CoreFoundation',
+        '-o', fixtures['owner-proof-wire']]);
+    } finally { rmSync(pathsObj, { force: true }); }
+  });
+
+  buildIfChanged('owner-test-vault', [fixtures['owner-review-header'], fixtures['owner-test-vault']], [
+    join(ownerNative, 'embed-review.cjs'), join(ownerNative, 'binding.cc'), join(ownerNative, 'vault.h'),
+    join(pkg, 'target/src/native-owner/review.js'), join(pkg, 'target/src/native-owner/settings-review.js'),
+    join(pkg, 'test/owner-signing/test-vault.cc'),
+  ], () => {
+    execFileSync(process.execPath, [join(ownerNative, 'embed-review.cjs'), fixtures['owner-review-header']], { stdio: 'inherit' });
+    execFileSync('/usr/bin/xcrun', ['clang++', '-std=c++20', '-bundle', '-undefined', 'dynamic_lookup',
+      '-I' + nodeHeaders, '-I' + ownerNative, '-I' + ownerSigningFixture,
+      join(ownerNative, 'binding.cc'), join(pkg, 'test/owner-signing/test-vault.cc'),
+      '-o', fixtures['owner-test-vault']], { stdio: 'inherit' });
+  });
+
+  buildIfChanged('owner-reply-addon', [fixtures['owner-reply-addon']], [
+    ...ipcHeaders, join(macNative, 'owner/owner-proof.mm'), join(pkg, 'test/owner-signing/owner-reply.mm'),
+  ], () => execFileSync('/usr/bin/xcrun', ['clang++', '-std=c++17', '-bundle', '-undefined', 'dynamic_lookup', '-fobjc-arc',
+    '-I' + nodeHeaders, '-I' + join(ipc, 'include'), join(macNative, 'owner/owner-proof.mm'),
+    join(pkg, 'test/owner-signing/owner-reply.mm'), '-framework', 'Foundation',
+    '-o', fixtures['owner-reply-addon']], { stdio: 'inherit' }));
+
+  const builtAgent = fixtures['key-agent-build'];
+  const objects = dir => globSync('*.o', { cwd: join(builtAgent, dir) }).sort().map(name => join(builtAgent, dir, name));
+  const supportObjs = objects('KeyAgentSupport.build');
+  const ipcObjs = objects('KeyAgentIPC.build');
+  buildIfChanged('device-protocol-proof', [fixtures['device-protocol-proof']], [
+    join(pkg, 'test/devices/device-proof.swift'), ...supportObjs, ...ipcObjs,
+    join(builtAgent, 'Modules/KeyAgentSupport.swiftmodule'),
+  ], () => execFileSync('/usr/bin/xcrun', ['swiftc', '-parse-as-library', '-package-name', 'task_s1owner',
+    '-module-cache-path', join(builtAgent, 'ModuleCache'), '-I', join(builtAgent, 'Modules'),
+    '-I', join(builtAgent, 'KeyAgentIPC.build'), join(pkg, 'test/devices/device-proof.swift'),
+    ...supportObjs, ...ipcObjs, '-framework', 'Security', '-o', fixtures['device-protocol-proof']], { stdio: 'inherit' }));
+
+  buildIfChanged('mac-device-addon', [fixtures['mac-device-addon']], [
+    join(root, 'scripts/package-macos.mjs'), join(macNative, 'device/identity.mm'),
+    join(ipc, 'paths.c'), join(ipc, 'client.c'), ...ipcHeaders,
+  ], () => execFileSync(process.execPath, ['--input-type=module', '-e',
+    "import { buildMacDeviceAddon } from './scripts/package-macos.mjs'; buildMacDeviceAddon(process.argv[1]);",
+    fixtures['mac-device-addon']], { cwd: root, stdio: 'inherit' }));
+
+  const openSourcePkg = fixtures['open-source-package'];
+  const openSourceRoot = join(installFixture, 'open-source-root');
+  mkdirSync(openSourceRoot, { recursive: true });
+  const canonicalInstallRoot = realpathSync.native(openSourceRoot);
+  const pkgInputs = [
+    'package.json', 'pnpm-workspace.yaml', 'pnpm-lock.yaml',
+    'scripts/package-macos.mjs', 'scripts/build.mjs',
+    'apps/tree-proxy/target/release/rawdesk-tree-proxy',
+    'apps/supervisor/native/launcher.c',
+    'apps/supervisor/resources/macos/LaunchAgent.plist',
+    'apps/supervisor/config/agent-profiles.json',
+    'packages/process-platform/native/macos/process-identity.c',
+    ...globSync(['apps/*/target/src/**/*.js', 'packages/*/target/src/**/*.js', 'packages/domains/*/target/src/**/*.js', 'plugins/*/target/src/**/*.js'], { cwd: root }).sort(),
+    ...globSync(['apps/*/package.json', 'packages/*/package.json', 'packages/domains/*/package.json', 'plugins/*/package.json'], { cwd: root }).sort(),
+    ...globSync('packages/system-integrations/native/macos/**/*.*', { cwd: root, exclude: p => p.includes('/.build/') }).sort(),
+    ...globSync('plugins/*/plugin.json', { cwd: root }).sort(),
+  ].map(rel => join(root, rel));
+  const pkgCheckFile = join(openSourcePkg, 'runtime/compatibility.json');
+  buildIfChanged('open-source-package', [openSourcePkg, pkgCheckFile], pkgInputs, () => {
+    rmSync(openSourcePkg, { recursive: true, force: true });
+    const home = process.env.HOME ?? homedir();
+    const storeDir = process.env.PNPM_CONFIG_STORE_DIR || execFileSync('pnpm', ['store', 'path'], { cwd: root, encoding: 'utf8' }).trim();
+    const cacheDir = process.env.PNPM_CONFIG_CACHE_DIR || (process.env.XDG_CACHE_HOME
+      ? join(process.env.XDG_CACHE_HOME, 'pnpm') : join(home, 'Library/Caches/pnpm'));
+    const corepackHome = process.env.COREPACK_HOME || join(home, '.cache/node/corepack');
+    const env = {
+      ...process.env,
+      CLANG_MODULE_CACHE_PATH: join(installFixture, 'modules'),
+      PNPM_CONFIG_OFFLINE: 'true',
+      PNPM_CONFIG_STORE_DIR: storeDir,
+      PNPM_CONFIG_CACHE_DIR: cacheDir,
+      COREPACK_ENABLE_NETWORK: '0',
+      ...(existsSync(corepackHome) && { COREPACK_HOME: corepackHome }),
+    };
+    execFileSync(process.execPath, ['--input-type=module', '-e',
+      "import { packageMac } from './scripts/package-macos.mjs'; await packageMac(...process.argv.slice(1));",
+      'dev-f09', canonicalInstallRoot, openSourcePkg], { cwd: root, env, stdio: 'inherit' });
+  });
+  const identitySource = join(root, 'packages/process-platform/native/macos/process-identity.c');
+  const identityFlags = ['-std=c17', '-O2', '-lproc'];
+  const identityStamp = join(processIdentityFixture, 'process-identity.sha256');
+  const identityHash = createHash('sha256').update(JSON.stringify(identityFlags)).update(readFileSync(identitySource)).digest('hex');
+  if (!existsSync(fixtures['process-identity']) || !existsSync(identityStamp) || readFileSync(identityStamp, 'utf8') !== identityHash) {
+    mkdirSync(processIdentityFixture, { recursive: true });
+    const tmp = fixtures['process-identity'] + '.build.' + process.pid;
+    try {
+      execFileSync('/usr/bin/xcrun', ['clang', identitySource, ...identityFlags, '-o', tmp], { cwd: root, stdio: 'inherit' });
+      publishFixtureExecutable(tmp, fixtures['process-identity']);
+      writeFileSync(identityStamp, identityHash);
+    } finally {
+      rmSync(tmp, { force: true });
+    }
+  }
 }
 
 async function packageDesktop() {

@@ -17,7 +17,7 @@ import { RoundUpdates } from '../../src/runtime/round-updates.js';
 import { readWorldView } from '../../src/runtime/world-views.js';
 import { available, nextMailSelection, put } from '../../src/execution/wake.js';
 import { mailHandlers } from '../../src/server.js';
-import { business, ceo, editor, fixture, host, owner, studio, world } from '../stage-2/task-4/fixture.js';
+import { business, ceo, editor, fixture, host, owner, studio, world } from '../support/world.js';
 
 it('keeps the Leader and temporary Worker reports with their owners and wakes only on explicit mail', () => {
   const f = fixture();

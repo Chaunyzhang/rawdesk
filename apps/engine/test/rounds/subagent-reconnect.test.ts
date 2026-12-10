@@ -8,7 +8,7 @@ import { beginRoundReconnect, confirmRoundReconnect, requireReconnectedReport } 
 import { ingestInterventionReport } from '../../src/execution/intervene.js';
 import { takeFormReply } from '../../src/execution/provider-requests.js';
 import { ingestSubagentReport, sessionResources } from '../../src/execution/subagent-reports.js';
-import { header, link, running } from '../stage-2/task-11/fixture.js';
+import { header, link, running } from '../support/role-commands.js';
 
 it('drains host 2 observations on host 3, retains the original child, and addresses replies only to host 3', async () => {
   const f = running();

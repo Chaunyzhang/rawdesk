@@ -24,8 +24,8 @@ const [
   'apps/engine/src/runtime/final-collection.ts',
   'apps/engine/src/execution/peer-receive.ts',
   'apps/engine/src/runtime/world-views.ts',
-  'apps/engine/test/stage-3/task-18/fixture.ts',
-  'apps/engine/test/stage-3/task-18/letters.ts',
+  'apps/engine/test/support/execution.ts',
+  'apps/engine/test/support/letters.ts',
   'apps/engine/src/execution/wake.ts',
   'packages/domains/privacy/src/device-trust.ts',
 ].map(load));

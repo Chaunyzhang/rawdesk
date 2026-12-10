@@ -26,8 +26,8 @@ import { deliveryRef, inputRef, occurrenceSelection, prepareMailWake, put, type 
 import { pollSource, recordTerminalLoops, recoverWakeWork, registeredSources, scanSchedules, startTriggerPolling, triggerHandlers,
   wakeReadDomains, wakeStatus, type SafeBoundary } from '../../src/execution/triggers.js';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
-import { account, ceo, world, editor, fixture, global, host, office, owner, repo } from '../stage-2/task-4/fixture.js';
-import { header, link, running, scope } from '../stage-2/task-11/fixture.js';
+import { account, ceo, world, editor, fixture, global, host, office, owner, repo } from '../support/world.js';
+import { header, link, running, scope } from '../support/role-commands.js';
 
 const versions = { 'driver.openRoundV2': 1 };
 const now = Date.parse('2026-11-01T10:00:00Z');

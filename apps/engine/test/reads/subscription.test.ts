@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import type { ExclusivePosition } from '@rawdesk/contracts/base';
 import { worldReaders } from '../../src/runtime/readers.js';
-import { editor, host, owner } from '../stage-2/task-4/fixture.js';
+import { editor, host, owner } from '../support/world.js';
 
 it('advances through empty snapshots and emits a first-delta timestamp only alongside a changed draft', async () => {
   const draft = { roundId: 'round', sequence: 3, text: 'hello' };

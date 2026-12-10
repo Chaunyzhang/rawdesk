@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
 import { canonicalJson } from '@rawdesk/contracts/base';
-import { deliveryCommands, editor, fixture, opened, world } from '../stage-3/task-21/fixture.js';
+import { deliveryCommands, editor, fixture, opened, world } from '../support/remote-route.js';
 import { put } from '../../src/execution/wake.js';
 
 it('settles concurrent returns and a restarted delivery against the original budget consumption and one received commit', async () => {

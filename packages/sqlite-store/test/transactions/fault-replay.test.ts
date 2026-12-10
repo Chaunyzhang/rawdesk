@@ -5,7 +5,7 @@ import { expect, it } from 'vitest';
 import { execute } from '@rawdesk/command-runtime/execute';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
-import { caller, world, letter, letterHandler } from '../task-2/letter.js';
+import { caller, world, letter, letterHandler } from '../letter.js';
 
 it('preserves each committed letter and its receipt across 200 fixed-seed faults and retries', () => {
   const dir = mkdtempSync(join(tmpdir(), 'rawdesk-fault-replay-'));

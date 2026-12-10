@@ -17,8 +17,8 @@ import { answerInboxPermission, nativePermission, takePermissionReply } from '..
 import type { LiveControl } from '../../src/execution/round-control.js';
 import { ingestSubagentReport } from '../../src/execution/subagent-reports.js';
 import { put } from '../../src/execution/wake.js';
-import { editor, host, owner, world } from '../stage-2/task-4/fixture.js';
-import { header, link, running } from '../stage-2/task-11/fixture.js';
+import { editor, host, owner, world } from '../support/world.js';
+import { header, link, running } from '../support/role-commands.js';
 
 const validInboxItem = ownerValidator('#/definitions/InboxItem');
 const capabilities: D.DriverCapabilities = { permissionReply: false, ownerAskReply: true, formReply: false, interrupt: true,

@@ -7,7 +7,7 @@ import { backup, DatabaseSync } from 'node:sqlite';
 import { execute } from '@rawdesk/command-runtime/execute';
 import { openWorldDatabase, watermark } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
-import { caller, world, letter } from './task-2/letter.js';
+import { caller, world, letter } from './letter.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'rawdesk-snapshot-'));
 const source = join(dir, 'world.sqlite');

@@ -26,8 +26,8 @@ import { applyPendingMemoryReconciliation, worldTransactions, type ReconcileMemo
 import { RoundUpdates, type DraftInput } from '../../src/runtime/round-updates.js';
 import { worldReaders } from '../../src/runtime/readers.js';
 import { conversationViewer, readWorldView } from '../../src/runtime/world-views.js';
-import { ceo as task11Ceo, editor as task11Editor, owner as task11Owner, world as task11World } from '../stage-2/task-4/fixture.js';
-import { header as task11Header, link as task11Link, running as startTask11Running } from '../stage-2/task-11/fixture.js';
+import { ceo as task11Ceo, editor as task11Editor, owner as task11Owner, world as task11World } from '../support/world.js';
+import { header as task11Header, link as task11Link, running as startTask11Running } from '../support/role-commands.js';
 
 const world = { deviceId: 'mac-g11b', instanceId: 'inst-g11b', worldId: 'world-g11b' };
 const host = { deviceId: world.deviceId, instanceId: world.instanceId };

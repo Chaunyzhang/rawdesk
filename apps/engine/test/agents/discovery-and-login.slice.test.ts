@@ -14,7 +14,7 @@ import { worldPlacement } from '../../src/execution/placement.js';
 import { prepareRound } from '../../src/execution/prepare-round.js';
 import { prepareMailWake } from '../../src/execution/wake.js';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
-import { business, ceo, editor, world, fixture, global, host, owner, repo } from '../stage-2/task-4/fixture.js';
+import { business, ceo, editor, world, fixture, global, host, owner, repo } from '../support/world.js';
 
 const scan = vi.hoisted(() => vi.fn());
 vi.mock('../../src/execution/broker.js', async original => ({ ...await original<object>(), broker: scan }));
@@ -60,7 +60,7 @@ it('selects each discovered Agent, opens its official login, rescans and admits 
       const { driverId, execution } = found.registration;
       const agent = { driverId, execution };
       const options = { instance: host, endpoint: { instanceRoot: root, instanceId: host.instanceId }, launch: driverId,
-        buildId: 'fixture', presets: '', build: { buildId: 'b', artifactDigest: 'b'.repeat(64) }, previous: [] };
+        buildId: 'fixture', build: { buildId: 'b', artifactDigest: 'b'.repeat(64) }, previous: [] };
       const commit = worldCommit(f.writer, world, owner);
       const profiles = worldAgentProfiles(options, f.db, commit, () => true, () => {});
       try {

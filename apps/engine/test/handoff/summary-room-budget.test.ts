@@ -15,7 +15,7 @@ import { placementExecution } from '../../src/execution/handoff-worker.js';
 import { ingestInterventionReport } from '../../src/execution/intervene.js';
 import { prepareMailWake, type MailIntent } from '../../src/execution/wake.js';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
-import { account, business, editor, fixture, host, owner, studio, world } from '../stage-2/task-4/fixture.js';
+import { account, business, editor, fixture, host, owner, studio, world } from '../support/world.js';
 
 const scope = business('a');
 // 0.3 tokens per ASCII byte and 1.5 per other character: the longest safe reply is room ÷ 1.5 characters.

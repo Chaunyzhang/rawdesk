@@ -10,7 +10,7 @@ import { peerOutboxKey, type PeerHello, type PeerIdentity, type PeerMailRecord }
 import { localFailure } from '@rawdesk/device-transport/local';
 import { peerMailWriter, type PeerMailTransport } from '../../src/execution/peer-mail.js';
 import { worldPeerMail } from '../../src/execution/peer-receive.js';
-import { A, B, editor, proofWorld, pairPorts, state } from '../stage-3/task-18/fixture.js';
+import { A, B, editor, proofWorld, pairPorts, state } from '../support/execution.js';
 
 function pairedMail(before?: (method: string, id: string) => void | Promise<void>) {
   const root = mkdtempSync(join(tmpdir(), 'rd-f07-mail-'));

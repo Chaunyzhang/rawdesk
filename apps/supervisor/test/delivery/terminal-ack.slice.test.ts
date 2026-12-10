@@ -17,7 +17,7 @@ import { finishLetter } from '../stage-3/task-3g-14/fixture.js';
 const load = (path: string) => import(new URL('../../../../' + path, import.meta.url).href);
 const [{ A, B, pairPorts, proofWorld, editor }, { letters }, { peerSendReleased },
   { readWorldView }, { worldFile }, { worldCommit }] = await Promise.all([
-  'apps/engine/test/stage-3/task-18/fixture.ts', 'apps/engine/test/stage-3/task-18/letters.ts',
+  'apps/engine/test/support/execution.ts', 'apps/engine/test/support/letters.ts',
   'packages/command-runtime/src/peer-outbox.ts',
   'apps/engine/src/runtime/world-views.ts', 'apps/engine/src/runtime/writer-config.ts', 'apps/engine/src/runtime/writer-commands.ts',
 ].map(load));

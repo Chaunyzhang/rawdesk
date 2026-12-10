@@ -1,8 +1,62 @@
-import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { accessSync, constants, existsSync, globSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { arch, cpus, freemem, loadavg, platform, release, totalmem, uptime } from 'node:os';
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import path, { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { identify } from '../../test-3f-performance.mjs';
+
+function checkoutFileNames(directory, absolutePaths, paths = path) {
+  const names = absolutePaths.map(file => paths.relative(directory, file).split(paths.sep).join('/'));
+  return [...new Set(names)].sort();
+}
+
+async function identify(directory) {
+  directory = realpathSync(directory);
+  const currentPlatform = platform();
+  const proxy = 'rawdesk-tree-proxy' + (currentPlatform === 'win32' ? '.exe' : '');
+  const packaged = existsSync(join(directory, 'bin/engine.js'));
+  const entries = packaged
+    ? ['bin/engine.js', 'bin/driver-host.js', 'bin/' + proxy]
+    : ['apps/engine/target/src/main.js', 'apps/driver-host/target/src/main.js', 'apps/tree-proxy/target/release/' + proxy];
+  entries.forEach((name, i) => accessSync(join(directory, name), i === 2 ? constants.X_OK : constants.R_OK));
+
+  const manifestPath = join(directory, 'build-manifest.json');
+  if (existsSync(manifestPath)) {
+    const { manifest } = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    const { artifactDigest } = await import('../../../apps/supervisor/target/src/runtime/artifact-digest.js');
+    const digest = await artifactDigest(directory, manifest);
+    if (manifest.platform !== currentPlatform || manifest.arch !== arch() || digest !== manifest.build.artifactDigest) {
+      throw new Error('产物清单平台、架构或摘要不符');
+    }
+    return { revision: manifest.sourceCommit, artifactDigest: digest };
+  }
+
+  const projects = ['apps/*', 'packages/*', 'packages/domains/*'];
+  const patterns = [
+    'pnpm-lock.yaml',
+    'package.json',
+    'apps/supervisor/config/**/*',
+    'packages/contracts/schema/*.json',
+    'packages/sqlite-store/migrations/*.sql',
+    ...projects.flatMap(p => [
+      p + '/package.json',
+      p + '/target/src/**/*.js',
+      p + '/target/generated/**/*.{js,json}',
+    ]),
+  ];
+  const files = globSync(patterns, { cwd: directory, withFileTypes: true })
+    .filter(entry => entry.isFile())
+    .map(entry => join(entry.parentPath, entry.name));
+  const hash = createHash('sha256');
+  for (const name of checkoutFileNames(directory, [...files, ...entries.map(name => join(directory, name))])) {
+    const bodyHash = createHash('sha256').update(readFileSync(join(directory, name))).digest('hex');
+    hash.update(JSON.stringify([name, bodyHash]));
+  }
+  const artifactDigest = hash.digest('hex');
+  const git = arg => execFileSync('git', ['-C', directory, 'rev-parse', arg], { encoding: 'utf8' }).trim();
+  if (realpathSync(git('--show-toplevel')) !== directory) throw new Error('候选不是已构建工作树根');
+  return { revision: git('HEAD'), artifactDigest };
+}
 
 const FORBIDDEN_PROBE_PATTERN = /[\\/]task-plan-s4b[\\/]\u5b9e\u6d4b(?:[\\/]|$)/;
 
@@ -1280,7 +1334,7 @@ function isAllowedPlanScan({ table, sql, isIndexScan }) {
   return false;
 }
 
-function collectDisallowedScansFromEntries(entries, whitelist = NON_GROWING_TABLE_WHITELIST) {
+export function collectDisallowedScansFromEntries(entries, whitelist = NON_GROWING_TABLE_WHITELIST) {
   const disallowed = [];
   for (const entry of entries ?? []) {
     const sql = entry?.sql ?? entry?.sqlPreview ?? '';

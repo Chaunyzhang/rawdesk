@@ -1,7 +1,6 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { execute } from '@rawdesk/command-runtime/execute';
@@ -15,7 +14,7 @@ import { prepareRoleSession, settingsFor } from '../../src/execution/role-input.
 import { takeOpen, consumeOpenPermit } from '../../src/execution/dispatch.js';
 import { reconcileAction } from '../../src/execution/provider-requests.js';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
-import { account, business, ceo, editor, fixture, global, host, office, owner, repo, world } from '../stage-2/task-4/fixture.js';
+import { account, business, ceo, editor, fixture, global, host, office, owner, repo, world } from '../support/world.js';
 
 it.each([false, true])('restart after local dispatch before tree identity, permit used = %s', async used => {
   const root = mkdtempSync(join(tmpdir(), 'rd-f05-open-')), path = join(root, 'world.sqlite');
@@ -74,7 +73,6 @@ it.each([false, true])('restart after local dispatch before tree identity, permi
       expect(disposition('check')).toMatchObject({ result: { state: 'unknown' } });
       expect(disposition('abandon')).toMatchObject({ result: { state: 'abandoned' } });
     }
-    const presets = fileURLToPath(new URL('../../../../presets/', import.meta.url));
     const send = interventionMailHandler(mailHandlers(world)('conversation.send'));
     expect(execute(writer, { commandId: 'neighbor', protocolMajor: 1, method: 'conversation.send', target: world,
       params: { ...global, conversationId: 'desk/ceo', recipients: [ceo], messageId: 'neighbor-mail', body: 'another role', workspace: office } },

@@ -6,8 +6,8 @@ import { watermark } from '@rawdesk/sqlite-store/world-db';
 import { put } from '../../src/execution/wake.js';
 import { conversationViewer, readWorldView } from '../../src/runtime/world-views.js';
 import { changedRounds, RoundUpdates, type DraftInput } from '../../src/runtime/round-updates.js';
-import { ceo, world, editor, owner } from '../stage-2/task-4/fixture.js';
-import { header, link, running } from '../stage-2/task-11/fixture.js';
+import { ceo, world, editor, owner } from '../support/world.js';
+import { header, link, running } from '../support/role-commands.js';
 
 it('coalesces bursts, lets reads see the latest text and discards a replay after the complete speech', () => {
   const f = running();

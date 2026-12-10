@@ -14,7 +14,7 @@ import { checkRoleReadiness } from '../../src/execution/role-readiness.js';
 import { assignmentSettings } from '../../src/execution/round-config.js';
 import { callCli, createSessionTools, sessionHttpReply } from '../../src/mcp/server.js';
 import { groups } from '../../src/runtime/readers.js';
-import { business, ceo, editor, fixture, global, host, office, shop, studio, world } from '../stage-2/task-4/fixture.js';
+import { business, ceo, editor, fixture, global, host, office, shop, studio, world } from '../support/world.js';
 
 const validateDelegateResult = workValidator('#/definitions/DelegateResult');
 const FIXED_NOW_MS = new Date(2026, 11, 8, 12, 0, 0).getTime();

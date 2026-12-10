@@ -39,8 +39,8 @@ vi.mock('node:child_process', async original => {
 it('keeps a real remote tree, loses one reply, rejects two offline calls and recovers the original receipt', async () => {
   const repo = fileURLToPath(new URL('../../../../', import.meta.url));
   const { A, B, editor, execution, host, hostSession, launchFor, pairPorts, proofWorld, secret, sha } = await import(
-    pathToFileURL(join(repo, 'apps/engine/test/stage-3/task-18/fixture.ts')).href);
-  const { letters } = await import(pathToFileURL(join(repo, 'apps/engine/test/stage-3/task-18/letters.ts')).href);
+    pathToFileURL(join(repo, 'apps/engine/test/support/execution.ts')).href);
+  const { letters } = await import(pathToFileURL(join(repo, 'apps/engine/test/support/letters.ts')).href);
   const root = mkdtempSync(join(tmpdir(), 'rd-q-'));
   const executorRoot = join(root, 'execution', 'instances', execution.instanceId);
   const bin = join(executorRoot, 'bin');

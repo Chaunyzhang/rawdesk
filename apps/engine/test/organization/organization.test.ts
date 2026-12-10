@@ -8,7 +8,7 @@ import { getValidator as validateBase } from '@rawdesk/contracts/base/validate';
 import type { ApplyStep, OrganizationRelation, OrganizationSubject, RevisionSummary, WorkspaceRoots } from '@rawdesk/contracts/organization';
 import { operations as organizationOperations } from '@rawdesk/contracts/organization/operations';
 import { getValidator as validateOrganization } from '@rawdesk/contracts/organization/validate';
-import type { InboxItem } from '@rawdesk/contracts/owner';
+import type { InboxItem, SystemMessagePage } from '@rawdesk/contracts/owner';
 import type { Assignment, Delivery, Worker } from '@rawdesk/contracts/work';
 import { execute } from '@rawdesk/command-runtime/execute';
 import { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
@@ -25,6 +25,7 @@ import { canAppointRole, hasRole, nodeWorkspace } from '@rawdesk/organization/wo
 import { openWorldDatabase, watermark } from '@rawdesk/sqlite-store/world-db';
 import { startWorldReader } from '@rawdesk/sqlite-store/read-worker';
 import { worldTransactions, startWorldWriter } from '@rawdesk/sqlite-store/writer';
+import { readWorldView } from '../../src/runtime/world-views.js';
 
 const instance = { deviceId: 'host', instanceId: 'proof' };
 const owner: AuthenticatedCaller = { source: instance, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 };
@@ -388,9 +389,11 @@ it('1. creates the default world with initial revisions and preserves credential
     const notice = reader.readRow({ domain: 'owner-inbox.item', id: initialItem })?.value as InboxItem;
     assert.equal(notice?.body, '老板创建了世界，包含 0 个节点和 1 个岗位（RAW）。');
     assert.equal(notice.status, 'resolved');
-    const eventRow = db.prepare('SELECT event_json FROM events WHERE event_id=?').get(String(notice.sourceId));
-    const eventData = (JSON.parse(String(eventRow?.event_json)) as { data: { revisions: RevisionSummary[] } }).data;
-    assert.ok(eventData.revisions.some(rev => JSON.stringify(rev) === JSON.stringify(worldRev.summary)));
+    const sys = readWorldView(db, reader, { request: makeRequest('system.messages', world, 'sys-initial', {}),
+      caller: owner, trustedOwner: true }) as SystemMessagePage;
+    const noticeView = sys.messages.find(msg => msg.itemId === initialItem);
+    const initialRevisions = (noticeView?.details as { revisions?: RevisionSummary[] } | undefined)?.revisions ?? [];
+    assert.ok(initialRevisions.some(rev => JSON.stringify(rev) === JSON.stringify(worldRev.summary)));
     assert.equal(worldRev.summary.version, 1);
     assert.ok(worldRev.summary.changedFields.includes('relations'));
     assert.ok(!('previousVersion' in worldRev.summary));
@@ -540,8 +543,10 @@ it('4. summarizes owner changes in a resolved item and links to the complete rev
     assert.equal(notice(edit), '老板将岗位「执行专员」改名为「审稿员」，并更新了组织关系。');
     const item = reader.readRow({ domain: 'owner-inbox.item', id: String(edit.itemId) })?.value;
     assert.equal(item?.status, 'resolved');
-    const event = db.prepare('SELECT event_json FROM events WHERE event_id=?').get(String(item.sourceId));
-    assert.deepEqual(JSON.parse(String(event?.event_json)).data.revisions, [edit]);
+    const sys = readWorldView(db, reader, { request: makeRequest('system.messages', world, 'sys-edit', {}),
+      caller: owner, trustedOwner: true }) as SystemMessagePage;
+    const editView = sys.messages.find(msg => msg.itemId === String(edit.itemId));
+    assert.deepEqual((editView?.details as { revisions?: RevisionSummary[] } | undefined)?.revisions, [edit]);
     assert.equal(revision(subject, 3).summary.author.kind, 'owner');
     assert.deepEqual(revision(subject, 2).state.values.relations, [retained, removed]);
     assert.deepEqual(revision(subject, 3).state.values.relations, updated);

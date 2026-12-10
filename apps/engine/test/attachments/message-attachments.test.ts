@@ -16,7 +16,7 @@ import { attachmentRef, locateMessageAttachment, uploadAttachmentCommand } from 
 import { interventionMailHandler } from '../../src/execution/intervene.js';
 import { artifactLeaseCommits, peerArtifactAccess, readPeerArtifact, safeName } from '../../src/execution/peer-artifacts.js';
 import { mailHandlers } from '../../src/server.js';
-import { business, editor, fixture, host, owner, studio, world } from '../stage-2/task-4/fixture.js';
+import { business, editor, fixture, host, owner, studio, world } from '../support/world.js';
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });

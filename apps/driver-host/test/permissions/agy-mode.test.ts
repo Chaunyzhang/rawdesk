@@ -7,7 +7,7 @@ import type { AgentModel, AgentPermissionMode } from '@rawdesk/contracts/harness
 import { HostedSessions } from '../../src/sessions.js';
 import { vendorAdapter } from '../../src/vendor-adapter.js';
 import { vendorSession, type VendorBoot } from '../../src/vendor-session.js';
-import { device, header, setup } from '../stage-2/task-7/fixtures.js';
+import { device, header, setup } from '../sessions/fixtures.js';
 
 type Message = Record<string, unknown>;
 type Observed = { models: AgentModel[]; permissionModes?: AgentPermissionMode[] };
@@ -56,7 +56,7 @@ async function open(options: { permissionMode?: string; resume?: string;
   return { booting, observed, outgoing };
 }
 
-it('reports only verified asking agy modes (default and plan) and filters out accept-edits and auto (M1)', async () => {
+it('reports only verified asking agy modes (default and plan) and filters out accept-edits and auto', async () => {
   const { booting, observed } = await open();
   await booting;
   expect(observed[0]!.permissionModes).toEqual([
@@ -64,7 +64,7 @@ it('reports only verified asking agy modes (default and plan) and filters out ac
     { mode: 'plan', displayName: 'Plan', asks: true }]);
 });
 
-it('switches to a verified chosen mode after opening, sends nothing when already in it, and rejects unverified modes (M1)', async () => {
+it('switches to a verified chosen mode after opening, sends nothing when already in it, and rejects unverified modes', async () => {
   const chosen = await open({ permissionMode: 'plan', setMode: { result: {} } });
   await chosen.booting;
   expect(chosen.outgoing.map(frame => frame.method)).toEqual(['initialize', 'session/new', 'session/set_mode']);
@@ -83,7 +83,7 @@ it('fails the opening when agy refuses the chosen mode', async () => {
   await expect(booting).rejects.toThrow();
 });
 
-it('switches a resumed agy session back to its default mode when no permissionMode is chosen (S7)', async () => {
+it('switches a resumed agy session back to its default mode when no permissionMode is chosen', async () => {
   const restored = await open({ resume: 'session-R', currentModeId: 'plan',
     expectedMode: 'default', setMode: { result: {} } });
   await restored.booting;
@@ -94,7 +94,7 @@ it('switches a resumed agy session back to its default mode when no permissionMo
   expect(alreadyDefault.outgoing.map(frame => frame.method)).toEqual(['initialize', 'session/resume']);
 });
 
-it('rejects codex and agy vendorSession open when config permissionMode disagrees with the permit (S5)', async () => {
+it('rejects codex and agy vendorSession open when config permissionMode disagrees with the permit', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'rd-pm-vendor-s5-'));
   onTestFinished(() => rm(dir, { recursive: true, force: true }));
   for (const driverId of ['codex', 'agy'] as const) {
