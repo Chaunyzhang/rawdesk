@@ -4,7 +4,7 @@ import { expect, it } from 'vitest';
 import { ColdStarts, withAccountConfiguration } from '../../src/cold-start.js';
 import { HostPool } from '../../src/host-pool.js';
 import { deviceInventoryRoot, readInventory, reserveLaunch, saveEntry } from '../../src/inventory.js';
-import { tree, usage, ownProcess, fixture, account, coldHolder, room, generousCapacity, hostRequest } from '../stage-2/task-22/allocation-fixture.js';
+import { tree, usage, ownProcess, fixture, account, coldHolder, room, generousCapacity, hostRequest } from './allocation-fixture.js';
 
 it('reserves one slot per launch, shares only compatible hosts and queues only new trees', () =>
   fixture(async (root, a, b) => {

@@ -15,15 +15,15 @@ import type { FrameHeader } from '@rawdesk/contracts/driver';
 import type { InboxItem } from '@rawdesk/contracts/owner';
 import { promisify } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { proveWakeups, proveWaitRecovery } from './wakeups.js';
+import { proveWakeups, proveWaitRecovery } from '../../mailbox/wakeups.js';
 import { macOSLayout, type WorldAddress, type RoleAddress, type WorkspaceRef } from '@rawdesk/contracts/base';
 import { engineAt, listenLocal, localIpcPath, socketDirectory } from '@rawdesk/device-transport/local';
-import { expect, vi } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { canonicalOwnerJSON, challengeRequest } from '../../../../../packages/command-runtime/src/owner-authorize.js';
 import { deviceInventoryRoot, inventoryKey } from '../../../src/inventory.js';
 import { hostTrees } from '../../../src/host-trees.js';
-import { proveAccountAdmission, provePlacement, proveVendorRecovery } from './placement.js';
-import { reapFixtureProcesses, recordFixtureProcess, witnessFixtureFamily } from './fixture-processes.js';
+import { proveAccountAdmission, provePlacement, proveVendorRecovery } from '../../mailbox/placement.js';
+import { reapFixtureProcesses, recordFixtureProcess, witnessFixtureFamily } from '../../hosts/fixture-processes.js';
 import { dispatchControls, hostDispatch } from '../../../src/host-dispatch.js';
 import { launchMessages, reportMessages } from '../../../src/host-messages.js';
 import { hostSessions, type Host } from '../../../src/host-session.js';
@@ -193,6 +193,12 @@ const presetRoleId = (worldId: string, key: string) =>
   key === 'raw' ? 'raw' : presetObjectId(worldId, 'role', key);
 
 export const mailboxTitle = 'drives %s through the public mailbox and engine report writer';
+
+export function mailboxCase(scenario: string, timeoutMs = 25_000) {
+  // Stage-2 shipped on macOS. The mailbox fixture uses the Darwin sampler and Unix-domain sockets.
+  const macIt = process.platform === 'darwin' ? it : it.skip;
+  macIt(mailboxTitle.replace('%s', scenario), () => proveMailbox(scenario), timeoutMs);
+}
 
 type ChainFixture = { world: WorldAddress; workspace: WorkspaceRef; cfg: string; client: ReturnType<typeof engineAt> };
 
@@ -496,9 +502,9 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
     }
     mkdirSync(cfg); mkdirSync(bin); mkdirSync(sockets, { recursive: true });
     writeFileSync(join(bin, 'driver-host.js'), 'import(' + JSON.stringify(pathToFileURL(hostEntry).href) + ');');
-    const program = chain ? 'apps/supervisor/test/slice-ichain/vendor.cjs'
-      : scenario === 'claude-account' ? 'apps/supervisor/test/stage-2/task-wire/claude-account.cjs'
-      : ['waiting-tool','claude-child'].includes(scenario) ? 'apps/supervisor/test/stage-2/task-wire/background.cjs'
+    const program = chain ? 'apps/supervisor/test/delivery/chain-vendor.cjs'
+      : scenario === 'claude-account' ? 'apps/supervisor/test/mailbox/claude-account.cjs'
+      : ['waiting-tool','claude-child'].includes(scenario) ? 'apps/supervisor/test/mailbox/background.cjs'
       : driver === 'claude' ? 'apps/supervisor/test/s1fix/fixture-cli.cjs' : 'apps/supervisor/test/stage-2/task-wire/vendor.cjs';
     installed(vendorScript, exercise?.program ?? join(fixtureRoot, program));
     const installNative = (source: string, target: string) =>

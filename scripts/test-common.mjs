@@ -1,7 +1,7 @@
 import { existsSync, globSync, readFileSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import ts from 'typescript';
-import { dispatchSlice, performanceScript } from './test-field-regressions.mjs';
+import { performanceScript } from './test-field-regressions.mjs';
 
 export const commonTests = [
   'apps/engine/test/mailbox/relay.test.ts',
@@ -26,14 +26,14 @@ export const commonChecks = [
 ];
 
 const proxy = 'apps/tree-proxy';
-// Process-spawning test files that do not follow the *.slice.test.ts suffix.
-export const mailboxSliceTest = 'apps/supervisor/test/mailbox/mailbox.test.ts';
+// Transitional export retained only until scripts/test.mjs drops its import outside this task's write surface.
+export const mailboxSliceTest = 'apps/supervisor/test/mailbox/codex-round-trip.slice.test.ts';
 // These inputs are exercised by the gate and its own proofs. Build and
 // packaging scripts remain shared inputs to the workspace projects.
 const gateScripts = new Set(['scripts/test.mjs', 'scripts/test-common.mjs', 'scripts/test-field-regressions.mjs', performanceScript]);
 
 export const isStageTest = path => /\.stage\.(?:test|spec)\.tsx?$/.test(path);
-export const isProcessSliceTest = path => /\.slice\.(?:test|spec)\.tsx?$/.test(path) || path === dispatchSlice || path === mailboxSliceTest;
+export const isProcessSliceTest = path => /\.slice\.(?:test|spec)\.tsx?$/.test(path);
 export const isRootBuildConfig = path =>
   /^(?:package\.json|pnpm-(?:lock|workspace)\.yaml|tsconfig[^/]*\.json|vitest\.(?:config|workspace)\.[^/]+|scripts\/build\.mjs)$/.test(path);
 export const isDocFile = path => path.startsWith('docs/') || /^[^/]+\.md$/i.test(path);

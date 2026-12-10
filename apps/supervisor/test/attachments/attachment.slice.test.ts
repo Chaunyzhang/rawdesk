@@ -9,7 +9,7 @@ import { expect, it, onTestFinished } from 'vitest';
 import type { WorldAddress } from '@rawdesk/contracts/base';
 import type { ChunkProgress, PeerAttachmentEvidence, PeerIdentity } from '@rawdesk/contracts/devices';
 import { localFailure } from '@rawdesk/device-transport/local';
-import { worldKeys, dial, endpoint } from '../stage-3/task-11/link.js';
+import { worldKeys, dial, endpoint } from './link.js';
 import { rpc } from './ipc.js';
 
 const A = { deviceId: 'one', instanceId: 'one', worldId: 'studio' }, B = { deviceId: 'two', instanceId: 'two', worldId: 'press' };

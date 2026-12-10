@@ -4,7 +4,7 @@ import { checkWorkspaceTransferReceipt, type WorkspaceTransferReceipt } from '@r
 import type { TransferWorkspaceParams, WorkspaceFileContents, WorkspaceListing } from '@rawdesk/contracts/work';
 import { localFailure } from '@rawdesk/device-transport/local';
 import { expect, it } from 'vitest';
-import { address, git, incoming, repository, route, wire, workspaceNetwork } from '../stage-3/task-13/paired-workspaces.js';
+import { address, git, incoming, repository, route, wire, workspaceNetwork } from './paired-workspaces.js';
 
 it('moves a Git pack and selected changes, refuses a dirty update and recovers a lost completion reply', async () => {
   const network = workspaceNetwork(), lifetime = new AbortController(), { signal } = lifetime;

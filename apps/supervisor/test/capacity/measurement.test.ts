@@ -7,7 +7,7 @@ import type { Host } from '../../src/host-session.js';
 import { readChildStopMeasurement } from '../../src/host-session.js';
 import { executorBuildVerifier, versionDirectory } from '../../src/runtime/launcher.js';
 import { artifactDigest } from '../../src/runtime/artifact-digest.js';
-import { withRoot } from '../stage-3/task-6/fixture.js';
+import { withRoot } from '../install/install-root.js';
 import { originalRound } from '../stage-3/task-17/fixture.js';
 
 it('accepts only the signed measured payload of the exact executor, world, runtime and session', () => withRoot(async root => {

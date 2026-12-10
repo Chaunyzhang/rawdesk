@@ -3,8 +3,8 @@ import { join } from 'node:path';
 import type { WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { connectLocal } from '@rawdesk/device-transport/local';
 import { expect, it } from 'vitest';
-import { git, repository } from '../stage-3/task-13/paired-workspaces.js';
-import { pair, wire, withInstances } from '../stage-3/slice-5/instances.js';
+import { git, repository } from './paired-workspaces.js';
+import { pair, wire, withInstances } from './instances.js';
 
 it('compares and hands off selected drafts and commits on the named holder', () => withInstances('executor', async (a, b) => {
   await pair(a, b);

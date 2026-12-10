@@ -5,7 +5,7 @@ import type { NativeInstallPort, Platform, SignedPlatformBuild } from '@rawdesk/
 import { testUpdater } from '../../../../packages/system-integrations/test/slice-3f-09/updater-proof.js';
 import { testEnvironment } from '../../../../packages/system-integrations/test/test-environment.mjs';
 import { enrollBuildKey, firstInstallerFor } from '../../src/runtime/first-install.js';
-import { withRoot } from '../stage-3/task-6/fixture.js';
+import { withRoot } from './install-root.js';
 
 it.runIf(process.platform === 'darwin')('installs the three envelopes emitted by the Mac packer with a temporary P-256 key', async () => {
   await withRoot(async root => {

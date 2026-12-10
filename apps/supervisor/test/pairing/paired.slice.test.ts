@@ -8,8 +8,8 @@ import { ownerChallengeBytes, type OwnerChallenge, type DeviceOwnerChallenge } f
 import { connectLocal, connectSupervisor } from '@rawdesk/device-transport/local';
 import { readProcessSnapshot } from '@rawdesk/process-platform/process-identity';
 import { expect, it, onTestFinished } from 'vitest';
-import { withCleanup } from '../stage-3/slice-5/processes.js';
-import { installation, repo, start } from '../stage-3/slice-5/instances.js';
+import { withCleanup } from '../workspaces/processes.js';
+import { installation, repo, start } from '../workspaces/instances.js';
 
 const { runOwnerCli } = createRequire(join(repo, 'apps/cli/package.json'))('./target/src/owner.js');
 

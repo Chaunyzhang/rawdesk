@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 
 import { join } from 'node:path';
 import type { WorkspaceListing } from '@rawdesk/contracts/work';
 import { expect, it } from 'vitest';
-import { address, git, incoming, repository, route, wire, workspaceNetwork } from '../stage-3/task-13/paired-workspaces.js';
+import { address, git, incoming, repository, route, wire, workspaceNetwork } from './paired-workspaces.js';
 
 it('rejects a Git link into a target protected directory before creating the checkout or recording an incoming action', async () => {
   const network = workspaceNetwork(), signal = AbortSignal.timeout(4500);

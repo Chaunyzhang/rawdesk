@@ -2,7 +2,7 @@ import { createRequire } from 'node:module';
 import { mkdir, readdir, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 import { expect, it } from 'vitest';
-import { withRoot } from '../stage-3/task-6/fixture.js';
+import { withRoot } from './install-root.js';
 
 it.skipIf(process.platform === 'win32')('packs each Windows workspace library once, including a dependency shared by an app and a library', async () => {
   const { materializeLinks } = await import(new URL('../../../../scripts/package-target.mjs', import.meta.url).href);

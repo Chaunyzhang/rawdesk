@@ -1,24 +1,18 @@
-import { execFileSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, extname, join } from 'node:path';
+// @ts-expect-error The build script is plain ESM.
+import { testFixture } from '../../../../scripts/build.mjs';
 
 const vendor = readFileSync(new URL('vendor.cjs', import.meta.url), 'utf8');
-export function fakeAgent(file: string, root: string) {
+export function fakeAgent(file: string, _root: string) {
   mkdirSync(dirname(file), { recursive: true });
   if (process.platform !== 'win32') {
     writeFileSync(file, '#!' + process.execPath + '\n' + vendor, { mode: 0o700 });
     return;
   }
-  const built = join(root, 'shim.exe');
-  if (!existsSync(built)) {
-    const shim = join(root, 'shim.rs');
-    writeFileSync(shim, 'use std::{env,process::{Command,exit}};fn main(){let exe=env::current_exe().unwrap();' +
-      'let js=exe.with_file_name(format!("{}.cjs",exe.file_name().unwrap().to_str().unwrap()));' +
-      'exit(Command::new(r#"' + process.execPath + '"#).arg(js).args(env::args().skip(1)).status().unwrap().code().unwrap_or(1));}');
-    execFileSync('rustc', [shim, '-o', built], { timeout: 10000 });
-  }
-  copyFileSync(built, file);
-  writeFileSync(file + '.cjs', vendor);
+  const ext = extname(file);
+  copyFileSync(testFixture('vendor.exe'), file);
+  writeFileSync((ext ? file.slice(0, -ext.length) : file) + '.cjs', vendor);
 }
 
 // Each fake vendor and its status host writes its own PID before serving a request.

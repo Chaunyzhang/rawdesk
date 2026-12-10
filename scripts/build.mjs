@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, globSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -43,6 +44,7 @@ function publishFixtureExecutable(source, destination) {
 }
 
 const updaterScratch = join(root, 'apps/supervisor/target/test/stage-3/task-6/updater');
+const supervisorFixture = join(root, 'apps/supervisor/target/test/fixtures');
 const keyAgentFixture = join(root, 'packages/system-integrations/target/test/task-s1owner');
 const wireFixture = join(root, 'packages/contracts/target/test/task-6');
 const fixtures = {
@@ -51,7 +53,31 @@ const fixtures = {
   'key-agent-build': join(keyAgentFixture, '.build/debug'),
   'updater-build': join(updaterScratch, 'build/debug'),
   'updater-tests': join(updaterScratch, 'build/debug/RawDeskUpdaterPackageTests.xctest'),
+  'vendor.exe': join(supervisorFixture, 'vendor.exe'),
+  'process-identity': join(supervisorFixture, 'process-identity'),
+  'boot-probe.dylib': join(supervisorFixture, 'boot-probe.dylib'),
+  'rawdesk-file-publish': join(supervisorFixture, 'rawdesk-file-publish'),
+  'rawdesk-launcher': join(supervisorFixture, 'rawdesk-launcher'),
+  'rawdesk-launcher-cold-start': join(supervisorFixture, 'rawdesk-launcher-cold-start'),
+  'cold-start-probe': join(supervisorFixture, 'cold-start-probe'),
 };
+
+function buildCachedProgram(name, sourceRel, key, compile) {
+  const source = join(root, sourceRel);
+  const output = fixtures[name];
+  const stampFile = output + '.stamp';
+  const digest = createHash('sha256').update(readFileSync(source)).update('\0' + key).digest('hex');
+  if (existsSync(output) && existsSync(stampFile) && readFileSync(stampFile, 'utf8') === digest) return;
+  mkdirSync(supervisorFixture, { recursive: true });
+  const temp = output + '.tmp.' + process.pid;
+  try {
+    compile(source, temp);
+    renameSync(temp, output);
+    writeFileSync(stampFile, digest);
+  } finally {
+    rmSync(temp, { force: true });
+  }
+}
 
 // Tests read fixtures through here so a missing one names the command that builds it.
 export function testFixture(name) {
@@ -114,7 +140,26 @@ export function buildTestFixtures() {
   mkdirSync(wireFixture, { recursive: true });
   publishFixtureExecutable(wireExe, fixtures['task6-wire-proof']);
 
+  if (process.platform === 'win32') {
+    buildCachedProgram('vendor.exe', 'apps/supervisor/test/approvals/vendor-launcher.rs',
+      `rustc:${process.execPath}`, (source, temp) => {
+        execFileSync('rustc', [source, '-o', temp], { env: { ...process.env, RAWDESK_FIXTURE_NODE: process.execPath }, stdio: 'inherit' });
+      });
+  }
+
   if (process.platform !== 'darwin') return;
+  for (const [name, sourceRel, flags] of [
+    ['process-identity', 'packages/process-platform/native/macos/process-identity.c', ['-std=c17', '-O2', '-lproc']],
+    ['boot-probe.dylib', 'apps/supervisor/test/hosts/boot-probe.c', ['-dynamiclib']],
+    ['rawdesk-file-publish', 'packages/system-integrations/native/macos/files/publish.c', ['-Wall', '-Wextra', '-Werror']],
+    ['rawdesk-launcher', 'apps/supervisor/native/launcher.c', ['-std=c17', '-Wall', '-Wextra', '-Werror']],
+    ['rawdesk-launcher-cold-start', 'apps/supervisor/native/launcher.c', ['-std=c17', '-Wall', '-Wextra', '-Werror', '-DCOLD_START_OBSERVATION_MS=800']],
+    ['cold-start-probe', 'apps/supervisor/test/install/cold-start-probe.c', ['-std=c17', '-Wall', '-Wextra', '-Werror']],
+  ]) {
+    buildCachedProgram(name, sourceRel, flags.join('\0'), (source, temp) => {
+      execFileSync('xcrun', ['clang', source, ...flags, '-o', temp], { stdio: 'inherit' });
+    });
+  }
   const pkg = join(root, 'packages/system-integrations');
   const [swift, updater, updaterOptions] = updaterSwift('build', '--build-tests');
   execFileSync(swift, updater, { ...updaterOptions, stdio: 'inherit' });

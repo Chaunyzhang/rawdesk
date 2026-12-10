@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { WorkspaceListing } from '@rawdesk/contracts/work';
 import { expect, it } from 'vitest';
-import { address, git, repository, route, wire, workspaceNetwork } from '../stage-3/task-13/paired-workspaces.js';
+import { address, git, repository, route, wire, workspaceNetwork } from './paired-workspaces.js';
 
 it('updates a clean checkout twice in sequence without a manual Git index refresh', async () => {
   const network = workspaceNetwork(), lifetime = new AbortController(), { signal } = lifetime;
