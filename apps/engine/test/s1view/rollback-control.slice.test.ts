@@ -4,7 +4,7 @@ import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { findPackageJSON } from 'node:module';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { expect, it } from 'vitest';
 import { platformLayout } from '@rawdesk/contracts/base';
@@ -34,8 +34,7 @@ it('records a rollback through the supervisor runtime-control worker and the liv
   let control: Worker | undefined;
   try {
     const ready = Promise.race([once(child, 'message'), unexpectedExit]);
-    child.send({ instance, endpoint, launch, build, buildId: basename(root), previous: [],
-      presets: resolve(engine, '../../presets') });
+    child.send({ instance, endpoint, launch, build, buildId: basename(root), previous: [] });
     await ready;
     control = new Worker(main, { execArgv: [], workerData: { runtimeControl: true, endpoint, key, toolPath: process.env.PATH } });
     const controlExit = once(control, 'exit').then(([code]) => { throw Error('Runtime control exited during rollback proof: ' + code); });

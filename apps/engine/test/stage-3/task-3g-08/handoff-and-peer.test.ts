@@ -34,108 +34,7 @@ function clearMailRows(db: DatabaseSync) {
   db.prepare("DELETE FROM current_rows WHERE domain IN ('conversations.message', 'conversations.delivery')").run();
 }
 
-it('freezes approvals.mailOrigin via noteMemoryContext and keeps handoff material intact after mail clear & SAVEPOINT pending', () => {
-  const f = fixture();
-  onTestFinished(() => f.db.close());
-  f.write(tx => {
-    f.configure(tx, editor, business('a'), 'Edit', 1);
-  });
-
-  // 1. Open approval request and verify immutable approvals.mailOrigin (kept intact when report updates & after clear).
-  expect(f.post(business('a'), 'wake-act', studio, editor).status).toBe('received');
-  const { round, frame } = f.open(editor, business('a'), studio);
-  f.accept(frame);
-  const action: LiveManagedAction = {
-    binding: {
-      actionId: 'act-1', scope: 'node', worldId: world.worldId, scopeId: 'a', operation: 'git.merge',
-      target: { kind: 'pullRequestMerge', pullRequest: { repository: 'repo', number: 8 }, targetBranch: 'main',
-        headSha: 'a'.repeat(40), strategy: 'squash' },
-      execution: host,
-      originalAction: { sourceId: 'tool-src', commandId: 'tool-cmd', causeId: 'job-1', originalRef: 'ref/tool-src',
-        scope: 'node', worldId: world.worldId, scopeId: 'a', round, holder: host, settingsVersion: frame.permit.binding.settingsVersion },
-      mailbox: { role: editor, conversationId: 'owner/editor', messageId: 'act-msg-1' },
-      parameterDigest: 'd'.repeat(64),
-      request: { kind: 'session', requestId: 'req-1', connectionId: 'c1' },
-      expiresAtMs: Date.now() + 60_000,
-    },
-    parameters: {}, coverage: [],
-  };
-  f.write(tx => {
-    tx.apply({
-      rows: [{ ref: { domain: 'approvals.rules', id: 'world' }, expectedVersion: 0,
-        next: { version: 1, value: { version: 1, rules: [{ ruleId: 'r1', operation: 'git.merge', repository: 'repo', targetBranch: 'main' }] } } }],
-    });
-  });
-  const reqHandler = requestApprovalHandler((_tx, id) => id === 'act-1' ? action : undefined, () => 4321);
-  expect(execute(f.writer, {
-    protocolMajor: 1, method: 'approvals.request', target: world, commandId: 'cmd-open-act',
-    params: { actionId: 'act-1', operation: 'git.merge', parameters: {}, target: action.binding.target },
-  }, owner, reqHandler).status).toBe('applied');
-
-  const savedMailOrigin = JSON.parse(String((f.db.prepare("SELECT value_json FROM current_rows WHERE domain='approvals.mailOrigin' AND id='act-1'")
-    .get() as { value_json: string }).value_json));
-  expect(savedMailOrigin).toMatchObject({ messageId: 'act-msg-1', occurredAtMs: 4321, commandId: 'cmd-open-act' });
-
-  // Second report updates approval without clobbering approvals.mailOrigin.
-  expect(execute(f.writer, {
-    protocolMajor: 1, method: 'approvals.request', target: world, commandId: 'cmd-report-act',
-    params: { actionId: 'act-1', operation: 'git.merge', parameters: {}, target: action.binding.target, report: 'Extra report' },
-  }, owner, reqHandler).status).toBe('applied');
-  const afterReport = JSON.parse(String((f.db.prepare("SELECT value_json FROM current_rows WHERE domain='approvals.mailOrigin' AND id='act-1'")
-    .get() as { value_json: string }).value_json));
-  expect(afterReport).toEqual(savedMailOrigin);
-
-  // 2. Dispatch + deliver assignment, add remoteDelivery, clear mail rows, check handoff material & workViews.
-  const offer = f.offer(business('a'), 'offer-msg', studio, editor, ceo);
-  const assignmentId = (offer as unknown as { result: { assignment: { assignmentId: string } } }).result.assignment.assignmentId;
-  expect(execute(f.writer, {
-    protocolMajor: 1, method: 'assignments.claim', target: editor, commandId: 'claim-cmd', expectedVersion: 1,
-    params: { assignmentId },
-  }, roleCaller(editor), f.assignments['assignments.claim']).status).toBe('applied');
-  const delRcpt = execute(f.writer, {
-    protocolMajor: 1, method: 'assignments.deliver', target: editor, commandId: 'del-cmd',
-    params: { assignmentId, messageId: 'del-msg-2', body: 'delivery body', artifacts: [] },
-  }, roleCaller(editor), f.assignments['assignments.deliver']);
-  expect(delRcpt.status).toBe('applied');
-  const deliveryId = (delRcpt as unknown as { result: Delivery }).result.deliveryId;
-
-  f.write(tx => {
-    tx.apply({
-      rows: [{
-        ref: { domain: 'assignments.remoteDelivery', id: deliveryId }, expectedVersion: 0,
-        next: { version: 1, value: { assignmentId, deliveryId, remoteSource: { role: ceo, conversationId: 'offers', messageId: 'remote-del' } } },
-      }],
-    });
-  });
-  expect(f.post(business('a'), 'chat-note', studio, editor).status).toBe('received');
-  clearMailRows(f.db);
-
-  // Handoff carry collects cleared dispatch, delivery, and chat original without requiring conversations.message!
-  const mat = prepareHandoffMaterial(f.db, { world, commitSequence: 999, findReceipt: () => undefined, readRow: (ref) => {
-    const r = f.db.prepare('SELECT version, value_json FROM current_rows WHERE domain=? AND id=?').get(ref.domain, ref.id) as { version: number; value_json: string } | undefined;
-    return r && { version: r.version, value: JSON.parse(r.value_json) };
-  } }, {
-    mode: 'carry', handoffId: 'ho-1', role: editor, sourceWatermark: watermark(f.db),
-    selection: { scope: business('a'), workspace: studio },
-    target: { configurationDigest: 'cfg', contextTokens: 8000, outputReserveTokens: 512, estimateMarginTokens: 256, toolDescriptions: 'none' },
-    canReadArtifact: () => true,
-  });
-  const encoded = JSON.stringify(mat);
-  expect(encoded).toContain('offer-msg');
-  expect(encoded).toContain('delivery body');
-  expect(encoded).toContain('chat-note');
-
-  // Direct assignment-commands workViews preserves remoteSource even without live message row.
-  const allRows = (f.db.prepare("SELECT domain, id, version, value_json, commit_sequence FROM current_rows").all() as Array<{
-    domain: string; id: string; version: number; value_json: string; commit_sequence: number;
-  }>).map(r => ({ ref: { domain: r.domain, id: r.id }, row: { version: r.version, value: JSON.parse(r.value_json) }, commitSequence: r.commit_sequence }));
-  const readView = workViews({ watermark: 999, rows: allRows }, () => undefined)['assignments.read']({
-    protocolMajor: 1, method: 'assignments.read', target: ceo, commandId: 'view-1', params: { assignmentId },
-  });
-  expect(readView.deliveries[0]?.remoteSource).toMatchObject({ messageId: 'remote-del' });
-});
-
-it('switches peer-outbox and peer-mail-read to devices.peerSentLetter without body and rejects missing origin with zero outbox fallback', () => {
+function setupPeerMailboxFixture() {
   const dir = mkdtempSync(join(tmpdir(), 'rd-g08-peer-'));
   const db = openWorldDatabase({ path: join(dir, 'world.db'), world, testSkipFullfsync: true });
   onTestFinished(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
@@ -200,7 +99,113 @@ it('switches peer-outbox and peer-mail-read to devices.peerSentLetter without bo
     return { commandId: 'cmd-enqueue', status: 'applied', result: { nodeKey: peerOutboxKey(nodeEnq.result) }, commitSequence: tx.commitSequence };
   });
 
-  // Verify devices.peerSentLetter contains scope/scopeId and NO body field.
+  return { db, writer, link, asset, content, outboxKey, fakeIndex };
+}
+
+it('freezes approval mailOrigin on initial request and ignores later report updates', () => {
+  const f = fixture();
+  onTestFinished(() => f.db.close());
+  f.write(tx => f.configure(tx, editor, business('a'), 'Edit', 1));
+  expect(f.post(business('a'), 'wake-act', studio, editor).status).toBe('received');
+  const { round, frame } = f.open(editor, business('a'), studio);
+  f.accept(frame);
+  const action: LiveManagedAction = {
+    binding: {
+      actionId: 'act-1', scope: 'node', worldId: world.worldId, scopeId: 'a', operation: 'git.merge',
+      target: { kind: 'pullRequestMerge', pullRequest: { repository: 'repo', number: 8 }, targetBranch: 'main',
+        headSha: 'a'.repeat(40), strategy: 'squash' },
+      execution: host,
+      originalAction: { sourceId: 'tool-src', commandId: 'tool-cmd', causeId: 'job-1', originalRef: 'ref/tool-src',
+        scope: 'node', worldId: world.worldId, scopeId: 'a', round, holder: host, settingsVersion: frame.permit.binding.settingsVersion },
+      mailbox: { role: editor, conversationId: 'owner/editor', messageId: 'act-msg-1' },
+      parameterDigest: 'd'.repeat(64),
+      request: { kind: 'session', requestId: 'req-1', connectionId: 'c1' },
+      expiresAtMs: Date.now() + 60_000,
+    },
+    parameters: {}, coverage: [],
+  };
+  f.write(tx => {
+    tx.apply({
+      rows: [{ ref: { domain: 'approvals.rules', id: 'world' }, expectedVersion: 0,
+        next: { version: 1, value: { version: 1, rules: [{ ruleId: 'r1', operation: 'git.merge', repository: 'repo', targetBranch: 'main' }] } } }],
+    });
+  });
+  const reqHandler = requestApprovalHandler((_tx, id) => id === 'act-1' ? action : undefined, () => 4321);
+  expect(execute(f.writer, {
+    protocolMajor: 1, method: 'approvals.request', target: world, commandId: 'cmd-open-act',
+    params: { actionId: 'act-1', operation: 'git.merge', parameters: {}, target: action.binding.target },
+  }, owner, reqHandler).status).toBe('applied');
+
+  const savedMailOrigin = JSON.parse(String((f.db.prepare("SELECT value_json FROM current_rows WHERE domain='approvals.mailOrigin' AND id='act-1'")
+    .get() as { value_json: string }).value_json));
+  expect(savedMailOrigin).toMatchObject({ messageId: 'act-msg-1', occurredAtMs: 4321, commandId: 'cmd-open-act' });
+
+  expect(execute(f.writer, {
+    protocolMajor: 1, method: 'approvals.request', target: world, commandId: 'cmd-report-act',
+    params: { actionId: 'act-1', operation: 'git.merge', parameters: {}, target: action.binding.target, report: 'Extra report' },
+  }, owner, reqHandler).status).toBe('applied');
+  const afterReport = JSON.parse(String((f.db.prepare("SELECT value_json FROM current_rows WHERE domain='approvals.mailOrigin' AND id='act-1'")
+    .get() as { value_json: string }).value_json));
+  expect(afterReport).toEqual(savedMailOrigin);
+});
+
+it('preserves handoff material and remote delivery view after live mail rows are cleared', () => {
+  const f = fixture();
+  onTestFinished(() => f.db.close());
+  f.write(tx => f.configure(tx, editor, business('a'), 'Edit', 1));
+  expect(f.post(business('a'), 'wake-handoff', studio, editor).status).toBe('received');
+  const { frame } = f.open(editor, business('a'), studio);
+  f.accept(frame);
+
+  const offer = f.offer(business('a'), 'offer-msg', studio, editor, ceo);
+  const assignmentId = (offer as unknown as { result: { assignment: { assignmentId: string } } }).result.assignment.assignmentId;
+  expect(execute(f.writer, {
+    protocolMajor: 1, method: 'assignments.claim', target: editor, commandId: 'claim-cmd', expectedVersion: 1,
+    params: { assignmentId },
+  }, roleCaller(editor), f.assignments['assignments.claim']).status).toBe('applied');
+  const delRcpt = execute(f.writer, {
+    protocolMajor: 1, method: 'assignments.deliver', target: editor, commandId: 'del-cmd',
+    params: { assignmentId, messageId: 'del-msg-2', body: 'delivery body', artifacts: [] },
+  }, roleCaller(editor), f.assignments['assignments.deliver']);
+  expect(delRcpt.status).toBe('applied');
+  const deliveryId = (delRcpt as unknown as { result: Delivery }).result.deliveryId;
+
+  f.write(tx => {
+    tx.apply({
+      rows: [{
+        ref: { domain: 'assignments.remoteDelivery', id: deliveryId }, expectedVersion: 0,
+        next: { version: 1, value: { assignmentId, deliveryId, remoteSource: { role: ceo, conversationId: 'offers', messageId: 'remote-del' } } },
+      }],
+    });
+  });
+  expect(f.post(business('a'), 'chat-note', studio, editor).status).toBe('received');
+  clearMailRows(f.db);
+
+  const mat = prepareHandoffMaterial(f.db, { world, commitSequence: 999, findReceipt: () => undefined, readRow: (ref) => {
+    const r = f.db.prepare('SELECT version, value_json FROM current_rows WHERE domain=? AND id=?').get(ref.domain, ref.id) as { version: number; value_json: string } | undefined;
+    return r && { version: r.version, value: JSON.parse(r.value_json) };
+  } }, {
+    mode: 'carry', handoffId: 'ho-1', role: editor, sourceWatermark: watermark(f.db),
+    selection: { scope: business('a'), workspace: studio },
+    target: { configurationDigest: 'cfg', contextTokens: 8000, outputReserveTokens: 512, estimateMarginTokens: 256, toolDescriptions: 'none' },
+    canReadArtifact: () => true,
+  });
+  const encoded = JSON.stringify(mat);
+  expect(encoded).toContain('offer-msg');
+  expect(encoded).toContain('delivery body');
+  expect(encoded).toContain('chat-note');
+
+  const allRows = (f.db.prepare('SELECT domain, id, version, value_json, commit_sequence FROM current_rows').all() as Array<{
+    domain: string; id: string; version: number; value_json: string; commit_sequence: number;
+  }>).map(r => ({ ref: { domain: r.domain, id: r.id }, row: { version: r.version, value: JSON.parse(r.value_json) }, commitSequence: r.commit_sequence }));
+  const readView = workViews({ watermark: 999, rows: allRows }, () => undefined)['assignments.read']({
+    protocolMajor: 1, method: 'assignments.read', target: ceo, commandId: 'view-1', params: { assignmentId },
+  });
+  expect(readView.deliveries[0]?.remoteSource).toMatchObject({ messageId: 'remote-del' });
+});
+
+it('records devices.peerSentLetter without body and serves peerDeliveryStatus after outbox and mail clear', () => {
+  const { db, asset, outboxKey } = setupPeerMailboxFixture();
   const sentLetter = JSON.parse(String((db.prepare("SELECT value_json FROM current_rows WHERE domain='devices.peerSentLetter' AND id=?")
     .get(outboxKey) as { value_json: string }).value_json));
   expect(sentLetter).not.toHaveProperty('body');
@@ -211,11 +216,9 @@ it('switches peer-outbox and peer-mail-read to devices.peerSentLetter without bo
     .get(outboxKey) as { value_json: string }).value_json));
   expect(sentNode).toMatchObject({ messageId: 'peer-msg-node', scope: 'node', scopeId: 'a' });
 
-  // Clear outbox (devices.peerMail) AND conversations.message/delivery!
   db.prepare("DELETE FROM outbox WHERE kind='devices.peerMail'").run();
   clearMailRows(db);
 
-  // peerDeliveryStatus works after outbox + conversations.message cleared, and excludes non-recipient group members (no membershipVersion fallback!).
   const otherRole: RoleAddress = { ...world, roleId: 'other' };
   expect(peerDeliveryStatus(
     db, { author: { ...world, kind: 'role', subjectId: 'other' } }, otherRole, { commandId: 'peer-send-1' }, () => true,
@@ -225,8 +228,13 @@ it('switches peer-outbox and peer-mail-read to devices.peerSentLetter without bo
   );
   expect(status.peerDeliveries).toHaveLength(1);
   expect(status.peerDeliveries![0]?.attachments).toEqual([{ asset, state: 'pending' }]);
+});
 
-  // acknowledgePeerMail works after outbox cleared, transitioning pending -> ready!
+it('acknowledges peer mail from peerSentLetter after outbox clear and rejects missing sent letters', () => {
+  const { db, writer, link, asset, content, outboxKey, fakeIndex } = setupPeerMailboxFixture();
+  db.prepare("DELETE FROM outbox WHERE kind='devices.peerMail'").run();
+  clearMailRows(db);
+
   writer.commit({ protocolMajor: 1, target: world, method: 'devices.acknowledgeMail', commandId: 'cmd-ack-ready', params: {} }, owner, tx => {
     const record = tx.readRow({ domain: 'devices.peerOutbox', id: outboxKey })!.value as import('@rawdesk/contracts/devices').PeerMailRecord;
     const ackMail = { ...record, targetCommitSequence: 10 };
@@ -241,7 +249,6 @@ it('switches peer-outbox and peer-mail-read to devices.peerSentLetter without bo
     .get(outboxKey) as { value_json: string }).value_json));
   expect(finalState).toMatchObject({ status: 'confirmed', attachments: [{ asset, state: 'ready' }] });
 
-  // Negative boundary: deleting devices.peerSentLetter MUST reject acknowledgePeerMail even if index.intent would succeed.
   db.prepare("DELETE FROM current_rows WHERE domain='devices.peerSentLetter' AND id=?").run(outboxKey);
   expect(() => writer.commit({ protocolMajor: 1, target: world, method: 'devices.acknowledgeMail', commandId: 'cmd-ack-fail', params: {} }, owner, tx => {
     const ackMail = { ...(tx.readRow({ domain: 'devices.peerOutbox', id: outboxKey })!.value as import('@rawdesk/contracts/devices').PeerMailRecord), targetCommitSequence: 10 };
@@ -252,7 +259,7 @@ it('switches peer-outbox and peer-mail-read to devices.peerSentLetter without bo
   })).toThrow(/peer\.outbox/);
 });
 
-it('reads historical originals reconciled after sourceWatermark when conversations.message is cleared', () => {
+it('recovers pre-cut pending originals into carry handoff after mail clear while excluding post-cut entries', () => {
   const dir = mkdtempSync(join(tmpdir(), 'rd-g08-late-'));
   const db = openWorldDatabase({ path: join(dir, 'world.db'), world, testSkipFullfsync: true });
   onTestFinished(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
@@ -274,7 +281,6 @@ it('reads historical originals reconciled after sourceWatermark when conversatio
     return { commandId: 'seed-late', status: 'applied', result: {}, commitSequence: tx.commitSequence };
   });
 
-  // Pre-cut message hits SAVEPOINT failure -> sits in memory_pending_sources at createdCommitSequence <= cutWatermark.
   writer.commit({ protocolMajor: 1, target: world, method: 'fixture.pre', commandId: 'cmd-pre', params: {} }, owner, tx => {
     const m: Message = {
       ...business('a'), messageId: 'm-late', conversationId: 'room-late', body: 'late constraint body',
@@ -291,7 +297,6 @@ it('reads historical originals reconciled after sourceWatermark when conversatio
   });
   const cutWatermark = watermark(db);
 
-  // Reconcile after cutWatermark + create a post-cut message + clear live mail rows!
   failOrigin = false;
   writer.commit({ protocolMajor: 1, target: world, method: 'fixture.after', commandId: 'cmd-after', params: {} }, owner, tx => {
     const m: Message = {
@@ -344,19 +349,16 @@ it('reads historical originals reconciled after sourceWatermark when conversatio
   expect(lateMat).toMatchObject({ ok: true });
   expect(JSON.stringify(lateMat)).toContain('late constraint body');
 
-  // Post-cut entry remains excluded at cutWatermark.
   const postMat = prepareHandoffMaterial(db, txReader, {
     ...common, blocks: [{ kind: 'constraint', sources: [{ kind: 'original', holder: host, sourceId: 'm-after' }] }],
   });
   expect(postMat).toMatchObject({ ok: false, code: 'INVALID_ARGUMENT', reason: 'unavailable' });
 });
 
-it('records active round context via noteMemoryContext on assignments.dispatch so conversation.readRounds surfaces dispatch speech', () => {
+it('attaches active round context on assignments.dispatch so round activity surfaces dispatch speech', () => {
   const f = fixture();
   onTestFinished(() => f.db.close());
-  f.write(tx => {
-    f.configure(tx, editor, business('a'), 'Edit', 1);
-  });
+  f.write(tx => f.configure(tx, editor, business('a'), 'Edit', 1));
   expect(f.post(business('a'), 'wake-dsp', studio, editor).status).toBe('received');
   const { round, frame } = f.open(editor, business('a'), studio);
   f.accept(frame);
@@ -372,10 +374,8 @@ it('records active round context via noteMemoryContext on assignments.dispatch s
     tokenDigest: sessionDigest(issued.secret), revoked: false,
   };
 
-  // Owner dispatch without role session does NOT attach to editor's round.
   expect(f.offer(business('a'), 'dsp-owner-only', studio, ceo, editor).status).toBe('applied');
 
-  // Role session dispatch calls tx.noteMemoryContext so original + memory_message_map carry round context.
   const dispatched = execute(f.writer, {
     protocolMajor: 1, method: 'assignments.dispatch', target: editor, commandId: 'cmd-dsp-round',
     params: { ...business('a'), offeredTo: ceo, messageId: 'dsp-in-round', body: 'dispatch offer inside active round', workspace: studio },
