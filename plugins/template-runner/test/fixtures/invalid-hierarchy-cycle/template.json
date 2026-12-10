@@ -1,19 +1,16 @@
 {
   "displayName": "上下级成环测试",
   "nodeKinds": {},
-  "nodes": [],
-  "roles": ["alpha", "beta"],
+  "roleKinds": ["alpha", "beta"],
   "hierarchyLinkKinds": ["reports_to"],
-  "relations": [
+  "hierarchy": [
     {
-      "kind": "reports_to",
-      "from": { "kind": "role", "key": "alpha" },
-      "to": { "kind": "role", "key": "beta" }
+      "from": "alpha",
+      "to": "beta"
     },
     {
-      "kind": "reports_to",
-      "from": { "kind": "role", "key": "beta" },
-      "to": { "kind": "role", "key": "alpha" }
+      "from": "beta",
+      "to": "alpha"
     }
   ],
   "constraints": []

@@ -390,7 +390,13 @@ pub struct OrganizationObject {
     pub kind: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub org_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub settings: Option<ObjectSettings>,
@@ -453,6 +459,9 @@ pub struct ObjectSettings {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub soul: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

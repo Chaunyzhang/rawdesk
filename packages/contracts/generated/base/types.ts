@@ -203,7 +203,9 @@ export type OrganizationObject = {
     carriesBudget?:      boolean;
     carriesCredentials?: boolean;
     kind?:               string;
+    nodeId?:             string;
     orgId?:              string;
+    parentId?:           string;
     settings?:           ObjectSettings;
     settingsVersion?:    number;
     subject:             OrganizationSubject;
@@ -234,6 +236,7 @@ export type ObjectSettings = {
     selectedConfiguration?: string;
     skills?:                SkillRef[];
     soul?:                  string;
+    terminal?:              boolean;
 }
 
 export type NamedConfiguration = {

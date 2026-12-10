@@ -221,8 +221,32 @@ describe('Slice-3H-03 E2E Exits 1, 2, 4, 5 on real engine process', () => {
       params: { pluginId: 'template-runner', name: 'templates.createOrganization', input: { templateId: 'template-company', name: '跨境电商' } },
     }) as { status: string; result: CallPluginToolResult };
     expect(cOrgA.status).toBe('applied');
+    const orgIdA = cOrgA.result.output.orgId as string;
 
-    // Verify exact e3bde546 baseline RAW prompt right after first template-company org!
+    const addNode = async (cli: typeof client, cmdId: string, orgId: string, kind: string, name: string, parentNodeId?: string) => {
+      const res = await cli.command({
+        protocolMajor: 1, commandId: cmdId, method: 'tools.call', target: world,
+        params: { pluginId: 'template-runner', name: 'templates.addNode', input: { orgId, kind, name, ...(parentNodeId && { parentNodeId }) } },
+      }) as { status: string; result: CallPluginToolResult };
+      expect(res.status).toBe('applied');
+      return res.result.output.nodeId as string;
+    };
+    const addRole = async (cli: typeof client, cmdId: string, orgId: string, kind: string, nodeId?: string) => {
+      const res = await cli.command({
+        protocolMajor: 1, commandId: cmdId, method: 'tools.call', target: world,
+        params: { pluginId: 'template-runner', name: 'templates.addRole', input: { orgId, kind, ...(nodeId && { nodeId }) } },
+      }) as { status: string; result: CallPluginToolResult };
+      expect(res.status).toBe('applied');
+      return res.result.output.roleId as string;
+    };
+
+    const bizA = await addNode(client, 'org-a-biz', orgIdA, 'business', '主业务');
+    const deptA = await addNode(client, 'org-a-dept', orgIdA, 'department', '研发部', bizA);
+    const leaderA = await addRole(client, 'org-a-leader', orgIdA, 'leader', bizA);
+    const pmA = await addRole(client, 'org-a-pm', orgIdA, 'pm', deptA);
+    const workerA = await addRole(client, 'org-a-worker', orgIdA, 'worker', deptA);
+
+    // Verify exact e3bde546 baseline RAW prompt right after first leader joins template-company org!
     await eng1.stop();
     const dbPath = platformLayout().worldDatabase(root, world.worldId);
     const dbCheck1 = openWorldDatabase({ path: dbPath, world, testSkipFullfsync: true });
@@ -247,6 +271,12 @@ describe('Slice-3H-03 E2E Exits 1, 2, 4, 5 on real engine process', () => {
       params: { pluginId: 'template-runner', name: 'templates.createOrganization', input: { templateId: 'template-company', name: '内容' } },
     }) as { status: string; result: CallPluginToolResult };
     expect(cOrgB.status).toBe('applied');
+    const orgIdB = cOrgB.result.output.orgId as string;
+    const bizB = await addNode(client1b, 'org-b-biz', orgIdB, 'business', '内容业务');
+    const deptB = await addNode(client1b, 'org-b-dept', orgIdB, 'department', '编辑部', bizB);
+    await addRole(client1b, 'org-b-leader', orgIdB, 'leader', bizB);
+    const pmB = await addRole(client1b, 'org-b-pm', orgIdB, 'pm', deptB);
+    const workerB = await addRole(client1b, 'org-b-worker', orgIdB, 'worker', deptB);
 
     // Replay tools.call with identical commandId -> returns original orgId without creating a duplicate org.
     const replayFirst = await client1b.command({
@@ -265,13 +295,16 @@ describe('Slice-3H-03 E2E Exits 1, 2, 4, 5 on real engine process', () => {
       params: { pluginId: 'template-runner', name: 'templates.createOrganization', input: { templateId: 'template-company', name: '不同名字冲突' } },
     })).rejects.toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
 
-    const keysA = cOrgA.result.output.keys as Record<string, string>;
-    const keysB = cOrgB.result.output.keys as Record<string, string>;
-    const orgIdA = keysA.org!;
-    const orgIdB = keysB.org!;
+    const keysA: Record<string, string> = {
+      org: orgIdA,
+      'node:business': bizA,
+      'role:leader': leaderA,
+      'role:pm': pmA,
+      'role:worker': workerA,
+    };
     expect(orgIdA).not.toBe(orgIdB);
-    expect(keysA['role:pm']).not.toBe(keysB['role:pm']);
-    expect(keysA['role:worker']).not.toBe(keysB['role:worker']);
+    expect(pmA).not.toBe(pmB);
+    expect(workerA).not.toBe(workerB);
 
     // Verify organization.read shows three distinct orgs (two initial + one idempotent replay) with plugin metadata.
     const roster = await client1b.query({
@@ -480,8 +513,9 @@ describe('Slice-3H-03 E2E Exits 1, 2, 4, 5 on real engine process', () => {
     expect(createCustomOrg.result.output.templateId).toBe('custom-studio-tpl');
 
     for (const [fixtureDir, expectedLoc] of [
-      ['invalid-key-mismatch', 'template.json:relations[0].to.key'],
-      ['invalid-hierarchy-cycle', 'template.json:relations[1]'],
+      ['invalid-key-mismatch', 'template.json:hierarchy[0].to'],
+      ['invalid-hierarchy-cycle', 'template.json:hierarchy[1]'],
+      ['invalid-node-cycle', 'template.json:nodeKinds.layer-b.parents'],
       ['invalid-constraint', 'template.json:constraints[0].direction'],
     ] as const) {
       await expect(client2.command({

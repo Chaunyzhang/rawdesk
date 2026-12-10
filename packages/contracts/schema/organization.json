@@ -280,6 +280,7 @@
         "op": {"type": "string", "enum": ["node"]},
         "key": {"type": "string", "minLength": 1},
         "org": {"$ref": "#/definitions/ApplyRef"},
+        "parent": {"$ref": "#/definitions/ApplyRef"},
         "displayName": {"type": "string", "minLength": 1},
         "kind": {"type": "string", "minLength": 1},
         "carriesBudget": {"type": "boolean"},
@@ -297,6 +298,8 @@
         "op": {"type": "string", "enum": ["role"]},
         "key": {"type": "string", "minLength": 1},
         "org": {"$ref": "#/definitions/ApplyRef"},
+        "node": {"$ref": "#/definitions/ApplyRef"},
+        "kind": {"type": "string", "minLength": 1},
         "displayName": {"type": "string", "minLength": 1},
         "executionScope": {"$ref": "#/definitions/ApplyScopeRef"},
         "responsibility": {"type": "string"},
@@ -321,12 +324,23 @@
       },
       "required": ["op", "org", "kind", "from", "to"]
     },
+    "ApplyHelperStep": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "op": {"type": "string", "enum": ["helper"]},
+        "role": {"$ref": "#/definitions/ApplyRef"},
+        "helper": {"$ref": "#/definitions/ApplyRef"}
+      },
+      "required": ["op", "role", "helper"]
+    },
     "ApplyStep": {
       "oneOf": [
         {"$ref": "#/definitions/ApplyOrgStep"},
         {"$ref": "#/definitions/ApplyNodeStep"},
         {"$ref": "#/definitions/ApplyRoleStep"},
-        {"$ref": "#/definitions/ApplyLinkStep"}
+        {"$ref": "#/definitions/ApplyLinkStep"},
+        {"$ref": "#/definitions/ApplyHelperStep"}
       ]
     },
     "OrganizationApplyParams": {
@@ -489,6 +503,7 @@
       "properties": {
         "soul": {"type": "string"},
         "prompt": {"type": "string"},
+        "terminal": {"type": "boolean"},
         "defaultHelperRoleId": {"type": "string", "minLength": 1},
         "configurations": {"type": "array", "items": {"$ref": "#/definitions/NamedConfiguration"}},
         "selectedConfiguration": {"type": "string", "minLength": 1},
@@ -512,6 +527,7 @@
       "properties": {
         "soul": {"type": "string"},
         "prompt": {"type": "string"},
+        "terminal": {"type": "boolean"},
         "defaultHelperRoleId": {"type": "string", "minLength": 1},
         "rules": {"type": "string"},
         "configurations": {"type": "array", "items": {"$ref": "#/definitions/NamedConfiguration"}},
@@ -561,6 +577,8 @@
         "version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
         "archived": {"type": "boolean"},
         "orgId": {"type": "string", "minLength": 1},
+        "parentId": {"type": "string", "minLength": 1},
+        "nodeId": {"type": "string", "minLength": 1},
         "kind": {"type": "string", "minLength": 1},
         "carriesBudget": {"type": "boolean"},
         "carriesCredentials": {"type": "boolean"},
@@ -576,16 +594,19 @@
           "if": {"properties": {"subject": {"properties": {"kind": {"const": "role"}}, "required": ["kind"]}}, "required": ["subject"]},
           "then": {
             "properties": {"settings": {"$ref": "#/definitions/RoleSettings"}},
-            "not": {"anyOf": [{"required": ["kind"]}, {"required": ["carriesBudget"]}, {"required": ["carriesCredentials"]}]}
+            "not": {"anyOf": [{"required": ["parentId"]}, {"required": ["carriesBudget"]}, {"required": ["carriesCredentials"]}]}
           }
         },
         {
           "if": {"properties": {"subject": {"properties": {"kind": {"const": "node"}}, "required": ["kind"]}}, "required": ["subject"]},
-          "then": {"properties": {"settings": {"$ref": "#/definitions/NodeSettings"}}}
+          "then": {
+            "properties": {"settings": {"$ref": "#/definitions/NodeSettings"}},
+            "not": {"required": ["nodeId"]}
+          }
         },
         {
           "if": {"properties": {"subject": {"properties": {"kind": {"enum": ["world", "org"]}}, "required": ["kind"]}}, "required": ["subject"]},
-          "then": {"not": {"required": ["settings"]}}
+          "then": {"not": {"anyOf": [{"required": ["settings"]}, {"required": ["parentId"]}, {"required": ["nodeId"]}]}}
         }
       ]
     },
