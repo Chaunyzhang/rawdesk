@@ -13,16 +13,10 @@ const walAlertBytes = 512 * 1024 * 1024;
 const walCheckMs = 5_000;
 const walQuietMs = 30_000;
 
-export interface WalCheckpointResult {
-  busy?: number;
-  log: number;
-  checkpointed: number;
-}
-
 export interface WalMaintenanceState {
   writtenAt?: number | undefined;
   seenAt: number;
-  unmoved: boolean;
+  movedAt?: number | undefined;
   alerted: boolean;
 }
 
@@ -36,52 +30,37 @@ export function planWalMaintenance(
   stat: { size: number; mtimeMs: number } | undefined,
   nowMs: number,
   previous: WalMaintenanceState,
-  { moveBytes = walMoveBytes, alertBytes = walAlertBytes, quietMs = walQuietMs } = {},
 ): WalMaintenanceDecision {
   const size = stat?.size ?? 0;
   // Reset alert state before returning on an empty/missing WAL so crossing 512 MiB later alerts again.
-  const alerted = size > alertBytes;
+  const alerted = size > walAlertBytes;
   const alert = alerted && !previous.alerted;
   if (!size) {
     return {
       action: 'none',
       alert: false,
-      state: { writtenAt: undefined, seenAt: nowMs, unmoved: false, alerted: false },
+      state: { writtenAt: undefined, seenAt: nowMs, movedAt: undefined, alerted: false },
     };
   }
   const wrote = stat!.mtimeMs !== previous.writtenAt;
   const writtenAt = wrote ? stat!.mtimeMs : previous.writtenAt;
   const seenAt = wrote ? nowMs : previous.seenAt;
-  const unmoved = wrote ? true : previous.unmoved;
-  const action = nowMs - seenAt >= quietMs ? 'passive+truncate'
-    : size >= moveBytes && unmoved ? 'passive'
+  // PASSIVE once per new write past 64 MiB; frames it could not move are moved by the quiet TRUNCATE.
+  const action = nowMs - seenAt >= walQuietMs ? 'passive+truncate'
+    : size >= walMoveBytes && previous.movedAt !== writtenAt ? 'passive'
     : 'none';
-  return {
-    action,
-    alert,
-    state: { writtenAt, seenAt, unmoved, alerted },
-  };
-}
-
-export function applyWalCheckpoint(state: WalMaintenanceState, result?: WalCheckpointResult): WalMaintenanceState {
-  if (!result || result.log < 0) return state;
-  return { ...state, unmoved: result.checkpointed < result.log };
+  const movedAt = action === 'passive' ? writtenAt : previous.movedAt;
+  return { action, alert, state: { writtenAt, seenAt, movedAt, alerted } };
 }
 
 interface Maintained {
   path: string;
-  checkMs: number;
-  quietMs: number;
   testSkipFullfsync?: true | undefined;
 }
 
-export function startWalMaintenance(path: string, { checkMs = walCheckMs, quietMs = walQuietMs, testSkipFullfsync }: {
-  checkMs?: number;
-  quietMs?: number;
-  testSkipFullfsync?: true | undefined;
-} = {}) {
+export function startWalMaintenance(path: string, { testSkipFullfsync }: { testSkipFullfsync?: true | undefined } = {}) {
   const worker = new Worker(new URL(import.meta.url), {
-    workerData: { rawDeskWalMaintenance: { path, checkMs, quietMs, testSkipFullfsync } satisfies Maintained },
+    workerData: { rawDeskWalMaintenance: { path, testSkipFullfsync } satisfies Maintained },
   });
   worker.unref();
   // Listen only to 'exit' (not events.once) so a worker error does not reject an unawaited promise or fail close().
@@ -99,32 +78,27 @@ export function startWalMaintenance(path: string, { checkMs = walCheckMs, quietM
   };
 }
 
-function maintain({ path, checkMs, quietMs, testSkipFullfsync }: Maintained) {
+function maintain({ path, testSkipFullfsync }: Maintained) {
   const wal = path + '-wal';
-  let state: WalMaintenanceState = { seenAt: Date.now(), unmoved: false, alerted: false };
-  function checkpoint(mode: 'PASSIVE' | 'TRUNCATE'): WalCheckpointResult | undefined {
-    try {
-      const row = checkpointWorld(path, mode, testSkipFullfsync);
-      return { busy: Number(row.busy), log: Number(row.log), checkpointed: Number(row.checkpointed) };
-    } catch (error) {
-      console.error('WAL checkpoint', mode, path, error);
-      return undefined;
-    }
+  let state: WalMaintenanceState = { seenAt: Date.now(), alerted: false };
+  function checkpoint(mode: 'PASSIVE' | 'TRUNCATE') {
+    try { checkpointWorld(path, mode, testSkipFullfsync); }
+    catch (error) { console.error('WAL checkpoint', mode, path, error); }
   }
   function check() {
     const stat = statSync(wal, { throwIfNoEntry: false });
-    const plan = planWalMaintenance(stat, Date.now(), state, { quietMs });
+    const plan = planWalMaintenance(stat, Date.now(), state);
     state = plan.state;
     if (plan.alert) console.error('WAL over 512 MiB', path, stat!.size);
     if (plan.action === 'passive+truncate') {
       // Move the frames while a writer may still start, then take the brief exclusive step.
-      state = applyWalCheckpoint(state, checkpoint('PASSIVE'));
-      state = applyWalCheckpoint(state, checkpoint('TRUNCATE'));
+      checkpoint('PASSIVE');
+      checkpoint('TRUNCATE');
     } else if (plan.action === 'passive') {
-      state = applyWalCheckpoint(state, checkpoint('PASSIVE'));
+      checkpoint('PASSIVE');
     }
   }
-  const timer = setInterval(check, checkMs);
+  const timer = setInterval(check, walCheckMs);
   parentPort!.once('message', () => {
     clearInterval(timer);
     parentPort!.close();

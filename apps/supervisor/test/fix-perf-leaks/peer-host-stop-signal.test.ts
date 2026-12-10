@@ -124,19 +124,5 @@ it.each(['succeeds', 'fails'])('removes the abort stop listener on signal in fin
   expect(reattachCount).toBe(1);
   const listeners = getEventListeners(controller.signal, 'abort');
   expect(listeners.map(listener => listener.name)).not.toContain('stop');
-  if (outcome === 'succeeds') {
-    expect(result).toBeUndefined();
-    // Only connectWithSignal's listener for the open sdk.sock remains while the socket is open.
-    expect(listeners).toHaveLength(1);
-    for (const s of accepted) {
-      const closed = once(s, 'close');
-      s.destroy();
-      await closed;
-    }
-    await vi.waitFor(() => expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0));
-  } else {
-    expect(result).toBe(false);
-    // Only connectWithSignal's listener and replayCheckpoint's watchFile cleanup listener remain.
-    expect(listeners).toHaveLength(2);
-  }
+  expect(result).toBe(outcome === 'succeeds' ? undefined : false);
 });

@@ -7,9 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { afterEach, beforeEach, expect, it } from 'vitest';
-import {
-  applyWalCheckpoint, planWalMaintenance, startWalMaintenance, type WalMaintenanceState,
-} from '@rawdesk/sqlite-store/wal-maintenance';
+import { planWalMaintenance, startWalMaintenance, type WalMaintenanceState } from '@rawdesk/sqlite-store/wal-maintenance';
 import { checkpointWorld, openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { world } from '../task-2/letter.js';
 
@@ -46,7 +44,7 @@ afterEach(() => {
 });
 
 it('plans PASSIVE, idle TRUNCATE, and 512 MiB alerts without wall-clock waits', () => {
-  let state: WalMaintenanceState = { seenAt: 0, unmoved: false, alerted: false };
+  let state: WalMaintenanceState = { seenAt: 0, alerted: false };
 
   // Below 64 MiB with a fresh write: wait for quiet window.
   let plan = planWalMaintenance({ size: 10 * MiB, mtimeMs: 1_000 }, 1_000, state);
@@ -56,19 +54,14 @@ it('plans PASSIVE, idle TRUNCATE, and 512 MiB alerts without wall-clock waits', 
   // Past 64 MiB with a new write: run PASSIVE.
   plan = planWalMaintenance({ size: moveBytes, mtimeMs: 6_000 }, 6_000, state);
   expect(plan).toMatchObject({ action: 'passive', alert: false });
-  // Moving every frame clears unmoved so checks 5s later with no new writes do not repeat PASSIVE.
-  state = applyWalCheckpoint(plan.state, { busy: 0, log: 1000, checkpointed: 1000 });
-  plan = planWalMaintenance({ size: moveBytes, mtimeMs: 6_000 }, 11_000, state);
+  // No new write since that PASSIVE: checks 5s later do not repeat it.
+  plan = planWalMaintenance({ size: moveBytes, mtimeMs: 6_000 }, 11_000, plan.state);
   expect(plan).toMatchObject({ action: 'none', alert: false });
 
-  // New write past 64 MiB where PASSIVE leaves frames behind keeps retrying PASSIVE until caught up.
+  // Another write past 64 MiB runs PASSIVE once more.
   plan = planWalMaintenance({ size: moveBytes + MiB, mtimeMs: 16_000 }, 16_000, plan.state);
   expect(plan).toMatchObject({ action: 'passive', alert: false });
-  state = applyWalCheckpoint(plan.state, { busy: 0, log: 1200, checkpointed: 900 });
-  plan = planWalMaintenance({ size: moveBytes + MiB, mtimeMs: 16_000 }, 21_000, state);
-  expect(plan).toMatchObject({ action: 'passive', alert: false });
-  state = applyWalCheckpoint(plan.state, { busy: 0, log: 1200, checkpointed: 1200 });
-  plan = planWalMaintenance({ size: moveBytes + MiB, mtimeMs: 16_000 }, 26_000, state);
+  plan = planWalMaintenance({ size: moveBytes + MiB, mtimeMs: 16_000 }, 21_000, plan.state);
   expect(plan).toMatchObject({ action: 'none', alert: false });
 
   // Reaching quietMs runs PASSIVE+TRUNCATE (not before quietMs).

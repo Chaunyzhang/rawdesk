@@ -85,11 +85,9 @@ export function serveWriterCommands(commands: ReadonlyMap<string, WorldCommand>,
     await Promise.allSettled(lifetime.pending.values());
     try { await lifetime.collection.close(); }
     finally {
-      try { await lifetime.walMaintenance.close(); }
-      finally {
-        lifetime.committed.close();
-        lifetime.db.close();
-      }
+      await lifetime.walMaintenance.close();
+      lifetime.committed.close();
+      lifetime.db.close();
     }
   // SQLite commits are synchronous on this worker. Public operations (including forwarded MCP)
   // may wait for supervisor RPCs whose durable receipts return over this same port.
