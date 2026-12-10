@@ -12,7 +12,7 @@ async function importModule(name: string) {
   return import(/* @vite-ignore */ pathToFileURL(join(PERF_3G_DIR, name)).href);
 }
 
-describe('stage-3g small-DB determinism & drop-index negative proof (task-perf4)', () => {
+describe('small-DB query determinism and missing-index scan detection', () => {
   it('proves determinism across two sequential runs on the same DB/code AND catches table scan after dropping a read index', async () => {
     const [lib, seedDbs, workerMod, explainMod] = await Promise.all([
       importModule('lib.mjs'),

@@ -11,7 +11,7 @@ async function importRunBench() {
   return import(/* @vite-ignore */ pathToFileURL(join(PERF_3G_DIR, 'run-bench.mjs')).href);
 }
 
-describe('stage-3g interleaved scheduling & load cooldown wait (task-perf4)', () => {
+describe('interleaved candidate/reference batch scheduling and host load cooldown wait', () => {
   function prepareMinimalTierDbMeta(dbDir: string, tiers: string[]) {
     for (const t of tiers) {
       const roleCount = Number(t.split('-')[1] ?? 5);
@@ -72,7 +72,7 @@ describe('stage-3g interleaved scheduling & load cooldown wait (task-perf4)', ()
     };
   }
 
-  it('interleaves candidate and reference per batch across 1k role tiers without 100k pairing', async () => {
+  it('候选和对照按批交替', async () => {
     const { runBench } = await importRunBench();
     const tmp = mkdtempSync(join(tmpdir(), 'perf4-interleave-'));
     try {

@@ -892,15 +892,6 @@ const m = (p50, p95, p99, maxRssMB, peakHeapMB) => ({
   maxRssMB,
   peakHeapMB,
 });
-const ss = (p50, maxRssMB, peakHeapMB) => ({
-  status: 'singleSample',
-  p50,
-  p95: p50,
-  p99: p50,
-  maxRssMB,
-  peakHeapMB,
-});
-const to = (timeoutMs = 180_000) => ({ status: 'timeout', timeoutMs, p50: null, p95: null, p99: null, maxRssMB: null, peakHeapMB: null });
 const un = () => ({ status: 'untested', p50: null, p95: null, p99: null, maxRssMB: null, peakHeapMB: null });
 const sub = (p50, p95, p99) => ({ status: 'measured', p50, p95, p99 });
 
@@ -916,129 +907,81 @@ export const BEFORE_BASELINE = Object.freeze({
       '1k-5': m(21.88, 63.42, 79.53, 133.58, 36.53),
       '1k-50': m(12.01, 30.53, 41.61, 158.95, 55.94),
       '1k-500': m(12.96, 15.69, 17.72, 160.91, 56.10),
-      '100k-5': m(116.99, 193.66, 193.66, 152.77, 56.02),
-      '100k-50': m(123.24, 133.85, 153.44, 159.86, 55.91),
-      '100k-500': m(135.96, 462.98, 462.98, 130.39, 36.68),
     },
     read_owner_ceo: {
       '1k-5': m(126.46, 139.61, 150.30, 308.45, 55.89),
       '1k-50': m(138.24, 155.05, 156.71, 306.67, 53.37),
       '1k-500': m(124.90, 137.49, 143.71, 286.55, 57.81),
-      '100k-5': to(180_000),
-      '100k-50': un(),
-      '100k-500': un(),
     },
     read_group0: {
       '1k-5': m(213.77, 225.00, 233.10, 262.38, 56.53),
       '1k-50': m(275.43, 292.22, 293.60, 262.98, 57.01),
       '1k-500': m(251.42, 265.68, 267.76, 250.20, 56.73),
-      '100k-5': un(),
-      '100k-50': un(),
-      '100k-500': un(),
     },
     read_whole_mailbox: {
       '1k-5': m(338.24, 370.49, 372.08, 282.20, 58.48),
       '1k-50': m(430.08, 441.13, 446.68, 280.83, 58.27),
       '1k-500': m(400.37, 406.39, 407.09, 278.70, 57.81),
-      '100k-5': un(),
-      '100k-50': un(),
-      '100k-500': un(),
     },
     subscribe_push_relevant: {
       '1k-5': m(0.99, 1.05, 1.06, 128.70, 30.95),
       '1k-50': m(0.97, 1.18, 1.28, 128.83, 31.02),
       '1k-500': m(0.97, 1.11, 1.57, 128.84, 32.12),
-      '100k-5': m(21.59, 24.02, 24.65, 130.77, 31.47),
-      '100k-50': m(21.99, 23.35, 24.41, 129.66, 31.00),
-      '100k-500': m(21.29, 22.33, 24.02, 129.13, 31.84),
     },
     subscribe_push_whole: {
       '1k-5': m(2.50, 2.59, 2.59, 129.80, 30.86),
       '1k-50': m(2.92, 3.33, 3.41, 130.53, 31.07),
       '1k-500': m(3.10, 4.31, 4.31, 130.55, 31.57),
-      '100k-5': m(197.34, 204.18, 208.73, 129.91, 30.96),
-      '100k-50': m(229.82, 243.14, 243.60, 129.98, 31.26),
-      '100k-500': m(227.87, 908.79, 908.79, 128.47, 30.29),
     },
     subscribe_push_unrelated: {
       '1k-5': m(0.61, 0.71, 0.74, 125.84, 30.43),
       '1k-50': m(0.64, 0.71, 0.92, 126.95, 30.56),
       '1k-500': m(0.99, 1.11, 1.13, 128.09, 31.39),
-      '100k-5': m(21.79, 22.66, 22.70, 127.02, 30.46),
-      '100k-50': m(20.97, 21.88, 21.96, 128.27, 30.48),
-      '100k-500': m(21.05, 46.41, 70.17, 127.23, 30.86),
     },
     catchup_gap50_scoped: {
       '1k-5': m(20.65, 21.95, 23.39, 137.92, 35.71),
       '1k-50': m(42.07, 43.92, 44.76, 135.42, 35.76),
       '1k-500': m(92.40, 96.88, 98.48, 133.98, 34.94),
-      '100k-5': m(2119.54, 2167.20, 2169.86, 137.75, 35.51),
-      '100k-50': m(5643.96, 6398.75, 6599.74, 140.22, 35.92),
-      '100k-500': m(42100.98, 50929.77, 50929.77, 118.92, 29.93),
     },
     catchup_gap50_whole: {
       '1k-5': m(119.54, 127.56, 128.39, 171.06, 36.73),
       '1k-50': m(280.39, 292.54, 293.20, 196.02, 46.18),
       '1k-500': m(483.37, 536.69, 551.29, 169.34, 36.09),
-      '100k-5': m(22311.67, 22775.64, 22775.64, 132.69, 35.37),
-      '100k-50': ss(85283.00, 124.22, 32.98),
-      '100k-500': to(180_000),
     },
     catchup_cold_subscribe: {
       '1k-5': m(126.70, 138.05, 147.93, 311.11, 53.30),
       '1k-50': m(140.08, 152.18, 163.41, 305.77, 54.86),
       '1k-500': m(128.11, 141.70, 143.70, 284.94, 58.02),
-      '100k-5': un(),
-      '100k-50': un(),
-      '100k-500': un(),
     },
     catchup_cold_inbox: {
       '1k-5': m(11.42, 12.22, 13.84, 225.14, 50.03),
       '1k-50': m(12.20, 15.13, 19.00, 178.88, 36.71),
       '1k-500': m(12.02, 15.66, 16.68, 162.48, 39.53),
-      '100k-5': m(317.67, 367.06, 388.93, 305.53, 59.08),
-      '100k-50': m(272.48, 284.61, 287.62, 304.44, 60.67),
-      '100k-500': m(264.10, 283.10, 286.80, 295.89, 62.33),
     },
     catchup_cold_activity: {
       '1k-5': m(457.87, 507.61, 521.84, 544.58, 95.06),
       '1k-50': m(502.73, 545.74, 555.45, 568.41, 117.40),
       '1k-500': m(589.99, 662.80, 898.70, 558.69, 144.81),
-      '100k-5': ss(108317.66, 855.16, 447.16),
-      '100k-50': un(),
-      '100k-500': un(),
     },
     activity_ceo: {
       '1k-5': m(18.51, 20.69, 23.25, 176.95, 37.12),
       '1k-50': m(17.00, 19.14, 22.35, 175.14, 37.37),
       '1k-500': m(18.69, 20.61, 23.10, 178.45, 38.89),
-      '100k-5': m(871.26, 1047.60, 1207.62, 188.17, 37.94),
-      '100k-50': m(910.58, 1267.65, 1574.73, 186.45, 37.90),
-      '100k-500': m(734.91, 835.39, 835.39, 174.56, 37.20),
     },
     activity_world: {
       '1k-5': m(16.15, 55.13, 75.22, 213.75, 53.62),
       '1k-50': m(41.58, 53.87, 56.99, 264.63, 54.88),
       '1k-500': m(149.04, 159.78, 220.30, 276.22, 79.77),
-      '100k-5': m(525.63, 1240.94, 1240.94, 168.98, 35.83),
-      '100k-50': m(506.29, 855.63, 855.63, 280.22, 53.90),
-      '100k-500': m(1736.69, 2037.27, 2037.27, 359.31, 100.49),
     },
     inbox_list: {
       '1k-5': m(10.65, 13.10, 17.64, 179.16, 36.44),
       '1k-50': m(10.83, 13.81, 18.26, 177.58, 36.29),
       '1k-500': m(11.01, 12.86, 16.82, 206.47, 53.71),
-      '100k-5': m(35.45, 40.27, 41.79, 220.83, 47.70),
-      '100k-50': m(32.60, 34.26, 36.23, 223.19, 49.82),
-      '100k-500': m(33.88, 35.69, 36.45, 211.13, 55.03),
     },
     system_messages: {
       '1k-5': m(0.49, 0.59, 1.93, 118.13, 35.88),
       '1k-50': m(2.08, 2.65, 4.19, 128.22, 35.63),
       '1k-500': m(2.96, 3.21, 4.84, 138.41, 35.83),
-      '100k-5': m(5.39, 6.37, 6.40, 116.98, 37.53),
-      '100k-50': m(9.42, 10.26, 10.55, 121.22, 37.68),
-      '100k-500': m(10.69, 11.42, 11.74, 135.97, 35.81),
     },
   },
   subMetrics: {
@@ -1046,47 +989,32 @@ export const BEFORE_BASELINE = Object.freeze({
       '1k-5': sub(0.51, 0.61, 0.61),
       '1k-50': sub(0.67, 0.76, 0.87),
       '1k-500': sub(1.79, 1.92, 1.93),
-      '100k-5': sub(14.84, 80.32, 80.32),
-      '100k-50': sub(14.90, 15.44, 15.54),
-      '100k-500': sub(28.20, 141.96, 141.96),
     },
     tx_execution_prepare: {
       '1k-5': sub(13.43, 51.41, 67.30),
       '1k-50': sub(7.30, 23.23, 27.27),
       '1k-500': sub(7.35, 9.13, 12.09),
-      '100k-5': sub(98.46, 174.61, 174.61),
-      '100k-50': sub(102.39, 111.26, 126.59),
-      '100k-500': sub(99.40, 350.36, 350.36),
     },
     tx_session_issue: {
       '1k-5': sub(6.63, 13.72, 14.81),
       '1k-50': sub(3.89, 6.60, 13.55),
       '1k-500': sub(3.77, 4.82, 5.62),
-      '100k-5': sub(3.92, 7.97, 7.97),
-      '100k-50': sub(3.98, 10.32, 11.37),
-      '100k-500': sub(3.79, 7.47, 7.47),
     },
     tx_driver_consumed: {
       '1k-5': sub(11.05, 27.98, 39.75),
       '1k-50': sub(9.45, 17.09, 17.94),
       '1k-500': sub(9.78, 11.21, 12.88),
-      '100k-5': sub(462.39, 947.06, 947.06),
-      '100k-50': sub(495.13, 524.17, 526.76),
-      '100k-500': sub(509.26, 2253.57, 2253.57),
     },
     tx_driver_terminal: {
       '1k-5': sub(12.16, 43.45, 58.50),
       '1k-50': sub(6.67, 16.43, 17.45),
       '1k-500': sub(7.19, 9.22, 11.31),
-      '100k-5': sub(66.88, 160.44, 160.44),
-      '100k-50': sub(66.04, 91.74, 109.52),
-      '100k-500': sub(63.24, 166.45, 166.45),
     },
     tx_conversation_send: {
-      '1k-5': un(), '1k-50': un(), '1k-500': un(), '100k-5': un(), '100k-50': un(), '100k-500': un(),
+      '1k-5': un(), '1k-50': un(), '1k-500': un(),
     },
     tx_envelope_delete: {
-      '1k-5': un(), '1k-50': un(), '1k-500': un(), '100k-5': un(), '100k-50': un(), '100k-500': un(),
+      '1k-5': un(), '1k-50': un(), '1k-500': un(),
     },
   },
 });
@@ -1731,46 +1659,44 @@ export function evaluateStage3gVerdict(report, options = {}) {
   }
 
   // Statement-count invariance across role-count tiers (1k-5, 1k-50, 1k-500) for ALL operations
-  // (including record-only ops, offline_recovery when present across offline role tiers, and all 6 write tx types).
-  const checkRoleInvarianceAcrossTiers = (tierList, labelPrefix) => {
-    for (const op of [...Object.keys(thresholds.ops), OFFLINE_CELL.op]) {
-      const present = tierList
-        .map(t => runsByKey.get(`${t}::${op}`))
-        .filter(r => r && !r.error && r.queryStats && !r.queryStats.skipped);
-      if (present.length >= 2) {
-        const counts = present.map(r => Number(r.queryStats.queryCalls));
-        const ok = new Set(counts).size === 1;
-        checks.push({
-          scope: `${labelPrefix}::${op}`,
-          metric: 'queryCalls_role_invariance',
-          ok,
-          actual: counts,
-          tiers: present.map(r => r.tier),
-        });
-        if (!ok) {
-          failures.push(`${labelPrefix}::${op} queryCalls varied across role tiers (${present.map(r => `${r.tier}=${r.queryStats.queryCalls}`).join(', ')})`);
-        }
-      }
-      for (const txOp of WRITER_TX_OPS) {
-        const txPresent = present.filter(r => r.txQueryStats?.[txOp] && !r.txQueryStats[txOp].skipped);
-        if (txPresent.length < 2) continue;
-        const txCounts = txPresent.map(r => Number(r.txQueryStats[txOp].queryCalls));
-        const txOk = new Set(txCounts).size === 1;
-        checks.push({
-          scope: `${labelPrefix}::${op}#${txOp}`,
-          metric: 'queryCalls_role_invariance',
-          ok: txOk,
-          actual: txCounts,
-          tiers: txPresent.map(r => r.tier),
-        });
-        if (!txOk) {
-          failures.push(`${labelPrefix}::${op}#${txOp} queryCalls varied across role tiers (${txPresent.map(r => `${r.tier}=${r.txQueryStats[txOp].queryCalls}`).join(', ')})`);
-        }
+  // in the standard tiers (including record-only ops and all 6 write tx types).
+  // The single offline cell (1k-50-offline) does not participate in cross-role invariance checks;
+  // offline_recovery is checked via query plan scan rules, work telemetry completeness, and backlog gate.
+  for (const op of Object.keys(thresholds.ops)) {
+    const present = STANDARD_TIERS
+      .map(t => runsByKey.get(`${t}::${op}`))
+      .filter(r => r && !r.error && r.queryStats && !r.queryStats.skipped);
+    if (present.length >= 2) {
+      const counts = present.map(r => Number(r.queryStats.queryCalls));
+      const ok = new Set(counts).size === 1;
+      checks.push({
+        scope: `role-invariance::${op}`,
+        metric: 'queryCalls_role_invariance',
+        ok,
+        actual: counts,
+        tiers: present.map(r => r.tier),
+      });
+      if (!ok) {
+        failures.push(`role-invariance::${op} queryCalls varied across role tiers (${present.map(r => `${r.tier}=${r.queryStats.queryCalls}`).join(', ')})`);
       }
     }
-  };
-  checkRoleInvarianceAcrossTiers(STANDARD_TIERS, 'role-invariance');
-  checkRoleInvarianceAcrossTiers(['1k-5-offline', '1k-50-offline', '1k-500-offline'], 'offline-role-invariance');
+    for (const txOp of WRITER_TX_OPS) {
+      const txPresent = present.filter(r => r.txQueryStats?.[txOp] && !r.txQueryStats[txOp].skipped);
+      if (txPresent.length < 2) continue;
+      const txCounts = txPresent.map(r => Number(r.txQueryStats[txOp].queryCalls));
+      const txOk = new Set(txCounts).size === 1;
+      checks.push({
+        scope: `role-invariance::${op}#${txOp}`,
+        metric: 'queryCalls_role_invariance',
+        ok: txOk,
+        actual: txCounts,
+        tiers: txPresent.map(r => r.tier),
+      });
+      if (!txOk) {
+        failures.push(`role-invariance::${op}#${txOp} queryCalls varied across role tiers (${txPresent.map(r => `${r.tier}=${r.txQueryStats[txOp].queryCalls}`).join(', ')})`);
+      }
+    }
+  }
 
   return {
     passed: failures.length === 0,

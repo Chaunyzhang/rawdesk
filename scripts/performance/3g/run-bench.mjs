@@ -869,7 +869,7 @@ if (isMainModule(import.meta.url)) {
     ...(options['load-poll-ms'] !== undefined && { loadPollIntervalMs: Number(options['load-poll-ms']) }),
     ...(options['max-load-wait-ms'] !== undefined
       ? { maxLoadWaitMs: Number(options['max-load-wait-ms']) }
-      : (verdictMode === 'record-only' || process.env.VITEST === 'true')
+      : verdictMode === 'record-only'
         ? { maxLoadWaitMs: 0 }
         : {}),
     skipCold: options['skip-cold'] === true,

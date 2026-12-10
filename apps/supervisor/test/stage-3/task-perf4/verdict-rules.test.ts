@@ -9,7 +9,7 @@ async function importLib() {
   return import(/* @vite-ignore */ pathToFileURL(join(PERF_3G_DIR, 'lib.mjs')).href);
 }
 
-describe('stage-3g work-amount verdict criteria (task-perf4)', () => {
+describe('work-amount verdict criteria, scan whitelist, and invariance checks', () => {
   function makeStats({
     calls = 10,
     returned = 10,
@@ -204,7 +204,7 @@ describe('stage-3g work-amount verdict criteria (task-perf4)', () => {
     expect(verdict.warnings.join('\n')).toMatch(/record-only/);
   });
 
-  it('enforces constant statement count across 1k-5, 1k-50, and 1k-500 for ALL ops, 6 write tx types, and offline cells', async () => {
+  it('enforces constant statement count across 1k-5, 1k-50, and 1k-500 for ALL ops and 6 write tx types', async () => {
     const lib = await importLib();
 
     const badReadCalls = buildFullReport(lib);
@@ -238,15 +238,12 @@ describe('stage-3g work-amount verdict criteria (task-perf4)', () => {
       expect(vt.failures.join('\n')).toContain(`role-invariance::${hostOp}#${txOp} queryCalls varied`);
     }
 
-    // Offline recovery across multiple offline role tiers MUST keep constant queryCalls
-    const multiOffline = buildFullReport(lib, { includeOffline: true });
-    multiOffline.explain.tiers.push({ tier: '1k-5-offline', queryCount: 1, queries: [{ name: '1. check', planDetails: ['SEARCH current_rows USING PRIMARY KEY'] }] });
-    const extraOffline = makeSyntheticRun('1k-5-offline', 'offline_recovery');
-    extraOffline.queryStats.queryCalls += 7;
-    multiOffline.runs.push(extraOffline);
-    const vOff = lib.evaluateStage3gVerdict(multiOffline);
-    expect(vOff.passed).toBe(false);
-    expect(vOff.failures.join('\n')).toMatch(/offline-role-invariance::offline_recovery queryCalls varied/);
+    // Standalone offline cell (1k-50-offline) does NOT trigger cross-tier invariance failures,
+    // while offline_recovery must still obey query-plan scan rules (checked in scan test below).
+    const offlineOnlyDiff = buildFullReport(lib, { includeOffline: true });
+    findRun(offlineOnlyDiff, '1k-50-offline', 'offline_recovery').queryStats.queryCalls += 7;
+    findRun(offlineOnlyDiff, '1k-50-offline', 'read_owner_ceo').queryStats.queryCalls += 7;
+    expect(lib.evaluateStage3gVerdict(offlineOnlyDiff).passed).toBe(true);
   });
 
   it('allows whitelisted queue/singleton tables (including mail_completion_reviews) and fails on history-growing scans', async () => {
@@ -292,6 +289,19 @@ describe('stage-3g work-amount verdict criteria (task-perf4)', () => {
     const vh = lib.evaluateStage3gVerdict(historyScan);
     expect(vh.passed).toBe(false);
     expect(vh.failures.join('\n')).toMatch(/activity_events/);
+
+    // Offline recovery scanning a history-growing table -> FAIL
+    const offlineHistoryScan = buildFullReport(lib, { includeOffline: true });
+    findRun(offlineHistoryScan, '1k-50-offline', 'offline_recovery').txQueryStats['execution.prepare'] = makeStats({
+      calls: 40,
+      returned: 15,
+      modified: 12,
+      fullTableScans: [{ table: 'activity_events', detail: 'SCAN activity_events' }],
+      sql: 'SELECT event_id FROM activity_events',
+    });
+    const vOffScan = lib.evaluateStage3gVerdict(offlineHistoryScan);
+    expect(vOffScan.passed).toBe(false);
+    expect(vOffScan.failures.join('\n')).toMatch(/1k-50-offline::offline_recovery#execution\.prepare.*activity_events/);
 
     // Growing index scan -> FAIL
     const indexScan = buildFullReport(lib);
@@ -342,11 +352,11 @@ describe('stage-3g work-amount verdict criteria (task-perf4)', () => {
     expect(vRef.passed).toBe(false);
     expect(vRef.failures.join('\n')).toMatch(/1k-5::system_messages queryCalls=21 exceeded reference 20/);
 
-    const legacyRef = buildFullReport(lib);
-    for (const r of legacyRef.runs) delete r.queryStats;
-    const vLegacyRef = lib.evaluateStage3gVerdict(cand, { referenceReport: legacyRef });
-    expect(vLegacyRef.passed).toBe(false);
-    expect(vLegacyRef.failures.join('\n')).toMatch(/missing queryStats evidence in --reference report/);
+    const refWithoutStats = buildFullReport(lib);
+    for (const r of refWithoutStats.runs) delete r.queryStats;
+    const vRefWithoutStats = lib.evaluateStage3gVerdict(cand, { referenceReport: refWithoutStats });
+    expect(vRefWithoutStats.passed).toBe(false);
+    expect(vRefWithoutStats.failures.join('\n')).toMatch(/missing queryStats evidence in --reference report/);
 
     // Memory table limit still fails
     const badMem = buildFullReport(lib);

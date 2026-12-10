@@ -107,34 +107,26 @@ describe('stage-3g performance harness unit contracts (task-3g-02)', () => {
     }
   });
 
-  it('preserves frozen f280e38 before-baseline timeout, untested, and single-sample markers', async () => {
+  it('preserves frozen f280e38 before-baseline 1k measurements and untested write markers without 100k entries', async () => {
     const lib = await importPerfModule('lib.mjs');
     expect(lib.BEFORE_BASELINE.revision).toBe('f280e38');
-    expect(lib.BEFORE_BASELINE.tiers.read_owner_ceo['100k-5']).toEqual({
-      status: 'timeout',
-      timeoutMs: 180_000,
-      p50: null,
-      p95: null,
-      p99: null,
-      maxRssMB: null,
-      peakHeapMB: null,
+    expect(lib.BEFORE_BASELINE.tiers.read_owner_ceo['1k-5']).toEqual({
+      status: 'measured',
+      p50: 126.46,
+      p95: 139.61,
+      p99: 150.30,
+      maxRssMB: 308.45,
+      peakHeapMB: 55.89,
     });
-    expect(lib.BEFORE_BASELINE.tiers.catchup_gap50_whole['100k-500'].status).toBe('timeout');
-    expect(lib.BEFORE_BASELINE.tiers.read_group0['100k-5'].status).toBe('untested');
-    expect(lib.BEFORE_BASELINE.tiers.catchup_gap50_whole['100k-50']).toMatchObject({
-      status: 'singleSample',
-      p50: 85283.0,
-      p95: 85283.0,
-      p99: 85283.0,
-    });
-    expect(lib.BEFORE_BASELINE.tiers.catchup_cold_activity['100k-5']).toMatchObject({
-      status: 'singleSample',
-      p50: 108317.66,
-      p95: 108317.66,
-      p99: 108317.66,
-    });
+    expect(lib.BEFORE_BASELINE.tiers.catchup_cold_activity['1k-500'].maxRssMB).toBe(558.69);
+    for (const opMap of Object.values(lib.BEFORE_BASELINE.tiers) as Record<string, unknown>[]) {
+      expect(Object.keys(opMap).some(k => k.startsWith('100k-'))).toBe(false);
+    }
+    for (const subMap of Object.values(lib.BEFORE_BASELINE.subMetrics) as Record<string, unknown>[]) {
+      expect(Object.keys(subMap).some(k => k.startsWith('100k-'))).toBe(false);
+    }
     expect(lib.BEFORE_BASELINE.subMetrics.tx_conversation_send['1k-5'].status).toBe('untested');
-    expect(lib.BEFORE_BASELINE.subMetrics.tx_envelope_delete['100k-500'].status).toBe('untested');
+    expect(lib.BEFORE_BASELINE.subMetrics.tx_envelope_delete['1k-500'].status).toBe('untested');
     expect((lib.CONTRACT_THRESHOLDS.subMetrics.tx_envelope_delete as any).rssMB).toBeUndefined();
     expect((lib.CONTRACT_THRESHOLDS.subMetrics.tx_envelope_delete as any).heapMB).toBeUndefined();
   });
