@@ -4,7 +4,6 @@ import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { execute } from '@rawdesk/command-runtime/execute';
 import { checkSessionWrite, issueSessionToken } from '@rawdesk/command-runtime/session-caller';
@@ -17,10 +16,17 @@ import { companyLikeApplySteps, companyLikeIds } from '@rawdesk/organization/fix
 import { BUILTIN_RAW_ROLE_ID, worldAddressFor } from '@rawdesk/organization/world';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
+import { createFinalReaders } from '../../src/runtime/final-reader.js';
 import { mailHandlers } from '../../src/runtime/mail-routes.js';
+import { engineOperationGroups } from '../../src/runtime/operation-groups.js';
+import { controls, maxControlIdBytes } from '../../src/runtime/owner-control.js';
+import { cliMethods, cliWire, worldReaders } from '../../src/runtime/readers.js';
+import { privateWriterGroup } from '../../src/runtime/writer-config.js';
+import { startEngine } from '../../src/server.js';
 import { testEnvironment } from '../../../../packages/system-integrations/test/test-environment.mjs';
 
 const png = 'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAACXBIWXMAAAABAAAAAQBPJcTWAAAAF0lEQVR4nGP4w8BAEiJN9aiGUQ1DSgMA9a78AVcOhtgAAAAASUVORK5CYII=';
+const engineEntry = new URL('../../target/src/main.js', import.meta.url);
 
 async function nextWithin<T>(iter: AsyncIterator<T>, label: string, timeoutMs = 5000): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
@@ -36,37 +42,10 @@ async function nextWithin<T>(iter: AsyncIterator<T>, label: string, timeoutMs = 
   } finally { clearTimeout(timer); }
 }
 
-async function bootEngine(
-  root: string,
-  instance: { deviceId: string; instanceId: string },
-  endpoint: LocalEndpoint,
-  launch: string,
-  previous: { world: WorldAddress; build: { buildId: string; artifactDigest: string }; engineLaunchId: string; writerEpoch: number }[] = [],
-) {
-  const child: ChildProcess = fork(new URL('../../target/src/main.js', import.meta.url), ['--instance=' + instance.instanceId],
-    { cwd: root, execArgv: [], env: testEnvironment({ RAWDESK_EXECUTION_LINK: '3f08-link' }), stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
-  const closed = once(child, 'close');
-  let stderr = '';
-  child.stderr!.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
-  const started = once(child, 'message');
-  child.send({
-    instance, endpoint, launch, buildId: basename(root), previous, 
-    build: { buildId: '3f08', artifactDigest: '1'.repeat(64) },
-  });
-  await Promise.race([started, closed.then(() => { throw Error(stderr || 'Engine exited before registration'); })]);
-  return {
-    client: engineAt(endpoint, launch),
-    async stop() {
-      if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
-      await closed;
-    },
-  };
-}
-
-it('serves default queries, concise org summaries with revisions, avatars, notifications, group members, activity subscriptions and catch-up across an engine restart', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'rd-3f08-views-'));
+function seedViewWorld(prefix: string) {
+  const root = mkdtempSync(join(tmpdir(), prefix));
   const instance = { deviceId: 'local', instanceId: basename(root) };
-  const endpoint = { instanceRoot: root, instanceId: instance.instanceId };
+  const endpoint: LocalEndpoint = { instanceRoot: root, instanceId: instance.instanceId };
   const workspace = { ownerDeviceId: instance.deviceId, rootId: 'office', relativePath: '.' };
   const createCmd: CreateWorldRequest = {
     protocolMajor: 1, commandId: 'seed-world', method: 'organization.create',
@@ -82,8 +61,7 @@ it('serves default queries, concise org summaries with revisions, avatars, notif
   const dbPath = platformLayout().worldDatabase(root, world.worldId);
   mkdirSync(dirname(dbPath), { recursive: true });
 
-  // Seed initial world and one live role session token before starting the first engine process.
-  const seeded = openWorldDatabase({ world, path: dbPath });
+  const seeded = openWorldDatabase({ world, path: dbPath, testSkipFullfsync: true });
   let pmSecret = '';
   try {
     const writer = worldTransactions(seeded, world, checkSessionWrite);
@@ -104,116 +82,157 @@ it('serves default queries, concise org summaries with revisions, avatars, notif
     });
   } finally { seeded.close(); }
 
+  mkdirSync(socketDirectory(endpoint), { recursive: true });
   writeFileSync(join(root, 'local-identity.json'), JSON.stringify({ instance, key: randomUUID() }));
   const req = <M extends string>(method: M, params: Record<string, unknown>, target: Record<string, unknown> = world, extra: Record<string, unknown> = {}) =>
     ({ protocolMajor: 1 as const, commandId: randomUUID(), method, target, params, ...extra });
 
-  let firstEngine: Awaited<ReturnType<typeof bootEngine>> | undefined;
-  let secondEngine: Awaited<ReturnType<typeof bootEngine>> | undefined;
+  return { root, instance, endpoint, world, ids, pmId, workerId, pmRole, pmSecret, req };
+}
+
+async function bootEngineProcess(
+  root: string,
+  instance: { deviceId: string; instanceId: string },
+  endpoint: LocalEndpoint,
+  launch: string,
+  previous: { world: WorldAddress; build: { buildId: string; artifactDigest: string }; engineLaunchId: string; writerEpoch: number }[] = [],
+) {
+  const child: ChildProcess = fork(engineEntry, ['--instance=' + instance.instanceId],
+    { cwd: root, execArgv: [], env: testEnvironment({ RAWDESK_EXECUTION_LINK: '3f08-link' }), stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
+  const closed = once(child, 'close');
+  let stderr = '';
+  child.stderr!.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+  const started = once(child, 'message');
+  child.send({
+    instance, endpoint, launch, buildId: basename(root), previous,
+    build: { buildId: '3f08', artifactDigest: '1'.repeat(64) },
+  });
+  await Promise.race([started, closed.then(() => { throw Error(stderr || 'Engine exited before registration'); })]);
+  return {
+    client: engineAt(endpoint, launch),
+    async stop() {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
+      await closed;
+    },
+  };
+}
+
+type EngineClient = Awaited<ReturnType<typeof engineAt>>;
+
+async function withInProcessEngine(
+  prefix: string,
+  run: (ctx: ReturnType<typeof seedViewWorld> & { client: EngineClient }) => Promise<void>,
+) {
+  const ctx = seedViewWorld(prefix);
+  const enrollment = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT + maxControlIdBytes + 65);
+  const options = {
+    instance: ctx.instance,
+    endpoint: ctx.endpoint,
+    launch: '3f08-' + randomUUID().slice(0, 8),
+    buildId: basename(ctx.root),
+    build: { buildId: '3f08', artifactDigest: '1'.repeat(64) },
+    previous: [],
+  };
+  const control = controls(options, enrollment);
+  control.load();
+  const finalReaders = createFinalReaders(engineEntry);
+  let engine: Awaited<ReturnType<typeof startEngine>> | undefined;
   try {
-    // ── Phase 1: First Engine launch ────────────────────────────────────────────
-    firstEngine = await bootEngine(root, instance, endpoint, 'slice-3f-08-a');
+    engine = await startEngine(options, {
+      baseGroup: false,
+      writerEntry: engineEntry,
+      writerData: { options, enrollment },
+      groups: engineOperationGroups(privateWriterGroup, { operations: cliMethods, validate: cliWire }),
+      worldReader: id => finalReaders.worldReader(options, id),
+      readers: worldReaders(options, control, finalReaders),
+    });
+    await run({ ...ctx, client: engineAt(ctx.endpoint, options.launch) });
+  } finally {
+    await engine?.close();
+    await finalReaders.closeFinalReaders();
+    rmSync(socketDirectory(ctx.endpoint), { recursive: true, force: true });
+    rmSync(ctx.root, { recursive: true, force: true });
+  }
+}
+
+it('preserves notifications, avatar, open inbox items, group members, and catch-up subscriptions across an engine restart', async () => {
+  const { root, instance, endpoint, world, pmId, workerId, pmRole, pmSecret, req } = seedViewWorld('rd-3f08-restart-');
+  const ownerAuthor = { ...world, kind: 'owner', subjectId: 'owner' };
+  const rawAuthor = { ...world, kind: 'role', subjectId: BUILTIN_RAW_ROLE_ID };
+  const pmAuthor = { ...world, kind: 'role', subjectId: pmId };
+  const workerAuthor = { ...world, kind: 'role', subjectId: workerId };
+
+  let firstEngine: Awaited<ReturnType<typeof bootEngineProcess>> | undefined;
+  let secondEngine: Awaited<ReturnType<typeof bootEngineProcess>> | undefined;
+  try {
+    firstEngine = await bootEngineProcess(root, instance, endpoint, 'slice-3f-08-a');
     const client = firstEngine.client;
 
     const roster = await client.query(req('organization.read', {}, instance) as Parameters<typeof client.query>[0]) as {
       worlds: CreatedOrganization[];
     };
-    expect(roster.worlds[0]).toMatchObject({ world });
+    expect(roster.worlds[0]?.world).toEqual(world);
     expect((await client.query(req('inbox.list', {}) as Parameters<typeof client.query>[0])).items).toEqual([]);
-    const initialSys = await client.query(req('system.messages', {}) as Parameters<typeof client.query>[0]) as SystemMessagePage;
-    expect(initialSys.messages).toMatchObject([
-      { kind: 'organization.changed', body: expect.stringContaining('老板创建了世界'), details: { revisions: expect.any(Array) } },
-      { kind: 'organization.changed', body: expect.stringContaining('老板新增了组织'), details: { revisions: expect.any(Array) } },
-    ]);
 
-    // U07d: read notification version, reject stale version, configure at freshly read version.
-    const notifInitial = await client.query(req('notifications.status', {}) as Parameters<typeof client.query>[0]) as {
-      settings: { enabled: boolean; sound: boolean }; version: number;
-    };
-    expect(notifInitial).toEqual({ settings: { enabled: false, sound: false }, version: 0 });
-    await expect(client.command(req('notifications.configure', { enabled: true, sound: false }, world, { expectedVersion: 9 }) as Parameters<typeof client.command>[0]))
-      .rejects.toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
-    expect(await client.command(req('notifications.configure', { enabled: true, sound: false }, world, { expectedVersion: notifInitial.version }) as Parameters<typeof client.command>[0]))
+    expect(await client.command(req('notifications.configure', { enabled: true, sound: false }, world, { expectedVersion: 0 }) as Parameters<typeof client.command>[0]))
       .toMatchObject({ status: 'applied', result: { version: 1, settings: { enabled: true, sound: false } } });
 
-    const inboxSub = client.subscribe(req('inbox.subscribe', { afterSequence: 0 }) as Parameters<typeof client.subscribe>[0])[Symbol.asyncIterator]();
     const sysSub = client.subscribe(req('system.subscribe', { afterSequence: 0 }) as Parameters<typeof client.subscribe>[0])[Symbol.asyncIterator]();
     let noticeItemId = '';
-    let largePrompt = '';
+    let labItemId = '';
     let settingsVersion = 1;
     let askedVersion = 1;
-    let recordedCreatedAtMs = 0;
+    let askedItem!: InboxSnapshot['items'][number];
     let avatarRef: RoleAvatarRef | undefined;
     let beforeRestartSysWatermark = 0;
     let beforeRestartInboxWatermark = 0;
 
     try {
-      // Prime system.subscribe by consuming the seeded initial notice so it is parked on live wakeups before writes.
       const initialSysLive = await nextWithin(sysSub as AsyncIterator<SystemMessageUpdate>, 'system.subscribe initial');
-      expect(initialSysLive.messages).toMatchObject([
-        { kind: 'organization.changed', body: expect.stringContaining('老板创建了世界') },
-        { kind: 'organization.changed', body: expect.stringContaining('老板新增了组织') },
+      expect(initialSysLive.messages.map(m => m.body)).toEqual([
+        '老板创建了世界，包含 0 个节点和 1 个岗位（RAW）。',
+        '老板新增了组织「测试组织」。',
       ]);
-      const pendingInboxAlert = nextWithin(inboxSub as AsyncIterator<InboxUpdate>, 'inbox.subscribe pm ask');
-      void pendingInboxAlert.catch(() => {});
 
-      // U08 + U04a/b/U22: upload role avatar and revise large settings prompt.
       const pmSubject = { kind: 'role' as const, id: pmId };
       const pmObj = roster.worlds[0]!.structure!.objects.find(o => o.subject.kind === 'role' && o.subject.id === pmId)!;
-      const avatarUpdate = await client.command(req('organization.update', {
+      await client.command(req('organization.update', {
         subject: pmSubject, changes: { displayName: 'PM-更新' }, avatar: { bytesBase64: png },
-      }, world, { expectedVersion: pmObj.version }) as Parameters<typeof client.command>[0]) as {
-        status: string; result: { version: number; itemId: string; avatar?: RoleAvatarRef };
-      };
-      expect(avatarUpdate).toMatchObject({ status: 'applied', result: { version: pmObj.version + 1 } });
+      }, world, { expectedVersion: pmObj.version }) as Parameters<typeof client.command>[0]);
       const rosterAfterAvatar = await client.query(req('organization.read', {}, instance) as Parameters<typeof client.query>[0]) as {
         worlds: CreatedOrganization[];
       };
       const pmAfterAvatar = rosterAfterAvatar.worlds[0]!.structure!.objects.find(o => o.subject.kind === 'role' && o.subject.id === pmId)!;
       avatarRef = pmAfterAvatar.avatar;
-      expect(avatarRef).toMatchObject({ mediaType: 'image/png' });
+      expect(avatarRef?.mediaType).toBe('image/png');
 
-      largePrompt = '详尽职责-' + 'p'.repeat(1200);
       settingsVersion = pmAfterAvatar.version;
       const reviseReceipt = await client.command(req('organization.reviseSettings',
-        { subject: pmSubject, settings: { prompt: largePrompt } }, world, { expectedVersion: settingsVersion }) as Parameters<typeof client.command>[0]);
-      expect(reviseReceipt).toMatchObject({ status: 'applied', result: { version: settingsVersion + 1 } });
-      noticeItemId = String((reviseReceipt as { result: { itemId: string } }).result.itemId);
+        { subject: pmSubject, settings: { prompt: '重启前职责' } }, world, { expectedVersion: settingsVersion }) as Parameters<typeof client.command>[0]) as {
+        result: { itemId: string };
+      };
+      noticeItemId = reviseReceipt.result.itemId;
 
-      // Consume system notifications until our largePrompt summary arrives and verify conciseness + revision reference.
-      let sysNoticeBody = '';
-      for (let step = 0; step < 3; step++) {
-        const update = await nextWithin(sysSub as AsyncIterator<SystemMessageUpdate>, 'system.subscribe notice ' + step);
-        const found = update.messages.find(m => m.itemId === noticeItemId);
-        if (found) { sysNoticeBody = found.body; break; }
-      }
-      expect(sysNoticeBody).not.toBe('');
-      expect(sysNoticeBody).not.toContain(largePrompt);
-      expect(sysNoticeBody.length).toBeLessThan(160);
-      expect(await client.query(req('revisions.read', { subject: pmSubject, version: settingsVersion + 1 }) as Parameters<typeof client.query>[0])).toMatchObject({
-        state: { settings: { prompt: largePrompt } },
-      });
-
-      // U18 default node creation ("Skill实验室"). Consume its system notice so beforeRestartSysWatermark sits after 'lab'.
-      expect(await client.command(req('organization.create', {
+      const labReceipt = await client.command(req('organization.create', {
         kind: 'node', id: 'lab', carriesBudget: true, carriesCredentials: true, displayName: 'Skill实验室',
         executionScope: { scope: 'node', worldId: world.worldId, scopeId: 'lab' },
-      }, world, { expectedVersion: 0 }) as Parameters<typeof client.command>[0])).toMatchObject({ status: 'applied', result: { kind: 'node', id: 'lab', version: 1 } });
-      const labSysUpdate = await nextWithin(sysSub as AsyncIterator<SystemMessageUpdate>, 'system.subscribe lab');
-      expect(labSysUpdate.messages.some(m => m.kind === 'organization.changed' && m.body.includes('Skill实验室'))).toBe(true);
-      beforeRestartSysWatermark = labSysUpdate.commitSequence;
+      }, world, { expectedVersion: 0 }) as Parameters<typeof client.command>[0]);
+      expect(labReceipt).toMatchObject({ status: 'applied', result: { kind: 'node', id: 'lab', version: 1 } });
 
-      // Gi10: owner-authored inbox.ask directly via client.command must not appear as an agentCard.
-      const ownerAuthor = { ...world, kind: 'owner', subjectId: 'owner' };
-      await client.command(req('inbox.ask', {
-        itemId: 'owner-echo', conversationId: 'owner/' + pmId, messageId: 'owner-ask-msg',
-        body: '老板自己发的提问不进收件箱', recipient: ownerAuthor,
-      }, pmRole) as Parameters<typeof client.command>[0]);
-      expect((await client.query(req('inbox.list', {}) as Parameters<typeof client.query>[0])).items).toEqual([]);
+      let sawLabNotice = false;
+      while (!sawLabNotice) {
+        const update = await nextWithin(sysSub as AsyncIterator<SystemMessageUpdate>, 'system.subscribe pre-restart');
+        const labMsg = update.messages.find(m => m.body === '老板新增了节点「Skill实验室」。');
+        if (labMsg) {
+          labItemId = labMsg.itemId;
+          beforeRestartSysWatermark = update.commitSequence;
+          sawLabNotice = true;
+        }
+      }
 
-      // U10 + U05: PM raises question via session.command -> wakes inbox.subscribe and persists createdAtMs.
       const pmAskCmdId = randomUUID();
-      expect(await client.command({
+      const askBeforeMs = Date.now();
+      const askReceipt = await client.command({
         protocolMajor: 1, commandId: pmAskCmdId, method: 'session.command', target: pmRole,
         params: {
           secret: pmSecret,
@@ -225,20 +244,21 @@ it('serves default queries, concise org summaries with revisions, avatars, notif
             },
           },
         },
-      } as Parameters<typeof client.command>[0])).toMatchObject({ status: 'applied' });
+      } as Parameters<typeof client.command>[0]) as { status: string; result?: { createdAtMs?: number } };
+      const askAfterMs = Date.now();
+      expect(askReceipt).toMatchObject({ status: 'applied' });
+      expect(askReceipt.result?.createdAtMs).toBeGreaterThanOrEqual(askBeforeMs);
+      expect(askReceipt.result?.createdAtMs).toBeLessThanOrEqual(askAfterMs);
 
-      const inboxAlert = await pendingInboxAlert;
-      expect(inboxAlert.items).toContainEqual(expect.objectContaining({ itemId: 'ask-pm-1', status: 'open' }));
       const inboxPage = await client.query(req('inbox.list', {}) as Parameters<typeof client.query>[0]) as InboxSnapshot;
-      const askedItem = inboxPage.items.find(i => i.itemId === 'ask-pm-1')!;
-      recordedCreatedAtMs = askedItem.createdAtMs!;
+      expect(inboxPage.items).toHaveLength(1);
+      askedItem = inboxPage.items[0]!;
+      expect(askedItem.itemId).toBe('ask-pm-1');
+      expect(askedItem.status).toBe('open');
+      expect(askedItem.createdAtMs).toBe(askReceipt.result!.createdAtMs);
       askedVersion = askedItem.version!;
       beforeRestartInboxWatermark = inboxPage.position.watermark;
-      expect(recordedCreatedAtMs).toBeGreaterThan(0);
 
-      // U09: create group conversation and post initial message before restart.
-      const rawAuthor = { ...world, kind: 'role', subjectId: BUILTIN_RAW_ROLE_ID };
-      const pmAuthor = { ...world, kind: 'role', subjectId: pmId };
       await client.command(req('conversation.open', {
         conversationId: 'team-sync', members: [ownerAuthor, rawAuthor, pmAuthor],
       }) as Parameters<typeof client.command>[0]);
@@ -246,69 +266,40 @@ it('serves default queries, concise org summaries with revisions, avatars, notif
         conversationId: 'team-sync', kind: 'post', mentions: [pmRole],
         messageId: 'group-1', body: '同步群消息',
       }) as Parameters<typeof client.command>[0]);
-      expect(await client.query(req('conversation.read', { conversationId: 'team-sync', includeRoundActivity: true }, pmRole) as Parameters<typeof client.query>[0])).toMatchObject({
-        entries: [expect.objectContaining({ kind: 'message', value: expect.objectContaining({ messageId: 'group-1', body: '同步群消息' }) })],
-      });
     } finally {
-      await inboxSub.return?.();
       await sysSub.return?.();
     }
 
-    // Stop first Engine cleanly and restart a fresh Engine process on the SAME root!
     await firstEngine.stop();
     firstEngine = undefined;
 
-    // ── Phase 2: Restarted Engine on SAME root ──────────────────────────────────
-    secondEngine = await bootEngine(root, instance, endpoint, 'slice-3f-08-b', [
+    secondEngine = await bootEngineProcess(root, instance, endpoint, 'slice-3f-08-b', [
       { world, build: { buildId: '3f08', artifactDigest: '1'.repeat(64) }, engineLaunchId: 'slice-3f-08-a', writerEpoch: 1 },
     ]);
     const client2 = secondEngine.client;
 
-    // U05 + U04b + U07d: restart preserves open todo createdAtMs and notification settings version.
     const inboxAfterRestart = await client2.query(req('inbox.list', {}) as Parameters<typeof client2.query>[0]) as InboxSnapshot;
-    const reloadedItem = inboxAfterRestart.items.find(i => i.itemId === 'ask-pm-1')!;
-    expect(reloadedItem).toMatchObject({ itemId: 'ask-pm-1', status: 'open', createdAtMs: recordedCreatedAtMs });
+    expect(inboxAfterRestart.items).toEqual([askedItem]);
     expect(await client2.query(req('notifications.status', {}) as Parameters<typeof client2.query>[0])).toEqual({
       settings: { enabled: true, sound: false }, version: 1,
     });
 
-    // U08: read back uploaded role avatar bytes by persisted ref after restart.
     const roster2 = await client2.query(req('organization.read', {}, instance) as Parameters<typeof client2.query>[0]) as {
       worlds: CreatedOrganization[];
     };
     const pmAfter = roster2.worlds[0]!.structure!.objects.find(o => o.subject.kind === 'role' && o.subject.id === pmId)!;
+    expect(pmAfter.values.displayName).toBe('PM-更新');
     expect(pmAfter.avatar).toEqual(avatarRef);
     const avatarImage = await client2.query(req('organization.readAvatar', { ref: pmAfter.avatar! }) as Parameters<typeof client2.query>[0]) as RoleAvatarImage;
-    expect(avatarImage.bytesBase64).toBe(png);
+    expect(avatarImage).toEqual({ ref: avatarRef, bytesBase64: png });
 
-    // U09: inspect conversation.members after restart and add/remove members at public version.
-    const ownerAuthor = { ...world, kind: 'owner', subjectId: 'owner' };
-    const rawAuthor = { ...world, kind: 'role', subjectId: BUILTIN_RAW_ROLE_ID };
-    const pmAuthor = { ...world, kind: 'role', subjectId: pmId };
-    const workerAuthor = { ...world, kind: 'role', subjectId: workerId };
-    const membersBefore = await client2.query(req('conversation.members', { conversationId: 'team-sync' }) as Parameters<typeof client2.query>[0]) as {
-      memberVersion: number; members: unknown[];
-    };
-    expect(membersBefore.memberVersion).toBe(1);
-    expect(membersBefore.members).toHaveLength(3);
-    // Reject stale memberVersion then remove PM and add Worker across sequential public versions.
-    await expect(client2.command(req('conversation.setMembers', {
-      conversationId: 'team-sync', members: [ownerAuthor, rawAuthor],
-    }, world, { expectedVersion: 9 }) as Parameters<typeof client2.command>[0])).rejects.toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
-    expect(await client2.command(req('conversation.setMembers', {
-      conversationId: 'team-sync', members: [ownerAuthor, rawAuthor],
-    }, world, { expectedVersion: membersBefore.memberVersion }) as Parameters<typeof client2.command>[0]))
-      .toMatchObject({ status: 'applied', result: { memberVersion: 2 } });
-    expect(await client2.command(req('conversation.setMembers', {
-      conversationId: 'team-sync', members: [ownerAuthor, rawAuthor, pmAuthor, workerAuthor],
-    }, world, { expectedVersion: 2 }) as Parameters<typeof client2.command>[0]))
-      .toMatchObject({ status: 'applied', result: { memberVersion: 3 } });
-    expect(await client2.query(req('conversation.members', { conversationId: 'team-sync' }) as Parameters<typeof client2.query>[0])).toMatchObject({
-      memberVersion: 3, members: expect.arrayContaining([workerAuthor, pmAuthor]),
+    expect(await client2.query(req('conversation.members', { conversationId: 'team-sync' }) as Parameters<typeof client2.query>[0])).toEqual({
+      conversationId: 'team-sync',
+      kind: 'group',
+      memberVersion: 1,
+      members: [ownerAuthor, rawAuthor, pmAuthor],
     });
 
-    // U15 + U04b + U10: subscribe activity.subscribe & inbox/system after restart, prime each before writes
-    // so live wakeups are exercised, then disconnect & catch up by watermark.
     const actBefore = await client2.query(req('activity.query', { roleId: pmId }) as Parameters<typeof client2.query>[0]) as {
       position: { watermark: number };
     };
@@ -330,10 +321,11 @@ it('serves default queries, concise org summaries with revisions, avatars, notif
         }
       }
       const primedInbox = await nextWithin(reconnectedInbox as AsyncIterator<InboxUpdate>, 'restarted inbox.subscribe primed');
-      expect(primedInbox.items).toContainEqual(expect.objectContaining({ itemId: 'ask-pm-1', status: 'open' }));
+      expect(primedInbox.items.map(i => ({ itemId: i.itemId, status: i.status }))).toEqual([{ itemId: 'ask-pm-1', status: 'open' }]);
       const primedSys = await nextWithin(reconnectedSys as AsyncIterator<SystemMessageUpdate>, 'restarted system.subscribe primed');
-      expect(primedSys.messages.some(m => m.body.includes('Skill实验室'))).toBe(true);
-      expect(primedSys.messages.some(m => m.itemId === noticeItemId)).toBe(false);
+      expect(primedSys.messages.filter(m => m.kind === 'organization.changed').map(m => ({ itemId: m.itemId, body: m.body }))).toEqual([
+        { itemId: labItemId, body: '老板新增了节点「Skill实验室」。' },
+      ]);
 
       const pendingActEvent = nextWithin(actSub as AsyncIterator<ActivityUpdate>, 'live activity.subscribe wakeup');
       const pendingInboxLive = nextWithin(reconnectedInbox as AsyncIterator<InboxUpdate>, 'restarted inbox.subscribe');
@@ -342,24 +334,23 @@ it('serves default queries, concise org summaries with revisions, avatars, notif
       void pendingInboxLive.catch(() => {});
       void pendingSysLive.catch(() => {});
 
-      const replyReceipt = await client2.command(req('inbox.reply', {
+      const replyCmd = req('inbox.reply', {
         kind: 'answer', itemId: 'ask-pm-1', messageId: 'ans-msg-1',
         causeKind: 'message', causeId: 'ask-msg-1', body: '同意执行',
-      }, world, { expectedVersion: askedVersion }) as Parameters<typeof client2.command>[0]) as { commitSequence: number };
-      expect(replyReceipt).toMatchObject({ status: 'applied' });
+      }, world, { expectedVersion: askedVersion });
+      const replyReceipt = await client2.command(replyCmd as Parameters<typeof client2.command>[0]) as { status: string; commitSequence: number };
+      expect(replyReceipt.status).toBe('applied');
 
-      // Activity subscription wakes directly on committed inbox.reply / message activity!
       const liveActBatch = await pendingActEvent;
-      const liveActEvent = liveActBatch.events.find(e => e.commitSequence >= replyReceipt.commitSequence) ?? liveActBatch.events.at(-1)!;
-      expect(liveActEvent.commitSequence).toBeGreaterThanOrEqual(replyReceipt.commitSequence);
+      const liveActEvent = liveActBatch.events.find(e => e.commitSequence === replyReceipt.commitSequence)!;
+      expect(liveActEvent.commandId).toBe(replyCmd.commandId);
       const midActThrough = liveActBatch.through;
       const midActWatermark = liveActEvent.commitSequence;
 
-      // Inbox subscription wakes online with resolved todo while open list empties; system subscription wakes on post-restart edit.
       const inboxLiveUpdate = await pendingInboxLive;
-      expect(inboxLiveUpdate.items).toContainEqual(expect.objectContaining({
-        itemId: 'ask-pm-1', status: 'resolved', createdAtMs: recordedCreatedAtMs, updatedAtMs: expect.any(Number),
-      }));
+      expect(inboxLiveUpdate.items).toEqual([expect.objectContaining({
+        itemId: 'ask-pm-1', status: 'resolved', createdAtMs: askedItem.createdAtMs, updatedAtMs: expect.any(Number),
+      })]);
       expect((await client2.query(req('inbox.list', {}) as Parameters<typeof client2.query>[0]) as InboxSnapshot).items.filter(i => i.status === 'open')).toEqual([]);
 
       const pmSubject = { kind: 'role' as const, id: pmId };
@@ -368,10 +359,10 @@ it('serves default queries, concise org summaries with revisions, avatars, notif
         result: { itemId: string };
       };
       const sysLiveUpdate = await pendingSysLive;
-      expect(sysLiveUpdate.messages.some(m => m.itemId === postRestartEdit.result.itemId)).toBe(true);
-      expect(sysLiveUpdate.messages.some(m => m.itemId === noticeItemId)).toBe(false);
+      expect(sysLiveUpdate.messages.map(m => ({ itemId: m.itemId, body: m.body }))).toEqual([
+        { itemId: postRestartEdit.result.itemId, body: '老板更新了岗位「PM-更新」的提示词。' },
+      ]);
 
-      // Verify disconnected catch-up from saved before-restart watermarks for inbox & system as well as activity.
       await reconnectedInbox.return?.();
       await reconnectedSys.return?.();
       const inboxResumed = client2.subscribe(req('inbox.subscribe', {
@@ -382,34 +373,41 @@ it('serves default queries, concise org summaries with revisions, avatars, notif
       }) as Parameters<typeof client2.subscribe>[0])[Symbol.asyncIterator]();
       try {
         const inboxCatchUp = await nextWithin(inboxResumed as AsyncIterator<InboxUpdate>, 'resumed inbox.subscribe catch-up');
-        expect(inboxCatchUp.items).toContainEqual(expect.objectContaining({ itemId: 'ask-pm-1', status: 'resolved' }));
+        expect(inboxCatchUp.items.map(i => ({ itemId: i.itemId, status: i.status }))).toEqual([{ itemId: 'ask-pm-1', status: 'resolved' }]);
         const sysCatchUp = await nextWithin(sysResumed as AsyncIterator<SystemMessageUpdate>, 'resumed system.subscribe catch-up');
-        expect(sysCatchUp.messages.some(m => m.itemId === postRestartEdit.result.itemId)).toBe(true);
-        expect(sysCatchUp.messages.some(m => m.itemId === noticeItemId || m.body.includes('Skill实验室'))).toBe(false);
+        expect(sysCatchUp.messages.filter(m => m.kind === 'organization.changed').map(m => ({ itemId: m.itemId, body: m.body }))).toEqual([
+          { itemId: postRestartEdit.result.itemId, body: '老板更新了岗位「PM-更新」的提示词。' },
+        ]);
       } finally {
         await inboxResumed.return?.();
         await sysResumed.return?.();
       }
 
-      // Disconnect activity.subscribe, post a group message mentioning PM, then reconnect from midActWatermark to catch up!
       await actSub.return?.();
-      const post2 = await client2.command(req('conversation.send', {
+      const send2Cmd = req('conversation.send', {
         conversationId: 'team-sync', kind: 'post', mentions: [pmRole],
         messageId: 'group-2', body: '重启后追平消息',
-      }) as Parameters<typeof client2.command>[0]) as { commitSequence: number };
+      });
+      const post2 = await client2.command(send2Cmd as Parameters<typeof client2.command>[0]) as { commitSequence: number };
+
+      // Check post-reply member additions also survive as exact ordered updates before reconnect catch-up.
+      expect(await client2.command(req('conversation.setMembers', {
+        conversationId: 'team-sync', members: [ownerAuthor, rawAuthor, pmAuthor, workerAuthor],
+      }, world, { expectedVersion: 1 }) as Parameters<typeof client2.command>[0])).toMatchObject({ status: 'applied', result: { memberVersion: 2 } });
 
       const actResumed = client2.subscribe(req('activity.subscribe', {
         roleId: pmId, after: midActThrough,
       }) as Parameters<typeof client2.subscribe>[0])[Symbol.asyncIterator]();
       try {
         const caught: ActivityEvent[] = [];
-        while (!caught.some(e => e.commitSequence === post2.commitSequence)) {
+        for (;;) {
           const batch = await nextWithin(actResumed as AsyncIterator<ActivityUpdate>, 'resumed activity.subscribe catch-up');
           caught.push(...batch.events);
+          if (batch.caughtUp) break;
         }
         expect(caught.every(e => e.commitSequence > midActWatermark)).toBe(true);
-        expect(caught.some(e => e.commitSequence === post2.commitSequence)).toBe(true);
-        expect(caught.some(e => e.eventId === liveActEvent.eventId)).toBe(false);
+        expect(caught.filter(e => e.eventId === liveActEvent.eventId)).toEqual([]);
+        expect(caught.filter(e => e.commandId === send2Cmd.commandId).map(e => e.commitSequence)).toEqual([post2.commitSequence, post2.commitSequence]);
       } finally { await actResumed.return?.(); }
     } finally {
       await actSub.return?.();
@@ -422,4 +420,211 @@ it('serves default queries, concise org summaries with revisions, avatars, notif
     rmSync(socketDirectory(endpoint), { recursive: true, force: true });
     rmSync(root, { recursive: true, force: true });
   }
-}, 30_000);
+}, 25_000);
+
+it('rejects stale notification versions and applies configuration updates at the current version', async () => {
+  await withInProcessEngine('rd-3f08-notif-', async ({ world, req, client }) => {
+    const initial = await client.query(req('notifications.status', {}) as Parameters<typeof client.query>[0]);
+    expect(initial).toEqual({ settings: { enabled: false, sound: false }, version: 0 });
+
+    await expect(client.command(req('notifications.configure', { enabled: true, sound: false }, world, { expectedVersion: 9 }) as Parameters<typeof client.command>[0]))
+      .rejects.toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
+
+    expect(await client.command(req('notifications.configure', { enabled: true, sound: false }, world, { expectedVersion: 0 }) as Parameters<typeof client.command>[0]))
+      .toMatchObject({ status: 'applied', result: { version: 1, settings: { enabled: true, sound: false } } });
+
+    expect(await client.query(req('notifications.status', {}) as Parameters<typeof client.query>[0]))
+      .toEqual({ settings: { enabled: true, sound: false }, version: 1 });
+  });
+});
+
+it('persists role avatars on organization.update and reads exact image bytes via organization.readAvatar', async () => {
+  await withInProcessEngine('rd-3f08-avatar-', async ({ instance, world, pmId, req, client }) => {
+    const roster = await client.query(req('organization.read', {}, instance) as Parameters<typeof client.query>[0]) as {
+      worlds: CreatedOrganization[];
+    };
+    const pmObj = roster.worlds[0]!.structure!.objects.find(o => o.subject.kind === 'role' && o.subject.id === pmId)!;
+    const pmSubject = { kind: 'role' as const, id: pmId };
+
+    const updateReceipt = await client.command(req('organization.update', {
+      subject: pmSubject, changes: { displayName: 'PM-更新' }, avatar: { bytesBase64: png },
+    }, world, { expectedVersion: pmObj.version }) as Parameters<typeof client.command>[0]) as {
+      status: string; result: { version: number };
+    };
+    expect(updateReceipt.status).toBe('applied');
+    expect(updateReceipt.result.version).toBe(pmObj.version + 1);
+
+    const updatedRoster = await client.query(req('organization.read', {}, instance) as Parameters<typeof client.query>[0]) as {
+      worlds: CreatedOrganization[];
+    };
+    const pmUpdated = updatedRoster.worlds[0]!.structure!.objects.find(o => o.subject.kind === 'role' && o.subject.id === pmId)!;
+    expect(pmUpdated.avatar?.mediaType).toBe('image/png');
+
+    const avatarImage = await client.query(req('organization.readAvatar', { ref: pmUpdated.avatar! }) as Parameters<typeof client.query>[0]) as RoleAvatarImage;
+    expect(avatarImage).toEqual({ ref: pmUpdated.avatar, bytesBase64: png });
+  });
+});
+
+it('emits concise system notices with revisions for large prompts and new nodes while returning full settings in revisions.read', async () => {
+  await withInProcessEngine('rd-3f08-sys-', async ({ instance, world, pmId, req, client }) => {
+    const initialSys = await client.query(req('system.messages', {}) as Parameters<typeof client.query>[0]) as SystemMessagePage;
+    expect(initialSys.messages.map(m => ({ kind: m.kind, body: m.body }))).toEqual([
+      { kind: 'organization.changed', body: '老板创建了世界，包含 0 个节点和 1 个岗位（RAW）。' },
+      { kind: 'organization.changed', body: '老板新增了组织「测试组织」。' },
+    ]);
+    expect(initialSys.messages[0]!.details.revisions).toEqual([
+      expect.objectContaining({ subject: { kind: 'world', id: world.worldId }, version: 1 }),
+      expect.objectContaining({ subject: { kind: 'role', id: BUILTIN_RAW_ROLE_ID }, version: 1 }),
+    ]);
+
+    const sysSub = client.subscribe(req('system.subscribe', { afterSequence: 0 }) as Parameters<typeof client.subscribe>[0])[Symbol.asyncIterator]();
+    try {
+      const initialLive = await nextWithin(sysSub as AsyncIterator<SystemMessageUpdate>, 'system.subscribe initial');
+      expect(initialLive.messages.map(m => m.body)).toEqual([
+        '老板创建了世界，包含 0 个节点和 1 个岗位（RAW）。',
+        '老板新增了组织「测试组织」。',
+      ]);
+
+      const roster = await client.query(req('organization.read', {}, instance) as Parameters<typeof client.query>[0]) as {
+        worlds: CreatedOrganization[];
+      };
+      const pmObj = roster.worlds[0]!.structure!.objects.find(o => o.subject.kind === 'role' && o.subject.id === pmId)!;
+      const pmSubject = { kind: 'role' as const, id: pmId };
+      const largePrompt = '详尽职责-' + 'p'.repeat(1200);
+
+      const pendingPromptNotice = nextWithin(sysSub as AsyncIterator<SystemMessageUpdate>, 'prompt revise notice');
+      void pendingPromptNotice.catch(() => {});
+      const reviseReceipt = await client.command(req('organization.reviseSettings',
+        { subject: pmSubject, settings: { prompt: largePrompt } }, world, { expectedVersion: pmObj.version }) as Parameters<typeof client.command>[0]) as {
+        status: string; result: { version: number; itemId: string };
+      };
+      expect(reviseReceipt.status).toBe('applied');
+      expect(reviseReceipt.result.version).toBe(pmObj.version + 1);
+
+      const promptUpdate = await pendingPromptNotice;
+      expect(promptUpdate.messages).toHaveLength(1);
+      const promptNotice = promptUpdate.messages[0]!;
+      expect(promptNotice.itemId).toBe(reviseReceipt.result.itemId);
+      expect(promptNotice.kind).toBe('organization.changed');
+      expect(promptNotice.body).toBe('老板更新了岗位「事项协调」的提示词、默认帮手岗位。');
+      expect(promptNotice.body.length).toBeLessThan(160);
+      expect(promptNotice.body).not.toContain(largePrompt);
+      expect(await client.query(req('revisions.read', { subject: pmSubject, version: pmObj.version + 1 }) as Parameters<typeof client.query>[0])).toMatchObject({
+        state: { version: pmObj.version + 1, settings: { prompt: largePrompt } },
+      });
+
+      const pendingLabNotice = nextWithin(sysSub as AsyncIterator<SystemMessageUpdate>, 'lab node notice');
+      void pendingLabNotice.catch(() => {});
+      const labReceipt = await client.command(req('organization.create', {
+        kind: 'node', id: 'lab', carriesBudget: true, carriesCredentials: true, displayName: 'Skill实验室',
+        executionScope: { scope: 'node', worldId: world.worldId, scopeId: 'lab' },
+      }, world, { expectedVersion: 0 }) as Parameters<typeof client.command>[0]);
+      expect(labReceipt).toMatchObject({ status: 'applied', result: { kind: 'node', id: 'lab', version: 1 } });
+
+      const labUpdate = await pendingLabNotice;
+      expect(labUpdate.messages).toHaveLength(1);
+      expect(labUpdate.messages[0]).toMatchObject({
+        kind: 'organization.changed',
+        body: '老板新增了节点「Skill实验室」。',
+        details: { revisions: [expect.objectContaining({ subject: { kind: 'node', id: 'lab' }, version: 1 })] },
+      });
+    } finally {
+      await sysSub.return?.();
+    }
+  });
+});
+
+it('ignores owner-authored inbox.ask commands while surfacing role-authored asks via inbox.list and inbox.subscribe', async () => {
+  await withInProcessEngine('rd-3f08-inbox-', async ({ world, pmId, pmRole, pmSecret, req, client }) => {
+    const ownerAuthor = { ...world, kind: 'owner', subjectId: 'owner' };
+
+    await client.command(req('inbox.ask', {
+      itemId: 'owner-echo', conversationId: 'owner/' + pmId, messageId: 'owner-ask-msg',
+      body: '老板自己发的提问不进收件箱', recipient: ownerAuthor,
+    }, pmRole) as Parameters<typeof client.command>[0]);
+    expect((await client.query(req('inbox.list', {}) as Parameters<typeof client.query>[0]) as InboxSnapshot).items).toEqual([]);
+
+    const inboxSub = client.subscribe(req('inbox.subscribe', { afterSequence: 0 }) as Parameters<typeof client.subscribe>[0])[Symbol.asyncIterator]();
+    try {
+      const pendingAlert = nextWithin(inboxSub as AsyncIterator<InboxUpdate>, 'inbox.subscribe pm ask');
+      void pendingAlert.catch(() => {});
+
+      const pmAskCmdId = randomUUID();
+      const askBeforeMs = Date.now();
+      const askReceipt = await client.command({
+        protocolMajor: 1, commandId: pmAskCmdId, method: 'session.command', target: pmRole,
+        params: {
+          secret: pmSecret,
+          command: {
+            protocolMajor: 1, commandId: pmAskCmdId, method: 'inbox.ask', target: pmRole,
+            params: {
+              itemId: 'ask-pm-1', conversationId: 'owner/' + pmId, messageId: 'ask-msg-1',
+              body: '请老板确认方案', recipient: ownerAuthor,
+            },
+          },
+        },
+      } as Parameters<typeof client.command>[0]) as { status: string; result?: { createdAtMs?: number } };
+      const askAfterMs = Date.now();
+      expect(askReceipt).toMatchObject({ status: 'applied' });
+      expect(askReceipt.result?.createdAtMs).toBeGreaterThanOrEqual(askBeforeMs);
+      expect(askReceipt.result?.createdAtMs).toBeLessThanOrEqual(askAfterMs);
+
+      const alert = await pendingAlert;
+      expect(alert.items).toEqual([expect.objectContaining({
+        itemId: 'ask-pm-1', status: 'open', body: '请老板确认方案', createdAtMs: askReceipt.result!.createdAtMs,
+      })]);
+
+      const page = await client.query(req('inbox.list', {}) as Parameters<typeof client.query>[0]) as InboxSnapshot;
+      expect(page.items).toEqual([expect.objectContaining({ itemId: 'ask-pm-1', status: 'open', body: '请老板确认方案' })]);
+      expect(page.items[0]!.createdAtMs).toBe(askReceipt.result!.createdAtMs);
+    } finally {
+      await inboxSub.return?.();
+    }
+  });
+});
+
+it('manages group conversation members with optimistic version checks and reads posted group mail', async () => {
+  await withInProcessEngine('rd-3f08-members-', async ({ world, pmId, workerId, pmRole, req, client }) => {
+    const ownerAuthor = { ...world, kind: 'owner', subjectId: 'owner' };
+    const rawAuthor = { ...world, kind: 'role', subjectId: BUILTIN_RAW_ROLE_ID };
+    const pmAuthor = { ...world, kind: 'role', subjectId: pmId };
+    const workerAuthor = { ...world, kind: 'role', subjectId: workerId };
+
+    await client.command(req('conversation.open', {
+      conversationId: 'team-sync', members: [ownerAuthor, rawAuthor, pmAuthor],
+    }) as Parameters<typeof client.command>[0]);
+    await client.command(req('conversation.send', {
+      conversationId: 'team-sync', kind: 'post', mentions: [pmRole],
+      messageId: 'group-1', body: '同步群消息',
+    }) as Parameters<typeof client.command>[0]);
+
+    expect(await client.query(req('conversation.read', { conversationId: 'team-sync', includeRoundActivity: true }, pmRole) as Parameters<typeof client.query>[0])).toMatchObject({
+      entries: [expect.objectContaining({ kind: 'message', value: expect.objectContaining({ messageId: 'group-1', body: '同步群消息' }) })],
+    });
+    expect(await client.query(req('conversation.members', { conversationId: 'team-sync' }) as Parameters<typeof client.query>[0])).toEqual({
+      conversationId: 'team-sync',
+      kind: 'group',
+      memberVersion: 1,
+      members: [ownerAuthor, rawAuthor, pmAuthor],
+    });
+
+    await expect(client.command(req('conversation.setMembers', {
+      conversationId: 'team-sync', members: [ownerAuthor, rawAuthor],
+    }, world, { expectedVersion: 9 }) as Parameters<typeof client.command>[0])).rejects.toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
+
+    expect(await client.command(req('conversation.setMembers', {
+      conversationId: 'team-sync', members: [ownerAuthor, rawAuthor],
+    }, world, { expectedVersion: 1 }) as Parameters<typeof client.command>[0])).toMatchObject({ status: 'applied', result: { memberVersion: 2 } });
+
+    expect(await client.command(req('conversation.setMembers', {
+      conversationId: 'team-sync', members: [ownerAuthor, rawAuthor, pmAuthor, workerAuthor],
+    }, world, { expectedVersion: 2 }) as Parameters<typeof client.command>[0])).toMatchObject({ status: 'applied', result: { memberVersion: 3 } });
+
+    expect(await client.query(req('conversation.members', { conversationId: 'team-sync' }) as Parameters<typeof client.query>[0])).toEqual({
+      conversationId: 'team-sync',
+      kind: 'group',
+      memberVersion: 3,
+      members: [ownerAuthor, rawAuthor, pmAuthor, workerAuthor],
+    });
+  });
+});

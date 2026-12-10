@@ -38,11 +38,11 @@ it.concurrent('finishes the same summary attempt after the executor drops mid-wr
   const commandId = randomUUID();
   const params = { occupancyGeneration: 1, selection: { accountRef: account, driverId: 'codex', model: 'remote-model' }, mode: 'summary' };
   const id = (await nodes.cli(['occupancy', 'replace'], role, params, { commandId })).actionId as string;
-  await nodes.until(async () => expect((await nodes.status(role)).summaryHandoff).toEqual({ handoffId: id, phase: 'writing' }), 15_000, 200);
+  await nodes.until(async () => expect((await nodes.status(role)).summaryHandoff).toEqual({ handoffId: id, phase: 'writing' }), 15_000);
   const writing = nodes.row('occupancy.current', role.roleId).attemptId as string;
   await nodes.stop(nodes.x);
   await nodes.start(nodes.x);
-  await nodes.until(() => nodes.connectPeer(), 8000);
+  await nodes.connectPeer();
   nodes.release('codex');
   await nodes.until(() => expect(nodes.row('occupancy.current', role.roleId)).toMatchObject({ occupancyGeneration: 2 }), 15_000);
   expect(await nodes.cli(['occupancy', 'replace'], role, params, { commandId })).toMatchObject({ status: 'applied', actionId: id, result: { occupancyGeneration: 2 } });

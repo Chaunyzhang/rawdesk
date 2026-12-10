@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { appendFile, readFile, stat } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { canonicalJson } from '@rawdesk/contracts/base';
@@ -19,12 +20,30 @@ import { device, header, setup } from './fixtures.js';
 
 export interface Request { id: string; method: string; name: string; generation: number; command?: ExecutionFrame }
 export interface Reply { id: string; result?: unknown; error?: string }
+export type PeerEvent =
+  | { event: 'log'; name: string; entry: string }
+  | { event: 'receipt'; name: string; requestId: string; fact: Record<string, unknown> }
+  | { event: 'drained'; name: string };
 
 // The old host really exits. The successor loads the same checkpoint and uses a
 // new SDK object on the test tree owner's still-open stdin/stdout descriptors.
 if (import.meta.main) {
   const [root, launch] = process.argv.slice(2) as [string, string];
   const pool = new HostedSessions('driver', claudeDriverVersion, launch);
+  const emitLog = (name: string, logs: string[], entry: string) => {
+    logs.push(entry);
+    process.send!({ event: 'log', name, entry } satisfies PeerEvent);
+  };
+  const readReceipts = (dir: string): { id: string; fact: Record<string, unknown> }[] => {
+    const file = join(dir, 'engine.sqlite');
+    if (!existsSync(file)) return [];
+    const db = new DatabaseSync(file, { readOnly: true });
+    try {
+      return (db.prepare('SELECT id, fact FROM receipts ORDER BY id').all() as { id: string; fact: string }[])
+        .map(row => ({ id: row.id, fact: JSON.parse(row.fact) as Record<string, unknown> }));
+    } finally { db.close(); }
+  };
+
   const contexts = new Map<string, { endpoint: SessionEndpoint; store: CheckpointFile; link?: EngineConnection;
     hold: () => Promise<void>; resume: () => void; logs: string[]; decision: { rejected: boolean; request: PromiseWithResolvers<VendorInvocation> }; allowed: Map<string, LiveExecution> }>();
 
@@ -58,7 +77,7 @@ if (import.meta.main) {
         rawdeskMcpUrl: async () => 'http://127.0.0.1/' + (await readFile(join(dir, 'token'), 'utf8')),
         consumePermit: consume, modelUsageDifferences, bindWrapperDispatch: undefined,
         async decide(_target, call) {
-          logs.push('deciding ' + call.requestId);
+          emitLog(name, logs, 'deciding ' + call.requestId);
           if (name === 'C' && (launch === 'old' || call.requestId === 'eof-C')) {
             await new Promise<never>((_, reject) => {
               call.signal.throwIfAborted();
@@ -68,6 +87,7 @@ if (import.meta.main) {
           return name === 'C' ? { behavior: 'deny', message: 'Successor decision' } : { behavior: 'allow' };
         },
         async admit(action) {
+          emitLog(name, logs, 'admitting ' + action.request.vendorRequestId);
           decision.request.resolve(action.request);
           const { actionId, request, parameterDigest } = action;
           const binding: ActionBinding = { actionId, request, parameterDigest, execution: device, expiresAtMs: action.deadlineMs,
@@ -101,7 +121,7 @@ if (import.meta.main) {
       }).catch(async error => { await pipe.detach(); throw error; });
       const resume = Promise.withResolvers<void>();
       contexts.set(name, { endpoint, store, logs, decision, allowed, resume: resume.resolve,
-        hold: () => hosted.io(() => { logs.push('holding IO'); return resume.promise; }) });
+        hold: () => hosted.io(() => { emitLog(name, logs, 'holding IO'); return resume.promise; }) });
       return;
     }
     const c = contexts.get(name)!;
@@ -117,19 +137,23 @@ if (import.meta.main) {
               db.prepare('INSERT OR IGNORE INTO receipts VALUES (?, ?)').run(header.requestId, body);
               if (db.prepare('SELECT fact FROM receipts WHERE id=?').get(header.requestId)?.fact !== body) throw new Error('Conflicting report replay');
             } finally { db.close(); }
+            process.send!({ event: 'receipt', name, requestId: header.requestId, fact: fact as Record<string, unknown> } satisfies PeerEvent);
           }
-          c.logs.push(fact.kind + ' ' + header.requestId);
+          emitLog(name, c.logs, fact.kind + ' ' + header.requestId);
           if (fact.kind === 'driver.checkpoint' && name === 'A') return {};
+        },
+        drained() {
+          process.send!({ event: 'drained', name } satisfies PeerEvent);
         } };
       return c.endpoint.handshake(c.link, { kind: 'driver.handshake', header: header(randomUUID(), generation), tree, challenge: randomUUID() });
     }
     if (method === 'hold') return c.hold();
     if (method === 'resume') return c.resume();
     if (method === 'open') return c.endpoint.open(c.link!, { ...open, header: header(open.header.requestId, generation) });
-    if (method === 'status') return { pending: pool.pendingPreToolUse, state: c.store.snapshot(), logs: c.logs };
+    if (method === 'status') return { pending: pool.pendingPreToolUse, state: c.store.snapshot(), logs: c.logs, receipts: readReceipts(dir) };
     if (method === 'release') {
       const moving = c.endpoint.releaseAtSafePoint();
-      c.logs.push('requested handoff');
+      emitLog(name, c.logs, 'requested handoff');
       return moving;
     }
     if (method === 'decision') {

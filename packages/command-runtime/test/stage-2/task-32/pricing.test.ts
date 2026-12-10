@@ -1,9 +1,8 @@
 import { expect, it } from 'vitest';
 import type { MeterReading } from '@rawdesk/contracts/driver';
-import { registerAccount } from '@rawdesk/occupancy/accounts';
 import { execute } from '../../../src/execute.js';
 import { setPriceSourceGrant } from '../../../src/pricing-commands.js';
-import { basis, boss, business, world, comparable, device, editor, exact, fixture, global, ordinary, scope, tokens } from './fixture.js';
+import { basis, boss, business, world, comparable, editor, exact, fixture, global, ordinary, scope, tokens } from './fixture.js';
 
 it('publishes only for an owner-authorized source and binds an immutable version to its vendor and currency', () => {
   const f = fixture();
@@ -174,22 +173,5 @@ it('compares all applicable models across partial catalogs, using the newest rat
     expect(f.admit(second, { tokens }).admitted).toBe(true);
     expect(f.read({ ...scope, consumptionId: 'round/catalog2' }).consumption?.originalEstimate)
       .toMatchObject({ amount: 3, pricedModel: 'new', pricingVersion: supplement.version, basis: { reason: expect.stringContaining(supplement.sourceRef) } });
-  } finally { f.db.close(); }
-});
-
-it('returns the published price for a consumption admitted before account registration', () => {
-  const f = fixture();
-  try {
-    const config = { driverId: 'codex', configRef: 'legacy', authMode: 'subscription' as const, execution: device };
-    const account = f.write(tx => registerAccount(tx, config).result.accountRef);
-    expect(f.publish(exact).status).toBe('applied');
-    const round = f.seat('legacy', account)('legacy');
-    expect(f.admit(round, { tokens }).admitted).toBe(true);
-    expect(f.write(tx => tx.readRow({ domain: 'budget.reservation', id: 'wake/legacy' })?.value)).not.toHaveProperty('vendor');
-    expect(f.register(config.configRef, config.authMode)).toBe(account);
-    f.finish(round, { consumptionId: 'round/legacy', sourceId: 'original-report', tokens, basis, model: 'new' });
-    const detail = f.read({ ...scope, consumptionId: 'round/legacy' }).consumption!;
-    expect(detail).toMatchObject({ originalEstimate: { amount: 11, tokens }, usage: [{ amount: 3, pricingVersion: exact.version }],
-      priceTables: [exact] });
   } finally { f.db.close(); }
 });

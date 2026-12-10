@@ -8,7 +8,8 @@
 // Each session open logs the instructions the vendor received with it.
 const { createInterface } = require('node:readline');
 const { randomUUID } = require('node:crypto');
-const { appendFileSync, existsSync, mkdirSync, readFileSync, unwatchFile, watchFile, writeFileSync } = require('node:fs');
+const { appendFileSync, existsSync, mkdirSync, readFileSync, watch, writeFileSync } = require('node:fs');
+const { connect } = require('node:net');
 const { isAbsolute, join, resolve } = require('node:path');
 
 const args = process.argv.slice(2);
@@ -25,12 +26,27 @@ if (args[0] === '--version') { console.log(driver === 'agy' ? '1.5.22' : '2.1.0 
 if (args.join(' ') === 'auth status --json') { console.log(JSON.stringify({ loggedIn: true, email: 'memory@fixture.test' })); process.exit(0); }
 if (driver === 'agy' && args[0] !== 'acp') { console.log('{}'); process.exit(0); }
 
+let exitSocket;
+const exitSocketPathFile = join(home, 'exit.sock.path');
+if (existsSync(exitSocketPathFile)) {
+  exitSocket = connect(readFileSync(exitSocketPathFile, 'utf8').trim());
+  exitSocket.on('error', err => {
+    if (err && (err.code === 'ENOENT' || err.code === 'ECONNRESET' || err.code === 'EPIPE' || err.code === 'ECONNREFUSED')) return;
+    throw err;
+  });
+  exitSocket.write(JSON.stringify({ pid: process.pid }) + '\n');
+  exitSocket.unref();
+}
+
 const threads = join(home, 'threads');
 mkdirSync(threads, { recursive: true });
 const memory = id => join(threads, id + '.json');
 const load = id => JSON.parse(readFileSync(memory(id), 'utf8'));
 const save = (id, value) => writeFileSync(memory(id), JSON.stringify(value));
-const log = value => appendFileSync(join(home, 'vendor-events'), JSON.stringify({ pid: process.pid, driver, ...value }) + '\n');
+const log = value => {
+  appendFileSync(join(home, 'vendor-events'), JSON.stringify({ pid: process.pid, driver, ...value }) + '\n');
+  if (exitSocket && !exitSocket.destroyed && exitSocket.writable) exitSocket.write('e\n');
+};
 const mode = () => existsSync(join(home, 'mode')) ? readFileSync(join(home, 'mode'), 'utf8').trim() : '';
 function alive(pid) {
   try { process.kill(pid, 0); return true; } catch (error) { return error.code !== 'ESRCH'; }
@@ -44,9 +60,14 @@ function hold(id, event) {
 function released() {
   const path = join(home, 'release');
   return new Promise(resolve => {
-    const check = () => { if (existsSync(path)) { unwatchFile(path, check); resolve(); } };
-    watchFile(path, { interval: 5 }, check);
-    check();
+    if (existsSync(path)) { resolve(); return; }
+    const watcher = watch(home, (_event, name) => {
+      if ((!name || name === 'release') && existsSync(path)) {
+        watcher.close();
+        resolve();
+      }
+    });
+    if (existsSync(path)) { watcher.close(); resolve(); }
   });
 }
 // Decide the reply from the round inputs and the session's memory. Every turn bills five input and seven output tokens.

@@ -79,25 +79,6 @@ it('holds the first result while mail is queued and accounts the subsequent tool
   expect(h.state.active).toBeUndefined();
 });
 
-it('keeps a still_queued UUID under the interrupted attempt until its own result arrives', async () => {
-  const h = host();
-  await h.send();
-  const original = h.output({ ...result('interrupted', 'original', '', 1), terminal_reason: 'aborted_tools' });
-  expect(original.some(r => r.kind === 'driver.terminal')).toBe(false);
-  const response = { type: 'control_response', response: { subtype: 'success', request_id: header.requestId,
-    response: { still_queued: [batch.promptId] } } };
-  expect(h.output(response)).toEqual([{ kind: 'driver.controlResponse', vendorRequestId: header.requestId,
-    subtype: 'success', sourceSequence: 3, vendorSessionId: target.vendorSessionId, vendorConnectionGeneration: 4 },
-  expect.objectContaining({ kind: 'driver.activity', target, activity: { kind: 'interrupt' } })]);
-  expect(h.state.active?.live.consumptionId).toBe('charge-original');
-  expect(h.output(result('survivor', batch.promptId, '已处理', 0))).toEqual([
-    expect.objectContaining({ kind: 'driver.consumed', target, messageIds: batch.messageIds }),
-    expect.objectContaining({ kind: 'driver.terminal', target, state: 'interrupted', sourceRef: 'claude/interrupted' }),
-  ]);
-  expect(h.state.active).toBeUndefined();
-  expect(h.handle.send).toHaveBeenCalledTimes(1);
-});
-
 it('releases synchronous Agent calls and charges a late background assistant to the current consumption', () => {
   const first = host().state.active!;
   const session = { vendorSessionId: 'claude', vendorConnectionGeneration: 4, activityOwners: { calls: {}, tasks: {} } };

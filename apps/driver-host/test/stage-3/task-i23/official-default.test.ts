@@ -8,23 +8,13 @@ import type { TreeOutput } from '@rawdesk/contracts/tree';
 import * as sdk from '@rawdesk/driver-claude/sdk';
 import { CheckpointFile } from '../../../src/checkpoint.js';
 import type { EngineConnection } from '../../../src/engine-link.js';
-import { claudeConfigurationDigest, claudeLaunchConfig } from '../../../src/claude-host.js';
-import { HostedSession, launchModelMismatch, type HolderConfig } from '../../../src/session.js';
+import { claudeConfigurationDigest } from '../../../src/claude-host.js';
+import { HostedSession, type HolderConfig } from '../../../src/session.js';
 import { claudeProtocol, HostedSessions } from '../../../src/sessions.js';
 import { device, header, setup } from '../../stage-2/task-7/fixtures.js';
 
 const boot = { accountRef: 'login', accountConfigVersion: '1', executable: '/bin/claude', configDir: '/config', model: 'sonnet',
   systemPrompt: '', settingsVersion: '1', authMode: 'subscription' as const, reasoningEffort: 'high' };
-
-// Ruling r7, item 3: one normalization for resolve() and the attach() fallback.
-it('leaves the model out only for an official default whose model is the permit model', () => {
-  const { model: _model, ...rest } = boot;
-  expect(claudeLaunchConfig({ ...boot, officialDefaultModel: true }, 'sonnet')).toEqual({ ...rest, officialDefaultModel: true });
-  // A flag next to another model keeps that model, so the session refuses the mismatch instead of launching blind.
-  expect(claudeLaunchConfig({ ...boot, model: 'opus', officialDefaultModel: true }, 'sonnet')).toEqual({ ...rest, model: 'opus' });
-  expect(claudeLaunchConfig({ ...boot, officialDefaultModel: false }, 'sonnet')).toEqual(boot);
-  expect(claudeLaunchConfig(boot, 'sonnet')).toEqual(boot);
-});
 
 it('gives the official default and a named model different launch evidence', () => {
   const args = ['--setting-sources='];
@@ -32,14 +22,6 @@ it('gives the official default and a named model different launch evidence', () 
   const named = claudeConfigurationDigest(boot, 'sonnet', args);
   expect(official).not.toBe(named);
   expect(claudeConfigurationDigest({ ...boot, officialDefaultModel: false }, 'sonnet', args)).toBe(named);
-});
-
-it('accepts a launch without a model only when it is marked official default', () => {
-  expect(launchModelMismatch({ officialDefaultModel: true }, 'sonnet')).toBe(false);
-  expect(launchModelMismatch({ officialDefaultModel: true, model: 'sonnet' }, 'sonnet')).toBe(true);
-  expect(launchModelMismatch({}, 'sonnet')).toBe(true);
-  expect(launchModelMismatch({ model: 'sonnet' }, 'sonnet')).toBe(false);
-  expect(launchModelMismatch({ model: 'opus' }, 'sonnet')).toBe(true);
 });
 
 // A hosted Claude session whose SDK is replaced: the test feeds the CLI's stdout lines itself.

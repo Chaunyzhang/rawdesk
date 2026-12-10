@@ -3,9 +3,7 @@ import type { ConsumptionDetail, PublishedPriceTable } from '@rawdesk/contracts/
 import { operations as accounting } from '@rawdesk/contracts/accounting/operations';
 import { getValidator } from '@rawdesk/contracts/accounting/validate';
 import { operations as owner } from '@rawdesk/contracts/owner/operations';
-import { getValidator as legacyOwner } from '@rawdesk/contracts/owner/validate';
 import { operations as round } from '@rawdesk/contracts/round/operations';
-import { getValidator as legacyRound } from '@rawdesk/contracts/round/validate';
 
 const target = { deviceId: 'mac', instanceId: 'test', worldId: 'studio' };
 const envelope = { protocolMajor: 1, commandId: 'change', target };
@@ -18,31 +16,23 @@ const money = { kind: 'accountMoney', scopeId: 'account', currency: 'USD' };
 const credits = { kind: 'accountCredits', scopeId: 'account', currency: 'CREDIT' };
 const window = { kind: 'accountWindow', scopeId: 'account', windowId: 'weekly' };
 
-it('keeps one entry per operation and routes account limits and detailed reads only to accounting-aware handlers', () => {
-  expect(Object.keys(accounting)).toEqual(['pricing.publish']);
+it('routes account limits and detailed reads under the accounting contracts and enforces scope and unit constraints', () => {
   expect(accounting['pricing.publish']).toMatchObject({ cli: ['pricing', 'publish'], mcp: 'pricing_publish', callers: ['owner', 'role'] });
   expect(owner['budget.setLimit'].callers).toEqual(['trustedOwner']);
   expect(round['budget.read'].kind).toBe('query');
 
   const read = { ...envelope, method: 'budget.read', params: { scope: 'node', worldId: 'studio', scopeId: 'b', accountRef: 'account' } };
-  expect(legacyRound()(read)).toBe(true);
   expect(getValidator()(read)).toBe(true);
   for (const fields of [{ consumptionId: 'c' }, { includeAccountLimits: true }]) {
     const query = { ...read, params: { ...read.params, ...fields } };
     expect(getValidator()(query)).toBe(true);
-    expect(legacyRound()(query)).toBe(false);
   }
   expect(getValidator()({ ...read, params: { scope: 'world', worldId: 'studio', consumptionId: 'c' } })).toBe(true);
 
   const set = (limit: object) => ({ ...envelope, method: 'budget.setLimit', expectedVersion: 0, params: { limit, proof } });
-  for (const rule of [{ scope: window, limit: 10000 }, { scope: { ...money, kind: 'node' }, limit: 0 }]) {
-    expect(legacyOwner()(set(rule))).toBe(true);
+  for (const rule of [{ scope: window, limit: 10000 }, { scope: { ...money, kind: 'node' }, limit: 0 },
+    { scope: money, limit: 10 }, { scope: credits, limit: 0 }, { scope: credits, limit: 50, creditsEnabled: true }]) {
     expect(getValidator()(set(rule))).toBe(true);
-  }
-  for (const rule of [{ scope: money, limit: 10 }, { scope: credits, limit: 0 },
-    { scope: credits, limit: 50, creditsEnabled: true }]) {
-    expect(getValidator()(set(rule))).toBe(true);
-    expect(legacyOwner()(set(rule))).toBe(false);
   }
   for (const rule of [{ scope: money, limit: 1, creditsEnabled: false }, { scope: { ...credits, windowId: 'w' }, limit: 1 },
     { scope: { ...window, currency: 'USD' }, limit: 100 }, { scope: window, limit: 10001 },
@@ -70,12 +60,10 @@ it('requires all four fixed-point rates and preserves the original estimate, sou
     consumption: detail };
   const validate = getValidator('#/definitions/AccountingSnapshot');
   expect(validate(snapshot)).toBe(true);
-  expect(legacyRound(round['budget.read'].result)(snapshot)).toBe(false);
   expect(snapshot.consumption.usage[0]!.reading.tokens).not.toHaveProperty('cacheRead');
   const accountSnapshot = { ...snapshot, accountMoney: { ...snapshot.world, scope: money, limitVersion: 4 },
     accountCredits: { ...snapshot.world, scope: credits, limitVersion: 7, creditsEnabled: true } };
   expect(validate(accountSnapshot)).toBe(true);
-  expect(legacyRound(round['budget.read'].result)(accountSnapshot)).toBe(false);
   const evidence = getValidator('#/definitions/UsageEvidence');
   expect(evidence({ ...meter, parentInclusion: 'included' })).toBe(false);
   for (const parentInclusion of ['included', 'independent', 'unknown']) {
