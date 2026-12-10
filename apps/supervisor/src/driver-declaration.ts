@@ -3,6 +3,13 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { hostSystemEnvironment } from './host-platform.js';
 
+export interface DeclaredModelCapacity {
+  contextTokens: number;
+  outputReserveTokens: number;
+  estimateMarginTokens: number;
+  aliases?: readonly string[];
+}
+
 interface Declaration {
   sharedHost?: boolean;
   coldStartSerialization?: boolean;
@@ -11,6 +18,7 @@ interface Declaration {
   scriptEntryWithNode?: boolean;
   sharedSessionRecovery?: boolean;
   sharedEngineContinuation?: boolean;
+  modelCapacities?: Record<string, DeclaredModelCapacity>;
 }
 
 const exec = promisify(execFile);

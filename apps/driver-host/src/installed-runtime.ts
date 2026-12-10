@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path';
 import { findPackageJSON } from 'node:module';
 import type { BuildRef } from '@rawdesk/contracts/update';
 import { scriptEntryWithNode, sessionEnvironment } from '@rawdesk/driver-claude/capabilities';
+import { claudeModelCapacities } from '@rawdesk/driver-claude/models';
 import { claudeDriverVersion, claudeSdkVersion } from '@rawdesk/driver-claude/sdk';
 
 const modules = new Map([
@@ -24,7 +25,8 @@ export function installedDriver(driver: string) {
   const name = modules.get(driver);
   const version = name ? packageVersion(name) : driver === 'claude' ? claudeDriverVersion : undefined;
   return { ...(build && { build, actualHostBuild: build.buildId }), ...(version && { actualDriverVersion: version }),
-    ...(driver === 'claude' && { sdkVersion: claudeSdkVersion, sharedSessionRecovery: true, sharedEngineContinuation: true }),
+    ...(driver === 'claude' && { sdkVersion: claudeSdkVersion, sharedSessionRecovery: true, sharedEngineContinuation: true,
+      modelCapacities: claudeModelCapacities }),
     sharedHost: !!version, coldStartSerialization: driver === 'agy', singleDeviceSubscription: driver === 'agy',
     boundUsageProbe: driver === 'agy',
     scriptEntryWithNode: driver === 'claude' && scriptEntryWithNode,

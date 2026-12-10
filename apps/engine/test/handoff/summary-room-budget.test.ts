@@ -51,13 +51,14 @@ function proof(target: { capacity?: CarryTarget; encoder?: HandoffEncoder }) {
     return decision.result.accountRef;
   });
   f.write(tx => tx.apply(assignOccupant(tx, editor, { ...scope, ...account, sessionId: 'old', settingsVersion: 'old', relationVersion: 0 }, 0)));
-  const replace = async (commandId: string) => String((await placement.handlers.get('occupancy.replace')!({ method: 'occupancy.replace',
+  const replace = async (commandId: string) => String((await replaceRaw(commandId) as { actionId: string }).actionId);
+  const replaceRaw = (commandId: string) => placement.handlers.get('occupancy.replace')!({ method: 'occupancy.replace',
     commandId, protocolMajor: 1, target: editor, params: { occupancyGeneration: 1, selection: { accountRef: next }, mode: 'summary' } } as WireCommandEnvelope,
-    owner) as { actionId: string }).actionId);
+    owner);
   const row = (domain: string, id: string) => f.write(tx => tx.readRow({ domain, id })?.value);
   const stored = (commandId: string) => JSON.parse(String(f.db.prepare('SELECT receipt_json FROM command_receipts WHERE command_id=?').get(commandId)!.receipt_json)) as Receipt;
   const summary = () => row('occupancy.summary', editor.roleId) as SummaryHandoff | undefined;
-  return { f, clock, replace, row, stored, summary, placement, advance: () => placement.advance(clock.now) };
+  return { f, clock, replace, replaceRaw, row, stored, summary, placement, advance: () => placement.advance(clock.now) };
 }
 type Proof = ReturnType<typeof proof>;
 
@@ -164,24 +165,25 @@ it('asks for characters when calibrated and keeps the byte and encoder wording',
   expect(exact.prompt!.split('\n').at(-1)).toBe('回复全文不能超过 ' + exact.capacity!.room + ' 个计量单位（计量方式 enc-v1），超出时交接失败。');
 });
 
-it('fails at once when the room is positive but holds no whole character', async () => {
+it('fails before acceptance when the room is positive but holds no whole character', async () => {
   // The same seat and target with a large window: the room it leaves fixes the window for a room of 1 and of 2.
   const probe = proof({ capacity: { ...calibrated, contextTokens: 100000 } });
   await probe.replace('probe');
   const spare = probe.summary()!.capacity!.room - 1;
   for (const [room, limit] of [[1, 0], [2, 1]] as const) {
     const p = proof({ capacity: { ...calibrated, contextTokens: 100000 - spare + room - 1 } });
-    const id = await p.replace('tight');
-    expect(p.summary()!.capacity!.room).toBe(room);
     if (limit) {
+      await p.replace('tight');
+      expect(p.summary()!.capacity!.room).toBe(room);
       expect(p.summary()!.prompt).toContain('不能超过 1 个字符');
       continue;
     }
-    expect(p.summary()).not.toHaveProperty('prompt');
-    // Without a writing request no summary round opens.
-    expect(open(p, id)).toBeUndefined();
-    p.advance();
-    expect(p.stored('tight')).toMatchObject(failedAt('inputTooLarge'));
+    const receipt = await p.replaceRaw('tight');
+    expect(receipt).toMatchObject(failedAt('inputTooLarge'));
+    expect(receipt).not.toHaveProperty('actionId');
+    expect(p.summary()).toBeUndefined();
+    expect(p.row('occupancy.dispatch', editor.roleId)).toBeUndefined();
+    expect(open(p, 'tight')).toBeUndefined();
     expect(p.row('occupancy.current', editor.roleId)).toMatchObject({ occupancyGeneration: 1, sessionId: 'old' });
   }
 });

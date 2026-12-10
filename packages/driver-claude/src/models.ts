@@ -9,6 +9,36 @@ import { sessionEnvironment } from './capabilities.js';
 const text = (value: unknown) => typeof value === 'string' && value ? value : undefined;
 const strings = (value: unknown) => Array.isArray(value) ? value.filter((item): item is string => !!text(item)) : [];
 
+export const claudeModelSpecs = [
+  // Context window and maxOutputTokens verified against Claude Code 2.1.316 (SDK 0.3.316) result.modelUsage on 2026-12-10.
+  { model: 'claude-opus-5-5', aliases: ['opus'], contextTokens: 1_000_000, outputReserveTokens: 128_000, estimateMarginTokens: 10_000 },
+  { model: 'claude-fable-5-2', aliases: [], contextTokens: 1_000_000, outputReserveTokens: 128_000, estimateMarginTokens: 10_000 },
+  { model: 'claude-sonnet-5-5', aliases: ['sonnet'], contextTokens: 1_000_000, outputReserveTokens: 128_000, estimateMarginTokens: 10_000 },
+  { model: 'claude-haiku-5-5', aliases: ['haiku'], contextTokens: 1_000_000, outputReserveTokens: 128_000, estimateMarginTokens: 10_000 },
+  { model: 'claude-fable-5-1', aliases: ['fable'], contextTokens: 1_000_000, outputReserveTokens: 64_000, estimateMarginTokens: 10_000 },
+  { model: 'claude-sonnet-5', aliases: [], contextTokens: 1_000_000, outputReserveTokens: 64_000, estimateMarginTokens: 10_000 },
+  { model: 'claude-opus-5', aliases: [], contextTokens: 1_000_000, outputReserveTokens: 64_000, estimateMarginTokens: 10_000 },
+  { model: 'claude-fable-5', aliases: [], contextTokens: 1_000_000, outputReserveTokens: 64_000, estimateMarginTokens: 10_000 },
+  { model: 'claude-opus-4-8', aliases: [], contextTokens: 1_000_000, outputReserveTokens: 64_000, estimateMarginTokens: 10_000 },
+  { model: 'claude-opus-4-7', aliases: [], contextTokens: 1_000_000, outputReserveTokens: 64_000, estimateMarginTokens: 10_000 },
+  { model: 'claude-opus-4-6', aliases: [], contextTokens: 200_000, outputReserveTokens: 64_000, estimateMarginTokens: 4_000 },
+  { model: 'claude-sonnet-4-6', aliases: [], contextTokens: 200_000, outputReserveTokens: 32_000, estimateMarginTokens: 4_000 },
+  { model: 'claude-haiku-4-5-20251001', aliases: ['claude-haiku-4-5'], contextTokens: 200_000, outputReserveTokens: 32_000, estimateMarginTokens: 4_000 },
+] as const;
+
+export type VerifiedModelSpec = {
+  contextTokens: number;
+  outputReserveTokens: number;
+  estimateMarginTokens: number;
+  aliases?: readonly string[];
+};
+
+export const claudeModelCapacities: Readonly<Record<string, VerifiedModelSpec>> = Object.fromEntries(
+  claudeModelSpecs.map(({ model, aliases, contextTokens, outputReserveTokens, estimateMarginTokens }) => [
+    model, { contextTokens, outputReserveTokens, estimateMarginTokens, ...(aliases.length && { aliases }) },
+  ]),
+);
+
 // The initialize reply lists the choices the CLI offers. An alias row names the exact
 // model in resolvedModel. The row whose value is "default" names Claude's recommended model.
 export function claudeModelTable(rows: readonly Partial<ModelInfo>[]): AgentModel[] {

@@ -7,12 +7,17 @@ import type { AgentModel, AgentModelTable, AgentPermissionMode, LocalAgentList }
 import { getValidator } from '@rawdesk/contracts/harness/validate';
 import { installedModels } from './account-probe.js';
 import { discoverAgents } from './agent-discovery.js';
+import type { DeclaredModelCapacity } from './driver-declaration.js';
 import type { DispatchHandler } from './host-dispatch.js';
 import { publishRecord, readRecord } from './inventory.js';
 
-type Found = Awaited<ReturnType<typeof discoverAgents>>;
+type FoundItem = Omit<Awaited<ReturnType<typeof discoverAgents>>[number], 'modelCapacities'> & {
+  modelCapacities?: Record<string, DeclaredModelCapacity>;
+};
+type Found = FoundItem[];
 type Inventory = Omit<LocalAgentList, 'registered'>;
 type Profile = Record<string, unknown>;
+type CapacitySpec = { contextTokens: number; outputReserveTokens: number; estimateMarginTokens: number };
 
 type Defaults = { models: Record<string, string>; currency: string; estimatedMicros: number; estimateSource: string; reservedBps: number };
 
@@ -21,11 +26,72 @@ function sameInstalledPath(a: unknown, b: string) {
     win32.isAbsolute(a) && win32.isAbsolute(b) && win32.relative(a, b) === '';
 }
 
+function buildModelCapacities(declared: Record<string, DeclaredModelCapacity>, table?: AgentModelTable, allowDeclaredAliases = true) {
+  const byLower = new Map<string, { spec: CapacitySpec; aliases?: readonly string[] }>();
+  for (const [model, entry] of Object.entries(declared)) {
+    const spec: CapacitySpec = { contextTokens: entry.contextTokens, outputReserveTokens: entry.outputReserveTokens,
+      estimateMarginTokens: entry.estimateMarginTokens };
+    byLower.set(model.toLowerCase(), { spec, ...(entry.aliases && { aliases: entry.aliases }) });
+  }
+  const map: Record<string, CapacitySpec> = {};
+  const aliasedInTable = new Set<string>();
+  if (table?.state === 'listed') {
+    for (const row of table.models) {
+      for (const alias of row.aliases ?? []) aliasedInTable.add(alias.toLowerCase());
+      const hit = byLower.get(row.model.toLowerCase());
+      if (!hit) continue;
+      map[row.model] = hit.spec;
+      for (const alias of row.aliases ?? []) map[alias] = hit.spec;
+    }
+  }
+  for (const [model, entry] of Object.entries(declared)) {
+    const spec: CapacitySpec = { contextTokens: entry.contextTokens, outputReserveTokens: entry.outputReserveTokens,
+      estimateMarginTokens: entry.estimateMarginTokens };
+    map[model] ??= spec;
+    if (allowDeclaredAliases) {
+      for (const alias of entry.aliases ?? []) {
+        if (!aliasedInTable.has(alias.toLowerCase())) map[alias] ??= spec;
+      }
+    }
+  }
+  return map;
+}
+
+function capacityForModel(map: Record<string, CapacitySpec>, model: string) {
+  const lower = model.toLowerCase();
+  const key = Object.keys(map).find(candidate => candidate.toLowerCase() === lower);
+  return key ? map[key] : undefined;
+}
+
+export function resolveProfileCapacity(options: {
+  table?: AgentModelTable | undefined;
+  model?: string | undefined;
+  officialDefaultModel?: boolean | undefined;
+  contextCapacity?: ({ model: string } & CapacitySpec) | undefined;
+  contextCapacities?: Record<string, CapacitySpec> | undefined;
+}): ({ model: string } & CapacitySpec) | undefined {
+  const { table, officialDefaultModel, contextCapacity, contextCapacities } = options;
+  const listedTable = table?.state === 'listed' ? table : undefined;
+  const targetModel = officialDefaultModel ? listedTable?.models.find(m => m.isDefault)?.model : options.model;
+  if (!targetModel) return;
+  const canonical = listedTable?.models.find(m => m.model === targetModel || m.aliases?.includes(targetModel))?.model;
+  if (contextCapacity && (contextCapacity.model === targetModel || (canonical && contextCapacity.model === canonical))) {
+    return { ...contextCapacity, model: targetModel };
+  }
+  if (!contextCapacities) return;
+  for (const candidate of [canonical, targetModel]) {
+    if (!candidate) continue;
+    const spec = capacityForModel(contextCapacities, candidate);
+    if (spec) return { model: targetModel, ...spec };
+  }
+}
+
 async function publishProfiles(root: string, versionRoot: string, found: Found) {
   const path = join(root, 'execution.json');
-  const [prior, defaults] = await Promise.all([
+  const [prior, defaults, modelRecord] = await Promise.all([
     readRecord<{ accounts?: Record<string, Profile>; localAgents?: Inventory['agents']; agentLoginObservations?: unknown; agentSubjects?: unknown; agentBalances?: unknown }>(path),
     readRecord<Defaults>(join(versionRoot, 'apps/supervisor/config/agent-profiles.json')),
+    readModels(root).catch(() => ({ entries: {} as ModelRecord['entries'] })),
   ]);
   if (!found.length && !prior?.localAgents?.length) return;
   if (found.length && !defaults) throw Error('工作台缺少 Agent 默认配置。');
@@ -34,7 +100,7 @@ async function publishProfiles(root: string, versionRoot: string, found: Found) 
     throw Error('本机 Agent 配置格式有误，请检查后重新查找。');
   }
   const accounts = { ...prior?.accounts };
-  for (const { agent, windowIds } of found) {
+  for (const { agent, windowIds, modelCapacities } of found) {
     const { driverId, authMode } = agent.registration;
     let { configRef } = agent.registration;
     if (agent.state === 'unavailable' || !agent.version || !agent.driverVersion) continue;
@@ -61,14 +127,35 @@ async function publishProfiles(root: string, versionRoot: string, found: Found) 
     const existing = accounts[configRef];
     if (existing && existing.discovered !== true) throw Error('本机已有同名 Agent 配置。');
     const windows = (existing?.windows ?? []) as { windowId: string; reservedBps: number }[];
+    const model = typeof existing?.model === 'string' && existing.model ? existing.model : defaults!.models[driverId]!;
+    const modelEntry = modelRecord.entries[configRef];
+    const table = modelEntry?.driverId === driverId && modelEntry.table.state === 'listed' ? modelEntry.table : undefined;
+    let capacityFields: { contextCapacity?: { model: string } & CapacitySpec; contextCapacities?: Record<string, CapacitySpec> } = {};
+    if (modelCapacities) {
+      const map = buildModelCapacities(modelCapacities, table, table?.state === 'listed' || agent.state !== 'loginRequired');
+      const resolvedModel = model === 'official-default' ? table?.models.find(m => m.isDefault)?.model : model;
+      const matched = resolvedModel ? capacityForModel(map, resolvedModel) : undefined;
+      capacityFields = {
+        ...(resolvedModel && matched && { contextCapacity: { model: resolvedModel, ...matched } }),
+        ...(Object.keys(map).length && { contextCapacities: map }),
+      };
+    } else {
+      const existingCap = existing?.contextCapacity as ({ model: string } & CapacitySpec) | undefined;
+      const existingCaps = existing?.contextCapacities as Record<string, CapacitySpec> | undefined;
+      capacityFields = { ...(existingCap && { contextCapacity: existingCap }), ...(existingCaps && { contextCapacities: existingCaps }) };
+    }
+    const baseProfile = { ...existing };
+    delete baseProfile.contextCapacity;
+    delete baseProfile.contextCapacities;
     accounts[configRef] = {
-      model: defaults!.models[driverId], currency: defaults!.currency,
+      model, currency: defaults!.currency,
       estimatedMicros: defaults!.estimatedMicros, estimateSource: defaults!.estimateSource,
-      ...existing, discovered: true, driverId, authMode, configDir: agent.configDir,
+      ...baseProfile, discovered: true, driverId, authMode, configDir: agent.configDir,
       ...(driverId === 'agy' && { sharedRoot: agent.configDir }),
       executable: agent.executable, executableVersion: agent.version, driverVersion: agent.driverVersion,
       windows: windowIds?.map(windowId => windows.find(w => w.windowId === windowId) ??
         { windowId, reservedBps: defaults!.reservedBps }) ?? windows,
+      ...capacityFields,
     };
   }
   const localAgents = found.map(({ agent }) => agent);
@@ -253,6 +340,8 @@ export function startAgentInventory(root: string, versionRoot: string, instance:
         if (signal.aborted) throw signal.reason;
         console.error('Agent model lists', error);
       });
+      signal.throwIfAborted();
+      await publishProfiles(root, versionRoot, found);
       current = { scannedAtMs: Date.now(), agents: found.map(({ agent }) => agent) };
       return current;
     }).catch(error => {

@@ -163,13 +163,19 @@ export function placementCommands(db: DatabaseSync, services: PlacementServices)
       const settings = { ...scope, execution, accountRef, accountConfigVersion, accountWindowIds, model, driverVersion, ...(reasoningEffort && { reasoningEffort }), ...(permissionMode && { permissionMode }),
         relationVersion: selected.relationVersion, settingsVersion: selected.settingsVersion, ruleVersion: 0, grantVersion: 0 };
       if (mode === 'summary') {
-        // The reply is measured when it arrives. A target without capacity evidence fails then, under its handoff ID.
-        // The successor's seat placement is written only when the handoff begins, so a failed summary leaves none behind.
+        // Capacity must be known and leave whole-unit room before accepting the handoff or pausing dispatch.
+        if (!profile.carry) {
+          return { commandId: target.commandId, status: 'failed', error: { code: summaryCodes.capacityUnknown,
+            location: 'handoff.summary.capacityUnknown', correlationId: target.commandId, retry: 'correctInput' } };
+        }
         const { mode: _clear, ...base } = prepareHandoffMaterial(db, tx, { role, selection, mode: 'clear' });
-        const capacity = profile.carry && summaryCapacity(profile.carry, base, profile.encoder);
-        return { settings, changes, input: { base, waitUntil: now() + summaryWaitMs, ...(capacity && { capacity }),
-          ...(capacity && summaryLimit(capacity) > 0 && {
-            prompt: summaryPrompt(handoffId, summaryLimit(capacity), capacity.unit, !!capacity.target.calibration) }) } };
+        const capacity = summaryCapacity(profile.carry, base, profile.encoder);
+        if (summaryLimit(capacity) <= 0) {
+          return { commandId: target.commandId, status: 'failed', error: { code: summaryCodes.inputTooLarge,
+            location: 'handoff.summary.inputTooLarge', correlationId: target.commandId, retry: 'correctInput' } };
+        }
+        return { settings, changes, input: { base, waitUntil: now() + summaryWaitMs, capacity,
+          prompt: summaryPrompt(handoffId, summaryLimit(capacity), capacity.unit, !!capacity.target.calibration) } };
       }
       if (profile.workspace) changes.rows.push(...seatChange(tx, role, target.generation, profile.execution, profile.workspace).rows);
       if (mode === 'clear') return { settings, changes, input: prepareHandoffMaterial(db, tx, { role, selection, mode }) };

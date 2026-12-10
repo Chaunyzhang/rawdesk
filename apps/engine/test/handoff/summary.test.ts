@@ -338,21 +338,26 @@ it('fails on its deadlines, without target capacity, and when the original sessi
   expect(slow.row('occupancy.current', editor.roleId)).toMatchObject({ occupancyGeneration: 1 });
   expect(slow.stored('slow')).toMatchObject(failedAt('writingTimeout'));
 
-  // No capacity evidence for the target: the handoff fails under its ID before any round.
+  // No capacity evidence for the target: rejected before acceptance without pausing dispatch.
   const unknown = proof({});
   establish(unknown);
-  await unknown.entries.selectAgent('summary', 'unknown');
-  unknown.advance();
-  expect(unknown.stored('unknown')).toMatchObject(failedAt('capacityUnknown'));
+  const rejectedUnknown = await unknown.entries.selectAgent('summary', 'unknown');
+  expect(rejectedUnknown).toMatchObject(failedAt('capacityUnknown'));
+  expect(rejectedUnknown).not.toHaveProperty('actionId');
+  expect(unknown.row('occupancy.summary', editor.roleId)).toBeUndefined();
+  expect(unknown.row('occupancy.dispatch', editor.roleId)).toBeUndefined();
+  expect(unknown.row('occupancy.current', editor.roleId)).toMatchObject({ occupancyGeneration: 1 });
 
-  // The target leaves no room for any summary: no writing request is sent and the handoff fails at once.
+  // The target leaves no room for any summary: rejected before acceptance without pausing dispatch.
   const tight = proof({ capacity: { ...capacity, contextTokens: 200 } });
   establish(tight);
   const full = await tight.entries.replace('summary', 'tight');
-  expect(tight.row('occupancy.summary', editor.roleId)).not.toHaveProperty('prompt');
-  expect(openSummary(tight, String((full as { actionId: string }).actionId))).toBeUndefined();
-  tight.advance();
-  expect(tight.stored('tight')).toMatchObject(failedAt('inputTooLarge'));
+  expect(full).toMatchObject(failedAt('inputTooLarge'));
+  expect(full).not.toHaveProperty('actionId');
+  expect(tight.row('occupancy.summary', editor.roleId)).toBeUndefined();
+  expect(tight.row('occupancy.dispatch', editor.roleId)).toBeUndefined();
+  expect(openSummary(tight, 'tight')).toBeUndefined();
+  expect(tight.row('occupancy.current', editor.roleId)).toMatchObject({ occupancyGeneration: 1 });
 
   // The executor proved the original session cannot continue: the session is reported unavailable.
   const refused = proof();
