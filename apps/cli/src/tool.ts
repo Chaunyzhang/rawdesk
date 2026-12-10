@@ -1,7 +1,8 @@
 import { operations as devices } from '@rawdesk/contracts/devices/operations';
 import { randomUUID } from 'node:crypto';
 import { parseArgs } from 'node:util';
-import { operations as base, type InstanceAddress, type WireCommandEnvelope } from '@rawdesk/contracts/base';
+import { operations as base, type CommandError, type InstanceAddress, type WireCommandEnvelope } from '@rawdesk/contracts/base';
+import { getValidator as baseValidator } from '@rawdesk/contracts/base/validate';
 import { operations as accounting } from '@rawdesk/contracts/accounting/operations';
 import { operations as round } from '@rawdesk/contracts/round/operations';
 import { operations as owner } from '@rawdesk/contracts/owner/operations';
@@ -14,7 +15,7 @@ import { operations as organization } from '@rawdesk/contracts/organization/oper
 import { operations as harness } from '@rawdesk/contracts/harness';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { isWorkspaceTool, localFailure, readLocalIdentity,
+import { isWorkspaceTool, localFailure, readLocalIdentity, targetDefaultKind,
   type LocalEndpoint } from '@rawdesk/device-transport/local';
 
 export const catalog = { ...base, ...accounting, ...round, ...owner, ...work, ...intervention, ...original, ...approval,
@@ -32,6 +33,7 @@ export const catalog = { ...base, ...accounting, ...round, ...owner, ...work, ..
   'artifacts.read': devices['artifacts.read'],
   'artifacts.register': devices['artifacts.register'],
   'artifacts.upload': devices['artifacts.upload'],
+  'assignments.read': devices['assignments.read'],
   'agents.login': harness['agents.login'],
   'occupancy.selectAgent': harness['occupancy.selectAgent'],
   'agents.rescan': harness['agents.rescan'],
@@ -110,32 +112,83 @@ export function sessionExecutionMode(endpoint: LocalEndpoint) {
   return config.mode as 'executor' | 'world';
 }
 
+const validCommandError = baseValidator('#/definitions/CommandError');
+
+export function commandIdArg(argv: readonly string[]) {
+  try {
+    const id = parseArgs({ args: [...argv], allowPositionals: true, strict: false,
+      options: { 'command-id': { type: 'string' } } }).values['command-id'];
+    return typeof id === 'string' && id.length > 0 ? id : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function toolExitCode(result: unknown) {
+  if (result !== null && typeof result === 'object' && 'status' in result) {
+    const status = (result as { status?: unknown }).status;
+    if (status === 'failed' || status === 'needsReconciliation') return 1;
+  }
+  return 0;
+}
+
+export function presentToolError(reason: unknown, commandId?: string): { error: CommandError; hint?: string } {
+  if (reason !== null && typeof reason === 'object' && 'error' in reason &&
+      validCommandError((reason as { error?: unknown }).error)) {
+    const { error, hint } = reason as { error: CommandError; hint?: unknown };
+    return { error, ...(typeof hint === 'string' && { hint }) };
+  }
+  const code = (reason as { code?: unknown })?.code;
+  const parseError = reason instanceof SyntaxError || (typeof code === 'string' && code.startsWith('ERR_PARSE_ARGS_'));
+  const hint = reason !== null && typeof reason === 'object' && 'hint' in reason &&
+    typeof (reason as { hint?: unknown }).hint === 'string'
+    ? (reason as { hint: string }).hint : undefined;
+  return { ...localFailure(parseError ? 'INVALID_ARGUMENT' : 'EFFECT_UNKNOWN', commandId), ...(hint !== undefined && { hint }) };
+}
+
+function defaultCliTarget(method: string, opTarget: unknown, role: string, id: string): WireCommandEnvelope['target'] | undefined {
+  const kind = method === 'tools.call' ? 'tools.call' : targetDefaultKind(method, opTarget);
+  if (!kind) return undefined;
+  const seat = jsonObject(role, 'RAWDESK_ROLE', id);
+  if (typeof seat.deviceId !== 'string' || typeof seat.instanceId !== 'string') throw localFailure('INSTANCE_MISMATCH', id);
+  if (kind === 'instance') return { deviceId: seat.deviceId, instanceId: seat.instanceId };
+  if (kind === 'tools.call') {
+    return typeof seat.worldId === 'string'
+      ? { deviceId: seat.deviceId, instanceId: seat.instanceId, worldId: seat.worldId }
+      : { deviceId: seat.deviceId, instanceId: seat.instanceId };
+  }
+  if (typeof seat.worldId !== 'string') throw localFailure('INSTANCE_MISMATCH', id);
+  if (kind === 'world') return { deviceId: seat.deviceId, instanceId: seat.instanceId, worldId: seat.worldId };
+  if (typeof seat.roleId !== 'string') throw localFailure('INSTANCE_MISMATCH', id);
+  return { deviceId: seat.deviceId, instanceId: seat.instanceId, worldId: seat.worldId, roleId: seat.roleId };
+}
+
 // The session transport authenticates the destination before presenting the environment token.
 export async function runToolCli(connect: ConnectSessionCli, argv = process.argv.slice(2), env = process.env,
   executor = false) {
-  const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
-    instance: { type: 'string' }, target: { type: 'string' }, params: { type: 'string' },
-    'command-id': { type: 'string' }, 'expected-version': { type: 'string' },
-  } });
+  let values: { instance?: string; target?: string; params?: string; 'command-id'?: string; 'expected-version'?: string };
+  let positionals: string[];
+  try {
+    ({ values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
+      instance: { type: 'string' }, target: { type: 'string' }, params: { type: 'string' },
+      'command-id': { type: 'string' }, 'expected-version': { type: 'string' },
+    } }));
+  } catch (reason) {
+    throw presentToolError(reason, commandIdArg(argv) ?? randomUUID());
+  }
   const id = values['command-id'] ?? randomUUID();
   const method = Object.entries(catalog).find(([, entry]) => entry.cli?.length === positionals.length &&
     entry.cli.every((part, index) => part === positionals[index]))?.[0];
   if (!method) throw localFailure('INVALID_ARGUMENT', id);
-  if (!(catalog[method as keyof typeof catalog].callers as readonly string[]).includes('role'))
-    throw localFailure('ACCESS_DENIED', id);
+  const op = catalog[method as keyof typeof catalog];
+  if (!(op.callers as readonly string[]).includes('role')) throw localFailure('ACCESS_DENIED', id);
   const secret = env.RAWDESK_SESSION_TOKEN;
   if (!secret) throw localFailure('ACCESS_DENIED', id);
   if (!values.instance) throw localFailure('INSTANCE_MISMATCH', id);
-  let target: WireCommandEnvelope['target'];
-  if (values.target === undefined && (method === 'tools.list' || method === 'tools.call') && env.RAWDESK_ROLE) {
-    const seat = jsonObject(env.RAWDESK_ROLE, 'RAWDESK_ROLE', id);
-    if (typeof seat.deviceId !== 'string' || typeof seat.instanceId !== 'string') throw localFailure('INSTANCE_MISMATCH', id);
-    target = method === 'tools.call' && typeof seat.worldId === 'string'
-      ? { deviceId: seat.deviceId, instanceId: seat.instanceId, worldId: seat.worldId }
-      : { deviceId: seat.deviceId, instanceId: seat.instanceId };
-  } else {
-    target = jsonObject(values.target, 'target', id);
-  }
+  const defaulted = values.target === undefined && env.RAWDESK_ROLE !== undefined
+    ? defaultCliTarget(method, 'target' in op ? op.target : undefined, env.RAWDESK_ROLE, id)
+    : undefined;
+  const target = defaulted ?? jsonObject(values.target, 'target', id);
   const params = jsonObject(values.params ?? '{}', 'params', id);
   const localTarget = !executor && !isWorkspaceTool(method);
   if (localTarget && values.instance !== target.instanceId) throw localFailure('INSTANCE_MISMATCH', id);

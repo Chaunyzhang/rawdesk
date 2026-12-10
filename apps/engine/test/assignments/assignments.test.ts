@@ -6,6 +6,7 @@ import type { AuthenticatedCaller, RowRef } from '@rawdesk/command-runtime/ports
 import type { RoleAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import type { ArtifactVersion, AssignmentView, Worktree } from '@rawdesk/contracts/work';
 import { roundDeliveryRef } from '@rawdesk/conversations/delivery';
+import { readGroupMailbox } from '@rawdesk/sqlite-store/group-read';
 import { mailWakeupRef } from '@rawdesk/wakeups/mail';
 import { put } from '../../src/execution/wake.js';
 import { business, ceo, world, editor, fixture, global, host, office, owner, repo } from '../support/world.js';
@@ -248,4 +249,99 @@ it('reports a reused dispatch message ID on the todo status and leaves the whole
   expect(f.command('assignments.putTodo', 'second-ready', ceo, ready, 3).status).toBe('applied');
   expect(f.count('assignments.todoDispatch')).toBe(2);
   expect(f.read({ domain: 'conversations.message', id: 'illustrate-again' })).toMatchObject({ body: changed.body });
+}));
+
+it('fences late local deliveries after transfer and withdrawal while keeping owner and new-assignee deliveries working', () => proof(f => {
+  const { assignmentId, origin } = f.offer(editor);
+  expect(f.command('assignments.claim', 'claim', editor, { assignmentId }, 1, roleCaller(editor)).status).toBe('applied');
+  expect(f.command('assignments.transfer', 'transfer', ceo, {
+    assignmentId, stateVersion: 2, actionId: 'handoff', toRole: reviewer, reason: 'Hand off to reviewer',
+  }, undefined, roleCaller(ceo)).status).toBe('applied');
+
+  const mailbox = () => readGroupMailbox(f.db, { author: { ...world, kind: 'role', subjectId: ceo.roleId } }, { role: ceo, conversationId: origin.conversationId });
+  expect(mailbox().entries.filter(entry => entry.kind === 'message').map(entry => entry.value.messageId)).toEqual(['offer']);
+
+  expect(f.command('assignments.deliver', 'late-without-version', editor, {
+    assignmentId, messageId: 'late-from-editor', body: 'Stale draft', artifacts: [],
+  }, undefined, roleCaller(editor))).toMatchObject({
+    status: 'failed', error: { code: 'WRITE_CONFLICT', location: 'assignment.assignee', retry: 'reconcileFirst' },
+  });
+  expect(f.command('assignments.deliver', 'late-with-current-version', editor, {
+    assignmentId, stateVersion: 3, messageId: 'late-with-version', body: 'Stale draft', artifacts: [],
+  }, undefined, roleCaller(editor))).toMatchObject({
+    status: 'failed', error: { code: 'WRITE_CONFLICT', location: 'assignment.assignee', retry: 'reconcileFirst' },
+  });
+  expect(f.command('assignments.deliver', 'late-by-owner', editor, {
+    assignmentId, messageId: 'late-by-owner', body: 'Owner proxy for old assignee', artifacts: [],
+  }, undefined, owner)).toMatchObject({
+    status: 'failed', error: { code: 'WRITE_CONFLICT', location: 'assignment.assignee', retry: 'reconcileFirst' },
+  });
+
+  expect(f.count('assignments.delivery')).toBe(0);
+  expect(f.view(assignmentId).deliveries).toEqual([]);
+  for (const id of ['late-from-editor', 'late-with-version', 'late-by-owner']) {
+    expect(f.read(roundDeliveryRef(id, ceo))).toBeUndefined();
+  }
+  expect(mailbox().entries.filter(entry => entry.kind === 'message').map(entry => entry.value.messageId)).toEqual(['offer']);
+
+  expect(f.command('assignments.deliver', 'new-assignee', reviewer, {
+    assignmentId, messageId: 'from-reviewer', body: 'Reviewer draft', artifacts: [],
+  }, undefined, roleCaller(reviewer))).toMatchObject({
+    status: 'applied', result: { stateVersion: 3, sender: { role: reviewer }, initiator: { kind: 'role', subjectId: reviewer.roleId } },
+  });
+  expect(f.command('assignments.deliver', 'owner-for-new-assignee', reviewer, {
+    assignmentId, messageId: 'owner-followup', body: 'Owner followup for reviewer', artifacts: [],
+  }, undefined, owner)).toMatchObject({
+    status: 'applied', result: { stateVersion: 3, sender: { role: reviewer }, initiator: { kind: 'owner', subjectId: 'owner' } },
+  });
+
+  expect(f.read(roundDeliveryRef('from-reviewer', ceo))).toMatchObject({ state: 'queued' });
+  expect(f.read(roundDeliveryRef('owner-followup', ceo))).toMatchObject({ state: 'queued' });
+  expect(f.view(assignmentId).deliveries).toHaveLength(2);
+  expect(mailbox().entries.filter(entry => entry.kind === 'message').map(entry => entry.value.messageId))
+    .toEqual(['offer', 'from-reviewer', 'owner-followup']);
+
+  expect(f.command('assignments.withdraw', 'withdraw', ceo, {
+    assignmentId, stateVersion: 3, actionId: 'stop', reason: 'Cancelled',
+  }, undefined, roleCaller(ceo)).status).toBe('applied');
+
+  for (const [id, target, caller] of [
+    ['after-withdraw-current', reviewer, roleCaller(reviewer)],
+    ['after-withdraw-original', editor, roleCaller(editor)],
+    ['after-withdraw-owner', reviewer, owner],
+  ] as const) {
+    expect(f.command('assignments.deliver', id, target, {
+      assignmentId, messageId: id, body: 'Too late', artifacts: [],
+    }, undefined, caller)).toMatchObject({
+      status: 'failed', error: { code: 'WRITE_CONFLICT', location: 'assignment.assignee', retry: 'reconcileFirst' },
+    });
+    expect(f.read(roundDeliveryRef(id, ceo))).toBeUndefined();
+  }
+  expect(f.view(assignmentId).deliveries).toHaveLength(2);
+  expect(mailbox().entries.filter(entry => entry.kind === 'message').map(entry => entry.value.messageId))
+    .toEqual(['offer', 'from-reviewer', 'owner-followup']);
+}));
+
+it('allows repeated deliveries on an un-transferred claimed assignment before and after rework and preserves role proxy delivery', () => proof(f => {
+  const { assignmentId, origin } = f.offer(editor);
+  expect(f.command('assignments.claim', 'claim', editor, { assignmentId }, 1, roleCaller(editor)).status).toBe('applied');
+  expect(f.command('assignments.deliver', 'first-delivery', editor, {
+    assignmentId, messageId: 'first-draft', body: 'First draft', artifacts: [],
+  }, undefined, roleCaller(editor))).toMatchObject({ status: 'applied', result: { stateVersion: 2 } });
+  expect(f.command('assignments.returnForRework', 'rework', ceo, {
+    assignmentId, messageId: 'rework-note', body: 'Tighten the ending',
+  }, undefined, roleCaller(ceo))).toMatchObject({ status: 'applied', result: { role: editor } });
+  expect(f.command('assignments.deliver', 'second-delivery', editor, {
+    assignmentId, messageId: 'second-draft', body: 'Second draft', artifacts: [],
+  }, undefined, roleCaller(editor))).toMatchObject({ status: 'applied', result: { stateVersion: 2 } });
+  expect(f.command('assignments.deliver', 'proxy-delivery', editor, {
+    assignmentId, messageId: 'proxy-draft', body: 'Filed on behalf of editor', artifacts: [],
+  }, undefined, roleCaller(ceo))).toMatchObject({
+    status: 'applied', result: { stateVersion: 2, sender: { role: editor }, initiator: { kind: 'role', subjectId: ceo.roleId } },
+  });
+
+  expect(f.view(assignmentId).deliveries).toHaveLength(3);
+  const mailbox = readGroupMailbox(f.db, { author: { ...world, kind: 'role', subjectId: ceo.roleId } }, { role: ceo, conversationId: origin.conversationId });
+  expect(mailbox.entries.filter(entry => entry.kind === 'message').map(entry => entry.value.messageId))
+    .toEqual(['offer', 'first-draft', 'rework-note', 'second-draft', 'proxy-draft']);
 }));
