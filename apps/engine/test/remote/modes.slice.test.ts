@@ -8,7 +8,7 @@ liveSuite();
 // The other two handoff ways through the CLI. A new appointment starts its own vendor session: the original handle
 // is not resumed, so the earlier word is out of reach of the vendor; only the handed-over material carries it.
 async function successor(nodes: Live, role: Awaited<ReturnType<Live['spawn']>>) {
-  await nodes.until(() => expect(nodes.row('occupancy.current', role.roleId)).toMatchObject({ occupancyGeneration: 2 }), 15_000);
+  await nodes.until(() => expect(nodes.row('occupancy.current', role.roleId)).toMatchObject({ occupancyGeneration: 2 }));
   const next = await nodes.round(role, 'recall');
   const started = nodes.events('codex').filter(entry => entry.event === 'started');
   expect(started.map(entry => entry.thread)).toEqual([expect.any(String), next.handle.vendorSessionId]);
@@ -55,7 +55,7 @@ it.concurrent('fails a summary at once when the original session was never estab
   const commandId = (await import('node:crypto')).randomUUID();
   const sent = await nodes.cli(['occupancy', 'replace'], role, params, { commandId }).catch((error: Error) => error);
   const id = sent instanceof Error ? undefined : sent.actionId as string;
-  if (id) await nodes.until(async () => expect((await nodes.status(role, id)).summaryHandoff).toMatchObject({ phase: 'failed', reason: 'sessionNotEstablished' }), 15_000);
+  if (id) await nodes.until(async () => expect((await nodes.status(role, id)).summaryHandoff).toMatchObject({ phase: 'failed', reason: 'sessionNotEstablished' }));
   await expect(nodes.cli(['occupancy', 'replace'], role, params, { commandId })).rejects.toThrow(/NOT_FOUND[\s\S]*handoff\.summary\.sessionNotEstablished/);
   expect(nodes.row('occupancy.current', role.roleId)).toMatchObject({ occupancyGeneration: 1 });
   expect(nodes.rows('budget.reservation')).toHaveLength(reservations);

@@ -134,7 +134,7 @@ export async function fixtureGroup(root: string, cleanups: (() => Promise<void>)
           syncWatchers();
           try { return await read(); }
           catch (error) {
-            if (stop.signal.aborted) throw error;
+            if (stop.signal.aborted) throw Error(String((stop.signal.reason as Error | undefined)?.message ?? stop.signal.reason), { cause: error });
             if (dirty !== seen) continue;
             await new Promise<void>(resolve => {
               onWake = () => { listeners.delete(onWake!); resolve(); };

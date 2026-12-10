@@ -895,7 +895,7 @@ export function liveSuite() {
   }, 15_000);
 }
 
-async function runProof(session: LiveSession, proof: (nodes: Live) => Promise<void>, _timeoutMs?: number) {
+async function runProof(session: LiveSession, proof: (nodes: Live) => Promise<void>) {
   const signal = AbortSignal.any([session.shutdown.signal, session.failure.signal]);
   session.setDeadline(signal);
   const failed = new Promise<never>((_, reject) => {
@@ -910,24 +910,19 @@ async function runProof(session: LiveSession, proof: (nodes: Live) => Promise<vo
   return Promise.race([proof(session.nodes), failed]);
 }
 
-export async function live(proof: (nodes: Live) => Promise<void>, timeoutMs?: number): Promise<void>;
-export async function live(ctx: object, proof: (nodes: Live) => Promise<void>, timeoutMs?: number): Promise<void>;
-export async function live(
-  ctxOrProof: object | ((nodes: Live) => Promise<void>),
-  proofOrTimeout?: ((nodes: Live) => Promise<void>) | number,
-  maybeTimeout?: number,
-) {
-  if (typeof proofOrTimeout !== 'function') {
-    const timeoutMs = typeof proofOrTimeout === 'number' ? proofOrTimeout : undefined;
+export async function live(proof: (nodes: Live) => Promise<void>): Promise<void>;
+export async function live(ctx: object, proof: (nodes: Live) => Promise<void>): Promise<void>;
+export async function live(ctxOrProof: object | ((nodes: Live) => Promise<void>), proof?: (nodes: Live) => Promise<void>) {
+  if (!proof) {
     const session = await startLive(await sharedTemplate());
     let cleaned = false;
     try { onTestFinished(() => cleaned ? undefined : session.cleanup()); } catch {}
-    try { return await runProof(session, ctxOrProof as (nodes: Live) => Promise<void>, timeoutMs); }
+    try { return await runProof(session, ctxOrProof as (nodes: Live) => Promise<void>); }
     finally { cleaned = true; await session.cleanup(); }
   }
   const session = suiteSessions.get(ctxOrProof);
   if (!session) throw Error('live(ctx, proof) requires liveSuite() in this suite');
-  return runProof(session, proofOrTimeout, maybeTimeout);
+  return runProof(session, proof);
 }
 
 export function wire(target: object, method: string, params: Record<string, unknown> = {}, commandId: string = randomUUID()) {
@@ -964,7 +959,7 @@ function liveNodes(p: { world: WorldAddress; w: Site; x: Site; start(site: Site)
     return JSON.parse(stdout);
   }
   const vendorDir = (site: Site, driver: Driver) => join(site.home, 'vendor-' + driver);
-  async function until<T>(assert: () => T | Promise<T>, _timeout?: number, what?: string): Promise<T> {
+  async function until<T>(assert: () => T | Promise<T>, what?: string): Promise<T> {
     const signalArg = p.getDeadline();
     const label = what ?? 'condition';
     p.setWaiting(label);
@@ -1039,7 +1034,7 @@ function liveNodes(p: { world: WorldAddress; w: Site; x: Site; start(site: Site)
         const all = replies(role);
         expect(all.length).toBe(before + 1);
         return all.at(-1)!;
-      }, 15_000, 'reply to "' + body + '"');
+      }, 'reply to "' + body + '"');
       const id = reply.round.attemptId as string;
       await settled(id);
       return { messageId, id, reply: reply.body as string, attempt: row('occupancy.attempt', id), handle: row('execution.vendorRound', id) };
@@ -1085,7 +1080,7 @@ function liveNodes(p: { world: WorldAddress; w: Site; x: Site; start(site: Site)
         const states = readClockThreads(p.clockThreads, p.enginePidFile);
         expect(states.length).toBeGreaterThan(0);
         expect(states.every(entry => entry.offset >= offset)).toBe(true);
-      }, 3000, 'clock advance to ' + offset + 'ms');
+      }, 'clock advance to ' + offset + 'ms');
       return fired().slice(before);
     },
     get deadline() { return p.getDeadline(); },

@@ -18,12 +18,12 @@ it.concurrent('fails a summary whose remote target changed model after registrat
   const received = await nodes.cli(['occupancy', 'replace'], role, params, { commandId });
   expect(received).toMatchObject({ status: 'received' });
   const handoffId = received.actionId as string;
-  await nodes.until(async () => expect((await nodes.status(role)).summaryHandoff).toEqual({ handoffId, phase: 'writing' }), 15_000);
+  await nodes.until(async () => expect((await nodes.status(role)).summaryHandoff).toEqual({ handoffId, phase: 'writing' }));
   const config = join(nodes.x.instanceRoot, 'execution.json'), saved = JSON.parse(readFileSync(config, 'utf8'));
   saved.accounts.codex.contextCapacity = { ...saved.accounts.codex.contextCapacity, model: 'other-model' };
   writeFileSync(config, JSON.stringify(saved));
   nodes.release('codex');
-  await nodes.until(async () => expect((await nodes.status(role, handoffId)).summaryHandoff).toEqual({ handoffId, phase: 'failed', reason: 'capacityUnknown' }), 15_000);
+  await nodes.until(async () => expect((await nodes.status(role, handoffId)).summaryHandoff).toEqual({ handoffId, phase: 'failed', reason: 'capacityUnknown' }));
   // The CLI answers the replayed command with its failed receipt.
   await expect(nodes.cli(['occupancy', 'replace'], role, params, { commandId })).rejects.toThrow(/PROTOCOL_UNSUPPORTED[\s\S]*handoff\.summary\.capacityUnknown/);
   expect(nodes.row('occupancy.current', role.roleId)).toMatchObject({ occupancyGeneration: 1 });

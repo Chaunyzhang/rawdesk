@@ -536,12 +536,9 @@ describe('chat pagination, query plans, and reconciliation', () => {
       collection = startCollection(finalReaders, options, task4World, db, faultTx);
 
       const draftPublished = new Promise<void>(resolve => {
-        const onAbort = () => { channel.onmessage = () => {}; resolve(); };
-        subController.signal.addEventListener('abort', onAbort, { once: true });
         channel.onmessage = ev => {
           const msg = ev.data as { kind?: string; roleId?: string } | undefined;
           if (msg?.kind === 'speechDraft' && msg.roleId === editor.roleId) {
-            subController.signal.removeEventListener('abort', onAbort);
             channel.onmessage = () => {};
             resolve();
           }
