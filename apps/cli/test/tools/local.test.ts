@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { expect, it } from 'vitest';
-import { cliInstanceAddress, managedToolEnvironment, sessionExecutionMode } from '../../../src/tool.js';
+import { cliInstanceAddress, managedToolEnvironment, sessionExecutionMode } from '../../src/tool.js';
 
 it('uses only the holder-selected Windows search path for an unlisted tool', () => {
   const env = { Path: 'wrappers', pAtH: 'other wrappers', PATH: 'old', PATHEXT: '.EXE' };

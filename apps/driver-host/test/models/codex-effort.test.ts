@@ -1,8 +1,8 @@
 import { expect, it } from 'vitest';
 import { executionDigest, type LiveExecution } from '@rawdesk/contracts/harness';
 import type { VendorRoundRef } from '@rawdesk/contracts/driver';
-import { vendorAdapter } from '../../../src/vendor-adapter.js';
-import { device, header, setup } from '../../stage-2/task-7/fixtures.js';
+import { vendorAdapter } from '../../src/vendor-adapter.js';
+import { device, header, setup } from '../stage-2/task-7/fixtures.js';
 
 type Message = Record<string, unknown>;
 

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { PassThrough } from 'node:stream';
 import type { TreeOutput } from '@rawdesk/contracts/tree';
 import { expect, it, onTestFinished, vi } from 'vitest';
-import { startClaude } from '../../../src/sdk.js';
+import { startClaude } from '../../src/sdk.js';
 
 const { queries } = vi.hoisted(() => ({ queries: [] as { close(): void }[] }));
 vi.mock('@anthropic-ai/claude-agent-sdk', async importOriginal => {

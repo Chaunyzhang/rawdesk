@@ -3,9 +3,9 @@ import type { UUID } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
 import { getValidator } from '@rawdesk/contracts/driver/validate';
 import { modelSourceId, modelUsageDifferences } from '@rawdesk/contracts/round';
-import { claudeCapabilities, claudeSkillRead, compareClaudeWindow } from '../../../src/capabilities.js';
-import { sendClaudeMail, translateClaudeControlLine } from '../../../src/control.js';
-import { usageEpoch, type AppliedConfig, type ClaudeRound, type ModelUsageSnapshot, type ResultUsage } from '../../../src/events.js';
+import { claudeCapabilities, claudeSkillRead, compareClaudeWindow } from '../../src/capabilities.js';
+import { sendClaudeMail, translateClaudeControlLine } from '../../src/control.js';
+import { usageEpoch, type AppliedConfig, type ClaudeRound, type ModelUsageSnapshot, type ResultUsage } from '../../src/events.js';
 
 const local = { deviceId: 'desk', instanceId: 'instance' };
 const role = { ...local, worldId: 'world', roleId: 'editor' };
@@ -20,7 +20,7 @@ const promptId = '00000000-0000-4000-8000-000000000001';
 const batchId = '00000000-0000-4000-8000-000000000002';
 const mail = { messageId: 'mail-2', body: 'Use the new marker.', conversationId: 'owner/editor',
   sender: { ...role, kind: 'owner' as const, subjectId: 'owner' } };
-const fixture = readFileSync(new URL('../../../../../fixtures/provider-streams/claude/control.jsonl', import.meta.url), 'utf8')
+const fixture = readFileSync(new URL('../../../../fixtures/provider-streams/claude/control.jsonl', import.meta.url), 'utf8')
   .trim().split('\n').map(line => JSON.parse(line));
 
 function host(patch: Partial<AppliedConfig> = {}) {

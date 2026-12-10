@@ -6,7 +6,7 @@ import { expect, it, vi } from 'vitest';
 import { canonicalJson, type InstanceConfiguration } from '@rawdesk/contracts/base';
 import { trustChallengeRequest } from '@rawdesk/contracts/devices';
 import { ownerChallengeBytes, type OwnerChallenge, type DeviceOwnerChallenge } from '@rawdesk/contracts/owner';
-import { ensureOwnerRegistration, signOwnerChallenge } from '../../../src/owner-service.js';
+import { ensureOwnerRegistration, signOwnerChallenge } from '../../src/owner-service.js';
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock('@rawdesk/system-integrations/native-owner/service', async original => {

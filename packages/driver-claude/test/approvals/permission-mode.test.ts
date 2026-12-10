@@ -5,10 +5,10 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import type { TreeOutput } from '@rawdesk/contracts/tree';
 import { expect, it, onTestFinished, vi } from 'vitest';
-import { translateClaudeControlLine } from '../../../src/control.js';
-import { claudeAsksOwner, type AppliedConfig, type ClaudeRound } from '../../../src/events.js';
-import { claudePermissionModes } from '../../../src/models.js';
-import { startClaude } from '../../../src/sdk.js';
+import { translateClaudeControlLine } from '../../src/control.js';
+import { claudeAsksOwner, type AppliedConfig, type ClaudeRound } from '../../src/events.js';
+import { claudePermissionModes } from '../../src/models.js';
+import { startClaude } from '../../src/sdk.js';
 
 const { queries } = vi.hoisted(() => ({ queries: [] as { close(): void }[] }));
 vi.mock('@anthropic-ai/claude-agent-sdk', async importOriginal => {

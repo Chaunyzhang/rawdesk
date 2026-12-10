@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import { executionDigest, type ExecutionFrame } from '@rawdesk/contracts/harness';
-import { vendorAdapter } from '../../../src/vendor-adapter.js';
-import { device, header, setup } from '../../stage-2/task-7/fixtures.js';
+import { vendorAdapter } from '../../src/vendor-adapter.js';
+import { device, header, setup } from '../stage-2/task-7/fixtures.js';
 
 it('reports and closes each permission in order when two arrive in one ACP read on a closed approval channel', async () => {
   const { tree, round, permit, open } = setup('editor', 'fixture');
@@ -35,7 +35,7 @@ it('reports and closes each permission in order when two arrive in one ACP read 
     originalRequestId: 'open', intent: { kind: 'submit', inputs: open.inputs } } as const;
   const frame: ExecutionFrame = { ...command, parameterDigest: executionDigest(command) };
   expect(await adapter.execute(frame)).toMatchObject({ state: 'possiblySent' });
-  const { permission } = JSON.parse(readFileSync(new URL('../../../../../fixtures/provider-streams/agy/round.json', import.meta.url), 'utf8'));
+  const { permission } = JSON.parse(readFileSync(new URL('../../../../fixtures/provider-streams/agy/round.json', import.meta.url), 'utf8'));
   receive([11, 12].map(id => ({ ...permission, id, params: { ...permission.params,
     toolCall: { ...permission.params.toolCall, toolCallId: 'call-' + id } } })));
   adapter.disconnectPermissions(header('detached'));

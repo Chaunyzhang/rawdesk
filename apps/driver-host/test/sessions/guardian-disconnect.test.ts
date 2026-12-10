@@ -1,10 +1,10 @@
 import { EventEmitter } from 'node:events';
 import { expect, it, vi } from 'vitest';
-import { serveSharedHost } from '../../../src/shared-host.js';
-import { setup } from '../task-7/fixtures.js';
+import { serveSharedHost } from '../../src/shared-host.js';
+import { setup } from '../stage-2/task-7/fixtures.js';
 
 const session = vi.hoisted(() => ({ open: vi.fn(), close: vi.fn(), disconnect: vi.fn() }));
-vi.mock('../../../src/vendor-session.js', () => ({ vendorSession: async () => session }));
+vi.mock('../../src/vendor-session.js', () => ({ vendorSession: async () => session }));
 
 it('detaches the engine link from a live vendor session on guardian IPC loss', async () => {
   const carrier = new EventEmitter();

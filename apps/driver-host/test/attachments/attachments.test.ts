@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
 import type { PeerArtifactChunk, ScopedArtifactRef } from '@rawdesk/contracts/work';
 import { listenLocal, type LocalEndpoint } from '@rawdesk/device-transport/local';
-import { inlineImageLimit, inlineImageMaxCount, prepareAttachments } from '../../../src/attachments.js';
+import { inlineImageLimit, inlineImageMaxCount, prepareAttachments } from '../../src/attachments.js';
 
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {

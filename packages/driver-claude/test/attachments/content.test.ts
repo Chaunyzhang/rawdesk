@@ -1,8 +1,8 @@
 import { expect, it, vi } from 'vitest';
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
-import { sendClaudeMail, translateClaudeControlLine } from '../../../src/control.js';
-import { claudeReceivedPrompt, type AppliedConfig, type ClaudeRound } from '../../../src/events.js';
-import { claudeContent } from '../../../src/sdk.js';
+import { sendClaudeMail, translateClaudeControlLine } from '../../src/control.js';
+import { claudeReceivedPrompt, type AppliedConfig, type ClaudeRound } from '../../src/events.js';
+import { claudeContent } from '../../src/sdk.js';
 
 const image = { mediaType: 'image/png', path: '/copy/a.png', data: 'AAAA' };
 const block = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } };

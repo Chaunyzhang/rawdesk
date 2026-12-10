@@ -4,14 +4,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
 import type { AgentModel, AgentPermissionMode } from '@rawdesk/contracts/harness';
-import { HostedSessions } from '../../../src/sessions.js';
-import { vendorAdapter } from '../../../src/vendor-adapter.js';
-import { vendorSession, type VendorBoot } from '../../../src/vendor-session.js';
-import { device, header, setup } from '../../stage-2/task-7/fixtures.js';
+import { HostedSessions } from '../../src/sessions.js';
+import { vendorAdapter } from '../../src/vendor-adapter.js';
+import { vendorSession, type VendorBoot } from '../../src/vendor-session.js';
+import { device, header, setup } from '../stage-2/task-7/fixtures.js';
 
 type Message = Record<string, unknown>;
 type Observed = { models: AgentModel[]; permissionModes?: AgentPermissionMode[] };
-const recorded = JSON.parse(readFileSync(new URL('../../../../../fixtures/provider-streams/agy/session.json', import.meta.url), 'utf8'));
+const recorded = JSON.parse(readFileSync(new URL('../../../../fixtures/provider-streams/agy/session.json', import.meta.url), 'utf8'));
 // The modes agy 1.5 lists in its session/new reply.
 const modes = { currentModeId: 'default', availableModes: [
   { id: 'default', name: 'Default', description: 'Ask before edits and commands.' },

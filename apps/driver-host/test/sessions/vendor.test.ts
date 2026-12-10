@@ -3,10 +3,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openRoundDigest } from '@rawdesk/contracts/harness';
 import { expect, it } from 'vitest';
-import { HostedSessions } from '../../../src/sessions.js';
-import { vendorAdapter } from '../../../src/vendor-adapter.js';
-import { vendorSession, type VendorBoot } from '../../../src/vendor-session.js';
-import { device, header, setup } from '../task-7/fixtures.js';
+import { HostedSessions } from '../../src/sessions.js';
+import { vendorAdapter } from '../../src/vendor-adapter.js';
+import { vendorSession, type VendorBoot } from '../../src/vendor-session.js';
+import { device, header, setup } from '../stage-2/task-7/fixtures.js';
 
 it('rejects a failed launch before claiming the permit or recording possiblySent', async () => {
   const root = await mkdtemp(join(tmpdir(), 'wire-vendor-prepare-'));
