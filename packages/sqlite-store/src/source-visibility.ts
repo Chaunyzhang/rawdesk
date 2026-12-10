@@ -528,8 +528,9 @@ function visibleEvidenceInput(
         return false;
       }
       if (typeof record.sourceId === 'string') {
-        const rHolderDev = typeof record.holder?.deviceId === 'string' ? record.holder.deviceId : evidence.holder.deviceId;
-        const rHolderInst = typeof record.holder?.instanceId === 'string' ? record.holder.instanceId : evidence.holder.instanceId;
+        const useRecordHolder = typeof record.holder?.deviceId === 'string' && typeof record.holder?.instanceId === 'string';
+        const rHolderDev = useRecordHolder ? record.holder.deviceId : evidence.holder.deviceId;
+        const rHolderInst = useRecordHolder ? record.holder.instanceId : evidence.holder.instanceId;
         const rRecId = typeof record.recordId === 'string' ? record.recordId : undefined;
         if (!canReadMailSourceParts(db, viewer, rHolderDev, rHolderInst, record.sourceId, rRecId, undefined, activeVisiting, flags, caches)) {
           return false;
@@ -766,6 +767,11 @@ export function createSourceAccess(
   const prefetchedMailIds = new Set<string>();
   const extraEvidencePrefetched = new Set<string>();
   const blindByRecordCache = new Map<string, { author_json: unknown; collector_json: unknown } | null>();
+  let blindHitCount = 0;
+  const setBlindHit = (recId: string, value: { author_json: unknown; collector_json: unknown }) => {
+    if (!blindByRecordCache.get(recId)) blindHitCount++;
+    blindByRecordCache.set(recId, value);
+  };
   const evidenceByIdCache = new Map<string, { value_json: unknown; holder_device_id: unknown; holder_instance_id: unknown } | null>();
   const cloneRef = (ref: RecordSourceRef | undefined): RecordSourceRef | undefined =>
     ref && {
@@ -800,6 +806,7 @@ export function createSourceAccess(
         prefetchedMailIds.clear();
         extraEvidencePrefetched.clear();
         blindByRecordCache.clear();
+        blindHitCount = 0;
         evidenceByIdCache.clear();
       }
       const hasRevealDelivery = s.hasRevealDelivery().get() !== undefined;
@@ -888,13 +895,15 @@ export function createSourceAccess(
     return r;
   };
   const accessCaches: SourceAccessCaches = {
-    get hasBlindHits() { return blindByRecordCache.size > 0; },
+    get hasBlindHits() { return blindHitCount > 0; },
+    // blindKnown=true may ONLY be passed for (holder, sourceId) pairs prefetched in prefetchMailVisibility: live mail (sender, id)/(world, id), standard local mapped (world, id), or non-std mapped (holder, id)/(holder, sourceId)/(sender, id).
     getBlindByRecord(recordId, blindKnown = false) {
       const hit = blindByRecordCache.get(recordId);
       if (hit !== undefined) return hit ?? undefined;
       if (blindKnown) return undefined;
       const r = s.blindByRecord().get(recordId) as { author_json: unknown; collector_json: unknown } | undefined;
-      blindByRecordCache.set(recordId, r ?? null);
+      if (r) setBlindHit(recordId, r);
+      else blindByRecordCache.set(recordId, null);
       return r;
     },
     getEvidenceExact(sourceId, deviceId, instanceId) {
@@ -1184,6 +1193,7 @@ export function createSourceAccess(
   };
 
   // Data-only batch preloading into lookup caches; visibility judgment still flows solely through resolveMessageLink -> canRead -> directMailSource.
+  // Prefetches blind originals for: (world, id), live mail (sender, id), and non-standard mapped (holder, id), (holder, sid), (sender, id); blindKnown skips DB miss lookups only for those exact pairs.
   function prefetchMailVisibility(ids: readonly string[]): void {
     const flags = ensureFlags();
     let missing: string[] | undefined;
@@ -1266,14 +1276,14 @@ export function createSourceAccess(
       if (stdMappedCount > 0 || hasLiveMails) {
         for (const r of s.blindByWorld().all(missingJson, world.deviceId, world.instanceId)) {
           const recId = String(r.record_id);
-          blindByRecordCache.set(recId, { author_json: r.author_json, collector_json: r.collector_json });
+          setBlindHit(recId, { author_json: r.author_json, collector_json: r.collector_json });
         }
       }
       if (extraBlindRecIds.length) {
         const uniqueBlind = extraBlindRecIds.length === 1 ? extraBlindRecIds : [...new Set(extraBlindRecIds)];
         for (const r of s.blindByRecords().all(JSON.stringify(uniqueBlind))) {
           const recId = String(r.record_id);
-          blindByRecordCache.set(recId, { author_json: r.author_json, collector_json: r.collector_json });
+          setBlindHit(recId, { author_json: r.author_json, collector_json: r.collector_json });
         }
       }
     }

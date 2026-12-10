@@ -90,19 +90,6 @@ function sameIntentRound(intent: MailIntent, round: RoundRef): boolean {
     intent.rRoleId === round.role.roleId;
 }
 
-function filterVisibleMessageIds(ids: string[], mailIsVisible: (id: string) => boolean): string[] {
-  let out: string[] | undefined;
-  for (let i = 0; i < ids.length; i++) {
-    const id = ids[i]!;
-    if (!mailIsVisible(id)) {
-      if (!out) out = ids.slice(0, i);
-    } else if (out) {
-      out.push(id);
-    }
-  }
-  return out ?? ids;
-}
-
 const alwaysCanReadRequest = (_requestId: string) => true;
 
 function makeCanReadRequest(visibleRequests: Map<string, boolean>) {
@@ -395,10 +382,10 @@ export function openRoleActivityRead(
       const open = intent && sameIntentRound(intent, round) && canReadCause(intent.causeId) ? {
         intentId: intent.intentId, commandId: intent.commandId, conversationId: intent.conversationId,
         ...(openInput && { vendorRequestId: openInput.vendorRequestId }),
-        messageIds: filterVisibleMessageIds(intent.messageIds, mailIsVisible),
+        messageIds: intent.messageIds.filter(mailIsVisible),
       } : undefined;
       const visibleRequests = requests.length ? new Map<string, boolean>() : undefined;
-      const provider = requests.length ? requests.flatMap(({ id, value }) => {
+      const provider = requests.flatMap(({ id, value }) => {
         const [, vendorRequestId] = JSON.parse(id) as [string, string];
         if (value.attemptId !== round.attemptId) return [];
         const { actionId, toolCallId, form, closed, child } = value;
@@ -412,16 +399,16 @@ export function openRoleActivityRead(
           target: target && sameRoundRef(target.round, round) ? target : undefined,
           form: form && { sourceRef: form.sourceRef, fields: form.fields.map(field => field.kind === 'secret'
             ? { kind: field.kind, fieldId: field.fieldId, label: field.fieldId } : field) } }];
-      }) : [];
-      const reconciliations = reconciliationsRaw.length ? reconciliationsRaw.flatMap(value => {
+      });
+      const reconciliations = reconciliationsRaw.flatMap(value => {
         const { decision } = value;
         return sameRoundRef(decision.round, round) && visibleRequests?.get(decision.originalRequestId) !== false &&
           (decision.originalRequestId !== intent?.intentId || !!open) &&
           (!decision.actionId || canReadAction(decision.actionId)) && canReadId(decision.originalRequestId) ? [value] : [];
-      }) : [];
+      });
       return { open, provider, reconciliations,
-        pending: requests.length ? requests.some(({ value }) => !providerRequestResolved(value.closed, value.answer?.receipt)) : false,
-        blocking: provider.length ? provider.filter(({ closed, answerReceipt }) => !providerRequestResolved(closed, answerReceipt)) : [],
+        pending: requests.some(({ value }) => !providerRequestResolved(value.closed, value.answer?.receipt)),
+        blocking: provider.filter(({ closed, answerReceipt }) => !providerRequestResolved(closed, answerReceipt)),
         canReadRequest: visibleRequests ? makeCanReadRequest(visibleRequests) : alwaysCanReadRequest };
     }
 
@@ -435,7 +422,7 @@ export function openRoleActivityRead(
   }
 
   function readRoles(ids: readonly string[]) {
-    const uniqueIds = ids.length <= 1 ? ids : [...new Set(ids)];
+    const uniqueIds = [...new Set(ids)];
     if (!uniqueIds.length) return [];
     return access.withReadBatch(() => {
     const idsJson = JSON.stringify(uniqueIds);
@@ -580,40 +567,38 @@ export function openRoleActivityRead(
       pushTo(workIdsByRole, String(r.role_id), aid);
       allWorkIds.push(aid);
     }
-    const messagesById = new Map<string, Stored<Message>>();
-    const deliveriesByKey = new Map<string, RecipientReceipt>();
-    if (allWorkIds.length) {
-      loadWorks(allWorkIds);
-      const neededMsgIds = new Set<string>();
-      const neededDeliveryKeys = new Set<string>();
-      for (const aid of new Set(allWorkIds)) {
-        for (const delivery of workById.get(aid)?.deliveries ?? []) {
-          if (sameWorld(delivery.value.mail.role, world)) {
-            neededMsgIds.add(delivery.value.mail.messageId);
-            neededDeliveryKeys.add(JSON.stringify([delivery.value.mail.messageId, delivery.value.mail.role.roleId]));
-          }
-        }
-      }
-      if (neededMsgIds.size) {
-        for (const r of rs.messagesById().all(JSON.stringify([...neededMsgIds]))) {
-          messagesById.set(String(r.id), stored<Message>(r)!);
-        }
-      }
-      if (neededDeliveryKeys.size) {
-        for (const r of rs.deliveriesByKey().all(JSON.stringify([...neededDeliveryKeys]))) {
-          deliveriesByKey.set(String(r.id), JSON.parse(String(r.value_json)) as RecipientReceipt);
+    loadWorks(allWorkIds);
+    const neededMsgIds = new Set<string>();
+    const neededDeliveryKeys = new Set<string>();
+    for (const aid of new Set(allWorkIds)) {
+      for (const delivery of workById.get(aid)?.deliveries ?? []) {
+        if (sameWorld(delivery.value.mail.role, world)) {
+          neededMsgIds.add(delivery.value.mail.messageId);
+          neededDeliveryKeys.add(JSON.stringify([delivery.value.mail.messageId, delivery.value.mail.role.roleId]));
         }
       }
     }
+    const messagesById = new Map<string, Stored<Message>>();
+    if (neededMsgIds.size) {
+      for (const r of rs.messagesById().all(JSON.stringify([...neededMsgIds]))) {
+        messagesById.set(String(r.id), stored<Message>(r)!);
+      }
+    }
+    const deliveriesByKey = new Map<string, RecipientReceipt>();
+    if (neededDeliveryKeys.size) {
+      for (const r of rs.deliveriesByKey().all(JSON.stringify([...neededDeliveryKeys]))) {
+        deliveriesByKey.set(String(r.id), JSON.parse(String(r.value_json)) as RecipientReceipt);
+      }
+    }
 
+    const byRoleId = new Map<string, ReturnType<typeof assembleRole>>();
     function assembleRole(id: string) {
       const role = { ...world, roleId: id };
       const occupant = occupants.get(id);
       const current = occupant?.attemptId ? attempts.get(occupant.attemptId) : undefined;
       const attempt = current && sameRoleAddress(current.binding.round.role, world, id) ? current : undefined;
       const accRef = accountRefByRole.get(id);
-      const roleResources = resourcesByRole.get(id) ?? [];
-      const children = roleResources.length ? roleResources.flatMap(({ resource, end }) => {
+      const children = (resourcesByRole.get(id) ?? []).flatMap(({ resource, end }) => {
         if (resource.kind !== 'subagent' || !resource.subagentId) return [];
         const child = subagents.get(resource.subagentId);
         if (!child || !sameRoundRef(child.target.round, resource.target.round)) return [];
@@ -622,13 +607,12 @@ export function openRoleActivityRead(
           end || stop?.send?.state === 'notSent' || (stop?.vendorReply && stop.vendorReply.outcome !== 'acknowledged') ? 'unconfirmed' : 'requested';
         return [{ subagentId: child.subagentId, target: child.target, parent: child.parent, child: child.child,
           startSourceRef: child.startSourceRef, stop: stop && { requestId: stop.requestId, send: stop.send, vendorReply: stop.vendorReply, state } }];
-      }) : [];
-      const roleWorkIds = workIdsByRole.get(id);
-      const currentWork = roleWorkIds?.length ? roleWorkIds.flatMap(aid => {
+      });
+      const currentWork = (workIdsByRole.get(id) ?? []).flatMap(aid => {
         const work = workById.get(aid);
         return work ? [work] : [];
-      }) : [];
-      const deliveries: { mail: Delivery['mail']; receipt: RecipientReceipt; assignmentId: string; deliveryId: string; sourceSequence: number; delivery: Delivery }[] = [];
+      });
+      const deliveries = [];
       for (const work of currentWork) for (const delivery of work.deliveries) {
         const { mail, assignmentId, deliveryId } = delivery.value;
         if (!sameRoleAddress(mail.role, world, id)) continue;
@@ -642,26 +626,21 @@ export function openRoleActivityRead(
           mail, receipt, assignmentId, deliveryId, sourceSequence: source.commitSequence, delivery: delivery.value,
         });
       }
-      if (deliveries.length > 1) deliveries.sort(bySequence);
       const interruptRaw = attempt ? interrupts.get(attempt.binding.round.attemptId) : undefined;
       return {
         role, definition: definitions.get(id), worker: workers.get(id), occupant, attempt,
         vendor: attempt ? vendors.get(attempt.binding.round.attemptId) : undefined,
         account: accRef ? accounts.get(accRef) || undefined : undefined,
-        waits: waitsByRole.get(id) ?? [], occurrences: occsByRole.get(id) ?? [], resources: roleResources,
+        waits: waitsByRole.get(id) ?? [], occurrences: occsByRole.get(id) ?? [], resources: resourcesByRole.get(id) ?? [],
         children, originalRequests: attempt ? originalRequestsByAttempt.get(attempt.binding.round.attemptId) : undefined,
         dispatch: dispatches.get(id),
         exit: exitKeyByRole.has(id) ? exits.get(exitKeyByRole.get(id)!) || undefined : undefined,
-        work: currentWork, deliveries,
+        work: currentWork, deliveries: deliveries.sort(bySequence),
         interrupt: attempt && interruptRaw?.round.attemptId === attempt.binding.round.attemptId &&
           sameRoundRef(interruptRaw.round, attempt.binding.round) && sameWorld(interruptRaw.round.role, world) ? interruptRaw : undefined,
       };
     }
 
-    if (uniqueIds.length === ids.length) {
-      return uniqueIds.map(id => assembleRole(id));
-    }
-    const byRoleId = new Map<string, ReturnType<typeof assembleRole>>();
     for (const id of uniqueIds) byRoleId.set(id, assembleRole(id));
     return ids.map(id => byRoleId.get(id)!);
     });

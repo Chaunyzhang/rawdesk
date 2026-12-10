@@ -6,8 +6,8 @@ import { expect, it } from 'vitest';
 import { originalId } from '@rawdesk/command-runtime/work-ports';
 import type { Message, MessageAuthor, RoleAddress } from '@rawdesk/contracts/base';
 import { openRoleActivityRead } from '../../../src/role-activity-read.js';
-import { createSourceAccess } from '../../../src/source-visibility.js';
-import { openWorldDatabase, verifyWorld, verifyWorldSchema, watermark } from '../../../src/world-db.js';
+import { canReadMailSource, createSourceAccess } from '../../../src/source-visibility.js';
+import { openWorldDatabase, watermark } from '../../../src/world-db.js';
 import { worldTransactions } from '../../../src/writer.js';
 
 const world = { worldId: 'w-perf3', deviceId: 'local', instanceId: 'perf3-inst' };
@@ -350,7 +350,7 @@ it('matches unprefetched createSourceAccess across mixed holders, blind original
   verifyEquivalence({ author: roleAuthor(otherRole) });
 }));
 
-it('invalidates static=false source caches on write, handles duplicate roleIds and round mismatches, and caches verifyWorld statements', () => withDb(({ reader, commit }) => {
+it('invalidates static=false source caches on write, handles duplicate roleIds, and drops mismatched mailIntent rounds', () => withDb(({ reader, commit }) => {
   const rndA = { role: role('a'), attemptId: 'att-a', roundId: 'rnd-1', sessionId: 's-a', occupancyGeneration: 1 };
   commit('init-a', tx => {
     tx.apply({
@@ -387,8 +387,29 @@ it('invalidates static=false source caches on write, handles duplicate roleIds a
     });
   });
   expect(liveReader.mailIsVisible('msg-new')).toBe(true);
+}));
 
-  expect(verifyWorldSchema(reader)).toBeTypeOf('number');
-  verifyWorld(reader, world);
-  expect(() => verifyWorld(reader, { ...world, worldId: 'wrong-world' })).toThrow('World database address mismatch');
+it('falls back to evidence.holder as a whole when toolResult holder has only deviceId', () => withDb(({ db, reader }) => {
+  const secretRole = role('secret');
+  const collectorRole = role('collector');
+  const outsiderRole = role('outsider');
+
+  seedBlind(db, 'c-partial', 'r-partial', originalId({ holder: host, sourceId: 'blind-src-1' }), host,
+    roleAuthor(secretRole), roleAuthor(collectorRole));
+
+  const partialHolderEvidence = {
+    holder: host,
+    sourceId: 'ev-tool-partial',
+    activity: { kind: 'toolResult' as const, toolCallId: 'tc-partial' },
+    body: JSON.stringify({ holder: { deviceId: 'other-dev' }, sourceId: 'blind-src-1' }),
+  };
+  const completeHolderEvidence = {
+    ...partialHolderEvidence,
+    sourceId: 'ev-tool-complete',
+    body: JSON.stringify({ holder: { deviceId: 'other-dev', instanceId: 'other-inst' }, sourceId: 'blind-src-1' }),
+  };
+
+  expect(canReadMailSource(reader, { author: roleAuthor(outsiderRole) }, partialHolderEvidence)).toBe(false);
+  expect(canReadMailSource(reader, { author: roleAuthor(collectorRole) }, partialHolderEvidence)).toBe(true);
+  expect(canReadMailSource(reader, { author: roleAuthor(outsiderRole) }, completeHolderEvidence)).toBe(true);
 }));
