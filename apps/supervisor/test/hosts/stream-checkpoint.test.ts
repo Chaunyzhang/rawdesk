@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { replayCheckpoint } from '../../src/peer-streams.js';
-import { originalRound } from '../stage-3/task-17/fixture.js';
+import { originalRound } from '../support/original-round.js';
 
 it('replays the bound disk outbox in usage then terminal order', async () => {
   const root = await mkdtemp(join(tmpdir(), 'rd-checkpoint20-'));

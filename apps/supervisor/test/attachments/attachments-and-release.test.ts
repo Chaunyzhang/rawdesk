@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { peerCommandKey, peerOutboxKey } from '@rawdesk/contracts/devices';
-import { A, B, all, completePeerLetter, finishLetter, peer, peerSendReleased, row, sites, wire, written } from '../stage-3/task-3g-14/fixture.js';
+import { A, B, all, completePeerLetter, finishLetter, peer, peerSendReleased, row, sites, wire, written } from '../support/peer-letters-fixture.js';
 
 it('releases the sent letter only after the processed acknowledgement and a ready attachment, and refuses conflicting reports without writes', async () => {
   const root = mkdtempSync(join(tmpdir(), 'rd-g14-release-'));

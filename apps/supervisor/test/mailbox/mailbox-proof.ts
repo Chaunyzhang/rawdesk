@@ -1,7 +1,7 @@
-import { firstWorldPage, idleDeliveries } from '../../stage-3/slice-i14/performance.js';
+import { firstWorldPage, idleDeliveries } from '../performance/first-page-and-delivery.js';
 import { controlClockMs } from '@rawdesk/diagnostics/control-timing';
 import { mailboxPlatform } from './mailbox-platform.js';
-import { cachedProgram, proxyName } from '../../stage-3/slice-7/approval-programs.js';
+import { cachedProgram, proxyName } from '../support/approval-programs.js';
 import { execFile, execFileSync, fork, type ChildProcess } from 'node:child_process';
 import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import { once } from 'node:events';
@@ -15,24 +15,24 @@ import type { FrameHeader } from '@rawdesk/contracts/driver';
 import type { InboxItem } from '@rawdesk/contracts/owner';
 import { promisify } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { proveWakeups, proveWaitRecovery } from '../../mailbox/wakeups.js';
+import { proveWakeups, proveWaitRecovery } from './wakeups.js';
 import { macOSLayout, type WorldAddress, type RoleAddress, type WorkspaceRef } from '@rawdesk/contracts/base';
 import { engineAt, listenLocal, localIpcPath, socketDirectory } from '@rawdesk/device-transport/local';
 import { expect, it, vi } from 'vitest';
-import { canonicalOwnerJSON, challengeRequest } from '../../../../../packages/command-runtime/src/owner-authorize.js';
-import { deviceInventoryRoot, inventoryKey } from '../../../src/inventory.js';
-import { hostTrees } from '../../../src/host-trees.js';
-import { proveAccountAdmission, provePlacement, proveVendorRecovery } from '../../mailbox/placement.js';
-import { reapFixtureProcesses, recordFixtureProcess, witnessFixtureFamily } from '../../hosts/fixture-processes.js';
-import { dispatchControls, hostDispatch } from '../../../src/host-dispatch.js';
-import { launchMessages, reportMessages } from '../../../src/host-messages.js';
-import { hostSessions, type Host } from '../../../src/host-session.js';
-import { hostTools } from '../../../src/host-tools.js';
+import { canonicalOwnerJSON, challengeRequest } from '../../../../packages/command-runtime/src/owner-authorize.js';
+import { deviceInventoryRoot, inventoryKey } from '../../src/inventory.js';
+import { hostTrees } from '../../src/host-trees.js';
+import { proveAccountAdmission, provePlacement, proveVendorRecovery } from './placement.js';
+import { reapFixtureProcesses, recordFixtureProcess, witnessFixtureFamily } from '../hosts/fixture-processes.js';
+import { dispatchControls, hostDispatch } from '../../src/host-dispatch.js';
+import { launchMessages, reportMessages } from '../../src/host-messages.js';
+import { hostSessions, type Host } from '../../src/host-session.js';
+import { hostTools } from '../../src/host-tools.js';
 import { resolveGitTools } from '@rawdesk/system-integrations/git/resolve';
 
 const spawnedTrees = vi.hoisted(() => new Map<string, Map<ChildProcess, Promise<void>>>());
 
-const fixtureRoot = fileURLToPath(new URL('../../../../../', import.meta.url));
+const fixtureRoot = fileURLToPath(new URL('../../../..', import.meta.url));
 
 // Keep the test peer and timing probe fixed while executing the selected build.
 async function timingSupervisor(root: string) {
@@ -483,7 +483,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
     if (!engine || engine.exitCode !== null || engine.signalCode !== null) return;
     const stoppingEngine = engine;
     const done = once(stoppingEngine, 'exit');
-    const force = setTimeout(() => stoppingEngine.kill('SIGKILL'), 5_000);
+    const force = setTimeout(() => stoppingEngine.kill('SIGKILL'), 5_000); // test-rules: allow 收尾兜底：子进程到点不退才强杀，不判测试成败
     try {
       stoppingEngine.kill();
       await wait('engine exit', done);
@@ -505,7 +505,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
     const program = chain ? 'apps/supervisor/test/delivery/chain-vendor.cjs'
       : scenario === 'claude-account' ? 'apps/supervisor/test/mailbox/claude-account.cjs'
       : ['waiting-tool','claude-child'].includes(scenario) ? 'apps/supervisor/test/mailbox/background.cjs'
-      : driver === 'claude' ? 'apps/supervisor/test/s1fix/fixture-cli.cjs' : 'apps/supervisor/test/stage-2/task-wire/vendor.cjs';
+      : driver === 'claude' ? 'apps/supervisor/test/support/fixture-cli.cjs' : 'apps/supervisor/test/support/wire-vendor.cjs';
     installed(vendorScript, exercise?.program ?? join(fixtureRoot, program));
     const installNative = (source: string, target: string) =>
       process.platform === 'win32' ? copyFileSync(source, target) : symlinkSync(source, target);
@@ -547,7 +547,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
       for (const kind of ['codex','agy','claude']) {
         const dir = join(root, kind);
         mkdirSync(dir);
-        installed(kind, join(checkout, kind === 'claude' ? 'apps/supervisor/test/s1fix/fixture-cli.cjs' : 'apps/supervisor/test/stage-2/task-wire/vendor.cjs'));
+        installed(kind, join(checkout, kind === 'claude' ? 'apps/supervisor/test/support/fixture-cli.cjs' : 'apps/supervisor/test/support/wire-vendor.cjs'));
         accounts[kind] = { ...profile, driverId: kind, executable: join(bin, kind), configDir: dir,
           contextCapacity: { model: 'fixture-model', contextTokens: 1000000, outputReserveTokens: 100, estimateMarginTokens: 100 },
           ...(kind === 'agy' && { sharedRoot: dir }), ...(kind === 'claude' && { driverVersion: claudeDriverVersion }) };
@@ -565,7 +565,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
         const hash = createHash('sha256').update(JSON.stringify(['node', world.worldId, presetObjectId(world.worldId, 'node', 'business'), local.deviceId, local.instanceId, ref])).digest('hex');
         sourceEnvironment['RAWDESK_CREDENTIAL_' + hash] = 'fixture-' + ref;
       }
-      engine = fork(engineEntry, ['--instance=' + local.instanceId], { cwd: root, execArgv: timing ? ['--require', join(fixtureRoot, 'apps/supervisor/test/stage-3/slice-i14/profile.cjs')] : scenario === 'wakeups' ? ['--require', clockModule] : [],
+      engine = fork(engineEntry, ['--instance=' + local.instanceId], { cwd: root, execArgv: timing ? ['--require', join(fixtureRoot, 'apps/supervisor/test/performance/engine-profile.cjs')] : scenario === 'wakeups' ? ['--require', clockModule] : [],
         env: { PATH: process.env.PATH, HOME: root, RAWDESK_EXECUTION_LINK: key, ...sourceEnvironment,
           ...(process.platform === 'win32' && { USERPROFILE: root, LOCALAPPDATA: join(root, 'AppData', 'Local'),
             APPDATA: join(root, 'AppData', 'Roaming'), SystemRoot: process.env.SystemRoot, ComSpec: process.env.ComSpec, TEMP: tmpdir(), TMP: tmpdir() }) },
@@ -1195,7 +1195,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
           if (!child.pid) return; // A failed spawn never owned a process to reap.
           if (child.exitCode !== null || child.signalCode !== null) return exited;
           child.kill();
-          const force = setTimeout(() => child.kill('SIGKILL'), 1500);
+          const force = setTimeout(() => child.kill('SIGKILL'), 1500); // test-rules: allow 收尾兜底：子进程到点不退才强杀，不判测试成败
           try { await exited; } finally { clearTimeout(force); }
         }));
       }

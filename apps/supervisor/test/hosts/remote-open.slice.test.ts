@@ -1,4 +1,4 @@
-import { installApprovalPrograms } from '../stage-3/slice-7/approval-programs.js';
+import { installApprovalPrograms } from '../support/approval-programs.js';
 import type { ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -22,7 +22,7 @@ import { createLanNode } from '@rawdesk/device-transport/lan';
 import { localIpcPath, socketDirectory } from '@rawdesk/device-transport/local';
 import { readProcessSnapshot, sameProcess } from '@rawdesk/process-platform/process-identity';
 import { snapshotReader, type WorldRead } from '@rawdesk/sqlite-store/read-worker';
-import { identity, trust } from '../stage-3/task-17/lan-fixture.js';
+import { identity, trust } from '../support/lan-fixture.js';
 import { challengeTree } from '../../src/control.js';
 import { HostPool } from '../../src/host-pool.js';
 import { readInventory } from '../../src/inventory.js';
@@ -415,7 +415,7 @@ async function withRemoteHarness(scenario: Scenario, run: (h: {
     writeFileSync(join(bin, 'driver-host.js'), 'import(' + JSON.stringify(pathToFileURL(join(checkout, 'apps/driver-host/target/src/main.js')).href) + ');');
     const wrapped = process.platform === 'win32' && scenario !== 'claude-js';
     const executable = join(bin, scenario === 'claude-js' ? 'cli.js' : wrapped ? 'vendor.exe' : 'vendor');
-    const vendorSource = join(checkout, 'apps/supervisor/test', claude ? 'mailbox/claude-account.cjs' : 'stage-2/task-wire/vendor.cjs');
+    const vendorSource = join(checkout, 'apps/supervisor/test', claude ? 'mailbox/claude-account.cjs' : 'support/wire-vendor.cjs');
     writeFileSync(wrapped ? join(bin, 'vendor.cjs') : executable, '#!' + process.execPath + '\n' + readFileSync(vendorSource, 'utf8'), { mode: 0o700 });
     const driverVersion = claude ? createRequire(join(checkout, 'apps/driver-host/package.json'))('@rawdesk/driver-claude/sdk').claudeDriverVersion : 'observed-1';
     writeFileSync(join(execRoot, 'workspace-roots.json'), JSON.stringify([{ ownerDeviceId: execution.deviceId, rootId: 'builds', localPath: cwd }]));

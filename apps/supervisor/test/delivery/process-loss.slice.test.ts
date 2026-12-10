@@ -8,7 +8,7 @@ import { expect, it } from 'vitest';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { readProcessSnapshot } from '@rawdesk/process-platform/process-identity';
-import { installApprovalPrograms } from '../stage-3/slice-7/approval-programs.js';
+import { installApprovalPrograms } from '../support/approval-programs.js';
 import { load, local, prepareLocal, rows, type Transaction } from './world-round-fixture.js';
 const [{ confirmTree, consumeOpenPermit }, { reconcileInterruptedOpens }, { worldCommit }, { roundWriterActions }] =
   await Promise.all(['apps/engine/src/execution/dispatch.ts', 'apps/engine/src/execution/round-admission.ts',

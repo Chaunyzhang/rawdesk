@@ -147,7 +147,7 @@ export async function openPressureGroup({ trees: size, hotPercent }, { recyclePr
   async function stopEngine() {
     if (engine && engine.exitCode === null && !engine.signalCode) {
       const dead = once(engine, 'exit');
-      const force = setTimeout(() => engine.kill('SIGKILL'), 5000);
+      const force = setTimeout(() => engine.kill('SIGKILL'), 5000); // test-rules: allow 收尾兜底：子进程到点不退才强杀，不判测试成败
       try { engine.kill(); await bounded(dead, 'engine exit PID ' + engine.pid, 10000); } finally { clearTimeout(force); }
     }
     rmSync(join(sockets, macOSLayout.engineSocket(launch)), { force: true });
@@ -179,11 +179,10 @@ export async function openPressureGroup({ trees: size, hotPercent }, { recyclePr
     process.off('disconnect', abandoned);
     draining = true;
     lateOpened.resolve();
-    let timer;
     const pendingMoves = new Set([...hosts.values()].map(host => host.tree.launchId));
     const moves = Promise.all([...hosts.values()].map(async host => {
       await host.vendor?.beforeOpen();
-      pendingMoves.delete(host.tree.launchId); timer?.refresh();
+      pendingMoves.delete(host.tree.launchId);
     }));
     const engineLive = () => engine?.exitCode === null && !engine.signalCode;
     async function drain() {
@@ -202,11 +201,8 @@ export async function openPressureGroup({ trees: size, hotPercent }, { recyclePr
     }
     let drained = false;
     try {
-      drained = await Promise.race([drain(), new Promise((_, reject) => {
-        timer = setTimeout(() => reject(Error('Fixture handoffs stopped making progress before shutdown ' + [...pendingMoves])), 30000);
-      })]);
+      drained = await drain();
     } finally {
-      clearTimeout(timer); timer = undefined;
       closing = true;
       server?.close();
       const owned = [...hosts.values()];

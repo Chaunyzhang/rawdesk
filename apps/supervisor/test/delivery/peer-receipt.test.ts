@@ -5,7 +5,7 @@ import { expect, it, vi } from 'vitest';
 import { officialPeerHost } from '../../src/peer-host.js';
 import { peerExecutor } from '../../src/peer-executor.js';
 import { publishRecord, readRecord, saveEntry } from '../../src/inventory.js';
-import { originalRound } from '../stage-3/task-17/fixture.js';
+import { originalRound } from '../support/original-round.js';
 
 vi.mock(import('@rawdesk/process-platform/process-identity'), async original => ({
   ...await original(), bootId: async () => 'executor-boot',

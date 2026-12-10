@@ -23,7 +23,7 @@ const load = (file: string) => import(pathToFileURL(join(checkout, file)).href);
 const run = promisify(execFile);
 
 it('selects each discovered Agent, opens its official login, rescans and admits the waiting message', async () => {
-  const { fakeAgent, reapProbes } = await load('apps/supervisor/test/slice-i7/fake-agent.ts');
+  const { fakeAgent, reapProbes } = await load('apps/supervisor/test/support/fake-agent.ts');
   const directory = realpathSync(mkdtempSync(join(tmpdir(), 'rawdesk-i17-agents-')));
   const root = join(directory, 'instances', host.instanceId);
   mkdirSync(root, { recursive: true });

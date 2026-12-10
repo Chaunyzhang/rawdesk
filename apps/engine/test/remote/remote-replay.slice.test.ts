@@ -87,7 +87,7 @@ it.each(['network', 'writer', 'interrupt', 'handshake-exit', 'tree-interrupt'])(
   const checkout = fileURLToPath(new URL('../../../../', import.meta.url));
   const load = (path: string) => import(pathToFileURL(join(checkout, 'apps/supervisor', path)).href);
   const [{ peerRoundRoute }, { identity, trust }, { readInventory }] = await Promise.all([
-    'src/peer-round-route.ts', 'test/stage-3/task-17/lan-fixture.ts', 'src/inventory.ts'].map(load));
+    'src/peer-round-route.ts', 'test/support/lan-fixture.ts', 'src/inventory.ts'].map(load));
   const root = mkdtempSync(join(tmpdir(), 'rd-replay20-')), hostRoot = join(root, 'world-device', 'instances', 'instance'), execRoot = join(root, 'executor-device', 'instances', 'blue');
   const bin = join(execRoot, 'bin'), cwd = join(execRoot, 'workspace'), configDir = join(execRoot, 'profile');
   const local = { deviceId: world.deviceId, instanceId: world.instanceId }, execution = { deviceId: 'worker', instanceId: 'blue' };
@@ -161,7 +161,7 @@ it.each(['network', 'writer', 'interrupt', 'handshake-exit', 'tree-interrupt'])(
   const watchers = new Set<FSWatcher>();
   try {
     const source = join(checkout, 'apps/supervisor/test/stage-2/task-wire');
-    const { installApprovalPrograms } = await load('test/stage-3/slice-7/approval-programs.ts');
+    const { installApprovalPrograms } = await load('test/support/approval-programs.ts');
     installApprovalPrograms(checkout, bin);
     writeFileSync(join(bin, 'driver-host.js'), 'import(' + JSON.stringify(pathToFileURL(join(checkout, 'apps/driver-host/target/src/main.js')).href) + ');');
     const windows = process.platform === 'win32';

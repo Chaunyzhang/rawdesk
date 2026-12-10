@@ -8,7 +8,7 @@ import { localIpcPath, socketDirectory } from '@rawdesk/device-transport/local';
 import { nativeProgram } from '@rawdesk/process-platform/process-identity';
 import { peerExecutor } from '../../src/peer-executor.js';
 import { officialPeerHost } from '../../src/peer-host.js';
-import { originalRound } from '../stage-3/task-17/fixture.js';
+import { originalRound } from '../support/original-round.js';
 
 const launchState = vi.hoisted(() => ({
   scriptEntryWithNode: true,

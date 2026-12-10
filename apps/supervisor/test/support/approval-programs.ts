@@ -1,7 +1,7 @@
 import { copyFileSync } from 'node:fs';
 import { join } from 'node:path';
 // @ts-expect-error The build script is plain ESM.
-import { testFixture } from '../../../../../scripts/build.mjs';
+import { testFixture } from '../../../../scripts/build.mjs';
 
 export type ApprovalProgramName =
   | 'process-identity'

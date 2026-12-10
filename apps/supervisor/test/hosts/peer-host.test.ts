@@ -7,7 +7,7 @@ import { executionDigest, type ExecutionIntent } from '@rawdesk/contracts/harnes
 import { officialPeerHost } from '../../src/peer-host.js';
 import { peerDecisions } from '../../src/peer-decisions.js';
 import type { Host } from '../../src/host-session.js';
-import { originalRound } from '../stage-3/task-17/fixture.js';
+import { originalRound } from '../support/original-round.js';
 
 it('routes interventions on the current generation and binds permission replies to the original one', async () => {
   const { frame: { launch, inputs }, link } = originalRound();

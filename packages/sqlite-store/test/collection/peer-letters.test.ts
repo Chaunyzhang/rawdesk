@@ -8,7 +8,7 @@ import { census, changed, tables } from './fixture.js';
 
 const load = (path: string) => import(new URL('../../../../' + path, import.meta.url).href);
 const [{ sites, consumeLetters, all, row, A, B, wire, peer }, { letterCompletion }] = await Promise.all([
-  'apps/supervisor/test/stage-3/task-3g-14/fixture.ts', 'apps/engine/src/runtime/final-collection.ts'].map(load));
+  'apps/supervisor/test/support/peer-letters-fixture.ts', 'apps/engine/src/runtime/final-collection.ts'].map(load));
 
 type Site = { db: DatabaseSync; world: typeof A; writer: unknown; owner: unknown; [key: string]: any };
 const complete = (site: Site) => {

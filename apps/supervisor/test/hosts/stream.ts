@@ -6,7 +6,7 @@ import type { ActivityUpdate, ConversationUpdate } from '@rawdesk/contracts/base
 import type { DeliveryStatus } from '@rawdesk/contracts/intervention';
 import { expect, it } from 'vitest';
 import { waitForFile as waitForFileCondition } from './watch-file.js';
-import { runMailbox } from '../stage-2/task-wire/mailbox-proof.js';
+import { runMailbox } from '../mailbox/mailbox-proof.js';
 
 const waitForFile = (filePath: string, label: string, timeoutMs = 8000) =>
   waitForFileCondition(filePath, () => (existsSync(filePath) ? true : undefined), label, timeoutMs);

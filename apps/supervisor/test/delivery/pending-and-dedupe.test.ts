@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import type { WorldAddress } from '@rawdesk/contracts/base';
 import { peerCommandKey, peerParamsDigest, type PeerMailEnvelope } from '@rawdesk/contracts/devices';
-import { A, B, all, finishLetter, peer, row, sites, wire, written, type Site } from '../stage-3/task-3g-14/fixture.js';
+import { A, B, all, finishLetter, peer, row, sites, wire, written, type Site } from '../support/peer-letters-fixture.js';
 
 const load = (path: string) => import(new URL('../../../../' + path, import.meta.url).href);
 const [{ trustRef }, { registerSessionToken, sessionCaller }, { put }] = await Promise.all(['packages/domains/privacy/src/device-trust.ts',

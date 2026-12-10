@@ -52,7 +52,7 @@ function loadModules() {
       'apps/supervisor/src/start.ts',
       'apps/supervisor/src/runtime/artifact-digest.ts',
       'apps/supervisor/src/runtime/launcher.ts',
-      'apps/supervisor/test/stage-3/slice-7/approval-programs.ts',
+      'apps/supervisor/test/support/approval-programs.ts',
       'apps/supervisor/src/inventory.ts',
     ].map(load));
     const { runOwnerCli } = createRequire(join(checkout, 'apps/cli/package.json'))('./target/src/owner.js');

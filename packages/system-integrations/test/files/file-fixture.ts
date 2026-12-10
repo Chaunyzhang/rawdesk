@@ -22,7 +22,7 @@ beforeAll(async () => {
   if (process.platform !== 'darwin') return;
   mkdirSync(join(versionRoot, 'bin'));
   const repo = fileURLToPath(new URL('../../../../', import.meta.url));
-  const { cachedProgram } = await import(pathToFileURL(join(repo, 'apps/supervisor/test/stage-3/slice-7/approval-programs.ts')).href);
+  const { cachedProgram } = await import(pathToFileURL(join(repo, 'apps/supervisor/test/support/approval-programs.ts')).href);
   copyFileSync(cachedProgram(repo, 'rawdesk-file-publish'), join(versionRoot, 'bin/rawdesk-file-publish'));
 });
 afterAll(() => rmSync(versionRoot, { recursive: true, force: true }));

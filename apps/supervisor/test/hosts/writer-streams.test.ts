@@ -6,7 +6,7 @@ import { expect, it, vi } from 'vitest';
 import type { WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { inventoryKey, publishRecord, saveEntry } from '../../src/inventory.js';
 import { peerRoundRoute } from '../../src/peer-round-route.js';
-import { originalRound } from '../stage-3/task-17/fixture.js';
+import { originalRound } from '../support/original-round.js';
 
 vi.mock(import('@rawdesk/process-platform/process-identity'), async original => ({
   ...await original(),

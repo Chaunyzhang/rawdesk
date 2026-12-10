@@ -1,5 +1,5 @@
 import { subscriptionDirectory } from '../../src/cold-start.js';
-import { fakeAgent, reapProbes } from '../slice-i7/fake-agent.js';
+import { fakeAgent, reapProbes } from '../support/fake-agent.js';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, watch, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

@@ -10,7 +10,7 @@ import { peerArtifactRoutes, withArtifactRoutes } from '../../src/peer-artifacts
 import { peerMailRoutes } from '../../src/peer-mail.js';
 import { startPairing } from '../../src/pairing.js';
 import type { WriterCall } from '../../src/runtime/engine-control.js';
-import { identity } from '../stage-3/task-17/lan-fixture.js';
+import { identity } from '../support/lan-fixture.js';
 
 export function worldKeys({ worldId, ...address }: WorldAddress) {
   const keys = identity();

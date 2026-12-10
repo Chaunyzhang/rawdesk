@@ -7,7 +7,7 @@ import type { WorldAddress, WorkspaceRef } from '@rawdesk/contracts/base';
 import type { WakeStatus } from '@rawdesk/contracts/collaboration';
 import type { Host } from '../../src/host-session.js';
 import { expect } from 'vitest';
-import { mailboxCompanyIds } from '../stage-2/task-wire/mailbox-proof.js';
+import { mailboxCompanyIds } from './mailbox-proof.js';
 
 type WaitUntil = <T>(label: string, check: () => T | Promise<T>, options?: { files?: string[]; timeoutMs?: number }) => Promise<T>;
 

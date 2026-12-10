@@ -31,7 +31,7 @@ let modulesPromise: Promise<{
 function loadModules() {
   return modulesPromise ??= (async () => {
     const [{ peerRoundRoute }, { identity, trust }, { readInventory }, { installApprovalPrograms }] = await Promise.all([
-      'src/peer-round-route.ts', 'test/stage-3/task-17/lan-fixture.ts', 'src/inventory.ts', 'test/stage-3/slice-7/approval-programs.ts'].map(load));
+      'src/peer-round-route.ts', 'test/support/lan-fixture.ts', 'src/inventory.ts', 'test/support/approval-programs.ts'].map(load));
     return { peerRoundRoute, identity, trust, readInventory, installApprovalPrograms };
   })();
 }

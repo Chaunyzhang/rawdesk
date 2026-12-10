@@ -623,17 +623,13 @@ function collectChangedTargets(base) {
   return { targets, addedLinesByFile };
 }
 
-function runChanged(base, strictDirs) {
+function runChanged(base) {
   const started = performance.now();
   const { targets, addedLinesByFile } = collectChangedTargets(base);
   const errors = [];
-  const warnings = [];
 
   for (const [file, info] of [...targets.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
-    if (info.checkDir && TASK_DIR_RE.test(file)) {
-      if (strictDirs) errors.push(`${file} · ${RULES.taskDir}`);
-      else warnings.push(`告警 · ${file} · ${RULES.taskDir}`);
-    }
+    if (info.checkDir && TASK_DIR_RE.test(file)) errors.push(`${file} · ${RULES.taskDir}`);
     let lineFilter = null;
     if (!info.isNew) {
       lineFilter = addedLinesByFile.get(file);
@@ -647,9 +643,8 @@ function runChanged(base, strictDirs) {
   }
 
   for (const line of errors) console.log(line);
-  for (const line of warnings) console.log(line);
   const elapsedMs = Math.round(performance.now() - started);
-  console.log(`test-rules: ${errors.length} 个报错，${warnings.length} 个告警（检查 ${targets.size} 个文件，${elapsedMs} ms）`);
+  console.log(`test-rules: ${errors.length} 个报错（检查 ${targets.size} 个文件，${elapsedMs} ms）`);
   return errors.length > 0 ? 1 : 0;
 }
 
@@ -688,15 +683,14 @@ function main() {
     options: {
       changed: { type: 'string' },
       all: { type: 'boolean' },
-      'strict-dirs': { type: 'boolean' },
     },
     strict: true,
   });
   if (Number(values.changed !== undefined) + Number(Boolean(values.all)) !== 1) {
-    throw Error('用法：node scripts/test-rules.mjs --changed <基线提交> [--strict-dirs] 或 --all');
+    throw Error('用法：node scripts/test-rules.mjs --changed <基线提交> 或 --all');
   }
   if (values.all) return runAll();
-  return runChanged(values.changed, Boolean(values['strict-dirs']));
+  return runChanged(values.changed);
 }
 
 if (import.meta.main) {

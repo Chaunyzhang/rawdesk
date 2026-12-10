@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import type { RoleAddress } from '@rawdesk/contracts/base';
 import type { InboxSnapshot } from '@rawdesk/contracts/owner';
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import { runMailbox } from '../stage-2/task-wire/mailbox-proof.js';
+import { runMailbox } from '../mailbox/mailbox-proof.js';
 
 const program = fileURLToPath(new URL('./adopt-vendor.cjs', import.meta.url));
 const macTest = it.runIf(process.platform === 'darwin');

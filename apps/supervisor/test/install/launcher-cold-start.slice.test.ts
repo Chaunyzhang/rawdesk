@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { testEnvironment } from '../../../../packages/system-integrations/test/test-environment.mjs';
 import { versionDirectory } from '../../src/runtime/launcher.js';
-import { cachedProgram } from '../stage-3/slice-7/approval-programs.js';
+import { cachedProgram } from '../support/approval-programs.js';
 
 const repo = resolve(fileURLToPath(new URL('../../../..', import.meta.url)));
 

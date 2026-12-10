@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { crc32 } from 'node:zlib';
 import { it, expect, onTestFinished } from 'vitest';
-import { originalRound } from '../stage-3/task-17/fixture.js';
+import { originalRound } from '../support/original-round.js';
 import { peerStreams } from '../../src/peer-streams.js';
 import type { RemoteStreamSegment } from '@rawdesk/contracts/tree';
 

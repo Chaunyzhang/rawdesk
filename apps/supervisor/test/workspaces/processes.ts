@@ -55,7 +55,7 @@ export async function stopChild(child: ChildProcess, exited: Promise<unknown>, s
     if (child.exitCode !== null || child.signalCode !== null) return;
     let timer: NodeJS.Timeout | undefined;
     try {
-      const grace = new Promise<void>(resolve => { timer = setTimeout(resolve, 1500); });
+      const grace = new Promise<void>(resolve => { timer = setTimeout(resolve, 1500); }); // test-rules: allow 收尾兜底：子进程到点不退才强杀，不判测试成败
       if (child.connected) stop();
       await Promise.race([exited, grace]);
     } finally { clearTimeout(timer); }

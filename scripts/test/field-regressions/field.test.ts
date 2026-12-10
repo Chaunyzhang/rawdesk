@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { branchOwner, budgetFailures, budgets, catalogDir, checkFieldResults, inspectCatalog,
-  initial } from '../../../test-field-regressions.mjs';
-import { selectProjects } from '../../../test-common.mjs';
+  initial } from '../../test-field-regressions.mjs';
+import { selectProjects } from '../../test-common.mjs';
 
 // Model the first delivery so later promotions do not invalidate these gate tests.
 const rows = Object.entries(initial).flatMap(([status, ids]) => ids.split(' ').map(id => ({
@@ -30,8 +30,8 @@ it('selects workspace tests for product inputs when the gate itself also changes
     { name: 'other', dir: 'packages/other', dependencies: {} },
   ];
   const gate = ['scripts/test.mjs', 'scripts/test-common.mjs', 'scripts/test-field-regressions.mjs',
-    'scripts/test/stage-3/task-3f-03/field.test.ts', 'scripts/test/slice-3f-03/field-probe.mjs',
-    'scripts/test/slice-3f-03/gate.slice.test.ts'];
+    'scripts/test/field-regressions/field.test.ts', 'scripts/test/field-regressions/field-probe.mjs',
+    'scripts/test/field-regressions/gate.slice.test.ts'];
   const selected = (...files: string[]) => [...selectProjects([...gate, ...files], workspace).keys()].sort();
   expect(selected()).toEqual([]);
   expect(selected('packages/provider/src/index.ts')).toEqual(['packages/consumer', 'packages/provider']);

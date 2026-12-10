@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { expect, it, vi } from 'vitest';
 import { localIpcPath, socketDirectory } from '@rawdesk/device-transport/local';
-import { originalRound } from '../stage-3/task-17/fixture.js';
+import { originalRound } from '../support/original-round.js';
 import { peerStreams } from '../../src/peer-streams.js';
 
 it('performs the final drain after an in-flight background seal loses its reply', async () => {

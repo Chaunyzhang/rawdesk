@@ -9,7 +9,7 @@ import { createLanNode, type LanPorts } from '@rawdesk/device-transport/lan';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { peerMailRoutes } from '../../src/peer-mail.js';
-import { identity } from '../stage-3/task-17/lan-fixture.js';
+import { identity } from '../support/lan-fixture.js';
 import { load, rows, type Transaction } from './world-round-fixture.js';
 
 const [{ A, B, pairPorts, proofWorld, editor }, { letters }, { assignOccupant }, { prepareMailWake },

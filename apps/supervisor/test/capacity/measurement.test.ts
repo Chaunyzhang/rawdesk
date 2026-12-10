@@ -8,7 +8,7 @@ import { readChildStopMeasurement } from '../../src/host-session.js';
 import { executorBuildVerifier, versionDirectory } from '../../src/runtime/launcher.js';
 import { artifactDigest } from '../../src/runtime/artifact-digest.js';
 import { withRoot } from '../install/install-root.js';
-import { originalRound } from '../stage-3/task-17/fixture.js';
+import { originalRound } from '../support/original-round.js';
 
 it('accepts only the signed measured payload of the exact executor, world, runtime and session', () => withRoot(async root => {
   const { frame: { launch }, link } = originalRound();

@@ -14,9 +14,9 @@ import { getValidator } from '@rawdesk/contracts/tree/validate';
 import type { RoundRef } from '@rawdesk/contracts/round';
 import { localIpcPath, socketDirectory } from '@rawdesk/device-transport/local';
 import { readProcessSnapshot, sameProcess } from '@rawdesk/process-platform/process-identity';
-import { hostSystemEnvironment } from '../../../src/host-platform.js';
-import { challengeTree, replyHeader, type PressureBoundary } from '../../../src/control.js';
-import { cachedProgram, proxyName } from '../slice-7/approval-programs.js';
+import { hostSystemEnvironment } from '../../src/host-platform.js';
+import { challengeTree, replyHeader, type PressureBoundary } from '../../src/control.js';
+import { cachedProgram, proxyName } from '../support/approval-programs.js';
 
 const vendor = `
 const { createInterface } = require('node:readline');

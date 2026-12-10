@@ -1,5 +1,5 @@
 import { it } from 'vitest';
-import { proveMailbox } from '../stage-2/task-wire/mailbox-proof.js';
+import { proveMailbox } from '../mailbox/mailbox-proof.js';
 
 // Stage-2 shipped on macOS. The mailbox fixture uses the Darwin sampler and Unix-domain sockets.
 const macTest = process.platform === 'darwin' ? it : it.skip;

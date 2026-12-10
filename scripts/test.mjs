@@ -42,7 +42,7 @@ function workspaceProjects() {
     }).filter(p => p.dir);
 }
 
-const localProof = 'scripts/test/stage-3/task-3f-03/field.test.ts';
+const localProof = 'scripts/test/field-regressions/field.test.ts';
 const portable = path => relative(root, path).split(sep).join('/');
 
 function parseProofArgs(proofValues) {
@@ -390,7 +390,7 @@ async function main() {
   if (full) buildTestFixtures();
   if (!stage && !common) for (const [program, args] of commonChecks) run(program, args);
   const include = stage ? projects.map(dir => portable(dir) + '/test/' + stageTests)
-    : common ? [...commonTests, localProof] : [...projects.map(dir => pattern(portable(dir))), localProof, 'scripts/test/slice-3f-03/*.slice.test.ts'];
+    : common ? [...commonTests, localProof] : [...projects.map(dir => pattern(portable(dir))), localProof, 'scripts/test/field-regressions/*.slice.test.ts'];
   const exclude = [...configDefaults.exclude, ...(stage ? [] : [stageTests])];
   const vitest = options => startVitest('test', [], { root, run: true, watch: false, ...options });
   let checkError;
@@ -402,7 +402,7 @@ async function main() {
     await vitest({ include, exclude: [...exclude, sliceTests, '**/slice-*/**'] });
     await vitest({ include: [...projects.flatMap(dir => [portable(dir) + '/test/' + sliceTests,
       portable(dir) + '/test/**/slice-*/**/*.{test,spec}.{ts,tsx}']),
-      'scripts/test/slice-3f-03/*.slice.test.ts'], exclude, maxWorkers: 2 });
+      'scripts/test/field-regressions/*.slice.test.ts'], exclude, maxWorkers: 2 });
   } else await vitest({ include, exclude });
   if (checks) {
     await checks;

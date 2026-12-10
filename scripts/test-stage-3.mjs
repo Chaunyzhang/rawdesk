@@ -11,7 +11,7 @@ import { platformLayout } from '@rawdesk/contracts/base';
 import { setStage3Environment } from './stage-3-environment.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const stage = 'apps/supervisor/test/stage-3/';
+const stage = 'apps/supervisor/test/';
 const trees = stage + 'acceptance/trees.stage.test.ts';
 const attachment = stage + 'acceptance/attachment.stage.test.ts';
 const usage = [

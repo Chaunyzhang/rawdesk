@@ -10,7 +10,7 @@
     "name": "first-page and idle-delivery work bounds > creates a world and serves the five initial reads with bounded SQLite work and minimal schema closure"
   },
   "assertion": "验证 organization.json 校验闭包不含 harness.json，且新建世界与首页五读按有界语句数和零历史表扫描完成，毫秒仅记录不设限。",
-  "d": "多进程切片（apps/supervisor/test/stage-3/slice-i14/performance.slice.test.ts），验证真实进程建世界与首页五读完备、只读查询计划无全表扫描，毫秒仅记录。",
+  "d": "多进程切片（apps/supervisor/test/performance/first-page-and-delivery.slice.test.ts），验证真实进程建世界与首页五读完备、只读查询计划无全表扫描，毫秒仅记录。",
   "f": {
     "status": "待原现场核验",
     "evidence": null,

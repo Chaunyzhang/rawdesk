@@ -7,7 +7,7 @@ import type { ControlReadings, DeliveryStatus } from '@rawdesk/contracts/interve
 import type { OccupancyStatus } from '@rawdesk/contracts/work';
 import { expect, it } from 'vitest';
 import { waitForFile } from '../hosts/watch-file.js';
-import { runMailbox } from '../stage-2/task-wire/mailbox-proof.js';
+import { runMailbox } from './mailbox-proof.js';
 
 function waitForVendorInput(filePath: string, timeoutMs = 8000): Promise<{ id: string; body: string }[]> {
   return waitForFile(filePath, () => {

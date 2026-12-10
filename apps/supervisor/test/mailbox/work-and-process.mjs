@@ -61,7 +61,7 @@ async function runProcessProof(scenario) {
         else process.exitCode = 1;
       `, { mode: 0o700 });
     }
-    writeFileSync(executable, '#!' + process.execPath + '\n' + readFileSync(new URL('../s1fix/fixture-cli.cjs', import.meta.url)), { mode: 0o700 });
+    writeFileSync(executable, '#!' + process.execPath + '\n' + readFileSync(new URL('../support/fixture-cli.cjs', import.meta.url)), { mode: 0o700 });
     const git = (...args) => execFileSync('/usr/bin/git', args, { cwd: workspace, env, encoding: 'utf8' }).trim();
     git('init', '-q');
     git('-c', 'user.name=Fixture', '-c', 'user.email=local@example.invalid', 'commit', '--allow-empty', '-qm', 'initial tree');

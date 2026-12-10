@@ -3,23 +3,22 @@ import { existsSync, readFileSync, renameSync, watch, writeFileSync } from 'node
 import { dirname, join } from 'node:path';
 import { expect, it } from 'vitest';
 import type { WorldAddress, RoleAddress } from '@rawdesk/contracts/base';
-import { proveWorldChain } from '../stage-2/task-wire/mailbox-proof.js';
+import { proveWorldChain } from '../mailbox/mailbox-proof.js';
 
 type Letter = { messageId: string; body: string };
 const letter = (body: string): Letter => ({ messageId: randomUUID(), body });
 
-async function observe<T>(file: string, label: string, read: () => T | undefined): Promise<T> {
+async function observe<T>(file: string, _waitingFor: string, read: () => T | undefined): Promise<T> {
   let changed = Promise.withResolvers<void>();
   const progress = () => { changed.resolve(); changed = Promise.withResolvers<void>(); };
   const watcher = watch(dirname(file), { persistent: false }, progress);
-  const timer = setTimeout(() => changed.reject(Error(label)), 6500);
   try {
     for (;;) {
       const value = read();
       if (value !== undefined) return value;
       await changed.promise;
     }
-  } finally { clearTimeout(timer); watcher.close(); }
+  } finally { watcher.close(); }
 }
 
 it('runs a new business from the owner through RAW, PM and a temporary worker and back with explicit Agent', async () => {

@@ -6,10 +6,10 @@ import { parseArgs } from 'node:util';
 import { registerSegment, segmentArchiver } from '@rawdesk/artifact-store/raw-segments';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
-import { holderCapacity } from '../../../target/src/host-capacity.js';
-import { saveEntry } from '../../../target/src/inventory.js';
-import { HostPool } from '../../../target/src/host-pool.js';
-import { completeMarker, nativeBuild, rowBytes, treeFixture, untilProgress } from '../../../target/test/stage-3/acceptance/native-trees.js';
+import { holderCapacity } from '../../target/src/host-capacity.js';
+import { saveEntry } from '../../target/src/inventory.js';
+import { HostPool } from '../../target/src/host-pool.js';
+import { completeMarker, nativeBuild, rowBytes, treeFixture, untilProgress } from '../../target/test/acceptance/native-trees.js';
 
 const world = { deviceId: 'fixture-device', instanceId: 'fixture-instance', worldId: 'fixture-world' };
 const execution = { deviceId: world.deviceId, instanceId: world.instanceId };

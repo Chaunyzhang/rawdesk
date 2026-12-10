@@ -18,7 +18,7 @@ it.runIf(process.platform === 'darwin')('runs a mail round through the host entr
   const { tree, open, workspace } = setup('review', claudeDriverVersion);
   const { binding } = open.permit;
   const { dev, ino } = await stat(dir, { bigint: true });
-  const source = new URL('../../../supervisor/test/s1fix/fixture-cli.cjs', import.meta.url);
+  const source = new URL('../../../supervisor/test/support/fixture-cli.cjs', import.meta.url);
   const executable = join(dir, 'fixture.cjs');
   await writeFile(executable, '#!' + process.execPath + '\n' + await readFile(source, 'utf8'), { mode: 0o700 });
   let vendor: ChildProcessWithoutNullStreams | undefined;

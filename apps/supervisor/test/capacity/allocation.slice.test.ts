@@ -1,4 +1,4 @@
-import { cachedProgram } from '../stage-3/slice-7/approval-programs.js';
+import { cachedProgram } from '../support/approval-programs.js';
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, watch } from 'node:fs';

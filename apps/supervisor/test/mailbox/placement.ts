@@ -5,7 +5,7 @@ import { expect } from 'vitest';
 import type { WorldAddress, InstanceAddress, RoleAddress, WorkspaceRef } from '@rawdesk/contracts/base';
 import type { Host } from '../../src/host-session.js';
 
-import { mailboxCompanyIds } from '../stage-2/task-wire/mailbox-proof.js';
+import { mailboxCompanyIds } from './mailbox-proof.js';
 
 interface Fixture {
   world: WorldAddress; local: InstanceAddress; root: string; scope: { scope: string; worldId: string; scopeId: string }; workspace: WorkspaceRef;

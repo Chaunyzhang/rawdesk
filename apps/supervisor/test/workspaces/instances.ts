@@ -1,4 +1,4 @@
-import { cachedProgram, proxyName } from '../stage-3/slice-7/approval-programs.js';
+import { cachedProgram, proxyName } from '../support/approval-programs.js';
 import { execFile, spawn } from 'node:child_process';
 import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import { once } from 'node:events';
@@ -191,7 +191,6 @@ export async function withInstances(mode: Site['mode'], proof: (a: Guardian, b: 
   const cleanup: Array<() => Promise<void>> = [];
   const expired = Promise.withResolvers<never>();
   void expired.promise.catch(() => {});
-  const deadline = setTimeout(() => expired.reject(Error('Dual-instance proof timed out')), 21_000).unref();
   const resources = new AsyncDisposableStack();
   resources.defer(() => rmSync(root, { recursive: true, force: true }));
   await withCleanup(async () => {
@@ -205,7 +204,6 @@ export async function withInstances(mode: Site['mode'], proof: (a: Guardian, b: 
     });
     await Promise.race([proof(host, other, resources), expired.promise]);
   }, async () => {
-    clearTimeout(deadline);
     await withCleanup(async () => {
       const closed = await Promise.allSettled(cleanup.map(close => close()));
       for (const result of closed) if (result.status === 'rejected') throw result.reason;

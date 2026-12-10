@@ -22,7 +22,7 @@ async function stop(code = 0) {
   if (stopping) return;
   stopping = true;
   child.kill();
-  const force = setTimeout(() => child.kill('SIGKILL'), 1500);
+  const force = setTimeout(() => child.kill('SIGKILL'), 1500); // test-rules: allow 收尾兜底：子进程到点不退才强杀，不判测试成败
   try { await childExited; } finally { clearTimeout(force); }
   process.exit(code);
 }

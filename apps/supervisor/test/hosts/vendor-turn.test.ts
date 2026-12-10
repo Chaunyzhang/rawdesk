@@ -9,7 +9,7 @@ import { dispatchControls } from '../../src/host-dispatch.js';
 import type { Host } from '../../src/host-session.js';
 import { publishRecord, saveEntry } from '../../src/inventory.js';
 import { wakeHost } from '../../src/wake-host.js';
-import { originalRound } from '../stage-3/task-17/fixture.js';
+import { originalRound } from '../support/original-round.js';
 
 const { challengeTree, readProcessSnapshot } = vi.hoisted(() => ({ challengeTree: vi.fn(), readProcessSnapshot: vi.fn() }));
 vi.mock('../../src/control.js', async importOriginal => ({ ...await importOriginal<typeof import('../../src/control.js')>(), challengeTree }));

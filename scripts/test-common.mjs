@@ -234,7 +234,7 @@ export function selectProjects(files, workspace) {
 
   for (const file of files) {
     if (file.startsWith('fixtures/field-regressions/') || gateScripts.has(file) ||
-      file.startsWith('scripts/test/stage-3/task-3f-03/') || file.startsWith('scripts/test/slice-3f-03/')) continue;
+      file.startsWith('scripts/test/field-regressions/')) continue;
     const project = workspace.filter(p => file.startsWith(p.dir + '/')).sort((a, b) => b.dir.length - a.dir.length)[0];
     if (project) add(project.dir, 'changed');
     else if (file.startsWith(proxy + '/')) add(proxy, 'changed');

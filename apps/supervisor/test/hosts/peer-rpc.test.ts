@@ -9,7 +9,7 @@ import type { PeerIdentity } from '@rawdesk/contracts/devices';
 import type { RemoteSessionRPCLookup, RemoteSessionRPCReply } from '@rawdesk/contracts/devices/execution';
 import { createLanNode } from '@rawdesk/device-transport/lan';
 import { peerRoundRoute } from '../../src/peer-round-route.js';
-import { identity, trust } from '../stage-3/task-17/lan-fixture.js';
+import { identity, trust } from '../support/lan-fixture.js';
 
 it('looks up one admitted command across link and writer changes and refuses unauthorized workspace targets', async () => {
   const repo = fileURLToPath(new URL('../../../../', import.meta.url));

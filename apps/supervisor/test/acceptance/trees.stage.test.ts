@@ -7,9 +7,9 @@ import { registerSegment, segmentArchiver } from '@rawdesk/artifact-store/raw-se
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import type { TreeRef } from '@rawdesk/contracts/tree';
-import { holderCapacity } from '../../../src/host-capacity.js';
-import { saveEntry } from '../../../src/inventory.js';
-import { HostPool } from '../../../src/host-pool.js';
+import { holderCapacity } from '../../src/host-capacity.js';
+import { saveEntry } from '../../src/inventory.js';
+import { HostPool } from '../../src/host-pool.js';
 import { completeMarker, nativeBuild, rowBytes, treeFixture, untilProgress } from './native-trees.js';
 
 const world = { deviceId: 'fixture-device', instanceId: 'fixture-instance', worldId: 'fixture-world' };

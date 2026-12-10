@@ -13,7 +13,7 @@ import { deviceTrustLog } from '../../src/device-trust-log.js';
 import { startPairing } from '../../src/pairing.js';
 import { peerArtifactRoutes } from '../../src/peer-artifacts.js';
 import { installLocalIdentity } from '../../src/start.js';
-import { identity } from '../stage-3/task-17/lan-fixture.js';
+import { identity } from '../support/lan-fixture.js';
 import { worldKeys, dial, endpoint } from './link.js';
 
 const A = { deviceId: 'a', instanceId: 'left', worldId: 'a' }, B = { deviceId: 'b', instanceId: 'right', worldId: 'b' };

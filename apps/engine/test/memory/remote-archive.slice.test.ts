@@ -46,8 +46,8 @@ process.on('message', m => {
 it('retains a disconnected original across a gap, failed commit and held chunk while its control socket responds', async () => {
   const supervisor = (module: string) => import(new URL('../../../supervisor/' + module + '.ts', import.meta.url).href);
   const [{ peerRoundRoute }, { peerStreams }, { inventoryKey, publishRecord }, { originalRound }, { identity, trust }] =
-    await Promise.all(['src/peer-round-route', 'src/peer-streams', 'src/inventory', 'test/stage-3/task-17/fixture',
-      'test/stage-3/task-17/lan-fixture'].map(supervisor));
+    await Promise.all(['src/peer-round-route', 'src/peer-streams', 'src/inventory', 'test/support/original-round',
+      'test/support/lan-fixture'].map(supervisor));
   const root = mkdtempSync(join(tmpdir(), 'rd-s3-20-'));
   const worldRoot = join(root, 'world'), executorRoot = join(root, 'executor');
   mkdirSync(worldRoot); mkdirSync(executorRoot);
@@ -101,7 +101,7 @@ it('retains a disconnected original across a gap, failed commit and held chunk w
   }, header.sender, () => ({ engineLaunchId: link.engineLaunchId }));
   try {
     const checkout = fileURLToPath(new URL('../../../../', import.meta.url));
-    const { installApprovalPrograms, proxyName } = await supervisor('test/stage-3/slice-7/approval-programs');
+    const { installApprovalPrograms, proxyName } = await supervisor('test/support/approval-programs');
     const bin = join(executorRoot, 'bin');
     mkdirSync(bin);
     installApprovalPrograms(checkout, bin);

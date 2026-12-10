@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { macOSLayout } from '@rawdesk/contracts/base';
 import { socketDirectory } from '@rawdesk/device-transport/local';
 import { expect, it } from 'vitest';
-import { cachedProgram } from '../stage-3/slice-7/approval-programs.js';
+import { cachedProgram } from '../support/approval-programs.js';
 import { reapFixtureProcesses } from './fixture-processes.js';
 
 const repo = resolve(fileURLToPath(new URL('../../../..', import.meta.url)));

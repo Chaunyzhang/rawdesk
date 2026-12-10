@@ -16,8 +16,8 @@ import { expect } from 'vitest';
 import { hostSystemEnvironment } from '../../src/host-platform.js';
 import { readInventory } from '../../src/inventory.js';
 import { resolveWorkspace } from '../../src/start-tree.js';
-import { mailboxPlatform } from '../stage-2/task-wire/mailbox-platform.js';
-import { installApprovalPrograms } from '../stage-3/slice-7/approval-programs.js';
+import { mailboxPlatform } from '../mailbox/mailbox-platform.js';
+import { installApprovalPrograms } from '../support/approval-programs.js';
 
 export const repo = fileURLToPath(new URL('../../../../', import.meta.url));
 const run = promisify(execFile);

@@ -10,7 +10,7 @@ import { readProcessSnapshot } from '@rawdesk/process-platform/darwin/process-id
 import { testEnvironment } from '../../../../packages/system-integrations/test/test-environment.mjs';
 import { allocateDevInstance, openDevInstance } from '../../src/dev-instance.js';
 import { saveEntry, type InventoryEntry } from '../../src/inventory.js';
-import { cachedProgram } from '../stage-3/slice-7/approval-programs.js';
+import { cachedProgram } from '../support/approval-programs.js';
 import { checkout, installCleanupHook, instancePair, trackCleanup } from './instance-fixture.js';
 
 const macTest = it.runIf(process.platform === 'darwin');

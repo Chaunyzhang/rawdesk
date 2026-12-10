@@ -2,10 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { openRoundDigest, type RegisteredAccount } from '@rawdesk/contracts/harness';
 import type { RemoteOpenRound, AuthenticatedExecutionLink } from '@rawdesk/contracts/devices/execution';
-import type { PeerOpenContext } from '../../../src/peer-executor.js';
+import type { PeerOpenContext } from '../../src/peer-executor.js';
 
 export function originalRound() {
-  const frame: RemoteOpenRound = JSON.parse(readFileSync(new URL('../../../../../packages/contracts/test/stage-3/task-1b/wire.json', import.meta.url), 'utf8')).remoteOpen;
+  const frame: RemoteOpenRound = JSON.parse(readFileSync(new URL('../../../../packages/contracts/test/stage-3/task-1b/wire.json', import.meta.url), 'utf8')).remoteOpen;
   const { header, permit, tree } = frame.launch;
   tree.launchId = randomUUID();
   const { binding } = permit;

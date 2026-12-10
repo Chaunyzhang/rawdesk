@@ -16,7 +16,7 @@ import {
 } from '@rawdesk/process-platform/process-identity';
 import { saveEntry } from '../../src/inventory.js';
 import { startTree } from '../../src/start-tree.js';
-import { cachedProgram } from '../stage-3/slice-7/approval-programs.js';
+import { cachedProgram } from '../support/approval-programs.js';
 
 const exec = promisify(execFile);
 const validateIdentityReport = treeValidator('#/definitions/TreeIdentityReport');

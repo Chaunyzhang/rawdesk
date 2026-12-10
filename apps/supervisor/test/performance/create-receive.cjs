@@ -15,7 +15,7 @@ if (require('node:worker_threads').isMainThread) {
     let frame;
     try { frame = JSON.parse(line); } catch { return; }
     if (frame?.kind !== 'command' || frame.request?.method !== 'organization.create') return;
-    const receivedMs = Number(process.hrtime.bigint()) / 1e6;
+    const receivedMs = Number(process.hrtime.bigint()) / 1e6; // test-rules: allow 只记录各段时间点供排查，毫秒不进断言、不判快慢
     fs.writeFileSync('create-received.json', JSON.stringify({ commandId: frame.request.commandId, receivedMs }), { flag: 'wx' });
     recorded = true;
     for (const input of inputs) input.off('line', onLine).off('close', onClose);

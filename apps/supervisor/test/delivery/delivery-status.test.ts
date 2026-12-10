@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import type { RoleAddress } from '@rawdesk/contracts/base';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
-import { finishLetters } from '../stage-3/task-3g-14/fixture.js';
+import { finishLetters } from '../support/peer-letters-fixture.js';
 
 const load = (path: string) => import(new URL('../../../../' + path, import.meta.url).href);
 const [{ fixture, editor, ceo, host, owner, repo, world }, { header, scope }, { execute }, { mailHandlers },

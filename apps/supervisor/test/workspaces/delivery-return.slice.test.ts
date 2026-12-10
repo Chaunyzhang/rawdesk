@@ -13,7 +13,7 @@ import { inventoryKey, publishRecord } from '../../src/inventory.js';
 import { workspaceFilesHost } from '../../src/workspace-files.js';
 import { hash } from '../../src/workspace-transport.js';
 import { peerDeliveryRoutes, readDeliveryBlock } from '../../src/peer-delivery.js';
-import { identity, trust } from '../stage-3/task-17/lan-fixture.js';
+import { identity, trust } from '../support/lan-fixture.js';
 import { worldKeys, dial, endpoint } from '../attachments/link.js';
 import { git, repository } from './paired-workspaces.js';
 

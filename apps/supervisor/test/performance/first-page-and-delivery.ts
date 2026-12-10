@@ -5,8 +5,8 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { CommandEnvelope, WorldAddress, InstanceAddress, WorkspaceRef } from '@rawdesk/contracts/base';
 import { controlClockMs } from '@rawdesk/diagnostics/control-timing';
 import type { engineAt } from '@rawdesk/device-transport/local';
-import { mailboxPlatform, deliverySample } from '../../stage-2/task-wire/mailbox-platform.js';
-import { mailboxCompanyIds } from '../../stage-2/task-wire/mailbox-proof.js';
+import { mailboxPlatform, deliverySample } from '../mailbox/mailbox-platform.js';
+import { mailboxCompanyIds } from '../mailbox/mailbox-proof.js';
 import { expect } from 'vitest';
 
 type Client = ReturnType<typeof engineAt>;

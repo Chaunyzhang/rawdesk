@@ -6,7 +6,7 @@ import { macOSLayout } from '@rawdesk/contracts/base';
 import { allocateDevInstance, openDevInstance } from '../../src/dev-instance.js';
 import { installationRoot, registerInstanceRoot } from '../../src/launchd.js';
 import { selectDirectory } from '../../src/runtime/launcher.js';
-import { cachedProgram } from '../stage-3/slice-7/approval-programs.js';
+import { cachedProgram } from '../support/approval-programs.js';
 import { checkout, copySupervisorEntry, installCleanupHook, instancePair } from './instance-fixture.js';
 
 const macTest = it.runIf(process.platform === 'darwin');

@@ -1,4 +1,4 @@
-import { installApprovalPrograms, proxyName } from '../stage-3/slice-7/approval-programs.js';
+import { installApprovalPrograms, proxyName } from '../support/approval-programs.js';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -22,7 +22,7 @@ import { peerRoundRoute } from '../../src/peer-round-route.js';
 import { officialPeerHost } from '../../src/peer-host.js';
 import { executorSessionRpc } from '../../src/peer-rpc.js';
 import { installLocalIdentity, startSupervisor } from '../../src/start.js';
-import { identity, trust } from '../stage-3/task-17/lan-fixture.js';
+import { identity, trust } from '../support/lan-fixture.js';
 
 vi.mock('node:child_process', async original => {
   const actual = await original<typeof import('node:child_process')>();

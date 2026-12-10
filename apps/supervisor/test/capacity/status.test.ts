@@ -7,7 +7,7 @@ import type { DeviceObservation, PeerIdentity } from '@rawdesk/contracts/devices
 import { createLanNode } from '@rawdesk/device-transport/lan';
 import { expect, it } from 'vitest';
 import { startPairing } from '../../src/pairing.js';
-import { identity, trust } from '../stage-3/task-17/lan-fixture.js';
+import { identity, trust } from '../support/lan-fixture.js';
 
 it('publishes memory, occupied sessions, reserved bytes, queue and observed login on the same paired generation', async () => {
   const a = identity(), b = identity();

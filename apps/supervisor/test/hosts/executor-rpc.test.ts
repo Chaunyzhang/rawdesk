@@ -19,7 +19,7 @@ import type { PeerLaunch } from '../../src/peer-executor.js';
 import { executorSessionRpc } from '../../src/peer-rpc.js';
 import { activePeerRpcWriter, peerRoundRoute } from '../../src/peer-round-route.js';
 import { installLocalIdentity } from '../../src/start.js';
-import { identity } from '../stage-3/task-17/lan-fixture.js';
+import { identity } from '../support/lan-fixture.js';
 
 interface StagedWorld {
   options: { endpoint: LocalEndpoint };

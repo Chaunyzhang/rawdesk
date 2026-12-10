@@ -4,8 +4,8 @@ import type { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { expect, it } from 'vitest';
 import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
-import { sampleDeliveryTiming } from '../../stage-2/task-wire/mailbox-proof.js';
-import { measureDeliveries, measureFirstPage } from './performance.js';
+import { sampleDeliveryTiming } from '../mailbox/mailbox-proof.js';
+import { measureDeliveries, measureFirstPage } from './first-page-and-delivery.js';
 
 type QueryStatsSnapshot = {
   queryCalls: number;
@@ -29,7 +29,7 @@ type PerfLib = {
   };
 };
 
-const REPO_ROOT = fileURLToPath(new URL('../../../../..', import.meta.url));
+const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url));
 let perfLibPromise: Promise<PerfLib> | undefined;
 function loadPerfLib(): Promise<PerfLib> {
   return perfLibPromise ??= import(/* @vite-ignore */ pathToFileURL(join(REPO_ROOT, 'scripts/performance/3g/lib.mjs')).href) as Promise<PerfLib>;

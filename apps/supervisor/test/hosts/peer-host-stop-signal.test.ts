@@ -8,7 +8,7 @@ import { localIpcPath, socketDirectory } from '@rawdesk/device-transport/local';
 import { afterEach, expect, it, vi } from 'vitest';
 import { publishRecord, saveEntry } from '../../src/inventory.js';
 import { officialPeerHost } from '../../src/peer-host.js';
-import { originalRound } from '../stage-3/task-17/fixture.js';
+import { originalRound } from '../support/original-round.js';
 
 const { mockReconnect } = vi.hoisted(() => ({ mockReconnect: vi.fn() }));
 

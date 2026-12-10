@@ -1,4 +1,4 @@
-import { installApprovalPrograms } from '../stage-3/slice-7/approval-programs.js';
+import { installApprovalPrograms } from '../support/approval-programs.js';
 import { execFileSync, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
@@ -13,7 +13,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { expect, vi } from 'vitest';
 import { type PeerIdentity } from '@rawdesk/contracts/devices';
 import { createLanNode } from '@rawdesk/device-transport/lan';
-import { identity, trust } from '../stage-3/task-17/lan-fixture.js';
+import { identity, trust } from '../support/lan-fixture.js';
 import { localIpcPath, socketDirectory } from '@rawdesk/device-transport/local';
 import type { RemoteOpenRound } from '@rawdesk/contracts/devices/execution';
 import { readInventory } from '../../src/inventory.js';

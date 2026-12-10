@@ -9,7 +9,7 @@ import { peerCommandKey, peerOutboxKey, type PeerIdentity } from '@rawdesk/contr
 import type { DeliveryStatus } from '@rawdesk/contracts/intervention';
 import { createLanNode } from '@rawdesk/device-transport/lan';
 import { peerMailRoutes } from '../../src/peer-mail.js';
-import { identity } from '../stage-3/task-17/lan-fixture.js';
+import { identity } from '../support/lan-fixture.js';
 
 const load = (path: string) => import(new URL('../../../../' + path, import.meta.url).href);
 const [

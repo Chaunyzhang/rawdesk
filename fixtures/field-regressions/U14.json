@@ -10,7 +10,7 @@
     "name": "first-page and idle-delivery work bounds > delivers idle-role mail with constant statement counts and zero history scans across history sizes"
   },
   "assertion": "验证空闲常驻岗位收信到原树写入全链路的 SQLite 语句数、读写行数为不随历史增长的定数且零历史表全扫，毫秒仅记录不设限。",
-  "d": "多进程切片（apps/supervisor/test/stage-3/slice-i14/performance.slice.test.ts），验证真实进程 1 次热身与 2 次热投递按原号单投递、清理代理，且只读查询计划无全表扫描、毫秒仅记录。",
+  "d": "多进程切片（apps/supervisor/test/performance/first-page-and-delivery.slice.test.ts），验证真实进程 1 次热身与 2 次热投递按原号单投递、清理代理，且只读查询计划无全表扫描、毫秒仅记录。",
   "f": {
     "status": "待原现场核验",
     "evidence": null,

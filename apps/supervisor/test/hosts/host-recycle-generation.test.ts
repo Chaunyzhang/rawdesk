@@ -11,7 +11,7 @@ import { transferLiveTree } from '../../src/host-recycle.js';
 import { hostRequest } from '../../src/host-session.js';
 import { saveEntry } from '../../src/inventory.js';
 import { SharedTreePeer } from '../../src/shared-tree-peer.js';
-import { originalRound } from '../stage-3/task-17/fixture.js';
+import { originalRound } from '../support/original-round.js';
 
 const processState = vi.hoisted(() => ({ snapshot: new Map() }));
 vi.mock(import('@rawdesk/process-platform/process-identity'), async original => ({
