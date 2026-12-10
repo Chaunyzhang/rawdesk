@@ -151,8 +151,9 @@ export const DEFAULT_MCP_ACTIVITY_EXCLUDE_KINDS = [
 const MCP_DEFAULT_ACTIVITY_LIMIT = 20;
 const MCP_DEFAULT_ACTIVITY_MAX_BYTES = 16000;
 
-// These defaults and hints belong to the advertised MCP operations. CLI envelopes keep their original shape.
+// Shared defaults and hints for scoped session tool invocations (MCP and scoped CLI).
 export function mcpToolCommand(wire: WireCommandEnvelope): WireCommandEnvelope {
+  if (!object(wire)) return wire;
   if (wire.method === 'conversation.readRounds' && object(wire.params) && wire.params.maxBytes === undefined)
     return { ...wire, params: { ...wire.params, maxBytes: 16000 } };
   if (wire.method === 'activity.query' && object(wire.params)) {
@@ -177,9 +178,9 @@ export function mcpToolCommand(wire: WireCommandEnvelope): WireCommandEnvelope {
 }
 
 export function mcpToolResult(wire: WireCommandEnvelope, result: unknown) {
-  if (wire.method === 'organization.update' && object(result) && object(result.error) &&
+  if (object(wire) && wire.method === 'organization.update' && object(result) && object(result.error) &&
       result.error.code === 'INVALID_ARGUMENT' && result.error.location === 'params.changes.office' &&
-      object(wire.params.subject) && wire.params.subject.kind === 'node')
+      object(wire.params) && object(wire.params.subject) && wire.params.subject.kind === 'node')
     return { ...result, hint: '给节点设工作目录请用 changes.roots，填写 preferredRoot 和 roots 列表。' };
   return result;
 }

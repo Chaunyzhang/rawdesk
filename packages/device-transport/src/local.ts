@@ -34,6 +34,21 @@ export function isWorkspaceOperation(method: string) {
   return isWorkspaceTool(method) || method === 'workspaces.gitGraph';
 }
 
+export type TargetDefault = 'role' | 'world' | 'instance';
+
+const selfTarget = (method: string) => /^(assignments|wakeups)\./.test(method) ||
+  ['organization.spawnWorker', 'inbox.ask', 'inbox.requestMaterial', 'artifacts.register'].includes(method);
+
+// Session tokens prove the caller, so omitted targets default to the caller's own world, instance or role where unambiguous.
+export function targetDefaultKind(method: string, ref: unknown): TargetDefault | undefined {
+  if (method === 'organization.create') return 'world';
+  if (typeof ref !== 'string') return undefined;
+  if (ref.endsWith('#/definitions/WorldAddress')) return 'world';
+  if (ref.endsWith('#/definitions/InstanceAddress')) return isWorkspaceTool(method) ? undefined : 'instance';
+  if (ref.endsWith('#/definitions/RoleAddress') && selfTarget(method)) return 'role';
+  return undefined;
+}
+
 export function localFailure(code: ErrorCode, id?: unknown, location = 'local'): { error: CommandError } {
   const correlationId = typeof id === 'string' && id.length > 0 ? id : randomUUID();
   const retry = code === 'EFFECT_UNKNOWN' || code === 'HOST_OFFLINE' ? 'sameCommand' :
@@ -405,7 +420,7 @@ export async function connectExecutorSession(endpoint: LocalEndpoint) {
       if (sent) problem.error.retry = 'reconcileFirst';
       throw problem;
     } finally { socket?.destroy(); }
-    if (reply.error) throw { error: reply.error };
+    if (reply.error) throw { error: reply.error, ...(typeof reply.hint === 'string' && { hint: reply.hint }) };
     return reply.value;
   } };
 }

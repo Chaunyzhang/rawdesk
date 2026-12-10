@@ -14,7 +14,7 @@ import { authenticated, launchRef, type Launch, type PeerLink } from '../executi
 import { put } from '../execution/wake.js';
 import type { Commit, WriterState } from '../runtime/writer-commands.js';
 import type { createSessionIdentity } from './identity.js';
-import { sessionHttpReply, type createSessionTools, type SessionTargetCheck } from './server.js';
+import { callSessionTool, sessionHttpReply, type createSessionTools, type SessionTargetCheck } from './server.js';
 
 type TokenDigests = { cli: string; mcp: string };
 const bindingRef = (id: string) => ({ domain: 'execution.remoteSession', id });
@@ -156,8 +156,12 @@ export function peerRpcWriter({ commit, state, tools, sessions }: {
         replyBase64 = await sessionHttpReply(tools, { commandId: id, bytesBase64: frame.bytesBase64! },
           path => path === begun.session.tokenDigest ? sessions.authenticate(path, link.execution) : undefined, verifyWorkspace);
       } else {
-        const result = await tools.call(frame.command!, begun.session, verifyWorkspace).then(value => ({ ok: true, value }),
-          (reason: { error?: unknown }) => ({ ok: false, error: validError(reason?.error) ? reason.error : localFailure('EFFECT_UNKNOWN', id).error }));
+        const result = await callSessionTool(tools, frame.command!, begun.session, verifyWorkspace).then(value => ({ ok: true, value }),
+          (reason: { error?: unknown; hint?: unknown }) => ({
+            ok: false,
+            error: validError(reason?.error) ? reason.error : localFailure('EFFECT_UNKNOWN', id).error,
+            ...(typeof reason?.hint === 'string' && { hint: reason.hint }),
+          }));
         replyBase64 = Buffer.from(JSON.stringify(result)).toString('base64');
       }
       ready();

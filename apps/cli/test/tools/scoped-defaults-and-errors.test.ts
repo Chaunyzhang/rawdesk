@@ -1,0 +1,130 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { WireCommandEnvelope } from '@rawdesk/contracts/base';
+import { getValidator as baseValidator } from '@rawdesk/contracts/base/validate';
+import { targetDefaultKind } from '@rawdesk/device-transport/local';
+import { catalog, commandIdArg, presentToolError, runToolCli, toolExitCode } from '../../src/tool.js';
+
+const validCommandError = baseValidator('#/definitions/CommandError');
+
+describe('scoped CLI exit codes, structured errors, and target defaults', () => {
+  it('returns non-zero exit code only for failed or needsReconciliation receipts', () => {
+    expect(toolExitCode({ status: 'applied', commandId: 'c1', commitSequence: 1, result: {} })).toBe(0);
+    expect(toolExitCode({ status: 'received', commandId: 'c2' })).toBe(0);
+    expect(toolExitCode({ events: [] })).toBe(0);
+    expect(toolExitCode(null)).toBe(0);
+    expect(toolExitCode({ status: 'failed', commandId: 'c3', error: { code: 'INVALID_ARGUMENT', retry: 'correctInput', location: 'local', correlationId: 'c3' } })).toBe(1);
+    expect(toolExitCode({ status: 'needsReconciliation', commandId: 'c4', error: { code: 'EFFECT_UNKNOWN', retry: 'sameCommand', location: 'local', correlationId: 'c4' } })).toBe(1);
+  });
+
+  it('normalizes parse, domain, and unexpected errors into CommandError JSON without stack frames', () => {
+    const domain = {
+      error: { code: 'INVALID_ARGUMENT', retry: 'correctInput', location: 'params.changes.office', correlationId: 'cmd-1' },
+      hint: '给节点设工作目录请用 changes.roots。',
+    };
+    expect(presentToolError(domain)).toEqual(domain);
+    expect(validCommandError(presentToolError(domain).error)).toBe(true);
+
+    const parseErr = Object.assign(new TypeError("Unknown option '--bogus'"), { code: 'ERR_PARSE_ARGS_UNKNOWN_OPTION' });
+    const parsedOut = presentToolError(parseErr, 'cmd-parse');
+    expect(parsedOut).toEqual({
+      error: { code: 'INVALID_ARGUMENT', retry: 'correctInput', location: 'local', correlationId: 'cmd-parse' },
+    });
+    expect(JSON.stringify(parsedOut)).not.toContain('TypeError');
+    expect(validCommandError(parsedOut.error)).toBe(true);
+
+    const syntaxOut = presentToolError(new SyntaxError('Unexpected token'), 'cmd-syntax');
+    expect(syntaxOut.error).toMatchObject({ code: 'INVALID_ARGUMENT', retry: 'correctInput', location: 'local', correlationId: 'cmd-syntax' });
+
+    const unexpected = presentToolError(new Error('socket hung up'));
+    expect(unexpected.error).toMatchObject({ code: 'EFFECT_UNKNOWN', retry: 'sameCommand', location: 'local' });
+    expect(validCommandError(unexpected.error)).toBe(true);
+    expect(JSON.stringify(unexpected)).not.toContain('socket hung up');
+    expect(commandIdArg(['activity', 'query', '--command-id', 'req-9'])).toBe('req-9');
+  });
+
+  it('defaults omitted --target strictly for session operations that MCP defaults', async () => {
+    const local = { deviceId: 'dev-1', instanceId: 'inst-1' };
+    const role = { ...local, worldId: 'w-1', roleId: 'pm' };
+    const env = { RAWDESK_SESSION_TOKEN: 'secret-tok', RAWDESK_ROLE: JSON.stringify(role) };
+    const sent: WireCommandEnvelope[] = [];
+    const connect = vi.fn(async () => ({
+      instance: local,
+      call: async (cmd: WireCommandEnvelope) => {
+        sent.push(cmd);
+        return { ok: true };
+      },
+    }));
+    const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+
+    try {
+      const worldCalls: string[][] = [
+        ['activity', 'query'],
+        ['organization', 'create', '--params', JSON.stringify({ kind: 'node', id: 'n1', displayName: 'N1', executionScope: { scope: 'node', worldId: 'w-1', scopeId: 'n1' } }), '--expected-version', '0'],
+        ['organization', 'list-workers'],
+      ];
+      for (const args of worldCalls) {
+        await runToolCli(connect, [...args, '--instance', local.instanceId], env);
+        expect(sent.at(-1)?.target).toEqual({ deviceId: local.deviceId, instanceId: local.instanceId, worldId: role.worldId });
+      }
+
+      const selfRoleCalls: string[][] = [
+        ['assignments', 'list'],
+        ['assignments', 'delegate', '--params', JSON.stringify({ task: 'check', prompt: 'run' })],
+        ['wakeups', 'status'],
+        ['inbox', 'ask', '--params', JSON.stringify({ itemId: 'i1', messageId: 'm1', conversationId: 'owner/pm', body: 'hi', recipient: { ...local, worldId: role.worldId, kind: 'owner', subjectId: 'owner' } })],
+        ['inbox', 'request-material', '--params', JSON.stringify({ itemId: 'i2', messageId: 'm2', body: 'need' })],
+        ['artifacts', 'register', '--params', JSON.stringify({ artifactId: 'a1' })],
+      ];
+      for (const args of selfRoleCalls) {
+        await runToolCli(connect, [...args, '--instance', local.instanceId], env);
+        expect(sent.at(-1)?.target).toEqual(role);
+      }
+
+      const instanceCalls: string[][] = [
+        ['organization', 'read'],
+        ['occupancy', 'capacity'],
+        ['runtime', 'status'],
+        ['tools', 'list'],
+      ];
+      for (const args of instanceCalls) {
+        await runToolCli(connect, [...args, '--instance', local.instanceId], env);
+        expect(sent.at(-1)?.target).toEqual(local);
+      }
+
+      await runToolCli(connect, ['tools', 'call', '--instance', local.instanceId, '--params', JSON.stringify({ name: 'demo', input: {} })], env);
+      expect(sent.at(-1)?.target).toEqual({ deviceId: local.deviceId, instanceId: local.instanceId, worldId: role.worldId });
+      await runToolCli(connect, ['tools', 'call', '--instance', local.instanceId, '--params', JSON.stringify({ name: 'demo', input: {} })],
+        { RAWDESK_SESSION_TOKEN: 'secret-tok', RAWDESK_ROLE: JSON.stringify(local) });
+      expect(sent.at(-1)?.target).toEqual(local);
+
+      const callsBefore = connect.mock.calls.length;
+      const explicitTargetRequired: string[][] = [
+        ['assignments', 'read', '--params', JSON.stringify({ assignmentId: 'a1' })],
+        ['conversation', 'read', '--params', JSON.stringify({ conversationId: 'owner/pm' })],
+        ['conversation', 'delivery-status', '--params', JSON.stringify({ conversationId: 'owner/pm' })],
+        ['occupancy', 'status'],
+        ['occupancy', 'close'],
+        ['devices', 'status'],
+        ['workspaces', 'list'],
+        ['workspaces', 'read', '--params', JSON.stringify({ location: { holder: local, rootId: 'r1', relativePath: '.' } })],
+      ];
+      for (const args of explicitTargetRequired) {
+        await expect(runToolCli(connect, [...args, '--instance', local.instanceId], env))
+          .rejects.toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: '/target' } });
+      }
+      await expect(runToolCli(connect, ['assignments', 'list', '--instance', local.instanceId], { RAWDESK_SESSION_TOKEN: 'secret-tok' }))
+        .rejects.toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: '/target' } });
+      await expect(runToolCli(connect, ['assignments', 'list', '--instance', local.instanceId],
+        { RAWDESK_SESSION_TOKEN: 'secret-tok', RAWDESK_ROLE: JSON.stringify({ ...local, worldId: 'w-1' }) }))
+        .rejects.toMatchObject({ error: { code: 'INSTANCE_MISMATCH' } });
+      expect(connect).toHaveBeenCalledTimes(callsBefore);
+
+      // Verify assignments.read in CLI catalog carries the role target schema rather than work's WorldAddress.
+      expect(targetDefaultKind('assignments.read', catalog['assignments.read'].target)).toBeUndefined();
+    } finally {
+      stdout.mockRestore();
+      stderr.mockRestore();
+    }
+  });
+});

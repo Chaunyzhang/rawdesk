@@ -14,7 +14,8 @@ import { operations as roundOps } from '@rawdesk/contracts/round/operations';
 import { operations as ownerOps } from '@rawdesk/contracts/owner/operations';
 import { connectExecutorSession, connectLocal, connectSupervisor, localInstanceRoot, localFailure, localSocket, managedIoEndpoint } from '@rawdesk/device-transport/local';
 import { pairingCommand, runPairingCli } from './pairing.js';
-import { catalog, cliInstanceAddress, managedToolEnvironment, runToolCli, sessionExecutionMode, sessionTarget } from './tool.js';
+import { catalog, cliInstanceAddress, commandIdArg, managedToolEnvironment, presentToolError, runToolCli,
+  sessionExecutionMode, sessionTarget, toolExitCode } from './tool.js';
 import { presentOwner } from './owner-output.js';
 import { runMailCli } from './mail.js';
 
@@ -86,55 +87,79 @@ function scopedEndpoint(instanceId: string) {
 }
 const scoped = process.env.RAWDESK_SESSION_TOKEN !== undefined;
 const wrapper = process.argv[2] === '--managed-tool';
-const runtimeArgs = parseArgs({ ...(wrapper && { args: [] }), allowPositionals: true, strict: false, options: { instance: { type: 'string' },
-  'update-id': { type: 'string' }, 'command-id': { type: 'string' } } });
-const requestedId = runtimeArgs.values.instance;
-function checkInstance(requestedId: string) {
+function parseRuntimeArgs() {
+  return parseArgs({ allowPositionals: true, strict: false, options: {
+    instance: { type: 'string' }, 'update-id': { type: 'string' }, 'command-id': { type: 'string' },
+  } });
+}
+function checkInstance(requestedId: string, commandId?: string) {
   if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(requestedId) ||
       [process.env.RAWDESK_INSTANCE_ID, process.env.RAWDESK_INSTANCE].some(id => id !== undefined && id !== requestedId)) {
-    throw localFailure('INSTANCE_MISMATCH');
+    throw localFailure('INSTANCE_MISMATCH', commandId);
   }
   const root = process.env.RAWDESK_INSTANCE_ROOT;
   const registered = localInstanceRoot(homedir(), requestedId);
   // Scoped sessions can have a different HOME. Their authenticated root is supplied by the engine.
   if (!scoped && root !== undefined && (!existsSync(root) || !existsSync(registered) ||
-      realpathSync.native(root) !== realpathSync.native(registered))) throw localFailure('INSTANCE_MISMATCH');
+      realpathSync.native(root) !== realpathSync.native(registered))) throw localFailure('INSTANCE_MISMATCH', commandId);
 }
-const ownerCommand = !wrapper && runtimeArgs.positionals[0] === 'owner';
-if (!ownerCommand && typeof requestedId === 'string') checkInstance(requestedId);
-const runtimeMethod = Object.entries(updateOps).find(([, op]) => op.cli.join(' ') === runtimeArgs.positionals.join(' '))?.[0];
 if (wrapper) {
   process.exitCode = await managedTool(process.argv[3]!, process.argv[4]!, process.argv.slice(5));
-} else if (ownerCommand) {
-  const ownerInstance = typeof requestedId === 'string' ? requestedId : process.env.RAWDESK_INSTANCE_ID ?? process.env.RAWDESK_INSTANCE;
-  if (scoped && ownerInstance) {
-    checkInstance(ownerInstance);
-    if (sessionExecutionMode(scopedEndpoint(ownerInstance)) === 'executor') throw localFailure('ACCESS_DENIED');
-  }
-  const { runOwnerCli } = await import('./owner.js');
-  process.exitCode = await presentOwner(() => runOwnerCli(process.argv.slice(2), checkInstance), process.argv.includes('--json'));
 } else if (scoped) {
-  const executor = typeof requestedId === 'string' && sessionExecutionMode(scopedEndpoint(requestedId)) === 'executor';
-  await runToolCli(async (instanceId, secret) => {
-    const endpoint = scopedEndpoint(instanceId);
-    if (executor) {
-      const client = await connectExecutorSession(endpoint);
-      return { instance: client.instance, call: command => client.call(secret, command) };
+  try {
+    const runtimeArgs = parseRuntimeArgs();
+    const requestedId = runtimeArgs.values.instance;
+    const runtimeCommandId = typeof runtimeArgs.values['command-id'] === 'string' ? runtimeArgs.values['command-id'] : undefined;
+    const ownerCommand = runtimeArgs.positionals[0] === 'owner';
+    if (ownerCommand) {
+      const ownerInstance = typeof requestedId === 'string' ? requestedId : process.env.RAWDESK_INSTANCE_ID ?? process.env.RAWDESK_INSTANCE;
+      if (ownerInstance) {
+        checkInstance(ownerInstance, runtimeCommandId);
+        if (sessionExecutionMode(scopedEndpoint(ownerInstance)) === 'executor') {
+          throw localFailure('ACCESS_DENIED', runtimeCommandId);
+        }
+      }
+      const { runOwnerCli } = await import('./owner.js');
+      process.exitCode = await presentOwner(() => runOwnerCli(process.argv.slice(2), checkInstance), process.argv.includes('--json'));
+    } else {
+      if (typeof requestedId === 'string') checkInstance(requestedId, runtimeCommandId);
+      const executor = typeof requestedId === 'string' && sessionExecutionMode(scopedEndpoint(requestedId)) === 'executor';
+      const result = await runToolCli(async (instanceId, secret) => {
+        const endpoint = scopedEndpoint(instanceId);
+        if (executor) {
+          const client = await connectExecutorSession(endpoint);
+          return { instance: client.instance, call: command => client.call(secret, command) };
+        }
+        const client = await openInstance(instanceId, endpoint.instanceRoot);
+        return { instance: client.instance, async call(command) {
+          const kind = catalog[command.method as keyof typeof catalog]?.kind;
+          if (kind !== 'command' && kind !== 'query') throw localFailure('ACCESS_DENIED', command.commandId);
+          const send = client[kind] as (wire: Wire) => Promise<unknown>;
+          return send({ protocolMajor: 1, commandId: command.commandId, target: sessionTarget(command, process.env.RAWDESK_ROLE),
+            method: 'session.' + kind, params: { secret, command } });
+        } };
+      }, process.argv.slice(2), process.env, executor);
+      process.exitCode = toolExitCode(result);
     }
-    const client = await openInstance(instanceId, endpoint.instanceRoot);
-    return { instance: client.instance, async call(command) {
-      const kind = catalog[command.method as keyof typeof catalog]?.kind;
-      if (kind !== 'command' && kind !== 'query') throw localFailure('ACCESS_DENIED', command.commandId);
-      const send = client[kind] as (wire: Wire) => Promise<unknown>;
-      return send({ protocolMajor: 1, commandId: command.commandId, target: sessionTarget(command, process.env.RAWDESK_ROLE),
-        method: 'session.' + kind, params: { secret, command } });
-    } };
-  }, process.argv.slice(2), process.env, executor);
-} else if (pairingCommand(runtimeArgs.positionals[0], runtimeArgs.positionals[1])) {
-  await runPairingCli(process.argv.slice(2));
-} else if (runtimeMethod) {
-  await runRuntimeCli(connectSupervisor);
-} else if (process.argv.slice(2).some(arg => arg === '--target' || arg.startsWith('--target='))) {
+  } catch (reason) {
+    process.stderr.write(JSON.stringify(presentToolError(reason, commandIdArg(process.argv.slice(2)))) + '\n');
+    process.exitCode = 1;
+  }
+} else {
+  const runtimeArgs = parseRuntimeArgs();
+  const requestedId = runtimeArgs.values.instance;
+  const ownerCommand = runtimeArgs.positionals[0] === 'owner';
+  if (!ownerCommand && typeof requestedId === 'string') checkInstance(requestedId);
+  const runtimeMethod = Object.entries(updateOps).find(([, op]) => op.cli.join(' ') === runtimeArgs.positionals.join(' '))?.[0];
+  if (ownerCommand) {
+    const ownerInstance = typeof requestedId === 'string' ? requestedId : process.env.RAWDESK_INSTANCE_ID ?? process.env.RAWDESK_INSTANCE;
+    const { runOwnerCli } = await import('./owner.js');
+    process.exitCode = await presentOwner(() => runOwnerCli(process.argv.slice(2), checkInstance), process.argv.includes('--json'));
+  } else if (pairingCommand(runtimeArgs.positionals[0], runtimeArgs.positionals[1])) {
+    await runPairingCli(process.argv.slice(2));
+  } else if (runtimeMethod) {
+    await runRuntimeCli(connectSupervisor);
+  } else if (process.argv.slice(2).some(arg => arg === '--target' || arg.startsWith('--target='))) {
   const { values, positionals } = parseArgs({ allowPositionals: true, options: {
     instance: { type: 'string' }, target: { type: 'string' }, params: { type: 'string' },
     'command-id': { type: 'string' }, 'expected-version': { type: 'string' },
@@ -261,4 +286,5 @@ if (wrapper) {
     process.stderr.write('RawDesk · ' + id + '\n');
     console.log(JSON.stringify(await query({ ...base, commandId: randomUUID(), method, target, params })));
   }
+}
 }
