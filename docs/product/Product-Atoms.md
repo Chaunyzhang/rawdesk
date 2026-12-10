@@ -674,6 +674,7 @@ Status: Confirmed
 Horizon: Current
 Related: Atom-2, Atom-12, Atom-31, Atom-61
 Rationale: 架构塑形：活跃任务会话必须支持跨模型/跨 Harness 任务中途热切换与三种方式交接，且不由引擎程序化规定何时必须换新。
+Revision: 2026-12-10 老板定「原会话里直接换」：同一个 Agent、同一个账号、同一台执行机上只换模型、思考力度或权限模式，不走交接，在原会话里直接换，聊过的都还在；换 Harness、换 Agent、换账号仍走上面三种交接。
 
 ## Requirement-5 — 玻璃工位（续）
 
