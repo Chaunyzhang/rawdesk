@@ -32,7 +32,7 @@ function manage(child: ChildProcess, cleanups: (() => Promise<void>)[]) {
 async function fixtureHost(root: string, launch: string, cleanups: (() => Promise<void>)[]) {
   const child = fork(peer, ['host', root, launch], { execArgv: [], stdio: ['ignore', 'ignore', 'inherit', 'ipc'], env: {} });
   const exit = manage(child, cleanups);
-  const pending = new Map<string, PromiseWithResolvers<unknown>>();
+  const pending = new Map<string, PromiseWithResolvers<unknown> & { label: string }>();
   const events = new EventEmitter();
   child.on('message', ({ rpcId, value, error, challenge, name, event }: {
     rpcId?: string; value?: unknown; error?: string; challenge?: object; name?: string; event?: string;
@@ -47,25 +47,29 @@ async function fixtureHost(root: string, launch: string, cleanups: (() => Promis
     if (error) request?.reject(new Error(error));
     else request?.resolve(value);
   });
-  child.once('close', () => { for (const request of pending.values()) request.reject(new Error('Host exited')); });
+  child.once('close', () => { for (const request of pending.values()) request.reject(new Error('Host exited before ' + request.label)); });
   const identity = (await processIdentity.readProcessSnapshot(root)).get(child.pid!);
   assert.ok(identity);
   return { identity, exit, events, async call<T>(command: HostCommand) {
+    const label = command.method + ' on ' + command.name;
+    if (child.exitCode !== null || child.signalCode !== null) throw Error('Host exited before ' + label);
     const rpcId = randomUUID(), request = Promise.withResolvers<unknown>();
-    pending.set(rpcId, request);
+    pending.set(rpcId, { ...request, label });
     child.send({ ...command, rpcId }, error => { if (error) request.reject(error); });
-    const deadline = setTimeout(() => request.reject(Error('No measured host reply for ' + command.method + ' on ' + command.name)), 120000); // test-rules: allow 测量用宿主 IPC 调用兜底超时
-    try { return await request.promise as T; } finally { clearTimeout(deadline); pending.delete(rpcId); }
+    try { return await request.promise as T; } finally { pending.delete(rpcId); }
   } };
 }
 
 async function proxyCall(directory: string, socketName: string, body: object) {
   const socket = createConnection(join(directory, socketName));
-  socket.setTimeout(120000, () => socket.destroy(Error('No measured proxy reply on ' + socketName)));
-  socket.end(JSON.stringify(body) + '\n');
-  let text = '';
-  for await (const chunk of socket) text += chunk;
-  return text;
+  try {
+    socket.end(JSON.stringify(body) + '\n');
+    let text = '';
+    for await (const chunk of socket) text += chunk;
+    return text;
+  } finally {
+    socket.destroy();
+  }
 }
 
 async function lines(directory: string, leaf: string) {
@@ -87,9 +91,8 @@ export const build: ExperimentBuild = { source: 'simulatedVendor', driverId: 'cl
   sessionConfiguration: 'synthetic Read tool and 1 MiB tool result' };
 
 export async function fixtureGroup(root: string, cleanups: (() => Promise<void>)[], size: number, binary?: string) {
-  // The host and vendor clocks still record every timeout and latency. Allow
-  // the measurement client to collect replies after an overloaded group drains.
-  const timeoutMs = binary ? 120_000 : 15_000;
+  const stop = new AbortController();
+  let closing = false;
   const old = await fixtureHost(root, 'old', cleanups);
   const hosts = new Map<number, ProcessIdentity>([[old.identity.pid, old.identity]]);
   let next: Awaited<ReturnType<typeof fixtureHost>> | undefined;
@@ -122,29 +125,26 @@ export async function fixtureGroup(root: string, cleanups: (() => Promise<void>)
       for (const events of watchedEvents) events.off(name, notify);
     });
     async function waitFor<T>(read: () => T | Promise<T>): Promise<T> {
-      let timedOut = false;
       let onWake: (() => void) | undefined;
-      const timer = setTimeout(() => { // test-rules: allow 等待子进程与文件事件收敛的兜底超时
-        timedOut = true;
-        onWake?.();
-      }, timeoutMs);
+      const abort = () => onWake?.();
+      stop.signal.addEventListener('abort', abort, { once: true });
       try {
         for (;;) {
           const seen = dirty;
           syncWatchers();
           try { return await read(); }
           catch (error) {
-            if (timedOut) throw error;
+            if (stop.signal.aborted) throw error;
             if (dirty !== seen) continue;
             await new Promise<void>(resolve => {
               onWake = () => { listeners.delete(onWake!); resolve(); };
               listeners.add(onWake);
-              if (dirty !== seen || timedOut) onWake();
+              if (dirty !== seen || stop.signal.aborted) onWake();
             });
           }
         }
       } finally {
-        clearTimeout(timer);
+        stop.signal.removeEventListener('abort', abort);
         if (onWake) listeners.delete(onWake);
       }
     }
@@ -157,6 +157,9 @@ export async function fixtureGroup(root: string, cleanups: (() => Promise<void>)
       const proc = spawn(binary, [], { env: { RAWDESK_TREE_LAUNCH: JSON.stringify(launch),
         ...(process.env.RAWDESK_TEST_BOOT_PROBE && { DYLD_INSERT_LIBRARIES: process.env.RAWDESK_TEST_BOOT_PROBE }) },
         stdio: ['ignore', 'ignore', 'inherit'] });
+      proc.once('exit', (code, sig) => {
+        if (!closing) stop.abort(Error(`tree-proxy exited unexpectedly (code=${code ?? 'null'}, signal=${sig ?? 'null'})`));
+      });
       const closed = once(proc, 'close');
       cleanups.push(async () => {
         if (proc.exitCode === null && !proc.signalCode) {
@@ -167,6 +170,9 @@ export async function fixtureGroup(root: string, cleanups: (() => Promise<void>)
       });
     } else {
       const proxy = fork(peer, ['proxy', directory, root, name], { execArgv: [], stdio: ['ignore', 'ignore', 'inherit', 'ipc'], env: {} });
+      proxy.once('exit', (code, sig) => {
+        if (!closing) stop.abort(Error(`fixture proxy exited unexpectedly (code=${code ?? 'null'}, signal=${sig ?? 'null'})`));
+      });
       manage(proxy, cleanups);
     }
     await waitFor(() => access(join(directory, 'ready')));
@@ -271,6 +277,7 @@ export async function fixtureGroup(root: string, cleanups: (() => Promise<void>)
 
   const sessions: CapacitySession[] = [];
   for (let index = 0; index < size; index++) sessions.push(await session('seat-' + index));
+  cleanups.push(async () => { closing = true; stop.abort(); });
   return {
     build, versionRoot: root, oldHost: old.identity, sessions,
     async startReplacement() {
