@@ -158,13 +158,17 @@ function open(root: string, local: ReturnType<typeof identity>, remote: ReturnTy
     }
     return readWorldView(db, tx, { request: wire, caller, trustedOwner: caller.principal === 'owner' });
   }
-  const assignments = assignmentHandlers({ peerMail: mailbox.services, sessions, artifacts: { registered: () => undefined },
-    settingsFor() { throw new Error('Unexpected placement'); } });
-  const commands = { ...assignments, ...worldMutations(db, mailHandlers(world), () => true, mailbox.services) };
-  const handlers = new Map<string, (request: WireCommandEnvelope, caller: AuthenticatedCaller) => Promise<unknown>>(Object.entries(commands).map(([name, handler]) => [name, async (request: WireCommandEnvelope, caller: AuthenticatedCaller) =>
-    execute(writer, request, caller, handler)]));
-  for (const name of ['assignments.read', 'conversation.read', 'conversation.deliveryStatus']) handlers.set(name, async (wire, caller) => read(wire, caller));
-  const cli = createSessionTools(groups, handlers);
+  let cli!: ReturnType<typeof createSessionTools>;
+  function bindTools() {
+    const assignments = assignmentHandlers({ peerMail: mailbox.services, sessions, artifacts: { registered: () => undefined },
+      settingsFor() { throw new Error('Unexpected placement'); } });
+    const commands = { ...assignments, ...worldMutations(db, mailHandlers(world), () => true, mailbox.services) };
+    const handlers = new Map<string, (request: WireCommandEnvelope, caller: AuthenticatedCaller) => Promise<unknown>>(Object.entries(commands).map(([name, handler]) => [name, async (request: WireCommandEnvelope, caller: AuthenticatedCaller) =>
+      execute(writer, request, caller, handler)]));
+    for (const name of ['assignments.read', 'conversation.read', 'conversation.deliveryStatus']) handlers.set(name, async (wire, caller) => read(wire, caller));
+    cli = createSessionTools(groups, handlers);
+  }
+  bindTools();
   function call(method: string, commandId: string, params: Record<string, unknown>, override?: string, expectedVersion?: number) {
     return callCli(cli, sessions, override ?? secret, local.peer.address, local.peer.address, { method, commandId,
       params, target: method === 'conversation.send' ? world : role, protocolMajor: 1, ...(expectedVersion !== undefined && { expectedVersion }) });
@@ -176,7 +180,7 @@ function open(root: string, local: ReturnType<typeof identity>, remote: ReturnTy
     mail: () => readWorldView(db, tx, { request: { method: 'conversation.read', commandId: 'mail', params: {}, target: role,
       protocolMajor: 1 }, caller: owner, trustedOwner: true }) as ConversationSnapshot,
     async settle() { await lastOnline; await mailbox.kick(); },
-    restartWriter() { mailbox.close(); mailbox = createWriter(); },
+    restartWriter() { mailbox.close(); mailbox = createWriter(); bindTools(); },
     failOnce(id: string, code: ErrorCode = 'HOST_OFFLINE') { failedCommand = { id, code }; }, retries,
     recoverWriter() { mailbox.recover(() => {})(); },
     waitForIncoming(id: string) {

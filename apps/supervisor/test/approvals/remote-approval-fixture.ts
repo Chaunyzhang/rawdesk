@@ -207,7 +207,6 @@ export async function runRemoteApproval(scenario: string) {
         if (child.pid) await witnessFixtureFamily(execRoot, child.pid).catch(() => {});
         if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
       }
-      await reapFixtureProcesses(execRoot).catch(() => {});
       const force = setTimeout(() => { // test-rules: allow 收尾兜底：子进程到点不退才强杀，不判测试成败
         for (const child of hostProcesses.keys()) if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
       }, 1500);
@@ -215,20 +214,9 @@ export async function runRemoteApproval(scenario: string) {
       try { await Promise.allSettled(hostProcesses.values()); } finally { clearTimeout(force); }
       hostProcesses.clear();
       try {
-        if (strict) {
-          await expectExited(remainingTrees);
-        } else {
-          const snapshot = await readProcessSnapshot(execRoot).catch(() => undefined);
-          for (const entry of remainingTrees) {
-            for (const proc of [entry.proxy, entry.agent]) {
-              if (!proc) continue;
-              const live = snapshot?.get(proc.pid);
-              if (snapshot && (!live || !sameProcess(live, proc))) continue;
-              try { process.kill(proc.pid, 'SIGKILL'); } catch {}
-            }
-          }
-        }
+        if (strict) await expectExited(remainingTrees);
       } finally {
+        await reapFixtureProcesses(execRoot).catch(() => {});
         for (const dir of [sockets, hostSockets, root]) rmSync(dir, { recursive: true, force: true });
       }
     })();

@@ -294,12 +294,11 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
         try {
           // Capture even a detached proxy whose first inventory write never finished.
           for (const child of trees.keys()) {
-            if (child.pid && child.exitCode === null && child.signalCode === null) await witnessFixtureFamily(root, child.pid);
+            if (child.pid && child.exitCode === null && child.signalCode === null) {
+              await witnessFixtureFamily(root, child.pid).catch(() => {});
+            }
           }
           await reapFixtureProcesses(root);
-          for (const pid of registrations) {
-            try { process.kill(pid, 'SIGKILL'); } catch {}
-          }
           await Promise.all([...trees].map(async ([child, exited]) => {
             if (!child.pid) return; // A failed spawn never owned a process to reap.
             if (child.exitCode !== null || child.signalCode !== null) return exited;

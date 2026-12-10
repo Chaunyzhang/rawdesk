@@ -8,6 +8,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { macOSLayout, type ActivityEvent, type ConversationSnapshot, type WorldAddress, type RoleAddress, type TargetAddress } from '@rawdesk/contracts/base';
+import type { ProcessIdentity } from '@rawdesk/contracts/tree';
 import type { ScheduleRule, SourceDefinition, WaitParams, WakeOccurrence, WakeStatus, WakeStatusParams } from '@rawdesk/contracts/collaboration';
 import type { OccupancyStatus } from '@rawdesk/contracts/round';
 import { engineAt, listenLocal, socketDirectory } from '@rawdesk/device-transport/local';
@@ -45,18 +46,32 @@ it.skipIf(process.platform !== 'darwin')('configures and reads wakeups through t
   const [{ hostDispatch, dispatchControls }, { hostTrees }, { hostSessions }, { launchMessages, reportMessages }, { readInventory }] =
     await Promise.all(['host-dispatch', 'host-trees', 'host-session', 'host-messages', 'inventory'].map(holderModule));
   const home = mkdtempSync(join(tmpdir(), 'rd-cli-wake-'));
-  const hostPids = new Set<number>();
+  const hostIdentities = new Map<number, ProcessIdentity>();
   const recordHost = async (pid: number) => {
-    hostPids.add(pid);
-    return async () => { hostPids.delete(pid); };
+    const canSnapshot = existsSync(join(root, 'bin', process.platform === 'darwin' ? 'process-identity' : 'rawdesk-tree-proxy'));
+    const snapshot = canSnapshot ? await readProcessSnapshot(root).catch(() => undefined) : undefined;
+    const identity = snapshot?.get(pid);
+    if (identity) hostIdentities.set(pid, identity);
+    return async () => { hostIdentities.delete(pid); };
   };
-  let finishCleanup: (() => Promise<void>) | undefined = async () => {
-    for (const pid of hostPids) {
-      try { process.kill(pid, 'SIGKILL'); } catch {}
+  const killVerified = (snapshot: ReadonlyMap<number, ProcessIdentity> | undefined, proc: ProcessIdentity | undefined) => {
+    if (!snapshot || !proc) return;
+    const live = snapshot.get(proc.pid);
+    if (!live || !sameProcess(live, proc)) return;
+    try { process.kill(proc.pid, 'SIGKILL'); } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
     }
+  };
+  let finishCleanup: ((recordErrors: boolean) => Promise<void>) | undefined = async () => {
+    const canSnapshot = existsSync(join(root, 'bin', process.platform === 'darwin' ? 'process-identity' : 'rawdesk-tree-proxy'));
+    const snapshot = canSnapshot ? await readProcessSnapshot(root).catch(() => undefined) : undefined;
+    for (const identity of hostIdentities.values()) {
+      try { killVerified(snapshot, identity); } catch {}
+    }
+    hostIdentities.clear();
     rmSync(home, { recursive: true, force: true });
   };
-  onTestFinished(async () => { await finishCleanup?.(); });
+  onTestFinished(async () => { await finishCleanup?.(false); });
   const instance = { deviceId: 'local', instanceId: 'task20-' + randomUUID().slice(0, 8) };
   const root = macOSLayout.instanceRoot(home, instance.instanceId);
   const endpoint = { instanceId: instance.instanceId, instanceRoot: root };
@@ -148,44 +163,37 @@ it.skipIf(process.platform !== 'darwin')('configures and reads wakeups through t
           dispatchServer.close(error => error ? reject(error) : resolve());
         }));
         await cleanup(() => discovery?.close());
+        const snapshotRoot = services.instanceRoot;
+        const canSnapshot = existsSync(join(snapshotRoot, 'bin', process.platform === 'darwin' ? 'process-identity' : 'rawdesk-tree-proxy'));
+        let snapshot: ReadonlyMap<number, ProcessIdentity> | undefined;
         await cleanup(async () => {
-          const snapshotRoot = services.instanceRoot;
-          const canSnapshot = existsSync(join(snapshotRoot, 'bin', process.platform === 'darwin' ? 'process-identity' : 'rawdesk-tree-proxy'));
-          const snapshot = canSnapshot ? await readProcessSnapshot(snapshotRoot).catch(() => undefined) : undefined;
+          snapshot = canSnapshot ? await readProcessSnapshot(snapshotRoot).catch(() => undefined) : undefined;
           for (const entry of await readInventory(services.instanceRoot).catch(() => [])) {
-            for (const proc of [entry.proxy, entry.agent]) {
-              if (!proc) continue;
-              const live = snapshot?.get(proc.pid);
-              if (snapshot && (!live || !sameProcess(live, proc))) continue;
-              try { process.kill(proc.pid, 'SIGKILL'); } catch {}
-            }
+            killVerified(snapshot, entry.proxy);
+            killVerified(snapshot, entry.agent);
           }
         });
         for (const host of hosts.values()) {
           await cleanup(() => {
             const readyPath = socketRoot && join(socketRoot, host.tree.launchId, 'ready');
             if (readyPath && existsSync(readyPath)) {
-              const { proxy } = JSON.parse(readFileSync(readyPath, 'utf8'));
-              try { process.kill(proxy.pid, 'SIGKILL'); } catch (error) {
-                if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
-              }
+              const { proxy, agent } = JSON.parse(readFileSync(readyPath, 'utf8')) as { proxy?: ProcessIdentity; agent?: ProcessIdentity };
+              killVerified(snapshot, proxy);
+              killVerified(snapshot, agent);
             }
           });
           await cleanup(() => host.child.kill?.('SIGKILL'));
         }
-        for (const pid of hostPids) {
-          await cleanup(() => {
-            try { process.kill(pid, 'SIGKILL'); } catch (error) {
-              if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
-            }
-          });
+        for (const identity of hostIdentities.values()) {
+          await cleanup(() => killVerified(snapshot, identity));
         }
+        hostIdentities.clear();
         await cleanup(() => { if (socketRoot) rmSync(socketRoot, { recursive: true, force: true }); });
         await cleanup(() => rmSync(home, { recursive: true, force: true }));
       })();
       return disposing;
     };
-    finishCleanup = () => dispose(false);
+    finishCleanup = dispose;
     dispatch = createServer(socket => {
       sockets.add(socket);
       socket.once('close', () => sockets.delete(socket));
@@ -454,7 +462,7 @@ it.skipIf(process.platform !== 'darwin')('configures and reads wakeups through t
   } catch (error) {
     failures.push(error);
   } finally {
-    await finishCleanup?.();
+    await finishCleanup?.(true);
   }
   if (failures.length === 1) throw failures[0];
   if (failures.length > 1) throw new AggregateError(failures, 'Wakeups fixture failed');

@@ -242,12 +242,10 @@ export async function withRealStack(
   let closing = false;
   let releaseTreeFn!: (args: any) => Promise<void>;
 
-  const hostPids = new Set<number>();
   const recordHost = async (pid: number) => {
-    hostPids.add(pid);
     await recordFixtureProcess(root, pid);
     hub.bump();
-    return async () => { hostPids.delete(pid); hub.bump(); };
+    return async () => { hub.bump(); };
   };
   const services = {
     instanceRoot: root,
@@ -393,9 +391,6 @@ export async function withRealStack(
       }
       for (const s of connections) s.destroy();
       await reapFixtureProcesses(root).catch(() => {});
-      for (const pid of hostPids) {
-        try { process.kill(pid, 'SIGKILL'); } catch {}
-      }
       for (const server of servers) server.close();
       db?.close();
       rmSync(sockets, { recursive: true, force: true });

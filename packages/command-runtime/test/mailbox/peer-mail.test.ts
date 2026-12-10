@@ -63,7 +63,7 @@ const boss: Actor = { principal: 'owner', subjectId: 'boss' };
 
 const seededMailDbs = new Map<string, Buffer>();
 function mailSeedBytes(world: WorldAddress, office: { ownerDeviceId: string; rootId: string; relativePath: string }, workspace: { ownerDeviceId: string; rootId: string; relativePath: string }) {
-  const key = JSON.stringify([world, workspace.ownerDeviceId]);
+  const key = JSON.stringify([world, workspace]);
   const cached = seededMailDbs.get(key);
   if (cached) return cached;
   const dir = mkdtempSync(join(tmpdir(), 'rawdesk-s3-7-seed-'));
@@ -117,20 +117,6 @@ function open(root: string, link: AuthenticatedMailLink, options: FixtureOptions
   const handlers = { ...assignmentHandlers({ peerMail,
     settingsFor: () => { throw Error('unexpected placement'); }, artifacts: { registered: () => undefined },
     sessions: { revoke: () => { throw Error('unexpected revocation'); } } }), 'conversation.send': peerSendHandler(peerMail) };
-  if (!rows(db, 'organization.world').length) {
-    const put = (domain: string, id: string, value: Record<string, unknown>) => ({ ref: { domain, id }, expectedVersion: 0, next: { version: 1, value } });
-    commit('fixture.organization', tx => tx.apply({ rows: [
-      put('organization.world', world.worldId, { office }),
-      put('organization.node', 'work', {
-        roots: { preferredRoot: workspace, roots: [{ kind: 'folder', workspace }] },
-        organization: { archived: false, kind: 'node', carriesBudget: true, carriesCredentials: true,
-          values: { executionScope: { scope: 'node', worldId: world.worldId, scopeId: 'work' },
-            roots: { preferredRoot: workspace, roots: [{ kind: 'folder', workspace }] } } },
-      }),
-      ...['editor', 'reader'].flatMap(id => [put('organization.role', id, { displayName: id, scope: 'node', worldId: world.worldId, scopeId: 'work' }),
-        put('occupancy.current', id, { occupancyGeneration: 1, sessionId: 'session-' + id })]),
-    ] }));
-  }
   function call(method: 'assignments.dispatch' | 'assignments.deliver' | 'assignments.transfer' | 'assignments.withdraw' | 'conversation.send', commandId: string,
     params: Record<string, unknown>, role: RoleAddress = { ...world, roleId: 'editor' },
     caller: Actor = { principal: 'role', subjectId: role.roleId }) {

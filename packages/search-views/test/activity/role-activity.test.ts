@@ -858,7 +858,7 @@ it('keeps readRoleActivity SQL statement count constant across role counts with 
   const dir = mkdtempSync(join(tmpdir(), 'rd-t29-counts-'));
   try {
     const dbPath = join(dir, 'world.sqlite');
-    const db = openWorldDatabase({ path: dbPath, world });
+    const db = openWorldDatabase({ path: dbPath, world, testSkipFullfsync: true });
     try {
       const writer = worldTransactions(db, world);
       const caller = { source: world, principal: 'owner' as const, subjectId: 'owner', sourceGeneration: 1 };

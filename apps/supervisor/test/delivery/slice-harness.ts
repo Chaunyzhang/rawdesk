@@ -9,14 +9,15 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import type { RoleAddress, TargetAddress } from '@rawdesk/contracts/base';
+import type { ProcessIdentity } from '@rawdesk/contracts/tree';
 import { engineAt, listenLocal, localIpcPath, socketDirectory } from '@rawdesk/device-transport/local';
+import { readProcessSnapshot, sameProcess } from '@rawdesk/process-platform/process-identity';
 import { resolveGitTools } from '@rawdesk/system-integrations/git/resolve';
 import { createWorktreeHolder } from '@rawdesk/system-integrations/git/worktree';
 import { expect, onTestFailed, onTestFinished } from 'vitest';
 import { hostSystemEnvironment } from '../../src/host-platform.js';
-import { readInventory } from '../../src/inventory.js';
 import { resolveWorkspace } from '../../src/start-tree.js';
-import { reapFixtureProcesses, recordFixtureProcess } from '../hosts/fixture-processes.js';
+import { reapFixtureProcesses, recordFixtureProcess, witnessFixtureFamily } from '../hosts/fixture-processes.js';
 import { mailboxPlatform } from '../mailbox/mailbox-platform.js';
 import { installApprovalPrograms } from '../support/approval-programs.js';
 
@@ -134,7 +135,6 @@ export async function startSliceSupervisor(options: SliceHarnessOptions = {}) {
       };
     };
   }>();
-  const spawnedPids = new Set<number>();
   let revision = 0;
   const listeners = new Set<() => void>();
   const bump = () => {
@@ -264,13 +264,18 @@ export async function startSliceSupervisor(options: SliceHarnessOptions = {}) {
     writers, hosts, writerCall, treePositions, stopping: () => tearingDown, serveHost,
   });
   const hostPids = new Set<number>();
+  const hostIdentities = new Map<number, ProcessIdentity>();
   const serve = hostDispatch({
     ...services, key, releaseSeatTree, serveHost,
     recordHost: async (pid: number) => {
-      spawnedPids.add(pid);
       hostPids.add(pid);
+      const id = (await readProcessSnapshot(root).catch(() => undefined))?.get(pid);
+      if (id) hostIdentities.set(pid, id);
       await recordFixtureProcess(root, pid);
-      return async () => {};
+      return async () => {
+        hostPids.delete(pid);
+        hostIdentities.delete(pid);
+      };
     },
     handlers: new Map(Object.entries({ ...dispatchControls(services), treeControl, holder })),
   });
@@ -320,7 +325,7 @@ export async function startSliceSupervisor(options: SliceHarnessOptions = {}) {
       cwd: root, env: { ...env, RAWDESK_EXECUTION_LINK: key }, execArgv: [],
       stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
     });
-    if (child.pid) spawnedPids.add(child.pid);
+    if (child.pid) await recordFixtureProcess(root, child.pid).catch(() => {});
     supervisor.children.set(currentLaunch, child);
     const exited = once(child, 'exit');
     const ready = Promise.race([once(child, 'message'), exited.then(() => { throw Error('Engine exited before ready'); })]);
@@ -349,6 +354,54 @@ export async function startSliceSupervisor(options: SliceHarnessOptions = {}) {
     }
     return { child, exited };
   }
+
+  let disposing: Promise<void> | undefined;
+  const dispose = async () => {
+    if (disposing) return disposing;
+    disposed = true;
+    disposing = (async () => {
+      tearingDown = true;
+      bump();
+      officeWatcher.close();
+      for (const watcher of officeFileWatchers.values()) watcher.close();
+      officeFileWatchers.clear();
+      worldsDirWatcher?.close();
+      for (const ac of worldAborts) ac.abort();
+      worldAborts.clear();
+      const cleanup = async (action: () => unknown) => { try { await action(); } catch (e) { failures.push(e); } };
+      await cleanup(async () => {
+        if (engine?.exitCode === null && engine.signalCode === null) {
+          engine.kill('SIGTERM');
+          const force = setTimeout(() => { try { engine?.kill('SIGKILL'); } catch {} }, 1500); // test-rules: allow 收尾兜底：子进程到点不退才强杀，不判测试成败
+          force.unref();
+          try { await engineExited; } finally { clearTimeout(force); }
+        } else {
+          await engineExited;
+        }
+      });
+      for (const socket of sockets) await cleanup(() => socket.destroy());
+      for (const srv of dispatches) {
+        await cleanup(() => srv.listening && new Promise<void>((res, rej) => srv.close(e => e ? rej(e) : res())));
+      }
+      await cleanup(() => discovery?.close());
+      await cleanup(async () => {
+        for (const h of [...hosts.values()]) {
+          if (h.child.pid) await witnessFixtureFamily(root, h.child.pid).catch(() => {});
+          await releaseSeatTreeFn?.({ tree: h.tree, ...h.seat }).catch(() => {});
+          try { h.child.kill?.('SIGKILL'); } catch {}
+        }
+      });
+      await cleanup(() => reapFixtureProcesses(root));
+      hostPids.clear();
+      hostIdentities.clear();
+      await cleanup(() => { if (socketRoot) rmSync(socketRoot, { recursive: true, force: true }); });
+      await cleanup(() => rmSync(home, { recursive: true, force: true }));
+      if (failures.length === 1) throw failures[0];
+      if (failures.length > 1) throw new AggregateError(failures, 'Slice harness failed');
+    })();
+    return disposing;
+  };
+  disposeRef = dispose;
 
   ({ child: engine, exited: engineExited } = await bootEngine());
 
@@ -513,25 +566,21 @@ export async function startSliceSupervisor(options: SliceHarnessOptions = {}) {
 
   const stopAndRelease = async (signal?: NodeJS.Signals) => {
     tearingDown = true;
-    for (const inv of await readInventory(root).catch(() => [])) {
-      if (inv.proxy?.pid) spawnedPids.add(inv.proxy.pid);
-      if (inv.agent?.pid) spawnedPids.add(inv.agent.pid);
-    }
     if (engine && engine.exitCode === null && engine.signalCode === null) engine.kill(signal);
     await engineExited;
     engine = undefined;
     for (const s of sockets) s.destroy();
     sockets.clear();
     for (const h of [...hosts.values()]) {
-      if (h.child.pid) spawnedPids.add(h.child.pid);
+      if (h.child.pid) await witnessFixtureFamily(root, h.child.pid).catch(() => {});
       await releaseSeatTree({ tree: h.tree, ...h.seat }).catch(() => {});
       try { h.child.kill?.(signal ?? 'SIGTERM'); } catch {}
-      if (h.child.pid) {
-        try { process.kill(h.child.pid, signal ?? 'SIGKILL'); } catch {}
-      }
     }
-    for (const pid of hostPids) {
-      try { process.kill(pid, signal ?? 'SIGKILL'); } catch {}
+    const snapshot = hostIdentities.size > 0 ? await readProcessSnapshot(root).catch(() => undefined) : undefined;
+    for (const [pid, identity] of hostIdentities) {
+      const live = snapshot?.get(pid);
+      if (!live || !sameProcess(live, identity)) continue;
+      try { process.kill(pid, signal ?? 'SIGTERM'); } catch {}
     }
     hosts.clear();
   };
@@ -551,73 +600,12 @@ export async function startSliceSupervisor(options: SliceHarnessOptions = {}) {
     await startAfterStop();
   };
 
-  let disposing: Promise<void> | undefined;
-  const dispose = async () => {
-    if (disposing) return disposing;
-    disposed = true;
-    disposing = (async () => {
-      tearingDown = true;
-      bump();
-      officeWatcher.close();
-      for (const watcher of officeFileWatchers.values()) watcher.close();
-      officeFileWatchers.clear();
-      worldsDirWatcher?.close();
-      for (const ac of worldAborts) ac.abort();
-      worldAborts.clear();
-      const cleanup = async (action: () => unknown) => { try { await action(); } catch (e) { failures.push(e); } };
-      await cleanup(async () => {
-        if (engine?.exitCode === null && engine.signalCode === null) {
-          engine.kill('SIGTERM');
-          const force = setTimeout(() => { try { engine?.kill('SIGKILL'); } catch {} }, 1500); // test-rules: allow 收尾兜底：子进程到点不退才强杀，不判测试成败
-          force.unref();
-          try { await engineExited; } finally { clearTimeout(force); }
-        } else {
-          await engineExited;
-        }
-      });
-      for (const socket of sockets) await cleanup(() => socket.destroy());
-      for (const srv of dispatches) {
-        await cleanup(() => srv.listening && new Promise<void>((res, rej) => srv.close(e => e ? rej(e) : res())));
-      }
-      await cleanup(() => discovery?.close());
-      for (const r of vendorRounds() as { pid?: number }[]) {
-        if (typeof r.pid === 'number') spawnedPids.add(r.pid);
-      }
-      await cleanup(async () => {
-        for (const inv of await readInventory(root).catch(() => [])) {
-          if (inv.proxy?.pid) spawnedPids.add(inv.proxy.pid);
-          if (inv.agent?.pid) spawnedPids.add(inv.agent.pid);
-        }
-        for (const h of [...hosts.values()]) {
-          if (h.child.pid) spawnedPids.add(h.child.pid);
-          await releaseSeatTreeFn?.({ tree: h.tree, ...h.seat }).catch(() => {});
-          try { h.child.kill?.('SIGKILL'); } catch {}
-        }
-      });
-      await cleanup(() => reapFixtureProcesses(root));
-      for (const pid of new Set([...spawnedPids, ...hostPids])) {
-        await cleanup(() => {
-          try { process.kill(pid, 0); process.kill(pid, 'SIGKILL'); } catch (e) {
-            if ((e as NodeJS.ErrnoException).code !== 'ESRCH') throw e;
-          }
-        });
-      }
-      await cleanup(() => { if (socketRoot) rmSync(socketRoot, { recursive: true, force: true }); });
-      await cleanup(() => rmSync(home, { recursive: true, force: true }));
-      if (failures.length === 1) throw failures[0];
-      if (failures.length > 1) throw new AggregateError(failures, 'Slice harness failed');
-    })();
-    return disposing;
-  };
-  disposeRef = dispose;
-
   return {
     get launch() { return currentLaunch; },
     platform, repo, home, instance, root, endpoint, env, bin, configDir, officeDir, zeroPresets,
     workspace, hosts, holderErrors, failures, gitTools,
     client, cmd, tryCmd, query, cli, tryCli, until, vendorRounds, vendorCompletions, openVendorTurns, openReadDb, restartEngine, stopAndRelease, startAfterStop, dispose,
     get engine() { return engine; },
-    get spawnedPids() { return spawnedPids; },
     recordFailure(error: unknown) { failures.push(error); },
   };
 }

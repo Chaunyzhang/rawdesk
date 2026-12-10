@@ -263,7 +263,7 @@ export async function twoNodes(
       const remaining = await readProcessSnapshot(execRoot).catch(() => undefined);
       for (const entry of inventory) for (const original of [entry.agent, entry.proxy]) {
         const current = original && remaining?.get(original.pid);
-        if (original && (!remaining || (current && sameProcess(current, original)))) {
+        if (original && current && sameProcess(current, original)) {
           try { process.kill(original.pid, 'SIGKILL'); } catch {}
         }
       }

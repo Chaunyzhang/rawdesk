@@ -582,6 +582,7 @@ async function startLive(template: Template, register?: (session: LiveSession) =
     ]);
   }
 
+  const stderrBySite = new Map<Site, string[]>();
   async function start(site: Site) {
     if (disposed) throw Error('Live setup aborted');
     mkdirSync(socketDirectory(site.endpoint), { recursive: true });
@@ -599,6 +600,7 @@ async function startLive(template: Template, register?: (session: LiveSession) =
       }
     });
     const exited = once(child, 'exit'), stderr: string[] = [];
+    stderrBySite.set(site, stderr);
     child.stderr?.on('data', part => stderr.push(String(part)));
     running.set(site, { child, exited, stderr });
     if (disposed) {
@@ -760,9 +762,11 @@ async function startLive(template: Template, register?: (session: LiveSession) =
     },
     getSeq: () => eventSeq,
     getWaiting: () => waitingFor,
-    stderrs: () => [...running.entries()]
-      .map(([site, entry]) => `[${site.id}] ${entry.stderr.join('')}`)
-      .filter(text => text.trim().length > 0)
+    stderrs: () => [...stderrBySite.entries()]
+      .flatMap(([site, chunks]) => {
+        const text = chunks.join('').trim();
+        return text.length > 0 ? [`[${site.id}] ${text}`] : [];
+      })
       .join('\n'),
     setWaiting(label?: string) { waitingFor = label; },
     waitTreeExit: async (entry: { agent?: { pid: number }; proxy?: { pid: number } }) => {

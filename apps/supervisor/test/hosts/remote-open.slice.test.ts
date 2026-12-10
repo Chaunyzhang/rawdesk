@@ -433,7 +433,7 @@ async function withRemoteHarness(scenario: Scenario, run: (h: {
         for (const proc of [entry.proxy, entry.agent]) {
           if (!proc) continue;
           const live = remaining?.get(proc.pid);
-          if (remaining && (!live || !sameProcess(live, proc))) continue;
+          if (!live || !sameProcess(live, proc)) continue;
           try { process.kill(proc.pid, 'SIGKILL'); } catch {}
         }
       }

@@ -181,8 +181,8 @@ it.each(['network', 'writer', 'interrupt', 'handshake-exit', 'tree-interrupt'])(
       const remaining = await readProcessSnapshot(execRoot).catch(() => undefined);
       for (const entry of inventory) for (const original of [entry.agent, entry.proxy]) {
         const current = original && remaining?.get(original.pid);
-        if (remaining && (!current || !sameProcess(current, original))) continue;
-        if (original) try { process.kill(original.pid, 'SIGKILL'); } catch {}
+        if (!original || !current || !sameProcess(current, original)) continue;
+        try { process.kill(original.pid, 'SIGKILL'); } catch {}
       }
       await left?.close().catch(() => {}); await right?.close().catch(() => {});
       await host.close().catch(() => {}); await worker.close().catch(() => {});
