@@ -6,7 +6,7 @@ import { roundDeliveryRef } from '@rawdesk/conversations/delivery';
 import { reconnectWorldPeer } from '@rawdesk/privacy/device-trust';
 import { watermark } from '@rawdesk/sqlite-store/world-db';
 import { twoNodes, type Callback } from './two-nodes.js';
-import { world } from '../stage-2/task-4/fixture.js';
+import { world } from '../support/world.js';
 
 const hostProcesses = vi.hoisted(() => new Map<ChildProcess, Promise<unknown>>());
 const proxyProcesses = vi.hoisted(() => new Map<number, Promise<unknown>>());

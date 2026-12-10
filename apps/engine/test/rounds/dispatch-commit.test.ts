@@ -3,8 +3,8 @@ import type { WriteTransaction } from '@rawdesk/command-runtime/ports';
 import { consumeOpenPermit, prepareDispatch } from '../../src/execution/dispatch.js';
 import { prepareRoleSession, settingsFor } from '../../src/execution/role-input.js';
 import { prepareMailWake, type WakeRequest } from '../../src/execution/wake.js';
-import { link, scope } from '../stage-2/task-11/fixture.js';
-import { account, editor, fixture, repo } from '../stage-2/task-4/fixture.js';
+import { link, scope } from '../support/role-commands.js';
+import { account, editor, fixture, repo } from '../support/world.js';
 
 it('rolls back both reservation and dispatch before a failed commit and consumes the retried permit once', () => {
   const f = fixture();

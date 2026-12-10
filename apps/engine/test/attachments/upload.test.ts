@@ -9,8 +9,8 @@ import { sameWorld, type ChunkProgress, type ChunkWriteHeader, type ChunkTransfe
 import type { ChunkManifest } from '@rawdesk/contracts/work';
 import { localFailure } from '@rawdesk/device-transport/local';
 import type { ArtifactTransport } from '../../src/execution/peer-artifacts.js';
-import { A, B } from '../stage-3/task-9/fixture.js';
-import { office, peer, wire } from '../stage-3/task-11/office.js';
+import { A, B } from '../support/attachments-world.js';
+import { office, peer, wire } from '../support/office.js';
 
 const methods = Object.fromEntries(['devices.receiveMail', 'devices.acknowledgeMail',
   ...['open', 'status', 'write', 'finish', 'cancel'].map(name => 'artifacts.chunk.' + name)].map(name => [name, 1]));

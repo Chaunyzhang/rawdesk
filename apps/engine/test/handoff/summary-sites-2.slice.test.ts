@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
-import { live, liveSuite } from '../slice-3g-18/live.js';
+import { live, liveSuite } from '../support/live.js';
 
 liveSuite();
 

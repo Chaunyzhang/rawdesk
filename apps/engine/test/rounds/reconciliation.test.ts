@@ -16,8 +16,8 @@ import { worldCommit } from '../../src/runtime/writer-commands.js';
 import { reconcileAction } from '../../src/execution/provider-requests.js';
 import { prepareRoleSession, settingsFor } from '../../src/execution/role-input.js';
 import { prepareMailWake, type WakeRequest } from '../../src/execution/wake.js';
-import { account, ceo, world, editor, fixture, host, owner, repo, studio } from '../stage-2/task-4/fixture.js';
-import { header, link, running, scope } from '../stage-2/task-11/fixture.js';
+import { account, ceo, world, editor, fixture, host, owner, repo, studio } from '../support/world.js';
+import { header, link, running, scope } from '../support/role-commands.js';
 
 function issuing() {
   const f = fixture();

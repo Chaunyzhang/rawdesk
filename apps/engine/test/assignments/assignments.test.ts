@@ -8,7 +8,7 @@ import type { ArtifactVersion, AssignmentView, Worktree } from '@rawdesk/contrac
 import { roundDeliveryRef } from '@rawdesk/conversations/delivery';
 import { mailWakeupRef } from '@rawdesk/wakeups/mail';
 import { put } from '../../src/execution/wake.js';
-import { business, ceo, world, editor, fixture, global, host, office, owner, repo } from '../stage-2/task-4/fixture.js';
+import { business, ceo, world, editor, fixture, global, host, office, owner, repo } from '../support/world.js';
 
 const reviewer = { ...world, roleId: 'reviewer' };
 const scope = business('a');

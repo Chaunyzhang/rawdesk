@@ -2,7 +2,7 @@ import type * as D from '@rawdesk/contracts/driver';
 import { childRequestLiveness } from '@rawdesk/command-runtime/managed-action';
 import { ingestSubagentReport, takeChildPermissionReply, sessionResources } from '../../src/execution/subagent-reports.js';
 import { put } from '../../src/execution/wake.js';
-import { header, link, running } from '../stage-2/task-11/fixture.js';
+import { header, link, running } from '../support/role-commands.js';
 
 export const child = { taskId: 'native-1', taskGeneration: 1 };
 

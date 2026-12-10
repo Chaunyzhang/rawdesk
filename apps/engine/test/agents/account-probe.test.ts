@@ -5,8 +5,8 @@ import { mailSchedule } from '../../src/execution/schedule.js';
 import * as holder from '../../src/execution/broker.js';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
 import { put } from '../../src/execution/wake.js';
-import { business, editor, fixture, global, host, office, owner, world } from '../stage-2/task-4/fixture.js';
-import { seat } from '../stage-2/task-23/fixture.js';
+import { business, editor, fixture, global, host, office, owner, world } from '../support/world.js';
+import { seat } from '../support/login-seat.js';
 
 it('a lost probe preserves the original world mail under its business appointment', async () => {
   const f = fixture();

@@ -17,13 +17,13 @@ import { canonicalJson, platformLayout, type InstanceAddress, type RoleAddress, 
 import { ownerChallengeBytes } from '@rawdesk/contracts/owner';
 import { connectLocal, connectSupervisor, localIpcPath, socketDirectory } from '@rawdesk/device-transport/local';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
-import { business, fixture, studio } from '../stage-2/task-4/fixture.js';
+import { business, fixture, studio } from './world.js';
 import { waitCheckpointSettled } from '../remote/two-nodes.js';
 
 // Two independent instance roots on one machine: a world host and an executor, each run by the official supervisor
 // and engine from its own home, paired over loopback. Owner commands go through the public CLI. The executor runs
 // the memory vendor for three drivers; the world host can run it locally as well.
-const checkout = fileURLToPath(new URL('../../../../', import.meta.url));
+const checkout = fileURLToPath(new URL('../../../..', import.meta.url));
 const load = (path: string) => import(pathToFileURL(join(checkout, path)).href);
 const run = promisify(execFile);
 const layout = platformLayout();

@@ -63,7 +63,7 @@ export async function runRemoteApproval(scenario: string) {
   const native = driverId !== 'claude';
   const lostBefore = scenario === 'disconnected' || scenario.endsWith(' disconnect');
   const checkout = fileURLToPath(new URL('../../../../', import.meta.url));
-  const { worldForPeer } = await import(pathToFileURL(join(checkout, 'apps/engine/test/stage-3/task-17/world.ts')).href);
+  const { worldForPeer } = await import(pathToFileURL(join(checkout, 'apps/engine/test/support/peer-world.ts')).href);
   const root = mkdtempSync(join(tmpdir(), 'rd-ap-')), hostRoot = join(root, 'world-device','instances','instance'), execRoot = join(root, 'executor-device','instances','blue');
   const cwd = join(execRoot, 'workspace'), accountRoot = join(execRoot, 'profile'), bin = join(execRoot, 'bin');
   for (const dir of [hostRoot, cwd, accountRoot, bin]) mkdirSync(dir, { recursive: true });
@@ -81,7 +81,7 @@ export async function runRemoteApproval(scenario: string) {
   let left!: Node, right!: Node, fixture: ReturnType<typeof worldForPeer>;
   const hostRoute = peerRoundRoute(hostEndpoint, hostRoot, () => route(left)), execRoute = peerRoundRoute(endpoint, execRoot, () => route(right));
 
-  const { approvalWorld } = await import(pathToFileURL(join(checkout, 'apps/engine/test/stage-3/task-19/world.ts')).href);
+  const { approvalWorld } = await import(pathToFileURL(join(checkout, 'apps/engine/test/support/approval-world.ts')).href);
   let home: ReturnType<typeof approvalWorld>;
   const pending = Promise.withResolvers<string>(), ended = Promise.withResolvers<void>(), disconnected = Promise.withResolvers<void>();
   const answer = Promise.withResolvers<void>();

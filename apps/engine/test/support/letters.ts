@@ -7,13 +7,13 @@ import { issueSessionToken, sessionDigest } from '@rawdesk/command-runtime/sessi
 import { execute } from '@rawdesk/command-runtime/execute';
 import { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
 import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
-import { put } from '../../../src/execution/wake.js';
-import { worldPeerMail } from '../../../src/execution/peer-receive.js';
-import { peerMailWriter } from '../../../src/execution/peer-mail.js';
-import { worldMutations } from '../../../src/execution/world-commands.js';
-import { mailHandlers } from '../../../src/server.js';
-import { worldSessions } from '../../../src/runtime/readers.js';
-import { editor, proofWorld, state } from './fixture.js';
+import { put } from '../../src/execution/wake.js';
+import { worldPeerMail } from '../../src/execution/peer-receive.js';
+import { peerMailWriter } from '../../src/execution/peer-mail.js';
+import { worldMutations } from '../../src/execution/world-commands.js';
+import { mailHandlers } from '../../src/server.js';
+import { worldSessions } from '../../src/runtime/readers.js';
+import { editor, proofWorld, state } from './execution.js';
 
 const operations = { 'devices.receiveMail': { kind: 'command', version: 1 },
   'devices.acknowledgeMail': { kind: 'command', version: 1 } } satisfies LanPorts['operations'];

@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { checkRemoteOpenRound, type RemoteOpenRound } from '@rawdesk/contracts/devices/execution';
 import { consumeOpenPermit } from '../../src/execution/dispatch.js';
-import { fixture, opened, route } from '../stage-3/task-21/fixture.js';
+import { fixture, opened, route } from '../support/remote-route.js';
 
 it('rejects the old remote launch permit on a new generation and keeps its single recorded consumption', () => {
   const f = fixture();

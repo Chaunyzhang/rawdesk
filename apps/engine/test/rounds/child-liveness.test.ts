@@ -8,8 +8,8 @@ import { closeProviderRequests, liveChildRequest } from '../../src/execution/pro
 import { closeChildPermission } from '../../src/execution/subagent-reports.js';
 import { child, setup } from './child-approval-fixture.js';
 import { put } from '../../src/execution/wake.js';
-import { editor, owner, repo } from '../stage-2/task-4/fixture.js';
-import { decide, header, link, running, scope, signedDecision } from '../stage-2/task-11/fixture.js';
+import { editor, owner, repo } from '../support/world.js';
+import { decide, header, link, running, scope, signedDecision } from '../support/role-commands.js';
 
 it('keeps a waiting child request live after its round ends, and names why it closes', () => {
   const f = setup();

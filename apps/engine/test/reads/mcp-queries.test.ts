@@ -3,8 +3,8 @@ import { releaseUnsentAttempt } from '@rawdesk/occupancy/attempt';
 import { worldReaders, groups, readTools, cliWire } from '../../src/runtime/readers.js';
 import { createSessionTools } from '../../src/mcp/server.js';
 import { observedCapabilities } from '../../src/execution/capabilities.js';
-import { business, world, editor, host, repo } from '../stage-2/task-4/fixture.js';
-import { running } from '../stage-2/task-11/fixture.js';
+import { business, world, editor, host, repo } from '../support/world.js';
+import { running } from '../support/role-commands.js';
 import * as transport from '../../src/execution/broker.js';
 import type { HarnessRequest } from '@rawdesk/command-runtime/harness-ports';
 

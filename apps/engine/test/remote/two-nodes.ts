@@ -15,7 +15,7 @@ import type { RoleAddress } from '@rawdesk/contracts/base';
 import type { RemoteOpenRound } from '@rawdesk/contracts/devices/execution';
 import type { PeerOpenContext } from '../../src/execution/peer-placement.js';
 import { remoteWorld } from './peer-world.js';
-import { fixture, world } from '../stage-2/task-4/fixture.js';
+import { fixture, world } from '../support/world.js';
 
 const checkout = fileURLToPath(new URL('../../../../', import.meta.url));
 const load = (path: string) => import(pathToFileURL(join(checkout, 'apps/supervisor', path)).href);

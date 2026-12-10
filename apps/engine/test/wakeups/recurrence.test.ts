@@ -1,8 +1,8 @@
 import { expect, it, vi } from 'vitest';
 import type { ScheduleRegistration, ScheduleRule } from '@rawdesk/contracts/collaboration';
 import { advanceSchedule, scheduleTimes } from '@rawdesk/wakeups/schedules';
-import { editor } from '../stage-2/task-4/fixture.js';
-import { scope } from '../stage-2/task-11/fixture.js';
+import { editor } from '../support/world.js';
+import { scope } from '../support/role-commands.js';
 
 const base: ScheduleRule = { ruleId: 'recurring', scope, localTime: '2026-01-01T09:00:00',
   timeZone: 'UTC', missed: 'catchUp', overlap: 'earlier', gap: 'skip', prompt: 'Review the work' };

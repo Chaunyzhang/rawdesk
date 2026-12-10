@@ -14,7 +14,7 @@ import { injectForOpen } from '../../src/execution/dispatch.js';
 import { confirmWorkspaceIdentity } from '../../src/execution/ingest.js';
 import { prepareRoleSession, settingsFor } from '../../src/execution/role-input.js';
 import { intentRef } from '../../src/execution/wake.js';
-import { account, business, ceo, world, editor, fixture, global, host, office, repo, shop, studio } from '../stage-2/task-4/fixture.js';
+import { account, business, ceo, world, editor, fixture, global, host, office, repo, shop, studio } from '../support/world.js';
 
 it('batches only the same scope and directory, charges its ledgers and collects a world original', () => {
   const f = fixture();

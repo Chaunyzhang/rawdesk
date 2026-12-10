@@ -4,11 +4,11 @@ import { execute } from '@rawdesk/command-runtime/execute';
 import { executeApprovalOwnerChange, readApprovalCard, type LiveManagedAction } from '@rawdesk/command-runtime/managed-action';
 import type * as D from '@rawdesk/contracts/driver';
 import type { ReconcileParams } from '@rawdesk/contracts/harness';
-import { ingestInterventionReport } from '../../../src/execution/intervene.js';
+import { ingestInterventionReport } from '../../src/execution/intervene.js';
 import { canonicalOwnerJSON, challengeRequest, issueOwnerChallenge } from '@rawdesk/command-runtime/owner-authorize';
-import { put } from '../../../src/execution/wake.js';
-import { reconcileAction, takePermissionReply } from '../../../src/execution/provider-requests.js';
-import { business, world, editor, fixture, host, owner, repo } from '../task-4/fixture.js';
+import { put } from '../../src/execution/wake.js';
+import { reconcileAction, takePermissionReply } from '../../src/execution/provider-requests.js';
+import { business, world, editor, fixture, host, owner, repo } from './world.js';
 
 export const link = { local: host, peer: host, engineLaunchId: 'engine', connectionGeneration: 1 };
 export const header = (requestId: string): D.FrameHeader => ({ protocolMajor: 1, sender: host, receiver: host,

@@ -10,7 +10,7 @@ import { peerOutboxKey, type AuthenticatedMailLink, type CancelPeerMailParams,
 import { watermark } from '@rawdesk/sqlite-store/world-db';
 import type { PendingOriginal, PendingRecovery } from '../../src/execution/pending-recovery.js';
 import { worldPeerMail } from '../../src/execution/peer-receive.js';
-import { A, B, editor, proofWorld } from '../stage-3/task-9/fixture.js';
+import { A, B, editor, proofWorld } from '../support/attachments-world.js';
 
 type Letter = PendingOriginal<'peerMail', PeerMailRecord> & { readonly sendState: 'queued' | 'possiblySent' };
 type Evidence = PeerMailAcknowledgement | { queuedAtVersion: number };

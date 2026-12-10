@@ -8,7 +8,7 @@ import type { AssignmentView, SessionToken, Worktree } from '@rawdesk/contracts/
 import { queuedDelivery, recordDelivery } from '@rawdesk/conversations/delivery';
 import { takeInterventionMail } from '../../src/execution/intervene.js';
 import { dispatchWorkspace, nextMailSelection, put, roleWorkspace } from '../../src/execution/wake.js';
-import { business, ceo, world, editor, fixture, global, host, office, owner, repo, shop, studio } from '../stage-2/task-4/fixture.js';
+import { business, ceo, world, editor, fixture, global, host, office, owner, repo, shop, studio } from '../support/world.js';
 
 const scope = business('a');
 const checkout = { ...repo, relativePath: 'worktrees/w1' };

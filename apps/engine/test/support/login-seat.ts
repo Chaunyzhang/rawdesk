@@ -5,13 +5,13 @@ import type { AccountState, RoundTerminal } from '@rawdesk/contracts/driver';
 import { accountBindingChange, registerAccount } from '@rawdesk/occupancy/accounts';
 import { readAccountStatus } from '@rawdesk/occupancy/account-status';
 import { mailWakeupRef } from '@rawdesk/wakeups/mail';
-import { readAccountRecovery, recheckAccountWake, recordDriverAccountState, recordTerminalAccountState } from '../../../src/execution/account-recovery.js';
-import { consumeOpenPermit, takeOpen } from '../../../src/execution/dispatch.js';
-import { ingestInterventionReport } from '../../../src/execution/intervene.js';
-import { prepareRoleSession, settingsFor } from '../../../src/execution/role-input.js';
-import { deliveryRef, prepareMailWake, type WakeRequest } from '../../../src/execution/wake.js';
-import { header, link } from '../task-11/fixture.js';
-import { account, type fixture, host } from '../task-4/fixture.js';
+import { readAccountRecovery, recheckAccountWake, recordDriverAccountState, recordTerminalAccountState } from '../../src/execution/account-recovery.js';
+import { consumeOpenPermit, takeOpen } from '../../src/execution/dispatch.js';
+import { ingestInterventionReport } from '../../src/execution/intervene.js';
+import { prepareRoleSession, settingsFor } from '../../src/execution/role-input.js';
+import { deliveryRef, prepareMailWake, type WakeRequest } from '../../src/execution/wake.js';
+import { header, link } from './role-commands.js';
+import { account, type fixture, host } from './world.js';
 
 type Fixture = ReturnType<typeof fixture>;
 

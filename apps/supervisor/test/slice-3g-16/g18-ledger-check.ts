@@ -44,8 +44,8 @@ export async function loadG18LiveHelpers() {
     'packages/domains/conversations/src/delivery.ts',
     'packages/domains/occupancy/src/accounts.ts',
     'packages/domains/occupancy/src/handoff-input.ts',
-    'apps/engine/test/stage-2/task-4/fixture.ts',
-    'apps/engine/test/slice-3g-18/live.ts',
+    'apps/engine/test/support/world.ts',
+    'apps/engine/test/support/live.ts',
   ].map(load));
   return {
     roundDeliveryRef: deliv.roundDeliveryRef as (messageId: string, role: RoleAddress) => { domain: string; id: string },

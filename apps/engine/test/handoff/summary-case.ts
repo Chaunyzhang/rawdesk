@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { expect } from 'vitest';
 import { roundDeliveryRef } from '@rawdesk/conversations/delivery';
 import { summaryTitle } from '@rawdesk/occupancy/handoff-input';
-import type { Driver, Live } from '../slice-3g-18/live.js';
+import type { Driver, Live } from '../support/live.js';
 
 // The owner replaces a busy remote seat's Agent with a summary through the CLI. The summary is written in the
 // original vendor session; a letter that arrives meanwhile waits for the successor. The vendor holds the summary

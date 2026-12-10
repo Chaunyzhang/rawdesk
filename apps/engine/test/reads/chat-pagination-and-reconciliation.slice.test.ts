@@ -36,8 +36,8 @@ import { startCollection } from '../../src/runtime/final-collection.js';
 import { mailboxReaders, mailHandlers } from '../../src/runtime/mail-routes.js';
 import { worldReaders } from '../../src/runtime/readers.js';
 import type { Start } from '../../src/runtime/writer-config.js';
-import { business, editor, fixture, host as task4Host, owner as task4Owner, repo, world as task4World } from '../stage-2/task-4/fixture.js';
-import { header as task11Header, link as task11Link } from '../stage-2/task-11/fixture.js';
+import { business, editor, fixture, host as task4Host, owner as task4Owner, repo, world as task4World } from '../support/world.js';
+import { header as task11Header, link as task11Link } from '../support/role-commands.js';
 
 const runExec = promisify(execFile);
 const repoRoot = fileURLToPath(new URL('../../../../', import.meta.url));

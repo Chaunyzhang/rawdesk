@@ -17,8 +17,8 @@ import { agentReaders, worldAgentProfiles } from '../../src/execution/agent-comm
 import { creatorAgent, assignmentSettings } from '../../src/execution/round-config.js';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
 import { prepareMailWake, put } from '../../src/execution/wake.js';
-import { business, ceo, world, editor, fixture, global, host, office, owner } from '../stage-2/task-4/fixture.js';
-import { openLoginItems, seat } from '../stage-2/task-23/fixture.js';
+import { business, ceo, world, editor, fixture, global, host, office, owner } from '../support/world.js';
+import { openLoginItems, seat } from '../support/login-seat.js';
 
 function setup() {
   const root = mkdtempSync(join(tmpdir(), 'rd-i17-ichain-')), f = fixture();

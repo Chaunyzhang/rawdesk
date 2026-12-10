@@ -14,7 +14,7 @@ import { worldPlacement } from '../../src/execution/placement.js';
 import { prepareRound } from '../../src/execution/prepare-round.js';
 import { prepareMailWake } from '../../src/execution/wake.js';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
-import { business, ceo, editor, world, fixture, global, host, owner, repo } from '../stage-2/task-4/fixture.js';
+import { business, ceo, editor, world, fixture, global, host, owner, repo } from '../support/world.js';
 
 const scan = vi.hoisted(() => vi.fn());
 vi.mock('../../src/execution/broker.js', async original => ({ ...await original<object>(), broker: scan }));

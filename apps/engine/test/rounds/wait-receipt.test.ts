@@ -4,8 +4,8 @@ import { waitHandlers } from '@rawdesk/command-runtime/wait-commands';
 import { waitServices } from '../../src/execution/world-commands.js';
 import { releaseWaitRounds } from '../../src/execution/wait-boundary.js';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
-import { editor, owner, repo, world } from '../stage-2/task-4/fixture.js';
-import { header, running, scope } from '../stage-2/task-11/fixture.js';
+import { editor, owner, repo, world } from '../support/world.js';
+import { header, running, scope } from '../support/role-commands.js';
 
 function terminalWait() {
   const f = running();

@@ -30,8 +30,8 @@ import { assignmentSettings, creatorAgent } from '../../src/execution/round-conf
 import { nextMailSelection, prepareMailWake, put, type WakeRequest } from '../../src/execution/wake.js';
 import { mailHandlers } from '../../src/server.js';
 import type { Worker } from '@rawdesk/contracts/work';
-import { header, link } from '../stage-2/task-11/fixture.js';
-import { business, ceo, world, editor, fixture, global, host, office, owner, studio } from '../stage-2/task-4/fixture.js';
+import { header, link } from '../support/role-commands.js';
+import { business, ceo, world, editor, fixture, global, host, office, owner, studio } from '../support/world.js';
 
 const actor = sessionCaller({ ...global, role: ceo, tokenDigest: '1'.repeat(64), execution: host, revoked: false,
   occupancyGeneration: 1, sessionId: 's', tree: { treeId: 't', launchId: 'l', treeGeneration: 1 } });

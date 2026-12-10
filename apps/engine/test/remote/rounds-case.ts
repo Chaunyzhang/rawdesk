@@ -1,5 +1,5 @@
 import { expect } from 'vitest';
-import type { Driver, Live } from '../slice-3g-18/live.js';
+import type { Driver, Live } from '../support/live.js';
 
 // Ordinary remote rounds of one seat through the public CLI. The memory vendor keeps the word only in the vendor
 // session that received it. The second round starts with the first tree resident and idle, the third after that

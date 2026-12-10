@@ -11,7 +11,7 @@ import type { SessionToken } from '@rawdesk/contracts/work';
 import { queuedDelivery, recordDelivery } from '@rawdesk/conversations/delivery';
 import { takeInterventionMail } from '../../src/execution/intervene.js';
 import { dispatchWorkspace } from '../../src/execution/wake.js';
-import { business, ceo, world, editor, fixture, global, host, office, owner, repo } from '../stage-2/task-4/fixture.js';
+import { business, ceo, world, editor, fixture, global, host, office, owner, repo } from '../support/world.js';
 
 type Fixture = ReturnType<typeof fixture>;
 const now = () => 1000;

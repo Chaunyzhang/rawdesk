@@ -18,7 +18,7 @@ import { worldMutations } from '../../src/execution/world-commands.js';
 import { letterCompletion } from '../../src/runtime/final-collection.js';
 import { sessionReadContext, worldReaders } from '../../src/runtime/readers.js';
 import { mailHandlers } from '../../src/server.js';
-import { account, business, ceo, editor, fixture, host, owner, repo, shop, studio, world } from '../stage-2/task-4/fixture.js';
+import { account, business, ceo, editor, fixture, host, owner, repo, shop, studio, world } from '../support/world.js';
 
 function createFrozenScopeHarness() {
   const db = openWorldDatabase({ path: ':memory:', world, testSkipFullfsync: true });

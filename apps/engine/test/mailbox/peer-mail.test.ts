@@ -29,7 +29,7 @@ import { worldCommit } from '../../src/runtime/writer-commands.js';
 import { mailHandlers } from '../../src/server.js';
 import { watermark } from '@rawdesk/sqlite-store/world-db';
 import { readPendingChanges, readPendingWatermark } from '../../src/memory/consume-final.js';
-import { A, B, editor, proofWorld } from '../stage-3/task-9/fixture.js';
+import { A, B, editor, proofWorld } from '../support/attachments-world.js';
 
 function identity({ worldId, ...address }: WorldAddress) {
   const { privateKey: key, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });

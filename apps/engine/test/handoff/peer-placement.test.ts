@@ -25,7 +25,7 @@ import { occurrenceSelection, nextMailSelection, put } from '../../src/execution
 import { createSessionIdentity } from '../../src/mcp/identity.js';
 import { createSessionTools } from '../../src/mcp/server.js';
 import { publicGroups } from '../../src/runtime/operation-groups.js';
-import { business, ceo, world, editor, host, office, owner, studio } from '../stage-2/task-4/fixture.js';
+import { business, ceo, world, editor, host, office, owner, studio } from '../support/world.js';
 
 function applied(receipt: Receipt) {
   expect(receipt).toMatchObject({ status: 'applied' });

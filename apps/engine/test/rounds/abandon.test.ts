@@ -19,12 +19,12 @@ import { put, prepareMailWake, attemptRef } from '../../src/execution/wake.js';
 import { reconcileAction } from '../../src/execution/provider-requests.js';
 import { prepareRoleSession, settingsFor } from '../../src/execution/role-input.js';
 import { takeOpen, consumeOpenPermit } from '../../src/execution/dispatch.js';
-import { world, editor, owner, host, repo, account, business, fixture } from '../stage-2/task-4/fixture.js';
+import { world, editor, owner, host, repo, account, business, fixture } from '../support/world.js';
 
 import { triggerHandlers, recoverWakeWork } from '../../src/execution/triggers.js';
 import { drivePeerRound } from '../../src/execution/prepare-round.js';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
-import { running, header, scope } from '../stage-2/task-11/fixture.js';
+import { running, header, scope } from '../support/role-commands.js';
 
 it.each(['revoked', 'pendingHandoff', 'disconnect', 'restart'])('closes the original once and preserves its external effects after %s', async scenario => {
   const pending = scenario === 'pendingHandoff', paired = ['disconnect', 'restart'].includes(scenario);

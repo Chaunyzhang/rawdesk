@@ -16,7 +16,7 @@ import { prepareMailWake, put } from '../../src/execution/wake.js';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
 import { publicGroups } from '../../src/runtime/operation-groups.js';
 import { BUILTIN_RAW_DEFAULT_RESPONSIBILITY, BUILTIN_RAW_DISPLAY_NAME, BUILTIN_RAW_ROLE_ID } from '@rawdesk/organization/world';
-import { business, ceo, world, fixture, global, host, owner } from '../stage-2/task-4/fixture.js';
+import { business, ceo, world, fixture, global, host, owner } from '../support/world.js';
 
 const scan = vi.hoisted(() => vi.fn());
 vi.mock('../../src/execution/broker.js', async importOriginal => ({ ...await importOriginal<object>(), broker: scan }));

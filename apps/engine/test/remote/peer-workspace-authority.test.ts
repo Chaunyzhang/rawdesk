@@ -7,7 +7,7 @@ import { createSessionIdentity } from '../../src/mcp/identity.js';
 import { sessionWorkspaceAuthority } from '../../src/mcp/peer-rpc.js';
 import { callCli, createSessionServer, createSessionTools } from '../../src/mcp/server.js';
 import { groups } from '../../src/runtime/readers.js';
-import { A, editor, execution, host, pairPorts, proofWorld, tree } from '../stage-3/task-18/fixture.js';
+import { A, editor, execution, host, pairPorts, proofWorld, tree } from '../support/execution.js';
 
 it('enforces the same paired workspace authority on the local CLI and MCP', async () => {
   const root = mkdtempSync(join(tmpdir(), 'fxa-session-')), f = proofWorld(root, A);

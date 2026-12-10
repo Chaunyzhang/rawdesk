@@ -14,8 +14,8 @@ import { interventionMailHandler } from '../../src/execution/intervene.js';
 import { applyPendingCollection, readPendingChanges, resolvePendingChange } from '../../src/memory/consume-final.js';
 import { mailEvidence } from '../../src/memory/mail-evidence.js';
 import { mailHandlers } from '../../src/server.js';
-import { ceo, editor, host, owner, repo, world } from '../stage-2/task-4/fixture.js';
-import { decide, header, requested, running, scope, signedDecision } from '../stage-2/task-11/fixture.js';
+import { ceo, editor, host, owner, repo, world } from '../support/world.js';
+import { decide, header, requested, running, scope, signedDecision } from '../support/role-commands.js';
 
 // 甲 = ceo hands work to 乙 = editor. The owner corrects 乙. Only 甲's original matter gains
 // a direct link to the owner's text; nobody else receives mail or a wake.

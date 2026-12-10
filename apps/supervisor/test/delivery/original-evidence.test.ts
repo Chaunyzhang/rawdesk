@@ -7,7 +7,7 @@ import { publishRecord } from '../../src/inventory.js';
 import { load, local, rows, type Transaction } from './world-round-fixture.js';
 
 const [{ running, requested, decide, link }, { roundReportMessages }, { confirmTree }, { roundWriterActions }, { worldCommit },
-  { takePermissionReply }] = await Promise.all(['apps/engine/test/stage-2/task-11/fixture.ts',
+  { takePermissionReply }] = await Promise.all(['apps/engine/test/support/role-commands.ts',
   'apps/engine/src/execution/round-messages.ts', 'apps/engine/src/execution/dispatch.ts',
   'apps/engine/src/execution/reconnect-actions.ts', 'apps/engine/src/runtime/writer-commands.ts',
   'apps/engine/src/execution/provider-requests.ts'].map(load));

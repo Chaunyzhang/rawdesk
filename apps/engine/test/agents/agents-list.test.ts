@@ -7,7 +7,7 @@ import { getValidator } from '@rawdesk/contracts/harness/validate';
 import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
 import { agentReaders } from '../../src/execution/agent-commands.js';
 import { publicGroups } from '../../src/runtime/operation-groups.js';
-import { fixture, host, owner, world } from '../stage-2/task-4/fixture.js';
+import { fixture, host, owner, world } from '../support/world.js';
 
 const broker = vi.hoisted(() => vi.fn());
 vi.mock('../../src/execution/broker.js', async importOriginal => ({ ...await importOriginal<object>(), broker }));

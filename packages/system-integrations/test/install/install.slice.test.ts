@@ -7,7 +7,7 @@ import { expect, it } from 'vitest';
 // @ts-expect-error The build script is plain ESM.
 import { testFixture } from '../../../../scripts/build.mjs';
 import { testEnvironment } from '../test-environment.mjs';
-import { testUpdater } from '../slice-3f-09/updater-proof.js';
+import { testUpdater } from './updater-proof.js';
 
 it.runIf(process.platform === 'darwin')('runs the native first-install command sequence and stages the open-source runtime', async () => {
   const repo = resolve(fileURLToPath(new URL('../../../../', import.meta.url)));

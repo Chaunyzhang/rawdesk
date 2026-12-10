@@ -15,8 +15,8 @@ import { collectRoundNotice, RoundUpdates, type DraftInput, type RoundNotice } f
 import { groups, worldSessions } from '../../src/runtime/readers.js';
 import { conversationViewer, readWorldView } from '../../src/runtime/world-views.js';
 import { mailHandlers } from '../../src/server.js';
-import { business, ceo, editor, host, owner, repo, world } from '../stage-2/task-4/fixture.js';
-import { header, link, running } from '../stage-2/task-11/fixture.js';
+import { business, ceo, editor, host, owner, repo, world } from '../support/world.js';
+import { header, link, running } from '../support/role-commands.js';
 
 it('streams same-round incremental drafts before terminal, survives fast multi-segment commits of identical text and retains spoken content after interrupt', () => {
   const f = running();

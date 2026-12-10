@@ -2,7 +2,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { expect, it } from 'vitest';
 import type { NativeInstallPort, Platform, SignedPlatformBuild } from '@rawdesk/contracts/update';
-import { testUpdater } from '../../../../packages/system-integrations/test/slice-3f-09/updater-proof.js';
+import { testUpdater } from '../../../../packages/system-integrations/test/install/updater-proof.js';
 import { testEnvironment } from '../../../../packages/system-integrations/test/test-environment.mjs';
 import { enrollBuildKey, firstInstallerFor } from '../../src/runtime/first-install.js';
 import { withRoot } from '../stage-3/task-6/fixture.js';

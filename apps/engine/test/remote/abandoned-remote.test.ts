@@ -9,8 +9,8 @@ import { roundWriterActions } from '../../src/execution/reconnect-actions.js';
 import { reconcileAction } from '../../src/execution/provider-requests.js';
 import { put } from '../../src/execution/wake.js';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
-import { world, editor, fixture, host, owner } from '../stage-2/task-4/fixture.js';
-import { opened, execution, route } from '../stage-3/task-21/fixture.js';
+import { world, editor, fixture, host, owner } from '../support/world.js';
+import { opened, execution, route } from '../support/remote-route.js';
 
 it.each(['terminal', 'usage', 'meterReading', 'subagent', 'empty terminal', 'empty tokens'])('keeps abandoned %s replays on the original ledger', async kind => {
   const f = fixture(), second = { ...world, worldId: 'second' };

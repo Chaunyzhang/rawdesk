@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
-import { business } from '../stage-2/task-4/fixture.js';
+import { business } from '../support/world.js';
 import { accountBindingRef } from '@rawdesk/occupancy/accounts';
-import { live, liveSuite, type Live } from '../slice-3g-18/live.js';
+import { live, liveSuite, type Live } from '../support/live.js';
 
 liveSuite();
 

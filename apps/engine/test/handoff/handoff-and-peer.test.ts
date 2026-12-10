@@ -20,7 +20,7 @@ import { trustRef } from '@rawdesk/privacy/device-trust';
 import { prepareHandoffMaterial } from '../../src/execution/handoff-material.js';
 import { peerDeliveryStatus } from '../../src/execution/peer-mail-read.js';
 import { readRoundActivity } from '../../src/execution/round-activity.js';
-import { business, ceo, editor, fixture, host, owner, studio, world } from '../stage-2/task-4/fixture.js';
+import { business, ceo, editor, fixture, host, owner, studio, world } from '../support/world.js';
 
 const roleCaller = (role: RoleAddress): AuthenticatedCaller => ({ ...owner, principal: 'role', subjectId: role.roleId });
 const ownerAuthor: MessageAuthor = { ...world, kind: 'owner', subjectId: 'owner' };

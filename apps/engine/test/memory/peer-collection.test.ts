@@ -7,7 +7,7 @@ import { originalId } from '@rawdesk/memory/originals';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { applyPendingCollection, readPendingChanges, readPendingWatermark, resolvePendingChange } from '../../src/memory/consume-final.js';
 import { mailEvidence } from '../../src/memory/mail-evidence.js';
-import { A, B, editor, proofWorld } from '../stage-3/task-9/fixture.js';
+import { A, B, editor, proofWorld } from '../support/attachments-world.js';
 
 it.each(['incoming', 'owner-outgoing', 'empty-incoming', 'empty-owner-outgoing'] as const)('publishes or omits %s cross-world mail without fabricating role', async direction => {
   const root = mkdtempSync(join(tmpdir(), 'rawdesk-s3-9-memory-'));

@@ -11,8 +11,8 @@ import { currentProviderSession, replaceProviderHost } from '../../src/execution
 import { roundReportMessages, type RoundMessageContext } from '../../src/execution/round-messages.js';
 import { sessionResources } from '../../src/execution/subagent-reports.js';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
-import { account as defaultAccount, host, world, editor, owner, repo } from '../stage-2/task-4/fixture.js';
-import { header, link, running, scope } from '../stage-2/task-11/fixture.js';
+import { account as defaultAccount, host, world, editor, owner, repo } from '../support/world.js';
+import { header, link, running, scope } from '../support/role-commands.js';
 
 function activeRound() {
   const f = running(false, base => base.write(tx => {

@@ -25,7 +25,7 @@ import { peerRoundAction } from '../../src/execution/peer-round-actions.js';
 import { ingestSubagentReport, sessionResources } from '../../src/execution/subagent-reports.js';
 import { put, intentRef } from '../../src/execution/wake.js';
 import * as transport from '../../src/execution/broker.js';
-import { world, worldFile, worldReaders, createFinalReaders, editor, execution, fixture, host, link, opened, owner, route, scope } from '../stage-3/task-21/fixture.js';
+import { world, worldFile, worldReaders, createFinalReaders, editor, execution, fixture, host, link, opened, owner, route, scope } from '../support/remote-route.js';
 
 function remoteRound() {
   const f = fixture();

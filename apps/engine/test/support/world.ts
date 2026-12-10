@@ -12,11 +12,11 @@ import type { RoundRef } from '@rawdesk/contracts/round';
 import { grantRef } from '@rawdesk/privacy/grant';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
-import { takeOpen, consumeOpenPermit, confirmTree } from '../../../src/execution/dispatch.js';
-import { interventionMailHandler, ingestInterventionReport } from '../../../src/execution/intervene.js';
-import { prepareRoleSession, settingsFor } from '../../../src/execution/role-input.js';
-import { nextMailSelection, prepareMailWake, put, refreshWake } from '../../../src/execution/wake.js';
-import { mailHandlers } from '../../../src/server.js';
+import { takeOpen, consumeOpenPermit, confirmTree } from '../../src/execution/dispatch.js';
+import { interventionMailHandler, ingestInterventionReport } from '../../src/execution/intervene.js';
+import { prepareRoleSession, settingsFor } from '../../src/execution/role-input.js';
+import { nextMailSelection, prepareMailWake, put, refreshWake } from '../../src/execution/wake.js';
+import { mailHandlers } from '../../src/server.js';
 
 export const host = { deviceId: 'mac', instanceId: 'instance' };
 export const world = { ...host, worldId: 'studio' };

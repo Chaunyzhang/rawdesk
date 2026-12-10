@@ -10,7 +10,7 @@ import { localFailure } from '@rawdesk/device-transport/local';
 
 const load = (path: string) => import(new URL('../../../../../' + path, import.meta.url).href);
 export const [{ office, peer, wire }, { A, B }, { completePeerLetter }, { peerSendReleased }, { letterCompletion }] = await Promise.all([
-  'apps/engine/test/stage-3/task-11/office.ts', 'apps/engine/test/stage-3/task-9/fixture.ts',
+  'apps/engine/test/support/office.ts', 'apps/engine/test/support/attachments-world.ts',
   'packages/command-runtime/src/peer-inbox.ts', 'packages/command-runtime/src/peer-outbox.ts',
   'apps/engine/src/runtime/final-collection.ts',
 ].map(load));

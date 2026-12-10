@@ -4,14 +4,14 @@ import { setImmediate as nextEvent } from 'node:timers/promises';
 import type { LedgerScope } from '@rawdesk/contracts/round';
 import { load, local, prepareLocal, rows, type Transaction } from '../delivery/world-round-fixture.js';
 
-const { fixture, basis, business, global, exact } = await load('packages/command-runtime/test/stage-2/task-32/fixture.ts');
+const { fixture, basis, business, global, exact } = await load('packages/command-runtime/test/support/world.ts');
 const { consumeOpenPermit, injectForOpen, markUnconfirmed } = await load('apps/engine/src/execution/dispatch.ts');
-const { seat } = await load('apps/engine/test/stage-2/task-23/fixture.ts');
+const { seat } = await load('apps/engine/test/support/login-seat.ts');
 const { grantRef, grantTargetId } = await load('packages/domains/privacy/src/grant.ts');
 const { issueOwnerChallenge, executeSetGrant, challengeRequest, canonicalOwnerJSON } = await load('packages/command-runtime/src/owner-authorize.ts');
 const { prepareMailWake, put } = await load('apps/engine/src/execution/wake.ts');
 const { ingestInterventionReport } = await load('apps/engine/src/execution/intervene.ts');
-const { link, header } = await load('apps/engine/test/stage-2/task-11/fixture.ts');
+const { link, header } = await load('apps/engine/test/support/role-commands.ts');
 
 it.each(['node', 'world', 'accountMoney'])('two requests for 60 compete for 100 in the %s bucket', async limiting => {
   const f = fixture();

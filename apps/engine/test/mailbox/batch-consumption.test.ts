@@ -30,9 +30,9 @@ import { applyPendingCollection, readPendingChanges, resolvePendingChange } from
 import { mailEvidence } from '../../src/memory/mail-evidence.js';
 import { mailHandlers } from '../../src/server.js';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
-import { account, editor, fixture, host, owner, repo, world } from '../stage-2/task-4/fixture.js';
-import { header, link, running, scope } from '../stage-2/task-11/fixture.js';
-import { execution as peerExec, link as peerLink, opened as openRemote, peer as peerDesc, route as peerRoute } from '../stage-3/task-21/fixture.js';
+import { account, editor, fixture, host, owner, repo, world } from '../support/world.js';
+import { header, link, running, scope } from '../support/role-commands.js';
+import { execution as peerExec, link as peerLink, opened as openRemote, peer as peerDesc, route as peerRoute } from '../support/remote-route.js';
 
 function deletePerLetterRows(f: ReturnType<typeof fixture>, messageId: string, roleId: string) {
   const pair = JSON.stringify([messageId, roleId]);

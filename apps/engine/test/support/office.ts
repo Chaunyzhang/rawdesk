@@ -12,16 +12,16 @@ import type { ArtifactVersion, AssignmentView, ScopedArtifactRef, SessionToken }
 import { localFailure } from '@rawdesk/device-transport/local';
 import { reconnectWorldPeer, trustRef } from '@rawdesk/privacy/device-trust';
 import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
-import { artifactLeaseCommits, worldArtifacts, type ArtifactTransport } from '../../../src/execution/peer-artifacts.js';
-import { peerMailCommits, peerMailWriter, type PeerMailTransport } from '../../../src/execution/peer-mail.js';
-import { worldPeerMail } from '../../../src/execution/peer-receive.js';
-import { workCommands } from '../../../src/execution/work-commands.js';
-import { createFinalReaders } from '../../../src/runtime/final-reader.js';
-import { publicGroups } from '../../../src/runtime/operation-groups.js';
-import { controls } from '../../../src/runtime/owner-control.js';
-import { worldReaders, sessionReadContext } from '../../../src/runtime/readers.js';
-import { worldCommit } from '../../../src/runtime/writer-commands.js';
-import { editor, proofWorld } from '../task-9/fixture.js';
+import { artifactLeaseCommits, worldArtifacts, type ArtifactTransport } from '../../src/execution/peer-artifacts.js';
+import { peerMailCommits, peerMailWriter, type PeerMailTransport } from '../../src/execution/peer-mail.js';
+import { worldPeerMail } from '../../src/execution/peer-receive.js';
+import { workCommands } from '../../src/execution/work-commands.js';
+import { createFinalReaders } from '../../src/runtime/final-reader.js';
+import { publicGroups } from '../../src/runtime/operation-groups.js';
+import { controls } from '../../src/runtime/owner-control.js';
+import { worldReaders, sessionReadContext } from '../../src/runtime/readers.js';
+import { worldCommit } from '../../src/runtime/writer-commands.js';
+import { editor, proofWorld } from './attachments-world.js';
 
 export const hash = (s: string | Uint8Array) => createHash('sha256').update(s).digest('hex');
 export const peer = ({ worldId, ...address }: WorldAddress): PeerIdentity =>
@@ -75,8 +75,8 @@ export function office(root: string, world: WorldAddress, other: PeerIdentity, t
   const work = workCommands({ options, world, db, writer, commit, peerArtifacts: artifacts, artifactStore,
     mutations: new Map(Object.entries({ ...assignments, 'conversation.send': peerSendHandler(mail.services) })),
     committed: before, schedule() {}, decisionsChanged() {}, liveControls: new Map() });
-  const built = new URL('../../../target/src/main.js', import.meta.url);
-  const readers = createFinalReaders(existsSync(built) ? built : new URL('../../../src/main.js', import.meta.url));
+  const built = new URL('../../target/src/main.js', import.meta.url);
+  const readers = createFinalReaders(existsSync(built) ? built : new URL('../../src/main.js', import.meta.url));
   const queries = worldReaders(options, controls(options, new SharedArrayBuffer(256)), readers);
   const context = sessionReadContext(world, async q => snapshotReader(db)(q));
   async function call(w: WireCommandEnvelope, caller: AuthenticatedCaller = owner): Promise<any> {

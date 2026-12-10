@@ -8,11 +8,11 @@ const load = (path: string) => import(new URL('../../../../' + path, import.meta
 const [{ fixture, world, editor, owner, host }, { running }, { roundWriterActions },
   { worldCommit }, { put, nextMail }, { confirmTree, confirmRoundReconnect }, { execute }, { reconcileAction },
   { opened, route, execution }, windowFixture, reserveAPI, { roundReportMessages }, { releaseUnsentAttempt }] = await Promise.all([
-  'apps/engine/test/stage-2/task-4/fixture.ts', 'apps/engine/test/stage-2/task-11/fixture.ts',
+  'apps/engine/test/support/world.ts', 'apps/engine/test/support/role-commands.ts',
   'apps/engine/src/execution/reconnect-actions.ts', 'apps/engine/src/runtime/writer-commands.ts',
   'apps/engine/src/execution/wake.ts', 'apps/engine/src/execution/dispatch.ts',
   'packages/command-runtime/src/execute.ts', 'apps/engine/src/execution/provider-requests.ts',
-  'apps/engine/test/stage-3/task-21/fixture.ts', 'packages/command-runtime/test/stage-2/task-32/fixture.ts',
+  'apps/engine/test/support/remote-route.ts', 'packages/command-runtime/test/support/world.ts',
   'packages/domains/budget/src/reserve.ts', 'apps/engine/src/execution/round-messages.ts', 'packages/domains/occupancy/src/attempt.ts',
 ].map(load));
 

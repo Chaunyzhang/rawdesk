@@ -22,8 +22,8 @@ import { put } from '../../src/execution/wake.js';
 import { mailHandlers } from '../../src/runtime/mail-routes.js';
 import { letterCompletion } from '../../src/runtime/final-collection.js';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
-import { account, business, editor as localEditor, fixture, owner, studio, world } from '../stage-2/task-4/fixture.js';
-import { A, B, editor, pairPorts, proofWorld, state } from '../stage-3/task-18/fixture.js';
+import { account, business, editor as localEditor, fixture, owner, studio, world } from '../support/world.js';
+import { A, B, editor, pairPorts, proofWorld, state } from '../support/execution.js';
 
 const unused = (): never => { throw new Error('Unexpected external operation'); };
 

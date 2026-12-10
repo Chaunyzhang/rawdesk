@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import type { MeterReading } from '@rawdesk/contracts/driver';
 import { execute } from '../../src/execute.js';
 import { setPriceSourceGrant } from '../../src/pricing-commands.js';
-import { basis, boss, business, world, comparable, editor, exact, fixture, global, ordinary, scope, tokens } from '../stage-2/task-32/fixture.js';
+import { basis, boss, business, world, comparable, editor, exact, fixture, global, ordinary, scope, tokens } from '../support/world.js';
 
 it('publishes only for an owner-authorized source and binds an immutable version to its vendor and currency', () => {
   const f = fixture();

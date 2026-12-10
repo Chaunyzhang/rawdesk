@@ -7,19 +7,19 @@ import { executeApprovalOwnerChange, readApprovalCard, requestApprovalHandler } 
 import type { WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
-import { lookupTool, approvalDecisionCommands, managedToolActions, notifyDecisions, notifyRemoteDecision } from '../../../src/execution/approval-commands.js';
-import { closePeerApprovals, recordRemoteToolReport, reconcilePeerApproval } from '../../../src/execution/peer-approval.js';
-import { workCommands } from '../../../src/execution/work-commands.js';
-import { interruptHandler } from '../../../src/execution/intervene.js';
+import { lookupTool, approvalDecisionCommands, managedToolActions, notifyDecisions, notifyRemoteDecision } from '../../src/execution/approval-commands.js';
+import { closePeerApprovals, recordRemoteToolReport, reconcilePeerApproval } from '../../src/execution/peer-approval.js';
+import { workCommands } from '../../src/execution/work-commands.js';
+import { interruptHandler } from '../../src/execution/intervene.js';
 import type { RoundRef } from '@rawdesk/contracts/round';
-import { reconcileAction } from '../../../src/execution/provider-requests.js';
-import { worldCommit } from '../../../src/runtime/writer-commands.js';
-import { put } from '../../../src/execution/wake.js';
-import { createFinalReaders } from '../../../src/runtime/final-reader.js';
-import { worldReaders, sessionReadContext } from '../../../src/runtime/readers.js';
-import { controls as ownerControls } from '../../../src/runtime/owner-control.js';
-import { worldFile, type Start } from '../../../src/runtime/writer-config.js';
-import { world, host, owner } from '../../stage-2/task-4/fixture.js';
+import { reconcileAction } from '../../src/execution/provider-requests.js';
+import { worldCommit } from '../../src/runtime/writer-commands.js';
+import { put } from '../../src/execution/wake.js';
+import { createFinalReaders } from '../../src/runtime/final-reader.js';
+import { worldReaders, sessionReadContext } from '../../src/runtime/readers.js';
+import { controls as ownerControls } from '../../src/runtime/owner-control.js';
+import { worldFile, type Start } from '../../src/runtime/writer-config.js';
+import { world, host, owner } from './world.js';
 
 export function approvalWorld(root: string, inProcess = false, controls = new Map()) {
   const db = openWorldDatabase({ world, path: join(root, 'world.sqlite') });

@@ -11,7 +11,7 @@ import { toolSessions } from '../../src/host-tools.js';
 import { load, local } from './world-round-fixture.js';
 
 const [{ running }, { roundWriterActions }, { worldCommit }] = await Promise.all([
-  'apps/engine/test/stage-2/task-11/fixture.ts', 'apps/engine/src/execution/reconnect-actions.ts',
+  'apps/engine/test/support/role-commands.ts', 'apps/engine/src/execution/reconnect-actions.ts',
   'apps/engine/src/runtime/writer-commands.ts',
 ].map(load));
 

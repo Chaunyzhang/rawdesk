@@ -22,9 +22,9 @@ import { applyPendingMemoryReconciliation, worldTransactions, type ReconcileMemo
 import type { PendingSourceRow } from '../../src/memory/consume-final.js';
 import { createFinalReaders } from '../../src/runtime/final-reader.js';
 import type { Start } from '../../src/runtime/writer-config.js';
-import { ceo, editor, fixture, host, owner, studio, world } from '../stage-2/task-4/fixture.js';
-import { office as peerOffice, peer, wire as peerWire } from '../stage-3/task-11/office.js';
-import { A, B } from '../stage-3/task-9/fixture.js';
+import { ceo, editor, fixture, host, owner, studio, world } from '../support/world.js';
+import { office as peerOffice, peer, wire as peerWire } from '../support/office.js';
+import { A, B } from '../support/attachments-world.js';
 
 const entry = new URL('../../target/src/main.js', import.meta.url);
 const ownerAuthor: MessageAuthor = { ...world, kind: 'owner', subjectId: 'owner' };

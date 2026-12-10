@@ -7,7 +7,7 @@ import { put } from '../../src/execution/wake.js';
 import { readWorldActivity } from '../../src/runtime/world-views.js';
 import { worldPeerMail } from '../../src/execution/peer-receive.js';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
-import { world, fixture, owner } from '../stage-3/task-21/fixture.js';
+import { world, fixture, owner } from '../support/remote-route.js';
 
 it('shows revoked trust when the original address is paired with a different world', () => {
   const f = fixture();

@@ -4,8 +4,8 @@ import { checkExecutionFrame, type FormAnswer } from '@rawdesk/contracts/harness
 import { grantRef } from '@rawdesk/privacy/grant';
 import { takeFormReply, recordProviderReply, takePermissionReply } from '../../src/execution/provider-requests.js';
 import { put } from '../../src/execution/wake.js';
-import { editor, host, repo, world } from '../stage-2/task-4/fixture.js';
-import { decide, header, link, requested, running, scope } from '../stage-2/task-11/fixture.js';
+import { editor, host, repo, world } from '../support/world.js';
+import { decide, header, link, requested, running, scope } from '../support/role-commands.js';
 
 it('answers the live form by option ID and granted credential reference while preserving safe evidence', () => {
   const f = running();

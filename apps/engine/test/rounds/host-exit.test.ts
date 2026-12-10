@@ -3,8 +3,8 @@ import { expect, it } from 'vitest';
 import { markUnconfirmed } from '../../src/execution/dispatch.js';
 import { roundWriterActions } from '../../src/execution/reconnect-actions.js';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
-import { owner, world } from '../stage-2/task-4/fixture.js';
-import { running } from '../stage-2/task-11/fixture.js';
+import { owner, world } from '../support/world.js';
+import { running } from '../support/role-commands.js';
 
 it('a delayed host exit leaves an explicitly abandoned original settled', async () => {
   const f = running();

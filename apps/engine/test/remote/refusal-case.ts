@@ -2,7 +2,7 @@ import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect } from 'vitest';
 import { roundDeliveryRef } from '@rawdesk/conversations/delivery';
-import type { Live } from '../slice-3g-18/live.js';
+import type { Live } from '../support/live.js';
 
 async function setupRefusedHandle(nodes: Live, driver: 'codex' | 'agy' | 'claude') {
   const account = await nodes.registerAccount(driver);

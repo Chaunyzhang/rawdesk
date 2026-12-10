@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import type { PeerExecutionPort } from '../../src/execution/peer-placement.js';
-import { editor } from '../stage-2/task-4/fixture.js';
+import { editor } from '../support/world.js';
 import { setup } from '../handoff/peer-placement-fixture.js';
 
 it('a late timeout on one original lookup cannot retract another lookup’s accepted launch', async () => {

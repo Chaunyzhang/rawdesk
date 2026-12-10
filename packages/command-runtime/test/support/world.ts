@@ -11,15 +11,15 @@ import type { PricingHistory } from '@rawdesk/budget/prices';
 import type { AccountBudgetState, ReservationInput } from '@rawdesk/budget/reserve';
 import { registerAccount } from '@rawdesk/occupancy/accounts';
 import { assignOccupant } from '@rawdesk/occupancy/attempt';
-import { createBudgetPort, settleRound } from '../../../src/admit-round.js';
-import { admitWorkRound } from '../../../src/assignment-commands.js';
-import { execute } from '../../../src/execute.js';
-import { canonicalOwnerJSON, challengeRequest, issueOwnerChallenge } from '../../../src/owner-authorize.js';
-import type { AuthenticatedCaller, TransactionPort, WriteTransaction } from '../../../src/ports.js';
-import { accountingReadDomains, pricingHandlers } from '../../../src/pricing-commands.js';
-import { executeAccountingLimit } from '../../../src/pricing-ports.js';
+import { createBudgetPort, settleRound } from '../../src/admit-round.js';
+import { admitWorkRound } from '../../src/assignment-commands.js';
+import { execute } from '../../src/execute.js';
+import { canonicalOwnerJSON, challengeRequest, issueOwnerChallenge } from '../../src/owner-authorize.js';
+import type { AuthenticatedCaller, TransactionPort, WriteTransaction } from '../../src/ports.js';
+import { accountingReadDomains, pricingHandlers } from '../../src/pricing-commands.js';
+import { executeAccountingLimit } from '../../src/pricing-ports.js';
 
-const engine = createRequire(new URL('../../../../../apps/engine/package.json', import.meta.url));
+const engine = createRequire(new URL('../../../../apps/engine/package.json', import.meta.url));
 const { openWorldDatabase, watermark } = engine('@rawdesk/sqlite-store/world-db') as {
   openWorldDatabase(options: { path: string; world: WorldAddress }): DatabaseSync;
   watermark(db: DatabaseSync): number;

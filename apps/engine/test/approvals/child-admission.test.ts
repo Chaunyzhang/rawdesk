@@ -7,8 +7,8 @@ import { managedToolAdmission } from '../../src/execution/managed-tool-admission
 import { liveChildRequest } from '../../src/execution/provider-requests.js';
 import { closeChildPermission } from '../../src/execution/subagent-reports.js';
 import { liveBoundaryBlockers, safeWakeBoundary } from '../../src/execution/wait-boundary.js';
-import { owner } from '../stage-2/task-4/fixture.js';
-import { decide, header, link, signedDecision } from '../stage-2/task-11/fixture.js';
+import { owner } from '../support/world.js';
+import { decide, header, link, signedDecision } from '../support/role-commands.js';
 import { setup } from '../rounds/child-approval-fixture.js';
 
 // The managed-tool source the supervisor observes for the subagent's call on round A.

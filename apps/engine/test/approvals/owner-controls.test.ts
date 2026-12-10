@@ -14,8 +14,8 @@ import { worldCommit } from '../../src/runtime/writer-commands.js';
 import { mailHandlers } from '../../src/server.js';
 import { nativePermission, takeNativePermissions } from '../../src/execution/provider-requests.js';
 import { put, reconnectRef } from '../../src/execution/wake.js';
-import { world, editor, host, owner } from '../stage-2/task-4/fixture.js';
-import { header, link, requested, running, signedDecision } from '../stage-2/task-11/fixture.js';
+import { world, editor, host, owner } from '../support/world.js';
+import { header, link, requested, running, signedDecision } from '../support/role-commands.js';
 import * as transport from '../../src/execution/broker.js';
 
 vi.mock('../../src/execution/broker.js', async original => ({ ...await original<typeof transport>(), broker: vi.fn() }));

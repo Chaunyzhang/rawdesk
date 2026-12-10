@@ -10,7 +10,7 @@ import { cancelPeerMailHandler } from '@rawdesk/command-runtime/peer-outbox';
 import { peerOutboxKey, type PeerHello, type PeerMailRecord } from '@rawdesk/contracts/devices';
 import { worldPeerMail } from '../../src/execution/peer-receive.js';
 import { peerMailWriter, peerMailCommits } from '../../src/execution/peer-mail.js';
-import { A, B, editor, pairPorts, proofWorld, state } from '../stage-3/task-18/fixture.js';
+import { A, B, editor, pairPorts, proofWorld, state } from '../support/execution.js';
 
 function mailPair() {
   const root = mkdtempSync(join(tmpdir(), 'rd-fxa-mail-'));

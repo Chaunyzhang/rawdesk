@@ -21,8 +21,8 @@ import { createSessionTools } from '../../src/mcp/server.js';
 import { groups } from '../../src/runtime/readers.js';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
 import { mailHandlers } from '../../src/server.js';
-import { business, ceo, editor, fixture, global, host, owner, world } from '../stage-2/task-4/fixture.js';
-import { header, link, running } from '../stage-2/task-11/fixture.js';
+import { business, ceo, editor, fixture, global, host, owner, world } from '../support/world.js';
+import { header, link, running } from '../support/role-commands.js';
 
 const roleActor = sessionCaller({ ...global, role: ceo, tokenDigest: '1'.repeat(64), execution: host, revoked: false,
   occupancyGeneration: 1, sessionId: 's', tree: { treeId: 't', launchId: 'l', treeGeneration: 1 } });

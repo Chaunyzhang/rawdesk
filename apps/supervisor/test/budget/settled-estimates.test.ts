@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import type { RoundPermit, OpenRoundRejected } from '@rawdesk/contracts/driver';
 import { load, rows, type Transaction } from '../delivery/world-round-fixture.js';
-const { fixture, basis, device, global } = await load('packages/command-runtime/test/stage-2/task-32/fixture.ts');
+const { fixture, basis, device, global } = await load('packages/command-runtime/test/support/world.ts');
 const { correctUnsentSettlement, reconcileReservation } = await load('packages/domains/budget/src/settle.ts');
 const { releaseUnsent } = await load('packages/domains/budget/src/reserve.ts');
 

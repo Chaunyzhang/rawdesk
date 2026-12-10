@@ -19,7 +19,7 @@ import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
 import type { Launch } from '../../src/execution/peer-placement.js';
-import { worldForPeer } from '../stage-3/task-17/world.js';
+import { worldForPeer } from '../support/peer-world.js';
 import { closeOccupant } from '@rawdesk/occupancy/close-worker';
 import { interruptHandler } from '../../src/execution/intervene.js';
 import { execute } from '@rawdesk/command-runtime/execute';
@@ -28,7 +28,7 @@ import { roundControls } from '../../src/execution/round-control.js';
 import { worldSessions, groups } from '../../src/runtime/readers.js';
 import { createSessionTools } from '../../src/mcp/server.js';
 import type { Start } from '../../src/runtime/writer-config.js';
-import { owner, world } from '../stage-2/task-4/fixture.js';
+import { owner, world } from '../support/world.js';
 
 const hostProcesses = vi.hoisted(() => new Map<ChildProcess, Promise<unknown>>());
 const expectedHostKills = vi.hoisted(() => new WeakSet<ChildProcess>());

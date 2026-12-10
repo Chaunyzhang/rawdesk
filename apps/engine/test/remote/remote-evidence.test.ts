@@ -23,7 +23,7 @@ import { reconcileAction } from '../../src/execution/provider-requests.js';
 import { worldPeerMail } from '../../src/execution/peer-receive.js';
 import { put } from '../../src/execution/wake.js';
 import { readWorldActivity, readWorldView } from '../../src/runtime/world-views.js';
-import { world, editor, execution, host, fixture, owner, opened, route, peer, deliveryCommands } from '../stage-3/task-21/fixture.js';
+import { world, editor, execution, host, fixture, owner, opened, route, peer, deliveryCommands } from '../support/remote-route.js';
 
 const ordinary = { ...owner, principal: 'role' as const, subjectId: 'ceo' };
 function activity(db: ReturnType<typeof fixture>['db'], params: Record<string, unknown> = {}, caller = owner as typeof owner | typeof ordinary,

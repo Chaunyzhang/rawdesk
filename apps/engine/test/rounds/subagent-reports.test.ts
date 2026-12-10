@@ -8,8 +8,8 @@ import { recordProviderReply, takePermissionReply } from '../../src/execution/pr
 import { closeChildPermission, ingestSubagentReport, observeBackgroundTool, recordSubagentStopSend, releaseExitedResources,
   sessionResources, takeChildPermissionReply, takeSubagentStop } from '../../src/execution/subagent-reports.js';
 import { put } from '../../src/execution/wake.js';
-import { ceo, editor, host, owner, repo } from '../stage-2/task-4/fixture.js';
-import { decide, header, link, running, scope } from '../stage-2/task-11/fixture.js';
+import { ceo, editor, host, owner, repo } from '../support/world.js';
+import { decide, header, link, running, scope } from '../support/role-commands.js';
 
 const child = { taskId: 'native-1', taskGeneration: 1 };
 const sibling = { taskId: 'native-2', taskGeneration: 1 };

@@ -14,8 +14,8 @@ import { load, rows, type Transaction } from './world-round-fixture.js';
 
 const [{ A, B, pairPorts, proofWorld, editor }, { letters }, { assignOccupant }, { prepareMailWake },
   { prepareDispatch, consumeOpenPermit }, { createBudgetPort, settleRound }, { issueSessionToken, sessionDigest },
-  { openOnce }, { CheckpointFile }, { worldFile }, { worldCommit }] = await Promise.all(['apps/engine/test/stage-3/task-18/fixture.ts',
-  'apps/engine/test/stage-3/task-18/letters.ts', 'packages/domains/occupancy/src/attempt.ts',
+  { openOnce }, { CheckpointFile }, { worldFile }, { worldCommit }] = await Promise.all(['apps/engine/test/support/execution.ts',
+  'apps/engine/test/support/letters.ts', 'packages/domains/occupancy/src/attempt.ts',
   'apps/engine/src/execution/wake.ts', 'apps/engine/src/execution/dispatch.ts', 'packages/command-runtime/src/admit-round.ts',
   'packages/command-runtime/src/session-caller.ts', 'apps/driver-host/src/session.ts', 'apps/driver-host/src/checkpoint.ts',
   'apps/engine/src/runtime/writer-config.ts', 'apps/engine/src/runtime/writer-commands.ts'].map(load));

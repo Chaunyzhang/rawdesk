@@ -9,7 +9,7 @@ import { assignmentSettings } from '../../src/execution/round-config.js';
 import { failureNotice } from '../../src/execution/failure-notice.js';
 import { mailHandlers } from '../../src/server.js';
 import { put } from '../../src/execution/wake.js';
-import { business, world, editor, fixture, host, office, owner } from '../stage-2/task-4/fixture.js';
+import { business, world, editor, fixture, host, office, owner } from '../support/world.js';
 
 it.each(['codex', 'claude'])('spawns a Worker with the explicit %s parent account', driverId => {
   const f = fixture();

@@ -4,12 +4,12 @@ import { dirname, join } from 'node:path';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import type { WorldAddress } from '@rawdesk/contracts/base';
-import { worldCommit } from '../../../src/runtime/writer-commands.js';
-import { startCollection } from '../../../src/runtime/final-collection.js';
-import { mailEvidence } from '../../../src/memory/mail-evidence.js';
-import { readPendingChanges, readPendingWatermark, resolvePendingChange } from '../../../src/memory/consume-final.js';
-import type { FinalReaders } from '../../../src/runtime/final-reader.js';
-import { worldFile, type Start } from '../../../src/runtime/writer-config.js';
+import { worldCommit } from '../../src/runtime/writer-commands.js';
+import { startCollection } from '../../src/runtime/final-collection.js';
+import { mailEvidence } from '../../src/memory/mail-evidence.js';
+import { readPendingChanges, readPendingWatermark, resolvePendingChange } from '../../src/memory/consume-final.js';
+import type { FinalReaders } from '../../src/runtime/final-reader.js';
+import { worldFile, type Start } from '../../src/runtime/writer-config.js';
 
 export const A = { deviceId: 'device-a', instanceId: 'test-a', worldId: 'world-a' };
 export const B = { deviceId: 'device-b', instanceId: 'test-b', worldId: 'world-b' };

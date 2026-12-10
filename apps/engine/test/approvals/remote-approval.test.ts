@@ -5,11 +5,11 @@ import { expect, it, vi } from 'vitest';
 import { grantRef } from '@rawdesk/privacy/grant';
 import { trustRef } from '@rawdesk/privacy/device-trust';
 import type { ManagedToolSource } from '@rawdesk/system-integrations/git/managed-tools';
-import { world, host, editor } from '../stage-2/task-4/fixture.js';
+import { world, host, editor } from '../support/world.js';
 import { put } from '../../src/execution/wake.js';
 import { launchRef, type Launch, type PeerRoute } from '../../src/execution/peer-placement.js';
 import * as transport from '../../src/execution/broker.js';
-import { approvalWorld } from '../stage-3/task-19/world.js';
+import { approvalWorld } from '../support/approval-world.js';
 
 it.each(['approve twice', 'expire', 'reject', 'disconnect before release', 'lose result', 'revoked credential', 'interrupt', 'stale observation', 'invalid request', 'git tool result', 'vendor tool result'])(
   'commits and settles only the original request when asked to %s', async scenario => {

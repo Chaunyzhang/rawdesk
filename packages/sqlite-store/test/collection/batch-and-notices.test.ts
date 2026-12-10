@@ -3,7 +3,7 @@ import { census, changed, completion, editor, tables, world } from './fixture.js
 
 const load = (path: string) => import(new URL('../../../../' + path, import.meta.url).href);
 const [task11, intervene, { batchRef }, { readApprovalCard }, { readGroupMailbox }] = await Promise.all([
-  'apps/engine/test/stage-2/task-11/fixture.ts', 'apps/engine/src/execution/intervene.ts', 'apps/engine/src/execution/ingest.ts',
+  'apps/engine/test/support/role-commands.ts', 'apps/engine/src/execution/intervene.ts', 'apps/engine/src/execution/ingest.ts',
   'packages/command-runtime/src/managed-action.ts', 'packages/sqlite-store/src/group-read.ts',
 ].map(load));
 const { running, requested, link, header, scope } = task11;

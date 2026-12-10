@@ -1,5 +1,5 @@
 import { it } from 'vitest';
-import { live, liveSuite } from '../slice-3g-18/live.js';
+import { live, liveSuite } from '../support/live.js';
 import { summaryCase } from './summary-case.js';
 
 liveSuite();

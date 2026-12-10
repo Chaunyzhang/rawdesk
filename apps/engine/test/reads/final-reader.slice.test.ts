@@ -26,7 +26,7 @@ import {
 } from '../../src/memory/consume-final.js';
 import { createFinalReaders } from '../../src/runtime/final-reader.js';
 import type { Start } from '../../src/runtime/writer-config.js';
-import { editor, fixture, global, host, office, world } from '../stage-2/task-4/fixture.js';
+import { editor, fixture, global, host, office, world } from '../support/world.js';
 
 const testEntry = new URL('../../target/src/main.js', import.meta.url);
 const ownerAuthor: MessageAuthor = { ...world, kind: 'owner', subjectId: 'owner' };

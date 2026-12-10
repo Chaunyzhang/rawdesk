@@ -3,7 +3,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { summaryTitle } from '@rawdesk/occupancy/handoff-input';
-import { live, liveSuite, type Live } from '../slice-3g-18/live.js';
+import { live, liveSuite, type Live } from '../support/live.js';
 
 liveSuite();
 

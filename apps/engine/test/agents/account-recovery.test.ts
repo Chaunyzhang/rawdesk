@@ -1,4 +1,4 @@
-import { openLoginItems, seat } from '../stage-2/task-23/fixture.js';
+import { openLoginItems, seat } from '../support/login-seat.js';
 import { expect, it, vi } from 'vitest';
 import { ledgerId, readLedger } from '@rawdesk/budget/limits';
 import { execute } from '@rawdesk/command-runtime/execute';
@@ -17,8 +17,8 @@ import { reconcileAction } from '../../src/execution/provider-requests.js';
 import { observeBackgroundTool } from '../../src/execution/subagent-reports.js';
 import { recoverWakeWork, scanSchedules, triggerHandlers } from '../../src/execution/triggers.js';
 import { deliveryRef, prepareMailWake, put } from '../../src/execution/wake.js';
-import { header, link, scope } from '../stage-2/task-11/fixture.js';
-import { account, ceo, world, editor, fixture, global, host, office, owner, repo, studio } from '../stage-2/task-4/fixture.js';
+import { header, link, scope } from '../support/role-commands.js';
+import { account, ceo, world, editor, fixture, global, host, office, owner, repo, studio } from '../support/world.js';
 
 type Fixture = ReturnType<typeof fixture>;
 

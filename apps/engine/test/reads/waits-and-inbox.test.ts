@@ -20,7 +20,7 @@ import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
 import { canReadMailSource, readBlindReply } from '@rawdesk/sqlite-store/group-read';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { applyPendingMemoryReconciliation, worldTransactions, type ReconcileMemoryEntry } from '@rawdesk/sqlite-store/writer';
-import { business, ceo, editor, fixture, global as globalScope, host, office, owner, studio, world } from '../stage-2/task-4/fixture.js';
+import { business, ceo, editor, fixture, global as globalScope, host, office, owner, studio, world } from '../support/world.js';
 
 const reviewer: RoleAddress = { ...world, roleId: 'reviewer' };
 const outsider: RoleAddress = { ...world, roleId: 'outsider' };

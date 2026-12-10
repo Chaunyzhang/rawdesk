@@ -21,8 +21,8 @@ import { liveBoundaryBlockers } from '../../src/execution/wait-boundary.js';
 import { available, deliveryRef, nextMailSelection, openInputRef, put, type RoundBatch } from '../../src/execution/wake.js';
 import { applyPendingCollection, readPendingChanges, resolvePendingChange } from '../../src/memory/consume-final.js';
 import { mailEvidence } from '../../src/memory/mail-evidence.js';
-import { ceo, editor, fixture, host, owner, repo, studio, world } from '../stage-2/task-4/fixture.js';
-import { header, scope } from '../stage-2/task-11/fixture.js';
+import { ceo, editor, fixture, host, owner, repo, studio, world } from '../support/world.js';
+import { header, scope } from '../support/role-commands.js';
 
 function flushPendingMemory(f: ReturnType<typeof fixture>) {
   const unexpected = () => { throw new Error('Unexpected pending source'); };

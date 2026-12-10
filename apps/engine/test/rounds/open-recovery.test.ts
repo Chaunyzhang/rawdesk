@@ -14,7 +14,7 @@ import { prepareRoleSession, settingsFor } from '../../src/execution/role-input.
 import { takeOpen, consumeOpenPermit } from '../../src/execution/dispatch.js';
 import { reconcileAction } from '../../src/execution/provider-requests.js';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
-import { account, business, ceo, editor, fixture, global, host, office, owner, repo, world } from '../stage-2/task-4/fixture.js';
+import { account, business, ceo, editor, fixture, global, host, office, owner, repo, world } from '../support/world.js';
 
 it.each([false, true])('restart after local dispatch before tree identity, permit used = %s', async used => {
   const root = mkdtempSync(join(tmpdir(), 'rd-f05-open-')), path = join(root, 'world.sqlite');

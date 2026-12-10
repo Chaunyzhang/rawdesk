@@ -15,7 +15,7 @@ import { attemptRef, intentRef, put, requeueUnsentMail, type MailIntent } from '
 import { createSessionIdentity } from '../../src/mcp/identity.js';
 import { createSessionTools } from '../../src/mcp/server.js';
 import { publicGroups } from '../../src/runtime/operation-groups.js';
-import { editor } from '../stage-2/task-4/fixture.js';
+import { editor } from '../support/world.js';
 import { execution, setup, unused } from '../handoff/peer-placement-fixture.js';
 
 function applied(receipt: Receipt) {

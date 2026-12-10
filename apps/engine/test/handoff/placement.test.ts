@@ -29,8 +29,8 @@ import { interruptHandler, recordMailSend, takeHarnessMail } from '../../src/exe
 import { prepareRoleSession, settingsFor } from '../../src/execution/role-input.js';
 import { attemptRef, available, batchRef, deliveryRef, inputRef, intentRef, prepareMailWake, put } from '../../src/execution/wake.js';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
-import { account, business, ceo, world, editor, fixture, host, owner, repo, studio } from '../stage-2/task-4/fixture.js';
-import { decide, header, link, requested, running } from '../stage-2/task-11/fixture.js';
+import { account, business, ceo, world, editor, fixture, host, owner, repo, studio } from '../support/world.js';
+import { decide, header, link, requested, running } from '../support/role-commands.js';
 
 const scope = business('a');
 const peer = { ...world, roleId: 'peer' };

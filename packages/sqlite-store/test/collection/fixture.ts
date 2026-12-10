@@ -6,7 +6,7 @@ import type { ExecutionScope, RoleAddress, WorkspaceRef, WorldAddress } from '@r
 // packages do. The fixture's writer is the real world writer on a real world schema.
 const load = (path: string) => import(new URL('../../../../' + path, import.meta.url).href);
 export const [task4, { letterCompletion }, { mailHandlers }, intervene, { execute }, consume, { mailEvidence }, { groupHandlers }] = await Promise.all([
-  'apps/engine/test/stage-2/task-4/fixture.ts', 'apps/engine/src/runtime/final-collection.ts', 'apps/engine/src/server.ts',
+  'apps/engine/test/support/world.ts', 'apps/engine/src/runtime/final-collection.ts', 'apps/engine/src/server.ts',
   'apps/engine/src/execution/intervene.ts', 'packages/command-runtime/src/execute.ts', 'apps/engine/src/memory/consume-final.ts',
   'apps/engine/src/memory/mail-evidence.ts', 'packages/command-runtime/src/group-commands.ts',
 ].map(load));

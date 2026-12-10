@@ -1,6 +1,6 @@
 import { expect } from 'vitest';
 import { roundDeliveryRef } from '@rawdesk/conversations/delivery';
-import type { Live } from '../slice-3g-18/live.js';
+import type { Live } from '../support/live.js';
 
 // Before the permit is spent, the vendor resumes another session. The executor returns an authenticated notSent receipt:
 // nothing reached the vendor, the permit stays unspent and the letter goes back to the queue.

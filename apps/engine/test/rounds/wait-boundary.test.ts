@@ -6,8 +6,8 @@ import { recordRoundFailure, takeInterventionMail } from '../../src/execution/in
 import { takePermissionReply } from '../../src/execution/provider-requests.js';
 import { liveBoundaryBlockers, safeWakeBoundary } from '../../src/execution/wait-boundary.js';
 import { sessionResources } from '../../src/execution/subagent-reports.js';
-import { editor, repo } from '../stage-2/task-4/fixture.js';
-import { decide, header, link, requested, running, scope } from '../stage-2/task-11/fixture.js';
+import { editor, repo } from '../support/world.js';
+import { decide, header, link, requested, running, scope } from '../support/role-commands.js';
 
 it('settles child permission occupancy from the vendor reply on the report writer', () => {
   const f = running();

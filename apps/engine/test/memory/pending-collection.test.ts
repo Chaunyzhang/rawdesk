@@ -9,7 +9,7 @@ import {
   applyPendingCollection, missingSourceError, readPendingChanges, readPendingWatermark, reconcilePending, resolvePendingChange,
 } from '../../src/memory/consume-final.js';
 import { mailEvidence } from '../../src/memory/mail-evidence.js';
-import { business, ceo, editor, fixture, host, repo, world } from '../stage-2/task-4/fixture.js';
+import { business, ceo, editor, fixture, host, repo, world } from '../support/world.js';
 
 it('a pending entry without its prerequisite cannot block a readable sibling in the same commit', async () => {
   const f = fixture();

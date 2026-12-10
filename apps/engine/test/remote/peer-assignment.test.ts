@@ -13,8 +13,8 @@ import { peerAssignment } from '../../src/execution/peer-mail-read.js';
 import * as transport from '../../src/execution/broker.js';
 import { workCommands } from '../../src/execution/work-commands.js';
 import { conversationViewer } from '../../src/runtime/world-views.js';
-import { letters } from '../stage-3/task-18/letters.js';
-import { A, B, editor, pairPorts, proofWorld } from '../stage-3/task-18/fixture.js';
+import { letters } from '../support/letters.js';
+import { A, B, editor, pairPorts, proofWorld } from '../support/execution.js';
 
 it('reads the local return and the tree filed under the qualified original without a same-name collision', async () => {
   const root = mkdtempSync(join(tmpdir(), 'fxa-assignment-'));

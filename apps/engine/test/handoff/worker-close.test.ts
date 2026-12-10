@@ -29,7 +29,7 @@ import { letterCompletion } from '../../src/runtime/final-collection.js';
 import { groups } from '../../src/runtime/readers.js';
 import { mailHandlers } from '../../src/runtime/mail-routes.js';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
-import { account, business, ceo, editor, fixture, global as worldScope, host, office, owner, studio, world } from '../stage-2/task-4/fixture.js';
+import { account, business, ceo, editor, fixture, global as worldScope, host, office, owner, studio, world } from '../support/world.js';
 
 const unused = (): never => { throw new Error('Unexpected external operation'); };
 const validFailedReceipt = baseValidator('#/definitions/FailedReceipt');

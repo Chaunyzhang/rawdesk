@@ -14,8 +14,8 @@ import { interventionAssembly, interventionMailHandler, interruptHandler, interr
 import { takePermissionReply } from '../../src/execution/provider-requests.js';
 import { inputRef, deliveryRef, put } from '../../src/execution/wake.js';
 import { mailHandlers } from '../../src/server.js';
-import { ceo, world, editor, host, owner, repo } from '../stage-2/task-4/fixture.js';
-import { header, link, running, scope } from '../stage-2/task-11/fixture.js';
+import { ceo, world, editor, host, owner, repo } from '../support/world.js';
+import { header, link, running, scope } from '../support/role-commands.js';
 
 // A local vendor peer accepts mail while its original operation awaits a separate finish signal.
 function waitingVendor(dir: string, scenario: string) {

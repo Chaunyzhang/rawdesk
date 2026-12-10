@@ -19,7 +19,7 @@ import { mailEvidence } from '../../src/memory/mail-evidence.js';
 import { mailHandlers } from '../../src/server.js';
 import { messageSource } from '../../src/execution/message-source.js';
 import { collectControlEvent } from '../../src/execution/round-activity.js';
-import { business, ceo, world, editor, fixture, host, owner, repo, shop, studio } from '../stage-2/task-4/fixture.js';
+import { business, ceo, world, editor, fixture, host, owner, repo, shop, studio } from '../support/world.js';
 
 const reviewer = { ...world, roleId: 'reviewer' };
 const artist = { ...world, roleId: 'artist' };

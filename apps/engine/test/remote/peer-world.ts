@@ -25,7 +25,7 @@ import { roundControls } from '../../src/execution/round-control.js';
 import { worldSessions, groups } from '../../src/runtime/readers.js';
 import { createSessionTools } from '../../src/mcp/server.js';
 import type { PeerExecutionPort, Launch, PeerLink } from '../../src/execution/peer-placement.js';
-import { business, world, editor, fixture, host, owner, studio } from '../stage-2/task-4/fixture.js';
+import { business, world, editor, fixture, host, owner, studio } from '../support/world.js';
 
 // A world writer whose remote role runs several ordinary rounds through the formal open entry.
 export function remoteWorld(root: string, executor: PeerIdentity, peer: PeerExecutionPort, seedDb?: string) {
