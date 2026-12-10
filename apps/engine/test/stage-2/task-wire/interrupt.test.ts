@@ -49,7 +49,7 @@ it.runIf(process.platform === 'darwin')('commits a live interrupt and its return
     commands.set('runtime.writerControl', command => commit('execution.treeControlReceipt', tx =>
       recordTreeControl(tx, command.params.value as TreeControlEvidence)));
     serveWriterCommands(commands, () => undefined, { state, db: f.db, committed, pending: work.pending,
-      sockets: new Set(), collection: { async close() {} } }, port2);
+      sockets: new Set(), collection: { async close() {} }, walMaintenance: { async close() {} } }, port2);
     const request = (method: string, params: Record<string, unknown>) => client.request({ caller: owner,
       command: { method, params, target: ceo, protocolMajor: 1, commandId: 'stop' } });
     server.on('connection', socket => createInterface({ input: socket }).once('line', async line => {

@@ -21,7 +21,7 @@ import type { WorldAddress, RoleAddress } from '@rawdesk/contracts/base';
 import type { HostOpen } from '@rawdesk/contracts/harness';
 import type { RoundAttempt } from '@rawdesk/contracts/round';
 import type { MCPRequest, StreamACK, StreamPosition, TreeChallenge } from '@rawdesk/contracts/tree';
-import { socketDirectory, localIpcPath } from '@rawdesk/device-transport/local';
+import { connectWithSignal, socketDirectory, localIpcPath } from '@rawdesk/device-transport/local';
 import type { createSessionIdentity } from '../mcp/identity.js';
 import { createSessionServer, type createSessionTools } from '../mcp/server.js';
 import type { Commit, WriterState } from '../runtime/writer-commands.js';
@@ -159,7 +159,7 @@ export async function wake(deps: {
     }
     async function rawBoundary(sealTail: boolean, signal?: AbortSignal) {
       if (state.closing) throw new Error('World writer closing');
-      const boundary = createConnection({ path: localIpcPath(treeSockets, 'seal.sock'), signal });
+      const boundary = connectWithSignal({ path: localIpcPath(treeSockets, 'seal.sock') }, signal);
       sockets.add(boundary);
       let data = '';
       try {

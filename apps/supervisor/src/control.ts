@@ -1,4 +1,4 @@
-import { localIpcPath, localSocket } from '@rawdesk/device-transport/local';
+import { connectWithSignal, localIpcPath, localSocket } from '@rawdesk/device-transport/local';
 import { randomUUID } from 'node:crypto';
 import { readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -23,7 +23,7 @@ type Exchange = (request: TreeChallenge | TreeInterrupt | TreeStop) => Promise<u
 
 async function withControlConnection<T>(controlSocket: string, run: (exchange: Exchange) => Promise<T>, signal?: AbortSignal) {
   signal?.throwIfAborted();
-  const socket = createConnection({ path: localSocket(controlSocket), signal });
+  const socket = connectWithSignal({ path: localSocket(controlSocket) }, signal);
   const lines = createInterface({ input: socket });
   const replies = lines[Symbol.asyncIterator]();
   try {
