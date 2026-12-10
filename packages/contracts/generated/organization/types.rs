@@ -121,6 +121,9 @@ pub struct ApplyRoleStep {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub terminal: Option<bool>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upfront_tools: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -235,6 +238,9 @@ pub struct ApplyStep {
     pub terminal: Option<bool>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub upfront_tools: Option<Vec<String>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub from: Option<ApplyRef>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -312,6 +318,9 @@ pub struct CreateMemberParams {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selection: Option<HarnessSelection>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upfront_tools: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -459,6 +468,9 @@ pub struct RoleSettings {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub terminal: Option<bool>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upfront_tools: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -587,6 +599,9 @@ pub struct ObjectSettings {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub terminal: Option<bool>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upfront_tools: Option<Vec<String>>,
 }
 
 /// Stable object inside the addressed world.

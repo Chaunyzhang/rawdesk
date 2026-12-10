@@ -31,6 +31,7 @@ export type ApplyStep =
       permissionTags?: string[];
       terminal?: boolean;
       defaultHelperRole?: Ref;
+      upfrontTools?: string[];
     }
   | {
       op: 'link';

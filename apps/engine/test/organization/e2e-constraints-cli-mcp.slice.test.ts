@@ -553,7 +553,7 @@ describe('Template constraints, owner/role CLI subcommands, and live engine MCP 
     await ctx.eng2.stop();
   }, 15_000);
 
-  it('updates live engine MCP tools/list immediately across plugin uninstall and restore', async () => {
+  it('keeps live engine MCP tools/list frozen per role preload list across plugin uninstall and restore while discovery tools track active plugins', async () => {
     const ctx = await setupStrictOrgEnvironment('rd-3h03-mcp-');
 
     expect((await ctx.asRole(ctx.strictLeader, ctx.strictLeaderSecret, 'assignments.delegate', {
@@ -562,11 +562,21 @@ describe('Template constraints, owner/role CLI subcommands, and live engine MCP 
 
     const liveMcp = await ctx.eng2.waitForMcpChannel(ctx.strictPm.roleId);
     const beforeMcpNames = ((await liveMcp.call('tools/list', {})).tools as Array<{ name: string }>).map(t => t.name);
-    expect(beforeMcpNames).toContain('templates_list');
+    expect(beforeMcpNames).not.toContain('templates_list');
     expect(beforeMcpNames).not.toContain('tools_list');
-    expect(beforeMcpNames).not.toContain('tools_call');
+    expect(beforeMcpNames).toContain('tools_search');
+    expect(beforeMcpNames).toContain('tools_describe');
+    expect(beforeMcpNames).toContain('tools_call');
+    expect(beforeMcpNames).toContain('assignments_dispatch');
 
-    const mcpCall = await liveMcp.call('tools/call', { name: 'templates_list', arguments: {} }) as {
+    const searchBefore = await liveMcp.call('tools/call', { name: 'tools_search', arguments: { query: 'templates_list' } }) as {
+      isError: boolean;
+      content: Array<{ text: string }>;
+    };
+    expect(searchBefore.isError).toBe(false);
+    expect((JSON.parse(searchBefore.content[0]!.text).tools as Array<{ name: string }>).map(t => t.name)).toContain('templates_list');
+
+    const mcpCall = await liveMcp.call('tools/call', { name: 'tools_call', arguments: { name: 'templates_list', arguments: {} } }) as {
       isError: boolean;
       content: Array<{ text: string }>;
     };
@@ -579,14 +589,30 @@ describe('Template constraints, owner/role CLI subcommands, and live engine MCP 
     expect((await ctx.client.command({
       protocolMajor: 1, commandId: 'uninst-runner-live', method: 'plugins.uninstall', target: ctx.instance, params: { id: 'template-runner' },
     })).status).toBe('applied');
+    // Session tools/list stays frozen mid-session so prompt cache is not invalidated.
     const afterMcpNames = ((await liveMcp.call('tools/list', {})).tools as Array<{ name: string }>).map(t => t.name);
-    expect(afterMcpNames).not.toContain('templates_list');
+    expect(afterMcpNames).toEqual(beforeMcpNames);
+    const searchAfter = await liveMcp.call('tools/call', { name: 'tools_search', arguments: { query: 'templates_list' } }) as {
+      isError: boolean;
+      content: Array<{ text: string }>;
+    };
+    expect(searchAfter.isError).toBe(false);
+    expect(JSON.parse(searchAfter.content[0]!.text).tools).toEqual([]);
 
     expect((await ctx.client.command({
       protocolMajor: 1, commandId: 'rest-runner-live', method: 'plugins.restore', target: ctx.instance, params: { id: 'template-runner' },
     })).status).toBe('applied');
     const restoredMcpNames = ((await liveMcp.call('tools/list', {})).tools as Array<{ name: string }>).map(t => t.name);
-    expect(restoredMcpNames).toContain('templates_list');
+    expect(restoredMcpNames).toEqual(beforeMcpNames);
+    const callRestored = await liveMcp.call('tools/call', { name: 'tools_call', arguments: { name: 'templates_list', arguments: {} } }) as {
+      isError: boolean;
+      content: Array<{ text: string }>;
+    };
+    expect(callRestored.isError).toBe(false);
+    expect((JSON.parse(callRestored.content[0]!.text).result.output.templates as Array<{ id: string }>).map(t => t.id).sort()).toEqual([
+      'strict-hierarchy',
+      'template-company',
+    ]);
 
     await ctx.eng2.stop();
   }, 15_000);

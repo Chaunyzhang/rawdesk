@@ -289,7 +289,7 @@ it('redacts params.prompt in command_receipts.request_json while detecting promp
     .toMatchObject({ status: 'failed', error: { code: 'WRITE_CONFLICT', location: 'commandId' } });
 });
 
-it('lists the hand-off tools upfront, validates MCP target/schema boundaries, and rejects omitted target on CLI', async () => {
+it('defaults unset role upfront tools to common defaults with alwaysLoad aligned, validates MCP target/schema boundaries, and rejects omitted target on CLI', async () => {
   const seen: WireCommandEnvelope[] = [];
   const record = async (wire: WireCommandEnvelope) => { seen.push(wire); return { commandId: wire.commandId, status: 'applied', commitSequence: 1, result: {} }; };
   const tools = createSessionTools(groups, new Map(['assignments.delegate', 'assignments.deliver', 'conversation.send',
@@ -305,24 +305,33 @@ it('lists the hand-off tools upfront, validates MCP target/schema boundaries, an
   }
   type Tool = { name: string; description: string; inputSchema: { required: string[] }; _meta?: object };
   const listed = new Map(((await rpc('tools/list', {})).tools as Tool[]).map(tool => [tool.name, tool]));
-  for (const name of ['assignments_delegate', 'assignments_deliver', 'conversation_send']) {
-    expect(listed.get(name)?._meta).toEqual({ 'anthropic/alwaysLoad': true });
+  // Role without custom preload list gets only common tools + discovery tools, all with anthropic/alwaysLoad.
+  expect(new Set(listed.keys())).toEqual(new Set([
+    'conversation_send', 'conversation_read', 'assignments_deliver',
+    'tools_search', 'tools_describe', 'tools_call',
+  ]));
+  for (const tool of listed.values()) {
+    expect(tool._meta).toEqual({ 'anthropic/alwaysLoad': true });
   }
-  expect(listed.get('conversation_read')?._meta).toBeUndefined();
-  expect(listed.get('workspaces_read')?._meta).toBeUndefined();
+  // Inspect out-of-list tool schemas via tools_describe (and verify direct tools/call keeps target/validation rules).
+  const describedReply = await rpc('tools/call', {
+    name: 'tools_describe',
+    arguments: { names: ['assignments_delegate', 'organization_read', 'workspaces_read'] },
+  });
+  const described = new Map((JSON.parse(describedReply.content[0].text).tools as Tool[]).map(t => [t.name, t]));
 
   // assignments_delegate description includes DSP1 readiness sentence.
-  const delegateDesc = listed.get('assignments_delegate')!.description;
+  const delegateDesc = described.get('assignments_delegate')!.description;
   expect(delegateDesc).toContain('reasonCode');
   expect(delegateDesc).toContain('reason');
   expect(delegateDesc).toContain('retryAtMs');
 
   // target optional for self-role, world, and non-workspace instance tools; required for reading others or workspaces.*.
-  for (const name of ['assignments_delegate', 'assignments_deliver', 'conversation_send', 'organization_read']) {
-    expect(listed.get(name)?.inputSchema.required).not.toContain('target');
+  for (const tool of [described.get('assignments_delegate'), listed.get('assignments_deliver'), listed.get('conversation_send'), described.get('organization_read')]) {
+    expect(tool?.inputSchema.required).not.toContain('target');
   }
-  for (const name of ['conversation_read', 'workspaces_read']) {
-    expect(listed.get(name)?.inputSchema.required).toContain('target');
+  for (const tool of [listed.get('conversation_read'), described.get('workspaces_read')]) {
+    expect(tool?.inputSchema.required).toContain('target');
   }
 
   // Omitted target fills RoleAddress for assignments_delegate, WorldAddress for conversation_send, InstanceAddress for organization_read.

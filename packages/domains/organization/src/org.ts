@@ -40,6 +40,7 @@ import {
   requireNonEmptyString,
   type WorldRowWrite,
 } from './world.js';
+import { invalidUpfrontTools } from './settings.js';
 
 export { ORG_INDEX_DOMAIN, orgIndexRef } from './relations.js';
 export const APPLY_RECEIPT_DOMAIN = 'organization.applyReceipt';
@@ -238,6 +239,10 @@ export function applyOrganizationSteps(
       }
       optionalString(roleStep.soul, `${loc}.soul`);
       if (roleStep.permissionTags !== undefined) parsePermissionTags(roleStep.permissionTags, `${loc}.permissionTags`);
+      if (roleStep.upfrontTools !== undefined) {
+        const reason = invalidUpfrontTools(roleStep.upfrontTools);
+        if (reason) throw organizationError('INVALID_ARGUMENT', `${loc}.upfrontTools`, reason);
+      }
       if (roleStep.executionScope === undefined) {
         throw organizationError('INVALID_ARGUMENT', `${loc}.executionScope`, 'Expected executionScope');
       }
@@ -489,6 +494,7 @@ export function applyOrganizationSteps(
       ...(entry.step.soul !== undefined && { soul: entry.step.soul }),
       ...(defaultHelperRoleId !== undefined && { defaultHelperRoleId }),
       ...(entry.step.terminal !== undefined && { terminal: entry.step.terminal }),
+      ...(entry.step.upfrontTools !== undefined && { upfrontTools: [...entry.step.upfrontTools] }),
     };
     const built = buildRoleStorageRow(tx.world, entry.roleId, entry.step.displayName, executionScope, {
       orgId: entry.orgId,

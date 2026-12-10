@@ -55,6 +55,7 @@ export type ApplyRoleStep = {
     responsibility:     string;
     soul?:              string;
     terminal?:          boolean;
+    upfrontTools?:      string[];
 }
 
 export type ApplyRoleStepOp = "role";
@@ -101,6 +102,7 @@ export type ApplyStep = {
     prompt?:             string;
     soul?:               string;
     terminal?:           boolean;
+    upfrontTools?:       string[];
     from?:               ApplyRef;
     to?:                 ApplyRef;
     helper?:             ApplyRef;
@@ -133,6 +135,7 @@ export type CreateMemberParams = {
     roots?:               WorkspaceRoots;
     rules?:               string;
     selection?:           HarnessSelection;
+    upfrontTools?:        string[];
 }
 
 export type WorkspaceRef = {
@@ -229,6 +232,7 @@ export type RoleSettings = {
     skills?:                SkillRef[];
     soul?:                  string;
     terminal?:              boolean;
+    upfrontTools?:          string[];
 }
 
 export type NamedConfiguration = {
@@ -304,6 +308,7 @@ export type ObjectSettings = {
     skills?:                SkillRef[];
     soul?:                  string;
     terminal?:              boolean;
+    upfrontTools?:          string[];
 }
 
 /**
