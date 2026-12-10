@@ -60,7 +60,7 @@ it('selects each discovered Agent, opens its official login, rescans and admits 
       const { driverId, execution } = found.registration;
       const agent = { driverId, execution };
       const options = { instance: host, endpoint: { instanceRoot: root, instanceId: host.instanceId }, launch: driverId,
-        buildId: 'fixture', presets: '', build: { buildId: 'b', artifactDigest: 'b'.repeat(64) }, previous: [] };
+        buildId: 'fixture', build: { buildId: 'b', artifactDigest: 'b'.repeat(64) }, previous: [] };
       const commit = worldCommit(f.writer, world, owner);
       const profiles = worldAgentProfiles(options, f.db, commit, () => true, () => {});
       try {

@@ -5,7 +5,7 @@ import type { ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { BroadcastChannel } from 'node:worker_threads';
 import { readProcessSnapshot, sameProcess } from '@rawdesk/process-platform/process-identity';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, watchFile, unwatchFile } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
 import { createConnection, createServer } from 'node:net';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -31,6 +31,29 @@ import type { Start } from '../../src/runtime/writer-config.js';
 import { owner, world } from '../stage-2/task-4/fixture.js';
 
 const hostProcesses = vi.hoisted(() => new Map<ChildProcess, Promise<unknown>>());
+const expectedHostKills = vi.hoisted(() => new WeakSet<ChildProcess>());
+const hostExitListeners = vi.hoisted(() => new Set<(reason: string) => void>());
+
+function trackHostProcess(child: ChildProcess) {
+  const exit = once(child, 'exit');
+  hostProcesses.set(child, exit);
+  void exit.then(([code, signal]) => {
+    if (expectedHostKills.has(child)) return;
+    const reason = `code=${code ?? 'null'} signal=${signal ?? 'null'}`;
+    for (const notify of [...hostExitListeners]) notify(reason);
+  });
+}
+
+function watchUnexpectedHostExit(listener: (reason: string) => void) {
+  for (const child of hostProcesses.keys()) {
+    if (!expectedHostKills.has(child) && (child.exitCode !== null || child.signalCode !== null)) {
+      queueMicrotask(() => listener(`code=${child.exitCode ?? 'null'} signal=${child.signalCode ?? 'null'}`));
+      return () => {};
+    }
+  }
+  hostExitListeners.add(listener);
+  return () => { hostExitListeners.delete(listener); };
+}
 
 // This sandbox hides the boot UUID and global kernel limits. The native proxy and supervisor
 // share the same deterministic boot ID. Peer PIDs, process snapshots, pipes and cwd are real.
@@ -45,7 +68,7 @@ vi.mock('node:child_process', async original => {
   } });
   return { ...actual, execFile: wrapped, fork(...args: Parameters<typeof actual.fork>) {
     const child = actual.fork(...args);
-    if (Array.isArray(args[1]) && args[1].includes('--shared-host')) hostProcesses.set(child, once(child,'exit'));
+    if (Array.isArray(args[1]) && args[1].includes('--shared-host')) trackHostProcess(child);
     return child;
   }, spawn: (...args: Parameters<typeof actual.spawn>) => {
     const options = args[2];
@@ -53,7 +76,7 @@ vi.mock('node:child_process', async original => {
       options.env = { ...options.env, DYLD_INSERT_LIBRARIES: join(dirname(args[0]), 'boot-probe.dylib') };
     const child = actual.spawn(...args);
     if (process.platform === 'win32' && args[0] === process.execPath && Array.isArray(args[1]) && args[1].includes('--shared-host'))
-      hostProcesses.set(child, once(child, 'exit'));
+      trackHostProcess(child);
     return child;
   } };
 });
@@ -108,6 +131,7 @@ it.each(['network', 'writer', 'interrupt', 'handshake-exit', 'tree-interrupt'])(
     }
     if (scenario === 'handshake-exit' && v.method === 'reconnectCheckpoint') {
       const [child, exit] = [...hostProcesses.entries()][0]!;
+      expectedHostKills.add(child);
       child.kill('SIGKILL'); await exit;
     }
     if (v.method === 'report' && v.params.kind === 'driver.cancelReady') ready.resolve();
@@ -134,7 +158,7 @@ it.each(['network', 'writer', 'interrupt', 'handshake-exit', 'tree-interrupt'])(
       return result.value;
     } finally { socket.destroy(); }
   }
-  const paths = new Set<string>();
+  const watchers = new Set<FSWatcher>();
   try {
     const source = join(checkout, 'apps/supervisor/test/stage-2/task-wire');
     const { installApprovalPrograms } = await load('test/stage-3/slice-7/approval-programs.ts');
@@ -166,7 +190,7 @@ it.each(['network', 'writer', 'interrupt', 'handshake-exit', 'tree-interrupt'])(
         const input = frame.inputs[0];
         if (!('messageId' in input)) throw Error('Expected original mailbox input');
         messageId = input.messageId;
-        progress = replayProgress(launch.header.requestId, link.connectionGeneration, link.engineLaunchId);
+        progress = replayProgress(launch.header.requestId, link.connectionGeneration, link.engineLaunchId, watchUnexpectedHostExit);
         return call('open', { link, frame, context });
       },
       lookup: (link, original) => call('lookup', { link, original }),
@@ -200,14 +224,44 @@ it.each(['network', 'writer', 'interrupt', 'handshake-exit', 'tree-interrupt'])(
     const retained = Promise.withResolvers<void>();
     const observe = () => {
       if (!existsSync(record)) return;
-      const saved = JSON.parse(readFileSync(record, 'utf8'));
+      let saved: any;
+      try { saved = JSON.parse(readFileSync(record, 'utf8')); }
+      catch (err) {
+        if (err instanceof SyntaxError || (err as NodeJS.ErrnoException).code === 'ENOENT') return;
+        throw err;
+      }
       if (saved.admission?.requestId !== original.header.requestId || saved.admission?.digest !== original.parameterDigest) return;
       const facts = [...saved.reports, ...saved.extraReports ?? []].map(e => e.report.kind);
       for (const fact of facts) progress.observe(original.header.requestId, original.header.connectionGeneration,
         original.header.engineLaunchId, 'retained/' + fact);
       if (facts.includes('driver.terminal') && facts.includes('driver.meterReading')) retained.resolve();
     };
-    paths.add(record); watchFile(record, { interval: 15 }, observe);
+    let fileWatcher: FSWatcher | undefined;
+    const attachRecordWatch = () => {
+      if (fileWatcher || !existsSync(record)) return;
+      fileWatcher = watch(record, { persistent: false }, eventType => {
+        if (eventType === 'rename') {
+          watchers.delete(fileWatcher!);
+          fileWatcher?.close();
+          fileWatcher = undefined;
+          attachRecordWatch();
+        }
+        observe();
+      });
+      fileWatcher.on('error', () => {
+        watchers.delete(fileWatcher!);
+        fileWatcher?.close();
+        fileWatcher = undefined;
+      });
+      watchers.add(fileWatcher);
+    };
+    mkdirSync(dirname(record), { recursive: true });
+    const dirWatcher = watch(dirname(record), { persistent: false }, () => {
+      attachRecordWatch();
+      observe();
+    });
+    watchers.add(dirWatcher);
+    attachRecordWatch();
     observe();
     if (scenario !== 'interrupt') {
       writeFileSync(join(cwd, 'finish-replay'), '');
@@ -221,11 +275,11 @@ it.each(['network', 'writer', 'interrupt', 'handshake-exit', 'tree-interrupt'])(
         method: 'occupancy.interrupt', params: { round } }, owner, interruptHandler)).toMatchObject({ result: { cancelState: 'awaitingReady' } });
     if (scenario !== 'writer') {
       commit('test.reconnect', tx => tx.apply(reconnectWorldPeer(tx, { peer: executor, connectionGeneration: 3 }, world)));
-      progress = replayProgress(original.header.requestId, 3, original.header.engineLaunchId);
+      progress = replayProgress(original.header.requestId, 3, original.header.engineLaunchId, watchUnexpectedHostExit);
       await left.connect('wss://127.0.0.1', executor, 3);
     } else {
       engine = 'replacement';
-      progress = replayProgress(original.header.requestId, original.header.connectionGeneration, engine);
+      progress = replayProgress(original.header.requestId, original.header.connectionGeneration, engine, watchUnexpectedHostExit);
       const identity = { world, engineLaunchId: engine, writerEpoch: 2, build: { buildId: 'engine-build', artifactDigest: 'a'.repeat(64) } };
       const options = { instance: local, endpoint: hostEndpoint, launch: engine, buildId: 'engine-build' } as Start;
       const liveControls = new Map(), schedule = () => {};
@@ -254,7 +308,8 @@ it.each(['network', 'writer', 'interrupt', 'handshake-exit', 'tree-interrupt'])(
     expect(fixture.row('execution.send', round.attemptId).identity.agent).toEqual(proc.agent);
     expect(readFileSync(join(cwd, 'vendor-inputs'), 'utf8').trim().split('\n')).toHaveLength(1);
   } finally {
-    for (const path of paths) unwatchFile(path);
+    for (const watcher of watchers) watcher.close();
+    watchers.clear();
     const inventory = await readInventory(execRoot);
     if (launch) await call('release', { world, execution, seat: { ...launch.permit.binding.round, execution, trees: [launch.tree] } }).catch(() => {});
     const remaining = await readProcessSnapshot(execRoot);
@@ -265,8 +320,11 @@ it.each(['network', 'writer', 'interrupt', 'handshake-exit', 'tree-interrupt'])(
     await left?.close(); await right?.close(); await host.close(); await worker.close();
     await Promise.all([server, guardian].map(s => new Promise<void>(r => s.close(() => r()))));
     fixture?.close(); db?.close(); committed.close();
-    for (const child of hostProcesses.keys()) if (child.exitCode === null && child.signalCode === null) child.kill();
-    await Promise.all(hostProcesses.values()); hostProcesses.clear();
+    for (const child of hostProcesses.keys()) if (child.exitCode === null && child.signalCode === null) {
+      expectedHostKills.add(child);
+      child.kill();
+    }
+    await Promise.all(hostProcesses.values()); hostProcesses.clear(); hostExitListeners.clear();
     for (const path of [root, sockets, hostSockets]) rmSync(path, { recursive: true, force: true });
   }
 }, 25_000);

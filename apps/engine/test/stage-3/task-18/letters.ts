@@ -15,7 +15,6 @@ import { mailHandlers } from '../../../src/server.js';
 import { worldSessions } from '../../../src/runtime/readers.js';
 import { editor, proofWorld, state } from './fixture.js';
 
-const presets = new URL('../../../../../presets/', import.meta.url).pathname;
 const operations = { 'devices.receiveMail': { kind: 'command', version: 1 },
   'devices.acknowledgeMail': { kind: 'command', version: 1 } } satisfies LanPorts['operations'];
 

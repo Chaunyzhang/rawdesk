@@ -108,7 +108,7 @@ it('sends occupancy.stopSubagent for the original child to the replacement after
   expect(f.current()).toEqual(f.replacement);
 
   const options = { instance: link.local, endpoint: { instanceRoot: '/fixture', instanceId: link.local.instanceId },
-    launch: link.engineLaunchId, previous: [], presets: '', buildId: 'b', build: { buildId: 'b', artifactDigest: 'b'.repeat(64) } };
+    launch: link.engineLaunchId, previous: [], buildId: 'b', build: { buildId: 'b', artifactDigest: 'b'.repeat(64) } };
   const dispatch = vi.spyOn(broker, 'broker')
     .mockImplementationOnce(async (_options, payload) => {
       expect(payload).toEqual({ wakeHost: { world, childStopMeasurement: { session: f.replacement, runtime } } });

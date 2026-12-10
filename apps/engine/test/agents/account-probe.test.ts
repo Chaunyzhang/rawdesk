@@ -39,7 +39,7 @@ it('a lost probe preserves the original world mail under its business appointmen
 it('the scheduler resumes the pending account check after the first probe disappears', async () => {
   const f = fixture();
   const options = { instance: host, endpoint: { instanceRoot: '', instanceId: host.instanceId }, launch: 'engine',
-    buildId: 'build', previous: [], presets: '', build: { buildId: 'build', artifactDigest: '1'.repeat(64) } };
+    buildId: 'build', previous: [], build: { buildId: 'build', artifactDigest: '1'.repeat(64) } };
   const current = seat(f, editor, global, office);
   const { round } = current.target;
   const ref = accountRecheckRef(editor, round.sessionId, global, current.accountRef);

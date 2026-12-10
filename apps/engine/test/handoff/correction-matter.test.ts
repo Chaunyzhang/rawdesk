@@ -1,4 +1,3 @@
-import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { execute } from '@rawdesk/command-runtime/execute';
 import { executeApprovalOwnerChange } from '@rawdesk/command-runtime/managed-action';
@@ -20,7 +19,6 @@ import { decide, header, requested, running, scope, signedDecision } from '../st
 
 // 甲 = ceo hands work to 乙 = editor. The owner corrects 乙. Only 甲's original matter gains
 // a direct link to the owner's text; nobody else receives mail or a wake.
-const presets = fileURLToPath(new URL('../../../../presets/', import.meta.url));
 const send = interventionMailHandler(mailHandlers(world)('conversation.send'));
 type Running = ReturnType<typeof running>;
 

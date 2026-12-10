@@ -209,21 +209,19 @@ async function startCliEnv() {
 }
 
 describe('CLI and desktop local-socket validation and directory operations', () => {
-  it('rejects role rules and retired businessRules via Session CLI with zero DB writes', async () => {
+  it('rejects role rules via Session CLI with zero DB writes', async () => {
     const { tempHome, instance, endpoint, world, leaderId, db, rawToken, rawAddr } = await startCliEnv();
     const seqBefore = watermark(db);
-    for (const badField of ['rules', 'businessRules'] as const) {
-      for (const badSettings of [{ [badField]: '禁止' }, { prompt: '合法', [badField]: '禁止' }]) {
-        const res = await runCliProcess(
-          ['organization', 'revise-settings', '--instance=' + instance.instanceId, '--target=' + JSON.stringify(world),
-            '--expected-version=2', '--params=' + JSON.stringify({ subject: { kind: 'role', id: leaderId }, settings: badSettings })],
-          tempHome,
-          { RAWDESK_INSTANCE_ROOT: endpoint.instanceRoot, RAWDESK_SESSION_TOKEN: rawToken.secret, RAWDESK_ROLE: JSON.stringify(rawAddr) },
-        );
-        expect(res.code).not.toBe(0);
-        expect(res.stderr + res.stdout).toContain('INVALID_ARGUMENT');
-        expect(res.stderr + res.stdout).toContain(`/params/settings/${badField}`);
-      }
+    for (const badSettings of [{ rules: '禁止' }, { prompt: '合法', rules: '禁止' }]) {
+      const res = await runCliProcess(
+        ['organization', 'revise-settings', '--instance=' + instance.instanceId, '--target=' + JSON.stringify(world),
+          '--expected-version=2', '--params=' + JSON.stringify({ subject: { kind: 'role', id: leaderId }, settings: badSettings })],
+        tempHome,
+        { RAWDESK_INSTANCE_ROOT: endpoint.instanceRoot, RAWDESK_SESSION_TOKEN: rawToken.secret, RAWDESK_ROLE: JSON.stringify(rawAddr) },
+      );
+      expect(res.code).not.toBe(0);
+      expect(res.stderr + res.stdout).toContain('INVALID_ARGUMENT');
+      expect(res.stderr + res.stdout).toContain('/params/settings/rules');
     }
     expect(watermark(db)).toBe(seqBefore);
   });

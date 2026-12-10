@@ -48,7 +48,7 @@ it('reads a discovered Agent, registers and binds it, and prepares a real round 
       },
     }));
     const options = { instance: host, endpoint: { instanceRoot: root, instanceId: host.instanceId },
-      launch: 'e', buildId: 'b', presets: '', build: { buildId: 'b', artifactDigest: 'b'.repeat(64) }, previous: [] };
+      launch: 'e', buildId: 'b', build: { buildId: 'b', artifactDigest: 'b'.repeat(64) }, previous: [] };
     const registration = { execution: host, driverId: 'codex', authMode: 'subscription' as const, configRef: 'found-codex' };
     const entry = { executable: join(root, 'codex'), configDir: join(root, '.codex'), driverId: 'codex',
       driverVersion: '0.1.0', model: 'official-default', windows: [], estimatedMicros: 10000, currency: 'USD', estimateSource: 'preset' };
