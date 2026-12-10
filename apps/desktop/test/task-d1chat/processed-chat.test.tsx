@@ -451,13 +451,19 @@ it('keeps the owner bubble visible through the entire send -> inFlight -> proces
 
   const visibleTexts = () => timeline(desk.worldFor('raw')).map((e) => e.text);
 
-  // 阶段 1：老板按回车发 "hi"，回执尚未返回 -> 先显示气泡立即出现
+  // 阶段 0：尚未发消息前，空对话应显示空态提示
+  expect(renderChat(desk.worldFor('raw'))).toContain('和 RAW 说点什么');
+
+  // 阶段 1：老板按回车发 "hi"，回执尚未返回 -> 先显示气泡立即出现，且不再残留空态提示
   const sendingPromise = desk.send('raw', 'hi');
   await flush(5);
   expect(sentDraft?.body).toBe('hi');
   const firstId = sentDraft!.messageId;
   expect(desk.worldFor('raw').chat.sending?.map((s) => s.messageId)).toEqual([firstId]);
   expect(visibleTexts()).toEqual(['hi']);
+  const stage1Html = renderChat(desk.worldFor('raw'));
+  expect(stage1Html).toContain('hi');
+  expect(stage1Html).not.toContain('和 RAW 说点什么');
 
   // 阶段 2：引擎收件在途（inFlight），deliveryStatus 含 queued -> chat.sending 被引擎接手并清掉，气泡无缝保持
   const mkMsgEntry = (id: string, body: string, seq: number, mailState: 'inFlight' | 'processed', posSeq: number) => ({
@@ -638,15 +644,29 @@ it('keeps the owner bubble visible through the entire send -> inFlight -> proces
   expect(desk.worldFor('raw').chat.sending).toEqual([]);
   expect(visibleTexts()).toEqual(['hi', reply1Body, msg2Body, reply2Body]);
 
-  // 阶段 7：mailbox 里来自别的岗位的已处理传话（deliveries=[]）也不会被 elsewhere() 过滤掉
+  // 阶段 7：mailbox 里来自别的岗位的已处理传话（deliveries=[]）不会被 elsewhere() 过滤掉，
+  // 且带出 mailbox 快照里的 messagePositions，与老板对话同 commitSequence 时严格按 ordinal 排序
+  const ownerSeq102Id = 'owner-seq-102';
   const peerMsgId = 'peer-processed-msg';
+  currentConv = {
+    entries: [
+      ...currentConv.entries,
+      {
+        ...mkMsgEntry(ownerSeq102Id, '我顺手补充一句', 102, 'processed', 103),
+        createdPosition: { commitSequence: 102, ordinal: 1 },
+        publishedPosition: { commitSequence: 102, ordinal: 1 },
+      },
+    ] as ConversationSnapshot['entries'],
+    position: { snapshotId: 's-103', target: rawRole, filter: { conversationId: 'owner/raw' }, watermark: 103, connectionGeneration: 1, complete: true },
+    resumeAfter: { commitSequence: 103, atCommitEnd: true },
+  };
   currentMailbox = {
     entries: [
       {
         kind: 'message',
         key: { world: worldAddr, messageId: peerMsgId },
-        createdPosition: { commitSequence: 102, ordinal: 0 },
-        publishedPosition: { commitSequence: 102, ordinal: 0 },
+        createdPosition: { commitSequence: 102, ordinal: 2 },
+        publishedPosition: { commitSequence: 102, ordinal: 2 },
         position: { commitSequence: 103, ordinal: 0 },
         mailState: 'processed',
         deliveries: [],
@@ -669,7 +689,10 @@ it('keeps the owner bubble visible through the entire send -> inFlight -> proces
   };
   await vi.advanceTimersByTimeAsync(1500);
   await flush(40);
-  expect(visibleTexts()).toEqual(['hi', reply1Body, msg2Body, reply2Body, 'Leader 已完成初步排查']);
+  expect(desk.worldFor('raw').chat.elsewhere?.messagePositions).toEqual({
+    [peerMsgId]: { commitSequence: 102, ordinal: 2 },
+  });
+  expect(visibleTexts()).toEqual(['hi', reply1Body, msg2Body, reply2Body, '我顺手补充一句', 'Leader 已完成初步排查']);
 
   // 顺带核对未传 deliveries.messages 时不丢任何已处理且无后续轮次的来信，以及同 commitSequence 按 ordinal 保序
   const sameCommitSnap = mailSnapshot({
@@ -698,4 +721,191 @@ it('keeps the owner bubble visible through the entire send -> inFlight -> proces
     reply1Body,
     msg2Body,
   ]);
+});
+
+it('clears an ended speech draft once conversation.read carries the matching roundReply even when readRounds lacks that round', async () => {
+  vi.useFakeTimers();
+
+  let currentConv: ConversationSnapshot = {
+    entries: [rawEngineConversationSnapshot.entries[0]!],
+    position: { snapshotId: 's-27', target: rawRole, filter: { conversationId: 'owner/raw' }, watermark: 27, connectionGeneration: 1, complete: true },
+    resumeAfter: { commitSequence: 27, atCommitEnd: true },
+    speechDraft: { roundId: round1Ref.roundId, sequence: 3, text: '老板好！我是 RAW' },
+  };
+  let roundsOutcome: { ok: true; value: { rounds: RoundActivityView[]; position: ReturnType<typeof position> } } | { ok: false; error: { code: 'HOST_OFFLINE'; retry: 'sameCommand'; location: string; correlationId: string } } = {
+    ok: true,
+    value: { rounds: [], position: position('r-empty') },
+  };
+  let onUpdate: ((u: MailUpdate) => void) | undefined;
+
+  const win: Record<string, unknown> = {
+    rawdeskMail: {
+      current: async () => ({ ok: true, value: { instanceId: worldAddr.instanceId, company: org } }),
+      chooseWorkspace: async () => ({ ok: true, value: { instanceId: worldAddr.instanceId, company: org } }),
+      send: async () => ({ commandId: 'c', status: 'applied', result: {} }),
+      read: async (_role: RoleAddress, view: string) => ({
+        ok: true,
+        value: view === 'owner'
+          ? mailSnapshot(currentConv)
+          : mailSnapshot({ entries: [], position: currentConv.position, resumeAfter: currentConv.resumeAfter }),
+      }),
+      follow: (_role: RoleAddress, _view: string, _after: number, cb: (u: MailUpdate) => void) => {
+        onUpdate = cb;
+        return () => {
+          if (onUpdate === cb) onUpdate = undefined;
+        };
+      },
+    },
+    rawdeskOwner: {
+      inboxList: async () => ({ ok: true, value: { items: [], position: position('in') } }),
+      systemMessages: async () => ({ ok: true, value: { messages: [], position: position('sys') } }),
+      inboxRead: async () => ({ ok: false, error: { code: 'NOT_FOUND', retry: 'none', location: 'test', correlationId: '' } }),
+      budget: async () => ({ ok: true, value: { company: worldAddr } }),
+      grants: async () => ({ ok: true, value: { grants: [], position: position('g') } }),
+      prepare: async () => ({ ok: false, error: { code: 'ACCESS_DENIED', retry: 'none', location: 'test', correlationId: '' } }),
+      confirm: async () => ({ status: 'cancelled' }),
+    },
+    rawdeskWork: {
+      query: async (req: { method: string }) => {
+        if (req.method === 'organization.listWorkers') return { ok: true, value: { workers: [], position: position('w') } };
+        if (req.method === 'occupancy.status') return { ok: true, value: occupancy('raw', 'inRound') };
+        return { ok: true, value: {} };
+      },
+      command: async () => ({ commandId: 'c', status: 'applied', result: {} }),
+    },
+    rawdeskIntervention: {
+      query: async () => ({ ok: true, value: { messages: [], corrections: [], processed: [], position: position('d') } }),
+      command: async () => ({ commandId: 'c', status: 'applied', result: {} }),
+    },
+    rawdeskOriginals: {
+      rounds: async () => roundsOutcome,
+    },
+    rawdeskApproval: {
+      approval: async () => ({ ok: false, error: { code: 'NOT_FOUND', retry: 'none', location: 'test', correlationId: '' } }),
+      rules: async () => ({ ok: true, value: { version: 1, rules: [] } }),
+    },
+    rawdeskOrganization: {
+      query: async (req: { method: string }) => (req.method === 'organization.read' ? { ok: true, value: { worlds: [org] } } : { ok: true, value: {} }),
+      command: async () => ({ commandId: 'c', status: 'applied', result: {} }),
+      folders: async () => [],
+      chooseFolder: async () => ({ ok: true, value: undefined }),
+      pickFolder: async () => ({ ok: true, value: undefined }),
+    },
+    rawdeskHarness: {
+      query: async (req: { method: string }) => (req.method === 'agents.bindings' ? { ok: true, value: { roles: [] } } : { ok: true, value: { catalog: [] } }),
+      command: async () => ({ commandId: 'c', status: 'applied', result: {} }),
+    },
+    rawdeskCollaboration: {
+      query: async () => ({ ok: true, value: { settings: { enabled: false, sound: false }, version: 1 } }),
+      command: async () => ({ commandId: 'c', status: 'applied', result: {} }),
+    },
+    rawdeskRuntime: {
+      status: async () => ({ status: { ok: true, value: {} } }),
+      rollback: async () => ({ commandId: 'c', status: 'applied', result: {} }),
+    },
+    rawdeskAgents: {
+      icons: async () => ({}),
+      logins: async () => [],
+      models: async () => [],
+      canLogin: () => true,
+      login: async () => ({ ok: true, value: true }),
+    },
+    rawdeskFiles: { pick: async () => [] },
+  };
+
+  const prev = (globalThis as { window?: unknown }).window;
+  (globalThis as { window?: unknown }).window = win;
+  cleanups.push(() => {
+    vi.clearAllTimers();
+    (globalThis as { window?: unknown }).window = prev;
+  });
+
+  const desk = new RealDesk();
+  await flush(40);
+  expect(desk.worldFor('raw').chat.drafts).toEqual({ [round1Ref.roundId]: '老板好！我是 RAW' });
+
+  // readRounds 缺这一轮（且本次读失败，排除 confirmedGone 路径），仅凭 conversation.read 已有的 roundReply + draftCleared 即可收起草稿
+  roundsOutcome = { ok: false, error: { code: 'HOST_OFFLINE', retry: 'sameCommand', location: 'test', correlationId: 'c' } };
+  currentConv = {
+    entries: [rawEngineConversationSnapshot.entries[0]!, rawEngineConversationSnapshot.entries[1]!],
+    position: { snapshotId: 's-33', target: rawRole, filter: { conversationId: 'owner/raw' }, watermark: 33, connectionGeneration: 1, complete: true },
+    resumeAfter: { commitSequence: 33, atCommitEnd: true },
+  };
+  onUpdate?.({ messages: [], deliveries: [], commitSequence: 33, draftCleared: true });
+  await flush(40);
+
+  expect(desk.worldFor('raw').chat.drafts).toBeUndefined();
+  const view = chatView(desk.worldFor('raw'));
+  expect(view.rounds.find((r) => r.id === round1Ref.roundId)?.draft).toBeUndefined();
+  expect(timeline(desk.worldFor('raw'))).toEqual([
+    { kind: 'ask', id: msg1Id, text: msg1Body },
+    { kind: 'reply', id: reply1SourceId, text: reply1Body },
+  ]);
+  const html = renderChat(desk.worldFor('raw'));
+  expect(html.split(reply1Body).length - 1).toBe(1);
+});
+
+it('does not synthesize an extra round for a role-sent owner message such as an approval report or displace an active round', () => {
+  const approvalReportBody = '申请合并 PR #12 到 main，测试全过。';
+  const snap = mailSnapshot({
+    entries: [
+      rawEngineConversationSnapshot.entries[0]!,
+      {
+        kind: 'message',
+        key: { world: worldAddr, messageId: 'approval-report-msg' },
+        createdPosition: { commitSequence: 29, ordinal: 0 },
+        publishedPosition: { commitSequence: 29, ordinal: 0 },
+        position: { commitSequence: 29, ordinal: 0 },
+        mailState: 'processed',
+        deliveries: [],
+        value: {
+          messageId: 'approval-report-msg',
+          conversationId: 'owner/raw',
+          body: approvalReportBody,
+          recipients: [],
+          sender: { ...worldAddr, kind: 'role', subjectId: 'raw' },
+          memberVersion: 1,
+          commandId: 'cmd-approval-report',
+          commitSequence: 29,
+          scope: 'world',
+          worldId: worldAddr.worldId,
+        },
+      },
+    ] as ConversationSnapshot['entries'],
+    position: { ...rawEngineConversationSnapshot.position, watermark: 29 },
+    resumeAfter: { commitSequence: 29, atCommitEnd: true },
+  });
+  const liveRound: RoundActivityView = {
+    round: round1Ref,
+    state: 'inRound',
+    items: [
+      {
+        round: round1Ref,
+        holder: { deviceId: worldAddr.deviceId, instanceId: worldAddr.instanceId },
+        sourceId: 'src-speech-1',
+        recordId: 'src-speech-1',
+        commitSequence: 28,
+        activity: { kind: 'speech', speechSource: 'action' },
+        body: '正在提 PR。',
+      },
+    ],
+    unavailable: [],
+  };
+  const w: World = {
+    ...rawWorld({
+      conversation: snap,
+      deliveries: { messages: [], corrections: [], processed: [{ messageId: msg1Id, conversationId: 'owner/raw', completedPosition: { commitSequence: 27, ordinal: 0 } }], position: position('d') },
+      rounds: [liveRound],
+    }),
+    occupancy: new Map([['raw', occupancy('raw', 'inRound')]]),
+  };
+  w.chat.sending = [{ messageId: 'interject-1', commandId: 'cmd-int', text: '等等先别合' }];
+
+  const view = chatView(w);
+  expect(view.rounds).toHaveLength(1);
+  expect(view.rounds[0]!.id).toBe(round1Ref.roundId);
+  expect(view.rounds[0]!.reply.map((r) => r.text)).toEqual(['正在提 PR。']);
+  // 正在跑的轮次仍在最后一位，老板的插话留在这一轮里标为 inject，而不是掉进底部 queued
+  expect(view.queued).toEqual([]);
+  expect(view.rounds[0]!.asks.find((a) => a.id === 'interject-1')?.delivery).toBe('inject');
 });

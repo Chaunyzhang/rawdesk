@@ -1423,7 +1423,7 @@ const own = (r: RoundActivityView): RoundActivityView => ({ ...r, items: r.items
 
 export function chatView(w: World): ChatView {
   const c = w.chat;
-  const msgPositions = c.conversation.messagePositions ?? {};
+  const msgPositions = { ...c.elsewhere?.messagePositions, ...c.conversation.messagePositions };
   const replyPositions = c.conversation.replyPositions ?? {};
   const messagePos = (m: Message): FactPosition => msgPositions[m.messageId] ?? { commitSequence: m.commitSequence, ordinal: 0 };
   const replyPos = (sourceId: string, commitSequence: number): FactPosition => replyPositions[sourceId] ?? { commitSequence, ordinal: 0 };
@@ -1474,46 +1474,6 @@ export function chatView(w: World): ChatView {
         firstPos: pos,
       });
     }
-  }
-  // 岗位通过发消息工具直发给老板（recipients 为空）且尚未被任何轮次覆盖的回复：同样按引擎位置补出
-  const ownConv = `owner/${c.roleId}`;
-  const coveredDirectReplyIds = new Set<string>();
-  const coveredReplyBodies = new Set<string>();
-  for (const r of [...baseRounds, ...[...synthByKey.values()].map((s) => s.view)]) {
-    for (const i of r.items) {
-      if (i.activity.parentToolCallId) continue;
-      if (i.activity.kind === 'speech') {
-        coveredDirectReplyIds.add(i.sourceId);
-        if (i.messageId) coveredDirectReplyIds.add(i.messageId);
-        if (i.body) coveredReplyBodies.add(i.body);
-      }
-      const relay = relayOf(i);
-      if (relay && relay.recipients.length === 0) {
-        if (relay.messageId) coveredDirectReplyIds.add(relay.messageId);
-        coveredReplyBodies.add(relay.body);
-      }
-    }
-  }
-  for (const m of c.conversation.messages) {
-    if (m.sender.kind !== 'role' || m.sender.subjectId !== c.roleId || m.recipients.length !== 0 || m.conversationId !== ownConv) continue;
-    if (!m.body || coveredDirectReplyIds.has(m.messageId) || coveredReplyBodies.has(m.body)) continue;
-    const roleAddr = { deviceId: m.sender.deviceId, instanceId: m.sender.instanceId, worldId: m.sender.worldId, roleId: c.roleId };
-    const syntheticRound = { role: roleAddr, occupancyGeneration: 0, sessionId: `message:${m.messageId}`, roundId: `message:${m.messageId}`, attemptId: `message:${m.messageId}` };
-    const speechItem: RoundActivityItem = {
-      round: syntheticRound,
-      holder: { deviceId: m.sender.deviceId, instanceId: m.sender.instanceId },
-      sourceId: m.messageId,
-      recordId: m.recordId ?? m.messageId,
-      conversationId: m.conversationId,
-      messageId: m.messageId,
-      commitSequence: m.commitSequence,
-      activity: { kind: 'speech', speechSource: 'message' },
-      body: m.body,
-    };
-    synthByKey.set(`message:${m.messageId}`, {
-      view: { round: syntheticRound, state: 'released', items: [speechItem], unavailable: [] },
-      firstPos: messagePos(m),
-    });
   }
   const roundFirstPos = (r: RoundActivityView): FactPosition => {
     let min: FactPosition | undefined;
@@ -1675,6 +1635,9 @@ export function chatView(w: World): ChatView {
       continue;
     }
     const pos = messagePos(m);
+    // 按引擎 createdPosition 挂进第一个结束位置不早于它的轮次；
+    // 若这封信早于 readRounds 读回的最早一轮（readRounds 只取最近 20 轮）且没有更早的 roundReply，
+    // 会挂进最早那一轮的开头，展示顺序仍严格排在最前，不受影响
     const targetIdx = roundEnds.findIndex((end) => end !== undefined && comparePos(pos, end) <= 0);
     if (targetIdx >= 0) {
       into(allRounds[targetIdx]!.round.roundId, ask(m));

@@ -628,7 +628,16 @@ export class RealDesk {
         ...status.flatMap((s) => (s.ok ? (s.value as unknown as ChatWorld['deliveries']).processed.map((p) => p.messageId) : [])),
       ]),
     ];
-    return { messages, deliveries, ...(processed.length ? { processed } : {}) };
+    const messagePositions = box.messagePositions
+      ? Object.fromEntries(messages.flatMap((m) => (box.messagePositions?.[m.messageId] ? [[m.messageId, box.messagePositions[m.messageId]!] as const] : [])))
+      : undefined;
+    const hasPositions = !!messagePositions && Object.keys(messagePositions).length > 0;
+    return {
+      messages,
+      deliveries,
+      ...(processed.length ? { processed } : {}),
+      ...(hasPositions ? { messagePositions } : {}),
+    };
   }
 
   /**
