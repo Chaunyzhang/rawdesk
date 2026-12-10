@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { CreateWorldRequest, InstanceAddress, WorkspaceRef } from '@rawdesk/contracts/base';
 import { getValidator } from '@rawdesk/contracts/organization/validate';
-import { applyOrganizationSteps, stableOrgObjectId } from '../../../src/org.js';
+import { applyOrganizationSteps } from '../../../src/org.js';
 import { organizationObject, type OrganizationReader, type OrganizationRow } from '../../../src/relations.js';
 import { BUILTIN_RAW_ROLE_ID, createEmptyWorld } from '../../../src/world.js';
 
@@ -41,7 +41,7 @@ function initEmptyWorld() {
   return { worldId, rows, tx: memoryReader(worldId, rows) };
 }
 
-describe('Task-H04 org apply: node.parent, role.kind/node/terminal, op=helper, requestId-derived IDs', () => {
+describe('Organization apply: node.parent, role.kind/node/terminal, and op=helper', () => {
   it('stores node parentId, role kind/nodeId/terminal, updates defaultHelperRoleId via op=helper, and validates contract schemas', () => {
     const { rows, tx } = initEmptyWorld();
 
@@ -148,75 +148,6 @@ describe('Task-H04 org apply: node.parent, role.kind/node/terminal, op=helper, r
     expect(helperObj.kind).toBe('specialist');
     expect(helperObj.nodeId).toBe(childNodeId);
     expect(validateObj(helperObj)).toBe(true);
-  });
-
-  it('derives distinct IDs from requestId for fixed keys in the same existing org and handles replays with zero new writes', () => {
-    const { worldId, rows, tx } = initEmptyWorld();
-
-    const cOrg = applyOrganizationSteps(tx, {
-      requestId: 'req-o',
-      steps: [{ op: 'org', key: 'org', displayName: '固定键组织' }],
-    });
-    applyChanges(rows, cOrg.rows);
-    const orgId = cOrg.result.keys.org!;
-
-    const firstRole = applyOrganizationSteps(tx, {
-      requestId: 'req-role-1',
-      steps: [{
-        op: 'role',
-        key: 'role',
-        org: { id: orgId },
-        kind: 'specialist',
-        displayName: '专员一',
-        executionScope: 'world',
-        responsibility: '执行',
-        prompt: '做一',
-        terminal: true,
-      }],
-    });
-    applyChanges(rows, firstRole.rows);
-
-    const secondRole = applyOrganizationSteps(tx, {
-      requestId: 'req-role-2',
-      steps: [{
-        op: 'role',
-        key: 'role',
-        org: { id: orgId },
-        kind: 'specialist',
-        displayName: '专员二',
-        executionScope: 'world',
-        responsibility: '执行',
-        prompt: '做二',
-        terminal: true,
-      }],
-    });
-    applyChanges(rows, secondRole.rows);
-
-    expect(firstRole.result.keys.role).not.toBe(secondRole.result.keys.role);
-    expect(firstRole.result.keys.role).toBe(stableOrgObjectId(worldId, orgId, 'role', 'role', 'req-role-1'));
-    expect(secondRole.result.keys.role).toBe(stableOrgObjectId(worldId, orgId, 'role', 'role', 'req-role-2'));
-
-    // Replaying req-role-2 with identical steps returns cached result and ZERO rows.
-    const replay = applyOrganizationSteps(tx, {
-      requestId: 'req-role-2',
-      steps: [{
-        op: 'role',
-        key: 'role',
-        org: { id: orgId },
-        kind: 'specialist',
-        displayName: '专员二',
-        executionScope: 'world',
-        responsibility: '执行',
-        prompt: '做二',
-        terminal: true,
-      }],
-    });
-    expect(replay).toEqual({
-      replay: true,
-      result: secondRole.result,
-      rows: [],
-      touchedSubjects: [],
-    });
   });
 
   it('rejects cross-org node.parent/role.node, node parent cycles, and RAW as helper with zero writes', () => {

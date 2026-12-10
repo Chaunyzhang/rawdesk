@@ -4,9 +4,9 @@ import type * as D from '@rawdesk/contracts/driver';
 import { getValidator as driver } from '@rawdesk/contracts/driver/validate';
 import { getValidator as harness } from '@rawdesk/contracts/harness/validate';
 import { getValidator as rounds } from '@rawdesk/contracts/round/validate';
-import { getValidator as work } from '@rawdesk/contracts/work/validate';
-import { getValidator as intervention } from '@rawdesk/contracts/intervention/validate';
-import { operations, openRoundDigest, type ExecutionIntent, type OpenedReport, type OpenRoundV2 } from '@rawdesk/contracts/harness';
+import type { Worker } from '@rawdesk/contracts/work';
+import { operations, openRoundDigest, type CloseOccupancyResult, type ExecutionIntent, type InterruptStatusLookup,
+  type OpenedReport, type OpenRoundV2 } from '@rawdesk/contracts/harness';
 
 const { opened: current, events } = JSON.parse(readFileSync(new URL('./reports.json', import.meta.url), 'utf8')) as {
   opened: D.RoundOpenedV2[]; events: [D.SubagentReport, D.AccountReport, D.UsageReport];
@@ -28,10 +28,7 @@ const baseOpen = { header, workspace, tree,
 const open: OpenRoundV2 = { ...baseOpen, kind: 'driver.openRoundV2', inputs: [mail, occurrence],
   parameterDigest: openRoundDigest({ ...baseOpen, inputs: [mail, occurrence] }) };
 
-it('accepts current OpenRoundV2/RoundOpenedV2 and event frames while rejecting removed V1 wire frames', () => {
-  expect(driver()({ kind: 'driver.roundOpened', header: sample.header, tree, target,
-    workspaceIdentity: sample.workspaceIdentity, actualDriverVersion: 'sdk-test', actualAccountRef: 'official-A',
-    actualAccountConfigVersion: 'cfg-2', actualModel: 'model-test', actualSettingsVersion: 'settings-9' })).toBe(false);
+it('accepts current OpenRoundV2, RoundOpenedV2, FormPending and event frames', () => {
   for (const sample of current) {
     expect(driver()(sample)).toBe(true);
     expect(sample.target.round.attemptId).toBe('attempt-' + sample.runtime.driverId);
@@ -41,10 +38,6 @@ it('accepts current OpenRoundV2/RoundOpenedV2 and event frames while rejecting r
   const form: D.FormPending = { kind: 'driver.formPending', header, session: current[0]!.session,
     target, vendorRequestId: 'request', parameterDigest: 'form-digest', sourceRef: 'form', fields: [] };
   expect(driver()(form)).toBe(true);
-  expect(driver()({ kind: 'driver.handshakeAck', reportVersions: {} })).toBe(false);
-  expect(driver()({ kind: 'driver.commandCapabilities', tree, header, driverLaunchId: 'launch',
-    commandVersions: { 'driver.openRoundV2': 1 } })).toBe(false);
-  expect(driver()({ ...baseOpen, kind: 'driver.openRound', inputs: [mail] })).toBe(false);
 });
 
 it('validates OpenRoundV2 occurrence, mixed and explicit-scope batches', () => {
@@ -113,24 +106,17 @@ it('uses the engine-assigned child ID from a public blocker for single-child sto
   }
 });
 
-it('keeps existing worker and interrupt calls and exposes the versioned selectors under the same public method', () => {
+it('exposes the expanded close and interrupt selectors under the public harness methods and types', () => {
   const base = { protocolMajor: 1, commandId: 'change', target: role };
   const close = { ...base, method: 'occupancy.close', expectedVersion: 3, params: { occupancyGeneration: 3 } };
   const lookup = { ...base, method: 'occupancy.interruptStatus', params: { commandId: 'original' } };
   const byAttempt = { ...lookup, params: { attemptId: target.round.attemptId } };
   const placed = { ...close, params: { kind: 'placement', occupancyGeneration: 3 } };
-  expect(work()(close)).toBe(true);
-  expect(intervention()(lookup)).toBe(true);
   for (const request of [close, placed, lookup, byAttempt]) {
     expect(harness()(request)).toBe(true);
     expect(harness(operations[request.method as 'occupancy.close' | 'occupancy.interruptStatus'].params)(request.params)).toBe(true);
   }
-  expect(work()(placed)).toBe(false);
-  expect(intervention()(byAttempt)).toBe(false);
   expect(harness()({ ...byAttempt, params: { ...byAttempt.params, ...lookup.params } })).toBe(false);
-  expect(Object.keys(operations).sort()).toEqual(['actions.reconcile','agents.bindings','agents.list','agents.login','agents.rescan','occupancy.capabilities',
-    'occupancy.capacity','occupancy.close','occupancy.interruptStatus','occupancy.recoveryStatus',
-    'occupancy.registerAccount','occupancy.replace','occupancy.reset','occupancy.selectAgent','occupancy.start','occupancy.stopSubagent']);
   expect(operations['occupancy.selectAgent'].mcp).toBe('occupancy_select_agent');
   expect(operations['agents.login'].mcp).toBeNull();
   expect(operations['occupancy.close'].mcp).toBe('occupancy_close');
@@ -138,4 +124,22 @@ it('keeps existing worker and interrupt calls and exposes the versioned selector
     params: { mode: 'carry', selection: { accountRef: 'official' }, occupancyGeneration: 3 } };
   expect(harness()(replace)).toBe(true);
   expect(harness()({ ...replace, params: { ...replace.params, caller: role } })).toBe(false);
+
+  const worker: Worker = {
+    role, version: 1, scope: 'node', worldId: role.worldId, scopeId: 'books',
+    commandId: 'spawn', initiatorRole: role, baseRoleId: 'pm', archived: false,
+  };
+  const validClose: CloseOccupancyResult = worker;
+  const validQuery: InterruptStatusLookup = { attemptId: 'a' };
+  expect(validClose.role).toEqual(role);
+  expect(validQuery.attemptId).toBe('a');
+  // @ts-expect-error A role address alone is neither a worker nor a placement receipt.
+  const incomplete: CloseOccupancyResult = { role: worker.role };
+  // @ts-expect-error These two closed result shapes cannot be merged.
+  const ambiguous: CloseOccupancyResult = { ...worker, state: 'closed', occupancyGeneration: 2 };
+  // @ts-expect-error Exactly one selector is required.
+  const empty: InterruptStatusLookup = {};
+  // @ts-expect-error One lookup cannot select two different records.
+  const mixed: InterruptStatusLookup = { attemptId: 'a', commandId: 'c' };
+  void [incomplete, ambiguous, empty, mixed];
 });

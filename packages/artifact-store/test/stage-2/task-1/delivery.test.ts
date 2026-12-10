@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -44,9 +43,10 @@ it('publishes and registers world and node artifacts in separate directories', a
     const directory = await publish(id, { scope: 'world', worldId: id });
     expect(directory).not.toBe(await publish('另一个世界', { scope: 'world', worldId: '另一个世界' }));
     for (const scopeId of [id, 'world\0' + id]) {
-      const nodeDir = createHash('sha256').update(scopeId).digest('hex');
-      expect(await publish(id, { scope: 'node', worldId: id, scopeId })).toBe(nodeDir);
-      expect(directory).not.toBe(nodeDir);
+      const nodeDir = await publish(id, { scope: 'node', worldId: id, scopeId });
+      expect(nodeDir).not.toBe(directory);
     }
+    expect(await publish(id, { scope: 'node', worldId: id, scopeId: id }))
+      .not.toBe(await publish(id, { scope: 'node', worldId: id, scopeId: 'world\0' + id }));
   } finally { await rm(scratch, { recursive: true, force: true }); }
 });

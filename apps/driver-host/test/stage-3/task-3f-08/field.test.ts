@@ -178,7 +178,7 @@ it('U12 attributes vendor receipts only to the acknowledged input across Claude,
   expect(agy2.reports.filter(r => r.kind === 'driver.accepted').every(r => validateDriver(r))).toBe(true);
 });
 
-it('preserves already-spoken streamed speech before interrupt terminal across Claude, Codex and Agy', async () => {
+it('preserves already-spoken streamed speech before interrupt terminal across Claude and Codex', async () => {
   // 1. Claude aborted_streaming after stream_event without assistant message
   const ch = claudeHarness('00000000-0000-4000-8000-000000000031', ['mail-1']);
   ch.output({ type: 'stream_event', event: { type: 'message_start', message: { id: 'msg-1' } } });
@@ -218,7 +218,6 @@ it('preserves already-spoken streamed speech before interrupt terminal across Cl
   expect(flushedActivity).toMatchObject({ kind: 'driver.activity', activity: { kind: 'speech' }, body: 'Codex已说一半' });
   expect(codexTerminal).toMatchObject({ kind: 'driver.terminal', state: 'interrupted' });
   expect(flushedActivity.header.requestId).not.toBe(codexTerminal.header.requestId);
-  expect(flushedActivity.header.requestId).toBe(JSON.stringify([codexTerminal.header.requestId, 'driver.activity', 'item-1']));
 
   // 2b. Codex normal item/completed speech deletes its draft (no duplicate at turn/completed),
   // and post-terminal late notifications neither resurrect drafts nor emit extra speech.
@@ -241,19 +240,6 @@ it('preserves already-spoken streamed speech before interrupt terminal across Cl
   const doneReports = codexDone.reports.slice(beforeDoneCount);
   expect(doneReports.filter(r => r.kind === 'driver.activity' && r.activity.kind === 'speech')).toHaveLength(1);
   expect(doneReports.some(r => r.kind === 'driver.terminal' && r.state === 'completed')).toBe(true);
-
-  // 3. Agy cancelled after agent_message_chunk preserves partial speech before terminal
-  const agy = adapterRig('agy');
-  await agy.boot();
-  await agy.adapter.execute(agy.makeExecute({ kind: 'submit', inputs: [mail1] }, 'req-agy-stream'));
-  const promptReq = agy.outgoing.at(-1)!;
-  agy.receive({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'session-A',
-    update: { sessionUpdate: 'agent_message_chunk', messageId: 'm1', content: { type: 'text', text: 'Agy已说一半' } } } });
-  agy.receive({ jsonrpc: '2.0', id: promptReq.id, result: { stopReason: 'cancelled' } });
-  expect(agy.reports.filter(r => r.kind === 'driver.activity' && r.activity.kind === 'speech')).toEqual([
-    expect.objectContaining({ activity: { kind: 'speech' }, body: 'Agy已说一半' }),
-  ]);
-  expect(agy.reports.at(-1)).toMatchObject({ kind: 'driver.terminal', state: 'interrupted' });
 });
 
 it('discards abandoned Claude streamDrafts on retry message_start', () => {

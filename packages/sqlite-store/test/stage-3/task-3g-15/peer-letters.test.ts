@@ -17,18 +17,10 @@ const complete = (site: Site) => {
   while (letters.queued()) done.push(...letters.complete(site.writer, site.owner).completed);
   return done;
 };
-// The same deletion timed from its first review to its last commit, for the record-only cross-machine sample.
-const timed = (site: Site) => {
-  const letters = letterCompletion(site.db, site.world);
-  const done: { messageId: string; deletedRows: number }[] = [];
-  const start = performance.now();
-  while (letters.queued()) done.push(...letters.complete(site.writer, site.owner).completed);
-  return { done, ms: Number((performance.now() - start).toFixed(3)) };
-};
 const outbox = (db: DatabaseSync) => db.prepare('SELECT kind, count(*) AS n FROM outbox GROUP BY kind ORDER BY kind').all();
 const gone = { reviews: 0, message: 0, deliveries: 0, roundDeliveries: 0, inputs: 0, ordinals: 0, completions: 1 };
 
-it('keeps the sender’s letter and payload while the receiver’s processing is unknown and deletes both after the processed report', async ({ annotate }) => {
+it('keeps the sender’s letter and payload while the receiver’s processing is unknown and deletes both after the processed report', async () => {
   const root = mkdtempSync(join(tmpdir(), 'rd-g15-peer-'));
   const { a, b, close } = sites(root);
   try {
@@ -47,8 +39,8 @@ it('keeps the sender’s letter and payload while the receiver’s processing is
 
     consumeLetters(b, [copy]);
     const receiving = tables(b.db);
-    const receiver = timed(b);
-    expect(receiver.done).toMatchObject([{ messageId: copy }]);
+    const receiver = complete(b);
+    expect(receiver).toMatchObject([{ messageId: copy }]);
     expect(census(b.db, copy)).toEqual(gone);
     // The receiver's deletion only appends the device's delivery event; no existing event or activity row changes.
     const appended = (key: string) => [receiving[key], (receiving[key] as number) + 1];
@@ -71,12 +63,9 @@ it('keeps the sender’s letter and payload while the receiver’s processing is
     await b.mail.kick();
     expect(row(a.db, 'devices.peerSendState', sent)).toMatchObject({ status: 'confirmed', completedPosition: expect.any(Object) });
     const reported = tables(a.db);
-    const sender = timed(a);
-    expect(sender.done).toMatchObject([{ messageId: 'g15-peer', deletedRows: 2 }]);
+    const sender = complete(a);
+    expect(sender).toMatchObject([{ messageId: 'g15-peer', deletedRows: 2 }]);
     expect(census(a.db, 'g15-peer')).toEqual(gone);
-    // Recorded only: one cross-machine letter's deletion on each side, on the test worlds' storage settings.
-    await annotate(JSON.stringify({ receiver: { ms: receiver.ms, deletedRows: receiver.done[0]!.deletedRows },
-      sender: { ms: sender.ms, deletedRows: sender.done[0]!.deletedRows } }), 'cross-machine deletion');
     expect(outbox(a.db)).toEqual([]);
     expect(Object.keys(changed(reported, tables(a.db))).sort()).toEqual(['current_rows/conversations.message', 'mail_completion_reviews',
       'memory_fact_ordinals', 'memory_message_completions', 'outbox']);
@@ -105,9 +94,19 @@ it('keeps a consumed received letter until its attachment is handed over, then c
     expect(complete(b)).toEqual([]);
     expect(census(b.db, copy)).toMatchObject({ reviews: 0, message: 1, completions: 0 });
 
+    const attachmentReady = new Promise<void>(resolve => {
+      const incoming = b.artifacts.incoming.bind(b.artifacts);
+      b.artifacts.incoming = async (...args: unknown[]) => {
+        try { return await incoming(...args); }
+        finally {
+          if (row(b.db, 'devices.peerLetter', id).attachments[0]?.state === 'ready') resolve();
+        }
+      };
+    });
     state.chunks = true;
     a.artifacts.changed({ state: 'online', peer: peer(B), trustVersion: 1, connectionGeneration: 1 });
-    await expect.poll(() => row(b.db, 'devices.peerLetter', id).attachments[0].state, { timeout: 3_000 }).toBe('ready');
+    await attachmentReady;
+    expect(row(b.db, 'devices.peerLetter', id).attachments[0].state).toBe('ready');
     expect(census(b.db, copy).reviews).toBe(1);
     expect(complete(b)).toMatchObject([{ messageId: copy }]);
     expect(census(b.db, copy)).toEqual(gone);

@@ -1,15 +1,15 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { expect, expectTypeOf, it } from 'vitest';
-import { canonicalJson, macOSLayout, platformLayout } from '@rawdesk/contracts/base';
+import { canonicalJson, platformLayout } from '@rawdesk/contracts/base';
 import { getValidator as base } from '@rawdesk/contracts/base/validate';
 import { getValidator as update } from '@rawdesk/contracts/update/validate';
 import type { NativeInstallPort } from '@rawdesk/contracts/update';
 
-it('resolves the original Mac layout and instance-scoped Windows and Linux launchers and endpoints', () => {
+it('resolves Mac, Windows and Linux instance layouts and endpoints', () => {
   const mac = platformLayout('darwin');
-  expect(mac.instanceRoot('/user', 'dev')).toBe(macOSLayout.instanceRoot('/user', 'dev'));
-  expect(mac.worldDatabase('name / one')).toBe(macOSLayout.worldDatabase('name / one'));
+  expect(mac.instanceRoot('/user', 'dev')).toBe('/user/Library/Application Support/RawDesk/instances/dev');
+  expect(mac.worldDatabase('name / one')).toBe('worlds/world-name%20%2F%20one/world.sqlite');
   expect(mac.localEndpoint('501', 'digest', 'launch-1')).toBe('/tmp/rd-501-digest/e-launch-1.sock');
   const linux = platformLayout('linux');
   expect(linux.instanceRoot('/user', 'dev', '')).toBe('/user/.local/share/rawdesk/instances/dev');
@@ -35,20 +35,16 @@ it('resolves the original Mac layout and instance-scoped Windows and Linux launc
   }
 });
 
-it('retains the signed Mac bytes and requires the named digest and executable paths on both new targets', () => {
+it('requires the named digest and executable paths on portable builds', () => {
   const { build } = JSON.parse(readFileSync(new URL('../../../../../fixtures/upgrades/manifest-signatures.json', import.meta.url), 'utf8'));
-  const legacy = update('#/definitions/SignedBuild');
   const portable = update('#/definitions/SignedPlatformBuild');
-  expect(legacy(build)).toBe(true);
   expect(portable(build)).toBe(true);
   const namedMac = { ...build, manifest: { ...build.manifest, artifactDigestFormat: 'darwin-v1' } };
-  expect(legacy(namedMac)).toBe(false);
   expect(portable(namedMac)).toBe(true);
   expect(createHash('sha256').update(canonicalJson(build.manifest)).digest('hex')).toBe(build.proof.manifestDigest);
   for (const platform of ['win32', 'linux']) {
     const manifest = { ...build.manifest, platform, artifactDigestFormat: 'portable-v2', executablePaths: ['bin/工具'] };
     expect(portable({ ...build, manifest })).toBe(true);
-    expect(legacy({ ...build, manifest })).toBe(false);
     expect(portable({ ...build, manifest: { ...build.manifest, platform } })).toBe(false);
     expect(portable({ ...build, manifest: { ...build.manifest, platform, artifactDigestFormat: 'portable-v2' } })).toBe(false);
     expect(portable({ ...build, manifest: { ...manifest, executablePaths: ['../escape'] } })).toBe(false);

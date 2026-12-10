@@ -1,18 +1,15 @@
 import { expect, it } from 'vitest';
-import { openWorldDatabase, worldSchemaVersion } from '@rawdesk/sqlite-store/world-db';
+import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 
 const instance = { deviceId: 'mac', instanceId: 'dev' };
 const world = { ...instance, worldId: 'studio' };
 const role = { ...world, roleId: 'editor' };
 const worldScope = { scope: 'world', worldId: world.worldId };
-const legacy = { businessId: 'books' };
-const business = { scope: 'business', worldId: world.worldId, ...legacy };
 const nodeScope = { scope: 'node', worldId: world.worldId, scopeId: 'books' };
 
-it('binds an approval to the original scope, action, item, role and conversation', () => {
+it('binds an approval to the original scope, action, item, role, conversation and owner evidence', () => {
   const db = openWorldDatabase({ path: ':memory:', world });
   try {
-    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(worldSchemaVersion);
     const insert = db.prepare('INSERT INTO current_rows(domain,id,version,value_json,commit_sequence) VALUES (?,?,1,?,1)');
     let sequence = 0;
     function record(actionScope: object, itemScope: object, itemChange: object = {}, approvalChange: object = {}) {
@@ -35,8 +32,8 @@ it('binds an approval to the original scope, action, item, role and conversation
       expect(read.get(record(actionScope, itemScope))).toBeDefined();
     }
     const refuses = 'approval does not match original action and inbox item';
-    for (const [actionScope, itemScope] of [[legacy, legacy], [business, business], [legacy, business], [business, legacy],
-      [{}, {}], [worldScope, {}], [{}, worldScope], [worldScope, nodeScope], [nodeScope, worldScope], [legacy, worldScope],
+    for (const [actionScope, itemScope] of [
+      [{}, {}], [worldScope, {}], [{}, worldScope], [worldScope, nodeScope], [nodeScope, worldScope],
       [nodeScope, { ...nodeScope, scopeId: 'other' }],
       [worldScope, { ...worldScope, scopeId: 'books' }], [{ ...worldScope, scopeId: 'books' }, worldScope],
       [worldScope, { ...worldScope, worldId: 'other' }]] as const) {
@@ -48,6 +45,35 @@ it('binds an approval to the original scope, action, item, role and conversation
     for (const mismatch of [{ actionId: 'missing' }, { itemId: 'missing' }]) {
       expect(() => record(worldScope, worldScope, {}, mismatch)).toThrow(refuses);
     }
+    // Same session/vendor request + toolCallId enforces work_session_action / work_vendor_action uniqueness, and mismatched owner decisions are rejected.
+    expect(() => insert.run('approvals.action', 'dup-session', JSON.stringify({
+      binding: { actionId: 'dup-session', execution: instance, mailbox: { role, messageId: 'letter-1', conversationId: 'owner/editor' },
+        ...worldScope, request: { kind: 'session', connectionId: 'session', requestId: '1' } },
+    }))).toThrow(/work_session_action/);
+    const round = { role, occupancyGeneration: 1, sessionId: 'vs-1', roundId: 'r-1', attemptId: 'att-1' };
+    const target = { round, vendorSessionId: 'vs-1', vendorConnectionGeneration: 1 };
+    const originalAction = { sourceId: 'src-1', commandId: 'cmd-1', holder: instance, round,
+      settingsVersion: 'v1', originalRef: 'ref-1', causeId: 'cause-1', ...worldScope };
+    expect(() => insert.run('approvals.action', 'dup-vendor-1', JSON.stringify({
+      binding: { actionId: 'dup-vendor-1', execution: instance, originalAction, mailbox: { role, messageId: 'letter-1', conversationId: 'owner/editor' },
+        ...worldScope, request: { kind: 'vendor', target, vendorRequestId: 'vr-1', toolCallId: 'tc-1' } },
+    }))).not.toThrow();
+    expect(() => insert.run('approvals.action', 'dup-vendor-2', JSON.stringify({
+      binding: { actionId: 'dup-vendor-2', execution: instance, originalAction, mailbox: { role, messageId: 'letter-1', conversationId: 'owner/editor' },
+        ...worldScope, request: { kind: 'vendor', target, vendorRequestId: 'vr-1', toolCallId: 'tc-2' } },
+    }))).toThrow(/work_vendor_action/);
+
+    insert.run('owner.challenge', 'chg-limit', JSON.stringify({
+      challengeId: 'chg-limit', controlId: 'owner-ui', world, expiresAtMs: 1800,
+      request: { targetId: 'budget.limit:node:books', targetVersion: 0, operation: 'budget.setLimit', operationDigest: 'a'.repeat(64) },
+    }));
+    insert.run('owner.decision', 'dec-limit', JSON.stringify({
+      decisionId: 'dec-limit', challengeId: 'chg-limit', controlId: 'owner-ui', commandId: 'set-limit', decidedAtMs: 1000,
+      targetId: 'budget.limit:node:books', targetVersion: 0, operation: 'budget.setLimit', operationDigest: 'a'.repeat(64),
+    }));
+    expect(() => insert.run('approvals.decision', 'dec-limit', JSON.stringify({
+      approvalId: created, actionId: 'action-1', decisionId: 'dec-limit', outcome: 'approved',
+    }))).toThrow('approval decision does not match owner evidence');
   } finally {
     db.close();
   }
