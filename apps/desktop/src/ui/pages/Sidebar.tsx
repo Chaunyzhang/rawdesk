@@ -1,9 +1,10 @@
 import { ChartColumn, ChevronLeft, ChevronRight, Globe, Inbox, Layers, Network, PanelLeftClose, Plus, Search, Settings, UserPlus } from 'lucide-react';
-import { useState, type MouseEvent } from 'react';
+import { useState, type MouseEvent, type ReactNode } from 'react';
 import { Material } from '../shared/material/index.js';
 import {
   DEFAULT_NODE_KIND_LABEL,
   helperRoleCandidates,
+  nodeKindDisplayName,
   useActions,
   type OrgGroup,
   type OrgNodeSummary,
@@ -15,7 +16,7 @@ import {
 import { useAgentIcons } from '../shared/api/index.js';
 import { useRoleMenu } from './RoleMenu.js';
 import { AddRoleDialog, CreateOrgDialog, useBusinessMenu, type MenuTarget, type OrgPick } from './BusinessMenu.js';
-import { AgentLogo, anchorOf, Button, Count, Icon, IconButton, ListRow, Menu, Rule, SectionLabel, StatusDot, Surface, Text, type MenuAnchor } from '../shared/ui/index.js';
+import { AgentLogo, anchorOf, Button, Count, Icon, IconButton, ListRow, Menu, Rule, SectionLabel, StatusDot, Surface, Tag, Text, type MenuAnchor } from '../shared/ui/index.js';
 import styles from './Sidebar.module.css';
 
 /** 侧栏右边一列只有两种图形标记、不写字（老板 2026-12-04 定）：等你、在干活；待核对、暂停、在等、空闲都不标，完整状态在对话页头 */
@@ -29,13 +30,16 @@ type Templates = { id: string; name: string }[];
 
 function menuTargetOfOrg(group: OrgGroup): MenuTarget {
   const name = group.name ?? (group.kind === 'org' ? '未命名组织' : `未命名${DEFAULT_NODE_KIND_LABEL}`);
-  const primaryNode = group.primaryNodeId ? group.nodes.find((n) => n.id === group.primaryNodeId) : group.nodes[0];
+  const singleNode = group.kind === 'node' ? group.nodes[0] : group.nodes.length === 1 ? group.nodes[0] : undefined;
   return {
     id: group.id,
     kind: group.kind,
     name,
-    ...(primaryNode ? { nodeId: primaryNode.id, kindLabel: primaryNode.kindLabel } : {}),
-    ...(group.kind === 'org' ? { orgId: group.id } : {}),
+    ...(singleNode ? { settingsNodeId: singleNode.id, kindLabel: singleNode.kindLabel } : {}),
+    ...(group.kind === 'org' ? { orgId: group.id, orgName: name } : {}),
+    templateInstalled: group.templateInstalled,
+    allowedNodeKinds: group.allowedNodeKinds,
+    allowedRoleKinds: group.allowedRoleKinds,
   };
 }
 
@@ -115,26 +119,66 @@ function OrgEntry({ group, chatting, org }: { group: OrgGroup; chatting: boolean
   );
 }
 
-/** 多节点组织二级页里的单个节点分组 */
+/** 组织二级页里的单个层分组：层名 + 类别标签 + “＋”“⋯”菜单，子层按深度缩进 */
 function NodeSection({
   node,
   orgId,
+  orgName,
+  templateInstalled,
   org,
   current,
   templates,
 }: {
   node: OrgNodeSummary;
   orgId: string;
+  orgName: string;
+  templateInstalled: boolean;
   org: OrgPick;
   current: string;
   templates: Templates;
 }) {
   const act = useActions();
   const label = node.name ?? `未命名${node.kindLabel}`;
-  const menu = useBusinessMenu({ id: node.id, kind: 'node', name: label, nodeId: node.id, kindLabel: node.kindLabel, orgId }, org);
+  const menu = useBusinessMenu(
+    {
+      id: node.id,
+      kind: 'node',
+      name: label,
+      settingsNodeId: node.id,
+      kindLabel: node.kindLabel,
+      orgId,
+      orgName,
+      templateInstalled,
+      allowedNodeKinds: node.allowedNodeKinds,
+      allowedRoleKinds: node.allowedRoleKinds,
+    },
+    org,
+  );
+  const depthClass = node.depth > 0 ? styles[`nodeDepth${Math.min(node.depth, 3)}`] : undefined;
   return (
-    <section className={styles['group']} aria-label={label}>
-      <SectionLabel {...(act ? { trailing: menu.button, onContextMenu: menu.context } : {})}>{label}</SectionLabel>
+    <section
+      className={depthClass ? `${styles['group']} ${depthClass}` : styles['group']}
+      aria-label={label}
+      data-node-id={node.id}
+    >
+      <SectionLabel
+        {...(act
+          ? {
+              trailing: (
+                <span className={styles['rowActions']}>
+                  {menu.addButton}
+                  {menu.button}
+                </span>
+              ),
+              onContextMenu: menu.context,
+            }
+          : {})}
+      >
+        <span className={styles['nodeTitle']}>
+          <span className={styles['nodeName']}>{label}</span>
+          <Tag>{node.kindLabel}</Tag>
+        </span>
+      </SectionLabel>
       {node.roles.map((row) => (
         <Role key={row.id} row={row} current={current} templates={templates} />
       ))}
@@ -194,14 +238,24 @@ function Brand({ org, defaultOrgId }: { org: SidebarView; defaultOrgId: string }
 
 /**
  * 组织二级页顶上一行（老板 2026-12-06）：左“返回”（回首页，只换侧栏；角标是这个组织以外等你的岗位和 Worker 个数，0 不显示）、
- * 中间组织名、右“⋯”（组织菜单，和首页组织行右键同一份）
+ * 中间组织名、右“＋”“⋯”（组织添加菜单与组织菜单，和首页组织行右键共用）。
  */
-function Back({ group, away, org }: { group: OrgGroup; away: number; org: OrgPick }) {
+function Back({
+  name,
+  away,
+  addButton,
+  menuButton,
+  onContextMenu,
+}: {
+  name: string;
+  away: number;
+  addButton: ReturnType<typeof useBusinessMenu>['addButton'];
+  menuButton: ReturnType<typeof useBusinessMenu>['button'];
+  onContextMenu: ReturnType<typeof useBusinessMenu>['context'];
+}) {
   const act = useActions();
-  const target = menuTargetOfOrg(group);
-  const menu = useBusinessMenu(target, org);
   return (
-    <div className={styles['head']} {...(act ? { onContextMenu: menu.context } : {})}>
+    <div className={styles['head']} {...(act ? { onContextMenu } : {})}>
       <span className={styles['start']}>
         {away > 0 ? (
           <Button variant="option" size="sm" icon={ChevronLeft} aria-label="返回" title="返回" onClick={() => act?.enter(undefined)}>
@@ -211,10 +265,125 @@ function Back({ group, away, org }: { group: OrgGroup; away: number; org: OrgPic
           <IconButton icon={ChevronLeft} label="返回" variant="option" size="sm" onClick={() => act?.enter(undefined)} />
         )}
       </span>
-      <Text role="item" truncate>{target.name}</Text>
-      <span className={styles['finish']}>{act && menu.button}</span>
-      {menu.layer}
+      <Text role="item" truncate>{name}</Text>
+      <span className={styles['finish']}>
+        {act && (
+          <span className={styles['rowActions']}>
+            {addButton}
+            {menuButton}
+          </span>
+        )}
+      </span>
     </div>
+  );
+}
+
+/** 组织二级页的完整侧栏体：顶栏（返回 / 组织名 / ＋ ⋯）+ 层与岗位（空组织给加第一层入口）+ 临时 Worker */
+function OrgInside({
+  group,
+  away,
+  shape,
+  current,
+  templates,
+  nav,
+}: {
+  group: OrgGroup;
+  away: number;
+  shape: SidebarView;
+  current: string;
+  templates: Templates;
+  nav: ReactNode;
+}) {
+  const target = menuTargetOfOrg(group);
+  const menu = useBusinessMenu(target, shape);
+  const isOrg = group.kind === 'org';
+  const hasNoLayers = isOrg && group.nodes.length === 0;
+  const isCompletelyEmpty = hasNoLayers && group.orgRoles.length === 0 && group.workers.length === 0;
+  const firstLayerButton =
+    group.templateInstalled && group.allowedNodeKinds.length > 0 ? (
+      <Button
+        size="sm"
+        icon={Plus}
+        onClick={() =>
+          group.allowedNodeKinds.length === 1
+            ? menu.openAddNode(group.allowedNodeKinds[0]!.kind)
+            : menu.openAddNode()
+        }
+      >
+        {group.allowedNodeKinds.length === 1
+          ? `新建${nodeKindDisplayName(group.allowedNodeKinds[0]!)}…`
+          : '新建层…'}
+      </Button>
+    ) : null;
+  const orgRoleButton =
+    (group.templateInstalled && group.allowedRoleKinds.length > 0) || !group.templateInstalled ? (
+      <Button
+        size="sm"
+        {...(firstLayerButton ? { variant: 'ghost' as const } : {})}
+        icon={UserPlus}
+        onClick={menu.openAddRole}
+      >
+        新建岗位…
+      </Button>
+    ) : null;
+
+  return (
+    <>
+      <Back
+        name={target.name}
+        away={away}
+        addButton={menu.addButton}
+        menuButton={menu.button}
+        onContextMenu={menu.context}
+      />
+      {nav}
+      <div className={styles['org']} aria-label={target.name}>
+        {!isOrg ? (
+          <section className={styles['group']} aria-label="岗位">
+            {group.roles.map((row) => (
+              <Role key={row.id} row={row} current={current} templates={templates} />
+            ))}
+          </section>
+        ) : isCompletelyEmpty ? (
+          <div className={styles['emptyOrg']} data-empty-org-layers="">
+            <Text role="caption" tone="tertiary">
+              {firstLayerButton ? '暂无层' : '暂无岗位'}
+            </Text>
+            {firstLayerButton}
+            {orgRoleButton}
+          </div>
+        ) : (
+          <>
+            {hasNoLayers && firstLayerButton && (
+              <div className={styles['firstLayer']} data-empty-org-layers="">
+                {firstLayerButton}
+              </div>
+            )}
+            {group.orgRoles.length > 0 && (
+              <section className={styles['group']} aria-label="岗位">
+                {group.orgRoles.map((row) => (
+                  <Role key={row.id} row={row} current={current} templates={templates} />
+                ))}
+              </section>
+            )}
+            {group.nodes.map((node) => (
+              <NodeSection
+                key={node.id}
+                node={node}
+                orgId={group.id}
+                orgName={target.name}
+                templateInstalled={group.templateInstalled}
+                org={shape}
+                current={current}
+                templates={templates}
+              />
+            ))}
+          </>
+        )}
+        <Workers rows={group.workers} current={current} />
+      </div>
+      {menu.layer}
+    </>
   );
 }
 
@@ -239,71 +408,54 @@ export function Sidebar({ shape, current }: { shape: SidebarView; current: strin
   const topTemplates = helperRoleCandidates(shape);
   const insideTemplates = helperRoleCandidates(shape, inside?.id);
   const defaultOrgId = inside?.id ?? shape.orgs.find((o) => o.here)?.id ?? '';
+  const nav = (
+    <nav className={styles['nav']} aria-label="系统">
+      {pages.map((page) => (
+        <ListRow
+          key={page.key}
+          leading={<Icon icon={page.icon} />}
+          trailing={page.key === 'inbox' && shape.inbox > 0 && <Count value={shape.inbox} attention />}
+          current={current === page.key}
+          onClick={() => act?.go(page.key)}
+        >
+          <Text tone="primary">{page.label}</Text>
+        </ListRow>
+      ))}
+    </nav>
+  );
   return (
     <Surface as="aside" variant="glass" className={styles['sidebar']} frame="sidebar">
       <Material name="sidebar" />
-      {inside ? <Back key={inside.id} group={inside} away={shape.away} org={shape} /> : <Brand org={shape} defaultOrgId={defaultOrgId} />}
-      <nav className={styles['nav']} aria-label="系统">
-        {pages.map((page) => (
-          <ListRow
-            key={page.key}
-            leading={<Icon icon={page.icon} />}
-            trailing={page.key === 'inbox' && shape.inbox > 0 && <Count value={shape.inbox} attention />}
-            current={current === page.key}
-            onClick={() => act?.go(page.key)}
-          >
-            <Text tone="primary">{page.label}</Text>
-          </ListRow>
-        ))}
-      </nav>
       {inside ? (
-        <div className={styles['org']} aria-label={inside.name ?? '未命名组织'}>
-          {inside.nodes.length <= 1 ? (
-            <section className={styles['group']} aria-label="岗位">
-              {inside.roles.map((row) => (
-                <Role key={row.id} row={row} current={at} templates={insideTemplates} />
-              ))}
-            </section>
-          ) : (
-            <>
-              {inside.orgRoles.length > 0 && (
-                <section className={styles['group']} aria-label="岗位">
-                  {inside.orgRoles.map((row) => (
-                    <Role key={row.id} row={row} current={at} templates={insideTemplates} />
-                  ))}
-                </section>
-              )}
-              {inside.nodes.map((node) => (
-                <NodeSection key={node.id} node={node} orgId={inside.id} org={shape} current={at} templates={insideTemplates} />
-              ))}
-            </>
-          )}
-          <Workers rows={inside.workers} current={at} />
-        </div>
+        <OrgInside key={inside.id} group={inside} away={shape.away} shape={shape} current={at} templates={insideTemplates} nav={nav} />
       ) : (
-        <div className={styles['org']} aria-label="世界">
-          {shape.top.length > 0 && (
-            <section className={styles['group']} aria-label="世界级岗位">
-              {shape.top.map((row) => (
-                <Role key={row.id} row={row} current={at} templates={topTemplates} />
-              ))}
-            </section>
-          )}
-          <Workers rows={shape.workers} current={at} />
-          {shape.orgs.length > 0 ? (
-            <section className={styles['group']} aria-label="组织">
-              {shape.orgs.map((o) => (
-                <OrgEntry key={o.id} group={o} chatting={current === 'chat'} org={shape} />
-              ))}
-            </section>
-          ) : (
-            <div className={styles['emptyOrg']} data-empty-org="">
-              <Button size="sm" icon={Plus} onClick={() => setCreatingOrg(true)}>
-                新建组织…
-              </Button>
-            </div>
-          )}
-        </div>
+        <>
+          <Brand org={shape} defaultOrgId={defaultOrgId} />
+          {nav}
+          <div className={styles['org']} aria-label="世界">
+            {shape.top.length > 0 && (
+              <section className={styles['group']} aria-label="世界级岗位">
+                {shape.top.map((row) => (
+                  <Role key={row.id} row={row} current={at} templates={topTemplates} />
+                ))}
+              </section>
+            )}
+            <Workers rows={shape.workers} current={at} />
+            {shape.orgs.length > 0 ? (
+              <section className={styles['group']} aria-label="组织">
+                {shape.orgs.map((o) => (
+                  <OrgEntry key={o.id} group={o} chatting={current === 'chat'} org={shape} />
+                ))}
+              </section>
+            ) : (
+              <div className={styles['emptyOrg']} data-empty-org="">
+                <Button size="sm" icon={Plus} onClick={() => setCreatingOrg(true)}>
+                  新建组织…
+                </Button>
+              </div>
+            )}
+          </div>
+        </>
       )}
       <Surface as="footer" variant="none" className={styles['foot']}>
         <Rule />

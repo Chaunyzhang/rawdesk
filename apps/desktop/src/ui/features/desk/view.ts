@@ -6,7 +6,7 @@ import type { BudgetSnapshot, OccupancyStatus } from '@rawdesk/contracts/round';
 import type { OrganizationRelation, PluginScanError, RoleSettings } from '@rawdesk/contracts/organization';
 import type { Stage } from '@rawdesk/contracts/update';
 import type { AssignmentView } from '@rawdesk/contracts/work';
-import type { AgentSeat, AgentSource, ChatWorld, OrgChartRoleNode, PermissionMode, TemplateInfo, TemplatePluginItem, World } from './fixtures.js';
+import type { AgentSeat, AgentSource, ChatWorld, OrgChartRoleNode, PermissionMode, TemplateInfo, TemplateNodeKindInfo, TemplatePluginItem, TemplateRoleKindInfo, World } from './fixtures.js';
 import { repeats, type Repeat } from './ops.js';
 import { nodeOf } from './scope.js';
 import { toolInput, workText } from './work-text.js';
@@ -46,10 +46,65 @@ export function agentStatus(o: OccupancyStatus | undefined): AgentStatus {
 /** 拿不到模板给的节点类别名时的占位通用词 */
 export const DEFAULT_NODE_KIND_LABEL = '节点';
 
+/** 层种类给人看的名字：优先用模板给的中文名，没有就用种类原名 */
+export function nodeKindDisplayName(nk: TemplateNodeKindInfo): string {
+  return nk.displayName?.trim() || nk.kind;
+}
+
+/**
+ * 查某个组织当前可用的模板元数据：必须同时在 templates.list 里存在，且 templates.orgChart 未标记 templateInstalled: false。
+ * 模板卸掉或拿不到时返回 undefined（不按种类加、退回通用操作）。
+ */
+export function orgTemplateOf(w: World, orgId: string, pluginId: string | undefined): TemplateInfo | undefined {
+  if (!pluginId) return undefined;
+  const chart = w.manage?.orgCharts.get(orgId);
+  if (chart && !chart.templateInstalled) return undefined;
+  return w.manage?.templates?.find((t) => t.id === pluginId);
+}
+
+/** 按模板的 nodeKinds.parents 过滤允许挂在 parentKind 下的层种类（组织下传 'org'，某层下传该层的 kind） */
+export function allowedNodeKindsFor(template: TemplateInfo | undefined, parentKind: string | undefined): TemplateNodeKindInfo[] {
+  if (!template || !parentKind) return [];
+  return template.nodeKinds.filter((nk) => Array.isArray(nk.parents) && nk.parents.includes(parentKind));
+}
+
+/** 按模板的 roleKinds.placedIn 过滤允许放在 containerKind 里的岗位种类（组织下传 'org'，某层下传该层的 kind） */
+export function allowedRoleKindsFor(template: TemplateInfo | undefined, containerKind: string | undefined): TemplateRoleKindInfo[] {
+  if (!template || !containerKind || !Array.isArray(template.roleKinds)) return [];
+  return template.roleKinds.filter((rk) => Array.isArray(rk.placedIn) && rk.placedIn.includes(containerKind));
+}
+
+/** 按 parentId 排成父子顺序并算深度（0 为直接挂在组织下的顶层；孤立或成环节点兜底排在末尾） */
+export function orderNodesTree<T extends { id: string; parentId?: string }>(nodes: readonly T[]): (T & { depth: number })[] {
+  const byId = new Set(nodes.map((n) => n.id));
+  const children = new Map<string | undefined, T[]>();
+  for (const n of nodes) {
+    const parentKey = n.parentId && byId.has(n.parentId) ? n.parentId : undefined;
+    const list = children.get(parentKey) ?? [];
+    list.push(n);
+    children.set(parentKey, list);
+  }
+  const out: (T & { depth: number })[] = [];
+  const seen = new Set<string>();
+  const walk = (parentKey: string | undefined, depth: number) => {
+    for (const n of children.get(parentKey) ?? []) {
+      if (seen.has(n.id)) continue;
+      seen.add(n.id);
+      out.push({ ...n, depth });
+      walk(n.id, depth + 1);
+    }
+  };
+  walk(undefined, 0);
+  for (const n of nodes) {
+    if (!seen.has(n.id)) out.push({ ...n, depth: 0 });
+  }
+  return out;
+}
+
 /** 从已安装且可用的模板元数据查节点类别显示名；模板卸了或未声明时用占位通用词 */
-export function kindLabelOf(w: World, pluginId: string | undefined, kind: string | undefined): string {
+export function kindLabelOf(w: World, pluginId: string | undefined, kind: string | undefined, orgId?: string): string {
   if (!pluginId || !kind) return DEFAULT_NODE_KIND_LABEL;
-  const template = w.manage?.templates?.find((t) => t.id === pluginId);
+  const template = orgId ? orgTemplateOf(w, orgId, pluginId) : w.manage?.templates?.find((t) => t.id === pluginId);
   const displayName = template?.nodeKinds.find((nk) => nk.kind === kind)?.displayName?.trim();
   return displayName || DEFAULT_NODE_KIND_LABEL;
 }
@@ -92,10 +147,14 @@ export interface WorkerRow extends RoleView {
 export interface OrgNodeSummary {
   id: string;
   name: string | undefined;
+  parentId?: string;
+  depth: number;
   kind?: string;
   kindLabel: string;
   carriesBudget: boolean;
   carriesCredentials: boolean;
+  allowedNodeKinds: TemplateNodeKindInfo[];
+  allowedRoleKinds: TemplateRoleKindInfo[];
   roles: RoleRow[];
 }
 
@@ -105,9 +164,15 @@ export interface OrgGroup {
   kind: 'org' | 'node';
   name: string | undefined;
   pluginId?: string;
+  /** 组织所用模板当前已安装且可用（可在组织和层上按模板种类添加） */
+  templateInstalled: boolean;
+  /** 模板允许直接挂在组织下的层种类（parents 含 'org'） */
+  allowedNodeKinds: TemplateNodeKindInfo[];
+  /** 模板允许直接放在组织下的岗位种类（placedIn 含 'org'） */
+  allowedRoleKinds: TemplateRoleKindInfo[];
   /** 模板已安装且声明了层级链接种类，允许编辑岗位上下级 */
   canEditSupervisor: boolean;
-  /** 组织下的活跃节点 */
+  /** 组织下的活跃节点（按 parentId 排成父子顺序） */
   nodes: OrgNodeSummary[];
   /** 属于本组织但不归属具体节点的岗位 */
   orgRoles: RoleRow[];
@@ -184,9 +249,9 @@ export function levelOf(w: Pick<World, 'organization' | 'workers'>, roleId: stri
   const owner = ownerOf(w, roleId);
   const roleObj = objects.find((o) => o.subject.kind === 'role' && o.subject.id === owner);
   if (roleObj?.orgId && activeOrgIds.has(roleObj.orgId)) return roleObj.orgId;
-  const scopeNodeId = nodeOf(roleObj?.values.executionScope);
-  if (scopeNodeId) {
-    const nodeObj = objects.find((o) => o.subject.kind === 'node' && o.subject.id === scopeNodeId && !o.archived);
+  const placedNodeId = roleObj?.nodeId ?? nodeOf(roleObj?.values.executionScope);
+  if (placedNodeId) {
+    const nodeObj = objects.find((o) => o.subject.kind === 'node' && o.subject.id === placedNodeId && !o.archived);
     if (nodeObj?.orgId && activeOrgIds.has(nodeObj.orgId)) return nodeObj.orgId;
     if (nodeObj && !nodeObj.orgId) return nodeObj.subject.id;
   }
@@ -220,15 +285,17 @@ export function sidebarView(w: World, level?: string): SidebarView {
   const roleNodeOf = new Map<string, string | undefined>();
   const roleGroupOf = new Map<string, string | undefined>();
   for (const o of roleObjById.values()) {
+    const explicitNode = o.nodeId ? nodeById.get(o.nodeId) : undefined;
     const scopeNodeId = nodeOf(o.values.executionScope);
     const scopeNode = scopeNodeId ? nodeById.get(scopeNodeId) : undefined;
-    roleNodeOf.set(o.subject.id, scopeNode?.subject.id);
+    const placedNode = explicitNode ?? scopeNode;
+    roleNodeOf.set(o.subject.id, placedNode?.subject.id);
     if (o.orgId && activeOrgIds.has(o.orgId)) {
       roleGroupOf.set(o.subject.id, o.orgId);
-    } else if (scopeNode?.orgId && activeOrgIds.has(scopeNode.orgId)) {
-      roleGroupOf.set(o.subject.id, scopeNode.orgId);
-    } else if (scopeNode && !scopeNode.orgId) {
-      roleGroupOf.set(o.subject.id, scopeNode.subject.id);
+    } else if (placedNode?.orgId && activeOrgIds.has(placedNode.orgId)) {
+      roleGroupOf.set(o.subject.id, placedNode.orgId);
+    } else if (placedNode && !placedNode.orgId) {
+      roleGroupOf.set(o.subject.id, placedNode.subject.id);
     } else {
       roleGroupOf.set(o.subject.id, undefined);
     }
@@ -300,17 +367,29 @@ export function sidebarView(w: World, level?: string): SidebarView {
     const groupRoleIds = ids.filter((id) => roleGroupOf.get(id) === o.id);
     const allRows = orderedForOrg(o.id, groupRoleIds);
     const rowById = new Map(allRows.map((r) => [r.id, r]));
-    const orgNodes: OrgNodeSummary[] = activeNodes
-      .filter((n) => n.orgId === o.id)
-      .map((n) => ({
-        id: n.subject.id,
-        name: n.values.displayName,
-        ...(n.kind ? { kind: n.kind } : {}),
-        kindLabel: kindLabelOf(w, o.plugin?.id, n.kind),
-        carriesBudget: n.carriesBudget === true,
-        carriesCredentials: n.carriesCredentials === true,
-        roles: allRows.filter((r) => roleNodeOf.get(r.id) === n.subject.id),
-      }));
+    const orgTemplate = orgTemplateOf(w, o.id, o.plugin?.id);
+    const orderedRawNodes = orderNodesTree(
+      activeNodes
+        .filter((n) => n.orgId === o.id)
+        .map((n) => ({
+          id: n.subject.id,
+          ...(n.parentId ? { parentId: n.parentId } : {}),
+          obj: n,
+        })),
+    );
+    const orgNodes: OrgNodeSummary[] = orderedRawNodes.map(({ obj: n, depth }) => ({
+      id: n.subject.id,
+      name: n.values.displayName,
+      ...(n.parentId ? { parentId: n.parentId } : {}),
+      depth,
+      ...(n.kind ? { kind: n.kind } : {}),
+      kindLabel: kindLabelOf(w, o.plugin?.id, n.kind, o.id),
+      carriesBudget: n.carriesBudget === true,
+      carriesCredentials: n.carriesCredentials === true,
+      allowedNodeKinds: allowedNodeKindsFor(orgTemplate, n.kind),
+      allowedRoleKinds: allowedRoleKindsFor(orgTemplate, n.kind),
+      roles: allRows.filter((r) => roleNodeOf.get(r.id) === n.subject.id),
+    }));
     const assignedNodeIds = new Set(orgNodes.map((n) => n.id));
     const orgRoles = groupRoleIds
       .filter((id) => {
@@ -326,6 +405,9 @@ export function sidebarView(w: World, level?: string): SidebarView {
       kind: 'org',
       name: o.displayName,
       ...(o.plugin?.id ? { pluginId: o.plugin.id } : {}),
+      templateInstalled: !!orgTemplate,
+      allowedNodeKinds: allowedNodeKindsFor(orgTemplate, 'org'),
+      allowedRoleKinds: allowedRoleKindsFor(orgTemplate, 'org'),
       canEditSupervisor: hierarchyKindsOf(w, o.id).length > 0,
       nodes: orgNodes,
       orgRoles,
@@ -348,15 +430,21 @@ export function sidebarView(w: World, level?: string): SidebarView {
         id: n.subject.id,
         kind: 'node',
         name: n.values.displayName,
+        templateInstalled: false,
+        allowedNodeKinds: [],
+        allowedRoleKinds: [],
         canEditSupervisor: false,
         nodes: [
           {
             id: n.subject.id,
             name: n.values.displayName,
+            depth: 0,
             ...(n.kind ? { kind: n.kind } : {}),
             kindLabel: DEFAULT_NODE_KIND_LABEL,
             carriesBudget: n.carriesBudget === true,
             carriesCredentials: n.carriesCredentials === true,
+            allowedNodeKinds: [],
+            allowedRoleKinds: [],
             roles: rows,
           },
         ],
@@ -1982,6 +2070,7 @@ const fieldNames: Record<string, string> = {
   soul: '个性',
   rules: '规则',
   defaultHelperRoleId: '默认帮手',
+  terminal: '是否末端',
   configurations: '岗位配置',
   selectedConfiguration: '当前配置',
   skills: '技能',
@@ -2328,7 +2417,7 @@ export function businessSettingsView(w: World, id: string): BusinessSettingsView
   const objects = structure?.objects ?? [];
   const node = objects.find((o) => o.subject.kind === 'node' && o.subject.id === id);
   const orgRecord = node?.orgId ? (structure?.orgs ?? []).find((o) => o.id === node.orgId && !o.archived) : undefined;
-  const kindLabel = kindLabelOf(w, orgRecord?.plugin?.id, node?.kind);
+  const kindLabel = kindLabelOf(w, orgRecord?.plugin?.id, node?.kind, orgRecord?.id);
   const roots = node?.values.roots;
   const preferred = roots?.preferredRoot && refKey(roots.preferredRoot);
   const sb = sidebarView(w, orgRecord?.id ?? id);
@@ -2541,10 +2630,14 @@ export interface OrgTreeRole extends OrgRole {
 export interface OrgChartNodeItem {
   id: string;
   name: string | undefined;
+  parentId?: string;
+  depth: number;
   kind?: string;
   kindLabel: string;
   carriesBudget: boolean;
   carriesCredentials: boolean;
+  allowedNodeKinds: TemplateNodeKindInfo[];
+  allowedRoleKinds: TemplateRoleKindInfo[];
 }
 
 export interface OrgChartGroup {
@@ -2555,6 +2648,8 @@ export interface OrgChartGroup {
   /** 模板在且给了树时为 tree；模板卸了或拿不到树时为 flat（平铺） */
   mode: 'tree' | 'flat';
   templateInstalled: boolean;
+  allowedNodeKinds: TemplateNodeKindInfo[];
+  allowedRoleKinds: TemplateRoleKindInfo[];
   canEditSupervisor: boolean;
   nodes: OrgChartNodeItem[];
   trees: OrgTreeRole[];
@@ -2576,6 +2671,8 @@ export interface OrgView {
 
 export function orgView(w: World): OrgView {
   const s = sidebarView(w);
+  const objects = w.organization.worlds[0]?.structure?.objects ?? [];
+  const roleObjById = new Map(objects.filter((o) => o.subject.kind === 'role').map((o) => [o.subject.id, o]));
   const roles = [...s.top, ...s.orgs.flatMap((g) => g.roles)];
   const roleById = new Map(roles.map((r) => [r.id, r]));
   const nameOf = (id: string) => roleById.get(id)?.name ?? id;
@@ -2599,14 +2696,20 @@ export function orgView(w: World): OrgView {
         name: g.name,
         mode: 'flat',
         templateInstalled: false,
+        allowedNodeKinds: [],
+        allowedRoleKinds: [],
         canEditSupervisor: false,
         nodes: g.nodes.map((n) => ({
           id: n.id,
           name: n.name,
+          ...(n.parentId ? { parentId: n.parentId } : {}),
+          depth: n.depth,
           ...(n.kind ? { kind: n.kind } : {}),
           kindLabel: n.kindLabel,
           carriesBudget: n.carriesBudget,
           carriesCredentials: n.carriesCredentials,
+          allowedNodeKinds: [],
+          allowedRoleKinds: [],
         })),
         trees: [],
         flatRoles,
@@ -2615,18 +2718,18 @@ export function orgView(w: World): OrgView {
     }
 
     const chart = w.manage?.orgCharts.get(g.id);
-    const templateInstalled = chart
-      ? chart.templateInstalled
-      : g.pluginId && w.manage?.templates
-        ? w.manage.templates.some((t) => t.id === g.pluginId)
-        : false;
+    const templateInstalled = w.manage?.templates !== undefined ? g.templateInstalled : (chart?.templateInstalled ?? false);
     const nodes: OrgChartNodeItem[] = g.nodes.map((n) => ({
       id: n.id,
       name: n.name,
+      ...(n.parentId ? { parentId: n.parentId } : {}),
+      depth: n.depth,
       ...(n.kind ? { kind: n.kind } : {}),
       kindLabel: templateInstalled ? n.kindLabel : DEFAULT_NODE_KIND_LABEL,
       carriesBudget: n.carriesBudget,
       carriesCredentials: n.carriesCredentials,
+      allowedNodeKinds: n.allowedNodeKinds,
+      allowedRoleKinds: n.allowedRoleKinds,
     }));
     const stripped = g.roles.map(strip);
     const flatRoles = stripped.map((r) => ({ ...r, depth: 0 }));
@@ -2638,7 +2741,7 @@ export function orgView(w: World): OrgView {
         if (n.archived || !groupRoleIds.has(n.roleId) || visited.has(n.roleId)) return undefined;
         visited.add(n.roleId);
         const r = roleById.get(n.roleId)!;
-        const nid = nodeOf(n.executionScope);
+        const nid = n.nodeId ?? roleObjById.get(n.roleId)?.nodeId ?? nodeOf(n.executionScope);
         const nInfo = nid ? nodeMap.get(nid) : undefined;
         const children = n.children.map((c) => mapTree(c, depth + 1)).filter((c): c is OrgTreeRole => c !== undefined);
         return {
@@ -2661,6 +2764,8 @@ export function orgView(w: World): OrgView {
         ...(g.pluginId ? { pluginId: g.pluginId } : {}),
         mode: 'tree',
         templateInstalled: true,
+        allowedNodeKinds: g.allowedNodeKinds,
+        allowedRoleKinds: g.allowedRoleKinds,
         canEditSupervisor: g.canEditSupervisor,
         nodes,
         trees,
@@ -2676,6 +2781,8 @@ export function orgView(w: World): OrgView {
       ...(g.pluginId ? { pluginId: g.pluginId } : {}),
       mode: 'flat',
       templateInstalled,
+      allowedNodeKinds: g.allowedNodeKinds,
+      allowedRoleKinds: g.allowedRoleKinds,
       canEditSupervisor: g.canEditSupervisor,
       nodes,
       trees: [],

@@ -7,7 +7,7 @@ import type { PickedFolder } from './actions.js';
 import { emptyManage, position, worlds, type AgentSeat, type AgentSource, type ChatWorld, type ManageData, type OrgChartData, type PermissionMode, type Sending, type TemplateInfo, type TemplatePluginItem, type World } from './fixtures.js';
 import { effortName, harnessName } from './agents.js';
 import { errorText, repeats, type EngineOp, type Notice, type Repeat, type Subject } from './ops.js';
-import { analyzeSubagents, hierarchyEdges, permissionAnswers, permissionAsk, relayOf } from './view.js';
+import { analyzeSubagents, DEFAULT_NODE_KIND_LABEL, hierarchyEdges, permissionAnswers, permissionAsk, relayOf } from './view.js';
 import { dispatchedIn } from './dispatch.js';
 import { staleDraft, type SeenDraft } from './draft-gate.js';
 import type { NotificationStatus, WakeStatus } from '@rawdesk/contracts/collaboration';
@@ -1040,8 +1040,8 @@ export class RealDesk {
             obj.subject.kind === 'role' &&
             (obj.orgId === o.id || (nodeOf(obj.values.executionScope) !== undefined && orgNodeIds.has(nodeOf(obj.values.executionScope)!))),
         );
-        const nodeFp = orgNodes.map((n) => `${n.subject.id}:${n.version}:${n.archived ? 1 : 0}:${relKey(n.values.relations)}`).sort().join(',');
-        const roleFp = orgRoles.map((r) => `${r.subject.id}:${r.version}:${r.archived ? 1 : 0}:${relKey(r.values.relations)}`).sort().join(',');
+        const nodeFp = orgNodes.map((n) => `${n.subject.id}:${n.version}:${n.archived ? 1 : 0}:${n.parentId ?? ''}:${relKey(n.values.relations)}`).sort().join(',');
+        const roleFp = orgRoles.map((r) => `${r.subject.id}:${r.version}:${r.archived ? 1 : 0}:${r.nodeId ?? ''}:${r.kind ?? ''}:${relKey(r.values.relations)}`).sort().join(',');
         return `${o.id}:${o.revision}:${o.plugin?.id ?? ''}:${orgObj?.version ?? 0}:${relKey(orgObj?.values.relations)}|${nodeFp}|${roleFp}`;
       })
       .join('||')}`;
@@ -1119,8 +1119,8 @@ export class RealDesk {
   private async command(view: 'organization' | 'harness' | 'collaboration' | 'work', method: string, target: unknown, params: unknown, expectedVersion?: number) {
     const request = { method, target, params, commandId: id(), ...(expectedVersion === undefined ? {} : { expectedVersion }) };
     const api = view === 'organization' ? desk.organization() : view === 'harness' ? desk.harness() : view === 'collaboration' ? desk.collaboration() : desk.work();
-    const receipt = (await (api.command as (r: unknown) => Promise<{ error?: CommandError; hint?: string; result?: unknown }>)(request)) ?? {};
-    return receipt.error
+    const receipt = (await (api.command as (r: unknown) => Promise<{ status?: string; error?: CommandError; hint?: string; result?: unknown }>)(request)) ?? {};
+    return receipt.error || receipt.status === 'failed'
       ? { ok: false as const, error: receipt.error, ...(receipt.hint ? { hint: receipt.hint } : {}) }
       : { ok: true as const, value: receipt.result };
   }
@@ -1546,6 +1546,35 @@ export class RealDesk {
         });
         if (outcome.ok) this.orgChartFingerprint = '';
         done = `已创建组织“${op.name}”`;
+        break;
+      }
+      case 'org.addNode': {
+        outcome = await this.command('organization', 'tools.call', company.world, {
+          name: 'templates.addNode',
+          input: {
+            orgId: op.orgId,
+            kind: op.nodeKind,
+            name: op.name,
+            ...(op.parentNodeId ? { parentNodeId: op.parentNodeId } : {}),
+          },
+        });
+        if (outcome.ok) this.orgChartFingerprint = '';
+        done = `已添加${op.kindLabel ?? DEFAULT_NODE_KIND_LABEL}“${op.name}”`;
+        break;
+      }
+      case 'org.addTemplateRole': {
+        const roleName = op.name?.trim();
+        outcome = await this.command('organization', 'tools.call', company.world, {
+          name: 'templates.addRole',
+          input: {
+            orgId: op.orgId,
+            kind: op.roleKind,
+            ...(op.nodeId ? { nodeId: op.nodeId } : {}),
+            ...(roleName ? { name: roleName } : {}),
+          },
+        });
+        if (outcome.ok) this.orgChartFingerprint = '';
+        done = `已添加岗位“${roleName || op.roleKindLabel || op.roleKind}”`;
         break;
       }
       case 'org.addRole': {

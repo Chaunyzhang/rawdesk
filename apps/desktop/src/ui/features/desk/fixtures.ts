@@ -456,20 +456,31 @@ export interface World {
   manage?: ManageData;
 }
 
-/** 模板里声明的一种节点类别（来自 templates.list） */
+/** 模板里声明的一种层种类（来自 templates.list） */
 export interface TemplateNodeKindInfo {
   kind: string;
   displayName?: string;
   carriesBudget: boolean;
   carriesCredentials: boolean;
+  /** 允许挂在哪些父层下面："org" 表示直接挂在组织下，或别的层种类名 */
+  parents?: string[];
 }
 
-/** 模板里声明的一个岗位摘要（来自 templates.list） */
-export interface TemplateRoleSummary {
-  key: string;
+/** 模板里声明的一种岗位种类（来自 templates.list） */
+export interface TemplateRoleKindInfo {
+  kind: string;
   displayName: string;
   responsibility: string;
+  /** 允许放在哪些层种类里，或 "org"（直接挂在组织下） */
+  placedIn: string[];
   terminal: boolean;
+}
+
+/** 模板里声明的一条上下级规则（来自 templates.list） */
+export interface TemplateHierarchyRule {
+  from: string;
+  to: string;
+  responsibility?: string;
 }
 
 /** 可用组织模板（来自 tools.call 的 templates.list） */
@@ -481,13 +492,20 @@ export interface TemplateInfo {
   readme: string;
   defaultName: string;
   nodeKinds: TemplateNodeKindInfo[];
-  roles: TemplateRoleSummary[];
+  roleKinds?: TemplateRoleKindInfo[];
+  hierarchy?: TemplateHierarchyRule[];
+  hierarchyLinkKinds?: string[];
+  defaultHelperRole?: string;
+  /** 仅供未改动的 task-d1 既有测试夹具通过类型检查，运行时代码一律只读 roleKinds */
+  roles?: readonly unknown[];
 }
 
 /** 组织图里的岗位树节点（来自 tools.call 的 templates.orgChart） */
 export interface OrgChartRoleNode {
   roleId: string;
   displayName: string;
+  kind?: string;
+  nodeId?: string;
   responsibility?: string;
   executionScope?: { scope: 'world' | 'node'; worldId: string; scopeId?: string };
   terminal?: boolean;
@@ -506,6 +524,7 @@ export interface OrgChartData {
     id: string;
     displayName: string;
     orgId?: string;
+    parentId?: string;
     kind: string;
     carriesBudget: boolean;
     carriesCredentials: boolean;
@@ -518,10 +537,13 @@ export interface OrgChartData {
     id: string;
     displayName: string;
     orgId?: string;
+    kind?: string;
+    nodeId?: string;
     executionScope?: { scope: 'world' | 'node'; worldId: string; scopeId?: string };
     responsibility?: string;
     permissionTags?: string[];
     defaultHelperRoleId?: string;
+    terminal?: boolean;
     archived: boolean;
   }[];
   otherLinks: OrganizationRelation[];
@@ -773,17 +795,24 @@ export const sampleTemplates: TemplateInfo[] = [
     version: '0.1.0',
     name: '公司模板',
     description: '按业务、部门与 Leader / PM / Worker 协作的公司组织模板。',
-    readme: '适合需要分层分工和独立预算、凭据范围的团队组织。',
+    readme: '按经典公司架构规定组织规矩：建出空组织后，按「业务 → 部门」层种类与「Leader（放业务）→ PM（放部门）→ Worker（放部门）」岗位种类按需添加，上下级与默认帮手按模板自动连接。',
     defaultName: '公司',
     nodeKinds: [
-      { kind: 'business', displayName: '业务', carriesBudget: true, carriesCredentials: true },
-      { kind: 'department', displayName: '部门', carriesBudget: false, carriesCredentials: false },
+      { kind: 'business', displayName: '业务', carriesBudget: true, carriesCredentials: true, parents: ['org'] },
+      { kind: 'department', displayName: '部门', carriesBudget: false, carriesCredentials: false, parents: ['business'] },
     ],
-    roles: [
-      { key: 'leader', displayName: 'Leader', responsibility: '负责整体目标与推进', terminal: false },
-      { key: 'pm', displayName: 'PM', responsibility: '拆解需求并组织交付', terminal: false },
-      { key: 'worker', displayName: 'Worker', responsibility: '执行具体任务并提交成果', terminal: true },
+    roleKinds: [
+      { kind: 'leader', displayName: 'Leader', responsibility: '对本业务的结果负责，把需求交给相应部门，汇总进展。', placedIn: ['business'], terminal: false },
+      { kind: 'pm', displayName: 'PM', responsibility: '在业务和部门内把需求分解为具体任务并组织执行交付。', placedIn: ['department'], terminal: false },
+      { kind: 'worker', displayName: 'Worker', responsibility: '按任务单完成具体交付。', placedIn: ['department'], terminal: true },
     ],
+    hierarchy: [
+      { from: 'raw', to: 'leader', responsibility: '协调业务目标与进展汇报' },
+      { from: 'leader', to: 'pm', responsibility: '分解业务需求并组织交付' },
+      { from: 'pm', to: 'worker', responsibility: '执行具体任务并提交成果' },
+    ],
+    hierarchyLinkKinds: ['link'],
+    defaultHelperRole: 'worker',
   },
 ];
 
@@ -826,6 +855,7 @@ export function buildSampleOrgCharts(created: CreatedOrganization | undefined, i
         id: o.subject.id,
         displayName: o.values.displayName ?? o.subject.id,
         orgId: org.id,
+        ...(o.parentId ? { parentId: o.parentId } : {}),
         kind: o.kind ?? 'node',
         carriesBudget: o.carriesBudget === true,
         carriesCredentials: o.carriesCredentials === true,
@@ -844,7 +874,14 @@ export function buildSampleOrgCharts(created: CreatedOrganization | undefined, i
         hierarchyLinkKinds: [],
         trees: [],
         nodes,
-        roles: orgRoles.map((r) => ({ id: r.subject.id, displayName: r.values.displayName ?? r.subject.id, orgId: org.id, archived: r.archived })),
+        roles: orgRoles.map((r) => ({
+          id: r.subject.id,
+          displayName: r.values.displayName ?? r.subject.id,
+          orgId: org.id,
+          ...(r.kind ? { kind: r.kind } : {}),
+          ...(r.nodeId ? { nodeId: r.nodeId } : {}),
+          archived: r.archived,
+        })),
         otherLinks: rels,
       });
       continue;
@@ -873,8 +910,11 @@ export function buildSampleOrgCharts(created: CreatedOrganization | undefined, i
       return {
         roleId,
         displayName: r.values.displayName ?? roleId,
+        ...(r.kind ? { kind: r.kind } : {}),
+        ...(r.nodeId ? { nodeId: r.nodeId } : {}),
         ...(r.values.responsibility ? { responsibility: r.values.responsibility } : {}),
         ...(r.values.executionScope ? { executionScope: r.values.executionScope } : {}),
+        ...(r.settings?.terminal !== undefined ? { terminal: r.settings.terminal } : {}),
         archived: r.archived,
         children: (childrenByParent.get(roleId) ?? []).filter((id) => !next.has(id)).map((id) => buildNode(id, next)),
       };
@@ -904,3 +944,110 @@ export const worlds = {
 
 export type AmountName = keyof typeof worlds;
 export const amounts = ['zero', 'typical', 'many'] as const satisfies readonly AmountName[];
+
+/** 静态预览夹具（Task-D2）：空组织与已分层组织（仅用于 ?case= 预览截图） */
+export function emptyOrgPreviewWorld(): { world: World; orgId: string } {
+  const base = structuredClone(worlds.zero);
+  const created = base.organization.worlds[0]!;
+  const orgId = 'org-ecom-empty';
+  created.structure = {
+    orgs: [{ id: orgId, displayName: '跨境电商', plugin: { id: 'template-company', version: '0.1.0' }, revision: 1, archived: false }],
+    objects: [
+      ...(created.structure?.objects ?? []),
+      { subject: { kind: 'org', id: orgId }, version: 1, archived: false, values: { displayName: '跨境电商', relations: [] } },
+    ],
+  };
+  const manage = emptyManage();
+  manage.templates = structuredClone(sampleTemplates);
+  manage.plugins = structuredClone(samplePlugins);
+  manage.orgCharts = buildSampleOrgCharts(created, new Set(sampleTemplates.map((t) => t.id)));
+  return { world: { ...base, manage }, orgId };
+}
+
+/** 静态预览夹具（Task-D2）：已按公司模板添加「北美业务 → 选品部」两层与岗位的组织 */
+export function layeredOrgPreviewWorld(): { world: World; orgId: string; bizNodeId: string; deptNodeId: string; rejectionHint: string } {
+  const base = structuredClone(worlds.zero);
+  const created = base.organization.worlds[0]!;
+  const orgId = 'org-ecom';
+  const bizNodeId = 'node-biz-na';
+  const deptNodeId = 'node-dept-select';
+  const bizScope = { scope: 'node' as const, worldId, scopeId: bizNodeId };
+  created.roles.push(
+    { address: role('ecom-leader'), displayName: 'Leader' },
+    { address: role('ecom-pm'), displayName: '投放主管' },
+  );
+  created.structure = {
+    orgs: [{ id: orgId, displayName: '跨境电商', plugin: { id: 'template-company', version: '0.1.0' }, revision: 2, archived: false }],
+    objects: [
+      ...(created.structure?.objects ?? []),
+      {
+        subject: { kind: 'org', id: orgId },
+        version: 2,
+        archived: false,
+        values: {
+          displayName: '跨境电商',
+          relations: [
+            { relationId: 'rel-raw-leader', orgId, kind: 'link', from: { kind: 'role', id: 'ceo' }, to: { kind: 'role', id: 'ecom-leader' } },
+            { relationId: 'rel-leader-pm', orgId, kind: 'link', from: { kind: 'role', id: 'ecom-leader' }, to: { kind: 'role', id: 'ecom-pm' } },
+          ],
+        },
+      },
+      {
+        subject: { kind: 'node', id: bizNodeId },
+        version: 1,
+        archived: false,
+        orgId,
+        kind: 'business',
+        carriesBudget: true,
+        carriesCredentials: true,
+        values: { displayName: '北美业务', executionScope: bizScope },
+      },
+      {
+        subject: { kind: 'node', id: deptNodeId },
+        version: 1,
+        archived: false,
+        orgId,
+        parentId: bizNodeId,
+        kind: 'department',
+        carriesBudget: false,
+        carriesCredentials: false,
+        values: { displayName: '选品部', executionScope: bizScope },
+      },
+      {
+        subject: { kind: 'role', id: 'ecom-leader' },
+        version: 1,
+        archived: false,
+        orgId,
+        kind: 'leader',
+        nodeId: bizNodeId,
+        settings: { selectedConfiguration: 'daily', configurations: [{ name: 'daily' }], terminal: false },
+        values: { displayName: 'Leader', executionScope: bizScope },
+      },
+      {
+        subject: { kind: 'role', id: 'ecom-pm' },
+        version: 1,
+        archived: false,
+        orgId,
+        kind: 'pm',
+        nodeId: deptNodeId,
+        settings: { selectedConfiguration: 'daily', configurations: [{ name: 'daily' }], terminal: false },
+        values: { displayName: '投放主管', executionScope: bizScope },
+      },
+    ],
+  };
+  base.occupancy.set('ecom-leader', occupancy('ecom-leader', 'idle'));
+  base.occupancy.set('ecom-pm', occupancy('ecom-pm', 'inRound'));
+  base.seats?.set('ecom-leader', { bindingVersion: 1, occupancyGeneration: 1, scope: bizScope, driverId: 'claude', model: 'default' });
+  base.seats?.set('ecom-pm', { bindingVersion: 1, occupancyGeneration: 1, scope: bizScope, driverId: 'codex', model: 'default' });
+  const manage = emptyManage();
+  manage.templates = structuredClone(sampleTemplates);
+  manage.plugins = structuredClone(samplePlugins);
+  manage.orgCharts = buildSampleOrgCharts(created, new Set(sampleTemplates.map((t) => t.id)));
+  return {
+    world: { ...base, manage },
+    orgId,
+    bizNodeId,
+    deptNodeId,
+    rejectionHint: '岗位种类「PM（pm）」不能放在「北美业务」（种类：business）里，允许放入：department。',
+  };
+}

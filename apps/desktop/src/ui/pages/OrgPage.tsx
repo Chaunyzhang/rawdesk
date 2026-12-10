@@ -1,8 +1,9 @@
 import type { ReactNode } from 'react';
-import { UserRound } from 'lucide-react';
+import { Plus, UserPlus, UserRound } from 'lucide-react';
 import { useAgentIcons } from '../shared/api/index.js';
 import {
   AgentLogo,
+  Button,
   Icon,
   ListRow,
   Placeholder,
@@ -21,8 +22,10 @@ import { useBusinessMenu, type MenuTarget } from './BusinessMenu.js';
 import {
   DEFAULT_NODE_KIND_LABEL,
   helperRoleCandidates,
+  nodeKindDisplayName,
   useActions,
   type OrgChartGroup,
+  type OrgChartNodeItem,
   type OrgRole,
   type OrgShape,
   type OrgTreeRole,
@@ -98,54 +101,165 @@ function Card({ head, layout, orgId, children }: { head?: ReactNode; layout?: 't
 
 function menuTargetOfChartOrg(group: OrgChartGroup): MenuTarget {
   const name = group.name ?? (group.kind === 'org' ? '未命名组织' : `未命名${DEFAULT_NODE_KIND_LABEL}`);
-  const primary = group.nodes.find((n) => n.carriesBudget || n.carriesCredentials) ?? group.nodes[0];
+  const singleNode = group.kind === 'node' ? group.nodes[0] : group.nodes.length === 1 ? group.nodes[0] : undefined;
   return {
     id: group.id,
     kind: group.kind,
     name,
-    ...(primary ? { nodeId: primary.id, kindLabel: primary.kindLabel } : {}),
-    ...(group.kind === 'org' ? { orgId: group.id } : {}),
+    ...(singleNode ? { settingsNodeId: singleNode.id, kindLabel: singleNode.kindLabel } : {}),
+    ...(group.kind === 'org' ? { orgId: group.id, orgName: name } : {}),
+    templateInstalled: group.templateInstalled,
+    allowedNodeKinds: group.allowedNodeKinds,
+    allowedRoleKinds: group.allowedRoleKinds,
   };
 }
 
-/** 组织那张卡的组名：组织名小字 + “⋯”（和侧栏组织菜单同一份），右键卡头出同一个菜单 */
-function OrgHead({ group, view }: { group: OrgChartGroup; view: OrgView }) {
+/** 组织卡里的单层行：按父子深度缩进，带类别标签与“＋”“⋯”菜单；顶层节点名和组织名相同时只显示类别标签，避免重复 */
+function OrgNodeRow({ node, group, view }: { node: OrgChartNodeItem; group: OrgChartGroup; view: OrgView }) {
   const act = useActions();
-  const target = menuTargetOfChartOrg(group);
-  const menu = useBusinessMenu(target, view);
+  const orgName = group.name ?? (group.kind === 'org' ? '未命名组织' : `未命名${DEFAULT_NODE_KIND_LABEL}`);
+  const label = node.name ?? `未命名${node.kindLabel}`;
+  const sameName = node.depth === 0 && !!node.name && node.name === group.name;
+  const menu = useBusinessMenu(
+    {
+      id: node.id,
+      kind: 'node',
+      name: label,
+      settingsNodeId: node.id,
+      kindLabel: node.kindLabel,
+      ...(group.kind === 'org' ? { orgId: group.id, orgName } : {}),
+      templateInstalled: group.templateInstalled,
+      allowedNodeKinds: node.allowedNodeKinds,
+      allowedRoleKinds: node.allowedRoleKinds,
+    },
+    view,
+  );
+  const actions = act ? (
+    <span className={styles['rowActions']}>
+      {menu.addButton}
+      {menu.button}
+    </span>
+  ) : undefined;
   return (
-    <>
-      <SectionLabel {...(act ? { trailing: menu.button, onContextMenu: menu.context } : {})}>{target.name}</SectionLabel>
+    <div className={styles[`depth${Math.min(node.depth, 3)}`]} data-node-id={node.id}>
+      <ListRow
+        onClick={() => act?.business({ id: node.id, section: 'basics' })}
+        {...(sameName ? {} : { trailing: <Tag>{node.kindLabel}</Tag> })}
+        {...(actions ? { action: actions, active: menu.active, onContextMenu: menu.context } : {})}
+      >
+        {sameName ? (
+          <Tag>{node.kindLabel}</Tag>
+        ) : (
+          <Text role="secondary" tone="secondary" truncate>
+            {label}
+          </Text>
+        )}
+      </ListRow>
       {menu.layer}
-    </>
+    </div>
   );
 }
 
-/** 组织下的节点列表：显示模板给的节点类别名（模板已卸时为“节点”）；节点名和组织名相同时只显示类别标签，避免重复 */
-function OrgNodes({ group }: { group: OrgChartGroup }) {
-  const act = useActions();
+/** 组织下的层列表：按父子顺序展示，每层带自己的“＋”“⋯”菜单 */
+function OrgNodes({ group, view }: { group: OrgChartGroup; view: OrgView }) {
   if (!group.nodes.length) return null;
   return (
     <div className={styles['nodes']}>
-      {group.nodes.map((n) => {
-        const sameName = !!n.name && n.name === group.name;
-        return (
-          <ListRow
-            key={n.id}
-            onClick={() => act?.business({ id: n.id, section: 'basics' })}
-            {...(sameName ? {} : { trailing: <Tag>{n.kindLabel}</Tag> })}
-          >
-            {sameName ? (
-              <Tag>{n.kindLabel}</Tag>
-            ) : (
-              <Text role="secondary" tone="secondary" truncate>
-                {n.name ?? `未命名${n.kindLabel}`}
-              </Text>
-            )}
-          </ListRow>
-        );
-      })}
+      {group.nodes.map((n) => (
+        <OrgNodeRow key={n.id} node={n} group={group} view={view} />
+      ))}
     </div>
+  );
+}
+
+/** 一张组织卡：卡头（组织名 + “＋”“⋯”）+ 层列表 + 岗位（或空组织加第一层入口） */
+function OrgCard({ group, view, orgTemplates }: { group: OrgChartGroup; view: OrgView; orgTemplates: RoleTemplates }) {
+  const act = useActions();
+  const target = menuTargetOfChartOrg(group);
+  const menu = useBusinessMenu(target, view);
+  const completelyEmpty = group.nodes.length === 0 && group.trees.length === 0 && group.flatRoles.length === 0;
+  const firstLayerButton =
+    group.kind === 'org' && group.templateInstalled && group.allowedNodeKinds.length > 0 ? (
+      <Button
+        size="sm"
+        icon={Plus}
+        onClick={() =>
+          group.allowedNodeKinds.length === 1
+            ? menu.openAddNode(group.allowedNodeKinds[0]!.kind)
+            : menu.openAddNode()
+        }
+      >
+        {group.allowedNodeKinds.length === 1
+          ? `新建${nodeKindDisplayName(group.allowedNodeKinds[0]!)}…`
+          : '新建层…'}
+      </Button>
+    ) : null;
+  const emptyRoleButton =
+    group.kind === 'org' && ((group.templateInstalled && group.allowedRoleKinds.length > 0) || !group.templateInstalled) ? (
+      <Button
+        size="sm"
+        {...(firstLayerButton ? { variant: 'ghost' as const } : {})}
+        icon={UserPlus}
+        onClick={menu.openAddRole}
+      >
+        新建岗位…
+      </Button>
+    ) : null;
+  const head = (
+    <SectionLabel
+      {...(act
+        ? {
+            trailing: (
+              <span className={styles['rowActions']}>
+                {menu.addButton}
+                {menu.button}
+              </span>
+            ),
+            onContextMenu: menu.context,
+          }
+        : {})}
+    >
+      {target.name}
+    </SectionLabel>
+  );
+
+  return (
+    <>
+      <Card head={head} layout={group.mode} orgId={group.id}>
+        {group.kind === 'org' && !group.templateInstalled && (
+          <div className={styles['meta']}>
+            <Tag>模板未安装 · 平铺</Tag>
+          </div>
+        )}
+        <OrgNodes group={group} view={view} />
+        {completelyEmpty ? (
+          <div className={styles['emptyBox']} data-empty-org-card="">
+            <Text role="secondary" tone="tertiary">
+              {firstLayerButton ? '暂无层和岗位' : '暂无岗位'}
+            </Text>
+            {(firstLayerButton || emptyRoleButton) && (
+              <div className={styles['emptyActions']}>
+                {firstLayerButton}
+                {emptyRoleButton}
+              </div>
+            )}
+          </div>
+        ) : group.mode === 'tree' ? (
+          group.trees.length === 0 && (
+            <span className={styles['empty']}>
+              <Text role="secondary" tone="tertiary">暂无岗位</Text>
+            </span>
+          )
+        ) : group.flatRoles.length ? (
+          group.flatRoles.map((r) => <RoleLine key={r.id} role={r} view={view} templates={orgTemplates} />)
+        ) : (
+          <span className={styles['empty']}>
+            <Text role="secondary" tone="tertiary">暂无岗位</Text>
+          </span>
+        )}
+      </Card>
+      {menu.layer}
+    </>
   );
 }
 
@@ -184,47 +298,14 @@ function Chart({ view }: { view: OrgView }) {
     const orgTemplates = helperRoleCandidates(view, g.id);
     if (g.mode === 'tree') {
       return (
-        <TreeItem
-          key={g.id}
-          node={
-            <Card head={<OrgHead group={g} view={view} />} layout="tree" orgId={g.id}>
-              <OrgNodes group={g} />
-              {g.trees.length === 0 && (
-                <span className={styles['empty']}>
-                  <Text role="secondary" tone="tertiary">暂无岗位</Text>
-                </span>
-              )}
-            </Card>
-          }
-        >
+        <TreeItem key={g.id} node={<OrgCard group={g} view={view} orgTemplates={orgTemplates} />}>
           {g.trees.map((root) => (
             <RoleTree key={root.id} node={root} view={view} templates={orgTemplates} />
           ))}
         </TreeItem>
       );
     }
-    return (
-      <TreeItem
-        key={g.id}
-        node={
-          <Card head={<OrgHead group={g} view={view} />} layout="flat" orgId={g.id}>
-            {g.kind === 'org' && !g.templateInstalled && (
-              <div className={styles['meta']}>
-                <Tag>模板未安装 · 平铺</Tag>
-              </div>
-            )}
-            <OrgNodes group={g} />
-            {g.flatRoles.length ? (
-              g.flatRoles.map((r) => <RoleLine key={r.id} role={r} view={view} templates={orgTemplates} />)
-            ) : (
-              <span className={styles['empty']}>
-                <Text role="secondary" tone="tertiary">暂无岗位</Text>
-              </span>
-            )}
-          </Card>
-        }
-      />
-    );
+    return <TreeItem key={g.id} node={<OrgCard group={g} view={view} orgTemplates={orgTemplates} />} />;
   });
 
   return (

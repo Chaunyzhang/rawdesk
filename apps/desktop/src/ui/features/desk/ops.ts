@@ -103,6 +103,8 @@ export type EngineOp =
   | { kind: 'limit.set'; scope: { kind: 'business' | 'company'; scopeId: string } | { kind: 'accountWindow'; scopeId: string; windowId: string }; limit: number }
   // 组织与插件模板
   | { kind: 'org.create'; templateId: string; name: string }
+  | { kind: 'org.addNode'; orgId: string; nodeKind: string; name: string; parentNodeId?: string; kindLabel?: string }
+  | { kind: 'org.addTemplateRole'; orgId: string; roleKind: string; nodeId?: string; name?: string; roleKindLabel?: string }
   | { kind: 'org.addRole'; orgId?: string; nodeId?: string; name: string; responsibility: string; supervisorId?: string }
   | { kind: 'org.archive'; subject: Subject }
   | { kind: 'worker.spawn'; parentRoleId: string; displayName: string; baseRoleId: string }

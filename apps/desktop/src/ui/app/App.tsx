@@ -1,4 +1,5 @@
 import {
+  ActionsContext,
   amounts,
   assignmentView,
   buildSampleOrgCharts,
@@ -6,7 +7,9 @@ import {
   chatView,
   companySettingsView,
   emptyManage,
+  emptyOrgPreviewWorld,
   inboxView,
+  layeredOrgPreviewWorld,
   orgView,
   samplePlugins,
   sampleTemplates,
@@ -14,13 +17,42 @@ import {
   sidebarView,
   statsView,
   worlds,
+  type Actions,
   type AgentSource,
   type AmountName,
   type World,
 } from '../features/desk/index.js';
-import { BusinessSettingsDialog, ChatPage, CompanySettingsDialog, CreateOrgDialog, InboxPage, OrgPage, SettingsDialog, StatsPage } from '../pages/index.js';
+import { AddTemplateRoleDialog, BusinessSettingsDialog, ChatPage, CompanySettingsDialog, CreateOrgDialog, InboxPage, OrgPage, SettingsDialog, StatsPage } from '../pages/index.js';
+import { Toast } from '../shared/ui/index.js';
 import { Gallery } from './Gallery.js';
 import { Live } from './Live.js';
+
+const noopActions: Actions = {
+  open: () => {},
+  go: () => {},
+  openItem: () => {},
+  inboxTab: () => {},
+  settings: () => {},
+  company: () => {},
+  statsRange: () => {},
+  jump: () => {},
+  dock: () => {},
+  roleSettings: () => {},
+  business: () => {},
+  sidebar: () => {},
+  enter: () => {},
+  send: () => {},
+  resend: () => {},
+  interrupt: () => {},
+  approve: () => {},
+  reject: () => {},
+  option: () => {},
+  reply: () => {},
+  pickFolder: () => Promise.resolve(undefined),
+  pickPath: () => Promise.resolve(undefined),
+  refreshTemplates: () => {},
+  engine: () => {},
+};
 
 function withTemplates(base: World): World {
   const manage = emptyManage();
@@ -101,6 +133,59 @@ export function App({ screen }: { screen: string }) {
           chat={chatView(typical)}
           modal={<SettingsDialog section="templates" view={settingsView(typical)} />}
         />
+      );
+    }
+    case 'emptyorg': {
+      const { world: emptyOrgWorld, orgId } = emptyOrgPreviewWorld();
+      return (
+        <ActionsContext.Provider value={noopActions}>
+          <OrgPage sidebar={sidebarView(emptyOrgWorld, orgId)} org={emptyOrgWorld.org} view={orgView(emptyOrgWorld)} />
+        </ActionsContext.Provider>
+      );
+    }
+    case 'orgadd': {
+      const { world: layeredWorld, orgId } = layeredOrgPreviewWorld();
+      return (
+        <ActionsContext.Provider value={noopActions}>
+          <OrgPage sidebar={sidebarView(layeredWorld, orgId)} org={layeredWorld.org} view={orgView(layeredWorld)} />
+        </ActionsContext.Provider>
+      );
+    }
+    case 'addrole': {
+      const { world: layeredWorld, orgId, deptNodeId } = layeredOrgPreviewWorld();
+      const ov = orgView(layeredWorld);
+      const group = ov.orgs.find((o) => o.id === orgId);
+      const node = group?.nodes.find((n) => n.id === deptNodeId);
+      return (
+        <ActionsContext.Provider value={noopActions}>
+          <OrgPage
+            sidebar={sidebarView(layeredWorld, orgId)}
+            org={layeredWorld.org}
+            view={ov}
+            modal={
+              node ? (
+                <AddTemplateRoleDialog
+                  orgId={orgId}
+                  orgName={group?.name ?? ''}
+                  nodeId={node.id}
+                  nodeName={node.name ?? ''}
+                  nodeKindLabel={node.kindLabel}
+                  roleKinds={node.allowedRoleKinds}
+                  onClose={() => undefined}
+                />
+              ) : undefined
+            }
+          />
+        </ActionsContext.Provider>
+      );
+    }
+    case 'rejecthint': {
+      const { world: layeredWorld, orgId, rejectionHint } = layeredOrgPreviewWorld();
+      return (
+        <ActionsContext.Provider value={noopActions}>
+          <OrgPage sidebar={sidebarView(layeredWorld, orgId)} org={layeredWorld.org} view={orgView(layeredWorld)} />
+          <Toast tone="error" text={rejectionHint} />
+        </ActionsContext.Provider>
       );
     }
     default:

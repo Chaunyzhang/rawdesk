@@ -10,6 +10,8 @@ export {
   amounts,
   buildSampleOrgCharts,
   emptyManage,
+  emptyOrgPreviewWorld,
+  layeredOrgPreviewWorld,
   samplePlugins,
   sampleTemplates,
   worlds,
@@ -20,10 +22,11 @@ export {
   type OrgChartRoleNode,
   type OrgShape,
   type PermissionMode,
+  type TemplateHierarchyRule,
   type TemplateInfo,
   type TemplateNodeKindInfo,
   type TemplatePluginItem,
-  type TemplateRoleSummary,
+  type TemplateRoleKindInfo,
   type World,
 } from './fixtures.js';
 export { harnesses, harnessName, efforts, effortName, effortsOf, findModel, modelsOf } from './agents.js';

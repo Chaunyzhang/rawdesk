@@ -157,6 +157,8 @@ const rawdeskTools: Record<string, string> = {
   organization_spawn_worker: '新建临时 Worker',
   templates_list: '查看模板',
   templates_createOrganization: '创建组织',
+  templates_addNode: '添加层',
+  templates_addRole: '添加岗位',
   templates_orgChart: '查看组织图',
 };
 
