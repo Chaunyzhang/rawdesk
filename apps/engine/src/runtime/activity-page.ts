@@ -18,6 +18,29 @@ type Reader = NonNullable<EngineAssembly['readers']>[string];
 /**
  * Projects an `activity.query` snapshot or incremental `activity.subscribe` update from the read DB.
  */
+function invalidActivityParam(location: string) {
+  return Object.assign(new Error(location), { code: 'INVALID_ARGUMENT', location, retry: 'correctInput' });
+}
+
+function readIntParam(value: unknown, location: string, min: number, max: number): number | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < min || value > max) {
+    throw invalidActivityParam(location);
+  }
+  return value;
+}
+
+function readKindListParam(value: unknown, location: string, allowEmpty: boolean): string[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || (!allowEmpty && value.length === 0)) throw invalidActivityParam(location);
+  const seen = new Set<string>();
+  for (const item of value) {
+    if (typeof item !== 'string' || item.length === 0 || seen.has(item)) throw invalidActivityParam(location);
+    seen.add(item);
+  }
+  return value;
+}
+
 export function readWorldActivity(
   db: DatabaseSync,
   world: WorldAddress,
@@ -40,9 +63,22 @@ export function readWorldActivity(
       after: after as ExclusivePosition,
     });
   }
+  const params = request.params as Record<string, unknown>;
+  const limit = readIntParam(params.limit, 'params.limit', 1, 100);
+  const maxBytes = readIntParam(params.maxBytes, 'params.maxBytes', 2048, Number.MAX_SAFE_INTEGER);
+  const kinds = readKindListParam(params.kinds, 'params.kinds', false);
+  const excludeKinds = readKindListParam(params.excludeKinds, 'params.excludeKinds', true);
+  if (params.includeRoleSnapshots !== undefined && typeof params.includeRoleSnapshots !== 'boolean') {
+    throw invalidActivityParam('params.includeRoleSnapshots');
+  }
   const snapshot = readRoleActivity(db, viewer, {
     ...common,
     ...(typeof cursor === 'string' && { cursor }),
+    ...(limit !== undefined && { limit }),
+    ...(maxBytes !== undefined && { maxBytes }),
+    ...(kinds !== undefined && { kinds }),
+    ...(excludeKinds !== undefined && { excludeKinds }),
+    ...(params.includeRoleSnapshots !== undefined && { includeRoleSnapshots: params.includeRoleSnapshots }),
   });
   return activitySnapshot(snapshot);
 }
