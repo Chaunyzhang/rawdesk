@@ -58,52 +58,111 @@ export function createPricingPort(view: TransactionReader, history: PricingHisto
 
 const valid = getValidator();
 
+type BuiltinPriceTable = AccountingRequest<'pricing.publish'>['params']['table'];
+
+function isSafeNonNegativeInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0;
+}
+
+export function isValidPriceTableShape(table: unknown): table is BuiltinPriceTable {
+  if (typeof table !== 'object' || table === null || Array.isArray(table)) return false;
+  const candidate = table as Record<string, unknown>;
+  if (!isNonEmptyString(candidate.version) || !isNonEmptyString(candidate.vendor)
+    || !isNonEmptyString(candidate.currency) || !isNonEmptyString(candidate.sourceRef)) {
+    return false;
+  }
+  if (candidate.tokensPerUnit !== 1_000_000) return false;
+  if (!isSafeNonNegativeInt(candidate.effectiveFromMs)) return false;
+  if (candidate.effectiveUntilMs !== undefined
+    && (!isSafeNonNegativeInt(candidate.effectiveUntilMs) || candidate.effectiveUntilMs <= candidate.effectiveFromMs)) {
+    return false;
+  }
+  if (!Array.isArray(candidate.models) || candidate.models.length === 0) return false;
+  const seenModels = new Set<string>();
+  for (const item of candidate.models) {
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) return false;
+    const entry = item as Record<string, unknown>;
+    if (!isNonEmptyString(entry.model) || seenModels.has(entry.model)) return false;
+    seenModels.add(entry.model);
+    if (typeof entry.rates !== 'object' || entry.rates === null || Array.isArray(entry.rates)) return false;
+    const rates = entry.rates as Record<string, unknown>;
+    if (!isSafeNonNegativeInt(rates.input) || !isSafeNonNegativeInt(rates.output)
+      || !isSafeNonNegativeInt(rates.cacheRead) || !isSafeNonNegativeInt(rates.cacheCreation)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export type PublishPriceOptions = {
+  /** World creation runs in a hot cold-start path; internal initial tables use lightweight shape validation instead of compiling the 11-schema Ajv group. */
+  skipSchemaValidation?: boolean;
+};
+
+export function decidePricePublication(
+  tx: TransactionReader,
+  wire: AccountingRequest<'pricing.publish'> | { commandId: string; method: string; target?: unknown; params?: { table?: unknown } },
+  caller: AuthenticatedCaller,
+  history: PricingHistory,
+  options: PublishPriceOptions = {},
+): ReturnType<CommandHandler<PriceVersionRef>['decide']> {
+  const { commandId } = wire;
+  const tableCandidate = (wire as { params?: { table?: unknown } }).params?.table;
+  const structurallyValid = options.skipSchemaValidation
+    ? wire.method === 'pricing.publish' && isValidPriceTableShape(tableCandidate)
+    : wire.method === 'pricing.publish' && valid(wire);
+  if (!structurallyValid) {
+    return { status: 'failed', commandId, error: { code: 'INVALID_ARGUMENT', location: 'pricing.table', correlationId: commandId, retry: 'correctInput' } };
+  }
+  const request = wire as AccountingRequest<'pricing.publish'>;
+  const { table } = request.params;
+  const rejected = checkPricePublication(tx, request, caller, (reader, actor, source) =>
+    isLocalOwner(actor, reader.world) || (actor.principal === 'role' && reader.readRow({
+      domain: 'budget.priceSourceGrant', id: sourceGrantId(source, actor.subjectId),
+    })?.value.granted === true));
+  if (rejected) return rejected;
+  const { vendor, currency, sourceRef, version } = table;
+  const result = { vendor, currency, sourceRef, version };
+  const ref = priceTableRef(table);
+  const existing = tx.readRow(ref);
+  if (existing) {
+    if (isDeepStrictEqual(existing.value, table)) return { status: 'applied', result, changes: {} };
+    return { status: 'failed', commandId, error: { code: 'WRITE_CONFLICT', location: 'pricing.version', correlationId: commandId, retry: 'reconcileFirst' } };
+  }
+  const catalog = priceCatalog(vendor, currency);
+  const previous = tx.readRow(catalog);
+  const tableIds = previous?.value.tableIds as string[] | undefined;
+  const rows: NonNullable<DomainChanges['rows']>[number][] = [rowChange(ref.domain, ref.id, 0, table),
+    rowChange(catalog.domain, catalog.id, previous?.version ?? 0, { tableIds: [...tableIds ?? [], ref.id] })];
+  const events: NonNullable<DomainChanges['events']>[number][] = [];
+  // Every consumption sees earlier changes to the same world/account
+  // balance. The writer applies the complete publication in one transaction.
+  const pending = new Map<string, VersionedRow>();
+  const key = (r: { domain: string; id: string }) => JSON.stringify([r.domain, r.id]);
+  for (const row of rows) pending.set(key(row.ref), row.next);
+  const staged: TransactionReader = { ...tx, readRow: r => pending.get(key(r)) ?? tx.readRow(r) };
+  const pricing = createPricingPort(staged, history);
+  for (const value of history(tx, 'budget.reservation')) {
+    const r = value as StoredReservation;
+    if (r.currency !== currency || (r.vendor && r.vendor !== vendor) || r.state === 'released') continue;
+    const amendment = pricing.reprice(staged, r.permit.consumptionId, table);
+    for (const row of amendment.rows ?? []) {
+      rows.push(row);
+      pending.set(key(row.ref), row.next);
+    }
+    events.push(...amendment.events ?? []);
+  }
+  return { status: 'applied', result, changes: { rows, events } };
+}
+
 export function pricingHandlers(history: PricingHistory, _ownerControl?: (caller: AuthenticatedCaller) => RegisteredOwnerControl | undefined) {
   const publish: CommandHandler<PriceVersionRef> = {
     decide(tx, wire, caller) {
-      const { commandId } = wire;
-      if (wire.method !== 'pricing.publish' || !valid(wire)) {
-        return { status: 'failed', commandId, error: { code: 'INVALID_ARGUMENT', location: 'pricing.table', correlationId: commandId, retry: 'correctInput' } };
-      }
-      const request = wire as AccountingRequest<'pricing.publish'>;
-      const { table } = request.params;
-      const rejected = checkPricePublication(tx, request, caller, (reader, actor, source) =>
-        isLocalOwner(actor, reader.world) || (actor.principal === 'role' && reader.readRow({
-          domain: 'budget.priceSourceGrant', id: sourceGrantId(source, actor.subjectId),
-        })?.value.granted === true));
-      if (rejected) return rejected;
-      const { vendor, currency, sourceRef, version } = table;
-      const result = { vendor, currency, sourceRef, version };
-      const ref = priceTableRef(table);
-      const existing = tx.readRow(ref);
-      if (existing) {
-        if (isDeepStrictEqual(existing.value, table)) return { status: 'applied', result, changes: {} };
-        return { status: 'failed', commandId, error: { code: 'WRITE_CONFLICT', location: 'pricing.version', correlationId: commandId, retry: 'reconcileFirst' } };
-      }
-      const catalog = priceCatalog(vendor, currency);
-      const previous = tx.readRow(catalog);
-      const tableIds = previous?.value.tableIds as string[] | undefined;
-      const rows: NonNullable<DomainChanges['rows']>[number][] = [rowChange(ref.domain, ref.id, 0, table),
-        rowChange(catalog.domain, catalog.id, previous?.version ?? 0, { tableIds: [...tableIds ?? [], ref.id] })];
-      const events: NonNullable<DomainChanges['events']>[number][] = [];
-      // Every consumption sees earlier changes to the same world/account
-      // balance. The writer applies the complete publication in one transaction.
-      const pending = new Map<string, VersionedRow>();
-      const key = (r: { domain: string; id: string }) => JSON.stringify([r.domain, r.id]);
-      for (const row of rows) pending.set(key(row.ref), row.next);
-      const staged: TransactionReader = { ...tx, readRow: r => pending.get(key(r)) ?? tx.readRow(r) };
-      const pricing = createPricingPort(staged, history);
-      for (const value of history(tx, 'budget.reservation')) {
-        const r = value as StoredReservation;
-        if (r.currency !== currency || (r.vendor && r.vendor !== vendor) || r.state === 'released') continue;
-        const amendment = pricing.reprice(staged, r.permit.consumptionId, table);
-        for (const row of amendment.rows ?? []) {
-          rows.push(row);
-          pending.set(key(row.ref), row.next);
-        }
-        events.push(...amendment.events ?? []);
-      }
-      return { status: 'applied', result, changes: { rows, events } };
+      return decidePricePublication(tx, wire, caller, history);
     },
   };
   return { 'pricing.publish': publish };
