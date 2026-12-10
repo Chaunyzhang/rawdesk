@@ -93,7 +93,7 @@ export const operations = {
     "mcp": "conversation_subscribe"
   },
   "activity.query": {
-    "description": "Read committed activity in stable order.",
+    "description": "Read committed activity in stable order. Accepts optional limit, event kind filters, role snapshot toggle, and maxBytes budget.",
     "kind": "query",
     "owner": "search-views",
     "callers": [

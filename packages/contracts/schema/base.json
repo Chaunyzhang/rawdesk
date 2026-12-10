@@ -84,7 +84,7 @@
           "x-result": {"$ref": "#/definitions/ConversationUpdate"}
         },
         {
-          "description": "Read committed activity in stable order.",
+          "description": "Read committed activity in stable order. Accepts optional limit, event kind filters, role snapshot toggle, and maxBytes budget.",
           "properties": {
             "method": {"const": "activity.query"},
             "target": {"$ref": "#/definitions/WorldAddress"},
@@ -869,7 +869,34 @@
     "QueryActivityParams": {
       "type": "object",
       "additionalProperties": false,
-      "properties": {"roleId": {"type": "string", "minLength": 1}, "cursor": {"type": "string", "minLength": 1}}
+      "properties": {
+        "roleId": {"type": "string", "minLength": 1},
+        "cursor": {"type": "string", "minLength": 1},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Maximum timeline entries per page (MCP defaults to 20)."},
+        "kinds": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {"type": "string", "minLength": 1},
+          "description": "Include only events matching these kinds."
+        },
+        "excludeKinds": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"type": "string", "minLength": 1},
+          "description": "Exclude events matching these kinds (pass [] on MCP to include high-frequency budget/delivery/interrupt details)."
+        },
+        "includeRoleSnapshots": {
+          "type": "boolean",
+          "description": "Include activity.roleSnapshot entries on the first page (MCP defaults to false unless kinds includes activity.roleSnapshot)."
+        },
+        "maxBytes": {
+          "type": "integer",
+          "minimum": 2048,
+          "maximum": 9007199254740991,
+          "description": "Maximum response JSON size in bytes before entry-boundary truncation (MCP defaults to 16000)."
+        }
+      }
     },
     "SubscribeActivityParams": {
       "type": "object",

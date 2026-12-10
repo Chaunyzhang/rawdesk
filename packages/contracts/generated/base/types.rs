@@ -1632,6 +1632,29 @@ pub struct QueryActivityParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
 
+    /// Exclude events matching these kinds (pass [] on MCP to include high-frequency
+    /// budget/delivery/interrupt details).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exclude_kinds: Option<Vec<String>>,
+
+    /// Include activity.roleSnapshot entries on the first page (MCP defaults to false unless
+    /// kinds includes activity.roleSnapshot).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub include_role_snapshots: Option<bool>,
+
+    /// Include only events matching these kinds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kinds: Option<Vec<String>>,
+
+    /// Maximum timeline entries per page (MCP defaults to 20).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<i32>,
+
+    /// Maximum response JSON size in bytes before entry-boundary truncation (MCP defaults to
+    /// 16000).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_bytes: Option<i64>,
+
     #[serde(skip_serializing_if = "Option::is_none")]
     pub role_id: Option<String>,
 }

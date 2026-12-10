@@ -141,10 +141,39 @@ function object(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+export const DEFAULT_MCP_ACTIVITY_EXCLUDE_KINDS = [
+  'budget.usage',
+  'budget.reserved',
+  'budget.released',
+  'conversations.roundDelivery',
+  'occupancy.interrupt',
+] as const;
+
+const MCP_DEFAULT_ACTIVITY_LIMIT = 20;
+const MCP_DEFAULT_ACTIVITY_MAX_BYTES = 16000;
+
 // These defaults and hints belong to the advertised MCP operations. CLI envelopes keep their original shape.
 export function mcpToolCommand(wire: WireCommandEnvelope): WireCommandEnvelope {
   if (wire.method === 'conversation.readRounds' && object(wire.params) && wire.params.maxBytes === undefined)
     return { ...wire, params: { ...wire.params, maxBytes: 16000 } };
+  if (wire.method === 'activity.query' && object(wire.params)) {
+    const params = wire.params;
+    const includeRoleSnapshots = params.includeRoleSnapshots !== undefined
+      ? params.includeRoleSnapshots
+      : Array.isArray(params.kinds) && params.kinds.includes('activity.roleSnapshot');
+    return {
+      ...wire,
+      params: {
+        ...params,
+        limit: params.limit === undefined ? MCP_DEFAULT_ACTIVITY_LIMIT : params.limit,
+        maxBytes: params.maxBytes === undefined ? MCP_DEFAULT_ACTIVITY_MAX_BYTES : params.maxBytes,
+        includeRoleSnapshots,
+        ...(params.excludeKinds === undefined && params.kinds === undefined && {
+          excludeKinds: [...DEFAULT_MCP_ACTIVITY_EXCLUDE_KINDS],
+        }),
+      },
+    };
+  }
   return wire;
 }
 
