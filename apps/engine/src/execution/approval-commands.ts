@@ -136,7 +136,7 @@ export function reportWithApprovals(db: ReportArgs[0], tx: ReportArgs[1], budget
         (tx.readRow(intentRef(report.target.round.attemptId))?.value as MailIntent | undefined)?.tree, tree)) throw Error('Wrong account report link');
     if (prior && !isDeepStrictEqual(prior.fact, fact)) throw Error('Conflicting account report');
     if (!prior) {
-      recordDriverAccountState(tx, link, tree, report, db);
+      recordDriverAccountState(tx, link, tree, report, db, budget);
       put(tx, ref, { fact, header, commitSequence: tx.commitSequence });
     }
     return { kind: 'driver.reportAck' as const, header: { ...header, sender: link.local, receiver: link.peer },

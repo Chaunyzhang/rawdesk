@@ -13,6 +13,7 @@ import type { RoundAttempt, RoundPermit } from '@rawdesk/contracts/round';
 import { currentRef, placementRef, releaseUnsentAttempt, type Occupant } from '@rawdesk/occupancy/attempt';
 import { releaseUnsentPermit } from '@rawdesk/budget/reserve';
 import { scopeCarriesCredentials } from '@rawdesk/organization/world';
+import { windowsForIds } from './account-config.js';
 import { accountProfileSnapshotRef, readOriginalAccountSnapshot } from './account-recovery.js';
 import { InvalidDriverReport } from './ingest.js';
 import type { IdleRound } from './round-preparation.js';
@@ -239,7 +240,8 @@ export function prepareAdoption({ db, idle, prepareWake, now = Date.now }: Adopt
       commandId: parent.intent.commandId },
     estimate: {
       intentId: unsent?.intentId ?? orderedUuid(), currency: profile.currency, estimatedMicros: profile.estimatedMicros,
-      ...(profile.estimatedCredits && { estimatedCredits: profile.estimatedCredits }), windows: profile.windows,
+      ...(profile.estimatedCredits && { estimatedCredits: profile.estimatedCredits }),
+      windows: windowsForIds(seat.accountWindowIds, profile.windows),
       basis: { kind: 'estimated', observedAtMs: now(), confidence: 'low', reason: '本机 Agent 的轮前用量预估', sourceRef: profile.estimateSource },
     },
   };

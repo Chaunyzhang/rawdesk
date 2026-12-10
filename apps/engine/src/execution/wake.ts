@@ -359,6 +359,7 @@ export type WakeRequest = {
     boundary: SafeBoundary;
   };
   summary?: { handoffId: string; nowMs: number };
+  syncAccountWindows?: boolean;
   // Adopt this held vendor turn, in the scope and under the command of its parent round.
   vendorTurn?: { id: string; parentRound: RoundRef; scope: ExecutionScope; commandId: string };
 };
@@ -624,8 +625,9 @@ export function prepareMailWake(db: DatabaseSync, tx: WriteTransaction, budget: 
   // Occupancy.start includes the binding update in its admitted changes. A denied
   // reservation can still publish budget notices without changing the holder row.
   const { scope: _oldScope, worldId: _oldWorld, scopeId: _oldScopeId, ...holder } = current.value;
-  const value = { ...holder, ...scope, grantVersion, ...(roleInput && {
-    relationVersion: roleInput.relationVersion, settingsVersion: roleInput.settingsVersion }) };
+  const value = { ...holder, ...scope, grantVersion,
+    ...((summary || request.syncAccountWindows) && { accountWindowIds: estimate.windows.map(w => w.windowId) }),
+    ...(roleInput && { relationVersion: roleInput.relationVersion, settingsVersion: roleInput.settingsVersion }) };
   const admission: TransactionReader = {
     world: tx.world, commitSequence: tx.commitSequence, findReceipt: key => tx.findReceipt(key),
     readRow: ref => ref.domain === currentRef.domain && ref.id === currentRef.id

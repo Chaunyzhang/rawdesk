@@ -1,4 +1,5 @@
 import { readFileSync, unwatchFile, watchFile } from 'node:fs';
+import type { DatabaseSync } from 'node:sqlite';
 import type { BroadcastChannel } from 'node:worker_threads';
 import { isDeepStrictEqual } from 'node:util';
 import { join } from 'node:path';
@@ -8,6 +9,7 @@ import type { AccountRegistration, AgentRef, HarnessSelection, LocalAgent, Login
 import type { InboxItem } from '@rawdesk/contracts/owner';
 import type { WindowReservation } from '@rawdesk/contracts/round';
 import type { TransactionReader } from '@rawdesk/command-runtime/ports';
+import { readAccountStatus } from '@rawdesk/occupancy/account-status';
 import { readAppointmentBinding, readRegisteredAccount, registerAccount, sameAgent } from '@rawdesk/occupancy/accounts';
 import { openReminder, organizationName } from '@rawdesk/owner-inbox/system-messages';
 
@@ -229,6 +231,42 @@ export function resolveAccountConfig(tx: TransactionReader, role: RoleAddress, s
 
 // Reuse the Stage-1 item identity so repeated wakes and upgrade do not file a
 // second notice. The wake remains pending and the mailbox is untouched.
+export const DEFAULT_WINDOW_RESERVED_BPS = 1;
+
+export function windowsForIds(ids: readonly string[], configured: readonly WindowReservation[] = []): WindowReservation[] {
+  const byId = new Map(configured.map(w => [w.windowId, w]));
+  return [...new Set(ids)].map(windowId => byId.get(windowId) ?? { windowId, reservedBps: DEFAULT_WINDOW_RESERVED_BPS });
+}
+
+// Merge driver profile windows with any quota windows already observed or limited on the account.
+export function windowsForAccount(
+  tx: TransactionReader, db: DatabaseSync | undefined, accountRef: string,
+  configured: readonly WindowReservation[], authMode?: string,
+): WindowReservation[] {
+  if (authMode === 'apiKey') return [...configured];
+  const byId = new Map<string, WindowReservation>();
+  for (const window of configured) {
+    if (!byId.has(window.windowId)) byId.set(window.windowId, window);
+  }
+  const status = readAccountStatus(tx, accountRef);
+  for (const sample of status.windows ?? []) {
+    if (!byId.has(sample.windowId)) byId.set(sample.windowId, { windowId: sample.windowId, reservedBps: DEFAULT_WINDOW_RESERVED_BPS });
+  }
+  if (db) {
+    const prefix = JSON.stringify(['accountWindow', accountRef]);
+    const lo = prefix.slice(0, -1) + ',';
+    const rows = db.prepare(`SELECT DISTINCT value_json->>'$.scope.windowId' AS windowId FROM current_rows
+      WHERE domain IN ('budget.limit','budget.ledger') AND id >= ? AND id < ?
+      AND value_json->>'$.scope.kind'='accountWindow' AND value_json->>'$.scope.scopeId'=?
+      AND json_type(value_json, '$.scope.windowId')='text' ORDER BY windowId`).all(lo, prefix, accountRef);
+    for (const row of rows) {
+      const windowId = String(row.windowId);
+      if (windowId && !byId.has(windowId)) byId.set(windowId, { windowId, reservedBps: DEFAULT_WINDOW_RESERVED_BPS });
+    }
+  }
+  return [...byId.values()];
+}
+
 export function missingAccountNotice(tx: TransactionReader, role: RoleAddress, scope: ExecutionScope, connectedProfileMissing = false) {
   const scopeId = scope.scope === 'node' ? scope.scopeId : undefined;
   const kind = 'execution.accountMissing';

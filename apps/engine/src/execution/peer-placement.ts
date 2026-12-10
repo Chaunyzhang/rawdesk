@@ -10,7 +10,7 @@ import type { TransactionReader } from '@rawdesk/command-runtime/ports';
 import { placementFailure } from '@rawdesk/command-runtime/occupancy-commands';
 import { readWorldTrust, requireWorldPeer } from '@rawdesk/privacy/device-trust';
 import type { ReservationInput } from '@rawdesk/budget/reserve';
-import type { ExecutionConfig } from './account-config.js';
+import { windowsForAccount, type ExecutionConfig } from './account-config.js';
 import type { Start } from '../runtime/writer-config.js';
 import { broker } from './broker.js';
 
@@ -49,9 +49,7 @@ export function remoteProfile(db: DatabaseSync | undefined, tx: TransactionReade
   if (!workspace) return fail('INVALID_ARGUMENT', 'params.workspace');
   const denied = placementTrustError(tx, execution);
   if (denied) return fail(denied, 'devices.trust');
-  const accountWindowIds = db?.prepare(`SELECT value_json->>'$.scope.windowId' AS windowId FROM current_rows
-    WHERE domain='budget.limit' AND value_json->>'$.scope.kind'='accountWindow'
-    AND value_json->>'$.scope.scopeId'=? ORDER BY windowId`).all(account.accountRef).map(r => String(r.windowId)) ?? [];
+  const accountWindowIds = windowsForAccount(tx, db, account.accountRef, [], account.registration.authMode).map(w => w.windowId);
   return { execution, workspace, driverId: account.registration.driverId, accountRef: account.accountRef,
     model: selection.model ?? 'official-default', driverVersion: 'pending-observation',
     ...(typeof selection.reasoningEffort === 'string' && { reasoningEffort: selection.reasoningEffort }),

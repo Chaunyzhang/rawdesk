@@ -1,6 +1,7 @@
-import { discoveredLogin, type LaunchProfile } from './account-config.js';
+import { discoveredLogin, windowsForAccount, type LaunchProfile } from './account-config.js';
 import { randomUUID } from 'node:crypto';
 import type { CommandHandler } from '@rawdesk/command-runtime/execute';
+import type { BudgetSource } from '@rawdesk/budget/limits';
 import type { AccountBudgetState } from '@rawdesk/budget/reserve';
 import { createBudgetPort } from '@rawdesk/command-runtime/admit-round';
 import { workScope } from '@rawdesk/command-runtime/assignment-commands';
@@ -14,7 +15,7 @@ import { readExecutionScope, type ExecutionScope, type RoleAddress } from '@rawd
 import type { AccountReport, AccountState, DriverCapabilities, RoundTerminal, TreeRef, VendorRoundRef } from '@rawdesk/contracts/driver';
 import { getValidator } from '@rawdesk/contracts/driver/validate';
 import { loginObservationFor, type LocalAgent, type LoginObservationCapabilities, type RecoveryStatus, type RegisteredAccount } from '@rawdesk/contracts/harness';
-import type { RoundAttempt } from '@rawdesk/contracts/round';
+import type { RoundAttempt, WindowReading } from '@rawdesk/contracts/round';
 import type { TransactionReader, WriteTransaction } from '@rawdesk/command-runtime/ports';
 import { checkInboundHeader, type AuthenticatedRoundLink, type BudgetPort } from '@rawdesk/command-runtime/round-ports';
 import { accountIsStopped, accountStatusRef, observeAccountStatus, readAccountStatus } from '@rawdesk/occupancy/account-status';
@@ -63,8 +64,31 @@ export function resumeAccountCommand(base: CommandHandler): CommandHandler {
   } };
 }
 
+function budgetWindowSource(tx: TransactionReader, origin: Origin, accountRef: string, sourceRef?: string): BudgetSource {
+  const intent = origin.attemptId ? tx.readRow(intentRef(origin.attemptId))?.value as MailIntent | undefined : undefined;
+  const reservation = intent ? tx.readRow({ domain: 'budget.reservation', id: intent.intentId })?.value as { permit?: { consumptionId?: string; intentId?: string } } | undefined : undefined;
+  const intentId = intent?.intentId ?? reservation?.permit?.intentId ?? sourceRef ?? 'account/' + accountRef;
+  const consumptionId = reservation?.permit?.consumptionId ?? (origin.attemptId ? 'round/' + origin.attemptId : 'account/' + accountRef);
+  return {
+    role: origin.role, worldId: origin.scope.worldId, scope: origin.scope.scope,
+    ...(origin.scope.scope === 'node' && { scopeId: origin.scope.scopeId }),
+    intentId, consumptionId, sourceId: sourceRef ?? intentId,
+  };
+}
+
+function applyObservedWindows(
+  tx: WriteTransaction, accountRef: string, windows: readonly WindowReading[] | undefined,
+  origin?: Origin, sourceRef?: string, budget?: BudgetPort,
+) {
+  if (!windows?.length || readRegisteredAccount(tx, accountRef)?.account.registration.authMode === 'apiKey') return;
+  const port = budget?.observeWindows ? budget : createBudgetPort();
+  const source = origin ? budgetWindowSource(tx, origin, accountRef, sourceRef ?? windows[0]?.basis.sourceRef) : undefined;
+  tx.apply(port.observeWindows!(tx, accountRef, windows, source));
+}
+
 function writeObservation(tx: WriteTransaction, observed: AccountState, origin: Origin | undefined, verifiedRecovery = false,
-  reportedState = observed.state, authenticated?: boolean, quotaRecovery: boolean | 'retry' = verifiedRecovery) {
+  reportedState = observed.state, authenticated?: boolean, quotaRecovery: boolean | 'retry' = verifiedRecovery,
+  budget?: BudgetPort, windowOrigin = origin) {
   const { account, changes, priorState, quota, quotaRecovered } = observeAccountStatus(tx, observed, verifiedRecovery, reportedState, authenticated, quotaRecovery);
   if (changes.rows.length) tx.apply(changes);
   if (origin?.attemptId && account.sourceRef === observed.sourceRef &&
@@ -95,6 +119,7 @@ function writeObservation(tx: WriteTransaction, observed: AccountState, origin: 
       }
     }
   }
+  applyObservedWindows(tx, account.accountRef, observed.windows, windowOrigin, observed.sourceRef, budget);
   return account;
 }
 
@@ -196,7 +221,8 @@ export function recordTerminalAccountState(tx: WriteTransaction, report: RoundTe
 
 // The typed report is attached to a verified original send. It is account
 // evidence only, so it cannot acknowledge input or reconcile the attempt.
-export function recordDriverAccountState(tx: WriteTransaction, link: AuthenticatedRoundLink, tree: TreeRef, report: AccountReport, db?: DatabaseSync) {
+export function recordDriverAccountState(tx: WriteTransaction, link: AuthenticatedRoundLink, tree: TreeRef, report: AccountReport, db?: DatabaseSync,
+  budget?: BudgetPort) {
   if (!getValidator('#/definitions/AccountReport')(report) || checkInboundHeader(link, report.header) ||
       link.local.deviceId !== tx.world.deviceId || link.local.instanceId !== tx.world.instanceId)
     throw new Error('Invalid account report');
@@ -238,14 +264,15 @@ export function recordDriverAccountState(tx: WriteTransaction, link: Authenticat
   if (!snapshot || !originalLoginIsCurrent(tx, snapshot)) return readAccountStatus(tx, report.account.accountRef);
   if (!report.account.sourceRef || report.account.observedAtMs === undefined) {
     if (!report.account.windows?.length) return readAccountStatus(tx, report.account.accountRef);
-    return writeObservation(tx, { accountRef: report.account.accountRef, state: 'unknown', windows: report.account.windows }, undefined);
+    return writeObservation(tx, { accountRef: report.account.accountRef, state: 'unknown', windows: report.account.windows },
+      undefined, false, 'unknown', undefined, false, budget, { role, attemptId, scope: snapshot.scope, conversationId: intent.conversationId });
   }
   if (report.account.state === 'cooldown' && report.account.retryAtMs !== undefined)
     put(tx, { domain: 'execution.accountWindow', id: attemptId }, { sourceRef: report.account.sourceRef, retryAtMs: report.account.retryAtMs });
   const registered = readRegisteredAccount(tx, report.account.accountRef);
   const knownSubject = !!(registered?.account.registration.identityEvidenceRef || tx.readRow({ domain: 'execution.accountAnchor', id: report.account.accountRef }));
   return writeObservation(tx, report.account, { role, attemptId, scope: snapshot.scope, conversationId: intent.conversationId },
-    false, report.account.state, undefined, knownSubject);
+    false, report.account.state, undefined, knownSubject, budget);
 }
 
 type RecheckTarget = {
@@ -433,7 +460,7 @@ export function captureAccountSample(tx: WriteTransaction, intent: MailIntent, o
   if (observed.authenticated === false) return;
   const trust = probeCapabilities(observed);
   if (trust?.boundUsageProbe && !observed.identity && account.registration.authMode === 'subscription') {
-    writeObservation(tx, observed.state, origin, true, observed.state.state, true);
+    writeObservation(tx, observed.state, origin, true, observed.state.state, true, true, budget);
     applyAccountBalance(tx, account.accountRef, observed, budget);
     return;
   }
@@ -465,7 +492,7 @@ export function captureAccountSample(tx: WriteTransaction, intent: MailIntent, o
   const prior = readAccountStatus(tx, account.accountRef);
   const loginOnly = trust?.loginOnlyRecovery && prior.state === 'loginRequired' && observed.state.state === 'unknown';
   writeObservation(tx, loginOnly ? { ...observed.state, state: 'available' } : observed.state, origin,
-    true, observed.state.state, observed.authenticated ?? true);
+    true, observed.state.state, observed.authenticated ?? true, true, budget);
   applyAccountBalance(tx, account.accountRef, observed, budget);
 }
 
@@ -561,12 +588,17 @@ export async function recheckAccountWake(db: DatabaseSync, request: WakeRequest 
         ownerRequestedRecheck(tx, round.role, prior));
     const loginOnly = unknown && trust?.loginOnlyRecovery && prior.state === 'loginRequired';
     const state = writeObservation(tx, retry || loginOnly ? { ...observed.state, state: 'available' } : observed.state,
-      origin, true, observed.state.state, observed.authenticated ?? true, retry ? 'retry' : true);
+      origin, true, observed.state.state, observed.authenticated ?? true, retry ? 'retry' : true, ports.budget);
     if ('observeCredits' in ports.budget) applyAccountBalance(tx, account.accountRef, observed, ports.budget as ReturnType<typeof createBudgetPort>);
     if (!('estimate' in request)) return;
+    const windows = account.registration.authMode === 'apiKey' ? request.estimate.windows
+      : windowsForAccount(tx, db, account.accountRef, request.estimate.windows, account.registration.authMode);
     const resume = cold ? { vendorSessionId: session.vendorSessionId, generation: session.vendorConnectionGeneration + 1,
       ...(originalTree && { sourceTree: originalTree }) } : request.resume;
-    const intent = prepareMailWake(db, tx, ports.budget, { ...request, ...(selection.mail && { mailSelection: selection.mail }),
+    const intent = prepareMailWake(db, tx, ports.budget, { ...request,
+      estimate: { ...request.estimate, windows },
+      ...(account.registration.authMode !== 'apiKey' && { syncAccountWindows: true }),
+      ...(selection.mail && { mailSelection: selection.mail }),
       ...(cold && equal(tree, originalTree) && { tree: { treeId: randomUUID(), launchId: randomUUID(), treeGeneration: 1 } }), ...(resume && { resume }) });
     if (intent) {
       const pending = accountRecheckRef(round.role, round.sessionId, wake.scope, account.accountRef);
