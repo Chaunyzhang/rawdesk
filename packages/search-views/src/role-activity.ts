@@ -361,67 +361,67 @@ export function readRoleActivity(db: DatabaseSync, viewer: Viewer, read: Activit
           const firstReserve = firstEvent
             ? Math.min(Math.floor(maxBytes / 2), Buffer.byteLength(JSON.stringify(firstEvent)) + 64)
             : 0;
-        const rolesBudget = maxBytes - firstReserve;
-        const fitsRoles = (candidateRoles: RoleActivity[]) => {
-          const snap = activitySnapshot(buildSnapshot(candidateRoles, [], Boolean(firstEvent), true, firstEvent));
-          return Buffer.byteLength(JSON.stringify(snap)) <= rolesBudget;
-        };
-        for (const role of candidateSource) {
-          if (fitsRoles([...roles, role])) {
-            roles.push(role);
-          } else {
-            if (roles.length === 0) {
-              const compacted = compactRoleForBudget(role);
-              if (fitsRoles([compacted])) roles.push(compacted);
+          const rolesBudget = maxBytes - firstReserve;
+          const fitsRoles = (candidateRoles: RoleActivity[]) => {
+            const snap = activitySnapshot(buildSnapshot(candidateRoles, [], Boolean(firstEvent), true, firstEvent));
+            return Buffer.byteLength(JSON.stringify(snap)) <= rolesBudget;
+          };
+          for (const role of candidateSource) {
+            if (fitsRoles([...roles, role])) {
+              roles.push(role);
+            } else {
+              if (roles.length === 0) {
+                const compacted = compactRoleForBudget(role);
+                if (fitsRoles([compacted])) roles.push(compacted);
+              }
+              rolesTruncated = true;
+              break;
             }
-            rolesTruncated = true;
-            break;
           }
         }
       }
-    }
 
-    const events: (ActivityEvent & { ordinal: number })[] = [];
-    let more = false;
-    let runningEventsBytes = 0;
-    const appendEvent = (rawEvent: ActivityEvent & { ordinal: number }): boolean => {
-      if (events.length >= limit) {
-        more = true;
-        return false;
-      }
-      const extraComma = (events.length > 0 ? 1 : 0) + (roles.length > 0 ? 1 : 0);
-      const measureWith = (evBytes: number, cursorEv: ActivityEvent & { ordinal: number }) => {
-        const shell = activitySnapshot(buildSnapshot(roles, [], true, rolesTruncated, cursorEv));
-        return Buffer.byteLength(JSON.stringify(shell)) + runningEventsBytes + evBytes + extraComma;
-      };
-      let ev = rawEvent;
-      let evBytes = Buffer.byteLength(JSON.stringify(ev));
-      if (measureWith(evBytes, ev) > maxBytes) {
-        if (events.length > 0) {
+      const events: (ActivityEvent & { ordinal: number })[] = [];
+      let more = false;
+      let runningEventsBytes = 0;
+      const appendEvent = (rawEvent: ActivityEvent & { ordinal: number }): boolean => {
+        if (events.length >= limit) {
           more = true;
           return false;
         }
-        ev = compactEventForBudget(ev, candidate => measureWith(Buffer.byteLength(JSON.stringify(candidate)), candidate), maxBytes);
-        evBytes = Buffer.byteLength(JSON.stringify(ev));
-      }
-      events.push(ev);
-      runningEventsBytes += evBytes + (events.length > 1 ? 1 : 0);
-      return true;
-    };
+        const extraComma = (events.length > 0 ? 1 : 0) + (roles.length > 0 ? 1 : 0);
+        const measureWith = (evBytes: number, cursorEv: ActivityEvent & { ordinal: number }) => {
+          const shell = activitySnapshot(buildSnapshot(roles, [], true, rolesTruncated, cursorEv));
+          return Buffer.byteLength(JSON.stringify(shell)) + runningEventsBytes + evBytes + extraComma;
+        };
+        let ev = rawEvent;
+        let evBytes = Buffer.byteLength(JSON.stringify(ev));
+        if (measureWith(evBytes, ev) > maxBytes) {
+          if (events.length > 0) {
+            more = true;
+            return false;
+          }
+          ev = compactEventForBudget(ev, candidate => measureWith(Buffer.byteLength(JSON.stringify(candidate)), candidate), maxBytes);
+          evBytes = Buffer.byteLength(JSON.stringify(ev));
+        }
+        events.push(ev);
+        runningEventsBytes += evBytes + (events.length > 1 ? 1 : 0);
+        return true;
+      };
 
-    if (firstEvent && appendEvent(firstEvent)) {
-      for (const event of iter) {
-        if (!appendEvent(event)) break;
+      if (firstEvent && appendEvent(firstEvent)) {
+        for (const event of iter) {
+          if (!appendEvent(event)) break;
+        }
       }
-    }
 
-    const chronological = events.reverse();
-    let result = buildSnapshot(roles, chronological, more, rolesTruncated, chronological[0]);
-    while (chronological.length > 1 && Buffer.byteLength(JSON.stringify(activitySnapshot(result))) > maxBytes) {
-      chronological.shift();
-      more = true;
-      result = buildSnapshot(roles, chronological, more, rolesTruncated, chronological[0]);
-    }
+      const chronological = events.reverse();
+      let result = buildSnapshot(roles, chronological, more, rolesTruncated, chronological[0]);
+      while (chronological.length > 1 && Buffer.byteLength(JSON.stringify(activitySnapshot(result))) > maxBytes) {
+        chronological.shift();
+        more = true;
+        result = buildSnapshot(roles, chronological, more, rolesTruncated, chronological[0]);
+      }
       return result;
     } finally {
       iter?.return?.();

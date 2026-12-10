@@ -1632,13 +1632,15 @@ pub struct QueryActivityParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
 
-    /// Exclude events matching these kinds (pass [] on MCP to include high-frequency
-    /// budget/delivery/interrupt details).
+    /// Exclude events matching these kinds (pass [] on MCP to include high-frequency budget and
+    /// delivery details).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exclude_kinds: Option<Vec<String>>,
 
     /// Include activity.roleSnapshot entries on the first page (MCP defaults to false unless
-    /// kinds includes activity.roleSnapshot).
+    /// kinds includes activity.roleSnapshot). When multiple role snapshots are truncated by
+    /// maxBytes or limit (complete=false without nextCursor), query a single role via roleId or
+    /// call occupancy.status.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub include_role_snapshots: Option<bool>,
 

@@ -884,11 +884,11 @@
           "type": "array",
           "uniqueItems": true,
           "items": {"type": "string", "minLength": 1},
-          "description": "Exclude events matching these kinds (pass [] on MCP to include high-frequency budget/delivery/interrupt details)."
+          "description": "Exclude events matching these kinds (pass [] on MCP to include high-frequency budget and delivery details)."
         },
         "includeRoleSnapshots": {
           "type": "boolean",
-          "description": "Include activity.roleSnapshot entries on the first page (MCP defaults to false unless kinds includes activity.roleSnapshot)."
+          "description": "Include activity.roleSnapshot entries on the first page (MCP defaults to false unless kinds includes activity.roleSnapshot). When multiple role snapshots are truncated by maxBytes or limit (complete=false without nextCursor), query a single role via roleId or call occupancy.status."
         },
         "maxBytes": {
           "type": "integer",

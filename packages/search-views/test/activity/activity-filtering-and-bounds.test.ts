@@ -67,6 +67,7 @@ function buildWorldFixture() {
     'round.dispatch',
     'occupancy.placement',
     'occupancy.closed',
+    'occupancy.interrupt',
     'conversation.sent',
     'budget.settled',
   ] as const;
@@ -75,7 +76,6 @@ function buildWorldFixture() {
     'budget.usage',
     'budget.released',
     'conversations.roundDelivery',
-    'occupancy.interrupt',
   ] as const;
 
   const summaryIds: string[] = ['org-created'];
@@ -153,7 +153,6 @@ it('filters event kinds, respects limit and cursor pagination cleanly, and expos
       'budget.reserved',
       'budget.released',
       'conversations.roundDelivery',
-      'occupancy.interrupt',
     ];
 
     // Summary view across small pages collects every summary event without gaps/duplicates or roleSnapshots.
@@ -246,7 +245,7 @@ it('truncates cleanly at entry boundaries under tight maxBytes, compacts oversiz
         snapshotId: 'tight-bytes',
         connectionGeneration: 1,
         limit: 50,
-        excludeKinds: ['budget.usage', 'budget.reserved', 'budget.released', 'conversations.roundDelivery', 'occupancy.interrupt'],
+        excludeKinds: ['budget.usage', 'budget.reserved', 'budget.released', 'conversations.roundDelivery'],
         includeRoleSnapshots: false,
         maxBytes: 4096,
         ...(cursor && { cursor }),
@@ -327,6 +326,22 @@ it('preserves blind visibility and avoids full table scans in SQLite query plans
       return origPrepare(sql);
     }) as DatabaseSync['prepare'];
 
+    for (const readOpts of [
+      { scope: { world }, kinds: ['round.dispatch'] as const },
+      { scope: { world }, excludeKinds: ['budget.usage', 'conversations.roundDelivery'] as const },
+      { scope: { world, roleId: pmRole.roleId }, kinds: ['round.dispatch'] as const },
+      { scope: { world, roleId: pmRole.roleId }, excludeKinds: ['budget.usage'] as const },
+    ]) {
+      readRoleActivity(f.db, outsiderViewer, {
+        ...readOpts,
+        snapshotId: 'plan-check',
+        connectionGeneration: 1,
+        includeRoleSnapshots: false,
+        limit: 20,
+        maxBytes: 16000,
+      });
+    }
+
     const outsiderSnap = activitySnapshot(readRoleActivity(f.db, outsiderViewer, {
       scope: { world },
       snapshotId: 'blind-filter',
@@ -337,9 +352,9 @@ it('preserves blind visibility and avoids full table scans in SQLite query plans
       maxBytes: 16000,
     }));
 
-    expect(plans.length).toBeGreaterThan(0);
+    expect(plans.length).toBeGreaterThanOrEqual(4);
     for (const plan of plans) {
-      expect(plan).not.toMatch(/\bSCAN\s+(?:events|activity_events|activity_role_events)\b/);
+      expect(plan).not.toMatch(/\bSCAN\s+(?:e|ae|are|events|activity_events|activity_role_events)\b|USE TEMP B-TREE/);
     }
     expect(outsiderSnap.events.some(e => e.eventId === 'secret-ev')).toBe(false);
     expect(outsiderSnap.events.some(e => e.eventId === 'public-ev')).toBe(true);

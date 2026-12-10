@@ -856,13 +856,15 @@ export type CommitEndPosition = {
 export type QueryActivityParams = {
     cursor?: string;
     /**
-     * Exclude events matching these kinds (pass [] on MCP to include high-frequency
-     * budget/delivery/interrupt details).
+     * Exclude events matching these kinds (pass [] on MCP to include high-frequency budget and
+     * delivery details).
      */
     excludeKinds?: string[];
     /**
      * Include activity.roleSnapshot entries on the first page (MCP defaults to false unless
-     * kinds includes activity.roleSnapshot).
+     * kinds includes activity.roleSnapshot). When multiple role snapshots are truncated by
+     * maxBytes or limit (complete=false without nextCursor), query a single role via roleId or
+     * call occupancy.status.
      */
     includeRoleSnapshots?: boolean;
     /**

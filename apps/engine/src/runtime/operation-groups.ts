@@ -146,7 +146,6 @@ export const DEFAULT_MCP_ACTIVITY_EXCLUDE_KINDS = [
   'budget.reserved',
   'budget.released',
   'conversations.roundDelivery',
-  'occupancy.interrupt',
 ] as const;
 
 const MCP_DEFAULT_ACTIVITY_LIMIT = 20;

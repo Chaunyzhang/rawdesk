@@ -7,7 +7,6 @@ import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { createSessionTools, sessionHttpReply } from '../../src/mcp/server.js';
 import { readWorldActivity } from '../../src/runtime/activity-page.js';
-import { DEFAULT_MCP_ACTIVITY_EXCLUDE_KINDS } from '../../src/runtime/operation-groups.js';
 import { groups, worldSessions } from '../../src/runtime/readers.js';
 import type { PublicRead } from '../../src/runtime/world-views.js';
 import { mailHandlers } from '../../src/server.js';
@@ -16,7 +15,7 @@ function change(domain: string, id: string, value: Record<string, unknown>, expe
   return { ref: { domain, id }, expectedVersion, next: { version: expectedVersion + 1, value } };
 }
 
-function createActivityHarness() {
+function createActivityHarness(seedHeavy = true) {
   const instance: InstanceAddress = { deviceId: 'host', instanceId: 'engine' };
   const owner = { source: instance, principal: 'owner' as const, subjectId: 'owner', sourceGeneration: 1 };
   const workspace = { ownerDeviceId: instance.deviceId, rootId: 'repo', relativePath: '.' };
@@ -67,100 +66,113 @@ function createActivityHarness() {
     });
   }
 
-  // Create heavy role definitions so unfiltered page-1 roleSnapshots are large (mirroring real dev-scale overflow).
-  commitEvents([], extraRoles.flatMap(id => [
-    change('organization.role', id, {
-      displayName: id,
-      prompt: `Role ${id} instruction block `.repeat(240),
-    }),
-    change('organization.worker', id, {
-      role: role(id),
-      scope: 'node',
-      worldId: world.worldId,
-      scopeId: 'main',
-      version: 1,
-      archived: false,
-    }),
-  ]));
-
-  const summaryKinds = [
-    'organization.changed',
-    'assignments.dispatched',
-    'assignments.delivered',
-    'round.dispatch',
-    'occupancy.placement',
-    'conversation.sent',
-    'budget.settled',
-  ] as const;
-  const noisyKinds = [
-    'budget.usage',
-    'budget.reserved',
-    'budget.released',
-    'conversations.roundDelivery',
-    'occupancy.interrupt',
-  ] as const;
-
   const expectedSummaryIds: string[] = [];
   const expectedNoisyIds: string[] = [];
 
-  for (let r = 1; r <= 7; r += 1) {
-    const sKind = summaryKinds[r % summaryKinds.length]!;
-    const sId = `sum-${r}`;
-    expectedSummaryIds.push(sId);
+  if (seedHeavy) {
+    // Create heavy role definitions so unfiltered page-1 roleSnapshots are large (mirroring real dev-scale overflow).
+    commitEvents([], extraRoles.flatMap(id => [
+      change('organization.role', id, {
+        displayName: id,
+        prompt: `Role ${id} instruction block `.repeat(240),
+      }),
+      change('organization.worker', id, {
+        role: role(id),
+        scope: 'node',
+        worldId: world.worldId,
+        scopeId: 'main',
+        version: 1,
+        archived: false,
+      }),
+    ]));
+
+    const summaryKinds = [
+      'organization.changed',
+      'assignments.dispatched',
+      'assignments.delivered',
+      'round.dispatch',
+      'occupancy.placement',
+      'occupancy.interrupt',
+      'conversation.sent',
+      'budget.settled',
+    ] as const;
+    const noisyKinds = [
+      'budget.usage',
+      'budget.reserved',
+      'budget.released',
+      'conversations.roundDelivery',
+    ] as const;
+
+    for (let r = 1; r <= 7; r += 1) {
+      const sKind = summaryKinds[r % summaryKinds.length]!;
+      const sId = `sum-${r}`;
+      expectedSummaryIds.push(sId);
+      commitEvents([
+        {
+          eventId: sId,
+          kind: sKind,
+          target: role(r % 2 === 0 ? 'dev' : 'pm'),
+          data: { round: r, kind: sKind, body: `round ${r} status `.repeat(95) },
+        },
+      ]);
+
+      // Mix > 80 noisy internal telemetry events across 7 rounds.
+      for (let j = 0; j < 12; j += 1) {
+        const nKind = noisyKinds[(r + j) % noisyKinds.length]!;
+        const nId = `noise-${r}-${j}`;
+        expectedNoisyIds.push(nId);
+        commitEvents([
+          {
+            eventId: nId,
+            kind: nKind,
+            target: role('dev'),
+            data: { round: r, step: j, nKind, payload: `meter-${r}-${j}-`.repeat(60) },
+          },
+        ]);
+      }
+    }
+
+    // Explicit interrupt event must stay visible to agents under default MCP filtering.
+    expectedSummaryIds.push('interrupt-pm');
     commitEvents([
       {
-        eventId: sId,
-        kind: sKind,
-        target: role(r % 2 === 0 ? 'dev' : 'pm'),
-        data: { round: r, kind: sKind, body: `round ${r} status `.repeat(95) },
+        eventId: 'interrupt-pm',
+        kind: 'occupancy.interrupt',
+        target: role('pm'),
+        data: { reason: 'ownerInterrupt', round: 7 },
       },
     ]);
 
-    // Mix > 85 noisy internal telemetry events across 7 rounds.
-    for (let j = 0; j < 12; j += 1) {
-      const nKind = noisyKinds[(r + j) % noisyKinds.length]!;
-      const nId = `noise-${r}-${j}`;
-      expectedNoisyIds.push(nId);
-      commitEvents([
-        {
-          eventId: nId,
-          kind: nKind,
-          target: role('dev'),
-          data: { round: r, step: j, nKind, payload: `meter-${r}-${j}-`.repeat(60) },
-        },
-      ]);
-    }
+    // Hidden action-source event must stay redacted from other roles on MCP too.
+    const secretSource = { holder: world, sourceId: 'mcp-priv-action', round: { role: role('dev'), attemptId: 'att-1', sessionId: 's-1', occupancyGeneration: 1 } };
+    commitEvents([
+      {
+        eventId: 'blind-secret',
+        kind: 'round.dispatch',
+        target: role('dev'),
+        data: { originalAction: secretSource, secret: 'do-not-leak' },
+      },
+    ], [
+      change('conversations.blindReply', 'mcp-sealed-reply', {
+        conversationId: 'blind/pm',
+        replyId: 'mcp-sealed-reply',
+        memberVersion: 1,
+        body: 'sealed reply',
+        author: { ...world, kind: 'role', subjectId: 'pm' },
+        collector: { ...world, kind: 'role', subjectId: 'dev' },
+        sourceRefs: [secretSource],
+        receipt: { commandId: 'priv-cmd', commitSequence: 1 },
+      }),
+      change('execution.finalEvidence', 'mcp-priv-action', {
+        ...secretSource, kind: 'action', occurredAtMs: 100, body: 'mcp-priv-action',
+        scope: 'node', worldId: world.worldId, scopeId: 'main', commandId: 'priv-cmd', causeId: 'origin', settingsVersion: 'v1',
+      }),
+      change('memory.roundSource', 'mcp-priv-action', {
+        ...secretSource, scope: 'node', worldId: world.worldId, scopeId: 'main',
+        commandId: 'priv-cmd', causeId: 'origin', settingsVersion: 'v1',
+      }),
+    ]);
   }
-
-  // Hidden action-source event must stay redacted from other roles on MCP too.
-  const secretSource = { holder: world, sourceId: 'mcp-priv-action', round: { role: role('dev'), attemptId: 'att-1', sessionId: 's-1', occupancyGeneration: 1 } };
-  commitEvents([
-    {
-      eventId: 'blind-secret',
-      kind: 'round.dispatch',
-      target: role('dev'),
-      data: { originalAction: secretSource, secret: 'do-not-leak' },
-    },
-  ], [
-    change('conversations.blindReply', 'mcp-sealed-reply', {
-      conversationId: 'blind/pm',
-      replyId: 'mcp-sealed-reply',
-      memberVersion: 1,
-      body: 'sealed reply',
-      author: { ...world, kind: 'role', subjectId: 'pm' },
-      collector: { ...world, kind: 'role', subjectId: 'dev' },
-      sourceRefs: [secretSource],
-      receipt: { commandId: 'priv-cmd', commitSequence: 1 },
-    }),
-    change('execution.finalEvidence', 'mcp-priv-action', {
-      ...secretSource, kind: 'action', occurredAtMs: 100, body: 'mcp-priv-action',
-      scope: 'node', worldId: world.worldId, scopeId: 'main', commandId: 'priv-cmd', causeId: 'origin', settingsVersion: 'v1',
-    }),
-    change('memory.roundSource', 'mcp-priv-action', {
-      ...secretSource, scope: 'node', worldId: world.worldId, scopeId: 'main',
-      commandId: 'priv-cmd', causeId: 'origin', settingsVersion: 'v1',
-    }),
-  ]);
 
   type Handler = (wire: WireCommandEnvelope, caller: ReturnType<typeof sessionCaller>) => Promise<unknown>;
   const handlers = new Map<string, Handler>();
@@ -210,6 +222,8 @@ function createActivityHarness() {
   return {
     world,
     owner,
+    role,
+    commitEvents,
     expectedSummaryIds,
     expectedNoisyIds,
     mcpCallRaw,
@@ -241,13 +255,19 @@ it('keeps MCP default activity_query bounded well under token limit while preser
     expect(directRoleScoped.events.some(e => e.kind === 'activity.roleSnapshot')).toBe(true);
     expect(directRoleScoped.events.some(e => e.eventId === 'blind-secret')).toBe(false);
 
-    // 3. Verify MCP default call without params stays <= 16000 bytes, omits roleSnapshots & internal chatter, and keeps readable summaries.
+    // 3. Verify MCP default call without target or filter params stays <= 16000 bytes, excludes high-frequency details, and preserves occupancy.interrupt + summaries.
+    const requiredExcludedKinds = [
+      'budget.usage',
+      'budget.reserved',
+      'budget.released',
+      'conversations.roundDelivery',
+    ];
     const seenDefaultIds: string[] = [];
     let cursor: string | undefined;
     do {
       const reply = await h.mcpCallRaw('tools/call', {
         name: 'activity_query',
-        arguments: { target: h.world, params: cursor ? { cursor } : {} },
+        arguments: { params: cursor ? { cursor } : {} },
       });
       expect(reply.result.isError).toBe(false);
       const text = String(reply.result.content[0].text);
@@ -256,7 +276,7 @@ it('keeps MCP default activity_query bounded well under token limit while preser
       expect(page.events.length).toBeLessThanOrEqual(20);
       for (const ev of page.events) {
         expect(ev.kind).not.toBe('activity.roleSnapshot');
-        expect(DEFAULT_MCP_ACTIVITY_EXCLUDE_KINDS).not.toContain(ev.kind);
+        expect(requiredExcludedKinds).not.toContain(ev.kind);
         expect(ev.eventId).not.toBe('blind-secret');
         seenDefaultIds.push(ev.eventId);
       }
@@ -264,6 +284,8 @@ it('keeps MCP default activity_query bounded well under token limit while preser
     } while (cursor);
 
     for (const id of h.expectedSummaryIds) expect(seenDefaultIds).toContain(id);
+    expect(seenDefaultIds).toContain('interrupt-pm');
+    for (const noisyId of h.expectedNoisyIds) expect(seenDefaultIds).not.toContain(noisyId);
     expect(new Set(seenDefaultIds).size).toBe(seenDefaultIds.length);
 
     // 4. Verify on-demand detail retrieval over MCP (excludeKinds: []) still enforces maxBytes & paginates completely without leaking blind events.
@@ -324,6 +346,48 @@ it('keeps MCP default activity_query bounded well under token limit while preser
       expect(errReply.result.isError).toBe(true);
       expect(() => h.directQuery(bad)).toThrow(/INVALID_ARGUMENT|params\./);
     }
+  } finally {
+    h.close();
+  }
+});
+
+it('caps MCP default activity_query pages at 20 entries even when total byte size is small', async () => {
+  const h = createActivityHarness(false);
+  try {
+    const shortIds: string[] = [];
+    for (let i = 1; i <= 25; i += 1) {
+      const id = `short-${i}`;
+      shortIds.push(id);
+      h.commitEvents([{ eventId: id, kind: 'round.dispatch', target: h.role('pm'), data: { n: i } }]);
+    }
+
+    const page1Reply = await h.mcpCallRaw('tools/call', {
+      name: 'activity_query',
+      arguments: { params: {} },
+    });
+    expect(page1Reply.result.isError).toBe(false);
+    const page1Text = String(page1Reply.result.content[0].text);
+    // Keep total bytes well below 16000 so limit=20 (not maxBytes) controls page 1.
+    expect(Buffer.byteLength(page1Text)).toBeLessThan(12000);
+    const page1 = JSON.parse(page1Text) as ActivitySnapshot;
+    expect(page1.events).toHaveLength(20);
+    expect(page1.events.map(e => e.eventId)).toEqual(shortIds.slice(5));
+    expect(page1.position.complete).toBe(false);
+    expect(page1.position.nextCursor).toBeDefined();
+
+    const page2Reply = await h.mcpCallRaw('tools/call', {
+      name: 'activity_query',
+      arguments: { params: { cursor: page1.position.nextCursor } },
+    });
+    expect(page2Reply.result.isError).toBe(false);
+    const page2 = JSON.parse(String(page2Reply.result.content[0].text)) as ActivitySnapshot;
+    expect(page2.events.length).toBeGreaterThanOrEqual(6);
+    expect(page2.position.nextCursor).toBeUndefined();
+    for (const id of shortIds.slice(0, 5)) expect(page2.events.map(e => e.eventId)).toContain(id);
+
+    const allReturned = [...page1.events, ...page2.events].map(e => e.eventId);
+    expect(new Set(allReturned).size).toBe(page1.events.length + page2.events.length);
+    for (const id of shortIds) expect(allReturned).toContain(id);
   } finally {
     h.close();
   }
