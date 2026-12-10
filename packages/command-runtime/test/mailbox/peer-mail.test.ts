@@ -94,7 +94,7 @@ function open(root: string, link: AuthenticatedMailLink, options: FixtureOptions
         put('occupancy.current', id, { occupancyGeneration: 1, sessionId: 'session-' + id })]),
     ] }));
   }
-  function call(method: 'assignments.dispatch' | 'assignments.deliver' | 'conversation.send', commandId: string,
+  function call(method: 'assignments.dispatch' | 'assignments.deliver' | 'assignments.transfer' | 'assignments.withdraw' | 'conversation.send', commandId: string,
     params: Record<string, unknown>, role: RoleAddress = { ...world, roleId: 'editor' },
     caller: Actor = { principal: 'role', subjectId: role.roleId }) {
     const command: WireCommandEnvelope = { protocolMajor: 1, method, commandId, params, target: method === 'conversation.send' ? world : role };
@@ -402,3 +402,29 @@ it('distinguishes a missing acknowledgement version from an unsupported one', ()
   await expect(first.mailbox.acknowledge(ab, { protocolMajor: 2 } as unknown as PeerMailAcknowledgement))
     .rejects.toMatchObject({ code: 'PROTOCOL_UNSUPPORTED' });
 }));
+
+it('rejects a remote old assignee delivery at the originating world after local transfer or withdrawal', async () => {
+  const localReader = { ...A, roleId: 'reader' };
+  for (const kind of ['transfer', 'withdraw'] as const) {
+    await withWorlds(async (first, second) => {
+      const { original, envelope } = dispatchLetter(first);
+      await second.mailbox.receive(ab, envelope);
+
+      const action = first.call(kind === 'transfer' ? 'assignments.transfer' : 'assignments.withdraw', 'act-' + kind, kind === 'transfer'
+        ? { assignmentId: original.assignmentId, stateVersion: 1, actionId: 'act-' + kind, toRole: localReader, reason: 'Hand off' }
+        : { assignmentId: original.assignmentId, stateVersion: 1, actionId: 'act-' + kind, reason: 'Withdraw' }, a);
+      expect(action.status).toBe('applied');
+
+      const mail = result<PeerMailRecord>(deliver(second, original));
+      const returned = second.mailbox.prepare(ba, peerOutboxKey(mail))!;
+      await expect(first.mailbox.receive(ba, returned)).rejects.toMatchObject({
+        code: 'WRITE_CONFLICT', location: 'peer.ownershipVersion',
+      });
+
+      expect(rows(first.db, 'assignments.delivery')).toEqual([]);
+      expect(rows(first.db, 'devices.peerInbox')).toEqual([]);
+      const mailbox = readGroupMailbox(first.db, { author: { ...A, kind: 'role', subjectId: a.roleId } }, { role: a });
+      expect(mailbox.entries.filter(e => e.kind === 'message').map(e => e.value.messageId)).toEqual(['brief']);
+    });
+  }
+});

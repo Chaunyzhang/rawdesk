@@ -685,7 +685,7 @@
       "required": ["assignmentId"]
     },
     "DeliverParams": {
-      "description": "The receiver loads the original return mailbox and registered artifact versions. Use reported for the author's commit, tests or PR. Older text-only deliveries are also readable.",
+      "description": "The receiver loads the original return mailbox and registered artifact versions. Use reported for the author's commit, tests or PR. Older text-only deliveries are also readable. When assignments.state exists, deliveries from another role or after withdrawal fail with WRITE_CONFLICT at assignment.assignee.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
