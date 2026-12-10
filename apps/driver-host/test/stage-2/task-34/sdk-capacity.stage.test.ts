@@ -1,10 +1,8 @@
 import { fixtureGroup, build } from '../task-wire/capacity-assembly.js';
-import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { release, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
 import type { VendorRoundRef } from '@rawdesk/contracts/driver';
 import type { ProcessIdentity } from '@rawdesk/contracts/tree';
 import { claudeDriverVersion } from '@rawdesk/driver-claude/sdk';
@@ -17,17 +15,16 @@ import {
 } from '../sdk-capacity.js';
 import { setup } from '../task-7/fixtures.js';
 
-const exec = promisify(execFile);
 const repo = new URL('../../../../../', import.meta.url);
 
-// Stage-2 shipped on macOS. These two live groups compile the libproc sampler and use Unix-domain sockets.
+// Stage-2 shipped on macOS. These two live groups use the prebuilt libproc sampler and Unix-domain sockets.
 it.runIf(process.platform === 'darwin').each([2, 3])('recovers %i SDK sessions with serialized simulated vendor input', async size => {
   const root = await mkdtemp(join(tmpdir(), 's34-'));
   const cleanups: (() => Promise<void>)[] = [];
   try {
     await mkdir(join(root, 'bin'));
-    const probe = fileURLToPath(new URL('packages/process-platform/native/macos/process-identity.c', repo));
-    await exec('/usr/bin/xcrun', ['clang', probe, '-lproc', '-o', join(root, 'bin/process-identity')]);
+    const { cachedProgram } = await import(new URL('../../../../supervisor/test/stage-3/slice-7/approval-programs.ts', import.meta.url).href);
+    await copyFile(cachedProgram(fileURLToPath(repo), 'process-identity'), join(root, 'bin/process-identity'));
     const report = await runSdkCapacity(build, () => fixtureGroup(root, cleanups, size), [size]);
     const [group] = report.groups;
     expect(group?.issues).toEqual([]);
@@ -225,23 +222,23 @@ it('retains all three failed primary groups and reads the successful smaller gro
 });
 
 it('serializes RSS scans around phase boundaries and records high RSS even if recovery fails', async () => {
+  vi.useFakeTimers();
   const { group, processes } = memoryGroup(2, build, limit + 1);
   const loading = Promise.withResolvers<void>();
-  const sampling = Promise.withResolvers<number>();
+  const sampling = Promise.withResolvers<void>();
   const unblockProbe = Promise.withResolvers<void>();
   const load = group.sessions[0]!.load;
   group.sessions[0]!.load = async bytes => { await loading.promise; return load(bytes); };
   group.startReplacement = async () => { throw new Error('fixture recovery failure'); };
 
-  let scans = 0, active = 0, maxActive = 0, firstAt = 0;
+  let scans = 0, active = 0, maxActive = 0;
   const probe = vi.spyOn(processIdentity, 'readProcessSamples').mockImplementation(async () => {
     active++;
     maxActive = Math.max(maxActive, active);
     try {
       scans++;
-      if (scans === 1) firstAt = performance.now();
       if (scans === 2) {
-        sampling.resolve(performance.now() - firstAt);
+        sampling.resolve();
         await unblockProbe.promise;
       }
       return new Map(processes);
@@ -249,11 +246,16 @@ it('serializes RSS scans around phase boundaries and records high RSS even if re
   });
   const run = runSdkCapacity(build, async () => group, [2]);
   try {
-    expect(await sampling.promise).toBeGreaterThanOrEqual(200);
+    await vi.advanceTimersByTimeAsync(249);
+    expect(scans).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await sampling.promise;
+    expect(scans).toBe(2);
     loading.resolve();
-    await new Promise<void>(resolve => setImmediate(resolve));
+    await vi.advanceTimersByTimeAsync(0);
     expect(scans).toBe(2);
     unblockProbe.resolve();
+    await vi.runAllTimersAsync();
     const [result] = (await run).groups;
     expect(maxActive).toBe(1);
     expect(result?.peakRssBytes).toBe(limit + 1);
@@ -263,7 +265,10 @@ it('serializes RSS scans around phase boundaries and records high RSS even if re
   } finally {
     loading.resolve();
     unblockProbe.resolve();
-    try { await run; } finally { probe.mockRestore(); }
+    try { await run; } finally {
+      probe.mockRestore();
+      vi.useRealTimers();
+    }
   }
 });
 

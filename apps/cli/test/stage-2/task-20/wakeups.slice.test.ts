@@ -1,20 +1,20 @@
-import { execFile, execFileSync, fork } from 'node:child_process';
+import { execFile, fork } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
 import { createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { macOSLayout, type ConversationSnapshot, type WorldAddress, type RoleAddress, type TargetAddress } from '@rawdesk/contracts/base';
+import { macOSLayout, type ActivityEvent, type ConversationSnapshot, type WorldAddress, type RoleAddress, type TargetAddress } from '@rawdesk/contracts/base';
 import type { ScheduleRule, SourceDefinition, WaitParams, WakeOccurrence, WakeStatus, WakeStatusParams } from '@rawdesk/contracts/collaboration';
 import type { OccupancyStatus } from '@rawdesk/contracts/round';
 import { engineAt, listenLocal, socketDirectory } from '@rawdesk/device-transport/local';
 import { expect, it, vi } from 'vitest';
 
 const { companyLikeApplySteps, companyLikeIds } = await import(new URL('../../../../../packages/domains/organization/test/fixtures/company-like.ts', import.meta.url).href);
+const { cachedProgram } = await import(new URL('../../../../supervisor/test/stage-3/slice-7/approval-programs.ts', import.meta.url).href);
 
 const repo = fileURLToPath(new URL('../../../../../', import.meta.url));
 const run = promisify(execFile);
@@ -63,6 +63,8 @@ it.skipIf(process.platform !== 'darwin')('configures and reads wakeups through t
   let discovery: Awaited<ReturnType<typeof listenLocal>> | undefined;
   let dispatch: ReturnType<typeof createServer> | undefined;
   let socketRoot: string | undefined;
+  let dbWatcher: FSWatcher | undefined;
+  let stopActivityStream: (() => Promise<void>) | undefined;
   try {
     mkdirSync(bin, { recursive: true });
     mkdirSync(configDir);
@@ -74,8 +76,7 @@ it.skipIf(process.platform !== 'darwin')('configures and reads wakeups through t
     }
     const driverHost = pathToFileURL(join(repo, 'apps/driver-host/target/src/main.js')).href;
     writeFileSync(join(bin, 'driver-host.js'), 'import(' + JSON.stringify(driverHost) + ');');
-    execFileSync('/usr/bin/xcrun', ['clang', '-std=c17', join(repo, 'packages/process-platform/native/macos/process-identity.c'),
-      '-lproc', '-o', join(bin, 'process-identity')]);
+    copyFileSync(cachedProgram(repo, 'process-identity'), join(bin, 'process-identity'));
     writeFileSync(join(root, 'local-identity.json'), JSON.stringify({ instance, key }));
     writeFileSync(join(root, 'workspace-roots.json'), JSON.stringify([{ ...workspace, localPath: root }]));
     writeFileSync(join(root, 'execution.json'), JSON.stringify({ accounts: { fixture: {
@@ -124,7 +125,7 @@ it.skipIf(process.platform !== 'darwin')('configures and reads wakeups through t
     });
     engineExited = once(engine, 'exit');
     const ready = Promise.race([once(engine, 'message'), engineExited.then(() => { throw Error('Engine exited before registration'); })]);
-    engine.send({ instance, endpoint, launch, presets: '', previous: [], buildId: instance.instanceId,
+    engine.send({ instance, endpoint, launch, previous: [], buildId: instance.instanceId,
       build: { buildId: 'test', artifactDigest: '1'.repeat(64) } });
     await ready;
 
@@ -163,7 +164,49 @@ it.skipIf(process.platform !== 'darwin')('configures and reads wakeups through t
     const status = (target: RoleAddress, params: WakeStatusParams, token?: string) =>
       cli<WakeStatus>(['wakeups', 'status'], target, params, token ? { token } : {});
     const occupancy = (role: RoleAddress) => cli<OccupancyStatus>(['occupancy', 'status'], role, {});
-    const until = <T>(assert: () => T | Promise<T>) => vi.waitFor(assert, { interval: 50, timeout: 10_000 });
+    let eventSeq = 0;
+    const waiters = new Set<() => void>();
+    const bump = () => {
+      eventSeq++;
+      for (const wake of [...waiters]) wake();
+    };
+    engine.once('exit', bump);
+    dbWatcher = watch(dirname(macOSLayout.worldDatabase(root, world.worldId)), bump);
+    const sub = client.subscribe({ protocolMajor: 1, commandId: randomUUID(), method: 'activity.subscribe',
+      target: world, params: { after: { commitSequence: 0, atCommitEnd: true } } })[Symbol.asyncIterator]();
+    let streamClosed = false;
+    const subTask = (async () => {
+      try {
+        while (!streamClosed) {
+          const { done } = await sub.next();
+          if (done) break;
+          bump();
+        }
+      } catch (error) {
+        if (!streamClosed) holderErrors.push('activity.subscribe: ' + String(error));
+      }
+    })();
+    stopActivityStream = async () => {
+      streamClosed = true;
+      bump();
+      await sub.return?.();
+      await subTask;
+    };
+    const until = async <T>(assert: () => T | Promise<T>): Promise<T> => {
+      for (;;) {
+        const seen = eventSeq;
+        try { return await assert(); }
+        catch (error) {
+          if (engine?.exitCode !== null || engine.signalCode !== null) throw error;
+          if (eventSeq === seen) {
+            await new Promise<void>(resolve => {
+              const wake = () => { waiters.delete(wake); resolve(); };
+              waiters.add(wake);
+            });
+          }
+        }
+      }
+    };
     type VendorInput = { occurrenceId?: string; messageId?: string; prompt?: string; reason?: string };
     function vendorRounds(): { body: { inputs: VendorInput[] } }[] {
       const file = join(root, 'vendor-inputs');
@@ -277,11 +320,13 @@ it.skipIf(process.platform !== 'darwin')('configures and reads wakeups through t
     expect(pending.waits[0]!.seenThrough).toBeGreaterThan(0);
     expect(pending.watermark).toBeGreaterThanOrEqual(pending.waits[0]!.seenThrough);
     // Exercise a reply arriving after the original round and its host release have settled.
-    const db = new DatabaseSync(macOSLayout.worldDatabase(root, world.worldId), { readOnly: true });
-    try {
-      const end = db.prepare("SELECT value_json ->> '$.disposition' AS disposition FROM current_rows WHERE domain='wakeups.finishRound' AND id=?");
-      await until(() => expect(end.get(pendingRound.round.attemptId)?.disposition).toBe('released'));
-    } finally { db.close(); }
+    await until(async () => {
+      const activity = await client.query({ protocolMajor: 1, commandId: randomUUID(), method: 'activity.query',
+        target: world, params: { roleId: leader.roleId } }) as { events: ActivityEvent[] };
+      const roleSnapshot = activity.events.find(e => e.kind === 'activity.roleSnapshot')?.data as
+        { verifiedExit?: { sourceRef: string } } | undefined;
+      expect(roleSnapshot?.verifiedExit?.sourceRef).toEqual(expect.any(String));
+    });
     const duplicate = await post('answers', 'answers-duplicate', 'first', false);
     await until(async () => {
       const view = await status(leader, { waitId: 'answers' });
@@ -330,6 +375,8 @@ it.skipIf(process.platform !== 'darwin')('configures and reads wakeups through t
     async function cleanup(action: () => unknown) {
       try { await action(); } catch (error) { failures.push(error); }
     }
+    await cleanup(async () => { dbWatcher?.close(); });
+    await cleanup(async () => { await stopActivityStream?.(); });
     await cleanup(async () => {
       if (engine?.exitCode === null && engine.signalCode === null) engine.kill();
       await engineExited;
@@ -357,4 +404,4 @@ it.skipIf(process.platform !== 'darwin')('configures and reads wakeups through t
   }
   if (failures.length === 1) throw failures[0];
   if (failures.length > 1) throw new AggregateError(failures, 'Wakeups fixture failed');
-}, 60_000);
+}, 20_000);

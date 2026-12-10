@@ -144,7 +144,7 @@ async function startEngine(dir: string, instanceId: string, worldId: string, set
   child.stderr!.on('data', chunk => { stderr += chunk; });
   const closed = once(child, 'close');
   const ready = Promise.race([once(child, 'message'), closed.then(() => { throw new Error(stderr); })]);
-  child.send({ instance, endpoint, launch, presets: '', previous: [], buildId: instanceId,
+  child.send({ instance, endpoint, launch, previous: [], buildId: instanceId,
     build: { buildId: instanceId, artifactDigest: '1'.repeat(64) } });
   await ready;
   const listener = await listenLocal(endpoint, 'supervisor', async function* () { yield { ...instance, engineLaunchId: launch }; });
@@ -214,14 +214,8 @@ it.runIf(process.platform === 'darwin')('runs real CLI confirmation saves, deskt
       expect(rowCount(domain)).toBe(0);
     }
 
-    // Legacy business shape & target replacement fail with zero writes.
+    // Target replacement fails with zero writes.
     cli.setMode(undefined);
-    const badBatch = await runCli(['apply-settings', '--params', JSON.stringify({
-      changes: [{ method: 'budget.setLimit', expectedVersion: 0,
-        before: { limit: { scope: { kind: 'business', scopeId: 'sales', currency: 'USD' }, limit: null } },
-        params: { limit: { scope: { kind: 'business', scopeId: 'sales', currency: 'USD' }, limit: 100 } } }],
-    })]);
-    expect(badBatch.code).not.toBe(0);
     const replacedBatch = await runCli(['apply-settings', '--params', JSON.stringify({
       changes: [{ ...batchChanges[0], params: { limit: { scope: { ...nodeScope, scopeId: 'other' }, limit: 1_500_000 } } }],
     })]);

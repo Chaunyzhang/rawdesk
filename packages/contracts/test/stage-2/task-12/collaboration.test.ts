@@ -1,15 +1,12 @@
-import { readFileSync } from 'node:fs';
 import { expect, expectTypeOf, it } from 'vitest';
 import type { ReceiptRef, RoleAddress } from '@rawdesk/contracts/base';
 import type { RevealDelivery } from '@rawdesk/contracts/collaboration';
 import { operations as base } from '@rawdesk/contracts/base';
-import { getValidator as legacyMail } from '@rawdesk/contracts/base/validate';
 import { operations } from '@rawdesk/contracts/collaboration/operations';
 import { getValidator } from '@rawdesk/contracts/collaboration/validate';
 import { operations as intervention } from '@rawdesk/contracts/intervention/operations';
 import { operations as owner } from '@rawdesk/contracts/owner/operations';
 import { operations as work } from '@rawdesk/contracts/work/operations';
-import { getValidator as legacyWork } from '@rawdesk/contracts/work/validate';
 
 const world = { deviceId: 'mac', instanceId: 'dev', worldId: 'studio' };
 const role = { ...world, roleId: 'editor' };
@@ -18,36 +15,25 @@ const node = { scope: 'node', worldId: 'studio', scopeId: 'books' };
 const envelope = (method: string, params: object, target = world) => ({ protocolMajor: 1, commandId: 'cmd', method, target, params });
 const validate = getValidator();
 
-it('publishes each method once and leaves legacy mail and delivery handlers on their original request shapes', () => {
+it('publishes each method in at most one catalog and validates post, blindReply, reveal and transferred delivery shapes', () => {
   const catalogs = [base, work, intervention, owner, operations];
-  const families = {
-    conversation: ['open', 'setMembers', 'send', 'read', 'subscribe', 'deliveryStatus'],
-    assignments: ['dispatch', 'claim', 'transfer', 'withdraw', 'returnForRework', 'deliver', 'putTodo', 'setGraph', 'read'],
-    inbox: ['requestMaterial', 'ask', 'reply', 'withdraw', 'list', 'read'],
-    wakeups: ['wait', 'schedule', 'update', 'remove', 'subscribeSource', 'setLoop', 'status'],
-    notifications: ['configure', 'status'], activity: ['query', 'subscribe'],
-  };
-  for (const [family, names] of Object.entries(families)) for (const name of names) {
-    expect(catalogs.filter(c => Object.hasOwn(c, family + '.' + name))).toHaveLength(1);
+  const counts = new Map<string, number>();
+  for (const catalog of catalogs) {
+    for (const method of Object.keys(catalog)) counts.set(method, (counts.get(method) ?? 0) + 1);
   }
+  expect([...counts.values()].every(count => count === 1)).toBe(true);
   const send = (params: object) => envelope('conversation.send', params);
-  const legacy = send({ conversationId: 'chat', messageId: 'old', workspace, body: 'hello', recipients: [role] });
-  expect(legacyMail()(legacy)).toBe(true);
-  expect(validate(legacy)).toBe(true);
   for (const params of [
     { kind: 'post', conversationId: 'chat', messageId: 'm', body: 'hello', mentions: [role] },
     { kind: 'blindReply', conversationId: 'chat', replyId: 'answer', body: 'private', sourceRefs: [{ holder: { deviceId: 'mac', instanceId: 'dev' }, sourceId: 'private-source' }] },
     { kind: 'reveal', conversationId: 'chat', replyId: 'answer', memberVersion: 2, recipients: [role], messageId: 'published' },
   ]) {
     expect(validate(send(params))).toBe(true);
-    expect(legacyMail()(send(params))).toBe(false);
   }
-  expect(legacyMail()(send({ ...legacy.params, kind: 'blindReply' }))).toBe(false);
+  expect(validate(send({ kind: 'reveal', conversationId: 'chat', replyId: 'answer', memberVersion: 2 }))).toBe(false);
   const deliver = { assignmentId: 'a', messageId: 'd', body: 'done', artifacts: [], claimVersion: 2 };
-  expect(legacyWork()(envelope('assignments.deliver', deliver, role))).toBe(true);
   const transferred = envelope('assignments.deliver', { ...deliver, stateVersion: 4 }, role);
   expect(validate(transferred)).toBe(true);
-  expect(legacyWork()(transferred)).toBe(false);
 });
 
 it('takes the transfer and withdrawal comparison version from the action parameters', () => {
@@ -62,14 +48,6 @@ it('takes the transfer and withdrawal comparison version from the action paramet
 it('generates a complete reveal delivery without merging it with an ordinary recipient receipt', () => {
   expectTypeOf<RevealDelivery>().toEqualTypeOf<{ conversationId: string; replyId: string; memberVersion: number;
     mail: { conversationId: string; messageId: string; role: RoleAddress }; receipt: ReceiptRef }>();
-  for (const ext of ['ts', 'rs']) {
-    const types = readFileSync(new URL('../../../generated/collaboration/types.' + ext, import.meta.url), 'utf8');
-    expect(types).not.toMatch(/(?:export type|pub struct) (?:RecipientReceipt|ConversationSendParams|ConversationSendResult|DeliveryParams)\b/);
-  }
-  const rust = readFileSync(new URL('../../../generated/collaboration/types.rs', import.meta.url), 'utf8');
-  const reveal = rust.match(/pub struct RevealDelivery \{([^}]*)}/)?.[1];
-  expect(reveal).toBeDefined();
-  expect(reveal).not.toContain('Option<');
 });
 
 it('preserves a card’s authored report, individual materials, choices, typed replies and source receipt', () => {

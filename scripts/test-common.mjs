@@ -13,7 +13,7 @@ export const commonTests = [
   'packages/command-runtime/test/budget/accounts.test.ts',
   'packages/domains/privacy/test/task-10/injection.test.ts',
   'packages/driver-agy/test/stage-2/task-10/acp.test.ts',
-  'packages/driver-claude/test/stage-2/task-8/control.test.ts',
+  'packages/driver-claude/test/control/control.test.ts',
   'packages/driver-codex/test/stage-2/task-9/codex.test.ts',
   'packages/search-views/test/stage-2/task-29/role-activity.test.ts',
   'packages/sqlite-store/test/transactions/fault-replay.test.ts',

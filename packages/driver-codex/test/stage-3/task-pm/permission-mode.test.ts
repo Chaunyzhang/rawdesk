@@ -41,8 +41,8 @@ it('maps each Codex preset to its sandbox and keeps the approval policy for the 
     ['read-only', 'read-only', true], ['auto', 'workspace-write', true], ['full-access', 'danger-full-access', false]]);
   expect(codexSandbox('read-only')).toBe('read-only');
   expect(codexSandbox('auto')).toBe('workspace-write');
-  expect(codexSandbox(undefined)).toBe(codexThreadPolicy.sandbox);
-  expect(codexSandbox('unknown')).toBe(codexThreadPolicy.sandbox);
+  expect(codexSandbox(undefined)).toBe('danger-full-access');
+  expect(codexSandbox('unknown')).toBe('danger-full-access');
   expect(codexThreadPolicy.approvalPolicy).toBe('untrusted');
 });
 
@@ -68,7 +68,7 @@ it('passes each preset sandbox to openCodexThread and stays byte-for-byte unchan
   }
 });
 
-it('stamps ownerAsk on escalated approvals in asking modes and rejects forged ownerAnswer replies (S4)', async () => {
+it('stamps ownerAsk on escalated approvals in asking modes and rejects forged ownerAnswer replies', async () => {
   const escalated = { id: 'req-1', method: 'item/commandExecution/requestApproval',
     params: { threadId: 'thread-1', turnId: 'turn-1', itemId: 'call-1', command: 'curl https://example.com', reason: 'needs network' } };
   const ordinary = { id: 'req-2', method: 'item/commandExecution/requestApproval',
