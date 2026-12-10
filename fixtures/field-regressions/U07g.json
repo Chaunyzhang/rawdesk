@@ -6,8 +6,8 @@
   "status": "externalProductPending",
   "owner": "F09",
   "b": {
-    "path": "packages/system-integrations/test/stage-3/task-3f-09/field.test.ts",
-    "name": "U07g requires the generated style inputs declared by the desktop component"
+    "path": "packages/system-integrations/test/install/packaging-and-install.test.ts",
+    "name": "requires the generated style inputs declared by the desktop component"
   },
   "assertion": "新增公开边界，检查产品交付的组件清单具备声明的样式输入。",
   "d": "产品，锁定产品版本完成资源生成和打包，启动后核样式。",

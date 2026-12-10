@@ -6,8 +6,8 @@
   "status": "enforced",
   "owner": "F09",
   "b": {
-    "path": "packages/system-integrations/test/stage-3/task-3f-09/field.test.ts",
-    "name": "U01 publishes before sealing and reseals at the final path",
+    "path": "packages/system-integrations/test/install/packaging-and-install.test.ts",
+    "name": "publishes before sealing and reseals at the final path",
     "fixture": "macos-updater-xctest"
   },
   "assertion": "新增，给发布及续封的真实文件操作端口注入记录器，断言改名落位后才封顶层。",

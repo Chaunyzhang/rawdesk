@@ -6,8 +6,8 @@
   "status": "enforced",
   "owner": "F09",
   "b": {
-    "path": "packages/system-integrations/test/stage-3/task-3f-09/field.test.ts",
-    "name": "U06a first install runs only the compatibility check",
+    "path": "packages/system-integrations/test/install/packaging-and-install.test.ts",
+    "name": "first install runs only the compatibility check",
     "fixture": "macos-updater-xctest"
   },
   "assertion": "新增，正式首装计划只调用兼容自检，整仓研发测试调用数为零。",
