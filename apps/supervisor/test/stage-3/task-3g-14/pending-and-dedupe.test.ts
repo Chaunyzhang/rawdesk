@@ -119,8 +119,19 @@ it('serves a pending return’s attachment and delivery to its parties and refus
     const [returned] = all(a.db, 'devices.peerInbox');
     const id = peerCommandKey(returned);
     state.chunks = true;
-    b.artifacts.changed({ state: 'online', peer: peer(A), trustVersion: 1, connectionGeneration: 1 });
-    await expect.poll(() => row(a.db, 'devices.peerLetter', id).attachments[0].state, { timeout: 3_000 }).toBe('ready');
+    const ready = Promise.withResolvers<void>();
+    const incoming = a.artifacts.incoming;
+    a.artifacts.incoming = async (...args: Parameters<typeof incoming>) => {
+      const result = await incoming(...args);
+      if (row(a.db, 'devices.peerLetter', id)?.attachments?.[0]?.state === 'ready') ready.resolve();
+      return result;
+    };
+    try {
+      b.artifacts.changed({ state: 'online', peer: peer(A), trustVersion: 1, connectionGeneration: 1 });
+      await ready.promise;
+    } finally {
+      a.artifacts.incoming = incoming;
+    }
     a.db.exec('DROP TRIGGER temp.g14_disk_full');
     const { messageId } = row(a.db, 'devices.peerLetter', id);
     expect(memory(a, messageId)).toEqual({ mapped: { n: 0 }, pending: { n: 1 } });
