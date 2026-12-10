@@ -192,12 +192,15 @@ it('records notSent on ambiguousTail and replays driver.openRejected across reat
   const round1Terminal = Promise.withResolvers<void>();
   const nextPacket = () => new Promise<any>((resolve, reject) => {
     if (packets.length) return resolve(packets.shift());
-    const timer = setTimeout(() => {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      return reject(Error(`driver-host exited: ${child.signalCode ?? child.exitCode}; reports=${JSON.stringify(seenReportKinds)} all=${JSON.stringify(allPackets)}`));
+    }
+    const onExit = (code: number | null, sig: NodeJS.Signals | null) => {
       resolveNextPacket = undefined;
-      reject(Error(`Timed out waiting IPC packet; reports=${JSON.stringify(seenReportKinds)} all=${JSON.stringify(allPackets)} rejected=${rejectedReports.length}`));
-    }, 1500);
-    resolveNextPacket = m => { clearTimeout(timer); resolve(m); };
-    child.once('exit', (code, sig) => { clearTimeout(timer); reject(Error('driver-host exited: ' + (sig ?? code))); });
+      reject(Error(`driver-host exited: ${sig ?? code}; reports=${JSON.stringify(seenReportKinds)} all=${JSON.stringify(allPackets)}`));
+    };
+    resolveNextPacket = m => { child.off('exit', onExit); resolve(m); };
+    child.once('exit', onExit);
   });
 
   child.on('message', (envelope: { treeId: string; message: any }) => {
@@ -270,11 +273,15 @@ it('records notSent on ambiguousTail and replays driver.openRejected across reat
       },
     });
     expect(await nextPacket()).toEqual({ method: 'opened' });
-    await Promise.race([
-      round1Terminal.promise,
-      new Promise((_, reject) => setTimeout(() =>
-        reject(Error(`No terminal: reports=${JSON.stringify(seenReportKinds)} packets=${JSON.stringify(packets)} prompts=${prompts.length}`)), 1000)),
-    ]);
+    const waitTerminal = new AbortController();
+    try {
+      await Promise.race([
+        round1Terminal.promise,
+        once(child, 'exit', { signal: waitTerminal.signal }).then(([code, sig]) => {
+          throw Error(`No terminal (driver-host exited ${sig ?? code}): reports=${JSON.stringify(seenReportKinds)} packets=${JSON.stringify(packets)} prompts=${prompts.length}`);
+        }),
+      ]);
+    } finally { waitTerminal.abort(); }
     expect(prompts).toHaveLength(1);
 
     // Second open arrives while AcpConnection sits with ambiguousTail = true.

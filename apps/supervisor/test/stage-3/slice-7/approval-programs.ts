@@ -39,15 +39,6 @@ export function cachedProgram(checkout: string, name: keyof typeof fixtures) {
   return output;
 }
 
-export function buildSupervisorTestFixtures(checkout: string) {
-  const names: readonly (keyof typeof fixtures)[] = process.platform === 'win32'
-    ? ['vendor.exe']
-    : process.platform === 'darwin'
-      ? ['process-identity', 'boot-probe.dylib', 'rawdesk-file-publish', 'rawdesk-launcher', 'rawdesk-launcher-cold-start', 'cold-start-probe']
-      : [];
-  for (const name of names) cachedProgram(checkout, name);
-}
-
 export const proxyName = process.platform === 'win32' ? 'rawdesk-tree-proxy.exe' : 'rawdesk-tree-proxy';
 
 export function installApprovalPrograms(checkout: string, bin: string) {

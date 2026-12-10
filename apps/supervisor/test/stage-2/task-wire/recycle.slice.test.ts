@@ -21,7 +21,7 @@ const proofs = [
   ['reaps retained trees after guardian exits unexpectedly', 'guardian-reconnect-proof.mjs', '--exit-with-retained-trees'],
 ] as const;
 
-macTest.concurrent.each(proofs)('%s', async (_label, proof, crash) => {
+macTest.each(proofs)('%s', async (_label, proof, crash) => {
   await runProof(proof, crash);
 }, 30_000);
 

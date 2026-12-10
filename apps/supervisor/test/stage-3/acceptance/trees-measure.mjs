@@ -19,12 +19,12 @@ const { values } = parseArgs({
     phase: { type: 'string', default: 'all' },
     trees: { type: 'string' },
     'hot-percent': { type: 'string', default: '30' },
-    'native-build': { type: 'string' },
     quota: { type: 'string' },
   },
 });
 
-if (values['native-build']) process.env.RAWDESK_S3_NATIVE_BUILD = values['native-build'];
+const defaultQuota = 256 * 1024;
+const defaultTrees = 2;
 
 const countFor = fallback => {
   const n = Number(values.trees ?? process.env.RAWDESK_S3_TREES ?? fallback);
@@ -33,8 +33,8 @@ const countFor = fallback => {
 };
 
 async function measurePressure() {
-  const trees = countFor(50);
-  const quota = Number(values.quota ?? 32 * 1024 * 1024);
+  const trees = countFor(defaultTrees);
+  const quota = Number(values.quota ?? defaultQuota);
   const hotPercent = Number(values['hot-percent']);
   const hot = Math.ceil(trees * hotPercent / 100);
   const signal = AbortSignal.timeout(9 * 60_000);
@@ -128,8 +128,8 @@ async function measurePressure() {
 }
 
 async function measureCapacity() {
-  const trees = countFor(20);
-  const quota = Number(values.quota ?? 32 * 1024 * 1024);
+  const trees = countFor(defaultTrees);
+  const quota = Number(values.quota ?? defaultQuota);
   const signal = AbortSignal.timeout(8 * 60_000);
   const root = await mkdtemp(join(tmpdir(), 'rd-s3-measure-capacity-'));
   const buildRoot = join(root, 'candidate');

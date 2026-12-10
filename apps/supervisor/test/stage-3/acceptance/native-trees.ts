@@ -131,32 +131,22 @@ export const rowBytes = 16 * 1024;
 export const completeMarker = Buffer.from('stage3-output-complete\n');
 const validReceipt = getValidator('#/definitions/TreeControlReceipt');
 
-const candidateCheckout = fileURLToPath(new URL('../../../../../', import.meta.url));
-const checkout = existsSync(join(candidateCheckout, 'pnpm-workspace.yaml')) ? candidateCheckout : resolve(candidateCheckout, '..');
+const modulePath = fileURLToPath(import.meta.url);
+const checkout = modulePath.slice(0, modulePath.search(/[/\\]apps[/\\]supervisor[/\\]/));
 
-export function nativeBuild(fallbackRoot?: string) {
-  const selected = process.env.RAWDESK_S3_NATIVE_BUILD;
-  if (!selected) {
-    const root = resolve(fallbackRoot ?? join(checkout, 'apps/supervisor/target/test/native-candidate'));
-    const bin = join(root, platformLayout().versionFiles.binaries);
-    const proxy = join(bin, proxyName);
-    const sourceProxy = join(checkout, 'apps/tree-proxy/target/release', proxyName);
-    if (!existsSync(sourceProxy)) throw Error('Built native tree proxy is missing at ' + sourceProxy);
-    mkdirSync(bin, { recursive: true });
-    if (!existsSync(proxy)) copyFileSync(sourceProxy, proxy);
-    let identityProgram: string | undefined;
-    if (process.platform === 'darwin') {
-      identityProgram = join(bin, 'process-identity');
-      if (!existsSync(identityProgram)) copyFileSync(cachedProgram(checkout, 'process-identity'), identityProgram);
-    }
-    return { root, proxy, identityProgram };
-  }
-  const root = resolve(selected);
+export function nativeBuild(candidateRoot: string) {
+  const root = resolve(candidateRoot);
   const bin = join(root, platformLayout().versionFiles.binaries);
   const proxy = join(bin, proxyName);
-  if (!existsSync(proxy)) throw Error('The selected candidate has no native tree proxy for this machine');
-  const identityProgram = process.platform === 'darwin' ? join(bin, 'process-identity') : undefined;
-  if (identityProgram && !existsSync(identityProgram)) throw Error('The Mac candidate must include process-identity');
+  const sourceProxy = join(checkout, 'apps/tree-proxy/target/release', proxyName);
+  if (!existsSync(sourceProxy)) throw Error('Built native tree proxy is missing at ' + sourceProxy);
+  mkdirSync(bin, { recursive: true });
+  if (!existsSync(proxy)) copyFileSync(sourceProxy, proxy);
+  let identityProgram: string | undefined;
+  if (process.platform === 'darwin') {
+    identityProgram = join(bin, 'process-identity');
+    if (!existsSync(identityProgram)) copyFileSync(cachedProgram(checkout, 'process-identity'), identityProgram);
+  }
   return { root, proxy, identityProgram };
 }
 
@@ -189,8 +179,8 @@ async function exited(child: ChildProcess) {
   await once(child, 'exit', { signal: AbortSignal.timeout(3000) });
 }
 
-export async function treeFixture(instanceRoot: string, world: WorldAddress, quotaBytes: number, fallbackBuildRoot?: string) {
-  const build = nativeBuild(fallbackBuildRoot);
+export async function treeFixture(instanceRoot: string, world: WorldAddress, quotaBytes: number, buildRoot: string) {
+  const build = nativeBuild(buildRoot);
   await mkdir(instanceRoot, { recursive: true });
   const sockets = socketDirectory({ instanceRoot, instanceId: world.instanceId });
   const configFile = join(instanceRoot, 'execution.json');

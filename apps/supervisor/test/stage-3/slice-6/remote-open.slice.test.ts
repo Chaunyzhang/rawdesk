@@ -354,7 +354,10 @@ async function withRemoteHarness(scenario: Scenario, run: (h: {
         expect(result.kind).toBe('driver.reportAck');
         controlAcks++;
       }
-      if (value.method === 'report' && value.params.kind === 'driver.consumed') completed.resolve();
+      if (value.method === 'report' && value.params.kind === 'driver.consumed') {
+        if (revokeBeforeInput) refused.reject(Error('Vendor input was consumed despite grant revocation'));
+        completed.resolve();
+      }
       if (value.method === 'credentials' && result.environment.SOURCE_ALLOWED) {
         const audits = activity(round.role.roleId).remoteExecution?.audits.filter(a => a.resourceKind === 'credential').map(a => a.result) ?? [];
         expect(audits).toContain('effectUnknown');
@@ -472,13 +475,7 @@ async function withRemoteHarness(scenario: Scenario, run: (h: {
       setRevokeBeforeInput: value => { revokeBeforeInput = value; },
       setCancellingQueue: value => { cancellingQueue = value; },
       getQueuedLaunch: () => queued.promise,
-      getRefused: () => {
-        const timeout = new Promise<never>((_, reject) => {
-          const timer = setTimeout(() => reject(Error('Missing pre-input rejection')), 8000);
-          void refused.promise.finally(() => clearTimeout(timer));
-        });
-        return Promise.race([refused.promise, timeout]);
-      },
+      getRefused: () => refused.promise,
       grant: allowed => fixture.grant(allowed),
       waitPending: async roleId => { await fixture.probes.pending(roleId); },
       observeLogin: async session => {
@@ -506,10 +503,7 @@ async function withRemoteHarness(scenario: Scenario, run: (h: {
         const launch = launches.at(-1)!;
         expect(launch).toBeDefined();
         if (onConsumed) await onConsumed();
-        else {
-          const deadline = setTimeout(() => completed.reject(Error('No consumed report after durable registration')), 8000);
-          try { await completed.promise; } finally { clearTimeout(deadline); }
-        }
+        else await completed.promise;
         expect(callbackError).toBeUndefined();
         return launch;
       },

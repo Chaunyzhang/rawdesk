@@ -7,7 +7,7 @@ import type { InboxSnapshot } from '@rawdesk/contracts/owner';
 import { expect, it } from 'vitest';
 import { startSliceSupervisor } from './slice-harness.js';
 
-it.concurrent('reclaims pre-send reservation and delivers mail once when engine stops before opening the vendor round', async () => {
+it('reclaims pre-send reservation and delivers mail once when engine stops before opening the vendor round', async () => {
   const h = await startSliceSupervisor({
     tag: 'rec-pre',
     estimatedMicros: 20,
@@ -76,7 +76,7 @@ it.concurrent('reclaims pre-send reservation and delivers mail once when engine 
   }
 }, 15_000);
 
-it.concurrent('hands an interrupted in-flight round back to the role without double-charging or duplicate vendor delivery', async () => {
+it('hands an interrupted in-flight round back to the role without double-charging or duplicate vendor delivery', async () => {
   const h = await startSliceSupervisor({
     tag: 'rec-unk',
     estimatedMicros: 20,
