@@ -1,52 +1,114 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { officialEnvironment } from '@rawdesk/contracts/harness';
+import { agyDataArguments, officialEnvironment, type AgentPermissionMode } from '@rawdesk/contracts/harness';
+import { agyArguments, negotiate, sessionParameters } from '@rawdesk/driver-agy/capabilities';
+import { nonEmptyString, object } from '@rawdesk/driver-agy/events';
+import { agyModeTable, agyModelTable } from '@rawdesk/driver-agy/models';
 import { claudePermissionModes, listClaudeModels } from '@rawdesk/driver-claude/models';
 import { codexLaunchArgs, codexPermissionModes } from '@rawdesk/driver-codex/capabilities';
 import { listCodexModels } from '@rawdesk/driver-codex/models';
 
 type Config = { driverId: string; executable: string; configDir: string; timeoutMs?: number };
 
-// No thread is started. Only initialize and model/list are sent.
-async function codexModels(config: Config, cwd: string, timeoutMs: number) {
-  const env = await officialEnvironment('codex', config.configDir, cwd);
-  const child = spawn(config.executable, await codexLaunchArgs(config.configDir, []), { cwd, env, windowsHide: true,
-    stdio: ['pipe', 'pipe', 'ignore'] });
+function killProcessTree(child: ChildProcess) {
+  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
+  if (process.platform === 'win32' && process.env.SystemRoot) {
+    execFile(join(process.env.SystemRoot, 'System32', 'taskkill.exe'), ['/PID', String(child.pid), '/T', '/F'],
+      { windowsHide: true, timeout: 1000 }, error => {
+        if (error && child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      });
+  } else {
+    child.kill('SIGKILL');
+  }
+}
+
+async function withJsonRpcStdio<T>(
+  executable: string,
+  args: readonly string[],
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  timeoutMs: number,
+  label: string,
+  run: (rpc: {
+    send(frame: object): void;
+    request(frame: { id: string | number; method: string; params?: unknown; jsonrpc?: '2.0' }): Promise<Record<string, unknown>>;
+  }) => Promise<T>,
+): Promise<T> {
+  const child = spawn(executable, args, { cwd, env, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
   const lines = createInterface({ input: child.stdout });
   const frames = lines[Symbol.asyncIterator]();
   child.on('error', () => lines.close());
   child.stdin.on('error', () => lines.close());
-  const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs).unref();
-  const send = (frame: object) => child.stdin.write(JSON.stringify(frame) + '\n');
-  async function request(method: string, params: Record<string, unknown>) {
-    const id = randomUUID();
-    send({ id, method, params });
+  const timer = setTimeout(() => killProcessTree(child), timeoutMs).unref();
+  const send = (frame: object) => { child.stdin.write(JSON.stringify(frame) + '\n'); };
+  async function request(frame: { id: string | number; method: string; params?: unknown; jsonrpc?: '2.0' }) {
+    send(frame);
     for (;;) {
       const line = await frames.next();
-      if (line.done) throw Error('Codex app-server closed');
-      const frame = JSON.parse(line.value);
-      if (frame.id !== id) continue;
-      if (!frame.result || frame.error) throw Error('Codex ' + method + ' failed');
-      return { result: frame.result as Record<string, unknown> };
+      if (line.done) throw Error(`${label} closed`);
+      const trimmed = line.value.trim();
+      if (!trimmed || !trimmed.startsWith('{')) continue;
+      const reply = JSON.parse(trimmed);
+      if (reply.id !== frame.id) continue;
+      const result = object(reply.result);
+      if (!result || reply.error) throw Error(`${label} ${frame.method} failed`);
+      return result;
     }
   }
   try {
-    await request('initialize', { clientInfo: { name: 'rawdesk', version: '1' }, capabilities: { experimentalApi: true } });
-    send({ method: 'initialized' });
-    return await listCodexModels(request);
+    return await run({ send, request });
   } finally {
     clearTimeout(timer);
     lines.close();
     child.stdin.destroy();
-    // Return only after the app-server has exited, so no vendor process outlives the probe.
+    // Return only after the vendor process has exited, so no vendor process outlives the probe.
     if (child.pid && child.exitCode === null && child.signalCode === null) {
       const exited = once(child, 'exit');
-      child.kill('SIGKILL');
+      killProcessTree(child);
       await exited;
     }
   }
+}
+
+// No thread is started. Only initialize and model/list are sent.
+async function codexModels(config: Config, cwd: string, timeoutMs: number) {
+  const env = await officialEnvironment('codex', config.configDir, cwd);
+  const args = await codexLaunchArgs(config.configDir, []);
+  return withJsonRpcStdio(config.executable, args, cwd, env, timeoutMs, 'Codex app-server', async rpc => {
+    await rpc.request({ id: randomUUID(), method: 'initialize',
+      params: { clientInfo: { name: 'rawdesk', version: '1' }, capabilities: { experimentalApi: true } } });
+    rpc.send({ method: 'initialized' });
+    return await listCodexModels((method, params) => rpc.request({ id: randomUUID(), method, params }).then(result => ({ result })));
+  });
+}
+
+// agy only reports models and permission modes in session/new. Open a bare session with no prompt and reap immediately.
+async function agyModels(config: Config, cwd: string, timeoutMs: number) {
+  const env = await officialEnvironment('agy', config.configDir, cwd);
+  const args = [...agyArguments, ...agyDataArguments(env, config.configDir)];
+  let nextId = 0;
+  return withJsonRpcStdio(config.executable, args, cwd, env, timeoutMs, 'agy', async rpc => {
+    const init = await rpc.request({
+      jsonrpc: '2.0',
+      id: ++nextId,
+      method: 'initialize',
+      params: { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'RawDesk', version: '1' } },
+    });
+    const handshake = negotiate(init);
+    const opened = await rpc.request({
+      jsonrpc: '2.0',
+      id: ++nextId,
+      method: 'session/new',
+      params: sessionParameters({ cwd, mcpServers: [], rolePrompt: '', skillPaths: [] }, handshake),
+    });
+    if (!nonEmptyString(opened.sessionId)) throw Error('Missing ACP session id');
+    const models = agyModelTable(opened.models, true);
+    if (!models) throw Error('agy session/new returned no models');
+    return { models, permissionModes: agyModeTable(opened.modes, true) };
+  });
 }
 
 export async function queryInstalledModels(input: string) {
@@ -55,14 +117,19 @@ export async function queryInstalledModels(input: string) {
   const cwd = process.cwd();
   const observedAtMs = Date.now();
   let models;
+  let permissionModes: AgentPermissionMode[] | undefined;
   if (config.driverId === 'claude') {
     models = await listClaudeModels({ executable: config.executable, cwd, timeoutMs,
       environment: await officialEnvironment('claude', config.configDir, cwd) });
-  } else if (config.driverId === 'codex') models = await codexModels(config, cwd, timeoutMs);
-  else throw Error('This Agent has no model query');
-  // Claude and Codex fix their permission modes in the driver; neither reports them.
-  const permissionModes = config.driverId === 'claude' ? claudePermissionModes :
-    codexPermissionModes.map(({ sandbox: _sandbox, ...mode }) => mode);
-  const method = config.driverId === 'claude' ? 'initialize' : 'model/list';
-  process.stdout.write(JSON.stringify({ models, permissionModes, observedAtMs, sourceRef: config.driverId + '/' + method + '/' + randomUUID() }));
+    // Claude and Codex fix their permission modes in the driver; neither reports them.
+    permissionModes = claudePermissionModes;
+  } else if (config.driverId === 'codex') {
+    models = await codexModels(config, cwd, timeoutMs);
+    permissionModes = codexPermissionModes.map(({ sandbox: _sandbox, ...mode }) => mode);
+  } else if (config.driverId === 'agy') {
+    ({ models, permissionModes } = await agyModels(config, cwd, timeoutMs));
+  } else throw Error('This Agent has no model query');
+  const method = config.driverId === 'claude' ? 'initialize' : config.driverId === 'codex' ? 'model/list' : 'session/new';
+  process.stdout.write(JSON.stringify({ models, ...(permissionModes?.length && { permissionModes }), observedAtMs,
+    sourceRef: config.driverId + '/' + method + '/' + randomUUID() }));
 }
